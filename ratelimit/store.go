@@ -19,6 +19,11 @@ type BackoffState struct {
 	Pending int
 	// LastAttempt is when the most recent attempt was started.
 	LastAttempt time.Time
+	// Started counts every attempt started since the key was last reset or
+	// forgotten. Unlike Pending it never goes down: resolving or
+	// withdrawing an attempt leaves it unchanged, so [Backoff.Attempt] can
+	// tell that another attempt started between its read and its update.
+	Started int
 }
 
 // BackoffUpdate is one atomic change to a [BackoffState], applied by
@@ -33,7 +38,7 @@ type BackoffUpdate struct {
 	// Failures is added to the failure count; 1 records a failure.
 	Failures int
 	// Pending is added to the pending count; 1 starts an attempt, -1
-	// resolves one.
+	// resolves one. A positive value also adds to Started.
 	Pending int
 }
 
@@ -45,6 +50,9 @@ type BackoffUpdate struct {
 //     and both times set to u.Now.
 //   - u.Failures and u.Pending are added to the counts; a count that would
 //     be negative (including a negative stored count) becomes zero.
+//   - u.Started, the monotonic counter of started attempts, grows by
+//     u.Pending when that is positive and is otherwise unchanged; a
+//     negative stored value counts as zero.
 //   - If u.Failures is positive, LastFailure becomes u.Now, unless it is
 //     later already. If u.Pending is positive, LastAttempt does the same.
 //
@@ -57,6 +65,10 @@ func (u BackoffUpdate) Apply(cur BackoffState, found bool) BackoffState {
 	}
 	cur.Failures = max(max(cur.Failures, 0)+u.Failures, 0)
 	cur.Pending = max(max(cur.Pending, 0)+u.Pending, 0)
+	cur.Started = max(cur.Started, 0)
+	if u.Pending > 0 {
+		cur.Started += u.Pending
+	}
 	if u.Failures > 0 && u.Now.After(cur.LastFailure) {
 		cur.LastFailure = u.Now
 	}

@@ -295,7 +295,7 @@ func mustGet(t *testing.T, s ratelimit.BackoffStore, key string, want ratelimit.
 
 // same compares states, times to the millisecond and in any zone.
 func same(a, b ratelimit.BackoffState) bool {
-	return a.Failures == b.Failures && a.Pending == b.Pending &&
+	return a.Failures == b.Failures && a.Pending == b.Pending && a.Started == b.Started &&
 		truncEqual(a.LastFailure, b.LastFailure) && truncEqual(a.LastAttempt, b.LastAttempt)
 }
 

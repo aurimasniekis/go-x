@@ -119,8 +119,9 @@ func (b *Backoff) Blocked(ctx context.Context, keys ...string) (blocked bool, re
 // once). It refuses the attempt without recording anything while any key
 // is blocked. Otherwise it records the attempt as pending under every key,
 // which counts as a failure for every other attempt until it is resolved,
-// and then checks again: if parallel attempts got in first, it withdraws
-// the attempt and refuses it. So within the schedule, parallel guesses get
+// and then checks again: if another attempt started in between (the
+// store's Started counter moved by more than this attempt) and the others
+// now put the key into a delay, it withdraws the attempt and refuses it. So within the schedule, parallel guesses get
 // no more tries than sequential ones, whichever processes they run in.
 //
 // When the returned [BackoffAttempt] is Allowed, check the credential and
@@ -168,9 +169,10 @@ func (b *Backoff) Attempt(ctx context.Context, keys ...string) (*BackoffAttempt,
 			return a, errors.Join(err, a.withdraw(ctx, now))
 		}
 		a.keys = append(a.keys, key)
-		others := count(st) - 1
-		if others != count(prev[i]) {
-			retry = max(retry, b.Delay(others))
+		// Started only grows, so a withdrawn attempt cannot hide one that
+		// got in: the count of failures and pending attempts can.
+		if st.Started != prev[i].Started+1 {
+			retry = max(retry, b.Delay(count(st)-1))
 		}
 	}
 	if retry > 0 {
