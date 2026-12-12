@@ -484,6 +484,21 @@ func TestNewErrors(t *testing.T) {
 		{"proxy auth header arg", with(func(tl *mcpserver.Tool) {
 			tl.Params = append(tl.Params, mcpserver.Param{Name: "a", In: "header", Header: "Proxy-Authorization"})
 		}), "reserved"},
+		{"te header arg", with(func(tl *mcpserver.Tool) {
+			tl.Params = append(tl.Params, mcpserver.Param{Name: "a", In: "header", Header: "TE"})
+		}), "reserved"},
+		{"upgrade header arg", with(func(tl *mcpserver.Tool) {
+			tl.Params = append(tl.Params, mcpserver.Param{Name: "a", In: "header", Header: "upgrade"})
+		}), "reserved"},
+		{"keep-alive header arg", with(func(tl *mcpserver.Tool) {
+			tl.Params = append(tl.Params, mcpserver.Param{Name: "a", In: "header", Header: "Keep-Alive"})
+		}), "reserved"},
+		{"proxy-connection header arg", with(func(tl *mcpserver.Tool) {
+			tl.Params = append(tl.Params, mcpserver.Param{Name: "a", In: "header", Header: "PROXY-CONNECTION"})
+		}), "reserved"},
+		{"trailer header arg", with(func(tl *mcpserver.Tool) {
+			tl.Params = append(tl.Params, mcpserver.Param{Name: "a", In: "header", Header: "Trailer"})
+		}), "reserved"},
 		{"body param", with(func(tl *mcpserver.Tool) {
 			tl.Body = true
 			tl.Params = append(tl.Params, mcpserver.Param{Name: "body", In: "query"})

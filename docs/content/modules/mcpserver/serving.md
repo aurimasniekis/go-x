@@ -75,7 +75,8 @@ mcpserver.WithCredentials(func(ctx context.Context, req *mcp.CallToolRequest) ht
 The same function supplies the credentials of resource reads. Credentials
 always replace a header of the same name that a tool argument set, and tools
 cannot take `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`,
-`Content-*`, `Transfer-Encoding` or `Connection` as header arguments:
+`Content-*`, `Transfer-Encoding`, `Connection`, `TE`, `Upgrade`, `Keep-Alive`,
+`Proxy-Connection` or `Trailer` as header arguments (names are case-insensitive):
 `New` rejects them with `ErrInvalidTool`.
 
 ## stdio
