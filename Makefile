@@ -180,7 +180,19 @@ check: ## Run everything CI runs (MODULE= narrows the module checks).
 	@$(MAKE) test MODE=workspace
 	@$(MAKE) test MODE=isolated
 	@$(MAKE) vuln
-	@if [ -z "$(MODULE)" ]; then $(MAKE) scripts-check; fi
+	@if [ -z "$(MODULE)" ]; then $(MAKE) scripts-check docs-build; fi
+
+##@ Documentation
+
+HUGO_FLAGS ?=
+
+.PHONY: docs-build
+docs-build: $(BIN)/hugo gen-check ## Build the docs site into docs/public (fails on broken links).
+	@cd docs && GOWORK=off hugo build --gc --minify --cleanDestinationDir --panicOnWarning $(HUGO_FLAGS)
+
+.PHONY: docs-serve
+docs-serve: $(BIN)/hugo ## Serve the docs site locally with live reload.
+	@cd docs && GOWORK=off hugo server --disableFastRender $(HUGO_FLAGS)
 
 ##@ Modules and releases
 

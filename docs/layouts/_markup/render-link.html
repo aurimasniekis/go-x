@@ -1,0 +1,38 @@
+{{- /*
+  Strict link render hook (overrides Hextra's).
+
+  Internal links must resolve to a page or resource; otherwise the build
+  emits a warning, which `hugo --panicOnWarning` (make docs-build, CI) turns
+  into a failure. Write internal links as paths to Markdown files, relative
+  (versioning.md, ../adr/0001-multi-module-layout.md) or from the content
+  root (/docs/testing.md). External links (with a scheme), mailto: links and
+  pure #fragments are passed through.
+*/ -}}
+{{- $dest := .Destination -}}
+{{- $url := urls.Parse .Destination -}}
+{{- $query := cond (ne $url.RawQuery "") (printf "?%s" $url.RawQuery) "" -}}
+{{- $fragment := cond (ne $url.Fragment "") (printf "#%s" $url.Fragment) "" -}}
+{{- $isExternal := ne $url.Scheme "" -}}
+{{- if and (not $isExternal) (ne $url.Path "") -}}
+  {{- $path := $url.Path -}}
+  {{- $target := false -}}
+  {{- if hasPrefix $path "/" -}}
+    {{- $target = or (.PageInner.GetPage (strings.TrimSuffix ".md" $path)) (resources.Get (strings.TrimPrefix "/" $path)) -}}
+  {{- else -}}
+    {{- $dir := .PageInner.File.Dir -}}
+    {{- $pagePath := path.Join $dir (strings.TrimSuffix ".md" $path) -}}
+    {{- $target = or (.PageInner.GetPage $pagePath) (.PageInner.GetPage (path.Join $dir (strings.TrimSuffix ".md" $path) "_index")) (.PageInner.Resources.Get $path) -}}
+  {{- end -}}
+  {{- with $target -}}
+    {{- $dest = printf "%s%s%s" .RelPermalink $query $fragment -}}
+  {{- else -}}
+    {{- warnf "broken link %q in %s" .Destination .PageInner.File.Path -}}
+  {{- end -}}
+{{- end -}}
+<a href="{{ $dest | safeURL }}"{{ with .Title }} title="{{ . }}"{{ end }}{{ if $isExternal }} target="_blank" rel="noopener"{{ end }}>
+  {{- .Text | safeHTML -}}
+  {{- if and site.Params.externalLinkDecoration $isExternal -}}
+    {{- partial "utils/icon.html" (dict "name" "arrow-up-right" "attributes" `class="hx:inline hx:rtl:rotate-270 hx:align-baseline" height="1em" aria-hidden="true"`) -}}
+  {{- end -}}
+</a>
+{{- /* chomp trailing newline */ -}}

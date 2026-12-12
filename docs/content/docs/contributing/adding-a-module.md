@@ -1,0 +1,59 @@
+---
+title: Adding a module
+weight: 1
+---
+
+## 1. Propose it
+
+Open a "New module proposal" issue first. Settle these points:
+
+- **Name:** one short lowercase word that says what the module provides
+  (`ulid`, `retry`, `llm`). It is also the package name. `common`, `util`,
+  `utils`, `helpers`, `shared`, `misc` and `base` are rejected.
+- **Tier:** `foundation` if it needs only the standard library and is
+  broadly reusable; otherwise `feature`. See
+  [design principles](../design.md#modules-and-tiers).
+- **Scope:** the main types and functions, and what is explicitly out of
+  scope.
+- **Dependencies:** for feature modules, each third-party dependency and why
+  it is needed.
+
+## 2. Scaffold it
+
+```sh
+make new-module NAME=retry TIER=foundation DESC="Retries with backoff and jitter"
+```
+
+This creates `retry/` with `go.mod`, `doc.go`, `README.md`, `CHANGELOG.md`
+and a placeholder `example_test.go`, and registers the module in
+`modules.json`. The README table, the docs module pages, the release-please
+config and `CODEOWNERS` are regenerated from it. It then runs
+`make check MODULE=retry`. CI and Dependabot discover the new module with no
+further edits.
+
+## 3. Design the API
+
+Before writing much code, check the API against the
+[design principles](../design.md):
+
+- [ ] The package name reads well at call sites: `retry.Do(ctx, fn)`.
+- [ ] Every blocking or I/O function takes `ctx context.Context` first.
+- [ ] Callers can branch on errors with `errors.Is` or `errors.As`.
+- [ ] Zero values are useful, and options use functional options.
+- [ ] Concurrency safety is documented on every exported type.
+- [ ] The exported surface is minimal; the rest is unexported or in
+  `internal/`.
+- [ ] No package-level mutable state, no `init()`, no global logger.
+
+## 4. Implement, test and document
+
+- Replace the TODOs in `doc.go`, `README.md` and `example_test.go`.
+- Write table-driven tests, fuzz tests for parsers and benchmarks for hot
+  paths. See the [testing guide](../testing.md).
+- Run `make check MODULE=retry` until it passes.
+
+## 5. Open the pull request
+
+Title it `feat(retry): add retry module`. After it merges, release-please
+opens a release pull request for `retry/v0.1.0`. See
+[releasing](releasing.md).

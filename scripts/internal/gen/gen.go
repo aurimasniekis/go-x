@@ -37,6 +37,7 @@ var ErrNoMarkers = errors.New("missing generated-section markers")
 // to root. A nil value means the file is stale and must be deleted.
 func Render(root string, m *repo.Manifest) (map[string][]byte, error) {
 	files := map[string][]byte{}
+	m.ResolvePaths(root)
 
 	readme, err := os.ReadFile(filepath.Join(root, "README.md"))
 	if err != nil {
@@ -194,7 +195,7 @@ func DocsIndex(m *repo.Manifest) []byte {
 	b.WriteString("| Module | Tier | Description |\n")
 	b.WriteString("| ------ | ---- | ----------- |\n")
 	for _, mod := range m.Modules {
-		fmt.Fprintf(&b, "| [%s](%s) | %s | %s |\n", mod.Name, mod.Name, mod.Tier, escapeCell(mod.Description))
+		fmt.Fprintf(&b, "| [%s](%s.md) | %s | %s |\n", mod.Name, mod.Name, mod.Tier, escapeCell(mod.Description))
 	}
 	return b.Bytes()
 }

@@ -9,4 +9,4 @@ Import the ones you need and pin each independently.
 
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
-| [ulid](ulid) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |
+| [ulid](ulid.md) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |

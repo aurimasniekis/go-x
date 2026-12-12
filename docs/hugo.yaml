@@ -1,0 +1,63 @@
+# Hugo site configuration for the go-x documentation.
+# Theme: Hextra (https://github.com/imfing/hextra), imported as a Hugo module
+# pinned in docs/go.mod. Build with `make docs-build`, preview with
+# `make docs-serve`.
+baseURL: https://aurimasniekis.github.io/go-x/
+title: go-x
+locale: en-US
+enableRobotsTXT: true
+enableGitInfo: false
+# No categories or tags: the site is organised by sections.
+disableKinds: [taxonomy, term]
+
+module:
+  imports:
+    - path: github.com/imfing/hextra
+
+markup:
+  goldmark:
+    renderer:
+      unsafe: false
+  highlight:
+    noClasses: false
+
+menu:
+  main:
+    - name: Docs
+      pageRef: /docs
+      weight: 1
+    - name: Modules
+      pageRef: /modules
+      weight: 2
+    - name: ADRs
+      pageRef: /adr
+      weight: 3
+    - name: Search
+      weight: 4
+      params:
+        type: search
+    - name: GitHub
+      weight: 5
+      url: https://github.com/aurimasniekis/go-x
+      params:
+        icon: github
+
+params:
+  description: Small, independently versioned Go modules.
+  navbar:
+    displayTitle: true
+    displayLogo: false
+  theme:
+    default: system
+    displayToggle: true
+  footer:
+    enable: true
+    displayCopyright: true
+    displayPoweredBy: false
+  editURL:
+    enable: true
+    base: https://github.com/aurimasniekis/go-x/edit/main/docs/content
+  search:
+    enable: true
+    type: flexsearch
+  externalLinkDecoration: true

@@ -9,5 +9,5 @@ Import the ones you need and pin each independently.
 
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
-| [llm](llm) | feature | Clients for LLM APIs \| streaming. |
-| [ulid](ulid) | foundation | Sortable unique identifiers. |
+| [llm](llm.md) | feature | Clients for LLM APIs \| streaming. |
+| [ulid](ulid.md) | foundation | Sortable unique identifiers. |
