@@ -149,6 +149,7 @@ type castEncoder struct {
 	last       int64 // µs since start of the last event
 	lastMs     int64 // ms since start of the last version 3 event
 	lastSeq    uint64
+	lastKind   Kind
 	cols, rows int
 	carry      []byte
 	carryT     int64
@@ -183,11 +184,12 @@ func (e *castEncoder) header(o AsciicastOptions) {
 func (e *castEncoder) record(r Record) {
 	if r.Seq != 0 {
 		// A gap record explains the jump before it: one marker is enough.
-		if e.lastSeq != 0 && r.Seq > e.lastSeq+1 && r.Kind != KindGap {
+		if e.lastSeq != 0 && r.Seq > e.lastSeq+1 && r.Kind != KindGap && e.lastKind != KindTrunc {
 			e.event(r.T, "m", "gap")
 		}
 		e.lastSeq = max(e.lastSeq, r.Seq)
 	}
+	defer func() { e.lastKind = r.Kind }()
 	switch r.Kind {
 	case KindOutput:
 		e.output(r.T, r.Data)

@@ -60,8 +60,6 @@ type Writer struct {
 
 	seq    uint64
 	stored uint64
-	// bufFirst is the sequence number of the first buffered record.
-	bufFirst uint64
 	// receiver is set once Append was used: the sender owns the numbers.
 	receiver bool
 	// lost is set once a failure lost records: stored stays below that hole.
@@ -110,8 +108,15 @@ func Open(dir string, opts ...Option) (*Writer, error) {
 			return nil, fmt.Errorf("%w: codec suffix %q", ErrInvalid, c.Ext())
 		}
 	}
+	_, statErr := os.Stat(dir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("recording: create directory: %w", err)
+	}
+	if statErr != nil {
+		// The directory is new: make its entry durable too.
+		if err := cfg.sync(filepath.Dir(filepath.Clean(dir)), true); err != nil {
+			return nil, fmt.Errorf("recording: sync parent directory: %w", err)
+		}
 	}
 	w := &Writer{dir: dir, cfg: cfg, segIndex: cfg.resumeSeg, seq: cfg.resumeSeq, stored: cfg.resumeSeq}
 	if err := cfg.sync(dir, true); err != nil {
@@ -204,8 +209,10 @@ func (w *Writer) Add(r Record) (Record, error) {
 // is (readers count it as a gap).
 //
 // When the quota is reached under Append, the KindTrunc record takes the
-// sequence number of the first buffered record it drops, so it never takes
-// a number the sender may still use: a close record sent later is stored.
+// sequence number of the last record it drops (the highest the sender has
+// used), so it never takes a number the sender may still use and a reopened
+// Writer still reports everything acknowledged as stored: a close record sent
+// later is stored.
 //
 // A write failure is final for Append (it never retries the disk): the
 // records it lost exist only at the sender. Drop the Writer, call
@@ -246,9 +253,6 @@ func (w *Writer) bufferLocked(r Record) error {
 	buf, err := appendLine(w.buf, r)
 	if err != nil {
 		return fmt.Errorf("recording: encode record: %w", err)
-	}
-	if len(w.buf) == 0 {
-		w.bufFirst = r.Seq
 	}
 	w.buf = buf
 	return nil
@@ -384,7 +388,7 @@ func (w *Writer) flushLocked(now time.Time) error {
 		// Quota reached: drop the buffered records, record the truncation
 		// and store nothing more but a close record.
 		w.stopped = true
-		seq := w.bufFirst // the sender owns the numbers above it
+		seq := w.seq // a receiver: the highest dropped number, which the sender used
 		if !w.receiver {
 			w.seq++
 			seq = w.seq

@@ -438,11 +438,24 @@ func TestAppendQuotaKeepsSenderSeq(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr, ok := w.Truncation()
-	if !ok || tr.Seq != 4 {
-		t.Fatalf("Truncation = %+v, %v; want seq 4, the first record dropped", tr, ok)
+	if !ok || tr.Seq != 10 {
+		t.Fatalf("Truncation = %+v, %v; want seq 10, the last record dropped", tr, ok)
 	}
 	if w.Stored() != 10 {
 		t.Errorf("stored = %d, want 10 (the dropped records are settled)", w.Stored())
+	}
+	// A reopened Writer keeps what was acknowledged and recognizes re-sent records.
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w = open(t, dir, recording.WithCodec(recording.None()), recording.WithMaxBytes(300))
+	if w.Stored() != 10 || w.Seq() != 10 {
+		t.Fatalf("reopened: stored %d seq %d, want 10", w.Stored(), w.Seq())
+	}
+	for seq := uint64(5); seq <= 10; seq++ {
+		if ok, err := w.Append(recording.Record{Seq: seq, Kind: recording.KindOutput}); ok || err != nil {
+			t.Fatalf("re-sent %d = %v, %v; want duplicate", seq, ok, err)
+		}
 	}
 	// The sender's close record keeps its number and is stored.
 	if ok, err := w.Append(recording.Record{Seq: 11, T: 11, Kind: recording.KindClose}); !ok || err != nil {
@@ -452,7 +465,7 @@ func TestAppendQuotaKeepsSenderSeq(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := read(t, dir, 0)
-	if !slices.Equal(seqs(res.Records), []uint64{1, 2, 3, 4, 11}) ||
+	if !slices.Equal(seqs(res.Records), []uint64{1, 2, 3, 10, 11}) ||
 		!slices.Equal(kinds(res.Records)[3:], []recording.Kind{recording.KindTrunc, recording.KindClose}) {
 		t.Errorf("records = %v %v", seqs(res.Records), kinds(res.Records))
 	}
