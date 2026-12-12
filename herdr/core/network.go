@@ -405,9 +405,11 @@ func (c *Client) MachineAccess(ctx context.Context, req MachineAccessRequest) (*
 	return &r, nil
 }
 
-// BlockMachine blocks a network device on this core, or with unblock
-// allows it again (machine.block). Errors: *Error with KindDenied,
-// KindInvalidParams, KindUnavailable or KindInternal; ErrUnsupported.
+// BlockMachine blocks a network device, given by name or key prefix, on
+// this core (machine.block). With unblock false it blocks the device;
+// with true it allows the device again under the network's access
+// rules. Errors: *Error with KindDenied, KindInvalidParams,
+// KindUnavailable or KindInternal; ErrUnsupported.
 //
 // Experimental: herdr-core's network API is unreleased (0.1.23) and may
 // change.

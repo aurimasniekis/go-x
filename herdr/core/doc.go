@@ -46,8 +46,9 @@
 //
 // Errors the core returns are [*Error] values with an [ErrorKind];
 // [KindOf] extracts the kind. Connection failures wrap
-// [ErrConnectionLost], calls after Close wrap [ErrClosed], and bad
-// arguments caught before sending wrap [ErrInvalid].
+// [ErrConnectionLost], calls after Close wrap [ErrClosed], writes to a
+// stream the core ended wrap [ErrStreamEnded], and bad arguments caught
+// before sending wrap [ErrInvalid].
 //
 // # Experimental API
 //
@@ -60,7 +61,9 @@
 // A Client is safe for concurrent use. A Stream takes one reader and
 // any number of writers; a Subscription takes one reader. A View is not
 // safe for concurrent use. There is no automatic reconnect: when
-// [Client.Done] is closed, dial again. Request types are plain values whose zero fields are left out of
-// the request, so the core's defaults apply. The package keeps no
-// global state and logs only to a logger given with [WithLogger].
+// [Client.Done] is closed, dial again.
+//
+// Request types are plain values whose zero fields are left out of the
+// request, so the core's defaults apply. The package keeps no global
+// state and logs only to a logger given with [WithLogger].
 package core

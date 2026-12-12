@@ -103,8 +103,9 @@ if core.KindOf(err) == core.KindEditFailed {
 }
 ```
 
-- `ReadFile(ctx, f, offset, limit)`: from line `offset` (from 1; zero
-  means 1), at most `limit` lines (zero means all), up to
+- `ReadFile(ctx, f, offset, limit)`: from line `offset` (counted from
+  1; zero also means the first line), at most `limit` lines (zero means
+  all), up to
   `MaxFileBytes` (8 MiB). Line ends are kept. `Last` below `First`
   means no lines. A binary file fails with `KindNotText`.
 - `WriteFile` replaces the file whole, making missing folders. An

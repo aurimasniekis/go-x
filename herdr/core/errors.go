@@ -18,6 +18,13 @@ var (
 	// reconnect: dial again and take a fresh snapshot.
 	ErrConnectionLost = errors.New("core: connection lost")
 
+	// ErrStreamEnded reports a write to a Stream that the core already
+	// ended (see Stream.End): Write, WriteAutomatic, Resize, Focus and
+	// SetFacts return it, wrapped together with io.ErrClosedPipe, so
+	// errors.Is matches either. Reads report the same end as io.EOF.
+	// Attach again for a new stream.
+	ErrStreamEnded = errors.New("core: stream ended")
+
 	// ErrUnsupported reports that the connected core does not offer a
 	// method or feature: hello did not list it. Typed methods return it,
 	// wrapped, without a round trip. It also reports operations this

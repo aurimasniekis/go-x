@@ -18,7 +18,9 @@ import (
 // Under Dir it uses config/ (XDG_CONFIG_HOME), state/ (XDG_STATE_HOME)
 // and run/ (XDG_RUNTIME_DIR); the socket is run/herdr-core/SESSION.sock
 // unless Socket is set. Keep Dir short: Unix socket paths are limited to
-// about 100 bytes. A Home is a plain value, safe to copy and share.
+// about 100 bytes, checked against the limit of the machine the Home is
+// on (see Paths and CLI). A Home is a plain value, safe to copy and
+// share.
 type Home struct {
 	// Dir is an absolute directory on the target host.
 	Dir string
@@ -64,20 +66,50 @@ func (h Home) vars() (map[string]string, error) {
 	return v, nil
 }
 
-// Paths returns the Home's files.
+// Paths returns the Home's files. It checks the socket path against
+// this machine's limit (103 bytes on macOS and the BSDs, 107 on Linux):
+// use it for a Home here. The methods that take a host (CLI, Write,
+// WriteTemplate) check a Home on another host against that host
+// instead.
 //
 // Errors: ErrInvalid when Dir is not absolute or Session is empty,
 // "default" or not a folder name; ErrSocketPath when the socket path is
 // too long for this machine.
 func (h Home) Paths() (HomePaths, error) {
+	return h.paths(endpoint.MaxSocketPath)
+}
+
+// pathsOn is Paths for a Home on host (nil means this machine). The
+// length of a remote Home's socket path is left to the target: its
+// operating system is not known here, and hc there checks the path
+// against its own limit when it starts the core.
+func (h Home) pathsOn(host *hostexec.Host) (HomePaths, error) {
+	if isLocal(host) {
+		return h.Paths()
+	}
+	return h.paths(noPathLimit)
+}
+
+// noPathLimit turns off the socket path length check, for paths that
+// another machine checks.
+const noPathLimit = 1 << 20
+
+func isLocal(host *hostexec.Host) bool {
+	return host == nil || host.String() == "local"
+}
+
+func (h Home) paths(maxPath int) (HomePaths, error) {
 	v, err := h.vars()
 	if err != nil {
 		return HomePaths{}, err
 	}
-	p, err := endpoint.Resolve(endpoint.Env{Lookup: func(k string) (string, bool) {
-		s, ok := v[k]
-		return s, ok
-	}}, v["HC_SESSION"])
+	p, err := endpoint.Resolve(endpoint.Env{
+		Lookup: func(k string) (string, bool) {
+			s, ok := v[k]
+			return s, ok
+		},
+		MaxPath: maxPath,
+	}, v["HC_SESSION"])
 	if err != nil {
 		return HomePaths{}, fmt.Errorf("core: home: %w: %w", ErrSocketPath, err)
 	}
@@ -89,18 +121,23 @@ func (h Home) Paths() (HomePaths, error) {
 	}, nil
 }
 
-// Env returns the "NAME=value" entries that point hc at the Home:
-// XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_RUNTIME_DIR, HC_SESSION and
-// HC_SOCKET. Use them with Unset, for example through hostexec.WithEnv
-// and hostexec.WithUnset, or WithConnectEnv.
+// Env returns the "NAME=value" entries that point hc at the Home on
+// this machine: XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_RUNTIME_DIR,
+// HC_SESSION and HC_SOCKET. Use them with Unset, for example through
+// hostexec.WithEnv and hostexec.WithUnset, or WithConnectEnv. For a Home
+// on another host, take CLI(host).Env instead.
 //
 // Errors: those of Paths.
 func (h Home) Env() ([]string, error) {
+	return h.envOn(nil)
+}
+
+func (h Home) envOn(host *hostexec.Host) ([]string, error) {
 	v, err := h.vars()
 	if err != nil {
 		return nil, err
 	}
-	p, err := h.Paths()
+	p, err := h.pathsOn(host)
 	if err != nil {
 		return nil, err
 	}
@@ -120,11 +157,15 @@ func (Home) Unset() []string {
 	return []string{"HC_TERMINAL_ID", "HC_TERMINAL_SOCKET"}
 }
 
-// CLI returns a CLI for the Home on host (nil means this machine).
+// CLI returns a CLI for the Home on host (nil means this machine). Its
+// Env holds the Home's variables, as Env returns them; pass them to
+// DialCommand with WithConnectEnv to connect to a Home on another host.
 //
-// Errors: those of Paths.
+// Errors: those of Paths, except that the socket path of a Home on
+// another host is not checked here: hc on that host checks it against
+// its own limit, so CLI.StartServer fails there when it is too long.
 func (h Home) CLI(host *hostexec.Host) (CLI, error) {
-	env, err := h.Env()
+	env, err := h.envOn(host)
 	if err != nil {
 		return CLI{}, err
 	}
@@ -146,9 +187,9 @@ func (h Home) Dial(ctx context.Context, opts ...Option) (*Client, error) {
 // Write writes cfg as the Home's config.toml on host (nil means this
 // machine), making the directories with mode 0700; the file gets 0600.
 //
-// Errors: those of Paths and Config.MarshalText, and host's errors.
+// Errors: those of CLI and Config.MarshalText, and host's errors.
 func (h Home) Write(ctx context.Context, host *hostexec.Host, cfg Config) error {
-	p, err := h.Paths()
+	p, err := h.pathsOn(host)
 	if err != nil {
 		return err
 	}
@@ -163,12 +204,12 @@ func (h Home) Write(ctx context.Context, host *hostexec.Host, cfg Config) error 
 // on host (nil means this machine).
 //
 // Errors: ErrInvalid for a name ValidTemplateName rejects; those of
-// Paths and Template.MarshalText, and host's errors.
+// CLI and Template.MarshalText, and host's errors.
 func (h Home) WriteTemplate(ctx context.Context, host *hostexec.Host, t Template) error {
 	if !ValidTemplateName(t.Name) {
 		return fmt.Errorf("core: template %q: %w: bad name", t.Name, ErrInvalid)
 	}
-	p, err := h.Paths()
+	p, err := h.pathsOn(host)
 	if err != nil {
 		return err
 	}

@@ -156,7 +156,10 @@ func (ch *channel) credit(n int) {
 	}
 }
 
-// send writes a control or input frame on the channel.
+// send writes a control or input frame on the channel. At the end it
+// returns ErrClosed after a local close, ErrStreamEnded (with
+// io.ErrClosedPipe) after a CLOSE from the core, or the connection's
+// error.
 func (ch *channel) send(kind byte, payload []byte) error {
 	ch.mu.Lock()
 	closing, ended, err := ch.closing, ch.ended, ch.err
@@ -167,7 +170,7 @@ func (ch *channel) send(kind byte, payload []byte) error {
 	case ended && err != nil:
 		return err
 	case ended:
-		return io.ErrClosedPipe
+		return fmt.Errorf("core: stream: %w: %w", ErrStreamEnded, io.ErrClosedPipe)
 	}
 	return ch.c.writeFrame(ch.id, kind, payload)
 }

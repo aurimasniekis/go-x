@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -350,6 +351,9 @@ func itAttach(t *testing.T, it *itest) {
 	end, ok := s.End()
 	if !ok || end.Reason == "" {
 		t.Fatalf("end %+v %v", end, ok)
+	}
+	if _, err := s.Write([]byte("late")); !errors.Is(err, core.ErrStreamEnded) || !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("write after end: %v", err)
 	}
 	_ = s.Close()
 }

@@ -162,14 +162,15 @@ if !st.Joined {
 | `CreateNetworkInvite`, `NetworkInvites`, `CancelNetworkInvites` | single-use, 10-minute invitations (admins) |
 | `SetNetworkRelays` | the self-hosted relay list |
 | `MachineAccess` | a device's inbound and outbound scopes, admin role and expiry (admins) |
-| `BlockMachine(ctx, name, unblock)` | blocks a device on this core, or with `unblock` true allows it again |
+| `BlockMachine(ctx, name, unblock)` | with `unblock` false, blocks a device on this core; with `unblock` true, allows it again |
 
 Network members appear in `Machines` with `Network` set and the
 experimental `MachineView` fields (`Key`, `Admin`, `Inbound`,
 `Outbound`, `ExpiresAt`, `ShadowsNetwork`). `RemoveMachine` revokes a
 network device (admins only); its `sshOnly` argument, also experimental,
-removes only the SSH entry when a device has the same name, and older
-cores ignore it. `ListRequest.On` and the attach `SizeControl` option
+removes only the SSH entry when `true`, even when a device has the same
+name (`false` removes whichever kind of machine has the name), and
+older cores ignore it. `ListRequest.On` and the attach `SizeControl` option
 are experimental in the same way.
 
 Network invitations carry tokens (`NetworkInvite.Token`): treat them as

@@ -210,6 +210,11 @@ func (s *Stream) Read(p []byte) (int, error) {
 
 // Write types p into the terminal, as DATA frames of at most 16 MiB.
 // Observers' input is ignored by the core.
+//
+// Errors: ErrStreamEnded (which also matches io.ErrClosedPipe) once the
+// core ended the stream; ErrClosed after Close; an error wrapping
+// ErrConnectionLost. Resize, Focus, SetFacts and WriteAutomatic return
+// the same errors.
 func (s *Stream) Write(p []byte) (int, error) {
 	return s.write(wire.Data, p)
 }
@@ -218,7 +223,7 @@ func (s *Stream) Write(p []byte) (int, error) {
 // program's queries), which do not count as human activity. It returns
 // ErrUnsupported unless both the core and the attach path negotiated
 // automatic input (Negotiated().AutomaticInput); send such replies with
-// Write then.
+// Write then. Otherwise its errors are those of Write.
 func (s *Stream) WriteAutomatic(p []byte) (int, error) {
 	if !s.feat.AutomaticInput {
 		return 0, fmt.Errorf("core: stream: automatic input: %w", ErrUnsupported)
@@ -240,7 +245,8 @@ func (s *Stream) write(kind byte, p []byte) (int, error) {
 }
 
 // Resize resizes the terminal to cols by rows and claims control of the
-// grid. Both must be 1 to 65535 (ErrInvalid otherwise).
+// grid. Both must be 1 to 65535 (ErrInvalid otherwise); its other
+// errors are those of Write.
 func (s *Stream) Resize(cols, rows int) error {
 	if !validCells(cols) || !validCells(rows) {
 		return fmt.Errorf("core: stream: %w: size %dx%d", ErrInvalid, cols, rows)
@@ -248,8 +254,9 @@ func (s *Stream) Resize(cols, rows int) error {
 	return s.ch.send(wire.Resize, wire.Size(uint16(cols), uint16(rows)))
 }
 
-// Focus reports that the viewer gained (true) or lost focus. Gaining
-// focus claims control of the grid.
+// Focus reports that the viewer gained (true) or lost (false) focus.
+// Gaining focus claims control of the grid. Its errors are those of
+// Write.
 func (s *Stream) Focus(on bool) error {
 	b := byte(0)
 	if on {
@@ -260,7 +267,8 @@ func (s *Stream) Focus(on bool) error {
 
 // SetFacts sends the viewer's display facts. preferred, when not nil, is
 // the grid the viewer prefers: with size control, the core applies it
-// while this viewer leads, without claiming control.
+// while this viewer leads, without claiming control. Its errors are
+// those of Write.
 func (s *Stream) SetFacts(d Display, preferred *Size) error {
 	facts := struct {
 		Display

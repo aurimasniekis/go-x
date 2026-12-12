@@ -69,8 +69,9 @@ func WithConnectCommand(argv ...string) Option {
 
 // WithConnectEnv sets "NAME=value" environment entries for the program
 // DialCommand runs, through env(1). They appear on the target's command
-// line, so they must not be secrets; Home.Env, which only names paths
-// and a session, is the intended use.
+// line, so they must not be secrets; a Home's variables (Home.CLI's
+// Env, or Home.Env for this machine), which only name paths and a
+// session, are the intended use.
 func WithConnectEnv(kv ...string) Option {
 	return func(o *options) { o.connectEnv = slices.Clone(kv) }
 }
@@ -87,10 +88,13 @@ func WithNoAutostart() Option {
 }
 
 // WithCaller sets who is calling, as a terminal address such as "t3":
-// the core passes it as "caller" on terminal.get, kill, rm, read, send,
-// wait, keys and attach. A parent that reads its child has seen its news,
-// and a wait after a send from the same caller waits for that send's
-// turn. The default is none. See CallerFromEnv.
+// the Client sends it as "caller" on terminal.run, get, kill, rm, read,
+// send, wait, keys and attach, the methods whose schema has that
+// parameter. Other methods, such as Interrupt, Keep and Label, have no
+// caller in herdr-core's schema and are sent without it. A terminal run
+// by a caller becomes its child, a parent that reads its child has seen
+// its news, and a wait after a send from the same caller waits for that
+// send's turn. The default is none. See CallerFromEnv.
 func WithCaller(address string) Option {
 	return func(o *options) { o.caller = address }
 }

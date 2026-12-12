@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/aurimasniekis/go-x/herdr/core"
+	"github.com/aurimasniekis/go-x/hostexec"
 )
 
 func TestHomePathsAndEnv(t *testing.T) {
@@ -101,6 +102,54 @@ func TestHomeInvalid(t *testing.T) {
 	}
 	if _, err := long.Env(); !errors.Is(err, core.ErrSocketPath) {
 		t.Errorf("long env: %v", err)
+	}
+}
+
+// TestHomeSocketLimitFollowsHost checks that a Home on another host is
+// not held to this machine's socket path limit: hc on that host checks
+// its own.
+func TestHomeSocketLimitFollowsHost(t *testing.T) {
+	t.Parallel()
+	long := core.Home{Dir: "/" + strings.Repeat("d", 100), Session: "s"}
+	remote, err := hostexec.Docker("box", hostexec.WithEngineBinary(filepath.Join(t.TempDir(), "no-engine")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		host    *hostexec.Host
+		limited bool
+	}{
+		{name: "nil is this machine", host: nil, limited: true},
+		{name: "local host", host: hostexec.Local(), limited: true},
+		{name: "zero host is local", host: &hostexec.Host{}, limited: true},
+		{name: "remote host", host: remote, limited: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cli, err := long.CLI(tt.host)
+			if got := errors.Is(err, core.ErrSocketPath); got != tt.limited {
+				t.Fatalf("CLI: %v, want ErrSocketPath %v", err, tt.limited)
+			}
+			if !tt.limited {
+				if err != nil {
+					t.Fatalf("CLI: %v", err)
+				}
+				want := "HC_SOCKET=" + long.Dir + "/run/herdr-core/s.sock"
+				if !slices.Contains(cli.Env, want) {
+					t.Fatalf("env %q lacks %q", cli.Env, want)
+				}
+			}
+			err = long.Write(t.Context(), tt.host, core.Config{})
+			if got := errors.Is(err, core.ErrSocketPath); got != tt.limited {
+				t.Fatalf("Write: %v, want ErrSocketPath %v", err, tt.limited)
+			}
+			err = long.WriteTemplate(t.Context(), tt.host, core.Template{Name: "x", Command: "c"})
+			if got := errors.Is(err, core.ErrSocketPath); got != tt.limited {
+				t.Fatalf("WriteTemplate: %v, want ErrSocketPath %v", err, tt.limited)
+			}
+		})
 	}
 }
 

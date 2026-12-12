@@ -112,6 +112,11 @@ to `Write` then.
 | wraps `ErrConnectionLost` | The connection to the core ended. |
 | the context's error, wrapped | `ctx` of `Next` ended; the stream is still open. |
 
+Writing to a stream the core ended (`Write`, `WriteAutomatic`,
+`Resize`, `Focus`, `SetFacts`) fails with `ErrStreamEnded`, which also
+matches `io.ErrClosedPipe`; after your own `Close` they fail with
+`ErrClosed`. Attach again for a new stream.
+
 `Close` detaches: the core discards queued output and **the terminal
 keeps running**. `Read` has no context; to stop a blocked `Read`, close
 the stream (or the Client) from another goroutine. A reader that falls

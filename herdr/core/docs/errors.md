@@ -155,7 +155,8 @@ Some outcomes look like failures but are not errors, by design:
   `Code`, `Signal` and `TimedOut` say so.
 - `Interrupt` that did not stop the program: `OutcomeStillWorking`.
 - A stream ending because the terminal ended: `io.EOF`, with `End`
-  saying why.
+  saying why. Writing to it afterwards fails with `ErrStreamEnded`
+  (also `io.ErrClosedPipe`): attach again.
 
 The [`KindOf` example](examples.md) shows these checks running against
 a scripted core.

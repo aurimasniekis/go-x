@@ -193,9 +193,10 @@ type FileRequest struct {
 	Cwd string
 }
 
-// ReadFile reads lines of a text file (file.read): from line offset
-// (from 1; zero means 1), at most limit lines (zero means all), up to
-// MaxFileBytes.
+// ReadFile reads lines of a text file (file.read). offset is the first
+// line to return, counted from 1; zero (or 1) starts at the first line.
+// limit is the most lines to return; zero means all of them. Either way
+// at most MaxFileBytes are read.
 //
 // Errors: a *Error with KindInvalidParams, KindNotFound, KindNotText,
 // KindIO, KindMachineUnknown, KindUnavailable, KindNeedsUpdate or

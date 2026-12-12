@@ -137,7 +137,9 @@ func (c *Client) Remove(ctx context.Context, terminal string) error {
 
 // Keep sets whether a live terminal is recovered with a new shell after
 // it is lost (terminal.keep). Streams end on loss; attach again after
-// the restarted event.
+// the restarted event. keep true turns recovery on, false turns it off.
+// terminal.keep takes no caller in herdr-core's schema, so WithCaller
+// does not apply.
 //
 // Errors: a *Error with KindNotFound, KindInvalidParams (not live),
 // KindUnavailable or KindDenied; ErrUnsupported.
@@ -286,6 +288,8 @@ func (c *Client) Keys(ctx context.Context, terminal string, keys ...string) (*Ke
 // Interrupt presses the stop key (esc if the program reports status,
 // else ctrl+c) and reports what it observed within timeout; zero means
 // the core's default (10s). It never escalates (terminal.interrupt).
+// terminal.interrupt takes no caller in herdr-core's schema, so
+// WithCaller does not apply.
 //
 // Errors: a *Error with KindNotFound, KindMachineUnknown, KindFinished,
 // KindUnavailable, KindInvalidParams or KindDenied; ErrUnsupported.
