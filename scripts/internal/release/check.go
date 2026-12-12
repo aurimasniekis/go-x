@@ -58,7 +58,11 @@ func Check(ctx context.Context, root string, m *repo.Manifest, opts CheckOptions
 	env := []string{"GOWORK=off"}
 	run := func(name string, args ...string) func(context.Context) (string, error) {
 		return func(ctx context.Context) (string, error) {
-			_, err := repo.Run(ctx, dir, env, name, args...)
+			out, err := repo.Run(ctx, dir, env, name, args...)
+			if err != nil && out != "" {
+				// go test reports failures on standard output.
+				return "", fmt.Errorf("%w\n%s", err, lastLines(out, 60))
+			}
 			return "", err
 		}
 	}
@@ -119,6 +123,15 @@ func Check(ctx context.Context, root string, m *repo.Manifest, opts CheckOptions
 	}
 	fmt.Fprintln(opts.Out, "ready to release")
 	return nil
+}
+
+// lastLines returns the last n lines of s.
+func lastLines(s string, n int) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) > n {
+		lines = append([]string{"..."}, lines[len(lines)-n:]...)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func orNone(s string) string {
