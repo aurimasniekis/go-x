@@ -27,7 +27,8 @@ res, err := client.Run(ctx, "Summarize README.md in one sentence",
     headless.WithMaxTurns(3),
     headless.WithMaxBudgetUSD(0.25),
 )
-if re, ok := errors.AsType[*headless.ResultError](err); ok {
+var re *headless.ResultError
+if errors.As(err, &re) {
     return fmt.Errorf("%s: %v", re.Subtype, re.Errors) // error_max_turns, ...
 } else if err != nil {
     return err // *ExitError, ErrNotFound, ctx.Err(), ...
@@ -219,4 +220,12 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/cla
 
 ## Guides and examples
 
+- [One-shot runs](queries.md)
+- [Sessions](sessions.md)
+- [Permissions, hooks and MCP servers](callbacks.md)
+- [Running claude remotely](remote.md)
+- [Using a claude/settings profile](settings-profiles.md)
+- [Resuming and forking](resume.md)
+- [Testing with headlesstest](testing.md)
+- [Errors, shutdown and CLI versions](errors.md)
 - [Examples](examples.md): every runnable example, with its output

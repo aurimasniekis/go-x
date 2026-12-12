@@ -24,7 +24,8 @@ res, err := client.Run(ctx, "Summarize README.md in one sentence",
     headless.WithMaxTurns(3),
     headless.WithMaxBudgetUSD(0.25),
 )
-if re, ok := errors.AsType[*headless.ResultError](err); ok {
+var re *headless.ResultError
+if errors.As(err, &re) {
     return fmt.Errorf("%s: %v", re.Subtype, re.Errors) // error_max_turns, ...
 } else if err != nil {
     return err // *ExitError, ErrNotFound, ctx.Err(), ...
