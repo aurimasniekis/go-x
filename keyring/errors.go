@@ -30,7 +30,7 @@ var (
 	// [KeyWrapper], or cannot be unwrapped by it.
 	ErrWrongWrapper = errors.New("keyring: keys are not wrapped by this key wrapper")
 	// ErrKeysMissing is returned by [Load] when the store has a canary but
-	// no keys: the keys were lost, and creating new ones would make every
+	// no keys, or no key of a purpose the canary records: keys were lost, and creating new ones would make every
 	// sealed value unreadable.
 	ErrKeysMissing = errors.New("keyring: canary present but no keys in the store")
 	// ErrActiveKey is returned by [Keyring.Retire] for the active version
