@@ -10,6 +10,7 @@ Import the ones you need and pin each independently.
 
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
+| [apperr](apperr/_index.md) | foundation | Typed application errors with stable codes, safe messages and field errors, mapped to HTTP statuses and RFC 9457 problem+json. |
 | [auth/password](auth/password/_index.md) | feature | Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap. |
 | [claude/headless](claude/headless/_index.md) | foundation | Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks. |
 | [claude/settings](claude/settings/_index.md) | foundation | Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters. |

@@ -6,6 +6,11 @@
   ],
   "modules": [
     {
+      "name": "apperr",
+      "tier": "foundation",
+      "description": "Typed application errors with stable codes, safe messages and field errors, mapped to HTTP statuses and RFC 9457 problem+json."
+    },
+    {
       "name": "auth/password",
       "tier": "feature",
       "description": "Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap."
@@ -49,8 +54,8 @@
       "name": "mcpserver",
       "tier": "feature",
       "description": "Serve an application's own HTTP API as MCP tools with the official Go SDK: tools from OpenAPI or a registry, in-process or remote dispatch, a hardened streamable HTTP handler and stdio."
-      },
-      {
+    },
+    {
       "name": "netpolicy",
       "tier": "foundation",
       "description": "SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies."

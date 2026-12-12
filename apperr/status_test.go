@@ -1,0 +1,104 @@
+package apperr_test
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/aurimasniekis/go-x/apperr"
+)
+
+func TestHTTPStatus(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		code apperr.Code
+		want int
+	}{
+		{apperr.CodeInvalid, http.StatusUnprocessableEntity},
+		{apperr.CodeNotFound, http.StatusNotFound},
+		{apperr.CodeAlreadyExists, http.StatusConflict},
+		{apperr.CodeConflict, http.StatusConflict},
+		{apperr.CodePrecondition, http.StatusPreconditionFailed},
+		{apperr.CodePreconditionRequired, http.StatusPreconditionRequired},
+		{apperr.CodeUnauthenticated, http.StatusUnauthorized},
+		{apperr.CodeForbidden, http.StatusForbidden},
+		{apperr.CodeRateLimited, http.StatusTooManyRequests},
+		{apperr.CodeUnavailable, http.StatusServiceUnavailable},
+		{apperr.CodeCanceled, 499},
+		{apperr.CodeDeadlineExceeded, http.StatusGatewayTimeout},
+		{apperr.CodeInternal, http.StatusInternalServerError},
+		{"", http.StatusInternalServerError},
+		{"reauth_required", http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.code), func(t *testing.T) {
+			t.Parallel()
+			if got := apperr.HTTPStatus(tt.code); got != tt.want {
+				t.Errorf("HTTPStatus(%q) = %d, want %d", tt.code, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCodeForStatus(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		status int
+		want   apperr.Code
+	}{
+		{0, ""},
+		{http.StatusOK, ""},
+		{http.StatusFound, ""},
+		{http.StatusBadRequest, apperr.CodeInvalid},
+		{http.StatusUnprocessableEntity, apperr.CodeInvalid},
+		{http.StatusUnauthorized, apperr.CodeUnauthenticated},
+		{http.StatusForbidden, apperr.CodeForbidden},
+		{http.StatusNotFound, apperr.CodeNotFound},
+		{http.StatusConflict, apperr.CodeConflict},
+		{http.StatusPreconditionFailed, apperr.CodePrecondition},
+		{http.StatusPreconditionRequired, apperr.CodePreconditionRequired},
+		{http.StatusTooManyRequests, apperr.CodeRateLimited},
+		{499, apperr.CodeCanceled},
+		{http.StatusInternalServerError, apperr.CodeInternal},
+		{http.StatusBadGateway, apperr.CodeInternal},
+		{http.StatusServiceUnavailable, apperr.CodeUnavailable},
+		{http.StatusGatewayTimeout, apperr.CodeDeadlineExceeded},
+		{799, apperr.CodeInternal},
+		{http.StatusMethodNotAllowed, "method_not_allowed"},
+		{http.StatusRequestEntityTooLarge, "request_entity_too_large"},
+		{http.StatusUnsupportedMediaType, "unsupported_media_type"},
+		{http.StatusTeapot, "i_m_a_teapot"},
+		{http.StatusRequestURITooLong, "request_uri_too_long"},
+		{460, apperr.CodeInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			t.Parallel()
+			if got := apperr.CodeForStatus(tt.status); got != tt.want {
+				t.Errorf("CodeForStatus(%d) = %q, want %q", tt.status, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestStatusRoundTrip checks that every built-in code survives a trip to
+// its status and back, except the codes that share a status.
+func TestStatusRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	codes := []apperr.Code{
+		apperr.CodeInvalid, apperr.CodeNotFound, apperr.CodeConflict, apperr.CodePrecondition,
+		apperr.CodePreconditionRequired, apperr.CodeUnauthenticated, apperr.CodeForbidden,
+		apperr.CodeRateLimited, apperr.CodeUnavailable, apperr.CodeCanceled,
+		apperr.CodeDeadlineExceeded, apperr.CodeInternal,
+	}
+	for _, c := range codes {
+		if got := apperr.CodeForStatus(apperr.HTTPStatus(c)); got != c {
+			t.Errorf("CodeForStatus(HTTPStatus(%q)) = %q", c, got)
+		}
+	}
+	if got := apperr.CodeForStatus(apperr.HTTPStatus(apperr.CodeAlreadyExists)); got != apperr.CodeConflict {
+		t.Errorf("already_exists comes back as %q, want conflict", got)
+	}
+}
