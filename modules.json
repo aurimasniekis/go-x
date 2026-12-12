@@ -1,0 +1,10 @@
+{
+  "root": "github.com/aurimasniekis/go-x",
+  "go": "1.27.0",
+  "modules": [],
+  "tooling": [
+    "docs",
+    "scripts",
+    "scripts/tools/*"
+  ]
+}
