@@ -51,7 +51,7 @@ special-purpose ranges below are blocked too.
 | `::ffff:0:0/96` | IPv4-mapped | the IPv4 address's group |
 | `64:ff9b::/96` | NAT64 well-known prefix | the embedded IPv4 address's group |
 | `2002::/16` | 6to4 | the embedded IPv4 address's group |
-| `64:ff9b:1::/48` | NAT64 local use (RFC 8215) | the IPv4 address in the low 32 bits, as for `64:ff9b::/96` |
+| `64:ff9b:1::/48` | NAT64 local use (RFC 8215) | never public: non-public, and never if the IPv4 address at any RFC 6052 position (/48, /56, /64, /96) is link-local, metadata, multicast or similar |
 | `::/96` | IPv4-compatible (deprecated) | non-public, or never when the embedded IPv4 address is |
 | `fec0::/10` | site-local (deprecated) | non-public |
 | `fc00::/7` | unique local | non-public |
@@ -68,8 +68,12 @@ special-purpose ranges below are blocked too.
 - **IPv4-mapped** `::ffff:127.0.0.1` is checked as `127.0.0.1`.
 - **NAT64** `64:ff9b::a9fe:a9fe` is checked as `169.254.169.254`: on a
   network with a NAT64 gateway it reaches exactly that address. The
-  local-use prefix `64:ff9b:1::/48` is judged the same way, by the IPv4
-  address in its low 32 bits (`64:ff9b:1::a9fe:a9fe` is metadata).
+  local-use prefix `64:ff9b:1::/48` (RFC 8215) can carry IPv4 in any RFC
+  6052 layout that fits (/48, /56, /64 or /96) and the address does not say
+  which, so it is never public: it needs AllowPrivate, and it is blocked
+  outright if the IPv4 address at any of those four positions is
+  link-local, metadata or multicast (positions that decode to `0.x.x.x` or `240.0.0.0/4` are ignored, except at /96) (`64:ff9b:1::a9fe:a9fe`
+  and `64:ff9b:1:a9fe:a9:fe00:5db8:d70e` are both metadata).
 - **6to4** `2002:0a00:0001::1` is checked as `10.0.0.1`.
 - **Zones** are ignored: `fe80::1%eth0` is checked as `fe80::1`.
 

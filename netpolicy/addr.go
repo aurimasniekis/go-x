@@ -74,9 +74,7 @@ func classify6(b [16]byte) (class, string) {
 	case b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && allZero(b[4:12]):
 		return embedded(b[12:16], "NAT64")
 	case b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0 && b[5] == 1:
-		// RFC 8215 local-use prefix: the IPv4 address sits in the low
-		// 32 bits (RFC 6052 /96 position), so judge it like 64:ff9b::/96.
-		return embedded(b[12:16], "NAT64 local use")
+		return localUse(b)
 	case allZero(b[0:12]):
 		// Deprecated IPv4-compatible form: judged by the carried
 		// address, and never public.
@@ -110,6 +108,33 @@ func classify6(b [16]byte) (class, string) {
 	default:
 		return classPublic, ""
 	}
+}
+
+// localUse classifies the RFC 8215 local-use prefix 64:ff9b:1::/48. An
+// operator may map IPv4 into it with any RFC 6052 layout that fits (/48,
+// /56, /64 or /96), and the address does not say which. So it is never
+// public: it is private, raised to the most restrictive class among the IPv4
+// candidates at all four positions.
+func localUse(b [16]byte) (class, string) {
+	candidates := [][4]byte{
+		{b[6], b[7], b[9], b[10]},    // /48
+		{b[7], b[9], b[10], b[11]},   // /56
+		{b[9], b[10], b[11], b[12]},  // /64
+		{b[12], b[13], b[14], b[15]}, // /96
+	}
+	worst, why := classPrivate, "NAT64 local use (64:ff9b:1::/48), IPv4 position unknown"
+	for i, v4 := range candidates {
+		// Layouts other than /96 leave noise in the other positions, which
+		// often decodes to 0.x.x.x or 240+; those are not evidence of a
+		// dangerous target. Link-local, metadata and multicast still are.
+		if i < len(candidates)-1 && (v4[0] == 0 || v4[0] >= 240) {
+			continue
+		}
+		if c, reason := embedded(v4[:], "NAT64 local use"); c > worst {
+			worst, why = c, reason
+		}
+	}
+	return worst, why
 }
 
 // embedded classifies an IPv6 address by the IPv4 address it carries.
