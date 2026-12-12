@@ -87,6 +87,9 @@
     "hostexec": {
       "component": "hostexec"
     },
+    "httpmw": {
+      "component": "httpmw"
+    },
     "keyring": {
       "component": "keyring"
     },
