@@ -23,7 +23,7 @@ commit-msg:
       run: |
         msg=$(head -n 1 "{1}")
         case "$msg" in Merge\ *|Revert\ *|fixup!\ *|squash!\ *) exit 0 ;; esac
-        if ! printf '%s\n' "$msg" | grep -qE '^(feat|fix|perf|revert|deps|build|ci|docs|test|chore|refactor|style)(\([a-z0-9,-]+\))?!?: [^ ].*$'; then
+        if ! printf '%s\n' "$msg" | grep -qE '^(feat|fix|perf|revert|deps|build|ci|docs|test|chore|refactor|style)(\([a-z0-9,/-]+\))?!?: [^ ].*$'; then
           echo "commit message must be a Conventional Commit: <type>(<module>): <summary>" >&2
           echo "  types: feat fix perf revert deps build ci docs test chore refactor style" >&2
           echo "  got:   $msg" >&2
