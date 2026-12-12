@@ -191,7 +191,9 @@ local processes.
 When the transport fails (ssh cannot connect or authenticate, the
 container is gone), the error wraps a `*hostexec.TransportError`, and
 `hostexec.ErrAuth` and `hostexec.ErrHostKey` identify the common SSH
-causes:
+causes. A transport failure is never an `*ExitError`, which is only for
+claude itself exiting (a connection that drops while claude runs shows
+up as `ExitError` with code 255):
 
 ```go
 _, err := client.Run(ctx, prompt)
