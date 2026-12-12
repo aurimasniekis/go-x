@@ -25,6 +25,7 @@ profiles combine. Agents, skills and hooks are in
 | `AddDirs`, `PluginDirs` | nothing | `--add-dir`, `--plugin-dir` |
 | `State` | merged into `.claude.json` | `CLAUDE_CONFIG_DIR` |
 | `Auth` | nothing | `Launch.SecretEnv` only |
+| `SecretEnv` | nothing | `Launch.SecretEnv` only |
 | `Env` | nothing | `Launch.Env` |
 
 `Render` needs a `Layout`: `ConfigDir` (required) and `WorkDir` (required
@@ -175,19 +176,21 @@ s.AutoMode = &settings.AutoMode{
 }
 ```
 
-## Environment: three places, three purposes
+## Environment: four places, four purposes
 
 | Where | Written to | Use for |
 | ----- | ---------- | ------- |
 | `Settings.Env` | the settings file | variables the session and its tools need, kept with the settings |
 | `Profile.Env` | nowhere; `Launch.Env` | process variables such as `DISABLE_AUTOUPDATER` or `LANG` |
 | `Auth` | nowhere; `Launch.SecretEnv` | the credential |
+| `Profile.SecretEnv` | nowhere; `Launch.SecretEnv` | other secrets, such as tokens MCP servers reference as `${NAME}` |
 
 `Launch.Env` is meant to be logged and persisted (a terminal runtime may
 store it), and settings files are files. Neither may hold a secret.
 `Render` rejects the credential variables (`ANTHROPIC_API_KEY`,
-`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`) in
-`Profile.Env`, and `CLAUDE_CONFIG_DIR`, which it sets from the layout. It
+`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`)
+and `CLAUDE_CONFIG_DIR`, which it sets from the layout, in `Profile.Env`
+and `Profile.SecretEnv`, and a name set in both with an `ErrConflict`. It
 does not inspect `Settings.Env`, so keeping credentials out of it is up to
 you. [Launching and secrets](launch.md) covers how other secrets reach the
 process.
@@ -221,7 +224,7 @@ The rules, per field:
 - `StrictMCP`, `NoFileSettings` and `ReplaceSystemPrompt` are true if any
   profile sets them.
 - A non-nil `SettingSources` and a non-zero `Auth` replace earlier ones.
-- `Env` merges per key; `State` merges like JSON objects.
+- `Env` and `SecretEnv` merge per key; `State` merges like JSON objects.
 
 Merging never removes anything: an overlay cannot drop a deny rule or turn
 `StrictMCP` back off. When you need that, merge and then edit the result,

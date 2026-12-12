@@ -83,19 +83,20 @@ through the process environment, so it never lands in a file, a command
 line or a log:
 
 ```go
-b, err := p.Render(layout)
-if err != nil {
-    return err
+p.MCP.Servers["tracker"] = settings.MCPServer{
+    Command: "tracker-mcp",
+    Env:     map[string]string{"TOKEN": "${TRACKER_TOKEN}"},
 }
-// SecretEnv holds only Auth's variables after Render, and is nil without an Auth.
-if b.Launch.SecretEnv == nil {
-    b.Launch.SecretEnv = map[string]string{}
-}
-b.Launch.SecretEnv["TRACKER_TOKEN"] = trackerToken
+p.SecretEnv = settings.Secrets{"TRACKER_TOKEN": trackerToken}
 ```
 
-`Launch.Command` and `Launch.Environ` pass `SecretEnv` like `Env`, and a
-printed `Launch` redacts it. Do not put the value in `Profile.Env` instead:
+`Render` puts `Profile.SecretEnv` into `Launch.SecretEnv`, next to the
+`Auth` credential, and checks the names like `Auth`'s: a credential
+variable, `CLAUDE_CONFIG_DIR` or a name also in `Profile.Env` is an
+`ErrConflict`. `Launch.Command` and `Launch.Environ` pass `SecretEnv` like
+`Env`, and a printed `Profile`, `Secrets` or `Launch` redacts the values.
+`Launch.SecretEnv` is never nil, so a secret known only after `Render` can
+be added to it directly. Do not put the value in `Profile.Env` instead:
 `Launch.Env` is meant to be logged and persisted. See
 [Launching and secrets](launch.md).
 

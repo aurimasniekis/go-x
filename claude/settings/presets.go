@@ -135,8 +135,8 @@ func CommandKeys() []string {
 // by name or path; ClaudeMD and SystemPrompt are joined with a blank
 // line; AddDirs and PluginDirs are concatenated without duplicates;
 // boolean flags are set if any profile sets them; a non-nil
-// SettingSources and a non-zero Auth replace earlier ones; Env merges
-// per key; State merges like JSON objects.
+// SettingSources and a non-zero Auth replace earlier ones; Env and
+// SecretEnv merge per key; State merges like JSON objects.
 //
 // The inputs are not modified. The result shares no memory with them,
 // except values inside Agent, Skill and Command Frontmatter maps.
@@ -179,6 +179,7 @@ func MergeProfiles(base Profile, overlays ...Profile) Profile {
 			out.Auth = p.Auth
 		}
 		out.Env = mergeMap(out.Env, p.Env)
+		out.SecretEnv = mergeMap(out.SecretEnv, p.SecretEnv)
 	}
 	return out
 }

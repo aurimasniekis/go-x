@@ -540,3 +540,29 @@ func ExampleAuth() {
 	// 0 2
 	// true
 }
+
+// Secrets other than the credential, such as an MCP server's token, go
+// in Profile.SecretEnv: the configuration references them as ${NAME},
+// and Render delivers the values through Launch.SecretEnv only. Printing
+// Secrets redacts the values.
+func ExampleSecrets() {
+	p := settings.Profile{
+		MCP: settings.MCPConfig{Servers: map[string]settings.MCPServer{
+			"tracker": {Command: "/usr/local/bin/tracker-mcp", Env: map[string]string{"TOKEN": "${TRACKER_TOKEN}"}},
+		}},
+		SecretEnv: settings.Secrets{"TRACKER_TOKEN": "token-from-a-secret-store"},
+	}
+	b, err := p.Render(settings.Layout{ConfigDir: "/srv/run/claude"})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	mcp, _ := b.Config.ReadFile("launch/mcp.json")
+	fmt.Println(strings.Contains(string(mcp), "token-from-a-secret-store"))
+	fmt.Println(p.SecretEnv)
+	fmt.Println(b.Launch.SecretEnv["TRACKER_TOKEN"] != "")
+	// Output:
+	// false
+	// settings.Secrets{TRACKER_TOKEN:<redacted>}
+	// true
+}

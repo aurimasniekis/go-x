@@ -15,7 +15,8 @@
   },
   "files": {},
   "secretEnv": {
-    "ANTHROPIC_API_KEY": "\u003credacted\u003e"
+    "ANTHROPIC_API_KEY": "\u003credacted\u003e",
+    "BRIDGE_TOKEN": "\u003credacted\u003e"
   },
   "unset": [
     "ANTHROPIC_API_KEY",

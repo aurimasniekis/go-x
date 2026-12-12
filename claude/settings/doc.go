@@ -57,8 +57,9 @@
 // [CommandKeys] with [StripKeys] removes command-running keys that a
 // session planted in settings.json.
 //
-// Credentials go only to [Launch.SecretEnv]: never into a file or onto a
-// command line. [Auth] and [Launch] redact them when printed or logged.
+// Credentials ([Auth]) and other secrets (Profile.SecretEnv) go only to
+// [Launch.SecretEnv]: never into a file or onto a command line. [Auth],
+// [Secrets] and [Launch] redact them when printed or logged.
 //
 // # Writing files
 //

@@ -3,6 +3,7 @@ package settings
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"path"
 	"slices"
@@ -67,7 +68,8 @@ type ProjectScope struct {
 //
 // The zero Profile renders an empty config tree and a Launch that only
 // sets CLAUDE_CONFIG_DIR. A Profile is not safe for concurrent mutation.
-// Encoding a Profile as JSON leaves out Auth.
+// Encoding a Profile as JSON leaves out Auth and SecretEnv, and printing
+// one redacts their values.
 type Profile struct {
 	// User is the user scope, written to the config directory.
 	User Scope
@@ -111,7 +113,38 @@ type Profile struct {
 	// file. Credentials belong in Auth, and CLAUDE_CONFIG_DIR is set by
 	// Render.
 	Env map[string]string
+	// SecretEnv adds secret environment variables other than the
+	// credential, such as the tokens MCP servers reference as ${NAME}.
+	// Like Auth, they go to Launch.SecretEnv only. The credential
+	// variables belong in Auth, CLAUDE_CONFIG_DIR is set by Render, and
+	// a name must not also be in Env ([ErrConflict]).
+	SecretEnv Secrets `json:"-"`
 }
+
+// Secrets are environment variables that hold secrets, by name.
+// String, GoString and LogValue redact every value, so Secrets are safe
+// to print and log.
+type Secrets map[string]string
+
+// String returns the names, sorted, with their values redacted.
+func (s Secrets) String() string {
+	var b strings.Builder
+	b.WriteString("settings.Secrets{")
+	for i, k := range sortedKeys(s) {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(k + ":<redacted>")
+	}
+	b.WriteString("}")
+	return b.String()
+}
+
+// GoString is like String, so %#v redacts too.
+func (s Secrets) GoString() string { return s.String() }
+
+// LogValue returns the names without their values.
+func (s Secrets) LogValue() slog.Value { return slog.StringValue(s.String()) }
 
 // Layout says where the configuration lives on the target: absolute,
 // clean slash paths (package path, not path/filepath), so a profile can
@@ -190,7 +223,9 @@ func WithInlineFlags() RenderOption {
 // Launch.Args holds, in order: --settings, --setting-sources,
 // --mcp-config, --strict-mcp-config, the system prompt flag, --add-dir
 // and --plugin-dir. Launch.Env sets CLAUDE_CONFIG_DIR plus p.Env;
-// Launch.SecretEnv holds p.Auth; Launch.Unset drops the markers of an
+// Launch.SecretEnv holds p.SecretEnv and p.Auth. Both maps are never
+// nil, so variables can be added after Render. Launch.Unset drops the
+// markers of an
 // enclosing Claude Code session and, when p.Auth is set, inherited
 // credential and provider variables.
 //
@@ -313,7 +348,9 @@ func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
 
 	maps.Copy(launch.Env, p.Env)
 	launch.Env["CLAUDE_CONFIG_DIR"] = l.ConfigDir
-	launch.SecretEnv = p.Auth.env()
+	launch.SecretEnv = map[string]string{}
+	maps.Copy(launch.SecretEnv, p.SecretEnv)
+	maps.Copy(launch.SecretEnv, p.Auth.env())
 	launch.Unset = sessionMarkers()
 	if !p.Auth.empty() {
 		launch.Unset = append(launch.Unset, credentialVars()...)
@@ -383,14 +420,32 @@ func (p *Profile) validate(ps *problems) {
 	p.State.validate(ps, "state")
 	p.Auth.validate(ps, "auth")
 	checkEnv(ps, "env", p.Env)
-	for _, k := range sortedKeys(p.Env) {
-		if k == "CLAUDE_CONFIG_DIR" {
-			ps.addf(field("env", k), ErrConflict, "set by Render from Layout.ConfigDir")
-		}
-		if slices.Contains(credentialVars()[:4], k) {
-			ps.addf(field("env", k), ErrConflict, "credentials belong in Auth, which keeps them out of persisted environment")
+	checkReserved(ps, "env", p.Env)
+	checkEnv(ps, "secretEnv", p.SecretEnv)
+	checkReserved(ps, "secretEnv", p.SecretEnv)
+	for _, k := range sortedKeys(p.SecretEnv) {
+		if _, dup := p.Env[k]; dup {
+			ps.addf(field("secretEnv", k), ErrConflict, "also set in Env")
 		}
 	}
+}
+
+// checkReserved reports the environment names Render sets itself: the
+// credential variables, which belong in Auth, and CLAUDE_CONFIG_DIR.
+func checkReserved(ps *problems, at string, env map[string]string) {
+	for _, k := range sortedKeys(env) {
+		if k == "CLAUDE_CONFIG_DIR" {
+			ps.addf(field(at, k), ErrConflict, "set by Render from Layout.ConfigDir")
+		}
+		if isCredentialVar(k) {
+			ps.addf(field(at, k), ErrConflict, "credentials belong in Auth, which keeps them out of persisted environment")
+		}
+	}
+}
+
+// isCredentialVar reports whether k is one of the variables Auth sets.
+func isCredentialVar(k string) bool {
+	return slices.Contains(credentialVars()[:4], k)
 }
 
 // validate reports problems with s at path at.

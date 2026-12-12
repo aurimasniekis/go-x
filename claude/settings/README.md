@@ -42,6 +42,7 @@ p := settings.MergeProfiles(
             "tracker": {Command: "tracker-mcp", Env: map[string]string{"TOKEN": "${TRACKER_TOKEN}"}},
         }},
         StrictMCP: true,
+        SecretEnv: settings.Secrets{"TRACKER_TOKEN": trackerToken}, // for ${TRACKER_TOKEN}
         Auth:      settings.Auth{OAuthToken: token}, // only ever in SecretEnv
     },
 )

@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,6 +42,7 @@ func goldenCases() []struct {
 		SystemPrompt:        "You are the mind.\n",
 		ReplaceSystemPrompt: true,
 		Auth:                settings.Auth{APIKey: "sk-test"},
+		SecretEnv:           settings.Secrets{"BRIDGE_TOKEN": "bridge-test"},
 	}
 
 	// The shape of an interactive run in a terminal (spaceman's herdr
@@ -204,7 +208,7 @@ func TestRenderSecretsStayOutOfFilesAndArgs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, secret := range []string{"sk-test", "oauth-test"} {
+		for _, secret := range []string{"sk-test", "oauth-test", "bridge-test"} {
 			for _, a := range b.Launch.Args {
 				if strings.Contains(a, secret) {
 					t.Errorf("%s: secret in args", tc.name)
@@ -267,6 +271,10 @@ func TestRenderErrors(t *testing.T) {
 		{name: "env config dir", p: settings.Profile{Env: map[string]string{"CLAUDE_CONFIG_DIR": "/x"}}, wantErr: settings.ErrConflict, wantPath: "env.CLAUDE_CONFIG_DIR"},
 		{name: "env credential", p: settings.Profile{Env: map[string]string{"ANTHROPIC_API_KEY": "x"}}, wantErr: settings.ErrConflict, wantPath: "env.ANTHROPIC_API_KEY"},
 		{name: "env name", p: settings.Profile{Env: map[string]string{"": "x"}}, wantErr: settings.ErrInvalid, wantPath: `env[""]`},
+		{name: "secret env credential", p: settings.Profile{SecretEnv: settings.Secrets{"CLAUDE_CODE_OAUTH_TOKEN": "x"}}, wantErr: settings.ErrConflict, wantPath: "secretEnv.CLAUDE_CODE_OAUTH_TOKEN"},
+		{name: "secret env config dir", p: settings.Profile{SecretEnv: settings.Secrets{"CLAUDE_CONFIG_DIR": "/x"}}, wantErr: settings.ErrConflict, wantPath: "secretEnv.CLAUDE_CONFIG_DIR"},
+		{name: "secret env in env", p: settings.Profile{Env: map[string]string{"TOKEN": "a"}, SecretEnv: settings.Secrets{"TOKEN": "b"}}, wantErr: settings.ErrConflict, wantPath: "secretEnv.TOKEN"},
+		{name: "secret env name", p: settings.Profile{SecretEnv: settings.Secrets{"A=B": "x"}}, wantErr: settings.ErrInvalid, wantPath: `secretEnv["A=B"]`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -357,6 +365,52 @@ func TestRenderAllowUnknown(t *testing.T) {
 	b, err := zero.Render(layout, settings.AllowUnknown())
 	if err != nil || b.Warnings != nil {
 		t.Fatalf("Warnings without AllowUnknown = %v, %v", b.Warnings, err)
+	}
+}
+
+func TestRenderSecretEnv(t *testing.T) {
+	t.Parallel()
+	layout := settings.Layout{ConfigDir: "/cfg"}
+	var zero settings.Profile
+	b, err := zero.Render(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Launch.Env == nil || b.Launch.SecretEnv == nil || len(b.Launch.SecretEnv) != 0 {
+		t.Fatalf("zero profile: Env = %v, SecretEnv = %v; want non-nil, SecretEnv empty", b.Launch.Env, b.Launch.SecretEnv)
+	}
+	b.Launch.SecretEnv["LATE"] = "added after Render" // must not panic
+
+	p := settings.MergeProfiles(
+		settings.Profile{SecretEnv: settings.Secrets{"TRACKER_TOKEN": "old", "BRIDGE_TOKEN": "bridge"}},
+		settings.Profile{SecretEnv: settings.Secrets{"TRACKER_TOKEN": "tracker"}, Auth: settings.Auth{APIKey: "key"}},
+	)
+	b, err = p.Render(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"TRACKER_TOKEN": "tracker", "BRIDGE_TOKEN": "bridge", "ANTHROPIC_API_KEY": "key"}
+	if !maps.Equal(b.Launch.SecretEnv, want) {
+		t.Fatalf("SecretEnv = %v, want %v", b.Launch.SecretEnv, want)
+	}
+	if _, set := b.Launch.Env["TRACKER_TOKEN"]; set {
+		t.Fatal("secret in Env")
+	}
+
+	// Printing, logging and encoding a Profile keep the values out.
+	var logged bytes.Buffer
+	slog.New(slog.NewTextHandler(&logged, nil)).Info("profile", "secrets", p.SecretEnv)
+	data, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{fmt.Sprint(p), fmt.Sprintf("%+v", p), fmt.Sprintf("%#v", p), b.Launch.String(), logged.String(), string(data)} {
+		if strings.Contains(out, "tracker") || strings.Contains(out, "bridge") {
+			t.Errorf("secret value printed: %s", out)
+		}
+	}
+	if got := p.SecretEnv.String(); got != "settings.Secrets{BRIDGE_TOKEN:<redacted> TRACKER_TOKEN:<redacted>}" {
+		t.Errorf("String = %q", got)
 	}
 }
 
