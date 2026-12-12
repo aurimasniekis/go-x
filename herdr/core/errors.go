@@ -36,8 +36,7 @@ var (
 
 	// ErrEndpoint reports an unusable endpoint: an hc-tcp1 record that is
 	// malformed or fails its ownership and mode checks, a symbolic link
-	// to something other than a socket, an unreadable config.toml, or a
-	// failed loopback handshake.
+	// to something other than a socket, or a failed loopback handshake.
 	ErrEndpoint = errors.New("core: bad endpoint")
 
 	// ErrNotRunning reports that no core listens at the endpoint. Dial and
