@@ -53,11 +53,18 @@ type Scope struct {
 // ProjectScope is the configuration of a project directory
 // ([Layout.WorkDir]). Its Scope files go under .claude/, except ClaudeMD,
 // which becomes CLAUDE.md at the project root.
+//
+// Project files are written whole and owned by [Apply]: a ClaudeMD or MCP
+// replaces a CLAUDE.md or .mcp.json the repository tracks, and dropping
+// it later deletes the file. Settings and LocalSettings set their
+// top-level keys only, but each replaces the repository's value of that
+// key whole: a Permissions here replaces the project's permissions
+// object rather than adding rules to it.
 type ProjectScope struct {
 	Scope
 	// LocalSettings becomes .claude/settings.local.json ([ApplyOwnKeys]).
 	LocalSettings *Settings
-	// MCP becomes .mcp.json, replacing it. Nil writes none.
+	// MCP becomes .mcp.json, replacing the repository's. Nil writes none.
 	MCP *MCPConfig
 }
 
@@ -82,14 +89,18 @@ type Profile struct {
 	// MCP becomes launch/mcp.json and is passed with --mcp-config, unless
 	// it is empty.
 	MCP MCPConfig
-	// StrictMCP passes --strict-mcp-config: only MCP servers from MCP
-	// load.
+	// StrictMCP passes --strict-mcp-config: MCP servers from settings
+	// and .mcp.json files do not load, only those from MCP. Plugins
+	// installed in the config directory still load; use a new ConfigDir
+	// to keep them out.
 	StrictMCP bool
 	// SettingSources passes --setting-sources with these scopes. Nil
 	// leaves the flag out (all scopes load).
 	SettingSources []SettingSource
 	// NoFileSettings passes --setting-sources "": no user, project or
-	// local settings file loads. It conflicts with SettingSources.
+	// local settings file loads. It conflicts with SettingSources. It
+	// does not isolate the launch: plugins installed in the config
+	// directory still load, so use a new ConfigDir for that.
 	NoFileSettings bool
 	// SystemPrompt becomes launch/system-prompt.md, appended to the
 	// default system prompt (--append-system-prompt-file).

@@ -83,7 +83,13 @@ then `--` and the prompt.
 `Apply` keeps what Claude Code writes itself. It sets only its own keys in
 `settings.json`, merges into `.claude.json`, and records what it owns in
 `launch/manifest.json`, so a later profile that drops an agent or a
-setting removes it and nothing else. Add `settings.StripKeys(settings.CommandKeys()...)`
+setting removes it and nothing else. An owned key is owned whole: a
+profile that sets `permissions` replaces the entire `permissions` object,
+including rules Claude Code added. Project files overwrite the
+repository's: a project `ClaudeMD` or `MCP` replaces a tracked `CLAUDE.md`
+or `.mcp.json`, and dropping it later deletes the file. With a `WorkDir`,
+apply `b.Project` to it too, even for a profile without a `Project`, so
+that what an earlier one wrote there is removed. Add `settings.StripKeys(settings.CommandKeys()...)`
 to remove command-running keys a session may have planted, and
 `settings.ProtectRules(layout)` to deny the file tools edits to the next
 launch's configuration.

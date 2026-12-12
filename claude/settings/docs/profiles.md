@@ -55,7 +55,11 @@ persistence and who else writes the file:
 - **`Project.Settings`** becomes `<work>/.claude/settings.json`, usually a
   file checked into the repository; **`Project.LocalSettings`** becomes
   `.claude/settings.local.json`, the uncommitted one. Both are written with
-  owned keys like the user file.
+  owned keys like the user file, so each key the profile sets replaces the
+  repository's value of it whole: a `Permissions` here replaces the
+  project's own rules instead of adding to them. To add rules to a
+  repository's, use `Session`. See
+  [Writing the configuration](apply.md#project-trees).
 
 Claude Code ignores some keys outside user, managed and `--settings` scope,
 so a repository cannot grant them to itself. Put these in `Session` or
@@ -75,7 +79,15 @@ To keep the files already on the target out of a launch, limit the scopes
 Claude Code loads. `SettingSources` passes `--setting-sources` with the
 scopes you list; `NoFileSettings` passes an empty list, so no user, project
 or local settings file loads and only `Session` applies. Setting both is an
-`ErrConflict`. A fully isolated print-mode run looks like this:
+`ErrConflict`.
+
+These flags limit settings files and MCP servers, not everything in the
+config directory: plugins installed there still load with
+`--setting-sources ""` and `--strict-mcp-config` (checked against Claude
+Code 2.1.346). For a run that sees nothing from earlier sessions, render
+and apply the profile to a new, empty `ConfigDir`, such as one from
+`Host.MkdirTemp` (see [Writing the configuration](apply.md)), and add the
+flags on top. A print-mode run shaped like that looks like this:
 
 ```go
 p := settings.Profile{
@@ -84,8 +96,8 @@ p := settings.Profile{
         Permissions:     &settings.Permissions{DefaultMode: settings.ModeDontAsk},
     },
     NoFileSettings:      true,
-    MCP:                 mcp,  // only these servers...
-    StrictMCP:           true, // ...and no others
+    MCP:                 mcp,  // these servers...
+    StrictMCP:           true, // ...and none from settings or .mcp.json
     SystemPrompt:        "You are the planner.",
     ReplaceSystemPrompt: true,
     Auth:                settings.Auth{APIKey: apiKey},

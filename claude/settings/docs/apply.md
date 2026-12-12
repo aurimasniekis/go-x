@@ -113,11 +113,18 @@ applying a changed profile converges:
 
 Two consequences to plan for:
 
-- Owning a key means owning all of it. If the profile sets `permissions`
-  in the user `settings.json`, the whole `permissions` object is the
-  profile's on every Apply, and rules Claude Code added there are replaced.
+- Owning a key means owning all of it. Keys are top-level, and their
+  values are not merged: if the profile sets `permissions` in the user
+  `settings.json`, the whole `permissions` object is the profile's on
+  every Apply, and rules Claude Code or a person added there (an "always
+  allow" answer, for example) are replaced. The same holds for `hooks`,
+  `env`, `sandbox` and every other object, and for a project's
+  `.claude/settings.json`, where the repository's own `permissions` are
+  replaced by the profile's, not added to. When the profile drops the key,
+  Apply removes it, and the repository's value does not come back.
   Settings you want Claude Code to extend belong in `Session`, which it
-  never writes.
+  never writes; settings to add to a repository's belong in `Session`,
+  which Claude Code layers over the project file.
 - `.claude.json` is merged, never pruned. A trusted directory stays trusted
   after the profile drops it; edit the file yourself to revoke it.
 
@@ -147,6 +154,18 @@ profile wrote to, an empty tree writes nothing. Without a `WorkDir`,
 `Apply` refuses a nil tree with an error wrapping `ErrInvalid`: a tree
 knows which manifest it uses, a nil one does not, and the config tree's
 manifest path in a work directory would leave the project files behind.
+
+Project files overwrite what the repository tracks. `ClaudeMD` becomes
+`CLAUDE.md` at the project root and `MCP` becomes `.mcp.json`, both
+written whole: a repository's own `CLAUDE.md` or `.mcp.json` is replaced,
+shows up as modified in `git status`, and is deleted once a later profile
+drops the field. The same goes for `Files`, rules, agents, commands and
+skills at a path the repository already has. In a checked-out repository,
+prefer the user scope and `Profile.MCP`, or a work directory that is not
+someone's checkout. `.claude/settings.json` and
+`.claude/settings.local.json` are owned-keys files: their other keys stay,
+but each top-level key the profile sets replaces the repository's value of
+that key whole (see below).
 
 ## Hardening against the session
 

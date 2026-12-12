@@ -33,7 +33,8 @@ func goldenCases() []struct {
 		"bridge": {Type: settings.TransportStdio, Command: "/usr/local/bin/bridge", Args: []string{"serve"}, Env: map[string]string{"TOKEN": "${BRIDGE_TOKEN}"}}, //nolint:gosec // a placeholder variable reference, not a credential
 	}}
 
-	// The shape of a fully isolated -p run (rust-wisp's "mind").
+	// The shape of a -p run that loads no settings files or other MCP
+	// servers (rust-wisp's "mind"); plugins need a fresh ConfigDir too.
 	headless := settings.Profile{
 		Session:             &settings.Settings{DisableAllHooks: new(true), Permissions: &settings.Permissions{DefaultMode: settings.ModeDontAsk}},
 		NoFileSettings:      true,

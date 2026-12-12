@@ -28,9 +28,11 @@ p := settings.Profile{
 - **`Profile.MCP`** is written to `launch/mcp.json` in the config
   directory and passed with `--mcp-config`. These servers load without a
   prompt. An empty `MCP` writes no file and passes no flag.
-- **`StrictMCP`** passes `--strict-mcp-config`, so only the `--mcp-config`
-  servers load. Use it whenever the target may have servers configured
-  that this launch should not see.
+- **`StrictMCP`** passes `--strict-mcp-config`, so servers from settings
+  and `.mcp.json` files do not load, only the `--mcp-config` ones. Use it
+  whenever the target may have servers configured that this launch should
+  not see. Plugins installed in the config directory still load; a new,
+  empty `ConfigDir` keeps them out.
 - **`Project.MCP`** becomes `.mcp.json` at the project root, replacing the
   file. Claude Code treats project servers as untrusted: they are listed as
   pending and never started until approved. Approve them with
