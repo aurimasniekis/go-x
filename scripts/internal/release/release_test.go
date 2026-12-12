@@ -247,6 +247,16 @@ func TestCheck(t *testing.T) {
 			},
 		},
 		{
+			name: "failing test shows its output",
+			mutate: func(f *repotest.Fixture) {
+				f.Write("ulid/fail_test.go", "package ulid\n\nimport \"testing\"\n\nfunc TestBoom(t *testing.T) { t.Fatal(\"boom-marker\") }\n")
+				f.Write("ulid/CHANGELOG.md", "# Changelog\n\n## [0.1.1](https://example.com) (2026-12-12)\n")
+				f.Commit("test(ulid): add a failing test")
+			},
+			version: "0.1.1",
+			want:    []string{"✗ go test -race (GOWORK=off)", "boom-marker", "--- FAIL: TestBoom", "1 check(s) failed"},
+		},
+		{
 			name:    "version not greater",
 			mutate:  func(*repotest.Fixture) {},
 			version: "0.1.0",
