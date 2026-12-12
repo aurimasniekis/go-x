@@ -142,7 +142,12 @@ res, err := client.Run(ctx, "Review the change",
   `WithConfigFS` counts.
 - **Setting sources.** Settings in the uploaded directory are user
   settings. `WithSettingSources(headless.SourceUser)` loads only those,
-  so project files in the workspace cannot change how claude behaves.
+  so the workspace's `.claude/settings.json` and
+  `.claude/settings.local.json` are not loaded. Setting sources select
+  settings files only: plugins installed in the configuration directory
+  load whatever the sources, which is why a fresh `WithConfigFS` upload,
+  not `WithSettingSources()`, is what keeps the target's own
+  configuration out of a run.
 - **What can be copied.** Regular files and directories only: a symbolic
   link in the file system fails the upload before anything is written.
 - **Errors.** Upload errors are returned by `Run`, `Query` and `Start`;
