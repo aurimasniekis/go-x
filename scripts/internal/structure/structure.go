@@ -96,8 +96,8 @@ func (c *checker) checkModuleFiles(context.Context) error {
 		if !isLib {
 			continue
 		}
-		if want := c.m.ImportPath(dir); f.Module == nil || f.Module.Mod.Path != want {
-			c.addf("%s/go.mod: module path must be %s", dir, want)
+		if f.Module == nil || !c.m.IsModulePath(dir, f.Module.Mod.Path) {
+			c.addf("%s/go.mod: module path must be %s (or %s/vN for major version N >= 2)", dir, c.m.ImportPath(dir), c.m.ImportPath(dir))
 		}
 		if f.Go == nil || f.Go.Version != c.m.Go {
 			c.addf("%s/go.mod: go directive must be %s (the version in %s)", dir, c.m.Go, repo.ManifestFile)

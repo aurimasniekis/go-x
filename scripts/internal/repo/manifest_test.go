@@ -184,3 +184,31 @@ func TestFindRoot(t *testing.T) {
 		t.Errorf("FindRoot(empty) error = %v, want ErrNoManifest", err)
 	}
 }
+
+func TestModulePaths(t *testing.T) {
+	t.Parallel()
+	m := &repo.Manifest{Root: "example.com/x", Modules: []repo.Module{{Name: "llm"}}}
+	for p, want := range map[string]bool{
+		"example.com/x/llm": true, "example.com/x/llm/v2": true, "example.com/x/llm/v12": true,
+		"example.com/x/llm/v1": false, "example.com/x/llm/v02": false, "example.com/x/llm/x": false,
+		"example.com/x/llmx": false, "example.com/x/web": false,
+	} {
+		if got := m.IsModulePath("llm", p); got != want {
+			t.Errorf("IsModulePath(llm, %q) = %v, want %v", p, got, want)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "llm"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "llm", "go.mod"), []byte("module example.com/x/llm/v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.ImportPath("llm"); got != "example.com/x/llm" {
+		t.Errorf("ImportPath before ResolvePaths = %q", got)
+	}
+	m.ResolvePaths(dir)
+	if got := m.ImportPath("llm"); got != "example.com/x/llm/v2" {
+		t.Errorf("ImportPath after ResolvePaths = %q", got)
+	}
+}

@@ -151,7 +151,7 @@ func TestCheck(t *testing.T) {
 			},
 			want: []string{
 				"web/go.mod: go directive must be 1.27.0 (the version in modules.json)",
-				"web/go.mod: module path must be example.com/x/web",
+				"web/go.mod: module path must be example.com/x/web (or example.com/x/web/vN for major version N >= 2)",
 				"web/go.mod: toolchain lines are not allowed in library modules",
 			},
 		},

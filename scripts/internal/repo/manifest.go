@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -62,6 +63,10 @@ type Manifest struct {
 	// Tooling lists slash-separated directories (path.Match patterns) that
 	// hold non-library modules: never released, exempt from tier rules.
 	Tooling []string `json:"tooling"`
+
+	// paths holds module paths read from go.mod by ResolvePaths, which
+	// differ from Root/name for major versions 2 and up (name/v2).
+	paths map[string]string
 }
 
 // ErrNoManifest is returned by FindRoot when no manifest is found.
@@ -138,8 +143,41 @@ func (m *Manifest) Module(name string) (Module, bool) {
 	return Module{}, false
 }
 
-// ImportPath returns the import path of the named module.
-func (m *Manifest) ImportPath(name string) string { return m.Root + "/" + name }
+// ImportPath returns the module path of the named module: the path from
+// its go.mod if ResolvePaths has read it, otherwise Root/name.
+func (m *Manifest) ImportPath(name string) string {
+	if p, ok := m.paths[name]; ok {
+		return p
+	}
+	return m.Root + "/" + name
+}
+
+// ResolvePaths reads the module path of every library module from its
+// go.mod, so ImportPath reflects major version suffixes. Modules without a
+// readable go.mod keep the default path.
+func (m *Manifest) ResolvePaths(root string) {
+	m.paths = make(map[string]string, len(m.Modules))
+	for _, mod := range m.Modules {
+		f, err := ReadModFile(filepath.Join(root, mod.Name))
+		if err == nil && f.Module != nil {
+			m.paths[mod.Name] = f.Module.Mod.Path
+		}
+	}
+}
+
+// IsModulePath reports whether p is a valid module path for the named
+// module: Root/name, or Root/name/vN for a major version N >= 2.
+func (m *Manifest) IsModulePath(name, p string) bool {
+	rest, ok := strings.CutPrefix(p, m.Root+"/"+name)
+	if !ok {
+		return false
+	}
+	if rest == "" {
+		return true
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(rest, "/v"))
+	return strings.HasPrefix(rest, "/v") && err == nil && n >= 2 && rest == "/v"+strconv.Itoa(n)
+}
 
 // SiblingOf reports which library module an import path belongs to, if any.
 // Major version suffixes are part of the path (name/v2), so the module name
