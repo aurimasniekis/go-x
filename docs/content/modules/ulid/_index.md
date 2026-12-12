@@ -78,8 +78,8 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/uli
 
 ## Guides and examples
 
+- [Typed IDs for your domain](typed-ids.md)
+- [JSON and SQL](storage.md)
 - [Monotonic generation and deterministic tests](generator.md)
 - [Parsing and errors](parsing.md)
-- [JSON and SQL](storage.md)
-- [Typed IDs for your domain](typed-ids.md)
 - [Examples](examples.md): every runnable example, with its output
