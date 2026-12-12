@@ -50,7 +50,25 @@ it in unrelated text, so register real secrets only.
 | `{"api_key":"abc"}` | `{"api_key":"[REDACTED]"}` |
 | a JSON Web Token | `[REDACTED]` |
 | a PEM private key block, even without its END line | `[REDACTED]` |
-| `token_count=3`, `status_code=200` | unchanged |
+| `password="a b" token='x'`, `password=%q` output | `password="[REDACTED]" token='[REDACTED]'` |
+| `Authorization: Token abc`, `Cookie: a=b`, `X-Api-Key: abc` (header lines, rest of the line) | `Authorization: Token [REDACTED]`, `Cookie: [REDACTED]`, `X-Api-Key: [REDACTED]` |
+| `postgres://u:p@ss@host/db` (password up to the last `@`) | `postgres://u:[REDACTED]@host/db` |
+| `AKIA` + 16 characters | `AKIA[REDACTED]` |
+| `token_count=3`, `status_code=200`, `Basic authentication failed` | unchanged |
+
+## What Text does not cover
+
+- `key: value` and `key = value` with spaces are masked only for the header
+  names above (`Authorization`, `Proxy-Authorization`, `Cookie`,
+  `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`); `password: hunter2` in prose is
+  not. Log structured attributes (they are masked by key) or register the
+  secret with `Add`.
+- A bare `Basic <credential>` is masked only when the credential is padded
+  with `=` or at least 16 characters long; inside an `Authorization` header
+  every length is masked.
+- URL userinfo is matched up to the last `@` before `/`, `?`, `#` or white
+  space. A password containing `/`, `?` or `#` (invalid unencoded) is not
+  matched.
 
 ## Add your own patterns
 

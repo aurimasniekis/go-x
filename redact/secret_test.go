@@ -2,8 +2,11 @@ package redact_test
 
 import (
 	"bytes"
+	"encoding"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"testing"
@@ -80,6 +83,109 @@ func TestSecretEncoding(t *testing.T) {
 			t.Errorf("slog output leaks or lacks placeholder: %s", out)
 		}
 	}
+}
+
+type holder struct {
+	user string
+	pw   redact.Secret[string]
+}
+
+type outer struct {
+	Name  string
+	inner holder
+	ptr   *holder
+}
+
+func TestSecretUnexportedField(t *testing.T) {
+	t.Parallel()
+	s := redact.NewSecret(hidden)
+	h := holder{user: "alice", pw: s}
+	o := outer{Name: "n", inner: h, ptr: &h}
+	tests := []struct {
+		name string
+		got  string
+	}{
+		{"v", fmt.Sprintf("%v", h)},
+		{"plus v", fmt.Sprintf("%+v", h)},
+		{"sharp v", fmt.Sprintf("%#v", h)},
+		{"pointer to struct", fmt.Sprintf("%+v", &h)},
+		{"nested plus v", fmt.Sprintf("%+v", o)},
+		{"nested sharp v", fmt.Sprintf("%#v", o)},
+		{"p on secret", fmt.Sprintf("%p", s)},
+		{"slice", fmt.Sprintf("%+v", []holder{h})},
+		{"map", fmt.Sprintf("%#v", map[string]holder{"k": h})},
+		{"slog text", slogOut(slog.NewTextHandler, "cfg", h)},
+		{"slog text nested", slogOut(slog.NewTextHandler, "cfg", o)},
+		{"slog json", slogOut(slog.NewJSONHandler, "cfg", h)},
+		{"slog json nested", slogOut(slog.NewJSONHandler, "cfg", o)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if strings.Contains(tt.got, hidden) {
+				t.Errorf("output leaks the secret: %s", tt.got)
+			}
+		})
+	}
+}
+
+func slogOut[H slog.Handler](newHandler func(io.Writer, *slog.HandlerOptions) H, key string, v any) string {
+	var buf bytes.Buffer
+	slog.New(newHandler(&buf, nil)).Info("m", key, v)
+	return buf.String()
+}
+
+func TestSecretZeroUnexported(t *testing.T) {
+	t.Parallel()
+	var h holder
+	if got := fmt.Sprintf("%+v %v", h, h.pw); strings.Contains(got, "panic") {
+		t.Errorf("zero value prints badly: %s", got)
+	}
+	if h.pw.Reveal() != "" {
+		t.Error("zero Secret reveals a value")
+	}
+	if got := h.pw.String(); got != redact.Redacted {
+		t.Errorf("String = %q", got)
+	}
+}
+
+type textValue struct{ s string }
+
+func (v *textValue) UnmarshalText(b []byte) error {
+	if len(b) == 0 {
+		return errors.New("empty")
+	}
+	v.s = strings.ToUpper(string(b))
+	return nil
+}
+
+func TestSecretUnmarshalText(t *testing.T) {
+	t.Parallel()
+	var s redact.Secret[string]
+	if err := s.UnmarshalText([]byte(hidden)); err != nil || s.Reveal() != hidden {
+		t.Errorf("string: %q, %v", s.Reveal(), err)
+	}
+	var b redact.Secret[[]byte]
+	in := []byte("abc")
+	if err := b.UnmarshalText(in); err != nil {
+		t.Fatal(err)
+	}
+	in[0] = 'z'
+	if string(b.Reveal()) != "abc" {
+		t.Errorf("bytes not copied: %q", b.Reveal())
+	}
+	var tv redact.Secret[textValue]
+	if err := tv.UnmarshalText([]byte("abc")); err != nil || tv.Reveal().s != "ABC" {
+		t.Errorf("TextUnmarshaler: %+v, %v", tv.Reveal(), err)
+	}
+	if err := tv.UnmarshalText(nil); err == nil {
+		t.Error("TextUnmarshaler error not returned")
+	}
+	var n redact.Secret[int]
+	if err := n.UnmarshalText([]byte(hidden)); err == nil || strings.Contains(err.Error(), hidden) {
+		t.Errorf("unsupported type error = %v", err)
+	}
+	var _ encoding.TextUnmarshaler = &s
 }
 
 func TestSecretReveal(t *testing.T) {

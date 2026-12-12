@@ -31,7 +31,7 @@ func logAll(h slog.Handler, r *redact.Redactor) {
 		"token_count", 3,
 		"ttl_token", 2*time.Minute,
 		"otp", 123456,
-		"dsn", "postgres://app:registered-db-pass@db.example.com/app",
+		"upstream", "postgres://app:registered-db-pass@db.example.com/app",
 		"err", errors.New("auth failed for "+fake("ghp_", 36)),
 		"holder", tokenHolder{value: "Bearer " + fake("", 12)},
 		"list", []string{"ok", "registered-db-pass"},
@@ -93,13 +93,18 @@ func TestReplaceAttr(t *testing.T) {
 	t.Parallel()
 	r := redact.New()
 	errText := fmt.Errorf("wrap: %w", errors.New("plain failure"))
+	src := &slog.Source{Function: "f", File: "a.go", Line: 1}
 	tests := []struct {
 		name   string
 		groups []string
 		in     slog.Attr
 		want   slog.Value
 	}{
-		{"time passes", nil, slog.String(slog.TimeKey, "Bearer "+fake("", 12)), slog.StringValue("Bearer " + fake("", 12))},
+		{"time passes", nil, slog.Time(slog.TimeKey, time.Unix(0, 0).UTC()), slog.TimeValue(time.Unix(0, 0).UTC())},
+		{"time key with a string is masked", nil, slog.String(slog.TimeKey, "Bearer "+fake("", 12)), slog.StringValue("Bearer [REDACTED]")},
+		{"level key with a string is masked", nil, slog.String(slog.LevelKey, fake("ghp_", 24)), slog.StringValue("ghp_[REDACTED]")},
+		{"source key with a string is masked", nil, slog.String(slog.SourceKey, "postgres://u:pw12345@h/db"), slog.StringValue("postgres://u:[REDACTED]@h/db")},
+		{"source passes", nil, slog.Any(slog.SourceKey, src), slog.AnyValue(src)},
 		{"level passes", nil, slog.Any(slog.LevelKey, slog.LevelInfo), slog.AnyValue(slog.LevelInfo)},
 		{"message masked", nil, slog.String(slog.MessageKey, "password=x1"), slog.StringValue("password=[REDACTED]")},
 		{"message key in group", []string{"g"}, slog.String(slog.MessageKey, "password=x1"), slog.StringValue("password=[REDACTED]")},

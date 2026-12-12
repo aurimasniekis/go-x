@@ -30,7 +30,7 @@ The first rule that applies decides:
 | allowed | `WithAllowedKeys` | the key or its last segment; never sensitive | none |
 | exact | `WithExactKeys` | the key or its last segment; every value hidden | `otp`, `pin`, `jwt`, `code_verifier`, `client_assertion` |
 | suffix | `WithKeySuffixes` | the key, or `_` plus the suffix at its end | `token`, `auth`, `otp`, `totp`, `pin`, `signature`, `kek`, `dek`, `recovery_code`, `recovery_codes` |
-| fragment | `WithKeys` | anywhere in the key | `password`, `passwd`, `passphrase`, `secret`, `credential`, `private_key`, `privatekey`, `api_key`, `apikey`, `access_key`, `authorization`, `cookie` |
+| fragment | `WithKeys` | anywhere in the key | `password`, `passwd`, `passphrase`, `secret`, `credential`, `private_key`, `privatekey`, `api_key`, `apikey`, `access_key`, `authorization`, `cookie`, `session_id`, `sessionid`, `dsn`, `connection_string`, `database_url`, `signing_key`, `encryption_key`, `hmac_key`, `master_key`, `ssh_key` |
 
 Under suffix and fragment matches, numbers, booleans, durations and times
 stay visible (`token_count=3`, `password_set=true`), since such keys often
@@ -50,9 +50,11 @@ r := redact.New(redact.WithExactKeys("code"))
 (see [free text and errors](text.md)). The token prefixes cover common API
 keys and access tokens: `sk-`, Stripe (`sk_live_`, `rk_live_`, ...),
 GitHub (`ghp_`, `github_pat_`, ...), GitLab (`glpat-`), Slack (`xoxb-`,
-...), AWS access key IDs (`AKIA`, `ASIA`), Google API keys (`AIza`),
+...), Google API keys (`AIza`),
 Hugging Face (`hf_`), npm (`npm_`), PyPI (`pypi-`) and webhook secrets
-(`whsec_`).
+(`whsec_`). AWS access key IDs (`AKIA` or `ASIA` plus exactly 16 upper-case
+letters or digits) are a pattern instead, so look-alike names such as
+`ASIAPACIFIC_REGION_DEFAULT` are kept.
 
 ## Adding, exempting and replacing
 

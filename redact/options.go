@@ -72,13 +72,17 @@ func WithoutDefaults() Option {
 
 // DefaultKeys returns the built-in key fragments (see [WithKeys]):
 // password, passwd, passphrase, secret, credential, private_key,
-// privatekey, api_key, apikey, access_key, authorization and cookie. Each
+// privatekey, api_key, apikey, access_key, authorization, cookie,
+// session_id, sessionid, dsn, connection_string, database_url, signing_key,
+// encryption_key, hmac_key, master_key and ssh_key. Each
 // call returns a new slice.
 func DefaultKeys() []string {
 	return []string{
 		"password", "passwd", "passphrase", "secret", "credential",
 		"private_key", "privatekey", "api_key", "apikey", "access_key",
 		"authorization", "cookie",
+		"session_id", "sessionid", "dsn", "connection_string", "database_url",
+		"signing_key", "encryption_key", "hmac_key", "master_key", "ssh_key",
 	}
 }
 
@@ -102,15 +106,14 @@ func DefaultExactKeys() []string {
 
 // DefaultTokenPrefixes returns the built-in token prefixes (see
 // [WithTokenPrefixes]): API keys and access tokens of common services
-// (OpenAI-style "sk-", Stripe, GitHub, GitLab, Slack, AWS access key IDs,
-// Google API keys, Hugging Face, npm, PyPI, webhook signing secrets). Each
+// (OpenAI-style "sk-", Stripe, GitHub, GitLab, Slack, Google API keys, Hugging Face, npm, PyPI, webhook signing secrets). Each
 // call returns a new slice.
 func DefaultTokenPrefixes() []string {
 	return []string{
 		"sk-", "sk_live_", "sk_test_", "rk_live_", "rk_test_",
 		"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-",
 		"xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-", "xapp-",
-		"AKIA", "ASIA", "AIza", "hf_", "npm_", "pypi-", "whsec_",
+		"AIza", "hf_", "npm_", "pypi-", "whsec_",
 	}
 }
 
@@ -154,21 +157,38 @@ func defaultRules() []rule {
 	const (
 		name  = `(?:[a-z0-9]+[_.-])*[a-z0-9]*?(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|signature|code_verifier|client_assertion)`
 		value = `[^\s&"'<>]+`
+		// quoted covers key="v", key='v' and %q-style escapes inside "".
+		quoted = `"(?P<secret>(?:[^"\\]|\\.)+)"|'(?P<secret>[^']+)'|(?P<secret>` + value + `)`
 	)
 	named := func(lower string) bool {
 		return containsAny(lower, "token", "secret", "passw", "passphrase", "key", "credential", "signature", "code_verifier", "client_assertion")
 	}
 	return []rule{
 		{
-			regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+(?P<secret>[A-Za-z0-9._~+/-]{8,}=*)`),
-			func(l string) bool { return containsAny(l, "bearer", "basic") },
+			// Header lines: the whole value, keeping a leading scheme word.
+			regexp.MustCompile(`(?im)\b(?:proxy-authorization|authorization|set-cookie|cookie|x-api-key|x-auth-token)[ \t]*:[ \t]*(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>[^\r\n]+)`),
+			func(l string) bool { return containsAny(l, "authorization", "cookie", "x-api-key", "x-auth-token") },
 		},
 		{
-			regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/?#@:]*:(?P<secret>[^\s/?#@]+)@`),
+			regexp.MustCompile(`(?i)\bbearer\s+(?P<secret>[A-Za-z0-9._~+/-]{8,}=*)`),
+			func(l string) bool { return strings.Contains(l, "bearer") },
+		},
+		{
+			// Basic needs a padded or long credential, so prose such as
+			// "Basic authentication" is kept.
+			regexp.MustCompile(`(?i)\bbasic\s+(?P<secret>[A-Za-z0-9+/]{6,}={1,2}|[A-Za-z0-9+/]{16,})`),
+			func(l string) bool { return strings.Contains(l, "basic") },
+		},
+		{
+			regexp.MustCompile(`\b(?:AKIA|ASIA)(?P<secret>[A-Z0-9]{16})\b`),
+			func(l string) bool { return containsAny(l, "akia", "asia") },
+		},
+		{
+			regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/?#@:]*:(?P<secret>[^\s/?#]+)@`),
 			func(l string) bool { return strings.Contains(l, "://") },
 		},
 		{
-			regexp.MustCompile(`(?i)\b` + name + `=(?P<secret>` + value + `)`),
+			regexp.MustCompile(`(?i)\b` + name + `=(?:` + quoted + `)`),
 			func(l string) bool { return strings.Contains(l, "=") && named(l) },
 		},
 		{

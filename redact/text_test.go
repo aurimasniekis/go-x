@@ -1,6 +1,7 @@
 package redact_test
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -51,7 +52,22 @@ func TestTextPatterns(t *testing.T) {
 		{"token prefix github", "push with " + fake("ghp_", 36) + " failed", "push with ghp_[REDACTED] failed"},
 		{"token prefix sk", "key " + fake("sk-", 40), "key sk-[REDACTED]"},
 		{"token prefix long wins", fake("github_pat_", 30), "github_pat_[REDACTED]"},
-		{"token prefix aws", "id " + fake("AKIA", 16), "id AKIA[REDACTED]"},
+		{"aws key id", "id AKIAABCDEFGH12345678 x", "id AKIA[REDACTED] x"},
+		{"aws temporary key id", "id ASIAABCDEFGH12345678", "id ASIA[REDACTED]"},
+		{"asia in a constant is kept", "ASIAPACIFIC_REGION_DEFAULT", "ASIAPACIFIC_REGION_DEFAULT"},
+		{"akia too long is kept", "AKIAABCDEFGH123456789", "AKIAABCDEFGH123456789"},
+		{"basic in prose kept", "Basic authentication failed", "Basic authentication failed"},
+		{"basic long credential", "Basic " + fake("", 20), "Basic [REDACTED]"},
+		{"kv double quoted", `login failed: password="hunter2 x" next`, `login failed: password="[REDACTED]" next`},
+		{"kv single quoted", "password='hunter2 x' next", "password='[REDACTED]' next"},
+		{"kv percent q", fmt.Sprintf("login failed: password=%q end", `a"b\c d`), `login failed: password="[REDACTED]" end`},
+		{"kv empty quoted kept", `password="" next`, `password="" next`},
+		{"url password with at", "postgres://u:p@ss@host/db", "postgres://u:[REDACTED]@host/db"},
+		{"url password with at then text", "dial postgres://u:p@ss@host/db failed, mail a@b.c", "dial postgres://u:[REDACTED]@host/db failed, mail a@b.c"},
+		{"header authorization", "Authorization: Token " + fake("", 12), "Authorization: Token [REDACTED]"},
+		{"header authorization basic", "authorization: basic dXNlcjpwYXNz", "authorization: basic [REDACTED]"},
+		{"header cookie", "GET /\r\nCookie: sid=abc; other=def\r\nHost: x", "GET /\r\nCookie: [REDACTED]\r\nHost: x"},
+		{"header api key", "X-Api-Key: " + fake("", 10) + " next", "X-Api-Key: [REDACTED]"},
 		{"token too short", "ghp_short", "ghp_short"},
 		{"token inside word", "task" + fake("sk-", 20)[2:], "task" + fake("sk-", 20)[2:]},
 		{"numeric kv kept", "token_count=3 status_code=200", "token_count=3 status_code=200"},

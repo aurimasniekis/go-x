@@ -36,7 +36,10 @@ ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
 ```
 
 `ReplaceAttr` passes the top-level `time`, `level` and `source`
-attributes through unchanged and never removes an attribute.
+attributes through unchanged only when they hold what slog itself writes
+there (a time, a `slog.Level`, a `*slog.Source`). A user attribute that
+happens to use one of those keys, such as `"source", "postgres://..."`, is
+masked like any other. It never removes an attribute.
 
 ## What gets hidden
 

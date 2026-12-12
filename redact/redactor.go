@@ -376,13 +376,26 @@ func isWordByte(c byte) bool { return isUpper(c) || isLower(c) || isDigit(c) || 
 // every value is hidden. Other string values, the log message, errors and
 // other values are masked with [Redactor.Text]; a non-string value is
 // replaced by its masked text only when masking changed it. The time,
-// level and source attributes are passed through. ReplaceAttr never
+// level and source attributes are passed through only when they hold what
+// slog itself writes there (a time, a [slog.Level], a *[slog.Source]); a user
+// attribute with one of those keys and another value is masked like any
+// other. ReplaceAttr never
 // removes an attribute.
 func (r *Redactor) ReplaceAttr(groups []string, a slog.Attr) slog.Attr {
 	if len(groups) == 0 {
 		switch a.Key {
-		case slog.TimeKey, slog.LevelKey, slog.SourceKey:
-			return a
+		case slog.TimeKey:
+			if a.Value.Kind() == slog.KindTime {
+				return a
+			}
+		case slog.LevelKey:
+			if _, ok := a.Value.Any().(slog.Level); ok && a.Value.Kind() == slog.KindAny {
+				return a
+			}
+		case slog.SourceKey:
+			if _, ok := a.Value.Any().(*slog.Source); ok && a.Value.Kind() == slog.KindAny {
+				return a
+			}
 		case slog.MessageKey:
 			if a.Value.Kind() == slog.KindString {
 				return slog.String(a.Key, r.Text(a.Value.String()))

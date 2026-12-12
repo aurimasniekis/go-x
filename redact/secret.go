@@ -1,6 +1,8 @@
 package redact
 
 import (
+	"bytes"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,20 +27,31 @@ const Redacted = "[REDACTED]"
 // round trip by design.
 //
 // The zero Secret holds the zero T. A Secret is a plain value: copying it
-// copies T, and it is safe for concurrent use whenever T is.
+// shares the wrapped value, which is never modified in place, and it is safe
+// for concurrent use whenever T is.
 type Secret[T any] struct {
-	v T
+	// p holds the value behind a pointer so that reflection-based printing
+	// (an unexported Secret field under %+v, %#v or %p, or slog's text
+	// handler) shows only an address. It is nil for the zero Secret.
+	p *box[T]
 }
+
+// box holds the wrapped value; it is never modified after creation.
+type box[T any] struct{ v T }
 
 // NewSecret wraps v in a Secret.
 func NewSecret[T any](v T) Secret[T] {
-	return Secret[T]{v: v}
+	return Secret[T]{p: &box[T]{v: v}}
 }
 
 // Reveal returns the wrapped value. Call it only where the value is used,
 // for example when building the request that needs it.
 func (s Secret[T]) Reveal() T {
-	return s.v
+	if s.p == nil {
+		var zero T
+		return zero
+	}
+	return s.p.v
 }
 
 // LogValue implements [slog.LogValuer]: it logs [Redacted].
@@ -82,7 +95,30 @@ func (s *Secret[T]) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &v); err != nil {
 		return fmt.Errorf("redact: decode secret: %w", stripValue(err))
 	}
-	s.v = v
+	s.p = &box[T]{v: v}
+	return nil
+}
+
+// UnmarshalText implements [encoding.TextUnmarshaler], so environment and
+// flag libraries can fill a Secret. It stores text as the wrapped value when
+// T is string or []byte, or decodes it with T's own UnmarshalText when *T
+// implements [encoding.TextUnmarshaler]. For any other T it returns an
+// error that does not contain the text.
+func (s *Secret[T]) UnmarshalText(text []byte) error {
+	var v T
+	switch p := any(&v).(type) {
+	case *string:
+		*p = string(text)
+	case *[]byte:
+		*p = bytes.Clone(text)
+	case encoding.TextUnmarshaler:
+		if err := p.UnmarshalText(text); err != nil {
+			return fmt.Errorf("redact: decode secret: %w", stripValue(err))
+		}
+	default:
+		return &decodeError{msg: "redact: secret type does not support text decoding"}
+	}
+	s.p = &box[T]{v: v}
 	return nil
 }
 
