@@ -10,5 +10,6 @@ Import the ones you need and pin each independently.
 
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
+| [claude/settings](claude/settings.md) | foundation | Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters. |
 | [hostexec](hostexec.md) | foundation | Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries. |
 | [ulid](ulid.md) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |

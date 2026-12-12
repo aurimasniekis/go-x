@@ -63,6 +63,9 @@
   "include-v-in-tag": true,
   "initial-version": "0.1.0",
   "packages": {
+    "claude/settings": {
+      "component": "claude/settings"
+    },
     "hostexec": {
       "component": "hostexec"
     },
