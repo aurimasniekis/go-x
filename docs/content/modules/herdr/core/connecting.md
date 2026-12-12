@@ -119,7 +119,10 @@ runs exactly what you give it; `WithSession` then adds nothing, so put
 `--session` in the arguments yourself.
 
 Transport failures (host key, authentication, an unreachable host) are
-hostexec's errors, such as `*hostexec.TransportError`, wrapped.
+hostexec's errors, such as `*hostexec.TransportError`, wrapped (and
+`hostexec.ErrAuth` or `hostexec.ErrHostKey` where they apply). With
+`WithNoAutostart` they are reported as such, never as `ErrNotRunning`:
+that error means the target answered and no core listens at the endpoint.
 
 ### Autostart and WithNoAutostart
 
