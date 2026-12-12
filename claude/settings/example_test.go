@@ -225,7 +225,7 @@ func ExampleUnattended() {
 	fmt.Println(p.Env)
 	// Output:
 	// {"permissions":{"denyInsteadOfPrompting":true},"tui":"default"}
-	// {"hasCompletedOnboarding":true,"lspRecommendationDisabled":true,"projects":{"/srv/work":{"hasTrustDialogAccepted":true}},"theme":"dark"}
+	// {"autoModeEnvSetup":{"dismissed":true},"hasCompletedOnboarding":true,"lspRecommendationDisabled":true,"projects":{"/srv/work":{"hasTrustDialogAccepted":true}},"theme":"dark"}
 	// map[DISABLE_AUTOUPDATER:1 DISABLE_UPDATES:1]
 }
 
@@ -565,4 +565,30 @@ func ExampleSecrets() {
 	// false
 	// settings.Secrets{TRACKER_TOKEN:<redacted>}
 	// true
+}
+
+// ProjectKey names the directory under $CLAUDE_CONFIG_DIR/projects where
+// Claude Code keeps a project's transcripts.
+func ExampleProjectKey() {
+	fmt.Println(settings.ProjectKey("/srv/my app/v1.2"))
+	// Output: -srv-my-app-v1-2
+}
+
+// DenyTerminalPrompts and CodeMode extend [Unattended] for sessions that
+// nobody watches: questions to a person are refused, and the Code Mode
+// opt-in dialog is pre-answered.
+func ExampleDenyTerminalPrompts() {
+	p := settings.Unattended(nil, settings.DenyTerminalPrompts(), settings.CodeMode())
+	fmt.Println(p.Session.Permissions.Deny)
+	fmt.Println(p.Env[settings.CodeModeEnv])
+	// Output:
+	// [AskUserQuestion EnterPlanMode]
+	// 1
+}
+
+// Wrap keeps a status line command and runs it through a wrapper.
+func ExampleStatusLine_Wrap() {
+	l := &settings.StatusLine{Command: "my-status --short"}
+	fmt.Println(l.Wrap("/usr/bin/env", "FOO=1").Command)
+	// Output: /usr/bin/env FOO=1 'my-status --short'
 }

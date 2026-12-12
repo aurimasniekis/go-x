@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 	"testing/synctest"
 
@@ -408,4 +409,85 @@ func TestAttachCanceledClosesLateStream(t *testing.T) {
 		_ = c.Close()
 		<-fake.Done()
 	})
+}
+
+func TestStreamMarksRepaints(t *testing.T) {
+	t.Parallel()
+	type in struct {
+		kind    byte
+		payload string
+	}
+	resize := string(wire.Size(100, 30))
+	tests := []struct {
+		name   string
+		frames []in
+		want   []bool // Repaint of each ChunkOutput, in order
+	}{
+		{
+			name:   "first paint only",
+			frames: []in{{wire.Data, "paint"}, {wire.Data, "live"}, {wire.Data, "more"}},
+			want:   []bool{true, false, false},
+		},
+		{
+			name: "replacement paint after a resize notice",
+			frames: []in{
+				{wire.Data, "paint"},
+				{wire.Data, "live"},
+				{wire.Resize, resize},
+				{wire.Data, "repaint"},
+				{wire.Data, "rest of it"},
+				{wire.Data, "live"},
+			},
+			want: []bool{true, false, true, false, false},
+		},
+		{
+			name:   "resize notice before the first paint",
+			frames: []in{{wire.Resize, resize}, {wire.Data, "paint"}, {wire.Data, "live"}},
+			want:   []bool{true, false},
+		},
+		{
+			name: "size control does not mark a repaint",
+			frames: []in{
+				{wire.SizeControl, string(append(wire.Size(90, 20), 1))},
+				{wire.Data, "paint"},
+				{wire.SizeControl, string(append(wire.Size(80, 24), 0))},
+				{wire.Data, "live"},
+			},
+			want: []bool{true, false},
+		},
+		{
+			name:   "malformed resize is skipped",
+			frames: []in{{wire.Data, "paint"}, {wire.Resize, "x"}, {wire.Data, "live"}},
+			want:   []bool{true, false},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, fake := newClient(t, fakecore.Hello{}, nil)
+			s, _ := attach(t, c, fake, core.AttachRequest{Terminal: "t7", Cols: 80, Rows: 24}, nil)
+			for _, f := range tt.frames {
+				send(t, fake, f.kind, []byte(f.payload))
+			}
+			send(t, fake, wire.Close, []byte(`{"reason":"exited"}`))
+			var got []bool
+			for {
+				ch, err := s.Next(t.Context())
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ch.Kind == core.ChunkOutput {
+					got = append(got, ch.Repaint)
+				} else if ch.Repaint {
+					t.Fatalf("Repaint set on %+v", ch)
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("Repaint = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }
