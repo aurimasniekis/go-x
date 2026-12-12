@@ -220,9 +220,7 @@ func withType(typ string, v any) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("headless: marshal %s block: %w", typ, err)
 	}
-	out := make([]byte, 0, len(body)+len(head)+9)
-	out = append(out, `{"type":`...)
-	out = append(out, head...)
+	out := append([]byte(`{"type":`), head...)
 	if len(body) > 2 {
 		out = append(out, ',')
 	}

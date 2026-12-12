@@ -168,10 +168,10 @@ func (e *engine) step(s stepJSON) {
 	case "respond":
 		e.respond(s.Text)
 	case "respond_error":
-		e.reply(e.lastReq, `{"subtype":"error","request_id":`+quote(e.lastReq)+`,"error":`+quote(s.Text)+`}`)
+		e.reply(e.lastReq, map[string]any{"subtype": "error", "request_id": e.lastReq, "error": s.Text})
 	case "request":
 		e.nreq++
-		e.out(`{"type":"control_request","request_id":` + quote("fake_"+strconv.Itoa(e.nreq)) + `,"request":` + s.Text + `}`)
+		e.outJSON(map[string]any{"type": "control_request", "request_id": "fake_" + strconv.Itoa(e.nreq), "request": raw(s.Text)})
 	case "emit":
 		for _, l := range s.Lines {
 			e.out(l)
@@ -237,15 +237,28 @@ func (e *engine) respond(response string) {
 }
 
 func (e *engine) success(id, response string) {
-	e.reply(id, `{"subtype":"success","request_id":`+quote(id)+`,"response":`+response+`}`)
+	e.reply(id, map[string]any{"subtype": "success", "request_id": id, "response": raw(response)})
 }
 
-func (e *engine) reply(id, response string) {
+func (e *engine) reply(id string, response map[string]any) {
 	if id == "" {
 		abort("no control request to answer")
 	}
-	e.out(`{"type":"control_response","response":` + response + `}`)
+	e.outJSON(map[string]any{"type": "control_response", "response": response})
 }
+
+// outJSON writes v as one JSON line. Script-supplied JSON fragments go in as
+// raw values, which json.Marshal validates, so they cannot break the line.
+func (e *engine) outJSON(v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		abort("encode output: %v", err)
+	}
+	e.out(string(data))
+}
+
+// raw wraps a script-supplied JSON fragment.
+func raw(s string) json.RawMessage { return json.RawMessage(s) }
 
 // serve is the echo server of Serve.
 func (e *engine) serve() {
@@ -295,9 +308,4 @@ func promptText(raw json.RawMessage) string {
 		}
 	}
 	return b.String()
-}
-
-func quote(s string) string {
-	data, _ := json.Marshal(s)
-	return string(data)
 }
