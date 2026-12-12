@@ -87,6 +87,9 @@
     "hostexec": {
       "component": "hostexec"
     },
+    "httpserver": {
+      "component": "httpserver"
+    },
     "keyring": {
       "component": "keyring"
     },
