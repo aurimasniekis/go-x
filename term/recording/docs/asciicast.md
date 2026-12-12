@@ -52,7 +52,7 @@ output, `Cols` and `Rows` give one, and 80 by 24 is the last resort.
 | open or size that changes the size | `r`, `"COLSxROWS"` | `r` |
 | marker | `m`, its label | `m` |
 | gap | `m`, `"gap: <why>"` | `m` |
-| jump in sequence numbers | `m`, `"gap"` | `m` |
+| jump in sequence numbers (not followed by a gap record) | `m`, `"gap"` | `m` |
 | trunc | `m`, `"truncated: <why>"` | `m` |
 | close with an exit code | `x`, the code | `m`, `"exit <code>"` |
 | close without one | `m`, `"closed"` | `m` |

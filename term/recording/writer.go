@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 )
@@ -20,7 +21,15 @@ import (
 // [Writer.Flush], on [Writer.Close], and on their own once [FlushBytes] are
 // buffered. Each flush writes one compressed frame and syncs it, so a crash
 // loses at most the records since the last flush, and readers report the
-// torn frame as Result.Truncated instead of failing.
+// torn frame as Result.Truncated instead of failing. The default segment
+// files are created and removed with a sync of the directory, so a synced
+// segment survives a power loss.
+//
+// The Writer holds its lock while it writes and syncs a frame, so a call
+// can wait for one flush on a slow disk: Add or Append when its record
+// fills the buffer, and any call while another goroutine's Flush runs. A
+// recorder whose terminal read loop must never stall calls Add from a
+// goroutine of its own, fed through a channel.
 //
 // A Writer serves two kinds of callers. A recorder numbers its own records
 // with [Writer.Add]. A receiver stores records another Writer numbered,
@@ -51,6 +60,10 @@ type Writer struct {
 
 	seq    uint64
 	stored uint64
+	// bufFirst is the sequence number of the first buffered record.
+	bufFirst uint64
+	// receiver is set once Append was used: the sender owns the numbers.
+	receiver bool
 	// lost is set once a failure lost records: stored stays below that hole.
 	lost bool
 	// stopped is set once the quota was reached.
@@ -81,7 +94,9 @@ type tailCut struct {
 // the last one it finds, so a restarted recorder never overwrites or
 // renumbers earlier records. dir is created with mode 0700 when missing.
 //
-// Open reads only the last segments that hold a record. It returns an
+// Open reads only the last segments that hold a record, and syncs them and
+// the directory first: records a crashed process wrote but never synced
+// are made durable before they count as stored. It returns an
 // error wrapping [ErrInvalid] for an empty dir or a codec with an unusable
 // suffix, [ErrNoCodec] for a segment it cannot read, and wrapped errors from
 // the file system.
@@ -99,6 +114,9 @@ func Open(dir string, opts ...Option) (*Writer, error) {
 		return nil, fmt.Errorf("recording: create directory: %w", err)
 	}
 	w := &Writer{dir: dir, cfg: cfg, segIndex: cfg.resumeSeg, seq: cfg.resumeSeq, stored: cfg.resumeSeq}
+	if err := cfg.sync(dir, true); err != nil {
+		return nil, fmt.Errorf("recording: sync directory: %w", err)
+	}
 	fsys := os.DirFS(dir)
 	names, err := Segments(fsys)
 	if err != nil {
@@ -112,7 +130,12 @@ func Open(dir string, opts ...Option) (*Writer, error) {
 			w.segIndex = n
 		}
 	}
-	last, ok, err := lastRecord(fsys, names, cfg.codecs())
+	last, ok, err := lastRecord(fsys, names, cfg.codecs(), func(name string) error {
+		if err := cfg.sync(filepath.Join(dir, name), false); err != nil {
+			return fmt.Errorf("recording: sync segment: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +152,7 @@ func Open(dir string, opts ...Option) (*Writer, error) {
 // returns it with its sequence number. Pass the returned record to live
 // viewers ([Hub.Publish]) and to any remote copy.
 //
-// Add never blocks on a failing disk. While the disk fails it still
+// Add never fails on a failing disk. While the disk fails it still
 // numbers and returns the record, with the write error: the record is not
 // stored locally, and the Writer tries a new segment once its retry wait
 // has passed (see [WithRetry]). Records numbered meanwhile are a hole in
@@ -139,6 +162,9 @@ func Open(dir string, opts ...Option) (*Writer, error) {
 // but a close record and returns a zero Record (Seq 0) and nil. Add returns
 // an error wrapping [ErrInvalid] when r.Kind is empty, and [ErrClosed]
 // after Close.
+//
+// Add can wait for a write and sync of one frame (see [Writer]). The
+// Writer keeps r.Data until it flushes: do not modify it after Add.
 func (w *Writer) Add(r Record) (Record, error) {
 	if r.Kind == "" {
 		return Record{}, fmt.Errorf("%w: record without a kind", ErrInvalid)
@@ -177,6 +203,10 @@ func (w *Writer) Add(r Record) (Record, error) {
 // shipping them again after a reconnect is harmless, and a jump is kept as
 // is (readers count it as a gap).
 //
+// When the quota is reached under Append, the KindTrunc record takes the
+// sequence number of the first buffered record it drops, so it never takes
+// a number the sender may still use: a close record sent later is stored.
+//
 // A write failure is final for Append (it never retries the disk): the
 // records it lost exist only at the sender. Drop the Writer, call
 // [Writer.DropUnsynced] until it succeeds, open a new Writer on the
@@ -200,11 +230,12 @@ func (w *Writer) Append(r Record) (bool, error) {
 	if r.Seq <= w.seq || w.stopped && r.Kind != KindClose {
 		return false, nil
 	}
-	w.seq = r.Seq
-	w.closed = r.Kind == KindClose
+	w.receiver = true
 	if err := w.bufferLocked(r); err != nil {
 		return false, err
 	}
+	w.seq = r.Seq
+	w.closed = r.Kind == KindClose
 	if len(w.buf) >= FlushBytes {
 		return true, w.flushLocked(w.cfg.now())
 	}
@@ -215,6 +246,9 @@ func (w *Writer) bufferLocked(r Record) error {
 	buf, err := appendLine(w.buf, r)
 	if err != nil {
 		return fmt.Errorf("recording: encode record: %w", err)
+	}
+	if len(w.buf) == 0 {
+		w.bufFirst = r.Seq
 	}
 	w.buf = buf
 	return nil
@@ -285,14 +319,19 @@ func (w *Writer) Err() error {
 
 // Flush writes the buffered records as one frame and syncs the segment. It
 // returns the write failure, wrapped, when the disk fails, the current
-// failure while one lasts, and [ErrClosed] after Close.
+// failure while one lasts, and [ErrClosed] after Close. Like Add, it
+// clears a failure once the retry wait has passed (the records lost to it
+// stay lost), so a recorder that flushes on a timer recovers while its
+// program is quiet.
 func (w *Writer) Flush() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.done {
 		return ErrClosed
 	}
-	return w.flushLocked(w.cfg.now())
+	now := w.cfg.now()
+	w.retryLocked(now)
+	return w.flushLocked(now)
 }
 
 // Close flushes and closes the current segment. Later calls return nil;
@@ -305,7 +344,9 @@ func (w *Writer) Close() error {
 		return nil
 	}
 	w.done = true
-	err := w.flushLocked(w.cfg.now())
+	now := w.cfg.now()
+	w.retryLocked(now)
+	err := w.flushLocked(now)
 	if w.f != nil {
 		if cerr := w.f.Close(); err == nil && cerr != nil {
 			err = fmt.Errorf("recording: close segment: %w", cerr)
@@ -343,8 +384,12 @@ func (w *Writer) flushLocked(now time.Time) error {
 		// Quota reached: drop the buffered records, record the truncation
 		// and store nothing more but a close record.
 		w.stopped = true
-		w.seq++
-		tr := Record{Seq: w.seq, T: now.UnixMicro(), Kind: KindTrunc, Why: "quota"}
+		seq := w.bufFirst // the sender owns the numbers above it
+		if !w.receiver {
+			w.seq++
+			seq = w.seq
+		}
+		tr := Record{Seq: seq, T: now.UnixMicro(), Kind: KindTrunc, Why: "quota"}
 		w.trunc = &tr
 		line, _ := appendLine(nil, tr)
 		if frame, err = w.encodeLocked(line); err != nil {
@@ -433,10 +478,19 @@ func (w *Writer) rotateLocked(now time.Time) error {
 		}
 	}
 	w.segIndex++
-	f, err := w.cfg.create(w.segmentPath(w.segIndex))
+	path := w.segmentPath(w.segIndex)
+	f, err := w.cfg.create(path)
 	if err != nil {
 		w.segIndex--
 		return err
+	}
+	if err := w.cfg.sync(w.dir, true); err != nil {
+		// The new entry may not survive a power loss: give up the segment,
+		// so that nothing is acknowledged from it.
+		_ = f.Close()
+		_ = os.Remove(path)
+		w.segIndex--
+		return fmt.Errorf("sync directory: %w", err)
 	}
 	w.f, w.segBytes, w.synced, w.segStart = f, 0, 0, now
 	return nil
@@ -458,12 +512,40 @@ func (w *Writer) dropUnsyncedLocked() error {
 		if err := os.Remove(u.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("recording: remove unsynced segment: %w", err)
 		}
+		if err := w.cfg.sync(w.dir, true); err != nil {
+			return fmt.Errorf("recording: sync directory: %w", err)
+		}
 		if w.f == nil && u.index == w.segIndex {
 			w.segIndex-- // the next segment takes its number
 		}
 	} else if err := os.Truncate(u.path, u.size); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("recording: cut unsynced tail: %w", err)
+	} else if err == nil {
+		if err := w.cfg.sync(u.path, false); err != nil {
+			return fmt.Errorf("recording: sync cut segment: %w", err)
+		}
 	}
 	w.unsynced = nil
 	return nil
+}
+
+// syncPath syncs a file or directory to disk. Windows cannot sync a
+// directory; its file system orders the entry with the file's own sync.
+func syncPath(path string, dir bool) error {
+	if dir && runtime.GOOS == "windows" {
+		return nil
+	}
+	flag := os.O_RDONLY
+	if !dir && runtime.GOOS == "windows" {
+		flag = os.O_RDWR // FlushFileBuffers needs write access
+	}
+	f, err := os.OpenFile(path, flag, 0)
+	if err != nil {
+		return err //nolint:wrapcheck // callers wrap it with what was synced
+	}
+	err = f.Sync()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

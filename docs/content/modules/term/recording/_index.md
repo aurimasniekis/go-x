@@ -76,15 +76,18 @@ err = recording.ExportAsciicast(f, slices.Values(res.Records), recording.Asciica
   microseconds), `k` (kind) and kind-specific fields; output is base64.
 - **Codecs**: `Gzip` (default) and `None` are built in. Plug in zstd or
   any other compressor with `WithCodec`; readers choose by file name.
-- **Durability**: every flush is synced; a crash loses at most the frame
-  being written, and readers report it as `Truncated` instead of failing.
+- **Durability**: every flush is synced, and so is the directory when a
+  segment is created or removed; `Open` syncs what it reads back before
+  counting it as stored. A crash loses at most the frame being written,
+  and readers report it as `Truncated` instead of failing.
 - **Failures never reach the recorded program**: while the disk fails,
   `Add` keeps numbering and returning records (with the error) and retries
   after a backoff; `Stored` never counts a record that is not on disk.
 - **Receivers**: `Append` keeps a sender's sequence numbers and skips
   repeats, so re-shipping after a reconnect is safe.
 - **Quota**: `WithMaxBytes` ends the recording with a `trunc` record.
-- **Live fan-out**: `Hub` never blocks the publisher; a full viewer is
+- **Live fan-out**: `Hub` never blocks the publisher and copies the
+  output it hands on; a full viewer is
   marked lagged and catches up from storage. Transports stay in your app.
 - **Asciicast**: versions 2 and 3; gaps and truncation become markers, a
   close becomes an exit event (v3).

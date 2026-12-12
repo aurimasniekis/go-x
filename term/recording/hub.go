@@ -1,6 +1,7 @@
 package recording
 
 import (
+	"bytes"
 	"sync"
 	"sync/atomic"
 )
@@ -73,16 +74,26 @@ func (h *Hub) Subscribe(run string, buf int) *Viewer {
 // waiting: a viewer whose queue is full misses them and is marked lagged.
 // Records with sequence number 0 (dropped by [Writer.Add]) are skipped.
 // Publishing to a run without viewers does nothing.
+//
+// Publish copies each record's Data, so the caller may reuse its buffer
+// afterwards. The viewers of a run share the copy: a viewer must not
+// modify Data it receives. Meta and ExitCode are shared with the caller.
 func (h *Hub) Publish(run string, recs ...Record) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for v := range h.runs[run] {
-		for i := range recs {
-			if recs[i].Seq == 0 {
-				continue
-			}
+	subs := h.runs[run]
+	if len(subs) == 0 {
+		return
+	}
+	for i := range recs {
+		r := recs[i]
+		if r.Seq == 0 {
+			continue
+		}
+		r.Data = bytes.Clone(r.Data)
+		for v := range subs {
 			select {
-			case v.c <- recs[i]:
+			case v.c <- r:
 			default:
 				v.lagged.Store(true)
 			}

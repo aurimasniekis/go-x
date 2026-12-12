@@ -29,6 +29,9 @@ for rec := range v.C {
 }
 ```
 
+`Publish` copies each record's `Data` once, so the recorder may reuse its
+read buffer; the viewers of a run share that copy and must not modify it.
+
 `Publish` never waits. Each viewer has a bounded queue; when it is full
 the viewer misses the record and is marked lagged, and the recorder carries
 on. A slow network connection therefore costs that one viewer a catch-up,

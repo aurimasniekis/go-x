@@ -10,6 +10,10 @@ import (
 // one catch-up holds in memory.
 const MaxTailBytes = 16 << 20
 
+// maxTailRecords bounds the records a tail holds, whatever their kind, so
+// that a recording of many markers or tiny outputs cannot fill memory.
+const maxTailRecords = 1 << 16
+
 // Mode is the state of a DEC private mode, as set with CSI ? n h and reset
 // with CSI ? n l.
 type Mode struct {
@@ -49,11 +53,12 @@ type ModeTracker struct {
 const (
 	mtGround = iota
 	mtEsc
-	mtCSI     // after ESC [
-	mtPrivate // after ESC [ ?
-	mtOther   // a CSI sequence that sets no private mode: skipped to its final byte
-	mtString  // OSC, DCS, APC, PM or SOS: skipped to BEL or ST
-	mtStringEsc
+	mtEscInter // after ESC and an intermediate byte, as in ESC ( B
+	mtCSI      // after ESC [
+	mtPrivate  // after ESC [ ?
+	mtOther    // a CSI sequence that sets no private mode: skipped to its final byte
+	mtOSC      // OSC: skipped to BEL or ST
+	mtString   // DCS, APC, PM or SOS: skipped to ST
 )
 
 // Write feeds terminal output to the tracker. It implements io.Writer and
@@ -85,23 +90,25 @@ func (m *ModeTracker) Finish(b []byte) int {
 // they last changed. RIS forgets them all.
 func (m *ModeTracker) Modes() []Mode { return slices.Clone(m.modes) }
 
+// step follows the parser of a VT500-series terminal (as xterm does): CAN
+// and SUB cancel any sequence, ESC starts a new one anywhere (which also
+// ends a string, so ESC \ is ST), and other C0 controls inside an escape
+// or CSI sequence are executed without ending it.
 func (m *ModeTracker) step(c byte) {
+	switch c {
+	case 0x18, 0x1a: // CAN, SUB
+		m.state = mtGround
+		return
+	case 0x1b:
+		m.state = mtEsc
+		return
+	}
 	switch m.state {
 	case mtGround:
-		if c == 0x1b {
-			m.state = mtEsc
-		}
 	case mtEsc:
-		switch c {
-		case '[':
-			m.state = mtCSI
-		case 'c':
-			m.modes = m.modes[:0]
-			m.state = mtGround
-		case ']', 'P', '_', '^', 'X':
-			m.state = mtString
-		case 0x1b:
-		default:
+		m.stepEsc(c)
+	case mtEscInter:
+		if c >= 0x30 && c <= 0x7e {
 			m.state = mtGround
 		}
 	case mtCSI:
@@ -110,35 +117,51 @@ func (m *ModeTracker) step(c byte) {
 			m.state, m.param, m.params, m.big = mtPrivate, 0, m.params[:0], false
 		case c >= 0x20 && c <= 0x3f:
 			m.state = mtOther
-		case c == 0x1b:
-			m.state = mtEsc
 		default:
-			m.state = mtGround // a final byte, or a control that cancels the sequence
+			m.stepFinal(c)
 		}
 	case mtOther:
-		switch {
-		case c >= 0x20 && c <= 0x3f:
-		case c == 0x1b:
-			m.state = mtEsc
-		default:
-			m.state = mtGround
+		if c < 0x20 || c > 0x3f {
+			m.stepFinal(c)
 		}
 	case mtPrivate:
 		m.stepPrivate(c)
+	case mtOSC:
+		if c == 0x07 {
+			m.state = mtGround
+		}
 	case mtString:
-		switch c {
-		case 0x07:
-			m.state = mtGround
-		case 0x1b:
-			m.state = mtStringEsc
-		}
-	case mtStringEsc:
-		if c == '\\' {
-			m.state = mtGround
-		} else {
-			m.state = mtString
-		}
 	}
+}
+
+func (m *ModeTracker) stepEsc(c byte) {
+	switch {
+	case c == '[':
+		m.state = mtCSI
+	case c == 'c':
+		m.modes = m.modes[:0]
+		m.state = mtGround
+	case c == ']':
+		m.state = mtOSC
+	case c == 'P' || c == '_' || c == '^' || c == 'X':
+		m.state = mtString
+	case c >= 0x20 && c <= 0x2f:
+		m.state = mtEscInter
+	case c < 0x20 || c == 0x7f:
+		// executed (or ignored) inside the sequence
+	default:
+		m.state = mtGround
+	}
+}
+
+// stepFinal handles a byte of a CSI sequence that is no parameter or
+// intermediate: a C0 control or DEL is executed (or ignored) inside the
+// sequence, anything else ends it.
+func (m *ModeTracker) stepFinal(c byte) {
+	if c < 0x20 || c == 0x7f {
+		return
+	}
+	m.state = mtGround
 }
 
 func (m *ModeTracker) stepPrivate(c byte) {
@@ -166,10 +189,8 @@ func (m *ModeTracker) stepPrivate(c byte) {
 		m.state = mtGround
 	case c >= 0x20 && c <= 0x3f:
 		m.big = true // a parameter form this tracker does not follow: the sequence is ignored
-	case c == 0x1b:
-		m.state = mtEsc
 	default:
-		m.state = mtGround
+		m.stepFinal(c)
 	}
 }
 
@@ -230,7 +251,8 @@ func (t TailResult) Prelude() []byte {
 
 // Tail reads the recording in the root of fsys and returns the records at
 // its end whose output adds up to at most budget bytes, always including
-// the last record. It holds only that window in memory: the output it
+// the last record, and at most 65,536 records. It holds only that window in
+// memory: the output it
 // skips passes through a [ModeTracker], so a late viewer can draw the tail
 // on a fresh terminal after [TailResult.Prelude]. A budget <= 0 or above
 // [MaxTailBytes] means MaxTailBytes. Tail uses [WithCodec] like [Scan] and
@@ -271,7 +293,7 @@ func Tail(fsys fs.FS, budget int64, opts ...Option) (TailResult, error) {
 		if r.Kind == KindOutput {
 			inBytes += int64(len(r.Data))
 		}
-		for inBytes > budget && len(window)-head > 1 {
+		for (inBytes > budget || len(window)-head > maxTailRecords) && len(window)-head > 1 {
 			drop()
 		}
 		if head > 4096 && head*2 > len(window) {

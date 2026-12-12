@@ -208,9 +208,13 @@ func readSegment(r io.Reader, c Codec, emit func(Record) bool) (torn bool) {
 }
 
 // lastRecord returns the last record of the named segments, decoding them
-// from the end until one holds a record.
-func lastRecord(fsys fs.FS, names []string, codecs map[string]Codec) (Record, bool, error) {
+// from the end until one holds a record. Each segment is passed to before
+// first.
+func lastRecord(fsys fs.FS, names []string, codecs map[string]Codec, before func(name string) error) (Record, bool, error) {
 	for _, name := range slices.Backward(names) {
+		if err := before(name); err != nil {
+			return Record{}, false, err
+		}
 		var last Record
 		found := false
 		if _, err := scanSegment(fsys, name, codecs, func(r Record) bool {

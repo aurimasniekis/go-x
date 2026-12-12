@@ -419,3 +419,45 @@ func TestSegmentsOrder(t *testing.T) {
 		t.Errorf("Segments = %v, %v; want %v", names, err, want)
 	}
 }
+
+func TestAppendQuotaKeepsSenderSeq(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	w := open(t, dir, recording.WithCodec(recording.None()), recording.WithMaxBytes(300))
+	for seq := uint64(1); seq <= 10; seq++ {
+		if _, err := w.Append(recording.Record{Seq: seq, T: int64(seq), Kind: recording.KindOutput, Data: []byte("0123456789")}); err != nil {
+			t.Fatal(err)
+		}
+		if seq == 3 {
+			if err := w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := w.Truncation()
+	if !ok || tr.Seq != 4 {
+		t.Fatalf("Truncation = %+v, %v; want seq 4, the first record dropped", tr, ok)
+	}
+	if w.Stored() != 10 {
+		t.Errorf("stored = %d, want 10 (the dropped records are settled)", w.Stored())
+	}
+	// The sender's close record keeps its number and is stored.
+	if ok, err := w.Append(recording.Record{Seq: 11, T: 11, Kind: recording.KindClose}); !ok || err != nil {
+		t.Fatalf("Append(close 11) = %v, %v", ok, err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	res := read(t, dir, 0)
+	if !slices.Equal(seqs(res.Records), []uint64{1, 2, 3, 4, 11}) ||
+		!slices.Equal(kinds(res.Records)[3:], []recording.Kind{recording.KindTrunc, recording.KindClose}) {
+		t.Errorf("records = %v %v", seqs(res.Records), kinds(res.Records))
+	}
+	w2 := open(t, dir, recording.WithCodec(recording.None()), recording.WithMaxBytes(300))
+	if !w2.Closed() || w2.Stored() != 11 {
+		t.Errorf("reopened: closed %v stored %d", w2.Closed(), w2.Stored())
+	}
+}

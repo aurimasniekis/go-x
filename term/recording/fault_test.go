@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -246,5 +247,157 @@ func TestTornTail(t *testing.T) {
 				t.Errorf("reopened seq = %d, want %d", w2.Seq(), res.LastSeq)
 			}
 		})
+	}
+}
+
+func TestFlushClearsFailureAfterWait(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	clk := newClock()
+	d := &disk{failWrite: true}
+	w := open(t, dir, recording.WithCreate(d.create), recording.WithClock(clk.Now), recording.WithRetry(time.Second))
+	add(t, w, out("a"))
+	if err := w.Flush(); !errors.Is(err, errDiskFull) {
+		t.Fatalf("Flush = %v", err)
+	}
+	d.set(func(d *disk) { d.failWrite = false })
+	if err := w.Flush(); !errors.Is(err, errDiskFull) {
+		t.Errorf("Flush within the wait = %v", err)
+	}
+	clk.Advance(time.Second)
+	// A quiet recorder flushing on a timer recovers without an Add.
+	if err := w.Flush(); err != nil || w.Err() != nil {
+		t.Errorf("Flush after the wait = %v, Err %v", err, w.Err())
+	}
+	add(t, w, out("b"))
+	clk.Advance(time.Hour) // past any retry wait set later
+	d.set(func(d *disk) { d.failSync = true })
+	if err := w.Flush(); !errors.Is(err, errDiskFull) {
+		t.Fatalf("Flush = %v", err)
+	}
+	d.set(func(d *disk) { d.failSync = false })
+	clk.Advance(time.Hour)
+	if err := w.Close(); err != nil {
+		t.Errorf("Close after the wait = %v", err)
+	}
+}
+
+// syncs records the syncs of a Writer and fails them on command.
+type syncs struct {
+	mu   sync.Mutex
+	log  []string
+	fail func(path string, dir bool) bool
+}
+
+func (s *syncs) sync(path string, dir bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name := filepath.Base(path)
+	if dir {
+		name = "dir"
+	}
+	if s.fail != nil && s.fail(path, dir) {
+		s.log = append(s.log, name+" failed")
+		return errDiskFull
+	}
+	s.log = append(s.log, name)
+	return nil
+}
+
+func (s *syncs) take() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.log
+	s.log = nil
+	return l
+}
+
+func (s *syncs) set(fail func(path string, dir bool) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail = fail
+}
+
+func TestSyncs(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := &syncs{}
+	d := &disk{}
+	clk := newClock()
+	opts := []recording.Option{
+		recording.WithCodec(recording.None()), recording.WithCreate(d.create), recording.WithClock(clk.Now),
+		recording.WithRetry(time.Second), recording.WithSync(s.sync),
+	}
+	w := open(t, dir, opts...)
+	if got := s.take(); !slices.Equal(got, []string{"dir"}) {
+		t.Errorf("Open on an empty directory synced %v", got)
+	}
+	add(t, w, out("a"))
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	// The new segment's directory entry is synced before it is stored.
+	if got := s.take(); !slices.Equal(got, []string{"dir"}) || w.Stored() != 1 {
+		t.Errorf("first flush synced %v, stored %d", got, w.Stored())
+	}
+
+	// A segment that failed before its first sync is removed, durably.
+	d.set(func(d *disk) { d.failSync = true })
+	clk.Advance(recording.DefaultSegmentAge)
+	add(t, w, out("b"))
+	if err := w.Flush(); !errors.Is(err, errDiskFull) {
+		t.Fatalf("Flush = %v", err)
+	}
+	if got := s.take(); !slices.Equal(got, []string{"dir", "dir"}) {
+		t.Errorf("failed flush synced %v, want the create and the removal", got)
+	}
+	d.set(func(d *disk) { d.failSync = false })
+
+	// A directory that does not sync stores nothing and leaves no segment.
+	s.set(func(_ string, dir bool) bool { return dir })
+	clk.Advance(time.Hour)
+	add(t, w, out("c"))
+	if err := w.Flush(); !errors.Is(err, errDiskFull) {
+		t.Fatalf("Flush with a failing directory sync = %v", err)
+	}
+	if names, _ := recording.Segments(os.DirFS(dir)); len(names) != 1 || w.Stored() != 1 {
+		t.Errorf("segments %v stored %d", names, w.Stored())
+	}
+	s.set(nil)
+	clk.Advance(time.Hour)
+	add(t, w, out("d"))
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s.take()
+
+	// Open syncs the directory and the segments it reads the last record
+	// from, before it trusts them.
+	if err := os.WriteFile(filepath.Join(dir, "seg-000009.jsonl"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w2 := open(t, dir, opts...)
+	if got := s.take(); !slices.Equal(got, []string{"dir", "seg-000009.jsonl", "seg-000002.jsonl"}) || w2.Stored() != 4 {
+		t.Errorf("Open synced %v, stored %d", got, w2.Stored())
+	}
+	for _, failDir := range []bool{true, false} {
+		s.set(func(_ string, dir bool) bool { return dir == failDir })
+		if _, err := recording.Open(dir, opts...); !errors.Is(err, errDiskFull) {
+			t.Errorf("Open with failing sync (dir %v) = %v", failDir, err)
+		}
+	}
+}
+
+func TestDefaultSync(t *testing.T) {
+	t.Parallel()
+	// The default syncs work on a real directory.
+	dir := t.TempDir()
+	w := open(t, dir)
+	add(t, w, out("a"))
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if w2 := open(t, dir); w2.Stored() != 1 {
+		t.Errorf("stored = %d", w2.Stored())
 	}
 }

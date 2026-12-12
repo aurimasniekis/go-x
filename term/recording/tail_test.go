@@ -1,6 +1,7 @@
 package recording_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -23,7 +24,7 @@ func TestModeTracker(t *testing.T) {
 		{"several parameters", "\x1b[?1;2004h", []m{{1, true}, {2004, true}}, false},
 		{"untracked mode", "\x1b[?12h", nil, false},
 		{"reset to initial state", "\x1b[?25l\x1bc", nil, false},
-		{"inside OSC is ignored", "\x1b]0;\x1b[?25h\x07\x1b[?2004h", []m{{2004, true}}, false},
+		{"inside OSC is ignored", "\x1b]0;[?25h\x07\x1b[?2004h", []m{{2004, true}}, false},
 		{"OSC ended by ST", "\x1b]0;title\x1b\\\x1b[?7l", []m{{7, false}}, false},
 		{"DCS", "\x1bP1$r\x1b[?6h\x1b\\\x1b[?6l", []m{{6, false}}, false},
 		{"other CSI", "\x1b[2J\x1b[1;31m\x1b[?1000h", []m{{1000, true}}, false},
@@ -38,6 +39,18 @@ func TestModeTracker(t *testing.T) {
 		{"ends after ESC", "abc\x1b", nil, true},
 		{"double escape", "\x1b\x1b[?1h", []m{{1, true}}, false},
 		{"two-byte escape", "\x1b7\x1b[?1h", []m{{1, true}}, false},
+		{"escape aborts OSC and starts CSI", "\x1b]0;title\x1b[?1049h", []m{{1049, true}}, false},
+		{"escape aborts DCS and starts CSI", "\x1bPq#0\x1b[?25l", []m{{25, false}}, false},
+		{"BEL does not end DCS", "\x1bPq\x07[?25l", nil, true},
+		{"CAN cancels OSC", "\x1b]0;t\x18\x1b[?1h", []m{{1, true}}, false},
+		{"carriage return inside private CSI", "\x1b[?10\r49h", []m{{1049, true}}, false},
+		{"newline inside private CSI", "\x1b[?\n25l", []m{{25, false}}, false},
+		{"backspace inside other CSI", "\x1b[2\bJ\x1b[?7l", []m{{7, false}}, false},
+		{"DEL inside private CSI", "\x1b[?2\x7f004h", []m{{2004, true}}, false},
+		{"control inside escape", "\x1b\r[?1h", []m{{1, true}}, false},
+		{"SUB cancels CSI", "\x1b[?1\x1ah", nil, false},
+		{"charset designation", "\x1b(B\x1b[?1h", []m{{1, true}}, false},
+		{"ends after an intermediate", "\x1b(", nil, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -205,5 +218,23 @@ func TestTailSkippedTrunc(t *testing.T) {
 	}
 	if !slices.Equal(seqs(got.Records), []uint64{3}) || !got.SkippedTrunc || got.Skipped != 1 {
 		t.Errorf("Tail = %v SkippedTrunc %v", seqs(got.Records), got.SkippedTrunc)
+	}
+}
+
+func TestTailBoundsRecords(t *testing.T) {
+	t.Parallel()
+	// Many records without output: the window stays bounded, keeping the
+	// last ones.
+	const n = 70000
+	var b []byte
+	for i := 1; i <= n; i++ {
+		b = fmt.Appendf(b, "{\"seq\":%d,\"t\":%d,\"k\":\"marker\"}\n", i, i)
+	}
+	got, err := recording.Tail(fstest.MapFS{"seg-000001.jsonl": {Data: b}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Records) != 1<<16 || got.Records[len(got.Records)-1].Seq != n || got.LastSeq != n {
+		t.Errorf("Tail kept %d records, last %d", len(got.Records), got.LastSeq)
 	}
 }

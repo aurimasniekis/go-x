@@ -58,6 +58,15 @@ with its sequence number. When the program has ended, add a close record
 before `Close`; `Close` itself writes none. `Writer.Closed` tells a
 recorder that restarts whether the end was already recorded.
 
+## Slow disks
+
+The Writer holds its lock while it writes and syncs a frame. A call can
+therefore wait for one flush on a slow disk: `Add` when its record fills
+the buffer (64 KiB), and any call while a timer's `Flush` runs. When the
+terminal read loop must never stall, call `Add` from a goroutine of its
+own and feed it through a channel. The Writer keeps a record's `Data`
+until it flushes, so don't reuse that buffer after `Add`.
+
 ## When the disk fails
 
 A full disk or an I/O error never fails the recorded program:
@@ -69,8 +78,9 @@ A full disk or an I/O error never fails the recorded program:
   together with the error. Publish it anyway: live viewers and any remote
   copy still get it. It is only missing from the local copy.
 - After the retry wait (`WithRetry`, 5 s by default, doubling after each
-  failure in a row up to a minute), the next `Add` clears the error and
-  the next flush starts a new segment.
+  failure in a row up to a minute), the next `Add`, `Flush` or `Close`
+  clears the error and the next flush starts a new segment, so a recorder
+  that flushes on a timer recovers while its program is quiet.
 
 The records numbered during the failure are a gap in the local copy, and
 readers count it. `Writer.Stored` stays below that hole for the rest of
@@ -86,6 +96,10 @@ the Writer drops what is buffered, writes a `trunc` record with `why`
 zero record (`Seq` 0) and no error; `Hub.Publish` skips such records.
 Take the trunc record with `Writer.Truncation` to pass it on like the
 others.
+
+Under `Append` the trunc record takes the sequence number of the first
+record it drops, never a number above what the sender shipped, so a close
+record the sender ships later keeps its number and is stored.
 
 ## Restarts
 

@@ -51,6 +51,8 @@ type config struct {
 	resumeSeq uint64
 	resumeSeg int
 	retry     time.Duration
+	// sync syncs a file or directory; tests replace it to inject faults.
+	sync func(path string, dir bool) error
 }
 
 func newConfig(opts []Option) config {
@@ -61,6 +63,7 @@ func newConfig(opts []Option) config {
 		now:      time.Now,
 		create:   createFile,
 		retry:    DefaultRetry,
+		sync:     syncPath,
 	}
 	for _, o := range opts {
 		if o != nil {

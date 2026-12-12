@@ -45,7 +45,8 @@ type AsciicastOptions struct {
 // character split across records until it is whole; open and size records
 // that change the size become "r" events. Gap and trunc records, jumps in
 // sequence numbers and markers become "m" (marker) events: "gap",
-// "gap: <why>", "truncated: <why>" or the marker's label. A close record
+// "gap: <why>", "truncated: <why>" or the marker's label (a gap record
+// right after a jump gives one marker). A close record
 // with an exit code becomes an "x" event in version 3; otherwise it
 // becomes a marker "exit <code>" or "closed", followed by ": <reason>" when
 // it has one. Snap records and unknown kinds are skipped.
@@ -181,7 +182,8 @@ func (e *castEncoder) header(o AsciicastOptions) {
 
 func (e *castEncoder) record(r Record) {
 	if r.Seq != 0 {
-		if e.lastSeq != 0 && r.Seq > e.lastSeq+1 {
+		// A gap record explains the jump before it: one marker is enough.
+		if e.lastSeq != 0 && r.Seq > e.lastSeq+1 && r.Kind != KindGap {
 			e.event(r.T, "m", "gap")
 		}
 		e.lastSeq = max(e.lastSeq, r.Seq)

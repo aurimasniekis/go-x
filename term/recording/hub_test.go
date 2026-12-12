@@ -120,3 +120,15 @@ func TestHubRace(t *testing.T) {
 		t.Errorf("Viewers = %d after End", h.Viewers("run"))
 	}
 }
+
+func TestHubCopiesData(t *testing.T) {
+	t.Parallel()
+	var h recording.Hub
+	v := h.Subscribe("run", 4)
+	buf := []byte("first")
+	h.Publish("run", recording.Record{Seq: 1, Kind: recording.KindOutput, Data: buf})
+	copy(buf, "XXXXX") // the recorder reuses its read buffer
+	if got := <-v.C; string(got.Data) != "first" {
+		t.Errorf("viewer got %q, want the data as published", got.Data)
+	}
+}

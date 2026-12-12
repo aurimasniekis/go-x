@@ -133,6 +133,15 @@ func TestExportAsciicast(t *testing.T) {
 				`[0.000000,"m","exit 2"]` + "\n",
 		},
 		{
+			name: "a jump without a gap record is one marker",
+			recs: []recording.Record{
+				{Seq: 1, T: t0, Kind: recording.KindOutput, Data: []byte("a")},
+				{Seq: 5, T: t0 + 1000, Kind: recording.KindOutput, Data: []byte("b")},
+			},
+			want: `{"version":3,"term":{"cols":80,"rows":24},"timestamp":1767225600}` + "\n" +
+				`[0.000,"o","a"]` + "\n" + `[0.001,"m","gap"]` + "\n" + `[0.000,"o","b"]` + "\n",
+		},
+		{
 			name: "intervals carry the rounding",
 			recs: []recording.Record{
 				{Seq: 1, T: t0, Kind: recording.KindOutput, Data: []byte("a")},
