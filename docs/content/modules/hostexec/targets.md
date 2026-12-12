@@ -133,11 +133,11 @@ one.
 
 The login shell can be anything (bash, zsh, fish, csh): the remote command
 hands control to `/bin/sh` at once. The server needs a POSIX `/bin/sh` and
-`dd` to run programs; file operations also use `cat`, `mktemp`, `mv`,
-`chmod`, `mkdir`, `rm`, `wc` and `readlink`, `WriteFS` needs `tar`, and
-signals use `kill`. `DialUnix` needs stream-local forwarding
-(`AllowStreamLocalForwarding`, on by default). Nothing is installed on the
-server.
+`dd` to run programs; signals and cancellation use `kill`; file
+operations use `cat`, `chmod`, `mkdir`, `mktemp`, `mv`, `readlink`, `rm`,
+`rmdir` and `wc`, and `WriteFS` also needs `tar`. `DialUnix` needs
+stream-local forwarding (`AllowStreamLocalForwarding`, on by default).
+Nothing is installed on the server.
 
 Programs run in a non-interactive session, which often has a minimal
 `PATH`: tools installed under the home directory may not be found. Use

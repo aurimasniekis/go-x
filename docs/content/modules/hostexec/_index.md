@@ -106,8 +106,10 @@ host`, `docker exec -i NAME /bin/sh -c`) for tools that take one.
 
 ### Target requirements
 
-Remote targets need `/bin/sh` and the POSIX tools `dd`, `cat`, `mktemp`,
-`kill` and `mv`, plus `tar` for `WriteFS`. BusyBox images such as Alpine
+Remote targets need `/bin/sh` and the POSIX tools `dd` (to start
+programs), `kill` (signals and cancellation), and `cat`, `chmod`,
+`mkdir`, `mktemp`, `mv`, `readlink`, `rm`, `rmdir` and `wc` (file
+operations), plus `tar` for `WriteFS`. BusyBox images such as Alpine
 work. Programs start through a small, data-free bootstrap; arguments,
 environment and directory travel on the transport's standard input.
 
