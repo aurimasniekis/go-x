@@ -25,6 +25,23 @@ func (ps *problems) addf(p string, sentinel error, format string, args ...any) {
 	ps.add(p, fmt.Errorf("%w: %s", sentinel, fmt.Sprintf(format, args...)))
 }
 
+// extract removes the problems whose error match accepts and returns
+// them, in order.
+func (ps *problems) extract(match func(error) bool) []*ValidationError {
+	var out []*ValidationError
+	kept := ps.errs[:0]
+	for _, e := range ps.errs {
+		var v *ValidationError
+		if errors.As(e, &v) && match(v.Err) {
+			out = append(out, v)
+			continue
+		}
+		kept = append(kept, e)
+	}
+	ps.errs = kept
+	return out
+}
+
 // err returns the problems joined, or nil.
 func (ps *problems) err() error {
 	return errors.Join(ps.errs...)

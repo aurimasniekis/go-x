@@ -141,6 +141,40 @@ func ExampleWithInlineFlags() {
 	// ["--settings" "{\"model\":\"opus\"}" "--append-system-prompt" "Answer in one paragraph."]
 }
 
+// [AllowUnknown] lets Render accept settings keys and hook events newer
+// than this package: they are written unchanged and reported in
+// Bundle.Warnings, while every other problem still fails Render.
+func ExampleAllowUnknown() {
+	hooks := settings.Hooks{}
+	hooks.Add("FutureEvent", "", settings.Hook{Type: settings.HookCommand, Command: "/usr/local/bin/notify"})
+	p := settings.Profile{
+		Session: &settings.Settings{
+			Hooks: hooks,
+			Extra: map[string]json.RawMessage{"brandNewKey": json.RawMessage(`true`)},
+		},
+	}
+	layout := settings.Layout{ConfigDir: "/srv/run/claude"}
+	if _, err := p.Render(layout); err != nil {
+		fmt.Println("strict:", len(settings.Problems(err)), "problems")
+	}
+
+	b, err := p.Render(layout, settings.AllowUnknown())
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, w := range b.Warnings {
+		fmt.Println("accepted:", w.Path)
+	}
+	data, _ := b.Config.ReadFile("launch/settings.json")
+	fmt.Println(strings.Contains(string(data), "brandNewKey"))
+	// Output:
+	// strict: 2 problems
+	// accepted: session.hooks.FutureEvent
+	// accepted: session.brandNewKey
+	// true
+}
+
 // MergeProfiles layers profiles: settings merge like Claude Code's scopes
 // (set scalars win, rule lists concatenate), ClaudeMD texts are joined
 // with a blank line, and named definitions such as agents are replaced
@@ -504,5 +538,31 @@ func ExampleAuth() {
 	// Output:
 	// settings.Auth{AuthToken:<redacted> BaseURL:<redacted>}
 	// 0 2
+	// true
+}
+
+// Secrets other than the credential, such as an MCP server's token, go
+// in Profile.SecretEnv: the configuration references them as ${NAME},
+// and Render delivers the values through Launch.SecretEnv only. Printing
+// Secrets redacts the values.
+func ExampleSecrets() {
+	p := settings.Profile{
+		MCP: settings.MCPConfig{Servers: map[string]settings.MCPServer{
+			"tracker": {Command: "/usr/local/bin/tracker-mcp", Env: map[string]string{"TOKEN": "${TRACKER_TOKEN}"}},
+		}},
+		SecretEnv: settings.Secrets{"TRACKER_TOKEN": "token-from-a-secret-store"},
+	}
+	b, err := p.Render(settings.Layout{ConfigDir: "/srv/run/claude"})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	mcp, _ := b.Config.ReadFile("launch/mcp.json")
+	fmt.Println(strings.Contains(string(mcp), "token-from-a-secret-store"))
+	fmt.Println(p.SecretEnv)
+	fmt.Println(b.Launch.SecretEnv["TRACKER_TOKEN"] != "")
+	// Output:
+	// false
+	// settings.Secrets{TRACKER_TOKEN:<redacted>}
 	// true
 }

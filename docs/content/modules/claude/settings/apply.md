@@ -24,8 +24,8 @@ rendering:
 2. Resolve them with `Host.RealPath`, and resolve trusted directories in a
    `State` with `State.ResolvePaths`.
 3. Build the profile from the resolved paths and `Render` it.
-4. `Apply` the config tree to `Layout.ConfigDir`, and the project tree, if
-   any, to `Layout.WorkDir`.
+4. `Apply` the config tree to `Layout.ConfigDir`, and the project tree
+   (set whenever the layout has a `WorkDir`) to `Layout.WorkDir`.
 
 `Render` rejects a `Layout` whose directories are not absolute, clean
 slash paths (`ErrLayout`), and a `State` whose project keys are not
@@ -114,11 +114,18 @@ applying a changed profile converges:
 
 Two consequences to plan for:
 
-- Owning a key means owning all of it. If the profile sets `permissions`
-  in the user `settings.json`, the whole `permissions` object is the
-  profile's on every Apply, and rules Claude Code added there are replaced.
+- Owning a key means owning all of it. Keys are top-level, and their
+  values are not merged: if the profile sets `permissions` in the user
+  `settings.json`, the whole `permissions` object is the profile's on
+  every Apply, and rules Claude Code or a person added there (an "always
+  allow" answer, for example) are replaced. The same holds for `hooks`,
+  `env`, `sandbox` and every other object, and for a project's
+  `.claude/settings.json`, where the repository's own `permissions` are
+  replaced by the profile's, not added to. When the profile drops the key,
+  Apply removes it, and the repository's value does not come back.
   Settings you want Claude Code to extend belong in `Session`, which it
-  never writes.
+  never writes; settings to add to a repository's belong in `Session`,
+  which Claude Code layers over the project file.
 - `.claude.json` is merged, never pruned. A trusted directory stays trusted
   after the profile drops it; edit the file yourself to revoke it.
 
@@ -129,23 +136,37 @@ does not know it owns. Run the same Apply again to finish.
 
 ## Project trees
 
-A profile with a `Project` renders `b.Project` for the work directory;
-apply it there:
+With a `WorkDir` in the `Layout`, `Render` always returns `b.Project`, the
+tree for the work directory; apply it there:
 
 ```go
-if b.Project != nil {
-    if err := settings.Apply(ctx, host, work, b.Project); err != nil {
-        return err
-    }
+if err := settings.Apply(ctx, host, work, b.Project); err != nil {
+    return err
 }
 ```
 
-Do not pass a nil `b.Project` to `Apply`. A nil tree uses the config
-directory's manifest path, so in a work directory it creates
-`launch/manifest.json` and leaves the files an earlier project tree wrote.
-To remove a project's generated files, render a profile with an empty
-`Project: &settings.ProjectScope{}` and apply that `b.Project`: it owns
-nothing, so everything the last one wrote is removed.
+`b.Project` is empty when the profile has no `Project`. Apply it anyway:
+it uses the project's manifest, `.claude/launch/manifest.json`, so a
+profile that drops its `Project` removes every file and settings key the
+last one wrote, and the manifest with them. Into a work directory that no
+profile wrote to, an empty tree writes nothing. Without a `WorkDir`,
+`b.Project` is nil and there is nothing to apply.
+
+`Apply` refuses a nil tree with an error wrapping `ErrInvalid`: a tree
+knows which manifest it uses, a nil one does not, and the config tree's
+manifest path in a work directory would leave the project files behind.
+
+Project files overwrite what the repository tracks. `ClaudeMD` becomes
+`CLAUDE.md` at the project root and `MCP` becomes `.mcp.json`, both
+written whole: a repository's own `CLAUDE.md` or `.mcp.json` is replaced,
+shows up as modified in `git status`, and is deleted once a later profile
+drops the field. The same goes for `Files`, rules, agents, commands and
+skills at a path the repository already has. In a checked-out repository,
+prefer the user scope and `Profile.MCP`, or a work directory that is not
+someone's checkout. `.claude/settings.json` and
+`.claude/settings.local.json` are owned-keys files: their other keys stay,
+but each top-level key the profile sets replaces the repository's value of
+that key whole (see below).
 
 ## Hardening against the session
 
@@ -179,6 +200,7 @@ measures, in order of strength:
 | `ErrPath` | `dir` is not an absolute clean path, or a path inside it resolves outside it through a symbolic link | fix the path; never follow a link out of the directory |
 | `ErrNotObject` | an existing `settings.json` or `.claude.json` is not a JSON object | inspect the file; Apply will not merge into it |
 | `ErrManifest` | the manifest cannot be read | pass `ResetCorrupt()` to set it aside and start over |
+| `ErrInvalid` | the tree is nil | apply `b.Config` or `b.Project`, or an empty tree from `NewTree(nil)` for a config directory |
 | hostexec errors | the transport or a file operation failed | wrapped; `errors.Is(err, fs.ErrPermission)` and friends work |
 | `ctx.Err()` | the context ended | wrapped; Apply checks it between files, so run it again |
 

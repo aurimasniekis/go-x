@@ -26,10 +26,13 @@ profiles combine. Agents, skills and hooks are in
 | `AddDirs`, `PluginDirs` | nothing | `--add-dir`, `--plugin-dir` |
 | `State` | merged into `.claude.json` | `CLAUDE_CONFIG_DIR` |
 | `Auth` | nothing | `Launch.SecretEnv` only |
+| `SecretEnv` | nothing | `Launch.SecretEnv` only |
 | `Env` | nothing | `Launch.Env` |
 
 `Render` needs a `Layout`: `ConfigDir` (required) and `WorkDir` (required
-when the profile has a `Project`). Both are absolute, clean slash paths on
+when the profile has a `Project`). With a `WorkDir`, the bundle always
+holds a project tree, empty without a `Project`, so applying it cleans up
+after a profile that had one. Both are absolute, clean slash paths on
 the machine Claude Code runs on, so you can render on one machine for
 another. See [Writing the configuration](apply.md) for why they must be
 real paths.
@@ -53,24 +56,39 @@ persistence and who else writes the file:
 - **`Project.Settings`** becomes `<work>/.claude/settings.json`, usually a
   file checked into the repository; **`Project.LocalSettings`** becomes
   `.claude/settings.local.json`, the uncommitted one. Both are written with
-  owned keys like the user file.
+  owned keys like the user file, so each key the profile sets replaces the
+  repository's value of it whole: a `Permissions` here replaces the
+  project's own rules instead of adding to them. To add rules to a
+  repository's, use `Session`. See
+  [Writing the configuration](apply.md#project-trees).
 
-Claude Code ignores some keys outside user, managed and `--settings` scope.
-`Render` does not check which scope a key is in, so put these in `Session`
-or `User.Settings`:
+Claude Code ignores some keys outside user, managed and `--settings` scope,
+so a repository cannot grant them to itself. Put these in `Session` or
+`User.Settings`; `Render` reports them in `Project.Settings` and
+`Project.LocalSettings` as `ErrInvalid`:
 
 - `Permissions.DenyInsteadOfPrompting` and `Settings.AutoMode`;
 - `Permissions.DefaultMode` set to `ModeAuto` or `ModeBypassPermissions`.
 
 `SkipDangerousModePermissionPrompt` is read from user, local and managed
 scope only, so it belongs in `User.Settings` or `Project.LocalSettings`,
-not in `Session`.
+not in `Session`; `Render` reports it in `Project.Settings`.
+`Settings.Validate` checks one document and does not know its scope, so it
+reports none of these.
 
 To keep the files already on the target out of a launch, limit the scopes
 Claude Code loads. `SettingSources` passes `--setting-sources` with the
 scopes you list; `NoFileSettings` passes an empty list, so no user, project
 or local settings file loads and only `Session` applies. Setting both is an
-`ErrConflict`. A fully isolated print-mode run looks like this:
+`ErrConflict`.
+
+These flags limit settings files and MCP servers, not everything in the
+config directory: plugins installed there still load with
+`--setting-sources ""` and `--strict-mcp-config` (checked against Claude
+Code 2.1.346). For a run that sees nothing from earlier sessions, render
+and apply the profile to a new, empty `ConfigDir`, such as one from
+`Host.MkdirTemp` (see [Writing the configuration](apply.md)), and add the
+flags on top. A print-mode run shaped like that looks like this:
 
 ```go
 p := settings.Profile{
@@ -79,8 +97,8 @@ p := settings.Profile{
         Permissions:     &settings.Permissions{DefaultMode: settings.ModeDontAsk},
     },
     NoFileSettings:      true,
-    MCP:                 mcp,  // only these servers...
-    StrictMCP:           true, // ...and no others
+    MCP:                 mcp,  // these servers...
+    StrictMCP:           true, // ...and none from settings or .mcp.json
     SystemPrompt:        "You are the planner.",
     ReplaceSystemPrompt: true,
     Auth:                settings.Auth{APIKey: apiKey},
@@ -109,9 +127,9 @@ s := &settings.Settings{
   written explicitly. Write them with `new(true)`, `new(false)` or
   `new(30)`.
 - An `Extra` key that duplicates a typed field is an `ErrConflict`; a key
-  Claude Code does not document is an `ErrUnknownKey`. See
-  [Validation and errors](validation.md) for accepting keys newer than this
-  package.
+  Claude Code does not document is an `ErrUnknownKey`. Render with
+  `AllowUnknown()` to accept keys newer than this package; see
+  [Validation and errors](validation.md#keys-newer-than-this-package).
 - Output is JSON with sorted keys, byte for byte the same for the same
   input, so rendered trees diff cleanly.
 
@@ -174,21 +192,26 @@ s.AutoMode = &settings.AutoMode{
 }
 ```
 
-## Environment: three places, three purposes
+## Environment: four places, four purposes
 
 | Where | Written to | Use for |
 | ----- | ---------- | ------- |
 | `Settings.Env` | the settings file | variables the session and its tools need, kept with the settings |
 | `Profile.Env` | nowhere; `Launch.Env` | process variables such as `DISABLE_AUTOUPDATER` or `LANG` |
 | `Auth` | nowhere; `Launch.SecretEnv` | the credential |
+| `Profile.SecretEnv` | nowhere; `Launch.SecretEnv` | other secrets, such as tokens MCP servers reference as `${NAME}` |
 
 `Launch.Env` is meant to be logged and persisted (a terminal runtime may
 store it), and settings files are files. Neither may hold a secret.
 `Render` rejects the credential variables (`ANTHROPIC_API_KEY`,
-`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`) in
-`Profile.Env`, and `CLAUDE_CONFIG_DIR`, which it sets from the layout. It
-does not inspect `Settings.Env`, so keeping credentials out of it is up to
-you. [Launching and secrets](launch.md) covers how other secrets reach the
+`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`)
+and `CLAUDE_CONFIG_DIR`, which it sets from the layout, in `Profile.Env`
+and `Profile.SecretEnv`, and a name set in both with an `ErrConflict`.
+Validation reports the same credential variables in `Settings.Env`, in
+every scope, since a settings file is persisted and its `env` overrides
+the process environment, which would redirect or replace the `Auth`
+credential. Other secrets in `Settings.Env` it cannot recognize; keep them
+out. [Launching and secrets](launch.md) covers how other secrets reach the
 process.
 
 ## Layering profiles
@@ -220,7 +243,7 @@ The rules, per field:
 - `StrictMCP`, `NoFileSettings` and `ReplaceSystemPrompt` are true if any
   profile sets them.
 - A non-nil `SettingSources` and a non-zero `Auth` replace earlier ones.
-- `Env` merges per key; `State` merges like JSON objects.
+- `Env` and `SecretEnv` merge per key; `State` merges like JSON objects.
 
 Merging never removes anything: an overlay cannot drop a deny rule or turn
 `StrictMCP` back off. When you need that, merge and then edit the result,

@@ -45,6 +45,7 @@ p := settings.MergeProfiles(
             "tracker": {Command: "tracker-mcp", Env: map[string]string{"TOKEN": "${TRACKER_TOKEN}"}},
         }},
         StrictMCP: true,
+        SecretEnv: settings.Secrets{"TRACKER_TOKEN": trackerToken}, // for ${TRACKER_TOKEN}
         Auth:      settings.Auth{OAuthToken: token}, // only ever in SecretEnv
     },
 )
@@ -82,7 +83,13 @@ then `--` and the prompt.
 `Apply` keeps what Claude Code writes itself. It sets only its own keys in
 `settings.json`, merges into `.claude.json`, and records what it owns in
 `launch/manifest.json`, so a later profile that drops an agent or a
-setting removes it and nothing else. Add `settings.StripKeys(settings.CommandKeys()...)`
+setting removes it and nothing else. An owned key is owned whole: a
+profile that sets `permissions` replaces the entire `permissions` object,
+including rules Claude Code added. Project files overwrite the
+repository's: a project `ClaudeMD` or `MCP` replaces a tracked `CLAUDE.md`
+or `.mcp.json`, and dropping it later deletes the file. With a `WorkDir`,
+apply `b.Project` to it too, even for a profile without a `Project`, so
+that what an earlier one wrote there is removed. Add `settings.StripKeys(settings.CommandKeys()...)`
 to remove command-running keys a session may have planted, and
 `settings.ProtectRules(layout)` to deny the file tools edits to the next
 launch's configuration.
@@ -106,7 +113,7 @@ h.Add(settings.HookPostToolUse, "Edit|Write",
 | ---- | ---------- |
 | Undocumented keys | `.claude.json` keys (`hasCompletedOnboarding`, `lspRecommendationDisabled`, the Code Mode flags) are typed but marked Experimental: observed in Claude Code 2.1.346, not documented. |
 | Markdown | Agents, skills and commands are written, not parsed: frontmatter is YAML in its JSON-compatible form. |
-| Strictness | Unknown settings keys and hook events are validation errors; filter them with `Problems` and `errors.Is` to accept newer ones. |
+| Strictness | Unknown settings keys and hook events are validation errors. To accept newer ones, render with `settings.AllowUnknown()` (they become `Bundle.Warnings`), or filter a standalone `Validate` with `Problems` and `errors.Is`. |
 | Windows | Targets are POSIX: slash paths and POSIX shell quoting. |
 | Containment | `Apply` checks every directory with `RealPath` before using it. A link swapped in between that check and the write is not detected. |
 

@@ -88,6 +88,47 @@ Review the diff and list bugs.
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-Agent.Render)
 
+## AllowUnknown
+
+[AllowUnknown](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#AllowUnknown) lets Render accept settings keys and hook events newer than this package: they are written unchanged and reported in Bundle.Warnings, while every other problem still fails Render.
+
+```go
+hooks := settings.Hooks{}
+hooks.Add("FutureEvent", "", settings.Hook{Type: settings.HookCommand, Command: "/usr/local/bin/notify"})
+p := settings.Profile{
+    Session: &settings.Settings{
+        Hooks: hooks,
+        Extra: map[string]json.RawMessage{"brandNewKey": json.RawMessage(`true`)},
+    },
+}
+layout := settings.Layout{ConfigDir: "/srv/run/claude"}
+if _, err := p.Render(layout); err != nil {
+    fmt.Println("strict:", len(settings.Problems(err)), "problems")
+}
+
+b, err := p.Render(layout, settings.AllowUnknown())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+for _, w := range b.Warnings {
+    fmt.Println("accepted:", w.Path)
+}
+data, _ := b.Config.ReadFile("launch/settings.json")
+fmt.Println(strings.Contains(string(data), "brandNewKey"))
+```
+
+Output:
+
+```text
+strict: 2 problems
+accepted: session.hooks.FutureEvent
+accepted: session.brandNewKey
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-AllowUnknown)
+
 ## Apply
 
 Apply writes a rendered tree into a directory. Paths must be real: Claude Code keys workspace trust by real path, so resolve temporary directories first.
@@ -634,6 +675,38 @@ Wrap errors with fmt.Errorf and %w.
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-RuleFile.Render)
+
+## Secrets
+
+Secrets other than the credential, such as an MCP server's token, go in Profile.SecretEnv: the configuration references them as ${NAME}, and Render delivers the values through Launch.SecretEnv only. Printing Secrets redacts the values.
+
+```go
+p := settings.Profile{
+    MCP: settings.MCPConfig{Servers: map[string]settings.MCPServer{
+        "tracker": {Command: "/usr/local/bin/tracker-mcp", Env: map[string]string{"TOKEN": "${TRACKER_TOKEN}"}},
+    }},
+    SecretEnv: settings.Secrets{"TRACKER_TOKEN": "token-from-a-secret-store"},
+}
+b, err := p.Render(settings.Layout{ConfigDir: "/srv/run/claude"})
+if err != nil {
+    fmt.Println(err)
+    return
+}
+mcp, _ := b.Config.ReadFile("launch/mcp.json")
+fmt.Println(strings.Contains(string(mcp), "token-from-a-secret-store"))
+fmt.Println(p.SecretEnv)
+fmt.Println(b.Launch.SecretEnv["TRACKER_TOKEN"] != "")
+```
+
+Output:
+
+```text
+false
+settings.Secrets{TRACKER_TOKEN:<redacted>}
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-Secrets)
 
 ## Settings.Validate
 

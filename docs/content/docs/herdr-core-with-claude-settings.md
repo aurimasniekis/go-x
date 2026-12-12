@@ -43,8 +43,9 @@ t, err := c.Run(ctx, core.RunRequest{
 })
 ```
 
-When the profile has a `Project`, also apply `b.Project` to the work
-directory.
+When the layout has a `WorkDir`, also apply `b.Project` to the work
+directory. It is empty when the profile has no `Project`, which removes
+what an earlier profile's `Project` wrote there.
 
 Claude Code prints OSC 7501 status reports itself, so herdr-core knows
 when it is working, done or blocked: `Wait`, `Send` and the `status`

@@ -20,8 +20,11 @@ type Launch struct {
 	// values and would otherwise swallow a bare prompt.
 	Args []string
 	// Env holds non-secret variables such as CLAUDE_CONFIG_DIR.
+	// Profile.Render never leaves it nil.
 	Env map[string]string
-	// SecretEnv holds credentials from [Auth].
+	// SecretEnv holds the credential from [Auth] and the variables of
+	// Profile.SecretEnv. Profile.Render never leaves it nil, so more
+	// secrets can be added after Render.
 	SecretEnv map[string]string
 	// Unset names inherited variables to remove before Env and SecretEnv
 	// apply: markers of an enclosing Claude Code session, and with an

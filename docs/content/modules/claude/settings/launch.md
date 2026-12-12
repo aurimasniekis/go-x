@@ -16,7 +16,7 @@ explains how credentials travel.
 type Launch struct {
     Args      []string          // configuration flags, in a fixed order
     Env       map[string]string // CLAUDE_CONFIG_DIR and Profile.Env: safe to log
-    SecretEnv map[string]string // Auth: never log, persist or put on a command line
+    SecretEnv map[string]string // Auth and Profile.SecretEnv: never log, persist or put on a command line
     Unset     []string          // inherited variables to remove first
 }
 ```
@@ -31,8 +31,9 @@ several values and would take a bare prompt as one of them.
 **`Env`** sets `CLAUDE_CONFIG_DIR` to `Layout.ConfigDir`, plus
 `Profile.Env` (for example `DISABLE_AUTOUPDATER` from `Unattended`).
 
-**`SecretEnv`** holds the variables of `Profile.Auth` and nothing else. It
-is nil when the profile has no `Auth`.
+**`SecretEnv`** holds the variables of `Profile.Auth` and
+`Profile.SecretEnv`, and nothing else. Like `Env`, it is never nil, so
+values known only after `Render` can be added to it.
 
 **`Unset`** always names the variables an enclosing Claude Code session
 sets (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SSE_PORT`,
@@ -140,7 +141,8 @@ Every other place a value can go is visible to someone:
 - **Files.** Settings files, `launch/*` and `.claude.json` sit on the
   target's disk, outlive the session, and a session can read them with its
   own tools. Never put a credential in `Settings.Env` or a server
-  definition.
+  definition; validation rejects the `Auth` variables in `Settings.Env`
+  with an `ErrConflict`.
 - **Command lines.** Any user on the target can list them (`ps`). This is
   why the session settings, MCP configuration and system prompt are files
   by default.
@@ -148,16 +150,19 @@ Every other place a value can go is visible to someone:
   runtime. `Render` rejects the credential variables in `Profile.Env` with
   an `ErrConflict`.
 
-`Auth` and `Launch` redact themselves: `String` and `GoString` (so `%v` and
-`%#v`) print `<redacted>` for every secret, `Auth.LogValue` keeps them out
-of `slog`, and encoding a `Profile` as JSON leaves `Auth` out. Avoid
+`Auth`, `Secrets` and `Launch` redact themselves: `String` and `GoString`
+(so `%v` and `%#v`, also inside a printed `Profile`) print `<redacted>` for
+every secret, `Auth.LogValue` and `Secrets.LogValue` keep them out of
+`slog`, and encoding a `Profile` as JSON leaves `Auth` and `SecretEnv`
+out. Avoid
 logging a `hostexec.Cmd`'s `Env` field or the result of `Environ`, which
 hold the values.
 
 Secrets other than the credential, such as an MCP server's token, follow
-the same path: reference them as `${NAME}` in the configuration and add the
-value to `b.Launch.SecretEnv` after `Render`. [MCP servers](mcp.md) shows
-the code.
+the same path: reference them as `${NAME}` in the configuration and put
+the value in `Profile.SecretEnv`, which `Render` copies to
+`Launch.SecretEnv`. `MergeProfiles` merges it per key, like `Env`.
+[MCP servers](mcp.md) shows the code.
 
 ## Inline flags
 

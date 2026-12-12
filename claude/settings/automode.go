@@ -14,7 +14,8 @@ const AutoModeDefaults = "$defaults"
 
 // AutoMode is the autoMode setting: prose rules for the auto mode
 // classifier. Lists from every scope are concatenated. Read from user,
-// managed and --settings scope only.
+// managed and --settings scope only; Profile.Render reports it in
+// project and local settings.
 //
 // Keys without a typed field round-trip through Extra. Not safe for
 // concurrent mutation.

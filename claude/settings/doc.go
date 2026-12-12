@@ -25,8 +25,8 @@
 // invalid settings file. Problems come back joined; [Problems] lists them
 // as [*ValidationError] values with a path such as
 // "hooks.PreToolUse[0].hooks[1].type", and errors.Is matches the
-// sentinel ([ErrUnknownKey], [ErrUnknownHookEvent], ...) so callers can
-// accept, for example, keys newer than this package.
+// sentinel ([ErrUnknownKey], [ErrUnknownHookEvent], ...). Render with
+// [AllowUnknown] to accept keys and hook events newer than this package.
 //
 // [MergeSettings] layers settings the way Claude Code layers its scopes:
 // set scalars win, lists concatenate without duplicates, env merges per
@@ -44,7 +44,8 @@
 // --settings, MCP servers for --mcp-config, a system prompt, extra
 // directories, [State], an [Auth] credential and environment.
 // [Profile.Render] validates it and returns a [Bundle]: a [Tree] of files
-// for the config directory (and one for the project), plus a [Launch]
+// for the config directory (and, with a work directory, one for the
+// project, empty when the profile has none), plus a [Launch]
 // with Args, Env, SecretEnv and Unset. Render does no I/O and works on
 // slash paths, so one system can render for another.
 //
@@ -56,8 +57,9 @@
 // [CommandKeys] with [StripKeys] removes command-running keys that a
 // session planted in settings.json.
 //
-// Credentials go only to [Launch.SecretEnv]: never into a file or onto a
-// command line. [Auth] and [Launch] redact them when printed or logged.
+// Credentials ([Auth]) and other secrets (Profile.SecretEnv) go only to
+// [Launch.SecretEnv]: never into a file or onto a command line. [Auth],
+// [Secrets] and [Launch] redact them when printed or logged.
 //
 // # Writing files
 //

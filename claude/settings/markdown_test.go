@@ -87,6 +87,13 @@ func TestMarkdownRender(t *testing.T) {
 			want:   "---\ndescription: \"Commit\"\nargument-hint: \"[msg]\"\nmodel: \"haiku\"\nallowed-tools: [\"Bash(git *)\"]\n---\nCommit $ARGUMENTS\n",
 		},
 		{
+			// JSON strings are YAML double-quoted scalars: <, > and & stay as
+			// they are, without \u escapes.
+			name:   "command with angle brackets",
+			render: settings.Command{Name: "fixup", ArgumentHint: "<commit> [--amend] & <msg>", Body: "Fix up $1."}.Render,
+			want:   "---\nargument-hint: \"<commit> [--amend] & <msg>\"\n---\nFix up $1.\n",
+		},
+		{
 			name:   "output style",
 			render: settings.OutputStyle{Name: "terse", Description: "Short answers", KeepCodingInstructions: true, Body: "Be brief."}.Render,
 			want:   "---\nname: \"terse\"\ndescription: \"Short answers\"\nkeep-coding-instructions: true\n---\nBe brief.\n",

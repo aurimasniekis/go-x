@@ -1,7 +1,9 @@
 package settings
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"path"
 	"slices"
@@ -51,11 +53,18 @@ type Scope struct {
 // ProjectScope is the configuration of a project directory
 // ([Layout.WorkDir]). Its Scope files go under .claude/, except ClaudeMD,
 // which becomes CLAUDE.md at the project root.
+//
+// Project files are written whole and owned by [Apply]: a ClaudeMD or MCP
+// replaces a CLAUDE.md or .mcp.json the repository tracks, and dropping
+// it later deletes the file. Settings and LocalSettings set their
+// top-level keys only, but each replaces the repository's value of that
+// key whole: a Permissions here replaces the project's permissions
+// object rather than adding rules to it.
 type ProjectScope struct {
 	Scope
 	// LocalSettings becomes .claude/settings.local.json ([ApplyOwnKeys]).
 	LocalSettings *Settings
-	// MCP becomes .mcp.json, replacing it. Nil writes none.
+	// MCP becomes .mcp.json, replacing the repository's. Nil writes none.
 	MCP *MCPConfig
 }
 
@@ -66,7 +75,8 @@ type ProjectScope struct {
 //
 // The zero Profile renders an empty config tree and a Launch that only
 // sets CLAUDE_CONFIG_DIR. A Profile is not safe for concurrent mutation.
-// Encoding a Profile as JSON leaves out Auth.
+// Encoding a Profile as JSON leaves out Auth and SecretEnv, and printing
+// one redacts their values.
 type Profile struct {
 	// User is the user scope, written to the config directory.
 	User Scope
@@ -79,14 +89,18 @@ type Profile struct {
 	// MCP becomes launch/mcp.json and is passed with --mcp-config, unless
 	// it is empty.
 	MCP MCPConfig
-	// StrictMCP passes --strict-mcp-config: only MCP servers from MCP
-	// load.
+	// StrictMCP passes --strict-mcp-config: MCP servers from settings
+	// and .mcp.json files do not load, only those from MCP. Plugins
+	// installed in the config directory still load; use a new ConfigDir
+	// to keep them out.
 	StrictMCP bool
 	// SettingSources passes --setting-sources with these scopes. Nil
 	// leaves the flag out (all scopes load).
 	SettingSources []SettingSource
 	// NoFileSettings passes --setting-sources "": no user, project or
-	// local settings file loads. It conflicts with SettingSources.
+	// local settings file loads. It conflicts with SettingSources. It
+	// does not isolate the launch: plugins installed in the config
+	// directory still load, so use a new ConfigDir for that.
 	NoFileSettings bool
 	// SystemPrompt becomes launch/system-prompt.md, appended to the
 	// default system prompt (--append-system-prompt-file).
@@ -110,7 +124,38 @@ type Profile struct {
 	// file. Credentials belong in Auth, and CLAUDE_CONFIG_DIR is set by
 	// Render.
 	Env map[string]string
+	// SecretEnv adds secret environment variables other than the
+	// credential, such as the tokens MCP servers reference as ${NAME}.
+	// Like Auth, they go to Launch.SecretEnv only. The credential
+	// variables belong in Auth, CLAUDE_CONFIG_DIR is set by Render, and
+	// a name must not also be in Env ([ErrConflict]).
+	SecretEnv Secrets `json:"-"`
 }
+
+// Secrets are environment variables that hold secrets, by name.
+// String, GoString and LogValue redact every value, so Secrets are safe
+// to print and log.
+type Secrets map[string]string
+
+// String returns the names, sorted, with their values redacted.
+func (s Secrets) String() string {
+	var b strings.Builder
+	b.WriteString("settings.Secrets{")
+	for i, k := range sortedKeys(s) {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(k + ":<redacted>")
+	}
+	b.WriteString("}")
+	return b.String()
+}
+
+// GoString is like String, so %#v redacts too.
+func (s Secrets) GoString() string { return s.String() }
+
+// LogValue returns the names without their values.
+func (s Secrets) LogValue() slog.Value { return slog.StringValue(s.String()) }
 
 // Layout says where the configuration lives on the target: absolute,
 // clean slash paths (package path, not path/filepath), so a profile can
@@ -132,11 +177,18 @@ type Bundle struct {
 	// Config holds the files of the config directory: write it with
 	// Apply to Layout.ConfigDir.
 	Config *Tree
-	// Project holds the files of the work directory, or nil when the
-	// profile has no Project: write it with Apply to Layout.WorkDir.
+	// Project holds the files of the work directory: write it with Apply
+	// to Layout.WorkDir. It is set whenever Layout has a WorkDir, and is
+	// empty when the profile has no Project, so applying it removes what
+	// an earlier profile's Project wrote there. It is nil when Layout has
+	// no WorkDir.
 	Project *Tree
 	// Launch holds the flags and environment to start Claude Code with.
 	Launch Launch
+	// Warnings lists the problems Render accepted instead of failing, in
+	// the order found: with [AllowUnknown], the settings keys and hook
+	// events this package does not know. Nil otherwise.
+	Warnings []*ValidationError
 }
 
 // RenderOption changes how [Profile.Render] passes configuration.
@@ -144,7 +196,18 @@ type RenderOption func(*renderOptions)
 
 // renderOptions holds the RenderOption settings.
 type renderOptions struct {
-	inline bool
+	inline       bool
+	allowUnknown bool
+}
+
+// AllowUnknown makes Render accept settings keys and hook events this
+// package does not know ([ErrUnknownKey], [ErrUnknownHookEvent]), such
+// as those of a Claude Code newer than the package. They are written
+// unchanged and listed in Bundle.Warnings instead of failing Render.
+// Every other problem still fails it, including an Extra value that is
+// not valid JSON. By default unknown keys and events fail Render.
+func AllowUnknown() RenderOption {
+	return func(o *renderOptions) { o.allowUnknown = true }
 }
 
 // WithInlineFlags passes the session settings, the MCP configuration and
@@ -164,19 +227,25 @@ func WithInlineFlags() RenderOption {
 // .claude.json, CLAUDE.md, rules/, agents/, commands/, skills/<name>/,
 // output-styles/, the User.Files, and launch/settings.json,
 // launch/mcp.json and launch/system-prompt.md. Project files, relative to
-// Layout.WorkDir: CLAUDE.md, .mcp.json and .claude/...
+// Layout.WorkDir: CLAUDE.md, .mcp.json and .claude/... With a WorkDir,
+// Bundle.Project is a project tree even when p has no Project, so that
+// applying it cleans up after an earlier profile.
 //
 // Launch.Args holds, in order: --settings, --setting-sources,
 // --mcp-config, --strict-mcp-config, the system prompt flag, --add-dir
 // and --plugin-dir. Launch.Env sets CLAUDE_CONFIG_DIR plus p.Env;
-// Launch.SecretEnv holds p.Auth; Launch.Unset drops the markers of an
+// Launch.SecretEnv holds p.SecretEnv and p.Auth. Both maps are never
+// nil, so variables can be added after Render. Launch.Unset drops the
+// markers of an
 // enclosing Claude Code session and, when p.Auth is set, inherited
 // credential and provider variables.
 //
 // It returns an error wrapping [ErrLayout] for a bad Layout, or the
 // validation problems joined (see [Problems]), with paths prefixed by
 // the part of the profile: "user.settings.hooks...", "project.agents[0]
-// ...", "session...", "mcp...", "state...", "auth", "env...".
+// ...", "session...", "mcp...", "state...", "auth", "env...". Any
+// problem fails Render, unless [AllowUnknown] lets it accept unknown
+// keys and hook events.
 func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
 	var o renderOptions
 	for _, opt := range opts {
@@ -194,6 +263,12 @@ func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
 
 	var ps problems
 	p.validate(&ps)
+	var warnings []*ValidationError
+	if o.allowUnknown {
+		warnings = ps.extract(func(err error) bool {
+			return errors.Is(err, ErrUnknownKey) || errors.Is(err, ErrUnknownHookEvent)
+		})
+	}
 	if err := ps.err(); err != nil {
 		return nil, err
 	}
@@ -255,8 +330,10 @@ func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
 	launch.Args = args
 
 	var project *fileSet
-	if p.Project != nil {
+	if l.WorkDir != "" {
 		project = &fileSet{ps: &ps, at: "project"}
+	}
+	if p.Project != nil {
 		project.scope(&p.Project.Scope, ".claude/")
 		if p.Project.LocalSettings != nil {
 			project.json(".claude/settings.local.json", p.Project.LocalSettings, ApplyOwnKeys)
@@ -269,20 +346,22 @@ func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
 		return nil, err
 	}
 
-	b := &Bundle{}
+	b := &Bundle{Warnings: warnings}
 	var err error
 	if b.Config, err = newTree(cfg.files, defaultManifest); err != nil {
 		return nil, err
 	}
 	if project != nil {
-		if b.Project, err = newTree(project.files, ".claude/launch/manifest.json"); err != nil {
+		if b.Project, err = newTree(project.files, projectManifest); err != nil {
 			return nil, err
 		}
 	}
 
 	maps.Copy(launch.Env, p.Env)
 	launch.Env["CLAUDE_CONFIG_DIR"] = l.ConfigDir
-	launch.SecretEnv = p.Auth.env()
+	launch.SecretEnv = map[string]string{}
+	maps.Copy(launch.SecretEnv, p.SecretEnv)
+	maps.Copy(launch.SecretEnv, p.Auth.env())
 	launch.Unset = sessionMarkers()
 	if !p.Auth.empty() {
 		launch.Unset = append(launch.Unset, credentialVars()...)
@@ -316,8 +395,10 @@ func (p *Profile) validate(ps *problems) {
 	p.User.validate(ps, "user")
 	if p.Project != nil {
 		p.Project.validate(ps, "project")
+		p.Project.Settings.checkScope(ps, "project.settings", SourceProject)
 		if p.Project.LocalSettings != nil {
 			p.Project.LocalSettings.validate(ps, "project.localSettings")
+			p.Project.LocalSettings.checkScope(ps, "project.localSettings", SourceLocal)
 		}
 		p.Project.MCP.validate(ps, "project.mcp")
 	}
@@ -352,14 +433,32 @@ func (p *Profile) validate(ps *problems) {
 	p.State.validate(ps, "state")
 	p.Auth.validate(ps, "auth")
 	checkEnv(ps, "env", p.Env)
-	for _, k := range sortedKeys(p.Env) {
-		if k == "CLAUDE_CONFIG_DIR" {
-			ps.addf(field("env", k), ErrConflict, "set by Render from Layout.ConfigDir")
-		}
-		if slices.Contains(credentialVars()[:4], k) {
-			ps.addf(field("env", k), ErrConflict, "credentials belong in Auth, which keeps them out of persisted environment")
+	checkReserved(ps, "env", p.Env)
+	checkEnv(ps, "secretEnv", p.SecretEnv)
+	checkReserved(ps, "secretEnv", p.SecretEnv)
+	for _, k := range sortedKeys(p.SecretEnv) {
+		if _, dup := p.Env[k]; dup {
+			ps.addf(field("secretEnv", k), ErrConflict, "also set in Env")
 		}
 	}
+}
+
+// checkReserved reports the environment names Render sets itself: the
+// credential variables, which belong in Auth, and CLAUDE_CONFIG_DIR.
+func checkReserved(ps *problems, at string, env map[string]string) {
+	for _, k := range sortedKeys(env) {
+		if k == "CLAUDE_CONFIG_DIR" {
+			ps.addf(field(at, k), ErrConflict, "set by Render from Layout.ConfigDir")
+		}
+		if isCredentialVar(k) {
+			ps.addf(field(at, k), ErrConflict, "credentials belong in Auth, which keeps them out of persisted environment")
+		}
+	}
+}
+
+// isCredentialVar reports whether k is one of the variables Auth sets.
+func isCredentialVar(k string) bool {
+	return slices.Contains(credentialVars()[:4], k)
 }
 
 // validate reports problems with s at path at.

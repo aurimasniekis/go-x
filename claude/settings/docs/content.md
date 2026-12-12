@@ -154,8 +154,9 @@ p.Session = settings.MergeSettings(p.Session, &settings.Settings{OutputStyle: "t
 
 Typed fields come first in a fixed order, then the `Frontmatter` map's
 keys, sorted. Values are written as JSON, which YAML reads unchanged, so
-quoting is never a problem. Use `Frontmatter` for keys this package does
-not type:
+quoting is never a problem: an `ArgumentHint` of `<commit>` is written as
+`argument-hint: "<commit>"`, with `<`, `>` and `&` as they are. Use
+`Frontmatter` for keys this package does not type:
 
 ```go
 reviewer.Frontmatter = map[string]any{"x-owner": "platform-team"}
@@ -212,7 +213,7 @@ Every type takes `Timeout` (seconds) and `StatusMessage`. `OnFailure`
 What the validator checks beyond the fields:
 
 - The event is one of `KnownHookEvents()` (`ErrUnknownHookEvent`
-  otherwise).
+  otherwise; render with `AllowUnknown()` to accept a newer event).
 - Events that ignore matchers (`UserPromptSubmit`, `Stop`,
   `PostToolBatch`, `TaskCreated`, `TaskCompleted`, `TeammateIdle`,
   `WorktreeCreate`, `WorktreeRemove`, `MessageDisplay`, `CwdChanged`) must

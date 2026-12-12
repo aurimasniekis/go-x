@@ -19,7 +19,8 @@
     "config/launch/system-prompt.md": "-rw------- replace"
   },
   "secretEnv": {
-    "ANTHROPIC_API_KEY": "\u003credacted\u003e"
+    "ANTHROPIC_API_KEY": "<redacted>",
+    "BRIDGE_TOKEN": "<redacted>"
   },
   "unset": [
     "ANTHROPIC_API_KEY",

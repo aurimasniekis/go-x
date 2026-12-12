@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,7 +33,8 @@ func goldenCases() []struct {
 		"bridge": {Type: settings.TransportStdio, Command: "/usr/local/bin/bridge", Args: []string{"serve"}, Env: map[string]string{"TOKEN": "${BRIDGE_TOKEN}"}}, //nolint:gosec // a placeholder variable reference, not a credential
 	}}
 
-	// The shape of a fully isolated -p run (rust-wisp's "mind").
+	// The shape of a -p run that loads no settings files or other MCP
+	// servers (rust-wisp's "mind"); plugins need a fresh ConfigDir too.
 	headless := settings.Profile{
 		Session:             &settings.Settings{DisableAllHooks: new(true), Permissions: &settings.Permissions{DefaultMode: settings.ModeDontAsk}},
 		NoFileSettings:      true,
@@ -39,6 +43,7 @@ func goldenCases() []struct {
 		SystemPrompt:        "You are the mind.\n",
 		ReplaceSystemPrompt: true,
 		Auth:                settings.Auth{APIKey: "sk-test"},
+		SecretEnv:           settings.Secrets{"BRIDGE_TOKEN": "bridge-test"},
 	}
 
 	// The shape of an interactive run in a terminal (spaceman's herdr
@@ -173,13 +178,17 @@ func launchJSON(t *testing.T, b *settings.Bundle) []byte {
 			files[prefix+p] = f.Mode.String() + " " + f.Apply.String()
 		}
 	}
-	data, err := json.MarshalIndent(map[string]any{
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // "<redacted>", not "\u003credacted\u003e"
+	enc.SetIndent("", "  ")
+	err := enc.Encode(map[string]any{
 		"args": b.Launch.Args, "env": b.Launch.Env, "secretEnv": secrets, "unset": b.Launch.Unset, "files": files,
-	}, "", "  ")
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return append(data, '\n')
+	return buf.Bytes()
 }
 
 // sortedNames returns the keys of both maps, sorted and unique.
@@ -204,7 +213,7 @@ func TestRenderSecretsStayOutOfFilesAndArgs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, secret := range []string{"sk-test", "oauth-test"} {
+		for _, secret := range []string{"sk-test", "oauth-test", "bridge-test"} {
 			for _, a := range b.Launch.Args {
 				if strings.Contains(a, secret) {
 					t.Errorf("%s: secret in args", tc.name)
@@ -267,6 +276,18 @@ func TestRenderErrors(t *testing.T) {
 		{name: "env config dir", p: settings.Profile{Env: map[string]string{"CLAUDE_CONFIG_DIR": "/x"}}, wantErr: settings.ErrConflict, wantPath: "env.CLAUDE_CONFIG_DIR"},
 		{name: "env credential", p: settings.Profile{Env: map[string]string{"ANTHROPIC_API_KEY": "x"}}, wantErr: settings.ErrConflict, wantPath: "env.ANTHROPIC_API_KEY"},
 		{name: "env name", p: settings.Profile{Env: map[string]string{"": "x"}}, wantErr: settings.ErrInvalid, wantPath: `env[""]`},
+		{name: "project deny instead of prompting", p: settings.Profile{Project: &settings.ProjectScope{Settings: &settings.Settings{Permissions: &settings.Permissions{DenyInsteadOfPrompting: new(true)}}}}, wantErr: settings.ErrInvalid, wantPath: "project.settings.permissions.denyInsteadOfPrompting"},
+		{name: "local deny instead of prompting", p: settings.Profile{Project: &settings.ProjectScope{LocalSettings: &settings.Settings{Permissions: &settings.Permissions{DenyInsteadOfPrompting: new(false)}}}}, wantErr: settings.ErrInvalid, wantPath: "project.localSettings.permissions.denyInsteadOfPrompting"},
+		{name: "project auto mode", p: settings.Profile{Project: &settings.ProjectScope{Settings: &settings.Settings{AutoMode: &settings.AutoMode{Allow: []string{"x"}}}}}, wantErr: settings.ErrInvalid, wantPath: "project.settings.autoMode"},
+		{name: "local auto mode", p: settings.Profile{Project: &settings.ProjectScope{LocalSettings: &settings.Settings{AutoMode: &settings.AutoMode{}}}}, wantErr: settings.ErrInvalid, wantPath: "project.localSettings.autoMode"},
+		{name: "project mode auto", p: settings.Profile{Project: &settings.ProjectScope{Settings: &settings.Settings{Permissions: &settings.Permissions{DefaultMode: settings.ModeAuto}}}}, wantErr: settings.ErrInvalid, wantPath: "project.settings.permissions.defaultMode"},
+		{name: "local mode bypass", p: settings.Profile{Project: &settings.ProjectScope{LocalSettings: &settings.Settings{Permissions: &settings.Permissions{DefaultMode: settings.ModeBypassPermissions}}}}, wantErr: settings.ErrInvalid, wantPath: "project.localSettings.permissions.defaultMode"},
+		{name: "project skip dangerous prompt", p: settings.Profile{Project: &settings.ProjectScope{Settings: &settings.Settings{SkipDangerousModePermissionPrompt: new(true)}}}, wantErr: settings.ErrInvalid, wantPath: "project.settings.skipDangerousModePermissionPrompt"},
+		{name: "settings env credential", p: settings.Profile{Session: &settings.Settings{Env: map[string]string{"ANTHROPIC_API_KEY": "x"}}}, wantErr: settings.ErrConflict, wantPath: "session.env.ANTHROPIC_API_KEY"},
+		{name: "secret env credential", p: settings.Profile{SecretEnv: settings.Secrets{"CLAUDE_CODE_OAUTH_TOKEN": "x"}}, wantErr: settings.ErrConflict, wantPath: "secretEnv.CLAUDE_CODE_OAUTH_TOKEN"},
+		{name: "secret env config dir", p: settings.Profile{SecretEnv: settings.Secrets{"CLAUDE_CONFIG_DIR": "/x"}}, wantErr: settings.ErrConflict, wantPath: "secretEnv.CLAUDE_CONFIG_DIR"},
+		{name: "secret env in env", p: settings.Profile{Env: map[string]string{"TOKEN": "a"}, SecretEnv: settings.Secrets{"TOKEN": "b"}}, wantErr: settings.ErrConflict, wantPath: "secretEnv.TOKEN"},
+		{name: "secret env name", p: settings.Profile{SecretEnv: settings.Secrets{"A=B": "x"}}, wantErr: settings.ErrInvalid, wantPath: `secretEnv["A=B"]`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -287,6 +308,149 @@ func TestRenderErrors(t *testing.T) {
 				t.Fatalf("problems = %v, want one at %q", ps, tt.wantPath)
 			}
 		})
+	}
+}
+
+func TestRenderAllowUnknown(t *testing.T) {
+	t.Parallel()
+	unknown := map[string]json.RawMessage{"brandNewKey": json.RawMessage(`{"a":1}`)}
+	hooks := settings.Hooks{}
+	hooks.Add("FutureEvent", "", settings.Hook{Type: settings.HookCommand, Command: "x"})
+	layout := settings.Layout{ConfigDir: "/cfg", WorkDir: "/work"}
+	tests := []struct {
+		name         string
+		p            settings.Profile
+		wantErr      []string // paths of the problems that still fail Render
+		wantWarnings []string
+	}{
+		{
+			name: "unknown keys and events",
+			p: settings.Profile{
+				User:    settings.Scope{Settings: &settings.Settings{Extra: unknown}},
+				Project: &settings.ProjectScope{LocalSettings: &settings.Settings{Hooks: hooks}},
+				Session: &settings.Settings{Permissions: &settings.Permissions{Extra: map[string]json.RawMessage{"newRuleList": json.RawMessage(`[]`)}}},
+			},
+			wantWarnings: []string{"project.localSettings.hooks.FutureEvent", "session.permissions.newRuleList", "user.settings.brandNewKey"},
+		},
+		{
+			name: "other problems still fail",
+			p: settings.Profile{
+				User: settings.Scope{Settings: &settings.Settings{TUI: "x", Extra: map[string]json.RawMessage{"brandNewKey": json.RawMessage(`{`)}}},
+			},
+			wantErr: []string{"user.settings.tui", "user.settings.brandNewKey"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := tt.p.Render(layout); err == nil {
+				t.Fatal("strict Render accepted unknown keys")
+			}
+			b, err := tt.p.Render(layout, settings.AllowUnknown())
+			var got []string
+			for _, p := range settings.Problems(err) {
+				if errors.Is(p, settings.ErrUnknownKey) || errors.Is(p, settings.ErrUnknownHookEvent) {
+					t.Errorf("unknown problem still fails Render: %v", p)
+				}
+				got = append(got, p.Path)
+			}
+			if !slices.Equal(got, tt.wantErr) {
+				t.Fatalf("problems = %q, want %q", got, tt.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			got = nil
+			for _, w := range b.Warnings {
+				got = append(got, w.Path)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.wantWarnings) {
+				t.Fatalf("warnings = %q, want %q", got, tt.wantWarnings)
+			}
+			data, err := b.Config.ReadFile("settings.json")
+			if err != nil || !bytes.Contains(data, []byte(`"brandNewKey"`)) {
+				t.Fatalf("settings.json = %s, %v", data, err)
+			}
+		})
+	}
+	var zero settings.Profile
+	b, err := zero.Render(layout, settings.AllowUnknown())
+	if err != nil || b.Warnings != nil {
+		t.Fatalf("Warnings without AllowUnknown = %v, %v", b.Warnings, err)
+	}
+}
+
+// TestRenderScopeKeys checks that keys Claude Code reads only outside
+// project and local settings pass where they are read.
+func TestRenderScopeKeys(t *testing.T) {
+	t.Parallel()
+	s := func() *settings.Settings {
+		return &settings.Settings{
+			AutoMode:    &settings.AutoMode{Allow: []string{"x"}},
+			Permissions: &settings.Permissions{DenyInsteadOfPrompting: new(true), DefaultMode: settings.ModeBypassPermissions},
+		}
+	}
+	p := settings.Profile{
+		User:    settings.Scope{Settings: s()},
+		Session: s(),
+		Project: &settings.ProjectScope{
+			Settings:      &settings.Settings{Permissions: &settings.Permissions{DefaultMode: settings.ModeAcceptEdits}},
+			LocalSettings: &settings.Settings{SkipDangerousModePermissionPrompt: new(true)},
+		},
+	}
+	if _, err := p.Render(settings.Layout{ConfigDir: "/cfg", WorkDir: "/work"}); err != nil {
+		t.Fatal(err)
+	}
+	// Standalone validation does not know the scope.
+	if err := s().Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRenderSecretEnv(t *testing.T) {
+	t.Parallel()
+	layout := settings.Layout{ConfigDir: "/cfg"}
+	var zero settings.Profile
+	b, err := zero.Render(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Launch.Env == nil || b.Launch.SecretEnv == nil || len(b.Launch.SecretEnv) != 0 {
+		t.Fatalf("zero profile: Env = %v, SecretEnv = %v; want non-nil, SecretEnv empty", b.Launch.Env, b.Launch.SecretEnv)
+	}
+	b.Launch.SecretEnv["LATE"] = "added after Render" // must not panic
+
+	p := settings.MergeProfiles(
+		settings.Profile{SecretEnv: settings.Secrets{"TRACKER_TOKEN": "old", "BRIDGE_TOKEN": "bridge"}},
+		settings.Profile{SecretEnv: settings.Secrets{"TRACKER_TOKEN": "tracker"}, Auth: settings.Auth{APIKey: "key"}},
+	)
+	b, err = p.Render(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"TRACKER_TOKEN": "tracker", "BRIDGE_TOKEN": "bridge", "ANTHROPIC_API_KEY": "key"}
+	if !maps.Equal(b.Launch.SecretEnv, want) {
+		t.Fatalf("SecretEnv = %v, want %v", b.Launch.SecretEnv, want)
+	}
+	if _, set := b.Launch.Env["TRACKER_TOKEN"]; set {
+		t.Fatal("secret in Env")
+	}
+
+	// Printing, logging and encoding a Profile keep the values out.
+	var logged bytes.Buffer
+	slog.New(slog.NewTextHandler(&logged, nil)).Info("profile", "secrets", p.SecretEnv)
+	data, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{fmt.Sprint(p), fmt.Sprintf("%+v", p), fmt.Sprintf("%#v", p), b.Launch.String(), logged.String(), string(data)} {
+		if strings.Contains(out, "tracker") || strings.Contains(out, "bridge") {
+			t.Errorf("secret value printed: %s", out)
+		}
+	}
+	if got := p.SecretEnv.String(); got != "settings.Secrets{BRIDGE_TOKEN:<redacted> TRACKER_TOKEN:<redacted>}" {
+		t.Errorf("String = %q", got)
 	}
 }
 
