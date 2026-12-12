@@ -1,0 +1,46 @@
+# Go workspace files are generated locally by `make work` and never committed.
+go.work
+go.work.sum
+
+# Pinned tool binaries installed by `make tools`.
+/.bin/
+
+# Test, coverage and profiling output.
+*.test
+*.out
+*.prof
+coverage/
+coverage.*
+cover.html
+
+# Build output.
+/dist/
+
+# Docs site build output (Hugo).
+/docs/public/
+/docs/resources/_gen/
+/docs/.hugo_build.lock
+
+# Node / Python tool caches (markdownlint, yamllint run via npx / uvx).
+node_modules/
+__pycache__/
+
+# Editors.
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+*~
+\#*\#
+
+# OS.
+.DS_Store
+Thumbs.db
+
+# Local environment.
+.env
+.env.*
+
+# Claude Code local settings (shared settings and skills are committed).
+.claude/settings.local.json

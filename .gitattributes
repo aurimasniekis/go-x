@@ -1,0 +1,19 @@
+# Normalise line endings to LF for every text file.
+* text=auto eol=lf
+
+# Go sources.
+*.go text eol=lf diff=golang
+
+# Generated and lock-like files: collapse in diffs and exclude from language stats.
+go.sum linguist-generated=true -diff merge=union
+go.work.sum linguist-generated=true -diff
+**/testdata/** linguist-vendored=true
+
+# Documentation is not code for language stats.
+docs/** linguist-documentation=true
+
+# Binary assets.
+*.png binary
+*.jpg binary
+*.ico binary
+*.svg text eol=lf
