@@ -207,6 +207,59 @@ func TestStartContainerMissingClient(t *testing.T) {
 	}
 }
 
+// TestSignalUnreachable checks that Signal returns a TransportError with
+// Op "signal" when the target cannot be reached to deliver it.
+func TestSignalUnreachable(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		sw     string
+		new    func(tb testing.TB, w *world) *hostexec.Host
+		host   string
+		stderr string
+	}{
+		{"ssh", "unreachable", func(tb testing.TB, w *world) *hostexec.Host {
+			tb.Helper()
+			return w.ssh(tb)
+		}, "ssh:box", "Connection refused"},
+		{"ssh nomux", "unreachable", func(tb testing.TB, w *world) *hostexec.Host {
+			tb.Helper()
+			return w.ssh(tb, hostexec.WithoutMultiplexing())
+		}, "ssh:box", "Connection refused"},
+		{"docker", "exec-fail", func(tb testing.TB, w *world) *hostexec.Host {
+			tb.Helper()
+			return w.docker(tb)
+		}, "docker:web", "is not running"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			h := tt.new(t, w)
+			cmd, r, _ := startReady(t, w, h, "signal", nil)
+			w.set(t, tt.sw)
+			err := cmd.Signal(t.Context(), syscall.SIGTERM)
+			te, ok := errors.AsType[*hostexec.TransportError](err)
+			if !ok || te.Op != "signal" || te.Host != tt.host || !strings.Contains(te.Stderr, tt.stderr) {
+				t.Errorf("Signal = %v (%+v)", err, te)
+			}
+			if _, ok := errors.AsType[*hostexec.ExitError](err); ok {
+				t.Errorf("Signal = %v matches ExitError", err)
+			}
+			if err := os.Remove(filepath.Join(w.dir, tt.sw)); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Signal(t.Context(), syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			if line, _ := r.ReadString('\n'); line != "terminated\n" {
+				t.Errorf("program got %q", line)
+			}
+			_ = cmd.Wait()
+		})
+	}
+}
+
 func TestStartContainerErrors(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

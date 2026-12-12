@@ -35,12 +35,14 @@ errors that are not meant to be handled, only fixed.
 
 Errors can wrap more than one of these. A canceled program's error wraps
 the context's error and, if the program exited non-zero, its
-`*ExitError`; after a forced kill of a remote client it also wraps a
-`*TransportError`. And a `*TransportError` wraps the client's own failure,
-which is often the ssh or engine client's `*ExitError`: ssh exits 255
-when it cannot connect, so `errors.As(err, &exitErr)` matches a connection
-failure too, with `Code` 255. Check the context first, then the transport,
-then the program:
+`*ExitError`; after a forced kill of a remote client it wraps a
+`*TransportError` instead. A `*TransportError` keeps the client's own
+exit status in its `Err` field but does not unwrap to it, so
+`errors.As(err, &exitErr)` never matches a client that failed to connect:
+an `*ExitError` in the chain is always the program's. The one overlap left
+is a connection that breaks while the program runs, which ssh reports as
+exit status 255 (see [ExitError](#exiterror)). Check the context first,
+then the transport, then the program:
 
 ```go
 err := cmd.Run(ctx)
@@ -80,10 +82,18 @@ The same order works for file operations: their `*fs.PathError` wraps a
 | `Stderr` | the last 64 KiB of standard error, filled by `Output` when `Stderr` was unset; nil otherwise |
 
 Over SSH, OpenSSH reports a program killed by a signal as 255, the same
-code it uses when the connection breaks. A 255 that ssh did not explain on
-its standard error is returned as an `*ExitError` with `Code` 255, so treat
-255 over SSH as "the program died or the connection dropped", and do not
-use 255 as a meaningful exit code in your own programs.
+code it uses when the connection breaks. Once the program has started,
+hostexec passes ssh's exit status on unchanged: a connection lost mid-run
+(keepalives timed out, the server rebooted, `Host.Close` stopped the
+shared connection) is an `*ExitError` with `Code` 255, not a
+`*TransportError`. ssh's own message, if it printed one, went to your
+`Stderr` writer with the program's output. Treat 255 over SSH as "the
+program died or the connection dropped", and do not use 255 as a
+meaningful exit code in your own programs.
+
+In a container, the engine client passes the program's status on too. A
+container that is stopped or removed while the program runs kills it, and
+the client exits 137, as for a program killed with SIGKILL.
 
 `ExitError.Error` returns `hostexec: exit status N`, plus
 `(signal NAME)` when the signal is known. It does not include `Stderr`;
@@ -94,9 +104,9 @@ add it to your message yourself, trimmed as you see fit.
 | Field | Holds |
 | ----- | ----- |
 | `Host` | the target, as `Host.String` returns it: `ssh:deploy@build.example.com`, `docker:web` |
-| `Op` | what failed: `"connect"`, `"start"`, `"wait"`, `"dial"` or `"close"` |
+| `Op` | what failed: `"connect"`, `"start"`, `"wait"`, `"signal"`, `"dial"` or `"close"` |
 | `Stderr` | what the client printed before the program started, at most 64 KiB |
-| `Err` | `ErrAuth` or `ErrHostKey` when recognized, else the client's `*ExitError` or start error |
+| `Err` | `ErrAuth` or `ErrHostKey` when recognized, else the client's `*ExitError` (its own exit status, hidden from `errors.As`) or start error |
 
 `Error` includes the last non-empty line of `Stderr`, which is usually the
 client's explanation, for example
@@ -106,11 +116,19 @@ The `Op` tells you how far things got:
 
 - `connect`: starting the shared SSH connection (in `Connect` or on first
   use) failed. Nothing ran.
-- `start`: the client ran but the program did not start. Nothing ran,
-  except possibly login scripts.
-- `wait`: the client died abnormally after the program started, for
-  example killed after cancellation. The program may have done part of its
-  work, and over SSH or in a container it may still be running.
+- `start`: the client could not be started (it is missing), or it ran
+  but the program did not start. Nothing ran, except possibly login
+  scripts. `StartContainer` uses it too when the engine client is
+  missing; its `Host` is then the engine and the requested name, such as
+  `docker:build-1` or `docker`, since no container exists yet.
+- `wait`: the client was killed by a signal after the program started,
+  for example after cancellation. The program may have done part of its
+  work, and over SSH or in a container it may still be running. A
+  connection that merely breaks is not reported here; see
+  [ExitError](#exiterror).
+- `signal`: `Cmd.Signal`, or the delivery of `Cmd.CancelSignal` on
+  cancellation, could not reach the target to run `kill`. The program
+  did not get the signal and may still be running.
 - `dial`: `DialUnix` over SSH failed in `ssh -W`.
 - `close`: `Host.Close` could not stop the shared SSH connection, or the
   engine client needed to remove a `StartContainer` container is missing.

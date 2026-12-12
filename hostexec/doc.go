@@ -44,10 +44,14 @@
 //
 // A program that ran and failed returns an [*ExitError] with its exit code.
 // A failure to reach the target (ssh could not connect or authenticate,
-// the container is gone) returns a [*TransportError]; [ErrAuth] and
-// [ErrHostKey] identify common SSH causes. A missing program wraps
-// [ErrNotFound], file operations wrap the io/fs errors (fs.ErrNotExist,
-// fs.ErrExist, fs.ErrInvalid), and a closed Host returns [ErrClosed].
+// the container is gone, the client is missing) returns a
+// [*TransportError]; [ErrAuth] and [ErrHostKey] identify common SSH
+// causes. A TransportError never matches an ExitError in errors.As, but
+// an SSH connection that breaks after the program started is reported by
+// ssh as exit status 255, an [*ExitError] (see [Cmd.Wait]). A missing
+// program wraps [ErrNotFound], file operations wrap the io/fs errors
+// (fs.ErrNotExist, fs.ErrExist, fs.ErrInvalid, fs.ErrPermission), and a
+// closed Host returns [ErrClosed].
 //
 // # Zero values and concurrency
 //

@@ -463,8 +463,22 @@ func TestIntegrationStartContainerCleanup(t *testing.T) {
 	} else {
 		t.Logf("PID 1 is %s", strings.TrimSpace(string(out)))
 	}
+	// A program still running when Close removes the container is
+	// killed: the engine client exits 137.
+	running := h.Command("sleep", "100")
+	stdout, err := running.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := running.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.Close(); err != nil {
 		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, stdout)
+	if ee, ok := errors.AsType[*hostexec.ExitError](running.Wait()); !ok || ee.Code != 137 {
+		t.Errorf("Wait after Close = %v, want exit status 137", ee)
 	}
 	if err := exec.CommandContext(ctx, "docker", "inspect", name).Run(); err == nil {
 		t.Error("container still exists after Close")

@@ -202,10 +202,15 @@ func TestSSHFailures(t *testing.T) {
 			w := newWorld(t)
 			w.set(t, tt.sw)
 			h := w.ssh(t, tt.opts...)
-			for _, err := range []error{h.Connect(t.Context()), h.Command("true").Run(t.Context())} {
+			_, readErr := h.ReadFile(t.Context(), "/etc/hosts")
+			for _, err := range []error{h.Connect(t.Context()), h.Command("true").Run(t.Context()), readErr} {
 				te, ok := errors.AsType[*hostexec.TransportError](err)
 				if !ok {
 					t.Fatalf("got %v, want a TransportError", err)
+				}
+				// ssh's own exit status is not the program's.
+				if _, ok := errors.AsType[*hostexec.ExitError](err); ok {
+					t.Errorf("%v matches ExitError", err)
 				}
 				if te.Host != "ssh:box" || te.Op != tt.op || !strings.Contains(te.Stderr, tt.stderr) || !strings.Contains(te.Error(), tt.stderr) {
 					t.Errorf("TransportError %+v", te)

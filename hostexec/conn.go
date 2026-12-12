@@ -79,6 +79,12 @@ func (c *Conn) Close() error {
 func (c *Conn) bridgeErr(err error) error {
 	ee, ok := errors.AsType[*ExitError](err)
 	if !ok {
+		// A remote bridge's client that died of SIGPIPE: as below.
+		if te, isTE := errors.AsType[*TransportError](err); isTE && te.Op == "wait" {
+			if cee, isEE := errors.AsType[*ExitError](te.Err); isEE && cee.Signal == "PIPE" {
+				return nil
+			}
+		}
 		return err
 	}
 	if ee.Signal == "PIPE" {

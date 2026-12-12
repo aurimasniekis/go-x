@@ -182,8 +182,9 @@ A program over SSH lives as long as its session. Things to plan for:
   still running over it. Close the Host after the programs.
 - Keepalives (`WithKeepAlive`, default every 15s, 4 misses) make ssh notice
   a dead network in about a minute. `Wait` then returns an `*ExitError`
-  with `Code` 255 or a `*TransportError`, see
-  [Errors and troubleshooting](errors.md).
+  with `Code` 255, ssh's own exit status, which looks the same as the
+  program dying of a signal; see
+  [Errors and troubleshooting](errors.md#exiterror).
 - No terminal is allocated, so the program gets no SIGHUP when the
   connection drops. It finds out when it next reads its input (EOF) or
   writes its output (SIGPIPE or EPIPE). A program that does neither keeps

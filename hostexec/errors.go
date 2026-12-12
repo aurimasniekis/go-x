@@ -1,6 +1,7 @@
 package hostexec
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -68,9 +69,14 @@ func (e *ExitError) Error() string {
 	return msg
 }
 
-// TransportError reports that the ssh or container engine client failed
-// before the program started, or that the connection broke. The program
-// may not have run at all.
+// TransportError reports that the ssh or container engine client failed:
+// it could not be started, could not reach the target, or ended
+// abnormally. The program may not have run at all, or may have been cut
+// off part way.
+//
+// A connection that breaks while the program runs is usually not a
+// TransportError: ssh then exits with 255, which reaches the caller as
+// an [*ExitError] with Code 255 (see [Cmd.Wait]).
 type TransportError struct {
 	// Host is the target, as [Host.String] returns it. A failure in
 	// [StartContainer], before the container exists, names the engine
@@ -78,16 +84,34 @@ type TransportError struct {
 	// plus "@" and the engine's Host when that is another Host.
 	Host string
 
-	// Op is what was being done: "connect", "start", "signal" or "dial".
+	// Op is what was being done:
+	//
+	//   - "connect": starting the shared SSH connection, in
+	//     [Host.Connect] or on first use. Nothing ran.
+	//   - "start": starting the client, or the program through it, in
+	//     [Cmd.Start] and the methods that call it, and in
+	//     [StartContainer]. The program did not start.
+	//   - "wait": the client ended abnormally (killed by a signal, or
+	//     not waitable) after the program had started. The program may
+	//     still be running on the target.
+	//   - "signal": [Cmd.Signal], or the delivery of [Cmd.CancelSignal],
+	//     could not reach the target.
+	//   - "dial": ssh -W in [Host.DialUnix] failed, or reported a failure
+	//     when the [Conn] was closed.
+	//   - "close": [Host.Close] could not stop the shared SSH connection,
+	//     or could not run the engine client to remove a container from
+	//     [StartContainer].
 	Op string
 
 	// Stderr is what the client printed before the program started (at
-	// most 64 KiB, from the end), useful for diagnosis.
+	// most 64 KiB, from the end), useful for diagnosis. It is empty when
+	// the client could not be started at all.
 	Stderr string
 
 	// Err is the cause: [ErrAuth] or [ErrHostKey] when the client's
-	// message was recognized, otherwise the client's own [*ExitError] or
-	// start error.
+	// message was recognized; otherwise the client's own [*ExitError]
+	// (its exit status, not the program's), its start error, or the
+	// error of the command that failed.
 	Err error
 }
 
@@ -109,8 +133,24 @@ func (e *TransportError) Error() string {
 	return b.String()
 }
 
-// Unwrap returns Err.
-func (e *TransportError) Unwrap() error { return e.Err }
+// Unwrap returns Err, but never exposes the client's own [*ExitError]:
+// that is the exit status of ssh or the engine client, not of the
+// program, so an [*ExitError] that [errors.As] finds is always the
+// program's. When Err holds the client's [*ExitError], Unwrap returns only
+// the context's error that Err also wraps ([context.Canceled] or
+// [context.DeadlineExceeded]), or nil. Read the client's status from Err
+// directly if you need it.
+func (e *TransportError) Unwrap() error {
+	if _, ok := errors.AsType[*ExitError](e.Err); !ok {
+		return e.Err
+	}
+	for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(e.Err, ctxErr) {
+			return ctxErr
+		}
+	}
+	return nil
+}
 
 // toolError is a failure that a tool on the target described on its
 // standard error, classified as err.

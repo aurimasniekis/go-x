@@ -339,10 +339,20 @@ func (c *Cmd) untilExit(parent context.Context) (context.Context, context.Cancel
 // Wait waits for the program to exit and its output to be copied, then
 // releases the Cmd's resources. After cancellation it also waits for the
 // delivery of CancelSignal to end, so that no process the Cmd started,
-// such as the kill(1) command it runs on remote targets, outlives it. It returns nil if the program exited with
-// status 0, a [*ExitError] if it exited otherwise, or a [*TransportError]
-// if the connection to the target failed. If Start's context ended the
-// program, the error wraps the context's error too.
+// such as the kill(1) command it runs on remote targets, outlives it.
+//
+// It returns nil if the program exited with status 0, and an [*ExitError]
+// if it exited otherwise. On remote targets the exit status is that of
+// the ssh or engine client, which passes the program's on: over SSH a
+// connection that breaks while the program runs (keepalives time out,
+// the server goes away, [Host.Close] stops the shared connection) is
+// therefore an [*ExitError] with Code 255, the same code OpenSSH uses for
+// a program killed by a signal. In a container whose engine stops it, the
+// program is killed and the status is usually 137. Wait returns a
+// [*TransportError] with Op "wait" only when the client itself ended
+// abnormally, killed by a signal. A [*TransportError] never matches an
+// [*ExitError] in [errors.As]. If Start's context ended the program, the
+// error wraps the context's error too.
 func (c *Cmd) Wait() error {
 	if !c.started || c.exited == nil {
 		return errNotStarted
@@ -466,7 +476,9 @@ func (c *Cmd) CombinedOutput(ctx context.Context) ([]byte, error) {
 // are SIGHUP, SIGINT, SIGQUIT, SIGKILL, SIGUSR1, SIGUSR2 and SIGTERM;
 // others return [errors.ErrUnsupported]. Once the program has exited it
 // returns [os.ErrProcessDone]. On remote targets it runs kill(1) there,
-// bounded by ctx, and needs a working connection.
+// bounded by ctx, and needs a working connection: if the target cannot be
+// reached it returns a [*TransportError] with Op "signal", and if ctx
+// ends first an error wrapping ctx's error.
 //
 // Signaling by PID can reach an unrelated process if the program has
 // exited and its PID was reused before Wait noticed; the window is small
