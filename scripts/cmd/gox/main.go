@@ -45,7 +45,13 @@ func commands() []command {
 		{"changed", "list modules affected by changes since --base", runChanged},
 		{"work", "write go.work for local development", runWork},
 		{"check-structure", "enforce layout, tier, naming and registry rules", runCheckStructure},
-		{"gen", "regenerate the README table and docs module pages (--check to verify)", runGen},
+		{"gen", "regenerate the README table, docs pages and registries (--check to verify)", runGen},
+		{"new-module", "scaffold a module and register it (--name, --tier, --desc)", runNewModule},
+		{"apidiff", "compare module APIs with their latest release", runAPIDiff},
+		{"patchcov", "coverage of changed lines since --base from cover profiles", runPatchcov},
+		{"release-check", "verify a module is ready to release (--module [--version])", runReleaseCheck},
+		{"release-verify", "verify a released tag resolves via the module proxy (--tag)", runReleaseVerify},
+		{"bump-sibling", "require the latest release of --dep in dependent modules", runBumpSibling},
 	}
 }
 

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Scaffold a new library module. Thin wrapper around `make new-module`;
+# the logic lives in gox (scripts/cmd/gox), which has tests.
+# Usage: scripts/new-module <name> <foundation|feature> "<one-line description>"
+set -eu
+[ "$#" -eq 3 ] || { echo "usage: $0 <name> <foundation|feature> \"<description>\"" >&2; exit 2; }
+exec make -C "$(dirname "$0")/.." new-module NAME="$1" TIER="$2" DESC="$3"

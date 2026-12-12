@@ -167,9 +167,44 @@ gen-check: $(GOX) ## Fail if generated files are out of date.
 	@$(GOX) gen --check
 
 .PHONY: scripts-check
-scripts-check: ## Vet, test and tidy-check the automation module (scripts/).
+scripts-check: $(BIN)/apidiff $(BIN)/golangci-lint ## Vet, test and tidy-check the automation module (scripts/).
 	@echo "==> scripts"
 	@cd scripts && GOWORK=off go mod tidy -diff && GOWORK=off go vet ./... && GOWORK=off go test -race ./...
+	@for d in scripts/tools/*/; do (cd "$$d" && GOWORK=off go mod tidy -diff) || exit 1; done
+
+.PHONY: check
+check: ## Run everything CI runs (MODULE= narrows the module checks).
+	@$(MAKE) structure gen-check fmt-check
+	@$(MAKE) lint
+	@$(MAKE) tidy-check vet
+	@$(MAKE) test MODE=workspace
+	@$(MAKE) test MODE=isolated
+	@$(MAKE) vuln
+	@if [ -z "$(MODULE)" ]; then $(MAKE) scripts-check; fi
+
+##@ Modules and releases
+
+.PHONY: new-module
+new-module: $(GOX) ## Scaffold a module: NAME=<name> TIER=<foundation|feature> DESC="<one line>".
+	@$(GOX) new-module --name "$(NAME)" --tier "$(TIER)" --desc "$(DESC)"
+	@$(MAKE) tidy work MODULE="$(NAME)"
+	@$(MAKE) check MODULE="$(NAME)"
+
+.PHONY: apidiff
+apidiff: $(GOX) $(BIN)/apidiff ## Compare module APIs with their latest release tag.
+	@$(GOX) apidiff $(if $(MODULE),--only $(MODULE))
+
+.PHONY: patchcov
+patchcov: $(GOX) cover ## Coverage of lines changed since BASE (default origin/main).
+	@$(GOX) patchcov --base "$(or $(BASE),origin/main)" coverage/*.out
+
+.PHONY: release-check
+release-check: $(GOX) $(BIN)/apidiff $(BIN)/golangci-lint ## Check a module is ready to release: MODULE=<name> [VERSION=X.Y.Z].
+	@$(GOX) release-check --module "$(MODULE)" $(if $(VERSION),--version $(VERSION))
+
+.PHONY: bump-sibling
+bump-sibling: $(GOX) ## Require the latest release of DEP in modules that use it [MODULE=<name>] [VERSION=vX.Y.Z].
+	@$(GOX) bump-sibling --dep "$(DEP)" $(if $(MODULE),--only $(MODULE)) $(if $(VERSION),--version $(VERSION))
 
 ##@ Tooling
 
