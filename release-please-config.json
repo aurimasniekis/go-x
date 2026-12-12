@@ -81,6 +81,9 @@
     "mcpbridge": {
       "component": "mcpbridge"
     },
+    "mcpserver": {
+      "component": "mcpserver"
+    },
     "netpolicy": {
       "component": "netpolicy"
     },
