@@ -1,0 +1,242 @@
+// Package repo describes the layout of the go-x repository: the module
+// manifest (modules.json), the library and tooling modules it lists, and
+// small helpers for reading go.mod files and running git.
+package repo
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/version"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// ManifestFile is the name of the manifest file at the repository root.
+const ManifestFile = "modules.json"
+
+// Tier is the dependency tier of a library module.
+type Tier string
+
+// The dependency tiers. Foundation modules depend on the standard library
+// (and other foundation modules) only; feature modules may also depend on
+// foundation modules and on carefully chosen third-party libraries.
+const (
+	Foundation Tier = "foundation"
+	Feature    Tier = "feature"
+)
+
+// Valid reports whether t is a known tier.
+func (t Tier) Valid() bool { return t == Foundation || t == Feature }
+
+// Module is one library module listed in the manifest.
+type Module struct {
+	// Name is the module directory and the last element of its import path.
+	Name string `json:"name"`
+	// Tier is the dependency tier.
+	Tier Tier `json:"tier"`
+	// Description is a one-line summary used in the README and docs.
+	Description string `json:"description"`
+	// Allow lists the feature modules this feature module may import.
+	// Each entry needs a justification in the pull request that adds it.
+	Allow []string `json:"allow,omitempty"`
+}
+
+// Manifest is the parsed modules.json.
+type Manifest struct {
+	// Root is the common import path prefix, e.g. github.com/owner/go-x.
+	Root string `json:"root"`
+	// Go is the go directive every library module declares, e.g. 1.27.0.
+	Go string `json:"go"`
+	// Modules are the library modules, sorted by name.
+	Modules []Module `json:"modules"`
+	// Tooling lists slash-separated directories (path.Match patterns) that
+	// hold non-library modules: never released, exempt from tier rules.
+	Tooling []string `json:"tooling"`
+}
+
+// ErrNoManifest is returned by FindRoot when no manifest is found.
+var ErrNoManifest = errors.New("modules.json not found in any parent directory")
+
+// FindRoot returns the nearest directory at or above dir that contains the
+// manifest file.
+func FindRoot(dir string) (string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("find root: %w", err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, ManifestFile)); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", ErrNoManifest
+		}
+		dir = parent
+	}
+}
+
+// Load reads and decodes the manifest in root. It rejects unknown fields so
+// typos fail loudly; semantic validation is done by Validate.
+func Load(root string) (*Manifest, error) {
+	data, err := os.ReadFile(filepath.Join(root, ManifestFile))
+	if err != nil {
+		return nil, fmt.Errorf("read manifest: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var m Manifest
+	if err := dec.Decode(&m); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", ManifestFile, err)
+	}
+	if m.Modules == nil {
+		m.Modules = []Module{}
+	}
+	return &m, nil
+}
+
+// Save writes the manifest to root with modules sorted by name.
+func (m *Manifest) Save(root string) error {
+	slices.SortFunc(m.Modules, func(a, b Module) int { return strings.Compare(a.Name, b.Name) })
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode manifest: %w", err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(filepath.Join(root, ManifestFile), data, 0o644); err != nil { //nolint:gosec // G306: a committed source file, world-readable by design.
+		return fmt.Errorf("write manifest: %w", err)
+	}
+	return nil
+}
+
+// Names returns the module names in manifest order.
+func (m *Manifest) Names() []string {
+	names := make([]string, len(m.Modules))
+	for i, mod := range m.Modules {
+		names[i] = mod.Name
+	}
+	return names
+}
+
+// Module returns the module with the given name.
+func (m *Manifest) Module(name string) (Module, bool) {
+	for _, mod := range m.Modules {
+		if mod.Name == name {
+			return mod, true
+		}
+	}
+	return Module{}, false
+}
+
+// ImportPath returns the import path of the named module.
+func (m *Manifest) ImportPath(name string) string { return m.Root + "/" + name }
+
+// SiblingOf reports which library module an import path belongs to, if any.
+// Major version suffixes are part of the path (name/v2), so the module name
+// is the first element after the root.
+func (m *Manifest) SiblingOf(importPath string) (string, bool) {
+	rest, ok := strings.CutPrefix(importPath, m.Root+"/")
+	if !ok {
+		return "", false
+	}
+	name, _, _ := strings.Cut(rest, "/")
+	return name, true
+}
+
+// IsTooling reports whether the slash-separated directory dir is listed as
+// a tooling module.
+func (m *Manifest) IsTooling(dir string) bool {
+	for _, pattern := range m.Tooling {
+		if ok, _ := path.Match(pattern, dir); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// GitHubURL returns the https URL of the repository on GitHub, derived from
+// the root import path.
+func (m *Manifest) GitHubURL() string { return "https://" + m.Root }
+
+// GitHubRepo returns the owner/name of the repository on GitHub.
+func (m *Manifest) GitHubRepo() string {
+	return strings.TrimPrefix(m.Root, "github.com/")
+}
+
+// Validate reports semantic problems with the manifest itself.
+func (m *Manifest) Validate() []string {
+	var problems []string
+	if m.Root == "" {
+		problems = append(problems, "manifest: root is empty")
+	}
+	if !version.IsValid("go" + m.Go) {
+		problems = append(problems, fmt.Sprintf("manifest: go %q is not a valid Go version", m.Go))
+	}
+	seen := make(map[string]bool, len(m.Modules))
+	for i, mod := range m.Modules {
+		switch {
+		case !ValidName(mod.Name):
+			problems = append(problems, fmt.Sprintf("manifest: module name %q must match [a-z][a-z0-9]*", mod.Name))
+		case IsForbiddenName(mod.Name):
+			problems = append(problems, fmt.Sprintf("manifest: module name %q is forbidden; name it after what it provides", mod.Name))
+		case seen[mod.Name]:
+			problems = append(problems, fmt.Sprintf("manifest: module %q is listed twice", mod.Name))
+		}
+		seen[mod.Name] = true
+		if i > 0 && m.Modules[i-1].Name > mod.Name {
+			problems = append(problems, fmt.Sprintf("manifest: modules must be sorted by name (%q before %q)", m.Modules[i-1].Name, mod.Name))
+		}
+		if !mod.Tier.Valid() {
+			problems = append(problems, fmt.Sprintf("manifest: module %q has unknown tier %q", mod.Name, mod.Tier))
+		}
+		if strings.TrimSpace(mod.Description) == "" {
+			problems = append(problems, fmt.Sprintf("manifest: module %q has no description", mod.Name))
+		}
+		if mod.Tier == Foundation && len(mod.Allow) > 0 {
+			problems = append(problems, fmt.Sprintf("manifest: foundation module %q cannot allow feature imports", mod.Name))
+		}
+	}
+	for _, mod := range m.Modules {
+		for _, dep := range mod.Allow {
+			other, ok := m.Module(dep)
+			switch {
+			case !ok:
+				problems = append(problems, fmt.Sprintf("manifest: module %q allows unknown module %q", mod.Name, dep))
+			case other.Tier != Feature:
+				problems = append(problems, fmt.Sprintf("manifest: module %q allows %q, which is not a feature module (no allowance needed)", mod.Name, dep))
+			case dep == mod.Name:
+				problems = append(problems, fmt.Sprintf("manifest: module %q allows itself", mod.Name))
+			}
+		}
+	}
+	return problems
+}
+
+// ValidName reports whether s is a valid module or package name: a lowercase
+// letter followed by lowercase letters and digits.
+func ValidName(s string) bool {
+	if s == "" || len(s) > 64 || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// IsForbiddenName reports whether s is a grab-bag name that says nothing
+// about what a module or package provides.
+func IsForbiddenName(s string) bool {
+	switch s {
+	case "common", "util", "utils", "helpers", "shared", "misc", "base":
+		return true
+	}
+	return false
+}
