@@ -13,8 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"text/template"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/scripts/internal/gen"
 	"github.com/aurimasniekis/go-x/scripts/internal/repo"
@@ -89,7 +87,9 @@ func Create(root string, m *repo.Manifest, o Options) ([]string, error) {
 		ImportPath:  m.ImportPath(o.Name),
 		Go:          m.Go,
 		Description: sentence(o.Description),
-		DocSentence: "provides " + sentence(lowerFirst(o.Description)),
+		// Two sentences: descriptions are often imperative ("Serve an MCP
+		// server ..."), which does not read after "provides".
+		DocSentence: "is the " + o.Name + " module. " + sentence(o.Description),
 	}
 	files, err := render(d)
 	if err != nil {
@@ -147,17 +147,4 @@ func sentence(s string) string {
 		return s
 	}
 	return s + "."
-}
-
-func lowerFirst(s string) string {
-	r, size := utf8.DecodeRuneInString(s)
-	// Keep acronyms such as "HTTP client" intact.
-	if size == len(s) || !unicode.IsUpper(r) {
-		return s
-	}
-	next, _ := utf8.DecodeRuneInString(s[size:])
-	if unicode.IsUpper(next) {
-		return s
-	}
-	return string(unicode.ToLower(r)) + s[size:]
 }
