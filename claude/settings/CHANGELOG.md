@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/aurimasniekis/go-x/compare/claude/settings/v0.1.0...claude/settings/v0.1.1) (2026-12-12)
+
+
+### Dependencies
+
+* **claude/settings:** require hostexec v0.1.1 ([#21](https://github.com/aurimasniekis/go-x/issues/21)) ([358b911](https://github.com/aurimasniekis/go-x/commit/358b911afd85158a0a330ebcf610bf783b793cf1))
+
 ## 0.1.0 (2026-12-12)
 
 
