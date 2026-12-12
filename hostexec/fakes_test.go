@@ -338,10 +338,9 @@ func fakeEngine() int {
 			fmt.Fprintln(os.Stderr, "Unable to find image")
 			return 125
 		}
-		id := "0123456789abcdef0123456789abcdef"
-		if j := slices.Index(rest, "--name"); j >= 0 {
-			id = rest[j+1]
-		}
+		// Like the real engines, print the full ID even for a named
+		// container.
+		id := fakeContainerID
 		_ = fakeDir().WriteFile("container-"+id, nil, 0o600)
 		say(id)
 		return 0
@@ -384,6 +383,10 @@ func fakeEngine() int {
 	}
 	return code
 }
+
+// fakeContainerID is the ID the fake engine gives every container it
+// runs.
+const fakeContainerID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // loggedLines returns the lines the fake program name has recorded so
 // far, as seen from a running fake.

@@ -197,8 +197,18 @@ func newContainerHost(engine Engine, id string, cfg containerConfig, owned bool)
 // BusyBox do), /bin/sh and dd. --init runs a minimal init as PID 1 that
 // reaps processes and forwards signals. ctx bounds the start only.
 //
-// It returns an error wrapping [fs.ErrInvalid] for a bad image or option,
-// or the engine client's error (an [*ExitError] with its stderr).
+// The Host's String is "docker:" or "podman:" followed by the name from
+// [WithContainerName], or else by the first 12 characters of the
+// container's ID.
+//
+// It returns an error wrapping [fs.ErrInvalid] for a bad image or option.
+// If the engine client is missing, it returns a [*TransportError] with
+// Op "start" that does not wrap [ErrNotFound], as [Docker] and [Podman]
+// Hosts do: ErrNotFound means a program missing on the target. If the
+// engine refuses to start the container, it returns the engine client's
+// [*ExitError], whose Stderr holds the engine's message. If the engine
+// runs on another Host ([WithEngineHost]), that Host's errors pass
+// through.
 func StartContainer(ctx context.Context, engine Engine, image string, opts ...StartOption) (*Host, error) {
 	if err := checkTarget("image", image); err != nil {
 		return nil, err
@@ -231,8 +241,11 @@ func StartContainer(ctx context.Context, engine Engine, image string, opts ...St
 	if l := cfg.common.logger; l != nil {
 		l.DebugContext(ctx, "hostexec: start container", slog.String("engine", engine.String()), slog.Any("args", args))
 	}
-	out, err := cfg.engineHost.Command(cfg.binary, args...).Output(ctx)
+	out, err := cfg.engineOutput(ctx, args)
 	if err != nil {
+		if errors.Is(err, errClientNotFound) {
+			err = &TransportError{Host: cfg.startName(engine), Op: "start", Err: err}
+		}
 		return nil, fmt.Errorf("hostexec: start %s container from %s: %w", engine, image, err)
 	}
 	id := strings.TrimSpace(string(out))
@@ -243,6 +256,30 @@ func StartContainer(ctx context.Context, engine Engine, image string, opts ...St
 		return nil, fmt.Errorf("hostexec: start %s container from %s: %w", engine, image, err)
 	}
 	return newContainerHost(engine, id, cfg, true), nil
+}
+
+// engineOutput runs the engine client with args on the engine's Host and
+// returns its output. A missing client wraps errClientNotFound instead of
+// ErrNotFound, as for exec (see transportStartErr).
+func (cfg *containerConfig) engineOutput(ctx context.Context, args []string) ([]byte, error) {
+	out, err := cfg.engineHost.Command(cfg.binary, args...).Output(ctx)
+	if errors.Is(err, ErrNotFound) {
+		return out, fmt.Errorf("%s: %w", cfg.binary, errClientNotFound)
+	}
+	return out, err
+}
+
+// startName names a container that StartContainer has not started yet:
+// the engine and the requested name, if any, plus the engine's Host.
+func (cfg *containerConfig) startName(engine Engine) string {
+	s := engine.String()
+	if cfg.name != "" {
+		s += ":" + cfg.name
+	}
+	if cfg.engineHost.drv != nil {
+		s += "@" + cfg.engineHost.String()
+	}
+	return s
 }
 
 // containerDriver runs commands through "<engine> exec".
@@ -256,7 +293,10 @@ type containerDriver struct {
 
 func (d *containerDriver) name() string {
 	id := d.id
-	if d.owned && d.cfg.name == "" && len(id) > 12 {
+	switch {
+	case d.owned && d.cfg.name != "":
+		id = d.cfg.name // the engine returned the full ID
+	case d.owned && len(id) > 12:
 		id = id[:12]
 	}
 	s := d.engine.String() + ":" + id
@@ -290,7 +330,10 @@ func (d *containerDriver) close() error {
 		return nil
 	}
 	args := slices.Concat(d.cfg.engineArgs, []string{"rm", "-f", d.id})
-	if _, err := d.cfg.engineHost.Command(d.cfg.binary, args...).Output(context.Background()); err != nil {
+	if _, err := d.cfg.engineOutput(context.Background(), args); err != nil {
+		if errors.Is(err, errClientNotFound) {
+			err = &TransportError{Host: d.name(), Op: "close", Err: err}
+		}
 		return fmt.Errorf("hostexec: remove %s: %w", d.name(), err)
 	}
 	return nil

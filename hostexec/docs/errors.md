@@ -18,7 +18,7 @@ them are wrapped, so test them with `errors.Is` and `errors.As` (or
 | The program (or the file given to `LookPath`) is not in the target's `PATH` | wraps `ErrNotFound` | `errors.Is(err, hostexec.ErrNotFound)` |
 | `Cmd.Dir` does not exist | `*fs.PathError`, `Op` `"chdir"` | `errors.Is(err, fs.ErrNotExist)` |
 | Bad input: empty `Args`, a NUL byte, a bad variable name, a relative path, a malformed option | wraps `fs.ErrInvalid` | `errors.Is(err, fs.ErrInvalid)` |
-| ssh or the engine client failed: unreachable, refused, container gone | `*TransportError` | `errors.AsType[*hostexec.TransportError]` |
+| ssh or the engine client failed: unreachable, refused, container gone, client missing | `*TransportError` | `errors.AsType[*hostexec.TransportError]` |
 | ssh could not authenticate | `*TransportError` wrapping `ErrAuth` | `errors.Is(err, hostexec.ErrAuth)` |
 | ssh rejected the host key | `*TransportError` wrapping `ErrHostKey` | `errors.Is(err, hostexec.ErrHostKey)` |
 | The context ended | wraps `ctx.Err()` | `errors.Is(err, context.DeadlineExceeded)` |
@@ -112,7 +112,8 @@ The `Op` tells you how far things got:
   example killed after cancellation. The program may have done part of its
   work, and over SSH or in a container it may still be running.
 - `dial`: `DialUnix` over SSH failed in `ssh -W`.
-- `close`: `Host.Close` could not stop the shared SSH connection.
+- `close`: `Host.Close` could not stop the shared SSH connection, or the
+  engine client needed to remove a `StartContainer` container is missing.
 
 `ErrAuth` and `ErrHostKey` are recognized from ssh's English messages
 (`Permission denied (`, `Too many authentication failures`,
@@ -121,10 +122,10 @@ so recognition is best effort; anything else stays the client's error,
 with its text in `Stderr`.
 
 A missing ssh, docker or podman binary is a `*TransportError` with `Op`
-`"start"` or `"connect"`, deliberately not `ErrNotFound`, which means the
-program you asked for is missing on the target. `StartContainer` is the
-exception: it runs the engine client as an ordinary command, so a missing
-`docker` or `podman` there wraps `ErrNotFound`.
+`"connect"`, `"start"` or `"close"`, deliberately not `ErrNotFound`, which
+means the program you asked for is missing on the target. That holds for
+every Host and for `StartContainer`, also when the engine runs on another
+Host (`WithEngineHost`) and the client is missing there.
 
 ## Where login noise goes
 
@@ -175,9 +176,11 @@ must be allowed to connect to the socket.
 `WithEngineArgs`), or a message that `/bin/sh` was not found (an image
 without a shell, such as a distroless one, cannot be used).
 
-**`StartContainer` fails.** Its error wraps the engine client's
-`*ExitError`, whose `Stderr` has the engine's message: an image that
-cannot be pulled, a name already in use, an invalid run option.
+**`StartContainer` fails.** When the engine refused, its error wraps the
+engine client's `*ExitError`, whose `Stderr` has the engine's message: an
+image that cannot be pulled, a name already in use, an invalid run
+option. A `*TransportError` with `Op` `"start"` means the engine client
+itself is missing.
 
 **Permission errors on a remote target.** File operations match
 `fs.ErrPermission` when the tool that failed said `Permission denied` or

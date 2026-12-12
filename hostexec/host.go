@@ -98,6 +98,10 @@ func (h *Host) Connect(ctx context.Context) error {
 // over it lose their connection. For a container from [StartContainer] it
 // removes the container (rm -f). Close is idempotent; afterwards every
 // method returns [ErrClosed].
+//
+// It returns a [*TransportError] with Op "close" if ssh could not stop the
+// shared connection or the engine client is missing, and the engine
+// client's [*ExitError] if the engine could not remove the container.
 func (h *Host) Close() error {
 	h.mu.Lock()
 	if h.closed {

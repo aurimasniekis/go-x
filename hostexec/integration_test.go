@@ -455,6 +455,9 @@ func TestIntegrationStartContainerCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if h.String() != "docker:"+name {
+		t.Errorf("String = %q, want docker:%s", h, name)
+	}
 	if out, err := h.Command("cat", "/proc/1/comm").Output(ctx); err != nil {
 		t.Errorf("PID 1: %v", err)
 	} else {

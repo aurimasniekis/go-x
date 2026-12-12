@@ -182,7 +182,7 @@ box, err := hostexec.StartContainer(ctx, hostexec.EngineDocker, "alpine:3",
     hostexec.WithDir("/src"),
 )
 if err != nil {
-    return err // the engine's *ExitError, with its stderr
+    return err // the engine's *ExitError with its stderr, or a *TransportError if the client is missing
 }
 defer box.Close() // rm -f
 ```
@@ -204,9 +204,13 @@ label (`WithRunArgs("--label", "owner=ci")`) so a cleanup job can find it.
 `WithRunArgs` values appear on the engine's command line, so never pass
 secrets there: use `Cmd.Env` or `WithEnv` for the programs instead.
 
-`Host.String` of a started container shows its ID, not its name:
-`docker:` and the first 12 characters of the ID, or the full ID when you
-named the container with `WithContainerName`.
+`Host.String` of a started container shows the name you gave it with
+`WithContainerName` (`docker:build-1234`), or else the first 12
+characters of its ID (`docker:3f2a9c1b7e44`), as `docker ps` does.
+
+A missing `docker` or `podman` client makes `StartContainer` (and
+`Close`) return a `*TransportError`, not `ErrNotFound`, as for `Docker`
+and `Podman` Hosts; see [Errors](errors.md#transporterror).
 
 ## Chaining: a container behind an SSH server
 

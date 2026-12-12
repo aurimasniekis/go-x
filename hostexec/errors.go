@@ -72,7 +72,10 @@ func (e *ExitError) Error() string {
 // before the program started, or that the connection broke. The program
 // may not have run at all.
 type TransportError struct {
-	// Host is the target, as [Host.String] returns it.
+	// Host is the target, as [Host.String] returns it. A failure in
+	// [StartContainer], before the container exists, names the engine
+	// and the container name if one was given: "docker:web" or "docker",
+	// plus "@" and the engine's Host when that is another Host.
 	Host string
 
 	// Op is what was being done: "connect", "start", "signal" or "dial".
