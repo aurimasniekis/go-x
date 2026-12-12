@@ -132,6 +132,17 @@ func (ch *channel) next(ctx context.Context) (item, error) {
 	}
 }
 
+// endReason returns the payload of the core's CLOSE, and false unless the
+// core ended the channel.
+func (ch *channel) endReason() ([]byte, bool) {
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
+	if !ch.ended || ch.err != nil {
+		return nil, false
+	}
+	return ch.reason, true
+}
+
 // credit returns n consumed bytes to the core.
 func (ch *channel) credit(n int) {
 	if n <= 0 {
