@@ -53,6 +53,8 @@ type Session struct {
 	handlers sync.WaitGroup
 	ended    bool // finish ran; under pmu
 
+	mcp mcpSessions // per-session handlers of SDK MCP servers
+
 	qmu   sync.Mutex
 	queue []Message
 	qwake chan struct{}
@@ -319,6 +321,7 @@ func (s *Session) finish() {
 	}
 	s.pmu.Unlock()
 	s.handlers.Wait()
+	s.closeMCP()
 	s.cleanup()
 
 	s.qmu.Lock()
@@ -451,7 +454,8 @@ func (s *Session) CloseInput() error {
 // Close ends the session: it closes standard input, waits the shutdown
 // grace period (WithShutdownGrace) for claude to exit, then sends SIGTERM
 // to its process group, waits again, and sends SIGKILL. It waits for every
-// goroutine of the session and removes uploads, then returns what Wait
+// goroutine of the session, closes the session's own MCP handlers (see
+// [MCPSessionFactory]) and removes uploads, then returns what Wait
 // returns, except that an exit caused by Close's own signals is not an
 // error. Later calls return the same.
 func (s *Session) Close() error {

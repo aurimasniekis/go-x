@@ -51,6 +51,10 @@
 // functions as hooks, and [WithSDKMCPServer] serves an MCP server from
 // this process. Each callback runs in its own goroutine with a context
 // that is canceled when the CLI withdraws the request or the session ends.
+// An MCP handler that also implements [MCPSessionFactory] gets a handler
+// of its own per session, which can send the server's notifications to the
+// CLI; github.com/aurimasniekis/go-x/mcpbridge serves an MCP Go SDK server
+// this way.
 //
 // # Errors
 //
