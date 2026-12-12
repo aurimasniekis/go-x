@@ -44,6 +44,7 @@ type Session struct {
 
 	wmu         sync.Mutex // serializes writes to standard input
 	inputClosed bool
+	inputBroken bool // a write failed: the process stopped reading on its own
 
 	reqSeq   atomic.Uint64
 	pmu      sync.Mutex
@@ -415,6 +416,7 @@ func (s *Session) write(line []byte) error {
 		return ErrClosed
 	}
 	if _, err := s.proc.stdin().Write(append(line, '\n')); err != nil {
+		s.inputBroken = true
 		return fmt.Errorf("%w: write: %w", ErrClosed, err)
 	}
 	return nil
@@ -475,6 +477,15 @@ func (s *Session) Wait() error {
 // runs.
 func (s *Session) shutdown(ctx context.Context, interrupt bool) {
 	ctx = context.WithoutCancel(ctx)
+	s.wmu.Lock()
+	broken := s.inputBroken
+	s.wmu.Unlock()
+	if broken {
+		// The process stopped reading its input before the shutdown: it is
+		// exiting on its own, so let its exit status count (it says why,
+		// for example an unknown flag) before marking the exit expected.
+		s.waitExit(s.cfg.grace)
+	}
 	s.smu.Lock()
 	s.closing = true
 	open := s.turnOpen
