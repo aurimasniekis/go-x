@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -128,4 +129,23 @@ func sortedKeys[K ~string, V any](m map[K]V) []K {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// validRelPath reports whether p is a clean relative slash path that
+// stays inside its root: not empty or ".", no "..", no leading '/', no
+// backslash or NUL.
+func validRelPath(p string) bool {
+	return p != "" && p != "." && path.Clean(p) == p && !path.IsAbs(p) &&
+		p != ".." && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\\\x00")
+}
+
+// validAbsPath reports whether p is a clean absolute slash path.
+func validAbsPath(p string) bool {
+	return path.IsAbs(p) && path.Clean(p) == p && !strings.ContainsAny(p, "\x00")
+}
+
+// fileNameOK reports whether s is usable as one file name: a valid
+// relative path without '/', not starting with '-'.
+func fileNameOK(s string) bool {
+	return validRelPath(s) && !strings.Contains(s, "/") && !strings.HasPrefix(s, "-")
 }
