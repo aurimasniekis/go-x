@@ -6,8 +6,10 @@ description: Add a new go-x library module (scaffold, register, design, test, do
 # Add a module
 
 1. Pick the name and tier. The name is one lowercase word that says what
-   the module provides; forbidden: common, util, utils, helpers, shared,
-   misc, base. Tier `foundation` (standard library only) unless it needs
+   the module provides, optionally under a grouping parent directory
+   (`claude/headless`); the last segment is the package name. Forbidden:
+   common, util, utils, helpers, shared, misc, base, vN segments, and a
+   module inside another module. Tier `foundation` (standard library only) unless it needs
    third-party code (`feature`). If unclear, ask.
 2. Scaffold and register:
 

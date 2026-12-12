@@ -67,7 +67,8 @@ jobs:
           echo "Verifying: $tags"
           .bin/gox release-verify --tag "$tags"
           for tag in ${tags//,/ }; do
-            mod=${tag%%/v*} ver=${tag#*/}
+            # The version follows the last slash; nested modules (claude/headless) have more.
+            mod=${tag%/*} ver=${tag##*/}
             major=${ver%%.*}
             # Major versions 2+ have a /vN module path suffix.
             [[ $major == v0 || $major == v1 ]] || mod="$mod/$major"

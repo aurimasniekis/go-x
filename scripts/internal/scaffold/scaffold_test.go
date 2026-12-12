@@ -17,17 +17,22 @@ import (
 
 func TestValidate(t *testing.T) {
 	t.Parallel()
-	m := &repo.Manifest{Modules: []repo.Module{{Name: "ulid"}}}
+	m := &repo.Manifest{Modules: []repo.Module{{Name: "ulid"}, {Name: "web/api"}}}
 	tests := []struct {
 		opts scaffold.Options
 		want string
 	}{
 		{scaffold.Options{Name: "clock", Tier: repo.Foundation, Description: "Clocks."}, ""},
-		{scaffold.Options{Name: "Clock", Tier: repo.Foundation, Description: "x"}, "must match"},
+		{scaffold.Options{Name: "Clock", Tier: repo.Foundation, Description: "x"}, "must be lowercase path segments"},
 		{scaffold.Options{Name: "utils", Tier: repo.Foundation, Description: "x"}, "forbidden"},
+		{scaffold.Options{Name: "claude/headless", Tier: repo.Feature, Description: "Headless Claude."}, ""},
+		{scaffold.Options{Name: "claude/utils", Tier: repo.Foundation, Description: "x"}, "forbidden"},
+		{scaffold.Options{Name: "ulid/typed", Tier: repo.Foundation, Description: "x"}, `would be inside module "ulid"`},
+		{scaffold.Options{Name: "llm/v2", Tier: repo.Foundation, Description: "x"}, "must be lowercase path segments"},
 		{scaffold.Options{Name: "ulid", Tier: repo.Foundation, Description: "x"}, "already exists"},
 		{scaffold.Options{Name: "clock", Tier: "core", Description: "x"}, "tier"},
 		{scaffold.Options{Name: "clock", Tier: repo.Feature, Description: " "}, "description is required"},
+		{scaffold.Options{Name: "web", Tier: repo.Feature, Description: "x"}, `would contain module "web/api"`},
 	}
 	for _, tt := range tests {
 		err := tt.opts.Validate(m)
@@ -96,5 +101,72 @@ func TestCreate(t *testing.T) {
 	}
 	if _, err := scaffold.Create(f.Root, reloaded, scaffold.Options{Name: "stray", Tier: repo.Foundation, Description: "x"}); err == nil {
 		t.Error("Create() over an existing directory succeeded")
+	}
+}
+
+func TestCreateNested(t *testing.T) {
+	t.Parallel()
+	f := repotest.New(t)
+	f.AddModule("ulid", repo.Foundation)
+	f.SaveManifest()
+	if _, err := gen.Write(f.Root, f.Manifest); err != nil {
+		t.Fatal(err)
+	}
+	f.Commit("ulid")
+
+	m, err := repo.Load(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"claude/headless", "claude/settings"} {
+		if _, err := scaffold.Create(f.Root, m, scaffold.Options{Name: name, Tier: repo.Feature, Description: "Nested " + name}); err != nil {
+			t.Fatalf("Create(%s): %v", name, err)
+		}
+	}
+	doc, _ := os.ReadFile(filepath.Join(f.Root, "claude", "headless", "doc.go"))
+	if !strings.Contains(string(doc), "\npackage headless\n") || !strings.HasPrefix(string(doc), "// Package headless provides ") {
+		t.Errorf("claude/headless/doc.go:\n%s", doc)
+	}
+	gomod, _ := os.ReadFile(filepath.Join(f.Root, "claude", "settings", "go.mod"))
+	if !strings.HasPrefix(string(gomod), "module example.com/x/claude/settings\n") {
+		t.Errorf("claude/settings/go.mod:\n%s", gomod)
+	}
+	for _, p := range []string{"docs/content/modules/claude/headless.md", "docs/content/modules/claude/settings.md"} {
+		if _, err := os.Stat(filepath.Join(f.Root, filepath.FromSlash(p))); err != nil {
+			t.Errorf("docs page %s: %v", p, err)
+		}
+	}
+	for file, want := range map[string]string{
+		".github/CODEOWNERS":             "/claude/headless/ ",
+		"release-please-config.json":     `"claude/headless": {`,
+		"README.md":                      "filter=claude%2Fheadless%2Fv*",
+		"docs/content/modules/_index.md": "[claude/settings](claude/settings.md)",
+	} {
+		data, _ := os.ReadFile(filepath.Join(f.Root, filepath.FromSlash(file)))
+		if !strings.Contains(string(data), want) {
+			t.Errorf("%s does not contain %q:\n%s", file, want, data)
+		}
+	}
+
+	problems, err := structure.Check(t.Context(), f.Root)
+	if err != nil || len(problems) > 0 {
+		t.Errorf("structure.Check after nested Create = %v, %v", problems, err)
+	}
+	reloaded, _ := repo.Load(f.Root)
+	if stale, err := gen.Check(f.Root, reloaded); err != nil || len(stale) > 0 {
+		t.Errorf("gen.Check after nested Create = %v, %v", stale, err)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "test", "./...")
+	cmd.Dir = filepath.Join(f.Root, "claude", "headless")
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("go test in nested scaffold: %v\n%s", err, out)
+	}
+
+	// Removing a nested module from the manifest makes its page stale.
+	reloaded.Modules = slices.DeleteFunc(reloaded.Modules, func(mod repo.Module) bool { return mod.Name == "claude/settings" })
+	stale, err := gen.Check(f.Root, reloaded)
+	if err != nil || !slices.Contains(stale, "docs/content/modules/claude/settings.md") {
+		t.Errorf("gen.Check after removing claude/settings = %v, %v; want its docs page stale", stale, err)
 	}
 }

@@ -33,6 +33,7 @@ type Options struct {
 // data is what the templates see.
 type data struct {
 	Name        string
+	Package     string
 	ImportPath  string
 	Go          string
 	Description string
@@ -44,12 +45,19 @@ func (o Options) Validate(m *repo.Manifest) error {
 	var problems []string
 	switch {
 	case !repo.ValidName(o.Name):
-		problems = append(problems, fmt.Sprintf("name %q must match [a-z][a-z0-9]* (it is also the package name)", o.Name))
+		problems = append(problems, fmt.Sprintf("name %q must be lowercase path segments matching [a-z][a-z0-9]* (e.g. ulid, claude/headless; the last segment is the package name)", o.Name))
 	case repo.IsForbiddenName(o.Name):
 		problems = append(problems, fmt.Sprintf("name %q is forbidden: name the module after what it provides", o.Name))
 	}
 	if _, exists := m.Module(o.Name); exists {
 		problems = append(problems, fmt.Sprintf("module %q already exists", o.Name))
+	} else if outer, ok := m.ModuleOf(o.Name); ok {
+		problems = append(problems, fmt.Sprintf("module %q would be inside module %q; modules must not contain other modules", o.Name, outer))
+	}
+	for _, mod := range m.Modules {
+		if strings.HasPrefix(mod.Name, o.Name+"/") {
+			problems = append(problems, fmt.Sprintf("module %q would contain module %q; modules must not contain other modules", o.Name, mod.Name))
+		}
 	}
 	if !o.Tier.Valid() {
 		problems = append(problems, fmt.Sprintf("tier %q must be %q or %q", o.Tier, repo.Foundation, repo.Feature))
@@ -77,6 +85,7 @@ func Create(root string, m *repo.Manifest, o Options) ([]string, error) {
 	}
 	d := data{
 		Name:        o.Name,
+		Package:     repo.PackageName(o.Name),
 		ImportPath:  m.ImportPath(o.Name),
 		Go:          m.Go,
 		Description: sentence(o.Description),

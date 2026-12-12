@@ -8,9 +8,11 @@ summary: "Propose, scaffold, design, implement and open a pull request for a new
 
 Open a "New module proposal" issue first. Settle these points:
 
-- **Name:** one short lowercase word that says what the module provides
-  (`ulid`, `retry`, `llm`). It is also the package name. `common`, `util`,
-  `utils`, `helpers`, `shared`, `misc` and `base` are rejected.
+- **Name:** a short lowercase word that says what the module provides
+  (`ulid`, `retry`), optionally under a parent directory that groups
+  related modules (`claude/headless`, `herdr/core`). The last segment is
+  the package name. `common`, `util`, `utils`, `helpers`, `shared`, `misc`,
+  `base` and `vN` segments are rejected.
 - **Tier:** `foundation` if it needs only the standard library and is
   broadly reusable; otherwise `feature`. See
   [design principles](../design.md#modules-and-tiers).

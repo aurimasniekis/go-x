@@ -34,6 +34,9 @@ func TestParseTag(t *testing.T) {
 		{"ulid/v0.1", release.Tag{}, true},
 		{"v0.1.0", release.Tag{}, true},
 		{"/v0.1.0", release.Tag{}, true},
+		{"claude/headless/v0.1.0", release.Tag{Module: "claude/headless", Version: "v0.1.0"}, false},
+		{"herdr/core/v2.0.0", release.Tag{Module: "herdr/core", Version: "v2.0.0"}, false},
+		{"claude/headless/", release.Tag{}, true},
 	}
 	for _, tt := range tests {
 		got, err := release.ParseTag(tt.in)

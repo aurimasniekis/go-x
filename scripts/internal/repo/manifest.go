@@ -182,13 +182,33 @@ func (m *Manifest) IsModulePath(name, p string) bool {
 // SiblingOf reports which library module an import path belongs to, if any.
 // Major version suffixes are part of the path (name/v2), so the module name
 // is the first element after the root.
+// The result is the longest listed module whose path prefixes importPath;
+// when no listed module matches, it is the first path element after the
+// root (an unknown sibling, which callers report).
 func (m *Manifest) SiblingOf(importPath string) (string, bool) {
 	rest, ok := strings.CutPrefix(importPath, m.Root+"/")
 	if !ok {
 		return "", false
 	}
+	if name, ok := m.ModuleOf(rest); ok {
+		return name, true
+	}
 	name, _, _ := strings.Cut(rest, "/")
 	return name, true
+}
+
+// ModuleOf returns the listed module that contains rel, a slash-separated
+// path relative to the repository root (a file, a directory or an import
+// path suffix): the longest module name equal to rel or a prefix of it
+// followed by a slash.
+func (m *Manifest) ModuleOf(rel string) (string, bool) {
+	best := ""
+	for _, mod := range m.Modules {
+		if (rel == mod.Name || strings.HasPrefix(rel, mod.Name+"/")) && len(mod.Name) > len(best) {
+			best = mod.Name
+		}
+	}
+	return best, best != ""
 }
 
 // IsTooling reports whether the slash-separated directory dir is listed as
@@ -240,7 +260,7 @@ func (m *Manifest) Validate() []string {
 	for i, mod := range m.Modules {
 		switch {
 		case !ValidName(mod.Name):
-			problems = append(problems, fmt.Sprintf("manifest: module name %q must match [a-z][a-z0-9]*", mod.Name))
+			problems = append(problems, fmt.Sprintf("manifest: module name %q must be lowercase path segments matching [a-z][a-z0-9]* (e.g. ulid, claude/headless), none of the form vN", mod.Name))
 		case IsForbiddenName(mod.Name):
 			problems = append(problems, fmt.Sprintf("manifest: module name %q is forbidden; name it after what it provides", mod.Name))
 		case seen[mod.Name]:
@@ -266,6 +286,13 @@ func (m *Manifest) Validate() []string {
 		}
 	}
 	for _, mod := range m.Modules {
+		for _, other := range m.Modules {
+			if strings.HasPrefix(mod.Name, other.Name+"/") {
+				problems = append(problems, fmt.Sprintf("manifest: module %q is inside module %q; modules must not contain other modules", mod.Name, other.Name))
+			}
+		}
+	}
+	for _, mod := range m.Modules {
 		for _, dep := range mod.Allow {
 			other, ok := m.Module(dep)
 			switch {
@@ -281,9 +308,25 @@ func (m *Manifest) Validate() []string {
 	return problems
 }
 
-// ValidName reports whether s is a valid module or package name: a lowercase
-// letter followed by lowercase letters and digits.
+// ValidName reports whether s is a valid module name: one or more
+// slash-separated segments (ulid, claude/headless), each a valid package
+// name (see ValidPackageName) and none of the form vN, which would be
+// mistaken for a major version suffix.
 func ValidName(s string) bool {
+	if s == "" || len(s) > 100 {
+		return false
+	}
+	for seg := range strings.SplitSeq(s, "/") {
+		if !ValidPackageName(seg) || isMajorSuffix(seg) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidPackageName reports whether s is a valid package name: a lowercase
+// letter followed by lowercase letters and digits.
+func ValidPackageName(s string) bool {
 	if s == "" || len(s) > 64 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}
@@ -295,12 +338,29 @@ func ValidName(s string) bool {
 	return true
 }
 
-// IsForbiddenName reports whether s is a grab-bag name that says nothing
-// about what a module or package provides.
+// isMajorSuffix reports whether seg looks like a module major version
+// suffix: v followed by digits.
+func isMajorSuffix(seg string) bool {
+	if len(seg) < 2 || seg[0] != 'v' {
+		return false
+	}
+	_, err := strconv.Atoi(seg[1:])
+	return err == nil
+}
+
+// PackageName returns the package name of the named module: its last path
+// segment (claude/headless has package headless).
+func PackageName(name string) string { return path.Base(name) }
+
+// IsForbiddenName reports whether s, a module name, package name or
+// directory, has a grab-bag segment that says nothing about what it
+// provides.
 func IsForbiddenName(s string) bool {
-	switch s {
-	case "common", "util", "utils", "helpers", "shared", "misc", "base":
-		return true
+	for seg := range strings.SplitSeq(s, "/") {
+		switch seg {
+		case "common", "util", "utils", "helpers", "shared", "misc", "base":
+			return true
+		}
 	}
 	return false
 }
