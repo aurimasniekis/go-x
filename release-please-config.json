@@ -72,6 +72,9 @@
     "claude/settings": {
       "component": "claude/settings"
     },
+    "clock": {
+      "component": "clock"
+    },
     "herdr/core": {
       "component": "herdr/core"
     },
