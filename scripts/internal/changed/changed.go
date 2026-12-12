@@ -31,9 +31,8 @@ func Select(m *repo.Manifest, deps map[string][]string, files []string) []string
 		if IsShared(f) {
 			return m.Names()
 		}
-		top, _, _ := strings.Cut(path.Clean(f), "/")
-		if _, ok := m.Module(top); ok {
-			affected[top] = true
+		if name, ok := m.ModuleOf(path.Clean(f)); ok {
+			affected[name] = true
 		}
 	}
 	reverse := map[string][]string{}

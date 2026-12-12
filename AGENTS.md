@@ -89,9 +89,12 @@ do not weaken the check, skip it, or add `//nolint` without a reason.
   foundation modules, tests included. `feature` modules may use
   justified third-party libraries; importing another feature module needs an
   `allow` entry in `modules.json`. No import cycles between modules.
-- **Names:** never `common`, `util`, `utils`, `helpers`, `shared`, `misc` or
-  `base`. Package name = directory name: short, lowercase, one word. No
-  stutter (`ulid.Parse`, not `ulid.ParseULID`).
+- **Names:** a module name is one or more lowercase path segments
+  (`ulid`, `claude/headless`); related modules share a parent directory
+  that is not itself a module. The package name is the last segment
+  (`claude/headless` is package `headless`): short, lowercase, one word.
+  Never `common`, `util`, `utils`, `helpers`, `shared`, `misc` or `base`,
+  and no `vN` segments. No stutter (`ulid.Parse`, not `ulid.ParseULID`).
 - **Go version:** latest stable only. Library `go.mod` files say `go 1.N.0`,
   matching `modules.json`, with no `toolchain` line.
 - **New dependency:** explain in the pull request what it does, why the

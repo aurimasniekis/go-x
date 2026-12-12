@@ -29,7 +29,10 @@ func (t Tag) String() string { return t.Module + "/" + t.Version }
 
 // ParseTag parses a <module>/vX.Y.Z tag.
 func ParseTag(s string) (Tag, error) {
-	module, version, ok := strings.Cut(s, "/")
+	// Nested modules have slashes in their name (claude/headless/v0.1.0);
+	// versions never do, so the version starts after the last slash.
+	i := strings.LastIndex(s, "/")
+	module, version, ok := s[:max(i, 0)], s[i+1:], i >= 0
 	if !ok || module == "" || !semver.IsValid(version) || semver.Canonical(version) != version {
 		return Tag{}, fmt.Errorf("%w: %q", ErrBadTag, s)
 	}

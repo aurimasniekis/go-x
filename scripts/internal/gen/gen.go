@@ -121,31 +121,41 @@ func apply(root string, m *repo.Manifest, write bool) ([]string, error) {
 	return changed, nil
 }
 
-// staleDocs returns generated module pages that no longer belong to a module.
+// staleDocs returns generated module pages that no longer belong to a
+// module, searching the module docs directory recursively (nested modules
+// have nested pages, e.g. claude/headless.md).
 func staleDocs(root string, files map[string][]byte) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(root, ModulesDocsDir))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
+	r, err := os.OpenRoot(root)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", ModulesDocsDir, err)
+		return nil, fmt.Errorf("open %s: %w", root, err)
 	}
+	defer func() { _ = r.Close() }()
+	fsys := r.FS()
 	var stale []string
-	for _, e := range entries {
-		rel := ModulesDocsDir + "/" + e.Name()
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-			continue
+	err = fs.WalkDir(fsys, ModulesDocsDir, func(rel string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(rel, ".md") {
+			return nil
 		}
 		if _, ok := files[rel]; ok {
-			continue
+			return nil
 		}
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		data, err := fs.ReadFile(fsys, rel)
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", rel, err)
+			return err
 		}
 		if bytes.Contains(data, []byte(generatedHeader)) {
 			stale = append(stale, rel)
 		}
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scan %s: %w", ModulesDocsDir, err)
 	}
 	return stale, nil
 }
@@ -175,9 +185,9 @@ func ReadmeTable(m *repo.Manifest) []byte {
 	b.WriteString("| ------ | ---- | ----------- | --------- | ------ |\n")
 	for _, mod := range m.Modules {
 		ip := m.ImportPath(mod.Name)
-		fmt.Fprintf(&b, "| [`%s`](%s) | %s | %s | [![Go Reference](https://pkg.go.dev/badge/%s.svg)](https://pkg.go.dev/%s) | [![%s](https://img.shields.io/github/v/tag/%s?filter=%s%%2Fv*&sort=semver&label=)](%s/tags) |\n",
+		fmt.Fprintf(&b, "| [`%s`](%s) | %s | %s | [![Go Reference](https://pkg.go.dev/badge/%s.svg)](https://pkg.go.dev/%s) | [![%s](https://img.shields.io/github/v/tag/%s?filter=%s&sort=semver&label=)](%s/tags) |\n",
 			mod.Name, mod.Name, mod.Tier, escapeCell(mod.Description), ip, ip,
-			mod.Name, m.GitHubRepo(), mod.Name, m.GitHubURL())
+			mod.Name, m.GitHubRepo(), strings.ReplaceAll(mod.Name, "/", "%2F")+"%2Fv*", m.GitHubURL())
 	}
 	return b.Bytes()
 }

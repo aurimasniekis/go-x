@@ -27,6 +27,19 @@ func TestValidName(t *testing.T) {
 		{"go-x", false},
 		{"my_mod", false},
 		{strings.Repeat("a", 65), false},
+		{"claude/headless", true},
+		{"herdr/core", true},
+		{"a/b/c", true},
+		{"claude/", false},
+		{"/claude", false},
+		{"claude//headless", false},
+		{"claude/Headless", false},
+		{"llm/v2", false},
+		{"v2", false},
+		{"v", true},
+		{"vx", true},
+		{"v2x", true},
+		{strings.Repeat("ab/", 34) + "ab", false},
 	}
 	for _, tt := range tests {
 		if got := repo.ValidName(tt.name); got != tt.want {
@@ -44,6 +57,55 @@ func TestIsForbiddenName(t *testing.T) {
 	}
 	if repo.IsForbiddenName("ulid") {
 		t.Error(`IsForbiddenName("ulid") = true, want false`)
+	}
+	if !repo.IsForbiddenName("claude/utils") {
+		t.Error(`IsForbiddenName("claude/utils") = false, want true`)
+	}
+	if repo.IsForbiddenName("claude/headless") {
+		t.Error(`IsForbiddenName("claude/headless") = true, want false`)
+	}
+}
+
+func TestPackageName(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{"ulid": "ulid", "claude/headless": "headless", "herdr/core": "core"} {
+		if got := repo.PackageName(name); got != want {
+			t.Errorf("PackageName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestModuleOf(t *testing.T) {
+	t.Parallel()
+	m := &repo.Manifest{Root: "github.com/o/go-x", Modules: []repo.Module{{Name: "claude/headless"}, {Name: "claude/settings"}, {Name: "ulid"}}}
+	tests := []struct {
+		rel  string
+		want string
+		ok   bool
+	}{
+		{"ulid", "ulid", true},
+		{"ulid/ulid.go", "ulid", true},
+		{"ulidx/a.go", "", false},
+		{"claude/headless/run.go", "claude/headless", true},
+		{"claude/headless/v2/run.go", "claude/headless", true},
+		{"claude/settings", "claude/settings", true},
+		{"claude/README.md", "", false},
+		{"claude", "", false},
+	}
+	for _, tt := range tests {
+		if got, ok := m.ModuleOf(tt.rel); got != tt.want || ok != tt.ok {
+			t.Errorf("ModuleOf(%q) = %q, %v; want %q, %v", tt.rel, got, ok, tt.want, tt.ok)
+		}
+	}
+	for ip, want := range map[string]string{
+		"github.com/o/go-x/claude/headless":         "claude/headless",
+		"github.com/o/go-x/claude/headless/v2/wire": "claude/headless",
+		"github.com/o/go-x/claude/other":            "claude",
+		"github.com/o/go-x/scripts/internal/gen":    "scripts",
+	} {
+		if got, ok := m.SiblingOf(ip); !ok || got != want {
+			t.Errorf("SiblingOf(%q) = %q, %v; want %q, true", ip, got, ok, want)
+		}
 	}
 }
 
@@ -69,8 +131,11 @@ func TestManifestValidate(t *testing.T) {
 		{"valid", func(*repo.Manifest) {}, nil},
 		{"empty root", func(m *repo.Manifest) { m.Root = "" }, []string{"manifest: root is empty"}},
 		{"bad go", func(m *repo.Manifest) { m.Go = "1.x" }, []string{`manifest: go "1.x" is not a valid Go version`}},
+		{"module inside module", func(m *repo.Manifest) {
+			m.Modules = append(m.Modules, repo.Module{Name: "web/api", Tier: repo.Feature, Description: "x"})
+		}, []string{`manifest: module "web/api" is inside module "web"; modules must not contain other modules`}},
 		{"bad name", func(m *repo.Manifest) { m.Modules[1].Name = "Ulid" }, []string{
-			`manifest: module name "Ulid" must match [a-z][a-z0-9]*`,
+			`manifest: module name "Ulid" must be lowercase path segments matching [a-z][a-z0-9]* (e.g. ulid, claude/headless), none of the form vN`,
 			`manifest: modules must be sorted by name ("auth" before "Ulid")`,
 		}},
 		{"forbidden name", func(m *repo.Manifest) { m.Modules[1].Name = "util" }, []string{

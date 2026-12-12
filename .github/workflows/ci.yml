@@ -142,12 +142,18 @@ jobs:
       - name: Lint
         if: matrix.mode == 'workspace'
         run: make lint-go
+      - id: slug
+        name: Artifact-safe module name
+        if: matrix.mode == 'workspace'
+        # Nested modules (claude/headless) cannot have "/" in artifact names;
+        # make cover writes coverage/claude-headless.out for them.
+        run: echo "slug=${MODULE//\//-}" >> "$GITHUB_OUTPUT"
       - name: Upload coverage
         if: matrix.mode == 'workspace'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-${{ matrix.module }}
-          path: coverage/${{ matrix.module }}.out
+          name: coverage-${{ steps.slug.outputs.slug }}
+          path: coverage/${{ steps.slug.outputs.slug }}.out
           retention-days: 7
           if-no-files-found: error
 

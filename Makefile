@@ -88,9 +88,9 @@ test: $(GOX) $(WORK_DEP) ## Run tests with -race (MODE=workspace|isolated, TESTF
 	$(call each,test,$(GOWORK_ENV) go test -race -shuffle=on $(TESTFLAGS) ./...)
 
 .PHONY: cover
-cover: $(GOX) $(WORK_DEP) ## Run tests with coverage; profiles go to coverage/<module>.out.
+cover: $(GOX) $(WORK_DEP) ## Run tests with coverage; profiles go to coverage/<module>.out ("/" in names becomes "-").
 	@mkdir -p coverage
-	$(call each,cover,$(GOWORK_ENV) go test -race -covermode=atomic -coverprofile="$(ROOT)/coverage/$$m.out" ./... && go tool cover -func="$(ROOT)/coverage/$$m.out" | tail -n 1)
+	$(call each,cover,out="$(ROOT)/coverage/$${m//\//-}.out" && $(GOWORK_ENV) go test -race -covermode=atomic -coverprofile="$$out" ./... && go tool cover -func="$$out" | tail -n 1)
 
 .PHONY: bench
 bench: $(GOX) $(WORK_DEP) ## Run benchmarks.

@@ -43,6 +43,30 @@ func TestSelect(t *testing.T) {
 	}
 }
 
+func TestSelectNested(t *testing.T) {
+	t.Parallel()
+	m := &repo.Manifest{Modules: []repo.Module{{Name: "claude/headless"}, {Name: "claude/settings"}, {Name: "herdr/core"}}}
+	deps := map[string][]string{"herdr/core": {"claude/settings"}}
+	tests := []struct {
+		name  string
+		files []string
+		want  []string
+	}{
+		{"nested leaf", []string{"claude/headless/run.go"}, []string{"claude/headless"}},
+		{"nested dependency", []string{"claude/settings/x.go"}, []string{"claude/settings", "herdr/core"}},
+		{"parent directory only", []string{"claude/README.md"}, []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := changed.Select(m, deps, tt.files)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("Select() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestModules(t *testing.T) {
 	t.Parallel()
 	f := repotest.New(t)

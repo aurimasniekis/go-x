@@ -24,8 +24,12 @@ are silent, this page decides. Linters enforce what they can (see
 
 ## Naming
 
-- Package names are short, lowercase, single words and match the module
-  directory: `llm`, not `llmclient` or `llm_client`.
+- Package names are short, lowercase, single words and match the last
+  segment of the module directory: `llm`, not `llmclient` or `llm_client`.
+- Related modules can share a parent directory: `claude/headless` and
+  `claude/settings` are separate modules with packages `headless` and
+  `settings`. The parent (`claude/`) is never a module itself, and a module
+  never contains another module. See ADR 0007.
 - No stutter: `llm.Client`, not `llm.LLMClient`; `ulid.Parse`, not
   `ulid.ParseULID`.
 - Never name a module, package or directory `common`, `util`, `utils`,
