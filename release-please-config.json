@@ -66,6 +66,9 @@
     "auth/password": {
       "component": "auth/password"
     },
+    "buildinfo": {
+      "component": "buildinfo"
+    },
     "claude/headless": {
       "component": "claude/headless"
     },
