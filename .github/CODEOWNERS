@@ -7,6 +7,7 @@
 
 /auth/password/ @aurimasniekis
 /auth/session/ @aurimasniekis
+/backoff/ @aurimasniekis
 /claude/headless/ @aurimasniekis
 /claude/settings/ @aurimasniekis
 /clock/ @aurimasniekis
