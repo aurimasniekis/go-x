@@ -140,7 +140,8 @@ Every other place a value can go is visible to someone:
 - **Files.** Settings files, `launch/*` and `.claude.json` sit on the
   target's disk, outlive the session, and a session can read them with its
   own tools. Never put a credential in `Settings.Env` or a server
-  definition.
+  definition; validation rejects the `Auth` variables in `Settings.Env`
+  with an `ErrConflict`.
 - **Command lines.** Any user on the target can list them (`ps`). This is
   why the session settings, MCP configuration and system prompt are files
   by default.

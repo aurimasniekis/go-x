@@ -271,6 +271,7 @@ func TestRenderErrors(t *testing.T) {
 		{name: "env config dir", p: settings.Profile{Env: map[string]string{"CLAUDE_CONFIG_DIR": "/x"}}, wantErr: settings.ErrConflict, wantPath: "env.CLAUDE_CONFIG_DIR"},
 		{name: "env credential", p: settings.Profile{Env: map[string]string{"ANTHROPIC_API_KEY": "x"}}, wantErr: settings.ErrConflict, wantPath: "env.ANTHROPIC_API_KEY"},
 		{name: "env name", p: settings.Profile{Env: map[string]string{"": "x"}}, wantErr: settings.ErrInvalid, wantPath: `env[""]`},
+		{name: "settings env credential", p: settings.Profile{Session: &settings.Settings{Env: map[string]string{"ANTHROPIC_API_KEY": "x"}}}, wantErr: settings.ErrConflict, wantPath: "session.env.ANTHROPIC_API_KEY"},
 		{name: "secret env credential", p: settings.Profile{SecretEnv: settings.Secrets{"CLAUDE_CODE_OAUTH_TOKEN": "x"}}, wantErr: settings.ErrConflict, wantPath: "secretEnv.CLAUDE_CODE_OAUTH_TOKEN"},
 		{name: "secret env config dir", p: settings.Profile{SecretEnv: settings.Secrets{"CLAUDE_CONFIG_DIR": "/x"}}, wantErr: settings.ErrConflict, wantPath: "secretEnv.CLAUDE_CONFIG_DIR"},
 		{name: "secret env in env", p: settings.Profile{Env: map[string]string{"TOKEN": "a"}, SecretEnv: settings.Secrets{"TOKEN": "b"}}, wantErr: settings.ErrConflict, wantPath: "secretEnv.TOKEN"},

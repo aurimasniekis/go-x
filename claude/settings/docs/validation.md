@@ -84,7 +84,7 @@ validation failure and the specific sentinel tells you which kind:
 | `ErrRuleSyntax` | a malformed permission rule, or one Claude Code skips where it is | `ParsePermissionRule`, validation |
 | `ErrUnknownHookEvent` | a hook event not in `KnownHookEvents()` | validation |
 | `ErrUnknownKey` | a settings key Claude Code does not document | validation |
-| `ErrConflict` | two values that exclude each other: an `Extra` key duplicating a typed field, a name used twice, a field of another hook or transport type, conflicting flags | validation |
+| `ErrConflict` | two values that exclude each other: an `Extra` key duplicating a typed field, a name used twice, a field of another hook or transport type, conflicting flags, a credential variable in an environment that `Auth` sets | validation |
 | `ErrPath` | an unsafe or unclean path | validation, `NewTree`, `Render`, `Apply`, `ProtectRules` |
 | `ErrAuth` | more than one credential in an `Auth` | validation |
 | `ErrLayout` | a bad `Layout` | `Render`, `ProtectRules` |

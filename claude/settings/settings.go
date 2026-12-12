@@ -27,8 +27,11 @@ type Settings struct {
 	// OutputStyle selects an output style by name.
 	OutputStyle string `json:"outputStyle,omitempty"`
 	// Env sets environment variables for the session and its tools.
-	// Never put credentials here: settings files are persisted. Use
-	// [Auth] instead.
+	// Never put credentials here: settings files are persisted, and a
+	// value here overrides the process environment. Validation reports
+	// the variables [Auth] sets (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN,
+	// ANTHROPIC_BASE_URL, CLAUDE_CODE_OAUTH_TOKEN) as [ErrConflict]; use
+	// Auth instead.
 	Env map[string]string `json:"env,omitempty"`
 	// Permissions holds permission rules and the default mode.
 	Permissions *Permissions `json:"permissions,omitempty"`
@@ -123,8 +126,9 @@ func (s *Settings) Clone() *Settings {
 // Validate reports every problem Claude Code would reject or silently
 // skip: malformed permission rules, unknown modes and enum values,
 // unknown hook events, hook handlers missing required fields or carrying
-// fields of another type, invalid environment names, Extra keys that
-// duplicate typed fields or that Claude Code does not document.
+// fields of another type, invalid environment names, credential
+// variables in Env, Extra keys that duplicate typed fields or that
+// Claude Code does not document.
 //
 // It returns nil or the problems joined with errors.Join, each a
 // [*ValidationError] wrapping [ErrInvalid] and a specific sentinel. Use
@@ -154,6 +158,11 @@ func (s *Settings) validate(ps *problems, at string) {
 		}
 	}
 	checkEnv(ps, field(at, "env"), s.Env)
+	for _, k := range sortedKeys(s.Env) {
+		if isCredentialVar(k) {
+			ps.addf(field(field(at, "env"), k), ErrConflict, "credentials belong in Auth, not in a settings file")
+		}
+	}
 	if s.Permissions != nil {
 		s.Permissions.validate(ps, field(at, "permissions"))
 	}

@@ -191,9 +191,12 @@ store it), and settings files are files. Neither may hold a secret.
 `Render` rejects the credential variables (`ANTHROPIC_API_KEY`,
 `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`)
 and `CLAUDE_CONFIG_DIR`, which it sets from the layout, in `Profile.Env`
-and `Profile.SecretEnv`, and a name set in both with an `ErrConflict`. It
-does not inspect `Settings.Env`, so keeping credentials out of it is up to
-you. [Launching and secrets](launch.md) covers how other secrets reach the
+and `Profile.SecretEnv`, and a name set in both with an `ErrConflict`.
+Validation reports the same credential variables in `Settings.Env`, in
+every scope, since a settings file is persisted and its `env` overrides
+the process environment, which would redirect or replace the `Auth`
+credential. Other secrets in `Settings.Env` it cannot recognize; keep them
+out. [Launching and secrets](launch.md) covers how other secrets reach the
 process.
 
 ## Layering profiles

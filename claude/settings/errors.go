@@ -36,8 +36,9 @@ var (
 	ErrUnknownKey = errors.New("settings: unknown key")
 
 	// ErrConflict reports two values that cannot both be set: an Extra
-	// key that duplicates a typed field, a name used twice, or flags that
-	// exclude each other.
+	// key that duplicates a typed field, a name used twice, flags that
+	// exclude each other, or an environment variable that Auth or Render
+	// sets.
 	ErrConflict = errors.New("settings: conflicting values")
 
 	// ErrPath reports a file path that is not a clean relative slash
