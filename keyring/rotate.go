@@ -98,9 +98,9 @@ func (kr *Keyring) Retire(ctx context.Context, p Purpose, v uint32) error {
 // wrappers ([ErrWrongWrapper]); run RotateWrapper again with the same
 // arguments to finish: keys already wrapped by to are checked and skipped.
 // Running keyrings keep working, since they hold unwrapped keys, but
-// restart or reload them with the new wrapper before they next [Load] or
-// [Keyring.Reload]: a process still configured with the old KEK fails with
-// [ErrWrongWrapper] then. Stop other processes from rotating keys while it
+// restart them with the new wrapper: a keyring's wrapper is fixed at [Load],
+// so a process still configured with the old KEK fails with
+// [ErrWrongWrapper] on its next [Keyring.Reload] or [Load]. Stop other processes from rotating keys while it
 // runs.
 //
 // It returns an error wrapping [ErrSameWrapper] when from and to have the

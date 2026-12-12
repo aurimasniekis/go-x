@@ -239,14 +239,16 @@ func (kr *Keyring) Reload(ctx context.Context) error {
 // ones. It returns an error wrapping ErrConflict when a concurrent writer
 // won a race, so that the caller can start over.
 func (kr *Keyring) load(ctx context.Context) (map[Purpose]*purposeKeys, map[Purpose]uint32, error) {
-	stored, err := kr.st.Keys(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("keyring: list keys: %w", err)
-	}
+	// The canary is read before the keys: every purpose it lists had its
+	// rows created before it was written, so the later read sees them.
 	canary, err := kr.st.Canary(ctx)
 	haveCanary := err == nil
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, nil, fmt.Errorf("keyring: read canary: %w", err)
+	}
+	stored, err := kr.st.Keys(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("keyring: list keys: %w", err)
 	}
 	var canaryPurposes []Purpose
 	if haveCanary {
@@ -319,8 +321,10 @@ func (kr *Keyring) load(ctx context.Context) (map[Purpose]*purposeKeys, map[Purp
 	}
 
 	// Record every purpose that has keys in the canary, so that losing all
-	// the rows of one later fails Load. A concurrent Load of another
-	// purpose may overwrite this update; the next Load repairs it.
+	// the rows of one later fails Load. PutCanary compares only the wrapper
+	// ID, so a concurrent Load may have recorded another purpose and this
+	// write overwrites it: read the keys again afterwards and start over
+	// when a stored purpose is missing from the list just written.
 	known := slices.Sorted(maps.Keys(maxv))
 	if !haveCanary || !slices.Equal(known, canaryPurposes) {
 		wrapped, err := kr.w.Wrap(ctx, encodeCanary(known), []byte(domainCanary))
@@ -336,6 +340,15 @@ func (kr *Keyring) load(ctx context.Context) (map[Purpose]*purposeKeys, map[Purp
 		}
 		if !haveCanary {
 			kr.emit(ctx, ActionCanaryCreate, "", 0)
+		}
+		after, err := kr.st.Keys(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("keyring: list keys: %w", err)
+		}
+		for i := range after {
+			if !slices.Contains(known, after[i].Purpose) {
+				return nil, nil, fmt.Errorf("%w: purpose %q was added while the canary was written", ErrConflict, after[i].Purpose)
+			}
 		}
 	}
 	return keys, maxv, nil
