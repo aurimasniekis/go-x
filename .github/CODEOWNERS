@@ -10,6 +10,7 @@
 /herdr/core/ @aurimasniekis
 /hostexec/ @aurimasniekis
 /mcpbridge/ @aurimasniekis
+/term/recording/ @aurimasniekis
 /ulid/ @aurimasniekis
 
 # END MODULES

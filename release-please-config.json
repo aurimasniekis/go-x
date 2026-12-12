@@ -78,6 +78,9 @@
     "mcpbridge": {
       "component": "mcpbridge"
     },
+    "term/recording": {
+      "component": "term/recording"
+    },
     "ulid": {
       "component": "ulid"
     }
