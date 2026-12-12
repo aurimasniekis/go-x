@@ -70,7 +70,7 @@ func TestCreate(t *testing.T) {
 		}
 	}
 	doc, _ := os.ReadFile(filepath.Join(f.Root, "clock", "doc.go"))
-	if !strings.HasPrefix(string(doc), "// Package clock provides testable clocks and timers.\n") {
+	if !strings.HasPrefix(string(doc), "// Package clock is the clock module. Testable clocks and timers.\n") {
 		t.Errorf("doc.go:\n%s", doc)
 	}
 
@@ -124,7 +124,7 @@ func TestCreateNested(t *testing.T) {
 		}
 	}
 	doc, _ := os.ReadFile(filepath.Join(f.Root, "claude", "headless", "doc.go"))
-	if !strings.Contains(string(doc), "\npackage headless\n") || !strings.HasPrefix(string(doc), "// Package headless provides ") {
+	if !strings.Contains(string(doc), "\npackage headless\n") || !strings.HasPrefix(string(doc), "// Package headless is the claude/headless module. ") {
 		t.Errorf("claude/headless/doc.go:\n%s", doc)
 	}
 	gomod, _ := os.ReadFile(filepath.Join(f.Root, "claude", "settings", "go.mod"))
