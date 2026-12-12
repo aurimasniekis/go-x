@@ -41,6 +41,11 @@
       "description": "Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns."
     },
     {
+      "name": "health",
+      "tier": "foundation",
+      "description": "Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe."
+    },
+    {
       "name": "herdr/core",
       "tier": "foundation",
       "description": "Client for herdr-core (hc): terminals, attach streams, events, files, documents and machines over its JSON-RPC protocol."

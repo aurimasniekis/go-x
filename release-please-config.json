@@ -84,6 +84,9 @@
     "clock": {
       "component": "clock"
     },
+    "health": {
+      "component": "health"
+    },
     "herdr/core": {
       "component": "herdr/core"
     },
