@@ -34,6 +34,17 @@
 // [Subscription] of [Event] values; a [View] applies them to the
 // snapshot to keep a current list of terminals.
 //
+// [Chunk.Repaint] marks output that replaces the whole screen: the first
+// paint, and a replacement paint after a resize notice, which with
+// resize notifications includes the fresh paint a reader that fell too
+// far behind gets instead of the backlog.
+//
+// # Testing
+//
+// Package coretest is an in-memory herdr-core that speaks the real
+// protocol to a Client over a pipe, with terminals the test plays:
+// status, screen, output and exit.
+//
 // # Running and configuring cores
 //
 // [CLI] runs the hc commands that have no API method, such as starting
