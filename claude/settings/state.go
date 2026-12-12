@@ -72,10 +72,34 @@ type State struct {
 }
 
 // AutoModeEnvSetup is the autoModeEnvSetup object of .claude.json. Keys
-// other than Dismissed are not kept. Not safe for concurrent mutation.
+// without a typed field round-trip through Extra. Not safe for
+// concurrent mutation.
 type AutoModeEnvSetup struct {
 	// Dismissed hides the auto mode environment setup prompt.
 	Dismissed *bool `json:"dismissed,omitempty"`
+	// Extra holds every other key, such as the prompt's counters, as
+	// raw JSON.
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// MarshalJSON encodes a with sorted keys, Extra included.
+func (a AutoModeEnvSetup) MarshalJSON() ([]byte, error) {
+	type plain AutoModeEnvSetup
+	return jsonobj.Marshal((*plain)(&a), a.Extra)
+}
+
+// UnmarshalJSON decodes an autoModeEnvSetup object; unknown keys go to
+// Extra. It returns an error wrapping [ErrSyntax] for malformed input.
+func (a *AutoModeEnvSetup) UnmarshalJSON(data []byte) error {
+	type plain AutoModeEnvSetup
+	var v plain
+	extra, err := jsonobj.Unmarshal(data, &v)
+	if err != nil {
+		return fmt.Errorf("%w: autoModeEnvSetup: %w", ErrSyntax, err)
+	}
+	v.Extra = extra
+	*a = AutoModeEnvSetup(v)
+	return nil
 }
 
 // ProjectState is the state of one project in .claude.json.
@@ -144,8 +168,9 @@ func (p *ProjectState) UnmarshalJSON(data []byte) error {
 // UnattendedState returns the state that lets an interactive session
 // start without a person: onboarding done, the "dark" theme chosen, the
 // language server recommendation off, the auto mode environment setup
-// prompt dismissed, and each trusted directory trusted. Trusted paths must be real absolute paths on the target, as
-// [State.ResolvePaths] returns them; Profile.Render rejects others.
+// prompt dismissed, and each trusted directory trusted. Trusted paths
+// must be real absolute paths on the target, as [State.ResolvePaths]
+// returns them; Profile.Render rejects others.
 //
 // Runs in -p mode skip the trust dialog and need none of this, but it
 // does no harm there. It relies on Experimental keys; verified against
@@ -234,6 +259,7 @@ func mergeState(dst, src *State) {
 			dst.AutoModeEnvSetup = &AutoModeEnvSetup{}
 		}
 		setPtr(&dst.AutoModeEnvSetup.Dismissed, src.AutoModeEnvSetup.Dismissed)
+		dst.AutoModeEnvSetup.Extra = jsonobj.MergeMaps(dst.AutoModeEnvSetup.Extra, src.AutoModeEnvSetup.Extra)
 	}
 	dst.Extra = jsonobj.MergeMaps(dst.Extra, src.Extra)
 }

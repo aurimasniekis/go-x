@@ -35,11 +35,12 @@ type StatusLine struct {
 // Each wrapper element is quoted with [ShellQuote], so pass the program
 // and its arguments separately. Use it to keep a profile's own status
 // line while a launcher adds a layer around it. Wrapping twice nests the
-// wrappers. Wrap on a nil l, or with an empty wrapper, returns a copy
-// of l unchanged.
+// wrappers. Wrap on a nil l, with an empty wrapper, or on a status
+// line with an empty Command (nothing to wrap) returns a copy of l
+// unchanged.
 func (l *StatusLine) Wrap(wrapper ...string) *StatusLine {
 	c := l.clone()
-	if c == nil || len(wrapper) == 0 {
+	if c == nil || len(wrapper) == 0 || l.Command == "" {
 		return c
 	}
 	q := make([]string, 0, len(wrapper)+1)

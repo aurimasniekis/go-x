@@ -277,10 +277,12 @@ Two options add to the profile:
 
 - `DenyTerminalPrompts()` denies `AskUserQuestion` and `EnterPlanMode`, the
   tools that ask a person at the terminal;
-  `denyInsteadOfPrompting` covers permission prompts only.
+  `denyInsteadOfPrompting` covers permission prompts only. Name a tool to
+  keep it, as in `DenyTerminalPrompts("EnterPlanMode")`.
 - `CodeMode()` sets `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` and records both
   Code Mode caveats as accepted, so the opt-in dialog does not stop the
-  session.
+  session. A profile that sets the variable itself gets the same state at
+  `Render` without the option.
 
 ```go
 base := settings.Unattended(dirs, settings.DenyTerminalPrompts(), settings.CodeMode())
@@ -289,9 +291,11 @@ base := settings.Unattended(dirs, settings.DenyTerminalPrompts(), settings.CodeM
 Claude Code keeps transcripts and auto memory under
 `projects/<key>` in the config directory. `ProjectKey(path)` returns that
 key (every character that is not an ASCII letter or digit becomes `-`), and
-`ProjectRoot(ctx, host, dir)` returns the main checkout when `dir` is a
-linked git worktree, so the key matches what a session in the worktree uses.
-Both rely on observed, undocumented behaviour.
+`ProjectRoot(ctx, host, dir)` walks up from `dir` to the first `.git` and
+returns that directory, or the main checkout when it is a linked git
+worktree, so the key matches what a session in a subdirectory uses. It
+returns read errors other than a missing `.git`, such as a transport
+failure, instead of guessing. Both rely on observed, undocumented behaviour.
 
 `StatusLine.Wrap(wrapper...)` returns a copy whose command runs the wrapper
 with the original command as its last argument, to keep a profile's status

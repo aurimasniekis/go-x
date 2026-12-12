@@ -2,9 +2,13 @@ package settings
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"path"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/aurimasniekis/go-x/hostexec"
 )
@@ -61,26 +65,55 @@ func jsHash(s string) uint32 {
 }
 
 // ProjectRoot returns the directory whose [ProjectKey] Claude Code uses
-// for a session started in dir: the main checkout when dir is a linked
-// git worktree (its .git is a file pointing into the main checkout's
-// .git/worktrees), and dir itself otherwise, including when dir has no
-// .git, a .git directory, or a submodule. It looks only at dir, not at
-// its parents.
+// for a session started in dir. It walks up from dir to the first
+// directory that has a .git: that directory is the root, or, when its
+// .git is a file pointing into a main checkout's .git/worktrees (a
+// linked git worktree), the main checkout. A .git directory or a
+// submodule's .git file gives the directory itself. When no parent has
+// a .git, the result is dir.
 //
-// h is the target, nil for this machine. It returns the context's error
-// if ctx ends; any other read failure means dir is no worktree.
+// h is the target, nil for this machine. It returns the context's
+// error if ctx ends, and any read failure other than a missing .git or
+// a .git that is a directory (a transport or permission error, for
+// example) wrapped, because a guessed root would give a wrong key.
 func ProjectRoot(ctx context.Context, h *hostexec.Host, dir string) (string, error) {
-	data, err := hostOrLocal(h).ReadFile(ctx, strings.TrimRight(dir, "/")+"/.git")
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("settings: project root %s: %w", dir, context.Cause(ctx))
+	h = hostOrLocal(h)
+	for cur := cleanSlashPath(dir); ; {
+		root, found, err := checkoutRoot(ctx, h, cur)
+		if err != nil {
+			return "", fmt.Errorf("settings: project root %s: %w", dir, err)
 		}
-		return dir, nil
+		if found {
+			return root, nil
+		}
+		if err := context.Cause(ctx); err != nil {
+			return "", fmt.Errorf("settings: project root %s: %w", dir, err)
+		}
+		parent := path.Dir(cur)
+		if parent == cur {
+			return dir, nil
+		}
+		cur = parent
+	}
+}
+
+// checkoutRoot reports whether dir holds a .git and, if so, the project
+// root it implies.
+func checkoutRoot(ctx context.Context, h *hostexec.Host, dir string) (root string, found bool, err error) {
+	data, err := h.ReadFile(ctx, strings.TrimRight(dir, "/")+"/.git")
+	switch {
+	case err == nil:
+	case errors.Is(err, syscall.EISDIR):
+		return dir, true, nil
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		return "", false, nil
+	default:
+		return "", false, err
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(string(data)), "\n")
 	gitdir, ok := strings.CutPrefix(line, "gitdir:")
 	if !ok {
-		return dir, nil
+		return dir, true, nil
 	}
 	gitdir = strings.TrimSpace(gitdir)
 	if !strings.HasPrefix(gitdir, "/") {
@@ -88,9 +121,9 @@ func ProjectRoot(ctx context.Context, h *hostexec.Host, dir string) (string, err
 	}
 	gitdir = cleanSlashPath(gitdir)
 	if i := strings.LastIndex(gitdir, "/.git/worktrees/"); i > 0 && !strings.Contains(gitdir[i+len("/.git/worktrees/"):], "/") {
-		return gitdir[:i], nil
+		return gitdir[:i], true, nil
 	}
-	return dir, nil
+	return dir, true, nil
 }
 
 // cleanSlashPath resolves "." and ".." elements of an absolute

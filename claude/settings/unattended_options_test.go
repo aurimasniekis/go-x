@@ -33,6 +33,44 @@ func TestUnattendedOptions(t *testing.T) {
 			t.Fatal("code mode must be opt-in")
 		}
 	})
+	t.Run("deny terminal prompts skips allowed tools", func(t *testing.T) {
+		t.Parallel()
+		p := settings.Unattended(nil, settings.DenyTerminalPrompts("EnterPlanMode"))
+		if got := p.Session.Permissions.Deny; len(got) != 1 || got[0] != "AskUserQuestion" {
+			t.Fatalf("deny = %v", got)
+		}
+	})
+	t.Run("code mode env in the profile seeds the state at render", func(t *testing.T) {
+		t.Parallel()
+		p := settings.MergeProfiles(settings.Unattended(nil), settings.Profile{Env: map[string]string{settings.CodeModeEnv: "true"}})
+		b, err := p.Render(settings.Layout{ConfigDir: "/srv/cfg"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := b.Config.ReadFile(".claude.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := settings.ParseState(data)
+		if err != nil || st.CodeModeCaveatsAccepted == nil || !*st.CodeModeCaveatsAccepted ||
+			st.CodeModeAutoModeCaveatAccepted == nil || !*st.CodeModeAutoModeCaveatAccepted {
+			t.Fatalf("state = %s, %v", data, err)
+		}
+		if p.State.CodeModeCaveatsAccepted != nil {
+			t.Fatal("Render must not change the profile")
+		}
+	})
+	t.Run("env setup keeps other keys", func(t *testing.T) {
+		t.Parallel()
+		st, err := settings.ParseState([]byte(`{"autoModeEnvSetup":{"dismissed":true,"shown":3}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := json.Marshal(st)
+		if string(out) != `{"autoModeEnvSetup":{"dismissed":true,"shown":3}}` {
+			t.Fatalf("state = %s", out)
+		}
+	})
 	t.Run("env setup seed merges", func(t *testing.T) {
 		t.Parallel()
 		p := settings.MergeProfiles(settings.Unattended(nil), settings.Profile{State: settings.State{AutoModeEnvSetup: &settings.AutoModeEnvSetup{}}})
@@ -61,6 +99,9 @@ func TestStatusLineWrap(t *testing.T) {
 	}
 	if same := l.Wrap(); same.Command != l.Command {
 		t.Fatalf("empty wrapper changed command: %q", same.Command)
+	}
+	if e := (&settings.StatusLine{}).Wrap("/bin/wrap"); e.Command != "" {
+		t.Fatalf("empty command wrapped: %q", e.Command)
 	}
 	var none *settings.StatusLine
 	if none.Wrap("x") != nil {

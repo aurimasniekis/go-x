@@ -17,6 +17,7 @@ type UnattendedOption func(*unattendedOptions)
 type unattendedOptions struct {
 	userSettings        bool
 	denyTerminalPrompts bool
+	allowedPrompts      []string
 	codeMode            bool
 }
 
@@ -29,14 +30,25 @@ const CodeModeEnv = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
 // forever in a session nobody watches. permissions.denyInsteadOfPrompting in
 // [Unattended] covers permission prompts only. The rules go to the same
 // place as the other unattended settings.
-func DenyTerminalPrompts() UnattendedOption {
-	return func(o *unattendedOptions) { o.denyTerminalPrompts = true }
+//
+// Deny rules win in Claude Code, so a profile merged over the result
+// cannot re-enable a denied tool. A session that must keep one of the
+// tools lists it in allowed (for example "EnterPlanMode"): that tool is
+// then not denied.
+func DenyTerminalPrompts(allowed ...string) UnattendedOption {
+	return func(o *unattendedOptions) {
+		o.denyTerminalPrompts = true
+		o.allowedPrompts = append(o.allowedPrompts, allowed...)
+	}
 }
 
 // CodeMode prepares the session for Claude Code's experimental Code
 // Mode: it sets [CodeModeEnv]=1 in the profile environment and records
 // both Code Mode caveats as accepted in the state, so the session does
-// not stop at the opt-in dialog.
+// not stop at the opt-in dialog. A profile that sets [CodeModeEnv]
+// itself (in Env or in the env of its user or session settings) gets
+// the same state at [Profile.Render] without this option, unless it
+// already answers the caveats.
 func CodeMode() UnattendedOption {
 	return func(o *unattendedOptions) { o.codeMode = true }
 }
@@ -80,7 +92,11 @@ func Unattended(trusted []string, opts ...UnattendedOption) Profile {
 		Env:   map[string]string{"DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1"},
 	}
 	if o.denyTerminalPrompts {
-		s.Permissions.Deny = []PermissionRule{NewPermissionRule("AskUserQuestion", ""), NewPermissionRule("EnterPlanMode", "")}
+		for _, tool := range []string{"AskUserQuestion", "EnterPlanMode"} {
+			if !slices.Contains(o.allowedPrompts, tool) {
+				s.Permissions.Deny = append(s.Permissions.Deny, NewPermissionRule(tool, ""))
+			}
+		}
 	}
 	if o.codeMode {
 		p.Env[CodeModeEnv] = "1"

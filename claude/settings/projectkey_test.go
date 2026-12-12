@@ -2,12 +2,14 @@ package settings_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/claude/settings"
+	"github.com/aurimasniekis/go-x/hostexec"
 )
 
 func TestProjectKey(t *testing.T) {
@@ -30,6 +32,9 @@ func TestProjectKey(t *testing.T) {
 			}
 		})
 	}
+	if got, want := settings.ProjectKey("/srv/"+strings.Repeat("é", 120)+strings.Repeat("😀", 40)+"/x"), "-srv"+strings.Repeat("-", 196)+"-t1glrc"; got != want {
+		t.Fatalf("golden long key = %q, want %q", got, want)
+	}
 	got := settings.ProjectKey(long)
 	if !strings.HasPrefix(got, "-srv-"+strings.Repeat("a", 195)+"-") || len(got) <= 201 || len(got) > 201+8 {
 		t.Fatalf("long key = %q", got)
@@ -45,6 +50,7 @@ func TestProjectRoot(t *testing.T) {
 		name string
 		git  *string // content of .git; nil means absent
 		dir  bool    // make .git a directory
+		sub  string  // directory below the checkout to ask about
 		want func(dir string) string
 	}{
 		{name: "no git", want: func(d string) string { return d }},
@@ -52,6 +58,8 @@ func TestProjectRoot(t *testing.T) {
 		{name: "worktree", git: new("gitdir: /srv/main/.git/worktrees/feat\n"), want: func(string) string { return "/srv/main" }},
 		{name: "relative worktree", git: new("gitdir: ../main/.git/worktrees/feat"), want: func(d string) string { return filepath.Join(filepath.Dir(d), "main") }},
 		{name: "submodule", git: new("gitdir: /srv/main/.git/modules/sub"), want: func(d string) string { return d }},
+		{name: "repo subdirectory", dir: true, sub: "a/b", want: func(d string) string { return d }},
+		{name: "worktree subdirectory", git: new("gitdir: /srv/main/.git/worktrees/feat\n"), sub: "pkg", want: func(string) string { return "/srv/main" }},
 		{name: "garbage", git: new("hello"), want: func(d string) string { return d }},
 	}
 	for _, tt := range tests {
@@ -71,7 +79,14 @@ func TestProjectRoot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, err := settings.ProjectRoot(t.Context(), nil, dir)
+			ask := dir
+			if tt.sub != "" {
+				ask = filepath.Join(dir, tt.sub)
+				if err := os.MkdirAll(ask, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := settings.ProjectRoot(t.Context(), nil, ask)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,6 +94,23 @@ func TestProjectRoot(t *testing.T) {
 				t.Fatalf("ProjectRoot = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestProjectRootTransportError(t *testing.T) {
+	t.Parallel()
+	host, err := hostexec.SSH("agent@example.invalid",
+		hostexec.WithSSHBinary(fakeSSH(t, "255", "Host key verification failed.")),
+		hostexec.WithoutMultiplexing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := settings.ProjectRoot(t.Context(), host, "/srv/work/sub")
+	if err == nil {
+		t.Fatalf("ProjectRoot = %q, want an error for a failing host", got)
+	}
+	if _, ok := errors.AsType[*hostexec.TransportError](err); !ok {
+		t.Fatalf("error %v does not wrap *hostexec.TransportError", err)
 	}
 }
 
