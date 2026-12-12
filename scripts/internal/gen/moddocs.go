@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -35,9 +36,10 @@ var ErrBadGuide = errors.New("invalid guide")
 
 // Guide is a hand-written page from a module's docs directory.
 type Guide struct {
-	File  string // file name, e.g. "ssh.md"
-	Title string // from the front matter
-	Body  []byte // the whole file, front matter included
+	File   string // file name, e.g. "ssh.md"
+	Title  string // from the front matter
+	Weight int    // from the front matter; orders the guides
+	Body   []byte // the whole file, front matter included
 }
 
 // PackageExamples are the runnable examples of one package.
@@ -108,7 +110,7 @@ func groupPages(m *repo.Manifest, files map[string][]byte) {
 	}
 }
 
-// ReadGuides reads the guides in dir, sorted by file name. A missing
+// ReadGuides reads the guides in dir, sorted by weight, then file name. A missing
 // directory means no guides. It returns an error wrapping [ErrBadGuide] for
 // a guide without front matter or a title, or one whose name the generator
 // uses.
@@ -133,34 +135,42 @@ func ReadGuides(dir string) ([]Guide, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read guide: %w", err)
 		}
-		title, err := frontMatterTitle(body)
+		title, weight, err := frontMatter(body)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s: %w", ErrBadGuide, name, err)
 		}
-		guides = append(guides, Guide{File: name, Title: title, Body: body})
+		guides = append(guides, Guide{File: name, Title: title, Weight: weight, Body: body})
 	}
+	slices.SortStableFunc(guides, func(a, b Guide) int { return cmp.Compare(a.Weight, b.Weight) })
 	return guides, nil
 }
 
-// frontMatterTitle returns the title from YAML front matter.
-func frontMatterTitle(body []byte) (string, error) {
+// frontMatter returns the title and weight from YAML front matter. A
+// missing weight is 0; one that is not an integer is an error.
+func frontMatter(body []byte) (title string, weight int, err error) {
 	s := strings.ReplaceAll(string(body), "\r\n", "\n")
 	rest, ok := strings.CutPrefix(s, "---\n")
 	if !ok {
-		return "", errors.New("no front matter")
+		return "", 0, errors.New("no front matter")
 	}
 	fm, _, ok := strings.Cut(rest, "\n---\n")
 	if !ok {
-		return "", errors.New("unterminated front matter")
+		return "", 0, errors.New("unterminated front matter")
 	}
 	for line := range strings.SplitSeq(fm, "\n") {
 		if v, ok := strings.CutPrefix(line, "title:"); ok {
-			if t := strings.Trim(strings.TrimSpace(v), `"'`); t != "" {
-				return t, nil
+			title = strings.Trim(strings.TrimSpace(v), `"'`)
+		}
+		if v, ok := strings.CutPrefix(line, "weight:"); ok {
+			if weight, err = strconv.Atoi(strings.TrimSpace(v)); err != nil {
+				return "", 0, fmt.Errorf("weight: %w", err)
 			}
 		}
 	}
-	return "", errors.New("no title in front matter")
+	if title == "" {
+		return "", 0, errors.New("no title in front matter")
+	}
+	return title, weight, nil
 }
 
 // GuidePage renders a guide as a docs page: the guide with the generated
@@ -176,7 +186,7 @@ func GuidePage(m *repo.Manifest, mod repo.Module, g Guide) []byte {
 // (../client.go) at the module's files on GitHub; links to other guides
 // stay relative.
 func rewriteModuleLinks(body []byte, base string) []byte {
-	return relativeLink.ReplaceAllFunc(body, func(match []byte) []byte {
+	return replaceOutsideCode(body, func(match []byte) []byte {
 		target := string(match[2 : len(match)-1])
 		rel, ok := strings.CutPrefix(target, "../")
 		if !ok {
@@ -337,7 +347,7 @@ func ExamplesPage(mod repo.Module, pkgs []PackageExamples) []byte {
 		for _, ex := range pkg.Examples {
 			parts := []string{level + " " + ExampleTitle(ex.Name)}
 			if ex.Doc != "" {
-				parts = append(parts, strings.TrimSpace(string(pr.Markdown(p.Parse(ex.Doc)))))
+				parts = append(parts, fenceIndentedCode(strings.TrimSpace(string(pr.Markdown(p.Parse(ex.Doc))))))
 			}
 			if strings.TrimSpace(ex.Code) != "" {
 				parts = append(parts, "```go\n"+ex.Code+"```")
@@ -377,4 +387,48 @@ func docPrinter(pkg PackageExamples) (*comment.Parser, *comment.Printer) {
 		},
 	}
 	return p, pr
+}
+
+// fenceIndentedCode turns the tab-indented code blocks that the doc comment
+// printer writes into fenced Go blocks with spaces, which the site's
+// Markdown rules require.
+func fenceIndentedCode(md string) string {
+	var out []string
+	inCode := false
+	for line := range strings.SplitSeq(md, "\n") {
+		code, isCode := strings.CutPrefix(line, "\t")
+		if line == "" && inCode {
+			code, isCode = "", true // a blank line inside a code block
+		}
+		switch {
+		case isCode && !inCode:
+			out = append(out, "```go")
+			inCode = true
+		case !isCode && inCode:
+			out = closeFence(out)
+			inCode = false
+		}
+		if isCode {
+			line = strings.ReplaceAll(code, "\t", "    ")
+		}
+		out = append(out, line)
+	}
+	if inCode {
+		out = closeFence(out)
+	}
+	return strings.Join(out, "\n")
+}
+
+// closeFence ends a fenced block, moving trailing blank lines after it.
+func closeFence(out []string) []string {
+	blanks := 0
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+		blanks++
+	}
+	out = append(out, "```")
+	for range blanks {
+		out = append(out, "")
+	}
+	return out
 }

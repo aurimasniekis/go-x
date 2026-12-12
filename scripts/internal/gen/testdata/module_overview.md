@@ -11,9 +11,18 @@ summary: "The web module."
 go get example.com/x/web@latest
 ```
 
-Fixture module.
+See [the code](https://example.com/x/blob/main/web/server.go) and `New[T](x)`.
+
+```go
+id, err := ulid.ParseID[User](r.PathValue("id"))
+```
+
+~~~~
+[a](b)
+~~~~
 
 ## Guides and examples
 
+- [First steps](zero.md)
 - [Serving TLS](tls.md)
 - [Examples](examples.md): every runnable example, with its output

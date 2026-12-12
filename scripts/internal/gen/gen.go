@@ -261,7 +261,48 @@ var relativeLink = regexp.MustCompile(`\]\(([^)#:\s]+)\)`)
 // rewriteRelativeLinks points relative Markdown links at the module's files
 // on GitHub, since the docs page lives elsewhere.
 func rewriteRelativeLinks(body []byte, base string) []byte {
-	return relativeLink.ReplaceAll(body, []byte("]("+base+"$1)"))
+	return replaceOutsideCode(body, func(match []byte) []byte {
+		return []byte("](" + base + string(match[2:len(match)-1]) + ")")
+	})
+}
+
+// replaceOutsideCode applies fn to every relative link target in body
+// ("](target)"), except inside fenced code blocks and inline code spans,
+// where text such as ParseID[User](s) is Go code, not a link.
+func replaceOutsideCode(body []byte, fn func(match []byte) []byte) []byte {
+	lines := strings.SplitAfter(string(body), "\n")
+	fence := ""
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if fence != "" {
+			if strings.HasPrefix(trimmed, fence) && strings.Trim(trimmed, fence[:1]) == "" {
+				fence = ""
+			}
+			continue
+		}
+		if f := fenceOf(trimmed); f != "" {
+			fence = f
+			continue
+		}
+		spans := strings.Split(line, "`")
+		for j := 0; j < len(spans); j += 2 { // even spans are outside inline code
+			spans[j] = string(relativeLink.ReplaceAllFunc([]byte(spans[j]), fn))
+		}
+		lines[i] = strings.Join(spans, "`")
+	}
+	return []byte(strings.Join(lines, ""))
+}
+
+// fenceOf returns the fence (``` or ~~~, possibly longer) that opens a
+// fenced code block on the trimmed line, or "".
+func fenceOf(trimmed string) string {
+	for _, c := range []string{"`", "~"} {
+		n := len(trimmed) - len(strings.TrimLeft(trimmed, c))
+		if n >= 3 {
+			return strings.Repeat(c, n)
+		}
+	}
+	return ""
 }
 
 func escapeCell(s string) string { return strings.ReplaceAll(s, "|", `\|`) }

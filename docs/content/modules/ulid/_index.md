@@ -28,7 +28,7 @@ func (User) Prefix() ulid.Prefix { return "usr" }
 type UserID = ulid.ID[User]
 
 id := ulid.NewID[User]()                  // usr_01hf7yat0004hmasw9nf6yy093
-id, err := ulid.ParseID[User](https://github.com/aurimasniekis/go-x/blob/main/ulid/r.PathValue("id"))
+id, err := ulid.ParseID[User](r.PathValue("id"))
 ```
 
 A kind whose `Prefix` returns `""` gives typed IDs without a prefix,
@@ -46,7 +46,7 @@ When IDs created in the same millisecond must sort in creation order, use a
 var gen ulid.Generator
 
 u := gen.New()
-id := ulid.NewIDWith[User](https://github.com/aurimasniekis/go-x/blob/main/ulid/&gen)
+id := ulid.NewIDWith[User](&gen)
 ```
 
 `ULID` and `ID` implement `encoding.TextMarshaler`/`TextUnmarshaler`,
