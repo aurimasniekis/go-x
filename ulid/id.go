@@ -20,10 +20,15 @@ const MaxPrefixLen = 63
 var (
 	// ErrInvalidPrefix means a prefix is empty, too long, or contains
 	// characters other than lowercase letters and digits after a leading
-	// letter, or an ID has no prefix at all.
+	// letter. When parsing, it means the text before the separator breaks
+	// these rules, as in "_01h..." (empty) or "USR_01h..." (upper case).
+	// Text with no separator at all is not a prefix error: it is parsed
+	// as a bare ULID.
 	ErrInvalidPrefix = errors.New("ulid: invalid prefix")
 	// ErrPrefixMismatch means an ID is well formed but has a different
-	// prefix than its kind requires.
+	// prefix than its kind requires. That includes a bare ULID, whose
+	// prefix is empty, given for a kind with a prefix, and a prefixed ID
+	// given for a kind without one.
 	ErrPrefixMismatch = errors.New("ulid: prefix mismatch")
 )
 

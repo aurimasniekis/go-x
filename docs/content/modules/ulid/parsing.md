@@ -59,8 +59,8 @@ The order explains some results that may surprise you:
 | ------------------------ | ----- |
 | `USR_01hf7yat0004hmasw9nf6yy093` | `ErrInvalidPrefix`: prefixes are case-sensitive |
 | `usr-01hf7yat0004hmasw9nf6yy093` | `ErrInvalidLength`: no `_`, so the whole text is read as a ULID |
-| `01hf7yat0004hmasw9nf6yy093` | `ErrPrefixMismatch`: got `""`, want `"usr"` |
-| `_01hf7yat0004hmasw9nf6yy093` | `ErrInvalidPrefix`: the prefix is empty |
+| `01hf7yat0004hmasw9nf6yy093` | `ErrPrefixMismatch`: a bare ULID has the empty prefix, so got `""`, want `"usr"` |
+| `_01hf7yat0004hmasw9nf6yy093` | `ErrInvalidPrefix`: there is a `_`, but the prefix before it is empty |
 | `usr_` | `ErrInvalidLength` |
 | `usr_01HF7YAT0004HMASW9NF6YY093` | none: the ULID part may be upper case |
 
@@ -74,8 +74,8 @@ All errors wrap one of these sentinels and add details, so compare with
 | `ErrInvalidLength` | the ULID part is not 26 characters (or 16 bytes in binary) | every parser, `UnmarshalBinary`, `Scan` |
 | `ErrInvalidCharacters` | a character outside the alphabet | every parser, `Scan` |
 | `ErrOverflow` | the first ULID character is greater than `7` | every parser, `Scan` |
-| `ErrInvalidPrefix` | a prefix that breaks the prefix rules | `ParseID`, `SplitID`, `Prefix.Validate`, `ValidateKind`, `ID` decoding |
-| `ErrPrefixMismatch` | a well-formed ID of another kind | `ParseID`, `ID` decoding |
+| `ErrInvalidPrefix` | a prefix that breaks the prefix rules, such as an empty one before `_`; never text without `_` | `ParseID`, `SplitID`, `Prefix.Validate`, `ValidateKind`, `ID` decoding |
+| `ErrPrefixMismatch` | a well-formed ID of another kind, including a bare ULID for a kind with a prefix | `ParseID`, `ID` decoding |
 | `ErrScanType` | a database value that is neither text, bytes nor `NULL` | `Scan` |
 
 The messages name the problem, which makes them safe and useful to return
