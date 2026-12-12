@@ -118,4 +118,10 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/cla
 
 ## Guides and examples
 
+- [Building a profile](profiles.md)
+- [Instructions, agents, skills and hooks](content.md)
+- [MCP servers](mcp.md)
+- [Writing the configuration](apply.md)
+- [Launching and secrets](launch.md)
+- [Validation, errors and experimental keys](validation.md)
 - [Examples](examples.md): every runnable example, with its output
