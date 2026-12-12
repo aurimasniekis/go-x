@@ -53,6 +53,11 @@ var (
 	// WithMessageBuffer allows, because nobody read them. The session ends
 	// with it.
 	ErrSlowConsumer = errors.New("headless: message buffer full")
+
+	// ErrNoTarget is returned by Client.Command when WithConfigFS or
+	// WithFiles has an empty target: the temporary directory it stands
+	// for is only created when claude starts.
+	ErrNoTarget = errors.New("headless: upload target is chosen at start")
 )
 
 // ExitError reports that the claude process exited unsuccessfully without

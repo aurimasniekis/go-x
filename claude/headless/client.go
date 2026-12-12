@@ -49,7 +49,8 @@ func (c *Client) config(opts []Option) *config {
 // Command returns the command line Run, Query and Start would use with
 // opts, without running anything. Agents (WithAgents), hooks and other
 // callbacks travel in the initialize request and are not part of it.
-// It returns an error wrapping [ErrInvalidOption] for invalid options.
+// It returns an error wrapping [ErrInvalidOption] for invalid options,
+// and [ErrNoTarget] when WithConfigFS or WithFiles has an empty target.
 func (c *Client) Command(opts ...Option) (Command, error) {
 	return c.config(opts).command()
 }
@@ -140,8 +141,7 @@ func (c *Client) start(ctx context.Context, opts []Option, oneShot bool) (*Sessi
 		// CLI is idle and callbacks of background work can be answered.
 		cfg.env = append(cfg.env, sessionStateEnv+"=1")
 	}
-	cmd, err := cfg.command()
-	if err != nil {
+	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
 	if (cfg.minVersion != Version{}) {
@@ -154,6 +154,16 @@ func (c *Client) start(ctx context.Context, opts []Option, oneShot bool) (*Sessi
 		}
 	}
 	s := newSession(cfg, oneShot)
+	cleanup, err := cfg.uploadAll(ctx, s.log)
+	if err != nil {
+		return nil, err
+	}
+	s.cleanup = cleanup
+	cmd, err := cfg.command()
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
 	if err := s.launch(ctx, cmd); err != nil {
 		return nil, err
 	}

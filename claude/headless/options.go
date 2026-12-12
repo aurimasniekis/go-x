@@ -135,6 +135,8 @@ type config struct {
 	permission PermissionFunc
 	hooks      []hookRegistration
 	sdkServers map[string]MCPHandler
+
+	uploads []upload
 }
 
 // newConfig applies opts to the defaults.

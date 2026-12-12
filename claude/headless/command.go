@@ -42,6 +42,11 @@ func (c *config) validate() error {
 	if c.permission != nil && c.permissionPromptTool != "" {
 		return fmt.Errorf("%w: WithPermissionHandler and WithPermissionPromptTool", ErrInvalidOption)
 	}
+	for _, u := range c.uploads {
+		if u.config && slices.Contains(envNames(c.env), "CLAUDE_CONFIG_DIR") {
+			return fmt.Errorf("%w: WithConfigFS and WithConfigDir", ErrInvalidOption)
+		}
+	}
 	if c.continueLast && c.resume != "" {
 		return fmt.Errorf("%w: WithContinue and WithResume", ErrInvalidOption)
 	}
@@ -180,13 +185,17 @@ func (c *config) command() (Command, error) {
 	a.flag("--maintenance", c.maintenance)
 
 	a = append(a, c.extraArgs...)
-	return Command{
+	cmd := Command{
 		Path:  c.binary,
 		Args:  a,
 		Env:   slices.Clone(c.env),
 		Unset: slices.Clone(c.unset),
 		Dir:   c.dir,
-	}, nil
+	}
+	if err := c.uploadEnv(&cmd); err != nil {
+		return Command{}, err
+	}
+	return cmd, nil
 }
 
 // mcpConfigJSON returns the --mcp-config value for WithMCPServers and
