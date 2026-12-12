@@ -14,7 +14,13 @@ with the tests, and those with an output section check it.
 
 ### Package
 
-The package example.
+The package example. It ends in code:
+
+```go
+a := 1
+
+b := 2
+```
 
 ```go
 fmt.Println("hi") // greet
@@ -32,7 +38,15 @@ hi
 
 Serve starts a server; see [web.Serve](https://pkg.go.dev/example.com/x/web#Serve).
 
-It blocks.
+It blocks. Stop it with:
+
+```go
+if err := s.Close(); err != nil {
+    log.Fatal(err)
+}
+```
+
+After that it is done.
 
 ```go
 s := 1

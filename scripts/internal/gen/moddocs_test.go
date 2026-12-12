@@ -17,7 +17,11 @@ const exampleTest = `package web_test
 
 import "fmt"
 
-// The package example.
+// The package example. It ends in code:
+//
+//	a := 1
+//
+//	b := 2
 func Example() {
 	fmt.Println("hi") // greet
 	// Output: hi
@@ -25,7 +29,13 @@ func Example() {
 
 // Serve starts a server; see [web.Serve].
 //
-// It blocks.
+// It blocks. Stop it with:
+//
+//	if err := s.Close(); err != nil {
+//		log.Fatal(err)
+//	}
+//
+// After that it is done.
 func ExampleServer_Serve_tls() {
 	s := 1
 	if s > 0 {
@@ -46,7 +56,9 @@ func moduleWithDocs(t *testing.T) *repotest.Fixture {
 	f.Write("web/client/example_test.go", "package client_test\n\nfunc ExampleDial() {}\n")
 	f.Write("web/internal/x/example_test.go", "package x_test\n\nfunc ExampleHidden() {}\n")
 	f.Write("web/api/example_test.go", "package api_test\n\nfunc ExampleNested() {}\n")
-	f.Write("web/docs/tls.md", "---\ntitle: \"Serving TLS\"\nweight: 10\n---\n\nRead [the code](../server.go).\n")
+	f.Write("web/docs/tls.md", "---\ntitle: \"Serving TLS\"\nweight: 10\n---\n\nRead [the code](../server.go), not `x[a](../b)`.\n\n```go\nid := ParseID[User](../c)\n```\n")
+	f.Write("web/docs/zero.md", "---\ntitle: First steps\nweight: 5\n---\n\nStart here.\n")
+	f.Write("web/README.md", "# web\n\nSee [the code](server.go) and `New[T](x)`.\n\n```go\nid, err := ulid.ParseID[User](r.PathValue(\"id\"))\n```\n\n~~~~\n[a](b)\n~~~~\n")
 	f.Write("web/docs/README.md", "Guides for the docs site.\n")
 	return f
 }
@@ -62,6 +74,7 @@ func TestModuleDocsGolden(t *testing.T) {
 		{"module_examples.md", "docs/content/modules/web/examples.md"},
 		{"module_overview.md", "docs/content/modules/web/_index.md"},
 		{"module_group.md", "docs/content/modules/claude/_index.md"},
+		{"module_guide.md", "docs/content/modules/web/tls.md"},
 	} {
 		got, ok := files[tt.path]
 		if !ok {
@@ -91,6 +104,7 @@ func TestReadGuidesErrors(t *testing.T) {
 		{"no front matter", "a.md", "# A\n"},
 		{"unterminated", "a.md", "---\ntitle: x\n"},
 		{"no title", "a.md", "---\nweight: 1\n---\n"},
+		{"bad weight", "a.md", "---\ntitle: x\nweight: first\n---\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
