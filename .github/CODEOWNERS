@@ -8,6 +8,7 @@
 /auth/password/ @aurimasniekis
 /claude/headless/ @aurimasniekis
 /claude/settings/ @aurimasniekis
+/clock/ @aurimasniekis
 /herdr/core/ @aurimasniekis
 /hostexec/ @aurimasniekis
 /keyring/ @aurimasniekis

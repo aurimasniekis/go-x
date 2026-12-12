@@ -21,6 +21,11 @@
       "description": "Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters."
     },
     {
+      "name": "clock",
+      "tier": "foundation",
+      "description": "Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns."
+    },
+    {
       "name": "herdr/core",
       "tier": "foundation",
       "description": "Client for herdr-core (hc): terminals, attach streams, events, files, documents and machines over its JSON-RPC protocol."
