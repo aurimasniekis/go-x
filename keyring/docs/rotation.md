@@ -68,7 +68,8 @@ err := kr.Retire(ctx, "field", 1)
 
 Retiring deletes the wrapped key from the store (`KeyStore.RetireKey`
 must erase it) and from this keyring. Values sealed with it can never be
-opened again, so retire only when:
+opened again. Other processes keep the key in memory, and keep opening
+values with it, until they `Reload`. Retire only when:
 
 1. every process has reloaded since the rotation (otherwise one may still
    seal new values with the old version), and
@@ -87,7 +88,9 @@ n, err := keyring.RotateWrapper(ctx, store, oldKEK, newKEK)
 `RotateWrapper` checks the canary with the old KEK, rewraps each key that
 is not retired with a compare-and-swap on its wrapper ID, and rewraps the
 canary last. Running keyrings are unaffected (they hold unwrapped keys);
-restart or reload them with the new KEK afterwards. Avoid rotating data
+restart them with the new KEK afterwards, and restart any process still
+running with the old KEK: its next `Load` or `Reload` fails with
+`ErrWrongWrapper`. Avoid rotating data
 keys while it runs.
 
 If it stops halfway (a crash, a store error), `Load` fails with both KEKs

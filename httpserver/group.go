@@ -1,0 +1,345 @@
+package httpserver
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+)
+
+var (
+	// ErrStarted is returned by [Group.Listen] and [Group.Run] once Run has
+	// been called: a group runs once.
+	ErrStarted = errors.New("httpserver: group already started")
+	// ErrNoServers is returned by [Group.Listen] and [Group.Run] for a group
+	// with no servers.
+	ErrNoServers = errors.New("httpserver: group has no servers")
+)
+
+// Operations reported in [ServerError.Op].
+const (
+	OpListen   = "listen"
+	OpServe    = "serve"
+	OpShutdown = "shutdown"
+)
+
+// ServerError reports which server of a [Group] failed and in which step.
+// Err is the underlying error: a net error for [OpListen], the error Serve
+// returned for [OpServe], and [context.DeadlineExceeded] when graceful
+// shutdown ran out of time for [OpShutdown].
+type ServerError struct {
+	// Server is the name the server was added under.
+	Server string
+	// Op is [OpListen], [OpServe] or [OpShutdown].
+	Op string
+	// Err is the underlying error.
+	Err error
+}
+
+// Error returns "httpserver: <op> <server>: <err>".
+func (e *ServerError) Error() string {
+	return "httpserver: " + e.Op + " " + strconv.Quote(e.Server) + ": " + e.Err.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *ServerError) Unwrap() error { return e.Err }
+
+// Group runs several [http.Server] values as one unit: it binds all of their
+// listeners, serves them together, and when its context ends or any server
+// stops, shuts every server down gracefully within one deadline.
+//
+// The zero Group is ready to use. Add servers, optionally call
+// [Group.Listen] to bind them (to learn their addresses or fail early on a
+// taken port), then call [Group.Run] once.
+//
+// A Group is safe for concurrent use; it must not be copied after first
+// use. Run changes the BaseContext of every server it runs.
+type Group struct {
+	// ShutdownTimeout bounds graceful shutdown: how long Run waits for
+	// in-flight requests to finish before it cancels their contexts and
+	// closes their connections. Zero means [DefaultShutdownTimeout]; a
+	// negative value waits without limit.
+	ShutdownTimeout time.Duration
+
+	// Logger, when set, receives one Info record per server when it starts
+	// serving and one when shutdown begins. When nil the group is silent.
+	Logger *slog.Logger
+
+	mu      sync.Mutex
+	members []*member
+	started bool
+}
+
+type member struct {
+	name string
+	srv  *http.Server
+	ln   net.Listener
+}
+
+// Add registers srv under name. The group binds srv.Addr when it listens
+// (empty means ":http", or ":https" when srv.TLSConfig is set). A server
+// with a TLSConfig is served with TLS; the config must carry the
+// certificate.
+//
+// Add panics, as a programmer error, if name is empty or already used, if
+// srv is nil, or if [Group.Run] has been called.
+func (g *Group) Add(name string, srv *http.Server) {
+	g.add(name, srv, nil)
+}
+
+// AddListener registers srv under name to serve on ln, a listener the caller
+// has already bound (for example one inherited through socket activation, or
+// one built on [net.Pipe] in tests). srv.Addr is not used. The group closes
+// ln when the server stops.
+//
+// AddListener panics under the same conditions as [Group.Add], and if ln is
+// nil.
+func (g *Group) AddListener(name string, srv *http.Server, ln net.Listener) {
+	if ln == nil {
+		panic("httpserver: AddListener with a nil listener")
+	}
+	g.add(name, srv, ln)
+}
+
+func (g *Group) add(name string, srv *http.Server, ln net.Listener) {
+	if name == "" {
+		panic("httpserver: Add with an empty name")
+	}
+	if srv == nil {
+		panic("httpserver: Add with a nil server")
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.started {
+		panic("httpserver: Add after Run")
+	}
+	if slices.ContainsFunc(g.members, func(m *member) bool { return m.name == name }) {
+		panic("httpserver: Add with duplicate name " + strconv.Quote(name))
+	}
+	g.members = append(g.members, &member{name: name, srv: srv, ln: ln})
+}
+
+// Listen binds a TCP listener for every added server that has none yet, so
+// that a taken port fails before anything serves and so that
+// [Group.Addr] can report ports chosen by the system (":0"). Run calls it
+// for any server still unbound, so calling it first is optional.
+//
+// If one address cannot be bound, Listen closes the listeners it bound in
+// this call and returns a [*ServerError] with Op [OpListen]. It returns
+// [ErrNoServers] for an empty group and [ErrStarted] after Run.
+func (g *Group) Listen(ctx context.Context) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.started {
+		return ErrStarted
+	}
+	return g.bindLocked(ctx)
+}
+
+func (g *Group) bindLocked(ctx context.Context) error {
+	if len(g.members) == 0 {
+		return ErrNoServers
+	}
+	var bound []*member
+	for _, m := range g.members {
+		if m.ln != nil {
+			continue
+		}
+		var lc net.ListenConfig
+		ln, err := lc.Listen(ctx, "tcp", listenAddr(m.srv))
+		if err != nil {
+			for _, b := range bound {
+				_ = b.ln.Close()
+				b.ln = nil
+			}
+			return &ServerError{Server: m.name, Op: OpListen, Err: err}
+		}
+		m.ln = ln
+		bound = append(bound, m)
+	}
+	return nil
+}
+
+func listenAddr(srv *http.Server) string {
+	switch {
+	case srv.Addr != "":
+		return srv.Addr
+	case srv.TLSConfig != nil:
+		return ":https"
+	default:
+		return ":http"
+	}
+}
+
+// Addr returns the address the named server's listener is bound to, or nil
+// if no server has that name or it is not bound yet. After [Group.Listen]
+// it reports the actual port of an ":0" address.
+func (g *Group) Addr(name string) net.Addr {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, m := range g.members {
+		if m.name == name && m.ln != nil {
+			return m.ln.Addr()
+		}
+	}
+	return nil
+}
+
+// Run binds any server not yet bound, serves every server, and blocks until
+// ctx ends or any server stops serving (it fails, or someone calls its
+// Shutdown or Close). Then it shuts all servers down:
+//
+//  1. The channel returned by [Draining] for request contexts closes, so
+//     long-lived handlers (streams, long polls) can finish early.
+//  2. Every server's Shutdown runs at once: listeners close and Run waits
+//     for in-flight requests, for up to [Group.ShutdownTimeout].
+//  3. If that time runs out, the request contexts are canceled and the
+//     remaining connections closed.
+//
+// Request contexts derive from the server's BaseContext, which Run sets to
+// a context that keeps ctx's values but is canceled only in step 3 or when
+// Run returns, so a canceled ctx does not abort requests that are still
+// draining.
+//
+// Run returns nil after a clean shutdown triggered by ctx or by a server's
+// own Shutdown. Otherwise it returns every failure joined with
+// [errors.Join], each a [*ServerError]: a listen error (no server was
+// started and every listener is closed), serve errors, and shutdown
+// timeouts. It returns [ErrNoServers] for an empty group and [ErrStarted]
+// when called again.
+func (g *Group) Run(ctx context.Context) error {
+	g.mu.Lock()
+	if g.started {
+		g.mu.Unlock()
+		return ErrStarted
+	}
+	if err := g.bindLocked(ctx); err != nil {
+		if len(g.members) > 0 {
+			g.started = true
+			g.closeListenersLocked()
+		}
+		g.mu.Unlock()
+		return err
+	}
+	g.started = true
+	members := slices.Clone(g.members)
+	g.mu.Unlock()
+	return g.run(ctx, members)
+}
+
+func (g *Group) closeListenersLocked() {
+	for _, m := range g.members {
+		if m.ln != nil {
+			_ = m.ln.Close()
+		}
+	}
+}
+
+func (g *Group) run(ctx context.Context, members []*member) error {
+	drain := make(chan struct{})
+	base, cancelBase := context.WithCancel(
+		context.WithValue(context.WithoutCancel(ctx), drainKey{}, (<-chan struct{})(drain)))
+	defer cancelBase()
+
+	errc := make(chan error, len(members))
+	for _, m := range members {
+		m.srv.BaseContext = func(net.Listener) context.Context { return base }
+		if g.Logger != nil {
+			g.Logger.InfoContext(ctx, "http server serving",
+				slog.String("server", m.name), slog.String("addr", m.ln.Addr().String()),
+				slog.Bool("tls", m.srv.TLSConfig != nil))
+		}
+		go func() { errc <- serve(m) }()
+	}
+
+	var errs []error
+	pending := len(members)
+	select {
+	case <-ctx.Done():
+	case err := <-errc:
+		pending--
+		errs = append(errs, err)
+	}
+
+	close(drain)
+	if g.Logger != nil {
+		g.Logger.InfoContext(ctx, "http servers shutting down", slog.Int("servers", len(members)))
+	}
+	errs = append(errs, g.shutdown(ctx, members, cancelBase)...)
+	for ; pending > 0; pending-- {
+		errs = append(errs, <-errc)
+	}
+	return errors.Join(errs...)
+}
+
+// serve runs one server on its listener and reports a stop caused by
+// Shutdown or Close as nil.
+func serve(m *member) error {
+	var err error
+	if m.srv.TLSConfig != nil {
+		err = m.srv.ServeTLS(m.ln, "", "")
+	} else {
+		err = m.srv.Serve(m.ln)
+	}
+	_ = m.ln.Close() // ServeTLS can fail before Serve takes ownership of ln.
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return &ServerError{Server: m.name, Op: OpServe, Err: err}
+}
+
+// shutdown shuts every server down at once within the group's timeout. When
+// a server runs out of time, it cancels the request contexts and closes the
+// server's remaining connections.
+func (g *Group) shutdown(ctx context.Context, members []*member, cancelBase context.CancelFunc) []error {
+	sctx := context.WithoutCancel(ctx)
+	if d := g.shutdownTimeout(); d > 0 {
+		var cancel context.CancelFunc
+		sctx, cancel = context.WithTimeout(sctx, d)
+		defer cancel()
+	}
+	errs := make([]error, len(members))
+	var wg sync.WaitGroup
+	for i, m := range members {
+		wg.Go(func() {
+			if err := m.srv.Shutdown(sctx); err != nil {
+				cancelBase()
+				_ = m.srv.Close()
+				errs[i] = &ServerError{Server: m.name, Op: OpShutdown, Err: err}
+			}
+		})
+	}
+	wg.Wait()
+	return errs
+}
+
+func (g *Group) shutdownTimeout() time.Duration {
+	switch {
+	case g.ShutdownTimeout == 0:
+		return DefaultShutdownTimeout
+	case g.ShutdownTimeout < 0:
+		return 0
+	default:
+		return g.ShutdownTimeout
+	}
+}
+
+type drainKey struct{}
+
+// Draining returns a channel that closes when the [Group] serving the
+// request starts to shut down. Pass it a request's context. Handlers that
+// stay open for long (server-sent events, long polls, watches) select on it
+// to finish their response cleanly instead of being cut off when the
+// shutdown timeout runs out.
+//
+// For a context that does not come from a server run by a Group, Draining
+// returns nil, a channel that never closes.
+func Draining(ctx context.Context) <-chan struct{} {
+	ch, _ := ctx.Value(drainKey{}).(<-chan struct{})
+	return ch
+}

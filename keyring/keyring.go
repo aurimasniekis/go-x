@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -176,7 +177,8 @@ type Keyring struct {
 //   - [ErrInvalidPurpose] for an invalid name in purposes;
 //   - [ErrWrongWrapper] when the canary or a key was wrapped by another
 //     wrapper or does not unwrap with w (a wrong KEK);
-//   - [ErrKeysMissing] when the store has a canary but no keys;
+//   - [ErrKeysMissing] when the store has a canary but no keys, or no key
+//     of a purpose the canary records (its rows were lost);
 //   - [ErrMalformed] when a stored key is invalid;
 //   - [ErrConflict] when other processes kept changing the keys;
 //   - or the error of st or w.
@@ -203,7 +205,7 @@ func Load(ctx context.Context, st KeyStore, w KeyWrapper, purposes []Purpose, op
 }
 
 // Reload reads the keys from the store again and replaces the loaded ones,
-// creating keys for purposes that lost all of theirs as [Load] does. Call
+// creating keys for listed purposes that are new, as [Load] does. Call
 // it in every process after another process rotated or retired keys, so
 // that values sealed with the new version open and new values use it. On
 // error the loaded keys are kept. It returns the errors of [Load], and
@@ -237,17 +239,21 @@ func (kr *Keyring) Reload(ctx context.Context) error {
 // ones. It returns an error wrapping ErrConflict when a concurrent writer
 // won a race, so that the caller can start over.
 func (kr *Keyring) load(ctx context.Context) (map[Purpose]*purposeKeys, map[Purpose]uint32, error) {
-	stored, err := kr.st.Keys(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("keyring: list keys: %w", err)
-	}
+	// The canary is read before the keys: every purpose it lists had its
+	// rows created before it was written, so the later read sees them.
 	canary, err := kr.st.Canary(ctx)
 	haveCanary := err == nil
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, nil, fmt.Errorf("keyring: read canary: %w", err)
 	}
+	stored, err := kr.st.Keys(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("keyring: list keys: %w", err)
+	}
+	var canaryPurposes []Purpose
 	if haveCanary {
-		if err := checkCanary(ctx, kr.w, canary); err != nil {
+		canaryPurposes, err = checkCanary(ctx, kr.w, canary)
+		if err != nil {
 			return nil, nil, err
 		}
 		if len(stored) == 0 {
@@ -291,6 +297,12 @@ func (kr *Keyring) load(ctx context.Context) (map[Purpose]*purposeKeys, map[Purp
 		pk.active = max(pk.active, k.Version)
 	}
 
+	for _, p := range canaryPurposes {
+		if _, ok := maxv[p]; !ok {
+			return nil, nil, fmt.Errorf("%w: no key of %q is stored", ErrKeysMissing, p)
+		}
+	}
+
 	for _, p := range kr.purposes {
 		if keys[p] != nil {
 			continue
@@ -308,15 +320,36 @@ func (kr *Keyring) load(ctx context.Context) (map[Purpose]*purposeKeys, map[Purp
 		kr.emit(ctx, ActionKeyCreate, p, v)
 	}
 
-	if !haveCanary {
-		wrapped, err := kr.w.Wrap(ctx, []byte(canaryValue), []byte(domainCanary))
+	// Record every purpose that has keys in the canary, so that losing all
+	// the rows of one later fails Load. PutCanary compares only the wrapper
+	// ID, so a concurrent Load may have recorded another purpose and this
+	// write overwrites it: read the keys again afterwards and start over
+	// when a stored purpose is missing from the list just written.
+	known := slices.Sorted(maps.Keys(maxv))
+	if !haveCanary || !slices.Equal(known, canaryPurposes) {
+		wrapped, err := kr.w.Wrap(ctx, encodeCanary(known), []byte(domainCanary))
 		if err != nil {
 			return nil, nil, fmt.Errorf("keyring: wrap canary: %w", err)
 		}
-		if err := kr.st.PutCanary(ctx, Canary{WrapperID: kr.w.ID(), Wrapped: wrapped}, ""); err != nil {
+		from := kr.w.ID()
+		if !haveCanary {
+			from = ""
+		}
+		if err := kr.st.PutCanary(ctx, Canary{WrapperID: kr.w.ID(), Wrapped: wrapped}, from); err != nil {
 			return nil, nil, fmt.Errorf("keyring: store canary: %w", err)
 		}
-		kr.emit(ctx, ActionCanaryCreate, "", 0)
+		if !haveCanary {
+			kr.emit(ctx, ActionCanaryCreate, "", 0)
+		}
+		after, err := kr.st.Keys(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("keyring: list keys: %w", err)
+		}
+		for i := range after {
+			if !slices.Contains(known, after[i].Purpose) {
+				return nil, nil, fmt.Errorf("%w: purpose %q was added while the canary was written", ErrConflict, after[i].Purpose)
+			}
+		}
 	}
 	return keys, maxv, nil
 }
@@ -332,19 +365,42 @@ func checkStored(k *Key) error {
 	return nil
 }
 
-// checkCanary verifies that w wrapped c.
-func checkCanary(ctx context.Context, w KeyWrapper, c Canary) error {
+// encodeCanary returns the canary plaintext: the fixed value followed by
+// one line per purpose that has keys (sorted; purposes contain no newline).
+func encodeCanary(purposes []Purpose) []byte {
+	b := []byte(canaryValue)
+	for _, p := range purposes {
+		b = append(b, '\n')
+		b = append(b, p...)
+	}
+	return b
+}
+
+// checkCanary verifies that w wrapped c and returns the purposes it
+// records.
+func checkCanary(ctx context.Context, w KeyWrapper, c Canary) ([]Purpose, error) {
 	if c.WrapperID != w.ID() {
-		return fmt.Errorf("%w: the canary is wrapped by %q, not %q", ErrWrongWrapper, c.WrapperID, w.ID())
+		return nil, fmt.Errorf("%w: the canary is wrapped by %q, not %q", ErrWrongWrapper, c.WrapperID, w.ID())
 	}
 	v, err := unwrap(ctx, w, c.Wrapped, []byte(domainCanary), "the canary")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !hmac.Equal(v, []byte(canaryValue)) {
-		return fmt.Errorf("%w: the canary does not match", ErrWrongWrapper)
+	head, rest, hasList := strings.Cut(string(v), "\n")
+	if !hmac.Equal([]byte(head), []byte(canaryValue)) {
+		return nil, fmt.Errorf("%w: the canary does not match", ErrWrongWrapper)
 	}
-	return nil
+	var ps []Purpose
+	if hasList {
+		for s := range strings.SplitSeq(rest, "\n") {
+			p := Purpose(s)
+			if checkPurpose(p) != nil {
+				return nil, fmt.Errorf("%w: the canary lists an invalid purpose", ErrMalformed)
+			}
+			ps = append(ps, p)
+		}
+	}
+	return ps, nil
 }
 
 // unwrap unwraps with w, turning an authentication failure into
@@ -453,9 +509,11 @@ func (kr *Keyring) Open(p Purpose, aad, sealed []byte) ([]byte, error) {
 	return pt, nil
 }
 
-// NeedsReseal reports whether sealed was sealed for p with another version
+// NeedsReseal reports whether sealed was sealed for p with a version older
 // than the active one, so that a background job should [Keyring.Reseal]
-// it. It reports false for a malformed value or an unknown purpose.
+// it. It reports false for the active version, for a version newer than the
+// active one (another process rotated and this keyring has not reloaded:
+// [Keyring.Reload] first), and for a malformed value or an unknown purpose.
 func (kr *Keyring) NeedsReseal(p Purpose, sealed []byte) bool {
 	v, err := SealedVersion(sealed)
 	if err != nil || kr == nil {
@@ -464,7 +522,7 @@ func (kr *Keyring) NeedsReseal(p Purpose, sealed []byte) bool {
 	kr.mu.RLock()
 	defer kr.mu.RUnlock()
 	pk := kr.keys[p]
-	return pk != nil && v != pk.active
+	return pk != nil && v < pk.active
 }
 
 // Reseal opens sealed and seals its plaintext again under the active key

@@ -21,6 +21,11 @@
       "description": "Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware."
     },
     {
+      "name": "backoff",
+      "tier": "foundation",
+      "description": "Exponential retry backoff with jitter and a cap: a delay policy for stored retry schedules and a context-aware Retry loop with permanent errors and server-requested delays."
+    },
+    {
       "name": "claude/headless",
       "tier": "foundation",
       "description": "Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks."
@@ -49,6 +54,11 @@
       "name": "httpmw",
       "tier": "foundation",
       "description": "Standard HTTP middleware: request IDs, client IP behind trusted proxies, panic recovery, security headers with CSP nonces, body limits and access logs."
+    },
+    {
+      "name": "httpserver",
+      "tier": "foundation",
+      "description": "Hardened http.Server defaults (every timeout, a header size cap) and a group that runs several servers with graceful shutdown."
     },
     {
       "name": "keyring",

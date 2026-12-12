@@ -75,12 +75,19 @@ func (s *Server) login(ctx context.Context, name, password, addr string) error {
 
 - **Record before the check.** `Attempt` records the attempt as pending
   under every key before the credential is checked, and a pending attempt
-  counts as a failure for everyone else. If parallel attempts got in
-  between, it withdraws its own and refuses. So a hundred parallel
-  guesses, on one instance or spread over many, get no more tries than a
-  hundred sequential ones: at most the free failures plus one on a fresh
-  key, and one per delay after that. This holds for the network key too,
-  when each guess targets a different account.
+  counts as a failure for everyone else. The store also counts every
+  attempt ever started (`Started`, which withdrawing or resolving never
+  lowers), so an attempt knows whether another one started between its
+  read and its write, even if a third was withdrawn in the meantime. If
+  one did and the key is now in a delay, it withdraws its own and refuses.
+  So a hundred parallel guesses, on one instance or spread over many, get
+  no more tries than a hundred sequential ones: at most the free failures
+  plus one on a fresh key, and one per delay after that. This holds for
+  the network key too, when each guess targets a different account. The
+  one gap is a reset of the key (a real successful login) in the window
+  between an attempt's read and its write, followed by exactly as many
+  other attempts as the counter had read: the counter then lines up again
+  and the check cannot tell.
 - **Refuse without checking.** While a key is blocked, `Attempt` refuses
   without recording anything and the credential must not be checked, or a
   blocked attacker still learns whether a guess was right.
