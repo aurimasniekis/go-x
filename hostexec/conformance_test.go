@@ -58,6 +58,7 @@ func conformanceCases() []conformanceCase {
 		{"exit code", testExitCode},
 		{"not found", testNotFound},
 		{"combined output", testCombinedOutput},
+		{"output copiers", testOutputCopiers},
 		{"pipes", testPipes},
 		{"signal", testSignal},
 		{"cancel", testCancel},
@@ -191,6 +192,56 @@ func testCombinedOutput(t caseT, w *world, h *hostexec.Host) {
 	out, err := h.Command(w.helper, "exit", "0").CombinedOutput(t.Context())
 	if err != nil || (string(out) != "outerr" && string(out) != "errout") {
 		t.Errorf("CombinedOutput = %q, %v", out, err)
+	}
+}
+
+// testOutputCopiers checks that Output, CombinedOutput and Run are done
+// with the caller's writers when they return, whether the program ran or
+// was never found, and that a program that never started never read its
+// Stdin: under -race, a copier still running would be reported.
+func testOutputCopiers(t caseT, w *world, h *hostexec.Host) {
+	missing := filepath.Join(w.dir, "missing")
+	tests := []struct {
+		name    string
+		args    []string
+		want    string
+		wantErr error
+	}{
+		{"ran", []string{w.helper, "exit", "0"}, "out", nil},
+		{"missing path", []string{missing}, "", hostexec.ErrNotFound},
+		{"missing name", []string{"hostexec-no-such-program"}, "", hostexec.ErrNotFound},
+	}
+	for _, tc := range tests {
+		out, err := h.Command(tc.args[0], tc.args[1:]...).Output(t.Context())
+		if !errors.Is(err, tc.wantErr) || string(out) != tc.want {
+			t.Errorf("%s: Output = %q, %v", tc.name, out, err)
+		}
+
+		out, err = h.Command(tc.args[0], tc.args[1:]...).CombinedOutput(t.Context())
+		if !errors.Is(err, tc.wantErr) || !strings.HasPrefix(strings.TrimPrefix(string(out), "err"), tc.want) {
+			t.Errorf("%s: CombinedOutput = %q, %v", tc.name, out, err)
+		}
+
+		// Plain, unsynchronized buffers: Run must not touch them after
+		// returning.
+		var stdout, stderr bytes.Buffer
+		cmd := h.Command(tc.args[0], tc.args[1:]...)
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		// Wait does not wait for a Stdin copy, so only a program that
+		// never started gets one to check.
+		stdin := strings.NewReader("input")
+		if tc.wantErr != nil {
+			cmd.Stdin = stdin
+		}
+		err = cmd.Run(t.Context())
+		stdout.WriteString("|")
+		stderr.WriteString("|")
+		if !errors.Is(err, tc.wantErr) || stdout.String() != tc.want+"|" {
+			t.Errorf("%s: Run = %v, stdout %q", tc.name, err, stdout.String())
+		}
+		if stdin.Len() != len("input") {
+			t.Errorf("%s: Run read %d bytes of Stdin", tc.name, len("input")-stdin.Len())
+		}
 	}
 }
 

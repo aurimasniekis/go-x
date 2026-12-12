@@ -367,10 +367,32 @@ func fakeEngine() int {
 		fmt.Fprintf(os.Stderr, "Error response from daemon: container %s is not running\n", rest[j])
 		return 1
 	}
+	// With the "linger" switch, every exec after the first (the
+	// commands that deliver signals to it) stays alive after its command
+	// ends, until it is killed, like a slow client; its PID goes into a
+	// file named linger-<pid>.
+	linger := switchOn("linger") && len(loggedLines(name)) > 1
 	cmd := exec.Command(rest[j+1], rest[j+2:]...) //nolint:gosec,noctx // like docker exec, the fake runs the command it is given
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	return runChild(cmd, 0)
+	code := runChild(cmd, 0)
+	if linger {
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, syscall.SIGTERM)
+		_ = fakeDir().WriteFile("linger-"+strconv.Itoa(os.Getpid()), nil, 0o600)
+		<-ch
+	}
+	return code
+}
+
+// loggedLines returns the lines the fake program name has recorded so
+// far, as seen from a running fake.
+func loggedLines(name string) []string {
+	data, err := fakeDir().ReadFile(name + ".log")
+	if err != nil {
+		return nil
+	}
+	return slices.Collect(strings.Lines(string(data)))
 }
 
 // helper is the program the tests run on targets. Its first argument

@@ -38,7 +38,11 @@ func (c *Cmd) startLocal(ctx context.Context, p prepared) error {
 		Dir:         p.dir,
 		SysProcAttr: procAttr(),
 	}
+	// Goroutines that copy the caller's Stdin and output start only once
+	// the program is running: if Start fails, none ever touches the
+	// caller's reader or writers.
 	var afterStart []io.Closer
+	var launch []func()
 	defer func() {
 		for _, f := range afterStart {
 			_ = f.Close()
@@ -64,14 +68,16 @@ func (c *Cmd) startLocal(ctx context.Context, p prepared) error {
 		afterStart = append(afterStart, r)
 		c.afterWait = append(c.afterWait, w)
 		src := c.Stdin
-		go func() {
-			_, _ = io.Copy(w, src)
-			_ = w.Close()
-		}()
+		launch = append(launch, func() {
+			go func() {
+				_, _ = io.Copy(w, src)
+				_ = w.Close()
+			}()
+		})
 	}
 
 	if c.Stdout != nil || c.outOther != nil {
-		stdout, err := c.localOutput(c.Stdout, c.outUser, c.outOther, &afterStart)
+		stdout, err := c.localOutput(c.Stdout, c.outUser, c.outOther, &afterStart, &launch)
 		if err != nil {
 			return err
 		}
@@ -81,7 +87,7 @@ func (c *Cmd) startLocal(ctx context.Context, p prepared) error {
 		}
 	}
 	if ec.Stderr == nil && (c.Stderr != nil || c.errOther != nil) {
-		stderr, err := c.localOutput(c.Stderr, c.errUser, c.errOther, &afterStart)
+		stderr, err := c.localOutput(c.Stderr, c.errUser, c.errOther, &afterStart, &launch)
 		if err != nil {
 			return err
 		}
@@ -91,6 +97,9 @@ func (c *Cmd) startLocal(ctx context.Context, p prepared) error {
 	c.host.debug(ctx, "hostexec: start", slog.Any("args", p.args), slog.Any("env", envNames(p.env)), slog.Any("unset", p.unset))
 	if err := ec.Start(); err != nil {
 		return localStartErr(err)
+	}
+	for _, fn := range launch {
+		fn()
 	}
 	pid := ec.Process.Pid
 	c.signalFn = func(_ context.Context, _ string, sig os.Signal) error { return killGroup(pid, sig) }
@@ -113,8 +122,9 @@ func (c *Cmd) startLocal(ctx context.Context, p prepared) error {
 
 // localOutput returns the file the program writes one output stream to:
 // the pipe from StdoutPipe or StderrPipe (other), w itself if it is a
-// file, or a new pipe with a copier to w. w and other are not both nil.
-func (c *Cmd) localOutput(w io.Writer, user, other *os.File, afterStart *[]io.Closer) (*os.File, error) {
+// file, or a new pipe with a copier to w, added to launch. w and other
+// are not both nil.
+func (c *Cmd) localOutput(w io.Writer, user, other *os.File, afterStart *[]io.Closer, launch *[]func()) (*os.File, error) {
 	if other != nil {
 		*afterStart = append(*afterStart, other)
 		c.afterWait = append(c.afterWait, user)
@@ -131,12 +141,14 @@ func (c *Cmd) localOutput(w io.Writer, user, other *os.File, afterStart *[]io.Cl
 	*afterStart = append(*afterStart, pw)
 	c.forceClose = append(c.forceClose, r)
 	c.afterWait = append(c.afterWait, r)
-	c.copyOut(func() error {
-		_, err := io.Copy(w, r)
-		if err != nil {
-			return fmt.Errorf("hostexec: copy output: %w", err)
-		}
-		return nil
+	*launch = append(*launch, func() {
+		c.copyOut(func() error {
+			_, err := io.Copy(w, r)
+			if err != nil {
+				return fmt.Errorf("hostexec: copy output: %w", err)
+			}
+			return nil
+		})
 	})
 	return pw, nil
 }
