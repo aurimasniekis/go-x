@@ -6,6 +6,11 @@
   ],
   "modules": [
     {
+      "name": "hostexec",
+      "tier": "foundation",
+      "description": "Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries."
+    },
+    {
       "name": "ulid",
       "tier": "foundation",
       "description": "Sortable unique identifiers (ULID) and typed, prefixed IDs."
