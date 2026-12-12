@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/hostexec/v0.1.1...hostexec/v0.2.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **hostexec:** errors.As(err, &*hostexec.ExitError) no longer matches a *hostexec.TransportError: TransportError.Unwrap hides the ssh or engine client's own exit status. Check for *TransportError (connection, authentication, missing client) before *ExitError (the program's exit), and read TransportError.Err for the client's error.
+
+### Bug Fixes
+
+* **hostexec:** classify transport failures reliably and fix container and permission errors ([#44](https://github.com/aurimasniekis/go-x/issues/44)) ([458a368](https://github.com/aurimasniekis/go-x/commit/458a368c0e28ed27d9fc21f0b40fd3c64114ab84))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/hostexec/v0.1.0...hostexec/v0.1.1) (2026-12-12)
 
 
