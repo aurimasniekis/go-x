@@ -31,6 +31,11 @@
       "description": "Serve an MCP Go SDK server in process, one JSON-RPC message at a time: in-process (sdk) MCP servers for claude/headless."
     },
     {
+      "name": "ratelimit",
+      "tier": "foundation",
+      "description": "Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks."
+    },
+    {
       "name": "ulid",
       "tier": "foundation",
       "description": "Sortable unique identifiers (ULID) and typed, prefixed IDs."

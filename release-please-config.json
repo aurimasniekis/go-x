@@ -78,6 +78,9 @@
     "mcpbridge": {
       "component": "mcpbridge"
     },
+    "ratelimit": {
+      "component": "ratelimit"
+    },
     "ulid": {
       "component": "ulid"
     }
