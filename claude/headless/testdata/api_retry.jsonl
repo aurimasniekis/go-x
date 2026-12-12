@@ -1,0 +1,5 @@
+{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":500,"error_status":529,"error":"overloaded_error","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000013"}
+{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":180000},"session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000014"}
+{"type":"system","subtype":"session_state_changed","state":"running","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000015"}
+{"type":"system","subtype":"session_state_changed","state":"idle","sdk_host_only":true,"session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000016"}
+{"type":"system","subtype":"status","status":"compacting","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000017"}

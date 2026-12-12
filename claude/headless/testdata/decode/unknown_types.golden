@@ -1,0 +1,5 @@
+*headless.Unknown tool_progress {"uuid":"00000000-0000-4000-8000-000000000032","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11"}
+*headless.System system {"uuid":"00000000-0000-4000-8000-000000000033","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","subtype":"init"}
+*headless.Unknown result {"uuid":"00000000-0000-4000-8000-000000000034","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11"}
+*headless.Unknown control_request {}
+*headless.Unknown  {}

@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","cwd":"/work/project","session_id":"aaaaaaaa-0000-4000-8000-000000000000","tools":[],"model":"claude-test-1","permissionMode":"default","claude_code_version":"2.1.346","uuid":"00000000-0000-4000-8000-000000000030"}
+{"type":"conversation_reset","new_conversation_id":"bbbbbbbb-0000-4000-8000-000000000000","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000031"}

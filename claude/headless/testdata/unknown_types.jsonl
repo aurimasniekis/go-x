@@ -1,0 +1,5 @@
+{"type":"tool_progress","tool_use_id":"toolu_01","tool_name":"Bash","elapsed_time_seconds":3,"session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000032"}
+{"type":"system","subtype":"init","tools":"not-a-list","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000033"}
+{"type":"result","subtype":"success","is_error":"maybe","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000034"}
+{"type":"control_request","request_id":"req_1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}
+{"no_type":true}

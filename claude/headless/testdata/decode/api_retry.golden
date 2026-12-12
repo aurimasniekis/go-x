@@ -1,0 +1,5 @@
+*headless.APIRetry system {"uuid":"00000000-0000-4000-8000-000000000013","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","attempt":1,"max_retries":10,"retry_delay_ms":500,"error_status":529,"error":"overloaded_error"}
+*headless.CompactBoundary system {"uuid":"00000000-0000-4000-8000-000000000014","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","compact_metadata":{"trigger":"auto","pre_tokens":180000}}
+*headless.SessionStateChanged system {"uuid":"00000000-0000-4000-8000-000000000015","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","state":"running"}
+*headless.SessionStateChanged system {"uuid":"00000000-0000-4000-8000-000000000016","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","state":"idle","sdk_host_only":true}
+*headless.System system {"uuid":"00000000-0000-4000-8000-000000000017","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","subtype":"status"}
