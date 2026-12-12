@@ -210,6 +210,51 @@ func TestBackoffAttemptRace(t *testing.T) {
 	}
 }
 
+// hookStore runs hook once, just before the next Update it sees.
+type hookStore struct {
+	ratelimit.MemoryStore
+	hook func(ctx context.Context, s *ratelimit.MemoryStore, key string, u ratelimit.BackoffUpdate)
+}
+
+func (s *hookStore) Update(ctx context.Context, key string, u ratelimit.BackoffUpdate) (ratelimit.BackoffState, error) {
+	if h := s.hook; h != nil {
+		s.hook = nil
+		h(ctx, &s.MemoryStore, key, u)
+	}
+	return s.MemoryStore.Update(ctx, key, u)
+}
+
+// TestBackoffAttemptWithdrawnRace is the regression test for an attempt
+// that is fooled when, between its read and its update, another attempt
+// starts and an earlier one is withdrawn: the failure and pending counts
+// then add up as before, but a new attempt did get in.
+func TestBackoffAttemptWithdrawnRace(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clk := newClock()
+	store := &hookStore{}
+	b := ratelimit.NewBackoff(store, ratelimit.WithClock(clk.Now))
+	for range ratelimit.DefaultFree {
+		_ = b.Fail(ctx, "k")
+	}
+	inflight := mustAttempt(t, b, "k") // the attacker's own login, still in flight
+	if !inflight.Allowed {
+		t.Fatal("the in-flight attempt was refused")
+	}
+	clk.Advance(time.Hour) // longer than the current delay
+	store.hook = func(ctx context.Context, s *ratelimit.MemoryStore, key string, u ratelimit.BackoffUpdate) {
+		_, _ = s.Update(ctx, key, u) // another attempt starts...
+		_ = inflight.Succeed(ctx)    // ...and the in-flight one is withdrawn
+	}
+	a := mustAttempt(t, b, "k")
+	if a.Allowed || a.RetryAfter != time.Second {
+		t.Fatalf("Attempt after a start and a withdraw = %v, %v; want refused, 1s", a.Allowed, a.RetryAfter)
+	}
+	if st := state(t, store, "k"); st.Pending != 1 || st.Started != 3 {
+		t.Fatalf("state = %+v; want 1 pending (the other attempt) and 3 started", st)
+	}
+}
+
 // TestBackoffAttemptAbandoned checks that an attempt never resolved counts
 // as one failure at the time it started and does not block for longer.
 func TestBackoffAttemptAbandoned(t *testing.T) {

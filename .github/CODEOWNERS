@@ -9,11 +9,13 @@
 /auth/otp/ @aurimasniekis
 /auth/password/ @aurimasniekis
 /auth/session/ @aurimasniekis
+/backoff/ @aurimasniekis
 /claude/headless/ @aurimasniekis
 /claude/settings/ @aurimasniekis
 /clock/ @aurimasniekis
 /herdr/core/ @aurimasniekis
 /hostexec/ @aurimasniekis
+/httpserver/ @aurimasniekis
 /keyring/ @aurimasniekis
 /mcpbridge/ @aurimasniekis
 /mcpserver/ @aurimasniekis
