@@ -6,6 +6,11 @@
   ],
   "modules": [
     {
+      "name": "auth/otp",
+      "tier": "foundation",
+      "description": "One-time second-factor codes: RFC 6238 TOTP with replay guard and provisioning URIs, and recovery codes matched in constant time."
+    },
+    {
       "name": "auth/password",
       "tier": "feature",
       "description": "Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap."
