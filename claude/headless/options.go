@@ -52,6 +52,7 @@ type config struct {
 	minVersion  Version
 	extraArgs   []string
 	errs        []error
+	start       startFunc // tests only; nil means hostexec
 
 	// prompt
 	systemPrompt                   *string
@@ -174,6 +175,12 @@ func (c *config) dropEnv(name string) {
 		}
 	}
 	c.env = out
+}
+
+// hasCallbacks reports whether the CLI may send requests that need an
+// answer: permission prompts, hooks or SDK MCP servers.
+func (c *config) hasCallbacks() bool {
+	return false
 }
 
 // --- process options ---

@@ -1,5 +1,15 @@
 package headless
 
+import (
+	"context"
+	"errors"
+	"fmt"
+	"iter"
+	"sync"
+
+	"github.com/aurimasniekis/go-x/hostexec"
+)
+
 // Client runs claude in print mode. The zero Client runs "claude" from the
 // PATH of this machine with default options; [New] sets options that
 // apply to every call.
@@ -8,6 +18,15 @@ package headless
 // use.
 type Client struct {
 	opts []Option
+
+	mu       sync.Mutex
+	versions map[versionKey]Version
+}
+
+// versionKey identifies the CLI whose version was cached.
+type versionKey struct {
+	host   *hostexec.Host
+	binary string
 }
 
 // New returns a Client whose calls apply opts first, then each call's own
@@ -27,4 +46,159 @@ func (c *Client) config(opts []Option) *config {
 // It returns an error wrapping [ErrInvalidOption] for invalid options.
 func (c *Client) Command(opts ...Option) (Command, error) {
 	return c.config(opts).command()
+}
+
+// Run sends prompt to a new claude process, reads every message and
+// returns the last result.
+//
+// When the result is an error (Result.IsError), Run returns both the
+// *Result and a [*ResultError]. Otherwise it returns an [*ExitError] if
+// claude failed (with the last result, if there was one), [ErrNoResult]
+// if the output ended without a result, ctx's error, wrapped, if ctx ended
+// first (see Query for how the process is stopped), or the errors of
+// Query and Start.
+func (c *Client) Run(ctx context.Context, prompt string, opts ...Option) (*Result, error) {
+	var last *Result
+	for m, err := range c.Query(ctx, prompt, opts...) {
+		if err != nil {
+			if re, ok := errors.AsType[*ResultError](err); ok && re.Result != nil {
+				return re.Result, err
+			}
+			return last, err
+		}
+		if r, ok := m.(*Result); ok {
+			last = r
+		}
+	}
+	return last, nil
+}
+
+// Query sends prompt to a new claude process and yields every message it
+// writes, until the process exits. The process starts when the loop
+// starts. Standard input is closed after the first result, or, when
+// callbacks are registered, once the CLI reports the session idle, so
+// that background tasks can still be answered. A result ends a turn, not
+// necessarily the run.
+//
+// If the run fails, the last pair is (nil, err), with the errors
+// described for Run and [Client.Start]. When ctx ends or the loop breaks
+// early, Query interrupts the turn (unless WithNoInterrupt), closes
+// standard input, and escalates to SIGTERM and SIGKILL, waiting the
+// shutdown grace period (WithShutdownGrace) before each step; it returns
+// only after the process and every goroutine are gone.
+func (c *Client) Query(ctx context.Context, prompt string, opts ...Option) iter.Seq2[Message, error] {
+	return func(yield func(Message, error) bool) {
+		s, err := c.start(ctx, opts, true)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		if _, err := s.SendText(ctx, prompt); err != nil {
+			s.shutdown(ctx, false)
+			if werr := s.Wait(); werr != nil && !errors.Is(werr, ErrNoResult) {
+				err = werr
+			}
+			yield(nil, err)
+			return
+		}
+		for {
+			m, err := s.next(ctx)
+			if errors.Is(err, errEnd) {
+				if err := s.Wait(); err != nil {
+					yield(nil, err)
+				}
+				return
+			}
+			if err != nil {
+				s.shutdown(ctx, true)
+				_ = s.Wait()
+				yield(nil, err)
+				return
+			}
+			if !yield(m, nil) {
+				s.shutdown(ctx, true)
+				_ = s.Wait()
+				return
+			}
+		}
+	}
+}
+
+// start resolves options, checks the version and starts a session.
+func (c *Client) start(ctx context.Context, opts []Option, oneShot bool) (*Session, error) {
+	cfg := c.config(opts)
+	cmd, err := cfg.command()
+	if err != nil {
+		return nil, err
+	}
+	if (cfg.minVersion != Version{}) {
+		have, err := c.version(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
+		if have.Compare(cfg.minVersion) < 0 {
+			return nil, &VersionError{Have: have, Need: cfg.minVersion}
+		}
+	}
+	s := newSession(cfg, oneShot)
+	if err := s.launch(ctx, cmd); err != nil {
+		return nil, err
+	}
+	if err := s.initialize(ctx); err != nil {
+		if ctx.Err() != nil {
+			s.fail(err)
+		} else {
+			s.shutdown(ctx, false)
+		}
+		if werr := s.Wait(); werr != nil && !errors.Is(werr, ErrNoResult) && ctx.Err() == nil {
+			return nil, werr
+		}
+		return nil, fmt.Errorf("headless: initialize: %w", err)
+	}
+	return s, nil
+}
+
+// Version runs "claude --version" on the target and parses its output.
+// The result is cached per Client, host and binary. It returns an error
+// wrapping [ErrNotFound] when there is no claude, [ErrInvalidVersion] for
+// unexpected output, or an [*ExitError].
+func (c *Client) Version(ctx context.Context) (Version, error) {
+	return c.version(ctx, c.config(nil))
+}
+
+func (c *Client) version(ctx context.Context, cfg *config) (Version, error) {
+	key := versionKey{cfg.host, cfg.binary}
+	c.mu.Lock()
+	v, ok := c.versions[key]
+	c.mu.Unlock()
+	if ok {
+		return v, nil
+	}
+	h := cfg.host
+	if h == nil {
+		h = hostexec.Local()
+	}
+	cmd := h.Command(cfg.binary, "--version")
+	cmd.Env, cmd.Unset, cmd.Dir = cfg.env, cfg.unset, cfg.dir
+	// Own writers rather than Output: hostexec may still be copying into
+	// them when Start fails, so they must be safe for concurrent use.
+	out, stderr := &lineWriter{}, &lineWriter{}
+	cmd.Stdout, cmd.Stderr = out, stderr
+	if err := cmd.Run(ctx); err != nil {
+		if ee, ok := errors.AsType[*hostexec.ExitError](err); ok {
+			return Version{}, &ExitError{Code: ee.Code, Signal: ee.Signal, Stderr: stderr.String()}
+		}
+		return Version{}, startError(err)
+	}
+	v, err := ParseVersion(out.String())
+	if err != nil {
+		return Version{}, err
+	}
+	c.mu.Lock()
+	if c.versions == nil {
+		c.versions = map[versionKey]Version{}
+	}
+	c.versions[key] = v
+	c.mu.Unlock()
+	return v, nil
 }
