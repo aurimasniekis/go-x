@@ -187,6 +187,16 @@ check: ## Run everything CI runs (MODULE= narrows the module checks).
 	@$(MAKE) vuln
 	@if [ -z "$(MODULE)" ]; then $(MAKE) scripts-check docs-build; fi
 
+##@ Git hooks
+
+.PHONY: hooks-install
+hooks-install: $(BIN)/lefthook $(BIN)/golangci-lint $(GOX) ## Install the optional git hooks (lefthook.yml).
+	@lefthook install
+
+.PHONY: hooks-uninstall
+hooks-uninstall: $(BIN)/lefthook ## Remove the optional git hooks.
+	@lefthook uninstall
+
 ##@ Documentation
 
 HUGO_FLAGS ?=

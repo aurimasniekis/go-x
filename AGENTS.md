@@ -76,6 +76,7 @@ Step-by-step checklists in `.claude/skills/`. Use them for these tasks:
 | `make bump-sibling DEP=d [MODULE=m]` | Require the latest release of sibling `d` |
 | `make release-check MODULE=m` | Release readiness |
 | `make docs-build`, `make docs-serve` | Build (fails on broken links) or preview the docs site |
+| `make hooks-install` | Optional git hooks: format staged Go files, check commit messages, quick pre-push checks |
 
 When a check fails, its output names the file and the rule. Fix the cause;
 do not weaken the check, skip it, or add `//nolint` without a reason.

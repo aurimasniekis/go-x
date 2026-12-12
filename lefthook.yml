@@ -1,0 +1,36 @@
+# Optional git hooks (opt-in): `make hooks-install`. CI enforces the same
+# rules; the hooks only catch problems before a push.
+# Uses the pinned lefthook and tools in .bin/ (`make tools`).
+
+pre-commit:
+  parallel: true
+  jobs:
+    - name: format Go
+      glob: "*.go"
+      exclude:
+        - "**/testdata/**"
+      run: .bin/golangci-lint fmt {staged_files}
+      stage_fixed: true
+    - name: generated files
+      glob:
+        - "modules.json"
+        - "*/README.md"
+      run: make --no-print-directory gen-check
+
+commit-msg:
+  jobs:
+    - name: conventional commit
+      run: |
+        msg=$(head -n 1 "{1}")
+        case "$msg" in Merge\ *|Revert\ *|fixup!\ *|squash!\ *) exit 0 ;; esac
+        if ! printf '%s\n' "$msg" | grep -qE '^(feat|fix|perf|revert|deps|build|ci|docs|test|chore|refactor|style)(\([a-z0-9,-]+\))?!?: [^ ].*$'; then
+          echo "commit message must be a Conventional Commit: <type>(<module>): <summary>" >&2
+          echo "  types: feat fix perf revert deps build ci docs test chore refactor style" >&2
+          echo "  got:   $msg" >&2
+          exit 1
+        fi
+
+pre-push:
+  jobs:
+    - name: structure and generated files
+      run: make --no-print-directory structure gen-check fmt-check
