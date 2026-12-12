@@ -1,7 +1,13 @@
 {
   "root": "github.com/aurimasniekis/go-x",
   "go": "1.27.0",
-  "modules": [],
+  "modules": [
+    {
+      "name": "ulid",
+      "tier": "foundation",
+      "description": "Sortable unique identifiers (ULID) and typed, prefixed IDs."
+    }
+  ],
   "tooling": [
     "docs",
     "scripts",

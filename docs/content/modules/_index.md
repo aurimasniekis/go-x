@@ -7,4 +7,6 @@ weight: 20
 Every module is its own Go module with its own version, tags and changelog.
 Import the ones you need and pin each independently.
 
-_No modules yet._
+| Module | Tier | Description |
+| ------ | ---- | ----------- |
+| [ulid](ulid) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |
