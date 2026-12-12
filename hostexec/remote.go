@@ -62,16 +62,20 @@ func (c *Cmd) startRemote(ctx, life context.Context, p prepared) error {
 		return h.transportStartErr(t, err)
 	}
 
-	// Feed the script, then the caller's input.
+	// Feed the script, then the caller's input. The input is read only
+	// once the program has started (started receives true), so a failed
+	// Start never consumes the caller's Stdin. The wrapper reads exactly
+	// the script, so holding the input back until then cannot stall it.
 	stdin := c.Stdin
 	pipe := c.stdinUser
+	started := make(chan bool, 1)
 	go func() {
 		_, werr := inW.Write(framed)
 		if pipe != nil {
 			pipe.markReady()
 			return
 		}
-		if werr == nil && stdin != nil {
+		if werr == nil && stdin != nil && <-started {
 			_, _ = io.Copy(inW, stdin)
 		}
 		_ = inW.Close()
@@ -127,6 +131,7 @@ func (c *Cmd) startRemote(ctx, life context.Context, p prepared) error {
 	case <-tdone:
 		status = c.awaitStatus(statusCh, errR)
 	case <-ctx.Done():
+		started <- false
 		tcancel()
 		<-tdone
 		c.awaitStatus(statusCh, errR)
@@ -141,6 +146,7 @@ func (c *Cmd) startRemote(ctx, life context.Context, p prepared) error {
 				return h.remoteKill(ctx, name, pid)
 			}
 			c.killFn = tcancel
+			started <- true
 			go func() {
 				<-tdone
 				c.exitErr = h.remoteExitErr(terr)
@@ -151,6 +157,7 @@ func (c *Cmd) startRemote(ctx, life context.Context, p prepared) error {
 	}
 
 	// The program did not start: the wrapper failed or the transport did.
+	started <- false
 	<-tdone
 	tcancel()
 	c.abandon()

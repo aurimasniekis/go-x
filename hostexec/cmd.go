@@ -51,13 +51,15 @@ type Cmd struct {
 	Dir string
 
 	// Stdin is the program's standard input. Nil means empty input. If it
-	// is not an *os.File, a goroutine copies it, and Wait does not wait
-	// for that copy to finish.
+	// is not an *os.File, a goroutine copies it once the program has
+	// started, and Wait does not wait for that copy to finish. If Start
+	// fails, Stdin is not read.
 	Stdin io.Reader
 
 	// Stdout and Stderr receive the program's output. Nil discards it. If
 	// both are the same writer, it receives both streams, but at most one
-	// Write runs at a time. Remote programs' output passes through this
+	// Write runs at a time. No Write happens after Wait, or a failed
+	// Start, returns. Remote programs' output passes through this
 	// process, so a writer that blocks stalls the program.
 	Stdout io.Writer
 	Stderr io.Writer
@@ -208,6 +210,10 @@ func (c *Cmd) start(startCtx, life context.Context) error {
 		for _, f := range slices.Concat(c.forceClose, c.afterWait) {
 			_ = f.Close()
 		}
+		// No copier may touch the caller's writers once Start returns.
+		// The backends join or never start theirs on failure; this keeps
+		// that true whatever path failed.
+		c.ioWG.Wait()
 		c.exited = nil
 		return err
 	}
