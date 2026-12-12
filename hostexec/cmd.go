@@ -81,6 +81,11 @@ type Cmd struct {
 
 	host *Host
 
+	// cancelLocally makes cancellation kill the local process at once
+	// instead of signaling the program on the target. Commands that
+	// deliver signals use it, so canceling one never starts another.
+	cancelLocally bool
+
 	// Pipes requested before Start: the caller's end and the other end.
 	stdinUser  *stdinWriter
 	stdinOther *os.File
@@ -94,6 +99,7 @@ type Cmd struct {
 
 	// Set by Start.
 	exited     chan struct{} // closed once the process has exited; exitErr is then set
+	watched    chan struct{} // closed once the cancellation watcher and its signal are done
 	exitErr    error
 	signalFn   func(ctx context.Context, name string, sig os.Signal) error
 	killFn     func()
@@ -258,13 +264,17 @@ func (c *Cmd) closePipes() {
 	}
 }
 
-// watch cancels the program when life is done before it exits.
+// watch cancels the program when life is done before it exits. Wait
+// waits for the watcher, and so for the signal it sends: on remote
+// targets that is a program of its own, which must not outlive Wait.
 func (c *Cmd) watch(life context.Context) {
 	done := life.Done()
 	if done == nil {
 		return
 	}
+	c.watched = make(chan struct{})
 	go func() {
+		defer close(c.watched)
 		select {
 		case <-c.exited:
 			return
@@ -274,16 +284,25 @@ func (c *Cmd) watch(life context.Context) {
 		c.ctxErr = life.Err()
 		c.mu.Unlock()
 
+		if c.cancelLocally {
+			c.killFn()
+			return
+		}
 		sig := c.CancelSignal
 		if sig == nil {
 			sig = os.Kill
 		}
 		name, _ := signalName(sig)
+		// The signal is canceled once the program exits; with a
+		// WaitDelay limit it gets at most WaitDelay.
 		sctx, cancel := c.untilExit(context.WithoutCancel(life))
+		signaled := make(chan struct{})
 		go func() {
+			defer close(signaled)
 			defer cancel()
 			_ = c.signalFn(sctx, name, sig)
 		}()
+		defer func() { <-signaled }()
 		if c.delay < 0 {
 			return
 		}
@@ -318,7 +337,9 @@ func (c *Cmd) untilExit(parent context.Context) (context.Context, context.Cancel
 }
 
 // Wait waits for the program to exit and its output to be copied, then
-// releases the Cmd's resources. It returns nil if the program exited with
+// releases the Cmd's resources. After cancellation it also waits for the
+// delivery of CancelSignal to end, so that no process the Cmd started,
+// such as the kill(1) command it runs on remote targets, outlives it. It returns nil if the program exited with
 // status 0, a [*ExitError] if it exited otherwise, or a [*TransportError]
 // if the connection to the target failed. If Start's context ended the
 // program, the error wraps the context's error too.
@@ -332,6 +353,9 @@ func (c *Cmd) Wait() error {
 	c.waited = true
 	<-c.exited
 	c.waitIO()
+	if c.watched != nil {
+		<-c.watched
+	}
 	for _, f := range c.afterWait {
 		_ = f.Close()
 	}

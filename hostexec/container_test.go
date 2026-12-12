@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/hostexec"
@@ -211,5 +213,62 @@ func TestContainerOnSSH(t *testing.T) {
 	}
 	if _, err := hostexec.Local().Via(); !errors.Is(err, errors.ErrUnsupported) {
 		t.Errorf("local Via: %v", err)
+	}
+}
+
+// TestCancelJoinsSignal cancels a program on a target where the command
+// that delivers CancelSignal outlives the program. Wait must not return
+// before that command has been stopped and reaped: nothing the Cmd
+// started may still run, or start, once Wait returns.
+func TestCancelJoinsSignal(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		new  func(tb testing.TB, w *world) *hostexec.Host
+	}{
+		{"docker", func(tb testing.TB, w *world) *hostexec.Host {
+			tb.Helper()
+			return w.docker(tb)
+		}},
+		{"docker over ssh", func(tb testing.TB, w *world) *hostexec.Host {
+			tb.Helper()
+			return w.docker(tb, hostexec.WithEngineHost(w.ssh(tb)))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.set(t, "linger")
+			h := tt.new(t, w)
+			cmd, r, cancel := startReady(t, w, h, "signal", func(c *hostexec.Cmd) { c.CancelSignal = syscall.SIGTERM })
+			cancel()
+			if line, _ := r.ReadString('\n'); line != "terminated\n" {
+				t.Errorf("program got %q", line)
+			}
+			if err := cmd.Wait(); !errors.Is(err, context.Canceled) {
+				t.Errorf("Wait = %v, want context.Canceled", err)
+			}
+			execs := len(w.logged(t, "docker"))
+			lingered, err := filepath.Glob(filepath.Join(w.dir, "linger-*"))
+			if err != nil || len(lingered) == 0 {
+				t.Fatalf("no signal command lingered: %v", err)
+			}
+			for _, f := range lingered {
+				pid, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(f), "linger-"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+					t.Errorf("signal command %d still exists after Wait: %v", pid, err)
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+			}
+			// The program and one command to signal it; canceling that
+			// command must not start another.
+			if execs != 2 {
+				t.Errorf("docker ran %d times, want 2", execs)
+			}
+		})
 	}
 }

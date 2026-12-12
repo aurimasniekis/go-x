@@ -249,6 +249,7 @@ func (h *Host) remoteExitErr(terr error) error {
 func (h *Host) remoteKill(ctx context.Context, name string, pid int) error {
 	cmd := h.Command("/bin/sh", "-c", script.Kill, "hostexec", name, strconv.Itoa(pid))
 	cmd.WaitDelay = time.Second
+	cmd.cancelLocally = true
 	_, err := cmd.Output(ctx)
 	if ee, ok := errors.AsType[*ExitError](err); ok && ee.Code == script.ExitNotExist {
 		return os.ErrProcessDone
