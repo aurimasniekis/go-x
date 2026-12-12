@@ -139,6 +139,23 @@ res, err := client.Run(ctx, "Clean up the build",
 )
 ```
 
+`WithSDKMCPServer` shares one handler between every session the option
+applies to. A handler that also implements `MCPSessionFactory` gets a
+handler of its own per session instead: `NewMCPSession` runs on the
+session's first message for the server, receives a function that sends the
+server's notifications to the CLI, and its result is closed (if it is an
+`io.Closer`) when the session ends. The
+[mcpbridge](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpbridge)
+module serves a server built with the official MCP Go SDK this way:
+
+```go
+server := mcp.NewServer(&mcp.Implementation{Name: "app", Version: "v1"}, nil)
+mcp.AddTool(server, &mcp.Tool{Name: "lookup", Description: "Look up a ticket"}, lookup)
+res, err := client.Run(ctx, "What is ticket 42 about?",
+    headless.WithSDKMCPServer("app", mcpbridge.New(server)), // tools appear as mcp__app__*
+)
+```
+
 ### Testing
 
 The `headlesstest` package is a scripted fake claude, so code using this
