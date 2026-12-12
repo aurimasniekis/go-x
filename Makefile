@@ -45,6 +45,12 @@ define each
 	done
 endef
 
+# Linters run outside Go: pinned here and fetched on demand.
+MARKDOWNLINT_VERSION := 0.24.2
+YAMLLINT_VERSION     := 1.38.0
+MARKDOWNLINT := npx --yes markdownlint-cli2@$(MARKDOWNLINT_VERSION)
+YAMLLINT     := uvx yamllint==$(YAMLLINT_VERSION)
+
 # Pinned tools: each lives in its own module under scripts/tools/<name> so
 # their dependency graphs never interfere. Binaries are installed into .bin/.
 TOOLS := $(notdir $(wildcard scripts/tools/*))
@@ -110,6 +116,41 @@ tidy-check: $(GOX) ## Fail if go mod tidy would change anything.
 .PHONY: vuln
 vuln: $(GOX) $(BIN)/govulncheck $(WORK_DEP) ## Scan for known vulnerabilities (govulncheck).
 	$(call each,vuln,$(GOWORK_ENV) govulncheck ./...)
+
+##@ Format and lint
+
+.PHONY: fmt
+fmt: $(GOX) $(BIN)/golangci-lint ## Format Go code (gofumpt + gci import groups).
+	$(call each,fmt,GOWORK=off golangci-lint fmt ./...)
+	@cd scripts && GOWORK=off golangci-lint fmt ./...
+
+.PHONY: fmt-check
+fmt-check: $(GOX) $(BIN)/golangci-lint ## Fail if any Go file is not formatted.
+	$(call each,fmt-check,GOWORK=off golangci-lint fmt --diff ./...)
+	@cd scripts && GOWORK=off golangci-lint fmt --diff ./...
+
+.PHONY: lint
+lint: lint-go lint-meta ## Run every linter (Go, workflows, Markdown, YAML).
+
+.PHONY: lint-go
+lint-go: $(GOX) $(BIN)/golangci-lint $(WORK_DEP) ## Run golangci-lint on every module and scripts/.
+	$(call each,lint,$(GOWORK_ENV) golangci-lint run ./...)
+	@if [ -z "$(MODULE)" ]; then echo "==> lint scripts"; cd scripts && GOWORK=off golangci-lint run ./...; fi
+
+.PHONY: lint-meta
+lint-meta: lint-actions lint-md lint-yaml ## Lint workflows, Markdown and YAML.
+
+.PHONY: lint-actions
+lint-actions: $(BIN)/actionlint ## Lint GitHub Actions workflows.
+	@if compgen -G ".github/workflows/*.yml" >/dev/null; then actionlint; else echo "no workflows"; fi
+
+.PHONY: lint-md
+lint-md: ## Lint Markdown (markdownlint-cli2 via npx).
+	@$(MARKDOWNLINT)
+
+.PHONY: lint-yaml
+lint-yaml: ## Lint YAML (yamllint via uvx).
+	@$(YAMLLINT) --strict .
 
 ##@ Repository checks
 

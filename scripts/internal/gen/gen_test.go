@@ -102,10 +102,10 @@ func TestWriteAndCheck(t *testing.T) {
 	if diff := cmp.Diff([]string{"README.md", "docs/content/modules/_index.md", "docs/content/modules/web.md"}, written); diff != "" {
 		t.Errorf("Write() after removal mismatch (-want +got):\n%s", diff)
 	}
-	if _, err := os.Stat(filepath.Join(f.Root, "docs/content/modules/web.md")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(f.Root, "docs", "content", "modules", "web.md")); !os.IsNotExist(err) {
 		t.Errorf("stale page web.md still exists: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(f.Root, "docs/content/modules/handwritten.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(f.Root, "docs", "content", "modules", "handwritten.md")); err != nil {
 		t.Errorf("hand-written page was removed: %v", err)
 	}
 }

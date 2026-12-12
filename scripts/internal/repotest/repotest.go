@@ -25,11 +25,11 @@ type Fixture struct {
 
 // New creates an empty fixture repository with a committed manifest that
 // lists "scripts" as tooling.
-func New(t testing.TB) *Fixture {
-	t.Helper()
+func New(tb testing.TB) *Fixture {
+	tb.Helper()
 	f := &Fixture{
-		t:    t,
-		Root: t.TempDir(),
+		t:    tb,
+		Root: tb.TempDir(),
 		Manifest: &repo.Manifest{
 			Root:    Root,
 			Go:      "1.27.0",
@@ -59,7 +59,7 @@ func (f *Fixture) SaveManifest() {
 func (f *Fixture) Write(rel, content string) {
 	f.t.Helper()
 	p := filepath.Join(f.Root, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 		f.t.Fatal(err)
 	}
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil { //nolint:gosec // G306: test fixture.

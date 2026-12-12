@@ -1,0 +1,26 @@
+# yamllint configuration (run with `make lint-yaml`).
+extends: default
+
+ignore: |
+  .bin/
+  node_modules/
+  docs/public/
+  docs/resources/
+
+rules:
+  # GitHub Actions uses `on:` as a key, which yamllint reads as a boolean.
+  truthy:
+    allowed-values: ["true", "false"]
+    check-keys: false
+  # Workflow `run:` blocks and URLs are long by nature.
+  line-length:
+    max: 160
+    allow-non-breakable-words: true
+    allow-non-breakable-inline-mappings: true
+  comments:
+    min-spaces-from-content: 1
+  # Documents do not need an explicit `---` start marker.
+  document-start: disable
+  indentation:
+    spaces: 2
+    indent-sequences: whatever
