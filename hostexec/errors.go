@@ -109,6 +109,16 @@ func (e *TransportError) Error() string {
 // Unwrap returns Err.
 func (e *TransportError) Unwrap() error { return e.Err }
 
+// toolError is a failure that a tool on the target described on its
+// standard error, classified as err.
+type toolError struct {
+	msg string
+	err error
+}
+
+func (e *toolError) Error() string { return e.msg }
+func (e *toolError) Unwrap() error { return e.err }
+
 // lastLine returns the last non-empty line of s, trimmed.
 func lastLine(s string) string {
 	s = strings.TrimSpace(s)

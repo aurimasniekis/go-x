@@ -117,6 +117,7 @@ environment and directory travel on the transport's standard input.
 | ---- | ---------- |
 | Platforms | Runs programs on Unix only; elsewhere `Start` returns `errors.ErrUnsupported`. |
 | SSH exit codes | `ssh` reports a remote death by signal as 255, the code it also uses for its own failures. A 255 without a recognized ssh error is an `*ExitError` with `Code` 255. |
+| Remote permission errors | File operations match `fs.ErrPermission` when the failing tool says so (`Permission denied`, `Operation not permitted`). A path below a directory the user cannot search looks missing (`fs.ErrNotExist`) to `ReadFile` and `RealPath`. |
 | SSH authentication | Non-interactive only (`BatchMode=yes`): keys, agents and certificates, no passwords or prompts. |
 | SSH multiplexing | A failing shared connection is a `*TransportError`, not a silent fallback. Use `WithoutMultiplexing` for servers that refuse multiplexed sessions. |
 | No terminal | No PTY is allocated. Programs that need one behave differently, and a dropped SSH connection does not send them SIGHUP. |

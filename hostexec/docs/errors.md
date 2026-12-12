@@ -23,7 +23,7 @@ them are wrapped, so test them with `errors.Is` and `errors.As` (or
 | ssh rejected the host key | `*TransportError` wrapping `ErrHostKey` | `errors.Is(err, hostexec.ErrHostKey)` |
 | The context ended | wraps `ctx.Err()` | `errors.Is(err, context.DeadlineExceeded)` |
 | The Host was closed | wraps `ErrClosed` | `errors.Is(err, hostexec.ErrClosed)` |
-| A file operation failed | wraps `*fs.PathError` | `errors.Is` with `fs.ErrNotExist`, `fs.ErrExist`, ... |
+| A file operation failed | wraps `*fs.PathError` | `errors.Is` with `fs.ErrNotExist`, `fs.ErrExist`, `fs.ErrPermission`, ... |
 | Not possible here: non-Unix platform, unsupported signal, `DialUnix` in a container, `Via` locally | wraps `errors.ErrUnsupported` | `errors.Is(err, errors.ErrUnsupported)` |
 | `Cmd.Signal` after the program exited | `os.ErrProcessDone` | `errors.Is(err, os.ErrProcessDone)` |
 
@@ -178,6 +178,13 @@ without a shell, such as a distroless one, cannot be used).
 **`StartContainer` fails.** Its error wraps the engine client's
 `*ExitError`, whose `Stderr` has the engine's message: an image that
 cannot be pulled, a name already in use, an invalid run option.
+
+**Permission errors on a remote target.** File operations match
+`fs.ErrPermission` when the tool that failed said `Permission denied` or
+`Operation not permitted`. Checks the shell does itself are not
+recognized: `ReadFile` or `RealPath` of a path below a directory the user
+cannot search returns `fs.ErrNotExist` remotely, where the local machine
+returns `fs.ErrPermission`. See [Files](files.md).
 
 **`Wait` takes long after the program exited.** A background child holds
 the program's output open; see

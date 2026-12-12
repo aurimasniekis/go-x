@@ -25,6 +25,18 @@ import (
 // does not change them. Over SSH and in containers they run small
 // POSIX shell scripts, one round trip each; containers run them as the
 // container user ([WithUser]), so files are owned by that user.
+//
+// Errors are *fs.PathError values. Locally they wrap the os package's
+// errors. On remote targets the scripts report fs.ErrNotExist,
+// fs.ErrExist, syscall.ENOTDIR and syscall.EISDIR by exit code; a tool
+// that fails with "Permission denied" or "Operation not permitted" gives
+// syscall.EACCES or syscall.EPERM, both matching fs.ErrPermission; any
+// other failure carries the last line of the tool's standard error and
+// its [*ExitError]. An unreachable target gives a wrapped
+// [*TransportError]. Permission checks done by the shell rather than by a
+// tool are not recognized: a path below a directory the user cannot
+// search looks missing (fs.ErrNotExist) to ReadFile and RealPath, where
+// the local machine reports fs.ErrPermission.
 
 // MkdirTemp creates a new directory, mode 0700, in dir and returns its
 // path. An empty dir means the target's temporary directory: $TMPDIR, or
@@ -308,13 +320,25 @@ func (h *Host) runOp(ctx context.Context, op, p, text string, stdin io.Reader, a
 	case script.ExitIsDir:
 		cause = syscall.EISDIR
 	default:
-		if msg := lastLine(string(ee.Stderr)); msg != "" {
-			cause = fmt.Errorf("%s: %w", msg, ee)
-		} else {
-			cause = ee
-		}
+		cause = toolCause(lastLine(string(ee.Stderr)), ee)
 	}
 	return nil, &fs.PathError{Op: op, Path: p, Err: cause}
+}
+
+// toolCause classifies a failure that a tool reported as msg, the last
+// line of its standard error. The scripts run the tools with LC_ALL=C, so
+// the C library's messages for EACCES and EPERM are in English and the
+// same on glibc, musl, BusyBox and the BSDs.
+func toolCause(msg string, ee *ExitError) error {
+	switch {
+	case msg == "":
+		return ee
+	case strings.Contains(msg, "Permission denied"):
+		return &toolError{msg: msg, err: syscall.EACCES}
+	case strings.Contains(msg, "Operation not permitted"):
+		return &toolError{msg: msg, err: syscall.EPERM}
+	}
+	return fmt.Errorf("%s: %w", msg, ee)
 }
 
 // mkdirAllExact is os.MkdirAll with exact modes.

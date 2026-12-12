@@ -422,6 +422,21 @@ func itUser(ctx context.Context, t *testing.T, tg target) {
 	if string(out) != want {
 		t.Errorf("ownership:\n%s\nwant:\n%s", out, want)
 	}
+
+	// nobody may not write to / or read /etc/shadow.
+	_, readErr := h.ReadFile(ctx, "/etc/shadow")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"writefile", h.WriteFile(ctx, "/hostexec-denied", []byte("x"), 0o600)},
+		{"mkdirall", h.MkdirAll(ctx, "/hostexec-denied/a", 0o700)},
+		{"readfile", readErr},
+	} {
+		if !errors.Is(tc.err, fs.ErrPermission) {
+			t.Errorf("%s as nobody: %v, want fs.ErrPermission", tc.name, tc.err)
+		}
+	}
 }
 
 // TestIntegrationStartContainerCleanup checks that Close removes a

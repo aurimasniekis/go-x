@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -212,5 +214,34 @@ func TestErrorsText(t *testing.T) {
 	}
 	if got := (&TransportError{Host: "h", Op: "dial"}).Error(); got != "hostexec: h: dial" {
 		t.Errorf("bare TransportError = %q", got)
+	}
+}
+
+func TestToolCause(t *testing.T) {
+	t.Parallel()
+	ee := &ExitError{Code: 1}
+	tests := []struct {
+		msg  string
+		want error
+		perm bool
+	}{
+		{"", ee, false},
+		{"mkdir: can't create directory '/x/y': Permission denied", syscall.EACCES, true},
+		{"mktemp: failed to create file via template '/x/.hostexec.XXXXXXXXXX': Permission denied", syscall.EACCES, true},
+		{"rm: cannot remove '/x/f': Operation not permitted", syscall.EPERM, true},
+		{"mkdir: cannot create directory '/x': Permission denied (os error 13)", syscall.EACCES, true},
+		{"short write", ee, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.msg, func(t *testing.T) {
+			t.Parallel()
+			err := toolCause(tt.msg, ee)
+			if !errors.Is(err, tt.want) || errors.Is(err, fs.ErrPermission) != tt.perm {
+				t.Errorf("toolCause = %v", err)
+			}
+			if tt.msg != "" && !strings.HasPrefix(err.Error(), tt.msg) {
+				t.Errorf("Error() = %q", err)
+			}
+		})
 	}
 }

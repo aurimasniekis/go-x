@@ -70,6 +70,7 @@ func conformanceCases() []conformanceCase {
 		{"writefs", testWriteFS},
 		{"readfile", testReadFile},
 		{"remove", testRemove},
+		{"permission", testPermission},
 		{"realpath", testRealPath},
 		{"lookpath", testLookPath},
 		{"dial command", testDialCommand},
@@ -613,6 +614,56 @@ func testRemove(t caseT, w *world, h *hostexec.Host) {
 	}
 	if err := h.RemoveAll(ctx, "/tmp/.."); !errors.Is(err, fs.ErrInvalid) {
 		t.Errorf("RemoveAll(/tmp/..): %v", err)
+	}
+}
+
+// testPermission checks that permission failures match fs.ErrPermission
+// on every backend, as the os package's errors do locally.
+func testPermission(t caseT, w *world, h *hostexec.Host) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses permission checks")
+	}
+	ctx := t.Context()
+	ro := filepath.Join(w.dir, "ro")
+	keep := filepath.Join(ro, "keep")
+	if err := os.Mkdir(ro, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keep, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(w.dir, "secret")
+	if err := os.WriteFile(secret, []byte("x"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ro, 0o500); err != nil { //nolint:gosec // a read-only directory, searchable so that keep can be reached
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) }) //nolint:gosec // writable again, so that the test's directory can be removed
+
+	_, mkdirTempErr := h.MkdirTemp(ctx, ro, "t-")
+	_, readErr := h.ReadFile(ctx, secret)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"mkdirtemp", mkdirTempErr},
+		{"mkdirall", h.MkdirAll(ctx, filepath.Join(ro, "a", "b"), 0o700)},
+		{"writefile", h.WriteFile(ctx, filepath.Join(ro, "f"), []byte("x"), 0o600)},
+		{"writefs", h.WriteFS(ctx, filepath.Join(ro, "tree"), fstest.MapFS{"f": {Data: []byte("x")}})},
+		{"readfile", readErr},
+		{"remove", h.Remove(ctx, keep)},
+		{"removeall", h.RemoveAll(ctx, keep)},
+	} {
+		if !errors.Is(tc.err, fs.ErrPermission) {
+			t.Errorf("%s: %v, want fs.ErrPermission", tc.name, tc.err)
+		}
+		if _, ok := errors.AsType[*fs.PathError](tc.err); !ok {
+			t.Errorf("%s: %v is not a *fs.PathError", tc.name, tc.err)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("keep: %v", err)
 	}
 }
 
