@@ -1,0 +1,4 @@
+---
+paths: ["**/*.go"]
+---
+Use gofumpt.
