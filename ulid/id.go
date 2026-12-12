@@ -249,6 +249,11 @@ func (id *ID[K]) UnmarshalText(text []byte) error {
 
 // Scan implements [database/sql.Scanner]. It accepts the text form as a
 // string or []byte; NULL yields the zero ID.
+//
+// Unlike [ULID.Scan], it does not accept the 16 raw bytes of a binary
+// column: they do not carry the prefix, so the kind could not be checked.
+// For 16 bytes it returns an error wrapping [ErrInvalidLength] that says
+// so; scan such a column into a ULID and use [IDFrom].
 func (id *ID[K]) Scan(src any) error {
 	switch v := src.(type) {
 	case nil:
@@ -257,6 +262,10 @@ func (id *ID[K]) Scan(src any) error {
 	case string:
 		return id.UnmarshalText([]byte(v))
 	case []byte:
+		if len(v) == Len {
+			return fmt.Errorf("%w: got %d bytes, the binary form of a ULID; an ID scans only its text form, which carries the prefix (scan into a ULID and use IDFrom)",
+				ErrInvalidLength, Len)
+		}
 		return id.UnmarshalText(v)
 	default:
 		return fmt.Errorf("%w: %T", ErrScanType, src)

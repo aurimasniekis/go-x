@@ -71,7 +71,7 @@ All errors wrap one of these sentinels and add details, so compare with
 
 | Sentinel | Meaning | Returned by |
 | -------- | ------- | ----------- |
-| `ErrInvalidLength` | the ULID part is not 26 characters (or 16 bytes in binary) | every parser, `UnmarshalBinary`, `Scan` |
+| `ErrInvalidLength` | the ULID part is not 26 characters (or 16 bytes in binary); also `ID.Scan` of 16 raw bytes | every parser, `UnmarshalBinary`, `Scan` |
 | `ErrInvalidCharacters` | a character outside the alphabet | every parser, `Scan` |
 | `ErrOverflow` | the first ULID character is greater than `7` | every parser, `Scan` |
 | `ErrInvalidPrefix` | a prefix that breaks the prefix rules, such as an empty one before `_`; never text without `_` | `ParseID`, `SplitID`, `Prefix.Validate`, `ValidateKind`, `ID` decoding |
@@ -83,6 +83,7 @@ to a client:
 
 ```text
 ulid: invalid length: got 25 characters, want 26
+ulid: invalid length: got 16 bytes, the binary form of a ULID; an ID scans only its text form, which carries the prefix (scan into a ULID and use IDFrom)
 ulid: invalid characters: 'u' at position 25
 ulid: value overflows 128 bits: first character '8' is greater than '7'
 ulid: invalid prefix: "USR" must start with a lowercase letter

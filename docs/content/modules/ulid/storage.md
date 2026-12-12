@@ -105,7 +105,7 @@ reorder them.
 | Source | `ULID.Scan` | `ID.Scan` |
 | ------ | ----------- | --------- |
 | `string` or `[]byte` with the text form | yes | yes, prefix checked |
-| `[]byte` with 16 raw bytes | yes | no: `ErrInvalidLength` |
+| `[]byte` with 16 raw bytes | yes | no: `ErrInvalidLength`, saying the value is binary |
 | `NULL` | zero `ULID` | zero `ID` |
 | anything else | `ErrScanType` | `ErrScanType` |
 
@@ -150,7 +150,10 @@ err = db.QueryRowContext(ctx, `SELECT id FROM events LIMIT 1`).Scan(&got)
 Binary ULIDs sort in creation order byte by byte, like the text form.
 
 Typed IDs do not scan from binary, because the column does not carry the
-prefix. Store `id.ULID()` and add the kind back after scanning:
+prefix, so the kind check that catches a wrong join could not happen.
+`ID.Scan` of 16 raw bytes fails with an error that wraps
+`ErrInvalidLength` and says the value is the binary form. Store
+`id.ULID()` and add the kind back after scanning:
 
 ```go
 id := order.ID.ULID()

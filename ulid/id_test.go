@@ -234,6 +234,42 @@ func TestIDJSON(t *testing.T) {
 	}
 }
 
+// binaryOf returns the 16 raw bytes of the ULID text s.
+func binaryOf(t *testing.T, s string) []byte {
+	t.Helper()
+	u := ulid.MustParse(s)
+	return u[:]
+}
+
+// TestIDScanBinary checks that ID.Scan rejects the 16-byte binary form,
+// which ULID.Scan accepts, with an error that says why.
+func TestIDScanBinary(t *testing.T) {
+	t.Parallel()
+	u := ulid.MustParse(userText[4:])
+	var back ulid.ULID
+	if err := back.Scan(u[:]); err != nil || back != u {
+		t.Fatalf("ULID.Scan(binary) = %v, %v; want %v", back, err, u)
+	}
+	for name, scan := range map[string]func([]byte) error{
+		"prefixed kind": func(b []byte) error { var id userID; return id.Scan(b) },
+		"kind without prefix": func(b []byte) error {
+			var id ulid.ID[eventKind]
+			return id.Scan(b)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := scan(u[:])
+			if !errors.Is(err, ulid.ErrInvalidLength) {
+				t.Fatalf("Scan(binary) error = %v, want ErrInvalidLength", err)
+			}
+			if !strings.Contains(err.Error(), "binary form") || !strings.Contains(err.Error(), "IDFrom") {
+				t.Errorf("Scan(binary) error = %q, want it to explain the binary form", err)
+			}
+		})
+	}
+}
+
 func TestIDSQL(t *testing.T) {
 	t.Parallel()
 	want := ulid.MustParseID[userKind](userText)
@@ -253,6 +289,7 @@ func TestIDSQL(t *testing.T) {
 		{"bad", "usr_", userID{}, ulid.ErrInvalidLength},
 		{"wrong kind", "ord_01hf7yat0004hmasw9nf6yy093", userID{}, ulid.ErrPrefixMismatch},
 		{"int", 7, userID{}, ulid.ErrScanType},
+		{"binary", binaryOf(t, userText[4:]), userID{}, ulid.ErrInvalidLength},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
