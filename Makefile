@@ -15,7 +15,7 @@ export PATH := $(BIN):$(PATH)
 
 # gox is the repo automation CLI (scripts/cmd/gox); rebuilt when its sources change.
 GOX     := $(BIN)/gox
-GOX_SRC := $(shell find scripts -name '*.go' -not -path 'scripts/tools/*') scripts/go.mod scripts/go.sum
+GOX_SRC := $(shell find scripts \( -name '*.go' -o -name '*.tmpl' \) -not -path 'scripts/tools/*') scripts/go.mod scripts/go.sum
 
 # MODE selects how modules resolve their siblings:
 #   workspace  (default) the generated go.work: everything at HEAD together;
