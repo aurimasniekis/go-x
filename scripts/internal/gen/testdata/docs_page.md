@@ -16,3 +16,8 @@ Sortable IDs. See [the changelog](https://github.com/o/go-x/blob/main/ulid/CHANG
 ## Usage
 
 Call [New](#new).
+
+## Guides and examples
+
+- [Over SSH](ssh.md)
+- [Examples](examples.md): every runnable example, with its output

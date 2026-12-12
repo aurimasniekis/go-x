@@ -1,6 +1,6 @@
 // Package gen renders the files derived from the module manifest: the module
-// table in the root README, the docs module index and one docs page per
-// module, and the local go.work file.
+// table in the root README, the docs module index, one docs section per
+// module (overview, guides and examples), and the local go.work file.
 package gen
 
 import (
@@ -55,12 +55,11 @@ func Render(root string, m *repo.Manifest) (map[string][]byte, error) {
 
 	files[ModulesDocsDir+"/_index.md"] = DocsIndex(m)
 	for _, mod := range m.Modules {
-		body, err := os.ReadFile(filepath.Join(root, mod.Name, "README.md"))
-		if err != nil {
-			return nil, fmt.Errorf("module %s: %w", mod.Name, err)
+		if err := renderModuleDocs(root, m, mod, files); err != nil {
+			return nil, err
 		}
-		files[ModulesDocsDir+"/"+mod.Name+".md"] = DocsPage(m, mod, body)
 	}
+	groupPages(m, files)
 
 	stale, err := staleDocs(root, files)
 	if err != nil {
@@ -121,9 +120,9 @@ func apply(root string, m *repo.Manifest, write bool) ([]string, error) {
 	return changed, nil
 }
 
-// staleDocs returns generated module pages that no longer belong to a
-// module, searching the module docs directory recursively (nested modules
-// have nested pages, e.g. claude/headless.md).
+// staleDocs returns generated module pages that are no longer generated,
+// searching the module docs directory recursively (nested modules have
+// nested sections, e.g. claude/headless/_index.md).
 func staleDocs(root string, files map[string][]byte) ([]string, error) {
 	r, err := os.OpenRoot(root)
 	if err != nil {
@@ -205,13 +204,14 @@ func DocsIndex(m *repo.Manifest) []byte {
 	b.WriteString("| Module | Tier | Description |\n")
 	b.WriteString("| ------ | ---- | ----------- |\n")
 	for _, mod := range m.Modules {
-		fmt.Fprintf(&b, "| [%s](%s.md) | %s | %s |\n", mod.Name, mod.Name, mod.Tier, escapeCell(mod.Description))
+		fmt.Fprintf(&b, "| [%s](%s/_index.md) | %s | %s |\n", mod.Name, mod.Name, mod.Tier, escapeCell(mod.Description))
 	}
 	return b.Bytes()
 }
 
-// DocsPage renders the docs page of one module from its README.
-func DocsPage(m *repo.Manifest, mod repo.Module, readme []byte) []byte {
+// DocsPage renders the overview page of one module's docs section from its
+// README, ending with links to the section's guides and examples page.
+func DocsPage(m *repo.Manifest, mod repo.Module, readme []byte, guides []Guide, hasExamples bool) []byte {
 	ip := m.ImportPath(mod.Name)
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "---\n%s\ntitle: %s\ndescription: %q\nsummary: %q\n---\n\n", generatedHeader, mod.Name, mod.Description, mod.Description)
@@ -222,6 +222,15 @@ func DocsPage(m *repo.Manifest, mod repo.Module, readme []byte) []byte {
 	if len(body) > 0 {
 		b.WriteString("\n")
 		b.Write(rewriteRelativeLinks(body, m.GitHubURL()+"/blob/main/"+mod.Name+"/"))
+	}
+	if len(guides) > 0 || hasExamples {
+		b.WriteString("\n## Guides and examples\n\n")
+		for _, g := range guides {
+			fmt.Fprintf(&b, "- [%s](%s)\n", g.Title, g.File)
+		}
+		if hasExamples {
+			fmt.Fprintf(&b, "- [Examples](%s): every runnable example, with its output\n", examplesPage)
+		}
 	}
 	return b.Bytes()
 }

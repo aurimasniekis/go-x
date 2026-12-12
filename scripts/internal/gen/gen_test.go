@@ -48,6 +48,7 @@ func manifest() *repo.Manifest {
 func TestGolden(t *testing.T) {
 	t.Parallel()
 	m := manifest()
+	guide := "---\ntitle: Over SSH\nweight: 10\n---\n\nSee [the overview](_index.md), [the code](../ulid.go) and [another guide](other.md).\n"
 	readme := []byte("# ulid\n\n[![Go Reference](x)](y)\n\nSortable IDs. See [the changelog](CHANGELOG.md) and [spec](https://github.com/ulid/spec).\n\n## Install\n\n```sh\ngo get x\n```\n\n## Usage\n\nCall [New](#new).\n")
 	tests := []struct {
 		name string
@@ -56,7 +57,8 @@ func TestGolden(t *testing.T) {
 		{"readme_table.md", gen.ReadmeTable(m)},
 		{"readme_table_empty.md", gen.ReadmeTable(&repo.Manifest{Root: m.Root})},
 		{"docs_index.md", gen.DocsIndex(m)},
-		{"docs_page.md", gen.DocsPage(m, m.Modules[1], readme)},
+		{"docs_page.md", gen.DocsPage(m, m.Modules[1], readme, []gen.Guide{{File: "ssh.md", Title: "Over SSH"}}, true)},
+		{"guide_page.md", gen.GuidePage(m, m.Modules[1], gen.Guide{File: "ssh.md", Title: "Over SSH", Body: []byte(guide)})},
 		{"work.golden", gen.WorkFile(m)},
 		{"codeowners.golden", gen.CodeownersBlock(m)},
 		{"release-please-config.golden.json", releaseConfig(t, m)},
@@ -82,7 +84,7 @@ func TestWriteAndCheck(t *testing.T) {
 	}
 	want := []string{
 		".github/CODEOWNERS", "README.md", "docs/content/modules/_index.md",
-		"docs/content/modules/ulid.md", "docs/content/modules/web.md", "release-please-config.json",
+		"docs/content/modules/ulid/_index.md", "docs/content/modules/web/_index.md", "release-please-config.json",
 	}
 	if diff := cmp.Diff(want, stale); diff != "" {
 		t.Errorf("Check() before Write mismatch (-want +got):\n%s", diff)
@@ -105,12 +107,12 @@ func TestWriteAndCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantRemoved := []string{".github/CODEOWNERS", "README.md", "docs/content/modules/_index.md", "docs/content/modules/web.md", "release-please-config.json"}
+	wantRemoved := []string{".github/CODEOWNERS", "README.md", "docs/content/modules/_index.md", "docs/content/modules/web/_index.md", "release-please-config.json"}
 	if diff := cmp.Diff(wantRemoved, written); diff != "" {
 		t.Errorf("Write() after removal mismatch (-want +got):\n%s", diff)
 	}
-	if _, err := os.Stat(filepath.Join(f.Root, "docs", "content", "modules", "web.md")); !os.IsNotExist(err) {
-		t.Errorf("stale page web.md still exists: %v", err)
+	if _, err := os.Stat(filepath.Join(f.Root, "docs", "content", "modules", "web", "_index.md")); !os.IsNotExist(err) {
+		t.Errorf("stale page web/_index.md still exists: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(f.Root, "docs", "content", "modules", "handwritten.md")); err != nil {
 		t.Errorf("hand-written page was removed: %v", err)

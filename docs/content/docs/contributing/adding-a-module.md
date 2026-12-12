@@ -51,6 +51,11 @@ Before writing much code, check the API against the
 ## 4. Implement, test and document
 
 - Replace the TODOs in `doc.go`, `README.md` and `example_test.go`.
+- Write guides in `retry/docs/<topic>.md` for the tasks a user of the
+  module has: each needs front matter with `title`, `weight` and
+  `summary`. `make gen` turns the README, the guides and the `Example`
+  functions into the module's section of this site
+  ([ADR 0008](../../adr/0008-module-docs-sections.md)).
 - Write table-driven tests, fuzz tests for parsers and benchmarks for hot
   paths. See the [testing guide](../testing.md).
 - Run `make check MODULE=retry` until it passes.
