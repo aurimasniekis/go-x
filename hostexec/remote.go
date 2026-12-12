@@ -245,19 +245,32 @@ func (h *Host) remoteExitErr(terr error) error {
 }
 
 // remoteKill sends the signal name to the process group pid on the
-// target, or to the process alone.
+// target, or to the process alone. The kill script exits 0 or
+// [script.ExitNotExist] by itself, so any other failure of the command,
+// short of ctx ending or the Host closing, means the target could not be
+// reached: it becomes a *TransportError with Op "signal".
 func (h *Host) remoteKill(ctx context.Context, name string, pid int) error {
 	cmd := h.Command("/bin/sh", "-c", script.Kill, "hostexec", name, strconv.Itoa(pid))
 	cmd.WaitDelay = time.Second
 	cmd.cancelLocally = true
 	_, err := cmd.Output(ctx)
+	if err == nil {
+		return nil
+	}
 	if ee, ok := errors.AsType[*ExitError](err); ok && ee.Code == script.ExitNotExist {
 		return os.ErrProcessDone
 	}
-	if err != nil {
+	if ctx.Err() != nil || errors.Is(err, ErrClosed) {
 		return fmt.Errorf("hostexec: signal %s: %w", name, err)
 	}
-	return nil
+	if te, ok := errors.AsType[*TransportError](err); ok {
+		return &TransportError{Host: te.Host, Op: "signal", Stderr: te.Stderr, Err: te.Err}
+	}
+	te := &TransportError{Host: h.String(), Op: "signal", Err: err}
+	if ee, ok := errors.AsType[*ExitError](err); ok {
+		te.Stderr = string(ee.Stderr)
+	}
+	return te
 }
 
 // remoteDest returns where one demultiplexed output stream goes.

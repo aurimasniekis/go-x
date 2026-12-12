@@ -90,14 +90,13 @@ func TestStartContainer(t *testing.T) {
 		name   string
 		opts   []hostexec.StartOption
 		args   []string
-		id     string
 		str    string
 		engine hostexec.Engine
 	}{
 		{
 			"defaults", nil,
 			[]string{"run", "-d", "--rm", "--init", "alpine", "sleep", "infinity"},
-			"0123456789abcdef0123456789abcdef", "docker:0123456789ab", hostexec.EngineDocker,
+			"docker:0123456789ab", hostexec.EngineDocker,
 		},
 		{
 			"options",
@@ -110,7 +109,7 @@ func TestStartContainer(t *testing.T) {
 				hostexec.WithUser("nobody"),
 			},
 			[]string{"--log-level", "error", "run", "-d", "--rm", "--init", "--name", "hx-test", "--network", "none", "-v", "/a:/b:ro", "--memory", "1g", "alpine", "sleep", "infinity"},
-			"hx-test", "podman:hx-test", hostexec.EnginePodman,
+			"podman:hx-test", hostexec.EnginePodman,
 		},
 	}
 	for _, tt := range tests {
@@ -129,7 +128,7 @@ func TestStartContainer(t *testing.T) {
 			if out, err := h.Command(w.helper, "exit", "0").Output(t.Context()); err != nil || string(out) != "out" {
 				t.Errorf("command: %q, %v", out, err)
 			}
-			marker := filepath.Join(w.dir, "container-"+tt.id)
+			marker := filepath.Join(w.dir, "container-"+fakeContainerID)
 			if _, err := os.Stat(marker); err != nil {
 				t.Fatalf("container not started: %v", err)
 			}
@@ -144,12 +143,119 @@ func TestStartContainer(t *testing.T) {
 				t.Errorf("run argv\ngot  %q\nwant %q", logged[0], tt.args)
 			}
 			last := logged[len(logged)-1]
-			if !slices.Equal(last[len(last)-3:], []string{"rm", "-f", tt.id}) {
+			if !slices.Equal(last[len(last)-3:], []string{"rm", "-f", fakeContainerID}) {
 				t.Errorf("close argv %q", last)
 			}
 			if err := h.Close(); err != nil {
 				t.Errorf("second Close: %v", err)
 			}
+			if h.String() != tt.str {
+				t.Errorf("String after Close = %q, want %q", h, tt.str)
+			}
+		})
+	}
+}
+
+// TestStartContainerMissingClient checks that a missing engine client is
+// a TransportError, not ErrNotFound, in StartContainer and in Close, as
+// for Docker and Podman Hosts.
+func TestStartContainerMissingClient(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		engine hostexec.Engine
+		opts   func(tb testing.TB, w *world) []hostexec.StartOption
+		host   string
+	}{
+		{"unnamed", hostexec.EngineDocker, nil, "docker"},
+		{"named", hostexec.EnginePodman, func(testing.TB, *world) []hostexec.StartOption {
+			return []hostexec.StartOption{hostexec.WithContainerName("hx")}
+		}, "podman:hx"},
+		{"engine over ssh", hostexec.EngineDocker, func(tb testing.TB, w *world) []hostexec.StartOption {
+			tb.Helper()
+			return []hostexec.StartOption{hostexec.WithEngineHost(w.ssh(tb))}
+		}, "docker@ssh:box"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			opts := []hostexec.StartOption{hostexec.WithEngineBinary("/hostexec/no/engine")}
+			if tt.opts != nil {
+				opts = append(opts, tt.opts(t, w)...)
+			}
+			_, err := hostexec.StartContainer(t.Context(), tt.engine, "alpine", opts...)
+			te, ok := errors.AsType[*hostexec.TransportError](err)
+			if !ok || te.Op != "start" || te.Host != tt.host || errors.Is(err, hostexec.ErrNotFound) {
+				t.Errorf("got %v (%+v)", err, te)
+			}
+		})
+	}
+
+	w := newWorld(t)
+	h, err := hostexec.StartContainer(t.Context(), hostexec.EngineDocker, "alpine",
+		hostexec.WithEngineBinary(w.bin("docker")), hostexec.WithContainerName("hx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(w.bin("docker")); err != nil {
+		t.Fatal(err)
+	}
+	err = h.Close()
+	if te, ok := errors.AsType[*hostexec.TransportError](err); !ok || te.Op != "close" || te.Host != "docker:hx" || errors.Is(err, hostexec.ErrNotFound) {
+		t.Errorf("Close = %v", err)
+	}
+}
+
+// TestSignalUnreachable checks that Signal returns a TransportError with
+// Op "signal" when the target cannot be reached to deliver it.
+func TestSignalUnreachable(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		sw     string
+		new    func(tb testing.TB, w *world) *hostexec.Host
+		host   string
+		stderr string
+	}{
+		{"ssh", "unreachable", func(tb testing.TB, w *world) *hostexec.Host {
+			tb.Helper()
+			return w.ssh(tb)
+		}, "ssh:box", "Connection refused"},
+		{"ssh nomux", "unreachable", func(tb testing.TB, w *world) *hostexec.Host {
+			tb.Helper()
+			return w.ssh(tb, hostexec.WithoutMultiplexing())
+		}, "ssh:box", "Connection refused"},
+		{"docker", "exec-fail", func(tb testing.TB, w *world) *hostexec.Host {
+			tb.Helper()
+			return w.docker(tb)
+		}, "docker:web", "is not running"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			h := tt.new(t, w)
+			cmd, r, _ := startReady(t, w, h, "signal", nil)
+			w.set(t, tt.sw)
+			err := cmd.Signal(t.Context(), syscall.SIGTERM)
+			te, ok := errors.AsType[*hostexec.TransportError](err)
+			if !ok || te.Op != "signal" || te.Host != tt.host || !strings.Contains(te.Stderr, tt.stderr) {
+				t.Errorf("Signal = %v (%+v)", err, te)
+			}
+			if _, ok := errors.AsType[*hostexec.ExitError](err); ok {
+				t.Errorf("Signal = %v matches ExitError", err)
+			}
+			if err := os.Remove(filepath.Join(w.dir, tt.sw)); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Signal(t.Context(), syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			if line, _ := r.ReadString('\n'); line != "terminated\n" {
+				t.Errorf("program got %q", line)
+			}
+			_ = cmd.Wait()
 		})
 	}
 }
@@ -161,6 +267,9 @@ func TestStartContainerErrors(t *testing.T) {
 	_, err := hostexec.StartContainer(t.Context(), hostexec.EngineDocker, "alpine", hostexec.WithEngineBinary(w.bin("docker")))
 	if ee, ok := errors.AsType[*hostexec.ExitError](err); !ok || !strings.Contains(string(ee.Stderr), "Unable to find image") {
 		t.Errorf("run failure: %v", err)
+	}
+	if _, ok := errors.AsType[*hostexec.TransportError](err); ok {
+		t.Errorf("run failure is a TransportError: %v", err)
 	}
 	invalid := []struct {
 		name   string

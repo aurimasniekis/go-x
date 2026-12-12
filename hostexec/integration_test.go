@@ -422,6 +422,21 @@ func itUser(ctx context.Context, t *testing.T, tg target) {
 	if string(out) != want {
 		t.Errorf("ownership:\n%s\nwant:\n%s", out, want)
 	}
+
+	// nobody may not write to / or read /etc/shadow.
+	_, readErr := h.ReadFile(ctx, "/etc/shadow")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"writefile", h.WriteFile(ctx, "/hostexec-denied", []byte("x"), 0o600)},
+		{"mkdirall", h.MkdirAll(ctx, "/hostexec-denied/a", 0o700)},
+		{"readfile", readErr},
+	} {
+		if !errors.Is(tc.err, fs.ErrPermission) {
+			t.Errorf("%s as nobody: %v, want fs.ErrPermission", tc.name, tc.err)
+		}
+	}
 }
 
 // TestIntegrationStartContainerCleanup checks that Close removes a
@@ -440,13 +455,30 @@ func TestIntegrationStartContainerCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if h.String() != "docker:"+name {
+		t.Errorf("String = %q, want docker:%s", h, name)
+	}
 	if out, err := h.Command("cat", "/proc/1/comm").Output(ctx); err != nil {
 		t.Errorf("PID 1: %v", err)
 	} else {
 		t.Logf("PID 1 is %s", strings.TrimSpace(string(out)))
 	}
+	// A program still running when Close removes the container is
+	// killed: the engine client exits 137.
+	running := h.Command("sleep", "100")
+	stdout, err := running.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := running.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.Close(); err != nil {
 		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, stdout)
+	if ee, ok := errors.AsType[*hostexec.ExitError](running.Wait()); !ok || ee.Code != 137 {
+		t.Errorf("Wait after Close = %v, want exit status 137", ee)
 	}
 	if err := exec.CommandContext(ctx, "docker", "inspect", name).Run(); err == nil {
 		t.Error("container still exists after Close")

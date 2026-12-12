@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -212,5 +215,74 @@ func TestErrorsText(t *testing.T) {
 	}
 	if got := (&TransportError{Host: "h", Op: "dial"}).Error(); got != "hostexec: h: dial" {
 		t.Errorf("bare TransportError = %q", got)
+	}
+}
+
+func TestTransportErrorUnwrap(t *testing.T) {
+	t.Parallel()
+	client := &ExitError{Code: 255}
+	tests := []struct {
+		name      string
+		err       error
+		is        []error
+		isNot     []error
+		exitError bool
+	}{
+		{"client exit", client, nil, []error{context.Canceled}, false},
+		{"canceled client", fmt.Errorf("x: %w: %w", context.Canceled, client), []error{context.Canceled}, []error{context.DeadlineExceeded}, false},
+		{"timed out client", fmt.Errorf("x: %w: %w", context.DeadlineExceeded, client), []error{context.DeadlineExceeded}, []error{context.Canceled}, false},
+		{"auth", ErrAuth, []error{ErrAuth}, nil, false},
+		{"start error", fmt.Errorf("ssh: %w", errClientNotFound), []error{errClientNotFound}, []error{ErrNotFound}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			te := &TransportError{Host: "ssh:box", Op: "start", Err: tt.err}
+			if _, ok := errors.AsType[*ExitError](te); ok != tt.exitError {
+				t.Errorf("errors.As ExitError = %v", ok)
+			}
+			for _, target := range tt.is {
+				if !errors.Is(te, target) {
+					t.Errorf("not %v", target)
+				}
+			}
+			for _, target := range tt.isNot {
+				if errors.Is(te, target) {
+					t.Errorf("is %v", target)
+				}
+			}
+			if !strings.Contains(te.Error(), tt.err.Error()) {
+				t.Errorf("Error() = %q lacks %q", te.Error(), tt.err)
+			}
+		})
+	}
+}
+
+func TestToolCause(t *testing.T) {
+	t.Parallel()
+	ee := &ExitError{Code: 1}
+	tests := []struct {
+		msg  string
+		want error
+		perm bool
+	}{
+		{"", ee, false},
+		{"mkdir: can't create directory '/x/y': Permission denied", syscall.EACCES, true},
+		{"mktemp: failed to create file via template '/x/.hostexec.XXXXXXXXXX': Permission denied", syscall.EACCES, true},
+		{"rm: cannot remove '/x/f': Operation not permitted", syscall.EPERM, true},
+		{"mkdir: cannot create directory '/x': Permission denied (os error 13)", syscall.EACCES, true},
+		{"short write", ee, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.msg, func(t *testing.T) {
+			t.Parallel()
+			err := toolCause(tt.msg, ee)
+			if !errors.Is(err, tt.want) || errors.Is(err, fs.ErrPermission) != tt.perm {
+				t.Errorf("toolCause = %v", err)
+			}
+			if tt.msg != "" && !strings.HasPrefix(err.Error(), tt.msg) {
+				t.Errorf("Error() = %q", err)
+			}
+		})
 	}
 }

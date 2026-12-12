@@ -103,8 +103,10 @@ host`, `docker exec -i NAME /bin/sh -c`) for tools that take one.
 
 ### Target requirements
 
-Remote targets need `/bin/sh` and the POSIX tools `dd`, `cat`, `mktemp`,
-`kill` and `mv`, plus `tar` for `WriteFS`. BusyBox images such as Alpine
+Remote targets need `/bin/sh` and the POSIX tools `dd` (to start
+programs), `kill` (signals and cancellation), and `cat`, `chmod`,
+`mkdir`, `mktemp`, `mv`, `readlink`, `rm`, `rmdir` and `wc` (file
+operations), plus `tar` for `WriteFS`. BusyBox images such as Alpine
 work. Programs start through a small, data-free bootstrap; arguments,
 environment and directory travel on the transport's standard input.
 
@@ -113,7 +115,8 @@ environment and directory travel on the transport's standard input.
 | Area | Limitation |
 | ---- | ---------- |
 | Platforms | Runs programs on Unix only; elsewhere `Start` returns `errors.ErrUnsupported`. |
-| SSH exit codes | `ssh` reports a remote death by signal as 255, the code it also uses for its own failures. A 255 without a recognized ssh error is an `*ExitError` with `Code` 255. |
+| SSH exit codes | `ssh` reports a remote death by signal as 255, the code it also uses for its own failures. Once the program has started, a lost connection is therefore an `*ExitError` with `Code` 255, not a `*TransportError`. |
+| Remote permission errors | File operations match `fs.ErrPermission` when the failing tool says so (`Permission denied`, `Operation not permitted`). A path below a directory the user cannot search looks missing (`fs.ErrNotExist`) to `ReadFile` and `RealPath`. |
 | SSH authentication | Non-interactive only (`BatchMode=yes`): keys, agents and certificates, no passwords or prompts. |
 | SSH multiplexing | A failing shared connection is a `*TransportError`, not a silent fallback. Use `WithoutMultiplexing` for servers that refuse multiplexed sessions. |
 | No terminal | No PTY is allocated. Programs that need one behave differently, and a dropped SSH connection does not send them SIGHUP. |

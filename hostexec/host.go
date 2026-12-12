@@ -13,8 +13,10 @@ import (
 // or [StartContainer].
 //
 // The zero Host is the local machine with default settings, ready to use.
-// Remote Hosts drive the system's ssh, docker or podman binary; they need
-// /bin/sh and a few POSIX tools (dd, cat, mktemp, tar, kill) on the target.
+// Remote Hosts drive the system's ssh, docker or podman binary. They need
+// /bin/sh and dd on the target to run programs; [Cmd.Signal] and
+// cancellation use kill; the file operations use cat, chmod, mkdir,
+// mktemp, mv, readlink, rm, rmdir and wc, and [Host.WriteFS] also tar.
 //
 // A Host is safe for concurrent use and must not be copied after first
 // use. Call [Host.Close] when done with a remote Host, to stop its SSH
@@ -96,6 +98,10 @@ func (h *Host) Connect(ctx context.Context) error {
 // over it lose their connection. For a container from [StartContainer] it
 // removes the container (rm -f). Close is idempotent; afterwards every
 // method returns [ErrClosed].
+//
+// It returns a [*TransportError] with Op "close" if ssh could not stop the
+// shared connection or the engine client is missing, and the engine
+// client's [*ExitError] if the engine could not remove the container.
 func (h *Host) Close() error {
 	h.mu.Lock()
 	if h.closed {

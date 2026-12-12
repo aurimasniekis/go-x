@@ -33,14 +33,22 @@ collected, without a shared volume or `scp`.
   produces `-rw-rw-r--` even under umask 022.
 - **Errors you can branch on.** Failures wrap a `*fs.PathError` whose
   `Op` names the operation and `Path` the path. Use `errors.Is` with
-  `fs.ErrNotExist`, `fs.ErrExist`, `fs.ErrInvalid`, `syscall.ENOTDIR` (a
-  path component is not a directory) or `syscall.EISDIR` (a directory
-  where a file is needed). Other failures on remote targets, such as
-  permission problems, carry the last line of the failing tool's standard
-  error (`mkdir: can't create directory ...: Permission denied`) and the
-  tool's `*ExitError`; locally they are the `os` package's errors, so
-  `fs.ErrPermission` matches there only.
+  `fs.ErrNotExist`, `fs.ErrExist`, `fs.ErrInvalid`, `fs.ErrPermission`,
+  `syscall.ENOTDIR` (a path component is not a directory) or
+  `syscall.EISDIR` (a directory where a file is needed). Locally these are
+  the `os` package's errors. On remote targets the scripts report the
+  first four conditions by exit code, and a tool that fails with
+  `Permission denied` or `Operation not permitted` (run in the C locale,
+  so the message is never translated) gives `syscall.EACCES` or
+  `syscall.EPERM`, which match `fs.ErrPermission`. Any other remote
+  failure carries the last line of the failing tool's standard error and
+  the tool's `*ExitError`; an unreachable target, a `*TransportError`.
   After `Close` every method returns an error wrapping `ErrClosed`.
+- **Permission checks by the shell.** Remotely, the scripts test whether
+  a path exists before using it. Below a directory the user cannot
+  search, that test fails, so `ReadFile` and `RealPath` return
+  `fs.ErrNotExist` there, where the local machine returns
+  `fs.ErrPermission`.
 - **One round trip each.** On SSH and container targets each call runs one
   small POSIX shell script, over the shared connection for SSH. Batch work
   into `WriteFS` rather than many `WriteFile` calls when latency matters.
