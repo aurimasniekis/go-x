@@ -173,6 +173,11 @@ scripts-check: $(BIN)/apidiff $(BIN)/golangci-lint ## Vet, test and tidy-check t
 	@for d in scripts/tools/*/; do (cd "$$d" && GOWORK=off go mod tidy -diff) || exit 1; done
 
 .PHONY: check
+fix: ## Apply every automatic fix: go mod tidy, formatting, generated files.
+	@$(MAKE) tidy fmt
+	@$(MAKE) gen
+
+.PHONY: fix
 check: ## Run everything CI runs (MODULE= narrows the module checks).
 	@$(MAKE) structure gen-check fmt-check
 	@$(MAKE) lint
