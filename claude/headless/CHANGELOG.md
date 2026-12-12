@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/claude/headless/v0.2.0...claude/headless/v0.2.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **claude/headless:** let WithoutEnv remove inherited variables only ([#37](https://github.com/aurimasniekis/go-x/issues/37)) ([8645c56](https://github.com/aurimasniekis/go-x/commit/8645c56f81ef5e1d1fececd7c7ad95953ced6d94))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/claude/headless/v0.1.0...claude/headless/v0.2.0) (2026-12-12)
 
 
