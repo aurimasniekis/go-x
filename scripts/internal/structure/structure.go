@@ -36,6 +36,7 @@ func Check(ctx context.Context, root string) ([]string, error) {
 		c.checkModuleFiles,
 		c.checkCommittedWorkspace,
 		c.checkImports,
+		c.checkRegistries,
 	}
 	for _, step := range steps {
 		if err := step(ctx); err != nil {

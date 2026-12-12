@@ -1,0 +1,12 @@
+{
+  "$schema": "x",
+  "packages": {
+    "llm": {
+      "component": "llm"
+    },
+    "ulid": {
+      "component": "ulid"
+    }
+  },
+  "tag-separator": "/"
+}

@@ -35,10 +35,11 @@ func golden(t *testing.T, name string, got []byte) {
 
 func manifest() *repo.Manifest {
 	return &repo.Manifest{
-		Root: "github.com/o/go-x",
-		Go:   "1.27.0",
+		Root:   "github.com/o/go-x",
+		Go:     "1.27.0",
+		Owners: []string{"@o"},
 		Modules: []repo.Module{
-			{Name: "llm", Tier: repo.Feature, Description: "Clients for LLM APIs | streaming."},
+			{Name: "llm", Tier: repo.Feature, Description: "Clients for LLM APIs | streaming.", Owners: []string{"@o/ai"}},
 			{Name: "ulid", Tier: repo.Foundation, Description: "Sortable unique identifiers."},
 		},
 	}
@@ -57,6 +58,8 @@ func TestGolden(t *testing.T) {
 		{"docs_index.md", gen.DocsIndex(m)},
 		{"docs_page.md", gen.DocsPage(m, m.Modules[1], readme)},
 		{"work.golden", gen.WorkFile(m)},
+		{"codeowners.golden", gen.CodeownersBlock(m)},
+		{"release-please-config.golden.json", releaseConfig(t, m)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -77,7 +80,10 @@ func TestWriteAndCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"README.md", "docs/content/modules/_index.md", "docs/content/modules/ulid.md", "docs/content/modules/web.md"}
+	want := []string{
+		".github/CODEOWNERS", "README.md", "docs/content/modules/_index.md",
+		"docs/content/modules/ulid.md", "docs/content/modules/web.md", "release-please-config.json",
+	}
 	if diff := cmp.Diff(want, stale); diff != "" {
 		t.Errorf("Check() before Write mismatch (-want +got):\n%s", diff)
 	}
@@ -99,7 +105,8 @@ func TestWriteAndCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := cmp.Diff([]string{"README.md", "docs/content/modules/_index.md", "docs/content/modules/web.md"}, written); diff != "" {
+	wantRemoved := []string{".github/CODEOWNERS", "README.md", "docs/content/modules/_index.md", "docs/content/modules/web.md", "release-please-config.json"}
+	if diff := cmp.Diff(wantRemoved, written); diff != "" {
 		t.Errorf("Write() after removal mismatch (-want +got):\n%s", diff)
 	}
 	if _, err := os.Stat(filepath.Join(f.Root, "docs", "content", "modules", "web.md")); !os.IsNotExist(err) {
@@ -116,5 +123,22 @@ func TestRenderNeedsMarkers(t *testing.T) {
 	f.Write("README.md", "# no markers\n")
 	if _, err := gen.Render(f.Root, f.Manifest); err == nil {
 		t.Error("Render() succeeded without README markers")
+	}
+}
+
+func releaseConfig(t *testing.T, m *repo.Manifest) []byte {
+	t.Helper()
+	in := `{"$schema": "x", "tag-separator": "/", "packages": {"gone": {"component": "gone"}}}`
+	out, err := gen.ReleaseConfig([]byte(in), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestReleaseConfigInvalidJSON(t *testing.T) {
+	t.Parallel()
+	if _, err := gen.ReleaseConfig([]byte("{"), manifest()); err == nil {
+		t.Error("ReleaseConfig accepted invalid JSON")
 	}
 }

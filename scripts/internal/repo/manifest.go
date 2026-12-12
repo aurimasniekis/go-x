@@ -44,6 +44,8 @@ type Module struct {
 	// Allow lists the feature modules this feature module may import.
 	// Each entry needs a justification in the pull request that adds it.
 	Allow []string `json:"allow,omitempty"`
+	// Owners overrides the manifest's default code owners for this module.
+	Owners []string `json:"owners,omitempty"`
 }
 
 // Manifest is the parsed modules.json.
@@ -52,6 +54,9 @@ type Manifest struct {
 	Root string `json:"root"`
 	// Go is the go directive every library module declares, e.g. 1.27.0.
 	Go string `json:"go"`
+	// Owners are the default code owners (@user or @org/team) of every
+	// module, written to .github/CODEOWNERS.
+	Owners []string `json:"owners"`
 	// Modules are the library modules, sorted by name.
 	Modules []Module `json:"modules"`
 	// Tooling lists slash-separated directories (path.Match patterns) that
@@ -159,6 +164,14 @@ func (m *Manifest) IsTooling(dir string) bool {
 	return false
 }
 
+// OwnersOf returns the code owners of the named module.
+func (m *Manifest) OwnersOf(mod Module) []string {
+	if len(mod.Owners) > 0 {
+		return mod.Owners
+	}
+	return m.Owners
+}
+
 // GitHubURL returns the https URL of the repository on GitHub, derived from
 // the root import path.
 func (m *Manifest) GitHubURL() string { return "https://" + m.Root }
@@ -176,6 +189,14 @@ func (m *Manifest) Validate() []string {
 	}
 	if !version.IsValid("go" + m.Go) {
 		problems = append(problems, fmt.Sprintf("manifest: go %q is not a valid Go version", m.Go))
+	}
+	if len(m.Owners) == 0 {
+		problems = append(problems, "manifest: owners is empty")
+	}
+	for _, o := range m.Owners {
+		if !strings.HasPrefix(o, "@") {
+			problems = append(problems, fmt.Sprintf("manifest: owner %q must start with @", o))
+		}
 	}
 	seen := make(map[string]bool, len(m.Modules))
 	for i, mod := range m.Modules {
@@ -196,6 +217,11 @@ func (m *Manifest) Validate() []string {
 		}
 		if strings.TrimSpace(mod.Description) == "" {
 			problems = append(problems, fmt.Sprintf("manifest: module %q has no description", mod.Name))
+		}
+		for _, o := range mod.Owners {
+			if !strings.HasPrefix(o, "@") {
+				problems = append(problems, fmt.Sprintf("manifest: module %q owner %q must start with @", mod.Name, o))
+			}
 		}
 		if mod.Tier == Foundation && len(mod.Allow) > 0 {
 			problems = append(problems, fmt.Sprintf("manifest: foundation module %q cannot allow feature imports", mod.Name))

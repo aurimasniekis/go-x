@@ -170,6 +170,46 @@ func TestCheck(t *testing.T) {
 			want: []string{"dependency cycle between modules: ulid -> clock -> ulid"},
 		},
 		{
+			name: "release-please tag format",
+			mutate: func(f *repotest.Fixture) {
+				f.Write("release-please-config.json", `{"release-type": "go", "include-component-in-tag": false, "include-v-in-tag": true, "packages": {}}`)
+			},
+			want: []string{
+				`release-please-config.json: "include-component-in-tag" must be true so tags are <module>/vX.Y.Z`,
+				`release-please-config.json: "tag-separator" must be / so tags are <module>/vX.Y.Z`,
+			},
+		},
+		{
+			name: "release-please package overrides",
+			mutate: func(f *repotest.Fixture) {
+				f.Write("release-please-config.json", `{"release-type": "go", "include-component-in-tag": true, "include-v-in-tag": true, "tag-separator": "/",
+					"packages": {"web": {"component": "www", "tag-separator": "-"}, "ghost": {"component": "ghost"}}}`)
+			},
+			want: []string{
+				`release-please-config.json: package "ghost" is not a module in the manifest (run ` + "`make gen`" + `)`,
+				`release-please-config.json: package "web" must have component "web"`,
+				`release-please-config.json: package "web" must not override "tag-separator"`,
+			},
+		},
+		{
+			name: "release-please manifest",
+			mutate: func(f *repotest.Fixture) {
+				f.Write(".release-please-manifest.json", `{"ulid": "0.1.0", "web": "v1.0.0", "ghost": "1.0.0"}`)
+			},
+			want: []string{
+				`.release-please-manifest.json: "ghost" is not a module in the manifest`,
+				`.release-please-manifest.json: "web" has invalid version "v1.0.0" (want X.Y.Z without v)`,
+			},
+		},
+		{
+			name: "release-please files missing or invalid",
+			mutate: func(f *repotest.Fixture) {
+				f.Write("release-please-config.json", "{")
+				f.Git("rm", "-q", ".release-please-manifest.json")
+			},
+			want: []string{"release-please-config.json: unexpected end of JSON input"},
+		},
+		{
 			name: "manifest problems are included",
 			mutate: func(f *repotest.Fixture) {
 				f.Manifest.Modules[3].Description = ""

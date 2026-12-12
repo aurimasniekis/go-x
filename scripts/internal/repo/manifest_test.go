@@ -51,8 +51,9 @@ func TestManifestValidate(t *testing.T) {
 	t.Parallel()
 	valid := func() repo.Manifest {
 		return repo.Manifest{
-			Root: "example.com/x",
-			Go:   "1.27.0",
+			Root:   "example.com/x",
+			Go:     "1.27.0",
+			Owners: []string{"@o"},
 			Modules: []repo.Module{
 				{Name: "auth", Tier: repo.Feature, Description: "Auth.", Allow: []string{"web"}},
 				{Name: "ulid", Tier: repo.Foundation, Description: "IDs."},
@@ -81,6 +82,11 @@ func TestManifestValidate(t *testing.T) {
 		}},
 		{"unsorted", func(m *repo.Manifest) { m.Modules[0], m.Modules[1] = m.Modules[1], m.Modules[0] }, []string{
 			`manifest: modules must be sorted by name ("ulid" before "auth")`,
+		}},
+		{"no owners", func(m *repo.Manifest) { m.Owners = nil }, []string{"manifest: owners is empty"}},
+		{"bad owners", func(m *repo.Manifest) { m.Owners = []string{"o"}; m.Modules[1].Owners = []string{"team"} }, []string{
+			`manifest: owner "o" must start with @`,
+			`manifest: module "ulid" owner "team" must start with @`,
 		}},
 		{"bad tier", func(m *repo.Manifest) { m.Modules[1].Tier = "core" }, []string{`manifest: module "ulid" has unknown tier "core"`}},
 		{"no description", func(m *repo.Manifest) { m.Modules[1].Description = " " }, []string{`manifest: module "ulid" has no description`}},

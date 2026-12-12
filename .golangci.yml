@@ -123,9 +123,10 @@ linters:
     gosec:
       excludes:
         - G104 # unhandled errors: errcheck already reports these
-        - G115 # integer conversions: deliberate truncation (byte(x >> 8)) is
-               # the idiom in encoders and hashing, and the check cannot see
-               # range guards; review catches real narrowing bugs
+        # G115 (integer conversions): deliberate truncation such as
+        # byte(x >> 8) is the idiom in encoders and hashing, and the check
+        # cannot see range guards; review catches real narrowing bugs.
+        - G115
     revive:
       rules:
         - name: exported
