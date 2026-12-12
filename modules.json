@@ -16,6 +16,11 @@
       "description": "Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters."
     },
     {
+      "name": "herdr/core",
+      "tier": "foundation",
+      "description": "Client for herdr-core (hc): terminals, attach streams, events, files, documents and machines over its JSON-RPC protocol."
+    },
+    {
       "name": "hostexec",
       "tier": "foundation",
       "description": "Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries."
