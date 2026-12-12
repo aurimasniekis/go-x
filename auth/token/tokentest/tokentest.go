@@ -314,11 +314,10 @@ func (s suite[S]) revokeAgain(t *testing.T) {
 	}
 }
 
-// concurrent runs Touch, Insert and Revoke from many goroutines. It is
-// meant for the race detector and for stores that read and then write:
-// a duplicate digest or ID must be accepted exactly once, and a record's
-// last use must be one complete write (time and address of the same
-// call), never a mix.
+// concurrent runs Touch, Insert and List from many goroutines. It is meant for
+// the race detector and for stores that read and then write: a duplicate
+// digest or ID must be accepted exactly once, and a record's last use must
+// be one complete write (time and address of the same call), never a mix.
 func (s suite[S]) concurrent(t *testing.T) {
 	t.Helper()
 	const n = 16

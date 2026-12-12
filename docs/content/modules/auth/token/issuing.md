@@ -86,13 +86,16 @@ child:
 - cannot expire after the parent, and cannot be "never expires" under a
   parent that expires. With a zero `TTL` the default lifetime is cut back
   to the parent's expiry instead of refused; an explicit `TTL` that would
-  outlive the parent is refused. Expiries are compared at whole seconds;
+  outlive the parent is refused. The clamped lifetime can be shorter than
+  the minimum TTL bound. Expiries are compared at whole seconds, so a child
+  may outlive its parent by less than one second;
 - is checked again after it is stored: if the parent was revoked in the
   meantime, the new token is revoked and `Issue` returns
   `ErrInvalidParent`;
 - inherits the parent's CIDRs when it has none, and may only narrow them;
 - is revoked whenever the parent (or any ancestor) is revoked, and
-  `Authenticate` refuses it while any ancestor is revoked.
+  `Authenticate` refuses it while any ancestor is revoked. That check
+  costs one store `Get` per ancestor level.
 
 Scope narrowing is an application rule. Set it once with
 `WithScopeCheck`; it gets the parent record and the requested scope, and

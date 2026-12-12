@@ -443,6 +443,44 @@ func TestOwnerCheck(t *testing.T) {
 	}
 }
 
+func TestOwnerCheckAppliesToChildren(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	disabled := false
+	e := newEnv(t, token.WithOwnerCheck(func(context.Context, string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if disabled {
+			return errTest
+		}
+		return nil
+	}))
+	_, parent := e.issue(t, token.IssueInput[testScope]{OwnerID: "alice"})
+	raw, child := e.issue(t, token.IssueInput[testScope]{ParentID: parent.ID})
+	if _, err := e.m.Authenticate(t.Context(), raw, netip.Addr{}); err != nil {
+		t.Fatalf("Authenticate = %v", err)
+	}
+	mu.Lock()
+	disabled = true
+	mu.Unlock()
+	if _, err := e.m.Authenticate(t.Context(), raw, netip.Addr{}); err != token.ErrInvalid { //nolint:errorlint // ErrInvalid is returned unwrapped by contract
+		t.Errorf("child of a refused owner = %v, want ErrInvalid", err)
+	}
+	if ev := e.audit.last(t); ev.Reason != token.ReasonOwner || !errors.Is(ev.Err, errTest) || ev.TokenID != child.ID {
+		t.Errorf("audit = %+v", ev)
+	}
+	// Other refusals still apply to children.
+	mu.Lock()
+	disabled = false
+	mu.Unlock()
+	if err := e.m.Revoke(t.Context(), parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.m.Authenticate(t.Context(), raw, netip.Addr{}); err != token.ErrInvalid { //nolint:errorlint // ErrInvalid is returned unwrapped by contract
+		t.Errorf("child of a revoked parent = %v, want ErrInvalid", err)
+	}
+}
+
 // TestAuthenticateUniformError checks every refusal returns the same
 // error value and text, with the cause only in the audit event.
 func TestAuthenticateUniformError(t *testing.T) {

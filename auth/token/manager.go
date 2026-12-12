@@ -220,7 +220,10 @@ func (m *Manager[S]) expiry(now time.Time, ttl time.Duration, never bool) (time.
 // empty.
 //
 // With clamp set (the caller asked for the default TTL) an expiry past
-// the parent's is cut back to the parent's instead of refused.
+// the parent's is cut back to the parent's instead of refused. A clamped
+// expiry can therefore be shorter than the manager's minimum TTL. Expiries
+// are compared at whole seconds, so a child may outlive its parent by less
+// than one second.
 func (m *Manager[S]) underParent(ctx context.Context, now time.Time, rec *Record[S], clamp bool) error {
 	parent, err := m.store.Get(ctx, rec.ParentID)
 	switch {
@@ -338,7 +341,8 @@ func (m *Manager[S]) Authenticate(ctx context.Context, raw string, ip netip.Addr
 		ev.Reason = ReasonExpired
 	case !rec.AllowsAddr(ip):
 		ev.Reason = ReasonAddress
-	case rec.ParentID != "":
+	}
+	if ev.Reason == "" && rec.ParentID != "" {
 		// Defense in depth: a child stored during a race with its
 		// parent's revocation must not keep working.
 		switch err := m.ancestorsActive(ctx, rec.ParentID); {
@@ -347,7 +351,8 @@ func (m *Manager[S]) Authenticate(ctx context.Context, raw string, ip netip.Addr
 		case err != nil:
 			return Record[S]{}, err
 		}
-	case m.ownerCheck != nil && rec.OwnerID != "":
+	}
+	if ev.Reason == "" && m.ownerCheck != nil && rec.OwnerID != "" {
 		if err := m.ownerCheck(ctx, rec.OwnerID); err != nil {
 			ev.Reason, ev.Err = ReasonOwner, err
 		}
