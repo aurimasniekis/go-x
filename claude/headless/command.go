@@ -39,6 +39,9 @@ func (c *config) validate() error {
 	if len(c.errs) > 0 {
 		return c.errs[0]
 	}
+	if c.permission != nil && c.permissionPromptTool != "" {
+		return fmt.Errorf("%w: WithPermissionHandler and WithPermissionPromptTool", ErrInvalidOption)
+	}
 	if c.continueLast && c.resume != "" {
 		return fmt.Errorf("%w: WithContinue and WithResume", ErrInvalidOption)
 	}
@@ -71,6 +74,9 @@ func (c *config) command() (Command, error) {
 	a.optional("--allowedTools", strings.Join(c.allowedTools, ","))
 	a.optional("--disallowedTools", strings.Join(c.disallowedTools, ","))
 	a.optional("--permission-mode", string(c.permissionMode))
+	if c.permission != nil {
+		a.value("--permission-prompt-tool", "stdio")
+	}
 	a.optional("--permission-prompt-tool", c.permissionPromptTool)
 	a.optional("--permission-prompts", string(c.permissionPrompts))
 	a.flag("--restricted", c.restricted)
@@ -183,10 +189,10 @@ func (c *config) command() (Command, error) {
 	}, nil
 }
 
-// mcpConfigJSON returns the --mcp-config value for WithMCPServers, or
-// nothing.
+// mcpConfigJSON returns the --mcp-config value for WithMCPServers and
+// WithSDKMCPServer, or nothing.
 func (c *config) mcpConfigJSON() ([]string, error) {
-	servers := map[string]any{}
+	servers := c.sdkServerConfigs()
 	for name, s := range c.mcpServers {
 		servers[name] = s
 	}

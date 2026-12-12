@@ -86,6 +86,14 @@ func (s *Session) reply(id string, resp any, err error) {
 }
 
 // answer computes the response to a control request from the CLI.
-func (s *Session) answer(_ context.Context, subtype string, _ json.RawMessage) (any, error) {
+func (s *Session) answer(ctx context.Context, subtype string, raw json.RawMessage) (any, error) {
+	switch subtype {
+	case "can_use_tool":
+		return s.answerPermission(ctx, raw)
+	case "hook_callback":
+		return s.answerHook(ctx, raw)
+	case "mcp_message":
+		return s.answerMCP(ctx, raw)
+	}
 	return nil, fmt.Errorf("%w %q", errUnsupportedRequest, subtype)
 }

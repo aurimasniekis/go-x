@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/aurimasniekis/go-x/hostexec"
@@ -22,6 +24,10 @@ type Client struct {
 	mu       sync.Mutex
 	versions map[versionKey]Version
 }
+
+// sessionStateEnv makes the CLI report session state changes, marked
+// sdk_host_only, as the official SDKs ask it to.
+const sessionStateEnv = "CLAUDE_CODE_SDK_READS_SESSION_STATE"
 
 // versionKey identifies the CLI whose version was cached.
 type versionKey struct {
@@ -127,6 +133,13 @@ func (c *Client) Query(ctx context.Context, prompt string, opts ...Option) iter.
 // start resolves options, checks the version and starts a session.
 func (c *Client) start(ctx context.Context, opts []Option, oneShot bool) (*Session, error) {
 	cfg := c.config(opts)
+	if oneShot && cfg.hasCallbacks() && !slices.ContainsFunc(cfg.env, func(kv string) bool {
+		return strings.HasPrefix(kv, sessionStateEnv+"=")
+	}) {
+		// Ask for session state events, so that input stays open until the
+		// CLI is idle and callbacks of background work can be answered.
+		cfg.env = append(cfg.env, sessionStateEnv+"=1")
+	}
 	cmd, err := cfg.command()
 	if err != nil {
 		return nil, err

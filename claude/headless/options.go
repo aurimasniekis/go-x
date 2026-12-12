@@ -130,6 +130,11 @@ type config struct {
 	debugFile   string
 	init        bool
 	maintenance bool
+
+	// callbacks
+	permission PermissionFunc
+	hooks      []hookRegistration
+	sdkServers map[string]MCPHandler
 }
 
 // newConfig applies opts to the defaults.
@@ -180,7 +185,7 @@ func (c *config) dropEnv(name string) {
 // hasCallbacks reports whether the CLI may send requests that need an
 // answer: permission prompts, hooks or SDK MCP servers.
 func (c *config) hasCallbacks() bool {
-	return false
+	return c.permission != nil || len(c.hooks) > 0 || len(c.sdkServers) > 0
 }
 
 // --- process options ---

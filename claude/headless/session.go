@@ -679,6 +679,9 @@ func (s *Session) initialize(ctx context.Context) error {
 // initializePayload returns the fields of the initialize request.
 func (s *Session) initializePayload() map[string]any {
 	p := map[string]any{}
+	if hooks := s.cfg.hooksPayload(); hooks != nil {
+		p["hooks"] = hooks
+	}
 	if len(s.cfg.agents) > 0 {
 		p["agents"] = s.cfg.agents
 	}
