@@ -36,13 +36,17 @@ FUZZTIME  ?= 30s
 TESTFLAGS ?=
 
 # each runs $(2) inside every selected module directory ($$m is its name).
-# MODULE=<name>[,<name>] narrows the selection; unknown names fail.
+# MODULE=<name>[,<name>] narrows the selection; unknown names fail. Every
+# module runs even when an earlier one fails; the target then fails and
+# names them (a plain for loop would only report the last module's status).
 define each
-	@mods="$$($(GOX) modules $(if $(MODULE),--only $(MODULE)))"; \
+	@mods="$$($(GOX) modules $(if $(MODULE),--only $(MODULE)))" || exit 1; \
+	failed=""; \
 	for m in $$mods; do \
 		echo "==> $(1) $$m"; \
-		(cd "$(ROOT)/$$m" && $(2)); \
-	done
+		(cd "$(ROOT)/$$m" && $(2)) || failed="$$failed $$m"; \
+	done; \
+	if [ -n "$$failed" ]; then echo "$(1) failed in:$$failed" >&2; exit 1; fi
 endef
 
 # Linters run outside Go: pinned here and fetched on demand.
@@ -101,7 +105,7 @@ fuzz: $(GOX) $(WORK_DEP) ## Run every fuzz target for FUZZTIME (default 30s) eac
 	$(call each,fuzz,for pkg in $$($(GOWORK_ENV) go list ./...); do \
 		for fn in $$($(GOWORK_ENV) go test -list '^Fuzz' "$$pkg" | grep '^Fuzz' || true); do \
 			echo "--> $$pkg $$fn"; \
-			$(GOWORK_ENV) go test -run='^$$' -fuzz="^$$fn$$" -fuzztime=$(FUZZTIME) "$$pkg"; \
+			$(GOWORK_ENV) go test -run='^$$' -fuzz="^$$fn$$" -fuzztime=$(FUZZTIME) "$$pkg" || exit 1; \
 		done; \
 	done)
 
