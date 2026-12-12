@@ -1,0 +1,82 @@
+---
+title: Address rules
+weight: 20
+summary: "Every address range the policy blocks, which ones AllowPrivate and AllowPrefixes allow, and how mapped, NAT64, 6to4 and zoned IPv6 addresses are judged."
+---
+
+`Policy.CheckAddr` sorts every address into one of three groups:
+
+- **public**: always allowed;
+- **non-public**: blocked unless `AllowPrivate` is set;
+- **never**: blocked even with `AllowPrivate`, because no service is
+  reachable there or because it would reach the local host by surprise.
+
+An address inside one of `AllowPrefixes` is always allowed, whatever its
+group. The same rules apply in `CheckURL` to IP-literal hosts and in the
+client from `Policy.Client` to every address a host name resolves to.
+
+## IPv4
+
+| Range | Meaning | Group |
+| ----- | ------- | ----- |
+| `0.0.0.0/8` | unspecified, "this network" | never |
+| `224.0.0.0/4` | multicast | never |
+| `240.0.0.0/4` | reserved, and broadcast `255.255.255.255` | never |
+| `127.0.0.0/8` | loopback | non-public |
+| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` | private (RFC 1918) | non-public |
+| `169.254.0.0/16` | link-local, including cloud metadata services | non-public |
+| `100.64.0.0/10` | shared address space (carrier-grade NAT) | non-public |
+| `192.0.0.0/24` | IETF protocol assignments | non-public |
+| `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` | documentation | non-public |
+| `198.18.0.0/15` | benchmarking | non-public |
+| `192.88.99.0/24` | 6to4 relay anycast (deprecated) | non-public |
+| everything else | | public |
+
+## IPv6
+
+Only global unicast (`2000::/3`) can be public. Within it, the
+special-purpose ranges below are blocked too.
+
+| Range | Meaning | Group |
+| ----- | ------- | ----- |
+| `::` | unspecified | never |
+| `ff00::/8` | multicast | never |
+| `::1` | loopback | non-public |
+| `::ffff:0:0/96` | IPv4-mapped | the IPv4 address's group |
+| `64:ff9b::/96` | NAT64 well-known prefix | the embedded IPv4 address's group |
+| `2002::/16` | 6to4 | the embedded IPv4 address's group |
+| `64:ff9b:1::/48` | NAT64 local use | non-public |
+| `::/96` | IPv4-compatible (deprecated) | non-public |
+| `fe80::/10` | link-local | non-public |
+| `fec0::/10` | site-local (deprecated) | non-public |
+| `fc00::/7` | unique local | non-public |
+| `100::/64` | discard-only | non-public |
+| `2001::/32` | Teredo | non-public |
+| `2001:2::/48` | benchmarking | non-public |
+| `2001:10::/28`, `2001:20::/28` | ORCHID | non-public |
+| `2001:db8::/32`, `3fff::/20` | documentation | non-public |
+| anything else outside `2000::/3` | not global unicast | non-public |
+| everything else | | public |
+
+## Disguised addresses
+
+- **IPv4-mapped** `::ffff:127.0.0.1` is checked as `127.0.0.1`.
+- **NAT64** `64:ff9b::a9fe:a9fe` is checked as `169.254.169.254`: on a
+  network with a NAT64 gateway it reaches exactly that address.
+- **6to4** `2002:0a00:0001::1` is checked as `10.0.0.1`.
+- **Zones** are ignored: `fe80::1%eth0` is checked as `fe80::1`.
+
+`AllowPrefixes` matches both the address as given and its IPv4 form, so
+`10.0.5.20/32` also allows `::ffff:10.0.5.20`.
+
+## Error messages
+
+A blocked address returns an error that wraps `ErrBlockedAddress` and
+names the address and the reason:
+
+```text
+netpolicy: blocked address: 64:ff9b::a9fe:a9fe is NAT64 of 169.254.169.254, link-local
+```
+
+Log it, but return a generic message to untrusted callers: see the
+[threat model](threat-model.md).
