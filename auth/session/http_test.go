@@ -203,6 +203,30 @@ func TestMiddleware(t *testing.T) {
 	}
 }
 
+func TestMiddlewareBadCSRFDoesNotTouch(t *testing.T) {
+	t.Parallel()
+	const origin = "https://app.example.com"
+	e := newEnv(t)
+	tok, _ := e.create(t, session.CreateInput{})
+	h := e.m.Middleware(session.MiddlewareConfig{Cookie: session.Cookie{Name: "acme_session", Secure: true}, Origin: origin})(http.HandlerFunc(echo))
+	e.clock.Advance(10 * time.Minute)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+	req.Header.Set("Origin", origin)
+	req.Header.Set("Cookie", "__Host-acme_session="+tok)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 403 {
+		t.Fatalf("status %d, want 403", rec.Code)
+	}
+	got, err := e.m.List(t.Context(), "alice")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("List = %v, %v", got, err)
+	}
+	if !got[0].LastSeenAt.Equal(t0) {
+		t.Errorf("LastSeenAt = %v after a refused request, want %v", got[0].LastSeenAt, t0)
+	}
+}
+
 func TestMiddlewareOptions(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

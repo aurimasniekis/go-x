@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 		{"NotFound", notFound},
 		{"Touch", touch},
 		{"Revoke", revoke},
+		{"RevokeConcurrent", revokeConcurrent},
 		{"RevokeID", revokeID},
 		{"RevokeUser", revokeUser},
 		{"List", list},
@@ -210,12 +212,44 @@ func revoke(t *testing.T, st session.Store) {
 	if err := st.Revoke(t.Context(), digest(1), "logout", first); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
-	if err := st.Revoke(t.Context(), digest(1), "again", first.Add(time.Minute)); err != nil {
-		t.Fatalf("Revoke(revoked) = %v, want nil", err)
+	if err := st.Revoke(t.Context(), digest(1), "again", first.Add(time.Minute)); !errors.Is(err, session.ErrRevoked) {
+		t.Fatalf("Revoke(revoked) = %v, want ErrRevoked", err)
 	}
 	got := get(t, st, 1)
 	if !got.RevokedAt.Equal(first) || got.RevokeReason != "logout" {
 		t.Errorf("after two revocations: RevokedAt %v, RevokeReason %q; want %v, %q", got.RevokedAt, got.RevokeReason, first, "logout")
+	}
+}
+
+// revokeConcurrent checks that of many simultaneous Revoke calls on one
+// session exactly one succeeds and the others report ErrRevoked.
+func revokeConcurrent(t *testing.T, st session.Store) {
+	t.Helper()
+	create(t, st, 1, "alice")
+	const n = 16
+	at := base().Add(time.Hour)
+	start := make(chan struct{})
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			<-start
+			errs[i] = st.Revoke(context.Background(), digest(1), fmt.Sprintf("r%d", i), at)
+		})
+	}
+	close(start)
+	wg.Wait()
+	wins := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			wins++
+		case !errors.Is(err, session.ErrRevoked):
+			t.Errorf("concurrent Revoke = %v, want nil or ErrRevoked", err)
+		}
+	}
+	if wins != 1 {
+		t.Errorf("%d concurrent Revoke calls succeeded, want exactly 1", wins)
 	}
 }
 
@@ -395,6 +429,12 @@ func canceled(t *testing.T, st session.Store) {
 	}
 	if err := st.Revoke(ctx, digest(1), "logout", at); err == nil {
 		t.Error("Revoke with a canceled context succeeded")
+	}
+	if err := st.RevokeID(ctx, "alice", "ses001", "logout", at); err == nil {
+		t.Error("RevokeID with a canceled context succeeded")
+	}
+	if _, err := st.RevokeUser(ctx, "alice", "", "logout", at); err == nil {
+		t.Error("RevokeUser with a canceled context succeeded")
 	}
 	if _, err := st.List(ctx, "alice"); err == nil {
 		t.Error("List with a canceled context succeeded")

@@ -184,9 +184,21 @@ func (m *Manager) store(ctx context.Context, s Session) (string, Session, error)
 // server error rather than signing the user out. A failed touch does
 // not fail the call; it goes to the audit hook as [EventTouchFailed].
 func (m *Manager) Authenticate(ctx context.Context, token string) (Session, error) {
+	return m.authenticate(ctx, token, nil)
+}
+
+// authenticate is [Manager.Authenticate] with an optional extra check
+// that runs after the session is validated and before it is touched, so
+// that a refused request does not extend the session.
+func (m *Manager) authenticate(ctx context.Context, token string, verify func(Session) error) (Session, error) {
 	s, digest, err := m.check(ctx, token)
 	if err != nil {
 		return Session{}, err
+	}
+	if verify != nil {
+		if err := verify(s); err != nil {
+			return Session{}, err
+		}
 	}
 	now := m.clock()
 	if now.Sub(s.LastSeenAt) >= m.touchEvery {
@@ -282,9 +294,10 @@ func (m *Manager) Deadline(s Session) time.Time {
 // them, and keeps its absolute lifetime unless in.Reauthenticated.
 //
 // The old session is revoked before the new one is stored, so a failure
-// in between signs the user out rather than leaving two sessions. It
-// returns [ErrUnauthorized] like [Manager.Validate], and store errors
-// wrapped.
+// in between signs the user out rather than leaving two sessions. When
+// several calls rotate the same token at once exactly one wins; the
+// others get [ErrUnauthorized] and create no session. It returns
+// [ErrUnauthorized] like [Manager.Validate], and store errors wrapped.
 func (m *Manager) Rotate(ctx context.Context, token string, in RotateInput) (string, Session, error) {
 	old, digest, err := m.check(ctx, token)
 	if err != nil {
@@ -319,6 +332,11 @@ func (m *Manager) Rotate(ctx context.Context, token string, in RotateInput) (str
 		s.Data = maps.Clone(in.Data)
 	}
 	if err := m.st.Revoke(ctx, digest, ReasonRotated, now); err != nil {
+		if errors.Is(err, ErrRevoked) || errors.Is(err, ErrNotFound) {
+			// A concurrent call revoked or rotated the token first.
+			m.reject(ctx, ReasonRevoked, &old)
+			return "", Session{}, ErrUnauthorized
+		}
 		return "", Session{}, fmt.Errorf("session: revoke: %w", err)
 	}
 	newToken, s, err := m.store(ctx, s)
@@ -356,7 +374,11 @@ func (m *Manager) Revoke(ctx context.Context, token, reason string) error {
 			return nil
 		}
 		now := m.clock()
-		if err := m.st.Revoke(ctx, d, reason, now); err != nil && !errors.Is(err, ErrNotFound) {
+		err = m.st.Revoke(ctx, d, reason, now)
+		if errors.Is(err, ErrRevoked) || errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
 			return fmt.Errorf("session: revoke: %w", err)
 		}
 		m.emit(ctx, Event{Type: EventRevoked, At: now, SessionID: s.ID, UserID: s.UserID, Detail: reason})
@@ -408,7 +430,7 @@ func (m *Manager) List(ctx context.Context, userID string) ([]Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("session: list: %w", err)
 	}
-	out := all[:0]
+	out := make([]Session, 0, len(all))
 	for i := range all {
 		if m.refusal(&all[i]) == "" {
 			out = append(out, all[i])

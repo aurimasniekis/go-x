@@ -149,9 +149,11 @@ type Store interface {
 	// has the digest.
 	Touch(ctx context.Context, digest []byte, at time.Time) error
 	// Revoke sets RevokedAt and RevokeReason of the session stored under
-	// digest. A session already revoked keeps its first revocation and
-	// Revoke returns nil. It returns an error wrapping [ErrNotFound] when
-	// no session has the digest.
+	// digest, as one atomic conditional update (SQL: WHERE revoked_at IS
+	// NULL). A session already revoked keeps its first revocation and
+	// Revoke returns an error wrapping [ErrRevoked], so that exactly one
+	// of several concurrent calls succeeds. It returns an error wrapping
+	// [ErrNotFound] when no session has the digest.
 	Revoke(ctx context.Context, digest []byte, reason string, at time.Time) error
 	// RevokeID revokes the session with the given ID if it belongs to
 	// userID, like Revoke. It returns an error wrapping [ErrNotFound]

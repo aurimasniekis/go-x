@@ -77,18 +77,22 @@ func (m *Manager) Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handl
 				next.ServeHTTP(w, r)
 				return
 			}
-			s, err := m.Authenticate(r.Context(), token)
+			s, err := m.authenticate(r.Context(), token, func(s Session) error {
+				if unsafe && !m.VerifyCSRF(s, r.Header.Get(cfg.CSRFHeader)) {
+					return ErrCSRF
+				}
+				return nil
+			})
 			switch {
+			case errors.Is(err, ErrCSRF):
+				cfg.OnError(w, r, ErrCSRF)
+				return
 			case errors.Is(err, ErrUnauthorized):
 				http.SetCookie(w, cfg.Cookie.Clear())
 				next.ServeHTTP(w, r)
 				return
 			case err != nil:
 				cfg.OnError(w, r, err)
-				return
-			}
-			if unsafe && !m.VerifyCSRF(s, r.Header.Get(cfg.CSRFHeader)) {
-				cfg.OnError(w, r, ErrCSRF)
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(NewContext(r.Context(), s)))

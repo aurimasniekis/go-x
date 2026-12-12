@@ -112,7 +112,9 @@ func (st *MemoryStore) Revoke(ctx context.Context, digest []byte, reason string,
 	if i < 0 {
 		return ErrNotFound
 	}
-	st.revoke(i, reason, at)
+	if !st.revoke(i, reason, at) {
+		return ErrRevoked
+	}
 	return nil
 }
 

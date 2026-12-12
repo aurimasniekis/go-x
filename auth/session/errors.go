@@ -31,6 +31,12 @@ var (
 	// return it from [Store.ByDigest], [Store.Touch], [Store.Revoke] and
 	// [Store.RevokeID]; [Manager.RevokeID] passes it on.
 	ErrNotFound = errors.New("session: not found")
+	// ErrRevoked means [Store.Revoke] found the session already revoked,
+	// so this call did not revoke it. Exactly one of several concurrent
+	// revocations of a session gets nil; the others get an error
+	// wrapping ErrRevoked. [Manager.Rotate] relies on it to have one
+	// winner.
+	ErrRevoked = errors.New("session: already revoked")
 	// ErrDuplicate means [Store.Create] was given a session whose ID or
 	// digest is already stored.
 	ErrDuplicate = errors.New("session: duplicate session")

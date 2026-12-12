@@ -50,10 +50,15 @@ session.
 - **Touch** moves `last_seen_at` forward only:
   `UPDATE ... SET last_seen_at = greatest(last_seen_at, $2) WHERE digest = $1`.
   No row: `ErrNotFound`.
-- **Revoke** and **RevokeID** keep the first revocation:
+- **Revoke** keeps the first revocation, atomically:
   `UPDATE ... SET revoked_at = $3, revoke_reason = $2 WHERE digest = $1 AND revoked_at IS NULL`.
-  They return `ErrNotFound` only when there is no such session at all
-  (for `RevokeID`: no session with that ID belonging to that user).
+  When no row changed, return an error wrapping `session.ErrRevoked` if
+  the session exists and `ErrNotFound` if it does not. Of several
+  concurrent calls exactly one may succeed: `Manager.Rotate` relies on
+  it so that a token yields one new session, not two.
+- **RevokeID** keeps the first revocation the same way but returns nil
+  when the session is already revoked; it returns `ErrNotFound` only
+  when no session with that ID belongs to that user.
 - **RevokeUser** revokes the user's unrevoked sessions except one ID and
   returns how many rows changed.
 - **List** returns the user's unrevoked sessions, expired ones included,
