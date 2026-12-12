@@ -20,10 +20,15 @@ const MaxPrefixLen = 63
 var (
 	// ErrInvalidPrefix means a prefix is empty, too long, or contains
 	// characters other than lowercase letters and digits after a leading
-	// letter, or an ID has no prefix at all.
+	// letter. When parsing, it means the text before the separator breaks
+	// these rules, as in "_01h..." (empty) or "USR_01h..." (upper case).
+	// Text with no separator at all is not a prefix error: it is parsed
+	// as a bare ULID.
 	ErrInvalidPrefix = errors.New("ulid: invalid prefix")
 	// ErrPrefixMismatch means an ID is well formed but has a different
-	// prefix than its kind requires.
+	// prefix than its kind requires. That includes a bare ULID, whose
+	// prefix is empty, given for a kind with a prefix, and a prefixed ID
+	// given for a kind without one.
 	ErrPrefixMismatch = errors.New("ulid: prefix mismatch")
 )
 
@@ -160,11 +165,17 @@ func MustParseID[K Kind](s string) ID[K] {
 
 // SplitID parses the text form of an ID of any kind into its prefix and
 // ULID. Text without a separator is parsed as a bare ULID with an empty
-// prefix. Use it where the kind is not known in advance, such as routing
-// by prefix; use [ParseID] otherwise.
+// prefix; when such text is longer than a ULID, the [ErrInvalidLength]
+// error says that no separator was found, which is the usual cause (a
+// typo such as "usr-01h..."). Use it where the kind is not known in
+// advance, such as routing by prefix; use [ParseID] otherwise.
 func SplitID(s string) (Prefix, ULID, error) {
 	prefix, rest, ok := strings.Cut(s, string(Separator))
 	if !ok {
+		if len(s) > EncodedLen {
+			return "", ULID{}, fmt.Errorf("%w: got %d characters with no %q separator, want a %d-character ULID or prefix%cULID",
+				ErrInvalidLength, len(s), Separator, EncodedLen, Separator)
+		}
 		u, err := Parse(s)
 		if err != nil {
 			return "", ULID{}, err
@@ -244,6 +255,11 @@ func (id *ID[K]) UnmarshalText(text []byte) error {
 
 // Scan implements [database/sql.Scanner]. It accepts the text form as a
 // string or []byte; NULL yields the zero ID.
+//
+// Unlike [ULID.Scan], it does not accept the 16 raw bytes of a binary
+// column: they do not carry the prefix, so the kind could not be checked.
+// For 16 bytes it returns an error wrapping [ErrInvalidLength] that says
+// so; scan such a column into a ULID and use [IDFrom].
 func (id *ID[K]) Scan(src any) error {
 	switch v := src.(type) {
 	case nil:
@@ -252,6 +268,10 @@ func (id *ID[K]) Scan(src any) error {
 	case string:
 		return id.UnmarshalText([]byte(v))
 	case []byte:
+		if len(v) == Len {
+			return fmt.Errorf("%w: got %d bytes, the binary form of a ULID; an ID scans only its text form, which carries the prefix (scan into a ULID and use IDFrom)",
+				ErrInvalidLength, Len)
+		}
 		return id.UnmarshalText(v)
 	default:
 		return fmt.Errorf("%w: %T", ErrScanType, src)

@@ -89,6 +89,7 @@ func TestSplitID(t *testing.T) {
 		{"uppercase ULID", "ord_01HF7YAT0004HMASW9NF6YY093", "ord", "01HF7YAT0004HMASW9NF6YY093", nil},
 		{"bare ULID", "01hf7yat0004hmasw9nf6yy093", "", "01HF7YAT0004HMASW9NF6YY093", nil},
 		{"no separator", "usr01hf7yat0004hmasw9nf6yy093", "", "", ulid.ErrInvalidLength},
+		{"wrong separator", "usr-01hf7yat0004hmasw9nf6yy093", "", "", ulid.ErrInvalidLength},
 		{"empty prefix", "_01hf7yat0004hmasw9nf6yy093", "", "", ulid.ErrInvalidPrefix},
 		{"uppercase prefix", "USR_01hf7yat0004hmasw9nf6yy093", "", "", ulid.ErrInvalidPrefix},
 		{"short ULID", "usr_01hf7yat0004hmasw9nf6yy09", "", "", ulid.ErrInvalidLength},
@@ -112,6 +113,36 @@ func TestSplitID(t *testing.T) {
 			}
 			if p != tt.wantPrefix || u.String() != tt.wantULID {
 				t.Errorf("SplitID(%q) = %q, %v; want %q, %s", tt.input, p, u, tt.wantPrefix, tt.wantULID)
+			}
+		})
+	}
+}
+
+// TestSplitIDLengthHint checks that text too long for a bare ULID and
+// without a separator names the missing separator, while other length
+// errors keep the plain message.
+func TestSplitIDLengthHint(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		input    string
+		wantHint bool
+	}{
+		{"wrong separator", "usr-01hf7yat0004hmasw9nf6yy093", true},
+		{"no separator", "usr01hf7yat0004hmasw9nf6yy093", true},
+		{"one character long", "01hf7yat0004hmasw9nf6yy0930", true},
+		{"short bare ULID", "01hf7yat0004hmasw9nf6yy09", false},
+		{"short after separator", "usr_01hf7yat0004hmasw9nf6yy09", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ulid.ParseID[userKind](tt.input)
+			if !errors.Is(err, ulid.ErrInvalidLength) {
+				t.Fatalf("ParseID(%q) error = %v, want ErrInvalidLength", tt.input, err)
+			}
+			if got := strings.Contains(err.Error(), "no '_' separator"); got != tt.wantHint {
+				t.Errorf("ParseID(%q) error = %q, separator hint %v, want %v", tt.input, err, got, tt.wantHint)
 			}
 		})
 	}
@@ -234,6 +265,42 @@ func TestIDJSON(t *testing.T) {
 	}
 }
 
+// binaryOf returns the 16 raw bytes of the ULID text s.
+func binaryOf(t *testing.T, s string) []byte {
+	t.Helper()
+	u := ulid.MustParse(s)
+	return u[:]
+}
+
+// TestIDScanBinary checks that ID.Scan rejects the 16-byte binary form,
+// which ULID.Scan accepts, with an error that says why.
+func TestIDScanBinary(t *testing.T) {
+	t.Parallel()
+	u := ulid.MustParse(userText[4:])
+	var back ulid.ULID
+	if err := back.Scan(u[:]); err != nil || back != u {
+		t.Fatalf("ULID.Scan(binary) = %v, %v; want %v", back, err, u)
+	}
+	for name, scan := range map[string]func([]byte) error{
+		"prefixed kind": func(b []byte) error { var id userID; return id.Scan(b) },
+		"kind without prefix": func(b []byte) error {
+			var id ulid.ID[eventKind]
+			return id.Scan(b)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := scan(u[:])
+			if !errors.Is(err, ulid.ErrInvalidLength) {
+				t.Fatalf("Scan(binary) error = %v, want ErrInvalidLength", err)
+			}
+			if !strings.Contains(err.Error(), "binary form") || !strings.Contains(err.Error(), "IDFrom") {
+				t.Errorf("Scan(binary) error = %q, want it to explain the binary form", err)
+			}
+		})
+	}
+}
+
 func TestIDSQL(t *testing.T) {
 	t.Parallel()
 	want := ulid.MustParseID[userKind](userText)
@@ -253,6 +320,7 @@ func TestIDSQL(t *testing.T) {
 		{"bad", "usr_", userID{}, ulid.ErrInvalidLength},
 		{"wrong kind", "ord_01hf7yat0004hmasw9nf6yy093", userID{}, ulid.ErrPrefixMismatch},
 		{"int", 7, userID{}, ulid.ErrScanType},
+		{"binary", binaryOf(t, userText[4:]), userID{}, ulid.ErrInvalidLength},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -47,7 +47,8 @@ An ID is a prefix, `_` and a ULID, or a bare ULID for a kind without a
 prefix. `ParseID[K]` and `SplitID` check it in this order:
 
 1. **Split** at the first `_`. Without one, the whole text is parsed as a
-   bare ULID with the empty prefix.
+   bare ULID with the empty prefix; text longer than 26 characters then
+   fails with `ErrInvalidLength`, and the message says no `_` was found.
 2. **Validate the prefix:** a lowercase letter, then up to 62 lowercase
    letters or digits.
 3. **Parse the ULID** after the separator, by the rules above.
@@ -58,9 +59,9 @@ The order explains some results that may surprise you:
 | Input to `ParseID[User]` | Error |
 | ------------------------ | ----- |
 | `USR_01hf7yat0004hmasw9nf6yy093` | `ErrInvalidPrefix`: prefixes are case-sensitive |
-| `usr-01hf7yat0004hmasw9nf6yy093` | `ErrInvalidLength`: no `_`, so the whole text is read as a ULID |
-| `01hf7yat0004hmasw9nf6yy093` | `ErrPrefixMismatch`: got `""`, want `"usr"` |
-| `_01hf7yat0004hmasw9nf6yy093` | `ErrInvalidPrefix`: the prefix is empty |
+| `usr-01hf7yat0004hmasw9nf6yy093` | `ErrInvalidLength`: no `_`, so the whole text is read as a ULID; the message names the missing separator |
+| `01hf7yat0004hmasw9nf6yy093` | `ErrPrefixMismatch`: a bare ULID has the empty prefix, so got `""`, want `"usr"` |
+| `_01hf7yat0004hmasw9nf6yy093` | `ErrInvalidPrefix`: there is a `_`, but the prefix before it is empty |
 | `usr_` | `ErrInvalidLength` |
 | `usr_01HF7YAT0004HMASW9NF6YY093` | none: the ULID part may be upper case |
 
@@ -71,11 +72,11 @@ All errors wrap one of these sentinels and add details, so compare with
 
 | Sentinel | Meaning | Returned by |
 | -------- | ------- | ----------- |
-| `ErrInvalidLength` | the ULID part is not 26 characters (or 16 bytes in binary) | every parser, `UnmarshalBinary`, `Scan` |
+| `ErrInvalidLength` | the ULID part is not 26 characters (or 16 bytes in binary); also `ID.Scan` of 16 raw bytes | every parser, `UnmarshalBinary`, `Scan` |
 | `ErrInvalidCharacters` | a character outside the alphabet | every parser, `Scan` |
 | `ErrOverflow` | the first ULID character is greater than `7` | every parser, `Scan` |
-| `ErrInvalidPrefix` | a prefix that breaks the prefix rules | `ParseID`, `SplitID`, `Prefix.Validate`, `ValidateKind`, `ID` decoding |
-| `ErrPrefixMismatch` | a well-formed ID of another kind | `ParseID`, `ID` decoding |
+| `ErrInvalidPrefix` | a prefix that breaks the prefix rules, such as an empty one before `_`; never text without `_` | `ParseID`, `SplitID`, `Prefix.Validate`, `ValidateKind`, `ID` decoding |
+| `ErrPrefixMismatch` | a well-formed ID of another kind, including a bare ULID for a kind with a prefix | `ParseID`, `ID` decoding |
 | `ErrScanType` | a database value that is neither text, bytes nor `NULL` | `Scan` |
 
 The messages name the problem, which makes them safe and useful to return
@@ -83,6 +84,8 @@ to a client:
 
 ```text
 ulid: invalid length: got 25 characters, want 26
+ulid: invalid length: got 30 characters with no '_' separator, want a 26-character ULID or prefix_ULID
+ulid: invalid length: got 16 bytes, the binary form of a ULID; an ID scans only its text form, which carries the prefix (scan into a ULID and use IDFrom)
 ulid: invalid characters: 'u' at position 25
 ulid: value overflows 128 bits: first character '8' is greater than '7'
 ulid: invalid prefix: "USR" must start with a lowercase letter
