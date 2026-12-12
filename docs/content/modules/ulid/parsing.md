@@ -47,7 +47,8 @@ An ID is a prefix, `_` and a ULID, or a bare ULID for a kind without a
 prefix. `ParseID[K]` and `SplitID` check it in this order:
 
 1. **Split** at the first `_`. Without one, the whole text is parsed as a
-   bare ULID with the empty prefix.
+   bare ULID with the empty prefix; text longer than 26 characters then
+   fails with `ErrInvalidLength`, and the message says no `_` was found.
 2. **Validate the prefix:** a lowercase letter, then up to 62 lowercase
    letters or digits.
 3. **Parse the ULID** after the separator, by the rules above.
@@ -58,7 +59,7 @@ The order explains some results that may surprise you:
 | Input to `ParseID[User]` | Error |
 | ------------------------ | ----- |
 | `USR_01hf7yat0004hmasw9nf6yy093` | `ErrInvalidPrefix`: prefixes are case-sensitive |
-| `usr-01hf7yat0004hmasw9nf6yy093` | `ErrInvalidLength`: no `_`, so the whole text is read as a ULID |
+| `usr-01hf7yat0004hmasw9nf6yy093` | `ErrInvalidLength`: no `_`, so the whole text is read as a ULID; the message names the missing separator |
 | `01hf7yat0004hmasw9nf6yy093` | `ErrPrefixMismatch`: a bare ULID has the empty prefix, so got `""`, want `"usr"` |
 | `_01hf7yat0004hmasw9nf6yy093` | `ErrInvalidPrefix`: there is a `_`, but the prefix before it is empty |
 | `usr_` | `ErrInvalidLength` |
@@ -83,6 +84,7 @@ to a client:
 
 ```text
 ulid: invalid length: got 25 characters, want 26
+ulid: invalid length: got 30 characters with no '_' separator, want a 26-character ULID or prefix_ULID
 ulid: invalid length: got 16 bytes, the binary form of a ULID; an ID scans only its text form, which carries the prefix (scan into a ULID and use IDFrom)
 ulid: invalid characters: 'u' at position 25
 ulid: value overflows 128 bits: first character '8' is greater than '7'

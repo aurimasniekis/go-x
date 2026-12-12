@@ -165,11 +165,17 @@ func MustParseID[K Kind](s string) ID[K] {
 
 // SplitID parses the text form of an ID of any kind into its prefix and
 // ULID. Text without a separator is parsed as a bare ULID with an empty
-// prefix. Use it where the kind is not known in advance, such as routing
-// by prefix; use [ParseID] otherwise.
+// prefix; when such text is longer than a ULID, the [ErrInvalidLength]
+// error says that no separator was found, which is the usual cause (a
+// typo such as "usr-01h..."). Use it where the kind is not known in
+// advance, such as routing by prefix; use [ParseID] otherwise.
 func SplitID(s string) (Prefix, ULID, error) {
 	prefix, rest, ok := strings.Cut(s, string(Separator))
 	if !ok {
+		if len(s) > EncodedLen {
+			return "", ULID{}, fmt.Errorf("%w: got %d characters with no %q separator, want a %d-character ULID or prefix%cULID",
+				ErrInvalidLength, len(s), Separator, EncodedLen, Separator)
+		}
 		u, err := Parse(s)
 		if err != nil {
 			return "", ULID{}, err

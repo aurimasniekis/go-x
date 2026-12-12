@@ -300,6 +300,7 @@ for _, s := range []string{
     "01hf7yat0004hmasw9nf6yy093",     // no prefix
     "USR_01hf7yat0004hmasw9nf6yy093", // the prefix must be lower case
     "usr_01hf7yat0004hmasw9nf6yy09",  // one character short
+    "usr-01hf7yat0004hmasw9nf6yy093", // the separator must be "_"
 } {
     id, err := ulid.ParseID[User](s)
     switch {
@@ -323,6 +324,7 @@ mismatch: ulid: prefix mismatch: got "ord", want "usr"
 mismatch: ulid: prefix mismatch: got "", want "usr"
 bad prefix: ulid: invalid prefix: "USR" must start with a lowercase letter
 bad ULID: ulid: invalid length: got 25 characters, want 26
+bad ULID: ulid: invalid length: got 30 characters with no '_' separator, want a 26-character ULID or prefix_ULID
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ulid#example-ParseID)
