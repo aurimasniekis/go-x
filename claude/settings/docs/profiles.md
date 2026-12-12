@@ -258,8 +258,9 @@ maps).
 - `tui: "default"`, the classic renderer, which keeps a terminal's
   scrollback readable for whoever looks later;
 - `UnattendedState(trusted...)` merged into `.claude.json`: onboarding done,
-  a theme chosen, the language server recommendation off and each trusted
-  directory trusted, so no first-run dialog blocks the session;
+  a theme chosen, the language server recommendation off, the auto mode
+  environment setup prompt dismissed and each trusted directory trusted, so
+  no first-run dialog blocks the session;
 - `DISABLE_AUTOUPDATER=1` and `DISABLE_UPDATES=1`, so the installed version
   stays put.
 
@@ -270,6 +271,31 @@ may later resume without your flags:
 ```go
 base := settings.Unattended([]string{workDir, memoryDir}, settings.InUserSettings())
 ```
+
+Two options add to the profile:
+
+- `DenyTerminalPrompts()` denies `AskUserQuestion` and `EnterPlanMode`, the
+  tools that ask a person at the terminal;
+  `denyInsteadOfPrompting` covers permission prompts only.
+- `CodeMode()` sets `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` and records both
+  Code Mode caveats as accepted, so the opt-in dialog does not stop the
+  session.
+
+```go
+base := settings.Unattended(dirs, settings.DenyTerminalPrompts(), settings.CodeMode())
+```
+
+Claude Code keeps transcripts and auto memory under
+`projects/<key>` in the config directory. `ProjectKey(path)` returns that
+key (every character that is not an ASCII letter or digit becomes `-`), and
+`ProjectRoot(ctx, host, dir)` returns the main checkout when `dir` is a
+linked git worktree, so the key matches what a session in the worktree uses.
+Both rely on observed, undocumented behaviour.
+
+`StatusLine.Wrap(wrapper...)` returns a copy whose command runs the wrapper
+with the original command as its last argument, to keep a profile's status
+line under a launcher. `Hooks.Add` already skips a hook equal to one in the
+group, so adding the same hook twice is safe.
 
 Print-mode (`-p`) runs skip the trust dialog anyway; the state does no harm
 there. The trusted directories must be real absolute paths on the target;

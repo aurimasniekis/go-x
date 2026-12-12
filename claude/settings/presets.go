@@ -15,7 +15,30 @@ type UnattendedOption func(*unattendedOptions)
 
 // unattendedOptions holds the UnattendedOption settings.
 type unattendedOptions struct {
-	userSettings bool
+	userSettings        bool
+	denyTerminalPrompts bool
+	codeMode            bool
+}
+
+// CodeModeEnv is the environment variable that turns on Claude Code's
+// experimental Code Mode.
+const CodeModeEnv = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
+
+// DenyTerminalPrompts denies the tools that ask a person a question at
+// the terminal, AskUserQuestion and EnterPlanMode, which would wait
+// forever in a session nobody watches. permissions.denyInsteadOfPrompting in
+// [Unattended] covers permission prompts only. The rules go to the same
+// place as the other unattended settings.
+func DenyTerminalPrompts() UnattendedOption {
+	return func(o *unattendedOptions) { o.denyTerminalPrompts = true }
+}
+
+// CodeMode prepares the session for Claude Code's experimental Code
+// Mode: it sets [CodeModeEnv]=1 in the profile environment and records
+// both Code Mode caveats as accepted in the state, so the session does
+// not stop at the opt-in dialog.
+func CodeMode() UnattendedOption {
+	return func(o *unattendedOptions) { o.codeMode = true }
 }
 
 // InUserSettings puts the unattended settings in the user settings.json
@@ -37,6 +60,8 @@ func InUserSettings() UnattendedOption {
 //   - DISABLE_AUTOUPDATER=1 and DISABLE_UPDATES=1 in the environment, so
 //     the version stays the one installed.
 //
+// [DenyTerminalPrompts] and [CodeMode] add to it.
+//
 // The settings go to the --settings session file by default, which
 // Claude Code reads but never writes; [InUserSettings] puts them in the
 // user settings.json instead. Layer your own profile over the result
@@ -53,6 +78,14 @@ func Unattended(trusted []string, opts ...UnattendedOption) Profile {
 	p := Profile{
 		State: UnattendedState(trusted...),
 		Env:   map[string]string{"DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1"},
+	}
+	if o.denyTerminalPrompts {
+		s.Permissions.Deny = []PermissionRule{NewPermissionRule("AskUserQuestion", ""), NewPermissionRule("EnterPlanMode", "")}
+	}
+	if o.codeMode {
+		p.Env[CodeModeEnv] = "1"
+		p.State.CodeModeCaveatsAccepted = new(true)
+		p.State.CodeModeAutoModeCaveatAccepted = new(true)
 	}
 	if o.userSettings {
 		p.User.Settings = s
