@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/claude/headless/v0.1.0...claude/headless/v0.2.0) (2026-12-12)
+
+
+### Features
+
+* **claude/headless:** give SDK MCP servers a handler per session ([#35](https://github.com/aurimasniekis/go-x/issues/35)) ([afb6b7c](https://github.com/aurimasniekis/go-x/commit/afb6b7c7ae4bca5a7fbd7526ba357a98355b4acc))
+
+
+### Bug Fixes
+
+* **claude/headless:** send no control request once ctx is done ([#31](https://github.com/aurimasniekis/go-x/issues/31)) ([693d5eb](https://github.com/aurimasniekis/go-x/commit/693d5eb75b963e7af61842aeefdaf1ca81df552e))
+
 ## 0.1.0 (2026-12-12)
 
 
