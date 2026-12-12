@@ -74,19 +74,20 @@ JSON
 `integration_id` 15368 is GitHub Actions. Actor 5 is the repository admin
 role.
 
-## Tag protection for `*/v*`
+## Tag protection for `**/v*`
 
 Only the release automation and admins may create release tags, and nobody
 may move or delete them: the module proxy and checksum database remember
-every published version.
+every published version. The ruleset is named `module-tags`. The pattern
+uses `**` because `*` does not match `/`; module tags are `<module>/vX.Y.Z`.
 
 ```sh
 gh api -X POST repos/aurimasniekis/go-x/rulesets --input - <<'JSON'
 {
-  "name": "release tags",
+  "name": "module-tags",
   "target": "tag",
   "enforcement": "active",
-  "conditions": {"ref_name": {"include": ["refs/tags/*/v*"], "exclude": []}},
+  "conditions": {"ref_name": {"include": ["refs/tags/**/v*"], "exclude": []}},
   "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}],
   "bypass_actors": [
     {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"},
