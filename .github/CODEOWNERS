@@ -11,6 +11,7 @@
 /herdr/core/ @aurimasniekis
 /hostexec/ @aurimasniekis
 /mcpbridge/ @aurimasniekis
+/netpolicy/ @aurimasniekis
 /ulid/ @aurimasniekis
 
 # END MODULES

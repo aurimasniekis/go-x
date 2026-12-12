@@ -81,6 +81,9 @@
     "mcpbridge": {
       "component": "mcpbridge"
     },
+    "netpolicy": {
+      "component": "netpolicy"
+    },
     "ulid": {
       "component": "ulid"
     }
