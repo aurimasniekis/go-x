@@ -1,0 +1,17 @@
+path: claude
+arg: -p
+arg: --output-format
+arg: stream-json
+arg: --input-format
+arg: stream-json
+arg: --verbose
+arg: --tools=Read,Grep
+arg: --allowedTools=Read,Bash(git log *),Grep
+arg: --disallowedTools=WebFetch
+arg: --permission-mode=acceptEdits
+arg: --permission-prompt-tool=mcp__approver__check
+arg: --permission-prompts=none
+arg: --restricted
+arg: --disable-slash-commands
+env: DISABLE_AUTOUPDATER=1
+unset: CLAUDECODE

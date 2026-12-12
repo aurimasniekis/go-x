@@ -1,0 +1,4 @@
+{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_04"}},"parent_tool_use_id":null,"session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000018"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}},"parent_tool_use_id":null,"session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000019"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"lo"}},"parent_tool_use_id":null,"session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000020"}
+{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"a\""}},"parent_tool_use_id":null,"session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","uuid":"00000000-0000-4000-8000-000000000021"}

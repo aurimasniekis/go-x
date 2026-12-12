@@ -1,0 +1,17 @@
+path: claude
+arg: -p
+arg: --output-format
+arg: stream-json
+arg: --input-format
+arg: stream-json
+arg: --verbose
+arg: --system-prompt=You are terse.
+arg: --system-prompt-file=/etc/prompt.md
+arg: --append-system-prompt=-starts with a dash
+arg: --append-system-prompt-file=/etc/append.md
+arg: --append-subagent-system-prompt=Be brief.
+arg: --append-subagent-system-prompt-file=/etc/sub.md
+arg: --system-prompt-snapshot=off
+arg: --exclude-dynamic-system-prompt-sections
+env: DISABLE_AUTOUPDATER=1
+unset: CLAUDECODE

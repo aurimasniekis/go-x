@@ -1,0 +1,4 @@
+*headless.StreamEvent stream_event {"uuid":"00000000-0000-4000-8000-000000000018","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","event":{"type":"message_start","message":{"id":"msg_04"}}}
+*headless.StreamEvent stream_event {"uuid":"00000000-0000-4000-8000-000000000019","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}}
+*headless.StreamEvent stream_event {"uuid":"00000000-0000-4000-8000-000000000020","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"lo"}}}
+*headless.StreamEvent stream_event {"uuid":"00000000-0000-4000-8000-000000000021","session_id":"5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"a\""}}}

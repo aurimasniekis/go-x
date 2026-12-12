@@ -1,0 +1,12 @@
+path: claude
+arg: -p
+arg: --output-format
+arg: stream-json
+arg: --input-format
+arg: stream-json
+arg: --verbose
+arg: --settings
+arg: ./-weird.json
+arg: --setting-sources=
+env: DISABLE_AUTOUPDATER=1
+unset: CLAUDECODE

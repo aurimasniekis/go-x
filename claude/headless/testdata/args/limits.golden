@@ -1,0 +1,11 @@
+path: claude
+arg: -p
+arg: --output-format
+arg: stream-json
+arg: --input-format
+arg: stream-json
+arg: --verbose
+arg: --max-turns=3
+arg: --max-budget-usd=0.25
+env: DISABLE_AUTOUPDATER=1
+unset: CLAUDECODE
