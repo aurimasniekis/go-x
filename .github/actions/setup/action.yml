@@ -28,6 +28,11 @@ runs:
       # The cache restores old modification times; without this, make would
       # rebuild every binary because the fresh checkout looks newer.
       run: touch .bin/*
+    - name: Put the pinned tools on PATH
+      shell: bash
+      # gox runs pinned tools (apidiff, golangci-lint, ...) by name; make
+      # exports this itself, but jobs that call .bin/gox directly need it too.
+      run: echo "$GITHUB_WORKSPACE/.bin" >> "$GITHUB_PATH"
     - name: Build tools
       shell: bash
       env:
