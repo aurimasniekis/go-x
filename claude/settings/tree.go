@@ -61,6 +61,9 @@ type File struct {
 // defaultManifest is where Apply records ownership in a config tree.
 const defaultManifest = "launch/manifest.json"
 
+// projectManifest is where Apply records ownership in a project tree.
+const projectManifest = ".claude/launch/manifest.json"
+
 // Tree is an immutable set of files keyed by clean relative slash paths,
 // such as "settings.json" or "skills/deploy/SKILL.md". Directories are
 // implied by the paths.

@@ -132,8 +132,11 @@ type Bundle struct {
 	// Config holds the files of the config directory: write it with
 	// Apply to Layout.ConfigDir.
 	Config *Tree
-	// Project holds the files of the work directory, or nil when the
-	// profile has no Project: write it with Apply to Layout.WorkDir.
+	// Project holds the files of the work directory: write it with Apply
+	// to Layout.WorkDir. It is set whenever Layout has a WorkDir, and is
+	// empty when the profile has no Project, so applying it removes what
+	// an earlier profile's Project wrote there. It is nil when Layout has
+	// no WorkDir.
 	Project *Tree
 	// Launch holds the flags and environment to start Claude Code with.
 	Launch Launch
@@ -164,7 +167,9 @@ func WithInlineFlags() RenderOption {
 // .claude.json, CLAUDE.md, rules/, agents/, commands/, skills/<name>/,
 // output-styles/, the User.Files, and launch/settings.json,
 // launch/mcp.json and launch/system-prompt.md. Project files, relative to
-// Layout.WorkDir: CLAUDE.md, .mcp.json and .claude/...
+// Layout.WorkDir: CLAUDE.md, .mcp.json and .claude/... With a WorkDir,
+// Bundle.Project is a project tree even when p has no Project, so that
+// applying it cleans up after an earlier profile.
 //
 // Launch.Args holds, in order: --settings, --setting-sources,
 // --mcp-config, --strict-mcp-config, the system prompt flag, --add-dir
@@ -255,8 +260,10 @@ func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
 	launch.Args = args
 
 	var project *fileSet
-	if p.Project != nil {
+	if l.WorkDir != "" {
 		project = &fileSet{ps: &ps, at: "project"}
+	}
+	if p.Project != nil {
 		project.scope(&p.Project.Scope, ".claude/")
 		if p.Project.LocalSettings != nil {
 			project.json(".claude/settings.local.json", p.Project.LocalSettings, ApplyOwnKeys)
@@ -275,7 +282,7 @@ func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
 		return nil, err
 	}
 	if project != nil {
-		if b.Project, err = newTree(project.files, ".claude/launch/manifest.json"); err != nil {
+		if b.Project, err = newTree(project.files, projectManifest); err != nil {
 			return nil, err
 		}
 	}

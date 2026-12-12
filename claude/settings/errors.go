@@ -8,6 +8,8 @@ var (
 	// ErrInvalid reports a configuration that Claude Code would reject or
 	// silently ignore. Every [*ValidationError] wraps it, so
 	// errors.Is(err, ErrInvalid) is true for any validation failure.
+	// NewTree returns it, wrapped, for a bad File, and Apply for a nil
+	// Tree.
 	ErrInvalid = errors.New("settings: invalid configuration")
 
 	// ErrSyntax reports input that is not the expected JSON document.

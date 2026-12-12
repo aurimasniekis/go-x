@@ -44,7 +44,8 @@
 // --settings, MCP servers for --mcp-config, a system prompt, extra
 // directories, [State], an [Auth] credential and environment.
 // [Profile.Render] validates it and returns a [Bundle]: a [Tree] of files
-// for the config directory (and one for the project), plus a [Launch]
+// for the config directory (and, with a work directory, one for the
+// project, empty when the profile has none), plus a [Launch]
 // with Args, Env, SecretEnv and Unset. Render does no I/O and works on
 // slash paths, so one system can render for another.
 //

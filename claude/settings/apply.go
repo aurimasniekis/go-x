@@ -60,6 +60,11 @@ type manifest struct {
 	Keys    map[string][]string `json:"keys"`
 }
 
+// empty reports whether m owns nothing.
+func (m *manifest) empty() bool {
+	return len(m.Files) == 0 && len(m.Keys) == 0
+}
+
 // manifestVersion is the manifest format Apply writes and reads.
 const manifestVersion = 1
 
@@ -81,8 +86,16 @@ const manifestVersion = 1
 // config tree, .claude/launch/manifest.json for a project tree). It is
 // written before any change, naming everything old and new, and narrowed
 // to t after, so an interrupted Apply never leaves an owned file or key
-// that the next Apply cannot remove. A manifest that cannot be read
-// gives [ErrManifest], unless [ResetCorrupt] is given.
+// that the next Apply cannot remove. A tree that owns nothing leaves no
+// manifest: applying an empty tree removes the old one, and into a
+// directory without one it writes nothing. A manifest that cannot be
+// read gives [ErrManifest], unless [ResetCorrupt] is given.
+//
+// The tree says which manifest it uses, so apply each tree of a
+// [Bundle] to its own directory. A nil t gives an error wrapping
+// [ErrInvalid]: it would not say whether it is a config or a project
+// tree. Use an empty tree, such as the Bundle.Project of a profile
+// without a Project, to remove what an earlier Apply wrote.
 //
 // Every path is checked against the real path of dir before use: a
 // symbolic link that leads out of dir gives an error wrapping [ErrPath],
@@ -99,7 +112,7 @@ func Apply(ctx context.Context, h *hostexec.Host, dir string, t *Tree, opts ...A
 		return fmt.Errorf("%w: apply: %q is not a clean absolute path", ErrPath, dir)
 	}
 	if t == nil {
-		t = &Tree{}
+		return fmt.Errorf("%w: apply: nil tree (Bundle.Project is nil when Layout has no WorkDir)", ErrInvalid)
 	}
 	manifestPath := t.manifest
 	if manifestPath == "" {
@@ -118,7 +131,7 @@ func Apply(ctx context.Context, h *hostexec.Host, dir string, t *Tree, opts ...A
 	}
 	w := &applier{h: h, root: root, opts: &o, dirs: map[string]bool{".": true}}
 
-	old, err := w.readManifest(ctx, manifestPath, t)
+	old, haveManifest, err := w.readManifest(ctx, manifestPath, t)
 	if err != nil {
 		return err
 	}
@@ -143,8 +156,11 @@ func Apply(ctx context.Context, h *hostexec.Host, dir string, t *Tree, opts ...A
 			slices.Sort(union.Keys[p])
 		}
 	}
-	if err := w.writeManifest(ctx, manifestPath, union); err != nil {
-		return err
+	if !union.empty() {
+		if err := w.writeManifest(ctx, manifestPath, union); err != nil {
+			return err
+		}
+		haveManifest = true
 	}
 
 	for p, f := range t.All() {
@@ -186,6 +202,12 @@ func Apply(ctx context.Context, h *hostexec.Host, dir string, t *Tree, opts ...A
 		if err := w.dropKeys(ctx, p, old.Keys[p]); err != nil {
 			return err
 		}
+	}
+	if next.empty() {
+		if !haveManifest {
+			return nil
+		}
+		return w.remove(ctx, manifestPath)
 	}
 	return w.writeManifest(ctx, manifestPath, next)
 }
@@ -382,29 +404,30 @@ func (w *applier) removeEmptyDirs(ctx context.Context, dir string) {
 }
 
 // readManifest returns the manifest at rel, or an empty one when it is
-// missing. A corrupt manifest gives ErrManifest, or with ResetCorrupt
-// sets it and t's ApplyOwnKeys files aside.
-func (w *applier) readManifest(ctx context.Context, rel string, t *Tree) (manifest, error) {
+// missing, and whether the file exists. A corrupt manifest gives
+// ErrManifest, or with ResetCorrupt sets it and t's ApplyOwnKeys files
+// aside.
+func (w *applier) readManifest(ctx context.Context, rel string, t *Tree) (manifest, bool, error) {
 	empty := manifest{Version: manifestVersion, Keys: map[string][]string{}}
 	data, err := w.read(ctx, rel)
 	if errors.Is(err, fs.ErrNotExist) {
-		return empty, nil
+		return empty, false, nil
 	}
 	if err != nil {
-		return manifest{}, err
+		return manifest{}, false, err
 	}
 	var m manifest
 	if err := json.Unmarshal(data, &m); err == nil && m.Version == manifestVersion && validManifest(&m) {
 		if m.Keys == nil {
 			m.Keys = map[string][]string{}
 		}
-		return m, nil
+		return m, true, nil
 	}
 	if !w.opts.resetCorrupt {
-		return manifest{}, fmt.Errorf("%w: %s", ErrManifest, path.Join(w.root, rel))
+		return manifest{}, false, fmt.Errorf("%w: %s", ErrManifest, path.Join(w.root, rel))
 	}
 	if err := w.write(ctx, rel+".corrupt", data, 0o600); err != nil {
-		return manifest{}, err
+		return manifest{}, false, err
 	}
 	for p, f := range t.All() {
 		if f.Apply != ApplyOwnKeys {
@@ -415,20 +438,20 @@ func (w *applier) readManifest(ctx context.Context, rel string, t *Tree) (manife
 			continue
 		}
 		if err != nil {
-			return manifest{}, err
+			return manifest{}, false, err
 		}
 		if err := w.write(ctx, p+".corrupt", old, 0o600); err != nil {
-			return manifest{}, err
+			return manifest{}, false, err
 		}
 		if err := w.h.Remove(ctx, w.full(p)); err != nil {
-			return manifest{}, fmt.Errorf("settings: apply: remove %s: %w", p, err)
+			return manifest{}, false, fmt.Errorf("settings: apply: remove %s: %w", p, err)
 		}
 	}
 	if w.opts.log != nil {
 		w.opts.log.LogAttrs(ctx, slog.LevelWarn, "settings: corrupt manifest set aside; owned settings files restarted",
 			slog.String("manifest", rel))
 	}
-	return empty, nil
+	return empty, true, nil
 }
 
 // validManifest reports whether every path in m is a clean relative path.

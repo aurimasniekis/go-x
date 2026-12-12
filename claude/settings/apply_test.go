@@ -148,9 +148,13 @@ func TestApplyLifecycle(t *testing.T) {
 	if s["effortLevel"] != nil || s["theme"] != "light" {
 		t.Fatalf("settings.json after third apply = %v", s)
 	}
-	// Applying a nil tree is like an empty one.
-	if err := settings.Apply(ctx, nil, dir, nil); err != nil {
-		t.Fatal(err)
+	// A tree that owns nothing leaves no manifest.
+	if exists(t, dir, "launch") {
+		t.Error("launch/ survived an empty tree")
+	}
+	// A nil tree does not say which manifest it uses.
+	if err := settings.Apply(ctx, nil, dir, nil); !errors.Is(err, settings.ErrInvalid) {
+		t.Fatalf("Apply(nil) = %v, want ErrInvalid", err)
 	}
 }
 
@@ -354,6 +358,71 @@ func TestApplyProjectTree(t *testing.T) {
 	}
 	if !exists(t, work, ".claude/launch/manifest.json") || exists(t, work, "launch") {
 		t.Fatal("project manifest not under .claude/launch")
+	}
+}
+
+// TestApplyDroppedProject applies a profile with a Project, then one
+// without: the second Bundle.Project removes what the first wrote, keeps
+// what the repository had, and leaves no manifest.
+func TestApplyDroppedProject(t *testing.T) {
+	t.Parallel()
+	cfg, work := realTempDir(t), realTempDir(t)
+	ctx := t.Context()
+	layout := settings.Layout{ConfigDir: cfg, WorkDir: work}
+	writeFile(t, work, ".claude/settings.json", `{"shared":true}`)
+	writeFile(t, work, "go.mod", "module x\n")
+
+	apply := func(p settings.Profile) {
+		t.Helper()
+		b, err := p.Render(layout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.Project == nil {
+			t.Fatal("Bundle.Project is nil with a WorkDir")
+		}
+		if err := settings.Apply(ctx, nil, cfg, b.Config); err != nil {
+			t.Fatal(err)
+		}
+		if err := settings.Apply(ctx, nil, work, b.Project); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A work directory no profile wrote to gets no manifest.
+	apply(settings.Profile{})
+	if exists(t, work, ".claude/launch") || exists(t, work, "launch") {
+		t.Fatal("an empty project tree wrote a manifest")
+	}
+
+	apply(goldenCases()[3].p)
+	for _, f := range []string{"CLAUDE.md", ".mcp.json", ".claude/rules/go.md", ".claude/hooks/lint.sh", ".claude/settings.local.json", ".claude/launch/manifest.json"} {
+		if !exists(t, work, f) {
+			t.Fatalf("%s not written", f)
+		}
+	}
+
+	apply(settings.Profile{})
+	for _, f := range []string{"CLAUDE.md", ".mcp.json", ".claude/rules", ".claude/commands", ".claude/hooks", ".claude/launch", "launch"} {
+		if exists(t, work, f) {
+			t.Errorf("%s survived the dropped Project", f)
+		}
+	}
+	if s := readJSON(t, work, ".claude/settings.json"); s["permissions"] != nil || s["shared"] != true {
+		t.Errorf(".claude/settings.json = %v", s)
+	}
+	if s := readJSON(t, work, ".claude/settings.local.json"); len(s) != 0 {
+		t.Errorf(".claude/settings.local.json = %v", s)
+	}
+	if !exists(t, work, "go.mod") {
+		t.Error("go.mod was removed")
+	}
+
+	// Without a WorkDir there is no project tree to apply.
+	var zero settings.Profile
+	b, err := zero.Render(settings.Layout{ConfigDir: cfg})
+	if err != nil || b.Project != nil {
+		t.Fatalf("Render without WorkDir: Project = %v, err = %v", b.Project, err)
 	}
 }
 

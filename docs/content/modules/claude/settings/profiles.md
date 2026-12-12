@@ -29,7 +29,9 @@ profiles combine. Agents, skills and hooks are in
 | `Env` | nothing | `Launch.Env` |
 
 `Render` needs a `Layout`: `ConfigDir` (required) and `WorkDir` (required
-when the profile has a `Project`). Both are absolute, clean slash paths on
+when the profile has a `Project`). With a `WorkDir`, the bundle always
+holds a project tree, empty without a `Project`, so applying it cleans up
+after a profile that had one. Both are absolute, clean slash paths on
 the machine Claude Code runs on, so you can render on one machine for
 another. See [Writing the configuration](apply.md) for why they must be
 real paths.
