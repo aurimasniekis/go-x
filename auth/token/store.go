@@ -120,7 +120,9 @@ type Store[S any] interface {
 	// Revoke sets RevokedAt to at on the record and on all of its
 	// descendants (children, their children, ...) that are not revoked
 	// yet. Records already revoked keep their original RevokedAt, so
-	// revoking twice is not an error. It returns an error wrapping
+	// revoking twice is not an error, but the walk continues through
+	// them: revoking a revoked record still revokes its unrevoked
+	// descendants. It returns an error wrapping
 	// [ErrNotFound] for an unknown ID.
 	Revoke(ctx context.Context, id string, at time.Time) error
 	// List returns the records f selects, ordered by CreatedAt and then

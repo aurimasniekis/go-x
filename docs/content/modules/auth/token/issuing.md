@@ -84,9 +84,15 @@ child:
 
 - belongs to the parent's owner (an `OwnerID` that differs is refused);
 - cannot expire after the parent, and cannot be "never expires" under a
-  parent that expires;
+  parent that expires. With a zero `TTL` the default lifetime is cut back
+  to the parent's expiry instead of refused; an explicit `TTL` that would
+  outlive the parent is refused. Expiries are compared at whole seconds;
+- is checked again after it is stored: if the parent was revoked in the
+  meantime, the new token is revoked and `Issue` returns
+  `ErrInvalidParent`;
 - inherits the parent's CIDRs when it has none, and may only narrow them;
-- is revoked whenever the parent (or any ancestor) is revoked.
+- is revoked whenever the parent (or any ancestor) is revoked, and
+  `Authenticate` refuses it while any ancestor is revoked.
 
 Scope narrowing is an application rule. Set it once with
 `WithScopeCheck`; it gets the parent record and the requested scope, and

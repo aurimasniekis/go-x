@@ -277,6 +277,117 @@ func TestIssueChild(t *testing.T) {
 	}
 }
 
+// racingStore revokes a token right after the manager first reads it.
+type racingStore struct {
+	token.Store[testScope]
+	victim string
+	once   sync.Once
+}
+
+func (r *racingStore) Get(ctx context.Context, id string) (token.Record[testScope], error) {
+	rec, err := r.Store.Get(ctx, id)
+	if id == r.victim {
+		r.once.Do(func() { _ = r.Revoke(ctx, id, rec.CreatedAt.Add(time.Second)) })
+	}
+	return rec, err
+}
+
+func TestIssueChildRacesParentRevoke(t *testing.T) {
+	t.Parallel()
+	mem := token.NewMemoryStore[testScope]()
+	clk := newClock()
+	seed, err := token.NewManager(testFormat, token.Store[testScope](mem), token.WithClock(clk.Now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	_, parent, err := seed.Issue(ctx, token.IssueInput[testScope]{OwnerID: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The parent is revoked after the manager's first read of it, so the
+	// pre-insert check passes and only the post-insert check can catch it.
+	m, err := token.NewManager(testFormat, token.Store[testScope](&racingStore{Store: mem, victim: parent.ID}), token.WithClock(clk.Now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = m.Issue(ctx, token.IssueInput[testScope]{ParentID: parent.ID, TTL: time.Hour})
+	if !errors.Is(err, token.ErrInvalidParent) {
+		t.Fatalf("Issue = %v, want ErrInvalidParent", err)
+	}
+	kids, err := mem.List(ctx, token.Filter{ParentID: parent.ID, IncludeRevoked: true})
+	if err != nil || len(kids) != 1 || !kids[0].Revoked() {
+		t.Errorf("children after the race = %+v, %v; want one revoked", kids, err)
+	}
+}
+
+func TestAuthenticateRefusesRevokedAncestor(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	// Store a revoked root and an unrevoked child directly, the state a
+	// racing Issue and Revoke could leave behind.
+	at := e.clock.Now()
+	root := token.Record[testScope]{ID: "root", OwnerID: "alice", CreatedAt: at, RevokedAt: at}
+	if err := e.store.Insert(ctx, root, []byte("root-digest")); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := testFormat.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := token.NewSHA256(testFormat.Prefix()).Digest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := token.Record[testScope]{ID: "child", OwnerID: "alice", ParentID: "root", CreatedAt: at}
+	if err := e.store.Insert(ctx, child, digest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.m.Authenticate(ctx, raw, netip.Addr{}); !errors.Is(err, token.ErrInvalid) {
+		t.Errorf("Authenticate = %v, want ErrInvalid", err)
+	}
+	if ev := e.audit.last(t); ev.Reason != token.ReasonRevoked {
+		t.Errorf("reason = %q, want revoked", ev.Reason)
+	}
+	// Revoking the root again cleans the child up.
+	if err := e.m.Revoke(ctx, "root"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.m.Get(ctx, "child"); err != nil || !got.Revoked() {
+		t.Errorf("child after re-revoking root = %+v, %v", got, err)
+	}
+}
+
+func TestIssueChildDefaultTTLClamped(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, parent := e.issue(t, token.IssueInput[testScope]{OwnerID: "alice", TTL: 24 * time.Hour})
+	_, child := e.issue(t, token.IssueInput[testScope]{ParentID: parent.ID})
+	if !child.ExpiresAt.Equal(parent.ExpiresAt) {
+		t.Errorf("child expires %s, want the parent's %s", child.ExpiresAt, parent.ExpiresAt)
+	}
+	// A parent with a long expiry leaves the default alone.
+	_, long := e.issue(t, token.IssueInput[testScope]{OwnerID: "alice", TTL: 300 * 24 * time.Hour})
+	_, c2 := e.issue(t, token.IssueInput[testScope]{ParentID: long.ID})
+	if want := c2.CreatedAt.Add(token.DefaultTTL); !c2.ExpiresAt.Equal(want) {
+		t.Errorf("child expires %s, want %s", c2.ExpiresAt, want)
+	}
+}
+
+func TestIssueChildSubSecondParent(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.clock.Advance(500 * time.Millisecond)
+	// A store that truncates the parent's expiry to whole seconds must not
+	// make a same-lifetime child look longer-lived.
+	_, parent := e.issue(t, token.IssueInput[testScope]{OwnerID: "alice", TTL: time.Hour})
+	e.clock.Advance(200 * time.Millisecond)
+	if _, _, err := e.m.Issue(t.Context(), token.IssueInput[testScope]{ParentID: parent.ID, TTL: time.Hour - time.Millisecond}); err != nil {
+		t.Errorf("child in the parent's second: %v", err)
+	}
+}
+
 func TestScopeCheck(t *testing.T) {
 	t.Parallel()
 	narrow := func(_ context.Context, parent token.Record[testScope], s testScope) error {

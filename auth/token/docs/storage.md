@@ -16,7 +16,7 @@ fine for tests and single-process tools; it loses everything on exit.
 | `Get(id)` | Return the record, revoked or not; `ErrNotFound` |
 | `ByDigest(digest)` | Exact match on the digest bytes, revoked or not; `ErrNotFound` |
 | `Touch(id, at, ip, ifBefore)` | Set last use only when it is unset or before `ifBefore`; `ErrNotFound` |
-| `Revoke(id, at)` | Set `RevokedAt` on the record and all descendants not yet revoked; `ErrNotFound` |
+| `Revoke(id, at)` | Set `RevokedAt` on the record and all descendants not yet revoked, also below records already revoked; `ErrNotFound` |
 | `List(filter)` | Filter by owner, parent and revocation; order by `CreatedAt`, then `ID` |
 
 Wrap `ErrNotFound` and `ErrDuplicate` (`fmt.Errorf("...: %w",

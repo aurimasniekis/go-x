@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,8 +39,10 @@ func Run[S any](t *testing.T, newStore func(t *testing.T) token.Store[S], scope 
 		{"Touch", s.touch},
 		{"Revoke", s.revoke},
 		{"RevokeCascade", s.revokeCascade},
+		{"RevokeAgain", s.revokeAgain},
 		{"List", s.list},
 		{"ListCopies", s.listCopies},
+		{"Concurrent", s.concurrent},
 		{"Canceled", s.canceled},
 	}
 	for _, c := range checks {
@@ -281,6 +284,100 @@ func (s suite[S]) revokeCascade(t *testing.T) {
 	}
 	if got := get(t, st, deep.ID).RevokedAt; !got.Equal(t1) {
 		t.Errorf("deep RevokedAt = %v, want the first revocation %v", got, t1)
+	}
+}
+
+// revokeAgain checks that revoking an already revoked record still
+// reaches its unrevoked descendants. That is how an application cleans up
+// a child inserted while its parent was being revoked.
+func (s suite[S]) revokeAgain(t *testing.T) {
+	t.Helper()
+	st := s.newStore(t)
+	t0, t1 := base.Add(time.Hour), base.Add(2*time.Hour)
+	root := s.record(1, "o", "")
+	root.RevokedAt = t0
+	mid := s.record(2, "o", root.ID) // revoked, with an unrevoked child below
+	mid.RevokedAt = t0
+	late := s.record(3, "o", root.ID) // inserted after the cascade
+	deep := s.record(4, "o", mid.ID)
+	s.insert(t, st, root, mid, late, deep)
+	if err := st.Revoke(t.Context(), root.ID, t1); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	for _, c := range []struct {
+		id   string
+		want time.Time
+	}{{root.ID, t0}, {mid.ID, t0}, {late.ID, t1}, {deep.ID, t1}} {
+		if got := get(t, st, c.id).RevokedAt; !got.Equal(c.want) {
+			t.Errorf("after re-revoking: %s RevokedAt = %v, want %v", c.id, got, c.want)
+		}
+	}
+}
+
+// concurrent runs Touch, Insert and Revoke from many goroutines. It is
+// meant for the race detector and for stores that read and then write:
+// a duplicate digest or ID must be accepted exactly once, and a record's
+// last use must be one complete write (time and address of the same
+// call), never a mix.
+func (s suite[S]) concurrent(t *testing.T) {
+	t.Helper()
+	const n = 16
+	st := s.newStore(t)
+	ctx := t.Context()
+	r := s.record(1, "o", "")
+	s.insert(t, st, r)
+
+	var wg sync.WaitGroup
+	touchAt := func(i int) time.Time { return base.Add(time.Hour + time.Duration(i)*time.Second) }
+	touchIP := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)}) }
+	sameDigest := make([]error, n)
+	sameID := make([]error, n)
+	for i := range n {
+		wg.Go(func() {
+			// All calls share the same ifBefore: only one may write.
+			if err := st.Touch(ctx, r.ID, touchAt(i), touchIP(i), base.Add(time.Hour)); err != nil {
+				t.Errorf("Touch: %v", err)
+			}
+		})
+		wg.Go(func() {
+			rec := s.record(100+i, "o", "")
+			sameDigest[i] = st.Insert(ctx, rec, digest(77))
+		})
+		wg.Go(func() {
+			rec := s.record(50, "o", "")
+			sameID[i] = st.Insert(ctx, rec, digest(100+i))
+		})
+		wg.Go(func() {
+			if _, err := st.List(ctx, token.Filter{}); err != nil {
+				t.Errorf("List: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+
+	got := get(t, st, r.ID)
+	ok := false
+	for i := range n {
+		if got.LastUsedAt.Equal(touchAt(i)) && got.LastUsedIP == touchIP(i) {
+			ok = true
+		}
+	}
+	if !ok {
+		t.Errorf("concurrent Touch left a mixed or missing last use: %s from %v", got.LastUsedAt, got.LastUsedIP)
+	}
+	for name, errs := range map[string][]error{"same digest": sameDigest, "same ID": sameID} {
+		var okCount int
+		for _, err := range errs {
+			switch {
+			case err == nil:
+				okCount++
+			case !errors.Is(err, token.ErrDuplicate):
+				t.Errorf("concurrent Insert with the %s: %v, want nil or ErrDuplicate", name, err)
+			}
+		}
+		if okCount != 1 {
+			t.Errorf("concurrent Insert with the %s succeeded %d times, want exactly once", name, okCount)
+		}
 	}
 }
 

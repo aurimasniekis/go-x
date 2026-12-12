@@ -146,7 +146,7 @@ func (m *Manager[S]) Issue(ctx context.Context, in IssueInput[S]) (string, Recor
 		CIDRs: cidrs, CreatedAt: now, ExpiresAt: expires,
 	}
 	if in.ParentID != "" {
-		if err := m.underParent(ctx, now, &rec); err != nil {
+		if err := m.underParent(ctx, now, &rec, in.TTL == 0 && !in.NeverExpires); err != nil {
 			return "", Record[S]{}, err
 		}
 	}
@@ -167,6 +167,17 @@ func (m *Manager[S]) Issue(ctx context.Context, in IssueInput[S]) (string, Recor
 	rec.Hint = Hint(raw)
 	if err := m.store.Insert(ctx, rec, digest); err != nil {
 		return "", Record[S]{}, fmt.Errorf("token: insert: %w", err)
+	}
+	if rec.ParentID != "" {
+		// The parent may have been revoked between the check above and the
+		// insert, after its cascade ran. Either this read sees the
+		// revocation or the cascade saw the new row.
+		if err := m.ancestorsActive(ctx, rec.ParentID); err != nil {
+			if rerr := m.store.Revoke(context.WithoutCancel(ctx), rec.ID, now); rerr != nil && !errors.Is(rerr, ErrNotFound) {
+				err = errors.Join(err, fmt.Errorf("token: revoke orphan: %w", rerr))
+			}
+			return "", Record[S]{}, err
+		}
 	}
 	m.emit(ctx, Event{Type: EventIssued, At: now, TokenID: rec.ID, OwnerID: rec.OwnerID})
 	return raw, rec, nil
@@ -207,7 +218,10 @@ func (m *Manager[S]) expiry(now time.Time, ttl time.Duration, never bool) (time.
 
 // underParent checks rec against its parent and inherits what it leaves
 // empty.
-func (m *Manager[S]) underParent(ctx context.Context, now time.Time, rec *Record[S]) error {
+//
+// With clamp set (the caller asked for the default TTL) an expiry past
+// the parent's is cut back to the parent's instead of refused.
+func (m *Manager[S]) underParent(ctx context.Context, now time.Time, rec *Record[S], clamp bool) error {
 	parent, err := m.store.Get(ctx, rec.ParentID)
 	switch {
 	case errors.Is(err, ErrNotFound):
@@ -222,7 +236,12 @@ func (m *Manager[S]) underParent(ctx context.Context, now time.Time, rec *Record
 	} else if rec.OwnerID != parent.OwnerID {
 		return fmt.Errorf("%w: owner differs from the parent's", ErrInvalidParent)
 	}
-	if !parent.ExpiresAt.IsZero() && (rec.ExpiresAt.IsZero() || rec.ExpiresAt.After(parent.ExpiresAt)) {
+	// Compare at whole seconds: stores may truncate the parent's expiry.
+	if clamp && !parent.ExpiresAt.IsZero() && rec.ExpiresAt.Truncate(time.Second).After(parent.ExpiresAt.Truncate(time.Second)) {
+		rec.ExpiresAt = parent.ExpiresAt
+	}
+	if !parent.ExpiresAt.IsZero() && (rec.ExpiresAt.IsZero() ||
+		rec.ExpiresAt.Truncate(time.Second).After(parent.ExpiresAt.Truncate(time.Second))) {
 		return fmt.Errorf("%w: would outlive its parent (expires %s)", ErrInvalidParent, parent.ExpiresAt.Format(time.RFC3339))
 	}
 	if len(parent.CIDRs) > 0 {
@@ -243,12 +262,37 @@ func (m *Manager[S]) underParent(ctx context.Context, now time.Time, rec *Record
 	return nil
 }
 
+// maxDepth bounds the ancestor walk, which also stops a corrupt cycle.
+const maxDepth = 256
+
+// ancestorsActive checks that the token with this ID and all of its
+// ancestors are not revoked. It returns an error wrapping
+// [ErrInvalidParent] when one is revoked or missing, or a wrapped store
+// error.
+func (m *Manager[S]) ancestorsActive(ctx context.Context, id string) error {
+	for range maxDepth {
+		rec, err := m.store.Get(ctx, id)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return fmt.Errorf("%w: ancestor %q not found", ErrInvalidParent, id)
+		case err != nil:
+			return fmt.Errorf("token: get ancestor: %w", err)
+		case rec.Revoked():
+			return fmt.Errorf("%w: ancestor %q is revoked", ErrInvalidParent, id)
+		case rec.ParentID == "":
+			return nil
+		}
+		id = rec.ParentID
+	}
+	return fmt.Errorf("%w: ancestors nested deeper than %d", ErrInvalidParent, maxDepth)
+}
+
 // Authenticate looks up raw, checks that it is usable from ip right now
 // and returns its record. ip may be the zero Addr when unknown; a token
 // with CIDRs is then refused.
 //
-// Every refusal (malformed, unknown, revoked, expired, outside its
-// CIDRs, refused by the owner check) returns exactly [ErrInvalid], the
+// Every refusal (malformed, unknown, revoked or with a revoked ancestor,
+// expired, outside its CIDRs, refused by the owner check) returns exactly [ErrInvalid], the
 // same unwrapped value, and the cause goes to the audit hook. A failure
 // to look the token up (a store or hasher error) is returned wrapped
 // instead, so that an outage is not mistaken for a bad credential;
@@ -294,6 +338,15 @@ func (m *Manager[S]) Authenticate(ctx context.Context, raw string, ip netip.Addr
 		ev.Reason = ReasonExpired
 	case !rec.AllowsAddr(ip):
 		ev.Reason = ReasonAddress
+	case rec.ParentID != "":
+		// Defense in depth: a child stored during a race with its
+		// parent's revocation must not keep working.
+		switch err := m.ancestorsActive(ctx, rec.ParentID); {
+		case errors.Is(err, ErrInvalidParent):
+			ev.Reason = ReasonRevoked
+		case err != nil:
+			return Record[S]{}, err
+		}
 	case m.ownerCheck != nil && rec.OwnerID != "":
 		if err := m.ownerCheck(ctx, rec.OwnerID); err != nil {
 			ev.Reason, ev.Err = ReasonOwner, err
