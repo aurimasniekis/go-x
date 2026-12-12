@@ -78,6 +78,9 @@
     "mcpbridge": {
       "component": "mcpbridge"
     },
+    "mcpserver": {
+      "component": "mcpserver"
+    },
     "ulid": {
       "component": "ulid"
     }
