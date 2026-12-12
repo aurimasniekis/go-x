@@ -228,6 +228,9 @@ $(BIN)/%: scripts/tools/%/go.mod scripts/tools/%/go.sum
 	@cd scripts/tools/$* && GOWORK=off GOBIN=$(BIN) go install tool
 	@touch $@
 
+.PHONY: gox
+gox: $(GOX) ## Build the gox automation CLI into .bin/.
+
 $(GOX): $(GOX_SRC)
 	@cd scripts && GOWORK=off go build -o $(GOX) ./cmd/gox
 

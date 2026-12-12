@@ -1,0 +1,37 @@
+name: Set up Go and tools
+description: >-
+  Install Go, restore the module, build and tool caches, and build the pinned
+  tools and gox into .bin/ with make.
+inputs:
+  go-version:
+    description: Go version for actions/setup-go.
+    default: stable
+  targets:
+    description: Make targets that build what the job needs.
+    default: tools gox
+runs:
+  using: composite
+  steps:
+    - id: go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache-dependency-path: "**/go.sum"
+    - id: bin-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .bin
+        key: bin-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('scripts/**/go.sum', 'scripts/**/*.go', 'scripts/**/*.tmpl') }}
+    - name: Mark cached tools as current
+      if: steps.bin-cache.outputs.cache-hit == 'true'
+      shell: bash
+      # The cache restores old modification times; without this, make would
+      # rebuild every binary because the fresh checkout looks newer.
+      run: touch .bin/*
+    - name: Build tools
+      shell: bash
+      env:
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        # shellcheck disable=SC2086 # TARGETS is a list of make targets.
+        make $TARGETS

@@ -1,0 +1,39 @@
+version: 2
+updates:
+  # Every library module ("/*" matches new modules without edits), the
+  # pinned tool modules, gox and the docs theme.
+  - package-ecosystem: gomod
+    directories:
+      - "/*"
+      - "/scripts/tools/*"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: deps
+      include: scope
+    labels: [dependencies]
+    open-pull-requests-limit: 10
+    groups:
+      # Bumps of one go-x module in its siblings after a release.
+      go-x:
+        patterns: ["github.com/aurimasniekis/go-x/*"]
+      golang-x:
+        patterns: ["golang.org/x/*"]
+      other:
+        patterns: ["*"]
+        exclude-patterns: ["github.com/aurimasniekis/go-x/*", "golang.org/x/*"]
+
+  - package-ecosystem: github-actions
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci
+    labels: [dependencies]
+    groups:
+      actions:
+        patterns: ["*"]

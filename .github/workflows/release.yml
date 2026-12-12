@@ -1,0 +1,75 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  release-please:
+    name: release-please
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      releases-created: ${{ steps.release.outputs.releases_created }}
+      all: ${{ toJSON(steps.release.outputs) }}
+    env:
+      HAS_APP: ${{ secrets.RELEASE_APP_ID != '' }}
+    steps:
+      # Pull requests opened with GITHUB_TOKEN do not trigger CI, so release
+      # pull requests would never get the required ci-ok check. A GitHub App
+      # token avoids that; see docs/content/docs/contributing/repository-settings.md.
+      - id: app-token
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      - id: release
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          token: ${{ steps.app-token.outputs.token || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  verify:
+    name: verify
+    needs: release-please
+    if: needs.release-please.outputs.releases-created == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          targets: gox
+      - name: Resolve the new versions through proxy.golang.org
+        env:
+          OUTPUTS: ${{ needs.release-please.outputs.all }}
+        run: |
+          tags=$(jq -r '. as $o | ($o.paths_released | fromjson)[] | $o[. + "--tag_name"]' <<<"$OUTPUTS" | paste -sd, -)
+          echo "Verifying: $tags"
+          .bin/gox release-verify --tag "$tags"
+          for tag in ${tags//,/ }; do
+            mod=${tag%%/v*} ver=${tag#*/}
+            major=${ver%%.*}
+            # Major versions 2+ have a /vN module path suffix.
+            [[ $major == v0 || $major == v1 ]] || mod="$mod/$major"
+            echo "- \`$tag\`: https://pkg.go.dev/github.com/${GITHUB_REPOSITORY}/${mod}@${ver}" >> "$GITHUB_STEP_SUMMARY"
+          done

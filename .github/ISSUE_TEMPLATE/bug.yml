@@ -1,0 +1,33 @@
+name: Bug report
+description: Something in a go-x module does not work as documented.
+labels: [bug]
+body:
+  - type: input
+    id: module
+    attributes:
+      label: Module and version
+      description: Output of `go list -m github.com/aurimasniekis/go-x/<module>`.
+      placeholder: github.com/aurimasniekis/go-x/ulid v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: go
+    attributes:
+      label: Go version
+      description: Output of `go version`.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: A minimal program or test that reproduces the problem, and its output.
+      render: go
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true

@@ -1,0 +1,44 @@
+name: New module proposal
+description: Propose a new go-x module.
+labels: [new-module]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Read "Adding a module" and the design principles in the documentation
+        first. Names like common, util, utils, helpers, shared, misc and base
+        are rejected.
+  - type: input
+    id: name
+    attributes:
+      label: Name
+      description: One short lowercase word; it is also the package name.
+      placeholder: retry
+    validations:
+      required: true
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Tier
+      options:
+        - foundation (standard library only)
+        - feature (may use third-party dependencies)
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: The problem it solves, the main types and functions, and what is out of scope.
+    validations:
+      required: true
+  - type: textarea
+    id: api
+    attributes:
+      label: API sketch
+      render: go
+  - type: textarea
+    id: deps
+    attributes:
+      label: Dependencies
+      description: For feature modules, each third-party dependency and why the standard library is not enough.
