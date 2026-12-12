@@ -72,6 +72,9 @@
     "auth/session": {
       "component": "auth/session"
     },
+    "backoff": {
+      "component": "backoff"
+    },
     "claude/headless": {
       "component": "claude/headless"
     },
