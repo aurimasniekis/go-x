@@ -21,6 +21,11 @@
       "description": "Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware."
     },
     {
+      "name": "backoff",
+      "tier": "foundation",
+      "description": "Exponential retry backoff with jitter and a cap: a delay policy for stored retry schedules and a context-aware Retry loop with permanent errors and server-requested delays."
+    },
+    {
       "name": "buildinfo",
       "tier": "foundation",
       "description": "Report a binary's name, version, commit, build date, Go version and platform from values main passes in, with the Go build info as fallback."

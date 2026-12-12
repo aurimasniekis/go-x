@@ -192,9 +192,10 @@ func testConcurrent(t caseT, s ratelimit.BackoffStore) {
 		t.Fatalf("concurrent Update: %v", err)
 	}
 	got, ok, err := s.Get(t.Context(), "shared")
-	if err != nil || !ok || got.Failures != workers*rounds || got.Pending != 0 {
-		t.Fatalf("after concurrent updates: %+v, %v, %v; want %d failures and none pending (lost updates?)",
-			got, ok, err, workers*rounds)
+	if err != nil || !ok || got.Failures != workers*rounds || got.Pending != 0 ||
+		got.Started != workers*rounds {
+		t.Fatalf("after concurrent updates: %+v, %v, %v; want %d failures, %d started and none pending (lost updates?)",
+			got, ok, err, workers*rounds, workers*rounds)
 	}
 	last := base().Add(time.Duration(workers*rounds-1) * time.Millisecond)
 	if !truncEqual(got.LastFailure, last) || !truncEqual(got.LastAttempt, last) {
@@ -295,7 +296,7 @@ func mustGet(t *testing.T, s ratelimit.BackoffStore, key string, want ratelimit.
 
 // same compares states, times to the millisecond and in any zone.
 func same(a, b ratelimit.BackoffState) bool {
-	return a.Failures == b.Failures && a.Pending == b.Pending &&
+	return a.Failures == b.Failures && a.Pending == b.Pending && a.Started == b.Started &&
 		truncEqual(a.LastFailure, b.LastFailure) && truncEqual(a.LastAttempt, b.LastAttempt)
 }
 
