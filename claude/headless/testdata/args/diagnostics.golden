@@ -1,0 +1,13 @@
+path: claude
+arg: -p
+arg: --output-format
+arg: stream-json
+arg: --input-format
+arg: stream-json
+arg: --verbose
+arg: --debug=hooks,mcp
+arg: --debug-file=/tmp/claude-debug.log
+arg: --init
+arg: --maintenance
+env: DISABLE_AUTOUPDATER=1
+unset: CLAUDECODE

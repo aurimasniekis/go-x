@@ -1,0 +1,15 @@
+path: claude
+arg: -p
+arg: --output-format
+arg: stream-json
+arg: --input-format
+arg: stream-json
+arg: --verbose
+arg: --json-schema={"type":"object"}
+arg: --include-partial-messages
+arg: --include-hook-events
+arg: --replay-user-messages
+arg: --forward-subagent-text
+arg: --prompt-suggestions
+env: DISABLE_AUTOUPDATER=1
+unset: CLAUDECODE

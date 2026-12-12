@@ -1,0 +1,18 @@
+path: claude
+arg: -p
+arg: --output-format
+arg: stream-json
+arg: --input-format
+arg: stream-json
+arg: --verbose
+arg: --resume=5f0e2b4c-1d3a-4c8e-9b7a-2e6f1c0d9a11
+arg: --fork-session
+arg: --session-id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee
+arg: --no-session-persistence
+arg: --name=nightly review
+arg: --allow-account-switch
+arg: --resume-session-at=00000000-0000-4000-8000-000000000002
+arg: --resume-drops-turn=
+arg: --await-initialize
+env: DISABLE_AUTOUPDATER=1
+unset: CLAUDECODE

@@ -1,0 +1,11 @@
+path: claude
+arg: -p
+arg: --output-format
+arg: stream-json
+arg: --input-format
+arg: stream-json
+arg: --verbose
+arg: --system-prompt=
+arg: --system-prompt-snapshot=on
+env: DISABLE_AUTOUPDATER=1
+unset: CLAUDECODE
