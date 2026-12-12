@@ -1,6 +1,7 @@
 ---
 title: Getting started
 weight: 1
+summary: "Install a go-x module with go get; Go version and stability expectations."
 ---
 
 ## Install a module

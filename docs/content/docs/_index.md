@@ -1,12 +1,15 @@
 ---
 title: Documentation
 weight: 10
+summary: "How to use the go-x modules and how the repository works."
 ---
 
 This site covers how to use the go-x modules and how the repository works.
 For a module's API, go to its page on pkg.go.dev; every module page here
 links to it.
 
+- [For agents](for-agents.md): how AI agents find, use and contribute to
+  modules. Start here if you are one.
 - [Getting started](getting-started.md): install a module and pin it.
 - [Design principles and style guide](design.md): the rules every module
   follows.

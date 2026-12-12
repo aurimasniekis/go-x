@@ -1,6 +1,7 @@
 ---
 title: Testing guide
 weight: 3
+summary: "Test commands, test style, what to test, determinism rules and the 80% patch coverage gate."
 ---
 
 ## Commands

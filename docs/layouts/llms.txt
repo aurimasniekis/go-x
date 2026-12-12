@@ -1,0 +1,30 @@
+{{- /*
+  llms.txt (overrides Hextra's): an index of every page for agents. Links
+  point at each page's Markdown copy and summaries come from front matter
+  in full.
+*/ -}}
+# {{ site.Title }}
+
+> {{ site.Params.description }}
+
+Modules are Go modules at github.com/aurimasniekis/go-x/<module>; install
+with `go get github.com/aurimasniekis/go-x/<module>@latest` and read the API
+with `go doc`. Contributors: read AGENTS.md at the repository root
+(https://github.com/aurimasniekis/go-x/blob/main/AGENTS.md).
+{{ range where site.Sections "Params.llms" "ne" false }}
+{{- template "llms-section" dict "context" . "level" 2 }}
+{{ end }}
+{{- define "llms-section" -}}
+{{- $ctx := .context -}}
+{{- "\n" -}}
+{{ strings.Repeat .level "#" }} {{ $ctx.Title }}
+{{ with $ctx.OutputFormats.Get "markdown" }}
+{{ $ctx.Summary | plainify | htmlUnescape | strings.TrimSpace }} Index: {{ .Permalink }}
+{{ end }}
+{{- range where $ctx.RegularPages "Params.llms" "ne" false }}
+- [{{ .Title }}]({{ with .OutputFormats.Get "markdown" }}{{ .Permalink }}{{ else }}{{ .Permalink }}{{ end }}): {{ .Summary | plainify | htmlUnescape | strings.TrimSpace }}
+{{- end }}
+{{- range where $ctx.Sections "Params.llms" "ne" false }}
+{{ template "llms-section" dict "context" . "level" (add $.level 1) }}
+{{- end }}
+{{- end -}}

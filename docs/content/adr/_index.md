@@ -1,6 +1,7 @@
 ---
 title: Architecture decision records
 weight: 30
+summary: "Architecture decision records for the repository setup."
 ---
 
 Each record captures one decision about how the repository works: the

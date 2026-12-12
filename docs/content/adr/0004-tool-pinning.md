@@ -1,6 +1,7 @@
 ---
 title: "ADR 0004: Tool pinning"
 weight: 4
+summary: "Each developer tool is pinned with a tool directive in its own module under scripts/tools/."
 ---
 
 **Status:** Accepted, 2026-12-12

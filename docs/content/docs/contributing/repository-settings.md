@@ -1,6 +1,7 @@
 ---
 title: Repository settings
 weight: 4
+summary: "GitHub settings outside the repository: merges, rulesets, release token, Pages, security."
 ---
 
 These GitHub settings are not stored in the repository, so they are listed
@@ -25,6 +26,17 @@ gh api -X PATCH repos/aurimasniekis/go-x \
 
 The squash title matters: it is the Conventional Commit that release-please
 reads.
+
+## Labels
+
+Issue forms, Dependabot and agents filing issues with `gh issue create
+--label` use these labels. `bug` and `enhancement` exist by default; create
+the others:
+
+```sh
+gh label create new-module --repo aurimasniekis/go-x --color 0E8A16 --description "Proposal for a new module"
+gh label create dependencies --repo aurimasniekis/go-x --color 0366D6 --description "Dependency updates"
+```
 
 ## Branch protection for `main`
 

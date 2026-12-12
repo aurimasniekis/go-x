@@ -1,6 +1,7 @@
 ---
 title: "ADR 0002: Dependency tiers"
 weight: 2
+summary: "Foundation modules use the standard library only; feature modules may use justified dependencies; enforced by make structure."
 ---
 
 **Status:** Accepted, 2026-12-12

@@ -10,6 +10,13 @@ enableGitInfo: false
 # No categories or tags: the site is organised by sections.
 disableKinds: [taxonomy, term]
 
+# Agents are the main readers: besides HTML, publish /llms.txt (an index of
+# every page) and a Markdown copy of each page (<page>/index.md).
+outputs:
+  home: [html, rss, llms]
+  section: [html, rss, markdown]
+  page: [html, markdown]
+
 module:
   imports:
     - path: github.com/imfing/hextra
@@ -43,7 +50,7 @@ menu:
         icon: github
 
 params:
-  description: Small, independently versioned Go modules.
+  description: Small, independently versioned Go libraries (one Go module per directory), written for and maintained by AI agents.
   navbar:
     displayTitle: true
     displayLogo: false

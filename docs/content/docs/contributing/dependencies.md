@@ -1,6 +1,7 @@
 ---
 title: Dependencies
 weight: 3
+summary: "Adding and upgrading third-party, sibling go-x and pinned tool dependencies."
 ---
 
 ## Adding a dependency

@@ -1,6 +1,7 @@
 ---
 title: "ADR 0003: Release tooling"
 weight: 3
+summary: "release-please in manifest mode produces per-module `<module>/vX.Y.Z` tags and release pull requests."
 ---
 
 **Status:** Accepted, 2026-12-12

@@ -185,7 +185,7 @@ func ReadmeTable(m *repo.Manifest) []byte {
 // DocsIndex renders the module index page of the docs site.
 func DocsIndex(m *repo.Manifest) []byte {
 	var b bytes.Buffer
-	b.WriteString("---\n" + generatedHeader + "\ntitle: Modules\nweight: 20\n---\n\n")
+	b.WriteString("---\n" + generatedHeader + "\ntitle: Modules\nweight: 20\nsummary: Every go-x module with its tier, import path and description.\n---\n\n")
 	b.WriteString("Every module is its own Go module with its own version, tags and changelog.\n")
 	b.WriteString("Import the ones you need and pin each independently.\n\n")
 	if len(m.Modules) == 0 {
@@ -204,7 +204,7 @@ func DocsIndex(m *repo.Manifest) []byte {
 func DocsPage(m *repo.Manifest, mod repo.Module, readme []byte) []byte {
 	ip := m.ImportPath(mod.Name)
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "---\n%s\ntitle: %s\ndescription: %q\n---\n\n", generatedHeader, mod.Name, mod.Description)
+	fmt.Fprintf(&b, "---\n%s\ntitle: %s\ndescription: %q\nsummary: %q\n---\n\n", generatedHeader, mod.Name, mod.Description, mod.Description)
 	fmt.Fprintf(&b, "**Tier:** %s · **Import path:** `%s` · [API reference](https://pkg.go.dev/%s) · [Changelog](%s/blob/main/%s/CHANGELOG.md)\n\n",
 		mod.Tier, ip, ip, m.GitHubURL(), mod.Name)
 	fmt.Fprintf(&b, "```sh\ngo get %s@latest\n```\n", ip)

@@ -1,6 +1,7 @@
 ---
 title: Adding a module
 weight: 1
+summary: "Propose, scaffold, design, implement and open a pull request for a new module."
 ---
 
 ## 1. Propose it

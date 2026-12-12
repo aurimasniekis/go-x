@@ -1,6 +1,7 @@
 ---
 title: "ADR 0001: Multi-module layout"
 weight: 1
+summary: "One Go module per library directory, path-prefixed tags, generated go.work, no replace directives."
 ---
 
 **Status:** Accepted, 2026-12-12

@@ -1,6 +1,7 @@
 ---
 title: "ADR 0005: Documentation site generator"
 weight: 5
+summary: "Hugo with the Hextra theme, strict link checking, generated module pages, llms.txt output."
 ---
 
 **Status:** Accepted, 2026-12-12
@@ -26,6 +27,10 @@ theme:
   turns warnings into failures.
 - Module pages and the module index are generated from `modules.json` and
   each module's README by `gox gen`.
+- The main readers are AI agents, so the site also publishes `/llms.txt` (an
+  index of every page with a one-line summary) and a Markdown copy of every
+  page (`<page>.md`), using Hextra's output formats. Every page sets a
+  `summary` in its front matter for the index.
 
 Alternatives considered: MkDocs with Material (needs a Python toolchain in
 every environment that builds the docs) and Docusaurus (needs Node and

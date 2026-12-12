@@ -1,6 +1,7 @@
 ---
 title: Versioning and stability
 weight: 4
+summary: "SemVer per module, v0 and v1 promises, deprecation, v2+ module paths and retracting versions."
 ---
 
 ## Semantic versioning per module

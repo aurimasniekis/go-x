@@ -1,10 +1,11 @@
 ---
 title: Contributing
 weight: 5
+summary: "Contribution workflow and definition of done."
 ---
 
-Start with the repository's `CONTRIBUTING.md` for the workflow: fork,
-branch, `make check`, pull request. The pages here go deeper:
+Start with the repository's `AGENTS.md`: it is the full contributor guide,
+written for agents and people alike. The pages here go deeper:
 
 - [Adding a module](adding-a-module.md)
 - [Releasing](releasing.md), including the order of releases between

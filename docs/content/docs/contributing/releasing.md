@@ -1,6 +1,7 @@
 ---
 title: Releasing
 weight: 2
+summary: "release-please flow, tag format, release order between dependent modules, forcing and retracting versions."
 ---
 
 Releases are automated with

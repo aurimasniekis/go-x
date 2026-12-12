@@ -1,6 +1,7 @@
 ---
 title: "ADR 0006: Go version policy"
 weight: 6
+summary: "Only the latest stable Go minor release is supported; modules declare go 1.N.0."
 ---
 
 **Status:** Accepted, 2026-12-12

@@ -1,6 +1,7 @@
 ---
 title: Design principles and style guide
 weight: 2
+summary: "Rules every module follows: tiers, naming, dependencies, API design, context, errors, state, docs."
 ---
 
 These rules build on [Effective Go](https://go.dev/doc/effective_go),
