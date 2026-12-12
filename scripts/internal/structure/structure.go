@@ -5,6 +5,7 @@
 package structure
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"go/parser"
@@ -12,12 +13,29 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/aurimasniekis/go-x/scripts/internal/repo"
 )
+
+// versionHeading matches a release heading as release-please writes it,
+// e.g. "## 0.1.0 (2026-12-12)" or "## [0.2.0](https://...) (2026-12-12)".
+var versionHeading = regexp.MustCompile(`(?m)^#{1,3} \[?v?\d+\.\d+\.\d+`)
+
+// checkChangelog requires a module's CHANGELOG.md to be empty until its first
+// release. When the file has content but no version heading, release-please
+// demotes that content and appends it after the first entry (a stray
+// "## Changelog" at the end of the file), so a hand-written title breaks it.
+func (c *checker) checkChangelog(name string) {
+	data, err := os.ReadFile(filepath.Join(c.root, name, "CHANGELOG.md"))
+	if err != nil || len(bytes.TrimSpace(data)) == 0 || versionHeading.Match(data) {
+		return
+	}
+	c.addf("%s/CHANGELOG.md: must be empty until the first release (release-please writes the title and entries)", name)
+}
 
 // requiredFiles must exist in every library module.
 func requiredFiles() []string { return []string{"go.mod", "doc.go", "README.md", "CHANGELOG.md"} }
@@ -127,6 +145,7 @@ func (c *checker) checkModuleFiles(context.Context) error {
 				c.addf("%s: missing %s", mod.Name, name)
 			}
 		}
+		c.checkChangelog(mod.Name)
 	}
 	return nil
 }

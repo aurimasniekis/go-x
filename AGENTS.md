@@ -157,7 +157,9 @@ Never edit these by hand; change the source and run `make gen` (or
 | Module block in `.github/CODEOWNERS` | `modules.json` |
 
 `CHANGELOG.md` files and `.release-please-manifest.json` are written by
-release-please; leave them alone.
+release-please; leave them alone. A new module's `CHANGELOG.md` stays empty
+until its first release: release-please would append any hand-written
+title after the first entry.
 
 ## Definition of done
 
