@@ -135,4 +135,10 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/hos
 
 ## Guides and examples
 
+- [Choosing a target](targets.md)
+- [Running commands](running-commands.md)
+- [Streaming and long-running processes](streaming.md)
+- [Files on the target](files.md)
+- [Unix sockets and stdio bridges](sockets.md)
+- [Errors and troubleshooting](errors.md)
 - [Examples](examples.md): every runnable example, with its output
