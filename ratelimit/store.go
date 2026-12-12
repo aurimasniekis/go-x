@@ -50,9 +50,9 @@ type BackoffUpdate struct {
 //     and both times set to u.Now.
 //   - u.Failures and u.Pending are added to the counts; a count that would
 //     be negative (including a negative stored count) becomes zero.
-//   - u.Started, the monotonic counter of started attempts, grows by
-//     u.Pending when that is positive and is otherwise unchanged; a
-//     negative stored value counts as zero.
+//   - The state's Started, the monotonic counter of started attempts,
+//     grows by u.Pending when that is positive and is otherwise
+//     unchanged; a negative stored value counts as zero.
 //   - If u.Failures is positive, LastFailure becomes u.Now, unless it is
 //     later already. If u.Pending is positive, LastAttempt does the same.
 //

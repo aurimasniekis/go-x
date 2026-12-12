@@ -121,8 +121,9 @@ func (b *Backoff) Blocked(ctx context.Context, keys ...string) (blocked bool, re
 // which counts as a failure for every other attempt until it is resolved,
 // and then checks again: if another attempt started in between (the
 // store's Started counter moved by more than this attempt) and the others
-// now put the key into a delay, it withdraws the attempt and refuses it. So within the schedule, parallel guesses get
-// no more tries than sequential ones, whichever processes they run in.
+// now put the key into a delay, it withdraws the attempt and refuses it.
+// So within the schedule, parallel guesses get no more tries than
+// sequential ones, whichever processes they run in.
 //
 // When the returned [BackoffAttempt] is Allowed, check the credential and
 // then call exactly one of [BackoffAttempt.Fail] and

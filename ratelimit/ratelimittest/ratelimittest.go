@@ -192,9 +192,10 @@ func testConcurrent(t caseT, s ratelimit.BackoffStore) {
 		t.Fatalf("concurrent Update: %v", err)
 	}
 	got, ok, err := s.Get(t.Context(), "shared")
-	if err != nil || !ok || got.Failures != workers*rounds || got.Pending != 0 {
-		t.Fatalf("after concurrent updates: %+v, %v, %v; want %d failures and none pending (lost updates?)",
-			got, ok, err, workers*rounds)
+	if err != nil || !ok || got.Failures != workers*rounds || got.Pending != 0 ||
+		got.Started != workers*rounds {
+		t.Fatalf("after concurrent updates: %+v, %v, %v; want %d failures, %d started and none pending (lost updates?)",
+			got, ok, err, workers*rounds, workers*rounds)
 	}
 	last := base().Add(time.Duration(workers*rounds-1) * time.Millisecond)
 	if !truncEqual(got.LastFailure, last) || !truncEqual(got.LastAttempt, last) {
