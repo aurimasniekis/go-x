@@ -98,6 +98,24 @@ func TestStatusRoundTrip(t *testing.T) {
 			t.Errorf("CodeForStatus(HTTPStatus(%q)) = %q", c, got)
 		}
 	}
+	// Every status with text: 4xx codes map back to their status (except
+	// 400 and 422, which share invalid, and 409), 5xx ones to the family.
+	for s := 400; s < 600; s++ {
+		if http.StatusText(s) == "" {
+			continue
+		}
+		got := apperr.HTTPStatus(apperr.CodeForStatus(s))
+		want := s
+		switch {
+		case s == 400:
+			want = 422
+		case s >= 500 && s != 503 && s != 504:
+			want = 500
+		}
+		if got != want {
+			t.Errorf("HTTPStatus(CodeForStatus(%d)) = %d, want %d", s, got, want)
+		}
+	}
 	if got := apperr.CodeForStatus(apperr.HTTPStatus(apperr.CodeAlreadyExists)); got != apperr.CodeConflict {
 		t.Errorf("already_exists comes back as %q, want conflict", got)
 	}

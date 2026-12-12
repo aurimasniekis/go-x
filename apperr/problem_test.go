@@ -213,6 +213,9 @@ func TestProblemWrite(t *testing.T) {
 		{"envelope", apperr.Problem{Status: 409, Code: apperr.CodeConflict}, true, 409, apperr.EnvelopeMediaType, ""},
 		{"zero status", apperr.Problem{}, false, 500, apperr.ProblemMediaType, ""},
 		{"bogus status", apperr.Problem{Status: 1000}, false, 500, apperr.ProblemMediaType, ""},
+		{"status 100", apperr.Problem{Status: 100}, false, 500, apperr.ProblemMediaType, ""},
+		{"status 200", apperr.Problem{Status: 200}, true, 500, apperr.EnvelopeMediaType, ""},
+		{"status 999", apperr.Problem{Status: 999}, false, 500, apperr.ProblemMediaType, ""},
 		{"retry whole seconds", apperr.Problem{Status: 429, RetryAfter: 3 * time.Second}, false, 429, apperr.ProblemMediaType, "3"},
 		{"retry rounds up", apperr.Problem{Status: 503, RetryAfter: 1500 * time.Millisecond}, true, 503, apperr.EnvelopeMediaType, "2"},
 		{"retry under a second", apperr.Problem{Status: 503, RetryAfter: time.Millisecond}, false, 503, apperr.ProblemMediaType, "1"},
@@ -235,7 +238,73 @@ func TestProblemWrite(t *testing.T) {
 			if !json.Valid(rec.Body.Bytes()) {
 				t.Errorf("body is not JSON: %q", rec.Body)
 			}
+			if !tt.envelope {
+				var body struct{ Status int }
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Status != tt.wantStatus {
+					t.Errorf("body status = %d (%v), want %d", body.Status, err, tt.wantStatus)
+				}
+			}
 		})
+	}
+}
+
+func TestWriterBadStatusHook(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []int{100, 200, 999} {
+		pw := apperr.ProblemWriter{Status: func(apperr.Code) int { return status }}
+		rec := httptest.NewRecorder()
+		if err := pw.Write(rec, nil, apperr.New(apperr.CodeNotFound, "x")); err != nil {
+			t.Fatal(err)
+		}
+		var body struct{ Status int }
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != 500 || body.Status != 500 {
+			t.Errorf("hook %d: sent %d, body status %d, want 500 both", status, rec.Code, body.Status)
+		}
+	}
+}
+
+func TestProblemDecodeRFCErrors(t *testing.T) {
+	t.Parallel()
+
+	var p apperr.Problem
+	in := `{"errors":[{"detail":"must be >= 18","pointer":"#/age"},{"field":"name","message":"required"},{}]}`
+	if err := json.Unmarshal([]byte(in), &p); err != nil {
+		t.Fatal(err)
+	}
+	want := []apperr.FieldError{{Field: "age", Message: "must be >= 18"}, {Field: "name", Message: "required"}}
+	if !slices.Equal(p.Errors, want) {
+		t.Errorf("Errors = %v, want %v", p.Errors, want)
+	}
+}
+
+func TestEnvelopeFieldsAndCode(t *testing.T) {
+	t.Parallel()
+
+	p := apperr.Problem{Status: 404, Extensions: map[string]any{"fields": "mine"}, Errors: []apperr.FieldError{{Field: "a", Message: "b"}}}
+	env := p.Envelope()
+	if env.Error.Details["fields"] != "mine" {
+		t.Errorf("fields extension overwritten: %v", env.Error.Details)
+	}
+	if env.Error.Code != apperr.CodeNotFound {
+		t.Errorf("Code = %q, want not_found", env.Error.Code)
+	}
+}
+
+func TestWriteDropsContentLength(t *testing.T) {
+	t.Parallel()
+
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Length", "3")
+	p := apperr.Problem{Status: 404}
+	if err := p.Write(rec); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.Header().Get("Content-Length"); got != "" {
+		t.Errorf("Content-Length = %q, want none", got)
 	}
 }
 

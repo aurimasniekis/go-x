@@ -143,3 +143,7 @@ if resp.StatusCode >= 400 {
     return p.Err()
 }
 ```
+
+Limit how much of the body you read, for example by decoding from
+`io.LimitReader(resp.Body, 1<<20)`: a problem document comes from the
+network and can be any size.

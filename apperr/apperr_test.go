@@ -30,6 +30,7 @@ func TestCodeOf(t *testing.T) {
 		{"empty code over plain", &apperr.Error{Err: fs.ErrNotExist}, apperr.CodeInternal},
 		{"nil pointer in chain", fmt.Errorf("x: %w", (*apperr.Error)(nil)), apperr.CodeInternal},
 		{"joined", errors.Join(errors.New("other"), base), apperr.CodeNotFound},
+		{"join skips empty-code sibling", errors.Join(&apperr.Error{Err: errors.New("x")}, base), apperr.CodeNotFound},
 		{"canceled", context.Canceled, apperr.CodeCanceled},
 		{"wrapped canceled", fmt.Errorf("query: %w", context.Canceled), apperr.CodeCanceled},
 		{"deadline", context.DeadlineExceeded, apperr.CodeDeadlineExceeded},

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -28,7 +29,8 @@ const (
 // It encodes as JSON with the standard members first, then code and
 // errors, then Extensions in key order; empty members are left out. It
 // decodes leniently, as RFC 9457 asks: a standard member with the wrong JSON
-// type is ignored, and unknown members land in Extensions.
+// type is ignored, errors also accepts RFC 9457's {detail,pointer} entries,
+// and unknown members land in Extensions.
 type Problem struct {
 	// Type is a URI reference that identifies the problem type;
 	// "about:blank" when the status alone says enough.
@@ -138,9 +140,7 @@ func (p *Problem) UnmarshalJSON(data []byte) error {
 		case "code":
 			lenient(v, &p.Code)
 		case "errors":
-			if lenient(v, &p.Errors); len(p.Errors) == 0 {
-				p.Errors = nil
-			}
+			p.Errors = decodeErrors(v)
 		default:
 			var x any
 			if json.Unmarshal(v, &x) != nil {
@@ -153,6 +153,35 @@ func (p *Problem) UnmarshalJSON(data []byte) error {
 		}
 	}
 	return nil
+}
+
+// decodeErrors decodes the "errors" member: entries of this package's
+// {field,message} shape and of RFC 9457's example shape {detail,pointer}.
+// Entries that say nothing are dropped.
+func decodeErrors(v json.RawMessage) []FieldError {
+	var list []struct {
+		Field   string `json:"field"`
+		Message string `json:"message"`
+		Detail  string `json:"detail"`
+		Pointer string `json:"pointer"`
+	}
+	if json.Unmarshal(v, &list) != nil {
+		return nil
+	}
+	var out []FieldError
+	for _, e := range list {
+		fe := FieldError{Field: e.Field, Message: e.Message}
+		if fe.Field == "" {
+			fe.Field = strings.TrimPrefix(e.Pointer, "#/")
+		}
+		if fe.Message == "" {
+			fe.Message = e.Detail
+		}
+		if fe.Field != "" || fe.Message != "" {
+			out = append(out, fe)
+		}
+	}
+	return out
 }
 
 // lenient decodes v into dst and leaves dst unchanged when v has another
@@ -185,15 +214,17 @@ func (p *Problem) Err() *Error {
 
 // Write sends the problem as an application/problem+json response with
 // Cache-Control: no-store, X-Content-Type-Options: nosniff and, when
-// RetryAfter is positive, Retry-After. A Status outside 100 to 999 is sent
-// as 500. It returns an error when the body cannot be encoded (then it
+// RetryAfter is positive, Retry-After. A Status outside 400 to 599 is sent
+// as 500, and the body's status member says so. It returns an error when the body cannot be encoded (then it
 // sends nothing) or written.
 func (p *Problem) Write(w http.ResponseWriter) error {
-	body, err := json.Marshal(p)
+	q := *p
+	q.Status = errorStatus(p.Status)
+	body, err := json.Marshal(q)
 	if err != nil {
 		return fmt.Errorf("apperr: write problem: %w", err)
 	}
-	return send(w, ProblemMediaType, p.Status, p.RetryAfter, body)
+	return send(w, ProblemMediaType, q.Status, p.RetryAfter, body)
 }
 
 // Envelope is the alternative error body some APIs use instead of a problem
@@ -215,7 +246,8 @@ type EnvelopeBody struct {
 
 // Envelope returns the problem as an [Envelope]: Code, Detail as the
 // message (Title when Detail is empty), and Details holding the Extensions
-// plus a "fields" member with Errors when there are any. Details is nil
+// plus a "fields" member with Errors when there are any and no extension
+// is named "fields". An empty Code is replaced as in [Problem.Err]. Details is nil
 // when there is nothing to put in it.
 func (p *Problem) Envelope() Envelope {
 	msg := p.Detail
@@ -228,11 +260,18 @@ func (p *Problem) Envelope() Envelope {
 		if details == nil {
 			details = map[string]any{}
 		}
-		if len(p.Errors) > 0 {
+		if _, taken := details["fields"]; len(p.Errors) > 0 && !taken {
 			details["fields"] = slices.Clone(p.Errors)
 		}
 	}
-	return Envelope{Error: EnvelopeBody{Code: p.Code, Message: msg, Details: details}}
+	code := p.Code
+	if code == "" {
+		code = CodeForStatus(p.Status)
+	}
+	if code == "" {
+		code = CodeInternal
+	}
+	return Envelope{Error: EnvelopeBody{Code: code, Message: msg, Details: details}}
 }
 
 // WriteEnvelope sends the problem's [Envelope] as an application/json
@@ -242,7 +281,16 @@ func (p *Problem) WriteEnvelope(w http.ResponseWriter) error {
 	if err != nil {
 		return fmt.Errorf("apperr: encode error envelope: %w", err)
 	}
-	return send(w, EnvelopeMediaType, p.Status, p.RetryAfter, body)
+	return send(w, EnvelopeMediaType, errorStatus(p.Status), p.RetryAfter, body)
+}
+
+// errorStatus returns status when it is a client or server error status
+// (400 to 599) and 500 otherwise.
+func errorStatus(status int) int {
+	if status < 400 || status > 599 {
+		return http.StatusInternalServerError
+	}
+	return status
 }
 
 // send writes an error response.
@@ -258,9 +306,7 @@ func send(w http.ResponseWriter, mediaType string, status int, retryAfter time.D
 		}
 		h.Set("Retry-After", strconv.FormatInt(int64(secs), 10))
 	}
-	if status < 100 || status > 999 {
-		status = http.StatusInternalServerError
-	}
+	h.Del("Content-Length")
 	w.WriteHeader(status)
 	if _, err := w.Write(append(body, '\n')); err != nil {
 		return fmt.Errorf("apperr: write error response: %w", err)

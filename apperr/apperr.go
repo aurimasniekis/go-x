@@ -148,16 +148,30 @@ func CodeOf(err error) Code {
 
 // find returns the outermost *Error in err's chain with a non-empty code,
 // or nil.
+//
+// It walks the tree of wrapped errors depth first, covering both
+// Unwrap() error and Unwrap() []error, and skips *Error values with an empty
+// code, so a coded error in a later branch of a join is still found.
 func find(err error) *Error {
-	for err != nil {
-		e, ok := errors.AsType[*Error](err)
-		if !ok || e == nil {
+	switch x := err.(type) { //nolint:errorlint // this walks the whole tree itself, so it must look at each node as is.
+	case nil:
+		return nil
+	case *Error:
+		if x == nil {
 			return nil
 		}
-		if e.Code != "" {
-			return e
+		if x.Code != "" {
+			return x
 		}
-		err = e.Err
+		return find(x.Err)
+	case interface{ Unwrap() []error }:
+		for _, e := range x.Unwrap() {
+			if f := find(e); f != nil {
+				return f
+			}
+		}
+	case interface{ Unwrap() error }:
+		return find(x.Unwrap())
 	}
 	return nil
 }

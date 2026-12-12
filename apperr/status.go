@@ -11,7 +11,9 @@ const statusClientClosedRequest = 499
 
 // HTTPStatus returns the HTTP status for code: the status listed next to
 // each built-in code, 500 for [CodeInternal] and the empty code, and 400 Bad
-// Request for any code it does not know. Use [ProblemWriter.Status] to map
+// Request for any code it does not know, except that the code [CodeForStatus]
+// makes for a 4xx status, such as "method_not_allowed", maps back to that
+// status. Use [ProblemWriter.Status] to map
 // application-defined codes.
 func HTTPStatus(code Code) int {
 	switch code {
@@ -40,6 +42,12 @@ func HTTPStatus(code Code) int {
 	case CodeInternal, "":
 		return http.StatusInternalServerError
 	default:
+		// Codes made by CodeForStatus from a 4xx status map back to it.
+		for s := http.StatusBadRequest; s < http.StatusInternalServerError; s++ {
+			if t := http.StatusText(s); t != "" && string(code) == snake(t) {
+				return s
+			}
+		}
 		return http.StatusBadRequest
 	}
 }
