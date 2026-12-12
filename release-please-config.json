@@ -87,6 +87,9 @@
     "netpolicy": {
       "component": "netpolicy"
     },
+    "ratelimit": {
+      "component": "ratelimit"
+    },
     "ulid": {
       "component": "ulid"
     }

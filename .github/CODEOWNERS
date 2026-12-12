@@ -13,6 +13,7 @@
 /mcpbridge/ @aurimasniekis
 /mcpserver/ @aurimasniekis
 /netpolicy/ @aurimasniekis
+/ratelimit/ @aurimasniekis
 /ulid/ @aurimasniekis
 
 # END MODULES
