@@ -52,6 +52,7 @@ func argon2Derive(pw, salt []byte, p Params) []byte {
 // Hasher).
 type Hasher struct {
 	params      Params
+	maxStored   Params // zero fields mean the package maximum
 	minLength   int
 	maxBytes    int
 	concurrency int
@@ -77,6 +78,56 @@ func WithParams(p Params) Option {
 		h.params = p
 		return nil
 	}
+}
+
+// WithMaxStoredParams lowers the largest Argon2id parameters that
+// [Hasher.Verify] accepts in a stored hash, so a host with little memory
+// refuses a hash that would need more than it can spare. Only Memory
+// (KiB), Time and Threads of limits are used; a zero field keeps the package
+// maximum ([MaxMemory], [MaxTime], [MaxThreads]). Default: the package
+// maximums, so a hash is accepted whatever its cost up to 1 GiB, 64
+// passes and 64 lanes.
+//
+// A stored hash above a limit makes Verify return an error wrapping
+// [ErrUnsupportedHash] before any memory is allocated. The limits apply to
+// stored hashes only; keep them at or above the Hasher's own [Params], or
+// the hashes it makes would not verify: [New] returns an error wrapping
+// [ErrInvalidConfig] in that case, or when a field is above its package
+// maximum or below the minimum of 1 (Memory: 8 × Threads of limits).
+func WithMaxStoredParams(limits Params) Option {
+	return func(h *Hasher) error {
+		h.maxStored = Params{Memory: limits.Memory, Time: limits.Time, Threads: limits.Threads}
+		return nil
+	}
+}
+
+// storedLimits returns the effective limits for stored hashes.
+func (h *Hasher) storedLimits() Params {
+	l := h.maxStored
+	if l.Memory == 0 {
+		l.Memory = MaxMemory
+	}
+	if l.Time == 0 {
+		l.Time = MaxTime
+	}
+	if l.Threads == 0 {
+		l.Threads = MaxThreads
+	}
+	return l
+}
+
+// checkStored reports why p exceeds the stored-hash limits, or "".
+func (h *Hasher) checkStored(p Params) string {
+	l := h.storedLimits()
+	switch {
+	case p.Memory > l.Memory:
+		return fmt.Sprintf("memory %d KiB above the accepted %d", p.Memory, l.Memory)
+	case p.Time > l.Time:
+		return fmt.Sprintf("time %d above the accepted %d", p.Time, l.Time)
+	case p.Threads > l.Threads:
+		return fmt.Sprintf("threads %d above the accepted %d", p.Threads, l.Threads)
+	}
+	return ""
 }
 
 // WithMinLength sets the minimum length of a new password in characters
@@ -145,6 +196,16 @@ func New(opts ...Option) (*Hasher, error) {
 	}
 	if h.minLen() > h.maxLen() {
 		return nil, fmt.Errorf("%w: minimum length %d exceeds maximum %d bytes", ErrInvalidConfig, h.minLen(), h.maxLen())
+	}
+	l := h.storedLimits()
+	switch {
+	case l.Memory > MaxMemory || l.Time > MaxTime || l.Threads > MaxThreads:
+		return nil, fmt.Errorf("%w: stored-hash limits %d KiB, %d passes, %d lanes exceed the package maximums", ErrInvalidConfig, l.Memory, l.Time, l.Threads)
+	case h.maxStored.Threads != 0 && l.Memory < 8*uint32(l.Threads):
+		return nil, fmt.Errorf("%w: stored-hash memory limit %d KiB is below 8 × %d lanes", ErrInvalidConfig, l.Memory, l.Threads)
+	}
+	if reason := h.checkStored(h.Params()); reason != "" {
+		return nil, fmt.Errorf("%w: the hasher's own parameters exceed the stored-hash limits: %s", ErrInvalidConfig, reason)
 	}
 	return h, nil
 }
@@ -267,6 +328,7 @@ func (h *Hasher) Hash(ctx context.Context, pw string) (string, error) {
 // The minimum length is not checked, so raising it does not lock out
 // existing users. Verify returns ok false and an error wrapping
 // [ErrMalformedHash] or [ErrUnsupportedHash] for a bad stored string,
+// [ErrUnsupportedHash] also for parameters above [WithMaxStoredParams],
 // [ErrTooLong] or [ErrInvalidCharacters] for a password that could never
 // have been hashed, or ctx.Err() when ctx ends before the computation
 // starts. Treat every error as a failed login; ErrMalformedHash also
@@ -279,6 +341,9 @@ func (h *Hasher) Verify(ctx context.Context, phc, pw string) (ok, needsRehash bo
 	p, salt, want, err := decode(phc)
 	if err != nil {
 		return false, false, err
+	}
+	if reason := h.checkStored(p); reason != "" {
+		return false, false, fmt.Errorf("%w: %s", ErrUnsupportedHash, reason)
 	}
 	b, err := h.normalize(pw, false)
 	if err != nil {
