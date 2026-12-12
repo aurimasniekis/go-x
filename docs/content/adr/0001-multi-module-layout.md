@@ -8,10 +8,10 @@ summary: "One Go module per library directory, path-prefixed tags, generated go.
 
 ## Context
 
-The repository holds many unrelated libraries (`ulid`, later `auth`, `llm`,
-`web`, ...). Consumers must be able to depend on one without pulling in the
-others' dependencies, and pin each independently. A single module would
-version everything together, so a breaking change in `llm` would force a
+The repository holds many unrelated libraries, starting with `ulid`.
+Consumers must be able to depend on one without pulling in the others'
+dependencies, and pin each independently. A single module would version
+everything together, so a breaking change in one library would force a
 major version for `ulid` users too.
 
 ## Decision
