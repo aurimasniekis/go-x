@@ -4,10 +4,12 @@ package core_test
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,22 +21,42 @@ import (
 
 // TestMain doubles as a fake herdr-core: with HERDR_CORE_FAKE=1 the test
 // binary serves a fake core on its standard input and output, and
-// records its arguments and X_TEST in HERDR_CORE_FAKE_ARGS.
+// records its arguments and X_TEST in HERDR_CORE_FAKE_ARGS. Some
+// arguments make it answer as hc's CLI commands instead.
 func TestMain(m *testing.M) {
 	if os.Getenv("HERDR_CORE_FAKE") == "1" {
-		fakeMain()
-		return
+		os.Exit(fakeMain(os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())
 }
 
-func fakeMain() {
+func fakeMain(stdout, stderr io.Writer) int {
+	args := strings.Join(os.Args[1:], " ")
 	if p := os.Getenv("HERDR_CORE_FAKE_ARGS"); p != "" {
-		line := strings.Join(os.Args[1:], " ") + "|" + os.Getenv("X_TEST")
+		line := args + "|" + os.Getenv("X_TEST")
+		if os.Getenv("HERDR_CORE_FAKE_CLI") == "1" {
+			_, inTerminal := os.LookupEnv("HC_TERMINAL_ID")
+			line += "|" + os.Getenv("HC_SESSION") + "|" + strconv.FormatBool(inTerminal)
+		}
 		_ = os.WriteFile(p, []byte(line), 0o600) //nolint:gosec // the path comes from the test that started this fake
 	}
-	f := fakecore.Serve(stdioConn{os.Stdin, os.Stdout}, fakecore.Hello{}, nil)
-	<-f.Done()
+	switch {
+	case args == "--version":
+		_, _ = fmt.Fprintln(stdout, "hc 0.1.23")
+	case args == "--json server start":
+		_, _ = fmt.Fprintln(stdout, `{"core":{"id":"x","name":"fake"},"version":"0.1.23","pid":1,"uptime_ms":0,"holders":[],"live":0,"finished":0}`)
+	case args == "--json server stop":
+		_, _ = fmt.Fprintln(stdout, `{"stopped":true}`)
+	case strings.HasPrefix(args, "--json update"), args == "--json machine update box":
+		_, _ = fmt.Fprintln(stdout, `{"updated":true}`)
+	case args == "--json machine update gone":
+		_, _ = fmt.Fprintln(stderr, `{"error":{"kind":"machine_unknown","message":"unknown machine \"gone\"","hint":"see hc machine ls"}}`)
+		return 2
+	default:
+		f := fakecore.Serve(stdioConn{os.Stdin, os.Stdout}, fakecore.Hello{}, nil)
+		<-f.Done()
+	}
+	return 0
 }
 
 // stdioConn is a net.Conn over standard input and output.
