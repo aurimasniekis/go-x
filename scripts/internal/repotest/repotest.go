@@ -87,7 +87,7 @@ func (f *Fixture) AddModule(name string, tier repo.Tier, deps ...string) {
 	f.Write(name+"/go.mod", gomod.String())
 	f.Write(name+"/doc.go", fmt.Sprintf("// Package %s is a fixture.\npackage %s\n\n%s", name, name, imports.String()))
 	f.Write(name+"/README.md", "# "+name+"\n\nFixture module.\n")
-	f.Write(name+"/CHANGELOG.md", "# Changelog\n")
+	f.Write(name+"/CHANGELOG.md", "")
 }
 
 // Git runs git in the fixture root and returns trimmed output.

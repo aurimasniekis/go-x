@@ -145,6 +145,20 @@ func TestCheck(t *testing.T) {
 			want: []string{"web: missing CHANGELOG.md", "web: missing doc.go"},
 		},
 		{
+			name: "changelog title before the first release",
+			mutate: func(f *repotest.Fixture) {
+				f.Write("web/CHANGELOG.md", "# Changelog\n")
+			},
+			want: []string{"web/CHANGELOG.md: must be empty until the first release (release-please writes the title and entries)"},
+		},
+		{
+			name: "released changelogs are accepted",
+			mutate: func(f *repotest.Fixture) {
+				f.Write("web/CHANGELOG.md", "# Changelog\n\n## 0.1.0 (2026-12-12)\n\n### Features\n\n* x\n")
+				f.Write("ulid/CHANGELOG.md", "# Changelog\n\n## [0.2.0](https://example.com) (2026-12-12)\n")
+			},
+		},
+		{
 			name: "wrong module path, go directive and toolchain",
 			mutate: func(f *repotest.Fixture) {
 				f.Write("web/go.mod", "module example.com/x/www\n\ngo 1.26.0\n\ntoolchain go1.27.5\n")
