@@ -388,6 +388,27 @@ func TestSyncs(t *testing.T) {
 	}
 }
 
+func TestSyncNestedNewDirs(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	dir := filepath.Join(base, "a", "b", "c")
+	var got []string
+	hook := func(path string, isDir bool) error {
+		if isDir {
+			got = append(got, path)
+		}
+		return nil
+	}
+	w := open(t, dir, recording.WithSync(hook))
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{base, filepath.Join(base, "a"), filepath.Join(base, "a", "b"), dir}
+	if len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
+		t.Errorf("directory syncs = %v, want a prefix %v", got, want)
+	}
+}
+
 func TestDefaultSync(t *testing.T) {
 	t.Parallel()
 	// The default syncs work on a real directory.

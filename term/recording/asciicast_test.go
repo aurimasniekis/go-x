@@ -86,6 +86,56 @@ func TestExportAsciicastGolden(t *testing.T) {
 	}
 }
 
+func TestExportAsciicastTruncJump(t *testing.T) {
+	t.Parallel()
+	t0 := start.UnixMicro()
+	recs := func(seqs ...uint64) []recording.Record {
+		var out []recording.Record
+		for i, s := range seqs {
+			r := recording.Record{Seq: s, T: t0 + int64(i)*1000, Kind: recording.KindOutput, Data: []byte("x")}
+			if s == 10 {
+				r = recording.Record{Seq: s, T: r.T, Kind: recording.KindTrunc, Why: "quota"}
+			}
+			out = append(out, r)
+		}
+		return out
+	}
+	tests := []struct {
+		name    string
+		recs    []recording.Record
+		markers int
+	}{
+		{"jump before a trunc", recs(1, 2, 3, 10, 11), 0},
+		{"trunc without a jump", recs(1, 2, 3, 4, 10, 11)[:0:0], 0},
+		{"jump after a trunc", recs(1, 2, 10, 15), 0},
+		{"plain jump", recs(1, 2, 5), 1},
+		{"jump then trunc then jump", recs(1, 5, 10, 11, 20), 2},
+	}
+	tests[1].recs = []recording.Record{
+		{Seq: 1, T: t0, Kind: recording.KindOutput, Data: []byte("x")},
+		{Seq: 2, T: t0 + 1000, Kind: recording.KindTrunc, Why: "quota"},
+		{Seq: 3, T: t0 + 2000, Kind: recording.KindOutput, Data: []byte("x")},
+	}
+	for _, tt := range tests {
+		for _, v := range []int{2, 3} {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				var b bytes.Buffer
+				if err := recording.ExportAsciicast(&b, slices.Values(tt.recs), recording.AsciicastOptions{Version: v}); err != nil {
+					t.Fatal(err)
+				}
+				// Only the trunc marker itself, plus one gap marker per
+				// unexplained jump.
+				gaps := strings.Count(b.String(), `"m","gap"`)
+				want := tt.markers
+				if gaps != want {
+					t.Errorf("v%d gap markers = %d, want %d:\n%s", v, gaps, want, b.String())
+				}
+			})
+		}
+	}
+}
+
 func TestExportAsciicast(t *testing.T) {
 	t.Parallel()
 	t0 := start.UnixMicro()

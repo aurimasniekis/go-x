@@ -16,7 +16,8 @@
 //	{"seq":5,"t":1767225603000000,"k":"close","exit_code":0,"reason":"exited"}
 //
 // Sequence numbers run from 1 without holes across segments and restarts;
-// readers count a jump, and every gap record, in Result.Gaps. Times are Unix
+// readers count a jump (except the one a trunc record explains), and every
+// gap record, in Result.Gaps. Times are Unix
 // microseconds. Output is stored exactly as written, as base64.
 //
 // The [Codec] decides the compression: [Gzip] by default, [None] for plain

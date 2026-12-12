@@ -64,7 +64,8 @@ recorded on the open record, for example.
 Sequence numbers start at 1 and go up by one, across segments and across
 restarts of the writer. Readers count two kinds of gap in `Result.Gaps`:
 a jump in sequence numbers (above, 3 to 5: records the sender numbered but
-nobody stored) and an explicit gap record (the recorder knew output was
+nobody stored) (not the jump to a trunc record, which a receiver quota numbers with the
+highest dropped number and which explains itself) and an explicit gap record (the recorder knew output was
 lost, for example while it reattached to the terminal). Both mean the same
 to a viewer: what follows may not draw correctly until the program repaints.
 

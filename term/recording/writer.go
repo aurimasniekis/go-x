@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 )
@@ -108,13 +109,20 @@ func Open(dir string, opts ...Option) (*Writer, error) {
 			return nil, fmt.Errorf("%w: codec suffix %q", ErrInvalid, c.Ext())
 		}
 	}
-	_, statErr := os.Stat(dir)
+	// Directory levels that do not exist yet, deepest first.
+	var created []string
+	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+		if _, err := os.Stat(d); err == nil || filepath.Dir(d) == d {
+			break
+		}
+		created = append(created, d)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("recording: create directory: %w", err)
 	}
-	if statErr != nil {
-		// The directory is new: make its entry durable too.
-		if err := cfg.sync(filepath.Dir(filepath.Clean(dir)), true); err != nil {
+	// Every new level's entry is made durable in its parent, top down.
+	for _, d := range slices.Backward(created) {
+		if err := cfg.sync(filepath.Dir(d), true); err != nil {
 			return nil, fmt.Errorf("recording: sync parent directory: %w", err)
 		}
 	}

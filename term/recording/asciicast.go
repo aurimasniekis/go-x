@@ -183,8 +183,10 @@ func (e *castEncoder) header(o AsciicastOptions) {
 
 func (e *castEncoder) record(r Record) {
 	if r.Seq != 0 {
-		// A gap record explains the jump before it: one marker is enough.
-		if e.lastSeq != 0 && r.Seq > e.lastSeq+1 && r.Kind != KindGap && e.lastKind != KindTrunc {
+		// A gap record explains the jump before it, and so does a
+		// receiver-quota trunc (numbered with the highest dropped seq),
+		// before or after it: one marker is enough.
+		if e.lastSeq != 0 && r.Seq > e.lastSeq+1 && r.Kind != KindGap && r.Kind != KindTrunc && e.lastKind != KindTrunc {
 			e.event(r.T, "m", "gap")
 		}
 		e.lastSeq = max(e.lastSeq, r.Seq)

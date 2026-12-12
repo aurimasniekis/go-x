@@ -248,7 +248,7 @@ func TestQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := read(t, dir, 0)
-	if !slices.Equal(kinds(res.Records), []recording.Kind{recording.KindOutput, recording.KindTrunc, recording.KindClose}) || res.Gaps != 1 {
+	if !slices.Equal(kinds(res.Records), []recording.Kind{recording.KindOutput, recording.KindTrunc, recording.KindClose}) || res.Gaps != 0 {
 		t.Errorf("records = %v %v gaps %d", seqs(res.Records), kinds(res.Records), res.Gaps)
 	}
 

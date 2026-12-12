@@ -89,7 +89,8 @@ type Result struct {
 	// a line that does not decode (a writer interrupted mid-flush, or one
 	// still writing). Everything before it is returned.
 	Truncated bool
-	// Gaps counts jumps in sequence numbers and KindGap records over the
+	// Gaps counts jumps in sequence numbers (except the jump to a KindTrunc
+	// record, which the record explains) and KindGap records over the
 	// whole recording, including records at or below the one asked for.
 	Gaps int
 	// LastSeq is the sequence number of the last record read.
@@ -132,7 +133,9 @@ func scanSegments(fsys fs.FS, names []string, codecs map[string]Codec, after uin
 	for _, name := range names {
 		var ferr error
 		torn, err := scanSegment(fsys, name, codecs, func(r Record) bool {
-			if res.LastSeq != 0 && r.Seq != res.LastSeq+1 {
+			// A trunc record explains the jump to it (a receiver quota
+			// numbers it with the highest dropped seq), so it is not a gap.
+			if res.LastSeq != 0 && r.Seq != res.LastSeq+1 && r.Kind != KindTrunc {
 				res.Gaps++
 			}
 			res.LastSeq = r.Seq
