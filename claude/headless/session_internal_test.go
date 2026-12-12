@@ -226,3 +226,39 @@ func TestCloseTiming(t *testing.T) {
 		}
 	})
 }
+
+// brokenProcess stops reading its input at once and exits a second later
+// with a reason on standard error, like a CLI rejecting a flag.
+type brokenProcess struct{ exited chan struct{} }
+
+func (brokenProcess) Write([]byte) (int, error)               { return 0, syscall.EPIPE }
+func (brokenProcess) Close() error                            { return nil }
+func (p brokenProcess) stdin() io.WriteCloser                 { return p }
+func (brokenProcess) signal(context.Context, os.Signal) error { return nil }
+func (p brokenProcess) wait() error                           { <-p.exited; return &hostexec.ExitError{Code: 1} }
+
+// A write that fails because the CLI already quit must not hide why it
+// quit: the exit status wins over the broken pipe, even when it arrives
+// after the write failed.
+func TestExitAfterBrokenInput(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		start := func(_ context.Context, _ *hostexec.Host, sp procSpec) (process, error) {
+			p := brokenProcess{exited: make(chan struct{})}
+			go func() {
+				time.Sleep(time.Second)
+				_, _ = io.WriteString(sp.stderr, "error: unknown option '--frob'\n")
+				close(p.exited)
+			}()
+			return p, nil
+		}
+		c := New(func(c *config) { c.start = start })
+		var last error
+		for _, err := range c.Query(t.Context(), "hi") {
+			last = err
+		}
+		if !errors.Is(last, ErrUnsupportedFlag) {
+			t.Fatalf("error = %v, want ErrUnsupportedFlag", last)
+		}
+	})
+}
