@@ -74,7 +74,9 @@ func classify6(b [16]byte) (class, string) {
 	case b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && allZero(b[4:12]):
 		return embedded(b[12:16], "NAT64")
 	case b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0 && b[5] == 1:
-		return classPrivate, "NAT64 local use (64:ff9b:1::/48)"
+		// RFC 8215 local-use prefix: the IPv4 address sits in the low
+		// 32 bits (RFC 6052 /96 position), so judge it like 64:ff9b::/96.
+		return embedded(b[12:16], "NAT64 local use")
 	case allZero(b[0:12]):
 		// Deprecated IPv4-compatible form: judged by the carried
 		// address, and never public.
