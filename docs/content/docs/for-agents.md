@@ -13,11 +13,12 @@ to machine-readable sources.
 | Source | What it gives you |
 | ------ | ----------------- |
 | [`/llms.txt`](https://aurimasniekis.github.io/go-x/llms.txt) | Index of every docs page with a one-line summary |
-| `<page>.md`, e.g. [`/modules/ulid.md`](https://aurimasniekis.github.io/go-x/modules/ulid.md) | Markdown copy of any docs page |
+| `<page>.md` or `<section>/index.md`, e.g. [`/modules/ulid/index.md`](https://aurimasniekis.github.io/go-x/modules/ulid/index.md) | Markdown copy of any docs page; each module is a section with an overview, guides and `examples.md` |
 | [`modules.json`](https://raw.githubusercontent.com/aurimasniekis/go-x/main/modules.json) | Every module with its tier and one-line description |
 | `go doc github.com/aurimasniekis/go-x/<module>` | Package overview and the exported API, after `go get` |
 | `go doc -all github.com/aurimasniekis/go-x/<module>` | Full API with every doc comment |
 | `<module>/example_test.go` | Runnable usage examples, the most reliable usage reference |
+| `<module>/docs/*.md` | Task guides for the module, also published in its docs section |
 
 ## Using a module
 

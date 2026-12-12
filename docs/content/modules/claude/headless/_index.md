@@ -216,3 +216,7 @@ in the initialize request rather than as flags.
 
 This module is pre-1.0: minor releases may change the API, and every change
 is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/claude/headless/CHANGELOG.md).
+
+## Guides and examples
+
+- [Examples](examples.md): every runnable example, with its output

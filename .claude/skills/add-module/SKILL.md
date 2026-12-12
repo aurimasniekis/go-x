@@ -23,8 +23,10 @@ description: Add a new go-x library module (scaffold, register, design, test, do
    errors with sentinels, useful zero values, functional options, documented
    concurrency safety, minimal exported surface.
 4. Implement with tests (table-driven, parallel, fuzz for parsers,
-   benchmarks for hot paths), runnable examples, `doc.go` and `README.md`.
-   Replace every TODO from the scaffold.
+   benchmarks for hot paths), runnable examples with doc comments,
+   `doc.go`, `README.md`, and guides in `<name>/docs/<topic>.md` (front
+   matter `title`, `weight`, `summary`). Replace every TODO from the
+   scaffold.
 5. `make fix MODULE=<name>`, then `make check MODULE=<name>` must pass.
 6. Commit as `feat(<name>): add <name> module`. Do not tag; release-please
    proposes `v0.1.0` after merge.

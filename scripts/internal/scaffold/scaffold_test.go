@@ -63,7 +63,7 @@ func TestCreate(t *testing.T) {
 	for _, want := range []string{
 		"clock/go.mod", "clock/doc.go", "clock/README.md", "clock/CHANGELOG.md", "clock/example_test.go",
 		"modules.json", "README.md", ".github/CODEOWNERS", "release-please-config.json",
-		"docs/content/modules/_index.md", "docs/content/modules/clock.md",
+		"docs/content/modules/_index.md", "docs/content/modules/clock/_index.md", "docs/content/modules/clock/examples.md",
 	} {
 		if !slices.Contains(files, want) {
 			t.Errorf("Create() did not report %s; got %v", want, files)
@@ -131,7 +131,7 @@ func TestCreateNested(t *testing.T) {
 	if !strings.HasPrefix(string(gomod), "module example.com/x/claude/settings\n") {
 		t.Errorf("claude/settings/go.mod:\n%s", gomod)
 	}
-	for _, p := range []string{"docs/content/modules/claude/headless.md", "docs/content/modules/claude/settings.md"} {
+	for _, p := range []string{"docs/content/modules/claude/headless/_index.md", "docs/content/modules/claude/settings/_index.md"} {
 		if _, err := os.Stat(filepath.Join(f.Root, filepath.FromSlash(p))); err != nil {
 			t.Errorf("docs page %s: %v", p, err)
 		}
@@ -140,7 +140,7 @@ func TestCreateNested(t *testing.T) {
 		".github/CODEOWNERS":             "/claude/headless/ ",
 		"release-please-config.json":     `"claude/headless": {`,
 		"README.md":                      "filter=claude%2Fheadless%2Fv*",
-		"docs/content/modules/_index.md": "[claude/settings](claude/settings.md)",
+		"docs/content/modules/_index.md": "[claude/settings](claude/settings/_index.md)",
 	} {
 		data, _ := os.ReadFile(filepath.Join(f.Root, filepath.FromSlash(file)))
 		if !strings.Contains(string(data), want) {
@@ -166,7 +166,7 @@ func TestCreateNested(t *testing.T) {
 	// Removing a nested module from the manifest makes its page stale.
 	reloaded.Modules = slices.DeleteFunc(reloaded.Modules, func(mod repo.Module) bool { return mod.Name == "claude/settings" })
 	stale, err := gen.Check(f.Root, reloaded)
-	if err != nil || !slices.Contains(stale, "docs/content/modules/claude/settings.md") {
+	if err != nil || !slices.Contains(stale, "docs/content/modules/claude/settings/_index.md") {
 		t.Errorf("gen.Check after removing claude/settings = %v, %v; want its docs page stale", stale, err)
 	}
 }

@@ -49,7 +49,7 @@ Step-by-step checklists in `.claude/skills/`. Use them for these tasks:
 
 | Path | What it is |
 | ---- | ---------- |
-| `<module>/` | A library module (e.g. `ulid/`): `go.mod`, `doc.go`, `README.md`, `CHANGELOG.md`, code, tests, `example_test.go` |
+| `<module>/` | A library module (e.g. `ulid/`): `go.mod`, `doc.go`, `README.md`, `CHANGELOG.md`, code, tests, `example_test.go`, guides in `docs/` |
 | `modules.json` | Manifest: every module with tier, description, optional `allow` list. Source of truth for all tooling |
 | `scripts/cmd/gox` | Repository automation CLI behind the make targets (`.bin/gox help`) |
 | `scripts/internal/` | gox packages: structure checks, generators, release tooling, scaffold templates |
@@ -133,8 +133,16 @@ README, so these must be complete and exact:
   concurrency behaviour.
 - A runnable `Example` (with `// Output:`) for every main entry point.
 - The module `README.md`: what it is, install, usage with code, and links.
-  Its Usage section becomes the docs page through `make gen`.
-- Update `docs/content/` when behaviour or process changes.
+  It becomes the overview page of the module's docs section through
+  `make gen`.
+- Guides in `<module>/docs/<topic>.md`: task-oriented pages (how to run
+  over SSH, how to handle errors, ...) with front matter `title`, `weight`
+  and `summary`. `make gen` copies them into the module's docs section;
+  link other guides by file name and module code as `../file.go`.
+- The docs section's Examples page is generated from the `Example`
+  functions, so write examples that teach, with doc comments.
+- Update `docs/content/` when behaviour or process changes; guides that
+  span several modules live in `docs/content/docs/`.
 
 ### Tests
 
@@ -155,7 +163,7 @@ Never edit these by hand; change the source and run `make gen` (or
 | Generated | Source |
 | --------- | ------ |
 | README module table | `modules.json` |
-| `docs/content/modules/*.md` | `modules.json` and `<module>/README.md` |
+| `docs/content/modules/**` | `modules.json`, `<module>/README.md`, `<module>/docs/*.md` and `Example` functions |
 | `packages` in `release-please-config.json` | `modules.json` |
 | Module block in `.github/CODEOWNERS` | `modules.json` |
 

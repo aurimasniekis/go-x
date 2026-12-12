@@ -100,7 +100,7 @@ func TestCheckStructureAndGenCommands(t *testing.T) { //nolint:paralleltest // u
 	if code, out, _ := gox(t, f, "gen", "--check"); code != 1 || !strings.Contains(out, "README.md is out of date") {
 		t.Errorf("gen --check before gen: %d, %q", code, out)
 	}
-	if code, out, errOut := gox(t, f, "gen"); code != 0 || !strings.Contains(out, "updated docs/content/modules/ulid.md") {
+	if code, out, errOut := gox(t, f, "gen"); code != 0 || !strings.Contains(out, "updated docs/content/modules/ulid/_index.md") {
 		t.Errorf("gen: %d, %q, %q", code, out, errOut)
 	}
 	if code, out, _ := gox(t, f, "gen", "--check"); code != 0 {

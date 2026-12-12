@@ -115,3 +115,7 @@ h.Add(settings.HookPostToolUse, "Edit|Write",
 This module is pre-1.0: minor releases may change the API, and every change
 is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/claude/settings/CHANGELOG.md). See the repository's
 [versioning policy](https://aurimasniekis.github.io/go-x/docs/versioning/).
+
+## Guides and examples
+
+- [Examples](examples.md): every runnable example, with its output
