@@ -84,6 +84,27 @@ for ev, err := range sub.All(ctx) {
 }
 ```
 
+A paint that replaces the whole screen is marked: `Chunk.Repaint` is set on
+the first output of a stream and on the output after a resize notice. With
+`ResizeNotifications` (for observers), herdr-core also announces the fresh
+paint a reader more than 4 MiB behind gets instead of the backlog, so a
+recorder knows where output was skipped:
+
+```go
+s, err := c.Attach(ctx, core.AttachRequest{Terminal: "review", Cols: 120, Rows: 40,
+    Observe: true, ResizeNotifications: true})
+for {
+    ch, err := s.Next(ctx)
+    if err != nil {
+        break // io.EOF: see s.End()
+    }
+    if ch.Repaint {
+        rec.Gap() // what follows replaces the screen
+    }
+    rec.Write(ch)
+}
+```
+
 ### Other hosts and machines
 
 `DialCommand` runs `herdr-core connect` on any `hostexec.Host`: this
@@ -133,6 +154,28 @@ defer cli.StopServer(context.WithoutCancel(ctx))
 c, err := home.Dial(ctx)
 ```
 
+### Testing with coretest
+
+`coretest` is an in-memory herdr-core for tests: a real `*core.Client` talks
+to it over a pipe, and the test plays the programs in its terminals.
+
+```go
+import "github.com/aurimasniekis/go-x/herdr/core/coretest"
+
+fake := coretest.New(t)
+agent := fake.Add(core.Terminal{Name: "agent"})
+fake.SetStatus(agent.Address, core.Status{State: core.StatusIdle})
+fake.OnInput(func(in coretest.Input) { // each message is a turn
+    if in.Send != nil {
+        fake.SetStatus(in.Terminal, core.Status{State: core.StatusWorking})
+        fake.SetStatus(in.Terminal, core.Status{State: core.StatusIdle})
+    }
+})
+c := fake.Client(t.Context())
+res, err := c.Send(t.Context(), core.SendRequest{Terminal: "agent", Text: "hi", Wait: true})
+// res.Wait.Turn == 1, fake.Sent("agent")[0].Text == "hi"
+```
+
 ## Limitations
 
 | Area | Limitation |
@@ -142,6 +185,7 @@ c, err := home.Dial(ctx)
 | Socket discovery | `Dial` and `DialSocket` are Unix-only; on Windows use `DialCommand`. The `config.toml` socket key is read with a minimal TOML reader: an unreadable file is ignored, as hc does. |
 | Plaintext environment | `RunRequest.Env` is stored by the core in plaintext; pass secrets in files with mode 0600. |
 | Experimental API | Methods and fields marked "Experimental:" (device networks, machine access, size control) follow unreleased herdr-core features and may change in any release. |
+| Catch-up repaints | herdr-core marks a fresh repaint for a reader that fell behind only by the RESIZE it sends observers that asked for `ResizeNotifications`; for other viewers it arrives as plain output. |
 | Interactive commands | `hc attach` and `hc machine login` need a person at a terminal; `CLI` does not run them. |
 
 ## Stability

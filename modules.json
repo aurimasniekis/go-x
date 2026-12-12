@@ -6,6 +6,11 @@
   ],
   "modules": [
     {
+      "name": "auth/password",
+      "tier": "feature",
+      "description": "Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap."
+    },
+    {
       "name": "claude/headless",
       "tier": "foundation",
       "description": "Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks."
@@ -29,6 +34,11 @@
       "name": "mcpbridge",
       "tier": "feature",
       "description": "Serve an MCP Go SDK server in process, one JSON-RPC message at a time: in-process (sdk) MCP servers for claude/headless."
+    },
+    {
+      "name": "netpolicy",
+      "tier": "foundation",
+      "description": "SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies."
     },
     {
       "name": "ratelimit",

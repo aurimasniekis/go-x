@@ -63,6 +63,9 @@
   "include-v-in-tag": true,
   "initial-version": "0.1.0",
   "packages": {
+    "auth/password": {
+      "component": "auth/password"
+    },
     "claude/headless": {
       "component": "claude/headless"
     },
@@ -77,6 +80,9 @@
     },
     "mcpbridge": {
       "component": "mcpbridge"
+    },
+    "netpolicy": {
+      "component": "netpolicy"
     },
     "ratelimit": {
       "component": "ratelimit"

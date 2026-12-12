@@ -275,8 +275,20 @@ func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
 
 	cfg := fileSet{ps: &ps, at: "user"}
 	cfg.scope(&p.User, "")
-	if !p.State.empty() {
-		cfg.json(".claude.json", p.State, ApplyMergeObject)
+	state := p.State
+	if p.setsCodeMode() {
+		// Claude Code asks about Code Mode whenever the variable is
+		// set, whatever its value, so accept the caveats unless the
+		// profile already answered.
+		if state.CodeModeCaveatsAccepted == nil {
+			state.CodeModeCaveatsAccepted = new(true)
+		}
+		if state.CodeModeAutoModeCaveatAccepted == nil {
+			state.CodeModeAutoModeCaveatAccepted = new(true)
+		}
+	}
+	if !state.empty() {
+		cfg.json(".claude.json", state, ApplyMergeObject)
 	}
 	launch := Launch{Env: map[string]string{}}
 	var args []string
@@ -369,6 +381,25 @@ func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
 	slices.Sort(launch.Unset)
 	b.Launch = launch
 	return b, nil
+}
+
+// setsCodeMode reports whether the profile sets [CodeModeEnv] in its
+// own environment or in the env of its user or session settings.
+func (p *Profile) setsCodeMode() bool {
+	if _, ok := p.Env[CodeModeEnv]; ok {
+		return true
+	}
+	if p.User.Settings != nil {
+		if _, ok := p.User.Settings.Env[CodeModeEnv]; ok {
+			return true
+		}
+	}
+	if p.Session != nil {
+		if _, ok := p.Session.Env[CodeModeEnv]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // sessionMarkers are variables an enclosing Claude Code session sets
