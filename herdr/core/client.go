@@ -259,10 +259,18 @@ func (c *Client) Close() error {
 	return err
 }
 
+// errHangUp is the cause of ErrConnectionLost when the core closed the
+// connection between frames.
+var errHangUp = errors.New("the core closed the connection")
+
 func (c *Client) readLoop() {
 	for {
 		f, err := wire.Read(c.r)
 		if err != nil {
+			if errors.Is(err, io.EOF) {
+				// Not io.EOF itself: callers read that as a stream's clean end.
+				err = errHangUp
+			}
 			c.fail(err)
 			return
 		}

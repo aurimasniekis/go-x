@@ -142,7 +142,8 @@ type Lines struct {
 	// limit.
 	Max int
 
-	buf []byte
+	buf  []byte
+	tail int // bytes after the last newline written
 }
 
 // ErrLineTooLong reports a line longer than Lines.Max.
@@ -152,12 +153,15 @@ var ErrLineTooLong = errors.New("wire: line too long")
 // grows past Max; the Lines is then reset.
 func (l *Lines) Write(p []byte) error {
 	l.buf = append(l.buf, p...)
-	if l.Max > 0 {
-		last := bytes.LastIndexByte(l.buf, '\n')
-		if len(l.buf)-last-1 > l.Max {
-			l.buf = nil
-			return ErrLineTooLong
-		}
+	if i := bytes.LastIndexByte(p, '\n'); i >= 0 {
+		l.tail = len(p) - i - 1
+	} else {
+		l.tail += len(p)
+	}
+	if l.Max > 0 && l.tail > l.Max {
+		l.buf = nil
+		l.tail = 0
+		return ErrLineTooLong
 	}
 	return nil
 }
