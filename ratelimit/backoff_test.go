@@ -139,21 +139,6 @@ func TestBackoffDecay(t *testing.T) {
 	})
 }
 
-func TestBackoffCorruptState(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	clk := newClock()
-	store := ratelimit.NewMemoryStore()
-	_ = store.Put(ctx, "k", ratelimit.BackoffState{Failures: -7, LastFailure: clk.Now()})
-	b := ratelimit.NewBackoff(store, ratelimit.WithClock(clk.Now))
-	if err := b.Fail(ctx, "k"); err != nil {
-		t.Fatal(err)
-	}
-	if st, _, _ := store.Get(ctx, "k"); st.Failures != 1 {
-		t.Fatalf("Failures = %d; want 1", st.Failures)
-	}
-}
-
 // failingStore fails every call with errStore.
 type failingStore struct{}
 
@@ -163,14 +148,32 @@ func (failingStore) Get(context.Context, string) (ratelimit.BackoffState, bool, 
 	return ratelimit.BackoffState{}, false, errStore
 }
 
-func (failingStore) Put(context.Context, string, ratelimit.BackoffState) error { return errStore }
+func (failingStore) Update(context.Context, string, ratelimit.BackoffUpdate) (ratelimit.BackoffState, error) {
+	return ratelimit.BackoffState{}, errStore
+}
 
-func (failingStore) Delete(context.Context, string) error { return errStore }
+func (failingStore) Reset(context.Context, string) error { return errStore }
 
-// putFailingStore reads from a MemoryStore and fails every write.
-type putFailingStore struct{ ratelimit.MemoryStore }
+// writeFailingStore is a MemoryStore whose writes fail for the keys in bad
+// (every key when bad is empty).
+type writeFailingStore struct {
+	ratelimit.MemoryStore
+	bad string
+}
 
-func (*putFailingStore) Put(context.Context, string, ratelimit.BackoffState) error { return errStore }
+func (s *writeFailingStore) Update(ctx context.Context, key string, u ratelimit.BackoffUpdate) (ratelimit.BackoffState, error) {
+	if s.bad == "" || key == s.bad {
+		return ratelimit.BackoffState{}, errStore
+	}
+	return s.MemoryStore.Update(ctx, key, u)
+}
+
+func (s *writeFailingStore) Reset(ctx context.Context, key string) error {
+	if s.bad == "" || key == s.bad {
+		return errStore
+	}
+	return s.MemoryStore.Reset(ctx, key)
+}
 
 func TestBackoffErrors(t *testing.T) {
 	t.Parallel()
@@ -181,9 +184,9 @@ func TestBackoffErrors(t *testing.T) {
 		t.Fatalf("Blocked = %v, %v; want true (fail closed) and the store error", blocked, err)
 	}
 	for name, err := range map[string]error{
-		"Fail":       b.Fail(ctx, "alice", "bob"),
-		"Fail (put)": ratelimit.NewBackoff(&putFailingStore{}).Fail(ctx, "alice"),
-		"Reset":      b.Reset(ctx, "alice", "bob"),
+		"Fail":         b.Fail(ctx, "alice", "bob"),
+		"Fail (write)": ratelimit.NewBackoff(&writeFailingStore{}).Fail(ctx, "alice"),
+		"Reset":        b.Reset(ctx, "alice", "bob"),
 	} {
 		if !errors.Is(err, errStore) {
 			t.Errorf("%s = %v; want the store error", name, err)
@@ -209,6 +212,10 @@ func TestBackoffZeroValue(t *testing.T) {
 	}
 	if err := b.Reset(ctx, "k"); !errors.Is(err, ratelimit.ErrNoStore) {
 		t.Errorf("Reset = %v; want ErrNoStore", err)
+	}
+	a, err := b.Attempt(ctx, "k")
+	if a == nil || a.Allowed || !errors.Is(err, ratelimit.ErrNoStore) {
+		t.Errorf("Attempt = %+v, %v; want a refused attempt and ErrNoStore", a, err)
 	}
 }
 

@@ -25,7 +25,7 @@ address your proxy setup establishes.
 | Guessing one account from many addresses | the account key: its delay grows whatever the address |
 | Spraying one password over many accounts | the network key, with IPv6 keyed by /64 |
 | Switching IPv6 addresses inside one allocation | `IPKey` keys a whole /64 |
-| Racing many parallel guesses past the check | `Locks` around check, attempt and record; `Fail` never loses a count within a process |
+| Racing many parallel guesses past the check, on one instance or many, against one account or across accounts from one network | `Attempt` records each attempt before the check and refuses any that find others recorded in between; every store change is one atomic `Update` |
 | Restarting the service to clear counters | `Backoff` keeps its state in your store |
 | Flooding an endpoint from one client | `Bucket` or `Window` per key |
 | Flooding from many clients | `WithCeiling` |
@@ -39,20 +39,23 @@ address your proxy setup establishes.
 - **The client address is trustworthy.** `IPKey` takes whatever address
   you pass. If you take it from a header the client controls, an attacker
   chooses their key. Establish the address from your own proxies only.
-- **The store is reliable.** `Backoff.Blocked` reports `true` when the
-  store fails, so an outage refuses logins rather than allowing unlimited
-  guessing. Decide whether that is the right trade-off for you.
+- **The store is reliable.** `Backoff.Attempt` refuses and
+  `Backoff.Blocked` reports `true` when the store fails, so an outage
+  refuses logins rather than allowing unlimited guessing. Decide whether that is the right trade-off for you.
 - **The clock moves forward.** A clock that jumps back never extends a
   block beyond its delay and never earns tokens; a clock that jumps
   forward ends blocks early.
-- **One process or a serializing store.** Across instances without row
-  locks, a few concurrent failures can count as one (see the storage
-  guide).
+- **The store applies each `Update` atomically.** A store that reads
+  and writes separately loses counts under concurrency; the conformance
+  tests check this (see the storage guide).
+- **Allowed attempts are resolved.** An attempt that is never resolved
+  counts as a failure until its key decays: safe, but it can delay
+  legitimate users on that key.
 
 ## How it fails
 
 - The zero `Bucket` and `Window` refuse everything; the zero `Backoff`
-  returns `ErrNoStore` and reports blocked.
+  returns `ErrNoStore`, refuses attempts and reports blocked.
 - Under a flood of new keys, untracked clients share one overflow limit
   and are likely refused until the flood stops. Tracked clients keep
   their own limits.

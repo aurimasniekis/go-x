@@ -1,7 +1,7 @@
 ---
 title: Throttling logins
 weight: 20
-summary: "Use the persistent exponential backoff for passwords and codes: the schedule, which keys to throttle, the check-attempt-record sequence under a lock, and when to reset."
+summary: "Use the persistent exponential backoff for passwords and codes: the schedule, which keys to throttle, recording each attempt before the check, and when to reset."
 ---
 
 `Backoff` slows down credential guessing: passwords, TOTP and recovery
@@ -43,51 +43,66 @@ Throttle each attempt under two keys:
 - **the network** (`"ip:" + ratelimit.IPKey(addr)`): stops one client
   from guessing across many accounts (password spraying).
 
-`Blocked` is true if any key is blocked, and returns the longest wait.
+An attempt is refused if any key is blocked, with the longest wait.
 Use the same keys for unknown accounts as for known ones, so the
 responses do not reveal which accounts exist.
 
-## Check, attempt, record
+## Attempt, check, resolve
 
 ```go
 func (s *Server) login(ctx context.Context, name, password, addr string) error {
     acct := "acct:" + normalize(name)
-    keys := []string{acct, "ip:" + ratelimit.IPKey(addr)}
-
-    unlock, err := s.locks.Lock(ctx, acct)
+    attempt, err := s.throttle.Attempt(ctx, acct, "ip:"+ratelimit.IPKey(addr))
     if err != nil {
-        return err
+        return err // the attempt is refused: fail closed
     }
-    defer unlock()
-
-    blocked, retryAfter, err := s.throttle.Blocked(ctx, keys...)
-    if err != nil {
-        return err // Blocked reports true on error: fail closed
+    if !attempt.Allowed {
+        return &TooManyAttemptsError{RetryAfter: attempt.RetryAfter}
     }
-    if blocked {
-        return &TooManyAttemptsError{RetryAfter: retryAfter}
-    }
+    // Resolve the attempt even if the client goes away.
+    rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+    defer cancel()
     if !s.passwordMatches(ctx, name, password) {
-        if err := s.throttle.Fail(ctx, keys...); err != nil {
+        if err := attempt.Fail(rctx); err != nil {
             return err
         }
         return ErrWrongCredentials
     }
-    return s.throttle.Reset(ctx, acct)
+    return attempt.Succeed(rctx, acct)
 }
 ```
 
-- **Check first.** While a key is blocked, refuse without checking the
-  credential, or a blocked attacker still learns whether a guess was
-  right.
-- **Lock per account.** Without the lock, a hundred parallel guesses all
-  pass `Blocked` before the first failure is recorded. `Locks` makes
-  check, attempt and record one step per account within a process.
-  `Fail` itself never loses a count within a process; across instances
-  see the storage guide.
+- **Record before the check.** `Attempt` records the attempt as pending
+  under every key before the credential is checked, and a pending attempt
+  counts as a failure for everyone else. If parallel attempts got in
+  between, it withdraws its own and refuses. So a hundred parallel
+  guesses, on one instance or spread over many, get no more tries than a
+  hundred sequential ones: at most the free failures plus one on a fresh
+  key, and one per delay after that. This holds for the network key too,
+  when each guess targets a different account.
+- **Refuse without checking.** While a key is blocked, `Attempt` refuses
+  without recording anything and the credential must not be checked, or a
+  blocked attacker still learns whether a guess was right.
+- **Resolve every allowed attempt.** `Fail` turns the pending attempt
+  into a failure; `Succeed` withdraws it, so a success does not count
+  against the network key, and resets the keys you name. An attempt that
+  is never resolved (a crash, a canceled context) stays pending and counts
+  as one failure at the time it started until the key decays: the safe
+  direction, but resolve with a context that outlives the client's
+  request, as above.
 - **Reset only the account.** Never reset the network key on success: an
   attacker could log in to an account of their own between guesses and
   clear their network's failures.
+- **Serializing is optional.** Parallel logins for one account are
+  refused, not queued, while one is in progress beyond the free failures.
+  To queue them within a process instead, hold `Locks` for the account
+  around the whole sequence. This is an optimization only; correctness
+  does not depend on it.
+
+`Blocked` is the same check without recording anything, for showing a
+warning or a CAPTCHA before the form is submitted. `Backoff.Fail` counts
+a failure that was not checked through `Attempt`; do not call it after
+an allowed `Attempt`, or the failure counts twice.
 
 ## MFA and recovery codes
 

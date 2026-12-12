@@ -100,11 +100,24 @@ func TestBucketAllowN(t *testing.T) {
 			},
 		},
 		{
-			name: "clock going backwards earns nothing", rate: 1, burst: 1,
+			name: "clock going backwards earns nothing", rate: 1, burst: 10,
 			steps: []step{
-				{key: "a", n: 1, ok: true},
+				{key: "a", n: 10, ok: true},
 				{advance: -time.Hour, key: "a", n: 1, retry: time.Second},
+				{advance: time.Hour, key: "a", n: 10, retry: 10 * time.Second},
 				{advance: time.Second, key: "a", n: 1, ok: true},
+				{key: "a", n: 1, retry: time.Second},
+			},
+		},
+		{
+			name: "clock going backwards earns the ceiling nothing", rate: 100, burst: 100,
+			opts: []ratelimit.Option{ratelimit.WithCeiling(1, 2)},
+			steps: []step{
+				{key: "a", n: 2, ok: true},
+				{advance: -time.Hour, key: "b", n: 1, retry: time.Second},
+				{advance: time.Hour, key: "b", n: 2, retry: 2 * time.Second},
+				{advance: time.Second, key: "b", n: 1, ok: true},
+				{key: "c", n: 1, retry: time.Second},
 			},
 		},
 		{

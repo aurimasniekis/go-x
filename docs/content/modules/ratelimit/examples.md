@@ -10,14 +10,13 @@ with the tests, and those with an output section check it.
 
 ## Package
 
-Example shows a login check that combines the persistent backoff (for password guessing) with per-account locking, keyed by account and by the client's network. checkPassword stands in for the real credential check.
+Example shows a login check with the persistent backoff, keyed by account and by the client's network. Attempt records the attempt before the password is checked, so parallel guesses cannot slip past the schedule; the attempt is then resolved as a failure or a success. checkPassword stands in for the real credential check.
 
 ```go
 ctx := context.Background()
 now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 throttle := ratelimit.NewBackoff(ratelimit.NewMemoryStore(),
     ratelimit.WithClock(func() time.Time { return now }))
-var locks ratelimit.Locks
 
 checkPassword := func(password string) error {
     if password != "correct horse battery staple" {
@@ -27,19 +26,18 @@ checkPassword := func(password string) error {
 }
 login := func(user, password, remoteAddr string) string {
     account, network := "acct:"+user, "ip:"+ratelimit.IPKey(remoteAddr)
-    unlock, err := locks.Lock(ctx, account)
+    attempt, err := throttle.Attempt(ctx, account, network)
     if err != nil {
-        return "error"
+        return "error" // the attempt is refused: fail closed
     }
-    defer unlock()
-    if blocked, wait, err := throttle.Blocked(ctx, account, network); err != nil || blocked {
-        return fmt.Sprintf("blocked, retry in %v", wait)
+    if !attempt.Allowed {
+        return fmt.Sprintf("blocked, retry in %v", attempt.RetryAfter)
     }
     if checkPassword(password) != nil {
-        _ = throttle.Fail(ctx, account, network)
+        _ = attempt.Fail(ctx)
         return "wrong password"
     }
-    _ = throttle.Reset(ctx, account) // never reset the network key here
+    _ = attempt.Succeed(ctx, account) // reset the account key, never the network key
     return "welcome"
 }
 

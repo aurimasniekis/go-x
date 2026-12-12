@@ -33,13 +33,18 @@ Throttle password guessing per account and per network, persistently:
 throttle := ratelimit.NewBackoff(store) // your BackoffStore, or ratelimit.NewMemoryStore()
 keys := []string{"acct:" + accountID, "ip:" + ratelimit.IPKey(clientAddr)}
 
-if blocked, retryAfter, err := throttle.Blocked(ctx, keys...); err != nil || blocked {
-    return tooManyAttempts(retryAfter)
+attempt, err := throttle.Attempt(ctx, keys...) // recorded before the check
+if err != nil {
+    return err // the attempt is refused: fail closed
 }
-if !passwordMatches {
-    return throttle.Fail(ctx, keys...)
+if !attempt.Allowed {
+    return tooManyAttempts(attempt.RetryAfter)
 }
-return throttle.Reset(ctx, keys[0]) // the account key only
+if !passwordMatches(password) {
+    _ = attempt.Fail(ctx)
+    return errWrongPassword
+}
+return attempt.Succeed(ctx, keys[0]) // reset the account key only
 ```
 
 ## Behaviour
@@ -55,12 +60,17 @@ return throttle.Reset(ctx, keys[0]) // the account key only
   one shared overflow entry. A flood of new keys never resets a key that is
   being limited.
 - **Backoff**: by default three free failures, then 1 s, 2 s, 4 s, ...
-  capped at 15 min; a key is forgotten 24 h after its last failure. State
-  lives in a `BackoffStore` you implement (`Get`, `Put`, `Delete`);
-  `MemoryStore` is included and `ratelimittest.TestBackoffStore` checks
-  your implementation.
-- **Fail closed**: `Backoff.Blocked` reports blocked when the store
-  fails, and the zero `Bucket` and `Window` refuse everything.
+  capped at 15 min; a key is forgotten 24 h after its last failure.
+  `Attempt` records each attempt as pending before the credential is
+  checked, so parallel guesses, from one process or many, get no more
+  tries than sequential ones.
+- **Atomic store**: state lives in a `BackoffStore` you implement
+  (`Get`, `Update`, `Reset`); `Update` is one atomic change, a
+  single SQL upsert. `MemoryStore` is included and
+  `ratelimittest.TestBackoffStore` checks your implementation.
+- **Fail closed**: `Backoff.Attempt` refuses and `Backoff.Blocked`
+  reports blocked when the store fails, and the zero `Bucket` and
+  `Window` refuse everything.
 - **IP keys**: `IPKey` accepts addresses with or without a port, unmaps
   IPv4-mapped IPv6, drops zones and keys IPv6 by /64. Invalid input gives
   `""`. It never reads forwarding headers.
@@ -73,9 +83,9 @@ return throttle.Reset(ctx, keys[0]) // the account key only
 
 The guides in [the module's docs section](https://aurimasniekis.github.io/go-x/modules/ratelimit/)
 cover limiting endpoints (bucket or window, Retry-After, ceilings, reserve
-and refund), throttling logins (keys, locking, resets), implementing a
-`BackoffStore` (schema, atomic updates, cleanup, conformance tests) and the
-threat model.
+and refund), throttling logins (keys, attempts, resets), implementing a
+`BackoffStore` (schema, the atomic update, cleanup, conformance tests) and
+the threat model.
 
 ## Stability
 

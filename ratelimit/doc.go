@@ -26,16 +26,20 @@
 // database, or a [MemoryStore]) so that they survive restarts and are
 // shared between instances. After a few free failures each failure doubles
 // the time the key is blocked, up to a maximum; [Backoff.Delay] gives the
-// schedule. Check [Backoff.Blocked] before the credential, call
-// [Backoff.Fail] on failure and [Backoff.Reset] on success. Package
-// ratelimittest checks a BackoffStore implementation.
+// schedule. Start each credential check with [Backoff.Attempt], which
+// records the attempt before the check so that parallel guesses cannot
+// slip past the schedule, then resolve it with [BackoffAttempt.Fail] or
+// [BackoffAttempt.Succeed]. Every change is one atomic
+// [BackoffStore.Update], so instances sharing a store never lose a count.
+// Package ratelimittest checks a BackoffStore implementation.
 //
 // # Keys and locks
 //
 // [IPKey] turns a client address into a key: IPv4 addresses as is, IPv6
 // addresses by /64, since one client usually controls a whole /64.
-// [IPKeyMask] chooses other prefix lengths. [Locks] is a mutex per key, to
-// make check, attempt and record one step per account.
+// [IPKeyMask] chooses other prefix lengths. [Locks] is a mutex per key,
+// to run work on one key (such as logins for one account) one at a time
+// within a process.
 //
 // # Concurrency and zero values
 //

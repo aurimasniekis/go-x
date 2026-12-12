@@ -46,12 +46,13 @@ type tokens struct {
 }
 
 // refill adds the tokens earned since st.last. A clock that went backwards
-// earns nothing.
+// earns nothing and leaves st.last alone, so the time is not earned again
+// when the clock returns.
 func (l limit) refill(st *tokens, now time.Time) {
 	if elapsed := now.Sub(st.last); elapsed > 0 {
 		st.n = math.Min(l.burst, st.n+elapsed.Seconds()*l.rate)
+		st.last = now
 	}
-	st.last = now
 }
 
 // wait returns how long until st holds n tokens.
@@ -77,9 +78,14 @@ func checkBucket(fn string, rate float64, burst int) {
 }
 
 // NewBucket returns a token bucket that allows rate requests per second per
-// key, with bursts of up to burst requests. A rate of 0 never refills: each
-// key gets burst requests in total, until the key is swept (see
-// [WithMaxKeys]). Options: [WithClock], [WithMaxKeys], [WithCeiling].
+// key, with bursts of up to burst requests. Options: [WithClock],
+// [WithMaxKeys], [WithCeiling].
+//
+// A rate of 0 never refills: each key gets burst requests in total. A key
+// that has taken a token is then never full again, so it is never swept
+// (see [WithMaxKeys]); once the Bucket tracks its maximum number of such
+// keys, every new key shares the overflow entry, which is also never
+// refilled, for the life of the Bucket.
 //
 // NewBucket panics if rate is negative, NaN or infinite, or burst is less
 // than 1.

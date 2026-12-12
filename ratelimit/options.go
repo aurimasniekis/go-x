@@ -146,9 +146,9 @@ func WithMaxDelay(d time.Duration) Option {
 }
 
 // WithDecay sets how long a [Backoff] remembers the failures of a key after
-// its most recent failure; the default is [DefaultDecay]. A key is never
-// forgotten while it is still blocked, so a decay shorter than the current
-// delay acts as the delay.
+// its most recent failure or attempt; the default is [DefaultDecay]. A key
+// is never forgotten while it could still be blocked, so a decay shorter
+// than the maximum delay acts as the maximum delay.
 //
 // WithDecay panics if d is not positive.
 func WithDecay(d time.Duration) Option {

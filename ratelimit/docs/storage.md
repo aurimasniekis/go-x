@@ -1,7 +1,7 @@
 ---
 title: Implementing a BackoffStore
 weight: 30
-summary: "Store backoff state in your database: the contract, an SQL schema, atomic updates across instances, removing stale rows and running the conformance tests."
+summary: "Store backoff state in your database: the contract, an SQL schema with the atomic update as one upsert, removing stale rows and running the conformance tests."
 ---
 
 `Backoff` keeps one small record per key in a `BackoffStore`:
@@ -9,8 +9,8 @@ summary: "Store backoff state in your database: the contract, an SQL schema, ato
 ```go
 type BackoffStore interface {
     Get(ctx context.Context, key string) (BackoffState, bool, error)
-    Put(ctx context.Context, key string, s BackoffState) error
-    Delete(ctx context.Context, key string) error
+    Update(ctx context.Context, key string, u BackoffUpdate) (BackoffState, error)
+    Reset(ctx context.Context, key string) error
 }
 ```
 
@@ -18,17 +18,39 @@ type BackoffStore interface {
 instance, or that must not forget failures on restart, implement it on
 your database.
 
+## The record
+
+`BackoffState` has four fields:
+
+| Field | Meaning |
+| ----- | ------- |
+| `Failures` | failures since the key was reset or forgotten |
+| `LastFailure` | when the latest failure was recorded |
+| `Pending` | attempts started with `Attempt` and not yet resolved |
+| `LastAttempt` | when the latest attempt was started |
+
 ## The contract
 
 - `Get` of a key with no record returns the zero state, `false` and a
   nil error. Return an error only when the store itself failed.
-- `Put` replaces the record for the key.
-- `Delete` of a key with no record is not an error.
+- `Update` replaces the record with `u.Apply(record, found)` and returns
+  the result, **atomically**: two updates of one key, from any instance,
+  must never both start from the same old record. `BackoffUpdate.Apply`
+  is the reference for what an update does:
+  - a missing record, or one whose two times are both at or before
+    `u.ForgetBefore`, starts fresh: zero counts, both times `u.Now`;
+  - `u.Failures` and `u.Pending` are added to the counts, which never go
+    below zero;
+  - a positive `u.Failures` moves `LastFailure` to `u.Now`, and a
+    positive `u.Pending` moves `LastAttempt` to `u.Now`, but never
+    backwards.
+- `Reset` deletes the record. Resetting a key with no record is not an
+  error.
 - Keys are opaque strings: any bytes, including the empty string and
   non-ASCII text, up to at least 255 bytes. Compare them exactly, without
   case folding or trimming.
-- Keep `LastFailure` to at least millisecond precision. Time zones do
-  not matter; `Backoff` compares instants.
+- Keep times to at least millisecond precision. Time zones do not
+  matter; `Backoff` compares instants.
 - The store must be safe for concurrent use and should return the
   context's error when `ctx` is done.
 
@@ -41,59 +63,75 @@ errors: keys are account names and addresses.
 CREATE TABLE login_backoff (
     key          TEXT PRIMARY KEY,
     failures     INTEGER NOT NULL,
-    last_failure TIMESTAMP WITH TIME ZONE NOT NULL
+    last_failure TIMESTAMP WITH TIME ZONE NOT NULL,
+    pending      INTEGER NOT NULL,
+    last_attempt TIMESTAMP WITH TIME ZONE NOT NULL
 );
 ```
 
-```go
-func (s *SQLStore) Get(ctx context.Context, key string) (ratelimit.BackoffState, bool, error) {
-    var st ratelimit.BackoffState
-    err := s.db.QueryRowContext(ctx,
-        "SELECT failures, last_failure FROM login_backoff WHERE key = $1", key,
-    ).Scan(&st.Failures, &st.LastFailure)
-    if errors.Is(err, sql.ErrNoRows) {
-        return ratelimit.BackoffState{}, false, nil
-    }
-    if err != nil {
-        return ratelimit.BackoffState{}, false, fmt.Errorf("backoff store: get: %w", err)
-    }
-    return st, true, nil
-}
+`Update` is one upsert. Inside `DO UPDATE`, every column of `b` is the
+old row, so the statement is atomic without a transaction or row lock
+(PostgreSQL shown; other databases spell the upsert and `GREATEST` their
+own way):
 
-func (s *SQLStore) Put(ctx context.Context, key string, st ratelimit.BackoffState) error {
-    _, err := s.db.ExecContext(ctx, `
-        INSERT INTO login_backoff (key, failures, last_failure) VALUES ($1, $2, $3)
-        ON CONFLICT (key) DO UPDATE SET failures = $2, last_failure = $3`,
-        key, st.Failures, st.LastFailure)
+```go
+const updateSQL = `
+INSERT INTO login_backoff AS b (key, failures, last_failure, pending, last_attempt)
+VALUES ($1, GREATEST($4::int, 0), $2, GREATEST($5::int, 0), $2)
+ON CONFLICT (key) DO UPDATE SET
+    failures = GREATEST(CASE WHEN GREATEST(b.last_failure, b.last_attempt) <= $3
+        THEN 0 ELSE GREATEST(b.failures, 0) END + $4::int, 0),
+    pending = GREATEST(CASE WHEN GREATEST(b.last_failure, b.last_attempt) <= $3
+        THEN 0 ELSE GREATEST(b.pending, 0) END + $5::int, 0),
+    last_failure = CASE
+        WHEN GREATEST(b.last_failure, b.last_attempt) <= $3 THEN $2
+        WHEN $4::int > 0 THEN GREATEST(b.last_failure, $2)
+        ELSE b.last_failure END,
+    last_attempt = CASE
+        WHEN GREATEST(b.last_failure, b.last_attempt) <= $3 THEN $2
+        WHEN $5::int > 0 THEN GREATEST(b.last_attempt, $2)
+        ELSE b.last_attempt END
+RETURNING failures, last_failure, pending, last_attempt`
+
+func (s *SQLStore) Update(ctx context.Context, key string, u ratelimit.BackoffUpdate) (ratelimit.BackoffState, error) {
+    var st ratelimit.BackoffState
+    err := s.db.QueryRowContext(ctx, updateSQL, key, u.Now, u.ForgetBefore, u.Failures, u.Pending).
+        Scan(&st.Failures, &st.LastFailure, &st.Pending, &st.LastAttempt)
     if err != nil {
-        return fmt.Errorf("backoff store: put: %w", err)
+        return ratelimit.BackoffState{}, fmt.Errorf("backoff store: update: %w", err)
     }
-    return nil
+    return st, nil
 }
 ```
 
-`Delete` is a plain `DELETE ... WHERE key = $1`.
+`Get` is a plain `SELECT failures, last_failure, pending, last_attempt
+... WHERE key = $1` that returns `false` on `sql.ErrNoRows`, and
+`Reset` a plain `DELETE ... WHERE key = $1`.
+
+If your database cannot express the update as one statement, read the
+row, call `u.Apply` and write the result inside a transaction that locks
+the row (`SELECT ... FOR UPDATE`), or with a compare-and-swap loop in a
+key-value store. Never split it into a read and a separate, unguarded
+write: concurrent updates would then lose counts.
 
 ## Several instances
 
-`Backoff.Fail` reads the record, adds one and writes it back. Within one
-process it holds a lock per key, so no failure is lost. Two instances
-recording a failure for the same key at the same moment can both read the
-same count, and one failure is lost. That gives an attacker spreading
-guesses over instances at most one extra attempt per instance per step of
-the schedule, which is usually acceptable. If it is not, serialize the
-update in the store, for example by taking a row lock (`SELECT ... FOR
-UPDATE` in a transaction that spans `Get` and `Put`) or by routing
-logins for one account to one instance.
+Because every change is one atomic `Update`, instances sharing a store
+never lose a failure, and `Attempt` bounds parallel guesses across them:
+an attempt is recorded as pending before the credential is checked, and
+any attempt that finds others recorded in between is withdrawn and
+refused. No locking across instances is needed.
 
 ## Removing stale records
 
-`Backoff` ignores a record once `max(decay, current delay)` has passed
-since its last failure, but does not delete it, because a delete could
-race with a new failure. Delete old rows periodically:
+`Backoff` forgets a record once `max(decay, maximum delay)` has passed
+since its last failure and its last attempt, but does not delete it,
+because a delete could race with a new failure. Delete old rows
+periodically:
 
 ```sql
-DELETE FROM login_backoff WHERE last_failure < $1  -- now minus the decay
+DELETE FROM login_backoff
+WHERE last_failure < $1 AND last_attempt < $1  -- now minus the decay
 ```
 
 With the default decay (24 h) and maximum delay (15 min), any cutoff at
@@ -102,7 +140,8 @@ least 24 hours ago is safe. `MemoryStore.Prune` does the same in memory.
 ## Conformance tests
 
 Package `ratelimittest` runs the contract against your store, including
-a `Backoff` on top of it:
+concurrent updates that must not lose a change and a `Backoff` on top of
+it:
 
 ```go
 func TestSQLStore(t *testing.T) {

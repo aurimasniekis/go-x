@@ -31,6 +31,13 @@ func TestConcurrentUse(t *testing.T) {
 				window.Allow(key)
 				_, _, _ = backoff.Blocked(t.Context(), key)
 				_ = backoff.Fail(t.Context(), key)
+				if a, err := backoff.Attempt(t.Context(), key, "shared"); err == nil && a.Allowed {
+					if i%3 == 0 {
+						_ = a.Succeed(t.Context(), key)
+					} else {
+						_ = a.Fail(t.Context())
+					}
+				}
 				if i%10 == 0 {
 					_ = backoff.Reset(t.Context(), key)
 					store.Prune(clk.Now().Add(-time.Hour))

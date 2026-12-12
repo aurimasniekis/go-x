@@ -8,10 +8,10 @@ import (
 
 // Locks is a set of mutexes, one per key, created on demand and dropped
 // when no one holds or waits for them, so memory stays proportional to the
-// keys in use. Use it to serialize work on one key, for example to run
-// [Backoff.Blocked], the credential check and [Backoff.Fail] for an account
-// as one step, so that parallel guesses cannot all pass Blocked before the
-// first failure is recorded.
+// keys in use. Use it to serialize work on one key within a process, for
+// example to run parallel logins for one account one after another
+// instead of having [Backoff.Attempt] refuse all but the first. It is an
+// optimization only: [Backoff.Attempt] bounds parallel guesses without it.
 //
 // Locks is safe for concurrent use and must not be copied after first use.
 // The zero Locks is ready to use.
