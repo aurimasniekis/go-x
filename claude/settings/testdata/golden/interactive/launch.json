@@ -25,7 +25,7 @@
     "config/skills/report/report.sh": "-rwxr-xr-x replace"
   },
   "secretEnv": {
-    "CLAUDE_CODE_OAUTH_TOKEN": "\u003credacted\u003e"
+    "CLAUDE_CODE_OAUTH_TOKEN": "<redacted>"
   },
   "unset": [
     "ANTHROPIC_API_KEY",

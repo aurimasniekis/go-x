@@ -177,13 +177,17 @@ func launchJSON(t *testing.T, b *settings.Bundle) []byte {
 			files[prefix+p] = f.Mode.String() + " " + f.Apply.String()
 		}
 	}
-	data, err := json.MarshalIndent(map[string]any{
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // "<redacted>", not "\u003credacted\u003e"
+	enc.SetIndent("", "  ")
+	err := enc.Encode(map[string]any{
 		"args": b.Launch.Args, "env": b.Launch.Env, "secretEnv": secrets, "unset": b.Launch.Unset, "files": files,
-	}, "", "  ")
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return append(data, '\n')
+	return buf.Bytes()
 }
 
 // sortedNames returns the keys of both maps, sorted and unique.
