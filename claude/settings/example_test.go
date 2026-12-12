@@ -88,15 +88,15 @@ func ExampleProfile_Render() {
 
 // A profile with a [ProjectScope] renders a second tree for the work
 // directory: CLAUDE.md and .mcp.json at the project root, everything else
-// under .claude/. Apply it to Layout.WorkDir. The project's MCP servers
-// still need approval, here through the project settings.
+// under .claude/. Apply it to Layout.WorkDir. Servers in .mcp.json still
+// need approval, here through the local project settings.
 func ExampleProfile_Render_project() {
 	p := settings.Profile{
 		Project: &settings.ProjectScope{
-			Settings: &settings.Settings{EnabledMCPJSONServers: []string{"docs"}},
-			ClaudeMD: "This repository uses Go 1.27.",
-			Rules:    []settings.RuleFile{{Name: "go", Paths: []string{"**/*.go"}, Body: "Wrap errors with %w."}},
-			Commands: []settings.Command{{Name: "check", Description: "Runs the checks", Body: "Run make check."}},
+			ClaudeMD:      "This repository uses Go 1.27.",
+			Rules:         []settings.RuleFile{{Name: "go", Paths: []string{"**/*.go"}, Body: "Wrap errors with %w."}},
+			Commands:      []settings.Command{{Name: "check", Description: "Runs the checks", Body: "Run make check."}},
+			LocalSettings: &settings.Settings{EnabledMCPJSONServers: []string{"docs"}},
 			MCP: &settings.MCPConfig{Servers: map[string]settings.MCPServer{
 				"docs": {Type: settings.TransportHTTP, URL: "https://docs.example.com/mcp"},
 			}},
@@ -115,7 +115,7 @@ func ExampleProfile_Render_project() {
 	// config files: 0
 	// .claude/commands/check.md replace
 	// .claude/rules/go.md replace
-	// .claude/settings.json own-keys
+	// .claude/settings.local.json own-keys
 	// .mcp.json replace
 	// CLAUDE.md replace
 }
