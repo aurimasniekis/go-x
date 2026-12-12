@@ -21,7 +21,7 @@ your database.
 
 ## The record
 
-`BackoffState` has four fields:
+`BackoffState` has five fields:
 
 | Field | Meaning |
 | ----- | ------- |
@@ -29,6 +29,7 @@ your database.
 | `LastFailure` | when the latest failure was recorded |
 | `Pending` | attempts started with `Attempt` and not yet resolved |
 | `LastAttempt` | when the latest attempt was started |
+| `Started` | attempts started since the key was reset or forgotten; only ever grows, so `Attempt` can detect a concurrent attempt even if another was withdrawn meanwhile |
 
 ## The contract
 
@@ -44,7 +45,9 @@ your database.
     below zero;
   - a positive `u.Failures` moves `LastFailure` to `u.Now`, and a
     positive `u.Pending` moves `LastAttempt` to `u.Now`, but never
-    backwards.
+    backwards;
+  - `Started` grows by `u.Pending` when that is positive and otherwise
+    stays; a withdraw or resolution never lowers it.
 - `Reset` deletes the record. Resetting a key with no record is not an
   error.
 - Keys are opaque strings: any bytes, including the empty string and
@@ -66,7 +69,8 @@ CREATE TABLE login_backoff (
     failures     INTEGER NOT NULL,
     last_failure TIMESTAMP WITH TIME ZONE NOT NULL,
     pending      INTEGER NOT NULL,
-    last_attempt TIMESTAMP WITH TIME ZONE NOT NULL
+    last_attempt TIMESTAMP WITH TIME ZONE NOT NULL,
+    started      INTEGER NOT NULL
 );
 ```
 
@@ -77,13 +81,15 @@ own way):
 
 ```go
 const updateSQL = `
-INSERT INTO login_backoff AS b (key, failures, last_failure, pending, last_attempt)
-VALUES ($1, GREATEST($4::int, 0), $2, GREATEST($5::int, 0), $2)
+INSERT INTO login_backoff AS b (key, failures, last_failure, pending, last_attempt, started)
+VALUES ($1, GREATEST($4::int, 0), $2, GREATEST($5::int, 0), $2, GREATEST($5::int, 0))
 ON CONFLICT (key) DO UPDATE SET
     failures = GREATEST(CASE WHEN GREATEST(b.last_failure, b.last_attempt) <= $3
         THEN 0 ELSE GREATEST(b.failures, 0) END + $4::int, 0),
     pending = GREATEST(CASE WHEN GREATEST(b.last_failure, b.last_attempt) <= $3
         THEN 0 ELSE GREATEST(b.pending, 0) END + $5::int, 0),
+    started = GREATEST(CASE WHEN GREATEST(b.last_failure, b.last_attempt) <= $3
+        THEN 0 ELSE GREATEST(b.started, 0) END + GREATEST($5::int, 0), 0),
     last_failure = CASE
         WHEN GREATEST(b.last_failure, b.last_attempt) <= $3 THEN $2
         WHEN $4::int > 0 THEN GREATEST(b.last_failure, $2)
@@ -92,12 +98,12 @@ ON CONFLICT (key) DO UPDATE SET
         WHEN GREATEST(b.last_failure, b.last_attempt) <= $3 THEN $2
         WHEN $5::int > 0 THEN GREATEST(b.last_attempt, $2)
         ELSE b.last_attempt END
-RETURNING failures, last_failure, pending, last_attempt`
+RETURNING failures, last_failure, pending, last_attempt, started`
 
 func (s *SQLStore) Update(ctx context.Context, key string, u ratelimit.BackoffUpdate) (ratelimit.BackoffState, error) {
     var st ratelimit.BackoffState
     err := s.db.QueryRowContext(ctx, updateSQL, key, u.Now, u.ForgetBefore, u.Failures, u.Pending).
-        Scan(&st.Failures, &st.LastFailure, &st.Pending, &st.LastAttempt)
+        Scan(&st.Failures, &st.LastFailure, &st.Pending, &st.LastAttempt, &st.Started)
     if err != nil {
         return ratelimit.BackoffState{}, fmt.Errorf("backoff store: update: %w", err)
     }
@@ -105,7 +111,7 @@ func (s *SQLStore) Update(ctx context.Context, key string, u ratelimit.BackoffUp
 }
 ```
 
-`Get` is a plain `SELECT failures, last_failure, pending, last_attempt
+`Get` is a plain `SELECT failures, last_failure, pending, last_attempt, started
 ... WHERE key = $1` that returns `false` on `sql.ErrNoRows`, and
 `Reset` a plain `DELETE ... WHERE key = $1`.
 
@@ -120,8 +126,9 @@ write: concurrent updates would then lose counts.
 Because every change is one atomic `Update`, instances sharing a store
 never lose a failure, and `Attempt` bounds parallel guesses across them:
 an attempt is recorded as pending before the credential is checked, and
-any attempt that finds others recorded in between is withdrawn and
-refused. No locking across instances is needed.
+any attempt that finds, through the `Started` counter, that another
+attempt was recorded in between, and that the others put the key into a
+delay, is withdrawn and refused. No locking across instances is needed.
 
 ## Removing stale records
 

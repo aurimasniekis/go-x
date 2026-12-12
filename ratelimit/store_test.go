@@ -22,7 +22,7 @@ func TestBackoffUpdateApply(t *testing.T) {
 	t0 := newClock().Now()
 	t1 := t0.Add(time.Minute)
 	cutoff := t0.Add(-time.Hour)
-	cur := ratelimit.BackoffState{Failures: 2, LastFailure: t0, Pending: 1, LastAttempt: t0}
+	cur := ratelimit.BackoffState{Failures: 2, LastFailure: t0, Pending: 1, LastAttempt: t0, Started: 3}
 	tests := []struct {
 		name  string
 		cur   ratelimit.BackoffState
@@ -43,27 +43,27 @@ func TestBackoffUpdateApply(t *testing.T) {
 		{
 			name: "failure", cur: cur, found: true,
 			u:    ratelimit.BackoffUpdate{Now: t1, ForgetBefore: cutoff, Failures: 1},
-			want: ratelimit.BackoffState{Failures: 3, LastFailure: t1, Pending: 1, LastAttempt: t0},
+			want: ratelimit.BackoffState{Failures: 3, LastFailure: t1, Pending: 1, LastAttempt: t0, Started: 3},
 		},
 		{
 			name: "attempt", cur: cur, found: true,
 			u:    ratelimit.BackoffUpdate{Now: t1, ForgetBefore: cutoff, Pending: 1},
-			want: ratelimit.BackoffState{Failures: 2, LastFailure: t0, Pending: 2, LastAttempt: t1},
+			want: ratelimit.BackoffState{Failures: 2, LastFailure: t0, Pending: 2, LastAttempt: t1, Started: 4},
 		},
 		{
 			name: "attempt resolved as failure", cur: cur, found: true,
 			u:    ratelimit.BackoffUpdate{Now: t1, ForgetBefore: cutoff, Failures: 1, Pending: -1},
-			want: ratelimit.BackoffState{Failures: 3, LastFailure: t1, LastAttempt: t0},
+			want: ratelimit.BackoffState{Failures: 3, LastFailure: t1, LastAttempt: t0, Started: 3},
 		},
 		{
 			name: "attempt withdrawn keeps the times", cur: cur, found: true,
 			u:    ratelimit.BackoffUpdate{Now: t1, ForgetBefore: cutoff, Pending: -1},
-			want: ratelimit.BackoffState{Failures: 2, LastFailure: t0, LastAttempt: t0},
+			want: ratelimit.BackoffState{Failures: 2, LastFailure: t0, LastAttempt: t0, Started: 3},
 		},
 		{
 			name: "earlier time never moves a time back", cur: cur, found: true,
 			u:    ratelimit.BackoffUpdate{Now: t0.Add(-time.Second), ForgetBefore: cutoff, Failures: 1, Pending: 1},
-			want: ratelimit.BackoffState{Failures: 3, LastFailure: t0, Pending: 2, LastAttempt: t0},
+			want: ratelimit.BackoffState{Failures: 3, LastFailure: t0, Pending: 2, LastAttempt: t0, Started: 4},
 		},
 		{
 			name: "decayed state starts fresh", cur: cur, found: true,
@@ -81,6 +81,12 @@ func TestBackoffUpdateApply(t *testing.T) {
 			cur:  ratelimit.BackoffState{Failures: -7, LastFailure: t0, Pending: -3, LastAttempt: t0}, found: true,
 			u:    ratelimit.BackoffUpdate{Now: t1, ForgetBefore: cutoff, Failures: 1},
 			want: ratelimit.BackoffState{Failures: 1, LastFailure: t1, LastAttempt: t0},
+		},
+		{
+			name: "negative stored started reads as zero",
+			cur:  ratelimit.BackoffState{LastFailure: t0, LastAttempt: t0, Started: -5}, found: true,
+			u:    ratelimit.BackoffUpdate{Now: t1, ForgetBefore: cutoff, Pending: 1},
+			want: ratelimit.BackoffState{Pending: 1, LastFailure: t0, LastAttempt: t1, Started: 1},
 		},
 	}
 	for _, tt := range tests {
