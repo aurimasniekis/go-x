@@ -154,4 +154,12 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/her
 
 ## Guides and examples
 
+- [Connecting to a core](connecting.md)
+- [Running and driving terminals](terminals.md)
+- [Attach streams, events and the View](streams-and-events.md)
+- [Files, commands and documents](files-and-documents.md)
+- [Other machines](machines.md)
+- [Status reports from inside a terminal](status-reports.md)
+- [Running and configuring a core](running-cores.md)
+- [Errors and cancellation](errors.md)
 - [Examples](examples.md): every runnable example, with its output
