@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,7 +21,7 @@ func (ps *problems) add(p string, err error) {
 
 // addf records a problem at path p that wraps sentinel.
 func (ps *problems) addf(p string, sentinel error, format string, args ...any) {
-	ps.add(p, fmt.Errorf("%w: "+format, append([]any{sentinel}, args...)...))
+	ps.add(p, fmt.Errorf("%w: %s", sentinel, fmt.Sprintf(format, args...)))
 }
 
 // err returns the problems joined, or nil.
@@ -32,13 +31,27 @@ func (ps *problems) err() error {
 
 // field returns the path of the child name of parent.
 func field(parent, name string) string {
-	if parent == "" {
+	if parent == "" && plainName(name) {
 		return name
 	}
-	if strings.ContainsAny(name, ".[]\" ") || name == "" {
+	if !plainName(name) {
 		return parent + "[" + strconv.Quote(name) + "]"
 	}
 	return parent + "." + name
+}
+
+// plainName reports whether name can follow a '.' in a path: it is not
+// empty and holds only letters, digits, '_', '-', '$', ':' and '@'.
+func plainName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, r := range name {
+		if !isAlnum(r) && !strings.ContainsRune("_-$:@", r) {
+			return false
+		}
+	}
+	return true
 }
 
 // index returns the path of element i of parent.
@@ -86,18 +99,6 @@ func checkNames(ps *problems, p string, names []string, what string, ok func(str
 		}
 		seen[n] = true
 	}
-}
-
-// validRelPath reports whether p is a clean relative slash path that
-// stays inside its root: no "..", no leading "/", no "." alone.
-func validRelPath(p string) bool {
-	return p != "." && p != "" && path.Clean(p) == p && !path.IsAbs(p) &&
-		p != ".." && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, "\\\x00")
-}
-
-// validAbsPath reports whether p is a clean absolute slash path.
-func validAbsPath(p string) bool {
-	return path.IsAbs(p) && path.Clean(p) == p && !strings.ContainsRune(p, 0)
 }
 
 // mcpNameOK reports whether s is a valid MCP server name:

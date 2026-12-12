@@ -153,6 +153,7 @@ func TestMergeValue(t *testing.T) {
 		{name: "replace scalar", base: `1`, overlay: `2`, want: `2`},
 		{name: "object over scalar", base: `1`, overlay: `{"a":1}`, want: `{"a":1}`},
 		{name: "array replaced", base: `[1,2]`, overlay: `[3]`, want: `[3]`},
+		{name: "empty objects", base: `{}`, overlay: `{}`, want: `{}`},
 		{name: "empty overlay", base: `{"a":1}`, overlay: ``, want: `{"a":1}`},
 		{name: "null overlay", base: `{"a":1}`, overlay: `null`, want: `null`},
 	}

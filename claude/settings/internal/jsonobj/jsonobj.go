@@ -155,7 +155,11 @@ func MergeValue(base, overlay json.RawMessage) json.RawMessage {
 	if berr != nil || oerr != nil {
 		return slices.Clone(overlay)
 	}
-	merged, err := Encode(MergeMaps(bo, oo))
+	m := MergeMaps(bo, oo)
+	if m == nil {
+		m = map[string]json.RawMessage{}
+	}
+	merged, err := Encode(m)
 	if err != nil {
 		return slices.Clone(overlay)
 	}

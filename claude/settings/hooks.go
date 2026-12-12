@@ -3,6 +3,7 @@ package settings
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/aurimasniekis/go-x/claude/settings/internal/jsonobj"
@@ -121,7 +122,7 @@ type Hook struct {
 	Timeout int `json:"timeout,omitempty"`
 	// StatusMessage is shown while the hook runs.
 	StatusMessage string `json:"statusMessage,omitempty"`
-	// Once removes the hook after its first successful run. Honoured in
+	// Once removes the hook after its first successful run. Honored in
 	// skill frontmatter only.
 	Once bool `json:"once,omitempty"`
 	// OnFailure is "continue" or "block": whether the triggering action
@@ -312,7 +313,7 @@ type Hooks map[HookEvent][]MatcherGroup
 // creating the group at the end if there is none. A hook equal to one
 // already in the group (same JSON) is skipped, so Add is idempotent.
 //
-// Add on a nil Hooks panics, like any write to a nil map: initialise it
+// Add on a nil Hooks panics, like any write to a nil map: initialize it
 // first (Hooks{}).
 func (h Hooks) Add(event HookEvent, matcher string, hooks ...Hook) {
 	if h == nil {
@@ -325,16 +326,16 @@ func (h Hooks) Add(event HookEvent, matcher string, hooks ...Hook) {
 		i = len(groups) - 1
 	}
 	g := &groups[i]
-	for _, hk := range hooks {
-		if !slices.ContainsFunc(g.Hooks, func(x Hook) bool { return sameHook(x, hk) }) {
-			g.Hooks = append(g.Hooks, cloneHook(hk))
+	for i := range hooks {
+		if !slices.ContainsFunc(g.Hooks, func(x Hook) bool { return sameHook(&x, &hooks[i]) }) {
+			g.Hooks = append(g.Hooks, cloneHook(&hooks[i]))
 		}
 	}
 	h[event] = groups
 }
 
 // sameHook reports whether a and b encode to the same JSON.
-func sameHook(a, b Hook) bool {
+func sameHook(a, b *Hook) bool {
 	ja, errA := jsonobj.Encode(a)
 	jb, errB := jsonobj.Encode(b)
 	if errA != nil || errB != nil {
@@ -366,27 +367,9 @@ func (h Hooks) validate(ps *problems, at string) {
 	}
 }
 
-// cloneHooks returns a deep copy of h, or nil when it is empty.
-func cloneHooks(h Hooks) Hooks {
-	if len(h) == 0 {
-		return nil
-	}
-	out := make(Hooks, len(h))
-	for e, groups := range h {
-		cp := make([]MatcherGroup, len(groups))
-		for i, g := range groups {
-			cp[i] = MatcherGroup{Matcher: g.Matcher, Extra: jsonobj.Clone(g.Extra)}
-			for _, hk := range g.Hooks {
-				cp[i].Hooks = append(cp[i].Hooks, cloneHook(hk))
-			}
-		}
-		out[e] = cp
-	}
-	return out
-}
-
 // cloneHook returns a deep copy of h.
-func cloneHook(h Hook) Hook {
+func cloneHook(src *Hook) Hook {
+	h := *src
 	h.Args = slices.Clone(h.Args)
 	h.Headers = cloneMap(h.Headers)
 	h.AllowedEnvVars = slices.Clone(h.AllowedEnvVars)
@@ -400,9 +383,5 @@ func cloneMap[V any](m map[string]V) map[string]V {
 	if len(m) == 0 {
 		return nil
 	}
-	out := make(map[string]V, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(m)
 }
