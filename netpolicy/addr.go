@@ -10,7 +10,8 @@ const (
 	classPublic class = iota
 	// classPrivate is not publicly routable; allowed with AllowPrivate.
 	classPrivate
-	// classNever is never a sensible unicast destination.
+	// classNever is never a sensible unicast destination, or a link-local or
+	// cloud metadata address; only an AllowPrefixes entry reaches it.
 	classNever
 )
 
@@ -31,14 +32,20 @@ func classify4(b [4]byte) (class, string) {
 		return classNever, "multicast"
 	case b[0] >= 240:
 		return classNever, "reserved or broadcast (240.0.0.0/4)"
+	case b[0] == 169 && b[1] == 254:
+		return classNever, "link-local or cloud metadata (169.254.0.0/16)"
+	case b == [4]byte{100, 100, 100, 200}:
+		return classNever, "cloud metadata (100.100.100.200)"
+	case b == [4]byte{168, 63, 129, 16}:
+		return classNever, "cloud platform service (168.63.129.16)"
+	case b == [4]byte{192, 0, 0, 192}:
+		return classNever, "cloud metadata (192.0.0.192)"
 	case b[0] == 127:
 		return classPrivate, "loopback"
 	case b[0] == 10,
 		b[0] == 172 && b[1]&0xf0 == 16,
 		b[0] == 192 && b[1] == 168:
 		return classPrivate, "private (RFC 1918)"
-	case b[0] == 169 && b[1] == 254:
-		return classPrivate, "link-local"
 	case b[0] == 100 && b[1]&0xc0 == 64:
 		return classPrivate, "shared address space (CGNAT, 100.64.0.0/10)"
 	case b[0] == 192 && b[1] == 0 && b[2] == 0:
@@ -69,9 +76,16 @@ func classify6(b [16]byte) (class, string) {
 	case b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0 && b[5] == 1:
 		return classPrivate, "NAT64 local use (64:ff9b:1::/48)"
 	case allZero(b[0:12]):
+		// Deprecated IPv4-compatible form: judged by the carried
+		// address, and never public.
+		if c, reason := embedded(b[12:16], "IPv4-compatible"); c == classNever {
+			return c, reason
+		}
 		return classPrivate, "IPv4-compatible (::/96)"
 	case b[0] == 0xfe && b[1]&0xc0 == 0x80:
-		return classPrivate, "link-local"
+		return classNever, "link-local (fe80::/10)"
+	case b[0] == 0xfd && b[1] == 0 && b[2] == 0x0e && b[3] == 0xc2:
+		return classNever, "cloud metadata (fd00:ec2::/32)"
 	case b[0] == 0xfe && b[1]&0xc0 == 0xc0:
 		return classPrivate, "site-local (fec0::/10)"
 	case b[0]&0xfe == 0xfc:

@@ -48,17 +48,22 @@ var (
 // while it is in use.
 type Policy struct {
 	// AllowPrivate allows destinations that are not publicly routable:
-	// loopback, private (RFC 1918, IPv6 unique local), link-local,
-	// shared (CGNAT), documentation, benchmarking and similar ranges. Use
-	// it in development and tests, or for a service that only ever talks
-	// to an internal network. Unspecified, multicast, broadcast and
-	// reserved (240.0.0.0/4) addresses stay blocked. Default: false.
+	// loopback, private (RFC 1918, IPv6 unique local), shared (CGNAT),
+	// documentation, benchmarking and similar ranges. Use it in
+	// development and tests, or for a service that only ever talks to an
+	// internal network. Unspecified, multicast, broadcast, reserved
+	// (240.0.0.0/4), link-local (169.254.0.0/16, fe80::/10) and cloud
+	// metadata addresses (169.254.169.254, fd00:ec2::/32,
+	// 100.100.100.200 and similar) stay blocked; only an AllowPrefixes
+	// entry reaches them. Default: false.
 	AllowPrivate bool
 
 	// AllowPrefixes lists address ranges that are allowed even though the
 	// policy would block them: an explicit exception for one internal
 	// destination, such as an identity provider at 10.0.5.20/32. An address
-	// inside any of these prefixes is always allowed. Default: none.
+	// inside any of these prefixes is always allowed, even link-local and
+	// cloud metadata addresses, so keep entries as narrow as possible.
+	// Default: none.
 	AllowPrefixes []netip.Prefix
 
 	// AllowHTTP reports whether plain http is allowed for a host name (as

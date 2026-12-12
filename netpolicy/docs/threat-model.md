@@ -36,7 +36,7 @@ themselves.
   `Policy.Client` checks addresses at dial time. `Fetch` with some other
   client still checks the URL and refuses redirects, but a host name that
   resolves to an internal address gets through. Always pass a policy
-  client.
+  client, or nil to let `Fetch` build one.
 - **Protect against a hostile network path.** TLS verification does that;
   keep https.
 - **Limit what you do with the response.** Parse it with the same care as
@@ -56,10 +56,14 @@ reviewer can see exactly what a deployment allows:
 
 - `AllowPrivate` is for development and tests, where identity providers
   and webhook receivers run on loopback. Even then unspecified (`0.0.0.0`,
-  which reaches the local host on Linux), multicast and reserved addresses
-  stay blocked.
+  which reaches the local host on Linux), multicast, reserved,
+  link-local and cloud metadata addresses (`169.254.0.0/16`, `fe80::/10`,
+  `fd00:ec2::/32`, `100.100.100.200`) stay blocked, so a service on a
+  cloud VM cannot be pointed at the instance metadata service.
 - `AllowPrefixes` is for production deployments that must reach one known
-  internal destination. Prefer a `/32` or `/128` over `AllowPrivate`.
+  internal destination. Prefer a `/32` or `/128` over `AllowPrivate`. It is
+  also the only way to reach a link-local or metadata address, so never
+  list one unless you mean it.
 - `AllowHTTP` takes a function of the host so that http can be limited to
   `localhost` in development.
 - `ExtraRoots` adds certificate authorities; it never replaces or disables

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -140,6 +141,12 @@ func (e *StatusError) Error() string {
 // Fetch sends a GET request for rawURL under p and reads the whole response
 // body, up to maxBytes (zero or negative means [DefaultMaxBytes]).
 //
+// WARNING: c must be built by [Policy.Client]. Any other client (including
+// [http.DefaultClient]) has no dial-time address check and may use a
+// proxy, so a host name that resolves to an internal address gets through;
+// only the URL is checked up front. Pass nil to let Fetch build a correct
+// client.
+//
 // It parses rawURL and checks it with [Policy.CheckURL], then sends the
 // request with c, which should come from [Policy.Client]: only that
 // client checks the addresses that host names resolve to. A nil c uses a
@@ -165,6 +172,10 @@ func (p Policy) Fetch(ctx context.Context, c *http.Client, rawURL string, maxByt
 	}
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxBytes
+	}
+	if maxBytes == math.MaxInt64 {
+		// Keep maxBytes+1 below from overflowing.
+		maxBytes--
 	}
 	if c == nil {
 		c = p.Client(DefaultTimeout)

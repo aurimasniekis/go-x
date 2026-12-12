@@ -26,6 +26,11 @@ unbounded client.
 
 ## Fetch
 
+Pass the client from `Policy.Client` (or nil). A client built any other way,
+including `http.DefaultClient`, has no dial-time address check and may use a
+proxy; `Fetch` would then only check the URL, and a host name that resolves to
+an internal address gets through.
+
 `Fetch` is the common case in one call: parse the URL, `CheckURL` it,
 GET it with the client, refuse redirects and read the body up to
 `maxBytes` (zero means `netpolicy.DefaultMaxBytes`, 1 MiB):

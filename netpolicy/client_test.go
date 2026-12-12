@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -143,6 +144,22 @@ func TestPolicyClientDoesNotFollowRedirects(t *testing.T) {
 	}
 	if followed.Load() {
 		t.Error("redirect target was requested")
+	}
+}
+
+func TestPolicyFetchMaxInt64Limit(t *testing.T) {
+	t.Parallel()
+
+	srv := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("hello"))
+	})
+	p := netpolicy.Policy{AllowPrivate: true, AllowHTTP: allowAnyHTTP}
+	f, err := p.Fetch(t.Context(), p.Client(5*time.Second), srv.URL, math.MaxInt64)
+	if err != nil {
+		t.Fatalf("Fetch = %v", err)
+	}
+	if string(f.Body) != "hello" {
+		t.Fatalf("Fetch body = %q, want %q", f.Body, "hello")
 	}
 }
 
