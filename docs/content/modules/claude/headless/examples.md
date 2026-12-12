@@ -8,7 +8,15 @@ summary: "Runnable examples of claude/headless, taken from its Example functions
 These examples are the module's `Example` functions: they compile and run
 with the tests, and those with an output section check it.
 
-## Package
+## Package headless
+
+`github.com/aurimasniekis/go-x/claude/headless`
+
+### Package
+
+This example sends one prompt with [Client.Run](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Client.Run) and prints the answer and what it cost. Limits such as [WithMaxTurns](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithMaxTurns) and [WithMaxBudgetUSD](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithMaxBudgetUSD) keep an unattended run bounded.
+
+Like most examples here, it runs against the fake claude of the headlesstest package: fakeClaude, a small helper in example\_test.go, starts one with headlesstest.New and returns a Client for it. Real code uses headless.New() or the zero [Client](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Client), which run "claude" from the PATH.
 
 ```go
 client, done := fakeClaude(headlesstest.Script{headlesstest.Serve()})
@@ -36,7 +44,9 @@ $0.001
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-package)
 
-## Client.Command
+### Client.Command
+
+This example prints the command line that Run, Query and Start would use, without running anything: useful for logs, for checking which flags options produce, or for starting claude some other way. Callbacks, hooks and agents travel in the initialize request, so they do not appear here.
 
 ```go
 cmd, err := headless.New().Command(
@@ -59,7 +69,9 @@ claude -p --output-format stream-json --input-format stream-json --verbose --all
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-Client.Command)
 
-## Client.Query
+### Client.Query
+
+This example streams a one-shot run with [Client.Query](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Client.Query) and switches on the concrete [Message](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Message) types: the [\*SystemInit](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#SystemInit) that opens the turn, each [\*AssistantMessage](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#AssistantMessage), and the [\*Result](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Result) that ends it. Breaking out of the loop early stops claude gracefully.
 
 ```go
 client, done := fakeClaude(headlesstest.Script{headlesstest.Serve()})
@@ -91,7 +103,9 @@ turns: 1
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-Client.Query)
 
-## Client.Start
+### Client.Start
+
+This example keeps one claude process for several turns with [Client.Start](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Client.Start). [Session.Ask](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Session.Ask) sends a prompt and waits for its result; [Session.SetModel](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Session.SetModel) is a control request that switches the model for the turns that follow. Close the session when done.
 
 ```go
 client, done := fakeClaude(headlesstest.Script{headlesstest.Serve()})
@@ -127,7 +141,48 @@ echo: second
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-Client.Start)
 
-## Decode
+### Client.Version
+
+This example reads the CLI version with [Client.Version](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Client.Version) and shows what [WithMinVersion](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithMinVersion) does with a CLI that is too old: Run fails with a [\*VersionError](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#VersionError) before starting a session. The fake reports version 2.1.200 here.
+
+```go
+client, done := fakeClaude(headlesstest.Script{
+    headlesstest.Version("2.1.200 (Claude Code)"),
+    headlesstest.Serve(),
+})
+defer done()
+ctx := context.Background()
+
+v, err := client.Version(ctx)
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println("claude", v)
+
+need, err := headless.ParseVersion(headless.MinimumVersion)
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+_, err = client.Run(ctx, "hello", headless.WithMinVersion(need))
+if ve, ok := errors.AsType[*headless.VersionError](err); ok {
+    fmt.Println("have", ve.Have, "need", ve.Need)
+}
+```
+
+Output:
+
+```text
+claude 2.1.200
+have 2.1.200 need 2.1.259
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-Client.Version)
+
+### Decode
+
+This example decodes one line of stream-json output on its own with [Decode](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Decode), for example from a transcript saved earlier, and reads the text and tool calls of the [\*AssistantMessage](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#AssistantMessage).
 
 ```go
 m, err := headless.Decode([]byte(`{"type":"assistant","session_id":"s1","message":{"id":"msg_1","model":"claude-haiku-4-5","content":[{"type":"text","text":"Hi!"},{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"go.mod"}}]}}`))
@@ -154,7 +209,36 @@ Read {"file_path":"go.mod"}
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-Decode)
 
-## MCPSessionFactory
+### ExitError
+
+This example shows the [\*ExitError](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#ExitError) of a claude that refused to start: the CLI exits with status 1 and an "unknown option" message, which matches [ErrUnsupportedFlag](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#ErrUnsupportedFlag). The usual cause is a CLI older than an option needs.
+
+```go
+client, done := fakeClaude(headlesstest.Script{
+    headlesstest.Stderr("error: unknown option '--frobnicate'\n"),
+    headlesstest.Exit(1),
+})
+defer done()
+
+_, err := client.Run(context.Background(), "hello", headless.WithArgs("--frobnicate"))
+if ee, ok := errors.AsType[*headless.ExitError](err); ok {
+    fmt.Println("status", ee.Code)
+}
+fmt.Println(errors.Is(err, headless.ErrUnsupportedFlag))
+fmt.Println(err)
+```
+
+Output:
+
+```text
+status 1
+true
+headless: claude exited with status 1: error: unknown option '--frobnicate'
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-ExitError)
+
+### MCPSessionFactory
 
 A handler that implements MCPSessionFactory gets a fresh handler per claude session, created on the session's first MCP message and closed when the session ends. mcpbridge.New returns one for a go-sdk server.
 
@@ -243,7 +327,256 @@ session 2: closed
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-MCPSessionFactory)
 
-## WithHook
+### ParseVersion
+
+This example parses the output of "claude --version" with [ParseVersion](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#ParseVersion) and compares it with [MinimumVersion](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#MinimumVersion).
+
+```go
+v, err := headless.ParseVersion("2.1.346 (Claude Code)")
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+minimum, err := headless.ParseVersion(headless.MinimumVersion)
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println(v, v.Compare(minimum) >= 0)
+```
+
+Output:
+
+```text
+2.1.346 true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-ParseVersion)
+
+### ResultError
+
+This example handles a run that stopped at a limit. When the result is an error, Run returns both the [\*Result](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Result) (with its cost and session ID) and a [\*ResultError](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#ResultError) whose Subtype says why, here [ResultErrorMaxTurns](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#ResultErrorMaxTurns).
+
+```go
+client, done := fakeClaude(headlesstest.Script{
+    headlesstest.Handshake(), headlesstest.Expect("user"),
+    headlesstest.Emit(
+        headlesstest.Init(headlesstest.SessionID),
+        headlesstest.ErrorResult(headless.ResultErrorMaxTurns, "Reached maximum number of turns (3)"),
+    ),
+    headlesstest.WaitEOF(),
+})
+defer done()
+
+res, err := client.Run(context.Background(), "Refactor the package", headless.WithMaxTurns(3))
+if re, ok := errors.AsType[*headless.ResultError](err); ok {
+    fmt.Println(re.Subtype)
+    fmt.Println(err)
+    fmt.Println("cost:", res.TotalCostUSD)
+}
+```
+
+Output:
+
+```text
+error_max_turns
+headless: error result: Reached maximum number of turns (3)
+cost: 0.001
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-ResultError)
+
+### Session.Interrupt
+
+This example stops a running turn with [Session.Interrupt](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Session.Interrupt) as soon as the first assistant message arrives. Control requests can be sent from inside the message loop: their answers do not wait for the loop. The turn still ends with a result, which the loop reads as usual.
+
+```go
+client, done := fakeClaude(headlesstest.Script{
+    headlesstest.Handshake(), headlesstest.Expect("user"),
+    headlesstest.Emit(headlesstest.Init(headlesstest.SessionID), headlesstest.Assistant("Reading every file...")),
+    headlesstest.Expect("control_request:interrupt"),
+    headlesstest.Respond(`{}`),
+    headlesstest.Emit(headlesstest.Result("Stopped early.")),
+    headlesstest.WaitEOF(),
+})
+defer done()
+ctx := context.Background()
+
+s, err := client.Start(ctx)
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+defer func() { _ = s.Close() }()
+
+if _, err := s.SendText(ctx, "Audit the whole repository"); err != nil {
+    fmt.Println("error:", err)
+    return
+}
+for m, err := range s.Turn(ctx) {
+    if err != nil {
+        fmt.Println("error:", err)
+        return
+    }
+    switch m := m.(type) {
+    case *headless.AssistantMessage:
+        fmt.Println("assistant:", m.Text())
+        if _, err := s.Interrupt(ctx, false); err != nil {
+            fmt.Println("error:", err)
+            return
+        }
+        fmt.Println("interrupted")
+    case *headless.Result:
+        fmt.Println("result:", m.Result)
+    }
+}
+```
+
+Output:
+
+```text
+assistant: Reading every file...
+interrupted
+result: Stopped early.
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-Session.Interrupt)
+
+### Session.MCPStatus
+
+This example declares an external MCP server with [WithMCPServers](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithMCPServers) and asks the running session for the state of its servers with [Session.MCPStatus](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Session.MCPStatus). Each entry keeps the CLI's full answer in Raw.
+
+```go
+client, done := fakeClaude(headlesstest.Script{headlesstest.Serve()})
+defer done()
+ctx := context.Background()
+
+s, err := client.Start(ctx, headless.WithMCPServers(map[string]headless.MCPServer{
+    "docs": {Command: "docs-mcp", Args: []string{"--stdio"}},
+}))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+defer func() { _ = s.Close() }()
+
+servers, err := s.MCPStatus(ctx)
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+for _, srv := range servers {
+    fmt.Println(srv.Name, srv.Status)
+}
+```
+
+Output:
+
+```text
+docs connected
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-Session.MCPStatus)
+
+### Session.Turn
+
+This example sends a prompt with [Session.SendText](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Session.SendText) and reads the messages of the turn it starts with [Session.Turn](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Session.Turn), which stops after the turn's [\*Result](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Result). [Session.SessionID](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Session.SessionID) is known once the first turn has started.
+
+```go
+client, done := fakeClaude(headlesstest.Script{headlesstest.Serve()})
+defer done()
+ctx := context.Background()
+
+s, err := client.Start(ctx)
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+defer func() { _ = s.Close() }()
+
+if _, err := s.SendText(ctx, "List the steps"); err != nil {
+    fmt.Println("error:", err)
+    return
+}
+for m, err := range s.Turn(ctx) {
+    if err != nil {
+        fmt.Println("error:", err)
+        return
+    }
+    switch m := m.(type) {
+    case *headless.AssistantMessage:
+        fmt.Println("assistant:", m.Text())
+    case *headless.Result:
+        fmt.Println("result:", m.Result)
+    }
+}
+fmt.Println("session", s.SessionID())
+```
+
+Output:
+
+```text
+assistant: echo: List the steps
+result: echo: List the steps
+session 11111111-2222-4333-8444-555555555555
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-Session.Turn)
+
+### WithFiles
+
+This example gives claude a configuration directory and a workspace from Go file systems: [WithConfigFS](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithConfigFS) copies one and points CLAUDE\_CONFIG\_DIR at it, [WithFiles](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithFiles) copies the other, and with empty targets both go to a temporary directory that is removed when claude exits. claude runs in the workspace. The same works on remote hosts ([WithHost](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithHost)).
+
+The fake records each run, so the example can show where claude ran.
+
+```go
+fake, err := headlesstest.New(headlesstest.Script{headlesstest.Serve()})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+defer func() { _ = fake.Close() }()
+client := headless.New(headless.WithBinary(fake.Path()))
+
+config := fstest.MapFS{
+    "CLAUDE.md":     {Data: []byte("Answer in one sentence.\n")},
+    "settings.json": {Data: []byte(`{"permissions":{"allow":["Read"]}}`)},
+}
+workspace := fstest.MapFS{
+    "main.go": {Data: []byte("package main\n\nfunc main() {}\n")},
+}
+_, err = client.Run(context.Background(), "Review main.go",
+    headless.WithConfigFS(config, ""),
+    headless.WithFiles("", workspace),
+    headless.WithSettingSources(headless.SourceUser),
+)
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+
+calls, err := fake.Calls()
+if err != nil || len(calls) != 1 {
+    fmt.Println("error:", err)
+    return
+}
+configDir, _ := calls[0].Getenv("CLAUDE_CONFIG_DIR")
+fmt.Println("config:", path.Base(configDir))
+fmt.Println("working directory:", path.Base(calls[0].Dir))
+```
+
+Output:
+
+```text
+config: config
+working directory: files
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-WithFiles)
+
+### WithHook
+
+This example runs a Go function as a PreToolUse hook with [WithHook](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithHook). The matcher "Write|Edit" limits it to those tools, and the event-specific output denies writing to .env.
 
 ```go
 client, done := fakeClaude(headlesstest.Script{
@@ -276,7 +609,156 @@ PreToolUse Write {"file_path":".env"}
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-WithHook)
 
-## WithPermissionHandler
+### WithHost
+
+This example runs claude on another machine over SSH: [WithHost](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithHost) takes any hostexec Host, and the API key travels in the environment, never on a command line. It needs a reachable host with claude installed, so it is compiled but not run.
+
+```go
+ctx := context.Background()
+
+h, err := hostexec.SSH("build.example.com")
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+defer func() { _ = h.Close() }()
+
+client := headless.New(
+    headless.WithHost(h),
+    headless.WithAPIKey(os.Getenv("ANTHROPIC_API_KEY")),
+    headless.WithDir("/srv/project"),
+)
+res, err := client.Run(ctx, "Run the tests and summarize the failures",
+    headless.WithAllowedTools("Read", "Bash(go test *)"),
+    headless.WithMaxTurns(10),
+)
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println(res.Result)
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-WithHost)
+
+### WithHost (docker)
+
+This example runs claude in a throwaway Docker container that hostexec.StartContainer starts and Host.Close removes. The image must contain claude; the one named here is a placeholder. It is compiled but not run.
+
+```go
+ctx := context.Background()
+
+h, err := hostexec.StartContainer(ctx, hostexec.EngineDocker, "registry.example.com/claude-runner:latest")
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+defer func() { _ = h.Close() }()
+
+client := headless.New(
+    headless.WithHost(h),
+    headless.WithOAuthToken(os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")),
+    headless.WithPermissionMode(headless.PermissionBypass), // the container is the sandbox
+)
+res, err := client.Run(ctx, "Create a hello world program in Go and run it")
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println(res.Result)
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-WithHost-docker)
+
+### WithJSONSchema
+
+This example asks for an answer that matches a JSON Schema with [WithJSONSchema](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithJSONSchema) and decodes Result.StructuredOutput, which holds the matching JSON.
+
+```go
+client, done := fakeClaude(headlesstest.Script{
+    headlesstest.Handshake(), headlesstest.Expect("user"),
+    headlesstest.Emit(
+        headlesstest.Init(headlesstest.SessionID),
+        `{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"name":"blue","hex":"#0000ff"},"num_turns":1,"total_cost_usd":0.001,"session_id":"`+headlesstest.SessionID+`"}`,
+    ),
+    headlesstest.WaitEOF(),
+})
+defer done()
+
+schema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"hex":{"type":"string"}},"required":["name","hex"]}`)
+res, err := client.Run(context.Background(), "Name a color", headless.WithJSONSchema(schema))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+var color struct {
+    Name string `json:"name"`
+    Hex  string `json:"hex"`
+}
+if err := json.Unmarshal(res.StructuredOutput, &color); err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println(color.Name, color.Hex)
+```
+
+Output:
+
+```text
+blue #0000ff
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-WithJSONSchema)
+
+### WithPartialMessages
+
+This example prints text as the model writes it: with [WithPartialMessages](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithPartialMessages) the CLI sends [\*StreamEvent](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#StreamEvent) messages, and [StreamEvent.TextDelta](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#StreamEvent.TextDelta) returns the text of each text delta. The complete [\*AssistantMessage](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#AssistantMessage) still follows.
+
+```go
+delta := func(text string) string {
+    return `{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"` + text + `"}},"session_id":"` + headlesstest.SessionID + `"}`
+}
+client, done := fakeClaude(headlesstest.Script{
+    headlesstest.Handshake(), headlesstest.Expect("user"),
+    headlesstest.Emit(
+        headlesstest.Init(headlesstest.SessionID),
+        delta("Hel"), delta("lo, "), delta("world"),
+        headlesstest.Assistant("Hello, world"),
+        headlesstest.Result("Hello, world"),
+    ),
+    headlesstest.WaitEOF(),
+})
+defer done()
+
+for m, err := range client.Query(context.Background(), "greet", headless.WithPartialMessages()) {
+    if err != nil {
+        fmt.Println("error:", err)
+        return
+    }
+    switch m := m.(type) {
+    case *headless.StreamEvent:
+        if text, ok := m.TextDelta(); ok {
+            fmt.Print(text)
+        }
+    case *headless.AssistantMessage:
+        fmt.Println()
+        fmt.Println("complete:", m.Text())
+    }
+}
+```
+
+Output:
+
+```text
+Hello, world
+complete: Hello, world
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-WithPartialMessages)
+
+### WithPermissionHandler
+
+This example answers permission prompts in Go with [WithPermissionHandler](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithPermissionHandler): it reads the tool's input and denies commands that delete files. Claude sees the denial message and carries on. Rules such as [WithAllowedTools](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithAllowedTools) decide first; the handler sees only calls that would otherwise prompt.
 
 ```go
 client, done := fakeClaude(headlesstest.Script{
@@ -316,7 +798,43 @@ I left the build directory alone.
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-WithPermissionHandler)
 
-## WithSDKMCPServer
+### WithResume
+
+This example resumes a conversation with [WithResume](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithResume) and the session ID of an earlier result. When the CLI starts a different session than the one asked for, as it does for an ID it does not know, the run fails with [ErrResumeFailed](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#ErrResumeFailed) instead of silently starting over.
+
+```go
+client, done := fakeClaude(headlesstest.Script{headlesstest.Serve()})
+defer done()
+ctx := context.Background()
+
+first, err := client.Run(ctx, "Plan the migration")
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+next, err := client.Run(ctx, "Now do step 1", headless.WithResume(first.SessionID))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println(next.Result, "in", next.SessionID)
+
+_, err = client.Run(ctx, "Continue", headless.WithResume(headless.NewSessionID()))
+fmt.Println(errors.Is(err, headless.ErrResumeFailed))
+```
+
+Output:
+
+```text
+echo: Now do step 1 in 11111111-2222-4333-8444-555555555555
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-WithResume)
+
+### WithSDKMCPServer
+
+This example serves an MCP server from this process with [WithSDKMCPServer](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithSDKMCPServer). The handler receives raw JSON-RPC messages and returns the responses; here it answers tools/list with no tools. Claude sees the server's tools as mcp\_\_clock\_\_\<tool>.
 
 ```go
 client, done := fakeClaude(headlesstest.Script{
@@ -351,3 +869,143 @@ mcp: tools/list
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-WithSDKMCPServer)
+
+## Package headlesstest
+
+`github.com/aurimasniekis/go-x/claude/headless/headlesstest`
+
+### ErrorResult
+
+This example tests how code reacts to a run that hit its budget: [ErrorResult](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless/headlesstest#ErrorResult) builds the error result the CLI writes, and Run returns it as a headless.ResultError.
+
+```go
+fake, err := headlesstest.New(headlesstest.Script{
+    headlesstest.Handshake(),
+    headlesstest.Expect("user"),
+    headlesstest.Emit(
+        headlesstest.Init(headlesstest.SessionID),
+        headlesstest.ErrorResult(headless.ResultErrorMaxBudgetUSD),
+    ),
+    headlesstest.WaitEOF(),
+})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+defer func() { _ = fake.Close() }()
+
+client := headless.New(headless.WithBinary(fake.Path()))
+_, err = client.Run(context.Background(), "Rewrite everything", headless.WithMaxBudgetUSD(0.01))
+if re, ok := errors.AsType[*headless.ResultError](err); ok {
+    fmt.Println(re.Subtype)
+}
+```
+
+Output:
+
+```text
+error_max_budget_usd
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless/headlesstest#example-ErrorResult)
+
+### New
+
+This example creates a fake claude with [New](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless/headlesstest#New) and points a headless Client at it with headless.WithBinary. [Serve](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless/headlesstest#Serve) answers every prompt with "echo: " and the prompt. Afterwards [Fake.Calls](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless/headlesstest#Fake.Calls) shows what the code under test passed: arguments, environment and standard input.
+
+The test binary is the fake, so its TestMain must call [Main](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless/headlesstest#Main) first.
+
+```go
+fake, err := headlesstest.New(headlesstest.Script{headlesstest.Serve()})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+defer func() { _ = fake.Close() }()
+
+client := headless.New(headless.WithBinary(fake.Path()), headless.WithAPIKey("test-key"))
+res, err := client.Run(context.Background(), "hi", headless.WithModel("haiku"))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println(res.Result)
+
+calls, err := fake.Calls()
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+call := calls[0]
+key, _ := call.Getenv("ANTHROPIC_API_KEY")
+fmt.Println("model flag:", slices.Contains(call.Args, "--model=haiku"))
+fmt.Println("api key:", key)
+fmt.Println("prompt sent:", strings.Contains(call.Stdin[1], `"content":"hi"`))
+```
+
+Output:
+
+```text
+echo: hi
+model flag: true
+api key: test-key
+prompt sent: true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless/headlesstest#example-New)
+
+### Script
+
+This example scripts a session step by step to test code that uses the control protocol. [Expect](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless/headlesstest#Expect) checks each request the code sends (here a model change, answered by [Respond](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless/headlesstest#Respond)), [Request](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless/headlesstest#Request) sends a permission prompt to the code's handler, and [Emit](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless/headlesstest#Emit) writes the turn's output. If the code sends something else, the step fails and the fake exits with status 97 and a "headlesstest:" message, which the test sees as a headless.ExitError.
+
+```go
+fake, err := headlesstest.New(headlesstest.Script{
+    headlesstest.Handshake(),
+    headlesstest.Expect("control_request:set_model"),
+    headlesstest.Respond(`{}`),
+    headlesstest.Expect("user"),
+    headlesstest.Emit(headlesstest.Init(headlesstest.SessionID)),
+    headlesstest.Request(`{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"go test ./..."},"tool_use_id":"toolu_1"}`),
+    headlesstest.Expect("control_response:success"),
+    headlesstest.Emit(headlesstest.Assistant("All tests pass."), headlesstest.Result("All tests pass.")),
+    headlesstest.WaitEOF(),
+})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+defer func() { _ = fake.Close() }()
+ctx := context.Background()
+
+client := headless.New(headless.WithBinary(fake.Path()))
+s, err := client.Start(ctx, headless.WithPermissionHandler(
+    func(_ context.Context, r headless.PermissionRequest) (headless.PermissionDecision, error) {
+        fmt.Println("allow", r.ToolName)
+        return headless.Allow(nil), nil
+    }))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+defer func() { _ = s.Close() }()
+
+if err := s.SetModel(ctx, "haiku"); err != nil {
+    fmt.Println("error:", err)
+    return
+}
+res, err := s.Ask(ctx, "Run the tests")
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println(res.Result)
+```
+
+Output:
+
+```text
+allow Bash
+All tests pass.
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless/headlesstest#example-Script)

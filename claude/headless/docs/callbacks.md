@@ -167,12 +167,56 @@ without an update. `WithHookEvents` additionally streams
 `WithSDKMCPServer(name, handler)` declares an MCP server of type `sdk` to
 claude and routes its JSON-RPC traffic to `handler` over the control
 protocol. Claude sees the server's tools as `mcp__<name>__<tool>`, and
-`WithAllowedTools("mcp__<name>__*")` allows them without prompts.
+`WithAllowedTools("mcp__<name>__*")` allows them without prompts. The
+tools run in your process, even when claude runs over SSH or in a
+container.
 
-The handler receives each raw JSON-RPC message and returns the response,
-or nil for notifications. This package does not implement MCP itself, so
-the handler answers `initialize`, `tools/list` and `tools/call` (an MCP
-library can do this for you):
+### With the MCP Go SDK
+
+The easiest way to write the server is the official MCP Go SDK with the
+sibling module [mcpbridge](/modules/mcpbridge/_index.md): define typed
+tools on an `*mcp.Server` and pass the bridge as the handler.
+
+```go
+server := mcp.NewServer(&mcp.Implementation{Name: "tickets", Version: "1.0.0"}, nil)
+mcp.AddTool(server, &mcp.Tool{Name: "open_tickets", Description: "Lists open tickets for a component."},
+    func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+        Component string `json:"component"`
+    }) (*mcp.CallToolResult, any, error) {
+        text, err := openTickets(ctx, in.Component)
+        if err != nil {
+            return nil, nil, err
+        }
+        return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
+    })
+
+client := headless.New(
+    headless.WithSDKMCPServer("tickets", mcpbridge.New(server)),
+    headless.WithAllowedTools("mcp__tickets__*"),
+)
+```
+
+The bridge implements `MCPSessionFactory`, so every claude session gets
+its own MCP connection, and the server's notifications (tool list
+changes, progress, logging) reach claude. See the mcpbridge guides for
+what the in-process channel carries.
+
+### One handler per session
+
+A plain `MCPHandler` set on a `Client` is shared by every session that
+client starts, with nothing telling the sessions apart. A handler that
+also implements `MCPSessionFactory` is asked for a fresh
+`MCPSessionHandler` on the first message of each session. The factory
+gets an `MCPSendFunc` that sends the server's own messages (JSON-RPC
+notifications) to claude, and the per-session handler is closed when the
+session ends if it is an `io.Closer`. See `ExampleMCPSessionFactory` on
+the [Examples](examples.md) page.
+
+### Raw JSON-RPC
+
+Without an MCP library, the handler receives each raw JSON-RPC message
+and returns the response, or nil for notifications. It answers
+`initialize`, `tools/list` and `tools/call` itself:
 
 ```go
 tickets := headless.MCPHandlerFunc(func(ctx context.Context, msg json.RawMessage) (json.RawMessage, error) {
