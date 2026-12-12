@@ -198,7 +198,10 @@ When your program runs inside a herdr terminal, tell the core so with
 `WithCaller`. The core then treats calls as coming from that terminal:
 `Run` makes new terminals its children, reading a child marks its news
 as seen, and a `Wait` after a `Send` from the same caller waits for that
-send's turn. `CallerFromEnv` returns the address from
+send's turn. The caller goes with `Run`, `Get`, `Kill`, `Remove`,
+`Read`, `Send`, `Wait`, `Keys` and `Attach`, the methods whose schema
+takes one; `Interrupt`, `Keep`, `Label` and the rest have no caller
+parameter in herdr-core's API and are sent without it. `CallerFromEnv` returns the address from
 `HC_TERMINAL_ID`, but only when `HC_TERMINAL_SOCKET` names the core you
 are connecting to:
 

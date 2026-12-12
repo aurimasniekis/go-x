@@ -102,8 +102,10 @@ func (c *Client) RenameMachine(ctx context.Context, name, newName string) (*Mach
 }
 
 // RemoveMachine forgets an SSH machine, or revokes a network device
-// (admins only); its terminals keep running there (machine.rm). sshOnly
-// removes only the SSH entry when a network device has the same name.
+// (admins only); its terminals keep running there (machine.rm). With
+// sshOnly true, only the SSH entry named name is removed, even when a
+// network device has the same name; with false, name may be an SSH
+// machine or a network device.
 //
 // Experimental: sshOnly is in herdr-core's unreleased schema (0.1.23);
 // older cores ignore it.

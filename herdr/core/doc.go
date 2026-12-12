@@ -61,7 +61,9 @@
 // A Client is safe for concurrent use. A Stream takes one reader and
 // any number of writers; a Subscription takes one reader. A View is not
 // safe for concurrent use. There is no automatic reconnect: when
-// [Client.Done] is closed, dial again. Request types are plain values whose zero fields are left out of
-// the request, so the core's defaults apply. The package keeps no
-// global state and logs only to a logger given with [WithLogger].
+// [Client.Done] is closed, dial again.
+//
+// Request types are plain values whose zero fields are left out of the
+// request, so the core's defaults apply. The package keeps no global
+// state and logs only to a logger given with [WithLogger].
 package core
