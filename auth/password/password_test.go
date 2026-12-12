@@ -558,3 +558,70 @@ func BenchmarkNormalize(b *testing.B) {
 		}
 	}
 }
+
+func TestWithMaxStoredParams(t *testing.T) {
+	t.Parallel()
+	p := password.Params{Memory: 256, Time: 3, Threads: 2, KeyLen: 32, SaltLen: 16}
+	src, err := password.New(password.WithParams(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	phc, err := src.Hash(t.Context(), "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name   string
+		max    password.Params
+		newErr error
+	}{
+		{name: "default accepts", max: password.Params{}},
+		{name: "equal limits accept", max: password.Params{Memory: p.Memory, Time: p.Time, Threads: p.Threads}},
+		{name: "memory too low", max: password.Params{Memory: p.Memory - 1, Time: 64, Threads: p.Threads}, newErr: password.ErrInvalidConfig},
+		{name: "time too low", max: password.Params{Time: p.Time - 1}, newErr: password.ErrInvalidConfig},
+		{name: "threads too low", max: password.Params{Threads: p.Threads - 1}, newErr: password.ErrInvalidConfig},
+		{name: "above package maximum", max: password.Params{Memory: password.MaxMemory + 1}, newErr: password.ErrInvalidConfig},
+		{name: "memory below 8 per lane", max: password.Params{Memory: 8, Threads: 2}, newErr: password.ErrInvalidConfig},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h, err := password.New(password.WithParams(p), password.WithMaxStoredParams(tt.max))
+			if tt.newErr != nil {
+				if !errors.Is(err, tt.newErr) {
+					t.Fatalf("New error = %v, want %v", err, tt.newErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ok, _, err := h.Verify(t.Context(), phc, "correct horse battery")
+			if err != nil || !ok {
+				t.Fatalf("Verify = %v, %v; want true, nil", ok, err)
+			}
+		})
+	}
+}
+
+func TestWithMaxStoredParamsRejectsStoredAboveLimit(t *testing.T) {
+	t.Parallel()
+	big, err := password.New(password.WithParams(password.Params{Memory: 512, Time: 2, Threads: 1, KeyLen: 32, SaltLen: 16}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	phc, err := big.Hash(t.Context(), "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	small, err := password.New(
+		password.WithParams(password.Params{Memory: 256, Time: 2, Threads: 1, KeyLen: 32, SaltLen: 16}),
+		password.WithMaxStoredParams(password.Params{Memory: 256}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, err := small.Verify(t.Context(), phc, "correct horse battery"); ok || !errors.Is(err, password.ErrUnsupportedHash) {
+		t.Fatalf("Verify = %v, %v; want ErrUnsupportedHash", ok, err)
+	}
+}

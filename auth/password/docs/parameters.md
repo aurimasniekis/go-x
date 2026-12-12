@@ -82,6 +82,22 @@ loop for minutes:
 | `KeyLen` (bytes) | `MinKeyLen` (16) | `MaxKeyLen` (64) |
 | `SaltLen` (bytes) | `MinSaltLen` (8) | `MaxSaltLen` (64) |
 
+### Tightening the bounds for stored hashes
+
+By default `Verify` accepts a stored hash costing up to the maximums
+above. A host with little memory can lower them with
+`WithMaxStoredParams`; a zero field keeps the maximum:
+
+```go
+h, err := password.New(
+    password.WithMaxStoredParams(password.Params{Memory: 128 * 1024, Time: 8, Threads: 4}),
+)
+```
+
+A stored hash above a limit fails with `ErrUnsupportedHash` before any
+memory is allocated. `New` returns `ErrInvalidConfig` if the limits are
+above the package maximums or below the hasher's own `WithParams`.
+
 The lower bounds are those of Argon2 itself, so the module verifies old
 or test hashes made with tiny parameters; never choose such parameters for
 new hashes.

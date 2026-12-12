@@ -66,8 +66,14 @@
     "apperr": {
       "component": "apperr"
     },
+    "auth/otp": {
+      "component": "auth/otp"
+    },
     "auth/password": {
       "component": "auth/password"
+    },
+    "auth/session": {
+      "component": "auth/session"
     },
     "claude/headless": {
       "component": "claude/headless"
