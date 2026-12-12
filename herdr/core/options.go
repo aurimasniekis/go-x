@@ -69,8 +69,9 @@ func WithConnectCommand(argv ...string) Option {
 
 // WithConnectEnv sets "NAME=value" environment entries for the program
 // DialCommand runs, through env(1). They appear on the target's command
-// line, so they must not be secrets; Home.Env, which only names paths
-// and a session, is the intended use.
+// line, so they must not be secrets; a Home's variables (Home.CLI's
+// Env, or Home.Env for this machine), which only name paths and a
+// session, are the intended use.
 func WithConnectEnv(kv ...string) Option {
 	return func(o *options) { o.connectEnv = slices.Clone(kv) }
 }

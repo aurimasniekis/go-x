@@ -110,8 +110,9 @@ Rules and details:
 - `Session` must be named and **must not be `default`**, so a Home
   never reaches the user's own core. Both are checked: `ErrInvalid`.
 - **Keep `Dir` short.** Unix socket paths are limited to about 100
-  bytes; `t.TempDir()` or macOS's per-user `TMPDIR` often leaves too
-  little, and `Paths`, `Env`, `CLI` and `Dial` then fail with
+  bytes (103 on macOS and the BSDs, 107 on Linux); `t.TempDir()` or
+  macOS's per-user `TMPDIR` often leaves too little, and `Paths`,
+  `Env`, `CLI`, `Write`, `WriteTemplate` and `Dial` then fail with
   `ErrSocketPath`. A directory directly under `/tmp` works.
 - `Paths` returns the files (`Config`, `Templates`, `State`, `Socket`);
   `Env` the variables that point hc at the Home (`XDG_CONFIG_HOME`,
@@ -124,7 +125,7 @@ Rules and details:
 
 A Home works on other machines too: pass the Host to `Write`,
 `WriteTemplate` and `CLI`, and connect with `DialCommand`, pointing
-`herdr-core connect` at the Home through its environment:
+`herdr-core connect` at the Home through the CLI's environment:
 
 ```go
 h, err := hostexec.SSH("ci@build.example.com")
@@ -144,15 +145,16 @@ if err != nil {
 if _, err := cli.StartServer(ctx); err != nil {
     return err
 }
-env, err := home.Env()
-if err != nil {
-    return err
-}
-c, err := core.DialCommand(ctx, h, core.WithConnectEnv(env...), core.WithNoAutostart())
+c, err := core.DialCommand(ctx, h, core.WithConnectEnv(cli.Env...), core.WithNoAutostart())
 ```
 
-The socket path of a remote Home is checked against this machine's
-limit (103 bytes on macOS, 107 on Linux), not the target's.
+`Paths`, `Env` and `Dial` take no Host: they describe a Home on this
+machine and check its socket path against this machine's limit. With a
+remote Host, `CLI`, `Write` and `WriteTemplate` leave that check to the
+target, whose operating system decides the limit: hc there checks the
+path when it starts the core, so a path too long for the target fails
+`StartServer`, not `CLI`. Take the variables for `DialCommand` from
+`cli.Env`, as above, rather than `Home.Env`.
 
 ## config.toml: Config
 

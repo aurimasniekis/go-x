@@ -157,7 +157,7 @@ Without `WithSession`, no `--session` is passed and the far side's own
 `HC_SESSION` applies. `WithConnectEnv` entries are put on the target's
 command line through `env(1)`, so they are visible to other users of
 that machine: never put secrets there. Their intended use is pointing hc
-at an [isolated core](running-cores.md) with `Home.Env`. The probe of
+at an [isolated core](running-cores.md) with `Home.CLI(host).Env`. The probe of
 `WithNoAutostart` takes these entries into account. Entries that are not
 `NAME=value` fail with `ErrInvalid`.
 
