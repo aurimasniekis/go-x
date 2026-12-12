@@ -46,8 +46,9 @@
 //
 // Errors the core returns are [*Error] values with an [ErrorKind];
 // [KindOf] extracts the kind. Connection failures wrap
-// [ErrConnectionLost], calls after Close wrap [ErrClosed], and bad
-// arguments caught before sending wrap [ErrInvalid].
+// [ErrConnectionLost], calls after Close wrap [ErrClosed], writes to a
+// stream the core ended wrap [ErrStreamEnded], and bad arguments caught
+// before sending wrap [ErrInvalid].
 //
 // # Experimental API
 //

@@ -199,8 +199,17 @@ func TestStreamEndAndRead(t *testing.T) {
 	if _, err := s.Next(t.Context()); !errors.Is(err, io.EOF) {
 		t.Fatalf("next after end: %v", err)
 	}
-	if _, err := s.Write([]byte("x")); err == nil {
-		t.Fatal("write after end")
+	if _, err := s.Write([]byte("x")); !errors.Is(err, core.ErrStreamEnded) || !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("write after end: %v", err)
+	}
+	for name, err := range map[string]error{
+		"resize": s.Resize(10, 10),
+		"focus":  s.Focus(true),
+		"facts":  s.SetFacts(core.Display{}, nil),
+	} {
+		if !errors.Is(err, core.ErrStreamEnded) {
+			t.Errorf("%s after end: %v", name, err)
+		}
 	}
 	if err := s.Close(); err != nil {
 		t.Fatalf("close after end: %v", err)
