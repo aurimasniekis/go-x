@@ -87,8 +87,9 @@ out, err := cmd.Output()
 ## Starting it with claude/headless
 
 [claude/headless](/modules/claude/headless/_index.md) speaks Claude Code's
-stream-json protocol. Map the launch onto its options, removing variables
-before setting them, since `WithoutEnv` also drops values set earlier:
+stream-json protocol. Map the launch onto its options. Like `Environ`,
+`WithoutEnv` removes inherited variables only and `WithEnv` values always
+apply, so the order of the options does not matter:
 
 ```go
 opts := []headless.Option{

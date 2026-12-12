@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,7 +42,7 @@ type config struct {
 	host        *hostexec.Host
 	binary      string
 	dir         string
-	env         []string
+	env         []string // WithEnv values, without the defaults; see environ
 	unset       []string
 	logger      *slog.Logger
 	stderr      func(string)
@@ -145,7 +146,6 @@ func newConfig(opts ...[]Option) *config {
 		binary:  DefaultBinary,
 		maxLine: DefaultMaxLineSize,
 		grace:   DefaultShutdownGrace,
-		env:     []string{"DISABLE_AUTOUPDATER=1"},
 		unset:   []string{"CLAUDECODE"},
 	}
 	for _, list := range opts {
@@ -163,25 +163,33 @@ func (c *config) invalid(format string, args ...any) {
 	c.errs = append(c.errs, fmt.Errorf("%w: %s", ErrInvalidOption, fmt.Sprintf(format, args...)))
 }
 
+// autoUpdaterEnv is set to 1 by default, so that claude does not update
+// itself while this package drives it.
+const autoUpdaterEnv = "DISABLE_AUTOUPDATER"
+
+// environ returns the variables to set: the default DISABLE_AUTOUPDATER=1
+// unless WithoutEnv named it or WithEnv set it, followed by the WithEnv
+// values. The unset names apply before all of them, so a WithEnv value
+// always reaches claude, whatever the option order.
+func (c *config) environ() []string {
+	env := make([]string, 0, len(c.env)+1)
+	if !slices.Contains(c.unset, autoUpdaterEnv) && !slices.Contains(envNames(c.env), autoUpdaterEnv) {
+		env = append(env, autoUpdaterEnv+"=1")
+	}
+	return append(env, c.env...)
+}
+
 // setEnv adds or replaces NAME=value.
 func (c *config) setEnv(name, value string) {
 	if name == "" || strings.ContainsAny(name, "=\x00") {
 		c.invalid("environment variable name %q", name)
 		return
 	}
-	c.dropEnv(name)
+	c.env = slices.DeleteFunc(c.env, func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return k == name
+	})
 	c.env = append(c.env, name+"="+value)
-}
-
-// dropEnv removes NAME from the variables set so far.
-func (c *config) dropEnv(name string) {
-	out := c.env[:0]
-	for _, kv := range c.env {
-		if k, _, _ := strings.Cut(kv, "="); k != name {
-			out = append(out, kv)
-		}
-	}
-	c.env = out
 }
 
 // hasCallbacks reports whether the CLI may send requests that need an
@@ -220,7 +228,9 @@ func WithDir(dir string) Option {
 // WithEnv sets the environment variable name to value for claude, on top
 // of the environment it inherits on the target. Values never appear on a
 // command line or in logs, so this is the place for secrets. Repeated
-// calls add variables; a later value for the same name wins.
+// calls add variables; a later value for the same name wins. A WithEnv
+// value always applies, before or after a WithoutEnv naming the same
+// variable: WithoutEnv only removes inherited variables.
 //
 // By default DISABLE_AUTOUPDATER=1 is set and CLAUDECODE is removed, so
 // that a claude started from inside Claude Code does not think it is
@@ -231,14 +241,14 @@ func WithEnv(name, value string) Option {
 }
 
 // WithoutEnv removes the named variables from the environment claude
-// inherits, and drops any value set for them with WithEnv before.
+// inherits on the target, and drops the default DISABLE_AUTOUPDATER=1
+// when named. It never removes a value set with [WithEnv], [WithAPIKey],
+// [WithOAuthToken] or [WithConfigDir], whatever the option order: the
+// names are removed first and the set values applied after them, like
+// claude/settings' Launch.Environ. So WithoutEnv(launch.Unset...) and
+// WithEnv calls for launch.SecretEnv may come in any order.
 func WithoutEnv(names ...string) Option {
-	return func(c *config) {
-		for _, name := range names {
-			c.dropEnv(name)
-			c.unset = append(c.unset, name)
-		}
-	}
+	return func(c *config) { c.unset = append(c.unset, names...) }
 }
 
 // WithAPIKey authenticates with an Anthropic API key

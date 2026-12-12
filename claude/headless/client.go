@@ -202,7 +202,7 @@ func (c *Client) version(ctx context.Context, cfg *config) (Version, error) {
 		h = hostexec.Local()
 	}
 	cmd := h.Command(cfg.binary, "--version")
-	cmd.Env, cmd.Unset, cmd.Dir = cfg.env, cfg.unset, cfg.dir
+	cmd.Env, cmd.Unset, cmd.Dir = cfg.environ(), cfg.unset, cfg.dir
 	// Own writers rather than Output: hostexec may still be copying into
 	// them when Start fails, so they must be safe for concurrent use.
 	out, stderr := &lineWriter{}, &lineWriter{}

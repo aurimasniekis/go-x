@@ -89,13 +89,14 @@ claude started from inside Claude Code does not refuse to run as nested.
 `WithoutEnv("DISABLE_AUTOUPDATER")` and `WithEnv("CLAUDECODE", ...)` undo
 them.
 
-`WithoutEnv` also drops values set with `WithEnv` *before* it. Put
-`WithoutEnv` first when you remove a variable from the inherited
-environment and set it again:
+`WithoutEnv` removes inherited variables only; a value set with
+`WithEnv` (or `WithAPIKey`, `WithOAuthToken`, `WithConfigDir`) always
+reaches claude, whatever the option order. To replace a variable the
+server has with your own, name it in both:
 
 ```go
 headless.WithoutEnv("ANTHROPIC_API_KEY"), // remove whatever the server has
-headless.WithAPIKey(apiKey),              // then set ours
+headless.WithAPIKey(apiKey),              // ours applies, in either order
 ```
 
 Arguments, unlike the environment, are visible on the target. Keep

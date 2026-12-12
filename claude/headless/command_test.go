@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -161,6 +162,75 @@ func TestCommandPerCallOverridesClient(t *testing.T) {
 	var zero headless.Client
 	if cmd, err := zero.Command(); err != nil || cmd.Path != headless.DefaultBinary {
 		t.Fatalf("zero Client Command = %v, %v", cmd, err)
+	}
+}
+
+func TestCommandEnvOrder(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		opts      []headless.Option
+		wantEnv   []string
+		wantUnset []string
+	}{
+		{
+			name:      "defaults",
+			wantEnv:   []string{"DISABLE_AUTOUPDATER=1"},
+			wantUnset: []string{"CLAUDECODE"},
+		},
+		{
+			name: "without then with",
+			opts: []headless.Option{
+				headless.WithoutEnv("ANTHROPIC_API_KEY"),
+				headless.WithAPIKey("sk-test"),
+			},
+			wantEnv:   []string{"DISABLE_AUTOUPDATER=1", "ANTHROPIC_API_KEY=sk-test"},
+			wantUnset: []string{"CLAUDECODE", "ANTHROPIC_API_KEY"},
+		},
+		{
+			name: "with then without",
+			opts: []headless.Option{
+				headless.WithAPIKey("sk-test"),
+				headless.WithoutEnv("ANTHROPIC_API_KEY"),
+			},
+			wantEnv:   []string{"DISABLE_AUTOUPDATER=1", "ANTHROPIC_API_KEY=sk-test"},
+			wantUnset: []string{"CLAUDECODE", "ANTHROPIC_API_KEY"},
+		},
+		{
+			name:      "without drops default",
+			opts:      []headless.Option{headless.WithoutEnv("DISABLE_AUTOUPDATER")},
+			wantEnv:   []string{},
+			wantUnset: []string{"CLAUDECODE", "DISABLE_AUTOUPDATER"},
+		},
+		{
+			name: "with replaces default",
+			opts: []headless.Option{
+				headless.WithEnv("DISABLE_AUTOUPDATER", "0"),
+				headless.WithoutEnv("DISABLE_AUTOUPDATER"),
+			},
+			wantEnv:   []string{"DISABLE_AUTOUPDATER=0"},
+			wantUnset: []string{"CLAUDECODE", "DISABLE_AUTOUPDATER"},
+		},
+		{
+			name: "with undoes default unset",
+			opts: []headless.Option{headless.WithEnv("CLAUDECODE", "1")},
+			wantEnv: []string{
+				"DISABLE_AUTOUPDATER=1", "CLAUDECODE=1",
+			},
+			wantUnset: []string{"CLAUDECODE"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cmd, err := headless.New(tt.opts...).Command()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(cmd.Env, tt.wantEnv) || !slices.Equal(cmd.Unset, tt.wantUnset) {
+				t.Fatalf("Env = %q, Unset = %q; want %q, %q", cmd.Env, cmd.Unset, tt.wantEnv, tt.wantUnset)
+			}
+		})
 	}
 }
 
