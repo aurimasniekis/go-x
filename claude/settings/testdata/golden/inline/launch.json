@@ -1,0 +1,37 @@
+{
+  "args": [
+    "--settings",
+    "{\"disableAllHooks\":true,\"permissions\":{\"defaultMode\":\"dontAsk\"}}",
+    "--setting-sources",
+    "",
+    "--mcp-config",
+    "{\"mcpServers\":{\"bridge\":{\"args\":[\"serve\"],\"command\":\"/usr/local/bin/bridge\",\"env\":{\"TOKEN\":\"${BRIDGE_TOKEN}\"},\"type\":\"stdio\"}}}",
+    "--strict-mcp-config",
+    "--system-prompt",
+    "You are the mind.\n"
+  ],
+  "env": {
+    "CLAUDE_CONFIG_DIR": "/srv/run/claude"
+  },
+  "files": {},
+  "secretEnv": {
+    "ANTHROPIC_API_KEY": "\u003credacted\u003e"
+  },
+  "unset": [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_SAFE_MODE",
+    "CLAUDE_CODE_SIMPLE",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID"
+  ]
+}

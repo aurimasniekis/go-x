@@ -21,6 +21,7 @@ contribute, read [AGENTS.md](AGENTS.md).
 
 | Module | Tier | Description | Reference | Latest |
 | ------ | ---- | ----------- | --------- | ------ |
+| [`claude/settings`](claude/settings) | foundation | Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters. | [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/claude/settings.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings) | [![claude/settings](https://img.shields.io/github/v/tag/aurimasniekis/go-x?filter=claude%2Fsettings%2Fv*&sort=semver&label=)](https://github.com/aurimasniekis/go-x/tags) |
 | [`hostexec`](hostexec) | foundation | Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries. | [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/hostexec.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/hostexec) | [![hostexec](https://img.shields.io/github/v/tag/aurimasniekis/go-x?filter=hostexec%2Fv*&sort=semver&label=)](https://github.com/aurimasniekis/go-x/tags) |
 | [`ulid`](ulid) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. | [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/ulid.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/ulid) | [![ulid](https://img.shields.io/github/v/tag/aurimasniekis/go-x?filter=ulid%2Fv*&sort=semver&label=)](https://github.com/aurimasniekis/go-x/tags) |
 

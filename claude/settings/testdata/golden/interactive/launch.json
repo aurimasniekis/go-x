@@ -1,0 +1,47 @@
+{
+  "args": [
+    "--mcp-config",
+    "/srv/run/claude/launch/mcp.json",
+    "--strict-mcp-config",
+    "--append-system-prompt-file",
+    "/srv/run/claude/launch/system-prompt.md",
+    "--add-dir",
+    "/srv/memory"
+  ],
+  "env": {
+    "CLAUDE_CONFIG_DIR": "/srv/run/claude",
+    "DISABLE_AUTOUPDATER": "1",
+    "DISABLE_UPDATES": "1",
+    "LANG": "C.UTF-8"
+  },
+  "files": {
+    "config/.claude.json": "-rw------- merge-object",
+    "config/CLAUDE.md": "-rw------- replace",
+    "config/agents/reviewer.md": "-rw------- replace",
+    "config/launch/mcp.json": "-rw------- replace",
+    "config/launch/system-prompt.md": "-rw------- replace",
+    "config/settings.json": "-rw------- own-keys",
+    "config/skills/report/SKILL.md": "-rw------- replace",
+    "config/skills/report/report.sh": "-rwxr-xr-x replace"
+  },
+  "secretEnv": {
+    "CLAUDE_CODE_OAUTH_TOKEN": "\u003credacted\u003e"
+  },
+  "unset": [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_SAFE_MODE",
+    "CLAUDE_CODE_SIMPLE",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID"
+  ]
+}

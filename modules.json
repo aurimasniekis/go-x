@@ -6,6 +6,11 @@
   ],
   "modules": [
     {
+      "name": "claude/settings",
+      "tier": "foundation",
+      "description": "Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters."
+    },
+    {
       "name": "hostexec",
       "tier": "foundation",
       "description": "Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries."

@@ -1,0 +1,4 @@
+# Golden trees contain Claude Code project directories named .claude; keep
+# them even when a global gitignore excludes that name.
+!.claude
+!.claude/**

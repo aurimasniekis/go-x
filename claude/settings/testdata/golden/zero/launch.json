@@ -1,0 +1,18 @@
+{
+  "args": null,
+  "env": {
+    "CLAUDE_CONFIG_DIR": "/srv/run/claude"
+  },
+  "files": {},
+  "secretEnv": {},
+  "unset": [
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SAFE_MODE",
+    "CLAUDE_CODE_SIMPLE",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID"
+  ]
+}
