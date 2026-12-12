@@ -1,6 +1,14 @@
 # go-x
 
-Small, independently versioned Go modules.
+[![ci](https://github.com/aurimasniekis/go-x/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aurimasniekis/go-x/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/aurimasniekis/go-x/badge)](https://scorecard.dev/viewer/?uri=github.com/aurimasniekis/go-x)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+Small, focused Go libraries in one repository. Each directory is its own Go
+module with its own version, so you import only what you need and upgrade
+each library on its own schedule.
+
+Documentation: <https://aurimasniekis.github.io/go-x/>
 
 ## Modules
 
@@ -11,3 +19,45 @@ Small, independently versioned Go modules.
 | [`ulid`](ulid) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. | [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/ulid.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/ulid) | [![ulid](https://img.shields.io/github/v/tag/aurimasniekis/go-x?filter=ulid%2Fv*&sort=semver&label=)](https://github.com/aurimasniekis/go-x/tags) |
 
 <!-- END MODULES -->
+
+**Foundation** modules use only the standard library. **Feature** modules
+may use carefully chosen third-party dependencies.
+
+## Usage
+
+```sh
+go get github.com/aurimasniekis/go-x/ulid@latest
+```
+
+Releases are tagged per module (`ulid/v0.1.0`). Modules support the latest
+stable Go release. Before `v1.0.0` a minor release may contain breaking
+changes, which the module's `CHANGELOG.md` lists first. From `v1.0.0` on,
+the API stays compatible until the next major version. See
+[versioning and stability](https://aurimasniekis.github.io/go-x/docs/versioning/).
+
+## Development
+
+Requirements: Go (latest stable), `make`, and for the Markdown and YAML
+linters Node.js (`npx`) and [uv](https://docs.astral.sh/uv/) (`uvx`). All
+Go tools are pinned in the repository and installed into `.bin/`.
+
+```sh
+make help                 # every target
+make check                # everything CI runs
+make check MODULE=ulid    # one module
+make test MODE=isolated   # against published sibling versions (GOWORK=off)
+make docs-serve           # preview the documentation site
+make new-module NAME=retry TIER=foundation DESC="Retries with backoff"
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the
+[contributing guides](https://aurimasniekis.github.io/go-x/docs/contributing/)
+for adding modules, releasing and dependencies.
+
+## Security
+
+Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)
