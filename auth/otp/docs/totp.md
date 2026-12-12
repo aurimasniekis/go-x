@@ -82,14 +82,20 @@ does):
 | `Skew` | 1 step each side | negative for none; keep it at 1 or below |
 | `SecretSize` | 20 bytes | at least 16 |
 
-Each extra step of skew adds two more codes that are accepted at any moment,
-which doubles an attacker's odds per guess. Throttle failed attempts per
-account: with a window of three codes, an unthrottled attacker needs about
-330,000 guesses on average.
+Each extra step of skew adds two more codes that are accepted at any moment.
+The default window of three codes (±1) triples an attacker's chance per
+guess compared with checking the current step only (±0, one code); ±2
+makes it five times. Skew above `otp.MaxSkew` (3) panics. Throttle failed
+attempts per account: with the default window an unthrottled attacker needs
+about 330,000 guesses on average to hit one of three of the 1,000,000
+six-digit codes.
 
 ## Importing existing secrets
 
 `DecodeSecret` reads base32 as people type it (lower case, spaces,
 hyphens, padding) and returns `ErrInvalidSecret` otherwise. `Verify`
 accepts secrets of 10 bytes or more, so secrets from older systems keep
-working; new ones are 20 bytes.
+working; new ones are 20 bytes. Accepting 80-bit secrets deliberately
+deviates from RFC 4226 requirement R6 (at least 128 bits); the package
+never generates one, and you can reject short secrets at import time if
+you do not need to support old authenticators.

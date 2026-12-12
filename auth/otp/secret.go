@@ -22,8 +22,9 @@ func EncodeSecret(secret []byte) string {
 // DecodeSecret parses a base32 secret as people type or paste it: it
 // ignores spaces, tabs, hyphens and trailing "=" padding, and accepts
 // lower case. Any other character outside the base32 alphabet, including
-// line breaks, is an error. It returns an error wrapping [ErrInvalidSecret] when nothing is
-// left or the rest is not valid base32. The error never contains the
+// line breaks, is an error. It returns an error wrapping [ErrInvalidSecret]
+// when nothing is left, the rest is not valid base32, or the last character
+// carries nonzero bits beyond the final byte. The error never contains the
 // input.
 func DecodeSecret(s string) ([]byte, error) {
 	var b strings.Builder
@@ -58,9 +59,17 @@ func DecodeSecret(s string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: truncated", ErrInvalidSecret)
 	}
 
-	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(clean)
+	enc := base32.StdEncoding.WithPadding(base32.NoPadding)
+
+	secret, err := enc.DecodeString(clean)
 	if err != nil {
 		return nil, fmt.Errorf("%w: not base32", ErrInvalidSecret)
+	}
+
+	// Nonzero bits after the last whole byte mean the text is not what
+	// EncodeSecret produces; the decoder would drop them silently.
+	if enc.EncodeToString(secret) != clean {
+		return nil, fmt.Errorf("%w: trailing bits", ErrInvalidSecret)
 	}
 
 	return secret, nil

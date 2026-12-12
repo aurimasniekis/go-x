@@ -242,6 +242,7 @@ func TestInvalidSettingsPanic(t *testing.T) {
 		{name: "negative digits", call: func() { _, _ = otp.TOTP{Digits: -6}.URI(nil, "", "a") }},
 		{name: "sub-second period", call: func() { otp.TOTP{Period: 1500 * time.Millisecond}.Step(at) }},
 		{name: "negative period", call: func() { otp.TOTP{Period: -time.Second}.Step(at) }},
+		{name: "skew above max", call: func() { otp.TOTP{Skew: otp.MaxSkew + 1}.Verify(nil, "", at, 0) }},
 		{name: "short secret size", call: func() { _, _ = otp.TOTP{SecretSize: 10}.NewSecret(nil) }},
 		{name: "negative recovery count", call: func() { _, _ = otp.RecoveryCodes{Count: -1}.Generate(nil) }},
 		{name: "short recovery length", call: func() { _, _ = otp.RecoveryCodes{Length: 12}.Generate(nil) }},
@@ -287,6 +288,12 @@ func TestURI(t *testing.T) {
 			issuer:  "Example Co & Sons",
 			account: "alice smith/ops?x",
 			want:    "otpauth://totp/Example%20Co%20&%20Sons:alice%20smith%2Fops%3Fx?secret=JBSWY3DPEHPK3PXP&issuer=Example%20Co%20%26%20Sons&algorithm=SHA1&digits=6&period=30",
+		},
+		{
+			name:    "plus in label",
+			issuer:  "Example+Co",
+			account: "alice+tag@example.com",
+			want:    "otpauth://totp/Example%2BCo:alice%2Btag@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example%2BCo&algorithm=SHA1&digits=6&period=30",
 		},
 		{
 			name:    "no issuer",

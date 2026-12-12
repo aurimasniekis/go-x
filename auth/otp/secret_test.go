@@ -58,6 +58,8 @@ func TestDecodeSecret(t *testing.T) {
 		{name: "inner padding full group", in: "ME==MEAA", wantErr: true},
 		{name: "line break", in: "JBSWY3DP\nEHPK3PXP", wantErr: true},
 		{name: "only line breaks", in: "2\r", wantErr: true},
+		{name: "nonzero trailing bits", in: "MF", wantErr: true},
+		{name: "nonzero trailing bits long", in: "JBSWY3DPEB", wantErr: true},
 		{name: "truncated group", in: "JBSWY3DPEHP", wantErr: true},
 	}
 

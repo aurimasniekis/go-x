@@ -25,9 +25,15 @@ const (
 	// [TOTP.NewSecret] generates for a zero TOTP.
 	DefaultSecretSize = 20
 	// MinSecretSize is the shortest secret, in bytes, that [TOTP.Verify]
-	// accepts: 80 bits, the length older authenticators used.
-	// [TOTP.NewSecret] never generates fewer than 16 bytes.
+	// accepts: 80 bits, the length older authenticators used. This is a
+	// deliberate deviation from RFC 4226 section 4 requirement R6, which
+	// asks for at least 128 bits (and recommends 160): it exists so secrets
+	// enrolled by older systems keep working. [TOTP.NewSecret] never
+	// generates fewer than 16 bytes.
 	MinSecretSize = 10
+	// MaxSkew is the largest [TOTP.Skew] accepted: three steps on each
+	// side, a window of seven codes. Larger values panic.
+	MaxSkew = 3
 )
 
 // TOTP computes and verifies RFC 6238 time-based one-time passwords with
@@ -41,7 +47,8 @@ const (
 //
 // Invalid settings are programming errors: the methods panic when Digits
 // is not 0 or 6 to 8, when Period is negative or not a whole number of
-// seconds, or when SecretSize is between 1 and 15.
+// seconds, when Skew is above [MaxSkew], or when SecretSize is between 1
+// and 15.
 type TOTP struct {
 	// Digits is the code length, 6 to 8. Zero means [DefaultDigits].
 	Digits int
@@ -51,8 +58,8 @@ type TOTP struct {
 	// Skew is how many steps before and after the current one
 	// [TOTP.Verify] also accepts, to tolerate clock drift and slow typing.
 	// Zero means [DefaultSkew]; a negative value accepts the current step
-	// only. Every extra step widens the window an attacker can guess in,
-	// so keep it at 1 or below.
+	// only. Values above [MaxSkew] panic. Every extra step widens the window
+	// an attacker can guess in, so keep it at 1 or below.
 	Skew int
 	// SecretSize is the length in bytes of secrets from [TOTP.NewSecret],
 	// at least 16. Zero means [DefaultSecretSize].
@@ -87,6 +94,8 @@ func (t TOTP) skew() int64 {
 		return DefaultSkew
 	case t.Skew < 0:
 		return 0
+	case t.Skew > MaxSkew:
+		panic("otp: TOTP.Skew must be at most " + strconv.Itoa(MaxSkew) + ", got " + strconv.Itoa(t.Skew))
 	default:
 		return int64(t.Skew)
 	}

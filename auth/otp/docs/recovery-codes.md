@@ -17,6 +17,7 @@ if err != nil {
     return err
 }
 
+// Build the digest function once per user; see "Construct at startup" below.
 digest := otp.RecoveryHMAC(recoveryKey, user.ID)
 for _, c := range codes {
     insertRecoveryCode(ctx, user.ID, digest(otp.NormalizeRecovery(c)))
@@ -43,6 +44,14 @@ ID, so a leaked table is useless without the key and a digest cannot be
 moved to another account. The exact construction is HMAC-SHA-256(key,
 len(userID) as 8 bytes big-endian || userID || normalized code), so
 other implementations can reproduce it.
+
+## Construct at startup
+
+`RecoveryHMAC` panics when the key is shorter than 16 bytes. Load the key
+and check it when the application starts (for example by calling
+`otp.RecoveryHMAC(key, "")` once), so a bad configuration fails at boot and
+not on the first user's request. Then keep the key in memory and call
+`RecoveryHMAC(key, userID)` per request; it is cheap.
 
 Keep the key stable: changing it invalidates every stored digest. To
 rotate, keep the old key for matching existing codes until users have

@@ -20,7 +20,7 @@ var ErrInvalidLabel = errors.New("otp: invalid issuer or account")
 //
 // issuer names the service and is optional but recommended; it appears in
 // the label and as the issuer parameter. account identifies the user, for
-// example an email address. Both are percent-encoded, spaces as %20.
+// example an email address. Both are percent-encoded, spaces as %20 and "+" as %2B.
 // digits and period are always included, so apps that ignore defaults
 // still compute the right codes.
 //
@@ -37,9 +37,9 @@ func (t TOTP) URI(secret []byte, issuer, account string) (string, error) {
 		return "", fmt.Errorf("%w: colon in issuer or account", ErrInvalidLabel)
 	}
 
-	label := url.PathEscape(account)
+	label := pathEscape(account)
 	if issuer != "" {
-		label = url.PathEscape(issuer) + ":" + label
+		label = pathEscape(issuer) + ":" + label
 	}
 
 	var b strings.Builder
@@ -60,6 +60,12 @@ func (t TOTP) URI(secret []byte, issuer, account string) (string, error) {
 	b.WriteString(strconv.FormatInt(t.period(), 10))
 
 	return b.String(), nil
+}
+
+// pathEscape escapes s for the label. [url.PathEscape] leaves "+" alone,
+// which some apps read as a space, so it is escaped too.
+func pathEscape(s string) string {
+	return strings.ReplaceAll(url.PathEscape(s), "+", "%2B")
 }
 
 // queryEscape escapes s for a query value, with spaces as %20: the Key URI
