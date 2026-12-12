@@ -569,6 +569,11 @@ type InitializeResponse struct {
 // control sends a control request and waits for its answer. payload, if
 // not nil, must marshal to a JSON object; its fields join "subtype".
 func (s *Session) control(ctx context.Context, subtype string, payload any) (json.RawMessage, error) {
+	// A done ctx sends nothing: the CLI would act on a request whose
+	// caller has already been told it failed.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("headless: control request %s: %w", subtype, err)
+	}
 	body, err := requestBody(subtype, payload)
 	if err != nil {
 		return nil, err
