@@ -7,3 +7,4 @@ summary: "Modules under auth/."
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
 | [auth/otp](otp/_index.md) | foundation | One-time second-factor codes: RFC 6238 TOTP with replay guard and provisioning URIs, and recovery codes matched in constant time. |
+| [auth/password](password/_index.md) | feature | Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap. |

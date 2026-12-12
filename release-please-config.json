@@ -66,11 +66,17 @@
     "auth/otp": {
       "component": "auth/otp"
     },
+    "auth/password": {
+      "component": "auth/password"
+    },
     "claude/headless": {
       "component": "claude/headless"
     },
     "claude/settings": {
       "component": "claude/settings"
+    },
+    "clock": {
+      "component": "clock"
     },
     "herdr/core": {
       "component": "herdr/core"
@@ -78,8 +84,20 @@
     "hostexec": {
       "component": "hostexec"
     },
+    "keyring": {
+      "component": "keyring"
+    },
     "mcpbridge": {
       "component": "mcpbridge"
+    },
+    "mcpserver": {
+      "component": "mcpserver"
+    },
+    "netpolicy": {
+      "component": "netpolicy"
+    },
+    "ratelimit": {
+      "component": "ratelimit"
     },
     "ulid": {
       "component": "ulid"

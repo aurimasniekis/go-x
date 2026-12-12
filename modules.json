@@ -11,6 +11,11 @@
       "description": "One-time second-factor codes: RFC 6238 TOTP with replay guard and provisioning URIs, and recovery codes matched in constant time."
     },
     {
+      "name": "auth/password",
+      "tier": "feature",
+      "description": "Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap."
+    },
+    {
       "name": "claude/headless",
       "tier": "foundation",
       "description": "Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks."
@@ -19,6 +24,11 @@
       "name": "claude/settings",
       "tier": "foundation",
       "description": "Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters."
+    },
+    {
+      "name": "clock",
+      "tier": "foundation",
+      "description": "Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns."
     },
     {
       "name": "herdr/core",
@@ -31,9 +41,29 @@
       "description": "Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries."
     },
     {
+      "name": "keyring",
+      "tier": "foundation",
+      "description": "Versioned AES-256-GCM sealing and HMAC keys separated by purpose: data keys wrapped by a key-encryption key, rotation, retirement and resealing over a pluggable key store."
+    },
+    {
       "name": "mcpbridge",
       "tier": "feature",
       "description": "Serve an MCP Go SDK server in process, one JSON-RPC message at a time: in-process (sdk) MCP servers for claude/headless."
+    },
+    {
+      "name": "mcpserver",
+      "tier": "feature",
+      "description": "Serve an application's own HTTP API as MCP tools with the official Go SDK: tools from OpenAPI or a registry, in-process or remote dispatch, a hardened streamable HTTP handler and stdio."
+      },
+      {
+      "name": "netpolicy",
+      "tier": "foundation",
+      "description": "SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies."
+    },
+    {
+      "name": "ratelimit",
+      "tier": "foundation",
+      "description": "Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks."
     },
     {
       "name": "ulid",
