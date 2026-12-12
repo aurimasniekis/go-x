@@ -355,6 +355,14 @@ func TestVerify(t *testing.T) {
 		t.Errorf("Verify(always failing) = %v after %d calls; want error after 2", err, calls)
 	}
 
+	// A failing go mod download -json reports the reason on stdout.
+	v.Run = func(context.Context, string, []string, string, ...string) (string, error) {
+		return `{"Version": "v2.0.0", "Error": "reading info: 404 Not Found: unknown revision ulid/v2.0.0"}`, errors.New("exit status 1")
+	}
+	if _, err := v.Verify(t.Context(), m, tag); err == nil || !strings.Contains(err.Error(), "unknown revision ulid/v2.0.0") || !strings.Contains(err.Error(), "re-run this job") {
+		t.Errorf("Verify(unknown revision) = %v; want the proxy reason and a re-run hint", err)
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	v.Attempts, v.Delay = 3, time.Hour

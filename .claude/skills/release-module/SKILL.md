@@ -29,6 +29,12 @@ If module A needs unreleased changes in sibling B: release B first, wait for
 `deps(A): require B vX.Y.Z` (or as part of the feature), and release A.
 `release-check` fails on pseudo-versions or missing sibling tags.
 
+Never look up a version on the proxy (`go list -m B@vX.Y.Z`, `go get`,
+`bump-sibling`) before its tag exists. proxy.golang.org and sum.golang.org
+cache the "unknown revision" answer for up to about 30 minutes, which delays
+the release check and every dependent module. Until B is released, develop A
+in workspace mode (`make work`) and bump afterwards.
+
 To force a version, add a `Release-As: X.Y.Z` footer to a commit touching
 the module. To withdraw a bad version, add a `retract` directive and release
 a fix (see `docs/content/docs/versioning.md`).
