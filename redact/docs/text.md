@@ -1,0 +1,79 @@
+---
+title: Free text and errors
+weight: 20
+summary: "How Text masks registered secrets, credential patterns and prefixed API keys in error messages, URLs and other free text, and how to add your own patterns."
+---
+
+[`Redactor.Text`](../redactor.go) masks secrets inside any string: error
+messages, URLs, command output, a response body you are about to log. Use
+it before text leaves the process, for example in an HTTP error response:
+
+```go
+http.Error(w, r.Text(err.Error()), http.StatusBadGateway)
+```
+
+## The three passes
+
+Text runs three passes, in this order:
+
+1. **Registered secrets.** Values added with `Add` are masked wherever
+   they appear, matched exactly and case-sensitively. All occurrences are
+   found first, overlapping ones included, and each run of them becomes one
+   `[REDACTED]`, so no piece of a secret is left visible.
+2. **Value patterns**, in order: `DefaultPatterns`, then those added with
+   `WithPatterns`.
+3. **Token prefixes**: an API key recognized by its prefix keeps the prefix
+   and loses the rest, so `ghp_...` becomes `ghp_[REDACTED]`.
+
+Text without secrets comes back unchanged.
+
+## Register what you know
+
+Patterns guess; registered secrets are certain. Register every secret the
+program reads from its configuration as soon as it is loaded:
+
+```go
+r.Add(cfg.DatabasePassword.Reveal(), cfg.SMTPPassword.Reveal())
+```
+
+Empty values are ignored. A very short value would mask every occurrence of
+it in unrelated text, so register real secrets only.
+
+## Default patterns
+
+| Input | Output |
+| ----- | ------ |
+| `Authorization: Bearer abcdef123456` | `Authorization: Bearer [REDACTED]` |
+| `postgres://app:hunter2@db/app` | `postgres://app:[REDACTED]@db/app` |
+| `https://h/cb?code=abc&state=x` | `https://h/cb?code=[REDACTED]&state=x` |
+| `client_secret=abc password=xyz` | `client_secret=[REDACTED] password=[REDACTED]` |
+| `{"api_key":"abc"}` | `{"api_key":"[REDACTED]"}` |
+| a JSON Web Token | `[REDACTED]` |
+| a PEM private key block, even without its END line | `[REDACTED]` |
+| `token_count=3`, `status_code=200` | unchanged |
+
+## Add your own patterns
+
+Give a regular expression to `WithPatterns`. Name the part to hide
+`secret` and the rest of the match stays readable:
+
+```go
+r := redact.New(redact.WithPatterns(
+    regexp.MustCompile(`\bvin=(?P<secret>[A-HJ-NPR-Z0-9]{17})\b`),
+))
+r.Text("vin=1HGCM82633A004352") // "vin=[REDACTED]"
+```
+
+Without a `secret` group the whole match is masked. A pattern may have
+several `secret` groups. Patterns are independent of each other: their
+order only decides which one sees the text first.
+
+For your own API key formats, prefer `WithTokenPrefixes`:
+
+```go
+r := redact.New(redact.WithTokenPrefixes("acme_live_"))
+r.Text("key acme_live_4f9a1c2e7b3d8e6f0a5b") // "key acme_live_[REDACTED]"
+```
+
+A prefix matches when at least 16 token characters (letters, digits, `_`,
+`-` and `.`) follow it.

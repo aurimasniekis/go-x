@@ -99,6 +99,9 @@
     "ratelimit": {
       "component": "ratelimit"
     },
+    "redact": {
+      "component": "redact"
+    },
     "ulid": {
       "component": "ulid"
     }

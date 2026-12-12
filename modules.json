@@ -54,8 +54,8 @@
       "name": "mcpserver",
       "tier": "feature",
       "description": "Serve an application's own HTTP API as MCP tools with the official Go SDK: tools from OpenAPI or a registry, in-process or remote dispatch, a hardened streamable HTTP handler and stdio."
-      },
-      {
+    },
+    {
       "name": "netpolicy",
       "tier": "foundation",
       "description": "SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies."
@@ -64,6 +64,11 @@
       "name": "ratelimit",
       "tier": "foundation",
       "description": "Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks."
+    },
+    {
+      "name": "redact",
+      "tier": "foundation",
+      "description": "Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text."
     },
     {
       "name": "ulid",

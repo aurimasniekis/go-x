@@ -1,0 +1,4 @@
+level=INFO msg="connecting with Bearer [REDACTED]" user=alice password=[REDACTED] token_count=3 ttl_token=2m0s otp=[REDACTED] dsn=postgres://app:[REDACTED]@db.example.com/app err="auth failed for ghp_[REDACTED]" holder="Bearer [REDACTED]" list="[ok [REDACTED]]" plain="[1 2]" nothing=<nil> secret=[REDACTED]
+level=INFO msg=group credentials.user=[REDACTED] credentials.expires_in=60 credentials.value=[REDACTED]
+level=INFO msg=nested oauth.code=[REDACTED] oauth.access_token=[REDACTED]
+level=WARN msg="with attrs" api_key=[REDACTED] status_code=401

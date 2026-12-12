@@ -1,0 +1,208 @@
+package redact_test
+
+import (
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/aurimasniekis/go-x/redact"
+)
+
+// fake builds a token-shaped value at run time, so that no complete
+// credential-looking literal appears in the source for secret scanners.
+func fake(prefix string, n int) string {
+	const chars = "aB3dE5gH7jK9mN1pQ2sT4vW6yZ8"
+	var b strings.Builder
+	b.WriteString(prefix)
+	for i := range n {
+		b.WriteByte(chars[i%len(chars)])
+	}
+	return b.String()
+}
+
+func TestTextPatterns(t *testing.T) {
+	t.Parallel()
+	r := redact.New()
+	jwt := "eyJ" + fake("", 20) + ".eyJ" + fake("", 30) + "." + fake("", 25)
+	pem := "-----BEGIN RSA PRIVATE KEY-----\nMIIB" + fake("", 40) + "\n-----END RSA PRIVATE KEY-----"
+	tests := []struct {
+		name, in, want string
+	}{
+		{"bearer", "Authorization: Bearer " + fake("", 24), "Authorization: Bearer [REDACTED]"},
+		{"bearer lower", "got bearer " + fake("", 10) + "== back", "got bearer [REDACTED] back"},
+		{"basic", "Basic " + fake("", 12) + "==", "Basic [REDACTED]"},
+		{"bearer short", "Bearer abc", "Bearer abc"},
+		{"url userinfo", "dial postgres://app:" + fake("", 12) + "@db.example.com:5432/app failed", "dial postgres://app:[REDACTED]@db.example.com:5432/app failed"},
+		{"url without password", "https://user@example.com/x", "https://user@example.com/x"},
+		{"query token", "GET https://example.com/cb?state=ok&access_token=" + fake("", 20) + "&x=1", "GET https://example.com/cb?state=ok&access_token=[REDACTED]&x=1"},
+		{"query code", "https://example.com/cb?code=" + fake("", 12) + "&state=s1", "https://example.com/cb?code=[REDACTED]&state=s1"},
+		{"query sig", "https://example.com/blob?sv=2024&sig=" + fake("", 20), "https://example.com/blob?sv=2024&sig=[REDACTED]"},
+		{"kv password", "connect failed: user=app password=" + fake("", 9) + " host=db", "connect failed: user=app password=[REDACTED] host=db"},
+		{"kv client secret", "client_secret=" + fake("", 9), "client_secret=[REDACTED]"},
+		{"kv dashed", "X-Amz-Signature=" + fake("", 30), "X-Amz-Signature=[REDACTED]"},
+		{"kv camel", "apiKey=" + fake("", 9), "apiKey=[REDACTED]"},
+		{"json field", `{"user":"a","password":"p\"q r","n":1}`, `{"user":"a","password":"[REDACTED]","n":1}`},
+		{"json api key", `{"x_api_key" : "` + fake("", 10) + `"}`, `{"x_api_key" : "[REDACTED]"}`},
+		{"jwt", "id " + jwt + " end", "id [REDACTED] end"},
+		{"pem", "key:\n" + pem + "\nnext", "key:\n[REDACTED]\nnext"},
+		{"pem truncated", "bad key -----BEGIN PRIVATE KEY-----\\nMIIE" + fake("", 30), "bad key [REDACTED]"},
+		{"pem openssh", "-----BEGIN OPENSSH PRIVATE KEY-----\n" + fake("", 30) + "\n-----END OPENSSH PRIVATE KEY-----", "[REDACTED]"},
+		{"token prefix github", "push with " + fake("ghp_", 36) + " failed", "push with ghp_[REDACTED] failed"},
+		{"token prefix sk", "key " + fake("sk-", 40), "key sk-[REDACTED]"},
+		{"token prefix long wins", fake("github_pat_", 30), "github_pat_[REDACTED]"},
+		{"token prefix aws", "id " + fake("AKIA", 16), "id AKIA[REDACTED]"},
+		{"token too short", "ghp_short", "ghp_short"},
+		{"token inside word", "task" + fake("sk-", 20)[2:], "task" + fake("sk-", 20)[2:]},
+		{"numeric kv kept", "token_count=3 status_code=200", "token_count=3 status_code=200"},
+		{"prose kept", "the token expired; please sign in again", "the token expired; please sign in again"},
+		{"code kv kept", "exit code=1", "exit code=1"},
+		{"empty", "", ""},
+		{"kelvin sign folds", "api" + string(rune(0x212A)) + "ey=" + fake("", 9), "api" + string(rune(0x212A)) + "ey=[REDACTED]"},
+		{"long s folds", "pa" + string(rune(0x017F)) + "sword=" + fake("", 9), "pa" + string(rune(0x017F)) + "sword=[REDACTED]"},
+		{"two prefixes one start", fake("sk_live_", 20), "sk_live_[REDACTED]"},
+		{"token after token", fake("ghp_", 20) + " " + fake("ghp_", 20), "ghp_[REDACTED] ghp_[REDACTED]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := r.Text(tt.in); got != tt.want {
+				t.Errorf("Text(%q)\n got %q\nwant %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTextRegistered(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		secrets []string
+		in      string
+		want    string
+	}{
+		{"single", []string{"s3cr3t-value"}, "dial: s3cr3t-value rejected", "dial: [REDACTED] rejected"},
+		{"every occurrence", []string{"abc123"}, "abc123/abc123", "[REDACTED]/[REDACTED]"},
+		{"longest first", []string{"abc", "abcdef"}, "x abcdef y", "x [REDACTED] y"},
+		{"overlapping", []string{"abcd", "cdef"}, "abcdef", "[REDACTED]"},
+		{"self overlapping", []string{"]]"}, "]]]", "[REDACTED]"},
+		{"empty ignored", []string{""}, "abc", "abc"},
+		{"case sensitive", []string{"Secret1"}, "secret1", "secret1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := redact.New(redact.WithoutDefaults())
+			r.Add(tt.secrets...)
+			r.Add(tt.secrets...) // adding again changes nothing
+			if got := r.Text(tt.in); got != tt.want {
+				t.Errorf("Text(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTextOptions(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		opts []redact.Option
+		in   string
+		want string
+	}{
+		{
+			"named group keeps context",
+			[]redact.Option{redact.WithPatterns(regexp.MustCompile(`vin=(?P<secret>[A-Z0-9]{17})`))},
+			"car vin=1HGCM82633A004352 ok", "car vin=[REDACTED] ok",
+		},
+		{
+			"two named groups",
+			[]redact.Option{redact.WithPatterns(regexp.MustCompile(`(?P<secret>\d{4})-\d{4}-(?P<secret>\d{4})`))},
+			"card 1234-5678-9012", "card [REDACTED]-5678-[REDACTED]",
+		},
+		{
+			"whole match without group",
+			[]redact.Option{redact.WithPatterns(regexp.MustCompile(`[a-z]+@example\.com`))},
+			"mail alice@example.com now", "mail [REDACTED] now",
+		},
+		{
+			"unmatched optional group masks whole match",
+			[]redact.Option{redact.WithPatterns(regexp.MustCompile(`pin(?:=(?P<secret>\d+))?`))},
+			"pin", "[REDACTED]",
+		},
+		{
+			"nil pattern ignored",
+			[]redact.Option{redact.WithPatterns(nil), nil},
+			"Bearer " + fake("", 10), "Bearer [REDACTED]",
+		},
+		{
+			"custom token prefix",
+			[]redact.Option{redact.WithTokenPrefixes("acme_", "", "-dash-")},
+			"use " + fake("acme_", 20) + " and x" + fake("-dash-", 20), "use acme_[REDACTED] and x-dash-[REDACTED]",
+		},
+		{
+			"without defaults",
+			[]redact.Option{redact.WithoutDefaults()},
+			"Bearer " + fake("", 10) + " " + fake("ghp_", 30), "Bearer " + fake("", 10) + " " + fake("ghp_", 30),
+		},
+		{
+			"without defaults keeps given rules",
+			[]redact.Option{redact.WithTokenPrefixes("acme_"), redact.WithoutDefaults()},
+			fake("acme_", 20) + " " + fake("ghp_", 30), "acme_[REDACTED] " + fake("ghp_", 30),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := redact.New(tt.opts...).Text(tt.in); got != tt.want {
+				t.Errorf("Text(%q)\n got %q\nwant %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestZeroRedactor(t *testing.T) {
+	t.Parallel()
+	var r redact.Redactor
+	r.Add("zero-value-secret")
+	in := "Bearer " + fake("", 12) + " zero-value-secret"
+	if got, want := r.Text(in), "Bearer [REDACTED] [REDACTED]"; got != want {
+		t.Errorf("Text = %q, want %q", got, want)
+	}
+	if !r.IsSensitiveKey("password") {
+		t.Error("zero Redactor lacks default keys")
+	}
+}
+
+func TestDefaultsAreCopies(t *testing.T) {
+	t.Parallel()
+	for _, get := range []func() []string{
+		redact.DefaultKeys, redact.DefaultKeySuffixes, redact.DefaultExactKeys, redact.DefaultTokenPrefixes,
+	} {
+		a := get()
+		a[0] = "changed"
+		if get()[0] == "changed" {
+			t.Error("default list shared between calls")
+		}
+	}
+	if p, q := redact.DefaultPatterns(), redact.DefaultPatterns(); p[0] == q[0] {
+		t.Error("default patterns shared between calls")
+	}
+}
+
+// TestConcurrentAdd runs Add and Text together; run with -race.
+func TestConcurrentAdd(t *testing.T) {
+	t.Parallel()
+	r := redact.New()
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			s := fake("conc-", 10+i)
+			r.Add(s)
+			if got := r.Text("x " + s + " y"); strings.Contains(got, s) {
+				t.Errorf("Text leaks %q: %q", s, got)
+			}
+		})
+	}
+	wg.Wait()
+}
