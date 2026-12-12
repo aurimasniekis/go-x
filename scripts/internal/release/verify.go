@@ -3,6 +3,7 @@ package release
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -64,7 +65,14 @@ func (v Verifier) Verify(ctx context.Context, m *repo.Manifest, tag Tag) (ProxyI
 	var lastErr error
 	for attempt := 1; attempt <= v.Attempts; attempt++ {
 		out, err := v.Run(ctx, dir, env, "go", "mod", "download", "-json", target)
-		if err == nil {
+		if err != nil {
+			// go mod download -json exits non-zero and puts the reason in
+			// the JSON Error field on stdout, not on stderr.
+			var info ProxyInfo
+			if jerr := json.Unmarshal([]byte(out), &info); jerr == nil && info.Error != "" {
+				err = errors.New(info.Error)
+			}
+		} else {
 			var info ProxyInfo
 			if jerr := json.Unmarshal([]byte(out), &info); jerr != nil {
 				return ProxyInfo{}, fmt.Errorf("decode go mod download output: %w", jerr)
@@ -86,7 +94,13 @@ func (v Verifier) Verify(ctx context.Context, m *repo.Manifest, tag Tag) (ProxyI
 		case <-time.After(v.Delay):
 		}
 	}
-	return ProxyInfo{}, fmt.Errorf("%s did not resolve after %d attempts: %w", target, v.Attempts, lastErr)
+	err = fmt.Errorf("%s did not resolve after %d attempts: %w", target, v.Attempts, lastErr)
+	if strings.Contains(lastErr.Error(), "unknown revision") {
+		// The proxy and checksum database cache a "not found" for a while
+		// when the version was requested before its tag existed.
+		err = fmt.Errorf("%w (the proxy may still cache a lookup made before the tag existed; re-run this job in about 30 minutes)", err)
+	}
+	return ProxyInfo{}, err
 }
 
 func firstLine(s string) string {
