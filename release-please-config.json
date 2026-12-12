@@ -105,6 +105,9 @@
     "ratelimit": {
       "component": "ratelimit"
     },
+    "spa": {
+      "component": "spa"
+    },
     "ulid": {
       "component": "ulid"
     }
