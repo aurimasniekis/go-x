@@ -15,7 +15,7 @@ with a path to it.
 
 | Call | Validates |
 | ---- | --------- |
-| `Profile.Render` | the whole profile; returns no bundle if anything is wrong |
+| `Profile.Render` | the whole profile; returns no bundle if anything is wrong (with `AllowUnknown`, unknown keys and hook events are warnings) |
 | `Settings.Validate`, `MCPConfig.Validate` | one document |
 | `Agent.Render`, `Skill.Render`, `Command.Render`, `OutputStyle.Render`, `RuleFile.Render` | one definition |
 | `ParsePermissionRule` | one rule |
@@ -95,8 +95,30 @@ validation failure and the specific sentinel tells you which kind:
 
 The list of known settings keys and hook events is a snapshot of Claude
 Code 2.1.346. A key or event added later is an `ErrUnknownKey` or
-`ErrUnknownHookEvent`. When you validate a document yourself, filter those
-out:
+`ErrUnknownHookEvent`, and `Render` refuses the profile by default, so a
+typo in a key name never goes unnoticed.
+
+To launch with keys newer than this package, render with `AllowUnknown`.
+`Render` then writes unknown keys and hook events unchanged and lists them
+in `Bundle.Warnings` instead of failing. Every other problem still fails
+`Render`, including an unknown key whose `Extra` value is not valid JSON:
+
+```go
+b, err := p.Render(layout, settings.AllowUnknown())
+if err != nil {
+    return err // anything but an unknown key or hook event
+}
+for _, w := range b.Warnings {
+    log.Printf("accepting %s: newer than claude/settings", w.Path)
+}
+```
+
+`Warnings` holds the same `*ValidationError` values `Render` would have
+returned, so `errors.Is(w, settings.ErrUnknownKey)` tells keys from hook
+events. Log them: a misspelled key is a warning too, and Claude Code
+ignores it. Prefer a newer version of this module when one knows the key.
+
+When you validate a document yourself, filter the problems instead:
 
 ```go
 var blocking []*settings.ValidationError
@@ -108,26 +130,6 @@ for _, problem := range settings.Problems(s.Validate()) {
     blocking = append(blocking, problem)
 }
 ```
-
-`Render` has no such switch: it refuses a profile with any problem. The
-better fix is a newer version of this module. Until then, a user or project
-settings file that needs a newer key can be passed as a plain file, which
-`Render` does not inspect. Validate it yourself first, as above, and leave
-`Scope.Settings` nil so the paths do not collide:
-
-```go
-data, err := json.Marshal(s) // sorted keys, Extra included
-if err != nil {
-    return err
-}
-p.User.Settings = nil
-p.User.Files = map[string]settings.File{
-    "settings.json": {Data: data, Apply: settings.ApplyOwnKeys},
-}
-```
-
-`Apply` treats it like the generated file: it owns the file's top-level
-keys and keeps the rest.
 
 ## Experimental keys
 

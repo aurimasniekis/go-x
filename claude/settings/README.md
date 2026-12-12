@@ -103,7 +103,7 @@ h.Add(settings.HookPostToolUse, "Edit|Write",
 | ---- | ---------- |
 | Undocumented keys | `.claude.json` keys (`hasCompletedOnboarding`, `lspRecommendationDisabled`, the Code Mode flags) are typed but marked Experimental: observed in Claude Code 2.1.346, not documented. |
 | Markdown | Agents, skills and commands are written, not parsed: frontmatter is YAML in its JSON-compatible form. |
-| Strictness | Unknown settings keys and hook events are validation errors; filter them with `Problems` and `errors.Is` to accept newer ones. |
+| Strictness | Unknown settings keys and hook events are validation errors. To accept newer ones, render with `settings.AllowUnknown()` (they become `Bundle.Warnings`), or filter a standalone `Validate` with `Problems` and `errors.Is`. |
 | Windows | Targets are POSIX: slash paths and POSIX shell quoting. |
 | Containment | `Apply` checks every directory with `RealPath` before using it. A link swapped in between that check and the write is not detected. |
 

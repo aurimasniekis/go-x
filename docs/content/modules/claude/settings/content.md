@@ -213,7 +213,7 @@ Every type takes `Timeout` (seconds) and `StatusMessage`. `OnFailure`
 What the validator checks beyond the fields:
 
 - The event is one of `KnownHookEvents()` (`ErrUnknownHookEvent`
-  otherwise).
+  otherwise; render with `AllowUnknown()` to accept a newer event).
 - Events that ignore matchers (`UserPromptSubmit`, `Stop`,
   `PostToolBatch`, `TaskCreated`, `TaskCompleted`, `TeammateIdle`,
   `WorktreeCreate`, `WorktreeRemove`, `MessageDisplay`, `CwdChanged`) must

@@ -24,14 +24,15 @@ var (
 	ErrRuleSyntax = errors.New("settings: malformed permission rule")
 
 	// ErrUnknownHookEvent reports a hooks key that is not one of
-	// [KnownHookEvents]. Validation reports it in a [*ValidationError];
-	// filter it out with [Problems] to accept events newer than this
-	// package.
+	// [KnownHookEvents]. Validation reports it in a [*ValidationError].
+	// To accept events newer than this package, render with
+	// [AllowUnknown], or filter it out with [Problems] after Validate.
 	ErrUnknownHookEvent = errors.New("settings: unknown hook event")
 
 	// ErrUnknownKey reports a settings key that Claude Code does not
-	// document. Validation reports it in a [*ValidationError]; filter it
-	// out with [Problems] to accept keys newer than this package.
+	// document. Validation reports it in a [*ValidationError]. To accept
+	// keys newer than this package, render with [AllowUnknown], or filter
+	// it out with [Problems] after Validate.
 	ErrUnknownKey = errors.New("settings: unknown key")
 
 	// ErrConflict reports two values that cannot both be set: an Extra
@@ -97,7 +98,8 @@ func (e *ValidationError) Unwrap() []error {
 // ValidationError. It returns nil for a nil err.
 //
 // Use it to inspect validation results or to ignore some classes of
-// problems:
+// problems in a standalone Validate ([Profile.Render] takes
+// [AllowUnknown] instead):
 //
 //	for _, p := range settings.Problems(err) {
 //		if errors.Is(p, settings.ErrUnknownKey) {

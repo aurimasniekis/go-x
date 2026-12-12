@@ -88,6 +88,47 @@ Review the diff and list bugs.
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-Agent.Render)
 
+## AllowUnknown
+
+[AllowUnknown](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#AllowUnknown) lets Render accept settings keys and hook events newer than this package: they are written unchanged and reported in Bundle.Warnings, while every other problem still fails Render.
+
+```go
+hooks := settings.Hooks{}
+hooks.Add("FutureEvent", "", settings.Hook{Type: settings.HookCommand, Command: "/usr/local/bin/notify"})
+p := settings.Profile{
+    Session: &settings.Settings{
+        Hooks: hooks,
+        Extra: map[string]json.RawMessage{"brandNewKey": json.RawMessage(`true`)},
+    },
+}
+layout := settings.Layout{ConfigDir: "/srv/run/claude"}
+if _, err := p.Render(layout); err != nil {
+    fmt.Println("strict:", len(settings.Problems(err)), "problems")
+}
+
+b, err := p.Render(layout, settings.AllowUnknown())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+for _, w := range b.Warnings {
+    fmt.Println("accepted:", w.Path)
+}
+data, _ := b.Config.ReadFile("launch/settings.json")
+fmt.Println(strings.Contains(string(data), "brandNewKey"))
+```
+
+Output:
+
+```text
+strict: 2 problems
+accepted: session.hooks.FutureEvent
+accepted: session.brandNewKey
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-AllowUnknown)
+
 ## Apply
 
 Apply writes a rendered tree into a directory. Paths must be real: Claude Code keys workspace trust by real path, so resolve temporary directories first.

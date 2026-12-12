@@ -141,6 +141,40 @@ func ExampleWithInlineFlags() {
 	// ["--settings" "{\"model\":\"opus\"}" "--append-system-prompt" "Answer in one paragraph."]
 }
 
+// [AllowUnknown] lets Render accept settings keys and hook events newer
+// than this package: they are written unchanged and reported in
+// Bundle.Warnings, while every other problem still fails Render.
+func ExampleAllowUnknown() {
+	hooks := settings.Hooks{}
+	hooks.Add("FutureEvent", "", settings.Hook{Type: settings.HookCommand, Command: "/usr/local/bin/notify"})
+	p := settings.Profile{
+		Session: &settings.Settings{
+			Hooks: hooks,
+			Extra: map[string]json.RawMessage{"brandNewKey": json.RawMessage(`true`)},
+		},
+	}
+	layout := settings.Layout{ConfigDir: "/srv/run/claude"}
+	if _, err := p.Render(layout); err != nil {
+		fmt.Println("strict:", len(settings.Problems(err)), "problems")
+	}
+
+	b, err := p.Render(layout, settings.AllowUnknown())
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, w := range b.Warnings {
+		fmt.Println("accepted:", w.Path)
+	}
+	data, _ := b.Config.ReadFile("launch/settings.json")
+	fmt.Println(strings.Contains(string(data), "brandNewKey"))
+	// Output:
+	// strict: 2 problems
+	// accepted: session.hooks.FutureEvent
+	// accepted: session.brandNewKey
+	// true
+}
+
 // MergeProfiles layers profiles: settings merge like Claude Code's scopes
 // (set scalars win, rule lists concatenate), ClaudeMD texts are joined
 // with a blank line, and named definitions such as agents are replaced

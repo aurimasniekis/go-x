@@ -111,9 +111,9 @@ s := &settings.Settings{
   written explicitly. Write them with `new(true)`, `new(false)` or
   `new(30)`.
 - An `Extra` key that duplicates a typed field is an `ErrConflict`; a key
-  Claude Code does not document is an `ErrUnknownKey`. See
-  [Validation and errors](validation.md) for accepting keys newer than this
-  package.
+  Claude Code does not document is an `ErrUnknownKey`. Render with
+  `AllowUnknown()` to accept keys newer than this package; see
+  [Validation and errors](validation.md#keys-newer-than-this-package).
 - Output is JSON with sorted keys, byte for byte the same for the same
   input, so rendered trees diff cleanly.
 

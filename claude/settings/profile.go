@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -140,6 +141,10 @@ type Bundle struct {
 	Project *Tree
 	// Launch holds the flags and environment to start Claude Code with.
 	Launch Launch
+	// Warnings lists the problems Render accepted instead of failing, in
+	// the order found: with [AllowUnknown], the settings keys and hook
+	// events this package does not know. Nil otherwise.
+	Warnings []*ValidationError
 }
 
 // RenderOption changes how [Profile.Render] passes configuration.
@@ -147,7 +152,18 @@ type RenderOption func(*renderOptions)
 
 // renderOptions holds the RenderOption settings.
 type renderOptions struct {
-	inline bool
+	inline       bool
+	allowUnknown bool
+}
+
+// AllowUnknown makes Render accept settings keys and hook events this
+// package does not know ([ErrUnknownKey], [ErrUnknownHookEvent]), such
+// as those of a Claude Code newer than the package. They are written
+// unchanged and listed in Bundle.Warnings instead of failing Render.
+// Every other problem still fails it, including an Extra value that is
+// not valid JSON. By default unknown keys and events fail Render.
+func AllowUnknown() RenderOption {
+	return func(o *renderOptions) { o.allowUnknown = true }
 }
 
 // WithInlineFlags passes the session settings, the MCP configuration and
@@ -181,7 +197,9 @@ func WithInlineFlags() RenderOption {
 // It returns an error wrapping [ErrLayout] for a bad Layout, or the
 // validation problems joined (see [Problems]), with paths prefixed by
 // the part of the profile: "user.settings.hooks...", "project.agents[0]
-// ...", "session...", "mcp...", "state...", "auth", "env...".
+// ...", "session...", "mcp...", "state...", "auth", "env...". Any
+// problem fails Render, unless [AllowUnknown] lets it accept unknown
+// keys and hook events.
 func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
 	var o renderOptions
 	for _, opt := range opts {
@@ -199,6 +217,12 @@ func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
 
 	var ps problems
 	p.validate(&ps)
+	var warnings []*ValidationError
+	if o.allowUnknown {
+		warnings = ps.extract(func(err error) bool {
+			return errors.Is(err, ErrUnknownKey) || errors.Is(err, ErrUnknownHookEvent)
+		})
+	}
 	if err := ps.err(); err != nil {
 		return nil, err
 	}
@@ -276,7 +300,7 @@ func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
 		return nil, err
 	}
 
-	b := &Bundle{}
+	b := &Bundle{Warnings: warnings}
 	var err error
 	if b.Config, err = newTree(cfg.files, defaultManifest); err != nil {
 		return nil, err

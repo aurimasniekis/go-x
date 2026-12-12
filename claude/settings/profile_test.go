@@ -290,6 +290,76 @@ func TestRenderErrors(t *testing.T) {
 	}
 }
 
+func TestRenderAllowUnknown(t *testing.T) {
+	t.Parallel()
+	unknown := map[string]json.RawMessage{"brandNewKey": json.RawMessage(`{"a":1}`)}
+	hooks := settings.Hooks{}
+	hooks.Add("FutureEvent", "", settings.Hook{Type: settings.HookCommand, Command: "x"})
+	layout := settings.Layout{ConfigDir: "/cfg", WorkDir: "/work"}
+	tests := []struct {
+		name         string
+		p            settings.Profile
+		wantErr      []string // paths of the problems that still fail Render
+		wantWarnings []string
+	}{
+		{
+			name: "unknown keys and events",
+			p: settings.Profile{
+				User:    settings.Scope{Settings: &settings.Settings{Extra: unknown}},
+				Project: &settings.ProjectScope{LocalSettings: &settings.Settings{Hooks: hooks}},
+				Session: &settings.Settings{Permissions: &settings.Permissions{Extra: map[string]json.RawMessage{"newRuleList": json.RawMessage(`[]`)}}},
+			},
+			wantWarnings: []string{"project.localSettings.hooks.FutureEvent", "session.permissions.newRuleList", "user.settings.brandNewKey"},
+		},
+		{
+			name: "other problems still fail",
+			p: settings.Profile{
+				User: settings.Scope{Settings: &settings.Settings{TUI: "x", Extra: map[string]json.RawMessage{"brandNewKey": json.RawMessage(`{`)}}},
+			},
+			wantErr: []string{"user.settings.tui", "user.settings.brandNewKey"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := tt.p.Render(layout); err == nil {
+				t.Fatal("strict Render accepted unknown keys")
+			}
+			b, err := tt.p.Render(layout, settings.AllowUnknown())
+			var got []string
+			for _, p := range settings.Problems(err) {
+				if errors.Is(p, settings.ErrUnknownKey) || errors.Is(p, settings.ErrUnknownHookEvent) {
+					t.Errorf("unknown problem still fails Render: %v", p)
+				}
+				got = append(got, p.Path)
+			}
+			if !slices.Equal(got, tt.wantErr) {
+				t.Fatalf("problems = %q, want %q", got, tt.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			got = nil
+			for _, w := range b.Warnings {
+				got = append(got, w.Path)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.wantWarnings) {
+				t.Fatalf("warnings = %q, want %q", got, tt.wantWarnings)
+			}
+			data, err := b.Config.ReadFile("settings.json")
+			if err != nil || !bytes.Contains(data, []byte(`"brandNewKey"`)) {
+				t.Fatalf("settings.json = %s, %v", data, err)
+			}
+		})
+	}
+	var zero settings.Profile
+	b, err := zero.Render(layout, settings.AllowUnknown())
+	if err != nil || b.Warnings != nil {
+		t.Fatalf("Warnings without AllowUnknown = %v, %v", b.Warnings, err)
+	}
+}
+
 func TestTreeFS(t *testing.T) {
 	t.Parallel()
 	b, err := goldenCases()[2].p.Render(settings.Layout{ConfigDir: "/cfg", WorkDir: "/work"})

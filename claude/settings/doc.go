@@ -25,8 +25,8 @@
 // invalid settings file. Problems come back joined; [Problems] lists them
 // as [*ValidationError] values with a path such as
 // "hooks.PreToolUse[0].hooks[1].type", and errors.Is matches the
-// sentinel ([ErrUnknownKey], [ErrUnknownHookEvent], ...) so callers can
-// accept, for example, keys newer than this package.
+// sentinel ([ErrUnknownKey], [ErrUnknownHookEvent], ...). Render with
+// [AllowUnknown] to accept keys and hook events newer than this package.
 //
 // [MergeSettings] layers settings the way Claude Code layers its scopes:
 // set scalars win, lists concatenate without duplicates, env merges per
