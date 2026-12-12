@@ -46,8 +46,11 @@ algorithms or two purposes.
 **Wrong or lost keys.** The canary, wrapped next to the keys, makes `Load`
 fail with `ErrWrongWrapper` when the configured KEK is not the one that
 created the keys, instead of creating new keys that cannot open existing
-data. A canary without keys (keys lost, partial restore) fails with
-`ErrKeysMissing` for the same reason.
+data. The canary also records which purposes have keys, so a canary
+without keys, or one whose purpose lost all its rows (partial restore),
+fails with `ErrKeysMissing` for the same reason. A recorded purpose can
+never be dropped: deleting its rows makes every `Load` fail, so to retire
+a purpose for good, rebuild the store deliberately rather than deleting rows.
 
 **Nonce reuse.** Every seal uses a fresh random 96-bit nonce from
 `crypto/rand`. With random nonces, one key should seal at most about 2^32

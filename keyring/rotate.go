@@ -46,7 +46,9 @@ func (kr *Keyring) Rotate(ctx context.Context, p Purpose) (uint32, error) {
 
 // Retire retires version v of p: the store deletes its wrapped key
 // material and this keyring forgets it, so values sealed or tagged with it
-// no longer open or verify, anywhere, for good. Retire a version only after
+// no longer open or verify, anywhere, for good. Other processes keep the
+// key in memory, and keep opening values with it, until they
+// [Keyring.Reload]. Retire a version only after
 // every process has reloaded since the rotation that replaced it and no
 // stored value needs it any more (see [SealedVersion] and [TagVersion]).
 //
@@ -95,8 +97,11 @@ func (kr *Keyring) Retire(ctx context.Context, p Purpose, v uint32) error {
 // canary last. If RotateWrapper stops halfway, Load fails with both
 // wrappers ([ErrWrongWrapper]); run RotateWrapper again with the same
 // arguments to finish: keys already wrapped by to are checked and skipped.
-// Running keyrings keep working, since they hold unwrapped keys; stop
-// other processes from rotating keys while it runs.
+// Running keyrings keep working, since they hold unwrapped keys, but
+// restart them with the new wrapper: a keyring's wrapper is fixed at [Load],
+// so a process still configured with the old KEK fails with
+// [ErrWrongWrapper] on its next [Keyring.Reload] or [Load]. Stop other processes from rotating keys while it
+// runs.
 //
 // It returns an error wrapping [ErrSameWrapper] when from and to have the
 // same ID, [ErrWrongWrapper] when a key or the canary is wrapped by neither
@@ -120,13 +125,15 @@ func RotateWrapper(ctx context.Context, st KeyStore, from, to KeyWrapper, opts .
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return 0, fmt.Errorf("keyring: read canary: %w", err)
 	}
+	var canaryPurposes []Purpose
 	canaryFrom := haveCanary && canary.WrapperID == from.ID()
 	if haveCanary {
 		w := to
 		if canaryFrom {
 			w = from
 		}
-		if err := checkCanary(ctx, w, canary); err != nil {
+		canaryPurposes, err = checkCanary(ctx, w, canary)
+		if err != nil {
 			return 0, err
 		}
 	}
@@ -155,7 +162,7 @@ func RotateWrapper(ctx context.Context, st KeyStore, from, to KeyWrapper, opts .
 	}
 
 	if canaryFrom {
-		wrapped, err := to.Wrap(ctx, []byte(canaryValue), []byte(domainCanary))
+		wrapped, err := to.Wrap(ctx, encodeCanary(canaryPurposes), []byte(domainCanary))
 		if err != nil {
 			return n, fmt.Errorf("keyring: wrap canary: %w", err)
 		}
