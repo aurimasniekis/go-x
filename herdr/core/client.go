@@ -151,7 +151,7 @@ func (c *Client) handshake(ctx context.Context) error {
 func (c *Client) hello1() error {
 	req, err := json.Marshal(rpcRequest{
 		JSONRPC: "2.0", ID: 0, Method: "hello",
-		Params: map[string]any{"framed": true, "generation": Generation},
+		Params: helloParams{Framed: true, Generation: Generation},
 	})
 	if err != nil {
 		return fmt.Errorf("core: hello: %w", err)
