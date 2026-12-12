@@ -129,7 +129,7 @@ mcp.AddTool(srv, &mcp.Tool{Name: "greet", Description: "Greet someone"},
 srv.AddReceivingMiddleware(mcpserver.ObserveCalls(func(_ context.Context, c mcpserver.CallInfo) {
     fmt.Println("observed:", c.Tool, c.Outcome)
 }, nil))
-h := mcpserver.NewHandler(srv, mcpserver.HandlerOptions{})
+h := mcpserver.NewHandler(srv, mcpserver.HandlerOptions{AllowUnauthenticated: true}) // behind the app's own auth
 
 r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "https://greeter.example.com/mcp", strings.NewReader(
     `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"greet","arguments":{"name":"Ada"}}}`))

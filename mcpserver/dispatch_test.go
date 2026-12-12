@@ -140,6 +140,33 @@ func TestRemote(t *testing.T) {
 	}
 }
 
+func TestRemoteDoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
+	var hosts []string
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hosts = append(hosts, r.URL.Host+" "+r.Header.Get("X-Api-Key"))
+		return &http.Response{
+			StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://other.example.net/x"}},
+			Body: io.NopCloser(strings.NewReader("")), Request: r,
+		}, nil
+	})}
+	d := mcpserver.Remote("https://app.example.com", client,
+		mcpserver.WithRequestHook(func(r *http.Request, _ mcpserver.Request) { r.Header.Set("X-Api-Key", "secret") }))
+	resp, err := d.Do(t.Context(), mcpserver.Request{Method: http.MethodGet, Path: "/x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Status != http.StatusFound || resp.Header.Get("Location") == "" {
+		t.Errorf("response = %+v, want the 302 returned as is", resp)
+	}
+	if len(hosts) != 1 || !strings.HasPrefix(hosts[0], "app.example.com") {
+		t.Errorf("requests = %v, want one, to the base host only", hosts)
+	}
+	if client.CheckRedirect != nil {
+		t.Error("the caller's client was modified")
+	}
+}
+
 func TestRemoteReadError(t *testing.T) {
 	t.Parallel()
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

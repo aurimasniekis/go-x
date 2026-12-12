@@ -169,7 +169,7 @@ func TestObserveCalls(t *testing.T) {
 		c.Err = nil
 		got = append(got, c)
 	}, clock.Now))
-	h := mcpserver.NewHandler(srv, mcpserver.HandlerOptions{})
+	h := mcpserver.NewHandler(srv, mcpserver.HandlerOptions{AllowUnauthenticated: true})
 	for _, body := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{}}}`,
@@ -197,3 +197,22 @@ type fakeError struct{}
 func (fakeError) Error() string { return "text is required" }
 
 var errFake = fakeError{}
+
+func TestHandlerFailsClosed(t *testing.T) {
+	t.Parallel()
+	h := mcpserver.NewHandler(mcp.NewServer(&mcp.Implementation{Name: "x"}, nil), mcpserver.HandlerOptions{})
+	w := post(h, callBody, nil)
+	if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") == "" {
+		t.Errorf("zero options: %d %q, want 401 with a challenge", w.Code, w.Header().Get("WWW-Authenticate"))
+	}
+	open := mcpserver.NewHandler(mcp.NewServer(&mcp.Implementation{Name: "x"}, nil), mcpserver.HandlerOptions{AllowUnauthenticated: true})
+	if w := post(open, callBody, nil); w.Code == http.StatusUnauthorized {
+		t.Error("AllowUnauthenticated still answered 401")
+	}
+	deny := mcpserver.NewHandler(mcp.NewServer(&mcp.Implementation{Name: "x"}, nil), mcpserver.HandlerOptions{
+		AllowUnauthenticated: true, Authenticate: func(*http.Request) bool { return false },
+	})
+	if w := post(deny, callBody, nil); w.Code != http.StatusUnauthorized {
+		t.Errorf("Authenticate refusal with AllowUnauthenticated: %d, want 401", w.Code)
+	}
+}

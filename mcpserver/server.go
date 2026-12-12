@@ -454,9 +454,8 @@ func (s *Server) call(ctx context.Context, b *boundTool, req *mcp.CallToolReques
 
 func (s *Server) dispatch(ctx context.Context, b *boundTool, req *mcp.CallToolRequest, r Request, info *CallInfo) *mcp.CallToolResult {
 	for k, v := range s.c.credentials(ctx, req) {
-		if r.Header.Get(k) == "" {
-			r.Header[http.CanonicalHeaderKey(k)] = slices.Clone(v)
-		}
+		// Caller credentials always win over tool header arguments.
+		r.Header[http.CanonicalHeaderKey(k)] = slices.Clone(v)
 	}
 	resp, err := s.d.Do(ctx, r)
 	if err != nil {

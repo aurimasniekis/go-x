@@ -216,13 +216,21 @@ func (c *capture) Flush() {}
 // [WithCredentials] or a [WithRequestHook]. The Dispatcher is safe for
 // concurrent use.
 //
+// Remote does not follow redirects: a 3xx answer is returned as the API's
+// answer, so credential headers never reach another host. The client is
+// copied; the caller's is not changed.
+//
 // Do returns an error when the request cannot be sent or its body cannot
 // be read; the error does not include the response body.
 func Remote(baseURL string, client *http.Client, opts ...DispatchOption) Dispatcher {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &remote{base: strings.TrimRight(baseURL, "/"), client: client, c: newDispatchConfig(opts)}
+	// Never follow redirects: Go keeps custom headers (an API key) on a
+	// cross-host redirect. Copy the client so the caller's is not changed.
+	cc := *client
+	cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &remote{base: strings.TrimRight(baseURL, "/"), client: &cc, c: newDispatchConfig(opts)}
 }
 
 type remote struct {

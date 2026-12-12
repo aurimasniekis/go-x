@@ -181,6 +181,9 @@ func (t *Tool) check() error {
 			if !validHeaderName(p.Header) {
 				return fmt.Errorf("%w: tool %q: parameter %q has an invalid header name %q", ErrInvalidTool, t.Name, p.Name, p.Header)
 			}
+			if forbiddenHeaderArg(p.Header) {
+				return fmt.Errorf("%w: tool %q: parameter %q: header %q is reserved for the caller's credentials and the transport", ErrInvalidTool, t.Name, p.Name, p.Header)
+			}
 		default:
 			return fmt.Errorf("%w: tool %q: parameter %q is in %q, not path, query or header", ErrInvalidTool, t.Name, p.Name, p.In)
 		}
@@ -189,6 +192,17 @@ func (t *Tool) check() error {
 		return fmt.Errorf("%w: tool %q: the path placeholder {%s} has no path parameter", ErrInvalidTool, t.Name, name)
 	}
 	return nil
+}
+
+// forbiddenHeaderArg reports whether a model-supplied argument may not set
+// the header: credentials and transport framing are not the model's to choose.
+func forbiddenHeaderArg(name string) bool {
+	switch n := strings.ToLower(name); {
+	case n == "authorization", n == "proxy-authorization", n == "cookie", n == "host",
+		n == "transfer-encoding", n == "connection", strings.HasPrefix(n, "content-"):
+		return true
+	}
+	return false
 }
 
 // checkName applies the MCP tool name rules.

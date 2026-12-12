@@ -40,8 +40,10 @@ What the handler does:
 - **Authentication first.** `Authenticate` runs before any MCP processing;
   false answers 401 with `WWW-Authenticate: Bearer realm="mcp",
   resource_metadata="...", scope="..."` (RFC 9728), so OAuth clients find
-  your authorization server. With a nil `Authenticate`, mount the handler
-  behind your own authentication middleware.
+  your authorization server. The handler fails closed: with a nil
+  `Authenticate` every request is 401, unless you set
+  `AllowUnauthenticated: true` because your own authentication middleware
+  already guards the mount.
 - **Stateless JSON.** Every POST stands alone and gets a JSON answer: no
   session outlives a revoked token, no stream to keep open. GET and DELETE
   answer 405.
@@ -69,7 +71,11 @@ mcpserver.WithCredentials(func(ctx context.Context, req *mcp.CallToolRequest) ht
 })
 ```
 
-The same function supplies the credentials of resource reads.
+The same function supplies the credentials of resource reads. Credentials
+always replace a header of the same name that a tool argument set, and tools
+cannot take `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`,
+`Content-*`, `Transfer-Encoding` or `Connection` as header arguments:
+`New` rejects them with `ErrInvalidTool`.
 
 ## stdio
 
@@ -87,7 +93,9 @@ if err != nil {
 return srv.ServeStdio(ctx)
 ```
 
-`Remote` keeps at most 8 MiB of an answer (`WithMaxResponseBytes`), and its
+`Remote` never follows redirects (a 3xx is returned as the API's answer), so
+credential headers cannot leak to another host; point it at the final URL.
+It keeps at most 8 MiB of an answer (`WithMaxResponseBytes`), and its
 errors never reach the model: the tool result says only that the request
 did not complete, and `WithLogger` logs the cause.
 

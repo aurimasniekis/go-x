@@ -14,13 +14,18 @@ import (
 )
 
 // HandlerOptions configures [Server.Handler] and [NewHandler]. The zero
-// value checks no credentials (mount the handler behind the application's
-// own authentication) and keeps every protection on.
+// value fails closed: with no Authenticate, every request is refused with
+// 401 unless AllowUnauthenticated is set. Every protection is on.
 type HandlerOptions struct {
 	// Authenticate checks the request's credentials, usually its bearer
 	// token, before any MCP processing. When it returns false the answer is
-	// 401 with a WWW-Authenticate challenge. Nil accepts every request.
+	// 401 with a WWW-Authenticate challenge. Nil refuses every request
+	// unless AllowUnauthenticated is true.
 	Authenticate func(r *http.Request) bool
+	// AllowUnauthenticated lets requests through when Authenticate is nil,
+	// for a handler mounted behind the application's own authentication
+	// middleware. It has no effect when Authenticate is set.
+	AllowUnauthenticated bool
 	// ResourceMetadata is the URL of the RFC 9728 protected resource
 	// metadata, named in the challenge so OAuth clients can find the
 	// authorization server. Empty leaves it out.
@@ -46,7 +51,8 @@ func (s *Server) Handler(o HandlerOptions) http.Handler { return NewHandler(s.mc
 //
 //   - Stateless, with plain JSON answers: every POST stands alone, so no
 //     session outlives a revoked credential; GET and DELETE are 405.
-//   - Authenticate, when set, runs first; a refusal is 401 with
+//   - Authenticate runs first (nil refuses everything unless
+//     AllowUnauthenticated is set); a refusal is 401 with
 //     "WWW-Authenticate: Bearer realm=..., resource_metadata=..., scope=...".
 //   - Cross-origin browser requests are refused with 403
 //     ([http.CrossOriginProtection], by Sec-Fetch-Site and Origin), except
@@ -71,7 +77,7 @@ func NewHandler(srv *mcp.Server, o HandlerOptions) http.Handler {
 	})
 	challenge := challengeOf(o)
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if o.Authenticate != nil && !o.Authenticate(r) {
+		if (o.Authenticate == nil && !o.AllowUnauthenticated) || (o.Authenticate != nil && !o.Authenticate(r)) {
 			w.Header().Set("WWW-Authenticate", challenge)
 			problem(w, http.StatusUnauthorized, "authentication required")
 			return

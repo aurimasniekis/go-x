@@ -58,7 +58,7 @@ if err != nil {
     return err
 }
 mux.Handle("/mcp", srv.Handler(mcpserver.HandlerOptions{
-    Authenticate:     hasValidToken,              // 401 with a Bearer challenge otherwise
+    Authenticate:     hasValidToken,              // required: nil is 401 unless AllowUnauthenticated
     ResourceMetadata: "https://app.example.com/.well-known/oauth-protected-resource",
 }))
 ```

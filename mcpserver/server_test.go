@@ -213,6 +213,39 @@ func TestCredentials(t *testing.T) {
 	}
 }
 
+func TestCredentialsOverrideHeaderArgs(t *testing.T) {
+	t.Parallel()
+	var got string
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("X-Api-Key")
+		_, _ = w.Write([]byte("{}"))
+	})
+	tool := mcpserver.Tool{
+		Name: "probe", Class: mcpserver.ClassRead, Method: http.MethodGet, Path: "/probe",
+		Params: []mcpserver.Param{{Name: "key", In: mcpserver.InHeader, Header: "X-Api-Key"}},
+	}
+	s, err := mcpserver.New(nil, []mcpserver.Tool{tool}, mcpserver.InProcess(h),
+		mcpserver.WithCredentials(func(context.Context, *mcp.CallToolRequest) http.Header {
+			return http.Header{"X-Api-Key": {"caller"}}
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(t, connect(t, s.MCP()), "probe", map[string]any{"key": "model-chosen"})
+	if got != "caller" {
+		t.Errorf("API saw X-Api-Key = %q, want the caller's", got)
+	}
+}
+
+func TestOpenAPIAuthorizationHeaderArgRefused(t *testing.T) {
+	t.Parallel()
+	tools := notesTools(t)
+	tools[0].Params = append(tools[0].Params, mcpserver.Param{Name: "auth", In: mcpserver.InHeader, Header: "Authorization"})
+	if _, err := mcpserver.New(nil, tools, mcpserver.InProcess(newNotesAPI().Handler())); !errors.Is(err, mcpserver.ErrInvalidTool) {
+		t.Errorf("err = %v, want ErrInvalidTool", err)
+	}
+}
+
 func TestEnvelopeShape(t *testing.T) {
 	t.Parallel()
 	cs := connect(t, newNotesServer(t, newNotesAPI(), mcpserver.WithResultShape(mcpserver.ShapeEnvelope)).MCP())
@@ -436,6 +469,21 @@ func TestNewErrors(t *testing.T) {
 		{"bad header", with(func(tl *mcpserver.Tool) {
 			tl.Params = append(tl.Params, mcpserver.Param{Name: "h", In: "header", Header: "Bad Header"})
 		}), "invalid header name"},
+		{"authorization header arg", with(func(tl *mcpserver.Tool) {
+			tl.Params = append(tl.Params, mcpserver.Param{Name: "a", In: "header", Header: "authorization"})
+		}), "reserved"},
+		{"cookie header arg", with(func(tl *mcpserver.Tool) {
+			tl.Params = append(tl.Params, mcpserver.Param{Name: "a", In: "header", Header: "Cookie"})
+		}), "reserved"},
+		{"content header arg", with(func(tl *mcpserver.Tool) {
+			tl.Params = append(tl.Params, mcpserver.Param{Name: "a", In: "header", Header: "Content-Length"})
+		}), "reserved"},
+		{"host header arg", with(func(tl *mcpserver.Tool) {
+			tl.Params = append(tl.Params, mcpserver.Param{Name: "a", In: "header", Header: "Host"})
+		}), "reserved"},
+		{"proxy auth header arg", with(func(tl *mcpserver.Tool) {
+			tl.Params = append(tl.Params, mcpserver.Param{Name: "a", In: "header", Header: "Proxy-Authorization"})
+		}), "reserved"},
 		{"body param", with(func(tl *mcpserver.Tool) {
 			tl.Body = true
 			tl.Params = append(tl.Params, mcpserver.Param{Name: "body", In: "query"})
