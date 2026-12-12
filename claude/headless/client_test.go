@@ -54,6 +54,41 @@ func TestRunUnsetsCLAUDECODE(t *testing.T) {
 	}
 }
 
+// TestRunWithoutEnvKeepsWithEnv cannot run in parallel: it sets an
+// environment variable of this process, which the fake inherits.
+func TestRunWithoutEnvKeepsWithEnv(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "inherited")
+	t.Setenv("ANTHROPIC_BASE_URL", "inherited")
+	tests := []struct {
+		name string
+		opts []headless.Option
+	}{
+		{"without first", []headless.Option{
+			headless.WithoutEnv("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+			headless.WithAPIKey("explicit"),
+		}},
+		{"without last", []headless.Option{
+			headless.WithAPIKey("explicit"),
+			headless.WithoutEnv("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, c := fake(t, turn("ok"), tt.opts...)
+			if _, err := c.Run(t.Context(), "hi"); err != nil {
+				t.Fatal(err)
+			}
+			call := calls(t, f)[0]
+			if v, _ := call.Getenv("ANTHROPIC_API_KEY"); v != "explicit" {
+				t.Errorf("ANTHROPIC_API_KEY = %q, want the WithAPIKey value", v)
+			}
+			if v, ok := call.Getenv("ANTHROPIC_BASE_URL"); ok {
+				t.Errorf("inherited ANTHROPIC_BASE_URL = %q reached claude", v)
+			}
+		})
+	}
+}
+
 func TestRunFailures(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

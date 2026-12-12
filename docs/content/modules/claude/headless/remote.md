@@ -89,13 +89,14 @@ claude started from inside Claude Code does not refuse to run as nested.
 `WithoutEnv("DISABLE_AUTOUPDATER")` and `WithEnv("CLAUDECODE", ...)` undo
 them.
 
-`WithoutEnv` also drops values set with `WithEnv` *before* it. Put
-`WithoutEnv` first when you remove a variable from the inherited
-environment and set it again:
+`WithoutEnv` removes inherited variables only; a value set with
+`WithEnv` (or `WithAPIKey`, `WithOAuthToken`, `WithConfigDir`) always
+reaches claude, whatever the option order. To replace a variable the
+server has with your own, name it in both:
 
 ```go
 headless.WithoutEnv("ANTHROPIC_API_KEY"), // remove whatever the server has
-headless.WithAPIKey(apiKey),              // then set ours
+headless.WithAPIKey(apiKey),              // ours applies, in either order
 ```
 
 Arguments, unlike the environment, are visible on the target. Keep
@@ -141,7 +142,12 @@ res, err := client.Run(ctx, "Review the change",
   `WithConfigFS` counts.
 - **Setting sources.** Settings in the uploaded directory are user
   settings. `WithSettingSources(headless.SourceUser)` loads only those,
-  so project files in the workspace cannot change how claude behaves.
+  so the workspace's `.claude/settings.json` and
+  `.claude/settings.local.json` are not loaded. Setting sources select
+  settings files only: plugins installed in the configuration directory
+  load whatever the sources, which is why a fresh `WithConfigFS` upload,
+  not `WithSettingSources()`, is what keeps the target's own
+  configuration out of a run.
 - **What can be copied.** Regular files and directories only: a symbolic
   link in the file system fails the upload before anything is written.
 - **Errors.** Upload errors are returned by `Run`, `Query` and `Start`;

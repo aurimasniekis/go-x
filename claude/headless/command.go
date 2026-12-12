@@ -188,7 +188,7 @@ func (c *config) command() (Command, error) {
 	cmd := Command{
 		Path:  c.binary,
 		Args:  a,
-		Env:   slices.Clone(c.env),
+		Env:   c.environ(),
 		Unset: slices.Clone(c.unset),
 		Dir:   c.dir,
 	}

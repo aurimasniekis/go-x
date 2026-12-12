@@ -37,8 +37,9 @@ command line, also over SSH and into containers:
 // launchOptions returns headless options for l. With uploaded set, it
 // leaves out CLAUDE_CONFIG_DIR, which WithConfigFS sets itself.
 func launchOptions(l settings.Launch, uploaded bool) []headless.Option {
-    // WithoutEnv comes first: it also drops values set before it, and
-    // with an Auth, Unset names the very variables SecretEnv sets.
+    // Unset removes inherited variables only, so it cannot remove the
+    // credential SecretEnv sets, even though with an Auth it names the
+    // same variables.
     opts := []headless.Option{headless.WithoutEnv(l.Unset...)}
     // SecretEnv after Env, so a credential wins over a plain value.
     for _, env := range []map[string]string{l.Env, l.SecretEnv} {
@@ -54,16 +55,17 @@ func launchOptions(l settings.Launch, uploaded bool) []headless.Option {
 }
 ```
 
-Two orderings matter here:
+Two things to know here:
 
-- **`WithoutEnv` before `WithEnv`.** `WithoutEnv` removes a variable
-  from the inherited environment *and* drops any value set for it by
-  earlier options. When the profile has an `Auth`, `Launch.Unset` lists
-  `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and the other credential
-  variables, so a `WithoutEnv` after the `WithEnv` calls would remove the
-  credential again. It also drops a `WithAPIKey` or `WithOAuthToken` given
-  to `New`: with an `Auth` in the profile, the profile owns the
-  credential.
+- **`WithoutEnv` and `WithEnv` in any order.** Like `Launch.Environ`,
+  `WithoutEnv` removes variables from the inherited environment only;
+  values set with `WithEnv` always apply. When the profile has an
+  `Auth`, `Launch.Unset` lists `ANTHROPIC_API_KEY`,
+  `CLAUDE_CODE_OAUTH_TOKEN` and the other credential variables, and
+  `SecretEnv` sets one of them: the inherited ones go, the profile's
+  stays. For the same reason `WithoutEnv` does not remove a `WithAPIKey`
+  or `WithOAuthToken` given to `New`: with an `Auth` in the profile, the
+  profile owns the credential, so do not set another one.
 - **`WithArgs` appends last.** Run, Query and Start build `-p`, the
   stream-json flags and every flag of their own options first; the
   `Launch.Args` follow. `Launch` asks for run flags after its arguments

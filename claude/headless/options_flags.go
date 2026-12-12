@@ -227,9 +227,15 @@ func WithSettingsJSON(v any) Option {
 	}
 }
 
-// WithSettingSources sets the settings layers to load (--setting-sources).
-// No sources loads none of them, which isolates the run from the target's
-// settings files.
+// WithSettingSources sets the settings file layers to load
+// (--setting-sources). No sources loads none of the user, project and
+// local settings files.
+//
+// It selects settings files only; it does not isolate the run from the
+// target's configuration. Plugins installed in the configuration
+// directory still load, also together with WithStrictMCPConfig. For a
+// run isolated from the target's configuration, give claude a fresh
+// configuration directory with [WithConfigFS] or a new [WithConfigDir].
 func WithSettingSources(sources ...SettingSource) Option {
 	return func(c *config) {
 		c.settingSources, c.settingSourcesSet = append([]SettingSource{}, sources...), true
