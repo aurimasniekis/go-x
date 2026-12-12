@@ -271,6 +271,13 @@ func TestRenderErrors(t *testing.T) {
 		{name: "env config dir", p: settings.Profile{Env: map[string]string{"CLAUDE_CONFIG_DIR": "/x"}}, wantErr: settings.ErrConflict, wantPath: "env.CLAUDE_CONFIG_DIR"},
 		{name: "env credential", p: settings.Profile{Env: map[string]string{"ANTHROPIC_API_KEY": "x"}}, wantErr: settings.ErrConflict, wantPath: "env.ANTHROPIC_API_KEY"},
 		{name: "env name", p: settings.Profile{Env: map[string]string{"": "x"}}, wantErr: settings.ErrInvalid, wantPath: `env[""]`},
+		{name: "project deny instead of prompting", p: settings.Profile{Project: &settings.ProjectScope{Settings: &settings.Settings{Permissions: &settings.Permissions{DenyInsteadOfPrompting: new(true)}}}}, wantErr: settings.ErrInvalid, wantPath: "project.settings.permissions.denyInsteadOfPrompting"},
+		{name: "local deny instead of prompting", p: settings.Profile{Project: &settings.ProjectScope{LocalSettings: &settings.Settings{Permissions: &settings.Permissions{DenyInsteadOfPrompting: new(false)}}}}, wantErr: settings.ErrInvalid, wantPath: "project.localSettings.permissions.denyInsteadOfPrompting"},
+		{name: "project auto mode", p: settings.Profile{Project: &settings.ProjectScope{Settings: &settings.Settings{AutoMode: &settings.AutoMode{Allow: []string{"x"}}}}}, wantErr: settings.ErrInvalid, wantPath: "project.settings.autoMode"},
+		{name: "local auto mode", p: settings.Profile{Project: &settings.ProjectScope{LocalSettings: &settings.Settings{AutoMode: &settings.AutoMode{}}}}, wantErr: settings.ErrInvalid, wantPath: "project.localSettings.autoMode"},
+		{name: "project mode auto", p: settings.Profile{Project: &settings.ProjectScope{Settings: &settings.Settings{Permissions: &settings.Permissions{DefaultMode: settings.ModeAuto}}}}, wantErr: settings.ErrInvalid, wantPath: "project.settings.permissions.defaultMode"},
+		{name: "local mode bypass", p: settings.Profile{Project: &settings.ProjectScope{LocalSettings: &settings.Settings{Permissions: &settings.Permissions{DefaultMode: settings.ModeBypassPermissions}}}}, wantErr: settings.ErrInvalid, wantPath: "project.localSettings.permissions.defaultMode"},
+		{name: "project skip dangerous prompt", p: settings.Profile{Project: &settings.ProjectScope{Settings: &settings.Settings{SkipDangerousModePermissionPrompt: new(true)}}}, wantErr: settings.ErrInvalid, wantPath: "project.settings.skipDangerousModePermissionPrompt"},
 		{name: "settings env credential", p: settings.Profile{Session: &settings.Settings{Env: map[string]string{"ANTHROPIC_API_KEY": "x"}}}, wantErr: settings.ErrConflict, wantPath: "session.env.ANTHROPIC_API_KEY"},
 		{name: "secret env credential", p: settings.Profile{SecretEnv: settings.Secrets{"CLAUDE_CODE_OAUTH_TOKEN": "x"}}, wantErr: settings.ErrConflict, wantPath: "secretEnv.CLAUDE_CODE_OAUTH_TOKEN"},
 		{name: "secret env config dir", p: settings.Profile{SecretEnv: settings.Secrets{"CLAUDE_CONFIG_DIR": "/x"}}, wantErr: settings.ErrConflict, wantPath: "secretEnv.CLAUDE_CONFIG_DIR"},
@@ -366,6 +373,33 @@ func TestRenderAllowUnknown(t *testing.T) {
 	b, err := zero.Render(layout, settings.AllowUnknown())
 	if err != nil || b.Warnings != nil {
 		t.Fatalf("Warnings without AllowUnknown = %v, %v", b.Warnings, err)
+	}
+}
+
+// TestRenderScopeKeys checks that keys Claude Code reads only outside
+// project and local settings pass where they are read.
+func TestRenderScopeKeys(t *testing.T) {
+	t.Parallel()
+	s := func() *settings.Settings {
+		return &settings.Settings{
+			AutoMode:    &settings.AutoMode{Allow: []string{"x"}},
+			Permissions: &settings.Permissions{DenyInsteadOfPrompting: new(true), DefaultMode: settings.ModeBypassPermissions},
+		}
+	}
+	p := settings.Profile{
+		User:    settings.Scope{Settings: s()},
+		Session: s(),
+		Project: &settings.ProjectScope{
+			Settings:      &settings.Settings{Permissions: &settings.Permissions{DefaultMode: settings.ModeAcceptEdits}},
+			LocalSettings: &settings.Settings{SkipDangerousModePermissionPrompt: new(true)},
+		},
+	}
+	if _, err := p.Render(settings.Layout{ConfigDir: "/cfg", WorkDir: "/work"}); err != nil {
+		t.Fatal(err)
+	}
+	// Standalone validation does not know the scope.
+	if err := s().Validate(); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -57,16 +57,19 @@ persistence and who else writes the file:
   `.claude/settings.local.json`, the uncommitted one. Both are written with
   owned keys like the user file.
 
-Claude Code ignores some keys outside user, managed and `--settings` scope.
-`Render` does not check which scope a key is in, so put these in `Session`
-or `User.Settings`:
+Claude Code ignores some keys outside user, managed and `--settings` scope,
+so a repository cannot grant them to itself. Put these in `Session` or
+`User.Settings`; `Render` reports them in `Project.Settings` and
+`Project.LocalSettings` as `ErrInvalid`:
 
 - `Permissions.DenyInsteadOfPrompting` and `Settings.AutoMode`;
 - `Permissions.DefaultMode` set to `ModeAuto` or `ModeBypassPermissions`.
 
 `SkipDangerousModePermissionPrompt` is read from user, local and managed
 scope only, so it belongs in `User.Settings` or `Project.LocalSettings`,
-not in `Session`.
+not in `Session`; `Render` reports it in `Project.Settings`.
+`Settings.Validate` checks one document and does not know its scope, so it
+reports none of these.
 
 To keep the files already on the target out of a launch, limit the scopes
 Claude Code loads. `SettingSources` passes `--setting-sources` with the

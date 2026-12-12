@@ -24,12 +24,14 @@ const (
 	// ModePlan reads and plans without editing.
 	ModePlan Mode = "plan"
 	// ModeAuto lets a classifier approve actions instead of prompting.
-	// It is ignored in project and local settings.
+	// It is ignored in project and local settings, where Profile.Render
+	// reports it as a default mode.
 	ModeAuto Mode = "auto"
 	// ModeDontAsk denies everything that would prompt.
 	ModeDontAsk Mode = "dontAsk"
 	// ModeBypassPermissions runs everything without asking. It is
-	// ignored in project and local settings.
+	// ignored in project and local settings, where Profile.Render
+	// reports it as a default mode.
 	ModeBypassPermissions Mode = "bypassPermissions"
 )
 
@@ -166,7 +168,8 @@ type Permissions struct {
 	DisableBypassPermissionsMode string `json:"disableBypassPermissionsMode,omitempty"`
 	// DenyInsteadOfPrompting denies tool calls that would wait on a
 	// permission prompt, so an unattended session keeps working. User,
-	// managed or --settings scope only (Claude Code 2.1.319 and later).
+	// managed or --settings scope only (Claude Code 2.1.319 and later):
+	// Profile.Render reports it in project and local settings.
 	DenyInsteadOfPrompting *bool `json:"denyInsteadOfPrompting,omitempty"`
 	// BlockReadsOutsideWorkingDirectories makes the file tools refuse
 	// reads outside the working directories in every mode.

@@ -21,6 +21,12 @@ with a path to it.
 | `Agent.Render`, `Skill.Render`, `Command.Render`, `OutputStyle.Render`, `RuleFile.Render` | one definition |
 | `ParsePermissionRule` | one rule |
 
+`Render` also knows which scope each settings document is in, and reports
+keys Claude Code ignores there: `AutoMode`, `DenyInsteadOfPrompting` and a
+`DefaultMode` of `auto` or `bypassPermissions` in project or local
+settings, and `SkipDangerousModePermissionPrompt` in project settings. A
+standalone `Settings.Validate` cannot tell, and does not report them.
+
 `ParseSettings`, `ParseMCPConfig` and `ParseState` only decode: they return
 an error wrapping `ErrSyntax` for input that is not a JSON object of the
 right shape, and keep unknown keys. Validate what you parsed before you

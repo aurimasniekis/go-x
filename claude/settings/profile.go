@@ -384,8 +384,10 @@ func (p *Profile) validate(ps *problems) {
 	p.User.validate(ps, "user")
 	if p.Project != nil {
 		p.Project.validate(ps, "project")
+		p.Project.Settings.checkScope(ps, "project.settings", SourceProject)
 		if p.Project.LocalSettings != nil {
 			p.Project.LocalSettings.validate(ps, "project.localSettings")
+			p.Project.LocalSettings.checkScope(ps, "project.localSettings", SourceLocal)
 		}
 		p.Project.MCP.validate(ps, "project.mcp")
 	}
