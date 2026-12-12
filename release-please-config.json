@@ -78,6 +78,9 @@
     "hostexec": {
       "component": "hostexec"
     },
+    "keyring": {
+      "component": "keyring"
+    },
     "mcpbridge": {
       "component": "mcpbridge"
     },
