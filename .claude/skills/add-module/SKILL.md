@@ -1,0 +1,28 @@
+---
+name: add-module
+description: Add a new go-x library module (scaffold, register, design, test, document). Use when asked to create or add a module or library to this repository.
+---
+
+# Add a module
+
+1. Pick the name and tier. The name is one lowercase word that says what
+   the module provides; forbidden: common, util, utils, helpers, shared,
+   misc, base. Tier `foundation` (standard library only) unless it needs
+   third-party code (`feature`). If unclear, ask.
+2. Scaffold and register:
+
+   ```sh
+   make new-module NAME=<name> TIER=<foundation|feature> DESC="<one line>"
+   ```
+
+   This creates the module, updates `modules.json`, regenerates the
+   registries and runs `make check MODULE=<name>`.
+3. Design the API against `docs/content/docs/design.md`: ctx first, wrapped
+   errors with sentinels, useful zero values, functional options, documented
+   concurrency safety, minimal exported surface.
+4. Implement with tests (table-driven, parallel, fuzz for parsers,
+   benchmarks for hot paths), runnable examples, `doc.go` and `README.md`.
+   Replace every TODO from the scaffold.
+5. `make fix MODULE=<name>`, then `make check MODULE=<name>` must pass.
+6. Commit as `feat(<name>): add <name> module`. Do not tag; release-please
+   proposes `v0.1.0` after merge.

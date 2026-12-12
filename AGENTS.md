@@ -1,0 +1,179 @@
+# Agent instructions for go-x
+
+go-x is a set of small Go libraries, used and maintained mostly by AI
+agents. Every top-level library directory is a separate Go module
+(`github.com/aurimasniekis/go-x/<name>`), versioned and released on its own
+with tags like `ulid/v0.1.0`.
+
+This file is the complete contributor guide. Everything CI checks can be run
+locally with `make`; if `make check` passes, CI will too.
+
+## Workflow
+
+```sh
+make tools work                          # once per clone: pinned tools + go.work
+git switch -c <type>/<module>-<topic>    # e.g. feat/ulid-reset
+# change code, tests, docs
+make fix MODULE=<module>                 # tidy, format, regenerate (automatic fixes)
+make check MODULE=<module>               # everything CI runs for that module
+git commit -m "<type>(<module>): <summary>"
+```
+
+- Without `MODULE`, `make fix` and `make check` cover every module, plus the
+  scripts, workflows, Markdown, YAML and docs site. Run the full
+  `make check` when you change anything outside a module directory.
+- Commit messages (and pull request titles, which become the squash commit)
+  are [Conventional Commits](https://www.conventionalcommits.org) scoped to
+  the module: `feat(ulid): add Generator.Reset`,
+  `fix(ulid): reject overflowing timestamps`. Breaking: `feat(ulid)!: ...`
+  plus a `BREAKING CHANGE: <migration>` footer. Repo-wide changes use
+  `build`, `ci`, `docs`, `test` or `chore` without a module scope. Only
+  `feat`, `fix`, `perf`, `revert` and `deps` produce a release.
+- Push and open pull requests only when your operator allows it. Then:
+  `gh pr create --fill`, and fill in the template's checklist.
+- Never create, move or delete tags. Releases happen by merging the
+  release-please pull requests (see the `release-module` skill).
+
+## Task skills
+
+Step-by-step checklists in `.claude/skills/`. Use them for these tasks:
+
+| Skill | When |
+| ----- | ---- |
+| `add-module` | Creating a new module |
+| `release-module` | Releasing, or ordering releases between dependent modules |
+| `manage-dependency` | Adding or upgrading a dependency, a sibling module or a pinned tool |
+| `breaking-change` | Removing or changing exported API, deprecating, v2+ |
+
+## Repository map
+
+| Path | What it is |
+| ---- | ---------- |
+| `<module>/` | A library module (e.g. `ulid/`): `go.mod`, `doc.go`, `README.md`, `CHANGELOG.md`, code, tests, `example_test.go` |
+| `modules.json` | Manifest: every module with tier, description, optional `allow` list. Source of truth for all tooling |
+| `scripts/cmd/gox` | Repository automation CLI behind the make targets (`.bin/gox help`) |
+| `scripts/internal/` | gox packages: structure checks, generators, release tooling, scaffold templates |
+| `scripts/tools/<tool>/` | One module per pinned tool; `make tools` installs them into `.bin/` |
+| `docs/` | Hugo + Hextra site; `content/modules/` is generated |
+| `.github/workflows/` | `ci.yml` (required check `ci-ok`), release, docs, security scans |
+| `release-please-config.json`, `.release-please-manifest.json` | Release automation (package list generated, versions written by release-please) |
+
+## Commands
+
+| Command | What it does |
+| ------- | ------------ |
+| `make help` | Lists every target |
+| `make fix [MODULE=m]` | `go mod tidy`, gofumpt + gci formatting, regenerate generated files |
+| `make check [MODULE=m]` | Everything CI runs |
+| `make test [MODULE=m] [MODE=isolated]` | Race tests; `MODE=isolated` sets `GOWORK=off` (published sibling versions) |
+| `make cover [MODULE=m]` | Coverage profiles in `coverage/<module>.out` |
+| `make patchcov BASE=origin/main` | Coverage of changed lines; CI requires 80% |
+| `make lint [MODULE=m]` | golangci-lint; without `MODULE` also actionlint, markdownlint, yamllint |
+| `make apidiff MODULE=m` | API changes since the module's last release, and the bump they require |
+| `make fuzz MODULE=m FUZZTIME=30s`, `make bench MODULE=m` | Fuzzing and benchmarks |
+| `make structure` | Tiers, cycles, forbidden names, `replace`, registries |
+| `make new-module NAME=n TIER=t DESC="..."` | Scaffold and register a module |
+| `make bump-sibling DEP=d [MODULE=m]` | Require the latest release of sibling `d` |
+| `make release-check MODULE=m` | Release readiness |
+| `make docs-build`, `make docs-serve` | Build (fails on broken links) or preview the docs site |
+
+When a check fails, its output names the file and the rule. Fix the cause;
+do not weaken the check, skip it, or add `//nolint` without a reason.
+
+## Rules
+
+### Modules and dependencies
+
+- **Tiers:** `foundation` modules import only the standard library and other
+  foundation modules, tests included. `feature` modules may use
+  justified third-party libraries; importing another feature module needs an
+  `allow` entry in `modules.json`. No import cycles between modules.
+- **Names:** never `common`, `util`, `utils`, `helpers`, `shared`, `misc` or
+  `base`. Package name = directory name: short, lowercase, one word. No
+  stutter (`ulid.Parse`, not `ulid.ParseULID`).
+- **Go version:** latest stable only. Library `go.mod` files say `go 1.N.0`,
+  matching `modules.json`, with no `toolchain` line.
+- **New dependency:** explain in the pull request what it does, why the
+  standard library is not enough, its maintenance health and license, and
+  what it pulls in. Tests may use `github.com/google/go-cmp` in feature
+  modules; foundation modules use the standard library only.
+- **Siblings:** require released versions only. Release the sibling first,
+  then `make bump-sibling`.
+
+### API design
+
+- `ctx context.Context` is the first parameter of anything that does I/O or
+  blocks. Never store a context in a struct.
+- Wrap errors with `fmt.Errorf("...: %w", err)`. Export sentinel errors
+  (`ErrX`) or error types (`XError`) that callers can branch on, and
+  document which functions return them.
+- No panics except documented programmer errors (`Must*`, invalid
+  constants).
+- No package-level mutable state, no `init()`, no global logger: accept a
+  `*slog.Logger` and stay silent without one.
+- Useful zero values. Functional options (`New(opts ...Option)`) for
+  optional settings, with every default documented.
+- State concurrency safety in every exported type's doc comment.
+- Keep the exported surface minimal; use `internal/` for the rest.
+- Accept interfaces, return concrete types; define interfaces where they are
+  consumed.
+
+### Documentation
+
+Consumers are mostly agents that read `go doc`, examples and the module
+README, so these must be complete and exact:
+
+- A doc comment on every exported identifier, starting with its name, saying
+  what it does, what errors it returns and when it panics.
+- `doc.go` per package: purpose, main entry points, zero-value and
+  concurrency behaviour.
+- A runnable `Example` (with `// Output:`) for every main entry point.
+- The module `README.md`: what it is, install, usage with code, and links.
+  Its Usage section becomes the docs page through `make gen`.
+- Update `docs/content/` when behaviour or process changes.
+
+### Tests
+
+- Table-driven with named cases, `t.Parallel()` everywhere possible,
+  `t.Helper()` in helpers, `t.Context()`, `t.TempDir()`, `t.Setenv()`,
+  `b.Loop()`.
+- Black-box (`package x_test`) by default; `*_internal_test.go` for
+  invariants.
+- No network, no sleeps, no wall clock: inject clocks and randomness.
+- Fuzz tests for parsers and untrusted input; benchmarks for hot paths;
+  a `-race` test for types documented as concurrency-safe.
+
+### Generated files
+
+Never edit these by hand; change the source and run `make gen` (or
+`make fix`):
+
+| Generated | Source |
+| --------- | ------ |
+| README module table | `modules.json` |
+| `docs/content/modules/*.md` | `modules.json` and `<module>/README.md` |
+| `packages` in `release-please-config.json` | `modules.json` |
+| Module block in `.github/CODEOWNERS` | `modules.json` |
+
+`CHANGELOG.md` files and `.release-please-manifest.json` are written by
+release-please; leave them alone.
+
+## Definition of done
+
+- `make check MODULE=<module>` passes (`make check` if shared files changed).
+- New or changed behaviour is tested; at least 80% of changed lines are
+  covered.
+- Exported API is documented, with an `Example` for new entry points.
+- README, doc comments and docs site match the new behaviour.
+- Breaking changes are intended, marked (`!` / `BREAKING CHANGE:`) and
+  explained; from v1 on they need a new major version.
+
+## Never
+
+- Commit `go.work`, `go.work.sum`, `replace` directives or `toolchain` lines.
+- Require a pseudo-version of a sibling module.
+- Create, move or delete tags, or push, without your operator's approval.
+- Add any dependency to a foundation module, or an unjustified one anywhere.
+- Silence a linter without `//nolint:<linter> // <reason>`.
+- Put machine-specific paths, hostnames, emails or secrets in the
+  repository: it is public.

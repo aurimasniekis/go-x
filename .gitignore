@@ -42,5 +42,9 @@ Thumbs.db
 .env
 .env.*
 
-# Claude Code local settings (shared settings and skills are committed).
-.claude/settings.local.json
+# Agent configuration is shared (re-included in case a global gitignore
+# excludes .claude); personal settings are not.
+!/.claude/
+/.claude/*
+!/.claude/skills/
+/.claude/settings.local.json
