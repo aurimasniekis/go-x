@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "bridge": {
+      "args": [
+        "serve"
+      ],
+      "command": "/usr/local/bin/bridge",
+      "env": {
+        "TOKEN": "${BRIDGE_TOKEN}"
+      },
+      "type": "stdio"
+    }
+  }
+}

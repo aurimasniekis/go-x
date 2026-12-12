@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
-
-	"github.com/aurimasniekis/go-x/hostexec"
 
 	"github.com/aurimasniekis/go-x/claude/settings/internal/jsonobj"
+	"github.com/aurimasniekis/go-x/hostexec"
 )
 
 // State is a patch for Claude Code's global state file,
@@ -233,12 +231,4 @@ func hostOrLocal(h *hostexec.Host) *hostexec.Host {
 		return hostexec.Local()
 	}
 	return h
-}
-
-// cloneStrings returns a copy of m, or nil when it is empty.
-func cloneStrings(m map[string]string) map[string]string {
-	if len(m) == 0 {
-		return nil
-	}
-	return maps.Clone(m)
 }

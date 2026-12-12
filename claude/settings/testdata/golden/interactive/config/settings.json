@@ -1,0 +1,40 @@
+{
+  "autoMemoryDirectory": "/srv/memory",
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "command": "/usr/local/bin/agent deny 'no one is watching'",
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "command": "/usr/local/bin/agent report-failure",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "model": "opus",
+  "permissions": {
+    "deny": [
+      "AskUserQuestion",
+      "EnterPlanMode"
+    ],
+    "denyInsteadOfPrompting": true
+  },
+  "statusLine": {
+    "command": "/usr/local/bin/agent status-line",
+    "refreshInterval": 5,
+    "type": "command"
+  },
+  "tui": "default"
+}

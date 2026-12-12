@@ -1,0 +1,32 @@
+{
+  "args": [
+    "--setting-sources",
+    "project,local",
+    "--plugin-dir",
+    "/opt/plugins/fmt"
+  ],
+  "env": {
+    "CLAUDE_CONFIG_DIR": "/srv/run/claude"
+  },
+  "files": {
+    "config/output-styles/terse.md": "-rw------- replace",
+    "project/.claude/commands/check.md": "-rw------- replace",
+    "project/.claude/hooks/lint.sh": "-rwxr-xr-x replace",
+    "project/.claude/rules/go.md": "-rw------- replace",
+    "project/.claude/settings.json": "-rw------- own-keys",
+    "project/.claude/settings.local.json": "-rw------- own-keys",
+    "project/.mcp.json": "-rw------- replace",
+    "project/CLAUDE.md": "-rw------- replace"
+  },
+  "secretEnv": {},
+  "unset": [
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SAFE_MODE",
+    "CLAUDE_CODE_SIMPLE",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID"
+  ]
+}

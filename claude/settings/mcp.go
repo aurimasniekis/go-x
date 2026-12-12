@@ -212,8 +212,9 @@ func (c *MCPConfig) clone() *MCPConfig {
 	out := &MCPConfig{Extra: jsonobj.Clone(c.Extra)}
 	if c.Servers != nil {
 		out.Servers = make(map[string]MCPServer, len(c.Servers))
-		for k, v := range c.Servers {
-			out.Servers[k] = v.clone()
+		for k := range c.Servers {
+			srv := c.Servers[k]
+			out.Servers[k] = srv.clone()
 		}
 	}
 	return out

@@ -174,9 +174,10 @@ type Skill struct {
 	Frontmatter map[string]any
 	// Body is the skill's instructions.
 	Body string
-	// Files are supporting files, by clean relative slash path inside
-	// the skill directory. "SKILL.md" is reserved.
-	Files map[string][]byte
+	// Files are supporting files, such as scripts (Mode 0o755) or
+	// references, by clean relative slash path inside the skill
+	// directory. "SKILL.md" is reserved; Apply must be ApplyReplace.
+	Files map[string]File
 }
 
 // Render returns the SKILL.md file. Files are not included. It returns
@@ -219,6 +220,9 @@ func (s *Skill) validate(ps *problems, at string) {
 	for _, p := range sortedKeys(s.Files) {
 		if !validRelPath(p) || p == "SKILL.md" {
 			ps.addf(field(field(at, "files"), p), ErrPath, "supporting file path %q must be clean, relative and not SKILL.md", p)
+		}
+		if s.Files[p].Apply != ApplyReplace {
+			ps.addf(field(field(at, "files"), p), ErrInvalid, "supporting files are replaced whole, not %s", s.Files[p].Apply)
 		}
 	}
 	checkFrontmatter(ps, at, s.Frontmatter, "name", "description", "when_to_use", "argument-hint", "model",

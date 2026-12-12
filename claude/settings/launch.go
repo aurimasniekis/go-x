@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -95,12 +96,8 @@ func (l Launch) GoString() string { return l.String() }
 // a SecretEnv name replaces the same Env name.
 func (l Launch) envEntries() []string {
 	names := map[string]string{}
-	for k, v := range l.Env {
-		names[k] = v
-	}
-	for k, v := range l.SecretEnv {
-		names[k] = v
-	}
+	maps.Copy(names, l.Env)
+	maps.Copy(names, l.SecretEnv)
 	out := make([]string, 0, len(names))
 	for _, k := range sortedKeys(names) {
 		out = append(out, k+"="+names[k])
@@ -120,7 +117,7 @@ func quoteList(args []string) string {
 // ShellQuote quotes s for a POSIX shell, for hook and status line
 // command strings: s is returned unchanged if it is not empty and holds
 // only letters, digits and "@%+=:,./-_"; otherwise it is wrapped in
-// single quotes, with each ' written as '\''.
+// single quotes, with each ' written as '\”.
 func ShellQuote(s string) string {
 	if s != "" && strings.IndexFunc(s, func(r rune) bool {
 		return !isAlnum(r) && !strings.ContainsRune("@%+=:,./-_", r)

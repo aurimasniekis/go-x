@@ -1,0 +1,13 @@
+{
+  "hasCompletedOnboarding": true,
+  "lspRecommendationDisabled": true,
+  "projects": {
+    "/srv/memory": {
+      "hasTrustDialogAccepted": true
+    },
+    "/srv/work": {
+      "hasTrustDialogAccepted": true
+    }
+  },
+  "theme": "dark"
+}

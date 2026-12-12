@@ -1,0 +1,483 @@
+package settings
+
+import (
+	"fmt"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/aurimasniekis/go-x/claude/settings/internal/jsonobj"
+)
+
+// SettingSource is a settings file scope that --setting-sources selects.
+type SettingSource string
+
+// Setting sources.
+const (
+	// SourceUser is $CLAUDE_CONFIG_DIR/settings.json.
+	SourceUser SettingSource = "user"
+	// SourceProject is <project>/.claude/settings.json.
+	SourceProject SettingSource = "project"
+	// SourceLocal is <project>/.claude/settings.local.json.
+	SourceLocal SettingSource = "local"
+)
+
+// Scope is one set of configuration files: the user scope (the config
+// directory) or a project's .claude directory. The zero Scope writes
+// nothing.
+type Scope struct {
+	// Settings becomes settings.json, written with [ApplyOwnKeys] so keys
+	// Claude Code keeps there survive. Nil writes no settings file.
+	Settings *Settings
+	// ClaudeMD becomes CLAUDE.md: instructions loaded into every session.
+	ClaudeMD string
+	// Rules become rules/<Name>.md.
+	Rules []RuleFile
+	// Agents become agents/<Name>.md.
+	Agents []Agent
+	// Commands become commands/<Name>.md.
+	Commands []Command
+	// Skills become skills/<Name>/SKILL.md plus their Files.
+	Skills []Skill
+	// OutputStyles become output-styles/<Name>.md.
+	OutputStyles []OutputStyle
+	// Files are any other files, by clean relative slash path inside the
+	// scope's directory (the config directory, or the project's .claude
+	// directory). They must not collide with generated files.
+	Files map[string]File
+}
+
+// ProjectScope is the configuration of a project directory
+// ([Layout.WorkDir]). Its Scope files go under .claude/, except ClaudeMD,
+// which becomes CLAUDE.md at the project root.
+type ProjectScope struct {
+	Scope
+	// LocalSettings becomes .claude/settings.local.json ([ApplyOwnKeys]).
+	LocalSettings *Settings
+	// MCP becomes .mcp.json, replacing it. Nil writes none.
+	MCP *MCPConfig
+}
+
+// Profile is everything one launch of Claude Code needs: configuration
+// files, launch flags, global state, credentials and environment. It is
+// plain data: build it as a literal, layer it with [MergeProfiles] and
+// turn it into files and a [Launch] with [Profile.Render].
+//
+// The zero Profile renders an empty config tree and a Launch that only
+// sets CLAUDE_CONFIG_DIR. A Profile is not safe for concurrent mutation.
+// Encoding a Profile as JSON leaves out Auth.
+type Profile struct {
+	// User is the user scope, written to the config directory.
+	User Scope
+	// Project, when set, is written to the work directory.
+	Project *ProjectScope
+	// Session becomes launch/settings.json and is passed with --settings:
+	// above user, project and local settings, and read-only for Claude
+	// Code. Some keys are refused there (prependPlugins, managed keys).
+	Session *Settings
+	// MCP becomes launch/mcp.json and is passed with --mcp-config, unless
+	// it is empty.
+	MCP MCPConfig
+	// StrictMCP passes --strict-mcp-config: only MCP servers from MCP
+	// load.
+	StrictMCP bool
+	// SettingSources passes --setting-sources with these scopes. Nil
+	// leaves the flag out (all scopes load).
+	SettingSources []SettingSource
+	// NoFileSettings passes --setting-sources "": no user, project or
+	// local settings file loads. It conflicts with SettingSources.
+	NoFileSettings bool
+	// SystemPrompt becomes launch/system-prompt.md, appended to the
+	// default system prompt (--append-system-prompt-file).
+	SystemPrompt string
+	// ReplaceSystemPrompt makes SystemPrompt replace the default system
+	// prompt (--system-prompt-file).
+	ReplaceSystemPrompt bool
+	// AddDirs are passed with --add-dir: more working directories, as
+	// absolute paths on the target. Interactive sessions need them
+	// trusted too (see [UnattendedState]).
+	AddDirs []string
+	// PluginDirs are passed with --plugin-dir: plugins for this session,
+	// as absolute paths on the target.
+	PluginDirs []string
+	// State is merged into .claude.json in the config directory.
+	State State
+	// Auth is the credential, delivered through Launch.SecretEnv only.
+	Auth Auth `json:"-"`
+	// Env adds non-secret process environment variables, such as
+	// DISABLE_AUTOUPDATER. Unlike Settings.Env it is not written to a
+	// file. Credentials belong in Auth, and CLAUDE_CONFIG_DIR is set by
+	// Render.
+	Env map[string]string
+}
+
+// Layout says where the configuration lives on the target: absolute,
+// clean slash paths (package path, not path/filepath), so a profile can
+// be rendered on one system for another.
+//
+// Use real paths: Claude Code keys trust by real path, and on macOS
+// "/tmp" is "/private/tmp". [State.ResolvePaths] and hostexec's
+// Host.RealPath resolve them.
+type Layout struct {
+	// ConfigDir becomes CLAUDE_CONFIG_DIR. Required.
+	ConfigDir string
+	// WorkDir is the project directory the session runs in. Required
+	// when the profile has a Project.
+	WorkDir string
+}
+
+// Bundle is a rendered profile.
+type Bundle struct {
+	// Config holds the files of the config directory: write it with
+	// Apply to Layout.ConfigDir.
+	Config *Tree
+	// Project holds the files of the work directory, or nil when the
+	// profile has no Project: write it with Apply to Layout.WorkDir.
+	Project *Tree
+	// Launch holds the flags and environment to start Claude Code with.
+	Launch Launch
+}
+
+// RenderOption changes how [Profile.Render] passes configuration.
+type RenderOption func(*renderOptions)
+
+// renderOptions holds the RenderOption settings.
+type renderOptions struct {
+	inline bool
+}
+
+// WithInlineFlags passes the session settings, the MCP configuration and
+// the system prompt as JSON or text on the command line (--settings
+// <json>, --mcp-config <json>, --system-prompt / --append-system-prompt)
+// instead of as files under launch/. Command lines are visible to other
+// users of the target: keep secrets out of these values. By default
+// they are files.
+func WithInlineFlags() RenderOption {
+	return func(o *renderOptions) { o.inline = true }
+}
+
+// Render validates p and returns its files and launch parameters. It
+// does no I/O.
+//
+// Config-directory files, relative to Layout.ConfigDir: settings.json,
+// .claude.json, CLAUDE.md, rules/, agents/, commands/, skills/<name>/,
+// output-styles/, the User.Files, and launch/settings.json,
+// launch/mcp.json and launch/system-prompt.md. Project files, relative to
+// Layout.WorkDir: CLAUDE.md, .mcp.json and .claude/...
+//
+// Launch.Args holds, in order: --settings, --setting-sources,
+// --mcp-config, --strict-mcp-config, the system prompt flag, --add-dir
+// and --plugin-dir. Launch.Env sets CLAUDE_CONFIG_DIR plus p.Env;
+// Launch.SecretEnv holds p.Auth; Launch.Unset drops the markers of an
+// enclosing Claude Code session and, when p.Auth is set, inherited
+// credential and provider variables.
+//
+// It returns an error wrapping [ErrLayout] for a bad Layout, or the
+// validation problems joined (see [Problems]), with paths prefixed by
+// the part of the profile: "user.settings.hooks...", "project.agents[0]
+// ...", "session...", "mcp...", "state...", "auth", "env...".
+func (p *Profile) Render(l Layout, opts ...RenderOption) (*Bundle, error) {
+	var o renderOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if !validAbsPath(l.ConfigDir) {
+		return nil, fmt.Errorf("%w: ConfigDir %q is not a clean absolute path", ErrLayout, l.ConfigDir)
+	}
+	if l.WorkDir != "" && !validAbsPath(l.WorkDir) {
+		return nil, fmt.Errorf("%w: WorkDir %q is not a clean absolute path", ErrLayout, l.WorkDir)
+	}
+	if p.Project != nil && l.WorkDir == "" {
+		return nil, fmt.Errorf("%w: the profile has a Project but Layout has no WorkDir", ErrLayout)
+	}
+
+	var ps problems
+	p.validate(&ps)
+	if err := ps.err(); err != nil {
+		return nil, err
+	}
+
+	cfg := fileSet{ps: &ps, at: "user"}
+	cfg.scope(&p.User, "")
+	if !p.State.empty() {
+		cfg.json(".claude.json", p.State, ApplyMergeObject)
+	}
+	launch := Launch{Env: map[string]string{}}
+	var args []string
+	if p.Session != nil {
+		if o.inline {
+			args = append(args, "--settings", cfg.inline(p.Session))
+		} else {
+			cfg.json("launch/settings.json", p.Session, ApplyReplace)
+			args = append(args, "--settings", path.Join(l.ConfigDir, "launch/settings.json"))
+		}
+	}
+	switch {
+	case p.NoFileSettings:
+		args = append(args, "--setting-sources", "")
+	case p.SettingSources != nil:
+		names := make([]string, len(p.SettingSources))
+		for i, s := range p.SettingSources {
+			names[i] = string(s)
+		}
+		args = append(args, "--setting-sources", strings.Join(names, ","))
+	}
+	if !p.MCP.empty() {
+		if o.inline {
+			args = append(args, "--mcp-config", cfg.inline(p.MCP))
+		} else {
+			cfg.json("launch/mcp.json", p.MCP, ApplyReplace)
+			args = append(args, "--mcp-config", path.Join(l.ConfigDir, "launch/mcp.json"))
+		}
+	}
+	if p.StrictMCP {
+		args = append(args, "--strict-mcp-config")
+	}
+	if p.SystemPrompt != "" {
+		flag := "--append-system-prompt"
+		if p.ReplaceSystemPrompt {
+			flag = "--system-prompt"
+		}
+		if o.inline {
+			args = append(args, flag, p.SystemPrompt)
+		} else {
+			cfg.add("launch/system-prompt.md", File{Data: []byte(p.SystemPrompt)})
+			args = append(args, flag+"-file", path.Join(l.ConfigDir, "launch/system-prompt.md"))
+		}
+	}
+	for _, d := range p.AddDirs {
+		args = append(args, "--add-dir", d)
+	}
+	for _, d := range p.PluginDirs {
+		args = append(args, "--plugin-dir", d)
+	}
+	launch.Args = args
+
+	var project *fileSet
+	if p.Project != nil {
+		project = &fileSet{ps: &ps, at: "project"}
+		project.scope(&p.Project.Scope, ".claude/")
+		if p.Project.LocalSettings != nil {
+			project.json(".claude/settings.local.json", p.Project.LocalSettings, ApplyOwnKeys)
+		}
+		if p.Project.MCP != nil {
+			project.json(".mcp.json", p.Project.MCP, ApplyReplace)
+		}
+	}
+	if err := ps.err(); err != nil {
+		return nil, err
+	}
+
+	b := &Bundle{}
+	var err error
+	if b.Config, err = newTree(cfg.files, defaultManifest); err != nil {
+		return nil, err
+	}
+	if project != nil {
+		if b.Project, err = newTree(project.files, ".claude/launch/manifest.json"); err != nil {
+			return nil, err
+		}
+	}
+
+	maps.Copy(launch.Env, p.Env)
+	launch.Env["CLAUDE_CONFIG_DIR"] = l.ConfigDir
+	launch.SecretEnv = p.Auth.env()
+	launch.Unset = sessionMarkers()
+	if !p.Auth.empty() {
+		launch.Unset = append(launch.Unset, credentialVars()...)
+	}
+	slices.Sort(launch.Unset)
+	b.Launch = launch
+	return b, nil
+}
+
+// sessionMarkers are variables an enclosing Claude Code session sets
+// that change how a nested one behaves (CLAUDE_CODE_CHILD_SESSION turns
+// transcripts off, for example).
+func sessionMarkers() []string {
+	return []string{
+		"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_CHILD_SESSION",
+		"CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE",
+	}
+}
+
+// credentialVars are inherited variables that would override or
+// redirect an Auth: other credentials and third-party providers.
+func credentialVars() []string {
+	return []string{
+		"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
+		"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+	}
+}
+
+// validate reports problems with p.
+func (p *Profile) validate(ps *problems) {
+	p.User.validate(ps, "user")
+	if p.Project != nil {
+		p.Project.validate(ps, "project")
+		if p.Project.LocalSettings != nil {
+			p.Project.LocalSettings.validate(ps, "project.localSettings")
+		}
+		p.Project.MCP.validate(ps, "project.mcp")
+	}
+	p.Session.validate(ps, "session")
+	p.MCP.validate(ps, "mcp")
+	seen := map[SettingSource]bool{}
+	for i, s := range p.SettingSources {
+		switch {
+		case s != SourceUser && s != SourceProject && s != SourceLocal:
+			ps.addf(index("settingSources", i), ErrInvalid, "unknown setting source %q", s)
+		case seen[s]:
+			ps.addf(index("settingSources", i), ErrConflict, "duplicate setting source %q", s)
+		}
+		seen[s] = true
+	}
+	if p.NoFileSettings && p.SettingSources != nil {
+		ps.addf("settingSources", ErrConflict, "NoFileSettings and SettingSources both set")
+	}
+	if p.ReplaceSystemPrompt && p.SystemPrompt == "" {
+		ps.addf("systemPrompt", ErrInvalid, "ReplaceSystemPrompt without a SystemPrompt")
+	}
+	for i, d := range p.AddDirs {
+		if !validAbsPath(d) {
+			ps.addf(index("addDirs", i), ErrPath, "%q is not a clean absolute path", d)
+		}
+	}
+	for i, d := range p.PluginDirs {
+		if !validAbsPath(d) {
+			ps.addf(index("pluginDirs", i), ErrPath, "%q is not a clean absolute path", d)
+		}
+	}
+	p.State.validate(ps, "state")
+	p.Auth.validate(ps, "auth")
+	checkEnv(ps, "env", p.Env)
+	for _, k := range sortedKeys(p.Env) {
+		if k == "CLAUDE_CONFIG_DIR" {
+			ps.addf(field("env", k), ErrConflict, "set by Render from Layout.ConfigDir")
+		}
+		if slices.Contains(credentialVars()[:4], k) {
+			ps.addf(field("env", k), ErrConflict, "credentials belong in Auth, which keeps them out of persisted environment")
+		}
+	}
+}
+
+// validate reports problems with s at path at.
+func (s *Scope) validate(ps *problems, at string) {
+	s.Settings.validate(ps, field(at, "settings"))
+	names := func(kind string, n int, name func(int) string) {
+		seen := map[string]bool{}
+		for i := range n {
+			if seen[name(i)] {
+				ps.addf(field(index(field(at, kind), i), "name"), ErrConflict, "duplicate name %q", name(i))
+			}
+			seen[name(i)] = true
+		}
+	}
+	for i := range s.Rules {
+		s.Rules[i].validate(ps, index(field(at, "rules"), i))
+	}
+	names("rules", len(s.Rules), func(i int) string { return s.Rules[i].Name })
+	for i := range s.Agents {
+		s.Agents[i].validate(ps, index(field(at, "agents"), i))
+	}
+	names("agents", len(s.Agents), func(i int) string { return s.Agents[i].Name })
+	for i := range s.Commands {
+		s.Commands[i].validate(ps, index(field(at, "commands"), i))
+	}
+	names("commands", len(s.Commands), func(i int) string { return s.Commands[i].Name })
+	for i := range s.Skills {
+		s.Skills[i].validate(ps, index(field(at, "skills"), i))
+	}
+	names("skills", len(s.Skills), func(i int) string { return s.Skills[i].Name })
+	for i := range s.OutputStyles {
+		s.OutputStyles[i].validate(ps, index(field(at, "outputStyles"), i))
+	}
+	names("outputStyles", len(s.OutputStyles), func(i int) string { return s.OutputStyles[i].Name })
+	for _, p := range sortedKeys(s.Files) {
+		if !validRelPath(p) {
+			ps.addf(field(field(at, "files"), p), ErrPath, "%q is not a clean relative path", p)
+		}
+	}
+}
+
+// fileSet collects the files of one tree and reports collisions.
+type fileSet struct {
+	ps    *problems
+	at    string
+	files map[string]File
+}
+
+// add adds f at name, reporting a collision at the set's path.
+func (set *fileSet) add(name string, f File) {
+	if set.files == nil {
+		set.files = map[string]File{}
+	}
+	if _, dup := set.files[name]; dup {
+		set.ps.addf(field(field(set.at, "files"), name), ErrConflict, "%q is generated twice", name)
+		return
+	}
+	set.files[name] = f
+}
+
+// json adds v, indented, at name with apply mode m.
+func (set *fileSet) json(name string, v any, m ApplyMode) {
+	data, err := jsonobj.Indent(v)
+	if err != nil {
+		set.ps.addf(field(field(set.at, "files"), name), ErrInvalid, "encode: %v", err)
+		return
+	}
+	set.add(name, File{Data: data, Apply: m})
+}
+
+// inline returns v as compact JSON for a command-line flag.
+func (set *fileSet) inline(v any) string {
+	data, err := jsonobj.Encode(v)
+	if err != nil {
+		set.ps.addf("", ErrInvalid, "encode: %v", err)
+	}
+	return string(data)
+}
+
+// markdown adds the rendered file at name.
+func (set *fileSet) markdown(name string, render func() ([]byte, error)) {
+	data, err := render()
+	if err != nil {
+		set.ps.addf(field(field(set.at, "files"), name), ErrInvalid, "render: %v", err)
+		return
+	}
+	set.add(name, File{Data: data})
+}
+
+// scope adds the files of s, with dir ("" or ".claude/") before the
+// scope's directories. ClaudeMD always goes to the tree's root.
+func (set *fileSet) scope(s *Scope, dir string) {
+	if s.Settings != nil {
+		set.json(dir+"settings.json", s.Settings, ApplyOwnKeys)
+	}
+	if s.ClaudeMD != "" {
+		set.add("CLAUDE.md", File{Data: []byte(s.ClaudeMD)})
+	}
+	for i := range s.Rules {
+		set.markdown(dir+"rules/"+s.Rules[i].Name+".md", s.Rules[i].render)
+	}
+	for i := range s.Agents {
+		set.markdown(dir+"agents/"+s.Agents[i].Name+".md", s.Agents[i].render)
+	}
+	for i := range s.Commands {
+		set.markdown(dir+"commands/"+s.Commands[i].Name+".md", s.Commands[i].render)
+	}
+	for i := range s.Skills {
+		sk := &s.Skills[i]
+		set.markdown(dir+"skills/"+sk.Name+"/SKILL.md", sk.render)
+		for _, p := range sortedKeys(sk.Files) {
+			set.add(dir+"skills/"+sk.Name+"/"+p, sk.Files[p])
+		}
+	}
+	for i := range s.OutputStyles {
+		set.markdown(dir+"output-styles/"+s.OutputStyles[i].Name+".md", s.OutputStyles[i].render)
+	}
+	for _, p := range sortedKeys(s.Files) {
+		set.add(dir+p, s.Files[p])
+	}
+}
