@@ -1,0 +1,523 @@
+package session
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/aurimasniekis/go-x/ulid"
+)
+
+const (
+	// TokenLen is the length of a session token: 32 random bytes in
+	// unpadded base64url.
+	TokenLen = 43
+	// CSRFTokenLen is the length of a CSRF token: an HMAC-SHA-256 in
+	// unpadded base64url.
+	CSRFTokenLen = 43
+	// secretLen is the size of tokens and CSRF secrets in bytes.
+	secretLen = 32
+)
+
+// Manager creates, checks, rotates and revokes sessions kept in a
+// [Store]. Create it with [NewManager]; the zero value is not usable.
+// A Manager is safe for concurrent use if its store, hasher, ID function
+// and audit hook are.
+type Manager struct {
+	st         Store
+	hasher     Hasher
+	now        func() time.Time
+	rand       io.Reader
+	ids        func() string
+	audit      func(context.Context, Event)
+	idle       time.Duration
+	absolute   time.Duration
+	reauth     time.Duration
+	touchEvery time.Duration
+	csrfDomain string
+}
+
+// NewManager returns a manager for the sessions in st. Without options
+// it uses [DefaultIdle], [DefaultAbsolute], [DefaultReauthWindow],
+// [DefaultTouchEvery], an unkeyed SHA-256 hasher, crypto/rand and ULID
+// session IDs.
+//
+// It returns an error wrapping [ErrInvalidOption] when st is nil, a
+// lifetime is not positive, the idle timeout is longer than the
+// absolute lifetime, or the touch interval is not shorter than the idle
+// timeout.
+func NewManager(st Store, opts ...Option) (*Manager, error) {
+	c := config{
+		idle:       DefaultIdle,
+		absolute:   DefaultAbsolute,
+		reauth:     DefaultReauthWindow,
+		touchEvery: DefaultTouchEvery,
+		now:        time.Now,
+		rand:       rand.Reader,
+	}
+	for _, o := range opts {
+		o(&c)
+	}
+	switch {
+	case st == nil:
+		return nil, fmt.Errorf("%w: nil store", ErrInvalidOption)
+	case c.idle <= 0 || c.absolute <= 0 || c.reauth <= 0:
+		return nil, fmt.Errorf("%w: lifetimes must be positive", ErrInvalidOption)
+	case c.idle > c.absolute:
+		return nil, fmt.Errorf("%w: idle timeout %v longer than absolute lifetime %v", ErrInvalidOption, c.idle, c.absolute)
+	case c.touchEvery >= c.idle:
+		return nil, fmt.Errorf("%w: touch interval %v not shorter than idle timeout %v", ErrInvalidOption, c.touchEvery, c.idle)
+	}
+	m := &Manager{
+		st: st, hasher: c.hasher, now: c.now, rand: c.rand, ids: c.ids, audit: c.audit,
+		idle: c.idle, absolute: c.absolute, reauth: c.reauth, touchEvery: c.touchEvery,
+		csrfDomain: c.namespace + "/csrf/v1",
+	}
+	if m.hasher == nil {
+		m.hasher = NewSHA256(c.namespace + "/session/v1")
+	}
+	if m.ids == nil {
+		gen := ulid.NewGenerator(ulid.WithClock(m.now))
+		m.ids = func() string { return strings.ToLower(gen.New().String()) }
+	}
+	return m, nil
+}
+
+// clock returns the current time without a monotonic reading.
+func (m *Manager) clock() time.Time { return m.now().Round(0) }
+
+// emit calls the audit hook, if any.
+func (m *Manager) emit(ctx context.Context, e Event) {
+	if m.audit != nil {
+		m.audit(ctx, e)
+	}
+}
+
+// random returns secretLen bytes from the manager's random source.
+func (m *Manager) random() ([]byte, error) {
+	b := make([]byte, secretLen)
+	if _, err := io.ReadFull(m.rand, b); err != nil {
+		return nil, fmt.Errorf("session: read random: %w", err)
+	}
+	return b, nil
+}
+
+// Create starts a session for in.UserID and returns its token and the
+// stored session. Send the token to the browser in a cookie (see
+// [Cookie.New]) and nowhere else; only its digest is stored.
+//
+// Create a session only after the user has authenticated, and always a
+// new one: never reuse a token from before sign-in.
+//
+// It returns an error wrapping [ErrInvalidInput] for an empty
+// in.UserID, and the store's or the random source's error wrapped.
+func (m *Manager) Create(ctx context.Context, in CreateInput) (string, Session, error) {
+	if in.UserID == "" {
+		return "", Session{}, fmt.Errorf("%w: empty user ID", ErrInvalidInput)
+	}
+	now := m.clock()
+	s := Session{
+		ID:         m.ids(),
+		UserID:     in.UserID,
+		Method:     in.Method,
+		Provider:   in.Provider,
+		AuthAt:     now,
+		Limited:    in.Limited,
+		CreatedAt:  now,
+		LastSeenAt: now,
+		ExpiresAt:  now.Add(m.absolute),
+		IP:         in.IP,
+		UserAgent:  truncateUA(in.UserAgent),
+		Data:       maps.Clone(in.Data),
+	}
+	if in.MFA {
+		s.MFAAt = now
+	}
+	token, s, err := m.store(ctx, s)
+	if err != nil {
+		return "", Session{}, err
+	}
+	m.emit(ctx, Event{Type: EventCreated, At: now, SessionID: s.ID, UserID: s.UserID})
+	return token, s, nil
+}
+
+// store makes a token and CSRF secret for s and stores it.
+func (m *Manager) store(ctx context.Context, s Session) (string, Session, error) {
+	raw, err := m.random()
+	if err != nil {
+		return "", Session{}, err
+	}
+	secret, err := m.random()
+	if err != nil {
+		return "", Session{}, err
+	}
+	token := base64.RawURLEncoding.EncodeToString(raw)
+	digest, err := m.hasher.Digest(token)
+	if err != nil {
+		return "", Session{}, fmt.Errorf("session: digest: %w", err)
+	}
+	if err := m.st.Create(ctx, s.Clone(), digest, secret); err != nil {
+		return "", Session{}, fmt.Errorf("session: create: %w", err)
+	}
+	s.csrf = secret
+	return token, s, nil
+}
+
+// Authenticate returns the session of token and records its use (at
+// most once per touch interval). Use it once per request; the
+// middleware does.
+//
+// It returns [ErrUnauthorized], unwrapped, when the token is malformed,
+// unknown, revoked, idle for too long or past its absolute lifetime;
+// the cause goes to the audit hook. Store errors are returned wrapped:
+// they mean "could not check", not "refused", so answer them with a
+// server error rather than signing the user out. A failed touch does
+// not fail the call; it goes to the audit hook as [EventTouchFailed].
+func (m *Manager) Authenticate(ctx context.Context, token string) (Session, error) {
+	s, digest, err := m.check(ctx, token)
+	if err != nil {
+		return Session{}, err
+	}
+	now := m.clock()
+	if now.Sub(s.LastSeenAt) >= m.touchEvery {
+		if err := m.st.Touch(ctx, digest, now); err != nil {
+			m.emit(ctx, Event{Type: EventTouchFailed, At: now, SessionID: s.ID, UserID: s.UserID, Err: err})
+		} else {
+			s.LastSeenAt = now
+		}
+	}
+	return s, nil
+}
+
+// Validate is [Manager.Authenticate] without recording the use: it
+// checks that the session is still valid. Use it to re-check a session
+// during a long-lived response, such as a server-sent event stream, so
+// that an open tab does not keep the session alive by itself.
+func (m *Manager) Validate(ctx context.Context, token string) (Session, error) {
+	s, _, err := m.check(ctx, token)
+	return s, err
+}
+
+// check looks token up and applies every rule except touching. It
+// returns the session and the digest it was found under.
+func (m *Manager) check(ctx context.Context, token string) (Session, []byte, error) {
+	if !validToken(token) {
+		m.reject(ctx, ReasonMalformed, nil)
+		return Session{}, nil, ErrUnauthorized
+	}
+	digests, err := m.hasher.Digests(token)
+	if err != nil {
+		return Session{}, nil, fmt.Errorf("session: digest: %w", err)
+	}
+	for _, d := range digests {
+		s, secret, err := m.st.ByDigest(ctx, d)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return Session{}, nil, fmt.Errorf("session: lookup: %w", err)
+		}
+		if r := m.refusal(&s); r != "" {
+			m.reject(ctx, r, &s)
+			return Session{}, nil, ErrUnauthorized
+		}
+		s.csrf = secret
+		return s, d, nil
+	}
+	m.reject(ctx, ReasonUnknown, nil)
+	return Session{}, nil, ErrUnauthorized
+}
+
+// refusal returns why s must be refused now, or "".
+func (m *Manager) refusal(s *Session) Reason {
+	now := m.clock()
+	switch {
+	case !s.RevokedAt.IsZero():
+		return ReasonRevoked
+	case !now.Before(s.ExpiresAt):
+		return ReasonExpired
+	case !now.Before(s.LastSeenAt.Add(m.idle)):
+		return ReasonIdle
+	}
+	return ""
+}
+
+// reject reports a refused token to the audit hook.
+func (m *Manager) reject(ctx context.Context, r Reason, s *Session) {
+	e := Event{Type: EventRejected, Reason: r, At: m.clock()}
+	if s != nil {
+		e.SessionID, e.UserID = s.ID, s.UserID
+	}
+	m.emit(ctx, e)
+}
+
+// Deadline returns when s will be refused if it is not used again: the
+// earlier of the idle timeout and the absolute lifetime.
+func (m *Manager) Deadline(s Session) time.Time {
+	idle := s.LastSeenAt.Add(m.idle)
+	if idle.Before(s.ExpiresAt) {
+		return idle
+	}
+	return s.ExpiresAt
+}
+
+// Rotate replaces the session of token with a new one and revokes the
+// old one with [ReasonRotated]. Rotate whenever the session's privilege
+// changes (a second factor passed, a reauthentication, a role change),
+// so that a token an attacker planted or saw before the change is
+// worthless after it. The new session has a new token, ID and CSRF
+// secret; send the new token in a new cookie.
+//
+// The new session keeps the old one's values except where in changes
+// them, and keeps its absolute lifetime unless in.Reauthenticated.
+//
+// The old session is revoked before the new one is stored, so a failure
+// in between signs the user out rather than leaving two sessions. It
+// returns [ErrUnauthorized] like [Manager.Validate], and store errors
+// wrapped.
+func (m *Manager) Rotate(ctx context.Context, token string, in RotateInput) (string, Session, error) {
+	old, digest, err := m.check(ctx, token)
+	if err != nil {
+		return "", Session{}, err
+	}
+	now := m.clock()
+	s := old.Clone()
+	s.csrf = nil
+	s.ID = m.ids()
+	s.CreatedAt, s.LastSeenAt = now, now
+	if in.Reauthenticated {
+		s.AuthAt = now
+		s.ExpiresAt = now.Add(m.absolute)
+	}
+	if in.MFA {
+		s.MFAAt = now
+		s.Limited = false
+	}
+	if in.Method != "" {
+		s.Method = in.Method
+	}
+	if in.Provider != "" {
+		s.Provider = in.Provider
+	}
+	if in.IP != "" {
+		s.IP = in.IP
+	}
+	if in.UserAgent != "" {
+		s.UserAgent = truncateUA(in.UserAgent)
+	}
+	if in.Data != nil {
+		s.Data = maps.Clone(in.Data)
+	}
+	if err := m.st.Revoke(ctx, digest, ReasonRotated, now); err != nil {
+		return "", Session{}, fmt.Errorf("session: revoke: %w", err)
+	}
+	newToken, s, err := m.store(ctx, s)
+	if err != nil {
+		return "", Session{}, err
+	}
+	m.emit(ctx, Event{Type: EventRotated, At: now, SessionID: s.ID, UserID: s.UserID, PreviousID: old.ID})
+	return newToken, s, nil
+}
+
+// Revoke ends the session of token, for signing out. reason is stored
+// with it; empty means [ReasonLogout]. A malformed, unknown or already
+// revoked token is not an error, so signing out twice is harmless. It
+// returns store errors wrapped.
+func (m *Manager) Revoke(ctx context.Context, token, reason string) error {
+	if reason == "" {
+		reason = ReasonLogout
+	}
+	if !validToken(token) {
+		return nil
+	}
+	digests, err := m.hasher.Digests(token)
+	if err != nil {
+		return fmt.Errorf("session: digest: %w", err)
+	}
+	for _, d := range digests {
+		s, _, err := m.st.ByDigest(ctx, d)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("session: lookup: %w", err)
+		}
+		if !s.RevokedAt.IsZero() {
+			return nil
+		}
+		now := m.clock()
+		if err := m.st.Revoke(ctx, d, reason, now); err != nil && !errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("session: revoke: %w", err)
+		}
+		m.emit(ctx, Event{Type: EventRevoked, At: now, SessionID: s.ID, UserID: s.UserID, Detail: reason})
+		return nil
+	}
+	return nil
+}
+
+// RevokeID ends the session with the given ID if it belongs to userID,
+// for a "sign out this device" button on a list of sessions. Pass the
+// signed-in user's ID, never one taken from the request. reason empty
+// means [ReasonLogout]. It returns an error wrapping [ErrNotFound] when
+// userID has no session with that ID, and other store errors wrapped.
+func (m *Manager) RevokeID(ctx context.Context, userID, id, reason string) error {
+	if reason == "" {
+		reason = ReasonLogout
+	}
+	now := m.clock()
+	if err := m.st.RevokeID(ctx, userID, id, reason, now); err != nil {
+		return fmt.Errorf("session: revoke %s: %w", id, err)
+	}
+	m.emit(ctx, Event{Type: EventRevoked, At: now, SessionID: id, UserID: userID, Detail: reason})
+	return nil
+}
+
+// RevokeUser ends every session of userID except the one with ID
+// exceptID (none when empty), and returns how many it ended. Use it
+// after a password change or when an account is disabled, with
+// exceptID set to the current session to keep the user signed in where
+// they made the change. It returns store errors wrapped.
+func (m *Manager) RevokeUser(ctx context.Context, userID, exceptID, reason string) (int64, error) {
+	if reason == "" {
+		reason = ReasonLogout
+	}
+	now := m.clock()
+	n, err := m.st.RevokeUser(ctx, userID, exceptID, reason, now)
+	if err != nil {
+		return 0, fmt.Errorf("session: revoke user: %w", err)
+	}
+	m.emit(ctx, Event{Type: EventRevokedUser, At: now, SessionID: exceptID, UserID: userID, Detail: reason, Count: n})
+	return n, nil
+}
+
+// List returns the active sessions of userID (not revoked, idle or
+// expired), oldest first, for a "where you are signed in" page. It
+// returns store errors wrapped.
+func (m *Manager) List(ctx context.Context, userID string) ([]Session, error) {
+	all, err := m.st.List(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("session: list: %w", err)
+	}
+	out := all[:0]
+	for i := range all {
+		if m.refusal(&all[i]) == "" {
+			out = append(out, all[i])
+		}
+	}
+	return out, nil
+}
+
+// Purge deletes sessions that can no longer be used: revoked, idle or
+// past their absolute lifetime. Run it periodically. It returns how
+// many it deleted, and store errors wrapped.
+func (m *Manager) Purge(ctx context.Context) (int64, error) {
+	now := m.clock()
+	n, err := m.st.Purge(ctx, now, now.Add(-m.idle))
+	if err != nil {
+		return 0, fmt.Errorf("session: purge: %w", err)
+	}
+	m.emit(ctx, Event{Type: EventPurged, At: now, Count: n})
+	return n, nil
+}
+
+// RequireRecent checks that s is recent enough for a sensitive action,
+// such as changing a password or reading a recovery code. It returns
+// [ErrReauthRequired] when s.AuthAt is older than the reauthentication
+// window; with needMFA, [ErrMFARequired] when s.MFAAt is zero or older
+// than the window. A limited session always fails: with needMFA as
+// [ErrMFARequired], otherwise as [ErrReauthRequired].
+//
+// On failure, ask the user to authenticate again and call
+// [Manager.Rotate] with [RotateInput.Reauthenticated] or
+// [RotateInput.MFA].
+func (m *Manager) RequireRecent(s Session, needMFA bool) error {
+	now := m.clock()
+	recent := func(t time.Time) bool { return !t.IsZero() && !t.After(now) && now.Sub(t) <= m.reauth }
+	switch {
+	case s.Limited && needMFA:
+		return ErrMFARequired
+	case s.Limited || !recent(s.AuthAt):
+		return ErrReauthRequired
+	case needMFA && !recent(s.MFAAt):
+		return ErrMFARequired
+	}
+	return nil
+}
+
+// CSRFToken returns the CSRF token of s: an HMAC of the session ID
+// under the session's own secret. Put it in pages and have scripts send
+// it back in the CSRF header (see [MiddlewareConfig.CSRFHeader]). It is
+// the same for the whole life of the session and changes on rotation.
+// It returns "" for a session the manager did not return (such as one
+// from [Manager.List]), which has no secret.
+func (m *Manager) CSRFToken(s Session) string {
+	if len(s.csrf) == 0 {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(digestHMAC(s.csrf, m.csrfDomain, s.ID))
+}
+
+// VerifyCSRF reports whether token is the CSRF token of s. The
+// comparison takes the same time wherever the token differs. It is
+// false for a session without a secret.
+func (m *Manager) VerifyCSRF(s Session, token string) bool {
+	want := m.CSRFToken(s)
+	if want == "" || len(token) != CSRFTokenLen {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(want), []byte(token)) == 1
+}
+
+// digestHMAC returns HMAC-SHA-256 under key of the domain and msg.
+func digestHMAC(key []byte, domain, msg string) []byte {
+	return digestSum(hmac.New(sha256.New, key), domain, msg)
+}
+
+// validToken reports whether token has the shape of a session token:
+// TokenLen characters of the base64url alphabet.
+func validToken(token string) bool {
+	if len(token) != TokenLen {
+		return false
+	}
+	for i := range len(token) {
+		if !base64URLChar(token[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// base64URLChar reports whether c is in the base64url alphabet.
+func base64URLChar(c byte) bool {
+	switch {
+	case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '-', c == '_':
+		return true
+	}
+	return false
+}
+
+// truncateUA cuts ua to MaxUserAgentLen bytes at a character boundary.
+func truncateUA(ua string) string {
+	if len(ua) <= MaxUserAgentLen {
+		return ua
+	}
+	ua = ua[:MaxUserAgentLen]
+	for len(ua) > 0 {
+		r, size := utf8.DecodeLastRuneInString(ua)
+		if r != utf8.RuneError || size > 1 {
+			break
+		}
+		ua = ua[:len(ua)-1]
+	}
+	return ua
+}

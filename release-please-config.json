@@ -66,6 +66,9 @@
     "auth/password": {
       "component": "auth/password"
     },
+    "auth/session": {
+      "component": "auth/session"
+    },
     "claude/headless": {
       "component": "claude/headless"
     },
