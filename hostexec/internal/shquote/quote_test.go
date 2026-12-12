@@ -53,6 +53,8 @@ func TestJoin(t *testing.T) {
 		{"nil", nil, ""},
 		{"one", []string{"ls"}, "ls"},
 		{"mixed", []string{"echo", "a b", "", "c"}, "echo 'a b' '' c"},
+		{"options", []string{"ssh", "-o", "BatchMode=yes", "user@host:22", "~"}, "ssh -o BatchMode=yes user@host:22 '~'"},
+		{"assignment first", []string{"A=b", "-x"}, "'A=b' -x"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -64,10 +66,35 @@ func TestJoin(t *testing.T) {
 	}
 }
 
+func TestArg(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty", "", "''"},
+		{"option", "-n", "-n"},
+		{"assignment", "A=b", "A=b"},
+		{"address", "user@host:22", "user@host:22"},
+		{"reserved", "if", "if"},
+		{"tilde", "a=~/x", "'a=~/x'"},
+		{"space", "a b", "'a b'"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := shquote.Arg(tt.in); got != tt.want {
+				t.Errorf("Arg(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestQuoteShell checks the quoting against the local /bin/sh.
 func TestQuoteShell(t *testing.T) {
 	t.Parallel()
-	words := []string{"", "plain", "a b", "it's", "$(id)", "`id`", "\\", "a\nb\n", "\xff\xfe", "-e", "*", "~", "!x"}
+	words := []string{"", "plain", "a b", "it's", "$(id)", "`id`", "\\", "a\nb\n", "\xff\xfe", "-e", "*", "~", "!x", "a=~", "x=1", "@:%+,"}
 	for _, w := range words {
 		got := printShell(t, w)
 		if got != w {
@@ -76,10 +103,10 @@ func TestQuoteShell(t *testing.T) {
 	}
 }
 
-// printShell has /bin/sh print Quote(s) and returns what it printed.
+// printShell has /bin/sh print Arg(s) and returns what it printed.
 func printShell(tb testing.TB, s string) string {
 	tb.Helper()
-	script := "printf %s " + shquote.Quote(s)
+	script := "printf %s " + shquote.Arg(s)
 	cmd := exec.CommandContext(tb.Context(), "/bin/sh", "-c", script)
 	out, err := cmd.Output()
 	if err != nil {
@@ -111,7 +138,7 @@ func unquote(s string) (string, bool) {
 			b.WriteByte('\'')
 			i += 2
 		default:
-			if strings.IndexByte(" \t\n$`\"*?[]{}()<>|&;!~=#", c) >= 0 {
+			if strings.IndexByte(" \t\n$`\"*?[]{}()<>|&;!~#", c) >= 0 {
 				return "", false
 			}
 			b.WriteByte(c)

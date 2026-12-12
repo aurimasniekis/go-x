@@ -70,11 +70,11 @@ func Build(spec Spec) []byte {
 	b.WriteString("set --")
 	for _, w := range append([]string{spec.Marker, spec.Dir, strconv.Itoa(len(spec.Unset))}, spec.Unset...) {
 		b.WriteByte(' ')
-		b.WriteString(shquote.Quote(w))
+		b.WriteString(shquote.Arg(w))
 	}
 	for _, w := range spec.Args {
 		b.WriteByte(' ')
-		b.WriteString(shquote.Quote(w))
+		b.WriteString(shquote.Arg(w))
 	}
 	b.WriteByte('\n')
 	for _, kv := range spec.Env {
@@ -82,7 +82,7 @@ func Build(spec Spec) []byte {
 		b.WriteString("export ")
 		b.WriteString(name)
 		b.WriteByte('=')
-		b.WriteString(shquote.Quote(value))
+		b.WriteString(shquote.Arg(value))
 		b.WriteByte('\n')
 	}
 	b.WriteString(Wrapper)
