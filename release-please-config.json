@@ -75,6 +75,9 @@
     "hostexec": {
       "component": "hostexec"
     },
+    "mcpbridge": {
+      "component": "mcpbridge"
+    },
     "ulid": {
       "component": "ulid"
     }
