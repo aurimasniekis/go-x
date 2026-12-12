@@ -7,3 +7,4 @@ summary: "Modules under auth/."
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
 | [auth/password](password/_index.md) | feature | Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap. |
+| [auth/session](session/_index.md) | foundation | Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware. |

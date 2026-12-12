@@ -1,0 +1,278 @@
+[
+  {
+    "name": "root",
+    "input": "/",
+    "deny": [],
+    "ok": true
+  },
+  {
+    "name": "path",
+    "input": "/projects/42",
+    "deny": [],
+    "ok": true
+  },
+  {
+    "name": "query and fragment",
+    "input": "/search?q=a%20b&page=2#results",
+    "deny": [],
+    "ok": true
+  },
+  {
+    "name": "encoded characters",
+    "input": "/files/a%2Bb%C3%A9",
+    "deny": [],
+    "ok": true
+  },
+  {
+    "name": "empty segment inside",
+    "input": "/a//b",
+    "deny": [],
+    "ok": true
+  },
+  {
+    "name": "colon in path",
+    "input": "/a:b",
+    "deny": [],
+    "ok": true
+  },
+  {
+    "name": "dots inside a name",
+    "input": "/v1.2/..hidden/x..",
+    "deny": [],
+    "ok": true
+  },
+  {
+    "name": "empty",
+    "input": "",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "relative",
+    "input": "projects",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "dot relative",
+    "input": "./projects",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "absolute URL",
+    "input": "https://evil.example/",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "javascript scheme",
+    "input": "javascript:alert(1)",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "data scheme",
+    "input": "data:text/html,x",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "protocol-relative",
+    "input": "//evil.example",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "protocol-relative with path",
+    "input": "//evil.example/a",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "triple slash",
+    "input": "///evil.example",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "backslash after slash",
+    "input": "/\\evil.example",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "backslash inside",
+    "input": "/a\\b",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "encoded slash at start",
+    "input": "/%2F%2Fevil.example",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "encoded slash, lowercase",
+    "input": "/%2f/evil.example",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "encoded backslash",
+    "input": "/%5Cevil.example",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "encoded backslash inside",
+    "input": "/a/%5c/b",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "tab",
+    "input": "/\t/evil.example",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "newline",
+    "input": "/a\nLocation: x",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "encoded CR LF",
+    "input": "/a%0d%0aSet-Cookie:x",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "encoded NUL",
+    "input": "/a%00b",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "space",
+    "input": "/a b",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "non-ASCII",
+    "input": "/café",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "dot segment",
+    "input": "/a/./b",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "dot-dot segment",
+    "input": "/a/../b",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "trailing dot-dot",
+    "input": "/a/..",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "encoded dot-dot",
+    "input": "/a/%2e%2e/b",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "mixed encoded dot-dot",
+    "input": "/a/.%2E/b",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "bad escape",
+    "input": "/a%zz",
+    "deny": [],
+    "ok": false
+  },
+  {
+    "name": "userinfo trick",
+    "input": "/@evil.example",
+    "deny": [],
+    "ok": true
+  },
+  {
+    "name": "denied exact",
+    "input": "/login",
+    "deny": [
+      "/login"
+    ],
+    "ok": false
+  },
+  {
+    "name": "denied subpath",
+    "input": "/login/callback",
+    "deny": [
+      "/login"
+    ],
+    "ok": false
+  },
+  {
+    "name": "denied with query",
+    "input": "/logout?all=1",
+    "deny": [
+      "/login",
+      "/logout"
+    ],
+    "ok": false
+  },
+  {
+    "name": "denied case-insensitive",
+    "input": "/LogIn",
+    "deny": [
+      "/login"
+    ],
+    "ok": false
+  },
+  {
+    "name": "denied encoded",
+    "input": "/%6Cogin",
+    "deny": [
+      "/login"
+    ],
+    "ok": false
+  },
+  {
+    "name": "deny with trailing slash",
+    "input": "/login",
+    "deny": [
+      "/login/"
+    ],
+    "ok": false
+  },
+  {
+    "name": "deny prefix is a segment",
+    "input": "/loginhelp",
+    "deny": [
+      "/login"
+    ],
+    "ok": true
+  },
+  {
+    "name": "empty deny entry ignored",
+    "input": "/a",
+    "deny": [
+      "",
+      "/"
+    ],
+    "ok": true
+  }
+]
