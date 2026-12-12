@@ -31,6 +31,11 @@
       "description": "Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries."
     },
     {
+      "name": "keyring",
+      "tier": "foundation",
+      "description": "Versioned AES-256-GCM sealing and HMAC keys separated by purpose: data keys wrapped by a key-encryption key, rotation, retirement and resealing over a pluggable key store."
+    },
+    {
       "name": "mcpbridge",
       "tier": "feature",
       "description": "Serve an MCP Go SDK server in process, one JSON-RPC message at a time: in-process (sdk) MCP servers for claude/headless."
