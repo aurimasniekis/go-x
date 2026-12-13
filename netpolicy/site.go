@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 )
 
 // SameSite reports whether a and b belong to the same site: the same
@@ -23,16 +24,21 @@ import (
 // rule a host that is itself a multi-label public suffix (co.uk) counts as
 // a registrable domain, so pass a list when such hosts are possible.
 //
-// Host names are compared case-insensitively, without a trailing dot. IP
-// literals are the same site only as themselves. A nil URL, an empty
-// host, or a host that is a public suffix itself (under psl) is never the
-// same site as anything but an identical host.
+// Host names are compared case-insensitively for ASCII letters only, and
+// without a trailing dot. A host with any non-ASCII character is never the
+// same site as anything, not even an identical host: Unicode case folding
+// can turn such a name into a different host than the browser resolves, so
+// write internationalized names in their ASCII (punycode, xn--) form. IP
+// literals are the same site only as themselves. A nil URL, an empty host,
+// or a host that is a public suffix itself (under psl) is never the same
+// site as anything but an identical host.
 func SameSite(a, b *url.URL, psl cookiejar.PublicSuffixList) bool {
 	if a == nil || b == nil || !strings.EqualFold(a.Scheme, b.Scheme) {
 		return false
 	}
-	ha, hb := normalizeHost(a.Hostname()), normalizeHost(b.Hostname())
-	if ha == "" || hb == "" {
+	ha, okA := normalizeHost(a.Hostname())
+	hb, okB := normalizeHost(b.Hostname())
+	if !okA || !okB || ha == "" || hb == "" {
 		return false
 	}
 	if ha == hb {
@@ -48,8 +54,17 @@ func SameSite(a, b *url.URL, psl cookiejar.PublicSuffixList) bool {
 	return ra != "" && ra == registrable(hb, psl)
 }
 
-func normalizeHost(h string) string {
-	return strings.TrimSuffix(strings.ToLower(h), ".")
+// normalizeHost lowercases h and drops a trailing dot. It reports false when
+// h has a non-ASCII byte, which SameSite must refuse: strings.ToLower folds
+// Unicode too (U+0130 becomes "i"), so a name that differs from the one a
+// browser resolves could otherwise compare equal.
+func normalizeHost(h string) (string, bool) {
+	for _, r := range h {
+		if r >= utf8.RuneSelf {
+			return "", false
+		}
+	}
+	return strings.TrimSuffix(strings.ToLower(h), "."), true
 }
 
 func isIP(h string) bool {
@@ -66,8 +81,8 @@ func isSubdomain(child, parent string) bool {
 // registrable returns the public suffix of h plus one label, or "" when h
 // is a public suffix itself or psl gives an answer that does not fit h.
 func registrable(h string, psl cookiejar.PublicSuffixList) string {
-	suffix := normalizeHost(psl.PublicSuffix(h))
-	if suffix == "" || suffix == h || !strings.HasSuffix(h, "."+suffix) {
+	suffix, ok := normalizeHost(psl.PublicSuffix(h))
+	if !ok || suffix == "" || suffix == h || !strings.HasSuffix(h, "."+suffix) {
 		return ""
 	}
 	rest := strings.TrimSuffix(h, "."+suffix)
