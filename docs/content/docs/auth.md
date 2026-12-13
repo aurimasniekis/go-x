@@ -8,7 +8,7 @@ The auth modules are small, storage-neutral building blocks. None of them
 is a login system: each does one job, keeps its state in a store your
 application implements, and leaves routing, pages and user records to you.
 This guide shows the glue that turns them into a login system, one flow at
-a time, and the audit vocabulary they share.
+a time, and the audit action names they use (a convention of this guide).
 
 | Module | Owns | Stays yours |
 | ------ | ---- | ----------- |
@@ -23,9 +23,9 @@ a time, and the audit vocabulary they share.
 | [keyring](../modules/keyring/_index.md) | versioned keys: sealing, keyed digests | where the master key lives |
 | [audit](../modules/audit/_index.md) | the event model, recorder and sinks | which actions to record |
 
-Every snippet on this page is compiled against the released module
-versions when this guide is changed, so the names and signatures are
-exact. Each module's own guides cover its details and its threat model;
+The snippets on this page were compiled against the v0.1.0 releases of
+these modules, so the names and signatures matched them when the guide
+was written; check them against the version you use. Each module's own guides cover its details and its threat model;
 this page only shows how they connect.
 
 ## The pieces, wired once
@@ -96,7 +96,7 @@ type App struct {
     Tokens      *token.Manager[Scope]
     OIDC        *oidc.Client
     Providers   map[string]oidc.Provider
-    JIT         oidc.JITRules
+    JIT         oidc.JITRules // who may create an account by signing in
     OAuth       *oauth.Server[Scope]
     Audit       *audit.Recorder
 }
@@ -171,6 +171,11 @@ func NewApp(ctx context.Context, d Deps) (*App, error) {
         Tokens:      tokens,
         OIDC:        oidcClient,
         Providers:   map[string]oidc.Provider{},
+        // The zero JITRules lets anyone with an account at a configured
+        // provider create one here. State your rule: an allowed e-mail
+        // domain (which also requires a verified address), or at least a
+        // verified address.
+        JIT: oidc.JITRules{EmailDomains: []string{"example.com"}},
         OAuth:       authServer,
         Audit:       rec,
     }, nil
@@ -179,7 +184,8 @@ func NewApp(ctx context.Context, d Deps) (*App, error) {
 // clientAddr is the address of the client. Behind a reverse proxy, return
 // the address your trusted proxy setup established, never a header the
 // client can set.
-func clientAddr(r *http.Request) string { return r.RemoteAddr }```
+func clientAddr(r *http.Request) string { return r.RemoteAddr }
+```
 
 Things to notice:
 
@@ -267,7 +273,8 @@ func (a *App) checkPassword(ctx context.Context, remoteAddr, name, pw string) (U
         return User{}, err
     }
     return u, nil
-}```
+}
+```
 
 The login handler turns the result into a session. A user with a second
 factor gets a **limited** session: a real session with a cookie and a CSRF
@@ -318,7 +325,8 @@ func (a *App) Login(w http.ResponseWriter, r *http.Request) {
         return
     }
     http.Redirect(w, r, safeNext(r.PostFormValue("next")), http.StatusSeeOther)
-}```
+}
+```
 
 The audit helper used here and below fills the actor and target; the
 recorder adds the time, ID and request metadata (see
@@ -361,9 +369,15 @@ func (a *App) checkSecondFactor(ctx context.Context, remoteAddr, userID, code st
     defer cancel()
 
     u, found, err := a.Users.ByID(ctx, userID)
-    if err != nil || !found || u.TOTPSealed == nil {
-        _ = attempt.Succeed(rctx)
-        return "", errors.Join(err, errBadCode)
+    if err != nil {
+        _ = attempt.Succeed(rctx) // our failure, not a guess
+        return "", err            // a store failure: the caller answers 5xx
+    }
+    if !found || u.TOTPSealed == nil {
+        if err := attempt.Fail(rctx); err != nil {
+            return "", err
+        }
+        return "", errBadCode
     }
 
     // The secret is sealed with the user's ID as additional data, so a
@@ -429,7 +443,8 @@ func (a *App) VerifyMFA(w http.ResponseWriter, r *http.Request) {
         a.audit(ctx, ActionRecoveryCodeUse, audit.OutcomeSuccess, "", audit.Actor{Kind: audit.KindUser, ID: s.UserID}, audit.Target{Kind: "user", ID: s.UserID})
     }
     http.Redirect(w, r, "/", http.StatusSeeOther)
-}```
+}
+```
 
 Enrollment is the other half: [TOTP enrollment](../modules/auth/otp/totp.md)
 shows how to generate and seal the secret, and
@@ -440,40 +455,75 @@ store them. Both guides assume the sealing shown here.
 
 The session middleware loads the session, refuses unsafe requests that are
 not provably same-origin, and checks the CSRF token. A limited session may
-reach only the second-factor and sign-out routes:
+reach only the second-factor and sign-out routes, which is why
+`requireSession` refuses limited sessions and the two routes that accept
+them are named separately:
 
 ```go
-// limitedOK lets a limited session through to the second-factor routes only.
-func limitedOK(next http.Handler) http.Handler {
+// requireSession admits full sessions only. A signed-out visitor is sent
+// to the login page, a limited session (password proved, second factor
+// not yet) to the second-factor page. Guard every route with it unless the
+// route is one of the few that must accept a limited session.
+func requireSession(next http.Handler) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        if s, ok := session.FromContext(r.Context()); ok && s.Limited {
-            http.Error(w, "second factor required", http.StatusForbidden)
-            return
+        s, ok := session.FromContext(r.Context())
+        switch {
+        case !ok:
+            http.Redirect(w, r, "/login", http.StatusSeeOther)
+        case s.Limited:
+            http.Redirect(w, r, "/login/mfa", http.StatusSeeOther)
+        default:
+            next.ServeHTTP(w, r.WithContext(withActor(r.Context(), s)))
         }
-        next.ServeHTTP(w, r)
     })
 }
 
-// requireSession answers 401 unless the request has a session.
-func requireSession(next http.Handler) http.Handler {
+// requireAnySession also admits a limited session. Use it only for the
+// second-factor page and for signing out, never for anything that shows
+// or changes data.
+func requireAnySession(next http.Handler) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
         s, ok := session.FromContext(r.Context())
         if !ok {
             http.Redirect(w, r, "/login", http.StatusSeeOther)
             return
         }
-        // Record the acting user for every audit event of this request.
-        ctx := audit.WithActor(r.Context(), audit.Actor{Kind: audit.KindUser, ID: s.UserID})
-        next.ServeHTTP(w, r.WithContext(ctx))
+        next.ServeHTTP(w, r.WithContext(withActor(r.Context(), s)))
     })
+}
+
+// withActor records the acting user for every audit event of the request.
+func withActor(ctx context.Context, s session.Session) context.Context {
+    return audit.WithActor(ctx, audit.Actor{Kind: audit.KindUser, ID: s.UserID})
+}
+
+// Logout ends the session and clears the cookie. A limited session may
+// sign out too.
+func (a *App) Logout(w http.ResponseWriter, r *http.Request) {
+    if tok, ok := a.Cookie.Value(r); ok {
+        if err := a.Sessions.Revoke(r.Context(), tok, ""); err != nil {
+            http.Error(w, "unavailable", http.StatusServiceUnavailable)
+            return
+        }
+    }
+    http.SetCookie(w, a.Cookie.Clear())
+    http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
 func (a *App) Routes() http.Handler {
     browser := http.NewServeMux()
     browser.HandleFunc("POST /login", a.Login)
-    browser.Handle("POST /login/mfa", requireSession(http.HandlerFunc(a.VerifyMFA)))
-    browser.Handle("GET /settings", requireSession(limitedOK(http.HandlerFunc(a.settings))))
-    // ... the other routes of the application
+    // The only routes a limited session may reach:
+    browser.Handle("POST /login/mfa", requireAnySession(http.HandlerFunc(a.VerifyMFA)))
+    browser.Handle("POST /logout", requireAnySession(http.HandlerFunc(a.Logout)))
+    // Step-up pages, see the next section. Both need a full session.
+    browser.Handle("POST /reauth", requireSession(http.HandlerFunc(a.Reauth)))
+    browser.Handle("POST /reauth/mfa", requireSession(http.HandlerFunc(a.ReauthMFA)))
+    browser.Handle("GET /auth/oidc/{provider}/reauth", requireSession(http.HandlerFunc(a.OIDCReauth)))
+    browser.Handle("GET /auth/oidc/{provider}/link", requireSession(a.RequireRecent(false, http.HandlerFunc(a.OIDCLink))))
+    // Everything else is a full-session route:
+    browser.Handle("GET /settings", requireSession(http.HandlerFunc(a.settings)))
+    // ... the other routes of the application, each behind requireSession
 
     mux := http.NewServeMux()
     // Browser routes: sessions, same-origin checks and CSRF.
@@ -493,7 +543,8 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
     // Put the CSRF token in the page; scripts send it back in the
     // X-CSRF-Token header. It is derived from the session's own secret.
     fmt.Fprintf(w, "csrf=%s", a.Sessions.CSRFToken(s))
-}```
+}
+```
 
 Bearer clients send no cookies and no `Origin` header, so keep them out of
 the session middleware. The two kinds of caller never share a handler, and
@@ -520,12 +571,16 @@ func (a *App) RequireRecent(needMFA bool, next http.Handler) http.Handler {
             return
         }
         back := url.QueryEscape(r.URL.RequestURI())
+        if s.Limited { // password-only proof never counts, and re-entering it cannot help
+            http.Redirect(w, r, "/login/mfa", http.StatusSeeOther)
+            return
+        }
         switch err := a.Sessions.RequireRecent(s, needMFA); {
         case err == nil:
             next.ServeHTTP(w, r)
         case errors.Is(err, session.ErrMFARequired):
             http.Redirect(w, r, "/reauth/mfa?next="+back, http.StatusSeeOther)
-        default: // session.ErrReauthRequired, also for a limited session
+        default: // session.ErrReauthRequired
             http.Redirect(w, r, "/reauth?next="+back, http.StatusSeeOther)
         }
     })
@@ -535,17 +590,31 @@ func (a *App) RequireRecent(needMFA bool, next http.Handler) http.Handler {
 // Reauthenticated set, which restarts the absolute lifetime and AuthAt.
 func (a *App) Reauth(w http.ResponseWriter, r *http.Request) {
     ctx := r.Context()
-    s, _ := session.FromContext(ctx)
-    tok, _ := a.Cookie.Value(r)
+    s, ok := session.FromContext(ctx)
+    tok, hasCookie := a.Cookie.Value(r)
+    if !ok || !hasCookie || s.Limited {
+        http.Error(w, "forbidden", http.StatusForbidden)
+        return
+    }
     u, found, err := a.Users.ByID(ctx, s.UserID)
     if err != nil || !found {
         http.Error(w, "unavailable", http.StatusServiceUnavailable)
         return
     }
     // The same throttled check as login, for the signed-in user.
-    if _, err := a.checkPassword(ctx, clientAddr(r), u.Name, r.PostFormValue("password")); err != nil {
+    _, err = a.checkPassword(ctx, clientAddr(r), u.Name, r.PostFormValue("password"))
+    var throttled *throttledError
+    switch {
+    case errors.As(err, &throttled):
+        w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(throttled.RetryAfter.Seconds()))))
+        http.Error(w, "too many attempts", http.StatusTooManyRequests)
+        return
+    case errors.Is(err, errBadLogin):
         a.audit(ctx, ActionUserReauth, audit.OutcomeFailure, "invalid_credentials", audit.Actor{Kind: audit.KindUser, ID: u.ID}, audit.Target{Kind: "session", ID: s.ID})
         http.Error(w, "re-authentication failed", http.StatusUnauthorized)
+        return
+    case err != nil:
+        http.Error(w, "unavailable", http.StatusServiceUnavailable)
         return
     }
     newTok, s, err := a.Sessions.Rotate(ctx, tok, session.RotateInput{Reauthenticated: true})
@@ -561,11 +630,25 @@ func (a *App) Reauth(w http.ResponseWriter, r *http.Request) {
 // ReauthMFA asks for a fresh second factor (a TOTP or recovery code).
 func (a *App) ReauthMFA(w http.ResponseWriter, r *http.Request) {
     ctx := r.Context()
-    s, _ := session.FromContext(ctx)
-    tok, _ := a.Cookie.Value(r)
-    if _, err := a.checkSecondFactor(ctx, clientAddr(r), s.UserID, r.PostFormValue("code")); err != nil {
+    s, ok := session.FromContext(ctx)
+    tok, hasCookie := a.Cookie.Value(r)
+    if !ok || !hasCookie || s.Limited {
+        http.Error(w, "forbidden", http.StatusForbidden)
+        return
+    }
+    _, err := a.checkSecondFactor(ctx, clientAddr(r), s.UserID, r.PostFormValue("code"))
+    var throttled *throttledError
+    switch {
+    case errors.As(err, &throttled):
+        w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(throttled.RetryAfter.Seconds()))))
+        http.Error(w, "too many attempts", http.StatusTooManyRequests)
+        return
+    case errors.Is(err, errBadCode):
         a.audit(ctx, ActionMFAVerify, audit.OutcomeFailure, "invalid_code", audit.Actor{Kind: audit.KindUser, ID: s.UserID}, audit.Target{Kind: "session", ID: s.ID})
         http.Error(w, "invalid code", http.StatusUnauthorized)
+        return
+    case err != nil:
+        http.Error(w, "unavailable", http.StatusServiceUnavailable)
         return
     }
     newTok, s, err := a.Sessions.Rotate(ctx, tok, session.RotateInput{MFA: true})
@@ -576,7 +659,8 @@ func (a *App) ReauthMFA(w http.ResponseWriter, r *http.Request) {
     http.SetCookie(w, a.Cookie.New(newTok))
     a.audit(ctx, ActionMFAVerify, audit.OutcomeSuccess, "", audit.Actor{Kind: audit.KindUser, ID: s.UserID}, audit.Target{Kind: "session", ID: s.ID})
     http.Redirect(w, r, safeNext(r.FormValue("next")), http.StatusSeeOther)
-}```
+}
+```
 
 Then guard what matters:
 
@@ -586,7 +670,8 @@ func (a *App) sensitiveRoutes(mux *http.ServeMux) {
     mux.Handle("GET /settings/tokens", a.RequireRecent(false, http.HandlerFunc(a.tokenList)))
     // ... creating one also needs the second factor.
     mux.Handle("POST /settings/tokens", a.RequireRecent(true, http.HandlerFunc(a.tokenCreate)))
-}```
+}
+```
 
 `safeNext` keeps a redirect target on this site. `session.SafeRedirect` returns `"/"` for anything that is not a local path: an absolute URL, a protocol-relative `//host`, or a page you name, such as `/login`. Never redirect to a value taken from the request without it. Define it once:
 
@@ -594,7 +679,8 @@ func (a *App) sensitiveRoutes(mux *http.ServeMux) {
 func safeNext(next string) string {
     target, _ := session.SafeRedirect(next, "/login", "/logout")
     return target
-}```
+}
+```
 
 [Second factors and step-up](../modules/auth/session/step-up.md) covers
 the model in more depth.
@@ -634,7 +720,8 @@ func (a *App) tokenList(w http.ResponseWriter, r *http.Request) {
     for _, rec := range recs {
         fmt.Fprintf(w, "%s %s %s\n", rec.ID, rec.Name, rec.Hint)
     }
-}```
+}
+```
 
 Authenticating a request is one call. Every refusal is the same
 `token.ErrInvalid` (the reason goes to the audit hook), and a store error
@@ -660,7 +747,7 @@ func (a *App) APIAuth(next http.Handler) http.Handler {
             http.Error(w, "unauthorized", http.StatusUnauthorized)
             return
         }
-        addr, _ := netip.ParseAddrPort(r.RemoteAddr) // a zero Addr skips CIDR checks only for tokens without CIDRs
+        addr, _ := netip.ParseAddrPort(clientAddr(r)) // a zero Addr skips CIDR checks only for tokens without CIDRs
         rec, err := a.Tokens.Authenticate(ctx, raw, addr.Addr())
         switch {
         case errors.Is(err, token.ErrInvalid):
@@ -680,7 +767,8 @@ func (a *App) APIAuth(next http.Handler) http.Handler {
 func (a *App) api(w http.ResponseWriter, r *http.Request) {
     rec := r.Context().Value(principalKey{}).(token.Record[Scope])
     fmt.Fprintf(w, "hello %s with %v", rec.OwnerID, rec.Scope.Perms)
-}```
+}
+```
 
 The token's scope is yours to interpret: check it in the handler. See
 [Issuing tokens](../modules/auth/token/issuing.md) for parent and child
@@ -715,7 +803,8 @@ func internalIdP(states oidc.StateStore, redirect string) *oidc.Client {
         oidc.WithNetPolicy(netpolicy.Policy{
             AllowPrefixes: []netip.Prefix{netip.MustParsePrefix("192.0.2.20/32")},
         }))
-}```
+}
+```
 
 Starting a flow sets the binding cookie and redirects:
 
@@ -766,7 +855,8 @@ func (a *App) OIDCLink(w http.ResponseWriter, r *http.Request) {
 func (a *App) OIDCReauth(w http.ResponseWriter, r *http.Request) {
     s, _ := session.FromContext(r.Context())
     a.oidcStart(w, r, oidc.StartInput{Purpose: "reauth", UserID: s.UserID, SessionID: s.ID, Reauth: true, ReturnTo: r.FormValue("next")})
-}```
+}
+```
 
 One callback finishes all three. The result's `UserID` and `SessionID` are
 what `Start` was given: compare them with the **current** session, or an
@@ -835,11 +925,25 @@ func (a *App) oidcLogin(w http.ResponseWriter, r *http.Request, res *oidc.Result
         }
         a.audit(ctx, ActionUserCreate, audit.OutcomeSuccess, "", audit.Actor{Kind: audit.KindUser, ID: userID}, audit.Target{Kind: "user", ID: userID})
     }
+    // The provider's amr is only as good as the provider: trust it only if
+    // you decided to. Otherwise a user with a local second factor must
+    // still pass it, so they get a limited session.
+    providerMFA := trustProviderAMR && slices.Contains(res.Claims.AMR, "mfa")
+    u, found, err := a.Users.ByID(ctx, userID)
+    if err != nil || !found {
+        http.Error(w, "unavailable", http.StatusServiceUnavailable)
+        return
+    }
+    // A browser that still holds an old session must not keep it.
+    if old, ok := a.Cookie.Value(r); ok {
+        _ = a.Sessions.Revoke(ctx, old, "replaced by login")
+    }
     tok, s, err := a.Sessions.Create(ctx, session.CreateInput{
         UserID:    userID,
         Method:    "oidc",
         Provider:  res.Claims.Issuer,
-        MFA:       slices.Contains(res.Claims.AMR, "mfa"), // only if you trust this provider's amr
+        MFA:       providerMFA,
+        Limited:   u.TOTPSealed != nil && !providerMFA,
         IP:        clientAddr(r),
         UserAgent: r.UserAgent(),
     })
@@ -849,8 +953,16 @@ func (a *App) oidcLogin(w http.ResponseWriter, r *http.Request, res *oidc.Result
     }
     http.SetCookie(w, a.Cookie.New(tok))
     a.audit(ctx, ActionUserLogin, audit.OutcomeSuccess, "", audit.Actor{Kind: audit.KindUser, ID: userID}, audit.Target{Kind: "session", ID: s.ID})
+    if s.Limited {
+        http.Redirect(w, r, "/login/mfa", http.StatusSeeOther)
+        return
+    }
     http.Redirect(w, r, res.ReturnTo, http.StatusSeeOther) // already reduced to a local path
 }
+
+// trustProviderAMR says whether you accept the identity providers' own
+// multi-factor claim as your second factor. Decide it per provider.
+const trustProviderAMR = false
 
 // oidcBound finishes a link or re-authentication flow for the session that
 // started it.
@@ -884,7 +996,8 @@ func (a *App) oidcBound(w http.ResponseWriter, r *http.Request, res *oidc.Result
     http.SetCookie(w, a.Cookie.New(newTok))
     a.audit(ctx, action, audit.OutcomeSuccess, "", audit.Actor{Kind: audit.KindUser, ID: s.UserID}, audit.Target{Kind: "identity", ID: res.Claims.Issuer})
     http.Redirect(w, r, res.ReturnTo, http.StatusSeeOther)
-}```
+}
+```
 
 Details worth keeping:
 
@@ -895,8 +1008,9 @@ Details worth keeping:
 - Guard the `link` route with `RequireRecent(false, ...)`: linking an
   identity is a privilege change.
 - The provider's own multi-factor claim (`amr`) is only as good as the
-  provider. If you do not trust it, create the session without `MFA` and
-  ask for a local second factor.
+  provider. The snippet above does not trust it
+  (`trustProviderAMR`): a user with a local second factor gets a limited
+  session and passes `/login/mfa` as after a password.
 - Tests do not need a network: [Testing](../modules/auth/oidc/testing.md)
   describes the in-process identity provider in `oidctest`.
 
@@ -952,8 +1066,13 @@ func (a *App) ConsentPage(w http.ResponseWriter, r *http.Request) {
     }
     s, _ := session.FromContext(r.Context())
     // Show the redirect host first: it is what identifies the client. The
-    // name is text from the client, so escape it.
-    fmt.Fprintf(w, "%s (%s) wants %d scope(s). csrf=%s", html.EscapeString(req.ClientName), req.RedirectURI, len(req.Scopes), a.Sessions.CSRFToken(s))
+    // name and the URI are text from the client, so escape both (with
+    // html/template, which does it for you, in a real page).
+    host := req.RedirectURI
+    if u, err := url.Parse(req.RedirectURI); err == nil && u.Host != "" {
+        host = u.Host
+    }
+    fmt.Fprintf(w, "%s (called %s) wants %d scope(s). csrf=%s", html.EscapeString(host), html.EscapeString(req.ClientName), len(req.Scopes), a.Sessions.CSRFToken(s))
 }
 
 // ConsentDecide records the decision. The user ID comes from the session,
@@ -971,17 +1090,21 @@ func (a *App) ConsentDecide(w http.ResponseWriter, r *http.Request) {
         return
     }
     http.Redirect(w, r, redirect, http.StatusSeeOther) // back to the client with a 60-second code
-}```
+}
+```
 
 Mount the consent routes in the browser mux with step-up, so that an
 approval needs a recent login:
 
 ```go
 func (a *App) consentRoutes(browser *http.ServeMux) {
+    // Authorize needs no session: it only parks the request. The consent
+    // routes below need one.
     browser.Handle("GET /oauth/authorize", http.HandlerFunc(a.Authorize))
     browser.Handle("GET /oauth/consent", requireSession(a.RequireRecent(false, http.HandlerFunc(a.ConsentPage))))
     browser.Handle("POST /oauth/consent", requireSession(a.RequireRecent(false, http.HandlerFunc(a.ConsentDecide))))
-}```
+}
+```
 
 The MCP endpoint accepts both credentials, so it routes on the token
 prefix, which is why the two formats differ (`acme_pat_` and `acme_at_`).
@@ -991,6 +1114,13 @@ points the client at the resource metadata:
 ```go
 func (a *App) mcp(w http.ResponseWriter, r *http.Request) {
     ctx := r.Context()
+    // The same flood limit for both credentials; the token path below
+    // applies it again inside APIAuth under its own key.
+    if ok, wait := a.Flood.Allow("mcp:" + ratelimit.IPKey(clientAddr(r))); !ok {
+        w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+        http.Error(w, "too many requests", http.StatusTooManyRequests)
+        return
+    }
     raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
     if !ok {
         w.Header().Set("WWW-Authenticate", a.OAuth.Challenge())
@@ -1014,7 +1144,8 @@ func (a *App) mcp(w http.ResponseWriter, r *http.Request) {
             fmt.Fprintf(w, "mcp as %s with %v", g.UserID, g.Scope.Perms)
         }
     }
-}```
+}
+```
 
 Defaults worth knowing before you open it to the world: authorization
 codes live 60 seconds; presenting a used refresh token revokes the whole
@@ -1032,8 +1163,10 @@ revoke grants from their settings page with `Grants` and `RevokeGrant`.
 
 ## The shared audit catalogue
 
-Every module reports through a hook, and each hook has its own event type.
-Converting them all to one vocabulary, with one recorder, is what makes
+Every module reports through a hook, and each hook has its own event type
+(`session.EventCreated` and so on). The action names below
+are **this guide's convention**, not something the modules emit: only the
+six `keyring.*` names come from a module. Converting them all to one vocabulary, with one recorder, is what makes
 the audit trail searchable: one list of action names, always
 `noun.verb` in lowercase, with the outcome carried by the outcome field
 rather than in the name. Keep the names in one place:
@@ -1077,7 +1210,8 @@ const (
 // audit records an event the application itself decided on.
 func (a *App) audit(ctx context.Context, action string, outcome audit.Outcome, reason string, actor audit.Actor, target audit.Target) {
     a.Audit.Emit(ctx, audit.Event{Action: action, Outcome: outcome, Reason: reason, Actor: actor, Target: target})
-}```
+}
+```
 
 The three adapters turn the modules' events into catalogue entries. They
 are small on purpose: the modules already keep tokens, codes and digests
@@ -1173,7 +1307,8 @@ func oauthAudit(rec *audit.Recorder) func(context.Context, oauth.Event) {
         }
         rec.Emit(ctx, ev)
     }
-}```
+}
+```
 
 Put the request's context to work: a small middleware at the front of the
 whole application calls `audit.WithMeta` with the request ID, the client
