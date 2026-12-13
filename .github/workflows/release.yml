@@ -17,7 +17,7 @@ env:
 jobs:
   release-please:
     name: release-please
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.IONRIFT_OFF == 'true' && 'ubuntu-24.04' || 'ionrift-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     permissions:
       contents: write
@@ -48,7 +48,7 @@ jobs:
     name: verify
     needs: release-please
     if: needs.release-please.outputs.releases-created == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.IONRIFT_OFF == 'true' && 'ubuntu-24.04' || 'ionrift-2vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     permissions:
       contents: read

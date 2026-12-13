@@ -12,7 +12,7 @@ permissions: read-all
 jobs:
   analysis:
     name: scorecard
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.IONRIFT_OFF == 'true' && 'ubuntu-24.04' || 'ionrift-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     permissions:
       security-events: write # upload SARIF to code scanning

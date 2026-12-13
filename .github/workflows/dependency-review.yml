@@ -8,7 +8,7 @@ permissions: {}
 jobs:
   review:
     name: dependency-review
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.IONRIFT_OFF == 'true' && 'ubuntu-24.04' || 'ionrift-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     permissions:
       contents: read
