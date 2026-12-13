@@ -102,12 +102,22 @@ env := hooks.Env{
     },
 }
 
-in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
-var out bytes.Buffer
-if err := hooks.RelayMCP(context.Background(), env, "tools", in, &out); err != nil {
+// The client keeps stdin open until it has its answer, as real clients do.
+inR, inW := io.Pipe()
+outR, outW := io.Pipe()
+done := make(chan error, 1)
+go func() {
+    err := hooks.RelayMCP(context.Background(), env, "tools", inR, outW)
+    _ = outW.Close()
+    done <- err
+}()
+_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n")
+reply, _ := bufio.NewReader(outR).ReadString('\n')
+_ = inW.Close()
+if err := <-done; err != nil {
     panic(err)
 }
-fmt.Print(out.String())
+fmt.Print(reply)
 ```
 
 Output:
