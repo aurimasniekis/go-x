@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -244,11 +245,16 @@ func WithToolFilter(f ToolFilter) Option {
 // WithClassTraits declares how a custom [Class] shows up in MCP, so tools
 // of that class can be served. It may be given more than once. [New]
 // returns an error wrapping [ErrInvalidOption] when class is not
-// [Class.Valid] or is one of the predefined classes.
+// [Class.Valid], is one of the predefined classes, or t is both ReadOnly
+// and Destructive.
 func WithClassTraits(class Class, t ClassTraits) Option {
 	return func(c *config) {
 		if _, builtin := predefined(class); builtin || !class.Valid() {
 			c.optErr = fmt.Errorf("%w: cannot declare the class %q", ErrInvalidOption, class)
+			return
+		}
+		if t.ReadOnly && t.Destructive {
+			c.optErr = fmt.Errorf("%w: the class %q is both ReadOnly and Destructive", ErrInvalidOption, class)
 			return
 		}
 		if c.traits == nil {
@@ -331,6 +337,11 @@ func New(impl *mcp.Implementation, tools []Tool, d Dispatcher, opts ...Option) (
 	}
 
 	so := &mcp.ServerOptions{Instructions: c.instructions, Logger: c.logger}
+	if c.filter != nil {
+		// One page: a next-page cursor encodes the last tool name of the
+		// page, which would leak the name of a tool the filter hides.
+		so.PageSize = math.MaxInt32 // not MaxInt: the SDK adds to it
+	}
 	s.mcp = mcp.NewServer(impl, so)
 	s.byName = make(map[string]*boundTool, len(bound))
 	for _, b := range bound {

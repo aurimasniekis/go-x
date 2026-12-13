@@ -49,6 +49,12 @@ preset plus tools named one by one. `Server.ToolsFor(ctx)` returns what a
 caller is offered, for docs and tests. A filter narrows the list; it is not
 authorization, which stays the API's.
 
+A filter that panics is recovered and logged (with `WithLogger`), and hides
+the tool: it fails closed. With a filter set the server lists tools in one
+page, so a pagination cursor never names a tool the caller cannot see. A call
+the filter rejects never reaches the `CallInfo` observer, so audit rejected
+calls in the filter itself if you need them.
+
 ## Approval for dangerous tools
 
 Set `Tool.ApprovalRequired` and give the server a `WithApprover`. After the
@@ -61,6 +67,11 @@ arguments are validated and before the API is called, the approver returns an
 | `ApprovalRefuse` | tool error `approval_refused` | `refused` |
 | `ApprovalHold` | tool error `approval_required`, with your message and details (a request id, a URL) | `held` |
 
+The zero `Approval` allows the call, so when the approver cannot decide (a
+failed lookup, a canceled context) it must return `ApprovalRefuse` or
+`ApprovalHold`, never the zero value. An approver that panics is recovered,
+logged and refuses the call.
+
 A tool that needs approval on a server with no approver is refused
 (`approval_required`): it fails closed. Tools show "Needs approval before it
 runs." and `_meta` `mcpserver/approval_required`. A held call is the way to
@@ -71,8 +82,11 @@ details, and allow the retry once it is approved.
 
 `HandlerOptions.MinProtocolVersion` (for example `"2025-06-18"`) refuses a
 request whose `Mcp-Protocol-Version` header is older, or not a date, with 400
-and a message naming the floor. Requests without the header pass, as the
-initialize request has none.
+and a message naming the floor. A request without the header counts as
+`2025-03-26`, as the MCP specification says, so with a newer floor it is
+refused too; only the initialize request, which has no header, passes. The
+floor must be a `YYYY-MM-DD` date: `NewHandler` and `Server.Handler` panic
+on anything else, so a typo fails at startup.
 
 ## Result size cap
 

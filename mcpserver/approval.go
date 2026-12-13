@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -53,9 +54,25 @@ type Approval struct {
 // may run. It is consulted after the arguments are validated and before
 // the API is called, never for other tools. It runs on the call's
 // goroutine, so it should return quickly (hold a call rather than block on
-// a person), and it may be called concurrently. It must not panic: the SDK
-// does not recover handlers.
+// a person), and it may be called concurrently. A panic is recovered, logged
+// and refuses the call. On an error (a failed lookup, a canceled context)
+// return ApprovalRefuse or ApprovalHold: the zero Approval allows the call.
 type Approver func(ctx context.Context, r ApprovalRequest) Approval
+
+// consult calls the approver and contains a panic: the call is refused
+// (ok is false) and the panic is logged, so one faulty approver cannot
+// take the process down.
+func (s *Server) consult(ctx context.Context, r ApprovalRequest) (a Approval, ok bool) {
+	defer func() {
+		if p := recover(); p != nil {
+			if s.c.logger != nil {
+				s.c.logger.ErrorContext(ctx, "mcpserver: approver panicked; the call is refused", "tool", r.Tool.Name, "panic", fmt.Sprint(p))
+			}
+			a, ok = Approval{}, false
+		}
+	}()
+	return s.c.approver(ctx, r), true
+}
 
 // approve consults the approver for b. It returns the tool result that
 // ends the call, or nil when the call may run.
@@ -67,7 +84,11 @@ func (s *Server) approve(ctx context.Context, b *boundTool, req *mcp.CallToolReq
 		info.Outcome = OutcomeRefused
 		return ErrorResult(CodeApprovalRequired, "this tool needs approval and the server has no approver, so it cannot run", nil)
 	}
-	a := s.c.approver(ctx, ApprovalRequest{Tool: b.Tool, Arguments: raw, Request: req})
+	a, ok := s.consult(ctx, ApprovalRequest{Tool: b.Tool, Arguments: raw, Request: req})
+	if !ok {
+		info.Outcome = OutcomeRefused
+		return ErrorResult(CodeApprovalRefused, "this call was refused", nil)
+	}
 	switch a.Verdict {
 	case ApprovalAllow:
 		return nil

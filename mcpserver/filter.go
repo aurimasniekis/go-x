@@ -17,7 +17,8 @@ import (
 //
 // A filter narrows what the model is offered; it is not authorization (the
 // API still checks every call) and it must not panic. It must be safe for
-// concurrent use and fast. The Tool is shared: do not modify it.
+// concurrent use and fast. The Tool is shared: do not modify it. A panic is
+// recovered and logged, and hides the tool.
 type ToolFilter func(ctx context.Context, t Tool) bool
 
 // AllowClasses returns a filter that accepts the tools of the given
@@ -57,13 +58,28 @@ func (s *Server) ToolsFor(ctx context.Context) []Tool {
 	if s.c.filter == nil {
 		return all
 	}
-	return slices.DeleteFunc(all, func(t Tool) bool { return !s.c.filter(ctx, t) })
+	return slices.DeleteFunc(all, func(t Tool) bool { return !s.allow(ctx, t) })
+}
+
+// allow applies the filter to t, and hides t when the filter panics (the
+// panic is logged), so a faulty filter fails closed instead of taking the
+// process down.
+func (s *Server) allow(ctx context.Context, t Tool) (ok bool) {
+	defer func() {
+		if p := recover(); p != nil {
+			if s.c.logger != nil {
+				s.c.logger.ErrorContext(ctx, "mcpserver: tool filter panicked; the tool is hidden", "tool", t.Name, "panic", fmt.Sprint(p))
+			}
+			ok = false
+		}
+	}()
+	return s.c.filter(ctx, t)
 }
 
 // visible reports whether the filter lets the caller see the tool name.
 func (s *Server) visible(ctx context.Context, name string) bool {
 	b, ok := s.byName[name]
-	return ok && s.c.filter(ctx, b.Tool)
+	return ok && s.allow(ctx, b.Tool)
 }
 
 // filterMiddleware applies the filter to tools/list and tools/call.

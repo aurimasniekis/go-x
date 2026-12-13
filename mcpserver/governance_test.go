@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -207,6 +209,11 @@ func rpc(method, params string) string {
 	return `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":` + params + `}`
 }
 
+type callCase struct {
+	tool string
+	ok   bool
+}
+
 func TestToolFilterPerPrincipal(t *testing.T) {
 	t.Parallel()
 	s, api := newGov(t, mcpserver.WithToolFilter(principalFilter))
@@ -231,21 +238,28 @@ func TestToolFilterPerPrincipal(t *testing.T) {
 	tests := []struct {
 		principal string
 		want      []string
-		callable  map[string]bool
+		callable  []callCase
 	}{
-		{"admin", []string{"get_a", "get_secret", "put_a", "wipe"}, map[string]bool{"get_a": true, "put_a": true}},
-		{"reader", []string{"get_a"}, map[string]bool{"get_a": true, "put_a": false, "get_secret": false}},
-		{"nobody", nil, map[string]bool{"get_a": false}},
+		{"admin", []string{"get_a", "get_secret", "put_a", "wipe"}, []callCase{{"get_a", true}, {"put_a", true}}},
+		{"reader", []string{"get_a"}, []callCase{{"get_a", true}, {"put_a", false}, {"get_secret", false}}},
+		{"nobody", nil, []callCase{{"get_a", false}}},
 	}
 	for _, tc := range tests {
 		if got := listed(tc.principal); !slices.Equal(got, tc.want) {
 			t.Errorf("%s lists %v, want %v", tc.principal, got, tc.want)
 		}
-		for tool, ok := range tc.callable {
-			w := post(h, rpc("tools/call", `{"name":"`+tool+`","arguments":{}}`), as(tc.principal))
+		for _, c := range tc.callable {
+			w := post(h, rpc("tools/call", `{"name":"`+c.tool+`","arguments":{}}`), as(tc.principal))
 			hidden := strings.Contains(w.Body.String(), "unknown tool")
-			if hidden == ok {
-				t.Errorf("%s calls %s: callable=%v, answer %s", tc.principal, tool, !hidden, w.Body)
+			if hidden == c.ok {
+				t.Errorf("%s calls %s: callable=%v, answer %s", tc.principal, c.tool, !hidden, w.Body)
+			}
+			if !c.ok {
+				// A hidden tool answers exactly like a name that does not exist.
+				missing := post(h, rpc("tools/call", `{"name":"nonexistent_tool","arguments":{}}`), as(tc.principal))
+				if got, want := strings.ReplaceAll(w.Body.String(), c.tool, "X"), strings.ReplaceAll(missing.Body.String(), "nonexistent_tool", "X"); got != want {
+					t.Errorf("%s calls hidden %s: %s, unlike an unknown tool: %s", tc.principal, c.tool, got, want)
+				}
 			}
 		}
 		ctx := context.WithValue(t.Context(), principalKey{}, tc.principal)
@@ -396,7 +410,8 @@ func TestMinProtocolVersion(t *testing.T) {
 		status              int
 	}{
 		{"no floor", "", "2024-11-05", http.StatusOK},
-		{"no header", "2025-06-18", "", http.StatusOK},
+		{"no header is 2025-03-26", "2025-06-18", "", http.StatusBadRequest},
+		{"no header meets an old floor", "2025-03-26", "", http.StatusOK},
 		{"equal", "2025-06-18", "2025-06-18", http.StatusOK},
 		{"newer", "2025-06-18", "2025-11-25", http.StatusOK},
 		{"older", "2025-06-18", "2025-03-26", http.StatusBadRequest},
@@ -420,5 +435,98 @@ func TestMinProtocolVersion(t *testing.T) {
 				t.Errorf("body = %s", w.Body)
 			}
 		})
+	}
+}
+
+func TestMinProtocolVersionInitialize(t *testing.T) {
+	t.Parallel()
+	s, _ := newGov(t)
+	h := s.Handler(mcpserver.HandlerOptions{AllowUnauthenticated: true, MinProtocolVersion: "2025-06-18"})
+	init := rpc("initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"c","version":"1"}}`)
+	if w := post(h, init, nil); w.Code != http.StatusOK {
+		t.Errorf("initialize without the header: status %d: %s", w.Code, w.Body)
+	}
+	for name, body := range map[string]string{"not json": "nope", "other method": rpc("tools/list", "{}")} {
+		if w := post(h, body, nil); w.Code != http.StatusBadRequest {
+			t.Errorf("%s without the header: status %d, want 400", name, w.Code)
+		}
+	}
+	big := mcpserver.NewHandler(s.MCP(), mcpserver.HandlerOptions{AllowUnauthenticated: true, MinProtocolVersion: "2025-06-18", MaxRequestBytes: 10})
+	if w := post(big, init, nil); w.Code == http.StatusOK {
+		t.Errorf("an oversized initialize without the header passed")
+	}
+}
+
+func TestMinProtocolVersionInvalid(t *testing.T) {
+	t.Parallel()
+	for _, floor := range []string{"2025-6-18", "latest", "2025-06-18T00:00"} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("floor %q did not panic", floor)
+				}
+			}()
+			s, _ := newGov(t)
+			s.Handler(mcpserver.HandlerOptions{AllowUnauthenticated: true, MinProtocolVersion: floor})
+		}()
+	}
+}
+
+func TestPanicsFailClosed(t *testing.T) {
+	t.Parallel()
+	boom := func(context.Context, mcpserver.ApprovalRequest) mcpserver.Approval { panic("boom") }
+	s, api := newGov(t, mcpserver.WithApprover(boom))
+	res := call(t, connect(t, s.MCP()), "wipe", map[string]any{})
+	if got := errCode(t, res); got != mcpserver.CodeApprovalRefused || len(api.seen()) != 0 {
+		t.Errorf("approver panic: code %q, API calls %v", got, api.seen())
+	}
+
+	logged := &strings.Builder{}
+	filter := func(_ context.Context, tl mcpserver.Tool) bool {
+		if tl.Name == "get_a" {
+			panic("boom")
+		}
+		return true
+	}
+	s, _ = newGov(t, mcpserver.WithToolFilter(filter), mcpserver.WithLogger(slog.New(slog.NewTextHandler(logged, nil))))
+	h := s.Handler(mcpserver.HandlerOptions{AllowUnauthenticated: true})
+	if w := post(h, rpc("tools/list", "{}"), nil); strings.Contains(w.Body.String(), "get_a") || !strings.Contains(w.Body.String(), "put_a") {
+		t.Errorf("tools/list = %s", w.Body)
+	}
+	if w := post(h, rpc("tools/call", `{"name":"get_a","arguments":{}}`), nil); !strings.Contains(w.Body.String(), "unknown tool") {
+		t.Errorf("tools/call = %s", w.Body)
+	}
+	for _, tl := range s.ToolsFor(t.Context()) {
+		if tl.Name == "get_a" {
+			t.Errorf("ToolsFor offers the tool whose filter panicked")
+		}
+	}
+	if !strings.Contains(logged.String(), "tool filter panicked") {
+		t.Errorf("log = %q", logged)
+	}
+}
+
+func TestClassTraitsContradiction(t *testing.T) {
+	t.Parallel()
+	_, err := mcpserver.New(nil, govTools(), mcpserver.InProcess((&callCounter{}).Handler()), mcpserver.WithClassTraits("both", mcpserver.ClassTraits{ReadOnly: true, Destructive: true}))
+	if !errors.Is(err, mcpserver.ErrInvalidOption) {
+		t.Errorf("err = %v, want ErrInvalidOption", err)
+	}
+}
+
+func TestToolFilterHidesPaginationCursor(t *testing.T) {
+	t.Parallel()
+	tools := make([]mcpserver.Tool, 1100)
+	for i := range tools {
+		tools[i] = mcpserver.Tool{Name: fmt.Sprintf("t%04d", i), Class: mcpserver.ClassRead, Method: "GET", Path: "/x"}
+	}
+	s, err := mcpserver.New(nil, tools, mcpserver.InProcess((&callCounter{}).Handler()),
+		mcpserver.WithToolFilter(func(_ context.Context, tl mcpserver.Tool) bool { return tl.Name == "t0000" }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := post(s.Handler(mcpserver.HandlerOptions{AllowUnauthenticated: true}), rpc("tools/list", "{}"), nil)
+	if strings.Contains(w.Body.String(), "nextCursor") || !strings.Contains(w.Body.String(), "t0000") {
+		t.Errorf("tools/list = %.300s", w.Body)
 	}
 }
