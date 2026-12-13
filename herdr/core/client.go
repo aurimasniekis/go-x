@@ -52,8 +52,9 @@ type Client struct {
 
 	nextID atomic.Int64
 
-	wmu  sync.Mutex
-	wbuf []byte
+	// writeq holds frames waiting for the writer goroutine, under mu.
+	writeq []*writeReq
+	wake   chan struct{}
 
 	mu      sync.Mutex
 	pending map[int64]*pendingCall
@@ -65,6 +66,16 @@ type Client struct {
 	done      chan struct{}
 	closeOnce sync.Once
 	closeErr  error
+	closeMu   sync.Mutex
+}
+
+// writeReq is one frame queued for the writer goroutine. state is 0 while
+// queued, 1 once the writer took it and 2 when its sender gave up first
+// (the writer then skips it). done receives the write's outcome.
+type writeReq struct {
+	b     []byte
+	state atomic.Int32
+	done  chan error
 }
 
 type pendingCall struct {
@@ -127,12 +138,14 @@ func NewClient(ctx context.Context, conn io.ReadWriteCloser, opts ...Option) (*C
 		pending: make(map[int64]*pendingCall),
 		chans:   make(map[uint32]*channel),
 		done:    make(chan struct{}),
+		wake:    make(chan struct{}, 1),
 	}
 	if err := c.handshake(ctx); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 	go c.readLoop()
+	c.bg.Go(c.writeLoop)
 	return c, nil
 }
 
@@ -244,19 +257,26 @@ func (c *Client) Err() error {
 // goroutine to stop and returns the error of closing the transport;
 // later calls return nil.
 func (c *Client) Close() error {
+	first := false
 	c.closeOnce.Do(func() {
+		first = true
 		c.mu.Lock()
 		c.closed = true
 		c.mu.Unlock()
 		if err := c.conn.Close(); err != nil {
+			c.closeMu.Lock()
 			c.closeErr = fmt.Errorf("core: close: %w", err)
+			c.closeMu.Unlock()
 		}
 		<-c.done
 		c.bg.Wait()
 	})
-	err := c.closeErr
-	c.closeErr = nil
-	return err
+	if !first {
+		return nil
+	}
+	c.closeMu.Lock()
+	defer c.closeMu.Unlock()
+	return c.closeErr
 }
 
 // errHangUp is the cause of ErrConnectionLost when the core closed the
@@ -364,48 +384,102 @@ func (c *Client) dispatch(payload []byte) {
 	}
 }
 
-// writeFrame writes one frame. Writes are serialized; a write blocks
-// while the core is not reading.
-func (c *Client) writeFrame(channel uint32, kind byte, payload []byte) error {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	if err := c.Err(); err != nil {
-		return err
-	}
-	b, err := wire.Append(c.wbuf[:0], channel, kind, payload)
+// enqueue queues one frame for the writer goroutine. It fails when the
+// connection has ended or the frame cannot be encoded.
+func (c *Client) enqueue(channel uint32, kind byte, payload []byte) (*writeReq, error) {
+	b, err := wire.Append(nil, channel, kind, payload)
 	if err != nil {
-		return fmt.Errorf("core: %w", ErrInvalid)
+		return nil, fmt.Errorf("%w: frame does not fit the wire format: %w", ErrInvalid, err)
 	}
-	c.wbuf = b
-	if len(c.wbuf) > 1<<20 {
-		defer func() { c.wbuf = nil }()
+	req := &writeReq{b: b, done: make(chan error, 1)}
+	c.mu.Lock()
+	switch {
+	case c.err != nil:
+		err = c.err
+	case c.closed:
+		err = ErrClosed
+	default:
+		c.writeq = append(c.writeq, req)
 	}
-	if _, err := c.conn.Write(b); err != nil {
-		_ = c.conn.Close()
-		if cerr := c.Err(); cerr != nil {
-			return cerr
-		}
-		c.mu.Lock()
-		closed := c.closed
-		c.mu.Unlock()
-		if closed {
-			return ErrClosed
-		}
-		return fmt.Errorf("%w: %w", ErrConnectionLost, err)
+	c.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+	return req, nil
 }
 
-// goWrite writes a frame in the background, for writes that must not hold
-// up the caller (cancel requests, CLOSE for abandoned channels). Close
-// waits for them.
-func (c *Client) goWrite(channel uint32, kind byte, payload []byte) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed || c.err != nil {
-		return
+// writeLoop is the only goroutine that writes to the connection, so a
+// write blocked on a core that stopped reading holds up no caller: calls
+// wait for it with their context. It ends with the connection.
+func (c *Client) writeLoop() {
+	for {
+		select {
+		case <-c.wake:
+		case <-c.done:
+			c.mu.Lock()
+			q := c.writeq
+			c.writeq = nil
+			err := c.err
+			c.mu.Unlock()
+			for _, req := range q {
+				req.done <- err
+			}
+			return
+		}
+		for {
+			c.mu.Lock()
+			var req *writeReq
+			if len(c.writeq) > 0 {
+				req = c.writeq[0]
+				c.writeq[0] = nil
+				c.writeq = c.writeq[1:]
+			}
+			c.mu.Unlock()
+			if req == nil {
+				break
+			}
+			if !req.state.CompareAndSwap(0, 1) {
+				continue
+			}
+			if _, err := c.conn.Write(req.b); err != nil {
+				_ = c.conn.Close()
+				c.mu.Lock()
+				cerr, closed := c.err, c.closed
+				c.mu.Unlock()
+				switch {
+				case cerr != nil:
+					err = cerr
+				case closed:
+					err = ErrClosed
+				default:
+					err = fmt.Errorf("%w: %w", ErrConnectionLost, err)
+				}
+				req.done <- err
+				continue
+			}
+			req.done <- nil
+		}
 	}
-	c.bg.Go(func() { _ = c.writeFrame(channel, kind, payload) })
+}
+
+// writeFrame writes one frame and waits for the write. A write blocks
+// while the core is not reading; Close ends it.
+func (c *Client) writeFrame(channel uint32, kind byte, payload []byte) error {
+	req, err := c.enqueue(channel, kind, payload)
+	if err != nil {
+		return err
+	}
+	return <-req.done
+}
+
+// goWrite queues a frame without waiting for it, for writes that must not
+// hold up the caller (cancel requests, CLOSE for abandoned channels).
+func (c *Client) goWrite(channel uint32, kind byte, payload []byte) {
+	_, _ = c.enqueue(channel, kind, payload)
 }
 
 // Call sends method with params and decodes the result into result, a
@@ -443,14 +517,45 @@ func (c *Client) call(ctx context.Context, method string, params, result any, op
 	}
 	c.pending[id] = p
 	c.mu.Unlock()
-	if err := c.writeFrame(0, wire.Data, body); err != nil {
+	req, err := c.enqueue(0, wire.Data, body)
+	if err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
 		return nil, fmt.Errorf("core: %s: %w", method, err)
 	}
-	select {
-	case r := <-p.reply:
+	written := req.done
+	for {
+		var r reply
+		select {
+		case werr := <-written:
+			written = nil
+			if werr != nil {
+				c.mu.Lock()
+				delete(c.pending, id)
+				c.mu.Unlock()
+				return nil, fmt.Errorf("core: %s: %w", method, werr)
+			}
+			continue
+		case r = <-p.reply:
+		case <-ctx.Done():
+			if req.state.CompareAndSwap(0, 2) {
+				// Never written: nothing to cancel.
+				c.mu.Lock()
+				delete(c.pending, id)
+				c.mu.Unlock()
+			} else {
+				c.abandon(id, p)
+			}
+			return nil, fmt.Errorf("core: %s: %w", method, ctx.Err())
+		}
+		return c.finish(method, r, result)
+	}
+}
+
+// finish turns a call's reply into its outcome.
+func (c *Client) finish(method string, r reply, result any) (*channel, error) {
+	{
 		if r.err != nil {
 			if e, ok := errors.AsType[*Error](r.err); ok {
 				return nil, e
@@ -466,9 +571,6 @@ func (c *Client) call(ctx context.Context, method string, params, result any, op
 			}
 		}
 		return r.ch, nil
-	case <-ctx.Done():
-		c.abandon(id, p)
-		return nil, fmt.Errorf("core: %s: %w", method, ctx.Err())
 	}
 }
 

@@ -194,6 +194,10 @@ func streamErr(err error) error {
 func (s *Stream) Read(p []byte) (int, error) {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
+	if s.ch.isClosing() {
+		s.rest = nil
+		return 0, ErrClosed
+	}
 	for len(s.rest) == 0 {
 		c, err := s.Next(context.Background())
 		if err != nil {
