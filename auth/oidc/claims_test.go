@@ -1,7 +1,9 @@
 package oidc_test
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/auth/oidc"
 )
@@ -15,15 +17,19 @@ func TestJITRulesAllow(t *testing.T) {
 		ok     bool
 		reason string
 	}{
+		{"kelvin sign is not k", oidc.JITRules{EmailDomains: []string{"kexample.com"}}, oidc.Claims{EmailVerified: true, Email: "eve@\u212Aexample.com"}, false, "email_domain"},
+		{"long s is not s", oidc.JITRules{EmailDomains: []string{"sexample.com"}}, oidc.Claims{EmailVerified: true, Email: "eve@\u017Fexample.com"}, false, "email_domain"},
+		{"non-ascii rule never matches", oidc.JITRules{EmailDomains: []string{"\u212Aexample.com"}}, oidc.Claims{EmailVerified: true, Email: "eve@\u212Aexample.com"}, false, "email_domain"},
+		{"domains need a verified email", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{Email: "a@example.com"}, false, "email_unverified"},
 		{"zero rules allow all", oidc.JITRules{}, oidc.Claims{}, true, ""},
-		{"domain match", oidc.JITRules{EmailDomains: []string{"Example.com"}}, oidc.Claims{Email: "a@example.COM"}, true, ""},
-		{"domain with at sign", oidc.JITRules{EmailDomains: []string{"@example.com"}}, oidc.Claims{Email: "a@example.com"}, true, ""},
-		{"domain mismatch", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{Email: "a@evil.com"}, false, "email_domain"},
-		{"subdomain is not the domain", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{Email: "a@x.example.com"}, false, "email_domain"},
-		{"suffix trick", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{Email: "a@example.com@evil.com"}, false, "email_missing"},
-		{"no email", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{}, false, "email_missing"},
-		{"empty local part", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{Email: "@example.com"}, false, "email_missing"},
-		{"space in address", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{Email: "a b@example.com"}, false, "email_missing"},
+		{"domain match", oidc.JITRules{EmailDomains: []string{"Example.com"}}, oidc.Claims{EmailVerified: true, Email: "a@example.COM"}, true, ""},
+		{"domain with at sign", oidc.JITRules{EmailDomains: []string{"@example.com"}}, oidc.Claims{EmailVerified: true, Email: "a@example.com"}, true, ""},
+		{"domain mismatch", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{EmailVerified: true, Email: "a@evil.com"}, false, "email_domain"},
+		{"subdomain is not the domain", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{EmailVerified: true, Email: "a@x.example.com"}, false, "email_domain"},
+		{"suffix trick", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{EmailVerified: true, Email: "a@example.com@evil.com"}, false, "email_missing"},
+		{"no email", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{EmailVerified: true}, false, "email_missing"},
+		{"empty local part", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{EmailVerified: true, Email: "@example.com"}, false, "email_missing"},
+		{"space in address", oidc.JITRules{EmailDomains: []string{"example.com"}}, oidc.Claims{EmailVerified: true, Email: "a b@example.com"}, false, "email_missing"},
 		{"unverified", oidc.JITRules{RequireVerifiedEmail: true}, oidc.Claims{Email: "a@example.com"}, false, "email_unverified"},
 		{"verified", oidc.JITRules{RequireVerifiedEmail: true}, oidc.Claims{EmailVerified: true}, true, ""},
 		{"group match", oidc.JITRules{Groups: []string{"staff"}}, oidc.Claims{Groups: []string{"x", "staff"}}, true, ""},
@@ -73,7 +79,7 @@ func TestMemoryStoreSweepsExpired(t *testing.T) {
 	if err := s.Put(t.Context(), old); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Put(t.Context(), oidc.FlowState{StateDigest: []byte("new"), StartedAt: time0.Add(10), ExpiresAt: time0.Add(20)}); err != nil {
+	if err := s.Put(t.Context(), oidc.FlowState{StateDigest: []byte("new"), StartedAt: time0.Add(2 * time.Minute), ExpiresAt: time0.Add(3 * time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	if s.Len() != 1 {
@@ -81,5 +87,31 @@ func TestMemoryStoreSweepsExpired(t *testing.T) {
 	}
 	if err := s.Put(t.Context(), oidc.FlowState{}); err == nil {
 		t.Error("Put with an empty digest succeeded")
+	}
+}
+
+func TestMemoryStoreSweepsRarelyAndIsBounded(t *testing.T) {
+	t.Parallel()
+	s := oidc.NewMemoryStore(oidc.WithMemoryStoreLimit(2))
+	put := func(d string, at time.Duration, ttl time.Duration) error {
+		return s.Put(t.Context(), oidc.FlowState{StateDigest: []byte(d), StartedAt: time0.Add(at), ExpiresAt: time0.Add(at + ttl)})
+	}
+	if err := put("a", 0, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := put("b", time.Hour, time.Minute); err != nil { // sweeps a
+		t.Fatal(err)
+	}
+	if err := put("c", time.Hour+time.Second, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := put("d", time.Hour+2*time.Second, time.Minute); !errors.Is(err, oidc.ErrStoreFull) {
+		t.Fatalf("Put on a full store = %v, want ErrStoreFull", err)
+	}
+	if err := put("d", time.Hour+3*time.Minute, time.Minute); err != nil { // b and c expired
+		t.Fatalf("Put after expiry = %v", err)
+	}
+	if s.Len() != 1 {
+		t.Errorf("Len = %d, want 1", s.Len())
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/go-jose/go-jose/v4"
 )
@@ -145,24 +146,21 @@ func atHashMatches(alg, accessToken, claim string) bool {
 	return subtle.ConstantTimeCompare([]byte(want), []byte(claim)) == 1
 }
 
-// checkStepUp verifies that a re-authentication really happened.
+// checkStepUp enforces what the authorization request asked for: an acr
+// among [Provider.ACRValues] on every flow that has any, and a fresh
+// auth_time on re-authentication flows.
 func (c *Client) checkStepUp(cl Claims, p Provider, fs FlowState) error {
+	if len(p.ACRValues) > 0 && !slices.Contains(p.ACRValues, cl.ACR) {
+		return fmt.Errorf("%w: acr not among the requested values", ErrStepUpFailed)
+	}
+	if !fs.Reauth {
+		return nil
+	}
 	if cl.AuthTime.IsZero() {
 		return fmt.Errorf("%w: no auth_time", ErrStepUpFailed)
 	}
 	if cl.AuthTime.Before(fs.StartedAt.Add(-c.cfg.skew)) {
 		return fmt.Errorf("%w: authentication predates the request", ErrStepUpFailed)
-	}
-	if len(p.ACRValues) > 0 {
-		ok := false
-		for _, a := range p.ACRValues {
-			if a == cl.ACR {
-				ok = true
-			}
-		}
-		if !ok {
-			return fmt.Errorf("%w: acr not among the requested values", ErrStepUpFailed)
-		}
 	}
 	return nil
 }

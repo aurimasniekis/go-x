@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -384,13 +385,25 @@ func TestStepUp(t *testing.T) {
 			}
 		})
 	}
-	t.Run("plain login ignores acr and auth_time", func(t *testing.T) {
+	t.Run("plain login enforces acr but not auth_time", func(t *testing.T) {
 		t.Parallel()
 		e := newEnv(t)
 		e.p.ACRValues = []string{"mfa"}
-		e.idp.ModifyClaims(func(c map[string]any) { delete(c, "auth_time") })
+		e.idp.ModifyClaims(func(c map[string]any) { delete(c, "auth_time"); c["acr"] = "mfa" })
 		if _, err := e.login(t, oidc.StartInput{}); err != nil {
 			t.Fatalf("login: %v", err)
+		}
+	})
+	t.Run("plain login rejects a missing or wrong acr", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		e.p.ACRValues = []string{"mfa"}
+		if _, err := e.login(t, oidc.StartInput{}); !errors.Is(err, oidc.ErrStepUpFailed) {
+			t.Fatalf("missing acr: error = %v", err)
+		}
+		e.idp.ModifyClaims(func(c map[string]any) { c["acr"] = "pwd" })
+		if _, err := e.login(t, oidc.StartInput{}); !errors.Is(err, oidc.ErrStepUpFailed) {
+			t.Fatalf("wrong acr: error = %v", err)
 		}
 	})
 }
@@ -674,5 +687,115 @@ func TestProviderRedaction(t *testing.T) {
 	}
 	if v := p.LogValue().String(); strings.Contains(v, "hunter2") {
 		t.Errorf("log value %q leaks the secret", v)
+	}
+}
+
+func TestIssuerParamRequiredWhenAdvertised(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.idp.ModifyDiscovery(func(d map[string]any) { d["authorization_response_iss_parameter_supported"] = true })
+	if _, err := e.login(t, oidc.StartInput{}); !errors.Is(err, oidc.ErrInvalidState) {
+		t.Fatalf("without iss: error = %v, want ErrInvalidState", err)
+	}
+	e.idp.SendIssuerParam(true)
+	if _, err := e.login(t, oidc.StartInput{}); err != nil {
+		t.Fatalf("with iss: %v", err)
+	}
+}
+
+func TestNewClientNilStore(t *testing.T) {
+	t.Parallel()
+	c := oidc.NewClient(nil)
+	p := oidc.Provider{ID: "x", Issuer: "https://idp.example.com", ClientID: "c"}
+	if _, err := c.Start(t.Context(), p, oidc.StartInput{}); !errors.Is(err, oidc.ErrNoStore) {
+		t.Errorf("Start = %v, want ErrNoStore", err)
+	}
+	if _, err := c.Callback(t.Context(), p, oidc.CallbackInput{State: "s"}); !errors.Is(err, oidc.ErrNoStore) {
+		t.Errorf("Callback = %v, want ErrNoStore", err)
+	}
+	if _, err := c.LogoutURL(t.Context(), p, "", ""); !errors.Is(err, oidc.ErrNoStore) {
+		t.Errorf("LogoutURL = %v, want ErrNoStore", err)
+	}
+}
+
+func TestKeylessKeySetWithOneKey(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.idp.HideKeyID(true)
+	if _, err := e.login(t, oidc.StartInput{}); err != nil {
+		t.Fatalf("single key without kid: %v", err)
+	}
+	e.idp.RotateKey(false) // two keys now: kid-less keys are ambiguous
+	e.clock.Advance(time.Minute)
+	if _, err := e.login(t, oidc.StartInput{}); !errors.Is(err, oidc.ErrTokenValidation) {
+		t.Fatalf("two keys without kid: error = %v, want ErrTokenValidation", err)
+	}
+}
+
+func TestDiscoveryFailsFastAndIsShared(t *testing.T) {
+	t.Parallel()
+	t.Run("failure is remembered", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		e.idp.ModifyDiscovery(func(d map[string]any) { d["issuer"] = "https://other.example" })
+		for range 3 {
+			if _, err := e.c.Start(t.Context(), e.p, oidc.StartInput{}); !errors.Is(err, oidc.ErrProviderUnavailable) {
+				t.Fatalf("Start = %v", err)
+			}
+		}
+		if n := e.idp.Hits().Discovery; n != 1 {
+			t.Fatalf("discovery fetched %d times, want 1", n)
+		}
+		e.idp.ModifyDiscovery(func(d map[string]any) {})
+		e.clock.Advance(time.Minute)
+		if _, err := e.c.Start(t.Context(), e.p, oidc.StartInput{}); err != nil {
+			t.Fatalf("Start after the backoff: %v", err)
+		}
+	})
+	t.Run("concurrent callers share one fetch", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		var wg sync.WaitGroup
+		for range 16 {
+			wg.Go(func() {
+				if _, err := e.c.Start(t.Context(), e.p, oidc.StartInput{}); err != nil {
+					t.Errorf("Start: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		if n := e.idp.Hits().Discovery; n != 1 {
+			t.Errorf("discovery fetched %d times, want 1", n)
+		}
+	})
+	t.Run("a waiter can give up", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := e.c.Start(ctx, e.p, oidc.StartInput{}); err == nil {
+			t.Fatal("Start with a canceled context succeeded")
+		}
+	})
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+func TestWithRandomCoversVerifier(t *testing.T) {
+	t.Parallel()
+	var urls []string
+	for range 2 {
+		e := newEnv(t, oidc.WithRandom(zeroReader{}))
+		start, err := e.c.Start(t.Context(), e.p, oidc.StartInput{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := url.Parse(start.RedirectURL)
+		urls = append(urls, u.Query().Get("code_challenge")+"|"+u.Query().Get("state"))
+	}
+	if urls[0] != urls[1] || strings.HasPrefix(urls[0], "|") {
+		t.Errorf("seeded flows differ: %v", urls)
 	}
 }

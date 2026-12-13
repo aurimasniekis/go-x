@@ -28,11 +28,11 @@ func FuzzJITRules(f *testing.F) {
 	f.Add("@@", "")
 	f.Fuzz(func(t *testing.T, email, group string) {
 		r := oidc.JITRules{EmailDomains: []string{"example.com"}, Groups: []string{"staff"}}
-		ok, reason := r.Allow(oidc.Claims{Email: email, Groups: []string{group}})
+		ok, reason := r.Allow(oidc.Claims{Email: email, EmailVerified: true, Groups: []string{group}})
 		if ok != (reason == "") {
 			t.Fatalf("ok=%v reason=%q", ok, reason)
 		}
-		if ok && (!strings.HasSuffix(strings.ToLower(email), "@example.com") || group != "staff") {
+		if ok && (!strings.HasSuffix(asciiLower(email), "@example.com") || group != "staff") {
 			t.Fatalf("allowed %q %q", email, group)
 		}
 	})
@@ -73,4 +73,16 @@ func FuzzIDToken(f *testing.F) {
 			t.Fatalf("accepted token %q", tok)
 		}
 	})
+}
+
+// asciiLower lower-cases ASCII letters only, so the oracle does not share
+// the Unicode folding the implementation must not use.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }

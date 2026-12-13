@@ -42,16 +42,23 @@ var (
 	// time or nonce. [Client.Callback] returns it.
 	ErrTokenValidation = errors.New("oidc: id token validation failed")
 
-	// ErrStepUpFailed reports a re-authentication that the provider did not
-	// perform: the ID token has no auth_time, an auth_time older than the
-	// start of the flow, or an acr value outside [Provider.ACRValues].
-	// [Client.Callback] returns it for flows started with
-	// [StartInput.Reauth].
+	// ErrStepUpFailed reports an authentication weaker than requested: an acr
+	// value outside [Provider.ACRValues] (any flow), or, for flows started
+	// with [StartInput.Reauth], an ID token without auth_time or with one
+	// older than the start of the flow. [Client.Callback] returns it.
 	ErrStepUpFailed = errors.New("oidc: step-up authentication failed")
 
 	// ErrLogoutUnsupported reports a provider that advertises no
 	// end_session_endpoint. [Client.LogoutURL] returns it.
 	ErrLogoutUnsupported = errors.New("oidc: provider has no end session endpoint")
+
+	// ErrNoStore is what every [Client] method returns when the client was
+	// created with a nil [StateStore].
+	ErrNoStore = errors.New("oidc: client has no state store")
+
+	// ErrStoreFull is what [MemoryStore.Put] returns when the store holds its
+	// maximum number of unexpired flows. [Client.Start] wraps it.
+	ErrStoreFull = errors.New("oidc: memory store is full")
 
 	// ErrStateNotFound is what a [StateStore] returns from Take for an
 	// unknown, consumed or purged state. [Client.Callback] reports it as

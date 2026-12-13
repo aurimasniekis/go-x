@@ -44,7 +44,9 @@ type Client struct {
 	remotes map[string]*remote
 }
 
-// NewClient returns a Client that keeps pending flows in store. Options are
+// NewClient returns a Client that keeps pending flows in store. A nil store
+// is a programmer error reported, not panicked on: every method of the
+// returned Client then fails with [ErrNoStore]. Options are
 // documented on their functions; every default is hardened: https only, no
 // private networks, endpoints on the issuer's site, RS256, ES256 and EdDSA
 // only, PKCE always.
@@ -131,7 +133,8 @@ type StartInput struct {
 	RedirectURI string
 	// Reauth asks the provider to authenticate the user again
 	// (prompt=login, max_age=0) and makes [Client.Callback] require a fresh
-	// auth_time and, when configured, an acceptable acr.
+	// auth_time. ([Provider.ACRValues] are enforced on every flow, not only
+	// this one.)
 	Reauth bool
 }
 
@@ -149,13 +152,17 @@ type StartResult struct {
 
 // Start begins an authorization code flow with PKCE (S256) at the provider.
 // It fetches discovery when needed, stores the flow's state, nonce and
-// binding as digests and the verifier sealed, and returns the URL to
+// binding as digests and the verifier sealed (when a [Sealer] is configured),
+// and returns the URL to
 // redirect the user to and the binding cookie value.
 //
 // It returns an error wrapping [ErrInvalidProvider] or
 // [ErrProviderUnavailable] for provider problems and a plain error for an
 // unusable redirect URI or a store or random-source failure.
 func (c *Client) Start(ctx context.Context, p Provider, in StartInput) (*StartResult, error) {
+	if c.store == nil {
+		return nil, ErrNoStore
+	}
 	redirect := cmpOr(in.RedirectURI, c.cfg.redirectURI)
 	if err := checkRedirectURI(redirect); err != nil {
 		return nil, err
@@ -164,9 +171,7 @@ func (c *Client) Start(ctx context.Context, p Provider, in StartInput) (*StartRe
 	if err != nil {
 		return nil, err
 	}
-	r.mu.Lock()
 	doc, err := c.document(ctx, r, p)
-	r.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +188,10 @@ func (c *Client) Start(ctx context.Context, p Provider, in StartInput) (*StartRe
 	if err != nil {
 		return nil, err
 	}
-	verifier := oauth2.GenerateVerifier()
+	verifier, err := c.token(32) // 43 unreserved characters, as RFC 7636 requires
+	if err != nil {
+		return nil, err
+	}
 	now := c.now()
 	fs := FlowState{
 		StateDigest:   c.digest("state", []byte(state)),
@@ -319,6 +327,9 @@ type Result struct {
 // [ErrExchangeFailed] (the provider refused the code), [ErrTokenValidation]
 // or [ErrStepUpFailed]. Messages never include tokens, codes or secrets.
 func (c *Client) Callback(ctx context.Context, p Provider, in CallbackInput) (*Result, error) {
+	if c.store == nil {
+		return nil, ErrNoStore
+	}
 	if in.State == "" || len(in.State) > maxStateLen || len(in.Code) > maxCodeLen ||
 		len(in.Binding) > maxBindingLen || len(in.Error) > maxErrCodeLen*4 {
 		return nil, fmt.Errorf("%w: malformed callback", ErrInvalidState)
@@ -361,11 +372,12 @@ func (c *Client) Callback(ctx context.Context, p Provider, in CallbackInput) (*R
 		}
 	}
 
-	r.mu.Lock()
 	doc, err := c.document(ctx, r, p)
-	r.mu.Unlock()
 	if err != nil {
 		return nil, err
+	}
+	if doc.IssParamSupported && in.Issuer == "" {
+		return nil, fmt.Errorf("%w: missing issuer parameter", ErrInvalidState)
 	}
 	cfg := c.oauthConfig(p, doc, fs.RedirectURI)
 	tok, err := cfg.Exchange(context.WithValue(ctx, oauth2.HTTPClient, r.http), in.Code, oauth2.VerifierOption(string(verifier)))
@@ -377,8 +389,6 @@ func (c *Client) Callback(ctx context.Context, p Provider, in CallbackInput) (*R
 		return nil, fmt.Errorf("%w: no id token", ErrExchangeFailed)
 	}
 	alg, m, err := c.parseToken(func(kid string) ([]jose.JSONWebKey, error) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
 		return c.keysFor(ctx, r, p, doc, kid)
 	}, raw)
 	if err != nil {
@@ -388,10 +398,8 @@ func (c *Client) Callback(ctx context.Context, p Provider, in CallbackInput) (*R
 		return nil, err
 	}
 	cl := claimsFrom(m, p.groupsClaim())
-	if fs.Reauth {
-		if err := c.checkStepUp(cl, p, fs); err != nil {
-			return nil, err
-		}
+	if err := c.checkStepUp(cl, p, fs); err != nil {
+		return nil, err
 	}
 	return &Result{
 		Claims:     cl,
@@ -446,13 +454,14 @@ func safeCode(s string) string {
 // session endpoint, and errors wrapping [ErrInvalidProvider] or
 // [ErrProviderUnavailable] otherwise.
 func (c *Client) LogoutURL(ctx context.Context, p Provider, idTokenHint, postLogoutRedirect string) (string, error) {
+	if c.store == nil {
+		return "", ErrNoStore
+	}
 	r, err := c.remoteFor(p)
 	if err != nil {
 		return "", err
 	}
-	r.mu.Lock()
 	doc, err := c.document(ctx, r, p)
-	r.mu.Unlock()
 	if err != nil {
 		return "", err
 	}

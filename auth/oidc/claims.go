@@ -45,8 +45,14 @@ type Claims struct {
 // everyone; each field narrows it. Creating the user stays in your
 // application. A JITRules is a plain value, safe to share.
 type JITRules struct {
-	// EmailDomains lists the allowed e-mail domains, compared without case
-	// against the part after the "@". Empty allows any (or no) e-mail.
+	// EmailDomains lists the allowed e-mail domains, compared against the
+	// part after the "@" with ASCII-only case folding: a domain with any
+	// non-ASCII byte (on either side) never matches, so Unicode look-alikes
+	// such as U+212A KELVIN SIGN cannot stand in for "k"; write IDN domains
+	// in their ASCII (punycode) form. Setting it implies a verified e-mail:
+	// an unverified address is rejected with "email_unverified", because
+	// a domain allowlist on an address the user may have typed themselves
+	// restricts nothing. Empty allows any (or no) e-mail.
 	EmailDomains []string
 	// Groups lists groups of which the user must have at least one, compared
 	// exactly. Empty allows any groups.
@@ -60,7 +66,7 @@ type JITRules struct {
 // "email_domain" or "group". Rules are checked in that order. The reason is
 // for logs and audit; show users a generic message.
 func (r JITRules) Allow(c Claims) (bool, string) {
-	if r.RequireVerifiedEmail && !c.EmailVerified {
+	if (r.RequireVerifiedEmail || len(r.EmailDomains) > 0) && !c.EmailVerified {
 		return false, "email_unverified"
 	}
 	if len(r.EmailDomains) > 0 {
@@ -70,7 +76,7 @@ func (r JITRules) Allow(c Claims) (bool, string) {
 		}
 		found := false
 		for _, d := range r.EmailDomains {
-			if strings.EqualFold(strings.TrimPrefix(d, "@"), dom) {
+			if asciiEqualFold(strings.TrimPrefix(d, "@"), dom) {
 				found = true
 				break
 			}
@@ -88,6 +94,31 @@ func (r JITRules) Allow(c Claims) (bool, string) {
 		return false, "group"
 	}
 	return true, ""
+}
+
+// asciiEqualFold reports whether a and b are equal when only ASCII letters
+// are folded. Strings with a non-ASCII byte never match, unlike
+// strings.EqualFold, which uses Unicode folding.
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		x, y := a[i], b[i]
+		if x >= 0x80 || y >= 0x80 {
+			return false
+		}
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
 }
 
 // emailDomain returns the domain of addr when addr has exactly one "@"

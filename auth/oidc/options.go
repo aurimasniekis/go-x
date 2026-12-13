@@ -159,7 +159,8 @@ func WithDigestKey(key []byte) Option {
 	return func(c *config) { c.key = append([]byte(nil), key...) }
 }
 
-// WithRandom sets the source of random values, for deterministic tests.
+// WithRandom sets the source of random values (state, nonce, binding and
+// the PKCE verifier), for deterministic tests.
 // Default: crypto/rand.
 func WithRandom(r io.Reader) Option {
 	return func(c *config) {

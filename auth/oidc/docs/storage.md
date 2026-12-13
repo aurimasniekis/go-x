@@ -40,7 +40,10 @@ func TestStore(t *testing.T) {
 The state, nonce and binding are stored only as digests: SHA-256 over the
 namespace, a purpose label and the value, or HMAC-SHA-256 with
 `WithDigestKey`. The PKCE verifier is stored sealed. Without `WithSealer` it
-is stored as it is, which is acceptable only for an in-memory store.
+is stored as it is, which is acceptable only for an in-memory store. The
+in-memory store is bounded: it holds 10000 flows by default (`WithMemoryStoreLimit`),
+sweeps expired ones at most once a minute and returns `ErrStoreFull` beyond
+the limit.
 
 ## Sealing the verifier
 

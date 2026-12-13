@@ -31,7 +31,7 @@
 // site, the issuer in the document equal to the configured one. The state
 // is random, single use and expires within ten minutes; it, the nonce and
 // the browser binding are stored as digests, the PKCE verifier sealed with
-// your [Sealer]. ID tokens must be signed with RS256, ES256 or EdDSA by a
+// your [Sealer] when one is configured (stored as is otherwise). ID tokens must be signed with RS256, ES256 or EdDSA by a
 // key from the provider's key set (fetched again for an unknown key, but
 // at most every ten seconds), with matching iss, aud, azp, nonce (compared
 // in constant time), exp, iat, nbf (within at most 60 seconds of skew) and

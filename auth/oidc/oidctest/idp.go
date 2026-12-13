@@ -64,6 +64,7 @@ type IDP struct {
 	alg       string
 	keys      []*signingKey // published keys, oldest first
 	current   map[string]*signingKey
+	hideKid   bool
 	omitKid   bool
 	corrupt   bool
 	tamper    func(string) string
@@ -202,6 +203,14 @@ func (i *IDP) OmitKeyID(on bool) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.omitKid = on
+}
+
+// HideKeyID leaves the kid out of the published key set, as a few small
+// providers do. ID tokens keep theirs unless [IDP.OmitKeyID] is set too.
+func (i *IDP) HideKeyID(on bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.hideKid = on
 }
 
 // CorruptSignature flips a bit in the signature of ID tokens issued from now on.
@@ -409,7 +418,11 @@ func (i *IDP) handleJWKS(w http.ResponseWriter, _ *http.Request) {
 	i.hits.JWKS++
 	set := jose.JSONWebKeySet{}
 	for _, k := range i.keys {
-		set.Keys = append(set.Keys, jose.JSONWebKey{Key: k.priv.Public(), KeyID: k.kid, Algorithm: k.alg, Use: "sig"})
+		kid := k.kid
+		if i.hideKid {
+			kid = ""
+		}
+		set.Keys = append(set.Keys, jose.JSONWebKey{Key: k.priv.Public(), KeyID: kid, Algorithm: k.alg, Use: "sig"})
 	}
 	i.mu.Unlock()
 	writeJSON(w, http.StatusOK, set)

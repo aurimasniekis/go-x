@@ -21,12 +21,14 @@ Hardened OpenID Connect relying party: discovery and key sets through netpolicy,
   state lifetime at most 10 min.
 - **Single-use state** with a nonce and a browser-binding cookie; state,
   nonce and binding are stored as digests (optionally keyed), the PKCE
-  verifier sealed by your `Sealer`.
+  verifier sealed by your `Sealer` when one is configured (stored as is
+  otherwise).
 - **ID token checks**: iss, aud, azp, exp, iat, nbf, nonce (constant time),
   at_hash, a single signature, a key from the provider's key set (bounded
   refetch for unknown keys).
-- **Step-up**: `prompt=login max_age=0`, `acr_values`, and a verified
-  `auth_time` for re-authentication flows.
+- **Step-up**: `prompt=login max_age=0` and a verified `auth_time` for
+  re-authentication flows; `acr_values` are requested and enforced on every
+  flow that sets them.
 - **Claims** including nested and URL-named groups claims, `JITRules` for
   first-sign-in checks, RP-initiated logout URLs and `SanitizeReturnTo`.
 - **`oidctest`**: an in-process provider with key rotation and malformed

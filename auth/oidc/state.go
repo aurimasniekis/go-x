@@ -73,22 +73,59 @@ type Sealer interface {
 	Open(aad, ciphertext []byte) ([]byte, error)
 }
 
+// Defaults of [MemoryStore].
+const (
+	// DefaultMemoryStoreLimit is the default maximum number of flows a
+	// [MemoryStore] holds.
+	DefaultMemoryStoreLimit = 10000
+
+	memorySweepEvery = time.Minute
+	memorySweepFull  = time.Second
+)
+
 // MemoryStore is an in-process [StateStore]. It suits tests and a single
 // server process; flows started on one process are not visible to another.
-// The zero value is not usable: create it with [NewMemoryStore]. A
-// MemoryStore is safe for concurrent use.
+// Expired records are dropped by a sweep that runs at most once a minute
+// (once a second while the store is full), judged by the started time of
+// the record being stored, and the store holds at most
+// [DefaultMemoryStoreLimit] records unless [WithMemoryStoreLimit] says
+// otherwise: when full, Put fails with [ErrStoreFull]. Because
+// [Client.Start] needs no authentication, rate limit the endpoint that
+// calls it. The zero value is not usable: create it with [NewMemoryStore].
+// A MemoryStore is safe for concurrent use.
 type MemoryStore struct {
-	mu      sync.Mutex
-	entries map[string]FlowState
+	limit int
+
+	mu        sync.Mutex
+	entries   map[string]FlowState
+	lastSweep time.Time
+}
+
+// MemoryStoreOption configures [NewMemoryStore].
+type MemoryStoreOption func(*MemoryStore)
+
+// WithMemoryStoreLimit sets the maximum number of stored flows. Zero or
+// negative values are ignored. Default: [DefaultMemoryStoreLimit].
+func WithMemoryStoreLimit(n int) MemoryStoreOption {
+	return func(m *MemoryStore) {
+		if n > 0 {
+			m.limit = n
+		}
+	}
 }
 
 // NewMemoryStore returns an empty [MemoryStore].
-func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{entries: make(map[string]FlowState)}
+func NewMemoryStore(opts ...MemoryStoreOption) *MemoryStore {
+	m := &MemoryStore{limit: DefaultMemoryStoreLimit, entries: make(map[string]FlowState)}
+	for _, o := range opts {
+		o(m)
+	}
+	return m
 }
 
-// Put implements [StateStore]. It also drops records that expired before st
-// started, so the store does not grow without bound.
+// Put implements [StateStore]. It sweeps expired records now and then (not
+// on every call) and returns [ErrStoreFull] when the store is full of
+// unexpired records.
 func (m *MemoryStore) Put(ctx context.Context, st FlowState) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("oidc: memory store: %w", err)
@@ -98,14 +135,24 @@ func (m *MemoryStore) Put(ctx context.Context, st FlowState) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for k := range m.entries {
-		if m.entries[k].ExpiresAt.Before(st.StartedAt) {
-			delete(m.entries, k)
+	every := memorySweepEvery
+	if len(m.entries) >= m.limit {
+		every = memorySweepFull
+	}
+	if st.StartedAt.Sub(m.lastSweep) >= every {
+		m.lastSweep = st.StartedAt
+		for k := range m.entries {
+			if m.entries[k].ExpiresAt.Before(st.StartedAt) {
+				delete(m.entries, k)
+			}
 		}
 	}
 	key := string(st.StateDigest)
 	if _, ok := m.entries[key]; ok {
 		return errDuplicateFlow
+	}
+	if len(m.entries) >= m.limit {
+		return ErrStoreFull
 	}
 	m.entries[key] = cloneFlow(st)
 	return nil

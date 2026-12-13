@@ -33,8 +33,10 @@ type Provider struct {
 	// email and profile.
 	Scopes []string
 	// ACRValues are the authentication context class references to request
-	// (acr_values) and, for re-authentication flows, to require in the ID
-	// token. Default: none.
+	// (acr_values) and to require in the ID token on every flow: the acr
+	// claim must be one of them or [Client.Callback] returns
+	// [ErrStepUpFailed]. Set it only for providers that return acr.
+	// Default: none.
 	ACRValues []string
 	// GroupsClaim names the claim holding the user's groups. It may be a
 	// nested path with dots ("realm_access.roles") or a URL-named claim

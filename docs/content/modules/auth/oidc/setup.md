@@ -30,7 +30,9 @@ one per flow.
 ## Providers
 
 A `Provider` holds the issuer, client ID and secret, scopes (`openid` is
-always added; default `email profile`), optional `ACRValues`, the
+always added; default `email profile`), optional `ACRValues` (requested on every flow and enforced on every flow:
+the ID token's `acr` must be one of them, or `Callback` returns
+`ErrStepUpFailed`), the
 `GroupsClaim` (a name, a dotted path such as `realm_access.roles`, or a URL
 name) and two relaxations:
 
@@ -74,7 +76,9 @@ Log the error and the provider ID; never show details to the user.
 Identify a user by `Claims.Issuer` and `Claims.Subject`; never by e-mail.
 For a first sign-in use `JITRules` to decide whether an account may be
 created (verified e-mail, allowed domains, required groups), then create it
-yourself. Map `Claims.Groups` to roles in your own code.
+yourself. `EmailDomains` implies a verified e-mail, and compares domains with
+ASCII-only case folding (write IDN domains in punycode): a Unicode look-alike
+such as U+212A KELVIN SIGN never matches. Map `Claims.Groups` to roles in your own code.
 
 ## Link, step-up and logout
 
@@ -83,8 +87,8 @@ yourself. Map `Claims.Groups` to roles in your own code.
   user and session before linking.
 - For a sensitive action start a flow with `Reauth: true`. The request carries
   `prompt=login` and `max_age=0`, and `Callback` returns `ErrStepUpFailed`
-  unless the token has an `auth_time` from after the flow started and, when
-  `ACRValues` are set, an `acr` among them. Then record the re-authentication
+  unless the token has an `auth_time` from after the flow started (and, like
+  every flow, an `acr` among `ACRValues` when those are set). Then record the re-authentication
   in your session.
 - `LogoutURL(ctx, provider, res.IDToken, postLogoutURL)` builds the
   RP-initiated logout redirect, or returns `ErrLogoutUnsupported`. Register
