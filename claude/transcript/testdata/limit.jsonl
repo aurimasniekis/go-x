@@ -1,0 +1,3 @@
+{"type":"user","uuid":"u1","sessionId":"s1","timestamp":"2026-01-02T10:00:00Z","message":{"role":"user","content":"Continue the refactor."}}
+{"type":"assistant","uuid":"a1","sessionId":"s1","timestamp":"2026-01-02T10:00:04Z","message":{"id":"msg_1","role":"assistant","model":"model-a","stop_reason":"end_turn","content":"Done with part one.","usage":{"input_tokens":10,"output_tokens":8}}}
+{"type":"assistant","uuid":"a2","sessionId":"s1","timestamp":"2026-01-02T10:05:00Z","isApiErrorMessage":true,"apiError":"usage_limit_reached","rateLimitType":"five_hour","resetsAt":1767394800,"message":{"id":"msg_2","role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"Usage limit reached."}],"usage":{"input_tokens":0,"output_tokens":0}}}
