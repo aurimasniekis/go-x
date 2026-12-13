@@ -138,6 +138,9 @@
     "spa": {
       "component": "spa"
     },
+    "sqlitedb": {
+      "component": "sqlitedb"
+    },
     "telegram": {
       "component": "telegram"
     },
