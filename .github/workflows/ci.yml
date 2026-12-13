@@ -21,7 +21,7 @@ jobs:
   plan:
     name: plan
     runs-on: >-
-      ${{ (true &&
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
@@ -60,7 +60,7 @@ jobs:
   structure:
     name: structure
     runs-on: >-
-      ${{ (true &&
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
@@ -84,7 +84,7 @@ jobs:
   meta-lint:
     name: meta-lint
     runs-on: >-
-      ${{ (true &&
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
@@ -105,7 +105,7 @@ jobs:
   docs:
     name: docs
     runs-on: >-
-      ${{ (true &&
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
@@ -125,7 +125,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.modules != '[]'
     runs-on: >-
-      ${{ (true &&
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
@@ -182,7 +182,7 @@ jobs:
     needs: [plan, module]
     if: github.event_name == 'pull_request' && needs.plan.outputs.modules != '[]'
     runs-on: >-
-      ${{ (true &&
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
@@ -216,7 +216,7 @@ jobs:
     needs: plan
     if: github.event_name == 'pull_request' && needs.plan.outputs.modules != '[]'
     runs-on: >-
-      ${{ (true &&
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
@@ -265,7 +265,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.modules != '[]'
     runs-on: >-
-      ${{ (true &&
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
@@ -287,7 +287,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.release-module != ''
     runs-on: >-
-      ${{ (true &&
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
@@ -311,7 +311,7 @@ jobs:
     if: always()
     needs: [plan, structure, meta-lint, docs, module, patch-coverage, apidiff, vuln, release-check]
     runs-on: >-
-      ${{ (true &&
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
