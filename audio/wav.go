@@ -62,6 +62,14 @@ func (p PCM) WAV() []byte {
 	return append(wavHeader(p.Rate, uint32(len(data)), false), data...)
 }
 
+// Sample rates [DecodeWAV] accepts. Anything outside is rejected as
+// [ErrUnsupportedFormat], so a hostile file cannot make a later
+// [PCM.Resample] allocate an absurd amount.
+const (
+	MinWAVRate = 1000
+	MaxWAVRate = 384000
+)
+
 // DecodeWAV parses a WAV file holding integer 16-bit PCM (plain or
 // WAVE_FORMAT_EXTENSIBLE) with any number of channels; channels are
 // downmixed to mono by averaging. Unknown chunks are skipped. A data chunk
@@ -71,7 +79,7 @@ func (p PCM) WAV() []byte {
 //
 // It returns an error wrapping [ErrNotWAV] for malformed input and
 // [ErrUnsupportedFormat] for other encodings (float, 8-bit, 24-bit,
-// compressed). It never panics, whatever the input.
+// compressed) and for sample rates outside [MinWAVRate]..[MaxWAVRate]. It never panics, whatever the input.
 func DecodeWAV(b []byte) (PCM, error) {
 	if len(b) < 12 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
 		return PCM{}, fmt.Errorf("%w: missing RIFF/WAVE header", ErrNotWAV)
@@ -101,7 +109,7 @@ func DecodeWAV(b []byte) (PCM, error) {
 			channels = int(binary.LittleEndian.Uint16(f[2:]))
 			rate = int(binary.LittleEndian.Uint32(f[4:]))
 			bits := binary.LittleEndian.Uint16(f[14:])
-			if tag != wavFormatPCM || bits != 16 || channels < 1 || rate < 1 {
+			if tag != wavFormatPCM || bits != 16 || channels < 1 || rate < MinWAVRate || rate > MaxWAVRate {
 				return PCM{}, fmt.Errorf("%w: format %#x, %d bits, %d channels, %d Hz", ErrUnsupportedFormat, tag, bits, channels, rate)
 			}
 			haveFmt = true

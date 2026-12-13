@@ -26,8 +26,9 @@ tail := d.Flush() // at the end of the stream: the unfinished utterance
 - Audio is analysed in 20 ms frames. A frame is *voiced* when its RMS level
   exceeds the larger of `Level` and three times a tracked noise floor. The
   floor follows quieter levels quickly and louder ones slowly while idle,
-  and is frozen during speech, so steady background noise raises the bar
-  instead of triggering.
+  and is frozen during speech, so noise that rises gradually from below `Level`
+  raises the bar instead of triggering. Steady noise already above the bar
+  counts as speech and is only cut at `Max`.
 - Speech *starts* after `MinSpeech` of consecutive voiced audio. Shorter
   bursts, such as clicks, are ignored.
 - It *ends* after `Silence` without voiced frames, or when the utterance

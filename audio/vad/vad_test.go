@@ -50,6 +50,32 @@ func kinds(ev []vad.Event) []vad.Kind {
 	return k
 }
 
+func TestFlushDoesNotSpliceAfterDroppedSilence(t *testing.T) {
+	t.Parallel()
+	d := vad.New(vad.Config{Silence: 5 * time.Second})
+	feed(d, silence(ms(500)), tone(ms(400), 0.3), silence(ms(500)), tone(5, 0.3))
+	got := d.Flush()
+	// preroll 300 + speech 400 + trail 200, never the 5 later samples
+	if want := ms(900); len(got) > want+ms(40) {
+		t.Fatalf("flush = %d samples, want about %d (no spliced remainder)", len(got), want)
+	}
+}
+
+func TestSteadyNoiseAboveLevelIsCutAtMax(t *testing.T) {
+	t.Parallel()
+	d := vad.New(vad.Config{Max: 2 * time.Second})
+	ev := feed(d, silence(ms(1000)), noise(ms(5000), 0.1))
+	var truncated int
+	for _, e := range ev {
+		if e.Kind == vad.End && e.Truncated {
+			truncated++
+		}
+	}
+	if truncated < 2 {
+		t.Fatalf("events = %v, want truncated utterances every Max", kinds(ev))
+	}
+}
+
 func TestOneUtterance(t *testing.T) {
 	t.Parallel()
 	d := vad.New(vad.Config{})

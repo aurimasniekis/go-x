@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -193,6 +194,8 @@ func TestDecodeWAV(t *testing.T) {
 		{"short fmt", riff(chunk("fmt ", make([]byte, 8))), nil, 0, audio.ErrNotWAV},
 		{"float", riff(chunk("fmt ", fmtBody(3, 1, 8000, 32)), chunk("data", nil)), nil, 0, audio.ErrUnsupportedFormat},
 		{"8 bit", riff(chunk("fmt ", fmtBody(1, 1, 8000, 8)), chunk("data", nil)), nil, 0, audio.ErrUnsupportedFormat},
+		{"rate too low", riff(chunk("fmt ", fmtBody(1, 1, 1, 16)), chunk("data", nil)), nil, 0, audio.ErrUnsupportedFormat},
+		{"rate too high", riff(chunk("fmt ", fmtBody(1, 1, 4000000000, 16)), chunk("data", nil)), nil, 0, audio.ErrUnsupportedFormat},
 		{"zero rate", riff(chunk("fmt ", fmtBody(1, 1, 0, 16)), chunk("data", nil)), nil, 0, audio.ErrUnsupportedFormat},
 		{"zero channels", riff(chunk("fmt ", fmtBody(1, 0, 8000, 16)), chunk("data", nil)), nil, 0, audio.ErrUnsupportedFormat},
 	}
@@ -340,6 +343,42 @@ func TestChunkerResamplesAndDefaults(t *testing.T) {
 	f[0][0] = 99
 	if f[1][0] != 1 {
 		t.Fatal("frames share memory")
+	}
+}
+
+func TestChunkerPushSizes(t *testing.T) {
+	t.Parallel()
+	src := tone(44100, 10*time.Second, 0.5)
+	for _, size := range []int{1, 7, 100, 441, 2048} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			t.Parallel()
+			c := audio.NewChunker(16000, 100*time.Millisecond)
+			total := 0
+			for i := 0; i < len(src.Samples); i += size {
+				end := min(i+size, len(src.Samples))
+				for _, f := range c.Push(audio.PCM{Rate: 44100, Samples: src.Samples[i:end]}) {
+					total += len(f)
+				}
+			}
+			total += len(c.Rest())
+			if want := 160000; total < want-2 || total > want+1 {
+				t.Fatalf("output = %d samples, want about %d", total, want)
+			}
+		})
+	}
+}
+
+func TestChunkerMatchesResample(t *testing.T) {
+	t.Parallel()
+	src := tone(24000, 300*time.Millisecond, 0.5)
+	whole := src.Resample(16000).Samples
+	c := audio.NewChunker(16000, time.Second)
+	for i := 0; i < len(src.Samples); i += 13 {
+		c.Push(audio.PCM{Rate: 24000, Samples: src.Samples[i:min(i+13, len(src.Samples))]})
+	}
+	got := c.Rest()
+	if len(got) < len(whole)-2 || !slices.Equal(got[:len(got)-1], whole[:len(got)-1]) {
+		t.Fatalf("chunked output differs from one-shot resample (%d vs %d samples)", len(got), len(whole))
 	}
 }
 

@@ -66,7 +66,8 @@ func Level(samples []int16) float64 {
 
 // Resample returns the audio converted to rate hertz by linear
 // interpolation, which is adequate for speech and cheap enough for real-time
-// use. The first sample is preserved and the duration stays the same to
+// use. It applies no anti-alias filter, so downsampling folds content above
+// the new Nyquist rate into the band (48 kHz to 16 kHz aliases 8-24 kHz). The first sample is preserved and the duration stays the same to
 // within one sample. When rate equals p.Rate the receiver is returned as is
 // (sharing Samples). When either rate is not positive the result is the
 // empty PCM.

@@ -12,7 +12,7 @@ func FuzzDecodeWAV(f *testing.F) {
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, b []byte) {
 		p, err := audio.DecodeWAV(b)
-		if err == nil && p.Rate < 1 {
+		if err == nil && (p.Rate < audio.MinWAVRate || p.Rate > audio.MaxWAVRate) {
 			t.Fatalf("success with rate %d", p.Rate)
 		}
 	})

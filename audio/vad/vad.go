@@ -46,7 +46,8 @@ type Config struct {
 	// Max cuts an utterance that runs this long; default [DefaultMax].
 	Max time.Duration
 	// Preroll is the audio kept from before the start of speech; default
-	// [DefaultPreroll].
+	// [DefaultPreroll]. A zero field means the default, so pass a tiny
+	// value such as time.Nanosecond for effectively none.
 	Preroll time.Duration
 	// Trail is the trailing silence kept after the last voiced audio;
 	// default [DefaultTrail]. It cannot exceed Silence.
@@ -218,7 +219,12 @@ func (d *Detector) reset() {
 func (d *Detector) Flush() []int16 {
 	var out []int16
 	if d.speaking {
-		out = append(flatten(d.hist[:len(d.hist)-min(d.run, len(d.hist))+min(d.run, d.trail)]), d.carry...)
+		out = flatten(d.hist[:len(d.hist)-min(d.run, len(d.hist))+min(d.run, d.trail)])
+		// A pending partial frame follows dropped silence only when
+		// no silence was dropped, otherwise it would leave a gap.
+		if d.run <= d.trail {
+			out = append(out, d.carry...)
+		}
 	}
 	d.reset()
 	d.carry = nil

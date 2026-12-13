@@ -1,6 +1,9 @@
 package audio
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // Defaults used by [NewChunker] for non-positive arguments.
 const (
@@ -16,14 +19,21 @@ const (
 // cuts it into frames of a fixed duration. It is the usual first stage of
 // streaming audio to a recognition API.
 //
-// Each push is resampled on its own, so with a rate conversion the
-// interpolation restarts at push boundaries; for speech this is inaudible.
-// A Chunker is not safe for concurrent use. The zero value is not usable;
+// Rate conversion is stateful across pushes (linear interpolation, with the
+// fractional source position carried over), so the total output length
+// depends only on the total input, not on how it was split into pushes. If
+// the source rate changes between pushes, the conversion restarts. A Chunker is not safe for concurrent use. The zero value is not usable;
 // create one with [NewChunker].
 type Chunker struct {
 	rate  int
 	frame int
 	buf   []int16
+
+	// Resampler state for the current source rate.
+	srcRate int
+	next    int64 // index of the next output sample
+	base    int64 // global index of the first sample of the next push
+	prev    int16 // last sample seen before base
 }
 
 // NewChunker returns a Chunker that emits frames of the given duration at
@@ -54,7 +64,7 @@ func (c *Chunker) Push(p PCM) [][]int16 {
 	if p.Rate <= 0 {
 		return nil
 	}
-	c.buf = append(c.buf, p.Resample(c.rate).Samples...)
+	c.buf = append(c.buf, c.convert(p)...)
 	var frames [][]int16
 	for len(c.buf) >= c.frame {
 		frames = append(frames, append([]int16(nil), c.buf[:c.frame]...))
@@ -72,4 +82,41 @@ func (c *Chunker) Rest() []int16 {
 	r := c.buf
 	c.buf = nil
 	return r
+}
+
+// convert resamples p to the target rate, continuing from earlier pushes.
+func (c *Chunker) convert(p PCM) []int16 {
+	if p.Rate == c.rate {
+		c.srcRate = 0
+		return p.Samples
+	}
+	if p.Rate != c.srcRate {
+		c.srcRate, c.next, c.base = p.Rate, 0, 0
+	}
+	if len(p.Samples) == 0 {
+		return nil
+	}
+	from, to := int64(p.Rate), int64(c.rate)
+	end := c.base + int64(len(p.Samples)) // exclusive global end
+	at := func(g int64) float64 {
+		if g < c.base {
+			return float64(c.prev)
+		}
+		return float64(p.Samples[g-c.base])
+	}
+	var out []int16
+	for {
+		num := c.next * from
+		idx := num / to
+		if idx+1 >= end {
+			break
+		}
+		frac := float64(num%to) / float64(to)
+		a, b := at(idx), at(idx+1)
+		out = append(out, int16(math.Round(a+(b-a)*frac)))
+		c.next++
+	}
+	c.prev = p.Samples[len(p.Samples)-1]
+	c.base = end
+	return out
 }
