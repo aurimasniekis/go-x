@@ -100,3 +100,11 @@ Before switching the program over, build the `Migrator` and call
 `Status` against a copy of the database: `Current` should be the old
 runner's version, `Pending` only the migrations the old runner had not
 applied, and `Err()` nil.
+
+## A table of another shape
+
+Up refuses to run when the migrations table exists but does not have the
+columns sqlmigrate uses, for example the `schema_migrations` table that
+golang-migrate keeps with only `version` and `dirty`. The read error is
+returned and nothing is applied. Pick another table with `WithTable`, or
+convert the old table first.

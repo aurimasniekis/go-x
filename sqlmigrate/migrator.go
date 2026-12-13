@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 )
@@ -34,6 +35,7 @@ type DB interface {
 // time: run Up from one process, or hold a database lock around it.
 type Migrator struct {
 	migrations  []Migration
+	table       string
 	createSQL   string
 	selectSQL   string
 	insertSQL   string
@@ -145,6 +147,7 @@ func New(migrations []Migration, opts ...Option) (*Migrator, error) {
 	t := o.table
 	return &Migrator{
 		migrations: migs,
+		table:      t,
 		createSQL: "CREATE TABLE IF NOT EXISTS " + t + " (version BIGINT NOT NULL PRIMARY KEY, " +
 			"name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at BIGINT NOT NULL)",
 		selectSQL: "SELECT version, name, checksum, applied_at FROM " + t + " ORDER BY version",
@@ -270,7 +273,7 @@ func (s *Status) Err() error {
 func (m *Migrator) Status(ctx context.Context, db DB) (Status, error) {
 	applied, err := m.read(ctx, db)
 	if err != nil {
-		if isMissingTable(err) {
+		if isMissingTable(err, m.table) {
 			return m.status(nil), nil
 		}
 		return Status{}, err
@@ -278,13 +281,32 @@ func (m *Migrator) Status(ctx context.Context, db DB) (Status, error) {
 	return m.status(applied), nil
 }
 
-// isMissingTable reports whether err says the migrations table is absent,
-// as SQLite, PostgreSQL and MySQL word it.
-func isMissingTable(err error) bool {
+// isMissingTable reports whether err says that the table named table
+// (optionally schema-qualified) is absent, as SQLite ("no such table: t"),
+// PostgreSQL ("relation \"t\" does not exist") and MySQL ("Table 'db.t'
+// doesn't exist") word it. Messages about a column, a database or any
+// other object, and messages that do not name the table, do not match.
+func isMissingTable(err error, table string) bool {
+	if err == nil {
+		return false
+	}
 	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "no such table") ||
-		strings.Contains(s, "does not exist") ||
-		strings.Contains(s, "doesn't exist")
+	if strings.Contains(s, "column") {
+		return false
+	}
+	if !strings.Contains(s, "no such table") &&
+		!strings.Contains(s, "does not exist") &&
+		!strings.Contains(s, "doesn't exist") {
+		return false
+	}
+	name := strings.ToLower(table)
+	if i := strings.LastIndexByte(name, '.'); i >= 0 {
+		name = name[i+1:]
+	}
+	words := strings.FieldsFunc(s, func(r rune) bool {
+		return r != '_' && (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	return slices.Contains(words, name)
 }
 
 // status compares the applied records with the known migrations.
@@ -370,17 +392,23 @@ type Result struct {
 // When a migration fails, Up stops and returns a *MigrationError; the
 // migrations applied before it stay applied and are listed in the Result.
 // Databases whose DDL is not transactional (MySQL) can be left with part
-// of the failed migration applied. Up also stops, with the context's error
+// of the failed migration applied. A table of the same name but another
+// shape (for example golang-migrate's schema_migrations) makes Up return
+// the read error and apply nothing; use WithTable to pick another name.
+// Up also stops, with the context's error
 // wrapped, when ctx ends between migrations. A second Up with nothing
 // pending only checks the database.
 func (m *Migrator) Up(ctx context.Context, db DB) (Result, error) {
 	if _, err := db.ExecContext(ctx, m.createSQL); err != nil {
 		return Result{}, fmt.Errorf("sqlmigrate: create migrations table: %w", err)
 	}
-	st, err := m.Status(ctx, db)
+	// The table exists now, so a read error is never "nothing applied":
+	// it may be a table of another shape (for example golang-migrate's).
+	applied, err := m.read(ctx, db)
 	if err != nil {
-		return Result{}, err
+		return Result{}, fmt.Errorf("%w (is %q a table of another tool? use WithTable to pick another name)", err, m.table)
 	}
+	st := m.status(applied)
 	res := Result{From: st.Current, To: st.Current}
 	if err := st.Err(); err != nil {
 		return res, err

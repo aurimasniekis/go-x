@@ -90,6 +90,25 @@ func TestStatusReadOnly(t *testing.T) {
 	}
 }
 
+func TestUpRefusesForeignShapedTable(t *testing.T) {
+	t.Parallel()
+	db := openDB(t)
+	// A table of the same name with another shape, as golang-migrate keeps.
+	if _, err := db.ExecContext(t.Context(), "CREATE TABLE schema_migrations (version BIGINT NOT NULL PRIMARY KEY, dirty BOOLEAN NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := mustNew(t, base()).Up(t.Context(), db)
+	if err == nil {
+		t.Fatal("Up on a foreign-shaped table succeeded")
+	}
+	if !strings.Contains(err.Error(), "WithTable") {
+		t.Errorf("error %q does not point to WithTable", err)
+	}
+	if len(res.Applied) != 0 {
+		t.Errorf("applied %d migrations, want none", len(res.Applied))
+	}
+}
+
 func TestUpIncrementalAndBeforeApply(t *testing.T) {
 	t.Parallel()
 	db := openDB(t)
