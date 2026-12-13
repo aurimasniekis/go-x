@@ -218,6 +218,32 @@ func TestPrepareDoesNotChangeCallerDetails(t *testing.T) {
 	}
 }
 
+func TestDetailsCycle(t *testing.T) {
+	t.Parallel()
+	selfMap := map[string]any{}
+	selfMap["me"] = selfMap
+	selfList := []any{nil}
+	selfList[0] = selfList
+	viaList := map[string]any{}
+	viaList["l"] = []any{map[string]any{"back": viaList}}
+	shared := map[string]any{"k": "v"}
+	for name, d := range map[string]map[string]any{
+		"map in map":   selfMap,
+		"list in list": {"l": selfList},
+		"map via list": viaList,
+	} {
+		r := audit.New(nil)
+		if _, err := r.Prepare(t.Context(), audit.Event{Action: "a.b", Details: d}); !errors.Is(err, audit.ErrInvalidEvent) {
+			t.Errorf("%s: error = %v, want ErrInvalidEvent", name, err)
+		}
+	}
+	// The same map twice is not a cycle.
+	r := audit.New(nil)
+	if _, err := r.Prepare(t.Context(), audit.Event{Action: "a.b", Details: map[string]any{"a": shared, "b": shared}}); err != nil {
+		t.Errorf("shared map: %v", err)
+	}
+}
+
 func TestPrepareDoesNotChangeNestedDetails(t *testing.T) {
 	t.Parallel()
 	r := audit.New(nil, audit.WithDetailsFilter(func(_ context.Context, d map[string]any) map[string]any {

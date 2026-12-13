@@ -59,22 +59,6 @@ func readDefault(lines []string) ([]audit.Event, error) {
 }
 
 // readECS decodes lines written with WithECS.
-func TestECSServiceActor(t *testing.T) {
-	t.Parallel()
-	for _, kind := range []string{audit.KindService, audit.KindSystem} {
-		var buf bytes.Buffer
-		sink := audit.NewSlogSink(slog.New(slog.NewJSONHandler(&buf, nil)), audit.WithECS())
-		e := audit.Event{ID: "i", Action: "a.b", Outcome: audit.OutcomeSuccess, Actor: audit.Actor{Kind: kind, ID: "x", Name: "n"}}
-		if err := sink.Write(t.Context(), e); err != nil {
-			t.Fatal(err)
-		}
-		out := buf.String()
-		if !strings.Contains(out, `"service.id":"x"`) || !strings.Contains(out, `"service.name":"n"`) || strings.Contains(out, "user.id") {
-			t.Errorf("%s actor: %s", kind, out)
-		}
-	}
-}
-
 func readECS(lines []string) ([]audit.Event, error) {
 	evs := make([]audit.Event, 0, len(lines))
 	for _, l := range lines {
@@ -219,6 +203,27 @@ func TestSlogSinkErrors(t *testing.T) {
 	for _, s := range []*audit.SlogSink{audit.NewSlogSink(nil), &zero, nilSink} {
 		if err := s.Write(t.Context(), audit.Event{Action: "a.b"}); err != nil {
 			t.Errorf("discarding sink Write = %v", err)
+		}
+	}
+}
+
+func TestECSServiceActor(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{audit.KindService, audit.KindSystem} {
+		var buf bytes.Buffer
+		sink := audit.NewSlogSink(slog.New(slog.NewJSONHandler(&buf, nil)), audit.WithECS())
+		e := audit.Event{
+			ID: "i", Action: "a.b", Outcome: audit.OutcomeSuccess,
+			Actor: audit.Actor{Kind: kind, ID: "x", Name: "n"},
+		}
+		if err := sink.Write(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+		out := buf.String()
+		if !strings.Contains(out, `"service.id":"x"`) ||
+			!strings.Contains(out, `"service.name":"n"`) ||
+			strings.Contains(out, "user.id") {
+			t.Errorf("%s actor: %s", kind, out)
 		}
 	}
 }

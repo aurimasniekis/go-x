@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"time"
 	"unicode"
@@ -223,7 +224,10 @@ func (r *Recorder) id(t time.Time) string {
 
 // details replaces e.Details with a filtered, bounded copy, or nil.
 func (r *Recorder) details(ctx context.Context, e *Event) error {
-	d := cloneMap(e.Details)
+	d, err := cloneMap(e.Details)
+	if err != nil {
+		return fmt.Errorf("%w: details: %w", ErrInvalidEvent, err)
+	}
 	e.Details = nil
 	if r.filter != nil {
 		if d == nil {
@@ -252,32 +256,68 @@ func (r *Recorder) details(ctx context.Context, e *Event) error {
 // cloneMap copies m, descending into nested map[string]any and []any
 // values, so a filter that changes them in place cannot reach the caller's
 // data. Other values are shared.
-func cloneMap(m map[string]any) map[string]any {
-	if m == nil {
-		return nil
-	}
-	c := make(map[string]any, len(m))
-	for k, v := range m {
-		c[k] = cloneValue(v)
-	}
-	return c
+// A map or slice that contains itself, directly or through other values,
+// is refused with an error instead of recursing forever.
+func cloneMap(m map[string]any) (map[string]any, error) {
+	return cloneMapIn(m, map[visit]bool{})
 }
 
-func cloneValue(v any) any {
+// visit identifies a map or slice that is being copied.
+type visit struct {
+	ptr uintptr
+	len int
+}
+
+var errCycle = errors.New("contains itself")
+
+func cloneMapIn(m map[string]any, active map[visit]bool) (map[string]any, error) {
+	if m == nil {
+		return map[string]any(nil), error(nil)
+	}
+	k := visit{reflect.ValueOf(m).Pointer(), len(m)}
+	if active[k] {
+		return nil, errCycle
+	}
+	active[k] = true
+	defer delete(active, k)
+	c := make(map[string]any, len(m))
+	for key, v := range m {
+		cv, err := cloneValue(v, active)
+		if err != nil {
+			return nil, err
+		}
+		c[key] = cv
+	}
+	return c, nil
+}
+
+func cloneValue(v any, active map[visit]bool) (any, error) {
 	switch v := v.(type) {
 	case map[string]any:
-		return cloneMap(v)
+		return cloneMapIn(v, active)
 	case []any:
 		if v == nil {
-			return []any(nil)
+			return []any(nil), nil
+		}
+		if len(v) > 0 {
+			k := visit{reflect.ValueOf(v).Pointer(), len(v)}
+			if active[k] {
+				return nil, errCycle
+			}
+			active[k] = true
+			defer delete(active, k)
 		}
 		c := make([]any, len(v))
 		for i, x := range v {
-			c[i] = cloneValue(x)
+			cx, err := cloneValue(x, active)
+			if err != nil {
+				return nil, err
+			}
+			c[i] = cx
 		}
-		return c
+		return c, nil
 	default:
-		return v
+		return v, nil
 	}
 }
 
