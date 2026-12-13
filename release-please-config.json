@@ -147,6 +147,9 @@
     "llm/core": {
       "component": "llm/core"
     },
+    "llm/router": {
+      "component": "llm/router"
+    },
     "logger": {
       "component": "logger"
     },
