@@ -101,6 +101,9 @@ func TestNormalize(t *testing.T) {
 		{name: "min after normalization", opts: []password.Option{password.WithMinLength(4)}, in: "e\u0301e\u0301e\u0301", wantErr: password.ErrTooShort},
 		{name: "NUL", in: "twelve chars\x00", wantErr: password.ErrInvalidCharacters},
 		{name: "invalid UTF-8", in: "twelve chars\xff", wantErr: password.ErrInvalidCharacters},
+		{name: "unassigned code point", in: "twelve chars\u0378", wantErr: password.ErrInvalidCharacters},
+		{name: "noncharacter", in: "twelve chars\uffff", wantErr: password.ErrInvalidCharacters},
+		{name: "private use allowed", in: "twelve chars\ue000", want: "twelve chars\ue000"},
 		{name: "exactly max", in: strings.Repeat("a", 1024), want: strings.Repeat("a", 1024)},
 		{name: "one byte over max", in: strings.Repeat("a", 1025), wantErr: password.ErrTooLong},
 		{name: "over max after normalization", opts: []password.Option{password.WithMinLength(1), password.WithMaxBytes(32)}, in: "\ufdfa", wantErr: password.ErrTooLong},
@@ -221,6 +224,24 @@ func TestVerifyIgnoresMinimum(t *testing.T) {
 	ok, _, err := h.Verify(t.Context(), phc, "four")
 	if err != nil || !ok {
 		t.Errorf("Verify = %v, %v; a raised minimum must not lock out existing users", ok, err)
+	}
+}
+
+func TestUnassignedCodePoints(t *testing.T) {
+	t.Parallel()
+	h := newHasher(t)
+	input := "twelve chars\u0378"
+	if _, err := h.Hash(t.Context(), input); !errors.Is(err, password.ErrInvalidCharacters) {
+		t.Errorf("Hash error = %v, want ErrInvalidCharacters", err)
+	}
+	// Verify must not reject it: such a password may already be stored.
+	phc, err := h.Hash(t.Context(), "a different password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, _, err := h.Verify(t.Context(), phc, input)
+	if err != nil || ok {
+		t.Errorf("Verify = %v, %v; want false, nil", ok, err)
 	}
 }
 
