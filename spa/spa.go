@@ -68,7 +68,7 @@ type Handler struct {
 
 // New reads every regular file of files, except dot files and the contents
 // of dot directories, into memory and returns a [Handler] that serves them
-// with opts applied. The tree's index.html is the shell. Files are read only
+// with opts applied. The tree's index.html is the shell, or the file set by [WithShell]. Files are read only
 // here: later changes to files are not seen. A nil files is an empty tree.
 //
 // A symlink is served when it resolves to a regular file; symlinks to
@@ -80,7 +80,7 @@ type Handler struct {
 // New returns [ErrInvalidOption] for an invalid option, and a wrapped
 // [fs] error when the tree cannot be walked or a file cannot be read.
 func New(files fs.FS, opts ...Option) (*Handler, error) {
-	h := &Handler{cfg: config{immutable: []string{"assets/"}}}
+	h := &Handler{cfg: config{immutable: []string{"assets/"}, shell: shellName}}
 	for _, opt := range opts {
 		opt(&h.cfg)
 	}
@@ -89,6 +89,9 @@ func New(files fs.FS, opts ...Option) (*Handler, error) {
 	}
 	if !h.cfg.nonce && strings.Contains(h.cfg.csp, NoncePlaceholder) {
 		return nil, fmt.Errorf("%w: CSP has %s but WithNonce is not set", ErrInvalidOption, NoncePlaceholder)
+	}
+	if under(h.cfg.shell, h.cfg.hidden) {
+		return nil, fmt.Errorf("%w: shell %q is hidden", ErrInvalidOption, h.cfg.shell)
 	}
 	if files == nil {
 		return h, nil
@@ -99,6 +102,12 @@ func New(files fs.FS, opts ...Option) (*Handler, error) {
 			return err
 		}
 		if name != "." && strings.HasPrefix(d.Name(), ".") {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if under(name, h.cfg.hidden) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -118,7 +127,7 @@ func New(files fs.FS, opts ...Option) (*Handler, error) {
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		if name == shellName {
+		if name == h.cfg.shell {
 			h.shell = parseShell(data, h.cfg.nonceMeta)
 			if h.cfg.etag {
 				h.etag = etagOf(data)
@@ -156,7 +165,7 @@ func etagOf(data []byte) string {
 	return `"` + hex.EncodeToString(sum[:16]) + `"`
 }
 
-// Built reports whether the tree has an index.html, that is whether routes
+// Built reports whether the tree has the shell (index.html by default), that is whether routes
 // get the shell rather than the not-built response.
 func (h *Handler) Built() bool {
 	return h.shell != nil
@@ -175,7 +184,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, http.StatusMethodNotAllowed)
 		return
 	}
-	if hasDotSegment(name) {
+	if hasDotSegment(name) || under(name, h.cfg.hidden) {
 		h.fail(w, r, http.StatusNotFound)
 		return
 	}
@@ -190,7 +199,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(f.data))
 		return
 	}
-	if name != "" && name != shellName && (h.inImmutableDir(name) || path.Ext(name) != "") {
+	if name != "" && name != h.cfg.shell && (h.inImmutableDir(name) || path.Ext(name) != "") {
 		h.fail(w, r, http.StatusNotFound)
 		return
 	}
@@ -236,7 +245,7 @@ func (h *Handler) serveShell(w http.ResponseWriter, r *http.Request) {
 	}
 	hdr.Set("Content-Type", "text/html; charset=utf-8")
 	hdr.Set("X-Content-Type-Options", "nosniff")
-	http.ServeContent(w, r, shellName, time.Time{}, bytes.NewReader(body))
+	http.ServeContent(w, r, h.cfg.shell, time.Time{}, bytes.NewReader(body))
 }
 
 func (h *Handler) fail(w http.ResponseWriter, r *http.Request, status int) {
