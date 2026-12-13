@@ -46,6 +46,19 @@ Available space is what an unprivileged process can use (`Avail`),
 not including blocks the filesystem reserves for root. When the
 filesystem cannot be queried the check degrades with `disk_stat`.
 
+## Custom codes
+
+Pass `WithCode(default, code)` to report your own code instead of a
+built-in one, for example to keep a code your dashboards already use.
+It works on `DiskSpace` (`disk_low`, `disk_stat`) and `DirWritable`
+(`not_writable`, `disk_full`); an invalid code is ignored, and without
+the option the codes stay as above.
+
+```go
+checker.MustAdd(health.DiskSpace("data.disk", dir, 1<<30, 5,
+    health.WithCode(health.CodeDiskLow, "disk_reserve")))
+```
+
 ## Capacity for metrics
 
 `StatDisk` returns the filesystem's `Total`, `Free` and `Avail`
