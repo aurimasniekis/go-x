@@ -44,7 +44,11 @@ are cleared after use, as far as Go allows.
 (composed and decomposed accents, full-width forms, ligatures) the same
 password, so a user is not locked out by a different keyboard or input
 method. NUL bytes and invalid UTF-8 are rejected rather than passed to
-code that might treat them differently. The PHC parser accepts only the
+code that might treat them differently. New passwords may not contain
+unassigned Unicode code points: NFKC leaves them unchanged, but a later
+Unicode version can assign them and change how they normalize, which
+would make a stored hash stop matching. `Verify` does not apply this
+check, so passwords stored earlier keep working. The PHC parser accepts only the
 canonical form it writes, which a fuzz test checks.
 
 ## Not protected: the application's job

@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
@@ -254,8 +255,11 @@ func (h *Hasher) semaphore() chan struct{} {
 // normalization, so that the same password typed as composed or
 // decomposed characters, or as full-width forms, hashes the same.
 //
-// It returns an error wrapping [ErrInvalidCharacters] for invalid UTF-8 or
-// a NUL byte, a [*TooLongError] when pw is longer than four times the
+// It returns an error wrapping [ErrInvalidCharacters] for invalid UTF-8, a
+// NUL byte or an unassigned Unicode code point (NFKC leaves those
+// unchanged, and a later Unicode version could change how they
+// normalize, breaking stored hashes; [Hasher.Verify] does not apply
+// this check), a [*TooLongError] when pw is longer than four times the
 // maximum before normalization or longer than the maximum after it, and a
 // [*TooShortError] when the result has fewer characters than the minimum.
 // It never truncates. There are no composition rules: any other
@@ -279,6 +283,15 @@ func (h *Hasher) normalize(pw string, enforceMin bool) ([]byte, error) {
 	if strings.IndexByte(pw, 0) >= 0 {
 		return nil, fmt.Errorf("%w: contains a NUL byte", ErrInvalidCharacters)
 	}
+	if enforceMin {
+		// Only new passwords: Verify must keep accepting whatever was
+		// stored before.
+		for _, r := range pw {
+			if !assigned(r) {
+				return nil, fmt.Errorf("%w: unassigned code point U+%04X", ErrInvalidCharacters, r)
+			}
+		}
+	}
 	b := norm.NFKC.AppendString(nil, pw)
 	if len(b) > maxBytes {
 		clear(b)
@@ -291,6 +304,15 @@ func (h *Hasher) normalize(pw string, enforceMin bool) ([]byte, error) {
 		}
 	}
 	return b, nil
+}
+
+// assigned reports whether r has a general category in the Unicode tables
+// of the Go toolchain. NFKC passes unassigned code points through
+// unchanged, and a later Unicode version may assign them and change how
+// they normalize, which would silently change the hash of a stored
+// password; new passwords therefore may not contain them.
+func assigned(r rune) bool {
+	return unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Z, unicode.Cc, unicode.Cf, unicode.Co)
 }
 
 // Hash normalizes pw (see [Hasher.Normalize]) and returns its Argon2id
