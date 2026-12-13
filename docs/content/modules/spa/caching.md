@@ -32,7 +32,9 @@ spa.WithImmutablePrefix()                           // nothing immutable
 ```
 
 A request under an immutable prefix that names no file is a 404 even without
-an extension, because no client-side route lives there.
+an extension, because no client-side route lives there. A plain file whose
+name matches the directory alone, such as a file called `assets`, is an
+ordinary file with the default cache rule.
 
 ## Service workers and manifests
 
