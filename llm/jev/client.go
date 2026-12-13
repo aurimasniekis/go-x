@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,10 @@ const (
 	maxBody = 16 << 20
 )
 
+// secret holds the API key behind a pointer so that printing or logging a
+// Client shows an address, never the key.
+type secret struct{ v string }
+
 // Client calls the Jev System One API. Create it with [New]. A Client is
 // safe for concurrent use by multiple goroutines.
 //
@@ -39,7 +44,7 @@ const (
 // it answers typed questions with probabilities, so it has its own small
 // interface. It does reuse core's errors, usage and cost types.
 type Client struct {
-	key       string
+	key       *secret
 	baseURL   string
 	model     string
 	hc        *http.Client
@@ -157,7 +162,7 @@ func WithBackoff(p backoff.Policy) Option {
 
 // WithRetryAmbiguous also retries failures after which the service may
 // already have processed the request: a connection lost after the request
-// was sent, a gateway timeout, a malformed reply. Repeating them can bill
+// was sent, a gateway timeout, a malformed or oversized reply. Repeating them can bill
 // the input tokens twice, so this is off by default.
 func WithRetryAmbiguous(on bool) Option {
 	return func(c *Client) error { c.ambiguous = on; return nil }
@@ -175,7 +180,7 @@ func New(apiKey string, opts ...Option) (*Client, error) {
 		return nil, fmt.Errorf("%w: empty API key", ErrInvalidOption)
 	}
 	c := &Client{
-		key:       apiKey,
+		key:       &secret{v: apiKey},
 		baseURL:   DefaultBaseURL,
 		model:     DefaultModel,
 		hc:        &http.Client{},
@@ -257,17 +262,20 @@ func (c *Client) Decide(ctx context.Context, state State, questions ...Question)
 	if err != nil {
 		return nil, fmt.Errorf("jev: encode request: %w", err)
 	}
-	raw, err := c.do(ctx, http.MethodPost, "/v1/systemone", body)
+	var w wireResponse
+	raw, err := c.do(ctx, http.MethodPost, "/v1/systemone", body, func(b []byte) error {
+		w = wireResponse{}
+		if err := json.Unmarshal(b, &w); err != nil || len(w.Answers) == 0 {
+			why := "no answers"
+			if err != nil {
+				why = err.Error()
+			}
+			return &core.Error{Kind: core.ErrorKindProtocol, Provider: providerName, Message: "malformed reply: " + why, Executed: true, Err: err}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	var w wireResponse
-	if err := json.Unmarshal(raw, &w); err != nil || len(w.Answers) == 0 {
-		why := "no answers"
-		if err != nil {
-			why = err.Error()
-		}
-		return nil, &core.Error{Kind: core.ErrorKindProtocol, Provider: providerName, Message: "malformed reply: " + why, Executed: true, Err: err}
 	}
 	return &Result{
 		Model:   w.Model,
@@ -290,21 +298,26 @@ type ModelInfo struct {
 // Models lists the models and aliases available to the client's key. It
 // fails and retries like [Client.Decide].
 func (c *Client) Models(ctx context.Context) ([]ModelInfo, error) {
-	raw, err := c.do(ctx, http.MethodGet, "/v1/models", nil)
-	if err != nil {
-		return nil, err
-	}
 	var w struct {
 		Models []ModelInfo `json:"models"`
 	}
-	if err := json.Unmarshal(raw, &w); err != nil {
-		return nil, &core.Error{Kind: core.ErrorKindProtocol, Provider: providerName, Message: "malformed reply: " + err.Error(), Executed: true, Err: err}
+	_, err := c.do(ctx, http.MethodGet, "/v1/models", nil, func(b []byte) error {
+		w.Models = nil
+		if err := json.Unmarshal(b, &w); err != nil {
+			return &core.Error{Kind: core.ErrorKindProtocol, Provider: providerName, Message: "malformed reply: " + err.Error(), Executed: true, Err: err}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return w.Models, nil
 }
 
-// do sends one request with retries and returns the 2xx body.
-func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+// do sends one request with retries and returns the 2xx body. parse checks
+// the body inside the retried attempt, so a reply that does not parse can
+// be retried like any other ambiguous failure.
+func (c *Client) do(ctx context.Context, method, path string, body []byte, parse func([]byte) error) ([]byte, error) {
 	var out []byte
 	opts := []backoff.Option{
 		backoff.WithMaxAttempts(c.attempts),
@@ -318,6 +331,9 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]by
 	}
 	err := backoff.Retry(ctx, c.policy, func(ctx context.Context) error {
 		b, err := c.once(ctx, method, path, body)
+		if err == nil {
+			err = parse(b)
+		}
 		if err != nil {
 			if ce, ok := errors.AsType[*core.Error](err); ok {
 				retry := ce.Retryable() || (c.ambiguous && ce.Executed && retryableKind(ce.Kind))
@@ -334,6 +350,20 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]by
 		return nil
 	}, opts...)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+			// Retry stopped on the caller's context, before an attempt or
+			// during a wait. Report it like a cancellation seen mid-call.
+			if ce, ok := errors.AsType[*core.Error](err); !ok || (ce.Kind != core.ErrorKindCanceled && ce.Kind != core.ErrorKindTimeout) {
+				w := &core.Error{Provider: providerName, Message: c.scrub(err.Error()), Err: err, Kind: core.ErrorKindCanceled}
+				if errors.Is(ctxErr, context.DeadlineExceeded) {
+					w.Kind = core.ErrorKindTimeout
+				}
+				if ok {
+					w.Executed = ce.Executed
+				}
+				return nil, w
+			}
+		}
 		// Whatever Retry gives up on still wraps the last *core.Error.
 		return nil, err
 	}
@@ -342,7 +372,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]by
 
 func retryableKind(k core.ErrorKind) bool {
 	switch k {
-	case core.ErrorKindRateLimited, core.ErrorKindOverloaded, core.ErrorKindUpstream, core.ErrorKindNetwork, core.ErrorKindTimeout:
+	case core.ErrorKindRateLimited, core.ErrorKindOverloaded, core.ErrorKindUpstream, core.ErrorKindProtocol, core.ErrorKindNetwork, core.ErrorKindTimeout:
 		return true
 	default:
 		return false
@@ -363,7 +393,7 @@ func (c *Client) once(ctx context.Context, method, path string, body []byte) ([]
 	if err != nil {
 		return nil, &core.Error{Kind: core.ErrorKindInvalidRequest, Provider: providerName, Message: c.scrub(err.Error()), Err: err}
 	}
-	req.Header.Set("Authorization", "Bearer "+c.key)
+	req.Header.Set("Authorization", "Bearer "+c.key.v)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
 	if body != nil {
@@ -419,7 +449,9 @@ func (c *Client) statusErr(resp *http.Response, data []byte) error {
 		Provider: providerName,
 		Status:   resp.StatusCode,
 	}
-	if d, ok := core.ParseRetryAfter(resp.Header.Get("Retry-After"), c.clk.Now()); ok {
+	if ms, err := strconv.ParseFloat(strings.TrimSpace(resp.Header.Get("Retry-After-Ms")), 64); err == nil && ms > 0 && ms < 1e9 {
+		ce.RetryAfter = time.Duration(ms * float64(time.Millisecond))
+	} else if d, ok := core.ParseRetryAfter(resp.Header.Get("Retry-After"), c.clk.Now()); ok {
 		ce.RetryAfter = d
 	}
 	issues := parseIssues(data)
@@ -442,7 +474,7 @@ func (c *Client) statusErr(resp *http.Response, data []byte) error {
 	}
 	switch resp.StatusCode {
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
-		if bytes.Contains(data, []byte("max_tokens_exceeded")) {
+		if resp.StatusCode == http.StatusBadRequest && maxTokens(issues) {
 			ce.Kind = core.ErrorKindContextLength
 			ce.Type = "max_tokens_exceeded"
 		}
@@ -456,6 +488,18 @@ func (c *Client) statusErr(resp *http.Response, data []byte) error {
 	return ce
 }
 
+// maxTokens reports whether a 400 body's detail is the vendor's
+// max_tokens_exceeded error: its type or code, or a plain detail string.
+// Echoed input in a validation item never counts.
+func maxTokens(issues []Issue) bool {
+	for _, i := range issues {
+		if i.Type == "max_tokens_exceeded" || (i.Type == "" && i.Loc == "" && strings.Contains(i.Message, "max_tokens_exceeded")) {
+			return true
+		}
+	}
+	return false
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -463,7 +507,7 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-func (c *Client) scrub(s string) string { return core.Scrub(s, c.key) }
+func (c *Client) scrub(s string) string { return core.Scrub(s, c.key.v) }
 
 // parseIssues reads the "detail" of an error body: a string, an object with
 // a message, or FastAPI-style validation items. It returns nil for a body

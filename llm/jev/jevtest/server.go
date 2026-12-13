@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+
+	"github.com/aurimasniekis/go-x/llm/jev"
 )
 
 // APIKey is the bearer token a [Server] accepts unless [WithAPIKey] says
@@ -71,12 +73,8 @@ type Server struct {
 	models []Model
 }
 
-// Model is one entry of the fake model list.
-type Model struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	ReleaseDate string `json:"release_date"`
-}
+// Model is one entry of the fake model list; it is [jev.ModelInfo].
+type Model = jev.ModelInfo
 
 // Option configures a [Server].
 type Option func(*Server)

@@ -1,6 +1,7 @@
 package jevtest
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -56,8 +57,8 @@ func Run(t *testing.T, newClient func(t *testing.T, s *Server) *jev.Client) {
 		if ba, err := bill.Answer(res); err != nil || ba.Probability != 0.98 {
 			t.Errorf("billing = %+v, %v", ba, err)
 		}
-		if *res.Usage.Input != 120 || res.Model != "jev-1.0.0" {
-			t.Errorf("usage = %v, model %q", *res.Usage.Input, res.Model)
+		if res.Usage.Input == nil || *res.Usage.Input != 120 || res.Model != "jev-1.0.0" {
+			t.Errorf("usage = %+v, model %q", res.Usage, res.Model)
 		}
 		calls := s.Calls()
 		if len(calls) != 1 || len(calls[0].Questions) != 3 || calls[0].Questions["tone"].Type != "choice" {
@@ -74,6 +75,23 @@ func Run(t *testing.T, newClient func(t *testing.T, s *Server) *jev.Client) {
 		}
 		if a, err := tone.Answer(res); err != nil || a.Probability(calm) != 0.5 {
 			t.Errorf("answer = %+v, %v", a, err)
+		}
+	})
+
+	t.Run("models", func(t *testing.T) {
+		_, c := setup(t)
+		got, err := c.Models(t.Context())
+		if err != nil || len(got) == 0 {
+			t.Errorf("Models = %+v, %v", got, err)
+		}
+	})
+
+	t.Run("canceled", func(t *testing.T) {
+		_, c := setup(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := c.Decide(ctx, jev.Text("x"), jev.Noul("q", "?")); !errors.Is(err, core.ErrCanceled) {
+			t.Errorf("canceled: %v, want ErrCanceled", err)
 		}
 	})
 

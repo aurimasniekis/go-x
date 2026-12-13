@@ -55,10 +55,11 @@ func (d jevDecider) Decide(ctx context.Context, prompt string) (Route, bool, err
 
 - **Fallback.** When Jev errors, or is not sure, take the router's static
   default. A decision step must never be the reason a request fails: treat
-  `core.ErrRateLimited`, `core.ErrOverloaded` and `core.ErrNetwork` as "no
-  opinion". `llm/jev` retries safe failures itself; keep the decision's own
-  deadline short (a few hundred milliseconds) so a slow decision does not
-  delay the real call.
+  any error as "no opinion". With the short deadline below, `core.ErrTimeout`
+  and `core.ErrCanceled` are the common ones, next to `core.ErrRateLimited`,
+  `core.ErrOverloaded` and `core.ErrNetwork`. `llm/jev` retries safe failures
+  itself; keep the decision's own deadline short (a few hundred
+  milliseconds) so a slow decision does not delay the real call.
 - **Batch the questions.** Ask every question the router has in one `Decide`
   (route, whether tools are needed, whether the prompt is sensitive): they
   run in parallel for about the cost of one.

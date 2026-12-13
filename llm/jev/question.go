@@ -284,8 +284,8 @@ func (q ScoreQuestion) Answer(r *Result) (ScoreAnswer, error) {
 		a.Levels[i] = ScoreLevel{Description: d, Probability: w.Probabilities[strconv.Itoa(i)]}
 	}
 	for k := range w.Probabilities {
-		var i int
-		if _, err := fmt.Sscan(k, &i); err != nil || i < 0 || i >= len(q.levels) {
+		i, err := strconv.Atoi(k)
+		if err != nil || strconv.Itoa(i) != k || i < 0 || i >= len(q.levels) {
 			return ScoreAnswer{}, mismatch(q.name, fmt.Sprintf("probability for level %q, which was not asked", k))
 		}
 	}

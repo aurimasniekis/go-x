@@ -38,7 +38,7 @@ if errors.As(err, &ve) {
 | 529, 503 | `ErrOverloaded` |
 | 504 | `ErrTimeout` (ambiguous) |
 | other 5xx | `ErrUpstream` |
-| no reply | `ErrNetwork`, `ErrTimeout` or `ErrCanceled` |
+| no reply, or the context ended (also before the first attempt or during a retry wait) | `ErrNetwork`, `ErrTimeout` or `ErrCanceled` |
 | reply not understood | `ErrProtocol` |
 
 Mistakes caught before sending are `jev.ErrInvalidState`, `jev.ErrInvalidQuestion`
@@ -48,7 +48,7 @@ and `jev.ErrInvalidOption` (from `New`). Messages never contain the API key.
 
 `Decide` and `Models` try a call up to three times (`WithMaxAttempts`), waiting
 with `WithBackoff` (default 0.5 s doubling to 30 s, with jitter) or the
-`Retry-After` the service sent, capped at a minute. A failure is retried only
+`Retry-After-Ms` or `Retry-After` the service sent, capped at a minute. A failure is retried only
 when repeating it is safe: rate limits, overload, 500 and a refused connection.
 A call that may already have reached the model is *ambiguous*:
 a connection lost mid-reply, 502 and 504, a reply that does not parse, a

@@ -3,6 +3,8 @@ package jev_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -397,7 +399,7 @@ func TestNetworkFailures(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		_, err := c.Decide(ctx, jev.Text("x"), jev.Noul("n", "?"))
-		if !errors.Is(err, core.ErrCanceled) && !errors.Is(err, context.Canceled) {
+		if !errors.Is(err, core.ErrCanceled) {
 			t.Errorf("err = %v, want canceled", err)
 		}
 	})
@@ -475,5 +477,153 @@ func TestHandleAndDefaults(t *testing.T) {
 	}
 	if res.Usage.Input == nil || *res.Usage.Input <= 0 {
 		t.Errorf("usage = %+v", res.Usage)
+	}
+}
+
+func TestKeyNotLeaked(t *testing.T) {
+	t.Parallel()
+	const key = "sk-secret-key-123"
+	c, err := jev.New(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf strings.Builder
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("x", "c", c)
+	for _, s := range []string{fmt.Sprintf("%v", c), fmt.Sprintf("%+v", c), fmt.Sprintf("%#v", c), buf.String()} {
+		if strings.Contains(s, key) {
+			t.Errorf("key leaked in %q", s)
+		}
+	}
+}
+
+func TestContextEnds(t *testing.T) {
+	t.Parallel()
+	t.Run("expired deadline", func(t *testing.T) {
+		t.Parallel()
+		s := jevtest.NewServer(t)
+		c, _ := newClient(t, s)
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		_, err := c.Decide(ctx, jev.Text("x"), jev.Noul("n", "?"))
+		if !errors.Is(err, core.ErrTimeout) {
+			t.Errorf("err = %v, want ErrTimeout", err)
+		}
+	})
+	t.Run("canceled during wait", func(t *testing.T) {
+		t.Parallel()
+		s := jevtest.NewServer(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		clk := &cancelClock{cancel: cancel}
+		clk.now = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		c, err := jev.New(jevtest.APIKey, jev.WithBaseURL(s.URL), jev.WithClock(clk), jev.WithBackoff(backoff.Policy{Base: time.Second, Factor: 2}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Enqueue(jevtest.Fail(http.StatusTooManyRequests, "slow down"))
+		_, err = c.Decide(ctx, jev.Text("x"), jev.Noul("n", "?"))
+		if !errors.Is(err, core.ErrCanceled) {
+			t.Errorf("err = %v, want ErrCanceled", err)
+		}
+	})
+}
+
+// cancelClock cancels the caller's context when a retry wait starts and
+// never fires the timer.
+type cancelClock struct {
+	instantClock
+	cancel context.CancelFunc
+}
+
+func (c *cancelClock) After(time.Duration) <-chan time.Time {
+	c.cancel()
+	return make(chan time.Time)
+}
+
+func TestAmbiguousMalformedReply(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprint("ambiguous=", on), func(t *testing.T) {
+			t.Parallel()
+			s := jevtest.NewServer(t)
+			c, _ := newClient(t, s, jev.WithRetryAmbiguous(on))
+			s.Enqueue(jevtest.Reply{Body: "<html>oops</html>"})
+			_, err := c.Decide(t.Context(), jev.Text("x"), jev.Noul("n", "?"))
+			if on && err != nil {
+				t.Fatalf("err = %v, want the retry to succeed", err)
+			}
+			if !on && !errors.Is(err, core.ErrProtocol) {
+				t.Fatalf("err = %v, want ErrProtocol without a retry", err)
+			}
+			if got := len(s.Calls()); on && got != 2 || !on && got != 1 {
+				t.Errorf("calls = %d", got)
+			}
+		})
+	}
+}
+
+func TestMaxTokensMatching(t *testing.T) {
+	t.Parallel()
+	s := jevtest.NewServer(t)
+	c, _ := newClient(t, s, jev.WithMaxAttempts(1))
+	q := jev.Noul("n", "?")
+	s.Enqueue(jevtest.Invalid([]any{"body", "state"}, "bad", "value_error"))
+	s.Enqueue(jevtest.Reply{Status: 422, Body: map[string]any{"detail": []any{map[string]any{"loc": []any{"body", "state"}, "msg": "bad", "type": "x", "input": "max_tokens_exceeded"}}}})
+	for range 2 {
+		if _, err := c.Decide(t.Context(), jev.Text("max_tokens_exceeded"), q); !errors.Is(err, core.ErrInvalidRequest) || errors.Is(err, core.ErrContextLength) {
+			t.Errorf("err = %v, want ErrInvalidRequest only", err)
+		}
+	}
+}
+
+func TestRetryAfterMs(t *testing.T) {
+	t.Parallel()
+	s := jevtest.NewServer(t)
+	c, clk := newClient(t, s)
+	s.Enqueue(jevtest.Reply{Status: 429, Header: http.Header{"Retry-After-Ms": {"250"}, "Retry-After": {"5"}}, Body: map[string]any{"detail": "slow"}})
+	if _, err := c.Decide(t.Context(), jev.Text("x"), jev.Noul("n", "?")); err != nil {
+		t.Fatal(err)
+	}
+	if len(clk.waits) != 1 || clk.waits[0] != 250*time.Millisecond {
+		t.Errorf("waits = %v, want [250ms]", clk.waits)
+	}
+}
+
+func TestScoreLevelKeys(t *testing.T) {
+	t.Parallel()
+	q := jev.Score("s", "?", "a", "b")
+	for _, key := range []string{"01", "1x", "+1", " 1", "1.0"} {
+		s := jevtest.NewServer(t)
+		c, _ := newClient(t, s, jev.WithMaxAttempts(1))
+		s.Enqueue(jevtest.Reply{Body: map[string]any{"model": "m", "answers": map[string]any{"s": map[string]any{"score": 1.0, "confidence": 0.5, "probabilities": map[string]float64{"0": 0.5, key: 0.5}}}}})
+		res, err := c.Decide(t.Context(), jev.Text("x"), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.Answer(res); err == nil {
+			t.Errorf("key %q accepted", key)
+		}
+	}
+}
+
+func TestLoggerAndHandle(t *testing.T) {
+	t.Parallel()
+	s := jevtest.NewServer(t)
+	var buf strings.Builder
+	lg := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	c, _ := newClient(t, s, jev.WithLogger(lg))
+	s.Enqueue(jevtest.Fail(http.StatusServiceUnavailable, "busy"))
+	s.Handle(func(call jevtest.Call) jevtest.Reply {
+		return jevtest.OK("m", 1, 1, map[string]jevtest.Answer{"n": jevtest.Noul(0.25)})
+	})
+	n := jev.Noul("n", "?")
+	res, err := c.Decide(t.Context(), jev.Text("x"), n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := n.Answer(res); err != nil || a.Probability != 0.25 {
+		t.Errorf("answer = %+v, %v", a, err)
+	}
+	if !strings.Contains(buf.String(), "jev: retrying") {
+		t.Errorf("log = %q", buf.String())
 	}
 }
