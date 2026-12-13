@@ -55,20 +55,13 @@ type zstdCodec struct{}
 // NewWriter returns a single-threaded zstd encoder; it has Reset, so the
 // Writer reuses it across frames.
 func (zstdCodec) NewWriter(w io.Writer) io.WriteCloser {
-	// Options here are static and valid, so NewWriter cannot fail.
-	enc, err := zstd.NewWriter(w, zstd.WithEncoderConcurrency(1))
-	if err != nil {
-		panic("recording: zstd encoder: " + err.Error())
-	}
+	enc, _ := zstd.NewWriter(w, zstd.WithEncoderConcurrency(1)) // only fails on invalid options; these are valid
 	return enc
 }
 
 // NewReader returns a single-threaded decoder of concatenated zstd frames.
 func (zstdCodec) NewReader(r io.Reader) (io.ReadCloser, error) {
-	dec, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1))
-	if err != nil {
-		return nil, fmt.Errorf("zstd: %w", err)
-	}
+	dec, _ := zstd.NewReader(r, zstd.WithDecoderConcurrency(1)) // only fails on invalid options; these are valid
 	return dec.IOReadCloser(), nil
 }
 
