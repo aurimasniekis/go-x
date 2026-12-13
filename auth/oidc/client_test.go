@@ -799,3 +799,43 @@ func TestWithRandomCoversVerifier(t *testing.T) {
 		t.Errorf("seeded flows differ: %v", urls)
 	}
 }
+
+func TestTenantHostedDomainAndRawClaims(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		rules      oidc.JITRules
+		wantOK     bool
+		wantReason string
+	}{
+		{"allowed tenant and domain", oidc.JITRules{Tenants: []string{"tenant-1"}, HostedDomains: []string{"example.com"}}, true, ""},
+		{"wrong tenant", oidc.JITRules{Tenants: []string{"tenant-2"}}, false, "tenant"},
+		{"wrong domain", oidc.JITRules{HostedDomains: []string{"other.example"}}, false, "hosted_domain"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.idp.ModifyClaims(func(m map[string]any) {
+				m["tid"] = "tenant-1"
+				m["hd"] = "example.com"
+				m["roles"] = []string{"admin", "dev"}
+			})
+			res, err := e.login(t, oidc.StartInput{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Claims.Tenant != "tenant-1" || res.Claims.HostedDomain != "example.com" {
+				t.Fatalf("claims = tenant %q, hd %q", res.Claims.Tenant, res.Claims.HostedDomain)
+			}
+			ok, reason := tt.rules.Allow(res.Claims)
+			if ok != tt.wantOK || reason != tt.wantReason {
+				t.Errorf("Allow = %v, %q; want %v, %q", ok, reason, tt.wantOK, tt.wantReason)
+			}
+			var roles []string
+			if err := res.Claims.Extra("roles", &roles); err != nil || len(roles) != 2 || roles[1] != "dev" {
+				t.Errorf("Extra(roles) = %v, %v", roles, err)
+			}
+		})
+	}
+}

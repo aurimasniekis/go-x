@@ -57,6 +57,39 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/oidc#example-package)
 
+## Claims.Extra
+
+Pin a multi-tenant Microsoft Entra or Google Workspace provider to your own tenant or domain, and read a claim the package does not model.
+
+```go
+c := oidc.Claims{
+    Tenant:       "tenant-1",
+    HostedDomain: "example.com",
+    Raw:          []byte(`{"tid":"tenant-1","hd":"example.com","roles":["admin"]}`),
+}
+rules := oidc.JITRules{Tenants: []string{"tenant-1"}, HostedDomains: []string{"example.com"}}
+ok, _ := rules.Allow(c)
+fmt.Println(ok)
+
+var roles []string
+if err := c.Extra("roles", &roles); err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(roles)
+fmt.Println(errors.Is(c.Extra("missing", &roles), oidc.ErrClaimNotFound))
+```
+
+Output:
+
+```text
+true
+[admin]
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/oidc#example-Claims.Extra)
+
 ## Client.Callback (rejection)
 
 The in-process provider can sign tokens a client must refuse.
