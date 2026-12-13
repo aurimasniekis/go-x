@@ -73,6 +73,33 @@ false
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/keyring#example-AAD)
 
+## DevKEKFile
+
+DevKEKFile creates a random KEK on first use and returns the same one afterwards. Use it only for development: the key sits beside the data.
+
+```go
+withTempDir(func(dir string) {
+    path := filepath.Join(dir, "data", "dev-kek")
+    first, err := keyring.DevKEKFile(path)
+    if err != nil {
+        log.Fatal(err)
+    }
+    second, err := keyring.DevKEKFile(path)
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(bytes.Equal(first, second))
+})
+```
+
+Output:
+
+```text
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/keyring#example-DevKEKFile)
+
 ## Keyring.Hasher
 
 Store only keyed digests of bearer tokens, and find them again after the MAC key was rotated by trying every loaded version.
@@ -188,6 +215,61 @@ nonce-and-verifier <nil>
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/keyring#example-Keyring.Sealer)
+
+## LoadKEK
+
+Create a key file once, with WriteKEKFile, and load it at every start with LoadKEK. The file is private to its owner (mode 0600); LoadKEK refuses one that group or others can read.
+
+```go
+withTempDir(func(dir string) {
+    path := filepath.Join(dir, "kek")
+    if err := keyring.WriteKEKFile(path, keyring.GenerateKEK()); err != nil {
+        log.Fatal(err)
+    }
+    kek, err := keyring.LoadKEK(path)
+    if err != nil {
+        log.Fatal(err)
+    }
+    w, err := keyring.NewLocalWrapper(kek)
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(len(kek), "byte key, wrapper", len(w.ID()), "characters")
+
+    // Opening up the permissions makes the file unusable.
+    if err := os.Chmod(path, 0o640); err != nil { //nolint:gosec // G302: group access on purpose, to show the refusal
+        log.Fatal(err)
+    }
+    _, err = keyring.LoadKEK(path)
+    fmt.Println(errors.Is(err, keyring.ErrKEKFile))
+})
+```
+
+Output:
+
+```text
+32 byte key, wrapper 22 characters
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/keyring#example-LoadKEK)
+
+## LoadKEKEnv
+
+Read the KEK from an environment variable. A missing variable is ErrKEKNotSet, which a program can tell from a malformed value.
+
+```go
+_, err := keyring.LoadKEKEnv("EXAMPLE_APP_KEK_UNSET")
+fmt.Println(errors.Is(err, keyring.ErrKEKNotSet))
+```
+
+Output:
+
+```text
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/keyring#example-LoadKEKEnv)
 
 ## ParseKEK
 

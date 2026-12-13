@@ -44,6 +44,16 @@ var (
 	// ErrInvalidKEK is returned for key-encryption key material that is
 	// not 32 bytes, all zero, or not valid base64.
 	ErrInvalidKEK = errors.New("keyring: invalid key-encryption key")
+	// ErrKEKFile is returned by [LoadKEK], [WriteKEKFile] and [DevKEKFile]
+	// for a key file that cannot be used: it is not a regular file, is
+	// readable by group or others, is too large, cannot be read, or (for
+	// writing) already exists or cannot be created. The cause is wrapped,
+	// so errors.Is(err, fs.ErrNotExist) and errors.Is(err, fs.ErrExist)
+	// work. The message never contains key material.
+	ErrKEKFile = errors.New("keyring: unusable key file")
+	// ErrKEKNotSet is returned by [LoadKEKEnv] when the environment
+	// variable is unset or empty.
+	ErrKEKNotSet = errors.New("keyring: key-encryption key not set")
 	// ErrSameWrapper is returned by [RotateWrapper] when both wrappers
 	// have the same ID.
 	ErrSameWrapper = errors.New("keyring: old and new key wrappers are the same")

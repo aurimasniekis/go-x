@@ -20,7 +20,9 @@ go get github.com/aurimasniekis/go-x/keyring@latest
 ## Usage
 
 ```go
-kekBytes, err := keyring.ParseKEK(os.Getenv("APP_KEK")) // 32 bytes, base64
+// A 32-byte KEK from a file only the service can read (mode 0600), or
+// from an environment variable with keyring.LoadKEKEnv("APP_KEK").
+kekBytes, err := keyring.LoadKEK("/etc/app/kek")
 if err != nil {
     return err
 }
@@ -45,6 +47,11 @@ hasher := kr.Hasher("api-token") // has Digest and Digests, like a token Hasher
 digest, err := hasher.Digest(rawToken)
 ```
 
+Create the key file once with `keyring.WriteKEKFile(path, keyring.GenerateKEK())`.
+`LoadKEK` refuses a file that group or others can read or that has the wrong
+length. `keyring.DevKEKFile` creates a KEK on first use for local development
+only; see [Load the key-encryption key](docs/kek.md).
+
 Rotate a purpose with `kr.Rotate(ctx, "field")`, reseal stored values
 with `NeedsReseal` and `Reseal`, and `Retire` the old version once
 nothing uses it. `keyring.RotateWrapper` moves every key to a new KEK.
@@ -55,6 +62,8 @@ nothing uses it. `keyring.RotateWrapper` moves every key to a new KEK.
   data, MAC lookups and plugging the keyring into other modules.
 - [Rotate keys](docs/rotation.md): rotating a purpose, resealing,
   retiring, several processes, and replacing the KEK.
+- [Load the key-encryption key](docs/kek.md): key files, environment
+  variables, the development key and coming from go-spaceman.
 - [Store the keys](docs/storage.md): the `KeyStore` contract, a SQL
   schema and the conformance tests.
 - [Threat model](docs/threat-model.md): what the keyring protects against

@@ -30,6 +30,19 @@
 //     Sealer and Hasher interfaces that consumer modules define, so they
 //     need not import this module.
 //
+// # Loading the KEK
+//
+//   - [LoadKEK] reads it from a file that group and others cannot access and
+//     that only the current user or root owns (Unix; elsewhere the
+//     file's access control is not checked),
+//     [LoadKEKEnv] from an environment variable, and [WriteKEKFile]
+//     creates the file (never overwriting one).
+//   - [DevKEKFile] generates a KEK next to the data on first use. It is
+//     for development only: it protects nothing against someone who can
+//     read the data directory.
+//
+// None of them logs, and their errors never contain the key.
+//
 // Sealed values are 1 format byte, the key version (4 bytes), a random
 // 12-byte nonce, the ciphertext and a 16-byte tag; tags are 1 format byte,
 // the version and a 32-byte HMAC. [SealedVersion] and [TagVersion] read
