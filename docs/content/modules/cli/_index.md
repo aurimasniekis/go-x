@@ -33,7 +33,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 ```
 
 `cli.Main` exits with `cli.ExitCode(err)`: 0 for nil, the code of an
-`ExitError`, 2 for `ErrUsage`, 130 for a canceled context, 1 otherwise.
+`ExitError`, 2 for `ErrUsage`, 130 for a canceled context (128 plus the signal number when `Main` received one, so 143 for SIGTERM), 1 otherwise. A second signal ends a hung shutdown.
 Errors are printed to stderr as `name: message`. `cli.Execute` is the same
 without `os.Exit` and signals, so tests run commands with buffers.
 
