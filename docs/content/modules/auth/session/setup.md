@@ -174,6 +174,10 @@ event stream should re-check its session periodically with `Validate`,
 so that it stops when the session is revoked or expires, without keeping
 the session alive by itself.
 
+## Logging
+
+Secrets stay out of logs and formatted output. `%v`, `%+v` and `%#v` never show a session's CSRF secret, and `slog` gets the same treatment through `LogValue`, which also leaves out the `Data` map. `HMACKey` and `HMACHasher` print and log `[REDACTED]` in place of their key material. Logging a session (`slog.Info("signed in", "session", s)`) is therefore safe, but log its `ID` rather than anything a browser holds.
+
 ## Cleaning up
 
 Revoked and expired sessions stay in the store until `m.Purge(ctx)`
