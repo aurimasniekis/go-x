@@ -111,6 +111,11 @@
       "description": "Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces."
     },
     {
+      "name": "sqlmigrate",
+      "tier": "feature",
+      "description": "Forward-only SQL schema migrations for any database/sql driver: embedded files or Go functions, one transaction each, checksums, and refusal of unknown, out-of-order or too-new versions."
+    },
+    {
       "name": "telegram",
       "tier": "foundation",
       "description": "Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification."
