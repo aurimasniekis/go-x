@@ -18,8 +18,14 @@ const maxKEKFileSize = 1024
 // the base64 text [ParseKEK] reads (as [WriteKEKFile] writes it). It
 // refuses a file that is not a regular file (symbolic links to one are
 // followed), whose permission bits give any access to group or others
-// (mode & 0077 != 0, so 0600 and 0400 pass), or that is larger than 1 KiB.
-// This is local file I/O, so it takes no context.
+// (mode & 0077 != 0, so 0600 and 0400 pass), that is owned by neither the
+// effective user nor root, or that is larger than 1 KiB. A FIFO or device
+// is refused without being opened.
+//
+// The mode and owner checks are Unix-only: on other platforms (Windows
+// reports every file as 0666) they are skipped and access control lists
+// are not checked, so protect the file with the operating system's own
+// means there. This is local file I/O, so it takes no context.
 //
 // It returns an error wrapping [ErrKEKFile] for those cases and for read
 // errors (a missing file also satisfies errors.Is(err, fs.ErrNotExist)),
@@ -28,6 +34,14 @@ const maxKEKFileSize = 1024
 // contents. Pass the result to [NewLocalWrapper]. It is safe for
 // concurrent use.
 func LoadKEK(path string) ([]byte, error) {
+	// Stat first so that a FIFO is refused instead of blocking in open.
+	pre, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrKEKFile, err)
+	}
+	if !pre.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrKEKFile, path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrKEKFile, err)
@@ -40,7 +54,10 @@ func LoadKEK(path string) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: %s is not a regular file", ErrKEKFile, path)
 	}
-	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+	if !kekOwnerOK(fi) {
+		return nil, fmt.Errorf("%w: %s is owned by another user", ErrKEKFile, path)
+	}
+	if perm := fi.Mode().Perm(); kekCheckPerm(perm) {
 		return nil, fmt.Errorf("%w: %s has mode %04o; it must not be accessible by group or others (chmod 600)", ErrKEKFile, path, perm)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxKEKFileSize+1))
@@ -112,6 +129,11 @@ func WriteKEKFile(path string, kek []byte) error {
 	}
 	if err == nil {
 		err = os.Link(tmp.Name(), path)
+		if err == nil {
+			// Make the new directory entry durable too (best effort: the
+			// file is complete and linked either way).
+			_ = syncDir(filepath.Dir(path))
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrKEKFile, err)

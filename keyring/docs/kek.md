@@ -35,10 +35,14 @@ w, err := keyring.NewLocalWrapper(kek)
 
 | Problem | Error |
 | ------- | ----- |
-| group or others have any access (mode & 0077), not a regular file, over 1 KiB, unreadable | `ErrKEKFile` |
+| group or others have any access (mode & 0077), another owner, not a regular file, over 1 KiB, unreadable | `ErrKEKFile` |
 | file missing | `ErrKEKFile` and `fs.ErrNotExist` |
 | not base64, not 32 bytes, all zero | `ErrInvalidKEK` |
 
+A file owned by neither the current user nor root is refused as well, and a
+FIFO or device is refused without being opened. The mode and owner checks are
+Unix-only: Windows reports every file as 0666, so there they are skipped and
+access control lists are not checked; protect the file by other means.
 Symbolic links are followed and the target's mode is checked. The error
 names the path, never the contents.
 
@@ -98,9 +102,15 @@ func (a adapter) Wrap(_ context.Context, key, aad []byte) ([]byte, error) {
     return a.old.Wrap(key, aad)
 }
 func (a adapter) Unwrap(_ context.Context, w, aad []byte) ([]byte, error) {
-    return a.old.Unwrap(w, aad)
+    out, err := a.old.Unwrap(w, aad)
+    if err != nil {
+        // Assumes any Unwrap error is an authentication failure; map only
+        // those if the old wrapper can fail otherwise.
+        return nil, fmt.Errorf("%w: %v", keyring.ErrDecrypt, err)
+    }
+    return out, nil
 }
 ```
 
-Return `keyring.ErrDecrypt` from `Unwrap` on authentication failure so that a
-wrong KEK is reported as `ErrWrongWrapper`.
+The adapter maps the failure to `keyring.ErrDecrypt` so that a wrong KEK is
+reported as `ErrWrongWrapper`.

@@ -32,7 +32,9 @@
 //
 // # Loading the KEK
 //
-//   - [LoadKEK] reads it from a file that only its owner can access,
+//   - [LoadKEK] reads it from a file that group and others cannot access and
+//     that only the current user or root owns (Unix; elsewhere the
+//     file's access control is not checked),
 //     [LoadKEKEnv] from an environment variable, and [WriteKEKFile]
 //     creates the file (never overwriting one).
 //   - [DevKEKFile] generates a KEK next to the data on first use. It is
