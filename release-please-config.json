@@ -66,6 +66,9 @@
     "apperr": {
       "component": "apperr"
     },
+    "audio": {
+      "component": "audio"
+    },
     "audit": {
       "component": "audit"
     },

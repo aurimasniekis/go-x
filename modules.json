@@ -11,6 +11,11 @@
       "description": "Typed application errors with stable codes, safe messages and field errors, mapped to HTTP statuses and RFC 9457 problem+json."
     },
     {
+      "name": "audio",
+      "tier": "foundation",
+      "description": "Mono 16-bit PCM audio: WAV, resampling, chunking, metering and energy voice activity detection"
+    },
+    {
       "name": "audit",
       "tier": "foundation",
       "description": "Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite."

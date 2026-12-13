@@ -11,6 +11,7 @@ Import the ones you need and pin each independently.
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
 | [apperr](apperr/_index.md) | foundation | Typed application errors with stable codes, safe messages and field errors, mapped to HTTP statuses and RFC 9457 problem+json. |
+| [audio](audio/_index.md) | foundation | Mono 16-bit PCM audio: WAV, resampling, chunking, metering and energy voice activity detection |
 | [audit](audit/_index.md) | foundation | Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite. |
 | [auth/oauth](auth/oauth/_index.md) | foundation | OAuth 2.1 authorization server for MCP clients: authorization code with PKCE, dynamic registration, client ID metadata documents, rotating refresh tokens, revocation and RFC 8414 and 9728 metadata. |
 | [auth/oidc](auth/oidc/_index.md) | feature | Hardened OpenID Connect relying party: discovery and key sets through netpolicy, Authorization Code with PKCE and single-use state, ID token verification, claim extraction and an in-process test IdP. |
