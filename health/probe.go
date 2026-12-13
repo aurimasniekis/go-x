@@ -40,6 +40,12 @@ type Prober struct {
 	// Timeout bounds the whole probe. Zero uses [DefaultProbeTimeout];
 	// a negative value relies on ctx alone.
 	Timeout time.Duration
+	// IncludeBody adds a short summary of a non-2xx response body to the
+	// [ErrUnhealthy] message: the "status" of a JSON report, or the start
+	// of a text body, cleaned to one printable line of at most 120 runes.
+	// It is off by default because a failing service may put anything in
+	// its body, including secrets, and probe errors end up in logs.
+	IncludeBody bool
 }
 
 // Probe sends GET url with a zero [Prober]. See [Prober.Probe].
@@ -49,9 +55,9 @@ func Probe(ctx context.Context, url string) error {
 
 // Probe sends GET url and returns nil when the endpoint answers 2xx. It
 // returns [ErrInvalidURL] for a URL that is not absolute http or https,
-// [ErrUnhealthy] (with the status and a short, sanitized summary of the
-// body, such as the report status) for any other answer, and the transport
-// error, wrapped, when there is no answer. Error messages never include
+// [ErrUnhealthy] (with the status code and text, and a short sanitized
+// summary of the body only when [Prober.IncludeBody] is set) for any other
+// answer, and the transport error, wrapped, when there is no answer. Error messages never include
 // the URL's password, query or fragment.
 func (p Prober) Probe(ctx context.Context, rawURL string) error {
 	u, err := url.Parse(rawURL)
@@ -88,10 +94,12 @@ func (p Prober) Probe(ctx context.Context, rawURL string) error {
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
 		return nil
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	msg := fmt.Sprintf("%s answered %s", shown, resp.Status)
-	if s := summarize(body); s != "" {
-		msg += " (" + s + ")"
+	if p.IncludeBody {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if s := summarize(body); s != "" {
+			msg += " (" + s + ")"
+		}
 	}
 	return fmt.Errorf("%w: %s", ErrUnhealthy, msg)
 }

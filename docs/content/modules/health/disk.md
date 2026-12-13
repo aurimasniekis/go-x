@@ -64,5 +64,6 @@ if err == nil {
 ## Platforms
 
 `StatDisk` works on Linux and macOS. Elsewhere it returns
-`ErrUnsupported`, and `DiskSpace` then degrades with `disk_stat`:
-register it only on supported platforms. `DirWritable` works on every platform, including Plan 9.
+`ErrUnsupported`, and `DiskSpace` then passes without checking anything,
+so it never degrades readiness for a platform it cannot measure.
+Check for `ErrUnsupported` yourself if you need to know. `DirWritable` works on every platform, including Plan 9.

@@ -80,7 +80,7 @@ A readiness answer (details only from `Details` or `WithDetails`):
   request was canceled is not cached. `Snapshot` never runs checks.
 - **Errors**: `Add` returns `ErrInvalidCheck` or
   `ErrDuplicateCheck`; `Probe` returns `ErrInvalidURL`,
-  `ErrUnhealthy` (non-2xx, with a sanitized summary) or the transport
+  `ErrUnhealthy` (non-2xx, status only; body summary opt-in) or the transport
   error; `StatDisk` returns an `*os.PathError` or `ErrUnsupported`
   (platforms other than Linux and macOS).
 - **Tests**: `WithClock` takes any clock with `Now` and `After`
