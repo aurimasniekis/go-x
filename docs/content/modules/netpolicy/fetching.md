@@ -115,3 +115,9 @@ match (`example.com` and `keys.example.com`, but not
 `login.example.com` and `api.example.com`), which never mistakes two
 sites under one public suffix for the same site, except when a host is
 itself a multi-label public suffix such as `co.uk`.
+
+Host names are compared with ASCII case folding only. A host with a
+non-ASCII character never matches, not even itself, because Unicode case
+folding can map it onto a different host (`mydomİn.com` to
+`mydomain.com`). Write internationalized names in their ASCII form
+(`xn--` punycode), which compares normally.
