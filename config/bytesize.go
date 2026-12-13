@@ -30,7 +30,12 @@ const (
 	EiB           = 1024 * PiB
 )
 
-// ParseByteSize parses a size: a non-negative decimal number, optional
+// maxSizeDigits bounds the digits of a size's number, which keeps the exact
+// arithmetic cheap on hostile input.
+const maxSizeDigits = 40
+
+// ParseByteSize parses a size: a decimal number (base 10 only, with an
+// optional leading "-" so that [ByteSize.String] output reads back), optional
 // spaces, and an optional unit. Units are B, KB, MB, GB, TB, PB, EB (powers
 // of 1000) and KiB, MiB, GiB, TiB, PiB, EiB (powers of 1024), in any letter
 // case; no unit means bytes. A fraction is allowed when the result is a whole
@@ -39,11 +44,16 @@ const (
 // range.
 func ParseByteSize(s string) (ByteSize, error) {
 	t := strings.TrimSpace(s)
+	neg := strings.HasPrefix(t, "-")
+	t = strings.TrimPrefix(t, "-")
 	i := 0
 	for i < len(t) && (t[i] >= '0' && t[i] <= '9' || t[i] == '.') {
 		i++
 	}
 	num, unit := t[:i], strings.TrimSpace(t[i:])
+	if len(num) > maxSizeDigits {
+		return 0, invalidf("byte size %s out of range", quote(trunc(s)))
+	}
 	whole, frac, hasDot := strings.Cut(num, ".")
 	if !allDigits(whole) || hasDot && !allDigits(frac) {
 		return 0, invalidf("invalid byte size %s: use a number with an optional unit, like 512, 64KB or 1.5MiB", quote(s))
@@ -58,6 +68,9 @@ func ParseByteSize(s string) (ByteSize, error) {
 		return 0, invalidf("invalid byte size %s", quote(s))
 	}
 	r.Mul(r, new(big.Rat).SetInt64(int64(mult)))
+	if neg {
+		r.Neg(r)
+	}
 	if !r.IsInt() {
 		return 0, invalidf("invalid byte size %s: not a whole number of bytes", quote(s))
 	}
@@ -65,6 +78,14 @@ func ParseByteSize(s string) (ByteSize, error) {
 		return 0, invalidf("byte size %s out of range", quote(s))
 	}
 	return ByteSize(r.Num().Int64()), nil
+}
+
+// trunc shortens s for an error message.
+func trunc(s string) string {
+	if len(s) > 40 {
+		return s[:40] + "..."
+	}
+	return s
 }
 
 func byteUnit(unit string) (ByteSize, bool) {

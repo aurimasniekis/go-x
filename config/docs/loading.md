@@ -85,7 +85,12 @@ and line:
 
 An empty file, a file with only comments and a `null` value all leave the
 lower layer's value alone. Anchors, aliases and merge keys (`<<`) work; a
-document that expands to far more values than its size allows is refused.
+document that expands to far more values than its size allows, nests deeper
+than 100 levels, or contains an alias that includes itself is refused
+(`ErrSyntax`). Merging is shallow, as in YAML: a key written next to a merge
+replaces the merged value whole, it does not merge into it. Numbers in the
+file are plain base-10 values (`0x10`, `0o7` and `1_000` are not integers
+here); sizes and durations are strings or plain numbers as described above.
 Lists and maps in the file replace the default, they are not merged.
 
 A missing file is an error wrapping `fs.ErrNotExist`, unless

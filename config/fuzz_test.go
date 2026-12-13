@@ -12,7 +12,7 @@ import (
 func FuzzLoad(f *testing.F) {
 	for _, seed := range []string{
 		"", "name: x\n", "http:\n  addr: \":1\"\n  read_timeout: 5s\n", "routes:\n  - path: /a\n    token: env:T\n",
-		"a: &a {b: *a}\n", "http:\n  <<: [{addr: x}]\n", "tags: [a, b]\nlabels: {a: b}\n", "---\n---\n", "name: [\n",
+		"a: &a {b: *a}\n", "m: &a\n  <<: *a\n", "m: &a\n  <<: [*a]\n  x: 1\n", "a: &a [*a]\n", "a: &a {k: [*a]}\n", "http:\n  <<: [{addr: x}]\n", "tags: [a, b]\nlabels: {a: b}\n", "---\n---\n", "name: [\n",
 		"db:\n  password: file:x\n", "ratio: .inf\n", "? [a]\n: b\n", "bind: ::1\n", "x: !!binary aGk=\n",
 	} {
 		f.Add([]byte(seed))
@@ -71,7 +71,7 @@ func FuzzParseDotenv(f *testing.F) {
 }
 
 func FuzzParseByteSize(f *testing.F) {
-	for _, seed := range []string{"0", "512", "1.5KiB", "10 GB", "8EiB", "0.001KB", "1e3"} {
+	for _, seed := range []string{"0", "512", "1.5KiB", "10 GB", "8EiB", "0.001KB", "1e3", "-1KiB", "-9223372036854775808"} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
@@ -82,9 +82,6 @@ func FuzzParseByteSize(f *testing.F) {
 			}
 			return
 		}
-		if b < 0 {
-			t.Fatalf("ParseByteSize(%q) = %d, negative", s, int64(b))
-		}
 		back, err := config.ParseByteSize(b.String())
 		if err != nil || back != b {
 			t.Fatalf("round trip of %q via %q = %d, %v", s, b.String(), int64(back), err)
@@ -93,7 +90,7 @@ func FuzzParseByteSize(f *testing.F) {
 }
 
 func FuzzParseDuration(f *testing.F) {
-	for _, seed := range []string{"0", "30s", "1d12h", "-7d", "1.5h", "106751d23h47m16s", "+1us"} {
+	for _, seed := range []string{"0", "30s", "1d12h", "-7d", "1.5h", "106751d23h47m16s", "+1us", "-+1s", "--1s", "-1d-1s"} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
