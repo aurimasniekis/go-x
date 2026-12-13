@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -93,6 +95,40 @@ func TestPermissionHandler(t *testing.T) {
 				t.Errorf("CLAUDE_CODE_SDK_READS_SESSION_STATE = %q", v)
 			}
 		})
+	}
+}
+
+// syncBuffer is a goroutine-safe log sink.
+type syncBuffer struct {
+	mu sync.Mutex
+	sb strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sb.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sb.String()
+}
+
+func TestPanicLogsStack(t *testing.T) {
+	t.Parallel()
+	var buf syncBuffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	_, c := fake(t, callback(ask), headless.WithLogger(log))
+	_, err := c.Run(t.Context(), "list files", headless.WithPermissionHandler(func(context.Context, headless.PermissionRequest) (headless.PermissionDecision, error) {
+		panic("boom")
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := buf.String(); !strings.Contains(out, "callback panicked") || !strings.Contains(out, "TestPanicLogsStack") {
+		t.Errorf("log lacks the panic or its stack: %s", out)
 	}
 }
 

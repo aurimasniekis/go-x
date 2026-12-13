@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime/debug"
 )
 
 // errUnsupportedRequest answers control requests this package does not
@@ -91,7 +92,7 @@ func (s *Session) reply(ctx context.Context, id string, resp any, err error) {
 func (s *Session) answer(ctx context.Context, subtype string, raw json.RawMessage) (resp any, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			s.log.Error("headless: callback panicked", "subtype", subtype, "panic", fmt.Sprint(r))
+			s.log.Error("headless: callback panicked", "subtype", subtype, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
 			resp, err = nil, callbackPanicError{subtype: subtype, value: r}
 		}
 	}()

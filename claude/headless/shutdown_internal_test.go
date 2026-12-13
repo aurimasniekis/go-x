@@ -94,7 +94,7 @@ func TestQueryCancelWithBlockedStdin(t *testing.T) {
 
 func TestRedactedCommand(t *testing.T) {
 	t.Parallel()
-	got := redactedCommand(Command{Path: "claude", Args: []string{"--mcp-config", "{\"token\":\"secret\"}", "--mcp-config={\"t\":\"secret\"}", "-p"}})
+	got := redactedCommand(Command{Path: "claude", Args: []string{"--mcp-config", "{\"token\":\"secret\"}", "--mcp-config={\"t\":\"secret\"}", "--settings", "{\"env\":\"secret\"}", "--settings={\"k\":\"secret\"}", "-p"}})
 	if strings.Contains(got, "secret") || !strings.Contains(got, "-p") {
 		t.Fatalf("redactedCommand = %s", got)
 	}

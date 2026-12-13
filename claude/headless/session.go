@@ -128,16 +128,18 @@ func (s *Session) launch(ctx context.Context, cmd Command) error {
 }
 
 // redactedCommand returns the command line for the debug log, with the
-// values of --mcp-config replaced: they can hold tokens.
+// values of --mcp-config and --settings replaced: they can hold tokens.
 func redactedCommand(cmd Command) string {
 	args := make([]string, len(cmd.Args))
 	copy(args, cmd.Args)
 	for i, a := range args {
 		switch {
-		case a == "--mcp-config" && i+1 < len(args):
+		case (a == "--mcp-config" || a == "--settings") && i+1 < len(args):
 			args[i+1] = "<redacted>"
 		case strings.HasPrefix(a, "--mcp-config="):
 			args[i] = "--mcp-config=<redacted>"
+		case strings.HasPrefix(a, "--settings="):
+			args[i] = "--settings=<redacted>"
 		}
 	}
 	return Command{Path: cmd.Path, Args: args}.String()
@@ -400,8 +402,11 @@ func (s *Session) Messages() iter.Seq2[Message, error] {
 // Send writes a user message. While a turn is running, the CLI queues it
 // (see Prompt.Priority). It returns the message's UUID, generated when
 // p.UUID is empty, or an error: [ErrClosed] after CloseInput or the end
-// of the session, or ctx's error. A write that the process does not read
-// blocks; ctx is checked before writing.
+// of the session, or ctx's error. ctx is checked before writing and also
+// releases a write that the process does not read. If ctx ends while the
+// write is blocked, delivery is unknown: the line may still arrive once
+// the process reads again, so do not retry blindly (a retry can send the
+// prompt twice; give the prompts a UUID and deduplicate if needed).
 func (s *Session) Send(ctx context.Context, p Prompt) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("headless: send: %w", err)
@@ -423,7 +428,8 @@ func (s *Session) Send(ctx context.Context, p Prompt) (string, error) {
 	return p.UUID, nil
 }
 
-// SendText sends a text prompt; see Send.
+// SendText sends a text prompt; see Send, including the unknown delivery
+// when ctx ends during a blocked write.
 func (s *Session) SendText(ctx context.Context, text string) (string, error) {
 	return s.Send(ctx, Prompt{Text: text})
 }
@@ -496,9 +502,11 @@ func (s *Session) CloseInput() error {
 	return nil
 }
 
-// Close ends the session: it closes standard input, waits the shutdown
-// grace period (WithShutdownGrace) for claude to exit, then sends SIGTERM
-// to its process group, waits again, and sends SIGKILL. It waits for every
+// Close ends the session: it closes standard input (which itself waits up
+// to one shutdown grace period, WithShutdownGrace, for a write that claude
+// does not read), waits the grace period for claude to exit, then sends
+// SIGTERM to its process group, waits again, and sends SIGKILL. A stuck
+// claude can therefore take up to about three grace periods. It waits for every
 // goroutine of the session, closes the session's own MCP handlers (see
 // [MCPSessionFactory]) and removes uploads, then returns what Wait
 // returns, except that an exit caused by Close's own signals is not an
@@ -615,8 +623,9 @@ type InitializeResponse struct {
 // control sends a control request and waits for its answer. payload, if
 // not nil, must marshal to a JSON object; its fields join "subtype".
 func (s *Session) control(ctx context.Context, subtype string, payload any) (json.RawMessage, error) {
-	// A done ctx sends nothing: the CLI would act on a request whose
-	// caller has already been told it failed.
+	// A ctx that is already done sends nothing. If ctx ends while the write
+	// is blocked, the caller gets the error but the request may still be
+	// delivered later: delivery is unknown, like for Send.
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("headless: control request %s: %w", subtype, err)
 	}

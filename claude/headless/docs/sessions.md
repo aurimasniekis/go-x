@@ -35,7 +35,7 @@ There are three ways to end a session:
 | Method | What it does |
 | ------ | ------------ |
 | `CloseInput` | Closes claude's input. Claude finishes the work in progress and exits; messages keep arriving until it does. |
-| `Close` | Closes the input, waits the grace period, then SIGTERM, waits, SIGKILL. Waits for everything and removes uploads. |
+| `Close` | Closes the input (up to one grace period if a write is stuck), waits the grace period, then SIGTERM, waits, SIGKILL: up to about three grace periods. Waits for everything and removes uploads. |
 | `Wait` | Waits for claude to exit and returns why the session ended. |
 
 `Close` is safe to call more than once and from `defer`; it returns what
@@ -189,7 +189,10 @@ err = s.RewindFiles(ctx, id)
 
 Every control method returns a `*ControlError` when claude answers with
 an error (for example an unknown MCP server name), `ErrClosed` after
-`CloseInput` or the end of the session, or the error of `ctx`. For a
+`CloseInput` or the end of the session, or the error of `ctx`. If `ctx` ends while the write to claude is blocked
+(claude is not reading), the error is `ctx`'s but delivery is unknown: the
+line may still arrive later, so do not retry `Send` or a control request
+blindly. For a
 request without a method, `Control` sends any subtype with a JSON object
 payload and returns the answer:
 
