@@ -243,7 +243,7 @@ func TestHealthcheckCommand(t *testing.T) {
 		{"default url", srv.URL + "/ok", nil, 0, "ok\n", "", false},
 		{"flag url", "", []string{"-url", srv.URL}, 0, "ok\n", "", false},
 		{"positional beats flag", "", []string{"-url", srv.URL + "/bad", srv.URL}, 0, "ok\n", "", false},
-		{"unhealthy", srv.URL + "/bad", nil, 1, "", "unavailable", true},
+		{"unhealthy", srv.URL + "/bad", nil, 1, "", "503", true},
 		{"no url", "", nil, 2, "", "needs a URL", false},
 		{"bad url", "", []string{"ftp://x"}, 1, "", "invalid probe URL", false},
 		{"bad timeout", srv.URL, []string{"-timeout", "0s"}, 2, "", "timeout", false},
