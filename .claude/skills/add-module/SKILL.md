@@ -9,8 +9,8 @@ description: Add a new go-x library module (scaffold, register, design, test, do
    the module provides, optionally under a grouping parent directory
    (`claude/headless`); the last segment is the package name. Forbidden:
    common, util, utils, helpers, shared, misc, base, vN segments, and a
-   module inside another module. Tier `foundation` (standard library only) unless it needs
-   third-party code (`feature`). If unclear, ask.
+   module inside another module. Tier `foundation` (standard library and other foundation
+   siblings only) unless it needs third-party code (`feature`). If unclear, ask.
 2. Scaffold and register:
 
    ```sh
@@ -19,9 +19,14 @@ description: Add a new go-x library module (scaffold, register, design, test, do
 
    This creates the module, updates `modules.json`, regenerates the
    registries and runs `make check MODULE=<name>`.
-3. Design the API against `docs/content/docs/design.md`: ctx first, wrapped
-   errors with sentinels, useful zero values, functional options, documented
-   concurrency safety, minimal exported surface.
+3. Design the API against `docs/content/docs/design.md`: ctx first (carve-outs: pure local file I/O,
+   `Close`/`Wait` with their own timeout), wrapped errors with
+   package-prefixed sentinels, useful zero values, per-type `With…` options
+   (`WithClock` for time, `WithRand`, `ErrInvalidOption`; no shared `Option`
+   across unrelated types), panics only for documented programmer errors,
+   documented concurrency safety, minimal exported surface. Use `backoff`,
+   `clock`, `apperr` and `redact` instead of new copies. Any `xxxtest`
+   package gets a `doc.go`, an Example and `Run(t, newX)`.
 4. Implement with tests (table-driven, parallel, fuzz for parsers,
    benchmarks for hot paths), runnable examples with doc comments,
    `doc.go`, `README.md`, and guides in `<name>/docs/<topic>.md` (front

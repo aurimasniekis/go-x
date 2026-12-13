@@ -54,10 +54,24 @@ are silent, this page decides. Linters enforce what they can (see
   changed without a release note.
 - **Zero values are useful.** A zero `Generator`, `Client` or `Config` should
   either work with sensible defaults or fail clearly on first use.
-- **Configuration:** use functional options (`New(opts ...Option)`) for
-  constructors with optional settings, and keep that choice consistent within
-  a module. Use a config struct only when the settings are data, for example
-  loaded from a file. Document every default.
+- **Configuration:** use functional `With…` options (`New(opts ...Option)`)
+  per type for constructors with optional settings, and keep that choice
+  consistent within a module. Use a config struct only for large value
+  configs, for example loaded from a file. New code never shares one
+  `Option` type across unrelated types. Canonical names: `WithRand`,
+  `WithClock`, `ErrInvalidOption`. Document every default.
+- **Time:** `WithClock(func() time.Time)` is the one option for "now". A
+  module that needs timers takes `clock.Clock` from the `clock` module and
+  never redeclares it. Modules with `WithNow` keep it as an alias and rename
+  at their next breaking release.
+- **Shared modules:** use `backoff`, `clock`, `apperr` and `redact` when a
+  module needs that behaviour. Write no new hand-rolled retry loops or
+  audit-event copies; existing duplicates move over gradually, one task per
+  module.
+- **Test helper packages:** each `xxxtest` package has a `doc.go` and an
+  `Example`. Conformance suites are
+  `func Run(t *testing.T, newX func(t *testing.T) X)`; existing names stay
+  until a breaking release.
 - **Generics** only where they remove real duplication or add type safety
   that would otherwise need code generation. `ulid.ID[K]` is an example.
 - **Mark unstable API** in its doc comment ("Experimental: ...") and leave it
@@ -69,7 +83,9 @@ are silent, this page decides. Linters enforce what they can (see
 ## Context
 
 - `context.Context` is the first parameter of every function that does I/O,
-  blocks or may take long. Name it `ctx`.
+  blocks or may take long. Name it `ctx`. Two carve-outs, stated in the doc
+  comment: pure local file I/O, and lifecycle methods with their own bounded
+  timeout (`Close`, `Wait`).
 - Never store a context in a struct. Pass it down the call chain.
 - Honour cancellation: return promptly with `ctx.Err()` (wrapped) when the
   context is done.
@@ -81,10 +97,10 @@ are silent, this page decides. Linters enforce what they can (see
   or typed errors where callers need to branch, and document which functions
   return them. Callers use `errors.Is` and `errors.As`.
 - Error strings are lowercase, without trailing punctuation, and start with
-  the package name for sentinels.
-- **Never panic in library code**, except for programmer errors such as an
-  invalid constant passed to a `Must` function. Document every panic in the
-  function's doc comment.
+  the package name for sentinels (`errors.New("ulid: invalid length")`).
+- **No panics** except documented programmer errors, such as `Must*`
+  functions or an invalid constant. Document every panic in the function's
+  doc comment.
 
 ## State, logging and concurrency
 
