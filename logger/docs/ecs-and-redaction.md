@@ -43,6 +43,19 @@ logger.WithReplaceAttr(func(groups []string, a slog.Attr) slog.Attr {
 ```
 
 Return an attribute with an empty key to drop it. Only the last
-`WithReplaceAttr` applies; compose several functions yourself. Redaction by
-key is a safety net, not a substitute for not logging secrets: values that are
-only embedded in a message or an error string are not touched.
+`WithReplaceAttr` applies; compose several functions yourself. `WithReplaceAttr` rules match by key only, so a secret embedded in a message or
+an error string is not touched by them; `WithRedactor` also masks by value
+shape there. Redaction is a safety net, not a substitute for not logging
+secrets.
+
+## Cost and caveats
+
+- Inside a group (`WithGroup`), a record that has context attributes or trace
+  IDs rebuilds the handler chain, so those attributes stay at the top level.
+  That costs roughly 1 to 10 µs and about 12 allocations per record (against under 1 µs and no allocation otherwise), and re-runs
+  `With` attributes through the redactor. Without groups, or without context
+  attributes, the cost is at most one allocation. Run `BenchmarkHandle` to measure.
+- Context attributes come after the record's own attributes on a flat logger and
+  before the `With` attributes inside a group.
+- A context attribute named `error` next to `logger.Err` produces two
+  `error` keys (`error.message` with `WithECS`); slog does not deduplicate.

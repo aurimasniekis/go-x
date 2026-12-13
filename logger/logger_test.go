@@ -3,6 +3,7 @@ package logger_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -270,6 +271,93 @@ func TestConcurrent(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	lines := strings.Split(strings.TrimSuffix(sb.b.String(), "\n"), "\n")
+	if len(lines) != 400 {
+		t.Fatalf("got %d lines, want 400", len(lines))
+	}
+	counts := map[float64]int{}
+	for _, line := range lines {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("invalid JSON %q: %v", line, err)
+		}
+		i, ok := m["i"].(float64)
+		if !ok {
+			t.Fatalf("missing i in %q", line)
+		}
+		counts[i]++
+	}
+	for i := range 8 {
+		if counts[float64(i)] != 50 {
+			t.Errorf("i=%d: %d lines, want 50", i, counts[float64(i)])
+		}
+	}
+}
+
+type secretValuer struct{}
+
+func (secretValuer) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("password", "hunter2"), slog.String("user", "ann"))
+}
+
+func TestRedactor(t *testing.T) {
+	t.Parallel()
+	ctx := logger.WithAttrs(context.Background(), slog.String("token", "s3cret"), slog.String("req", "r1"))
+	tests := []struct {
+		name string
+		log  func(l *slog.Logger)
+		want string
+	}{
+		{
+			"top level", func(l *slog.Logger) { l.Info("m", "password", "hunter2") },
+			"{\"level\":\"INFO\",\"msg\":\"m\",\"password\":\"[REDACTED]\"}\n",
+		},
+		{
+			"with group", func(l *slog.Logger) { l.WithGroup("g").Info("m", "password", "hunter2", "user", "ann") },
+			"{\"level\":\"INFO\",\"msg\":\"m\",\"g\":{\"password\":\"[REDACTED]\",\"user\":\"ann\"}}\n",
+		},
+		{
+			"slog.Group", func(l *slog.Logger) { l.Info("m", slog.Group("req", "password", "hunter2", "id", 7)) },
+			"{\"level\":\"INFO\",\"msg\":\"m\",\"req\":{\"password\":\"[REDACTED]\",\"id\":7}}\n",
+		},
+		{
+			"log valuer", func(l *slog.Logger) { l.Info("m", "creds", secretValuer{}) },
+			"{\"level\":\"INFO\",\"msg\":\"m\",\"creds\":{\"password\":\"[REDACTED]\",\"user\":\"ann\"}}\n",
+		},
+		{
+			"error value", func(l *slog.Logger) { l.Info("m", "err", errors.New("login failed password=hunter2")) },
+			"{\"level\":\"INFO\",\"msg\":\"m\",\"err\":\"login failed password=[REDACTED]\"}\n",
+		},
+		{
+			"Err helper", func(l *slog.Logger) { l.Info("m", logger.Err(errors.New("login failed password=hunter2"))) },
+			"{\"level\":\"INFO\",\"msg\":\"m\",\"error\":\"login failed password=[REDACTED]\"}\n",
+		},
+		{
+			"message", func(l *slog.Logger) { l.Info("sent Bearer abcdefghijklmnop1234") },
+			"{\"level\":\"INFO\",\"msg\":\"sent Bearer [REDACTED]\"}\n",
+		},
+		{
+			"context attr flat", func(l *slog.Logger) { l.InfoContext(ctx, "m") },
+			"{\"level\":\"INFO\",\"msg\":\"m\",\"token\":\"[REDACTED]\",\"req\":\"r1\"}\n",
+		},
+		{"context attr grouped", func(l *slog.Logger) {
+			l.With("password", "hunter2").WithGroup("g").InfoContext(ctx, "m", "k", 1)
+		}, "{\"level\":\"INFO\",\"msg\":\"m\",\"token\":\"[REDACTED]\",\"req\":\"r1\",\"password\":\"[REDACTED]\",\"g\":{\"k\":1}}\n"},
+		{
+			"sensitive group name", func(l *slog.Logger) { l.WithGroup("credentials").Info("m", "value", "x") },
+			"{\"level\":\"INFO\",\"msg\":\"m\",\"credentials\":{\"value\":\"[REDACTED]\"}}\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			l, buf, _ := build(t, logger.Config{}, logger.WithRedactor(redact.New()))
+			tt.log(l)
+			if buf.String() != tt.want {
+				t.Errorf("got  %q\nwant %q", buf.String(), tt.want)
+			}
+		})
+	}
 }
 
 func FuzzParseLevel(f *testing.F) {

@@ -41,7 +41,7 @@ func ExampleParseLevel() {
 	fmt.Println(err)
 	// Output:
 	// WARN
-	// logger: invalid level: "LOUD"
+	// logger: invalid level: "loud"
 }
 
 // Context attributes stay at the top level even when the logger has opened a group.
@@ -52,15 +52,15 @@ func ExampleWithAttrs() {
 	// Output: level=INFO msg=query job=nightly db.rows=3
 }
 
-// WithECS renames the built-in keys; WithReplaceAttr is the hook for redaction.
+// WithECS renames the built-in keys; WithReplaceAttr can still rewrite attributes first.
 func ExampleWithECS() {
-	redact := func(_ []string, a slog.Attr) slog.Attr {
+	mask := func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == "password" {
 			return slog.String("password", "[redacted]")
 		}
 		return dropTime(nil, a)
 	}
-	log, _, _ := logger.New(os.Stdout, logger.Config{}, logger.WithECS(), logger.WithReplaceAttr(redact))
+	log, _, _ := logger.New(os.Stdout, logger.Config{}, logger.WithECS(), logger.WithReplaceAttr(mask))
 	log.Warn("login failed", "password", "hunter2")
 	// Output: {"log.level":"warn","message":"login failed","password":"[redacted]"}
 }

@@ -74,7 +74,7 @@ Output:
 
 ```text
 WARN
-logger: invalid level: "LOUD"
+logger: invalid level: "loud"
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/logger#example-ParseLevel)
@@ -99,16 +99,16 @@ level=INFO msg=query job=nightly db.rows=3
 
 ## WithECS
 
-WithECS renames the built-in keys; WithReplaceAttr is the hook for redaction.
+WithECS renames the built-in keys; WithReplaceAttr can still rewrite attributes first.
 
 ```go
-redact := func(_ []string, a slog.Attr) slog.Attr {
+mask := func(_ []string, a slog.Attr) slog.Attr {
     if a.Key == "password" {
         return slog.String("password", "[redacted]")
     }
     return dropTime(nil, a)
 }
-log, _, _ := logger.New(os.Stdout, logger.Config{}, logger.WithECS(), logger.WithReplaceAttr(redact))
+log, _, _ := logger.New(os.Stdout, logger.Config{}, logger.WithECS(), logger.WithReplaceAttr(mask))
 log.Warn("login failed", "password", "hunter2")
 ```
 

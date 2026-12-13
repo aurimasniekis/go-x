@@ -22,6 +22,7 @@ var ErrInvalidFormat = errors.New("logger: invalid format")
 // "info+1"). An empty string is [slog.LevelInfo]. Anything else returns an
 // error that wraps [ErrInvalidLevel].
 func ParseLevel(s string) (slog.Level, error) {
+	orig := s
 	s = strings.ToUpper(strings.TrimSpace(s))
 	if s == "" {
 		return slog.LevelInfo, nil
@@ -31,7 +32,7 @@ func ParseLevel(s string) (slog.Level, error) {
 	}
 	var l slog.Level
 	if err := l.UnmarshalText([]byte(s)); err != nil {
-		return slog.LevelInfo, fmt.Errorf("%w: %q", ErrInvalidLevel, s)
+		return slog.LevelInfo, fmt.Errorf("%w: %q", ErrInvalidLevel, orig)
 	}
 	return l, nil
 }
