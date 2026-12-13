@@ -7,6 +7,7 @@
 
 /apperr/ @aurimasniekis
 /audit/ @aurimasniekis
+/auth/oauth/ @aurimasniekis
 /auth/oidc/ @aurimasniekis
 /auth/otp/ @aurimasniekis
 /auth/password/ @aurimasniekis

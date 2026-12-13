@@ -1,0 +1,57 @@
+// Package oauth is an OAuth 2.1 authorization server for MCP clients and
+// other public clients: authorization code with PKCE, dynamic client
+// registration, client ID metadata documents, rotating refresh tokens,
+// revocation, and the RFC 8414 and RFC 9728 metadata documents.
+//
+// It is a set of protocol primitives with storage-backed managers, not an
+// account system. The application keeps its own users, login and consent
+// page and calls into the [Server] at four points:
+//
+//  1. [Server.Authorize] validates an authorization request and returns a
+//     handle for the consent page.
+//  2. [Server.Request] shows what the client asks for; [Server.Decide]
+//     records the signed-in user's decision and returns the redirect URL.
+//  3. [Server.Handler] serves the token, revocation and registration
+//     endpoints and the metadata documents.
+//  4. [Server.Authenticate] checks the bearer token of each request to the
+//     protected resource and returns the [Grant] with the user and the
+//     application's own payload.
+//
+// # What it enforces
+//
+//   - PKCE with S256 only, always; the plain method does not exist.
+//   - Exact redirect URI matching, with only the port of registered
+//     loopback http URIs ignored (RFC 8252). A scheme deny-list (javascript,
+//     data, file, ...), https or loopback http or private-use schemes only,
+//     and an optional host allow-list ([WithRedirectHosts]).
+//   - Authorization codes live 60 seconds, work once, and are bound to the
+//     client, the redirect URI and the verifier. A replayed code revokes the
+//     grant it created.
+//   - Refresh tokens rotate; presenting a used one revokes the grant, with no
+//     grace period.
+//   - Tokens are bound to one resource (RFC 8707) and refused for any other.
+//   - Public clients only for registered clients; client ID metadata
+//     documents are fetched through netpolicy (no private networks, no
+//     redirects, bounded size). Static confidential clients exist but are
+//     off unless configured.
+//   - Rate limits per client address (IPv6 per /64) and persistent
+//     exponential backoff for static client secrets.
+//
+// # Tokens and storage
+//
+// Codes, access tokens, refresh tokens and consent handles have the format
+// "<app>_<kind>_<43 base64url characters>" (see package auth/token) and are
+// stored only as digests, from unkeyed SHA-256 or a keyed hasher
+// ([WithHasher]). The application provides a [Store] over its database;
+// [MemoryStore] is for tests, and package oauthtest checks any store against
+// the contract.
+//
+// # Zero values and concurrency
+//
+// A Server has no useful zero value: create it with [New]. It is immutable
+// and safe for concurrent use if its store and hooks are. The zero
+// MemoryStore is ready to use and safe for concurrent use.
+//
+// See the module's guides for setup, the consent page, storage and the
+// threat model.
+package oauth

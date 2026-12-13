@@ -1,0 +1,313 @@
+package oauth
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+)
+
+// MemoryStore is a [Store] that keeps everything in memory, for tests,
+// examples and single-process tools. Records are lost when the process
+// exits. The zero MemoryStore is ready to use; it is safe for concurrent
+// use and must not be copied after first use. Grant payloads are stored as
+// given (a shallow copy).
+type MemoryStore[S any] struct {
+	mu       sync.Mutex
+	clients  map[string]Client
+	requests map[string]PendingRequest
+	codes    map[string]CodeRecord
+	grants   map[string]Grant[S]
+	tokens   map[string]TokenRecord
+}
+
+// NewMemoryStore returns an empty MemoryStore.
+func NewMemoryStore[S any]() *MemoryStore[S] { return &MemoryStore[S]{} }
+
+func (m *MemoryStore[S]) lock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("oauth: memory store: %w", err)
+	}
+	m.mu.Lock()
+	if m.clients == nil {
+		m.clients = map[string]Client{}
+		m.requests = map[string]PendingRequest{}
+		m.codes = map[string]CodeRecord{}
+		m.grants = map[string]Grant[S]{}
+		m.tokens = map[string]TokenRecord{}
+	}
+	return nil
+}
+
+func notFound(what string) error { return fmt.Errorf("%w: %s", ErrNotFound, what) }
+
+func cloneClient(c Client) Client {
+	c.RedirectURIs = slices.Clone(c.RedirectURIs)
+	return c
+}
+
+func cloneRequest(r PendingRequest) PendingRequest {
+	r.Scopes = slices.Clone(r.Scopes)
+	return r
+}
+
+func cloneGrant[S any](g Grant[S]) Grant[S] {
+	g.Scopes = slices.Clone(g.Scopes)
+	return g
+}
+
+// PutClient implements [Store.PutClient].
+func (m *MemoryStore[S]) PutClient(ctx context.Context, c Client) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	m.clients[c.ID] = cloneClient(c)
+	return nil
+}
+
+// Client implements [Store.Client].
+func (m *MemoryStore[S]) Client(ctx context.Context, id string) (Client, error) {
+	if err := m.lock(ctx); err != nil {
+		return Client{}, err
+	}
+	defer m.mu.Unlock()
+	c, ok := m.clients[id]
+	if !ok {
+		return Client{}, notFound("client")
+	}
+	return cloneClient(c), nil
+}
+
+// CountUnusedClients implements [Store.CountUnusedClients].
+func (m *MemoryStore[S]) CountUnusedClients(ctx context.Context) (int, error) {
+	if err := m.lock(ctx); err != nil {
+		return 0, err
+	}
+	defer m.mu.Unlock()
+	n := 0
+	for _, c := range m.clients {
+		if c.LastUsedAt.IsZero() {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// EvictOldestUnused implements [Store.EvictOldestUnused].
+func (m *MemoryStore[S]) EvictOldestUnused(ctx context.Context, n int) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	var unused []Client
+	for _, c := range m.clients {
+		if c.LastUsedAt.IsZero() {
+			unused = append(unused, c)
+		}
+	}
+	slices.SortFunc(unused, func(a, b Client) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	for i := 0; i < n && i < len(unused); i++ {
+		delete(m.clients, unused[i].ID)
+	}
+	return nil
+}
+
+// PutRequest implements [Store.PutRequest].
+func (m *MemoryStore[S]) PutRequest(ctx context.Context, digest []byte, r PendingRequest) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	m.requests[string(digest)] = cloneRequest(r)
+	return nil
+}
+
+// Request implements [Store.Request].
+func (m *MemoryStore[S]) Request(ctx context.Context, digest []byte) (PendingRequest, error) {
+	if err := m.lock(ctx); err != nil {
+		return PendingRequest{}, err
+	}
+	defer m.mu.Unlock()
+	r, ok := m.requests[string(digest)]
+	if !ok {
+		return PendingRequest{}, notFound("request")
+	}
+	return cloneRequest(r), nil
+}
+
+// TakeRequest implements [Store.TakeRequest].
+func (m *MemoryStore[S]) TakeRequest(ctx context.Context, digest []byte) (PendingRequest, error) {
+	if err := m.lock(ctx); err != nil {
+		return PendingRequest{}, err
+	}
+	defer m.mu.Unlock()
+	r, ok := m.requests[string(digest)]
+	if !ok {
+		return PendingRequest{}, notFound("request")
+	}
+	delete(m.requests, string(digest))
+	return cloneRequest(r), nil
+}
+
+// PutCode implements [Store.PutCode].
+func (m *MemoryStore[S]) PutCode(ctx context.Context, digest []byte, c CodeRecord) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	m.codes[string(digest)] = c
+	return nil
+}
+
+// TakeCode implements [Store.TakeCode].
+func (m *MemoryStore[S]) TakeCode(ctx context.Context, digest []byte) (CodeRecord, error) {
+	if err := m.lock(ctx); err != nil {
+		return CodeRecord{}, err
+	}
+	defer m.mu.Unlock()
+	c, ok := m.codes[string(digest)]
+	if !ok {
+		return CodeRecord{}, notFound("code")
+	}
+	if c.UsedAt.IsZero() {
+		used := c
+		used.UsedAt = time.Now().UTC()
+		m.codes[string(digest)] = used
+	}
+	return c, nil
+}
+
+// PutGrant implements [Store.PutGrant].
+func (m *MemoryStore[S]) PutGrant(ctx context.Context, g Grant[S]) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	m.grants[g.ID] = cloneGrant(g)
+	return nil
+}
+
+// Grant implements [Store.Grant].
+func (m *MemoryStore[S]) Grant(ctx context.Context, id string) (Grant[S], error) {
+	if err := m.lock(ctx); err != nil {
+		return Grant[S]{}, err
+	}
+	defer m.mu.Unlock()
+	g, ok := m.grants[id]
+	if !ok {
+		return Grant[S]{}, notFound("grant")
+	}
+	return cloneGrant(g), nil
+}
+
+// RevokeGrant implements [Store.RevokeGrant].
+func (m *MemoryStore[S]) RevokeGrant(ctx context.Context, id string, at time.Time) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	g, ok := m.grants[id]
+	if !ok {
+		return notFound("grant")
+	}
+	if g.RevokedAt.IsZero() {
+		g.RevokedAt = at
+		m.grants[id] = g
+	}
+	return nil
+}
+
+// ListGrants implements [Store.ListGrants].
+func (m *MemoryStore[S]) ListGrants(ctx context.Context, userID string) ([]Grant[S], error) {
+	if err := m.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer m.mu.Unlock()
+	var out []Grant[S]
+	for _, g := range m.grants {
+		if g.UserID == userID && g.RevokedAt.IsZero() {
+			out = append(out, cloneGrant(g))
+		}
+	}
+	slices.SortFunc(out, func(a, b Grant[S]) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
+	})
+	return out, nil
+}
+
+// PutToken implements [Store.PutToken].
+func (m *MemoryStore[S]) PutToken(ctx context.Context, digest []byte, t TokenRecord) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	m.tokens[string(digest)] = t
+	return nil
+}
+
+// TokenByDigest implements [Store.TokenByDigest].
+func (m *MemoryStore[S]) TokenByDigest(ctx context.Context, digest []byte) (TokenRecord, error) {
+	if err := m.lock(ctx); err != nil {
+		return TokenRecord{}, err
+	}
+	defer m.mu.Unlock()
+	t, ok := m.tokens[string(digest)]
+	if !ok {
+		return TokenRecord{}, notFound("token")
+	}
+	return t, nil
+}
+
+// MarkRefreshUsed implements [Store.MarkRefreshUsed].
+func (m *MemoryStore[S]) MarkRefreshUsed(ctx context.Context, id string, at time.Time) (bool, error) {
+	if err := m.lock(ctx); err != nil {
+		return false, err
+	}
+	defer m.mu.Unlock()
+	for k, t := range m.tokens {
+		if t.ID != id {
+			continue
+		}
+		if !t.UsedAt.IsZero() {
+			return false, nil
+		}
+		t.UsedAt = at
+		m.tokens[k] = t
+		return true, nil
+	}
+	return false, notFound("token")
+}
+
+// Purge implements [Store.Purge].
+func (m *MemoryStore[S]) Purge(ctx context.Context, before time.Time) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	for k := range m.requests {
+		if m.requests[k].ExpiresAt.Before(before) {
+			delete(m.requests, k)
+		}
+	}
+	for k := range m.codes {
+		if m.codes[k].ExpiresAt.Before(before) {
+			delete(m.codes, k)
+		}
+	}
+	for k := range m.tokens {
+		if m.tokens[k].ExpiresAt.Before(before) {
+			delete(m.tokens, k)
+		}
+	}
+	for k := range m.grants {
+		if g := m.grants[k]; g.ExpiresAt.Before(before) || (!g.RevokedAt.IsZero() && g.RevokedAt.Before(before)) {
+			delete(m.grants, k)
+		}
+	}
+	return nil
+}

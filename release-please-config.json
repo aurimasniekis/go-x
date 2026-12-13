@@ -69,6 +69,9 @@
     "audit": {
       "component": "audit"
     },
+    "auth/oauth": {
+      "component": "auth/oauth"
+    },
     "auth/oidc": {
       "component": "auth/oidc"
     },
