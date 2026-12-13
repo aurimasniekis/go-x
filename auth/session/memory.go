@@ -16,15 +16,17 @@ import (
 // concurrent use. It copies sessions in and out, so callers cannot
 // change stored data through a returned value.
 type MemoryStore struct {
-	mu   sync.Mutex
-	rows []memoryRow
+	mu     sync.Mutex
+	rows   map[string]*memoryRow            // by digest
+	ids    map[string]*memoryRow            // by session ID
+	byUser map[string]map[string]*memoryRow // by user ID, then session ID
 }
 
 // memoryRow is one stored session.
 type memoryRow struct {
-	s      Session
-	digest []byte
-	csrf   []byte
+	s    Session
+	key  string // the digest
+	csrf []byte
 }
 
 // NewMemoryStore returns an empty MemoryStore.
@@ -44,20 +46,27 @@ func (st *MemoryStore) Create(ctx context.Context, s Session, digest, csrfSecret
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	for i := range st.rows {
-		if bytes.Equal(st.rows[i].digest, digest) || st.rows[i].s.ID == s.ID {
-			return fmt.Errorf("%w: session %s", ErrDuplicate, s.ID)
-		}
+	if st.rows == nil {
+		st.rows = map[string]*memoryRow{}
+		st.ids = map[string]*memoryRow{}
+		st.byUser = map[string]map[string]*memoryRow{}
+	}
+	if _, dup := st.rows[string(digest)]; dup {
+		return fmt.Errorf("%w: session %s", ErrDuplicate, s.ID)
+	}
+	if _, dup := st.ids[s.ID]; dup {
+		return fmt.Errorf("%w: session %s", ErrDuplicate, s.ID)
 	}
 	s = s.Clone()
 	s.csrf = nil
-	st.rows = append(st.rows, memoryRow{s: s, digest: bytes.Clone(digest), csrf: bytes.Clone(csrfSecret)})
+	row := &memoryRow{s: s, csrf: bytes.Clone(csrfSecret), key: string(digest)}
+	st.rows[row.key] = row
+	st.ids[s.ID] = row
+	if st.byUser[s.UserID] == nil {
+		st.byUser[s.UserID] = map[string]*memoryRow{}
+	}
+	st.byUser[s.UserID][s.ID] = row
 	return nil
-}
-
-// find returns the index of the row with digest, or -1. st.mu is held.
-func (st *MemoryStore) find(digest []byte) int {
-	return slices.IndexFunc(st.rows, func(r memoryRow) bool { return bytes.Equal(r.digest, digest) })
 }
 
 // ByDigest implements [Store.ByDigest].
@@ -67,11 +76,11 @@ func (st *MemoryStore) ByDigest(ctx context.Context, digest []byte) (Session, []
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	i := st.find(digest)
-	if i < 0 {
+	row, ok := st.rows[string(digest)]
+	if !ok {
 		return Session{}, nil, ErrNotFound
 	}
-	return st.rows[i].s.Clone(), bytes.Clone(st.rows[i].csrf), nil
+	return row.s.Clone(), bytes.Clone(row.csrf), nil
 }
 
 // Touch implements [Store.Touch].
@@ -81,23 +90,22 @@ func (st *MemoryStore) Touch(ctx context.Context, digest []byte, at time.Time) e
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	i := st.find(digest)
-	if i < 0 {
+	row, ok := st.rows[string(digest)]
+	if !ok {
 		return ErrNotFound
 	}
-	if at.After(st.rows[i].s.LastSeenAt) {
-		st.rows[i].s.LastSeenAt = at
+	if at.After(row.s.LastSeenAt) {
+		row.s.LastSeenAt = at
 	}
 	return nil
 }
 
-// revoke marks row i revoked unless it already is. st.mu is held.
-func (st *MemoryStore) revoke(i int, reason string, at time.Time) bool {
-	s := &st.rows[i].s
-	if !s.RevokedAt.IsZero() {
+// revoke marks row revoked unless it already is.
+func (st *MemoryStore) revoke(row *memoryRow, reason string, at time.Time) bool {
+	if !row.s.RevokedAt.IsZero() {
 		return false
 	}
-	s.RevokedAt, s.RevokeReason = at, reason
+	row.s.RevokedAt, row.s.RevokeReason = at, reason
 	return true
 }
 
@@ -108,11 +116,11 @@ func (st *MemoryStore) Revoke(ctx context.Context, digest []byte, reason string,
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	i := st.find(digest)
-	if i < 0 {
+	row, ok := st.rows[string(digest)]
+	if !ok {
 		return ErrNotFound
 	}
-	if !st.revoke(i, reason, at) {
+	if !st.revoke(row, reason, at) {
 		return ErrRevoked
 	}
 	return nil
@@ -125,11 +133,11 @@ func (st *MemoryStore) RevokeID(ctx context.Context, userID, id, reason string, 
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	i := slices.IndexFunc(st.rows, func(r memoryRow) bool { return r.s.ID == id && r.s.UserID == userID })
-	if i < 0 {
+	row, ok := st.ids[id]
+	if !ok || row.s.UserID != userID {
 		return ErrNotFound
 	}
-	st.revoke(i, reason, at)
+	st.revoke(row, reason, at)
 	return nil
 }
 
@@ -141,9 +149,8 @@ func (st *MemoryStore) RevokeUser(ctx context.Context, userID, exceptID, reason 
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	var n int64
-	for i := range st.rows {
-		s := &st.rows[i].s
-		if s.UserID == userID && (exceptID == "" || s.ID != exceptID) && st.revoke(i, reason, at) {
+	for id, row := range st.byUser[userID] {
+		if (exceptID == "" || id != exceptID) && st.revoke(row, reason, at) {
 			n++
 		}
 	}
@@ -158,8 +165,8 @@ func (st *MemoryStore) List(ctx context.Context, userID string) ([]Session, erro
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	var out []Session
-	for i := range st.rows {
-		if s := &st.rows[i].s; s.UserID == userID && s.RevokedAt.IsZero() {
+	for _, row := range st.byUser[userID] {
+		if s := &row.s; s.RevokedAt.IsZero() {
 			out = append(out, s.Clone())
 		}
 	}
@@ -176,9 +183,21 @@ func (st *MemoryStore) Purge(ctx context.Context, expiredBefore, idleBefore time
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	before := len(st.rows)
-	st.rows = slices.DeleteFunc(st.rows, func(r memoryRow) bool {
-		return !r.s.RevokedAt.IsZero() || !r.s.ExpiresAt.After(expiredBefore) || !r.s.LastSeenAt.After(idleBefore)
-	})
-	return int64(before - len(st.rows)), nil
+	var n int64
+	for key, row := range st.rows {
+		s := &row.s
+		if s.RevokedAt.IsZero() && s.ExpiresAt.After(expiredBefore) && s.LastSeenAt.After(idleBefore) {
+			continue
+		}
+		delete(st.rows, key)
+		delete(st.ids, s.ID)
+		if users := st.byUser[s.UserID]; users != nil {
+			delete(users, s.ID)
+			if len(users) == 0 {
+				delete(st.byUser, s.UserID)
+			}
+		}
+		n++
+	}
+	return n, nil
 }
