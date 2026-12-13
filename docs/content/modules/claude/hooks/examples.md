@@ -82,6 +82,42 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/hooks#example-Registration.Settings)
 
+## RelayMCP
+
+RelayMCP relays for any stdio MCP client, not only Claude Code: a Codex configuration, an editor or a plain script that speaks newline-delimited JSON-RPC on stdin and stdout works the same way. Here the "client" is a string holding one tools/list request.
+
+```go
+srv := &hooks.Server{}
+srv.OnMCP("tools", echoMCP{})
+reg, err := srv.Register("demo")
+if err != nil {
+    panic(err)
+}
+env := hooks.Env{
+    Network: "pipe", Address: "-", Token: reg.Token,
+    Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+        client, server := net.Pipe()
+        go srv.ServeConn(context.WithoutCancel(ctx), server)
+        return client, nil
+    },
+}
+
+in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
+var out bytes.Buffer
+if err := hooks.RelayMCP(context.Background(), env, "tools", in, &out); err != nil {
+    panic(err)
+}
+fmt.Print(out.String())
+```
+
+Output:
+
+```text
+{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/hooks#example-RelayMCP)
+
 ## SanitizeStatus
 
 SanitizeStatus keeps an allowlist of the status line input.

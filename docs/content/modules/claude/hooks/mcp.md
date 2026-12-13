@@ -19,6 +19,18 @@ between Claude and the server's connection. Claude sees the tools as
 srv.OnMCP("tools", mcpbridge.New(mcpServer))
 ```
 
+## Any stdio MCP client
+
+The relay is harness-neutral. `RelayMCP` only copies newline-delimited
+JSON-RPC between its stdin/stdout and the socket; it does not look at the
+client's identity, so a Codex `mcp_servers` entry, an editor or a script can
+run `binary args... mcp <name>` exactly as Claude Code does. A test drives
+it with raw `initialize` and `tools/list` lines. The only Claude-named parts
+are the default environment variables (`CLAUDE_HOOKS_ADDR`,
+`CLAUDE_HOOKS_TOKEN`) that `EnvFromOS` reads; pass any other client the same
+variables, or build an `Env` yourself. `Registration.Settings` itself emits
+Claude Code configuration only.
+
 Messages on a connection are handled in arrival order (requests other than
 `initialize` may overlap, up to 32 at once), and the handler's ctx ends as
 soon as the relay disconnects or the session is unregistered.
