@@ -12,6 +12,7 @@
 /auth/oidc/ @aurimasniekis
 /auth/otp/ @aurimasniekis
 /auth/password/ @aurimasniekis
+/auth/rbac/ @aurimasniekis
 /auth/session/ @aurimasniekis
 /auth/token/ @aurimasniekis
 /backoff/ @aurimasniekis
