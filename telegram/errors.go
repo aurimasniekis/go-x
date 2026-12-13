@@ -45,6 +45,11 @@ var (
 	// repeat an edit, after a redelivered update say, can treat it as
 	// success.
 	ErrNotModified = errors.New("telegram: message is not modified")
+	// ErrTopicGone matches the *Error Telegram returns when a forum topic
+	// does not exist any more ("message thread not found", "TOPIC_DELETED"
+	// or "TOPIC_ID_INVALID"). The topic was deleted, so posting to it never
+	// succeeds; create a new one. IsTopicGone is the shorthand.
+	ErrTopicGone = errors.New("telegram: forum topic not found")
 )
 
 // Error is an answer from the Bot API that is not a success: an answer
@@ -82,8 +87,8 @@ func (e *Error) Error() string {
 }
 
 // Is reports whether e matches target: ErrUnauthorized, ErrForbidden,
-// ErrConflict and ErrRateLimited by code, ErrNotModified by code 400 and
-// its description.
+// ErrConflict and ErrRateLimited by code, ErrNotModified and ErrTopicGone
+// by code 400 and their description.
 func (e *Error) Is(target error) bool {
 	switch target {
 	case ErrUnauthorized:
@@ -97,10 +102,21 @@ func (e *Error) Is(target error) bool {
 	case ErrNotModified:
 		return e.Code == http.StatusBadRequest &&
 			strings.Contains(strings.ToLower(e.Description), "message is not modified")
+	case ErrTopicGone:
+		if e.Code != http.StatusBadRequest {
+			return false
+		}
+		d := strings.ToLower(e.Description)
+		return strings.Contains(d, "message thread not found") ||
+			strings.Contains(d, "topic_deleted") || strings.Contains(d, "topic_id_invalid")
 	default:
 		return false
 	}
 }
+
+// IsTopicGone reports whether err says the forum topic a request named
+// does not exist (any more): errors.Is(err, ErrTopicGone).
+func IsTopicGone(err error) bool { return errors.Is(err, ErrTopicGone) }
 
 // TransportError is a failure below the Bot API: the request could not be
 // sent or its response not read (connection refused, TLS, timeout,

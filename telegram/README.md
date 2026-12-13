@@ -3,8 +3,9 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/telegram.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram)
 
 A minimal client for the [Telegram Bot API](https://core.telegram.org/bots/api):
-send and edit messages with inline keyboards, answer button taps, receive
-updates by long polling or webhook, and download files. Errors never
+send and edit messages with inline keyboards or forced replies, upload
+documents, photos and albums, manage forum topics and chats, answer button
+taps, receive updates by long polling or webhook, and download files. Errors never
 contain the bot token, redirects are never followed, and every failure can
 be sorted into permanent, rate-limited and worth retrying. Standard library
 only.
@@ -46,7 +47,10 @@ default:
 
 Receive updates with `GetUpdates` (long polling) or a webhook registered
 with `SetWebhook` and checked with `CheckSecretToken`; answer every
-callback query with `AnswerCallbackQuery`. `Client.Call` reaches any Bot
+callback query with `AnswerCallbackQuery`. `SendDocument`, `SendPhoto` and
+`SendMediaGroup` upload files (`UploadFile`, `FileRef`), `CreateForumTopic`
+and `IsTopicGone` handle forum topics, and `ReplyMarkup` accepts an inline
+keyboard or a `ForceReply`. `Client.Call` reaches any Bot
 API method without a typed wrapper.
 
 ## Behavior
@@ -63,11 +67,12 @@ API method without a typed wrapper.
   default (`WithMaxDownloadSize`), error descriptions are cut to 256 bytes.
 - **No hidden timeouts**: the default HTTP client has no timeout; bound
   every call with its context.
-- **Not included**: file uploads, inline mode, payments, games, and the
-  hundreds of other methods; use `Call` with your own types.
+- **Not included**: inline mode, payments, games, and the hundreds of other
+  methods; use `Call` with your own types.
 
 The guides cover [updates and webhooks](docs/updates.md),
-[errors and retries](docs/errors.md) and [files](docs/files.md).
+[errors and retries](docs/errors.md), [files](docs/files.md) and
+[uploads, topics and chat management](docs/uploads.md).
 
 ## Stability
 

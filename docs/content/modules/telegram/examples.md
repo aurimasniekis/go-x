@@ -84,6 +84,64 @@ status 200
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-CheckSecretToken)
 
+## Client.CreateForumTopic
+
+ExampleClient\_CreateForumTopic creates a topic and posts into it. When the topic is deleted later, IsTopicGone tells the failure apart from other errors.
+
+```go
+srv := fakeChatAPI()
+defer srv.Close()
+bot, err := telegram.New(fromBotFather, telegram.WithBaseURL(srv.URL))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+ctx := context.Background()
+topic, err := bot.CreateForumTopic(ctx, &telegram.CreateForumTopicParams{ChatID: -1001, Name: "Deploys"})
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println("topic", topic.MessageThreadID, topic.Name)
+
+// The fake server says the topic is gone, as Telegram does after a
+// deletion.
+_, err = bot.SendMessage(ctx, &telegram.SendMessageParams{ChatID: -1001, MessageThreadID: topic.MessageThreadID, Text: "hi"})
+fmt.Println("gone:", telegram.IsTopicGone(err))
+```
+
+Output:
+
+```text
+topic 77 Deploys
+gone: true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-Client.CreateForumTopic)
+
+## Client.DeleteMessage
+
+ExampleClient\_DeleteMessage deletes a message the bot sent.
+
+```go
+srv := fakeChatAPI()
+defer srv.Close()
+bot, err := telegram.New(fromBotFather, telegram.WithBaseURL(srv.URL))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(bot.DeleteMessage(context.Background(), 7, 42))
+```
+
+Output:
+
+```text
+<nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-Client.DeleteMessage)
+
 ## Client.Download
 
 ExampleClient\_Download fetches a file a user sent: GetFile first, then Download, which never reveals the token-bearing file URL.
@@ -203,6 +261,63 @@ next offset: 102
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-Client.GetUpdates)
+
+## Client.SendDocument
+
+ExampleClient\_SendDocument uploads a file from memory. UploadFile streams the reader as a multipart part; FileRef would send a file\_id or URL instead.
+
+```go
+srv := fakeChatAPI()
+defer srv.Close()
+bot, err := telegram.New(fromBotFather, telegram.WithBaseURL(srv.URL))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+msg, err := bot.SendDocument(context.Background(), &telegram.SendDocumentParams{
+    ChatID:   7,
+    Document: telegram.UploadFile("report.txt", strings.NewReader("report contents")),
+    Caption:  "Weekly report",
+})
+if err != nil {
+    fmt.Println("upload failed:", err)
+    return
+}
+fmt.Println(msg.Document.FileName, msg.Document.FileSize)
+```
+
+Output:
+
+```text
+report.txt 15
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-Client.SendDocument)
+
+## ForceReply
+
+ExampleForceReply asks the user for a reply: the client opens the reply interface for the message. A ForceReply and an inline keyboard are both a ReplyMarkup.
+
+```go
+srv := fakeChatAPI()
+defer srv.Close()
+bot, err := telegram.New(fromBotFather, telegram.WithBaseURL(srv.URL))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+var markup telegram.ReplyMarkup = &telegram.ForceReply{InputFieldPlaceholder: "Reason"}
+_, err = bot.SendMessage(context.Background(), &telegram.SendMessageParams{ChatID: 7, Text: "Why deny?", ReplyMarkup: markup})
+fmt.Println(telegram.IsTopicGone(err)) // the fake answers every sendMessage with a topic error
+```
+
+Output:
+
+```text
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-ForceReply)
 
 ## IsPermanent
 

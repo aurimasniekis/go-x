@@ -200,6 +200,11 @@ func (c *Client) call(ctx context.Context, method string, params, result any, se
 	if params != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	return c.roundTrip(ctx, method, req, result, secrets...)
+}
+
+// roundTrip sends req and decodes Telegram's answer envelope into result.
+func (c *Client) roundTrip(ctx context.Context, method string, req *http.Request, result any, secrets ...string) error {
 	resp, err := c.send(ctx, method, req, secrets...)
 	if err != nil {
 		return err
