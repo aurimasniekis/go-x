@@ -220,22 +220,35 @@ func (s suite[S]) codeTake(t *testing.T) {
 		GrantID: "g1", ClientID: "client-a", RedirectURI: "https://client.example/cb",
 		CodeChallenge: "challenge", CreatedAt: base, ExpiresAt: base.Add(time.Minute),
 	}
-	_, err := st.TakeCode(ctx, d)
+	_, err := st.TakeCode(ctx, d, base.Add(time.Second))
 	notFound(t, "TakeCode before put", err)
+	_, err = st.Code(ctx, d)
+	notFound(t, "Code before put", err)
 	if err := st.PutCode(ctx, d, rec); err != nil {
 		t.Fatal(err)
 	}
-	first, err := st.TakeCode(ctx, d)
+	peeked, err := st.Code(ctx, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "Code", peeked, rec)
+	if again, err := st.Code(ctx, d); err != nil || !again.UsedAt.IsZero() {
+		t.Fatalf("Code must not mark the code used: %v, UsedAt %v", err, again.UsedAt)
+	}
+	first, err := st.TakeCode(ctx, d, base.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	equal(t, "first take", first, rec)
-	second, err := st.TakeCode(ctx, d)
+	second, err := st.TakeCode(ctx, d, base.Add(time.Second))
 	if err != nil {
 		t.Fatalf("a second TakeCode must still find the record: %v", err)
 	}
 	if second.UsedAt.IsZero() {
 		t.Fatal("second TakeCode returned a zero UsedAt: replay is not detectable")
+	}
+	if !second.UsedAt.Equal(base.Add(time.Second)) {
+		t.Fatalf("UsedAt = %v, want the time given to TakeCode", second.UsedAt)
 	}
 	second.UsedAt = time.Time{}
 	equal(t, "second take (other fields)", second, rec)
@@ -249,7 +262,7 @@ func (s suite[S]) codeTake(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if r, err := st.TakeCode(ctx, d2); err == nil && r.UsedAt.IsZero() {
+			if r, err := st.TakeCode(ctx, d2, base.Add(time.Second)); err == nil && r.UsedAt.IsZero() {
 				firsts.Add(1)
 			}
 		})
@@ -424,7 +437,7 @@ func (s suite[S]) purge(t *testing.T) {
 	}
 	_, err := st.Request(ctx, []byte("oldreq"))
 	notFound(t, "expired request", err)
-	_, err = st.TakeCode(ctx, []byte("oldcode"))
+	_, err = st.TakeCode(ctx, []byte("oldcode"), base)
 	notFound(t, "expired code", err)
 	_, err = st.TokenByDigest(ctx, []byte("oldtok"))
 	notFound(t, "expired token", err)
@@ -435,7 +448,7 @@ func (s suite[S]) purge(t *testing.T) {
 	if _, err := st.Request(ctx, []byte("freshreq")); err != nil {
 		t.Fatalf("fresh request purged: %v", err)
 	}
-	if _, err := st.TakeCode(ctx, []byte("freshcode")); err != nil {
+	if _, err := st.TakeCode(ctx, []byte("freshcode"), base); err != nil {
 		t.Fatalf("fresh code purged: %v", err)
 	}
 	if _, err := st.TokenByDigest(ctx, []byte("freshtok")); err != nil {

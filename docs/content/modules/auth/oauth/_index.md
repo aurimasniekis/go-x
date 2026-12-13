@@ -58,9 +58,11 @@ if errors.Is(err, oauth.ErrInvalidToken) {
 ## Behaviour
 
 - **PKCE**: required, S256 only; the verifier is compared in constant time.
-- **Redirect URIs**: exact match; only the port of a registered loopback
-  http URI is ignored. Schemes like `javascript`, `data` and `file` are
-  denied; http is loopback only; `WithRedirectHosts` restricts https hosts.
+- **Redirect URIs**: exact match; only the port of a registered
+  `127.0.0.1` or `[::1]` http URI is ignored (`localhost` is refused).
+  Schemes like `javascript`, `data` and `file` are denied; other
+  private-use schemes must be reverse domain names (contain a dot); http is
+  loopback only; repeated authorization parameters are refused; `WithRedirectHosts` restricts https hosts.
 - **Codes**: 60 seconds, single use, bound to client, redirect URI and
   verifier; a replay revokes the grant it created.
 - **Refresh tokens**: rotate on every use (30 days, sliding, capped by the

@@ -21,9 +21,11 @@
 //
 //   - PKCE with S256 only, always; the plain method does not exist.
 //   - Exact redirect URI matching, with only the port of registered
-//     loopback http URIs ignored (RFC 8252). A scheme deny-list (javascript,
-//     data, file, ...), https or loopback http or private-use schemes only,
-//     and an optional host allow-list ([WithRedirectHosts]).
+//     http URIs for 127.0.0.1 and [::1] ignored (RFC 8252; "localhost" is
+//     refused). A scheme deny-list (javascript, data, file, ...), https,
+//     loopback http or reverse-domain private-use schemes only, and an
+//     optional host allow-list ([WithRedirectHosts]). Repeated
+//     authorization parameters are refused.
 //   - Authorization codes live 60 seconds, work once, and are bound to the
 //     client, the redirect URI and the verifier. A replayed code revokes the
 //     grant it created.

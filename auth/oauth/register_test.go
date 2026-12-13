@@ -15,7 +15,7 @@ func TestRegister(t *testing.T) {
 	e := newEnv(t)
 	out, oerr := e.srv.Register(t.Context(), testIP, oauth.Registration{
 		ClientName: "  My Client ", ClientURI: "https://client.example/", Scope: "read",
-		RedirectURIs: []string{testRedirect, testRedirect, "cursor://anysphere.cursor/callback"},
+		RedirectURIs: []string{testRedirect, testRedirect, "com.example.cursor://callback"},
 	})
 	if oerr != nil {
 		t.Fatal(oerr)
@@ -88,7 +88,7 @@ func TestRegisterRejections(t *testing.T) {
 		})
 	}
 	if out, oerr := e.srv.Register(t.Context(), testIP, mod(func(r *oauth.Registration) {
-		r.RedirectURIs = []string{"https://x.trusted.example/cb", "http://localhost:3000/cb", "myapp://callback"}
+		r.RedirectURIs = []string{"https://x.trusted.example/cb", "http://127.0.0.1:3000/cb", "com.example.myapp://callback"}
 	})); oerr != nil {
 		t.Fatalf("allowed hosts refused: %v (%v)", oerr, out)
 	}

@@ -164,8 +164,21 @@ func (m *MemoryStore[S]) PutCode(ctx context.Context, digest []byte, c CodeRecor
 	return nil
 }
 
+// Code implements [Store.Code].
+func (m *MemoryStore[S]) Code(ctx context.Context, digest []byte) (CodeRecord, error) {
+	if err := m.lock(ctx); err != nil {
+		return CodeRecord{}, err
+	}
+	defer m.mu.Unlock()
+	c, ok := m.codes[string(digest)]
+	if !ok {
+		return CodeRecord{}, notFound("code")
+	}
+	return c, nil
+}
+
 // TakeCode implements [Store.TakeCode].
-func (m *MemoryStore[S]) TakeCode(ctx context.Context, digest []byte) (CodeRecord, error) {
+func (m *MemoryStore[S]) TakeCode(ctx context.Context, digest []byte, at time.Time) (CodeRecord, error) {
 	if err := m.lock(ctx); err != nil {
 		return CodeRecord{}, err
 	}
@@ -176,7 +189,7 @@ func (m *MemoryStore[S]) TakeCode(ctx context.Context, digest []byte) (CodeRecor
 	}
 	if c.UsedAt.IsZero() {
 		used := c
-		used.UsedAt = time.Now().UTC()
+		used.UsedAt = at.UTC()
 		m.codes[string(digest)] = used
 	}
 	return c, nil

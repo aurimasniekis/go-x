@@ -166,14 +166,29 @@ func (s *Server[S]) exchangeCode(ctx context.Context, ip, clientID string, form 
 	if digests == nil {
 		return nil, invalid
 	}
-	rec, err := find(digests, func(d []byte) (CodeRecord, error) { return s.st.TakeCode(ctx, d) })
+	// Check the bindings with a read that does not consume the code: a
+	// party that merely saw the code (logs, referrer) but lacks the
+	// verifier or the client must not be able to spend it, nor make the
+	// legitimate exchange look like a replay.
+	peek, err := find(digests, func(d []byte) (CodeRecord, error) { return s.st.Code(ctx, d) })
+	if errors.Is(err, ErrNotFound) {
+		return nil, invalid
+	}
+	if err != nil {
+		return nil, internalError("get code", err)
+	}
+	if peek.ClientID != clientID || peek.RedirectURI != redirect ||
+		subtle.ConstantTimeCompare([]byte(pkceChallenge(verifier)), []byte(peek.CodeChallenge)) != 1 {
+		return nil, invalid
+	}
+	now := s.now()
+	rec, err := find(digests, func(d []byte) (CodeRecord, error) { return s.st.TakeCode(ctx, d, now) })
 	if errors.Is(err, ErrNotFound) {
 		return nil, invalid
 	}
 	if err != nil {
 		return nil, internalError("take code", err)
 	}
-	now := s.now()
 	if !rec.UsedAt.IsZero() {
 		// A replayed code: whoever holds the grant's tokens may be the
 		// attacker, so end the grant.
@@ -183,14 +198,11 @@ func (s *Server[S]) exchangeCode(ctx context.Context, ip, clientID string, form 
 		s.emit(ctx, Event{Type: EventReuseDetected, ClientID: rec.ClientID, GrantID: rec.GrantID, IP: ip, Reason: "code"})
 		return nil, invalid
 	}
-	if !now.Before(rec.ExpiresAt) || rec.ClientID != clientID || rec.RedirectURI != redirect {
-		return nil, invalid
-	}
-	if subtle.ConstantTimeCompare([]byte(pkceChallenge(verifier)), []byte(rec.CodeChallenge)) != 1 {
+	if !now.Before(rec.ExpiresAt) {
 		return nil, invalid
 	}
 	g, err := s.st.Grant(ctx, rec.GrantID)
-	if errors.Is(err, ErrNotFound) || (err == nil && !g.Active(now)) {
+	if errors.Is(err, ErrNotFound) || (err == nil && (!g.Active(now) || g.Resource != s.resource)) {
 		return nil, invalid
 	}
 	if err != nil {
@@ -232,7 +244,7 @@ func (s *Server[S]) refresh(ctx context.Context, ip, clientID string, form url.V
 	if err != nil {
 		return nil, internalError("get grant", err)
 	}
-	if g.ClientID != clientID || !now.Before(rec.ExpiresAt) || !g.Active(now) {
+	if g.ClientID != clientID || !now.Before(rec.ExpiresAt) || !g.Active(now) || g.Resource != s.resource {
 		return nil, invalid
 	}
 	if se := checkRefreshScope(form.Get("scope"), g.Scopes); se != nil {

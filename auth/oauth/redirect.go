@@ -32,10 +32,12 @@ func redirectError(reason string) error {
 //   - absolute, with no fragment and no user information;
 //   - the scheme is not in the deny-list (javascript, data, file, ...) and has
 //     at least two characters (not a Windows drive letter);
-//   - http only for loopback hosts (127.0.0.0/8, ::1, localhost);
+//   - http only for the loopback IP literals 127.0.0.1 and [::1] (RFC 8252
+//     section 8.3 discourages "localhost", whose name can resolve elsewhere);
 //   - https with a host (matched against hosts, when given);
-//   - any other scheme is a private-use scheme for native apps and needs
-//     a non-empty remainder.
+//   - any other scheme is a private-use scheme for native apps: it must
+//     contain a dot (reverse domain name, RFC 8252 section 7.1) and have a
+//     non-empty remainder.
 func parseRedirectURI(raw string, hosts []string) (*url.URL, error) {
 	if raw == "" {
 		return nil, redirectError("empty")
@@ -65,17 +67,20 @@ func parseRedirectURI(raw string, hosts []string) (*url.URL, error) {
 	if len(scheme) < 2 || deniedSchemes[scheme] {
 		return nil, redirectError("scheme not allowed")
 	}
+	if scheme != "http" && scheme != "https" && !strings.Contains(scheme, ".") {
+		return nil, redirectError("private-use scheme must be a reverse domain name")
+	}
 	switch scheme {
 	case "http":
-		if !isLoopbackHost(u.Hostname()) {
-			return nil, redirectError("http is only allowed for loopback hosts")
+		if !isLoopbackIP(u.Hostname()) {
+			return nil, redirectError("http is only allowed for 127.0.0.1 and [::1]")
 		}
 	case "https":
 		host := strings.ToLower(u.Hostname())
 		if host == "" {
 			return nil, redirectError("no host")
 		}
-		if !isLoopbackHost(host) && len(hosts) > 0 && !hostAllowed(host, hosts) {
+		if !isLoopbackIP(host) && len(hosts) > 0 && !hostAllowed(host, hosts) {
 			return nil, redirectError("host not allowed")
 		}
 	default:
@@ -86,7 +91,15 @@ func parseRedirectURI(raw string, hosts []string) (*url.URL, error) {
 	return u, nil
 }
 
-// isLoopbackHost reports whether host is localhost or a loopback address.
+// isLoopbackIP reports whether host is exactly the literal 127.0.0.1 or
+// ::1: the only hosts that get plain http and the any-port rule for redirect
+// URIs. Other spellings of loopback (localhost, 127.0.0.2, ::ffff:127.0.0.1)
+// are not accepted.
+func isLoopbackIP(host string) bool { return host == "127.0.0.1" || host == "::1" }
+
+// isLoopbackHost reports whether host is localhost or a loopback address. It
+// is used for the operator's own issuer and endpoint URLs, not for redirect
+// URIs.
 func isLoopbackHost(host string) bool {
 	host = strings.ToLower(host)
 	if host == "localhost" {
@@ -123,7 +136,7 @@ func matchRedirectURI(registered []string, requested string) bool {
 	if err != nil {
 		return false
 	}
-	loopback := ru.Scheme == "http" && isLoopbackHost(ru.Hostname())
+	loopback := ru.Scheme == "http" && isLoopbackIP(ru.Hostname())
 	for _, reg := range registered {
 		if reg == requested {
 			return true
@@ -132,7 +145,7 @@ func matchRedirectURI(registered []string, requested string) bool {
 			continue
 		}
 		u, err := parseRedirectURI(reg, nil)
-		if err != nil || u.Scheme != "http" || !isLoopbackHost(u.Hostname()) {
+		if err != nil || u.Scheme != "http" || !isLoopbackIP(u.Hostname()) {
 			continue
 		}
 		if u.Port() != "" {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -64,6 +65,9 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 	issuer, err := parseEndpointURL(cfg.issuer)
 	if err != nil {
 		return bad("issuer: %v", err)
+	}
+	if strings.HasSuffix(issuer.Path, "/") {
+		return bad("issuer must not end with a slash")
 	}
 	if cfg.resource == "" {
 		cfg.resource = cfg.issuer
@@ -129,6 +133,9 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 				return bad("static client %q: %v", c.ID, err)
 			}
 		}
+		if c.Secret != "" && len(c.Secret) < MinStaticSecretLen {
+			return bad("static client %q: secret must be at least %d bytes", c.ID, MinStaticSecretLen)
+		}
 		sc := staticClient{name: c.Name, uris: slices.Clone(c.RedirectURIs)}
 		if c.Secret != "" {
 			sc.secret = true
@@ -138,7 +145,7 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 	}
 	s.fillLimits()
 	if cfg.cimd {
-		s.cimd = newCIMDFetcher(cfg.cimdPolicy, cfg.redirectHosts)
+		s.cimd = newCIMDFetcher(cfg.cimdPolicy, cfg.redirectHosts, cfg.now)
 	}
 	return s, nil
 }
@@ -298,17 +305,25 @@ func parseEndpointURL(raw string) (*url.URL, error) {
 	default:
 		return nil, reasonError("must be https")
 	}
-	if strings.ContainsAny(u.Path, "{}") || strings.Contains(u.Path, "//") {
+	if strings.ContainsAny(u.Path, "{}") || strings.ContainsAny(raw, " \t\r\n") || !cleanPath(u.Path) {
 		return nil, reasonError("unsupported path")
 	}
 	return u, nil
+}
+
+// cleanPath reports whether p has no empty or dot segments (a lone trailing
+// slash is fine), so that it is usable in a router pattern and means the same
+// to every party.
+func cleanPath(p string) bool {
+	t := strings.TrimSuffix(p, "/")
+	return t == "" || path.Clean(t) == t
 }
 
 // canonicalResource normalizes a resource identifier: lowercase scheme and
 // host, default port dropped. It rejects relative URIs and fragments.
 func canonicalResource(raw string) (string, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" || u.Host == "" || u.Fragment != "" || strings.Contains(raw, "#") || u.User != nil || u.Opaque != "" {
+	if err != nil || u.Scheme == "" || u.Host == "" || u.Fragment != "" || strings.Contains(raw, "#") || u.User != nil || u.Opaque != "" || !cleanPath(u.Path) {
 		return "", false
 	}
 	u.Scheme = strings.ToLower(u.Scheme)

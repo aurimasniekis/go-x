@@ -86,7 +86,7 @@ func TestMetadataDocuments(t *testing.T) {
 
 func TestMetadataWithoutDCRAndWithIssuerPath(t *testing.T) {
 	t.Parallel()
-	srv, err := oauth.New[grantPayload](oauth.NewMemoryStore[grantPayload](), oauth.WithIssuer("https://example.com/tenant/a/"))
+	srv, err := oauth.New[grantPayload](oauth.NewMemoryStore[grantPayload](), oauth.WithIssuer("https://example.com/tenant/a"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,10 +209,10 @@ func TestHTTPErrors(t *testing.T) {
 
 func TestHTTPBasicAuthPercentDecoding(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t, oauth.WithStaticClients(oauth.StaticClient{ID: "a b", RedirectURIs: []string{testRedirect}, Secret: "p:w d+"}))
+	e := newEnv(t, oauth.WithStaticClients(oauth.StaticClient{ID: "a b", RedirectURIs: []string{testRedirect}, Secret: "p:w d+-0123456789-abcdefghijklmnopqrstuv"}))
 	h := e.srv.Handler()
 	// RFC 6749 section 2.3.1: id and secret are form-urlencoded before Base64.
-	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(url.QueryEscape("a b")+":"+url.QueryEscape("p:w d+")))
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(url.QueryEscape("a b")+":"+url.QueryEscape("p:w d+-0123456789-abcdefghijklmnopqrstuv")))
 	w := do(h, "POST", "/oauth/token", "application/x-www-form-urlencoded", "grant_type=refresh_token&refresh_token=x", "Authorization", auth)
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid_grant") {
 		t.Fatalf("a correct secret was not accepted: %d %s", w.Code, w.Body)

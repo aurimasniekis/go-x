@@ -19,12 +19,16 @@ type metadataServer struct {
 	mu   sync.Mutex
 	docs map[string]doc
 	hits int
+	// gate, when set, blocks every request after announcing it on entered.
+	gate    chan struct{}
+	entered chan struct{}
 }
 
 type doc struct {
-	status      int
-	contentType string
-	body        string
+	status       int
+	contentType  string
+	cacheControl string
+	body         string
 }
 
 func newMetadataServer(t *testing.T) *metadataServer {
@@ -35,9 +39,16 @@ func newMetadataServer(t *testing.T) *metadataServer {
 		d, ok := m.docs[r.URL.Path]
 		m.hits++
 		m.mu.Unlock()
+		if m.gate != nil {
+			m.entered <- struct{}{}
+			<-m.gate
+		}
 		if !ok {
 			http.NotFound(w, r)
 			return
+		}
+		if d.cacheControl != "" {
+			w.Header().Set("Cache-Control", d.cacheControl)
 		}
 		if d.contentType != "" {
 			w.Header().Set("Content-Type", d.contentType)
@@ -92,8 +103,7 @@ func TestMetadataDocumentClient(t *testing.T) {
 	}
 }
 
-func TestMetadataDocumentRejections(t *testing.T) {
-	t.Parallel()
+func TestMetadataDocumentRejections(t *testing.T) { //nolint:paralleltest // subtests share a server that caps concurrent fetches
 	ms := newMetadataServer(t)
 	valid := func(id string) string {
 		return `{"client_id":"` + id + `","client_name":"C","redirect_uris":["` + testRedirect + `"]}`
@@ -133,7 +143,7 @@ func TestMetadataDocumentRejections(t *testing.T) {
 	e := newEnv(t, oauth.WithMetadataDocuments(ms.policy()))
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+			// Sequential: the server caps concurrent metadata fetches.
 			id := ms.URL + tc.path
 			if tc.d != nil {
 				ms.set(tc.path, tc.d(id))

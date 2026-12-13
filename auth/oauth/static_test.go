@@ -11,8 +11,8 @@ import (
 func staticEnv(t *testing.T) *env {
 	t.Helper()
 	return newEnv(t, oauth.WithStaticClients(
-		oauth.StaticClient{ID: "ops-console", Name: "Ops console", RedirectURIs: []string{testRedirect}, Secret: "s3cret-value"},
-		oauth.StaticClient{ID: "public-cli", Name: "CLI", RedirectURIs: []string{"http://localhost/cb"}},
+		oauth.StaticClient{ID: "ops-console", Name: "Ops console", RedirectURIs: []string{testRedirect}, Secret: "s3cret-value-0123456789-abcdefghijklmnop"},
+		oauth.StaticClient{ID: "public-cli", Name: "CLI", RedirectURIs: []string{"http://127.0.0.1/cb"}},
 	))
 }
 
@@ -37,8 +37,8 @@ func TestStaticConfidentialClient(t *testing.T) {
 		{"no secret", func() url.Values { return with(form, "client_id", "ops-console") }, nil, oauth.CodeInvalidClient},
 		{"wrong secret", func() url.Values { return with(form, "client_id", "ops-console", "client_secret", "nope") }, nil, oauth.CodeInvalidClient},
 		{"wrong basic secret", func() url.Values { return form }, &oauth.ClientAuth{ID: "ops-console", Secret: "nope"}, oauth.CodeInvalidClient},
-		{"both methods", func() url.Values { return with(form, "client_secret", "s3cret-value") }, &oauth.ClientAuth{ID: "ops-console", Secret: "s3cret-value"}, oauth.CodeInvalidRequest},
-		{"basic and form id differ", func() url.Values { return with(form, "client_id", "public-cli") }, &oauth.ClientAuth{ID: "ops-console", Secret: "s3cret-value"}, oauth.CodeInvalidRequest},
+		{"both methods", func() url.Values { return with(form, "client_secret", "s3cret-value-0123456789-abcdefghijklmnop") }, &oauth.ClientAuth{ID: "ops-console", Secret: "s3cret-value-0123456789-abcdefghijklmnop"}, oauth.CodeInvalidRequest},
+		{"basic and form id differ", func() url.Values { return with(form, "client_id", "public-cli") }, &oauth.ClientAuth{ID: "ops-console", Secret: "s3cret-value-0123456789-abcdefghijklmnop"}, oauth.CodeInvalidRequest},
 	}
 	for _, tt := range tests {
 		if _, oerr := e.srv.Token(ctx, testIP, tt.form(), tt.basic); oerr == nil || oerr.Code != tt.code {
@@ -50,9 +50,9 @@ func TestStaticConfidentialClient(t *testing.T) {
 		form  func(code string) url.Values
 		basic *oauth.ClientAuth
 	}{
-		"basic": {codeFormNoClient, &oauth.ClientAuth{ID: "ops-console", Secret: "s3cret-value"}},
+		"basic": {codeFormNoClient, &oauth.ClientAuth{ID: "ops-console", Secret: "s3cret-value-0123456789-abcdefghijklmnop"}},
 		"post": {func(code string) url.Values {
-			return with(codeFormNoClient(code), "client_id", "ops-console", "client_secret", "s3cret-value")
+			return with(codeFormNoClient(code), "client_id", "ops-console", "client_secret", "s3cret-value-0123456789-abcdefghijklmnop")
 		}, nil},
 	} {
 		e = staticEnv(t)
@@ -108,7 +108,7 @@ func TestStaticClientSecretBackoff(t *testing.T) {
 		t.Fatalf("repeated wrong secrets were not throttled: %v", throttled)
 	}
 	// Even the right secret is refused while blocked.
-	good := with(refreshForm("ops-console", "oauth_rt_x"), "client_secret", "s3cret-value")
+	good := with(refreshForm("ops-console", "oauth_rt_x"), "client_secret", "s3cret-value-0123456789-abcdefghijklmnop")
 	if _, oerr := e.srv.Token(ctx, testIP, good, nil); oerr == nil || oerr.Status != 429 {
 		t.Fatalf("blocked client got through: %v", oerr)
 	}
@@ -126,7 +126,7 @@ func TestStaticClientSecretBackoff(t *testing.T) {
 func TestStaticPublicClient(t *testing.T) {
 	t.Parallel()
 	e := staticEnv(t)
-	redirect := "http://localhost:8123/cb"
+	redirect := "http://127.0.0.1:8123/cb"
 	q := e.approve(t, "public-cli", redirect)
 	if _, oerr := e.srv.Token(t.Context(), testIP, codeForm("public-cli", q.Get("code"), redirect, testVerifier), nil); oerr != nil {
 		t.Fatal(oerr)

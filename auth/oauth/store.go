@@ -152,12 +152,15 @@ type Store[S any] interface {
 
 	// PutCode stores an authorization code under its digest.
 	PutCode(ctx context.Context, digest []byte, c CodeRecord) error
-	// TakeCode atomically marks the code used (setting UsedAt to the
-	// time it is taken, if it was not set yet) and returns the record as
-	// it was before: a zero UsedAt means this is the first use. The
-	// record is kept, so that a replay can be recognized, until Purge
-	// removes it.
-	TakeCode(ctx context.Context, digest []byte) (CodeRecord, error)
+	// Code returns the code record without changing it, or ErrNotFound.
+	// The server reads it first to check the client, redirect URI and PKCE
+	// verifier, and only then takes the code.
+	Code(ctx context.Context, digest []byte) (CodeRecord, error)
+	// TakeCode atomically marks the code used (setting UsedAt to at, if
+	// it was not set yet) and returns the record as it was before: a zero
+	// UsedAt means this is the first use. The record is kept, so that a
+	// replay can be recognized, until Purge removes it.
+	TakeCode(ctx context.Context, digest []byte, at time.Time) (CodeRecord, error)
 
 	// PutGrant inserts or replaces the grant with g.ID.
 	PutGrant(ctx context.Context, g Grant[S]) error

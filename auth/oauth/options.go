@@ -49,6 +49,10 @@ type TTLs struct {
 	Grant time.Duration
 }
 
+// MinStaticSecretLen is the shortest static client secret [New] accepts, in
+// bytes.
+const MinStaticSecretLen = 32
+
 // StaticClient is a client configured by the operator instead of registered
 // dynamically. Static clients are off unless [WithStaticClients] is used.
 type StaticClient struct {
@@ -61,7 +65,9 @@ type StaticClient struct {
 	RedirectURIs []string
 	// Secret makes the client confidential: it must authenticate with it
 	// at the token endpoint (client_secret_basic or client_secret_post).
-	// Only a digest is kept in memory. Empty means a public client.
+	// Only a digest is kept in memory. Empty means a public client. A
+	// secret shorter than [MinStaticSecretLen] bytes is refused by [New]:
+	// generate it from a CSPRNG, not by hand.
 	Secret string
 }
 
@@ -196,7 +202,9 @@ func WithDCR(maxUnused int) Option {
 // WithMetadataDocuments sets the netpolicy policy used to fetch client ID
 // metadata documents. Metadata documents are on by default under the zero
 // policy: https only, public addresses only. Use it to allow a private
-// network in development and tests.
+// network in development and tests. Fetched documents (and failures) are
+// cached in memory for a few minutes and at most 8 are fetched at once; see
+// the clients guide.
 func WithMetadataDocuments(p netpolicy.Policy) Option {
 	return func(c *config) {
 		c.cimd = true

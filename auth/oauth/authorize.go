@@ -29,12 +29,32 @@ type AuthorizeParams struct {
 	// which must be the server's resource. Empty means the server's
 	// resource.
 	Resources []string
+	// Repeated names the single-valued parameters that were sent more than
+	// once. [AuthorizeParamsFromQuery] fills it; [Server.Authorize] refuses
+	// a request with a non-empty list (RFC 6749 section 3.1) with an error
+	// that is never redirected.
+	Repeated []string
+}
+
+// singleValued are the authorization request parameters that must not be
+// repeated. "resource" may be (RFC 8707).
+var singleValued = [...]string{ //nolint:gochecknoglobals // constant list
+	"response_type", "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method",
 }
 
 // AuthorizeParamsFromQuery reads the authorization request parameters from
-// a query or form.
+// a query or form. A single-valued parameter that occurs more than once is
+// listed in [AuthorizeParams.Repeated] (its first value is used); Authorize
+// then refuses the request.
 func AuthorizeParamsFromQuery(q url.Values) AuthorizeParams {
+	var repeated []string
+	for _, k := range singleValued {
+		if len(q[k]) > 1 {
+			repeated = append(repeated, k)
+		}
+	}
 	return AuthorizeParams{
+		Repeated:            repeated,
 		ResponseType:        q.Get("response_type"),
 		ClientID:            q.Get("client_id"),
 		RedirectURI:         q.Get("redirect_uri"),
@@ -76,12 +96,18 @@ type Request struct {
 //
 // It requires response_type=code, PKCE with code_challenge_method=S256, an
 // exactly registered redirect_uri, only known scopes, and the server's
-// resource. Errors with a non-empty [Error.RedirectURL] must be sent to the
+// resource, and refuses repeated single-valued parameters. Errors with a non-empty [Error.RedirectURL] must be sent to the
 // client as a redirect; other errors (unknown client or redirect URI) must
 // be shown to the user, never redirected to.
 func (s *Server[S]) Authorize(ctx context.Context, ip string, p AuthorizeParams) (string, *Error) {
 	if e := s.allow(s.cfg.limits.Authorize, ip); e != nil {
 		return "", e
+	}
+	if len(p.Repeated) > 0 {
+		// Ambiguous: the redirect URI itself may be one of the repeats, so
+		// the error is shown to the user, never redirected.
+		s.emit(ctx, Event{Type: EventRejected, IP: ip, Reason: "repeated_parameter"})
+		return "", badRequest(CodeInvalidRequest, "parameter "+p.Repeated[0]+" must not be repeated")
 	}
 	c, e := s.resolveClient(ctx, p.ClientID)
 	if e != nil {

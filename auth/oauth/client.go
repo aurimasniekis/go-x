@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -25,7 +27,18 @@ const (
 	maxClientIDURLLen = 1024
 	defaultClientName = "Unnamed client"
 	metadataTimeout   = 10 * time.Second
+
+	// Metadata document cache and fetch limits.
+	cimdMaxEntries     = 256
+	cimdMaxFetches     = 8
+	cimdDefaultTTL     = time.Minute
+	cimdMaxTTL         = 5 * time.Minute
+	cimdNegativeTTL    = 30 * time.Second
+	cimdBusyRetryAfter = 5 * time.Second
 )
+
+// errFetchBusy means too many metadata document fetches are in flight.
+var errFetchBusy = errors.New("too many metadata document fetches in flight")
 
 // Registration is the client metadata of dynamic client registration
 // (RFC 7591), as sent by a client and as returned by [Server.Register].
@@ -246,6 +259,9 @@ func (s *Server[S]) resolveClient(ctx context.Context, id string) (*resolved, *E
 			return nil, badRequest(CodeInvalidRequest, "unknown client")
 		}
 		c, err := s.cimd.fetch(ctx, id)
+		if errors.Is(err, errFetchBusy) {
+			return nil, rateLimited(cimdBusyRetryAfter)
+		}
 		if err != nil {
 			if mp, ok := errors.AsType[*metadataError](err); ok {
 				return nil, badRequest(CodeInvalidRequest, "invalid client metadata document: "+mp.reason)
@@ -273,10 +289,75 @@ type cimdFetcher struct {
 	policy netpolicy.Policy
 	client *http.Client
 	hosts  []string
+	now    func() time.Time
+	slots  chan struct{} // limits concurrent fetches
+
+	mu    sync.Mutex
+	cache map[string]cimdEntry
 }
 
-func newCIMDFetcher(p netpolicy.Policy, hosts []string) *cimdFetcher {
-	return &cimdFetcher{policy: p, client: p.Client(metadataTimeout), hosts: hosts}
+// cimdEntry is a cached outcome of a fetch: a client or the error.
+type cimdEntry struct {
+	client  *resolved
+	err     error
+	expires time.Time
+}
+
+func newCIMDFetcher(p netpolicy.Policy, hosts []string, now func() time.Time) *cimdFetcher {
+	return &cimdFetcher{
+		policy: p, client: p.Client(metadataTimeout), hosts: hosts, now: now,
+		slots: make(chan struct{}, cimdMaxFetches), cache: map[string]cimdEntry{},
+	}
+}
+
+// cacheTTL returns how long a fetched document may be reused: its
+// Cache-Control max-age, capped, or a default. Zero means do not cache.
+func cacheTTL(h http.Header) time.Duration {
+	ttl := cimdDefaultTTL
+	for _, v := range h.Values("Cache-Control") {
+		for d := range strings.SplitSeq(strings.ToLower(v), ",") {
+			d = strings.TrimSpace(d)
+			switch {
+			case d == "no-store" || d == "no-cache":
+				return 0
+			case strings.HasPrefix(d, "max-age="):
+				n, err := strconv.Atoi(strings.TrimPrefix(d, "max-age="))
+				if err != nil || n <= 0 {
+					return 0
+				}
+				ttl = time.Duration(n) * time.Second
+			}
+		}
+	}
+	return min(ttl, cimdMaxTTL)
+}
+
+func (f *cimdFetcher) cached(id string) (cimdEntry, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.cache[id]
+	if ok && !f.now().Before(e.expires) {
+		delete(f.cache, id)
+		return cimdEntry{}, false
+	}
+	return e, ok
+}
+
+func (f *cimdFetcher) store(id string, e cimdEntry) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.cache[id]; !ok && len(f.cache) >= cimdMaxEntries {
+		now := f.now()
+		for k, v := range f.cache {
+			if !now.Before(v.expires) {
+				delete(f.cache, k)
+			}
+		}
+		if len(f.cache) >= cimdMaxEntries {
+			return // full of live entries: skip caching, never grow
+		}
+	}
+	f.cache[id] = e
 }
 
 // validMetadataClientID checks the shape of a metadata document URL.
@@ -309,22 +390,53 @@ type metadataDocument struct {
 	ResponseTypes           []string `json:"response_types"`
 }
 
-// fetch downloads the document at id and validates it. The returned error
-// is a *metadataError for a bad document, or a transport error.
+// fetch returns the client described by the document at id, from the cache
+// when it holds a fresh outcome (positive or negative), else by downloading
+// and validating it. The returned error is a *metadataError for a bad
+// document, [errFetchBusy] when too many fetches are in flight, or a
+// transport error.
 func (f *cimdFetcher) fetch(ctx context.Context, id string) (*resolved, error) {
 	if err := validMetadataClientID(id); err != nil {
 		return nil, problem(CodeInvalidRequest, "%s", err.Error())
 	}
+	if e, ok := f.cached(id); ok {
+		return e.client, e.err
+	}
+	select {
+	case f.slots <- struct{}{}:
+		defer func() { <-f.slots }()
+	default:
+		return nil, errFetchBusy
+	}
+	c, ttl, err := f.download(ctx, id)
+	switch {
+	case ctx.Err() != nil:
+		// A canceled request says nothing about the document.
+	case err != nil:
+		f.store(id, cimdEntry{err: err, expires: f.now().Add(cimdNegativeTTL)})
+	case ttl > 0:
+		f.store(id, cimdEntry{client: c, expires: f.now().Add(ttl)})
+	}
+	return c, err
+}
+
+// download fetches and validates the document, returning how long the result
+// may be cached.
+func (f *cimdFetcher) download(ctx context.Context, id string) (*resolved, time.Duration, error) {
 	res, err := f.policy.Fetch(ctx, f.client, id, maxMetadataBytes)
 	if err != nil {
-		return nil, fmt.Errorf("fetch metadata document: %w", err)
+		return nil, 0, fmt.Errorf("fetch metadata document: %w", err)
 	}
 	if ct := res.Header.Get("Content-Type"); ct != "" {
 		if mt := strings.ToLower(strings.TrimSpace(strings.SplitN(ct, ";", 2)[0])); mt != "application/json" && !strings.HasSuffix(mt, "+json") {
-			return nil, problem(CodeInvalidRequest, "document is not JSON")
+			return nil, 0, problem(CodeInvalidRequest, "document is not JSON")
 		}
 	}
-	return parseMetadataDocument(id, res.Body, f.hosts)
+	c, err := parseMetadataDocument(id, res.Body, f.hosts)
+	if err != nil {
+		return nil, 0, err
+	}
+	return c, cacheTTL(res.Header), nil
 }
 
 // parseMetadataDocument validates the body of a metadata document fetched
