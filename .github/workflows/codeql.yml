@@ -19,7 +19,8 @@ env:
 jobs:
   analyze:
     name: analyze (${{ matrix.language }})
-    runs-on: ubuntu-24.04
+    # GitHub-hosted: the Go analysis needs more memory than the shared runners give it.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
