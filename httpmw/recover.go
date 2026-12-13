@@ -22,6 +22,12 @@ import (
 // http.ErrAbortHandler, so the server drops the connection and the client
 // does not take a truncated response for a complete one.
 //
+// Before onError runs, Recover removes the headers that describe the
+// half-built response (Content-Type, Content-Encoding, Content-Length,
+// ETag, Set-Cookie and similar), so the 500 body decodes and no cookie from
+// the failed handler leaks. Other headers, such as those set by outer
+// middleware, are kept.
+//
 // Place Recover inside [AccessLog] and [SecurityHeaders], so the 500 is
 // logged and carries the security headers. The returned middleware is safe
 // for concurrent use.
@@ -55,9 +61,22 @@ func Recover(log *slog.Logger, onError ErrorFunc) func(http.Handler) http.Handle
 				if sw.Status() != 0 || sw.Hijacked() {
 					panic(http.ErrAbortHandler)
 				}
+				clearResponseHeaders(w.Header())
 				onError(sw, r, http.StatusInternalServerError)
 			}(r.Context())
 			next.ServeHTTP(sw, r)
 		})
+	}
+}
+
+// clearResponseHeaders removes the headers that describe a half-built
+// response's body, or carry state from the failed request.
+func clearResponseHeaders(h http.Header) {
+	for _, k := range []string{
+		"Content-Encoding", "Content-Length", "Content-Type", "Content-Range",
+		"Content-Language", "Content-Location", "Content-Disposition", "Content-MD5",
+		"Digest", "Accept-Ranges", "ETag", "Last-Modified", "Set-Cookie", "Trailer",
+	} {
+		h.Del(k)
 	}
 }

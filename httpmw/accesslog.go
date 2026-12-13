@@ -48,8 +48,21 @@ type AccessLogConfig struct {
 
 	// Hook is called with every request's Record after the request is
 	// finished, also when the handler panicked; use it for metrics. It runs
-	// on the request's goroutine. Default: nil.
+	// on the request's goroutine and receives its own copy: changing the
+	// record does not change what is logged or what Level sees.
+	// Default: nil.
 	Hook func(rec *Record)
+
+	// ECS switches the log attributes to Elastic Common Schema field names
+	// ("http.request.method", "url.path", "http.route",
+	// "http.response.status_code", "http.response.body.bytes",
+	// "http.request.id", "client.ip") and reports the duration as integer
+	// nanoseconds in "event.duration", as ECS requires, instead of
+	// "duration_ms".
+	// "panicked" and "hijacked" keep their names. The slog handler decides
+	// whether dotted keys stay flat (the JSON handler does). Default:
+	// false, the plain names described at [AccessLog].
+	ECS bool
 
 	// Level picks the log level of a request. Default: [DefaultLevel].
 	// Return a level below the logger's to skip a request, such as health
@@ -116,10 +129,11 @@ func AccessLog(cfg AccessLogConfig) func(http.Handler) http.Handler {
 					rec.Status = http.StatusOK
 				}
 				if cfg.Hook != nil {
-					cfg.Hook(&rec)
+					hookRec := rec
+					cfg.Hook(&hookRec)
 				}
 				if cfg.Logger != nil {
-					logRecord(ctx, cfg.Logger, level(&rec), &rec)
+					logRecord(ctx, cfg.Logger, level(&rec), &rec, cfg.ECS)
 				}
 			}(r.Context())
 			next.ServeHTTP(sw, r)
@@ -128,26 +142,43 @@ func AccessLog(cfg AccessLogConfig) func(http.Handler) http.Handler {
 	}
 }
 
-func logRecord(ctx context.Context, log *slog.Logger, lvl slog.Level, rec *Record) {
+// logKeys holds the attribute names logRecord writes.
+type logKeys struct {
+	method, path, pattern, status, bytes, requestID, clientIP string
+}
+
+func keysFor(ecs bool) logKeys {
+	if ecs {
+		return logKeys{
+			"http.request.method", "url.path", "http.route", "http.response.status_code",
+			"http.response.body.bytes", "http.request.id", "client.ip",
+		}
+	}
+	return logKeys{"method", "path", "pattern", "status", "bytes", "request_id", "client_ip"}
+}
+
+func logRecord(ctx context.Context, log *slog.Logger, lvl slog.Level, rec *Record, ecs bool) {
 	if !log.Enabled(ctx, lvl) {
 		return
 	}
 	const maxAttrs = 11
 	attrs := make([]slog.Attr, 0, maxAttrs)
-	attrs = append(attrs, slog.String("method", rec.Method), slog.String("path", rec.Path))
+	k := keysFor(ecs)
+	attrs = append(attrs, slog.String(k.method, rec.Method), slog.String(k.path, rec.Path))
 	if rec.Pattern != "" {
-		attrs = append(attrs, slog.String("pattern", rec.Pattern))
+		attrs = append(attrs, slog.String(k.pattern, rec.Pattern))
 	}
-	attrs = append(attrs,
-		slog.Int("status", rec.Status),
-		slog.Int64("bytes", rec.Bytes),
-		slog.Float64("duration_ms", float64(rec.Duration.Microseconds())/1000),
-	)
+	attrs = append(attrs, slog.Int(k.status, rec.Status), slog.Int64(k.bytes, rec.Bytes))
+	if ecs {
+		attrs = append(attrs, slog.Int64("event.duration", rec.Duration.Nanoseconds()))
+	} else {
+		attrs = append(attrs, slog.Float64("duration_ms", float64(rec.Duration.Microseconds())/1000))
+	}
 	if rec.RequestID != "" {
-		attrs = append(attrs, slog.String("request_id", rec.RequestID))
+		attrs = append(attrs, slog.String(k.requestID, rec.RequestID))
 	}
 	if rec.ClientIP.IsValid() {
-		attrs = append(attrs, slog.String("client_ip", rec.ClientIP.String()))
+		attrs = append(attrs, slog.String(k.clientIP, rec.ClientIP.String()))
 	}
 	if rec.Panicked {
 		attrs = append(attrs, slog.Bool("panicked", true))

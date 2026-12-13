@@ -260,6 +260,32 @@ func ExampleAccessLog() {
 	// level=INFO msg="http request" method=GET path=/items/7 pattern="GET /items/{id}" status=200 bytes=4 duration_ms=1.5 request_id=01JGZB8K7Q
 }
 
+// With ECS set, AccessLog uses Elastic Common Schema field names and reports
+// the duration in nanoseconds.
+func ExampleAccessLogConfig_ecs() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey {
+				return slog.Attr{} // drop the time to keep the output stable
+			}
+			return a
+		},
+	}))
+	calls := 0
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	now := func() time.Time { // a fake clock: 2ms per request
+		calls++
+		return start.Add(time.Duration(calls) * time.Millisecond)
+	}
+	handler := httpmw.AccessLog(httpmw.AccessLogConfig{Logger: logger, Now: now, ECS: true})(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, "item") }))
+
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/items/7", nil)
+	handler.ServeHTTP(httptest.NewRecorder(), r)
+	// Output:
+	// {"level":"INFO","msg":"http request","http.request.method":"GET","url.path":"/items/7","http.response.status_code":200,"http.response.body.bytes":4,"event.duration":1000000}
+}
+
 // StatusWriter lets custom middleware see what the handler sent.
 func ExampleStatusWriter() {
 	countErrors := func(next http.Handler) http.Handler {
