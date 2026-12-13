@@ -42,7 +42,11 @@ func WithMaxBytes(n int64) Option {
 // Only complete lines are consumed: a final line that has no newline yet,
 // because Claude Code is still writing it, is left for a later scan, so
 // [Scanner.Offset] always points at the start of a line and is safe to
-// store and resume from. Lines that are not a JSON object, or longer
+// store and resume from. The scanner does not detect that the file was
+// truncated or replaced: if it is shorter than the offset it yields
+// nothing, and when it grows again the scan resumes at a place that may
+// be in the middle of a line, so compare the file size with
+// [Scanner.Offset] and start over (offset 0) when it is smaller. Lines that are not a JSON object, or longer
 // than the line cap, are skipped and counted.
 //
 // A Scanner is not safe for concurrent use.
@@ -102,7 +106,7 @@ func (s *Scanner) All() iter.Seq2[Record, error] {
 			}
 			if !complete {
 				s.tail = 0
-				if size > int64(s.maxLine)+1 {
+				if size-1 > int64(s.maxLine) {
 					s.tail = size // over the cap whatever follows: do not reread
 				}
 				return
@@ -142,7 +146,9 @@ func (s *Scanner) readLine(br *bufio.Reader, pre int64) (line []byte, size int64
 		size += int64(len(chunk))
 		if !tooLong {
 			buf = append(buf, chunk...)
-			if len(buf) > s.maxLine+1 {
+			// A CRLF line carries two terminator bytes; the exact cap is
+			// checked once the line is complete and trimmed.
+			if len(buf)-2 > s.maxLine {
 				tooLong, buf = true, nil
 			}
 		}
@@ -153,6 +159,9 @@ func (s *Scanner) readLine(br *bufio.Reader, pre int64) (line []byte, size int64
 			}
 			buf = bytes.TrimSuffix(buf, []byte("\n"))
 			buf = bytes.TrimSuffix(buf, []byte("\r"))
+			if len(buf) > s.maxLine {
+				return nil, size, true, nil
+			}
 			if len(buf) == 0 {
 				buf = []byte{} // blank: counts as consumed, decodes as invalid
 			}

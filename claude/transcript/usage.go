@@ -3,6 +3,7 @@ package transcript
 import (
 	"fmt"
 	"iter"
+	"maps"
 )
 
 // Usage is the token usage and cost of a set of records.
@@ -36,7 +37,8 @@ func (u Usage) Total() TokenCounts {
 // all zero (such as the synthetic records of API errors), are ignored.
 //
 // The counter remembers one entry per message ID for the life of the
-// counter. The zero value is ready to use. A UsageCounter is not safe for
+// counter; [UsageCounter.State] and [UsageCounter.Restore] persist it
+// across restarts. The zero value is ready to use. A UsageCounter is not safe for
 // concurrent use.
 type UsageCounter struct {
 	byID  map[string]usageSlot
@@ -116,4 +118,72 @@ func SumUsage(recs iter.Seq2[Record, error]) (Usage, error) {
 	var c UsageCounter
 	err := c.Scan(recs)
 	return c.Usage(), err
+}
+
+// UsageState is the persistable state of a [UsageCounter]. It marshals to
+// JSON. Store it next to the scanner offset ([Scanner.Offset]) and give
+// it back with [UsageCounter.Restore], so a restarted process continues
+// from that offset and a message whose records straddle it is still
+// counted once.
+type UsageState struct {
+	// Messages holds the last usage seen per message ID, in first-seen
+	// order.
+	Messages []UsageMessage `json:"messages,omitempty"`
+	// Anonymous holds the summed usage of records with no message ID,
+	// per model.
+	Anonymous map[string]TokenCounts `json:"anonymous,omitempty"`
+	// CostUSD is the last cost estimate seen, or nil.
+	CostUSD *float64 `json:"costUSD,omitempty"`
+	// UnknownModelCost is true once a record reported an unpriced model.
+	UnknownModelCost bool `json:"unknownModelCost,omitempty"`
+}
+
+// UsageMessage is the last usage seen for one message ID.
+type UsageMessage struct {
+	ID     string      `json:"id"`
+	Model  string      `json:"model"`
+	Counts TokenCounts `json:"counts"`
+}
+
+// State returns the state of the counter. It shares nothing with the
+// counter.
+func (c *UsageCounter) State() UsageState {
+	s := UsageState{UnknownModelCost: c.unk, CostUSD: cloneFloat(c.cost)}
+	for _, id := range c.order {
+		slot := c.byID[id]
+		s.Messages = append(s.Messages, UsageMessage{ID: id, Model: slot.model, Counts: slot.c})
+	}
+	if len(c.anon) > 0 {
+		s.Anonymous = make(map[string]TokenCounts, len(c.anon))
+		maps.Copy(s.Anonymous, c.anon)
+	}
+	return s
+}
+
+// Restore replaces the state of the counter, for example with one saved
+// by [UsageCounter.State]. A repeated message ID in s keeps its last
+// entry.
+func (c *UsageCounter) Restore(s UsageState) {
+	*c = UsageCounter{cost: cloneFloat(s.CostUSD), unk: s.UnknownModelCost}
+	for _, m := range s.Messages {
+		if c.byID == nil {
+			c.byID = map[string]usageSlot{}
+		}
+		if _, seen := c.byID[m.ID]; !seen {
+			c.order = append(c.order, m.ID)
+		}
+		c.byID[m.ID] = usageSlot{model: m.Model, c: m.Counts}
+	}
+	if len(s.Anonymous) > 0 {
+		c.anon = make(map[string]TokenCounts, len(s.Anonymous))
+		maps.Copy(c.anon, s.Anonymous)
+	}
+}
+
+func cloneFloat(p *float64) *float64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }

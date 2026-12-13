@@ -42,6 +42,13 @@ offset = s.Offset()
   always sits on a line start and can be stored as is.
 - Lines that are not JSON objects, or longer than the line cap, are
   skipped and counted by `Skipped`; the scan goes on.
+- The scanner cannot tell that a file was truncated or replaced. If the
+  file is shorter than the stored offset it yields nothing, and after it
+  grows again the scan resumes at an arbitrary point, maybe mid-line.
+  Compare the file size with the offset and rescan from 0 when it is
+  smaller.
+- Fields of an unexpected type (a string where a number is expected) read
+  as zero; the record is still yielded.
 - A read error ends the iteration with a final error pair. The offset stays
   after the last good line, so the scan can simply be retried.
 - `All` can be called again on the same scanner to read what was appended.
@@ -59,6 +66,6 @@ line in `Raw`, for fields the module does not decode.
 ## Remote transcripts
 
 The scanner needs an `io.ReaderAt`. For a file on another machine,
-adapt whatever reads it (an SFTP file, or a ranged `tail -c +N` run
+adapt whatever reads it (an SFTP file, or a ranged `tail -c +N` run, where `N` is the offset plus one because `tail` counts from 1,
 through `hostexec`) to `ReadAt`, or copy the new bytes into a
 `bytes.Reader` and add the previous offset yourself.
