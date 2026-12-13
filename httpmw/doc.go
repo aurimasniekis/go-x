@@ -1,7 +1,7 @@
 // Package httpmw is the standard middleware chain for net/http servers:
 // request IDs, the client address behind trusted proxies, panic recovery,
 // security headers with a per-request CSP nonce, cache control, request body
-// limits and access logs. It uses only the standard library and go-x/ulid.
+// limits, slow-client progress guards and access logs. It uses only the standard library and go-x/ulid.
 //
 // Every middleware has the shape func(http.Handler) http.Handler, so it
 // works with http.ServeMux and any router; [Chain] composes them, outermost
@@ -32,6 +32,13 @@
 //     and permissions policies, and optionally HSTS.
 //   - [NoStore] sets Cache-Control: no-store on chosen paths.
 //   - [LimitBody] caps request bodies.
+//   - [WriteProgress] and [ReadProgress] cut off clients that stop reading
+//     the response or stop sending the request body, by giving every write
+//     and every body read an idle deadline: slow clients that keep moving
+//     are unaffected. WebSocket handshakes are skipped by [WriteProgress];
+//     a response written without reading the body is marked Connection: close
+//     by [ReadProgress]. See [WithWriteIdle], [WithWriteChunk],
+//     [WithReadIdle] and [WithBodyBound].
 //   - [AccessLog] logs one record per request with slog and passes a
 //     [Record] to a hook for metrics.
 //   - [StatusWriter] records the status and size of a response; it keeps

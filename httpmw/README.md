@@ -5,7 +5,8 @@
 The standard middleware chain for `net/http` servers: request IDs, the
 client address behind trusted proxies (including Cloudflare), panic
 recovery, security headers with a per-request CSP nonce, `no-store` for
-API paths, request body limits and structured access logs. Every
+API paths, request body limits, slow-client progress guards and structured access
+logs. Every
 middleware is a plain `func(http.Handler) http.Handler`. Standard library
 and go-x `ulid` only.
 
@@ -62,6 +63,13 @@ nonce := httpmw.Nonce(r.Context())        // for <script nonce="...">
   request, plus `nosniff`, `X-Frame-Options: DENY`, `no-referrer`,
   cross-origin and permissions policies; HSTS on request. See
   [security headers](docs/security-headers.md).
+- **Slow clients**: `WriteProgress` puts an idle deadline on every write of
+  up to 32 KiB, so a client that stops reading is cut off while a slow one
+  that keeps reading is not; WebSocket handshakes are skipped.
+  `ReadProgress` does the same for request body reads, honours read
+  deadlines the handler sets itself and marks a response `Connection:
+  close` when the handler left the body unread. Idle times, chunk size
+  and clock are options. See [slow clients](docs/slow-clients.md).
 - **Access log**: one `http request` record per request (also when the
   handler panics) with method, path (never the query), `ServeMux` pattern,
   status, bytes, duration, request ID and client IP; a hook gets the same
