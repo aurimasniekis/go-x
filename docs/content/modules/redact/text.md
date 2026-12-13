@@ -50,7 +50,7 @@ it in unrelated text, so register real secrets only.
 | `client_secret=abc password=xyz` | `client_secret=[REDACTED] password=[REDACTED]` |
 | `{"api_key":"abc"}` | `{"api_key":"[REDACTED]"}` |
 | a JSON Web Token | `[REDACTED]` |
-| a PEM private key block, even without its END line | `[REDACTED]` |
+| a PEM private key block; without its END line, everything from BEGIN to the end of the text | `[REDACTED]` |
 | `password="a b" token='x'`, `password=%q` output | `password="[REDACTED]" token='[REDACTED]'` |
 | `Authorization: Token abc`, `Cookie: a=b`, `X-Api-Key: abc` (header lines, rest of the line) | `Authorization: Token [REDACTED]`, `Cookie: [REDACTED]`, `X-Api-Key: [REDACTED]` |
 | `postgres://u:p@ss@host/db` (password up to the last `@`) | `postgres://u:[REDACTED]@host/db` |
@@ -74,7 +74,11 @@ masked the same way.
   names above (`Authorization`, `Proxy-Authorization`, `Cookie`,
   `Set-Cookie`, `X-Api-Key`, `X-Auth-Token`); `password: hunter2` in prose is
   not. Log structured attributes (they are masked by key) or register the
-  secret with `Add`.
+  secret with `Add`. When a space follows `=` after `Authorization` or
+  another non-cookie header name, a token shaped like `name=value` is taken
+  for the next field and left as it is (`authorization= user=alice`); after
+  `Cookie` and `Set-Cookie` it is the cookie, and it is masked
+  (`cookie= [REDACTED]`).
 - A bare `Basic <credential>` is masked only when the credential is padded
   with `=` or at least 16 characters long; inside an `Authorization` header
   every length is masked.

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/redact"
 )
@@ -101,12 +102,60 @@ func TestTextPatterns(t *testing.T) {
 		{"long s folds", "pa" + string(rune(0x017F)) + "sword=" + fake("", 9), "pa" + string(rune(0x017F)) + "sword=[REDACTED]"},
 		{"two prefixes one start", fake("sk_live_", 20), "sk_live_[REDACTED]"},
 		{"token after token", fake("ghp_", 20) + " " + fake("ghp_", 20), "ghp_[REDACTED] ghp_[REDACTED]"},
+		{"cookie spaced token", "cookie= sid=abcdef123456", "cookie= [REDACTED]"},
+		{"set-cookie spaced equals", "set-cookie = session=abcdef; Path=/", "set-cookie = [REDACTED] Path=/"},
+		{"cookie long s spaced", "Set-Coo" + string(rune(0x212A)) + "ie= sid=abcdef", "Set-Coo" + string(rune(0x212A)) + "ie= [REDACTED]"},
+		{"authorization spaced keeps next with more", "authorization = user=alice next", "authorization = user=alice next"},
+		{"authorization spaced then real value", "authorization= authorization=sekrit", "authorization= authorization=[REDACTED]"},
+		{"pem without end masks the rest", "key -----BEGIN PRIVATE KEY-----\nMIIE" + fake("", 20) + "\nProc-Type: 4,ENCRYPTED\nnext", "key [REDACTED]"},
+		{"pem encrypted headers", "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,AB12\n\n" + fake("", 30) + "\n-----END RSA PRIVATE KEY-----\nnext", "[REDACTED]\nnext"},
+		{"two pem blocks", pem + "\nbetween\n" + pem, "[REDACTED]\nbetween\n[REDACTED]"},
+		{"escaped values on many lines", "password=\\\"a\\\"\ntoken=\\\"b c\nx", "password=\\\"[REDACTED]\\\"\ntoken=\\\"[REDACTED]\nx"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			if got := r.Text(tt.in); got != tt.want {
 				t.Errorf("Text(%q)\n got %q\nwant %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+// adversarial lists inputs that once made a rule rescan the rest of the line
+// (or text) for every value: many values, or many unterminated ones, on one
+// line.
+func adversarial() map[string]string {
+	return map[string]string{
+		"escaped values":         `password=\"a\" `,
+		"escaped unterminated":   `password=\"a `,
+		"escaped single quotes":  `token=\'a\' `,
+		"escaped deep":           `password=\\\"a\\\" `,
+		"pem without end":        "-----BEGIN RSA " + "PRIVATE KEY-----x",
+		"header spaced name=val": "authorization= a=b ",
+		"cookie spaced":          "cookie= a=b ",
+		"json header":            `"authorization":"x`,
+		"quoted unterminated":    `password="a `,
+		"json field":             `"password": "a`,
+		"token prefixes":         fake("ghp_", 20) + " ",
+	}
+}
+
+// TestTextLinearTime guards against rules that cost O(values × line length).
+// A 256 KB line takes about 0.1 s (1 to 2 s with -race); a quadratic rule took
+// 30 s and more without -race. The bound is loose so that slow machines and
+// -race pass. The test and its subtests run alone, one at a time, so that
+// they do not compete with other tests for CPU time.
+func TestTextLinearTime(t *testing.T) { //nolint:paralleltest // timed: must not compete with parallel tests
+	const size, limit = 256 << 10, 10 * time.Second
+	r := redact.New()
+	for name, unit := range adversarial() {
+		t.Run(name, func(t *testing.T) {
+			in := strings.Repeat(unit, size/len(unit))
+			start := time.Now()
+			_ = r.Text(in)
+			if d := time.Since(start); d > limit {
+				t.Errorf("Text on a %d-byte line of %q took %v, want under %v", len(in), unit, d, limit)
 			}
 		})
 	}

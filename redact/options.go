@@ -136,9 +136,12 @@ func DefaultTokenPrefixes() []string {
 //
 // Values end at whitespace, '&', quotes, '<' and '>'. A quoted value ends at
 // its closing quote, escaped at any depth (`password=\"x\"`); an unterminated
-// quote masks to the end of the line. The returned pattern for escaped quotes
-// matches to the end of the line; [Redactor.Text] ends the value at the
-// closing quote.
+// quote masks to the end of the line. Two returned patterns match only the
+// start of what they mask, and [Redactor.Text] finds the end in one linear
+// scan: the pattern for escaped quotes matches the value up to its first
+// backslash or quote, where Text ends it at the closing quote, and the PEM
+// pattern matches the BEGIN line and the base64 body, where Text extends the
+// block through its END line.
 func DefaultPatterns() []*regexp.Regexp {
 	rules := defaultRules()
 	out := make([]*regexp.Regexp, len(rules))
@@ -216,8 +219,10 @@ func defaultRules() []rule {
 			// Escaped quotes at any depth (key=\"v\", key=\\\"v\\\"): the value
 			// ends at the first quote preceded by exactly as many backslashes as
 			// the opening one; deeper-escaped quotes belong to the value. The
-			// pattern alone masks to the end of the line; end narrows it.
-			regexp.MustCompile(`(?i)\b` + name + `=(?P<esc>\\+)["'](?P<secret>[^\r\n]*)`),
+			// pattern matches only the opening and the value up to its first
+			// backslash or quote; end scans on to the closing quote or the end
+			// of the line, so each value is read once.
+			regexp.MustCompile(`(?i)\b` + name + `=(?P<esc>\\+)["'](?P<secret>[^\r\n"'\\]*)`),
 			func(l string) bool { return strings.Contains(l, "=") && strings.Contains(l, "\\") && named(l) },
 			escapedEnd,
 		},
@@ -237,18 +242,36 @@ func defaultRules() []rule {
 			nil,
 		},
 		{
-			regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|[A-Za-z0-9+/=\s\\]*)`),
+			// The pattern matches the BEGIN line and the base64 body after it;
+			// end extends the block to its END line, or to the end of the text
+			// when there is none. Searching for the END line once per block, and
+			// never again after a block without one, keeps the pass linear.
+			regexp.MustCompile(`(?P<secret>-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[A-Za-z0-9+/=\s\\]*)`),
 			func(l string) bool { return strings.Contains(l, "private key") },
-			nil,
+			pemEnd(regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----`)),
 		},
+	}
+}
+
+// pemEnd returns the end function of the PEM rule: a block ends after the
+// first END line (matched by endLine) that follows it, or at the end of the
+// text.
+func pemEnd(endLine *regexp.Regexp) func(s string, start, stop int, m []int) int {
+	return func(s string, _, stop int, _ []int) int {
+		if loc := endLine.FindStringIndex(s[stop:]); loc != nil {
+			return stop + loc[1]
+		}
+		return len(s)
 	}
 }
 
 // skipSpacedAssignment drops a header `key= value` match whose token is itself
 // a name=value pair (`authorization= user=alice`): the next field is not the
-// secret. It returns start, an empty span, then; otherwise stop.
+// secret. It returns start, an empty span, then; otherwise stop. Cookie
+// headers are never skipped: their secret has the name=value shape
+// (`cookie= sid=abc`).
 func skipSpacedAssignment(s string, start, stop int, m []int) int {
-	if strings.Contains(s[m[0]:start], `"`) {
+	if strings.Contains(s[m[0]:start], `"`) || strings.Contains(fold(s[m[0]:start]), "cookie") {
 		return stop
 	}
 	eq := strings.IndexByte(s[m[0]:start], '=')
@@ -269,12 +292,14 @@ func skipSpacedAssignment(s string, start, stop int, m []int) int {
 // preceded by n backslashes; at that depth a closing quote has n of them (plus
 // any multiple of 2n+2 for literal backslashes ending the value), while a
 // quote inside the value has 2n+1. m holds the submatch indexes: group 1 is
-// the opening backslashes. A value without a closing quote runs to stop.
-func escapedEnd(s string, start, stop int, m []int) int {
+// the opening backslashes. A value without a closing quote runs to the end of
+// the line.
+func escapedEnd(s string, start, _ int, m []int) int {
 	n := m[3] - m[2]
 	q := s[start-1]
 	run := 0
-	for i := start; i < stop; i++ {
+	i := start
+	for ; i < len(s) && s[i] != '\n' && s[i] != '\r'; i++ {
 		switch s[i] {
 		case '\\':
 			run++
@@ -287,7 +312,7 @@ func escapedEnd(s string, start, stop int, m []int) int {
 			run = 0
 		}
 	}
-	return stop
+	return i
 }
 
 func containsAny(s string, subs ...string) bool {
