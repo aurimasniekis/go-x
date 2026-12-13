@@ -66,6 +66,13 @@ func TestPermissionHandler(t *testing.T) {
 			},
 			want: []string{`"subtype":"error"`, `"error":"policy service down"`},
 		},
+		{
+			name: "panic",
+			handler: func(context.Context, headless.PermissionRequest) (headless.PermissionDecision, error) {
+				panic("boom")
+			},
+			want: []string{`"subtype":"error"`, "callback panicked: boom"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
