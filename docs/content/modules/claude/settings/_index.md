@@ -107,6 +107,12 @@ h.Add(settings.HookPostToolUse, "Edit|Write",
     settings.Hook{Type: settings.HookCommand, Command: "make lint FILE=" + settings.ShellQuote(file)})
 ```
 
+Merge keys into another file Claude Code writes with
+`settings.MergeFile(ctx, host, dir, ".claude.json", patch)`, and make a
+launch gateway-only with `Auth{GatewayOnly: true, BaseURL: ..., AuthToken: ...}`:
+Render then refuses any other credential, credential helper, provider or
+proxy variable in the profile (`ErrGateway`). See the guides in `docs/`.
+
 ## Limitations
 
 | Area | Limitation |
