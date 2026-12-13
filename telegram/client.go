@@ -85,14 +85,18 @@ func WithMaxDownloadSize(n int64) Option {
 // Client calls the Telegram Bot API with one bot token.
 //
 // The token appears only in request URLs. Errors returned by a Client
-// never contain it, nor its secret part, nor a webhook secret token passed
-// to SetWebhook, and redirects are never followed.
+// never contain it, and redirects are never followed. Errors also omit the
+// token's secret part (the text after the colon) and the webhook secret
+// token, URL path and query passed to SetWebhook, but only when that part is
+// at least 4 bytes long: shorter ones would mangle unrelated text, so they
+// are left in place. The token is held behind a pointer, so no fmt verb,
+// including the bad-verb %p, prints it.
 //
 // A Client is immutable after New and safe for concurrent use. The zero
 // value is not usable; create one with New.
 type Client struct {
-	base        string // scheme://host[/path], no trailing slash
-	token       string
+	base        string      // scheme://host[/path], no trailing slash
+	cred        *credential // the token lives behind a pointer: fmt never follows it
 	botID       int64
 	hc          *http.Client
 	logger      *slog.Logger
@@ -127,13 +131,18 @@ func New(token string, opts ...Option) (*Client, error) {
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
 		base:        base,
-		token:       token,
+		cred:        &credential{token: token},
 		botID:       botID,
 		hc:          hc,
 		logger:      cfg.logger,
 		maxDownload: cfg.maxDownload,
 	}, nil
 }
+
+// credential holds the bot token apart from the Client value, so formatting
+// a Client (or a struct that embeds one) with a verb that bypasses Format,
+// such as %p, cannot reach it.
+type credential struct{ token string }
 
 // minSecretLen is the shortest secret that error redaction replaces on its
 // own; shorter ones would mangle unrelated text.
@@ -147,7 +156,10 @@ func (c Client) Format(f fmt.State, _ rune) {
 
 // LogValue implements slog.LogValuer. It logs only the base URL and the bot
 // ID, never the token.
-func (c Client) LogValue() slog.Value {
+func (c *Client) LogValue() slog.Value {
+	if c == nil {
+		return slog.StringValue("<nil>")
+	}
 	return slog.GroupValue(slog.String("base_url", c.base), slog.Int64("bot_id", c.botID))
 }
 
@@ -179,7 +191,7 @@ func (c *Client) call(ctx context.Context, method string, params, result any, se
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+c.token+"/"+method, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+c.cred.token+"/"+method, body)
 	if err != nil {
 		return c.transportError(method, err)
 	}
@@ -292,10 +304,10 @@ func (c *Client) transportError(method string, err error) error {
 // clean removes the token, its secret part and secrets from s, replaces
 // control characters and invalid UTF-8, and bounds the length.
 func (c *Client) clean(s string, secrets []string) string {
-	s = strings.ReplaceAll(s, c.token, redacted)
+	s = strings.ReplaceAll(s, c.cred.token, redacted)
 	// A very short secret half would also match unrelated text, so only
 	// secrets of minSecretLen or more are redacted on their own.
-	if _, secret, ok := strings.Cut(c.token, ":"); ok && len(secret) >= minSecretLen {
+	if _, secret, ok := strings.Cut(c.cred.token, ":"); ok && len(secret) >= minSecretLen {
 		s = strings.ReplaceAll(s, secret, redacted)
 	}
 	for _, secret := range secrets {
