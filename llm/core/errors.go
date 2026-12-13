@@ -61,7 +61,7 @@ func (k ErrorKind) Err() error { return kindError(k) }
 // it by kind.
 type kindError ErrorKind
 
-func (s kindError) Error() string { return "llm: " + strings.ReplaceAll(string(s), "_", " ") }
+func (s kindError) Error() string { return "core: " + strings.ReplaceAll(string(s), "_", " ") }
 
 // Sentinels for [errors.Is]. An [*Error] matches the sentinel of its Kind.
 var (

@@ -1,6 +1,3 @@
-// Package coretest helps test code that uses [core.Provider]: [Fake] is a
-// scriptable provider, and [Conformance] is a behavioral suite every
-// adapter runs against its own fake HTTP server.
 package coretest
 
 import (

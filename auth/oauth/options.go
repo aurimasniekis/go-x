@@ -1,0 +1,275 @@
+package oauth
+
+import (
+	"context"
+	"net/http"
+	"net/netip"
+	"time"
+
+	"github.com/aurimasniekis/go-x/auth/token"
+	"github.com/aurimasniekis/go-x/netpolicy"
+	"github.com/aurimasniekis/go-x/ratelimit"
+)
+
+// Defaults of a [Server].
+const (
+	DefaultRequestTTL = 10 * time.Minute
+	DefaultCodeTTL    = 60 * time.Second
+	DefaultAccessTTL  = time.Hour
+	DefaultRefreshTTL = 30 * 24 * time.Hour
+	DefaultGrantTTL   = 180 * 24 * time.Hour
+	// DefaultMaxUnusedClients is the cap on registered clients that no
+	// user has approved yet; see [WithDCR].
+	DefaultMaxUnusedClients = 500
+	// DefaultTokenPrefix is the application part of token formats.
+	DefaultTokenPrefix = "oauth"
+)
+
+// ScopeInfo describes one scope for the consent page and the metadata.
+type ScopeInfo struct {
+	// Name is the scope token, without spaces, quotes or backslashes.
+	Name string
+	// Description is shown to the user on the consent page.
+	Description string
+}
+
+// TTLs are the lifetimes of the server's artifacts. Zero fields keep their
+// defaults.
+type TTLs struct {
+	// Request is how long a user has to decide (default 10 minutes).
+	Request time.Duration
+	// Code is the life of an authorization code (default 60 seconds).
+	Code time.Duration
+	// Access is the life of an access token (default 1 hour).
+	Access time.Duration
+	// Refresh is the life of a refresh token, renewed on each rotation
+	// (default 30 days).
+	Refresh time.Duration
+	// Grant is the absolute life of a grant (default 180 days).
+	Grant time.Duration
+}
+
+// MinStaticSecretLen is the shortest static client secret [New] accepts, in
+// bytes.
+const MinStaticSecretLen = 32
+
+// StaticClient is a client configured by the operator instead of registered
+// dynamically. Static clients are off unless [WithStaticClients] is used.
+type StaticClient struct {
+	// ID is the client_id. It must not look like a URL or like a
+	// dynamically issued ID.
+	ID string
+	// Name is shown on the consent page.
+	Name string
+	// RedirectURIs are matched exactly (loopback ports excepted).
+	RedirectURIs []string
+	// Secret makes the client confidential: it must authenticate with it
+	// at the token endpoint (client_secret_basic or client_secret_post).
+	// Only a digest is kept in memory. Empty means a public client. A
+	// secret shorter than [MinStaticSecretLen] bytes is refused by [New]:
+	// generate it from a CSPRNG, not by hand.
+	Secret string
+}
+
+// Limits are the rate limiters of the protocol endpoints, keyed by client
+// address (IPv6 per /64, see [ratelimit.IPKey]). A nil field keeps its default.
+type Limits struct {
+	// Register limits dynamic client registration.
+	Register *ratelimit.Bucket
+	// Authorize limits authorization requests, including the fetching of
+	// client metadata documents.
+	Authorize *ratelimit.Bucket
+	// Token limits token endpoint requests.
+	Token *ratelimit.Bucket
+	// Revoke limits revocation requests.
+	Revoke *ratelimit.Bucket
+	// ClientAuth throttles failed static client secrets, per client and
+	// per address, with persistent exponential backoff.
+	ClientAuth *ratelimit.Backoff
+}
+
+// EventType says what an [Event] reports.
+type EventType string
+
+// Event types.
+const (
+	EventClientRegistered EventType = "client_registered"
+	EventClientEvicted    EventType = "client_evicted"
+	EventAuthorize        EventType = "authorize"
+	EventApproved         EventType = "approved"
+	EventDenied           EventType = "denied"
+	EventTokenIssued      EventType = "token_issued"
+	EventTokenRefreshed   EventType = "token_refreshed"
+	EventRejected         EventType = "rejected"
+	EventReuseDetected    EventType = "reuse_detected"
+	EventRevoked          EventType = "revoked"
+)
+
+// Event is what the audit hook receives. It holds no tokens, codes,
+// secrets or digests.
+type Event struct {
+	Type EventType
+	At   time.Time
+	// ClientID, UserID and GrantID identify what the event is about,
+	// when known.
+	ClientID string
+	UserID   string
+	GrantID  string
+	// IP is the client address given to the server method, if any.
+	IP string
+	// Reason is the OAuth error code or a short word for rejections and
+	// reuse.
+	Reason string
+}
+
+type config struct {
+	issuer        string
+	resource      string
+	authzEndpoint string
+	scopes        []ScopeInfo
+	ttls          TTLs
+	dcr           bool
+	maxUnused     int
+	cimd          bool
+	cimdPolicy    netpolicy.Policy
+	static        []StaticClient
+	redirectHosts []string
+	limits        Limits
+	now           func() time.Time
+	audit         func(context.Context, Event)
+	prefix        string
+	hasher        token.Hasher
+	clientIP      func(*http.Request) string
+}
+
+// Option configures [New].
+type Option func(*config)
+
+// WithIssuer sets the issuer identifier: the https URL of the
+// authorization server, without query or fragment (an http URL is accepted
+// for loopback hosts). It is required. The endpoint paths are relative to it.
+func WithIssuer(issuer string) Option { return func(c *config) { c.issuer = issuer } }
+
+// WithResource sets the one protected resource (RFC 8707 audience) the
+// server issues tokens for, normally the MCP endpoint URL. Tokens are bound
+// to it and [Server.Authenticate] refuses tokens for any other. Default: the
+// issuer.
+func WithResource(resource string) Option { return func(c *config) { c.resource = resource } }
+
+// WithAuthorizationEndpoint sets the URL of the application's authorization
+// page, advertised in the metadata. Default: the issuer plus "/oauth/authorize".
+func WithAuthorizationEndpoint(u string) Option { return func(c *config) { c.authzEndpoint = u } }
+
+// WithScopes sets the scopes the server knows. Requests for other scopes are
+// refused. Without it, no scopes exist and requests carrying a scope are
+// refused.
+func WithScopes(scopes []ScopeInfo) Option {
+	return func(c *config) { c.scopes = append([]ScopeInfo(nil), scopes...) }
+}
+
+// WithTTLs overrides lifetimes; zero fields keep their defaults.
+func WithTTLs(t TTLs) Option {
+	return func(c *config) {
+		if t.Request != 0 {
+			c.ttls.Request = t.Request
+		}
+		if t.Code != 0 {
+			c.ttls.Code = t.Code
+		}
+		if t.Access != 0 {
+			c.ttls.Access = t.Access
+		}
+		if t.Refresh != 0 {
+			c.ttls.Refresh = t.Refresh
+		}
+		if t.Grant != 0 {
+			c.ttls.Grant = t.Grant
+		}
+	}
+}
+
+// WithDCR enables dynamic client registration (RFC 7591) for public clients.
+// At most maxUnused registered clients that no user has approved are kept:
+// registering more evicts the oldest unused ones. maxUnused <= 0 means
+// [DefaultMaxUnusedClients]. Registration is off by default.
+func WithDCR(maxUnused int) Option {
+	return func(c *config) {
+		c.dcr = true
+		c.maxUnused = maxUnused
+	}
+}
+
+// WithMetadataDocuments sets the netpolicy policy used to fetch client ID
+// metadata documents. Metadata documents are on by default under the zero
+// policy: https only, public addresses only. Use it to allow a private
+// network in development and tests. Fetched documents (and failures) are
+// cached in memory for a few minutes and at most 8 are fetched at once; see
+// the clients guide.
+func WithMetadataDocuments(p netpolicy.Policy) Option {
+	return func(c *config) {
+		c.cimd = true
+		c.cimdPolicy = p
+	}
+}
+
+// WithoutMetadataDocuments turns client ID metadata documents off: a
+// client_id that is a URL is then unknown.
+func WithoutMetadataDocuments() Option { return func(c *config) { c.cimd = false } }
+
+// WithStaticClients adds operator-configured clients. They are off by
+// default.
+func WithStaticClients(clients ...StaticClient) Option {
+	return func(c *config) { c.static = append(c.static, clients...) }
+}
+
+// WithRedirectHosts restricts the hosts of https redirect URIs to the listed
+// ones. An entry is a host name, or "*.example.com" for any subdomain of
+// example.com. Loopback and private-use scheme URIs are not affected.
+// Default: any host.
+func WithRedirectHosts(hosts ...string) Option {
+	return func(c *config) { c.redirectHosts = append([]string(nil), hosts...) }
+}
+
+// WithLimits replaces the default rate limiters; see [Limits].
+func WithLimits(l Limits) Option { return func(c *config) { c.limits = l } }
+
+// WithClock sets the time source. Default: time.Now.
+func WithClock(now func() time.Time) Option { return func(c *config) { c.now = now } }
+
+// WithAudit sets a hook called synchronously for each [Event]. It must not
+// block.
+func WithAudit(hook func(ctx context.Context, e Event)) Option {
+	return func(c *config) { c.audit = hook }
+}
+
+// WithTokenPrefix sets the application part of the token formats
+// "<app>_<kind>_<43 base64url>". Default: [DefaultTokenPrefix].
+func WithTokenPrefix(app string) Option { return func(c *config) { c.prefix = app } }
+
+// WithHasher sets the digest function for stored tokens, codes and request
+// handles, for example a keyed [token.NewHMAC]. Default: unkeyed SHA-256.
+func WithHasher(h token.Hasher) Option { return func(c *config) { c.hasher = h } }
+
+// WithClientIP sets how [Server.Handler] finds the client address of a
+// request. Default: the host of RemoteAddr. Behind a reverse proxy, return
+// the address your trusted proxy setup established.
+func WithClientIP(f func(*http.Request) string) Option { return func(c *config) { c.clientIP = f } }
+
+func defaultConfig() config {
+	return config{
+		ttls: TTLs{
+			Request: DefaultRequestTTL, Code: DefaultCodeTTL, Access: DefaultAccessTTL,
+			Refresh: DefaultRefreshTTL, Grant: DefaultGrantTTL,
+		},
+		cimd:   true,
+		now:    time.Now,
+		prefix: DefaultTokenPrefix,
+	}
+}
+
+func remoteHost(r *http.Request) string {
+	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
+		return ap.Addr().String()
+	}
+	return r.RemoteAddr
+}

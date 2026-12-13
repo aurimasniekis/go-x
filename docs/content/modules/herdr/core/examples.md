@@ -8,7 +8,11 @@ summary: "Runnable examples of herdr/core, taken from its Example functions."
 These examples are the module's `Example` functions: they compile and run
 with the tests, and those with an output section check it.
 
-## Package
+## Package core
+
+`github.com/aurimasniekis/go-x/herdr/core`
+
+### Package
 
 Connect to the core, start a program and wait for it to exit. The examples run against a scripted core (exampleCore); use [Dial](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#Dial) (this machine's core) or [DialCommand](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#DialCommand) (any host) in its place.
 
@@ -37,7 +41,7 @@ t1 exited 0: "ok\n"
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-package)
 
-## CLI.StartServer
+### CLI.StartServer
 
 Start a throwaway core in a [Home](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#Home), use it and stop it again. Keep Dir short: the socket path inside it must fit a Unix socket address.
 
@@ -84,7 +88,7 @@ fmt.Print(r.Output)
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-CLI.StartServer)
 
-## CallerFromEnv
+### CallerFromEnv
 
 A program running inside a terminal finds its own address, so the core knows who is calling ([WithCaller](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#WithCaller)): a parent that reads its child has seen its news.
 
@@ -108,7 +112,7 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-CallerFromEnv)
 
-## Client.Attach
+### Client.Attach
 
 Attach to a terminal and copy its output until it ends. A [Stream](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#Stream) is an io.ReadWriter: Read skips size notices, and Write types into the terminal.
 
@@ -139,7 +143,7 @@ ended: exited 0
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Client.Attach)
 
-## Client.Call
+### Client.Call
 
 Reach a raw method by name. Call does not check that the core offers the method; typed methods do.
 
@@ -167,7 +171,7 @@ t1 live
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Client.Call)
 
-## Client.EditFile
+### Client.EditFile
 
 Write a file, edit it in place and read it back, all through the core. Every Edit's Old must occur exactly once; all edits apply or none does.
 
@@ -203,7 +207,7 @@ owner: ci
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Client.EditFile)
 
-## Client.Exec
+### Client.Exec
 
 Run one command to completion without a terminal, here or with On on a machine the core added. A nonzero exit or a timeout is a result, not an error.
 
@@ -235,7 +239,7 @@ exit 0 in 12ms: "Linux\n"
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Client.Exec)
 
-## Client.Keys
+### Client.Keys
 
 Press named keys, encoded for the program's keyboard mode.
 
@@ -264,7 +268,7 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Client.Keys)
 
-## Client.Put
+### Client.Put
 
 Drop a file beside a terminal, then tell its program where it is. Put types nothing itself.
 
@@ -292,7 +296,7 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Client.Put)
 
-## Client.Read
+### Client.Read
 
 Read a terminal's screen as text, with Lines of history above it. Complete is false when part of it may be missing; Why says why.
 
@@ -321,7 +325,7 @@ $
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Client.Read)
 
-## Client.Send
+### Client.Send
 
 Type a message into an agent's terminal, then wait for the turn it started. A wait that reaches its timeout is a check-in, not an error: Ended is false and the program still works, so wait again.
 
@@ -362,7 +366,7 @@ ended: status done turn 4
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Client.Send)
 
-## Client.SetDoc
+### Client.SetDoc
 
 Update a shared document with a read-modify-write loop. SetDoc succeeds only if the version still matches; on [KindConflict](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#KindConflict) read again and retry.
 
@@ -409,7 +413,7 @@ runs=3 version=3
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Client.SetDoc)
 
-## Client.Subscribe
+### Client.Subscribe
 
 Follow terminals with a label, keeping a [View](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#View) of them up to date.
 
@@ -448,7 +452,7 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Client.Subscribe)
 
-## Config.MarshalText
+### Config.MarshalText
 
 Render a config.toml. Zero fields are left out, so hc's defaults apply; pointer fields set values whose zero is a setting of its own, such as turning notes off.
 
@@ -478,7 +482,7 @@ headless = "120x40"
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Config.MarshalText)
 
-## Dial
+### Dial
 
 Connect to the core of this machine. [Dial](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#Dial) resolves the socket as hc does and never starts a core: when none runs it fails with [ErrNotRunning](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#ErrNotRunning), and [CLI.StartServer](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#CLI.StartServer) starts one.
 
@@ -499,7 +503,7 @@ fmt.Println("connected to", c.Hello().Core.Name)
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Dial)
 
-## DialCommand
+### DialCommand
 
 Connect to the core of an SSH host through "herdr-core connect" run there. [WithNoAutostart](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#WithNoAutostart) checks that a core already runs instead of letting hc start one with the SSH session's environment.
 
@@ -539,7 +543,7 @@ for i := range l.Terminals {
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-DialCommand)
 
-## Home
+### Home
 
 An isolated session for tests or sandboxes: write its config with Home.Write, start it with Home.CLI and StartServer, connect with Home.Dial. A Home refuses the "default" session, so it never reaches the user's own core.
 
@@ -573,7 +577,7 @@ default refused: true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Home)
 
-## KindOf
+### KindOf
 
 Branch on what went wrong: errors from the core carry an [ErrorKind](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#ErrorKind), and arguments this package rejects wrap [ErrInvalid](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#ErrInvalid) without a round trip.
 
@@ -607,7 +611,7 @@ core: terminal.get: not_found: no terminal review (hc list shows the terminals)
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-KindOf)
 
-## MachineVia
+### MachineVia
 
 Add a container as a machine of the core, reached through its engine on the core's machine. Terminals then run there with On; their addresses are "sandbox/t1" and so on.
 
@@ -646,7 +650,7 @@ sandbox true 0.1.23
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-MachineVia)
 
-## NewClient
+### NewClient
 
 Speak the protocol over a connection you opened yourself: here the core's Unix socket on an SSH host, reached through hostexec.Host.DialUnix. [DialCommand](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#DialCommand) is usually simpler; NewClient is for transports it does not cover.
 
@@ -675,7 +679,7 @@ fmt.Println(c.Hello().Version)
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-NewClient)
 
-## ParseReport
+### ParseReport
 
 Parse a report seen in a terminal's output, as herdr-core does: terminated by BEL or ST, unknown keys ignored, title and message decoded from base64.
 
@@ -696,7 +700,7 @@ blocked permission Run make?
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-ParseReport)
 
-## ParseTemplate
+### ParseTemplate
 
 Parse a template file as hc does. "ready: quiet" is for agents that do not report status.
 
@@ -717,7 +721,7 @@ tester: "pi" quiet=true "Run the tests."
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-ParseTemplate)
 
-## SocketPath
+### SocketPath
 
 Find the socket of a session as hc does. lookupEnv stands in for the environment, here a CI runner's; nil means os.LookupEnv.
 
@@ -753,7 +757,7 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-SocketPath)
 
-## Stream.Next
+### Stream.Next
 
 Read a stream chunk by chunk, to apply size notices before the output that follows them, as a terminal emulator must. Next returns io.EOF once the core ends the stream; End then says why.
 
@@ -798,7 +802,7 @@ true exited
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Stream.Next)
 
-## Template.MarshalText
+### Template.MarshalText
 
 Render a template file for an agent role: the front matter says how to start it, the body is its first message.
 
@@ -828,7 +832,7 @@ Review the change you are given.
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-Template.MarshalText)
 
-## View
+### View
 
 Keep a list of terminals current from events. Events at or below the view's sequence number are already in it and are dropped.
 
@@ -857,7 +861,7 @@ vim finished 12
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-View)
 
-## WriteReport
+### WriteReport
 
 Write a status report from a program running in a herdr terminal, so the core knows when it works, is blocked or is done.
 
@@ -882,3 +886,159 @@ true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-WriteReport)
+
+## Package coretest
+
+`github.com/aurimasniekis/go-x/herdr/core/coretest`
+
+### Core.Finish
+
+This example follows a terminal through a subscription while the test plays its program: a turn (working, then done) and its exit.
+
+```go
+t := &exampleT{}
+defer t.done()
+ctx := context.Background()
+
+fake := coretest.New(t)
+term := fake.Add(core.Terminal{Name: "job"})
+c := fake.Client(ctx)
+sub, err := c.Subscribe(ctx, core.SubscribeRequest{Terminal: "job"})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+
+fake.SetStatus(term.Address, core.Status{State: core.StatusWorking})
+fake.SetStatus(term.Address, core.Status{State: core.StatusDone})
+fake.Finish(term.Address, core.TerminalEnd{ExitCode: new(0)})
+
+for range 4 {
+    ev, err := sub.Next(ctx)
+    if err != nil {
+        fmt.Println("error:", err)
+        return
+    }
+    switch ev.Type {
+    case core.EventStatus:
+        fmt.Println(ev.Seq, "status", ev.Status.Status.State)
+    case core.EventTurn:
+        fmt.Println(ev.Seq, "turn", ev.Turn.Turn, "ended", ev.Turn.State)
+    case core.EventFinished:
+        fmt.Println(ev.Seq, "finished", ev.End.Reason, *ev.End.ExitCode)
+    default:
+        fmt.Println(ev.Seq, ev.Type)
+    }
+}
+```
+
+Output:
+
+```text
+2 status working
+3 status done
+4 turn 1 ended done
+5 finished exited 0
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core/coretest#example-Core.Finish)
+
+### Core.Repaint
+
+This example shows how a recorder notices that output was skipped. Repaint makes the fake do what herdr-core does for a viewer that fell more than 4 MiB behind: drop the backlog and paint the screen afresh. An observer that negotiated resize notifications gets RESIZE first, so the paint's first chunk has Chunk.Repaint set: the place for a gap record.
+
+```go
+t := &exampleT{}
+defer t.done()
+ctx := context.Background()
+
+fake := coretest.New(t)
+term := fake.Add(core.Terminal{Cols: 80, Rows: 24})
+fake.SetScreen(term.Address, "$ ")
+c := fake.Client(ctx)
+s, err := c.Attach(ctx, core.AttachRequest{
+    Terminal: term.Address, Cols: 80, Rows: 24, Observe: true, ResizeNotifications: true,
+})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fake.Output(term.Address, []byte("make\r\n"))
+fake.SetScreen(term.Address, "$ make\nok\n$ ")
+fake.Repaint(term.Address)
+
+for range 4 {
+    ch, err := s.Next(ctx)
+    if err != nil {
+        fmt.Println("error:", err)
+        return
+    }
+    switch {
+    case ch.Kind == core.ChunkResize:
+        fmt.Println("resize", ch.Size.Cols, ch.Size.Rows)
+    case ch.Repaint:
+        fmt.Printf("gap, then paint %q\n", ch.Data)
+    default:
+        fmt.Printf("output %q\n", ch.Data)
+    }
+}
+```
+
+Output:
+
+```text
+gap, then paint "\x1b[H\x1b[2J$ "
+output "make\r\n"
+resize 80 24
+gap, then paint "\x1b[H\x1b[2J$ make\r\nok\r\n$ "
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core/coretest#example-Core.Repaint)
+
+### New
+
+This example tests code that sends a message to an agent and waits for its turn. The test adds the agent's terminal, plays the agent with OnInput (each message is a turn: working, then idle) and afterwards checks what was sent. In a test, pass t to New and use t.Context().
+
+```go
+t := &exampleT{}
+defer t.done()
+ctx := context.Background()
+
+fake := coretest.New(t)
+agent := fake.Add(core.Terminal{Name: "agent", Labels: map[string]string{"role": "review"}})
+fake.SetStatus(agent.Address, core.Status{State: core.StatusIdle})
+fake.OnInput(func(in coretest.Input) {
+    if in.Send != nil {
+        fake.SetStatus(in.Terminal, core.Status{State: core.StatusWorking})
+        fake.SetScreen(in.Terminal, "> "+in.Send.Text+"\nLooks good.")
+        fake.SetStatus(in.Terminal, core.Status{State: core.StatusIdle})
+    }
+})
+
+// The code under test gets a real *core.Client.
+c := fake.Client(ctx)
+res, err := c.Send(ctx, core.SendRequest{Terminal: "agent", Text: "review the diff", Wait: true})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+screen, err := c.Read(ctx, core.ReadRequest{Terminal: "agent"})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println("started:", *res.Started, "turn:", res.Wait.Turn, res.Wait.Status)
+fmt.Println(screen.Text)
+fmt.Printf("sent: %q\n", fake.Sent("agent")[0].Text)
+```
+
+Output:
+
+```text
+started: true turn: 1 idle
+> review the diff
+Looks good.
+sent: "review the diff"
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core/coretest#example-New)

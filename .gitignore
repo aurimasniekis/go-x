@@ -3,7 +3,7 @@ go.work
 go.work.sum
 
 # Pinned tool binaries installed by `make tools`.
-/.bin/
+/.bin
 
 # Test, coverage and profiling output.
 *.test

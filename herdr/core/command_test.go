@@ -263,3 +263,48 @@ func TestDialCommandNoAutostart(t *testing.T) {
 	}
 	_ = c.Close()
 }
+
+// TestDialCommandNoAutostartTransportFailure checks that a failed SSH
+// connection is reported as hostexec's transport error, not as a core
+// that is not running.
+func TestDialCommandNoAutostartTransportFailure(t *testing.T) {
+	t.Parallel()
+	ssh := filepath.Join(t.TempDir(), "ssh")
+	script := "#!/bin/sh\necho 'Permission denied (publickey).' >&2\nexit 255\n"
+	if err := os.WriteFile(ssh, []byte(script), 0o700); err != nil { //nolint:gosec // an executable fake ssh
+		t.Fatal(err)
+	}
+	host, err := hostexec.SSH("fake.example.com", hostexec.WithSSHBinary(ssh), hostexec.WithoutMultiplexing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = core.DialCommand(t.Context(), host, core.WithNoAutostart())
+	if err == nil {
+		t.Fatal("DialCommand succeeded over a failing transport")
+	}
+	if _, ok := errors.AsType[*hostexec.TransportError](err); !ok {
+		t.Errorf("err = %v, want a *hostexec.TransportError", err)
+	}
+	if !errors.Is(err, hostexec.ErrAuth) {
+		t.Errorf("err = %v, want hostexec.ErrAuth", err)
+	}
+	if errors.Is(err, core.ErrNotRunning) {
+		t.Errorf("err = %v, a transport failure must not read as ErrNotRunning", err)
+	}
+}
+
+// TestDialCommandNoAutostartExitIsNotRunning checks that a genuine
+// non-zero exit of the endpoint check still means no core is running.
+func TestDialCommandNoAutostartExitIsNotRunning(t *testing.T) {
+	t.Parallel()
+	dir := shortTempDir(t)
+	fakeInstall(t, filepath.Join(dir, "bin"), "herdr-core")
+	host := fakeHost(t, filepath.Join(dir, "bin")+":"+sysPath, dir, "", "XDG_RUNTIME_DIR="+filepath.Join(dir, "run"))
+	_, err := core.DialCommand(t.Context(), host, core.WithNoAutostart(), core.WithSession("work"))
+	if !errors.Is(err, core.ErrNotRunning) {
+		t.Fatalf("err = %v, want ErrNotRunning", err)
+	}
+	if _, ok := errors.AsType[*hostexec.TransportError](err); ok {
+		t.Errorf("err = %v, an exit status is not a transport failure", err)
+	}
+}

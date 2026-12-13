@@ -107,16 +107,34 @@ do not weaken the check, skip it, or add `//nolint` without a reason.
 ### API design
 
 - `ctx context.Context` is the first parameter of anything that does I/O or
-  blocks. Never store a context in a struct.
+  blocks. Never store a context in a struct. Two carve-outs, stated in the
+  doc comment when used: pure local file I/O, and lifecycle methods with
+  their own bounded timeout (`Close`, `Wait`).
+- **Time:** `WithClock(func() time.Time)` is the one option for "now". A
+  module that needs timers takes `clock.Clock` from the `clock` module and
+  never redeclares it. Modules that have `WithNow` keep it as an alias and
+  rename at their next breaking release.
+- **Shared modules:** use `backoff`, `clock`, `apperr` and `redact` (once
+  they are in `modules.json`) when a module needs that behaviour. Write no
+  new hand-rolled retry loops or audit-event copies; existing duplicates
+  move over gradually, one task per module.
 - Wrap errors with `fmt.Errorf("...: %w", err)`. Export sentinel errors
   (`ErrX`) or error types (`XError`) that callers can branch on, and
-  document which functions return them.
+  document which functions return them. Sentinel messages carry the package
+  prefix (`errors.New("ulid: invalid length")`). The canonical option error
+  is `ErrInvalidOption`.
 - No panics except documented programmer errors (`Must*`, invalid
   constants).
 - No package-level mutable state, no `init()`, no global logger: accept a
   `*slog.Logger` and stay silent without one.
-- Useful zero values. Functional options (`New(opts ...Option)`) for
-  optional settings, with every default documented.
+- Useful zero values. Functional `With…` options (`New(opts ...Option)`)
+  per type for optional settings, with every default documented. Config
+  structs only for large value configs. New code never shares one `Option`
+  type across unrelated types. Canonical names: `WithRand`, `WithClock`,
+  `ErrInvalidOption`.
+- `xxxtest` helper packages each have a `doc.go` and an `Example`.
+  Conformance suites are `func Run(t *testing.T, newX func(t *testing.T) X)`;
+  existing names stay until a breaking release.
 - State concurrency safety in every exported type's doc comment.
 - Keep the exported surface minimal; use `internal/` for the rest.
 - Accept interfaces, return concrete types; define interfaces where they are
@@ -178,6 +196,17 @@ title after the first entry.
 - New or changed behaviour is tested; at least 80% of changed lines are
   covered.
 - Exported API is documented, with an `Example` for new entry points.
+- Time comes from `WithClock` (or `clock.Clock` for timers); no new
+  `WithNow`, no redeclared clock type.
+- Retries, clocks, application errors and redaction use the shared modules,
+  not new copies.
+- Functions that do I/O or block take `ctx` first, or state the carve-out
+  (local file I/O, `Close`/`Wait`) in the doc comment.
+- Panics are only documented programmer errors.
+- Options are per-type `With…` options, no shared `Option` across unrelated
+  types; names `WithRand`, `ErrInvalidOption`.
+- `xxxtest` packages have `doc.go`, an `Example` and a `Run` suite.
+- Sentinel error messages carry the package prefix.
 - README, doc comments and docs site match the new behaviour.
 - Breaking changes are intended, marked (`!` / `BREAKING CHANGE:`) and
   explained; from v1 on they need a new major version.

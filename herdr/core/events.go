@@ -236,6 +236,9 @@ func (s *Subscription) Next(ctx context.Context) (Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for {
+		if s.ch.isClosing() {
+			return Event{}, ErrClosed
+		}
 		for {
 			line, ok := s.lines.Next()
 			if !ok {

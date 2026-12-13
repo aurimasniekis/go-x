@@ -3,6 +3,7 @@ package settings
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/aurimasniekis/go-x/claude/settings/internal/jsonobj"
 )
@@ -27,6 +28,27 @@ type StatusLine struct {
 	HideVimModeIndicator bool `json:"hideVimModeIndicator,omitempty"`
 	// Extra holds every other key as raw JSON.
 	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// Wrap returns a copy of l whose command runs wrapper with the original
+// command as its last argument: "wrapper arg... 'original command'".
+// Each wrapper element is quoted with [ShellQuote], so pass the program
+// and its arguments separately. Use it to keep a profile's own status
+// line while a launcher adds a layer around it. Wrapping twice nests the
+// wrappers. Wrap on a nil l, with an empty wrapper, or on a status
+// line with an empty Command (nothing to wrap) returns a copy of l
+// unchanged.
+func (l *StatusLine) Wrap(wrapper ...string) *StatusLine {
+	c := l.clone()
+	if c == nil || len(wrapper) == 0 || l.Command == "" {
+		return c
+	}
+	q := make([]string, 0, len(wrapper)+1)
+	for _, w := range wrapper {
+		q = append(q, ShellQuote(w))
+	}
+	c.Command = strings.Join(append(q, ShellQuote(l.Command)), " ")
+	return c
 }
 
 // MarshalJSON encodes l with sorted keys, Extra included. An empty Type

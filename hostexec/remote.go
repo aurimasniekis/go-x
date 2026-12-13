@@ -134,7 +134,15 @@ func (c *Cmd) startRemote(ctx, life context.Context, p prepared) error {
 		started <- false
 		tcancel()
 		<-tdone
-		c.awaitStatus(statusCh, errR)
+		// The program may have started before the transport died, and
+		// killing the client does not stop it on the target.
+		if pidText, ok := strings.CutPrefix(c.awaitStatus(statusCh, errR), "pid "); ok {
+			if pid, perr := strconv.Atoi(pidText); perr == nil && pid > 0 {
+				kctx, kcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				_ = h.remoteKill(kctx, "KILL", pid)
+				kcancel()
+			}
+		}
 		c.abandon()
 		return fmt.Errorf("hostexec: start on %s: %w", h, ctx.Err())
 	}

@@ -1,0 +1,9 @@
+ Claude Code v2.1.328
+ ~/project
+
+ Auto mode is now Claude Code's default permission mode.
+
+────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

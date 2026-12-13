@@ -1,0 +1,208 @@
+package oauth
+
+import (
+	"context"
+	"time"
+)
+
+// ClientSource says how the server learned about a client.
+type ClientSource string
+
+// Client sources.
+const (
+	// SourceDynamic is a client registered with dynamic client
+	// registration (RFC 7591).
+	SourceDynamic ClientSource = "dynamic"
+	// SourceMetadata is a client identified by a client ID metadata
+	// document URL.
+	SourceMetadata ClientSource = "metadata"
+	// SourceStatic is a client configured with [WithStaticClients].
+	SourceStatic ClientSource = "static"
+)
+
+// Client is a dynamically registered public client, as a [Store] keeps it.
+// Static and metadata-document clients are not stored.
+type Client struct {
+	// ID is the client_id the server issued.
+	ID string
+	// Name is the display name the client gave.
+	Name string
+	// URI is the client's home page, or "".
+	URI string
+	// RedirectURIs are the registered redirect URIs, validated.
+	RedirectURIs []string
+	// CreatedAt is when the client registered.
+	CreatedAt time.Time
+	// NoRefresh is true when the client registered grant_types without
+	// refresh_token; no refresh token is issued for its grants. The zero
+	// value means the default, both grants. A store must persist it.
+	NoRefresh bool
+	// LastUsedAt is when a user last approved a grant for the client. The
+	// zero time means the client is unused, which is what the cap on
+	// unused clients counts.
+	LastUsedAt time.Time
+}
+
+// PendingRequest is an authorization request waiting for the user's
+// decision. It is looked up by the digest of its handle.
+type PendingRequest struct {
+	ClientID     string
+	ClientName   string
+	ClientURI    string
+	ClientSource ClientSource
+	// NoRefresh is copied from the client, see [Client.NoRefresh].
+	NoRefresh     bool
+	RedirectURI   string
+	State         string
+	CodeChallenge string
+	Scopes        []string
+	Resource      string
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+}
+
+// CodeRecord is an issued authorization code. It is looked up by the digest
+// of the code.
+type CodeRecord struct {
+	GrantID       string
+	ClientID      string
+	RedirectURI   string
+	CodeChallenge string
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+	// UsedAt is zero until the code is exchanged. See [Store.TakeCode].
+	UsedAt time.Time
+}
+
+// TokenKind says what a [TokenRecord] is.
+type TokenKind string
+
+// Token kinds.
+const (
+	KindAccess  TokenKind = "access"
+	KindRefresh TokenKind = "refresh"
+)
+
+// TokenRecord is an issued access or refresh token. It is looked up by the
+// digest of the token and never contains the token.
+type TokenRecord struct {
+	ID        string
+	Kind      TokenKind
+	GrantID   string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	// UsedAt is when a refresh token was exchanged; zero until then.
+	UsedAt time.Time
+}
+
+// Grant is what a user approved for one client: the client may act for the
+// user on one resource with the listed scopes. Access and refresh tokens
+// belong to a grant, and revoking the grant revokes them all.
+//
+// S is the application's own grant payload, chosen by the user on the
+// consent page and passed to [Server.Decide]: for example the projects or
+// roles the client may reach. It must be a value the store can persist.
+type Grant[S any] struct {
+	ID         string
+	ClientID   string
+	ClientName string
+	UserID     string
+	// Resource is the one resource (audience) the grant is for.
+	Resource string
+	// Scopes are the OAuth scopes the grant carries.
+	Scopes []string
+	// NoRefresh is copied from the client: no refresh token is issued and
+	// the refresh_token grant is refused. A store must persist it.
+	NoRefresh bool
+	// Scope is the application's payload.
+	Scope     S
+	CreatedAt time.Time
+	// ExpiresAt is the absolute end of the grant, however often its
+	// refresh tokens are rotated.
+	ExpiresAt time.Time
+	// RevokedAt is zero for an active grant.
+	RevokedAt time.Time
+}
+
+// Active reports whether the grant is neither revoked nor expired at the
+// given time.
+func (g Grant[S]) Active(at time.Time) bool {
+	return g.RevokedAt.IsZero() && at.Before(g.ExpiresAt)
+}
+
+// RequestPurger is an optional interface of a [Store]. [Server.Purge] calls
+// PurgeRequests with the current time, so that pending authorization requests,
+// which need no replay memory, leave the store when they expire instead of a
+// day later. It deletes pending requests that expired before the given time.
+type RequestPurger interface {
+	PurgeRequests(ctx context.Context, before time.Time) error
+}
+
+// Store keeps the server's records. Applications implement it over their
+// database; [MemoryStore] is for tests and small tools, and package oauthtest
+// checks an implementation against this contract.
+//
+// Digests are opaque byte strings from the server's hasher. Every method must
+// be safe for concurrent use, and the ones documented as atomic must be
+// atomic across processes sharing the database. A missing record is reported
+// with an error wrapping [ErrNotFound]. Times must round-trip to at least
+// one-second precision; the zero time must round-trip as unset.
+type Store[S any] interface {
+	// PutClient inserts or replaces the client with c.ID.
+	PutClient(ctx context.Context, c Client) error
+	// Client returns the client with this ID.
+	Client(ctx context.Context, id string) (Client, error)
+	// CountUnusedClients returns how many stored clients have a zero
+	// LastUsedAt.
+	CountUnusedClients(ctx context.Context) (int, error)
+	// EvictOldestUnused deletes up to n unused clients, the oldest
+	// CreatedAt first. Used clients are never deleted.
+	EvictOldestUnused(ctx context.Context, n int) error
+
+	// PutRequest stores a pending request under the digest of its handle.
+	// A store that bounds its live pending requests returns an error
+	// wrapping [ErrStoreFull] beyond the bound; the server answers 429.
+	PutRequest(ctx context.Context, digest []byte, r PendingRequest) error
+	// Request returns the pending request without removing it.
+	Request(ctx context.Context, digest []byte) (PendingRequest, error)
+	// TakeRequest atomically removes and returns the pending request, so
+	// that only one caller can decide it.
+	TakeRequest(ctx context.Context, digest []byte) (PendingRequest, error)
+
+	// PutCode stores an authorization code under its digest.
+	PutCode(ctx context.Context, digest []byte, c CodeRecord) error
+	// Code returns the code record without changing it, or ErrNotFound.
+	// The server reads it first to check the client, redirect URI and PKCE
+	// verifier, and only then takes the code.
+	Code(ctx context.Context, digest []byte) (CodeRecord, error)
+	// TakeCode atomically marks the code used (setting UsedAt to at, if
+	// it was not set yet) and returns the record as it was before: a zero
+	// UsedAt means this is the first use. The record is kept, so that a
+	// replay can be recognized, until Purge removes it.
+	TakeCode(ctx context.Context, digest []byte, at time.Time) (CodeRecord, error)
+
+	// PutGrant inserts or replaces the grant with g.ID.
+	PutGrant(ctx context.Context, g Grant[S]) error
+	// Grant returns the grant with this ID, revoked or not.
+	Grant(ctx context.Context, id string) (Grant[S], error)
+	// RevokeGrant sets RevokedAt to at unless it is already set. It is
+	// idempotent and returns ErrNotFound only for an unknown ID.
+	RevokeGrant(ctx context.Context, id string, at time.Time) error
+	// ListGrants returns the user's grants that are not revoked, newest
+	// first. Expired grants are included.
+	ListGrants(ctx context.Context, userID string) ([]Grant[S], error)
+
+	// PutToken stores an access or refresh token under its digest.
+	PutToken(ctx context.Context, digest []byte, t TokenRecord) error
+	// TokenByDigest returns the token record with this digest.
+	TokenByDigest(ctx context.Context, digest []byte) (TokenRecord, error)
+	// MarkRefreshUsed atomically sets UsedAt of the refresh token to at
+	// and reports whether this call did it: false means the token was
+	// already used. It returns ErrNotFound for an unknown ID.
+	MarkRefreshUsed(ctx context.Context, id string, at time.Time) (first bool, err error)
+
+	// Purge deletes pending requests, codes and tokens that expired
+	// before the given time, and grants that expired or were revoked
+	// before it.
+	Purge(ctx context.Context, before time.Time) error
+}

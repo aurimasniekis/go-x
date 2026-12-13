@@ -1,4 +1,7 @@
 {
+  "autoModeEnvSetup": {
+    "dismissed": true
+  },
   "hasCompletedOnboarding": true,
   "lspRecommendationDisabled": true,
   "projects": {

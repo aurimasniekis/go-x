@@ -15,7 +15,7 @@ import (
 // Errors for entries that cannot be copied.
 var (
 	ErrType = errors.New("not a regular file or directory")
-	ErrName = errors.New("name contains NUL")
+	ErrName = errors.New("invalid name")
 )
 
 // Entry is a file or directory below the root of an fs.FS.
@@ -61,7 +61,9 @@ func RootMode(fsys fs.FS) (fs.FileMode, error) {
 // Walk calls fn for every entry below the root of fsys, parents before
 // children, in lexical order. It fails with an error wrapping [ErrType]
 // for anything that is not a regular file or a directory, such as a
-// symbolic link, and with [ErrName] for a name containing NUL.
+// symbolic link, and with [ErrName] for a name that is not a valid relative path (NUL, "..",
+// an empty element, a slash inside one entry name), which a hostile fs.FS
+// can produce.
 func Walk(fsys fs.FS, fn func(Entry) error) error {
 	err := fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -70,7 +72,7 @@ func Walk(fsys fs.FS, fn func(Entry) error) error {
 		if name == "." {
 			return nil
 		}
-		if strings.IndexByte(name, 0) >= 0 {
+		if strings.IndexByte(name, 0) >= 0 || !fs.ValidPath(name) || strings.Contains(d.Name(), "/") {
 			return fmt.Errorf("%q: %w", name, ErrName)
 		}
 		info, err := d.Info()

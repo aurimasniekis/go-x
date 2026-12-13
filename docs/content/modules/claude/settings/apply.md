@@ -201,7 +201,8 @@ measures, in order of strength:
 | `ErrNotObject` | an existing `settings.json` or `.claude.json` is not a JSON object | inspect the file; Apply will not merge into it |
 | `ErrManifest` | the manifest cannot be read | pass `ResetCorrupt()` to set it aside and start over |
 | `ErrInvalid` | the tree is nil | apply `b.Config` or `b.Project`, or an empty tree from `NewTree(nil)` for a config directory |
-| hostexec errors | the transport or a file operation failed | wrapped; `errors.Is(err, fs.ErrPermission)` and friends work |
+| `*hostexec.TransportError` | the connection to the host (ssh, container engine) failed or broke | wrapped; `errors.As` finds it. It does not match `*hostexec.ExitError` and never matches `fs.ErrNotExist`: retry or fix the connection |
+| other hostexec errors | a file operation failed on the host | wrapped; `errors.Is(err, fs.ErrPermission)`, `fs.ErrNotExist` and friends work; a failed command is a `*hostexec.ExitError` |
 | `ctx.Err()` | the context ended | wrapped; Apply checks it between files, so run it again |
 
 `ResetCorrupt` copies the manifest to `launch/manifest.json.corrupt` and
