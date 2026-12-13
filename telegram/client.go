@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -30,7 +31,8 @@ const (
 	// maxResponseSize bounds one JSON answer; 100 updates with long
 	// texts fit many times over.
 	maxResponseSize = 16 << 20
-	// maxDescription bounds the server text kept in an *Error.
+	// maxDescription bounds the server text kept in an *Error, marker
+	// included.
 	maxDescription = 256
 	// redacted replaces the token and other secrets in error text.
 	redacted = "[REDACTED]"
@@ -193,19 +195,19 @@ func (c *Client) call(ctx context.Context, method string, params, result any, se
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+c.cred.token+"/"+method, body)
 	if err != nil {
-		return c.transportError(method, err)
+		return c.transportError(method, err, secrets...)
 	}
 	if params != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.send(ctx, method, req)
+	resp, err := c.send(ctx, method, req, secrets...)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
 	if err != nil {
-		return c.transportError(method, err)
+		return c.transportError(method, err, secrets...)
 	}
 	if len(raw) > maxResponseSize {
 		return &Error{Method: method, Code: resp.StatusCode, Description: "response is larger than 16 MiB"}
@@ -214,7 +216,7 @@ func (c *Client) call(ctx context.Context, method string, params, result any, se
 }
 
 // send performs req and logs the outcome.
-func (c *Client) send(ctx context.Context, method string, req *http.Request) (*http.Response, error) {
+func (c *Client) send(ctx context.Context, method string, req *http.Request, secrets ...string) (*http.Response, error) {
 	start := time.Now()
 	resp, err := c.hc.Do(req)
 	status := 0
@@ -229,7 +231,7 @@ func (c *Client) send(ctx context.Context, method string, req *http.Request) (*h
 		)
 	}
 	if err != nil {
-		return nil, c.transportError(method, err)
+		return nil, c.transportError(method, err, secrets...)
 	}
 	return resp, nil
 }
@@ -241,7 +243,7 @@ type envelope struct {
 	ErrorCode   int             `json:"error_code"`
 	Description string          `json:"description"`
 	Parameters  *struct {
-		RetryAfter      int   `json:"retry_after"`
+		RetryAfter      int64 `json:"retry_after"`
 		MigrateToChatID int64 `json:"migrate_to_chat_id"`
 	} `json:"parameters"`
 }
@@ -261,13 +263,13 @@ func (c *Client) decode(method string, status int, retryAfter string, raw []byte
 		}
 		if env.Parameters != nil {
 			if env.Parameters.RetryAfter > 0 {
-				e.RetryAfter = time.Duration(env.Parameters.RetryAfter) * time.Second
+				e.RetryAfter = secondsDuration(env.Parameters.RetryAfter)
 			}
 			e.MigrateToChatID = env.Parameters.MigrateToChatID
 		}
 		if e.RetryAfter == 0 && e.Code == http.StatusTooManyRequests {
-			if n, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && n > 0 {
-				e.RetryAfter = time.Duration(n) * time.Second
+			if n, err := strconv.ParseInt(strings.TrimSpace(retryAfter), 10, 64); err == nil && n > 0 {
+				e.RetryAfter = secondsDuration(n)
 			}
 		}
 		return e
@@ -282,13 +284,14 @@ func (c *Client) decode(method string, status int, retryAfter string, raw []byte
 }
 
 // transportError turns a failure below the Bot API into a *TransportError
-// whose text holds no URL and no secret.
-func (c *Client) transportError(method string, err error) error {
+// whose text holds no URL and no secret: the token, its secret part and
+// the secrets given (the webhook secret token, say) are redacted.
+func (c *Client) transportError(method string, err error, secrets ...string) error {
 	if ue, ok := err.(*url.Error); ok { //nolint:errorlint // only the outermost *url.Error carries the URL
 		err = ue.Err
 	}
 	msg := err.Error()
-	if clean := c.clean(msg, nil); clean != msg {
+	if clean := c.clean(msg, secrets); clean != msg {
 		re := &redactedError{msg: clean, timeout: isTimeout(err)}
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):
@@ -323,13 +326,25 @@ func (c *Client) clean(s string, secrets []string) string {
 		return r
 	}, s)
 	if len(s) > maxDescription {
-		cut := maxDescription
+		const marker = "..."
+		cut := maxDescription - len(marker)
 		for cut > 0 && !utf8.RuneStart(s[cut]) {
 			cut--
 		}
-		s = s[:cut] + "..."
+		s = s[:cut] + marker
 	}
 	return s
+}
+
+// secondsDuration converts whole seconds from Telegram into a duration. A
+// value too large for time.Duration saturates at the largest duration
+// instead of overflowing into a negative one.
+func secondsDuration(n int64) time.Duration {
+	const maxSeconds = int64(math.MaxInt64 / time.Second)
+	if n > maxSeconds {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(n) * time.Second
 }
 
 // parseToken checks the token shape "<digits>:<[A-Za-z0-9_-]+>" and

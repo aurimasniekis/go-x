@@ -21,11 +21,20 @@ const (
 // Update kinds for GetUpdatesParams.AllowedUpdates and
 // SetWebhookParams.AllowedUpdates: the names of the Update fields.
 const (
-	UpdateMessage           = "message"
-	UpdateEditedMessage     = "edited_message"
-	UpdateChannelPost       = "channel_post"
+	// UpdateMessage is the kind of Update.Message: a new incoming message.
+	UpdateMessage = "message"
+	// UpdateEditedMessage is the kind of Update.EditedMessage: an edit of a
+	// message the bot can see.
+	UpdateEditedMessage = "edited_message"
+	// UpdateChannelPost is the kind of Update.ChannelPost: a new post in a
+	// channel the bot is in.
+	UpdateChannelPost = "channel_post"
+	// UpdateEditedChannelPost is the kind of Update.EditedChannelPost: an
+	// edit of a channel post.
 	UpdateEditedChannelPost = "edited_channel_post"
-	UpdateCallbackQuery     = "callback_query"
+	// UpdateCallbackQuery is the kind of Update.CallbackQuery: a tap on an
+	// inline keyboard button.
+	UpdateCallbackQuery = "callback_query"
 )
 
 // User is a Telegram user or bot.

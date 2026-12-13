@@ -130,8 +130,10 @@ type GetUpdatesParams struct {
 	// Limit is the most updates to return, 1-100; zero means 100.
 	Limit int
 	// Timeout is how long Telegram holds the request open when there is
-	// no update (long polling), in whole seconds; zero returns at once.
-	// The context and any HTTP client timeout must allow for it.
+	// no update (long polling). Telegram counts whole seconds, so a
+	// fraction is rounded up: 500ms is sent as one second, never as zero,
+	// which would make the poll loop spin. Zero returns at once. The
+	// context and any HTTP client timeout must allow for it.
 	Timeout time.Duration
 	// AllowedUpdates lists the update kinds to receive (UpdateMessage,
 	// ...). Nil keeps the previous setting; an empty, non-nil list
@@ -147,12 +149,16 @@ func (c *Client) GetUpdates(ctx context.Context, p GetUpdatesParams) ([]Update, 
 	if p.Timeout < 0 || p.Limit < 0 {
 		return nil, fmt.Errorf("telegram: getUpdates: %w: negative timeout or limit", ErrInvalidRequest)
 	}
+	timeout := int64(p.Timeout / time.Second)
+	if p.Timeout%time.Second != 0 {
+		timeout++ // round a fraction up, never down to zero
+	}
 	wire := struct {
 		Offset         int64    `json:"offset,omitempty"`
 		Limit          int      `json:"limit,omitempty"`
 		Timeout        int64    `json:"timeout,omitempty"`
 		AllowedUpdates []string `json:"allowed_updates,omitempty"`
-	}{p.Offset, p.Limit, int64(p.Timeout / time.Second), p.AllowedUpdates}
+	}{p.Offset, p.Limit, timeout, p.AllowedUpdates}
 	var params any = wire
 	if p.AllowedUpdates != nil && len(p.AllowedUpdates) == 0 {
 		// omitempty drops an empty list, but it means "all kinds".
