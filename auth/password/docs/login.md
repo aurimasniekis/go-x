@@ -117,3 +117,16 @@ other algorithms (`$argon2i$`, `$argon2d$`) or versions, and
 `$2b$...`, for example). Check the stored value's prefix yourself, verify
 legacy hashes with the old code, and on success store `hasher.Hash(ctx, pw)`
 with the same compare-and-swap as above.
+
+### Hashes from go-spaceman
+
+Argon2id hashes written by go-spaceman need no migration: they use the
+same PHC layout (`$argon2id$v=19$m=…,t=…,p=…$salt$key`, unpadded standard
+base64), a 16-byte salt and a 32-byte key, so `Verify` accepts them as
+they are. Its production parameters (64 MiB, 3 passes, 2 lanes) equal
+`DefaultParams`, so those hashes verify with `needsRehash` false on a
+default `Hasher`. Hashes made with any other parameters, such as a
+calibrated number of passes or a smaller memory, verify too and report
+`needsRehash` true until the `Hasher` is configured with the same
+`WithParams` or the user's next login rehashes them. The tests verify
+vectors from go-spaceman's parameter sets.
