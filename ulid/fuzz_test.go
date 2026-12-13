@@ -73,3 +73,34 @@ func FuzzSplitID(f *testing.F) {
 		}
 	})
 }
+
+// FuzzValidPrefixed checks that ValidPrefixed never panics and agrees with
+// ParseID, SplitID and NewPrefixed.
+func FuzzValidPrefixed(f *testing.F) {
+	f.Add("usr", userText)
+	f.Add("usr", "usr_01HF7YAT0004HMASW9NF6YY093")
+	f.Add("ord", userText)
+	f.Add("usr", "usr_00000000000000000000000000")
+	f.Add("", "01hf7yat0004hmasw9nf6yy093")
+	f.Add("USR", "USR_01hf7yat0004hmasw9nf6yy093")
+	f.Fuzz(func(t *testing.T, prefix, s string) {
+		if !ulid.ValidPrefixed(prefix, s) {
+			return
+		}
+		if err := ulid.Prefix(prefix).Validate(); err != nil {
+			t.Fatalf("ValidPrefixed(%q, %q) accepted an invalid prefix: %v", prefix, s, err)
+		}
+		p, u, err := ulid.SplitID(s)
+		if err != nil || string(p) != prefix || u.IsZero() {
+			t.Fatalf("ValidPrefixed(%q, %q) but SplitID = %q, %v, %v", prefix, s, p, u, err)
+		}
+		if prefix == "usr" {
+			if _, err := ulid.ParseID[userKind](s); err != nil {
+				t.Fatalf("ValidPrefixed(%q, %q) but ParseID: %v", prefix, s, err)
+			}
+		}
+		if again, err := ulid.NewPrefixed(prefix); err != nil || !ulid.ValidPrefixed(prefix, again) {
+			t.Fatalf("NewPrefixed(%q) = %q, %v", prefix, again, err)
+		}
+	})
+}
