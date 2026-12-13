@@ -14,5 +14,6 @@ Import the ones you need and pin each independently.
 | [claude/settings](claude/settings/_index.md) | foundation | Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters. |
 | [herdr/core](herdr/core/_index.md) | foundation | Client for herdr-core (hc): terminals, attach streams, events, files, documents and machines over its JSON-RPC protocol. |
 | [hostexec](hostexec/_index.md) | foundation | Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries. |
+| [logger](logger/_index.md) | foundation | slog setup for services: level and format parsing, correlation attributes carried in context, service identity, optional ECS keys. |
 | [mcpbridge](mcpbridge/_index.md) | feature | Serve an MCP Go SDK server in process, one JSON-RPC message at a time: in-process (sdk) MCP servers for claude/headless. |
 | [ulid](ulid/_index.md) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |

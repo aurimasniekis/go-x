@@ -1,0 +1,37 @@
+package logger
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+)
+
+// ErrInvalidLevel is returned (wrapped) by [ParseLevel] and [New] for a level
+// name that is not recognized.
+var ErrInvalidLevel = errors.New("logger: invalid level")
+
+// ErrInvalidFormat is returned (wrapped) by [New] for a format other than
+// "json" or "text".
+var ErrInvalidFormat = errors.New("logger: invalid format")
+
+// ParseLevel parses a level name, ignoring case and surrounding space.
+//
+// It accepts "debug", "info", "warn", "warning" and "error", each optionally
+// followed by an offset as in [slog.Level.UnmarshalText] ("debug-2",
+// "info+1"). An empty string is [slog.LevelInfo]. Anything else returns an
+// error that wraps [ErrInvalidLevel].
+func ParseLevel(s string) (slog.Level, error) {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	if s == "" {
+		return slog.LevelInfo, nil
+	}
+	if rest, ok := strings.CutPrefix(s, "WARNING"); ok {
+		s = "WARN" + rest
+	}
+	var l slog.Level
+	if err := l.UnmarshalText([]byte(s)); err != nil {
+		return slog.LevelInfo, fmt.Errorf("%w: %q", ErrInvalidLevel, s)
+	}
+	return l, nil
+}
