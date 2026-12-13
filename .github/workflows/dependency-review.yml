@@ -9,7 +9,7 @@ jobs:
   review:
     name: dependency-review
     runs-on: >-
-      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
+      ${{ (true &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
