@@ -57,9 +57,11 @@ type Info struct {
 //   - version: the main module version, set by go install module@version
 //     and, since Go 1.24, derived from VCS tags by go build; [DevVersion]
 //     when there is none or it is "(devel)";
-//   - commit and date: the vcs.revision and vcs.time build settings, which
-//     go build records inside a Git, Mercurial, Fossil or Bazaar checkout
-//     unless -buildvcs=false.
+//   - commit: the vcs.revision build setting, which go build records inside
+//     a Git, Mercurial, Fossil or Bazaar checkout unless -buildvcs=false;
+//   - date: the vcs.time build setting, the time of vcs.revision, but only
+//     when the reported commit is that revision. A commit passed in that
+//     differs from it leaves the date blank.
 //
 // Modified is true when the build info says the working tree was modified
 // and its revision is the reported commit. GoVersion and Platform always
@@ -104,16 +106,14 @@ func fill(info *Info, bi *debug.BuildInfo) {
 		info.Version = knownVersion(bi.Main.Version)
 	}
 
-	var revision, modified string
+	var revision, revisionTime, modified string
 
 	for _, s := range bi.Settings {
 		switch s.Key {
 		case "vcs.revision":
 			revision = s.Value
 		case "vcs.time":
-			if info.Date == "" {
-				info.Date = s.Value
-			}
+			revisionTime = s.Value
 		case "vcs.modified":
 			modified = s.Value
 		}
@@ -123,7 +123,16 @@ func fill(info *Info, bi *debug.BuildInfo) {
 		info.Commit = revision
 	}
 
-	info.Modified = modified == "true" && revision != "" && revision == info.Commit
+	// vcs.time is the time of vcs.revision. It describes the reported commit
+	// only when that is the revision, so a commit passed in from elsewhere
+	// keeps its date blank.
+	sameCommit := revision != "" && revision == info.Commit
+
+	if info.Date == "" && sameCommit {
+		info.Date = revisionTime
+	}
+
+	info.Modified = modified == "true" && sameCommit
 }
 
 // programName returns the name go install would give the binary of the

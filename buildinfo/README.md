@@ -46,7 +46,7 @@ flags:
 | `Name` | `name` | last element of the main package path (`tool` for `example.com/app/cmd/tool`) |
 | `Version` | `version` | main module version (`go install …@v1.2.3`, or derived from VCS tags), else `dev` |
 | `Commit` | `commit` | `vcs.revision` |
-| `Date` | `date` | `vcs.time` (RFC 3339, UTC) |
+| `Date` | `date` | `vcs.time` (RFC 3339, UTC), only when the reported commit is `vcs.revision` |
 | `Modified` | | `vcs.modified`, when its revision is the reported commit |
 | `GoVersion` | | `runtime.Version()` |
 | `Platform` | | `GOOS/GOARCH` |

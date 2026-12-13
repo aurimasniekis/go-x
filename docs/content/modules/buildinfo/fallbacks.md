@@ -30,8 +30,11 @@ depends on how the binary was built.
   gives `tool`, as `go install` names the binary. `go run main.go` builds
   the package `command-line-arguments`, which gives an empty name.
 - **Version**: the main module version, unless it is `(devel)`.
-- **Commit** and **Date**: `vcs.revision` and `vcs.time`. The time is the
-  commit time in RFC 3339 and UTC, not the build time.
+- **Commit**: `vcs.revision`.
+- **Date**: `vcs.time`, the commit time in RFC 3339 and UTC, not the build
+  time. It is taken only when the reported commit is `vcs.revision`. If you
+  pass a commit of your own that differs from the build info, the date
+  belongs to another commit, so `Read` leaves it blank: pass `date` too.
 - **Modified**: `vcs.modified`, but only when `vcs.revision` is the commit
   `Read` reports. If you pass a commit of your own that differs from the
   build info, `Read` cannot know whether that tree was modified and
