@@ -66,11 +66,12 @@ func WithTimeout(d time.Duration) Option {
 
 // WithDegradedStatus sets the HTTP status the readiness and details
 // handlers answer while degraded. The default, 200, keeps a degraded
-// instance in rotation; 503 takes it out. Codes outside 200-599 are
-// ignored.
+// instance in rotation; 503 takes it out. Only 2xx and 5xx codes make sense
+// for a probe; any other code (redirects, client errors, out of range) is
+// ignored and the default stays.
 func WithDegradedStatus(code int) Option {
 	return func(c *config) {
-		if code >= 200 && code <= 599 {
+		if (code >= 200 && code <= 299) || (code >= 500 && code <= 599) {
 			c.degradedStatus = code
 		}
 	}
@@ -84,7 +85,8 @@ func WithDetails() Option {
 }
 
 // WithClock sets the time source. The default is the system clock in UTC.
-// A nil clock keeps the default.
+// A nil clock keeps the default. A clock whose Now never advances (a frozen
+// fake) never expires the cache; advance it, or use WithCacheTTL(0).
 func WithClock(clk Clock) Option {
 	return func(c *config) {
 		if clk != nil {

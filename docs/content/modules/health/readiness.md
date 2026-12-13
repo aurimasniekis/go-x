@@ -110,8 +110,12 @@ hung dependency cannot pile up goroutines.
 
 Evaluations are serialized and cached for 1s (`WithCacheTTL`; zero or
 less disables the cache), so a flood of readiness requests runs the checks
-about once a second. When the request that triggered an evaluation goes
-away mid-way, its result is not cached.
+about once a second. A request waiting for the running evaluation stops
+waiting when its own context ends. When the request that triggered an
+evaluation goes away mid-way, its result is neither cached nor logged.
+
+The cache ages by the checker's clock. A fake clock that never advances
+never expires it; advance the clock in tests, or use `WithCacheTTL(0)`.
 
 ## Metrics and status pages
 

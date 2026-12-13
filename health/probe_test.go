@@ -57,6 +57,10 @@ func TestProbe(t *testing.T) {
 			"password redacted", "http://user:secret@127.0.0.1/readyz", respond(503, ""), health.ErrUnhealthy,
 			"health: unhealthy: http://user:xxxxx@127.0.0.1/readyz answered 503 Service Unavailable",
 		},
+		{
+			"query and fragment redacted", "http://127.0.0.1/readyz?token=secret#frag", respond(503, ""), health.ErrUnhealthy,
+			"health: unhealthy: http://127.0.0.1/readyz answered 503 Service Unavailable",
+		},
 		{"transport error", "http://127.0.0.1/readyz", func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("connection refused")
 		}, nil, "health: probe http://127.0.0.1/readyz: connection refused"},
@@ -65,6 +69,7 @@ func TestProbe(t *testing.T) {
 		{"no host", "http:///readyz", nil, health.ErrInvalidURL, ""},
 		{"unparsable", "http://[::1/readyz", nil, health.ErrInvalidURL, ""},
 		{"unparsable password", "http://u:secret@[::1/readyz", nil, health.ErrInvalidURL, ""},
+		{"unparsable query", "http://[::1/readyz?token=secret", nil, health.ErrInvalidURL, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

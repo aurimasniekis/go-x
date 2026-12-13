@@ -98,14 +98,14 @@ type Checker struct {
 	gen    uint64 // incremented by Add; a cached report is valid for one generation
 	life   Status
 
-	evalMu sync.Mutex // serializes evaluations; guards entry.prev
-	last   atomic.Pointer[snapshot]
+	evalSem chan struct{} // capacity 1: serializes evaluations; guards entry.prev
+	last    atomic.Pointer[snapshot]
 }
 
 type entry struct {
 	Check
 
-	// Guarded by Checker.evalMu.
+	// Guarded by Checker.evalSem.
 	inflight chan struct{} // closed when the last run's Func returns
 	prev     CheckStatus   // last outcome, for logging transitions
 }
@@ -131,7 +131,7 @@ func New(opts ...Option) *Checker {
 	for _, o := range opts {
 		o(&cfg)
 	}
-	return &Checker{cfg: cfg, life: StatusStarting}
+	return &Checker{cfg: cfg, life: StatusStarting, evalSem: make(chan struct{}, 1)}
 }
 
 // MarkReady records that startup has finished: readiness now follows the
@@ -166,12 +166,15 @@ func lifecycleReport(s Status) Report {
 
 // Evaluate returns the current readiness report. While starting or
 // stopping it returns that state without running checks. Otherwise it
-// reuses the last evaluation when it is younger than the cache TTL and no
+// reuses the last evaluation when it is younger than the cache TTL (by the
+// checker's clock; a clock that never advances never expires it) and no
 // check was added since, and runs every check concurrently, each bounded
 // by its timeout, when it is not.
 //
-// A result whose ctx ended during the run is returned but not cached, so a
-// client that disconnects cannot leave a failed report behind.
+// A result whose ctx ended during the run is returned but neither cached
+// nor logged, so a client that disconnects cannot leave a failed report
+// behind. Evaluations are serialized; a caller waiting for the running one
+// stops waiting when its own ctx ends and gets the last cached report.
 func (c *Checker) Evaluate(ctx context.Context) Report {
 	return c.evaluate(ctx, false)
 }
@@ -186,8 +189,19 @@ func (c *Checker) evaluate(ctx context.Context, force bool) Report {
 	if life := c.lifecycle(); life != StatusReady {
 		return lifecycleReport(life)
 	}
-	c.evalMu.Lock()
-	defer c.evalMu.Unlock()
+	select {
+	case c.evalSem <- struct{}{}: // uncontended: take it even when ctx has ended
+		defer func() { <-c.evalSem }()
+	default:
+		select {
+		case c.evalSem <- struct{}{}:
+			defer func() { <-c.evalSem }()
+		case <-ctx.Done():
+			// Gave up waiting for the running evaluation: answer with the last
+			// cached report instead of queueing behind a slow check.
+			return c.Snapshot()
+		}
+	}
 
 	c.mu.Lock()
 	entries := slices.Clone(c.checks)
@@ -272,8 +286,12 @@ func (c *Checker) run(ctx context.Context, entries []*entry) Report {
 		default:
 		}
 	}
-	for i, e := range entries {
-		c.logTransition(ctx, e, &results[i])
+	// A canceled evaluation (client gone, shutdown) says nothing about the
+	// checks: its failures are neither logged nor remembered as transitions.
+	if ctx.Err() == nil {
+		for i, e := range entries {
+			c.logTransition(ctx, e, &results[i])
+		}
 	}
 	return Report{Status: status, Checks: results, CheckedAt: start}
 }

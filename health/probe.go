@@ -52,13 +52,13 @@ func Probe(ctx context.Context, url string) error {
 // [ErrUnhealthy] (with the status and a short, sanitized summary of the
 // body, such as the report status) for any other answer, and the transport
 // error, wrapped, when there is no answer. Error messages never include
-// the URL's password.
+// the URL's password, query or fragment.
 func (p Prober) Probe(ctx context.Context, rawURL string) error {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("%w: %q", ErrInvalidURL, redact(rawURL, u))
 	}
-	shown := u.Redacted()
+	shown := display(u)
 	if p.Timeout >= 0 {
 		t := p.Timeout
 		if t == 0 {
@@ -98,12 +98,23 @@ func (p Prober) Probe(ctx context.Context, rawURL string) error {
 
 func redact(raw string, u *url.URL) string {
 	if u != nil {
-		return u.Redacted()
+		return display(u)
+	}
+	if q := strings.IndexAny(raw, "?#"); q >= 0 {
+		raw = raw[:q]
 	}
 	if at := strings.LastIndexByte(raw, '@'); at >= 0 {
 		return "..." + raw[at:]
 	}
 	return raw
+}
+
+// display is the URL as shown in errors: without the password, query and
+// fragment, which may carry tokens.
+func display(u *url.URL) string {
+	c := *u
+	c.RawQuery, c.ForceQuery, c.Fragment, c.RawFragment = "", false, "", ""
+	return c.Redacted()
 }
 
 func defaultProbeClient() *http.Client {

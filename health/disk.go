@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"syscall"
 )
 
 // Codes set by the built-in checks.
@@ -120,7 +119,7 @@ func DirWritable(name, dir string) Check {
 }
 
 func writeError(err error) error {
-	if errors.Is(err, syscall.ENOSPC) {
+	if isNoSpace(err) {
 		return Degrade(CodeDiskFull, err)
 	}
 	return Fail(CodeNotWritable, err)

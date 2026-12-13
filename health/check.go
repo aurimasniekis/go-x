@@ -161,6 +161,7 @@ func (c *Checker) runOne(ctx context.Context, e *entry) CheckResult {
 		select {
 		case <-e.inflight:
 		case <-cctx.Done():
+			res.DurationMS = elapsedMS(c.cfg.clock.Now().Sub(start))
 			return classify(res, Fail(CodeTimeout, errStillRunning))
 		}
 	}
@@ -186,10 +187,15 @@ func (c *Checker) runOne(ctx context.Context, e *entry) CheckResult {
 			err = context.Cause(cctx)
 		}
 	}
-	if d := c.cfg.clock.Now().Sub(start); d > 0 {
-		res.DurationMS = float64(d.Microseconds()) / 1000
-	}
+	res.DurationMS = elapsedMS(c.cfg.clock.Now().Sub(start))
 	return classify(res, err)
+}
+
+func elapsedMS(d time.Duration) float64 {
+	if d <= 0 {
+		return 0
+	}
+	return float64(d.Microseconds()) / 1000
 }
 
 func classify(res CheckResult, err error) CheckResult {

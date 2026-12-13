@@ -484,7 +484,7 @@ func TestLogger(t *testing.T) {
 
 func TestOptionsIgnoreInvalid(t *testing.T) {
 	t.Parallel()
-	c := health.New(health.WithClock(nil), health.WithDegradedStatus(42), health.WithDegradedStatus(600))
+	c := health.New(health.WithClock(nil), health.WithDegradedStatus(42), health.WithDegradedStatus(302), health.WithDegradedStatus(404), health.WithDegradedStatus(600))
 	if got := c.HTTPStatus(health.StatusDegraded); got != 200 {
 		t.Errorf("degraded status = %d, want default 200", got)
 	}
@@ -503,5 +503,82 @@ func TestErrorType(t *testing.T) {
 	}
 	if err := health.Fail("x", nil); err.Error() != "x" || errors.Unwrap(err) != nil {
 		t.Errorf("Fail without detail = %v", err)
+	}
+}
+
+func TestCanceledEvaluationIsNotLogged(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	started := make(chan struct{})
+	var block atomic.Bool
+	c := ready(t, health.WithLogger(log), health.WithCacheTTL(0))
+	c.MustAdd(health.Check{Name: "db", Required: true, Func: func(ctx context.Context) error {
+		if !block.Load() {
+			return nil
+		}
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}})
+	c.Evaluate(t.Context()) // healthy
+	block.Store(true)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Evaluate(ctx)
+	}()
+	<-started
+	cancel() // the client disconnects mid-evaluation
+	<-done
+	block.Store(false)
+	c.Evaluate(t.Context()) // healthy again
+	if got := buf.String(); got != "" {
+		t.Errorf("canceled evaluation logged:\n%s", got)
+	}
+}
+
+func TestWaiterHonorsItsContext(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan struct{})
+	c := ready(t, health.WithCacheTTL(0), health.WithTimeout(time.Minute))
+	c.MustAdd(health.Check{Name: "slow", Required: true, Func: func(ctx context.Context) error {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	}})
+	first := make(chan health.Report, 1)
+	go func() { first <- c.Evaluate(t.Context()) }()
+	<-started
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	rep := c.Evaluate(ctx) // queued behind the running evaluation: gives up at once
+	if rep.Status != health.StatusUnknown {
+		t.Errorf("waiter status = %q, want %q", rep.Status, health.StatusUnknown)
+	}
+	close(release)
+	if rep := <-first; rep.Status != health.StatusReady {
+		t.Errorf("first status = %q", rep.Status)
+	}
+}
+
+func TestStillRunningReportsElapsed(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	c := ready(t, health.WithCacheTTL(0), health.WithTimeout(20*time.Millisecond))
+	c.MustAdd(health.Check{Name: "hung", Required: true, Func: func(context.Context) error {
+		<-release // ignores its context
+		return nil
+	}})
+	c.Evaluate(t.Context()) // abandoned at its timeout
+	rep := c.Evaluate(t.Context())
+	close(release)
+	if got := rep.Checks[0]; got.Code != health.CodeTimeout || got.DurationMS < 10 {
+		t.Errorf("still-running result = %+v, want a timeout with its elapsed duration", got)
 	}
 }
