@@ -78,10 +78,35 @@ func (h *ctxHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	if len(attrs) == 0 {
 		return h
 	}
+	// Resolve LogValuers once, here, so a valuer is evaluated at With time
+	// whether or not a group is open (the grouped path replays ops).
+	attrs = resolveAttrs(attrs)
 	c := *h
 	c.cur = h.cur.WithAttrs(attrs)
 	c.ops = append(append([]op(nil), h.ops...), op{attrs: attrs})
 	return &c
+}
+
+func resolveAttrs(attrs []slog.Attr) []slog.Attr {
+	out := make([]slog.Attr, len(attrs))
+	for i, a := range attrs {
+		out[i] = resolveAttr(a)
+	}
+	return out
+}
+
+func resolveAttr(a slog.Attr) slog.Attr {
+	v := a.Value.Resolve()
+	if v.Kind() == slog.KindGroup {
+		g := v.Group()
+		rg := make([]slog.Attr, len(g))
+		for i, m := range g {
+			rg[i] = resolveAttr(m)
+		}
+		v = slog.GroupValue(rg...)
+	}
+	a.Value = v
+	return a
 }
 
 // WithGroup returns a handler that nests later attributes under name.
