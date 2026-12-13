@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/hostexec/v0.2.0...hostexec/v0.2.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **hostexec:** kill started program on cancel, reject hostile WriteFS names and shell builtins ([#149](https://github.com/aurimasniekis/go-x/issues/149)) ([4ccb210](https://github.com/aurimasniekis/go-x/commit/4ccb210ed8d99ec85d3ee41fbc1983eef23d677a))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/hostexec/v0.1.1...hostexec/v0.2.0) (2026-12-12)
 
 
