@@ -26,7 +26,8 @@ const Redacted = "[REDACTED]"
 // again writes [Redacted], not the value: a Secret does not survive a JSON
 // round trip by design.
 //
-// The zero Secret holds the zero T. A Secret is a plain value: copying it
+// The zero Secret holds the zero T. A Secret is not comparable (== does not
+// compile; compare revealed values with crypto/subtle). It is a plain value: copying it
 // shares the wrapped value, which is never modified in place, and it is safe
 // for concurrent use whenever T is.
 type Secret[T any] struct {
@@ -34,6 +35,11 @@ type Secret[T any] struct {
 	// (an unexported Secret field under %+v, %#v or %p, or slog's text
 	// handler) shows only an address. It is nil for the zero Secret.
 	p *box[T]
+	// _ makes Secret non-comparable: == and map keys are compile errors,
+	// because comparing secrets with == would compare identity, not value,
+	// and is not constant-time. Compare Reveal() results with
+	// crypto/subtle instead.
+	_ [0]func()
 }
 
 // box holds the wrapped value; it is never modified after creation.

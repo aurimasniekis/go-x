@@ -25,6 +25,10 @@ func FuzzText(f *testing.F) {
 	f.Add("abcdef", "cdef")
 	f.Add("ghp_0123456789abcdef0123 sk-", "sk-")
 	f.Add(`{"token":"a\"b"}`, "b")
+	f.Add(`{"error":"password=\"hunter2\""}`, "hunter2")
+	f.Add(`{"Authorization":"Basic dXNlcjpwYXNz"}`, "dXNlcjpwYXNz")
+	f.Add(`password="abc`, "abc")
+	f.Add(`password=\"abc`, "abc")
 	f.Fuzz(func(t *testing.T, input, secret string) {
 		r := redact.New()
 		r.Add(secret)

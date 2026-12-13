@@ -158,7 +158,7 @@ func defaultRules() []rule {
 		name  = `(?:[a-z0-9]+[_.-])*[a-z0-9]*?(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|signature|code_verifier|client_assertion)`
 		value = `[^\s&"'<>]+`
 		// quoted covers key="v", key='v' and %q-style escapes inside "".
-		quoted = `"(?P<secret>(?:[^"\\]|\\.)+)"|'(?P<secret>[^']+)'|(?P<secret>` + value + `)`
+		quoted = `\\"(?P<secret>(?:[^"\\]|\\[^"])+)\\"|"(?P<secret>(?:[^"\\\r\n]|\\.)+)"|'(?P<secret>[^'\r\n]+)'|\\"(?P<secret>[^\r\n]+)|"(?P<secret>(?:[^"\\\r\n]|\\.)+)|'(?P<secret>[^'\r\n]+)|(?P<secret>` + value + `)`
 	)
 	named := func(lower string) bool {
 		return containsAny(lower, "token", "secret", "passw", "passphrase", "key", "credential", "signature", "code_verifier", "client_assertion")
@@ -167,6 +167,12 @@ func defaultRules() []rule {
 		{
 			// Header lines: the whole value, keeping a leading scheme word.
 			regexp.MustCompile(`(?im)\b(?:proxy-authorization|authorization|set-cookie|cookie|x-api-key|x-auth-token)[ \t]*:[ \t]*(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>[^\r\n]+)`),
+			func(l string) bool { return containsAny(l, "authorization", "cookie", "x-api-key", "x-auth-token") },
+		},
+		{
+			// The same headers with a quoted key (JSON) or '=': the value is the
+			// rest of the quoted string, or one token.
+			regexp.MustCompile(`(?i)\b(?:proxy-authorization|authorization|set-cookie|cookie|x-api-key|x-auth-token)(?:"[ \t]*[:=]|[ \t]*=)[ \t]*(?:"(?:\[")?(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>(?:[^"\\\[]|\\.)(?:[^"\\]|\\.)*)|(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>[^\s"\\,}\[\]][^\s"\\,}\]]*))`),
 			func(l string) bool { return containsAny(l, "authorization", "cookie", "x-api-key", "x-auth-token") },
 		},
 		{
@@ -180,11 +186,11 @@ func defaultRules() []rule {
 			func(l string) bool { return strings.Contains(l, "basic") },
 		},
 		{
-			regexp.MustCompile(`\b(?:AKIA|ASIA)(?P<secret>[A-Z0-9]{16})\b`),
+			regexp.MustCompile(`\b(?:AKIA|ASIA)(?P<secret>[A-Z0-9]{16})(?:\b|_)`),
 			func(l string) bool { return containsAny(l, "akia", "asia") },
 		},
 		{
-			regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/?#@:]*:(?P<secret>[^\s/?#]+)@`),
+			regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/?#@:]*:(?P<secret>[^\s/?#"'<>]+)@`),
 			func(l string) bool { return strings.Contains(l, "://") },
 		},
 		{
