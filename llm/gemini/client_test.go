@@ -1,9 +1,11 @@
 package gemini_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strings"
@@ -422,3 +424,35 @@ func TestStreamIdleTimeoutIgnoresConsumerTime(t *testing.T) {
 type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestClientDoesNotPrintAPIKey(t *testing.T) {
+	t.Parallel()
+	const key = "AIza-test-key-must-not-print"
+	c, err := gemini.New(gemini.WithAPIKey(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	slog.New(slog.NewJSONHandler(&logged, nil)).Info("client", "client", c)
+	tests := []struct {
+		name string
+		got  string
+	}{
+		{"%v", fmt.Sprintf("%v", c)},
+		{"%+v", fmt.Sprintf("%+v", c)},
+		{"%#v", fmt.Sprintf("%#v", c)},
+		{"%s", fmt.Sprintf("%s", c)},
+		{"slog JSON", logged.String()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if strings.Contains(tt.got, key) {
+				t.Fatalf("output leaks the API key: %q", tt.got)
+			}
+			if !strings.Contains(tt.got, "[REDACTED]") {
+				t.Fatalf("output lacks the redaction marker: %q", tt.got)
+			}
+		})
+	}
+}

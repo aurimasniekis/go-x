@@ -56,6 +56,9 @@ var errEmptyCredential = errors.New("gemini: the credential function returned an
 // goroutines. The zero Client works: it uses every default documented on
 // the options and sends no credentials, which suits a proxy that adds its
 // own.
+//
+// Printing a Client with fmt or logging it with slog shows a redaction
+// marker, never the API key it holds.
 type Client struct {
 	baseURL    string
 	apiVersion string
@@ -97,6 +100,29 @@ func New(opts ...Option) (*Client, error) {
 		return nil, c.err
 	}
 	return c, nil
+}
+
+// redacted is what fmt and slog show in place of a Client's state, so the
+// API key never reaches a log line or an error message built with %v.
+const redacted = "[REDACTED]"
+
+// Format implements [fmt.Formatter] for every verb, so printing a Client
+// with %v, %+v, %#v or %s shows the redaction marker. The key is held in
+// an unexported field, which fmt does not hand to methods on its own type,
+// so the redaction has to be on Client itself.
+func (c *Client) Format(f fmt.State, verb rune) {
+	_, _ = io.WriteString(f, redacted)
+}
+
+// GoString implements [fmt.GoStringer]; see [Client.Format].
+func (c *Client) GoString() string {
+	return redacted
+}
+
+// LogValue implements [slog.LogValuer], so a Client logged as an attribute
+// shows the redaction marker in every handler; see [Client.Format].
+func (c *Client) LogValue() slog.Value {
+	return slog.StringValue(redacted)
 }
 
 func isVersionRune(r rune) bool {
