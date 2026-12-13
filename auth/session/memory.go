@@ -1,0 +1,203 @@
+package session
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+)
+
+// MemoryStore is a [Store] in memory, for tests, examples and
+// single-process applications that accept losing every session on
+// restart. Its zero value is empty and ready to use; it is safe for
+// concurrent use. It copies sessions in and out, so callers cannot
+// change stored data through a returned value.
+type MemoryStore struct {
+	mu     sync.Mutex
+	rows   map[string]*memoryRow            // by digest
+	ids    map[string]*memoryRow            // by session ID
+	byUser map[string]map[string]*memoryRow // by user ID, then session ID
+}
+
+// memoryRow is one stored session.
+type memoryRow struct {
+	s    Session
+	key  string // the digest
+	csrf []byte
+}
+
+// NewMemoryStore returns an empty MemoryStore.
+func NewMemoryStore() *MemoryStore { return &MemoryStore{} }
+
+// Len returns the number of stored sessions, revoked ones included.
+func (st *MemoryStore) Len() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return len(st.rows)
+}
+
+// Create implements [Store.Create].
+func (st *MemoryStore) Create(ctx context.Context, s Session, digest, csrfSecret []byte) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("session: %w", err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.rows == nil {
+		st.rows = map[string]*memoryRow{}
+		st.ids = map[string]*memoryRow{}
+		st.byUser = map[string]map[string]*memoryRow{}
+	}
+	if _, dup := st.rows[string(digest)]; dup {
+		return fmt.Errorf("%w: session %s", ErrDuplicate, s.ID)
+	}
+	if _, dup := st.ids[s.ID]; dup {
+		return fmt.Errorf("%w: session %s", ErrDuplicate, s.ID)
+	}
+	s = s.Clone()
+	s.csrf = nil
+	row := &memoryRow{s: s, csrf: bytes.Clone(csrfSecret), key: string(digest)}
+	st.rows[row.key] = row
+	st.ids[s.ID] = row
+	if st.byUser[s.UserID] == nil {
+		st.byUser[s.UserID] = map[string]*memoryRow{}
+	}
+	st.byUser[s.UserID][s.ID] = row
+	return nil
+}
+
+// ByDigest implements [Store.ByDigest].
+func (st *MemoryStore) ByDigest(ctx context.Context, digest []byte) (Session, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return Session{}, nil, fmt.Errorf("session: %w", err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	row, ok := st.rows[string(digest)]
+	if !ok {
+		return Session{}, nil, ErrNotFound
+	}
+	return row.s.Clone(), bytes.Clone(row.csrf), nil
+}
+
+// Touch implements [Store.Touch].
+func (st *MemoryStore) Touch(ctx context.Context, digest []byte, at time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("session: %w", err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	row, ok := st.rows[string(digest)]
+	if !ok {
+		return ErrNotFound
+	}
+	if at.After(row.s.LastSeenAt) {
+		row.s.LastSeenAt = at
+	}
+	return nil
+}
+
+// revoke marks row revoked unless it already is.
+func (st *MemoryStore) revoke(row *memoryRow, reason string, at time.Time) bool {
+	if !row.s.RevokedAt.IsZero() {
+		return false
+	}
+	row.s.RevokedAt, row.s.RevokeReason = at, reason
+	return true
+}
+
+// Revoke implements [Store.Revoke].
+func (st *MemoryStore) Revoke(ctx context.Context, digest []byte, reason string, at time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("session: %w", err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	row, ok := st.rows[string(digest)]
+	if !ok {
+		return ErrNotFound
+	}
+	if !st.revoke(row, reason, at) {
+		return ErrRevoked
+	}
+	return nil
+}
+
+// RevokeID implements [Store.RevokeID].
+func (st *MemoryStore) RevokeID(ctx context.Context, userID, id, reason string, at time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("session: %w", err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	row, ok := st.ids[id]
+	if !ok || row.s.UserID != userID {
+		return ErrNotFound
+	}
+	st.revoke(row, reason, at)
+	return nil
+}
+
+// RevokeUser implements [Store.RevokeUser].
+func (st *MemoryStore) RevokeUser(ctx context.Context, userID, exceptID, reason string, at time.Time) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, fmt.Errorf("session: %w", err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var n int64
+	for id, row := range st.byUser[userID] {
+		if (exceptID == "" || id != exceptID) && st.revoke(row, reason, at) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// List implements [Store.List].
+func (st *MemoryStore) List(ctx context.Context, userID string) ([]Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("session: %w", err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var out []Session
+	for _, row := range st.byUser[userID] {
+		if s := &row.s; s.RevokedAt.IsZero() {
+			out = append(out, s.Clone())
+		}
+	}
+	slices.SortFunc(out, func(a, b Session) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return out, nil
+}
+
+// Purge implements [Store.Purge].
+func (st *MemoryStore) Purge(ctx context.Context, expiredBefore, idleBefore time.Time) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, fmt.Errorf("session: %w", err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var n int64
+	for key, row := range st.rows {
+		s := &row.s
+		if s.RevokedAt.IsZero() && s.ExpiresAt.After(expiredBefore) && s.LastSeenAt.After(idleBefore) {
+			continue
+		}
+		delete(st.rows, key)
+		delete(st.ids, s.ID)
+		if users := st.byUser[s.UserID]; users != nil {
+			delete(users, s.ID)
+			if len(users) == 0 {
+				delete(st.byUser, s.UserID)
+			}
+		}
+		n++
+	}
+	return n, nil
+}

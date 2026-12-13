@@ -1,0 +1,29 @@
+{
+  "authorization_endpoint": "https://auth.example.com/authorize",
+  "authorization_response_iss_parameter_supported": true,
+  "client_id_metadata_document_supported": true,
+  "code_challenge_methods_supported": [
+    "S256"
+  ],
+  "grant_types_supported": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "issuer": "https://auth.example.com",
+  "registration_endpoint": "https://auth.example.com/oauth/register",
+  "response_types_supported": [
+    "code"
+  ],
+  "revocation_endpoint": "https://auth.example.com/oauth/revoke",
+  "revocation_endpoint_auth_methods_supported": [
+    "none"
+  ],
+  "scopes_supported": [
+    "read",
+    "write"
+  ],
+  "token_endpoint": "https://auth.example.com/oauth/token",
+  "token_endpoint_auth_methods_supported": [
+    "none"
+  ]
+}

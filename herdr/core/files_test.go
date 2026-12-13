@@ -215,6 +215,8 @@ type chunkedCore struct {
 	failOn string
 	got    []fakecore.Request
 	data   []byte
+	// aborted is closed once put_abort arrived.
+	aborted chan struct{}
 }
 
 func (cc *chunkedCore) handle(f *fakecore.Core, r fakecore.Request) bool {
@@ -240,6 +242,7 @@ func (cc *chunkedCore) handle(f *fakecore.Core, r fakecore.Request) bool {
 		_ = f.Reply(r, map[string]any{"path": "/s/big.bin", "bytes": len(cc.data)})
 	case "terminal.put_abort":
 		_ = f.Reply(r, map[string]any{})
+		close(cc.aborted)
 	default:
 		return false
 	}
@@ -263,14 +266,15 @@ func TestPutChunked(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			cc := &chunkedCore{failOn: tt.failOn}
+			cc := &chunkedCore{failOn: tt.failOn, aborted: make(chan struct{})}
 			c, fake := newClient(t, fakecore.Hello{}, cc.handle)
 			r, err := c.Put(t.Context(), core.PutRequest{Terminal: "t7", Name: "big.bin", Data: data})
 			if tt.wantErr {
 				if core.KindOf(err) != core.KindFinished {
 					t.Fatalf("err = %v", err)
 				}
-				// Wait for the abort to reach the fake before reading what it got.
+				// The abort is queued, not awaited: wait for it to reach the fake.
+				<-cc.aborted
 				_ = c.Close()
 				<-fake.Done()
 			} else if err != nil || r.Bytes != len(data) || !bytes.Equal(cc.data, data) {

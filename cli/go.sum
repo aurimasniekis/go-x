@@ -1,0 +1,4 @@
+github.com/aurimasniekis/go-x/buildinfo v0.1.0 h1:9Iao6zqPo7pBTqsJHmkcP39mtFeZYSFsitxf2ZxhzHw=
+github.com/aurimasniekis/go-x/buildinfo v0.1.0/go.mod h1:Ckx8dvktYao3wGaj0vuY5weQliZ79XKXOfuW4xUbHGc=
+github.com/aurimasniekis/go-x/health v0.1.0 h1:5NWTz3hE2ZPsIdsDgX0wlM1gQiyPqmWwOZ+UfV7DDNk=
+github.com/aurimasniekis/go-x/health v0.1.0/go.mod h1:E1cBoSw7s8RDoBT2bRV8xalJ+PHXYdLuFiiI4u+FoBk=

@@ -17,7 +17,7 @@ func TestUnattendedState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"hasCompletedOnboarding":true,"lspRecommendationDisabled":true,"projects":{"/srv/memory":{"hasTrustDialogAccepted":true},"/srv/work":{"hasTrustDialogAccepted":true}},"theme":"dark"}`
+	want := `{"autoModeEnvSetup":{"dismissed":true},"hasCompletedOnboarding":true,"lspRecommendationDisabled":true,"projects":{"/srv/memory":{"hasTrustDialogAccepted":true},"/srv/work":{"hasTrustDialogAccepted":true}},"theme":"dark"}`
 	if string(out) != want {
 		t.Fatalf("UnattendedState = %s", out)
 	}

@@ -1,11 +1,14 @@
 package hostexec_test
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -270,6 +273,63 @@ func TestSSHLoginNoise(t *testing.T) {
 		t.Errorf("first byte %q, %v", b, err)
 	}
 	_ = conn.Close()
+}
+
+// TestStartCancelKillsStartedProgram cancels the context as soon as the
+// program has started. The fake ssh runs the program in its own session, as
+// sshd does, so killing the ssh client does not stop it: Start must signal
+// it on the target, whichever way it returns.
+func TestStartCancelKillsStartedProgram(t *testing.T) {
+	t.Parallel()
+	for i := range 30 {
+		w := newWorld(t)
+		h := w.ssh(t, hostexec.WithoutMultiplexing())
+		pidFile := filepath.Join(w.dir, "pid")
+		ctx, cancel := context.WithCancel(t.Context())
+		cmd := h.Command("/bin/sh", "-c", "echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" && exec \"$2\" hold", "x", pidFile, w.helper)
+		// Cancel as soon as the fake ssh has started: usually before
+		// Start has read the program's status line, so Start returns
+		// with the context's error while the program may be running.
+		logFile := filepath.Join(w.dir, "ssh.log")
+		stop := make(chan struct{})
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if _, err := os.Stat(logFile); err == nil {
+					cancel()
+					return
+				}
+				runtime.Gosched()
+			}
+		}()
+		err := cmd.Start(ctx)
+		close(stop)
+		if err == nil {
+			cancel()
+			_ = cmd.Wait()
+		}
+		cancel()
+		data, rerr := os.ReadFile(pidFile)
+		if rerr != nil {
+			continue // canceled before the program ran
+		}
+		pid, perr := strconv.Atoi(strings.TrimSpace(string(data)))
+		if perr != nil {
+			t.Fatalf("round %d: pid file %q", i, data)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
+			runtime.Gosched()
+		}
+		if syscall.Kill(pid, 0) == nil {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			t.Fatalf("round %d: program %d still runs after Start returned %v", i, pid, err)
+		}
+	}
 }
 
 func TestSSHSignalExit(t *testing.T) {

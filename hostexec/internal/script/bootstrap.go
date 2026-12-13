@@ -38,7 +38,9 @@ const Login = `exec /bin/sh -c '` + Bootstrap + `'`
 // on stdout and "<marker> pid <pid>" on stderr, then execs the program, so
 // the program keeps the shell's PID.
 //
-// Its own variables start with "_hx_"; it unsets them before exec.
+// The program is looked up on PATH only, as exec does: a shell builtin or
+// keyword such as "cd" is not found. Its own variables start with "_hx_";
+// it unsets them before exec.
 const Wrapper = `_hx_m=$1 _hx_d=$2 _hx_n=$3
 shift 3
 while [ "$_hx_n" -gt 0 ]; do command unset "$1" 2>/dev/null; shift; _hx_n=$((_hx_n - 1)); done
@@ -46,10 +48,20 @@ if [ -n "$_hx_d" ]; then
 	[ -d "$_hx_d" ] || { printf '%s nodir\n' "$_hx_m" >&2; exit 126; }
 	cd "$_hx_d" || { printf '%s chdir\n' "$_hx_m" >&2; exit 126; }
 fi
-command -v "$1" >/dev/null 2>&1 || { printf '%s notfound\n' "$_hx_m" >&2; exit 127; }
+_hx_f=
+case $1 in
+*/*) [ -f "$1" ] && [ -x "$1" ] && _hx_f=1 ;;
+*)
+	set -f; _hx_i=$IFS; IFS=:
+	for _hx_e in ${PATH-/usr/bin:/bin}; do
+		[ -f "${_hx_e:-.}/$1" ] && [ -x "${_hx_e:-.}/$1" ] && { _hx_f=1; break; }
+	done
+	IFS=$_hx_i; set +f ;;
+esac
+[ -n "$_hx_f" ] || { printf '%s notfound\n' "$_hx_m" >&2; exit 127; }
 printf '%s\n' "$_hx_m"
 printf '%s pid %s\n' "$_hx_m" "$$" >&2
-unset _hx_m _hx_d _hx_n
+unset _hx_m _hx_d _hx_n _hx_f _hx_i _hx_e
 exec "$@"
 `
 

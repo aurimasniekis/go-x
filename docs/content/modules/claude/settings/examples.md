@@ -276,6 +276,25 @@ Create a fixup commit for $ARGUMENTS.
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-Command.Render)
 
+## DenyTerminalPrompts
+
+DenyTerminalPrompts and CodeMode extend [Unattended](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#Unattended) for sessions that nobody watches: questions to a person are refused, and the Code Mode opt-in dialog is pre-answered.
+
+```go
+p := settings.Unattended(nil, settings.DenyTerminalPrompts(), settings.CodeMode())
+fmt.Println(p.Session.Permissions.Deny)
+fmt.Println(p.Env[settings.CodeModeEnv])
+```
+
+Output:
+
+```text
+[AskUserQuestion EnterPlanMode]
+1
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-DenyTerminalPrompts)
+
 ## Hooks.Add
 
 Hooks.Add puts a handler in the group of its event and matcher and skips one that is already there, so building hooks is idempotent. Quote values that go into a hook's shell command with [ShellQuote](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#ShellQuote).
@@ -615,6 +634,22 @@ CLAUDE.md replace
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-Profile.Render-project)
 
+## ProjectKey
+
+ProjectKey names the directory under $CLAUDE\_CONFIG\_DIR/projects where Claude Code keeps a project's transcripts.
+
+```go
+fmt.Println(settings.ProjectKey("/srv/my app/v1.2"))
+```
+
+Output:
+
+```text
+-srv-my-app-v1-2
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-ProjectKey)
+
 ## ProtectRules
 
 ProtectRules returns deny rules for the Edit and Write tools that cover the files configuring the next launch. Add them to the profile's permissions; they do not stop shell commands.
@@ -824,6 +859,23 @@ true true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-State.ResolvePaths)
 
+## StatusLine.Wrap
+
+Wrap keeps a status line command and runs it through a wrapper.
+
+```go
+l := &settings.StatusLine{Command: "my-status --short"}
+fmt.Println(l.Wrap("/usr/bin/env", "FOO=1").Command)
+```
+
+Output:
+
+```text
+/usr/bin/env FOO=1 'my-status --short'
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-StatusLine.Wrap)
+
 ## StripKeys
 
 StripKeys with [CommandKeys](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#CommandKeys) removes keys that run commands from settings.json unless the profile sets them, so a hook that a session planted between launches does not run in the next one.
@@ -925,7 +977,7 @@ Output:
 
 ```text
 {"permissions":{"denyInsteadOfPrompting":true},"tui":"default"}
-{"hasCompletedOnboarding":true,"lspRecommendationDisabled":true,"projects":{"/srv/work":{"hasTrustDialogAccepted":true}},"theme":"dark"}
+{"autoModeEnvSetup":{"dismissed":true},"hasCompletedOnboarding":true,"lspRecommendationDisabled":true,"projects":{"/srv/work":{"hasTrustDialogAccepted":true}},"theme":"dark"}
 map[DISABLE_AUTOUPDATER:1 DISABLE_UPDATES:1]
 ```
 

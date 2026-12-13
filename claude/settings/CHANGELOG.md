@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/claude/settings/v0.2.0...claude/settings/v0.3.0) (2026-12-13)
+
+
+### Features
+
+* **claude/settings:** close the unattended-launch gaps for interactive sessions ([#53](https://github.com/aurimasniekis/go-x/issues/53)) ([dc79d7e](https://github.com/aurimasniekis/go-x/commit/dc79d7e0c5952f35320cfe10f1301dd996ea89dd))
+
+
+### Bug Fixes
+
+* **claude/settings:** require hostexec v0.2.0 and test transport error classification ([#47](https://github.com/aurimasniekis/go-x/issues/47)) ([e1f288f](https://github.com/aurimasniekis/go-x/commit/e1f288f9545fe060efa3eb143329ccb77a1b81b2))
+
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/claude/settings/v0.1.1...claude/settings/v0.2.0) (2026-12-12)
+
+
+### Features
+
+* **claude/settings:** tolerate newer keys, carry extra secrets and validate what Claude Code ignores ([#41](https://github.com/aurimasniekis/go-x/issues/41)) ([5dc2617](https://github.com/aurimasniekis/go-x/commit/5dc26173f8afa24797b6aeef72fba46e93fc3680))
+
+
+### Bug Fixes
+
+* **claude/headless:** let WithoutEnv remove inherited variables only ([#37](https://github.com/aurimasniekis/go-x/issues/37)) ([8645c56](https://github.com/aurimasniekis/go-x/commit/8645c56f81ef5e1d1fececd7c7ad95953ced6d94))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/claude/settings/v0.1.0...claude/settings/v0.1.1) (2026-12-12)
 
 
