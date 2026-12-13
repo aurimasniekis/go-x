@@ -199,7 +199,8 @@ func (t *Tool) check() error {
 func forbiddenHeaderArg(name string) bool {
 	switch n := strings.ToLower(name); {
 	case n == "authorization", n == "proxy-authorization", n == "cookie", n == "host",
-		n == "transfer-encoding", n == "connection", strings.HasPrefix(n, "content-"):
+		n == "transfer-encoding", n == "connection", n == "te", n == "upgrade", n == "keep-alive",
+		n == "proxy-connection", n == "trailer", strings.HasPrefix(n, "content-"):
 		return true
 	}
 	return false
