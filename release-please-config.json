@@ -120,6 +120,9 @@
     "httpserver": {
       "component": "httpserver"
     },
+    "jobs": {
+      "component": "jobs"
+    },
     "keyring": {
       "component": "keyring"
     },
