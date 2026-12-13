@@ -15,48 +15,94 @@ import (
 // that does not resolve.
 var ErrInvalidTool = errors.New("mcpserver: invalid tool")
 
-// Class says what a tool does to the application's data. It sets the tool's
-// MCP annotations, the tag at the start of its description and its entry in
-// [Server.Markdown]. The zero Class is not a class: [New] refuses a tool
-// without one, so a forgotten class never claims to be read-only.
-type Class int
+// Class says what a tool does to the application's data. It sets the
+// tool's MCP annotations, the tag at the start of its description and its
+// entry in [Server.Markdown]. The zero Class is not a class: [New] refuses
+// a tool without one, so a forgotten class never claims to be read-only.
+//
+// The set is open: any lowercase name made of letters, digits and
+// underscores is a Class, but [New] only serves a tool whose class is one
+// of the predefined classes or was declared with [WithClassTraits].
+type Class string
 
-// The classes, in order of risk.
+// The predefined classes.
 const (
 	// ClassRead reads data and changes nothing (readOnlyHint).
-	ClassRead Class = iota + 1
+	ClassRead Class = "read"
 	// ClassWrite creates or changes data.
-	ClassWrite
+	ClassWrite Class = "write"
 	// ClassDestructive removes or reverses data (destructiveHint).
-	ClassDestructive
+	ClassDestructive Class = "destructive"
+	// ClassSensitiveRead reads data and changes nothing, but the data is
+	// sensitive (secrets, personal data). It is read-only for the MCP
+	// annotations, tagged in the description, and a convenient hook for a
+	// [ToolFilter] that keeps such tools out of most callers' lists.
+	ClassSensitiveRead Class = "sensitive_read"
+	// ClassExcluded marks an operation that must never be offered. [New]
+	// checks the tool and then drops it: it is not listed, not callable and
+	// not in [Server.Tools] or [Server.Markdown]. Use it to keep a
+	// deny-list next to the tools it denies.
+	ClassExcluded Class = "excluded"
 )
 
-// String returns "read", "write" or "destructive", and "" for the zero
-// Class or any other value.
-func (c Class) String() string {
-	switch c {
-	case ClassRead:
-		return "read"
-	case ClassWrite:
-		return "write"
-	case ClassDestructive:
-		return "destructive"
-	}
-	return ""
+// ClassTraits says how a [Class] shows up in MCP.
+type ClassTraits struct {
+	// Tag starts the description of the tool, such as "[read-only]". Empty
+	// adds no tag.
+	Tag string
+	// ReadOnly sets readOnlyHint, and means a too large answer is an error
+	// rather than a success without a body.
+	ReadOnly bool
+	// Destructive sets destructiveHint.
+	Destructive bool
 }
 
-// ParseClass returns the Class named by s ("read", "write" or
-// "destructive", in any case). It reports false for any other string.
-func ParseClass(s string) (Class, bool) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "read":
-		return ClassRead, true
-	case "write":
-		return ClassWrite, true
-	case "destructive":
-		return ClassDestructive, true
+// predefined returns the traits of a predefined class. ClassExcluded has
+// none: an excluded tool is never shown.
+func predefined(c Class) (ClassTraits, bool) {
+	switch c {
+	case ClassRead:
+		return ClassTraits{Tag: "[read-only]", ReadOnly: true}, true
+	case ClassWrite:
+		return ClassTraits{Tag: "[changes data]"}, true
+	case ClassDestructive:
+		return ClassTraits{Tag: "[DESTRUCTIVE: removes or reverses data]", Destructive: true}, true
+	case ClassSensitiveRead:
+		return ClassTraits{Tag: "[read-only, sensitive data]", ReadOnly: true}, true
+	case ClassExcluded:
+		return ClassTraits{}, true
 	}
-	return 0, false
+	return ClassTraits{}, false
+}
+
+// String returns the class name, "" for the zero Class.
+func (c Class) String() string { return string(c) }
+
+// Valid reports whether c is a well-formed class name: 1 to 32 lowercase
+// ASCII letters, digits and underscores, starting with a letter. It does
+// not say whether a server can serve it; see [WithClassTraits].
+func (c Class) Valid() bool {
+	if len(c) == 0 || len(c) > 32 || c[0] < 'a' || c[0] > 'z' {
+		return false
+	}
+	for i := range len(c) {
+		ch := c[i]
+		if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// ParseClass returns the predefined Class named by s ("read", "write",
+// "destructive", "sensitive_read" or "excluded", in any case). It reports
+// false for any other string, including a custom class name.
+func ParseClass(s string) (Class, bool) {
+	c := Class(strings.ToLower(strings.TrimSpace(s)))
+	if _, ok := predefined(c); ok {
+		return c, true
+	}
+	return "", false
 }
 
 // The places a [Param] can go in the HTTP request.
@@ -100,6 +146,12 @@ type Tool struct {
 	Description string
 	// Class is required.
 	Class Class
+	// ApprovalRequired makes the server ask the [Approver] before every
+	// call, after the arguments are validated and before the API is
+	// called. Without an approver (see [WithApprover]) the call is
+	// refused: the tool fails closed. The description says so and the
+	// tool's _meta has "mcpserver/approval_required".
+	ApprovalRequired bool
 	// Method is the HTTP method, such as "GET" or "POST".
 	Method string
 	// Path is the operation's path with {name} placeholders, such as
@@ -148,8 +200,11 @@ func (t *Tool) check() error {
 	if err := checkName(t.Name); err != nil {
 		return err
 	}
-	if t.Class.String() == "" {
+	if t.Class == "" {
 		return fmt.Errorf("%w: tool %q has no class", ErrInvalidTool, t.Name)
+	}
+	if !t.Class.Valid() {
+		return fmt.Errorf("%w: tool %q: invalid class %q", ErrInvalidTool, t.Name, t.Class)
 	}
 	if !validMethod(t.Method) {
 		return fmt.Errorf("%w: tool %q: unknown method %q", ErrInvalidTool, t.Name, t.Method)

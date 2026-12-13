@@ -31,6 +31,10 @@
 //     [Server.ServeStdio]. [NewHandler] and [ObserveCalls] give the same
 //     endpoint and observation to servers with typed SDK tools.
 //   - Docs: [Server.Markdown] renders the tool reference.
+//   - Governance: [Class] is open ([ClassSensitiveRead], [ClassExcluded],
+//     [WithClassTraits]); [WithToolFilter] offers each caller its own tools;
+//     [WithApprover] gates tools with [Tool].ApprovalRequired; and
+//     [HandlerOptions].MinProtocolVersion sets a protocol floor.
 //
 // # Results
 //

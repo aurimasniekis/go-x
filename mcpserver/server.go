@@ -27,6 +27,10 @@ var (
 	errRead            = errors.New("mcpserver: resource")
 )
 
+// ErrInvalidOption is returned, wrapped, by [New] when an option is
+// invalid: [WithClassTraits] names a predefined or malformed class.
+var ErrInvalidOption = errors.New("mcpserver: invalid option")
+
 // Server is an MCP server whose tools are API operations. Build it with
 // [New]; it is immutable afterwards and safe for concurrent use. Serve it
 // with [Server.Handler] (streamable HTTP), [Server.ServeStdio], or any SDK
@@ -37,6 +41,7 @@ type Server struct {
 	resources []Resource
 	d         Dispatcher
 	c         config
+	byName    map[string]*boundTool
 }
 
 // Limiter limits tool calls per key. Allow reports whether one more call
@@ -82,6 +87,12 @@ const (
 	OutcomeError Outcome = "error"
 	// OutcomeUnavailable: the request did not complete (see [Dispatcher]).
 	OutcomeUnavailable Outcome = "unavailable"
+	// OutcomeRefused: the [Approver] refused the call, or the tool needs
+	// approval and there is none; the API was not called.
+	OutcomeRefused Outcome = "refused"
+	// OutcomeHeld: the [Approver] held the call for a decision; the API
+	// was not called.
+	OutcomeHeld Outcome = "held"
 )
 
 // CallInfo describes one finished tool call. It never holds arguments,
@@ -141,6 +152,10 @@ type config struct {
 	resources    []Resource
 	logger       *slog.Logger
 	now          func() time.Time
+	approver     Approver
+	filter       ToolFilter
+	traits       map[Class]ClassTraits
+	optErr       error
 }
 
 // WithInstructions sets the server instructions sent to the client at
@@ -212,10 +227,51 @@ func WithClock(now func() time.Time) Option {
 	return func(c *config) { c.now = now }
 }
 
+// WithApprover sets the [Approver] consulted before a call of a tool with
+// [Tool].ApprovalRequired. The default is none, which refuses such calls.
+func WithApprover(a Approver) Option {
+	return func(c *config) { c.approver = a }
+}
+
+// WithToolFilter sets the filter that decides which tools a caller sees:
+// it applies to tools/list, which leaves out the tools it rejects, and to
+// tools/call, which answers a rejected tool as an unknown tool (a protocol
+// error). The default offers every tool. See [ToolFilter].
+func WithToolFilter(f ToolFilter) Option {
+	return func(c *config) { c.filter = f }
+}
+
+// WithClassTraits declares how a custom [Class] shows up in MCP, so tools
+// of that class can be served. It may be given more than once. [New]
+// returns an error wrapping [ErrInvalidOption] when class is not
+// [Class.Valid] or is one of the predefined classes.
+func WithClassTraits(class Class, t ClassTraits) Option {
+	return func(c *config) {
+		if _, builtin := predefined(class); builtin || !class.Valid() {
+			c.optErr = fmt.Errorf("%w: cannot declare the class %q", ErrInvalidOption, class)
+			return
+		}
+		if c.traits == nil {
+			c.traits = map[Class]ClassTraits{}
+		}
+		c.traits[class] = t
+	}
+}
+
+// traitsOf returns the traits of class c and whether the server knows it.
+func (c *config) traitsOf(class Class) (ClassTraits, bool) {
+	if t, ok := predefined(class); ok {
+		return t, true
+	}
+	t, ok := c.traits[class]
+	return t, ok
+}
+
 // boundTool is a tool with its resolved schema.
 type boundTool struct {
 	Tool
 	schema *jsonschema.Resolved
+	traits ClassTraits
 }
 
 // New builds a server with one MCP tool per tool, dispatched with d, and
@@ -232,6 +288,9 @@ func New(impl *mcp.Implementation, tools []Tool, d Dispatcher, opts ...Option) (
 	c := config{now: time.Now}
 	for _, o := range opts {
 		o(&c)
+	}
+	if c.optErr != nil {
+		return nil, c.optErr
 	}
 	if c.credentials == nil {
 		c.credentials = forwardAuthorization
@@ -250,10 +309,18 @@ func New(impl *mcp.Implementation, tools []Tool, d Dispatcher, opts ...Option) (
 		if err != nil {
 			return nil, err
 		}
+		traits, known := c.traitsOf(b.Class)
+		if !known {
+			return nil, fmt.Errorf("%w: tool %q: unknown class %q; declare it with WithClassTraits", ErrInvalidTool, b.Name, b.Class)
+		}
+		b.traits = traits
 		if names[b.Name] {
 			return nil, fmt.Errorf("%w: two tools are named %q", ErrInvalidTool, b.Name)
 		}
 		names[b.Name] = true
+		if b.Class == ClassExcluded {
+			continue
+		}
 		bound = append(bound, b)
 	}
 	slices.SortFunc(bound, func(a, b *boundTool) int { return strings.Compare(a.Name, b.Name) })
@@ -265,9 +332,14 @@ func New(impl *mcp.Implementation, tools []Tool, d Dispatcher, opts ...Option) (
 
 	so := &mcp.ServerOptions{Instructions: c.instructions, Logger: c.logger}
 	s.mcp = mcp.NewServer(impl, so)
+	s.byName = make(map[string]*boundTool, len(bound))
 	for _, b := range bound {
 		s.tools = append(s.tools, b.Tool)
+		s.byName[b.Name] = b
 		s.mcp.AddTool(mcpTool(b), s.handler(b))
+	}
+	if c.filter != nil {
+		s.mcp.AddReceivingMiddleware(s.filterMiddleware())
 	}
 	for _, r := range c.resources {
 		s.resources = append(s.resources, r)
@@ -300,24 +372,14 @@ func bind(t Tool) (*boundTool, error) {
 	return &boundTool{Tool: t, schema: res}, nil
 }
 
-// classTag starts a tool's description.
-func classTag(c Class) string {
-	switch c {
-	case ClassRead:
-		return "[read-only]"
-	case ClassWrite:
-		return "[changes data]"
-	case ClassDestructive:
-		return "[DESTRUCTIVE: removes or reverses data]"
-	}
-	return ""
-}
-
 // description is the MCP description of t.
-func description(t *Tool) string {
-	d := classTag(t.Class)
+func description(t *Tool, tag string) string {
+	d := tag
 	if s := strings.TrimSpace(t.Description); s != "" {
-		d += " " + s
+		if d != "" {
+			d += " "
+		}
+		d += s
 		if t.Permission != "" && !strings.HasSuffix(s, ".") {
 			d += "."
 		}
@@ -325,17 +387,21 @@ func description(t *Tool) string {
 	if t.Permission != "" {
 		d += " Requires the " + t.Permission + " permission."
 	}
-	return d
+	if t.ApprovalRequired {
+		d += " Needs approval before it runs."
+	}
+	return strings.TrimSpace(d)
 }
 
 // Meta keys the server sets on every tool.
 const (
 	metaClass      = "mcpserver/class"
 	metaPermission = "mcpserver/permission"
+	metaApproval   = "mcpserver/approval_required"
 )
 
 func mcpTool(b *boundTool) *mcp.Tool {
-	destructive := b.Class == ClassDestructive
+	destructive := b.traits.Destructive
 	openWorld := b.OpenWorld
 	meta := mcp.Meta{}
 	maps.Copy(meta, b.Meta)
@@ -343,17 +409,20 @@ func mcpTool(b *boundTool) *mcp.Tool {
 	if b.Permission != "" {
 		meta[metaPermission] = b.Permission
 	}
+	if b.ApprovalRequired {
+		meta[metaApproval] = true
+	}
 	return &mcp.Tool{
 		Name:        b.Name,
 		Title:       b.Title,
-		Description: description(&b.Tool),
+		Description: description(&b.Tool, b.traits.Tag),
 		InputSchema: b.InputSchema,
 		Meta:        meta,
 		Annotations: &mcp.ToolAnnotations{
 			Title:           b.Title,
-			ReadOnlyHint:    b.Class == ClassRead,
+			ReadOnlyHint:    b.traits.ReadOnly,
 			DestructiveHint: &destructive,
-			IdempotentHint:  b.Class == ClassRead || b.Method == http.MethodPut || b.Method == http.MethodDelete,
+			IdempotentHint:  b.traits.ReadOnly || b.Method == http.MethodPut || b.Method == http.MethodDelete,
 			OpenWorldHint:   &openWorld,
 		},
 	}
@@ -452,6 +521,9 @@ func (s *Server) call(ctx context.Context, b *boundTool, req *mcp.CallToolReques
 		var r Request
 		r, err = buildRequest(&b.Tool, args)
 		if err == nil {
+			if res := s.approve(ctx, b, req, raw, info); res != nil {
+				return res
+			}
 			return s.dispatch(ctx, b, req, r, info)
 		}
 	}

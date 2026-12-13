@@ -36,6 +36,12 @@ type HandlerOptions struct {
 	// MaxRequestBytes limits a request body; a larger one is refused with
 	// 413. Zero means the SDK's default (4 MiB).
 	MaxRequestBytes int64
+	// MinProtocolVersion is the oldest MCP protocol version the endpoint
+	// accepts in the Mcp-Protocol-Version header, such as "2025-06-18".
+	// An older or malformed version is refused with 400 before any MCP
+	// processing. A request without the header (the initialize request, or
+	// an older client) is let through, as is everything when this is empty.
+	MinProtocolVersion string
 	// TrustedOrigins are origins (such as "https://app.example.com") whose
 	// browser requests are allowed although they are cross-origin.
 	TrustedOrigins []string
@@ -81,6 +87,12 @@ func NewHandler(srv *mcp.Server, o HandlerOptions) http.Handler {
 			problem(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
+		if o.MinProtocolVersion != "" {
+			if v := r.Header.Get("Mcp-Protocol-Version"); v != "" && !protocolAtLeast(v, o.MinProtocolVersion) {
+				problem(w, http.StatusBadRequest, "the MCP endpoint needs protocol version "+o.MinProtocolVersion+" or later")
+				return
+			}
+		}
 		if r.Method == http.MethodPost && r.Body != nil {
 			br := bufio.NewReader(r.Body)
 			first, ok := firstNonSpace(br)
@@ -107,6 +119,15 @@ func NewHandler(srv *mcp.Server, o HandlerOptions) http.Handler {
 		problem(w, http.StatusForbidden, "cross-origin browser requests are not allowed")
 	}))
 	return cop.Handler(inner)
+}
+
+// protocolAtLeast reports whether version v, a YYYY-MM-DD date as MCP
+// versions are, is not older than floor. A malformed v is not.
+func protocolAtLeast(v, floor string) bool {
+	if _, err := time.Parse(time.DateOnly, v); err != nil {
+		return false
+	}
+	return v >= floor
 }
 
 // challengeOf builds the WWW-Authenticate value.
