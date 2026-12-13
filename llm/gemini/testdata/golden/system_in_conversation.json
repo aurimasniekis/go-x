@@ -1,0 +1,41 @@
+{
+  "systemInstruction": {
+    "parts": [
+      {
+        "text": "First."
+      },
+      {
+        "text": "Second."
+      }
+    ]
+  },
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "a"
+        },
+        {
+          "text": "b"
+        }
+      ]
+    },
+    {
+      "role": "model",
+      "parts": [
+        {
+          "text": "c"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "d"
+        }
+      ]
+    }
+  ]
+}

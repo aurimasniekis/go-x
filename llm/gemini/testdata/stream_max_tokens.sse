@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"long"}]}}],"modelVersion":"gemini-2.5-flash","responseId":"resp-1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":""}]},"finishReason":"MAX_TOKENS"}],"modelVersion":"gemini-2.5-flash","responseId":"resp-1"}
+

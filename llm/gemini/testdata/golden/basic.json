@@ -1,0 +1,22 @@
+{
+  "systemInstruction": {
+    "parts": [
+      {
+        "text": "You are terse."
+      },
+      {
+        "text": "Answer in English."
+      }
+    ]
+  },
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "What is 2+2?"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "Compare these."
+        },
+        {
+          "inlineData": {
+            "mimeType": "image/png",
+            "data": "cG5nLWJ5dGVz"
+          }
+        },
+        {
+          "fileData": {
+            "fileUri": "https://example.com/cat.jpg"
+          }
+        },
+        {
+          "inlineData": {
+            "mimeType": "application/pdf",
+            "data": "JVBERg=="
+          }
+        },
+        {
+          "fileData": {
+            "mimeType": "image/jpeg",
+            "fileUri": "files/abc"
+          }
+        }
+      ]
+    }
+  ]
+}

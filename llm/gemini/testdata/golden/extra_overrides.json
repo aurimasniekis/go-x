@@ -1,0 +1,16 @@
+{
+  "cachedContent": "cachedContents/abc",
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "x"
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "temperature": 1.5
+  }
+}

@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"executableCode":{"language":"PYTHON","code":"print(1)"}}]}}],"modelVersion":"gemini-2.5-flash","responseId":"resp-1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"1\n"}},{"text":"Done."}]},"finishReason":"STOP"}],"modelVersion":"gemini-2.5-flash","responseId":"resp-1"}
+
