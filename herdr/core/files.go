@@ -97,7 +97,9 @@ func (c *Client) putChunked(ctx context.Context, req PutRequest) (*PutResult, er
 func (c *Client) notify(method string, params any) {
 	body, err := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: c.nextID.Add(1), Method: method, Params: params})
 	if err == nil {
-		err = c.writeFrame(0, wire.Data, body)
+		// Queued, not awaited: a core that stopped reading must not hold
+		// up the caller that is already giving up.
+		c.goWrite(0, wire.Data, body)
 	}
 	if err != nil {
 		c.log.Debug("core: best-effort call failed", "method", method, "error", err)

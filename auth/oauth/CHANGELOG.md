@@ -1,0 +1,20 @@
+# Changelog
+
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.1.0...auth/oauth/v0.2.0) (2026-12-13)
+
+
+### Bug Fixes
+
+* **auth/oauth:** refuse non-ASCII redirect hosts, bound pending requests, prune stores, honor grant_types ([#150](https://github.com/aurimasniekis/go-x/issues/150)) ([dbf46d2](https://github.com/aurimasniekis/go-x/commit/dbf46d29837f238c8803bee3b8cdf34d1ff4d30f))
+
+
+### Documentation
+
+* **auth/oauth:** document grant_types and refresh-token issuance ([#168](https://github.com/aurimasniekis/go-x/issues/168)) ([7d51a78](https://github.com/aurimasniekis/go-x/commit/7d51a78ceb72f14cc245b5214a5dd6c8d46a3470))
+
+## 0.1.0 (2026-12-13)
+
+
+### Features
+
+* **auth/oauth:** add oauth module ([#139](https://github.com/aurimasniekis/go-x/issues/139)) ([21f5f2f](https://github.com/aurimasniekis/go-x/commit/21f5f2f6552e07b63129998a5cf3eb9d7000843f))

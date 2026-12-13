@@ -14,6 +14,9 @@ import (
 // only a misbehaving core reaches it.
 const maxQueued = 8 << 20
 
+// frameCost is what each queued frame counts for besides its payload.
+const frameCost = 16
+
 type item struct {
 	kind    byte
 	payload []byte
@@ -65,17 +68,19 @@ func (ch *channel) push(f wire.Frame) error {
 		ch.mu.Unlock()
 		return nil
 	}
-	if f.Kind == wire.Data {
-		ch.queued += len(f.Payload)
-		if ch.queued > maxQueued {
-			ch.ended = true
-			ch.err = fmt.Errorf("core: %w: stream sent past its credit", ErrProtocol)
-			ch.items = nil
-			ch.mu.Unlock()
-			ch.c.goWrite(ch.id, wire.Close, nil)
-			ch.notify()
-			return ch.err
-		}
+	// Every frame counts, empty and control frames too, so a core cannot
+	// grow the queue with them.
+	ch.queued += len(f.Payload) + frameCost
+	if ch.queued > maxQueued {
+		ch.ended = true
+		err := fmt.Errorf("core: %w: stream sent past its credit", ErrProtocol)
+		ch.err = err
+		ch.items = nil
+		ch.mu.Unlock()
+		ch.c.dropChannel(ch.id)
+		ch.c.goWrite(ch.id, wire.Close, nil)
+		ch.notify()
+		return err
 	}
 	ch.items = append(ch.items, item{kind: f.Kind, payload: f.Payload})
 	ch.mu.Unlock()
@@ -109,9 +114,7 @@ func (ch *channel) next(ctx context.Context) (item, error) {
 			it := ch.items[0]
 			ch.items[0] = item{}
 			ch.items = ch.items[1:]
-			if it.kind == wire.Data {
-				ch.queued -= len(it.payload)
-			}
+			ch.queued -= len(it.payload) + frameCost
 			ch.mu.Unlock()
 			return it, nil
 		}
@@ -152,7 +155,9 @@ func (ch *channel) credit(n int) {
 	skip := ch.ended || ch.closing
 	ch.mu.Unlock()
 	if !skip {
-		_ = ch.c.writeFrame(ch.id, wire.Credit, wire.U32(uint32(n)))
+		// Queued, not awaited, so Next honors its context even when the
+		// core has stopped reading.
+		ch.c.goWrite(ch.id, wire.Credit, wire.U32(uint32(n)))
 	}
 }
 
@@ -189,7 +194,8 @@ func (ch *channel) close() error {
 	ch.items = nil
 	ch.mu.Unlock()
 	ch.notify()
-	return ch.c.writeFrame(ch.id, wire.Close, nil)
+	ch.c.goWrite(ch.id, wire.Close, nil)
+	return nil
 }
 
 // closeLocal is close from the reader goroutine: the write happens in the
@@ -210,4 +216,11 @@ func (c *Client) dropChannel(id uint32) {
 	c.mu.Lock()
 	delete(c.chans, id)
 	c.mu.Unlock()
+}
+
+// isClosing reports whether this side closed the channel.
+func (ch *channel) isClosing() bool {
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
+	return ch.closing
 }

@@ -162,6 +162,22 @@ type toolError struct {
 func (e *toolError) Error() string { return e.msg }
 func (e *toolError) Unwrap() error { return e.err }
 
+// lastLines returns the last n non-empty lines of s, trimmed and joined
+// with "; ". Tools print the cause first and a summary last, so one line
+// is not enough.
+func lastLines(s string, n int) string {
+	var lines []string
+	for l := range strings.Lines(s) {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "; ")
+}
+
 // lastLine returns the last non-empty line of s, trimmed.
 func lastLine(s string) string {
 	s = strings.TrimSpace(s)

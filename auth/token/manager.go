@@ -1,0 +1,434 @@
+package token
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/aurimasniekis/go-x/ulid"
+)
+
+// IssueInput describes a token to issue with [Manager.Issue].
+type IssueInput[S any] struct {
+	// Name is a label for the owner, at most [MaxNameLen] bytes of UTF-8.
+	Name string
+	// OwnerID is who the token acts for. A child token inherits its
+	// parent's owner when empty and must match it otherwise.
+	OwnerID string
+	// ParentID makes the token a child of an active token: it cannot
+	// outlive the parent, works only from addresses the parent works
+	// from, and is revoked with it.
+	ParentID string
+	// Scope is what the token grants. A child must keep its parent's scope
+	// unless the manager has [WithScopeCheck] or [WithAnyChildScope].
+	Scope S
+	// CIDRs restricts the source addresses the token works from, in
+	// canonical form and no broader than the manager's limits (see
+	// [ParseCIDRs] and [WithCIDRLimits]). Empty means any address, or the
+	// parent's CIDRs for a child.
+	CIDRs []netip.Prefix
+	// TTL is the token's lifetime, within the manager's bounds. Zero
+	// means the default (see [WithDefaultTTL]).
+	TTL time.Duration
+	// NeverExpires issues a token without expiry. It needs
+	// [WithNeverExpires] and a zero TTL.
+	NeverExpires bool
+}
+
+// Manager issues, authenticates, lists and revokes tokens of one
+// [Format], keeping their records in a [Store]. Create it with
+// [NewManager]; there is no useful zero value. A Manager is immutable
+// and safe for concurrent use if its store, hasher and hooks are.
+type Manager[S any] struct {
+	format        Format
+	store         Store[S]
+	hasher        Hasher
+	now           func() time.Time
+	ids           func() string
+	minTTL        time.Duration
+	maxTTL        time.Duration
+	defTTL        time.Duration
+	never         bool
+	touchEvery    time.Duration
+	minV4         int
+	minV6         int
+	audit         func(context.Context, Event)
+	ownerCheck    func(context.Context, string) error
+	scopeCheck    func(context.Context, Record[S], S) error
+	anyChildScope bool
+}
+
+// NewManager returns a Manager for tokens of format f stored in st. See
+// the With* options for the defaults. It returns an error wrapping
+// [ErrInvalidFormat] for the zero Format, or [ErrInvalidOption] for a nil
+// store or inconsistent options.
+func NewManager[S any](f Format, st Store[S], opts ...Option) (*Manager[S], error) {
+	if f.prefix == "" {
+		return nil, ErrInvalidFormat
+	}
+	if st == nil {
+		return nil, fmt.Errorf("%w: nil store", ErrInvalidOption)
+	}
+	c := config{
+		hasher:     NewSHA256(f.prefix),
+		now:        time.Now,
+		minTTL:     DefaultMinTTL,
+		maxTTL:     DefaultMaxTTL,
+		defTTL:     DefaultTTL,
+		touchEvery: DefaultTouchEvery,
+		minV4:      DefaultMinPrefixV4,
+		minV6:      DefaultMinPrefixV6,
+	}
+	for _, o := range opts {
+		if o != nil {
+			o(&c)
+		}
+	}
+	switch {
+	case c.minTTL <= 0 || c.minTTL > c.maxTTL:
+		return nil, fmt.Errorf("%w: TTL bounds %s to %s", ErrInvalidOption, c.minTTL, c.maxTTL)
+	case c.defTTL < c.minTTL || c.defTTL > c.maxTTL:
+		return nil, fmt.Errorf("%w: default TTL %s outside %s to %s", ErrInvalidOption, c.defTTL, c.minTTL, c.maxTTL)
+	case c.minV4 < 0 || c.minV4 > 32 || c.minV6 < 0 || c.minV6 > 128:
+		return nil, fmt.Errorf("%w: CIDR limits /%d and /%d", ErrInvalidOption, c.minV4, c.minV6)
+	}
+	m := &Manager[S]{
+		format: f, store: st, hasher: c.hasher, now: c.now, ids: c.ids,
+		minTTL: c.minTTL, maxTTL: c.maxTTL, defTTL: c.defTTL, never: c.never,
+		touchEvery: c.touchEvery, minV4: c.minV4, minV6: c.minV6,
+		audit: c.audit, ownerCheck: c.ownerCheck, anyChildScope: c.anyChildScope,
+	}
+	if c.scopeCheck != nil {
+		check, ok := c.scopeCheck.(func(context.Context, Record[S], S) error)
+		if !ok {
+			return nil, fmt.Errorf("%w: scope check for %T, want scope type %T", ErrInvalidOption, c.scopeCheck, *new(S))
+		}
+		m.scopeCheck = check
+	}
+	if m.ids == nil {
+		gen := ulid.NewGenerator(ulid.WithClock(m.now))
+		m.ids = func() string { return strings.ToLower(gen.New().String()) }
+	}
+	return m, nil
+}
+
+// Format returns the manager's token format.
+func (m *Manager[S]) Format() Format { return m.format }
+
+// clock returns the current time without a monotonic reading.
+func (m *Manager[S]) clock() time.Time { return m.now().Round(0) }
+
+// Issue creates a token, stores its record and digest, and returns the
+// raw token and the record. The raw token is shown to its owner once;
+// it cannot be recovered later.
+//
+// It returns an error wrapping [ErrInvalidName], [ErrInvalidCIDR],
+// [ErrInvalidTTL] or [ErrInvalidParent] for input it refuses, the owner
+// check's error, or a wrapped store error.
+func (m *Manager[S]) Issue(ctx context.Context, in IssueInput[S]) (string, Record[S], error) {
+	now := m.clock()
+	if len(in.Name) > MaxNameLen || !utf8.ValidString(in.Name) {
+		return "", Record[S]{}, fmt.Errorf("%w: want at most %d bytes of UTF-8", ErrInvalidName, MaxNameLen)
+	}
+	cidrs, err := m.checkCIDRs(in.CIDRs)
+	if err != nil {
+		return "", Record[S]{}, err
+	}
+	expires, err := m.expiry(now, in.TTL, in.NeverExpires)
+	if err != nil {
+		return "", Record[S]{}, err
+	}
+	rec := Record[S]{
+		Name: in.Name, OwnerID: in.OwnerID, ParentID: in.ParentID, Scope: in.Scope,
+		CIDRs: cidrs, CreatedAt: now, ExpiresAt: expires,
+	}
+	if in.ParentID != "" {
+		if err := m.underParent(ctx, now, &rec, in.TTL == 0 && !in.NeverExpires); err != nil {
+			return "", Record[S]{}, err
+		}
+	}
+	if m.ownerCheck != nil && rec.OwnerID != "" {
+		if err := m.ownerCheck(ctx, rec.OwnerID); err != nil {
+			return "", Record[S]{}, fmt.Errorf("token: owner check: %w", err)
+		}
+	}
+	raw, err := m.format.New(nil)
+	if err != nil {
+		return "", Record[S]{}, err
+	}
+	digest, err := m.hasher.Digest(raw)
+	if err != nil {
+		return "", Record[S]{}, fmt.Errorf("token: digest: %w", err)
+	}
+	rec.ID = m.ids()
+	rec.Hint = Hint(raw)
+	if err := m.store.Insert(ctx, rec, digest); err != nil {
+		return "", Record[S]{}, fmt.Errorf("token: insert: %w", err)
+	}
+	if rec.ParentID != "" {
+		// The parent may have been revoked between the check above and the
+		// insert, after its cascade ran. Either this read sees the
+		// revocation or the cascade saw the new row.
+		if err := m.ancestorsActive(ctx, rec.ParentID); err != nil {
+			if rerr := m.store.Revoke(context.WithoutCancel(ctx), rec.ID, now); rerr != nil && !errors.Is(rerr, ErrNotFound) {
+				err = errors.Join(err, fmt.Errorf("token: revoke orphan: %w", rerr))
+			}
+			return "", Record[S]{}, err
+		}
+	}
+	m.emit(ctx, Event{Type: EventIssued, At: now, TokenID: rec.ID, OwnerID: rec.OwnerID})
+	return raw, rec, nil
+}
+
+// checkCIDRs validates requested restrictions and returns a sorted copy.
+func (m *Manager[S]) checkCIDRs(in []netip.Prefix) ([]netip.Prefix, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]netip.Prefix, 0, len(in))
+	for _, p := range in {
+		p = unmapPrefix(p)
+		if err := checkPrefix(p, m.minV4, m.minV6); err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", ErrInvalidCIDR, p, err)
+		}
+		out = append(out, p)
+	}
+	return normalizePrefixes(out), nil
+}
+
+// expiry returns the expiry time of a token issued now.
+func (m *Manager[S]) expiry(now time.Time, ttl time.Duration, never bool) (time.Time, error) {
+	switch {
+	case never && !m.never:
+		return time.Time{}, fmt.Errorf("%w: tokens that never expire are not allowed", ErrInvalidTTL)
+	case never && ttl != 0:
+		return time.Time{}, fmt.Errorf("%w: both a TTL and never expires", ErrInvalidTTL)
+	case never:
+		return time.Time{}, nil
+	case ttl == 0:
+		ttl = m.defTTL
+	case ttl < m.minTTL || ttl > m.maxTTL:
+		return time.Time{}, fmt.Errorf("%w: %s outside %s to %s", ErrInvalidTTL, ttl, m.minTTL, m.maxTTL)
+	}
+	return now.Add(ttl), nil
+}
+
+// underParent checks rec against its parent and inherits what it leaves
+// empty.
+//
+// With clamp set (the caller asked for the default TTL) an expiry past
+// the parent's is cut back to the parent's instead of refused. A clamped
+// expiry can therefore be shorter than the manager's minimum TTL. Expiries
+// are compared at whole seconds, so a child may outlive its parent by less
+// than one second.
+func (m *Manager[S]) underParent(ctx context.Context, now time.Time, rec *Record[S], clamp bool) error {
+	parent, err := m.store.Get(ctx, rec.ParentID)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return fmt.Errorf("%w: parent %q not found", ErrInvalidParent, rec.ParentID)
+	case err != nil:
+		return fmt.Errorf("token: get parent: %w", err)
+	case !parent.Active(now):
+		return fmt.Errorf("%w: parent %q is revoked or expired", ErrInvalidParent, parent.ID)
+	}
+	if rec.OwnerID == "" {
+		rec.OwnerID = parent.OwnerID
+	} else if rec.OwnerID != parent.OwnerID {
+		return fmt.Errorf("%w: owner differs from the parent's", ErrInvalidParent)
+	}
+	// Compare at whole seconds: stores may truncate the parent's expiry.
+	if clamp && !parent.ExpiresAt.IsZero() && rec.ExpiresAt.Truncate(time.Second).After(parent.ExpiresAt.Truncate(time.Second)) {
+		rec.ExpiresAt = parent.ExpiresAt
+	}
+	if !parent.ExpiresAt.IsZero() && (rec.ExpiresAt.IsZero() ||
+		rec.ExpiresAt.Truncate(time.Second).After(parent.ExpiresAt.Truncate(time.Second))) {
+		return fmt.Errorf("%w: would outlive its parent (expires %s)", ErrInvalidParent, parent.ExpiresAt.Format(time.RFC3339))
+	}
+	if len(parent.CIDRs) > 0 {
+		if len(rec.CIDRs) == 0 {
+			rec.CIDRs = slices.Clone(parent.CIDRs)
+		}
+		for _, p := range rec.CIDRs {
+			if !coveredBy(p, parent.CIDRs) {
+				return fmt.Errorf("%w: %s is outside the parent's CIDRs", ErrInvalidParent, p)
+			}
+		}
+	}
+	switch {
+	case m.scopeCheck != nil:
+		if err := m.scopeCheck(ctx, parent, rec.Scope); err != nil {
+			return fmt.Errorf("%w: scope: %w", ErrInvalidParent, err)
+		}
+	case m.anyChildScope:
+	case !reflect.DeepEqual(parent.Scope, rec.Scope):
+		return fmt.Errorf("%w: scope differs from the parent's and no scope check is set (see WithScopeCheck, WithAnyChildScope)", ErrInvalidParent)
+	}
+	return nil
+}
+
+// maxDepth bounds the ancestor walk, which also stops a corrupt cycle.
+const maxDepth = 256
+
+// ancestorsActive checks that the token with this ID and all of its
+// ancestors are not revoked. It returns an error wrapping
+// [ErrInvalidParent] when one is revoked or missing, or a wrapped store
+// error.
+func (m *Manager[S]) ancestorsActive(ctx context.Context, id string) error {
+	for range maxDepth {
+		rec, err := m.store.Get(ctx, id)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return fmt.Errorf("%w: ancestor %q not found", ErrInvalidParent, id)
+		case err != nil:
+			return fmt.Errorf("token: get ancestor: %w", err)
+		case rec.Revoked():
+			return fmt.Errorf("%w: ancestor %q is revoked", ErrInvalidParent, id)
+		case rec.ParentID == "":
+			return nil
+		}
+		id = rec.ParentID
+	}
+	return fmt.Errorf("%w: ancestors nested deeper than %d", ErrInvalidParent, maxDepth)
+}
+
+// Authenticate looks up raw, checks that it is usable from ip right now
+// and returns its record. ip may be the zero Addr when unknown; a token
+// with CIDRs is then refused.
+//
+// Every refusal (malformed, unknown, revoked or with a revoked ancestor,
+// expired, outside its CIDRs, refused by the owner check) returns exactly [ErrInvalid], the
+// same unwrapped value, and the cause goes to the audit hook. A failure
+// to look the token up (a store or hasher error) is returned wrapped
+// instead, so that an outage is not mistaken for a bad credential;
+// callers should answer it with a server error, not a 401.
+//
+// On success it records the use (see [WithTouchEvery]); a failure to do
+// so is reported to the audit hook and does not fail the call. The
+// returned record has the new LastUsedAt and LastUsedIP when they were
+// written.
+func (m *Manager[S]) Authenticate(ctx context.Context, raw string, ip netip.Addr) (Record[S], error) {
+	now := m.clock()
+	ip = ip.Unmap()
+	if m.format.Check(raw) != nil {
+		return m.reject(ctx, Event{Reason: ReasonMalformed, At: now, IP: ip})
+	}
+	digests, err := m.hasher.Digests(raw)
+	if err != nil {
+		return Record[S]{}, fmt.Errorf("token: digest: %w", err)
+	}
+	var (
+		rec   Record[S]
+		found bool
+	)
+	for _, d := range digests {
+		r, err := m.store.ByDigest(ctx, d)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return Record[S]{}, fmt.Errorf("token: look up: %w", err)
+		}
+		rec, found = r, true
+		break
+	}
+	if !found {
+		return m.reject(ctx, Event{Reason: ReasonUnknown, At: now, IP: ip})
+	}
+	ev := Event{At: now, TokenID: rec.ID, OwnerID: rec.OwnerID, IP: ip}
+	switch {
+	case rec.Revoked():
+		ev.Reason = ReasonRevoked
+	case rec.Expired(now):
+		ev.Reason = ReasonExpired
+	case !rec.AllowsAddr(ip):
+		ev.Reason = ReasonAddress
+	}
+	if ev.Reason == "" && rec.ParentID != "" {
+		// Defense in depth: a child stored during a race with its
+		// parent's revocation must not keep working.
+		switch err := m.ancestorsActive(ctx, rec.ParentID); {
+		case errors.Is(err, ErrInvalidParent):
+			ev.Reason = ReasonRevoked
+		case err != nil:
+			return Record[S]{}, err
+		}
+	}
+	if ev.Reason == "" && m.ownerCheck != nil && rec.OwnerID != "" {
+		if err := m.ownerCheck(ctx, rec.OwnerID); err != nil {
+			ev.Reason, ev.Err = ReasonOwner, err
+		}
+	}
+	if ev.Reason != "" {
+		return m.reject(ctx, ev)
+	}
+	m.touch(ctx, now, ip, &rec)
+	ev.Type = EventAuthenticated
+	m.emit(ctx, ev)
+	return rec, nil
+}
+
+// reject reports a refused token and returns ErrInvalid.
+func (m *Manager[S]) reject(ctx context.Context, ev Event) (Record[S], error) {
+	ev.Type = EventRejected
+	m.emit(ctx, ev)
+	return Record[S]{}, ErrInvalid
+}
+
+// touch writes the last use of rec when the interval has passed.
+func (m *Manager[S]) touch(ctx context.Context, now time.Time, ip netip.Addr, rec *Record[S]) {
+	if !rec.LastUsedAt.IsZero() && now.Sub(rec.LastUsedAt) <= m.touchEvery {
+		return
+	}
+	if err := m.store.Touch(ctx, rec.ID, now, ip, now.Add(-m.touchEvery)); err != nil {
+		m.emit(ctx, Event{Type: EventTouchFailed, At: now, TokenID: rec.ID, OwnerID: rec.OwnerID, IP: ip, Err: err})
+		return
+	}
+	rec.LastUsedAt, rec.LastUsedIP = now, ip
+}
+
+// Get returns the record with this ID, revoked or not, or an error
+// wrapping [ErrNotFound]. Check that the caller may see it (for example
+// that it owns it) before showing or revoking it.
+func (m *Manager[S]) Get(ctx context.Context, id string) (Record[S], error) {
+	rec, err := m.store.Get(ctx, id)
+	if err != nil {
+		return Record[S]{}, fmt.Errorf("token: get %q: %w", id, err)
+	}
+	return rec, nil
+}
+
+// List returns the records f selects, oldest first. Expired records are
+// included; use [Record.Active] to tell them apart.
+func (m *Manager[S]) List(ctx context.Context, f Filter) ([]Record[S], error) {
+	recs, err := m.store.List(ctx, f)
+	if err != nil {
+		return nil, fmt.Errorf("token: list: %w", err)
+	}
+	return recs, nil
+}
+
+// Revoke revokes the token with this ID and all of its descendants.
+// Revoking a revoked token again is not an error. It returns an error
+// wrapping [ErrNotFound] for an unknown ID, or a wrapped store error.
+// The manager does not check who asks: do that first, with [Manager.Get].
+func (m *Manager[S]) Revoke(ctx context.Context, id string) error {
+	now := m.clock()
+	if err := m.store.Revoke(ctx, id, now); err != nil {
+		return fmt.Errorf("token: revoke %q: %w", id, err)
+	}
+	m.emit(ctx, Event{Type: EventRevoked, At: now, TokenID: id})
+	return nil
+}
+
+// emit calls the audit hook, if any.
+func (m *Manager[S]) emit(ctx context.Context, ev Event) {
+	if m.audit != nil {
+		m.audit(ctx, ev)
+	}
+}

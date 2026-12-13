@@ -1,0 +1,53 @@
+package session
+
+import "errors"
+
+// Errors returned by this package. Compare with [errors.Is]. Most are
+// wrapped with details; [ErrUnauthorized] is always returned as is.
+var (
+	// ErrUnauthorized is the only error [Manager.Authenticate],
+	// [Manager.Validate] and [Manager.Rotate] return for a token that must
+	// be refused: malformed, unknown, revoked, idle too long or past its
+	// absolute lifetime. It is returned unwrapped and is the same value for
+	// every cause, so a caller cannot leak which check failed. The cause
+	// goes to the audit hook (see [WithAudit]).
+	ErrUnauthorized = errors.New("session: unauthorized")
+	// ErrReauthRequired means the session's last primary authentication
+	// is older than the reauthentication window, or the session is
+	// limited. Returned by [Manager.RequireRecent].
+	ErrReauthRequired = errors.New("session: recent authentication required")
+	// ErrMFARequired means an action needs a second factor passed within
+	// the reauthentication window and the session has none, or the
+	// session is limited. Returned by [Manager.RequireRecent].
+	ErrMFARequired = errors.New("session: recent second factor required")
+	// ErrCrossOrigin means an unsafe request did not prove it came from
+	// the application's own origin. The middleware passes it to
+	// [MiddlewareConfig.OnError].
+	ErrCrossOrigin = errors.New("session: cross-origin request")
+	// ErrCSRF means an unsafe request with a session lacked a valid CSRF
+	// token. The middleware passes it to [MiddlewareConfig.OnError].
+	ErrCSRF = errors.New("session: invalid CSRF token")
+	// ErrNotFound means no session has the requested digest or ID. Stores
+	// return it from [Store.ByDigest], [Store.Touch], [Store.Revoke] and
+	// [Store.RevokeID]; [Manager.RevokeID] passes it on.
+	ErrNotFound = errors.New("session: not found")
+	// ErrRevoked means [Store.Revoke] found the session already revoked,
+	// so this call did not revoke it. Exactly one of several concurrent
+	// revocations of a session gets nil; the others get an error
+	// wrapping ErrRevoked. [Manager.Rotate] relies on it to have one
+	// winner.
+	ErrRevoked = errors.New("session: already revoked")
+	// ErrDuplicate means [Store.Create] was given a session whose ID or
+	// digest is already stored.
+	ErrDuplicate = errors.New("session: duplicate session")
+	// ErrInvalidInput means [Manager.Create] was given input it cannot
+	// store, such as an empty user ID.
+	ErrInvalidInput = errors.New("session: invalid input")
+	// ErrInvalidKey means an [HMACKey] is too short, has version 0 or
+	// repeats a version.
+	ErrInvalidKey = errors.New("session: invalid key")
+	// ErrInvalidOption means [NewManager] was given a nil store or
+	// inconsistent lifetimes, such as an idle timeout longer than the
+	// absolute lifetime.
+	ErrInvalidOption = errors.New("session: invalid option")
+)

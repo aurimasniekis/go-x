@@ -71,6 +71,17 @@ type Chunk struct {
 	Kind ChunkKind
 	// Data is the output, for ChunkOutput.
 	Data []byte
+	// Repaint marks the ChunkOutput that starts a paint replacing the
+	// whole screen, so what came before it no longer matters to it: the
+	// first output of the stream (the first paint), and the first output
+	// after a ChunkResize. With ResizeNotifications negotiated, herdr-core
+	// announces every replacement paint with a RESIZE, including the
+	// fresh repaint a reader more than 4 MiB behind gets instead of the
+	// backlog, so Repaint then also marks where output was skipped.
+	// Without it, a catch-up repaint is not marked on the wire and
+	// arrives as plain output. A paint may span several chunks; only the
+	// first is marked.
+	Repaint bool
 	// Size is the grid, for ChunkResize and ChunkSizeControl.
 	Size Size
 	// Leader reports that this viewer controls the grid, for
@@ -95,11 +106,17 @@ type StreamEnd struct {
 // any number of concurrent writers. Credit for output is returned to the
 // core as Next and Read hand it out, so the core never sends more than
 // its window (256 KiB) ahead of the reader and a slow reader never
-// loses output; a reader more than 4 MiB behind gets a fresh repaint.
+// loses output; a reader more than 4 MiB behind gets a fresh repaint
+// (see Chunk.Repaint for how to notice it).
 type Stream struct {
 	ch   *channel
 	term Terminal
 	feat AttachFeatures
+
+	// Owned by the one reader: painted is set once output arrived;
+	// repaint marks the next output as a replacement paint.
+	painted bool
+	repaint bool
 
 	rmu  sync.Mutex
 	rest []byte
@@ -155,7 +172,8 @@ func (s *Stream) Terminal() Terminal { return s.term }
 func (s *Stream) Negotiated() AttachFeatures { return s.feat }
 
 // Next returns the next chunk: output, or a size notice to apply before
-// the output that follows. At the end it returns io.EOF once the core
+// the output that follows. Chunk.Repaint marks output that replaces the
+// screen. At the end it returns io.EOF once the core
 // closed the stream (see End), ErrClosed after Close, an error wrapping
 // ErrConnectionLost, or the context's error, wrapped.
 func (s *Stream) Next(ctx context.Context) (Chunk, error) {
@@ -167,7 +185,9 @@ func (s *Stream) Next(ctx context.Context) (Chunk, error) {
 		switch it.kind {
 		case wire.Data:
 			s.ch.credit(len(it.payload))
-			return Chunk{Kind: ChunkOutput, Data: it.payload}, nil
+			c := Chunk{Kind: ChunkOutput, Data: it.payload, Repaint: !s.painted || s.repaint}
+			s.painted, s.repaint = true, false
+			return c, nil
 		case wire.Resize, wire.SizeControl:
 			cols, rows, flags, err := wire.ParseSize(it.payload)
 			if err != nil {
@@ -175,6 +195,7 @@ func (s *Stream) Next(ctx context.Context) (Chunk, error) {
 			}
 			size := Size{Cols: int(cols), Rows: int(rows)}
 			if it.kind == wire.Resize {
+				s.repaint = true
 				return Chunk{Kind: ChunkResize, Size: size}, nil
 			}
 			return Chunk{Kind: ChunkSizeControl, Size: size, Leader: flags&1 != 0}, nil
@@ -194,6 +215,10 @@ func streamErr(err error) error {
 func (s *Stream) Read(p []byte) (int, error) {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
+	if s.ch.isClosing() {
+		s.rest = nil
+		return 0, ErrClosed
+	}
 	for len(s.rest) == 0 {
 		c, err := s.Next(context.Background())
 		if err != nil {
@@ -209,7 +234,8 @@ func (s *Stream) Read(p []byte) (int, error) {
 }
 
 // Write types p into the terminal, as DATA frames of at most 16 MiB.
-// Observers' input is ignored by the core.
+// Observers' input is ignored by the core. Write has no context: it
+// waits while the core is not reading, until Client.Close ends it.
 //
 // Errors: ErrStreamEnded (which also matches io.ErrClosedPipe) once the
 // core ended the stream; ErrClosed after Close; an error wrapping
@@ -296,8 +322,9 @@ func (s *Stream) End() (StreamEnd, bool) {
 }
 
 // Close detaches: it sends CLOSE, and the core discards queued output.
-// The terminal keeps running. Later reads return ErrClosed. Close is
-// idempotent.
+// The terminal keeps running. Later reads return ErrClosed. Close only
+// queues the frame, so it never blocks on a core that stopped reading. It
+// is idempotent.
 func (s *Stream) Close() error {
 	return s.ch.close()
 }

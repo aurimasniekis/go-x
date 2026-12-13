@@ -1,6 +1,7 @@
 package headless
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -118,14 +119,17 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	w.partial = append(w.partial, p...)
+	rest := w.partial
 	for {
-		i := strings.IndexByte(string(w.partial), '\n')
+		i := bytes.IndexByte(rest, '\n')
 		if i < 0 {
 			break
 		}
-		w.fn(strings.TrimSuffix(string(w.partial[:i]), "\r"))
-		w.partial = w.partial[i+1:]
+		w.fn(strings.TrimSuffix(string(rest[:i]), "\r"))
+		rest = rest[i+1:]
 	}
+	// Move the unterminated end to the front once per write, not per line.
+	w.partial = append(w.partial[:0], rest...)
 	if len(w.partial) > stderrTail {
 		w.fn(string(w.partial))
 		w.partial = nil

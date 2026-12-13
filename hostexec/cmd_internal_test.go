@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -255,6 +256,44 @@ func TestTransportErrorUnwrap(t *testing.T) {
 				t.Errorf("Error() = %q lacks %q", te.Error(), tt.err)
 			}
 		})
+	}
+}
+
+func TestLastLines(t *testing.T) {
+	t.Parallel()
+	in := "tar: ./a/b: Cannot mkdir: Function not implemented\n\ntar: ./a/b/f: Cannot open\ntar: Error is not recoverable\ntar: Exiting with failure status\n"
+	for n, want := range map[int]string{
+		1: "tar: Exiting with failure status",
+		3: "tar: ./a/b/f: Cannot open; tar: Error is not recoverable; tar: Exiting with failure status",
+		9: "tar: ./a/b: Cannot mkdir: Function not implemented; tar: ./a/b/f: Cannot open; tar: Error is not recoverable; tar: Exiting with failure status",
+	} {
+		if got := lastLines(in, n); got != want {
+			t.Errorf("lastLines(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+func TestRedactRunArgs(t *testing.T) {
+	t.Parallel()
+	in := []string{"run", "-e", "TOKEN=secret", "--env", "A=b", "--env=C=d", "-eE=f", "-e", "KEEP", "-v", "/x:/y", "img"}
+	want := []string{"run", "-e", "TOKEN=<redacted>", "--env", "A=<redacted>", "--env=C=<redacted>", "-eE=<redacted>", "-e", "KEEP", "-v", "/x:/y", "img"}
+	got := redactRunArgs(in)
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Errorf("redactRunArgs = %q, want %q", got, want)
+	}
+	if in[2] != "TOKEN=secret" {
+		t.Errorf("input modified: %q", in)
+	}
+}
+
+func TestClosedErr(t *testing.T) {
+	t.Parallel()
+	err := closedErr(fmt.Errorf("read: %w", os.ErrClosed))
+	if !errors.Is(err, net.ErrClosed) || !errors.Is(err, os.ErrClosed) {
+		t.Errorf("closedErr = %v", err)
+	}
+	if !errors.Is(closedErr(io.EOF), io.EOF) || closedErr(nil) != nil {
+		t.Error("closedErr changed an unrelated error")
 	}
 }
 

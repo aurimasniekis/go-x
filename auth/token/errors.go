@@ -1,0 +1,62 @@
+package token
+
+import "errors"
+
+// Errors returned by this package. Compare with [errors.Is]: most are
+// wrapped with details, except [ErrInvalid], which is always returned
+// as is.
+var (
+	// ErrInvalid is the only error [Manager.Authenticate] returns for a
+	// token that must be refused: malformed, unknown, revoked, expired,
+	// used from an address outside its CIDRs, or refused by the owner
+	// check. It is returned unwrapped and is the same value for every
+	// cause, so the caller cannot leak which check failed. The cause goes
+	// to the audit hook (see [WithAudit]).
+	ErrInvalid = errors.New("token: invalid token")
+	// ErrMalformed means a raw token does not have the shape of its
+	// [Format]: wrong prefix, wrong length or characters outside the
+	// base64url alphabet. Returned by [Format.Check].
+	ErrMalformed = errors.New("token: malformed token")
+	// ErrInvalidFormat means a [Format] was built from an invalid app or
+	// kind, or is the zero Format.
+	ErrInvalidFormat = errors.New("token: invalid format")
+	// ErrInvalidKey means an [HMACKey] is too short, has version 0 or
+	// repeats a version.
+	ErrInvalidKey = errors.New("token: invalid key")
+	// ErrInvalidCIDR means a source restriction cannot be parsed, is not
+	// in canonical form, or is broader than allowed. Returned by
+	// [ParseCIDRs] and [Manager.Issue].
+	ErrInvalidCIDR = errors.New("token: invalid CIDR")
+	// ErrInvalidTTL means a requested lifetime is negative, outside the
+	// manager's bounds, or "never expires" when that is not allowed.
+	// Returned by [Manager.Issue].
+	ErrInvalidTTL = errors.New("token: invalid lifetime")
+	// ErrInvalidName means a token name is too long or not valid UTF-8.
+	// Returned by [Manager.Issue].
+	ErrInvalidName = errors.New("token: invalid name")
+	// ErrInvalidParent means a child token cannot be issued under its
+	// parent: the parent is unknown, revoked or expired, belongs to
+	// another owner, the child would outlive it, be usable from
+	// addresses the parent is not, or have a scope the manager cannot show
+	// to be within the parent's (see [WithScopeCheck]). Returned by [Manager.Issue].
+	ErrInvalidParent = errors.New("token: invalid parent")
+	// ErrNotFound means no record has the requested ID or digest. Stores
+	// return it from [Store.Get], [Store.ByDigest], [Store.Touch] and
+	// [Store.Revoke]; [Manager.Get] and [Manager.Revoke] pass it on.
+	ErrNotFound = errors.New("token: not found")
+	// ErrDuplicate means [Store.Insert] was given a record whose ID or
+	// digest is already stored.
+	ErrDuplicate = errors.New("token: duplicate record")
+	// ErrInvalidOption means [NewManager] was given an inconsistent
+	// option, such as TTL bounds with min > max or a scope check for a
+	// different scope type.
+	ErrInvalidOption = errors.New("token: invalid option")
+)
+
+// Details wrapped inside the exported errors.
+var (
+	errInvalidPrefix = errors.New("invalid prefix")
+	errHostBits      = errors.New("host bits set")
+	errTooBroad      = errors.New("broader than")
+	errPart          = errors.New("invalid prefix part")
+)
