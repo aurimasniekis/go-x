@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Checking "}]}}],"modelVersion":"gemini-2.5-flash","responseId":"resp-1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"now."},{"functionCall":{"id":"abc123","name":"lookup","args":{}}}]},"finishReason":"STOP"}],"modelVersion":"gemini-2.5-flash","responseId":"resp-1"}
+

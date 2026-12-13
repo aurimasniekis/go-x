@@ -38,6 +38,7 @@ Import the ones you need and pin each independently.
 | [jobs](jobs/_index.md) | feature | Durable SQL job queue with leases, deduplication, retries with backoff and panic recovery, plus a panic-safe Periodic loop. |
 | [keyring](keyring/_index.md) | foundation | Versioned AES-256-GCM sealing and HMAC keys separated by purpose: data keys wrapped by a key-encryption key, rotation, retirement and resealing over a pluggable key store. |
 | [llm/core](llm/core/_index.md) | foundation | Provider-neutral LLM vocabulary: request, message, part, tool, response and stream types, the Provider interface, Collect, Requirements, exact cost, an SSE reader and a fake provider with a conformance suite. |
+| [llm/gemini](llm/gemini/_index.md) | foundation | Gemini API adapter for llm/core: generateContent and streamGenerateContent over raw HTTP, with thinking, tools, structured output and sealed thought signatures. |
 | [llm/openairesponses](llm/openairesponses/_index.md) | foundation | OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming. |
 | [logger](logger/_index.md) | foundation | slog setup for services: level and format parsing, correlation attributes carried in context, service identity, optional ECS keys. |
 | [mcpbridge](mcpbridge/_index.md) | feature | Serve an MCP Go SDK server in process, one JSON-RPC message at a time: in-process (sdk) MCP servers for claude/headless. |
