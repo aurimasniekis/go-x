@@ -1,0 +1,25 @@
+{
+  "model": "claude-test",
+  "max_tokens": 8192,
+  "system": [
+    {
+      "type": "text",
+      "text": "From a system message."
+    },
+    {
+      "type": "text",
+      "text": "Late instruction."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Hi"
+        }
+      ]
+    }
+  ]
+}

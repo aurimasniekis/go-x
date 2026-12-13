@@ -1,0 +1,20 @@
+{
+  "model": "claude-test",
+  "max_tokens": 4096,
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Hi"
+        }
+      ]
+    }
+  ],
+  "thinking": {
+    "type": "enabled",
+    "budget_tokens": 1024,
+    "display": "summarized"
+  }
+}
