@@ -197,7 +197,7 @@ func (r *Redactor) Text(s string) string {
 		if ru.need != nil && !ru.need(lower) {
 			continue
 		}
-		if masked := maskPattern(ru.re, s); masked != s {
+		if masked := maskPattern(ru, s); masked != s {
 			s = masked
 			lower = fold(s)
 		}
@@ -228,8 +228,27 @@ func (r *Redactor) maskSecrets(s string) string {
 
 // maskPattern masks the "secret" groups of every match of re, or the whole
 // match when re has no such group or none of them took part.
-func maskPattern(re *regexp.Regexp, s string) string {
+func maskPattern(ru rule, s string) string {
+	re := ru.re
 	matches := re.FindAllStringSubmatchIndex(s, -1)
+	if ru.end != nil {
+		// The pattern runs to the end of the line; resume after each real end.
+		matches = nil
+		for pos := 0; pos < len(s); {
+			m := re.FindStringSubmatchIndex(s[pos:])
+			if m == nil {
+				break
+			}
+			for i := range m {
+				if m[i] >= 0 {
+					m[i] += pos
+				}
+			}
+			matches = append(matches, m)
+			sec := re.SubexpIndex("secret")
+			pos = max(ru.end(s, m[2*sec], m[2*sec+1], m), pos+1)
+		}
+	}
 	if matches == nil {
 		return s
 	}
@@ -239,8 +258,14 @@ func maskPattern(re *regexp.Regexp, s string) string {
 		found := false
 		for g, name := range names {
 			if name == "secret" && m[2*g] >= 0 {
-				spans = append(spans, [2]int{m[2*g], m[2*g+1]})
+				stop := m[2*g+1]
+				if ru.end != nil {
+					stop = ru.end(s, m[2*g], stop, m)
+				}
 				found = true
+				if stop > m[2*g] {
+					spans = append(spans, [2]int{m[2*g], stop})
+				}
 			}
 		}
 		if !found {

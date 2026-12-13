@@ -134,7 +134,11 @@ func DefaultTokenPrefixes() []string {
 //   - PEM private key blocks, whole, or from the BEGIN line to the end of
 //     the text when the END line is missing.
 //
-// Values end at whitespace, '&', quotes, '<' and '>'.
+// Values end at whitespace, '&', quotes, '<' and '>'. A quoted value ends at
+// its closing quote, escaped at any depth (`password=\"x\"`); an unterminated
+// quote masks to the end of the line. The returned pattern for escaped quotes
+// matches to the end of the line; [Redactor.Text] ends the value at the
+// closing quote.
 func DefaultPatterns() []*regexp.Regexp {
 	rules := defaultRules()
 	out := make([]*regexp.Regexp, len(rules))
@@ -149,6 +153,9 @@ func DefaultPatterns() []*regexp.Regexp {
 type rule struct {
 	re   *regexp.Regexp
 	need func(lower string) bool
+	// end, when set, refines a match: given the text and the span of the
+	// secret group, it returns where the secret really ends.
+	end func(s string, start, stop int, m []int) int
 }
 
 // defaultRules returns the built-in patterns of DefaultPatterns with
@@ -156,9 +163,10 @@ type rule struct {
 func defaultRules() []rule {
 	const (
 		name  = `(?:[a-z0-9]+[_.-])*[a-z0-9]*?(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|signature|code_verifier|client_assertion)`
-		value = `[^\s&"'<>]+`
-		// quoted covers key="v", key='v' and %q-style escapes inside "".
-		quoted = `\\"(?P<secret>(?:[^"\\]|\\[^"])+)\\"|"(?P<secret>(?:[^"\\\r\n]|\\.)+)"|'(?P<secret>[^'\r\n]+)'|\\"(?P<secret>[^\r\n]+)|"(?P<secret>(?:[^"\\\r\n]|\\.)+)|'(?P<secret>[^'\r\n]+)|(?P<secret>` + value + `)`
+		value = `\\*[^\s&"'<>\\][^\s&"'<>]*`
+		// quoted covers key="v", key='v' and unterminated quotes (to the end
+		// of the line). Escaped quotes, at any level, have their own rule.
+		quoted = `"(?P<secret>(?:[^"\\\r\n]|\\.)+)"|'(?P<secret>[^'\r\n]+)'|"(?P<secret>(?:[^"\\\r\n]|\\.)+)|'(?P<secret>[^'\r\n]+)|(?P<secret>` + value + `)`
 	)
 	named := func(lower string) bool {
 		return containsAny(lower, "token", "secret", "passw", "passphrase", "key", "credential", "signature", "code_verifier", "client_assertion")
@@ -168,52 +176,95 @@ func defaultRules() []rule {
 			// Header lines: the whole value, keeping a leading scheme word.
 			regexp.MustCompile(`(?im)\b(?:proxy-authorization|authorization|set-cookie|cookie|x-api-key|x-auth-token)[ \t]*:[ \t]*(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>[^\r\n]+)`),
 			func(l string) bool { return containsAny(l, "authorization", "cookie", "x-api-key", "x-auth-token") },
+			nil,
 		},
 		{
 			// The same headers with a quoted key (JSON) or '=': the value is the
 			// rest of the quoted string, or one token.
-			regexp.MustCompile(`(?i)\b(?:proxy-authorization|authorization|set-cookie|cookie|x-api-key|x-auth-token)(?:"[ \t]*[:=]|[ \t]*=)[ \t]*(?:"(?:\[")?(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>(?:[^"\\\[]|\\.)(?:[^"\\]|\\.)*)|(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>[^\s"\\,}\[\]][^\s"\\,}\]]*))`),
+			regexp.MustCompile(`(?i)\b(?:proxy-authorization|authorization|set-cookie|cookie|x-api-key|x-auth-token)(?:"[ \t]*[:=]|[ \t]*=)(?:[ \t]*"(?:\[")?(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>(?:[^"\\\[\r\n]|\\.)(?:[^"\\\r\n]|\\.)*)|(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>[^\s"\\,}\[\]][^\s"\\,}\]]*))`),
 			func(l string) bool { return containsAny(l, "authorization", "cookie", "x-api-key", "x-auth-token") },
+			nil,
 		},
 		{
 			regexp.MustCompile(`(?i)\bbearer\s+(?P<secret>[A-Za-z0-9._~+/-]{8,}=*)`),
 			func(l string) bool { return strings.Contains(l, "bearer") },
+			nil,
 		},
 		{
 			// Basic needs a padded or long credential, so prose such as
 			// "Basic authentication" is kept.
 			regexp.MustCompile(`(?i)\bbasic\s+(?P<secret>[A-Za-z0-9+/]{6,}={1,2}|[A-Za-z0-9+/]{16,})`),
 			func(l string) bool { return strings.Contains(l, "basic") },
+			nil,
 		},
 		{
 			regexp.MustCompile(`\b(?:AKIA|ASIA)(?P<secret>[A-Z0-9]{16})(?:\b|_)`),
 			func(l string) bool { return containsAny(l, "akia", "asia") },
+			nil,
 		},
 		{
 			regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/?#@:]*:(?P<secret>[^\s/?#"'<>]+)@`),
 			func(l string) bool { return strings.Contains(l, "://") },
+			nil,
 		},
 		{
 			regexp.MustCompile(`(?i)\b` + name + `=(?:` + quoted + `)`),
 			func(l string) bool { return strings.Contains(l, "=") && named(l) },
+			nil,
+		},
+		{
+			// Escaped quotes at any depth (key=\"v\", key=\\\"v\\\"): the value
+			// ends at the first quote preceded by exactly as many backslashes as
+			// the opening one; deeper-escaped quotes belong to the value. The
+			// pattern alone masks to the end of the line; end narrows it.
+			regexp.MustCompile(`(?i)\b` + name + `=(?P<esc>\\+)"(?P<secret>[^\r\n]*)`),
+			func(l string) bool { return strings.Contains(l, "=") && strings.Contains(l, "\\") && named(l) },
+			escapedEnd,
 		},
 		{
 			regexp.MustCompile(`(?i)[?&;](?:code|key|sig|pwd)=(?P<secret>` + value + `)`),
 			func(l string) bool { return containsAny(l, "code=", "key=", "sig=", "pwd=") },
+			nil,
 		},
 		{
 			regexp.MustCompile(`(?i)"` + name + `"\s*:\s*"(?P<secret>(?:[^"\\]|\\.)+)"`),
 			func(l string) bool { return strings.Contains(l, "\"") && named(l) },
+			nil,
 		},
 		{
 			regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`),
 			func(l string) bool { return strings.Contains(l, "eyj") },
+			nil,
 		},
 		{
 			regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|[A-Za-z0-9+/=\s\\]*)`),
 			func(l string) bool { return strings.Contains(l, "private key") },
+			nil,
 		},
 	}
+}
+
+// escapedEnd returns where an escaped-quoted value ends: the position of the
+// first run of backslashes before a quote that is no longer than the opening
+// run (m holds the submatch indexes: group 1 is the opening backslashes, group 2
+// the rest of the line). A value without a closing quote runs to stop.
+func escapedEnd(s string, start, stop int, m []int) int {
+	n := m[3] - m[2]
+	run := 0
+	for i := start; i < stop; i++ {
+		switch s[i] {
+		case '\\':
+			run++
+		case '"':
+			if run > 0 && run <= n {
+				return i - run
+			}
+			run = 0
+		default:
+			run = 0
+		}
+	}
+	return stop
 }
 
 func containsAny(s string, subs ...string) bool {

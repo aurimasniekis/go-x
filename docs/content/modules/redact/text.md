@@ -57,6 +57,15 @@ it in unrelated text, so register real secrets only.
 | `AKIA` + 16 characters | `AKIA[REDACTED]` |
 | `token_count=3`, `status_code=200`, `Basic authentication failed` | unchanged |
 
+## Quotes
+
+A quoted value (`password="a b"`, `token='x'`) is masked up to its closing
+quote; an empty one stays as it is. A quote that is never closed masks the
+rest of the line, never more. Escaped quotes work at any depth: in
+`password=\"a\\\"b\"` and in a value encoded again with more backslashes, the
+value ends at the quote with as many backslashes as the opening one, and
+quotes with more belong to the value.
+
 ## What Text does not cover
 
 - `key: value` and `key = value` with spaces are masked only for the header
