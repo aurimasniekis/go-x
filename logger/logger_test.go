@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/logger"
 	"github.com/aurimasniekis/go-x/redact"
@@ -42,6 +43,7 @@ func TestParseLevel(t *testing.T) {
 		{"warning+1", slog.LevelWarn + 1, false},
 		{"trace", slog.LevelInfo, true},
 		{"fatal", slog.LevelInfo, true},
+		{"ınfo", slog.LevelInfo, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {
@@ -373,4 +375,71 @@ func FuzzParseLevel(f *testing.F) {
 			t.Fatalf("level %v with error", l)
 		}
 	})
+}
+
+type countValuer struct{ n *int }
+
+func (c countValuer) LogValue() slog.Value {
+	*c.n++
+	return slog.IntValue(*c.n)
+}
+
+func TestWithLogValuerResolvedOnce(t *testing.T) {
+	t.Parallel()
+	for _, grouped := range []bool{false, true} {
+		var n int
+		l, buf, _ := build(t, logger.Config{Format: "json"})
+		l = l.With("v", countValuer{&n})
+		if grouped {
+			l = l.WithGroup("g")
+		}
+		ctx := logger.WithAttrs(context.Background(), slog.String("req", "r1"))
+		for range 3 {
+			l.InfoContext(ctx, "m")
+		}
+		if n != 1 {
+			t.Errorf("grouped=%v: valuer called %d times, want 1", grouped, n)
+		}
+		if got := strings.Count(buf.String(), `"v":1`); got != 3 {
+			t.Errorf("grouped=%v: v=1 in %d lines, want 3: %s", grouped, got, buf.String())
+		}
+	}
+}
+
+type failWriter struct{}
+
+var errBoom = errors.New("boom")
+
+func (failWriter) Write([]byte) (int, error) { return 0, errBoom }
+
+func TestHandleErrorWrapped(t *testing.T) {
+	t.Parallel()
+	for _, grouped := range []bool{false, true} {
+		l, _, err := logger.New(failWriter{}, logger.Config{Format: "json"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if grouped {
+			l = l.WithGroup("g")
+		}
+		ctx := logger.WithAttrs(context.Background(), slog.String("req", "r1"))
+		rec := slog.NewRecord(time.Time{}, slog.LevelInfo, "m", 0)
+		herr := l.Handler().Handle(ctx, rec)
+		if !errors.Is(herr, errBoom) || !strings.HasPrefix(herr.Error(), "logger: ") {
+			t.Errorf("grouped=%v: err = %v, want wrapped boom", grouped, herr)
+		}
+	}
+}
+
+func TestWithAttrsEmpty(t *testing.T) {
+	t.Parallel()
+	l, buf, _ := build(t, logger.Config{Format: "json"})
+	h := l.Handler()
+	if h.WithAttrs(nil) != h {
+		t.Error("WithAttrs(nil) should return the same handler")
+	}
+	l.With().Info("m")
+	if !strings.Contains(buf.String(), `"msg":"m"`) {
+		t.Errorf("output = %s", buf.String())
+	}
 }
