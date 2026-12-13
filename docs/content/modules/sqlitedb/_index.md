@@ -60,9 +60,25 @@ err = db.ReadTx(ctx, "notes.list", func(tx *sqlitedb.Tx) error { /* ... */ })
 err = db.Snapshot(ctx, "backups/app-2026-12-13.db")
 ```
 
+Storage health and maintenance for readiness checks and metrics:
+
+```go
+if !db.Health().AcceptsWrites(ctx) { // false after a full disk until a write fits again
+    return errors.New("storage unavailable")
+}
+err = db.QuickCheck(ctx)                                // wraps ErrCorrupt when damaged
+_, err = db.Checkpoint(ctx, sqlitedb.CheckpointTruncate) // also IncrementalVacuum, VerifyPragmas
+dbBytes, walBytes := db.Sizes()                         // plus db.WriterQueue() for a gauge
+```
+
+Driver errors are classified with `IsBusy`, `IsConstraint`, `IsFull`,
+`IsIO` and `IsCorrupt`.
+
 In tests, `sqlitetest.Open(t)` opens a fresh database in `t.TempDir()` and
 fails the test when a write transaction holds the lock for longer than
-100 ms.
+100 ms. `sqlitetest.NewTemplate(setup)` runs your migrations once and gives
+every test a copy; `CommitFault`, `BusyRetry` and `ReadObserver` inject
+commit failures, observe busy retries and record reads.
 
 Defaults (all `Default*` constants): synchronous=NORMAL, busy_timeout 5s,
 foreign_keys=ON, 32 MiB page cache per connection, incremental auto-vacuum,
@@ -72,13 +88,13 @@ UTC (`Micros`, `FromMicros`, `Tx.NowMicros`).
 
 ## Guides
 
-- [Open a database](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/opening.md): options, pragmas, drivers, file modes
-  and the lock file.
+- [Open a database](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/opening.md): options, pragmas, drivers, file modes,
+  the lock file, storage health and maintenance.
 - [Transactions](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/transactions.md): `Tx`, `ReadTx`, busy retries,
   `AfterCommit`, timestamps and observers.
 - [Backups](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/backups.md): `Snapshot` and restoring from it.
 - [Testing stores](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/testing.md): `sqlitetest`, the slow-transaction
-  guard and fault injection.
+  guard, template databases and fault injection.
 
 ## Stability
 

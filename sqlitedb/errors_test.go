@@ -54,6 +54,54 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+func TestClassifyStorage(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name                       string
+		err                        error
+		full, io, corrupt, busyOrC bool
+	}{
+		{name: "nil"},
+		{name: "plain", err: errors.New("no such table: kv")},
+		{name: "full code", err: codeError{13, "x"}, full: true},
+		{name: "full extended code", err: codeError{13 | 1<<8, "x"}, full: true},
+		{name: "ioerr code", err: codeError{10, "x"}, io: true},
+		{name: "ioerr extended code", err: codeError{10 | 13<<8, "x"}, io: true},
+		{name: "cantopen code", err: codeError{14, "x"}, io: true},
+		{name: "readonly code", err: codeError{8, "x"}, io: true},
+		{name: "corrupt code", err: codeError{11, "x"}, corrupt: true},
+		{name: "notadb code", err: codeError{26, "x"}, corrupt: true},
+		{name: "busy code is none of them", err: codeError{5, "x"}, busyOrC: true},
+		{name: "code wins over message", err: codeError{1, "database or disk is full"}},
+		{name: "full message", err: errors.New("database or disk is full"), full: true},
+		{name: "full name", err: errors.New("SQLITE_FULL"), full: true},
+		{name: "io message", err: errors.New("disk I/O error"), io: true},
+		{name: "cantopen message", err: errors.New("unable to open database file: out of memory (14)"), io: true},
+		{name: "readonly message", err: errors.New("attempt to write a readonly database"), io: true},
+		{name: "corrupt message", err: errors.New("database disk image is malformed"), corrupt: true},
+		{name: "notadb message", err: errors.New("file is not a database"), corrupt: true},
+		{name: "ErrCorrupt", err: fmt.Errorf("check: %w", sqlitedb.ErrCorrupt), corrupt: true},
+		{name: "wrapped code", err: fmt.Errorf("sqlitedb: tx: %w", codeError{13, "x"}), full: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := sqlitedb.IsFull(tt.err); got != tt.full {
+				t.Errorf("IsFull = %v, want %v", got, tt.full)
+			}
+			if got := sqlitedb.IsIO(tt.err); got != tt.io {
+				t.Errorf("IsIO = %v, want %v", got, tt.io)
+			}
+			if got := sqlitedb.IsCorrupt(tt.err); got != tt.corrupt {
+				t.Errorf("IsCorrupt = %v, want %v", got, tt.corrupt)
+			}
+			if tt.busyOrC && !sqlitedb.IsBusy(tt.err) {
+				t.Error("IsBusy = false")
+			}
+		})
+	}
+}
+
 func TestClassifyDriverErrors(t *testing.T) {
 	t.Parallel()
 	db := openDB(t)

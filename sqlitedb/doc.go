@@ -26,11 +26,24 @@
 // result.
 //
 // Persisted times are INTEGER Unix microseconds in UTC: [Micros] and
-// [FromMicros] convert. [IsBusy] and [IsConstraint] classify driver errors.
+// [FromMicros] convert. [IsBusy], [IsConstraint], [IsFull], [IsIO] and
+// [IsCorrupt] classify driver errors.
 // [DB.Snapshot] writes a consistent copy of the database with VACUUM INTO.
 //
-// The sqlitetest subpackage opens throwaway databases in tests and fails a
-// test whose write transactions hold the lock for too long.
+// # Health and maintenance
+//
+// [DB.Health] is a sticky storage-health tracker for readiness checks: full,
+// I/O and corruption errors from write transactions degrade or fail it, and
+// [Health.AcceptsWrites] runs a space probe ([DB.ProbeSpace]) before it says
+// a full disk has recovered. [DB.QuickCheck], [DB.IntegrityCheck],
+// [DB.VerifyPragmas], [DB.Checkpoint], [DB.IncrementalVacuum], [DB.Sizes] and
+// [DB.WriterQueue] cover the usual maintenance and metrics needs.
+// [WithReadObserver] reports the statements of read transactions.
+//
+// The sqlitetest subpackage opens throwaway databases in tests, fails a
+// test whose write transactions hold the lock for too long, copies a
+// database that was migrated once (sqlitetest.Template) and injects commit
+// failures and busy retries.
 //
 // # Concurrency
 //
