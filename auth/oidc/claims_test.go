@@ -90,6 +90,32 @@ func TestMemoryStoreSweepsExpired(t *testing.T) {
 	}
 }
 
+func TestMemoryStorePurge(t *testing.T) {
+	t.Parallel()
+	s := oidc.NewMemoryStore(oidc.WithMemoryStoreLimit(2))
+	put := func(d string, ttl time.Duration) {
+		t.Helper()
+		if err := s.Put(t.Context(), oidc.FlowState{StateDigest: []byte(d), StartedAt: time0, ExpiresAt: time0.Add(ttl)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("a", time.Minute)
+	put("b", time.Hour)
+	if err := s.Put(t.Context(), oidc.FlowState{StateDigest: []byte("c"), StartedAt: time0, ExpiresAt: time0.Add(time.Hour)}); !errors.Is(err, oidc.ErrStoreFull) {
+		t.Fatalf("Put on a full store = %v, want ErrStoreFull", err)
+	}
+	if n := s.Purge(time0.Add(30 * time.Second)); n != 0 {
+		t.Errorf("Purge before expiry = %d, want 0", n)
+	}
+	if n := s.Purge(time0.Add(2 * time.Minute)); n != 1 {
+		t.Errorf("Purge = %d, want 1", n)
+	}
+	if s.Len() != 1 {
+		t.Errorf("Len = %d, want 1", s.Len())
+	}
+	put("c", time.Hour) // the freed slot is usable at once, with no sweep wait
+}
+
 func TestMemoryStoreSweepsRarelyAndIsBounded(t *testing.T) {
 	t.Parallel()
 	s := oidc.NewMemoryStore(oidc.WithMemoryStoreLimit(2))

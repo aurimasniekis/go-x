@@ -91,7 +91,9 @@ const (
 // [DefaultMemoryStoreLimit] records unless [WithMemoryStoreLimit] says
 // otherwise: when full, Put fails with [ErrStoreFull]. Because
 // [Client.Start] needs no authentication, rate limit the endpoint that
-// calls it. The zero value is not usable: create it with [NewMemoryStore].
+// calls it, and remember that the limit is global: a per-client limiter
+// does not stop many clients together from filling it (see the storage
+// guide). The zero value is not usable: create it with [NewMemoryStore].
 // A MemoryStore is safe for concurrent use.
 type MemoryStore struct {
 	limit int
@@ -171,6 +173,24 @@ func (m *MemoryStore) Take(ctx context.Context, stateDigest []byte) (FlowState, 
 	}
 	delete(m.entries, string(stateDigest))
 	return st, nil
+}
+
+// Purge deletes every record that expired before now and returns how many it
+// removed. [MemoryStore.Put] already sweeps now and then; call Purge from a
+// periodic job (for example once a minute) so abandoned flows free their
+// slots promptly even when no sign-in is starting. It is safe to call
+// concurrently with the other methods.
+func (m *MemoryStore) Purge(now time.Time) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for k := range m.entries {
+		if m.entries[k].ExpiresAt.Before(now) {
+			delete(m.entries, k)
+			n++
+		}
+	}
+	return n
 }
 
 // Len returns the number of stored records, for tests.

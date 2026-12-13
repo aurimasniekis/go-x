@@ -86,9 +86,10 @@ such as U+212A KELVIN SIGN never matches. Map `Claims.Groups` to roles in your o
   user and session before linking.
 - For a sensitive action start a flow with `Reauth: true`. The request carries
   `prompt=login` and `max_age=0`, and `Callback` returns `ErrStepUpFailed`
-  unless the token has an `auth_time` from after the flow started (and, like
-  every flow, an `acr` among `ACRValues` when those are set). Then record the re-authentication
-  in your session.
+  unless the token has an `auth_time` no earlier than the flow's start minus the
+  clock skew (60 seconds by default), and, like every flow, an `acr` among
+  `ACRValues` when those are set. Then record the re-authentication in your
+  session.
 - `LogoutURL(ctx, provider, res.IDToken, postLogoutURL)` builds the
   RP-initiated logout redirect, or returns `ErrLogoutUnsupported`. Register
   the post-logout URL at the provider.
