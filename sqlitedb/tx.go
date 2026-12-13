@@ -50,6 +50,10 @@ type TxInfo struct {
 // Calling [DB.Tx] on the same DB from inside fn (a nested write
 // transaction) waits for the writer connection that fn itself holds, so it
 // blocks until ctx ends; use the Tx you were given instead.
+//
+// Close every [sql.Rows] the transaction opens before fn returns (defer
+// rows.Close()): the transaction cannot end while a result set is open, so
+// an unclosed one hangs Tx, holds the writer and makes [DB.Close] time out.
 // Never run BEGIN, COMMIT, ROLLBACK or SAVEPOINT release statements that end
 // the transaction through it.
 type Tx struct {
@@ -198,6 +202,10 @@ func (db *DB) attempt(ctx context.Context, name string, readOnly bool, fn func(*
 	if readOnly {
 		pool, begin = db.read, "BEGIN"
 	}
+	if err := db.begin(); err != nil {
+		return res, fmt.Errorf("sqlitedb: tx %q: %w", name, err)
+	}
+	defer db.end()
 	t0 := time.Now()
 	conn, err := pool.Conn(ctx)
 	if err != nil {

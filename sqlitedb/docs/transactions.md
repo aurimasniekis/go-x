@@ -46,6 +46,15 @@ There is one writer. While `fn` runs, every other write waits. In `fn`:
 `Tx` may run `fn` more than once (see below), so `fn` must not change
 anything outside the transaction.
 
+## Pitfalls inside fn
+
+- Do not call `db.Tx` from inside fn: the nested call waits for the writer
+  connection fn itself holds and blocks until ctx ends. Use the `Tx` you
+  were given.
+- Close every `*sql.Rows` before fn returns (`defer rows.Close()`). A
+  transaction cannot end while a result set is open, so an unclosed one
+  hangs the call, holds the write lock and makes `DB.Close` time out.
+
 ## Busy retries
 
 If an attempt fails with `SQLITE_BUSY` or `SQLITE_LOCKED` (`IsBusy`): at

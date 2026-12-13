@@ -19,8 +19,13 @@ var (
 	// ErrLocked is returned by [Open] with [WithLock] when another process,
 	// or another open DB in this process, holds the lock.
 	ErrLocked = errors.New("sqlitedb: database is locked by another owner")
-	// ErrClosed is returned by [DB.Snapshot] after [DB.Close].
+	// ErrClosed is returned (wrapped) by [DB.Tx], [DB.ReadTx] and
+	// [DB.Snapshot] after [DB.Close] started.
 	ErrClosed = errors.New("sqlitedb: database is closed")
+	// ErrCloseTimeout is returned (wrapped) by [DB.Close] when transactions
+	// were still running after its wait; the lock is then kept until the
+	// process exits.
+	ErrCloseTimeout = errors.New("sqlitedb: transactions still running at close")
 	// ErrNotWAL is returned by [Open] when the database could not be switched
 	// to WAL journal mode (for example on a file system without shared
 	// memory support).

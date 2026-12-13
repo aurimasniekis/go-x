@@ -406,3 +406,118 @@ func TestClose(t *testing.T) {
 		t.Fatal("Tx after Close succeeded")
 	}
 }
+
+// Close waits for a running transaction before it releases the lock, and new
+// transactions fail with ErrClosed meanwhile.
+func TestCloseWaitsForRunningTx(t *testing.T) {
+	t.Parallel()
+	skipWithoutLock(t)
+	path := filepath.Join(t.TempDir(), "close.db")
+	db, err := sqlitedb.Open(t.Context(), path, sqlitedb.WithLock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release, txDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		txDone <- db.Tx(t.Context(), "slow", func(tx *sqlitedb.Tx) error {
+			close(started)
+			<-release
+			_, err := tx.ExecContext(t.Context(), "CREATE TABLE late (n INTEGER)")
+			return err
+		})
+	}()
+	<-started
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- db.Close() }()
+
+	// Wait until Close refuses new transactions.
+	for {
+		err := db.ReadTx(t.Context(), "new", func(*sqlitedb.Tx) error { return nil })
+		if errors.Is(err, sqlitedb.ErrClosed) {
+			break
+		}
+		runtime.Gosched()
+	}
+	if _, err := sqlitedb.Open(t.Context(), path, sqlitedb.WithLock()); !errors.Is(err, sqlitedb.ErrLocked) {
+		t.Fatalf("Open while a transaction runs after Close started = %v, want ErrLocked", err)
+	}
+	close(release)
+	if err := <-txDone; err != nil {
+		t.Fatalf("running Tx: %v", err)
+	}
+	if err := <-closeDone; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	again, err := sqlitedb.Open(t.Context(), path, sqlitedb.WithLock())
+	if err != nil {
+		t.Fatalf("Open after Close: %v", err)
+	}
+	_ = again.Close()
+}
+
+// A transaction that never ends (unclosed Rows) makes Close time out and keep
+// the lock instead of releasing it under a live writer.
+func TestCloseTimeoutKeepsLock(t *testing.T) {
+	t.Parallel()
+	skipWithoutLock(t)
+	path := filepath.Join(t.TempDir(), "stuck.db")
+	db, err := sqlitedb.Open(t.Context(), path, sqlitedb.WithLock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlitedb.SetCloseWait(db, 50*time.Millisecond)
+	var rows *sql.Rows
+	started, txDone := make(chan struct{}), make(chan error, 1)
+	go func() {
+		txDone <- db.Tx(t.Context(), "leak", func(tx *sqlitedb.Tx) error {
+			var err error
+			rows, err = tx.QueryContext(t.Context(), "SELECT 1")
+			close(started)
+			return err
+		})
+	}()
+	<-started
+	if err := db.Close(); !errors.Is(err, sqlitedb.ErrCloseTimeout) {
+		t.Fatalf("Close with a stuck transaction = %v, want ErrCloseTimeout", err)
+	}
+	if _, err := sqlitedb.Open(t.Context(), path, sqlitedb.WithLock()); !errors.Is(err, sqlitedb.ErrLocked) {
+		t.Fatalf("Open after a timed-out Close = %v, want ErrLocked", err)
+	}
+	_ = rows.Close() // let the transaction end
+	if err := <-txDone; err != nil {
+		t.Fatalf("Tx: %v", err)
+	}
+}
+
+// A failed locked Open must not change the permissions of a database that
+// another owner holds.
+func TestOpenLockedKeepsFileMode(t *testing.T) {
+	t.Parallel()
+	skipWithoutLock(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits")
+	}
+	path := filepath.Join(t.TempDir(), "mode.db")
+	first, err := sqlitedb.Open(t.Context(), path, sqlitedb.WithLock(), sqlitedb.WithFileMode(0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+	if _, err := sqlitedb.Open(t.Context(), path, sqlitedb.WithLock(), sqlitedb.WithFileMode(0o666)); !errors.Is(err, sqlitedb.ErrLocked) {
+		t.Fatalf("second Open = %v, want ErrLocked", err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o600 {
+		t.Fatalf("mode after failed Open = %v, want 0600", got)
+	}
+}
+
+func skipWithoutLock(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("no flock")
+	}
+}

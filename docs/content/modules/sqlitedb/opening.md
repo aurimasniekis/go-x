@@ -106,7 +106,10 @@ is left in place after `Close`. On platforms without `flock` (Windows),
 
 ## Closing
 
-`DB.Close` closes the readers, then the writer, then releases the lock.
-When the last connection to the file closes, SQLite checkpoints the WAL into
+`DB.Close` first refuses new transactions (they fail with `ErrClosed`) and
+waits up to ten seconds for running ones, then closes the readers, then the
+writer, then releases the lock. If a transaction is still running after the
+wait, `Close` returns an error and keeps the lock until the process exits,
+so another owner never opens the database under a live writer. When the last connection to the file closes, SQLite checkpoints the WAL into
 the database and removes the `-wal` file. `Close` is safe to call more
 than once.
