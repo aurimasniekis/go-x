@@ -239,34 +239,70 @@ func (r *Runner) Purge(ctx context.Context, olderThan time.Duration) (int64, err
 // ReleaseOrphanedLeases handles running jobs whose lease has expired, the
 // ones a crashed or stalled worker left behind: a job with attempts left is
 // queued again, due now, and one without is failed. It returns how many jobs
-// it queued and how many it failed. Run does this on every poll, so calling it
-// is only needed for a Runner that never runs, such as a cleanup command.
+// it queued and how many it failed. It reports one EventReleased per queued
+// job and one EventFailed (Err: lease expired) per failed job, each with the
+// job's ID and Kind set. Run does this on every poll, so calling it is only
+// needed for a Runner that never runs, such as a cleanup command.
 func (r *Runner) ReleaseOrphanedLeases(ctx context.Context) (requeued, failed int64, err error) {
 	now := micros(r.cfg.clock.Now())
-	res, err := r.db.ExecContext(ctx, `UPDATE jobs SET state = 'failed', lease_until = NULL, last_error = ?, updated_at = ?
-WHERE state = 'running' AND lease_until <= ? AND attempts >= max_attempts`, errLeaseExpired.Error(), now, now)
+	failedJobs, err := r.releaseLeases(ctx, `UPDATE jobs SET state = 'failed', lease_until = NULL, last_error = ?, updated_at = ?
+WHERE state = 'running' AND lease_until <= ? AND attempts >= max_attempts RETURNING id, kind`, now)
 	if err != nil {
-		return 0, 0, fmt.Errorf("jobs: release leases: %w", err)
+		return 0, 0, err
 	}
-	failed, _ = res.RowsAffected()
-	res, err = r.db.ExecContext(ctx, `UPDATE jobs SET state = 'queued', run_at = ?, lease_until = NULL, last_error = ?, updated_at = ?
-WHERE state = 'running' AND lease_until <= ?`, now, errLeaseExpired.Error(), now, now)
+	requeuedJobs, err := r.releaseLeases(ctx, `UPDATE jobs SET state = 'queued', run_at = ?, lease_until = NULL, last_error = ?, updated_at = ?
+WHERE state = 'running' AND lease_until <= ? AND attempts < max_attempts RETURNING id, kind`, now, true)
+	failed, requeued = int64(len(failedJobs)), int64(len(requeuedJobs))
 	if err != nil {
-		return 0, failed, fmt.Errorf("jobs: release leases: %w", err)
+		return 0, failed, err
 	}
-	requeued, _ = res.RowsAffected()
-	if n := requeued + failed; n > 0 {
+	if requeued+failed > 0 {
 		r.log().Warn("jobs: released orphaned leases", slog.Int64("requeued", requeued), slog.Int64("failed", failed))
-		r.observe(Event{Type: EventReleased, Err: errLeaseExpired})
+	}
+	for i := range failedJobs {
+		r.observe(Event{Type: EventFailed, Job: failedJobs[i], Err: errLeaseExpired})
+	}
+	for i := range requeuedJobs {
+		r.observe(Event{Type: EventReleased, Job: requeuedJobs[i], Err: errLeaseExpired})
 	}
 	return requeued, failed, nil
+}
+
+// releaseLeases runs one of ReleaseOrphanedLeases' statements and returns the
+// id and kind of every job it changed. The placeholders are, in order: the
+// new run_at (only when requeue is the last argument), the error text, the
+// update time and the lease cutoff.
+func (r *Runner) releaseLeases(ctx context.Context, query string, now int64, requeue ...bool) ([]Job, error) {
+	args := []any{errLeaseExpired.Error(), now, now}
+	if len(requeue) > 0 {
+		args = []any{now, errLeaseExpired.Error(), now, now}
+	}
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("jobs: release leases: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Job
+	for rows.Next() {
+		var j Job
+		if err := rows.Scan(&j.ID, &j.Kind); err != nil {
+			return out, fmt.Errorf("jobs: release leases: %w", err)
+		}
+		out = append(out, j)
+	}
+	if err := rows.Err(); err != nil {
+		return out, fmt.Errorf("jobs: release leases: %w", err)
+	}
+	return out, nil
 }
 
 // Run claims due jobs of the registered kinds and runs their handlers, up to
 // WithConcurrency at a time, until ctx ends. It looks for work every
 // WithPollInterval and whenever Wake is called or a handler finishes. On
 // shutdown it stops claiming, waits for running handlers (WithShutdownTimeout,
-// then cancels them) and returns nil. It returns ErrNoHandlers when nothing
+// then cancels them) and returns nil; it returns only after every handler has
+// returned, so a handler that ignores its context blocks Run, even with
+// WithShutdownTimeout(0). It returns ErrNoHandlers when nothing
 // is registered and ErrRunning when a Run is already active; database errors
 // while polling are logged and retried at the next poll.
 func (r *Runner) Run(ctx context.Context) error {
@@ -301,10 +337,15 @@ func (r *Runner) Run(ctx context.Context) error {
 	sem := make(chan struct{}, r.cfg.concurrency)
 	freed := make(chan struct{}, 1)
 
+	releaseDue := true
 	for ctx.Err() == nil {
-		if _, _, err := r.ReleaseOrphanedLeases(ctx); err != nil && ctx.Err() == nil {
-			r.log().Error("jobs: release leases", slog.Any("error", err))
+		// Expired leases only matter once per poll, not on every wake-up.
+		if releaseDue {
+			if _, _, err := r.ReleaseOrphanedLeases(ctx); err != nil && ctx.Err() == nil {
+				r.log().Error("jobs: release leases", slog.Any("error", err))
+			}
 		}
+		releaseDue = false
 	fill:
 		for ctx.Err() == nil {
 			select {
@@ -334,6 +375,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		case <-r.wake:
 		case <-freed:
 		case <-r.cfg.clock.After(r.cfg.pollInterval):
+			releaseDue = true
 		}
 	}
 
@@ -375,7 +417,7 @@ func (r *Runner) claimQuery(handlers map[string]registration) (string, []any) {
 	in := strings.TrimSuffix(strings.Repeat("?,", len(kinds)), ",")
 	q := "UPDATE jobs SET state = 'running', attempts = attempts + 1, " +
 		"lease_until = ? + " + lease.String() + ", updated_at = ? " +
-		"WHERE id = (SELECT id FROM jobs WHERE state = 'queued' AND run_at <= ? AND kind IN (" + in + ") " +
+		"WHERE state = 'queued' AND id = (SELECT id FROM jobs WHERE state = 'queued' AND run_at <= ? AND kind IN (" + in + ") " +
 		"ORDER BY run_at, id LIMIT 1) " +
 		"RETURNING id, kind, payload, attempts, max_attempts, correlation_id, run_at, created_at"
 	// Placeholders appear in the order: lease base, CASE pairs, updated_at,
@@ -384,6 +426,14 @@ func (r *Runner) claimQuery(handlers map[string]registration) (string, []any) {
 }
 
 func (r *Runner) claim(ctx context.Context, query string, caseArgs []any) (Job, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return Job{}, false, fmt.Errorf("jobs: claim: %w", err)
+	}
+	// Once started, the claim is not abandoned halfway: a statement that
+	// committed but whose row was never read would leave a running job
+	// without a worker until its lease expires.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+	defer cancel()
 	now := micros(r.cfg.clock.Now())
 	args := make([]any, 0, len(caseArgs)+8)
 	args = append(args, now)
@@ -425,8 +475,9 @@ func (r *Runner) execute(hctx context.Context, reg registration, job Job, cut fu
 	case err == nil:
 		r.finish(wctx, job, took, `UPDATE jobs SET state = 'succeeded', lease_until = NULL, last_error = '', updated_at = ?
 WHERE id = ? AND state = 'running' AND attempts = ?`, Event{Type: EventSucceeded, Job: job, Duration: took}, micros(now), job.ID, job.Attempt)
-	case cut() && hctx.Err() != nil:
+	case cut() && hctx.Err() != nil && errors.Is(err, context.Canceled):
 		// Cut off by shutdown: queue it again without using up the attempt.
+		// Any other error, Permanent included, is handled as usual.
 		r.finish(wctx, job, took, `UPDATE jobs SET state = 'queued', attempts = attempts - 1, run_at = ?, lease_until = NULL, last_error = ?, updated_at = ?
 WHERE id = ? AND state = 'running' AND attempts = ?`, Event{Type: EventReleased, Job: job, Err: err, Duration: took},
 			micros(now), err.Error(), micros(now), job.ID, job.Attempt)

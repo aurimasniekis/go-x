@@ -7,9 +7,12 @@
 // Jobs live in one table whose SQL is the Schema constant; Install runs it,
 // or hand Schema to a migration tool such as sqlmigrate. The SQL is written
 // for SQLite (question-mark placeholders, INTEGER Unix microseconds, partial
-// indexes, UPDATE ... RETURNING) and works unchanged on other databases that
-// accept the same syntax. Pass the database's write pool to NewRunner (with
-// sqlitedb, DB.Write).
+// indexes, UPDATE ... RETURNING) and is tested only there. Claiming is safe
+// against double claims on SQLite, whose single writer serializes statements;
+// the claim statement also re-checks the job's state so that other databases
+// accept the same syntax without handing one job to two runners, but verify
+// that on your engine before relying on it. Pass the database's write pool to
+// NewRunner (with sqlitedb, DB.Write).
 //
 // # Producing and running
 //
@@ -34,7 +37,8 @@
 // panic in a handler is recovered and counts as a failed attempt. When Run's
 // context ends it stops claiming and gives running handlers
 // WithShutdownTimeout to finish before canceling them; a job canceled that
-// way is queued again without using up an attempt.
+// way is queued again without using up an attempt. Run returns only after
+// every handler has returned: a handler that ignores its context blocks it.
 //
 // # Concurrency
 //

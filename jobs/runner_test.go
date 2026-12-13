@@ -433,7 +433,22 @@ func TestReleaseOrphanedLeases(t *testing.T) {
 	if info := h.get(live); info.State != jobs.StateRunning || !info.LeaseUntil.Equal(start.Add(time.Minute)) {
 		t.Errorf("live = %+v", info)
 	}
-	h.expect(jobs.EventReleased)
+	// One event per job, with ID and Kind set: a released one for the
+	// requeued job and a failed one for the job whose attempts were spent.
+	got := map[jobs.EventType]jobs.Event{}
+	for len(h.events) > 0 {
+		e := <-h.events
+		if _, dup := got[e.Type]; dup {
+			t.Errorf("more than one %q event", e.Type)
+		}
+		got[e.Type] = e
+	}
+	if e := got[jobs.EventReleased]; e.Job.ID != retry || e.Job.Kind != "x" {
+		t.Errorf("released event = %+v", e)
+	}
+	if e := got[jobs.EventFailed]; e.Job.ID != spent || e.Job.Kind != "x" || e.Err == nil {
+		t.Errorf("failed event = %+v", e)
+	}
 }
 
 func TestLeaseIsTimeoutPlusGrace(t *testing.T) {
@@ -567,6 +582,25 @@ func TestShutdownTimeoutZeroCancelsAtOnce(t *testing.T) {
 	recv(t, entered)
 	stop()
 	if info := h.get(id); info.State != jobs.StateQueued || info.Attempt != 0 {
+		t.Errorf("info = %+v", info)
+	}
+}
+
+func TestShutdownCutPermanentErrorFails(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, jobs.WithShutdownTimeout(0))
+	entered := make(chan struct{})
+	h.register("stuck", jobs.Spec{}, func(ctx context.Context, _ jobs.Job) error {
+		close(entered)
+		<-ctx.Done()
+		return jobs.Permanent(errors.New("bad input"))
+	})
+	id := h.enqueue("stuck", "", jobs.EnqueueOptions{})
+	stop := h.run()
+	recv(t, entered)
+	stop()
+	// Not a cancellation: normal handling applies, so it fails at once.
+	if info := h.get(id); info.State != jobs.StateFailed || info.Attempt != 1 {
 		t.Errorf("info = %+v", info)
 	}
 }

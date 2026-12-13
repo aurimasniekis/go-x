@@ -26,7 +26,7 @@ var (
 	// Periodic function; the handler's attempt counts as failed.
 	ErrPanic = errors.New("jobs: panic")
 	// ErrInvalidInterval is returned by Periodic for an interval of zero or
-	// less.
+	// less, and for a nil function.
 	ErrInvalidInterval = errors.New("jobs: invalid interval")
 )
 

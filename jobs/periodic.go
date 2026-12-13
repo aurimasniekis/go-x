@@ -61,7 +61,7 @@ func OnPanic(h func(name string, v any, stack []byte)) PeriodicOption {
 // logger and does not stop the loop; the name labels them. fn receives ctx.
 //
 // It blocks and returns nil once ctx ends, or an error wrapping
-// ErrInvalidInterval, without calling fn, when every is zero or less. It is
+// ErrInvalidInterval, without calling fn, when every is zero or less or fn is nil. It is
 // safe to run several Periodic loops at once.
 func Periodic(ctx context.Context, name string, every time.Duration, fn func(context.Context) error, opts ...PeriodicOption) error {
 	if every <= 0 || fn == nil {

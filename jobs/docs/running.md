@@ -73,3 +73,9 @@ handlers get `WithShutdownTimeout` (default 30s) to finish. After that their
 contexts are cancelled; a job cut off this way is queued again at once and the
 attempt is not counted. `Run` then returns nil. Pass `WithShutdownTimeout(0)`
 to cancel at once.
+
+`Run` returns only after every handler has returned. A handler that ignores
+its context is not interrupted, so it blocks `Run`, even with
+`WithShutdownTimeout(0)`. Only a handler that returns a `context.Canceled`
+error after the cut is queued again for free; any other error, `Permanent`
+included, is handled as usual.
