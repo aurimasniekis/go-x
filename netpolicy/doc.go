@@ -25,6 +25,12 @@
 //     connects to after DNS resolution, so a name that resolves to an
 //     internal address (DNS rebinding) is refused. It uses no proxy,
 //     follows no redirects and requires TLS 1.2 or later.
+//   - [Policy.StreamingClient] is the same client without a total timeout,
+//     for long streams and large transfers.
+//   - [Policy.Transport] and [Policy.DialControl] expose the guarded
+//     transport and the dial-time check, to build your own client or dialer.
+//   - [TrustedEndpoint] builds a Policy for one operator-configured base
+//     URL that may be loopback and plain http.
 //   - [Policy.Fetch] combines both for the common case: check the URL, GET
 //     it, refuse redirects and read a bounded body.
 //   - [SameSite] reports whether two URLs share a registrable domain, to

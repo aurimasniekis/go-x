@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -60,6 +61,109 @@ func (p Policy) Client(timeout time.Duration) *http.Client {
 		CheckRedirect: noRedirects,
 		Timeout:       timeout,
 	}
+}
+
+// StreamingClient returns an HTTP client like [Policy.Client] but with no
+// total request timeout, for long-lived responses such as server-sent
+// events, streamable-HTTP MCP replies and large object transfers.
+//
+// It enforces the same address, proxy, redirect and TLS rules as
+// [Policy.Client]. headerTimeout bounds the wait for response headers
+// after the request is written (zero or negative means [DefaultTimeout]);
+// the dial and TLS handshake timeouts and the 90 s idle-connection timeout
+// still apply. Reading the body is not bounded: cancel the request's
+// context to stop a stalled stream.
+//
+// The client is safe for concurrent use; build one per policy and reuse it.
+func (p Policy) StreamingClient(headerTimeout time.Duration) *http.Client {
+	if headerTimeout <= 0 {
+		headerTimeout = DefaultTimeout
+	}
+	return &http.Client{
+		Transport:     p.transport(nil, headerTimeout),
+		CheckRedirect: noRedirects,
+	}
+}
+
+// Transport returns the policy-enforcing transport behind [Policy.Client],
+// for callers that build their own [http.Client]. It has the same dial-time
+// address check, no proxy, TLS 1.2 minimum and 64 KiB header limit.
+// timeout bounds the dial, the TLS handshake (at most 10 s) and the wait
+// for response headers; zero or negative means [DefaultTimeout]. It sets
+// no total timeout and no redirect policy: set
+// [http.Client.CheckRedirect] to return [http.ErrUseLastResponse] to
+// keep redirects refused.
+//
+// Each call returns a new transport with its own connection pool. The
+// transport is safe for concurrent use.
+func (p Policy) Transport(timeout time.Duration) *http.Transport {
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	return p.transport(nil, timeout)
+}
+
+// DialControl returns the function that checks every connection attempt
+// against p. Assign it to [net.Dialer.Control] when building a dialer of
+// your own. It runs after name resolution, with the literal address about
+// to be connected to, and returns an error wrapping [ErrBlockedAddress]
+// for a refused address or a network other than TCP. It is safe for
+// concurrent use.
+func (p Policy) DialControl() func(network, address string, c syscall.RawConn) error {
+	return p.control
+}
+
+// TrustedEndpoint returns a Policy for talking to one operator-configured
+// endpoint, such as a local gateway, a development S3 server or an MCP
+// server on the same host, and the parsed base URL.
+//
+// rawURL must be an absolute http or https URL with a host and no user
+// information, query or fragment; otherwise the error wraps [ErrInvalidURL]
+// or [ErrScheme]. The returned Policy allows plain http for that host name
+// only. If the host is an IP literal, exactly that address is allowed even
+// when it is loopback or private; if it is "localhost", the loopback
+// addresses (127.0.0.0/8 and ::1) are allowed. Every other private address
+// stays blocked, and so does plain http to any other host.
+//
+// The policy only decides addresses and schemes: use it with
+// [Policy.Client], [Policy.StreamingClient] or [Policy.Transport], which
+// never follow redirects, so a trusted endpoint cannot bounce a request to
+// another host. A different host name that resolves to an allowed
+// loopback address is not refused at dial time; check URLs with
+// [Policy.CheckURL] before use.
+func TrustedEndpoint(rawURL string) (Policy, *url.URL, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		if ue, ok := errors.AsType[*url.Error](err); ok {
+			err = ue.Err
+		}
+		return Policy{}, nil, fmt.Errorf("%w: %w", ErrInvalidURL, err)
+	}
+	if u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+		return Policy{}, nil, fmt.Errorf("%w: query or fragment in base url", ErrInvalidURL)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+	default:
+		return Policy{}, nil, fmt.Errorf("%w: %q", ErrScheme, u.Scheme)
+	}
+	// Reuse the structural checks (host, port, user information); the
+	// address check is meaningless before the exceptions are known.
+	structural := Policy{AllowPrivate: true, AllowHTTP: func(string) bool { return true }}
+	if err := structural.CheckURL(u); err != nil && !errors.Is(err, ErrBlockedAddress) {
+		return Policy{}, nil, err
+	}
+	host := strings.ToLower(u.Hostname())
+	p := Policy{AllowHTTP: func(h string) bool { return strings.EqualFold(h, host) }}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		p.AllowPrefixes = []netip.Prefix{netip.PrefixFrom(addr.WithZone("").Unmap(), addr.Unmap().BitLen())}
+	} else if host == "localhost" {
+		p.AllowPrefixes = []netip.Prefix{
+			netip.MustParsePrefix("127.0.0.0/8"),
+			netip.MustParsePrefix("::1/128"),
+		}
+	}
+	return p, u, nil
 }
 
 func noRedirects(*http.Request, []*http.Request) error {
