@@ -6,6 +6,11 @@
   ],
   "modules": [
     {
+      "name": "audio",
+      "tier": "foundation",
+      "description": "Mono 16-bit PCM audio: WAV, resampling, chunking, metering and energy voice activity detection"
+    },
+    {
       "name": "claude/headless",
       "tier": "foundation",
       "description": "Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks."
