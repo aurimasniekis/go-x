@@ -55,12 +55,18 @@ if err := g.Run(ctx); err != nil { // binds, serves, drains, shuts down
 - **Logging**: the group logs only to the `slog.Logger` you give it.
   `Config.Logger` routes `net/http`'s own error log (handler panics, TLS
   handshake failures) to slog; without one, `net/http`'s default stays.
+- **TLS from files**: `NewCertReloader(certFile, keyFile)` serves a
+  certificate and key and re-reads them when their modification time or
+  size changes (checked on handshake; no goroutine) or on `Reload()`. A
+  broken replacement keeps the last good certificate and is reported once
+  to the logger and error callback. Put `r.TLSConfig()` in `Config.TLS`.
 - **Concurrency**: the zero `Group` is ready to use, safe for concurrent
   use, and runs once.
 
 Guides: [timeouts and limits](docs/timeouts.md),
 [running servers](docs/running.md) and
-[streaming and long-lived requests](docs/streaming.md).
+[streaming and long-lived requests](docs/streaming.md) and
+[TLS certificates from files](docs/tls.md).
 
 ## Stability
 
