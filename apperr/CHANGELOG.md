@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/apperr/v0.1.0...apperr/v0.2.0) (2026-12-13)
+
+
+### Features
+
+* **apperr:** bound Validation, clamp out-of-range Status and tighten docs ([#215](https://github.com/aurimasniekis/go-x/issues/215)) ([13b816a](https://github.com/aurimasniekis/go-x/commit/13b816ae6f251c63de46b4518ad4b3e0b663ec63))
+* **apperr:** match errors by code, add sentinels and reauth_required and mfa_required codes ([#230](https://github.com/aurimasniekis/go-x/issues/230)) ([ded3fc8](https://github.com/aurimasniekis/go-x/commit/ded3fc8ba253e08ba78dca52bb47face190c02b7))
+
 ## 0.1.0 (2026-12-13)
 
 
