@@ -107,6 +107,16 @@ func TestClassify(t *testing.T) {
 			kind: dialog.Known, id: dialog.IDAddDirTrust, signal: dialog.SignalKnown, choice: "yes", keys: []string{"down", "enter"},
 		},
 		{
+			name: "add-dir wrapped at a space is not the joined path", screen: replace("add-dir.txt", "/home/alice/notes", "/home/alice/my\n dir"),
+			ctx:  with(func(c *dialog.Context) { c.Dirs = []string{"/home/alice/mydir"} }),
+			kind: dialog.Unknown, id: dialog.IDAddDirTrust, signal: dialog.SignalDeclined,
+		},
+		{
+			name: "add-dir wrapped with both readings provisioned", screen: replace("add-dir.txt", "/home/alice/notes", "/home/alice/my\n dir"),
+			ctx:  with(func(c *dialog.Context) { c.Dirs = []string{"/home/alice/mydir", "/home/alice/my dir"} }),
+			kind: dialog.Known, id: dialog.IDAddDirTrust, signal: dialog.SignalKnown, choice: "yes", keys: []string{"down", "enter"},
+		},
+		{
 			name: "add-dir not provisioned", screen: replace("add-dir.txt", "/home/alice/notes", "/etc"), ctx: ctx(),
 			kind: dialog.Unknown, id: dialog.IDAddDirTrust, signal: dialog.SignalDeclined,
 		},
