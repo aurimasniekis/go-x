@@ -109,7 +109,7 @@ func (s *Server[S]) Authorize(ctx context.Context, ip string, p AuthorizeParams)
 		s.emit(ctx, Event{Type: EventRejected, IP: ip, Reason: "repeated_parameter"})
 		return "", badRequest(CodeInvalidRequest, "parameter "+p.Repeated[0]+" must not be repeated")
 	}
-	c, e := s.resolveClient(ctx, p.ClientID)
+	c, e := s.resolveClient(ctx, ip, p.ClientID)
 	if e != nil {
 		s.emit(ctx, Event{Type: EventRejected, IP: ip, Reason: string(e.Code)})
 		return "", e
@@ -159,6 +159,9 @@ func (s *Server[S]) Authorize(ctx context.Context, ip string, p AuthorizeParams)
 		Scopes: scopes, Resource: s.resource, CreatedAt: now, ExpiresAt: now.Add(s.cfg.ttls.Request),
 	}
 	if err := s.st.PutRequest(ctx, digest, req); err != nil {
+		if errors.Is(err, ErrStoreFull) {
+			return "", rateLimited(cimdBusyRetryAfter)
+		}
 		return "", internalError("put request", err)
 	}
 	s.emit(ctx, Event{Type: EventAuthorize, ClientID: c.id, IP: ip})

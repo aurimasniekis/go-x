@@ -15,6 +15,10 @@ import (
 // use and must not be copied after first use. Grant payloads are stored as
 // given (a shallow copy).
 type MemoryStore[S any] struct {
+	// MaxRequests caps live pending requests; PutRequest returns
+	// [ErrStoreFull] beyond it. Zero means 10000. Set it before first use.
+	MaxRequests int
+
 	mu       sync.Mutex
 	clients  map[string]Client
 	requests map[string]PendingRequest
@@ -22,6 +26,8 @@ type MemoryStore[S any] struct {
 	grants   map[string]Grant[S]
 	tokens   map[string]TokenRecord
 }
+
+const defaultMaxRequests = 10000
 
 // NewMemoryStore returns an empty MemoryStore.
 func NewMemoryStore[S any]() *MemoryStore[S] { return &MemoryStore[S]{} }
@@ -123,6 +129,17 @@ func (m *MemoryStore[S]) PutRequest(ctx context.Context, digest []byte, r Pendin
 		return err
 	}
 	defer m.mu.Unlock()
+	if _, ok := m.requests[string(digest)]; !ok && len(m.requests) >= cmp.Or(m.MaxRequests, defaultMaxRequests) {
+		// Expired requests make room; r.CreatedAt is the current time.
+		for k := range m.requests {
+			if m.requests[k].ExpiresAt.Before(r.CreatedAt) {
+				delete(m.requests, k)
+			}
+		}
+		if len(m.requests) >= cmp.Or(m.MaxRequests, defaultMaxRequests) {
+			return ErrStoreFull
+		}
+	}
 	m.requests[string(digest)] = cloneRequest(r)
 	return nil
 }

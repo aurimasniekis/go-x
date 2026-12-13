@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/netpolicy"
+	"github.com/aurimasniekis/go-x/ratelimit"
 )
 
 // Limits on client metadata.
@@ -26,11 +27,13 @@ const (
 	maxMetadataBytes  = 32 << 10
 	maxClientIDURLLen = 1024
 	defaultClientName = "Unnamed client"
-	metadataTimeout   = 10 * time.Second
+	metadataTimeout   = 4 * time.Second
 
 	// Metadata document cache and fetch limits.
 	cimdMaxEntries     = 256
 	cimdMaxFetches     = 8
+	cimdFetchesPerIP   = 2
+	cimdMaxNegative    = 64
 	cimdDefaultTTL     = time.Minute
 	cimdMaxTTL         = 5 * time.Minute
 	cimdNegativeTTL    = 30 * time.Second
@@ -244,7 +247,7 @@ func looksLikeURL(id string) bool {
 
 // resolveClient finds the client for an authorization request. Errors are
 // not redirectable: an unknown client cannot be trusted with a redirect.
-func (s *Server[S]) resolveClient(ctx context.Context, id string) (*resolved, *Error) {
+func (s *Server[S]) resolveClient(ctx context.Context, ip, id string) (*resolved, *Error) {
 	if id == "" {
 		return nil, badRequest(CodeInvalidRequest, "client_id is required")
 	}
@@ -258,7 +261,7 @@ func (s *Server[S]) resolveClient(ctx context.Context, id string) (*resolved, *E
 		if s.cimd == nil {
 			return nil, badRequest(CodeInvalidRequest, "unknown client")
 		}
-		c, err := s.cimd.fetch(ctx, id)
+		c, err := s.cimd.fetch(ctx, ratelimit.IPKey(ip), id)
 		if errors.Is(err, errFetchBusy) {
 			return nil, rateLimited(cimdBusyRetryAfter)
 		}
@@ -293,6 +296,7 @@ type cimdFetcher struct {
 	slots  chan struct{} // limits concurrent fetches
 
 	mu    sync.Mutex
+	perIP map[string]int // fetches in flight per requester key
 	cache map[string]cimdEntry
 }
 
@@ -306,7 +310,7 @@ type cimdEntry struct {
 func newCIMDFetcher(p netpolicy.Policy, hosts []string, now func() time.Time) *cimdFetcher {
 	return &cimdFetcher{
 		policy: p, client: p.Client(metadataTimeout), hosts: hosts, now: now,
-		slots: make(chan struct{}, cimdMaxFetches), cache: map[string]cimdEntry{},
+		slots: make(chan struct{}, cimdMaxFetches), cache: map[string]cimdEntry{}, perIP: map[string]int{},
 	}
 }
 
@@ -325,7 +329,7 @@ func cacheTTL(h http.Header) time.Duration {
 				if err != nil || n <= 0 {
 					return 0
 				}
-				ttl = time.Duration(n) * time.Second
+				ttl = time.Duration(min(n, int(cimdMaxTTL/time.Second))) * time.Second
 			}
 		}
 	}
@@ -346,15 +350,36 @@ func (f *cimdFetcher) cached(id string) (cimdEntry, bool) {
 func (f *cimdFetcher) store(id string, e cimdEntry) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.cache[id]; !ok && len(f.cache) >= cimdMaxEntries {
+	if _, ok := f.cache[id]; !ok {
 		now := f.now()
-		for k, v := range f.cache {
-			if !now.Before(v.expires) {
-				delete(f.cache, k)
+		negatives := 0
+		if len(f.cache) >= cimdMaxEntries || e.err != nil {
+			for k, v := range f.cache {
+				switch {
+				case !now.Before(v.expires):
+					delete(f.cache, k)
+				case v.err != nil:
+					negatives++
+				}
 			}
 		}
+		if e.err != nil && negatives >= cimdMaxNegative {
+			return // failures have their own small budget
+		}
 		if len(f.cache) >= cimdMaxEntries {
-			return // full of live entries: skip caching, never grow
+			if e.err != nil {
+				return
+			}
+			// A positive entry evicts a negative one, never the reverse.
+			for k, v := range f.cache {
+				if v.err != nil {
+					delete(f.cache, k)
+					break
+				}
+			}
+			if len(f.cache) >= cimdMaxEntries {
+				return // full of live positives: skip caching, never grow
+			}
 		}
 	}
 	f.cache[id] = e
@@ -395,13 +420,27 @@ type metadataDocument struct {
 // and validating it. The returned error is a *metadataError for a bad
 // document, [errFetchBusy] when too many fetches are in flight, or a
 // transport error.
-func (f *cimdFetcher) fetch(ctx context.Context, id string) (*resolved, error) {
+func (f *cimdFetcher) fetch(ctx context.Context, key, id string) (*resolved, error) {
 	if err := validMetadataClientID(id); err != nil {
 		return nil, problem(CodeInvalidRequest, "%s", err.Error())
 	}
 	if e, ok := f.cached(id); ok {
 		return e.client, e.err
 	}
+	f.mu.Lock()
+	if f.perIP[key] >= cimdFetchesPerIP {
+		f.mu.Unlock()
+		return nil, errFetchBusy
+	}
+	f.perIP[key]++
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		if f.perIP[key]--; f.perIP[key] <= 0 {
+			delete(f.perIP, key)
+		}
+		f.mu.Unlock()
+	}()
 	select {
 	case f.slots <- struct{}{}:
 		defer func() { <-f.slots }()

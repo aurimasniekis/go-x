@@ -101,7 +101,7 @@ several processes serve the endpoints.
 
 ## Housekeeping
 
-Call `srv.Purge(ctx)` periodically (hourly is plenty). It deletes expired
+Schedule `srv.Purge(ctx)` (for example with a ticker goroutine; hourly is plenty) so abandoned authorization requests do not pile up. It deletes expired
 requests, codes, tokens and grants, keeping them a day past expiry so that
 replays are still recognized. Expired records are refused whether or not they
 have been purged.

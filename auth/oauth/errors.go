@@ -32,6 +32,10 @@ var (
 	// ErrNotFound is returned by a [Store] for a record that does not
 	// exist, and by [Server.RevokeGrant] for a grant the user does not own.
 	ErrNotFound = errors.New("oauth: not found")
+
+	// ErrStoreFull is returned by [Store.PutRequest] when the store holds too
+	// many live pending requests. The server answers with a retryable 429.
+	ErrStoreFull = errors.New("oauth: too many pending requests")
 	// ErrInvalidToken is the only error [Server.Authenticate] returns for
 	// a bearer token that must be refused: malformed, unknown, expired,
 	// revoked, of the wrong kind or for another resource. Store failures

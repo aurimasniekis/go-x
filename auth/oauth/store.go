@@ -143,6 +143,8 @@ type Store[S any] interface {
 	EvictOldestUnused(ctx context.Context, n int) error
 
 	// PutRequest stores a pending request under the digest of its handle.
+	// A store that bounds its live pending requests returns an error
+	// wrapping [ErrStoreFull] beyond the bound; the server answers 429.
 	PutRequest(ctx context.Context, digest []byte, r PendingRequest) error
 	// Request returns the pending request without removing it.
 	Request(ctx context.Context, digest []byte) (PendingRequest, error)

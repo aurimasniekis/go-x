@@ -2,6 +2,7 @@ package oauth_test
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -311,7 +312,7 @@ func TestMetadataDocumentConcurrentFetchCap(t *testing.T) {
 	for i := range inflight {
 		wg.Go(func() {
 			id := ms.URL + "/slow" + string(rune('a'+i)) + ".json"
-			e.srv.Authorize(t.Context(), testIP, e.params(id, testRedirect)) //nolint:errcheck // the document does not exist; only the slot matters
+			e.srv.Authorize(t.Context(), "198.51.100."+string(rune('1'+i/2)), e.params(id, testRedirect)) //nolint:errcheck // the document does not exist; only the slot matters
 		})
 	}
 	for range inflight {
@@ -323,4 +324,84 @@ func TestMetadataDocumentConcurrentFetchCap(t *testing.T) {
 	}
 	close(ms.gate)
 	wg.Wait()
+}
+
+func TestMetadataFetchesInFlightPerAddress(t *testing.T) {
+	t.Parallel()
+	ms := newMetadataServer(t)
+	ms.gate, ms.entered = make(chan struct{}), make(chan struct{}, 64)
+	e := newEnv(t, oauth.WithMetadataDocuments(ms.policy()))
+	var wg sync.WaitGroup
+	for i := range 2 {
+		wg.Go(func() {
+			e.srv.Authorize(t.Context(), testIP, e.params(ms.URL+"/slow"+string(rune('a'+i))+".json", testRedirect)) //nolint:errcheck // only the slot matters
+		})
+	}
+	for range 2 {
+		<-ms.entered
+	}
+	// The same address is out of fetches, though 6 slots are free...
+	_, oerr := e.srv.Authorize(t.Context(), testIP, e.params(ms.URL+"/third.json", testRedirect))
+	if oerr == nil || oerr.Code != oauth.CodeTemporarilyUnavailable || oerr.Status != 429 {
+		t.Fatalf("third fetch from one address: %+v, want 429", oerr)
+	}
+	// ...and another address still gets a slot.
+	ms.set("/other.json", jsonDoc(`{"client_id":"`+ms.URL+`/other.json","client_name":"C","redirect_uris":["`+testRedirect+`"]}`))
+	done := make(chan *oauth.Error, 1)
+	go func() {
+		_, oerr := e.srv.Authorize(t.Context(), "198.51.100.77", e.params(ms.URL+"/other.json", testRedirect))
+		done <- oerr
+	}()
+	<-ms.entered
+	close(ms.gate)
+	if oerr := <-done; oerr != nil {
+		t.Fatalf("other address: %v", oerr)
+	}
+	wg.Wait()
+}
+
+func TestMetadataJunkDoesNotEvictCachedClients(t *testing.T) {
+	t.Parallel()
+	ms := newMetadataServer(t)
+	e := newEnv(t, oauth.WithMetadataDocuments(ms.policy()))
+	id := ms.URL + "/good.json"
+	ms.set("/good.json", jsonDoc(`{"client_id":"`+id+`","client_name":"C","redirect_uris":["`+testRedirect+`"]}`))
+	for i := range 300 { // more failing URLs than the whole cache holds
+		e.srv.Authorize(t.Context(), "198.51.100."+strconv.Itoa(i%250), e.params(ms.URL+"/junk"+strconv.Itoa(i)+".json", testRedirect)) //nolint:errcheck // junk
+	}
+	ms.mu.Lock()
+	before := ms.hits
+	ms.mu.Unlock()
+	for range 5 {
+		if _, oerr := e.srv.Authorize(t.Context(), testIP, e.params(id, testRedirect)); oerr != nil {
+			t.Fatal(oerr)
+		}
+	}
+	ms.mu.Lock()
+	n := ms.hits - before
+	ms.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("5 authorizations made %d fetches after junk, want 1", n)
+	}
+}
+
+func TestMemoryStoreBoundsPendingRequests(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.store.MaxRequests = 2
+	id := e.register(t)
+	for range 2 {
+		if _, oerr := e.srv.Authorize(t.Context(), testIP, e.params(id, testRedirect)); oerr != nil {
+			t.Fatal(oerr)
+		}
+	}
+	_, oerr := e.srv.Authorize(t.Context(), testIP, e.params(id, testRedirect))
+	if oerr == nil || oerr.Code != oauth.CodeTemporarilyUnavailable || oerr.Status != 429 {
+		t.Fatalf("over the bound: %+v, want 429", oerr)
+	}
+	// Expired requests make room again.
+	e.clock.Advance(11 * time.Minute)
+	if _, oerr := e.srv.Authorize(t.Context(), testIP, e.params(id, testRedirect)); oerr != nil {
+		t.Fatalf("after expiry: %v", oerr)
+	}
 }
