@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +49,13 @@ e = some(where (p.eft == allow))
 [matchers]
 m = (g(r.sub, p.sub, r.dom) || g(r.sub, p.sub, "*")) && (p.obj == "*" || r.obj == p.obj) && (p.act == "*" || r.act == p.act)
 `
+
+// subjectPrefix and rolePrefix keep subjects and roles in separate namespaces inside Casbin, so a subject
+// whose ID equals a role name never holds that role and role links never chain through a subject.
+const (
+	subjectPrefix = "s:"
+	rolePrefix    = "r:"
+)
 
 // syntheticPrefix starts the names of the internal roles that carry narrowed and direct grants. [Policy]
 // rejects role names that start with it, so a synthetic role never collides with a real one.
@@ -154,6 +162,7 @@ func WithLogger(l *slog.Logger) Option {
 // is answered from one immutable snapshot, so [Engine.Reload] swaps in new grants atomically: a concurrent
 // question sees the old grants or the new ones, never a mix.
 //
+// An Engine must come from [New]; the zero value denies everything and returns empty results.
 // An Engine is safe for concurrent use. Every error during evaluation is a denial.
 type Engine struct {
 	policy Policy
@@ -164,9 +173,9 @@ type Engine struct {
 	snap atomic.Pointer[casbin.Enforcer]
 }
 
-// New builds an Engine and loads the grants once. The loader may be nil: the engine then holds no grants.
+// New builds an Engine and loads the grants once, with ctx passed to the loader. The loader may be nil: the engine then holds no grants.
 // It returns [ErrInvalidPolicy] for a malformed policy and an error wrapping [ErrLoad] when loading fails.
-func New(policy Policy, loader GrantLoader, opts ...Option) (*Engine, error) {
+func New(ctx context.Context, policy Policy, loader GrantLoader, opts ...Option) (*Engine, error) {
 	if err := policy.validate(); err != nil {
 		return nil, err
 	}
@@ -174,7 +183,7 @@ func New(policy Policy, loader GrantLoader, opts ...Option) (*Engine, error) {
 	for _, o := range opts {
 		o(e)
 	}
-	if err := e.Reload(context.Background()); err != nil {
+	if err := e.Reload(ctx); err != nil {
 		return nil, err
 	}
 	return e, nil
@@ -216,7 +225,7 @@ func (e *Engine) build(grants []Grant) (*casbin.Enforcer, error) {
 	}
 	for role, perms := range e.policy.Roles {
 		for _, p := range perms {
-			if err := m.AddPolicy("p", "p", []string{string(role), p.Object, p.Action}); err != nil {
+			if err := m.AddPolicy("p", "p", []string{rolePrefix + string(role), p.Object, p.Action}); err != nil {
 				return nil, fmt.Errorf("rbac: add policy: %w", err)
 			}
 		}
@@ -231,12 +240,12 @@ func (e *Engine) build(grants []Grant) (*casbin.Enforcer, error) {
 		if perms != nil && !synthetic[name] {
 			synthetic[name] = true
 			for _, p := range perms {
-				if err := m.AddPolicy("p", "p", []string{name, p.Object, p.Action}); err != nil {
+				if err := m.AddPolicy("p", "p", []string{rolePrefix + name, p.Object, p.Action}); err != nil {
 					return nil, fmt.Errorf("rbac: add policy: %w", err)
 				}
 			}
 		}
-		if err := m.AddPolicy("g", "g", []string{g.Subject, name, g.Domain}); err != nil {
+		if err := m.AddPolicy("g", "g", []string{subjectPrefix + g.Subject, rolePrefix + name, g.Domain}); err != nil {
 			return nil, fmt.Errorf("rbac: add grant: %w", err)
 		}
 	}
@@ -277,10 +286,11 @@ func (e *Engine) resolve(g Grant) (name string, perms []Permission, err error) {
 			return "", nil, fmt.Errorf("%w: permissions are not all held by role %q", errInvalidGrant, g.Role)
 		}
 	}
+	// Quoting makes the name injective: distinct grants never share a synthetic role.
 	var b strings.Builder
-	b.WriteString(syntheticPrefix + string(g.Role))
+	b.WriteString(syntheticPrefix + strconv.Quote(string(g.Role)))
 	for _, p := range perms {
-		b.WriteString("|" + p.Object + "\x1f" + p.Action)
+		b.WriteString(" " + strconv.Quote(p.Object) + ":" + strconv.Quote(p.Action))
 	}
 	return b.String(), perms, nil
 }
@@ -303,7 +313,11 @@ func (e *Engine) Allowed(subject, domain string, perm Permission) bool {
 	if subject == "" || domain == "" || !perm.valid() {
 		return false
 	}
-	ok, err := e.snap.Load().Enforce(subject, domain, perm.Object, perm.Action)
+	enf := e.snap.Load()
+	if enf == nil {
+		return false
+	}
+	ok, err := enf.Enforce(subjectPrefix+subject, domain, perm.Object, perm.Action)
 	if err != nil {
 		e.log.Error("rbac: enforce", "subject", subject, "domain", domain, "error", err)
 		return false
@@ -328,7 +342,11 @@ func (e *Engine) AllowedAll(subjects []string, domain string, perm Permission) b
 
 // grouping returns the grant rows (subject, role, domain) of subject.
 func (e *Engine) grouping(subject string) [][]string {
-	rows, err := e.snap.Load().GetFilteredGroupingPolicy(0, subject)
+	enf := e.snap.Load()
+	if enf == nil || subject == "" { // Casbin reads "" as a wildcard
+		return nil
+	}
+	rows, err := enf.GetFilteredGroupingPolicy(0, subjectPrefix+subject)
 	if err != nil {
 		return nil
 	}
@@ -362,8 +380,8 @@ func (e *Engine) Domains(subject string) []string {
 func (e *Engine) RolesIn(subject, domain string) []Role {
 	var out []Role
 	for _, r := range e.grouping(subject) {
-		role := Role(r[1])
-		if (r[2] == domain || r[2] == Global) && !strings.HasPrefix(r[1], syntheticPrefix) && !slices.Contains(out, role) {
+		role := Role(strings.TrimPrefix(r[1], rolePrefix))
+		if (r[2] == domain || r[2] == Global) && !strings.HasPrefix(string(role), syntheticPrefix) && !slices.Contains(out, role) {
 			out = append(out, role)
 		}
 	}
@@ -399,6 +417,9 @@ func (e *Engine) RolePermissions(role Role) []Permission {
 func (e *Engine) Permissions(subject, domain string) []Permission {
 	var out []Permission
 	enf := e.snap.Load()
+	if enf == nil {
+		return nil
+	}
 	for _, r := range e.grouping(subject) {
 		if r[2] != domain && r[2] != Global {
 			continue

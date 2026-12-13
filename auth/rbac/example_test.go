@@ -30,7 +30,7 @@ func ExampleNew() {
 		{Subject: "alice", Role: "editor", Domain: "team-a"},
 		{Subject: "root", Role: "admin", Domain: rbac.Global},
 	}
-	e, err := rbac.New(examplePolicy(), grants)
+	e, err := rbac.New(context.Background(), examplePolicy(), grants)
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -49,7 +49,7 @@ func ExampleNew() {
 
 // A grant that lists permissions is narrowed to them, for example an API token limited to reading.
 func ExampleGrant() {
-	e, _ := rbac.New(examplePolicy(), exampleGrants{
+	e, _ := rbac.New(context.Background(), examplePolicy(), exampleGrants{
 		{Subject: "token", Role: "editor", Domain: "team-a", Permissions: []rbac.Permission{{Object: "doc", Action: "read"}}},
 	})
 	fmt.Println(e.Allowed("token", "team-a", rbac.Permission{Object: "doc", Action: "read"}))
@@ -62,7 +62,7 @@ func ExampleGrant() {
 // Reload picks up changed grants; a concurrent Allowed sees the old or the new grants, never a mix.
 func ExampleEngine_Reload() {
 	var grants exampleGrants
-	e, _ := rbac.New(examplePolicy(), loaderRef{&grants})
+	e, _ := rbac.New(context.Background(), examplePolicy(), loaderRef{&grants})
 	read := rbac.Permission{Object: "doc", Action: "read"}
 	fmt.Println(e.Allowed("bob", "d", read))
 	grants = append(grants, rbac.Grant{Subject: "bob", Role: "viewer", Domain: "d"})

@@ -48,7 +48,7 @@ func TestAllowed(t *testing.T) {
 		{Subject: "", Role: "admin", Domain: "d1"},
 		{Subject: "bad-perm", Domain: "d1", Permissions: []rbac.Permission{perm("", "x")}},
 	}
-	e, err := rbac.New(testPolicy(), static(grants...))
+	e, err := rbac.New(t.Context(), testPolicy(), static(grants...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestAllowed(t *testing.T) {
 
 func TestAllowedAll(t *testing.T) {
 	t.Parallel()
-	e, err := rbac.New(testPolicy(), static(
+	e, err := rbac.New(t.Context(), testPolicy(), static(
 		rbac.Grant{Subject: "user", Role: "editor", Domain: "d"},
 		rbac.Grant{Subject: "token", Role: "viewer", Domain: "d"},
 	))
@@ -122,7 +122,7 @@ func TestAllowedAll(t *testing.T) {
 
 func TestRolesAndDomains(t *testing.T) {
 	t.Parallel()
-	e, err := rbac.New(testPolicy(), static(
+	e, err := rbac.New(t.Context(), testPolicy(), static(
 		rbac.Grant{Subject: "s", Role: "viewer", Domain: "b"},
 		rbac.Grant{Subject: "s", Role: "editor", Domain: "a"},
 		rbac.Grant{Subject: "s", Role: "empty", Domain: rbac.Global},
@@ -182,7 +182,7 @@ func TestRolesAndDomains(t *testing.T) {
 
 func TestPermissions(t *testing.T) {
 	t.Parallel()
-	e, err := rbac.New(testPolicy(), static(
+	e, err := rbac.New(t.Context(), testPolicy(), static(
 		rbac.Grant{Subject: "s", Role: "editor", Domain: "d"},
 		rbac.Grant{Subject: "s", Role: "viewer", Domain: rbac.Global},
 		rbac.Grant{Subject: "s", Domain: "d", Permissions: []rbac.Permission{perm("x", "y")}},
@@ -230,7 +230,7 @@ func TestNewErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := rbac.New(tt.policy, tt.loader)
+			_, err := rbac.New(t.Context(), tt.policy, tt.loader)
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("err = %v, want %v", err, tt.want)
 			}
@@ -243,7 +243,7 @@ func TestNewErrors(t *testing.T) {
 
 func TestZeroPolicyAndNilLoader(t *testing.T) {
 	t.Parallel()
-	e, err := rbac.New(rbac.Policy{}, nil, rbac.WithLogger(nil))
+	e, err := rbac.New(t.Context(), rbac.Policy{}, nil, rbac.WithLogger(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestReload(t *testing.T) {
 		}
 		return nil, errors.New("down")
 	})
-	e, err := rbac.New(testPolicy(), loader)
+	e, err := rbac.New(t.Context(), testPolicy(), loader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func TestReloadConcurrent(t *testing.T) {
 			{Subject: "v", Role: "viewer", Domain: "d"},
 		}, nil
 	})
-	e, err := rbac.New(testPolicy(), loader)
+	e, err := rbac.New(t.Context(), testPolicy(), loader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,5 +404,107 @@ func TestPermissionString(t *testing.T) {
 	t.Parallel()
 	if got := perm("doc", "read").String(); got != "doc:read" {
 		t.Errorf("String = %q", got)
+	}
+}
+
+func TestSubjectNamedLikeRoleHoldsNothing(t *testing.T) {
+	t.Parallel()
+	e, err := rbac.New(t.Context(), testPolicy(), static(rbac.Grant{Subject: "alice", Role: "viewer", Domain: "d"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"admin", "viewer", "editor"} {
+		if e.Allowed(sub, "d", perm("doc", "write")) || e.Allowed(sub, "d", perm("doc", "read")) {
+			t.Errorf("subject %q holds a role without a grant", sub)
+		}
+		if got := e.RolesIn(sub, "d"); len(got) != 0 {
+			t.Errorf("RolesIn(%q) = %v, want none", sub, got)
+		}
+	}
+}
+
+func TestGrantToRoleNameDoesNotChain(t *testing.T) {
+	t.Parallel()
+	e, err := rbac.New(t.Context(), testPolicy(), static(
+		rbac.Grant{Subject: "alice", Role: "viewer", Domain: "d"},
+		rbac.Grant{Subject: "viewer", Role: "admin", Domain: "d"},
+		rbac.Grant{Subject: "tok", Role: "viewer", Domain: "d", Permissions: []rbac.Permission{perm("doc", "read")}},
+		rbac.Grant{Subject: "#\"viewer\" \"doc\":\"read\"", Role: "admin", Domain: "d"},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Allowed("alice", "d", perm("doc", "write")) {
+		t.Error("alice widened through a grant whose subject is a role name")
+	}
+	if e.Allowed("tok", "d", perm("doc", "write")) {
+		t.Error("narrowed grant widened through a grant whose subject is a synthetic name")
+	}
+	if !e.Allowed("alice", "d", perm("doc", "read")) || !e.Allowed("tok", "d", perm("doc", "read")) {
+		t.Error("legitimate access lost")
+	}
+}
+
+func TestEmptySubjectReadsNothing(t *testing.T) {
+	t.Parallel()
+	e, err := rbac.New(t.Context(), testPolicy(), static(rbac.Grant{Subject: "alice", Role: "admin", Domain: "d"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Domains(""); len(got) != 0 {
+		t.Errorf("Domains(\"\") = %v", got)
+	}
+	if got := e.RolesIn("", "d"); len(got) != 0 {
+		t.Errorf("RolesIn(\"\") = %v", got)
+	}
+	if got := e.Permissions("", "d"); len(got) != 0 {
+		t.Errorf("Permissions(\"\") = %v", got)
+	}
+}
+
+func TestSyntheticNamesDoNotCollide(t *testing.T) {
+	t.Parallel()
+	carol := []rbac.Permission{perm("a\x1fb|c", "d")}
+	dave := []rbac.Permission{perm("a", "b"), perm("c", "d")}
+	for _, order := range [][]string{{"carol", "dave"}, {"dave", "carol"}} {
+		var grants []rbac.Grant
+		for _, s := range order {
+			p := carol
+			if s == "dave" {
+				p = dave
+			}
+			grants = append(grants, rbac.Grant{Subject: s, Domain: "d", Permissions: p})
+		}
+		e, err := rbac.New(t.Context(), testPolicy(), static(grants...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.Allowed("dave", "d", perm("a\x1fb|c", "d")) || e.Allowed("carol", "d", perm("a", "b")) {
+			t.Errorf("order %v: permissions leaked between direct grants", order)
+		}
+		if !e.Allowed("carol", "d", perm("a\x1fb|c", "d")) || !e.Allowed("dave", "d", perm("a", "b")) {
+			t.Errorf("order %v: own permissions lost", order)
+		}
+	}
+}
+
+func TestZeroEngineDenies(t *testing.T) {
+	t.Parallel()
+	var e rbac.Engine
+	if e.Allowed("a", "d", perm("x", "y")) || e.AllowedAll([]string{"a"}, "d", perm("x", "y")) || e.HoldsRole([]string{"a"}, "d", "viewer") {
+		t.Error("zero Engine allowed")
+	}
+	if len(e.Domains("a")) != 0 || len(e.RolesIn("a", "d")) != 0 || len(e.Permissions("a", "d")) != 0 {
+		t.Error("zero Engine returned data")
+	}
+}
+
+func TestNewHonoursContext(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := rbac.New(ctx, testPolicy(), loaderFunc(func(ctx context.Context) ([]rbac.Grant, error) { return nil, ctx.Err() }))
+	if !errors.Is(err, rbac.ErrLoad) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
 	}
 }

@@ -25,7 +25,8 @@ policy := rbac.Policy{
     },
     Order: []rbac.Role{"viewer", "editor", "admin"},
 }
-e, err := rbac.New(policy, myStore) // myStore implements LoadGrants(ctx) ([]rbac.Grant, error)
+// ctx is passed to the loader; New and Reload honour its cancellation.
+e, err := rbac.New(ctx, policy, myStore) // myStore implements LoadGrants(ctx) ([]rbac.Grant, error)
 if err != nil { /* ... */ }
 
 e.Allowed("alice", "team-a", rbac.Permission{Object: "doc", Action: "write"})
