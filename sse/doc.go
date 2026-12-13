@@ -7,7 +7,8 @@
 // X-Accel-Buffering so reverse proxies do not buffer), sends the status line
 // and flushes. It uses [http.ResponseController], so wrapped response writers
 // that implement Unwrap work; if flushing is unsupported it returns
-// [ErrNoFlush] before anything is written. [Writer.Event] sends one framed
+// [ErrNoFlush]; the headers and the 200 status are already written by then, so
+// the caller can no longer send a different status. [Writer.Event] sends one framed
 // event with an optional name and id; string and []byte data are sent
 // verbatim, anything else as JSON. Multi-line data is split into one data
 // line per line. [Writer.Comment], [Writer.Retry] and [Writer.Heartbeat]

@@ -10,8 +10,9 @@ summary: Send events, keep idle streams alive, resume after a reconnect and end 
 `NewWriter` sets `Content-Type: text/event-stream`, `Cache-Control: no-store`
 and `X-Accel-Buffering: no`, writes the 200 status and flushes. It flushes
 through `http.ResponseController`, so middleware wrappers that implement
-`Unwrap` work. If nothing underneath can flush it returns `ErrNoFlush`
-without writing, so you can still answer with a normal error.
+`Unwrap` work. If nothing underneath can flush it returns `ErrNoFlush`, but the headers and
+the 200 status are already written by then, so you can no longer send a
+different status; just stop handling the request.
 
 `Event(name, id, data)` omits an empty name or id. `string` and `[]byte` data
 are sent as is, `nil` as an empty data line, other values as JSON. Line
@@ -52,6 +53,9 @@ When `Check` fails, `Run` sends `event: end` with data
 check error. Return `sse.ErrUnauthenticated` or `sse.ErrForbidden` (wrapped is
 fine) to pick the reason. Clients should not reconnect blindly after an
 `end` event: re-check the session first.
+
+Each receive on `Signal` runs a check immediately and restarts the `Every`
+interval, so a busy signal channel postpones the periodic check.
 
 ## Testing
 

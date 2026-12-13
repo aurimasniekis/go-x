@@ -18,7 +18,8 @@ import (
 // Sentinel errors. Match them with [errors.Is].
 var (
 	// ErrNoFlush is returned by [NewWriter] when the response writer cannot
-	// flush, so events would be buffered instead of streamed.
+	// flush, so events would be buffered instead of streamed. The headers and
+	// the 200 status have been written by then.
 	ErrNoFlush = errors.New("sse: response writer does not support flushing")
 	// ErrInvalidField is returned by [Writer.Event] when the event name or id
 	// contains a line break or NUL byte, which would corrupt the framing.
@@ -76,8 +77,10 @@ type Writer struct {
 // "text/event-stream", Cache-Control "no-store" and X-Accel-Buffering "no",
 // writes the 200 status and flushes the headers to the client.
 //
-// It returns [ErrNoFlush] (wrapped) before touching w when w cannot flush,
-// and [ErrInvalidOption] for a bad option.
+// It returns [ErrInvalidOption] for a bad option, before touching w. It
+// writes the headers and the 200 status before it attempts the flush, so when
+// w cannot flush it returns [ErrNoFlush] (wrapped) after the status is already
+// set: the caller cannot send a different status or error body afterwards.
 func NewWriter(w http.ResponseWriter, opts ...WriterOption) (*Writer, error) {
 	sw := &Writer{w: w, rc: http.NewResponseController(w), clk: clock.System()}
 	for _, o := range opts {
@@ -211,9 +214,11 @@ type Guard struct {
 	Check func(ctx context.Context) error
 	// Signal triggers an immediate re-check for every receive, for example
 	// when a revocation committed. A closed channel is ignored. Nil disables.
+	// Each receive restarts the Every interval.
 	Signal <-chan struct{}
 	// Every is the periodic re-check interval, measured on the writer's
-	// clock. Zero or negative disables periodic checks.
+	// clock, restarted after every signal receive. Zero or negative disables
+	// periodic checks.
 	Every time.Duration
 }
 
