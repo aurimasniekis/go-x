@@ -17,7 +17,9 @@
 /claude/headless/ @aurimasniekis
 /claude/hooks/ @aurimasniekis
 /claude/settings/ @aurimasniekis
+/claude/transcript/ @aurimasniekis
 /clock/ @aurimasniekis
+/config/ @aurimasniekis
 /health/ @aurimasniekis
 /herdr/core/ @aurimasniekis
 /hostexec/ @aurimasniekis

@@ -99,8 +99,14 @@
     "claude/settings": {
       "component": "claude/settings"
     },
+    "claude/transcript": {
+      "component": "claude/transcript"
+    },
     "clock": {
       "component": "clock"
+    },
+    "config": {
+      "component": "config"
     },
     "health": {
       "component": "health"

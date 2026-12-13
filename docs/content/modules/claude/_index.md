@@ -10,3 +10,4 @@ summary: "Modules under claude/."
 | [claude/headless](headless/_index.md) | foundation | Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks. |
 | [claude/hooks](hooks/_index.md) | foundation | Hooks, status line and MCP relay for interactive Claude Code sessions: typed hook I/O and a token-authenticated socket between the supervising process and the commands Claude runs. |
 | [claude/settings](settings/_index.md) | foundation | Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters. |
+| [claude/transcript](transcript/_index.md) | foundation | Find and scan Claude Code session transcripts incrementally: typed records, token usage and cost, and usage-limit detection. |

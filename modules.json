@@ -66,9 +66,19 @@
       "description": "Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters."
     },
     {
+      "name": "claude/transcript",
+      "tier": "foundation",
+      "description": "Find and scan Claude Code session transcripts incrementally: typed records, token usage and cost, and usage-limit detection."
+    },
+    {
       "name": "clock",
       "tier": "foundation",
       "description": "Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns."
+    },
+    {
+      "name": "config",
+      "tier": "feature",
+      "description": "Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources."
     },
     {
       "name": "health",
