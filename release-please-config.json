@@ -93,6 +93,9 @@
     "claude/headless": {
       "component": "claude/headless"
     },
+    "claude/hooks": {
+      "component": "claude/hooks"
+    },
     "claude/settings": {
       "component": "claude/settings"
     },
