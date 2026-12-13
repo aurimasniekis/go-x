@@ -17,6 +17,9 @@ runs:
       with:
         go-version: ${{ inputs.go-version }}
         cache-dependency-path: "**/go.sum"
+        # Persistent runners already keep GOMODCACHE and GOCACHE in HOME. Restoring
+        # a tarball over them while sibling runners use them fails with tar errors.
+        cache: ${{ runner.environment != 'self-hosted' }}
     - id: bin-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -30,6 +33,12 @@ runs:
       # The cache restores old modification times; without this, make would
       # rebuild every binary because the fresh checkout looks newer.
       run: touch .bin/*
+    - name: Isolate the linter cache on persistent runners
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      # Runners on one machine share HOME; a private linter cache per job avoids
+      # concurrent writers. Go's own caches are safe to share and stay warm.
+      run: echo "GOLANGCI_LINT_CACHE=$RUNNER_TEMP/golangci-lint" >> "$GITHUB_ENV"
     - name: Put the pinned tools on PATH
       shell: bash
       # gox runs pinned tools (apidiff, golangci-lint, ...) by name; make
