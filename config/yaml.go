@@ -41,7 +41,7 @@ func (l *loader) decodeYAML(name string, data []byte, root reflect.Value) {
 	if isNull(top) {
 		return
 	}
-	w := &walker{l: l, file: name, budget: 10*len(data) + 10000}
+	w := &walker{l: l, file: name, budget: 10*len(data) + 10000, active: map[*yaml.Node]bool{}}
 	w.structValue(top, root, "", true)
 }
 
@@ -59,15 +59,41 @@ func (l *loader) syntax(name string, err error) {
 	l.fail(src, "", newError(ErrSyntax, err, "invalid YAML: %s", msg))
 }
 
+// maxDepth is the deepest nesting of mappings, lists and merges the walker
+// follows. Real configuration is a few levels deep; the limit keeps a
+// crafted file (an alias that contains itself) from exhausting the stack.
+const maxDepth = 100
+
 // walker decodes YAML nodes into values strictly. budget bounds the nodes
 // it visits, so aliases and merge keys cannot make it expand a small file
-// exponentially.
+// exponentially; depth and active bound its recursion.
 type walker struct {
 	l       *loader
 	file    string
 	budget  int
 	stopped bool
+	depth   int
+	// active holds the mappings whose merge keys are being expanded, to
+	// refuse a mapping that merges itself.
+	active map[*yaml.Node]bool
 }
+
+// enter descends one level and reports whether decoding goes on. Callers
+// that get true must call leave.
+func (w *walker) enter(n *yaml.Node) bool {
+	if w.stopped {
+		return false
+	}
+	if w.depth >= maxDepth {
+		w.stopped = true
+		w.fail(n, "", newError(ErrSyntax, nil, "the document is nested too deeply (more than %d levels; an alias may contain itself)", maxDepth))
+		return false
+	}
+	w.depth++
+	return true
+}
+
+func (w *walker) leave() { w.depth-- }
 
 // step spends one unit of the budget and reports whether decoding goes on.
 func (w *walker) step(n *yaml.Node) bool {
@@ -136,13 +162,20 @@ type pair struct{ k, v *yaml.Node }
 // merged first), then the mapping's own pairs.
 func (w *walker) pairs(n *yaml.Node, key string) ([]pair, bool) {
 	n = resolve(n)
-	if !w.step(n) {
+	if !w.step(n) || !w.enter(n) {
 		return nil, false
 	}
+	defer w.leave()
 	if n.Kind != yaml.MappingNode {
 		w.fail(n, key, invalidf("expected a mapping, got %s", describe(n)))
 		return nil, false
 	}
+	if w.active[n] {
+		w.fail(n, key, newError(ErrSyntax, nil, "a mapping merges itself (<<) through an alias"))
+		return nil, false
+	}
+	w.active[n] = true
+	defer delete(w.active, n)
 	var merged [][]pair
 	var own []pair
 	ok := true
@@ -180,11 +213,27 @@ func (w *walker) pairs(n *yaml.Node, key string) ([]pair, bool) {
 			merged = append(merged, p)
 		}
 	}
-	var out []pair
+	var all []pair
 	for _, m := range slices.Backward(merged) {
-		out = append(out, m...)
+		all = append(all, m...)
 	}
-	return append(out, own...), ok
+	all = append(all, own...)
+	// Merging is shallow, as in YAML: the last pair for a key replaces the
+	// earlier ones whole, so a shadowed value is neither decoded nor merged
+	// into the value that shadows it.
+	last := make(map[string]int, len(all))
+	for i, p := range all {
+		if p.k.Kind == yaml.ScalarNode {
+			last[p.k.Value] = i
+		}
+	}
+	out := all[:0:0]
+	for i, p := range all {
+		if p.k.Kind != yaml.ScalarNode || last[p.k.Value] == i {
+			out = append(out, p)
+		}
+	}
+	return out, ok
 }
 
 // structValue decodes a mapping into struct v. When top is set, v is a
@@ -240,9 +289,10 @@ func (w *walker) structValue(n *yaml.Node, v reflect.Value, prefix string, top b
 // inside a list or map), whose secret references wait for the other layers.
 func (w *walker) value(n *yaml.Node, v reflect.Value, key string, direct bool) bool {
 	n = resolve(n)
-	if !w.step(n) {
+	if !w.step(n) || !w.enter(n) {
 		return false
 	}
+	defer w.leave()
 	t := v.Type()
 	switch {
 	case isSecret(t):

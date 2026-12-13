@@ -1,0 +1,19 @@
+// Package oauthtest checks implementations of [oauth.Store] against the
+// contract the authorization server relies on. Applications that keep OAuth
+// records in their own database run [Run] from a test to verify that store:
+//
+//	func TestStore(t *testing.T) {
+//		oauthtest.Run(t, func(t *testing.T) oauth.Store[Scope] {
+//			return newTestStore(t) // an empty store, e.g. on a fresh schema
+//		}, func(i int) Scope { return Scope{Project: fmt.Sprint("p", i)} })
+//	}
+//
+// Run covers every Store method: round trips of all fields (including zero
+// times), ErrNotFound, the atomic take of pending requests and codes, replay
+// detection on codes, single use of refresh tokens, idempotent revocation,
+// grant listing and the eviction and purge rules. It uses whole-second
+// times in UTC, so stores may truncate finer precision.
+//
+// The package has no state; Run may be called from parallel tests whose
+// stores are independent.
+package oauthtest

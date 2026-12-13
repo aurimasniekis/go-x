@@ -15,5 +15,8 @@ func SetOnRetry(db *DB, fn func(name string, attempt int, err error)) { db.onRet
 // SetSleep replaces the backoff sleep.
 func SetSleep(db *DB, fn func(ctx context.Context, d time.Duration) error) { db.sleep = fn }
 
+// SetCloseWait replaces the time Close waits for running transactions.
+func SetCloseWait(db *DB, d time.Duration) { db.closeWait = d }
+
 // RetryDelay exposes the backoff schedule.
 func RetryDelay(attempt int) time.Duration { return retryDelay(attempt) }

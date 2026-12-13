@@ -399,6 +399,92 @@ func TestLoadMergeKeys(t *testing.T) {
 	}
 }
 
+func TestLoadCyclicAliases(t *testing.T) {
+	t.Parallel()
+	pad := strings.Repeat("# padding padding padding padding padding\n", 4000)
+	type kids struct {
+		Kids []kids `yaml:"kids"`
+	}
+	type withAny struct {
+		testConfig `yaml:",inline"`
+		M          map[string]any `yaml:"m"`
+		Tree       kids           `yaml:"tree"`
+	}
+	for name, doc := range map[string]string{
+		"self merge":        "m: &a\n  <<: *a\n" + pad,
+		"self merge list":   "labels: &a\n  <<: [*a]\n  x: y\n",
+		"mutual merge":      "labels: &a\n  <<: &b\n    <<: *a\n",
+		"list in itself":    "m: {x: &a [*a]}\n",
+		"recursive type":    "tree: &a {kids: [*a]}\n",
+		"recursive type x2": "tree: &a {kids: [*a, *a]}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := config.Load[withAny](testOptions(fstest.MapFS{"config.yaml": file(doc)}, nil))
+			// The yaml library itself refuses the cycle inside an any value.
+			if !errors.Is(err, config.ErrSyntax) && !errors.Is(err, config.ErrInvalidValue) {
+				t.Fatalf("error = %v, want ErrSyntax or ErrInvalidValue", err)
+			}
+		})
+	}
+}
+
+func TestLoadDeepNesting(t *testing.T) {
+	t.Parallel()
+	type kids struct {
+		Kids []kids `yaml:"kids"`
+	}
+	type deep struct {
+		Tree kids `yaml:"tree"`
+	}
+	doc := "tree: " + strings.Repeat("{kids: [", 150) + strings.Repeat("]}", 150) + "\n"
+	_, err := config.Load[deep](testOptions(fstest.MapFS{"config.yaml": file(doc)}, nil))
+	if !errors.Is(err, config.ErrSyntax) {
+		t.Fatalf("error = %v, want ErrSyntax", err)
+	}
+	wantProblem(t, err, "nested too deeply")
+	ok := "tree: " + strings.Repeat("{kids: [", 20) + strings.Repeat("]}", 20) + "\n"
+	if _, err := config.Load[deep](testOptions(fstest.MapFS{"config.yaml": file(ok)}, nil)); err != nil {
+		t.Fatalf("20 levels: %v", err)
+	}
+}
+
+func TestLoadMergeIsShallow(t *testing.T) {
+	t.Parallel()
+	type inner struct {
+		A string `yaml:"a"`
+		B string `yaml:"b"`
+	}
+	type sect struct {
+		S inner  `yaml:"s"`
+		P *inner `yaml:"p"`
+	}
+	type full struct {
+		Defs sect `yaml:"defs"`
+		Top  sect `yaml:"top"`
+	}
+	doc := "defs: &d\n  s: {a: merged, b: merged}\n  p: {a: merged, b: merged}\n" +
+		"top:\n  <<: *d\n  s: {a: own}\n  p: {a: own}\n"
+	got, err := config.Load[full](testOptions(fstest.MapFS{"config.yaml": file(doc)}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := got.Config.Top
+	if top.S != (inner{A: "own"}) || top.P == nil || *top.P != (inner{A: "own"}) {
+		t.Errorf("top = %+v, want s and p replaced whole by the own keys", top)
+	}
+	// A shadowed merged value is never decoded, so its errors do not count.
+	doc = "defs: &d {n: [not, an, int]}\ntop:\n  <<: *d\n  n: 1\n"
+	type shadow struct {
+		Defs map[string]any `yaml:"defs"`
+		Top  map[string]int `yaml:"top"`
+	}
+	got2, err := config.Load[shadow](testOptions(fstest.MapFS{"config.yaml": file(doc)}, nil))
+	if err != nil || got2.Config.Top["n"] != 1 {
+		t.Fatalf("Top = %v, err = %v", got2, err)
+	}
+}
+
 type validated struct {
 	Port int    `yaml:"port" default:"80"`
 	Mode string `yaml:"mode"`

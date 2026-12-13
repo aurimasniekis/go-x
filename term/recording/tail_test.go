@@ -125,7 +125,7 @@ func TestTail(t *testing.T) {
 		gaps       int
 		prelude    string
 	}{
-		{"window", 10, []uint64{7, 8, 9}, 122, 100, 30, 1, "\x1b[?1049h\x1b[?25l\x1b[?2004h"},
+		{"window", 11, []uint64{7, 8, 9}, 122, 100, 30, 1, "\x1b[?1049h\x1b[?25l\x1b[?2004h"},
 		{"whole recording", 0, []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9}, 0, 0, 0, 0, ""},
 		{"budget below the last record", 1, []uint64{9}, 127, 100, 30, 1, "\x1b[?1049h\x1b[?25l\x1b[?2004h"},
 		{"above the maximum", recording.MaxTailBytes + 1, []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9}, 0, 0, 0, 0, ""},
@@ -179,7 +179,7 @@ func TestTailStartsAtACharacter(t *testing.T) {
 		{
 			name:    "sequence ends in a later record",
 			recs:    []recording.Record{out("\x1b]0;long title"), out(" goes on"), out("\x07ok"), {Kind: recording.KindTrunc, Why: "quota"}},
-			budget:  12,
+			budget:  16,
 			data:    []string{"", "ok"},
 			skipped: 23,
 		},

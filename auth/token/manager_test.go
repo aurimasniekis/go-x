@@ -411,6 +411,46 @@ func TestScopeCheck(t *testing.T) {
 	e.issue(t, token.IssueInput[testScope]{Scope: testScope{Perms: []string{"admin"}}})
 }
 
+func TestScopeFailsClosedWithoutCheck(t *testing.T) {
+	t.Parallel()
+	parentScope := testScope{Perms: []string{"read"}}
+	t.Run("default refuses a different scope", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		_, parent := e.issue(t, token.IssueInput[testScope]{Scope: parentScope})
+		_, _, err := e.m.Issue(t.Context(), token.IssueInput[testScope]{ParentID: parent.ID, TTL: time.Hour, Scope: testScope{Perms: []string{"admin"}}})
+		if !errors.Is(err, token.ErrInvalidParent) {
+			t.Errorf("widened scope = %v, want ErrInvalidParent", err)
+		}
+	})
+	t.Run("default allows the same scope", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		_, parent := e.issue(t, token.IssueInput[testScope]{Scope: parentScope})
+		if _, _, err := e.m.Issue(t.Context(), token.IssueInput[testScope]{ParentID: parent.ID, TTL: time.Hour, Scope: testScope{Perms: []string{"read"}}}); err != nil {
+			t.Errorf("same scope refused: %v", err)
+		}
+	})
+	t.Run("opt-out allows any scope", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t, token.WithAnyChildScope())
+		_, parent := e.issue(t, token.IssueInput[testScope]{Scope: parentScope})
+		if _, _, err := e.m.Issue(t.Context(), token.IssueInput[testScope]{ParentID: parent.ID, TTL: time.Hour, Scope: testScope{Perms: []string{"admin"}}}); err != nil {
+			t.Errorf("opt-out refused: %v", err)
+		}
+	})
+	t.Run("check wins over opt-out", func(t *testing.T) {
+		t.Parallel()
+		deny := func(context.Context, token.Record[testScope], testScope) error { return errTest }
+		e := newEnv(t, token.WithAnyChildScope(), token.WithScopeCheck(deny))
+		_, parent := e.issue(t, token.IssueInput[testScope]{Scope: parentScope})
+		_, _, err := e.m.Issue(t.Context(), token.IssueInput[testScope]{ParentID: parent.ID, TTL: time.Hour})
+		if !errors.Is(err, errTest) {
+			t.Errorf("err = %v, want the check's error", err)
+		}
+	})
+}
+
 func TestOwnerCheck(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex

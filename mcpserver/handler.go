@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -84,7 +83,12 @@ func NewHandler(srv *mcp.Server, o HandlerOptions) http.Handler {
 		}
 		if r.Method == http.MethodPost && r.Body != nil {
 			br := bufio.NewReader(r.Body)
-			if first, ok := firstNonSpace(br); ok && first == '[' {
+			first, ok := firstNonSpace(br)
+			if !ok && br.Buffered() >= maxLeadingSpace {
+				problem(w, http.StatusBadRequest, "the request body starts with too much whitespace")
+				return
+			}
+			if ok && first == '[' {
 				problem(w, http.StatusBadRequest, "JSON-RPC batches are not supported; send one message per request")
 				return
 			}
@@ -111,14 +115,34 @@ func challengeOf(o HandlerOptions) string {
 	if realm == "" {
 		realm = "mcp"
 	}
-	c := "Bearer realm=" + strconv.Quote(realm)
+	c := "Bearer realm=" + quoted(realm)
 	if o.ResourceMetadata != "" {
-		c += ", resource_metadata=" + strconv.Quote(o.ResourceMetadata)
+		c += ", resource_metadata=" + quoted(o.ResourceMetadata)
 	}
 	if len(o.Scopes) > 0 {
-		c += ", scope=" + strconv.Quote(strings.Join(o.Scopes, " "))
+		c += ", scope=" + quoted(strings.Join(o.Scopes, " "))
 	}
 	return c
+}
+
+// quoted returns s as an RFC 9110 quoted-string: backslash and double quote
+// are escaped as quoted-pairs, other text, non-ASCII included, is kept, and
+// control characters (which could split the header) are dropped.
+func quoted(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f:
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // problem writes an RFC 9457 problem details answer.
@@ -131,21 +155,28 @@ func problem(w http.ResponseWriter, status int, detail string) {
 	})
 }
 
+// maxLeadingSpace bounds the whitespace firstNonSpace skips, so a client
+// cannot stream it endlessly before the SDK's body limit applies.
+const maxLeadingSpace = 4096
+
 // firstNonSpace returns the first byte of br that is not JSON whitespace,
-// leaving it unread. It reports false when there is none or reading fails;
-// the SDK then sees the same failure.
+// leaving it unread. It reports false when there is none within
+// maxLeadingSpace bytes or reading fails; the SDK then sees the same
+// failure. The skipped whitespace stays buffered in br, so br.Buffered()
+// reaching maxLeadingSpace tells too much of it from a read failure.
 func firstNonSpace(br *bufio.Reader) (byte, bool) {
-	for {
-		b, err := br.ReadByte()
+	for i := range maxLeadingSpace {
+		b, err := br.Peek(i + 1)
 		if err != nil {
 			return 0, false
 		}
-		switch b {
+		switch b[i] {
 		case ' ', '\t', '\r', '\n':
 			continue
 		}
-		return b, br.UnreadByte() == nil
+		return b[i], true
 	}
+	return 0, false
 }
 
 // ObserveCalls returns SDK middleware that tells o about every tools/call

@@ -35,8 +35,11 @@ const maxPurposeLen = 64
 const dataKeySize = 32
 
 // maxLoadAttempts bounds how often Reload starts over after losing a race
-// to another process that created the same keys.
-const maxLoadAttempts = 3
+// to other processes that create keys at the same time. Each lost race
+// leaves the store with the keys the winner added, so the next attempt
+// converges; 16 attempts let 8 processes that each load a new purpose at
+// once all succeed (see TestLoadConcurrentNewPurposes).
+const maxLoadAttempts = 16
 
 // Domain strings that separate the uses of key material.
 const (
@@ -180,7 +183,8 @@ type Keyring struct {
 //   - [ErrKeysMissing] when the store has a canary but no keys, or no key
 //     of a purpose the canary records (its rows were lost);
 //   - [ErrMalformed] when a stored key is invalid;
-//   - [ErrConflict] when other processes kept changing the keys;
+//   - [ErrConflict] when other processes changed the keys in every attempt;
+//     retry the Load later;
 //   - or the error of st or w.
 //
 // Load panics if st or w is nil.

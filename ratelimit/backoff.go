@@ -11,6 +11,12 @@ import (
 // such as the zero Backoff. Create one with [NewBackoff].
 var ErrNoStore = errors.New("ratelimit: backoff has no store")
 
+// ErrNoKeys is returned by [Backoff.Attempt] when it is given no keys. With
+// nothing to throttle, the attempt is refused and nothing is recorded, so a
+// caller that builds its key list dynamically fails closed rather than
+// letting every credential check through.
+var ErrNoKeys = errors.New("ratelimit: backoff has no keys")
+
 // maxCount caps the failure and pending counts a [Backoff] reads from a
 // store, far beyond the point where the delay reaches its maximum, so that
 // adding them cannot overflow.
@@ -130,6 +136,9 @@ func (b *Backoff) Blocked(ctx context.Context, keys ...string) (blocked bool, re
 // [BackoffAttempt.Succeed]. When it is not, refuse without checking and
 // report its RetryAfter.
 //
+// With no keys there is nothing to throttle: Attempt returns a refused
+// attempt and [ErrNoKeys], and records nothing.
+//
 // Attempt never returns nil. On an error from the store it withdraws what
 // it recorded and returns a refused attempt and the errors, wrapped and
 // joined, so a caller that ignores the error fails closed.
@@ -139,6 +148,9 @@ func (b *Backoff) Attempt(ctx context.Context, keys ...string) (*BackoffAttempt,
 		return a, ErrNoStore
 	}
 	keys = unique(keys)
+	if len(keys) == 0 {
+		return a, ErrNoKeys
+	}
 	now := b.clock()
 	before := b.forgetBefore(now)
 

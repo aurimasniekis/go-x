@@ -18,7 +18,7 @@ client := oidc.NewClient(oidc.NewMemoryStore(),
 provider := idp.Provider("corp")
 
 start, _ := client.Start(ctx, provider, oidc.StartInput{})
-res, err := client.Callback(ctx, provider, idp.Follow(start))
+res, err := client.Callback(ctx, provider, idp.Follow(ctx, start))
 ```
 
 `Follow` plays the browser: it requests the authorization URL and returns the

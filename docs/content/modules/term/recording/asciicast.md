@@ -65,7 +65,8 @@ missing.
 
 Asciicast output must be valid UTF-8, but terminal output arrives in
 arbitrary chunks. The exporter holds back a character split across output
-records until the next record completes it. Bytes that are not UTF-8 at all
+records until the next record completes it; a gap or trunc record (or a jump
+in sequence numbers) ends the wait, as the missing bytes cannot complete it. Bytes that are not UTF-8 at all
 become U+FFFD.
 
 ## Large recordings

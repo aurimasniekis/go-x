@@ -69,7 +69,7 @@ func (t *LimitTracker) Feed(r Record) {
 		return
 	}
 	set := func(kind string) {
-		t.limit = Limit{Kind: kind, ResetsAt: r.ResetsAt, Since: ts}
+		t.limit = Limit{Kind: kind, ResetsAt: cloneTime(r.ResetsAt), Since: ts}
 		t.active = true
 	}
 	if t.Classify != nil {
@@ -126,7 +126,7 @@ func (t *LimitTracker) Limit() (Limit, bool) {
 	if !t.active {
 		return Limit{}, false
 	}
-	return t.limit, true
+	return cloneLimit(t.limit), true
 }
 
 // LimitState is the persistable state of a [LimitTracker]: the limit in
@@ -141,15 +141,28 @@ type LimitState struct {
 
 // State returns the current state of the tracker.
 func (t *LimitTracker) State() LimitState {
-	return LimitState{Active: t.active, Limit: t.limit}
+	return LimitState{Active: t.active, Limit: cloneLimit(t.limit)}
 }
 
 // Restore replaces the state of the tracker, for example with one saved
 // by [LimitTracker.State]. NotBefore and Classify are not part of the
 // state and stay as they are.
 func (t *LimitTracker) Restore(s LimitState) {
-	t.active, t.limit = s.Active, s.Limit
+	t.active, t.limit = s.Active, cloneLimit(s.Limit)
 	if !s.Active {
 		t.limit = Limit{}
 	}
+}
+
+func cloneTime(p *time.Time) *time.Time {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneLimit(l Limit) Limit {
+	l.ResetsAt = cloneTime(l.ResetsAt)
+	return l
 }

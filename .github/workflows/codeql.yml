@@ -19,11 +19,8 @@ env:
 jobs:
   analyze:
     name: analyze (${{ matrix.language }})
-    runs-on: >-
-      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
-      (github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository))
-      && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
+    # Always GitHub-hosted: on self-hosted runners the Go analysis runs out of memory.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read

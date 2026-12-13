@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/aurimasniekis/go-x/hostexec/internal/tarfs"
 )
@@ -90,6 +91,41 @@ func TestWalkRejects(t *testing.T) {
 	}
 	if _, err := tarfs.RootMode(fstest.MapFS{".": {Data: []byte("file")}}); !errors.Is(err, tarfs.ErrType) {
 		t.Errorf("file root: %v", err)
+	}
+}
+
+// hostile lists one entry with a name no honest fs.FS has.
+type hostile struct {
+	fstest.MapFS
+	name string
+}
+
+func (h hostile) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name != "." {
+		return h.MapFS.ReadDir(name)
+	}
+	return []fs.DirEntry{fs.FileInfoToDirEntry(fakeInfo(h.name))}, nil
+}
+
+type fakeInfo string
+
+func (n fakeInfo) Name() string     { return string(n) }
+func (fakeInfo) Size() int64        { return 1 }
+func (fakeInfo) Mode() fs.FileMode  { return 0o644 }
+func (fakeInfo) ModTime() time.Time { return time.Time{} }
+func (fakeInfo) IsDir() bool        { return false }
+func (fakeInfo) Sys() any           { return nil }
+
+func TestWalkHostileNames(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"../evil", "a/b", "..", "/abs"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := tarfs.Walk(hostile{MapFS: fstest.MapFS{"ok": {}}, name: name}, func(tarfs.Entry) error { return nil })
+			if !errors.Is(err, tarfs.ErrName) {
+				t.Errorf("Walk = %v, want ErrName", err)
+			}
+		})
 	}
 }
 

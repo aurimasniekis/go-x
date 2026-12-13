@@ -93,7 +93,9 @@ guide).
 
 A recording of a long session can be large, and replaying it from the
 start to show the current screen is slow. `Tail` reads the recording once
-and keeps only the records at its end whose output fits a budget:
+and keeps only the records at its end whose size (output bytes, plus the
+text of labels, reasons and meta) fits a budget. It decompresses the whole
+recording on every call, so cache the result when many viewers join at once:
 
 ```go
 tail, err := recording.Tail(os.DirFS(dir), 256<<10)

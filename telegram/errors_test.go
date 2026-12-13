@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -174,11 +175,16 @@ func TestLongDescription(t *testing.T) {
 	}}
 	_, err := newClient(t, rt).GetMe(t.Context())
 	e, ok := errors.AsType[*telegram.Error](err)
-	if !ok || len(e.Description) > 300 || !strings.HasSuffix(e.Description, "...") {
+	if !ok || !strings.HasSuffix(e.Description, "...") {
 		t.Fatalf("err = %v", err)
 	}
-	if !strings.HasPrefix(e.Description, strings.Repeat("ä", 128)+"...") {
-		t.Fatalf("description cut inside a rune or too early: %q", e.Description)
+	// The 256-byte bound includes the "..." marker: 126 two-byte runes
+	// (252 bytes) plus the marker, cut before a rune that would not fit.
+	if len(e.Description) > 256 {
+		t.Fatalf("description is %d bytes; want at most 256", len(e.Description))
+	}
+	if want := strings.Repeat("ä", 126) + "..."; e.Description != want {
+		t.Fatalf("description = %q; want %q", e.Description, want)
 	}
 }
 
@@ -360,6 +366,40 @@ func TestSetWebhookRedactsSecretToken(t *testing.T) {
 	assertNoSecret(t, err.Error(), secret)
 }
 
+// TestRetryAfterSaturates checks that a retry_after too large for
+// time.Duration saturates instead of overflowing into a negative wait.
+func TestRetryAfterSaturates(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		body   string
+		header string
+		want   time.Duration
+	}{
+		{name: "body huge", body: `{"ok":false,"error_code":429,"parameters":{"retry_after":10000000000}}`, want: math.MaxInt64},
+		{name: "body beyond int64 seconds", body: `{"ok":false,"error_code":429,"parameters":{"retry_after":9223372037}}`, want: math.MaxInt64},
+		{name: "body largest exact", body: `{"ok":false,"error_code":429,"parameters":{"retry_after":9223372036}}`, want: 9223372036 * time.Second},
+		{name: "header huge", body: `{"ok":false,"error_code":429}`, header: "99999999999", want: math.MaxInt64},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rt := &fakeRT{answer: func(*http.Request, []byte) (*http.Response, error) {
+				r := respond(429, tt.body)
+				if tt.header != "" {
+					r.Header.Set("Retry-After", tt.header)
+				}
+				return r, nil
+			}}
+			_, err := newClient(t, rt).GetMe(t.Context())
+			d, limited := telegram.RetryAfter(err)
+			if !limited || d != tt.want {
+				t.Fatalf("RetryAfter = %v, %v; want %v, true", d, limited, tt.want)
+			}
+		})
+	}
+}
+
 func TestIsPermanentAndRetryAfterOnOtherErrors(t *testing.T) {
 	t.Parallel()
 	for _, err := range []error{nil, errors.New("x"), context.Canceled} {
@@ -376,5 +416,19 @@ func TestIsPermanentAndRetryAfterOnOtherErrors(t *testing.T) {
 	}
 	if !telegram.IsPermanent(fmt.Errorf("x: %w", telegram.ErrTooLarge)) {
 		t.Fatal("ErrTooLarge must be permanent")
+	}
+}
+
+// TestConfigErrorsArePermanent checks that the configuration errors of New
+// are permanent, as the errors guide's table says: retrying cannot fix them.
+func TestConfigErrorsArePermanent(t *testing.T) {
+	t.Parallel()
+	_, err := telegram.New("not-a-token")
+	if !errors.Is(err, telegram.ErrInvalidToken) || !telegram.IsPermanent(err) {
+		t.Fatalf("New(bad token) = %v; want permanent ErrInvalidToken", err)
+	}
+	_, err = telegram.New(fakeToken(), telegram.WithBaseURL("http://example.com"))
+	if !errors.Is(err, telegram.ErrInvalidBaseURL) || !telegram.IsPermanent(err) {
+		t.Fatalf("New(bad base URL) = %v; want permanent ErrInvalidBaseURL", err)
 	}
 }

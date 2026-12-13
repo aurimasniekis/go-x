@@ -26,7 +26,7 @@ each, and what remains the application's job.
 | Learning why a token failed | One unwrapped `ErrInvalid` for every refusal | Return one response for all of them |
 | Garbage or huge input | Length and alphabet check before any hashing or lookup | Limit header sizes |
 | Long-lived credentials | Max 366 days, default 30; "never expires" off by default | Remind owners before expiry |
-| Child token escalating | Children cannot change owner, outlive or widen the parent's CIDRs; revoked with it | Scope narrowing via `WithScopeCheck` |
+| Child token escalating | Children cannot change owner, outlive or widen the parent's CIDRs; revoked with it; children keep the parent's scope unless `WithScopeCheck` (narrowing rule) or `WithAnyChildScope` (explicit opt-out) is set | Write the narrowing rule for your scope model |
 | Disabled user's tokens | `WithOwnerCheck` refuses them at every use | Implement the check |
 | Secrets in errors and events | Errors and audit events never contain tokens, digests or keys | Treat `Event.Err` (your callbacks' errors) with care |
 

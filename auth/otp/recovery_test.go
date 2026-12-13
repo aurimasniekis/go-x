@@ -139,6 +139,8 @@ func TestNormalizeRecovery(t *testing.T) {
 		{name: "display form", in: "7k3m-q9xd-2fha-8wzn", want: "7k3mq9xd2fha8wzn"},
 		{name: "upper case", in: "7K3M-Q9XD-2FHA-8WZN", want: "7k3mq9xd2fha8wzn"},
 		{name: "spaces and whitespace", in: " 7k3m q9xd\t2fha\r\n8wzn ", want: "7k3mq9xd2fha8wzn"},
+		{name: "carriage returns and line feeds", in: "7k3m\r\n7k3m\n\r", want: "7k3m7k3m"},
+		{name: "vertical tab kept", in: "7k3m\v7k3m", want: "7k3m\v7k3m"},
 		{name: "look-alikes", in: "OoIiLl", want: "001111"},
 		{name: "other characters kept", in: "ab_c!é", want: "ab_c!é"},
 		{name: "empty", in: "", want: ""},
@@ -235,6 +237,7 @@ func TestMatchRecovery(t *testing.T) {
 		{name: "empty input", code: " - ", stored: stored, wantIndex: -1},
 		{name: "no stored", code: codes[0], stored: nil, wantIndex: -1},
 		{name: "too long", code: strings.Repeat("a", otp.MaxRecoveryLength+1), stored: stored, wantIndex: -1},
+		{name: "line breaks as typed", code: "ghjk\r\nmnpq\nrstv\r\nwxyz", stored: stored, wantIndex: 1, wantOK: true},
 	}
 
 	for _, tt := range tests {
@@ -261,6 +264,8 @@ func TestMatchRecoveryDigestCalls(t *testing.T) {
 		{name: "valid input digests once", code: "abcd", digest: []byte{1}, want: 1},
 		{name: "empty input skips digest", code: "--", want: 0},
 		{name: "too long skips digest", code: strings.Repeat("a", 65), want: 0},
+		{name: "separators do not count toward the limit", code: strings.Repeat("a-", 64), digest: []byte{1}, want: 1},
+		{name: "separators past the limit still skip digest", code: strings.Repeat("a-", 64) + "a", want: 0},
 		{name: "empty digest never matches", code: "abcd", digest: []byte{}, want: 1},
 	}
 

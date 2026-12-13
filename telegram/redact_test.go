@@ -2,6 +2,7 @@ package telegram_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -89,6 +90,27 @@ func TestSetWebhookRedactsURL(t *testing.T) {
 		t.Fatal("want an error")
 	}
 	assertNoSecret(t, err.Error(), "path-secret-xyz", "querysecret")
+}
+
+// TestSetWebhookTransportErrorRedactsSecret checks that a transport error
+// whose text carries the webhook secret token does not leak it, as the
+// errors guide says.
+func TestSetWebhookTransportErrorRedactsSecret(t *testing.T) {
+	t.Parallel()
+	secret := strings.Repeat("Zz9", 12)
+	rt := &fakeRT{answer: func(*http.Request, []byte) (*http.Response, error) {
+		return nil, errors.New("tls handshake with " + secret + " failed")
+	}}
+	err := newClient(t, rt).SetWebhook(t.Context(), &telegram.SetWebhookParams{URL: "https://example.com/hook", SecretToken: secret})
+	te, ok := errors.AsType[*telegram.TransportError](err)
+	if !ok {
+		t.Fatalf("err = %T %v; want *TransportError", err, err)
+	}
+	if !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("error not redacted: %q", err.Error())
+	}
+	assertNoSecret(t, err.Error(), secret)
+	assertNoSecret(t, te.Err.Error(), secret)
 }
 
 func TestCheckSecretTokenNil(t *testing.T) {

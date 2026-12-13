@@ -8,7 +8,9 @@ description: Add, upgrade or remove a third-party or sibling dependency in a go-
 ## Third-party dependency (feature modules only)
 
 1. Check the module's tier in `modules.json`. Foundation modules take no
-   dependencies; stop and say so.
+   third-party dependencies (other foundation siblings are allowed, see
+   below); stop and say so. Prefer the shared `backoff`, `clock`, `apperr`
+   and `redact` modules over a new library or a hand-rolled copy.
 2. Prepare the justification for the pull request: what it does, why the
    standard library is not enough, maintenance health and license, and what
    it pulls in (`go mod graph`).
@@ -29,7 +31,7 @@ Require a released version only, never a pseudo-version or `replace`:
 make bump-sibling DEP=<sibling> MODULE=<module> [VERSION=vX.Y.Z]
 ```
 
-If the sibling is a feature module and `<module>` is too, add the sibling to
+A foundation module may require other foundation siblings. If the sibling is a feature module and `<module>` is too, add the sibling to
 `<module>`'s `allow` list in `modules.json`. Then `make check`.
 
 ## Pinned tool

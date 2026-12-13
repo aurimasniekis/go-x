@@ -12,6 +12,7 @@ Import the ones you need and pin each independently.
 | ------ | ---- | ----------- |
 | [apperr](apperr/_index.md) | foundation | Typed application errors with stable codes, safe messages and field errors, mapped to HTTP statuses and RFC 9457 problem+json. |
 | [audit](audit/_index.md) | foundation | Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite. |
+| [auth/oauth](auth/oauth/_index.md) | foundation | OAuth 2.1 authorization server for MCP clients: authorization code with PKCE, dynamic registration, client ID metadata documents, rotating refresh tokens, revocation and RFC 8414 and 9728 metadata. |
 | [auth/oidc](auth/oidc/_index.md) | feature | Hardened OpenID Connect relying party: discovery and key sets through netpolicy, Authorization Code with PKCE and single-use state, ID token verification, claim extraction and an in-process test IdP. |
 | [auth/otp](auth/otp/_index.md) | foundation | One-time second-factor codes: RFC 6238 TOTP with replay guard and provisioning URIs, and recovery codes matched in constant time. |
 | [auth/password](auth/password/_index.md) | feature | Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap. |
@@ -22,8 +23,10 @@ Import the ones you need and pin each independently.
 | [claude/dialog](claude/dialog/_index.md) | foundation | Recognize Claude Code's interactive dialogs in terminal screen text: classify them, and answer the known safe ones only when asked. |
 | [claude/headless](claude/headless/_index.md) | foundation | Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks. |
 | [claude/hooks](claude/hooks/_index.md) | foundation | Hooks, status line and MCP relay for interactive Claude Code sessions: typed hook I/O and a token-authenticated socket between the supervising process and the commands Claude runs. |
+| [claude/interactive](claude/interactive/_index.md) | feature | Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals. |
 | [claude/settings](claude/settings/_index.md) | foundation | Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters. |
 | [claude/transcript](claude/transcript/_index.md) | foundation | Find and scan Claude Code session transcripts incrementally: typed records, token usage and cost, and usage-limit detection. |
+| [cli](cli/_index.md) | foundation | Boring main for commands: signal-aware Main, exit codes, subcommand dispatch, version and healthcheck commands. |
 | [clock](clock/_index.md) | foundation | Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns. |
 | [config](config/_index.md) | feature | Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources. |
 | [health](health/_index.md) | foundation | Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe. |
@@ -33,6 +36,7 @@ Import the ones you need and pin each independently.
 | [httpserver](httpserver/_index.md) | foundation | Hardened http.Server defaults (every timeout, a header size cap) and a group that runs several servers with graceful shutdown. |
 | [jobs](jobs/_index.md) | feature | Durable SQL job queue with leases, deduplication, retries with backoff and panic recovery, plus a panic-safe Periodic loop. |
 | [keyring](keyring/_index.md) | foundation | Versioned AES-256-GCM sealing and HMAC keys separated by purpose: data keys wrapped by a key-encryption key, rotation, retirement and resealing over a pluggable key store. |
+| [logger](logger/_index.md) | foundation | slog setup for services: level and format parsing, correlation attributes carried in context, service identity, optional ECS keys. |
 | [mcpbridge](mcpbridge/_index.md) | feature | Serve an MCP Go SDK server in process, one JSON-RPC message at a time: in-process (sdk) MCP servers for claude/headless. |
 | [mcpserver](mcpserver/_index.md) | feature | Serve an application's own HTTP API as MCP tools with the official Go SDK: tools from OpenAPI or a registry, in-process or remote dispatch, a hardened streamable HTTP handler and stdio. |
 | [metrics](metrics/_index.md) | feature | Prometheus metrics for HTTP services: a private registry with runtime, build and readiness metrics, HTTP middleware with bounded labels, store, job, backup and health metrics, and test helpers. |

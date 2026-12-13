@@ -55,6 +55,11 @@ func TestSameSite(t *testing.T) {
 		{"v6 equal", "https://[2001:db8::1]/", "https://[2001:db8::1]/", true, true},
 		{"single label", "http://localhost:1/", "http://localhost:2/", true, true},
 		{"empty host", "https:///", "https:///", false, false},
+		{"unicode case fold", "https://mydomain.com/", "https://login.mydoma%C4%B0n.com/", false, false},
+		{"kelvin sign", "https://kelvin.example/", "https://\u212aelvin.example/", false, false},
+		{"non-ASCII host equal to itself", "https://bücher.example/", "https://bücher.example/", false, false},
+		{"non-ASCII subdomain", "https://example.com/", "https://bü.example.com/", false, false},
+		{"punycode host compares normally", "https://xn--bcher-kva.example/", "https://XN--BCHER-KVA.example/", true, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

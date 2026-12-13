@@ -320,13 +320,13 @@ func (h *Host) runOp(ctx context.Context, op, p, text string, stdin io.Reader, a
 	case script.ExitIsDir:
 		cause = syscall.EISDIR
 	default:
-		cause = toolCause(lastLine(string(ee.Stderr)), ee)
+		cause = toolCause(lastLines(string(ee.Stderr), 3), ee)
 	}
 	return nil, &fs.PathError{Op: op, Path: p, Err: cause}
 }
 
 // toolCause classifies a failure that a tool reported as msg, the last
-// line of its standard error. The scripts run the tools with LC_ALL=C, so
+// lines of its standard error. The scripts run the tools with LC_ALL=C, so
 // the C library's messages for EACCES and EPERM are in English and the
 // same on glibc, musl, BusyBox and the BSDs.
 func toolCause(msg string, ee *ExitError) error {

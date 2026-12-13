@@ -36,8 +36,9 @@ var (
 	ErrInvalidName = errors.New("token: invalid name")
 	// ErrInvalidParent means a child token cannot be issued under its
 	// parent: the parent is unknown, revoked or expired, belongs to
-	// another owner, or the child would outlive it or be usable from
-	// addresses the parent is not. Returned by [Manager.Issue].
+	// another owner, the child would outlive it, be usable from
+	// addresses the parent is not, or have a scope the manager cannot show
+	// to be within the parent's (see [WithScopeCheck]). Returned by [Manager.Issue].
 	ErrInvalidParent = errors.New("token: invalid parent")
 	// ErrNotFound means no record has the requested ID or digest. Stores
 	// return it from [Store.Get], [Store.ByDigest], [Store.Touch] and

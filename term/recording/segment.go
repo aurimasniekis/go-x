@@ -243,23 +243,25 @@ func readLine(br *bufio.Reader) ([]byte, error) {
 
 // lastRecord returns the last record of the named segments, decoding them
 // from the end until one holds a record. Each segment is passed to before
-// first.
-func lastRecord(fsys fs.FS, names []string, codecs map[string]Codec, before func(name string) error) (Record, bool, error) {
+// first. truncated is set when that segment also holds a trunc record, so
+// that a close record after it still reads as the end of a stopped
+// recording.
+func lastRecord(fsys fs.FS, names []string, codecs map[string]Codec, before func(name string) error) (last Record, truncated, found bool, err error) {
 	for _, name := range slices.Backward(names) {
 		if err := before(name); err != nil {
-			return Record{}, false, err
+			return Record{}, false, false, err
 		}
-		var last Record
-		found := false
+		truncated = false
 		if _, err := scanSegment(fsys, name, codecs, func(r Record) bool {
 			last, found = r, true
+			truncated = truncated || r.Kind == KindTrunc
 			return true
 		}); err != nil {
-			return Record{}, false, err
+			return Record{}, false, false, err
 		}
 		if found {
-			return last, true, nil
+			return last, truncated, true, nil
 		}
 	}
-	return Record{}, false, nil
+	return Record{}, false, false, nil
 }

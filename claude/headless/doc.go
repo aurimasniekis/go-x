@@ -2,8 +2,9 @@
 // speaks its stream-json protocol: one-shot runs, multi-turn sessions, the
 // control protocol, and permission, hook and in-process MCP callbacks. The
 // CLI runs on this machine, over SSH or in a container, through
-// [github.com/aurimasniekis/go-x/hostexec]. It uses the standard library
-// and hostexec only.
+// [github.com/aurimasniekis/go-x/hostexec]. It uses the standard library,
+// hostexec and the hook types of [github.com/aurimasniekis/go-x/claude/hooks]
+// only.
 //
 // # Running claude
 //

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash"
+	"log/slog"
 	"slices"
 )
 
@@ -65,6 +66,16 @@ type HMACKey struct {
 	Secret []byte
 }
 
+// Format implements [fmt.Formatter]: the secret is never printed.
+func (k HMACKey) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "session.HMACKey{Version:%d Secret:[REDACTED]}", k.Version)
+}
+
+// LogValue implements [slog.LogValuer]: the secret is never logged.
+func (k HMACKey) LogValue() slog.Value {
+	return slog.GroupValue(slog.Int("version", int(k.Version)), slog.String("secret", "[REDACTED]"))
+}
+
 // HMACHasher digests tokens with HMAC-SHA-256 under versioned keys. Its
 // digests are 33 bytes: the key version, then the MAC of the
 // length-prefixed domain and the token. Create it with [NewHMAC]; it is
@@ -74,6 +85,14 @@ type HMACHasher struct {
 	domain string
 	keys   []HMACKey
 }
+
+// Format implements [fmt.Formatter]: key material is never printed.
+func (h HMACHasher) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprint(f, "session.HMACHasher{keys:[REDACTED]}")
+}
+
+// LogValue implements [slog.LogValuer]: key material is never logged.
+func (h HMACHasher) LogValue() slog.Value { return slog.StringValue("[REDACTED]") }
 
 // NewHMAC returns a keyed [Hasher]. The first key is current: new
 // sessions are digested with it. Later keys only find sessions created

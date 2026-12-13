@@ -20,6 +20,10 @@ description: Make, mark and ship a breaking API change in a go-x module, includi
      3. commit as `feat(<module>)!: ...` with `BREAKING CHANGE:` and
         `Release-As: N.0.0` footers;
      4. run `make gen check`.
-4. Update the module README, examples and docs for the new API.
-5. Dependent sibling modules move to the new version only after it is
+4. Renames that settle repo conventions (`WithNow` to `WithClock`, a shared
+   `Option` split into per-type options, `Run` names for conformance
+   suites) belong in a breaking release: keep the old name as an alias or
+   deprecated wrapper until then.
+5. Update the module README, examples and docs for the new API.
+6. Dependent sibling modules move to the new version only after it is
    released (see the release-module skill).

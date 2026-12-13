@@ -15,7 +15,7 @@ Record a terminal's raw output durably and cheaply, read it back, give a
 late viewer a tail it can draw, fan records out to live viewers without
 slowing the recorder, and export asciicast files for asciinema players.
 The package knows bytes, sizes and gaps, not the program being recorded.
-Standard library only.
+One dependency: `github.com/klauspost/compress`, for the default zstd codec.
 
 ## Usage
 

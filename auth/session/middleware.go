@@ -23,6 +23,13 @@ type MiddlewareConfig struct {
 	// CSRFHeader is the request header that carries the CSRF token.
 	// Default: [DefaultCSRFHeader].
 	CSRFHeader string
+	// CSRFFormField is the name of an HTML form field that carries the
+	// CSRF token when the CSRFHeader is absent from the request. Only
+	// application/x-www-form-urlencoded bodies are read (the middleware
+	// calls [http.Request.ParseForm], so handlers can still read the
+	// form); multipart forms must use the header. Default: none, only
+	// the header counts.
+	CSRFFormField string
 	// OnError answers a request the middleware refuses or cannot check.
 	// err wraps [ErrCrossOrigin] or [ErrCSRF] for refused requests, and
 	// is a store error otherwise. Default: 403 Forbidden for refusals and
@@ -41,7 +48,8 @@ type MiddlewareConfig struct {
 //  3. with a cookie whose session is refused, clears the cookie and
 //     calls the next handler with no session;
 //  4. with a valid session, refuses an unsafe request whose CSRF header
-//     does not hold [Manager.CSRFToken] with [ErrCSRF];
+//     (or, without the header, form field) does not hold
+//     [Manager.CSRFToken] with [ErrCSRF];
 //  5. otherwise calls the next handler with the session in the request
 //     context ([FromContext]), its use recorded ([Manager.Authenticate]).
 //
@@ -78,7 +86,7 @@ func (m *Manager) Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handl
 				return
 			}
 			s, err := m.authenticate(r.Context(), token, func(s Session) error {
-				if unsafe && !m.VerifyCSRF(s, r.Header.Get(cfg.CSRFHeader)) {
+				if unsafe && !m.VerifyCSRF(s, csrfValue(r, &cfg)) {
 					return ErrCSRF
 				}
 				return nil
@@ -98,6 +106,18 @@ func (m *Manager) Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handl
 			next.ServeHTTP(w, r.WithContext(NewContext(r.Context(), s)))
 		})
 	}
+}
+
+// csrfValue returns the CSRF token the request carries: the header, or
+// else the form field when one is configured.
+func csrfValue(r *http.Request, cfg *MiddlewareConfig) string {
+	if v := r.Header.Get(cfg.CSRFHeader); v != "" || cfg.CSRFFormField == "" {
+		return v
+	}
+	if r.ParseForm() != nil {
+		return ""
+	}
+	return r.PostForm.Get(cfg.CSRFFormField)
 }
 
 // safeMethod reports whether method is one that must not change state.

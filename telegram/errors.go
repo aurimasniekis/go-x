@@ -160,13 +160,14 @@ func isTimeout(err error) bool {
 }
 
 // IsPermanent reports whether repeating the same request cannot succeed:
-// ErrInvalidRequest and ErrTooLarge, and an *Error with a 3xx or 4xx code
-// other than 429 (bad request, unauthorized, forbidden, not found,
-// conflict, ...). It returns false for nil, rate limits, 5xx answers,
-// transport errors and anything it does not know; retry those with a
-// backoff.
+// ErrInvalidToken and ErrInvalidBaseURL from New, ErrInvalidRequest and
+// ErrTooLarge, and an *Error with a 3xx or 4xx code other than 429 (bad
+// request, unauthorized, forbidden, not found, conflict, ...). It returns
+// false for nil, rate limits, 5xx answers, transport errors and anything it
+// does not know; retry those with a backoff.
 func IsPermanent(err error) bool {
-	if errors.Is(err, ErrInvalidRequest) || errors.Is(err, ErrTooLarge) {
+	if errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrInvalidBaseURL) ||
+		errors.Is(err, ErrInvalidRequest) || errors.Is(err, ErrTooLarge) {
 		return true
 	}
 	e, ok := errors.AsType[*Error](err)

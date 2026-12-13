@@ -100,7 +100,7 @@ For every request the middleware:
 2. loads the session from the cookie. A refused cookie is cleared and the
    request continues without a session;
 3. refuses unsafe requests that have a session but no valid CSRF token in
-   `X-CSRF-Token`;
+   `X-CSRF-Token` (or the `CSRFFormField` of a form);
 4. puts the session in the request context.
 
 Store errors are not treated as "signed out": the middleware answers
@@ -139,10 +139,16 @@ rotation). Render it into pages and send it with every unsafe request:
 </script>
 ```
 
-Plain HTML forms can carry it in a hidden field instead; check it in the
-handler with `m.VerifyCSRF(s, r.FormValue("csrf"))` and set
-`CSRFHeader` to a header your forms never send, or copy the field into
-the header in a small wrapper before the middleware.
+Plain HTML forms can carry it in a hidden field instead. Set
+`CSRFFormField` in the middleware configuration (for example
+`"csrf"`): when the `CSRFHeader` is absent, the middleware reads the token
+from that field of a `application/x-www-form-urlencoded` body, and
+handlers can still read the form afterwards. Multipart forms must send the
+header.
+
+```html
+<input type="hidden" name="csrf" value="{{ .CSRF }}">
+```
 
 ## Signing out
 
@@ -167,6 +173,10 @@ uses `m.List` and `m.RevokeID`.
 event stream should re-check its session periodically with `Validate`,
 so that it stops when the session is revoked or expires, without keeping
 the session alive by itself.
+
+## Logging
+
+Secrets stay out of logs and formatted output. `%v`, `%+v` and `%#v` never show a session's CSRF secret, and `slog` gets the same treatment through `LogValue`, which also leaves out the `Data` map. `HMACKey` and `HMACHasher` print and log `[REDACTED]` in place of their key material. Logging a session (`slog.Info("signed in", "session", s)`) is therefore safe, but log its `ID` rather than anything a browser holds.
 
 ## Cleaning up
 

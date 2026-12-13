@@ -181,6 +181,29 @@ func (cfg *containerConfig) fill(engine Engine) error {
 	return nil
 }
 
+// redactRunArgs returns args with the values of -e and --env options
+// replaced by their names, so a logged command line carries no secrets.
+func redactRunArgs(args []string) []string {
+	out := slices.Clone(args)
+	redact := func(v string) string {
+		if name, _, ok := strings.Cut(v, "="); ok {
+			return name + "=<redacted>"
+		}
+		return v
+	}
+	for i, a := range out {
+		switch {
+		case (a == "-e" || a == "--env") && i+1 < len(out):
+			out[i+1] = redact(out[i+1])
+		case strings.HasPrefix(a, "--env="):
+			out[i] = "--env=" + redact(a[len("--env="):])
+		case strings.HasPrefix(a, "-e") && len(a) > 2 && a != "--env":
+			out[i] = "-e" + redact(a[2:])
+		}
+	}
+	return out
+}
+
 func newContainerHost(engine Engine, id string, cfg containerConfig, owned bool) *Host {
 	d := &containerDriver{engine: engine, id: id, cfg: cfg, owned: owned}
 	h := &Host{cfg: cfg.common, drv: d}
@@ -239,7 +262,7 @@ func StartContainer(ctx context.Context, engine Engine, image string, opts ...St
 	}
 	args = slices.Concat(args, cfg.runArgs, []string{image, "sleep", "infinity"})
 	if l := cfg.common.logger; l != nil {
-		l.DebugContext(ctx, "hostexec: start container", slog.String("engine", engine.String()), slog.Any("args", args))
+		l.DebugContext(ctx, "hostexec: start container", slog.String("engine", engine.String()), slog.Any("args", redactRunArgs(args)))
 	}
 	out, err := cfg.engineOutput(ctx, args)
 	if err != nil {

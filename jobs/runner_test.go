@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -405,6 +406,53 @@ func TestEveryJobRunsOnceAcrossRunners(t *testing.T) {
 			t.Errorf("job %s ran %d times (known: %v)", id, n, ids[id])
 		}
 	}
+}
+
+// A statement of ReleaseOrphanedLeases that fails after another one has
+// committed must not lose the events of the one that succeeded.
+func TestReleaseOrphanedLeasesReportsFailedWhenRequeueErrors(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	spent := h.enqueue("x", "", jobs.EnqueueOptions{MaxAttempts: 1})
+	retry := h.enqueue("x", "", jobs.EnqueueOptions{MaxAttempts: 3})
+	past := start.Add(-time.Second).UnixMicro()
+	for _, id := range []string{spent, retry} {
+		if _, err := h.db.ExecContext(t.Context(),
+			"UPDATE jobs SET state = 'running', attempts = 1, lease_until = ? WHERE id = ?", past, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.db.ExecContext(t.Context(), `CREATE TRIGGER no_requeue BEFORE UPDATE ON jobs
+WHEN NEW.state = 'queued' BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
+		t.Fatal(err)
+	}
+	requeued, failed, err := h.runner.ReleaseOrphanedLeases(t.Context())
+	if err == nil || requeued != 0 || failed != 1 {
+		t.Fatalf("released = %d requeued, %d failed, %v", requeued, failed, err)
+	}
+	if e := h.expect(jobs.EventFailed); e.Job.ID != spent || e.Job.Kind != "x" {
+		t.Errorf("event = %+v", e)
+	}
+}
+
+// A handler that ends its goroutine with runtime.Goexit must free its slot.
+func TestGoexitFreesConcurrencySlot(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, jobs.WithConcurrency(1))
+	done := make(chan struct{})
+	h.register("exit", jobs.Spec{}, func(context.Context, jobs.Job) error {
+		runtime.Goexit()
+		return nil
+	})
+	h.register("ok", jobs.Spec{}, func(context.Context, jobs.Job) error {
+		close(done)
+		return nil
+	})
+	h.enqueue("exit", "", jobs.EnqueueOptions{})
+	h.run()
+	h.enqueue("ok", "", jobs.EnqueueOptions{})
+	h.runner.Wake()
+	recv(t, done)
 }
 
 func TestReleaseOrphanedLeases(t *testing.T) {

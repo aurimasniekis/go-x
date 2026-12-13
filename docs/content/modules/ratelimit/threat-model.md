@@ -56,6 +56,8 @@ address your proxy setup establishes.
 
 - The zero `Bucket` and `Window` refuse everything; the zero `Backoff`
   returns `ErrNoStore`, refuses attempts and reports blocked.
+- `Backoff.Attempt` given no keys returns `ErrNoKeys`: it refuses and
+  records nothing, so a key list that ends up empty fails closed.
 - Under a flood of new keys, untracked clients share one overflow limit
   and are likely refused until the flood stops. Tracked clients keep
   their own limits.

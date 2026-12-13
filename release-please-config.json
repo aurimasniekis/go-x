@@ -69,6 +69,9 @@
     "audit": {
       "component": "audit"
     },
+    "auth/oauth": {
+      "component": "auth/oauth"
+    },
     "auth/oidc": {
       "component": "auth/oidc"
     },
@@ -99,11 +102,17 @@
     "claude/hooks": {
       "component": "claude/hooks"
     },
+    "claude/interactive": {
+      "component": "claude/interactive"
+    },
     "claude/settings": {
       "component": "claude/settings"
     },
     "claude/transcript": {
       "component": "claude/transcript"
+    },
+    "cli": {
+      "component": "cli"
     },
     "clock": {
       "component": "clock"
@@ -131,6 +140,9 @@
     },
     "keyring": {
       "component": "keyring"
+    },
+    "logger": {
+      "component": "logger"
     },
     "mcpbridge": {
       "component": "mcpbridge"

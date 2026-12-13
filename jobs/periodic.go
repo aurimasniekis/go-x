@@ -88,6 +88,12 @@ func Periodic(ctx context.Context, name string, every time.Duration, fn func(con
 			return nil
 		case <-cfg.clock.After(every):
 		}
+		// Both channels can be ready at once; do not run fn after cancel.
+		select {
+		case <-ctx.Done():
+			return nil
+		default:
+		}
 		runOnce(ctx, name, fn, &cfg, log)
 	}
 }
@@ -100,7 +106,7 @@ func runOnce(ctx context.Context, name string, fn func(context.Context) error, c
 				err = fmt.Errorf("%w: %v", ErrPanic, v)
 				log.Error("jobs: periodic function panicked", slog.Any("panic", v), slog.String("stack", string(stack)))
 				if cfg.onPanic != nil {
-					cfg.onPanic(name, v, stack)
+					callHook(log, "OnPanic", func() { cfg.onPanic(name, v, stack) })
 				}
 			}
 		}()
@@ -113,6 +119,17 @@ func runOnce(ctx context.Context, name string, fn func(context.Context) error, c
 		log.Warn("jobs: periodic function failed", slog.Any("error", err))
 	}
 	if cfg.onError != nil {
-		cfg.onError(name, err)
+		callHook(log, "OnError", func() { cfg.onError(name, err) })
 	}
+}
+
+// callHook runs a user hook and logs a panic from it, so a faulty hook cannot
+// stop the loop.
+func callHook(log *slog.Logger, hook string, fn func()) {
+	defer func() {
+		if v := recover(); v != nil {
+			log.Error("jobs: periodic hook panicked", slog.String("hook", hook), slog.Any("panic", v), slog.String("stack", string(debug.Stack())))
+		}
+	}()
+	fn()
 }

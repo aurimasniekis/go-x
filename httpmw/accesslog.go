@@ -17,8 +17,8 @@ type Record struct {
 	Duration time.Duration
 	// Method is the request method.
 	Method string
-	// Path is the request's URL path. The query string is never recorded:
-	// it often carries tokens.
+	// Path is the request's URL path, after [AccessLogConfig.RedactPath].
+	// The query string is never recorded: it often carries tokens.
 	Path string
 	// Pattern is the http.ServeMux pattern that matched ("GET /items/{id}"),
 	// or "" (see [AccessLog]). Prefer it to Path for metric labels.
@@ -64,6 +64,13 @@ type AccessLogConfig struct {
 	// false, the plain names described at [AccessLog].
 	ECS bool
 
+	// RedactPath rewrites the URL path before it is put in the [Record],
+	// the hook and the log. Use it when path segments carry secrets, such
+	// as /reset/{token} or /invite/{code}: return the matched pattern, or
+	// the path with the secret segment masked. Default: nil, the raw path
+	// is recorded. It must be safe for concurrent use.
+	RedactPath func(path string) string
+
 	// Level picks the log level of a request. Default: [DefaultLevel].
 	// Return a level below the logger's to skip a request, such as health
 	// checks.
@@ -87,7 +94,9 @@ func DefaultLevel(rec *Record) slog.Level {
 // record). It logs the message "http request" with the attributes method,
 // path, pattern (when set), status, bytes, duration_ms, request_id (when
 // set), client_ip (when set), and panicked and hijacked (when true). It
-// never logs the query string, headers or bodies.
+// never logs the query string, headers or bodies. The path is logged as
+// requested: when segments carry secrets (reset or invite tokens), set
+// [AccessLogConfig.RedactPath].
 //
 // Put [RequestID] and [Resolver.Middleware] outside AccessLog, so the
 // record has the request ID and client address, and AccessLog directly
@@ -101,6 +110,10 @@ func AccessLog(cfg AccessLogConfig) func(http.Handler) http.Handler {
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
+	}
+	path := func(p string) string { return p }
+	if cfg.RedactPath != nil {
+		path = cfg.RedactPath
 	}
 	level := cfg.Level
 	if level == nil {
@@ -116,7 +129,7 @@ func AccessLog(cfg AccessLogConfig) func(http.Handler) http.Handler {
 					Start:     start.UTC(),
 					Duration:  now().Sub(start),
 					Method:    r.Method,
-					Path:      r.URL.Path,
+					Path:      path(r.URL.Path),
 					Pattern:   r.Pattern,
 					Status:    sw.Status(),
 					Bytes:     sw.BytesWritten(),

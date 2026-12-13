@@ -223,3 +223,19 @@ func TestNewIDWith(t *testing.T) {
 	}()
 	ulid.NewIDWith[badKind](g)
 }
+
+func TestGeneratorKeepsFrequentlyUsedMillisecond(t *testing.T) {
+	t.Parallel()
+	// A millisecond in constant use (a frozen clock) must stay tracked while
+	// many other milliseconds come and go: eviction is least recently used.
+	g := ulid.NewGenerator()
+	prev := g.NewAt(epoch2023)
+	for i := range 3 * 4096 {
+		g.NewAt(epoch2023.Add(time.Duration(i+1) * time.Millisecond))
+		next := g.NewAt(epoch2023)
+		if next.Compare(prev) <= 0 {
+			t.Fatalf("round %d: not increasing: %v then %v", i, prev, next)
+		}
+		prev = next
+	}
+}

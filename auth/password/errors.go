@@ -22,9 +22,10 @@ var (
 	// never truncated.
 	ErrTooLong = errors.New("password: too long")
 
-	// ErrInvalidCharacters reports a password that is not valid UTF-8 or
-	// contains a NUL byte. Returned by [Hasher.Normalize], [Hasher.Hash]
-	// and [Hasher.Verify].
+	// ErrInvalidCharacters reports a password that is not valid UTF-8,
+	// contains a NUL byte, or (only for [Hasher.Normalize] and
+	// [Hasher.Hash]) an unassigned Unicode code point. Verify returns it
+	// for invalid UTF-8 and NUL only.
 	ErrInvalidCharacters = errors.New("password: invalid characters")
 
 	// ErrMalformedHash reports a stored string that is not a well-formed,

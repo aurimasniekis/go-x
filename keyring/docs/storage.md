@@ -25,6 +25,9 @@ Return `keyring.ErrNotFound` and `keyring.ErrConflict` (or errors
 wrapping them): the keyring branches on them to retry concurrent starts
 and to report concurrent rotations. Copy byte slices in and out.
 
+Honor `ctx` in every method: once it is done, return an error that wraps
+`ctx.Err()` and change nothing. `keyringtest` checks this too.
+
 `ErrConflict` from `CreateKey` is what makes concurrent processes safe:
 two processes starting on an empty database both try to create version 1,
 one wins, and the other reloads and uses the winner's key. Back it with a
@@ -89,6 +92,7 @@ func TestKeyStore(t *testing.T) {
 ```
 
 The checks use whole-second timestamps, so stores may truncate times to
-microseconds. `keyring.MemoryStore` passes the same suite; use it in
+microseconds. They include calls with a canceled context, which every
+method must refuse without changing the store. `keyring.MemoryStore` passes the same suite; use it in
 tests and examples, never in production, since its keys vanish with the
 process.

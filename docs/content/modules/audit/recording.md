@@ -84,9 +84,12 @@ including nested `map[string]any` and `[]any` values (the caller's data is
 never changed, even by a filter that edits nested values in place; other
 value types are shared), runs the filter from `WithDetailsFilter`,
 and replaces details larger than `WithMaxDetailsBytes` (8 KiB by default)
-with `{"truncated":true,"bytes":N}`, so a huge payload never fails the
-action; avoid those two keys in your own details, because readers cannot tell
-them from the marker. Never put secrets, tokens or passwords in details; a filter is a
+with `{"_audit_truncated":N}` (`audit.TruncatedKey`; N is the original size), so a
+huge payload never fails the action. Details that use that key themselves are
+rejected with `ErrInvalidEvent`, so a reader can always tell the marker from
+real details. The other text fields (`Reason`, the `Actor`, `Target` and `Meta`
+fields, such as a copied `User-Agent`) are cut to 1 KiB each
+(`WithMaxFieldBytes`), and an action longer than that is invalid. Never put secrets, tokens or passwords in details; a filter is a
 safety net, not a reason to pass them:
 
 ```go

@@ -45,7 +45,8 @@
 //
 // Every type is safe for concurrent use and must not be copied after first
 // use. The zero [Bucket] and [Window] refuse every request and the zero
-// [Backoff] returns [ErrNoStore]: create them with [NewBucket],
+// [Backoff] returns [ErrNoStore] (and [Backoff.Attempt] with no keys returns
+// [ErrNoKeys]): create them with [NewBucket],
 // [NewWindow] and [NewBackoff]. The zero [MemoryStore] and [Locks] are
 // ready to use. Every type accepts [WithClock], so tests need no sleeps.
 //

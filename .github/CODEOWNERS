@@ -7,6 +7,7 @@
 
 /apperr/ @aurimasniekis
 /audit/ @aurimasniekis
+/auth/oauth/ @aurimasniekis
 /auth/oidc/ @aurimasniekis
 /auth/otp/ @aurimasniekis
 /auth/password/ @aurimasniekis
@@ -17,8 +18,10 @@
 /claude/dialog/ @aurimasniekis
 /claude/headless/ @aurimasniekis
 /claude/hooks/ @aurimasniekis
+/claude/interactive/ @aurimasniekis
 /claude/settings/ @aurimasniekis
 /claude/transcript/ @aurimasniekis
+/cli/ @aurimasniekis
 /clock/ @aurimasniekis
 /config/ @aurimasniekis
 /health/ @aurimasniekis
@@ -28,6 +31,7 @@
 /httpserver/ @aurimasniekis
 /jobs/ @aurimasniekis
 /keyring/ @aurimasniekis
+/logger/ @aurimasniekis
 /mcpbridge/ @aurimasniekis
 /mcpserver/ @aurimasniekis
 /metrics/ @aurimasniekis

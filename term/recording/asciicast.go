@@ -187,6 +187,7 @@ func (e *castEncoder) record(r Record) {
 		// receiver-quota trunc (numbered with the highest dropped seq),
 		// before or after it: one marker is enough.
 		if e.lastSeq != 0 && r.Seq > e.lastSeq+1 && r.Kind != KindGap && r.Kind != KindTrunc && e.lastKind != KindTrunc {
+			e.flushCarry() // the missing bytes cannot complete a character
 			e.event(r.T, "m", "gap")
 		}
 		e.lastSeq = max(e.lastSeq, r.Seq)
@@ -201,8 +202,10 @@ func (e *castEncoder) record(r Record) {
 			e.event(r.T, "r", strconv.Itoa(r.Cols)+"x"+strconv.Itoa(r.Rows))
 		}
 	case KindGap:
+		e.flushCarry()
 		e.event(r.T, "m", withReason("gap", r.Why))
 	case KindTrunc:
+		e.flushCarry()
 		e.event(r.T, "m", withReason("truncated", r.Why))
 	case KindMarker:
 		e.event(r.T, "m", r.Label)

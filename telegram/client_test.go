@@ -414,6 +414,36 @@ func TestLogger(t *testing.T) {
 	assertNoSecret(t, out)
 }
 
+// TestGetUpdatesTimeoutWholeSeconds checks that a fractional long-poll
+// timeout is rounded up, so it never reaches Telegram as zero (which would
+// return at once and make the poll loop spin).
+func TestGetUpdatesTimeoutWholeSeconds(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		timeout time.Duration
+		want    string
+	}{
+		{name: "whole seconds", timeout: 30 * time.Second, want: `{"timeout":30}`},
+		{name: "half second rounds up", timeout: 500 * time.Millisecond, want: `{"timeout":1}`},
+		{name: "fraction rounds up", timeout: 1500 * time.Millisecond, want: `{"timeout":2}`},
+		{name: "one nanosecond rounds up", timeout: time.Nanosecond, want: `{"timeout":1}`},
+		{name: "zero is omitted", timeout: 0, want: `{}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rt := &fakeRT{result: "[]"}
+			_, err := newClient(t, rt).GetUpdates(t.Context(), telegram.GetUpdatesParams{Timeout: tt.timeout})
+			must(t, err)
+			reqs := rt.requests()
+			if len(reqs) != 1 || !jsonEqual(t, reqs[0].Body, tt.want) {
+				t.Fatalf("requests = %+v; want one body %s", reqs, tt.want)
+			}
+		})
+	}
+}
+
 func TestConcurrentUse(t *testing.T) {
 	t.Parallel()
 	rt := &fakeRT{result: `{"message_id":1,"date":1,"chat":{"id":1,"type":"private"}}`}

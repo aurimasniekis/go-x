@@ -6,8 +6,8 @@ import "errors"
 // [errors.Is]; they arrive wrapped with details that never include tokens,
 // codes, secrets or state values.
 var (
-	// ErrInvalidProvider reports a [Provider] that fails [Provider.Validate]
-	// or whose endpoints are refused by the network policy. [Client.Start],
+	// ErrInvalidProvider reports a [Provider] that fails [Provider.Validate]. Endpoints
+	// refused by the network policy are reported as [ErrProviderUnavailable]. [Client.Start],
 	// [Client.Callback] and [Client.LogoutURL] return it.
 	ErrInvalidProvider = errors.New("oidc: invalid provider")
 

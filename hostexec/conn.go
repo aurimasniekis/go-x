@@ -35,14 +35,23 @@ type Conn struct {
 // bridge has closed it.
 func (c *Conn) Read(b []byte) (int, error) {
 	n, err := c.r.Read(b)
-	return n, err //nolint:wrapcheck // net.Conn callers compare with io.EOF and check net.Error
+	return n, closedErr(err)
 }
 
 // Write writes to the bridge's standard input.
 func (c *Conn) Write(b []byte) (int, error) {
 	<-c.w.ready
 	n, err := c.w.f.Write(b)
-	return n, err //nolint:wrapcheck // net.Conn callers check net.Error and os.ErrDeadlineExceeded
+	return n, closedErr(err)
+}
+
+// closedErr makes an error from a closed file also match [net.ErrClosed],
+// which net/http and RPC code check for, besides [os.ErrClosed].
+func closedErr(err error) error {
+	if errors.Is(err, os.ErrClosed) && !errors.Is(err, net.ErrClosed) {
+		return errors.Join(net.ErrClosed, err)
+	}
+	return err
 }
 
 // CloseWrite closes the bridge's standard input, so the far end reads

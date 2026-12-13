@@ -5,31 +5,35 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/aurimasniekis/go-x/claude/hooks"
 )
 
-// HookEvent names a point in the agent loop where hooks run. The
-// constants list the events known to this package; the CLI adds more, and
-// any name is passed through.
-type HookEvent string
+// HookEvent names a point in the agent loop where hooks run. It is an
+// alias of [hooks.HookEvent], so values are interchangeable with
+// claude/hooks. The constants list the events known to this package; the
+// CLI adds more, and any name is passed through.
+type HookEvent = hooks.HookEvent
 
-// Hook events.
+// Hook events. Those that claude/hooks also defines are re-exported from
+// it.
 const (
-	HookPreToolUse           HookEvent = "PreToolUse"
-	HookPostToolUse          HookEvent = "PostToolUse"
+	HookPreToolUse                     = hooks.HookPreToolUse
+	HookPostToolUse                    = hooks.HookPostToolUse
 	HookPostToolUseFailure   HookEvent = "PostToolUseFailure"
-	HookPermissionRequest    HookEvent = "PermissionRequest"
+	HookPermissionRequest              = hooks.HookPermissionRequest
 	HookPermissionDenied     HookEvent = "PermissionDenied"
-	HookUserPromptSubmit     HookEvent = "UserPromptSubmit"
+	HookUserPromptSubmit               = hooks.HookUserPromptSubmit
 	HookUserPromptExpansion  HookEvent = "UserPromptExpansion"
-	HookNotification         HookEvent = "Notification"
-	HookStop                 HookEvent = "Stop"
-	HookStopFailure          HookEvent = "StopFailure"
+	HookNotification                   = hooks.HookNotification
+	HookStop                           = hooks.HookStop
+	HookStopFailure                    = hooks.HookStopFailure
 	HookSubagentStart        HookEvent = "SubagentStart"
-	HookSubagentStop         HookEvent = "SubagentStop"
-	HookPreCompact           HookEvent = "PreCompact"
+	HookSubagentStop                   = hooks.HookSubagentStop
+	HookPreCompact                     = hooks.HookPreCompact
 	HookPostCompact          HookEvent = "PostCompact"
-	HookSessionStart         HookEvent = "SessionStart"
-	HookSessionEnd           HookEvent = "SessionEnd"
+	HookSessionStart                   = hooks.HookSessionStart
+	HookSessionEnd                     = hooks.HookSessionEnd
 	HookSetup                HookEvent = "Setup"
 	HookTeammateIdle         HookEvent = "TeammateIdle"
 	HookTaskCreated          HookEvent = "TaskCreated"
@@ -54,46 +58,13 @@ const (
 // hook's failure.
 type HookFunc func(ctx context.Context, in HookInput) (HookOutput, error)
 
-// HookInput is what a hook receives. The common fields are decoded; Raw
-// holds the event-specific rest.
-type HookInput struct {
-	Event          HookEvent `json:"hook_event_name"`
-	SessionID      string    `json:"session_id"`
-	TranscriptPath string    `json:"transcript_path"`
-	CWD            string    `json:"cwd"`
-	PermissionMode string    `json:"permission_mode,omitempty"`
-	// ToolName, ToolInput, ToolResponse and ToolUseID are set for the
-	// tool events.
-	ToolName     string          `json:"tool_name,omitempty"`
-	ToolInput    json.RawMessage `json:"tool_input,omitempty"`
-	ToolResponse json.RawMessage `json:"tool_response,omitempty"`
-	ToolUseID    string          `json:"tool_use_id,omitempty"`
-	// Prompt is set for UserPromptSubmit.
-	Prompt string `json:"prompt,omitempty"`
-	// AgentID and AgentType name the subagent the hook fires in.
-	AgentID   string `json:"agent_id,omitempty"`
-	AgentType string `json:"agent_type,omitempty"`
-	// Raw is the whole input.
-	Raw json.RawMessage `json:"-"`
-}
+// HookInput is what a hook receives: the common fields are decoded and
+// Raw holds the whole input. It is an alias of [hooks.HookInput].
+type HookInput = hooks.HookInput
 
 // HookOutput is a hook's answer. The zero HookOutput lets things continue
-// unchanged.
-type HookOutput struct {
-	// Continue false stops Claude after the hook; StopReason says why.
-	Continue   *bool  `json:"continue,omitempty"`
-	StopReason string `json:"stopReason,omitempty"`
-	// SuppressOutput hides the hook's output from the transcript.
-	SuppressOutput bool `json:"suppressOutput,omitempty"`
-	// Decision "block" blocks the action; Reason tells Claude why.
-	Decision string `json:"decision,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-	// SystemMessage is a warning shown to the user.
-	SystemMessage string `json:"systemMessage,omitempty"`
-	// HookSpecific is the event-specific "hookSpecificOutput" object,
-	// such as {"hookEventName":"PreToolUse","permissionDecision":"deny"}.
-	HookSpecific json.RawMessage `json:"hookSpecificOutput,omitempty"`
-}
+// unchanged. It is an alias of [hooks.HookOutput].
+type HookOutput = hooks.HookOutput
 
 // HookOption configures one hook of WithHook.
 type HookOption func(*hookRegistration)

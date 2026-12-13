@@ -239,7 +239,8 @@ func (r *Runner) Purge(ctx context.Context, olderThan time.Duration) (int64, err
 // ReleaseOrphanedLeases handles running jobs whose lease has expired, the
 // ones a crashed or stalled worker left behind: a job with attempts left is
 // queued again, due now, and one without is failed. It returns how many jobs
-// it queued and how many it failed. It reports one EventReleased per queued
+// it queued and how many it failed; if the second statement fails it returns
+// the counts of what was already done together with the error. It reports one EventReleased per queued
 // job and one EventFailed (Err: lease expired) per failed job, each with the
 // job's ID and Kind set. Run does this on every poll, so calling it is only
 // needed for a Runner that never runs, such as a cleanup command.
@@ -253,9 +254,8 @@ WHERE state = 'running' AND lease_until <= ? AND attempts >= max_attempts RETURN
 	requeuedJobs, err := r.releaseLeases(ctx, `UPDATE jobs SET state = 'queued', run_at = ?, lease_until = NULL, last_error = ?, updated_at = ?
 WHERE state = 'running' AND lease_until <= ? AND attempts < max_attempts RETURNING id, kind`, now, true)
 	failed, requeued = int64(len(failedJobs)), int64(len(requeuedJobs))
-	if err != nil {
-		return 0, failed, err
-	}
+	// The statements commit one by one, so report what the first one did
+	// even when the second one failed.
 	if requeued+failed > 0 {
 		r.log().Warn("jobs: released orphaned leases", slog.Int64("requeued", requeued), slog.Int64("failed", failed))
 	}
@@ -265,7 +265,7 @@ WHERE state = 'running' AND lease_until <= ? AND attempts < max_attempts RETURNI
 	for i := range requeuedJobs {
 		r.observe(Event{Type: EventReleased, Job: requeuedJobs[i], Err: errLeaseExpired})
 	}
-	return requeued, failed, nil
+	return requeued, failed, err
 }
 
 // releaseLeases runs one of ReleaseOrphanedLeases' statements and returns the
@@ -362,12 +362,16 @@ func (r *Runner) Run(ctx context.Context) error {
 				break fill
 			}
 			wg.Go(func() {
+				// Deferred, so a handler that ends its goroutine with
+				// runtime.Goexit still frees its slot.
+				defer func() {
+					<-sem
+					select {
+					case freed <- struct{}{}:
+					default:
+					}
+				}()
 				r.execute(hctx, handlers[job.Kind], job, isCut)
-				<-sem
-				select {
-				case freed <- struct{}{}:
-				default:
-				}
 			})
 		}
 		select {

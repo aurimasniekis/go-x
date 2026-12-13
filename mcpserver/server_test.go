@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -419,6 +421,77 @@ func TestTruncated(t *testing.T) {
 	res = call(t, cs, "create_note", map[string]any{"body": map[string]any{"title": "long enough"}})
 	if res.IsError || textOf(res) != "Done (HTTP 201). The answer was too large to return; the resource is at /api/notes/n2." {
 		t.Errorf("write = %q", textOf(res))
+	}
+}
+
+// TestResourceCredentialsRequest: a credentials function written for tool
+// calls reads req.Params; a resource read must not crash it.
+func TestResourceCredentialsRequest(t *testing.T) {
+	t.Parallel()
+	api := newNotesAPI()
+	s := newNotesServer(t, api,
+		mcpserver.WithCredentials(func(_ context.Context, req *mcp.CallToolRequest) http.Header {
+			return http.Header{"Authorization": {token}, "X-Tool": {req.Params.Name}}
+		}),
+		mcpserver.WithResource(mcpserver.Resource{URI: "notes://me", Name: "me", Path: "/me"}))
+	cs := connect(t, s.MCP())
+	if _, err := cs.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "notes://me"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := api.lastRequest().Header.Get("X-Tool"); got != "" {
+		t.Errorf("X-Tool = %q, want empty", got)
+	}
+}
+
+// TestRemoteErrorsHideArguments: a transport failure must not carry the
+// request URL, with its query and path arguments, into logs or CallInfo.
+func TestRemoteErrorsHideArguments(t *testing.T) {
+	t.Parallel()
+	const secret = "SECRET-ARG"
+	d := mcpserver.Remote("http://api.invalid", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("connection refused") // the client adds the *url.Error with the URL
+	})})
+	var logs strings.Builder
+	var info mcpserver.CallInfo
+	tools, err := mcpserver.New(&mcp.Implementation{Name: "n", Version: "v1"}, notesTools(t), d,
+		mcpserver.WithCredentials(fixedToken),
+		mcpserver.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))),
+		mcpserver.WithObserver(func(_ context.Context, c mcpserver.CallInfo) { info = c }),
+		mcpserver.WithResource(mcpserver.Resource{URI: "notes://q", Name: "q", Path: "/search", Query: url.Values{"q": {secret}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := connect(t, tools.MCP())
+	res := call(t, cs, "get_note", map[string]any{"id": secret})
+	if code := errCode(t, res); code != mcpserver.CodeUnavailable {
+		t.Fatalf("code = %q", code)
+	}
+	_, _ = cs.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "notes://q"})
+	if info.Err == nil || strings.Contains(info.Err.Error(), secret) || strings.Contains(info.Err.Error(), "api.invalid") {
+		t.Errorf("CallInfo.Err = %v", info.Err)
+	}
+	if !strings.Contains(info.Err.Error(), "connection refused") {
+		t.Errorf("CallInfo.Err lost its cause: %v", info.Err)
+	}
+	if logs.Len() == 0 || strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), "api.invalid") {
+		t.Errorf("log = %q", logs.String())
+	}
+}
+
+func TestInstructions(t *testing.T) {
+	t.Parallel()
+	cs := connect(t, newNotesServer(t, newNotesAPI(), mcpserver.WithInstructions("be careful")).MCP())
+	if got := cs.InitializeResult().Instructions; got != "be careful" {
+		t.Errorf("instructions = %q", got)
+	}
+}
+
+func TestServeStdioStopsWithContext(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := newNotesServer(t, newNotesAPI()).ServeStdio(ctx); err != nil {
+		t.Errorf("ServeStdio on a canceled context = %v, want nil", err)
 	}
 }
 

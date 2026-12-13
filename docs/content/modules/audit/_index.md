@@ -60,7 +60,9 @@ empty), the actor and metadata from the context, and writes:
   `Record` returns `ErrInvalidEvent` and no sink sees it.
 - **Details** are copied, passed through an optional filter
   (`WithDetailsFilter`, for masking secrets) and replaced by
-  `{"truncated":true,"bytes":N}` above 8 KiB (`WithMaxDetailsBytes`).
+  `{"_audit_truncated":N}` above 8 KiB (`WithMaxDetailsBytes`); the reserved
+  key is rejected in your own details. Other text fields are cut to 1 KiB
+  (`WithMaxFieldBytes`).
 - **Record or Emit**: `Record` returns write errors so an action that must
   not go unaudited can fail; `Emit` logs them and fits
   `func(context.Context, audit.Event)` hooks.
