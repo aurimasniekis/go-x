@@ -12,6 +12,11 @@
 // As with sqlitedb, the test registers the SQLite driver, usually with
 // `import _ "modernc.org/sqlite"` in a _test.go file.
 //
+// A [Template] makes the schema and seed data of a store a one-time cost: it
+// builds a database once and each test opens a copy. [CommitFault],
+// [BusyRetry] and [ReadObserver] are fault and observation seams for testing
+// the busy and failure paths of a store.
+//
 // Open is safe to call from parallel tests; each call gets its own database.
 package sqlitetest
 
@@ -77,6 +82,11 @@ func With(opts ...sqlitedb.Option) Option {
 // the database cannot be opened.
 func Open(tb testing.TB, opts ...Option) *sqlitedb.DB {
 	tb.Helper()
+	return open(tb, nil, opts)
+}
+
+func open(tb testing.TB, tpl *Template, opts []Option) *sqlitedb.DB {
+	tb.Helper()
 	c := config{name: "test.db"}
 	for _, o := range opts {
 		if o != nil {
@@ -91,7 +101,11 @@ func Open(tb testing.TB, opts ...Option) *sqlitedb.DB {
 	if limit > 0 {
 		dbOpts = append(dbOpts, sqlitedb.WithObserver(guard(tb, limit, c.exempt)))
 	}
-	db, err := sqlitedb.Open(tb.Context(), filepath.Join(tb.TempDir(), c.name), dbOpts...)
+	path := filepath.Join(tb.TempDir(), c.name)
+	if tpl != nil {
+		tpl.Seed(tb, path)
+	}
+	db, err := sqlitedb.Open(tb.Context(), path, dbOpts...)
 	if err != nil {
 		tb.Fatalf("sqlitetest: open: %v", err)
 	}

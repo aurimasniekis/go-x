@@ -30,13 +30,14 @@ type Real struct{}
 // elapsed time in-process, keep using time.Now and time.Since.
 func (Real) Now() time.Time { return time.Now().UTC() }
 
-// After waits for d on the wall clock and then sends the current UTC time on
-// the returned channel, like time.After.
-func (Real) After(d time.Duration) <-chan time.Time {
-	ch := make(chan time.Time, 1)
-	time.AfterFunc(d, func() { ch <- time.Now().UTC() })
-	return ch
-}
+// After is time.After: it waits for d on the wall clock and then sends the
+// current time on the returned channel. Because it returns the standard
+// library's channel, an abandoned call is garbage collected without waiting
+// for d to elapse, which matters in select loops that usually leave through
+// another case. The time it sends is therefore not converted: it is in the
+// local zone and carries a monotonic reading. Call UTC on it if you record
+// it; Real.Now always returns UTC.
+func (Real) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
 // Frozen is a clock whose Now always returns the same instant, At in UTC,
 // while its timers run on the wall clock. Use it where output must be stable
@@ -53,8 +54,12 @@ type Frozen struct {
 // Now returns f.At in UTC, without a monotonic clock reading.
 func (f Frozen) Now() time.Time { return f.At.UTC() }
 
-// After waits for d on the wall clock, like [Real.After], and then sends
-// f.At in UTC, the only time this clock knows.
+// After waits for d on the wall clock and then sends f.At in UTC, the only
+// time this clock knows.
+//
+// Unlike [Real.After], the timer stays reachable until d has elapsed even if
+// the caller abandons the channel, because it has to send f.At. Avoid huge
+// durations in loops that abandon the channel.
 func (f Frozen) After(d time.Duration) <-chan time.Time {
 	ch := make(chan time.Time, 1)
 	at := f.Now()

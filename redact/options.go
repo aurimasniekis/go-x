@@ -77,7 +77,8 @@ func WithoutDefaults() Option {
 // password, passwd, passphrase, secret, credential, private_key,
 // privatekey, api_key, apikey, access_key, authorization, cookie,
 // session_id, sessionid, dsn, connection_string, database_url, signing_key,
-// encryption_key, hmac_key, master_key and ssh_key. Each
+// encryption_key, hmac_key, master_key, ssh_key, auth_header, bearer and
+// card_number, refresh_tokens and access_tokens. Each
 // call returns a new slice.
 func DefaultKeys() []string {
 	return []string{
@@ -86,16 +87,17 @@ func DefaultKeys() []string {
 		"authorization", "cookie",
 		"session_id", "sessionid", "dsn", "connection_string", "database_url",
 		"signing_key", "encryption_key", "hmac_key", "master_key", "ssh_key",
+		"auth_header", "bearer", "card_number", "refresh_tokens", "access_tokens",
 	}
 }
 
 // DefaultKeySuffixes returns the built-in key suffixes (see
 // [WithKeySuffixes]): token, auth, otp, totp, pin, signature, kek, dek,
-// recovery_code and recovery_codes. Each call returns a new slice.
+// recovery_code, recovery_codes, pwd, pw, cvv and ssn. Each call returns a new slice.
 func DefaultKeySuffixes() []string {
 	return []string{
 		"token", "auth", "otp", "totp", "pin", "signature", "kek", "dek",
-		"recovery_code", "recovery_codes",
+		"recovery_code", "recovery_codes", "pwd", "pw", "cvv", "ssn",
 	}
 }
 

@@ -3,6 +3,7 @@ package recording
 import (
 	"io"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -41,6 +42,7 @@ const (
 type Option func(*config)
 
 type config struct {
+	infix     string
 	codec     Codec
 	extra     []Codec
 	maxBytes  int64
@@ -57,6 +59,7 @@ type config struct {
 
 func newConfig(opts []Option) config {
 	c := config{
+		infix:    DefaultSegmentSuffix,
 		codec:    Zstd(),
 		segBytes: DefaultSegmentBytes,
 		segAge:   DefaultSegmentAge,
@@ -81,6 +84,33 @@ func (c *config) codecs() map[string]Codec {
 		m[x.Ext()] = x
 	}
 	return m
+}
+
+// infixes returns the segment suffixes readers accept: the built-in ones,
+// then the configured one.
+func (c *config) infixes() []string {
+	out := []string{DefaultSegmentSuffix, legacySegmentSuffix}
+	if !slices.Contains(out, c.infix) {
+		out = append(out, c.infix)
+	}
+	return out
+}
+
+// WithSegmentSuffix sets the segment suffix the [Writer] puts between the
+// number and the codec suffix: segments are named "seg-NNNNNN" + suffix +
+// codec suffix ([DefaultSegmentSuffix], ".jsonl", gives
+// "seg-000001.jsonl.zst"; ".smrec" gives "seg-000001.smrec.zst", the names
+// go-spaceman recordings use). The suffix is "." followed by letters and
+// digits. Readers ([Scan], [Read], [Tail], [Open]) accept ".jsonl",
+// ".smrec" and the suffix given here, so a directory that mixes them reads
+// as one recording. Open returns an error wrapping [ErrInvalid] for an
+// unusable suffix; the empty string is ignored.
+func WithSegmentSuffix(suffix string) Option {
+	return func(c *config) {
+		if suffix != "" {
+			c.infix = suffix
+		}
+	}
 }
 
 // WithCodec sets the codec new segments are written in (default [Zstd])

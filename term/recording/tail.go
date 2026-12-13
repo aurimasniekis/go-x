@@ -261,6 +261,20 @@ func (t TailResult) Prelude() []byte {
 // [MaxTailBytes] means MaxTailBytes. Tail uses [WithCodec] like [Scan] and
 // returns the same errors.
 func Tail(fsys fs.FS, budget int64, opts ...Option) (TailResult, error) {
+	return tail(budget, func(fn func(Record) error) (Result, error) {
+		return Scan(fsys, 0, fn, opts...)
+	})
+}
+
+// TailSegments is [Tail] over the named segments opened with open, as
+// [ScanSegments] reads them: names in recording order, the same errors.
+func TailSegments(names []string, open Opener, budget int64, opts ...Option) (TailResult, error) {
+	return tail(budget, func(fn func(Record) error) (Result, error) {
+		return ScanSegments(names, open, 0, fn, opts...)
+	})
+}
+
+func tail(budget int64, scan func(func(Record) error) (Result, error)) (TailResult, error) {
 	if budget <= 0 || budget > MaxTailBytes {
 		budget = MaxTailBytes
 	}
@@ -291,7 +305,7 @@ func Tail(fsys fs.FS, budget int64, opts ...Option) (TailResult, error) {
 		case KindClose, KindMarker, KindSnap:
 		}
 	}
-	res, err := Scan(fsys, 0, func(r Record) error {
+	res, err := scan(func(r Record) error {
 		window = append(window, r)
 		inBytes += weight(r)
 		for (inBytes > budget || len(window)-head > maxTailRecords) && len(window)-head > 1 {
@@ -302,7 +316,7 @@ func Tail(fsys fs.FS, budget int64, opts ...Option) (TailResult, error) {
 			head = 0
 		}
 		return nil
-	}, opts...)
+	})
 	if err != nil {
 		return TailResult{}, err
 	}

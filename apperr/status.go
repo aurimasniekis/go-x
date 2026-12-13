@@ -27,7 +27,7 @@ func HTTPStatus(code Code) int {
 		return http.StatusPreconditionFailed
 	case CodePreconditionRequired:
 		return http.StatusPreconditionRequired
-	case CodeUnauthenticated:
+	case CodeUnauthenticated, CodeReauthRequired, CodeMFARequired:
 		return http.StatusUnauthorized
 	case CodeForbidden:
 		return http.StatusForbidden

@@ -6,16 +6,27 @@ import (
 	"strconv"
 )
 
+// MaxValidationFields is the number of problems a [Validation] keeps. Later
+// problems are counted but dropped, and [Validation.Err] ends Fields with an
+// entry saying how many were left out, so a long client-supplied list cannot
+// grow the response without bound.
+const MaxValidationFields = 100
+
 // Validation collects field problems and reports them as one [CodeInvalid]
-// error. The zero value is empty and ready to use. A Validation is not safe
-// for concurrent use.
+// error. It keeps the first [MaxValidationFields] problems. The zero value
+// is empty and ready to use. A Validation is not safe for concurrent use.
 type Validation struct {
-	fields []FieldError
+	fields  []FieldError
+	dropped int
 }
 
 // Add records a problem with field, formatting the message with
 // [fmt.Sprintf]. An empty field means the input as a whole.
 func (v *Validation) Add(field, format string, args ...any) {
+	if len(v.fields) >= MaxValidationFields {
+		v.dropped++
+		return
+	}
 	v.fields = append(v.fields, FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
 }
 
@@ -28,12 +39,14 @@ func (v *Validation) Check(ok bool, field, format string, args ...any) bool {
 	return ok
 }
 
-// Len returns the number of problems recorded so far.
-func (v *Validation) Len() int { return len(v.fields) }
+// Len returns the number of problems recorded so far, including those
+// dropped beyond [MaxValidationFields].
+func (v *Validation) Len() int { return len(v.fields) + v.dropped }
 
 // Err returns nil when no problem was recorded, and otherwise an [*Error]
 // with [CodeInvalid] and every problem in Fields, in the order they were
-// added. Its message names the first problem and counts the rest, for
+// added; past [MaxValidationFields] the last entry has no field and reads
+// "N more problems omitted". Its message names the first problem and counts the rest, for
 // example "name: is required (and 2 more problems)". Later calls to Add do
 // not change an error Err already returned.
 func (v *Validation) Err() error {
@@ -45,12 +58,16 @@ func (v *Validation) Err() error {
 	if first.Field != "" {
 		msg = first.Field + ": " + msg
 	}
-	switch n := len(v.fields) - 1; n {
+	fields := slices.Clone(v.fields)
+	if v.dropped > 0 {
+		fields = append(fields, FieldError{Message: strconv.Itoa(v.dropped) + " more problems omitted"})
+	}
+	switch n := v.Len() - 1; n {
 	case 0:
 	case 1:
 		msg += " (and 1 more problem)"
 	default:
 		msg += " (and " + strconv.Itoa(n) + " more problems)"
 	}
-	return &Error{Code: CodeInvalid, Message: msg, Fields: slices.Clone(v.fields)}
+	return &Error{Code: CodeInvalid, Message: msg, Fields: fields}
 }

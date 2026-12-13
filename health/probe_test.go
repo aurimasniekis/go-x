@@ -38,38 +38,47 @@ func TestProbe(t *testing.T) {
 		rt      roundTripper
 		want    error
 		wantMsg string
+		body    bool
 	}{
-		{"200", "http://127.0.0.1:8080/readyz", respond(200, `{"status":"ready"}`), nil, ""},
-		{"204", "http://127.0.0.1:8080/readyz", respond(204, ""), nil, ""},
+		{"200", "http://127.0.0.1:8080/readyz", respond(200, `{"status":"ready"}`), nil, "", false},
+		{"204", "http://127.0.0.1:8080/readyz", respond(204, ""), nil, "", false},
 		{
 			"503 report", "http://127.0.0.1:8080/readyz", respond(503, `{"status":"stopping","checks":[]}`), health.ErrUnhealthy,
-			"health: unhealthy: http://127.0.0.1:8080/readyz answered 503 Service Unavailable (status stopping)",
+			"health: unhealthy: http://127.0.0.1:8080/readyz answered 503 Service Unavailable (status stopping)", true,
+		},
+		{
+			"body not echoed by default", "http://127.0.0.1:8080/readyz", respond(503, "password=hunter2"), health.ErrUnhealthy,
+			"health: unhealthy: http://127.0.0.1:8080/readyz answered 503 Service Unavailable", false,
+		},
+		{
+			"json body not echoed by default", "http://127.0.0.1:8080/readyz", respond(503, `{"status":"hunter2"}`), health.ErrUnhealthy,
+			"health: unhealthy: http://127.0.0.1:8080/readyz answered 503 Service Unavailable", false,
 		},
 		{
 			"500 text", "https://svc.example.com/readyz", respond(500, "boom\n\x00\tlater"), health.ErrUnhealthy,
-			"health: unhealthy: https://svc.example.com/readyz answered 500 Internal Server Error (boom later)",
+			"health: unhealthy: https://svc.example.com/readyz answered 500 Internal Server Error (boom later)", true,
 		},
 		{
 			"302", "http://127.0.0.1/readyz", respond(302, ""), health.ErrUnhealthy,
-			"health: unhealthy: http://127.0.0.1/readyz answered 302 Found",
+			"health: unhealthy: http://127.0.0.1/readyz answered 302 Found", false,
 		},
 		{
 			"password redacted", "http://user:secret@127.0.0.1/readyz", respond(503, ""), health.ErrUnhealthy,
-			"health: unhealthy: http://user:xxxxx@127.0.0.1/readyz answered 503 Service Unavailable",
+			"health: unhealthy: http://user:xxxxx@127.0.0.1/readyz answered 503 Service Unavailable", false,
 		},
 		{
 			"query and fragment redacted", "http://127.0.0.1/readyz?token=secret#frag", respond(503, ""), health.ErrUnhealthy,
-			"health: unhealthy: http://127.0.0.1/readyz answered 503 Service Unavailable",
+			"health: unhealthy: http://127.0.0.1/readyz answered 503 Service Unavailable", false,
 		},
 		{"transport error", "http://127.0.0.1/readyz", func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("connection refused")
-		}, nil, "health: probe http://127.0.0.1/readyz: connection refused"},
-		{"no scheme", "127.0.0.1:8080/readyz", nil, health.ErrInvalidURL, ""},
-		{"ftp", "ftp://127.0.0.1/readyz", nil, health.ErrInvalidURL, ""},
-		{"no host", "http:///readyz", nil, health.ErrInvalidURL, ""},
-		{"unparsable", "http://[::1/readyz", nil, health.ErrInvalidURL, ""},
-		{"unparsable password", "http://u:secret@[::1/readyz", nil, health.ErrInvalidURL, ""},
-		{"unparsable query", "http://[::1/readyz?token=secret", nil, health.ErrInvalidURL, ""},
+		}, nil, "health: probe http://127.0.0.1/readyz: connection refused", false},
+		{"no scheme", "127.0.0.1:8080/readyz", nil, health.ErrInvalidURL, "", false},
+		{"ftp", "ftp://127.0.0.1/readyz", nil, health.ErrInvalidURL, "", false},
+		{"no host", "http:///readyz", nil, health.ErrInvalidURL, "", false},
+		{"unparsable", "http://[::1/readyz", nil, health.ErrInvalidURL, "", false},
+		{"unparsable password", "http://u:secret@[::1/readyz", nil, health.ErrInvalidURL, "", false},
+		{"unparsable query", "http://[::1/readyz?token=secret", nil, health.ErrInvalidURL, "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -81,7 +90,7 @@ func TestProbe(t *testing.T) {
 					return nil, errors.New("unexpected")
 				}
 			}
-			p := health.Prober{Client: &http.Client{Transport: rt}}
+			p := health.Prober{Client: &http.Client{Transport: rt}, IncludeBody: tt.body}
 			err := p.Probe(t.Context(), tt.url)
 			if tt.want != nil && !errors.Is(err, tt.want) || tt.want == nil && tt.wantMsg == "" && err != nil {
 				t.Fatalf("Probe = %v, want %v", err, tt.want)
@@ -147,7 +156,7 @@ func TestProbeDefaultClient(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	if err := health.Probe(t.Context(), srv.URL+"/readyz"); !errors.Is(err, health.ErrUnhealthy) || !strings.Contains(err.Error(), "(status starting)") {
+	if err := (health.Prober{IncludeBody: true}).Probe(t.Context(), srv.URL+"/readyz"); !errors.Is(err, health.ErrUnhealthy) || !strings.Contains(err.Error(), "(status starting)") {
 		t.Errorf("starting: %v", err)
 	}
 	c.MarkReady()

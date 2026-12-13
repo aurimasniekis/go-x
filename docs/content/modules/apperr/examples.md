@@ -65,6 +65,26 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/apperr#example-CodeOf)
 
+## ErrNotFound
+
+Match errors by code with the sentinels: errors.Is compares only the code, whatever the message, fields or cause.
+
+```go
+err := fmt.Errorf("load page: %w", apperr.New(apperr.CodeNotFound, "page %d does not exist", 7))
+
+fmt.Println(errors.Is(err, apperr.ErrNotFound))
+fmt.Println(errors.Is(err, apperr.ErrConflict))
+```
+
+Output:
+
+```text
+true
+false
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/apperr#example-ErrNotFound)
+
 ## HTTPStatus
 
 HTTPStatus maps codes to statuses; CodeForStatus goes the other way, for example for a response from another service.
@@ -114,14 +134,14 @@ A ProblemWriter answers a request with an RFC 9457 problem document. TypeBase li
 pw := &apperr.ProblemWriter{
     TypeBase: "https://example.com/errors#",
     Status: func(c apperr.Code) int {
-        if c == "reauth_required" {
+        if c == "session_expired" {
             return http.StatusUnauthorized
         }
         return 0 // the default mapping
     },
 }
 handler := func(w http.ResponseWriter, r *http.Request) {
-    err := apperr.New("reauth_required", "confirm your password to continue")
+    err := apperr.New("session_expired", "confirm your password to continue")
     _ = pw.Write(w, r, err)
 }
 
@@ -135,7 +155,7 @@ Output:
 
 ```text
 401 application/problem+json
-{"type":"https://example.com/errors#reauth_required","title":"Unauthorized","status":401,"detail":"confirm your password to continue","code":"reauth_required"}
+{"type":"https://example.com/errors#session_expired","title":"Unauthorized","status":401,"detail":"confirm your password to continue","code":"session_expired"}
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/apperr#example-ProblemWriter.Write)

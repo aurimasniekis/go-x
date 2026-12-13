@@ -110,3 +110,10 @@ r.Text("key acme_live_4f9a1c2e7b3d8e6f0a5b") // "key acme_live_[REDACTED]"
 
 A prefix matches when at least 16 token characters (letters, digits, `_`,
 `-` and `.`) follow it.
+
+## Size
+
+`Text` runs in time linear in the length of its input, but the patterns are
+not free: adversarial text such as long runs of `?key=` takes a few hundred
+milliseconds per MiB. Do not run it on unbounded bodies; cut them to a
+sensible size first.

@@ -13,7 +13,7 @@ go get github.com/aurimasniekis/go-x/logger@latest
 
 Build the process `log/slog` logger the same way in every service, and carry
 correlation attributes (request ID, job name, trace IDs) through
-`context.Context`. Standard library only; slog's default key names unless you
+`context.Context`. Standard library plus the `redact` sibling module; slog's default key names unless you
 ask for Elastic Common Schema (ECS).
 
 ## Usage

@@ -23,7 +23,13 @@ var ErrInvalidFormat = errors.New("logger: invalid format")
 // error that wraps [ErrInvalidLevel].
 func ParseLevel(s string) (slog.Level, error) {
 	orig := s
-	s = strings.ToUpper(strings.TrimSpace(s))
+	s = strings.TrimSpace(s)
+	for i := range len(s) {
+		if s[i] >= 0x80 { // ASCII folding only: no "ınfo" (dotless i)
+			return slog.LevelInfo, fmt.Errorf("%w: %q", ErrInvalidLevel, orig)
+		}
+	}
+	s = strings.ToUpper(s)
 	if s == "" {
 		return slog.LevelInfo, nil
 	}

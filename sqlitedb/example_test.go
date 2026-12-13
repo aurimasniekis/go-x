@@ -231,3 +231,77 @@ func ExampleWithObserver() {
 	// noop: attempts=1 failed=false
 	// broken: attempts=1 failed=true
 }
+
+// Track storage health for a readiness check. A full disk degrades it, and
+// AcceptsWrites stays false until the space probe commits. NewHealth is for
+// tracking by hand; a DB has its own tracker, DB.Health, fed by its write
+// transactions.
+func ExampleHealth() {
+	ctx := context.Background()
+	spaceBack := false
+	h := sqlitedb.NewHealth(sqlitedb.WithSpaceProbe(func(context.Context) error {
+		if !spaceBack {
+			return errors.New("still full")
+		}
+		return nil
+	}))
+
+	h.Observe(nil)
+	fmt.Println(h.Status().State)
+
+	// An error from a write transaction, as the driver reports a full disk.
+	h.Observe(fullError{})
+	fmt.Println(h.Status().State, h.Status().Reason, h.AcceptsWrites(ctx))
+
+	spaceBack = true
+	fmt.Println(h.AcceptsWrites(ctx), h.Status().State)
+	// Output:
+	// ok
+	// degraded database disk full false
+	// true ok
+}
+
+// fullError is SQLITE_FULL as a driver reports it.
+type fullError struct{}
+
+func (fullError) Error() string { return "database or disk is full" }
+func (fullError) Code() int     { return 13 }
+
+// Classify driver errors by storage class.
+func ExampleIsFull() {
+	var err error = fullError{}
+	fmt.Println(sqlitedb.IsFull(err), sqlitedb.IsIO(err), sqlitedb.IsCorrupt(err), sqlitedb.IsBusy(err))
+	// Output: true false false false
+}
+
+// Run maintenance on a live database: check it, move the WAL into the
+// database file, and read the file sizes for a metrics gauge.
+func ExampleDB_Checkpoint() {
+	dir := exampleDir()
+	defer func() { _ = os.RemoveAll(dir) }()
+	ctx := context.Background()
+	db, err := sqlitedb.Open(ctx, filepath.Join(dir, "app.db"))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Write().ExecContext(ctx, "CREATE TABLE t (v INTEGER)"); err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	fmt.Println("quick check:", db.QuickCheck(ctx))
+	fmt.Println("pragmas:", db.VerifyPragmas(ctx))
+	res, err := db.Checkpoint(ctx, sqlitedb.CheckpointTruncate)
+	fmt.Println("checkpoint:", res.Busy, err)
+	dbBytes, walBytes := db.Sizes()
+	fmt.Println("sizes:", dbBytes > 0, walBytes)
+	fmt.Println("writer queue:", db.WriterQueue())
+	// Output:
+	// quick check: <nil>
+	// pragmas: <nil>
+	// checkpoint: false <nil>
+	// sizes: true 0
+	// writer queue: 0
+}

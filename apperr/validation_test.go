@@ -59,6 +59,32 @@ func TestValidation(t *testing.T) {
 	}
 }
 
+func TestValidationCap(t *testing.T) {
+	t.Parallel()
+
+	var v apperr.Validation
+	total := apperr.MaxValidationFields + 5
+	for range total {
+		v.Add("f", "bad")
+	}
+	if v.Len() != total {
+		t.Errorf("Len = %d, want %d", v.Len(), total)
+	}
+	var ae *apperr.Error
+	if !errors.As(v.Err(), &ae) {
+		t.Fatal("Err is not an *Error")
+	}
+	if len(ae.Fields) != apperr.MaxValidationFields+1 {
+		t.Fatalf("len(Fields) = %d, want %d", len(ae.Fields), apperr.MaxValidationFields+1)
+	}
+	if last := ae.Fields[len(ae.Fields)-1]; last.Field != "" || last.Message != "5 more problems omitted" {
+		t.Errorf("last entry = %+v", last)
+	}
+	if want := "f: bad (and 104 more problems)"; ae.Message != want {
+		t.Errorf("Message = %q, want %q", ae.Message, want)
+	}
+}
+
 func TestValidationCheck(t *testing.T) {
 	t.Parallel()
 

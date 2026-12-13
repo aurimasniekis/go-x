@@ -80,12 +80,17 @@ func (u DiskUsage) BelowReserve(minFreeBytes uint64, minFreePercent float64) boo
 // DiskSpace returns an optional check that degrades readiness when the
 // space available on the filesystem holding path is below the reserve
 // ([DiskUsage.Reserve]): code [CodeDiskLow], with [ErrBelowReserve] in
-// the detail. When the filesystem cannot be queried, including on
-// unsupported platforms, it degrades with [CodeDiskStat]. Set Required on
-// the returned check to fail readiness instead.
+// the detail. When the filesystem cannot be queried it degrades with
+// [CodeDiskStat]. On platforms where [StatDisk] returns [ErrUnsupported]
+// the check cannot know and is skipped: it always passes, so it never
+// degrades readiness forever. Set Required on the returned check to fail
+// readiness instead.
 func DiskSpace(name, path string, minFreeBytes uint64, minFreePercent float64) Check {
 	return Check{Name: name, Func: func(context.Context) error {
 		u, err := StatDisk(path)
+		if errors.Is(err, ErrUnsupported) {
+			return nil
+		}
 		if err != nil {
 			return Degrade(CodeDiskStat, err)
 		}

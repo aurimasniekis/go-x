@@ -62,13 +62,18 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 
 - **Codes**: `validation_failed` (422), `not_found` (404), `already_exists`
   and `conflict` (409), `precondition_failed` (412),
-  `precondition_required` (428), `unauthenticated` (401), `forbidden`
-  (403), `rate_limited` (429), `unavailable` (503), `canceled` (499),
+  `precondition_required` (428), `unauthenticated`, `reauth_required`
+  and `mfa_required` (401), `forbidden` (403), `rate_limited` (429), `unavailable` (503), `canceled` (499),
   `deadline_exceeded` (504) and `internal_error` (500). Codes of your own
-  map to 400 unless `ProblemWriter.Status` says otherwise.
+  map to 400 (or to the 4xx status whose snake-case text they equal, such as
+  `gone`) unless `ProblemWriter.Status` says otherwise, and that function must
+  return 400 to 599 or 0.
 - **Classification**: `CodeOf` returns the code of the outermost
   `*apperr.Error` in the chain, `canceled` and `deadline_exceeded` for
   context errors, and `internal_error` for anything else.
+- **Matching**: `errors.Is(err, apperr.ErrNotFound)` is true for any
+  `*apperr.Error` with that code; there is one `Err…` sentinel per
+  built-in code. Only the code is compared.
 - **Nothing leaks**: an error that is not an `*apperr.Error` becomes a
   generic 500 problem; the cause of a 5xx response goes to the logger only.
 - **Problem documents**: `type`, `title`, `status`, `detail`, `instance`

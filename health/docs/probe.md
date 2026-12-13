@@ -39,9 +39,11 @@ loopback management port.
 
 - Any 2xx answer is healthy; everything else returns an error wrapping
   `ErrUnhealthy`, such as
-  `health: unhealthy: http://127.0.0.1:9090/readyz answered 503 Service Unavailable (status stopping)`.
-  The part in brackets is the `status` of a JSON report, or the start of
-  a text body, cleaned to one printable line.
+  `health: unhealthy: http://127.0.0.1:9090/readyz answered 503 Service Unavailable`.
+  The response body is not included, because a failing service may put
+  secrets in it. Set `Prober.IncludeBody` to append a short summary, such
+  as `(status stopping)`: the `status` of a JSON report, or the start of
+  a text body, cleaned to one printable line of at most 120 runes.
 - No answer (connection refused, timeout) returns the transport error,
   wrapped with the URL.
 - A URL that is not absolute `http` or `https` returns

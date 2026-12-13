@@ -1,0 +1,84 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "Weather in Paris?",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "id": "rs_1",
+      "type": "reasoning",
+      "summary": [],
+      "encrypted_content": "enc=="
+    },
+    {
+      "content": [
+        {
+          "text": "Let me check.",
+          "type": "output_text"
+        }
+      ],
+      "role": "assistant",
+      "type": "message"
+    },
+    {
+      "arguments": "{\"city\":\"Paris\"}",
+      "call_id": "call_1",
+      "name": "get_weather",
+      "type": "function_call"
+    },
+    {
+      "arguments": "{}",
+      "call_id": "call_2",
+      "name": "ping",
+      "type": "function_call"
+    },
+    {
+      "content": [
+        {
+          "refusal": "partial refusal",
+          "type": "refusal"
+        }
+      ],
+      "role": "assistant",
+      "type": "message"
+    },
+    {
+      "call_id": "call_1",
+      "output": "18C, sunny",
+      "type": "function_call_output"
+    },
+    {
+      "call_id": "call_2",
+      "output": [
+        {
+          "text": "pong",
+          "type": "input_text"
+        },
+        {
+          "detail": "auto",
+          "image_url": "data:image/png;base64,aQ==",
+          "type": "input_image"
+        }
+      ],
+      "type": "function_call_output"
+    },
+    {
+      "content": [
+        {
+          "text": "Thanks.",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "model": "m",
+  "store": false
+}

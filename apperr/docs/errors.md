@@ -23,6 +23,8 @@ Use the built-in codes where they fit:
 | `precondition_failed` | `CodePrecondition` | 412 | an If-Match version or similar precondition is stale |
 | `precondition_required` | `CodePreconditionRequired` | 428 | a write must state a precondition and did not |
 | `unauthenticated` | `CodeUnauthenticated` | 401 | credentials are missing or invalid |
+| `reauth_required` | `CodeReauthRequired` | 401 | the caller must prove a recent authentication again before this action |
+| `mfa_required` | `CodeMFARequired` | 401 | the action needs multi-factor authentication that is not complete |
 | `forbidden` | `CodeForbidden` | 403 | the caller is known but not allowed |
 | `rate_limited` | `CodeRateLimited` | 429 | the caller must slow down |
 | `unavailable` | `CodeUnavailable` | 503 | a dependency is down; retrying later may work |
@@ -35,13 +37,16 @@ own. Codes are part of your API: once published, a code's meaning never
 changes.
 
 ```go
-const CodeReauthRequired apperr.Code = "reauth_required"
+const CodeQuotaExceeded apperr.Code = "quota_exceeded"
 
-err := apperr.New(CodeReauthRequired, "confirm your password to continue")
+err := apperr.New(CodeQuotaExceeded, "storage quota exceeded")
 ```
 
 Map it to an HTTP status with `ProblemWriter.Status` (see
-[HTTP problem responses](http.md)); without a mapping it is a 400.
+[HTTP problem responses](http.md)); without a mapping it is a 400, except that a code equal to the snake-case
+text of a 4xx status (`gone`, `locked`, `payment_required`) maps to that
+status. `CodeForStatus` and `HTTPStatus` do not round-trip exactly: 400 comes
+back as 422, and 5xx statuses other than 503 and 504 as 500.
 
 ## Write safe messages
 
@@ -57,7 +62,9 @@ if err != nil {
 
 `Error()` returns "message: cause" for logs, `errors.Is` and
 `errors.As` see through to the cause, and problem documents carry only the
-message.
+message. The message reaches clients, so never put the cause in it
+(`Wrap(CodeInternal, err, "query failed: %v", err)` leaks it); `CodeOf`
+follows `Unwrap` methods only, not a custom `As` method.
 
 Set `RetryAfter` when the caller should wait before retrying:
 
@@ -81,7 +88,20 @@ return &apperr.Error{
   `context.DeadlineExceeded`;
 - `internal_error` for every other error, and `""` for nil.
 
-Branch on the code rather than on sentinel errors:
+Branch on the code with `CodeOf`, or with `errors.Is` and the sentinel
+for that code (`ErrNotFound`, `ErrConflict`, `ErrReauthRequired`, one per
+built-in code):
+
+```go
+if errors.Is(err, apperr.ErrNotFound) {
+    // create it
+}
+```
+
+`errors.Is` compares only the code, so it matches any `*Error` with that
+code whatever its message, fields or cause, and it also matches when a
+matching error is wrapped deeper in the chain. `CodeOf` reports only the
+outermost classification. Use a switch to branch on several codes:
 
 ```go
 switch apperr.CodeOf(err) {
@@ -114,8 +134,10 @@ as `spec.ports[0]`; an empty field means the input as a whole.
 
 The same code drives every surface:
 
-- **CLI**: print the message (never `Error()`, which includes the cause)
-  and choose an exit status from the code.
+- **CLI**: print the message, not `Error()`, which includes the cause and
+  may hold internal details (a CLI that prints `err.Error()` itself shows
+  the cause to its user, which is fine only for a trusted operator), and
+  choose an exit status from the code.
 - **MCP**: `ProblemWriter.Problem(err).Envelope()` gives the
   `{"error":{"code","message","details"}}` shape tool results commonly use.
 - **Logs**: log `err` itself; `Error()` includes the cause.

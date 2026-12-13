@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"I will not"}]}}],"modelVersion":"gemini-2.5-flash","responseId":"resp-1"}
+
+data: {"candidates":[{"finishReason":"SAFETY","index":0}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":3}}
+

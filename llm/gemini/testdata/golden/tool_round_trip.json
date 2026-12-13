@@ -1,0 +1,79 @@
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "Weather in Paris and the time?"
+        }
+      ]
+    },
+    {
+      "role": "model",
+      "parts": [
+        {
+          "thoughtSignature": "c2ln",
+          "functionCall": {
+            "name": "get_weather",
+            "args": {
+              "city": "Paris"
+            }
+          }
+        },
+        {
+          "functionCall": {
+            "id": "real-id",
+            "name": "get_time",
+            "args": {}
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        {
+          "functionResponse": {
+            "name": "get_weather",
+            "response": {
+              "temp_c": 21
+            }
+          }
+        },
+        {
+          "functionResponse": {
+            "id": "real-id",
+            "name": "get_time",
+            "response": {
+              "error": "clock broke"
+            }
+          }
+        },
+        {
+          "text": "Summarize."
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "functionDeclarations": [
+        {
+          "name": "get_weather",
+          "description": "Weather for a city.",
+          "parametersJsonSchema": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

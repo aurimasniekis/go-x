@@ -78,10 +78,10 @@
     {
       "name": "claude/interactive",
       "tier": "feature",
-      "description": "Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals.",
       "allow": [
         "term/recording"
-      ]
+      ],
+      "description": "Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals."
     },
     {
       "name": "claude/settings",
@@ -152,9 +152,19 @@
       "description": "Provider-neutral LLM vocabulary: request, message, part, tool, response and stream types, the Provider interface, Collect, Requirements, exact cost, an SSE reader and a fake provider with a conformance suite."
     },
     {
+      "name": "llm/gemini",
+      "tier": "foundation",
+      "description": "Gemini API adapter for llm/core: generateContent and streamGenerateContent over raw HTTP, with thinking, tools, structured output and sealed thought signatures."
+    },
+    {
       "name": "llm/openaichat",
       "tier": "foundation",
       "description": "OpenAI Chat Completions adapter for llm/core with dialects for OpenAI, DeepSeek, OpenRouter, xAI, Ollama, vLLM and LM Studio."
+    },
+    {
+      "name": "llm/openairesponses",
+      "tier": "foundation",
+      "description": "OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming."
     },
     {
       "name": "logger",
