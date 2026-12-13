@@ -38,8 +38,12 @@ Rules the adapter applies when building input:
 - Sealed parts of another family (an Anthropic signature, a Gemini thought
   signature) are dropped with a `SeverityDrop` loss named `sealed`.
 - A reasoning item without encrypted content cannot be replayed without
-  storage, so it is dropped with a loss named `sealed.reasoning`. This
-  happens when the first call did not configure reasoning.
+  storage, and sending a function call without its reasoning item makes the
+  server reject the request. The adapter therefore fails with a
+  `SeverityReject` loss named `sealed.reasoning`. This happens when the
+  first call did not set `Request.Reasoning` (encrypted content is only
+  requested when it is set, because non-reasoning models reject it): set
+  it, even as an empty `&core.ReasoningConfig{}`, or use `WithStateless(false)`.
 - `core.PartReasoning` parts (the readable summary) are for display and are
   not sent back; the sealed item already contains them.
 

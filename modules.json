@@ -78,10 +78,10 @@
     {
       "name": "claude/interactive",
       "tier": "feature",
-      "description": "Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals.",
       "allow": [
         "term/recording"
-      ]
+      ],
+      "description": "Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals."
     },
     {
       "name": "claude/settings",

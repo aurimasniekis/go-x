@@ -39,7 +39,7 @@ Reading the key from the environment is the application's job: the module never 
 
 What this adapter does, in short:
 
-- **Stateless by default.** It sends `store: false`, asks for encrypted reasoning content and replays the reasoning items you keep in the history (`resp.Message()`), so nothing is stored server-side. `WithStateless(false)` switches to stored responses.
+- **Stateless by default.** It sends `store: false`, asks for encrypted reasoning content whenever `Request.Reasoning` is set (an empty `&core.ReasoningConfig{}` is enough) and replays the reasoning items you keep in the history (`resp.Message()`), so nothing is stored server-side. `WithStateless(false)` switches to stored responses.
 - **Nothing is lost silently.** Reasoning and hosted-tool items (web search, code interpreter, anything newer) are kept whole as sealed parts of family `openai-responses`; unknown stream events become `core.EventUnknown`; the non-streaming body is in `Response.Raw`; `Request.Extra` sends any other body field.
 - **Honest accounting.** Usage categories the server does not send stay nil, and the adapter states that input includes cached tokens and output includes reasoning tokens. Prices are not shipped: use `core.Pricing`.
 - **Classified errors.** HTTP failures become `*core.Error` with a kind, Retry-After and the API's error code; keys never appear in messages. There are no retries: wrap the client with a router or middleware.

@@ -118,7 +118,6 @@ func goldenCases() []goldenCase {
 						{Kind: core.PartReasoning, Reasoning: &core.ReasoningText{Text: "display only", Summary: true}},
 						{Kind: core.PartSealed, Sealed: &core.Sealed{Family: openairesponses.Family, Type: "reasoning", Data: `{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"enc=="}`}},
 						{Kind: core.PartSealed, Sealed: &core.Sealed{Family: "anthropic", Type: "signature", Data: "sig"}},
-						{Kind: core.PartSealed, Sealed: &core.Sealed{Family: openairesponses.Family, Type: "reasoning", Data: `{"id":"rs_2","type":"reasoning","summary":[]}`}},
 						core.Text("Let me check."),
 						call,
 						core.ToolCallPart("call_2", "ping", nil),
@@ -131,7 +130,32 @@ func goldenCases() []goldenCase {
 					core.User("Thanks."),
 				},
 			},
-			losses: []string{"sealed", "sealed.reasoning"},
+			losses: []string{"sealed"},
+			opts:   nil,
+		},
+		{
+			name: "stateless_empty_reasoning_config_replay",
+			req: &core.Request{
+				Model: "m",
+				Messages: []core.Message{
+					core.User("Weather?"),
+					{Role: core.RoleAssistant, Parts: []core.Part{
+						{Kind: core.PartSealed, Sealed: &core.Sealed{Family: openairesponses.Family, Type: "reasoning", Data: `{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"enc=="}`}},
+						call,
+					}},
+					{Role: core.RoleTool, Parts: []core.Part{core.ToolResultText("call_1", "18C", false)}},
+				},
+				Reasoning: &core.ReasoningConfig{},
+			},
+		},
+		{
+			name: "only_reasoning_parts_empty_input",
+			req: &core.Request{
+				Model: "m",
+				Messages: []core.Message{{Role: core.RoleAssistant, Parts: []core.Part{
+					{Kind: core.PartReasoning, Reasoning: &core.ReasoningText{Text: "x"}},
+				}}},
+			},
 		},
 		{
 			name: "extra_overrides",
@@ -202,6 +226,26 @@ func TestGoldenRequestBodies(t *testing.T) {
 				t.Errorf("request body differs from %s (run go test -update to accept):\n%s", path, pretty.Bytes())
 			}
 		})
+	}
+}
+
+func TestStatelessRejectsReasoningWithoutEncryptedContent(t *testing.T) {
+	t.Parallel()
+	srv := newRecorder(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"completed","output":[]}`))
+	})
+	req := &core.Request{Model: "m", Messages: []core.Message{
+		core.User("go"),
+		{Role: core.RoleAssistant, Parts: []core.Part{
+			{Kind: core.PartSealed, Sealed: &core.Sealed{Family: openairesponses.Family, Type: "reasoning", Data: `{"id":"rs_1","type":"reasoning","summary":[]}`}},
+			core.ToolCallPart("call_1", "f", nil),
+		}},
+	}}
+	if _, err := newProvider(srv).Generate(t.Context(), req); err == nil {
+		t.Fatal("want a rejection for an unreplayable reasoning item")
+	}
+	if len(srv.bodies) != 0 {
+		t.Errorf("request was sent despite the rejection")
 	}
 }
 

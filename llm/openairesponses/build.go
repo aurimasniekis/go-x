@@ -33,6 +33,9 @@ func (c *Client) buildBody(req *core.Request, stream bool) ([]byte, []core.Loss,
 	for _, m := range req.Messages {
 		b.message(m)
 	}
+	if b.items == nil {
+		b.items = []any{}
+	}
 	body["input"] = b.items
 
 	if len(req.Tools) > 0 {
@@ -369,7 +372,7 @@ func (b *builder) sealed(s *core.Sealed) {
 		return
 	}
 	if probe.Type == "reasoning" && b.stateless && probe.Content == "" {
-		b.lose("sealed.reasoning", core.SeverityDrop, "a reasoning item without encrypted content cannot be replayed in stateless mode and was dropped")
+		b.lose("sealed.reasoning", core.SeverityReject, "a reasoning item without encrypted content cannot be replayed in stateless mode; configure Request.Reasoning on the first call so encrypted content is requested, or use WithStateless(false)")
 		return
 	}
 	b.items = append(b.items, json.RawMessage(s.Data))

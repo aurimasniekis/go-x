@@ -32,7 +32,7 @@ func (c *Client) httpError(key string, status int, h http.Header, body []byte) *
 	if werr.Message == "" {
 		msg := strings.TrimSpace(string(body))
 		if len(msg) > maxMessage {
-			msg = msg[:maxMessage] + "..."
+			msg = strings.ToValidUTF8(msg[:maxMessage], "") + "..."
 		}
 		werr.Message = flexString(msg)
 	}
@@ -40,7 +40,7 @@ func (c *Client) httpError(key string, status int, h http.Header, body []byte) *
 		Kind:     refineKind(core.KindForStatus(status), werr),
 		Provider: c.name,
 		Status:   status,
-		Type:     cmpOr(string(werr.Code), string(werr.Type)),
+		Type:     core.Scrub(cmpOr(string(werr.Code), string(werr.Type)), key),
 		Message:  core.Scrub(string(werr.Message), key),
 	}
 	if d, ok := core.ParseRetryAfter(h.Get("Retry-After"), c.now()); ok {
@@ -93,6 +93,6 @@ func (c *Client) failedError(key string, w *wireError) *core.Error {
 	}
 	return &core.Error{
 		Kind: kind, Provider: c.name, Executed: true,
-		Type: cmpOr(string(werr.Code), string(werr.Type)), Message: core.Scrub(msg, key),
+		Type: core.Scrub(cmpOr(string(werr.Code), string(werr.Type)), key), Message: core.Scrub(msg, key),
 	}
 }

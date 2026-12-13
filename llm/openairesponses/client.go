@@ -124,7 +124,7 @@ func WithKeyFunc(f func(ctx context.Context) (string, error)) Option {
 	}
 }
 
-// WithBaseURL sets the API base URL, without a trailing slash needed, for
+// WithBaseURL sets the API base URL, a trailing slash is trimmed, for
 // example "http://localhost:8000/v1" for a local server. It must be an
 // absolute http or https URL.
 func WithBaseURL(u string) Option {
@@ -139,8 +139,10 @@ func WithBaseURL(u string) Option {
 }
 
 // WithHTTPClient sets the HTTP client. A client with an overall Timeout
-// also bounds streams; prefer a context deadline. A nil client is an
-// invalid option.
+// also bounds streams; prefer a context deadline. The default client
+// refuses redirects; a client you supply follows them as net/http does
+// (the Authorization header is dropped only on cross-host redirects). A nil
+// client is an invalid option.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) {
 		if hc == nil {
