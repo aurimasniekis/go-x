@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -216,6 +217,56 @@ func TestBackoffZeroValue(t *testing.T) {
 	a, err := b.Attempt(ctx, "k")
 	if a == nil || a.Allowed || !errors.Is(err, ratelimit.ErrNoStore) {
 		t.Errorf("Attempt = %+v, %v; want a refused attempt and ErrNoStore", a, err)
+	}
+}
+
+// updateCounter counts the Update calls a Backoff makes.
+type updateCounter struct {
+	ratelimit.MemoryStore
+	updates atomic.Int64
+}
+
+func (s *updateCounter) Update(ctx context.Context, key string, u ratelimit.BackoffUpdate) (ratelimit.BackoffState, error) {
+	s.updates.Add(1)
+	return s.MemoryStore.Update(ctx, key, u)
+}
+
+// TestBackoffNoKeys guards against failing open: a key list that ends up
+// empty must refuse, not let every credential check through.
+func TestBackoffNoKeys(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tests := []struct {
+		name string
+		keys []string
+	}{
+		{name: "no keys"},
+		{name: "empty slice", keys: []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			store := &updateCounter{}
+			b := ratelimit.NewBackoff(store, ratelimit.WithFree(0))
+
+			a, err := b.Attempt(ctx, tt.keys...)
+			if !errors.Is(err, ratelimit.ErrNoKeys) {
+				t.Fatalf("Attempt = %v; want ErrNoKeys", err)
+			}
+			if a == nil || a.Allowed {
+				t.Fatalf("Attempt = %+v; want a refused attempt", a)
+			}
+			if err := a.Fail(ctx); err != nil {
+				t.Errorf("Fail on a refused attempt = %v; want nil", err)
+			}
+			if err := a.Succeed(ctx); err != nil {
+				t.Errorf("Succeed on a refused attempt = %v; want nil", err)
+			}
+
+			if n := store.updates.Load(); n != 0 {
+				t.Errorf("store was written %d times; want none", n)
+			}
+		})
 	}
 }
 
