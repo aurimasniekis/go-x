@@ -1,0 +1,39 @@
+{
+  "context_management": {
+    "edits": []
+  },
+  "max_tokens": 77,
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Extract."
+        }
+      ]
+    }
+  ],
+  "metadata": {
+    "user_id": "user-1"
+  },
+  "model": "claude-test",
+  "output_config": {
+    "effort": "low",
+    "format": {
+      "type": "json_schema",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "service_tier": "standard_only",
+  "thinking": {
+    "type": "adaptive"
+  }
+}

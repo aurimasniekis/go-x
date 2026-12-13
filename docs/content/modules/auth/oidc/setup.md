@@ -38,7 +38,11 @@ name) and two relaxations:
 
 - `AllowPrivateNetwork`: the provider lives on a private address.
 - `AllowCrossSiteEndpoints`: discovered endpoints may leave the issuer's
-  registrable domain. Pass a public suffix list with
+  registrable domain (eTLD+1; IPs and single-label hosts compare as is). It
+  relaxes only that site check: https, the network policy and the issuer
+  match still apply. It is the same rule as an "allow cross-origin
+  endpoints" switch in other OIDC clients that skip the registrable-domain
+  comparison and nothing else. Pass a public suffix list with
   `WithPublicSuffixList(publicsuffix.List)` so "same site" is exact; without
   one a stricter built-in rule applies.
 
@@ -79,6 +83,24 @@ created (verified e-mail, allowed domains, required groups), then create it
 yourself. `EmailDomains` implies a verified e-mail, and compares domains with
 ASCII-only case folding (write IDN domains in punycode): a Unicode look-alike
 such as U+212A KELVIN SIGN never matches. Map `Claims.Groups` to roles in your own code.
+
+### Tenants and hosted domains
+
+A multi-tenant Microsoft Entra issuer (`common`, `organizations`) or Google
+accepts accounts from many organizations, so the issuer alone does not pin
+yours. `Claims.Tenant` is the `tid` claim and `Claims.HostedDomain` the `hd`
+claim. Set `JITRules.Tenants` or `JITRules.HostedDomains` to allow only your
+tenant IDs or Workspace domains; a token without the claim is refused with
+reason `tenant` or `hosted_domain`. Reasons are checked in the order
+`email_unverified`, `email_missing`, `email_domain`, `tenant`,
+`hosted_domain`, `group`.
+
+### Other claims
+
+`Claims.Raw` holds all claims of the verified ID token as JSON, and
+`Claims.Extra(name, &v)` decodes one top-level claim into `v`
+(`ErrClaimNotFound` when it is absent). Raw claims are provider-supplied but
+signature-verified; validate their shape before trusting them.
 
 ## Link, step-up and logout
 

@@ -28,6 +28,8 @@ type config struct {
 	nonceMeta   string
 	notBuilt    http.Handler
 	onError     ErrorFunc
+	shell       string
+	hidden      []string
 	err         error
 }
 
@@ -42,6 +44,42 @@ func (c *config) fail(format string, args ...any) {
 func cleanPrefix(p string) (string, bool) {
 	p = strings.Trim(p, "/")
 	return p, p != "" && fs.ValidPath(p)
+}
+
+// WithShell sets the file that is the shell, served for client-side routes,
+// instead of the default "index.html". name is a slash-separated path in the
+// tree, such as "tg.html"; leading slashes are ignored. A file called
+// index.html is then an ordinary file. New returns [ErrInvalidOption] for an
+// empty or invalid name.
+func WithShell(name string) Option {
+	return func(c *config) {
+		clean, ok := cleanPrefix(name)
+		if !ok {
+			c.fail("invalid shell %q", name)
+			return
+		}
+		c.shell = clean
+	}
+}
+
+// WithHidden hides files or directories: a request for a name or anything
+// under it is a 404, with any extension or none, and the file is never served
+// or used as the shell. Use it for a shell that another handler serves, such
+// as a second entry page. Each name is a path in the tree such as "tg.html";
+// leading and trailing slashes are ignored. Calls add up. The default hides
+// nothing besides dot files. New returns [ErrInvalidOption] for an empty or
+// invalid name, or when the shell itself is hidden.
+func WithHidden(names ...string) Option {
+	return func(c *config) {
+		for _, n := range names {
+			clean, ok := cleanPrefix(n)
+			if !ok {
+				c.fail("invalid hidden name %q", n)
+				return
+			}
+			c.hidden = append(c.hidden, clean)
+		}
+	}
 }
 
 // WithAPIPrefix reserves path prefixes for an API: a request for a prefix or

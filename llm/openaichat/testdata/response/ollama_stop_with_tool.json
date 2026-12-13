@@ -1,0 +1,1 @@
+{"id":"chatcmpl-xyz","object":"chat.completion","created":1700000000,"model":"gpt-example-2025","choices":[{"index":0,"message":{"role":"assistant","content":"","reasoning":"hm","tool_calls":[{"id":"call_9","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Oslo\"}"}}]},"finish_reason":"stop"}]}

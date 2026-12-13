@@ -53,14 +53,15 @@ ui, err := spa.New(spa.Sub(dist, "dist"),
 | Request | Response |
 | ------- | -------- |
 | an existing file under `assets/` | the file, `public, max-age=31536000, immutable` |
-| `/`, `/index.html` or a path without an extension | the shell, `no-cache` (`no-store` with a nonce) |
+| `/`, the shell file (`/index.html`, or the `WithShell` file) or a path without an extension | the shell, `no-cache` (`no-store` with a nonce) |
 | a file named by `WithRevalidate` | the file, `no-cache` |
 | any other existing file | the file, `public, max-age=3600` |
 | a missing path with an extension, or anything missing under `assets/` | 404 |
 | a path with a segment starting with `.` | 404 |
+| a file or directory named by `WithHidden` | 404, also for a direct request |
 | an API prefix or a path under it, any method | 404 |
 | a method other than GET or HEAD | 405 with `Allow: GET, HEAD` |
-| a route when the tree has no `index.html` | 503, or the `WithNotBuilt` handler |
+| a route when the tree has no shell | 503, or the `WithNotBuilt` handler |
 
 Every successful response has `X-Content-Type-Options: nosniff`. The tree
 is read into memory once by `New`. `WithErrorHandler` writes errors in the

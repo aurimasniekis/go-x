@@ -1,0 +1,14 @@
+{
+  "guided_json": {
+    "type": "object"
+  },
+  "messages": [
+    {
+      "role": "user",
+      "content": "hi"
+    }
+  ],
+  "model": "local",
+  "temperature": 0.5,
+  "top_k": 20
+}

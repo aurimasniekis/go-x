@@ -10,6 +10,8 @@
 //     immutable prefix, is a 404, never the shell;
 //   - paths under an API prefix ([WithAPIPrefix]) are always a 404, so the UI
 //     never answers for the API;
+//   - files named by [WithHidden] are a 404 too, and [WithShell] picks a shell
+//     other than index.html;
 //   - dot files and directories (.env, .gitkeep, .well-known) are never
 //     served;
 //   - only GET and HEAD are allowed;

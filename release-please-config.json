@@ -144,6 +144,9 @@
     "keyring": {
       "component": "keyring"
     },
+    "llm/anthropic": {
+      "component": "llm/anthropic"
+    },
     "llm/core": {
       "component": "llm/core"
     },
@@ -152,6 +155,9 @@
     },
     "llm/jev": {
       "component": "llm/jev"
+    },
+    "llm/openaichat": {
+      "component": "llm/openaichat"
     },
     "llm/openairesponses": {
       "component": "llm/openairesponses"
