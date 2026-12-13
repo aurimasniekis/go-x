@@ -108,6 +108,11 @@ client sees a broken response instead of a truncated one that looks
 complete. A handler that panics with `http.ErrAbortHandler` itself is left
 alone.
 
+Before `onError` writes the 500, `Recover` removes the headers that
+described the half-written response (`Content-Type`, `Content-Encoding`,
+`Content-Length`, `ETag`, `Set-Cookie` and similar), so the problem body
+decodes and no half-finished cookie reaches the client.
+
 ## Access logs and metrics
 
 `AccessLog` writes one record per request after it finishes:
@@ -130,7 +135,15 @@ Level: func(rec *httpmw.Record) slog.Level {
 },
 ```
 
-`AccessLogConfig.Hook` receives the same `Record` for metrics. Label by
+Set `AccessLogConfig.ECS` to log with Elastic Common Schema field names
+(`http.request.method`, `url.path`, `http.route`,
+`http.response.status_code`, `http.response.body.bytes`,
+`http.request.id`, `client.ip`) and the duration as integer nanoseconds in
+`event.duration` instead of `duration_ms`. `panicked` and `hijacked` keep
+their names.
+
+`AccessLogConfig.Hook` receives a copy of the `Record` for metrics;
+changing it does not affect the log line. Label by
 `rec.Pattern` (bounded) and never by `rec.Path` (unbounded); an empty
 pattern means no route matched. `AccessLogConfig.Now` injects a clock for
 tests.

@@ -48,6 +48,43 @@ func TestRecover(t *testing.T) {
 	}
 }
 
+func TestRecoverClearsStaleHeaders(t *testing.T) {
+	t.Parallel()
+	h := httpmw.Recover(nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hd := w.Header()
+		hd.Set("Content-Encoding", "gzip")
+		hd.Set("Content-Length", "999")
+		hd.Set("Content-Type", "text/html")
+		hd.Set("ETag", `"x"`)
+		hd.Set("Last-Modified", "Mon, 02 Jan 2006 15:04:05 GMT")
+		hd.Add("Set-Cookie", "a=b")
+		hd.Set("X-Keep", "1")
+		panic("boom")
+	}))
+	w := httptest.NewRecorder()
+	w.Header().Set("X-Outer", "kept") // set by an outer middleware
+	h.ServeHTTP(w, newRequest(t, http.MethodGet, "/", nil))
+
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", w.Code)
+	}
+	for _, k := range []string{"Content-Encoding", "Content-Length", "ETag", "Last-Modified", "Set-Cookie"} {
+		if v := w.Header().Values(k); len(v) != 0 {
+			t.Errorf("%s = %v, want removed", k, v)
+		}
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "application/problem+json" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	if w.Header().Get("X-Keep") != "1" || w.Header().Get("X-Outer") != "kept" {
+		t.Errorf("unrelated headers lost: %v", w.Header())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Errorf("body does not decode: %v", err)
+	}
+}
+
 func TestRecoverCases(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
