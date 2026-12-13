@@ -66,6 +66,14 @@
       "description": "Hooks, status line and MCP relay for interactive Claude Code sessions: typed hook I/O and a token-authenticated socket between the supervising process and the commands Claude runs."
     },
     {
+      "name": "claude/interactive",
+      "tier": "feature",
+      "allow": [
+        "term/recording"
+      ],
+      "description": "Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals."
+    },
+    {
       "name": "claude/settings",
       "tier": "foundation",
       "description": "Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters."
@@ -113,10 +121,10 @@
     {
       "name": "jobs",
       "tier": "feature",
+      "description": "Durable SQL job queue with leases, deduplication, retries with backoff and panic recovery, plus a panic-safe Periodic loop.",
       "allow": [
         "sqlitedb"
-      ],
-      "description": "Durable SQL job queue with leases, deduplication, retries with backoff and panic recovery, plus a panic-safe Periodic loop."
+      ]
     },
     {
       "name": "keyring",

@@ -99,6 +99,9 @@
     "claude/hooks": {
       "component": "claude/hooks"
     },
+    "claude/interactive": {
+      "component": "claude/interactive"
+    },
     "claude/settings": {
       "component": "claude/settings"
     },
