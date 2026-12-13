@@ -12,7 +12,7 @@ import (
 const secretsPattern = "claude-launch-*"
 
 // sweepScript removes the secrets directories under $1 older than $2 minutes.
-const sweepScript = `d=$1; [ -d "$d" ] || exit 0; exec find "$d" -maxdepth 1 -type d -name 'claude-launch-*' -mmin "+$2" -exec rm -rf -- {} +`
+const sweepScript = `d=$1; [ -d "$d" ] || exit 0; exec find -H "$d" -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" -name 'claude-launch-*' -mmin "+$2" -exec rm -rf -- {} +`
 
 // SweepSecrets removes the secrets directories that [Client.Start] made on
 // the host more than olderThan ago and that nothing deleted: left by a

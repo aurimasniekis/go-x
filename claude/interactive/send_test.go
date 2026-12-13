@@ -156,3 +156,32 @@ func TestConcurrentUse(t *testing.T) {
 		t.Errorf("sent %d messages, want 8", got)
 	}
 }
+
+// TestSendReturnsTurnOfTheSend: another turn runs while the core holds the
+// text; the returned state carries the core's turn, so WaitTurn waits for the
+// message's own turn.
+func TestSendReturnsTurnOfTheSend(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	r.status(core.StatusIdle)
+	r.fake.OnInput(func(in coretest.Input) {
+		if in.Send != nil {
+			r.status(core.StatusWorking)
+			r.status(core.StatusIdle)
+		}
+	})
+	sent, err := r.sess.Send(t.Context(), "go", interactive.GateIdle)
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	cur, err := r.sess.State(t.Context())
+	if err != nil {
+		t.Fatalf("State: %v", err)
+	}
+	if cur.Turn <= sent.Turn {
+		t.Fatalf("setup: turn %d did not pass the send's %d", cur.Turn, sent.Turn)
+	}
+	if st, err := r.sess.WaitTurn(t.Context(), sent.Turn, interactive.PhaseIdle); err != nil || st.Turn != cur.Turn {
+		t.Errorf("WaitTurn = %v, %v", st, err)
+	}
+}

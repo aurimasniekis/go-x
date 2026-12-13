@@ -347,6 +347,65 @@ func TestSecretsDir(t *testing.T) {
 	}
 }
 
+func TestSweepSecretsKeepsItsRoot(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	root := filepath.Join(t.TempDir(), "claude-launch-root")
+	inner := filepath.Join(root, "claude-launch-old")
+	for _, d := range []string{root, inner} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep := filepath.Join(root, "unrelated")
+	if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-3 * time.Hour)
+	for _, d := range []string{root, inner} {
+		if err := os.Chtimes(d, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cl := interactive.New(coretest.New(t).Client(t.Context()), interactive.WithSecretsDir(root))
+	if err := cl.SweepSecrets(t.Context(), time.Hour); err != nil {
+		t.Fatalf("SweepSecrets: %v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("the secrets directory itself was swept: %v", err)
+	}
+	if _, err := os.Stat(inner); err == nil {
+		t.Error("the old launch directory inside survived")
+	}
+}
+
+func TestSweepSecretsThroughSymlink(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	base := t.TempDir()
+	target := filepath.Join(base, "real")
+	link := filepath.Join(base, "link")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("no symlinks: %v", err)
+	}
+	old := filepath.Join(target, "claude-launch-old")
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-3 * time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	cl := interactive.New(coretest.New(t).Client(t.Context()), interactive.WithSecretsDir(link))
+	if err := cl.SweepSecrets(t.Context(), time.Hour); err != nil {
+		t.Fatalf("SweepSecrets: %v", err)
+	}
+	if _, err := os.Stat(old); err == nil {
+		t.Error("the sweep did not descend into the symlinked directory")
+	}
+}
+
 func TestSweepSecrets(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", "")

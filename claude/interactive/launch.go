@@ -43,7 +43,7 @@ func ShimSelf(argv ...string) Shim { return Shim{self: slices.Clone(argv)} }
 const posixShim = `set -e; f=$1; shift; trap 'command -p rm -f -- "$f"; command -p rmdir -- "${f%/*}" 2>/dev/null || :' EXIT; . "$f"; command -p rm -f -- "$f"; command -p rmdir -- "${f%/*}" 2>/dev/null || :; exec env "$@"`
 
 // reservedName reports whether name is one of the variables a sourced
-// secrets file must not set: the ones a POSIX shell (dash, bash) treats specially or refuses to assign, so
+// secrets file must not set (the POSIX shim only; the self shim parses no shell): the ones a POSIX shell (dash, bash) treats specially or refuses to assign, so
 // that a secret cannot change how the shim finds its tools or make it fail
 // half-way.
 func reservedName(name string) bool {
@@ -81,7 +81,7 @@ func (c *Client) plan(s Spec, id string) (plan, error) {
 		if !validEnvName(name) {
 			return plan{}, fmt.Errorf("%w: secret environment name %q", ErrInvalid, name)
 		}
-		if reservedName(name) {
+		if len(c.shim.self) == 0 && reservedName(name) {
 			return plan{}, fmt.Errorf("%w: secret environment name %q is special to the shell that delivers it", ErrInvalid, name)
 		}
 	}

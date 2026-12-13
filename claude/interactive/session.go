@@ -83,6 +83,14 @@ func (s *Session) State(ctx context.Context) (State, error) {
 //	...
 //	st, err := s.WaitTurn(ctx, sent.Turn, interactive.PhaseIdle)
 //
+// The returned Turn and phase are the ones the core reports for the moment the
+// text went in, which can be later than the check when the core held the text
+// back. A message sent into a working session ([GateQueued], or [GateNone])
+// has Phase [PhaseWorking]: the turn that is running ends first and satisfies
+// WaitTurn(sent.Turn), before the queued message runs, and Claude Code may
+// also fold it into the running turn. Wait past the next turn (call WaitTurn
+// again with the turn it returned) or watch the screen.
+//
 // On an error the returned state is the zero State.
 //
 // Errors: a *[GateError] (errors.Is ErrNotReady) when the gate refuses;
@@ -103,25 +111,45 @@ func (s *Session) Send(ctx context.Context, text string, g Gate) (State, error) 
 			}
 			req.If = guard(st)
 		}
-		err = s.send(ctx, req)
+		res, err := s.send(ctx, req)
 		if attempt == 0 && req.If != "" && core.KindOf(err) == core.KindStatusMismatch {
 			continue
 		}
 		if err != nil {
 			return State{}, err
 		}
-		return st, nil
+		return sentState(st, res), nil
 	}
 }
 
-func (s *Session) send(ctx context.Context, req core.SendRequest) error {
-	if _, err := s.c.core.Send(ctx, req); err != nil {
-		if core.KindOf(err) == core.KindFinished {
-			return fmt.Errorf("interactive: send: %w", errors.Join(ErrFinished, err))
-		}
-		return fmt.Errorf("interactive: send: %w", err)
+// sentState is the state the text went into: the checked state, with the turn
+// and status the core reports for the moment the text went in (the core can
+// hold the text back, and another turn may run meanwhile).
+func sentState(st State, res *core.SendResult) State {
+	if res == nil {
+		return st
 	}
-	return nil
+	st.Turn = res.Turn
+	if res.Status != "" {
+		t := core.Terminal{Status: &core.Status{State: res.Status, Kind: st.Kind}, Turn: res.Turn}
+		got := Classify(t)
+		stillBackground := got.Phase == PhaseIdle && st.Phase == PhaseBackground
+		if got.Phase != PhaseFinished && got.Phase != st.Phase && !stillBackground {
+			st.Phase, st.Kind = got.Phase, got.Kind
+		}
+	}
+	return st
+}
+
+func (s *Session) send(ctx context.Context, req core.SendRequest) (*core.SendResult, error) {
+	res, err := s.c.core.Send(ctx, req)
+	if err != nil {
+		if core.KindOf(err) == core.KindFinished {
+			return nil, fmt.Errorf("interactive: send: %w", errors.Join(ErrFinished, err))
+		}
+		return nil, fmt.Errorf("interactive: send: %w", err)
+	}
+	return res, nil
 }
 
 // Keys presses named keys ("enter", "esc", "down", "ctrl+c", ...), for

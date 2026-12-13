@@ -177,6 +177,11 @@ func (s *Session) Wait(ctx context.Context, until ...Phase) (State, error) {
 // that only prints, say) never satisfies it, so bound it with a context
 // timeout.
 //
+// A message sent into a working session (sent.Phase is [PhaseWorking]) is
+// queued behind the running turn, whose end satisfies WaitTurn(sent.Turn)
+// before the message runs. For such a send wait past the next turn: call
+// WaitTurn again with the Turn of the state it returned, or watch the screen.
+//
 // Errors: as [Session.Wait].
 func (s *Session) WaitTurn(ctx context.Context, after uint64, until ...Phase) (State, error) {
 	return s.wait(ctx, true, after, until)

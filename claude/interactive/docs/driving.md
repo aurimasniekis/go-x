@@ -74,6 +74,14 @@ any turn: they need attention now. A message that starts no turn (a slash
 command that only prints) never satisfies `WaitTurn`: bound it with a context
 timeout.
 
+`Send` takes the turn and phase from the core's report of the moment the text
+went in, so a turn that ran while the core held the text back does not count.
+A message sent into a working session (`GateQueued`, or `GateNone` while working;
+`sent.Phase` is `working`) is queued behind the running turn, and the end of
+that turn satisfies `WaitTurn(sent.Turn)` before the queued message runs. Wait
+past the next turn: call `WaitTurn` again with the `Turn` of the state it
+returned, or watch the screen.
+
 ## Stopping
 
 `Interrupt` presses the stop key and reports what the core saw. `Stop(ctx,
