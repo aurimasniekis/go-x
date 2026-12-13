@@ -46,6 +46,9 @@ func TestStreamEvents(t *testing.T) {
 		{"unknown parts are kept", "stream_unknown_part.sse", []string{
 			"start gemini-2.5-flash", "unknown", "unknown", "part_start 0 text", `delta 0 "Done."`, "part_stop 0", "stop end_turn",
 		}, core.StopEndTurn},
+		{"signed unknown part keeps its payload", "stream_signed_inline_data.sse", []string{
+			"start gemini-2.5-flash", "unknown", "part_start 0 sealed thought_signature=SIG", "part_stop 0", "unknown", "stop end_turn",
+		}, core.StopEndTurn},
 		{"max tokens with an empty last chunk", "stream_max_tokens.sse", []string{
 			"start gemini-2.5-flash", "part_start 0 text", `delta 0 "long"`, "part_stop 0", "stop max_tokens",
 		}, core.StopMaxTokens},

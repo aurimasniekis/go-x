@@ -75,6 +75,8 @@ func TestCredentials(t *testing.T) {
 			gemini.WithBearerTokenFunc(func(context.Context) (string, error) { return "tok", nil }),
 		}, "", "Bearer tok", ""},
 		{"key function fails", []gemini.Option{gemini.WithKeyFunc(func(context.Context) (string, error) { return "", errors.New("vault down") })}, "", "", core.ErrorKindAuthentication},
+		{"key with control characters", []gemini.Option{gemini.WithKeyFunc(func(context.Context) (string, error) { return "bad\nkey", nil })}, "", "", core.ErrorKindAuthentication},
+		{"token with control characters", []gemini.Option{gemini.WithBearerTokenFunc(func(context.Context) (string, error) { return "bad\ttok", nil })}, "", "", core.ErrorKindAuthentication},
 		{"token function returns nothing", []gemini.Option{gemini.WithBearerTokenFunc(func(context.Context) (string, error) { return "", nil })}, "", "", core.ErrorKindAuthentication},
 	}
 	for _, tc := range tests {
@@ -381,6 +383,39 @@ func TestCustomHTTPClient(t *testing.T) {
 	})}
 	if _, err := a.client(t, gemini.WithHTTPClient(hc)).Generate(t.Context(), simpleRequest()); err != nil || !used {
 		t.Errorf("Generate = %v, custom client used: %v", err, used)
+	}
+}
+
+func TestCustomHTTPClientDoesNotLeakKeyOnRedirect(t *testing.T) {
+	t.Parallel()
+	target := newAPI(t, reply(okJSON, ""))
+	src := newAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", target.srv.URL+r.URL.Path)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	})
+	hc := &http.Client{Timeout: 5 * time.Second}
+	_, err := src.client(t, gemini.WithHTTPClient(hc)).Generate(t.Context(), simpleRequest())
+	if err == nil {
+		t.Error("Generate followed a redirect or hid it, want an error")
+	}
+	if n := target.count(); n != 0 {
+		t.Errorf("the redirect target received %d requests, want 0", n)
+	}
+}
+
+func TestStreamIdleTimeoutIgnoresConsumerTime(t *testing.T) {
+	t.Parallel()
+	a := newAPI(t, reply("", fixture(t, "stream_text_then_call.sse")))
+	n := 0
+	for _, err := range a.client(t, gemini.WithStreamIdleTimeout(50*time.Millisecond)).Stream(t.Context(), simpleRequest()) {
+		if err != nil {
+			t.Fatalf("a slow consumer failed a healthy stream: %v", err)
+		}
+		n++
+		time.Sleep(80 * time.Millisecond)
+	}
+	if n < 3 {
+		t.Errorf("%d events, want the whole stream", n)
 	}
 }
 

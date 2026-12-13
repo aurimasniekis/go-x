@@ -64,7 +64,9 @@ not JSON, a schema format without a schema, invalid `Extra` JSON.
   `EventUnknown` events, and stay in `Response.Raw` for `Generate`.
 - Call IDs: the API's `id` when there is one, otherwise
   `gemini_call_<n>_<name>` with `n` counting the calls of the reply from 1.
-  They are stable inside a conversation; the adapter does not send them back.
+  They are deterministic for a reply and repeat across replies (each reply
+  counts from 1), so key tool results by call ID within one turn only. The
+  adapter does not send them back.
 - Only the first candidate is read.
 - Stop reasons: `STOP` is `end_turn`, or `tool_use` when the reply has a
   function call; `MAX_TOKENS` is `max_tokens`; `SAFETY`, `RECITATION`,

@@ -162,10 +162,15 @@ func (d *decoder) part(evs *[]core.Event, raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return protocolError("malformed part: %v", err)
 	}
-	handled := false
+	// A part is known when it carries a function call or text. A signature
+	// alone does not make it known: a signed inlineData or executableCode
+	// part must still surface as an unknown event.
+	known := p.FunctionCall != nil || p.Text != nil
+	if !known {
+		*evs = append(*evs, core.Event{Kind: core.EventUnknown, Raw: append(json.RawMessage(nil), raw...)})
+	}
 	switch {
 	case p.FunctionCall != nil:
-		handled = true
 		d.closeOpen(evs)
 		d.calls++
 		id := p.FunctionCall.ID
@@ -181,7 +186,6 @@ func (d *decoder) part(evs *[]core.Event, raw json.RawMessage) error {
 			core.Event{Kind: core.EventDelta, Index: idx, Delta: args},
 			core.Event{Kind: core.EventPartStop, Index: idx})
 	case p.Text != nil:
-		handled = true
 		if *p.Text != "" {
 			kind := core.PartText
 			if p.Thought {
@@ -199,15 +203,11 @@ func (d *decoder) part(evs *[]core.Event, raw json.RawMessage) error {
 		}
 	}
 	if p.ThoughtSignature != "" {
-		handled = true
 		d.closeOpen(evs)
 		idx := d.startPart(evs, core.Part{Kind: core.PartSealed, Sealed: &core.Sealed{
 			Family: Family, Type: SealedThoughtSignature, Data: p.ThoughtSignature,
 		}})
 		*evs = append(*evs, core.Event{Kind: core.EventPartStop, Index: idx})
-	}
-	if !handled {
-		*evs = append(*evs, core.Event{Kind: core.EventUnknown, Raw: append(json.RawMessage(nil), raw...)})
 	}
 	return nil
 }

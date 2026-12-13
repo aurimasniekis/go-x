@@ -40,7 +40,10 @@ const (
 var ErrInvalidOption = errors.New("gemini: invalid option")
 
 // errIdle is the cancellation cause of a stream that went quiet.
-var errIdle = errors.New("gemini: stream idle timeout")
+var (
+	errBadCredential = errors.New("gemini: the credential contains control characters")
+	errIdle          = errors.New("gemini: stream idle timeout")
+)
 
 // errEmptyCredential is the cause of an authentication error when a
 // credential function returns nothing.
@@ -180,7 +183,9 @@ func WithAPIVersion(version string) Option {
 // WithHTTPClient sets the HTTP client. The default is a client with the
 // standard transport that does not follow redirects and has no overall
 // timeout (streams can be long; use contexts for deadlines). A client you
-// supply is used as is, so its redirect policy applies. New returns
+// supply is used as is, except that a client without a CheckRedirect policy
+// does not follow redirects either (the API key header would otherwise be
+// forwarded to another host); set a CheckRedirect to opt in. New returns
 // [ErrInvalidOption] for nil.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) {
@@ -259,7 +264,15 @@ func (c *Client) clock() time.Time {
 
 func (c *Client) client() *http.Client {
 	if c.httpClient != nil {
-		return c.httpClient
+		if c.httpClient.CheckRedirect != nil {
+			return c.httpClient
+		}
+		// Go forwards custom headers such as x-goog-api-key on a
+		// cross-host redirect; never follow redirects unless the caller
+		// set a policy.
+		hc := *c.httpClient
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		return &hc
 	}
 	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
@@ -303,12 +316,18 @@ func (c *Client) credentials(ctx context.Context) (name, value string, secrets [
 	switch {
 	case c.tokenFunc != nil:
 		tok, ferr := c.tokenFunc(ctx)
+		if ferr == nil && hasControl(tok) {
+			ferr = errBadCredential
+		}
 		if ferr != nil || tok == "" {
 			return "", "", nil, c.credentialError(ctx, ferr)
 		}
 		return "Authorization", "Bearer " + tok, []string{tok}, nil
 	case c.keyFunc != nil:
 		key, ferr := c.keyFunc(ctx)
+		if ferr == nil && hasControl(key) {
+			ferr = errBadCredential
+		}
 		if ferr != nil || key == "" {
 			return "", "", nil, c.credentialError(ctx, ferr)
 		}
@@ -430,41 +449,52 @@ func (c *Client) Stream(ctx context.Context, req *core.Request) iter.Seq2[core.E
 		}
 		defer closeBody(resp)
 		var rd io.Reader = resp.Body
+		// The idle timer measures server silence only: it is stopped while
+		// the consumer holds an event and restarted when it asks for more.
+		emit := yield
 		if d := c.idleTimeout(); d > 0 {
 			timer := time.AfterFunc(d, func() { cancel(errIdle) })
 			defer timer.Stop()
 			rd = &idleReader{r: rd, timer: timer, d: d}
+			emit = func(ev core.Event, err error) bool {
+				timer.Stop()
+				ok := yield(ev, err)
+				if ok {
+					timer.Reset(d)
+				}
+				return ok
+			}
 		}
 		maxEvent := c.maxEvent
 		dec := c.newDecoder(req.Model, losses, secrets)
 		for sev, err := range sse.Events(rd, maxEvent) {
 			if err != nil {
-				yield(core.Event{}, c.streamReadError(ctx, err, secrets))
+				emit(core.Event{}, c.streamReadError(ctx, err, secrets))
 				return
 			}
 			events, derr := dec.chunk([]byte(sev.Data))
 			for i := range events {
-				if !yield(events[i], nil) {
+				if !emit(events[i], nil) {
 					return
 				}
 			}
 			if derr != nil {
-				yield(core.Event{}, derr)
+				emit(core.Event{}, derr)
 				return
 			}
 		}
 		if ctx.Err() != nil && !dec.finished {
-			yield(core.Event{}, c.transportError(ctx, ctx.Err(), secrets, true))
+			emit(core.Event{}, c.transportError(ctx, ctx.Err(), secrets, true))
 			return
 		}
 		events, err := dec.finish()
 		for i := range events {
-			if !yield(events[i], nil) {
+			if !emit(events[i], nil) {
 				return
 			}
 		}
 		if err != nil {
-			yield(core.Event{}, err)
+			emit(core.Event{}, err)
 		}
 	}
 }
