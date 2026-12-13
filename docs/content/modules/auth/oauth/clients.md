@@ -41,6 +41,19 @@ digest of the secret is kept in memory. Load secrets from your secret store,
 not from source code. A secret must be at least 32 bytes
 (`MinStaticSecretLen`) or `New` fails: generate it from a CSPRNG.
 
+## Grant types
+
+A client's `grant_types` (in a registration or a metadata document) may list
+only `authorization_code` and `refresh_token`, and must include
+`authorization_code` when it is given. Anything else, such as `implicit`,
+`password` or `client_credentials`, is refused with
+`invalid_client_metadata`. Leaving `grant_types` out gives both grants.
+
+A client that lists `authorization_code` without `refresh_token` gets access
+tokens only: the server issues no refresh token for it, and its grants refuse
+the `refresh_token` grant. The stored `NoRefresh` flag carries that choice
+(see [Implementing a store](storage.md)).
+
 ## Redirect URIs
 
 A redirect URI is accepted at registration (and in a metadata document, and
