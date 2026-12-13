@@ -170,9 +170,10 @@ type OrderRecord struct {
 ```
 
 One consequence: `usr_00000000000000000000000000`, whose ULID is all
-zeros, parses without error but yields the zero ID, which prints as `""`.
-No generator produces that ULID, so this only matters for hand-written
-input.
+zeros, would become the zero ID and print as `""`, so `ParseID` (and
+`UnmarshalText`, `UnmarshalJSON` and `Scan` for non-empty text) refuse it
+with an error wrapping `ErrZeroID`. Empty text and `NULL` still yield the
+zero ID. Use `SplitID` to inspect such text without the check.
 
 ## Compare and sort
 

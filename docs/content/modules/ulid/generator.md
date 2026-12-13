@@ -90,9 +90,10 @@ for _, rec := range records {
 ```
 
 Records with the same `CreatedAt` millisecond get IDs in loop order, even
-if other times come in between. The generator remembers the last 4096
-distinct milliseconds it used. When a millisecond falls out of that window
-and is used again, its next ULID gets fresh randomness and may sort before
+if other times come in between. The generator remembers the 4096
+most recently used distinct milliseconds; using a millisecond again
+refreshes it, so one in constant use (a frozen test clock) is never
+forgotten. When a millisecond falls out of that window and is used again, its next ULID gets fresh randomness and may sort before
 the ones issued earlier for it. Only callers that spread work over more
 than 4096 different milliseconds and then return to an old one notice
 this.
