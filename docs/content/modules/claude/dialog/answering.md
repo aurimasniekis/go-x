@@ -63,7 +63,11 @@ summary contain "approval" and "Approving".
 
 `add_dir_trust` takes the directory from the dialog (joined when it wraps)
 and accepts it only when it is exactly one of `Context.Dirs` after
-cleaning. A path with `..`, `.`, doubled or trailing separators is
+cleaning. A terminal can wrap a path at a space as well as inside a word, so
+when the path wraps, a break that does not follow a `/` is read both
+joined and with a space, and every reading must be provisioned; otherwise
+the dialog is declined (a path shown as `.../my` and `dir` does not
+match a provisioned `.../mydir` alone). A path with `..`, `.`, doubled or trailing separators is
 declined because Claude Code may resolve it differently, and `~/` is
 expanded only with `Context.Home`. Pass real paths: Claude Code shows the
 path it resolved, and on macOS `/tmp` is `/private/tmp`.

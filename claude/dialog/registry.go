@@ -143,9 +143,15 @@ func answerTheme(d Dialog, _ Context) (Answer, bool) {
 }
 
 func answerAddDir(d Dialog, c Context) (Answer, bool) {
-	dir, ok := d.Between("Adding a new directory:", "This session hasn't worked here before")
-	if !ok || !c.Provisioned(dir) {
+	variants, ok := d.betweenVariants("Adding a new directory:", "This session hasn't worked here before")
+	if !ok {
 		return Answer{}, false
+	}
+	// Fail closed: every reading of the wrapped path must be provisioned.
+	for _, dir := range variants {
+		if !c.Provisioned(dir) {
+			return Answer{}, false
+		}
 	}
 	keys, ok := d.Select("Yes, add it")
 	return Answer{Choice: "yes", Keys: keys}, ok

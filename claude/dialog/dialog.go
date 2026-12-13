@@ -225,6 +225,44 @@ func (d Dialog) Select(prefix string) ([]string, bool) {
 	return nil, false
 }
 
+// maxWrapBreaks bounds the readings betweenVariants considers.
+const maxWrapBreaks = 8
+
+// betweenVariants is like [Dialog.Between] but returns every plausible
+// reading of the text. The terminal wraps at spaces as well as inside
+// words, so a break that does not follow a "/" may hide a space: such a
+// break is read both joined and with a single space. More than
+// maxWrapBreaks ambiguous breaks yields no reading (false).
+func (d Dialog) betweenVariants(after, before string) ([]string, bool) {
+	start := -1
+	for i, l := range d.Lines {
+		if start >= 0 && strings.Contains(l, before) {
+			variants := []string{""}
+			var prev string
+			for n, x := range d.Lines[start+1 : i] {
+				x = strings.TrimSpace(x)
+				ambiguous := n > 0 && !strings.HasSuffix(prev, "/")
+				var next []string
+				for _, v := range variants {
+					next = append(next, v+x)
+					if ambiguous {
+						next = append(next, v+" "+x)
+					}
+				}
+				if len(next) > 1<<maxWrapBreaks {
+					return nil, false
+				}
+				variants, prev = next, x
+			}
+			return variants, true
+		}
+		if start < 0 && strings.Contains(l, after) {
+			start = i
+		}
+	}
+	return nil, false
+}
+
 // Between returns the text of the dialog's lines strictly between the
 // first line containing after and the next line containing before, each
 // line trimmed and joined without a separator (a long path wraps over
