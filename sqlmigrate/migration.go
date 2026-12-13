@@ -35,7 +35,9 @@ type Migration struct {
 	SQL string
 
 	// Func applies the migration in Go. It must use tx and must not
-	// commit or roll it back. Func migrations have no checksum.
+	// commit or roll it back. Func migrations have no checksum. A panic in
+	// Func is recovered: the transaction is rolled back, the connection is
+	// released and Up returns a *MigrationError wrapping the panic value.
 	Func func(ctx context.Context, tx *sql.Tx) error
 }
 
@@ -44,7 +46,7 @@ type Migration struct {
 // so a checkout that converts line endings does not count as an edit.
 //
 // Use it to repair a migrations table after a deliberate edit of an
-// applied migration (see the checksums guide).
+// applied migration (see the refusals guide, refusals.md).
 func Checksum(sql string) string {
 	sum := sha256.Sum256([]byte(strings.ReplaceAll(sql, "\r\n", "\n")))
 	return hex.EncodeToString(sum[:])
