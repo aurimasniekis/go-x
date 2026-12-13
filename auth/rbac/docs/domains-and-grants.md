@@ -20,8 +20,10 @@ about domain `*` matches grants in `*` only. `Domains` lists every domain with a
 ## Whole role, narrowed role, direct permissions
 
 - `Grant{Subject, Role, Domain}`: the whole role.
-- `Grant{Subject, Role, Domain, Permissions}`: only the listed permissions of the role, for example an API
-  token limited to reading. Permissions the role lacks make the grant invalid.
+- `Grant{Subject, Role, Domain, Narrowed: true, Permissions}`: only the listed permissions of the role, for
+  example an API token limited to reading. Permissions the role lacks make the grant invalid. `Narrowed` is
+  explicit: with it, an empty `Permissions` grants nothing; without it, `Permissions` next to a `Role` is
+  a load error (ignored and logged), so a nil or empty slice never widens to the whole role.
 - `Grant{Subject, Domain, Permissions}`: exactly those permissions, no role.
 
 Narrowed and direct grants are not roles: `RolesIn` and `HoldsRole` skip them. Invalid grants (unknown

@@ -40,10 +40,10 @@ func TestAllowed(t *testing.T) {
 		{Subject: "alice", Role: "editor", Domain: "d1"},
 		{Subject: "bob", Role: "viewer", Domain: rbac.Global},
 		{Subject: "root", Role: "admin", Domain: rbac.Global},
-		{Subject: "tok", Role: "editor", Domain: "d1", Permissions: []rbac.Permission{perm("doc", "read")}},
+		{Subject: "tok", Role: "editor", Narrowed: true, Domain: "d1", Permissions: []rbac.Permission{perm("doc", "read")}},
 		{Subject: "direct", Domain: "d2", Permissions: []rbac.Permission{perm("report", "export")}},
 		{Subject: "bad-role", Role: "nope", Domain: "d1"},
-		{Subject: "bad-narrow", Role: "viewer", Domain: "d1", Permissions: []rbac.Permission{perm("doc", "write")}},
+		{Subject: "bad-narrow", Role: "viewer", Narrowed: true, Domain: "d1", Permissions: []rbac.Permission{perm("doc", "write")}},
 		{Subject: "bad-empty", Role: "", Domain: "d1"},
 		{Subject: "", Role: "admin", Domain: "d1"},
 		{Subject: "bad-perm", Domain: "d1", Permissions: []rbac.Permission{perm("", "x")}},
@@ -126,7 +126,7 @@ func TestRolesAndDomains(t *testing.T) {
 		rbac.Grant{Subject: "s", Role: "viewer", Domain: "b"},
 		rbac.Grant{Subject: "s", Role: "editor", Domain: "a"},
 		rbac.Grant{Subject: "s", Role: "empty", Domain: rbac.Global},
-		rbac.Grant{Subject: "s", Role: "viewer", Domain: "c", Permissions: []rbac.Permission{perm("doc", "read")}},
+		rbac.Grant{Subject: "s", Role: "viewer", Narrowed: true, Domain: "c", Permissions: []rbac.Permission{perm("doc", "read")}},
 		rbac.Grant{Subject: "s", Domain: "z", Permissions: []rbac.Permission{perm("a", "b")}},
 		rbac.Grant{Subject: "t", Role: "admin", Domain: "a"},
 	))
@@ -400,6 +400,59 @@ func TestCap(t *testing.T) {
 	}
 }
 
+func TestNarrowedEmptyGrantsNothing(t *testing.T) {
+	t.Parallel()
+	owner := []rbac.Permission{perm("doc", "read")}
+	capped := rbac.Cap(owner, []rbac.Permission{perm("user", "delete")})
+	if len(capped) != 0 {
+		t.Fatalf("Cap = %v, want empty", capped)
+	}
+	tests := []struct {
+		name  string
+		grant rbac.Grant
+		want  bool
+	}{
+		{"narrowed with Cap result", rbac.Grant{Subject: "tok", Role: "admin", Narrowed: true, Domain: "d", Permissions: capped}, false},
+		{"narrowed with nil", rbac.Grant{Subject: "tok", Role: "admin", Narrowed: true, Domain: "d"}, false},
+		{"narrowed with empty slice", rbac.Grant{Subject: "tok", Role: "admin", Narrowed: true, Domain: "d", Permissions: []rbac.Permission{}}, false},
+		{"permissions without Narrowed", rbac.Grant{Subject: "tok", Role: "admin", Domain: "d", Permissions: owner}, false},
+		{"narrowed without role", rbac.Grant{Subject: "tok", Narrowed: true, Domain: "d", Permissions: owner}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, err := rbac.New(t.Context(), testPolicy(), static(tc.grant))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := e.Allowed("tok", "d", perm("x", "delete")); got != tc.want {
+				t.Errorf("Allowed = %v, want %v", got, tc.want)
+			}
+			if got := e.RolesIn("tok", "d"); len(got) != 0 {
+				t.Errorf("RolesIn = %v, want none", got)
+			}
+		})
+	}
+}
+
+func TestCanonicalOrderWithColons(t *testing.T) {
+	t.Parallel()
+	e, err := rbac.New(t.Context(), testPolicy(), static(
+		rbac.Grant{Subject: "s", Domain: "d", Permissions: []rbac.Permission{perm("doc:1", "read"), perm("doc", "1:read"), perm("doc:1", "read")}},
+		rbac.Grant{Subject: "s", Domain: "d", Permissions: []rbac.Permission{perm("doc:1", "read")}},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []rbac.Permission{perm("doc", "1:read"), perm("doc:1", "read")}
+	if diff := cmp.Diff(want, e.Permissions("s", "d")); diff != "" {
+		t.Errorf("Permissions mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(want, rbac.Cap([]rbac.Permission{perm("doc:1", "read"), perm("doc", "1:read"), perm("doc:1", "read")}, []rbac.Permission{perm("*", "*")})); diff != "" {
+		t.Errorf("Cap mismatch (-want +got):\n%s", diff)
+	}
+}
+
 func TestPermissionString(t *testing.T) {
 	t.Parallel()
 	if got := perm("doc", "read").String(); got != "doc:read" {
@@ -428,7 +481,7 @@ func TestGrantToRoleNameDoesNotChain(t *testing.T) {
 	e, err := rbac.New(t.Context(), testPolicy(), static(
 		rbac.Grant{Subject: "alice", Role: "viewer", Domain: "d"},
 		rbac.Grant{Subject: "viewer", Role: "admin", Domain: "d"},
-		rbac.Grant{Subject: "tok", Role: "viewer", Domain: "d", Permissions: []rbac.Permission{perm("doc", "read")}},
+		rbac.Grant{Subject: "tok", Role: "viewer", Narrowed: true, Domain: "d", Permissions: []rbac.Permission{perm("doc", "read")}},
 		rbac.Grant{Subject: "#\"viewer\" \"doc\":\"read\"", Role: "admin", Domain: "d"},
 	))
 	if err != nil {

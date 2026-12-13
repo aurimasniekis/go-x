@@ -1,6 +1,7 @@
 package rbac
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,9 @@ var (
 	ErrInvalidPolicy = errors.New("rbac: invalid policy")
 	// ErrLoad is returned by [New] and [Engine.Reload] when the [GrantLoader] fails.
 	ErrLoad = errors.New("rbac: load grants")
+	// ErrBuild is returned by [New] and [Engine.Reload] when Casbin rejects the model or the policy built from
+	// the grants. It indicates a bug in this package or in Casbin, not bad grant data (bad grants are ignored).
+	ErrBuild = errors.New("rbac: build enforcer")
 )
 
 // modelText is the Casbin model: a request is (subject, domain, object, action); role permissions do not
@@ -123,11 +127,17 @@ func (p Policy) atLeast(have, want Role) bool {
 
 // Grant assigns a role, or permissions, to a subject in a domain.
 //
-//   - Role only: the subject holds the whole role.
-//   - Role and Permissions: the subject holds only those permissions of the role (a narrowed grant, for
-//     example an API token limited to part of its owner's role). Every listed permission must be one the
-//     role has; otherwise the grant is ignored.
-//   - Permissions only: the subject holds exactly those permissions (a direct grant). It holds no role.
+//   - Role only (Narrowed false, no Permissions): the subject holds the whole role.
+//   - Role, Narrowed true and Permissions: the subject holds only those permissions of the role (a narrowed
+//     grant, for example an API token limited to part of its owner's role). Permissions is the complete
+//     allowed set, and every entry must be one the role has; otherwise the grant is ignored. An empty
+//     Permissions with Narrowed true grants nothing, so an empty [Cap] result never widens to the whole role.
+//   - Permissions only (no Role, Narrowed false): the subject holds exactly those permissions (a direct
+//     grant). It holds no role.
+//
+// Narrowed is explicit because a nil or empty Permissions slice cannot be told apart reliably after a round
+// trip through JSON or a database. Permissions together with a Role but without Narrowed is a load error
+// (ignored and logged, never widened), as is Narrowed without a Role.
 //
 // A grant with an unknown role, an empty subject or domain, or nothing to grant is ignored (and logged):
 // bad data never widens access. Narrowed and direct grants are not roles: [Engine.RolesIn] and
@@ -136,6 +146,7 @@ type Grant struct {
 	Subject     string       `json:"subject"`
 	Role        Role         `json:"role,omitempty"`
 	Domain      string       `json:"domain"`
+	Narrowed    bool         `json:"narrowed,omitempty"`
 	Permissions []Permission `json:"permissions,omitempty"`
 }
 
@@ -198,7 +209,8 @@ func clonePolicy(p Policy) Policy {
 }
 
 // Reload re-reads every grant and swaps the result in atomically. If the loader fails, the previous grants
-// stay in force and the error wraps [ErrLoad]. Call it after the grants changed. Concurrent calls are
+// stay in force and the error wraps [ErrLoad]. If Casbin rejects the built policy (not expected), the error
+// wraps [ErrBuild] and the previous grants also stay. Call it after the grants changed. Concurrent calls are
 // serialized.
 func (e *Engine) Reload(ctx context.Context) error {
 	e.mu.Lock()
@@ -221,69 +233,74 @@ func (e *Engine) Reload(ctx context.Context) error {
 func (e *Engine) build(grants []Grant) (*casbin.Enforcer, error) {
 	m, err := model.NewModelFromString(modelText)
 	if err != nil {
-		return nil, fmt.Errorf("rbac: model: %w", err)
+		return nil, fmt.Errorf("%w: model: %w", ErrBuild, err)
 	}
 	for role, perms := range e.policy.Roles {
 		for _, p := range perms {
 			if err := m.AddPolicy("p", "p", []string{rolePrefix + string(role), p.Object, p.Action}); err != nil {
-				return nil, fmt.Errorf("rbac: add policy: %w", err)
+				return nil, fmt.Errorf("%w: add policy: %w", ErrBuild, err)
 			}
 		}
 	}
 	synthetic := map[string]bool{}
 	for _, g := range grants {
-		name, perms, err := e.resolve(g)
+		name, perms, isSynthetic, err := e.resolve(g)
 		if err != nil {
 			e.log.Warn("rbac: ignoring grant", "subject", g.Subject, "domain", g.Domain, "role", string(g.Role), "error", err)
 			continue
 		}
-		if perms != nil && !synthetic[name] {
+		if isSynthetic && !synthetic[name] {
 			synthetic[name] = true
 			for _, p := range perms {
 				if err := m.AddPolicy("p", "p", []string{rolePrefix + name, p.Object, p.Action}); err != nil {
-					return nil, fmt.Errorf("rbac: add policy: %w", err)
+					return nil, fmt.Errorf("%w: add policy: %w", ErrBuild, err)
 				}
 			}
 		}
 		if err := m.AddPolicy("g", "g", []string{subjectPrefix + g.Subject, rolePrefix + name, g.Domain}); err != nil {
-			return nil, fmt.Errorf("rbac: add grant: %w", err)
+			return nil, fmt.Errorf("%w: add grant: %w", ErrBuild, err)
 		}
 	}
 	enf, err := casbin.NewEnforcer(m)
 	if err != nil {
-		return nil, fmt.Errorf("rbac: enforcer: %w", err)
+		return nil, fmt.Errorf("%w: enforcer: %w", ErrBuild, err)
 	}
 	if err := enf.BuildRoleLinks(); err != nil {
-		return nil, fmt.Errorf("rbac: role links: %w", err)
+		return nil, fmt.Errorf("%w: role links: %w", ErrBuild, err)
 	}
 	return enf, nil
 }
 
 // resolve returns the Casbin role a grant is loaded as and, for narrowed and direct grants, the permissions
-// of that synthetic role.
-func (e *Engine) resolve(g Grant) (name string, perms []Permission, err error) {
+// of that synthetic role; synthetic is false for a whole-role grant.
+func (e *Engine) resolve(g Grant) (name string, perms []Permission, synthetic bool, err error) {
 	if g.Subject == "" || g.Domain == "" {
-		return "", nil, fmt.Errorf("%w: empty subject or domain", errInvalidGrant)
+		return "", nil, false, fmt.Errorf("%w: empty subject or domain", errInvalidGrant)
 	}
-	if len(g.Permissions) == 0 {
+	switch {
+	case g.Narrowed && g.Role == "":
+		return "", nil, false, fmt.Errorf("%w: narrowed grant without a role", errInvalidGrant)
+	case !g.Narrowed && g.Role != "" && len(g.Permissions) > 0:
+		return "", nil, false, fmt.Errorf("%w: permissions with role %q need Narrowed", errInvalidGrant, g.Role)
+	case !g.Narrowed && len(g.Permissions) == 0:
 		if _, ok := e.policy.Roles[g.Role]; !ok {
-			return "", nil, fmt.Errorf("%w: unknown role %q", errInvalidGrant, g.Role)
+			return "", nil, false, fmt.Errorf("%w: unknown role %q", errInvalidGrant, g.Role)
 		}
-		return string(g.Role), nil, nil
+		return string(g.Role), nil, false, nil
 	}
 	perms = canonical(g.Permissions)
 	for _, p := range perms {
 		if !p.valid() {
-			return "", nil, fmt.Errorf("%w: permission with an empty object or action", errInvalidGrant)
+			return "", nil, false, fmt.Errorf("%w: permission with an empty object or action", errInvalidGrant)
 		}
 	}
 	if g.Role != "" {
 		have, ok := e.policy.Roles[g.Role]
 		if !ok {
-			return "", nil, fmt.Errorf("%w: unknown role %q", errInvalidGrant, g.Role)
+			return "", nil, false, fmt.Errorf("%w: unknown role %q", errInvalidGrant, g.Role)
 		}
 		if !Covers(have, perms) {
-			return "", nil, fmt.Errorf("%w: permissions are not all held by role %q", errInvalidGrant, g.Role)
+			return "", nil, false, fmt.Errorf("%w: permissions are not all held by role %q", errInvalidGrant, g.Role)
 		}
 	}
 	// Quoting makes the name injective: distinct grants never share a synthetic role.
@@ -292,13 +309,15 @@ func (e *Engine) resolve(g Grant) (name string, perms []Permission, err error) {
 	for _, p := range perms {
 		b.WriteString(" " + strconv.Quote(p.Object) + ":" + strconv.Quote(p.Action))
 	}
-	return b.String(), perms, nil
+	return b.String(), perms, true, nil
 }
 
 // canonical returns perms sorted and without duplicates.
 func canonical(perms []Permission) []Permission {
 	out := slices.Clone(perms)
-	slices.SortFunc(out, func(a, b Permission) int { return strings.Compare(a.String(), b.String()) })
+	slices.SortFunc(out, func(a, b Permission) int {
+		return cmp.Or(strings.Compare(a.Object, b.Object), strings.Compare(a.Action, b.Action))
+	})
 	return slices.Compact(out)
 }
 
@@ -341,8 +360,7 @@ func (e *Engine) AllowedAll(subjects []string, domain string, perm Permission) b
 }
 
 // grouping returns the grant rows (subject, role, domain) of subject.
-func (e *Engine) grouping(subject string) [][]string {
-	enf := e.snap.Load()
+func grouping(enf *casbin.Enforcer, subject string) [][]string {
 	if enf == nil || subject == "" { // Casbin reads "" as a wildcard
 		return nil
 	}
@@ -356,7 +374,7 @@ func (e *Engine) grouping(subject string) [][]string {
 // Domains returns the domains in which subject holds any grant, [Global] first when present, then sorted.
 func (e *Engine) Domains(subject string) []string {
 	var out []string
-	for _, r := range e.grouping(subject) {
+	for _, r := range grouping(e.snap.Load(), subject) {
 		if !slices.Contains(out, r[2]) {
 			out = append(out, r[2])
 		}
@@ -379,7 +397,7 @@ func (e *Engine) Domains(subject string) []string {
 // [Global]. Narrowed and direct grants are not roles and are left out.
 func (e *Engine) RolesIn(subject, domain string) []Role {
 	var out []Role
-	for _, r := range e.grouping(subject) {
+	for _, r := range grouping(e.snap.Load(), subject) {
 		role := Role(strings.TrimPrefix(r[1], rolePrefix))
 		if (r[2] == domain || r[2] == Global) && !strings.HasPrefix(string(role), syntheticPrefix) && !slices.Contains(out, role) {
 			out = append(out, role)
@@ -420,7 +438,7 @@ func (e *Engine) Permissions(subject, domain string) []Permission {
 	if enf == nil {
 		return nil
 	}
-	for _, r := range e.grouping(subject) {
+	for _, r := range grouping(enf, subject) {
 		if r[2] != domain && r[2] != Global {
 			continue
 		}
@@ -448,7 +466,8 @@ func Covers(have, want []Permission) bool {
 
 // Cap returns the permissions of have that limit allows: the intersection, sorted and without duplicates.
 // A wildcard on one side yields the other side's value. Use it to narrow a requested token scope to what its
-// creator holds. The result is always covered by both inputs.
+// creator holds. The result is always covered by both inputs. An empty intersection returns nil: store it
+// as a [Grant] with Narrowed true, which grants nothing, never as a Grant without Narrowed.
 func Cap(have, limit []Permission) []Permission {
 	var out []Permission
 	for _, h := range have {

@@ -50,7 +50,7 @@ func ExampleNew() {
 // A grant that lists permissions is narrowed to them, for example an API token limited to reading.
 func ExampleGrant() {
 	e, _ := rbac.New(context.Background(), examplePolicy(), exampleGrants{
-		{Subject: "token", Role: "editor", Domain: "team-a", Permissions: []rbac.Permission{{Object: "doc", Action: "read"}}},
+		{Subject: "token", Role: "editor", Narrowed: true, Domain: "team-a", Permissions: []rbac.Permission{{Object: "doc", Action: "read"}}},
 	})
 	fmt.Println(e.Allowed("token", "team-a", rbac.Permission{Object: "doc", Action: "read"}))
 	fmt.Println(e.Allowed("token", "team-a", rbac.Permission{Object: "doc", Action: "write"}))
