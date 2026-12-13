@@ -11,6 +11,11 @@ import (
 // most, unless [WithMaxAttempts] says otherwise.
 const DefaultMaxAttempts = 10
 
+// ErrWaitExceedsDeadline is returned, wrapped together with the last error,
+// by [Retry] when a delay asked for with [RetryAfter] is longer than the time
+// left before the context's deadline, so waiting could only end in a timeout.
+var ErrWaitExceedsDeadline = errors.New("backoff: requested wait exceeds the context deadline")
+
 // ErrExhausted is returned, wrapped together with the last error, by
 // [Retry] when every allowed attempt failed.
 var ErrExhausted = errors.New("backoff: attempts exhausted")
@@ -23,8 +28,8 @@ func (e *permanentError) Unwrap() error { return e.err }
 
 // Permanent marks err as not worth retrying: [Retry] stops at once and
 // returns err itself, without the mark. Retry also stops on an error that
-// wraps a Permanent one, and returns that error as it is. The result still matches err with
-// errors.Is and errors.As. Permanent(nil) returns nil.
+// wraps a Permanent one, and returns that error as it is. The result still
+// matches err with errors.Is and errors.As. Permanent(nil) returns nil.
 func Permanent(err error) error {
 	if err == nil {
 		return nil
@@ -53,6 +58,12 @@ func (e *afterError) Unwrap() error { return e.err }
 // instead of the policy's delay, even when it is above [Policy.Max]; a
 // negative delay counts as zero. The result still matches err with
 // errors.Is and errors.As. RetryAfter(nil, d) returns nil.
+//
+// The delay is trusted as given, so bound a value parsed from a server
+// (such as a Retry-After header) before passing it, or pass
+// [WithMaxRequestedDelay] to [Retry]. When the delay is longer than the time
+// left before the context's deadline, Retry returns an error wrapping
+// [ErrWaitExceedsDeadline] at once instead of waiting.
 func RetryAfter(err error, delay time.Duration) error {
 	if err == nil {
 		return nil
@@ -76,6 +87,7 @@ type Option func(*config)
 
 type config struct {
 	maxAttempts int
+	maxRequest  time.Duration
 	rnd         func() float64
 	after       func(time.Duration) <-chan time.Time
 	onRetry     func(attempt int, err error, wait time.Duration)
@@ -89,6 +101,15 @@ func WithMaxAttempts(n int) Option {
 	return func(c *config) { c.maxAttempts = n }
 }
 
+// WithMaxRequestedDelay bounds the delays that [RetryAfter] asks for: a
+// longer requested delay is clamped to d, so [Retry] waits d instead. Use it
+// to keep a server (or a badly parsed Retry-After) from stalling a caller
+// for hours. Zero or less means no bound, which is the default. The policy's
+// own delays are not affected; they are bounded by [Policy.Max].
+func WithMaxRequestedDelay(d time.Duration) Option {
+	return func(c *config) { c.maxRequest = d }
+}
+
 // WithRand sets the source of jitter passed to [Policy.Delay]. The default
 // is nil, which uses math/rand/v2.
 func WithRand(rnd func() float64) Option {
@@ -100,6 +121,10 @@ func WithRand(rnd func() float64) Option {
 // of the After method of a test clock, so tests can run Retry without
 // sleeping. The default is a real timer that is stopped when the context
 // ends. A nil after restores the default.
+//
+// When the context ends during a wait, Retry abandons the channel of a
+// custom timer without draining it, so the timer must not block on a send
+// (the channel of time.After is buffered).
 func WithAfter(after func(time.Duration) <-chan time.Time) Option {
 	return func(c *config) { c.after = after }
 }
@@ -125,6 +150,10 @@ func WithOnRetry(fn func(attempt int, err error, wait time.Duration)) Option {
 //     context.DeadlineExceeded unless a cause was set) and the last error
 //     of fn, if any, when ctx ends before a call or during a wait, or a
 //     call fails after ctx ended;
+//   - an error wrapping [ErrWaitExceedsDeadline] and the last error of fn,
+//     when the delay asked for with [RetryAfter] (clamped by
+//     [WithMaxRequestedDelay]) is longer than the time left before ctx's
+//     deadline; Retry then does not wait at all;
 //   - an error wrapping [ErrInvalidPolicy], without calling fn, when
 //     [Policy.Validate] rejects p.
 //
@@ -160,11 +189,18 @@ func Retry(ctx context.Context, p Policy, fn func(context.Context) error, opts .
 		case ctx.Err() != nil:
 			return stopped(ctx, attempt, last)
 		case c.maxAttempts > 0 && attempt >= c.maxAttempts:
-			return fmt.Errorf("%w after %d attempts: %w", ErrExhausted, attempt, last)
+			return fmt.Errorf("%w after %d %s: %w", ErrExhausted, attempt, plural(attempt), last)
 		}
 
 		wait, ok := RequestedDelay(last)
-		if !ok {
+		if ok {
+			if c.maxRequest > 0 {
+				wait = min(wait, c.maxRequest)
+			}
+			if dl, has := ctx.Deadline(); has && wait > 0 && wait > time.Until(dl) {
+				return fmt.Errorf("backoff: stopped after %d %s: %w: %w", attempt, plural(attempt), ErrWaitExceedsDeadline, last)
+			}
+		} else {
 			wait = p.Delay(attempt, c.rnd)
 		}
 		if c.onRetry != nil {
@@ -205,5 +241,13 @@ func stopped(ctx context.Context, attempts int, last error) error {
 	if last == nil {
 		return fmt.Errorf("backoff: stopped before the first attempt: %w", cause)
 	}
-	return fmt.Errorf("backoff: stopped after %d attempts: %w: %w", attempts, cause, last)
+	return fmt.Errorf("backoff: stopped after %d %s: %w: %w", attempts, plural(attempts), cause, last)
+}
+
+// plural returns "attempt" or "attempts" for n.
+func plural(n int) string {
+	if n == 1 {
+		return "attempt"
+	}
+	return "attempts"
 }

@@ -84,10 +84,26 @@ case errors.Is(err, backoff.ErrExhausted):
     // gave up; err also matches the last error of the function
 case errors.Is(err, context.DeadlineExceeded):
     // ran out of time
+case errors.Is(err, backoff.ErrWaitExceedsDeadline):
+    // the server asked for a wait longer than the time left
+case errors.Is(err, backoff.ErrInvalidPolicy):
+    // the policy is wrong; the function was never called
+case errors.Is(err, context.Canceled):
+    // the caller gave up
 default:
-    // a permanent error from the function
+    // a permanent error from the function (without its mark)
 }
 ```
+
+## Bound server-requested delays
+
+`RetryAfter` is trusted as given: a server that sends `Retry-After: 86400`
+makes `Retry` wait a day. Bound parsed values before passing them, or set
+`WithMaxRequestedDelay(d)`, which clamps any longer requested delay to `d`
+(the policy's own delays are bounded by `Max`). Whatever the bound, when a
+requested wait is longer than the time left before the context's deadline,
+`Retry` returns at once an error wrapping `ErrWaitExceedsDeadline` and the
+last error, instead of sleeping until the timeout.
 
 ## Observe retries
 

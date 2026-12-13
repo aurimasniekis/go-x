@@ -59,7 +59,10 @@ row.NextAttemptAt = now.Add(p.Delay(row.Attempts, nil))
   `Permanent` one; `ErrExhausted` wrapped with the last error when the
   attempts run out; the context's cause wrapped with the last error when
   the context ends; `ErrInvalidPolicy` when `Policy.Validate` rejects the
-  policy. `RetryAfter` sets the next wait itself, above `Max` if need be.
+  policy. `RetryAfter` sets the next wait itself, above `Max` if need be; bound a
+  server's value with `WithMaxRequestedDelay`. A requested wait longer than
+  the time left before the deadline returns `ErrWaitExceedsDeadline`, wrapped
+  with the last error, at once.
 - **Tests**: `WithAfter` takes any `func(time.Duration) <-chan time.Time`,
   such as a fake clock's `After`, and `WithRand` fixes the jitter, so runs
   are deterministic without sleeping.
