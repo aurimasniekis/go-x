@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -301,6 +302,107 @@ func TestGroupShutdownTimeout(t *testing.T) {
 	}
 	if herr := <-handlerErr; !errors.Is(herr, context.Canceled) {
 		t.Errorf("handler context error = %v, want canceled", herr)
+	}
+}
+
+func TestGroupComposesBaseContext(t *testing.T) {
+	t.Parallel()
+	type userKey struct{}
+	type runKey struct{}
+	got := make(chan string, 1)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		got <- fmt.Sprint(ctx.Value(userKey{}), " ", ctx.Value(runKey{}), " ", httpserver.Draining(ctx) != nil)
+		_, _ = io.WriteString(w, "ok")
+	})
+	srv := httpserver.New(h, httpserver.Config{Addr: loopback})
+	srv.BaseContext = func(net.Listener) context.Context {
+		return context.WithValue(context.Background(), userKey{}, "user")
+	}
+	var g httpserver.Group
+	g.Add("api", srv)
+	if err := g.Listen(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), runKey{}, "run"))
+	done := start(ctx, t, &g)
+	get(t, http.DefaultClient, "http://"+g.Addr("api").String()+"/")
+	if v := <-got; v != "user run true" {
+		t.Errorf("request context = %q, want %q", v, "user run true")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// errCloseListener closes its listener but reports an error, so Shutdown
+// fails with an error that is not a deadline.
+type errCloseListener struct {
+	net.Listener
+	err    error
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *errCloseListener) Close() error {
+	_ = l.Listener.Close()
+	l.once.Do(func() { close(l.closed) })
+	return l.err
+}
+
+func TestGroupShutdownErrorKeepsOtherRequests(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{})
+	draining := make(chan struct{})
+	release := make(chan struct{})
+	ctxErr := make(chan error, 1)
+	slow := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-httpserver.Draining(r.Context())
+		close(draining)
+		<-release
+		ctxErr <- r.Context().Err()
+		_, _ = io.WriteString(w, "finished")
+	})
+	var lc net.ListenConfig
+	inner, err := lc.Listen(t.Context(), "tcp", loopback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errClose := errors.New("close: broken")
+	bad := &errCloseListener{Listener: inner, err: errClose, closed: make(chan struct{})}
+	g := &httpserver.Group{ShutdownTimeout: -1}
+	g.Add("slow", httpserver.New(slow, httpserver.Config{Addr: loopback}))
+	g.AddListener("bad", httpserver.New(nil, httpserver.Config{}), bad)
+	if err := g.Listen(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := start(ctx, t, g)
+	body := make(chan string, 1)
+	go func() {
+		_, b := get(t, http.DefaultClient, "http://"+g.Addr("slow").String()+"/")
+		body <- b
+	}()
+	<-entered
+	cancel()
+	<-draining
+	<-bad.closed
+	for range 1000 { // let bad's failed Shutdown finish its error handling
+		runtime.Gosched()
+	}
+	close(release)
+	if err := <-ctxErr; err != nil {
+		t.Errorf("request context error = %v, want nil: another server's shutdown error canceled it", err)
+	}
+	if b := <-body; b != "finished" {
+		t.Errorf("body = %q, want finished", b)
+	}
+	err = <-done
+	se, ok := errors.AsType[*httpserver.ServerError](err)
+	if !ok || se.Server != "bad" || se.Op != httpserver.OpShutdown || !errors.Is(err, errClose) {
+		t.Fatalf("Run = %v, want a shutdown ServerError for bad", err)
 	}
 }
 
