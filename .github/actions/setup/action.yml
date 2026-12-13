@@ -20,7 +20,32 @@ runs:
         # Persistent runners already keep GOMODCACHE and GOCACHE in HOME; skip
         # restoring a tarball over them.
         cache: ${{ runner.environment != 'self-hosted' }}
+    - id: tools-dir
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      # Persistent runners keep the built tools in their own HOME, keyed by
+      # what they are built from, so a later job only links and touches them.
+      # (Checkout cleans untracked files such as .bin, but not HOME.)
+      env:
+        GO_VERSION: ${{ steps.go.outputs.go-version }}
+      run: |
+        hash=$(
+          {
+            echo "$GO_VERSION" "$RUNNER_ARCH"
+            find scripts \( -name go.mod -o -name go.sum -o -name '*.go' -o -name '*.tmpl' \) -type f |
+              LC_ALL=C sort | xargs sha256sum
+          } | sha256sum | cut -c1-16
+        )
+        dir="$HOME/.cache/go-x-tools/$hash"
+        mkdir -p "$dir"
+        rm -rf .bin
+        ln -s "$dir" .bin
+        # The checkout is newer than the built tools; without this make would
+        # rebuild every binary. The directory name already pins their inputs.
+        find "$dir" -type f -exec touch {} +
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
     - id: bin-cache
+      if: runner.environment != 'self-hosted'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .bin
@@ -33,12 +58,6 @@ runs:
       # The cache restores old modification times; without this, make would
       # rebuild every binary because the fresh checkout looks newer.
       run: touch .bin/*
-    - name: Use a private temporary directory on persistent runners
-      if: runner.environment == 'self-hosted'
-      shell: bash
-      # Runners can share one machine and one /tmp. golangci-lint takes a
-      # machine-wide lock there and fails after 5 s when another runner holds it.
-      run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
     - name: Put the pinned tools on PATH
       shell: bash
       # gox runs pinned tools (apidiff, golangci-lint, ...) by name; make
