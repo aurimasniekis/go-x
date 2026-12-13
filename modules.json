@@ -101,6 +101,11 @@
       "description": "Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks."
     },
     {
+      "name": "redact",
+      "tier": "foundation",
+      "description": "Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text."
+    },
+    {
       "name": "spa",
       "tier": "foundation",
       "description": "Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces."

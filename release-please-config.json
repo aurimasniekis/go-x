@@ -120,6 +120,9 @@
     "ratelimit": {
       "component": "ratelimit"
     },
+    "redact": {
+      "component": "redact"
+    },
     "spa": {
       "component": "spa"
     },

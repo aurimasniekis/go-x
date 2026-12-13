@@ -1,0 +1,226 @@
+package redact
+
+import (
+	"regexp"
+	"strings"
+)
+
+// Option configures a [Redactor] built by [New].
+type Option func(*config)
+
+// WithKeys adds key fragments: an attribute key that contains one of them
+// anywhere is sensitive, so "password" also matches "db_password_file".
+// Keys and fragments are compared after normalization (see
+// [Redactor.IsSensitiveKey]). The defaults are [DefaultKeys].
+func WithKeys(fragments ...string) Option {
+	return func(c *config) { c.keys = append(c.keys, fragments...) }
+}
+
+// WithKeySuffixes adds key suffixes: an attribute key that equals one of
+// them, or ends with "_" and one of them after normalization, is sensitive,
+// so "token" matches "access_token" and "botToken" but not "tokenizer". The
+// defaults are [DefaultKeySuffixes].
+func WithKeySuffixes(suffixes ...string) Option {
+	return func(c *config) { c.suffixes = append(c.suffixes, suffixes...) }
+}
+
+// WithExactKeys adds exact keys: an attribute key is sensitive when it, or
+// its last dot-separated segment, equals one of them after normalization,
+// so "code" matches "code" and "oauth.code" but not "status_code". Values
+// under exact keys are hidden whatever their kind, numbers included. The
+// defaults are [DefaultExactKeys].
+func WithExactKeys(keys ...string) Option {
+	return func(c *config) { c.exact = append(c.exact, keys...) }
+}
+
+// WithAllowedKeys adds keys that are never sensitive, whatever the other
+// rules say: an attribute key is allowed when it, or its last dot-separated
+// segment, equals one of them after normalization. Use it for names such as
+// "token_type" or "secret_name" whose values are safe to log. Values under
+// allowed keys are still scanned like free text by [Redactor.ReplaceAttr].
+// There are no default allowed keys.
+func WithAllowedKeys(keys ...string) Option {
+	return func(c *config) { c.allowed = append(c.allowed, keys...) }
+}
+
+// WithPatterns adds value patterns that [Redactor.Text] masks in free text,
+// after the defaults ([DefaultPatterns]) and in the order given. When a
+// pattern has capture groups named "secret", only those groups are masked
+// and the rest of the match is kept (so "token=(?P<secret>\S+)" keeps
+// "token="); otherwise the whole match is masked. Nil patterns are ignored.
+func WithPatterns(patterns ...*regexp.Regexp) Option {
+	return func(c *config) { c.patterns = append(c.patterns, patterns...) }
+}
+
+// WithTokenPrefixes adds token prefixes: [Redactor.Text] masks a prefix
+// followed by at least 16 token characters (letters, digits, '_', '-' and
+// '.'), keeping the prefix so the kind of credential stays visible:
+// "ghp_[REDACTED]". Prefixes are case-sensitive and must start at a word
+// boundary when they begin with a letter, digit or '_'. Empty prefixes are
+// ignored. The defaults are [DefaultTokenPrefixes].
+func WithTokenPrefixes(prefixes ...string) Option {
+	return func(c *config) { c.prefixes = append(c.prefixes, prefixes...) }
+}
+
+// WithoutDefaults drops every built-in rule: [DefaultKeys],
+// [DefaultKeySuffixes], [DefaultExactKeys], [DefaultPatterns] and
+// [DefaultTokenPrefixes]. Only the rules given by the other options apply,
+// whatever their order.
+func WithoutDefaults() Option {
+	return func(c *config) { c.noDefaults = true }
+}
+
+// DefaultKeys returns the built-in key fragments (see [WithKeys]):
+// password, passwd, passphrase, secret, credential, private_key,
+// privatekey, api_key, apikey, access_key, authorization, cookie,
+// session_id, sessionid, dsn, connection_string, database_url, signing_key,
+// encryption_key, hmac_key, master_key and ssh_key. Each
+// call returns a new slice.
+func DefaultKeys() []string {
+	return []string{
+		"password", "passwd", "passphrase", "secret", "credential",
+		"private_key", "privatekey", "api_key", "apikey", "access_key",
+		"authorization", "cookie",
+		"session_id", "sessionid", "dsn", "connection_string", "database_url",
+		"signing_key", "encryption_key", "hmac_key", "master_key", "ssh_key",
+	}
+}
+
+// DefaultKeySuffixes returns the built-in key suffixes (see
+// [WithKeySuffixes]): token, auth, otp, totp, pin, signature, kek, dek,
+// recovery_code and recovery_codes. Each call returns a new slice.
+func DefaultKeySuffixes() []string {
+	return []string{
+		"token", "auth", "otp", "totp", "pin", "signature", "kek", "dek",
+		"recovery_code", "recovery_codes",
+	}
+}
+
+// DefaultExactKeys returns the built-in exact keys (see [WithExactKeys]):
+// otp, pin, jwt, code_verifier and client_assertion. They are exact so
+// that numeric one-time codes and PINs are hidden too. Each call returns a
+// new slice.
+func DefaultExactKeys() []string {
+	return []string{"otp", "pin", "jwt", "code_verifier", "client_assertion"}
+}
+
+// DefaultTokenPrefixes returns the built-in token prefixes (see
+// [WithTokenPrefixes]): API keys and access tokens of common services
+// (OpenAI-style "sk-", Stripe, GitHub, GitLab, Slack, Google API keys, Hugging Face, npm, PyPI, webhook signing secrets). Each
+// call returns a new slice.
+func DefaultTokenPrefixes() []string {
+	return []string{
+		"sk-", "sk_live_", "sk_test_", "rk_live_", "rk_test_",
+		"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-",
+		"xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-", "xapp-",
+		"AIza", "hf_", "npm_", "pypi-", "whsec_",
+	}
+}
+
+// DefaultPatterns returns the built-in value patterns (see [WithPatterns]),
+// newly compiled on each call. In order, they mask:
+//
+//   - the credential after "Bearer" or "Basic" (at least 8 characters);
+//   - URL userinfo passwords: "postgres://app:[REDACTED]@db";
+//   - values of key=value pairs and URL query parameters whose name ends
+//     in token, secret, password, passwd, passphrase, api_key, apikey,
+//     access_key, private_key, credential(s), signature, code_verifier or
+//     client_assertion ("access_token=[REDACTED]"), and of the query
+//     parameters code, key, sig and pwd ("?code=[REDACTED]");
+//   - JSON string fields with the same names:
+//     "\"password\":\"[REDACTED]\"";
+//   - JSON Web Tokens (three base64url parts, the first two starting
+//     "eyJ");
+//   - PEM private key blocks, whole, or from the BEGIN line to the end of
+//     the text when the END line is missing.
+//
+// Values end at whitespace, '&', quotes, '<' and '>'.
+func DefaultPatterns() []*regexp.Regexp {
+	rules := defaultRules()
+	out := make([]*regexp.Regexp, len(rules))
+	for i, r := range rules {
+		out[i] = r.re
+	}
+	return out
+}
+
+// rule is a value pattern with an optional cheap pre-check: need reports,
+// given the lowercased text, whether re could match at all.
+type rule struct {
+	re   *regexp.Regexp
+	need func(lower string) bool
+}
+
+// defaultRules returns the built-in patterns of DefaultPatterns with
+// pre-checks that skip the regular expressions on text that cannot match.
+func defaultRules() []rule {
+	const (
+		name  = `(?:[a-z0-9]+[_.-])*[a-z0-9]*?(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|signature|code_verifier|client_assertion)`
+		value = `[^\s&"'<>]+`
+		// quoted covers key="v", key='v' and %q-style escapes inside "".
+		quoted = `\\"(?P<secret>(?:[^"\\]|\\[^"])+)\\"|"(?P<secret>(?:[^"\\\r\n]|\\.)+)"|'(?P<secret>[^'\r\n]+)'|\\"(?P<secret>[^\r\n]+)|"(?P<secret>(?:[^"\\\r\n]|\\.)+)|'(?P<secret>[^'\r\n]+)|(?P<secret>` + value + `)`
+	)
+	named := func(lower string) bool {
+		return containsAny(lower, "token", "secret", "passw", "passphrase", "key", "credential", "signature", "code_verifier", "client_assertion")
+	}
+	return []rule{
+		{
+			// Header lines: the whole value, keeping a leading scheme word.
+			regexp.MustCompile(`(?im)\b(?:proxy-authorization|authorization|set-cookie|cookie|x-api-key|x-auth-token)[ \t]*:[ \t]*(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>[^\r\n]+)`),
+			func(l string) bool { return containsAny(l, "authorization", "cookie", "x-api-key", "x-auth-token") },
+		},
+		{
+			// The same headers with a quoted key (JSON) or '=': the value is the
+			// rest of the quoted string, or one token.
+			regexp.MustCompile(`(?i)\b(?:proxy-authorization|authorization|set-cookie|cookie|x-api-key|x-auth-token)(?:"[ \t]*[:=]|[ \t]*=)[ \t]*(?:"(?:\[")?(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>(?:[^"\\\[]|\\.)(?:[^"\\]|\\.)*)|(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>[^\s"\\,}\[\]][^\s"\\,}\]]*))`),
+			func(l string) bool { return containsAny(l, "authorization", "cookie", "x-api-key", "x-auth-token") },
+		},
+		{
+			regexp.MustCompile(`(?i)\bbearer\s+(?P<secret>[A-Za-z0-9._~+/-]{8,}=*)`),
+			func(l string) bool { return strings.Contains(l, "bearer") },
+		},
+		{
+			// Basic needs a padded or long credential, so prose such as
+			// "Basic authentication" is kept.
+			regexp.MustCompile(`(?i)\bbasic\s+(?P<secret>[A-Za-z0-9+/]{6,}={1,2}|[A-Za-z0-9+/]{16,})`),
+			func(l string) bool { return strings.Contains(l, "basic") },
+		},
+		{
+			regexp.MustCompile(`\b(?:AKIA|ASIA)(?P<secret>[A-Z0-9]{16})(?:\b|_)`),
+			func(l string) bool { return containsAny(l, "akia", "asia") },
+		},
+		{
+			regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/?#@:]*:(?P<secret>[^\s/?#"'<>]+)@`),
+			func(l string) bool { return strings.Contains(l, "://") },
+		},
+		{
+			regexp.MustCompile(`(?i)\b` + name + `=(?:` + quoted + `)`),
+			func(l string) bool { return strings.Contains(l, "=") && named(l) },
+		},
+		{
+			regexp.MustCompile(`(?i)[?&;](?:code|key|sig|pwd)=(?P<secret>` + value + `)`),
+			func(l string) bool { return containsAny(l, "code=", "key=", "sig=", "pwd=") },
+		},
+		{
+			regexp.MustCompile(`(?i)"` + name + `"\s*:\s*"(?P<secret>(?:[^"\\]|\\.)+)"`),
+			func(l string) bool { return strings.Contains(l, "\"") && named(l) },
+		},
+		{
+			regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`),
+			func(l string) bool { return strings.Contains(l, "eyj") },
+		},
+		{
+			regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|[A-Za-z0-9+/=\s\\]*)`),
+			func(l string) bool { return strings.Contains(l, "private key") },
+		},
+	}
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
