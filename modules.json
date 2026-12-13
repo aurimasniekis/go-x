@@ -162,6 +162,11 @@
       "description": "Gemini API adapter for llm/core: generateContent and streamGenerateContent over raw HTTP, with thinking, tools, structured output and sealed thought signatures."
     },
     {
+      "name": "llm/jev",
+      "tier": "foundation",
+      "description": "Typed client for Jev, TypeSafe AI's System One decision model: state plus Choice, Score and Noul questions in, probabilities, choice, score and confidence out; with a fake server."
+    },
+    {
       "name": "llm/openaichat",
       "tier": "foundation",
       "description": "OpenAI Chat Completions adapter for llm/core with dialects for OpenAI, DeepSeek, OpenRouter, xAI, Ollama, vLLM and LM Studio."
