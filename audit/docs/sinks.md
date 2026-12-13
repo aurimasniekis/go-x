@@ -48,7 +48,7 @@ The default layout is one `audit` group with the event's JSON keys:
 | `Action` | `event.action` |
 | `Outcome` | `event.outcome` (`denied` becomes `failure`, plus `audit.outcome: denied`) |
 | `Reason` | `event.reason` |
-| `Actor.ID`, `Actor.Name` | `user.id`, `user.name` |
+| `Actor.ID`, `Actor.Name` | `user.id`, `user.name` (`service.id`, `service.name` when `Actor.Kind` is `service` or `system`) |
 | `Actor.Kind` | `audit.actor.kind` |
 | `Target` | `audit.target.kind`, `audit.target.id`, `audit.target.name` |
 | `Meta.RequestID` | `http.request.id` |
@@ -83,6 +83,19 @@ Two ways, depending on whether the audit row must commit with the change:
 - **Separate write**: implement `Sink` (or wrap a function in
   `SinkFunc`). Keep every field as given, copy `Details` if you keep the
   map, and return an error when the event was not stored.
+  `Record` passes your sink the request context's values but not its
+  cancellation, so a failed or denied event is still stored after the
+  client went away. That also means nothing stops a slow database: set your
+  own deadline.
+
+```go
+func (s *SQLSink) Write(ctx context.Context, e audit.Event) error {
+    ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+    defer cancel()
+    _, err := s.db.ExecContext(ctx, insertSQL /* , the event's fields */)
+    return err
+}
+```
 
 A table that keeps every field could look like this; keep `details` as
 JSON text and the time as UTC:
