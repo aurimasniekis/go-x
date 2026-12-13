@@ -123,9 +123,9 @@ Two consequences to plan for:
   `.claude/settings.json`, where the repository's own `permissions` are
   replaced by the profile's, not added to. When the profile drops the key,
   Apply removes it, and the repository's value does not come back.
-  Settings you want Claude Code to extend belong in `Session`, which it
-  never writes; settings to add to a repository's belong in `Session`,
-  which Claude Code layers over the project file.
+  Settings to add to a repository's, rather than replace, belong in
+  `Session`, which Claude Code never writes and layers over the project
+  file.
 - `.claude.json` is merged, never pruned. A trusted directory stays trusted
   after the profile drops it; edit the file yourself to revoke it.
 

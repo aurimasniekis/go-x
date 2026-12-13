@@ -163,6 +163,37 @@ func Apply(ctx context.Context, h *hostexec.Host, dir string, t *Tree, opts ...A
 		haveManifest = true
 	}
 
+	// An old file whose path is now a directory of the new tree (or the
+	// reverse) would make the writes fail on every retry, so it goes first.
+	removed := map[string]bool{}
+	for _, p := range old.Files {
+		if _, kept := t.file(p); kept || !conflicts(t, p) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("settings: apply: %w", err)
+		}
+		if err := w.remove(ctx, p); err != nil {
+			return err
+		}
+		removed[p] = true
+	}
+	for _, p := range sortedKeys(old.Keys) {
+		if _, kept := t.file(p); kept || !conflicts(t, p) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("settings: apply: %w", err)
+		}
+		if err := w.dropKeys(ctx, p, old.Keys[p]); err != nil {
+			return err
+		}
+		if err := w.removeIfEmptyObject(ctx, p); err != nil {
+			return err
+		}
+		removed[p] = true
+	}
+
 	for p, f := range t.All() {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("settings: apply: %w", err)
@@ -182,7 +213,7 @@ func Apply(ctx context.Context, h *hostexec.Host, dir string, t *Tree, opts ...A
 	}
 
 	for _, p := range old.Files {
-		if _, kept := t.file(p); kept {
+		if _, kept := t.file(p); kept || removed[p] {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -193,7 +224,10 @@ func Apply(ctx context.Context, h *hostexec.Host, dir string, t *Tree, opts ...A
 		}
 	}
 	for _, p := range sortedKeys(old.Keys) {
-		if f, kept := t.file(p); kept && f.Apply == ApplyOwnKeys {
+		// A path the tree still writes was just rewritten: as ApplyOwnKeys
+		// it dropped the keys it no longer owns, as ApplyReplace or
+		// ApplyMergeObject its content is the new tree's and must stay.
+		if _, kept := t.file(p); kept || removed[p] {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -360,6 +394,26 @@ func (w *applier) ownKeys(ctx context.Context, rel string, f File, keys map[stri
 	}
 	maps.Copy(doc, keys)
 	return w.writeObject(ctx, rel, doc, f.Mode)
+}
+
+// conflicts reports whether p is a file in the old state that the tree
+// needs as a directory, or sits below a path the tree writes as a file.
+func conflicts(t *Tree, p string) bool {
+	for q := range t.All() {
+		if strings.HasPrefix(q, p+"/") || strings.HasPrefix(p, q+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// removeIfEmptyObject removes rel when it is an empty JSON object.
+func (w *applier) removeIfEmptyObject(ctx context.Context, rel string) error {
+	doc, exists, err := w.readObject(ctx, rel)
+	if err != nil || !exists || len(doc) > 0 {
+		return err
+	}
+	return w.remove(ctx, rel)
 }
 
 // dropKeys removes keys from the object in rel, if the file exists.

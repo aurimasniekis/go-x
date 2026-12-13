@@ -454,3 +454,68 @@ func TestApplyConcurrent(t *testing.T) {
 		}
 	}
 }
+
+// treeOf builds a tree of files that all use mode.
+func treeOf(t *testing.T, mode settings.ApplyMode, files map[string]string) *settings.Tree {
+	t.Helper()
+	m := map[string]settings.File{}
+	for p, d := range files {
+		m[p] = settings.File{Data: []byte(d), Apply: mode}
+	}
+	tr, err := settings.NewTree(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tr
+}
+
+func TestApplyPathKindChange(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		from, to string
+		gone     string
+	}{
+		{"file becomes directory", "a", "a/b", "a/none"},
+		{"directory becomes file", "a/b", "a", "a/b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := realTempDir(t)
+			ctx := t.Context()
+			if err := settings.Apply(ctx, nil, dir, treeOf(t, settings.ApplyReplace, map[string]string{tt.from: "v1"})); err != nil {
+				t.Fatal(err)
+			}
+			next := treeOf(t, settings.ApplyReplace, map[string]string{tt.to: "v2"})
+			for range 2 { // the retry must converge too
+				if err := settings.Apply(ctx, nil, dir, next); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(tt.to)))
+			if err != nil || string(got) != "v2" {
+				t.Fatalf("%s = %q, %v; want v2", tt.to, got, err)
+			}
+			if exists(t, dir, tt.gone) {
+				t.Fatalf("%s still exists", tt.gone)
+			}
+		})
+	}
+}
+
+func TestApplyOwnKeysToReplaceKeepsContent(t *testing.T) {
+	t.Parallel()
+	dir := realTempDir(t)
+	ctx := t.Context()
+	content := "{\"model\":\"opus\",\"theme\":\"dark\"}"
+	if err := settings.Apply(ctx, nil, dir, treeOf(t, settings.ApplyOwnKeys, map[string]string{"s.json": content})); err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Apply(ctx, nil, dir, treeOf(t, settings.ApplyReplace, map[string]string{"s.json": content})); err != nil {
+		t.Fatal(err)
+	}
+	if got := readJSON(t, dir, "s.json"); got["model"] != "opus" || got["theme"] != "dark" {
+		t.Fatalf("s.json = %v, want both keys kept", got)
+	}
+}
