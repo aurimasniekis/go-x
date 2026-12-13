@@ -252,7 +252,7 @@ func (g *Group) run(ctx context.Context, members []*member) error {
 		context.WithValue(context.WithoutCancel(ctx), drainKey{}, (<-chan struct{})(drain)))
 	defer cancelBase()
 
-	errc := make(chan error, len(members))
+	errc := make(chan stopped, len(members))
 	for _, m := range members {
 		m.srv.BaseContext = composeBase(base, m.srv.BaseContext)
 		if g.Logger != nil {
@@ -264,39 +264,83 @@ func (g *Group) run(ctx context.Context, members []*member) error {
 	}
 
 	var errs []error
+	closeErrs := make(map[*member]error, len(members))
+	record := func(s stopped) {
+		if s.err != nil {
+			errs = append(errs, s.err)
+		} else if s.closeErr != nil {
+			closeErrs[s.m] = s.closeErr
+		}
+	}
 	pending := len(members)
 	select {
 	case <-ctx.Done():
-	case err := <-errc:
+	case s := <-errc:
 		pending--
-		errs = append(errs, err)
+		record(s)
 	}
 
 	close(drain)
 	if g.Logger != nil {
 		g.Logger.InfoContext(ctx, "http servers shutting down", slog.Int("servers", len(members)))
 	}
-	errs = append(errs, g.shutdown(ctx, members, cancelBase)...)
+	shutdownErrs := g.shutdown(ctx, members, cancelBase)
 	for ; pending > 0; pending-- {
-		errs = append(errs, <-errc)
+		record(<-errc)
 	}
+	// Shutdown only sees a listener's close error when Serve has registered
+	// the listener by then. If Shutdown won that race, Serve closed the
+	// listener itself on its way out and the error would be lost, so report
+	// it here, unless Shutdown already reported a failure for that server.
+	for i, m := range members {
+		if shutdownErrs[i] == nil && closeErrs[m] != nil {
+			shutdownErrs[i] = &ServerError{Server: m.name, Op: OpShutdown, Err: closeErrs[m]}
+		}
+	}
+	errs = append(errs, shutdownErrs...)
 	return errors.Join(errs...)
+}
+
+// stopped is what one server's serve goroutine reports. err is a failure of
+// Serve; closeErr is the error from closing the listener after a stop caused
+// by Shutdown or Close.
+type stopped struct {
+	m        *member
+	err      error
+	closeErr error
+}
+
+// onceCloseListener closes the wrapped listener once and returns that
+// result from every Close, so the error survives however many parties
+// (Serve, Shutdown, serve) close it.
+type onceCloseListener struct {
+	net.Listener
+	once sync.Once
+	err  error
+}
+
+// Close closes the wrapped listener on the first call and returns that
+// call's error on every call.
+func (l *onceCloseListener) Close() error {
+	l.once.Do(func() { l.err = l.Listener.Close() })
+	return l.err
 }
 
 // serve runs one server on its listener and reports a stop caused by
 // Shutdown or Close as nil.
-func serve(m *member) error {
+func serve(m *member) stopped {
+	ln := &onceCloseListener{Listener: m.ln}
 	var err error
 	if m.srv.TLSConfig != nil {
-		err = m.srv.ServeTLS(m.ln, "", "")
+		err = m.srv.ServeTLS(ln, "", "")
 	} else {
-		err = m.srv.Serve(m.ln)
+		err = m.srv.Serve(ln)
 	}
-	_ = m.ln.Close() // ServeTLS can fail before Serve takes ownership of ln.
+	closeErr := ln.Close() // ServeTLS can fail before Serve takes ownership of ln.
 	if errors.Is(err, http.ErrServerClosed) {
-		return nil
+		return stopped{m: m, closeErr: closeErr}
 	}
-	return &ServerError{Server: m.name, Op: OpServe, Err: err}
+	return stopped{m: m, err: &ServerError{Server: m.name, Op: OpServe, Err: err}}
 }
 
 // shutdown shuts every server down at once within the group's timeout. When
