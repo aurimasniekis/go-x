@@ -1,5 +1,5 @@
-github.com/aurimasniekis/go-x/auth/token v0.1.0 h1:1xHcA0tDaJubu5gEueE2wiu4Los1+DSNg9Wimj2j+Hk=
-github.com/aurimasniekis/go-x/auth/token v0.1.0/go.mod h1:SSSus4b44UtNQRhB5YURu/7vu38PnDc9RTm8S+Z+/Sk=
+github.com/aurimasniekis/go-x/auth/token v0.2.0 h1:N2g97mSlJ0Sc1pBFH+LAh4MqHUavsCPpa2QdZDXkbdM=
+github.com/aurimasniekis/go-x/auth/token v0.2.0/go.mod h1:SSSus4b44UtNQRhB5YURu/7vu38PnDc9RTm8S+Z+/Sk=
 github.com/aurimasniekis/go-x/netpolicy v0.1.0 h1:6HerpqAUWxyLo2cWilJ4i93ynXvVn40tJg+aoik1kTc=
 github.com/aurimasniekis/go-x/netpolicy v0.1.0/go.mod h1:GqTbzpAyH9jo40/zq/zaNXsImupyd6PynxbPNhbqMW8=
 github.com/aurimasniekis/go-x/ratelimit v0.1.0 h1:bgZYM5FzK2SkBx+wNakDQHe/ZJf0RoCGX62UYhP7040=
