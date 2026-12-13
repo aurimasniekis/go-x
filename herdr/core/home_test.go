@@ -68,6 +68,22 @@ func TestHomePathsAndEnv(t *testing.T) {
 	}
 }
 
+// TestHomeUnsetStripsInheritedHC is not parallel: it sets HC_* variables in
+// this process.
+func TestHomeUnsetStripsInheritedHC(t *testing.T) {
+	t.Setenv("HC_CUSTOM_FLAG", "1")
+	t.Setenv("HC_SESSION", "operator")
+	got := core.Home{Dir: "/tmp/x", Session: "s"}.Unset()
+	for _, name := range []string{"HC_CUSTOM_FLAG", "HC_SESSION", "HC_SOCKET", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET"} {
+		if !slices.Contains(got, name) {
+			t.Errorf("%s not unset: %q", name, got)
+		}
+	}
+	if !slices.IsSorted(got) || len(slices.Compact(slices.Clone(got))) != len(got) {
+		t.Errorf("not sorted and unique: %q", got)
+	}
+}
+
 func TestHomeInvalid(t *testing.T) {
 	t.Parallel()
 	for _, h := range []core.Home{

@@ -29,6 +29,32 @@ type settings struct {
 	traceIDs         func(context.Context) (string, string)
 	replace          func([]string, slog.Attr) slog.Attr
 	redactor         *redact.Redactor
+	errorKey         string
+	lenient          bool
+	maxCorr          int
+}
+
+// WithErrorKey sets the key under which the top-level "error" attribute made
+// by [Err] is written, for example "error.message". It overrides the name
+// chosen by [WithECS]. It runs after [WithReplaceAttr]; attributes inside
+// groups keep their key. An empty key keeps the default.
+func WithErrorKey(key string) Option {
+	return func(s *settings) { s.errorKey = key }
+}
+
+// WithLenientLevel makes [New] treat an unknown [Config.Level] as "info"
+// (see [ParseLevelLenient]) instead of returning [ErrInvalidLevel].
+func WithLenientLevel() Option {
+	return func(s *settings) { s.lenient = true }
+}
+
+// WithMaxCorrelationLen caps the byte length of string values that [New]'s
+// handler adds from [WithAttrs] and [WithTraceIDs] at n bytes, cutting on a
+// UTF-8 boundary so the result stays valid. Values that are not strings and
+// attributes added with a logger's own With or log call are not changed. An n
+// of zero or less means no cap, which is the default.
+func WithMaxCorrelationLen(n int) Option {
+	return func(s *settings) { s.maxCorr = n }
 }
 
 // WithService adds the service name and version to every record as the
@@ -80,15 +106,18 @@ func WithReplaceAttr(fn func(groups []string, a slog.Attr) slog.Attr) Option {
 // [WithAttrs]. It returns an error wrapping [ErrInvalidLevel] or
 // [ErrInvalidFormat] for a bad cfg. New does not touch [slog.SetDefault].
 func New(w io.Writer, cfg Config, opts ...Option) (*slog.Logger, *slog.LevelVar, error) {
-	lvl, err := ParseLevel(cfg.Level)
-	if err != nil {
-		return nil, nil, err
-	}
 	var s settings
 	for _, o := range opts {
 		if o != nil {
 			o(&s)
 		}
+	}
+	lvl, err := ParseLevel(cfg.Level)
+	if err != nil {
+		if !s.lenient {
+			return nil, nil, err
+		}
+		lvl = slog.LevelInfo
 	}
 	if w == nil {
 		w = io.Discard
@@ -123,12 +152,12 @@ func New(w io.Writer, cfg Config, opts ...Option) (*slog.Logger, *slog.LevelVar,
 	if len(identity) > 0 {
 		base = base.WithAttrs(identity)
 	}
-	h := &ctxHandler{root: base, cur: base, traceIDs: s.traceIDs, traceKey: traceKey}
+	h := &ctxHandler{root: base, cur: base, traceIDs: s.traceIDs, traceKey: traceKey, maxCorr: s.maxCorr}
 	return slog.New(h), levelVar, nil
 }
 
 func (s *settings) replaceAttr() func([]string, slog.Attr) slog.Attr {
-	if s.replace == nil && !s.ecs && s.redactor == nil {
+	if s.replace == nil && !s.ecs && s.redactor == nil && s.errorKey == "" {
 		return nil
 	}
 	return func(groups []string, a slog.Attr) slog.Attr {
@@ -141,7 +170,14 @@ func (s *settings) replaceAttr() func([]string, slog.Attr) slog.Attr {
 				return a
 			}
 		}
-		if !s.ecs || len(groups) > 0 {
+		if len(groups) > 0 {
+			return a
+		}
+		if s.errorKey != "" && a.Key == "error" {
+			a.Key = s.errorKey
+			return a
+		}
+		if !s.ecs {
 			return a
 		}
 		switch a.Key {

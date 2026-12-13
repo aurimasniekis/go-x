@@ -13,6 +13,12 @@ never runs more than a window ahead of your reader, and credit is
 returned as you read, so a slow reader slows the core's sending
 instead of losing data or growing memory.
 
+A core that ignores the window and sends more than about 8 MiB past it
+does not block the reader or grow memory further: the stream drops its
+queued output, tells the core to close it, and `Next` returns an error
+matching `ErrProtocol`. Treat that as the stream's end and attach again;
+the new attach starts with a repaint.
+
 ## Attaching to a terminal
 
 ```go

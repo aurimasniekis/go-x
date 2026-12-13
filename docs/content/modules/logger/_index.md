@@ -40,6 +40,10 @@ log.InfoContext(ctx, "charge created", "amount", 1200)
   with an optional offset like `debug-2`); an unknown name is an error.
 - `WithRedactor` (from the `redact` module), `WithReplaceAttr`, `WithECS` and
   `WithTraceIDs` are options.
+- `ParseLevelLenient` and `WithLenientLevel` map an unknown level to `info`.
+- `WithErrorKey("error.message")` renames the attribute made by `Err`;
+  `WithMaxCorrelationLen(128)` caps context and trace values at 128 bytes on a
+  UTF-8 boundary.
 - `Discard()` and `Err(err)` cover tests and the standard error attribute.
 
 New does not write to stdout or stderr on its own and does not set the slog

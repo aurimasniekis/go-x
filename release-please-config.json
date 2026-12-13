@@ -126,6 +126,9 @@
     "deadline": {
       "component": "deadline"
     },
+    "fsguard": {
+      "component": "fsguard"
+    },
     "health": {
       "component": "health"
     },
@@ -182,6 +185,9 @@
     },
     "netpolicy": {
       "component": "netpolicy"
+    },
+    "pubsub": {
+      "component": "pubsub"
     },
     "ratelimit": {
       "component": "ratelimit"

@@ -114,6 +114,11 @@
       "description": "Earliest-deadline scheduler loop: one timer for several named deadlines, woken early by a coalescing kick, with backoff after failed rounds."
     },
     {
+      "name": "fsguard",
+      "tier": "foundation",
+      "description": "Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes."
+    },
+    {
       "name": "health",
       "tier": "foundation",
       "description": "Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe."
@@ -210,6 +215,11 @@
       "name": "netpolicy",
       "tier": "foundation",
       "description": "SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies."
+    },
+    {
+      "name": "pubsub",
+      "tier": "foundation",
+      "description": "In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking."
     },
     {
       "name": "ratelimit",

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/aurimasniekis/go-x/compare/auth/password/v0.1.0...auth/password/v0.1.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **auth/password:** reject unassigned code points in new passwords ([#179](https://github.com/aurimasniekis/go-x/issues/179)) ([08d0e13](https://github.com/aurimasniekis/go-x/commit/08d0e13912ab0e8bf71c91be72ad3461f69f57f4))
+
 ## 0.1.0 (2026-12-13)
 
 
