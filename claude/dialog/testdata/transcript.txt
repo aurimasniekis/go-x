@@ -1,0 +1,18 @@
+ Claude Code v2.1.328
+ ~/project
+
+> Show me what the Code Mode question looks like.
+
+● It looks like this:
+
+  Code Mode (experimental)
+
+   ❯ No, start without it
+     Yes, turn on Code Mode
+
+   Enter to confirm · Esc to start without it
+
+────────────────────────────────────────────────────────────────────────────────
+❯ thanks
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

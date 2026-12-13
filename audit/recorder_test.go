@@ -1,0 +1,333 @@
+package audit_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"math"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aurimasniekis/go-x/audit"
+	"github.com/aurimasniekis/go-x/ulid"
+)
+
+func fixedNow() time.Time { return time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC) }
+
+func TestPrepare(t *testing.T) {
+	t.Parallel()
+	local := time.FixedZone("plus3", 3*60*60)
+	ctxActor := audit.Actor{Kind: audit.KindUser, ID: "u1", Name: "alice"}
+	ctxMeta := audit.Meta{RequestID: "r1", IP: netip.MustParseAddr("192.0.2.1"), Via: "http"}
+	tests := []struct {
+		name string
+		ctx  func(context.Context) context.Context
+		in   audit.Event
+		want audit.Event
+	}{
+		{
+			name: "defaults without context",
+			in:   audit.Event{Action: "user.login"},
+			want: audit.Event{
+				ID: "id-1", Time: fixedNow(), Action: "user.login", Outcome: audit.OutcomeSuccess,
+				Actor: audit.Actor{Kind: audit.KindAnonymous},
+			},
+		},
+		{
+			name: "actor and meta from context",
+			ctx: func(ctx context.Context) context.Context {
+				return audit.WithMeta(audit.WithActor(ctx, ctxActor), ctxMeta)
+			},
+			in: audit.Event{Action: "user.login", Outcome: audit.OutcomeFailure, Reason: "bad_password"},
+			want: audit.Event{
+				ID: "id-1", Time: fixedNow(), Action: "user.login", Outcome: audit.OutcomeFailure,
+				Reason: "bad_password", Actor: ctxActor, Meta: ctxMeta,
+			},
+		},
+		{
+			name: "event fields win over context",
+			ctx: func(ctx context.Context) context.Context {
+				return audit.WithMeta(audit.WithActor(ctx, ctxActor), ctxMeta)
+			},
+			in: audit.Event{
+				ID: "own", Time: time.Date(2026, 1, 1, 3, 0, 0, 0, local), Action: "user.login",
+				Actor: audit.Actor{Kind: audit.KindSystem}, Meta: audit.Meta{RequestID: "r2", UserAgent: "cli"},
+			},
+			want: audit.Event{
+				ID: "own", Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Action: "user.login",
+				Outcome: audit.OutcomeSuccess, Actor: audit.Actor{Kind: audit.KindSystem},
+				Meta: audit.Meta{RequestID: "r2", IP: ctxMeta.IP, UserAgent: "cli", Via: "http"},
+			},
+		},
+		{
+			name: "zero actor on context is ignored",
+			ctx:  func(ctx context.Context) context.Context { return audit.WithActor(ctx, audit.Actor{}) },
+			in:   audit.Event{Action: "a.b", Outcome: audit.OutcomeDenied},
+			want: audit.Event{
+				ID: "id-1", Time: fixedNow(), Action: "a.b", Outcome: audit.OutcomeDenied,
+				Actor: audit.Actor{Kind: audit.KindAnonymous},
+			},
+		},
+		{
+			name: "empty details become nil",
+			in:   audit.Event{Action: "a.b", Details: map[string]any{}},
+			want: audit.Event{
+				ID: "id-1", Time: fixedNow(), Action: "a.b", Outcome: audit.OutcomeSuccess,
+				Actor: audit.Actor{Kind: audit.KindAnonymous},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			if tt.ctx != nil {
+				ctx = tt.ctx(ctx)
+			}
+			r := audit.New(nil, audit.WithNow(fixedNow), audit.WithNewID(func(time.Time) string { return "id-1" }))
+			got, err := r.Prepare(ctx, tt.in)
+			if err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			if g, w := jsonOf(t, got), jsonOf(t, tt.want); g != w {
+				t.Errorf("Prepare =\n%s\nwant\n%s", g, w)
+			}
+		})
+	}
+}
+
+func TestPrepareInvalid(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		in   audit.Event
+		msg  string
+	}{
+		{"empty action", audit.Event{}, "action is empty"},
+		{"space in action", audit.Event{Action: "user login"}, "contains a space"},
+		{"newline in action", audit.Event{Action: "user.login\nfake"}, "contains a space"},
+		{"control in action", audit.Event{Action: "user\x00login"}, "contains a space"},
+		{"invalid utf-8 in action", audit.Event{Action: "user\xfflogin"}, "contains a space"},
+		{"unknown outcome", audit.Event{Action: "a.b", Outcome: "error"}, "unknown outcome"},
+		{"time before 1970", audit.Event{Action: "a.b", Time: time.Unix(-1, 0)}, "outside"},
+		{"time after ulid range", audit.Event{Action: "a.b", Time: time.UnixMilli(1 << 48)}, "outside"},
+		{"details not json", audit.Event{Action: "a.b", Details: map[string]any{"ch": make(chan int)}}, "details"},
+		{"details nan", audit.Event{Action: "a.b", Details: map[string]any{"n": math.NaN()}}, "details"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			sink := &audit.MemorySink{}
+			r := audit.New(sink)
+			_, err := r.Prepare(t.Context(), tt.in)
+			if !errors.Is(err, audit.ErrInvalidEvent) || !strings.Contains(err.Error(), tt.msg) {
+				t.Errorf("Prepare error = %v, want ErrInvalidEvent mentioning %q", err, tt.msg)
+			}
+			if err := r.Record(t.Context(), tt.in); !errors.Is(err, audit.ErrInvalidEvent) {
+				t.Errorf("Record error = %v, want ErrInvalidEvent", err)
+			}
+			if sink.Len() != 0 {
+				t.Errorf("sink got %d events, want none", sink.Len())
+			}
+		})
+	}
+}
+
+func TestDetails(t *testing.T) {
+	t.Parallel()
+	big := strings.Repeat("x", 100)
+	tests := []struct {
+		name string
+		opts []audit.Option
+		in   map[string]any
+		want string
+	}{
+		{"kept", nil, map[string]any{"a": 1}, `{"a":1}`},
+		{"default limit keeps small", nil, map[string]any{"big": big}, `{"big":"` + big + `"}`},
+		{"over limit", []audit.Option{audit.WithMaxDetailsBytes(50)}, map[string]any{"big": big}, `{"bytes":110,"truncated":true}`},
+		{"default limit", nil, map[string]any{"big": strings.Repeat("y", audit.DefaultMaxDetailsBytes)}, `{"bytes":8202,"truncated":true}`},
+		{"no limit", []audit.Option{audit.WithMaxDetailsBytes(-1)}, map[string]any{"big": strings.Repeat("y", 3*audit.DefaultMaxDetailsBytes)}, `{"big":"` + strings.Repeat("y", 3*audit.DefaultMaxDetailsBytes) + `"}`},
+		{
+			"filter masks",
+			[]audit.Option{audit.WithDetailsFilter(func(_ context.Context, d map[string]any) map[string]any {
+				if _, ok := d["password"]; ok {
+					d["password"] = "[REDACTED]"
+				}
+				return d
+			})},
+			map[string]any{"password": "hunter2", "user": "alice"},
+			`{"password":"[REDACTED]","user":"alice"}`,
+		},
+		{
+			"filter adds to nil",
+			[]audit.Option{audit.WithDetailsFilter(func(_ context.Context, d map[string]any) map[string]any {
+				d["added"] = true
+				return d
+			})},
+			nil, `{"added":true}`,
+		},
+		{
+			"filter drops",
+			[]audit.Option{audit.WithDetailsFilter(func(context.Context, map[string]any) map[string]any { return nil })},
+			map[string]any{"a": 1},
+			`null`,
+		},
+		{
+			"filter runs before limit",
+			[]audit.Option{
+				audit.WithMaxDetailsBytes(20),
+				audit.WithDetailsFilter(func(context.Context, map[string]any) map[string]any { return map[string]any{"short": 1} }),
+			},
+			map[string]any{"big": big},
+			`{"short":1}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := audit.New(nil, tt.opts...)
+			in := audit.Event{Action: "a.b", Details: tt.in}
+			got, err := r.Prepare(t.Context(), in)
+			if err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			if g := jsonOf(t, got.Details); g != tt.want {
+				t.Errorf("details = %s, want %s", g, tt.want)
+			}
+		})
+	}
+}
+
+func TestPrepareDoesNotChangeCallerDetails(t *testing.T) {
+	t.Parallel()
+	r := audit.New(nil, audit.WithDetailsFilter(func(_ context.Context, d map[string]any) map[string]any {
+		d["secret"] = "masked"
+		return d
+	}))
+	in := map[string]any{"secret": "s3cr3t"}
+	if _, err := r.Prepare(t.Context(), audit.Event{Action: "a.b", Details: in}); err != nil {
+		t.Fatal(err)
+	}
+	if in["secret"] != "s3cr3t" {
+		t.Errorf("caller's details changed to %v", in)
+	}
+}
+
+func TestRecord(t *testing.T) {
+	t.Parallel()
+	t.Run("writes the prepared event", func(t *testing.T) {
+		t.Parallel()
+		sink := &audit.MemorySink{}
+		r := audit.New(sink, audit.WithNow(fixedNow))
+		ctx := audit.WithActor(t.Context(), audit.Actor{Kind: audit.KindUser, ID: "u1"})
+		if err := r.Record(ctx, audit.Event{Action: "user.login"}); err != nil {
+			t.Fatal(err)
+		}
+		evs := sink.Events()
+		if len(evs) != 1 {
+			t.Fatalf("got %d events", len(evs))
+		}
+		id, err := ulid.Parse(evs[0].ID)
+		if err != nil || !id.Time().Equal(fixedNow()) {
+			t.Errorf("ID %q is not a ULID for the event time (err %v)", evs[0].ID, err)
+		}
+		if evs[0].Actor.ID != "u1" || !evs[0].Time.Equal(fixedNow()) {
+			t.Errorf("event = %+v", evs[0])
+		}
+	})
+	t.Run("sink error is wrapped", func(t *testing.T) {
+		t.Parallel()
+		errBoom := errors.New("boom")
+		r := audit.New(audit.SinkFunc(func(context.Context, audit.Event) error { return errBoom }))
+		err := r.Record(t.Context(), audit.Event{Action: "user.login"})
+		if !errors.Is(err, errBoom) || !strings.Contains(err.Error(), "user.login") {
+			t.Errorf("Record error = %v", err)
+		}
+	})
+	t.Run("nil sink and zero recorder discard", func(t *testing.T) {
+		t.Parallel()
+		var zero audit.Recorder
+		for _, r := range []*audit.Recorder{audit.New(nil), &zero} {
+			if err := r.Record(t.Context(), audit.Event{Action: "a.b"}); err != nil {
+				t.Errorf("Record: %v", err)
+			}
+		}
+	})
+	t.Run("nil recorder", func(t *testing.T) {
+		t.Parallel()
+		var r *audit.Recorder
+		if err := r.Record(t.Context(), audit.Event{}); err != nil {
+			t.Errorf("Record on nil = %v", err)
+		}
+		r.Emit(t.Context(), audit.Event{})
+		got, err := r.Prepare(t.Context(), audit.Event{Action: "a.b"})
+		if err != nil || got.ID == "" || got.Time.IsZero() {
+			t.Errorf("Prepare on nil = %+v, %v", got, err)
+		}
+	})
+	t.Run("zero recorder ids are ordered", func(t *testing.T) {
+		t.Parallel()
+		var r audit.Recorder
+		prev := ""
+		for range 100 {
+			e, err := r.Prepare(t.Context(), audit.Event{Action: "a.b", Time: fixedNow()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.ID <= prev {
+				t.Fatalf("ID %s not after %s", e.ID, prev)
+			}
+			prev = e.ID
+		}
+	})
+}
+
+func TestEmit(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	failing := audit.SinkFunc(func(context.Context, audit.Event) error { return errors.New("disk full") })
+	audit.New(failing, audit.WithLogger(logger)).Emit(t.Context(), audit.Event{Action: "user.login"})
+	out := buf.String()
+	if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "action=user.login") || !strings.Contains(out, "disk full") {
+		t.Errorf("log = %q", out)
+	}
+	// Without a logger, failures are dropped silently.
+	audit.New(failing).Emit(t.Context(), audit.Event{Action: "user.login"})
+
+	sink := &audit.MemorySink{}
+	hook := audit.New(sink).Emit
+	hook(t.Context(), audit.Event{Action: "user.logout"})
+	if sink.Len() != 1 {
+		t.Errorf("Emit wrote %d events, want 1", sink.Len())
+	}
+}
+
+func TestRecorderConcurrent(t *testing.T) {
+	t.Parallel()
+	sink := &audit.MemorySink{}
+	r := audit.New(sink)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				r.Emit(t.Context(), audit.Event{Action: "item.touch", Details: map[string]any{"n": 1}})
+			}
+		})
+	}
+	wg.Wait()
+	seen := map[string]bool{}
+	for _, e := range sink.Events() {
+		if seen[e.ID] {
+			t.Fatalf("duplicate ID %s", e.ID)
+		}
+		seen[e.ID] = true
+	}
+	if len(seen) != 400 {
+		t.Errorf("got %d events, want 400", len(seen))
+	}
+}
