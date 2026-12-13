@@ -175,6 +175,12 @@ func (c *Client) GetUpdates(ctx context.Context, p GetUpdatesParams) ([]Update, 
 const SecretTokenHeader = "X-Telegram-Bot-Api-Secret-Token" //nolint:gosec // a header name, not a credential
 
 // SetWebhookParams are the parameters of setWebhook.
+//
+// Its fmt and slog output hides the secret token and the URL's path and
+// query, but its JSON encoding (encoding/json, or a slog JSON handler that
+// marshals it as a plain value) is the wire format and includes secret_token
+// and the complete URL. Never log or store the JSON form. The %p verb is not
+// covered by Format: do not print a SetWebhookParams with it.
 type SetWebhookParams struct {
 	// URL is the absolute https URL Telegram posts updates to.
 	URL string `json:"url"`
@@ -303,7 +309,7 @@ func (c *Client) Download(ctx context.Context, f File, w io.Writer) (int64, erro
 	if f.FileSize > c.maxDownload {
 		return 0, fmt.Errorf("telegram: %s: %w: %d bytes, limit %d", method, ErrTooLarge, f.FileSize, c.maxDownload)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/file/bot"+c.token+"/"+f.FilePath, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/file/bot"+c.cred.token+"/"+f.FilePath, http.NoBody)
 	if err != nil {
 		return 0, c.transportError(method, err)
 	}

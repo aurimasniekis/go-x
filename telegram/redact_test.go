@@ -19,7 +19,7 @@ func TestClientFormattingHidesToken(t *testing.T) {
 	var nilClient *telegram.Client
 
 	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x"} {
-		for _, v := range []any{c, *c0(c), nilClient} {
+		for _, v := range []any{c, *c, nilClient} {
 			out := fmt.Sprintf(verb, v)
 			assertNoSecret(t, out, token, secret)
 		}
@@ -41,8 +41,30 @@ func TestClientFormattingHidesToken(t *testing.T) {
 	}
 }
 
-// c0 dereferences c so a Client value is formatted too.
-func c0(c *telegram.Client) *telegram.Client { return c }
+func TestClientPointerVerbHidesToken(t *testing.T) {
+	t.Parallel()
+	token := fakeToken()
+	c := newClient(t, &fakeRT{})
+	type holder struct{ C telegram.Client }
+	for _, v := range []any{*c, holder{C: *c}, &holder{C: *c}} {
+		for _, verb := range []string{"%p", "%#p", "%+p"} {
+			assertNoSecret(t, fmt.Sprintf(verb, v), token, fakeSecret())
+		}
+	}
+}
+
+func TestNilClientLogValue(t *testing.T) {
+	t.Parallel()
+	var nilClient *telegram.Client
+	var buf bytes.Buffer
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("x", "client", nilClient)
+	if strings.Contains(buf.String(), "panic") {
+		t.Fatalf("nil client log panicked: %s", buf.String())
+	}
+	if got := nilClient.LogValue(); got.Kind() != slog.KindString {
+		t.Fatalf("nil LogValue kind = %v", got.Kind())
+	}
+}
 
 func TestSetWebhookParamsFormattingHidesSecrets(t *testing.T) {
 	t.Parallel()
