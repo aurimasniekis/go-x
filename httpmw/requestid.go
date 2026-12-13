@@ -28,7 +28,10 @@ type RequestIDConfig struct {
 	TrustIncoming bool
 
 	// New makes a request ID. Default: a new ULID in its canonical
-	// 26-character form, such as "01HF7YAT0004HMASW9NF6YY093".
+	// 26-character form, such as "01HF7YAT0004HMASW9NF6YY093". An ID that
+	// is empty or not 1 to [MaxRequestIDLen] characters of A-Z, a-z, 0-9,
+	// '.', '_' and '-' is replaced by a new ULID, so the ID is always safe
+	// in headers and logs.
 	New func() string
 }
 
@@ -46,7 +49,14 @@ func RequestID(cfg RequestIDConfig) func(http.Handler) http.Handler {
 	}
 	newID := cfg.New
 	if newID == nil {
-		newID = func() string { return ulid.New().String() }
+		newID = defaultID
+	} else if custom := newID; true {
+		newID = func() string {
+			if id := custom(); validRequestID(id) {
+				return id
+			}
+			return defaultID()
+		}
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +87,8 @@ func RequestIDFrom(ctx context.Context) string {
 	id, _ := ctx.Value(requestIDKey{}).(string)
 	return id
 }
+
+func defaultID() string { return ulid.New().String() }
 
 func validRequestID(s string) bool {
 	if s == "" || len(s) > MaxRequestIDLen {
