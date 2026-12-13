@@ -90,6 +90,9 @@
     "clock": {
       "component": "clock"
     },
+    "config": {
+      "component": "config"
+    },
     "health": {
       "component": "health"
     },
