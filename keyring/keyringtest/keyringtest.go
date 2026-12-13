@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -323,29 +324,36 @@ func (s suite) canceled(t *testing.T) {
 	t.Helper()
 	st := s.newStore(t)
 	create(t, st, sample("field", 1))
+	before := snapshot(t, st)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	calls := map[string]error{}
-	_, calls["Keys"] = st.Keys(ctx)
-	calls["CreateKey"] = st.CreateKey(ctx, sample("field", 2))
-	calls["RetireKey"] = st.RetireKey(ctx, "field", 1, base().Add(time.Hour))
-	calls["RewrapKey"] = st.RewrapKey(ctx, "field", 1, "wrapper-a", "wrapper-b", bytes.Repeat([]byte{0xc3}, 61))
-	_, calls["Canary"] = st.Canary(ctx)
-	calls["PutCanary"] = st.PutCanary(ctx, keyring.Canary{WrapperID: "wrapper-a", Wrapped: []byte("canary")}, "")
-	for name, err := range calls {
+	_, keysErr := st.Keys(ctx)
+	_, canaryErr := st.Canary(ctx)
+	errs := map[string]error{
+		"Keys":      keysErr,
+		"CreateKey": st.CreateKey(ctx, sample("field", 2)),
+		"RetireKey": st.RetireKey(ctx, "field", 1, base().Add(time.Hour)),
+		"RewrapKey": st.RewrapKey(ctx, "field", 1, "wrapper-a", "wrapper-b", bytes.Repeat([]byte{0xc3}, 61)),
+		"Canary":    canaryErr,
+		"PutCanary": st.PutCanary(ctx, keyring.Canary{WrapperID: "wrapper-a", Wrapped: []byte("canary")}, ""),
+	}
+	for name, err := range errs {
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("%s with a canceled context: err = %v, want context.Canceled", name, err)
 		}
 	}
-	if _, ok := find(t, st, "field", 2); ok {
-		t.Error("CreateKey with a canceled context stored the key")
+	if after := snapshot(t, st); after != before {
+		t.Errorf("calls with a canceled context changed the store: %s, was %s", after, before)
 	}
-	if got, _ := find(t, st, "field", 1); got.Retired() || got.WrapperID != "wrapper-a" {
-		t.Errorf("RetireKey or RewrapKey with a canceled context changed the key: retired = %t, wrapper = %q", got.Retired(), got.WrapperID)
-	}
-	if _, err := st.Canary(t.Context()); !errors.Is(err, keyring.ErrNotFound) {
-		t.Errorf("PutCanary with a canceled context stored the canary: err = %v, want ErrNotFound", err)
-	}
+}
+
+// snapshot describes the keys and the canary of st, for comparing a store
+// before and after a call.
+func snapshot(t *testing.T, st keyring.KeyStore) string {
+	t.Helper()
+	keys, keysErr := st.Keys(t.Context())
+	c, canaryErr := st.Canary(t.Context())
+	return fmt.Sprintf("%v %v | %q %x %v", keys, keysErr, c.WrapperID, c.Wrapped, canaryErr)
 }
 
 func (s suite) concurrentCreate(t *testing.T) {
