@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"math/rand/v2"
+	"sync"
 	"time"
 )
 
@@ -62,28 +63,41 @@ type Tx struct {
 	now         time.Time
 	readOnly    bool
 	afterCommit []func()
+	observe     func(query string)
 }
 
 // ExecContext runs a statement that returns no rows inside the transaction.
 func (t *Tx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	t.report(query)
 	return t.conn.ExecContext(ctx, query, args...) //nolint:wrapcheck // same contract as *sql.Tx
 }
 
 // QueryContext runs a query inside the transaction.
 func (t *Tx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	t.report(query)
 	return t.conn.QueryContext(ctx, query, args...) //nolint:wrapcheck // same contract as *sql.Tx
 }
 
 // QueryRowContext runs a query that returns at most one row inside the
 // transaction. Errors are deferred to the returned row's Scan.
 func (t *Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	t.report(query)
 	return t.conn.QueryRowContext(ctx, query, args...)
 }
 
 // PrepareContext prepares a statement for use inside the transaction. Close
 // it before the transaction function returns.
 func (t *Tx) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+	t.report(query)
 	return t.conn.PrepareContext(ctx, query) //nolint:wrapcheck // same contract as *sql.Tx
+}
+
+// report tells the read observer ([WithReadObserver]) about a statement of a
+// read transaction.
+func (t *Tx) report(query string) {
+	if t.observe != nil {
+		t.observe(query)
+	}
 }
 
 // Name returns the name passed to Tx or ReadTx.
@@ -179,6 +193,9 @@ func (db *DB) run(ctx context.Context, name string, readOnly bool, fn func(*Tx) 
 	}
 	info.Total = time.Since(start)
 	info.Err = err
+	if !readOnly {
+		db.health.Observe(err)
+	}
 	for _, o := range db.cfg.observers {
 		o(info)
 	}
@@ -207,13 +224,24 @@ func (db *DB) attempt(ctx context.Context, name string, readOnly bool, fn func(*
 	}
 	defer db.end()
 	t0 := time.Now()
+	if !readOnly {
+		db.queued.Add(1)
+	}
+	dequeue := sync.OnceFunc(func() {
+		if !readOnly {
+			db.queued.Add(-1)
+		}
+	})
+	defer dequeue()
 	conn, err := pool.Conn(ctx)
 	if err != nil {
 		res.wait = time.Since(t0)
 		return res, fmt.Errorf("sqlitedb: tx %q: connection: %w", name, err)
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, begin); err != nil {
+	_, err = conn.ExecContext(ctx, begin)
+	dequeue()
+	if err != nil {
 		res.wait = time.Since(t0)
 		return res, fmt.Errorf("sqlitedb: tx %q: begin: %w", name, err)
 	}
@@ -221,6 +249,9 @@ func (db *DB) attempt(ctx context.Context, name string, readOnly bool, fn func(*
 	res.wait = locked.Sub(t0)
 
 	tx := &Tx{conn: conn, name: name, readOnly: readOnly, now: FromMicros(Micros(db.cfg.now()))}
+	if readOnly {
+		tx.observe = db.cfg.readObserver
+	}
 	finished := false
 	defer func() {
 		if !finished { // fn panicked

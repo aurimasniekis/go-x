@@ -73,6 +73,70 @@ if !sqlitedb.IsBusy(err) {
 Synchronize with channels, not sleeps, when the two transactions run on
 different goroutines.
 
+## Migrate and seed once
+
+A schema with many migrations is the slowest part of a store test,
+especially under `-race`. Build it once with a `Template` and give every
+test a copy of the finished file:
+
+```go
+var tpl = sqlitetest.NewTemplate(func(ctx context.Context, db *sqlitedb.DB) error {
+    return orders.Migrate(ctx, db) // runs the migrations, inserts seed rows
+})
+
+func TestCreateOrder(t *testing.T) {
+    t.Parallel()
+    db := tpl.Open(t) // a writable copy of the migrated database
+    // ...
+}
+```
+
+The setup runs once per template, however many tests open it, and
+`tpl.Builds()` lets one test assert that. `tpl.Seed(t, path)` copies the
+database to a path of your choosing (unless a file is already there), for
+code that opens the file itself. Options of the template
+(`NewTemplate(setup, opts...)`) apply while it is built; settings SQLite
+stores in the file, such as the auto-vacuum mode, come from there. A
+template is a value you keep in a variable, not hidden package state: use
+one per schema.
+
+## Inject commit failures and busy retries
+
+`sqlitetest.CommitFault(fn)` runs `fn(name)` before each commit; a non-nil
+error fails that attempt as if COMMIT had returned it. Return
+`sqlitetest.Busy()`, an error for which `sqlitedb.IsBusy` is true, to
+simulate a busy writer and watch the transaction retry;
+`sqlitetest.BusyRetry(fn)` is called after each failed attempt, before the
+next, so a test can stop injecting at a chosen attempt:
+
+```go
+var fail atomic.Bool
+fail.Store(true)
+db := sqlitetest.Open(t,
+    sqlitetest.CommitFault(func(string) error {
+        if fail.Load() {
+            return sqlitetest.Busy()
+        }
+        return nil
+    }),
+    sqlitetest.BusyRetry(func(name string, attempt int, err error) {
+        if attempt == 2 {
+            fail.Store(false) // the third attempt commits
+        }
+    }),
+)
+```
+
+The retries use the real backoff (a few milliseconds each); keep
+`WithMaxAttempts` small when a test expects the retries to run out.
+
+## Check which reads a code path does
+
+`sqlitetest.ReadObserver(fn)` receives the SQL text of every statement a
+`ReadTx` runs, before it runs, so a test can assert that a path reads once
+or reads from the right table. Statements run directly on `db.Read()` are
+not reported; use `ReadTx` in code that should be observable.
+
 ## Test constraint paths
 
 Insert the conflicting row and branch on `sqlitedb.IsConstraint`, which is

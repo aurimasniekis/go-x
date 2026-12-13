@@ -17,6 +17,13 @@ segments. A [`Writer`](../writer.go) starts a new segment when it opens,
 and after the current one reaches 8 MiB compressed or five minutes of age
 (`WithSegmentLimits`).
 
+The `.jsonl` part is the segment suffix. `WithSegmentSuffix(".smrec")`
+makes the Writer name segments `seg-000001.smrec.zst`, as go-spaceman
+does; the record JSON is identical. Readers (`Scan`, `Read`, `Tail`,
+`Segments`, `Open`) accept both `.jsonl` and `.smrec` segments, also mixed
+in one directory (ordered by number), and any other suffix passed with
+`WithSegmentSuffix`.
+
 Each flush appends one frame to the current segment: the buffered records,
 compressed as one unit, then synced. A frame is one zstd frame (or one
 gzip member), so standard tools read a segment as a whole:

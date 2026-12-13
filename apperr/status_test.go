@@ -21,6 +21,8 @@ func TestHTTPStatus(t *testing.T) {
 		{apperr.CodePrecondition, http.StatusPreconditionFailed},
 		{apperr.CodePreconditionRequired, http.StatusPreconditionRequired},
 		{apperr.CodeUnauthenticated, http.StatusUnauthorized},
+		{apperr.CodeReauthRequired, http.StatusUnauthorized},
+		{apperr.CodeMFARequired, http.StatusUnauthorized},
 		{apperr.CodeForbidden, http.StatusForbidden},
 		{apperr.CodeRateLimited, http.StatusTooManyRequests},
 		{apperr.CodeUnavailable, http.StatusServiceUnavailable},
@@ -28,7 +30,7 @@ func TestHTTPStatus(t *testing.T) {
 		{apperr.CodeDeadlineExceeded, http.StatusGatewayTimeout},
 		{apperr.CodeInternal, http.StatusInternalServerError},
 		{"", http.StatusInternalServerError},
-		{"reauth_required", http.StatusBadRequest},
+		{"session_expired", http.StatusBadRequest},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.code), func(t *testing.T) {
@@ -89,7 +91,7 @@ func TestCodeForStatus(t *testing.T) {
 func TestStatusOwnCodes(t *testing.T) {
 	t.Parallel()
 
-	for code, want := range map[apperr.Code]int{"gone": 410, "locked": 423, "payment_required": 402, "reauth_required": 400} {
+	for code, want := range map[apperr.Code]int{"gone": 410, "locked": 423, "payment_required": 402} {
 		if got := apperr.HTTPStatus(code); got != want {
 			t.Errorf("HTTPStatus(%q) = %d, want %d", code, got, want)
 		}

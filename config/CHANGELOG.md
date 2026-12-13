@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/aurimasniekis/go-x/compare/config/v0.1.0...config/v0.1.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **config:** bound YAML nesting and cycles, make merge keys shallow ([#157](https://github.com/aurimasniekis/go-x/issues/157)) ([ada4570](https://github.com/aurimasniekis/go-x/commit/ada4570bfddf282c2c67a59e1c444f4d6722491e))
+
 ## 0.1.0 (2026-12-13)
 
 

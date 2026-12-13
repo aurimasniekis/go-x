@@ -119,6 +119,25 @@ from a crash is simply left behind. When older segments were moved
 elsewhere (archived to an object store), `WithResume(seq, segment)` says
 where numbering and segments continue.
 
+## Reading segments without a directory
+
+`Scan`, `Read` and `Tail` take an `fs.FS`. For segments that live
+elsewhere (an object store, say), `ScanSegments`, `ReadSegments` and
+`TailSegments` take segment file names in recording order and an opener
+that returns each one's bytes:
+
+```go
+open := func(name string) (io.ReadCloser, error) { return bucket.Get(ctx, prefix+name) }
+res, err := recording.ReadSegments(names, open, afterSeq)
+```
+
+A name must look like `seg-000001.smrec.zst` (suffixes as in the format
+guide), or the call returns `ErrInvalid`. `LastSeq(r)` returns the last
+sequence number of one segment read from `r` (decoded with `WithCodec`,
+default zstd) so a receiver can tell where a copy ends; it decodes the whole
+segment. For a local directory, `Open` then `Writer.Seq` gives the same
+for the whole recording.
+
 ## A receiver
 
 A central service that stores records shipped by recorders uses `Append`

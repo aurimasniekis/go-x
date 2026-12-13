@@ -175,6 +175,58 @@ false [{2004 true} {1049 false}]
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/term/recording#example-ModeTracker)
 
+## ReadSegments
+
+ReadSegments reads segments that are not in a directory, here through an opener over a directory; central would open objects from storage. LastSeq reads the last sequence number of one segment without a Writer.
+
+```go
+dir, err := os.MkdirTemp("", "recording")
+if err != nil {
+    panic(err)
+}
+defer func() { _ = os.RemoveAll(dir) }()
+
+w, err := recording.Open(dir, recording.WithClock(tick()), recording.WithSegmentSuffix(".smrec"))
+if err != nil {
+    panic(err)
+}
+for _, s := range []string{"a", "b", "c"} {
+    if _, err := w.Add(recording.Record{Kind: recording.KindOutput, Data: []byte(s)}); err != nil {
+        panic(err)
+    }
+}
+if err := w.Close(); err != nil {
+    panic(err)
+}
+
+fsys := os.DirFS(dir)
+open := func(name string) (io.ReadCloser, error) { return fsys.Open(name) }
+names := []string{"seg-000001.smrec.zst"}
+
+res, err := recording.ReadSegments(names, open, 1)
+if err != nil {
+    panic(err)
+}
+for i := range res.Records {
+    fmt.Printf("%d %q\n", res.Records[i].Seq, res.Records[i].Data)
+}
+
+f, _ := open(names[0])
+defer func() { _ = f.Close() }()
+seq, found, torn := recording.LastSeq(f)
+fmt.Println(seq, found, torn)
+```
+
+Output:
+
+```text
+2 "b"
+3 "c"
+3 true false
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/term/recording#example-ReadSegments)
+
 ## Tail
 
 A late viewer of a long recording asks Tail for the end that fits its budget. The prelude restores the modes the skipped output set (here the alternate screen and a hidden cursor), so the tail draws as it did live.
@@ -260,6 +312,44 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/term/recording#example-WithCodec)
+
+## WithSegmentSuffix
+
+WithSegmentSuffix makes the Writer name segments the way go-spaceman does, "seg-000001.smrec.zst". Readers accept both ".jsonl" and ".smrec" segments, even in one directory.
+
+```go
+dir, err := os.MkdirTemp("", "recording")
+if err != nil {
+    panic(err)
+}
+defer func() { _ = os.RemoveAll(dir) }()
+
+w, err := recording.Open(dir, recording.WithClock(tick()), recording.WithSegmentSuffix(".smrec"))
+if err != nil {
+    panic(err)
+}
+if _, err := w.Add(recording.Record{Kind: recording.KindOutput, Data: []byte("hi")}); err != nil {
+    panic(err)
+}
+if err := w.Close(); err != nil {
+    panic(err)
+}
+
+segs, _ := recording.Segments(os.DirFS(dir))
+res, err := recording.Read(os.DirFS(dir), 0)
+if err != nil {
+    panic(err)
+}
+fmt.Println(segs, len(res.Records))
+```
+
+Output:
+
+```text
+[seg-000001.smrec.zst] 1
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/term/recording#example-WithSegmentSuffix)
 
 ## Writer.Append
 

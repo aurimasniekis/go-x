@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.1.0...mcpserver/v0.1.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **mcpserver:** keep request URLs out of errors and harden resource reads ([#146](https://github.com/aurimasniekis/go-x/issues/146)) ([eb33cc8](https://github.com/aurimasniekis/go-x/commit/eb33cc8ab7cdc0c538d5b83ed3329b80723a2753))
+
 ## 0.1.0 (2026-12-13)
 
 

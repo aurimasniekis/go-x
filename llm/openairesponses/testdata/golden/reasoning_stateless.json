@@ -1,0 +1,23 @@
+{
+  "include": [
+    "reasoning.encrypted_content"
+  ],
+  "input": [
+    {
+      "content": [
+        {
+          "text": "think",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "model": "m",
+  "reasoning": {
+    "effort": "high",
+    "summary": "auto"
+  },
+  "store": false
+}

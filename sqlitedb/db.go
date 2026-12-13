@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,9 @@ type DB struct {
 	closed    atomic.Bool
 	closeOnce sync.Once
 	closeErr  error
+	health    *Health
+	// queued counts write attempts waiting for the writer.
+	queued atomic.Int64
 
 	// txMu guards active and idle: the number of running transaction
 	// attempts, and the channel Close waits on (non-nil once it waits).
@@ -96,7 +100,11 @@ func Open(ctx context.Context, path string, opts ...Option) (*DB, error) {
 	}
 	// Permissions of an existing database are only changed once the lock is
 	// held (in open), so a failed Open never touches another owner's files.
-	db := &DB{path: abs, cfg: cfg, sleep: sleepCtx, closeWait: defaultCloseWait}
+	db := &DB{
+		path: abs, cfg: cfg, sleep: sleepCtx, closeWait: defaultCloseWait,
+		beforeCommit: cfg.commitFault, onRetry: cfg.busyRetry,
+	}
+	db.health = NewHealth(WithHealthClock(cfg.now), WithSpaceProbe(db.ProbeSpace))
 	if cfg.lock {
 		if db.lock, err = acquireLock(abs+".lock", cfg.fileMode); err != nil {
 			return nil, err
@@ -233,6 +241,7 @@ func (db *DB) Close() error {
 		db.closed.Store(true)
 		db.txMu.Unlock()
 		drained := db.drain()
+		deadline := time.Now().Add(db.closeWait)
 		var errs []error
 		if db.read != nil {
 			errs = append(errs, db.read.Close())
@@ -240,6 +249,11 @@ func (db *DB) Close() error {
 		if db.write != nil {
 			errs = append(errs, db.write.Close())
 		}
+		// Close only closes idle connections; one still in use (rows that
+		// were never closed) keeps the file open until it is released, and
+		// the lock must not be handed on before.
+		drained = drainConns(db.read, deadline) && drained
+		drained = drainConns(db.write, deadline) && drained
 		switch {
 		case !drained:
 			errs = append(errs, fmt.Errorf("%w (waited %s): lock kept", ErrCloseTimeout, db.closeWait))
@@ -249,6 +263,22 @@ func (db *DB) Close() error {
 		db.closeErr = errors.Join(errs...)
 	})
 	return db.closeErr
+}
+
+// drainConns waits until every connection of a closed pool is closed, at
+// most until deadline, and reports whether none is left.
+func drainConns(pool *sql.DB, deadline time.Time) bool {
+	if pool == nil {
+		return true
+	}
+	for pool.Stats().OpenConnections > 0 {
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		runtime.Gosched()
+		time.Sleep(time.Millisecond)
+	}
+	return true
 }
 
 func (c *config) validate() error {

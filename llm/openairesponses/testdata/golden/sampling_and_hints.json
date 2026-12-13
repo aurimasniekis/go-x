@@ -1,0 +1,26 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "x",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "max_output_tokens": 256,
+  "metadata": {
+    "a": "1",
+    "b": "2"
+  },
+  "model": "m",
+  "prompt_cache_key": "k1",
+  "service_tier": "flex",
+  "store": false,
+  "temperature": 0.2,
+  "top_p": 0.9,
+  "user": "u1"
+}

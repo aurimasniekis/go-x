@@ -20,6 +20,10 @@
 // gap record, in Result.Gaps. Times are Unix
 // microseconds. Output is stored exactly as written, as base64.
 //
+// The "jsonl" part of the name is the segment suffix: [WithSegmentSuffix]
+// (".smrec") writes the names go-spaceman uses, and readers accept both,
+// even mixed in one directory.
+//
 // The [Codec] decides the compression: [Zstd] by default, [Gzip], [None] for
 // plain JSON lines, or one of the application's own with [WithCodec].
 // Readers pick each segment's codec by its file name, so recordings in
@@ -47,7 +51,9 @@
 // the terminal size and the DEC private modes (alternate screen, cursor
 // visibility, mouse and paste modes) in effect where it starts:
 // [TailResult.Prelude] restores them on a fresh terminal so the tail draws
-// correctly. [ModeTracker] is the parser behind it.
+// correctly. [ModeTracker] is the parser behind it. [ScanSegments],
+// [ReadSegments] and [TailSegments] do the same over segment names and an
+// [Opener] (for an object store), and [LastSeq] finds where one segment ends.
 //
 // # Live viewers
 //
