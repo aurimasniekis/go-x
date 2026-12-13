@@ -32,6 +32,9 @@ func ParseDuration(s string) (Duration, error) {
 	neg := t[0] == '-'
 	if t[0] == '-' || t[0] == '+' {
 		t = t[1:]
+		if t == "" || t[0] == '-' || t[0] == '+' {
+			return bad()
+		}
 	}
 	var total time.Duration
 	if days, rest, ok := strings.Cut(t, "d"); ok {

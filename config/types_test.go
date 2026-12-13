@@ -38,6 +38,12 @@ func TestParseDuration(t *testing.T) {
 		{in: "d", wantErr: true},
 		{in: "1.5d", wantErr: true},
 		{in: "1d-2h", wantErr: true},
+		{in: "--1s", wantErr: true},
+		{in: "-+1s", wantErr: true},
+		{in: "+-1s", wantErr: true},
+		{in: "-", wantErr: true},
+		{in: "+", wantErr: true},
+		{in: "-1d-2h", wantErr: true},
 		{in: "1dx", wantErr: true},
 		{in: "abc", wantErr: true},
 		{in: "106752d", wantErr: true},
@@ -126,7 +132,11 @@ func TestParseByteSize(t *testing.T) {
 		{in: "0.1B", wantErr: true},
 		{in: "1.", wantErr: true},
 		{in: ".5KB", wantErr: true},
-		{in: "-1", wantErr: true},
+		{in: "-1", want: -1},
+		{in: "-8EiB", want: config.ByteSize(-1 << 63)},
+		{in: "--1", wantErr: true},
+		{in: "-", wantErr: true},
+		{in: "1" + strings.Repeat("0", 5000), wantErr: true},
 		{in: "1K", wantErr: true},
 		{in: "1 parsec", wantErr: true},
 		{in: "", wantErr: true},
@@ -170,9 +180,6 @@ func TestByteSizeText(t *testing.T) {
 			t.Parallel()
 			if got := tt.b.String(); got != tt.want {
 				t.Errorf("String() = %q, want %q", got, tt.want)
-			}
-			if tt.b < 0 {
-				return
 			}
 			var back config.ByteSize
 			text, _ := tt.b.MarshalText()
