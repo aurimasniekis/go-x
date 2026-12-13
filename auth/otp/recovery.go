@@ -123,10 +123,10 @@ func (rc RecoveryCodes) settings() (count, length, group int) {
 
 // NormalizeRecovery returns the canonical form of a recovery code as a
 // user typed it, the form to digest both when storing and when matching.
-// It drops spaces, tabs and hyphens, lowers ASCII letters and, as
-// Crockford's base32 does, reads the look-alikes "o" as "0" and "i" and
-// "l" as "1". It does not validate: any other character is kept, so the
-// result simply matches no stored digest.
+// It drops ASCII spaces, tabs, carriage returns, line feeds and hyphens,
+// lowers ASCII letters and, as Crockford's base32 does, reads the
+// look-alikes "o" as "0" and "i" and "l" as "1". It does not validate: any
+// other character is kept, so the result simply matches no stored digest.
 func NormalizeRecovery(code string) string {
 	out := make([]byte, 0, len(code))
 
@@ -136,9 +136,11 @@ func NormalizeRecovery(code string) string {
 			c += 'a' - 'A'
 		}
 
-		switch c {
-		case ' ', '\t', '\r', '\n', '-':
+		if isRecoverySeparator(c) {
 			continue
+		}
+
+		switch c {
 		case 'o':
 			c = '0'
 		case 'i', 'l':
@@ -149,6 +151,37 @@ func NormalizeRecovery(code string) string {
 	}
 
 	return string(out)
+}
+
+// isRecoverySeparator reports whether [NormalizeRecovery] drops c.
+func isRecoverySeparator(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', '-':
+		return true
+	}
+
+	return false
+}
+
+// recoveryFits reports whether code normalizes to between 1 and
+// [MaxRecoveryLength] bytes. It counts the bytes [NormalizeRecovery] would
+// keep without building the normal form, and stops as soon as the count
+// exceeds the limit, so rejecting long input allocates nothing.
+func recoveryFits(code string) bool {
+	n := 0
+
+	for i := range len(code) {
+		if isRecoverySeparator(code[i]) {
+			continue
+		}
+
+		n++
+		if n > MaxRecoveryLength {
+			return false
+		}
+	}
+
+	return n > 0
 }
 
 // RecoveryHMAC returns a digest function for [MatchRecovery] and for
@@ -194,12 +227,11 @@ func RecoveryHMAC(key []byte, userID string) func(norm string) []byte {
 // On a match, remove or mark the code used atomically, only if it is still
 // unused, so the same code cannot be redeemed twice by concurrent requests.
 func MatchRecovery(digest func(norm string) []byte, code string, stored [][]byte) (index int, ok bool) {
-	norm := NormalizeRecovery(code)
-	if norm == "" || len(norm) > MaxRecoveryLength {
+	if !recoveryFits(code) {
 		return -1, false
 	}
 
-	got := digest(norm)
+	got := digest(NormalizeRecovery(code))
 	if len(got) == 0 {
 		return -1, false
 	}

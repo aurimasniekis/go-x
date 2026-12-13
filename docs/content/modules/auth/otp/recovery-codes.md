@@ -80,7 +80,7 @@ res, err := db.ExecContext(ctx,
 // 0 rows affected: a concurrent request used it first; reject.
 ```
 
-`MatchRecovery` normalizes the input (spaces and hyphens dropped, case
+`MatchRecovery` normalizes the input (spaces, tabs, line breaks and hyphens dropped, case
 lowered, `o` read as `0` and `i`, `l` as `1`), digests it once and
 compares it with every stored digest in constant time without stopping
 early. Nil or empty entries never match, so you can also pass blanked
