@@ -75,6 +75,9 @@
     "backoff": {
       "component": "backoff"
     },
+    "buildinfo": {
+      "component": "buildinfo"
+    },
     "claude/headless": {
       "component": "claude/headless"
     },
