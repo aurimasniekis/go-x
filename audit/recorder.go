@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
+	"reflect"
 	"strings"
 	"time"
 	"unicode"
@@ -75,7 +75,8 @@ func WithNewID(newID func(t time.Time) string) Option {
 // WithMaxDetailsBytes limits the JSON size of an event's details. Details
 // that encode to more than n bytes are replaced by
 // {"truncated": true, "bytes": <size>}, so an oversized payload never
-// fails the action it describes. The default is [DefaultMaxDetailsBytes];
+// fails the action it describes. A consumer cannot tell that marker from
+// real details with the same two keys, so avoid them in your own details. The default is [DefaultMaxDetailsBytes];
 // n < 0 removes the limit and n == 0 keeps the default.
 func WithMaxDetailsBytes(n int) Option {
 	return func(r *Recorder) {
@@ -87,7 +88,8 @@ func WithMaxDetailsBytes(n int) Option {
 
 // WithDetailsFilter sets a function that rewrites every event's details
 // before they are measured and written, for example to mask secrets. It
-// gets a shallow copy of the event's details (never nil) and may change and
+// gets a deep copy of the event's details (nested maps and slices of the
+// types encoding/json decodes to, never nil) and may change and
 // return it, or return another map; returning nil or an empty map drops
 // the details. A nil filter means none, the default.
 func WithDetailsFilter(filter func(ctx context.Context, details map[string]any) map[string]any) Option {
@@ -115,6 +117,11 @@ func New(sink Sink, opts ...Option) *Recorder {
 // the sink's error, wrapped. Call it in the code path of the action, after
 // the outcome is known, and decide whether a failed write fails the
 // action: for actions that must not happen unaudited, it should.
+//
+// The sink gets the context's values but not its cancellation or deadline
+// (see [context.WithoutCancel]): an event recorded after the client
+// disconnected, such as a failed or denied request, is still written. A
+// sink that needs a time limit sets its own.
 func (r *Recorder) Record(ctx context.Context, e Event) error {
 	if r == nil {
 		return nil
@@ -126,7 +133,8 @@ func (r *Recorder) Record(ctx context.Context, e Event) error {
 	if r.sink == nil {
 		return nil
 	}
-	if err := r.sink.Write(ctx, ev); err != nil {
+	// A canceled request must not lose the record of what happened to it.
+	if err := r.sink.Write(context.WithoutCancel(ctx), ev); err != nil {
 		return fmt.Errorf("audit: write %s event: %w", ev.Action, err)
 	}
 	return nil
@@ -152,7 +160,7 @@ func (r *Recorder) Emit(ctx context.Context, e Event) {
 // Prepare sets, when empty: Time (the clock, see [WithNow]), ID (see
 // [WithNewID]), Outcome ([OutcomeSuccess]), Actor (the context's, see
 // [WithActor], else Actor{Kind: KindAnonymous}) and each Meta field (from
-// the context, see [WithMeta]). It converts Time to UTC, copies Details,
+// the context, see [WithMeta]). It converts Time to UTC, deep-copies Details,
 // passes them through the filter (see [WithDetailsFilter]) and replaces
 // oversized ones (see [WithMaxDetailsBytes]); empty details become nil.
 //
@@ -216,7 +224,10 @@ func (r *Recorder) id(t time.Time) string {
 
 // details replaces e.Details with a filtered, bounded copy, or nil.
 func (r *Recorder) details(ctx context.Context, e *Event) error {
-	d := maps.Clone(e.Details)
+	d, err := cloneMap(e.Details)
+	if err != nil {
+		return fmt.Errorf("%w: details: %w", ErrInvalidEvent, err)
+	}
 	e.Details = nil
 	if r.filter != nil {
 		if d == nil {
@@ -240,6 +251,74 @@ func (r *Recorder) details(ctx context.Context, e *Event) error {
 	}
 	e.Details = d
 	return nil
+}
+
+// cloneMap copies m, descending into nested map[string]any and []any
+// values, so a filter that changes them in place cannot reach the caller's
+// data. Other values are shared.
+// A map or slice that contains itself, directly or through other values,
+// is refused with an error instead of recursing forever.
+func cloneMap(m map[string]any) (map[string]any, error) {
+	return cloneMapIn(m, map[visit]bool{})
+}
+
+// visit identifies a map or slice that is being copied.
+type visit struct {
+	ptr uintptr
+	len int
+}
+
+var errCycle = errors.New("contains itself")
+
+func cloneMapIn(m map[string]any, active map[visit]bool) (map[string]any, error) {
+	if m == nil {
+		return map[string]any(nil), error(nil)
+	}
+	k := visit{reflect.ValueOf(m).Pointer(), len(m)}
+	if active[k] {
+		return nil, errCycle
+	}
+	active[k] = true
+	defer delete(active, k)
+	c := make(map[string]any, len(m))
+	for key, v := range m {
+		cv, err := cloneValue(v, active)
+		if err != nil {
+			return nil, err
+		}
+		c[key] = cv
+	}
+	return c, nil
+}
+
+func cloneValue(v any, active map[visit]bool) (any, error) {
+	switch v := v.(type) {
+	case map[string]any:
+		return cloneMapIn(v, active)
+	case []any:
+		if v == nil {
+			return []any(nil), nil
+		}
+		if len(v) > 0 {
+			k := visit{reflect.ValueOf(v).Pointer(), len(v)}
+			if active[k] {
+				return nil, errCycle
+			}
+			active[k] = true
+			defer delete(active, k)
+		}
+		c := make([]any, len(v))
+		for i, x := range v {
+			cx, err := cloneValue(x, active)
+			if err != nil {
+				return nil, err
+			}
+			c[i] = cx
+		}
+		return c, nil
+	default:
+		return v, nil
+	}
 }
 
 func checkAction(action string) error {
