@@ -76,6 +76,11 @@
       "description": "Find and scan Claude Code session transcripts incrementally: typed records, token usage and cost, and usage-limit detection."
     },
     {
+      "name": "cli",
+      "tier": "foundation",
+      "description": "Boring main for commands: signal-aware Main, exit codes, subcommand dispatch, version and healthcheck commands."
+    },
+    {
       "name": "clock",
       "tier": "foundation",
       "description": "Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns."
@@ -113,10 +118,10 @@
     {
       "name": "jobs",
       "tier": "feature",
+      "description": "Durable SQL job queue with leases, deduplication, retries with backoff and panic recovery, plus a panic-safe Periodic loop.",
       "allow": [
         "sqlitedb"
-      ],
-      "description": "Durable SQL job queue with leases, deduplication, retries with backoff and panic recovery, plus a panic-safe Periodic loop."
+      ]
     },
     {
       "name": "keyring",
