@@ -250,9 +250,12 @@ func (t TailResult) Prelude() []byte {
 }
 
 // Tail reads the recording in the root of fsys and returns the records at
-// its end whose output adds up to at most budget bytes, always including
-// the last record, and at most 65,536 records. It holds only that window in
-// memory: the output it
+// its end whose size (output bytes, plus the text of labels, reasons and
+// meta) adds up to at most budget bytes, and at most 65,536 records. The
+// last record is always included, whatever its size (up to 32 MiB encoded).
+// It reads and decompresses the whole recording on every call, so a busy
+// service caches the result for late viewers that join together. It holds
+// only that window in memory: the output it
 // skips passes through a [ModeTracker], so a late viewer can draw the tail
 // on a fresh terminal after [TailResult.Prelude]. A budget <= 0 or above
 // [MaxTailBytes] means MaxTailBytes. Tail uses [WithCodec] like [Scan] and
@@ -272,11 +275,11 @@ func Tail(fsys fs.FS, budget int64, opts ...Option) (TailResult, error) {
 		r := window[head]
 		window[head] = Record{}
 		head++
+		inBytes -= weight(r)
 		switch r.Kind {
 		case KindOutput:
 			_, _ = modes.Write(r.Data)
 			out.Skipped += int64(len(r.Data))
-			inBytes -= int64(len(r.Data))
 		case KindOpen, KindSize:
 			if r.Cols > 0 && r.Rows > 0 {
 				out.Cols, out.Rows = r.Cols, r.Rows
@@ -290,9 +293,7 @@ func Tail(fsys fs.FS, budget int64, opts ...Option) (TailResult, error) {
 	}
 	res, err := Scan(fsys, 0, func(r Record) error {
 		window = append(window, r)
-		if r.Kind == KindOutput {
-			inBytes += int64(len(r.Data))
-		}
+		inBytes += weight(r)
 		for (inBytes > budget || len(window)-head > maxTailRecords) && len(window)-head > 1 {
 			drop()
 		}
@@ -312,6 +313,17 @@ func Tail(fsys fs.FS, budget int64, opts ...Option) (TailResult, error) {
 	out.Modes = modes.Modes()
 	out.LastSeq, out.Truncated, out.Gaps = res.LastSeq, res.Truncated, res.Gaps
 	return out, nil
+}
+
+// weight is what a record counts against a tail's budget: its output
+// bytes, or the text of its label, reason, why and meta, so that a recording
+// of large markers cannot grow a tail beyond its budget either.
+func weight(r Record) int64 {
+	n := len(r.Data) + len(r.Label) + len(r.Reason) + len(r.Why)
+	for k, v := range r.Meta {
+		n += len(k) + len(v)
+	}
+	return int64(n)
 }
 
 // trimStart makes a tail start at a character: the rest of an escape

@@ -7,6 +7,13 @@ summary: "Run a recorder: add, publish and flush records; what happens when the 
 
 A [`Writer`](https://github.com/aurimasniekis/go-x/blob/main/term/recording/writer.go) appends records to one recording directory.
 It is safe for concurrent use and never waits for readers or viewers.
+Use one Writer per directory at a time: two Writers number their records
+independently and would interleave them. A rotation skips segment numbers
+another Writer already created, but nothing makes the two recordings one.
+
+A record's encoded line is at most 32 MiB (about 24 MiB of `Data`):
+`Add` and `Append` reject a larger record with `ErrInvalid` before it is
+numbered or stored.
 
 ## A recorder
 
@@ -92,13 +99,17 @@ with nothing missing below them.
 `WithMaxBytes(n)` bounds the compressed size of the whole recording,
 segments already in the directory included. When a flush would pass it,
 the Writer drops what is buffered, writes a `trunc` record with `why`
-`quota` and stores nothing more but a close record. `Add` then returns a
+`quota` and stores nothing more but a close record. A close record that
+is already buffered is not dropped: it is written right after the trunc
+record and keeps its number, and the trunc record then takes the number of
+the last record dropped before it (when only the close record was
+buffered, no trunc record is written). `Add` then returns a
 zero record (`Seq` 0) and no error; `Hub.Publish` skips such records.
 Take the trunc record with `Writer.Truncation` to pass it on like the
 others.
 
-Under `Append` the trunc record takes the sequence number of the first
-record it drops, never a number above what the sender shipped, so a close
+Under `Append` the trunc record takes the sequence number of the last
+record it drops (the highest the sender used), never a number above what the sender shipped, so a close
 record the sender ships later keeps its number and is stored.
 
 ## Restarts
