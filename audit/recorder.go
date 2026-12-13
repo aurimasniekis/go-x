@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/ulid"
 )
@@ -24,6 +25,17 @@ var ErrInvalidEvent = errors.New("audit: invalid event")
 // DefaultMaxDetailsBytes is the default limit on the JSON size of
 // [Event.Details]; see [WithMaxDetailsBytes].
 const DefaultMaxDetailsBytes = 8 << 10
+
+// DefaultMaxFieldBytes is the default limit on the size of each text field
+// of an event other than Details; see [WithMaxFieldBytes].
+const DefaultMaxFieldBytes = 1 << 10
+
+// TruncatedKey is the only key of the details a [Recorder] writes in place
+// of details that were too large (see [WithMaxDetailsBytes]); its value is
+// the size of the original JSON in bytes. The Recorder rejects any event
+// whose details contain this key at the top level, so a consumer can rely
+// on it: details with this key are always the marker.
+const TruncatedKey = "_audit_truncated"
 
 // Recorder completes events and hands them to a [Sink]. It is the hook
 // application code calls: record the outcome of an action with
@@ -44,6 +56,7 @@ type Recorder struct {
 	filter     func(context.Context, map[string]any) map[string]any
 	logger     *slog.Logger
 	maxDetails int
+	maxField   int
 
 	ids ulid.Generator
 }
@@ -74,14 +87,30 @@ func WithNewID(newID func(t time.Time) string) Option {
 
 // WithMaxDetailsBytes limits the JSON size of an event's details. Details
 // that encode to more than n bytes are replaced by
-// {"truncated": true, "bytes": <size>}, so an oversized payload never
-// fails the action it describes. A consumer cannot tell that marker from
-// real details with the same two keys, so avoid them in your own details. The default is [DefaultMaxDetailsBytes];
-// n < 0 removes the limit and n == 0 keeps the default.
+// {"_audit_truncated": <size>} (see [TruncatedKey]), so an oversized
+// payload never fails the action it describes. The Recorder rejects details
+// that use that key themselves, so the marker is unambiguous. The default is
+// [DefaultMaxDetailsBytes]; n < 0 removes the limit and n == 0 keeps the
+// default.
 func WithMaxDetailsBytes(n int) Option {
 	return func(r *Recorder) {
 		if n != 0 {
 			r.maxDetails = n
+		}
+	}
+}
+
+// WithMaxFieldBytes limits the size in bytes of each text field of an event
+// except Details: Reason, the fields of Actor, Target and Meta. Longer
+// values are cut at a character boundary, so a header copied into Meta
+// cannot bloat the record or fail the action. An action longer than the
+// limit is invalid (see [ErrInvalidEvent]). The default is
+// [DefaultMaxFieldBytes]; n < 0 removes the limit and n == 0 keeps the
+// default.
+func WithMaxFieldBytes(n int) Option {
+	return func(r *Recorder) {
+		if n != 0 {
+			r.maxField = n
 		}
 	}
 }
@@ -175,6 +204,13 @@ func (r *Recorder) Prepare(ctx context.Context, e Event) (Event, error) {
 	if err := checkAction(e.Action); err != nil {
 		return Event{}, err
 	}
+	fieldLimit := r.maxField
+	if fieldLimit == 0 {
+		fieldLimit = DefaultMaxFieldBytes
+	}
+	if fieldLimit > 0 && len(e.Action) > fieldLimit {
+		return Event{}, fmt.Errorf("%w: action is longer than %d bytes", ErrInvalidEvent, fieldLimit)
+	}
 	if e.Outcome == "" {
 		e.Outcome = OutcomeSuccess
 	} else if !e.Outcome.Valid() {
@@ -198,10 +234,36 @@ func (r *Recorder) Prepare(ctx context.Context, e Event) (Event, error) {
 		}
 	}
 	e.Meta = e.Meta.merge(MetaFrom(ctx))
+	if fieldLimit > 0 {
+		e.capFields(fieldLimit)
+	}
 	if err := r.details(ctx, &e); err != nil {
 		return Event{}, err
 	}
 	return e, nil
+}
+
+// capFields cuts every text field except Action and Details to n bytes.
+func (e *Event) capFields(n int) {
+	for _, p := range []*string{
+		&e.Reason,
+		&e.Actor.Kind, &e.Actor.ID, &e.Actor.Name,
+		&e.Target.Kind, &e.Target.ID, &e.Target.Name,
+		&e.Meta.RequestID, &e.Meta.CorrelationID, &e.Meta.UserAgent, &e.Meta.Via,
+	} {
+		*p = capString(*p, n)
+	}
+}
+
+// capString cuts s to at most n bytes without splitting a UTF-8 sequence.
+func capString(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // maxTime is the latest time a ULID can hold: 2^48-1 milliseconds after
@@ -224,6 +286,9 @@ func (r *Recorder) id(t time.Time) string {
 
 // details replaces e.Details with a filtered, bounded copy, or nil.
 func (r *Recorder) details(ctx context.Context, e *Event) error {
+	if _, ok := e.Details[TruncatedKey]; ok {
+		return fmt.Errorf("%w: details use the reserved key %q", ErrInvalidEvent, TruncatedKey)
+	}
 	d, err := cloneMap(e.Details)
 	if err != nil {
 		return fmt.Errorf("%w: details: %w", ErrInvalidEvent, err)
@@ -238,6 +303,9 @@ func (r *Recorder) details(ctx context.Context, e *Event) error {
 	if len(d) == 0 {
 		return nil
 	}
+	if _, ok := d[TruncatedKey]; ok {
+		return fmt.Errorf("%w: details use the reserved key %q", ErrInvalidEvent, TruncatedKey)
+	}
 	b, err := json.Marshal(d)
 	if err != nil {
 		return fmt.Errorf("%w: details: %w", ErrInvalidEvent, err)
@@ -247,7 +315,7 @@ func (r *Recorder) details(ctx context.Context, e *Event) error {
 		limit = DefaultMaxDetailsBytes
 	}
 	if limit > 0 && len(b) > limit {
-		d = map[string]any{"truncated": true, "bytes": len(b)}
+		d = map[string]any{TruncatedKey: len(b)}
 	}
 	e.Details = d
 	return nil

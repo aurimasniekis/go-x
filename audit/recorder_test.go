@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/ulid"
@@ -149,8 +150,8 @@ func TestDetails(t *testing.T) {
 	}{
 		{"kept", nil, map[string]any{"a": 1}, `{"a":1}`},
 		{"default limit keeps small", nil, map[string]any{"big": big}, `{"big":"` + big + `"}`},
-		{"over limit", []audit.Option{audit.WithMaxDetailsBytes(50)}, map[string]any{"big": big}, `{"bytes":110,"truncated":true}`},
-		{"default limit", nil, map[string]any{"big": strings.Repeat("y", audit.DefaultMaxDetailsBytes)}, `{"bytes":8202,"truncated":true}`},
+		{"over limit", []audit.Option{audit.WithMaxDetailsBytes(50)}, map[string]any{"big": big}, `{"_audit_truncated":110}`},
+		{"default limit", nil, map[string]any{"big": strings.Repeat("y", audit.DefaultMaxDetailsBytes)}, `{"_audit_truncated":8202}`},
 		{"no limit", []audit.Option{audit.WithMaxDetailsBytes(-1)}, map[string]any{"big": strings.Repeat("y", 3*audit.DefaultMaxDetailsBytes)}, `{"big":"` + strings.Repeat("y", 3*audit.DefaultMaxDetailsBytes) + `"}`},
 		{
 			"filter masks",
@@ -402,5 +403,57 @@ func TestRecorderConcurrent(t *testing.T) {
 	}
 	if len(seen) != 400 {
 		t.Errorf("got %d events, want 400", len(seen))
+	}
+}
+
+func TestTruncationMarkerIsUnambiguous(t *testing.T) {
+	t.Parallel()
+	rec := audit.New(nil)
+	_, err := rec.Prepare(t.Context(), audit.Event{Action: "a.b", Details: map[string]any{audit.TruncatedKey: 1}})
+	if !errors.Is(err, audit.ErrInvalidEvent) {
+		t.Fatalf("details with reserved key: err = %v, want ErrInvalidEvent", err)
+	}
+	filtered := audit.New(nil, audit.WithDetailsFilter(func(context.Context, map[string]any) map[string]any {
+		return map[string]any{audit.TruncatedKey: 1}
+	}))
+	if _, err := filtered.Prepare(t.Context(), audit.Event{Action: "a.b"}); !errors.Is(err, audit.ErrInvalidEvent) {
+		t.Fatalf("filter output with reserved key: err = %v, want ErrInvalidEvent", err)
+	}
+	big := audit.New(nil, audit.WithMaxDetailsBytes(10))
+	ev, err := big.Prepare(t.Context(), audit.Event{Action: "a.b", Details: map[string]any{"truncated": true, "bytes": 99, "pad": strings.Repeat("x", 50)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ev.Details[audit.TruncatedKey]; !ok || len(ev.Details) != 1 {
+		t.Fatalf("details = %v, want only the marker", ev.Details)
+	}
+}
+
+func TestFieldsAreCapped(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("é", 2000) // 4000 bytes
+	ctx := audit.WithMeta(audit.WithActor(t.Context(), audit.Actor{Kind: "user", ID: "u", Name: long}), audit.Meta{UserAgent: long, RequestID: long})
+	ev, err := audit.New(nil).Prepare(ctx, audit.Event{Action: "a.b", Reason: long, Target: audit.Target{ID: long, Name: long, Kind: long}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]string{
+		"reason": ev.Reason, "actor.name": ev.Actor.Name, "target.id": ev.Target.ID, "target.name": ev.Target.Name,
+		"target.kind": ev.Target.Kind, "meta.user_agent": ev.Meta.UserAgent, "meta.request_id": ev.Meta.RequestID,
+	} {
+		if len(s) != audit.DefaultMaxFieldBytes || !utf8.ValidString(s) {
+			t.Errorf("%s: len = %d valid = %v, want %d and valid UTF-8", name, len(s), utf8.ValidString(s), audit.DefaultMaxFieldBytes)
+		}
+	}
+	short, err := audit.New(nil, audit.WithMaxFieldBytes(5)).Prepare(t.Context(), audit.Event{Action: "a.b", Reason: "héllo wörld"})
+	if err != nil || short.Reason != "hé"+"ll" {
+		t.Errorf("custom limit: reason = %q err = %v", short.Reason, err)
+	}
+	unlimited, _ := audit.New(nil, audit.WithMaxFieldBytes(-1)).Prepare(t.Context(), audit.Event{Action: "a.b", Reason: long})
+	if unlimited.Reason != long {
+		t.Error("negative limit should not cap")
+	}
+	if _, err := audit.New(nil).Prepare(t.Context(), audit.Event{Action: strings.Repeat("a", 2000)}); !errors.Is(err, audit.ErrInvalidEvent) {
+		t.Errorf("long action: err = %v, want ErrInvalidEvent", err)
 	}
 }
