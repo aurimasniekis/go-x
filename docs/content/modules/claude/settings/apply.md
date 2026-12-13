@@ -134,6 +134,36 @@ files, and narrowed afterwards, so an interrupted Apply (a cancelled
 context, a lost SSH connection) never leaves a file that the next Apply
 does not know it owns. Run the same Apply again to finish.
 
+## Merging into a file Claude Code writes
+
+`Apply` handles the files of a profile. To change a JSON file that Claude
+Code writes itself and that no profile part generates (extra keys of
+`.claude.json` in the launch's own config directory, say), use
+`MergeFile`:
+
+```go
+err := settings.MergeFile(ctx, host, cfgDir, ".claude.json", map[string]any{
+    "projects": map[string]any{workDir: map[string]any{"hasTrustDialogAccepted": true}},
+})
+```
+
+Objects merge recursively, any other value replaces the existing one, and
+every key you do not mention stays, unknown ones included. The file is
+created when missing (mode 0600) and replaced atomically. `MergeFile`
+neither reads nor changes the ownership manifest, so it never removes
+files of an earlier `Apply` and can run before or after it. It also never
+removes keys: for keys that must disappear when a later profile stops
+setting them, put the file in the tree as `ApplyOwnKeys`.
+
+**Removing keys an earlier launch set.** This is what `ApplyOwnKeys`
+plus the manifest already do: `Apply` records the top-level keys it set,
+and the next `Apply` deletes those the new tree no longer has, keeps
+every other key, and strips planted ones with `StripKeys`. The manifest is
+written before any change with the old and new keys together, so an
+interrupted `Apply` loses nothing, and `ResetCorrupt` recovers from a
+manifest that cannot be read. Nested keys of an `ApplyMergeObject` file
+are not tracked: a merge only adds.
+
 ## Project trees
 
 With a `WorkDir` in the `Layout`, `Render` always returns `b.Project`, the

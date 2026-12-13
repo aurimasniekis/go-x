@@ -2,6 +2,7 @@ package settings_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -218,4 +219,26 @@ func ExampleState_ResolvePaths() {
 	fmt.Println(trusted, *resolved.Projects[realDir].HasTrustDialogAccepted)
 	// Output:
 	// true true
+}
+
+// MergeFile merges keys into a JSON file that Claude Code also writes,
+// keeping every key it does not mention, and replaces the file atomically.
+func ExampleMergeFile() {
+	dir, _ := os.MkdirTemp("", "claude-config")
+	defer func() { _ = os.RemoveAll(dir) }()
+	dir, _ = filepath.EvalSymlinks(dir)
+	_ = os.WriteFile(filepath.Join(dir, ".claude.json"), []byte(`{"userID":"u1","projects":{"/a":{"trusted":true}}}`), 0o600)
+
+	patch := map[string]any{"theme": "dark", "projects": map[string]any{"/b": map[string]any{"trusted": true}}}
+	if err := settings.MergeFile(context.Background(), nil, dir, ".claude.json", patch); err != nil {
+		fmt.Println(err)
+		return
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, ".claude.json"))
+	var out map[string]any
+	_ = json.Unmarshal(data, &out)
+	projects, _ := out["projects"].(map[string]any)
+	fmt.Println(out["userID"], out["theme"], len(projects))
+	// Output:
+	// u1 dark 2
 }

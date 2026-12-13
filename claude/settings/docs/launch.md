@@ -179,3 +179,42 @@ When the profile has nothing else to write (`b.Config.Len() == 0` and no
 round trips of writing files to a remote target. Everything in those values is
 visible on the target's command line, so they must hold only `${NAME}`
 references, never secrets.
+
+## Gateway-only auth
+
+When a launch must talk only to a gateway, set `GatewayOnly` next to the
+gateway's `BaseURL` and `AuthToken`:
+
+```go
+p := settings.Profile{
+    Auth: settings.Auth{GatewayOnly: true, BaseURL: gatewayURL, AuthToken: childToken},
+}
+```
+
+`Render` then checks the whole profile. It requires both values (the URL
+must be http or https, with a host and no credentials), and refuses, with
+a `*ValidationError` that wraps `ErrGateway` and names the path:
+
+- `OAuthToken` and `APIKey` in the same `Auth`;
+- settings keys that add a credential source: `apiKeyHelper`,
+  `proxyAuthHelper`, `awsCredentialExport`, `awsAuthRefresh`,
+  `gcpAuthRefresh`, `forceLoginMethod`, in the user, project, local and
+  session settings;
+- environment variables, in `Env`, `SecretEnv` and the `env` of those
+  settings: everything that starts with `ANTHROPIC_`, every
+  `CLAUDE_CODE_` variable except a short list of output, UI and
+  behavior switches (`CLAUDE_CODE_DISABLE_THINKING`,
+  `CLAUDE_CODE_TMPDIR`, ...), and the proxy and TLS variables
+  (`HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`, `NODE_OPTIONS`, ...);
+- a login in `State` (`oauthAccount`, `primaryApiKey`).
+
+```go
+if errors.Is(err, settings.ErrGateway) {
+    // the profile tried to add a second credential or endpoint
+}
+```
+
+Without `GatewayOnly`, none of this applies: `BaseURL` and `AuthToken` are
+the same variables, only the extra checks are off. Like every credential,
+the token and URL go to `Launch.SecretEnv` only, and the inherited
+credential variables are unset.

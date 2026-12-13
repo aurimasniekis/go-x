@@ -59,7 +59,10 @@
 //
 // Credentials ([Auth]) and other secrets (Profile.SecretEnv) go only to
 // [Launch.SecretEnv]: never into a file or onto a command line. [Auth],
-// [Secrets] and [Launch] redact them when printed or logged.
+// [Secrets] and [Launch] redact them when printed or logged. With
+// Auth.GatewayOnly the launch talks to one gateway only: Render refuses a
+// profile with another credential, credential helper or endpoint
+// ([ErrGateway]).
 //
 // # Writing files
 //
@@ -72,6 +75,10 @@
 // while everything else is kept; it is updated so that an interrupted
 // Apply never loses track of what it wrote. Paths that resolve outside
 // the directory through symbolic links are refused.
+//
+// [MergeFile] deep-merges a patch into any other JSON file Claude Code
+// writes, without the manifest. Keys an earlier Apply set are removed by
+// the next one through [ApplyOwnKeys]; merges only add.
 //
 // Use [Launch.Command] to start Claude Code on a hostexec Host with the
 // launch's environment kept off the command line, or [Launch.Environ]
