@@ -20,6 +20,7 @@
 /mcpserver/ @aurimasniekis
 /netpolicy/ @aurimasniekis
 /ratelimit/ @aurimasniekis
+/telegram/ @aurimasniekis
 /ulid/ @aurimasniekis
 
 # END MODULES

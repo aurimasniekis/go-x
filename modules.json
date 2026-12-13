@@ -81,6 +81,11 @@
       "description": "Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks."
     },
     {
+      "name": "telegram",
+      "tier": "foundation",
+      "description": "Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification."
+    },
+    {
       "name": "ulid",
       "tier": "foundation",
       "description": "Sortable unique identifiers (ULID) and typed, prefixed IDs."

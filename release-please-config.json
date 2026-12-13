@@ -108,6 +108,9 @@
     "ratelimit": {
       "component": "ratelimit"
     },
+    "telegram": {
+      "component": "telegram"
+    },
     "ulid": {
       "component": "ulid"
     }
