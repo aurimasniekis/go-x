@@ -61,6 +61,67 @@ letters, digits, `.`, `_` and `-`, starting with a letter. Anything else
 becomes `other`, an empty name `unnamed`, and after 128 distinct names
 (`WithNameLimit`) new ones become `other`.
 
+### Writer wait, retries, queue and sizes
+
+A store with a single writer can report what each transaction cost. The
+methods take plain values, so this module does not import the store:
+
+```go
+store.OnTx(func(info sqlitedb.TxInfo) {
+    m.StoreTxInfo(info.Wait, info.Attempts) // writer wait, attempts-1 busy retries
+})
+_ = m.RegisterStoreQueue(store.QueueDepth)  // func() int, read at each scrape
+_ = m.RegisterStoreSizes(func() (db, wal int64) { return dbSize(), walSize() })
+```
+
+This adds `<ns>_store_writer_wait_seconds` (histogram, uses the StoreTx
+buckets), `<ns>_store_tx_busy_retries_total`,
+`<ns>_store_writer_queue_depth`, `<ns>_store_db_bytes` and
+`<ns>_store_wal_bytes`. `StoreWriterWait(d)` and `StoreTxBusyRetry()`
+record the two events one at a time. The queue and size sources run at
+every scrape, so keep them fast.
+
+## Filesystem capacity
+
+```go
+err := m.RegisterFilesystems(map[string]string{
+    "data":    "/var/lib/shop",
+    "backups": "/mnt/backups",
+})
+```
+
+exports `<ns>_storage_filesystem_size_bytes{volume}` and
+`<ns>_storage_filesystem_avail_bytes{volume}` for the filesystem holding
+each path. Paths are never exported and volume names are bounded by
+`WithNameLimit`. A path that cannot be read is skipped for that scrape
+(and logged with `WithLogger`). The system call is statfs, available on
+Linux; elsewhere the series are left out. Tests inject their own with
+`WithStatfs`.
+
+## Renaming built-in families
+
+`WithMetricName(family, name)` exports a built-in family under another
+name, for example to keep a dashboard that expects `readiness_state`:
+
+```go
+m, err := metrics.New("shop",
+    metrics.WithMetricName("health_status", "readiness_state"))
+```
+
+Names are given without the namespace, which is still prefixed. Labels do
+not change and the defaults stay as documented. `New` returns
+`ErrInvalidOption` for an unknown family, an invalid name or two families
+with the same name. The families are: `build_info`, `ready`,
+`http_requests_total`, `http_request_duration_seconds`,
+`http_requests_in_flight`, `store_tx_total`, `store_tx_duration_seconds`,
+`store_tx_busy_retries_total`, `store_writer_wait_seconds`,
+`store_writer_queue_depth`, `store_db_bytes`, `store_wal_bytes`,
+`job_runs_total`, `job_duration_seconds`,
+`job_last_success_timestamp_seconds`, `backup_runs_total`,
+`backup_duration_seconds`, `backup_last_success_timestamp_seconds`,
+`health_status`, `health_check_status`,
+`storage_filesystem_size_bytes` and `storage_filesystem_avail_bytes`.
+
 ## Jobs and backups
 
 ```go
