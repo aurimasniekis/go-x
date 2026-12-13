@@ -123,6 +123,9 @@
     "config": {
       "component": "config"
     },
+    "fsguard": {
+      "component": "fsguard"
+    },
     "health": {
       "component": "health"
     },
