@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -230,7 +231,58 @@ func TestSecret(t *testing.T) {
 	if !s.IsSet() || s.Value() != "abc" || !s.Equal("abc") || s.Equal("abd") || s.Equal("ab") {
 		t.Error("Secret methods disagree")
 	}
-	if s != config.NewSecret("abc") {
-		t.Error("equal secrets are not ==")
+}
+
+type exportedHolder struct {
+	S config.Secret
+}
+
+type unexportedHolder struct {
+	name string
+	s    config.Secret
+}
+
+func TestSecretNestedNeverPrints(t *testing.T) {
+	t.Parallel()
+	const val = "hunter2"
+	s := config.NewSecret(val)
+	hidden := []any{
+		s, &s,
+		exportedHolder{S: s},
+		&exportedHolder{S: s},
+		unexportedHolder{name: "a", s: s},
+		&unexportedHolder{name: "a", s: s},
+		[]config.Secret{s},
+		map[string]config.Secret{"k": s},
+		struct{ in unexportedHolder }{in: unexportedHolder{s: s}},
+	}
+	for i, v := range hidden {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%p", "%T", "%#x", "%10v"} {
+			if got := fmt.Sprintf(verb, v); strings.Contains(got, val) || strings.Contains(got, "6875") {
+				t.Errorf("case %d: Sprintf(%q) leaked: %s", i, verb, got)
+			}
+		}
+		if got := fmt.Sprintln(v); strings.Contains(got, val) {
+			t.Errorf("case %d: Sprintln leaked: %s", i, got)
+		}
+		var text, js bytes.Buffer
+		slog.New(slog.NewTextHandler(&text, nil)).Info("m", slog.Any("v", v), slog.Any("w", v))
+		slog.New(slog.NewJSONHandler(&js, nil)).Info("m", slog.Any("v", v), slog.Any("w", v))
+		if strings.Contains(text.String(), val) || strings.Contains(js.String(), val) {
+			t.Errorf("case %d: slog leaked: %s %s", i, text.String(), js.String())
+		}
+		if b, err := json.Marshal(v); err == nil && strings.Contains(string(b), val) {
+			t.Errorf("case %d: json leaked: %s", i, b)
+		}
+	}
+}
+
+func TestSecretNotComparable(t *testing.T) {
+	t.Parallel()
+	if reflect.TypeFor[config.Secret]().Comparable() {
+		t.Error("Secret is comparable")
+	}
+	if reflect.TypeFor[unexportedHolder]().Comparable() {
+		t.Error("a struct holding a Secret is comparable")
 	}
 }

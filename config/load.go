@@ -54,7 +54,9 @@ type Options struct {
 	// method (for example [testing/fstest.MapFS]) fits.
 	ReadFile func(name string) ([]byte, error)
 	// MaxFileSize limits each file read, in bytes; files larger than this
-	// are refused with [ErrTooLarge]. 0 means [DefaultMaxFileSize].
+	// are refused with [ErrTooLarge]. 0 means [DefaultMaxFileSize]. The real
+	// file system is read with a bound; a custom ReadFile returns the whole
+	// file before the limit is checked, so it must bound its own reads.
 	MaxFileSize int64
 }
 
@@ -194,6 +196,10 @@ func (l *loader) load(root reflect.Value) {
 	}
 }
 
+// errNotRegular is why a file is refused: configuration, .env and secret
+// files must be regular files (a FIFO or device could block forever).
+var errNotRegular = errors.New("not a regular file")
+
 // maxProblems caps the problems one Load reports.
 const maxProblems = 100
 
@@ -216,11 +222,18 @@ func (l *loader) read(name string) ([]byte, error) {
 		}
 		data = b
 	} else {
+		// Stat first: opening a FIFO would block until a writer appears.
+		if st, err := os.Stat(name); err == nil && !st.Mode().IsRegular() {
+			return nil, &fs.PathError{Op: "read", Path: name, Err: errNotRegular}
+		}
 		f, err := os.Open(name)
 		if err != nil {
 			return nil, fmt.Errorf("read: %w", err)
 		}
 		defer func() { _ = f.Close() }()
+		if st, err := f.Stat(); err == nil && !st.Mode().IsRegular() {
+			return nil, &fs.PathError{Op: "read", Path: name, Err: errNotRegular}
+		}
 		data, err = io.ReadAll(io.LimitReader(f, l.max+1))
 		if err != nil {
 			return nil, fmt.Errorf("read: %w", err)

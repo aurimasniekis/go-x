@@ -2,8 +2,10 @@ package config
 
 import (
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"strings"
 )
@@ -22,31 +24,51 @@ const redacted = "[REDACTED]"
 // must be a reference; a literal there is refused with [ErrInlineSecret].
 //
 // The zero Secret is empty. Secret is an immutable value, safe for
-// concurrent use, and comparable with ==; prefer [Secret.Equal] for
-// comparisons against untrusted input.
+// concurrent use. It is not comparable: == and map keys do not compile
+// (through an interface they panic); compare with [Secret.Equal].
 type Secret struct {
-	value string
+	// p holds the value behind a pointer so that reflection-based printing
+	// (an unexported Secret field under %+v, %#v or %p, or slog's text
+	// handler) shows only an address. It is nil for the zero Secret.
+	p *string
+	// _ makes Secret non-comparable, so == would not compare identity or
+	// leak timing.
+	_ [0]func()
 }
 
-// NewSecret returns a Secret holding value.
-func NewSecret(value string) Secret { return Secret{value: value} }
+// NewSecret returns a Secret holding value. An empty value gives the zero
+// Secret.
+func NewSecret(value string) Secret {
+	if value == "" {
+		return Secret{}
+	}
+	return Secret{p: &value}
+}
+
+// value returns the held string.
+func (s Secret) value() string {
+	if s.p == nil {
+		return ""
+	}
+	return *s.p
+}
 
 // Value returns the secret value. Call it only where the value is used, never
 // to log or display it.
-func (s Secret) Value() string { return s.value }
+func (s Secret) Value() string { return s.value() }
 
 // IsSet reports whether the secret is not empty.
-func (s Secret) IsSet() bool { return s.value != "" }
+func (s Secret) IsSet() bool { return s.p != nil }
 
 // Equal reports whether the secret equals v, in time that depends on the
 // lengths but not the contents.
 func (s Secret) Equal(v string) bool {
-	return subtle.ConstantTimeCompare([]byte(s.value), []byte(v)) == 1
+	return subtle.ConstantTimeCompare([]byte(s.value()), []byte(v)) == 1
 }
 
 // String returns "[REDACTED]", or "" when the secret is empty.
 func (s Secret) String() string {
-	if s.value == "" {
+	if s.p == nil {
 		return ""
 	}
 	return redacted
@@ -89,11 +111,11 @@ func isRef(v string) bool {
 func (l *loader) resolveRef(ref string) (string, error) {
 	if target, ok := strings.CutPrefix(ref, refEnv); ok {
 		if !validEnvName(target) {
-			return "", newError(ErrInvalidValue, nil, "invalid secret reference: %s is not a valid variable name", quote(target))
+			return "", newError(ErrInvalidValue, nil, "invalid secret reference: the env: reference is not a valid variable name")
 		}
 		v, ok := l.lookupAny(target)
 		if !ok || v == "" {
-			return "", newError(ErrSecretUnavailable, nil, "secret variable %s is not set", target)
+			return "", newError(ErrSecretUnavailable, nil, "the secret variable named by the reference is not set")
 		}
 		return v, nil
 	}
@@ -101,13 +123,21 @@ func (l *loader) resolveRef(ref string) (string, error) {
 	if target == "" {
 		return "", newError(ErrInvalidValue, nil, "invalid secret reference: file: needs a path")
 	}
+	// The reference may be a mistyped secret, so no error names the path.
 	data, err := l.read(target)
 	if err != nil {
-		return "", newError(ErrSecretUnavailable, err, "cannot read secret file: %v", err)
+		if errors.Is(err, ErrTooLarge) {
+			return "", newError(ErrTooLarge, nil, "secret file is larger than %d bytes", l.max)
+		}
+		cause := err
+		if pe, ok := errors.AsType[*fs.PathError](err); ok {
+			cause = pe.Err
+		}
+		return "", newError(ErrSecretUnavailable, cause, "cannot read secret file: %v", cause)
 	}
 	v := strings.TrimRight(string(data), "\r\n")
 	if v == "" {
-		return "", newError(ErrSecretUnavailable, nil, "secret file %s is empty", quote(target))
+		return "", newError(ErrSecretUnavailable, nil, "secret file is empty")
 	}
 	return v, nil
 }

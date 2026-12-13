@@ -28,6 +28,7 @@ func TestParseDotenv(t *testing.T) {
 		{name: "escaped newline", in: "A=\"x\\\ny\"\nB=1\n", want: []config.EnvVar{{"A", "x\\\ny", 1}, {"B", "1", 3}}},
 		{name: "duplicate keeps first position", in: "A=1\nB=2\nA=3\n", want: []config.EnvVar{{"A", "3", 1}, {"B", "2", 2}}},
 		{name: "bom and crlf", in: "\xef\xbb\xbfA=1\r\nB=\"2\"\r\n", want: []config.EnvVar{{"A", "1", 1}, {"B", "2", 2}}},
+		{name: "lone cr is a line end", in: "A=1\rB=2\r", want: []config.EnvVar{{"A", "1", 1}, {"B", "2", 2}}},
 		{name: "equals in value", in: "A=b=c\n", want: []config.EnvVar{{"A", "b=c", 1}}},
 		{name: "no newline at end", in: "A='x'", want: []config.EnvVar{{"A", "x", 1}}},
 		{name: "no equals", in: "A=1\nJUSTNAME\n", wantLine: 2},

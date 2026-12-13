@@ -44,11 +44,13 @@ func (e *DotenvError) Is(target error) bool { return target == ErrSyntax }
 //
 // Names are letters, digits and underscores, not starting with a digit.
 // After a closing quote only spaces and a comment may follow. A UTF-8 byte
-// order mark and CRLF line endings are accepted. A repeated name keeps its
+// order mark is accepted, and CRLF and lone CR line endings count as LF (a
+// CR inside a quoted value is written as the \r escape). A repeated name keeps its
 // first position and its last value. It returns a [*DotenvError] for the
 // first malformed line.
 func ParseDotenv(data []byte) ([]EnvVar, error) {
 	s := strings.ReplaceAll(strings.TrimPrefix(string(data), "\xef\xbb\xbf"), "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n") // a lone CR ends a line too
 	var out []EnvVar
 	index := map[string]int{}
 	line := 1

@@ -133,8 +133,8 @@ func TestLoadProblems(t *testing.T) {
 		{name: "secret not a string", yaml: "db:\n  password: [a]\n", is: config.ErrInvalidValue, want: "expected a secret reference"},
 		{name: "missing secret file", yaml: "db:\n  password: file:missing\n", is: fs.ErrNotExist, want: "db.password: cannot read secret file"},
 		{name: "missing secret file in list", yaml: "routes:\n  - token: file:missing\n", is: config.ErrSecretUnavailable, want: "routes[0].token"},
-		{name: "empty secret file", yaml: "db:\n  password: file:empty\n", files: map[string]string{"empty": "\n"}, is: config.ErrSecretUnavailable, want: "secret file \"empty\" is empty"},
-		{name: "unset secret variable", yaml: "db:\n  password: env:NOPE\n", is: config.ErrSecretUnavailable, want: "secret variable NOPE is not set"},
+		{name: "empty secret file", yaml: "db:\n  password: file:empty\n", files: map[string]string{"empty": "\n"}, is: config.ErrSecretUnavailable, want: "secret file is empty"},
+		{name: "unset secret variable", yaml: "db:\n  password: env:NOPE\n", is: config.ErrSecretUnavailable, want: "secret variable named by the reference is not set"},
 		{name: "bad variable reference", yaml: "db:\n  password: env:1x\n", is: config.ErrInvalidValue, want: "not a valid variable name"},
 		{name: "empty file reference", env: env{"APP_DB_PASSWORD": "file:"}, is: config.ErrInvalidValue, want: "env APP_DB_PASSWORD: db.password: invalid secret reference: file: needs a path"},
 		{name: "env integer", env: env{"APP_DB_POOL": "x"}, is: config.ErrInvalidValue, want: "env APP_DB_POOL: db.pool: invalid integer"},
@@ -476,6 +476,52 @@ func TestLoadOSFiles(t *testing.T) {
 	_, err = config.Load[testConfig](config.Options{Path: filepath.Join(dir, "missing.yaml")})
 	if !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("error = %v, want ErrNotExist", err)
+	}
+}
+
+func TestSecretErrorsHideReferences(t *testing.T) {
+	t.Parallel()
+	const val = "hunter2"
+	tests := []struct {
+		name string
+		e    env
+	}{
+		{name: "file path", e: env{"APP_DB_PASSWORD": "file:" + val}},
+		{name: "file path via _FILE", e: env{"APP_DB_PASSWORD_FILE": val}},
+		{name: "bad env name", e: env{"APP_DB_PASSWORD": "env:" + val + " x"}},
+		{name: "unset env", e: env{"APP_DB_PASSWORD": "env:" + val}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := config.Load[testConfig](testOptions(fstest.MapFS{}, tt.e))
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if strings.Contains(err.Error(), val) {
+				t.Errorf("error echoes the reference: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesNonRegularFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	sub := filepath.Join(dir, "sec-dir-xyz")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("db:\n  password: file:"+sub+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := config.Load[testConfig](config.Options{Path: path})
+	if err == nil || !errors.Is(err, config.ErrSecretUnavailable) || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("error = %v", err)
+	}
+	if strings.Contains(err.Error(), "sec-dir-xyz") {
+		t.Errorf("error names the secret path: %v", err)
 	}
 }
 

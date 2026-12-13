@@ -49,6 +49,19 @@ is unset or empty, is reported with `ErrSecretUnavailable` (and
 relative to the working directory. A value read through a reference is
 used as is; it is not itself read as a reference.
 
+Errors about a reference never repeat the path or variable name it holds,
+because a mistyped secret (`APP_PW=file:hunter2`) would end up in logs;
+the problem names the configuration key and the layer instead. Only
+regular files are read: a FIFO, device or directory is refused with
+`ErrSecretUnavailable` rather than blocking. With a custom
+`Options.ReadFile` the function must bound its own reads, since the size
+limit is checked after it returns.
+
+A `file:` reference reads any file the process can read. The
+configuration file, the `.env` file and the environment are trusted
+input: do not build them from untrusted data, or a user who controls a
+reference can read arbitrary files into a configuration value.
+
 A literal environment value that happens to start with `file:` or `env:`
 is read as a reference. Put such a value in a file and use `_FILE`.
 
@@ -59,7 +72,10 @@ be references too; they are resolved while the file is read.
 
 A `Secret` prints as `[REDACTED]` (or nothing when empty) everywhere: every
 `fmt` verb including `%#v` and `%x`, `log/slog`, `encoding/json`, YAML and
-`MarshalText`. Only `Value` returns the value:
+`MarshalText`, including when the Secret sits in an unexported struct field
+(`%+v`, `%#v`, `%p` and the slog text handler). The value is held behind
+a pointer and the type is not comparable, so `==` on a Secret, or on a
+struct holding one, does not compile. Only `Value` returns the value:
 
 ```go
 db, err := sql.Open("pgx", dsn(cfg.DB.URL, cfg.DB.Password.Value()))
