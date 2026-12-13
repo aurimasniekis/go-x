@@ -172,9 +172,38 @@ true true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/backoff#example-WithMaxAttempts)
 
-## WithOnRetry
+## WithMaxRequestedDelay
 
 WithOnRetry observes each failure that will be retried, for logs and metrics.
+
+```go
+calls := 0
+fn := func(context.Context) error {
+    calls++
+    if calls == 1 {
+        // The server asked for an hour: wait at most a second.
+        return backoff.RetryAfter(errors.New("rate limited"), time.Hour)
+    }
+    return nil
+}
+err := backoff.Retry(context.Background(), backoff.Policy{}, fn,
+    backoff.WithMaxRequestedDelay(time.Second),
+    backoff.WithOnRetry(func(_ int, _ error, wait time.Duration) { fmt.Println("waiting", wait) }),
+    backoff.WithAfter(func(time.Duration) <-chan time.Time { return time.After(0) }),
+)
+fmt.Println(err)
+```
+
+Output:
+
+```text
+waiting 1s
+<nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/backoff#example-WithMaxRequestedDelay)
+
+## WithOnRetry
 
 ```go
 calls := 0
