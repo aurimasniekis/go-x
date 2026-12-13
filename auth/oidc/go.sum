@@ -1,0 +1,6 @@
+github.com/aurimasniekis/go-x/netpolicy v0.1.0 h1:6HerpqAUWxyLo2cWilJ4i93ynXvVn40tJg+aoik1kTc=
+github.com/aurimasniekis/go-x/netpolicy v0.1.0/go.mod h1:GqTbzpAyH9jo40/zq/zaNXsImupyd6PynxbPNhbqMW8=
+github.com/go-jose/go-jose/v4 v4.1.9 h1:pKfeQkig1NmgK4hJrZYXLEYURXfoJB61Larw0uIW4gY=
+github.com/go-jose/go-jose/v4 v4.1.9/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
+golang.org/x/oauth2 v0.38.0 h1:uW7XQbcu1eoiQS7uMJvLOjPMl04bTbmY1VeRPxvbspI=
+golang.org/x/oauth2 v0.38.0/go.mod h1:IxwZNxUULJmpBFf9K/9NTMSIfZZuvuTy1gGxhigP/58=

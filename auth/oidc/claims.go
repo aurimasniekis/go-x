@@ -1,0 +1,200 @@
+package oidc
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	maxGroups     = 512
+	maxGroupBytes = 256
+)
+
+// Claims are the identity claims of a verified ID token.
+type Claims struct {
+	// Issuer is the iss claim.
+	Issuer string
+	// Subject is the sub claim: the user's stable identifier at the provider.
+	// Link identities by (Issuer, Subject), never by e-mail.
+	Subject string
+	// Email is the email claim; empty when absent.
+	Email string
+	// EmailVerified is the email_verified claim; false when absent. A string
+	// "true" counts as true, as some providers send it.
+	EmailVerified bool
+	// Name is the name claim.
+	Name string
+	// PreferredUsername is the preferred_username claim.
+	PreferredUsername string
+	// Groups are the values of the provider's groups claim, see
+	// [Provider.GroupsClaim]; at most 512 entries of at most 256 bytes.
+	Groups []string
+	// AuthTime is the auth_time claim: when the user last authenticated at
+	// the provider; zero when absent.
+	AuthTime time.Time
+	// ACR is the acr claim.
+	ACR string
+	// AMR is the amr claim.
+	AMR []string
+}
+
+// JITRules decides whether a user the provider vouches for may be created
+// on first sign-in (just-in-time provisioning). The zero value allows
+// everyone; each field narrows it. Creating the user stays in your
+// application. A JITRules is a plain value, safe to share.
+type JITRules struct {
+	// EmailDomains lists the allowed e-mail domains, compared without case
+	// against the part after the "@". Empty allows any (or no) e-mail.
+	EmailDomains []string
+	// Groups lists groups of which the user must have at least one, compared
+	// exactly. Empty allows any groups.
+	Groups []string
+	// RequireVerifiedEmail requires email_verified to be true.
+	RequireVerifiedEmail bool
+}
+
+// Allow reports whether c satisfies the rules. When it does not, the
+// string is a short reason code: "email_unverified", "email_missing",
+// "email_domain" or "group". Rules are checked in that order. The reason is
+// for logs and audit; show users a generic message.
+func (r JITRules) Allow(c Claims) (bool, string) {
+	if r.RequireVerifiedEmail && !c.EmailVerified {
+		return false, "email_unverified"
+	}
+	if len(r.EmailDomains) > 0 {
+		dom, ok := emailDomain(c.Email)
+		if !ok {
+			return false, "email_missing"
+		}
+		found := false
+		for _, d := range r.EmailDomains {
+			if strings.EqualFold(strings.TrimPrefix(d, "@"), dom) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, "email_domain"
+		}
+	}
+	if len(r.Groups) > 0 {
+		for _, g := range c.Groups {
+			if slices.Contains(r.Groups, g) {
+				return true, ""
+			}
+		}
+		return false, "group"
+	}
+	return true, ""
+}
+
+// emailDomain returns the domain of addr when addr has exactly one "@"
+// with a non-empty local part and domain and no spaces.
+func emailDomain(addr string) (string, bool) {
+	if strings.ContainsAny(addr, " \t\r\n") || strings.Count(addr, "@") != 1 {
+		return "", false
+	}
+	local, dom, _ := strings.Cut(addr, "@")
+	if local == "" || dom == "" {
+		return "", false
+	}
+	return dom, true
+}
+
+// claimsFrom extracts [Claims] from decoded token claims.
+func claimsFrom(m map[string]any, groupsClaim string) Claims {
+	c := Claims{
+		Issuer:            strClaim(m, "iss"),
+		Subject:           strClaim(m, "sub"),
+		Email:             strings.TrimSpace(strClaim(m, "email")),
+		EmailVerified:     boolClaim(m["email_verified"]),
+		Name:              strClaim(m, "name"),
+		PreferredUsername: strClaim(m, "preferred_username"),
+		ACR:               strClaim(m, "acr"),
+		AMR:               stringList(m["amr"]),
+		Groups:            stringList(lookupPath(m, groupsClaim)),
+	}
+	if t, ok := timeClaim(m, "auth_time"); ok {
+		c.AuthTime = t
+	}
+	return c
+}
+
+// lookupPath finds path in m. A key equal to the whole path wins; otherwise
+// the path is split at dots, trying the longest object key first, so both
+// "realm_access.roles" and a URL key such as "https://example.com/groups"
+// resolve.
+func lookupPath(m map[string]any, path string) any {
+	if path == "" {
+		return nil
+	}
+	if v, ok := m[path]; ok {
+		return v
+	}
+	for i := len(path) - 1; i > 0; i-- {
+		if path[i] != '.' {
+			continue
+		}
+		sub, ok := m[path[:i]].(map[string]any)
+		if !ok {
+			continue
+		}
+		if v := lookupPath(sub, path[i+1:]); v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+// stringList reads a JSON array of strings, or a single string; other
+// values are skipped. The result is capped.
+func stringList(v any) []string {
+	var out []string
+	add := func(s string) {
+		if s != "" && len(s) <= maxGroupBytes && len(out) < maxGroups {
+			out = append(out, s)
+		}
+	}
+	switch x := v.(type) {
+	case string:
+		add(x)
+	case []any:
+		for _, e := range x {
+			if s, ok := e.(string); ok {
+				add(s)
+			}
+		}
+	}
+	return out
+}
+
+func strClaim(m map[string]any, k string) string {
+	s, _ := m[k].(string)
+	return s
+}
+
+func boolClaim(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		return x == "true"
+	}
+	return false
+}
+
+// timeClaim reads a NumericDate (seconds, possibly fractional).
+func timeClaim(m map[string]any, k string) (time.Time, bool) {
+	n, ok := m[k].(json.Number)
+	if !ok {
+		return time.Time{}, false
+	}
+	f, err := n.Float64()
+	if err != nil || f < 0 || f > 1<<40 {
+		return time.Time{}, false
+	}
+	sec := int64(f)
+	return time.Unix(sec, int64((f-float64(sec))*1e9)).UTC(), true
+}
