@@ -135,6 +135,14 @@ do not weaken the check, skip it, or add `//nolint` without a reason.
 - `xxxtest` helper packages each have a `doc.go` and an `Example`.
   Conformance suites are `func Run(t *testing.T, newX func(t *testing.T) X)`;
   existing names stay until a breaking release.
+- **Transactions:** a store that writes SQL in the caller's transaction takes
+  a module-local `Querier` (`ExecContext`, `QueryContext`,
+  `QueryRowContext`; never a shared module). Existing store interfaces do
+  not change: add an optional `TxStore` whose methods take `q Querier`
+  right after `ctx`, plus manager `XxxTx(ctx, q, ...)` methods that return
+  `ErrTxUnsupported` if the store lacks it. Post-commit work takes
+  `{Querier; AfterCommit(func())}`, not `sqlitedb`. See
+  [transactions](docs/content/docs/transactions.md).
 - State concurrency safety in every exported type's doc comment.
 - Keep the exported surface minimal; use `internal/` for the rest.
 - Accept interfaces, return concrete types; define interfaces where they are
