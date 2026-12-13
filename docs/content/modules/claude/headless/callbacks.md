@@ -138,7 +138,10 @@ res, err := client.Run(ctx, "Tidy up the configuration",
 )
 ```
 
-`HookInput` decodes the common fields: `Event`, `SessionID`,
+`HookEvent`, `HookInput` and `HookOutput` are type aliases of the types of
+the same names in `github.com/aurimasniekis/go-x/claude/hooks`, so the same
+values work with interactive hosts built on that module. `HookInput`
+decodes the common fields: `Event`, `SessionID`,
 `TranscriptPath`, `CWD`, `PermissionMode`, the tool fields `ToolName`,
 `ToolInput`, `ToolResponse` and `ToolUseID`, `Prompt` for
 UserPromptSubmit, and `AgentID` and `AgentType` in a subagent. Event

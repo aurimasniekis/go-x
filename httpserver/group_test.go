@@ -351,6 +351,31 @@ func (l *errCloseListener) Close() error {
 	return l.err
 }
 
+// TestGroupShutdownErrorWhenShutdownBeatsServe covers a server that is shut
+// down before Serve registers its listener: http.Server.Shutdown then sees
+// no listener, and the listener's close error must still reach Run.
+func TestGroupShutdownErrorWhenShutdownBeatsServe(t *testing.T) {
+	t.Parallel()
+	var lc net.ListenConfig
+	inner, err := lc.Listen(t.Context(), "tcp", loopback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errClose := errors.New("close: broken")
+	bad := &errCloseListener{Listener: inner, err: errClose, closed: make(chan struct{})}
+	srv := httpserver.New(nil, httpserver.Config{})
+	if err := srv.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	g := &httpserver.Group{}
+	g.AddListener("bad", srv, bad)
+	err = g.Run(t.Context())
+	se, ok := errors.AsType[*httpserver.ServerError](err)
+	if !ok || se.Server != "bad" || se.Op != httpserver.OpShutdown || !errors.Is(err, errClose) {
+		t.Errorf("Run = %v, want a shutdown ServerError for bad wrapping %v", err, errClose)
+	}
+}
+
 func TestGroupShutdownErrorKeepsOtherRequests(t *testing.T) {
 	t.Parallel()
 	entered := make(chan struct{})

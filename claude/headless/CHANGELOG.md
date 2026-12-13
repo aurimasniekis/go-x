@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/claude/headless/v0.2.1...claude/headless/v0.3.0) (2026-12-13)
+
+
+### Features
+
+* **claude/headless:** re-export hook types from claude/hooks as aliases ([#134](https://github.com/aurimasniekis/go-x/issues/134)) ([75bb48f](https://github.com/aurimasniekis/go-x/commit/75bb48f30bd6a432ebf7d352bf0d336c076e12c0))
+
+
+### Bug Fixes
+
+* **claude/headless:** classify transport failures with hostexec v0.2.0 ([#49](https://github.com/aurimasniekis/go-x/issues/49)) ([c09df3b](https://github.com/aurimasniekis/go-x/commit/c09df3bcf231d07b0ed724ae60a4fec711708a5d))
+
 ## [0.2.1](https://github.com/aurimasniekis/go-x/compare/claude/headless/v0.2.0...claude/headless/v0.2.1) (2026-12-12)
 
 
