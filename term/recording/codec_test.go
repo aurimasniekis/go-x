@@ -1,10 +1,13 @@
 package recording_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
+	"testing/fstest"
 
 	"github.com/aurimasniekis/go-x/term/recording"
 )
@@ -105,5 +108,42 @@ func TestZstdTornFrame(t *testing.T) {
 	res := read(t, dir, 0)
 	if !res.Truncated || len(res.Records) == 0 || string(res.Records[len(res.Records)-1].Data) == "b" {
 		t.Errorf("torn zstd: truncated %v seqs %v", res.Truncated, seqs(res.Records))
+	}
+}
+
+// A frame header that declares a 512 MiB window is refused before any of it
+// is allocated: the segment reads as truncated, with no records.
+func TestZstdHugeWindowRefused(t *testing.T) { //nolint:paralleltest // measures the process's allocations, which parallel tests would inflate
+	// Magic, descriptor (no single-segment flag), window descriptor 19<<3
+	// (2^29 bytes), then one last raw block of one byte.
+	seg := []byte{0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x13 << 3, 0x09, 0x00, 0x00, 'x'}
+	fsys := fstest.MapFS{"seg-000001.jsonl.zst": {Data: seg}}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	res, err := recording.Read(fsys, 0)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated || len(res.Records) != 0 {
+		t.Errorf("Read = %d records, truncated %v", len(res.Records), res.Truncated)
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
+		t.Errorf("Read allocated %d MiB", got>>20)
+	}
+}
+
+// A line longer than the cap ends the segment as truncated and keeps the
+// records before it.
+func TestOverlongLineTruncates(t *testing.T) {
+	t.Parallel()
+	data := []byte("{\"seq\":1,\"t\":1,\"k\":\"o\",\"d\":\"aGk=\"}\n")
+	data = append(data, bytes.Repeat([]byte("a"), 33<<20)...)
+	res, err := recording.Read(fstest.MapFS{"seg-000001.jsonl": {Data: data}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated || !slices.Equal(seqs(res.Records), []uint64{1}) {
+		t.Errorf("Read = seqs %v truncated %v", seqs(res.Records), res.Truncated)
 	}
 }

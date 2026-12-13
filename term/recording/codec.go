@@ -25,8 +25,8 @@ import (
 // later frames instead of calling NewWriter again.
 //
 // [Zstd] (the default), [Gzip] and [None] are built in; other formats plug in
-// by implementing this interface. Implementations must be safe for concurrent use: the readers of a
-// recording may run beside its writer.
+// by implementing this interface. Implementations must be safe for
+// concurrent use: the readers of a recording may run beside its writer.
 type Codec interface {
 	NewWriter(w io.Writer) io.WriteCloser
 	NewReader(r io.Reader) (io.ReadCloser, error)
@@ -35,9 +35,12 @@ type Codec interface {
 
 // Zstd returns the default codec: Zstandard at the default compression
 // level (github.com/klauspost/compress/zstd), one zstd frame per flush,
-// suffix ".zst". Standard tools read a segment with "zstd -dc". Zstd
-// compresses terminal output about as well as gzip at a fraction of the CPU
-// time, and decodes much faster.
+// suffix ".zst". Standard tools read a segment with "zstd -dc". The reader
+// accepts frames with a window of up to 8 MiB (the zstd command line tool
+// uses at most 8 MiB up to level 19, and this codec 1 MiB); a segment whose
+// frame declares more, as "zstd --long" can, is reported as truncated at that
+// frame instead of being allocated, so a damaged header cannot cost
+// hundreds of megabytes.
 func Zstd() Codec { return zstdCodec{} }
 
 // Gzip returns the gzip codec at the default compression level, one gzip
@@ -55,15 +58,30 @@ type zstdCodec struct{}
 // NewWriter returns a single-threaded zstd encoder; it has Reset, so the
 // Writer reuses it across frames.
 func (zstdCodec) NewWriter(w io.Writer) io.WriteCloser {
-	enc, _ := zstd.NewWriter(w, zstd.WithEncoderConcurrency(1)) // only fails on invalid options; these are valid
+	// Each flush is one self-contained frame, so a 1 MiB window loses no
+	// ratio and holds the encoder's memory down for hosts with many sessions.
+	enc, _ := zstd.NewWriter(w, zstd.WithEncoderConcurrency(1), zstd.WithWindowSize(zstdWindow)) // only fails on invalid options; these are valid
 	return enc
 }
 
-// NewReader returns a single-threaded decoder of concatenated zstd frames.
+// NewReader returns a single-threaded decoder of concatenated zstd frames
+// whose window and memory are capped. The options are valid, so the only
+// error NewReader can return is the one Reset(r) finds in a bad first frame;
+// it is dropped because the decoder keeps it and the first Read returns it.
 func (zstdCodec) NewReader(r io.Reader) (io.ReadCloser, error) {
-	dec, _ := zstd.NewReader(r, zstd.WithDecoderConcurrency(1)) // only fails on invalid options; these are valid
+	dec, _ := zstd.NewReader(r,
+		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxWindow(zstdMaxWindow),
+		zstd.WithDecoderMaxMemory(zstdMaxMemory),
+	)
 	return dec.IOReadCloser(), nil
 }
+
+const (
+	zstdWindow    = 1 << 20  // encoder window
+	zstdMaxWindow = 8 << 20  // largest frame window the decoder accepts
+	zstdMaxMemory = 64 << 20 // largest decoded size the decoder buffers
+)
 
 // Ext returns ".zst".
 func (zstdCodec) Ext() string { return ".zst" }

@@ -90,7 +90,18 @@ with zstd segments.
 Zstd uses `github.com/klauspost/compress/zstd`, a pure-Go library with no
 dependencies of its own; it is the module's only dependency, which is why
 the module is in the `feature` tier. Zstd compresses terminal output about
-as well as gzip with much less CPU, which is why it is the default.
+as well as gzip and decodes faster, which is why it is the default. It
+caps what a reader will allocate: frames may declare a window of up to
+8 MiB and decode to at most 64 MiB, which covers this package's own frames
+(1 MiB window) and the `zstd` command line tool up to level 19. A segment
+with a larger window (`zstd --long`) or a damaged window field ends as
+`Truncated` at that frame instead of allocating up to 512 MiB.
+
+Readers pick the codec by the file suffix alone, not by magic bytes: a gzip
+file named `.zst` reads as no records, `Truncated`. Whatever the codec, a
+line of more than 32 MiB (far above any record this package writes) ends the
+segment as `Truncated`, so a small compressed segment cannot expand into
+unbounded memory.
 
 Other formats plug in by implementing the interface and passing it to
 `WithCodec` (to readers too, so they learn its suffix):
