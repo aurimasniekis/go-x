@@ -38,7 +38,7 @@
 // # Dialogs
 //
 // [Session.Watch] classifies the screen with claude/dialog. It reports
-// dialogs, and answers one only when [WithAutoAnswer] names its entry.
+// dialogs, and answers one only when [WatchAutoAnswer] names its entry.
 //
 // # Recording
 //

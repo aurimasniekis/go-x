@@ -77,7 +77,13 @@ func (c *Client) plan(s Spec, id string) (plan, error) {
 			return plan{}, fmt.Errorf("%w: environment name %q", ErrInvalid, name)
 		}
 	}
-	for name := range l.SecretEnv {
+	if len(l.SecretEnv) > 0 && c.secretsDir != "" && !path.IsAbs(c.secretsDir) {
+		return plan{}, fmt.Errorf("%w: secrets directory %q is not absolute", ErrInvalid, c.secretsDir)
+	}
+	for name, v := range l.SecretEnv {
+		if strings.ContainsRune(v, 0) {
+			return plan{}, fmt.Errorf("%w: secret %q contains a NUL byte", ErrInvalid, name)
+		}
 		if !validEnvName(name) {
 			return plan{}, fmt.Errorf("%w: secret environment name %q", ErrInvalid, name)
 		}
@@ -181,6 +187,25 @@ func validEnvName(s string) bool {
 		switch {
 		case r == '_', r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z':
 		case r >= '0' && r <= '9' && i > 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validSessionID reports whether s is a UUID in its 36-character form.
+func validSessionID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := range len(s) {
+		switch c := s[i]; {
+		case i == 8 || i == 13 || i == 18 || i == 23:
+			if c != '-' {
+				return false
+			}
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
 		default:
 			return false
 		}

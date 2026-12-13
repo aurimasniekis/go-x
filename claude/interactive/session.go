@@ -37,9 +37,10 @@ func (s *Session) Identity() string { return s.term.Identity }
 // Transcript returns where Claude Code keeps this session's transcript under
 // configDir (the session's CLAUDE_CONFIG_DIR): the project directory of the
 // terminal's working directory, then the session ID, as claude/settings
-// computes the project key. It returns "" when the session ID is unknown.
+// computes the project key. It returns "" when the session ID is unknown or is
+// not a UUID (a label on an adopted terminal can say anything).
 func (s *Session) Transcript(configDir string) string {
-	if s.id == "" {
+	if !validSessionID(s.id) {
 		return ""
 	}
 	return path.Join(configDir, "projects", settings.ProjectKey(s.term.Cwd), s.id+".jsonl")
@@ -94,7 +95,8 @@ func (s *Session) State(ctx context.Context) (State, error) {
 // On an error the returned state is the zero State.
 //
 // Errors: a *[GateError] (errors.Is ErrNotReady) when the gate refuses;
-// [ErrFinished]; a *core.Error such as KindBlocked.
+// [ErrFinished]; a *core.Error such as KindBlocked, or KindStatusMismatch when
+// the session's status changed again after the one retry.
 func (s *Session) Send(ctx context.Context, text string, g Gate) (State, error) {
 	req := core.SendRequest{Terminal: s.addr(), Text: text}
 	for attempt := 0; ; attempt++ {

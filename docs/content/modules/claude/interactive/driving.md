@@ -70,8 +70,10 @@ st, err := s.WaitTurn(ctx, sent.Turn, interactive.PhaseIdle, interactive.PhaseBl
 
 The turn counter goes up when a turn ends, so `WaitTurn` skips idle, done and
 background states at or below `sent.Turn` and returns the state the session
-settled in after the turn. Blocked, error and finished states are returned at
-any turn: they need attention now. A message that starts no turn (a slash
+settled in after the turn. Blocked and finished states are returned at
+any turn: they need attention now. An error state ends a turn like idle does,
+so one the session was already in when the message went in (possible with
+`GateNone`) is skipped too. A message that starts no turn (a slash
 command that only prints) never satisfies `WaitTurn`: bound it with a context
 timeout.
 

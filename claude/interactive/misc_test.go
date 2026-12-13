@@ -23,7 +23,7 @@ func TestOptionsAndMessages(t *testing.T) {
 		interactive.WithHost(hostexec.Local()), interactive.WithHost(nil), interactive.WithBinary(""),
 		interactive.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))), interactive.WithLogger(nil),
 		interactive.WithPollInterval(0), interactive.WithShim(interactive.ShimPOSIX()))
-	if _, err := cl.Start(t.Context(), interactive.Spec{Name: "x", SessionID: "s"}); err != nil {
+	if _, err := cl.Start(t.Context(), interactive.Spec{Name: "x", SessionID: "11111111-2222-4333-8444-555555555555"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got, _ := fake.Terminal("x"); got.Argv[0] != "claude" {
@@ -80,7 +80,7 @@ func TestWatchCustomRegistry(t *testing.T) {
 	seen := make(chan dialog.Result, 1)
 	ctx := t.Context()
 	go func() {
-		_ = r.sess.Watch(ctx, interactive.WithWatchInterval(time1ms), interactive.WithDialogRegistry([]dialog.Entry{}),
+		_ = r.sess.Watch(ctx, interactive.WatchInterval(time1ms), interactive.WatchRegistry([]dialog.Entry{}),
 			interactive.OnDialog(func(res dialog.Result) {
 				select {
 				case seen <- res:

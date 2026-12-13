@@ -81,7 +81,10 @@ func lookPath(name string, environ []string) (string, error) {
 	}
 	for dir := range strings.SplitSeq(pathVar, ":") {
 		if dir == "" {
-			dir = "."
+			// An empty entry means the current directory to a shell, which
+			// would run whatever the project directory holds, with the
+			// secrets in its environment. Never search it implicitly.
+			continue
 		}
 		p := filepath.Join(dir, name)
 		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0 {

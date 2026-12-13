@@ -9,17 +9,21 @@ summary: "Watch for dialogs and answer only the ones you opt in to, record the t
 
 ```go
 err := s.Watch(ctx,
-    interactive.WithDialogContext(dialog.Context{Version: "2.1.336", Dirs: []string{workDir}}),
-    interactive.WithAutoAnswer(dialog.IDThemePicker),
+    interactive.WatchContext(dialog.Context{Version: "2.1.336", Dirs: []string{workDir}}),
+    interactive.WatchAutoAnswer(dialog.IDThemePicker),
     interactive.OnDialog(func(r dialog.Result) { log.Println(r.Kind, r.ID, r.Choice) }),
 )
 ```
 
-Watch reads the screen at `WithWatchInterval` (default the client's poll
+Watch reads the screen at `WatchInterval` (default the client's poll
 interval), classifies it with claude/dialog, and calls `OnDialog` once for each
-dialog that appears. Without `WithAutoAnswer` it only classifies. Permission
+dialog that appears (answering it once while it stays, even if other lines of
+the screen change). `WatchContext` needs the `Version`: every default
+registry entry is bound to a version range, so without it nothing is
+recognized or answered; the terminal's working directory is always added to
+`Dirs`. Without `WatchAutoAnswer` it only classifies. Permission
 prompts, login and anything unknown are never answered. It returns nil when the
-terminal finishes. Use `WithDialogRegistry` for your own entries.
+terminal finishes. Use `WatchRegistry` for your own entries.
 
 ## Recording
 

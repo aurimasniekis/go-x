@@ -167,7 +167,7 @@ true working
 
 ## Session.Watch
 
-Watch reports the dialogs on a session's screen and, only for the entries named in WithAutoAnswer, answers them. Permission prompts are never answered.
+Watch reports the dialogs on a session's screen and, only for the entries named in WatchAutoAnswer, answers them. Permission prompts are never answered.
 
 ```go
 t := &exampleT{}
@@ -192,8 +192,8 @@ fake.OnInput(func(in coretest.Input) { answered <- in.Keys })
 s, _ := interactive.New(fake.Client(ctx)).Adopt(ctx, "dev")
 go func() {
     _ = s.Watch(ctx,
-        interactive.WithDialogContext(dialog.Context{Version: "2.1.336"}),
-        interactive.WithAutoAnswer(dialog.IDCodeModeOptIn),
+        interactive.WatchContext(dialog.Context{Version: "2.1.336"}),
+        interactive.WatchAutoAnswer(dialog.IDCodeModeOptIn),
         interactive.OnDialog(func(r dialog.Result) { fmt.Println(r.Kind, r.ID, r.Choice) }),
     )
 }()
