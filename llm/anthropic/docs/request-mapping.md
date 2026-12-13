@@ -18,7 +18,7 @@ Every `core.Request` is translated by `Generate` and `Stream` alike. Features th
 | `Tools` | `tools` | A function tool without `Parameters` gets an empty object schema. A builtin tool sends its `Raw` JSON as is. |
 | `ToolChoice` | `tool_choice` | auto, none, required (`any`) and tool (`tool` with a name). Newer models reject forced choices; the API reports that as an invalid request. |
 | `ParallelToolCalls` false | `disable_parallel_tool_use` | |
-| `Temperature`, `TopP`, `TopK`, `Stop` | same, `stop_sequences` | Sent as given; the API decides which models accept them. With budgeted thinking, temperature and top_k are dropped (loss). |
+| `Temperature`, `TopP`, `TopK`, `Stop` | same, `stop_sequences` | Sent as given; the API decides which models accept them. With any thinking on (adaptive or budgeted), temperature and top_k are dropped (loss). |
 | `Seed` | none | Dropped (loss). |
 | `ResponseFormat` json_schema | `output_config.format` | `json_object` has no equivalent: reject loss. |
 | `Reasoning` | `thinking`, `output_config.effort` | See [thinking](thinking-and-sealed-state.md). |

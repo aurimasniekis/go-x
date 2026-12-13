@@ -32,14 +32,21 @@ func (c *Client) Stream(ctx context.Context, req *core.Request) iter.Seq2[core.E
 		}
 		sctx, cancel := context.WithCancel(ctx)
 		defer cancel()
+		// The watchdog starts before the request so a server that never
+		// sends headers is also cut off after the idle timeout.
+		wd := c.watch(sctx, cancel)
 		resp, key, err := c.open(sctx, "POST", "/v1/messages", body, true)
 		if err != nil {
+			if wd != nil && wd.fired.Load() && ctx.Err() == nil {
+				err = &core.Error{Kind: core.ErrorKindTimeout, Provider: c.name, Executed: true, Message: "no response received for " + c.idle.String()}
+			}
 			yield(core.Event{}, err)
 			return
 		}
 		defer func() { _ = resp.Body.Close() }()
-
-		wd := c.watch(sctx, cancel)
+		if wd != nil {
+			wd.last.Store(c.clk.Now().UnixNano())
+		}
 		rd := sse.NewReader(&idleReader{r: resp.Body, wd: wd, c: c}, c.maxEvent)
 		d := &decoder{c: c, key: key, losses: losses, rl: rateLimits(resp.Header), blocks: map[int]*blockState{}}
 		fail := func(err error) {

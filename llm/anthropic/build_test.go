@@ -138,6 +138,18 @@ func TestRequestBodies(t *testing.T) {
 			wantLosses: []string{"reasoning.budget_tokens", "temperature", "top_k", "seed"},
 		},
 		{
+			name: "reasoning_adaptive_drops_sampling",
+			req: &core.Request{
+				Model:       "claude-test",
+				Messages:    []core.Message{core.User("Hi")},
+				Temperature: new(0.2),
+				TopK:        new(10),
+				TopP:        new(0.9),
+				Reasoning:   &core.ReasoningConfig{Effort: core.EffortHigh},
+			},
+			wantLosses: []string{"temperature", "top_k"},
+		},
+		{
 			name: "reasoning_effort",
 			req: &core.Request{
 				Model:     "claude-test",

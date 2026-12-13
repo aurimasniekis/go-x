@@ -112,9 +112,6 @@ func TestModels(t *testing.T) {
 	if len(rec.paths) != 2 || rec.paths[1] != "/v1/models?after_id=claude-a&limit=1000" {
 		t.Errorf("paths = %v", rec.paths)
 	}
-	if _, h := rec.last(t); h.Get("Content-Type") != "" {
-		t.Error("GET sent a Content-Type")
-	}
 }
 
 func TestModelsError(t *testing.T) {

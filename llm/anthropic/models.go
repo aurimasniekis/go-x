@@ -85,7 +85,7 @@ func (c *Client) Models(ctx context.Context) ([]core.ModelInfo, error) {
 		}
 		after = pg.LastID
 	}
-	return out, nil
+	return nil, &core.Error{Kind: core.ErrorKindProtocol, Provider: c.name, Message: "model list has more than 100 pages"}
 }
 
 var (
