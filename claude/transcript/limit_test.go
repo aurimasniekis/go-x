@@ -1,6 +1,7 @@
 package transcript_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -86,34 +87,65 @@ func TestLimitTrackerFixture(t *testing.T) {
 	if !ok || l.Kind != "five_hour" || l.ResetsAt == nil || l.ResetsAt.Unix() != 1767394800 {
 		t.Fatalf("limit = %+v %v", l, ok)
 	}
-	// The resume offset is the start of the limit record, so the limit
-	// is found again by a scan from there.
-	var again transcript.LimitTracker
-	b := fixture(t, "limit.jsonl")
-	if err := again.Scan(transcript.NewScanner(b, tr.ResumeOffset()).All()); err != nil {
-		t.Fatal(err)
+}
+
+// A tracker can be persisted with one scanner offset, even when the scan
+// is cut into small steps by WithMaxBytes.
+func TestLimitTrackerRestore(t *testing.T) {
+	t.Parallel()
+	pad := make([]string, 10)
+	for i := range pad {
+		pad[i] = zeroUse // does not clear a hard limit
 	}
-	if _, ok := again.Limit(); !ok {
-		t.Fatal("limit lost when resuming from ResumeOffset")
+	data := lines(append(append([]string{limitRec}, pad...), autoCont)...)
+	var tr transcript.LimitTracker
+	var offset int64
+	cleared := false
+	for range 50 {
+		// A fresh process per step: only state and offset survive.
+		saved := tr.State()
+		tr = transcript.LimitTracker{}
+		tr.Restore(saved)
+		s := transcript.NewScanner(stringReader(data), offset, transcript.WithMaxBytes(200))
+		if err := tr.Scan(s.All()); err != nil {
+			t.Fatal(err)
+		}
+		if s.Offset() == offset {
+			break
+		}
+		offset = s.Offset()
+		if _, ok := tr.Limit(); !ok {
+			cleared = true
+			break
+		}
 	}
-	if tr.ResumeOffset() >= s.Offset() {
-		t.Fatalf("ResumeOffset %d should be before the end %d", tr.ResumeOffset(), s.Offset())
+	if !cleared || offset != int64(len(data)) {
+		t.Fatalf("cleared = %v, offset %d of %d", cleared, offset, len(data))
 	}
 }
 
-func TestLimitTrackerResumeOffset(t *testing.T) {
+func TestLimitTrackerState(t *testing.T) {
 	t.Parallel()
 	var tr transcript.LimitTracker
-	if tr.ResumeOffset() != 0 {
-		t.Fatalf("zero tracker ResumeOffset = %d", tr.ResumeOffset())
-	}
-	data := lines(okTurn, freshUse)
-	s := transcript.NewScanner(stringReader(data), 0)
-	if err := tr.Scan(s.All()); err != nil {
+	track(t, &tr, lines(limitRec))
+	st := tr.State()
+	raw, err := json.Marshal(st)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if tr.ResumeOffset() != s.Offset() {
-		t.Fatalf("ResumeOffset = %d, want scanner offset %d", tr.ResumeOffset(), s.Offset())
+	var back transcript.LimitState
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	var other transcript.LimitTracker
+	other.Restore(back)
+	l, ok := other.Limit()
+	if !ok || l.Kind != "five_hour" || l.ResetsAt == nil || l.ResetsAt.Unix() != 1767394800 {
+		t.Fatalf("restored limit = %+v %v", l, ok)
+	}
+	other.Restore(transcript.LimitState{})
+	if _, ok := other.Limit(); ok {
+		t.Fatal("inactive state left a limit")
 	}
 }
 

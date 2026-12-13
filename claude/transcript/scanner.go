@@ -52,6 +52,10 @@ type Scanner struct {
 	maxLine  int
 	maxBytes int64
 	skipped  int
+	// tail is how many bytes after offset were already read as an
+	// unterminated line over the line cap, so the next scan does not
+	// read them again.
+	tail int64
 }
 
 // NewScanner returns a scanner over r that starts reading at byte offset
@@ -86,17 +90,24 @@ func (s *Scanner) Skipped() int { return s.skipped }
 // being yielded counts as consumed.
 func (s *Scanner) All() iter.Seq2[Record, error] {
 	return func(yield func(Record, error) bool) {
-		br := bufio.NewReaderSize(io.NewSectionReader(s.r, s.offset, 1<<62), readBufSize)
+		br := bufio.NewReaderSize(io.NewSectionReader(s.r, s.offset+s.tail, 1<<62), readBufSize)
+		pre := s.tail
 		var consumed int64
 		for s.maxBytes <= 0 || consumed < s.maxBytes {
-			line, size, complete, err := s.readLine(br)
+			line, size, complete, err := s.readLine(br, pre)
+			pre = 0
 			if err != nil {
 				yield(Record{}, fmt.Errorf("transcript: read at offset %d: %w", s.offset, err))
 				return
 			}
 			if !complete {
+				s.tail = 0
+				if size > int64(s.maxLine)+1 {
+					s.tail = size // over the cap whatever follows: do not reread
+				}
 				return
 			}
+			s.tail = 0
 			start := s.offset
 			s.offset += size
 			consumed += size
@@ -119,10 +130,13 @@ func (s *Scanner) All() iter.Seq2[Record, error] {
 
 // readLine reads one line. It returns the line without its newline (nil
 // when it is over the cap, or blank), its size including the newline, and
-// whether it was complete. A line cut by the end of data is incomplete.
-func (s *Scanner) readLine(br *bufio.Reader) (line []byte, size int64, complete bool, err error) {
+// whether it was complete. A line cut by the end of data is incomplete,
+// and then size is the number of bytes of it that were read, including
+// the pre bytes a previous scan already read (and found over the cap).
+func (s *Scanner) readLine(br *bufio.Reader, pre int64) (line []byte, size int64, complete bool, err error) {
 	var buf []byte
-	tooLong := false
+	tooLong := pre > 0
+	size = pre
 	for {
 		chunk, rerr := br.ReadSlice('\n')
 		size += int64(len(chunk))
@@ -146,7 +160,7 @@ func (s *Scanner) readLine(br *bufio.Reader) (line []byte, size int64, complete 
 		case errors.Is(rerr, bufio.ErrBufferFull):
 			continue
 		case errors.Is(rerr, io.EOF):
-			return nil, 0, false, nil
+			return nil, size, false, nil
 		default:
 			return nil, 0, false, fmt.Errorf("read line: %w", rerr)
 		}

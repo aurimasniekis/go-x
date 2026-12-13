@@ -31,7 +31,7 @@ projects/-srv-app/3f2a.jsonl <nil>
 
 ## LimitTracker
 
-A LimitTracker turns records into the limit currently in effect. ResumeOffset says where to restart so a restarted process sees it again.
+A LimitTracker turns records into the limit currently in effect. State and Restore carry it across a restart, next to the scanner offset.
 
 ```go
 data := `{"type":"assistant","timestamp":"2026-01-02T10:00:00Z","message":{"role":"assistant","usage":{"output_tokens":5}}}
@@ -45,14 +45,18 @@ if err := tracker.Scan(transcript.NewScanner(strings.NewReader(data), 0).All());
 if l, ok := tracker.Limit(); ok {
     fmt.Println(l.Kind, "resets", l.ResetsAt.UTC().Format("2006-01-02 15:04"))
 }
-fmt.Println("resume at", tracker.ResumeOffset())
+
+var after transcript.LimitTracker // for example in a restarted process
+after.Restore(tracker.State())
+_, ok := after.Limit()
+fmt.Println("restored", ok)
 ```
 
 Output:
 
 ```text
 five_hour resets 2026-01-02 23:00
-resume at 115
+restored true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/transcript#example-LimitTracker)

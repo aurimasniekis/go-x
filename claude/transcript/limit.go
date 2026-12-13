@@ -24,12 +24,12 @@ const originAutoContinuation = "auto-continuation"
 type Limit struct {
 	// Kind is the rate-limit window Claude Code named, [KindUsageLimit],
 	// [KindWrapUp] or whatever [LimitTracker.Classify] returned.
-	Kind string
+	Kind string `json:"kind"`
 	// ResetsAt is when the limit resets, or nil when unknown.
-	ResetsAt *time.Time
+	ResetsAt *time.Time `json:"resetsAt,omitempty"`
 	// Since is the time of the record that set the limit, the zero time
 	// when that record had no timestamp.
-	Since time.Time
+	Since time.Time `json:"since"`
 }
 
 // LimitTracker follows the usage-limit state of a session by being fed
@@ -60,22 +60,17 @@ type LimitTracker struct {
 
 	limit  Limit
 	active bool
-	setAt  int64 // offset of the record that set the limit
-	resume int64 // offset after the last record fed
-	hasFed bool
 }
 
 // Feed processes one record.
 func (t *LimitTracker) Feed(r Record) {
-	t.hasFed = true
-	t.resume = r.Offset + r.Size
 	ts, hasTime := r.Time()
 	if hasTime && !t.NotBefore.IsZero() && ts.Before(t.NotBefore) {
 		return
 	}
 	set := func(kind string) {
 		t.limit = Limit{Kind: kind, ResetsAt: r.ResetsAt, Since: ts}
-		t.active, t.setAt = true, r.Offset
+		t.active = true
 	}
 	if t.Classify != nil {
 		if kind, ok := t.Classify(r); ok {
@@ -134,16 +129,27 @@ func (t *LimitTracker) Limit() (Limit, bool) {
 	return t.limit, true
 }
 
-// ResumeOffset returns the offset to start the next scan from. While a
-// limit is in effect it is the start of the record that set it, so that
-// a tracker rebuilt from that offset sees the limit again; otherwise it
-// is the end of the last record fed. Before any record was fed it is 0.
-func (t *LimitTracker) ResumeOffset() int64 {
-	if t.active {
-		return t.setAt
+// LimitState is the persistable state of a [LimitTracker]: the limit in
+// effect, if any. Store it next to the scanner offset ([Scanner.Offset])
+// and give it back with [LimitTracker.Restore], so that a restarted
+// process continues from that one offset without replaying records.
+type LimitState struct {
+	// Active is true when a limit is in effect; Limit is then valid.
+	Active bool  `json:"active"`
+	Limit  Limit `json:"limit"`
+}
+
+// State returns the current state of the tracker.
+func (t *LimitTracker) State() LimitState {
+	return LimitState{Active: t.active, Limit: t.limit}
+}
+
+// Restore replaces the state of the tracker, for example with one saved
+// by [LimitTracker.State]. NotBefore and Classify are not part of the
+// state and stay as they are.
+func (t *LimitTracker) Restore(s LimitState) {
+	t.active, t.limit = s.Active, s.Limit
+	if !s.Active {
+		t.limit = Limit{}
 	}
-	if !t.hasFed {
-		return 0
-	}
-	return t.resume
 }

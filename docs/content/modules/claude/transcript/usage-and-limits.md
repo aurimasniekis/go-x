@@ -22,9 +22,26 @@ estimate (the last `totalCostUSD` seen), `nil` if none was written;
 `UnknownModelCost` means a model could not be priced, so the figure is
 a lower bound.
 
-`SumUsage` counts what it is given: to count a session over several
-scans, either keep one `Usage` per scan and add the counts, or scan from
-offset 0.
+`SumUsage` counts what it is given, with a fresh state. To count a
+session over several scans, keep one `UsageCounter` and `Feed` (or
+`Scan`) every scan into it; it remembers the last usage per message ID,
+so a message whose records fall into different scans is still counted once.
+
+```go
+var counter transcript.UsageCounter
+// each poll:
+if err := counter.Scan(scanner.All()); err != nil { return err }
+usage := counter.Usage() // the whole session so far
+```
+
+The counter holds one small entry per message ID, so it grows with the
+session; usage that is all zero (such as API-error records) is ignored.
+
+> **Unverified field names.** The record fields behind the cost and the
+> limits (`totalCostUSD`, `unknownModelCost`, `rateLimitType`,
+> `resetsAt`, `apiError`, `usageLimitNote`, `origin.kind`) were not checked
+> against real transcripts. A missing field is tolerated and reads as
+> zero, but `CostUSD` assumes `totalCostUSD` is a running total.
 
 ## Usage limits
 
@@ -51,10 +68,21 @@ resumed after a limit does not report the old one.
 
 ### Resuming after a restart
 
-Store `ResumeOffset()`, not the scanner's offset. While a limit is in
-effect it is the start of the record that set it, so a tracker started
-from there sees the limit again; with no limit it is the end of the last
-record fed.
+Store one offset, `scanner.Offset()`, together with `tracker.State()`
+(a `LimitState`, which marshals to JSON), and the usage counter's
+result if you keep one. After a restart, `tracker.Restore(state)` and
+scan from the stored offset: nothing is replayed, so usage is not
+counted twice, and `WithMaxBytes` can be used freely.
+
+```go
+saved := tracker.State()   // store with scanner.Offset()
+// ... later, in a new process:
+var tracker transcript.LimitTracker
+tracker.Restore(saved)
+scanner := transcript.NewScanner(f, savedOffset)
+```
+
+`NotBefore` and `Classify` are settings, not state: set them again.
 
 ### Your own limit markers
 

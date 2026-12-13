@@ -28,11 +28,14 @@ type Record struct {
 	Message *Message
 	// APIError is the error class of a failed API call, such as
 	// "usage_limit_reached"; IsAPIErrorMessage marks the synthetic
-	// assistant record Claude Code writes for it.
+	// assistant record Claude Code writes for it. Unverified: these field
+	// names (apiError, isApiErrorMessage) are not checked against real
+	// transcripts; a missing field is simply zero.
 	APIError          string
 	IsAPIErrorMessage bool
 	// RateLimitType and ResetsAt describe a usage limit: which window was
 	// exhausted and when it resets. ResetsAt is nil when unknown.
+	// Unverified: the field names rateLimitType and resetsAt are guesses.
 	RateLimitType string
 	ResetsAt      *time.Time
 	// UsageLimitNote is a limit marker on a meta record: "wrap_up" while
@@ -43,6 +46,8 @@ type Record struct {
 	Origin *Origin
 	// CostUSD is Claude's own cumulative cost estimate when the record
 	// carries one, and UnknownModelCost whether it could not price a model.
+	// Unverified: the field names totalCostUSD and unknownModelCost are
+	// guesses, and totalCostUSD is assumed to be a running total.
 	CostUSD          *float64
 	UnknownModelCost bool
 
@@ -190,7 +195,7 @@ func decode(line []byte) (Record, error) {
 		UsageLimitNote:    w.UsageLimitNote,
 		CostUSD:           w.TotalCostUSD,
 		UnknownModelCost:  w.UnknownModelCost,
-		Raw:               json.RawMessage(append([]byte(nil), line...)),
+		Raw:               json.RawMessage(line),
 	}
 	if w.Origin != nil {
 		r.Origin = &Origin{Kind: w.Origin.Kind}
@@ -223,6 +228,10 @@ func parseReset(raw json.RawMessage) *time.Time {
 	}
 	var f float64
 	if json.Unmarshal(raw, &f) != nil || f <= 0 {
+		return nil
+	}
+	const maxSeconds = 253402300799 // year 9999
+	if f >= 1e3*maxSeconds {
 		return nil
 	}
 	const msThreshold = 1e11 // seconds up to year 5138, milliseconds from 1973

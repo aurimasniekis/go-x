@@ -29,27 +29,36 @@ path, err := transcript.Find(fsys, settings.ProjectKey(projectDir), sessionID)
 if err != nil {
     return err // errors.Is(err, transcript.ErrNotFound) when there is none
 }
-f, err := fsys.Open(path)
-// ... f is an *os.File, which is an io.ReaderAt
+f, err := os.Open(filepath.Join(configDir, filepath.FromSlash(path)))
+if err != nil {
+    return err
+}
+defer f.Close() // an *os.File is an io.ReaderAt
 
-scanner := transcript.NewScanner(f.(io.ReaderAt), savedOffset)
+scanner := transcript.NewScanner(f, savedOffset)
 var limits transcript.LimitTracker
+limits.Restore(savedLimits) // zero value on the first run
 for rec, err := range scanner.All() {
     if err != nil {
         return err
     }
     limits.Feed(rec)
 }
-savedOffset = scanner.Offset() // continue from here next time
+savedOffset, savedLimits = scanner.Offset(), limits.State() // store both
 
 if l, ok := limits.Limit(); ok {
     fmt.Println("limited:", l.Kind, l.ResetsAt)
 }
 ```
 
-`transcript.SumUsage(scanner.All())` folds the same records into a
-`Usage`: tokens per model, counting each streamed message once, and
-Claude's own cost estimate.
+`transcript.SumUsage(scanner.All())` folds one scan into a `Usage`: tokens
+per model, counting each streamed message once, and Claude's own cost
+estimate. Over several scans use a `transcript.UsageCounter`, which
+keeps counting a message right when its records straddle two scans.
+
+The record field names behind cost and limits (`totalCostUSD`,
+`rateLimitType`, `resetsAt` and similar) are unverified against real
+transcripts; missing fields are tolerated.
 
 ## Guides
 

@@ -175,3 +175,81 @@ func TestScannerNegativeOffset(t *testing.T) {
 }
 
 var _ io.ReaderAt = failingReader{}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.ReaderAt
+	n int64
+}
+
+func (c *countingReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := c.r.ReadAt(p, off)
+	c.n += int64(n)
+	return n, err
+}
+
+func TestScannerOverlongTailNotRereadEveryScan(t *testing.T) {
+	t.Parallel()
+	const maxLine = 64
+	good := `{"type":"user"}`
+	data := good + "\n" + strings.Repeat("x", 100_000) // unterminated, far over the cap
+	cr := &countingReader{r: strings.NewReader(data)}
+	s := transcript.NewScanner(cr, 0, transcript.WithMaxLine(maxLine))
+	if n := len(scanAll(t, s)); n != 1 {
+		t.Fatalf("records = %d, want 1", n)
+	}
+	first := cr.n
+	for range 5 {
+		scanAll(t, s)
+	}
+	if extra := cr.n - first; extra > 4096 {
+		t.Fatalf("rescans read %d more bytes", extra)
+	}
+	// The line finally ends: it is skipped, and the next record is read.
+	more := strings.Repeat("y", 10) + "\n" + good + "\n"
+	full := data + more
+	cr2 := &countingReader{r: strings.NewReader(full)}
+	s2 := transcript.NewScanner(cr2, 0, transcript.WithMaxLine(maxLine))
+	scanAll(t, s2)
+	s2 = transcript.NewScanner(strings.NewReader(full), 0, transcript.WithMaxLine(maxLine))
+	if n := len(scanAll(t, s2)); n != 2 {
+		t.Fatalf("records = %d, want 2", n)
+	}
+	if s2.Skipped() != 1 {
+		t.Fatalf("skipped = %d, want 1", s2.Skipped())
+	}
+}
+
+func TestScannerOverlongTailCompletesLater(t *testing.T) {
+	t.Parallel()
+	const maxLine = 64
+	good := `{"type":"user"}`
+	prefix := good + "\n" + strings.Repeat("x", 500)
+	buf := &growing{data: []byte(prefix)}
+	s := transcript.NewScanner(buf, 0, transcript.WithMaxLine(maxLine))
+	if n := len(scanAll(t, s)); n != 1 {
+		t.Fatalf("records = %d, want 1", n)
+	}
+	scanAll(t, s) // second poll with a remembered tail
+	buf.data = append(buf.data, []byte("yyy\n"+good+"\n")...)
+	if n := len(scanAll(t, s)); n != 1 {
+		t.Fatalf("records after completion = %d, want 1", n)
+	}
+	if s.Skipped() != 1 || s.Offset() != int64(len(buf.data)) {
+		t.Fatalf("skipped %d offset %d of %d", s.Skipped(), s.Offset(), len(buf.data))
+	}
+}
+
+// growing is an io.ReaderAt over data that can be appended to.
+type growing struct{ data []byte }
+
+func (g *growing) ReadAt(p []byte, off int64) (int, error) {
+	if off >= int64(len(g.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, g.data[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}

@@ -24,7 +24,7 @@ var ErrInvalidName = errors.New("transcript: invalid session id or project key")
 //
 // A non-empty projectKey (see settings.ProjectKey in claude/settings)
 // looks only in that project's directory. An empty projectKey searches
-// every project; when several projects hold the session, which happens
+// every project (symlinked project directories are skipped); when several projects hold the session, which happens
 // when a session was resumed from another directory, the most recently
 // modified file wins.
 //
@@ -41,7 +41,11 @@ func Find(fsys fs.FS, projectKey, sessionID string) (string, error) {
 			return "", fmt.Errorf("%w: project key %q", ErrInvalidName, projectKey)
 		}
 		p := path.Join("projects", projectKey, name)
-		if info, err := fs.Stat(fsys, p); err != nil || !info.Mode().IsRegular() {
+		info, err := fs.Stat(fsys, p)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("transcript: stat %s: %w", p, err)
+		}
+		if err != nil || !info.Mode().IsRegular() {
 			return "", fmt.Errorf("%w: %s", ErrNotFound, p)
 		}
 		return p, nil

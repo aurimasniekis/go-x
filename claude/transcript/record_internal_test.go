@@ -22,6 +22,8 @@ func TestParseReset(t *testing.T) {
 		{name: "bad string", raw: `"tomorrow"`},
 		{name: "negative", raw: "-4"},
 		{name: "object", raw: "{}"},
+		{name: "huge", raw: "1e300"},
+		{name: "far future ms", raw: "1e15"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

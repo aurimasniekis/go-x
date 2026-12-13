@@ -61,7 +61,7 @@ func ExampleSumUsage() {
 }
 
 // A LimitTracker turns records into the limit currently in effect.
-// ResumeOffset says where to restart so a restarted process sees it again.
+// State and Restore carry it across a restart, next to the scanner offset.
 func ExampleLimitTracker() {
 	data := `{"type":"assistant","timestamp":"2026-01-02T10:00:00Z","message":{"role":"assistant","usage":{"output_tokens":5}}}
 {"type":"assistant","timestamp":"2026-01-02T10:05:00Z","isApiErrorMessage":true,"apiError":"usage_limit_reached","rateLimitType":"five_hour","resetsAt":1767394800}
@@ -74,10 +74,14 @@ func ExampleLimitTracker() {
 	if l, ok := tracker.Limit(); ok {
 		fmt.Println(l.Kind, "resets", l.ResetsAt.UTC().Format("2006-01-02 15:04"))
 	}
-	fmt.Println("resume at", tracker.ResumeOffset())
+
+	var after transcript.LimitTracker // for example in a restarted process
+	after.Restore(tracker.State())
+	_, ok := after.Limit()
+	fmt.Println("restored", ok)
 	// Output:
 	// five_hour resets 2026-01-02 23:00
-	// resume at 115
+	// restored true
 }
 
 // Classify lets an application recognize limits that Claude Code does not
