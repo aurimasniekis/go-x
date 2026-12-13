@@ -3,6 +3,7 @@ package backoff_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,85 @@ import (
 )
 
 var errFlaky = errors.New("flaky")
+
+func TestMaxRequestedDelay(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		opt  backoff.Option
+		want time.Duration
+	}{
+		{"clamped", backoff.WithMaxRequestedDelay(time.Second), time.Second},
+		{"below bound", backoff.WithMaxRequestedDelay(2 * time.Hour), time.Hour},
+		{"unbounded by default", backoff.WithMaxRequestedDelay(0), time.Hour},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var tm timer
+			fn, _ := failing(backoff.RetryAfter(errFlaky, time.Hour))
+			if err := backoff.Retry(t.Context(), backoff.Policy{}, fn, tt.opt, backoff.WithAfter(tm.after)); err != nil {
+				t.Fatal(err)
+			}
+			if got := tm.got(); !equalDurations(got, []time.Duration{tt.want}) {
+				t.Errorf("waits = %v, want [%v]", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRequestedDelayBeyondDeadline(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	var tm timer
+	fn, calls := failing(backoff.RetryAfter(errFlaky, time.Hour), nil)
+	err := backoff.Retry(ctx, backoff.Policy{}, fn, backoff.WithAfter(tm.after))
+	if !errors.Is(err, backoff.ErrWaitExceedsDeadline) || !errors.Is(err, errFlaky) {
+		t.Fatalf("err = %v, want ErrWaitExceedsDeadline wrapping the last error", err)
+	}
+	if calls() != 1 || len(tm.got()) != 0 {
+		t.Errorf("calls = %d, waits = %v; want one call and no wait", calls(), tm.got())
+	}
+
+	// A clamp below the time left lets the retry proceed.
+	fn, _ = failing(backoff.RetryAfter(errFlaky, time.Hour))
+	err = backoff.Retry(ctx, backoff.Policy{}, fn, backoff.WithAfter(tm.after), backoff.WithMaxRequestedDelay(time.Second))
+	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+}
+
+// pastDeadline is a context whose deadline has passed while Err still
+// reports nothing: the window in which a zero requested delay must not be
+// taken for one that is too long. It never ends otherwise.
+type pastDeadline struct{}
+
+func (pastDeadline) Deadline() (time.Time, bool) { return time.Unix(0, 0), true }
+func (pastDeadline) Done() <-chan struct{}       { return nil }
+func (pastDeadline) Err() error                  { return nil }
+func (pastDeadline) Value(key any) any           { return nil }
+
+func TestZeroRequestedDelayPastDeadline(t *testing.T) {
+	t.Parallel()
+	fn, calls := failing(backoff.RetryAfter(errFlaky, 0), nil)
+	err := backoff.Retry(pastDeadline{}, backoff.Policy{}, fn)
+	if err != nil {
+		t.Fatalf("err = %v, want nil: a zero wait needs no time before the deadline", err)
+	}
+	if calls() != 2 {
+		t.Errorf("calls = %d, want 2", calls())
+	}
+}
+
+func TestSingleAttemptMessage(t *testing.T) {
+	t.Parallel()
+	fn, _ := failing(errFlaky, errFlaky)
+	err := backoff.Retry(t.Context(), backoff.Policy{}, fn, backoff.WithMaxAttempts(1))
+	if want := "backoff: attempts exhausted after 1 attempt: flaky"; err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}
 
 // timer records the waits Retry asks for and lets each one pass at once.
 type timer struct {
@@ -48,17 +128,7 @@ func failing(errs ...error) (fn func(context.Context) error, calls func() int) {
 		}
 }
 
-func equalDurations(a, b []time.Duration) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
+func equalDurations(a, b []time.Duration) bool { return slices.Equal(a, b) }
 
 func TestRetry(t *testing.T) {
 	t.Parallel()
