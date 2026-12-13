@@ -62,3 +62,44 @@ func FuzzBuildRequest(f *testing.F) {
 		}
 	})
 }
+
+func TestScalar(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, in, want string
+		wantErr        bool
+	}{
+		{"string", `"a b"`, "a b", false},
+		{"number", " 12.5 ", "12.5", false},
+		{"bool", "true", "true", false},
+		{"object compacted", `{ "a" : 1 }`, `{"a":1}`, false},
+		{"array compacted", "[ 1, 2 ]", "[1,2]", false},
+		{"empty", "", "", true},
+		{"bad string", `"abc`, "", true},
+		{"bad object", `{"a":`, "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := scalar(json.RawMessage(tt.in))
+			if (err != nil) != tt.wantErr || got != tt.want {
+				t.Errorf("scalar(%q) = %q, %v; want %q, error %v", tt.in, got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestStatusCode(t *testing.T) {
+	t.Parallel()
+	tests := map[int]string{
+		400: "bad_request", 401: "unauthenticated", 403: "forbidden", 404: "not_found",
+		405: "method_not_allowed", 409: "conflict", 410: "gone", 412: "precondition_failed",
+		413: "too_large", 422: "invalid", 428: "precondition_required", 429: "rate_limited",
+		503: "unavailable", 418: "http_418",
+	}
+	for status, want := range tests {
+		if got := statusCode(status); got != want {
+			t.Errorf("statusCode(%d) = %q, want %q", status, got, want)
+		}
+	}
+}

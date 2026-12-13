@@ -260,7 +260,7 @@ func (d *remote) Do(ctx context.Context, r Request) (Response, error) {
 	}
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return Response{}, fmt.Errorf("%w: %w", errNotSent, err)
+		return Response{}, fmt.Errorf("%w: %w", errNotSent, redactURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, d.c.maxBytes+1))
@@ -275,6 +275,17 @@ func (d *remote) Do(ctx context.Context, r Request) (Response, error) {
 		out.Body = b
 	}
 	return out, nil
+}
+
+// redactURL strips the request URL from a *url.Error, which would carry
+// path and query arguments (and any token a request hook put in the query)
+// into logs and [CallInfo].Err. The operation and the cause stay, so
+// errors.Is and errors.As still see context errors and timeouts.
+func redactURL(err error) error {
+	if ue, ok := errors.AsType[*url.Error](err); ok {
+		return fmt.Errorf("%s: %w", ue.Op, ue.Err)
+	}
+	return err
 }
 
 type remoteAddrKey struct{}

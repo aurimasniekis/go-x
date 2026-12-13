@@ -154,6 +154,10 @@ func WithInstructions(s string) Option {
 // Authorization header of the MCP HTTP request, and sends none over stdio
 // or in-memory transports. Return a fixed Authorization header for a stdio
 // server that acts with one token.
+//
+// The function also runs for resource reads, with a request whose Params
+// is non-nil but empty (no tool name, no arguments); Session and Extra are
+// those of the read. It must not panic: the SDK does not recover handlers.
 func WithCredentials(f func(ctx context.Context, req *mcp.CallToolRequest) http.Header) Option {
 	return func(c *config) { c.credentials = f }
 }
@@ -188,6 +192,9 @@ func WithErrorMapper(f func(t Tool, r Response) *mcp.CallToolResult) Option {
 }
 
 // WithResource adds a read-only resource. It may be given more than once.
+// Reads go through the dispatcher with the [WithCredentials] headers, but
+// the [Limiter] and the [Observer] apply to tool calls only, so a resource
+// read is neither limited nor reported.
 func WithResource(r Resource) Option {
 	return func(c *config) { c.resources = append(c.resources, r) }
 }
@@ -481,9 +488,11 @@ func (s *Server) dispatch(ctx context.Context, b *boundTool, req *mcp.CallToolRe
 func (s *Server) resourceHandler(r Resource) mcp.ResourceHandler {
 	return func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		h := http.Header{"Accept": {"application/json"}}
-		var callReq *mcp.CallToolRequest
+		// A credentials function written for tool calls may read
+		// req.Params, so the request is never nil and Params never is.
+		callReq := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{}}
 		if req != nil {
-			callReq = &mcp.CallToolRequest{Session: req.Session, Extra: req.Extra}
+			callReq.Session, callReq.Extra = req.Session, req.Extra
 		}
 		for k, v := range s.c.credentials(ctx, callReq) {
 			h[http.CanonicalHeaderKey(k)] = slices.Clone(v)

@@ -35,7 +35,7 @@ The code and message come from the API's body: RFC 9457 problem details
 `{"error":{"code","message"}}` or `{"code","message"}`. Without a code,
 the status names one (`not_found`, `conflict`, `precondition_failed`,
 `rate_limited`, ... or `http_<status>`). `details` is the whole API
-body, and a `Retry-After` in seconds is added as `retry_after`.
+body when it is a JSON object (a text or HTML error body has no `details`), and a `Retry-After` in seconds is added as `retry_after`.
 
 The server's own errors:
 

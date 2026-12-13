@@ -137,6 +137,29 @@ func TestHandlerRefusals(t *testing.T) {
 	}
 }
 
+func TestHandlerChallengeQuoting(t *testing.T) {
+	t.Parallel()
+	h := mcpserver.NewHandler(mcp.NewServer(&mcp.Implementation{Name: "x"}, nil), mcpserver.HandlerOptions{
+		Authenticate: func(*http.Request) bool { return false },
+		Realm:        "café \"x\" \\ y\r\nX-Evil: 1",
+	})
+	want := `Bearer realm="café \"x\" \\ yX-Evil: 1"`
+	if got := post(h, callBody, nil).Header().Get("WWW-Authenticate"); got != want {
+		t.Errorf("challenge = %q, want %q", got, want)
+	}
+}
+
+func TestHandlerLeadingWhitespaceBounded(t *testing.T) {
+	t.Parallel()
+	h := mcpserver.NewHandler(mcp.NewServer(&mcp.Implementation{Name: "x"}, nil), mcpserver.HandlerOptions{
+		AllowUnauthenticated: true,
+	})
+	w := post(h, strings.Repeat(" ", 1<<20)+"["+callBody+"]", nil)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "too much whitespace") {
+		t.Errorf("status = %d, body %q; want 400 about whitespace", w.Code, w.Body.String())
+	}
+}
+
 func TestHandlerDefaultChallenge(t *testing.T) {
 	t.Parallel()
 	h := mcpserver.NewHandler(mcp.NewServer(&mcp.Implementation{Name: "x"}, nil), mcpserver.HandlerOptions{
