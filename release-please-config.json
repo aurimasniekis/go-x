@@ -87,6 +87,9 @@
     "buildinfo": {
       "component": "buildinfo"
     },
+    "claude/dialog": {
+      "component": "claude/dialog"
+    },
     "claude/headless": {
       "component": "claude/headless"
     },

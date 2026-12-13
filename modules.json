@@ -46,6 +46,11 @@
       "description": "Report a binary's name, version, commit, build date, Go version and platform from values main passes in, with the Go build info as fallback."
     },
     {
+      "name": "claude/dialog",
+      "tier": "foundation",
+      "description": "Recognize Claude Code's interactive dialogs in terminal screen text: classify them, and answer the known safe ones only when asked."
+    },
+    {
       "name": "claude/headless",
       "tier": "foundation",
       "description": "Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks."

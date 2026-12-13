@@ -18,6 +18,7 @@ Import the ones you need and pin each independently.
 | [auth/token](auth/token/_index.md) | foundation | Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens. |
 | [backoff](backoff/_index.md) | foundation | Exponential retry backoff with jitter and a cap: a delay policy for stored retry schedules and a context-aware Retry loop with permanent errors and server-requested delays. |
 | [buildinfo](buildinfo/_index.md) | foundation | Report a binary's name, version, commit, build date, Go version and platform from values main passes in, with the Go build info as fallback. |
+| [claude/dialog](claude/dialog/_index.md) | foundation | Recognize Claude Code's interactive dialogs in terminal screen text: classify them, and answer the known safe ones only when asked. |
 | [claude/headless](claude/headless/_index.md) | foundation | Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks. |
 | [claude/settings](claude/settings/_index.md) | foundation | Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters. |
 | [clock](clock/_index.md) | foundation | Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns. |

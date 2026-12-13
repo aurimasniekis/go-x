@@ -13,6 +13,7 @@
 /auth/token/ @aurimasniekis
 /backoff/ @aurimasniekis
 /buildinfo/ @aurimasniekis
+/claude/dialog/ @aurimasniekis
 /claude/headless/ @aurimasniekis
 /claude/settings/ @aurimasniekis
 /clock/ @aurimasniekis

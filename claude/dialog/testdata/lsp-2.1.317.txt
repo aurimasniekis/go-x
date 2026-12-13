@@ -1,0 +1,14 @@
+────────────────────────────────────────────────────────────────────────────────
+ LSP plugin recommendation
+
+ LSP provides code intelligence like go-to-definition and error checking
+
+ Plugin: example-lsp
+ Triggered by: .ex files
+
+ Would you like to install this LSP plugin?
+
+ ❯ 1. Yes, install
+   2. No, not now
+   3. Never for this plugin
+   4. Disable all LSP recommendations
