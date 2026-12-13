@@ -51,8 +51,14 @@ func TestRegistrationSettings(t *testing.T) {
 	if srv.Command != "/opt/my app/agent" || strings.Join(srv.Args, " ") != "claude mcp tools" {
 		t.Errorf("mcp server = %+v", srv)
 	}
-	if srv.Env[hooks.EnvToken] != reg.Token || srv.Env[hooks.EnvAddr] != "unix:/run/app/h.sock" {
-		t.Errorf("mcp env = %v", srv.Env)
+	if len(srv.Env) != 0 {
+		t.Errorf("mcp env = %v, want none: the token comes from Claude's environment", srv.Env)
+	}
+	if mj, _ := json.Marshal(mcp); strings.Contains(string(mj), reg.Token) {
+		t.Error("token leaked into the MCP config")
+	}
+	if !strings.Contains(js, `"timeout":305`) || !strings.Contains(js, `"timeout":65`) {
+		t.Errorf("hook timeouts missing: %s", js)
 	}
 	env, err := reg.Env()
 	if err != nil || env[hooks.EnvToken] != reg.Token {

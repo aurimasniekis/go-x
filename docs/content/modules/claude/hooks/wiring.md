@@ -37,14 +37,19 @@ socket through a different path, as in a container).
 
 ```go
 reg, err := srv.Register("session-1") // ErrSession for an empty or duplicate name
-defer srv.Unregister("session-1")     // revokes the token
+defer srv.Unregister("session-1")     // revokes the token, closes its connections
 env, err := reg.Env()                 // CLAUDE_HOOKS_ADDR, CLAUDE_HOOKS_TOKEN
 cfg, mcp, err := reg.Settings("/usr/local/bin/app", "claude")
 ```
 
-Start Claude with `env` in its environment: hook and status line commands
-inherit it, so the token never appears in a settings file. The MCP entries
-carry the same variables in their own `env`. Render `cfg` and `mcp` with
+Start Claude with `env` in its environment: the hook and status line commands
+and the MCP relay servers it launches all inherit it, so the token never
+appears in a settings file, an `--mcp-config` file or argv. The generated
+entries carry no `env` for that reason. Each hook gets a `timeout` equal to
+the server's limit for the event (`Server.HookTimeout`, default 1 minute;
+`Server.PermissionTimeout`, default 5 minutes) plus 5 seconds, so the
+server answers (a permission with a deny) before Claude Code gives up on
+the command and falls back to its own dialog. Render `cfg` and `mcp` with
 [claude/settings](https://github.com/aurimasniekis/go-x/blob/main/claude/hooks/../settings).
 
 ## 3. Route the subcommands

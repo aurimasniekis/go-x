@@ -14,6 +14,21 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"syscall"
+	"time"
+)
+
+// Defaults of the [Server] limits.
+const (
+	defaultReadTimeout       = 10 * time.Second
+	defaultMaxPending        = 64
+	defaultHookTimeout       = time.Minute
+	defaultPermissionTimeout = 5 * time.Minute
+	maxInFlightMCP           = 32
+	// hookMargin is how much longer Claude waits for a command than the
+	// server does, so the server's own answer (a deny for permissions)
+	// arrives before Claude gives up.
+	hookMargin = 5 * time.Second
 )
 
 // MCPSendFunc sends a JSON-RPC message from an in-process MCP server to
@@ -51,15 +66,51 @@ type Server struct {
 	Logger *slog.Logger
 	// Network and Address are what children dial, for example "unix" and
 	// a socket path. When empty they are taken from the listener passed to
-	// Serve.
+	// Serve. Set them before Serve and treat them as read-only afterwards.
 	Network, Address string
+	// ReadTimeout bounds how long a connection may take to send its
+	// request header (and, for hooks and the status line, its payload);
+	// zero means 10 seconds. The deadline is cleared once the request is
+	// read.
+	ReadTimeout time.Duration
+	// MaxPending caps connections that have not authenticated yet; further
+	// ones are closed at once. Zero means 64.
+	MaxPending int
+	// HookTimeout bounds every hook function except PermissionRequest; zero
+	// means 1 minute. PermissionTimeout bounds PermissionRequest, which may
+	// wait for a person; zero means 5 minutes. When a function exceeds its
+	// limit its ctx ends, and a permission is denied. [Registration.Settings]
+	// emits the same limits (plus a margin) as the hook timeout, so the
+	// server answers before Claude Code gives up on the command.
+	HookTimeout, PermissionTimeout time.Duration
 
 	mu       sync.Mutex
 	sessions map[string]string // session -> token
 	hooks    map[HookEvent]HookFunc
 	status   StatusFunc
 	mcp      map[string]MCPSessionFactory
-	conns    map[net.Conn]struct{}
+	conns    map[net.Conn]string // conn -> session ("" until authenticated)
+	pending  int                 // connections not yet authenticated
+}
+
+func (s *Server) readTimeout() time.Duration {
+	if s.ReadTimeout > 0 {
+		return s.ReadTimeout
+	}
+	return defaultReadTimeout
+}
+
+func (s *Server) hookTimeout(e HookEvent) time.Duration {
+	if e == HookPermissionRequest {
+		if s.PermissionTimeout > 0 {
+			return s.PermissionTimeout
+		}
+		return defaultPermissionTimeout
+	}
+	if s.HookTimeout > 0 {
+		return s.HookTimeout
+	}
+	return defaultHookTimeout
 }
 
 // OnHook sets the function that handles event for every session,
@@ -123,17 +174,25 @@ func (s *Server) Register(session string) (Registration, error) {
 	return Registration{Session: session, Token: token, server: s}, nil
 }
 
-// Unregister revokes session's token; later connections with it are
-// refused. Unknown sessions are ignored.
+// Unregister revokes session's token and closes the session's open
+// connections, so running hook calls see their ctx end and MCP relays stop.
+// Later connections with the token are refused. Unknown sessions are
+// ignored.
 func (s *Server) Unregister(session string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.sessions, session)
+	for c, owner := range s.conns {
+		if owner == session {
+			_ = c.Close()
+		}
+	}
 }
 
-// sessionFor returns the session owning token, in constant time per
-// session.
-func (s *Server) sessionFor(token string) (string, bool) {
+// authenticate returns the session owning token, in constant time per
+// session, and binds c to it so Unregister can close it. It also ends c's
+// "pending" state.
+func (s *Server) authenticate(c net.Conn, token string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	found, name := 0, ""
@@ -142,7 +201,14 @@ func (s *Server) sessionFor(token string) (string, bool) {
 			found, name = 1, session
 		}
 	}
-	return name, found == 1
+	if found == 0 {
+		return "", false
+	}
+	if owner, ok := s.conns[c]; ok && owner == "" {
+		s.pending--
+	}
+	s.conns[c] = name
+	return name, true
 }
 
 func (s *Server) logf(msg string, args ...any) {
@@ -151,7 +217,9 @@ func (s *Server) logf(msg string, args ...any) {
 	}
 }
 
-// Serve accepts connections on l until ctx ends or l fails, then closes l
+// Serve accepts connections on l until ctx ends or l fails (transient
+// errors such as running out of file descriptors are retried with backoff),
+// then closes l
 // and every open connection and waits for the handlers. It returns nil
 // when ctx ended, else the accept error.
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
@@ -168,16 +236,39 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		s.closeConns()
 		wg.Wait()
 	}()
+	var delay time.Duration
 	for {
 		c, err := l.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
+			if transient(err) {
+				if delay == 0 {
+					delay = 5 * time.Millisecond
+				} else if delay *= 2; delay > time.Second {
+					delay = time.Second
+				}
+				s.logf("accept failed, retrying", "error", err)
+				select {
+				case <-time.After(delay):
+					continue
+				case <-ctx.Done():
+					return nil
+				}
+			}
 			return fmt.Errorf("hooks: accept: %w", err)
 		}
+		delay = 0
 		wg.Go(func() { s.ServeConn(ctx, c) })
 	}
+}
+
+// transient reports whether an Accept error is worth retrying.
+func transient(err error) bool {
+	var ne net.Error
+	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) ||
+		errors.Is(err, syscall.ECONNABORTED) || (errors.As(err, &ne) && ne.Timeout())
 }
 
 func (s *Server) closeConns() {
@@ -191,24 +282,42 @@ func (s *Server) closeConns() {
 // ServeConn serves one connection and closes it. It is what Serve runs per
 // accepted connection; call it directly to serve a connection obtained
 // another way, such as one end of a net.Pipe.
+//
+// A connection must send its request header within [Server.ReadTimeout]
+// and at most 4 KiB; more unauthenticated connections than
+// [Server.MaxPending] are closed immediately.
 func (s *Server) ServeConn(ctx context.Context, c net.Conn) {
 	s.mu.Lock()
-	if s.conns == nil {
-		s.conns = map[net.Conn]struct{}{}
+	limit := s.MaxPending
+	if limit <= 0 {
+		limit = defaultMaxPending
 	}
-	s.conns[c] = struct{}{}
+	if s.conns == nil {
+		s.conns = map[net.Conn]string{}
+	}
+	if s.pending >= limit {
+		s.mu.Unlock()
+		_ = c.Close()
+		return
+	}
+	s.pending++
+	s.conns[c] = ""
 	s.mu.Unlock()
 	ctx, cancel := context.WithCancel(ctx)
 	defer func() {
 		cancel()
 		_ = c.Close()
 		s.mu.Lock()
+		if owner, ok := s.conns[c]; ok && owner == "" {
+			s.pending--
+		}
 		delete(s.conns, c)
 		s.mu.Unlock()
 	}()
 
+	_ = c.SetReadDeadline(time.Now().Add(s.readTimeout()))
 	r := bufio.NewReader(c)
-	line, err := readLine(r)
+	line, err := readLineMax(r, maxHeader)
 	if err != nil {
 		return
 	}
@@ -217,18 +326,32 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn) {
 		_ = writeLine(c, response{Error: "malformed request"})
 		return
 	}
-	session, ok := s.sessionFor(req.Token)
+	session, ok := s.authenticate(c, req.Token)
 	if !ok {
 		_ = writeLine(c, response{Code: codeUnauthorized, Error: "unauthorized"})
 		return
 	}
 	switch req.Kind {
-	case kindHook:
-		_ = writeLine(c, s.handleHook(ctx, session, req.Payload))
-	case kindStatus:
-		_ = writeLine(c, s.handleStatus(ctx, session, req.Payload))
+	case kindHook, kindStatus:
+		payload, err := readLine(r)
+		if err != nil {
+			_ = writeLine(c, response{Error: "missing payload"})
+			return
+		}
+		_ = c.SetReadDeadline(time.Time{})
+		// The client sends nothing more; a read ending means it went away.
+		go func() {
+			_, _ = io.Copy(io.Discard, r)
+			cancel()
+		}()
+		if req.Kind == kindHook {
+			_ = writeLine(c, s.handleHook(ctx, session, payload))
+		} else {
+			_ = writeLine(c, s.handleStatus(ctx, session, payload))
+		}
 	case kindMCP:
-		s.handleMCP(ctx, session, req.Name, c, r)
+		_ = c.SetReadDeadline(time.Time{})
+		s.handleMCP(ctx, cancel, session, req.Name, c, r)
 	default:
 		_ = writeLine(c, response{Error: fmt.Sprintf("unknown kind %q", req.Kind)})
 	}
@@ -247,7 +370,9 @@ func (s *Server) handleHook(ctx context.Context, session string, payload json.Ra
 	if fn == nil {
 		return response{OK: true}
 	}
-	out, err := callHook(ctx, fn, session, in)
+	hctx, cancel := context.WithTimeout(ctx, s.hookTimeout(in.Event))
+	defer cancel()
+	out, err := callHook(hctx, fn, session, in)
 	if err != nil {
 		s.logf("hook failed", "event", string(in.Event), "session", session, "error", err)
 		if in.Event == HookPermissionRequest {
@@ -288,7 +413,11 @@ func (s *Server) handleStatus(ctx context.Context, session string, payload json.
 }
 
 // handleMCP relays JSON-RPC lines between c and a session handler.
-func (s *Server) handleMCP(ctx context.Context, session, name string, c net.Conn, r *bufio.Reader) {
+// Messages are handled in arrival order: notifications and "initialize" run
+// inline, so a pipelined initialize, initialized, tools/list works; other
+// requests run concurrently (at most 32 per connection). When the client
+// goes away ctx is canceled before in-flight handlers are awaited.
+func (s *Server) handleMCP(ctx context.Context, cancel context.CancelFunc, session, name string, c net.Conn, r *bufio.Reader) {
 	s.mu.Lock()
 	f := s.mcp[name]
 	s.mu.Unlock()
@@ -310,7 +439,9 @@ func (s *Server) handleMCP(ctx context.Context, session, name string, c net.Conn
 		return
 	}
 	var wg sync.WaitGroup
+	slots := make(chan struct{}, maxInFlightMCP)
 	defer func() {
+		cancel()
 		wg.Wait()
 		if cl, ok := h.(io.Closer); ok {
 			_ = cl.Close()
@@ -322,13 +453,19 @@ func (s *Server) handleMCP(ctx context.Context, session, name string, c net.Conn
 	for {
 		line, err := readLine(r)
 		if err != nil {
+			cancel()
 			return
 		}
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		msg := json.RawMessage(line)
-		wg.Go(func() {
+		var head struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.Unmarshal(msg, &head)
+		serve := func() {
 			resp, err := h.HandleMCP(ctx, msg)
 			if err != nil {
 				resp = rpcError(msg, err)
@@ -336,6 +473,19 @@ func (s *Server) handleMCP(ctx context.Context, session, name string, c net.Conn
 			if len(resp) > 0 {
 				_ = write(resp)
 			}
+		}
+		if len(head.ID) == 0 || head.Method == "initialize" {
+			serve()
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			serve()
 		})
 	}
 }

@@ -106,11 +106,11 @@ func SanitizeStopFailure(raw []byte) (StopFailure, bool) {
 	return f, f.Error != ""
 }
 
-// clean drops control characters, trims space and cuts s to maxField bytes
+// clean drops control and format (bidi, zero-width) characters, trims space and cuts s to maxField bytes
 // on a rune boundary.
 func clean(s string) string {
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == utf8.RuneError {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError {
 			return -1
 		}
 		return r

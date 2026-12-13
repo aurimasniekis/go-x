@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aurimasniekis/go-x/claude/settings"
 )
@@ -41,17 +42,19 @@ func (r Registration) Env() (map[string]string, error) {
 //
 // Each entry runs binary with args followed by a subcommand word the
 // host's main must route: "hook" to [RunHook], "statusline" to
-// [RunStatusLine], and "mcp <name>" to [RelayMCP]. The MCP entries carry
-// the registration in their env; hook and status line commands inherit
-// Claude's environment, so start the child with the variables of
-// [Registration.Env]. The PermissionRequest hook also gets a static
+// [RunStatusLine], and "mcp <name>" to [RelayMCP]. None of the entries
+// carries the token: Claude Code starts the commands and MCP servers with
+// its own environment, so start Claude with the variables of
+// [Registration.Env] and keep the token out of settings files and argv.
+// Hooks get a timeout of the server's limit for the event
+// ([Server.HookTimeout], [Server.PermissionTimeout]) plus a margin, so the
+// server answers (a PermissionRequest with a deny) before Claude gives up. The PermissionRequest hook also gets a static
 // fallback that prints a deny if the command itself cannot run, so a
 // missing binary fails closed.
 //
 // It returns [ErrNotServing] like [Registration.Env].
 func (r Registration) Settings(binary string, args ...string) (*settings.Settings, settings.MCPConfig, error) {
-	env, err := r.Env()
-	if err != nil {
+	if _, err := r.Env(); err != nil {
 		return nil, settings.MCPConfig{}, err
 	}
 	command := func(more ...string) string {
@@ -77,7 +80,8 @@ func (r Registration) Settings(binary string, args ...string) (*settings.Setting
 		if e == HookPermissionRequest {
 			cmd = "{ " + cmd + "; } || printf '%s' " + settings.ShellQuote(staticDeny)
 		}
-		s.Hooks.Add(settings.HookEvent(e), "", settings.Hook{Type: settings.HookCommand, Command: cmd})
+		timeout := int((r.server.hookTimeout(e) + hookMargin + time.Second - 1) / time.Second)
+		s.Hooks.Add(settings.HookEvent(e), "", settings.Hook{Type: settings.HookCommand, Command: cmd, Timeout: timeout})
 	}
 	if hasStatus {
 		s.StatusLine = &settings.StatusLine{Command: command("statusline")}
@@ -88,7 +92,6 @@ func (r Registration) Settings(binary string, args ...string) (*settings.Setting
 			Type:    settings.TransportStdio,
 			Command: binary,
 			Args:    append(slices.Clone(args), "mcp", n),
-			Env:     maps.Clone(env),
 		}
 	}
 	return s, mcp, nil

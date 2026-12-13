@@ -10,8 +10,12 @@ import (
 	"slices"
 )
 
-// maxLine bounds one protocol line, in bytes.
-const maxLine = 16 << 20
+// maxLine bounds one protocol line, in bytes; maxHeader bounds the
+// unauthenticated request header.
+const (
+	maxLine   = 16 << 20
+	maxHeader = 4 << 10
+)
 
 // Request kinds.
 const (
@@ -20,12 +24,13 @@ const (
 	kindMCP    = "mcp"
 )
 
-// request is the first line a client sends.
+// request is the first line a client sends. Hook and status requests follow
+// it with one more line, the payload, which the server reads only after the
+// token checked out.
 type request struct {
-	Token   string          `json:"token"`
-	Kind    string          `json:"kind"`
-	Name    string          `json:"name,omitempty"` // MCP server name
-	Payload json.RawMessage `json:"payload,omitempty"`
+	Token string `json:"token"`
+	Kind  string `json:"kind"`
+	Name  string `json:"name,omitempty"` // MCP server name
 }
 
 // response is the server's reply line.
@@ -41,12 +46,15 @@ const codeUnauthorized = "unauthorized"
 
 // readLine reads one newline-terminated line of at most maxLine bytes,
 // without the newline. A final unterminated line is returned too.
-func readLine(r *bufio.Reader) ([]byte, error) {
+func readLine(r *bufio.Reader) ([]byte, error) { return readLineMax(r, maxLine) }
+
+// readLineMax is readLine with a custom limit.
+func readLineMax(r *bufio.Reader, limit int) ([]byte, error) {
 	var buf []byte
 	for {
 		chunk, err := r.ReadSlice('\n')
 		buf = append(buf, chunk...)
-		if len(buf) > maxLine {
+		if len(buf) > limit {
 			return nil, ErrTooLarge
 		}
 		switch {

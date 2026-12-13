@@ -15,7 +15,7 @@ func pipeEnv(t *testing.T, s *hooks.Server, token string) hooks.Env {
 		Network: "pipe", Address: "x", Token: token,
 		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			cl, sv := net.Pipe()
-			go s.ServeConn(ctx, sv)
+			go s.ServeConn(context.WithoutCancel(ctx), sv) // the dial ctx ends once connected
 			return cl, nil
 		},
 	}

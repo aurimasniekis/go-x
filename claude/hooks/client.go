@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -87,7 +88,7 @@ func (e Env) connect(ctx context.Context) (net.Conn, error) {
 
 // call sends one request and reads the reply. ctx cancellation closes the
 // connection.
-func (e Env) call(ctx context.Context, req request) (response, error) {
+func (e Env) call(ctx context.Context, req request, payload []byte) (response, error) {
 	c, err := e.connect(ctx)
 	if err != nil {
 		return response{}, err
@@ -96,9 +97,16 @@ func (e Env) call(ctx context.Context, req request) (response, error) {
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	req.Token = e.Token
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, payload); err != nil {
+		return response{}, fmt.Errorf("%w: payload: %w", ErrMalformed, err)
+	}
 	if err := writeLine(c, req); err != nil {
 		return response{}, fmt.Errorf("hooks: send: %w", ctxErr(ctx, err))
 	}
+	// The payload goes out beside the read: a server that refuses the token
+	// answers without consuming it, and neither side may wait on the other.
+	go func() { _ = writeRaw(c, compact.Bytes()) }()
 	return readResponse(ctx, bufio.NewReader(c))
 }
 
@@ -156,7 +164,7 @@ func RunHook(ctx context.Context, env Env, stdin io.Reader, stdout io.Writer) er
 	_ = json.Unmarshal(raw, &head)
 	closed := head.Event == HookPermissionRequest
 
-	resp, err := env.call(ctx, request{Kind: kindHook, Payload: raw})
+	resp, err := env.call(ctx, request{Kind: kindHook}, raw)
 	if err != nil {
 		if closed {
 			return writeJSON(stdout, DenyPermission("permission relay unavailable"))
@@ -192,7 +200,7 @@ func RunStatusLine(ctx context.Context, env Env, stdin io.Reader, stdout io.Writ
 	var resp response
 	callErr := fmt.Errorf("%w: status input is not JSON", ErrMalformed)
 	if json.Valid(raw) {
-		resp, callErr = env.call(ctx, request{Kind: kindStatus, Payload: raw})
+		resp, callErr = env.call(ctx, request{Kind: kindStatus}, raw)
 	}
 	if wrap == "" {
 		if callErr != nil {

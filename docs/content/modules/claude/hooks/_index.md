@@ -48,11 +48,15 @@ that `Settings` appended:
 
 ```go
 env, err := hooks.EnvFromOS()
-switch os.Args[len(os.Args)-1] { // "hook", "statusline", or "mcp <name>"
+// args are what follows the binary and its fixed arguments:
+// "hook", "statusline" or "mcp <name>".
+switch args[0] {
 case "hook":
     err = hooks.RunHook(ctx, env, os.Stdin, os.Stdout)
 case "statusline":
     err = hooks.RunStatusLine(ctx, env, os.Stdin, os.Stdout, "")
+case "mcp":
+    err = hooks.RelayMCP(ctx, env, args[1], os.Stdin, os.Stdout)
 }
 ```
 

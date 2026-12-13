@@ -18,6 +18,10 @@ between Claude and the server's connection. Claude sees the tools as
 srv.OnMCP("tools", mcpbridge.New(mcpServer))
 ```
 
+Messages on a connection are handled in arrival order (requests other than
+`initialize` may overlap, up to 32 at once), and the handler's ctx ends as
+soon as the relay disconnects or the session is unregistered.
+
 Each connection (one per Claude process that starts the relay) gets its own
 handler from `NewMCPSession`. The `send` function delivers notifications
 such as progress or list changes. A handler error becomes a JSON-RPC
