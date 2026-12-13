@@ -165,3 +165,34 @@ func ExampleMatchRecovery() {
 	// 1 true
 	// false
 }
+
+// Redeem a recovery code stored under a rotated-out key. The key index
+// tells which key matched, so the caller can store the code again under
+// the current key.
+func ExampleMatchRecoveryAny() {
+	current := otp.RecoveryHMAC(bytes.Repeat([]byte{0x42}, 32), "usr_1")
+	rotated := otp.RecoveryHMAC(bytes.Repeat([]byte{0x41}, 32), "usr_1")
+
+	stored := [][]byte{
+		current(otp.NormalizeRecovery("0123-4567-89ab-cdef")),
+		rotated(otp.NormalizeRecovery("ghjk-mnpq-rstv-wxyz")),
+	}
+
+	// The current key goes first; older keys follow.
+	digests := []func(string) []byte{current, rotated}
+
+	i, key, ok := otp.MatchRecoveryAny(digests, "GHJK MNPQ RSTV WXYZ", stored)
+	fmt.Println(i, key, ok)
+
+	if key > 0 {
+		// Mark stored[i] used and store this digest instead.
+		stored[i] = current(otp.NormalizeRecovery("GHJK MNPQ RSTV WXYZ"))
+	}
+
+	i, key, ok = otp.MatchRecoveryAny(digests, "ghjk-mnpq-rstv-wxyz", stored)
+	fmt.Println(i, key, ok)
+
+	// Output:
+	// 1 1 true
+	// 1 0 true
+}
