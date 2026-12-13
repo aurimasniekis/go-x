@@ -34,6 +34,15 @@ func TestJITRulesAllow(t *testing.T) {
 		{"verified", oidc.JITRules{RequireVerifiedEmail: true}, oidc.Claims{EmailVerified: true}, true, ""},
 		{"group match", oidc.JITRules{Groups: []string{"staff"}}, oidc.Claims{Groups: []string{"x", "staff"}}, true, ""},
 		{"group is case sensitive", oidc.JITRules{Groups: []string{"staff"}}, oidc.Claims{Groups: []string{"Staff"}}, false, "group"},
+		{"tenant match", oidc.JITRules{Tenants: []string{"T-1"}}, oidc.Claims{Tenant: "t-1"}, true, ""},
+		{"tenant mismatch", oidc.JITRules{Tenants: []string{"t-1"}}, oidc.Claims{Tenant: "t-2"}, false, "tenant"},
+		{"tenant missing", oidc.JITRules{Tenants: []string{"t-1"}}, oidc.Claims{}, false, "tenant"},
+		{"hosted domain match", oidc.JITRules{HostedDomains: []string{"Example.com"}}, oidc.Claims{HostedDomain: "example.com"}, true, ""},
+		{"hosted domain mismatch", oidc.JITRules{HostedDomains: []string{"example.com"}}, oidc.Claims{HostedDomain: "evil.com"}, false, "hosted_domain"},
+		{"hosted domain missing", oidc.JITRules{HostedDomains: []string{"example.com"}}, oidc.Claims{}, false, "hosted_domain"},
+		{"hosted domain needs no verified email", oidc.JITRules{HostedDomains: []string{"example.com"}}, oidc.Claims{HostedDomain: "example.com"}, true, ""},
+		{"tenant before group", oidc.JITRules{Tenants: []string{"t-1"}, Groups: []string{"g"}}, oidc.Claims{Tenant: "t-2"}, false, "tenant"},
+		{"tenant ok, group fails", oidc.JITRules{Tenants: []string{"t-1"}, Groups: []string{"g"}}, oidc.Claims{Tenant: "t-1"}, false, "group"},
 		{"no groups", oidc.JITRules{Groups: []string{"staff"}}, oidc.Claims{}, false, "group"},
 	}
 	for _, tt := range tests {
@@ -139,5 +148,30 @@ func TestMemoryStoreSweepsRarelyAndIsBounded(t *testing.T) {
 	}
 	if s.Len() != 1 {
 		t.Errorf("Len = %d, want 1", s.Len())
+	}
+}
+
+func TestClaimsExtra(t *testing.T) {
+	t.Parallel()
+	c := oidc.Claims{Raw: []byte(`{"n":3,"s":"x"}`)}
+	var n int
+	var s string
+	if err := c.Extra("n", &n); err != nil || n != 3 {
+		t.Errorf("Extra(n) = %d, %v", n, err)
+	}
+	if err := c.Extra("s", &s); err != nil || s != "x" {
+		t.Errorf("Extra(s) = %q, %v", s, err)
+	}
+	if err := c.Extra("s", &n); err == nil || errors.Is(err, oidc.ErrClaimNotFound) {
+		t.Errorf("Extra(s into int) = %v, want a decoding error", err)
+	}
+	if err := c.Extra("missing", &s); !errors.Is(err, oidc.ErrClaimNotFound) {
+		t.Errorf("Extra(missing) = %v", err)
+	}
+	if err := (oidc.Claims{}).Extra("n", &n); !errors.Is(err, oidc.ErrClaimNotFound) {
+		t.Errorf("Extra on empty Claims = %v", err)
+	}
+	if err := (oidc.Claims{Raw: []byte("[")}).Extra("n", &n); err == nil || errors.Is(err, oidc.ErrClaimNotFound) {
+		t.Errorf("Extra on broken raw = %v", err)
 	}
 }

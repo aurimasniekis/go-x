@@ -30,7 +30,8 @@ Hardened OpenID Connect relying party: discovery and key sets through netpolicy,
   re-authentication flows; `acr_values` are requested and enforced on every
   flow that sets them.
 - **Claims** including nested and URL-named groups claims, `JITRules` for
-  first-sign-in checks, RP-initiated logout URLs and `SanitizeReturnTo`.
+  first-sign-in checks (e-mail domains, Entra `tid` tenants, Google `hd`
+  domains, groups), `Claims.Extra` for raw claims, RP-initiated logout URLs and `SanitizeReturnTo`.
 - **`oidctest`**: an in-process provider with key rotation and malformed
   token knobs, and a conformance suite for `StateStore` implementations.
 

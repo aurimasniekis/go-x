@@ -22,7 +22,9 @@
 //  3. For sign-out at the provider, redirect to [Client.LogoutURL].
 //
 // [JITRules] decides whether an unknown user may be created on first
-// sign-in, and [SanitizeReturnTo] makes a return path safe to store.
+// sign-in, optionally pinned to an Entra tenant or Google Workspace domain
+// ([Claims.Tenant], [Claims.HostedDomain]); [Claims.Extra] reads any other
+// claim of the ID token. [SanitizeReturnTo] makes a return path safe to store.
 //
 // # What is enforced
 //

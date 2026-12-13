@@ -71,6 +71,31 @@ func ExampleJITRules_Allow() {
 	// false email_domain
 }
 
+// Pin a multi-tenant Microsoft Entra or Google Workspace provider to your
+// own tenant or domain, and read a claim the package does not model.
+func ExampleClaims_Extra() {
+	c := oidc.Claims{
+		Tenant:       "tenant-1",
+		HostedDomain: "example.com",
+		Raw:          []byte(`{"tid":"tenant-1","hd":"example.com","roles":["admin"]}`),
+	}
+	rules := oidc.JITRules{Tenants: []string{"tenant-1"}, HostedDomains: []string{"example.com"}}
+	ok, _ := rules.Allow(c)
+	fmt.Println(ok)
+
+	var roles []string
+	if err := c.Extra("roles", &roles); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(roles)
+	fmt.Println(errors.Is(c.Extra("missing", &roles), oidc.ErrClaimNotFound))
+	// Output:
+	// true
+	// [admin]
+	// true
+}
+
 // SanitizeReturnTo keeps only local paths, so a stored return address
 // cannot become an open redirect.
 func ExampleSanitizeReturnTo() {
