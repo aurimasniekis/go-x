@@ -1,0 +1,508 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// Errors of New and of resource reads.
+var (
+	errNoDispatcher    = errors.New("mcpserver: no dispatcher")
+	errInvalidResource = errors.New("mcpserver: invalid resource")
+	errRead            = errors.New("mcpserver: resource")
+)
+
+// Server is an MCP server whose tools are API operations. Build it with
+// [New]; it is immutable afterwards and safe for concurrent use. Serve it
+// with [Server.Handler] (streamable HTTP), [Server.ServeStdio], or any SDK
+// transport through [Server.MCP]. The zero Server is not usable.
+type Server struct {
+	mcp       *mcp.Server
+	tools     []Tool
+	resources []Resource
+	d         Dispatcher
+	c         config
+}
+
+// Limiter limits tool calls per key. Allow reports whether one more call
+// for key may run now and, when not, how long until one may. A limiter
+// such as the one in go-x ratelimit satisfies it. It must be safe for
+// concurrent use.
+type Limiter interface {
+	Allow(key string) (bool, time.Duration)
+}
+
+// Shape selects how a successful API answer becomes a tool result. Errors
+// that never reach the API (invalid arguments, rate limits, an unreachable
+// API) are always [ErrorResult]s.
+type Shape int
+
+const (
+	// ShapeBody is the default: it returns the API's JSON object body as the
+	// structured result. A failed call is a tool error whose structured
+	// content is {"error":{"code","message","status","details"}}.
+	ShapeBody Shape = iota
+	// ShapeEnvelope returns {"status","etag","location","request_id",
+	// "body","truncated"} for every answer, success or not; an HTTP error
+	// status sets isError.
+	ShapeEnvelope
+)
+
+// Outcome is how a tool call ended, as reported to an [Observer].
+type Outcome string
+
+// The outcomes.
+const (
+	// OutcomeOK: the API answered 2xx.
+	OutcomeOK Outcome = "ok"
+	// OutcomeInvalid: the arguments did not match the schema; the API was
+	// not called.
+	OutcomeInvalid Outcome = "invalid"
+	// OutcomeRateLimited: the [Limiter] refused the call.
+	OutcomeRateLimited Outcome = "rate_limited"
+	// OutcomeDenied: the API answered 401 or 403.
+	OutcomeDenied Outcome = "denied"
+	// OutcomeError: the API answered another error status (outside 2xx),
+	// or, for [ObserveCalls], the tool failed.
+	OutcomeError Outcome = "error"
+	// OutcomeUnavailable: the request did not complete (see [Dispatcher]).
+	OutcomeUnavailable Outcome = "unavailable"
+)
+
+// CallInfo describes one finished tool call. It never holds arguments,
+// results or credentials, so it is safe to log and audit.
+type CallInfo struct {
+	// Tool is the tool name.
+	Tool string
+	// Class is the tool's class; zero for tools that [ObserveCalls] sees
+	// on a server it did not build.
+	Class Class
+	// Outcome is how the call ended.
+	Outcome Outcome
+	// Status is the API's HTTP status, or 0 when the API was not called.
+	Status int
+	// Duration is the time the call took.
+	Duration time.Duration
+	// Err is the dispatch error behind OutcomeUnavailable or, for
+	// [ObserveCalls], the protocol error of a failed call.
+	Err error
+}
+
+// Observer is told about every tool call when it ends: use it for audit
+// logs and metrics. It runs on the call's goroutine, so it should return
+// quickly, and it may be called concurrently.
+type Observer func(ctx context.Context, c CallInfo)
+
+// Resource is a read-only MCP resource whose content is the answer of a GET
+// request to the API, made with the caller's credentials.
+type Resource struct {
+	// URI identifies the resource, such as "app://me".
+	URI string
+	// Name is the resource's short name.
+	Name string
+	// Title is its human-readable name.
+	Title string
+	// Description tells the model what it holds and when to read it.
+	Description string
+	// MIMEType is the content type; empty means "application/json".
+	MIMEType string
+	// Path is the API path to GET, relative to the dispatcher's base.
+	Path string
+	// Query holds the query parameters of the GET.
+	Query url.Values
+}
+
+// Option configures [New].
+type Option func(*config)
+
+type config struct {
+	instructions string
+	credentials  func(context.Context, *mcp.CallToolRequest) http.Header
+	limiter      Limiter
+	limitKey     func(context.Context, *mcp.CallToolRequest) string
+	observer     Observer
+	shape        Shape
+	errorMapper  func(Tool, Response) *mcp.CallToolResult
+	resources    []Resource
+	logger       *slog.Logger
+	now          func() time.Time
+}
+
+// WithInstructions sets the server instructions sent to the client at
+// initialization. The default is none.
+func WithInstructions(s string) Option {
+	return func(c *config) { c.instructions = s }
+}
+
+// WithCredentials sets the function that returns the headers carrying the
+// caller's credentials for an API request. The default forwards the
+// Authorization header of the MCP HTTP request, and sends none over stdio
+// or in-memory transports. Return a fixed Authorization header for a stdio
+// server that acts with one token.
+func WithCredentials(f func(ctx context.Context, req *mcp.CallToolRequest) http.Header) Option {
+	return func(c *config) { c.credentials = f }
+}
+
+// WithLimiter limits tool calls with l, per the key that key returns. A
+// nil key uses a SHA-256 hash of the MCP request's Authorization header
+// (never the token itself), so calls without one share a key. A refused
+// call is a "rate_limited" tool error that says when to retry. The default
+// is no limit.
+func WithLimiter(l Limiter, key func(ctx context.Context, req *mcp.CallToolRequest) string) Option {
+	return func(c *config) { c.limiter, c.limitKey = l, key }
+}
+
+// WithObserver calls o after every tool call. The default is none.
+func WithObserver(o Observer) Option {
+	return func(c *config) { c.observer = o }
+}
+
+// WithResultShape selects the shape of tool results; the default is
+// [ShapeBody].
+func WithResultShape(s Shape) Option {
+	return func(c *config) { c.shape = s }
+}
+
+// WithErrorMapper lets f turn an API error answer (any status outside
+// 2xx) into the tool result, in either [Shape], for APIs whose error bodies need their own
+// reading. When f returns nil, the default mapping applies. The default
+// mapper reads RFC 9457 problem details, {"error":{"code","message"}} and
+// {"code","message"} bodies.
+func WithErrorMapper(f func(t Tool, r Response) *mcp.CallToolResult) Option {
+	return func(c *config) { c.errorMapper = f }
+}
+
+// WithResource adds a read-only resource. It may be given more than once.
+func WithResource(r Resource) Option {
+	return func(c *config) { c.resources = append(c.resources, r) }
+}
+
+// WithLogger logs, at warning level, tool calls whose request did not
+// complete, and passes the logger to the SDK server. Arguments, results and
+// credentials are never logged. The default is silent.
+func WithLogger(l *slog.Logger) Option {
+	return func(c *config) { c.logger = l }
+}
+
+// WithClock sets the clock that times calls for [CallInfo].Duration; the
+// default is time.Now.
+func WithClock(now func() time.Time) Option {
+	return func(c *config) { c.now = now }
+}
+
+// boundTool is a tool with its resolved schema.
+type boundTool struct {
+	Tool
+	schema *jsonschema.Resolved
+}
+
+// New builds a server with one MCP tool per tool, dispatched with d, and
+// the resources of [WithResource]. Tools are listed by name.
+//
+// It returns an error wrapping [ErrInvalidTool] when a tool is invalid
+// (see [Tool]) or two tools share a name, and an error when d is nil or a
+// resource has no URI or path. impl names the server to clients; nil means
+// {Name: "mcpserver"}.
+func New(impl *mcp.Implementation, tools []Tool, d Dispatcher, opts ...Option) (*Server, error) {
+	if d == nil {
+		return nil, errNoDispatcher
+	}
+	c := config{now: time.Now}
+	for _, o := range opts {
+		o(&c)
+	}
+	if c.credentials == nil {
+		c.credentials = forwardAuthorization
+	}
+	if c.limiter != nil && c.limitKey == nil {
+		c.limitKey = authorizationKey
+	}
+	if impl == nil {
+		impl = &mcp.Implementation{Name: "mcpserver"}
+	}
+	s := &Server{d: d, c: c}
+	bound := make([]*boundTool, 0, len(tools))
+	names := map[string]bool{}
+	for i := range tools {
+		b, err := bind(tools[i])
+		if err != nil {
+			return nil, err
+		}
+		if names[b.Name] {
+			return nil, fmt.Errorf("%w: two tools are named %q", ErrInvalidTool, b.Name)
+		}
+		names[b.Name] = true
+		bound = append(bound, b)
+	}
+	slices.SortFunc(bound, func(a, b *boundTool) int { return strings.Compare(a.Name, b.Name) })
+	for _, r := range c.resources {
+		if r.URI == "" || !strings.HasPrefix(r.Path, "/") {
+			return nil, fmt.Errorf("%w: resource %q needs a URI and a path starting with /", errInvalidResource, r.URI)
+		}
+	}
+
+	so := &mcp.ServerOptions{Instructions: c.instructions, Logger: c.logger}
+	s.mcp = mcp.NewServer(impl, so)
+	for _, b := range bound {
+		s.tools = append(s.tools, b.Tool)
+		s.mcp.AddTool(mcpTool(b), s.handler(b))
+	}
+	for _, r := range c.resources {
+		s.resources = append(s.resources, r)
+		s.mcp.AddResource(&mcp.Resource{
+			URI: r.URI, Name: r.Name, Title: r.Title, Description: r.Description, MIMEType: mimeOr(r.MIMEType),
+		}, s.resourceHandler(r))
+	}
+	return s, nil
+}
+
+// bind checks t, copies it and resolves its schema.
+func bind(t Tool) (*boundTool, error) {
+	if err := t.check(); err != nil {
+		return nil, err
+	}
+	t.Params = slices.Clone(t.Params)
+	t.Meta = maps.Clone(t.Meta)
+	if t.InputSchema == nil {
+		t.InputSchema = defaultSchema(&t)
+	} else {
+		t.InputSchema = t.InputSchema.CloneSchemas()
+	}
+	if t.InputSchema.Type != "object" {
+		return nil, fmt.Errorf("%w: tool %q: the input schema must have type object", ErrInvalidTool, t.Name)
+	}
+	res, err := t.InputSchema.Resolve(nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: tool %q: input schema: %w", ErrInvalidTool, t.Name, err)
+	}
+	return &boundTool{Tool: t, schema: res}, nil
+}
+
+// classTag starts a tool's description.
+func classTag(c Class) string {
+	switch c {
+	case ClassRead:
+		return "[read-only]"
+	case ClassWrite:
+		return "[changes data]"
+	case ClassDestructive:
+		return "[DESTRUCTIVE: removes or reverses data]"
+	}
+	return ""
+}
+
+// description is the MCP description of t.
+func description(t *Tool) string {
+	d := classTag(t.Class)
+	if s := strings.TrimSpace(t.Description); s != "" {
+		d += " " + s
+		if t.Permission != "" && !strings.HasSuffix(s, ".") {
+			d += "."
+		}
+	}
+	if t.Permission != "" {
+		d += " Requires the " + t.Permission + " permission."
+	}
+	return d
+}
+
+// Meta keys the server sets on every tool.
+const (
+	metaClass      = "mcpserver/class"
+	metaPermission = "mcpserver/permission"
+)
+
+func mcpTool(b *boundTool) *mcp.Tool {
+	destructive := b.Class == ClassDestructive
+	openWorld := b.OpenWorld
+	meta := mcp.Meta{}
+	maps.Copy(meta, b.Meta)
+	meta[metaClass] = b.Class.String()
+	if b.Permission != "" {
+		meta[metaPermission] = b.Permission
+	}
+	return &mcp.Tool{
+		Name:        b.Name,
+		Title:       b.Title,
+		Description: description(&b.Tool),
+		InputSchema: b.InputSchema,
+		Meta:        meta,
+		Annotations: &mcp.ToolAnnotations{
+			Title:           b.Title,
+			ReadOnlyHint:    b.Class == ClassRead,
+			DestructiveHint: &destructive,
+			IdempotentHint:  b.Class == ClassRead || b.Method == http.MethodPut || b.Method == http.MethodDelete,
+			OpenWorldHint:   &openWorld,
+		},
+	}
+}
+
+func mimeOr(m string) string {
+	if m == "" {
+		return "application/json"
+	}
+	return m
+}
+
+// forwardAuthorization is the default credentials function.
+func forwardAuthorization(_ context.Context, req *mcp.CallToolRequest) http.Header {
+	h := http.Header{}
+	if v := authorization(req); len(v) > 0 {
+		h["Authorization"] = slices.Clone(v)
+	}
+	return h
+}
+
+func authorization(req *mcp.CallToolRequest) []string {
+	if req == nil {
+		return nil
+	}
+	if x := req.GetExtra(); x != nil && x.Header != nil {
+		return x.Header.Values("Authorization")
+	}
+	return nil
+}
+
+// authorizationKey is the default limiter key.
+func authorizationKey(_ context.Context, req *mcp.CallToolRequest) string {
+	sum := sha256.Sum256([]byte(strings.Join(authorization(req), "\n")))
+	return hex.EncodeToString(sum[:16])
+}
+
+// MCP returns the SDK server, to serve over any SDK transport or to hand
+// to mcpbridge. Do not add tools to it after serving has started.
+func (s *Server) MCP() *mcp.Server { return s.mcp }
+
+// Tools returns a copy of the tools, sorted by name, each with the input
+// schema the server uses.
+func (s *Server) Tools() []Tool {
+	out := make([]Tool, len(s.tools))
+	for i := range s.tools {
+		t := s.tools[i]
+		t.Params = slices.Clone(t.Params)
+		t.Meta = maps.Clone(t.Meta)
+		t.InputSchema = t.InputSchema.CloneSchemas()
+		out[i] = t
+	}
+	return out
+}
+
+// ServeStdio serves the server over standard input and output until ctx
+// is done or the client disconnects. Credentials come from
+// [WithCredentials] or the dispatcher, since stdio has no HTTP headers.
+func (s *Server) ServeStdio(ctx context.Context) error {
+	if err := s.mcp.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
+		return fmt.Errorf("mcpserver: stdio: %w", err)
+	}
+	return nil
+}
+
+// handler returns the MCP handler of tool b.
+func (s *Server) handler(b *boundTool) mcp.ToolHandler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		start := s.c.now()
+		info := CallInfo{Tool: b.Name, Class: b.Class}
+		res := s.call(ctx, b, req, &info)
+		if s.c.observer != nil {
+			info.Duration = s.c.now().Sub(start)
+			s.c.observer(ctx, info)
+		}
+		return res, nil
+	}
+}
+
+// call runs one tool call and fills info.
+func (s *Server) call(ctx context.Context, b *boundTool, req *mcp.CallToolRequest, info *CallInfo) *mcp.CallToolResult {
+	if s.c.limiter != nil {
+		if ok, wait := s.c.limiter.Allow(s.c.limitKey(ctx, req)); !ok {
+			info.Outcome = OutcomeRateLimited
+			secs := int64((wait + time.Second - 1) / time.Second)
+			return ErrorResult(CodeRateLimited, fmt.Sprintf("too many tool calls; retry in %d seconds", secs),
+				map[string]any{"retry_after": secs})
+		}
+	}
+	var raw json.RawMessage
+	if req != nil && req.Params != nil {
+		raw = req.Params.Arguments
+	}
+	args, err := parseArgs(raw, b.schema)
+	if err == nil {
+		var r Request
+		r, err = buildRequest(&b.Tool, args)
+		if err == nil {
+			return s.dispatch(ctx, b, req, r, info)
+		}
+	}
+	info.Outcome = OutcomeInvalid
+	return ErrorResult(CodeInvalidArguments, err.Error(), nil)
+}
+
+func (s *Server) dispatch(ctx context.Context, b *boundTool, req *mcp.CallToolRequest, r Request, info *CallInfo) *mcp.CallToolResult {
+	for k, v := range s.c.credentials(ctx, req) {
+		// Caller credentials always win over tool header arguments.
+		r.Header[http.CanonicalHeaderKey(k)] = slices.Clone(v)
+	}
+	resp, err := s.d.Do(ctx, r)
+	if err != nil {
+		info.Outcome, info.Err = OutcomeUnavailable, err
+		if s.c.logger != nil {
+			s.c.logger.WarnContext(ctx, "mcpserver: API request did not complete", "tool", b.Name, "error", err.Error())
+		}
+		return ErrorResult(CodeUnavailable, "the API request did not complete; try again later", nil)
+	}
+	info.Status = resp.Status
+	switch {
+	case resp.Status >= 200 && resp.Status < 300:
+		info.Outcome = OutcomeOK
+	case resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden:
+		info.Outcome = OutcomeDenied
+	default:
+		info.Outcome = OutcomeError
+	}
+	return s.result(&b.Tool, resp)
+}
+
+// resourceHandler reads r through the dispatcher.
+func (s *Server) resourceHandler(r Resource) mcp.ResourceHandler {
+	return func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		h := http.Header{"Accept": {"application/json"}}
+		var callReq *mcp.CallToolRequest
+		if req != nil {
+			callReq = &mcp.CallToolRequest{Session: req.Session, Extra: req.Extra}
+		}
+		for k, v := range s.c.credentials(ctx, callReq) {
+			h[http.CanonicalHeaderKey(k)] = slices.Clone(v)
+		}
+		resp, err := s.d.Do(ctx, Request{Method: http.MethodGet, Path: r.Path, Query: r.Query, Header: h})
+		if err != nil {
+			if s.c.logger != nil {
+				s.c.logger.WarnContext(ctx, "mcpserver: API request did not complete", "resource", r.URI, "error", err.Error())
+			}
+			return nil, fmt.Errorf("%w: reading %s: the API request did not complete", errRead, r.URI)
+		}
+		if resp.Status < 200 || resp.Status > 299 {
+			return nil, fmt.Errorf("%w: reading %s failed with HTTP %d", errRead, r.URI, resp.Status)
+		}
+		if resp.Truncated {
+			return nil, fmt.Errorf("%w: reading %s: the answer is too large", errRead, r.URI)
+		}
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+			URI: r.URI, MIMEType: mimeOr(r.MIMEType), Text: string(bytes.TrimSpace(resp.Body)),
+		}}}, nil
+	}
+}
