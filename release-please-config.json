@@ -201,6 +201,9 @@
     "sqlmigrate": {
       "component": "sqlmigrate"
     },
+    "sse": {
+      "component": "sse"
+    },
     "telegram": {
       "component": "telegram"
     },
