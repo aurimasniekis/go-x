@@ -127,3 +127,8 @@ fixed directories. During frontend development, run the bundler's own dev
 server and proxy the API to the Go server, rather than rebuilding the Go
 handler for every change. To serve a directory from disk instead, call
 `spa.New(os.DirFS("web/dist"), ...)` again after each build.
+
+Symlinks in a directory tree are served when they resolve to a regular file;
+symlinks to directories and dangling symlinks are skipped. `os.DirFS` lets a
+symlink point outside the root, and `New` reads its target, so prefer the
+`FS` method of an `os.Root` (`root.FS()`) for trees on disk.

@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -292,11 +294,50 @@ func TestNonceGenerated(t *testing.T) {
 
 func TestInvalidNonce(t *testing.T) {
 	t.Parallel()
-	for _, nonce := range []string{"", "a\"b", "a b", "<x>", "a;b", strings.Repeat("a", 257)} {
+	for _, nonce := range []string{"", "a\"b", "a b", "<x>", "a;b", "=", "a=b", "a==b=", "a===", strings.Repeat("a", 257)} {
 		h := newHandler(t, testTree(), spa.WithNonce(func(*http.Request) string { return nonce }, "n"))
 		rec := do(t, h, "GET", "/")
 		if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "<title>") {
 			t.Errorf("nonce %q: %d %q, want 500 without the shell", nonce, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestSymlinks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write := func(name, data string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("index.html", shellHTML)
+	write("real.txt", "real file")
+	if err := os.Mkdir(filepath.Join(dir, "realdir"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"file.txt": "real.txt", "linkdir": "realdir", "dangling.txt": "missing.txt"} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+	}
+	h, err := spa.New(os.DirFS(dir))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	tests := []struct {
+		name, path string
+		code       int
+		body       string
+	}{
+		{"symlink to file", "/file.txt", http.StatusOK, "real file"},
+		{"symlink to directory", "/linkdir", http.StatusOK, "<title>"},
+		{"dangling symlink", "/dangling.txt", http.StatusNotFound, ""},
+	}
+	for _, tt := range tests {
+		rec := do(t, h, "GET", tt.path)
+		if rec.Code != tt.code || !strings.Contains(rec.Body.String(), tt.body) {
+			t.Errorf("%s: %d %q, want %d containing %q", tt.name, rec.Code, rec.Body.String(), tt.code, tt.body)
 		}
 	}
 }

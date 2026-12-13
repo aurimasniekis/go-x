@@ -32,6 +32,16 @@ func TestParseShell(t *testing.T) {
 		{"tag inside title", "", "<title><script></title><script>", `<title><script></title><script nonce="N0nce">`},
 		{"tag inside textarea", "", "<textarea><style></textarea>", "<textarea><style></textarea>"},
 		{"comment", "", "<!-- <script> --><script>", `<!-- <script> --><script nonce="N0nce">`},
+		{"empty comment", "", "<!--><script>-->", "<!--><script nonce=\"N0nce\">-->"},
+		{"dash empty comment", "", "<!---><script>-->", "<!---><script nonce=\"N0nce\">-->"},
+		{"script end needs boundary", "", "<script>var s='</scripts><script>'</script><script>", "<script nonce=\"N0nce\">var s='</scripts><script>'</script><script nonce=\"N0nce\">"},
+		{"style end needs boundary", "", "<style>a{}/*</styled><link>*/</style><link>", "<style nonce=\"N0nce\">a{}/*</styled><link>*/</style><link nonce=\"N0nce\">"},
+		{"end tag with space", "", "<script>x</script ><script>", "<script nonce=\"N0nce\">x</script ><script nonce=\"N0nce\">"},
+		{"xmp", "", "<xmp><script></xmp><script>", "<xmp><script></xmp><script nonce=\"N0nce\">"},
+		{"iframe", "", "<iframe><link></iframe><link>", "<iframe><link></iframe><link nonce=\"N0nce\">"},
+		{"noembed and noframes", "", "<noembed><style></noembed><noframes><style></noframes><style>", "<noembed><style></noembed><noframes><style></noframes><style nonce=\"N0nce\">"},
+		{"plaintext", "", "<plaintext><script>", "<plaintext><script>"},
+		{"noscript is markup", "", "<noscript><style></noscript>", "<noscript><style nonce=\"N0nce\"></noscript>"},
 		{"unclosed comment", "", "<!-- <script>", "<!-- <script>"},
 		{"unclosed script", "", "<script>x<link>", `<script nonce="N0nce">x<link>`},
 		{"quoted greater-than", "", `<link title="a>b"><script>`, `<link nonce="N0nce" title="a>b"><script nonce="N0nce">`},
@@ -62,7 +72,7 @@ func TestParseShell(t *testing.T) {
 }
 
 func FuzzParseShell(f *testing.F) {
-	for _, s := range []string{"", "<script>", "<head><link rel=stylesheet>", "<!--<style>-->", "<title>\"<", "<a b='>'>"} {
+	for _, s := range []string{"", "<script>", "<head><link rel=stylesheet>", "<!--<style>-->", "<title>\"<", "<a b='>'>", "<!--><script>-->", "<!---><link>", "<script></scripts><style>", "<xmp><script>", "<plaintext><link>"} {
 		f.Add(s, "m")
 	}
 	f.Fuzz(func(t *testing.T, doc, meta string) {

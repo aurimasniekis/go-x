@@ -34,8 +34,12 @@ example a CSS-in-JS library. A nonce allows exactly those that carry it.
   first element of the head, or goes before the first such tag when the
   document has no `<head>` tag.
 
-Comments and the text inside `script`, `style`, `title` and `textarea`
-elements are left alone, so markup in an inline script is not touched. The
+Comments (empty ones such as `<!-->` included) and the text inside the raw
+text and escapable raw text elements `script`, `style`, `textarea`,
+`title`, `xmp`, `iframe`, `noembed` and `noframes`, and everything after
+`<plaintext>`, are left alone, so markup in an inline script is not touched.
+An element ends at `</name` followed by whitespace, `/` or `>`. `noscript`
+content is treated as markup, so a `<style>` inside it gets a nonce. The
 document is scanned once by `New`; each request only joins the pieces.
 
 Use `NonceCSP`, or your own policy with `NoncePlaceholder`, so the header
@@ -88,7 +92,9 @@ JavaScript. Read it from the meta tag:
 const nonce = document.querySelector('meta[name="csp-nonce"]')?.content;
 ```
 
-and pass it to the library's nonce setting. The meta name must contain only
+and pass it to the library's nonce setting. The meta tag exposes the nonce to
+every script on the page, which is the usual trade-off for such libraries;
+leave the meta name out when nothing needs it. The meta name must contain only
 letters, digits, `-`, `_`, `.` and `:`.
 
 ## Caching

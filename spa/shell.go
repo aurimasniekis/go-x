@@ -18,8 +18,10 @@ const (
 // parseShell finds where nonces go in doc: after the name of every script,
 // style and link start tag, and, when meta is not empty, a meta tag at the
 // start of the head (or before the first such tag without a head tag). It
-// skips comments and the text of script, style, title and textarea
-// elements, so markup inside them is not touched.
+// skips comments and the text of the raw text elements script, style,
+// textarea, title, xmp, iframe, noembed and noframes (and everything after
+// plaintext), so markup inside them is not touched. noscript content is
+// parsed as markup.
 func parseShell(doc []byte, meta string) *shell {
 	type point struct {
 		at   int
@@ -35,6 +37,15 @@ func parseShell(doc []byte, meta string) *shell {
 		}
 		start := i + lt
 		if bytes.HasPrefix(doc[start:], []byte("<!--")) {
+			// "<!-->" and "<!--->" are complete, empty comments.
+			switch {
+			case bytes.HasPrefix(doc[start+4:], []byte(">")):
+				i = start + 5
+				continue
+			case bytes.HasPrefix(doc[start+4:], []byte("->")):
+				i = start + 6
+				continue
+			}
 			end := bytes.Index(doc[start+4:], []byte("-->"))
 			if end < 0 {
 				break
@@ -65,13 +76,10 @@ func parseShell(doc []byte, meta string) *shell {
 		}
 		i = tagEnd
 		switch name {
-		case "script", "style", "title", "textarea":
-			closeAt := bytes.Index(lower[i:], []byte("</"+name))
-			if closeAt < 0 {
-				i = len(doc)
-			} else {
-				i += closeAt
-			}
+		case "script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes":
+			i = rawTextEnd(lower, i, name)
+		case "plaintext":
+			i = len(doc)
 		}
 	}
 	if meta != "" {
@@ -118,6 +126,26 @@ func (s *shell) render(nonce string) []byte {
 		}
 	}
 	return out
+}
+
+// rawTextEnd returns the offset of the end tag that closes the raw text
+// element name whose content starts at i, or len(lower). An end tag is
+// "</name" followed by whitespace, '/', '>' or the end of the document.
+func rawTextEnd(lower []byte, i int, name string) int {
+	closer := []byte("</" + name)
+	for i < len(lower) {
+		at := bytes.Index(lower[i:], closer)
+		if at < 0 {
+			break
+		}
+		i += at
+		next := i + len(closer)
+		if next == len(lower) || isSpace(lower[next]) || lower[next] == '/' || lower[next] == '>' {
+			return i
+		}
+		i = next
+	}
+	return len(lower)
 }
 
 // endOfTag returns the offset just past the '>' that ends the tag whose

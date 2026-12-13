@@ -71,6 +71,12 @@ type Handler struct {
 // with opts applied. The tree's index.html is the shell. Files are read only
 // here: later changes to files are not seen. A nil files is an empty tree.
 //
+// A symlink is served when it resolves to a regular file; symlinks to
+// directories and dangling symlinks are skipped, and the files under a
+// symlinked directory are not served. With [os.DirFS] a symlink can point
+// outside the root and its target is read, so prefer the FS of an [os.Root]
+// for a tree on disk.
+//
 // New returns [ErrInvalidOption] for an invalid option, and a wrapped
 // [fs] error when the tree cannot be walked or a file cannot be read.
 func New(files fs.FS, opts ...Option) (*Handler, error) {
@@ -98,7 +104,14 @@ func New(files fs.FS, opts ...Option) (*Handler, error) {
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0 {
+		if d.Type()&fs.ModeSymlink != 0 {
+			// Serve a symlink only when its target is a regular file;
+			// directories and dangling links are skipped.
+			info, statErr := fs.Stat(files, name)
+			if statErr != nil || !info.Mode().IsRegular() {
+				return nil //nolint:nilerr // a dangling symlink is skipped, not a failure
+			}
+		} else if !d.Type().IsRegular() {
 			return nil
 		}
 		data, err := fs.ReadFile(files, name)
@@ -276,6 +289,11 @@ func validNonce(s string) bool {
 	if s == "" || len(s) > maxNonceLen {
 		return false
 	}
+	// Base64 padding is allowed only at the end.
+	s = strings.TrimSuffix(strings.TrimSuffix(s, "="), "=")
+	if s == "" {
+		return false
+	}
 	for i := range len(s) {
 		if !isNonceByte(s[i]) {
 			return false
@@ -286,7 +304,7 @@ func validNonce(s string) bool {
 
 func isNonceByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
-		c == '+' || c == '/' || c == '-' || c == '_' || c == '='
+		c == '+' || c == '/' || c == '-' || c == '_'
 }
 
 // Sub returns the subtree of fsys at dir, typically the build output inside
