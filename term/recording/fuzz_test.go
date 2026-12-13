@@ -8,6 +8,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/klauspost/compress/zstd"
+
 	"github.com/aurimasniekis/go-x/term/recording"
 )
 
@@ -41,21 +43,30 @@ func FuzzModeTracker(f *testing.F) {
 }
 
 // FuzzReadSegment feeds arbitrary bytes to the segment reader, as plain
-// lines and inside a gzip member: it must never fail or panic, and what it
+// lines and inside gzip and zstd members: it must never fail or panic, and what it
 // reads must survive a round trip through a Writer's format.
 func FuzzReadSegment(f *testing.F) {
 	f.Add([]byte("{\"seq\":1,\"t\":1,\"k\":\"o\",\"d\":\"aGk=\"}\n"))
 	f.Add([]byte("{\"seq\":1,\"t\":1,\"k\":\"close\",\"exit_code\":0}\n{\"seq\""))
 	f.Add([]byte("\x1f\x8b\x08\x00"))
+	f.Add([]byte("\x28\xb5\x2f\xfd"))
+	f.Add([]byte("\x28\xb5\x2f\xfd\x00\x98\x09\x00\x00\x61")) // zstd header declaring a 512 MiB window
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var z bytes.Buffer
 		zw := gzip.NewWriter(&z)
 		_, _ = zw.Write(data)
 		_ = zw.Close()
+		enc, err := zstd.NewWriter(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zs := enc.EncodeAll(data, nil)
 		for _, fsys := range []fstest.MapFS{
 			{"seg-000001.jsonl": {Data: data}},
 			{"seg-000001.jsonl.gz": {Data: data}},
 			{"seg-000001.jsonl.gz": {Data: z.Bytes()}},
+			{"seg-000001.jsonl.zst": {Data: data}},
+			{"seg-000001.jsonl.zst": {Data: zs}},
 		} {
 			res, err := recording.Read(fsys, 0)
 			if err != nil {

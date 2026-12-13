@@ -61,7 +61,7 @@ func Example() {
 		fmt.Printf("%d %s %s %q\n", r.Seq, r.Time().Format(time.TimeOnly), r.Kind, r.Data)
 	}
 	// Output:
-	// [seg-000001.jsonl.gz]
+	// [seg-000001.jsonl.zst]
 	// 1 00:00:01 open ""
 	// 2 00:00:02 o "$ make\r\n"
 	// 3 00:00:03 o "ok\r\n"
@@ -205,9 +205,38 @@ func ExampleModeTracker() {
 	// false [{2004 true} {1049 false}]
 }
 
-// WithCodec selects how segments are compressed. None stores plain JSON
-// lines; an application codec (zstd, say) implements the Codec interface.
-// Readers find the codec of each segment by its file name.
+// Gzip writes gzip segments instead of the default zstd; readers open both
+// without being told.
+func ExampleGzip() {
+	dir, err := os.MkdirTemp("", "recording")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	w, err := recording.Open(dir, recording.WithCodec(recording.Gzip()), recording.WithClock(tick()))
+	if err != nil {
+		panic(err)
+	}
+	if _, err := w.Add(recording.Record{Kind: recording.KindOutput, Data: []byte("hi")}); err != nil {
+		panic(err)
+	}
+	if err := w.Close(); err != nil {
+		panic(err)
+	}
+	segs, _ := recording.Segments(os.DirFS(dir))
+	res, err := recording.Read(os.DirFS(dir), 0)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(segs, len(res.Records))
+	// Output:
+	// [seg-000001.jsonl.gz] 1
+}
+
+// WithCodec selects how segments are compressed: Zstd (the default), Gzip or
+// None, which stores plain JSON lines; an application codec implements the
+// Codec interface. Readers find the codec of each segment by its file name.
 func ExampleWithCodec() {
 	dir, err := os.MkdirTemp("", "recording")
 	if err != nil {

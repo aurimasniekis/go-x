@@ -52,7 +52,7 @@ for i := range res.Records {
 Output:
 
 ```text
-[seg-000001.jsonl.gz]
+[seg-000001.jsonl.zst]
 1 00:00:01 open ""
 2 00:00:02 o "$ make\r\n"
 3 00:00:03 o "ok\r\n"
@@ -88,6 +88,43 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/term/recording#example-ExportAsciicast)
+
+## Gzip
+
+Gzip writes gzip segments instead of the default zstd; readers open both without being told.
+
+```go
+dir, err := os.MkdirTemp("", "recording")
+if err != nil {
+    panic(err)
+}
+defer func() { _ = os.RemoveAll(dir) }()
+
+w, err := recording.Open(dir, recording.WithCodec(recording.Gzip()), recording.WithClock(tick()))
+if err != nil {
+    panic(err)
+}
+if _, err := w.Add(recording.Record{Kind: recording.KindOutput, Data: []byte("hi")}); err != nil {
+    panic(err)
+}
+if err := w.Close(); err != nil {
+    panic(err)
+}
+segs, _ := recording.Segments(os.DirFS(dir))
+res, err := recording.Read(os.DirFS(dir), 0)
+if err != nil {
+    panic(err)
+}
+fmt.Println(segs, len(res.Records))
+```
+
+Output:
+
+```text
+[seg-000001.jsonl.gz] 1
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/term/recording#example-Gzip)
 
 ## Hub
 
@@ -190,7 +227,7 @@ prelude "\x1b[?1049h\x1b[?25l"
 
 ## WithCodec
 
-WithCodec selects how segments are compressed. None stores plain JSON lines; an application codec (zstd, say) implements the Codec interface. Readers find the codec of each segment by its file name.
+WithCodec selects how segments are compressed: Zstd (the default), Gzip or None, which stores plain JSON lines; an application codec implements the Codec interface. Readers find the codec of each segment by its file name.
 
 ```go
 dir, err := os.MkdirTemp("", "recording")
