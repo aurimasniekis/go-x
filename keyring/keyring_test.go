@@ -599,7 +599,7 @@ func TestLoadRetriesConflicts(t *testing.T) {
 	}{
 		{"key once", 1, 0, nil},
 		{"canary once", 0, 2, nil},
-		{"always", 10, 0, keyring.ErrConflict},
+		{"always", 100, 0, keyring.ErrConflict},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
