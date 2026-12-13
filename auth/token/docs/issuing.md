@@ -96,9 +96,11 @@ child:
   `Authenticate` refuses it while any ancestor is revoked. That check
   costs one store `Get` per ancestor level.
 
-Scope narrowing is an application rule. Set it once with
-`WithScopeCheck`; it gets the parent record and the requested scope, and
-its error refuses the child:
+Scope narrowing is an application rule. The manager fails closed: without
+a scope check a child must have exactly its parent's scope (compared with
+`reflect.DeepEqual`), and any other scope is refused with
+`ErrInvalidParent`. Set the rule once with `WithScopeCheck`; it gets the
+parent record and the requested scope, and its error refuses the child:
 
 ```go
 token.WithScopeCheck(func(ctx context.Context, parent token.Record[Scope], s Scope) error {
@@ -108,6 +110,9 @@ token.WithScopeCheck(func(ctx context.Context, parent token.Record[Scope], s Sco
     return nil
 })
 ```
+
+If children may take any scope because only trusted code chooses it, say
+so explicitly with `token.WithAnyChildScope()`.
 
 ## Authenticating
 

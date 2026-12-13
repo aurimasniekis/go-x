@@ -75,6 +75,26 @@ type HMACHasher struct {
 	keys   []HMACKey
 }
 
+// String returns a placeholder; it never shows key material, so printing
+// the hasher with fmt or slog is safe.
+func (h *HMACHasher) String() string {
+	if h == nil {
+		return "token.HMACHasher(nil)"
+	}
+	return fmt.Sprintf("token.HMACHasher{domain: %q, keys: %d, secrets redacted}", h.domain, len(h.keys))
+}
+
+// GoString is like [HMACHasher.String], for the %#v verb.
+func (h *HMACHasher) GoString() string { return h.String() }
+
+// String returns the key version with the secret redacted.
+func (k HMACKey) String() string {
+	return fmt.Sprintf("token.HMACKey{Version: %d, Secret: redacted}", k.Version)
+}
+
+// GoString is like [HMACKey.String], for the %#v verb.
+func (k HMACKey) GoString() string { return k.String() }
+
 // NewHMAC returns a keyed [Hasher]. The first key is current: new tokens
 // are digested with it. Later keys are only used to find tokens issued
 // before a rotation; drop them once no stored digest starts with their

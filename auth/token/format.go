@@ -145,7 +145,7 @@ func (f Format) Check(raw string) error {
 
 // Hint returns the last [HintLen] characters of raw, which records keep
 // so that a person can tell their tokens apart ("acme_at_...Xy4Q"). The
-// hint is 24 bits of a 256-bit secret, which is safe to show. It returns
+// hint is 22 bits of a 256-bit secret, which is safe to show. It returns
 // "" when raw is shorter than HintLen.
 func Hint(raw string) string {
 	if len(raw) < HintLen {

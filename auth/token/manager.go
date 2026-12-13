@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -24,7 +25,8 @@ type IssueInput[S any] struct {
 	// outlive the parent, works only from addresses the parent works
 	// from, and is revoked with it.
 	ParentID string
-	// Scope is what the token grants. See [WithScopeCheck] for children.
+	// Scope is what the token grants. A child must keep its parent's scope
+	// unless the manager has [WithScopeCheck] or [WithAnyChildScope].
 	Scope S
 	// CIDRs restricts the source addresses the token works from, in
 	// canonical form and no broader than the manager's limits (see
@@ -44,21 +46,22 @@ type IssueInput[S any] struct {
 // [NewManager]; there is no useful zero value. A Manager is immutable
 // and safe for concurrent use if its store, hasher and hooks are.
 type Manager[S any] struct {
-	format     Format
-	store      Store[S]
-	hasher     Hasher
-	now        func() time.Time
-	ids        func() string
-	minTTL     time.Duration
-	maxTTL     time.Duration
-	defTTL     time.Duration
-	never      bool
-	touchEvery time.Duration
-	minV4      int
-	minV6      int
-	audit      func(context.Context, Event)
-	ownerCheck func(context.Context, string) error
-	scopeCheck func(context.Context, Record[S], S) error
+	format        Format
+	store         Store[S]
+	hasher        Hasher
+	now           func() time.Time
+	ids           func() string
+	minTTL        time.Duration
+	maxTTL        time.Duration
+	defTTL        time.Duration
+	never         bool
+	touchEvery    time.Duration
+	minV4         int
+	minV6         int
+	audit         func(context.Context, Event)
+	ownerCheck    func(context.Context, string) error
+	scopeCheck    func(context.Context, Record[S], S) error
+	anyChildScope bool
 }
 
 // NewManager returns a Manager for tokens of format f stored in st. See
@@ -99,7 +102,7 @@ func NewManager[S any](f Format, st Store[S], opts ...Option) (*Manager[S], erro
 		format: f, store: st, hasher: c.hasher, now: c.now, ids: c.ids,
 		minTTL: c.minTTL, maxTTL: c.maxTTL, defTTL: c.defTTL, never: c.never,
 		touchEvery: c.touchEvery, minV4: c.minV4, minV6: c.minV6,
-		audit: c.audit, ownerCheck: c.ownerCheck,
+		audit: c.audit, ownerCheck: c.ownerCheck, anyChildScope: c.anyChildScope,
 	}
 	if c.scopeCheck != nil {
 		check, ok := c.scopeCheck.(func(context.Context, Record[S], S) error)
@@ -257,10 +260,14 @@ func (m *Manager[S]) underParent(ctx context.Context, now time.Time, rec *Record
 			}
 		}
 	}
-	if m.scopeCheck != nil {
+	switch {
+	case m.scopeCheck != nil:
 		if err := m.scopeCheck(ctx, parent, rec.Scope); err != nil {
 			return fmt.Errorf("%w: scope: %w", ErrInvalidParent, err)
 		}
+	case m.anyChildScope:
+	case !reflect.DeepEqual(parent.Scope, rec.Scope):
+		return fmt.Errorf("%w: scope differs from the parent's and no scope check is set (see WithScopeCheck, WithAnyChildScope)", ErrInvalidParent)
 	}
 	return nil
 }
