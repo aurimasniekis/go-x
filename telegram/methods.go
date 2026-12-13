@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -192,8 +193,8 @@ type SetWebhookParams struct {
 
 // SetWebhook registers the webhook. It returns ErrInvalidRequest, without
 // sending anything, for a URL that is not an absolute https URL without
-// credentials or for a malformed secret token. The secret token never
-// appears in an error.
+// credentials or for a malformed secret token. The secret token and
+// the URL (which may carry a secret path or query) never appear in an error.
 func (c *Client) SetWebhook(ctx context.Context, p *SetWebhookParams) error {
 	if p == nil {
 		return errNilParams("setWebhook")
@@ -205,7 +206,33 @@ func (c *Client) SetWebhook(ctx context.Context, p *SetWebhookParams) error {
 	if p.SecretToken != "" && !validSecretToken(p.SecretToken) {
 		return fmt.Errorf("telegram: setWebhook: %w: the secret token must be 1-256 characters of A-Z, a-z, 0-9, _ and -", ErrInvalidRequest)
 	}
-	return c.call(ctx, "setWebhook", p, nil, p.SecretToken)
+	secrets := []string{p.SecretToken, p.URL}
+	if path := u.EscapedPath(); len(path) > 1 {
+		secrets = append(secrets, path, u.Path)
+	}
+	if u.RawQuery != "" {
+		secrets = append(secrets, u.RawQuery)
+	}
+	return c.call(ctx, "setWebhook", p, nil, secrets...)
+}
+
+// Format implements fmt.Formatter for every verb. It omits SecretToken and
+// the webhook URL's path and query, which can be secrets.
+func (p SetWebhookParams) Format(f fmt.State, _ rune) {
+	host := ""
+	if u, err := url.Parse(p.URL); err == nil {
+		host = u.Host
+	}
+	_, _ = fmt.Fprintf(f, "telegram.SetWebhookParams{Host: %q, SecretToken set: %t}", host, p.SecretToken != "")
+}
+
+// LogValue implements slog.LogValuer; see Format.
+func (p SetWebhookParams) LogValue() slog.Value {
+	host := ""
+	if u, err := url.Parse(p.URL); err == nil {
+		host = u.Host
+	}
+	return slog.GroupValue(slog.String("host", host), slog.Bool("secret_token_set", p.SecretToken != ""))
 }
 
 // DeleteWebhook removes the webhook, which GetUpdates needs. With
@@ -221,6 +248,9 @@ func (c *Client) DeleteWebhook(ctx context.Context, dropPending bool) error {
 // in SecretTokenHeader, exactly once. It compares in constant time and
 // returns false when secret is empty.
 func CheckSecretToken(r *http.Request, secret string) bool {
+	if r == nil {
+		return false
+	}
 	got := r.Header.Values(SecretTokenHeader)
 	if secret == "" || len(got) != 1 {
 		return false

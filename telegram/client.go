@@ -135,6 +135,22 @@ func New(token string, opts ...Option) (*Client, error) {
 	}, nil
 }
 
+// minSecretLen is the shortest secret that error redaction replaces on its
+// own; shorter ones would mangle unrelated text.
+const minSecretLen = 4
+
+// Format implements fmt.Formatter for every verb (%v, %+v, %#v, %s, ...).
+// It prints only the base URL and the bot ID, never the token.
+func (c Client) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "telegram.Client{BaseURL: %q, BotID: %d}", c.base, c.botID)
+}
+
+// LogValue implements slog.LogValuer. It logs only the base URL and the bot
+// ID, never the token.
+func (c Client) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("base_url", c.base), slog.Int64("bot_id", c.botID))
+}
+
 // BotID returns the bot's user ID, the numeric part of the token before
 // the colon. It is public information, not a secret.
 func (c *Client) BotID() int64 { return c.botID }
@@ -277,11 +293,13 @@ func (c *Client) transportError(method string, err error) error {
 // control characters and invalid UTF-8, and bounds the length.
 func (c *Client) clean(s string, secrets []string) string {
 	s = strings.ReplaceAll(s, c.token, redacted)
-	if _, secret, ok := strings.Cut(c.token, ":"); ok && secret != "" {
+	// A very short secret half would also match unrelated text, so only
+	// secrets of minSecretLen or more are redacted on their own.
+	if _, secret, ok := strings.Cut(c.token, ":"); ok && len(secret) >= minSecretLen {
 		s = strings.ReplaceAll(s, secret, redacted)
 	}
 	for _, secret := range secrets {
-		if secret != "" {
+		if len(secret) >= minSecretLen {
 			s = strings.ReplaceAll(s, secret, redacted)
 		}
 	}
