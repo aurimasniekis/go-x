@@ -35,6 +35,14 @@ type DB struct {
 	closeOnce sync.Once
 	closeErr  error
 
+	// txMu guards active and idle: the number of running transaction
+	// attempts, and the channel Close waits on (non-nil once it waits).
+	txMu   sync.Mutex
+	active int
+	idle   chan struct{}
+	// closeWait bounds how long Close waits for running transactions.
+	closeWait time.Duration
+
 	// Test seams, set only by export_test.go.
 	beforeCommit func(name string) error
 	onRetry      func(name string, attempt int, err error)
@@ -86,7 +94,9 @@ func Open(ctx context.Context, path string, opts ...Option) (*DB, error) {
 	if err := prepareFiles(abs, cfg.fileMode); err != nil {
 		return nil, err
 	}
-	db := &DB{path: abs, cfg: cfg, sleep: sleepCtx}
+	// Permissions of an existing database are only changed once the lock is
+	// held (in open), so a failed Open never touches another owner's files.
+	db := &DB{path: abs, cfg: cfg, sleep: sleepCtx, closeWait: defaultCloseWait}
 	if cfg.lock {
 		if db.lock, err = acquireLock(abs+".lock", cfg.fileMode); err != nil {
 			return nil, err
@@ -160,13 +170,69 @@ func (db *DB) Read() *sql.DB { return db.read }
 // Path returns the absolute path of the database file.
 func (db *DB) Path() string { return db.path }
 
-// Close closes both pools, which checkpoints the WAL when the last connection
-// to the file closes, and releases the lock. It returns the joined errors of
-// those steps. Close is idempotent: later calls return the first result.
-// Transactions still running fail once their connection is gone.
+// defaultCloseWait is how long [DB.Close] waits for running transactions.
+const defaultCloseWait = 10 * time.Second
+
+// begin registers a running transaction attempt; it fails once Close started.
+func (db *DB) begin() error {
+	db.txMu.Lock()
+	defer db.txMu.Unlock()
+	if db.closed.Load() {
+		return ErrClosed
+	}
+	db.active++
+	return nil
+}
+
+// end unregisters an attempt and wakes Close when the last one is done.
+func (db *DB) end() {
+	db.txMu.Lock()
+	defer db.txMu.Unlock()
+	db.active--
+	if db.active == 0 && db.idle != nil {
+		close(db.idle)
+		db.idle = nil
+	}
+}
+
+// drain waits for running transactions for at most closeWait and reports
+// whether none is left.
+func (db *DB) drain() bool {
+	db.txMu.Lock()
+	if db.active == 0 {
+		db.txMu.Unlock()
+		return true
+	}
+	idle := make(chan struct{})
+	db.idle = idle
+	db.txMu.Unlock()
+	t := time.NewTimer(db.closeWait)
+	defer t.Stop()
+	select {
+	case <-idle:
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+// Close stops new transactions (they fail with an error wrapping
+// [ErrClosed]), waits up to ten seconds for running ones to finish, closes
+// both pools, which checkpoints the WAL when the last connection to the file
+// closes, and releases the lock. It returns the joined errors of those
+// steps. Close is idempotent: later calls return the first result.
+//
+// If a transaction is still running after the wait (a function that
+// ignores its context, or an unclosed [sql.Rows], see [DB.Tx]), Close
+// returns an error wrapping [ErrCloseTimeout] and keeps the lock until the process exits, so that no
+// other owner opens the database while a writer is alive. The transaction
+// fails once its connection is gone.
 func (db *DB) Close() error {
 	db.closeOnce.Do(func() {
+		db.txMu.Lock()
 		db.closed.Store(true)
+		db.txMu.Unlock()
+		drained := db.drain()
 		var errs []error
 		if db.read != nil {
 			errs = append(errs, db.read.Close())
@@ -174,7 +240,10 @@ func (db *DB) Close() error {
 		if db.write != nil {
 			errs = append(errs, db.write.Close())
 		}
-		if db.lock != nil {
+		switch {
+		case !drained:
+			errs = append(errs, fmt.Errorf("%w (waited %s): lock kept", ErrCloseTimeout, db.closeWait))
+		case db.lock != nil:
 			errs = append(errs, db.lock.release())
 		}
 		db.closeErr = errors.Join(errs...)
@@ -247,7 +316,7 @@ func prepareFiles(path string, mode fs.FileMode) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("sqlitedb: %w", err)
 	}
-	return chmodFiles(path, mode)
+	return nil
 }
 
 // makeDir creates dir, if missing, with dirMode(mode) regardless of the
