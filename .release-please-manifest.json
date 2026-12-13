@@ -1,1 +1,1 @@
-{"ulid":"0.1.1","hostexec":"0.2.0","claude/settings":"0.3.0","claude/headless":"0.2.1","mcpbridge":"0.1.0","herdr/core":"0.2.0","netpolicy":"0.1.0","claude/dialog":"0.1.0","term/recording":"0.1.0","keyring":"0.1.0","backoff":"0.1.0"}
+{"ulid":"0.1.1","hostexec":"0.2.0","claude/settings":"0.3.0","claude/headless":"0.2.1","mcpbridge":"0.1.0","herdr/core":"0.2.0","netpolicy":"0.1.0","claude/dialog":"0.1.0","term/recording":"0.1.0","keyring":"0.1.0","backoff":"0.1.0","sqlitedb":"0.1.0"}
