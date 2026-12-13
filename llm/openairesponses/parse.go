@@ -201,7 +201,7 @@ func (c *Client) parseResponse(key string, data []byte) (*core.Response, error) 
 	if err := json.Unmarshal(data, &w); err != nil {
 		return nil, &core.Error{
 			Kind: core.ErrorKindProtocol, Provider: c.name, Executed: true,
-			Message: "reply is not a valid response object", Err: scrubbed{err: err, key: key},
+			Message: "reply is not a valid response object", Err: scrubbed{err: err, key: secret(key)},
 		}
 	}
 	switch w.Status {

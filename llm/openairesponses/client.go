@@ -51,7 +51,7 @@ var ErrInvalidOption = errors.New("openairesponses: invalid option")
 type Client struct {
 	name      string
 	baseURL   string
-	key       string
+	key       secret
 	keyFunc   func(context.Context) (string, error)
 	hc        *http.Client
 	logger    *slog.Logger
@@ -106,7 +106,7 @@ func WithAPIKey(key string) Option {
 			c.invalid("WithAPIKey: empty key")
 			return
 		}
-		c.key = key
+		c.key = secret(key)
 	}
 }
 
@@ -396,7 +396,7 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, acc
 	if err := ctx.Err(); err != nil {
 		return nil, "", c.transportError(ctx, "", err, false)
 	}
-	key := c.key
+	key := string(c.key)
 	if c.keyFunc != nil {
 		k, err := c.keyFunc(ctx)
 		if err != nil {
@@ -470,7 +470,7 @@ func (c *Client) transportError(ctx context.Context, key string, err error, exec
 	}
 	return &core.Error{
 		Kind: kind, Provider: c.name, Executed: executed,
-		Err: scrubbed{err: err, key: key},
+		Err: scrubbed{err: err, key: secret(key)},
 	}
 }
 
@@ -478,8 +478,8 @@ func (c *Client) transportError(ctx context.Context, key string, err error, exec
 // errors.Is and errors.As still see the original.
 type scrubbed struct {
 	err error
-	key string
+	key secret
 }
 
-func (s scrubbed) Error() string { return core.Scrub(s.err.Error(), s.key) }
+func (s scrubbed) Error() string { return core.Scrub(s.err.Error(), string(s.key)) }
 func (s scrubbed) Unwrap() error { return s.err }
