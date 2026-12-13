@@ -67,6 +67,16 @@ type config struct {
 	scrapeTimeout     time.Duration
 	scrapeConcurrency int
 	noRuntime         bool
+	renames           map[string]string
+	statfs            func(path string) (FilesystemStats, error)
+}
+
+// name returns the configured name of the built-in family def.
+func (c *config) name(def string) string {
+	if n, ok := c.renames[def]; ok {
+		return n
+	}
+	return def
 }
 
 func defaultConfig() config {
@@ -79,6 +89,7 @@ func defaultConfig() config {
 			Backup:  []float64{1, 5, 15, 60, 300, 900, 3600, 10800},
 		},
 		now:               time.Now,
+		statfs:            statfs,
 		routeLimit:        DefaultRouteLimit,
 		nameLimit:         DefaultNameLimit,
 		scrapeTimeout:     DefaultScrapeTimeout,
