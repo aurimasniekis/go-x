@@ -64,7 +64,9 @@ quote; an empty one stays as it is. A quote that is never closed masks the
 rest of the line, never more. Escaped quotes work at any depth: in
 `password=\"a\\\"b\"` and in a value encoded again with more backslashes, the
 value ends at the quote with as many backslashes as the opening one, and
-quotes with more belong to the value.
+quotes with more belong to the value. A value that ends in a literal backslash
+still closes correctly. Escaped single quotes (`password=\'x y\'`) are
+masked the same way.
 
 ## What Text does not cover
 

@@ -245,8 +245,14 @@ func maskPattern(ru rule, s string) string {
 				}
 			}
 			matches = append(matches, m)
-			sec := re.SubexpIndex("secret")
-			pos = max(ru.end(s, m[2*sec], m[2*sec+1], m), pos+1)
+			next := pos + 1
+			for g, name := range re.SubexpNames() {
+				if name == "secret" && m[2*g] >= 0 {
+					next = max(ru.end(s, m[2*g], m[2*g+1], m), next)
+					break
+				}
+			}
+			pos = next
 		}
 	}
 	if matches == nil {

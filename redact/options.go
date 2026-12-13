@@ -181,9 +181,9 @@ func defaultRules() []rule {
 		{
 			// The same headers with a quoted key (JSON) or '=': the value is the
 			// rest of the quoted string, or one token.
-			regexp.MustCompile(`(?i)\b(?:proxy-authorization|authorization|set-cookie|cookie|x-api-key|x-auth-token)(?:"[ \t]*[:=]|[ \t]*=)(?:[ \t]*"(?:\[")?(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>(?:[^"\\\[\r\n]|\\.)(?:[^"\\\r\n]|\\.)*)|(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>[^\s"\\,}\[\]][^\s"\\,}\]]*))`),
+			regexp.MustCompile(`(?i)\b(?:proxy-authorization|authorization|set-cookie|cookie|x-api-key|x-auth-token)(?:"[ \t]*[:=]|[ \t]*=)(?:[ \t]*"(?:\[")?(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>(?:[^"\\\[\r\n]|\\.)(?:[^"\\\r\n]|\\.)*)|[ \t]*(?:(?:bearer|basic|token|digest)[ \t]+)?(?P<secret>[^\s"\\,}\[\]][^\s"\\,}\]]*))`),
 			func(l string) bool { return containsAny(l, "authorization", "cookie", "x-api-key", "x-auth-token") },
-			nil,
+			skipSpacedAssignment,
 		},
 		{
 			regexp.MustCompile(`(?i)\bbearer\s+(?P<secret>[A-Za-z0-9._~+/-]{8,}=*)`),
@@ -217,7 +217,7 @@ func defaultRules() []rule {
 			// ends at the first quote preceded by exactly as many backslashes as
 			// the opening one; deeper-escaped quotes belong to the value. The
 			// pattern alone masks to the end of the line; end narrows it.
-			regexp.MustCompile(`(?i)\b` + name + `=(?P<esc>\\+)"(?P<secret>[^\r\n]*)`),
+			regexp.MustCompile(`(?i)\b` + name + `=(?P<esc>\\+)["'](?P<secret>[^\r\n]*)`),
 			func(l string) bool { return strings.Contains(l, "=") && strings.Contains(l, "\\") && named(l) },
 			escapedEnd,
 		},
@@ -244,20 +244,43 @@ func defaultRules() []rule {
 	}
 }
 
-// escapedEnd returns where an escaped-quoted value ends: the position of the
-// first run of backslashes before a quote that is no longer than the opening
-// run (m holds the submatch indexes: group 1 is the opening backslashes, group 2
-// the rest of the line). A value without a closing quote runs to stop.
+// skipSpacedAssignment drops a header `key= value` match whose token is itself
+// a name=value pair (`authorization= user=alice`): the next field is not the
+// secret. It returns start, an empty span, then; otherwise stop.
+func skipSpacedAssignment(s string, start, stop int, m []int) int {
+	if strings.Contains(s[m[0]:start], `"`) {
+		return stop
+	}
+	eq := strings.IndexByte(s[m[0]:start], '=')
+	if eq < 0 || m[0]+eq+1 >= start || (s[m[0]+eq+1] != ' ' && s[m[0]+eq+1] != '\t') {
+		return stop
+	}
+	i := start
+	for i < stop && (isWordByte(s[i]) || s[i] == '.' || s[i] == '-') {
+		i++
+	}
+	if i > start && i+1 < stop && s[i] == '=' && s[i+1] != '=' {
+		return start
+	}
+	return stop
+}
+
+// escapedEnd returns where an escaped-quoted value ends. The opening quote is
+// preceded by n backslashes; at that depth a closing quote has n of them (plus
+// any multiple of 2n+2 for literal backslashes ending the value), while a
+// quote inside the value has 2n+1. m holds the submatch indexes: group 1 is
+// the opening backslashes. A value without a closing quote runs to stop.
 func escapedEnd(s string, start, stop int, m []int) int {
 	n := m[3] - m[2]
+	q := s[start-1]
 	run := 0
 	for i := start; i < stop; i++ {
 		switch s[i] {
 		case '\\':
 			run++
-		case '"':
-			if run > 0 && run <= n {
-				return i - run
+		case q:
+			if run%(2*n+2) == n {
+				return i - n
 			}
 			run = 0
 		default:
