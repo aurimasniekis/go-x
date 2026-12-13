@@ -37,44 +37,28 @@ type StatusSnapshot struct {
 // session ID. Strings are cut to a bounded length and stripped of control
 // characters; numbers are clamped to sane ranges. It never panics.
 func SanitizeStatus(raw []byte) (StatusSnapshot, bool) {
-	var in struct {
-		SessionID string `json:"session_id"`
-		CWD       string `json:"cwd"`
-		Version   string `json:"version"`
-		Model     struct {
-			ID          string `json:"id"`
-			DisplayName string `json:"display_name"`
-		} `json:"model"`
-		OutputStyle struct {
-			Name string `json:"name"`
-		} `json:"output_style"`
-		Cost struct {
-			USD          float64 `json:"total_cost_usd"`
-			DurationMS   int64   `json:"total_duration_ms"`
-			LinesAdded   int     `json:"total_lines_added"`
-			LinesRemoved int     `json:"total_lines_removed"`
-		} `json:"cost"`
-		Context struct {
-			Used float64 `json:"used_percentage"`
-		} `json:"context_window"`
-	}
-	if err := json.Unmarshal(raw, &in); err != nil {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
 		return StatusSnapshot{}, false
 	}
+	// Each field is decoded on its own and a field of the wrong type is
+	// treated as absent, so one odd value does not drop the snapshot.
+	model := jsonObject(top["model"])
+	cost := jsonObject(top["cost"])
 	s := StatusSnapshot{
-		SessionID:          clean(in.SessionID),
-		Model:              clean(in.Model.DisplayName),
-		CWD:                clean(in.CWD),
-		Version:            clean(in.Version),
-		OutputStyle:        clean(in.OutputStyle.Name),
-		CostUSD:            clampF(in.Cost.USD, 0, 1e9),
-		DurationMS:         max(in.Cost.DurationMS, 0),
-		LinesAdded:         max(in.Cost.LinesAdded, 0),
-		LinesRemoved:       max(in.Cost.LinesRemoved, 0),
-		ContextUsedPercent: clampF(in.Context.Used, 0, 100),
+		SessionID:          clean(jsonString(top["session_id"])),
+		Model:              clean(jsonString(model["display_name"])),
+		CWD:                clean(jsonString(top["cwd"])),
+		Version:            clean(jsonString(top["version"])),
+		OutputStyle:        clean(jsonString(jsonObject(top["output_style"])["name"])),
+		CostUSD:            clampF(jsonNumber(cost["total_cost_usd"]), 0, 1e9),
+		DurationMS:         int64(clampF(jsonNumber(cost["total_duration_ms"]), 0, 1e15)),
+		LinesAdded:         int(clampF(jsonNumber(cost["total_lines_added"]), 0, 1e9)),
+		LinesRemoved:       int(clampF(jsonNumber(cost["total_lines_removed"]), 0, 1e9)),
+		ContextUsedPercent: clampF(jsonNumber(jsonObject(top["context_window"])["used_percentage"]), 0, 100),
 	}
 	if s.Model == "" {
-		s.Model = clean(in.Model.ID)
+		s.Model = clean(jsonString(model["id"]))
 	}
 	if s.SessionID == "" {
 		return StatusSnapshot{}, false
@@ -106,11 +90,11 @@ func SanitizeStopFailure(raw []byte) (StopFailure, bool) {
 	return f, f.Error != ""
 }
 
-// clean drops control and format (bidi, zero-width) characters, trims space and cuts s to maxField bytes
+// clean drops control, format (bidi, zero-width) and line or paragraph separator characters, trims space and cuts s to maxField bytes
 // on a rune boundary.
 func clean(s string) string {
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || r == utf8.RuneError {
 			return -1
 		}
 		return r
@@ -131,4 +115,31 @@ func clampF(v, lo, hi float64) float64 {
 		return lo
 	}
 	return min(max(v, lo), hi)
+}
+
+// jsonObject decodes raw as an object; anything else gives nil.
+func jsonObject(raw json.RawMessage) map[string]json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	return m
+}
+
+// jsonString decodes raw as a string; anything else gives "".
+func jsonString(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
+}
+
+// jsonNumber decodes raw as a number; anything else gives 0.
+func jsonNumber(raw json.RawMessage) float64 {
+	var f float64
+	if json.Unmarshal(raw, &f) != nil {
+		return 0
+	}
+	return f
 }

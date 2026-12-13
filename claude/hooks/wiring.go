@@ -26,6 +26,9 @@ type Registration struct {
 // [ErrNotServing] when the server has no address yet (set Server.Network
 // and Server.Address, or call Serve first).
 func (r Registration) Env() (map[string]string, error) {
+	if r.server == nil {
+		return nil, ErrNotServing
+	}
 	r.server.mu.Lock()
 	network, address := r.server.Network, r.server.Address
 	r.server.mu.Unlock()

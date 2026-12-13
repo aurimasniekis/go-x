@@ -306,8 +306,12 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn) {
 	s.pending++
 	s.conns[c] = ""
 	s.mu.Unlock()
+	// An idle connection blocks in a read; closing c is what ends it when
+	// the caller's ctx does.
+	stopClose := context.AfterFunc(ctx, func() { _ = c.Close() })
 	ctx, cancel := context.WithCancel(ctx)
 	defer func() {
+		stopClose()
 		cancel()
 		_ = c.Close()
 		s.mu.Lock()
@@ -391,6 +395,9 @@ func (s *Server) handleHook(ctx context.Context, session string, payload json.Ra
 	return response{OK: true, Output: b}
 }
 
+// errInternal is what a JSON-RPC client sees of a panicking MCP handler.
+var errInternal = errors.New("internal error")
+
 // errPanic wraps a recovered panic of a hook function.
 var errPanic = errors.New("hooks: hook panicked")
 
@@ -414,7 +421,32 @@ func (s *Server) handleStatus(ctx context.Context, session string, payload json.
 	}
 	sctx, cancel := context.WithTimeout(ctx, s.hookTimeout(""))
 	defer cancel()
-	return response{OK: true, Text: fn(sctx, session, snap)}
+	text, err := callStatus(sctx, fn, session, snap)
+	if err != nil {
+		s.logf("status function failed", "session", session, "error", err)
+		return response{OK: true}
+	}
+	return response{OK: true, Text: text}
+}
+
+// callStatus calls fn and turns a panic into an error.
+func callStatus(ctx context.Context, fn StatusFunc, session string, snap StatusSnapshot) (text string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%w: %v", errPanic, r)
+		}
+	}()
+	return fn(ctx, session, snap), nil
+}
+
+// callMCP calls h and turns a panic into an error.
+func callMCP(ctx context.Context, h MCPSessionHandler, msg json.RawMessage) (resp json.RawMessage, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%w: %v", errPanic, r)
+		}
+	}()
+	return h.HandleMCP(ctx, msg)
 }
 
 // handleMCP relays JSON-RPC lines between c and a session handler.
@@ -472,8 +504,12 @@ func (s *Server) handleMCP(ctx context.Context, cancel context.CancelFunc, sessi
 		}
 		_ = json.Unmarshal(msg, &head)
 		serve := func() {
-			resp, err := h.HandleMCP(ctx, msg)
+			resp, err := callMCP(ctx, h, msg)
 			if err != nil {
+				if errors.Is(err, errPanic) {
+					s.logf("mcp handler failed", "server", name, "session", session, "error", err)
+					err = errInternal
+				}
 				resp = rpcError(msg, err)
 			}
 			if len(resp) > 0 {
