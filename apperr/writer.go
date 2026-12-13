@@ -19,7 +19,10 @@ type ProblemWriter struct {
 	// every code can link to its documentation. Empty means "about:blank".
 	TypeBase string
 	// Status maps a code to an HTTP status, for application-defined codes.
-	// It returns 0 to fall back to [HTTPStatus]. Nil means HTTPStatus.
+	// It returns 0 to fall back to [HTTPStatus], and otherwise must return an
+	// error status from 400 to 599: any other value is a bug, so the response
+	// becomes a 500 (with that title), logged to Logger like any 5xx.
+	// Nil means HTTPStatus.
 	Status func(Code) int
 	// RetryAfter is sent as Retry-After on 429 and 503 responses whose
 	// error sets no RetryAfter of its own. Zero sends none.
@@ -44,11 +47,15 @@ type ProblemWriter struct {
 // phrase, and Type follows TypeBase. A nil err gives an internal error
 // problem.
 func (pw *ProblemWriter) Problem(err error) *Problem {
+	return pw.problem(context.Background(), err)
+}
+
+func (pw *ProblemWriter) problem(ctx context.Context, err error) *Problem {
 	code := CodeOf(err)
 	if code == "" {
 		code = CodeInternal
 	}
-	status := pw.status(code)
+	status := pw.status(ctx, code)
 	p := &Problem{Type: "about:blank", Title: statusTitle(status), Status: status, Code: code}
 	if pw.TypeBase != "" {
 		p.Type = pw.TypeBase + string(code)
@@ -72,7 +79,11 @@ func (pw *ProblemWriter) Problem(err error) *Problem {
 // log record then has no method, path or request context. It returns the
 // error from [Problem.Write] or [Problem.WriteEnvelope].
 func (pw *ProblemWriter) Write(w http.ResponseWriter, r *http.Request, err error) error {
-	p := pw.Problem(err)
+	ctx := context.Background() //nolint:contextcheck // r may be nil, and then there is no request context to inherit.
+	if r != nil {
+		ctx = r.Context()
+	}
+	p := pw.problem(ctx, err)
 	if p.Status >= http.StatusInternalServerError && pw.Logger != nil {
 		pw.log(r, p, err)
 	}
@@ -89,13 +100,26 @@ func WriteProblem(w http.ResponseWriter, r *http.Request, err error) error {
 	return pw.Write(w, r, err)
 }
 
-func (pw *ProblemWriter) status(code Code) int {
+func (pw *ProblemWriter) status(ctx context.Context, code Code) int {
 	if pw.Status != nil {
 		if s := pw.Status(code); s != 0 {
+			if e := errorStatus(s); e != s {
+				pw.logBadStatus(ctx, code, s)
+				return e
+			}
 			return s
 		}
 	}
 	return HTTPStatus(code)
+}
+
+// logBadStatus reports a Status func result outside 400-599.
+func (pw *ProblemWriter) logBadStatus(ctx context.Context, code Code, status int) {
+	if pw.Logger == nil {
+		return
+	}
+	pw.Logger.LogAttrs(ctx, slog.LevelError, "apperr: Status returned a value outside 400-599",
+		slog.String("code", string(code)), slog.Int("status", status))
 }
 
 func (pw *ProblemWriter) log(r *http.Request, p *Problem, err error) {

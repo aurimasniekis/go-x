@@ -62,7 +62,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
   `precondition_required` (428), `unauthenticated` (401), `forbidden`
   (403), `rate_limited` (429), `unavailable` (503), `canceled` (499),
   `deadline_exceeded` (504) and `internal_error` (500). Codes of your own
-  map to 400 unless `ProblemWriter.Status` says otherwise.
+  map to 400 (or to the 4xx status whose snake-case text they equal, such as
+  `gone`) unless `ProblemWriter.Status` says otherwise, and that function must
+  return 400 to 599 or 0.
 - **Classification**: `CodeOf` returns the code of the outermost
   `*apperr.Error` in the chain, `canceled` and `deadline_exceeded` for
   context errors, and `internal_error` for anything else.
