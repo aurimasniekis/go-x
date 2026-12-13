@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -218,6 +219,82 @@ func TestMCPKeepsPipelinedOrder(t *testing.T) {
 	if got := strings.Join(f.log, ","); got != "initialize,notifications/initialized,tools/list" {
 		t.Errorf("handled order = %s", got)
 	}
+}
+
+// awaitFactory's handler answers a tools/call only after the client has
+// sent a JSON-RPC response with a matching id, as a handler waiting for
+// an elicitation would.
+type awaitFactory struct {
+	mu      sync.Mutex
+	waiters map[string]chan struct{}
+}
+
+func (f *awaitFactory) NewMCPSession(context.Context, hooks.MCPSendFunc) (hooks.MCPSessionHandler, error) {
+	return f, nil
+}
+
+func (f *awaitFactory) waiter(id string) chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.waiters == nil {
+		f.waiters = map[string]chan struct{}{}
+	}
+	if f.waiters[id] == nil {
+		f.waiters[id] = make(chan struct{})
+	}
+	return f.waiters[id]
+}
+
+func (f *awaitFactory) HandleMCP(ctx context.Context, m json.RawMessage) (json.RawMessage, error) {
+	var msg struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+	}
+	_ = json.Unmarshal(m, &msg)
+	if msg.Method == "" { // a response: release the matching waiter
+		close(f.waiter(string(msg.ID)))
+		return nil, nil
+	}
+	select {
+	case <-f.waiter(string(msg.ID) + "0"):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return json.RawMessage(`{"jsonrpc":"2.0","id":` + string(msg.ID) + `,"result":{}}`), nil
+}
+
+func TestMCPResponsesDoNotNeedSlots(t *testing.T) {
+	t.Parallel()
+	const n = 40 // more than the per-connection handler limit
+	s := &hooks.Server{}
+	s.OnMCP("tools", &awaitFactory{})
+	reg, _ := s.Register("w")
+	cl, done := serve(t, s)
+	r := bufio.NewReader(cl)
+	handshake(t, cl, r, reg.Token, "tools")
+	go func() {
+		// All slots fill with waiting handlers; the responses that free
+		// them must still be read. The handler of request i waits for
+		// response id i0.
+		const limit = 32
+		for i := 1; i <= limit; i++ {
+			_, _ = fmt.Fprintf(cl, `{"jsonrpc":"2.0","id":%d,"method":"tools/call"}`+"\n", i)
+		}
+		for i := 1; i <= n; i++ {
+			if i > limit {
+				_, _ = fmt.Fprintf(cl, `{"jsonrpc":"2.0","id":%d,"method":"tools/call"}`+"\n", i)
+			}
+			_, _ = fmt.Fprintf(cl, `{"jsonrpc":"2.0","id":%d0,"result":{}}`+"\n", i)
+		}
+	}()
+	_ = cl.SetReadDeadline(time.Now().Add(waitFor))
+	for range n {
+		if _, err := r.ReadString('\n'); err != nil {
+			t.Fatalf("handlers did not all complete: %v", err)
+		}
+	}
+	_ = cl.Close()
+	waitClosed(t, done, "ServeConn")
 }
 
 func TestHookTimeoutDeniesPermission(t *testing.T) {

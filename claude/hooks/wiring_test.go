@@ -4,11 +4,52 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/claude/hooks"
 )
+
+func TestPermissionFallbackPrintsOneObject(t *testing.T) {
+	t.Parallel()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	// A fake binary that prints output and then fails.
+	bin := filepath.Join(t.TempDir(), "agent")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '{\"partial\":true}'\nexit 3\n"), 0o700); err != nil { //nolint:gosec // a test script must be executable
+		t.Fatal(err)
+	}
+	s := &hooks.Server{Network: "unix", Address: "/run/app/h.sock"}
+	s.OnHook(hooks.HookPermissionRequest, func(context.Context, string, hooks.HookInput) (hooks.HookOutput, error) {
+		return hooks.HookOutput{}, nil
+	})
+	reg, _ := s.Register("f")
+	st, _, err := reg.Settings(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(st)
+	var doc struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	cmd := doc.Hooks["PermissionRequest"][0].Hooks[0].Command
+	out, _ := exec.CommandContext(t.Context(), sh, "-c", cmd).Output()
+	if got := string(out); strings.Count(got, "hookSpecificOutput") != 1 || strings.Contains(got, "partial") || !strings.Contains(got, `"behavior":"deny"`) {
+		t.Errorf("output = %q, want only the static deny", got)
+	}
+}
 
 func TestRegistrationSettings(t *testing.T) {
 	t.Parallel()

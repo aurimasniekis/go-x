@@ -51,7 +51,8 @@ type MCPSessionFactory interface {
 }
 
 // StatusFunc renders the status line for session from a sanitized
-// snapshot. The returned text is printed by the status line command.
+// snapshot. The returned text is printed by the status line command. Its
+// ctx ends after [Server.HookTimeout].
 type StatusFunc func(ctx context.Context, session string, s StatusSnapshot) string
 
 // Server is the supervising side: it accepts connections from the
@@ -74,7 +75,9 @@ type Server struct {
 	// read.
 	ReadTimeout time.Duration
 	// MaxPending caps connections that have not authenticated yet; further
-	// ones are closed at once. Zero means 64.
+	// ones are closed at once. Zero means 64. Idle local connections count
+	// toward the limit until they authenticate or time out, so when it is
+	// full even permission hooks fail closed with a deny.
 	MaxPending int
 	// HookTimeout bounds every hook function except PermissionRequest; zero
 	// means 1 minute. PermissionTimeout bounds PermissionRequest, which may
@@ -409,13 +412,16 @@ func (s *Server) handleStatus(ctx context.Context, session string, payload json.
 	if fn == nil || !ok {
 		return response{OK: true}
 	}
-	return response{OK: true, Text: fn(ctx, session, snap)}
+	sctx, cancel := context.WithTimeout(ctx, s.hookTimeout(""))
+	defer cancel()
+	return response{OK: true, Text: fn(sctx, session, snap)}
 }
 
 // handleMCP relays JSON-RPC lines between c and a session handler.
 // Messages are handled in arrival order: notifications and "initialize" run
-// inline, so a pipelined initialize, initialized, tools/list works; other
-// requests run concurrently (at most 32 per connection). When the client
+// inline, so a pipelined initialize, initialized, tools/list works, as do
+// responses to server-to-client requests; other requests run concurrently
+// (at most 32 per connection). When the client
 // goes away ctx is canceled before in-flight handlers are awaited.
 func (s *Server) handleMCP(ctx context.Context, cancel context.CancelFunc, session, name string, c net.Conn, r *bufio.Reader) {
 	s.mu.Lock()
@@ -474,7 +480,11 @@ func (s *Server) handleMCP(ctx context.Context, cancel context.CancelFunc, sessi
 				_ = write(resp)
 			}
 		}
-		if len(head.ID) == 0 || head.Method == "initialize" {
+		// Notifications (including the cancel notification), responses to
+		// server-to-client requests (no method) and initialize run inline
+		// and never take a slot, so a full set of busy handlers cannot
+		// starve the read loop.
+		if len(head.ID) == 0 || head.Method == "" || head.Method == "initialize" {
 			serve()
 			continue
 		}

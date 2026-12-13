@@ -48,9 +48,10 @@ func (r Registration) Env() (map[string]string, error) {
 // [Registration.Env] and keep the token out of settings files and argv.
 // Hooks get a timeout of the server's limit for the event
 // ([Server.HookTimeout], [Server.PermissionTimeout]) plus a margin, so the
-// server answers (a PermissionRequest with a deny) before Claude gives up. The PermissionRequest hook also gets a static
-// fallback that prints a deny if the command itself cannot run, so a
-// missing binary fails closed.
+// server answers (a PermissionRequest with a deny) before Claude gives up.
+// The PermissionRequest hook also gets a static fallback that prints a
+// deny if the command itself cannot run or fails, so a missing binary
+// fails closed; its output is printed only when the command succeeds.
 //
 // It returns [ErrNotServing] like [Registration.Env].
 func (r Registration) Settings(binary string, args ...string) (*settings.Settings, settings.MCPConfig, error) {
@@ -78,7 +79,9 @@ func (r Registration) Settings(binary string, args ...string) (*settings.Setting
 	for _, e := range events {
 		cmd := command("hook")
 		if e == HookPermissionRequest {
-			cmd = "{ " + cmd + "; } || printf '%s' " + settings.ShellQuote(staticDeny)
+			// Capture the output so a command that wrote something and then
+			// failed does not leave two JSON objects.
+			cmd = "o=$(" + cmd + ") && printf '%s' \"$o\" || printf '%s' " + settings.ShellQuote(staticDeny)
 		}
 		timeout := int((r.server.hookTimeout(e) + hookMargin + time.Second - 1) / time.Second)
 		s.Hooks.Add(settings.HookEvent(e), "", settings.Hook{Type: settings.HookCommand, Command: cmd, Timeout: timeout})
