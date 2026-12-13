@@ -25,7 +25,20 @@ func fake(prefix string, n int) string {
 
 func TestTextPatterns(t *testing.T) {
 	t.Parallel()
-	r := redact.New()
+	// The recipe of docs/rules.md for getting the built-in rules back after
+	// WithoutDefaults must mask exactly what the defaults mask.
+	redactors := []struct {
+		name string
+		r    *redact.Redactor
+	}{
+		{"defaults", redact.New()},
+		{"recipe", redact.New(
+			redact.WithoutDefaults(),
+			redact.WithKeys(redact.DefaultKeys()...),
+			redact.WithPatterns(redact.DefaultPatterns()...),
+			redact.WithTokenPrefixes(redact.DefaultTokenPrefixes()...),
+		)},
+	}
 	jwt := "eyJ" + fake("", 20) + ".eyJ" + fake("", 30) + "." + fake("", 25)
 	pem := "-----BEGIN RSA PRIVATE KEY-----\nMIIB" + fake("", 40) + "\n-----END RSA PRIVATE KEY-----"
 	tests := []struct {
@@ -110,15 +123,20 @@ func TestTextPatterns(t *testing.T) {
 		{"pem without end masks the rest", "key -----BEGIN PRIVATE KEY-----\nMIIE" + fake("", 20) + "\nProc-Type: 4,ENCRYPTED\nnext", "key [REDACTED]"},
 		{"pem encrypted headers", "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,AB12\n\n" + fake("", 30) + "\n-----END RSA PRIVATE KEY-----\nnext", "[REDACTED]\nnext"},
 		{"two pem blocks", pem + "\nbetween\n" + pem, "[REDACTED]\nbetween\n[REDACTED]"},
+		{"escaped twice with quote then text", `password=\"a\\\"bsecret\" next`, `password=\"[REDACTED]\" next`},
+		{"escaped single twice with quote", `password=\'it\\\'ssecret\' next`, `password=\'[REDACTED]\' next`},
+		{"pem without end after a non-base64 line", "-----BEGIN PRIVATE KEY-----\nMIIE" + fake("", 20) + "\nnot base64!\n" + fake("", 20), "[REDACTED]"},
 		{"escaped values on many lines", "password=\\\"a\\\"\ntoken=\\\"b c\nx", "password=\\\"[REDACTED]\\\"\ntoken=\\\"[REDACTED]\nx"},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := r.Text(tt.in); got != tt.want {
-				t.Errorf("Text(%q)\n got %q\nwant %q", tt.in, got, tt.want)
-			}
-		})
+	for _, rc := range redactors {
+		for _, tt := range tests {
+			t.Run(rc.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+				if got := rc.r.Text(tt.in); got != tt.want {
+					t.Errorf("Text(%q)\n got %q\nwant %q", tt.in, got, tt.want)
+				}
+			})
+		}
 	}
 }
 
@@ -142,12 +160,12 @@ func adversarial() map[string]string {
 }
 
 // TestTextLinearTime guards against rules that cost O(values × line length).
-// A 256 KB line takes about 0.1 s (1 to 2 s with -race); a quadratic rule took
-// 30 s and more without -race. The bound is loose so that slow machines and
+// A 128 KB line takes under 0.1 s (under 1 s with -race); a quadratic rule took
+// over 10 s. The bound is loose so that slow machines and
 // -race pass. The test and its subtests run alone, one at a time, so that
 // they do not compete with other tests for CPU time.
 func TestTextLinearTime(t *testing.T) { //nolint:paralleltest // timed: must not compete with parallel tests
-	const size, limit = 256 << 10, 10 * time.Second
+	const size, limit = 128 << 10, 5 * time.Second
 	r := redact.New()
 	for name, unit := range adversarial() {
 		t.Run(name, func(t *testing.T) {

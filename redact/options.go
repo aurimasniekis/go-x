@@ -47,7 +47,10 @@ func WithAllowedKeys(keys ...string) Option {
 // after the defaults ([DefaultPatterns]) and in the order given. When a
 // pattern has capture groups named "secret", only those groups are masked
 // and the rest of the match is kept (so "token=(?P<secret>\S+)" keeps
-// "token="); otherwise the whole match is masked. Nil patterns are ignored.
+// "token="); otherwise the whole match is masked. A pattern with the same
+// expression as one of [DefaultPatterns] works exactly like that built-in
+// rule, so WithoutDefaults with WithPatterns(DefaultPatterns()...) masks what
+// the defaults mask. Nil patterns are ignored.
 func WithPatterns(patterns ...*regexp.Regexp) Option {
 	return func(c *config) { c.patterns = append(c.patterns, patterns...) }
 }
@@ -141,7 +144,9 @@ func DefaultTokenPrefixes() []string {
 // scan: the pattern for escaped quotes matches the value up to its first
 // backslash or quote, where Text ends it at the closing quote, and the PEM
 // pattern matches the BEGIN line and the base64 body, where Text extends the
-// block through its END line.
+// block through its END line. [WithPatterns] recognizes the returned patterns
+// by their expression and keeps this behavior, so they are meant to be
+// passed back to it; used on their own, those two mask less.
 func DefaultPatterns() []*regexp.Regexp {
 	rules := defaultRules()
 	out := make([]*regexp.Regexp, len(rules))

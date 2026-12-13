@@ -71,11 +71,7 @@ func newConfig(opts []Option) *config {
 		c.rules = defaultRules()
 		c.prefixes = append(DefaultTokenPrefixes(), c.prefixes...)
 	}
-	for _, re := range c.patterns {
-		if re != nil {
-			c.rules = append(c.rules, rule{re: re})
-		}
-	}
+	c.rules = append(c.rules, patternRules(c.patterns)...)
 	c.keys = normalizeAll(c.keys)
 	c.suffixes = normalizeAll(c.suffixes)
 	c.exactSet = toSet(normalizeAll(c.exact))
@@ -84,6 +80,37 @@ func newConfig(opts []Option) *config {
 	slices.SortStableFunc(c.tokens, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	c.tokens = slices.Compact(c.tokens)
 	return c
+}
+
+// patternRules turns the patterns of WithPatterns into rules. A pattern with
+// the expression of a built-in one (from DefaultPatterns) gets the whole
+// built-in rule, its pre-check and end function included, so that
+// WithoutDefaults with WithPatterns(DefaultPatterns()...) masks exactly what
+// the defaults mask. Nil patterns are dropped.
+func patternRules(patterns []*regexp.Regexp) []rule {
+	if len(patterns) == 0 {
+		return nil
+	}
+	var builtin map[string]rule
+	out := make([]rule, 0, len(patterns))
+	for _, re := range patterns {
+		if re == nil {
+			continue
+		}
+		if builtin == nil {
+			defaults := defaultRules()
+			builtin = make(map[string]rule, len(defaults))
+			for _, ru := range defaults {
+				builtin[ru.re.String()] = ru
+			}
+		}
+		if ru, ok := builtin[re.String()]; ok {
+			out = append(out, ru)
+			continue
+		}
+		out = append(out, rule{re: re})
+	}
+	return out
 }
 
 func normalizeAll(keys []string) []string {
