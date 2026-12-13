@@ -107,7 +107,7 @@ func TestCreateFailureBackoff(t *testing.T) {
 		t.Fatalf("Flush after recovery: %v", err)
 	}
 	// No segment was left behind by the failures, so the first one is 1.
-	if _, err := os.Stat(filepath.Join(dir, "seg-000001.jsonl.gz")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "seg-000001.jsonl.zst")); err != nil {
 		t.Errorf("first segment: %v", err)
 	}
 	if res := read(t, dir, 0); !slices.Equal(seqs(res.Records), []uint64{4}) {

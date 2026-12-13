@@ -31,6 +31,8 @@ func TestWriterRoundTrip(t *testing.T) {
 		codec recording.Codec
 		file  string
 	}{
+		{"default", nil, "seg-000001.jsonl.zst"},
+		{"zstd", recording.Zstd(), "seg-000001.jsonl.zst"},
 		{"gzip", recording.Gzip(), "seg-000001.jsonl.gz"},
 		{"none", recording.None(), "seg-000001.jsonl"},
 		{"application codec", rawCodec{}, "seg-000001.jsonl.raw"},
@@ -109,7 +111,7 @@ func TestOpenContinues(t *testing.T) {
 		t.Errorf("reopened after close: closed %v seq %d", w.Closed(), w.Seq())
 	}
 	names, _ := recording.Segments(os.DirFS(dir))
-	if !slices.Equal(names, []string{"seg-000001.jsonl.gz", "seg-000002.jsonl.gz"}) {
+	if !slices.Equal(names, []string{"seg-000001.jsonl.zst", "seg-000002.jsonl.zst"}) {
 		t.Errorf("segments = %v", names)
 	}
 	if res := read(t, dir, 0); !slices.Equal(seqs(res.Records), []uint64{1, 2, 3}) {
@@ -126,7 +128,7 @@ func TestOpenSkipsEmptyLastSegment(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A segment created just before a crash, before its first frame.
-	if err := os.WriteFile(filepath.Join(dir, "seg-000002.jsonl.gz"), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "seg-000002.jsonl.zst"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	w = open(t, dir)
@@ -136,7 +138,7 @@ func TestOpenSkipsEmptyLastSegment(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "seg-000003.jsonl.gz")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "seg-000003.jsonl.zst")); err != nil {
 		t.Errorf("new segment: %v", err)
 	}
 	res := read(t, dir, 0)
@@ -161,7 +163,7 @@ func TestWithResume(t *testing.T) {
 	if w.Stored() != 101 {
 		t.Errorf("stored = %d", w.Stored())
 	}
-	if _, err := os.Stat(filepath.Join(dir, "seg-000008.jsonl.gz")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "seg-000008.jsonl.zst")); err != nil {
 		t.Errorf("segment: %v", err)
 	}
 }
@@ -342,12 +344,12 @@ func TestErrors(t *testing.T) {
 		t.Errorf("Flush after Close = %v", err)
 	}
 
-	fsys := fstest.MapFS{"seg-000001.jsonl.zst": {Data: []byte("x")}}
+	fsys := fstest.MapFS{"seg-000001.jsonl.lz4": {Data: []byte("x")}}
 	if _, err := recording.Read(fsys, 0); !errors.Is(err, recording.ErrNoCodec) {
 		t.Errorf("Read of an unknown codec = %v", err)
 	}
 	unknown := t.TempDir()
-	if err := os.WriteFile(filepath.Join(unknown, "seg-000001.jsonl.zst"), []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(unknown, "seg-000001.jsonl.lz4"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := recording.Open(unknown); !errors.Is(err, recording.ErrNoCodec) {

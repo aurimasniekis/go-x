@@ -137,7 +137,7 @@
     },
     {
       "name": "term/recording",
-      "tier": "foundation",
+      "tier": "feature",
       "description": "Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast."
     },
     {

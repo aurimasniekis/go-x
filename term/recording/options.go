@@ -57,7 +57,7 @@ type config struct {
 
 func newConfig(opts []Option) config {
 	c := config{
-		codec:    Gzip(),
+		codec:    Zstd(),
 		segBytes: DefaultSegmentBytes,
 		segAge:   DefaultSegmentAge,
 		now:      time.Now,
@@ -73,18 +73,18 @@ func newConfig(opts []Option) config {
 	return c
 }
 
-// codecs returns the codecs readers know, by suffix: None and Gzip, then
+// codecs returns the codecs readers know, by suffix: None, Gzip and Zstd, then
 // those given with WithCodec (a later one with the same suffix wins).
 func (c *config) codecs() map[string]Codec {
-	m := map[string]Codec{"": None(), ".gz": Gzip()}
+	m := map[string]Codec{"": None(), ".gz": Gzip(), ".zst": Zstd()}
 	for _, x := range c.extra {
 		m[x.Ext()] = x
 	}
 	return m
 }
 
-// WithCodec sets the codec new segments are written in (default [Gzip])
-// and teaches readers its suffix. Readers always know [None] and [Gzip], so
+// WithCodec sets the codec new segments are written in (default [Zstd])
+// and teaches readers its suffix. Readers always know [None], [Gzip] and [Zstd], so
 // a recording whose codec changed between writers reads as one. A nil codec
 // is ignored.
 func WithCodec(c Codec) Option {

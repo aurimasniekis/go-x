@@ -4,6 +4,8 @@ import (
 	"compress/gzip"
 	"fmt"
 	"io"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // Codec compresses segment files. The [Writer] encodes each flush as one
@@ -22,9 +24,8 @@ import (
 // Reset(io.Writer) method (as *gzip.Writer does), the Writer reuses it for
 // later frames instead of calling NewWriter again.
 //
-// A zstd codec, for example, wraps github.com/klauspost/compress/zstd in a
-// few lines of the application's code; this module stays dependency-free.
-// Implementations must be safe for concurrent use: the readers of a
+// [Zstd] (the default), [Gzip] and [None] are built in; other formats plug in
+// by implementing this interface. Implementations must be safe for concurrent use: the readers of a
 // recording may run beside its writer.
 type Codec interface {
 	NewWriter(w io.Writer) io.WriteCloser
@@ -32,14 +33,47 @@ type Codec interface {
 	Ext() string
 }
 
-// Gzip returns the default codec: gzip at the default compression level,
-// one gzip member per frame, suffix ".gz". Standard tools read a segment
-// with "gzip -dc".
+// Zstd returns the default codec: Zstandard at the default compression
+// level (github.com/klauspost/compress/zstd), one zstd frame per flush,
+// suffix ".zst". Standard tools read a segment with "zstd -dc". Zstd
+// compresses terminal output about as well as gzip at a fraction of the CPU
+// time, and decodes much faster.
+func Zstd() Codec { return zstdCodec{} }
+
+// Gzip returns the gzip codec at the default compression level, one gzip
+// member per frame, suffix ".gz". Standard tools read a segment with
+// "gzip -dc". Pass it to [WithCodec] to write gzip segments; readers
+// always understand it.
 func Gzip() Codec { return gzipCodec{} }
 
 // None returns the codec that stores records as plain JSON lines, suffix
 // "" (segments are named "seg-NNNNNN.jsonl").
 func None() Codec { return noneCodec{} }
+
+type zstdCodec struct{}
+
+// NewWriter returns a single-threaded zstd encoder; it has Reset, so the
+// Writer reuses it across frames.
+func (zstdCodec) NewWriter(w io.Writer) io.WriteCloser {
+	// Options here are static and valid, so NewWriter cannot fail.
+	enc, err := zstd.NewWriter(w, zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		panic("recording: zstd encoder: " + err.Error())
+	}
+	return enc
+}
+
+// NewReader returns a single-threaded decoder of concatenated zstd frames.
+func (zstdCodec) NewReader(r io.Reader) (io.ReadCloser, error) {
+	dec, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return nil, fmt.Errorf("zstd: %w", err)
+	}
+	return dec.IOReadCloser(), nil
+}
+
+// Ext returns ".zst".
+func (zstdCodec) Ext() string { return ".zst" }
 
 type gzipCodec struct{}
 

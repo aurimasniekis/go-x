@@ -1,7 +1,7 @@
 ---
 title: Recording format and codecs
 weight: 10
-summary: "What a recording directory holds: segments, frames, the record kinds and their fields, sequence numbers and gaps, and how to plug in zstd or another codec."
+summary: "What a recording directory holds: segments, frames, the record kinds and their fields, sequence numbers and gaps, and the zstd, gzip and plug-in codecs."
 ---
 
 A recording is a directory. Everything in it that the package reads is a
@@ -11,17 +11,18 @@ metadata next to them.
 ## Segments and frames
 
 Segments are named `seg-NNNNNN.jsonl` plus the codec's suffix:
-`seg-000001.jsonl.gz` with the default gzip codec, `seg-000001.jsonl`
-with `None`. Numbers start at 1, have at least six digits and order the
+`seg-000001.jsonl.zst` with the default zstd codec,
+`seg-000001.jsonl.gz` with gzip, `seg-000001.jsonl` with `None`. Numbers start at 1, have at least six digits and order the
 segments. A [`Writer`](../writer.go) starts a new segment when it opens,
 and after the current one reaches 8 MiB compressed or five minutes of age
 (`WithSegmentLimits`).
 
 Each flush appends one frame to the current segment: the buffered records,
-compressed as one unit, then synced. With gzip a frame is one gzip member,
-so standard tools read a segment as a whole:
+compressed as one unit, then synced. A frame is one zstd frame (or one
+gzip member), so standard tools read a segment as a whole:
 
 ```sh
+zstd -dc seg-000001.jsonl.zst | head
 gzip -dc seg-000001.jsonl.gz | head
 ```
 
@@ -77,33 +78,31 @@ number to continue from (`WithResume`).
 ## Codecs
 
 A [`Codec`](../codec.go) has three methods: a writer for one frame, a
-reader for a whole segment, and the file suffix. Readers always know
-`None` and `Gzip`; pass any other codec to them with `WithCodec`, the
-same option that makes a `Writer` write it. Segments of different codecs
-can share a directory, so switching codecs needs no migration.
+reader for a whole segment, and the file suffix. `Zstd` (the default),
+`Gzip` and `None` are built in, and readers always know all three by file
+suffix, so `.zst` and `.gz` recordings open with no registration. Pass
+`recording.WithCodec(recording.Gzip())` to `Open` to write gzip instead.
+Segments of different codecs can share a directory, so switching codecs
+needs no migration: a writer that reopens a gzip recording continues it
+with zstd segments.
 
-The module has no dependencies, so zstd lives in your code. With
-`github.com/klauspost/compress/zstd` it is a few lines:
+Zstd uses `github.com/klauspost/compress/zstd`, a pure-Go library with no
+dependencies of its own; it is the module's only dependency, which is why
+the module is in the `feature` tier. Zstd compresses terminal output about
+as well as gzip with much less CPU, which is why it is the default.
+
+Other formats plug in by implementing the interface and passing it to
+`WithCodec` (to readers too, so they learn its suffix):
 
 ```go
-type zstdCodec struct{ dec *zstd.Decoder } // a shared decoder, created once
+type lz4Codec struct{}
 
-func (zstdCodec) NewWriter(w io.Writer) io.WriteCloser {
-    enc, _ := zstd.NewWriter(w, zstd.WithEncoderConcurrency(1))
-    return enc // *zstd.Encoder has Reset(io.Writer): the Writer reuses it
-}
-
-func (c zstdCodec) NewReader(r io.Reader) (io.ReadCloser, error) {
-    dec, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1))
-    if err != nil {
-        return nil, err
-    }
-    return dec.IOReadCloser(), nil
-}
-
-func (zstdCodec) Ext() string { return ".zst" }
+func (lz4Codec) NewWriter(w io.Writer) io.WriteCloser { return newLZ4Writer(w) }
+func (lz4Codec) NewReader(r io.Reader) (io.ReadCloser, error) { return newLZ4Reader(r) }
+func (lz4Codec) Ext() string { return ".lz4" }
 ```
 
-A codec must decode concatenated frames as one stream and return what it
-decoded before a damaged last frame before it reports an error. gzip and
-zstd both do.
+If the writer returned by `NewWriter` has a `Reset(io.Writer)` method, the
+`Writer` reuses it for later frames. A codec must decode concatenated frames
+as one stream and return what it decoded before a damaged last frame
+before it reports an error. zstd and gzip both do.

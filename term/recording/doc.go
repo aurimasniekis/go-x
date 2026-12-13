@@ -5,8 +5,8 @@
 //
 // # Records and segments
 //
-// A recording is a directory of segment files, "seg-000001.jsonl.gz",
-// "seg-000002.jsonl.gz", ... Each segment is a series of compressed frames,
+// A recording is a directory of segment files, "seg-000001.jsonl.zst",
+// "seg-000002.jsonl.zst", ... Each segment is a series of compressed frames,
 // one per flush, and each frame holds JSON lines, one [Record] each:
 //
 //	{"seq":1,"t":1767225600000000,"k":"open","cols":120,"rows":40}
@@ -20,10 +20,11 @@
 // gap record, in Result.Gaps. Times are Unix
 // microseconds. Output is stored exactly as written, as base64.
 //
-// The [Codec] decides the compression: [Gzip] by default, [None] for plain
-// JSON lines, or one of the application's own (zstd, say) with
-// [WithCodec]. Readers pick each segment's codec by its file name, so the
-// module itself needs nothing beyond the standard library.
+// The [Codec] decides the compression: [Zstd] by default, [Gzip], [None] for
+// plain JSON lines, or one of the application's own with [WithCodec].
+// Readers pick each segment's codec by its file name, so recordings in
+// any of the built-in codecs open without registering anything. Zstd uses
+// github.com/klauspost/compress, the module's only dependency.
 //
 // # Writing
 //

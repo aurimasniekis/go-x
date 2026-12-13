@@ -20,7 +20,7 @@ Record a session: open a directory, add records as the terminal produces
 them, flush on a timer, close at the end.
 
 ```go
-w, err := recording.Open(dir) // gzip segments, numbering continues after a restart
+w, err := recording.Open(dir) // zstd segments, numbering continues after a restart
 if err != nil {
     return err
 }
@@ -68,11 +68,13 @@ err = recording.ExportAsciicast(f, slices.Values(res.Records), recording.Asciica
 
 ## Behaviour
 
-- **Format**: a directory of segments `seg-000001.jsonl.gz`, ...; each
+- **Format**: a directory of segments `seg-000001.jsonl.zst`, ...; each
   flush is one compressed frame of JSON lines with `seq`, `t` (Unix
   microseconds), `k` (kind) and kind-specific fields; output is base64.
-- **Codecs**: `Gzip` (default) and `None` are built in. Plug in zstd or
-  any other compressor with `WithCodec`; readers choose by file name.
+- **Codecs**: `Zstd` (default, `.zst`), `Gzip` (`.gz`) and `None` are built
+  in; readers choose by file name, so old gzip recordings keep opening. Plug
+  in any other compressor with `WithCodec`. Zstd uses
+  `github.com/klauspost/compress`, the module's one dependency.
 - **Durability**: every flush is synced, and so is the directory when a
   segment is created or removed; `Open` syncs what it reads back before
   counting it as stored. A crash loses at most the frame being written,
