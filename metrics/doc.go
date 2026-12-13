@@ -11,6 +11,11 @@
 //   - [Metrics.StoreTx] and [Metrics.TxObserver] record store
 //     transactions, [Metrics.JobRun] background jobs and
 //     [Metrics.BackupRun] backups;
+//   - [Metrics.StoreTxInfo], [Metrics.RegisterStoreQueue] and
+//     [Metrics.RegisterStoreSizes] add the store's writer wait, busy
+//     retries, queue depth and file sizes, and [Metrics.RegisterFilesystems]
+//     the capacity of named volumes;
+//   - [WithMetricName] renames a built-in family;
 //   - [Metrics.RegisterHealth] exports the state of a health checker;
 //   - [Metrics.Register] adds the service's own collectors and
 //     [Metrics.Handler] serves everything on /metrics.

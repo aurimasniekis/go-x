@@ -40,7 +40,8 @@ type HealthCheck struct {
 // the last cached result. When two checks share a name label (after
 // bounding) only the first is exported. RegisterHealth returns an error
 // wrapping a [prometheus.AlreadyRegisteredError] when it is called twice.
-// A nil *Metrics or a nil snapshot does nothing.
+// A nil *Metrics or a nil snapshot does nothing. The family names can be
+// changed with [WithMetricName].
 func (m *Metrics) RegisterHealth(snapshot func() HealthReport) error {
 	if m == nil || snapshot == nil {
 		return nil
@@ -48,9 +49,9 @@ func (m *Metrics) RegisterHealth(snapshot func() HealthReport) error {
 	c := &healthCollector{
 		snapshot: snapshot,
 		names:    m.checkNames,
-		status: prometheus.NewDesc(prometheus.BuildFQName(m.namespace, "", "health_status"),
+		status: prometheus.NewDesc(prometheus.BuildFQName(m.namespace, "", m.cfg.name("health_status")),
 			"Overall health status: 1 for the current status, 0 for the others.", []string{"status"}, nil),
-		check: prometheus.NewDesc(prometheus.BuildFQName(m.namespace, "", "health_check_status"),
+		check: prometheus.NewDesc(prometheus.BuildFQName(m.namespace, "", m.cfg.name("health_check_status")),
 			"Health check status: 1 for the current status of each check, 0 for the others.",
 			[]string{"check", "status"}, nil),
 	}
