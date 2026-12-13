@@ -202,6 +202,11 @@
       "description": "SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies."
     },
     {
+      "name": "pubsub",
+      "tier": "foundation",
+      "description": "In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking."
+    },
+    {
       "name": "ratelimit",
       "tier": "foundation",
       "description": "Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks."
