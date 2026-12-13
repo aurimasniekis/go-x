@@ -103,8 +103,8 @@ backup tool. When the hook fails, nothing is applied.
 
 To check a schema without changing it (a read-only replica, a
 `--check` flag, a health endpoint), call `Status` and look at
-`Pending` and `Err()`. `Status` does create the migrations table when it
-is missing.
+`Pending` and `Err()`. `Status` only reads: it never creates the
+migrations table, and a missing table reads as nothing applied.
 
 ## Checks after each migration
 

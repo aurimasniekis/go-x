@@ -44,7 +44,7 @@ func mustUp(tb testing.TB, db sqlmigrate.DB, migs []sqlmigrate.Migration, opts .
 	return res
 }
 
-// tables returns whether each named table exists.
+// tableExists reports whether the named table exists.
 func tableExists(tb testing.TB, db *sql.DB, name string) bool {
 	tb.Helper()
 	var n int

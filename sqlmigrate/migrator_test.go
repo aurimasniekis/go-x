@@ -19,7 +19,8 @@ import (
 func TestUpFreshAndIdempotent(t *testing.T) {
 	t.Parallel()
 	db := openDB(t)
-	at := time.Date(2026, 1, 2, 3, 4, 5, 6000, time.FixedZone("x", 3600))
+	at := time.Date(2026, 1, 2, 3, 4, 5, 6789, time.FixedZone("x", 3600))
+	stored := at.Truncate(time.Microsecond) // applied_at keeps microseconds
 	m := mustNew(t, base(), sqlmigrate.WithNow(func() time.Time { return at }))
 
 	res, err := m.Up(t.Context(), db)
@@ -34,8 +35,8 @@ func TestUpFreshAndIdempotent(t *testing.T) {
 		if r.Version != want.Version || r.Name != want.Name || r.Checksum != sqlmigrate.Checksum(want.SQL) {
 			t.Errorf("applied[%d] = %+v, want version %d name %q", i, r, want.Version, want.Name)
 		}
-		if !r.AppliedAt.Equal(at) || r.AppliedAt.Location() != time.UTC {
-			t.Errorf("applied[%d].AppliedAt = %v, want %v in UTC", i, r.AppliedAt, at)
+		if !r.AppliedAt.Equal(stored) || r.AppliedAt.Location() != time.UTC {
+			t.Errorf("applied[%d].AppliedAt = %v, want %v in UTC", i, r.AppliedAt, stored)
 		}
 	}
 	for _, name := range []string{"users", "notes", sqlmigrate.DefaultTable} {
@@ -59,8 +60,33 @@ func TestUpFreshAndIdempotent(t *testing.T) {
 	if st.Current != 3 || st.Latest != 3 || len(st.Applied) != 3 || len(st.Pending) != 0 || st.Err() != nil {
 		t.Fatalf("status = %+v", st)
 	}
-	if got := st.Applied[0].AppliedAt; !got.Equal(at) || got.Location() != time.UTC {
-		t.Errorf("stored AppliedAt = %v, want %v UTC", got, at)
+	if got := st.Applied[0].AppliedAt; !got.Equal(stored) || got.Location() != time.UTC {
+		t.Errorf("stored AppliedAt = %v, want %v UTC", got, stored)
+	}
+	if !st.Applied[0].AppliedAt.Equal(res.Applied[0].AppliedAt) {
+		t.Errorf("Status AppliedAt %v differs from Result %v", st.Applied[0].AppliedAt, res.Applied[0].AppliedAt)
+	}
+	var raw int64
+	if err := db.QueryRowContext(t.Context(), "SELECT applied_at FROM schema_migrations WHERE version = 1").Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if want := stored.UnixMicro(); raw != want {
+		t.Errorf("raw applied_at = %d, want %d (Unix microseconds)", raw, want)
+	}
+}
+
+func TestStatusReadOnly(t *testing.T) {
+	t.Parallel()
+	db := openDB(t)
+	st, err := mustNew(t, base()).Status(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Current != 0 || len(st.Applied) != 0 || len(st.Pending) != 3 || st.Err() != nil {
+		t.Fatalf("status = %+v, want 3 pending on an empty database", st)
+	}
+	if tableExists(t, db, sqlmigrate.DefaultTable) {
+		t.Error("Status created the migrations table")
 	}
 }
 

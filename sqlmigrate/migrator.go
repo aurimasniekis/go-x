@@ -261,17 +261,34 @@ func (s *Status) Err() error {
 	return nil
 }
 
-// Status creates the migrations table when it is missing, reads it and
-// compares it with the known migrations. It returns an error only when the
-// database cannot be read; what Up would refuse is in Status.Err.
+// Status reads the migrations table and compares it with the known
+// migrations. It only reads: it never creates the table or writes
+// anything, so it is safe on a read-only connection or replica. A missing
+// table reads as "nothing applied" (the driver's "no such table" or "does
+// not exist" error is recognized by its text). It returns an error only
+// when the database cannot be read; what Up would refuse is in Status.Err.
 func (m *Migrator) Status(ctx context.Context, db DB) (Status, error) {
-	if _, err := db.ExecContext(ctx, m.createSQL); err != nil {
-		return Status{}, fmt.Errorf("sqlmigrate: create migrations table: %w", err)
-	}
 	applied, err := m.read(ctx, db)
 	if err != nil {
+		if isMissingTable(err) {
+			return m.status(nil), nil
+		}
 		return Status{}, err
 	}
+	return m.status(applied), nil
+}
+
+// isMissingTable reports whether err says the migrations table is absent,
+// as SQLite, PostgreSQL and MySQL word it.
+func isMissingTable(err error) bool {
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "no such table") ||
+		strings.Contains(s, "does not exist") ||
+		strings.Contains(s, "doesn't exist")
+}
+
+// status compares the applied records with the known migrations.
+func (m *Migrator) status(applied []Record) Status {
 	st := Status{Latest: m.Latest(), Applied: applied}
 	if n := len(applied); n > 0 {
 		st.Current = applied[n-1].Version
@@ -304,7 +321,7 @@ func (m *Migrator) Status(ctx context.Context, db DB) (Status, error) {
 			st.Pending = append(st.Pending, mig)
 		}
 	}
-	return st, nil
+	return st
 }
 
 func (m *Migrator) read(ctx context.Context, db DB) ([]Record, error) {
@@ -357,6 +374,9 @@ type Result struct {
 // wrapped, when ctx ends between migrations. A second Up with nothing
 // pending only checks the database.
 func (m *Migrator) Up(ctx context.Context, db DB) (Result, error) {
+	if _, err := db.ExecContext(ctx, m.createSQL); err != nil {
+		return Result{}, fmt.Errorf("sqlmigrate: create migrations table: %w", err)
+	}
 	st, err := m.Status(ctx, db)
 	if err != nil {
 		return Result{}, err
@@ -402,7 +422,8 @@ func (m *Migrator) apply(ctx context.Context, db DB, mig *Migration) (Record, er
 		_ = tx.Rollback()
 		return fail(err)
 	}
-	rec := Record{Version: mig.Version, Name: mig.Name, Checksum: mig.checksum(), AppliedAt: m.now().UTC()}
+	// Truncate to the stored precision so the Result matches what Status reads back.
+	rec := Record{Version: mig.Version, Name: mig.Name, Checksum: mig.checksum(), AppliedAt: m.now().UTC().Truncate(time.Microsecond)}
 	if _, err := tx.ExecContext(ctx, m.insertSQL, rec.Version, rec.Name, rec.Checksum, rec.AppliedAt.UnixMicro()); err != nil {
 		_ = tx.Rollback()
 		return fail(fmt.Errorf("record version: %w", err))
