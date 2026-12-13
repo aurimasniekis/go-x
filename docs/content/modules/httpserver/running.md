@@ -34,6 +34,10 @@ it first reports a taken port before anything serves and lets the program
 learn ports the system chose for `:0`, which is how tests run servers on
 `127.0.0.1:0`.
 
+The listeners stay open until `Run` returns. A group has no `Close`, so a
+group whose `Listen` succeeded should be run; otherwise its ports stay bound
+until nothing references the group anymore.
+
 ## The shutdown sequence
 
 `Run` serves until its context ends or any server stops (it fails, or
@@ -62,7 +66,11 @@ example 20s under a 30s `TimeoutStopSec` or
 - is canceled when the shutdown timeout runs out, when the client goes
   away, or when `Run` returns.
 
-A `BaseContext` set on the server before `Run` is replaced.
+A `BaseContext` already set on the server is kept: `Run` composes with it
+rather than replacing it. A request's context sees the values of the
+server's own context first and then those of `Run`'s, and it is canceled
+when either context ends, in the shutdown-timeout step, or when `Run`
+returns.
 
 ## Errors
 
