@@ -65,7 +65,7 @@ i, ok := otp.MatchRecovery(digest, typed, stored) // then mark stored[i] used
   lower case, spaces, hyphens and padding, and its errors never include
   the input.
 - **Recovery codes**: 16 symbols of Crockford's lower-case base32 (80 bits)
-  in groups of four. `NormalizeRecovery` drops spaces and hyphens, lowers
+  in groups of four. `NormalizeRecovery` drops spaces, tabs, line breaks and hyphens, lowers
   case and reads `o` as `0`, `i` and `l` as `1`. `MatchRecovery` digests
   once and compares with every stored digest without stopping early.
 - **Panics**: only for invalid settings (`Digits: 5`, a sub-second
