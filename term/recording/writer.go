@@ -38,6 +38,12 @@ import (
 // [Writer.Stored] to the sender. See the "Writing recordings" guide for
 // failure handling on each side.
 //
+// A recording directory has one Writer at a time: two Writers number and
+// interleave their records independently. A record's encoded line is at
+// most 32 MiB (about 24 MiB of Data); Add and Append reject a larger one
+// with [ErrInvalid]. Strings in a record (Label, Reason, Why, Meta) are
+// stored as JSON, so invalid UTF-8 in them comes back as U+FFFD.
+//
 // A Writer must be created with [Open]; the zero value is not usable.
 type Writer struct {
 	mu  sync.Mutex
@@ -78,7 +84,18 @@ type Writer struct {
 
 	trunc    *Record
 	truncOut bool
+
+	// closeRec is the last close record in buf, closeFloor the number of
+	// the last other record buffered before it (0 when none), and lastOther
+	// the last record that is no close record: a quota hit keeps the close
+	// record and drops the rest.
+	closeRec   *Record
+	closeFloor uint64
+	lastOther  uint64
 }
+
+// maxSegSkip is how many existing segment numbers a rotation skips.
+const maxSegSkip = 1000
 
 // tailCut is a segment that must be cut back to size bytes (removed when
 // size is 0).
@@ -143,7 +160,7 @@ func Open(dir string, opts ...Option) (*Writer, error) {
 			w.segIndex = n
 		}
 	}
-	last, ok, err := lastRecord(fsys, names, cfg.codecs(), func(name string) error {
+	last, truncated, ok, err := lastRecord(fsys, names, cfg.codecs(), func(name string) error {
 		if err := cfg.sync(filepath.Join(dir, name), false); err != nil {
 			return fmt.Errorf("recording: sync segment: %w", err)
 		}
@@ -156,7 +173,7 @@ func Open(dir string, opts ...Option) (*Writer, error) {
 		w.seq = max(w.seq, last.Seq)
 		w.stored = w.seq
 		w.closed = last.Kind == KindClose
-		w.stopped = last.Kind == KindTrunc
+		w.stopped = last.Kind == KindTrunc || last.Kind == KindClose && truncated
 	}
 	return w, nil
 }
@@ -171,8 +188,12 @@ func Open(dir string, opts ...Option) (*Writer, error) {
 // has passed (see [WithRetry]). Records numbered meanwhile are a hole in
 // the local copy, so [Writer.Stored] stops below it.
 //
+// Add returns an error wrapping [ErrInvalid], without numbering r, when r
+// is too large to read back (see [Writer]).
+//
 // After the quota is reached (see [WithMaxBytes]) Add drops every record
-// but a close record and returns a zero Record (Seq 0) and nil. Add returns
+// but a close record, which survives even when it was buffered before the
+// quota was hit, and returns a zero Record (Seq 0) and nil. Add returns
 // an error wrapping [ErrInvalid] when r.Kind is empty, and [ErrClosed]
 // after Close.
 //
@@ -192,18 +213,20 @@ func (w *Writer) Add(r Record) (Record, error) {
 	if w.stopped && r.Kind != KindClose {
 		return Record{}, nil
 	}
-	w.seq++
-	r.Seq = w.seq
-	w.closed = r.Kind == KindClose
+	r.Seq = w.seq + 1
 	if r.T == 0 {
 		r.T = now.UnixMicro()
 	}
+	buf, err := w.encodeLineLocked(r)
+	if err != nil {
+		return Record{}, err // not numbered: the record can never be stored
+	}
+	w.seq = r.Seq
+	w.closed = r.Kind == KindClose
 	if w.err != nil {
 		return r, w.err
 	}
-	if err := w.bufferLocked(r); err != nil {
-		return r, err
-	}
+	w.commitLocked(r, buf)
 	if len(w.buf) >= FlushBytes {
 		return r, w.flushLocked(now)
 	}
@@ -227,8 +250,8 @@ func (w *Writer) Add(r Record) (Record, error) {
 // [Writer.DropUnsynced] until it succeeds, open a new Writer on the
 // directory, and have the sender ship again everything above its Stored.
 //
-// Append returns an error wrapping [ErrInvalid] when r.Seq is 0 or r.Kind
-// is empty, [ErrClosed] after Close, and the write failure while there is
+// Append returns an error wrapping [ErrInvalid] when r.Seq is 0, r.Kind
+// is empty or r is too large to read back (see [Writer]), [ErrClosed] after Close, and the write failure while there is
 // one.
 func (w *Writer) Append(r Record) (bool, error) {
 	if r.Seq == 0 || r.Kind == "" {
@@ -245,10 +268,12 @@ func (w *Writer) Append(r Record) (bool, error) {
 	if r.Seq <= w.seq || w.stopped && r.Kind != KindClose {
 		return false, nil
 	}
-	w.receiver = true
-	if err := w.bufferLocked(r); err != nil {
+	buf, err := w.encodeLineLocked(r)
+	if err != nil {
 		return false, err
 	}
+	w.receiver = true
+	w.commitLocked(r, buf)
 	w.seq = r.Seq
 	w.closed = r.Kind == KindClose
 	if len(w.buf) >= FlushBytes {
@@ -257,13 +282,39 @@ func (w *Writer) Append(r Record) (bool, error) {
 	return true, nil
 }
 
-func (w *Writer) bufferLocked(r Record) error {
+// encodeLineLocked returns the buffer with r's line appended, without
+// buffering it yet. It rejects a record whose line is longer than readers
+// accept ([maxLineBytes]): it would be acknowledged but unreadable, along
+// with the rest of its segment.
+func (w *Writer) encodeLineLocked(r Record) ([]byte, error) {
+	n := len(w.buf)
 	buf, err := appendLine(w.buf, r)
 	if err != nil {
-		return fmt.Errorf("recording: encode record: %w", err)
+		return nil, fmt.Errorf("recording: encode record: %w", err)
 	}
+	if len(buf)-n > maxLineBytes {
+		return nil, fmt.Errorf("%w: record of %d bytes encoded, the limit is %d (about %d bytes of Data)",
+			ErrInvalid, len(buf)-n, maxLineBytes, maxLineBytes/4*3-1024)
+	}
+	return buf, nil
+}
+
+// commitLocked buffers r, whose line encodeLineLocked appended to buf, and
+// remembers what a quota hit must keep.
+func (w *Writer) commitLocked(r Record, buf []byte) {
 	w.buf = buf
-	return nil
+	if r.Kind == KindClose {
+		rc := r
+		w.closeRec, w.closeFloor = &rc, w.lastOther
+		return
+	}
+	w.lastOther = r.Seq
+}
+
+// resetBufLocked empties the buffer and what a quota hit would keep of it.
+func (w *Writer) resetBufLocked() {
+	w.buf = w.buf[:0]
+	w.closeRec, w.closeFloor, w.lastOther = nil, 0, 0
 }
 
 // Seq returns the last sequence number the Writer handed out or stored,
@@ -393,22 +444,34 @@ func (w *Writer) flushLocked(now time.Time) error {
 		return w.failLocked(now, err)
 	}
 	if w.cfg.maxBytes > 0 && !w.stopped && w.total+int64(len(frame)) > w.cfg.maxBytes {
-		// Quota reached: drop the buffered records, record the truncation
-		// and store nothing more but a close record.
+		// Quota reached: drop the buffered records but a close record,
+		// record the truncation before it and store nothing more but a
+		// close record.
 		w.stopped = true
-		seq := w.seq // a receiver: the highest dropped number, which the sender used
-		if !w.receiver {
-			w.seq++
-			seq = w.seq
+		var line []byte
+		switch {
+		case w.closeRec == nil:
+			seq := w.seq // a receiver: the highest dropped number, which the sender used
+			if !w.receiver {
+				w.seq++
+				seq = w.seq
+			}
+			w.trunc = &Record{Seq: seq, T: now.UnixMicro(), Kind: KindTrunc, Why: "quota"}
+			line, _ = appendLine(nil, *w.trunc)
+		case w.closeFloor > 0:
+			// The close record keeps its number, so the trunc record takes
+			// that of the last record dropped before it.
+			w.trunc = &Record{Seq: w.closeFloor, T: now.UnixMicro(), Kind: KindTrunc, Why: "quota"}
+			line, _ = appendLine(nil, *w.trunc)
 		}
-		tr := Record{Seq: seq, T: now.UnixMicro(), Kind: KindTrunc, Why: "quota"}
-		w.trunc = &tr
-		line, _ := appendLine(nil, tr)
+		if w.closeRec != nil {
+			line, _ = appendLine(line, *w.closeRec)
+		}
 		if frame, err = w.encodeLocked(line); err != nil {
 			return w.failLocked(now, err)
 		}
 	}
-	w.buf = w.buf[:0]
+	w.resetBufLocked()
 	n, err := w.f.Write(frame)
 	w.segBytes += int64(n)
 	w.total += int64(n)
@@ -455,7 +518,7 @@ func (w *Writer) encodeLocked(p []byte) ([]byte, error) {
 func (w *Writer) failLocked(now time.Time, err error) error {
 	w.err = err
 	w.lost = true
-	w.buf = w.buf[:0]
+	w.resetBufLocked()
 	if w.f != nil {
 		_ = w.f.Close()
 		w.f = nil
@@ -489,19 +552,31 @@ func (w *Writer) rotateLocked(now time.Time) error {
 			return err
 		}
 	}
-	w.segIndex++
-	path := w.segmentPath(w.segIndex)
-	f, err := w.cfg.create(path)
-	if err != nil {
-		w.segIndex--
-		return err
+	// Another Writer on the directory (which is not supported) may hold the
+	// next numbers: skip the segments that exist instead of failing on the
+	// same name for ever.
+	first := w.segIndex
+	var path string
+	var f File
+	for {
+		w.segIndex++
+		path = w.segmentPath(w.segIndex)
+		var err error
+		f, err = w.cfg.create(path)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrExist) || w.segIndex-first >= maxSegSkip {
+			w.segIndex = first
+			return err
+		}
 	}
 	if err := w.cfg.sync(w.dir, true); err != nil {
 		// The new entry may not survive a power loss: give up the segment,
 		// so that nothing is acknowledged from it.
 		_ = f.Close()
 		_ = os.Remove(path)
-		w.segIndex--
+		w.segIndex = first
 		return fmt.Errorf("sync directory: %w", err)
 	}
 	w.f, w.segBytes, w.synced, w.segStart = f, 0, 0, now

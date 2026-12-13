@@ -99,9 +99,11 @@ with a larger window (`zstd --long`) or a damaged window field ends as
 
 Readers pick the codec by the file suffix alone, not by magic bytes: a gzip
 file named `.zst` reads as no records, `Truncated`. Whatever the codec, a
-line of more than 32 MiB (far above any record this package writes) ends the
-segment as `Truncated`, so a small compressed segment cannot expand into
-unbounded memory.
+line of more than 32 MiB ends the segment as `Truncated`, so a small
+compressed segment cannot expand into unbounded memory. The Writer enforces
+the same limit: `Add` and `Append` reject a record whose encoded line is
+longer (about 24 MiB of `Data`) with `ErrInvalid`, so split larger output
+into several records.
 
 Other formats plug in by implementing the interface and passing it to
 `WithCodec` (to readers too, so they learn its suffix):
