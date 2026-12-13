@@ -25,6 +25,7 @@
 /keyring/ @aurimasniekis
 /mcpbridge/ @aurimasniekis
 /mcpserver/ @aurimasniekis
+/metrics/ @aurimasniekis
 /netpolicy/ @aurimasniekis
 /ratelimit/ @aurimasniekis
 /redact/ @aurimasniekis
