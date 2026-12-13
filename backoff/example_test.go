@@ -88,8 +88,8 @@ func ExampleRetryAfter() {
 	// error: <nil>
 }
 
-// WithOnRetry observes each failure that will be retried, for logs and
-// metrics.
+// A server can ask for a very long wait. WithMaxRequestedDelay clamps the
+// wait that RetryAfter asks for, so here an hour is cut to one second.
 func ExampleWithMaxRequestedDelay() {
 	calls := 0
 	fn := func(context.Context) error {
@@ -111,6 +111,8 @@ func ExampleWithMaxRequestedDelay() {
 	// <nil>
 }
 
+// WithOnRetry observes each failure that will be retried, for logs and
+// metrics.
 func ExampleWithOnRetry() {
 	calls := 0
 	_ = backoff.Retry(context.Background(), backoff.Policy{Base: time.Second}, func(context.Context) error {

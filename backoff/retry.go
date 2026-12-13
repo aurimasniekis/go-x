@@ -150,6 +150,10 @@ func WithOnRetry(fn func(attempt int, err error, wait time.Duration)) Option {
 //     context.DeadlineExceeded unless a cause was set) and the last error
 //     of fn, if any, when ctx ends before a call or during a wait, or a
 //     call fails after ctx ended;
+//   - an error wrapping [ErrWaitExceedsDeadline] and the last error of fn,
+//     when the delay asked for with [RetryAfter] (clamped by
+//     [WithMaxRequestedDelay]) is longer than the time left before ctx's
+//     deadline; Retry then does not wait at all;
 //   - an error wrapping [ErrInvalidPolicy], without calling fn, when
 //     [Policy.Validate] rejects p.
 //
@@ -193,7 +197,7 @@ func Retry(ctx context.Context, p Policy, fn func(context.Context) error, opts .
 			if c.maxRequest > 0 {
 				wait = min(wait, c.maxRequest)
 			}
-			if dl, has := ctx.Deadline(); has && wait > time.Until(dl) {
+			if dl, has := ctx.Deadline(); has && wait > 0 && wait > time.Until(dl) {
 				return fmt.Errorf("backoff: stopped after %d %s: %w: %w", attempt, plural(attempt), ErrWaitExceedsDeadline, last)
 			}
 		} else {

@@ -61,6 +61,28 @@ func TestRequestedDelayBeyondDeadline(t *testing.T) {
 	}
 }
 
+// pastDeadline is a context whose deadline has passed while Err still
+// reports nothing: the window in which a zero requested delay must not be
+// taken for one that is too long. It never ends otherwise.
+type pastDeadline struct{}
+
+func (pastDeadline) Deadline() (time.Time, bool) { return time.Unix(0, 0), true }
+func (pastDeadline) Done() <-chan struct{}       { return nil }
+func (pastDeadline) Err() error                  { return nil }
+func (pastDeadline) Value(key any) any           { return nil }
+
+func TestZeroRequestedDelayPastDeadline(t *testing.T) {
+	t.Parallel()
+	fn, calls := failing(backoff.RetryAfter(errFlaky, 0), nil)
+	err := backoff.Retry(pastDeadline{}, backoff.Policy{}, fn)
+	if err != nil {
+		t.Fatalf("err = %v, want nil: a zero wait needs no time before the deadline", err)
+	}
+	if calls() != 2 {
+		t.Errorf("calls = %d, want 2", calls())
+	}
+}
+
 func TestSingleAttemptMessage(t *testing.T) {
 	t.Parallel()
 	fn, _ := failing(errFlaky, errFlaky)

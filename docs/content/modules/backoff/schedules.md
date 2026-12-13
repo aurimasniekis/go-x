@@ -60,4 +60,4 @@ Jitter here only shortens a delay, so a delay never exceeds `Max`. Versions
 that scale a delay up and down around `d` (for example `d * (0.8 + 0.4r)`)
 match exactly with `Jitter: 1.0/3` and `Base` and `Max` 1.2 times
 higher (`d * 1.2` shortened by up to a third gives `[0.8d, 1.2d]`); the
-result can then exceed the original `d` by up to 20%, never `Max`.
+result is at most 1.2 times `Max`, since the cap is scaled too.

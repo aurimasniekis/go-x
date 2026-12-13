@@ -174,7 +174,7 @@ true true
 
 ## WithMaxRequestedDelay
 
-WithOnRetry observes each failure that will be retried, for logs and metrics.
+A server can ask for a very long wait. WithMaxRequestedDelay clamps the wait that RetryAfter asks for, so here an hour is cut to one second.
 
 ```go
 calls := 0
@@ -204,6 +204,8 @@ waiting 1s
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/backoff#example-WithMaxRequestedDelay)
 
 ## WithOnRetry
+
+WithOnRetry observes each failure that will be retried, for logs and metrics.
 
 ```go
 calls := 0
