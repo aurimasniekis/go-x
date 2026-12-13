@@ -1,0 +1,12 @@
+github.com/aurimasniekis/go-x/claude/dialog v0.1.0 h1:szchdSCq39uRYCWVPahSDPcrtCc1lJ4TBR8VBohoCjw=
+github.com/aurimasniekis/go-x/claude/dialog v0.1.0/go.mod h1:Uf2jkV7dagYhKPg/BXEBU5tka66+YFut39neN1Q9P4U=
+github.com/aurimasniekis/go-x/claude/settings v0.3.0 h1:hK7LqS+N9DSWsEzxmdYt1M8iwVtDggK/NR1GC5gD/3I=
+github.com/aurimasniekis/go-x/claude/settings v0.3.0/go.mod h1:oqY29UE484bQhOfWVAeilj3eR+aiidUoOEBCZ6rSgHg=
+github.com/aurimasniekis/go-x/herdr/core v0.2.0 h1:w8KGrusmqg8WI8NtY0hpy6IlWHD4kKw7aTYttr9b5QM=
+github.com/aurimasniekis/go-x/herdr/core v0.2.0/go.mod h1:FDsjSh2iJSFWPR7zfE4/pl8Kce0rRRJQH4Gsjk2EhYE=
+github.com/aurimasniekis/go-x/hostexec v0.2.0 h1:kktRW38Q6QwabPBJ1yqg7NcL5V0cehCe3NkMCZQQj/8=
+github.com/aurimasniekis/go-x/hostexec v0.2.0/go.mod h1:k9N8Q6phPhxTJNTzPv3wjKOgLCI13BkYbfvNNY9H/8A=
+github.com/aurimasniekis/go-x/term/recording v0.2.0 h1:1fiy64HMc4PtePulwNLdkUvgdOSNOOwt4nTT0CUZWlQ=
+github.com/aurimasniekis/go-x/term/recording v0.2.0/go.mod h1:+39a3vTSsqeXn7COOf12KLK4ImPnnY/uHObBmBnz6/I=
+github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
+github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
