@@ -17,6 +17,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/llm/core"
 	"github.com/aurimasniekis/go-x/llm/core/sse"
+	"github.com/aurimasniekis/go-x/redact"
 )
 
 // DefaultBaseURL is the base URL used when [WithBaseURL] is not given.
@@ -51,7 +52,7 @@ var ErrInvalidOption = errors.New("openairesponses: invalid option")
 type Client struct {
 	name      string
 	baseURL   string
-	key       secret
+	key       redact.Secret[string]
 	keyFunc   func(context.Context) (string, error)
 	hc        *http.Client
 	logger    *slog.Logger
@@ -106,7 +107,7 @@ func WithAPIKey(key string) Option {
 			c.invalid("WithAPIKey: empty key")
 			return
 		}
-		c.key = secret(key)
+		c.key = redact.NewSecret(key)
 	}
 }
 
@@ -396,7 +397,7 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, acc
 	if err := ctx.Err(); err != nil {
 		return nil, "", c.transportError(ctx, "", err, false)
 	}
-	key := string(c.key)
+	key := c.key.Reveal()
 	if c.keyFunc != nil {
 		k, err := c.keyFunc(ctx)
 		if err != nil {
@@ -470,7 +471,7 @@ func (c *Client) transportError(ctx context.Context, key string, err error, exec
 	}
 	return &core.Error{
 		Kind: kind, Provider: c.name, Executed: executed,
-		Err: scrubbed{err: err, key: secret(key)},
+		Err: scrubbed{err: err, key: redact.NewSecret(key)},
 	}
 }
 
@@ -478,8 +479,8 @@ func (c *Client) transportError(ctx context.Context, key string, err error, exec
 // errors.Is and errors.As still see the original.
 type scrubbed struct {
 	err error
-	key secret
+	key redact.Secret[string]
 }
 
-func (s scrubbed) Error() string { return core.Scrub(s.err.Error(), string(s.key)) }
+func (s scrubbed) Error() string { return core.Scrub(s.err.Error(), s.key.Reveal()) }
 func (s scrubbed) Unwrap() error { return s.err }

@@ -5,28 +5,8 @@ import (
 	"log/slog"
 )
 
-// redacted is what a [secret] prints as.
+// redacted is what a [Client] prints as.
 const redacted = "[REDACTED]"
-
-// secret holds a credential. Every way fmt, log/slog and encoding/json
-// print or encode it yields [redacted], so printing or logging a value that
-// holds one (a Client, an error) cannot leak it. Use string(s) to read it.
-type secret string
-
-// String implements [fmt.Stringer].
-func (secret) String() string { return redacted }
-
-// GoString implements [fmt.GoStringer].
-func (secret) GoString() string { return `"` + redacted + `"` }
-
-// Format implements [fmt.Formatter] for every verb.
-func (secret) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(redacted)) }
-
-// LogValue implements [slog.LogValuer].
-func (secret) LogValue() slog.Value { return slog.StringValue(redacted) }
-
-// MarshalText implements [encoding.TextMarshaler].
-func (secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
 
 // Format implements [fmt.Formatter]. fmt cannot call methods on unexported
 // struct fields, so a Client controls its own printing: every verb prints

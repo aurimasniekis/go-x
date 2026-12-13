@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/aurimasniekis/go-x/llm/core"
+	"github.com/aurimasniekis/go-x/redact"
 )
 
 // wireEvent is the union of the fields of the stream events this adapter
@@ -34,7 +35,7 @@ func (e *wireEvent) delta() string {
 // It is used by one goroutine.
 type translator struct {
 	c       *Client
-	key     secret
+	key     redact.Secret[string]
 	losses  []core.Loss
 	rate    *core.RateLimits
 	started bool
@@ -53,7 +54,7 @@ type callState struct {
 }
 
 func newTranslator(c *Client, key string, losses []core.Loss, rate *core.RateLimits) *translator {
-	return &translator{c: c, key: secret(key), losses: losses, rate: rate, open: map[string]int{}, calls: map[int]*callState{}, seen: map[int]bool{}}
+	return &translator{c: c, key: redact.NewSecret(key), losses: losses, rate: rate, open: map[string]int{}, calls: map[int]*callState{}, seen: map[int]bool{}}
 }
 
 func partKey(kind string, out, idx int) string {
@@ -123,10 +124,10 @@ func (t *translator) feed(data []byte) (events []core.Event, done bool, terr err
 		var w wireResponse
 		_ = json.Unmarshal(ev.Response, &w)
 		t.done = true
-		return nil, false, t.c.failedError(string(t.key), w.Error)
+		return nil, false, t.c.failedError(t.key.Reveal(), w.Error)
 	case "error":
 		t.done = true
-		return nil, false, t.c.failedError(string(t.key), &wireError{Code: ev.Code, Message: ev.Message})
+		return nil, false, t.c.failedError(t.key.Reveal(), &wireError{Code: ev.Code, Message: ev.Message})
 	}
 	return t.unknown(data), false, nil
 }
