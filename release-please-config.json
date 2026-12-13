@@ -108,6 +108,9 @@
     "claude/transcript": {
       "component": "claude/transcript"
     },
+    "cli": {
+      "component": "cli"
+    },
     "clock": {
       "component": "clock"
     },
