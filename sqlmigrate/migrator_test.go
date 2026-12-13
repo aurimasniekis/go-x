@@ -588,3 +588,36 @@ func TestConcurrentStatus(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestFuncPanicReleasesConnection(t *testing.T) {
+	t.Parallel()
+	db := openDB(t) // one connection: a leaked tx would wedge it
+	migs := append(base(), sqlmigrate.Migration{Version: 4, Name: "boom", Func: func(context.Context, *sql.Tx) error {
+		panic("kaboom")
+	}})
+	_, err := mustNew(t, migs).Up(t.Context(), db)
+	var me *sqlmigrate.MigrationError
+	if !errors.As(err, &me) || me.Version != 4 || !strings.Contains(err.Error(), "kaboom") {
+		t.Fatalf("err = %v, want MigrationError for version 4 mentioning the panic", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatalf("connection not released: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "SELECT 1"); err != nil {
+		t.Fatalf("connection not usable: %v", err)
+	}
+}
+
+func TestFuncCommitReportsClearError(t *testing.T) {
+	t.Parallel()
+	db := openDB(t)
+	migs := append(base(), sqlmigrate.Migration{Version: 4, Name: "commits", Func: func(_ context.Context, tx *sql.Tx) error {
+		return tx.Commit()
+	}})
+	_, err := mustNew(t, migs).Up(t.Context(), db)
+	if err == nil || !strings.Contains(err.Error(), "committed or rolled back its transaction") {
+		t.Fatalf("err = %v", err)
+	}
+}

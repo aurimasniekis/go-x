@@ -3,6 +3,7 @@ package sqlmigrate
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -446,7 +447,7 @@ func (m *Migrator) apply(ctx context.Context, db DB, mig *Migration) (Record, er
 	if err != nil {
 		return fail(fmt.Errorf("begin: %w", err))
 	}
-	if err := m.run(ctx, tx, mig); err != nil {
+	if err := m.runSafe(ctx, tx, mig); err != nil {
 		_ = tx.Rollback()
 		return fail(err)
 	}
@@ -454,6 +455,9 @@ func (m *Migrator) apply(ctx context.Context, db DB, mig *Migration) (Record, er
 	rec := Record{Version: mig.Version, Name: mig.Name, Checksum: mig.checksum(), AppliedAt: m.now().UTC().Truncate(time.Microsecond)}
 	if _, err := tx.ExecContext(ctx, m.insertSQL, rec.Version, rec.Name, rec.Checksum, rec.AppliedAt.UnixMicro()); err != nil {
 		_ = tx.Rollback()
+		if errors.Is(err, sql.ErrTxDone) {
+			return fail(fmt.Errorf("migration committed or rolled back its transaction (a Func must not): %w", err))
+		}
 		return fail(fmt.Errorf("record version: %w", err))
 	}
 	if err := tx.Commit(); err != nil {
@@ -465,6 +469,20 @@ func (m *Migrator) apply(ctx context.Context, db DB, mig *Migration) (Record, er
 			slog.Duration("duration", m.now().Sub(start)))
 	}
 	return rec, nil
+}
+
+// errMigrationPanic prefixes the error made from a panic in a migration.
+var errMigrationPanic = errors.New("panic in migration")
+
+// runSafe calls run and turns a panic into an error, so the caller can roll
+// the transaction back and release its connection.
+func (m *Migrator) runSafe(ctx context.Context, tx *sql.Tx, mig *Migration) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%w: %v", errMigrationPanic, r)
+		}
+	}()
+	return m.run(ctx, tx, mig)
 }
 
 // run executes the migration body and the WithAfterEach check.
