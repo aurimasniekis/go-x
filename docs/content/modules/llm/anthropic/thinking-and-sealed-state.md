@@ -10,7 +10,7 @@ summary: "Reasoning settings, thinking signatures, redacted thinking and server 
 `core.ReasoningConfig` maps to the API like this:
 
 - `Enabled: false`, or `Effort: none`, sends `thinking: {type: "disabled"}`.
-- `BudgetTokens` sends the older budgeted form `{type: "enabled", budget_tokens}`. The budget is raised to the API minimum of 1024 and kept below `max_tokens`, each with a loss; if `max_tokens` leaves no room, thinking is not enabled (loss). Temperature and top_k are dropped (loss) because budgeted thinking forbids them. Newer models reject budgets; use effort there.
+- `BudgetTokens` sends the older budgeted form `{type: "enabled", budget_tokens}`. The budget is raised to the API minimum of 1024 and kept below `max_tokens`, each with a loss; if `max_tokens` leaves no room, thinking is not enabled (loss). Temperature and top_k are dropped (loss) because thinking forbids them; this applies to adaptive thinking (the effort form) as well. Newer models reject budgets; use effort there.
 - Anything else (an effort, `Adaptive`, `Enabled: true`, `Summary`) sends `thinking: {type: "adaptive"}`, and an effort also sets `output_config.effort` (`minimal` becomes `low`).
 - `Summary` adds `display: "summarized"`, which newer models need to return readable thinking text; by default they return it empty.
 

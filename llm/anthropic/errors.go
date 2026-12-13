@@ -97,10 +97,10 @@ func (c *Client) streamEventError(data []byte, key string) *core.Error {
 		msg = "error event without a message"
 	}
 	k := kindFor(0, eb.Error.Type, msg)
-	if k == core.ErrorKindProtocol || k == core.ErrorKindInvalidRequest && eb.Error.Type == "" {
-		k = core.ErrorKindUpstream
-	}
-	if eb.Error.Type == "api_error" {
+	switch {
+	case eb.Error.Type == "invalid_request_error" && k == core.ErrorKindProtocol:
+		k = core.ErrorKindInvalidRequest
+	case k == core.ErrorKindProtocol:
 		k = core.ErrorKindUpstream
 	}
 	return &core.Error{

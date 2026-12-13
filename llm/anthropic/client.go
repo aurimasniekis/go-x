@@ -136,7 +136,7 @@ func WithBaseURL(u string) Option {
 	return func(c *Client) {
 		p, err := url.Parse(u)
 		if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" {
-			c.invalidOption("WithBaseURL(%q): want an absolute http or https URL", u)
+			c.invalidOption("WithBaseURL(%q): want an absolute http or https URL", redactURL(u))
 			return
 		}
 		c.baseURL = strings.TrimRight(u, "/")
@@ -251,7 +251,9 @@ func WithClock(clk clock.Clock) Option {
 	}
 }
 
-// WithIdleTimeout sets how long a stream may deliver no bytes before it
+// WithIdleTimeout sets how long a stream may deliver no bytes, counting
+// from the start of the request (so a server that never sends headers is
+// covered too), before it
 // fails with a timeout error (Executed set). Zero disables the timeout; a
 // negative value is an invalid option. The default is
 // [DefaultIdleTimeout].
@@ -282,7 +284,21 @@ func (c *Client) Name() string { return c.name }
 
 // String describes the client without its credentials.
 func (c *Client) String() string {
-	return fmt.Sprintf("anthropic.Client{name: %q, base_url: %q}", c.name, c.baseURL)
+	return fmt.Sprintf("anthropic.Client{name: %q, base_url: %q}", c.name, redactURL(c.baseURL))
+}
+
+// redactURL hides the password of a URL's userinfo, and the user name, so a
+// base URL can be printed.
+func redactURL(s string) string {
+	p, err := url.Parse(s)
+	if err != nil || p.User == nil {
+		if err != nil && strings.Contains(s, "@") {
+			return "(unparseable URL)"
+		}
+		return s
+	}
+	p.User = url.User("xxxxx")
+	return p.String()
 }
 
 // GoString implements [fmt.GoStringer] without revealing credentials.
@@ -361,9 +377,7 @@ func (c *Client) open(ctx context.Context, method, path string, body []byte, str
 	} else {
 		req.Header.Del("x-api-key")
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
+	req.Header.Set("Content-Type", "application/json")
 	if stream {
 		req.Header.Set("Accept", "text/event-stream")
 	} else {

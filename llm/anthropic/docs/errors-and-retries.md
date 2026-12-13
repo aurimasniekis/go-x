@@ -28,7 +28,7 @@ Every failure is a `*core.Error` with the provider name (`WithName`), the HTTP s
 
 ## Streams
 
-An error before any event (a rejected request, HTTP 401) is the first and only item of the stream. After that, an `error` event, a stream that ends without `message_stop`, a malformed event or an event larger than `WithMaxEventSize` ends it with an error. The API sends keep-alive pings, so a stream with no bytes for `WithIdleTimeout` (five minutes by default) fails with a timeout. Cancel with the context or by leaving the loop; both close the connection.
+An error before any event (a rejected request, HTTP 401) is the first and only item of the stream. After that, an `error` event, a stream that ends without `message_stop`, a malformed event or an event larger than `WithMaxEventSize` ends it with an error. The API sends keep-alive pings, so a stream with no bytes (headers included: the timer starts before the request is sent) for `WithIdleTimeout` (five minutes by default) fails with a timeout. Cancel with the context or by leaving the loop; both close the connection.
 
 ## Retrying
 

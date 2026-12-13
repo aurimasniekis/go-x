@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"time"
 
 	"github.com/aurimasniekis/go-x/llm/core"
@@ -138,6 +139,8 @@ type builder struct {
 	losses []core.Loss
 	caches []**wireCache
 	idFix  bool
+	ids    map[string]string // original call ID -> wire ID
+	used   map[string]string // wire ID -> original call ID
 }
 
 func (b *builder) loss(sev core.Severity, feature, format string, args ...any) {
@@ -197,6 +200,27 @@ func (b *builder) normalizeCaches() {
 // '-'); the same mapping is applied to calls and results so they still
 // match.
 func (b *builder) toolID(id string) string {
+	if w, ok := b.ids[id]; ok {
+		return w
+	}
+	w := b.cleanID(id)
+	// Two different original IDs must not share a wire ID, or a result could
+	// match the wrong call: add a numeric suffix until it is unique.
+	for n := 2; ; n++ {
+		if orig, taken := b.used[w]; !taken || orig == id {
+			break
+		}
+		w = b.cleanID(id) + "_" + strconv.Itoa(n)
+		b.idFix = true
+	}
+	if b.ids == nil {
+		b.ids, b.used = map[string]string{}, map[string]string{}
+	}
+	b.ids[id], b.used[w] = w, id
+	return w
+}
+
+func (b *builder) cleanID(id string) string {
 	ok := true
 	for i := range len(id) {
 		if !idByte(id[i]) {
@@ -417,8 +441,9 @@ func effortFor(e core.Effort) string {
 }
 
 // reasoning translates ReasoningConfig into the thinking and effort
-// settings. It reports whether legacy (budgeted) thinking is on.
-func (b *builder) reasoning(rc *core.ReasoningConfig, maxTokens int, w *wireRequest) (budgeted bool) {
+// settings. It reports whether thinking is on (adaptive or budgeted), which
+// forbids temperature and top_k.
+func (b *builder) reasoning(rc *core.ReasoningConfig, maxTokens int, w *wireRequest) (thinking bool) {
 	if rc == nil {
 		return false
 	}
@@ -445,14 +470,13 @@ func (b *builder) reasoning(rc *core.ReasoningConfig, maxTokens int, w *wireRequ
 			return false
 		}
 		w.Thinking = &wireThinking{Type: "enabled", BudgetTokens: budget, Display: display}
-		budgeted = true
 	default:
 		w.Thinking = &wireThinking{Type: "adaptive", Display: display}
 	}
 	if eff := effortFor(rc.Effort); eff != "" {
 		w.OutputConfig = &wireOutput{Effort: eff}
 	}
-	return budgeted
+	return true
 }
 
 // build translates req into a request body. stream selects the "stream"
@@ -556,15 +580,14 @@ func (c *Client) build(req *core.Request, stream bool) ([]byte, []core.Loss, err
 	}
 
 	w.Temperature, w.TopP, w.TopK, w.StopSequences = req.Temperature, req.TopP, req.TopK, req.Stop
-	budgeted := b.reasoning(req.Reasoning, maxTokens, w)
-	if budgeted {
+	if b.reasoning(req.Reasoning, maxTokens, w) {
 		if w.Temperature != nil {
 			w.Temperature = nil
-			b.loss(core.SeverityDrop, "temperature", "temperature is not allowed with budgeted thinking and was dropped")
+			b.loss(core.SeverityDrop, "temperature", "temperature is not allowed with thinking and was dropped")
 		}
 		if w.TopK != nil {
 			w.TopK = nil
-			b.loss(core.SeverityDrop, "top_k", "top_k is not allowed with budgeted thinking and was dropped")
+			b.loss(core.SeverityDrop, "top_k", "top_k is not allowed with thinking and was dropped")
 		}
 	}
 	if req.Seed != nil {
