@@ -24,9 +24,11 @@ var ErrInvalidName = errors.New("transcript: invalid session id or project key")
 //
 // A non-empty projectKey (see settings.ProjectKey in claude/settings)
 // looks only in that project's directory. An empty projectKey searches
-// every project (symlinked project directories are skipped); when several projects hold the session, which happens
-// when a session was resumed from another directory, the most recently
-// modified file wins.
+// every project, where symlinked project directories are skipped; with a
+// key, a symlinked project directory or transcript file is followed.
+// When several projects hold the session, which happens when a session
+// was resumed from another directory, the most recently modified file
+// wins.
 //
 // Find returns an error wrapping [ErrNotFound] when there is no such
 // file, and one wrapping [ErrInvalidName] when sessionID or projectKey

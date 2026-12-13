@@ -1,7 +1,9 @@
 package transcript
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,6 +12,10 @@ import (
 // Record is one decoded transcript line. Only an allowlisted subset of
 // the line is decoded; Raw holds the complete original line for anything
 // else. Fields that a record does not carry are zero.
+//
+// Fields of an unexpected JSON type (a string where a number is expected,
+// say) read as zero; the record is still yielded. Lines that are not a
+// JSON object are skipped by the scanner.
 //
 // A Record is plain data. Raw is owned by the record and is not reused by
 // the scanner.
@@ -77,10 +83,10 @@ type Message struct {
 
 // TokenCounts is a token usage tally.
 type TokenCounts struct {
-	Input         int64
-	Output        int64
-	CacheCreation int64
-	CacheRead     int64
+	Input         int64 `json:"input"`
+	Output        int64 `json:"output"`
+	CacheCreation int64 `json:"cacheCreation"`
+	CacheRead     int64 `json:"cacheRead"`
 }
 
 // Total returns the sum of all four counts.
@@ -141,71 +147,134 @@ func (m *Message) Text() string {
 	return strings.Join(parts, "\n")
 }
 
-// wireRecord is the allowlisted subset of a transcript line.
+// wireRecord is the allowlisted subset of a transcript line. Every
+// field is decoded leniently: a field of an unexpected type reads as
+// zero instead of dropping the whole record, because the transcript
+// format is not documented and may drift.
 type wireRecord struct {
-	Type              string          `json:"type"`
-	UUID              string          `json:"uuid"`
-	ParentUUID        string          `json:"parentUuid"`
-	SessionID         string          `json:"sessionId"`
-	Timestamp         string          `json:"timestamp"`
-	Message           *wireMessage    `json:"message"`
-	APIError          string          `json:"apiError"`
-	IsAPIErrorMessage bool            `json:"isApiErrorMessage"`
-	RateLimitType     string          `json:"rateLimitType"`
+	Type              lenStr          `json:"type"`
+	UUID              lenStr          `json:"uuid"`
+	ParentUUID        lenStr          `json:"parentUuid"`
+	SessionID         lenStr          `json:"sessionId"`
+	Timestamp         lenStr          `json:"timestamp"`
+	Message           json.RawMessage `json:"message"`
+	APIError          lenStr          `json:"apiError"`
+	IsAPIErrorMessage lenBool         `json:"isApiErrorMessage"`
+	RateLimitType     lenStr          `json:"rateLimitType"`
 	ResetsAt          json.RawMessage `json:"resetsAt"`
-	UsageLimitNote    string          `json:"usageLimitNote"`
-	Origin            *struct {
-		Kind string `json:"kind"`
-	} `json:"origin"`
-	TotalCostUSD     *float64 `json:"totalCostUSD"`
-	UnknownModelCost bool     `json:"unknownModelCost"`
+	UsageLimitNote    lenStr          `json:"usageLimitNote"`
+	Origin            json.RawMessage `json:"origin"`
+	TotalCostUSD      json.RawMessage `json:"totalCostUSD"`
+	UnknownModelCost  lenBool         `json:"unknownModelCost"`
 }
 
 type wireMessage struct {
-	ID         string          `json:"id"`
-	Role       string          `json:"role"`
-	Model      string          `json:"model"`
-	StopReason string          `json:"stop_reason"`
+	ID         lenStr          `json:"id"`
+	Role       lenStr          `json:"role"`
+	Model      lenStr          `json:"model"`
+	StopReason lenStr          `json:"stop_reason"`
 	Content    json.RawMessage `json:"content"`
-	Usage      *struct {
-		Input         int64 `json:"input_tokens"`
-		Output        int64 `json:"output_tokens"`
-		CacheCreation int64 `json:"cache_creation_input_tokens"`
-		CacheRead     int64 `json:"cache_read_input_tokens"`
-	} `json:"usage"`
+	Usage      json.RawMessage `json:"usage"`
 }
 
+type wireUsage struct {
+	Input         lenInt `json:"input_tokens"`
+	Output        lenInt `json:"output_tokens"`
+	CacheCreation lenInt `json:"cache_creation_input_tokens"`
+	CacheRead     lenInt `json:"cache_read_input_tokens"`
+}
+
+type wireOrigin struct {
+	Kind lenStr `json:"kind"`
+}
+
+// Lenient scalar types: a value of another JSON type decodes as zero and
+// is not an error.
+type (
+	lenStr  string
+	lenBool bool
+	lenInt  int64
+)
+
+// UnmarshalJSON reads a string and ignores any other type.
+func (v *lenStr) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		*v = lenStr(s)
+	}
+	return nil
+}
+
+// UnmarshalJSON reads a bool and ignores any other type.
+func (v *lenBool) UnmarshalJSON(b []byte) error {
+	var x bool
+	if json.Unmarshal(b, &x) == nil {
+		*v = lenBool(x)
+	}
+	return nil
+}
+
+// UnmarshalJSON accepts any non-negative JSON number that fits an int64
+// and truncates a fraction (5.0 and 5.5 both read as 5).
+func (v *lenInt) UnmarshalJSON(b []byte) error {
+	var f float64
+	if json.Unmarshal(b, &f) == nil && f >= 0 && f < 1<<63 {
+		*v = lenInt(f)
+	}
+	return nil
+}
+
+var errNotObject = errors.New("transcript: decode record: not a JSON object")
+
 // decode turns one line into a Record. It fails when the line is not a
-// JSON object or a decoded field has the wrong type.
+// JSON object. Fields of an unexpected type read as zero.
 func decode(line []byte) (Record, error) {
 	var w wireRecord
 	if err := json.Unmarshal(line, &w); err != nil {
 		return Record{}, fmt.Errorf("transcript: decode record: %w", err)
 	}
+	if t := bytes.TrimSpace(line); len(t) == 0 || t[0] != '{' { // null decodes without error
+		return Record{}, errNotObject
+	}
 	r := Record{
-		Type:              w.Type,
-		UUID:              w.UUID,
-		ParentUUID:        w.ParentUUID,
-		SessionID:         w.SessionID,
-		Timestamp:         w.Timestamp,
-		APIError:          w.APIError,
-		IsAPIErrorMessage: w.IsAPIErrorMessage,
-		RateLimitType:     w.RateLimitType,
+		Type:              string(w.Type),
+		UUID:              string(w.UUID),
+		ParentUUID:        string(w.ParentUUID),
+		SessionID:         string(w.SessionID),
+		Timestamp:         string(w.Timestamp),
+		APIError:          string(w.APIError),
+		IsAPIErrorMessage: bool(w.IsAPIErrorMessage),
+		RateLimitType:     string(w.RateLimitType),
 		ResetsAt:          parseReset(w.ResetsAt),
-		UsageLimitNote:    w.UsageLimitNote,
-		CostUSD:           w.TotalCostUSD,
-		UnknownModelCost:  w.UnknownModelCost,
+		UsageLimitNote:    string(w.UsageLimitNote),
+		UnknownModelCost:  bool(w.UnknownModelCost),
 		Raw:               json.RawMessage(line),
 	}
-	if w.Origin != nil {
-		r.Origin = &Origin{Kind: w.Origin.Kind}
+	var cost float64
+	if len(w.TotalCostUSD) > 0 && json.Unmarshal(w.TotalCostUSD, &cost) == nil && w.TotalCostUSD[0] != 'n' {
+		r.CostUSD = &cost
 	}
-	if m := w.Message; m != nil {
-		r.Message = &Message{ID: m.ID, Role: m.Role, Model: m.Model, StopReason: m.StopReason, Content: m.Content}
-		if m.Usage != nil {
-			r.Message.Usage = &TokenCounts{
-				Input: m.Usage.Input, Output: m.Usage.Output,
-				CacheCreation: m.Usage.CacheCreation, CacheRead: m.Usage.CacheRead,
+	var o wireOrigin
+	if len(w.Origin) > 0 && w.Origin[0] == '"' { // a bare string is read as the kind
+		var k lenStr
+		_ = k.UnmarshalJSON(w.Origin)
+		o.Kind = k
+		r.Origin = &Origin{Kind: string(o.Kind)}
+	} else if len(w.Origin) > 0 && w.Origin[0] == '{' && json.Unmarshal(w.Origin, &o) == nil {
+		r.Origin = &Origin{Kind: string(o.Kind)}
+	}
+	if len(w.Message) > 0 && w.Message[0] == '{' {
+		var m wireMessage
+		if json.Unmarshal(w.Message, &m) == nil {
+			r.Message = &Message{ID: string(m.ID), Role: string(m.Role), Model: string(m.Model), StopReason: string(m.StopReason), Content: m.Content}
+			if len(m.Usage) > 0 && m.Usage[0] == '{' {
+				var u wireUsage
+				if json.Unmarshal(m.Usage, &u) == nil {
+					r.Message.Usage = &TokenCounts{
+						Input: int64(u.Input), Output: int64(u.Output),
+						CacheCreation: int64(u.CacheCreation), CacheRead: int64(u.CacheRead),
+					}
+				}
 			}
 		}
 	}

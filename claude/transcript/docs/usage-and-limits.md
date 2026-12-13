@@ -34,7 +34,8 @@ usage := counter.Usage() // the whole session so far
 ```
 
 The counter holds one small entry per message ID, so it grows with the
-session; usage that is all zero (such as API-error records) is ignored.
+session (and so does its `State`); usage that is all zero (such as
+API-error records) is ignored.
 
 > **Unverified field names.** The record fields behind the cost and the
 > limits (`totalCostUSD`, `unknownModelCost`, `rateLimitType`,
@@ -68,16 +69,23 @@ resumed after a limit does not report the old one.
 ### Resuming after a restart
 
 Store one offset, `scanner.Offset()`, together with `tracker.State()`
-(a `LimitState`, which marshals to JSON), and the usage counter's
-result if you keep one. After a restart, `tracker.Restore(state)` and
-scan from the stored offset: nothing is replayed, so usage is not
-counted twice, and `WithMaxBytes` can be used freely.
+(a `LimitState`) and `counter.State()` (a `UsageState`); both marshal to
+JSON. After a restart, call `Restore` on each and scan from the stored
+offset: nothing is replayed, and a message whose records straddle the
+offset is still counted once, because the counter state remembers the
+last usage per message ID. `WithMaxBytes` can be used freely.
+
+Do not keep only the offset and start a fresh `UsageCounter` there: a
+message that began before the offset would be counted again from its
+later records, on top of what was counted before.
 
 ```go
-saved := tracker.State()   // store with scanner.Offset()
+saved, usageSaved := tracker.State(), counter.State() // store with scanner.Offset()
 // ... later, in a new process:
 var tracker transcript.LimitTracker
+var counter transcript.UsageCounter
 tracker.Restore(saved)
+counter.Restore(usageSaved)
 scanner := transcript.NewScanner(f, savedOffset)
 ```
 
