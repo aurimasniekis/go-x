@@ -158,3 +158,73 @@ func ExampleSameSite() {
 	// false https://example.net/jwks.json
 	// false http://example.com/oauth/token
 }
+
+// StreamingClient has no total timeout, so a long response (a stream of
+// events, a large download) is not cut off. Address, redirect and proxy
+// rules are the same as Client's.
+func ExamplePolicy_StreamingClient() {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "event 1\n")
+		_ = http.NewResponseController(w).Flush()
+		_, _ = io.WriteString(w, "event 2\n")
+	}))
+	defer srv.Close()
+
+	p := netpolicy.Policy{AllowPrivate: true, AllowHTTP: func(string) bool { return true }}
+	client := p.StreamingClient(10 * time.Second) // header timeout only
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, http.NoBody)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	fmt.Print(string(body))
+	// Output:
+	// event 1
+	// event 2
+}
+
+// Transport and DialControl let you build your own client or dialer and
+// keep the policy's address check. Set CheckRedirect to refuse redirects.
+func ExamplePolicy_Transport() {
+	p := netpolicy.Policy{}
+	client := &http.Client{
+		Transport: p.Transport(10 * time.Second),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	fmt.Println(client.Timeout, client.Transport != nil, client.CheckRedirect != nil)
+
+	// The dial control alone, for a net.Dialer of your own:
+	err := p.DialControl()("tcp", "10.0.0.1:80", nil)
+	fmt.Println(errors.Is(err, netpolicy.ErrBlockedAddress))
+	// Output:
+	// 0s true true
+	// true
+}
+
+// TrustedEndpoint builds a policy for one operator-configured base URL,
+// such as a local gateway: that host may be loopback and plain http, and
+// nothing else changes.
+func ExampleTrustedEndpoint() {
+	p, base, err := netpolicy.TrustedEndpoint("http://127.0.0.1:9000/api")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(base.Host, p.CheckURL(base) == nil)
+	fmt.Println(p.CheckAddr(netip.MustParseAddr("127.0.0.1")) == nil)
+	fmt.Println(p.CheckAddr(netip.MustParseAddr("10.0.0.1")) == nil)
+	// Output:
+	// 127.0.0.1:9000 true
+	// true
+	// false
+}

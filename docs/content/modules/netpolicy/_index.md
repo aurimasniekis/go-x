@@ -77,6 +77,12 @@ if !netpolicy.SameSite(issuerURL, jwksURL, publicsuffix.List) { // or nil for th
 - **No proxy, no redirects**: `HTTP_PROXY` and friends are ignored. A 3xx
   response is returned as it is by `Client` and as a `*StatusError` by
   `Fetch`.
+- **Streaming and custom clients**: `StreamingClient` has no total
+  timeout (header timeout only); `Transport` and `DialControl` give you
+  the guarded transport or dial check for a client or dialer of your own.
+- **Trusted endpoint**: `TrustedEndpoint(baseURL)` returns a policy that
+  allows plain http and a loopback or private address for that one host,
+  nothing else. See [Streaming and trusted endpoints](https://github.com/aurimasniekis/go-x/blob/main/netpolicy/docs/streaming.md).
 - **Bounded**: `Fetch` reads at most `maxBytes` (default 1 MiB), response
   headers are limited to 64 KiB, and the client has a total timeout
   (default 30 s).
@@ -98,4 +104,5 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/net
 - [Threat model](threat-model.md)
 - [Address rules](addresses.md)
 - [Fetching and errors](fetching.md)
+- [Streaming and trusted endpoints](streaming.md)
 - [Examples](examples.md): every runnable example, with its output
