@@ -4,7 +4,7 @@ import "encoding/json"
 
 // ReplyMarkup is the extra interface of a sent message: an inline keyboard
 // or a forced reply. It is the type of the ReplyMarkup field of
-// SendMessageParams, EditMessageTextParams and the media methods' params.
+// SendMessageParams and the media methods' params.
 // Only *InlineKeyboardMarkup and *ForceReply implement it; a nil
 // ReplyMarkup sends none.
 type ReplyMarkup interface {

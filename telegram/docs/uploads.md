@@ -95,3 +95,11 @@ matches "message thread not found", `TOPIC_DELETED` and
 
 Membership changes of the bot itself arrive as `Update.MyChatMember`
 (request `UpdateMyChatMember` in `AllowedUpdates`).
+
+## Stalled readers
+
+An upload honors its context even when the source reader stalls: the call
+returns a `*TransportError` wrapping the context error. The goroutine
+blocked inside the reader's `Read` stays until that `Read` returns, so use
+a reader that honors its own deadline or close (a pipe or network stream
+you can close).

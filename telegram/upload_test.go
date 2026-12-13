@@ -1,11 +1,13 @@
 package telegram_test
 
 import (
+	"context"
 	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -223,5 +225,63 @@ func TestUploadAPIError(t *testing.T) {
 	_, err := newClient(t, rt).SendPhoto(t.Context(), &telegram.SendPhotoParams{ChatID: 1, Photo: telegram.FileRef("x")})
 	if !telegram.IsTopicGone(err) || !telegram.IsPermanent(err) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// stallReader signals when Read is first called, then blocks until release
+// is closed.
+type stallReader struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *stallReader) Read([]byte) (int, error) {
+	select {
+	case <-s.started:
+	default:
+		close(s.started)
+	}
+	<-s.release
+	return 0, io.EOF
+}
+
+func TestSendDocumentContextWhileReaderStalls(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}))
+	t.Cleanup(srv.Close)
+	sr := &stallReader{started: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(func() { close(sr.release) })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		<-sr.started
+		cancel()
+	}()
+	c := newClient(t, http.DefaultTransport, telegram.WithBaseURL(srv.URL))
+	_, err := c.SendDocument(ctx, &telegram.SendDocumentParams{ChatID: 1, Document: telegram.UploadFile("a.bin", sr)})
+	var te *telegram.TransportError
+	if !errors.As(err, &te) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want *TransportError wrapping context.Canceled", err)
+	}
+}
+
+func TestSendMessageTypedNilReplyMarkup(t *testing.T) {
+	t.Parallel()
+	var kb *telegram.InlineKeyboardMarkup
+	var fr *telegram.ForceReply
+	for name, mk := range map[string]telegram.ReplyMarkup{"keyboard": kb, "force reply": fr} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rt := &fakeRT{result: sentMessage}
+			p := &telegram.SendMessageParams{ChatID: 1, Text: "x", ReplyMarkup: mk}
+			if _, err := newClient(t, rt).SendMessage(t.Context(), p); err != nil {
+				t.Fatal(err)
+			}
+			if body := rt.requests()[0].Body; !jsonEqual(t, body, `{"chat_id":1,"text":"x"}`) {
+				t.Fatalf("body = %s", body)
+			}
+		})
 	}
 }

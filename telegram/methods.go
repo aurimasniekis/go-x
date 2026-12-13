@@ -50,6 +50,21 @@ func (c *Client) SendMessage(ctx context.Context, p *SendMessageParams) (Message
 	if p == nil {
 		return Message{}, errNilParams("sendMessage")
 	}
+	// A typed nil pointer in the interface would encode as null; send none.
+	switch mk := p.ReplyMarkup.(type) {
+	case *InlineKeyboardMarkup:
+		if mk == nil {
+			cp := *p
+			cp.ReplyMarkup = nil
+			p = &cp
+		}
+	case *ForceReply:
+		if mk == nil {
+			cp := *p
+			cp.ReplyMarkup = nil
+			p = &cp
+		}
+	}
 	var m Message
 	err := c.call(ctx, "sendMessage", p, &m)
 	return m, err

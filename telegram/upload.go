@@ -26,6 +26,9 @@ type InputFile struct {
 // UploadFile returns an InputFile that uploads the bytes of r under the
 // file name name (shown to the user for documents). The reader is read
 // while the request is sent, so a large file is streamed, not buffered.
+// The call honors its context even when r stalls, but a Read that blocks
+// keeps one goroutine until it returns: use a reader that honors its own
+// deadline or close.
 // Telegram accepts photos up to 10 MB and other files up to 50 MB.
 func UploadFile(name string, r io.Reader) InputFile {
 	return InputFile{name: name, r: r}
@@ -165,6 +168,11 @@ func (c *Client) callMultipart(ctx context.Context, method string, f *form, resu
 		return c.transportError(method, err)
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
+	// net/http waits for the body writer before Do returns, so a stalled
+	// source reader would hold the call past ctx; closing the pipe on ctx
+	// done unblocks the transport.
+	stop := context.AfterFunc(ctx, func() { _ = pr.CloseWithError(ctx.Err()) })
+	defer stop()
 	return c.roundTrip(ctx, method, req, result)
 }
 
