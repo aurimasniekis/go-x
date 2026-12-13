@@ -30,6 +30,11 @@ var (
 	// prefix is empty, given for a kind with a prefix, and a prefixed ID
 	// given for a kind without one.
 	ErrPrefixMismatch = errors.New("ulid: prefix mismatch")
+	// ErrZeroID means text parsed as an ID has the all-zero ULID, which is
+	// the zero ID, the "no ID" value: it prints as "" and is stored as
+	// NULL, so accepting it would turn well-formed input into "no ID".
+	// Only [ParseID] and the functions built on it return it.
+	ErrZeroID = errors.New("ulid: zero ID")
 )
 
 // Prefix is the text that names the kind of entity an ID identifies, such
@@ -120,7 +125,7 @@ func NewID[K Kind]() ID[K] {
 }
 
 // NewIDWith returns a new ID of kind K from generator g for g's current
-// time. It panics if the prefix of K is invalid.
+// time. It panics if the prefix of K is invalid or g is nil.
 func NewIDWith[K Kind](g *Generator) ID[K] {
 	return NewIDAt[K](g, g.now())
 }
@@ -142,6 +147,10 @@ func IDFrom[K Kind](u ULID) ID[K] {
 // ParseID parses the text form of an ID of kind K. The ULID part may be
 // upper or lower case; the prefix must match exactly, and a kind without a
 // prefix accepts only a bare ULID.
+//
+// It returns an error wrapping [ErrZeroID] for the all-zero ULID, because
+// the zero ID means "no ID" and could not round-trip. Use [SplitID] to
+// parse such text without this check.
 func ParseID[K Kind](s string) (ID[K], error) {
 	p, u, err := SplitID(s)
 	if err != nil {
@@ -149,6 +158,9 @@ func ParseID[K Kind](s string) (ID[K], error) {
 	}
 	if want := prefixOf[K](); p != want {
 		return ID[K]{}, fmt.Errorf("%w: got %q, want %q", ErrPrefixMismatch, string(p), string(want))
+	}
+	if u.IsZero() {
+		return ID[K]{}, fmt.Errorf("%w: %q is the all-zero ULID, which is the \"no ID\" value", ErrZeroID, s)
 	}
 	return ID[K]{ulid: u}, nil
 }
@@ -239,7 +251,7 @@ func (id ID[K]) MarshalText() ([]byte, error) {
 }
 
 // UnmarshalText parses the text form with [ParseID]. Empty text yields the
-// zero ID. It implements [encoding.TextUnmarshaler].
+// zero ID; text with the all-zero ULID is an error wrapping [ErrZeroID]. It implements [encoding.TextUnmarshaler].
 func (id *ID[K]) UnmarshalText(text []byte) error {
 	if len(text) == 0 {
 		*id = ID[K]{}

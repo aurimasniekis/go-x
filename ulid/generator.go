@@ -1,12 +1,13 @@
 package ulid
 
 import (
+	"container/list"
 	"sync"
 	"time"
 )
 
 // maxTracked bounds how many recently used milliseconds a Generator
-// remembers. Monotonicity holds within each remembered millisecond.
+// remembers (least recently used ones are forgotten first). Monotonicity holds within each remembered millisecond.
 const maxTracked = 4096
 
 // Generator issues ULIDs that strictly increase within each millisecond,
@@ -31,10 +32,15 @@ type Generator struct {
 	entropy func([]byte)
 
 	mu      sync.Mutex
-	scratch [Len - 6]byte   // entropy buffer; lives in g so it never escapes per call
-	last    map[uint64]ULID // newest ULID per tracked millisecond
-	ring    []uint64        // tracked milliseconds, oldest at next once full
-	next    int
+	scratch [Len - 6]byte            // entropy buffer; lives in g so it never escapes per call
+	last    map[uint64]*list.Element // newest ULID per tracked millisecond
+	order   list.List                // tracked milliseconds, most recently used at the front
+}
+
+// entry is the value of an element of Generator.order.
+type entry struct {
+	ms uint64
+	u  ULID
 }
 
 // Option configures a Generator.
@@ -83,17 +89,18 @@ func (g *Generator) NewAt(t time.Time) ULID {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	u, seen := g.last[ms]
-	if seen {
-		g.step(&u)
-	} else {
-		u.setTime(ms)
-		g.fill(g.scratch[:])
-		copy(u[6:], g.scratch[:])
-		u[6] &= 0x7f // headroom: the sequence never overflows in practice
-		g.track(ms)
+	if el, seen := g.last[ms]; seen {
+		e := el.Value.(*entry) //nolint:forcetypeassert,errcheck // only *entry is ever stored
+		g.step(&e.u)
+		g.order.MoveToFront(el)
+		return e.u
 	}
-	g.last[ms] = u
+	var u ULID
+	u.setTime(ms)
+	g.fill(g.scratch[:])
+	copy(u[6:], g.scratch[:])
+	u[6] &= 0x7f // headroom: the sequence never overflows in practice
+	g.track(ms, u)
 	return u
 }
 
@@ -124,17 +131,16 @@ func (g *Generator) step(u *ULID) {
 	}
 }
 
-// track remembers ms, evicting the oldest tracked millisecond when full.
-// The caller holds g.mu.
-func (g *Generator) track(ms uint64) {
+// track remembers ms with its newest ULID u, evicting the least recently
+// used millisecond when full. The caller holds g.mu.
+func (g *Generator) track(ms uint64, u ULID) {
 	if g.last == nil {
-		g.last = make(map[uint64]ULID)
+		g.last = make(map[uint64]*list.Element)
 	}
-	if len(g.ring) < maxTracked {
-		g.ring = append(g.ring, ms)
-		return
+	if g.order.Len() >= maxTracked {
+		oldest := g.order.Back()
+		delete(g.last, oldest.Value.(*entry).ms) //nolint:forcetypeassert,errcheck // only *entry is ever stored
+		g.order.Remove(oldest)
 	}
-	delete(g.last, g.ring[g.next])
-	g.ring[g.next] = ms
-	g.next = (g.next + 1) % maxTracked
+	g.last[ms] = g.order.PushFront(&entry{ms: ms, u: u})
 }

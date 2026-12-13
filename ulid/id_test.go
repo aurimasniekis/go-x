@@ -336,3 +336,42 @@ func TestIDSQL(t *testing.T) {
 		})
 	}
 }
+
+func TestParseIDRefusesZero(t *testing.T) {
+	t.Parallel()
+	for _, s := range []string{"usr_00000000000000000000000000"} {
+		if _, err := ulid.ParseID[userKind](s); !errors.Is(err, ulid.ErrZeroID) {
+			t.Errorf("ParseID(%q) error = %v, want ErrZeroID", s, err)
+		}
+		var id ulid.ID[userKind]
+		if err := id.UnmarshalText([]byte(s)); !errors.Is(err, ulid.ErrZeroID) {
+			t.Errorf("UnmarshalText(%q) error = %v, want ErrZeroID", s, err)
+		}
+		if err := id.Scan(s); !errors.Is(err, ulid.ErrZeroID) {
+			t.Errorf("Scan(%q) error = %v, want ErrZeroID", s, err)
+		}
+	}
+	if _, err := ulid.ParseID[eventKind]("00000000000000000000000000"); !errors.Is(err, ulid.ErrZeroID) {
+		t.Errorf("ParseID(bare zero) error = %v, want ErrZeroID", err)
+	}
+	var id ulid.ID[userKind]
+	if err := id.Scan(nil); err != nil || !id.IsZero() {
+		t.Errorf("Scan(nil) = %v, %v; want zero ID", id, err)
+	}
+	if err := id.UnmarshalText(nil); err != nil || !id.IsZero() {
+		t.Errorf("UnmarshalText(empty) = %v, %v; want zero ID", id, err)
+	}
+	if _, _, err := ulid.SplitID("usr_00000000000000000000000000"); err != nil {
+		t.Errorf("SplitID(zero) error = %v, want nil", err)
+	}
+}
+
+func TestNewIDWithNilPanics(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if recover() == nil {
+			t.Error("NewIDWith(nil) did not panic")
+		}
+	}()
+	ulid.NewIDWith[userKind](nil)
+}

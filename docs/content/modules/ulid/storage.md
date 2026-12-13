@@ -166,9 +166,10 @@ if err := row.Scan(&u); err != nil {
 order.ID = ulid.IDFrom[Order](u)
 ```
 
-A PostgreSQL `uuid` column is not a good fit: drivers return it in its
-36-character hyphenated form, which `Scan` rejects with `ErrInvalidLength`.
-Use `bytea` or text.
+A PostgreSQL `uuid` column is not a good fit: most drivers return it in its
+36-character hyphenated form, which `Scan` rejects with `ErrInvalidLength`
+(a driver that returns the 16 raw bytes works for a `ULID`, but not for an
+`ID`). Use `bytea` or text.
 
 ## Other encodings
 
