@@ -22,6 +22,8 @@
 //
 // The host's main routes the subcommands to [RunHook], [RunStatusLine]
 // and [RelayMCP], after reading the registration with [EnvFromOS].
+// [RelayMCP] and [Server.OnMCP] are not tied to Claude: any stdio MCP
+// client, such as a Codex configuration, can run the same relay command.
 //
 // # Failing safe
 //

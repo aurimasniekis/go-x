@@ -1,9 +1,12 @@
 package hooks_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 
@@ -83,4 +86,55 @@ func ExampleSanitizeStopFailure() {
 	f, ok := hooks.SanitizeStopFailure([]byte(`{"hook_event_name":"StopFailure","session_id":"s1","error":"rate_limit"}`))
 	fmt.Println(ok, f.Error)
 	// Output: true rate_limit
+}
+
+// echoMCP is a one-method MCP server for the RelayMCP example.
+type echoMCP struct{}
+
+func (echoMCP) NewMCPSession(context.Context, hooks.MCPSendFunc) (hooks.MCPSessionHandler, error) {
+	return echoMCP{}, nil
+}
+
+func (echoMCP) HandleMCP(context.Context, json.RawMessage) (json.RawMessage, error) {
+	return json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`), nil
+}
+
+// RelayMCP relays for any stdio MCP client, not only Claude Code: a Codex
+// configuration, an editor or a plain script that speaks newline-delimited
+// JSON-RPC on stdin and stdout works the same way. Here the "client" is a
+// string holding one tools/list request.
+func ExampleRelayMCP() {
+	srv := &hooks.Server{}
+	srv.OnMCP("tools", echoMCP{})
+	reg, err := srv.Register("demo")
+	if err != nil {
+		panic(err)
+	}
+	env := hooks.Env{
+		Network: "pipe", Address: "-", Token: reg.Token,
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go srv.ServeConn(context.WithoutCancel(ctx), server)
+			return client, nil
+		},
+	}
+
+	// The client keeps stdin open until it has its answer, as real clients do.
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := hooks.RelayMCP(context.Background(), env, "tools", inR, outW)
+		_ = outW.Close()
+		done <- err
+	}()
+	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n")
+	reply, _ := bufio.NewReader(outR).ReadString('\n')
+	_ = inW.Close()
+	if err := <-done; err != nil {
+		panic(err)
+	}
+	fmt.Print(reply)
+	// Output:
+	// {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}
 }
