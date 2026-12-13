@@ -109,6 +109,33 @@ func TestPeriodicSurvivesErrorsAndPanics(t *testing.T) {
 	}
 }
 
+func TestPeriodicSurvivesPanickingHooks(t *testing.T) {
+	t.Parallel()
+	c := newFakeClock()
+	calls := make(chan int, 8)
+	var n int
+	fn := func(context.Context) error {
+		n++
+		defer func() { calls <- n }()
+		if n == 1 {
+			panic("first")
+		}
+		return errors.New("plain")
+	}
+	stop := runPeriodic(t, c, fn,
+		jobs.OnError(func(string, error) { panic("onerror hook") }),
+		jobs.OnPanic(func(string, any, []byte) { panic("onpanic hook") }),
+	)
+	for want := 1; want <= 3; want++ {
+		c.AwaitTimers(t, 1)
+		c.Advance(time.Minute)
+		if got := recv(t, calls); got != want {
+			t.Fatalf("call %d, want %d", got, want)
+		}
+	}
+	stop()
+}
+
 func TestPeriodicInvalidArguments(t *testing.T) {
 	t.Parallel()
 	ok := func(context.Context) error { return nil }
