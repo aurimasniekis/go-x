@@ -21,6 +21,8 @@ func TestHTTPStatus(t *testing.T) {
 		{apperr.CodePrecondition, http.StatusPreconditionFailed},
 		{apperr.CodePreconditionRequired, http.StatusPreconditionRequired},
 		{apperr.CodeUnauthenticated, http.StatusUnauthorized},
+		{apperr.CodeReauthRequired, http.StatusUnauthorized},
+		{apperr.CodeMFARequired, http.StatusUnauthorized},
 		{apperr.CodeForbidden, http.StatusForbidden},
 		{apperr.CodeRateLimited, http.StatusTooManyRequests},
 		{apperr.CodeUnavailable, http.StatusServiceUnavailable},
@@ -28,7 +30,7 @@ func TestHTTPStatus(t *testing.T) {
 		{apperr.CodeDeadlineExceeded, http.StatusGatewayTimeout},
 		{apperr.CodeInternal, http.StatusInternalServerError},
 		{"", http.StatusInternalServerError},
-		{"reauth_required", http.StatusBadRequest},
+		{"session_expired", http.StatusBadRequest},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.code), func(t *testing.T) {
@@ -84,6 +86,24 @@ func TestCodeForStatus(t *testing.T) {
 
 // TestStatusRoundTrip checks that every built-in code survives a trip to
 // its status and back, except the codes that share a status.
+// TestStatusOwnCodes documents that a custom code equal to a 4xx reason
+// phrase in snake case maps to that status.
+func TestStatusOwnCodes(t *testing.T) {
+	t.Parallel()
+
+	for code, want := range map[apperr.Code]int{"gone": 410, "locked": 423, "payment_required": 402} {
+		if got := apperr.HTTPStatus(code); got != want {
+			t.Errorf("HTTPStatus(%q) = %d, want %d", code, got, want)
+		}
+	}
+	if got := apperr.HTTPStatus(apperr.CodeForStatus(400)); got != 422 {
+		t.Errorf("400 comes back as %d, want 422 as documented", got)
+	}
+	if got := apperr.HTTPStatus(apperr.CodeForStatus(502)); got != 500 {
+		t.Errorf("502 comes back as %d, want 500 as documented", got)
+	}
+}
+
 func TestStatusRoundTrip(t *testing.T) {
 	t.Parallel()
 

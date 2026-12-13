@@ -150,6 +150,9 @@
     "llm/gemini": {
       "component": "llm/gemini"
     },
+    "llm/openairesponses": {
+      "component": "llm/openairesponses"
+    },
     "logger": {
       "component": "logger"
     },

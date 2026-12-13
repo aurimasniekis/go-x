@@ -1,0 +1,34 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "x",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "model": "m",
+  "store": false,
+  "text": {
+    "format": {
+      "name": "response",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ]
+      },
+      "strict": true,
+      "type": "json_schema"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "x",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "model": "m",
+  "reasoning": {
+    "effort": "none"
+  },
+  "store": false
+}
