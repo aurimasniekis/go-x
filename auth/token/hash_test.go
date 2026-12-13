@@ -60,7 +60,7 @@ func TestHMACHasherRedacted(t *testing.T) {
 	var buf bytes.Buffer
 	lg := slog.New(slog.NewTextHandler(&buf, nil))
 	lg.Info("x", "h", h, "k", k)
-	bad := []string{fmt.Sprint(secret), hex.EncodeToString(secret), "Secret:["}
+	bad := []string{"[90 90 90", hex.EncodeToString(secret), "Secret:["}
 	for _, out := range []string{fmt.Sprintf("%v %+v %#v %s", h, h, h, h), fmt.Sprintf("%v %+v %#v", k, k, k), buf.String()} {
 		for _, b := range bad {
 			if strings.Contains(out, b) {
