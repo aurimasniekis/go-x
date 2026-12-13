@@ -48,6 +48,7 @@ type Migrator struct {
 }
 
 type options struct {
+	snapshots   *snapshotConfig
 	table       string
 	placeholder func(n int) string
 	checksums   bool
@@ -87,12 +88,15 @@ func WithChecksums(on bool) Option {
 	return func(o *options) { o.checksums = on }
 }
 
-// WithNow sets the clock that stamps applied_at and times each migration.
-// The default is time.Now; the value is stored in UTC. A nil fn keeps the
-// default.
-func WithNow(fn func() time.Time) Option {
+// WithClock sets the clock that stamps applied_at, times each migration and
+// names snapshots (see WithSnapshots). The default is time.Now; the value
+// is stored in UTC. A nil fn keeps the default.
+func WithClock(fn func() time.Time) Option {
 	return func(o *options) { o.now = fn }
 }
+
+// WithNow is an alias of WithClock, kept for compatibility; use WithClock.
+func WithNow(fn func() time.Time) Option { return WithClock(fn) }
 
 // WithLogger logs each applied migration at Info level, with the
 // attributes version, name and duration. Without a logger (the default)
@@ -144,6 +148,12 @@ func New(migrations []Migration, opts ...Option) (*Migrator, error) {
 	}
 	if o.now == nil {
 		o.now = time.Now
+	}
+	if o.snapshots != nil {
+		if err := o.snapshots.validate(); err != nil {
+			return nil, err
+		}
+		o.beforeApply = o.snapshots.hook(o.now, o.logger, o.beforeApply)
 	}
 	t := o.table
 	return &Migrator{
@@ -393,7 +403,8 @@ type Result struct {
 // When a migration fails, Up stops and returns a *MigrationError; the
 // migrations applied before it stay applied and are listed in the Result.
 // Databases whose DDL is not transactional (MySQL) can be left with part
-// of the failed migration applied. A table of the same name but another
+// of the failed migration applied; the same holds for a NoTransaction
+// migration on any database, and no version is recorded for it. A table of the same name but another
 // shape (for example golang-migrate's schema_migrations) makes Up return
 // the read error and apply nothing; use WithTable to pick another name.
 // Up also stops, with the context's error
@@ -443,6 +454,9 @@ func (m *Migrator) apply(ctx context.Context, db DB, mig *Migration) (Record, er
 	fail := func(err error) (Record, error) {
 		return Record{}, &MigrationError{Version: mig.Version, Name: mig.Name, Err: err}
 	}
+	if mig.NoTransaction {
+		return m.applyNoTx(ctx, db, mig, start)
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fail(fmt.Errorf("begin: %w", err))
@@ -463,12 +477,47 @@ func (m *Migrator) apply(ctx context.Context, db DB, mig *Migration) (Record, er
 	if err := tx.Commit(); err != nil {
 		return fail(fmt.Errorf("commit: %w", err))
 	}
+	m.logApplied(ctx, rec, start)
+	return rec, nil
+}
+
+// applyNoTx runs a NoTransaction migration straight on db and records its
+// version afterwards, so a failure never records a version.
+func (m *Migrator) applyNoTx(ctx context.Context, db DB, mig *Migration, start time.Time) (Record, error) {
+	fail := func(err error) (Record, error) {
+		return Record{}, &MigrationError{Version: mig.Version, Name: mig.Name, Err: err}
+	}
+	if err := m.execSafe(ctx, db, mig.SQL); err != nil {
+		return fail(err)
+	}
+	rec := Record{Version: mig.Version, Name: mig.Name, Checksum: mig.checksum(), AppliedAt: m.now().UTC().Truncate(time.Microsecond)}
+	if _, err := db.ExecContext(ctx, m.insertSQL, rec.Version, rec.Name, rec.Checksum, rec.AppliedAt.UnixMicro()); err != nil {
+		return fail(fmt.Errorf("record version (the migration itself ran and will run again): %w", err))
+	}
+	m.logApplied(ctx, rec, start)
+	return rec, nil
+}
+
+// execSafe runs text on db, turning a panic into an error like runSafe.
+func (m *Migrator) execSafe(ctx context.Context, db DB, text string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%w: %v", errMigrationPanic, r)
+		}
+	}()
+	if _, err := db.ExecContext(ctx, text); err != nil {
+		return fmt.Errorf("exec: %w", err)
+	}
+	return nil
+}
+
+// logApplied logs an applied migration when there is a logger.
+func (m *Migrator) logApplied(ctx context.Context, rec Record, start time.Time) {
 	if m.logger != nil {
 		m.logger.LogAttrs(ctx, slog.LevelInfo, "sqlmigrate: migration applied",
 			slog.Int64("version", rec.Version), slog.String("name", rec.Name),
 			slog.Duration("duration", m.now().Sub(start)))
 	}
-	return rec, nil
 }
 
 // errMigrationPanic prefixes the error made from a panic in a migration.

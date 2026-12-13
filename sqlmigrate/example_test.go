@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"testing/fstest"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -181,4 +183,77 @@ func ExampleLoad() {
 	}
 	fmt.Printf("%d %s %q\n", migs[0].Version, migs[0].Name, migs[0].SQL)
 	// Output: 1 create_users "CREATE TABLE users (id INTEGER PRIMARY KEY);\n\n"
+}
+
+// A migration that cannot run in a transaction, such as VACUUM, is marked
+// with a goose or sqlmigrate annotation. It is not atomic, so keep it safe
+// to repeat.
+func ExampleMigration_noTransaction() {
+	files := fstest.MapFS{
+		"0001_create_users.sql": {Data: []byte("CREATE TABLE users (id INTEGER PRIMARY KEY);")},
+		"0002_compact.sql":      {Data: []byte("-- +sqlmigrate NO TRANSACTION\nVACUUM;\n")},
+	}
+	migs, err := sqlmigrate.Load(files)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	db := memoryDB()
+	defer func() { _ = db.Close() }()
+	m, _ := sqlmigrate.New(migs)
+	res, err := m.Up(context.Background(), db)
+	fmt.Println(migs[1].NoTransaction, res.To, err)
+	// Output: true 2 <nil>
+}
+
+// Adopt a database that goose migrated: the applied versions are recorded
+// once and Up applies only what goose had not.
+func ExampleMigrator_ImportGoose() {
+	db := memoryDB()
+	defer func() { _ = db.Close() }()
+	for _, q := range []string{
+		"CREATE TABLE goose_db_version (id INTEGER PRIMARY KEY AUTOINCREMENT, version_id INTEGER NOT NULL, is_applied INTEGER NOT NULL)",
+		"INSERT INTO goose_db_version (version_id, is_applied) VALUES (0, 1), (1, 1)",
+		"CREATE TABLE users (id INTEGER PRIMARY KEY)",
+	} {
+		if _, err := db.ExecContext(context.Background(), q); err != nil {
+			fmt.Println(err)
+			return
+		}
+	}
+	m, _ := sqlmigrate.New([]sqlmigrate.Migration{
+		{Version: 1, Name: "create_users", SQL: "CREATE TABLE users (id INTEGER PRIMARY KEY);"},
+		{Version: 2, Name: "create_notes", SQL: "CREATE TABLE notes (id INTEGER PRIMARY KEY);"},
+	})
+	imported, err := m.ImportGoose(context.Background(), db, "")
+	fmt.Println("imported:", imported, err)
+	res, err := m.Up(context.Background(), db)
+	fmt.Println("applied:", len(res.Applied), err)
+	// Output:
+	// imported: 1 <nil>
+	// applied: 1 <nil>
+}
+
+// Keep the last two pre-migration snapshots. take writes the copy; for
+// SQLite pass the Snapshot method of the database handle.
+func ExampleWithSnapshots() {
+	dir, _ := os.MkdirTemp("", "snapshots")
+	defer func() { _ = os.RemoveAll(dir) }()
+	take := func(_ context.Context, dst string) error { return os.WriteFile(dst, []byte("copy"), 0o600) }
+	db := memoryDB()
+	defer func() { _ = db.Close() }()
+	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	migs := []sqlmigrate.Migration{
+		{Version: 1, SQL: "CREATE TABLE a (id INTEGER);"},
+		{Version: 2, SQL: "CREATE TABLE b (id INTEGER);"},
+		{Version: 3, SQL: "CREATE TABLE c (id INTEGER);"},
+	}
+	for n := 1; n <= 3; n++ {
+		m, _ := sqlmigrate.New(migs[:n], sqlmigrate.WithSnapshots(dir, 2, take),
+			sqlmigrate.WithClock(func() time.Time { clock = clock.Add(time.Minute); return clock }))
+		_, _ = m.Up(context.Background(), db)
+	}
+	entries, _ := os.ReadDir(dir)
+	fmt.Println(len(entries), "snapshots kept")
+	// Output: 2 snapshots kept
 }

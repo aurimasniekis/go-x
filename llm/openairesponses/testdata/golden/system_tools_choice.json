@@ -1,0 +1,63 @@
+{
+  "input": [
+    {
+      "content": [
+        {
+          "text": "Prefer metric units.",
+          "type": "input_text"
+        }
+      ],
+      "role": "developer",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "Weather?",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "instructions": "Be terse.\n\nBe kind.",
+  "model": "m",
+  "parallel_tool_calls": false,
+  "store": false,
+  "tool_choice": {
+    "name": "get_weather",
+    "type": "function"
+  },
+  "tools": [
+    {
+      "description": "Weather for a city.",
+      "name": "get_weather",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ]
+      },
+      "strict": true,
+      "type": "function"
+    },
+    {
+      "name": "ping",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "strict": false,
+      "type": "function"
+    },
+    {
+      "type": "web_search"
+    }
+  ]
+}

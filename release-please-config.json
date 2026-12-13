@@ -150,6 +150,9 @@
     "llm/jev": {
       "component": "llm/jev"
     },
+    "llm/openairesponses": {
+      "component": "llm/openairesponses"
+    },
     "logger": {
       "component": "logger"
     },

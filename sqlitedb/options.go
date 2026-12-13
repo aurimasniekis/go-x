@@ -94,6 +94,9 @@ type config struct {
 	pragmas          []string
 	observers        []func(TxInfo)
 	now              func() time.Time
+	readObserver     func(query string)
+	commitFault      func(name string) error
+	busyRetry        func(name string, attempt int, err error)
 }
 
 func defaultConfig() config {
@@ -197,12 +200,55 @@ func WithObserver(fn func(TxInfo)) Option {
 	}
 }
 
-// WithNow sets the clock behind [Tx.Now] (default time.Now). The value is
-// converted to UTC and truncated to microseconds.
-func WithNow(now func() time.Time) Option {
+// WithClock sets the clock behind [Tx.Now] and the timestamps of [Health]
+// (default time.Now). Transaction times are converted to UTC and truncated to
+// microseconds.
+func WithClock(now func() time.Time) Option {
 	return func(c *config) {
 		if now != nil {
 			c.now = now
 		}
 	}
+}
+
+// WithNow is an alias of [WithClock], kept for compatibility.
+func WithNow(now func() time.Time) Option { return WithClock(now) }
+
+// WithReadObserver adds a function that receives the SQL text of every
+// statement a read transaction ([DB.ReadTx]) runs through its [Tx], before
+// it runs. It lets a test check which reads a code path does. Statements run
+// directly on [DB.Read] are not reported. It may be given more than once;
+// observers run in order on the goroutine that runs the statement and must be
+// safe for concurrent use.
+func WithReadObserver(fn func(query string)) Option {
+	return func(c *config) {
+		if fn != nil {
+			c.readObserver = chain(c.readObserver, fn)
+		}
+	}
+}
+
+func chain(prev, next func(string)) func(string) {
+	if prev == nil {
+		return next
+	}
+	return func(q string) { prev(q); next(q) }
+}
+
+// WithCommitFault installs a fault seam for tests: fn runs just before each
+// COMMIT of [DB.Tx] and [DB.ReadTx] with the transaction's name, and a non-nil
+// error fails that attempt as if COMMIT had returned it (the error is
+// wrapped, so an error for which [IsBusy] is true makes the attempt retry).
+// Production code should not use it; sqlitetest.CommitFault is the intended
+// entry point.
+func WithCommitFault(fn func(name string) error) Option {
+	return func(c *config) { c.commitFault = fn }
+}
+
+// WithBusyRetry installs a seam for tests: fn runs after an attempt failed
+// with SQLITE_BUSY and was rolled back, before the backoff and the next
+// attempt. attempt is the number of the failed attempt. Production code
+// should not use it; sqlitetest.BusyRetry is the intended entry point.
+func WithBusyRetry(fn func(name string, attempt int, err error)) Option {
+	return func(c *config) { c.busyRetry = fn }
 }

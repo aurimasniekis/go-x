@@ -26,7 +26,7 @@ func TestUpSection(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := upSection(tt.in)
+			got, _, err := upSection(tt.in)
 			if err != nil || got != tt.want {
 				t.Fatalf("upSection(%q) = %q, %v; want %q", tt.in, got, err, tt.want)
 			}
@@ -68,7 +68,7 @@ func FuzzUpSection(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, text string) {
-		body, err := upSection(text)
+		body, _, err := upSection(text)
 		if err != nil {
 			return
 		}
@@ -81,7 +81,7 @@ func FuzzUpSection(f *testing.F) {
 		for line := range strings.Lines(body) {
 			if cmd, ok := gooseCommand(line); ok {
 				switch strings.ToLower(cmd) {
-				case "statementbegin", "statementend":
+				case "statementbegin", "statementend", "no transaction":
 				default:
 					t.Fatalf("body keeps annotation %q", line)
 				}

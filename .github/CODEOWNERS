@@ -34,6 +34,7 @@
 /keyring/ @aurimasniekis
 /llm/core/ @aurimasniekis
 /llm/jev/ @aurimasniekis
+/llm/openairesponses/ @aurimasniekis
 /logger/ @aurimasniekis
 /mcpbridge/ @aurimasniekis
 /mcpserver/ @aurimasniekis

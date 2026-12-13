@@ -52,9 +52,14 @@ secrets.
 
 - Inside a group (`WithGroup`), a record that has context attributes or trace
   IDs rebuilds the handler chain, so those attributes stay at the top level.
-  That costs roughly 1 to 10 µs and about 12 allocations per record (against under 1 µs and no allocation otherwise), and re-runs
-  `With` attributes through the redactor. Without groups, or without context
-  attributes, the cost is at most one allocation. Run `BenchmarkHandle` to measure.
+  Measured: about 0.9 µs and 12 allocations with one `With` attribute, about
+  2.7 µs and 37 allocations with ten, and about 11 µs and 52 allocations with
+  ten plus a redactor, because the `With` attributes run through the redactor
+  and `WithReplaceAttr` again on every record. The chain is not cached:
+  contexts differ per request, so a cache would rarely hit. Without groups,
+  context attributes cost about 1 µs and one allocation; without context
+  attributes, nothing extra. `LogValuer`s passed to `With` are resolved once,
+  when `With` is called, in both paths. Run `BenchmarkHandle` to measure.
 - Context attributes come after the record's own attributes on a flat logger and
   before the `With` attributes inside a group.
 - A context attribute named `error` next to `logger.Err` produces two

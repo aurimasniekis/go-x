@@ -157,6 +157,11 @@
       "description": "Typed client for Jev, TypeSafe AI's System One decision model: state plus Choice, Score and Noul questions in, probabilities, choice, score and confidence out; with a fake server."
     },
     {
+      "name": "llm/openairesponses",
+      "tier": "foundation",
+      "description": "OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming."
+    },
+    {
       "name": "logger",
       "tier": "foundation",
       "description": "slog setup for services: level and format parsing, correlation attributes carried in context, service identity, optional ECS keys."

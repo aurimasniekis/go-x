@@ -1,0 +1,6 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_e1","model":"m","status":"in_progress"}}
+
+event: error
+data: {"type":"error","code":"rate_limit_exceeded","message":"Slow down.","param":null}
+
