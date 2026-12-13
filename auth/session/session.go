@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"maps"
 	"time"
 )
@@ -54,7 +56,8 @@ type Session struct {
 	// rotation, cut to [MaxUserAgentLen] bytes.
 	UserAgent string
 	// Data holds small application values, such as a tenant or a
-	// language. It is not encrypted; never put secrets in it.
+	// language. It is not encrypted; never put secrets in it. LogValue
+	// leaves it out of log output.
 	Data map[string]string
 	// RevokedAt is when the session was revoked, or zero.
 	RevokedAt time.Time
@@ -63,8 +66,43 @@ type Session struct {
 	RevokeReason string
 
 	// csrf is the per-session CSRF secret, set by the manager on
-	// sessions it returned from the store.
+	// sessions it returned from the store. Session.Format and
+	// Session.LogValue never show it.
 	csrf []byte
+}
+
+// plainSession has the fields of [Session] and none of its methods, so
+// formatting it does not call [Session.Format] again.
+type plainSession Session
+
+// Format implements [fmt.Formatter]. It prints like the struct would,
+// except that the CSRF secret is left out, so that "%v", "%+v" and
+// "%#v" never show it.
+func (s Session) Format(f fmt.State, verb rune) {
+	s.csrf = nil
+	_, _ = fmt.Fprintf(f, fmt.FormatString(f, verb), plainSession(s))
+}
+
+// LogValue implements [slog.LogValuer]. It reports every field except
+// the CSRF secret.
+func (s Session) LogValue() slog.Value {
+	attrs := []slog.Attr{
+		slog.String("id", s.ID),
+		slog.String("user_id", s.UserID),
+		slog.String("method", s.Method),
+		slog.String("provider", s.Provider),
+		slog.Time("auth_at", s.AuthAt),
+		slog.Time("mfa_at", s.MFAAt),
+		slog.Bool("limited", s.Limited),
+		slog.Time("created_at", s.CreatedAt),
+		slog.Time("last_seen_at", s.LastSeenAt),
+		slog.Time("expires_at", s.ExpiresAt),
+		slog.String("ip", s.IP),
+		slog.String("user_agent", s.UserAgent),
+		slog.Time("revoked_at", s.RevokedAt),
+		slog.String("revoke_reason", s.RevokeReason),
+	}
+	return slog.GroupValue(attrs...)
 }
 
 // Clone returns a deep copy of s: changing the copy's Data does not
@@ -156,8 +194,10 @@ type Store interface {
 	// [ErrNotFound] when no session has the digest.
 	Revoke(ctx context.Context, digest []byte, reason string, at time.Time) error
 	// RevokeID revokes the session with the given ID if it belongs to
-	// userID, like Revoke. It returns an error wrapping [ErrNotFound]
-	// when userID has no session with that ID.
+	// userID, as Revoke does, except that a session already revoked is
+	// not an error: it keeps its first revocation and RevokeID returns
+	// nil. It returns an error wrapping [ErrNotFound] when userID has no
+	// session with that ID.
 	RevokeID(ctx context.Context, userID, id, reason string, at time.Time) error
 	// RevokeUser revokes every session of userID that is not revoked
 	// yet, except the one whose ID is exceptID (none when empty), and

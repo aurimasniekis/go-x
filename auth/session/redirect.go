@@ -15,9 +15,11 @@ const MaxRedirectLen = 2048
 // result can be used either way.
 //
 // A safe target is a path on the same site: it starts with a single "/"
-// and has no scheme, host, backslash, control character, space,
-// non-ASCII byte, or "." or ".." path segment, also when
-// percent-decoded; it is at most [MaxRedirectLen] bytes. Its path also
+// and has no scheme, host, space, control character, backslash or
+// non-ASCII byte as written. Its percent-decoded path also has no
+// backslash, control character or "." or ".." segment, and does not
+// start with "//". Percent-encoded spaces and UTF-8 ("/a%20b",
+// "/%C3%A9") are accepted. It is at most [MaxRedirectLen] bytes. Its path also
 // does not start with any of the deny prefixes (compared without regard
 // to letter case, on whole segments): pass the sign-in and sign-out
 // paths, such as "/login" and "/logout", so a redirect cannot loop or
