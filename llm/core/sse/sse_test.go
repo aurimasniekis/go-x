@@ -41,7 +41,7 @@ func TestReader(t *testing.T) {
 		{"blank lines between", "\n\ndata: a\n\n\n", []sse.Event{{Data: "a"}}},
 		{"empty data", "data\n\n", []sse.Event{{Data: ""}}},
 		{"truncated event discarded", "data: a\n\ndata: b", []sse.Event{{Data: "a"}}},
-		{"event name only", "event: done\n\n", []sse.Event{{Name: "done"}}},
+		{"event name only is not dispatched", "event: done\n\n", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -82,6 +82,29 @@ func TestReaderLimits(t *testing.T) {
 type errReader struct{}
 
 func (errReader) Read([]byte) (int, error) { return 0, errors.New("boom") }
+
+func TestReaderLimitIsPerEvent(t *testing.T) {
+	t.Parallel()
+	for name, filler := range map[string]string{
+		"comments":    ": keepalive\n\n",
+		"id only":     "id: 1\n\n",
+		"event only":  "event: ping\n\n",
+		"retry only":  "retry: 5\n\n",
+		"blank lines": "\n\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			in := strings.Repeat(filler, 300) + "data: real\n\n"
+			got, err := readAll(t, in, 1024)
+			if err != nil || len(got) != 1 || got[0].Data != "real" || got[0].Name != "" || got[0].Retry != 0 {
+				t.Errorf("got %+v, %v; want one event with data real", got, err)
+			}
+		})
+	}
+	if _, err := readAll(t, "data: "+strings.Repeat("x", 2000)+"\n\n", 1024); !errors.Is(err, sse.ErrEventTooLarge) {
+		t.Errorf("oversize event error = %v, want ErrEventTooLarge", err)
+	}
+}
 
 func TestReaderReadError(t *testing.T) {
 	t.Parallel()

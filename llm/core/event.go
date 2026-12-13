@@ -115,9 +115,30 @@ func Collect(seq iter.Seq2[Event, error]) (*Response, error) {
 				return resp, fail("part_start index %d, want %d", ev.Index, len(resp.Parts))
 			}
 			p := *ev.Part
+			if p.Kind == PartToolCall && p.ToolCall == nil {
+				return resp, fail("tool_call part without a ToolCall")
+			}
+			// Copy every pointer so folding deltas never writes through
+			// to the caller's events or to an earlier response.
 			if p.ToolCall != nil {
 				c := *p.ToolCall
 				p.ToolCall = &c
+			}
+			if p.Reasoning != nil {
+				r := *p.Reasoning
+				p.Reasoning = &r
+			}
+			if p.Sealed != nil {
+				s := *p.Sealed
+				p.Sealed = &s
+			}
+			if p.Media != nil {
+				m := *p.Media
+				p.Media = &m
+			}
+			if p.ToolResult != nil {
+				tr := *p.ToolResult
+				p.ToolResult = &tr
 			}
 			b := &buf{open: true}
 			if p.Kind == PartToolCall && p.ToolCall != nil {

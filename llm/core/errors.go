@@ -193,18 +193,18 @@ func KindForStatus(status int) ErrorKind {
 }
 
 // ParseRetryAfter parses a Retry-After header value, either whole seconds
-// or an HTTP date, relative to now. It returns false when the value is
+// (a non-negative integer, as RFC 9110 defines it) or an HTTP date, relative to now. It returns false when the value is
 // empty, malformed or not in the future.
 func ParseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return 0, false
 	}
-	if secs, err := strconv.ParseFloat(value, 64); err == nil {
-		if secs < 0 || secs > 1e9 {
+	if secs, err := strconv.ParseUint(value, 10, 64); err == nil {
+		if secs > 1e9 {
 			return 0, false
 		}
-		return time.Duration(secs * float64(time.Second)), true
+		return time.Duration(secs) * time.Second, true
 	}
 	t, err := http.ParseTime(value)
 	if err != nil || !t.After(now) {

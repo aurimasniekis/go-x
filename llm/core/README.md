@@ -29,6 +29,9 @@ if errors.Is(err, core.ErrRateLimited) {
     errors.As(err, &ce)
     // wait ce.RetryAfter, or fail over
 }
+if err != nil {
+    return err
+}
 fmt.Println(resp.Text(), resp.Stop)
 
 for ev, err := range provider.Stream(ctx, req) { // streaming
@@ -49,7 +52,10 @@ Cost is exact: `core.Pricing{Input: "3", Output: "15"}.Cost(resp.Usage)` returns
 
 ## Guides
 
-See the guides in the documentation: the data model, streaming and errors, cost and capabilities, and writing an adapter.
+- [Data model](docs/data-model.md)
+- [Errors and streaming](docs/errors-and-streaming.md)
+- [Cost and capabilities](docs/cost-and-capabilities.md)
+- [Writing an adapter](docs/writing-an-adapter.md)
 
 ## Stability
 

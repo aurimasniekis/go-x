@@ -56,7 +56,9 @@ func NewReader(r io.Reader, maxEventSize int) *Reader {
 // Next returns the next event. It returns io.EOF at a clean end of the
 // stream. As the specification requires, an event cut off before its
 // terminating blank line is discarded, so a truncated stream yields no
-// partial event. Comments (lines starting with ":") are skipped. Lines end
+// partial event. As in the specification, a block without a data field is
+// not dispatched (so an "event:" or "retry:" line alone yields nothing).
+// Comments (lines starting with ":") are skipped. Lines end
 // in LF or CRLF; a lone CR is not treated as a line break. Read errors are
 // returned wrapped.
 func (r *Reader) Next() (Event, error) {
@@ -80,8 +82,12 @@ func (r *Reader) Next() (Event, error) {
 			line = bytes.TrimPrefix(line, []byte("\xef\xbb\xbf"))
 		}
 		if len(line) == 0 {
-			if !hasData && ev.Name == "" && ev.Retry == 0 {
-				continue // spurious blank line: nothing to dispatch
+			if !hasData {
+				// Nothing to dispatch (comment, id-only, event-only or
+				// retry-only block): start afresh so the size limit
+				// applies per dispatched event.
+				ev, size = Event{}, 0
+				continue
 			}
 			ev.Data = data.String()
 			ev.ID = r.lastID

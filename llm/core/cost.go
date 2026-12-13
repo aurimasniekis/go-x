@@ -120,10 +120,28 @@ func (r Rate) rat() (*big.Rat, error) {
 		return nil, ErrUnpriced
 	}
 	v, ok := new(big.Rat).SetString(string(r))
-	if !ok || v.Sign() < 0 {
+	if !ok || !isDecimal(string(r)) {
 		return nil, fmt.Errorf("%w: %q", ErrBadRate, string(r))
 	}
 	return v, nil
+}
+
+// isDecimal reports whether s is digits with an optional fraction: no
+// sign, exponent, fraction bar or base prefix.
+func isDecimal(s string) bool {
+	whole, frac, hasDot := strings.Cut(s, ".")
+	digits := func(d string) bool {
+		if d == "" {
+			return false
+		}
+		for i := range len(d) {
+			if d[i] < '0' || d[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	return digits(whole) && (!hasDot || digits(frac))
 }
 
 func roundHalfEven(x *big.Rat) (int64, bool) {

@@ -44,7 +44,9 @@ type Fake struct {
 
 	mu    sync.Mutex
 	steps []Step
-	calls []*core.Request
+	// repeat makes the last remaining step replay forever.
+	repeat bool
+	calls  []*core.Request
 }
 
 // NewFake returns a Fake that will replay steps.
@@ -88,7 +90,9 @@ func (f *Fake) next(req *core.Request) (Step, error) {
 		return Step{}, &core.Error{Kind: core.ErrorKindUpstream, Provider: f.Name(), Err: ErrScriptExhausted}
 	}
 	s := f.steps[0]
-	f.steps = f.steps[1:]
+	if !f.repeat || len(f.steps) > 1 {
+		f.steps = f.steps[1:]
+	}
 	if s.Check != nil {
 		if err := s.Check(req); err != nil {
 			return Step{}, &core.Error{Kind: core.ErrorKindInvalidRequest, Provider: f.Name(), Message: err.Error()}

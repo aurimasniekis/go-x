@@ -66,10 +66,8 @@ func FakeFactory(_ *testing.T, s Scenario) core.Provider { return FakeFor(s) }
 // FakeFor returns a [Fake] that behaves as scenario s says, for any
 // number of calls.
 func FakeFor(s Scenario) *Fake {
-	f := &Fake{}
-	for range 16 {
-		f.Push(stepFor(s, f.Name()))
-	}
+	f := &Fake{repeat: true}
+	f.Push(stepFor(s, f.Name()))
 	return f
 }
 
@@ -195,8 +193,19 @@ func Conformance(t *testing.T, newProvider Factory) {
 			req := conformanceRequest(false)
 			_, err := p.Generate(t.Context(), req)
 			checkFailure(t, "Generate", err, p, fl)
-			_, err = core.Collect(p.Stream(t.Context(), req))
-			checkFailure(t, "Stream", err, p, fl)
+			events := 0
+			var streamErr error
+			for _, err := range p.Stream(t.Context(), req) {
+				if err != nil {
+					streamErr = err
+					break
+				}
+				events++
+			}
+			if events != 0 {
+				t.Errorf("Stream yielded %d events before a failure that precedes any output, want 0", events)
+			}
+			checkFailure(t, "Stream", streamErr, p, fl)
 		})
 	}
 
@@ -240,9 +249,16 @@ func Conformance(t *testing.T, newProvider Factory) {
 
 	run("stop_early", Scenario{Stall: true}, func(t *testing.T, p core.Provider) {
 		t.Helper()
-		for ev, err := range p.Stream(t.Context(), conformanceRequest(false)) {
-			_, _ = ev, err
+		got := 0
+		for _, err := range p.Stream(t.Context(), conformanceRequest(false)) {
+			if err != nil {
+				t.Fatalf("Stream: %v", err)
+			}
+			got++
 			break
+		}
+		if got != 1 {
+			t.Errorf("stream yielded %d events before the early stop, want 1", got)
 		}
 	})
 

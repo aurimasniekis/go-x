@@ -19,6 +19,17 @@ func req() *core.Request {
 	return &core.Request{Model: "m", Messages: []core.Message{core.User("hi")}}
 }
 
+func TestFakeForRepeats(t *testing.T) {
+	t.Parallel()
+	f := coretest.FakeFor(coretest.Scenario{Text: "hi", Stop: core.StopEndTurn})
+	for i := range 40 {
+		resp, err := f.Generate(t.Context(), req())
+		if err != nil || resp.Text() != "hi" {
+			t.Fatalf("call %d: %v %v", i+1, resp, err)
+		}
+	}
+}
+
 func TestFakeScript(t *testing.T) {
 	t.Parallel()
 	boom := &core.Error{Kind: core.ErrorKindOverloaded}

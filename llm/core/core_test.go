@@ -272,7 +272,15 @@ func TestParseRetryAfter(t *testing.T) {
 		ok   bool
 	}{
 		{"7", 7 * time.Second, true},
-		{" 1.5 ", 1500 * time.Millisecond, true},
+		{" 15 ", 15 * time.Second, true},
+		{"1.5", 0, false},
+		{"1e3", 0, false},
+		{"NaN", 0, false},
+		{"nan", 0, false},
+		{"Inf", 0, false},
+		{"-0", 0, false},
+		{"+5", 0, false},
+		{"99999999999999999999", 0, false},
 		{"0", 0, true},
 		{"Fri, 02 Jan 2026 03:04:15 GMT", 10 * time.Second, true},
 		{"Fri, 02 Jan 2026 03:00:00 GMT", 0, false},
@@ -286,6 +294,103 @@ func TestParseRetryAfter(t *testing.T) {
 			t.Errorf("ParseRetryAfter(%q) = %v, %v; want %v, %v", tt.in, got, ok, tt.want, tt.ok)
 		}
 	}
+}
+
+func TestCollectDoesNotAliasEvents(t *testing.T) {
+	t.Parallel()
+	events := []core.Event{
+		{Kind: core.EventStart},
+		{Kind: core.EventPartStart, Index: 0, Part: &core.Part{Kind: core.PartReasoning, Reasoning: &core.ReasoningText{}}},
+		{Kind: core.EventDelta, Index: 0, Delta: "think"},
+		{Kind: core.EventPartStop, Index: 0},
+		{Kind: core.EventPartStart, Index: 1, Part: &core.Part{Kind: core.PartSealed, Sealed: &core.Sealed{}}},
+		{Kind: core.EventDelta, Index: 1, Delta: "sig"},
+		{Kind: core.EventPartStop, Index: 1},
+		{Kind: core.EventStop, Stop: core.StopEndTurn},
+	}
+	r1, err := core.Collect(seq(events, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := core.Collect(seq(events, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range []*core.Response{r1, r2} {
+		if got := r.Parts[0].Reasoning.Text; got != "think" {
+			t.Errorf("response %d reasoning = %q, want %q", i+1, got, "think")
+		}
+		if got := r.Parts[1].Sealed.Data; got != "sig" {
+			t.Errorf("response %d sealed = %q, want %q", i+1, got, "sig")
+		}
+	}
+	if events[1].Part.Reasoning.Text != "" || events[4].Part.Sealed.Data != "" {
+		t.Error("Collect modified its input events")
+	}
+}
+
+func TestCollectToolCallWithoutCall(t *testing.T) {
+	t.Parallel()
+	events := []core.Event{
+		{Kind: core.EventPartStart, Index: 0, Part: &core.Part{Kind: core.PartToolCall}},
+		{Kind: core.EventDelta, Index: 0, Delta: "{}"},
+		{Kind: core.EventStop, Stop: core.StopToolUse},
+	}
+	_, err := core.Collect(seq(events, nil))
+	if !errors.Is(err, core.ErrProtocol) {
+		t.Errorf("error = %v, want core.ErrProtocol", err)
+	}
+}
+
+func FuzzCollect(f *testing.F) {
+	f.Add([]byte{0, 1, 2, 3, 6})
+	f.Add([]byte{0, 1, 2, 2, 3, 4, 5, 6, 1, 2})
+	f.Fuzz(func(t *testing.T, in []byte) {
+		var events []core.Event
+		for i, b := range in {
+			ev := core.Event{Index: int(b>>4) % 3}
+			switch b % 7 {
+			case 0:
+				ev.Kind = core.EventStart
+			case 1:
+				ev.Kind = core.EventPartStart
+				ev.Index = i % 3
+				kinds := []core.PartKind{core.PartText, core.PartReasoning, core.PartSealed, core.PartToolCall}
+				p := core.Part{Kind: kinds[int(b>>4)%len(kinds)]}
+				switch p.Kind {
+				case core.PartReasoning:
+					p.Reasoning = &core.ReasoningText{}
+				case core.PartSealed:
+					p.Sealed = &core.Sealed{}
+				case core.PartToolCall:
+					p.ToolCall = &core.ToolCall{ID: "c", Name: "f"}
+				default:
+				}
+				ev.Part = &p
+			case 2:
+				ev.Kind = core.EventDelta
+				ev.Delta = "{}"
+			case 3:
+				ev.Kind = core.EventPartStop
+			case 4:
+				ev.Kind = core.EventUsage
+				ev.Usage = &core.Usage{}
+			case 5:
+				ev.Kind = core.EventUnknown
+			case 6:
+				ev.Kind = core.EventStop
+				ev.Stop = core.StopEndTurn
+			}
+			events = append(events, ev)
+		}
+		resp, err := core.Collect(seq(events, nil))
+		if resp == nil {
+			t.Fatal("Collect returned a nil response")
+		}
+		if coretest.ValidateEvents(events) == nil && err != nil {
+			t.Errorf("valid sequence rejected: %v", err)
+		}
+	})
 }
 
 func TestScrubAndLosses(t *testing.T) {
@@ -490,6 +595,16 @@ func TestCost(t *testing.T) {
 				t.Errorf("amount = %d, want %d", got.Amount, tt.want)
 			}
 		})
+	}
+}
+
+func TestCostRejectsNonDecimalRates(t *testing.T) {
+	t.Parallel()
+	for _, rate := range []core.Rate{"1/3", "0x10", "1e-3", "-1", "+1", ".5", "5.", "1_0", " 1"} {
+		p := core.Pricing{Currency: "USD", Input: rate, Output: "1"}
+		if _, err := p.Cost(core.Usage{Input: core.Int64(1), Output: core.Int64(1)}); !errors.Is(err, core.ErrBadRate) {
+			t.Errorf("rate %q: error = %v, want core.ErrBadRate", rate, err)
+		}
 	}
 }
 
