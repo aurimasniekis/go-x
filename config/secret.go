@@ -124,16 +124,17 @@ func (l *loader) resolveRef(ref string) (string, error) {
 		return "", newError(ErrInvalidValue, nil, "invalid secret reference: file: needs a path")
 	}
 	// The reference may be a mistyped secret, so no error names the path.
-	data, err := l.read(target)
+	data, err := l.read(target, true)
 	if err != nil {
 		if errors.Is(err, ErrTooLarge) {
 			return "", newError(ErrTooLarge, nil, "secret file is larger than %d bytes", l.max)
 		}
-		cause := err
+		// Only the cause of an *fs.PathError is known not to name the path; any
+		// other error (a custom ReadFile) is left out.
 		if pe, ok := errors.AsType[*fs.PathError](err); ok {
-			cause = pe.Err
+			return "", newError(ErrSecretUnavailable, pe.Err, "cannot read secret file: %v", pe.Err)
 		}
-		return "", newError(ErrSecretUnavailable, cause, "cannot read secret file: %v", cause)
+		return "", newError(ErrSecretUnavailable, nil, "cannot read secret file")
 	}
 	v := strings.TrimRight(string(data), "\r\n")
 	if v == "" {

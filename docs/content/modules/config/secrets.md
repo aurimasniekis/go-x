@@ -53,9 +53,12 @@ Errors about a reference never repeat the path or variable name it holds,
 because a mistyped secret (`APP_PW=file:hunter2`) would end up in logs;
 the problem names the configuration key and the layer instead. Only
 regular files are read: a FIFO, device or directory is refused with
-`ErrSecretUnavailable` rather than blocking. With a custom
-`Options.ReadFile` the function must bound its own reads, since the size
-limit is checked after it returns.
+`ErrSecretUnavailable` rather than blocking. (The configuration and `.env`
+files are not held to this, so `/dev/stdin` or a process substitution works
+as `Options.Path`.) With a custom `Options.ReadFile` the function must bound
+its own reads, since the size limit is checked after it returns; if it
+returns an error that is not an `*fs.PathError`, the secret error leaves its
+text out, as it could contain the path.
 
 A `file:` reference reads any file the process can read. The
 configuration file, the `.env` file and the environment are trusted
