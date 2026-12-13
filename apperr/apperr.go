@@ -31,6 +31,13 @@ const (
 	CodePreconditionRequired Code = "precondition_required"
 	// CodeUnauthenticated means credentials are missing or invalid (401).
 	CodeUnauthenticated Code = "unauthenticated"
+	// CodeReauthRequired means the caller is signed in but must prove a
+	// recent authentication again, such as re-entering a password, before
+	// this action (401).
+	CodeReauthRequired Code = "reauth_required"
+	// CodeMFARequired means the action needs multi-factor authentication
+	// that the caller has not completed (401).
+	CodeMFARequired Code = "mfa_required"
 	// CodeForbidden means the caller is known but not allowed (403).
 	CodeForbidden Code = "forbidden"
 	// CodeRateLimited means the caller sent too many requests (429).
@@ -46,6 +53,44 @@ const (
 	// CodeInternal means an unexpected failure; details belong in the
 	// server log, not in the response (500).
 	CodeInternal Code = "internal_error"
+)
+
+// Sentinel errors, one per built-in code, for matching with [errors.Is]:
+// errors.Is(err, ErrNotFound) is true when err, or an error it wraps, is an
+// [*Error] with [CodeNotFound]; see [Error.Is]. They carry no useful message
+// of their own, so return [New] or [Wrap] errors instead of the sentinels
+// themselves, and never modify them.
+var (
+	// ErrInvalid matches errors with [CodeInvalid].
+	ErrInvalid = &Error{Code: CodeInvalid, Message: "apperr: validation_failed"}
+	// ErrNotFound matches errors with [CodeNotFound].
+	ErrNotFound = &Error{Code: CodeNotFound, Message: "apperr: not_found"}
+	// ErrAlreadyExists matches errors with [CodeAlreadyExists].
+	ErrAlreadyExists = &Error{Code: CodeAlreadyExists, Message: "apperr: already_exists"}
+	// ErrConflict matches errors with [CodeConflict].
+	ErrConflict = &Error{Code: CodeConflict, Message: "apperr: conflict"}
+	// ErrPrecondition matches errors with [CodePrecondition].
+	ErrPrecondition = &Error{Code: CodePrecondition, Message: "apperr: precondition_failed"}
+	// ErrPreconditionRequired matches errors with [CodePreconditionRequired].
+	ErrPreconditionRequired = &Error{Code: CodePreconditionRequired, Message: "apperr: precondition_required"}
+	// ErrUnauthenticated matches errors with [CodeUnauthenticated].
+	ErrUnauthenticated = &Error{Code: CodeUnauthenticated, Message: "apperr: unauthenticated"}
+	// ErrReauthRequired matches errors with [CodeReauthRequired].
+	ErrReauthRequired = &Error{Code: CodeReauthRequired, Message: "apperr: reauth_required"}
+	// ErrMFARequired matches errors with [CodeMFARequired].
+	ErrMFARequired = &Error{Code: CodeMFARequired, Message: "apperr: mfa_required"}
+	// ErrForbidden matches errors with [CodeForbidden].
+	ErrForbidden = &Error{Code: CodeForbidden, Message: "apperr: forbidden"}
+	// ErrRateLimited matches errors with [CodeRateLimited].
+	ErrRateLimited = &Error{Code: CodeRateLimited, Message: "apperr: rate_limited"}
+	// ErrUnavailable matches errors with [CodeUnavailable].
+	ErrUnavailable = &Error{Code: CodeUnavailable, Message: "apperr: unavailable"}
+	// ErrCanceled matches errors with [CodeCanceled].
+	ErrCanceled = &Error{Code: CodeCanceled, Message: "apperr: canceled"}
+	// ErrDeadlineExceeded matches errors with [CodeDeadlineExceeded].
+	ErrDeadlineExceeded = &Error{Code: CodeDeadlineExceeded, Message: "apperr: deadline_exceeded"}
+	// ErrInternal matches errors with [CodeInternal].
+	ErrInternal = &Error{Code: CodeInternal, Message: "apperr: internal_error"}
 )
 
 // FieldError is one problem with one input field.
@@ -114,6 +159,18 @@ func (e *Error) Error() string {
 	default:
 		return msg + ": " + e.Err.Error()
 	}
+}
+
+// Is reports whether target is an [*Error] with a non-empty code equal to
+// e's code, so errors.Is(err, [ErrNotFound]) matches every error with
+// [CodeNotFound] whatever its message, fields or cause. Only the code is
+// compared. [errors.Is] applies Is to each error in the chain, so an
+// [*Error] wrapping a not-found error also matches [ErrNotFound]; use
+// [CodeOf] for the outermost classification. A target without a code
+// matches only itself, which [errors.Is] already checks.
+func (e *Error) Is(target error) bool {
+	t, ok := target.(*Error)
+	return ok && e != nil && t != nil && t.Code != "" && t.Code == e.Code
 }
 
 // Unwrap returns the cause, so [errors.Is] and [errors.As] see through an
