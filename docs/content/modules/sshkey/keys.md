@@ -46,4 +46,7 @@ kept in `HostKey.Marker`. Error messages never include the offending text.
 
 `sshkey.KnownHostLine("git.example.com:2222", pub)` formats
 `[git.example.com]:2222 ssh-ed25519 AAAA...`; port 22 is written without
-brackets.
+brackets. `KnownHostLine` returns an empty string, and `HostKey.Line` does
+too, for a host with whitespace, a comma or a control character, an unknown
+marker or a comment with a line break, so text built from untrusted input
+cannot add known_hosts entries.

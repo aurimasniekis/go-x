@@ -110,7 +110,12 @@ func Fingerprint(authorized string) (string, error) {
 // KnownHostLine formats the known_hosts line that pins pub for addr, which
 // is a host or "host:port" (a non-standard port is written as
 // "[host]:port", as OpenSSH expects). The line has no trailing newline.
-// Hosts are written in plain text, not hashed. It is safe for concurrent use.
+// Hosts are written in plain text, not hashed. It returns the empty string
+// when addr is empty or holds whitespace, a comma or a control character,
+// so a hostile addr cannot add entries. It is safe for concurrent use.
 func KnownHostLine(addr string, pub ssh.PublicKey) string {
+	if !validHost(addr) {
+		return ""
+	}
 	return knownhosts.Line([]string{knownhosts.Normalize(addr)}, pub)
 }

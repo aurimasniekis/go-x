@@ -96,6 +96,51 @@ func TestHostKeyLine(t *testing.T) {
 	}
 }
 
+func TestHostKeyLineRejectsInjection(t *testing.T) {
+	t.Parallel()
+	keys, err := sshkey.ParseKnownHosts(hostLine(t, "ok.example"), sshkey.Limits{})
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("%v, %v", keys, err)
+	}
+	good := keys[0]
+	tests := map[string]func(h *sshkey.HostKey){
+		"newline in host":    func(h *sshkey.HostKey) { h.Hosts = []string{"a.example\nevil.example"} },
+		"space in host":      func(h *sshkey.HostKey) { h.Hosts = []string{"a.example evil.example"} },
+		"comma in host":      func(h *sshkey.HostKey) { h.Hosts = []string{"a,b"} },
+		"empty host":         func(h *sshkey.HostKey) { h.Hosts = []string{""} },
+		"no hosts":           func(h *sshkey.HostKey) { h.Hosts = nil },
+		"newline in comment": func(h *sshkey.HostKey) { h.Comment = "x\nevil.example ssh-ed25519 AAAA" },
+		"bad marker":         func(h *sshkey.HostKey) { h.Marker = "cert-authority\nbad" },
+		"unknown marker":     func(h *sshkey.HostKey) { h.Marker = "other" },
+	}
+	for name, mut := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := good
+			mut(&h)
+			if got := h.Line(); got != "" {
+				t.Errorf("Line() = %q, want empty", got)
+			}
+		})
+	}
+	if good.Line() == "" {
+		t.Error("valid entry formatted as empty")
+	}
+}
+
+func TestKnownHostLineRejectsInjection(t *testing.T) {
+	t.Parallel()
+	keys, err := sshkey.ParseKnownHosts(hostLine(t, "ok.example"), sshkey.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{"a.example\nevil.example", "a b", "a,b", "", "a\tb"} {
+		if got := sshkey.KnownHostLine(addr, keys[0].Key); got != "" {
+			t.Errorf("KnownHostLine(%q) = %q, want empty", addr, got)
+		}
+	}
+}
+
 func FuzzParseKnownHosts(f *testing.F) {
 	p, err := sshkey.Generate("")
 	if err != nil {

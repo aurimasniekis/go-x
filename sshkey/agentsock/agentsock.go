@@ -131,7 +131,10 @@ func Serve(ctx context.Context, signer ssh.Signer, hostKeys []sshkey.HostKey, op
 		return nil, fmt.Errorf("agentsock: listen: %w", err)
 	}
 	a.wg.Go(a.acceptLoop)
-	a.stop = context.AfterFunc(ctx, func() { _ = a.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = a.Close() })
+	a.mu.Lock()
+	a.stop = stop
+	a.mu.Unlock()
 	return a, nil
 }
 
@@ -139,6 +142,12 @@ func (a *Agent) acceptLoop() {
 	for {
 		c, err := a.ln.Accept()
 		if err != nil {
+			a.mu.Lock()
+			closed := a.closed
+			a.mu.Unlock()
+			if !closed && !errors.Is(err, net.ErrClosed) {
+				a.logger.Error("agentsock: accept failed, no longer serving", "err", err)
+			}
 			return
 		}
 		a.mu.Lock()
@@ -171,13 +180,17 @@ func (a *Agent) Socket() string { return a.sock }
 // uses only this agent and the pinned host keys: GIT_SSH_VARIANT=ssh and
 // GIT_SSH_COMMAND, which runs ssh without a configuration file, with
 // IdentityAgent and UserKnownHostsFile pointing into the agent's folder,
-// StrictHostKeyChecking=yes, BatchMode=yes and password authentication off.
-// The returned slice is a fresh copy.
+// IdentityFile replaced by a path that holds no key (so ssh loads none of
+// the default ~/.ssh identities), StrictHostKeyChecking=yes, BatchMode=yes
+// and password authentication off. Paths are quoted for both the shell and
+// ssh, so folders with spaces, quotes or percent signs work. The returned
+// slice is a fresh copy.
 func (a *Agent) Env() []string {
 	cmd := strings.Join([]string{
 		"ssh", "-F", "/dev/null",
-		"-o", "IdentityAgent=" + shellQuote(a.sock),
-		"-o", "UserKnownHostsFile=" + shellQuote(a.known),
+		"-o", sshOpt("IdentityAgent", a.sock),
+		"-o", sshOpt("IdentityFile", filepath.Join(a.dir, "no-identity")),
+		"-o", sshOpt("UserKnownHostsFile", a.known),
 		"-o", "GlobalKnownHostsFile=/dev/null",
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "BatchMode=yes",
@@ -200,17 +213,26 @@ func (a *Agent) Close() error {
 		return nil
 	}
 	a.closed = true
+	stop := a.stop
 	for c := range a.conns {
 		_ = c.Close()
 	}
 	a.mu.Unlock()
-	if a.stop != nil {
-		a.stop()
+	if stop != nil {
+		stop()
 	}
 	_ = a.ln.Close()
 	a.wg.Wait()
 	_ = os.RemoveAll(a.dir)
 	return nil
+}
+
+// sshOpt returns key=value as one shell word whose value ssh reads as a
+// single double-quoted string: backslash and double quote are escaped for
+// ssh and a percent sign is doubled so ssh does not expand it as a token.
+func sshOpt(key, value string) string {
+	v := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(value)
+	return shellQuote(key + `="` + v + `"`)
 }
 
 // shellQuote quotes s for the shell that runs GIT_SSH_COMMAND.
@@ -233,7 +255,8 @@ func (s *signingAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, err
 	return s.SignWithFlags(key, data, 0)
 }
 
-// SignWithFlags signs data with the key; flags choose the RSA hash for RSA keys.
+// SignWithFlags signs data with the key; flags choose the RSA hash for RSA
+// keys (SHA-512, else SHA-256: the SHA-1 ssh-rsa signature is never made).
 func (s *signingAgent) SignWithFlags(key ssh.PublicKey, data []byte, flags agent.SignatureFlags) (*ssh.Signature, error) {
 	if !bytes.Equal(key.Marshal(), s.signer.PublicKey().Marshal()) {
 		return nil, ErrUnknownKey
@@ -244,7 +267,7 @@ func (s *signingAgent) SignWithFlags(key ssh.PublicKey, data []byte, flags agent
 		case alg != ssh.KeyAlgoRSA:
 		case flags&agent.SignatureFlagRsaSha512 != 0:
 			alg = ssh.KeyAlgoRSASHA512
-		case flags&agent.SignatureFlagRsaSha256 != 0:
+		default:
 			alg = ssh.KeyAlgoRSASHA256
 		}
 		sig, err := as.SignWithAlgorithm(rand.Reader, data, alg)

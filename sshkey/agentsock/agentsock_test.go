@@ -3,10 +3,13 @@ package agentsock_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -160,7 +163,7 @@ func TestEnvAndFolder(t *testing.T) {
 	if len(env) != 2 || env[0] != "GIT_SSH_VARIANT=ssh" || !strings.HasPrefix(env[1], "GIT_SSH_COMMAND=ssh -F /dev/null ") {
 		t.Fatalf("Env = %v", env)
 	}
-	for _, want := range []string{"IdentityAgent='" + a.Socket() + "'", "StrictHostKeyChecking=yes", "BatchMode=yes", "GlobalKnownHostsFile=/dev/null", "PasswordAuthentication=no"} {
+	for _, want := range []string{`'IdentityAgent="` + a.Socket() + `"'`, "StrictHostKeyChecking=yes", "BatchMode=yes", "GlobalKnownHostsFile=/dev/null", "PasswordAuthentication=no"} {
 		if !strings.Contains(env[1], want) {
 			t.Errorf("GIT_SSH_COMMAND lacks %q: %s", want, env[1])
 		}
@@ -231,5 +234,113 @@ func TestNilAgentClose(t *testing.T) {
 	var a *agentsock.Agent
 	if err := a.Close(); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestServeCanceledContext(t *testing.T) {
+	t.Parallel()
+	_, signer := sshtest.NewKey(t)
+	keys := hostKeys(t)
+	for range 20 {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		a, err := agentsock.Serve(ctx, signer, keys, agentsock.WithDir(t.TempDir()))
+		if err != nil {
+			continue // listening on a canceled context may fail; that is fine
+		}
+		_ = a.Close()
+	}
+}
+
+func TestSignRSADefaultsToSHA2(t *testing.T) {
+	t.Parallel()
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := agentsock.Serve(t.Context(), signer, hostKeys(t), agentsock.WithDir(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	c := client(t, a)
+	for name, flags := range map[string]agent.SignatureFlags{"none": 0, "sha256": agent.SignatureFlagRsaSha256, "sha512": agent.SignatureFlagRsaSha512} {
+		sig, err := c.SignWithFlags(signer.PublicKey(), []byte("x"), flags)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		want := ssh.KeyAlgoRSASHA256
+		if flags == agent.SignatureFlagRsaSha512 {
+			want = ssh.KeyAlgoRSASHA512
+		}
+		if sig.Format != want {
+			t.Errorf("%s: format = %q, want %q", name, sig.Format, want)
+		}
+	}
+}
+
+// TestEnvThroughSSH feeds GIT_SSH_COMMAND to a shell and asks ssh for its
+// effective configuration, for folders ssh or the shell could misread.
+func TestEnvThroughSSH(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh not installed")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not installed")
+	}
+	for name, sub := range map[string]string{
+		"plain":        "plain",
+		"space":        "sp ace",
+		"single quote": "it's",
+		"double quote": `say "hi"`,
+		"percent":      "50%h",
+		"backslash":    `a\b`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			base := filepath.Join(t.TempDir(), sub)
+			if err := os.MkdirAll(base, 0o700); err != nil {
+				t.Skipf("folder name not supported: %v", err)
+			}
+			_, signer := sshtest.NewKey(t)
+			a, err := agentsock.Serve(t.Context(), signer, hostKeys(t), agentsock.WithDir(base))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = a.Close() })
+			var cmdline string
+			for _, e := range a.Env() {
+				if v, ok := strings.CutPrefix(e, "GIT_SSH_COMMAND="); ok {
+					cmdline = v
+				}
+			}
+			cmd := exec.CommandContext( //nolint:gosec // test runs the env this module built, to see how ssh parses it
+				t.Context(), "sh", "-c", cmdline+" -G example.test")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("ssh -G: %v\n%s", err, out)
+			}
+			cfg := map[string][]string{}
+			for l := range strings.SplitSeq(string(out), "\n") {
+				k, v, _ := strings.Cut(l, " ")
+				cfg[k] = append(cfg[k], v)
+			}
+			if got := cfg["identityagent"]; len(got) != 1 || got[0] != a.Socket() {
+				t.Errorf("identityagent = %q, want %q", got, a.Socket())
+			}
+			if got := cfg["userknownhostsfile"]; len(got) != 1 || filepath.Dir(got[0]) != filepath.Dir(a.Socket()) {
+				t.Errorf("userknownhostsfile = %q, want a file next to the socket", got)
+			}
+			// Only the placeholder under the agent folder; none of ~/.ssh/id_*.
+			// ssh -G prints the identity file before expanding percent tokens.
+			if got := cfg["identityfile"]; len(got) != 1 || filepath.Dir(strings.ReplaceAll(got[0], "%%", "%")) != filepath.Dir(a.Socket()) {
+				t.Errorf("identityfile = %q, want only a path in the agent folder", got)
+			}
+		})
 	}
 }

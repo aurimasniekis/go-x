@@ -36,7 +36,8 @@ func AllowPush() Option { return func(c *config) { c.push = true } }
 // to dir, so "/repo.git" names dir/repo.git. Symbolic links are resolved
 // before the check, and a path that leaves dir (through "..", a link or
 // otherwise) is refused with exit status 128 and a message on the client's
-// stderr. Without Root, any path is served.
+// stderr. A relative dir is made absolute first. Without Root, any path is
+// served, except one that starts with "-".
 func Root(dir string) Option { return func(c *config) { c.root = dir } }
 
 // GitServer starts an SSH git host on 127.0.0.1 and returns its
@@ -52,7 +53,10 @@ func GitServer(tb testing.TB, allow func(ssh.PublicKey) bool, opts ...Option) (a
 		o(&cfg)
 	}
 	if cfg.root != "" {
-		abs, err := filepath.EvalSymlinks(cfg.root)
+		abs, err := filepath.Abs(cfg.root)
+		if err == nil {
+			abs, err = filepath.EvalSymlinks(abs)
+		}
 		if err != nil {
 			tb.Fatalf("sshtest: root %q: %v", cfg.root, err)
 		}
@@ -77,6 +81,7 @@ func GitServer(tb testing.TB, allow func(ssh.PublicKey) bool, opts ...Option) (a
 	if err != nil {
 		tb.Fatal(err)
 	}
+	ctx := tb.Context() // canceled before cleanups run: stops git still running
 	s := &server{cfg: cfg, sc: sc, conns: map[net.Conn]struct{}{}}
 	s.wg.Go(func() {
 		for {
@@ -88,7 +93,7 @@ func GitServer(tb testing.TB, allow func(ssh.PublicKey) bool, opts ...Option) (a
 				_ = c.Close()
 				return
 			}
-			s.wg.Go(func() { s.serve(c) })
+			s.wg.Go(func() { s.serve(ctx, c) })
 		}
 	})
 	tb.Cleanup(func() {
@@ -144,7 +149,7 @@ func (s *server) closeAll() {
 	}
 }
 
-func (s *server) serve(c net.Conn) {
+func (s *server) serve(ctx context.Context, c net.Conn) {
 	defer func() { _ = c.Close() }()
 	conn, chans, reqs, err := ssh.NewServerConn(c, s.sc)
 	if err != nil {
@@ -161,11 +166,11 @@ func (s *server) serve(c net.Conn) {
 		if err != nil {
 			return
 		}
-		s.wg.Go(func() { s.session(ch, creqs) })
+		s.wg.Go(func() { s.session(ctx, ch, creqs) })
 	}
 }
 
-func (s *server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
+func (s *server) session(ctx context.Context, ch ssh.Channel, reqs <-chan *ssh.Request) {
 	defer func() { _ = ch.Close() }()
 	for r := range reqs {
 		if r.Type != "exec" {
@@ -196,7 +201,7 @@ func (s *server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			exit(ch, 128)
 			return
 		}
-		cmd := exec.CommandContext(context.Background(), "git", sub, path)
+		cmd := exec.CommandContext(ctx, "git", sub, "--", path)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = ch, ch, ch.Stderr()
 		code := uint32(0)
 		if err := cmd.Run(); err != nil {
@@ -234,12 +239,15 @@ func unquote(s string) string {
 	return strings.ReplaceAll(s, `'\''`, "'")
 }
 
-// errOutside is returned for a path that leaves the configured root.
+// errEmptyPath is returned for an empty repository path.
 var errEmptyPath = errors.New("empty repository path")
 
 var errUnknownKey = errors.New("unknown key")
 
+// errOutside is returned for a path that leaves the configured root.
 var errOutside = errors.New("path is outside the server root")
+
+var errOption = errors.New("repository path looks like an option")
 
 // resolve returns the path git should serve, applying the root, if any.
 func (s *server) resolve(p string) (string, error) {
@@ -247,6 +255,9 @@ func (s *server) resolve(p string) (string, error) {
 		return "", errEmptyPath
 	}
 	if s.cfg.root == "" {
+		if strings.HasPrefix(p, "-") {
+			return "", errOption
+		}
 		return p, nil
 	}
 	p = filepath.Clean(p)

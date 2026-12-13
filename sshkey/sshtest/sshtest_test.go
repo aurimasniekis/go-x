@@ -266,6 +266,37 @@ func exec1(t *testing.T, addr, known string, signer ssh.Signer, command string) 
 	}
 }
 
+func TestOptionLikePathRefused(t *testing.T) {
+	t.Parallel()
+	_, signer := sshtest.NewKey(t)
+	addr, known := sshtest.GitServer(t, allowOnly(signer.PublicKey()))
+	stderr, status := exec1(t, addr, known, signer, "git-upload-pack '--help'")
+	if status != 128 || !strings.Contains(stderr, "option") {
+		t.Errorf("status = %d, stderr = %q; want 128 and an option message", status, stderr)
+	}
+}
+
+func TestRelativeRoot(t *testing.T) {
+	t.Parallel()
+	need(t, "git", "ssh")
+	root := t.TempDir()
+	inside := bareRepo(t, root)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(wd, root)
+	if err != nil {
+		t.Skipf("no relative path to the temp folder: %v", err)
+	}
+	_, signer := sshtest.NewKey(t)
+	addr, known := sshtest.GitServer(t, allowOnly(signer.PublicKey()), sshtest.Root(rel))
+	env := session(t, signer, known)
+	for _, path := range []string{"/repo.git", inside} {
+		git(t, root, env, "clone", "-q", "ssh://git@"+addr+path, filepath.Join(t.TempDir(), "clone"))
+	}
+}
+
 func TestNewKey(t *testing.T) {
 	t.Parallel()
 	pem, signer := sshtest.NewKey(t)

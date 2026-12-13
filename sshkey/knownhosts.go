@@ -3,6 +3,7 @@ package sshkey
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -55,10 +56,19 @@ type HostKey struct {
 }
 
 // Line formats the entry as a known_hosts line without a trailing newline.
-// A zero HostKey (no key) formats as the empty string.
+// It returns the empty string when the entry cannot be written safely: no
+// key, no hosts, a host pattern that is empty or holds whitespace, a comma
+// or a control character, a marker other than "cert-authority" or
+// "revoked", or a comment with a control character (line breaks included).
+// That keeps text built from untrusted input from adding entries.
 func (h HostKey) Line() string {
-	if h.Key == nil {
+	if h.Key == nil || len(h.Hosts) == 0 || !validMarker(h.Marker) || hasControl(h.Comment) {
 		return ""
+	}
+	for _, p := range h.Hosts {
+		if !validHost(p) {
+			return ""
+		}
 	}
 	var sb strings.Builder
 	if h.Marker != "" {
@@ -72,6 +82,16 @@ func (h HostKey) Line() string {
 	}
 	return sb.String()
 }
+
+func validMarker(m string) bool { return m == "" || m == "cert-authority" || m == "revoked" }
+
+// validHost reports whether s is one non-empty host pattern with no
+// whitespace, comma or control character.
+func validHost(s string) bool {
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || r == ',' })
+}
+
+func hasControl(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) }
 
 // ParseKnownHosts parses known_hosts text, rejecting anything over lim.
 // Empty lines and "#" comments are skipped; every other line must be a

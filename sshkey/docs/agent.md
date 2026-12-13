@@ -25,7 +25,12 @@ cmd.Env = append(os.Environ(), a.Env()...)
 - `Env()` returns `GIT_SSH_VARIANT=ssh` and a `GIT_SSH_COMMAND` that runs ssh
   with `-F /dev/null` (no configuration), `IdentityAgent` set to the socket,
   only your host keys (`StrictHostKeyChecking=yes`, no global known_hosts),
-  `BatchMode=yes` and no password authentication.
+  `BatchMode=yes` and no password authentication. `IdentityFile` points at
+  a path with no key, so ssh does not offer the default `~/.ssh` identities.
+  Folder names with spaces, quotes or `%` are quoted for the shell and ssh.
+- RSA keys sign with SHA-2 (SHA-512 when asked, else SHA-256), never SHA-1.
+- If the accept loop fails for a reason other than `Close`, it logs the
+  error (see `WithLogger`) and stops serving.
 - The agent lists its one key and signs. Add, remove, remove all, lock,
   unlock and extension requests are refused, and the agent protocol cannot
   return a private key.
