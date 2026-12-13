@@ -96,6 +96,11 @@
       "description": "Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks."
     },
     {
+      "name": "spa",
+      "tier": "foundation",
+      "description": "Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces."
+    },
+    {
       "name": "ulid",
       "tier": "foundation",
       "description": "Sortable unique identifiers (ULID) and typed, prefixed IDs."
