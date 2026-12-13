@@ -213,7 +213,8 @@ func (s *Stream) Read(p []byte) (int, error) {
 }
 
 // Write types p into the terminal, as DATA frames of at most 16 MiB.
-// Observers' input is ignored by the core.
+// Observers' input is ignored by the core. Write has no context: it
+// waits while the core is not reading, until Client.Close ends it.
 //
 // Errors: ErrStreamEnded (which also matches io.ErrClosedPipe) once the
 // core ended the stream; ErrClosed after Close; an error wrapping
@@ -300,8 +301,9 @@ func (s *Stream) End() (StreamEnd, bool) {
 }
 
 // Close detaches: it sends CLOSE, and the core discards queued output.
-// The terminal keeps running. Later reads return ErrClosed. Close is
-// idempotent.
+// The terminal keeps running. Later reads return ErrClosed. Close only
+// queues the frame, so it never blocks on a core that stopped reading. It
+// is idempotent.
 func (s *Stream) Close() error {
 	return s.ch.close()
 }

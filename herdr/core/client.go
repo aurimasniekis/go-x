@@ -66,7 +66,6 @@ type Client struct {
 	done      chan struct{}
 	closeOnce sync.Once
 	closeErr  error
-	closeMu   sync.Mutex
 }
 
 // writeReq is one frame queued for the writer goroutine. state is 0 while
@@ -264,9 +263,7 @@ func (c *Client) Close() error {
 		c.closed = true
 		c.mu.Unlock()
 		if err := c.conn.Close(); err != nil {
-			c.closeMu.Lock()
 			c.closeErr = fmt.Errorf("core: close: %w", err)
-			c.closeMu.Unlock()
 		}
 		<-c.done
 		c.bg.Wait()
@@ -274,8 +271,6 @@ func (c *Client) Close() error {
 	if !first {
 		return nil
 	}
-	c.closeMu.Lock()
-	defer c.closeMu.Unlock()
 	return c.closeErr
 }
 
@@ -524,54 +519,59 @@ func (c *Client) call(ctx context.Context, method string, params, result any, op
 		c.mu.Unlock()
 		return nil, fmt.Errorf("core: %s: %w", method, err)
 	}
-	written := req.done
-	for {
-		var r reply
+	// First wait for the write's outcome, then for the reply; a reply may
+	// also arrive before the writer reports.
+	var r reply
+	select {
+	case werr := <-req.done:
+		if werr != nil {
+			c.mu.Lock()
+			delete(c.pending, id)
+			c.mu.Unlock()
+			return nil, fmt.Errorf("core: %s: %w", method, werr)
+		}
 		select {
-		case werr := <-written:
-			written = nil
-			if werr != nil {
-				c.mu.Lock()
-				delete(c.pending, id)
-				c.mu.Unlock()
-				return nil, fmt.Errorf("core: %s: %w", method, werr)
-			}
-			continue
 		case r = <-p.reply:
 		case <-ctx.Done():
-			if req.state.CompareAndSwap(0, 2) {
-				// Never written: nothing to cancel.
-				c.mu.Lock()
-				delete(c.pending, id)
-				c.mu.Unlock()
-			} else {
-				c.abandon(id, p)
-			}
+			c.abandon(id, p)
 			return nil, fmt.Errorf("core: %s: %w", method, ctx.Err())
 		}
-		return c.finish(method, r, result)
+	case r = <-p.reply:
+	case <-ctx.Done():
+		if req.state.CompareAndSwap(0, 2) {
+			// Never written: nothing to cancel, and the frame leaves the
+			// queue so a stalled core cannot make it grow.
+			c.mu.Lock()
+			delete(c.pending, id)
+			if i := slices.Index(c.writeq, req); i >= 0 {
+				c.writeq = slices.Delete(c.writeq, i, i+1)
+			}
+			c.mu.Unlock()
+		} else {
+			c.abandon(id, p)
+		}
+		return nil, fmt.Errorf("core: %s: %w", method, ctx.Err())
 	}
+	return c.finish(method, r, result)
 }
 
 // finish turns a call's reply into its outcome.
 func (c *Client) finish(method string, r reply, result any) (*channel, error) {
-	{
-		if r.err != nil {
-			if e, ok := errors.AsType[*Error](r.err); ok {
-				return nil, e
-			}
-			return nil, fmt.Errorf("core: %s: %w", method, r.err)
+	if r.err != nil {
+		if e, ok := errors.AsType[*Error](r.err); ok {
+			return nil, e
 		}
-		if result != nil {
-			if err := json.Unmarshal(r.result, result); err != nil {
-				if r.ch != nil {
-					r.ch.closeLocal()
-				}
-				return nil, fmt.Errorf("core: %s: %w: %w", method, ErrProtocol, err)
-			}
-		}
-		return r.ch, nil
+		return nil, fmt.Errorf("core: %s: %w", method, r.err)
 	}
+	if result != nil {
+		if err := json.Unmarshal(r.result, result); err != nil {
+			if r.ch != nil {
+				r.ch.closeLocal()
+			}
+			return nil, fmt.Errorf("core: %s: %w: %w", method, ErrProtocol, err)
+		}
+	}
+	return r.ch, nil
 }
 
 // abandon gives up a call whose context ended: the core is asked to

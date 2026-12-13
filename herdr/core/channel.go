@@ -155,7 +155,9 @@ func (ch *channel) credit(n int) {
 	skip := ch.ended || ch.closing
 	ch.mu.Unlock()
 	if !skip {
-		_ = ch.c.writeFrame(ch.id, wire.Credit, wire.U32(uint32(n)))
+		// Queued, not awaited, so Next honors its context even when the
+		// core has stopped reading.
+		ch.c.goWrite(ch.id, wire.Credit, wire.U32(uint32(n)))
 	}
 }
 
@@ -192,7 +194,8 @@ func (ch *channel) close() error {
 	ch.items = nil
 	ch.mu.Unlock()
 	ch.notify()
-	return ch.c.writeFrame(ch.id, wire.Close, nil)
+	ch.c.goWrite(ch.id, wire.Close, nil)
+	return nil
 }
 
 // closeLocal is close from the reader goroutine: the write happens in the
