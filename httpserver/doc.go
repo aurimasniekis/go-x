@@ -24,6 +24,14 @@
 // in-flight requests can finish while the group drains. [Draining] gives
 // long-lived handlers a channel that closes when shutdown starts.
 //
+// # TLS from files
+//
+// [NewCertReloader] loads a certificate and key from files and serves them
+// through [CertReloader.TLSConfig], which goes into [Config.TLS]. Handshakes
+// notice replaced files (by modification time and size) and [CertReloader.Reload]
+// forces a re-read; a pair that fails to load never replaces the certificate
+// in use and the error goes to the logger and error callback.
+//
 // # Zero values and concurrency
 //
 // The zero [Config] and the zero [Group] are ready to use. A Group is safe
