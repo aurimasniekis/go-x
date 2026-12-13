@@ -52,7 +52,11 @@ func calibrate(ctx context.Context, target time.Duration, base Params, now func(
 		}
 	}
 	perPass := max(best/time.Duration(base.Time), 1)
-	passes := int64((target + perPass - 1) / perPass)
+	// Ceiling division written so that target+perPass-1 cannot overflow.
+	passes := int64(target / perPass)
+	if target%perPass != 0 {
+		passes++
+	}
 	passes = min(max(passes, int64(base.Time)), MaxTime)
 	out := base
 	out.Time = uint32(passes) // clamped to base.Time..MaxTime above

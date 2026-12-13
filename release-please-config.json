@@ -63,8 +63,26 @@
   "include-v-in-tag": true,
   "initial-version": "0.1.0",
   "packages": {
+    "apperr": {
+      "component": "apperr"
+    },
+    "auth/otp": {
+      "component": "auth/otp"
+    },
     "auth/password": {
       "component": "auth/password"
+    },
+    "auth/session": {
+      "component": "auth/session"
+    },
+    "auth/token": {
+      "component": "auth/token"
+    },
+    "backoff": {
+      "component": "backoff"
+    },
+    "buildinfo": {
+      "component": "buildinfo"
     },
     "claude/headless": {
       "component": "claude/headless"
@@ -72,17 +90,47 @@
     "claude/settings": {
       "component": "claude/settings"
     },
+    "clock": {
+      "component": "clock"
+    },
+    "health": {
+      "component": "health"
+    },
     "herdr/core": {
       "component": "herdr/core"
     },
     "hostexec": {
       "component": "hostexec"
     },
+    "httpmw": {
+      "component": "httpmw"
+    },
+    "httpserver": {
+      "component": "httpserver"
+    },
+    "keyring": {
+      "component": "keyring"
+    },
     "mcpbridge": {
       "component": "mcpbridge"
     },
+    "mcpserver": {
+      "component": "mcpserver"
+    },
     "netpolicy": {
       "component": "netpolicy"
+    },
+    "ratelimit": {
+      "component": "ratelimit"
+    },
+    "redact": {
+      "component": "redact"
+    },
+    "spa": {
+      "component": "spa"
+    },
+    "telegram": {
+      "component": "telegram"
     },
     "term/recording": {
       "component": "term/recording"

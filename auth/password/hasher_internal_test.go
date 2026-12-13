@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -338,6 +339,7 @@ func TestCalibrate(t *testing.T) {
 		{name: "rounds up", target: 95 * time.Millisecond, base: cheapParams(), perPass: 10 * time.Millisecond, wantTime: 10},
 		{name: "base is a floor", target: time.Millisecond, base: DefaultParams(), perPass: 10 * time.Millisecond, wantTime: 3},
 		{name: "capped", target: time.Hour, base: cheapParams(), perPass: time.Millisecond, wantTime: MaxTime},
+		{name: "target near MaxInt64 does not overflow", target: time.Duration(math.MaxInt64), base: cheapParams(), perPass: 2 * time.Nanosecond, wantTime: MaxTime},
 		{name: "instant hardware", target: time.Second, base: cheapParams(), perPass: 0, wantTime: MaxTime},
 		{name: "invalid base", target: time.Second, base: Params{}, wantErr: ErrInvalidConfig},
 		{name: "zero target", target: 0, base: cheapParams(), wantErr: ErrInvalidConfig},

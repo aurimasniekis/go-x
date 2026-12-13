@@ -1,0 +1,292 @@
+[
+  {
+    "Name": "create_note",
+    "Title": "Create a note",
+    "Description": "Create a note",
+    "Class": 2,
+    "Method": "POST",
+    "Path": "/notes",
+    "Params": [
+      {
+        "Name": "idempotency_key",
+        "In": "header",
+        "Header": "Idempotency-Key"
+      }
+    ],
+    "Body": true,
+    "BodyType": "",
+    "InputSchema": {
+      "type": "object",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/NoteInput",
+          "description": "The note to create."
+        },
+        "idempotency_key": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "$defs": {
+        "NoteInput": {
+          "type": "object",
+          "properties": {
+            "tags": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Tag"
+              }
+            },
+            "text": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "additionalProperties": false
+        },
+        "Tag": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Permission": "notes:write",
+    "OpenWorld": false,
+    "Meta": null
+  },
+  {
+    "Name": "delete_note",
+    "Title": "Delete a note",
+    "Description": "Delete a note",
+    "Class": 3,
+    "Method": "DELETE",
+    "Path": "/notes/{id}",
+    "Params": [
+      {
+        "Name": "id",
+        "In": "path",
+        "Header": ""
+      }
+    ],
+    "Body": false,
+    "BodyType": "",
+    "InputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The note ID."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "Permission": "notes:delete",
+    "OpenWorld": false,
+    "Meta": null
+  },
+  {
+    "Name": "edit_note",
+    "Title": "Change some fields of a note",
+    "Description": "Change some fields of a note",
+    "Class": 2,
+    "Method": "PATCH",
+    "Path": "/notes/{id}",
+    "Params": [
+      {
+        "Name": "id",
+        "In": "path",
+        "Header": ""
+      }
+    ],
+    "Body": true,
+    "BodyType": "application/merge-patch+json",
+    "InputSchema": {
+      "type": "object",
+      "properties": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            }
+          }
+        },
+        "id": {
+          "type": "string",
+          "description": "The note ID."
+        }
+      },
+      "required": [
+        "id",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Permission": "",
+    "OpenWorld": false,
+    "Meta": null
+  },
+  {
+    "Name": "get_note",
+    "Title": "Get a note",
+    "Description": "Get a note",
+    "Class": 1,
+    "Method": "GET",
+    "Path": "/notes/{id}",
+    "Params": [
+      {
+        "Name": "id",
+        "In": "path",
+        "Header": ""
+      }
+    ],
+    "Body": false,
+    "BodyType": "",
+    "InputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The note ID."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "Permission": "notes:read",
+    "OpenWorld": false,
+    "Meta": null
+  },
+  {
+    "Name": "list_notes",
+    "Title": "List notes",
+    "Description": "List notes. Notes newest first, optionally by tag.",
+    "Class": 1,
+    "Method": "GET",
+    "Path": "/notes",
+    "Params": [
+      {
+        "Name": "tag",
+        "In": "query",
+        "Header": ""
+      },
+      {
+        "Name": "limit",
+        "In": "query",
+        "Header": ""
+      }
+    ],
+    "Body": false,
+    "BodyType": "",
+    "InputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "tag": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only notes with all these tags."
+        }
+      },
+      "additionalProperties": false
+    },
+    "Permission": "notes:read",
+    "OpenWorld": false,
+    "Meta": null
+  },
+  {
+    "Name": "update_note",
+    "Title": "Replace a note",
+    "Description": "Replace a note. Send the ETag you read as if_match.",
+    "Class": 2,
+    "Method": "PUT",
+    "Path": "/notes/{id}",
+    "Params": [
+      {
+        "Name": "id",
+        "In": "path",
+        "Header": ""
+      },
+      {
+        "Name": "if_match",
+        "In": "header",
+        "Header": "If-Match"
+      }
+    ],
+    "Body": true,
+    "BodyType": "",
+    "InputSchema": {
+      "type": "object",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/NoteInput"
+        },
+        "id": {
+          "type": "string",
+          "description": "The note ID."
+        },
+        "if_match": {
+          "type": "string"
+        }
+      },
+      "$defs": {
+        "NoteInput": {
+          "type": "object",
+          "properties": {
+            "tags": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Tag"
+              }
+            },
+            "text": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "additionalProperties": false
+        },
+        "Tag": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$"
+        }
+      },
+      "required": [
+        "id",
+        "if_match",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Permission": "notes:write",
+    "OpenWorld": false,
+    "Meta": null
+  }
+]
