@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -68,6 +69,7 @@ func conformanceCases() []conformanceCase {
 		{"mkdirall", testMkdirAll},
 		{"writefile", testWriteFile},
 		{"writefs", testWriteFS},
+		{"writefs hostile names", testWriteFSHostileNames},
 		{"readfile", testReadFile},
 		{"remove", testRemove},
 		{"permission", testPermission},
@@ -181,7 +183,8 @@ func testExitCode(t caseT, w *world, h *hostexec.Host) {
 }
 
 func testNotFound(t caseT, _ *world, h *hostexec.Host) {
-	for _, name := range []string{"hostexec-no-such-program", "/hostexec/no/such/program"} {
+	// Shell builtins and keywords are not programs: no backend finds them.
+	for _, name := range []string{"hostexec-no-such-program", "/hostexec/no/such/program", "cd", "export", "if"} {
 		err := h.Command(name).Run(t.Context())
 		if !errors.Is(err, hostexec.ErrNotFound) {
 			t.Errorf("%s: %v", name, err)
@@ -501,7 +504,37 @@ func testWriteFile(t caseT, w *world, h *hostexec.Host) {
 	}
 }
 
+// hostTarExtractsNested skips the test when the tar on this machine can't
+// extract a nested tree. The fake ssh and container clients run the real
+// scripts under the local tar, and some sandboxes break it (GNU tar needs
+// openat2 for directories below the first level, which seccomp filters can
+// answer with ENOSYS).
+func hostTarExtractsNested(t caseT) {
+	t.Helper()
+	tarBin, err := exec.LookPath("tar")
+	if err != nil {
+		t.Skipf("no tar on this machine: %v", err)
+	}
+	src, dst := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(src, "a", "b"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "a", "b", "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "t.tar")
+	if out, err := exec.CommandContext(t.Context(), tarBin, "-cf", archive, "-C", src, ".").CombinedOutput(); err != nil {
+		t.Skipf("host tar can't create an archive: %v: %s", err, out)
+	}
+	if out, err := exec.CommandContext(t.Context(), tarBin, "-xf", archive, "-C", dst).CombinedOutput(); err != nil {
+		t.Skipf("host tar can't extract nested directories (environment problem, not hostexec): %v: %s", err, out)
+	}
+}
+
 func testWriteFS(t caseT, w *world, h *hostexec.Host) {
+	if h.String() != "local" {
+		hostTarExtractsNested(t)
+	}
 	ctx := t.Context()
 	fsys := fstest.MapFS{
 		"settings.json":         {Data: []byte(`{"a":1}`), Mode: 0o644},
