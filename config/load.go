@@ -38,6 +38,34 @@ type Options struct {
 	// changes the process environment.
 	Dotenv string
 
+	// StrictEnv makes every variable with the prefix that no key uses an
+	// error: a problem wrapping [ErrUnknownKey], naming the variable (never
+	// its value) and its source, in the environment or the .env file. Names
+	// in AllowEnv and names under ExcludeEnvPrefixes are not unknown. It
+	// needs the whole environment, like [Loaded.UnknownEnv]: with LookupEnv
+	// replaced and Environ nil nothing is checked. Without Prefix it has no
+	// effect.
+	StrictEnv bool
+	// AllowEnv lists complete variable names with the prefix that are not
+	// reported as unknown, in [Loaded.UnknownEnv] or by StrictEnv: variables
+	// that belong to the program but not to the configuration, such as
+	// "APP_CONFIG" naming the file. Names are exact and case-sensitive.
+	AllowEnv []string
+	// ExcludeEnvPrefixes lists name prefixes, written in full ("APP_AGENT_"),
+	// whose variables are not reported as unknown either: they belong to
+	// another program sharing Prefix. A variable that a key uses is still
+	// read; exclusion only silences the unknown report.
+	ExcludeEnvPrefixes []string
+
+	// Defaults is a function func() T, with T the type given to [Load], that
+	// returns defaults built in code. Its result is the starting value: a
+	// field's default tag then fills only the fields the result left at their
+	// zero value, so the function wins over tags, and the file, the
+	// environment and flags win over both. Fields the function sets have the
+	// source [LayerDefault]. nil uses default tags only. Any other type makes
+	// Load return an error wrapping [ErrSchema].
+	Defaults any
+
 	// Flags maps dotted keys to raw flag values, in environment syntax. It is
 	// the highest layer. [RegisterFlags] builds it from a [flag.FlagSet].
 	// Secrets cannot be set by flags.
@@ -113,6 +141,13 @@ func Load[T any](opts Options) (*Loaded[T], error) {
 	out := &Loaded[T]{}
 	l := newLoader(&opts, s)
 	root := reflect.ValueOf(&out.Config).Elem()
+	if opts.Defaults != nil {
+		fn, ok := opts.Defaults.(func() T)
+		if !ok || fn == nil {
+			return nil, fmt.Errorf("%w: Options.Defaults must be a non-nil func() %s, got %T", ErrSchema, reflect.TypeFor[T](), opts.Defaults)
+		}
+		out.Config = fn()
+	}
 	l.load(root)
 	if len(l.problems) == 0 {
 		if v, ok := any(&out.Config).(interface{ Validate() error }); ok {
@@ -139,6 +174,7 @@ type loader struct {
 	pending    []secretRef
 	problems   []Problem
 	unknownEnv []string
+	unknownSrc []Source
 	file       string
 	dotenvPath string
 }
@@ -165,9 +201,9 @@ func newLoader(opts *Options, s *schema) *loader {
 func (l *loader) load(root reflect.Value) {
 	for _, f := range l.s.fields {
 		l.sources[f.Key] = Source{Layer: LayerDefault}
-		if f.Default != "" {
+		if fv := root.FieldByIndex(f.index); f.Default != "" && fv.IsZero() {
 			// Checked by buildSchema.
-			_ = setString(root.FieldByIndex(f.index), f.Default)
+			_ = setString(fv, f.Default)
 		}
 	}
 	if l.opts.Dotenv != "" {
@@ -183,6 +219,11 @@ func (l *loader) load(root reflect.Value) {
 			}
 		}
 		l.unknownEnv = l.findUnknownEnv()
+		if l.opts.StrictEnv {
+			for _, u := range l.unknownSrc {
+				l.fail(u, "", newError(ErrUnknownKey, nil, "unknown variable"))
+			}
+		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(l.opts.Flags)) {
 		l.applyFlag(key, l.opts.Flags[key], root)
@@ -379,33 +420,47 @@ func (l *loader) applyFlag(key, raw string, root reflect.Value) {
 	l.sources[key] = src
 }
 
-// findUnknownEnv lists prefixed variables that no key uses.
+// findUnknownEnv lists prefixed variables that no key uses and that are
+// neither allowed nor excluded, and records their sources.
 func (l *loader) findUnknownEnv() []string {
 	environ := l.opts.Environ
 	if environ == nil && l.opts.LookupEnv == nil {
 		environ = os.Environ
 	}
-	seen := map[string]bool{}
-	check := func(name string) {
-		if strings.HasPrefix(name, l.s.prefix) {
-			if _, known := l.s.byEnv[name]; !known {
-				seen[name] = true
+	seen := map[string]Source{}
+	check := func(name string, src Source) {
+		if !strings.HasPrefix(name, l.s.prefix) || slices.Contains(l.opts.AllowEnv, name) {
+			return
+		}
+		if _, known := l.s.byEnv[name]; known {
+			return
+		}
+		for _, p := range l.opts.ExcludeEnvPrefixes {
+			if p != "" && strings.HasPrefix(name, p) {
+				return
 			}
 		}
+		seen[name] = src
+	}
+	for name, v := range l.dotenv {
+		check(name, Source{Layer: LayerDotenv, Name: name, Line: v.Line})
 	}
 	if environ != nil {
+		// The process environment hides a .env variable of the same name.
 		for _, kv := range environ() {
 			name, _, _ := strings.Cut(kv, "=")
-			check(name)
+			check(name, Source{Layer: LayerEnv, Name: name})
 		}
-	}
-	for name := range l.dotenv {
-		check(name)
 	}
 	if len(seen) == 0 {
 		return nil
 	}
-	return slices.Sorted(maps.Keys(seen))
+	names := slices.Sorted(maps.Keys(seen))
+	l.unknownSrc = make([]Source, len(names))
+	for i, n := range names {
+		l.unknownSrc[i] = seen[n]
+	}
+	return names
 }
 
 // validation adds what a Validate method returned.

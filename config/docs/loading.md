@@ -121,9 +121,58 @@ The text forms are `default`, `file config.yaml:12`, `env APP_HTTP_ADDR`,
 through its `_FILE` variable names that variable.
 
 `Loaded.UnknownEnv` lists variables with the prefix that no key uses,
-usually typos. Load only reports them; log a warning or fail, as suits the
-service. The list needs the whole environment: Load reads `os.Environ`, or
+usually typos. Load only reports them, unless you
+turn on strict mode (below); log a warning or fail, as suits the service. The
+list needs the whole environment: Load reads `os.Environ`, or
 `Options.Environ` when `LookupEnv` is replaced.
+
+## Code defaults
+
+`Options.Defaults` takes a `func() T` that builds defaults in code, for
+values a tag cannot express:
+
+```go
+loaded, err := config.Load[Config](config.Options{
+    Defaults: func() Config { return DefaultConfig() },
+    Path:     "config.yaml",
+    Prefix:   "APP",
+})
+```
+
+The function's result is the starting value. A `default` tag then fills only
+the fields the result left at their zero value, so code beats tags, and the
+file, the environment and flags beat both. Fields the function set report
+the source `default`. A value of any other type makes Load return an error
+wrapping `ErrSchema`.
+
+## Strict environment
+
+By default unknown prefixed variables are only listed in `UnknownEnv`. Set
+`Options.StrictEnv` to make each one an error that wraps `ErrUnknownKey`
+and names the variable (never its value) and where it was found, the
+environment or the .env file:
+
+```go
+config.Options{
+    Prefix:             "APP",
+    StrictEnv:          true,
+    AllowEnv:           []string{"APP_CONFIG"}, // exact names the program uses itself
+    ExcludeEnvPrefixes: []string{"APP_AGENT_"}, // another program's variables
+}
+```
+
+`AllowEnv` and `ExcludeEnvPrefixes` (full prefixes, an empty one is
+ignored) apply to `UnknownEnv` too. A variable that a key uses is always
+read, whatever the exclusions. Strict mode needs the whole environment, as
+`UnknownEnv` does, and without `Prefix` it does nothing.
+
+## List values
+
+A slice field's variable, flag or default tag is a comma-separated list:
+items are trimmed of surrounding white space, empty items are dropped
+(`"a,,b, ,"` is `[a b]`), and an empty or all-separator value is an empty
+list. There is no escape for a comma inside an item; set such values in the
+YAML file. Maps are `k=v,k2=v2` with the same trimming.
 
 ## Errors
 

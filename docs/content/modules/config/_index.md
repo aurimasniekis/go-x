@@ -83,11 +83,16 @@ db:
 - **Strict YAML**: unknown keys, duplicate keys, wrong types, a second
   document and files over 1 MiB (`Options.MaxFileSize`) are errors.
   Anchors, aliases and merge keys work; expansion is bounded.
+- **Code defaults**: `Options.Defaults` (a `func() T`) is the base value;
+  `default` tags fill only its zero fields.
+- **Strict environment**: `StrictEnv` turns unknown prefixed variables into
+  `ErrUnknownKey` problems; `AllowEnv` names exceptions and
+  `ExcludeEnvPrefixes` ignores another program's variables.
 - **Environment names**: the prefix plus the dotted key upper-cased, dots
   and dashes as underscores (`http.max_body` under `APP` is
   `APP_HTTP_MAX_BODY`). An `env:"NAME"` tag renames the part after the
-  prefix, `env:"-"` removes the variable. Lists are comma-separated, maps
-  `k=v,k2=v2`.
+  prefix, `env:"-"` removes the variable. Lists are comma-separated (items trimmed,
+  empty items dropped), maps `k=v,k2=v2`.
 - **Secrets**: a `Secret` prints as `[REDACTED]` through every `fmt`
   verb, `slog`, JSON and YAML. It is set from `NAME`, `NAME_FILE`, or a
   reference `file:<path>` / `env:<NAME>`; the YAML file accepts only
