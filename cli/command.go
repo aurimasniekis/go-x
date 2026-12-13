@@ -28,7 +28,7 @@ type Command struct {
 // argument, passing it the remaining arguments. With no argument, or an
 // unknown one, it returns an error wrapping [ErrUsage] that lists the
 // commands. "help", "-h" and "--help" print the list to stdout and return
-// nil. Dispatch panics on an empty or duplicate name, or a nil Run.
+// nil; the argument after "help" is ignored. Dispatch panics on an empty or duplicate name, or a nil Run.
 func Dispatch(commands ...Command) Func {
 	cmds := slices.Clone(commands)
 	seen := map[string]bool{}
@@ -40,7 +40,7 @@ func Dispatch(commands ...Command) Func {
 	}
 	return func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if len(args) == 0 {
-			return fmt.Errorf("%w: missing command\n%s", ErrUsage, listing(cmds))
+			return fmt.Errorf("%w: missing command\n%s", ErrUsage, strings.TrimSuffix(listing(cmds), "\n"))
 		}
 		switch args[0] {
 		case "help", "-h", "--help":
@@ -54,7 +54,7 @@ func Dispatch(commands ...Command) Func {
 				return c.Run(ctx, args[1:], stdout, stderr)
 			}
 		}
-		return fmt.Errorf("%w: unknown command %q\n%s", ErrUsage, args[0], listing(cmds))
+		return fmt.Errorf("%w: unknown command %q\n%s", ErrUsage, args[0], strings.TrimSuffix(listing(cmds), "\n"))
 	}
 }
 
@@ -126,6 +126,10 @@ func HealthcheckCommand(defaultURL string) Command {
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		_, _ = fmt.Fprintf(stderr, "Usage: %s [flags]\n", name)
+		fs.PrintDefaults()
+	}
 	return fs
 }
 
@@ -140,7 +144,8 @@ func parse(fs *flag.FlagSet, args []string, maxArgs int) error {
 }
 
 // flagResult turns a flag parse outcome into a command result: -h is
-// success, a parse failure (already printed by flag) is a quiet usage exit.
+// success, a parse failure (already printed by flag) is a usage exit that
+// is not printed again.
 func flagResult(err error) error {
 	switch {
 	case errors.Is(err, flag.ErrHelp):
@@ -148,5 +153,5 @@ func flagResult(err error) error {
 	case errors.Is(err, ErrUsage):
 		return err
 	}
-	return &ExitError{Code: ExitUsage, Err: nil}
+	return &ExitError{Code: ExitUsage, Err: reported{}}
 }

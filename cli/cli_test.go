@@ -78,6 +78,9 @@ func TestExecute(t *testing.T) {
 		{"quiet exit", nil, func(context.Context, []string, io.Writer, io.Writer) error {
 			return &cli.ExitError{Code: 5}
 		}, 5, "", ""},
+		{"wrapped quiet exit prints context", nil, func(context.Context, []string, io.Writer, io.Writer) error {
+			return fmt.Errorf("loading config: %w", &cli.ExitError{Code: 3})
+		}, 3, "", "loading config: exit status 3\n"},
 		{"nil option", []cli.Option{nil, cli.WithSignals()}, func(context.Context, []string, io.Writer, io.Writer) error {
 			return nil
 		}, 0, "", ""},
@@ -281,5 +284,54 @@ func TestHealthcheckHelp(t *testing.T) {
 	}
 	if !strings.Contains(errb.String(), "-timeout") {
 		t.Errorf("usage = %q", errb.String())
+	}
+}
+
+func TestExecuteCanceledIsQuiet(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var errb bytes.Buffer
+	code := cli.Execute(ctx, func(ctx context.Context, _ []string, _, _ io.Writer) error {
+		return fmt.Errorf("stopping: %w", ctx.Err())
+	}, nil, io.Discard, &errb, cli.WithName("app"))
+	if code != cli.ExitInterrupted || errb.Len() != 0 {
+		t.Errorf("code = %d, stderr = %q; want %d and no output", code, errb.String(), cli.ExitInterrupted)
+	}
+	// A canceled error while the context is live is a real failure.
+	code = cli.Execute(t.Context(), func(context.Context, []string, io.Writer, io.Writer) error {
+		return context.Canceled
+	}, nil, io.Discard, &errb)
+	if code != cli.ExitInterrupted || errb.Len() == 0 {
+		t.Errorf("live ctx: code = %d, stderr = %q; want message", code, errb.String())
+	}
+}
+
+func TestUsageErrorOutput(t *testing.T) {
+	t.Parallel()
+	var errb bytes.Buffer
+	run := cli.Dispatch(cli.VersionCommand(buildinfo.Info{}))
+	if code := cli.Execute(t.Context(), run, []string{"nope"}, io.Discard, &errb); code != 2 {
+		t.Fatalf("code = %d", code)
+	}
+	if got := errb.String(); strings.HasSuffix(got, "\n\n") || !strings.HasSuffix(got, "\n") {
+		t.Errorf("stderr = %q, want one trailing newline", got)
+	}
+
+	// A flag parse error is a usage error that is not printed twice.
+	errb.Reset()
+	err := cli.VersionCommand(buildinfo.Info{}).Run(t.Context(), []string{"-nope"}, io.Discard, &errb)
+	if !errors.Is(err, cli.ErrUsage) || cli.ExitCode(err) != 2 {
+		t.Errorf("err = %v, want ErrUsage with code 2", err)
+	}
+	if !strings.Contains(errb.String(), "Usage: version [flags]") {
+		t.Errorf("stderr = %q, want usage header", errb.String())
+	}
+	errb.Reset()
+	if code := cli.Execute(t.Context(), run, []string{"version", "-nope"}, io.Discard, &errb); code != 2 {
+		t.Fatalf("code = %d", code)
+	}
+	if strings.Count(errb.String(), "flag provided but not defined") != 1 || strings.Contains(errb.String(), "usage error") {
+		t.Errorf("stderr = %q, want the flag message once", errb.String())
 	}
 }

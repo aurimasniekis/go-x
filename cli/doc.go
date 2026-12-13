@@ -14,8 +14,10 @@
 //
 // [Main] cancels the context on SIGINT or SIGTERM, prints the returned
 // error to stderr and exits with [ExitCode] of it: 0 for nil, the code of
-// an [ExitError], 2 for [ErrUsage], 130 for a canceled context and 1
-// otherwise. [Execute] does the same without os.Exit, with explicit
+// an [ExitError], 2 for [ErrUsage], 130 for a canceled context (128 plus
+// the signal number when a signal caused it, so 143 for SIGTERM) and 1
+// otherwise. After the first signal the default behavior returns, so a
+// second signal ends a hung shutdown. [Execute] does the same without os.Exit, with explicit
 // streams and context, for tests.
 //
 // A [Func] is the shape of a program body and of every command. Use
