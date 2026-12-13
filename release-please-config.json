@@ -96,6 +96,9 @@
     "claude/settings": {
       "component": "claude/settings"
     },
+    "claude/transcript": {
+      "component": "claude/transcript"
+    },
     "clock": {
       "component": "clock"
     },
