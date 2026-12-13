@@ -1,0 +1,55 @@
+{
+  "model": "claude-test",
+  "max_tokens": 8192,
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "image",
+          "source": {
+            "type": "base64",
+            "media_type": "image/png",
+            "data": "cG5nLWJ5dGVz"
+          }
+        },
+        {
+          "type": "image",
+          "source": {
+            "type": "url",
+            "url": "https://example.com/cat.png"
+          }
+        },
+        {
+          "type": "document",
+          "source": {
+            "type": "base64",
+            "media_type": "application/pdf",
+            "data": "JVBERi0xLjc="
+          },
+          "title": "Spec"
+        },
+        {
+          "type": "document",
+          "source": {
+            "type": "text",
+            "media_type": "text/plain",
+            "data": "plain notes"
+          },
+          "title": "Notes"
+        },
+        {
+          "type": "document",
+          "source": {
+            "type": "file",
+            "file_id": "file_123"
+          }
+        },
+        {
+          "type": "text",
+          "text": "Describe them."
+        }
+      ]
+    }
+  ]
+}

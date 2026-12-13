@@ -1,0 +1,17 @@
+{
+  "id": "msg_01Fixture",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-test",
+  "content": [
+    {"type": "thinking", "thinking": "The user wants the weather.", "signature": "EqoBsignature"},
+    {"type": "redacted_thinking", "data": "EmwKAhgBredacted"},
+    {"type": "text", "text": "Let me check.", "citations": [{"type": "char_location", "cited_text": "x", "document_index": 0}]},
+    {"type": "server_tool_use", "id": "srvtoolu_01", "name": "web_search", "input": {"query": "paris weather"}},
+    {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_01", "content": [{"type": "web_search_result", "url": "https://example.com", "title": "Paris", "encrypted_content": "enc"}]},
+    {"type": "tool_use", "id": "toolu_01", "name": "get_weather", "input": {"city": "Paris"}}
+  ],
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "usage": {"input_tokens": 100, "cache_creation_input_tokens": 20, "cache_read_input_tokens": 30, "output_tokens": 45, "service_tier": "standard"}
+}

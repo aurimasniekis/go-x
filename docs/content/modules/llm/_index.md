@@ -6,4 +6,5 @@ summary: "Modules under llm/."
 
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
+| [llm/anthropic](anthropic/_index.md) | foundation | Anthropic Messages API adapter for llm/core: generate and stream replies, tools, thinking, prompt caching, model listing and classified errors, over raw HTTP. |
 | [llm/core](core/_index.md) | foundation | Provider-neutral LLM vocabulary: request, message, part, tool, response and stream types, the Provider interface, Collect, Requirements, exact cost, an SSE reader and a fake provider with a conformance suite. |

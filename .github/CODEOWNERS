@@ -32,6 +32,7 @@
 /httpserver/ @aurimasniekis
 /jobs/ @aurimasniekis
 /keyring/ @aurimasniekis
+/llm/anthropic/ @aurimasniekis
 /llm/core/ @aurimasniekis
 /logger/ @aurimasniekis
 /mcpbridge/ @aurimasniekis

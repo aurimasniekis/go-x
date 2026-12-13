@@ -78,10 +78,10 @@
     {
       "name": "claude/interactive",
       "tier": "feature",
+      "description": "Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals.",
       "allow": [
         "term/recording"
-      ],
-      "description": "Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals."
+      ]
     },
     {
       "name": "claude/settings",
@@ -145,6 +145,11 @@
       "name": "keyring",
       "tier": "foundation",
       "description": "Versioned AES-256-GCM sealing and HMAC keys separated by purpose: data keys wrapped by a key-encryption key, rotation, retirement and resealing over a pluggable key store."
+    },
+    {
+      "name": "llm/anthropic",
+      "tier": "foundation",
+      "description": "Anthropic Messages API adapter for llm/core: generate and stream replies, tools, thinking, prompt caching, model listing and classified errors, over raw HTTP."
     },
     {
       "name": "llm/core",

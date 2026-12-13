@@ -144,6 +144,9 @@
     "keyring": {
       "component": "keyring"
     },
+    "llm/anthropic": {
+      "component": "llm/anthropic"
+    },
     "llm/core": {
       "component": "llm/core"
     },
