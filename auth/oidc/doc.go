@@ -35,8 +35,9 @@
 // key from the provider's key set (fetched again for an unknown key, but
 // at most every ten seconds), with matching iss, aud, azp, nonce (compared
 // in constant time), exp, iat, nbf (within at most 60 seconds of skew) and
-// at_hash. Re-authentication ([StartInput.Reauth]) additionally requires a
-// fresh auth_time and an acceptable acr.
+// at_hash. When [Provider.ACRValues] is set every flow requires an acceptable
+// acr; re-authentication ([StartInput.Reauth]) additionally requires a fresh
+// auth_time.
 //
 // # Zero values and concurrency
 //

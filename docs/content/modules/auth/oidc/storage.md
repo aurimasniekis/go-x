@@ -44,7 +44,24 @@ namespace, a purpose label and the value, or HMAC-SHA-256 with
 is stored as it is, which is acceptable only for an in-memory store. The
 in-memory store is bounded: it holds 10000 flows by default (`WithMemoryStoreLimit`),
 sweeps expired ones at most once a minute and returns `ErrStoreFull` beyond
-the limit.
+the limit. Call `MemoryStore.Purge(now)` from a periodic job to drop expired
+flows without waiting for the next `Put`; with a database store, delete rows
+past `ExpiresAt` the same way.
+
+### The limit is global
+
+`Client.Start` needs no session, so anyone can park flows. A limiter keyed per
+/64 does not protect the global limit: with a bucket of 5/s and burst 20, 500
+addresses of one /48 (65536 /64s are available there) park 10000 flows and
+every sign-in then fails with `ErrStoreFull` for up to the flow TTL (5 minutes
+by default), repeatedly. Mitigate it in the handler that calls `Start`:
+
+- key the limiter by a wider prefix, `ratelimit.IPKeyMask(ip, 24, 48)`, so one
+  /48 gets one burst;
+- add a ceiling over all sources (`ratelimit.WithCeiling`) sized well below
+  the store limit;
+- size `WithMemoryStoreLimit` for the peak of real sign-ins plus that ceiling,
+  and run `Purge` periodically.
 
 ## Sealing the verifier
 

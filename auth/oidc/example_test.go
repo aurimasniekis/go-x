@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
+	"time"
 
 	"github.com/aurimasniekis/go-x/auth/oidc"
 	"github.com/aurimasniekis/go-x/auth/oidc/oidctest"
@@ -107,6 +109,45 @@ func ExampleClient_Callback_rejection() {
 	_, err = client.Callback(ctx, provider, idp.Follow(ctx, start))
 	fmt.Println(errors.Is(err, oidc.ErrTokenValidation))
 	// Output: true
+}
+
+// Build the RP-initiated logout redirect for a provider that advertises an
+// end session endpoint.
+func ExampleClient_LogoutURL() {
+	tb := &exampleTB{}
+	defer tb.Close()
+	ctx := context.Background()
+	idp := oidctest.New(tb)
+	client := oidc.NewClient(oidc.NewMemoryStore(), oidc.WithNetPolicy(idp.NetPolicy()))
+	provider := idp.Provider("corp")
+
+	u, err := client.LogoutURL(ctx, provider, "id-token-hint", "https://app.example/bye")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	pu, err := url.Parse(u)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	q := pu.Query()
+	fmt.Println(pu.Path, q.Get("id_token_hint"), q.Get("post_logout_redirect_uri"))
+	// Output: /logout id-token-hint https://app.example/bye
+}
+
+// A MemoryStore is bounded; call Purge from a periodic job to free the slots
+// of flows that expired without a callback.
+func ExampleMemoryStore_Purge() {
+	store := oidc.NewMemoryStore(oidc.WithMemoryStoreLimit(100))
+	start := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	_ = store.Put(context.Background(), oidc.FlowState{
+		StateDigest: []byte("abandoned"),
+		StartedAt:   start,
+		ExpiresAt:   start.Add(5 * time.Minute),
+	})
+	fmt.Println(store.Purge(start.Add(10*time.Minute)), store.Len())
+	// Output: 1 0
 }
 
 // exampleTB lets examples, which have no *testing.T, start an oidctest.IDP.
