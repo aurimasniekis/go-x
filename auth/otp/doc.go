@@ -28,7 +28,8 @@
 // randomness each, such as "7k3m-q9xd-2fha-8wzn". Store only their
 // digests, computed over [NormalizeRecovery] of each code by a keyed
 // digest such as [RecoveryHMAC], and check a typed code with
-// [MatchRecovery].
+// [MatchRecovery], or [MatchRecoveryAny] when stored digests may sit under
+// several rotated keys.
 //
 // # Security properties
 //

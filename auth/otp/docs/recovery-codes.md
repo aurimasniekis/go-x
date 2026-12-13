@@ -59,6 +59,9 @@ regenerated them, or store a key version next to each digest. Any
 function `func(norm string) []byte` works as a digest if you need another
 scheme.
 
+To accept codes stored under several keys at once, see "Rotate the key"
+below.
+
 ## Redeem
 
 ```go
@@ -85,6 +88,36 @@ compares it with every stored digest in constant time without stopping
 early. Nil or empty entries never match, so you can also pass blanked
 slots for used codes. Input that normalizes to nothing or to more than
 64 characters is rejected without calling the digest.
+
+## Rotate the key
+
+`MatchRecoveryAny` matches a code against digests made with several keys,
+so rotating the key does not invalidate codes users have not used yet.
+List the digest functions with the current key first:
+
+```go
+digests := []func(string) []byte{
+    otp.RecoveryHMAC(currentKey, user.ID),
+    otp.RecoveryHMAC(previousKey, user.ID),
+}
+
+i, key, ok := otp.MatchRecoveryAny(digests, typed, stored)
+if !ok {
+    return errInvalidCode
+}
+
+// key is the index in digests of the matching key. After marking the code
+// used, you can store it again under digests[0] if you want to keep it
+// (key > 0 means it was stored under an older key).
+```
+
+It normalizes the input once and compares every digest with every stored
+entry in constant time without stopping early, so timing does not reveal
+which key matched. If a code matches under several keys, the lowest key
+index wins. Nil functions and functions returning an empty digest are
+skipped. A code stored under an older key is still single-use: mark it used
+as for `MatchRecovery`. Once no entry matches under an old key, drop that
+key from the list.
 
 After a recovery code is used, tell the user how many remain and suggest
 enrolling a new authenticator.
