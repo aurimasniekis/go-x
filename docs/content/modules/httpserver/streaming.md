@@ -56,6 +56,17 @@ starts shutting down. Select on it next to `r.Context().Done()`, send a
 last event (clients that support it reconnect elsewhere), and return. The
 group then finishes shutting down without waiting for the timeout.
 
+## Hijacked connections and WebSockets
+
+`http.Server.Shutdown` does not track hijacked connections, which includes
+WebSockets: once a handler hijacks the connection, the server neither waits
+for it nor closes it, and `ShutdownTimeout` does not apply. The request
+context is not canceled on hijack either. Select on `Draining` in the
+connection's loop and close it yourself, or register a hook with
+`srv.RegisterOnShutdown`, which `Shutdown` calls in its own goroutine as
+shutdown begins, to close hijacked connections you track. The hook runs
+for each server of the group, also when only one of them is shut down.
+
 Outside a `Group` (a server run directly, or a handler under
 `httptest`), `Draining` returns a nil channel, which never fires, so the
 same handler works unchanged.

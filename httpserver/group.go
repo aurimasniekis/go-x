@@ -58,7 +58,7 @@ func (e *ServerError) Unwrap() error { return e.Err }
 // taken port), then call [Group.Run] once.
 //
 // A Group is safe for concurrent use; it must not be copied after first
-// use. Run changes the BaseContext of every server it runs.
+// use. Run wraps the BaseContext of every server it runs (see [Group.Run]).
 type Group struct {
 	// ShutdownTimeout bounds graceful shutdown: how long Run waits for
 	// in-flight requests to finish before it cancels their contexts and
@@ -95,7 +95,9 @@ func (g *Group) Add(name string, srv *http.Server) {
 // AddListener registers srv under name to serve on ln, a listener the caller
 // has already bound (for example one inherited through socket activation, or
 // one built on [net.Pipe] in tests). srv.Addr is not used. The group closes
-// ln when the server stops.
+// ln when the server stops, or when Run fails to start; until Run has been
+// called the group never closes ln, so a caller that abandons the group
+// before running it must close ln itself.
 //
 // AddListener panics under the same conditions as [Group.Add], and if ln is
 // nil.
@@ -201,10 +203,14 @@ func (g *Group) Addr(name string) net.Addr {
 //  3. If that time runs out, the request contexts are canceled and the
 //     remaining connections closed.
 //
-// Request contexts derive from the server's BaseContext, which Run sets to
-// a context that keeps ctx's values but is canceled only in step 3 or when
+// Request contexts derive from the server's BaseContext. Run sets it to a
+// context that keeps ctx's values but is canceled only in step 3 or when
 // Run returns, so a canceled ctx does not abort requests that are still
-// draining.
+// draining. If a server already has a BaseContext, Run composes with it
+// instead of replacing it: request contexts derive from the context it
+// returns, additionally see ctx's values (its own values win) and the
+// [Draining] channel, and are canceled in step 3 or when Run returns, as
+// well as whenever the server's own context ends.
 //
 // Run returns nil after a clean shutdown triggered by ctx or by a server's
 // own Shutdown. Otherwise it returns every failure joined with
@@ -248,7 +254,7 @@ func (g *Group) run(ctx context.Context, members []*member) error {
 
 	errc := make(chan error, len(members))
 	for _, m := range members {
-		m.srv.BaseContext = func(net.Listener) context.Context { return base }
+		m.srv.BaseContext = composeBase(base, m.srv.BaseContext)
 		if g.Logger != nil {
 			g.Logger.InfoContext(ctx, "http server serving",
 				slog.String("server", m.name), slog.String("addr", m.ln.Addr().String()),
@@ -308,7 +314,12 @@ func (g *Group) shutdown(ctx context.Context, members []*member, cancelBase cont
 	for i, m := range members {
 		wg.Go(func() {
 			if err := m.srv.Shutdown(sctx); err != nil {
-				cancelBase()
+				// Only a timeout cancels the request contexts: any other
+				// failure of this server must not cut short the requests
+				// other servers are still draining.
+				if errors.Is(err, context.DeadlineExceeded) {
+					cancelBase()
+				}
 				_ = m.srv.Close()
 				errs[i] = &ServerError{Server: m.name, Op: OpShutdown, Err: err}
 			}
@@ -327,6 +338,43 @@ func (g *Group) shutdownTimeout() time.Duration {
 	default:
 		return g.ShutdownTimeout
 	}
+}
+
+// composeBase returns a BaseContext func that derives from the server's own
+// BaseContext, if it had one, and layers Run's base context on top: values
+// of the caller's context win, then base's, and the result is canceled when
+// either is.
+func composeBase(base context.Context, user func(net.Listener) context.Context) func(net.Listener) context.Context {
+	if user == nil {
+		return func(net.Listener) context.Context { return base }
+	}
+	return func(ln net.Listener) context.Context {
+		uctx := user(ln)
+		if uctx == nil {
+			return base
+		}
+		ctx, cancel := context.WithCancelCause(uctx)
+		stop := context.AfterFunc(base, func() { cancel(context.Cause(base)) })
+		// Free the AfterFunc registration once the caller's context ends.
+		context.AfterFunc(ctx, func() { stop() })
+		return mergedContext{Context: ctx, fallback: base}
+	}
+}
+
+// mergedContext looks values up in its embedded context first and in
+// fallback second.
+type mergedContext struct {
+	context.Context                 //nolint:containedctx // a context wrapper must embed the context it wraps
+	fallback        context.Context //nolint:containedctx // value-lookup fallback of the wrapper
+}
+
+// Value returns the value for key from the embedded context, or from the
+// fallback when the embedded context has none.
+func (c mergedContext) Value(key any) any {
+	if v := c.Context.Value(key); v != nil {
+		return v
+	}
+	return c.fallback.Value(key)
 }
 
 type drainKey struct{}
