@@ -38,6 +38,7 @@ type streamState struct {
 	contentKind core.PartKind
 	tools       map[int]*toolSlot
 	lastTool    *toolSlot
+	nTools      int   // tool calls opened so far, numbering synthetic ids
 	open        []int // every open part, in order
 	finish      string
 	hasFinish   bool
@@ -93,11 +94,15 @@ func (s *streamState) toolCall(tc *wireToolCall, evs *[]core.Event) error {
 	switch {
 	case tc.Index != nil:
 		slot = s.tools[*tc.Index]
+		if slot != nil && tc.ID != "" && slot.id != "" && tc.ID != slot.id {
+			slot = nil // the same index now carries a different call
+		}
+	case tc.Function.Name != "" && (tc.ID == "" || s.lastTool == nil || tc.ID != s.lastTool.id):
+		// Without an index a named fragment starts a whole new call.
+	case tc.ID != "" && s.lastTool != nil && tc.ID != s.lastTool.id:
+		// A different id starts a new call.
 	default:
 		slot = s.lastTool
-	}
-	if slot != nil && tc.ID != "" && slot.id != "" && tc.ID != slot.id {
-		slot = nil // the same index now carries a different call
 	}
 	if slot == nil {
 		if tc.ID == "" && tc.Function.Name == "" {
@@ -106,18 +111,17 @@ func (s *streamState) toolCall(tc *wireToolCall, evs *[]core.Event) error {
 		s.closeContent(evs)
 		id := tc.ID
 		if id == "" {
-			id = fmt.Sprintf("call_%d", s.parts)
+			id = fmt.Sprintf("call_%d", s.nTools)
 		}
+		s.nTools++
 		slot = &toolSlot{id: id}
 		slot.part = s.openPart(core.ToolCallPart(id, tc.Function.Name, nil), evs)
-		if s.tools == nil {
-			s.tools = map[int]*toolSlot{}
-		}
-		key := len(s.tools)
 		if tc.Index != nil {
-			key = *tc.Index
+			if s.tools == nil {
+				s.tools = map[int]*toolSlot{}
+			}
+			s.tools[*tc.Index] = slot
 		}
-		s.tools[key] = slot
 		s.hasTools = true
 	}
 	s.lastTool = slot
@@ -178,7 +182,7 @@ func (c *Client) chunk(s *streamState, data []byte, key string, first *chunkCont
 			s.finish, s.hasFinish = *choice.FinishReason, true
 			s.closeAll(&evs)
 		}
-		unknown = unknown || hasUnknownKeys(data)
+		unknown = hasUnknownKeys(data)
 	}
 	if u := ch.Usage.usage(); u != (core.Usage{}) {
 		evs = append(evs, core.Event{Kind: core.EventUsage, Usage: &u})
@@ -193,6 +197,9 @@ func (c *Client) chunk(s *streamState, data []byte, key string, first *chunkCont
 	if len(evs) > 0 {
 		evs[0].Raw = raw
 	}
+	if unknown {
+		evs = append(evs, core.Event{Kind: core.EventUnknown, Raw: raw})
+	}
 	return evs, nil
 }
 
@@ -204,20 +211,26 @@ func (s *streamState) closeAll(evs *[]core.Event) {
 	s.content = -1
 }
 
-// hasUnknownKeys reports whether the first choice's delta has a key this
+// hasUnknownKeys reports whether the index 0 choice's delta has a key this
 // adapter does not model.
 func hasUnknownKeys(data []byte) bool {
 	var v struct {
 		Choices []struct {
+			Index int                        `json:"index"`
 			Delta map[string]json.RawMessage `json:"delta"`
 		} `json:"choices"`
 	}
 	if json.Unmarshal(data, &v) != nil || len(v.Choices) == 0 {
 		return false
 	}
-	for k := range v.Choices[0].Delta {
-		if !knownDeltaKey(k) {
-			return true
+	for _, ch := range v.Choices {
+		if ch.Index != 0 {
+			continue
+		}
+		for k := range ch.Delta {
+			if !knownDeltaKey(k) {
+				return true
+			}
 		}
 	}
 	return false

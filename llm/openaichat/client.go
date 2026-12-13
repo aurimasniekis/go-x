@@ -156,6 +156,31 @@ func New(opts ...Option) (*Client, error) {
 	return c, nil
 }
 
+// String returns a description of the client that never includes the key.
+func (c Client) String() string {
+	return "openaichat.Client{" + c.dialect.name() + " " + c.baseURL + " key:" + c.redacted() + "}"
+}
+
+// GoString implements [fmt.GoStringer] without exposing the key.
+func (c Client) GoString() string { return c.String() }
+
+// Format implements [fmt.Formatter] so that no verb, %+v included,
+// reflects into the key.
+func (c Client) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, c.String()) }
+
+// LogValue implements [slog.LogValuer]: a log record shows the dialect and
+// base URL, never the key.
+func (c Client) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("dialect", c.dialect.name()), slog.String("base_url", c.baseURL), slog.String("key", c.redacted()))
+}
+
+func (c Client) redacted() string {
+	if c.key == "" && c.keyFunc == nil {
+		return "none"
+	}
+	return "[redacted]"
+}
+
 // Name returns the dialect's name, "openaichat" for a dialect without one.
 func (c *Client) Name() string { return c.dialect.name() }
 
@@ -171,6 +196,12 @@ func (c *Client) apiKey(ctx context.Context) (string, error) {
 			}
 		}
 		key = k
+	}
+	if strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return "", &core.Error{
+			Kind: core.ErrorKindAuthentication, Provider: c.Name(),
+			Message: "the API key contains a control character",
+		}
 	}
 	if key == "" && c.dialect.RequireKey {
 		return "", &core.Error{

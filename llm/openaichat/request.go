@@ -258,6 +258,9 @@ func (b *builder) assistant(parts []core.Part) wireMessage {
 		m.Content = rawString(text.String())
 	}
 	m.reasoning = thought.String()
+	if m.reasoning != "" && m.reasoningField == "" {
+		b.loss("assistant.reasoning", "this dialect has no field that carries earlier reasoning text", core.SeverityDrop)
+	}
 	return m
 }
 
@@ -281,6 +284,12 @@ func (b *builder) user(parts []core.Part) wireMessage {
 		case core.PartToolCall, core.PartToolResult, core.PartReasoning, core.PartSealed:
 			b.loss("user."+string(p.Kind), "user messages carry only text, images and documents", core.SeverityDrop)
 		}
+	}
+	if len(cps) == 0 {
+		// Every part was dropped: send an empty string, since null content is
+		// rejected by servers, and say so.
+		b.loss("user.content", "every part of the user message was dropped; it is sent empty", core.SeverityDrop)
+		return wireMessage{Role: "user", Content: rawString("")}
 	}
 	data, err := json.Marshal(cps)
 	if err != nil {

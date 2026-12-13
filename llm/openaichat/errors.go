@@ -73,6 +73,9 @@ func classify(status int, typ, code, msg string) core.ErrorKind {
 	if status != 0 {
 		kind = core.KindForStatus(status)
 	}
+	if n, err := strconv.Atoi(code); status == 0 && err == nil && n >= 400 && n <= 599 {
+		kind = core.KindForStatus(n) // a numeric code is an HTTP status
+	}
 	tag := strings.ToLower(typ + " " + code)
 	low := strings.ToLower(msg)
 	switch {

@@ -172,17 +172,19 @@ func TestStreamStartCarriesLossesAndLimits(t *testing.T) {
 
 func TestKeyHandling(t *testing.T) {
 	t.Parallel()
-	var hits atomic.Int32
-	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		if r.Header.Get("Authorization") != "" {
-			t.Errorf("Authorization = %q, want none", r.Header.Get("Authorization"))
-		}
-		w.WriteHeader(http.StatusInternalServerError)
-	})
+	newHandler := func(hits *atomic.Int32) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			if r.Header.Get("Authorization") != "" {
+				t.Errorf("Authorization = %q, want none", r.Header.Get("Authorization"))
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+	}
 	t.Run("missing key when required", func(t *testing.T) {
 		t.Parallel()
-		srv := httptest.NewServer(h)
+		var hits atomic.Int32
+		srv := httptest.NewServer(newHandler(&hits))
 		t.Cleanup(srv.Close)
 		c, err := openaichat.New(openaichat.WithDialect(openaichat.OpenAI()), openaichat.WithBaseURL(srv.URL))
 		if err != nil {
@@ -198,7 +200,8 @@ func TestKeyHandling(t *testing.T) {
 	})
 	t.Run("no key needed locally", func(t *testing.T) {
 		t.Parallel()
-		c := newClient(t, openaichat.Ollama(), h, openaichat.WithAPIKey(""))
+		var hits atomic.Int32
+		c := newClient(t, openaichat.Ollama(), newHandler(&hits), openaichat.WithAPIKey(""))
 		_, err := c.Generate(t.Context(), simpleRequest())
 		if !errors.Is(err, core.ErrUpstream) {
 			t.Errorf("error = %v, want the server's 500 (so the call was made without a key)", err)
@@ -207,7 +210,8 @@ func TestKeyHandling(t *testing.T) {
 	t.Run("key function wins and errors are authentication errors", func(t *testing.T) {
 		t.Parallel()
 		boom := errors.New("vault down")
-		c := newClient(t, openaichat.OpenAI(), h, openaichat.WithKeyFunc(func(context.Context) (string, error) { return "", boom }))
+		var hits atomic.Int32
+		c := newClient(t, openaichat.OpenAI(), newHandler(&hits), openaichat.WithKeyFunc(func(context.Context) (string, error) { return "", boom }))
 		_, err := c.Generate(t.Context(), simpleRequest())
 		if !errors.Is(err, core.ErrAuthentication) || !errors.Is(err, boom) {
 			t.Errorf("error = %v, want an authentication error wrapping the vault error", err)

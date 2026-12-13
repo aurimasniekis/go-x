@@ -18,7 +18,7 @@ details with `errors.As`.
 | 402, or a quota or balance message | quota_exhausted |
 | a content-filter code | content_filter |
 | other 4xx | invalid_request |
-| no key when the dialect requires one, a failing key function | authentication |
+| no key when the dialect requires one, a key with a control character, a failing key function | authentication (not executed) |
 | cannot connect, connection dropped | network |
 | context deadline, canceled context | timeout, canceled |
 | invalid JSON, stream ended early, oversized event | protocol |
@@ -53,7 +53,7 @@ client's clock. They are nil when the server sends none.
 | `top_k`, `cache_key`, `service_tier`, `metadata` | drop | the dialect has no such field |
 | `reasoning`, `reasoning.summary`, ... | drop | see [Reasoning](reasoning.md) |
 | `reasoning.budget_tokens`, `reasoning.effort`, `tool_result.is_error` | approximate | carried approximately |
-| `assistant.sealed`, `tool_result.image`, `system.image` | drop | content the message type cannot carry |
+| `assistant.sealed`, `assistant.reasoning`, `user.content`, `tool_result.image`, `system.image` | drop | content the message type cannot carry |
 
 Losses that do not reject are listed in `Response.Losses`.
 
@@ -64,14 +64,15 @@ limits) on the first chunk, then parts. Reasoning, text and refusal are one
 open part at a time; a part of another kind closes it. Tool calls are keyed
 by the server's `index`, so parallel calls whose argument fragments
 interleave are folded correctly. A call without an ID gets a synthesized
-`call_<n>`. Usage in the final chunk (the adapter asks for it with
+`call_<n>`, where n counts the tool calls of that one reply (Generate and Stream number them the same way). The numbering restarts with every reply, so a server that never sends IDs produces the same IDs in different turns; callers that need unique IDs across turns must rewrite them. Without an `index`, each fragment that names a function starts a new call. Usage in the final chunk (the adapter asks for it with
 `stream_options`) becomes a `usage` event. `stop` comes at `[DONE]`; a
 stream that ends with a finish reason but no `[DONE]` is accepted, one
 that ends before either is a protocol error.
 
 The first event of each chunk carries the chunk in `Event.Raw`. A chunk
-with delta fields the adapter does not know, or no choices and no usage,
-also yields `core.EventUnknown`.
+with delta fields the adapter does not know (in the choice with index 0),
+or no choices and no usage, also yields `core.EventUnknown` with the chunk
+in `Raw`, even when the same chunk produced content events.
 
 A finish reason of `stop` with tool calls is reported as `StopToolUse`,
 because several servers use it that way; `stop` with a refusal and no text

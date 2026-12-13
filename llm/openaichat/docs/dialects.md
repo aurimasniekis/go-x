@@ -53,7 +53,7 @@ a loss (see [Errors, losses and streaming](errors-and-streaming.md)).
 ## Keys, headers and clients
 
 `WithAPIKey` sets a fixed key; `WithKeyFunc` fetches one per call for
-rotation or a vault and takes precedence. The key is sent as a bearer token
+rotation or a vault and takes precedence. The key is sent as a bearer token (formatting or logging a `Client` shows `[redacted]`, never the key)
 and never appears in errors or logs. `WithHeaders` adds static headers, for
 example OpenRouter attribution:
 

@@ -88,7 +88,7 @@ func TestStreamKeepsRawAndUnknown(t *testing.T) {
 		}
 		if ev.Kind == core.EventUnknown {
 			unknown++
-			if !strings.Contains(string(ev.Raw), "url_citation") {
+			if !strings.Contains(string(ev.Raw), "url_citation") && !strings.Contains(string(ev.Raw), "reasoning_details") {
 				t.Errorf("unknown event Raw = %s, want the chunk", ev.Raw)
 			}
 		}
@@ -96,8 +96,8 @@ func TestStreamKeepsRawAndUnknown(t *testing.T) {
 			raw++
 		}
 	}
-	if unknown != 1 {
-		t.Errorf("unknown events = %d, want 1 (the annotations chunk)", unknown)
+	if unknown != 2 {
+		t.Errorf("unknown events = %d, want 2 (the reasoning_details and annotations chunks)", unknown)
 	}
 	if first.Kind != core.EventStart || first.ResponseID != "chatcmpl-abc" || first.Model != "gpt-example" {
 		t.Errorf("first event = %+v, want a start with the response ID and model", first)
