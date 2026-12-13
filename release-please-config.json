@@ -147,6 +147,9 @@
     "sqlitedb": {
       "component": "sqlitedb"
     },
+    "sqlmigrate": {
+      "component": "sqlmigrate"
+    },
     "telegram": {
       "component": "telegram"
     },
