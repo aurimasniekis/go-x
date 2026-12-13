@@ -187,7 +187,12 @@ func readSegment(r io.Reader, c Codec, emit func(Record) bool) (torn bool) {
 	defer func() { _ = dec.Close() }()
 	br := bufio.NewReaderSize(dec, 64<<10)
 	for {
-		line, err := br.ReadBytes('\n')
+		line, err := readLine(br)
+		if errors.Is(err, errLineTooLong) {
+			// Not a record this package wrote; stop instead of buffering
+			// what a damaged or hostile segment decompresses to.
+			return true
+		}
 		if len(line) > 0 && line[len(line)-1] == '\n' {
 			if rec, ok := decodeLine(line); ok {
 				if !emit(rec) {
@@ -207,6 +212,32 @@ func readSegment(r io.Reader, c Codec, emit func(Record) bool) (torn bool) {
 			// what decoded before it.
 			return true
 		}
+	}
+}
+
+// maxLineBytes is the longest record line readSegment accepts, including
+// its newline. A flush is about FlushBytes, and one record holds at most one
+// Add or Append call's data in base64, far below this.
+const maxLineBytes = 32 << 20
+
+var errLineTooLong = errors.New("recording: line too long")
+
+// readLine returns the next line with its newline, like ReadBytes('\n'),
+// but fails with errLineTooLong instead of buffering more than maxLineBytes.
+func readLine(br *bufio.Reader) ([]byte, error) {
+	var line []byte
+	for {
+		part, err := br.ReadSlice('\n')
+		if len(line)+len(part) > maxLineBytes {
+			return nil, errLineTooLong
+		}
+		if err == nil || !errors.Is(err, bufio.ErrBufferFull) {
+			if line == nil {
+				return part, err //nolint:wrapcheck // io.EOF must reach the caller as is; part is valid until the next read and decoded at once
+			}
+			return append(line, part...), err
+		}
+		line = append(line, part...)
 	}
 }
 

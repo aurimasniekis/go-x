@@ -6,4 +6,4 @@ summary: "Modules under term/."
 
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
-| [term/recording](recording/_index.md) | foundation | Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast. |
+| [term/recording](recording/_index.md) | feature | Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast. |
