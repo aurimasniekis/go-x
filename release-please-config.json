@@ -123,6 +123,9 @@
     "config": {
       "component": "config"
     },
+    "deadline": {
+      "component": "deadline"
+    },
     "health": {
       "component": "health"
     },
