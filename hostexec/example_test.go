@@ -65,6 +65,19 @@ func ExampleLocal() {
 	// <nil>
 }
 
+// WithParentDeathSignal makes the kernel signal local programs when the
+// parent process dies. It works on Linux and is a no-op elsewhere, so the
+// same code runs everywhere; programs run normally either way.
+func ExampleWithParentDeathSignal() {
+	h := hostexec.Local(hostexec.WithParentDeathSignal(syscall.SIGKILL))
+	out, err := h.Command("echo", "started").Output(context.Background())
+	fmt.Print(string(out))
+	fmt.Println(err)
+	// Output:
+	// started
+	// <nil>
+}
+
 // SSH drives the system ssh client, so the user's ssh configuration, keys
 // and agent apply. [Host.Connect] is optional; it surfaces authentication
 // and host-key failures before the first command. The example needs a

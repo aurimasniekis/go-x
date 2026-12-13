@@ -130,6 +130,15 @@ func TestLocalOptions(t *testing.T) {
 
 // TestWaitDelayOutput checks that a child holding stdout open does not
 // keep Wait waiting beyond WaitDelay.
+func TestLocalParentDeathSignalRuns(t *testing.T) {
+	t.Parallel()
+	h := hostexec.Local(hostexec.WithParentDeathSignal(syscall.SIGTERM))
+	out, err := h.Command("echo", "ok").Output(t.Context())
+	if err != nil || string(out) != "ok\n" {
+		t.Errorf("output %q, %v", out, err)
+	}
+}
+
 func TestWaitDelayOutput(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

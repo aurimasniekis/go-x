@@ -25,7 +25,8 @@
 //     for tools that take one.
 //
 // Options configure Hosts: [WithEnv], [WithUnset], [WithDir] and
-// [WithLogger] for every Host, SSH options such as [WithPort] and
+// [WithLogger] for every Host, [WithParentDeathSignal] for local Hosts
+// (Linux only, a no-op elsewhere), SSH options such as [WithPort] and
 // [WithIdentityFile], container options such as [WithUser] and
 // [WithEngineHost]. Each option's type ([Option], [LocalOption],
 // [SSHOption], [ContainerOption], [StartOption], [RemoteOption]) says

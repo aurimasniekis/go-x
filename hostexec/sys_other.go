@@ -12,7 +12,7 @@ import (
 // supports Unix only for now.
 const supported = false
 
-func procAttr() *syscall.SysProcAttr { return nil }
+func procAttr(syscall.Signal) *syscall.SysProcAttr { return nil }
 
 func killGroup(int, os.Signal) error { return errors.ErrUnsupported }
 

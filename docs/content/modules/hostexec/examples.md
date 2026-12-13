@@ -554,3 +554,23 @@ fmt.Print(string(out))
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/hostexec#example-StartContainer)
+
+## WithParentDeathSignal
+
+WithParentDeathSignal makes the kernel signal local programs when the parent process dies. It works on Linux and is a no-op elsewhere, so the same code runs everywhere; programs run normally either way.
+
+```go
+h := hostexec.Local(hostexec.WithParentDeathSignal(syscall.SIGKILL))
+out, err := h.Command("echo", "started").Output(context.Background())
+fmt.Print(string(out))
+fmt.Println(err)
+```
+
+Output:
+
+```text
+started
+<nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/hostexec#example-WithParentDeathSignal)
