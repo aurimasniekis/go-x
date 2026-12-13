@@ -152,6 +152,11 @@
       "description": "Provider-neutral LLM vocabulary: request, message, part, tool, response and stream types, the Provider interface, Collect, Requirements, exact cost, an SSE reader and a fake provider with a conformance suite."
     },
     {
+      "name": "llm/openairesponses",
+      "tier": "foundation",
+      "description": "OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming."
+    },
+    {
       "name": "logger",
       "tier": "foundation",
       "description": "slog setup for services: level and format parsing, correlation attributes carried in context, service identity, optional ECS keys."
