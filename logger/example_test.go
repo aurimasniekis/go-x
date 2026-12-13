@@ -2,6 +2,7 @@ package logger_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -84,4 +85,32 @@ func ExampleErr() {
 func ExampleDiscard() {
 	logger.Discard().Info("nobody sees this")
 	// Output:
+}
+
+// ParseLevelLenient never fails: an unknown name becomes info.
+func ExampleParseLevelLenient() {
+	fmt.Println(logger.ParseLevelLenient("loud"), logger.ParseLevelLenient("debug"))
+	// Output: INFO DEBUG
+}
+
+// WithErrorKey renames the attribute made by Err.
+func ExampleWithErrorKey() {
+	log, _, _ := logger.New(os.Stdout, logger.Config{}, logger.WithErrorKey("error.message"), logger.WithReplaceAttr(dropTime))
+	log.Error("failed", logger.Err(errors.New("disk full")))
+	// Output: {"level":"ERROR","msg":"failed","error.message":"disk full"}
+}
+
+// WithMaxCorrelationLen caps context values without splitting a character.
+func ExampleWithMaxCorrelationLen() {
+	log, _, _ := logger.New(os.Stdout, logger.Config{}, logger.WithMaxCorrelationLen(4), logger.WithReplaceAttr(dropTime))
+	ctx := logger.WithAttrs(context.Background(), slog.String("request_id", "abéé"))
+	log.InfoContext(ctx, "hi")
+	// Output: {"level":"INFO","msg":"hi","request_id":"abé"}
+}
+
+// WithLenientLevel lets New accept an unknown level and use info.
+func ExampleWithLenientLevel() {
+	_, lv, err := logger.New(nil, logger.Config{Level: "loud"}, logger.WithLenientLevel())
+	fmt.Println(lv.Level(), err)
+	// Output: INFO <nil>
 }

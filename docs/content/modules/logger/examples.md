@@ -79,6 +79,22 @@ logger: invalid level: "loud"
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/logger#example-ParseLevel)
 
+## ParseLevelLenient
+
+ParseLevelLenient never fails: an unknown name becomes info.
+
+```go
+fmt.Println(logger.ParseLevelLenient("loud"), logger.ParseLevelLenient("debug"))
+```
+
+Output:
+
+```text
+INFO DEBUG
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/logger#example-ParseLevelLenient)
+
 ## WithAttrs
 
 Context attributes stay at the top level even when the logger has opened a group.
@@ -119,6 +135,58 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/logger#example-WithECS)
+
+## WithErrorKey
+
+WithErrorKey renames the attribute made by Err.
+
+```go
+log, _, _ := logger.New(os.Stdout, logger.Config{}, logger.WithErrorKey("error.message"), logger.WithReplaceAttr(dropTime))
+log.Error("failed", logger.Err(errors.New("disk full")))
+```
+
+Output:
+
+```text
+{"level":"ERROR","msg":"failed","error.message":"disk full"}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/logger#example-WithErrorKey)
+
+## WithLenientLevel
+
+WithLenientLevel lets New accept an unknown level and use info.
+
+```go
+_, lv, err := logger.New(nil, logger.Config{Level: "loud"}, logger.WithLenientLevel())
+fmt.Println(lv.Level(), err)
+```
+
+Output:
+
+```text
+INFO <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/logger#example-WithLenientLevel)
+
+## WithMaxCorrelationLen
+
+WithMaxCorrelationLen caps context values without splitting a character.
+
+```go
+log, _, _ := logger.New(os.Stdout, logger.Config{}, logger.WithMaxCorrelationLen(4), logger.WithReplaceAttr(dropTime))
+ctx := logger.WithAttrs(context.Background(), slog.String("request_id", "abéé"))
+log.InfoContext(ctx, "hi")
+```
+
+Output:
+
+```text
+{"level":"INFO","msg":"hi","request_id":"abé"}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/logger#example-WithMaxCorrelationLen)
 
 ## WithRedactor
 
