@@ -67,10 +67,23 @@ func TestRead(t *testing.T) {
 			want:      Info{Name: "tool", Version: DevVersion, Commit: rev, Date: "2026-01-02T03:04:05Z", Modified: true},
 		},
 		{
-			name:      "passed commit differing from the build drops modified",
+			name:      "passed commit differing from the build drops modified and date",
 			bi:        vcsBuild("true"),
 			argCommit: "fedcba",
-			want:      Info{Name: "tool", Version: DevVersion, Commit: "fedcba", Date: "2026-01-02T03:04:05Z"},
+			want:      Info{Name: "tool", Version: DevVersion, Commit: "fedcba"},
+		},
+		{
+			name:      "passed commit differing from the build keeps passed date",
+			bi:        vcsBuild("false"),
+			argCommit: "fedcba",
+			argDate:   "2026-01-01",
+			want:      Info{Name: "tool", Version: DevVersion, Commit: "fedcba", Date: "2026-01-01"},
+		},
+		{
+			name:      "passed commit matching the build gets vcs.time",
+			bi:        vcsBuild("false"),
+			argCommit: rev,
+			want:      Info{Name: "tool", Version: DevVersion, Commit: rev, Date: "2026-01-02T03:04:05Z"},
 		},
 		{
 			name:    "passed values win",
