@@ -95,6 +95,21 @@ func BenchmarkText(b *testing.B) {
 	}
 }
 
+// BenchmarkTextLongLine runs Text on 100 KB lines made of many values; the
+// time per byte should not grow with the line length.
+func BenchmarkTextLongLine(b *testing.B) {
+	r := redact.New()
+	for name, unit := range adversarial() {
+		in := strings.Repeat(unit, 100<<10/len(unit))
+		b.Run(name, func(b *testing.B) {
+			b.SetBytes(int64(len(in)))
+			for b.Loop() {
+				_ = r.Text(in)
+			}
+		})
+	}
+}
+
 func BenchmarkReplaceAttr(b *testing.B) {
 	r := redact.New()
 	var buf bytes.Buffer

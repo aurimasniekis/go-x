@@ -27,7 +27,13 @@ const Redacted = "[REDACTED]"
 // round trip by design.
 //
 // The zero Secret holds the zero T. A Secret is not comparable (== does not
-// compile; compare revealed values with crypto/subtle). It is a plain value: copying it
+// compile; compare revealed values with crypto/subtle), and neither is any
+// struct that holds one, directly or in a nested field, so == on such a
+// struct does not compile either. The check happens at run time once the
+// value is hidden behind an interface: comparing two such values through
+// any, or using one as a map[any] key or in a map[any]T lookup, panics. Use
+// pointers to the struct, or a separate comparable key, for those cases. A
+// Secret is a plain value: copying it
 // shares the wrapped value, which is never modified in place, and it is safe
 // for concurrent use whenever T is.
 type Secret[T any] struct {

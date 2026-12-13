@@ -71,11 +71,7 @@ func newConfig(opts []Option) *config {
 		c.rules = defaultRules()
 		c.prefixes = append(DefaultTokenPrefixes(), c.prefixes...)
 	}
-	for _, re := range c.patterns {
-		if re != nil {
-			c.rules = append(c.rules, rule{re: re})
-		}
-	}
+	c.rules = append(c.rules, patternRules(c.patterns)...)
 	c.keys = normalizeAll(c.keys)
 	c.suffixes = normalizeAll(c.suffixes)
 	c.exactSet = toSet(normalizeAll(c.exact))
@@ -84,6 +80,37 @@ func newConfig(opts []Option) *config {
 	slices.SortStableFunc(c.tokens, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	c.tokens = slices.Compact(c.tokens)
 	return c
+}
+
+// patternRules turns the patterns of WithPatterns into rules. A pattern with
+// the expression of a built-in one (from DefaultPatterns) gets the whole
+// built-in rule, its pre-check and end function included, so that
+// WithoutDefaults with WithPatterns(DefaultPatterns()...) masks exactly what
+// the defaults mask. Nil patterns are dropped.
+func patternRules(patterns []*regexp.Regexp) []rule {
+	if len(patterns) == 0 {
+		return nil
+	}
+	var builtin map[string]rule
+	out := make([]rule, 0, len(patterns))
+	for _, re := range patterns {
+		if re == nil {
+			continue
+		}
+		if builtin == nil {
+			defaults := defaultRules()
+			builtin = make(map[string]rule, len(defaults))
+			for _, ru := range defaults {
+				builtin[ru.re.String()] = ru
+			}
+		}
+		if ru, ok := builtin[re.String()]; ok {
+			out = append(out, ru)
+			continue
+		}
+		out = append(out, rule{re: re})
+	}
+	return out
 }
 
 func normalizeAll(keys []string) []string {
@@ -113,7 +140,7 @@ const minTokenBody = 16
 // When several prefixes match at one position, the longest is kept.
 func maskTokens(prefixes []string, s string) string {
 	var spans [][2]int
-	var starts []int
+	starts := map[int]bool{}
 	for _, p := range prefixes {
 		for i := 0; ; {
 			j := strings.Index(s[i:], p)
@@ -122,7 +149,7 @@ func maskTokens(prefixes []string, s string) string {
 			}
 			start := i + j
 			i = start + 1
-			if isWordByte(p[0]) && start > 0 && isWordByte(s[start-1]) || slices.Contains(starts, start) {
+			if isWordByte(p[0]) && start > 0 && isWordByte(s[start-1]) || starts[start] {
 				continue
 			}
 			end := start + len(p)
@@ -131,7 +158,7 @@ func maskTokens(prefixes []string, s string) string {
 			}
 			if end-start-len(p) >= minTokenBody {
 				spans = append(spans, [2]int{start + len(p), end})
-				starts = append(starts, start)
+				starts[start] = true
 				i = end
 			}
 		}
@@ -197,7 +224,7 @@ func (r *Redactor) Text(s string) string {
 		if ru.need != nil && !ru.need(lower) {
 			continue
 		}
-		if masked := maskPattern(ru.re, s); masked != s {
+		if masked := maskPattern(ru, s); masked != s {
 			s = masked
 			lower = fold(s)
 		}
@@ -228,24 +255,69 @@ func (r *Redactor) maskSecrets(s string) string {
 
 // maskPattern masks the "secret" groups of every match of re, or the whole
 // match when re has no such group or none of them took part.
-func maskPattern(re *regexp.Regexp, s string) string {
-	matches := re.FindAllStringSubmatchIndex(s, -1)
-	if matches == nil {
-		return s
+func maskPattern(ru rule, s string) string {
+	if ru.end != nil {
+		return maskEnded(ru, s)
 	}
+	re := ru.re
 	names := re.SubexpNames()
 	var spans [][2]int
-	for _, m := range matches {
+	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
 		found := false
 		for g, name := range names {
 			if name == "secret" && m[2*g] >= 0 {
-				spans = append(spans, [2]int{m[2*g], m[2*g+1]})
 				found = true
+				if m[2*g+1] > m[2*g] {
+					spans = append(spans, [2]int{m[2*g], m[2*g+1]})
+				}
 			}
 		}
 		if !found {
 			spans = append(spans, [2]int{m[0], m[1]})
 		}
+	}
+	return maskSpans(s, spans)
+}
+
+// maskEnded masks the matches of a rule whose secret ends are refined by
+// ru.end. Its patterns match only the start of a value (each default rule
+// with an end has one "secret" group, taking part in every match), and the
+// search resumes at the refined end, so no value is searched twice and the
+// pass stays linear in len(s) however many values a line holds.
+func maskEnded(ru rule, s string) string {
+	re := ru.re
+	names := re.SubexpNames()
+	var spans [][2]int
+	for pos := 0; pos < len(s); {
+		m := re.FindStringSubmatchIndex(s[pos:])
+		if m == nil {
+			break
+		}
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += pos
+			}
+		}
+		next := max(m[1], pos+1)
+		found := false
+		for g, name := range names {
+			if name != "secret" || m[2*g] < 0 {
+				continue
+			}
+			stop := ru.end(s, m[2*g], m[2*g+1], m)
+			if stop > m[2*g] {
+				spans = append(spans, [2]int{m[2*g], stop})
+			}
+			// A skipped value (stop == start) is searched again: it may hold the
+			// next match itself.
+			next = max(stop, pos+1)
+			found = true
+			break
+		}
+		if !found {
+			spans = append(spans, [2]int{m[0], m[1]})
+		}
+		pos = next
 	}
 	return maskSpans(s, spans)
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/redact"
 )
@@ -24,7 +25,20 @@ func fake(prefix string, n int) string {
 
 func TestTextPatterns(t *testing.T) {
 	t.Parallel()
-	r := redact.New()
+	// The recipe of docs/rules.md for getting the built-in rules back after
+	// WithoutDefaults must mask exactly what the defaults mask.
+	redactors := []struct {
+		name string
+		r    *redact.Redactor
+	}{
+		{"defaults", redact.New()},
+		{"recipe", redact.New(
+			redact.WithoutDefaults(),
+			redact.WithKeys(redact.DefaultKeys()...),
+			redact.WithPatterns(redact.DefaultPatterns()...),
+			redact.WithTokenPrefixes(redact.DefaultTokenPrefixes()...),
+		)},
+	}
 	jwt := "eyJ" + fake("", 20) + ".eyJ" + fake("", 30) + "." + fake("", 25)
 	pem := "-----BEGIN RSA PRIVATE KEY-----\nMIIB" + fake("", 40) + "\n-----END RSA PRIVATE KEY-----"
 	tests := []struct {
@@ -83,18 +97,83 @@ func TestTextPatterns(t *testing.T) {
 		{"double percent q", fmt.Sprintf("%q", fmt.Sprintf("password=%q", "hunter2")), `"password=\"[REDACTED]\""`},
 		{"unterminated quoted", "line: password=\"abc def", "line: password=\"[REDACTED]"},
 		{"unterminated escaped", `x password=\"abc def`, `x password=\"[REDACTED]`},
+		{"escaped twice with quote", `password=\"a\\\"b\" next`, `password=\"[REDACTED]\" next`},
+		{"escaped triple encoded", `password=\\\"hunter2\\\" next`, `password=\\\"[REDACTED]\\\" next`},
+		{"escaped triple with quote", `password=\\\"a\\\\\\\"b\\\" next`, `password=\\\"[REDACTED]\\\" next`},
+		{"two escaped values on a line", `password=\"a\" token=\"b\" end`, `password=\"[REDACTED]\" token=\"[REDACTED]\" end`},
+		{"authorization spaced token", "authorization= abc123secret", "authorization= [REDACTED]"},
+		{"authorization spaced equals", "authorization = abc123secret", "authorization = [REDACTED]"},
+		{"escaped value ending in backslash", `password=\"ab\\\\\" next`, `password=\"[REDACTED]\" next`},
+		{"escaped single quotes", `password=\'x y\' next`, `password=\'[REDACTED]\' next`},
+		{"escaped empty value", `password=\"\" next=1`, `password=\"\" next=1`},
+		{"escaped empty value twice", `password=\\\"\\\" next=1`, `password=\\\"\\\" next=1`},
+		{"authorization equals space keeps next", "authorization= user=alice", "authorization= user=alice"},
+		{"json header unterminated stops at newline", "{\"authorization\":\"Bearer abc\nuser=alice", "{\"authorization\":\"Bearer [REDACTED]\nuser=alice"},
 		{"url password stops at quote", `{"url":"redis://u:pw@h","email":"a@b.c"}`, `{"url":"redis://u:[REDACTED]@h","email":"a@b.c"}`},
 		{"aws id before underscore", "AKIAIOSFODNN7EXAMPLE_x", "AKIA[REDACTED]_x"},
 		{"kelvin sign folds", "api" + string(rune(0x212A)) + "ey=" + fake("", 9), "api" + string(rune(0x212A)) + "ey=[REDACTED]"},
 		{"long s folds", "pa" + string(rune(0x017F)) + "sword=" + fake("", 9), "pa" + string(rune(0x017F)) + "sword=[REDACTED]"},
 		{"two prefixes one start", fake("sk_live_", 20), "sk_live_[REDACTED]"},
 		{"token after token", fake("ghp_", 20) + " " + fake("ghp_", 20), "ghp_[REDACTED] ghp_[REDACTED]"},
+		{"cookie spaced token", "cookie= sid=abcdef123456", "cookie= [REDACTED]"},
+		{"set-cookie spaced equals", "set-cookie = session=abcdef; Path=/", "set-cookie = [REDACTED] Path=/"},
+		{"cookie long s spaced", "Set-Coo" + string(rune(0x212A)) + "ie= sid=abcdef", "Set-Coo" + string(rune(0x212A)) + "ie= [REDACTED]"},
+		{"authorization spaced keeps next with more", "authorization = user=alice next", "authorization = user=alice next"},
+		{"authorization spaced then real value", "authorization= authorization=sekrit", "authorization= authorization=[REDACTED]"},
+		{"pem without end masks the rest", "key -----BEGIN PRIVATE KEY-----\nMIIE" + fake("", 20) + "\nProc-Type: 4,ENCRYPTED\nnext", "key [REDACTED]"},
+		{"pem encrypted headers", "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,AB12\n\n" + fake("", 30) + "\n-----END RSA PRIVATE KEY-----\nnext", "[REDACTED]\nnext"},
+		{"two pem blocks", pem + "\nbetween\n" + pem, "[REDACTED]\nbetween\n[REDACTED]"},
+		{"escaped twice with quote then text", `password=\"a\\\"bsecret\" next`, `password=\"[REDACTED]\" next`},
+		{"escaped single twice with quote", `password=\'it\\\'ssecret\' next`, `password=\'[REDACTED]\' next`},
+		{"pem without end after a non-base64 line", "-----BEGIN PRIVATE KEY-----\nMIIE" + fake("", 20) + "\nnot base64!\n" + fake("", 20), "[REDACTED]"},
+		{"escaped values on many lines", "password=\\\"a\\\"\ntoken=\\\"b c\nx", "password=\\\"[REDACTED]\\\"\ntoken=\\\"[REDACTED]\nx"},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := r.Text(tt.in); got != tt.want {
-				t.Errorf("Text(%q)\n got %q\nwant %q", tt.in, got, tt.want)
+	for _, rc := range redactors {
+		for _, tt := range tests {
+			t.Run(rc.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+				if got := rc.r.Text(tt.in); got != tt.want {
+					t.Errorf("Text(%q)\n got %q\nwant %q", tt.in, got, tt.want)
+				}
+			})
+		}
+	}
+}
+
+// adversarial lists inputs that once made a rule rescan the rest of the line
+// (or text) for every value: many values, or many unterminated ones, on one
+// line.
+func adversarial() map[string]string {
+	return map[string]string{
+		"escaped values":         `password=\"a\" `,
+		"escaped unterminated":   `password=\"a `,
+		"escaped single quotes":  `token=\'a\' `,
+		"escaped deep":           `password=\\\"a\\\" `,
+		"pem without end":        "-----BEGIN RSA " + "PRIVATE KEY-----x",
+		"header spaced name=val": "authorization= a=b ",
+		"cookie spaced":          "cookie= a=b ",
+		"json header":            `"authorization":"x`,
+		"quoted unterminated":    `password="a `,
+		"json field":             `"password": "a`,
+		"token prefixes":         fake("ghp_", 20) + " ",
+	}
+}
+
+// TestTextLinearTime guards against rules that cost O(values × line length).
+// A 128 KB line takes under 0.1 s (under 1 s with -race); a quadratic rule took
+// over 10 s. The bound is loose so that slow machines and
+// -race pass. The test and its subtests run alone, one at a time, so that
+// they do not compete with other tests for CPU time.
+func TestTextLinearTime(t *testing.T) { //nolint:paralleltest // timed: must not compete with parallel tests
+	const size, limit = 128 << 10, 5 * time.Second
+	r := redact.New()
+	for name, unit := range adversarial() {
+		t.Run(name, func(t *testing.T) {
+			in := strings.Repeat(unit, size/len(unit))
+			start := time.Now()
+			_ = r.Text(in)
+			if d := time.Since(start); d > limit {
+				t.Errorf("Text on a %d-byte line of %q took %v, want under %v", len(in), unit, d, limit)
 			}
 		})
 	}
