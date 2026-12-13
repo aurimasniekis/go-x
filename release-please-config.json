@@ -153,6 +153,9 @@
     "llm/openairesponses": {
       "component": "llm/openairesponses"
     },
+    "llm/router": {
+      "component": "llm/router"
+    },
     "logger": {
       "component": "logger"
     },

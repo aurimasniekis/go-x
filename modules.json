@@ -78,10 +78,10 @@
     {
       "name": "claude/interactive",
       "tier": "feature",
+      "description": "Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals.",
       "allow": [
         "term/recording"
-      ],
-      "description": "Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals."
+      ]
     },
     {
       "name": "claude/settings",
@@ -160,6 +160,11 @@
       "name": "llm/openairesponses",
       "tier": "foundation",
       "description": "OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming."
+    },
+    {
+      "name": "llm/router",
+      "tier": "foundation",
+      "description": "Route LLM requests across providers: retry with backoff, safe failover that never replays an ambiguous attempt, capability filtering, health and cooldowns, a limiter and an explaining Decision."
     },
     {
       "name": "logger",

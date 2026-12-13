@@ -9,3 +9,4 @@ summary: "Modules under llm/."
 | [llm/core](core/_index.md) | foundation | Provider-neutral LLM vocabulary: request, message, part, tool, response and stream types, the Provider interface, Collect, Requirements, exact cost, an SSE reader and a fake provider with a conformance suite. |
 | [llm/gemini](gemini/_index.md) | foundation | Gemini API adapter for llm/core: generateContent and streamGenerateContent over raw HTTP, with thinking, tools, structured output and sealed thought signatures. |
 | [llm/openairesponses](openairesponses/_index.md) | foundation | OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming. |
+| [llm/router](router/_index.md) | foundation | Route LLM requests across providers: retry with backoff, safe failover that never replays an ambiguous attempt, capability filtering, health and cooldowns, a limiter and an explaining Decision. |
