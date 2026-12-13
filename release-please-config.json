@@ -75,6 +75,9 @@
     "hostexec": {
       "component": "hostexec"
     },
+    "llm/core": {
+      "component": "llm/core"
+    },
     "mcpbridge": {
       "component": "mcpbridge"
     },
