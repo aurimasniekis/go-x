@@ -170,9 +170,6 @@ func Apply(ctx context.Context, h *hostexec.Host, dir string, t *Tree, opts ...A
 		if _, kept := t.file(p); kept || !conflicts(t, p) {
 			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("settings: apply: %w", err)
-		}
 		if err := w.remove(ctx, p); err != nil {
 			return err
 		}
@@ -181,9 +178,6 @@ func Apply(ctx context.Context, h *hostexec.Host, dir string, t *Tree, opts ...A
 	for _, p := range sortedKeys(old.Keys) {
 		if _, kept := t.file(p); kept || !conflicts(t, p) {
 			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("settings: apply: %w", err)
 		}
 		if err := w.dropKeys(ctx, p, old.Keys[p]); err != nil {
 			return err

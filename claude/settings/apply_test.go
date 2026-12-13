@@ -519,3 +519,42 @@ func TestApplyOwnKeysToReplaceKeepsContent(t *testing.T) {
 		t.Fatalf("s.json = %v, want both keys kept", got)
 	}
 }
+
+func TestApplyOwnKeysFileBecomesDirectory(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		existing string // content added to the file besides the owned keys
+		wantFile bool
+	}{
+		{"only owned keys", "", false},
+		{"foreign keys stay", "{\"foreign\":1}", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := realTempDir(t)
+			ctx := t.Context()
+			if err := settings.Apply(ctx, nil, dir, treeOf(t, settings.ApplyOwnKeys, map[string]string{"a": "{\"k\":1}"})); err != nil {
+				t.Fatal(err)
+			}
+			if tt.existing != "" {
+				writeFile(t, dir, "a", "{\"k\":1,\"foreign\":1}")
+			}
+			next := treeOf(t, settings.ApplyReplace, map[string]string{"a/b": "v"})
+			err := settings.Apply(ctx, nil, dir, next)
+			if tt.wantFile {
+				if err == nil {
+					t.Fatal("Apply succeeded over a file with foreign keys")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !exists(t, dir, "a/b") {
+				t.Fatal("a/b missing")
+			}
+		})
+	}
+}
