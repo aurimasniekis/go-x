@@ -525,6 +525,32 @@ func TestLoadRefusesNonRegularFiles(t *testing.T) {
 	}
 }
 
+func TestLoadAllowsNonRegularMainFile(t *testing.T) {
+	t.Parallel()
+	if _, err := config.Load[testConfig](config.Options{Path: os.DevNull}); err != nil {
+		t.Errorf("Load from a device: %v", err)
+	}
+}
+
+func TestLoadSecretReadErrorHidesCustomCause(t *testing.T) {
+	t.Parallel()
+	opts := testOptions(fstest.MapFS{"config.yaml": file("db:\n  password: file:/run/secret-xyz\n")}, env{})
+	base := opts.ReadFile
+	opts.ReadFile = func(name string) ([]byte, error) {
+		if name == "config.yaml" {
+			return base(name)
+		}
+		return nil, errors.New("backend failed for " + name)
+	}
+	_, err := config.Load[testConfig](opts)
+	if err == nil || !errors.Is(err, config.ErrSecretUnavailable) {
+		t.Fatalf("error = %v", err)
+	}
+	if strings.Contains(err.Error(), "secret-xyz") {
+		t.Errorf("error names the secret path: %v", err)
+	}
+}
+
 type pointers struct {
 	N     *int                       `yaml:"n"`
 	B     *bool                      `yaml:"b"`

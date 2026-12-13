@@ -49,7 +49,9 @@ type Options struct {
 	// prefixed variables. nil means [os.Environ] when LookupEnv is nil too,
 	// and no report when only LookupEnv is set.
 	Environ func() []string
-	// ReadFile reads the YAML, .env and secret files. nil means the real file
+	// ReadFile reads the YAML, .env and secret files. An error that is not an
+	// *fs.PathError never reaches a secret reference's error, which could
+	// otherwise name the path. nil means the real file
 	// system, reading at most MaxFileSize+1 bytes. An fs.FS's ReadFile
 	// method (for example [testing/fstest.MapFS]) fits.
 	ReadFile func(name string) ([]byte, error)
@@ -198,6 +200,8 @@ func (l *loader) load(root reflect.Value) {
 
 // errNotRegular is why a file is refused: configuration, .env and secret
 // files must be regular files (a FIFO or device could block forever).
+// Only secret files are held to it; the main file and .env may be a device
+// or a pipe, such as /dev/stdin or a process substitution.
 var errNotRegular = errors.New("not a regular file")
 
 // maxProblems caps the problems one Load reports.
@@ -212,8 +216,9 @@ func (l *loader) fail(src Source, key string, err error) {
 	}
 }
 
-// read reads a file, refusing files larger than the limit.
-func (l *loader) read(name string) ([]byte, error) {
+// read reads a file, refusing files larger than the limit. With regularOnly,
+// anything but a regular file is refused with errNotRegular.
+func (l *loader) read(name string, regularOnly bool) ([]byte, error) {
 	var data []byte
 	if l.opts.ReadFile != nil {
 		b, err := l.opts.ReadFile(name)
@@ -223,7 +228,7 @@ func (l *loader) read(name string) ([]byte, error) {
 		data = b
 	} else {
 		// Stat first: opening a FIFO would block until a writer appears.
-		if st, err := os.Stat(name); err == nil && !st.Mode().IsRegular() {
+		if st, err := os.Stat(name); regularOnly && err == nil && !st.Mode().IsRegular() {
 			return nil, &fs.PathError{Op: "read", Path: name, Err: errNotRegular}
 		}
 		f, err := os.Open(name)
@@ -231,7 +236,7 @@ func (l *loader) read(name string) ([]byte, error) {
 			return nil, fmt.Errorf("read: %w", err)
 		}
 		defer func() { _ = f.Close() }()
-		if st, err := f.Stat(); err == nil && !st.Mode().IsRegular() {
+		if st, err := f.Stat(); regularOnly && err == nil && !st.Mode().IsRegular() {
 			return nil, &fs.PathError{Op: "read", Path: name, Err: errNotRegular}
 		}
 		data, err = io.ReadAll(io.LimitReader(f, l.max+1))
@@ -246,7 +251,7 @@ func (l *loader) read(name string) ([]byte, error) {
 }
 
 func (l *loader) loadDotenv(name string) {
-	data, err := l.read(name)
+	data, err := l.read(name, false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
@@ -271,7 +276,7 @@ func (l *loader) loadDotenv(name string) {
 }
 
 func (l *loader) loadFile(name string, root reflect.Value) {
-	data, err := l.read(name)
+	data, err := l.read(name, false)
 	if l.opts.FileOptional && errors.Is(err, fs.ErrNotExist) {
 		return
 	}
