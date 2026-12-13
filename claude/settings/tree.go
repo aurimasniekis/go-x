@@ -30,7 +30,9 @@ const (
 	// ApplyOwnKeys sets the file's top-level keys in the existing JSON
 	// object, removes keys an earlier Apply set that the file no longer
 	// has, and keeps every other key. Used for settings.json, which
-	// Claude Code also writes.
+	// Claude Code also writes. When a later tree writes the same path
+	// with another mode, the keys it owned are not dropped from the new
+	// content.
 	ApplyOwnKeys
 )
 

@@ -118,7 +118,9 @@ func Unattended(trusted []string, opts ...UnattendedOption) Profile {
 // .claude/settings.local.json and .claude/launch/ in the project. Add
 // them to the session or user Permissions.Deny of a profile whose
 // sessions may edit files. The rules cover the Edit and Write tools;
-// shell commands are not covered.
+// shell commands are not covered, and neither are the config
+// directory's CLAUDE.md, agents/, skills/, commands/, rules/ and
+// output-styles/ (agent and skill frontmatter can carry hooks).
 //
 // It returns an error wrapping [ErrLayout] for a bad Layout, and
 // [ErrPath] when a directory holds a glob character ("*?[]{}\!"), which
