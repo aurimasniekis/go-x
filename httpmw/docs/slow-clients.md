@@ -33,7 +33,10 @@ deadline to now plus the idle time (`WithWriteIdle`, default 30 s). A
 stalled client makes the write fail with a timeout (`errors.Is(err,
 os.ErrDeadlineExceeded)`); the handler should return, and the server closes
 the connection. After the handler returns, net/http's final flush gets one
-more idle period. A deadline an earlier request left on a keep-alive
+more idle period (unless the handler hijacked the connection: then no
+deadline is set). `WriteProgress` also clears the write deadline that the
+server's `WriteTimeout` set, so it replaces that timeout for the request:
+total response time is bounded by progress only. A deadline an earlier request left on a keep-alive
 connection is cleared first.
 
 Event streams that stay silent for longer than the idle time are fine as
@@ -42,13 +45,13 @@ is in progress. Send a comment line periodically if a proxy needs traffic.
 
 ### WebSockets
 
-A real WebSocket handshake (a body-less HTTP/1.1 `GET` with `Connection:
-upgrade` and `Upgrade: websocket`) is passed through untouched: the handler
-hijacks the connection and manages its own timeouts. Upgrade headers on a
-request with a body, or without both headers, exempt nothing. By default
-the check applies on every path; when other routes must stay guarded even
-if a client adds upgrade headers to them (a download, say), list the
-hijacking routes with `WithWriteWebSocketPaths("/ws")`.
+Nothing is exempt by default: a client can add upgrade headers to any
+`GET`, so an automatic exemption would let it switch the guard off on a
+download. A handler that hijacks the connection is released anyway: `Hijack`
+clears the write deadline and none is set after the handler returns. To
+pass the real WebSocket handshake (a body-less HTTP/1.1 `GET` with
+`Connection: upgrade` and `Upgrade: websocket`) through untouched on
+chosen routes, list them with `WithWriteWebSocketPaths("/ws")`.
 
 ## Reads
 

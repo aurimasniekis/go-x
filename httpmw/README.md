@@ -65,7 +65,9 @@ nonce := httpmw.Nonce(r.Context())        // for <script nonce="...">
   [security headers](docs/security-headers.md).
 - **Slow clients**: `WriteProgress` puts an idle deadline on every write of
   up to 32 KiB, so a client that stops reading is cut off while a slow one
-  that keeps reading is not; WebSocket handshakes are skipped.
+  that keeps reading is not (it replaces the server's `WriteTimeout`, and
+  hijacked connections are released; `WithWriteWebSocketPaths` exempts chosen
+  routes).
   `ReadProgress` does the same for request body reads, honours read
   deadlines the handler sets itself and marks a response `Connection:
   close` when the handler left the body unread. Idle times, chunk size

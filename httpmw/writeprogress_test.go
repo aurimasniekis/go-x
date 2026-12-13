@@ -131,14 +131,14 @@ func TestWriteProgressWebSocket(t *testing.T) {
 		raw     string
 		guarded bool
 	}{
-		{"websocket", nil, "GET /ws HTTP/1.1\r\nHost: x\r\n" + ws + "\r\n", false},
-		{"other case and lists", nil, "GET /ws HTTP/1.1\r\nHost: x\r\nConnection: keep-alive, UPGRADE\r\nUpgrade: foo/1, WebSocket\r\n\r\n", false},
-		{"another protocol", nil, "GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n", true},
-		{"upgrade without connection", nil, "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n", true},
-		{"no upgrade headers", nil, "GET /ws HTTP/1.1\r\nHost: x\r\n\r\n", true},
-		{"post with a body", nil, "POST /ws HTTP/1.1\r\nHost: x\r\n" + ws + "Content-Length: 2\r\n\r\nab", true},
-		{"chunked get", nil, "GET /ws HTTP/1.1\r\nHost: x\r\n" + ws + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", true},
-		{"http 1.0", nil, "GET /ws HTTP/1.0\r\n" + ws + "\r\n", true},
+		{"websocket headers exempt nothing by default", nil, "GET /ws HTTP/1.1\r\nHost: x\r\n" + ws + "\r\n", true},
+		{"other case and lists", []httpmw.WriteProgressOption{httpmw.WithWriteWebSocketPaths("/ws")}, "GET /ws HTTP/1.1\r\nHost: x\r\nConnection: keep-alive, UPGRADE\r\nUpgrade: foo/1, WebSocket\r\n\r\n", false},
+		{"another protocol", []httpmw.WriteProgressOption{httpmw.WithWriteWebSocketPaths("/ws")}, "GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n", true},
+		{"upgrade without connection", []httpmw.WriteProgressOption{httpmw.WithWriteWebSocketPaths("/ws")}, "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n", true},
+		{"no upgrade headers", []httpmw.WriteProgressOption{httpmw.WithWriteWebSocketPaths("/ws")}, "GET /ws HTTP/1.1\r\nHost: x\r\n\r\n", true},
+		{"post with a body", []httpmw.WriteProgressOption{httpmw.WithWriteWebSocketPaths("/ws")}, "POST /ws HTTP/1.1\r\nHost: x\r\n" + ws + "Content-Length: 2\r\n\r\nab", true},
+		{"chunked get", []httpmw.WriteProgressOption{httpmw.WithWriteWebSocketPaths("/ws")}, "GET /ws HTTP/1.1\r\nHost: x\r\n" + ws + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", true},
+		{"http 1.0", []httpmw.WriteProgressOption{httpmw.WithWriteWebSocketPaths("/ws")}, "GET /ws HTTP/1.0\r\n" + ws + "\r\n", true},
 		{"listed path", []httpmw.WriteProgressOption{httpmw.WithWriteWebSocketPaths("/ws")}, "GET /ws HTTP/1.1\r\nHost: x\r\n" + ws + "\r\n", false},
 		{"unlisted path", []httpmw.WriteProgressOption{httpmw.WithWriteWebSocketPaths("/other")}, "GET /ws HTTP/1.1\r\nHost: x\r\n" + ws + "\r\n", true},
 	}
@@ -161,6 +161,27 @@ func TestWriteProgressWebSocket(t *testing.T) {
 				t.Errorf("a skipped request touched the connection: %v", w.events())
 			}
 		})
+	}
+}
+
+// A handler that hijacks the connection is released: no deadline is set
+// after it returns, and a late write on the hijacked connection works.
+func TestWriteProgressHijackedConnectionIsReleased(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	w := newDeadlineWriter(clock)
+	h := httpmw.WriteProgress(httpmw.WithWriteIdle(time.Minute), httpmw.WithWriteClock(clock.Now))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		c, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("Hijack: %v", err)
+			return
+		}
+		_ = c.Close()
+	}))
+	h.ServeHTTP(w, newRequest(t, http.MethodGet, "/", nil))
+	// The initial reset, then the clear done by Hijack: nothing after.
+	if got, want := w.events(), []string{"wd", "wd", "hijack"}; !slices.Equal(got, want) {
+		t.Fatalf("events = %v, want %v", got, want)
 	}
 }
 
@@ -200,7 +221,7 @@ func TestWriteProgressControllerAndInterfaces(t *testing.T) {
 	}
 	// Flush and Hijack both set or clear deadlines first.
 	got := w.events()
-	want := []string{"wd", "wd", "flush", "wd", "flush", "wd", "hijack", "wd"}
+	want := []string{"wd", "wd", "flush", "wd", "flush", "wd", "hijack"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("events = %v, want %v", got, want)
 	}
@@ -229,11 +250,14 @@ func TestWriteProgressErrors(t *testing.T) {
 }
 
 // A client that stops reading is cut off within the idle time: the
-// handler's write fails with a timeout instead of blocking forever.
+// handler's write fails with a timeout instead of blocking forever. Real
+// time is unavoidable here (a net.Pipe deadline fires on the runtime clock);
+// the idle time is generous so a loaded runner does not make it flaky, and
+// the test waits on the deadline error, never on a sleep.
 func TestWriteProgressStalledReaderIsCut(t *testing.T) {
 	t.Parallel()
 	errc := make(chan error, 1)
-	ps := newPipeServer(t, httpmw.WriteProgress(httpmw.WithWriteIdle(50*time.Millisecond), httpmw.WithWriteChunk(1<<10))(
+	ps := newPipeServer(t, httpmw.WriteProgress(httpmw.WithWriteIdle(200*time.Millisecond), httpmw.WithWriteChunk(1<<10))(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, err := w.Write(bytes.Repeat([]byte("x"), 1<<20))
 			errc <- err

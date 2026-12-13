@@ -35,7 +35,8 @@
 //   - [WriteProgress] and [ReadProgress] cut off clients that stop reading
 //     the response or stop sending the request body, by giving every write
 //     and every body read an idle deadline: slow clients that keep moving
-//     are unaffected. WebSocket handshakes are skipped by [WriteProgress];
+//     are unaffected. [WriteProgress] also replaces the server's WriteTimeout, and releases
+//     hijacked connections; [WithWriteWebSocketPaths] exempts chosen routes;
 //     a response written without reading the body is marked Connection: close
 //     by [ReadProgress]. See [WithWriteIdle], [WithWriteChunk],
 //     [WithReadIdle] and [WithBodyBound].

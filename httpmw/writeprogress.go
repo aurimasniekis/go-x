@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -59,11 +60,12 @@ func WithWriteClock(now func() time.Time) WriteProgressOption {
 	}
 }
 
-// WithWriteWebSocketPaths limits the WebSocket bypass to requests whose URL path is
-// one of paths. Without it every real WebSocket handshake, on any path, is
-// passed through unguarded. List the routes that hijack the connection when
-// other routes of the server must stay guarded even if a client adds upgrade
-// headers to them.
+// WithWriteWebSocketPaths exempts real WebSocket opening handshakes on the
+// given URL paths from [WriteProgress]. Without it nothing is exempt: a
+// client can add the upgrade headers to any GET, so a default exemption
+// would let it switch the guard off on a download. Handlers that hijack the
+// connection do not need the exemption for the guard to get out of their way
+// (Hijack clears the deadline); it only keeps the handshake itself unguarded.
 func WithWriteWebSocketPaths(paths ...string) WriteProgressOption {
 	return func(c *writeProgress) { c.wsPaths = slices.Clone(paths) }
 }
@@ -87,11 +89,15 @@ func WithWriteWebSocketPaths(paths ...string) WriteProgressOption {
 // deadlines (net/http's HTTP/1 and HTTP/2 servers do); on a writer that does
 // not, such as [net/http/httptest.ResponseRecorder], it does nothing.
 //
-// A real WebSocket opening handshake (a body-less HTTP/1.1 GET with
-// Connection: upgrade and Upgrade: websocket) is passed through untouched,
-// because the handler hijacks the connection and manages its own timeouts;
-// see [WithWriteWebSocketPaths] to restrict that to chosen routes. Upgrade
-// headers on any other kind of request exempt nothing.
+// A handler that hijacks the connection (WebSocket, raw TCP) is released:
+// Hijack clears the write deadline and the guard sets none afterwards. List
+// routes with [WithWriteWebSocketPaths] to pass their real WebSocket
+// handshakes (a body-less HTTP/1.1 GET with Connection: upgrade and
+// Upgrade: websocket) through untouched; with no paths nothing is exempt.
+//
+// WriteProgress replaces the server's WriteTimeout for the request: it
+// clears the write deadline that WriteTimeout set, so the total time of a
+// response is bounded only by progress.
 //
 // The writer the handler receives forwards Flush and Hijack and unwraps for
 // [http.ResponseController]. Hijack clears the write deadline before handing
@@ -109,7 +115,7 @@ func WriteProgress(opts ...WriteProgressOption) func(http.Handler) http.Handler 
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if websocketHandshake(r) && (len(cfg.wsPaths) == 0 || slices.Contains(cfg.wsPaths, r.URL.Path)) {
+			if websocketHandshake(r) && slices.Contains(cfg.wsPaths, r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -119,6 +125,11 @@ func WriteProgress(opts ...WriteProgressOption) func(http.Handler) http.Handler 
 			_ = rc.SetWriteDeadline(time.Time{})
 			pw := &progressWriter{ResponseWriter: w, rc: rc, cfg: &cfg}
 			next.ServeHTTP(pw, r)
+			if pw.hijacked.Load() {
+				// The connection is the handler's now; a deadline would cut
+				// its later writes.
+				return
+			}
 			// net/http flushes the rest of the response after the handler
 			// returns: that, too, must make progress.
 			_ = rc.SetWriteDeadline(cfg.now().Add(cfg.idle))
@@ -153,6 +164,8 @@ type progressWriter struct {
 
 	rc  *http.ResponseController
 	cfg *writeProgress
+
+	hijacked atomic.Bool
 }
 
 func (w *progressWriter) arm() {
@@ -199,6 +212,7 @@ func (w *progressWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("httpmw: hijack: %w", err)
 	}
+	w.hijacked.Store(true)
 	return conn, rw, nil
 }
 

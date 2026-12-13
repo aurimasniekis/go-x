@@ -204,7 +204,9 @@ func TestReadProgressWriterInterfaces(t *testing.T) {
 	w := newDeadlineWriter(clock)
 	var flushErr, hijackErr error
 	h := httpmw.ReadProgress(httpmw.WithReadClock(nil), httpmw.WithReadClock(clock.Now))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = http.NewResponseController(w).Flush()
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
 		flushErr = http.NewResponseController(w).Flush()
 		hj, _ := w.(http.Hijacker)
 		c, _, err := hj.Hijack()
@@ -250,7 +252,7 @@ func TestReadProgressWriterInterfaces(t *testing.T) {
 func TestReadProgressStalledBodyIsCut(t *testing.T) {
 	t.Parallel()
 	errc := make(chan error, 1)
-	ps := newPipeServer(t, httpmw.ReadProgress(httpmw.WithReadIdle(50*time.Millisecond))(
+	ps := newPipeServer(t, httpmw.ReadProgress(httpmw.WithReadIdle(200*time.Millisecond))(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, err := io.ReadAll(r.Body)
 			errc <- err
