@@ -147,6 +147,12 @@ func ctxErr(ctx context.Context, err error) error {
 // PermissionRequest fails closed instead: RunHook writes a deny
 // ([DenyPermission]) and returns nil. A hook that Claude would block on
 // (exit code 2) is never produced.
+//
+// The deny covers failures to reach or use the server. Input that RunHook
+// cannot read (a read error, more than 8 MiB, invalid JSON) returns the
+// error without a deny even for a PermissionRequest, because the event is
+// not known yet; Claude Code then falls back to its own permission
+// dialog, which is not an allow.
 func RunHook(ctx context.Context, env Env, stdin io.Reader, stdout io.Writer) error {
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxStdin+1))
 	if err != nil {
@@ -255,19 +261,42 @@ func RelayMCP(ctx context.Context, env Env, name string, stdin io.Reader, stdout
 	if _, err := readResponse(ctx, r); err != nil {
 		return err
 	}
-	done := make(chan error, 2)
+	type result struct {
+		fromStdin bool
+		err       error
+	}
+	done := make(chan result, 2)
 	go func() { // stdin -> server
 		_, err := io.Copy(c, stdin)
 		if cw, ok := c.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
-		done <- err
+		done <- result{true, err}
 	}()
 	go func() { // server -> stdout
 		_, err := io.Copy(stdout, r)
-		done <- err
+		done <- result{false, err}
 	}()
-	err = <-done
+	_, canHalfClose := c.(interface{ CloseWrite() error })
+	first := <-done
+	err = first.err
+	stdoutDone := !first.fromStdin
+	if first.fromStdin && err == nil && canHalfClose {
+		// stdin ended: the server sees the half-close, finishes the
+		// in-flight replies and closes, which ends the second copy.
+		second := <-done
+		stdoutDone = true
+		if second.err != nil {
+			err = second.err
+		}
+	}
+	_ = c.Close()
+	if !stdoutDone {
+		// Wait for the server -> stdout copy so nothing writes to stdout
+		// after RelayMCP returns. The stdin copy is not awaited: a read
+		// blocked on stdin cannot be interrupted.
+		<-done
+	}
 	if ctx.Err() != nil {
 		return fmt.Errorf("hooks: relay: %w", ctx.Err())
 	}

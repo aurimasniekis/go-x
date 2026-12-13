@@ -29,7 +29,7 @@ env := hooks.Env{
     Network: "pipe", Address: "-", Token: reg.Token,
     Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
         client, server := net.Pipe()
-        go srv.ServeConn(ctx, server)
+        go srv.ServeConn(context.WithoutCancel(ctx), server) // the dial ctx ends once connected
         return client, nil
     },
 }
