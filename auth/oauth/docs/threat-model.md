@@ -21,7 +21,7 @@ summary: "What the OAuth server defends against, what it leaves to the applicati
 | Stolen refresh token | Rotation on every use; reuse revokes the grant, no grace period | Show connected apps; offer revocation |
 | Token for another service (confused deputy) | Tokens bound to one resource; `Authenticate` refuses others; `resource` checked at every endpoint | Serve one resource per server |
 | Malicious dynamic client impersonating a known app | Consent shows the redirect host and labels names as client-claimed; unvetted sources are flagged | Display them prominently and escaped |
-| Pending request floods | Per-address bucket on `Authorize`; requests expire after 10 minutes; `MemoryStore` holds at most `MaxRequests` (10000) live ones and answers 429 beyond that, a store may return `ErrStoreFull` for the same | Run `Server.Purge` periodically, most of all with a shared store; bound pending requests in your own store (a count check in `PutRequest` is enough) |
+| Pending request floods | Per-address bucket on `Authorize` plus a shared ceiling (5 per second, burst 100); requests expire after 10 minutes; `MemoryStore` holds at most `MaxRequests` (10000) live ones and answers 429 beyond that, a store may return `ErrStoreFull` for the same | Run `Server.Purge` periodically, most of all with a shared store; bound pending requests in your own store (a count check in `PutRequest` is enough); keep the ceiling when you replace `Limits.Authorize` (see below) |
 | Registration floods | Per-address bucket (IPv6 per /64); cap on unused clients with oldest-first eviction | Tune `WithLimits`; use a shared store for multiple processes |
 | SSRF and fetch amplification through client metadata documents | netpolicy: dial-time address checks, no proxy, no redirects, 32 KiB, JSON only; shape of the URL validated first; bounded in-memory cache (positive up to 5 min, negative 30 s limited to 64 entries so junk URLs cannot evict good ones, 256 entries), a 4 s fetch timeout, at most 2 fetches in flight per requester address (IPv6 per /64) and 8 in total. Many addresses can still fill the 8 slots, so uncached clients may see 429 during such an attack; cached ones are unaffected | Keep the zero policy in production |
 | Weak or leaked tokens | 256 random bits, only digests stored, optional keyed HMAC | Keep keys outside the database |
@@ -32,11 +32,30 @@ summary: "What the OAuth server defends against, what it leaves to the applicati
 | Cross-origin abuse of endpoints | No cookies are used; CORS is open on purpose | Protect your consent form against CSRF |
 | Consent clickjacking and CSRF | Not in scope of this module | Frame-deny headers and a CSRF token on the decision form |
 
+## Pending requests and the store's cap
+
+A per-address limit does not protect a global cap. An attacker with many
+addresses (one IPv6 /48 holds 65536 /64 networks, each with its own bucket)
+can park requests faster than they expire, fill the store and make every user
+get 429 until the oldest request expires. `Authorize` needs no session, so
+this works without credentials. The arithmetic for the defaults: the ceiling
+admits a burst of 100 plus 5 per second, so at most 100 + 5 × 600 s = 3100
+requests are live within the 10-minute request TTL, below the 10000 of
+`MemoryStore`. When you replace `Limits.Authorize`, build it with
+`ratelimit.WithCeiling(rate, burst)` so that `burst + rate × TTL` stays below
+your store's bound, or require a session before calling `Authorize`. `Server.Purge`
+removes expired pending requests at once (a store opts in with
+`RequestPurger`; `MemoryStore` does), and `MemoryStore` also drops expired
+ones when it is full.
+
 ## Design choices
 
-- **Refresh tokens are issued whatever `grant_types` a client registered.** A
-  dynamic client that leaves out `refresh_token` still receives one; it
-  can ignore it. Tokens are bound to the server's resource at every step: a
+- **Refresh tokens follow the registered `grant_types`.** A client that
+  registered (or whose metadata document lists) `grant_types` without
+  `refresh_token` gets no refresh token, and its grants refuse the
+  `refresh_token` grant. The flag travels as `NoRefresh` on `Client`,
+  `PendingRequest` and `Grant`, so a store must persist it; a store that
+  drops it fails open and issues refresh tokens. Tokens are bound to the server's resource at every step: a
   grant made for another resource (after `WithResource` changed) gets no new
   tokens.
 - **No `plain` PKCE, no implicit or password grants, no client credentials.**

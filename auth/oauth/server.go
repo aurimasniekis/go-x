@@ -38,6 +38,10 @@ type Server[S any] struct {
 	fmtClient  token.Format
 	hasher     token.Hasher
 	cimd       *cimdFetcher
+
+	// backoffStore is the default ClientAuth store, kept so that Purge can
+	// prune it; nil when the application supplied its own Backoff.
+	backoffStore *ratelimit.MemoryStore
 }
 
 type staticClient struct {
@@ -158,7 +162,11 @@ func (s *Server[S]) fillLimits() {
 		l.Register = ratelimit.NewBucket(0.1, 5, clk)
 	}
 	if l.Authorize == nil {
-		l.Authorize = ratelimit.NewBucket(0.5, 30, clk)
+		// The ceiling bounds the whole endpoint: at 5/s with a burst of
+		// 100 at most 100+5*600 = 3100 requests are created within one
+		// request TTL, well under MemoryStore's 10000, so an attacker with
+		// many addresses cannot fill the store and lock everyone out.
+		l.Authorize = ratelimit.NewBucket(0.5, 30, clk, ratelimit.WithCeiling(5, 100))
 	}
 	if l.Token == nil {
 		l.Token = ratelimit.NewBucket(1, 30, clk)
@@ -167,7 +175,8 @@ func (s *Server[S]) fillLimits() {
 		l.Revoke = ratelimit.NewBucket(1, 30, clk)
 	}
 	if l.ClientAuth == nil {
-		l.ClientAuth = ratelimit.NewBackoff(ratelimit.NewMemoryStore(), clk)
+		s.backoffStore = ratelimit.NewMemoryStore()
+		l.ClientAuth = ratelimit.NewBackoff(s.backoffStore, clk)
 	}
 }
 
@@ -245,11 +254,23 @@ func newID() (string, error) {
 
 // Purge deletes expired records from the store. Run it periodically (for
 // example hourly); expired records are refused whether or not they are purged.
-// Records are kept for a day past their expiry so that replays stay
-// recognizable.
+// Codes, tokens and grants are kept for a day past their expiry so that
+// replays stay recognizable. Pending authorization requests need no replay
+// memory: when the store implements [RequestPurger] (MemoryStore does), they
+// are removed as soon as they expire. Purge also prunes the default
+// ClientAuth backoff store (not one given in [Limits]).
 func (s *Server[S]) Purge(ctx context.Context) error {
-	if err := s.st.Purge(ctx, s.now().Add(-24*time.Hour)); err != nil {
+	now := s.now()
+	if rp, ok := s.st.(RequestPurger); ok {
+		if err := rp.PurgeRequests(ctx, now); err != nil {
+			return fmt.Errorf("oauth: purge requests: %w", err)
+		}
+	}
+	if err := s.st.Purge(ctx, now.Add(-24*time.Hour)); err != nil {
 		return fmt.Errorf("oauth: purge: %w", err)
+	}
+	if s.backoffStore != nil {
+		s.backoffStore.Prune(now.Add(-ratelimit.DefaultDecay))
 	}
 	return nil
 }

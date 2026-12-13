@@ -94,8 +94,8 @@ func (m *MemoryStore[S]) CountUnusedClients(ctx context.Context) (int, error) {
 	}
 	defer m.mu.Unlock()
 	n := 0
-	for _, c := range m.clients {
-		if c.LastUsedAt.IsZero() {
+	for id := range m.clients {
+		if c := m.clients[id]; c.LastUsedAt.IsZero() {
 			n++
 		}
 	}
@@ -109,8 +109,8 @@ func (m *MemoryStore[S]) EvictOldestUnused(ctx context.Context, n int) error {
 	}
 	defer m.mu.Unlock()
 	var unused []Client
-	for _, c := range m.clients {
-		if c.LastUsedAt.IsZero() {
+	for id := range m.clients {
+		if c := m.clients[id]; c.LastUsedAt.IsZero() {
 			unused = append(unused, c)
 		}
 	}
@@ -311,6 +311,20 @@ func (m *MemoryStore[S]) MarkRefreshUsed(ctx context.Context, id string, at time
 		return true, nil
 	}
 	return false, notFound("token")
+}
+
+// PurgeRequests implements [RequestPurger].
+func (m *MemoryStore[S]) PurgeRequests(ctx context.Context, before time.Time) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	for k := range m.requests {
+		if m.requests[k].ExpiresAt.Before(before) {
+			delete(m.requests, k)
+		}
+	}
+	return nil
 }
 
 // Purge implements [Store.Purge].

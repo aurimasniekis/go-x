@@ -75,6 +75,13 @@ type resolved struct {
 	uri    string
 	source ClientSource
 	uris   []string
+	// noRefresh: the client registered grant_types without refresh_token.
+	noRefresh bool
+}
+
+// noRefresh reports whether grant types, when given, leave out refresh_token.
+func noRefresh(grants []string) bool {
+	return len(grants) > 0 && !slices.Contains(grants, "refresh_token")
 }
 
 // metadataError explains why client metadata was refused.
@@ -196,7 +203,7 @@ func (s *Server[S]) Register(ctx context.Context, ip string, in Registration) (*
 		return nil, internalError("client id", err)
 	}
 	now := s.now()
-	c := Client{ID: id, Name: name, URI: in.ClientURI, RedirectURIs: uris, CreatedAt: now}
+	c := Client{ID: id, Name: name, URI: in.ClientURI, RedirectURIs: uris, CreatedAt: now, NoRefresh: noRefresh(in.GrantTypes)}
 	if err := s.st.PutClient(ctx, c); err != nil {
 		return nil, internalError("put client", err)
 	}
@@ -281,7 +288,7 @@ func (s *Server[S]) resolveClient(ctx context.Context, ip, id string) (*resolved
 		if err != nil {
 			return nil, internalError("get client", err)
 		}
-		return &resolved{id: c.ID, name: c.Name, uri: c.URI, source: SourceDynamic, uris: c.RedirectURIs}, nil
+		return &resolved{id: c.ID, name: c.Name, uri: c.URI, source: SourceDynamic, uris: c.RedirectURIs, noRefresh: c.NoRefresh}, nil
 	}
 	return nil, badRequest(CodeInvalidRequest, "unknown client")
 }
@@ -501,5 +508,5 @@ func parseMetadataDocument(id string, body []byte, hosts []string) (*resolved, e
 	if p != nil {
 		return nil, p
 	}
-	return &resolved{id: id, name: name, uri: doc.ClientURI, source: SourceMetadata, uris: uris}, nil
+	return &resolved{id: id, name: name, uri: doc.ClientURI, source: SourceMetadata, uris: uris, noRefresh: noRefresh(doc.GrantTypes)}, nil
 }

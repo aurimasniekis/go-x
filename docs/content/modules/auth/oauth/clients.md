@@ -19,7 +19,8 @@ people actually use.
 fetches the document at that URL during the authorization request, through a
 `netpolicy.Policy`: https only, no private, loopback or link-local
 destinations (checked at dial time, so DNS rebinding does not help), no
-proxy, no redirects, 32 KiB at most, JSON content type. The document must
+proxy, no redirects, 32 KiB at most, a JSON content type when the response names one (a missing
+`Content-Type` is accepted, any other type is refused). The document must
 repeat its own URL as `client_id`, list `redirect_uris`, use no
 authentication method but `none` and carry no `client_secret` or keys. Nothing
 is stored in the database, but the outcome is cached in memory: a valid

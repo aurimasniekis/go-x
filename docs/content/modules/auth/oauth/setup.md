@@ -102,6 +102,8 @@ several processes serve the endpoints.
 ## Housekeeping
 
 Schedule `srv.Purge(ctx)` (for example with a ticker goroutine; hourly is plenty) so abandoned authorization requests do not pile up. It deletes expired
-requests, codes, tokens and grants, keeping them a day past expiry so that
-replays are still recognized. Expired records are refused whether or not they
+pending requests at once (when the store implements `RequestPurger`, as
+`MemoryStore` does), codes, tokens and grants a day past expiry so that
+replays are still recognized, and it prunes the default `ClientAuth` backoff
+store. A `ratelimit.Backoff` you pass in `Limits` is yours to prune. Expired records are refused whether or not they
 have been purged.
