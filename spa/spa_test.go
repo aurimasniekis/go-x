@@ -171,6 +171,36 @@ func TestHeaders(t *testing.T) {
 	}
 }
 
+func TestPlainFileNamedLikeImmutablePrefix(t *testing.T) {
+	t.Parallel()
+	// A plain file named like an immutable directory must not get the
+	// year-long immutable cache: a browser would keep a stale copy.
+	plain := fstest.MapFS{
+		"index.html": {Data: []byte(shellHTML)},
+		"assets":     {Data: []byte("plain file")},
+	}
+	h := newHandler(t, plain)
+	rec := do(t, h, "GET", "/assets")
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=3600" {
+		t.Errorf("Cache-Control = %q, want the default rule", got)
+	}
+	if got := rec.Body.String(); got != "plain file" {
+		t.Errorf("body = %q, want the file", got)
+	}
+
+	// Without such a file, the bare directory name is still not a route:
+	// it is a 404, as is anything under it.
+	dirs := newHandler(t, testTree())
+	for _, target := range []string{"/assets", "/assets/"} {
+		if got := do(t, dirs, "GET", target).Code; got != 404 {
+			t.Errorf("GET %s: status = %d, want 404", target, got)
+		}
+	}
+}
+
 func TestImmutablePrefix(t *testing.T) {
 	t.Parallel()
 	files := testTree()

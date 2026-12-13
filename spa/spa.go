@@ -190,7 +190,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(f.data))
 		return
 	}
-	if name != "" && name != shellName && (h.isImmutable(name) || path.Ext(name) != "") {
+	if name != "" && name != shellName && (h.inImmutableDir(name) || path.Ext(name) != "") {
 		h.fail(w, r, http.StatusNotFound)
 		return
 	}
@@ -251,9 +251,24 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, status int) {
 	http.Error(w, msg, status)
 }
 
+// isImmutable reports whether the file name is inside an immutable prefix.
+// A plain file whose name only matches a prefix's directory name, such as a
+// file called "assets", is not immutable.
 func (h *Handler) isImmutable(name string) bool {
 	for _, p := range h.cfg.immutable {
-		if strings.HasPrefix(name, p) || name == p[:len(p)-1] {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// inImmutableDir reports whether name is an immutable prefix's directory, such
+// as "assets", or is inside one. A request for such a path that names no file
+// is a 404 rather than the shell.
+func (h *Handler) inImmutableDir(name string) bool {
+	for _, p := range h.cfg.immutable {
+		if name == p[:len(p)-1] || strings.HasPrefix(name, p) {
 			return true
 		}
 	}
