@@ -1,0 +1,56 @@
+package apperr
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+)
+
+// Validation collects field problems and reports them as one [CodeInvalid]
+// error. The zero value is empty and ready to use. A Validation is not safe
+// for concurrent use.
+type Validation struct {
+	fields []FieldError
+}
+
+// Add records a problem with field, formatting the message with
+// [fmt.Sprintf]. An empty field means the input as a whole.
+func (v *Validation) Add(field, format string, args ...any) {
+	v.fields = append(v.fields, FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
+}
+
+// Check records a problem with field when ok is false, and returns ok, so
+// a caller can skip further checks of a field that already failed.
+func (v *Validation) Check(ok bool, field, format string, args ...any) bool {
+	if !ok {
+		v.Add(field, format, args...)
+	}
+	return ok
+}
+
+// Len returns the number of problems recorded so far.
+func (v *Validation) Len() int { return len(v.fields) }
+
+// Err returns nil when no problem was recorded, and otherwise an [*Error]
+// with [CodeInvalid] and every problem in Fields, in the order they were
+// added. Its message names the first problem and counts the rest, for
+// example "name: is required (and 2 more problems)". Later calls to Add do
+// not change an error Err already returned.
+func (v *Validation) Err() error {
+	if len(v.fields) == 0 {
+		return nil
+	}
+	first := v.fields[0]
+	msg := first.Message
+	if first.Field != "" {
+		msg = first.Field + ": " + msg
+	}
+	switch n := len(v.fields) - 1; n {
+	case 0:
+	case 1:
+		msg += " (and 1 more problem)"
+	default:
+		msg += " (and " + strconv.Itoa(n) + " more problems)"
+	}
+	return &Error{Code: CodeInvalid, Message: msg, Fields: slices.Clone(v.fields)}
+}

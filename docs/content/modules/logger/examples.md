@@ -119,3 +119,21 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/logger#example-WithECS)
+
+## WithRedactor
+
+WithRedactor hides secrets by key name and by value shape.
+
+```go
+log, _, _ := logger.New(os.Stdout, logger.Config{},
+    logger.WithRedactor(&redact.Redactor{}), logger.WithReplaceAttr(dropTime))
+log.Info("login", "password", "hunter2", "user", "ann")
+```
+
+Output:
+
+```text
+{"level":"INFO","msg":"login","password":"[REDACTED]","user":"ann"}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/logger#example-WithRedactor)

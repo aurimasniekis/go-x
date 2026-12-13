@@ -92,7 +92,7 @@ func Check(ctx context.Context, root string, m *repo.Manifest, opts CheckOptions
 		{"go build (GOWORK=off)", run("go", "build", "./...")},
 		{"go vet (GOWORK=off)", run("go", "vet", "./...")},
 		{"go test -race (GOWORK=off)", run("go", "test", "-race", "-count=1", "./...")},
-		{"golangci-lint (GOWORK=off)", run("golangci-lint", "run", "./...")},
+		{"golangci-lint (GOWORK=off)", run("golangci-lint", "run", "--allow-parallel-runners", "./...")},
 		{"API changes fit the version bump", func(ctx context.Context) (string, error) {
 			res, err := APIDiff(ctx, root, m, opts.Module)
 			if err != nil {

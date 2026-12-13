@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+
+	"github.com/aurimasniekis/go-x/redact"
 )
 
 // Config selects the level and output format. The zero value means level
@@ -26,6 +28,7 @@ type settings struct {
 	ecs              bool
 	traceIDs         func(context.Context) (string, string)
 	replace          func([]string, slog.Attr) slog.Attr
+	redactor         *redact.Redactor
 }
 
 // WithService adds the service name and version to every record as the
@@ -51,6 +54,14 @@ func WithECS() Option {
 // OpenTelemetry, read the IDs from trace.SpanContextFromContext.
 func WithTraceIDs(fn func(ctx context.Context) (trace, span string)) Option {
 	return func(s *settings) { s.traceIDs = fn }
+}
+
+// WithRedactor masks secrets in every attribute and in the message with r (see
+// [redact.Redactor.ReplaceAttr]). It runs before [WithReplaceAttr] and before
+// the [WithECS] renaming, so later stages never see the secret. A nil r
+// disables it.
+func WithRedactor(r *redact.Redactor) Option {
+	return func(s *settings) { s.redactor = r }
 }
 
 // WithReplaceAttr sets a function that rewrites or drops every attribute
@@ -117,10 +128,13 @@ func New(w io.Writer, cfg Config, opts ...Option) (*slog.Logger, *slog.LevelVar,
 }
 
 func (s *settings) replaceAttr() func([]string, slog.Attr) slog.Attr {
-	if s.replace == nil && !s.ecs {
+	if s.replace == nil && !s.ecs && s.redactor == nil {
 		return nil
 	}
 	return func(groups []string, a slog.Attr) slog.Attr {
+		if s.redactor != nil {
+			a = s.redactor.ReplaceAttr(groups, a)
+		}
 		if s.replace != nil {
 			a = s.replace(groups, a)
 			if a.Key == "" {

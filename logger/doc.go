@@ -12,7 +12,7 @@
 //     every record logged with that context through a logger built by [New]
 //     carries them at the top level, even below [slog.Logger.WithGroup].
 //     [Attrs] reads them back.
-//   - [WithService], [WithECS], [WithTraceIDs] and [WithReplaceAttr] add the
+//   - [WithService], [WithECS], [WithTraceIDs], [WithRedactor] and [WithReplaceAttr] add the
 //     service identity, Elastic Common Schema key names, trace correlation
 //     and attribute rewriting such as redaction.
 //   - [Discard] is a logger that drops everything; [Err] makes the error attribute.

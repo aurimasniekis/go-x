@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/aurimasniekis/go-x/logger"
+	"github.com/aurimasniekis/go-x/redact"
 )
 
 func build(t *testing.T, cfg logger.Config, opts ...logger.Option) (*slog.Logger, *bytes.Buffer, *slog.LevelVar) {
@@ -105,6 +106,12 @@ func TestOutput(t *testing.T) {
 			logger.Config{},
 			[]logger.Option{logger.WithECS(), logger.WithService("api", "")},
 			"{\"log.level\":\"info\",\"message\":\"hi\",\"service.name\":\"api\",\"error.message\":\"boom\"}\n",
+		},
+		{
+			"redactor",
+			logger.Config{},
+			[]logger.Option{logger.WithRedactor(&redact.Redactor{}), logger.WithECS()},
+			"{\"log.level\":\"info\",\"message\":\"hi\",\"error.message\":\"boom\"}\n",
 		},
 		{"redact", logger.Config{}, []logger.Option{logger.WithReplaceAttr(func(_ []string, a slog.Attr) slog.Attr {
 			if a.Key == "error" {

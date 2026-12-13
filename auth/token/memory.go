@@ -1,0 +1,155 @@
+package token
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// MemoryStore is a [Store] that keeps records in memory, for tests,
+// examples and single-process tools. Records are lost when the process
+// exits.
+//
+// The zero MemoryStore is empty and ready to use. It is safe for
+// concurrent use and must not be copied after first use. Scopes are
+// stored as given (a shallow copy); do not mutate a scope after passing
+// it in.
+type MemoryStore[S any] struct {
+	mu       sync.Mutex
+	byID     map[string]*memoryEntry[S]
+	byDigest map[string]string
+}
+
+// memoryEntry is one stored record.
+type memoryEntry[S any] struct {
+	rec Record[S]
+}
+
+// NewMemoryStore returns an empty MemoryStore.
+func NewMemoryStore[S any]() *MemoryStore[S] { return &MemoryStore[S]{} }
+
+// Insert implements [Store.Insert].
+func (s *MemoryStore[S]) Insert(ctx context.Context, r Record[S], digest []byte) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("token: memory store: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.byID == nil {
+		s.byID = make(map[string]*memoryEntry[S])
+		s.byDigest = make(map[string]string)
+	}
+	if _, ok := s.byID[r.ID]; ok {
+		return fmt.Errorf("%w: id %q", ErrDuplicate, r.ID)
+	}
+	if _, ok := s.byDigest[string(digest)]; ok {
+		return fmt.Errorf("%w: digest", ErrDuplicate)
+	}
+	s.byID[r.ID] = &memoryEntry[S]{rec: clone(r)}
+	s.byDigest[string(digest)] = r.ID
+	return nil
+}
+
+// Get implements [Store.Get].
+func (s *MemoryStore[S]) Get(ctx context.Context, id string) (Record[S], error) {
+	if err := ctx.Err(); err != nil {
+		return Record[S]{}, fmt.Errorf("token: memory store: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.byID[id]
+	if !ok {
+		return Record[S]{}, fmt.Errorf("%w: id %q", ErrNotFound, id)
+	}
+	return clone(e.rec), nil
+}
+
+// ByDigest implements [Store.ByDigest].
+func (s *MemoryStore[S]) ByDigest(ctx context.Context, digest []byte) (Record[S], error) {
+	if err := ctx.Err(); err != nil {
+		return Record[S]{}, fmt.Errorf("token: memory store: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, ok := s.byDigest[string(digest)]
+	if !ok {
+		return Record[S]{}, ErrNotFound
+	}
+	return clone(s.byID[id].rec), nil
+}
+
+// Touch implements [Store.Touch].
+func (s *MemoryStore[S]) Touch(ctx context.Context, id string, at time.Time, ip netip.Addr, ifBefore time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("token: memory store: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.byID[id]
+	if !ok {
+		return fmt.Errorf("%w: id %q", ErrNotFound, id)
+	}
+	if e.rec.LastUsedAt.IsZero() || e.rec.LastUsedAt.Before(ifBefore) {
+		e.rec.LastUsedAt, e.rec.LastUsedIP = at, ip
+	}
+	return nil
+}
+
+// Revoke implements [Store.Revoke].
+func (s *MemoryStore[S]) Revoke(ctx context.Context, id string, at time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("token: memory store: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.byID[id]; !ok {
+		return fmt.Errorf("%w: id %q", ErrNotFound, id)
+	}
+	// Walk the tree breadth first; seen guards against cycles in
+	// hand-made data.
+	queue, seen := []string{id}, map[string]bool{id: true}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if e := s.byID[cur]; e.rec.RevokedAt.IsZero() {
+			e.rec.RevokedAt = at
+		}
+		for cid, c := range s.byID {
+			if c.rec.ParentID == cur && !seen[cid] {
+				seen[cid] = true
+				queue = append(queue, cid)
+			}
+		}
+	}
+	return nil
+}
+
+// List implements [Store.List].
+func (s *MemoryStore[S]) List(ctx context.Context, f Filter) ([]Record[S], error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("token: memory store: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Record[S]
+	for _, e := range s.byID {
+		if matches(f, e.rec.OwnerID, e.rec.ParentID, e.rec.Revoked()) {
+			out = append(out, clone(e.rec))
+		}
+	}
+	slices.SortFunc(out, func(a, b Record[S]) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
+	})
+	return out, nil
+}
+
+// clone copies a record so callers cannot change stored slices.
+func clone[S any](r Record[S]) Record[S] {
+	r.CIDRs = slices.Clone(r.CIDRs)
+	return r
+}

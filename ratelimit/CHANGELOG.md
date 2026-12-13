@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.1.0 (2026-12-13)
+
+
+### Features
+
+* **ratelimit:** add ratelimit module ([#55](https://github.com/aurimasniekis/go-x/issues/55)) ([9f715d6](https://github.com/aurimasniekis/go-x/commit/9f715d61b386d7ce4ed2811039933e7d4b5275a1))
+
+
+### Bug Fixes
+
+* **ratelimit:** count started attempts monotonically so Attempt cannot be fooled by withdrawals ([#74](https://github.com/aurimasniekis/go-x/issues/74)) ([423e71b](https://github.com/aurimasniekis/go-x/commit/423e71bd4e219bb982e52a1536f67ecb793eabcb))

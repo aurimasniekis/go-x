@@ -1,0 +1,4 @@
+github.com/aurimasniekis/go-x/claude/settings v0.3.0 h1:hK7LqS+N9DSWsEzxmdYt1M8iwVtDggK/NR1GC5gD/3I=
+github.com/aurimasniekis/go-x/claude/settings v0.3.0/go.mod h1:oqY29UE484bQhOfWVAeilj3eR+aiidUoOEBCZ6rSgHg=
+github.com/aurimasniekis/go-x/hostexec v0.2.0 h1:kktRW38Q6QwabPBJ1yqg7NcL5V0cehCe3NkMCZQQj/8=
+github.com/aurimasniekis/go-x/hostexec v0.2.0/go.mod h1:k9N8Q6phPhxTJNTzPv3wjKOgLCI13BkYbfvNNY9H/8A=

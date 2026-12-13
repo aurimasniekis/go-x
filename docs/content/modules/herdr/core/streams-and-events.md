@@ -95,6 +95,27 @@ for {
 A Stream takes **one reader** (`Next` or `Read`, never both at once)
 and any number of concurrent writers.
 
+### Repaints and gaps
+
+Some output does not continue what came before but replaces the whole
+screen: the first paint, and a replacement paint. `Next` sets
+`Chunk.Repaint` on the first chunk of such output (a paint may span
+several chunks):
+
+- the first output of the stream, always;
+- the first output after a `ChunkResize`.
+
+The core sends `ChunkResize` only to viewers that asked for
+`ResizeNotifications` (observers), and then before **every**
+replacement paint: after the grid changed, and when it drops the
+backlog of a reader that fell more than 4 MiB behind and paints the
+screen afresh. So a recorder that attaches with `Observe` and
+`ResizeNotifications` (and checks `Negotiated().ResizeNotifications`)
+learns exactly where output was skipped: write a gap marker when
+`Repaint` is set. herdr-core does not mark a catch-up repaint on the
+wire in any other way, so for other viewers it arrives as plain output
+with `Repaint` false.
+
 ### Answering the program's queries
 
 Programs ask the terminal things (cursor position, colors). If you run
@@ -121,7 +142,8 @@ matches `io.ErrClosedPipe`; after your own `Close` they fail with
 `Close` detaches: the core discards queued output and **the terminal
 keeps running**. `Read` has no context; to stop a blocked `Read`, close
 the stream (or the Client) from another goroutine. A reader that falls
-more than 4 MiB behind gets a fresh repaint rather than the backlog. A
+more than 4 MiB behind gets a fresh repaint rather than the backlog (see
+[Repaints and gaps](#repaints-and-gaps)). A
 kept terminal whose program is lost ends its streams; attach again after
 its `restarted` event.
 

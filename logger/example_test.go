@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/aurimasniekis/go-x/logger"
+	"github.com/aurimasniekis/go-x/redact"
 )
 
 // dropTime keeps example output stable by removing the timestamp.
@@ -62,6 +63,14 @@ func ExampleWithECS() {
 	log, _, _ := logger.New(os.Stdout, logger.Config{}, logger.WithECS(), logger.WithReplaceAttr(redact))
 	log.Warn("login failed", "password", "hunter2")
 	// Output: {"log.level":"warn","message":"login failed","password":"[redacted]"}
+}
+
+// WithRedactor hides secrets by key name and by value shape.
+func ExampleWithRedactor() {
+	log, _, _ := logger.New(os.Stdout, logger.Config{},
+		logger.WithRedactor(&redact.Redactor{}), logger.WithReplaceAttr(dropTime))
+	log.Info("login", "password", "hunter2", "user", "ann")
+	// Output: {"level":"INFO","msg":"login","password":"[REDACTED]","user":"ann"}
 }
 
 // Err builds the standard error attribute.

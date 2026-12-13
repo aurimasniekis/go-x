@@ -1,0 +1,257 @@
+[
+  {
+    "_meta": {
+      "mcpserver/class": "write",
+      "mcpserver/permission": "notes:write"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Create a note"
+    },
+    "description": "[changes data] Create a note. Requires the notes:write permission.",
+    "inputSchema": {
+      "$defs": {
+        "NoteInput": {
+          "additionalProperties": false,
+          "properties": {
+            "tags": {
+              "items": {
+                "$ref": "#/$defs/Tag"
+              },
+              "type": "array"
+            },
+            "text": {
+              "type": "string"
+            },
+            "title": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "type": "object"
+        },
+        "Tag": {
+          "pattern": "^[a-z0-9-]+$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/NoteInput",
+          "description": "The note to create."
+        },
+        "idempotency_key": {
+          "maxLength": 64,
+          "type": "string"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "name": "create_note",
+    "title": "Create a note"
+  },
+  {
+    "_meta": {
+      "mcpserver/class": "destructive",
+      "mcpserver/permission": "notes:delete"
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Delete a note"
+    },
+    "description": "[DESTRUCTIVE: removes or reverses data] Delete a note. Requires the notes:delete permission.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The note ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "delete_note",
+    "title": "Delete a note"
+  },
+  {
+    "_meta": {
+      "mcpserver/class": "write"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Change some fields of a note"
+    },
+    "description": "[changes data] Change some fields of a note",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "properties": {
+            "title": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "id": {
+          "description": "The note ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "body"
+      ],
+      "type": "object"
+    },
+    "name": "edit_note",
+    "title": "Change some fields of a note"
+  },
+  {
+    "_meta": {
+      "mcpserver/class": "read",
+      "mcpserver/permission": "notes:read"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Get a note"
+    },
+    "description": "[read-only] Get a note. Requires the notes:read permission.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The note ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "get_note",
+    "title": "Get a note"
+  },
+  {
+    "_meta": {
+      "mcpserver/class": "read",
+      "mcpserver/permission": "notes:read"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List notes"
+    },
+    "description": "[read-only] List notes. Notes newest first, optionally by tag. Requires the notes:read permission.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tag": {
+          "description": "Only notes with all these tags.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "name": "list_notes",
+    "title": "List notes"
+  },
+  {
+    "_meta": {
+      "mcpserver/class": "write",
+      "mcpserver/permission": "notes:write"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Replace a note"
+    },
+    "description": "[changes data] Replace a note. Send the ETag you read as if_match. Requires the notes:write permission.",
+    "inputSchema": {
+      "$defs": {
+        "NoteInput": {
+          "additionalProperties": false,
+          "properties": {
+            "tags": {
+              "items": {
+                "$ref": "#/$defs/Tag"
+              },
+              "type": "array"
+            },
+            "text": {
+              "type": "string"
+            },
+            "title": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "type": "object"
+        },
+        "Tag": {
+          "pattern": "^[a-z0-9-]+$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/NoteInput"
+        },
+        "id": {
+          "description": "The note ID.",
+          "type": "string"
+        },
+        "if_match": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "if_match",
+        "body"
+      ],
+      "type": "object"
+    },
+    "name": "update_note",
+    "title": "Replace a note"
+  }
+]

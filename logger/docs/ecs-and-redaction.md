@@ -22,7 +22,12 @@ Attributes inside groups are not renamed.
 
 ## Redaction
 
-`WithReplaceAttr` has the signature of `slog.HandlerOptions.ReplaceAttr` and
+`WithRedactor(*redact.Redactor)` masks secrets by key name and by value shape
+(bearer tokens, URL passwords, API key prefixes) in attributes and the
+message, using the redact module; a `&redact.Redactor{}` has the
+default rules. It runs first, so `WithReplaceAttr` and ECS never see the secret.
+
+For custom rules, `WithReplaceAttr` has the signature of `slog.HandlerOptions.ReplaceAttr` and
 runs on every attribute, including those added with `With` and by context
 attributes, before the ECS renaming:
 

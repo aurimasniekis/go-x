@@ -63,11 +63,56 @@
   "include-v-in-tag": true,
   "initial-version": "0.1.0",
   "packages": {
+    "apperr": {
+      "component": "apperr"
+    },
+    "audit": {
+      "component": "audit"
+    },
+    "auth/oidc": {
+      "component": "auth/oidc"
+    },
+    "auth/otp": {
+      "component": "auth/otp"
+    },
+    "auth/password": {
+      "component": "auth/password"
+    },
+    "auth/session": {
+      "component": "auth/session"
+    },
+    "auth/token": {
+      "component": "auth/token"
+    },
+    "backoff": {
+      "component": "backoff"
+    },
+    "buildinfo": {
+      "component": "buildinfo"
+    },
+    "claude/dialog": {
+      "component": "claude/dialog"
+    },
     "claude/headless": {
       "component": "claude/headless"
     },
+    "claude/hooks": {
+      "component": "claude/hooks"
+    },
     "claude/settings": {
       "component": "claude/settings"
+    },
+    "claude/transcript": {
+      "component": "claude/transcript"
+    },
+    "clock": {
+      "component": "clock"
+    },
+    "config": {
+      "component": "config"
+    },
+    "health": {
+      "component": "health"
     },
     "herdr/core": {
       "component": "herdr/core"
@@ -75,11 +120,53 @@
     "hostexec": {
       "component": "hostexec"
     },
+    "httpmw": {
+      "component": "httpmw"
+    },
+    "httpserver": {
+      "component": "httpserver"
+    },
+    "jobs": {
+      "component": "jobs"
+    },
+    "keyring": {
+      "component": "keyring"
+    },
     "logger": {
       "component": "logger"
     },
     "mcpbridge": {
       "component": "mcpbridge"
+    },
+    "mcpserver": {
+      "component": "mcpserver"
+    },
+    "metrics": {
+      "component": "metrics"
+    },
+    "netpolicy": {
+      "component": "netpolicy"
+    },
+    "ratelimit": {
+      "component": "ratelimit"
+    },
+    "redact": {
+      "component": "redact"
+    },
+    "spa": {
+      "component": "spa"
+    },
+    "sqlitedb": {
+      "component": "sqlitedb"
+    },
+    "sqlmigrate": {
+      "component": "sqlmigrate"
+    },
+    "telegram": {
+      "component": "telegram"
+    },
+    "term/recording": {
+      "component": "term/recording"
     },
     "ulid": {
       "component": "ulid"

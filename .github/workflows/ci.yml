@@ -18,10 +18,16 @@ env:
   FORCE_COLOR: "1"
 
 jobs:
+  # Timeouts leave room for a cold start: every job builds the pinned tools when
+  # the .bin cache is empty, and many jobs start at once on a small runner pool.
   plan:
     name: plan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    runs-on: >-
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository))
+      && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -33,9 +39,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Builds every pinned tool and gox once, so the jobs that need plan start
+      # with a warm .bin cache instead of each compiling them.
       - uses: ./.github/actions/setup
-        with:
-          targets: gox
       - id: changed
         name: Find changed modules and their dependents
         env:
@@ -55,8 +61,13 @@ jobs:
 
   structure:
     name: structure
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    needs: plan
+    runs-on: >-
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository))
+      && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -75,8 +86,13 @@ jobs:
 
   meta-lint:
     name: meta-lint
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    needs: plan
+    runs-on: >-
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository))
+      && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -92,8 +108,13 @@ jobs:
 
   docs:
     name: docs
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    needs: plan
+    runs-on: >-
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository))
+      && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -108,7 +129,11 @@ jobs:
     name: module (${{ matrix.module }}, ${{ matrix.mode }})
     needs: plan
     if: needs.plan.outputs.modules != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository))
+      && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -161,8 +186,12 @@ jobs:
     name: patch-coverage
     needs: [plan, module]
     if: github.event_name == 'pull_request' && needs.plan.outputs.modules != '[]'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    runs-on: >-
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository))
+      && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -191,8 +220,12 @@ jobs:
     name: apidiff
     needs: plan
     if: github.event_name == 'pull_request' && needs.plan.outputs.modules != '[]'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    runs-on: >-
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository))
+      && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 25
     permissions:
       contents: read
       pull-requests: write
@@ -236,8 +269,12 @@ jobs:
     name: vuln
     needs: plan
     if: needs.plan.outputs.modules != '[]'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    runs-on: >-
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository))
+      && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -254,8 +291,12 @@ jobs:
     name: release-check
     needs: plan
     if: needs.plan.outputs.release-module != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    runs-on: >-
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository))
+      && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -274,7 +315,11 @@ jobs:
     name: ci-ok
     if: always()
     needs: [plan, structure, meta-lint, docs, module, patch-coverage, apidiff, vuln, release-check]
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository))
+      && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions: {}
     steps:

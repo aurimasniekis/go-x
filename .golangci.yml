@@ -8,6 +8,8 @@ version: "2"
 
 run:
   timeout: 5m
+  # Runners that share a machine would otherwise fight over one lock file.
+  allow-parallel-runners: true
   tests: true
 
 linters:

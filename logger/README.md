@@ -35,7 +35,8 @@ log.InfoContext(ctx, "charge created", "amount", 1200)
 - `Config` takes plain strings; the zero value is level `info`, format `json`.
   `ParseLevel` accepts `debug`, `info`, `warn`, `warning`, `error` (any case,
   with an optional offset like `debug-2`); an unknown name is an error.
-- `WithECS`, `WithTraceIDs` and `WithReplaceAttr` (redaction) are options.
+- `WithRedactor` (from the `redact` module), `WithReplaceAttr`, `WithECS` and
+  `WithTraceIDs` are options.
 - `Discard()` and `Err(err)` cover tests and the standard error attribute.
 
 New does not write to stdout or stderr on its own and does not set the slog
