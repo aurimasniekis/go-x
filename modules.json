@@ -6,6 +6,36 @@
   ],
   "modules": [
     {
+      "name": "apperr",
+      "tier": "foundation",
+      "description": "Typed application errors with stable codes, safe messages and field errors, mapped to HTTP statuses and RFC 9457 problem+json."
+    },
+    {
+      "name": "auth/otp",
+      "tier": "foundation",
+      "description": "One-time second-factor codes: RFC 6238 TOTP with replay guard and provisioning URIs, and recovery codes matched in constant time."
+    },
+    {
+      "name": "auth/password",
+      "tier": "feature",
+      "description": "Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap."
+    },
+    {
+      "name": "auth/session",
+      "tier": "foundation",
+      "description": "Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware."
+    },
+    {
+      "name": "backoff",
+      "tier": "foundation",
+      "description": "Exponential retry backoff with jitter and a cap: a delay policy for stored retry schedules and a context-aware Retry loop with permanent errors and server-requested delays."
+    },
+    {
+      "name": "buildinfo",
+      "tier": "foundation",
+      "description": "Report a binary's name, version, commit, build date, Go version and platform from values main passes in, with the Go build info as fallback."
+    },
+    {
       "name": "claude/dialog",
       "tier": "foundation",
       "description": "Recognize Claude Code's interactive dialogs in terminal screen text: classify them, and answer the known safe ones only when asked."
@@ -21,6 +51,16 @@
       "description": "Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters."
     },
     {
+      "name": "clock",
+      "tier": "foundation",
+      "description": "Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns."
+    },
+    {
+      "name": "health",
+      "tier": "foundation",
+      "description": "Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe."
+    },
+    {
       "name": "herdr/core",
       "tier": "foundation",
       "description": "Client for herdr-core (hc): terminals, attach streams, events, files, documents and machines over its JSON-RPC protocol."
@@ -31,9 +71,54 @@
       "description": "Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries."
     },
     {
+      "name": "httpmw",
+      "tier": "foundation",
+      "description": "Standard HTTP middleware: request IDs, client IP behind trusted proxies, panic recovery, security headers with CSP nonces, body limits and access logs."
+    },
+    {
+      "name": "httpserver",
+      "tier": "foundation",
+      "description": "Hardened http.Server defaults (every timeout, a header size cap) and a group that runs several servers with graceful shutdown."
+    },
+    {
+      "name": "keyring",
+      "tier": "foundation",
+      "description": "Versioned AES-256-GCM sealing and HMAC keys separated by purpose: data keys wrapped by a key-encryption key, rotation, retirement and resealing over a pluggable key store."
+    },
+    {
       "name": "mcpbridge",
       "tier": "feature",
       "description": "Serve an MCP Go SDK server in process, one JSON-RPC message at a time: in-process (sdk) MCP servers for claude/headless."
+    },
+    {
+      "name": "mcpserver",
+      "tier": "feature",
+      "description": "Serve an application's own HTTP API as MCP tools with the official Go SDK: tools from OpenAPI or a registry, in-process or remote dispatch, a hardened streamable HTTP handler and stdio."
+    },
+    {
+      "name": "netpolicy",
+      "tier": "foundation",
+      "description": "SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies."
+    },
+    {
+      "name": "ratelimit",
+      "tier": "foundation",
+      "description": "Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks."
+    },
+    {
+      "name": "redact",
+      "tier": "foundation",
+      "description": "Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text."
+    },
+    {
+      "name": "spa",
+      "tier": "foundation",
+      "description": "Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces."
+    },
+    {
+      "name": "telegram",
+      "tier": "foundation",
+      "description": "Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification."
     },
     {
       "name": "ulid",
