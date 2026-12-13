@@ -30,6 +30,7 @@
 /httpserver/ @aurimasniekis
 /jobs/ @aurimasniekis
 /keyring/ @aurimasniekis
+/logger/ @aurimasniekis
 /mcpbridge/ @aurimasniekis
 /mcpserver/ @aurimasniekis
 /metrics/ @aurimasniekis

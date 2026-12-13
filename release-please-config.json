@@ -138,6 +138,9 @@
     "keyring": {
       "component": "keyring"
     },
+    "logger": {
+      "component": "logger"
+    },
     "mcpbridge": {
       "component": "mcpbridge"
     },
