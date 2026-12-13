@@ -41,11 +41,44 @@ lines as comments. Two differences:
 - Each section runs in one `ExecContext` call instead of being split into
   statements, so the driver must accept several statements (see
   [running](running.md#drivers)).
-- `-- +goose NO TRANSACTION` and `ENVSUB` are refused: every migration
-  runs in a transaction and is not templated.
+- `-- +goose NO TRANSACTION` is honoured: the file loads with
+  `Migration.NoTransaction` set (see [no-transaction migrations](#no-transaction-migrations)).
+  `ENVSUB` is refused, as migrations are not templated.
 
-Goose keeps its versions in `goose_db_version`. Copy the applied ones once,
-in the same transaction that creates the new table, before the first `Up`:
+### Import the goose history
+
+Goose keeps its versions in `goose_db_version`. `Migrator.ImportGoose`
+copies the applied ones into `sqlmigrate`'s table in one transaction. It
+is idempotent, so it can stay in the startup code until every environment
+has moved. It needs the goose table to exist, so check first on SQLite:
+
+```go
+func migrate(ctx context.Context, db *sql.DB, m *sqlmigrate.Migrator) error {
+    var n int
+    err := db.QueryRowContext(ctx,
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'goose_db_version'").Scan(&n)
+    if err != nil {
+        return err
+    }
+    if n == 1 {
+        if _, err := m.ImportGoose(ctx, db, ""); err != nil {
+            return err
+        }
+    }
+    _, err = m.Up(ctx, db)
+    return err
+}
+```
+
+Only versions whose newest goose row has `is_applied` true are imported
+(goose records a rollback as a new row), with the name of the known
+migration and an empty checksum, so their text is not compared. A goose
+version the new migration set does not know is imported too, and `Up`
+then refuses it (`ErrUnknown` or `ErrTooNew`) rather than hiding it. The goose
+table is left alone; drop it later.
+
+Without the helper, the same can be done in SQL, in the transaction that
+creates the new table, before the first `Up`:
 
 ```sql
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -65,6 +98,52 @@ HAVING max(is_applied) = 1;
 Goose records a down migration as a new row with `is_applied` false, so for
 a database that was migrated down, check the newest row per version
 instead. Drop `goose_db_version` once every environment has moved.
+
+## No-transaction migrations
+
+Some statements cannot run inside a transaction: `VACUUM`, changing
+`PRAGMA foreign_keys` (a no-op inside one) and, on PostgreSQL,
+`CREATE INDEX CONCURRENTLY`. Goose marks such files with
+`-- +goose NO TRANSACTION`; `Load` accepts that line anywhere in the file, and
+the native `-- +sqlmigrate NO TRANSACTION`. In Go code set
+`Migration.NoTransaction`.
+
+Such a migration runs straight on the `DB` you pass to `Up`, and its version
+is recorded in a separate statement only after it succeeded. The cost is
+atomicity:
+
+- If it fails half way, the statements that ran stay applied, no version is
+  recorded and the next `Up` runs the file again from its first statement.
+  Write it to be repeatable (`IF NOT EXISTS`, `DROP ... IF EXISTS`), or keep
+  one statement per file.
+- If the process dies after it ran but before the version was recorded, the
+  same happens.
+- `WithAfterEach` is not called for it, as there is no transaction.
+- A `PRAGMA` only affects the connection that ran it. Pass a `*sql.Conn` (or
+  a pool limited to one connection) to `Up` when the pragma has to stay set
+  for the next migrations.
+
+Pair it with snapshots (below) for a database where a half-applied
+migration would hurt.
+
+## Pruned pre-migration snapshots
+
+`WithSnapshots(dir, keep, take)` takes a copy before each `Up` that has
+something to apply and keeps only the newest `keep` files named
+`pre-migrate-*.db` in `dir`:
+
+```go
+m, err := sqlmigrate.New(migs,
+    sqlmigrate.WithSnapshots(filepath.Join(dataDir, "backups"), 5, store.Snapshot))
+```
+
+`take` is any `func(ctx, dst string) error` that writes a consistent copy
+to the new file `dst`: `(*sqlitedb.DB).Snapshot` or your own `VACUUM INTO`.
+Names carry the clock time (`WithClock`) and the versions, such as
+`pre-migrate-20260102T030405.000000Z-v12-to-v14.db`. A failed snapshot stops
+`Up` before anything changed; a failed prune is logged and ignored. It
+also snapshots a new, empty database; use `WithBeforeApply` alone to skip
+that.
 
 ## From golang-migrate
 

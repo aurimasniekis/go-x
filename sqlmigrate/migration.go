@@ -21,6 +21,7 @@ import (
 // multiStatements=true). Func runs Go code in the same kind of transaction.
 //
 // A Migration is a plain value; the Migrator copies the ones it is given.
+// See NoTransaction for the one kind that does not run in a transaction.
 type Migration struct {
 	// Version orders the migrations and identifies them in the
 	// migrations table. It must be positive and unique.
@@ -39,6 +40,21 @@ type Migration struct {
 	// Func is recovered: the transaction is rolled back, the connection is
 	// released and Up returns a *MigrationError wrapping the panic value.
 	Func func(ctx context.Context, tx *sql.Tx) error
+
+	// NoTransaction runs the SQL directly on the database instead of in a
+	// transaction, and records the version in a separate statement after
+	// it succeeded. Load sets it for a file with a "-- +goose NO TRANSACTION"
+	// or "-- +sqlmigrate NO TRANSACTION" line. Use it for statements that
+	// SQLite or PostgreSQL refuse inside a transaction (VACUUM, PRAGMA
+	// foreign_keys, CREATE INDEX CONCURRENTLY).
+	//
+	// The migration is not atomic: when it fails half way, what ran stays
+	// applied, no version is recorded and the next Up runs it again from the
+	// start, so write it to be safe to repeat (IF NOT EXISTS and similar).
+	// WithAfterEach is not called for it, as there is no transaction. Only
+	// SQL migrations can set it; New returns ErrInvalid for a Func migration
+	// with NoTransaction.
+	NoTransaction bool
 }
 
 // Checksum returns the checksum recorded for SQL migration text: the
@@ -87,9 +103,10 @@ func versionLabel(v int64, name string) string {
 //
 // Files written for goose are accepted: when a file has a "-- +goose Up"
 // line, only the text between it and "-- +goose Down" (or the end of the
-// file) is used. A "-- +goose NO TRANSACTION" or "-- +goose ENVSUB"
-// annotation is refused, since every migration here runs in a transaction
-// and is not templated.
+// file) is used. A "-- +goose NO TRANSACTION" line, or the native
+// "-- +sqlmigrate NO TRANSACTION", anywhere in the file sets
+// Migration.NoTransaction. A "-- +goose ENVSUB" annotation is refused, since
+// migrations are not templated.
 //
 // Load returns an error wrapping ErrInvalid for a .sql file whose name does
 // not follow the pattern, a version that is not positive or fits no int64,
@@ -115,11 +132,11 @@ func Load(fsys fs.FS) ([]Migration, error) {
 		if err != nil {
 			return nil, fmt.Errorf("sqlmigrate: read migration %s: %w", name, err)
 		}
-		body, err := upSection(string(b))
+		body, noTx, err := upSection(string(b))
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s: %w", ErrInvalid, name, err)
 		}
-		out = append(out, Migration{Version: version, Name: label, SQL: body})
+		out = append(out, Migration{Version: version, Name: label, SQL: body, NoTransaction: noTx})
 	}
 	return validate(out)
 }
@@ -155,8 +172,9 @@ func (e gooseError) Error() string { return string(e) }
 
 // upSection returns the part of a migration file to execute: the whole text
 // without goose annotations, or the text between "-- +goose Up" and
-// "-- +goose Down" when there are. It also refuses text with no SQL.
-func upSection(text string) (string, error) {
+// "-- +goose Down" when there are. noTx reports a NO TRANSACTION annotation
+// anywhere in the file. It also refuses text with no SQL.
+func upSection(text string) (body string, noTx bool, err error) {
 	var (
 		start, end = -1, -1
 		pos        int
@@ -170,34 +188,36 @@ func upSection(text string) (string, error) {
 		}
 		if cmd, ok := gooseCommand(line); ok {
 			switch strings.ToLower(cmd) {
+			case "no transaction":
+				noTx = true
 			case "up":
 				if start >= 0 {
-					return "", gooseError("more than one -- +goose Up")
+					return "", false, gooseError("more than one -- +goose Up")
 				}
 				if end >= 0 {
-					return "", gooseError("-- +goose Up after -- +goose Down")
+					return "", false, gooseError("-- +goose Up after -- +goose Down")
 				}
 				if strings.TrimSpace(stripComments(text[:pos])) != "" {
-					return "", gooseError("SQL before -- +goose Up")
+					return "", false, gooseError("SQL before -- +goose Up")
 				}
 				start = next
 			case "down":
 				if start < 0 {
-					return "", gooseError("-- +goose Down without -- +goose Up")
+					return "", false, gooseError("-- +goose Down without -- +goose Up")
 				}
 				if end >= 0 {
-					return "", gooseError("more than one -- +goose Down")
+					return "", false, gooseError("more than one -- +goose Down")
 				}
 				end = pos
 			case "statementbegin", "statementend":
 				// Comments to the database; the whole section runs in one call.
 			default:
-				return "", gooseError("unsupported annotation -- +goose " + cmd)
+				return "", false, gooseError("unsupported annotation -- +goose " + cmd)
 			}
 		}
 		pos = next
 	}
-	body := text
+	body = text
 	if start >= 0 {
 		if end < 0 {
 			end = len(text)
@@ -205,23 +225,33 @@ func upSection(text string) (string, error) {
 		body = text[start:end]
 	}
 	if strings.TrimSpace(stripComments(body)) == "" {
-		return "", gooseError("no SQL")
+		return "", false, gooseError("no SQL")
 	}
-	return body, nil
+	return body, noTx, nil
 }
 
-// gooseCommand reports whether line is a goose annotation and returns its
-// command ("Up", "StatementBegin", "NO TRANSACTION").
+// gooseCommand reports whether line is a goose or sqlmigrate annotation
+// ("-- +goose Up", "-- +sqlmigrate NO TRANSACTION") and returns its command
+// ("Up", "StatementBegin", "NO TRANSACTION").
 func gooseCommand(line string) (string, bool) {
 	rest, ok := strings.CutPrefix(strings.TrimSpace(line), "--")
 	if !ok {
 		return "", false
 	}
-	rest, ok = strings.CutPrefix(strings.TrimSpace(rest), "+goose")
-	if !ok {
-		return "", false
+	rest = strings.TrimSpace(rest)
+	if cmd, ok := strings.CutPrefix(rest, "+goose"); ok {
+		return strings.TrimSpace(cmd), true
 	}
-	return strings.TrimSpace(rest), true
+	// The native marker only knows NO TRANSACTION; anything else is returned
+	// with a prefix that the caller refuses as unsupported.
+	if cmd, ok := strings.CutPrefix(rest, "+sqlmigrate"); ok {
+		cmd = strings.TrimSpace(cmd)
+		if strings.EqualFold(cmd, "no transaction") {
+			return cmd, true
+		}
+		return "sqlmigrate " + cmd, true
+	}
+	return "", false
 }
 
 // stripComments removes "--" line comments, to tell whether text holds any
@@ -258,6 +288,8 @@ func validate(migs []Migration) ([]Migration, error) {
 			return nil, fmt.Errorf("%w: version %d is used by %q and %q", ErrInvalid, m.Version, out[i-1].Name, m.Name)
 		case m.Func != nil && m.SQL != "":
 			return nil, fmt.Errorf("%w: migration %s: set SQL or Func, not both", ErrInvalid, m.label())
+		case m.Func != nil && m.NoTransaction:
+			return nil, fmt.Errorf("%w: migration %s: NoTransaction needs SQL, not Func", ErrInvalid, m.label())
 		case m.Func == nil && strings.TrimSpace(m.SQL) == "":
 			return nil, fmt.Errorf("%w: migration %s: no SQL and no Func", ErrInvalid, m.label())
 		}

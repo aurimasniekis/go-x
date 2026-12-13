@@ -57,11 +57,19 @@ func migrate(ctx context.Context, db *sql.DB, log *slog.Logger) error {
   text changed (`ErrChecksum`) or a pending migration below the current
   version (`ErrOutOfOrder`). `Status` lists all of these without
   migrating.
+- **No transaction**: a file with `-- +goose NO TRANSACTION` (or
+  `-- +sqlmigrate NO TRANSACTION`) loads with `NoTransaction` set and runs
+  outside a transaction, for `VACUUM`, `PRAGMA foreign_keys` and similar. Its
+  version is recorded only after it succeeded; if it fails half way, what ran
+  stays and it runs again next time, so write it to be repeatable.
 - **Failures**: a failed migration is rolled back and returned as a
   `*MigrationError`; the ones before it stay applied. There are no down
   migrations.
-- **Hooks**: `WithBeforeApply` runs once before anything is applied (take a
-  snapshot there); `WithAfterEach` runs inside each migration's transaction
+- **Snapshots**: `WithSnapshots(dir, keep, take)` calls `take` to write a copy
+  before each `Up` that has work and keeps the newest `keep` files.
+- **Goose**: `Migrator.ImportGoose` records the versions in `goose_db_version`
+  once, idempotently, so `Up` does not repeat them.
+- **Hooks**: `WithBeforeApply` runs once before anything is applied; `WithAfterEach` runs inside each migration's transaction
   (for example a foreign key check).
 - **Drivers**: SQL runs in one `ExecContext` call, so files with several
   statements need a driver that accepts them. PostgreSQL drivers need
