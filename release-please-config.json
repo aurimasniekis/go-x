@@ -141,6 +141,9 @@
     "keyring": {
       "component": "keyring"
     },
+    "llm/core": {
+      "component": "llm/core"
+    },
     "logger": {
       "component": "logger"
     },

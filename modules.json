@@ -142,6 +142,11 @@
       "description": "Versioned AES-256-GCM sealing and HMAC keys separated by purpose: data keys wrapped by a key-encryption key, rotation, retirement and resealing over a pluggable key store."
     },
     {
+      "name": "llm/core",
+      "tier": "foundation",
+      "description": "Provider-neutral LLM vocabulary: request, message, part, tool, response and stream types, the Provider interface, Collect, Requirements, exact cost, an SSE reader and a fake provider with a conformance suite."
+    },
+    {
       "name": "logger",
       "tier": "foundation",
       "description": "slog setup for services: level and format parsing, correlation attributes carried in context, service identity, optional ECS keys."
