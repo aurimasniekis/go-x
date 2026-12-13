@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/ulid/v0.1.1...ulid/v0.2.0) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ulid:** ParseID, MustParseID, ID.UnmarshalText, ID.UnmarshalJSON and ID.Scan reject text whose ULID is all zeros with an error wrapping the new ErrZeroID. Empty text and NULL still yield the zero ID. Use SplitID to parse such text without the check.
+
+### Bug Fixes
+
+* **ulid:** refuse the zero ID in ParseID and make the Generator window LRU ([#177](https://github.com/aurimasniekis/go-x/issues/177)) ([6a33c2f](https://github.com/aurimasniekis/go-x/commit/6a33c2ffc0d83415510ab492c9cc49be2f6b6bb2))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/ulid/v0.1.0...ulid/v0.1.1) (2026-12-12)
 
 
