@@ -1,0 +1,201 @@
+package token_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"time"
+
+	"github.com/aurimasniekis/go-x/auth/token"
+)
+
+// Scope is what a token grants in this example application.
+type Scope struct {
+	Perms []string
+}
+
+// This example issues an API token, shows it to its owner once, and
+// authenticates a request with it. The store keeps only the token's
+// digest; a real application implements [token.Store] over its database.
+func Example() {
+	ctx := context.Background()
+	apiTokens := token.MustFormat("acme", "at")
+	m, err := token.NewManager(apiTokens, token.Store[Scope](token.NewMemoryStore[Scope]()))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+
+	raw, rec, err := m.Issue(ctx, token.IssueInput[Scope]{
+		Name:    "ci deploy",
+		OwnerID: "user-1",
+		Scope:   Scope{Perms: []string{"deploy"}},
+		TTL:     90 * 24 * time.Hour,
+	})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println("prefix ok:", raw[:len(apiTokens.Prefix())] == "acme_at_", "length:", len(raw))
+	fmt.Println("hint matches:", rec.Hint == token.Hint(raw))
+
+	// Later, on a request carrying "Authorization: Bearer <raw>":
+	got, err := m.Authenticate(ctx, raw, netip.MustParseAddr("192.0.2.10"))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(got.OwnerID, got.Scope.Perms, got.Name)
+
+	_, err = m.Authenticate(ctx, "acme_at_not-a-real-token", netip.Addr{})
+	fmt.Println(err)
+	// Output:
+	// prefix ok: true length: 51
+	// hint matches: true
+	// user-1 [deploy] ci deploy
+	// token: invalid token
+}
+
+// Check rejects text that cannot be a token of the format before any
+// lookup. Errors name the problem but never contain the token.
+func ExampleFormat_Check() {
+	f := token.MustFormat("acme", "at")
+	raw, err := f.New(bytes.NewReader(make([]byte, token.SecretLen))) // fixed bytes: tests only
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(raw)
+	fmt.Println(f.Check(raw))
+	fmt.Println(f.Check("acme_rt_" + raw[8:]))
+	fmt.Println(f.Check("acme_at_short"))
+	// Output:
+	// acme_at_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+	// <nil>
+	// token: malformed token: want prefix "acme_at_"
+	// token: malformed token: length 13, want 51
+}
+
+// NewFormat builds the "<app>_<kind>_" prefix. Use one kind per kind of
+// token (API tokens, refresh tokens, ...) so that a leaked token says
+// what it is and secret scanners can match it.
+func ExampleNewFormat() {
+	for _, kind := range []string{"at", "rt", "Bad"} {
+		f, err := token.NewFormat("acme", kind)
+		if err != nil {
+			fmt.Println(errors.Is(err, token.ErrInvalidFormat))
+			continue
+		}
+		fmt.Println(f.Prefix(), f.Len())
+	}
+	// Output:
+	// acme_at_ 51
+	// acme_rt_ 51
+	// true
+}
+
+// A keyed hasher makes a leaked digest table useless without the key.
+// To rotate, put the new key first and keep the old one until no stored
+// digest starts with its version byte: tokens issued before keep working.
+func ExampleNewHMAC() {
+	oldKey := token.HMACKey{Version: 1, Secret: bytes.Repeat([]byte{1}, 32)} // load real keys from a secret store
+	newKey := token.HMACKey{Version: 2, Secret: bytes.Repeat([]byte{2}, 32)}
+	f := token.MustFormat("acme", "at")
+	st := token.Store[Scope](token.NewMemoryStore[Scope]())
+	ctx := context.Background()
+
+	before, _ := token.NewHMAC(f.Prefix(), oldKey)
+	m1, _ := token.NewManager(f, st, token.WithHasher(before))
+	raw, _, err := m1.Issue(ctx, token.IssueInput[Scope]{OwnerID: "user-1"})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+
+	after, _ := token.NewHMAC(f.Prefix(), newKey, oldKey)
+	m2, _ := token.NewManager(f, st, token.WithHasher(after))
+	_, err = m2.Authenticate(ctx, raw, netip.Addr{})
+	fmt.Println("old token after rotation:", err)
+
+	d, _ := after.Digest(raw)
+	fmt.Println("new digests start with version", d[0], "and are", len(d), "bytes")
+	// Output:
+	// old token after rotation: <nil>
+	// new digests start with version 2 and are 33 bytes
+}
+
+// ParseCIDRs turns user input into source restrictions and refuses ranges
+// that are too broad to mean anything.
+func ExampleParseCIDRs() {
+	ps, err := token.ParseCIDRs([]string{"198.51.100.0/24", "2001:db8:5::/48", "192.0.2.7"}, token.DefaultMinPrefixV4, token.DefaultMinPrefixV6)
+	fmt.Println(ps, err)
+	_, err = token.ParseCIDRs([]string{"10.0.0.0/8"}, token.DefaultMinPrefixV4, token.DefaultMinPrefixV6)
+	fmt.Println(err)
+	// Output:
+	// [192.0.2.7/32 198.51.100.0/24 2001:db8:5::/48] <nil>
+	// token: invalid CIDR: "10.0.0.0/8": broader than /16
+}
+
+// A child token is issued under a parent: it inherits the owner and
+// source restrictions, cannot outlive the parent, and is revoked with it.
+func ExampleManager_Revoke() {
+	ctx := context.Background()
+	m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	parentRaw, parent, _ := m.Issue(ctx, token.IssueInput[Scope]{
+		OwnerID: "user-1",
+		CIDRs:   []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
+	})
+	childRaw, child, err := m.Issue(ctx, token.IssueInput[Scope]{ParentID: parent.ID, TTL: time.Hour})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(child.OwnerID, child.CIDRs)
+
+	if err := m.Revoke(ctx, parent.ID); err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	for _, raw := range []string{parentRaw, childRaw} {
+		_, err := m.Authenticate(ctx, raw, netip.MustParseAddr("192.0.2.1"))
+		fmt.Println(err)
+	}
+	// Output:
+	// user-1 [192.0.2.0/24]
+	// token: invalid token
+	// token: invalid token
+}
+
+// Authenticate returns the same error for every refusal, so responses
+// cannot tell an attacker which check failed. The audit hook gets the
+// reason for logs and metrics.
+func ExampleWithAudit() {
+	ctx := context.Background()
+	audit := func(_ context.Context, e token.Event) {
+		if e.Type == token.EventRejected {
+			fmt.Println("rejected:", e.Reason)
+		}
+	}
+	m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()), token.WithAudit(audit))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	raw, _, _ := m.Issue(ctx, token.IssueInput[Scope]{CIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}})
+
+	_, err = m.Authenticate(ctx, raw, netip.MustParseAddr("203.0.113.9"))
+	fmt.Println(err)
+	_, err = m.Authenticate(ctx, "garbage", netip.Addr{})
+	fmt.Println(err)
+	// Output:
+	// rejected: address
+	// token: invalid token
+	// rejected: malformed
+	// token: invalid token
+}
