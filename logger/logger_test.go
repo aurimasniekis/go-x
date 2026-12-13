@@ -443,3 +443,26 @@ func TestWithAttrsEmpty(t *testing.T) {
 		t.Errorf("output = %s", buf.String())
 	}
 }
+
+type groupValuer struct{ n *int }
+
+func (g groupValuer) LogValue() slog.Value {
+	*g.n++
+	return slog.GroupValue(slog.Int("calls", *g.n), slog.Any("inner", countValuer(g)))
+}
+
+func TestWithGroupValuerResolvedOnce(t *testing.T) {
+	t.Parallel()
+	var n int
+	l, buf, _ := build(t, logger.Config{Format: "json"})
+	l = l.With("grp", groupValuer{&n}).WithGroup("g")
+	ctx := logger.WithAttrs(context.Background(), slog.String("req", "r1"))
+	l.InfoContext(ctx, "a")
+	l.InfoContext(ctx, "b")
+	if n != 2 { // one groupValuer call plus its nested countValuer
+		t.Errorf("valuers called %d times in total, want 2", n)
+	}
+	if !strings.Contains(buf.String(), `"grp":{"calls":1,"inner":2}`) {
+		t.Errorf("output = %s", buf.String())
+	}
+}
