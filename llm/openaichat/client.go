@@ -14,6 +14,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/llm/core"
 	"github.com/aurimasniekis/go-x/llm/core/sse"
+	"github.com/aurimasniekis/go-x/redact"
 )
 
 // ErrInvalidOption is returned by [New] when an option has an invalid
@@ -33,7 +34,7 @@ const (
 type Client struct {
 	dialect  Dialect
 	baseURL  string
-	key      string
+	key      redact.Secret[string]
 	keyFunc  func(context.Context) (string, error)
 	headers  http.Header
 	hc       *http.Client
@@ -141,7 +142,7 @@ func New(opts ...Option) (*Client, error) {
 		return nil, fmt.Errorf("%w: base URL %q is not an absolute http or https URL", ErrInvalidOption, base)
 	}
 	c := &Client{
-		dialect: cfg.dialect, baseURL: strings.TrimRight(base, "/"), key: cfg.key, keyFunc: cfg.keyFunc,
+		dialect: cfg.dialect, baseURL: strings.TrimRight(base, "/"), key: redact.NewSecret(cfg.key), keyFunc: cfg.keyFunc,
 		headers: cfg.headers, hc: cfg.hc, log: cfg.log, now: cfg.now, maxEvent: cfg.maxEvent,
 	}
 	if c.hc == nil {
@@ -175,7 +176,7 @@ func (c Client) LogValue() slog.Value {
 }
 
 func (c Client) redacted() string {
-	if c.key == "" && c.keyFunc == nil {
+	if c.key.Reveal() == "" && c.keyFunc == nil {
 		return "none"
 	}
 	return "[redacted]"
@@ -186,7 +187,7 @@ func (c *Client) Name() string { return c.dialect.name() }
 
 // apiKey resolves the key for one call.
 func (c *Client) apiKey(ctx context.Context) (string, error) {
-	key := c.key
+	key := c.key.Reveal()
 	if c.keyFunc != nil {
 		k, err := c.keyFunc(ctx)
 		if err != nil {
