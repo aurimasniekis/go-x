@@ -113,9 +113,10 @@ func (l Launch) GoString() string { return l.String() }
 // snapshot copies the run's environment, secrets included, into
 // CODEX_HOME/shell_snapshots. [Apply] also removes that directory.
 //
-// The flags come in a fixed order: the shell snapshot override, Extra
-// (sorted by key), providers, MCP servers, model_provider, -m, -s, -a,
-// --add-dir.
+// The flags come in a fixed order: Extra (sorted by key), providers, MCP
+// servers, model_provider, the shell snapshot override, -m, -s, -a,
+// --add-dir. The snapshot override comes after Extra so that an Extra
+// "features.shell_snapshot" (or a "features" table) cannot re-enable it.
 func Render(p Profile, layout Layout) (Bundle, error) {
 	home := layout.Home
 	if !validAbs(home) {
@@ -126,7 +127,6 @@ func Render(p Profile, layout Layout) (Bundle, error) {
 		bin = "codex"
 	}
 	var ov overrides
-	ov.add("features.shell_snapshot", false)
 	for _, k := range slices.Sorted(maps.Keys(p.Extra)) {
 		if k == "" || strings.HasPrefix(k, ".") || strings.HasSuffix(k, ".") || strings.Contains(k, "..") {
 			ov.fail(invalid("Extra key %q is not a dotted key", k))
@@ -139,6 +139,8 @@ func Render(p Profile, layout Layout) (Bundle, error) {
 	if p.Provider != "" {
 		ov.add("model_provider", p.Provider)
 	}
+	// Last, so no Extra value can switch the snapshot back on.
+	ov.add("features.shell_snapshot", false)
 	if ov.err != nil {
 		return Bundle{}, ov.err
 	}

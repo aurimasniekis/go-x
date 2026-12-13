@@ -20,7 +20,7 @@ func TestValue(t *testing.T) {
 		{"empty string", "", `""`, false},
 		{"quote and backslash", `a"b\c`, `"a\"b\\c"`, false},
 		{"newline tab", "a\nb\tc\r", `"a\nb\tc\r"`, false},
-		{"control", "\x00\x7f\b\f", `"\\u0000\\u007F\b\f"`, false},
+		{"control", "\x00\x7f\b\f", `"\u0000\u007F\b\f"`, false},
 		{"unicode", "héllo ✓", `"héllo ✓"`, false},
 		{"bad utf8", "\xff", "", true},
 		{"true", true, "true", false},
@@ -60,6 +60,18 @@ func TestValue(t *testing.T) {
 				t.Fatalf("Value(%v) = %q, %v; want %q", tt.in, got, err, tt.want)
 			}
 		})
+	}
+}
+
+func TestStringControlRoundTrip(t *testing.T) {
+	t.Parallel()
+	// A TOML basic string needs a single-backslash escape for control bytes.
+	got, err := toml.String("\x01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\"" + string(rune(92)) + "u0001\""; got != want {
+		t.Fatalf("String(0x01) = %s, want %s", got, want)
 	}
 }
 

@@ -112,11 +112,11 @@ Output:
 ```text
 codex
 -c
-features.shell_snapshot=false
--c
 mcp_servers.tools.command="/usr/local/bin/tools"
 -c
 mcp_servers.tools.args=["serve"]
+-c
+features.shell_snapshot=false
 -m
 gpt-5
 /srv/codex

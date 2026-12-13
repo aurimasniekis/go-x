@@ -42,11 +42,13 @@ var rolloutRE = regexp.MustCompile(`^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2
 // session ID, so a launcher finds it here after starting Codex.
 //
 // A session's start comes from the first line of its file (the
-// session_meta record), else from the file name, read as UTC. Files that
-// do not look like rollouts, or whose first line is unreadable, are
-// skipped. It returns [ErrNoSession] when nothing matches, and wraps
-// other file system errors. A missing sessions directory is
-// [ErrNoSession]. It is safe for concurrent use as far as fsys is.
+// session_meta record), else from the file name, read as UTC. Files whose
+// name does not look like a rollout are skipped. A rollout whose first
+// line cannot be opened, is longer than 1 MiB or is not JSON is kept with
+// its file-name time and no working directory (so [InDir] never matches
+// it). It returns [ErrNoSession] when nothing matches, and wraps other
+// file system errors, including a directory that vanishes mid-walk. A
+// missing sessions directory is [ErrNoSession]. It is safe for concurrent use as far as fsys is.
 func FindSession(fsys fs.FS, since time.Time, opts ...FindOption) (Session, error) {
 	var o findOptions
 	for _, opt := range opts {
@@ -56,6 +58,9 @@ func FindSession(fsys fs.FS, since time.Time, opts ...FindOption) (Session, erro
 	found := false
 	err := fs.WalkDir(fsys, "sessions", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if p == "sessions" && errors.Is(err, fs.ErrNotExist) {
+				return fs.SkipAll
+			}
 			return err
 		}
 		if d.IsDir() || !rolloutRE.MatchString(d.Name()) {
@@ -70,7 +75,7 @@ func FindSession(fsys fs.FS, since time.Time, opts ...FindOption) (Session, erro
 		}
 		return nil
 	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err != nil {
 		return Session{}, fmt.Errorf("settings: find session: %w", err)
 	}
 	if !found {

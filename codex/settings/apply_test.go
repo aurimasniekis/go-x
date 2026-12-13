@@ -55,6 +55,22 @@ func TestApplyWritesModes(t *testing.T) {
 	}
 }
 
+func TestApplyLeavesNeighbourTmpFilesAlone(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "auth.json.tmp"), []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := render(t, settings.Profile{Auth: settings.Auth{APIKey: "sk-x"}}, root)
+	if err := settings.Apply(t.Context(), root, b); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "auth.json.tmp"))
+	if err != nil || string(got) != "mine" {
+		t.Fatalf("neighbor file = %q, %v", got, err)
+	}
+}
+
 func TestApplyModeIgnoresExistingPermissions(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

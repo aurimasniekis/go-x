@@ -12,12 +12,14 @@ data a process runner needs: `Argv`, `Env`, `SecretEnv` and `Files`.
 `Argv` starts with the binary (`Layout.Binary`, default `codex`) followed by
 the configuration, always in this order:
 
-1. `-c features.shell_snapshot=false`: Codex's shell snapshot would copy the
+1. `Profile.Extra` as `-c <dotted.key>=<value>`, sorted by key.
+2. `model_providers.<id>.*` for each entry of `Profile.Providers`.
+3. `mcp_servers.<name>.*` for each entry of `Profile.MCPServers`.
+4. `-c model_provider="<id>"`.
+5. `-c features.shell_snapshot=false`: Codex's shell snapshot would copy the
    run's whole environment, tokens included, into `CODEX_HOME/shell_snapshots`.
-2. `Profile.Extra` as `-c <dotted.key>=<value>`, sorted by key.
-3. `model_providers.<id>.*` for each entry of `Profile.Providers`.
-4. `mcp_servers.<name>.*` for each entry of `Profile.MCPServers`.
-5. `-c model_provider="<id>"`, then `-m`, `-s`, `-a` and `--add-dir`.
+   It comes after `Extra` so nothing in `Extra` can turn it back on.
+6. `-m`, `-s`, `-a` and `--add-dir`.
 
 Append subcommands and run flags after it: `resume <id>`, `exec`, and the
 prompt after `--`. The values are TOML: strings are quoted and escaped, and a

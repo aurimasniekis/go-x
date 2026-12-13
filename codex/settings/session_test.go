@@ -2,6 +2,7 @@ package settings_test
 
 import (
 	"errors"
+	"io/fs"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -71,6 +72,35 @@ func TestFindSession(t *testing.T) {
 				t.Errorf("session = %+v, want ID %s CWD %q", got, tt.wantID, tt.wantCWD)
 			}
 		})
+	}
+}
+
+// vanishFS reports a directory as gone when it is listed.
+type vanishFS struct {
+	fstest.MapFS
+	dir string
+}
+
+func (v vanishFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name == v.dir {
+		return nil, fs.ErrNotExist
+	}
+	return v.MapFS.ReadDir(name)
+}
+
+func TestFindSessionVanishedDirIsAnError(t *testing.T) {
+	t.Parallel()
+	const id = "0195a3c4-1111-7000-8000-aaaaaaaaaaaa"
+	fsys := vanishFS{
+		MapFS: fstest.MapFS{
+			"sessions/2026/12/13/rollout-2026-12-13T10-00-00-" + id + ".jsonl": {Data: []byte("{}\n")},
+			"sessions/2026/12/14/rollout-2026-12-14T10-00-00-" + id + ".jsonl": {Data: []byte("{}\n")},
+		},
+		dir: "sessions/2026/12/14",
+	}
+	_, err := settings.FindSession(fsys, time.Time{})
+	if err == nil || errors.Is(err, settings.ErrNoSession) {
+		t.Fatalf("FindSession error = %v, want a wrapped file system error", err)
 	}
 }
 

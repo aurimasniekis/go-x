@@ -2,6 +2,8 @@ package settings
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -168,8 +170,14 @@ func writeFile(r *os.Root, f File) error {
 		}
 	}
 	mode := fs.FileMode(f.Mode).Perm()
-	tmp := f.Path + ".tmp"
-	w, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return wrapErr("write "+f.Path, err)
+	}
+	// A hidden, random name that O_EXCL refuses to reuse, so a user file
+	// or a managed file next to f is never touched.
+	tmp := path.Join(path.Dir(f.Path), "."+path.Base(f.Path)+"."+hex.EncodeToString(nonce[:])+".tmp")
+	w, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return wrapErr("write "+f.Path, err)
 	}

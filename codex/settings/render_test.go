@@ -14,32 +14,33 @@ const home = "/srv/codex-home"
 
 func TestRenderArgv(t *testing.T) {
 	t.Parallel()
-	snap := []string{"codex", "-c", "features.shell_snapshot=false"}
+	snap := []string{"-c", "features.shell_snapshot=false"}
+	with := func(args ...string) []string { return append(append([]string{"codex"}, args...), snap...) }
 	tests := []struct {
 		name string
 		p    settings.Profile
 		l    settings.Layout
 		want []string
 	}{
-		{"zero profile", settings.Profile{}, settings.Layout{Home: home}, snap},
+		{"zero profile", settings.Profile{}, settings.Layout{Home: home}, with()},
 		{
 			"custom binary",
 			settings.Profile{},
 			settings.Layout{Home: home, Binary: "/opt/codex"},
-			[]string{"/opt/codex", "-c", "features.shell_snapshot=false"},
+			append([]string{"/opt/codex"}, snap...),
 		},
 		{
 			"model and flags",
 			settings.Profile{Model: "gpt-5", Sandbox: "workspace-write", Approval: "never", AddDirs: []string{"/a b", "/c"}},
 			settings.Layout{Home: home},
-			append(slices.Clone(snap), "-m", "gpt-5", "-s", "workspace-write", "-a", "never", "--add-dir", "/a b", "--add-dir", "/c"),
+			append(with(), "-m", "gpt-5", "-s", "workspace-write", "-a", "never", "--add-dir", "/a b", "--add-dir", "/c"),
 		},
 		{"mcp stdio", settings.Profile{MCPServers: map[string]settings.MCPServer{
 			"tools": {
 				Command: "/bin/tool", Args: []string{"--x", "a\"b"}, Env: map[string]string{"B": "2", "A": "1"},
 				EnvVars: []string{"TOKEN"}, StartupTimeoutSec: 20, ToolTimeoutSec: 60, Disabled: true,
 			},
-		}}, settings.Layout{Home: home}, append(slices.Clone(snap),
+		}}, settings.Layout{Home: home}, with(
 			"-c", `mcp_servers.tools.command="/bin/tool"`,
 			"-c", `mcp_servers.tools.args=["--x", "a\"b"]`,
 			"-c", `mcp_servers.tools.env={ A = "1", B = "2" }`,
@@ -50,7 +51,7 @@ func TestRenderArgv(t *testing.T) {
 		{"mcp url, sorted", settings.Profile{MCPServers: map[string]settings.MCPServer{
 			"b": {URL: "https://example.com/mcp", BearerTokenEnv: "B_TOKEN"},
 			"a": {Command: "x"},
-		}}, settings.Layout{Home: home}, append(slices.Clone(snap),
+		}}, settings.Layout{Home: home}, with(
 			"-c", `mcp_servers.a.command="x"`,
 			"-c", `mcp_servers.b.url="https://example.com/mcp"`,
 			"-c", `mcp_servers.b.bearer_token_env_var="B_TOKEN"`)},
@@ -60,7 +61,7 @@ func TestRenderArgv(t *testing.T) {
 				QueryParams: map[string]string{"api-version": "1"}, Headers: map[string]string{"X-A": "b"},
 				EnvHeaders: map[string]string{"X-T": "T_ENV"},
 			},
-		}}, settings.Layout{Home: home}, append(slices.Clone(snap),
+		}}, settings.Layout{Home: home}, with(
 			"-c", `model_providers.gw.name="Gateway"`,
 			"-c", `model_providers.gw.base_url="https://gw.example.com/v1"`,
 			"-c", `model_providers.gw.env_key="GW_TOKEN"`,
@@ -71,7 +72,7 @@ func TestRenderArgv(t *testing.T) {
 			"-c", `model_provider="gw"`)},
 		{"extra keys quoted and sorted", settings.Profile{Extra: map[string]any{
 			"tui.notifications": true, "projects./srv/x.trust_level": "trusted", "a": 1.5,
-		}}, settings.Layout{Home: home}, append(slices.Clone(snap),
+		}}, settings.Layout{Home: home}, with(
 			"-c", "a=1.5",
 			"-c", `projects."/srv/x".trust_level="trusted"`,
 			"-c", "tui.notifications=true")},
@@ -137,6 +138,29 @@ func TestRenderErrors(t *testing.T) {
 			t.Parallel()
 			if _, err := settings.Render(tt.p, tt.l); !errors.Is(err, settings.ErrInvalid) {
 				t.Fatalf("Render error = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}
+
+func TestExtraCannotReenableShellSnapshot(t *testing.T) {
+	t.Parallel()
+	for name, extra := range map[string]map[string]any{
+		"dotted key": {"features.shell_snapshot": true},
+		"table":      {"features": map[string]any{"shell_snapshot": true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := render(t, settings.Profile{Extra: extra}, home)
+			argv := b.Launch().Argv
+			last := ""
+			for i, a := range argv {
+				if a == "-c" && i+1 < len(argv) && strings.Contains(argv[i+1], "shell_snapshot") {
+					last = argv[i+1]
+				}
+			}
+			if last != "features.shell_snapshot=false" {
+				t.Fatalf("last shell_snapshot override = %q in %q", last, argv)
 			}
 		})
 	}
