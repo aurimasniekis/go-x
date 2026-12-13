@@ -98,6 +98,22 @@ if !ui.Built() {
 }
 ```
 
+## A different shell, hidden files
+
+The shell is `index.html` unless `WithShell` names another file. That is
+for a tree with two entry pages, such as a Telegram Mini App shell next to
+the main one, served by two handlers on the same tree. `WithHidden` makes
+files (or directories) answer 404, also when requested directly, and keeps
+them from ever being the fallback:
+
+```go
+main, err := spa.New(ui, spa.WithHidden("tg.html"))
+tg, err := spa.New(ui, spa.WithShell("tg.html"), spa.WithHidden("index.html"))
+```
+
+With `WithShell`, a file called `index.html` is an ordinary file unless it is
+hidden. New returns `ErrInvalidOption` when the shell itself is hidden.
+
 ## Errors in your format
 
 By default errors are short plain-text bodies written by `http.Error`. Pass

@@ -118,6 +118,32 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/spa#example-WithErrorHandler)
 
+## WithHidden
+
+WithHidden answers a 404 for the named files and directories.
+
+```go
+files := ui()
+files["tg.html"] = &fstest.MapFile{Data: []byte("<title>tg</title>")}
+h, err := spa.New(files, spa.WithHidden("tg.html", "private"))
+if err != nil {
+    panic(err)
+}
+for _, target := range []string{"/tg.html", "/private/x.txt", "/favicon.svg"} {
+    fmt.Println(target, get(h, target).Code)
+}
+```
+
+Output:
+
+```text
+/tg.html 404
+/private/x.txt 404
+/favicon.svg 200
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/spa#example-WithHidden)
+
 ## WithNonce
 
 Add a per-request CSP nonce to the shell and send a policy that allows only the tags carrying it. Here middleware would normally generate the nonce with spa.NewNonce and keep it in the request context; a fixed value keeps the output stable.
@@ -193,3 +219,33 @@ no-cache
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/spa#example-WithRevalidate)
+
+## WithShell
+
+Serve a second entry page from the same tree with its own handler. The main handler hides it, so it is never served or used as a fallback.
+
+```go
+files := ui()
+files["tg.html"] = &fstest.MapFile{Data: []byte("<!doctype html><title>tg</title>")}
+mainUI, err := spa.New(files, spa.WithHidden("tg.html"))
+if err != nil {
+    panic(err)
+}
+tgUI, err := spa.New(files, spa.WithShell("tg.html"), spa.WithHidden("index.html"))
+if err != nil {
+    panic(err)
+}
+fmt.Println(get(mainUI, "/tg.html").Code, get(mainUI, "/route").Body.Len() > 40)
+fmt.Println(get(tgUI, "/route").Body.String())
+fmt.Println(get(tgUI, "/index.html").Code)
+```
+
+Output:
+
+```text
+404 true
+<!doctype html><title>tg</title>
+404
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/spa#example-WithShell)
