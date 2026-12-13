@@ -3,6 +3,7 @@ package metrics
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -150,11 +151,23 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	n, err := w.ResponseWriter.Write(p)
-	if err != nil {
-		return n, fmt.Errorf("metrics: write response: %w", err)
+	// The error is returned as is: callers compare it with io.ErrShortWrite,
+	// syscall errors and the like, and a wrapper would only hide its source.
+	return w.ResponseWriter.Write(p) //nolint:wrapcheck // pass-through of the underlying writer's error
+}
+
+// ReadFrom copies r to the underlying writer, using its [io.ReaderFrom]
+// (the sendfile fast path of net/http) when it has one, and records an
+// implicit 200 when no status was sent.
+func (w *statusWriter) ReadFrom(r io.Reader) (int64, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
 	}
-	return n, nil
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return rf.ReadFrom(r) //nolint:wrapcheck // pass-through of the underlying writer's error
+	}
+	// Hide this method so io.Copy does not call it again.
+	return io.Copy(struct{ io.Writer }{w.ResponseWriter}, r) //nolint:wrapcheck // pass-through
 }
 
 // Flush sends buffered data to the client, when the underlying writer
