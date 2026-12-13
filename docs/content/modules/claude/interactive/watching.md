@@ -47,4 +47,7 @@ your application. Export with `recording.ExportAsciicast`.
 - `Takeover(ctx)`: an interactive stream at the terminal's current size;
   what you write is typed. Close it to hand the session back.
 - `HoldSize(ctx, size)`: resizes and keeps a leading viewer attached until
-  `release()`, so the program keeps drawing at that size.
+  `release()`, so the program keeps drawing at that size. The core gives the
+  grid to whoever attaches, types, resizes or focuses last, so the hold ends
+  silently when a person attaches; follow `Events` (`EventSize`) to notice.
+  A size with a zero side is `ErrInvalid`.

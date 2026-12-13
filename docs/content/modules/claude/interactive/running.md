@@ -40,6 +40,33 @@ The file's path is in the terminal's argv; its content is not. The shim fails
 closed: if the file is missing, Claude Code does not start. `Launch.Unset`
 names are removed with `env -u` (also without secrets).
 
+The POSIX shim installs an `EXIT` trap that removes the file and directory
+before it sources the file, so a file that fails to source does not stay
+behind; it looks up `rm` with `command -p`. Names the shell treats specially
+or refuses to assign (`PATH`, `IFS`, `ENV`, `PS1`, `PS2`, `PS4`, `PPID`, `UID`,
+`EUID`, `SHELLOPTS`, `BASH_ENV`, and a few more) are rejected in `SecretEnv` with
+`ErrInvalid`; pass such a variable in `Launch.Env` if it is not secret. A
+binary whose path contains `=` is rejected too when env(1) is involved.
+
+### Where the file lives, and what can remain
+
+`WithSecretsDir(dir)` chooses the directory on the host. The default, for a
+Client on this machine, is `$XDG_RUNTIME_DIR` (memory-backed and private to the
+user on most systems) when it is set, else the temporary directory; for a host
+given with `WithHost` it is that host's temporary directory. The core must see
+the same directory: a core under `PrivateTmp`, in a container or running as
+another user cannot read the file, and the shim then fails closed with a
+"no such file" or "permission denied" error from `sh`; pass a directory both
+can reach.
+
+The file can remain on disk when the supervisor crashes between writing it and
+starting the terminal, when the terminal is killed before `sh` reaches the
+removal, or when `/bin/sh` does not exist. It is 0600 inside a 0700 directory,
+so only the same user (and root) can read it, but it holds the secrets in plain
+text for as long as it stays. `Client.SweepSecrets(ctx, olderThan)` removes the
+`claude-launch-*` directories older than a given age (at least a minute); call
+it at startup or periodically, with an age longer than any launch takes.
+
 | Shim | Needs | How |
 | ---- | ----- | --- |
 | `ShimPOSIX()` (default) | `/bin/sh`, `env`, `rm` on the terminal's machine | the file holds `export NAME='value'` lines, sourced by `sh -c` |

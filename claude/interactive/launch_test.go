@@ -3,17 +3,20 @@ package interactive_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/claude/interactive"
 	"github.com/aurimasniekis/go-x/claude/settings"
 	"github.com/aurimasniekis/go-x/herdr/core"
 	"github.com/aurimasniekis/go-x/herdr/core/coretest"
+	"github.com/aurimasniekis/go-x/hostexec"
 )
 
 const secretValue = "it's a \"secret\" $HOME\nline two"
@@ -74,6 +77,8 @@ func TestStartInvalidNames(t *testing.T) {
 	for name, l := range map[string]settings.Launch{
 		"env":    {Env: map[string]string{"A B": "x"}},
 		"secret": {SecretEnv: map[string]string{"A=B": "x"}},
+		"path":   {SecretEnv: map[string]string{"PATH": "/x"}},
+		"ppid":   {SecretEnv: map[string]string{"PPID": "1"}},
 		"unset":  {Unset: []string{"1ABC"}},
 	} {
 		if _, err := cl.Start(t.Context(), interactive.Spec{Launch: l}); !errors.Is(err, interactive.ErrInvalid) {
@@ -133,6 +138,7 @@ func startWithSecret(t *testing.T, shim interactive.Shim, claude string) (argv [
 	t.Helper()
 	tmp = t.TempDir()
 	t.Setenv("TMPDIR", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", "")
 	fake := coretest.New(t)
 	cl := interactive.New(fake.Client(t.Context()), interactive.WithBinary(claude), interactive.WithShim(shim))
 	if _, err := cl.Start(t.Context(), interactive.Spec{
@@ -254,6 +260,7 @@ func TestLaunchShimErrors(t *testing.T) {
 func TestStartFailureRemovesSecrets(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", "")
 	fake := coretest.New(t)
 	cl := interactive.New(fake.Client(t.Context()))
 	fake.FailNext("terminal.run", core.Error{Kind: core.KindNameTaken, Message: "taken"})
@@ -279,5 +286,105 @@ func TestStartWithoutCore(t *testing.T) {
 	}
 	if _, err := cl.List(context.Background(), nil); !errors.Is(err, interactive.ErrInvalid) {
 		t.Errorf("List = %v, want ErrInvalid", err)
+	}
+}
+
+// TestPOSIXShimCleansUpWhenSourcingFails runs the shim over a secrets file that
+// fails when sourced: the file and its directory must still go.
+func TestPOSIXShimCleansUpWhenSourcingFails(t *testing.T) { //nolint:paralleltest // startWithSecret sets TMPDIR
+	claude := fakeClaude(t)
+	argv, tmp := startWithSecret(t, interactive.ShimPOSIX(), claude)
+	file := ""
+	for _, a := range argv {
+		if strings.HasPrefix(a, tmp) {
+			file = a
+		}
+	}
+	if err := os.WriteFile(file, []byte("export A=1\nfalse\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.CommandContext(t.Context(), argv[0], argv[1:]...).CombinedOutput() //nolint:gosec // the generated command is what is under test
+	if err == nil || strings.Contains(string(out), "secret=") {
+		t.Errorf("shim over a failing file ran claude: %v\n%s", err, out)
+	}
+	if left := leftovers(t, tmp); len(left) != 0 {
+		t.Errorf("failed shim left %v behind", left)
+	}
+}
+
+func TestStartRejectsBinaryWithEquals(t *testing.T) {
+	t.Parallel()
+	fake := coretest.New(t)
+	cl := interactive.New(fake.Client(t.Context()), interactive.WithBinary("/opt/a=b/claude"))
+	_, err := cl.Start(t.Context(), interactive.Spec{Launch: settings.Launch{SecretEnv: map[string]string{"TOKEN": "x"}}})
+	if !errors.Is(err, interactive.ErrInvalid) {
+		t.Errorf("Start = %v, want ErrInvalid", err)
+	}
+}
+
+func TestSecretsDir(t *testing.T) {
+	xdg, tmp, explicit := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", xdg)
+	spec := interactive.Spec{Launch: settings.Launch{SecretEnv: map[string]string{"TOKEN": "x"}}}
+	for name, tt := range map[string]struct {
+		opts []interactive.Option
+		in   string
+	}{
+		"runtime dir by default": {nil, xdg},
+		"explicit dir":           {[]interactive.Option{interactive.WithSecretsDir(explicit)}, explicit},
+		"host given: temp dir":   {[]interactive.Option{interactive.WithHost(hostexec.Local())}, tmp},
+	} {
+		fake := coretest.New(t)
+		cl := interactive.New(fake.Client(t.Context()), tt.opts...)
+		spec.Name = fmt.Sprintf("s%d", len(name))
+		if _, err := cl.Start(t.Context(), spec); err != nil {
+			t.Fatalf("%s: Start: %v", name, err)
+		}
+		if got := leftovers(t, tt.in); len(got) != 1 {
+			t.Errorf("%s: %s holds %v, want the secrets directory", name, tt.in, got)
+		}
+	}
+}
+
+func TestSweepSecrets(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	old := filepath.Join(dir, "claude-launch-old")
+	fresh := filepath.Join(dir, "claude-launch-fresh")
+	other := filepath.Join(dir, "unrelated-old")
+	for _, d := range []string{old, fresh, other} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-3 * time.Hour)
+	for _, d := range []string{old, other} {
+		if err := os.Chtimes(d, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := coretest.New(t)
+	cl := interactive.New(fake.Client(t.Context()), interactive.WithSecretsDir(dir))
+	if err := cl.SweepSecrets(t.Context(), 30*time.Second); !errors.Is(err, interactive.ErrInvalid) {
+		t.Errorf("SweepSecrets(30s) = %v, want ErrInvalid", err)
+	}
+	if err := cl.SweepSecrets(t.Context(), time.Hour); err != nil {
+		t.Fatalf("SweepSecrets: %v", err)
+	}
+	if got := leftovers(t, dir); !slices.Equal(got, []string{"claude-launch-fresh", "unrelated-old"}) {
+		t.Errorf("after the sweep: %v, want the fresh and the unrelated directory", got)
+	}
+
+	// Without a directory it looks in the temporary directory.
+	t.Setenv("TMPDIR", dir)
+	if err := os.Chtimes(fresh, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := interactive.New(fake.Client(t.Context())).SweepSecrets(t.Context(), time.Hour); err != nil {
+		t.Fatalf("SweepSecrets: %v", err)
+	}
+	if got := leftovers(t, dir); !slices.Equal(got, []string{"unrelated-old"}) {
+		t.Errorf("after the default sweep: %v", got)
 	}
 }

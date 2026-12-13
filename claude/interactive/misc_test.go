@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/claude/dialog"
 	"github.com/aurimasniekis/go-x/claude/interactive"
@@ -89,5 +90,19 @@ func TestWatchCustomRegistry(t *testing.T) {
 	}()
 	if res := <-seen; res.Kind != dialog.Unknown || res.ID != dialog.UnknownID {
 		t.Errorf("Result = %+v, want unknown", res)
+	}
+}
+
+func TestStopKillsWhenInterruptFails(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	r.status(core.StatusIdle)
+	r.fake.FailNext("terminal.interrupt", core.Error{Kind: core.KindUnavailable, Message: "busy"})
+	end, err := r.sess.Stop(t.Context(), time.Hour)
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if end.Reason != core.ReasonKilled {
+		t.Errorf("end = %+v, want killed", end)
 	}
 }

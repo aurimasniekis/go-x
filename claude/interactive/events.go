@@ -43,9 +43,13 @@ type Event struct {
 // Events follows the session: first its current state, then every change,
 // until the terminal finishes (the last event is EventFinished) or ctx ends.
 // A failure is yielded once, and ends the sequence; ending ctx yields its
-// error. Events are never lost to a slow consumer: when the core drops
-// some, Events asks again and reports the state. A core without events is
-// polled at the Client's poll interval, which reports states and the end only.
+// error. State changes are never lost to a slow consumer: when the core
+// drops events, Events asks again and reports the state. Size and title
+// events the core drops are not repeated: only the latest state can be
+// recovered, so read [core.Terminal] for the current grid and title. A
+// terminal removed from the core ends the sequence with EventFinished and a
+// zero End. A core without events is polled at the Client's poll interval,
+// which reports states and the end only.
 func (s *Session) Events(ctx context.Context) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		if !s.c.core.HasMethod("events.subscribe") {
@@ -108,8 +112,11 @@ func (s *Session) Events(ctx context.Context) iter.Seq2[Event, error] {
 				if ev.Title != nil && !yield(Event{Kind: EventTitle, Title: *ev.Title}, nil) {
 					return
 				}
-			case core.EventFinished, core.EventRemoved:
+			case core.EventFinished:
 				report(false)
+				return
+			case core.EventRemoved:
+				yield(Event{Kind: EventFinished, State: State{Phase: PhaseFinished}, End: &core.TerminalEnd{}}, nil)
 				return
 			}
 		}
@@ -150,11 +157,32 @@ func (s *Session) poll(ctx context.Context, yield func(Event, error) bool) {
 
 // Wait returns the first state whose phase is one of until. With no phases it
 // waits for a settled session: idle, done, blocked, error or finished. It
-// looks at the current state first.
+// looks at the current state first, so right after [Session.Send] it returns
+// the state from before the message was taken up; use [Session.WaitTurn] to
+// wait for a turn.
 //
 // Errors: the context's error; [ErrFinished] when the session finished and
 // PhaseFinished is not among until; a *core.Error.
 func (s *Session) Wait(ctx context.Context, until ...Phase) (State, error) {
+	return s.wait(ctx, false, 0, until)
+}
+
+// WaitTurn is [Session.Wait] for the turn after one: it ignores an idle,
+// done or background state whose Turn is not above after, which is the state
+// the session was in before the turn began. Pass the Turn of the state
+// [Session.Send] returned. Blocked, error and finished states are returned
+// whatever their turn, since they need attention now. The turn counter goes
+// up when a turn ends, so WaitTurn returns the state the session settled in
+// after the message's turn; a message that starts no turn (a slash command
+// that only prints, say) never satisfies it, so bound it with a context
+// timeout.
+//
+// Errors: as [Session.Wait].
+func (s *Session) WaitTurn(ctx context.Context, after uint64, until ...Phase) (State, error) {
+	return s.wait(ctx, true, after, until)
+}
+
+func (s *Session) wait(ctx context.Context, turnAware bool, after uint64, until []Phase) (State, error) {
 	if len(until) == 0 {
 		until = []Phase{PhaseIdle, PhaseDone, PhaseBlocked, PhaseError, PhaseFinished}
 	}
@@ -165,7 +193,7 @@ func (s *Session) Wait(ctx context.Context, until ...Phase) (State, error) {
 		if ev.Kind != EventState && ev.Kind != EventFinished {
 			continue
 		}
-		if slices.Contains(until, ev.State.Phase) {
+		if slices.Contains(until, ev.State.Phase) && (!turnAware || ev.State.Turn > after || !between(ev.State.Phase)) {
 			return ev.State, nil
 		}
 		if ev.Kind == EventFinished {
@@ -174,3 +202,7 @@ func (s *Session) Wait(ctx context.Context, until ...Phase) (State, error) {
 	}
 	return State{}, fmt.Errorf("interactive: wait: %w", io.ErrUnexpectedEOF)
 }
+
+// between reports whether a phase is one a turn leaves the session in, as
+// opposed to one that needs attention whatever the turn.
+func between(p Phase) bool { return p == PhaseIdle || p == PhaseDone || p == PhaseBackground }

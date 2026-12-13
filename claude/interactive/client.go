@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
+	"path"
 	"time"
 
 	"github.com/aurimasniekis/go-x/claude/settings"
@@ -26,6 +28,10 @@ type Client struct {
 	shim   Shim
 	log    *slog.Logger
 	poll   time.Duration
+	// secretsDir is where secrets directories are made; "" is the host's
+	// temporary directory.
+	secretsDir string
+	hostSet    bool
 }
 
 // Option configures [New].
@@ -37,10 +43,23 @@ type Option func(*Client)
 func WithHost(h *hostexec.Host) Option {
 	return func(c *Client) {
 		if h != nil {
-			c.host = h
+			c.host, c.hostSet = h, true
 		}
 	}
 }
+
+// WithSecretsDir sets the directory on the host where [Client.Start] makes
+// the 0700 directory that holds a launch's secrets file for a moment (see
+// [ShimPOSIX]). It must be an absolute path the terminal's process can read,
+// and should be memory-backed and private to the user, like a user's runtime
+// directory.
+//
+// The default, when the Client runs on this machine (no [WithHost]), is
+// $XDG_RUNTIME_DIR if it is set to an absolute path, else the temporary
+// directory. For a host given with [WithHost] the default is that host's
+// temporary directory, because this process cannot know the host's runtime
+// directory.
+func WithSecretsDir(dir string) Option { return func(c *Client) { c.secretsDir = dir } }
 
 // WithBinary sets the Claude Code program to run (default "claude", looked
 // up in the terminal's PATH).
@@ -88,6 +107,11 @@ func New(c *core.Client, opts ...Option) *Client {
 	for _, o := range opts {
 		o(cl)
 	}
+	if cl.secretsDir == "" && !cl.hostSet {
+		if d := os.Getenv("XDG_RUNTIME_DIR"); path.IsAbs(d) {
+			cl.secretsDir = d
+		}
+	}
 	return cl
 }
 
@@ -123,10 +147,13 @@ type Spec struct {
 // core is always told not to type notes about the terminal into its parent.
 //
 // When Launch has secrets, Start writes them to a 0600 file in a 0700
-// directory on the host and the shim deletes both before Claude Code starts;
-// if the terminal fails to start, Start deletes them itself.
+// directory on the host (see [WithSecretsDir]) and the shim deletes both
+// before Claude Code starts; if the terminal fails to start, Start deletes
+// them itself. A crash between the two, or a terminal killed before the shim
+// ran, leaves them behind: see [Client.SweepSecrets].
 //
-// Errors: [ErrInvalid] for a bad Spec; host errors from writing the secrets;
+// Errors: [ErrInvalid] for a bad Spec (a secret named like a variable the
+// shell treats specially, such as PATH, is one); host errors from writing the secrets;
 // a *core.Error from the core (KindNameTaken, KindSpawnFailed, ...).
 func (c *Client) Start(ctx context.Context, s Spec) (*Session, error) {
 	if c.core == nil {

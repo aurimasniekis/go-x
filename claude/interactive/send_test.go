@@ -41,11 +41,14 @@ func TestSendGates(t *testing.T) {
 			if tt.bg {
 				r.fake.SetRecord("agent", "bg", &core.Status{State: core.StatusWorking})
 			}
-			err := r.sess.Send(t.Context(), "hello", tt.gate)
+			st, err := r.sess.Send(t.Context(), "hello", tt.gate)
 			sent := r.fake.Sent("agent")
 			if tt.sent {
 				if err != nil {
 					t.Fatalf("Send: %v", err)
+				}
+				if st.Phase == "" {
+					t.Errorf("Send returned the zero state")
 				}
 				if len(sent) != 1 || sent[0].Text != "hello" || sent[0].If != tt.ifWord {
 					t.Errorf("sent = %+v, want one message with If %q", sent, tt.ifWord)
@@ -71,7 +74,7 @@ func TestSendRetriesOnStatusMismatch(t *testing.T) {
 	r := newRig(t, nil)
 	r.status(core.StatusIdle)
 	r.fake.FailNext("terminal.send", core.Error{Kind: core.KindStatusMismatch, Message: "status changed"})
-	if err := r.sess.Send(t.Context(), "again", interactive.GateIdle); err != nil {
+	if _, err := r.sess.Send(t.Context(), "again", interactive.GateIdle); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	if got := r.fake.Sent("agent"); len(got) != 1 {
@@ -81,7 +84,7 @@ func TestSendRetriesOnStatusMismatch(t *testing.T) {
 	// A second mismatch in a row is the core's answer.
 	r.fake.FailNext("terminal.send", core.Error{Kind: core.KindStatusMismatch})
 	r.fake.FailNext("terminal.send", core.Error{Kind: core.KindStatusMismatch})
-	err := r.sess.Send(t.Context(), "again", interactive.GateIdle)
+	_, err := r.sess.Send(t.Context(), "again", interactive.GateIdle)
 	if core.KindOf(err) != core.KindStatusMismatch {
 		t.Errorf("Send error = %v, want status_mismatch", err)
 	}
@@ -92,7 +95,7 @@ func TestSendFinished(t *testing.T) {
 	r := newRig(t, nil)
 	r.fake.Finish("agent", core.TerminalEnd{Reason: core.ReasonExited})
 	for _, g := range []interactive.Gate{interactive.GateIdle, interactive.GateNone} {
-		if err := r.sess.Send(t.Context(), "x", g); !errors.Is(err, interactive.ErrFinished) {
+		if _, err := r.sess.Send(t.Context(), "x", g); !errors.Is(err, interactive.ErrFinished) {
 			t.Errorf("Send(%v) = %v, want ErrFinished", g, err)
 		}
 	}
@@ -140,7 +143,7 @@ func TestConcurrentUse(t *testing.T) {
 			if _, err := r.sess.State(t.Context()); err != nil {
 				t.Errorf("State: %v", err)
 			}
-			if err := r.sess.Send(t.Context(), "x", interactive.GateQueued); err != nil {
+			if _, err := r.sess.Send(t.Context(), "x", interactive.GateQueued); err != nil {
 				t.Errorf("Send: %v", err)
 			}
 			if _, err := r.sess.Screen(t.Context(), 0); err != nil {

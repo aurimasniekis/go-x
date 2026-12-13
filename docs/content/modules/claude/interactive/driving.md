@@ -48,9 +48,37 @@ still the one seen (`SendRequest.If`); on a mismatch it looks again once. A
 refusal is a `*GateError`, `errors.Is(err, interactive.ErrNotReady)`; nothing
 was typed. `Keys` presses named keys without a gate, for dialogs.
 
+`GateIdle` and `GateQueued` refuse the `error` phase: the program reported an
+error and what it takes next is not known to this package, so nothing is typed
+over it. Look at the screen, then send with `GateNone` (or press keys) if
+input is right.
+
+## Waiting for a turn
+
+`Send` returns as soon as the core took the text; Claude Code has not reported
+`working` yet, so the status is still the idle one from before. `Wait` right
+after `Send` therefore returns at once with the old state. `Send` returns the
+state the message went into; give its `Turn` to `WaitTurn`:
+
+```go
+sent, err := s.Send(ctx, "run the tests", interactive.GateIdle)
+if err != nil {
+    return err
+}
+st, err := s.WaitTurn(ctx, sent.Turn, interactive.PhaseIdle, interactive.PhaseBlocked)
+```
+
+The turn counter goes up when a turn ends, so `WaitTurn` skips idle, done and
+background states at or below `sent.Turn` and returns the state the session
+settled in after the turn. Blocked, error and finished states are returned at
+any turn: they need attention now. A message that starts no turn (a slash
+command that only prints) never satisfies `WaitTurn`: bound it with a context
+timeout.
+
 ## Stopping
 
 `Interrupt` presses the stop key and reports what the core saw. `Stop(ctx,
 grace)` interrupts, waits up to `grace` for the terminal to finish, then kills
 it, and returns how it ended. Canceling ctx during the grace period leaves the
-terminal running.
+terminal running. If the core cannot deliver the interrupt (it fails with
+anything but a finished terminal), `Stop` kills at once instead of waiting.

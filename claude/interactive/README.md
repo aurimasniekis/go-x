@@ -51,7 +51,12 @@ if err != nil {
 if _, err := s.Wait(ctx, interactive.PhaseIdle); err != nil {
     return err
 }
-err = s.Send(ctx, "run the tests and fix what fails", interactive.GateIdle)
+sent, err := s.Send(ctx, "run the tests and fix what fails", interactive.GateIdle)
+if err != nil {
+    return err
+}
+// Send returns before the turn starts, so wait for the turn after it.
+st, err := s.WaitTurn(ctx, sent.Turn, interactive.PhaseIdle, interactive.PhaseBlocked)
 ```
 
 Guides: [running and secrets](docs/running.md), [state, input and

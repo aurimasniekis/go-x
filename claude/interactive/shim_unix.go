@@ -4,7 +4,6 @@ package interactive
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -58,12 +57,36 @@ func LaunchShim(file string, argv []string) error {
 	for n, v := range f.Env {
 		environ = append(environ, n+"="+v)
 	}
-	bin, err := exec.LookPath(argv[0])
-	if err != nil && !errors.Is(err, exec.ErrDot) {
+	bin, err := lookPath(argv[0], environ)
+	if err != nil {
 		return fmt.Errorf("interactive: find %s: %w", argv[0], err)
 	}
 	if err := syscall.Exec(bin, argv, environ); err != nil {
 		return fmt.Errorf("interactive: exec %s: %w", argv[0], err)
 	}
 	return nil
+}
+
+// lookPath finds name the way the program will be started: along the PATH of
+// environ, the environment it gets, so a secret PATH counts.
+func lookPath(name string, environ []string) (string, error) {
+	if strings.Contains(name, "/") {
+		return name, nil
+	}
+	pathVar := ""
+	for _, kv := range environ {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			pathVar = v
+		}
+	}
+	for dir := range strings.SplitSeq(pathVar, ":") {
+		if dir == "" {
+			dir = "."
+		}
+		p := filepath.Join(dir, name)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
 }

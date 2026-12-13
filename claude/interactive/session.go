@@ -74,30 +74,43 @@ func (s *Session) State(ctx context.Context) (State, error) {
 // never typed over a turn that started a moment ago: it is retried once
 // against the new state, then refused.
 //
+// Send returns the state the message went into, which is how to wait for its
+// answer: the program has not reported "working" yet when Send returns, so
+// [Session.Wait] would still see the old idle state. Pass the returned
+// state's Turn to [Session.WaitTurn]:
+//
+//	sent, err := s.Send(ctx, "run the tests", interactive.GateIdle)
+//	...
+//	st, err := s.WaitTurn(ctx, sent.Turn, interactive.PhaseIdle)
+//
+// On an error the returned state is the zero State.
+//
 // Errors: a *[GateError] (errors.Is ErrNotReady) when the gate refuses;
 // [ErrFinished]; a *core.Error such as KindBlocked.
-func (s *Session) Send(ctx context.Context, text string, g Gate) error {
+func (s *Session) Send(ctx context.Context, text string, g Gate) (State, error) {
 	req := core.SendRequest{Terminal: s.addr(), Text: text}
-	if g == GateNone {
-		return s.send(ctx, req)
-	}
 	for attempt := 0; ; attempt++ {
 		st, err := s.State(ctx)
 		if err != nil {
-			return err
+			return State{}, err
 		}
 		if st.Phase == PhaseFinished {
-			return ErrFinished
+			return State{}, ErrFinished
 		}
-		if !g.allows(st) {
-			return &GateError{Gate: g, State: st}
+		if g != GateNone {
+			if !g.allows(st) {
+				return State{}, &GateError{Gate: g, State: st}
+			}
+			req.If = guard(st)
 		}
-		req.If = guard(st)
 		err = s.send(ctx, req)
-		if attempt == 0 && core.KindOf(err) == core.KindStatusMismatch {
+		if attempt == 0 && req.If != "" && core.KindOf(err) == core.KindStatusMismatch {
 			continue
 		}
-		return err
+		if err != nil {
+			return State{}, err
+		}
+		return st, nil
 	}
 }
 
@@ -141,7 +154,9 @@ func (s *Session) Interrupt(ctx context.Context) (core.InterruptOutcome, error) 
 }
 
 // Stop ends the session: it interrupts, waits up to grace for the program to
-// exit, then kills it. It returns how the program ended. A session that has
+// exit, then kills it. When the core cannot deliver the interrupt (it fails
+// with anything but a finished terminal), Stop kills at once instead of
+// waiting. It returns how the program ended. A session that has
 // finished already returns its end without doing anything.
 //
 // Errors: the context's error when ctx ends; a *core.Error.
@@ -153,11 +168,22 @@ func (s *Session) Stop(ctx context.Context, grace time.Duration) (core.TerminalE
 	if !t.Live() {
 		return endOf(*t), nil
 	}
-	if _, err := s.Interrupt(ctx); err != nil && !errors.Is(err, ErrFinished) {
-		return core.TerminalEnd{}, err
+	interrupted := true
+	if _, err := s.Interrupt(ctx); err != nil {
+		if ctx.Err() != nil {
+			return core.TerminalEnd{}, fmt.Errorf("interactive: stop: %w", ctx.Err())
+		}
+		if !errors.Is(err, ErrFinished) {
+			// Nothing was pressed, so there is nothing to wait for.
+			interrupted = false
+			s.c.log.Warn("interactive: stop: interrupt failed, killing", "terminal", s.addr(), "err", err)
+		}
 	}
 	wctx, cancel := context.WithTimeout(ctx, grace)
 	defer cancel()
+	if !interrupted {
+		cancel()
+	}
 	for ev, err := range s.Events(wctx) {
 		if err != nil {
 			break

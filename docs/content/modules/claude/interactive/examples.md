@@ -29,11 +29,14 @@ if _, err := s.Wait(ctx, interactive.PhaseIdle); err != nil {
     fmt.Println("wait:", err)
     return
 }
-if err := s.Send(ctx, "run the tests", interactive.GateIdle); err != nil {
+sent, err := s.Send(ctx, "run the tests", interactive.GateIdle)
+if err != nil {
     fmt.Println("send:", err)
     return
 }
-st, err := s.Wait(ctx, interactive.PhaseIdle)
+// The turn has not started when Send returns, so wait for the turn after
+// the one Send saw; Wait would return the idle state from before it.
+st, err := s.WaitTurn(ctx, sent.Turn, interactive.PhaseIdle)
 fmt.Println(st, err, fake.Sent("dev")[0].Text)
 ```
 
@@ -69,14 +72,14 @@ if err != nil {
     return
 }
 term, _ := fake.Terminal("dev")
-fmt.Println(term.Argv[:3])
+fmt.Println(term.Argv[:2])
 fmt.Println(strings.Contains(strings.Join(term.Argv, " "), "sk-not-a-real-key"))
 ```
 
 Output:
 
 ```text
-[/bin/sh -c set -e; f=$1; shift; . "$f"; rm -f -- "$f"; rmdir -- "${f%/*}" 2>/dev/null || true; exec env "$@"]
+[/bin/sh -c]
 false
 ```
 
@@ -146,10 +149,11 @@ fake.Add(core.Terminal{Name: "dev"})
 fake.SetStatus("dev", core.Status{State: core.StatusWorking})
 
 s, _ := interactive.New(fake.Client(ctx)).Adopt(ctx, "dev")
-err := s.Send(ctx, "also fix the typo", interactive.GateIdle)
+_, err := s.Send(ctx, "also fix the typo", interactive.GateIdle)
 var ge *interactive.GateError
 fmt.Println(errors.As(err, &ge), ge.State)
-fmt.Println(s.Send(ctx, "also fix the typo", interactive.GateQueued))
+_, err = s.Send(ctx, "also fix the typo", interactive.GateQueued)
+fmt.Println(err)
 ```
 
 Output:

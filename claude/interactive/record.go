@@ -59,8 +59,17 @@ func (s *Session) attach(ctx context.Context, cols, rows int, observe bool) (*co
 // called. Output is read and discarded meanwhile. release is safe to call
 // more than once; it returns the error of closing the stream.
 //
-// Errors: [ErrFinished]; core.ErrInvalid for a size out of range.
+// The hold is only as strong as the core's rule for who leads the grid: an
+// attach, typing, a resize or a focus by anyone else claims control, so the
+// hold silently ends when a person attaches to the terminal. Follow
+// [Session.Events] (EventSize) to notice.
+//
+// Errors: [ErrInvalid] for a size with a zero or negative side; [ErrFinished];
+// core.ErrInvalid for a size out of range.
 func (s *Session) HoldSize(ctx context.Context, size core.Size) (release func() error, err error) {
+	if size.Cols <= 0 || size.Rows <= 0 {
+		return nil, fmt.Errorf("%w: hold size %dx%d", ErrInvalid, size.Cols, size.Rows)
+	}
 	st, err := s.attach(ctx, size.Cols, size.Rows, false)
 	if err != nil {
 		return nil, err
@@ -113,7 +122,9 @@ func RecordFlushEvery(d time.Duration) RecordOption {
 }
 
 // RecordReattach sets how many attaches in a row may fail before Record gives
-// up (default 5), and the wait between them (default 250ms).
+// up (default 5), and the wait between them (default 250ms). The wait is also
+// the shortest time between two attaches: a stream that ends soon after it
+// started, again and again, is not reattached faster than that.
 func RecordReattach(attempts int, delay time.Duration) RecordOption {
 	return func(c *recordConfig) {
 		if attempts > 0 {
@@ -152,6 +163,9 @@ func (s *Session) Record(ctx context.Context, w *recording.Writer, opts ...Recor
 		return ErrFinished
 	}
 	r := &recorder{s: s, w: w, cfg: cfg}
+	r.attach = func(ctx context.Context, cols, rows int) (chunkSource, error) {
+		return s.attach(ctx, cols, rows, true)
+	}
 	stop := make(chan struct{})
 	flushed := make(chan struct{})
 	go func() {
@@ -177,10 +191,19 @@ func (s *Session) Record(ctx context.Context, w *recording.Writer, opts ...Recor
 	return r.run(ctx, *t)
 }
 
+// chunkSource is the part of a stream the recorder reads.
+type chunkSource interface {
+	Next(ctx context.Context) (core.Chunk, error)
+	Close() error
+}
+
 type recorder struct {
-	s   *Session
-	w   *recording.Writer
-	cfg recordConfig
+	s      *Session
+	w      *recording.Writer
+	cfg    recordConfig
+	attach func(ctx context.Context, cols, rows int) (chunkSource, error)
+	// size is the grid the recording is at after the records so far.
+	size core.Size
 }
 
 // add numbers and publishes a record. It returns an error only when the
@@ -206,10 +229,12 @@ func (r *recorder) run(ctx context.Context, t core.Terminal) error {
 	}); err != nil {
 		return err
 	}
+	r.size = core.Size{Cols: t.Cols, Rows: t.Rows}
 	failures := 0
 	first := true
 	for {
-		st, err := r.s.attach(ctx, t.Cols, t.Rows, true)
+		started := time.Now()
+		st, err := r.attach(ctx, t.Cols, t.Rows)
 		if err != nil {
 			if ctx.Err() != nil {
 				return fmt.Errorf("interactive: record: %w", ctx.Err())
@@ -229,6 +254,15 @@ func (r *recorder) run(ctx context.Context, t core.Terminal) error {
 			if err := r.add(recording.Record{Kind: recording.KindGap, Why: "reattach"}); err != nil {
 				_ = st.Close()
 				return err
+			}
+			// The grid may have changed while detached, and the core
+			// only announces a change it makes after the attach.
+			if g := (core.Size{Cols: t.Cols, Rows: t.Rows}); g != r.size {
+				if err := r.add(recording.Record{Kind: recording.KindSize, Cols: g.Cols, Rows: g.Rows}); err != nil {
+					_ = st.Close()
+					return err
+				}
+				r.size = g
 			}
 		}
 		first = false
@@ -252,28 +286,41 @@ func (r *recorder) run(ctx context.Context, t core.Terminal) error {
 			if failures++; failures >= r.cfg.retries {
 				return fmt.Errorf("interactive: record: stream of %s keeps ending: %w", t.Address, io.ErrUnexpectedEOF)
 			}
-			if err := r.pause(ctx); err != nil {
-				return err
-			}
+		}
+		// A stream that gave output and then ended too soon (a core that
+		// drops observers) must not turn this into a busy loop.
+		if err := r.pauseSince(ctx, started); err != nil {
+			return err
 		}
 	}
 }
 
 func (r *recorder) pause(ctx context.Context) error {
-	if r.cfg.retryDelay <= 0 {
+	return r.wait(ctx, r.cfg.retryDelay)
+}
+
+// pauseSince waits until the retry delay has passed since an attach began.
+func (r *recorder) pauseSince(ctx context.Context, started time.Time) error {
+	return r.wait(ctx, r.cfg.retryDelay-time.Since(started))
+}
+
+func (r *recorder) wait(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
 		return nil
 	}
+	t := time.NewTimer(d)
+	defer t.Stop()
 	select {
 	case <-ctx.Done():
 		return fmt.Errorf("interactive: record: %w", ctx.Err())
-	case <-time.After(r.cfg.retryDelay):
+	case <-t.C:
 		return nil
 	}
 }
 
 // pump copies one stream into the recording. It reports whether any chunk
 // arrived, and returns nil when the core ended the stream.
-func (r *recorder) pump(ctx context.Context, st *core.Stream) (got bool, err error) {
+func (r *recorder) pump(ctx context.Context, st chunkSource) (got bool, err error) {
 	paints := 0
 	for {
 		ch, err := st.Next(ctx)
@@ -303,6 +350,7 @@ func (r *recorder) pump(ctx context.Context, st *core.Stream) (got bool, err err
 			if err := r.add(recording.Record{Kind: recording.KindSize, Cols: ch.Size.Cols, Rows: ch.Size.Rows}); err != nil {
 				return got, err
 			}
+			r.size = ch.Size
 		}
 	}
 }

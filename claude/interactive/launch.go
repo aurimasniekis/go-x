@@ -31,10 +31,30 @@ func ShimPOSIX() Shim { return Shim{} }
 // the terminal runs argv, then the secrets file, "--" and the Claude Code
 // command, and that program must call [LaunchShim] with the file and the
 // command. Nothing is parsed by a shell, but argv[0] must exist on the
-// terminal's machine. argv must not be empty.
+// terminal's machine. Without argv it is the zero Shim, [ShimPOSIX].
 func ShimSelf(argv ...string) Shim { return Shim{self: slices.Clone(argv)} }
 
-const posixShim = `set -e; f=$1; shift; . "$f"; rm -f -- "$f"; rmdir -- "${f%/*}" 2>/dev/null || true; exec env "$@"`
+// posixShim is the shell command of [ShimPOSIX]. The EXIT trap removes the
+// file and its directory when sourcing it (or anything before the exec)
+// fails; a successful exec skips the trap, and the explicit removal before it
+// has already run. The names that change how the shell finds rm are refused
+// in SecretEnv (see reservedName), and command -p looks rm up in the
+// system's default path regardless.
+const posixShim = `set -e; f=$1; shift; trap 'command -p rm -f -- "$f"; command -p rmdir -- "${f%/*}" 2>/dev/null || :' EXIT; . "$f"; command -p rm -f -- "$f"; command -p rmdir -- "${f%/*}" 2>/dev/null || :; exec env "$@"`
+
+// reservedName reports whether name is one of the variables a sourced
+// secrets file must not set: the ones a POSIX shell (dash, bash) treats specially or refuses to assign, so
+// that a secret cannot change how the shim finds its tools or make it fail
+// half-way.
+func reservedName(name string) bool {
+	switch name {
+	case "PATH", "IFS", "ENV", "PS1", "PS2", "PS4", "PPID", "UID", "EUID", "GID", "EGID",
+		"SHELLOPTS", "BASHOPTS", "BASH_ENV", "OPTIND", "OPTARG", "LINENO", "PWD", "OLDPWD",
+		"CDPATH", "MAIL", "MAILPATH", "MAILCHECK", "HISTFILE":
+		return true
+	}
+	return false
+}
 
 // secretsFile is what the self shim reads.
 type secretsFile struct {
@@ -61,6 +81,9 @@ func (c *Client) plan(s Spec, id string) (plan, error) {
 		if !validEnvName(name) {
 			return plan{}, fmt.Errorf("%w: secret environment name %q", ErrInvalid, name)
 		}
+		if reservedName(name) {
+			return plan{}, fmt.Errorf("%w: secret environment name %q is special to the shell that delivers it", ErrInvalid, name)
+		}
 	}
 	var unset []string
 	for _, name := range l.Unset {
@@ -77,6 +100,9 @@ func (c *Client) plan(s Spec, id string) (plan, error) {
 	}
 	sort.Strings(unset)
 
+	if strings.Contains(c.binary, "=") && (len(l.SecretEnv) > 0 || len(unset) > 0) {
+		return plan{}, fmt.Errorf("%w: binary %q contains '=' and env(1) would read it as an assignment", ErrInvalid, c.binary)
+	}
 	claude := []string{c.binary}
 	claude = append(claude, l.Args...)
 	if s.Resume {
@@ -130,7 +156,7 @@ func (c *Client) deliver(ctx context.Context, p *plan) (dir string, err error) {
 	if p.secrets == nil {
 		return "", nil
 	}
-	dir, err = c.host.MkdirTemp(ctx, "", "claude-launch-*")
+	dir, err = c.host.MkdirTemp(ctx, c.secretsDir, secretsPattern)
 	if err != nil {
 		return "", fmt.Errorf("interactive: create secrets directory: %w", err)
 	}

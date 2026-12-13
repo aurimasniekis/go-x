@@ -106,7 +106,7 @@ func TestIntegration(t *testing.T) { //nolint:paralleltest // one real core
 	if _, err := s.Wait(ctx, interactive.PhaseIdle); err != nil {
 		t.Fatalf("Wait idle: %v", err)
 	}
-	if err := s.Send(ctx, "ping", interactive.GateIdle); err != nil {
+	if _, err := s.Send(ctx, "ping", interactive.GateIdle); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	deadline := time.Now().Add(20 * time.Second)

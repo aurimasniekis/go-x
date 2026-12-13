@@ -246,3 +246,59 @@ func TestStop(t *testing.T) {
 		}
 	})
 }
+
+// TestWaitTurn changes the status only after Send has returned, as Claude Code
+// does: Wait sees the idle state from before the turn, WaitTurn waits for the
+// turn.
+func TestWaitTurn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	r.status(core.StatusIdle)
+	sent, err := r.sess.Send(t.Context(), "go", interactive.GateIdle)
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if sent.Phase != interactive.PhaseIdle {
+		t.Fatalf("Send saw %v, want idle", sent)
+	}
+	if st, err := r.sess.Wait(t.Context(), interactive.PhaseIdle); err != nil || st.Turn != sent.Turn {
+		t.Fatalf("Wait = %v, %v; want the stale idle state at once", st, err)
+	}
+
+	done := make(chan interactive.State, 1)
+	go func() {
+		st, err := r.sess.WaitTurn(t.Context(), sent.Turn, interactive.PhaseIdle)
+		if err != nil {
+			t.Errorf("WaitTurn: %v", err)
+		}
+		done <- st
+	}()
+	select {
+	case st := <-done:
+		t.Fatalf("WaitTurn returned %v before the turn ran", st)
+	case <-time.After(20 * time.Millisecond):
+	}
+	r.status(core.StatusWorking)
+	r.status(core.StatusIdle)
+	if st := <-done; st.Phase != interactive.PhaseIdle || st.Turn != sent.Turn+1 {
+		t.Errorf("WaitTurn = %v, want idle at turn %d", st, sent.Turn+1)
+	}
+}
+
+func TestWaitTurnReturnsAttentionStates(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	r.status(core.StatusIdle)
+	sent, err := r.sess.Send(t.Context(), "go", interactive.GateIdle)
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	go func() {
+		r.status(core.StatusWorking)
+		r.fake.SetStatus("agent", core.Status{State: core.StatusBlocked, Kind: core.BlockedPermission})
+	}()
+	st, err := r.sess.WaitTurn(t.Context(), sent.Turn, interactive.PhaseIdle, interactive.PhaseBlocked)
+	if err != nil || st.Phase != interactive.PhaseBlocked {
+		t.Errorf("WaitTurn = %v, %v; want blocked", st, err)
+	}
+}

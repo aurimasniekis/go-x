@@ -11,7 +11,8 @@
 // [Session].
 //
 // A Session follows the program's OSC 7501 status as a typed [State]
-// ([Session.State], [Session.Events], [Session.Wait]); types into it safely
+// ([Session.State], [Session.Events], [Session.Wait], and [Session.WaitTurn] for
+// the turn after a [Session.Send]); types into it safely
 // ([Session.Send] with a [Gate], [Session.Keys]); stops it ([Session.Interrupt],
 // [Session.Stop]); reads its screen ([Session.Screen]) and watches it for
 // dialogs ([Session.Watch]); and records and shows its terminal
@@ -25,7 +26,8 @@
 // writes it to a private file on the host and starts Claude Code through a
 // [Shim] that reads and deletes the file first: [ShimPOSIX] (the default, a
 // /bin/sh command) or [ShimSelf] (the host application's own binary, which
-// calls [LaunchShim]).
+// calls [LaunchShim]). [WithSecretsDir] picks where the file lives and
+// [Client.SweepSecrets] removes ones a crash left behind.
 //
 // # Input gating
 //
