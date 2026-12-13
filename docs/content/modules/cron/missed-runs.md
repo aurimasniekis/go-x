@@ -46,8 +46,8 @@ not return) are simply dropped.
 
 ## Limits
 
-At most `cron.MaxScan` occurrences are examined per call. For an outage
-longer than that, the result is taken from the first `MaxScan` occurrences
-after `last`; advance `last` and call again if that matters.
+`Missed` looks backwards from `now`, so the result is always the latest
+occurrences however long the outage was. `cron.MaxScan` only bounds the work
+done at a time, and a `CatchUp` count above it is treated as `MaxScan`.
 
 Daylight saving changes follow the rules in [dst.md](dst.md).

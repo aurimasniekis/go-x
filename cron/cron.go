@@ -3,6 +3,7 @@ package cron
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"strings"
 	"time"
 )
@@ -70,10 +71,12 @@ func Parse(spec, tz string) (Schedule, error) {
 	switch {
 	case spec == "":
 		return Schedule{}, fmt.Errorf("%w: empty expression", ErrInvalidSpec)
-	case strings.HasPrefix(spec, "TZ=") || strings.HasPrefix(spec, "CRON_TZ="):
+	case hasPrefixFold(spec, "TZ=") || hasPrefixFold(spec, "CRON_TZ="):
 		return Schedule{}, fmt.Errorf("%w: %q: pass the zone as the tz argument, not in the expression", ErrInvalidSpec, spec)
-	case strings.HasPrefix(spec, "@every"):
+	case hasPrefixFold(spec, "@every"):
 		return Schedule{}, fmt.Errorf("%w: %q: use Every for fixed intervals", ErrInvalidSpec, spec)
+	case hasPrefixFold(spec, "@reboot"):
+		return Schedule{}, fmt.Errorf("%w: %q: there is no process start to run at, use Every for fixed intervals", ErrInvalidSpec, spec)
 	case strings.HasPrefix(spec, "@"):
 		m, ok := macro(strings.ToLower(spec))
 		if !ok {
@@ -122,7 +125,8 @@ func (s Schedule) Location() *time.Location { return s.loc }
 
 // Next returns the first occurrence strictly after t, expressed in the
 // Schedule's zone. It returns the zero time when there is none, which is
-// the case for the zero Schedule and for an interval that overflows.
+// the case for the zero Schedule and for an interval whose next occurrence is beyond the
+// representable time range.
 func (s Schedule) Next(t time.Time) time.Time {
 	switch {
 	case s.loc == nil:
@@ -133,16 +137,28 @@ func (s Schedule) Next(t time.Time) time.Time {
 	return s.nextCron(t)
 }
 
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
 func (s Schedule) nextInterval(t time.Time) time.Time {
 	if t.Before(s.anchor) {
 		return s.anchor.In(s.loc)
 	}
-	k := int64(t.Sub(s.anchor)/s.interval) + 1
-	n := s.anchor.Add(time.Duration(k) * s.interval)
-	if !n.After(t) { // overflow
-		return time.Time{}
+	// elapsed = t-anchor as a 128-bit nanosecond count, so an anchor any
+	// distance away works; only the remainder modulo the interval matters.
+	sec := uint64(t.Unix() - s.anchor.Unix()) // t >= anchor, so sec >= 0
+	nsec := int64(t.Nanosecond() - s.anchor.Nanosecond())
+	if nsec < 0 {
+		sec--
+		nsec += int64(time.Second)
 	}
-	return n.In(s.loc)
+	hi, lo := bits.Mul64(sec, uint64(time.Second))
+	var carry uint64
+	lo, carry = bits.Add64(lo, uint64(nsec), 0)
+	hi += carry
+	rem := time.Duration(bits.Rem64(hi, lo, uint64(s.interval)))
+	return t.Add(s.interval - rem).In(s.loc)
 }
 
 func (s Schedule) nextCron(t time.Time) time.Time {

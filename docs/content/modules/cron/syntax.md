@@ -12,7 +12,7 @@ summary: "The five fields, ranges, steps, lists, names, macros and day-of-month 
 │ ┌ hour        0-23
 │ │ ┌ day of month  1-31
 │ │ │ ┌ month     1-12 or JAN-DEC
-│ │ │ │ ┌ day of week  0-7 or SUN-SAT (0 and 7 are Sunday)
+│ │ │ │ ┌ day of week  0-7 or SUN-SAT (0 and 7 are Sunday; `MON-SUN` works)
 * * * * *
 ```
 

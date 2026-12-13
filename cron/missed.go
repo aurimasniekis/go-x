@@ -1,13 +1,15 @@
 package cron
 
 import (
+	"slices"
 	"strconv"
 	"time"
 )
 
-// MaxScan is the most occurrences [Missed] examines in one call. A longer
-// outage than MaxScan occurrences returns the last occurrences of the first
-// MaxScan after last instead of the very latest ones.
+// MaxScan bounds the work [Missed] does: it examines at most MaxScan
+// occurrences at a time, and a [CatchUp] count above MaxScan is treated as
+// MaxScan. The length of the outage never changes which occurrences are
+// returned: they are always the latest ones before now.
 const MaxScan = 1 << 20
 
 // Policy says which missed runs to execute after downtime. The zero value
@@ -56,28 +58,50 @@ func Missed(p Policy, last, now time.Time, s Schedule) []time.Time {
 	if p < Once || !now.After(last) {
 		return nil
 	}
-	keep := int(p)
-	var window []time.Time // ring of the latest keep occurrences
+	keep := min(int(p), MaxScan)
+	// Walk backwards from now in windows (lo, hi] that grow while they hold
+	// too few occurrences and shrink when one holds more than MaxScan.
+	var segs [][]time.Time // newest segment first
 	total := 0
-	t := last
-	for range MaxScan {
-		t = s.Next(t)
-		if t.IsZero() || t.After(now) {
+	hi, w := now, time.Hour
+	for total < keep {
+		lo, final := hi.Add(-w), false
+		if hi.Sub(last) <= w {
+			lo, final = last, true
+		}
+		seg, ok := scan(s, lo, hi)
+		if !ok && w > time.Second { // more than MaxScan: narrow
+			w /= 2
+			continue
+		}
+		if len(seg) > 0 {
+			segs = append(segs, seg)
+			total += len(seg)
+		}
+		if final {
 			break
 		}
-		if len(window) < keep {
-			window = append(window, t)
-		} else {
-			window[total%keep] = t
+		hi = lo
+		if len(seg) == 0 || total < keep {
+			w *= 2
 		}
-		total++
 	}
-	if total <= keep {
-		return window
+	out := make([]time.Time, 0, min(total, keep))
+	for _, seg := range slices.Backward(segs) {
+		out = append(out, seg...)
 	}
-	out := make([]time.Time, 0, keep) // unroll the ring, oldest first
-	for i := range keep {
-		out = append(out, window[(total+i)%keep])
+	return out[max(0, len(out)-keep):]
+}
+
+// scan returns the occurrences in (lo, hi], or false when there are more than
+// MaxScan of them.
+func scan(s Schedule, lo, hi time.Time) ([]time.Time, bool) {
+	var out []time.Time
+	for t := s.Next(lo); !t.IsZero() && !t.After(hi); t = s.Next(t) {
+		if len(out) == MaxScan {
+			return nil, false
+		}
+		out = append(out, t)
 	}
-	return out
+	return out, true
 }

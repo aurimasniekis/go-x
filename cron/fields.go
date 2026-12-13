@@ -118,7 +118,9 @@ func parseItem(item string, lo, hi int, names string) (uint64, error) {
 		}
 		end = start
 		if isRange {
-			if end, err = parseValue(b, names); err != nil {
+			if names == "dow" && strings.EqualFold(b, "sun") {
+				end = 7 // "mon-sun" ends on Sunday
+			} else if end, err = parseValue(b, names); err != nil {
 				return 0, err
 			}
 		} else if hasStep {
@@ -134,6 +136,9 @@ func parseItem(item string, lo, hi int, names string) (uint64, error) {
 	var set uint64
 	for v := start; v <= end; v += step {
 		set |= 1 << uint(v)
+		if step > end-v { // also stops v += step from overflowing
+			break
+		}
 	}
 	return set, nil
 }

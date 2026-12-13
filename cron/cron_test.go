@@ -172,6 +172,9 @@ func TestParseErrors(t *testing.T) {
 		{"cron tz prefix", "CRON_TZ=UTC 0 0 * * *", "UTC", cron.ErrInvalidSpec},
 		{"every macro", "@every 1h", "UTC", cron.ErrInvalidSpec},
 		{"unknown macro", "@sometimes", "UTC", cron.ErrInvalidSpec},
+		{"reboot", "@reboot", "UTC", cron.ErrInvalidSpec},
+		{"upper every", "@EVERY 1h", "UTC", cron.ErrInvalidSpec},
+		{"lower tz prefix", "tz=UTC 0 0 * * *", "UTC", cron.ErrInvalidSpec},
 		{"bad zone", "* * * * *", "Mars/Olympus", cron.ErrInvalidZone},
 		{"local zone", "* * * * *", "Local", cron.ErrInvalidZone},
 	}
@@ -233,8 +236,9 @@ func TestEveryErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Next(time.Unix(1<<62, 0)); !got.IsZero() {
-		t.Fatalf("overflow Next = %v, want zero", got)
+	far := time.Unix(1<<62, 0)
+	if got := s.Next(far); !got.Equal(far.Add(time.Second)) {
+		t.Fatalf("far Next = %v, want one second later", got)
 	}
 }
 
@@ -313,17 +317,78 @@ func TestMissed(t *testing.T) {
 	}
 }
 
-func TestMissedScanLimit(t *testing.T) {
+func TestMissedLongOutage(t *testing.T) {
 	t.Parallel()
 	every, err := cron.Every(time.Second, ts(t, "2024-01-01T00:00:00Z"), "UTC")
 	if err != nil {
 		t.Fatal(err)
 	}
 	last := ts(t, "2024-01-01T00:00:00Z")
-	got := cron.Missed(cron.Once, last, last.Add(time.Duration(cron.MaxScan+10)*time.Second), every)
-	want := last.Add(time.Duration(cron.MaxScan) * time.Second)
-	if len(got) != 1 || !got[0].Equal(want) {
-		t.Fatalf("Missed = %v, want [%v]", got, want)
+	now := last.Add(time.Duration(cron.MaxScan*3+10) * time.Second)
+	got := cron.Missed(cron.CatchUp(2), last, now, every)
+	want := []time.Time{now.Add(-time.Second), now}
+	if len(got) != 2 || !got[0].Equal(want[0]) || !got[1].Equal(want[1]) {
+		t.Fatalf("Missed = %v, want %v", got, want)
+	}
+	// Recording the handled run as last leaves nothing stale behind.
+	if again := cron.Missed(cron.Once, got[1], now, every); again != nil {
+		t.Fatalf("second Missed = %v, want nil", again)
+	}
+}
+
+func TestMissedLongOutageCron(t *testing.T) {
+	t.Parallel()
+	s := mustParse(t, "* * * * *", "America/New_York")
+	last := ts(t, "2020-01-01T00:00:00Z")
+	now := ts(t, "2024-01-01T00:00:30Z")
+	got := cron.Missed(cron.Once, last, now, s)
+	if len(got) != 1 || !got[0].Equal(ts(t, "2024-01-01T00:00:00Z")) {
+		t.Fatalf("Missed = %v, want the minute before now", got)
+	}
+	sparse := mustParse(t, "0 0 1 1 *", "UTC")
+	got = cron.Missed(cron.CatchUp(10), ts(t, "2000-01-01T00:00:00Z"), now, sparse)
+	if len(got) != 10 || !got[9].Equal(ts(t, "2024-01-01T00:00:00Z")) || !got[0].Equal(ts(t, "2015-01-01T00:00:00Z")) {
+		t.Fatalf("Missed = %v", got)
+	}
+}
+
+func TestParseHugeStep(t *testing.T) {
+	t.Parallel()
+	for _, spec := range []string{"59/9223372036854775807 * * * *", "58/9223372036854775806 * * * *"} {
+		s := mustParse(t, spec, "UTC")
+		got := s.Upcoming(ts(t, "2024-01-01T00:00:00Z"), 2)
+		mm := spec[:2]
+		want := []string{"2024-01-01T00:" + mm + ":00Z", "2024-01-01T01:" + mm + ":00Z"}
+		if !equal(formatAll(got), want) {
+			t.Fatalf("%s = %v, want %v", spec, formatAll(got), want)
+		}
+	}
+}
+
+func TestParseMonSun(t *testing.T) {
+	t.Parallel()
+	s := mustParse(t, "0 0 * * mon-sun", "UTC")
+	got := s.Upcoming(ts(t, "2023-12-31T12:00:00Z"), 7)
+	if len(got) != 7 || !got[6].Equal(ts(t, "2024-01-07T00:00:00Z")) {
+		t.Fatalf("got %v", formatAll(got))
+	}
+}
+
+func TestEveryFarAnchor(t *testing.T) {
+	t.Parallel()
+	for _, anchor := range []time.Time{{}, ts(t, "3024-01-01T00:00:00Z")} {
+		s, err := cron.Every(time.Hour, anchor, "UTC")
+		if err != nil {
+			t.Fatal(err)
+		}
+		from := ts(t, "2024-01-01T00:30:00Z")
+		want := ts(t, "2024-01-01T01:00:00Z")
+		if anchor.Year() > 2024 {
+			want = anchor
+		}
+		if got := s.Next(from); !got.Equal(want) {
+			t.Fatalf("anchor %v: Next = %v, want %v", anchor, got, want)
+		}
 	}
 }
 
