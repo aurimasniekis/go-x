@@ -12,8 +12,9 @@ import (
 )
 
 // Run checks the store returned by newStore against the
-// [keyring.KeyStore] contract, in subtests. newStore must return a new,
-// empty store on each call, and should register its cleanup with
+// [keyring.KeyStore] contract, in subtests, including that every method
+// fails with a canceled context and changes nothing. newStore must return
+// a new, empty store on each call, and should register its cleanup with
 // t.Cleanup.
 func Run(t *testing.T, newStore func(t *testing.T) keyring.KeyStore) {
 	t.Helper()
@@ -32,6 +33,7 @@ func Run(t *testing.T, newStore func(t *testing.T) keyring.KeyStore) {
 		{"Copies", s.copies},
 		{"ConcurrentCreate", s.concurrentCreate},
 		{"Keyring", s.keyring},
+		{"Canceled", s.canceled},
 	}
 	for _, c := range checks {
 		t.Run(c.name, c.fn)
@@ -312,6 +314,37 @@ func (s suite) copies(t *testing.T) {
 	gc, err := st.Canary(ctx)
 	if err != nil || string(gc.Wrapped) != "canary" {
 		t.Errorf("Canary = %q, %v; the store kept the caller's slice", gc.Wrapped, err)
+	}
+}
+
+// canceled checks that every method fails with context.Canceled when ctx is
+// already done, and that the failed calls change nothing.
+func (s suite) canceled(t *testing.T) {
+	t.Helper()
+	st := s.newStore(t)
+	create(t, st, sample("field", 1))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	calls := map[string]error{}
+	_, calls["Keys"] = st.Keys(ctx)
+	calls["CreateKey"] = st.CreateKey(ctx, sample("field", 2))
+	calls["RetireKey"] = st.RetireKey(ctx, "field", 1, base().Add(time.Hour))
+	calls["RewrapKey"] = st.RewrapKey(ctx, "field", 1, "wrapper-a", "wrapper-b", bytes.Repeat([]byte{0xc3}, 61))
+	_, calls["Canary"] = st.Canary(ctx)
+	calls["PutCanary"] = st.PutCanary(ctx, keyring.Canary{WrapperID: "wrapper-a", Wrapped: []byte("canary")}, "")
+	for name, err := range calls {
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("%s with a canceled context: err = %v, want context.Canceled", name, err)
+		}
+	}
+	if _, ok := find(t, st, "field", 2); ok {
+		t.Error("CreateKey with a canceled context stored the key")
+	}
+	if got, _ := find(t, st, "field", 1); got.Retired() || got.WrapperID != "wrapper-a" {
+		t.Errorf("RetireKey or RewrapKey with a canceled context changed the key: retired = %t, wrapper = %q", got.Retired(), got.WrapperID)
+	}
+	if _, err := st.Canary(t.Context()); !errors.Is(err, keyring.ErrNotFound) {
+		t.Errorf("PutCanary with a canceled context stored the canary: err = %v, want ErrNotFound", err)
 	}
 }
 

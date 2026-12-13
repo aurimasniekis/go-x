@@ -15,6 +15,10 @@ import (
 // [Canary.Wrapped] are encrypted by the [KeyWrapper]. Implementations must
 // be safe for concurrent use, must not retain the byte slices they are
 // given, and must return copies.
+//
+// Every method must honor ctx: when ctx is done it returns an error that
+// wraps ctx.Err() (so errors.Is(err, context.Canceled) holds) and leaves
+// the store unchanged. [keyringtest.Run] checks this.
 type KeyStore interface {
 	// Keys returns every key, retired ones included, in any order.
 	Keys(ctx context.Context) ([]Key, error)
