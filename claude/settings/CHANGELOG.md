@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/claude/settings/v0.3.0...claude/settings/v0.4.0) (2026-12-13)
+
+
+### Features
+
+* **claude/settings:** merge into harness-owned JSON files and a gateway-only auth mode ([#266](https://github.com/aurimasniekis/go-x/issues/266)) ([c9e3d20](https://github.com/aurimasniekis/go-x/commit/c9e3d20a2f426b941ff4c3bde6ed8f551bd99a24))
+
+
+### Bug Fixes
+
+* **claude/settings:** converge Apply on file/directory changes and keep content on own-keys to replace ([#173](https://github.com/aurimasniekis/go-x/issues/173)) ([effa609](https://github.com/aurimasniekis/go-x/commit/effa609dbf574d763ded61d83190801f01d9e029))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/claude/settings/v0.2.0...claude/settings/v0.3.0) (2026-12-13)
 
 
