@@ -251,7 +251,7 @@ func (c *Client) keysFor(ctx context.Context, r *remote, p Provider, doc *discov
 				return m, nil
 			}
 		}
-		limited := r.keysTried == doc.JWKSURI && now.Sub(r.keysAt) < c.cfg.minRefetch
+		limited := r.keysFlight == nil && r.keysTried == doc.JWKSURI && now.Sub(r.keysAt) < c.cfg.minRefetch
 		if attempt == 1 || limited {
 			fail := r.keysFail
 			r.mu.Unlock()
