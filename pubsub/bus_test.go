@@ -102,6 +102,14 @@ func TestZeroValueAndNil(t *testing.T) {
 	nb.Publish("t", 1)
 }
 
+func TestCloseZeroValueSub(t *testing.T) {
+	t.Parallel()
+	var s pubsub.Sub[int]
+	s.Close() // no panic
+	var np *pubsub.Sub[int]
+	np.Close()
+}
+
 func TestStress(t *testing.T) {
 	t.Parallel()
 	bus := pubsub.New[int]()

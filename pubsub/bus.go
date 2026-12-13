@@ -3,7 +3,12 @@ package pubsub
 import "sync"
 
 // Option configures a [Bus] created by [New].
-type Option func(*Bus[any])
+type Option func(*config)
+
+// config holds the settings collected from [Option] values.
+type config struct {
+	observer func(topic string, dropped bool)
+}
 
 // Bus is an in-process publish/subscribe bus carrying values of type T.
 // Publishing never blocks; see the package documentation.
@@ -17,7 +22,7 @@ type Bus[T any] struct {
 
 // New returns an empty Bus. Options with a nil function are ignored.
 func New[T any](opts ...Option) *Bus[T] {
-	var cfg Bus[any]
+	var cfg config
 	for _, o := range opts {
 		if o != nil {
 			o(&cfg)
@@ -27,10 +32,11 @@ func New[T any](opts ...Option) *Bus[T] {
 }
 
 // WithObserver sets a function called once per delivery attempt (a
-// subscriber that matched the topic; dropped is true when its queue was full), after the bus lock is released, from
-// the publishing goroutine. Use it for metrics. The default is none.
+// subscriber that matched the topic; dropped is true when its queue was
+// full), after the bus lock is released, from the publishing goroutine.
+// Use it for metrics. The default is none.
 func WithObserver(fn func(topic string, dropped bool)) Option {
-	return func(b *Bus[any]) { b.observer = fn }
+	return func(c *config) { c.observer = fn }
 }
 
 // Sub is one subscription. It is safe for concurrent use.
@@ -106,8 +112,12 @@ func (s *Sub[T]) C() <-chan T { return s.ch }
 func (s *Sub[T]) Dropped() uint64 { return s.drops.load() }
 
 // Close unsubscribes and closes the channel returned by [Sub.C]. Events
-// already queued can still be read. Close is idempotent.
+// already queued can still be read. Close is idempotent, and a no-op on a
+// nil Sub or a zero-value Sub that did not come from [Bus.Subscribe].
 func (s *Sub[T]) Close() {
+	if s == nil || s.bus == nil {
+		return
+	}
 	b := s.bus
 	b.mu.Lock()
 	defer b.mu.Unlock()
