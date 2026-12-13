@@ -123,6 +123,9 @@
     "config": {
       "component": "config"
     },
+    "cron": {
+      "component": "cron"
+    },
     "fsguard": {
       "component": "fsguard"
     },

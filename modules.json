@@ -109,6 +109,11 @@
       "description": "Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources."
     },
     {
+      "name": "cron",
+      "tier": "foundation",
+      "description": "Cron and interval schedules in an IANA zone: parse five-field specs, preview upcoming runs and apply missed-run policies across DST."
+    },
+    {
       "name": "fsguard",
       "tier": "foundation",
       "description": "Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes."

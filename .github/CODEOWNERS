@@ -25,6 +25,7 @@
 /cli/ @aurimasniekis
 /clock/ @aurimasniekis
 /config/ @aurimasniekis
+/cron/ @aurimasniekis
 /fsguard/ @aurimasniekis
 /health/ @aurimasniekis
 /herdr/core/ @aurimasniekis
