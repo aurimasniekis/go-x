@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/netpolicy/v0.1.0...netpolicy/v0.2.0) (2026-12-13)
+
+
+### Features
+
+* **netpolicy:** expose the guarded transport, add a streaming client and a trusted-endpoint profile ([#240](https://github.com/aurimasniekis/go-x/issues/240)) ([28025e8](https://github.com/aurimasniekis/go-x/commit/28025e88d45b433633ba700dd32b04fa5918bba0))
+
+
+### Bug Fixes
+
+* **netpolicy:** refuse non-ASCII host names in SameSite ([#189](https://github.com/aurimasniekis/go-x/issues/189)) ([2d423c7](https://github.com/aurimasniekis/go-x/commit/2d423c751ee6642d78ff048040bb7eef08582ab6))
+
 ## 0.1.0 (2026-12-13)
 
 
