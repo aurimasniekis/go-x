@@ -12,6 +12,16 @@ restart loop. **Readiness** (`/readyz`): should this instance get
 traffic now? Load balancers and orchestrators take it out of rotation
 while the answer is no.
 
+## Flag checks
+
+`health.Flag(name, code, ok)` is an optional check that fails with `code`
+while `ok()` returns false: a "warmed up" bit, a feature switch. Set
+`Required` on it to fail readiness instead of degrading it.
+
+```go
+checker.MustAdd(health.Flag("cache.warm", "cache_cold", warm.Load))
+```
+
 ## Required and optional checks
 
 ```go

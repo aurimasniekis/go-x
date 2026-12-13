@@ -34,7 +34,8 @@
 // # Built-in checks
 //
 // [DirWritable] writes, syncs and removes a probe file in a directory.
-// [DiskSpace] degrades readiness when free space falls below a reserve,
+// [Flag] reports a code while a boolean is false. [WithCode] changes the
+// code a built-in check reports. [DiskSpace] degrades readiness when free space falls below a reserve,
 // using [StatDisk] (Linux and macOS).
 //
 // # Probe
