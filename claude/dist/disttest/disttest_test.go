@@ -84,6 +84,7 @@ func TestServerTamperAndHold(t *testing.T) {
 func TestManagerCleansUp(t *testing.T) {
 	t.Parallel()
 	t.Run("inner", func(t *testing.T) {
+		t.Parallel()
 		srv := disttest.New(t)
 		srv.Add("2.1.1", disttest.StubBinary("2.1.1"))
 		m := srv.Manager(t, t.TempDir()) // t.TempDir() can only be removed because Manager made the cache writable
