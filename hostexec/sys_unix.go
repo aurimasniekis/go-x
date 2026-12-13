@@ -15,8 +15,11 @@ const supported = true
 
 // procAttr puts a local program in a process group of its own, so that
 // signals reach its children too.
-func procAttr() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{Setpgid: true}
+// A nonzero pdeathsig is applied where the platform supports it.
+func procAttr(pdeathsig syscall.Signal) *syscall.SysProcAttr {
+	attr := &syscall.SysProcAttr{Setpgid: true}
+	setPdeathsig(attr, pdeathsig)
+	return attr
 }
 
 // killGroup sends sig to the process group led by pid. It returns

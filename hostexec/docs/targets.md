@@ -40,12 +40,22 @@ start in this process's working directory unless `WithDir` or `Cmd.Dir` says
 otherwise. Each program gets a process group of its own, so `Cmd.Signal`
 and cancellation reach its children too.
 
+Add `WithParentDeathSignal(syscall.SIGKILL)` to `Local` so the kernel
+signals each program when this process dies and children do not outlive a
+crashed parent. It uses Linux's `PR_SET_PDEATHSIG` and is a no-op on other
+platforms. Caveat: the signal is tied to the OS thread that started the
+program, not the process, so it also fires if the Go runtime retires that
+thread. hostexec does not lock the thread; if you need a strict guarantee,
+start commands from a goroutine that called `runtime.LockOSThread` and
+stays locked.
+
 The options in the first block work on every target. They are of type
 `Option`; each constructor's option type tells you what it accepts:
 
 | Option type | Accepted by |
 | ----------- | ----------- |
 | `Option` (`WithEnv`, `WithUnset`, `WithDir`, `WithLogger`) | every constructor |
+| `LocalOption` (`WithParentDeathSignal`) | `Local` |
 | `RemoteOption` (`WithUser`) | `SSH`, `Docker`, `Podman`, `StartContainer` |
 | `SSHOption` (`WithPort`, `WithIdentityFile`, ...) | `SSH` |
 | `ContainerOption` (`WithEngineHost`, `WithEngineArgs`, `WithEngineBinary`) | `Docker`, `Podman`, `StartContainer` |
