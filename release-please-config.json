@@ -147,11 +147,17 @@
     "llm/core": {
       "component": "llm/core"
     },
+    "llm/gemini": {
+      "component": "llm/gemini"
+    },
     "llm/jev": {
       "component": "llm/jev"
     },
     "llm/openairesponses": {
       "component": "llm/openairesponses"
+    },
+    "llm/router": {
+      "component": "llm/router"
     },
     "logger": {
       "component": "logger"

@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}],"modelVersion":"gemini-2.5-flash","responseId":"resp-1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"","thoughtSignature":"dGFpbA=="}]},"finishReason":"STOP"}],"modelVersion":"gemini-2.5-flash","responseId":"resp-1"}
+

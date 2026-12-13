@@ -157,9 +157,19 @@
       "description": "Typed client for Jev, TypeSafe AI's System One decision model: state plus Choice, Score and Noul questions in, probabilities, choice, score and confidence out; with a fake server."
     },
     {
+      "name": "llm/gemini",
+      "tier": "foundation",
+      "description": "Gemini API adapter for llm/core: generateContent and streamGenerateContent over raw HTTP, with thinking, tools, structured output and sealed thought signatures."
+    },
+    {
       "name": "llm/openairesponses",
       "tier": "foundation",
       "description": "OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming."
+    },
+    {
+      "name": "llm/router",
+      "tier": "foundation",
+      "description": "Route LLM requests across providers: retry with backoff, safe failover that never replays an ambiguous attempt, capability filtering, health and cooldowns, a limiter and an explaining Decision."
     },
     {
       "name": "logger",
