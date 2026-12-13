@@ -18,8 +18,8 @@ var ErrInvalidDocument = errors.New("mcpserver: invalid OpenAPI document")
 
 // The OpenAPI extensions [FromOpenAPI] reads on an operation.
 const (
-	// ExtClass marks an operation as a tool: "read", "write" or
-	// "destructive".
+	// ExtClass marks an operation as a tool: "read", "write",
+	// "destructive", "sensitive_read" or "excluded".
 	ExtClass = "x-mcp-class"
 	// ExtTool is the tool name; the default is the operationId in
 	// snake_case.
@@ -187,18 +187,18 @@ func (b *builder) tool(path, method string, item, op map[string]any) (Tool, bool
 		s, _ := v.(string)
 		c, valid := ParseClass(s)
 		if !valid {
-			return Tool{}, false, fmt.Errorf("%w: %s is %v, not read, write or destructive", ErrInvalidDocument, ExtClass, v)
+			return Tool{}, false, fmt.Errorf("%w: %s is %v, not read, write, destructive, sensitive_read or excluded", ErrInvalidDocument, ExtClass, v)
 		}
 		t.Class = c
 	}
-	keep := t.Class != 0
+	keep := t.Class != ""
 	if b.cfg.classify != nil {
 		keep = b.cfg.classify(info, &t)
 	}
 	if !keep {
 		return Tool{}, false, nil
 	}
-	if t.Class.String() == "" || t.Name == "" {
+	if t.Class == "" || t.Name == "" {
 		return Tool{}, false, fmt.Errorf("%w: a tool needs a class and a name (x-mcp-tool or operationId)", ErrInvalidDocument)
 	}
 	if t.InputSchema == nil {

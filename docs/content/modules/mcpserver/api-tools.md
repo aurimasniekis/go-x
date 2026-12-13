@@ -121,6 +121,11 @@ credentials.
 | `ClassRead` | readOnlyHint, idempotentHint | `[read-only]` |
 | `ClassWrite` | idempotentHint for PUT and DELETE | `[changes data]` |
 | `ClassDestructive` | destructiveHint, idempotentHint for PUT and DELETE | `[DESTRUCTIVE: removes or reverses data]` |
+| `ClassSensitiveRead` | readOnlyHint, idempotentHint | `[read-only, sensitive data]` |
+| `ClassExcluded` | none: the tool is dropped by `New` | none |
+
+Custom classes, filters and approval are in
+[Control who sees and calls which tool](governance.md).
 
 Annotations are hints for the client, which may ask the user before a
 destructive call; they are not a security boundary. The API's own checks

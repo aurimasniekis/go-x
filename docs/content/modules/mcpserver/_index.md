@@ -84,6 +84,10 @@ What you get:
   and the SDK's DNS-rebinding check off so it works behind a reverse proxy.
 - **stdio**: `srv.ServeStdio(ctx)` with a `Remote` dispatcher that calls
   the running API.
+- **Governance**: open tool classes (`ClassSensitiveRead`, `ClassExcluded`,
+  custom ones), a per-principal `WithToolFilter` for list and call, an
+  `Approver` hook for tools marked `ApprovalRequired`, and a
+  `MinProtocolVersion` floor on the endpoint.
 - **A tool reference**: `srv.Markdown()`, to commit and test against.
 
 Servers with typed SDK tools that do not go through an HTTP API can still
@@ -100,6 +104,7 @@ To give the same tools to an in-process Claude Code session, hand
 - [Offer an API as MCP tools](https://github.com/aurimasniekis/go-x/blob/main/mcpserver/docs/api-tools.md)
 - [Serve over HTTP and stdio](https://github.com/aurimasniekis/go-x/blob/main/mcpserver/docs/serving.md)
 - [Results, errors and observation](https://github.com/aurimasniekis/go-x/blob/main/mcpserver/docs/results.md)
+- [Control who sees and calls which tool](https://github.com/aurimasniekis/go-x/blob/main/mcpserver/docs/governance.md)
 
 ## Stability
 
@@ -111,4 +116,5 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/mcp
 - [Offer an API as MCP tools](api-tools.md)
 - [Serve over HTTP and stdio](serving.md)
 - [Results, errors and observation](results.md)
+- [Control who sees and calls which tool](governance.md)
 - [Examples](examples.md): every runnable example, with its output

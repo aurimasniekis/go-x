@@ -2,8 +2,10 @@ package mcpserver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -36,6 +38,15 @@ type HandlerOptions struct {
 	// MaxRequestBytes limits a request body; a larger one is refused with
 	// 413. Zero means the SDK's default (4 MiB).
 	MaxRequestBytes int64
+	// MinProtocolVersion is the oldest MCP protocol version the endpoint
+	// accepts in the Mcp-Protocol-Version header, such as "2025-06-18".
+	// An older or malformed version is refused with 400 before any MCP
+	// processing. A request without the header counts as 2025-03-26, as
+	// the MCP specification says, so it is refused when the floor is newer;
+	// only the initialize request, which has no header, passes. Empty
+	// checks nothing. A value that is not a YYYY-MM-DD date makes
+	// [NewHandler] and [Server.Handler] panic (a programmer error).
+	MinProtocolVersion string
 	// TrustedOrigins are origins (such as "https://app.example.com") whose
 	// browser requests are allowed although they are cross-origin.
 	TrustedOrigins []string
@@ -65,9 +76,13 @@ func (s *Server) Handler(o HandlerOptions) http.Handler { return NewHandler(s.mc
 //
 // Refusals are RFC 9457 problem details (application/problem+json). The
 // client address of the request reaches [InProcess] dispatches. The
-// handler is safe for concurrent use. An invalid entry in TrustedOrigins
+// handler is safe for concurrent use. It panics when MinProtocolVersion is
+// set but not a YYYY-MM-DD date. An invalid entry in TrustedOrigins
 // is ignored.
 func NewHandler(srv *mcp.Server, o HandlerOptions) http.Handler {
+	if _, err := time.Parse(time.DateOnly, o.MinProtocolVersion); o.MinProtocolVersion != "" && err != nil {
+		panic(fmt.Sprintf("mcpserver: invalid HandlerOptions.MinProtocolVersion %q: want a YYYY-MM-DD date", o.MinProtocolVersion))
+	}
 	sdk := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless:                  true,
 		JSONResponse:               true,
@@ -80,6 +95,16 @@ func NewHandler(srv *mcp.Server, o HandlerOptions) http.Handler {
 			w.Header().Set("WWW-Authenticate", challenge)
 			problem(w, http.StatusUnauthorized, "authentication required")
 			return
+		}
+		if o.MinProtocolVersion != "" {
+			v := r.Header.Get("Mcp-Protocol-Version")
+			if v == "" && !isInitialize(r, o.MaxRequestBytes) {
+				v = assumedProtocolVersion
+			}
+			if v != "" && !protocolAtLeast(v, o.MinProtocolVersion) {
+				problem(w, http.StatusBadRequest, "the MCP endpoint needs protocol version "+o.MinProtocolVersion+" or later")
+				return
+			}
 		}
 		if r.Method == http.MethodPost && r.Body != nil {
 			br := bufio.NewReader(r.Body)
@@ -107,6 +132,44 @@ func NewHandler(srv *mcp.Server, o HandlerOptions) http.Handler {
 		problem(w, http.StatusForbidden, "cross-origin browser requests are not allowed")
 	}))
 	return cop.Handler(inner)
+}
+
+// assumedProtocolVersion is the version the MCP specification tells a
+// server to assume when a request has no Mcp-Protocol-Version header.
+const assumedProtocolVersion = "2025-03-26"
+
+// isInitialize reports whether r is a POST of the initialize request, the
+// one request that legitimately has no Mcp-Protocol-Version header. It
+// reads at most limit bytes (4 MiB when zero) of the body and puts them
+// back.
+func isInitialize(r *http.Request, limit int64) bool {
+	if r.Method != http.MethodPost || r.Body == nil {
+		return false
+	}
+	if limit <= 0 {
+		limit = 4 << 20
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
+	if err != nil || int64(len(body)) > limit {
+		return false
+	}
+	var m struct {
+		Method string `json:"method"`
+	}
+	return json.Unmarshal(body, &m) == nil && m.Method == "initialize"
+}
+
+// protocolAtLeast reports whether version v, a YYYY-MM-DD date as MCP
+// versions are, is not older than floor. A malformed v is not.
+func protocolAtLeast(v, floor string) bool {
+	if _, err := time.Parse(time.DateOnly, v); err != nil {
+		return false
+	}
+	return v >= floor
 }
 
 // challengeOf builds the WWW-Authenticate value.
