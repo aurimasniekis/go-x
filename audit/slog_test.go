@@ -59,6 +59,22 @@ func readDefault(lines []string) ([]audit.Event, error) {
 }
 
 // readECS decodes lines written with WithECS.
+func TestECSServiceActor(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{audit.KindService, audit.KindSystem} {
+		var buf bytes.Buffer
+		sink := audit.NewSlogSink(slog.New(slog.NewJSONHandler(&buf, nil)), audit.WithECS())
+		e := audit.Event{ID: "i", Action: "a.b", Outcome: audit.OutcomeSuccess, Actor: audit.Actor{Kind: kind, ID: "x", Name: "n"}}
+		if err := sink.Write(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+		out := buf.String()
+		if !strings.Contains(out, `"service.id":"x"`) || !strings.Contains(out, `"service.name":"n"`) || strings.Contains(out, "user.id") {
+			t.Errorf("%s actor: %s", kind, out)
+		}
+	}
+}
+
 func readECS(lines []string) ([]audit.Event, error) {
 	evs := make([]audit.Event, 0, len(lines))
 	for _, l := range lines {
@@ -85,7 +101,7 @@ func readECS(lines []string) ([]audit.Event, error) {
 		if o := s("audit.outcome"); o != "" {
 			e.Outcome = audit.Outcome(o)
 		}
-		e.Actor = audit.Actor{Kind: s("audit.actor.kind"), ID: s("user.id"), Name: s("user.name")}
+		e.Actor = audit.Actor{Kind: s("audit.actor.kind"), ID: s("user.id") + s("service.id"), Name: s("user.name") + s("service.name")}
 		e.Target = audit.Target{Kind: s("audit.target.kind"), ID: s("audit.target.id"), Name: s("audit.target.name")}
 		e.Meta = audit.Meta{
 			RequestID: s("http.request.id"), CorrelationID: s("audit.correlation_id"),

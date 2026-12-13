@@ -48,7 +48,7 @@ The default layout is one `audit` group with the event's JSON keys:
 | `Action` | `event.action` |
 | `Outcome` | `event.outcome` (`denied` becomes `failure`, plus `audit.outcome: denied`) |
 | `Reason` | `event.reason` |
-| `Actor.ID`, `Actor.Name` | `user.id`, `user.name` |
+| `Actor.ID`, `Actor.Name` | `user.id`, `user.name` (`service.id`, `service.name` when `Actor.Kind` is `service` or `system`) |
 | `Actor.Kind` | `audit.actor.kind` |
 | `Target` | `audit.target.kind`, `audit.target.id`, `audit.target.name` |
 | `Meta.RequestID` | `http.request.id` |
