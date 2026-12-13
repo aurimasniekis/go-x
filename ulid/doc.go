@@ -47,6 +47,15 @@
 // Prefixes are part of a system's public contract: never change one once
 // IDs with it have been stored or published.
 //
+// # Run-time prefixes
+//
+// When the prefix is data rather than a type, [NewPrefixed] returns the
+// text form of a new ID, [MustNewPrefixed] panics on an invalid prefix, and
+// [Generator.NewPrefixed] does the same from a generator with an injected
+// clock and entropy. [ValidPrefixed] reports whether text is an ID with
+// exactly a given prefix. The text is the same as a typed ID's, so
+// [ParseID] accepts it and the prefix follows the same rules.
+//
 // # Encoding
 //
 // [ULID] and [ID] implement [encoding.TextMarshaler],

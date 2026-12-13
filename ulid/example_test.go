@@ -412,3 +412,38 @@ func ExampleID_Compare() {
 	// usr_01hf7yat0004hmasw9nf6yy093
 	// true
 }
+
+// NewPrefixed creates an ID whose prefix is known only at run time, such
+// as a name read from configuration. ValidPrefixed checks text against the
+// same prefix. Use a generator with a fixed clock and entropy for
+// deterministic output.
+func ExampleNewPrefixed() {
+	g := ulid.NewGenerator(
+		ulid.WithClock(func() time.Time { return time.UnixMilli(1_700_000_000_000) }),
+		ulid.WithEntropy(func(b []byte) { clear(b) }),
+	)
+	id, err := g.NewPrefixed("job")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(id, ulid.ValidPrefixed("job", id), ulid.ValidPrefixed("usr", id))
+
+	_, err = ulid.NewPrefixed("Job")
+	fmt.Println(errors.Is(err, ulid.ErrInvalidPrefix))
+	// Output:
+	// job_01hf7yat000000000000000000 true false
+	// true
+}
+
+// ValidPrefixed reports whether text is an ID with exactly the given
+// prefix, the check [ParseID] makes for a typed kind.
+func ExampleValidPrefixed() {
+	fmt.Println(ulid.ValidPrefixed("usr", "usr_01hf7yat0004hmasw9nf6yy093"))
+	fmt.Println(ulid.ValidPrefixed("ord", "usr_01hf7yat0004hmasw9nf6yy093"))
+	fmt.Println(ulid.ValidPrefixed("usr", "01hf7yat0004hmasw9nf6yy093"))
+	// Output:
+	// true
+	// false
+	// false
+}
