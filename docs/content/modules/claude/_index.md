@@ -7,6 +7,7 @@ summary: "Modules under claude/."
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
 | [claude/dialog](dialog/_index.md) | foundation | Recognize Claude Code's interactive dialogs in terminal screen text: classify them, and answer the known safe ones only when asked. |
+| [claude/dist](dist/_index.md) | foundation | Resolve, download, verify, cache, hold and garbage-collect Claude Code release binaries, with a fake release host for tests. |
 | [claude/headless](headless/_index.md) | foundation | Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks. |
 | [claude/hooks](hooks/_index.md) | foundation | Hooks, status line and MCP relay for interactive Claude Code sessions: typed hook I/O and a token-authenticated socket between the supervising process and the commands Claude runs. |
 | [claude/interactive](interactive/_index.md) | feature | Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals. |

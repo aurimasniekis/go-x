@@ -99,6 +99,9 @@
     "claude/dialog": {
       "component": "claude/dialog"
     },
+    "claude/dist": {
+      "component": "claude/dist"
+    },
     "claude/headless": {
       "component": "claude/headless"
     },

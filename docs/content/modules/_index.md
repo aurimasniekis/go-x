@@ -22,6 +22,7 @@ Import the ones you need and pin each independently.
 | [backoff](backoff/_index.md) | foundation | Exponential retry backoff with jitter and a cap: a delay policy for stored retry schedules and a context-aware Retry loop with permanent errors and server-requested delays. |
 | [buildinfo](buildinfo/_index.md) | foundation | Report a binary's name, version, commit, build date, Go version and platform from values main passes in, with the Go build info as fallback. |
 | [claude/dialog](claude/dialog/_index.md) | foundation | Recognize Claude Code's interactive dialogs in terminal screen text: classify them, and answer the known safe ones only when asked. |
+| [claude/dist](claude/dist/_index.md) | foundation | Resolve, download, verify, cache, hold and garbage-collect Claude Code release binaries, with a fake release host for tests. |
 | [claude/headless](claude/headless/_index.md) | foundation | Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks. |
 | [claude/hooks](claude/hooks/_index.md) | foundation | Hooks, status line and MCP relay for interactive Claude Code sessions: typed hook I/O and a token-authenticated socket between the supervising process and the commands Claude runs. |
 | [claude/interactive](claude/interactive/_index.md) | feature | Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals. |
