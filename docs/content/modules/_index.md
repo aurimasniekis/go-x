@@ -20,6 +20,7 @@ Import the ones you need and pin each independently.
 | [buildinfo](buildinfo/_index.md) | foundation | Report a binary's name, version, commit, build date, Go version and platform from values main passes in, with the Go build info as fallback. |
 | [claude/dialog](claude/dialog/_index.md) | foundation | Recognize Claude Code's interactive dialogs in terminal screen text: classify them, and answer the known safe ones only when asked. |
 | [claude/headless](claude/headless/_index.md) | foundation | Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks. |
+| [claude/hooks](claude/hooks/_index.md) | foundation | Hooks, status line and MCP relay for interactive Claude Code sessions: typed hook I/O and a token-authenticated socket between the supervising process and the commands Claude runs. |
 | [claude/settings](claude/settings/_index.md) | foundation | Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters. |
 | [clock](clock/_index.md) | foundation | Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns. |
 | [health](health/_index.md) | foundation | Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe. |

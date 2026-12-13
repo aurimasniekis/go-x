@@ -56,6 +56,11 @@
       "description": "Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks."
     },
     {
+      "name": "claude/hooks",
+      "tier": "foundation",
+      "description": "Hooks, status line and MCP relay for interactive Claude Code sessions: typed hook I/O and a token-authenticated socket between the supervising process and the commands Claude runs."
+    },
+    {
       "name": "claude/settings",
       "tier": "foundation",
       "description": "Generate Claude Code configuration (settings, MCP, prompts, agents, skills) and launch parameters."
