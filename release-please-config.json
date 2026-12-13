@@ -93,6 +93,9 @@
     "hostexec": {
       "component": "hostexec"
     },
+    "httpmw": {
+      "component": "httpmw"
+    },
     "httpserver": {
       "component": "httpserver"
     },

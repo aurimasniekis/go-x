@@ -56,6 +56,11 @@
       "description": "Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries."
     },
     {
+      "name": "httpmw",
+      "tier": "foundation",
+      "description": "Standard HTTP middleware: request IDs, client IP behind trusted proxies, panic recovery, security headers with CSP nonces, body limits and access logs."
+    },
+    {
       "name": "httpserver",
       "tier": "foundation",
       "description": "Hardened http.Server defaults (every timeout, a header size cap) and a group that runs several servers with graceful shutdown."
