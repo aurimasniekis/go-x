@@ -17,11 +17,41 @@ runs:
       with:
         go-version: ${{ inputs.go-version }}
         cache-dependency-path: "**/go.sum"
+        # Persistent runners already keep GOMODCACHE and GOCACHE in HOME; skip
+        # restoring a tarball over them.
+        cache: ${{ runner.environment != 'self-hosted' }}
+    - id: tools-dir
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      # Persistent runners keep the built tools in their own HOME, keyed by
+      # what they are built from, so a later job only links and touches them.
+      # (Checkout cleans untracked files such as .bin, but not HOME.)
+      env:
+        GO_VERSION: ${{ steps.go.outputs.go-version }}
+      run: |
+        hash=$(
+          {
+            echo "$GO_VERSION" "$RUNNER_ARCH"
+            find scripts \( -name go.mod -o -name go.sum -o -name '*.go' -o -name '*.tmpl' \) -type f |
+              LC_ALL=C sort | xargs sha256sum
+          } | sha256sum | cut -c1-16
+        )
+        dir="$HOME/.cache/go-x-tools/$hash"
+        mkdir -p "$dir"
+        rm -rf .bin
+        ln -s "$dir" .bin
+        # The checkout is newer than the built tools; without this make would
+        # rebuild every binary. The directory name already pins their inputs.
+        find "$dir" -type f -exec touch {} +
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
     - id: bin-cache
+      if: runner.environment != 'self-hosted'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .bin
-        key: bin-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('scripts/**/go.sum', 'scripts/**/*.go', 'scripts/**/*.tmpl') }}
+        key: >-
+          bin-${{ runner.os }}-${{ runner.arch }}-${{ inputs.targets }}-go${{ steps.go.outputs.go-version }}-${{
+          hashFiles('scripts/**/go.mod', 'scripts/**/go.sum', 'scripts/**/*.go', 'scripts/**/*.tmpl') }}
     - name: Mark cached tools as current
       if: steps.bin-cache.outputs.cache-hit == 'true'
       shell: bash
@@ -39,4 +69,4 @@ runs:
         TARGETS: ${{ inputs.targets }}
       run: |
         # shellcheck disable=SC2086 # TARGETS is a list of make targets.
-        make $TARGETS
+        make -j"$(nproc)" $TARGETS

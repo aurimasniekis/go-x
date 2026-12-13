@@ -18,6 +18,8 @@ env:
   FORCE_COLOR: "1"
 
 jobs:
+  # Timeouts leave room for a cold start: every job builds the pinned tools when
+  # the .bin cache is empty, and many jobs start at once on a small runner pool.
   plan:
     name: plan
     runs-on: >-
@@ -25,7 +27,7 @@ jobs:
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -37,9 +39,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Builds every pinned tool and gox once, so the jobs that need plan start
+      # with a warm .bin cache instead of each compiling them.
       - uses: ./.github/actions/setup
-        with:
-          targets: gox
       - id: changed
         name: Find changed modules and their dependents
         env:
@@ -59,12 +61,13 @@ jobs:
 
   structure:
     name: structure
+    needs: plan
     runs-on: >-
       ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -83,12 +86,13 @@ jobs:
 
   meta-lint:
     name: meta-lint
+    needs: plan
     runs-on: >-
       ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -104,12 +108,13 @@ jobs:
 
   docs:
     name: docs
+    needs: plan
     runs-on: >-
       ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -186,7 +191,7 @@ jobs:
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -220,7 +225,7 @@ jobs:
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
       pull-requests: write
@@ -269,7 +274,7 @@ jobs:
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -291,7 +296,7 @@ jobs:
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository))
       && fromJSON('["self-hosted","go-x"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
