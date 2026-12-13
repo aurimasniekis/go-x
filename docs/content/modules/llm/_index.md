@@ -7,3 +7,4 @@ summary: "Modules under llm/."
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
 | [llm/core](core/_index.md) | foundation | Provider-neutral LLM vocabulary: request, message, part, tool, response and stream types, the Provider interface, Collect, Requirements, exact cost, an SSE reader and a fake provider with a conformance suite. |
+| [llm/openaichat](openaichat/_index.md) | foundation | OpenAI Chat Completions adapter for llm/core with dialects for OpenAI, DeepSeek, OpenRouter, xAI, Ollama, vLLM and LM Studio. |

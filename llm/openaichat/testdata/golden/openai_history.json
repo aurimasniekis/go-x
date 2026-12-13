@@ -1,0 +1,97 @@
+{
+  "messages": [
+    {
+      "role": "developer",
+      "content": "Developer note."
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Describe these."
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "data:image/png;base64,cG5nLWJ5dGVz"
+          }
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "https://example.com/cat.png"
+          }
+        },
+        {
+          "type": "file",
+          "file": {
+            "filename": "report.pdf",
+            "file_data": "data:application/pdf;base64,cGRmLWJ5dGVz"
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": "Calling.",
+      "tool_calls": [
+        {
+          "id": "call_1",
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "arguments": "{\"city\":\"Paris\"}"
+          }
+        },
+        {
+          "id": "call_2",
+          "type": "function",
+          "function": {
+            "name": "get_time",
+            "arguments": "{}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "18C",
+      "tool_call_id": "call_1"
+    },
+    {
+      "role": "tool",
+      "content": "noon",
+      "tool_call_id": "call_2"
+    },
+    {
+      "role": "user",
+      "content": "Thanks."
+    }
+  ],
+  "model": "gpt-example",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "Weather for a city.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "strict": true
+      }
+    },
+    {
+      "type": "web_search_preview"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "max_tokens": 64,
+  "messages": [
+    {
+      "role": "system",
+      "content": "Be brief."
+    },
+    {
+      "role": "user",
+      "content": "hi"
+    }
+  ],
+  "model": "llama-example",
+  "reasoning_effort": "minimal",
+  "stream": true,
+  "stream_options": {
+    "include_usage": true
+  }
+}

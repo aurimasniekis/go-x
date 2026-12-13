@@ -33,6 +33,7 @@
 /jobs/ @aurimasniekis
 /keyring/ @aurimasniekis
 /llm/core/ @aurimasniekis
+/llm/openaichat/ @aurimasniekis
 /logger/ @aurimasniekis
 /mcpbridge/ @aurimasniekis
 /mcpserver/ @aurimasniekis

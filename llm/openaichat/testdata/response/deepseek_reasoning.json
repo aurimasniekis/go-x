@@ -1,0 +1,1 @@
+{"id":"chatcmpl-xyz","object":"chat.completion","created":1700000000,"model":"gpt-example-2025","choices":[{"index":0,"message":{"role":"assistant","content":"42","reasoning_content":"Compute it."},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":6,"prompt_cache_hit_tokens":4,"prompt_cache_miss_tokens":6}}

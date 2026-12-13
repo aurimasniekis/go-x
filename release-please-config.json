@@ -147,6 +147,9 @@
     "llm/core": {
       "component": "llm/core"
     },
+    "llm/openaichat": {
+      "component": "llm/openaichat"
+    },
     "logger": {
       "component": "logger"
     },
