@@ -7,3 +7,4 @@ summary: "Modules under llm/."
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
 | [llm/core](core/_index.md) | foundation | Provider-neutral LLM vocabulary: request, message, part, tool, response and stream types, the Provider interface, Collect, Requirements, exact cost, an SSE reader and a fake provider with a conformance suite. |
+| [llm/jev](jev/_index.md) | foundation | Typed client for Jev, TypeSafe AI's System One decision model: state plus Choice, Score and Noul questions in, probabilities, choice, score and confidence out; with a fake server. |

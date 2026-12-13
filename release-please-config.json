@@ -147,6 +147,9 @@
     "llm/core": {
       "component": "llm/core"
     },
+    "llm/jev": {
+      "component": "llm/jev"
+    },
     "logger": {
       "component": "logger"
     },
