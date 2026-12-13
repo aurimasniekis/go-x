@@ -35,6 +35,7 @@
 /llm/anthropic/ @aurimasniekis
 /llm/core/ @aurimasniekis
 /llm/gemini/ @aurimasniekis
+/llm/openaichat/ @aurimasniekis
 /llm/openairesponses/ @aurimasniekis
 /llm/router/ @aurimasniekis
 /logger/ @aurimasniekis

@@ -162,6 +162,11 @@
       "description": "Gemini API adapter for llm/core: generateContent and streamGenerateContent over raw HTTP, with thinking, tools, structured output and sealed thought signatures."
     },
     {
+      "name": "llm/openaichat",
+      "tier": "foundation",
+      "description": "OpenAI Chat Completions adapter for llm/core with dialects for OpenAI, DeepSeek, OpenRouter, xAI, Ollama, vLLM and LM Studio."
+    },
+    {
       "name": "llm/openairesponses",
       "tier": "foundation",
       "description": "OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming."

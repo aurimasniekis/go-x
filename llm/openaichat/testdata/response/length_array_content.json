@@ -1,0 +1,1 @@
+{"id":"chatcmpl-xyz","object":"chat.completion","created":1700000000,"model":"gpt-example-2025","choices":[{"index":0,"message":{"role":"assistant","content":[{"type":"text","text":"Half "},{"type":"text","text":"done"}]},"finish_reason":"length"}]}

@@ -1,0 +1,22 @@
+{
+  "max_tokens": 100,
+  "messages": [
+    {
+      "role": "user",
+      "content": "hi"
+    }
+  ],
+  "model": "vendor/model",
+  "provider": {
+    "order": [
+      "alpha",
+      "beta"
+    ],
+    "allow_fallbacks": false,
+    "data_collection": "deny"
+  },
+  "reasoning": {
+    "max_tokens": 2000
+  },
+  "top_k": 40
+}

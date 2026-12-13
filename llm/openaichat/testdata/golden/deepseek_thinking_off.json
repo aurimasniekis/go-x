@@ -1,0 +1,12 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "hi"
+    }
+  ],
+  "model": "deepseek-example",
+  "thinking": {
+    "type": "disabled"
+  }
+}

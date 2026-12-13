@@ -153,6 +153,9 @@
     "llm/gemini": {
       "component": "llm/gemini"
     },
+    "llm/openaichat": {
+      "component": "llm/openaichat"
+    },
     "llm/openairesponses": {
       "component": "llm/openairesponses"
     },
