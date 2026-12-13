@@ -247,6 +247,9 @@ func (s *Server[S]) refresh(ctx context.Context, ip, clientID string, form url.V
 	if g.ClientID != clientID || !now.Before(rec.ExpiresAt) || !g.Active(now) || g.Resource != s.resource {
 		return nil, invalid
 	}
+	if g.NoRefresh {
+		return nil, badRequest(CodeUnauthorizedClient, "the client did not register the refresh_token grant")
+	}
 	if se := checkRefreshScope(form.Get("scope"), g.Scopes); se != nil {
 		return nil, se
 	}
@@ -308,30 +311,35 @@ func (s *Server[S]) issue(ctx context.Context, g Grant[S]) (*TokenResponse, *Err
 	if err != nil {
 		return nil, internalError("access token", err)
 	}
-	refresh, refreshDigest, err := s.newSecret(s.fmtRefresh)
-	if err != nil {
-		return nil, internalError("refresh token", err)
-	}
 	aid, err := newID()
 	if err != nil {
 		return nil, internalError("token id", err)
+	}
+	at := TokenRecord{ID: aid, Kind: KindAccess, GrantID: g.ID, CreatedAt: now, ExpiresAt: capped(s.cfg.ttls.Access)}
+	if err := s.st.PutToken(ctx, accessDigest, at); err != nil {
+		return nil, internalError("put token", err)
+	}
+	resp := &TokenResponse{
+		AccessToken: access, TokenType: "Bearer", ExpiresIn: int64(at.ExpiresAt.Sub(now) / time.Second),
+		Scope: strings.Join(g.Scopes, " "),
+	}
+	if g.NoRefresh {
+		return resp, nil
+	}
+	refresh, refreshDigest, err := s.newSecret(s.fmtRefresh)
+	if err != nil {
+		return nil, internalError("refresh token", err)
 	}
 	rid, err := newID()
 	if err != nil {
 		return nil, internalError("token id", err)
 	}
-	at := TokenRecord{ID: aid, Kind: KindAccess, GrantID: g.ID, CreatedAt: now, ExpiresAt: capped(s.cfg.ttls.Access)}
 	rt := TokenRecord{ID: rid, Kind: KindRefresh, GrantID: g.ID, CreatedAt: now, ExpiresAt: capped(s.cfg.ttls.Refresh)}
-	if err := s.st.PutToken(ctx, accessDigest, at); err != nil {
-		return nil, internalError("put token", err)
-	}
 	if err := s.st.PutToken(ctx, refreshDigest, rt); err != nil {
 		return nil, internalError("put token", err)
 	}
-	return &TokenResponse{
-		AccessToken: access, TokenType: "Bearer", ExpiresIn: int64(at.ExpiresAt.Sub(now) / time.Second),
-		RefreshToken: refresh, Scope: strings.Join(g.Scopes, " "),
-	}, nil
+	resp.RefreshToken = refresh
+	return resp, nil
 }
 
 // Revoke handles a revocation request (RFC 7009): it revokes the grant that

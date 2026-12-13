@@ -33,6 +33,10 @@ type Client struct {
 	RedirectURIs []string
 	// CreatedAt is when the client registered.
 	CreatedAt time.Time
+	// NoRefresh is true when the client registered grant_types without
+	// refresh_token; no refresh token is issued for its grants. The zero
+	// value means the default, both grants. A store must persist it.
+	NoRefresh bool
 	// LastUsedAt is when a user last approved a grant for the client. The
 	// zero time means the client is unused, which is what the cap on
 	// unused clients counts.
@@ -42,10 +46,12 @@ type Client struct {
 // PendingRequest is an authorization request waiting for the user's
 // decision. It is looked up by the digest of its handle.
 type PendingRequest struct {
-	ClientID      string
-	ClientName    string
-	ClientURI     string
-	ClientSource  ClientSource
+	ClientID     string
+	ClientName   string
+	ClientURI    string
+	ClientSource ClientSource
+	// NoRefresh is copied from the client, see [Client.NoRefresh].
+	NoRefresh     bool
 	RedirectURI   string
 	State         string
 	CodeChallenge string
@@ -105,6 +111,9 @@ type Grant[S any] struct {
 	Resource string
 	// Scopes are the OAuth scopes the grant carries.
 	Scopes []string
+	// NoRefresh is copied from the client: no refresh token is issued and
+	// the refresh_token grant is refused. A store must persist it.
+	NoRefresh bool
 	// Scope is the application's payload.
 	Scope     S
 	CreatedAt time.Time
@@ -119,6 +128,14 @@ type Grant[S any] struct {
 // given time.
 func (g Grant[S]) Active(at time.Time) bool {
 	return g.RevokedAt.IsZero() && at.Before(g.ExpiresAt)
+}
+
+// RequestPurger is an optional interface of a [Store]. [Server.Purge] calls
+// PurgeRequests with the current time, so that pending authorization requests,
+// which need no replay memory, leave the store when they expire instead of a
+// day later. It deletes pending requests that expired before the given time.
+type RequestPurger interface {
+	PurgeRequests(ctx context.Context, before time.Time) error
 }
 
 // Store keeps the server's records. Applications implement it over their

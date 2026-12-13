@@ -143,8 +143,14 @@ type opError struct {
 func (e *opError) Error() string { return "oauth: " + e.op + ": " + e.err.Error() }
 func (e *opError) Unwrap() error { return e.err }
 
+// maxRetryAfter is the longest Retry-After the server announces.
+const maxRetryAfter = 24 * time.Hour
+
 // retryAfterSeconds formats a Retry-After header value, rounding up.
 func retryAfterSeconds(d time.Duration) string {
+	// Clamp first: adding to a huge duration (ratelimit.Forever, for a
+	// zero-rate bucket) would overflow and come out as one second.
+	d = min(d, maxRetryAfter)
 	secs := int64((d + time.Second - 1) / time.Second)
 	secs = max(secs, 1)
 	return strconv.FormatInt(secs, 10)

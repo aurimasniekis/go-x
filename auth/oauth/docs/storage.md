@@ -18,6 +18,10 @@ and single-process tools; it loses everything on exit.
 | Grants | `PutGrant`, `Grant`, `RevokeGrant`, `ListGrants` | `RevokeGrant` is idempotent and keeps the first `RevokedAt`. `ListGrants` omits revoked grants, newest first. |
 | Tokens | `PutToken`, `TokenByDigest`, `MarkRefreshUsed` | **`MarkRefreshUsed` is atomic**: true for exactly one caller. |
 | Housekeeping | `Purge(before)` | Deletes records that expired before the time. |
+| Housekeeping (optional) | `RequestPurger.PurgeRequests(before)` | Deletes pending requests that expired before the time; `Server.Purge` calls it with the current time. |
+
+`Client`, `PendingRequest` and `Grant` carry a `NoRefresh` flag: persist it, or
+clients that registered without `refresh_token` will get refresh tokens.
 
 A missing record is an error wrapping `oauth.ErrNotFound`. Digests are
 opaque bytes; use a `BLOB`/`BYTEA` column with a unique index. Times must

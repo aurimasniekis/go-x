@@ -34,7 +34,9 @@ func redirectError(reason string) error {
 //     at least two characters (not a Windows drive letter);
 //   - http only for the loopback IP literals 127.0.0.1 and [::1] (RFC 8252
 //     section 8.3 discourages "localhost", whose name can resolve elsewhere);
-//   - https with a host (matched against hosts, when given);
+//   - https with an ASCII host (internationalized names in their punycode
+//     form), matched against hosts, when given, case-insensitively for ASCII
+//     letters only;
 //   - any other scheme is a private-use scheme for native apps: it must
 //     contain a dot (reverse domain name, RFC 8252 section 7.1) and have a
 //     non-empty remainder.
@@ -76,9 +78,15 @@ func parseRedirectURI(raw string, hosts []string) (*url.URL, error) {
 			return nil, redirectError("http is only allowed for 127.0.0.1 and [::1]")
 		}
 	case "https":
-		host := strings.ToLower(u.Hostname())
+		host := asciiLower(u.Hostname())
 		if host == "" {
 			return nil, redirectError("no host")
+		}
+		if !isASCII(host) {
+			// A percent-encoded host decodes to non-ASCII text that the
+			// user agent maps (IDNA) to a different name than any Unicode
+			// case folding here would. Require the punycode form.
+			return nil, redirectError("host must be ASCII (use the punycode form)")
 		}
 		if !isLoopbackIP(host) && len(hosts) > 0 && !hostAllowed(host, hosts) {
 			return nil, redirectError("host not allowed")
@@ -109,10 +117,33 @@ func isLoopbackHost(host string) bool {
 	return err == nil && a.IsLoopback()
 }
 
+// asciiLower lowercases the ASCII letters of s and leaves every other byte
+// alone. Unlike [strings.ToLower] it never folds non-ASCII characters into
+// ASCII ones (U+0130 into "i"), which would make two different names equal.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+// isASCII reports whether s holds only ASCII bytes.
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 // hostAllowed matches host against exact names and "*.suffix" patterns.
 func hostAllowed(host string, allowed []string) bool {
 	for _, a := range allowed {
-		a = strings.ToLower(a)
+		a = asciiLower(a)
 		if suffix, ok := strings.CutPrefix(a, "*."); ok {
 			if strings.HasSuffix(host, "."+suffix) {
 				return true

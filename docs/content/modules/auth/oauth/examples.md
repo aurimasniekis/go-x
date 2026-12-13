@@ -159,3 +159,60 @@ https://auth.example.com/oauth/register
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/oauth#example-Server.Handler)
+
+## Server.Purge
+
+Purge removes expired records; run it periodically. It also prunes the default client-authentication backoff store.
+
+```go
+srv := newExampleServer()
+if err := srv.Purge(context.Background()); err != nil {
+    panic(err)
+}
+fmt.Println("purged")
+```
+
+Output:
+
+```text
+purged
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/oauth#example-Server.Purge)
+
+## Server.Register
+
+A client that registers without the refresh\_token grant is told so in the response, and the server never issues it a refresh token. Registration also refuses redirect URIs whose host is not allowed.
+
+```go
+ctx := context.Background()
+srv, err := oauth.New[Project](oauth.NewMemoryStore[Project](),
+    oauth.WithIssuer("https://auth.example.com"),
+    oauth.WithDCR(0),
+    oauth.WithRedirectHosts("*.example.org"),
+)
+if err != nil {
+    panic(err)
+}
+reg, oerr := srv.Register(ctx, "192.0.2.10", oauth.Registration{
+    ClientName:   "Example Client",
+    RedirectURIs: []string{"https://app.example.org/callback"},
+    GrantTypes:   []string{"authorization_code"},
+})
+if oerr != nil {
+    panic(oerr)
+}
+fmt.Println(reg.GrantTypes)
+
+_, oerr = srv.Register(ctx, "192.0.2.10", oauth.Registration{RedirectURIs: []string{"https://evil.example.net/callback"}})
+fmt.Println(oerr.Code)
+```
+
+Output:
+
+```text
+[authorization_code]
+invalid_redirect_uri
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/oauth#example-Server.Register)

@@ -80,7 +80,7 @@ func equal(t *testing.T, what string, got, want any) {
 func client(i int, at time.Time) oauth.Client {
 	return oauth.Client{
 		ID: "client-" + string(rune('a'+i)), Name: "Client", URI: "https://client.example/",
-		RedirectURIs: []string{"https://client.example/cb", "http://127.0.0.1/cb"}, CreatedAt: at,
+		RedirectURIs: []string{"https://client.example/cb", "http://127.0.0.1/cb"}, CreatedAt: at, NoRefresh: i%2 == 1,
 	}
 }
 
@@ -158,7 +158,7 @@ func request(i int) oauth.PendingRequest {
 		ClientID: "client-a", ClientName: "Client", ClientURI: "https://client.example/",
 		ClientSource: oauth.SourceMetadata, RedirectURI: "http://127.0.0.1:5000/cb", State: "state",
 		CodeChallenge: "challenge", Scopes: []string{"read", "write"}, Resource: "https://api.example/mcp",
-		CreatedAt: base, ExpiresAt: base.Add(time.Duration(i+1) * time.Minute),
+		CreatedAt: base, ExpiresAt: base.Add(time.Duration(i+1) * time.Minute), NoRefresh: i%2 == 1,
 	}
 }
 
@@ -277,7 +277,7 @@ func (s suite[S]) grant(i int) oauth.Grant[S] {
 	return oauth.Grant[S]{
 		ID: "grant-" + string(rune('a'+i)), ClientID: "client-a", ClientName: "Client", UserID: "user-1",
 		Resource: "https://api.example/mcp", Scopes: []string{"read", "write"}, Scope: s.scope(i),
-		CreatedAt: base.Add(time.Duration(i) * time.Minute), ExpiresAt: base.Add(24 * time.Hour),
+		CreatedAt: base.Add(time.Duration(i) * time.Minute), ExpiresAt: base.Add(24 * time.Hour), NoRefresh: i%2 == 1,
 	}
 }
 

@@ -154,7 +154,7 @@ func (s *Server[S]) Authorize(ctx context.Context, ip string, p AuthorizeParams)
 	}
 	now := s.now()
 	req := PendingRequest{
-		ClientID: c.id, ClientName: c.name, ClientURI: c.uri, ClientSource: c.source,
+		ClientID: c.id, ClientName: c.name, ClientURI: c.uri, ClientSource: c.source, NoRefresh: c.noRefresh,
 		RedirectURI: p.RedirectURI, State: p.State, CodeChallenge: p.CodeChallenge,
 		Scopes: scopes, Resource: s.resource, CreatedAt: now, ExpiresAt: now.Add(s.cfg.ttls.Request),
 	}
@@ -247,7 +247,7 @@ func (s *Server[S]) Decide(ctx context.Context, handle, userID string, approve b
 	}
 	g := Grant[S]{
 		ID: grantID, ClientID: pr.ClientID, ClientName: pr.ClientName, UserID: userID,
-		Resource: pr.Resource, Scopes: pr.Scopes, Scope: scope,
+		Resource: pr.Resource, Scopes: pr.Scopes, Scope: scope, NoRefresh: pr.NoRefresh,
 		CreatedAt: now, ExpiresAt: now.Add(s.cfg.ttls.Grant),
 	}
 	if err := s.st.PutGrant(ctx, g); err != nil {
