@@ -19,6 +19,8 @@ var (
 	// ErrLocked is returned by [Open] with [WithLock] when another process,
 	// or another open DB in this process, holds the lock.
 	ErrLocked = errors.New("sqlitedb: database is locked by another owner")
+	// ErrClosed is returned by [DB.Snapshot] after [DB.Close].
+	ErrClosed = errors.New("sqlitedb: database is closed")
 	// ErrNotWAL is returned by [Open] when the database could not be switched
 	// to WAL journal mode (for example on a file system without shared
 	// memory support).
@@ -36,7 +38,10 @@ const (
 // SQLITE_LOCKED: the database or a table was locked by another connection
 // for longer than the busy timeout. It reads the result code from errors with
 // a Code() int method (modernc.org/sqlite) and otherwise matches SQLite's
-// standard messages, which every driver passes on.
+// standard messages, which every driver passes on. Any error in the chain
+// with a Code() int method is taken for a SQLite error, so do not wrap
+// unrelated coded errors (HTTP statuses, say) around a database call and
+// then classify them.
 func IsBusy(err error) bool {
 	if c, ok := resultCode(err); ok {
 		return c == codeBusy || c == codeLocked

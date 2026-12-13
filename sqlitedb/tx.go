@@ -47,6 +47,9 @@ type TxInfo struct {
 //
 // A Tx is valid only inside the function it was passed to and is not safe
 // for concurrent use: SQLite runs one statement per connection at a time.
+// Calling [DB.Tx] on the same DB from inside fn (a nested write
+// transaction) waits for the writer connection that fn itself holds, so it
+// blocks until ctx ends; use the Tx you were given instead.
 // Never run BEGIN, COMMIT, ROLLBACK or SAVEPOINT release statements that end
 // the transaction through it.
 type Tx struct {
@@ -89,12 +92,12 @@ func (t *Tx) ReadOnly() bool { return t.readOnly }
 // per attempt, after the transaction started (for [DB.Tx], after the write
 // lock was acquired, so timestamps of committed writes never go backwards
 // between transactions on a steady clock). It is in UTC, truncated to whole
-// milliseconds, so FromMillis(Millis(t.Now())) == t.Now().
+// microseconds, so FromMicros(Micros(t.Now())) == t.Now().
 func (t *Tx) Now() time.Time { return t.now }
 
-// NowMillis returns [Tx.Now] as Unix milliseconds, the form to store in
+// NowMicros returns [Tx.Now] as Unix microseconds, the form to store in
 // INTEGER columns.
-func (t *Tx) NowMillis() int64 { return Millis(t.now) }
+func (t *Tx) NowMicros() int64 { return Micros(t.now) }
 
 // AfterCommit registers fn to run after the transaction commits, for side
 // effects that must not happen unless the data is durable (publishing an
@@ -209,7 +212,7 @@ func (db *DB) attempt(ctx context.Context, name string, readOnly bool, fn func(*
 	locked := time.Now()
 	res.wait = locked.Sub(t0)
 
-	tx := &Tx{conn: conn, name: name, readOnly: readOnly, now: FromMillis(Millis(db.cfg.now()))}
+	tx := &Tx{conn: conn, name: name, readOnly: readOnly, now: FromMicros(Micros(db.cfg.now()))}
 	finished := false
 	defer func() {
 		if !finished { // fn panicked

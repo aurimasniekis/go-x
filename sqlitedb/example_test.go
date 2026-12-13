@@ -39,13 +39,13 @@ func Example() {
 
 	// Schema changes go straight to the writer pool.
 	if _, err := db.Write().ExecContext(ctx,
-		"CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, created_ms INTEGER NOT NULL)"); err != nil {
+		"CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, created_us INTEGER NOT NULL)"); err != nil {
 		fmt.Println(err)
 		return
 	}
 
 	err = db.Tx(ctx, "notes.add", func(tx *sqlitedb.Tx) error {
-		_, err := tx.ExecContext(ctx, "INSERT INTO notes (body, created_ms) VALUES (?, ?)", "hello", tx.NowMillis())
+		_, err := tx.ExecContext(ctx, "INSERT INTO notes (body, created_us) VALUES (?, ?)", "hello", tx.NowMicros())
 		return err
 	})
 	if err != nil {
@@ -194,16 +194,16 @@ func ExampleDB_Snapshot() {
 	// Output: kept
 }
 
-// Store times as INTEGER Unix milliseconds in UTC and convert them back with
-// FromMillis.
-func ExampleFromMillis() {
+// Store times as INTEGER Unix microseconds in UTC and convert them back with
+// FromMicros.
+func ExampleFromMicros() {
 	t := time.Date(2026, 3, 1, 12, 30, 0, 123456789, time.UTC)
-	ms := sqlitedb.Millis(t)
-	fmt.Println(ms)
-	fmt.Println(sqlitedb.FromMillis(ms).Format(time.RFC3339Nano))
+	us := sqlitedb.Micros(t)
+	fmt.Println(us)
+	fmt.Println(sqlitedb.FromMicros(us).Format(time.RFC3339Nano))
 	// Output:
-	// 1772368200123
-	// 2026-03-01T12:30:00.123Z
+	// 1772368200123456
+	// 2026-03-01T12:30:00.123456Z
 }
 
 // WithObserver receives every transaction's timings, for metrics or logs.

@@ -30,6 +30,40 @@ func openDB(tb testing.TB, opts ...sqlitedb.Option) *sqlitedb.DB {
 	return db
 }
 
+// Open must not fail with SQLITE_BUSY while another connection holds the
+// write lock: busy_timeout is set before anything else runs.
+func TestOpenWhileWriteLockHeld(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "held.db")
+	first, err := sqlitedb.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+	held, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- first.Tx(t.Context(), "hold", func(tx *sqlitedb.Tx) error {
+			if _, err := tx.ExecContext(t.Context(), "CREATE TABLE held (n INTEGER)"); err != nil {
+				return err
+			}
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	time.AfterFunc(100*time.Millisecond, func() { close(release) })
+	second, err := sqlitedb.Open(t.Context(), path, sqlitedb.WithBusyTimeout(10*time.Second))
+	if err != nil {
+		t.Fatalf("second Open while a transaction holds the write lock: %v", err)
+	}
+	_ = second.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func createKV(tb testing.TB, db *sqlitedb.DB) {
 	tb.Helper()
 	if _, err := db.Write().ExecContext(tb.Context(),

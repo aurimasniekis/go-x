@@ -12,6 +12,22 @@ import (
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
+func TestSnapshotAfterClose(t *testing.T) {
+	t.Parallel()
+	db, err := sqlitedb.Open(t.Context(), filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	dst := filepath.Join(t.TempDir(), "copy.db")
+	if err := db.Snapshot(t.Context(), dst); !errors.Is(err, sqlitedb.ErrClosed) {
+		t.Errorf("Snapshot after Close = %v, want ErrClosed", err)
+	}
+	if _, err := os.Stat(dst); err == nil {
+		t.Error("snapshot file was created")
+	}
+}
+
 func TestSnapshot(t *testing.T) {
 	t.Parallel()
 	db := openDB(t, sqlitedb.WithFileMode(0o640))

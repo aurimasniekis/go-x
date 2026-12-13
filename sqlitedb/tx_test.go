@@ -148,26 +148,26 @@ func TestTxNow(t *testing.T) {
 	db := openDB(t, sqlitedb.WithNow(func() time.Time { return fixed }), sqlitedb.WithNow(nil))
 	ctx := t.Context()
 	err := db.Tx(ctx, "stamp", func(tx *sqlitedb.Tx) error {
-		want := time.Date(2026, 5, 4, 0, 2, 1, 987000000, time.UTC)
+		want := time.Date(2026, 5, 4, 0, 2, 1, 987654000, time.UTC)
 		if !tx.Now().Equal(want) || tx.Now().Location() != time.UTC {
 			t.Errorf("Now = %v, want %v", tx.Now(), want)
 		}
-		if got, want := tx.NowMillis(), want.UnixMilli(); got != want {
-			t.Errorf("NowMillis = %d, want %d", got, want)
+		if got, want := tx.NowMicros(), want.UnixMicro(); got != want {
+			t.Errorf("NowMicros = %d, want %d", got, want)
 		}
 		if tx.Name() != "stamp" || tx.ReadOnly() {
 			t.Errorf("Name, ReadOnly = %q, %v", tx.Name(), tx.ReadOnly())
 		}
-		return put(ctx, tx, "at", int(tx.NowMillis()))
+		return put(ctx, tx, "at", int(tx.NowMicros()))
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ms int64
-	if err := db.Read().QueryRowContext(ctx, "SELECT v FROM kv WHERE k = 'at'").Scan(&ms); err != nil {
+	var us int64
+	if err := db.Read().QueryRowContext(ctx, "SELECT v FROM kv WHERE k = 'at'").Scan(&us); err != nil {
 		t.Fatal(err)
 	}
-	if got := sqlitedb.FromMillis(ms); !got.Equal(fixed.Truncate(time.Millisecond)) {
+	if got := sqlitedb.FromMicros(us); !got.Equal(fixed.Truncate(time.Microsecond)) {
 		t.Errorf("stored time = %v, want %v", got, fixed)
 	}
 }

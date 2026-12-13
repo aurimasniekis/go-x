@@ -12,7 +12,7 @@ connection and commits it when `fn` returns nil:
 ```go
 err := db.Tx(ctx, "orders.create", func(tx *sqlitedb.Tx) error {
     res, err := tx.ExecContext(ctx,
-        "INSERT INTO orders (customer, created_ms) VALUES (?, ?)", customer, tx.NowMillis())
+        "INSERT INTO orders (customer, created_us) VALUES (?, ?)", customer, tx.NowMicros())
     if err != nil {
         return err
     }
@@ -93,16 +93,16 @@ a worker, invalidating a cache.
 `tx.Now()` is read from the clock (`WithNow`, default `time.Now`) once per
 attempt, after the transaction started. For `Tx` that is after the write
 lock was taken, so on a steady clock the timestamps of committed writes
-never go backwards. It is in UTC and truncated to milliseconds, so a value
-stored as `tx.NowMillis()` reads back equal:
+never go backwards. It is in UTC and truncated to microseconds, so a value
+stored as `tx.NowMicros()` reads back equal:
 
 ```go
-var createdMs int64
-err := row.Scan(&createdMs)
-created := sqlitedb.FromMillis(createdMs) // UTC, == the tx.Now() it was written with
+var createdUs int64
+err := row.Scan(&createdUs)
+created := sqlitedb.FromMicros(createdUs) // UTC, == the tx.Now() it was written with
 ```
 
-Store times as `INTEGER` Unix milliseconds in UTC with `sqlitedb.Millis`;
+Store times as `INTEGER` Unix microseconds in UTC with `sqlitedb.Micros`;
 use a NULL column (`sql.Null[int64]`) for "no time".
 
 ## Read with ReadTx

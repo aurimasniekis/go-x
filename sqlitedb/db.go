@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,6 +31,7 @@ type DB struct {
 	read      *sql.DB
 	snapshot  *connector
 	lock      *fileLock
+	closed    atomic.Bool
 	closeOnce sync.Once
 	closeErr  error
 
@@ -103,7 +105,9 @@ func (db *DB) open(ctx context.Context, drv driver.Driver) error {
 		return err
 	}
 	common := db.cfg.commonPragmas()
-	writer := &connector{base: base, pragmas: slices.Concat(db.cfg.writerPragmas(), common, db.cfg.pragmas)}
+	// busy_timeout comes first in common, so every later statement waits
+	// for a lock instead of failing at once.
+	writer := &connector{base: base, pragmas: slices.Concat(common, db.cfg.writerPragmas(), db.cfg.pragmas)}
 	reader := &connector{base: base, pragmas: slices.Concat(common, []string{"PRAGMA query_only = ON"}, db.cfg.pragmas)}
 	db.snapshot = &connector{base: base, pragmas: slices.Concat(common, db.cfg.pragmas)}
 
@@ -112,8 +116,19 @@ func (db *DB) open(ctx context.Context, drv driver.Driver) error {
 	db.write.SetMaxIdleConns(1)
 	db.write.SetConnMaxLifetime(0)
 	db.write.SetConnMaxIdleTime(0)
+	// auto_vacuum only takes effect on a database without pages, so it is
+	// set once, here, before WAL mode writes the first page.
+	var pages int64
+	if err := db.write.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); err != nil {
+		return fmt.Errorf("sqlitedb: open %s: %w", db.path, err)
+	}
+	if pages == 0 {
+		if _, err := db.write.ExecContext(ctx, "PRAGMA auto_vacuum = "+string(db.cfg.autoVacuum)); err != nil {
+			return fmt.Errorf("sqlitedb: open %s: %w", db.path, err)
+		}
+	}
 	var mode string
-	if err := db.write.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
+	if err := db.write.QueryRowContext(ctx, "PRAGMA journal_mode = WAL").Scan(&mode); err != nil {
 		return fmt.Errorf("sqlitedb: open %s: %w", db.path, err)
 	}
 	if !strings.EqualFold(mode, "wal") {
@@ -151,6 +166,7 @@ func (db *DB) Path() string { return db.path }
 // Transactions still running fail once their connection is gone.
 func (db *DB) Close() error {
 	db.closeOnce.Do(func() {
+		db.closed.Store(true)
 		var errs []error
 		if db.read != nil {
 			errs = append(errs, db.read.Close())
@@ -195,8 +211,6 @@ func (c *config) commonPragmas() []string {
 
 func (c *config) writerPragmas() []string {
 	return []string{
-		"PRAGMA auto_vacuum = " + string(c.autoVacuum),
-		"PRAGMA journal_mode = WAL",
 		"PRAGMA journal_size_limit = " + strconv.FormatInt(c.journalSizeLimit, 10),
 	}
 }

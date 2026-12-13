@@ -20,13 +20,13 @@
 // writer and retries it when SQLite reports SQLITE_BUSY; [DB.ReadTx] runs one
 // on the reader pool so that every query sees the same snapshot. Both give the
 // function a [Tx], whose query methods match *sql.Tx, a timestamp ([Tx.Now],
-// [Tx.NowMillis]) and [Tx.AfterCommit] hooks. [DB.Write] and [DB.Read] expose
+// [Tx.NowMicros]) and [Tx.AfterCommit] hooks. [DB.Write] and [DB.Read] expose
 // the underlying *sql.DB pools for schema changes and single statements.
 // [WithObserver] reports each transaction's attempts, lock hold time and
 // result.
 //
-// Persisted times are INTEGER Unix milliseconds in UTC: [Millis] and
-// [FromMillis] convert. [IsBusy] and [IsConstraint] classify driver errors.
+// Persisted times are INTEGER Unix microseconds in UTC: [Micros] and
+// [FromMicros] convert. [IsBusy] and [IsConstraint] classify driver errors.
 // [DB.Snapshot] writes a consistent copy of the database with VACUUM INTO.
 //
 // The sqlitetest subpackage opens throwaway databases in tests and fails a

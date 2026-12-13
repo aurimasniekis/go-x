@@ -19,8 +19,9 @@ journal mode, pragmas and connection layout.
 3. Takes the lock file when `WithLock` is given.
 4. Opens the **writer**: a pool of exactly one connection. It switches the
    database to WAL journal mode (`ErrNotWAL` if SQLite refuses, for
-   example on a network file system without shared memory), writes the
-   auto-vacuum mode of a new database and sets `journal_size_limit`.
+   example on a network file system without shared memory) and sets
+   `journal_size_limit`. The auto-vacuum mode is written once, for a new
+   (empty) database, before WAL mode.
 5. Opens the **readers**: a pool of `WithReaders` connections with
    `query_only` set, so a write through them fails.
 6. Sets the file mode on the database, `-wal`, `-shm` and lock files,
@@ -56,7 +57,7 @@ Other database/sql drivers work too, because the pragmas run as statements
 on each new connection rather than through driver-specific DSN parameters:
 
 ```go
-import _ "github.com/mattn/go-sqlite3" // cgo, registers "sqlite3"
+import _ "github.com/mattn/go-sqlite3" // cgo, registers "sqlite3" (so does ncruces/go-sqlite3's `driver` package)
 
 db, err := sqlitedb.Open(ctx, path, sqlitedb.WithDriver("sqlite3"))
 ```

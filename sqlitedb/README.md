@@ -40,7 +40,7 @@ defer db.Close()
 // Write: BEGIN IMMEDIATE on the single writer, retried on SQLITE_BUSY.
 err = db.Tx(ctx, "notes.add", func(tx *sqlitedb.Tx) error {
     _, err := tx.ExecContext(ctx,
-        "INSERT INTO notes (body, created_ms) VALUES (?, ?)", body, tx.NowMillis())
+        "INSERT INTO notes (body, created_us) VALUES (?, ?)", body, tx.NowMicros())
     if err != nil {
         return err
     }
@@ -65,8 +65,8 @@ fails the test when a write transaction holds the lock for longer than
 Defaults (all `Default*` constants): synchronous=NORMAL, busy_timeout 5s,
 foreign_keys=ON, 32 MiB page cache per connection, incremental auto-vacuum,
 a 64 MiB WAL size limit, file mode 0600, max(4, GOMAXPROCS) readers, 5
-attempts per transaction. Times are stored as INTEGER Unix milliseconds in
-UTC (`Millis`, `FromMillis`, `Tx.NowMillis`).
+attempts per transaction. Times are stored as INTEGER Unix microseconds in
+UTC (`Micros`, `FromMicros`, `Tx.NowMicros`).
 
 ## Guides
 

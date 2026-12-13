@@ -55,7 +55,7 @@ func (a AutoVacuum) valid() bool {
 // Defaults used by [Open] when the matching option is not given.
 const (
 	// DefaultDriver is the database/sql driver name used by default: the name
-	// modernc.org/sqlite and github.com/ncruces/go-sqlite3 register.
+	// modernc.org/sqlite registers.
 	DefaultDriver = "sqlite"
 	// DefaultBusyTimeout is how long a connection waits for a lock before
 	// SQLite reports SQLITE_BUSY.
@@ -113,7 +113,8 @@ func defaultConfig() config {
 
 // WithDriver sets the database/sql driver name (default [DefaultDriver]).
 // The caller registers the driver, usually with a blank import such as
-// `import _ "modernc.org/sqlite"`; mattn/go-sqlite3 registers "sqlite3".
+// `import _ "modernc.org/sqlite"`; mattn/go-sqlite3 and the "driver"
+// package of github.com/ncruces/go-sqlite3 register "sqlite3".
 // The driver must accept a plain file path as its data source name.
 func WithDriver(name string) Option { return func(c *config) { c.driver = name } }
 
@@ -197,7 +198,7 @@ func WithObserver(fn func(TxInfo)) Option {
 }
 
 // WithNow sets the clock behind [Tx.Now] (default time.Now). The value is
-// converted to UTC and truncated to milliseconds.
+// converted to UTC and truncated to microseconds.
 func WithNow(now func() time.Time) Option {
 	return func(c *config) {
 		if now != nil {
