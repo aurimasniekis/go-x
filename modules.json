@@ -26,6 +26,11 @@
       "description": "Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware."
     },
     {
+      "name": "auth/token",
+      "tier": "foundation",
+      "description": "Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens."
+    },
+    {
       "name": "backoff",
       "tier": "foundation",
       "description": "Exponential retry backoff with jitter and a cap: a delay policy for stored retry schedules and a context-aware Retry loop with permanent errors and server-requested delays."

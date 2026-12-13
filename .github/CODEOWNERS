@@ -9,6 +9,7 @@
 /auth/otp/ @aurimasniekis
 /auth/password/ @aurimasniekis
 /auth/session/ @aurimasniekis
+/auth/token/ @aurimasniekis
 /backoff/ @aurimasniekis
 /buildinfo/ @aurimasniekis
 /claude/headless/ @aurimasniekis

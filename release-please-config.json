@@ -75,6 +75,9 @@
     "auth/session": {
       "component": "auth/session"
     },
+    "auth/token": {
+      "component": "auth/token"
+    },
     "backoff": {
       "component": "backoff"
     },
