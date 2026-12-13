@@ -6,6 +6,11 @@
   ],
   "modules": [
     {
+      "name": "apperr",
+      "tier": "foundation",
+      "description": "Typed application errors with stable codes, safe messages and field errors, mapped to HTTP statuses and RFC 9457 problem+json."
+    },
+    {
       "name": "auth/otp",
       "tier": "foundation",
       "description": "One-time second-factor codes: RFC 6238 TOTP with replay guard and provisioning URIs, and recovery codes matched in constant time."
