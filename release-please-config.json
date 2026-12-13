@@ -66,6 +66,9 @@
     "apperr": {
       "component": "apperr"
     },
+    "audit": {
+      "component": "audit"
+    },
     "auth/otp": {
       "component": "auth/otp"
     },
