@@ -126,6 +126,9 @@
     "mcpserver": {
       "component": "mcpserver"
     },
+    "metrics": {
+      "component": "metrics"
+    },
     "netpolicy": {
       "component": "netpolicy"
     },
@@ -138,8 +141,14 @@
     "spa": {
       "component": "spa"
     },
+    "sqlitedb": {
+      "component": "sqlitedb"
+    },
     "telegram": {
       "component": "telegram"
+    },
+    "term/recording": {
+      "component": "term/recording"
     },
     "ulid": {
       "component": "ulid"
