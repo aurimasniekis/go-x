@@ -149,6 +149,11 @@ changing it does not affect the log line. Label by
 pattern means no route matched. `AccessLogConfig.Now` injects a clock for
 tests.
 
+The log line carries the raw request path. When path segments hold secrets
+(`/reset/{token}`, `/invite/{code}`), set `AccessLogConfig.RedactPath` to
+return the matched pattern or a masked path; the record, the hook and the log
+then never see the raw one. `Recover`'s panic record also logs the path.
+
 ## Writing your own middleware
 
 `httpmw.NewStatusWriter(w)` wraps a `ResponseWriter` and records the

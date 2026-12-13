@@ -64,9 +64,17 @@ func (s *StatusWriter) Write(p []byte) (int, error) {
 // io.ReaderFrom fast path (sendfile) when it has one.
 func (s *StatusWriter) ReadFrom(src io.Reader) (int64, error) {
 	s.started()
-	n, err := io.Copy(s.ResponseWriter, src)
+	var n int64
+	var err error
+	if rf, ok := s.ResponseWriter.(io.ReaderFrom); ok {
+		// Hand src over as it is: io.Copy would hide an *os.File behind a
+		// wrapper and the socket's sendfile path needs the file itself.
+		n, err = rf.ReadFrom(src)
+	} else {
+		n, err = io.Copy(struct{ io.Writer }{s.ResponseWriter}, src)
+	}
 	s.bytes += n
-	return n, err //nolint:wrapcheck // io.Copy errors pass through unchanged
+	return n, err //nolint:wrapcheck // copy errors pass through unchanged
 }
 
 // Flush sends buffered data to the client. It does nothing when the wrapped
