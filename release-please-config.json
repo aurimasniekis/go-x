@@ -63,11 +63,23 @@
   "include-v-in-tag": true,
   "initial-version": "0.1.0",
   "packages": {
+    "apperr": {
+      "component": "apperr"
+    },
+    "auth/otp": {
+      "component": "auth/otp"
+    },
     "auth/password": {
       "component": "auth/password"
     },
     "auth/session": {
       "component": "auth/session"
+    },
+    "backoff": {
+      "component": "backoff"
+    },
+    "buildinfo": {
+      "component": "buildinfo"
     },
     "claude/headless": {
       "component": "claude/headless"
@@ -78,11 +90,20 @@
     "clock": {
       "component": "clock"
     },
+    "health": {
+      "component": "health"
+    },
     "herdr/core": {
       "component": "herdr/core"
     },
     "hostexec": {
       "component": "hostexec"
+    },
+    "httpmw": {
+      "component": "httpmw"
+    },
+    "httpserver": {
+      "component": "httpserver"
     },
     "keyring": {
       "component": "keyring"
@@ -101,6 +122,9 @@
     },
     "redact": {
       "component": "redact"
+    },
+    "spa": {
+      "component": "spa"
     },
     "ulid": {
       "component": "ulid"

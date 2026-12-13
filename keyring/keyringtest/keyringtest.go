@@ -28,6 +28,7 @@ func Run(t *testing.T, newStore func(t *testing.T) keyring.KeyStore) {
 		{"Retire", s.retire},
 		{"Rewrap", s.rewrap},
 		{"Canary", s.canary},
+		{"LostPurpose", s.lostPurpose},
 		{"Copies", s.copies},
 		{"ConcurrentCreate", s.concurrentCreate},
 		{"Keyring", s.keyring},
@@ -236,6 +237,57 @@ func (s suite) canary(t *testing.T) {
 	got, err = st.Canary(ctx)
 	if err != nil || got.WrapperID != b.WrapperID || !bytes.Equal(got.Wrapped, b.Wrapped) {
 		t.Errorf("Canary after replacing = %q, %v; want %q", got.WrapperID, err, b.WrapperID)
+	}
+}
+
+// lostPurpose checks that Load fails with ErrKeysMissing when all rows of
+// one purpose disappear while another purpose's rows remain, and that the
+// error survives a wrapper rotation.
+func (s suite) lostPurpose(t *testing.T) {
+	t.Helper()
+	st := s.newStore(t)
+	ctx := t.Context()
+	wa, err := keyring.NewLocalWrapper(bytes.Repeat([]byte{0x11}, keyring.KEKSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb, err := keyring.NewLocalWrapper(bytes.Repeat([]byte{0x22}, keyring.KEKSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keyring.Load(ctx, st, wa, []keyring.Purpose{"alpha"}); err != nil {
+		t.Fatalf("Load alpha: %v", err)
+	}
+	// A later Load adds a purpose to an existing canary.
+	if _, err := keyring.Load(ctx, st, wa, []keyring.Purpose{"alpha", "beta"}); err != nil {
+		t.Fatalf("Load alpha and beta: %v", err)
+	}
+	if _, err := keyring.RotateWrapper(ctx, st, wa, wb); err != nil {
+		t.Fatalf("RotateWrapper: %v", err)
+	}
+	keys, err := st.Keys(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate losing the rows of beta by loading a copy without them.
+	lost := keyring.NewMemoryStore()
+	for _, k := range keys {
+		if k.Purpose != "beta" {
+			create(t, lost, k)
+		}
+	}
+	c, err := st.Canary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lost.PutCanary(ctx, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keyring.Load(ctx, lost, wb, []keyring.Purpose{"alpha", "beta"}); !errors.Is(err, keyring.ErrKeysMissing) {
+		t.Errorf("Load with beta's keys lost: err = %v, want ErrKeysMissing", err)
+	}
+	if _, err := keyring.Load(ctx, st, wb, []keyring.Purpose{"alpha", "beta"}); err != nil {
+		t.Errorf("Load of the intact store: %v", err)
 	}
 }
 

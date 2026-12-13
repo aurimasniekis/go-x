@@ -216,6 +216,53 @@ func TestMAC(t *testing.T) {
 	}
 }
 
+func TestNeedsResealNewerVersion(t *testing.T) {
+	t.Parallel()
+	kr, st := newKeyring(t)
+	other := load(t, st, "field", "token")
+	if _, err := other.Rotate(t.Context(), "field"); err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	newer := seal(t, other, "field", nil, []byte("value"))
+	if kr.NeedsReseal("field", newer) {
+		t.Error("NeedsReseal = true for a version newer than the loaded active one")
+	}
+	if err := kr.Reload(t.Context()); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if kr.NeedsReseal("field", newer) {
+		t.Error("NeedsReseal = true for the active version after Reload")
+	}
+}
+
+func TestLoadLostPurpose(t *testing.T) {
+	t.Parallel()
+	_, st := newKeyring(t)
+	keys, err := st.Keys(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := st.Canary(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lost := keyring.NewMemoryStore()
+	for _, k := range keys {
+		if k.Purpose != "token" {
+			if err := lost.CreateKey(t.Context(), k); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := lost.PutCanary(t.Context(), c, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, err = keyring.Load(t.Context(), lost, wrapper(t, 1), []keyring.Purpose{"field", "token"})
+	if !errors.Is(err, keyring.ErrKeysMissing) {
+		t.Errorf("Load = %v, want ErrKeysMissing", err)
+	}
+}
+
 func TestRotateReseal(t *testing.T) {
 	t.Parallel()
 	kr, _ := newKeyring(t)
