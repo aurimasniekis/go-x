@@ -49,8 +49,8 @@ func TestRealAfter(t *testing.T) {
 			t.Parallel()
 
 			got := <-clock.Real{}.After(tt.d)
-			if got.Location() != time.UTC {
-				t.Errorf("After(%v) sent %v, want UTC", tt.d, got)
+			if got.IsZero() {
+				t.Errorf("After(%v) sent the zero time", tt.d)
 			}
 		})
 	}

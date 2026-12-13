@@ -295,3 +295,39 @@ func BenchmarkFakeAfterAdvance(b *testing.B) {
 		<-ch
 	}
 }
+
+// An abandoned timer cannot be seen by the fake: Waiters keeps counting it
+// until it fires (documented in docs/testing.md).
+func TestFakeWaitersCountAbandonedTimers(t *testing.T) {
+	t.Parallel()
+
+	f := clock.NewFake(start)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		select {
+		case <-f.After(time.Hour):
+		case <-ctx.Done():
+		}
+	}()
+
+	if err := f.AwaitWaiters(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	cancel()
+	<-done
+
+	if got := f.Waiters(); got != 1 {
+		t.Fatalf("Waiters() after abandoning the timer = %d, want 1", got)
+	}
+
+	f.Advance(time.Hour)
+
+	if got := f.Waiters(); got != 0 {
+		t.Fatalf("Waiters() after the deadline = %d, want 0", got)
+	}
+}

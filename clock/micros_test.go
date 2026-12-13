@@ -95,3 +95,38 @@ func FuzzMicros(f *testing.F) {
 		}
 	})
 }
+
+func TestMicrosRangeEdges(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		t    time.Time
+	}{
+		{"documented minimum year", time.Date(-290308, 12, 31, 0, 0, 0, 0, time.UTC)},
+		{"documented maximum year", time.Date(294247, 1, 1, 0, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := clock.FromMicros(clock.Micros(tt.t)); !got.Equal(tt.t) {
+				t.Errorf("round trip = %v, want %v", got, tt.t)
+			}
+		})
+	}
+}
+
+func TestMicrosFixedZoneSameInstant(t *testing.T) {
+	t.Parallel()
+
+	in := time.Date(2026, 1, 1, 12, 0, 0, 123_456_789, time.FixedZone("UTC+3", 3*60*60))
+	got := clock.FromMicros(clock.Micros(in))
+
+	if !got.Equal(in.Truncate(time.Microsecond)) {
+		t.Errorf("got %v, want the same instant as %v", got, in.Truncate(time.Microsecond))
+	}
+
+	if got.Location() == in.Location() {
+		t.Error("result kept the input zone, want UTC")
+	}
+}

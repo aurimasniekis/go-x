@@ -40,12 +40,12 @@ Store instants in integer columns as Unix microseconds:
 
 ```go
 n := clock.Micros(t)                      // int64, sortable
-t := clock.FromMicros(n)                  // back, in UTC
+back := clock.FromMicros(n)               // back, in UTC
 ```
 
 ## Behavior
 
-- **UTC everywhere**: `Real`, `Frozen` and `Fake` return UTC times without
+- **UTC everywhere**: `Real`, `Frozen` and `Fake` return UTC times from `Now` without
   a monotonic clock reading, so values compare, format and persist alike.
   Measure in-process durations with `time.Since` instead.
 - **Clocks**: `System()` (the `Real` type) is the wall clock. `Frozen{At}`

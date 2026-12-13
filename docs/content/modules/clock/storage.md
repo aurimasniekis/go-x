@@ -36,13 +36,14 @@ created := clock.FromMicros(us) // UTC
 Rules of [`Micros` and `FromMicros`](https://github.com/aurimasniekis/go-x/blob/main/clock/micros.go):
 
 - **Precision**: `Micros` rounds down to a whole microsecond, also before
-  1970, so `FromMicros(Micros(t))` equals `t.Truncate(time.Microsecond)`.
+  1970, so `FromMicros(Micros(t))` is the same instant as `t.Truncate(time.Microsecond)`, but `==` holds
+  only for UTC values; use `Equal` otherwise.
   Truncate before comparing a stored value with one still in memory.
 - **Zones**: `Micros` ignores the time's location; `FromMicros` always
   returns UTC.
 - **Range**: every `int64` is a valid input to `FromMicros`, and
   `Micros(FromMicros(n)) == n`. `Micros` is undefined for times outside
-  that range, roughly the years -290307 to 294246, which ordinary
+  that range, roughly the years -290308 to 294247, which ordinary
   timestamps never reach.
 - **Zero time**: `time.Time{}` (year 1) is a large negative number, not 0.
   Store a missing time as `NULL` rather than as the zero time.
