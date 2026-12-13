@@ -166,6 +166,20 @@ func ExamplePolicy_Delay_jitter() {
 	// 1.001s
 }
 
+// JitterSymmetric spreads a delay both ways around the exponential delay
+// instead of only shortening it: with Jitter 0.5 the delay lies between
+// 0.5 and 1.5 times the base delay, still never above Max.
+func ExamplePolicy_Delay_symmetricJitter() {
+	p := backoff.Policy{Base: 2 * time.Second, Max: time.Minute, Jitter: 0.5, JitterMode: backoff.JitterSymmetric}
+	for _, r := range []float64{0, 0.5, 0.75} {
+		fmt.Println(p.Delay(1, func() float64 { return r }))
+	}
+	// Output:
+	// 1s
+	// 2s
+	// 2.5s
+}
+
 // Validate rejects a policy whose fields are out of range; Retry does the
 // same before its first call.
 func ExamplePolicy_Validate() {

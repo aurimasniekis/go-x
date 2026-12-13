@@ -28,9 +28,12 @@ var ErrInvalidPolicy = errors.New("backoff: invalid policy")
 //
 //	d = min(Base * Factor^(n-1), Max)
 //
-// and jitter then subtracts a random part of it: the result lies in
-// [d*(1-Jitter), d], so it never exceeds Max. Jitter 0.5 is "equal jitter"
-// (a delay between d/2 and d), Jitter 1 is "full jitter" (between 0 and d).
+// and jitter then randomizes it. With the default [JitterSubtract] mode
+// jitter only subtracts: the result lies in [d*(1-Jitter), d]. Jitter 0.5
+// is "equal jitter" (a delay between d/2 and d), Jitter 1 is "full jitter"
+// (between 0 and d). With [JitterSymmetric] the delay spreads both ways
+// around d, into [d*(1-Jitter), d*(1+Jitter)]: Jitter 0.5 gives between d/2
+// and 1.5d. Either way the result never exceeds Max.
 //
 // The zero Policy is ready to use: zero fields take [DefaultBase],
 // [DefaultMax] and [DefaultFactor]; a zero Jitter means no jitter. Spread
@@ -50,12 +53,42 @@ type Policy struct {
 	// Jitter is the largest fraction of the delay that is randomly
 	// subtracted, in [0, 1]. Zero means no jitter.
 	Jitter float64
+	// JitterMode chooses whether jitter only shortens a delay or spreads it
+	// around the computed delay. The zero value is [JitterSubtract].
+	JitterMode JitterMode
+}
+
+// JitterMode selects how [Policy.Jitter] randomizes a delay.
+type JitterMode int
+
+const (
+	// JitterSubtract is the default: it randomly subtracts up to Jitter of
+	// the delay, so the result lies in [d*(1-Jitter), d].
+	JitterSubtract JitterMode = iota
+	// JitterSymmetric spreads the delay both ways: the result lies in
+	// [d*(1-Jitter), d*(1+Jitter)], cut off at [Policy.Max]. A random value
+	// of 0.5 gives d itself. It matches code that multiplies a delay by
+	// 0.5 + r for r in [0, 1) with Jitter 0.5.
+	JitterSymmetric
+)
+
+// String returns "subtract" or "symmetric", or "JitterMode(n)" for an
+// unknown value.
+func (m JitterMode) String() string {
+	switch m {
+	case JitterSubtract:
+		return "subtract"
+	case JitterSymmetric:
+		return "symmetric"
+	}
+	return fmt.Sprintf("JitterMode(%d)", int(m))
 }
 
 // Validate reports whether every field of p is in range. It returns an
 // error wrapping [ErrInvalidPolicy] when Base or Max is negative, Max is
 // below Base (both after defaults), Factor is NaN or below 1 (and not
-// zero), or Jitter is NaN or outside [0, 1].
+// zero), Jitter is NaN or outside [0, 1], or JitterMode is not a defined
+// mode.
 func (p Policy) Validate() error {
 	switch {
 	case p.Base < 0:
@@ -66,6 +99,8 @@ func (p Policy) Validate() error {
 		return fmt.Errorf("%w: factor %v is below 1", ErrInvalidPolicy, p.Factor)
 	case !(p.Jitter >= 0 && p.Jitter <= 1):
 		return fmt.Errorf("%w: jitter %v is outside [0, 1]", ErrInvalidPolicy, p.Jitter)
+	case p.JitterMode != JitterSubtract && p.JitterMode != JitterSymmetric:
+		return fmt.Errorf("%w: unknown jitter mode %v", ErrInvalidPolicy, p.JitterMode)
 	}
 	if n := p.withDefaults(); n.Max < n.Base {
 		return fmt.Errorf("%w: max %v is below base %v", ErrInvalidPolicy, n.Max, n.Base)
@@ -80,12 +115,13 @@ func (p Policy) Validate() error {
 // rnd supplies the jitter and must return a number in [0, 1); values
 // outside that range are clamped. A nil rnd uses math/rand/v2. Pass a
 // fixed function, such as func() float64 { return 0 }, for a
-// deterministic delay; 0 gives the full delay and values near 1 the
-// shortest one. rnd is not called when Jitter is zero.
+// deterministic delay. In [JitterSubtract] mode 0 gives the full delay and
+// values near 1 the shortest one; in [JitterSymmetric] mode 0 gives the
+// shortest delay, 0.5 the unjittered one and values near 1 the longest. rnd is not called when Jitter is zero.
 //
 // Delay does not validate p: out-of-range fields are clamped (negative
-// durations to their defaults, Factor below 1 to 1, Jitter into [0, 1])
-// and a Max below Base caps the delay at Max. Call [Policy.Validate] to
+// durations to their defaults, Factor below 1 to 1, Jitter into [0, 1],
+// an unknown JitterMode to JitterSubtract) and a Max below Base caps the delay at Max. Call [Policy.Validate] to
 // reject such a policy instead.
 func (p Policy) Delay(attempt int, rnd func() float64) time.Duration {
 	n := p.withDefaults()
@@ -107,9 +143,16 @@ func (p Policy) Delay(attempt int, rnd func() float64) time.Duration {
 	}
 	switch {
 	case !(r > 0): // also NaN
-		return d
+		r = 0
 	case r >= 1:
 		r = math.Nextafter(1, 0)
+	}
+	if n.JitterMode == JitterSymmetric {
+		f := 1 + n.Jitter*(2*r-1)
+		return min(max(time.Duration(float64(d)*f), 0), n.Max)
+	}
+	if r == 0 {
+		return d
 	}
 	return max(d-time.Duration(float64(d)*n.Jitter*r), 0)
 }
@@ -134,6 +177,9 @@ func (p Policy) withDefaults() Policy {
 		p.Jitter = 0
 	case p.Jitter > 1:
 		p.Jitter = 1
+	}
+	if p.JitterMode != JitterSymmetric {
+		p.JitterMode = JitterSubtract
 	}
 	return p
 }
