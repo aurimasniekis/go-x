@@ -120,8 +120,8 @@ func TestDiskSpaceCheck(t *testing.T) {
 			}
 			err := chk.Func(t.Context())
 			if !diskSupported() {
-				if !errors.Is(err, health.ErrUnsupported) {
-					t.Errorf("err = %v, want ErrUnsupported", err)
+				if err != nil {
+					t.Errorf("err = %v, want the check skipped (nil) on an unsupported platform", err)
 				}
 				return
 			}
