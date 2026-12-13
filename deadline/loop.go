@@ -66,16 +66,18 @@ type Task struct {
 // A round runs every task's Due, in the order given, then asks every Next
 // for the following wake-up. The first round runs at once, so work left over
 // from before a restart is picked up on start. After a round in which a Due
-// or Next function failed, the wait comes from the [backoff.Policy] alone,
-// growing with each consecutive failed round, because the failing task's
-// deadline is usually still due and waiting for it would spin. A kick still
-// ends the wait. Errors that arrive after the context ended are not failures.
+// or Next function failed, the wait is the [backoff.Policy] delay, growing
+// with each consecutive failed round, shortened to the earliest deadline of
+// the tasks that did not fail, so one failing task never delays the others.
+// The failing task itself is not asked for its deadline, because it is
+// usually still due and waiting for it would spin. A kick still ends the
+// wait. Errors that arrive after the context ended are not failures.
 //
 // The zero Loop is ready to use: it runs on the system clock, retries after
 // DefaultRetryBase doubling up to DefaultRetryMax, sleeps at most
 // DefaultIdleWait and logs nothing. Set the fields before the first Run and
-// do not change them while a Run is active or afterwards. Kick is safe for concurrent use at any time;
-// only one Run may be active per Loop. A Loop must not be copied after first
+// do not change them while a Run is active or afterwards. Kick is safe for
+// concurrent use at any time; only one Run may be active per Loop. A Loop must not be copied after first
 // use.
 type Loop struct {
 	// Clock supplies the time and the timer. Nil means [clock.System].
@@ -95,8 +97,8 @@ type Loop struct {
 }
 
 // Kick asks the loop to run a round now, or as soon as the current one
-// ends. Kicks made while a round runs or before Run starts coalesce into one
-// extra round. It never blocks and is safe for concurrent use.
+// ends. Kicks made while a round runs coalesce into one extra round; kicks made
+// before Run starts are absorbed by its first round. It never blocks and is safe for concurrent use.
 func (l *Loop) Kick() { l.kicker.Kick() }
 
 // Run drives tasks until ctx ends. It returns an error wrapping ctx.Err()
@@ -137,6 +139,13 @@ func (l *Loop) Run(ctx context.Context, tasks ...Task) error {
 		log = slog.New(slog.DiscardHandler)
 	}
 
+	// The first round runs at once, so a kick made before Run is already
+	// served by it.
+	select {
+	case <-l.kicker.C():
+	default:
+	}
+
 	r := runner{tasks: tasks, log: log}
 	timer := clk.After(0)
 	failures := 0
@@ -155,17 +164,27 @@ func (l *Loop) Run(ctx context.Context, tasks ...Task) error {
 
 		var wait time.Duration
 
-		next, failed := r.round(ctx, clk)
-		switch {
-		case failed:
-			failures++
-			wait = min(policy.Delay(failures, nil), idle)
-		case next.IsZero():
-			failures = 0
-			wait = idle
-		default:
-			failures = 0
+		next, failed, handled := r.round(ctx)
+		if ctx.Err() != nil {
+			return fmt.Errorf("deadline: loop stopped: %w", ctx.Err())
+		}
+
+		wait = idle
+		if !next.IsZero() {
 			wait = min(max(next.Sub(clk.Now()), 0), idle)
+		}
+
+		if failed {
+			failures++
+			// A failed task is retried after the backoff, but the healthy
+			// tasks' deadlines still bound the wait.
+			wait = min(wait, policy.Delay(failures, nil))
+		} else {
+			failures = 0
+
+			if wait == 0 && handled == 0 {
+				log.Debug("deadline still due after a round that handled nothing; Next should move forward")
+			}
 		}
 
 		timer = clk.After(wait)
@@ -191,28 +210,43 @@ type runner struct {
 	log   *slog.Logger
 }
 
-// round runs every Due and, when all succeeded, every Next. It reports the
-// earliest next time (zero for none) and whether anything failed.
-func (r *runner) round(ctx context.Context, _ clock.Clock) (next time.Time, failed bool) {
-	for _, t := range r.tasks {
+// round runs every Due and then the Next of each task whose Due succeeded.
+// It reports the earliest next time (zero for none) among the healthy tasks,
+// whether anything failed and how many items the Due functions handled. It
+// stops calling tasks as soon as ctx ends.
+func (r *runner) round(ctx context.Context) (next time.Time, failed bool, handled int) {
+	ok := make([]bool, len(r.tasks))
+
+	for i, t := range r.tasks {
+		if ctx.Err() != nil {
+			return time.Time{}, failed, handled
+		}
+
 		n, err := callDue(ctx, t)
 		switch {
-		case err != nil && ctx.Err() == nil:
-			failed = true
+		case err != nil:
+			if ctx.Err() == nil {
+				failed = true
 
-			r.log.Warn("deadline task failed", slog.String("task", t.Name), slog.Any("error", err))
-		case n > 0:
-			r.log.Info("deadline task done", slog.String("task", t.Name), slog.Int("count", n))
+				r.log.Warn("deadline task failed", slog.String("task", t.Name), slog.Any("error", err))
+			}
+		default:
+			ok[i] = true
+			handled += n
+
+			if n > 0 {
+				r.log.Info("deadline task done", slog.String("task", t.Name), slog.Int("count", n))
+			}
 		}
 	}
 
-	if failed {
-		return time.Time{}, true
-	}
-
-	for _, t := range r.tasks {
-		if t.Next == nil {
+	for i, t := range r.tasks {
+		if !ok[i] || t.Next == nil {
 			continue
+		}
+
+		if ctx.Err() != nil {
+			return time.Time{}, failed, handled
 		}
 
 		at, err := callNext(ctx, t)
@@ -231,7 +265,7 @@ func (r *runner) round(ctx context.Context, _ clock.Clock) (next time.Time, fail
 		}
 	}
 
-	return next, failed
+	return next, failed, handled
 }
 
 func callDue(ctx context.Context, t Task) (n int, err error) {

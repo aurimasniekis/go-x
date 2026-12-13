@@ -54,8 +54,8 @@ alone afterwards; `Kick` may be called at any time from any goroutine.
 
 After a change that may have moved a deadline (a new row, a cancelled
 reminder), call `loop.Kick()`. It never blocks, so it is fine inside a
-commit hook. Kicks that arrive during a round or before `Run` starts
-coalesce into one extra round. The round re-reads every `Next`, so the timer
+commit hook. Kicks that arrive during a round coalesce into one extra
+round; kicks made before `Run` starts are absorbed by its first round. The round re-reads every `Next`, so the timer
 is re-planned for the new earliest deadline.
 
 ## Failures back off
@@ -63,8 +63,11 @@ is re-planned for the new earliest deadline.
 If any `Due` or `Next` returns an error, or panics (the panic is recovered
 and logged with its stack, wrapping `ErrPanic`), the round counts as failed.
 The other tasks still run. The next round comes after `Policy.Delay` for the
-number of consecutive failed rounds, alone: the failing task's deadline is
-usually still due, so waiting for the earliest deadline would spin. A kick
+number of consecutive failed rounds, or at the earliest deadline of the tasks
+that did not fail if that is sooner, so a failing task never delays the
+others. The failing task's own `Next` is not asked: its deadline is usually
+still due, so waiting for it would spin. Backoff jitter uses the backoff
+module's default random source and cannot be injected. A kick
 ends the wait early; one successful round resets the count.
 
 With the zero `Policy` the waits are 1s, 2s, 4s, ... up to one minute, with

@@ -31,7 +31,13 @@ func newSpy() *spy {
 
 func (s *spy) After(d time.Duration) <-chan time.Time {
 	ch := s.Fake.After(d)
-	s.afters <- d
+
+	// Never block: a loop that spins on zero waits must still reach its
+	// cancellation check.
+	select {
+	case s.afters <- d:
+	default:
+	}
 
 	return ch
 }
@@ -245,7 +251,7 @@ func TestLoopKickReplans(t *testing.T) {
 	_ = r.stop()
 }
 
-func TestLoopKickBeforeRunIsNotLost(t *testing.T) {
+func TestLoopKickBeforeRunIsAbsorbedByFirstRound(t *testing.T) {
 	t.Parallel()
 
 	clk := newSpy()
@@ -257,11 +263,11 @@ func TestLoopKickBeforeRunIsNotLost(t *testing.T) {
 
 	r := run(t, l, deadline.Task{Name: "a", Due: func(context.Context) (int, error) { rounds.Add(1); return 0, nil }})
 
-	clk.wait()
-	clk.wait()
+	clk.wait() // initial timer
+	clk.wait() // end of the first round
 
-	if rounds.Load() < 1 {
-		t.Fatal("no round ran")
+	if n := rounds.Load(); n != 1 {
+		t.Fatalf("rounds = %d, want 1 (the first round absorbs earlier kicks)", n)
 	}
 
 	_ = r.stop()
@@ -491,6 +497,99 @@ func TestLoopFailedTaskDoesNotStarveOthers(t *testing.T) {
 	}
 
 	_ = r.stop()
+}
+
+func TestLoopFailedTaskDoesNotDelayOthersDeadline(t *testing.T) {
+	t.Parallel()
+
+	clk := newSpy()
+	tasks := []deadline.Task{
+		{Name: "bad", Due: func(context.Context) (int, error) { return 0, errors.New("boom") }},
+		{Name: "b", Next: func(context.Context) (time.Time, error) { return epoch.Add(5 * time.Second), nil }, Due: func(context.Context) (int, error) { return 0, nil }},
+	}
+	l := &deadline.Loop{Clock: clk}
+	r := run(t, l, tasks...)
+
+	clk.wait()
+
+	// Backoff would be 1s, 2s, 4s; b is due at +5s, so the third wait is
+	// shortened to the 2s that remain.
+	for i, want := range []time.Duration{time.Second, 2 * time.Second, 2 * time.Second} {
+		got := clk.wait()
+		if got != want {
+			t.Fatalf("wait %d = %v, want %v", i+1, got, want)
+		}
+
+		clk.Advance(got)
+	}
+
+	_ = r.stop()
+}
+
+func TestLoopCancelDuringRoundStopsRound(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		next bool
+	}{{"Due", false}, {"Next", true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var laterDue, laterNext atomic.Int32
+
+			started := make(chan struct{})
+			first := deadline.Task{
+				Name: "first",
+				Due: func(ctx context.Context) (int, error) {
+					if !tt.next {
+						close(started)
+						<-ctx.Done()
+					}
+
+					return 0, nil
+				},
+			}
+
+			if tt.next {
+				first.Next = func(ctx context.Context) (time.Time, error) {
+					close(started)
+					<-ctx.Done()
+
+					return time.Time{}, ctx.Err()
+				}
+			}
+
+			second := deadline.Task{
+				Name: "second",
+				Next: func(context.Context) (time.Time, error) { laterNext.Add(1); return time.Time{}, nil },
+				Due:  func(context.Context) (int, error) { laterDue.Add(1); return 0, nil },
+			}
+
+			clk := newSpy()
+			r := run(t, &deadline.Loop{Clock: clk}, first, second)
+
+			<-started
+
+			err := r.stop()
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Run error = %v, want context.Canceled", err)
+			}
+
+			wantDue := int32(0)
+			if tt.next {
+				wantDue = 1 // all Due functions ran before the Next phase
+			}
+
+			if got := laterDue.Load(); got != wantDue {
+				t.Fatalf("second Due ran %d times, want %d", got, wantDue)
+			}
+
+			if got := laterNext.Load(); got != 0 {
+				t.Fatalf("second Next ran %d times after cancel, want 0", got)
+			}
+		})
+	}
 }
 
 func TestLoopRecoversPanics(t *testing.T) {
