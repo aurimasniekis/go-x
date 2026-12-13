@@ -120,6 +120,9 @@
     "clock": {
       "component": "clock"
     },
+    "codex/settings": {
+      "component": "codex/settings"
+    },
     "config": {
       "component": "config"
     },
