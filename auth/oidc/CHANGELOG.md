@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auth/oidc/v0.1.0...auth/oidc/v0.2.0) (2026-12-13)
+
+
+### Features
+
+* **auth/oidc:** add MemoryStore.Purge and fix review findings ([#174](https://github.com/aurimasniekis/go-x/issues/174)) ([25f68bb](https://github.com/aurimasniekis/go-x/commit/25f68bb8439e136e5f37c1ae13b1eb8d89ebef63))
+* **auth/oidc:** tenant and hosted-domain claims and JIT rules, raw claims access ([#244](https://github.com/aurimasniekis/go-x/issues/244)) ([64dc461](https://github.com/aurimasniekis/go-x/commit/64dc4619868359b4186a6c5036ebfc3c2f3789f2))
+
 ## 0.1.0 (2026-12-13)
 
 
