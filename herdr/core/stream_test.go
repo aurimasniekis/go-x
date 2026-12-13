@@ -339,6 +339,10 @@ func TestStreamConnectionLost(t *testing.T) {
 	}
 }
 
+// TestStreamOverrun checks that a core sending past its credit never blocks
+// the reader: the fake writes over an unbuffered pipe, so the loop below
+// only finishes if the reader keeps consuming. The overflow ends the stream
+// with ErrProtocol, reported by Next, and the queued output is dropped.
 func TestStreamOverrun(t *testing.T) {
 	t.Parallel()
 	c, fake := newClient(t, fakecore.Hello{}, nil)

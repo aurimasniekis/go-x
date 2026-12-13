@@ -118,9 +118,11 @@ Rules and details:
 - `Paths` returns the files (`Config`, `Templates`, `State`, `Socket`);
   `Env` the variables that point hc at the Home (`XDG_CONFIG_HOME`,
   `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `HC_SESSION`, `HC_SOCKET`);
-  `Unset` the variables to remove (`HC_TERMINAL_ID`,
-  `HC_TERMINAL_SOCKET`) so that a test running inside one of the user's
-  terminals is not taken for that terminal. `Home.CLI` applies both.
+  `Unset` the variables to remove: `HC_TERMINAL_ID`,
+  `HC_TERMINAL_SOCKET`, `HC_SESSION`, `HC_SOCKET` and every other
+  `HC_*` variable inherited from this process, so a core started for the
+  Home never picks up the operator's own session. `Home.CLI` applies
+  both. A Home refuses the `default` session with `ErrInvalid`.
 - `Write` writes `config.toml` with mode 0600 in directories made with
   0700; `WriteTemplate` writes `templates/NAME.md` beside it.
 
