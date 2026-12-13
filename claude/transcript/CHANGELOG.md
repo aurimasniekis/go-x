@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/claude/transcript/v0.1.0...claude/transcript/v0.2.0) (2026-12-13)
+
+
+### Features
+
+* **claude/transcript:** persist usage counter state, decode leniently and fix the line cap ([#175](https://github.com/aurimasniekis/go-x/issues/175)) ([9865e65](https://github.com/aurimasniekis/go-x/commit/9865e65714b916e7ddebfe63f3bd513ee27f2aa2))
+
 ## 0.1.0 (2026-12-13)
 
 
