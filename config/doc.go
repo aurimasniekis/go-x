@@ -12,6 +12,11 @@
 // process environment over an optional .env file, [Options.Dotenv]) and
 // [Options.Flags]. [Loaded.Sources] maps every key to its [Source].
 //
+// [Options.Defaults] supplies defaults built in code (default tags fill what
+// it leaves zero). [Options.StrictEnv] turns unknown prefixed variables into
+// errors, with [Options.AllowEnv] and [Options.ExcludeEnvPrefixes] as the
+// exceptions. List values are comma-separated, trimmed, empty items dropped.
+//
 // The YAML file is decoded strictly: unknown keys, duplicate keys, values of
 // the wrong type, a second document and files above [DefaultMaxFileSize]
 // are errors. Every problem from every layer is collected into one
