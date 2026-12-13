@@ -4,3 +4,5 @@ github.com/aurimasniekis/go-x/clock v0.1.0 h1:UD5nkdijQrP+R7v0vzyZ6V4nyVNFKbyVBD
 github.com/aurimasniekis/go-x/clock v0.1.0/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
 github.com/aurimasniekis/go-x/llm/core v0.1.0 h1:fEmdgyMLmIRezX9fwLYHmBqjCx7E3215TeLlUGwQt8s=
 github.com/aurimasniekis/go-x/llm/core v0.1.0/go.mod h1:sb9ZCaQA5YioGxP96XjORY/Q10Ff2QPaGRYmhPMgI2s=
+github.com/aurimasniekis/go-x/redact v0.1.0 h1:+ddoAb5l0nXVahVnJVBdjt63WsRncr9jKO9ykDje0ls=
+github.com/aurimasniekis/go-x/redact v0.1.0/go.mod h1:UaQLXUvq9VxHb1XLLJoeP30UuUb/PVs+s/rrIaRz+yM=

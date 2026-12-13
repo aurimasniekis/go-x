@@ -18,6 +18,7 @@ import (
 	"github.com/aurimasniekis/go-x/backoff"
 	"github.com/aurimasniekis/go-x/clock"
 	"github.com/aurimasniekis/go-x/llm/core"
+	"github.com/aurimasniekis/go-x/redact"
 )
 
 const (
@@ -33,10 +34,6 @@ const (
 	maxBody = 16 << 20
 )
 
-// secret holds the API key behind a pointer so that printing or logging a
-// Client shows an address, never the key.
-type secret struct{ v string }
-
 // Client calls the Jev System One API. Create it with [New]. A Client is
 // safe for concurrent use by multiple goroutines.
 //
@@ -44,7 +41,7 @@ type secret struct{ v string }
 // it answers typed questions with probabilities, so it has its own small
 // interface. It does reuse core's errors, usage and cost types.
 type Client struct {
-	key       *secret
+	key       redact.Secret[string]
 	baseURL   string
 	model     string
 	hc        *http.Client
@@ -180,7 +177,7 @@ func New(apiKey string, opts ...Option) (*Client, error) {
 		return nil, fmt.Errorf("%w: empty API key", ErrInvalidOption)
 	}
 	c := &Client{
-		key:       &secret{v: apiKey},
+		key:       redact.NewSecret(apiKey),
 		baseURL:   DefaultBaseURL,
 		model:     DefaultModel,
 		hc:        &http.Client{},
@@ -393,7 +390,7 @@ func (c *Client) once(ctx context.Context, method, path string, body []byte) ([]
 	if err != nil {
 		return nil, &core.Error{Kind: core.ErrorKindInvalidRequest, Provider: providerName, Message: c.scrub(err.Error()), Err: err}
 	}
-	req.Header.Set("Authorization", "Bearer "+c.key.v)
+	req.Header.Set("Authorization", "Bearer "+c.key.Reveal())
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
 	if body != nil {
@@ -507,7 +504,7 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-func (c *Client) scrub(s string) string { return core.Scrub(s, c.key.v) }
+func (c *Client) scrub(s string) string { return core.Scrub(s, c.key.Reveal()) }
 
 // parseIssues reads the "detail" of an error body: a string, an object with
 // a message, or FastAPI-style validation items. It returns nil for a body
