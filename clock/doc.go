@@ -15,7 +15,7 @@
 //     [Fake.AwaitWaiters] let a test wait until the code under test is
 //     blocked on a timer, so tests need no sleeps.
 //
-// Every time these clocks return is in UTC and carries no monotonic clock
+// Every time the Now methods return is in UTC and carries no monotonic clock
 // reading, so values compare, format and persist the same way everywhere.
 //
 // # Storage

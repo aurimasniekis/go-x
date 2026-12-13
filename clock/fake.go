@@ -82,6 +82,8 @@ func (f *Fake) Set(t time.Time) {
 }
 
 // Waiters returns the number of timers from [Fake.After] that have not fired.
+// Timers whose channel the caller abandoned still count, since the fake
+// cannot tell; it only learns of a timer when it fires.
 func (f *Fake) Waiters() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

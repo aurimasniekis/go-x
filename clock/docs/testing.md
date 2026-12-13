@@ -67,8 +67,11 @@ fake.Advance(time.Minute)
 `AwaitWaiters(ctx, n)` returns once at least `n` timers are pending, or an
 error wrapping `ctx.Err()` when `ctx` ends; use `t.Context()` or a context
 with a deadline so a broken test fails instead of hanging. `Waiters()`
-reports the current count for assertions, for example that a canceled
-operation left no timer behind.
+reports how many timers have not fired yet. `Clock.After` returns only a
+channel, so a `Fake` never learns that a caller abandoned a timer (for
+example after a canceled context): such a timer still counts in `Waiters()`
+and in `AwaitWaiters(ctx, n)` until the clock reaches its deadline. Do not
+use the count to assert that a canceled operation left no timer behind.
 
 Everything on a `Fake` is safe for concurrent use, so the code under test
 and the test can share it freely. Run such tests with `-race`.
