@@ -114,6 +114,9 @@
     "mcpserver": {
       "component": "mcpserver"
     },
+    "metrics": {
+      "component": "metrics"
+    },
     "netpolicy": {
       "component": "netpolicy"
     },
