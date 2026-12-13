@@ -42,9 +42,9 @@ type Session struct {
 	stderr  *lineWriter
 	cleanup func() // removes uploads; runs once the process is gone
 
-	wmu         sync.Mutex // serializes writes to standard input
-	inputClosed bool
-	inputBroken bool // a write failed: the process stopped reading on its own
+	wsem        chan struct{} // holds a token while a write to standard input is in flight
+	inputClosed atomic.Bool
+	inputBroken atomic.Bool // a write failed: the process stopped reading on its own
 
 	reqSeq   atomic.Uint64
 	pmu      sync.Mutex
@@ -96,6 +96,7 @@ func newSession(cfg *config, oneShot bool) *Session {
 		oneShot:  oneShot,
 		stderr:   &lineWriter{fn: cfg.stderr},
 		cleanup:  func() {},
+		wsem:     make(chan struct{}, 1),
 		pending:  map[string]chan controlReply{},
 		inflight: map[string]context.CancelFunc{},
 		qwake:    make(chan struct{}),
@@ -113,7 +114,7 @@ func (s *Session) launch(ctx context.Context, cmd Command) error {
 	}
 	life, kill := context.WithCancel(context.WithoutCancel(ctx))
 	pr, pw := io.Pipe()
-	s.log.DebugContext(ctx, "headless: start", "command", cmd.String(), "env", envNames(cmd.Env), "unset", cmd.Unset)
+	s.log.DebugContext(ctx, "headless: start", "command", redactedCommand(cmd), "env", envNames(cmd.Env), "unset", cmd.Unset)
 	proc, err := start(life, s.cfg.host, procSpec{cmd: cmd, stdout: pw, stderr: s.stderr, grace: s.cfg.grace})
 	if err != nil {
 		kill()
@@ -124,6 +125,24 @@ func (s *Session) launch(ctx context.Context, cmd Command) error {
 	go s.waitProcess(pw)
 	go s.read(pr) //nolint:contextcheck // the reader lives as long as the process, not the start.
 	return nil
+}
+
+// redactedCommand returns the command line for the debug log, with the
+// values of --mcp-config and --settings replaced: they can hold tokens.
+func redactedCommand(cmd Command) string {
+	args := make([]string, len(cmd.Args))
+	copy(args, cmd.Args)
+	for i, a := range args {
+		switch {
+		case (a == "--mcp-config" || a == "--settings") && i+1 < len(args):
+			args[i+1] = "<redacted>"
+		case strings.HasPrefix(a, "--mcp-config="):
+			args[i] = "--mcp-config=<redacted>"
+		case strings.HasPrefix(a, "--settings="):
+			args[i] = "--settings=<redacted>"
+		}
+	}
+	return Command{Path: cmd.Path, Args: args}.String()
 }
 
 // envNames returns the names of NAME=value entries.
@@ -383,8 +402,11 @@ func (s *Session) Messages() iter.Seq2[Message, error] {
 // Send writes a user message. While a turn is running, the CLI queues it
 // (see Prompt.Priority). It returns the message's UUID, generated when
 // p.UUID is empty, or an error: [ErrClosed] after CloseInput or the end
-// of the session, or ctx's error. A write that the process does not read
-// blocks; ctx is checked before writing.
+// of the session, or ctx's error. ctx is checked before writing and also
+// releases a write that the process does not read. If ctx ends while the
+// write is blocked, delivery is unknown: the line may still arrive once
+// the process reads again, so do not retry blindly (a retry can send the
+// prompt twice; give the prompts a UUID and deduplicate if needed).
 func (s *Session) Send(ctx context.Context, p Prompt) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("headless: send: %w", err)
@@ -400,38 +422,59 @@ func (s *Session) Send(ctx context.Context, p Prompt) (string, error) {
 	s.turnOpen = true
 	s.resultSeen = false
 	s.smu.Unlock()
-	if err := s.write(line); err != nil {
+	if err := s.write(ctx, line); err != nil {
 		return "", err
 	}
 	return p.UUID, nil
 }
 
-// SendText sends a text prompt; see Send.
+// SendText sends a text prompt; see Send, including the unknown delivery
+// when ctx ends during a blocked write.
 func (s *Session) SendText(ctx context.Context, text string) (string, error) {
 	return s.Send(ctx, Prompt{Text: text})
 }
 
-// write writes one line to standard input.
-func (s *Session) write(line []byte) error {
-	s.wmu.Lock()
-	defer s.wmu.Unlock()
-	if s.inputClosed {
+// write writes one line to standard input. Writes are serialized, and a
+// write that the process does not read blocks only its caller: ctx, the
+// end of the process and the shutdown (which closes standard input) all
+// release it.
+func (s *Session) write(ctx context.Context, line []byte) error {
+	select {
+	case s.wsem <- struct{}{}:
+	case <-ctx.Done():
+		return fmt.Errorf("headless: write: %w", ctx.Err())
+	case <-s.exited:
 		return ErrClosed
 	}
-	if _, err := s.proc.stdin().Write(append(line, '\n')); err != nil {
-		s.inputBroken = true
-		return fmt.Errorf("%w: write: %w", ErrClosed, err)
+	if s.inputClosed.Load() {
+		<-s.wsem
+		return ErrClosed
 	}
-	return nil
+	res := make(chan error, 1)
+	go func() {
+		_, err := s.proc.stdin().Write(append(line, '\n'))
+		<-s.wsem
+		res <- err
+	}()
+	select {
+	case err := <-res:
+		if err != nil {
+			s.inputBroken.Store(true)
+			return fmt.Errorf("%w: write: %w", ErrClosed, err)
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("headless: write: %w", ctx.Err())
+	}
 }
 
 // writeJSON marshals v and writes it as a line.
-func (s *Session) writeJSON(v any) error {
+func (s *Session) writeJSON(ctx context.Context, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("headless: %w", err)
 	}
-	return s.write(data)
+	return s.write(ctx, data)
 }
 
 // CloseInput closes claude's standard input. The CLI finishes the work in
@@ -439,21 +482,31 @@ func (s *Session) writeJSON(v any) error {
 // CloseInput, Send and the control methods return [ErrClosed], and
 // callbacks can no longer be answered. It is idempotent.
 func (s *Session) CloseInput() error {
-	s.wmu.Lock()
-	defer s.wmu.Unlock()
-	if s.inputClosed {
+	if !s.inputClosed.CompareAndSwap(false, true) {
 		return nil
 	}
-	s.inputClosed = true
+	// Let a write in flight finish so the CLI never sees half a line, but
+	// not for longer than the grace period: a CLI that has stopped reading
+	// would block it forever, and closing the pipe is what releases it.
+	t := time.NewTimer(s.cfg.grace)
+	defer t.Stop()
+	select {
+	case s.wsem <- struct{}{}:
+		defer func() { <-s.wsem }()
+	case <-t.C:
+	case <-s.exited:
+	}
 	if err := s.proc.stdin().Close(); err != nil {
 		return fmt.Errorf("headless: close input: %w", err)
 	}
 	return nil
 }
 
-// Close ends the session: it closes standard input, waits the shutdown
-// grace period (WithShutdownGrace) for claude to exit, then sends SIGTERM
-// to its process group, waits again, and sends SIGKILL. It waits for every
+// Close ends the session: it closes standard input (which itself waits up
+// to one shutdown grace period, WithShutdownGrace, for a write that claude
+// does not read), waits the grace period for claude to exit, then sends
+// SIGTERM to its process group, waits again, and sends SIGKILL. A stuck
+// claude can therefore take up to about three grace periods. It waits for every
 // goroutine of the session, closes the session's own MCP handlers (see
 // [MCPSessionFactory]) and removes uploads, then returns what Wait
 // returns, except that an exit caused by Close's own signals is not an
@@ -481,10 +534,7 @@ func (s *Session) Wait() error {
 // runs.
 func (s *Session) shutdown(ctx context.Context, interrupt bool) {
 	ctx = context.WithoutCancel(ctx)
-	s.wmu.Lock()
-	broken := s.inputBroken
-	s.wmu.Unlock()
-	if broken {
+	if s.inputBroken.Load() {
 		// The process stopped reading its input before the shutdown: it is
 		// exiting on its own, so let its exit status count (it says why,
 		// for example an unknown flag) before marking the exit expected.
@@ -573,8 +623,9 @@ type InitializeResponse struct {
 // control sends a control request and waits for its answer. payload, if
 // not nil, must marshal to a JSON object; its fields join "subtype".
 func (s *Session) control(ctx context.Context, subtype string, payload any) (json.RawMessage, error) {
-	// A done ctx sends nothing: the CLI would act on a request whose
-	// caller has already been told it failed.
+	// A ctx that is already done sends nothing. If ctx ends while the write
+	// is blocked, the caller gets the error but the request may still be
+	// delivered later: delivery is unknown, like for Send.
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("headless: control request %s: %w", subtype, err)
 	}
@@ -597,7 +648,7 @@ func (s *Session) control(ctx context.Context, subtype string, payload any) (jso
 		s.pmu.Unlock()
 	}
 	s.log.DebugContext(ctx, "headless: control request", "subtype", subtype, "request_id", id)
-	err = s.writeJSON(struct {
+	err = s.writeJSON(ctx, struct {
 		Type      string          `json:"type"`
 		RequestID string          `json:"request_id"`
 		Request   json.RawMessage `json:"request"`

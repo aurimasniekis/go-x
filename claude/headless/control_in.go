@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime/debug"
 )
 
 // errUnsupportedRequest answers control requests this package does not
@@ -50,7 +51,7 @@ func (s *Session) onControlRequest(line []byte) {
 		if !live || ctx.Err() != nil {
 			return // canceled: the CLI expects no reply
 		}
-		s.reply(req.RequestID, resp, err)
+		s.reply(ctx, req.RequestID, resp, err)
 	}()
 }
 
@@ -73,20 +74,28 @@ func (s *Session) onControlCancel(line []byte) {
 }
 
 // reply sends the answer to a control request.
-func (s *Session) reply(id string, resp any, err error) {
+func (s *Session) reply(ctx context.Context, id string, resp any, err error) {
 	var body any
 	if err != nil {
 		body = map[string]any{"subtype": "error", "request_id": id, "error": err.Error()}
 	} else {
 		body = map[string]any{"subtype": "success", "request_id": id, "response": resp}
 	}
-	if werr := s.writeJSON(map[string]any{"type": "control_response", "response": body}); werr != nil {
+	if werr := s.writeJSON(ctx, map[string]any{"type": "control_response", "response": body}); werr != nil {
 		s.log.Debug("headless: control response not sent", "request_id", id, "error", werr)
 	}
 }
 
 // answer computes the response to a control request from the CLI.
-func (s *Session) answer(ctx context.Context, subtype string, raw json.RawMessage) (any, error) {
+// A panic in a callback is answered as an error, not left to crash the
+// host.
+func (s *Session) answer(ctx context.Context, subtype string, raw json.RawMessage) (resp any, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("headless: callback panicked", "subtype", subtype, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			resp, err = nil, callbackPanicError{subtype: subtype, value: r}
+		}
+	}()
 	switch subtype {
 	case "can_use_tool":
 		return s.answerPermission(ctx, raw)
@@ -96,4 +105,14 @@ func (s *Session) answer(ctx context.Context, subtype string, raw json.RawMessag
 		return s.answerMCP(ctx, raw)
 	}
 	return nil, fmt.Errorf("%w %q", errUnsupportedRequest, subtype)
+}
+
+// callbackPanicError is the error a recovered callback panic is answered with.
+type callbackPanicError struct {
+	subtype string
+	value   any
+}
+
+func (e callbackPanicError) Error() string {
+	return fmt.Sprintf("headless: %s callback panicked: %v", e.subtype, e.value)
 }
