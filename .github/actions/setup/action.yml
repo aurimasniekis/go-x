@@ -17,15 +17,15 @@ runs:
       with:
         go-version: ${{ inputs.go-version }}
         cache-dependency-path: "**/go.sum"
-        # Persistent runners already keep GOMODCACHE and GOCACHE in HOME. Restoring
-        # a tarball over them while sibling runners use them fails with tar errors.
+        # Persistent runners already keep GOMODCACHE and GOCACHE in HOME; skip
+        # restoring a tarball over them.
         cache: ${{ runner.environment != 'self-hosted' }}
     - id: bin-cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .bin
         key: >-
-          bin-${{ runner.os }}-${{ runner.arch }}-go${{ steps.go.outputs.go-version }}-${{
+          bin-${{ runner.os }}-${{ runner.arch }}-${{ inputs.targets }}-go${{ steps.go.outputs.go-version }}-${{
           hashFiles('scripts/**/go.mod', 'scripts/**/go.sum', 'scripts/**/*.go', 'scripts/**/*.tmpl') }}
     - name: Mark cached tools as current
       if: steps.bin-cache.outputs.cache-hit == 'true'
@@ -33,12 +33,12 @@ runs:
       # The cache restores old modification times; without this, make would
       # rebuild every binary because the fresh checkout looks newer.
       run: touch .bin/*
-    - name: Isolate the linter cache on persistent runners
+    - name: Use a private temporary directory on persistent runners
       if: runner.environment == 'self-hosted'
       shell: bash
-      # Runners on one machine share HOME; a private linter cache per job avoids
-      # concurrent writers. Go's own caches are safe to share and stay warm.
-      run: echo "GOLANGCI_LINT_CACHE=$RUNNER_TEMP/golangci-lint" >> "$GITHUB_ENV"
+      # Runners can share one machine and one /tmp. golangci-lint takes a
+      # machine-wide lock there and fails after 5 s when another runner holds it.
+      run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
     - name: Put the pinned tools on PATH
       shell: bash
       # gox runs pinned tools (apidiff, golangci-lint, ...) by name; make
@@ -50,4 +50,4 @@ runs:
         TARGETS: ${{ inputs.targets }}
       run: |
         # shellcheck disable=SC2086 # TARGETS is a list of make targets.
-        make $TARGETS
+        make -j"$(nproc)" $TARGETS

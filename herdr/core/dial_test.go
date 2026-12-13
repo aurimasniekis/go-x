@@ -111,7 +111,7 @@ func tcpPort(t *testing.T, l net.Listener) int {
 
 func shortTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "hc") //nolint:usetesting // t.TempDir paths are too long for a Unix socket on macOS
+	dir, err := os.MkdirTemp("/tmp", "hc") //nolint:usetesting // t.TempDir and a long $TMPDIR make Unix socket paths too long
 	if err != nil {
 		t.Fatal(err)
 	}
