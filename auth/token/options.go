@@ -38,6 +38,8 @@ type config struct {
 	audit      func(context.Context, Event)
 	ownerCheck func(context.Context, string) error
 	scopeCheck any
+	// anyChildScope is set by WithAnyChildScope.
+	anyChildScope bool
 }
 
 // WithHasher sets how tokens are digested for lookup. The default is
@@ -135,13 +137,27 @@ func WithOwnerCheck(check func(ctx context.Context, ownerID string) error) Optio
 // parent: [Manager.Issue] calls check with the parent record and the
 // requested scope and returns its error wrapped in [ErrInvalidParent].
 // Scope models differ between applications, so the manager cannot
-// decide this itself. Without a scope check, children may be issued with
-// any scope; their lifetime and CIDRs are still bounded by the parent.
+// decide this itself. Without a scope check the manager fails closed: a
+// child is only issued with a scope equal (by [reflect.DeepEqual]) to its
+// parent's, and any other scope is refused with [ErrInvalidParent]. To
+// allow children to take any scope, accept that explicitly with
+// [WithAnyChildScope].
 //
 // S must be the manager's scope type, or [NewManager] fails with
 // [ErrInvalidOption].
 func WithScopeCheck[S any](check func(ctx context.Context, parent Record[S], scope S) error) Option {
 	return func(c *config) { c.scopeCheck = check }
+}
+
+// WithAnyChildScope allows a child token to be issued with any scope,
+// even a broader one than its parent's, when no [WithScopeCheck] is set.
+// Use it only when the application decides scopes itself, for example
+// because the scope is chosen by a trusted caller and never by the holder
+// of the parent token. It has no effect when a scope check is set: the
+// check decides. Default: off, so children must keep their parent's
+// scope.
+func WithAnyChildScope() Option {
+	return func(c *config) { c.anyChildScope = true }
 }
 
 // EventType says what an [Event] reports.

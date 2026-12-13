@@ -2,7 +2,11 @@ package token_test
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/auth/token"
@@ -42,6 +46,34 @@ func TestSHA256(t *testing.T) {
 	var zero token.SHA256Hasher
 	if d, err := zero.Digest(raw1); err != nil || len(d) != 32 {
 		t.Errorf("zero SHA256Hasher: %x, %v", d, err)
+	}
+}
+
+func TestHMACHasherRedacted(t *testing.T) {
+	t.Parallel()
+	secret := bytes.Repeat([]byte{0x5a}, token.MinKeyLen)
+	h, err := token.NewHMAC("d", token.HMACKey{Version: 1, Secret: secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := token.HMACKey{Version: 1, Secret: secret}
+	var buf bytes.Buffer
+	lg := slog.New(slog.NewTextHandler(&buf, nil))
+	lg.Info("x", "h", h, "k", k)
+	bad := []string{fmt.Sprint(secret), hex.EncodeToString(secret), "Secret:["}
+	for _, out := range []string{fmt.Sprintf("%v %+v %#v %s", h, h, h, h), fmt.Sprintf("%v %+v %#v", k, k, k), buf.String()} {
+		for _, b := range bad {
+			if strings.Contains(out, b) {
+				t.Errorf("output %q leaks key material (%q)", out, b)
+			}
+		}
+	}
+}
+
+func TestHintBits(t *testing.T) {
+	t.Parallel()
+	if got := token.Hint(raw1); got != raw1[len(raw1)-token.HintLen:] {
+		t.Errorf("Hint = %q", got)
 	}
 }
 
