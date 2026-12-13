@@ -305,6 +305,87 @@ func TestGroupShutdownTimeout(t *testing.T) {
 	}
 }
 
+func TestGroupBaseContextPrecedence(t *testing.T) {
+	t.Parallel()
+	type key struct{}
+	seen := make(chan string, 1)
+	canceled := make(chan error, 1)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- fmt.Sprint(r.Context().Value(key{}))
+		<-r.Context().Done()
+		canceled <- r.Context().Err()
+	})
+	userCtx, cancelUser := context.WithCancel(context.WithValue(context.Background(), key{}, "user"))
+	defer cancelUser()
+	srv := httpserver.New(h, httpserver.Config{Addr: loopback})
+	srv.BaseContext = func(net.Listener) context.Context { return userCtx }
+	var g httpserver.Group
+	g.Add("api", srv)
+	if err := g.Listen(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancelRun := context.WithCancel(context.WithValue(t.Context(), key{}, "run"))
+	defer cancelRun()
+	done := start(runCtx, t, &g)
+
+	reqDone := make(chan struct{})
+	go func() {
+		defer close(reqDone)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+g.Addr("api").String()+"/", nil)
+		if err != nil {
+			return
+		}
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	// The server's own context wins over Run's for the same key.
+	if v := <-seen; v != "user" {
+		t.Errorf("request value = %q, want %q (the server's BaseContext wins)", v, "user")
+	}
+	// Ending the server's own context cancels the request while Run keeps going.
+	cancelUser()
+	if err := <-canceled; !errors.Is(err, context.Canceled) {
+		t.Errorf("request context error = %v, want canceled after the BaseContext ends", err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("Run returned %v after only the BaseContext ended", err)
+	default:
+	}
+	cancelRun()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	<-reqDone
+}
+
+func TestGroupListenHoldsPortUntilRun(t *testing.T) {
+	t.Parallel()
+	var g httpserver.Group
+	g.Add("api", httpserver.New(text("ok"), httpserver.Config{Addr: loopback}))
+	if err := g.Listen(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	addr := g.Addr("api").String()
+	var lc net.ListenConfig
+	if ln, err := lc.Listen(t.Context(), "tcp", addr); err == nil {
+		_ = ln.Close()
+		t.Fatal("address is free after Listen: Listen should keep it bound until Run")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := start(ctx, t, &g)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	ln, err := lc.Listen(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("address still bound after Run returned: %v", err)
+	}
+	_ = ln.Close()
+}
+
 func TestGroupComposesBaseContext(t *testing.T) {
 	t.Parallel()
 	type userKey struct{}

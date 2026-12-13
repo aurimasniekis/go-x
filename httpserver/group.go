@@ -134,6 +134,10 @@ func (g *Group) add(name string, srv *http.Server, ln net.Listener) {
 // If one address cannot be bound, Listen closes the listeners it bound in
 // this call and returns a [*ServerError] with Op [OpListen]. It returns
 // [ErrNoServers] for an empty group and [ErrStarted] after Run.
+//
+// The bound listeners stay open until Run returns. A Group has no Close, so
+// a Group whose Listen succeeded should be run: otherwise its ports stay
+// bound until nothing references the Group anymore.
 func (g *Group) Listen(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
