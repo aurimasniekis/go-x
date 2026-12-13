@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/herdr/core/v0.1.0...herdr/core/v0.2.0) (2026-12-13)
+
+
+### Features
+
+* **herdr/core:** add coretest fake core and mark repaints on Stream ([#60](https://github.com/aurimasniekis/go-x/issues/60)) ([6761a9c](https://github.com/aurimasniekis/go-x/commit/6761a9c732d25a934b0cbdce27be876e68ed4bdd))
+
+
+### Bug Fixes
+
+* **herdr/core:** require hostexec v0.2.0 and surface transport failures from the probe ([#48](https://github.com/aurimasniekis/go-x/issues/48)) ([8854233](https://github.com/aurimasniekis/go-x/commit/8854233c59e8a0a34cf82fdc8a2939db7038c66e))
+
 ## 0.1.0 (2026-12-12)
 
 

@@ -11,6 +11,11 @@
       "description": "Typed application errors with stable codes, safe messages and field errors, mapped to HTTP statuses and RFC 9457 problem+json."
     },
     {
+      "name": "audit",
+      "tier": "foundation",
+      "description": "Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite."
+    },
+    {
       "name": "auth/otp",
       "tier": "foundation",
       "description": "One-time second-factor codes: RFC 6238 TOTP with replay guard and provisioning URIs, and recovery codes matched in constant time."
@@ -26,6 +31,11 @@
       "description": "Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware."
     },
     {
+      "name": "auth/token",
+      "tier": "foundation",
+      "description": "Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens."
+    },
+    {
       "name": "backoff",
       "tier": "foundation",
       "description": "Exponential retry backoff with jitter and a cap: a delay policy for stored retry schedules and a context-aware Retry loop with permanent errors and server-requested delays."
@@ -34,6 +44,11 @@
       "name": "buildinfo",
       "tier": "foundation",
       "description": "Report a binary's name, version, commit, build date, Go version and platform from values main passes in, with the Go build info as fallback."
+    },
+    {
+      "name": "claude/dialog",
+      "tier": "foundation",
+      "description": "Recognize Claude Code's interactive dialogs in terminal screen text: classify them, and answer the known safe ones only when asked."
     },
     {
       "name": "claude/headless",
@@ -96,6 +111,11 @@
       "description": "Serve an application's own HTTP API as MCP tools with the official Go SDK: tools from OpenAPI or a registry, in-process or remote dispatch, a hardened streamable HTTP handler and stdio."
     },
     {
+      "name": "metrics",
+      "tier": "feature",
+      "description": "Prometheus metrics for HTTP services: a private registry with runtime, build and readiness metrics, HTTP middleware with bounded labels, store, job, backup and health metrics, and test helpers."
+    },
+    {
       "name": "netpolicy",
       "tier": "foundation",
       "description": "SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies."
@@ -119,6 +139,11 @@
       "name": "telegram",
       "tier": "foundation",
       "description": "Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification."
+    },
+    {
+      "name": "term/recording",
+      "tier": "foundation",
+      "description": "Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast."
     },
     {
       "name": "ulid",
