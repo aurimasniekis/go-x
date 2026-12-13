@@ -111,6 +111,11 @@
       "description": "Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces."
     },
     {
+      "name": "telegram",
+      "tier": "foundation",
+      "description": "Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification."
+    },
+    {
       "name": "ulid",
       "tier": "foundation",
       "description": "Sortable unique identifiers (ULID) and typed, prefixed IDs."

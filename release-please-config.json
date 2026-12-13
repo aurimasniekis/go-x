@@ -126,6 +126,9 @@
     "spa": {
       "component": "spa"
     },
+    "telegram": {
+      "component": "telegram"
+    },
     "ulid": {
       "component": "ulid"
     }
