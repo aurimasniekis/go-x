@@ -201,6 +201,9 @@
     "sqlmigrate": {
       "component": "sqlmigrate"
     },
+    "sshkey": {
+      "component": "sshkey"
+    },
     "telegram": {
       "component": "telegram"
     },
