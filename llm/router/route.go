@@ -31,6 +31,12 @@ func classify(err error) failure {
 		f.kind, f.known, f.executed, f.retryWait = ce.Kind, true, ce.Executed, ce.RetryAfter
 		return f
 	}
+	if errors.Is(err, ErrNoCandidates) {
+		// A nested router that tried nothing: nothing was executed, so
+		// an outer router may fail over.
+		f.kind, f.known, f.executed = core.ErrorKindUnsupported, true, false
+		return f
+	}
 	if _, ok := errors.AsType[*core.LossError](err); ok {
 		f.kind, f.known, f.executed = core.ErrorKindUnsupported, true, false
 	}
@@ -93,6 +99,7 @@ func (r *Router) route(ctx context.Context, req *core.Request, streaming bool, a
 
 	var last error
 	for i, c := range plan {
+		before := len(dec.Tried)
 		res := r.try(ctx, c, req, att, dec)
 		switch res.outcome {
 		case outcomeOK:
@@ -109,7 +116,9 @@ func (r *Router) route(ctx context.Context, req *core.Request, streaming bool, a
 		if res.failover && more {
 			next = NextFailover
 		}
-		dec.Tried[len(dec.Tried)-1].Next = next
+		if len(dec.Tried) > before {
+			dec.Tried[len(dec.Tried)-1].Next = next
+		}
 		if next == NextReturn {
 			return false, &RouteError{Decision: dec, Err: last}
 		}
@@ -117,6 +126,9 @@ func (r *Router) route(ctx context.Context, req *core.Request, streaming bool, a
 	}
 	if last != nil {
 		return false, &RouteError{Decision: dec, Err: last}
+	}
+	if coolErr == nil {
+		coolErr = r.limiterError(dec)
 	}
 	none := ErrNoCandidates
 	if coolErr != nil {
@@ -223,6 +235,30 @@ func (r *Router) try(ctx context.Context, c *Candidate, req *core.Request, att a
 	}
 }
 
+// limiterError describes a call that every candidate's limiter denied, so
+// callers and outer routers see when to try again.
+func (r *Router) limiterError(dec *Decision) *core.Error {
+	now := r.cfg.clock.Now()
+	var wait time.Duration
+	found := false
+	for _, s := range dec.Skipped {
+		if s.Reason != SkipLimiter {
+			continue
+		}
+		w := s.Until.Sub(now)
+		if s.Until.IsZero() {
+			w = 0
+		}
+		if !found || w < wait {
+			wait, found = w, true
+		}
+	}
+	if !found {
+		return nil
+	}
+	return &core.Error{Kind: core.ErrorKindRateLimited, Provider: r.cfg.name, Message: "rate limit reached", RetryAfter: max(wait, 0)}
+}
+
 func untilAfter(now time.Time, d time.Duration) time.Time {
 	if d <= 0 {
 		return time.Time{}
@@ -258,7 +294,12 @@ func (r *Router) startCooldown(ctx context.Context, name string, f failure) {
 	cp := *ce
 	cp.Executed = false
 	r.mu.Lock()
-	r.cooling[name] = cooldown{until: r.cfg.clock.Now().Add(d), err: &cp}
+	until := r.cfg.clock.Now().Add(d)
+	if old, ok := r.cooling[name]; ok && old.until.After(until) {
+		// Never shorten a running cooldown, such as a persistent one.
+		until, cp = old.until, *old.err
+	}
+	r.cooling[name] = cooldown{until: until, err: &cp}
 	r.mu.Unlock()
 	r.log(ctx, slogWarn, "llm router: candidate cooling down", "candidate", name, "for", d, "kind", f.kind)
 }
@@ -328,17 +369,23 @@ func (r *Router) order(req *core.Request, eligible []*Candidate, dec *Decision) 
 	if sel := r.cfg.selector; sel != nil {
 		vals := make([]Candidate, len(eligible))
 		byName := make(map[string]*Candidate, len(eligible))
+		seen := make(map[string]bool, len(eligible))
 		for i, c := range eligible {
 			vals[i] = *c
 			byName[c.Name] = c
 		}
 		var out []*Candidate
 		for _, v := range sel(req, vals) {
+			if seen[v.Name] {
+				dec.Notes = append(dec.Notes, fmt.Sprintf("selector returned duplicate candidate %q", v.Name))
+				continue
+			}
 			c, ok := byName[v.Name]
 			if !ok {
 				dec.Notes = append(dec.Notes, fmt.Sprintf("selector returned unknown candidate %q", v.Name))
 				continue
 			}
+			seen[v.Name] = true
 			delete(byName, v.Name)
 			out = append(out, c)
 		}

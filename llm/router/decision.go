@@ -3,6 +3,7 @@ package router
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -113,6 +114,9 @@ type RouteError struct {
 func (e *RouteError) Error() string {
 	if n := len(e.Decision.Tried); n > 1 {
 		return fmt.Sprintf("router: %s (after %d attempts)", e.Err, n)
+	}
+	if msg := e.Err.Error(); strings.HasPrefix(msg, "router: ") {
+		return msg
 	}
 	return "router: " + e.Err.Error()
 }
