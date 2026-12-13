@@ -58,10 +58,29 @@ groups it is in:
 | `"url", "https://h/cb?code=abc"` | `"url":"https://h/cb?code=[REDACTED]"` |
 
 Values under keys that are not sensitive are scanned like free text (see
-[free text and errors](text.md)): strings, the message, errors, and any
-other value through `fmt.Sprint`. A non-string value is replaced by its
-masked text only when masking changed it, so ordinary structs and numbers
-keep their JSON form.
+[free text and errors](text.md)): strings, the message and errors.
+
+Structured values are walked, key-aware, down to 8 levels:
+
+| Value | Output |
+| ----- | ------ |
+| `map[string]string{"password": "hunter2"}` | `{"password":"[REDACTED]"}` |
+| a struct with a `Password` field (or `json:"password"`) | `{"Password":"[REDACTED]"}` |
+| `[]any{map[string]any{"token": "x"}}` | `[{"token":"[REDACTED]"}]` |
+| `http.Header{"Authorization": {"Bearer ..."}}` | `{"Authorization":"[REDACTED]"}` |
+| `[]byte("password=hunter2")` | `"password=[REDACTED]"` |
+
+Only exported struct fields are visible (as to `encoding/json`). A value
+is replaced only when masking changed something, and then by plain
+`map[string]any` and `[]any` copies; otherwise it keeps its own
+encoding. Containers nested deeper than 8 levels are hidden whole.
+
+The walk never calls `String`, `Format`, `MarshalJSON` or
+`MarshalText`, only `Error` on errors. A value whose type marshals itself
+(such as `time.Time`, or your own type with a `MarshalJSON`) is left as it
+is, so make such a type a [`Secret`](https://github.com/aurimasniekis/go-x/blob/main/redact/secret.go) or a `slog.LogValuer`
+if it can hold secrets. A secret held in a type that is not a map, struct,
+slice or string is not seen.
 
 The rules behind the key matching, and how to change them, are in
 [rules and defaults](rules.md).

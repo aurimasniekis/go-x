@@ -28,13 +28,16 @@ The first rule that applies decides:
 | ---- | ------ | ------- | -------- |
 | allowed | `WithAllowedKeys` | the key or its last segment; never sensitive | none |
 | exact | `WithExactKeys` | the key or its last segment; every value hidden | `otp`, `pin`, `jwt`, `code_verifier`, `client_assertion` |
-| suffix | `WithKeySuffixes` | the key, or `_` plus the suffix at its end | `token`, `auth`, `otp`, `totp`, `pin`, `signature`, `kek`, `dek`, `recovery_code`, `recovery_codes` |
-| fragment | `WithKeys` | anywhere in the key | `password`, `passwd`, `passphrase`, `secret`, `credential`, `private_key`, `privatekey`, `api_key`, `apikey`, `access_key`, `authorization`, `cookie`, `session_id`, `sessionid`, `dsn`, `connection_string`, `database_url`, `signing_key`, `encryption_key`, `hmac_key`, `master_key`, `ssh_key` |
+| suffix | `WithKeySuffixes` | the key, or `_` plus the suffix at its end | `token`, `auth`, `otp`, `totp`, `pin`, `signature`, `kek`, `dek`, `recovery_code`, `recovery_codes`, `pwd`, `pw`, `cvv`, `ssn` |
+| fragment | `WithKeys` | anywhere in the key | `password`, `passwd`, `passphrase`, `secret`, `credential`, `private_key`, `privatekey`, `api_key`, `apikey`, `access_key`, `authorization`, `cookie`, `session_id`, `sessionid`, `dsn`, `connection_string`, `database_url`, `signing_key`, `encryption_key`, `hmac_key`, `master_key`, `ssh_key`, `auth_header`, `bearer`, `card_number`, `refresh_tokens`, `access_tokens` |
 
 Under suffix and fragment matches, numbers, booleans, durations and times
 stay visible (`token_count=3`, `password_set=true`), since such keys often
 name a property of a secret rather than the secret. Under exact matches
 every value is hidden, so numeric one-time codes and PINs never show.
+A number logged under a suffix or fragment key such as
+`slog.Int("password", 12345678)` therefore stays visible: use an exact key
+or [`Secret`](../secret.go) for secret numbers.
 
 The generic `code` is deliberately not a default: it usually means an exit
 or status code. Applications that log OAuth authorization codes add it:
