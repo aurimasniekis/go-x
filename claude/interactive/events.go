@@ -170,8 +170,10 @@ func (s *Session) Wait(ctx context.Context, until ...Phase) (State, error) {
 // WaitTurn is [Session.Wait] for the turn after one: it ignores an idle,
 // done or background state whose Turn is not above after, which is the state
 // the session was in before the turn began. Pass the Turn of the state
-// [Session.Send] returned. Blocked, error and finished states are returned
-// whatever their turn, since they need attention now. The turn counter goes
+// [Session.Send] returned. Blocked and finished states are returned
+// whatever their turn, since they need attention now; an error state counts as
+// the end of a turn, so one at or below after (the session was already in error
+// when the message went in) is ignored too. The turn counter goes
 // up when a turn ends, so WaitTurn returns the state the session settled in
 // after the message's turn; a message that starts no turn (a slash command
 // that only prints, say) never satisfies it, so bound it with a context
@@ -209,5 +211,9 @@ func (s *Session) wait(ctx context.Context, turnAware bool, after uint64, until 
 }
 
 // between reports whether a phase is one a turn leaves the session in, as
-// opposed to one that needs attention whatever the turn.
-func between(p Phase) bool { return p == PhaseIdle || p == PhaseDone || p == PhaseBackground }
+// opposed to one that needs attention whatever the turn. An error ends a turn
+// too: one the session was already in when the message went in (GateNone can
+// send into it) is stale.
+func between(p Phase) bool {
+	return p == PhaseIdle || p == PhaseDone || p == PhaseBackground || p == PhaseError
+}

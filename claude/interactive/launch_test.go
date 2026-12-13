@@ -57,15 +57,15 @@ func TestStartResume(t *testing.T) {
 	if _, err := cl.Start(t.Context(), interactive.Spec{Resume: true}); !errors.Is(err, interactive.ErrInvalid) || !errors.Is(err, core.ErrInvalid) {
 		t.Errorf("Resume without ID: %v, want ErrInvalid", err)
 	}
-	s, err := cl.Start(t.Context(), interactive.Spec{Name: "r", SessionID: "abc", Resume: true})
+	s, err := cl.Start(t.Context(), interactive.Spec{Name: "r", SessionID: "11111111-2222-4333-8444-555555555555", Resume: true})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	got, _ := fake.Terminal("r")
-	if want := []string{"claude", "--resume", "abc"}; !slices.Equal(got.Argv, want) {
+	if want := []string{"claude", "--resume", "11111111-2222-4333-8444-555555555555"}; !slices.Equal(got.Argv, want) {
 		t.Errorf("argv = %q, want %q", got.Argv, want)
 	}
-	if s.ID() != "abc" {
+	if s.ID() != "11111111-2222-4333-8444-555555555555" {
 		t.Errorf("ID = %q", s.ID())
 	}
 }
@@ -92,7 +92,7 @@ func TestStartUnsetUsesEnv(t *testing.T) {
 	fake := coretest.New(t)
 	cl := interactive.New(fake.Client(t.Context()))
 	_, err := cl.Start(t.Context(), interactive.Spec{
-		Name: "u", SessionID: "x",
+		Name: "u", SessionID: "11111111-2222-4333-8444-555555555555",
 		Launch: settings.Launch{
 			Unset: []string{"ZED", "ALPHA", "KEEP"},
 			Env:   map[string]string{"KEEP": "1"}, // set again, so not unset
@@ -102,7 +102,7 @@ func TestStartUnsetUsesEnv(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	got, _ := fake.Terminal("u")
-	want := []string{"env", "-u", "ALPHA", "-u", "ZED", "claude", "--session-id", "x"}
+	want := []string{"env", "-u", "ALPHA", "-u", "ZED", "claude", "--session-id", "11111111-2222-4333-8444-555555555555"}
 	if !slices.Equal(got.Argv, want) {
 		t.Errorf("argv = %q, want %q", got.Argv, want)
 	}
@@ -142,7 +142,7 @@ func startWithSecret(t *testing.T, shim interactive.Shim, claude string) (argv [
 	fake := coretest.New(t)
 	cl := interactive.New(fake.Client(t.Context()), interactive.WithBinary(claude), interactive.WithShim(shim))
 	if _, err := cl.Start(t.Context(), interactive.Spec{
-		Name: "s", SessionID: "sid", Prompt: "hi",
+		Name: "s", SessionID: "11111111-2222-4333-8444-555555555555", Prompt: "hi",
 		Launch: settings.Launch{
 			Env:       map[string]string{"PLAIN": "visible"},
 			SecretEnv: map[string]string{"TOKEN": secretValue},
@@ -188,7 +188,7 @@ func TestPOSIXShim(t *testing.T) { //nolint:paralleltest // startWithSecret sets
 	if err != nil {
 		t.Fatalf("shim: %v\n%s", err, out)
 	}
-	want := "secret=" + secretValue + "\nplain=\ninherited=unset\nargs=--session-id sid -- hi\n"
+	want := "secret=" + secretValue + "\nplain=\ninherited=unset\nargs=--session-id 11111111-2222-4333-8444-555555555555 -- hi\n"
 	if string(out) != want {
 		t.Errorf("claude saw:\n%q\nwant:\n%q", out, want)
 	}
@@ -227,7 +227,7 @@ func TestSelfShim(t *testing.T) { //nolint:paralleltest // startWithSecret sets 
 	if err != nil {
 		t.Fatalf("self shim: %v\n%s", err, out)
 	}
-	want := "secret=" + secretValue + "\nplain=\ninherited=unset\nargs=--session-id sid -- hi\n"
+	want := "secret=" + secretValue + "\nplain=\ninherited=unset\nargs=--session-id 11111111-2222-4333-8444-555555555555 -- hi\n"
 	if string(out) != want {
 		t.Errorf("claude saw:\n%q\nwant:\n%q", out, want)
 	}

@@ -38,7 +38,7 @@ func (s *Session) attach(ctx context.Context, cols, rows int, observe bool) (*co
 			return nil, err
 		}
 		if !t.Live() {
-			return nil, ErrFinished
+			return nil, fmt.Errorf("interactive: attach %s: %w", s.addr(), ErrFinished)
 		}
 		cols, rows = t.Cols, t.Rows
 	}

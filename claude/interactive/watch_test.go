@@ -46,19 +46,19 @@ func TestWatch(t *testing.T) {
 	}{
 		{
 			name: "classify only", screen: codeModeScreen, wantKind: dialog.Known,
-			opts: []interactive.WatchOption{interactive.WithDialogContext(dctx)},
+			opts: []interactive.WatchOption{interactive.WatchContext(dctx)},
 		},
 		{
 			name: "opted in", screen: codeModeScreen, wantKind: dialog.Known, wantKeys: []string{"down", "enter"},
-			opts: []interactive.WatchOption{interactive.WithDialogContext(dctx), interactive.WithAutoAnswer(dialog.IDCodeModeOptIn)},
+			opts: []interactive.WatchOption{interactive.WatchContext(dctx), interactive.WatchAutoAnswer(dialog.IDCodeModeOptIn)},
 		},
 		{
 			name: "other entry opted in", screen: codeModeScreen, wantKind: dialog.Known,
-			opts: []interactive.WatchOption{interactive.WithDialogContext(dctx), interactive.WithAutoAnswer(dialog.IDThemePicker)},
+			opts: []interactive.WatchOption{interactive.WatchContext(dctx), interactive.WatchAutoAnswer(dialog.IDThemePicker)},
 		},
 		{
 			name: "permission never answered", screen: permissionScreen, wantKind: dialog.Unknown,
-			opts: []interactive.WatchOption{interactive.WithDialogContext(dctx), interactive.WithAutoAnswer(dialog.IDCodeModeOptIn)},
+			opts: []interactive.WatchOption{interactive.WatchContext(dctx), interactive.WatchAutoAnswer(dialog.IDCodeModeOptIn)},
 		},
 	}
 	for _, tt := range tests {
@@ -77,7 +77,7 @@ func TestWatch(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			opts := append([]interactive.WatchOption{
-				interactive.WithWatchInterval(time1ms),
+				interactive.WatchInterval(time1ms),
 				interactive.OnDialog(func(r dialog.Result) { seen <- r }),
 			}, tt.opts...)
 			go func() { done <- r.sess.Watch(ctx, opts...) }()
@@ -115,7 +115,7 @@ func TestWatchEndsWhenFinished(t *testing.T) {
 	r := newRig(t, nil)
 	r.fake.SetScreen("agent", "> ")
 	r.fake.Finish("agent", core.TerminalEnd{Reason: core.ReasonExited})
-	if err := r.sess.Watch(t.Context(), interactive.WithWatchInterval(time1ms)); err != nil {
+	if err := r.sess.Watch(t.Context(), interactive.WatchInterval(time1ms)); err != nil {
 		t.Errorf("Watch = %v, want nil", err)
 	}
 }

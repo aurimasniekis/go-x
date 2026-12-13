@@ -119,7 +119,8 @@ func New(c *core.Client, opts ...Option) *Client {
 type Spec struct {
 	// Name is the terminal's unique name (see core.RunRequest.Name).
 	Name string
-	// Labels are terminal labels; [LabelSession] is added.
+	// Labels are terminal labels; [LabelSession] is added and always
+	// carries the session's ID, whatever Labels says.
 	Labels map[string]string
 	// Cwd is the working directory.
 	Cwd string
@@ -130,7 +131,8 @@ type Spec struct {
 	// goes to the core's run request; SecretEnv never does, it goes
 	// through the [Shim]; Unset is applied by env(1) before Claude starts.
 	Launch settings.Launch
-	// SessionID is the Claude Code session ID: a UUID. Empty starts a new
+	// SessionID is the Claude Code session ID: a UUID in its 36-character
+	// form (anything else is [ErrInvalid]). Empty starts a new
 	// session under a generated one. With Resume it is required.
 	SessionID string
 	// Resume continues the session SessionID (--resume) instead of
@@ -152,14 +154,18 @@ type Spec struct {
 // them itself. A crash between the two, or a terminal killed before the shim
 // ran, leaves them behind: see [Client.SweepSecrets].
 //
-// Errors: [ErrInvalid] for a bad Spec (a secret named like a variable the
-// shell treats specially, such as PATH, is one); host errors from writing the secrets;
+// Errors: [ErrInvalid] for a bad Spec (a SessionID that is not a UUID, a
+// secret named like a variable the shell treats specially, such as PATH, a
+// secret value with a NUL, or a relative secrets directory are some); host errors from writing the secrets;
 // a *core.Error from the core (KindNameTaken, KindSpawnFailed, ...).
 func (c *Client) Start(ctx context.Context, s Spec) (*Session, error) {
 	if c.core == nil {
 		return nil, fmt.Errorf("%w: no core client", ErrInvalid)
 	}
 	id := s.SessionID
+	if id != "" && !validSessionID(id) {
+		return nil, fmt.Errorf("%w: SessionID %q is not a UUID", ErrInvalid, id)
+	}
 	switch {
 	case s.Resume && id == "":
 		return nil, fmt.Errorf("%w: Resume needs a SessionID", ErrInvalid)
@@ -177,8 +183,11 @@ func (c *Client) Start(ctx context.Context, s Spec) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	labels := map[string]string{LabelSession: id}
-	maps.Copy(labels, s.Labels)
+	labels := maps.Clone(s.Labels)
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[LabelSession] = id
 	res, err := c.core.Run(ctx, core.RunRequest{
 		Argv: p.argv, Name: s.Name, Cwd: s.Cwd, Env: p.env, Labels: labels,
 		Parent: s.Parent, NoParent: s.NoParent, NoNotify: true,
