@@ -12,8 +12,9 @@ go get github.com/aurimasniekis/go-x/telegram@latest
 ```
 
 A minimal client for the [Telegram Bot API](https://core.telegram.org/bots/api):
-send and edit messages with inline keyboards, answer button taps, receive
-updates by long polling or webhook, and download files. Errors never
+send and edit messages with inline keyboards or forced replies, upload
+documents, photos and albums, manage forum topics and chats, answer button
+taps, receive updates by long polling or webhook, and download files. Errors never
 contain the bot token, redirects are never followed, and every failure can
 be sorted into permanent, rate-limited and worth retrying. Standard library
 only.
@@ -49,7 +50,10 @@ default:
 
 Receive updates with `GetUpdates` (long polling) or a webhook registered
 with `SetWebhook` and checked with `CheckSecretToken`; answer every
-callback query with `AnswerCallbackQuery`. `Client.Call` reaches any Bot
+callback query with `AnswerCallbackQuery`. `SendDocument`, `SendPhoto` and
+`SendMediaGroup` upload files (`UploadFile`, `FileRef`), `CreateForumTopic`
+and `IsTopicGone` handle forum topics, and `ReplyMarkup` accepts an inline
+keyboard or a `ForceReply`. `Client.Call` reaches any Bot
 API method without a typed wrapper.
 
 ## Behavior
@@ -66,11 +70,12 @@ API method without a typed wrapper.
   default (`WithMaxDownloadSize`), error descriptions are cut to 256 bytes.
 - **No hidden timeouts**: the default HTTP client has no timeout; bound
   every call with its context.
-- **Not included**: file uploads, inline mode, payments, games, and the
-  hundreds of other methods; use `Call` with your own types.
+- **Not included**: inline mode, payments, games, and the hundreds of other
+  methods; use `Call` with your own types.
 
 The guides cover [updates and webhooks](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/updates.md),
-[errors and retries](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/errors.md) and [files](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/files.md).
+[errors and retries](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/errors.md), [files](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/files.md) and
+[uploads, topics and chat management](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/uploads.md).
 
 ## Stability
 
@@ -83,4 +88,5 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/tel
 - [Updates and webhooks](updates.md)
 - [Errors and retries](errors.md)
 - [Files](files.md)
+- [Uploads, topics and chat management](uploads.md)
 - [Examples](examples.md): every runnable example, with its output

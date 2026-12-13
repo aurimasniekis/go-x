@@ -32,15 +32,15 @@ type SendMessageParams struct {
 	// or channel ID.
 	ChatID int64 `json:"chat_id"`
 	// MessageThreadID is the forum topic to post in.
-	MessageThreadID     int64                 `json:"message_thread_id,omitempty"`
-	Text                string                `json:"text"`
-	ParseMode           ParseMode             `json:"parse_mode,omitempty"`
-	Entities            []MessageEntity       `json:"entities,omitempty"`
-	LinkPreviewOptions  *LinkPreviewOptions   `json:"link_preview_options,omitempty"`
-	DisableNotification bool                  `json:"disable_notification,omitempty"`
-	ProtectContent      bool                  `json:"protect_content,omitempty"`
-	ReplyParameters     *ReplyParameters      `json:"reply_parameters,omitempty"`
-	ReplyMarkup         *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
+	MessageThreadID     int64               `json:"message_thread_id,omitempty"`
+	Text                string              `json:"text"`
+	ParseMode           ParseMode           `json:"parse_mode,omitempty"`
+	Entities            []MessageEntity     `json:"entities,omitempty"`
+	LinkPreviewOptions  *LinkPreviewOptions `json:"link_preview_options,omitempty"`
+	DisableNotification bool                `json:"disable_notification,omitempty"`
+	ProtectContent      bool                `json:"protect_content,omitempty"`
+	ReplyParameters     *ReplyParameters    `json:"reply_parameters,omitempty"`
+	ReplyMarkup         ReplyMarkup         `json:"reply_markup,omitempty"`
 }
 
 // SendMessage sends a text message and returns it as Telegram stored it.
@@ -49,6 +49,21 @@ type SendMessageParams struct {
 func (c *Client) SendMessage(ctx context.Context, p *SendMessageParams) (Message, error) {
 	if p == nil {
 		return Message{}, errNilParams("sendMessage")
+	}
+	// A typed nil pointer in the interface would encode as null; send none.
+	switch mk := p.ReplyMarkup.(type) {
+	case *InlineKeyboardMarkup:
+		if mk == nil {
+			cp := *p
+			cp.ReplyMarkup = nil
+			p = &cp
+		}
+	case *ForceReply:
+		if mk == nil {
+			cp := *p
+			cp.ReplyMarkup = nil
+			p = &cp
+		}
 	}
 	var m Message
 	err := c.call(ctx, "sendMessage", p, &m)
@@ -67,7 +82,8 @@ type EditMessageTextParams struct {
 	Entities           []MessageEntity     `json:"entities,omitempty"`
 	LinkPreviewOptions *LinkPreviewOptions `json:"link_preview_options,omitempty"`
 	// ReplyMarkup is the new inline keyboard. An empty
-	// InlineKeyboardMarkup removes the buttons.
+	// InlineKeyboardMarkup removes the buttons. A ForceReply is not
+	// accepted by Telegram on an edit.
 	ReplyMarkup *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
 }
 
@@ -79,8 +95,14 @@ func (c *Client) EditMessageText(ctx context.Context, p *EditMessageTextParams) 
 	if p == nil {
 		return Message{}, errNilParams("editMessageText")
 	}
+	return c.editCall(ctx, "editMessageText", p)
+}
+
+// editCall runs an edit method whose answer is the edited message, or true
+// for an inline message (the zero Message).
+func (c *Client) editCall(ctx context.Context, method string, p any) (Message, error) {
 	var raw json.RawMessage
-	if err := c.call(ctx, "editMessageText", p, &raw); err != nil {
+	if err := c.call(ctx, method, p, &raw); err != nil {
 		return Message{}, err
 	}
 	var m Message
@@ -88,7 +110,7 @@ func (c *Client) EditMessageText(ctx context.Context, p *EditMessageTextParams) 
 		return m, nil
 	}
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return Message{}, &Error{Method: "editMessageText", Code: http.StatusOK, Description: "cannot decode result"}
+		return Message{}, &Error{Method: method, Code: http.StatusOK, Description: "cannot decode result"}
 	}
 	return m, nil
 }
