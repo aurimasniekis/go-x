@@ -1,0 +1,41 @@
+# Service name.
+name: demo
+
+# Verbose logging.
+debug: false
+
+# Free-form labels.
+tags: []
+
+# Key/value labels.
+labels: {}
+
+# HTTP server.
+http:
+  # Address to listen on.
+  addr: :8080
+  # Longest time to read a request.
+  read_timeout: 30s
+  # Largest accepted request body.
+  max_body: 1MiB
+
+# Database.
+db:
+  # Database URL.
+  url: ""
+  # Database password.
+  # password: file:/path/to/password
+  # Connection pool size.
+  pool: 4
+
+# Proxy routes.
+routes: []
+
+# Sampling ratio.
+ratio: null
+
+# How long to keep data.
+retention: 168h
+
+# Address to bind outgoing connections to.
+bind: ""
