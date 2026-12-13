@@ -66,6 +66,11 @@
       "description": "Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns."
     },
     {
+      "name": "config",
+      "tier": "feature",
+      "description": "Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources."
+    },
+    {
       "name": "health",
       "tier": "foundation",
       "description": "Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe."
@@ -129,6 +134,11 @@
       "name": "spa",
       "tier": "foundation",
       "description": "Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces."
+    },
+    {
+      "name": "sqlitedb",
+      "tier": "feature",
+      "description": "Open SQLite the same way everywhere: WAL, pragmas, a single writer and a read-only pool, busy-retrying transactions, snapshots and a test helper."
     },
     {
       "name": "sqlmigrate",

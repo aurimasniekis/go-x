@@ -99,6 +99,9 @@
     "clock": {
       "component": "clock"
     },
+    "config": {
+      "component": "config"
+    },
     "health": {
       "component": "health"
     },
@@ -137,6 +140,9 @@
     },
     "spa": {
       "component": "spa"
+    },
+    "sqlitedb": {
+      "component": "sqlitedb"
     },
     "sqlmigrate": {
       "component": "sqlmigrate"

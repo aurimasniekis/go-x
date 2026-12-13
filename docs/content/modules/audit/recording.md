@@ -79,11 +79,14 @@ Background jobs use `audit.Actor{Kind: audit.KindSystem, ID: "<job name>"}`.
 ## Details
 
 Details carry what the other fields cannot, such as the changed fields of
-an update. They must encode as JSON. The recorder copies the map (the
-caller's map is never changed), runs the filter from `WithDetailsFilter`,
+an update. They must encode as JSON. The recorder deep-copies the map,
+including nested `map[string]any` and `[]any` values (the caller's data is
+never changed, even by a filter that edits nested values in place; other
+value types are shared), runs the filter from `WithDetailsFilter`,
 and replaces details larger than `WithMaxDetailsBytes` (8 KiB by default)
 with `{"truncated":true,"bytes":N}`, so a huge payload never fails the
-action. Never put secrets, tokens or passwords in details; a filter is a
+action; avoid those two keys in your own details, because readers cannot tell
+them from the marker. Never put secrets, tokens or passwords in details; a filter is a
 safety net, not a reason to pass them:
 
 ```go

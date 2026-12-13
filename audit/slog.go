@@ -62,7 +62,8 @@ func WithSlogMessage(msg string) SlogOption {
 //	event.action        Action
 //	event.outcome       "success" or "failure" (denied is a failure)
 //	event.reason        Reason
-//	user.id, user.name  Actor.ID, Actor.Name
+//	user.id, user.name  Actor.ID, Actor.Name (service.id, service.name
+//	                    for Kinds "service" and "system")
 //	http.request.id     Meta.RequestID
 //	client.ip           Meta.IP
 //	user_agent.original Meta.UserAgent
@@ -156,8 +157,12 @@ func ecsAttrs(e *Event) []slog.Attr {
 	}
 	attrs = appendString(attrs, "event.reason", e.Reason)
 	attrs = appendString(attrs, "audit.actor.kind", e.Actor.Kind)
-	attrs = appendString(attrs, "user.id", e.Actor.ID)
-	attrs = appendString(attrs, "user.name", e.Actor.Name)
+	actorKey := "user"
+	if e.Actor.Kind == KindService || e.Actor.Kind == KindSystem {
+		actorKey = "service"
+	}
+	attrs = appendString(attrs, actorKey+".id", e.Actor.ID)
+	attrs = appendString(attrs, actorKey+".name", e.Actor.Name)
 	attrs = appendString(attrs, "audit.target.kind", e.Target.Kind)
 	attrs = appendString(attrs, "audit.target.id", e.Target.ID)
 	attrs = appendString(attrs, "audit.target.name", e.Target.Name)

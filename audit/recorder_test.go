@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net/netip"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -217,6 +218,60 @@ func TestPrepareDoesNotChangeCallerDetails(t *testing.T) {
 	}
 }
 
+func TestDetailsCycle(t *testing.T) {
+	t.Parallel()
+	selfMap := map[string]any{}
+	selfMap["me"] = selfMap
+	selfList := []any{nil}
+	selfList[0] = selfList
+	viaList := map[string]any{}
+	viaList["l"] = []any{map[string]any{"back": viaList}}
+	shared := map[string]any{"k": "v"}
+	for name, d := range map[string]map[string]any{
+		"map in map":   selfMap,
+		"list in list": {"l": selfList},
+		"map via list": viaList,
+	} {
+		r := audit.New(nil)
+		if _, err := r.Prepare(t.Context(), audit.Event{Action: "a.b", Details: d}); !errors.Is(err, audit.ErrInvalidEvent) {
+			t.Errorf("%s: error = %v, want ErrInvalidEvent", name, err)
+		}
+	}
+	// The same map twice is not a cycle.
+	r := audit.New(nil)
+	if _, err := r.Prepare(t.Context(), audit.Event{Action: "a.b", Details: map[string]any{"a": shared, "b": shared}}); err != nil {
+		t.Errorf("shared map: %v", err)
+	}
+}
+
+func TestPrepareDoesNotChangeNestedDetails(t *testing.T) {
+	t.Parallel()
+	r := audit.New(nil, audit.WithDetailsFilter(func(_ context.Context, d map[string]any) map[string]any {
+		user, _ := d["user"].(map[string]any)
+		list, _ := d["list"].([]any)
+		inner, _ := list[1].(map[string]any)
+		user["password"], list[0], inner["k"] = "masked", "masked", "masked"
+		return d
+	}))
+	in := map[string]any{
+		"user": map[string]any{"password": "s3cr3t"},
+		"list": []any{"a", map[string]any{"k": "v"}},
+	}
+	got, err := r.Prepare(t.Context(), audit.Event{Action: "a.b", Details: in})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (map[string]any{
+		"user": map[string]any{"password": "s3cr3t"},
+		"list": []any{"a", map[string]any{"k": "v"}},
+	}); !reflect.DeepEqual(in, want) {
+		t.Errorf("caller's nested details changed to %v", in)
+	}
+	if user, _ := got.Details["user"].(map[string]any); user["password"] != "masked" {
+		t.Errorf("filter result = %v", got.Details)
+	}
+}
+
 func TestRecord(t *testing.T) {
 	t.Parallel()
 	t.Run("writes the prepared event", func(t *testing.T) {
@@ -237,6 +292,24 @@ func TestRecord(t *testing.T) {
 		}
 		if evs[0].Actor.ID != "u1" || !evs[0].Time.Equal(fixedNow()) {
 			t.Errorf("event = %+v", evs[0])
+		}
+	})
+	t.Run("canceled context still reaches the sink", func(t *testing.T) {
+		t.Parallel()
+		type key struct{}
+		var gotErr error
+		var gotVal any
+		r := audit.New(audit.SinkFunc(func(ctx context.Context, _ audit.Event) error {
+			gotErr, gotVal = ctx.Err(), ctx.Value(key{})
+			return nil
+		}))
+		ctx, cancel := context.WithCancel(context.WithValue(t.Context(), key{}, "v"))
+		cancel()
+		if err := r.Record(ctx, audit.Event{Action: "a.b", Outcome: audit.OutcomeDenied}); err != nil {
+			t.Fatal(err)
+		}
+		if gotErr != nil || gotVal != "v" {
+			t.Errorf("sink ctx: err %v, value %v", gotErr, gotVal)
 		}
 	})
 	t.Run("sink error is wrapped", func(t *testing.T) {
