@@ -2,8 +2,8 @@ package redact
 
 import (
 	"cmp"
-	"fmt"
 	"log/slog"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -446,8 +446,17 @@ func isWordByte(c byte) bool { return isUpper(c) || isLower(c) || isDigit(c) || 
 // Under keys matched by a suffix or fragment, numbers, booleans, durations
 // and times stay visible, so "token_count=3" is kept; under exact keys
 // every value is hidden. Other string values, the log message, errors and
-// other values are masked with [Redactor.Text]; a non-string value is
-// replaced by its masked text only when masking changed it. The time,
+// other values are masked with [Redactor.Text]. Maps, structs, slices,
+// arrays, pointers and []byte values are walked: an entry or field whose
+// key is sensitive is hidden (struct fields by their JSON name and Go
+// name), and strings, []byte values and errors inside are masked, down to
+// a nesting depth of 8 (deeper containers are hidden). A value is replaced
+// only when masking changed something, and then by map[string]any and
+// []any copies; otherwise it keeps its own encoding. Walking calls no
+// String, Format or Marshal method, only Error, and leaves values of types
+// that marshal themselves (json.Marshaler, encoding.TextMarshaler, such as
+// time.Time) and numbers as they are. A group attribute passed directly is
+// processed attribute by attribute, with its key as a group name. The time,
 // level and source attributes are passed through only when they hold what
 // slog itself writes there (a time, a [slog.Level], a *[slog.Source]); a user
 // attribute with one of those keys and another value is masked like any
@@ -490,18 +499,19 @@ func (r *Redactor) ReplaceAttr(groups []string, a slog.Attr) slog.Attr {
 	case slog.KindString:
 		return slog.String(a.Key, r.Text(v.String()))
 	case slog.KindAny:
-		var text string
-		switch x := v.Any().(type) {
-		case nil:
-			return a
-		case error:
-			text = x.Error()
-		default:
-			text = fmt.Sprint(x)
+		if x := v.Any(); x != nil {
+			if masked, changed := r.walkValue(c, reflect.ValueOf(x), 0); changed {
+				return slog.Any(a.Key, masked)
+			}
 		}
-		if masked := r.Text(text); masked != text {
-			return slog.String(a.Key, masked)
+	case slog.KindGroup:
+		attrs := v.Group()
+		out := make([]slog.Attr, len(attrs))
+		inner := append(slices.Clone(groups), a.Key)
+		for i, ga := range attrs {
+			out[i] = r.ReplaceAttr(inner, ga)
 		}
+		return slog.Attr{Key: a.Key, Value: slog.GroupValue(out...)}
 	default:
 	}
 	return slog.Attr{Key: a.Key, Value: v}
