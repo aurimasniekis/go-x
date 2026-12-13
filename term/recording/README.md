@@ -71,6 +71,12 @@ err = recording.ExportAsciicast(f, slices.Values(res.Records), recording.Asciica
 - **Format**: a directory of segments `seg-000001.jsonl.zst`, ...; each
   flush is one compressed frame of JSON lines with `seq`, `t` (Unix
   microseconds), `k` (kind) and kind-specific fields; output is base64.
+- **Segment suffix**: `WithSegmentSuffix(".smrec")` writes
+  `seg-000001.smrec.zst` (go-spaceman's names); readers accept `.jsonl` and
+  `.smrec` segments, also mixed in one directory.
+- **Remote segments**: `ReadSegments`, `ScanSegments` and `TailSegments`
+  read named segments through an opener; `LastSeq` returns the last
+  sequence number of one segment.
 - **Codecs**: `Zstd` (default, `.zst`), `Gzip` (`.gz`) and `None` are built
   in; readers choose by file name, so old gzip recordings keep opening. Plug
   in any other compressor with `WithCodec`. Zstd uses

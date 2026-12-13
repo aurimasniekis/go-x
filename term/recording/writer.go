@@ -113,8 +113,8 @@ type tailCut struct {
 // Open reads only the last segments that hold a record, and syncs them and
 // the directory first: records a crashed process wrote but never synced
 // are made durable before they count as stored. It returns an
-// error wrapping [ErrInvalid] for an empty dir or a codec with an unusable
-// suffix, [ErrNoCodec] for a segment it cannot read, and wrapped errors from
+// error wrapping [ErrInvalid] for an empty dir, a codec with an unusable
+// suffix or an unusable [WithSegmentSuffix], [ErrNoCodec] for a segment it cannot read, and wrapped errors from
 // the file system.
 func Open(dir string, opts ...Option) (*Writer, error) {
 	if dir == "" {
@@ -125,6 +125,9 @@ func Open(dir string, opts ...Option) (*Writer, error) {
 		if !validExt(c.Ext()) {
 			return nil, fmt.Errorf("%w: codec suffix %q", ErrInvalid, c.Ext())
 		}
+	}
+	if !validExt(cfg.infix) || cfg.infix == "" {
+		return nil, fmt.Errorf("%w: segment suffix %q", ErrInvalid, cfg.infix)
 	}
 	// Directory levels that do not exist yet, deepest first.
 	var created []string
@@ -148,7 +151,7 @@ func Open(dir string, opts ...Option) (*Writer, error) {
 		return nil, fmt.Errorf("recording: sync directory: %w", err)
 	}
 	fsys := os.DirFS(dir)
-	names, err := Segments(fsys)
+	names, err := segments(fsys, cfg.infixes())
 	if err != nil {
 		return nil, err
 	}
@@ -156,11 +159,11 @@ func Open(dir string, opts ...Option) (*Writer, error) {
 		if fi, err := fs.Stat(fsys, name); err == nil {
 			w.total += fi.Size()
 		}
-		if n, _, _ := SegmentIndex(name); n > w.segIndex {
+		if n, _, _ := parseSegment(name, cfg.infixes()); n > w.segIndex {
 			w.segIndex = n
 		}
 	}
-	last, truncated, ok, err := lastRecord(fsys, names, cfg.codecs(), func(name string) error {
+	last, truncated, ok, err := lastRecord(fsOpener(fsys), names, cfg.codecs(), cfg.infixes(), func(name string) error {
 		if err := cfg.sync(filepath.Join(dir, name), false); err != nil {
 			return fmt.Errorf("recording: sync segment: %w", err)
 		}
@@ -584,7 +587,7 @@ func (w *Writer) rotateLocked(now time.Time) error {
 }
 
 func (w *Writer) segmentPath(n int) string {
-	return filepath.Join(w.dir, segmentName(n, w.cfg.codec.Ext()))
+	return filepath.Join(w.dir, segmentName(n, w.cfg.infix, w.cfg.codec.Ext()))
 }
 
 func (w *Writer) dropUnsyncedLocked() error {
