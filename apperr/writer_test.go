@@ -184,6 +184,37 @@ func TestWriteProblem(t *testing.T) {
 	}
 }
 
+func TestProblemWriterStatusOutOfRange(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []int{200, 302, 399, 600, -1} {
+		var logs bytes.Buffer
+		pw := apperr.ProblemWriter{
+			Status: func(apperr.Code) int { return status },
+			Logger: slog.New(slog.NewJSONHandler(&logs, nil)),
+		}
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", nil)
+		if err := pw.Write(rec, r, errors.New("secret db err")); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != 500 {
+			t.Errorf("status %d: response code = %d, want 500", status, rec.Code)
+		}
+		var p apperr.Problem
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Status != 500 || p.Title != "Internal Server Error" {
+			t.Errorf("status %d: problem = %d %q", status, p.Status, p.Title)
+		}
+		out := logs.String()
+		if !strings.Contains(out, "outside 400-599") || !strings.Contains(out, "request failed") {
+			t.Errorf("status %d: log missing records: %s", status, out)
+		}
+	}
+}
+
 func TestProblemWriterLogs(t *testing.T) {
 	t.Parallel()
 

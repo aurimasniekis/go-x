@@ -120,6 +120,9 @@ func (p Problem) MarshalJSON() ([]byte, error) {
 // replacing every field except RetryAfter, which is not part of the body.
 // It fails when data is not a JSON object.
 func (p *Problem) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil // like encoding/json, null is a no-op
+	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("apperr: decode problem: %w", err)

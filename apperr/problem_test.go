@@ -91,7 +91,7 @@ func TestProblemUnmarshal(t *testing.T) {
 	}{
 		{"not an object", `[1]`, apperr.Problem{}, true},
 		{"invalid", `{`, apperr.Problem{}, true},
-		{"null", `null`, apperr.Problem{}, false},
+		{"null is a no-op", `null`, apperr.Problem{Detail: "stale"}, false},
 		{
 			"full",
 			`{"type":"https://example.com/e#conflict","title":"Conflict","status":409,"detail":"taken","instance":"/x","code":"conflict","errors":[{"field":"name","message":"taken"}],"hint":"rename","n":2}`,
@@ -127,6 +127,18 @@ func TestProblemUnmarshal(t *testing.T) {
 				t.Errorf("Unmarshal =\n%#v\nwant\n%#v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestProblemUnmarshalNullKeepsValue(t *testing.T) {
+	t.Parallel()
+
+	p := apperr.Problem{Title: "kept", Status: 404}
+	if err := json.Unmarshal([]byte(" null "), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Title != "kept" || p.Status != 404 {
+		t.Errorf("null changed the problem: %+v", p)
 	}
 }
 

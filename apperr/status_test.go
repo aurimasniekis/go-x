@@ -84,6 +84,24 @@ func TestCodeForStatus(t *testing.T) {
 
 // TestStatusRoundTrip checks that every built-in code survives a trip to
 // its status and back, except the codes that share a status.
+// TestStatusOwnCodes documents that a custom code equal to a 4xx reason
+// phrase in snake case maps to that status.
+func TestStatusOwnCodes(t *testing.T) {
+	t.Parallel()
+
+	for code, want := range map[apperr.Code]int{"gone": 410, "locked": 423, "payment_required": 402, "reauth_required": 400} {
+		if got := apperr.HTTPStatus(code); got != want {
+			t.Errorf("HTTPStatus(%q) = %d, want %d", code, got, want)
+		}
+	}
+	if got := apperr.HTTPStatus(apperr.CodeForStatus(400)); got != 422 {
+		t.Errorf("400 comes back as %d, want 422 as documented", got)
+	}
+	if got := apperr.HTTPStatus(apperr.CodeForStatus(502)); got != 500 {
+		t.Errorf("502 comes back as %d, want 500 as documented", got)
+	}
+}
+
 func TestStatusRoundTrip(t *testing.T) {
 	t.Parallel()
 

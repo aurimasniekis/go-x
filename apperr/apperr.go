@@ -86,7 +86,9 @@ func New(code Code, format string, args ...any) *Error {
 // Wrap returns an [*Error] with the given code and message that wraps err.
 // The message is shown to clients; err is not, but stays reachable through
 // [errors.Is] and [errors.As]. A nil err gives an Error without a cause, so
-// check err before calling Wrap.
+// check err before calling Wrap. Because the message reaches clients, never
+// put the cause in it (no "query failed: %v" with err), least of all for
+// [CodeInternal] and other 5xx codes: leave the detail to err.
 func Wrap(code Code, err error, format string, args ...any) *Error {
 	return &Error{Code: code, Message: fmt.Sprintf(format, args...), Err: err}
 }
@@ -151,7 +153,9 @@ func CodeOf(err error) Code {
 //
 // It walks the tree of wrapped errors depth first, covering both
 // Unwrap() error and Unwrap() []error, and skips *Error values with an empty
-// code, so a coded error in a later branch of a join is still found.
+// code, so a coded error in a later branch of a join is still found. Only
+// Unwrap methods are followed: a custom As(any) bool method that
+// [errors.As] would honor is invisible here, so [CodeOf] does not see it.
 func find(err error) *Error {
 	switch x := err.(type) { //nolint:errorlint // this walks the whole tree itself, so it must look at each node as is.
 	case nil:
