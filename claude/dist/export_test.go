@@ -5,6 +5,9 @@ import (
 	"net/url"
 )
 
+// PlatformFor exposes the platform mapping with an alternative root for the musl check.
+func PlatformFor(goos, goarch, root string) (string, error) { return platformFor(goos, goarch, root) }
+
 // Hashes returns how many full binary hashes the manager made.
 func (m *Manager) Hashes() int64 { return m.hashes.Load() }
 
