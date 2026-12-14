@@ -61,7 +61,9 @@ func (c Client) Transcribe(ctx context.Context, p audio.PCM) (speech.Transcript,
 		} `json:"results"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponse)).Decode(&out); err != nil {
-		return speech.Transcript{}, fmt.Errorf("deepgram: decode response: %w", cfg.scrubErr(err))
+		pe := cfg.providerErr(resp.StatusCode, "decode", "undecodable response: "+cfg.scrubErr(err).Error())
+		pe.Err = speech.ErrUnavailable
+		return speech.Transcript{}, fmt.Errorf("deepgram: decode response: %w", pe)
 	}
 	cfg.report("seconds", p.Duration().Seconds())
 	var tr speech.Transcript

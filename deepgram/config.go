@@ -144,10 +144,13 @@ func WithClock(clk clock.Clock) Option { return func(c *config) { c.clk = clk } 
 // idle socket after 10 seconds). Default [DefaultKeepAlive].
 func WithKeepAlive(d time.Duration) Option { return func(c *config) { c.keepAlive = d } }
 
-// WithFlushTimeout sets how long a recognition stream waits after CloseSend
-// for the server to finish: the closing Metadata message. When it passes,
-// Events ends with a [*speech.ProviderError] wrapping [speech.ErrUnavailable]
-// (the end of the transcript may be missing). Default [DefaultFlushTimeout].
+// WithFlushTimeout sets how long the server may stay silent after CloseSend
+// before a recognition stream gives up waiting for the closing Metadata
+// message. Every server message restarts the timer, so a server still working
+// through the audio is not cut off. When it passes, the segments already
+// finalized are delivered and Events ends with a [*speech.ProviderError]
+// wrapping [speech.ErrUnavailable] (the end of the transcript may be
+// missing). Default [DefaultFlushTimeout].
 func WithFlushTimeout(d time.Duration) Option { return func(c *config) { c.flush = d } }
 
 // New returns a Client that authenticates with apiKey. It fails with an error

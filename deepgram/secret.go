@@ -3,6 +3,7 @@ package deepgram
 import (
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 )
 
@@ -28,7 +29,12 @@ func (c Client) LogValue() slog.Value {
 	if c.c == nil {
 		return slog.GroupValue(slog.String("name", Name))
 	}
-	return slog.GroupValue(slog.String("name", Name), slog.String("base_url", c.c.baseURL))
+	base := c.c.baseURL
+	if u, err := url.Parse(base); err == nil {
+		u.User = nil // no userinfo, in case a proxy URL carries it
+		base = u.String()
+	}
+	return slog.GroupValue(slog.String("name", Name), slog.String("base_url", base))
 }
 
 // scrub removes the API key from s.

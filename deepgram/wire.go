@@ -83,5 +83,7 @@ func words(in []wireWord) []speech.Word {
 
 func seconds(v float64) time.Duration { return time.Duration(v * float64(time.Second)) }
 
-// join glues transcript segments with single spaces.
+// join glues transcript segments with single spaces. Languages written
+// without spaces (Japanese, Chinese) therefore get a space between segments;
+// within a segment the server's own text is kept as is.
 func join(segs []string) string { return strings.Join(segs, " ") }

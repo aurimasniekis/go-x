@@ -10,8 +10,8 @@
 //
 //   - [Client.Recognize]: a live session with interim and final transcripts,
 //     speech-start events for barge-in, KeepAlive messages while the audio is
-//     idle and a deterministic end (Finalize, CloseStream and the server's
-//     closing Metadata). Put it behind [speech.NewResilient] for retries and
+//     idle and a clean end (Finalize, CloseStream and the server's
+//     closing Metadata, with a silence timeout as the safety net). Put it behind [speech.NewResilient] for retries and
 //     a fallback provider.
 //   - [Client.Transcribe]: a whole recording as one request, with word timing.
 //     [speech.NewSegmented] with a voice activity detector turns it into a

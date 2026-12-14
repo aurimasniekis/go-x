@@ -1,7 +1,7 @@
 ---
 title: Recognition
 weight: 10
-summary: "Live Deepgram sessions: audio, partial and final events, utterance ends, KeepAlive, the deterministic end and batch transcription."
+summary: "Live Deepgram sessions: audio, partial and final events, utterance ends, KeepAlive, the end of a stream and batch transcription."
 ---
 
 `Recognize` opens a live session on `/v1/listen` and returns once it is
@@ -55,10 +55,18 @@ action.
 everything still being processed) and a `CloseStream` message. The server
 answers with the remaining results, a `Metadata` message and a normal close;
 `Events` delivers an utterance that was still open as a final and ends at
-that point. The end is deterministic: there is no quiet period to guess. If
-the server has not finished within `WithFlushTimeout` (ten seconds by
-default), `Events` yields a `*speech.ProviderError` wrapping
-`speech.ErrUnavailable`: the end of the transcript may be missing.
+that point. If the server stays silent for `WithFlushTimeout` (ten seconds
+by default; every server message restarts it), the segments it had already
+finalized are delivered as a final and `Events` then yields a
+`*speech.ProviderError` wrapping `speech.ErrUnavailable`: the end of the
+transcript may be missing. A whole recording written faster than real time
+(a voice note) belongs in `Transcribe`, not in a stream.
+
+Canceling the context of one `Write` or `CloseSend` fails that call with
+the context's error and leaves the session alive; the call may block until
+the socket accepts the data, and `Close` unblocks it. Text in languages
+written without spaces (Japanese, Chinese) gets a space between the
+segments of one utterance.
 `CloseSend` with no audio written ends the stream at once.
 
 When the server ends a session by itself (a normal close without

@@ -14,7 +14,7 @@ go get github.com/aurimasniekis/go-x/deepgram@latest
 Deepgram provider for [speech](https://github.com/aurimasniekis/go-x/blob/main/deepgram/../speech/README.md): it implements the `speech` interfaces (`Recognizer`, `Transcriber`) over WebSocket and HTTP, in pure Go (no cgo).
 
 - **Live recognition** over `wss://api.deepgram.com/v1/listen` (`nova-3` by default): interim results become partials, an utterance ends with `speech_final` or `UtteranceEnd` and becomes a final with word timing, `SpeechStarted` is reported for barge-in.
-- **Deterministic end**: `CloseSend` sends the rest of the audio, `Finalize` and `CloseStream`, and the stream ends with the server's `Metadata` message, so no final transcript is lost. `KeepAlive` messages hold a quiet socket open.
+- **Clean end**: `CloseSend` sends the rest of the audio, `Finalize` and `CloseStream`, and the stream ends with the server's `Metadata` message. If the server goes quiet for the flush timeout, the segments it had finalized are still delivered before the error. `KeepAlive` messages hold a quiet socket open.
 - **Batch transcription** with `POST /v1/listen` (WAV upload), which also makes streaming possible with `speech.NewSegmented` and a voice activity detector.
 - **Usage** in seconds, a redacted API key, no redirects, and errors that map onto the `speech` vocabulary so `speech.Resilient` retries and falls back correctly.
 

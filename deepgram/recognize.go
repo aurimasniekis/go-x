@@ -40,14 +40,19 @@ import (
 // CloseSend sends the rest of the audio and then the Finalize and
 // CloseStream messages. The server answers with the remaining transcripts, a
 // final Metadata message and a normal close: Events ends at that point, so
-// the end is deterministic and no final transcript is lost. If it does not
-// come within [WithFlushTimeout], Events yields a [*speech.ProviderError]
-// wrapping [speech.ErrUnavailable]. When the server ends a session by
+// the end is clean and the transcripts the server produces are delivered.
+// If the server goes quiet for [WithFlushTimeout] after CloseSend (any
+// message restarts that timer), the segments it had already finalized are
+// delivered as a [speech.Final] and Events then yields a
+// [*speech.ProviderError] wrapping [speech.ErrUnavailable]. Whole recordings
+// belong in Transcribe, not in a stream written faster than real time. When the server ends a session by
 // itself (a normal close without CloseSend, or the 10 second idle timeout),
 // Events yields a [*speech.ProviderError] wrapping [speech.ErrSessionEnded],
 // which [speech.Resilient] handles by reconnecting; it is not a failure of
-// the provider. Canceling ctx ends the stream and Events yields the context
-// error.
+// the provider. Canceling the ctx of Recognize ends the stream and Events yields the
+// context error. Canceling the ctx of a single Write or CloseSend fails that
+// call with the context's error and leaves the session alive; the call may
+// block until the socket accepts the data, and Close unblocks it.
 func (c Client) Recognize(ctx context.Context) (speech.RecognitionStream, error) {
 	cfg := c.c
 	if cfg == nil {
@@ -82,6 +87,7 @@ func (c Client) Recognize(ctx context.Context) (speech.RecognitionStream, error)
 	cfg.debug("recognition connected", "model", cfg.model, "rate", cfg.rate)
 	s := &recStream{
 		cfg:       cfg,
+		sctx:      sctx,
 		stop:      sctx.Done(),
 		cancel:    cancel,
 		conn:      conn,
@@ -96,6 +102,7 @@ func (c Client) Recognize(ctx context.Context) (speech.RecognitionStream, error)
 
 type recStream struct {
 	cfg    *config
+	sctx   context.Context //nolint:containedctx // the session's own context: socket writes use it, never a caller's
 	stop   <-chan struct{} // closed when the stream is over
 	cancel context.CancelFunc
 	conn   *websocket.Conn
@@ -111,6 +118,8 @@ type recStream struct {
 	sendClose bool
 	err       error // terminal error
 	lastWrite time.Time
+	lastRecv  time.Time // the last server message, or CloseSend, whichever is later
+	timedOut  bool      // the flush timeout fired
 
 	// The utterance being assembled; used by the reader goroutine only.
 	segs  []string
@@ -131,21 +140,37 @@ func (s *recStream) state() error {
 	return nil
 }
 
-// write sends one frame; text frames carry the JSON control messages.
-func (s *recStream) write(ctx context.Context, typ websocket.MessageType, data []byte) error {
+// write sends one frame; text frames carry the JSON control messages. A
+// canceled ctx is reported before anything is sent. The socket write itself
+// runs on the session's context: the websocket library closes the whole
+// connection when the context of a write ends, which would turn one
+// canceled call into a dead session. keepAlive writes are dropped once
+// CloseSend has begun, so no KeepAlive follows CloseStream.
+func (s *recStream) write(ctx context.Context, typ websocket.MessageType, data []byte, keepAlive bool) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	if err := s.conn.Write(ctx, typ, data); err != nil {
+	s.mu.Lock()
+	closed, terr, closing := s.closed, s.err, s.sendClose
+	s.mu.Unlock()
+	switch {
+	case keepAlive && (closed || closing):
+		return nil
+	case closed:
+		return speech.ErrClosed
+	case terr != nil:
+		return terr
+	case ctx.Err() != nil:
+		return fmt.Errorf("deepgram: write: %w", ctx.Err())
+	}
+	if err := s.conn.Write(s.sctx, typ, data); err != nil { //nolint:contextcheck // deliberately not the caller's ctx
 		s.mu.Lock()
-		closed, terr := s.closed, s.err
+		closed, terr = s.closed, s.err
 		s.mu.Unlock()
 		switch {
 		case closed:
 			return speech.ErrClosed
 		case terr != nil:
 			return terr
-		case ctx.Err() != nil:
-			return fmt.Errorf("deepgram: write: %w", ctx.Err())
 		}
 		return s.cfg.closeErr(err)
 	}
@@ -156,11 +181,17 @@ func (s *recStream) write(ctx context.Context, typ websocket.MessageType, data [
 }
 
 func (s *recStream) sendAudio(ctx context.Context, samples []int16) error {
-	return s.write(ctx, websocket.MessageBinary, audio.PCM{Rate: s.cfg.rate, Samples: samples}.Bytes())
+	err := s.write(ctx, websocket.MessageBinary, audio.PCM{Rate: s.cfg.rate, Samples: samples}.Bytes(), false)
+	if err == nil {
+		// Usage is reported per frame sent, so a Write that fails midway
+		// still accounts for the audio that went out.
+		s.cfg.report("seconds", float64(len(samples))/float64(s.cfg.rate))
+	}
+	return err
 }
 
 func (s *recStream) control(ctx context.Context, typ string) error {
-	return s.write(ctx, websocket.MessageText, []byte(`{"type":"`+typ+`"}`))
+	return s.write(ctx, websocket.MessageText, []byte(`{"type":"`+typ+`"}`), typ == "KeepAlive")
 }
 
 // Write converts p to the stream's rate and sends it; it blocks until the
@@ -175,7 +206,6 @@ func (s *recStream) Write(ctx context.Context, p audio.PCM) error {
 		}
 		s.sent = true
 	}
-	s.cfg.report("seconds", p.Duration().Seconds())
 	return nil
 }
 
@@ -191,9 +221,13 @@ func (s *recStream) CloseSend(ctx context.Context) error {
 	if err := s.state(); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("deepgram: close send: %w", err) // nothing has changed: CloseSend can be called again
+	}
 	rest := s.chunker.Rest()
 	s.mu.Lock()
 	s.sendClose = true
+	s.lastRecv = s.cfg.clk.Now()
 	s.mu.Unlock()
 	if !s.sent && len(rest) == 0 {
 		// Nothing was said: there is nothing to flush.
@@ -215,17 +249,29 @@ func (s *recStream) CloseSend(ctx context.Context) error {
 	return nil
 }
 
-// flushWatch fails the stream when the server has not finished within the
-// flush timeout after CloseSend.
+// flushWatch ends the stream when the server has been silent for the flush
+// timeout after CloseSend. Any server message moves the deadline, so a server
+// that is still working through the audio is not cut off. It only flags the
+// timeout and tears the socket down; the reader then delivers the held-back
+// segments and fails the stream (see readEnded).
 func (s *recStream) flushWatch() {
-	select {
-	case <-s.stop:
-	case <-s.cfg.clk.After(s.cfg.flush):
-		s.cfg.debug("flush timeout")
-		pe := s.cfg.providerErr(0, "flush_timeout", "no closing message before the flush timeout; the end of the transcript may be missing")
-		pe.Err = speech.ErrUnavailable
-		s.fail(pe)
-		s.shutdown()
+	for {
+		s.mu.Lock()
+		wait := s.cfg.flush - s.cfg.clk.Now().Sub(s.lastRecv)
+		if wait <= 0 {
+			s.timedOut = true
+		}
+		s.mu.Unlock()
+		if wait <= 0 {
+			s.cfg.debug("flush timeout")
+			s.shutdown()
+			return
+		}
+		select {
+		case <-s.stop:
+			return
+		case <-s.cfg.clk.After(wait):
+		}
 	}
 }
 
@@ -319,6 +365,9 @@ func (s *recStream) read(ctx context.Context) {
 			s.readEnded(ctx, err)
 			return
 		}
+		s.mu.Lock()
+		s.lastRecv = s.cfg.clk.Now()
+		s.mu.Unlock()
 		if typ != websocket.MessageText {
 			continue
 		}
@@ -408,15 +457,20 @@ func (s *recStream) flush() {
 		return
 	}
 	s.q.push(speech.Event{Kind: speech.Final, Text: join(s.segs), Words: s.words, Language: s.language()})
-	s.segs, s.words = nil, nil
+	s.segs, s.words, s.lang = nil, nil, ""
 }
 
 // readEnded handles a failed socket read.
 func (s *recStream) readEnded(ctx context.Context, err error) {
 	s.mu.Lock()
-	closed, flushing := s.closed, s.sendClose
+	closed, flushing, timedOut := s.closed, s.sendClose, s.timedOut
 	s.mu.Unlock()
 	switch {
+	case timedOut:
+		s.flush() // what the server already finalized is not lost
+		pe := s.cfg.providerErr(0, "flush_timeout", "the server went quiet before its closing message; the end of the transcript may be missing")
+		pe.Err = speech.ErrUnavailable
+		s.fail(pe)
 	case closed:
 		s.q.close(nil)
 	case ctx.Err() != nil:
