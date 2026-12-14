@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/herdr/core/v0.2.1...herdr/core/v0.3.0) (2026-12-14)
+
+
+### Features
+
+* **herdr/core:** isolated-home policy and documented stream overflow ([#271](https://github.com/aurimasniekis/go-x/issues/271)) ([c20e004](https://github.com/aurimasniekis/go-x/commit/c20e004322bd2382384739891152b2c233a3cfad))
+
 ## [0.2.1](https://github.com/aurimasniekis/go-x/compare/herdr/core/v0.2.0...herdr/core/v0.2.1) (2026-12-13)
 
 
