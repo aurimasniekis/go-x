@@ -5,6 +5,7 @@ package core_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -143,6 +144,7 @@ func TestIntegration(t *testing.T) {
 	t.Run("send read keys interrupt", func(t *testing.T) { itInteractive(t, it) })
 	t.Run("attach", func(t *testing.T) { itAttach(t, it) })
 	t.Run("events", func(t *testing.T) { itEvents(t, it) })
+	t.Run("secret env", func(t *testing.T) { itSecretEnv(t, it) })
 	t.Run("put exec files", func(t *testing.T) { itFiles(t, it) })
 	t.Run("docs", func(t *testing.T) { itDocs(t, it) })
 	t.Run("templates", func(t *testing.T) { itTemplates(t, it) })
@@ -501,4 +503,117 @@ func itDialCommand(t *testing.T, it *itest) {
 	if !errors.Is(err, core.ErrNotRunning) {
 		t.Fatalf("no autostart, no core: %v", err)
 	}
+}
+
+// itSecretEnv checks the claim of RunRequest.SecretEnv against the real
+// core: the value reaches the program, and neither it nor its base64 is
+// in the session directory, in Get, List or events, or in an error, and
+// no staged file is left.
+func itSecretEnv(t *testing.T, it *itest) {
+	t.Helper()
+	c := it.dial(t)
+	ctx := ictx(t)
+	const secret = "s3cr3t-itest-\"quoted\"-$HOME-" + "0123456789abcdef" //nolint:gosec // test value
+	labels := map[string]string{"itest": "secret"}
+	sub, err := c.Subscribe(ctx, core.SubscribeRequest{Labels: labels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sub.Close() }()
+
+	// The program writes the value outside the session directory.
+	out := filepath.Join(t.TempDir(), "seen")
+	r, err := c.Run(ctx, core.RunRequest{
+		Argv:      []string{"sh", "-c", "printf %s \"$ITEST_SECRET\" > \"$1\"", "sh", out},
+		Cwd:       it.dir,
+		Labels:    labels,
+		SecretEnv: map[string]string{"ITEST_SECRET": secret},
+		Wait:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(out); err != nil || string(got) != secret {
+		t.Fatalf("program saw %q, %v", got, err)
+	}
+
+	var kept [][]byte
+	add := func(v any) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, b)
+	}
+	add(r)
+	got, err := c.Get(ctx, r.Address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(got)
+	list, err := c.List(ctx, core.ListRequest{All: true, Labels: labels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(list)
+	add(sub.Snapshot())
+	for ev, err := range sub.All(ctx) {
+		if err != nil {
+			t.Fatalf("events: %v", err)
+		}
+		add(ev)
+		if ev.Type == core.EventFinished && ev.Terminal == r.Address {
+			break
+		}
+	}
+	// An error from a bad request must not echo values either.
+	_, badErr := c.Run(ctx, core.RunRequest{Argv: []string{"x"}, Line: "y", SecretEnv: map[string]string{"ITEST_SECRET": secret}})
+	_, pathErr := c.Run(ctx, core.RunRequest{Argv: []string{"x"}, SecretEnv: map[string]string{"PATH": secret}})
+	if !errors.Is(badErr, core.ErrInvalid) || !errors.Is(pathErr, core.ErrInvalid) {
+		t.Fatalf("errors: %v, %v", badErr, pathErr)
+	}
+	kept = append(kept, []byte(badErr.Error()), []byte(pathErr.Error()))
+
+	needles := []string{secret, base64.StdEncoding.EncodeToString([]byte(secret)), "s3cr3t-itest"}
+	for _, k := range kept {
+		for _, n := range needles {
+			if bytes.Contains(k, []byte(n)) {
+				t.Fatalf("%q found in %s", n, k)
+			}
+		}
+	}
+	err = filepath.WalkDir(it.dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Type()&os.ModeSocket != 0 {
+			return nil //nolint:nilerr // best effort: sockets and vanishing files hold no state
+		}
+		b, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return nil //nolint:nilerr // best effort
+		}
+		for _, n := range needles {
+			if bytes.Contains(b, []byte(n)) {
+				t.Errorf("%q found in the session file %s", n, p)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The staged file is gone: its path is in the recorded line.
+	line := strings.Join(got.Argv, " ")
+	i := strings.Index(line, "herdr-secret.")
+	if i < 0 {
+		t.Fatalf("no staging path in the recorded line %q", line)
+	}
+	staged := line[strings.LastIndex(line[:i], "'")+1:]
+	staged = staged[:strings.Index(staged, "/env")+len("/env")]
+	if _, err := os.Stat(staged); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged file %s: %v", staged, err)
+	}
+	if _, err := os.Stat(filepath.Dir(staged)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staging folder not removed: %v", err)
+	}
+	_ = c.Remove(ctx, r.Address)
 }

@@ -67,15 +67,38 @@ r, err := c.Run(ctx, core.RunRequest{
 `Run` writes the values to a mode 0600 file in a private folder on the
 machine the terminal runs on, using `Exec` (so the values travel as
 stdin of a one-off command, not as `Run` parameters), and starts the
-program through a shell line that loads the file, deletes it and then
-`exec`s `Argv` (or runs `Line`). The terminal's recorded line names
-the file but holds no value, so the values are not in the core's state,
-in `List` and `Get` results, in events, or in this package's logs. If
-`Run` fails, the file is removed.
+program through a shell line that opens the file, deletes it, and only
+then loads it and `exec`s `Argv` (or runs `Line`). The file is gone
+before the values take effect, so no value can stop the deletion.
+
+What this does and does not promise:
+
+- With herdr-core 0.1.x at its default log level, the values are not in
+  the core's state directory, in `List` and `Get` results, in events, or
+  in this package's logs. That is the core's behavior: a core that logs
+  `Exec` input at a debug level would keep them. It is not verified for
+  `On` (remote machines), where the input also passes over the machine
+  link.
+- `Terminal.Argv` and `RunResult.Argv` show the wrapper line
+  (`["sh", "-c", "exec 3<'/tmp/herdr-secret.X/env' ..."]`), not your
+  `Argv`. Code that matches the program name in `Argv` must not rely on
+  it with `SecretEnv`.
+- If `Run` fails, or `ctx` ends after staging, the file is removed. The
+  staging step itself ignores the cancellation of `ctx` (it is bounded
+  to 30 seconds), so a cancel never leaves a half-made file. If the
+  client process dies, or the core is unreachable, between staging and
+  start, the file stays in `$TMPDIR` (mode 0600, private folder) until
+  the next `SecretEnv` run on that machine removes `herdr-secret.*`
+  folders older than an hour.
+- If `Run` returns an error after the core already started the terminal
+  (a transport error), the cleanup can race the launcher: the program
+  may not start, or may start although `Run` reported an error.
 
 - Names must be valid shell variable names and must not also be in
-  `Env`; `Argv` and `Line` together are `ErrInvalid`.
-- It needs a POSIX shell, `mktemp` and `rm` on the machine, and the
+  `Env`. Names that change the shell that loads the file (`PATH`, `IFS`,
+  `ENV`, `BASH_ENV`, `SHELL`, `PS4`, `CDPATH`, `PWD`, `UID`, and similar)
+  are `ErrInvalid`, as are `Argv` and `Line` together.
+- It needs a POSIX shell, `mktemp`, `find` and `rm` on the machine, and the
   core's `Exec`.
 - A template name in `Argv` does not work: the line replaces `Argv`.
 - The program still has the values: if it prints or logs its

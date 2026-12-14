@@ -33,15 +33,26 @@ type RunRequest struct {
 	// stages it in a mode 0600 file in a private folder on the machine
 	// the terminal runs on (through Exec, so the values travel as Exec
 	// input, not as Run parameters), and starts the program through a
-	// shell line that loads the file, deletes it and then runs Argv
-	// (exec'd) or Line. The terminal's recorded line names the file but
-	// holds no value, so the values are not in the core's state, in
-	// listings, in events or in this package's logs. The file is also
-	// removed when Run fails. Names must be valid shell variable names
-	// and not also in Env; setting Argv and Line together is an error.
-	// It needs a POSIX shell and mktemp on the machine, and a program
-	// that prints its environment still shows it. A template name in
-	// Argv does not work with it: the line replaces Argv.
+	// shell line that opens the file, deletes it, and only then loads
+	// it and runs Argv (exec'd) or Line. The terminal's recorded line
+	// (Terminal.Argv, RunResult.Argv) is therefore that wrapper line,
+	// not your Argv; it names the file but holds no value. With
+	// herdr-core 0.1.x the values are not in the core's state, in
+	// listings, in events or in this package's logs; that is the core's
+	// behavior, not this package's guarantee (a core that logs Exec
+	// input at a debug level would keep them), and it is not verified
+	// for On (the input then passes over the machine link). The file is
+	// removed when Run fails or ctx ends; if the client dies between
+	// staging and start it stays until the next SecretEnv run on that
+	// machine sweeps it, after an hour.
+	//
+	// Names must be valid shell variable names, not also in Env, and not
+	// ones that change the loading shell (PATH, IFS, ENV, SHELL, PS4 and
+	// similar): those are ErrInvalid. Setting Argv and Line together is
+	// an error. It needs a POSIX shell, mktemp and find on the machine,
+	// and a program that prints its environment still shows it. A
+	// template name in Argv does not work with it: the line replaces
+	// Argv.
 	SecretEnv map[string]string
 	// Labels are free-form key=value pairs.
 	Labels map[string]string

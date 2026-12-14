@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/herdr/core"
 	"github.com/aurimasniekis/go-x/herdr/core/internal/fakecore"
@@ -26,6 +27,8 @@ type secretCore struct {
 	kept    [][]byte
 	runFail bool
 	tmp     string
+	// afterExec, when set, runs after each machine.exec, before its reply.
+	afterExec func()
 }
 
 func (s *secretCore) handler(c *fakecore.Core, r fakecore.Request) bool {
@@ -49,6 +52,9 @@ func (s *secretCore) handler(c *fakecore.Core, r fakecore.Request) bool {
 		code := 0
 		if err := cmd.Run(); err != nil {
 			code = 1
+		}
+		if s.afterExec != nil {
+			s.afterExec()
 		}
 		_ = c.Reply(r, map[string]any{
 			"code": code, "stdout": base64.StdEncoding.EncodeToString(out.Bytes()), "stderr": "",
@@ -163,6 +169,9 @@ func TestRunSecretEnvInvalid(t *testing.T) {
 		"bad name":  {Argv: []string{"x"}, SecretEnv: map[string]string{"A-B": "v"}},
 		"nul":       {Argv: []string{"x"}, SecretEnv: map[string]string{"A": "a\x00"}},
 		"duplicate": {Argv: []string{"x"}, Env: map[string]string{"A": "1"}, SecretEnv: map[string]string{"A": "2"}},
+		"PATH":      {Argv: []string{"x"}, SecretEnv: map[string]string{"PATH": "/nowhere"}},
+		"IFS":       {Argv: []string{"x"}, SecretEnv: map[string]string{"IFS": "x"}},
+		"BASH_ENV":  {Argv: []string{"x"}, SecretEnv: map[string]string{"BASH_ENV": "x"}},
 		"both":      {Argv: []string{"x"}, Line: "y", SecretEnv: map[string]string{"A": "2"}},
 	} {
 		if _, err := c.Run(t.Context(), req); !errors.Is(err, core.ErrInvalid) {
@@ -172,5 +181,71 @@ func TestRunSecretEnvInvalid(t *testing.T) {
 	entries, _ := os.ReadDir(s.tmp)
 	if len(entries) != 0 {
 		t.Fatalf("staged files left: %v", entries)
+	}
+}
+
+func TestRunSecretEnvCanceledAfterStaging(t *testing.T) {
+	t.Parallel()
+	s := &secretCore{tmp: t.TempDir()}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// The caller gives up after the file exists but before the reply.
+	s.afterExec = cancel
+	c, _ := newClient(t, fakecore.Hello{}, s.handler)
+	_, err := c.Run(ctx, core.RunRequest{Line: "true", SecretEnv: map[string]string{"A": "b"}})
+	if err == nil {
+		t.Fatal("Run succeeded after cancel")
+	}
+	entries, _ := os.ReadDir(s.tmp)
+	if len(entries) != 0 {
+		t.Fatalf("staged files left after cancel: %v", entries)
+	}
+}
+
+func TestRunSecretEnvStaleSweep(t *testing.T) {
+	t.Parallel()
+	s := &secretCore{tmp: t.TempDir()}
+	c, _ := newClient(t, fakecore.Hello{}, s.handler)
+	stale := filepath.Join(s.tmp, "herdr-secret.OLD123")
+	fresh := filepath.Join(s.tmp, "herdr-secret.NEW123")
+	other := filepath.Join(s.tmp, "unrelated")
+	for _, p := range []string{stale, fresh, other} {
+		if err := os.Mkdir(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-3 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(other, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Run(t.Context(), core.RunRequest{Line: "true", SecretEnv: map[string]string{"A": "b"}}); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]bool{stale: false, fresh: true, other: true} {
+		if _, err := os.Stat(p); (err == nil) != want {
+			t.Errorf("%s exists = %v, want %v", filepath.Base(p), err == nil, want)
+		}
+	}
+}
+
+// The file is deleted before the program starts, not after: the program
+// finds the staging folder empty.
+func TestRunSecretEnvFileGoneAtStart(t *testing.T) {
+	t.Parallel()
+	s := &secretCore{tmp: t.TempDir()}
+	c, _ := newClient(t, fakecore.Hello{}, s.handler)
+	out := filepath.Join(t.TempDir(), "out")
+	_, err := c.Run(t.Context(), core.RunRequest{
+		Line:      "[ -z \"$(ls -A " + s.tmp + ")\" ] && printf %s \"$MY_VAR\" > " + out,
+		SecretEnv: map[string]string{"MY_VAR": "v"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(out); string(got) != "v" {
+		t.Fatalf("program saw %q (staging folder not empty at start?)", got)
 	}
 }

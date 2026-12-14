@@ -10,16 +10,38 @@ import (
 	"time"
 )
 
-// secretCleanupTimeout bounds the best-effort removal of a secret file
-// after a failed Run.
-const secretCleanupTimeout = 10 * time.Second
+const (
+	// secretStageTimeout bounds the staging Exec, which runs without the
+	// caller's cancellation so that it never leaves a half-made file.
+	secretStageTimeout = 30 * time.Second
+	// secretCleanupTimeout bounds the best-effort removal of a secret file
+	// after a failed Run.
+	secretCleanupTimeout = 10 * time.Second
+)
+
+// secretReserved are names that change how the shell that loads the file
+// behaves, or that it cannot set. They are refused so that a SecretEnv
+// can never stop the cleanup or redirect the launcher.
+func secretReserved(name string) bool {
+	switch name {
+	case "PATH", "IFS", "ENV", "BASH_ENV", "SHELL", "PS1", "PS2", "PS4", "PROMPT_COMMAND",
+		"CDPATH", "GLOBIGNORE", "SHELLOPTS", "BASHOPTS", "POSIXLY_CORRECT", "UID", "EUID",
+		"PPID", "OPTIND", "OPTARG", "LINENO", "PWD", "OLDPWD", "HISTFILE", "MAIL", "MAILPATH", "FCEDIT":
+		return true
+	}
+	return false
+}
 
 var secretNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// stageSecretScript runs on the terminal's machine: it makes a private
-// folder, copies stdin into a file in it and prints the file's path.
-const stageSecretScript = `umask 077; d=$(mktemp -d "${TMPDIR:-/tmp}/herdr-secret.XXXXXX") || exit 1; ` +
-	`if cat > "$d/env"; then printf %s "$d/env"; else rm -rf "$d"; exit 1; fi`
+// stageSecretScript runs on the terminal's machine: it sweeps (after 60
+// minutes) stale folders of earlier killed runs, makes a private folder, copies stdin
+// into a file in it and prints the file's path. A signal or a failure
+// before the path is printed removes the folder again.
+const stageSecretScript = `umask 077; t="${TMPDIR:-/tmp}"; ` +
+	`find "$t" -maxdepth 1 -name 'herdr-secret.*' -mmin +60 -exec rm -rf {} + 2>/dev/null; ` +
+	`d=$(mktemp -d "$t/herdr-secret.XXXXXX") || exit 1; trap 'rm -rf "$d"' EXIT HUP INT TERM; ` +
+	`cat > "$d/env" || exit 1; printf %s "$d/env"; trap - EXIT`
 
 // shQuote quotes s as one POSIX shell word.
 func shQuote(s string) string {
@@ -30,6 +52,9 @@ func shQuote(s string) string {
 func secretEnvFile(secrets map[string]string) ([]byte, error) {
 	var b strings.Builder
 	for _, k := range slices.Sorted(maps.Keys(secrets)) {
+		if secretReserved(k) {
+			return nil, fmt.Errorf("core: terminal.run: %w: SecretEnv name %s changes the shell that loads it", ErrInvalid, k)
+		}
 		if !secretNameRE.MatchString(k) {
 			return nil, fmt.Errorf("core: terminal.run: %w: SecretEnv name %q is not a valid variable name", ErrInvalid, k)
 		}
@@ -41,12 +66,13 @@ func secretEnvFile(secrets map[string]string) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-// secretLine builds the shell line that loads the staged file, deletes
-// it, and then runs the program. Nothing in it is secret: it names the
+// secretLine builds the shell line that opens the staged file on fd 3,
+// deletes it, and only then sources it from the fd, so nothing the values
+// set can stop the deletion. Nothing in the line is secret: it names the
 // file only.
 func secretLine(req RunRequest, path string) (string, error) {
 	dir := path[:strings.LastIndexByte(path, '/')]
-	load := ". " + shQuote(path) + " || exit 1; rm -f " + shQuote(path) + "; rmdir " + shQuote(dir) + " 2>/dev/null; "
+	load := "exec 3<" + shQuote(path) + " || exit 1; rm -rf " + shQuote(dir) + "; . /dev/fd/3 || exit 1; exec 3<&-; "
 	switch {
 	case req.Line != "":
 		return load + req.Line, nil
@@ -77,7 +103,9 @@ func (c *Client) runWithSecrets(ctx context.Context, req RunRequest, p runParams
 	if err != nil {
 		return nil, err
 	}
-	staged, err := c.Exec(ctx, ExecRequest{Line: stageSecretScript, On: req.On, Input: data, Timeout: secretCleanupTimeout})
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), secretStageTimeout+time.Second)
+	staged, err := c.Exec(sctx, ExecRequest{Line: stageSecretScript, On: req.On, Input: data, Timeout: secretStageTimeout})
+	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("core: terminal.run: staging SecretEnv: %w", err)
 	}
@@ -92,6 +120,10 @@ func (c *Client) runWithSecrets(ctx context.Context, req RunRequest, p runParams
 		if _, err := c.Exec(ctx, ExecRequest{Argv: []string{"rm", "-rf", dir}, On: req.On, Timeout: secretCleanupTimeout}); err != nil {
 			c.log.Debug("core: removing staged secret file failed", "error", err)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		remove()
+		return nil, fmt.Errorf("core: terminal.run: %w", err)
 	}
 	line, err := secretLine(req, path)
 	if err != nil {
