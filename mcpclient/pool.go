@@ -400,12 +400,17 @@ func (p *Pool) startLocked(ctx context.Context, key Key, srv Server) *session {
 func (p *Pool) connect(lctx context.Context, s *session, srv Server) {
 	defer p.wg.Done()
 	var timedOut atomic.Bool
-	timer := time.AfterFunc(p.cfg.connectTimeout, func() {
-		timedOut.Store(true)
-		s.cancel()
-	})
+	opened := make(chan struct{})
+	go func() {
+		select {
+		case <-p.cfg.clock.After(p.cfg.connectTimeout):
+			timedOut.Store(true)
+			s.cancel()
+		case <-opened:
+		}
+	}()
 	cs, tools, list, err := p.open(lctx, s, srv)
-	timer.Stop()
+	close(opened)
 	if timedOut.Load() {
 		if cs != nil {
 			_ = cs.Close()

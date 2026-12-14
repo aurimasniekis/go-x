@@ -48,6 +48,24 @@ func TestDialContextEndsOnClose(t *testing.T) {
 	}
 }
 
+func TestConnectTimeoutFollowsClock(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.gate = make(chan struct{}) // never opened: the dial ends with its context
+	p := e.pool()
+	errc := make(chan error, 1)
+	go func() { _, err := p.Tools(t.Context(), "o", srv("s")); errc <- err }()
+	<-e.dialing
+	e.awaitTimers(1)
+	e.clk.Advance(mcpclient.DefaultConnectTimeout)
+	if err := <-errc; !errors.Is(err, mcpclient.ErrTimeout) {
+		t.Fatalf("err = %v, want ErrTimeout", err)
+	}
+	if n := p.Sessions(); n != 0 {
+		t.Fatalf("sessions = %d, want 0", n)
+	}
+}
+
 func TestToolListDuplicates(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
