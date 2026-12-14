@@ -61,6 +61,7 @@
 /metrics/ @aurimasniekis
 /netpolicy/ @aurimasniekis
 /objstore/ @aurimasniekis
+/oggopus/ @aurimasniekis
 /outbox/ @aurimasniekis
 /pubsub/ @aurimasniekis
 /ratelimit/ @aurimasniekis

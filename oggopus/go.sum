@@ -1,0 +1,4 @@
+github.com/aurimasniekis/go-x/audio v0.1.0 h1:jQiy+NRZL2WleN5/eMgo8iQ9DKb8Xaa2YALRnnoz3o4=
+github.com/aurimasniekis/go-x/audio v0.1.0/go.mod h1:s7zaq/4SO8xs+SkzjEy3Vaxt6chO5U3D2KVAlHK37ng=
+github.com/thesyncim/gopus v0.2.11 h1:hkQdinldkEyy91pjSegSpzpSyj2meZw7/mNeuvi8XqA=
+github.com/thesyncim/gopus v0.2.11/go.mod h1:8IrziSlWi6Mi3N/AyqaMJWdxs8Ph84M9/TYZuaxRge8=
