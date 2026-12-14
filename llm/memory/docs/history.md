@@ -5,7 +5,7 @@ summary: "Read the linear history (Log, Diff, Read at a revision), undo with Rev
 ---
 
 Each collection has one linear history. Every commit adds a revision with its
-parent, snapshot, base, key, session, author, reason, time and merge record.
+parent, snapshot, base, key, session, author, reason, time and the base it was made from.
 History is never rewritten, except by retention.
 
 ## Reading history
@@ -46,15 +46,14 @@ snapshots do not. A commit racing with maintenance makes `Maintain` retry
 
 A session whose base revision was dropped keeps working. Sessions send the
 content each change was made from with the change (`Change.Base`, see
-[merging](merging.md)), so their edits and deletes merge exactly as they
-would against the revision. Edits still need that content to merge line by
-line: once maintenance deleted it, an edit main also changed becomes a
-sibling. Nothing is lost either way.
+[conflicts](conflicts.md)), so their edits and deletes are checked exactly as
+they would be against the revision.
 
 A plain `Store.Commit` whose base was dropped and whose changes carry no
-`Change.Base` merges against an empty base and says so in `Result.Notes`.
-Its deletes then cannot be checked against main, so a file it deletes that
-still exists is kept, with a `MergeKeptEdit` event and a note. Pick a
+`Change.Base` is checked against an empty base and says so in `Result.Notes`.
+Whether a file it edits or deletes changed since it was read is then unknown,
+so an edit or delete of a file that still exists is rejected with
+`ErrConflict`. Pick a
 retention that outlives your longest session.
 
 ## Garbage collection

@@ -50,16 +50,3 @@ func TestStrictResumeAfterConflict(t *testing.T) {
 		t.Fatalf("head: %q", got)
 	}
 }
-
-// TestStrictMergedFalse: a strict commit onto a moved head never reports a
-// merge.
-func TestStrictMergedFalse(t *testing.T) {
-	t.Parallel()
-	st := strictStore(t)
-	r0 := commit(t, st, "", put("a.md", "a\n"), put("b.md", "b\n"))
-	commit(t, st, r0.Revision, put("a.md", "a2\n"))
-	res := commit(t, st, r0.Revision, put("b.md", "b2\n"))
-	if res.Merged {
-		t.Fatalf("Merged = true in strict mode: %+v", res)
-	}
-}

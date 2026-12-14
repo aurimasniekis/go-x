@@ -3,6 +3,7 @@ package memory_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,8 +37,8 @@ func Example() {
 	// Output: release-order - Release the sibling first
 }
 
-// Two writers start from the same revision. Their edits to different lines
-// merge; overlapping edits keep both versions.
+// Two writers start from the same revision. The first commit wins; the
+// second is rejected like a stale git push, then redone on top of the first.
 func ExampleStore_Commit() {
 	ctx := context.Background()
 	m := memory.NewMemory()
@@ -47,25 +48,26 @@ func ExampleStore_Commit() {
 		{Op: memory.OpPut, Path: "facts.md", Data: []byte("one\ntwo\nthree\n")},
 	}, memory.Meta{})
 
-	_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{
+	alice, _ := store.Commit(ctx, scope, base.Revision, []memory.Change{
 		{Op: memory.OpPut, Path: "facts.md", Data: []byte("ONE\ntwo\nthree\n")},
 	}, memory.Meta{Session: "alice"})
-	res, _ := store.Commit(ctx, scope, base.Revision, []memory.Change{
+	_, err := store.Commit(ctx, scope, base.Revision, []memory.Change{
 		{Op: memory.OpPut, Path: "facts.md", Data: []byte("one\ntwo\nTHREE\n")},
 	}, memory.Meta{Session: "bob"})
-	data, _ := store.Collection(scope).ReadFile(ctx, "", "facts.md")
-	fmt.Printf("merged=%v\n%s", res.Merged, data)
+	var ce *memory.ConflictError
+	fmt.Println(errors.Is(err, memory.ErrConflict), errors.As(err, &ce), ce.Conflicts[0].Path)
 
-	res, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{
-		{Op: memory.OpPut, Path: "facts.md", Data: []byte("uno\ntwo\nthree\n")},
-	}, memory.Meta{Session: "carol"})
-	fmt.Println("siblings:", res.Siblings)
+	// Bob reads the current file, redoes his change and commits again.
+	_, _ = store.Commit(ctx, scope, alice.Revision, []memory.Change{
+		{Op: memory.OpPut, Path: "facts.md", Data: []byte("ONE\ntwo\nTHREE\n")},
+	}, memory.Meta{Session: "bob"})
+	data, _ := store.Collection(scope).ReadFile(ctx, "", "facts.md")
+	fmt.Print(string(data))
 	// Output:
-	// merged=true
+	// true true facts.md
 	// ONE
 	// two
 	// THREE
-	// siblings: [facts~carol.md]
 }
 
 // A session in API-only mode: read, change and commit without a folder.

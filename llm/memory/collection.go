@@ -68,11 +68,6 @@ func (c *Collection) Revision(ctx context.Context, rev string) (*Revision, error
 func (r *Revision) clone() *Revision {
 	cp := *r
 	cp.Changes = slices.Clone(r.Changes)
-	if r.Merge != nil {
-		m := *r.Merge
-		m.Events = slices.Clone(r.Merge.Events)
-		cp.Merge = &m
-	}
 	return &cp
 }
 
@@ -139,34 +134,6 @@ func (c *Collection) Index(ctx context.Context, rev string) (*Index, error) {
 		files = append(files, rawFile{f.Path, data})
 	}
 	return indexFiles(files), nil
-}
-
-// Conflicts returns the open conflict siblings at the head: the files whose
-// name has the "stem~name" form the merge gives them.
-func (c *Collection) Conflicts(ctx context.Context) ([]Note, error) {
-	snap, err := c.Snapshot(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	var out []Note
-	for _, f := range snap.Files {
-		if siblingOf(f.Path) == "" {
-			continue
-		}
-		data, err := c.s.content(ctx, c.scope, f.Blob)
-		if err != nil {
-			return nil, err
-		}
-		n, err := ParseNote(f.Path, data)
-		if err != nil {
-			n = &Note{Path: f.Path, Name: stem(f.Path), Body: string(data)}
-		}
-		if n.Conflict == "" {
-			n.Conflict = siblingOf(f.Path)
-		}
-		out = append(out, *n)
-	}
-	return out, nil
 }
 
 // Log returns the revisions that changed path (every revision for ""),
@@ -313,7 +280,7 @@ type gcState struct {
 // becomes the root and the kept ones are rewritten onto it (their hashes
 // change; their snapshots do not), then the head is swapped. A commit racing
 // with it makes Maintain retry; sessions whose base was dropped keep working
-// and merge against an empty base, so nothing is lost.
+// and are checked against the versions they carry with their changes.
 //
 // Garbage collection needs a [BlobLister] backend. An object unreferenced by
 // the history is deleted only when a previous Maintain, at least

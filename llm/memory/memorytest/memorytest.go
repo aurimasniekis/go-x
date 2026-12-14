@@ -55,7 +55,6 @@ func Run(t *testing.T, newBackend func(t *testing.T) Backend) {
 		{"heads/scopes", headsScopes},
 		{"heads/race", headsRace},
 		{"store/concurrent-sessions", storeConcurrentSessions},
-		{"store/concurrent-sessions-strict", storeConcurrentSessionsStrict},
 		{"store/stale-writes", storeStaleWrites},
 		{"store/idempotent", storeIdempotent},
 		{"store/maintain", storeMaintain},
@@ -383,25 +382,14 @@ func newStore(t caseT, b Backend, opts ...memory.Option) *memory.Store {
 
 // storeConcurrentSessions opens many API sessions on one collection (half
 // of them through Other when set); each writes its own note and appends a
-// line to a shared note, and all commit at once, with the default retries.
-// Every own note must land, and every appended line must survive in the
-// shared note or a conflict sibling of it.
-func storeConcurrentSessions(t caseT, b Backend) { concurrentSessions(t, b, false) }
-
-// storeConcurrentSessionsStrict is the same with [memory.WithRejectStale]: a
-// commit that finds the shared note changed is rejected with
-// [memory.ErrConflict], and its session reads the current note, appends its
-// line again and retries, so every line still lands and no sibling is written.
-func storeConcurrentSessionsStrict(t caseT, b Backend) { concurrentSessions(t, b, true) }
-
-func concurrentSessions(t caseT, b Backend, strict bool) {
+// line to a shared note, and all commit at once. A commit that finds the
+// shared note changed is rejected with [memory.ErrConflict], and its session
+// reads the current note, appends its line again and retries, so every line
+// lands and no sibling is written.
+func storeConcurrentSessions(t caseT, b Backend) {
 	ctx := t.Context()
-	var opts []memory.Option
-	if strict {
-		opts = append(opts, memory.WithRejectStale())
-	}
-	st := newStore(t, b, opts...)
-	st2 := newStore(t, b.other(), opts...)
+	st := newStore(t, b)
+	st2 := newStore(t, b.other())
 	sc := memory.MustParseScope("demo/sessions")
 	if _, err := st.Commit(ctx, sc, "", []memory.Change{{Op: memory.OpPut, Path: "shared.md", Data: []byte("# Shared\n")}}, memory.Meta{}); err != nil {
 		t.Fatal(err)
@@ -434,12 +422,6 @@ func concurrentSessions(t caseT, b Backend, strict bool) {
 	var wg sync.WaitGroup
 	for i, s := range sessions {
 		wg.Go(func() {
-			if !strict {
-				if _, err := s.Commit(ctx, "test"); err != nil {
-					t.Errorf("Commit %s: %v", s.ID(), err)
-				}
-				return
-			}
 			// Every rejected attempt means another session's commit landed,
 			// so n attempts always suffice: no timing is involved.
 			for range n + 1 {
@@ -481,7 +463,7 @@ func concurrentSessions(t caseT, b Backend, strict bool) {
 	files := map[string]bool{}
 	for _, f := range snap.Files {
 		files[f.Path] = true
-		if strict && strings.Contains(f.Path, "~") {
+		if strings.Contains(f.Path, "~") {
 			t.Errorf("sibling note %s written", f.Path)
 		}
 		if strings.HasPrefix(f.Path, "shared") {
@@ -520,8 +502,8 @@ func concurrentSessions(t caseT, b Backend, strict bool) {
 // and a loser's retry on top of the winner's version succeeds.
 func storeStaleWrites(t caseT, b Backend) {
 	ctx := t.Context()
-	st := newStore(t, b, memory.WithRejectStale())
-	st2 := newStore(t, b.other(), memory.WithRejectStale())
+	st := newStore(t, b)
+	st2 := newStore(t, b.other())
 	sc := memory.MustParseScope("demo/stale")
 	put := func(s string) []memory.Change {
 		return []memory.Change{{Op: memory.OpPut, Path: "n.md", Data: []byte(s)}}

@@ -17,7 +17,7 @@ import (
 func strictDirStore(tb testing.TB) *memory.Store {
 	tb.Helper()
 	d := newDir(tb)
-	st, err := memory.New(d, d, memory.WithRetries(1000), memory.WithRejectStale())
+	st, err := memory.New(d, d, memory.WithRetries(1000))
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestStrictBaseGoneDeletes(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	m := memory.NewMemory()
-	st, err := memory.New(m, m, memory.WithRejectStale())
+	st, err := memory.New(m, m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestStrictBaseGoneDeletes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	fresh, err := memory.New(m, m, memory.WithRejectStale()) // no cached revisions
+	fresh, err := memory.New(m, m) // no cached revisions
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,13 +6,9 @@ Concurrency-safe memory for agents. Notes are plain Markdown files with
 frontmatter. Each memory collection keeps one linear history of
 content-addressed snapshots, like git without branches or a git binary. Many
 agents can work at once: each gets a session, a copy of the notes in a folder
-or in memory. A commit merges its changes onto whatever the collection
-became in the meantime, file by file, and never fails because of a conflict.
-Overlapping edits keep both versions. Opt in to strict mode
-(`WithRejectStale`) and a write works like `git push` instead: a note that
-changed since you read it is rejected with `ErrConflict` and its current
-version, never merged or duplicated, so you re-read, redo the change and
-retry. Merging is deprecated and will go away in favour of strict mode.
+or in memory. A write works like `git push`: a note that changed
+since you read it is rejected with `ErrConflict` and its current version,
+never merged or duplicated, so you re-read, redo the change and retry.
 Storage is pluggable: memory, a local
 directory, an object store (local disk or S3), or any `database/sql`
 database.
@@ -47,19 +43,19 @@ if err != nil {
     return err
 }
 // ... the agent works in s.Path(scope) ...
-results, err := s.Commit(ctx, "idle") // merge onto the current head
+results, err := s.Commit(ctx, "idle") // checked against the current head
 if err != nil {
     return err
 }
 for _, r := range results {
-    log.Printf("revision %s, siblings %v", r.Revision, r.Siblings)
+    log.Printf("revision %s", r.Revision)
 }
 err = s.Close(ctx) // final commit; removes the folder when everything is in
 ```
 
 Without a session, commit changes directly with `Store.Commit` and read with
-`Store.Collection(scope)`: `Read`, `Index`, `Log`, `Diff`, `Revert`,
-`Conflicts` and `Maintain`.
+`Store.Collection(scope)`: `Read`, `Index`, `Log`, `Diff`, `Revert`
+and `Maintain`.
 
 Sub-packages:
 
@@ -72,9 +68,9 @@ Sub-packages:
 
 - [Sessions](docs/sessions.md): folders for agents, API-only sessions,
   commit, refresh, close and crash recovery.
-- [Merge rules and strict mode](docs/merging.md): how concurrent commits
-  merge (deprecated), strict mode with `ErrConflict`, versions, retrying and
-  idempotent commits.
+- [Conflicts and retries](docs/conflicts.md): rejected stale writes with
+  `ErrConflict`, versions, retrying, idempotent commits and migrating from
+  merging.
 - [Notes and the index](docs/notes.md): the note format, the frontmatter
   subset, `MEMORY.md` and `Render`.
 - [Limits and validation](docs/limits.md): size limits, forbidden paths and

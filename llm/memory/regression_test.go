@@ -3,14 +3,12 @@ package memory_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/llm/memory"
-	"github.com/aurimasniekis/go-x/llm/memory/internal/diff3"
 )
 
 // TestSessionAPIRefreshKeepsChanges: an API-only session's uncommitted
@@ -37,9 +35,8 @@ func TestSessionAPIRefreshKeepsChanges(t *testing.T) {
 	if err := s.Write(demo, &memory.Note{Path: "same.md", Body: "S\n"}); err != nil {
 		t.Fatal(err)
 	}
-	// Meanwhile main edits the other end of a.md and makes the same change
-	// to same.md.
-	commit(t, st, r.Revision, put("a.md", "1\n2\n3\n4\nfive\n"), put("same.md", "S\n"))
+	// Meanwhile main adds a file and makes the same change to same.md.
+	commit(t, st, r.Revision, put("other.md", "o\n"), put("same.md", "S\n"))
 	if err := s.Refresh(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +53,7 @@ func TestSessionAPIRefreshKeepsChanges(t *testing.T) {
 	if err != nil || len(res) != 1 {
 		t.Fatalf("Commit = %+v, %v", res, err)
 	}
-	want := map[string]string{"a.md": "one\n2\n3\n4\nfive\n", "same.md": "S\n", "x.md": "new\n"}
+	want := map[string]string{"a.md": "one\n2\n3\n4\n5\n", "other.md": "o\n", "same.md": "S\n", "x.md": "new\n"}
 	if got := files(t, st); !mapsEqual(got, want) {
 		t.Fatalf("after commit: %q, want %q", got, want)
 	}
@@ -127,107 +124,6 @@ func TestSecretScanPathsAndMeta(t *testing.T) {
 	commit(t, allow, "", put(tok+".md", "x\n"))
 }
 
-func distinctLines(tag string, n int) string {
-	var sb strings.Builder
-	for i := range n {
-		fmt.Fprintf(&sb, "%s line %d\n", tag, i)
-	}
-	return sb.String()
-}
-
-// TestCommitMergeWorstCase: three versions of a note that share no line
-// are the diff's quadratic worst case. The work budget makes the commit
-// write a sibling quickly instead of spending minutes of CPU.
-func TestCommitMergeWorstCase(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st := newStore(t)
-	base := commit(t, st, "", put("n.txt", distinctLines("o", 30000)))
-	commit(t, st, base.Revision, put("n.txt", distinctLines("a", 30000)))
-	res, err := st.Commit(ctx, demo, base.Revision, []memory.Change{put("n.txt", distinctLines("b", 30000))}, memory.Meta{Session: "b"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(res.Siblings) != 1 {
-		t.Fatalf("result = %+v, want one sibling", res)
-	}
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := st.Commit(canceled, demo, base.Revision, []memory.Change{put("n.txt", distinctLines("c", 100))}, memory.Meta{}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("commit with a canceled context: %v", err)
-	}
-}
-
-// TestCommitMergeBudgetPerCommit: the diff work budget is shared by all
-// of a commit's merges. Three files whose clean merges cost u steps each
-// get a budget of 2.5u: two merge, the third becomes a sibling. The step
-// count is deterministic, so this does not depend on timing.
-func TestCommitMergeBudgetPerCommit(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	o := distinctLines("o", 400)
-	lines := strings.SplitAfter(o, "\n")
-	for i := 0; i < 200; i += 2 {
-		lines[i] = "main " + lines[i]
-	}
-	head := strings.Join(lines, "")
-	mine := o + "appended\n"
-	one := diff3.NewBudget(0)
-	if _, ok, err := diff3.Merge(ctx, o, head, mine, one); err != nil || !ok {
-		t.Fatalf("calibration merge: %v, %v", ok, err)
-	}
-	u := one.Used()
-	paths := []string{"a.txt", "b.txt", "c.txt"}
-	run := func(steps int) *memory.Result {
-		st := newStore(t, memory.WithLimits(memory.Limits{MergeSteps: steps}))
-		var base, main []memory.Change
-		for _, p := range paths {
-			base = append(base, put(p, o))
-			main = append(main, put(p, head))
-		}
-		b, err := st.Commit(ctx, demo, "", base, memory.Meta{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := st.Commit(ctx, demo, b.Revision, main, memory.Meta{}); err != nil {
-			t.Fatal(err)
-		}
-		var mineCh []memory.Change
-		for _, p := range paths {
-			mineCh = append(mineCh, put(p, mine))
-		}
-		res, err := st.Commit(ctx, demo, b.Revision, mineCh, memory.Meta{Session: "s"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res
-	}
-	if res := run(3 * u); len(res.Siblings) != 0 {
-		t.Fatalf("budget 3u: siblings %v, want none", res.Siblings)
-	}
-	if res := run(2*u + u/2); len(res.Siblings) != 1 || res.Siblings[0] != "c~s.txt" {
-		t.Fatalf("budget 2.5u: siblings %v, want [c~s.txt]", res.Siblings)
-	}
-	if res := run(-1); len(res.Siblings) != 0 {
-		t.Fatalf("unlimited budget: siblings %v, want none", res.Siblings)
-	}
-}
-
-// countingBlobs counts the Gets of one object, to see that a retried
-// commit does not merge the same content again.
-type countingBlobs struct {
-	*memory.Memory
-	target [32]byte
-	gets   int
-}
-
-func (c *countingBlobs) Get(ctx context.Context, sc memory.Scope, s [32]byte) ([]byte, error) {
-	if s == c.target {
-		c.gets++
-	}
-	return c.Memory.Get(ctx, sc, s)
-}
-
 type countingHeads struct {
 	*memory.Memory
 	moves int
@@ -236,7 +132,7 @@ type countingHeads struct {
 }
 
 // Swap lets another commit win the first few races, each touching an
-// unrelated file, so the commit under test must merge again.
+// unrelated file, so the commit under test must check again.
 func (h *countingHeads) Swap(ctx context.Context, sc memory.Scope, old, next string) error {
 	if h.moves > 0 {
 		h.moves--
@@ -251,30 +147,27 @@ func (h *countingHeads) Swap(ctx context.Context, sc memory.Scope, old, next str
 	return h.Memory.Swap(ctx, sc, old, next)
 }
 
-func TestCommitRetryKeepsMerge(t *testing.T) {
+// TestCommitRetriesAfterLostRaces: a commit that loses the head's
+// compare-and-swap to commits of other files is checked again and lands.
+func TestCommitRetriesAfterLostRaces(t *testing.T) {
 	t.Parallel()
 	m := memory.NewMemory()
 	plain, err := memory.New(m, m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := commit(t, plain, "", put("n.md", "1\n2\n3\n"))
-	commit(t, plain, base.Revision, put("n.md", "one\n2\n3\n"))
+	base := commit(t, plain, "", put("n.md", "1\n"))
 	h := &countingHeads{Memory: m, moves: 3, st: plain, tb: t}
-	cb := &countingBlobs{Memory: m, target: sha([]byte("one\n2\n3\n"))}
-	st, err := memory.New(cb, h)
+	st, err := memory.New(m, h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := st.Commit(t.Context(), demo, base.Revision, []memory.Change{put("n.md", "1\n2\nthree\n")}, memory.Meta{})
-	if err != nil {
+	if _, err := st.Commit(t.Context(), demo, base.Revision, []memory.Change{put("m.md", "mine\n")}, memory.Meta{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := files(t, plain)["n.md"]; got != "one\n2\nthree\n" || !res.Merged {
-		t.Fatalf("merged n.md = %q (%+v)", got, res)
-	}
-	if cb.gets != 1 {
-		t.Fatalf("the head's content was read %d times over the retries, want once", cb.gets)
+	got := files(t, plain)
+	if got["m.md"] != "mine\n" || got["n.md"] != "1\n" || len(got) != 5 {
+		t.Fatalf("files = %q", got)
 	}
 }
 
@@ -283,22 +176,20 @@ func TestRevisionIsACopy(t *testing.T) {
 	ctx := t.Context()
 	st := newStore(t)
 	base := commit(t, st, "", put("a.md", "a\n"))
-	commit(t, st, "", put("b.md", "b\n")) // merged onto base: has a MergeRecord
-	_ = base
+	commit(t, st, base.Revision, put("b.md", "b\n"))
 	c := st.Collection(demo)
 	rev, err := c.Revision(ctx, "")
-	if err != nil || rev.Merge == nil || len(rev.Changes) == 0 {
+	if err != nil || len(rev.Changes) == 0 {
 		t.Fatalf("Revision = %+v, %v", rev, err)
 	}
 	rev.Changes[0].Path = "changed"
-	rev.Merge.Onto = "changed"
 	log, err := c.Log(ctx, "", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	log[0].Changes[0].Path = "changed too"
 	again, err := c.Revision(ctx, "")
-	if err != nil || again.Changes[0].Path == "changed" || again.Changes[0].Path == "changed too" || again.Merge.Onto == "changed" {
+	if err != nil || again.Changes[0].Path == "changed" || again.Changes[0].Path == "changed too" {
 		t.Fatalf("the store's copy was modified: %+v", again)
 	}
 }
@@ -407,18 +298,12 @@ func TestBaseGoneDeletes(t *testing.T) {
 	if _, ok := files(t, st)["a.md"]; ok {
 		t.Fatal("the session's delete was dropped")
 	}
-	res, err := fresh.Commit(ctx, demo, r0.Revision, []memory.Change{del("b.md")}, memory.Meta{})
-	if err != nil {
-		t.Fatal(err)
+	// Whether b.md changed since it was read is unknown without the base, so
+	// deleting it is refused.
+	if _, err := fresh.Commit(ctx, demo, r0.Revision, []memory.Change{del("b.md")}, memory.Meta{}); !errors.Is(err, memory.ErrConflict) {
+		t.Fatalf("delete without a base: %v", err)
 	}
 	if files(t, st)["b.md"] != "b\n" {
 		t.Fatal("b.md deleted without a base to check it against")
-	}
-	var kept bool
-	for _, e := range res.Events {
-		kept = kept || (e.Path == "b.md" && e.Kind == memory.MergeKeptEdit)
-	}
-	if !kept || !strings.Contains(strings.Join(res.Notes, "\n"), "b.md: deleted here, but the base revision was removed") {
-		t.Fatalf("result = %+v, want a kept-file event and note for b.md", res)
 	}
 }

@@ -44,52 +44,6 @@ type ChangeRecord struct {
 	Path string `json:"path"`
 }
 
-// MergeEvent records one decision of a three-way merge.
-type MergeEvent struct {
-	// Path is the file the decision is about.
-	Path string `json:"path"`
-	// Kind is one of the MergeX constants.
-	Kind string `json:"kind"`
-	// Key is the frontmatter key, for [MergeFrontmatter].
-	Key string `json:"key,omitempty"`
-	// Old is the value that lost: the head's frontmatter value for
-	// [MergeFrontmatter].
-	Old string `json:"old,omitempty"`
-	// Sibling is the conflict sibling's path, for [MergeSibling].
-	Sibling string `json:"sibling,omitempty"`
-}
-
-// Merge event kinds.
-const (
-	// MergeClean means both sides edited the file and the line merge was
-	// clean.
-	MergeClean = "merged"
-	// MergeSibling means the edits overlapped: the head's version stays at
-	// the path and the commit's version was written as a conflict sibling.
-	MergeSibling = "sibling"
-	// MergeEditBeatsDelete means the commit edited a file the head had
-	// deleted: the edit was kept.
-	MergeEditBeatsDelete = "edit-beats-delete"
-	// MergeKeptEdit means the commit deleted a file the head had edited:
-	// the edit was kept and the delete dropped.
-	MergeKeptEdit = "kept-edit"
-	// MergeFrontmatter means both sides changed one frontmatter scalar
-	// differently: the commit's value won and Old holds the head's.
-	MergeFrontmatter = "frontmatter"
-	// MergeIgnored means the change was dropped, such as an edit of the
-	// generated index file.
-	MergeIgnored = "ignored"
-)
-
-// MergeRecord describes how a commit was merged onto a head that had moved
-// past its base.
-type MergeRecord struct {
-	// Onto is the head revision the commit was merged onto.
-	Onto string `json:"onto"`
-	// Events are the merge decisions worth recording.
-	Events []MergeEvent `json:"events,omitempty"`
-}
-
 // Revision is one entry of a collection's linear history.
 type Revision struct {
 	// Hash is the revision's hex SHA-256 (not stored in the object).
@@ -110,8 +64,6 @@ type Revision struct {
 	At time.Time `json:"at"`
 	// Changes are the files that differ from the parent.
 	Changes []ChangeRecord `json:"changes,omitempty"`
-	// Merge is set when the commit was merged onto a moved head.
-	Merge *MergeRecord `json:"merge,omitempty"`
 }
 
 type revisionObject struct {

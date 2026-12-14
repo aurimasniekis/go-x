@@ -189,9 +189,9 @@ func TestCollectionErrors(t *testing.T) {
 	if _, err := st.Commit(ctx, demo, "not-a-hash", []memory.Change{put("b.md", "b\n")}, memory.Meta{}); err == nil {
 		t.Error("Commit with a malformed base succeeded")
 	}
-	// A base that no longer exists (squashed away) merges against an empty
-	// base: nothing is lost.
-	if res, err := st.Commit(ctx, demo, unknown, []memory.Change{put("a.md", "other\n")}, memory.Meta{Session: "old"}); err != nil || len(res.Siblings) != 1 {
+	// A base that no longer exists (squashed away) is checked against an empty
+	// base: a file that exists conflicts.
+	if res, err := st.Commit(ctx, demo, unknown, []memory.Change{put("a.md", "other\n")}, memory.Meta{Session: "old"}); !errors.Is(err, memory.ErrConflict) || res != nil {
 		t.Errorf("Commit with a vanished base = %+v, %v", res, err)
 	}
 	if _, err := c.ReadFile(ctx, "", "missing.md"); !errors.Is(err, memory.ErrNotFound) {

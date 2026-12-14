@@ -2,7 +2,6 @@ package memory_test
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -10,10 +9,10 @@ import (
 	"github.com/aurimasniekis/go-x/llm/memory"
 )
 
-// strictStore is a store that rejects stale writes.
+// strictStore is a store over a fresh in-memory backend.
 func strictStore(tb testing.TB, opts ...memory.Option) *memory.Store {
 	tb.Helper()
-	return newStore(tb, append([]memory.Option{memory.WithRejectStale()}, opts...)...)
+	return newStore(tb, opts...)
 }
 
 // TestStaleWrites covers every row of the conflict table: the base revision
@@ -101,16 +100,13 @@ func TestStaleWrites(t *testing.T) {
 			st := strictStore(t)
 			base := commit(t, st, "", tt.base...).Revision
 			head := commit(t, st, base, tt.mainCh...).Revision
-			res, err := st.Commit(t.Context(), demo, base, tt.sesCh, memory.Meta{Session: "ses-b"})
+			_, err := st.Commit(t.Context(), demo, base, tt.sesCh, memory.Meta{Session: "ses-b"})
 			if got := files(t, st); !mapsEqual(got, tt.want) {
 				t.Fatalf("files = %q\nwant %q (err %v)", got, tt.want, err)
 			}
 			if tt.conflict == nil {
 				if err != nil {
 					t.Fatal(err)
-				}
-				if res.Merged {
-					t.Fatal("Merged = true in strict mode")
 				}
 				return
 			}
@@ -131,11 +127,6 @@ func TestStaleWrites(t *testing.T) {
 			for p, v := range tt.conflict {
 				if got[p] != v {
 					t.Fatalf("conflict %s = %q, want %q", p, got[p], v)
-				}
-			}
-			for p := range files(t, st) {
-				if strings.Contains(p, "~") {
-					t.Fatalf("sibling %s written", p)
 				}
 			}
 		})
@@ -162,7 +153,7 @@ func TestRetryAfterConflict(t *testing.T) {
 	}
 	// Redo on top of the current content, based on the revision in the error.
 	res, err := st.Commit(ctx, demo, ce.Revision, []memory.Change{put("n.md", string(cur)+"3\n")}, memory.Meta{})
-	if err != nil || res.Merged {
+	if err != nil {
 		t.Fatalf("retry = %+v, %v", res, err)
 	}
 	if got := files(t, st)["n.md"]; got != "1\n2\n3\n" {
@@ -218,41 +209,8 @@ func TestTwoWritersFromOneBase(t *testing.T) {
 	}
 }
 
-func TestStrictMergeRecord(t *testing.T) {
-	t.Parallel()
-	st := strictStore(t)
-	base := commit(t, st, "", put("a.md", "a\n")).Revision
-	commit(t, st, base, put("b.md", "b\n"))
-	res := commit(t, st, base, put("c.md", "c\n"))
-	rev, err := st.Collection(demo).Revision(t.Context(), res.Revision)
-	if err != nil || res.Merged || rev.Merge == nil || rev.Base != base {
-		t.Fatalf("revision = %+v, %v (%+v)", rev, err, res)
-	}
-}
-
-func TestLegacySiblingsStillListed(t *testing.T) {
-	t.Parallel()
-	st := strictStore(t)
-	memory.WriteLegacyFiles(t, st, demo, map[string]string{"n.md": "x\n", "n~old.md": "---\nconflict: n.md\n---\ny\n"})
-	conf, err := st.Collection(demo).Conflicts(t.Context())
-	if err != nil || len(conf) != 1 || conf[0].Conflict != "n.md" {
-		t.Fatalf("Conflicts = %+v, %v", conf, err)
-	}
-	if _, err := st.Commit(t.Context(), demo, "", []memory.Change{put("m~new.md", "z\n")}, memory.Meta{}); !errors.Is(err, memory.ErrForbiddenPath) {
-		t.Fatalf("new sibling-shaped path: %v", err)
-	}
-	r, err := st.Commit(t.Context(), demo, "", []memory.Change{{Op: memory.OpDelete, Path: "n~old.md", Base: hexSum("---\nconflict: n.md\n---\ny\n")}}, memory.Meta{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if conf, _ := st.Collection(demo).Conflicts(t.Context()); len(conf) != 0 || slices.Contains(r.Notes, "x") {
-		t.Fatalf("sibling not resolved: %+v", conf)
-	}
-}
-
 // TestStrictApplyEdges: a change that leaves a file as it was read is not a
-// conflict even when the file moved; a new path cannot be a sibling name; and
-// a conflict error names its paths.
+// conflict even when the file moved; and a conflict error names its paths.
 func TestStrictApplyEdges(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -264,9 +222,6 @@ func TestStrictApplyEdges(t *testing.T) {
 	}
 	if got := files(t, st)["n.md"]; got != "b\n" {
 		t.Fatalf("n.md = %q", got)
-	}
-	if _, err := st.Commit(ctx, demo, "", []memory.Change{put("x~other.md", "x\n")}, memory.Meta{}); !errors.Is(err, memory.ErrForbiddenPath) {
-		t.Fatalf("new sibling name: %v", err)
 	}
 
 	// Many stale paths: the message lists the first five.
@@ -391,5 +346,19 @@ func TestStrictResolveStaysBasedOnReadHead(t *testing.T) {
 	}
 	if got := files(t, st)["n.md"]; got != "1\n2\n3\nmine\n" {
 		t.Fatalf("n.md = %q", got)
+	}
+}
+
+// TestRejectStaleIsANoOp: the deprecated option changes nothing, because every
+// store rejects stale writes.
+func TestRejectStaleIsANoOp(t *testing.T) {
+	t.Parallel()
+	for _, opts := range [][]memory.Option{nil, {memory.WithRejectStale()}} {
+		st := newStore(t, opts...)
+		base := commit(t, st, "", put("n.md", "1\n")).Revision
+		commit(t, st, base, put("n.md", "2\n"))
+		if _, err := st.Commit(t.Context(), demo, base, []memory.Change{put("n.md", "3\n")}, memory.Meta{}); !errors.Is(err, memory.ErrConflict) {
+			t.Fatalf("stale commit: %v", err)
+		}
 	}
 }

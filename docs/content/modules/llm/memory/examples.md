@@ -46,32 +46,6 @@ release-order - Release the sibling first
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-package)
 
-### Collection.Conflicts
-
-Two sessions changed the same lines: one version is kept as a conflict sibling for someone (or a later dream) to reconcile.
-
-```go
-ctx := context.Background()
-m := memory.NewMemory()
-store, _ := memory.New(m, m)
-scope := memory.MustParseScope("demo")
-base, _ := store.Commit(ctx, scope, "", []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship friday\n")}}, memory.Meta{})
-_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship monday\n")}}, memory.Meta{Session: "alice"})
-_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship tuesday\n")}}, memory.Meta{Session: "bob"})
-open, _ := store.Collection(scope).Conflicts(ctx)
-for i := range open {
-    fmt.Printf("%s conflicts with %s: %s", open[i].Path, open[i].Conflict, open[i].Body)
-}
-```
-
-Output:
-
-```text
-plan~bob.md conflicts with plan.md: ship tuesday
-```
-
-[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Collection.Conflicts)
-
 ### Collection.Diff
 
 What changed between two revisions.
@@ -350,12 +324,12 @@ Never push to main.
 
 ### Session.Resolve
 
-With [memory.WithRejectStale](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#WithRejectStale), a session's commit is rejected when a file it changed was changed in the collection since the session read it. ReadHead shows the current version; after redoing the change, Resolve tells the session its file is based on it, and the commit goes through.
+A session's commit is rejected when a file it changed was changed in the collection since the session read it. ReadHead shows the current version; after redoing the change, Resolve tells the session its file is based on it, and the commit goes through.
 
 ```go
 ctx := context.Background()
 m := memory.NewMemory()
-store, _ := memory.New(m, m, memory.WithRejectStale())
+store, _ := memory.New(m, m)
 scope := memory.MustParseScope("demo")
 first, _ := store.Commit(ctx, scope, "", []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship friday\n")}}, memory.Meta{})
 
@@ -416,7 +390,7 @@ b.md 2 bytes, data sent: true
 
 ### Store.Commit
 
-Two writers start from the same revision. Their edits to different lines merge; overlapping edits keep both versions.
+Two writers start from the same revision. The first commit wins; the second is rejected like a stale git push, then redone on top of the first.
 
 ```go
 ctx := context.Background()
@@ -427,29 +401,30 @@ base, _ := store.Commit(ctx, scope, "", []memory.Change{
     {Op: memory.OpPut, Path: "facts.md", Data: []byte("one\ntwo\nthree\n")},
 }, memory.Meta{})
 
-_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{
+alice, _ := store.Commit(ctx, scope, base.Revision, []memory.Change{
     {Op: memory.OpPut, Path: "facts.md", Data: []byte("ONE\ntwo\nthree\n")},
 }, memory.Meta{Session: "alice"})
-res, _ := store.Commit(ctx, scope, base.Revision, []memory.Change{
+_, err := store.Commit(ctx, scope, base.Revision, []memory.Change{
     {Op: memory.OpPut, Path: "facts.md", Data: []byte("one\ntwo\nTHREE\n")},
 }, memory.Meta{Session: "bob"})
-data, _ := store.Collection(scope).ReadFile(ctx, "", "facts.md")
-fmt.Printf("merged=%v\n%s", res.Merged, data)
+var ce *memory.ConflictError
+fmt.Println(errors.Is(err, memory.ErrConflict), errors.As(err, &ce), ce.Conflicts[0].Path)
 
-res, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{
-    {Op: memory.OpPut, Path: "facts.md", Data: []byte("uno\ntwo\nthree\n")},
-}, memory.Meta{Session: "carol"})
-fmt.Println("siblings:", res.Siblings)
+// Bob reads the current file, redoes his change and commits again.
+_, _ = store.Commit(ctx, scope, alice.Revision, []memory.Change{
+    {Op: memory.OpPut, Path: "facts.md", Data: []byte("ONE\ntwo\nTHREE\n")},
+}, memory.Meta{Session: "bob"})
+data, _ := store.Collection(scope).ReadFile(ctx, "", "facts.md")
+fmt.Print(string(data))
 ```
 
 Output:
 
 ```text
-merged=true
+true true facts.md
 ONE
 two
 THREE
-siblings: [facts~carol.md]
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Store.Commit)

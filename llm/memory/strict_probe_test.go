@@ -180,12 +180,12 @@ func TestStrictMultiFileRace(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			b, h, open := pb.mk(t)
-			st, err := memory.New(b, h, memory.WithRejectStale(), memory.WithRetries(1000))
+			st, err := memory.New(b, h, memory.WithRetries(1000))
 			if err != nil {
 				t.Fatal(err)
 			}
 			b2, h2 := open()
-			st2, err := memory.New(b2, h2, memory.WithRejectStale(), memory.WithRetries(1000))
+			st2, err := memory.New(b2, h2, memory.WithRetries(1000))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -262,10 +262,10 @@ func TestStrictCancelAtSwap(t *testing.T) {
 			t.Parallel()
 			b, h, _ := pb.mk(t)
 			ctx, cancel := context.WithCancel(t.Context())
-			st0, _ := memory.New(b, h, memory.WithRejectStale())
+			st0, _ := memory.New(b, h)
 			sc := memory.MustParseScope("p/cancel")
 			r0 := commit2(t, st0, sc, "", put("a.md", "a0\n"))
-			st, _ := memory.New(b, cancelHeads{h, cancel}, memory.WithRejectStale())
+			st, _ := memory.New(b, cancelHeads{h, cancel})
 			_, err := st.Commit(ctx, sc, r0, []memory.Change{put("a.md", "a1\n"), put("b.md", "b1\n")}, memory.Meta{})
 			fs := files2(t, st0, sc)
 			t.Logf("commit err=%v files=%q", err, fs)
