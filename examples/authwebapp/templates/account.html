@@ -1,0 +1,43 @@
+{{define "content"}}
+<h1>Account</h1>
+{{with .Data}}
+<p>Signed in as <strong>{{$.User.Username}}</strong>. Roles: {{range .Roles}}<code>{{.}}</code> {{else}}none{{end}}
+{{if .CanAdmin}}· <a href="/admin/users">Manage users</a>{{end}}</p>
+<p>Permissions: {{range .Perms}}<code>{{.}}</code> {{end}}</p>
+<p>Two-factor authentication is <strong>{{if $.User.TOTPEnabled}}on{{else}}off{{end}}</strong>
+(<a href="/account/2fa">{{if $.User.TOTPEnabled}}manage{{else}}set up{{end}}</a>).</p>
+
+<h2>Sessions</h2>
+<table>
+  <tr><th>Signed in with</th><th>Started</th><th>Address</th><th></th></tr>
+  {{range .Sessions}}
+  <tr><td>{{.Method}}</td><td>{{.CreatedAt.Format "2006-01-02 15:04"}}</td><td>{{.IP}}</td><td>{{if eq .ID $.Data.CurrentID}}this one{{end}}</td></tr>
+  {{end}}
+</table>
+<form method="post" action="/account/sessions/revoke-others">{{template "csrf" $}}<button type="submit">Sign out everywhere else</button></form>
+
+<h2>API tokens</h2>
+{{if .NewToken}}
+  <p class="notice">Copy the token now; it is not shown again:</p>
+  <pre>{{.NewToken}}</pre>
+  <p>Try it: <code>curl -H "Authorization: Bearer &lt;token&gt;" &lt;app-url&gt;/api/me</code></p>
+{{end}}
+<table>
+  <tr><th>Name</th><th>Token</th><th>Scope</th><th>Expires</th><th></th></tr>
+  {{range .Tokens}}
+  <tr><td>{{.Name}}</td><td><code>{{.Hint}}</code></td>
+    <td>{{range .Scope.Perms}}<code>{{.}}</code> {{end}}</td><td>{{.ExpiresAt.Format "2006-01-02"}}</td>
+    <td><form class="inline" method="post" action="/account/tokens/{{.ID}}/revoke">{{template "csrf" $}}<button type="submit">Revoke</button></form></td></tr>
+  {{else}}
+  <tr><td colspan="5">No active tokens.</td></tr>
+  {{end}}
+</table>
+<form method="post" action="/account/tokens">
+  {{template "csrf" $}}
+  <label for="name">Name</label>
+  <input id="name" name="name" type="text" required>
+  {{range .TokenPerms}}<label><input type="checkbox" name="scope" value="{{.}}" checked> <code>{{.}}</code></label>{{end}}
+  <button type="submit">Create token</button>
+</form>
+{{end}}
+{{end}}

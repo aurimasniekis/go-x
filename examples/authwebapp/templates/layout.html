@@ -1,0 +1,45 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · Auth Webapp</title>
+<style nonce="{{.Nonce}}">
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; color: #1b1f24; }
+  nav { display: flex; gap: 1rem; align-items: center; margin-bottom: 2rem; padding-bottom: .5rem; border-bottom: 1px solid #d0d7de; }
+  nav .spacer { flex: 1; }
+  form { margin: 1rem 0; }
+  label { display: block; margin: .5rem 0 .2rem; }
+  input[type=text], input[type=password] { width: 100%; padding: .4rem; box-sizing: border-box; }
+  button, .button { padding: .4rem .9rem; margin-top: .5rem; cursor: pointer; }
+  .error { background: #ffebe9; border: 1px solid #ff8182; padding: .6rem; }
+  .notice { background: #dafbe1; border: 1px solid #4ac26b; padding: .6rem; }
+  code, pre { background: #f6f8fa; padding: .1rem .3rem; word-break: break-all; }
+  pre { padding: .6rem; white-space: pre-wrap; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid #d0d7de; }
+  .inline { display: inline; margin: 0; }
+</style>
+</head>
+<body>
+<nav>
+  <strong>Auth Webapp</strong>
+  {{if .User}}
+    <a href="/account">Account</a>
+    <a href="/account/2fa">Two-factor</a>
+    <span class="spacer"></span>
+    <span>{{.User.Username}}</span>
+    <form class="inline" method="post" action="/logout">{{template "csrf" .}}<button type="submit">Sign out</button></form>
+  {{else}}
+    <span class="spacer"></span>
+    <a href="/login">Sign in</a>
+    <a href="/signup">Sign up</a>
+  {{end}}
+</nav>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+{{template "content" .}}
+</body>
+</html>{{end}}
+
+{{define "csrf"}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}
