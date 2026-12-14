@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/aurimasniekis/go-x/compare/claude/headless/v0.4.0...claude/headless/v0.5.0) (2026-12-14)
+
+
+### Features
+
+* **claude/headless:** add WithLaunch for claude/settings Launch ([#368](https://github.com/aurimasniekis/go-x/issues/368)) ([b50269f](https://github.com/aurimasniekis/go-x/commit/b50269fa27087e82f7f0e66901e735abc4f3d7d3))
+
 ## [0.4.0](https://github.com/aurimasniekis/go-x/compare/claude/headless/v0.3.1...claude/headless/v0.4.0) (2026-12-14)
 
 
