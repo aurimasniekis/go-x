@@ -151,6 +151,9 @@
     "deadline": {
       "component": "deadline"
     },
+    "elevenlabs": {
+      "component": "elevenlabs"
+    },
     "fsguard": {
       "component": "fsguard"
     },
