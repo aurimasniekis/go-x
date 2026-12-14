@@ -199,9 +199,12 @@ func WithLoopbackAlias(on bool) Option { return func(s *settings) { s.loopback =
 
 // WithOIDC enables SSO: the client runs the flows and each provider appears
 // on the sign-in page. Provider IDs are used in URLs, so they must match
-// [a-z0-9][a-z0-9_-]{0,31}; labels are the buttons' text. Build the client
-// with the redirect URI "<PublicURL><prefix>/sso/<id>/callback" (or set it
-// per provider at the identity provider).
+// [a-z0-9][a-z0-9_-]{0,31}; labels are the buttons' text.
+//
+// Every flow, sign-in, reauthentication and linking alike, sends its own
+// provider's callback as redirect_uri: "<PublicURL><prefix>/sso/<id>/callback".
+// Register exactly that URI at each identity provider. The client needs no
+// [oidc.WithRedirectURI]; one set there is overridden for these flows.
 func WithOIDC(c *oidc.Client, providers ...SSOProvider) Option {
 	return func(s *settings) {
 		s.oidc = c

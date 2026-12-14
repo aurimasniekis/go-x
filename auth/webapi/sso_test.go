@@ -33,9 +33,8 @@ func newSSOEnvWith(t *testing.T, idp *oidctest.IDP, jit *oidc.JITRules, tweak fu
 		if tweak != nil {
 			tweak(e)
 		}
-		client := oidc.NewClient(oidc.NewMemoryStore(),
-			oidc.WithRedirectURI("http://"+e.srv.Listener.Addr().String()+"/auth/sso/idp/callback"),
-			oidc.WithNetPolicy(idp.NetPolicy()))
+		// No WithRedirectURI: the API sends each provider's own callback.
+		client := oidc.NewClient(oidc.NewMemoryStore(), oidc.WithNetPolicy(idp.NetPolicy()))
 		*o = append(*o, webapi.WithOIDC(client, webapi.SSOProvider{Provider: idp.Provider("idp"), Label: "Example SSO"}))
 		if jit != nil {
 			*o = append(*o, webapi.WithJIT(*jit))

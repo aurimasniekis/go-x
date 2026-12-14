@@ -45,9 +45,11 @@ summary: Every Config field and option, its default, and what to set in producti
 
 ## SSO setup
 
-Build the `oidc.Client` with the redirect URI
-`<PublicURL><prefix>/sso/<provider id>/callback` and register the same URI at
-the provider. Provider IDs are URL segments: `[a-z0-9][a-z0-9_-]{0,31}`. A
+Every flow sends its own provider's callback as the redirect URI:
+`<PublicURL><prefix>/sso/<provider id>/callback`. Register exactly that URI at
+each identity provider; the `oidc.Client` needs no `oidc.WithRedirectURI`
+(one set there is overridden). With `WithLoopbackAlias(true)` and a loopback
+`PublicURL`, a flow started on another loopback host keeps that host. Provider IDs are URL segments: `[a-z0-9][a-z0-9_-]{0,31}`. A
 provider that vouches for the user also vouches for any second factor it asks
 for: the local TOTP applies to password sign-ins only, unless you set
 `WithSSOSecondFactor(true)`. To make an SSO user's
@@ -59,7 +61,7 @@ step-up work without a password, the SPA sends them to
 A user store that also implements `IdentityLinker` (`LinkIdentity`,
 `UnlinkIdentity`, `Identities`) turns on `POST /sso/{provider}/link`,
 `GET /identities` and `DELETE /identities/{id}`. The link flow uses the same
-redirect URI as sign-in, so identity providers need no new registration. The
+redirect URI as sign-in (the provider's own callback), so identity providers need no new registration. The
 identities stay in the service's own tables. The start is a POST with the CSRF
 token that returns `{"url"}` for the SPA to navigate to, and it asks the
 provider to authenticate the user again. Check the store with
