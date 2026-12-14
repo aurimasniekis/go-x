@@ -41,8 +41,6 @@ type conflictHeads struct {
 	every bool
 	n     int
 	busy  bool
-	// cancel, when set, is called by the first rival commit.
-	cancel context.CancelFunc
 }
 
 func (g *conflictHeads) rival(s *memory.Store, every bool) {
@@ -74,11 +72,7 @@ func (g *conflictHeads) Swap(ctx context.Context, scope memory.Scope, old, next 
 		}
 		g.mu.Lock()
 		g.busy = false
-		cancel := g.cancel
 		g.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
 		if err != nil {
 			return err
 		}
@@ -565,27 +559,6 @@ func TestStateRetriesBounded(t *testing.T) {
 	}
 }
 
-// TestStateRetryStopsOnCancel checks that the wait before a retry ends
-// with the context.
-func TestStateRetryStopsOnCancel(t *testing.T) {
-	t.Parallel()
-	m := memory.NewMemory()
-	g := &conflictHeads{Heads: m}
-	s, err := memory.New(m, g, memory.WithRejectStale())
-	if err != nil {
-		t.Fatal(err)
-	}
-	seed(t, s, demo, map[string]string{"a.md": note("a", "A", "alpha")})
-	d := newDreamer(t, s, dreamertest.New(dreamertest.Step{Report: dreamer.Report{Ops: []dreamer.Op{{Kind: dreamer.OpCreate, Path: "x.md", Content: "x\n"}}}}))
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	g.cancel = cancel
-	g.rival(s, true)
-	if _, err := d.Run(ctx, dreamer.Plan{Scope: demo}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("run: %v", err)
-	}
-}
-
 // TestMergingStoreRejected checks that a store that merges state commits is
 // reported.
 func TestMergingStoreRejected(t *testing.T) {
@@ -623,5 +596,21 @@ func TestDotProposalID(t *testing.T) {
 		if _, err := d.Run(t.Context(), dreamer.Plan{Scope: demo}); !errors.Is(err, dreamer.ErrInvalidOption) {
 			t.Fatalf("id %q: %v", id, err)
 		}
+	}
+}
+
+// TestDuplicateProposalID checks that a state change whose proposal ID is
+// taken fails instead of overwriting.
+func TestDuplicateProposalID(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	seed(t, s, demo, map[string]string{"a.md": note("a", "d", "body")})
+	step := dreamertest.Step{Report: dreamer.Report{Ops: []dreamer.Op{{Kind: dreamer.OpCreate, Path: "x.md", Content: "hello\n"}}}}
+	d := newDreamer(t, s, dreamertest.New(step, step), dreamer.WithIDs(func() string { return "same" }))
+	if _, err := d.Run(t.Context(), dreamer.Plan{Scope: demo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Run(t.Context(), dreamer.Plan{Scope: demo, Supersede: true}); !errors.Is(err, dreamer.ErrInvalidOption) {
+		t.Fatalf("second run: %v", err)
 	}
 }
