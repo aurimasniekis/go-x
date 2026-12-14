@@ -121,6 +121,49 @@ the row (`SELECT ... FOR UPDATE`), or with a compare-and-swap loop in a
 key-value store. Never split it into a read and a separate, unguarded
 write: concurrent updates would then lose counts.
 
+## Running in the caller's transaction
+
+A login that fails should record the failure in the same transaction as
+the rest of the request (an audit event, a counter), so that both commit
+or roll back together. A store opts in by also implementing `TxStore`,
+whose methods mirror the plain ones and take a `Querier` right after
+`ctx`:
+
+```go
+type TxStore interface {
+    BackoffStore
+    GetTx(ctx context.Context, q Querier, key string) (BackoffState, bool, error)
+    UpdateTx(ctx context.Context, q Querier, key string, u BackoffUpdate) (BackoffState, error)
+    ResetTx(ctx context.Context, q Querier, key string) error
+}
+```
+
+`Querier` is the three `ExecContext`, `QueryContext` and
+`QueryRowContext` methods, satisfied by `*sql.DB`, `*sql.Tx`, `*sql.Conn`
+and `sqlitedb.Tx`. Your SQL store runs the same statements as for the plain
+methods, on `q` instead of its own handle (so `Update` stays one upsert),
+and never begins, commits or keeps `q`. The plain methods stay as they are.
+
+The caller uses the `Tx` methods of `Backoff`, which return
+`ErrTxUnsupported` when the store is not a `TxStore` instead of writing
+outside the transaction:
+
+```go
+tx, err := db.BeginTx(ctx, nil)
+// ...
+if err := throttle.FailTx(ctx, tx, keys...); err != nil {
+    return err
+}
+// write the audit event on tx, then:
+return tx.Commit()
+```
+
+`MemoryStore` implements `TxStore` and ignores `q` (a nil `q` is fine), but
+cannot roll back. Note that a rolled-back transaction also rolls back the
+failure, so record failures in a transaction that commits on the failure
+path. See [transaction-scoped stores](https://github.com/aurimasniekis/go-x/blob/main/ratelimit/../docs/transactions/) for the
+convention.
+
 ## Several instances
 
 Because every change is one atomic `Update`, instances sharing a store
@@ -156,6 +199,18 @@ func TestSQLStore(t *testing.T) {
     ratelimittest.TestBackoffStore(t, func(t *testing.T) ratelimit.BackoffStore {
         return newEmptySQLStore(t) // a fresh table, dropped in t.Cleanup
     })
+}
+```
+
+For a `TxStore`, also run `TestBackoffTxStore`. Its second function
+returns the querier to pass: a transaction on your test database, or a
+`ratelimittest.FakeQuerier` for a store that never uses it:
+
+```go
+func TestSQLStoreTx(t *testing.T) {
+    ratelimittest.TestBackoffTxStore(t,
+        func(t *testing.T) ratelimit.TxStore { return newEmptySQLStore(t) },
+        func(t *testing.T) ratelimit.Querier { return newTx(t) }) // rolled back in t.Cleanup
 }
 ```
 

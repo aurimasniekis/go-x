@@ -98,6 +98,31 @@ if codeIsValid {
 Refund is safe to call more than once (only the first call counts) and
 never fills a bucket past its burst.
 
+## When is the next token ready, and obeying a server
+
+`Bucket.ReadyAt(key)` returns the time at which one token will be
+available, without taking it: the current time if one is available now,
+and `false` if that never happens (a rate of 0 with no token left). Use it
+to schedule work instead of polling `Allow`.
+
+`Bucket.Pause(key, d)` blocks a key for `d` from now, whatever tokens it
+holds. Use it when the other side tells you how long to wait (a
+`Retry-After` on a 429): the next `Allow` returns the remaining pause as its
+retry-after and `ReadyAt` reports its end. A pause only extends (a shorter
+or zero `d` changes nothing), tokens keep refilling during it, and a paused
+key is never swept, so it survives a flood of new keys. If the bucket is
+already full of keys and the paused key is new, the pause goes on the shared
+overflow entry.
+
+```go
+if resp.StatusCode == http.StatusTooManyRequests {
+    send.Pause(chatKey, retryAfter(resp))
+}
+if at, ok := send.ReadyAt(chatKey); ok {
+    time.AfterFunc(time.Until(at), flush)
+}
+```
+
 ## Memory under a flood of keys
 
 Each tracked key costs about 100 bytes plus the key. `WithMaxKeys` (default

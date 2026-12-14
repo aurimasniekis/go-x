@@ -107,9 +107,13 @@ func (b *Backoff) Blocked(ctx context.Context, keys ...string) (blocked bool, re
 	if b.store == nil {
 		return true, 0, ErrNoStore
 	}
+	return b.blocked(ctx, b.store.Get, keys)
+}
+
+func (b *Backoff) blocked(ctx context.Context, get getFunc, keys []string) (blocked bool, retryAfter time.Duration, err error) {
 	now := b.clock()
 	for _, key := range keys {
-		st, _, err := b.store.Get(ctx, key)
+		st, _, err := get(ctx, key)
 		if err != nil {
 			return true, 0, fmt.Errorf("ratelimit: backoff: read state: %w", err)
 		}
@@ -179,7 +183,7 @@ func (b *Backoff) Attempt(ctx context.Context, keys ...string) (*BackoffAttempt,
 		st, err := b.store.Update(ctx, key, BackoffUpdate{Now: now, ForgetBefore: before, Pending: 1})
 		if err != nil {
 			err = fmt.Errorf("ratelimit: backoff: update state: %w", err)
-			return a, errors.Join(err, a.withdraw(ctx, now))
+			return a, errors.Join(err, a.withdraw(ctx, now, b.store.Update))
 		}
 		a.keys = append(a.keys, key)
 		// Started only grows, so a withdrawn attempt cannot hide one that
@@ -190,7 +194,7 @@ func (b *Backoff) Attempt(ctx context.Context, keys ...string) (*BackoffAttempt,
 	}
 	if retry > 0 {
 		a.RetryAfter = retry
-		err := a.withdraw(ctx, now)
+		err := a.withdraw(ctx, now, b.store.Update)
 		return a, err
 	}
 	a.Allowed = true
@@ -225,6 +229,10 @@ type BackoffAttempt struct {
 // example [context.WithoutCancel] with a timeout): an attempt that is never
 // resolved stays pending, which counts as a failure until the key decays.
 func (a *BackoffAttempt) Fail(ctx context.Context) error {
+	return a.fail(ctx, a.b.store.Update)
+}
+
+func (a *BackoffAttempt) fail(ctx context.Context, update updateFunc) error {
 	if a.done || !a.Allowed {
 		return nil
 	}
@@ -233,7 +241,7 @@ func (a *BackoffAttempt) Fail(ctx context.Context) error {
 	u := BackoffUpdate{Now: now, ForgetBefore: a.b.forgetBefore(now), Failures: 1, Pending: -1}
 	var errs []error
 	for _, key := range a.keys {
-		if _, err := a.b.store.Update(ctx, key, u); err != nil {
+		if _, err := update(ctx, key, u); err != nil {
 			errs = append(errs, fmt.Errorf("ratelimit: backoff: update state: %w", err))
 		}
 	}
@@ -253,13 +261,17 @@ func (a *BackoffAttempt) Fail(ctx context.Context) error {
 // or after the first call, and needs a context that outlives the client's
 // request.
 func (a *BackoffAttempt) Succeed(ctx context.Context, reset ...string) error {
+	return a.succeed(ctx, a.b.store.Update, a.b.store.Reset, reset)
+}
+
+func (a *BackoffAttempt) succeed(ctx context.Context, update updateFunc, reset resetFunc, keys []string) error {
 	if a.done || !a.Allowed {
 		return nil
 	}
 	a.done = true
-	errs := []error{a.withdraw(ctx, a.b.clock())}
-	for _, key := range reset {
-		if err := a.b.store.Reset(ctx, key); err != nil {
+	errs := []error{a.withdraw(ctx, a.b.clock(), update)}
+	for _, key := range keys {
+		if err := reset(ctx, key); err != nil {
 			errs = append(errs, fmt.Errorf("ratelimit: backoff: reset state: %w", err))
 		}
 	}
@@ -267,11 +279,11 @@ func (a *BackoffAttempt) Succeed(ctx context.Context, reset ...string) error {
 }
 
 // withdraw removes the pending attempt from every key that holds it.
-func (a *BackoffAttempt) withdraw(ctx context.Context, now time.Time) error {
+func (a *BackoffAttempt) withdraw(ctx context.Context, now time.Time, update updateFunc) error {
 	u := BackoffUpdate{Now: now, ForgetBefore: a.b.forgetBefore(now), Pending: -1}
 	var errs []error
 	for _, key := range a.keys {
-		if _, err := a.b.store.Update(ctx, key, u); err != nil {
+		if _, err := update(ctx, key, u); err != nil {
 			errs = append(errs, fmt.Errorf("ratelimit: backoff: update state: %w", err))
 		}
 	}
@@ -291,11 +303,15 @@ func (b *Backoff) Fail(ctx context.Context, keys ...string) error {
 	if b.store == nil {
 		return ErrNoStore
 	}
+	return b.fail(ctx, b.store.Update, keys)
+}
+
+func (b *Backoff) fail(ctx context.Context, update updateFunc, keys []string) error {
 	now := b.clock()
 	u := BackoffUpdate{Now: now, ForgetBefore: b.forgetBefore(now), Failures: 1}
 	var errs []error
 	for _, key := range unique(keys) {
-		if _, err := b.store.Update(ctx, key, u); err != nil {
+		if _, err := update(ctx, key, u); err != nil {
 			errs = append(errs, fmt.Errorf("ratelimit: backoff: update state: %w", err))
 		}
 	}
@@ -312,9 +328,13 @@ func (b *Backoff) Reset(ctx context.Context, keys ...string) error {
 	if b.store == nil {
 		return ErrNoStore
 	}
+	return b.reset(ctx, b.store.Reset, keys)
+}
+
+func (b *Backoff) reset(ctx context.Context, reset resetFunc, keys []string) error {
 	var errs []error
 	for _, key := range keys {
-		if err := b.store.Reset(ctx, key); err != nil {
+		if err := reset(ctx, key); err != nil {
 			errs = append(errs, fmt.Errorf("ratelimit: backoff: reset state: %w", err))
 		}
 	}

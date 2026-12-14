@@ -213,3 +213,57 @@ func ExampleLocks() {
 	// Output:
 	// ratelimit: lock: context deadline exceeded
 }
+
+// ExampleBucket_Pause obeys a limit the other side announced, such as a
+// server's Retry-After, and uses ReadyAt to know when to try again.
+func ExampleBucket_Pause() {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	send := ratelimit.NewBucket(30, 30, ratelimit.WithClock(func() time.Time { return now }))
+
+	// The server answered 429 with "retry after 5 seconds".
+	send.Pause("chat:42", 5*time.Second)
+
+	ok, retryAfter := send.Allow("chat:42")
+	fmt.Println(ok, retryAfter)
+	at, _ := send.ReadyAt("chat:42")
+	fmt.Println(at.Sub(now))
+	// Output:
+	// false 5s
+	// 5s
+}
+
+// ExampleBucket_ReadyAt asks when the next token is ready without taking
+// it, to schedule work instead of polling.
+func ExampleBucket_ReadyAt() {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	b := ratelimit.NewBucket(2, 1, ratelimit.WithClock(func() time.Time { return now }))
+
+	at, _ := b.ReadyAt("a")
+	fmt.Println("before:", at.Sub(now))
+	b.Allow("a")
+	at, _ = b.ReadyAt("a")
+	fmt.Println("after:", at.Sub(now))
+	// Output:
+	// before: 0s
+	// after: 500ms
+}
+
+// ExampleBackoff_FailTx records a failed login in the caller's
+// transaction, so the failure commits or rolls back with it. Any store that
+// implements TxStore works; the memory store ignores the querier. With a
+// SQL store, pass the *sql.Tx.
+func ExampleBackoff_FailTx() {
+	ctx := context.Background()
+	store := ratelimit.NewMemoryStore()
+	throttle := ratelimit.NewBackoff(store)
+
+	// In real code q is the *sql.Tx the login already runs in.
+	var q ratelimit.Querier
+	if err := throttle.FailTx(ctx, q, "acct:alice"); err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	st, _, _ := store.GetTx(ctx, q, "acct:alice")
+	fmt.Println(st.Failures)
+	// Output: 1
+}

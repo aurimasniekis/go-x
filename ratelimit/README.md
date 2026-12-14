@@ -52,6 +52,10 @@ return attempt.Succeed(ctx, keys[0]) // reset the account key only
 - **Bucket**: each key starts full with `burst` tokens and refills at
   `rate` per second. `Reserve` returns a refund function for counting
   only failures. `WithCeiling` adds a bucket shared by every key.
+- **Next token and pause**: `Bucket.ReadyAt(key)` returns when the
+  next token is ready without taking it; `Bucket.Pause(key, d)` blocks a
+  key for a server-given duration (it only ever extends, and a paused key is
+  never swept).
 - **Window**: `limit` requests per `period` per key, counted from the
   key's first request in the period.
 - **Bounded memory**: `Bucket` and `Window` track at most
@@ -68,6 +72,12 @@ return attempt.Succeed(ctx, keys[0]) // reset the account key only
   (`Get`, `Update`, `Reset`); `Update` is one atomic change, a
   single SQL upsert. `MemoryStore` is included and
   `ratelimittest.TestBackoffStore` checks your implementation.
+- **Transactions**: a store that also implements `TxStore` (the same
+  methods taking a `Querier` such as a `*sql.Tx`) lets
+  `Backoff.FailTx`, `ResetTx`, `BlockedTx` and
+  `BackoffAttempt.FailTx`/`SucceedTx` commit or roll back with your
+  transaction; otherwise they return `ErrTxUnsupported`.
+  `ratelimittest.TestBackoffTxStore` checks it.
 - **Fail closed**: `Backoff.Attempt` refuses and `Backoff.Blocked`
   reports blocked when the store fails, and the zero `Bucket` and
   `Window` refuse everything.
