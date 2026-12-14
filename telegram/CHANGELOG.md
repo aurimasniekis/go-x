@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/telegram/v0.3.0...telegram/v0.4.0) (2026-12-14)
+
+
+### Features
+
+* **telegram:** add sendqueue flood-control send queue package ([#319](https://github.com/aurimasniekis/go-x/issues/319)) ([434e4aa](https://github.com/aurimasniekis/go-x/commit/434e4aaf9fa11150428f07ba130ff301a4d64fc4))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/telegram/v0.2.0...telegram/v0.3.0) (2026-12-14)
 
 

@@ -21,6 +21,14 @@
       "description": "Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite."
     },
     {
+      "name": "auditchain",
+      "tier": "feature",
+      "description": "Tamper-evident audit log store on SQLite: audit events appended in the caller's transaction to a SHA-256 hash chain, details sealed by keyring, Verify and pruning with an anchor.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "auth/oauth",
       "tier": "foundation",
       "description": "OAuth 2.1 authorization server for MCP clients: authorization code with PKCE, dynamic registration, client ID metadata documents, rotating refresh tokens, revocation and RFC 8414 and 9728 metadata."
@@ -64,6 +72,14 @@
       "name": "buildinfo",
       "tier": "foundation",
       "description": "Report a binary's name, version, commit, build date, Go version and platform from values main passes in, with the Go build info as fallback."
+    },
+    {
+      "name": "changefeed",
+      "tier": "feature",
+      "description": "Durable ordered change log written in the caller's SQL transaction, with a post-commit wake and a gap-aware Server-Sent Events watch endpoint.",
+      "allow": [
+        "sqlitedb"
+      ]
     },
     {
       "name": "claude/dialog",
@@ -245,6 +261,11 @@
       "name": "netpolicy",
       "tier": "foundation",
       "description": "SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies."
+    },
+    {
+      "name": "objstore",
+      "tier": "foundation",
+      "description": "Blob store interface with local-disk and S3 backends: checksum-verified puts, seekable objects, copy and migrate between backends, and content-addressed storage with deduplication and GC."
     },
     {
       "name": "pubsub",

@@ -72,6 +72,9 @@
     "audit": {
       "component": "audit"
     },
+    "auditchain": {
+      "component": "auditchain"
+    },
     "auth/oauth": {
       "component": "auth/oauth"
     },
@@ -98,6 +101,9 @@
     },
     "buildinfo": {
       "component": "buildinfo"
+    },
+    "changefeed": {
+      "component": "changefeed"
     },
     "claude/dialog": {
       "component": "claude/dialog"
@@ -203,6 +209,9 @@
     },
     "netpolicy": {
       "component": "netpolicy"
+    },
+    "objstore": {
+      "component": "objstore"
     },
     "pubsub": {
       "component": "pubsub"
