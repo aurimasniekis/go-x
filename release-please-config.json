@@ -204,6 +204,9 @@
     "netpolicy": {
       "component": "netpolicy"
     },
+    "outbox": {
+      "component": "outbox"
+    },
     "pubsub": {
       "component": "pubsub"
     },
