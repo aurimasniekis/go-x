@@ -6,8 +6,8 @@ The generic part of a service's Prometheus metrics, on
 [client_golang](https://github.com/prometheus/client_golang): a private
 registry with Go runtime, process, `build_info` and `ready` metrics, HTTP
 middleware labeled by route template with bounded cardinality, store
-transaction, job, backup and health metrics, and a `metricstest` package
-for asserting values in tests.
+transaction, writer, job, backup and health metrics, filesystem capacity
+for named volumes, and a `metricstest` package for asserting values in tests.
 
 ## Install
 
