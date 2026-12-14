@@ -36,11 +36,13 @@ Import the ones you need and pin each independently.
 | [cron](cron/_index.md) | foundation | Cron and interval schedules in an IANA zone: parse five-field specs, preview upcoming runs and apply missed-run policies across DST. |
 | [deadline](deadline/_index.md) | foundation | Earliest-deadline scheduler loop: one timer for several named deadlines, woken early by a coalescing kick, with backoff after failed rounds. |
 | [fsguard](fsguard/_index.md) | foundation | Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes. |
+| [gitexec](gitexec/_index.md) | foundation | Run the git CLI safely in repositories an untrusted agent can write to: scrubbed environment, no hooks, guarded configuration, graceful kill, bundles and worktrees. |
 | [health](health/_index.md) | foundation | Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe. |
 | [herdr/core](herdr/core/_index.md) | foundation | Client for herdr-core (hc): terminals, attach streams, events, files, documents and machines over its JSON-RPC protocol. |
 | [hostexec](hostexec/_index.md) | foundation | Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries. |
 | [httpmw](httpmw/_index.md) | foundation | Standard HTTP middleware: request IDs, client IP behind trusted proxies, panic recovery, security headers with CSP nonces, body limits and access logs. |
 | [httpserver](httpserver/_index.md) | foundation | Hardened http.Server defaults (every timeout, a header size cap) and a group that runs several servers with graceful shutdown. |
+| [humakit](humakit/_index.md) | feature | Helpers for huma v2 APIs: apperr problems, If-Match and ETag, opaque cursors, Idempotency-Key replay, schema names and per-operation rules. |
 | [jobs](jobs/_index.md) | feature | Durable SQL job queue with leases, deduplication, retries with backoff and panic recovery, plus a panic-safe Periodic loop. |
 | [keyring](keyring/_index.md) | foundation | Versioned AES-256-GCM sealing and HMAC keys separated by purpose: data keys wrapped by a key-encryption key, rotation, retirement and resealing over a pluggable key store. |
 | [llm/anthropic](llm/anthropic/_index.md) | foundation | Anthropic Messages API adapter for llm/core: generate and stream replies, tools, thinking, prompt caching, model listing and classified errors, over raw HTTP. |
@@ -58,12 +60,15 @@ Import the ones you need and pin each independently.
 | [pubsub](pubsub/_index.md) | foundation | In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking. |
 | [ratelimit](ratelimit/_index.md) | foundation | Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks. |
 | [redact](redact/_index.md) | foundation | Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text. |
+| [s3](s3/_index.md) | foundation | S3-compatible object client (AWS S3, R2, MinIO) on the standard library: SigV4, path-style and virtual-hosted URLs, streaming put and get, ranges, paginated listing, no redirects and private-network refusal. |
 | [sealstream](sealstream/_index.md) | feature | Streaming authenticated encryption for large files such as backups: framed ChaCha20-Poly1305 (SMBAK1) with per-stream HKDF keys, a wrapped data key and truncation, append and reorder detection. |
 | [spa](spa/_index.md) | foundation | Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces. |
 | [sqlitedb](sqlitedb/_index.md) | feature | Open SQLite the same way everywhere: WAL, pragmas, a single writer and a read-only pool, busy-retrying transactions, snapshots and a test helper. |
+| [sqlkeystore](sqlkeystore/_index.md) | feature | SQLite KeyStore for keyring, plus a resumable column resealer that rewraps sealed columns after a key rotation and reports key versions in use. |
 | [sqlmigrate](sqlmigrate/_index.md) | feature | Forward-only SQL schema migrations for any database/sql driver: embedded files or Go functions, one transaction each, checksums, and refusal of unknown, out-of-order or too-new versions. |
 | [sse](sse/_index.md) | foundation | Server-Sent Events for net/http: framed events with ids, comments, heartbeats, Last-Event-ID resume parsing and an authorization guard. |
 | [sshkey](sshkey/_index.md) | feature | SSH key material for git automation: Ed25519 key generation, known_hosts parsing, a signing-only ephemeral ssh-agent and a git-over-SSH test server. |
 | [telegram](telegram/_index.md) | foundation | Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification. |
 | [term/recording](term/recording/_index.md) | feature | Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast. |
+| [tgmarkdown](tgmarkdown/_index.md) | feature | Safe Markdown to Telegram message entities: GFM parsed into a small AST, UTF-16 entity offsets, block-aware splitting, a link allowlist, hostile-input caps and entities back to Markdown. |
 | [ulid](ulid/_index.md) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |

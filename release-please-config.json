@@ -141,6 +141,9 @@
     "fsguard": {
       "component": "fsguard"
     },
+    "gitexec": {
+      "component": "gitexec"
+    },
     "health": {
       "component": "health"
     },
@@ -155,6 +158,9 @@
     },
     "httpserver": {
       "component": "httpserver"
+    },
+    "humakit": {
+      "component": "humakit"
     },
     "jobs": {
       "component": "jobs"
@@ -207,6 +213,9 @@
     "redact": {
       "component": "redact"
     },
+    "s3": {
+      "component": "s3"
+    },
     "sealstream": {
       "component": "sealstream"
     },
@@ -215,6 +224,9 @@
     },
     "sqlitedb": {
       "component": "sqlitedb"
+    },
+    "sqlkeystore": {
+      "component": "sqlkeystore"
     },
     "sqlmigrate": {
       "component": "sqlmigrate"
@@ -230,6 +242,9 @@
     },
     "term/recording": {
       "component": "term/recording"
+    },
+    "tgmarkdown": {
+      "component": "tgmarkdown"
     },
     "ulid": {
       "component": "ulid"

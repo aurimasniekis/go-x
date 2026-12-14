@@ -1,0 +1,16 @@
+{
+  "parts": [
+    {
+      "text": "| Name | Count | Note |\n|------|-------|------|\n| a    |     1 |  x   |\n| 日本 |    22 |  y   |\n\n[table too wide]",
+      "entities": [
+        {
+          "type": "pre",
+          "offset": 0,
+          "length": 93,
+          "covers": "| Name | Count | Note |\n|------|-------|------|\n| a    |     1 |  x   |\n| 日本 |    22 |  y   |"
+        }
+      ]
+    }
+  ],
+  "markdown": "```\n| Name | Count | Note |\n|------|-------|------|\n| a    |     1 |  x   |\n| 日本 |    22 |  y   |\n```\n\n\\[table too wide\\]"
+}

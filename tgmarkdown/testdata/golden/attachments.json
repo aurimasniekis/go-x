@@ -1,0 +1,31 @@
+{
+  "parts": [
+    {
+      "text": "Screenshot: 🖼 the screen Again 🖼 image and another 🖼 b. Bad id 🖼 x stays text.",
+      "entities": [
+        {
+          "type": "text_link",
+          "offset": 15,
+          "length": 10,
+          "url": "https://files.example.com/att_0123456789abcdefghijklmnop",
+          "covers": "the screen"
+        },
+        {
+          "type": "text_link",
+          "offset": 35,
+          "length": 5,
+          "url": "https://files.example.com/att_0123456789abcdefghijklmnop",
+          "covers": "image"
+        },
+        {
+          "type": "text_link",
+          "offset": 56,
+          "length": 1,
+          "url": "https://files.example.com/att_zzzzzzzzzzzzzzzzzzzzzzzzzz",
+          "covers": "b"
+        }
+      ]
+    }
+  ],
+  "markdown": "Screenshot: 🖼 [the screen](<https://files.example.com/att_0123456789abcdefghijklmnop>) Again 🖼 [image](<https://files.example.com/att_0123456789abcdefghijklmnop>) and another 🖼 [b](<https://files.example.com/att_zzzzzzzzzzzzzzzzzzzzzzzzzz>). Bad id 🖼 x stays text."
+}
