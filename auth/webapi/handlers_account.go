@@ -1,0 +1,386 @@
+package webapi
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/aurimasniekis/go-x/apperr"
+	"github.com/aurimasniekis/go-x/audit"
+	"github.com/aurimasniekis/go-x/auth/otp"
+	"github.com/aurimasniekis/go-x/auth/password"
+	"github.com/aurimasniekis/go-x/auth/rbac"
+	"github.com/aurimasniekis/go-x/auth/session"
+	"github.com/aurimasniekis/go-x/auth/token"
+)
+
+// totpAAD binds a sealed secret to its user.
+func totpAAD(userID string) []byte { return []byte("webapi/totp/" + userID) }
+
+func (a *API) sealSecret(userID string, secret []byte) ([]byte, error) {
+	if a.set.sealer == nil {
+		return secret, nil
+	}
+	sealed, err := a.set.sealer.Seal(totpAAD(userID), secret)
+	if err != nil {
+		return nil, fmt.Errorf("seal: %w", err)
+	}
+	return sealed, nil
+}
+
+func (a *API) openSecret(u User) ([]byte, error) {
+	if a.set.sealer == nil {
+		return u.TOTPSecret, nil
+	}
+	secret, err := a.set.sealer.Open(totpAAD(u.ID), u.TOTPSecret)
+	if err != nil {
+		return nil, fmt.Errorf("open: %w", err)
+	}
+	return secret, nil
+}
+
+// newRecoveryCodes makes a fresh set: the codes to show once and the keyed
+// digests to store.
+func (a *API) newRecoveryCodes(userID string) (codes []string, digests [][]byte, err error) {
+	codes, err = otp.RecoveryCodes{}.Generate(nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate recovery codes: %w", err)
+	}
+	digest := otp.RecoveryHMAC(a.cfg.RecoveryKey, userID)
+	digests = make([][]byte, len(codes))
+	for i, c := range codes {
+		digests[i] = digest(otp.NormalizeRecovery(c))
+	}
+	return codes, digests, nil
+}
+
+type changePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+// changePassword needs a recent sign-in (and second factor, when on) and,
+// when the account has a password, the current one. It ends every other
+// session and rotates this one.
+func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identity) error {
+	var in changePasswordRequest
+	if err := decode(w, r, &in); err != nil {
+		return err
+	}
+	u := id.user
+	if err := a.stepUp(id, u.TOTPEnabled); err != nil {
+		return err
+	}
+	if u.PasswordHash != "" {
+		if err := a.checkPassword(r, u, in.CurrentPassword); err != nil {
+			return err
+		}
+	}
+	hash, err := a.hasher.Hash(r.Context(), in.NewPassword)
+	var tooShort *password.TooShortError
+	var tooLong *password.TooLongError
+	switch {
+	case errors.As(err, &tooShort), errors.As(err, &tooLong), errors.Is(err, password.ErrInvalidCharacters):
+		v := apperr.Validation{}
+		v.Add("new_password", "%s", err.Error())
+		return v.Err()
+	case err != nil:
+		return a.internal("hash password", err)
+	}
+	won, err := a.cfg.Users.ReplacePasswordHash(r.Context(), u.ID, u.PasswordHash, hash)
+	if err != nil {
+		return a.internal("replace password hash", err)
+	}
+	if !won {
+		return apperr.New(apperr.CodeConflict, "the password changed meanwhile, try again")
+	}
+	n, err := a.cfg.Sessions.RevokeUser(r.Context(), u.ID, id.sess.ID, "password_changed")
+	if err != nil {
+		return a.internal("revoke other sessions", err)
+	}
+	u.PasswordHash = hash
+	id.user = u
+	fresh, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: true})
+	if err != nil {
+		return err
+	}
+	a.audit(r, &u, "password.change", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"sessions_revoked": n})
+	writeJSON(w, http.StatusOK, a.meDoc(fresh))
+	return nil
+}
+
+// Enrollment is the response of POST /2fa/enroll. The secret exists in this
+// response only.
+type Enrollment struct {
+	// Secret is the base32 secret for manual entry.
+	Secret string `json:"secret"`
+	// OTPAuthURI is the otpauth:// URI to show as a QR code.
+	OTPAuthURI string `json:"otpauth_uri"`
+}
+
+// enrollTOTP starts enrollment with a new pending secret each time it is
+// called; the previous pending secret stops working.
+func (a *API) enrollTOTP(w http.ResponseWriter, r *http.Request, id *identity) error {
+	u := id.user
+	if u.TOTPEnabled {
+		return apperr.New(apperr.CodeConflict, "two-factor authentication is already enabled")
+	}
+	if err := a.stepUp(id, false); err != nil {
+		return err
+	}
+	secret, err := a.set.totp.NewSecret(nil)
+	if err != nil {
+		return a.internal("new totp secret", err)
+	}
+	sealed, err := a.sealSecret(u.ID, secret)
+	if err != nil {
+		return a.internal("seal totp secret", err)
+	}
+	if err := a.cfg.Users.BeginTOTP(r.Context(), u.ID, sealed); err != nil {
+		if errors.Is(err, ErrTOTPEnabled) {
+			return apperr.New(apperr.CodeConflict, "two-factor authentication is already enabled")
+		}
+		return a.internal("begin totp", err)
+	}
+	uri, err := a.set.totp.URI(secret, a.set.issuer, u.Username)
+	if err != nil {
+		return a.internal("totp uri", err)
+	}
+	a.audit(r, &u, "mfa.enroll_begin", audit.OutcomeSuccess, "", audit.Target{}, nil)
+	writeJSON(w, http.StatusOK, Enrollment{Secret: otp.EncodeSecret(secret), OTPAuthURI: uri})
+	return nil
+}
+
+// Confirmation is the response of the calls that mint recovery codes. The
+// codes exist in this response only.
+type Confirmation struct {
+	RecoveryCodes []string `json:"recovery_codes"`
+	// Me is the session document (the session is rotated by a confirm).
+	Me *Me `json:"me,omitempty"`
+}
+
+type codeRequest struct {
+	Code string `json:"code"`
+}
+
+// confirmTOTP turns two-factor on after the first valid code and shows the
+// recovery codes once.
+func (a *API) confirmTOTP(w http.ResponseWriter, r *http.Request, id *identity) error {
+	var in codeRequest
+	if err := decode(w, r, &in); err != nil {
+		return err
+	}
+	u := id.user
+	if u.TOTPEnabled || len(u.TOTPSecret) == 0 {
+		return apperr.New(apperr.CodeConflict, "start enrollment first")
+	}
+	if err := a.stepUp(id, false); err != nil {
+		return err
+	}
+	if in.Code == "" {
+		return apperr.New(apperr.CodeInvalid, "code is required")
+	}
+	mfa := "mfa:" + u.ID
+	at, err := a.attempt(r, mfa, a.ipKey(r))
+	if err != nil {
+		return err
+	}
+	secret, err := a.openSecret(u)
+	if err != nil {
+		_ = at.Fail(r.Context())
+		return a.internal("open totp secret", err)
+	}
+	step, ok := a.set.totp.Verify(secret, in.Code, a.now(), 0)
+	if !ok {
+		_ = at.Fail(r.Context())
+		a.audit(r, &u, "mfa.enroll_confirm", audit.OutcomeFailure, "bad_code", audit.Target{}, nil)
+		return apperr.New(CodeInvalidCode, "that code did not match: check the clock of your device")
+	}
+	_ = at.Succeed(r.Context(), mfa)
+	codes, digests, err := a.newRecoveryCodes(u.ID)
+	if err != nil {
+		return a.internal("recovery codes", err)
+	}
+	won, err := a.cfg.Users.EnableTOTP(r.Context(), u.ID, u.TOTPSecret, step, digests)
+	if err != nil {
+		return a.internal("enable totp", err)
+	}
+	if !won {
+		return apperr.New(apperr.CodeConflict, "enrollment changed meanwhile, start again")
+	}
+	u.TOTPEnabled, u.TOTPLastStep = true, step
+	id.user = u
+	// A second factor was just proven: rotate into a session that says so.
+	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true})
+	if err != nil {
+		return err
+	}
+	a.audit(r, &u, "mfa.enable", audit.OutcomeSuccess, "", audit.Target{}, nil)
+	me := a.meDoc(fresh)
+	writeJSON(w, http.StatusOK, Confirmation{RecoveryCodes: codes, Me: &me})
+	return nil
+}
+
+// disableTOTP turns two-factor off; it needs a recent second factor.
+func (a *API) disableTOTP(w http.ResponseWriter, r *http.Request, id *identity) error {
+	u := id.user
+	if !u.TOTPEnabled {
+		return apperr.New(apperr.CodeConflict, "two-factor authentication is not enabled")
+	}
+	if err := a.stepUp(id, true); err != nil {
+		return err
+	}
+	if err := a.cfg.Users.DisableTOTP(r.Context(), u.ID); err != nil {
+		return a.internal("disable totp", err)
+	}
+	a.audit(r, &u, "mfa.disable", audit.OutcomeSuccess, "", audit.Target{}, nil)
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// regenRecovery replaces every recovery code with a new set shown once; it
+// needs a recent second factor.
+func (a *API) regenRecovery(w http.ResponseWriter, r *http.Request, id *identity) error {
+	u := id.user
+	if !u.TOTPEnabled {
+		return apperr.New(apperr.CodeConflict, "two-factor authentication is not enabled")
+	}
+	if err := a.stepUp(id, true); err != nil {
+		return err
+	}
+	codes, digests, err := a.newRecoveryCodes(u.ID)
+	if err != nil {
+		return a.internal("recovery codes", err)
+	}
+	if err := a.cfg.Users.ReplaceRecoveryCodes(r.Context(), u.ID, digests); err != nil {
+		return a.internal("replace recovery codes", err)
+	}
+	a.audit(r, &u, "mfa.recovery_codes_regenerate", audit.OutcomeSuccess, "", audit.Target{}, nil)
+	writeJSON(w, http.StatusOK, Confirmation{RecoveryCodes: codes})
+	return nil
+}
+
+// ---- API tokens ---------------------------------------------------------------
+
+// TokenInfo describes an API token. It never holds the raw value.
+type TokenInfo struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Hint        string            `json:"hint"`
+	Permissions []rbac.Permission `json:"permissions"`
+	CreatedAt   time.Time         `json:"created_at"`
+	ExpiresAt   *time.Time        `json:"expires_at"`
+	LastUsedAt  *time.Time        `json:"last_used_at"`
+}
+
+// IssuedToken is the response of POST /tokens: the raw value is shown once.
+type IssuedToken struct {
+	// Token is the raw API token. It is not stored and cannot be shown again.
+	Token string `json:"token"`
+	TokenInfo
+}
+
+func tokenInfo(rec token.Record[TokenScope]) TokenInfo {
+	ti := TokenInfo{
+		ID: rec.ID, Name: rec.Name, Hint: rec.Hint, CreatedAt: rec.CreatedAt,
+		Permissions: append([]rbac.Permission{}, rec.Scope.Permissions...),
+	}
+	if !rec.ExpiresAt.IsZero() {
+		ti.ExpiresAt = &rec.ExpiresAt
+	}
+	if !rec.LastUsedAt.IsZero() {
+		ti.LastUsedAt = &rec.LastUsedAt
+	}
+	return ti
+}
+
+type issueTokenRequest struct {
+	Name string `json:"name"`
+	// Permissions requested; empty asks for everything the user holds.
+	Permissions []rbac.Permission `json:"permissions"`
+	// ExpiresIn is the lifetime in seconds; zero is the default.
+	ExpiresIn int64 `json:"expires_in"`
+}
+
+// issueToken makes an API token whose scope is capped by what the owner
+// holds (rbac.Cap). It needs a recent sign-in, and second factor when on.
+func (a *API) issueToken(w http.ResponseWriter, r *http.Request, id *identity) error {
+	var in issueTokenRequest
+	if err := decode(w, r, &in); err != nil {
+		return err
+	}
+	u := id.user
+	if err := a.stepUp(id, u.TOTPEnabled); err != nil {
+		return err
+	}
+	v := apperr.Validation{}
+	v.Check(in.Name != "", "name", "name is required")
+	for i, p := range in.Permissions {
+		v.Check(p.Object != "" && p.Action != "", fmt.Sprintf("permissions[%d]", i), "object and action are required")
+	}
+	ttl := a.set.tokenTTL
+	if in.ExpiresIn != 0 {
+		ok := in.ExpiresIn > 0 && in.ExpiresIn <= int64(a.set.tokenMaxTTL/time.Second)
+		v.Check(ok, "expires_in", "must be between 1 second and %s", a.set.tokenMaxTTL)
+		if ok {
+			ttl = time.Duration(in.ExpiresIn) * time.Second
+		}
+	}
+	if err := v.Err(); err != nil {
+		return err
+	}
+	have := a.cfg.RBAC.Permissions(u.ID, a.cfg.Domain)
+	want := in.Permissions
+	if len(want) == 0 {
+		want = have
+	}
+	granted := rbac.Cap(have, want)
+	if len(granted) == 0 {
+		a.audit(r, &u, "token.issue", audit.OutcomeDenied, "scope_not_held", audit.Target{}, nil)
+		return apperr.New(apperr.CodeForbidden, "you do not hold any of the requested permissions")
+	}
+	raw, rec, err := a.cfg.Tokens.Issue(r.Context(), token.IssueInput[TokenScope]{
+		Name: in.Name, OwnerID: u.ID, Scope: TokenScope{Permissions: granted}, TTL: ttl,
+	})
+	switch {
+	case errors.Is(err, token.ErrInvalidName), errors.Is(err, token.ErrInvalidTTL):
+		return apperr.New(apperr.CodeInvalid, "the token name or lifetime is not acceptable")
+	case err != nil:
+		return a.internal("issue token", err)
+	}
+	a.audit(r, &u, "token.issue", audit.OutcomeSuccess, "", audit.Target{Kind: "api_token", ID: rec.ID}, nil)
+	writeJSON(w, http.StatusCreated, IssuedToken{Token: raw, TokenInfo: tokenInfo(rec)})
+	return nil
+}
+
+func (a *API) listTokens(w http.ResponseWriter, r *http.Request, id *identity) error {
+	recs, err := a.cfg.Tokens.List(r.Context(), token.Filter{OwnerID: id.user.ID})
+	if err != nil {
+		return a.internal("list tokens", err)
+	}
+	out := make([]TokenInfo, 0, len(recs))
+	for _, rec := range recs {
+		out = append(out, tokenInfo(rec))
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+func (a *API) revokeToken(w http.ResponseWriter, r *http.Request, id *identity) error {
+	tid := r.PathValue("id")
+	rec, err := a.cfg.Tokens.Get(r.Context(), tid)
+	// Someone else's token looks like a missing one.
+	if errors.Is(err, token.ErrNotFound) || (err == nil && rec.OwnerID != id.user.ID) {
+		return apperr.New(apperr.CodeNotFound, "no such token")
+	}
+	if err != nil {
+		return a.internal("get token", err)
+	}
+	if err := a.cfg.Tokens.Revoke(r.Context(), tid); err != nil {
+		return a.internal("revoke token", err)
+	}
+	a.audit(r, &id.user, "token.revoke", audit.OutcomeSuccess, "", audit.Target{Kind: "api_token", ID: tid}, nil)
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}

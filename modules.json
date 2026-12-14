@@ -64,6 +64,16 @@
       "description": "Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens."
     },
     {
+      "name": "auth/webapi",
+      "tier": "feature",
+      "description": "JSON sign-in API for single-page apps: password, TOTP, recovery codes, OIDC, sessions and API tokens on net/http, with step-up, throttling, audit and problem+json errors.",
+      "allow": [
+        "auth/oidc",
+        "auth/password",
+        "auth/rbac"
+      ]
+    },
+    {
       "name": "backoff",
       "tier": "foundation",
       "description": "Exponential retry backoff with jitter and a cap: a delay policy for stored retry schedules and a context-aware Retry loop with permanent errors and server-requested delays."
@@ -215,10 +225,10 @@
     {
       "name": "llm/dreamer",
       "tier": "feature",
+      "description": "Memory consolidation for llm/memory over any LLM backend: evidence from transcripts and logs, guarded proposals held for review, reviewer feedback fed into later dreams.",
       "allow": [
         "llm/memory"
-      ],
-      "description": "Memory consolidation for llm/memory over any LLM backend: evidence from transcripts and logs, guarded proposals held for review, reviewer feedback fed into later dreams."
+      ]
     },
     {
       "name": "llm/gemini",

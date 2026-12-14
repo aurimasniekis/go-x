@@ -1,0 +1,29 @@
+module github.com/aurimasniekis/go-x/auth/webapi
+
+go 1.27.0
+
+require (
+	github.com/aurimasniekis/go-x/apperr v0.2.0
+	github.com/aurimasniekis/go-x/audit v0.3.0
+	github.com/aurimasniekis/go-x/auth/oidc v0.2.0
+	github.com/aurimasniekis/go-x/auth/otp v0.2.0
+	github.com/aurimasniekis/go-x/auth/password v0.1.1
+	github.com/aurimasniekis/go-x/auth/rbac v0.1.0
+	github.com/aurimasniekis/go-x/auth/session v0.3.0
+	github.com/aurimasniekis/go-x/auth/token v0.3.0
+	github.com/aurimasniekis/go-x/ratelimit v0.3.0
+)
+
+require (
+	github.com/aurimasniekis/go-x/netpolicy v0.1.0 // indirect
+	github.com/aurimasniekis/go-x/ulid v0.1.1 // indirect
+	github.com/bmatcuk/doublestar/v4 v4.6.1 // indirect
+	github.com/casbin/casbin/v2 v2.135.0 // indirect
+	github.com/casbin/govaluate v1.3.0 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
+	github.com/google/uuid v1.6.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/oauth2 v0.38.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
+)

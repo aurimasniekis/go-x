@@ -16,6 +16,7 @@
 /auth/rbac/ @aurimasniekis
 /auth/session/ @aurimasniekis
 /auth/token/ @aurimasniekis
+/auth/webapi/ @aurimasniekis
 /backoff/ @aurimasniekis
 /buildinfo/ @aurimasniekis
 /changefeed/ @aurimasniekis

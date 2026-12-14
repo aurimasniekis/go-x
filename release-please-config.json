@@ -97,6 +97,9 @@
     "auth/token": {
       "component": "auth/token"
     },
+    "auth/webapi": {
+      "component": "auth/webapi"
+    },
     "backoff": {
       "component": "backoff"
     },
