@@ -5,6 +5,9 @@ weight: 30
 summary: "Convert a received Telegram text and its entities back to Markdown, and what is dropped."
 ---
 
+> **Deprecated:** this module moved to `github.com/aurimasniekis/go-x/telegram/markdown`;
+> it gets no further updates. Use `telegram/markdown`, which has the same API.
+
 `FromEntities(text, entities)` rebuilds Markdown from a message a user
 sent, for example to store it or to hand it to a model:
 

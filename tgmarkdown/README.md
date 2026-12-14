@@ -1,5 +1,8 @@
 # tgmarkdown
 
+> **Deprecated:** this module moved to `github.com/aurimasniekis/go-x/telegram/markdown`;
+> it gets no further updates. Use `telegram/markdown`, which has the same API.
+
 [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/tgmarkdown.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/tgmarkdown)
 
 Safe Markdown to Telegram message entities: GFM parsed into a small AST, UTF-16 entity offsets, block-aware splitting, a link allowlist, hostile-input caps and entities back to Markdown.

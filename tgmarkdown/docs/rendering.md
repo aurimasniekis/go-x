@@ -4,6 +4,9 @@ weight: 10
 summary: "What each Markdown construct becomes, how a body is split into messages, and how to hook code blocks."
 ---
 
+> **Deprecated:** this module moved to `github.com/aurimasniekis/go-x/telegram/markdown`;
+> it gets no further updates. Use `telegram/markdown`, which has the same API.
+
 `Parse` reads a body once; `Document.Render` can be called many times
 with different options (for example a message and a caption).
 

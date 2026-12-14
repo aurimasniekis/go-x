@@ -1,3 +1,4 @@
+// Deprecated: moved to github.com/aurimasniekis/go-x/telegram/markdown; this module gets no further updates.
 module github.com/aurimasniekis/go-x/tgmarkdown
 
 go 1.27.0

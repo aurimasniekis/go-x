@@ -1,0 +1,9 @@
+{
+  "parts": [
+    {
+      "text": "Inline bold tag and alert(1) line\nbreak.\n\nBlock html & text",
+      "entities": []
+    }
+  ],
+  "markdown": "Inline bold tag and alert(1) line\\\nbreak.\n\nBlock html \\& text"
+}
