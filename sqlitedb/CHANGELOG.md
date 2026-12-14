@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/sqlitedb/v0.1.0...sqlitedb/v0.2.0) (2026-12-14)
+
+
+### Features
+
+* **sqlitedb:** make Close wait for running transactions, chmod only under the lock ([#196](https://github.com/aurimasniekis/go-x/issues/196)) ([8e86f97](https://github.com/aurimasniekis/go-x/commit/8e86f971ea77f86082b69981bc92f16311e0639a))
+* **sqlitedb:** storage error classes, health tracking, maintenance helpers and template seeding in sqlitetest ([#235](https://github.com/aurimasniekis/go-x/issues/235)) ([ea4858c](https://github.com/aurimasniekis/go-x/commit/ea4858ca3b37d4f95f2f5647c888c86b70951afb))
+
 ## 0.1.0 (2026-12-13)
 
 
