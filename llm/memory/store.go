@@ -74,6 +74,12 @@ type Result struct {
 	// Replayed is true when the commit's key was found in the history: the
 	// earlier commit's result is returned and nothing new was written.
 	Replayed bool `json:"replayed,omitempty"`
+	// Siblings is always empty.
+	//
+	// Deprecated: commits no longer write conflict siblings; a conflicting
+	// commit fails with [ErrConflict] instead. The field remains so that
+	// existing callers keep compiling.
+	Siblings []string `json:"siblings,omitempty"`
 	// Notes are human-readable remarks: ignored changes, a missing base.
 	Notes []string `json:"notes,omitempty"`
 	// Events are the recorded decisions, such as ignored changes.
