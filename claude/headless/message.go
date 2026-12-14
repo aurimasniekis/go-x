@@ -334,6 +334,31 @@ func (m *AssistantMessage) Text() string {
 	return joinText(m.Content)
 }
 
+// Thinking returns the text of each [ThinkingBlock], in order. Redacted
+// thinking ([RedactedThinkingBlock]) has no readable text and is not
+// included; [AssistantMessage.RedactedThinking] counts it.
+func (m *AssistantMessage) Thinking() []string {
+	var out []string
+	for _, b := range m.Content {
+		if t, ok := b.(ThinkingBlock); ok {
+			out = append(out, t.Thinking)
+		}
+	}
+	return out
+}
+
+// RedactedThinking returns the number of [RedactedThinkingBlock]s in the
+// message: reasoning that the API returned encrypted.
+func (m *AssistantMessage) RedactedThinking() int {
+	n := 0
+	for _, b := range m.Content {
+		if _, ok := b.(RedactedThinkingBlock); ok {
+			n++
+		}
+	}
+	return n
+}
+
 // ToolUses returns the tool calls in the message.
 func (m *AssistantMessage) ToolUses() []ToolUseBlock {
 	var out []ToolUseBlock
@@ -469,7 +494,15 @@ type Result struct {
 	NumTurns      int     `json:"num_turns"`
 	StopReason    string  `json:"stop_reason,omitempty"`
 	TotalCostUSD  float64 `json:"total_cost_usd"`
-	Usage         Usage   `json:"usage"`
+	// TurnCostUSD is the cost of this turn alone. A [Session] sets it on the
+	// results it delivers: TotalCostUSD is the cost of the whole session, so
+	// the turn's cost is the difference from the previous result's total
+	// (the first result's own total). A total below the previous one means
+	// the CLI reports a cost per turn, and TurnCostUSD is then TotalCostUSD.
+	// It is not part of the CLI's output, and zero for a result from
+	// [Decode].
+	TurnCostUSD float64 `json:"-"`
+	Usage       Usage   `json:"usage"`
 	// ModelUsage is keyed by model name.
 	ModelUsage        map[string]ModelUsage `json:"modelUsage,omitempty"`
 	PermissionDenials []PermissionDenial    `json:"permission_denials,omitempty"`

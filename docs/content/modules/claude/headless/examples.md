@@ -478,6 +478,53 @@ docs connected
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-Session.MCPStatus)
 
+### Session.ReadTurn
+
+This example reads a turn of a long-lived session with [Session.ReadTurn](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Session.ReadTurn): the time to the first streamed text, the text, the thinking and the cost of the turn alone. Pass [WithClock](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithClock) in tests to get exact timings.
+
+```go
+delta := `{"type":"stream_event","session_id":"s","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}}`
+client, done := fakeClaude(headlesstest.Script{
+    headlesstest.Handshake(), headlesstest.Expect("user"),
+    headlesstest.Emit(delta, headlesstest.Assistant("Hi there"), headlesstest.Result("Hi there")),
+    headlesstest.WaitEOF(),
+})
+defer done()
+ctx := context.Background()
+
+now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+clock := func() time.Time { now = now.Add(250 * time.Millisecond); return now }
+s, err := client.Start(ctx, headless.WithPartialMessages(), headless.WithClock(clock))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+defer func() { _ = s.Close() }()
+
+if _, err := s.SendText(ctx, "Say hi"); err != nil {
+    fmt.Println("error:", err)
+    return
+}
+turn, err := s.ReadTurn(ctx)
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println("text:", turn.Text)
+fmt.Println("first text after", turn.Stats.FirstText, "turn took", turn.Stats.Total)
+fmt.Printf("turn cost: $%.3f\n", turn.Result.TurnCostUSD)
+```
+
+Output:
+
+```text
+text: Hi there
+first text after 250ms turn took 500ms
+turn cost: $0.001
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-Session.ReadTurn)
+
 ### Session.Turn
 
 This example sends a prompt with [Session.SendText](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Session.SendText) and reads the messages of the turn it starts with [Session.Turn](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Session.Turn), which stops after the turn's [\*Result](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Result). [Session.SessionID](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#Session.SessionID) is known once the first turn has started.

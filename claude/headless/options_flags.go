@@ -304,6 +304,15 @@ func WithAddDir(dirs ...string) Option {
 // WithBare runs in minimal mode: no settings hooks, LSP, plugin sync,
 // auto-memory or CLAUDE.md discovery, and only API-key authentication
 // (--bare).
+//
+// --bare reads credentials only from ANTHROPIC_API_KEY or an apiKeyHelper
+// setting. It never uses a subscription login (OAuth or the keychain), so a
+// session that runs on a subscription cannot use WithBare.
+//
+// Without --bare the CLI adds a system reminder to the conversation with the
+// account email, the working directory and the date. No other option
+// removes it (checked with CLI 2.1.346); keep that in mind when a session
+// must not tell the model who the account belongs to.
 func WithBare() Option {
 	return func(c *config) { c.bare = true }
 }
