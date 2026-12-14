@@ -62,7 +62,7 @@ func createSession(ctx context.Context, q querier, s session.Session, digest, cs
 		digest, csrfSecret, s.ID, s.UserID, s.Method, s.Provider, s.Scope, micros(s.AuthAt), micros(s.MFAAt),
 		s.Limited, micros(s.CreatedAt), micros(s.LastSeenAt), micros(s.ExpiresAt), s.IP, s.UserAgent,
 		string(data), micros(s.RevokedAt), s.RevokeReason)
-	if sqlitedb.IsConstraint(err) {
+	if isDuplicate(err) {
 		return fmt.Errorf("%w: %w", session.ErrDuplicate, err)
 	}
 	return err
@@ -221,7 +221,7 @@ func (st SessionStore) RevokeScope(ctx context.Context, scope, reason string, at
 	err := write(ctx, st.db, "session.revoke_scope", func(q querier) error {
 		var err error
 		n, err = execCount(ctx, q, `UPDATE sessions SET revoked_us = ?, revoke_reason = ?
-			WHERE scope = ? AND revoked_us = 0`, micros(at), reason, scope)
+			WHERE scope = ? AND scope <> '' AND revoked_us = 0`, micros(at), reason, scope)
 		return err
 	})
 	return n, err
@@ -255,12 +255,6 @@ func (st SessionStore) List(ctx context.Context, userID string) ([]session.Sessi
 // seen at or before idleBefore, and returns how many it deleted. Run it
 // from a periodic job (see [Purge]).
 func (st SessionStore) Purge(ctx context.Context, expiredBefore, idleBefore time.Time) (int64, error) {
-	var n int64
-	err := write(ctx, st.db, "session.purge", func(q querier) error {
-		var err error
-		n, err = execCount(ctx, q, `DELETE FROM sessions
-			WHERE revoked_us <> 0 OR expires_us <= ? OR last_seen_us <= ?`, micros(expiredBefore), micros(idleBefore))
-		return err
-	})
-	return n, err
+	return deleteBatched(ctx, st.db, "session.purge", "sessions",
+		`revoked_us <> 0 OR expires_us <= ? OR last_seen_us <= ?`, micros(expiredBefore), micros(idleBefore))
 }

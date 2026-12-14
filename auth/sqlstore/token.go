@@ -72,7 +72,7 @@ func insertToken[S any](ctx context.Context, q querier, r token.Record[S], diges
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		dig, r.ID, r.Name, r.OwnerID, r.ParentID, r.Purpose, r.Hint, string(scope), strings.Join(cidrs, ","),
 		micros(r.CreatedAt), micros(r.ExpiresAt), micros(r.LastUsedAt), ip, micros(r.RevokedAt))
-	if sqlitedb.IsConstraint(err) {
+	if isDuplicate(err) {
 		return fmt.Errorf("%w: %w", token.ErrDuplicate, err)
 	}
 	return err
@@ -251,13 +251,7 @@ func listTokens[S any](ctx context.Context, q querier, f token.Filter) ([]token.
 // record cannot be revoked or listed any more, so choose a cutoff well
 // behind the time you still want to show them.
 func (st TokenStore[S]) Purge(ctx context.Context, cutoff time.Time) (int64, error) {
-	var n int64
-	err := write(ctx, st.db, "token.purge", func(q querier) error {
-		var err error
-		n, err = execCount(ctx, q, `DELETE FROM api_tokens
-			WHERE (revoked_us <> 0 AND revoked_us <= ?) OR (expires_us <> 0 AND expires_us <= ?)`,
-			micros(cutoff), micros(cutoff))
-		return err
-	})
-	return n, err
+	return deleteBatched(ctx, st.db, "token.purge", "api_tokens",
+		`(revoked_us <> 0 AND revoked_us <= ?) OR (expires_us <> 0 AND expires_us <= ?)`,
+		micros(cutoff), micros(cutoff))
 }

@@ -42,6 +42,9 @@
 // ([SessionStore.Purge], [TokenStore.Purge], [OIDCStateStore.Purge],
 // [BackoffStore.Prune]).
 //
+// Purge deletes in batches of 1000 rows, each batch in its own write
+// transaction, so a large backlog never holds the writer for long.
+//
 // # Concurrency
 //
 // Every store is safe for concurrent use. Writes go through the single

@@ -128,12 +128,6 @@ func resetBackoff(ctx context.Context, q querier, key string) error {
 // using the default decay, Prune(ctx, now.Add(-ratelimit.DefaultDecay)) drops
 // only states the Backoff would forget anyway.
 func (st BackoffStore) Prune(ctx context.Context, cutoff time.Time) (int64, error) {
-	var n int64
-	err := write(ctx, st.db, "backoff.prune", func(q querier) error {
-		var err error
-		n, err = execCount(ctx, q, `DELETE FROM auth_backoff WHERE last_failure_us < ? AND last_attempt_us < ?`,
-			micros(cutoff), micros(cutoff))
-		return err
-	})
-	return n, err
+	return deleteBatched(ctx, st.db, "backoff.prune", "auth_backoff",
+		`last_failure_us < ? AND last_attempt_us < ?`, micros(cutoff), micros(cutoff))
 }

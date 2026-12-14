@@ -53,7 +53,7 @@ with the rest of the transaction.
 
 ## Schema
 
-`Install` runs this idempotent script; the table names are fixed. To keep it
+`Install` runs this idempotent script; the table names are fixed. Every statement is `IF NOT EXISTS`, so `Install` keeps an existing table of another shape as it is and does not migrate it. To keep it
 in your own migrations, copy `sqlstore.Schema` (the version below belongs to
 this release; later releases only add `IF NOT EXISTS` objects or document a
 migration in the changelog). Times are Unix microseconds, 0 meaning "not set".
@@ -125,6 +125,13 @@ CREATE TABLE IF NOT EXISTS auth_backoff (
 );
 ```
 
+## Sensitive columns
+
+`sessions.csrf_secret` and `oidc_states.verifier` (the PKCE code verifier) are
+stored as given. Configure an `oidc.Sealer` (`oidc.WithSealer`) so that the
+verifier reaches the store already sealed, and protect the database file
+like any other secret.
+
 ## Purging
 
 Nothing deletes old rows by itself. Run `sqlstore.Purge` from a periodic job,
@@ -140,7 +147,9 @@ It deletes revoked and expired sessions (and, with `SessionIdle`, idle ones),
 expired sign-in flows and backoff states older than the decay. API tokens are
 kept unless `TokenGrace` is set. The per-store methods
 `SessionStore.Purge`, `TokenStore.Purge`, `OIDCStateStore.Purge` and
-`BackoffStore.Prune` do one table each. The sign-in flow table is filled by an
+`BackoffStore.Prune` do one table each. Every purge deletes in batches of
+1000 rows, one write transaction per batch, so a large backlog never holds the
+single writer for long. The sign-in flow table is filled by an
 unauthenticated endpoint, so rate limit it and purge it often.
 
 ## Application tables
@@ -151,7 +160,7 @@ codes and role grants:
 
 ```sql
 -- Accounts. password_hash is empty for accounts that only sign in with SSO.
--- The TOTP secret is stored as is here; a real app seals it (see README).
+-- The TOTP secret is stored as given here; seal it before storing.
 CREATE TABLE users (
     id             TEXT PRIMARY KEY,
     username       TEXT NOT NULL UNIQUE COLLATE NOCASE,

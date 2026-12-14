@@ -50,7 +50,7 @@ func (st OIDCStateStore) Put(ctx context.Context, fs oidc.FlowState) error {
 			fs.StateDigest, orEmpty(fs.NonceDigest), orEmpty(fs.BindingDigest), orEmpty(fs.Verifier), fs.ProviderID,
 			fs.Purpose, fs.ReturnTo, fs.UserID, fs.SessionID, fs.RedirectURI, fs.Reauth,
 			micros(fs.StartedAt), micros(fs.ExpiresAt))
-		if sqlitedb.IsConstraint(err) {
+		if isDuplicate(err) {
 			return fmt.Errorf("duplicate flow: %w", err)
 		}
 		return err
@@ -90,11 +90,5 @@ func (st OIDCStateStore) Take(ctx context.Context, stateDigest []byte) (oidc.Flo
 // Purge deletes every flow that expired before now and returns how many it
 // deleted.
 func (st OIDCStateStore) Purge(ctx context.Context, now time.Time) (int64, error) {
-	var n int64
-	err := write(ctx, st.db, "oidc.purge", func(q querier) error {
-		var err error
-		n, err = execCount(ctx, q, `DELETE FROM oidc_states WHERE expires_us < ?`, micros(now))
-		return err
-	})
-	return n, err
+	return deleteBatched(ctx, st.db, "oidc.purge", "oidc_states", `expires_us < ?`, micros(now))
 }

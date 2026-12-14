@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/sqlitedb"
@@ -88,4 +90,39 @@ func execCount(ctx context.Context, q querier, query string, args ...any) (int64
 		return 0, err
 	}
 	return res.RowsAffected() //nolint:wrapcheck // wrapped by the caller
+}
+
+// purgeBatch is how many rows one purge transaction deletes, so that a large
+// backlog never holds the single writer for long.
+const purgeBatch = 1000
+
+// deleteBatched deletes the rows of table matching where (with args) in
+// batches of purgeBatch, each in its own write transaction, and returns the
+// total. It stops early when ctx ends.
+func deleteBatched(ctx context.Context, db *sqlitedb.DB, name, table, where string, args ...any) (int64, error) {
+	query := "DELETE FROM " + table + " WHERE rowid IN (SELECT rowid FROM " + table + " WHERE " + where + " LIMIT ?)"
+	var total int64
+	for {
+		var n int64
+		err := write(ctx, db, name, func(q querier) error {
+			var err error
+			n, err = execCount(ctx, q, query, append(slices.Clip(args), purgeBatch)...)
+			return err
+		})
+		total += n
+		if err != nil || n < purgeBatch {
+			return total, err
+		}
+	}
+}
+
+// isDuplicate reports whether err is a UNIQUE or PRIMARY KEY violation. Other
+// constraint failures (NOT NULL, ...) are not duplicates and stay plain
+// errors.
+func isDuplicate(err error) bool {
+	if err == nil || !sqlitedb.IsConstraint(err) {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "UNIQUE constraint failed") || strings.Contains(msg, "PRIMARY KEY constraint failed")
 }

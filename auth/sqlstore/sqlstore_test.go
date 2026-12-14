@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -396,5 +397,56 @@ func TestSessionRevokeScope(t *testing.T) {
 	}
 	if _, err := ss.RevokeScope(ctx, "", "x", at); !errors.Is(err, session.ErrInvalidInput) {
 		t.Errorf("RevokeScope(empty) = %v, want ErrInvalidInput", err)
+	}
+}
+
+func TestSessionRevokeScopeUsesPartialIndex(t *testing.T) {
+	t.Parallel()
+	db := openDB(t)
+	rows, err := db.Read().QueryContext(t.Context(), `EXPLAIN QUERY PLAN UPDATE sessions SET revoked_us = ?, revoke_reason = ?
+		WHERE scope = ? AND scope <> '' AND revoked_us = 0`, 1, "r", "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(detail + "\n")
+	}
+	if !strings.Contains(plan.String(), "sessions_scope") {
+		t.Errorf("RevokeScope plan does not use sessions_scope:\n%s", plan.String())
+	}
+}
+
+func TestDuplicateOnlyForUniqueViolations(t *testing.T) {
+	t.Parallel()
+	db := openDB(t)
+	ctx := t.Context()
+	at := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	ss := sqlstore.Sessions(db)
+	s := session.Session{ID: "s1", UserID: "u", CreatedAt: at, LastSeenAt: at, ExpiresAt: at.Add(time.Hour), Data: map[string]string{}}
+	if err := ss.Create(ctx, s, []byte("d1"), []byte("c")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ss.Create(ctx, s, []byte("d2"), []byte("c")); !errors.Is(err, session.ErrDuplicate) {
+		t.Errorf("duplicate ID = %v, want ErrDuplicate", err)
+	}
+	s.ID = "s2"
+	if err := ss.Create(ctx, s, []byte("d1"), []byte("c")); !errors.Is(err, session.ErrDuplicate) {
+		t.Errorf("duplicate digest = %v, want ErrDuplicate", err)
+	}
+	// A NOT NULL violation (a nil digest binds as NULL) is a plain error.
+	s.ID = "s3"
+	err := ss.Create(ctx, s, nil, []byte("c"))
+	if err == nil {
+		t.Fatal("Create with a nil digest succeeded")
+	}
+	if errors.Is(err, session.ErrDuplicate) {
+		t.Errorf("NOT NULL violation mapped to ErrDuplicate: %v", err)
 	}
 }

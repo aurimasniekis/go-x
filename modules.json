@@ -224,10 +224,10 @@
     {
       "name": "llm/dreamer",
       "tier": "feature",
-      "description": "Memory consolidation for llm/memory over any LLM backend: evidence from transcripts and logs, guarded proposals held for review, reviewer feedback fed into later dreams.",
       "allow": [
         "llm/memory"
-      ]
+      ],
+      "description": "Memory consolidation for llm/memory over any LLM backend: evidence from transcripts and logs, guarded proposals held for review, reviewer feedback fed into later dreams."
     },
     {
       "name": "llm/gemini",
