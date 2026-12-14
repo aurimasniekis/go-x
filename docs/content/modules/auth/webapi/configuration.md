@@ -58,16 +58,22 @@ step-up work without a password, the SPA sends them to
 ## Linking SSO identities to existing accounts
 
 A user store that also implements `IdentityLinker` (`LinkIdentity`,
-`UnlinkIdentity`, `Identities`) turns on `GET /sso/{provider}/link`,
+`UnlinkIdentity`, `Identities`) turns on `POST /sso/{provider}/link`,
 `GET /identities` and `DELETE /identities/{id}`. The link flow uses the same
 redirect URI as sign-in, so identity providers need no new registration. The
-identities stay in the service's own tables; check the store with
+identities stay in the service's own tables. The start is a POST with the CSRF
+token that returns `{"url"}` for the SPA to navigate to, and it asks the
+provider to authenticate the user again. Check the store with
 `webapitest.RunIdentities`. The browser lands on `next` (a local path) or the
 success path of `WithSSOPaths`; a failure goes to the failure path with
 `sso_error=failed` or `sso_error=linked_elsewhere`. Unlinking is refused when it
-would leave the account without a password or another identity. The check is
-made in the API; a store that must also stop two concurrent unlinks racing past
-it enforces the rule itself.
+would leave the account without a password or another identity. The API checks
+it for the early answer and the store enforces it atomically:
+`UnlinkIdentity` returns `ErrLastSignInMethod` when the user has no password
+and it is their only identity, so concurrent unlinks cannot both pass.
+`webapitest.RunIdentities` covers the race. Identity IDs in responses and audit
+targets are an HMAC under `Config.RecoveryKey`, so they do not reveal the
+subject.
 
 ## Roles of new SSO users
 

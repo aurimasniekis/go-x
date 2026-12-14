@@ -21,6 +21,10 @@ var (
 	// ErrIdentityLinked is what [IdentityLinker.LinkIdentity] returns when the
 	// identity already belongs to another user. Nothing changes.
 	ErrIdentityLinked = errors.New("webapi: identity is linked to another user")
+	// ErrLastSignInMethod is what [IdentityLinker.UnlinkIdentity] returns when
+	// removing the identity would leave the user with no password and no
+	// identity. Nothing changes.
+	ErrLastSignInMethod = errors.New("webapi: the last way to sign in cannot be removed")
 	// ErrInvalidOption means [New] was given an unusable [Config] or option.
 	ErrInvalidOption = errors.New("webapi: invalid option")
 )
@@ -144,7 +148,7 @@ type Identity struct {
 }
 
 // IdentityLinker is the optional extension of [UserStore] that lets a
-// signed-in user link and unlink SSO identities. The API mounts GET
+// signed-in user link and unlink SSO identities. The API mounts POST
 // /sso/{provider}/link, GET /identities and DELETE /identities/{id} only when
 // the configured store implements it (and SSO is enabled). The identities
 // stay in the service's own tables: a store that creates federated users
@@ -158,7 +162,12 @@ type IdentityLinker interface {
 	LinkIdentity(ctx context.Context, userID, issuer, subject string) error
 	// UnlinkIdentity removes the link of (issuer, subject) from the user. It
 	// is idempotent: an identity the user does not hold (including one that
-	// belongs to another user, which stays untouched) is not an error.
+	// belongs to another user, which stays untouched) is not an error. It
+	// returns [ErrLastSignInMethod], changing nothing, when the user holds the
+	// identity, has no password (empty PasswordHash) and it is their only
+	// identity. The check and the removal are one atomic step: of two
+	// concurrent unlinks of a passwordless user's last two identities,
+	// exactly one succeeds.
 	UnlinkIdentity(ctx context.Context, userID, issuer, subject string) error
 	// Identities lists the user's identities, oldest link first. A user
 	// without any gets an empty list and a nil error.

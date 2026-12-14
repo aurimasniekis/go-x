@@ -405,6 +405,54 @@ func RunIdentities(t *testing.T, newStore func(t *testing.T) IdentitySeeder) {
 		}
 	})
 
+	t.Run("unlink keeps the last way to sign in", func(t *testing.T) {
+		t.Parallel()
+		s := seed(t)
+		s.Add(webapi.User{ID: "u3", Username: "carol"}) // no password
+		for _, sub := range []string{"s1", "s2"} {
+			if err := s.LinkIdentity(ctx, "u3", iss, sub); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Racing unlinks of both: exactly one succeeds, one identity stays.
+		errs := make(chan error, 2)
+		for _, sub := range []string{"s1", "s2"} {
+			go func() { errs <- s.UnlinkIdentity(ctx, "u3", iss, sub) }()
+		}
+		var ok, last int
+		for range 2 {
+			switch err := <-errs; {
+			case err == nil:
+				ok++
+			case errors.Is(err, webapi.ErrLastSignInMethod):
+				last++
+			default:
+				t.Fatalf("UnlinkIdentity: %v", err)
+			}
+		}
+		if ok != 1 || last != 1 {
+			t.Fatalf("racing unlinks: %d succeeded, %d refused; want 1 and 1", ok, last)
+		}
+		left := subjects(t, s, "u3")
+		if len(left) != 1 {
+			t.Fatalf("identities left = %v, want exactly one", left)
+		}
+		if err := s.UnlinkIdentity(ctx, "u3", iss, left[0]); !errors.Is(err, webapi.ErrLastSignInMethod) {
+			t.Errorf("unlinking the only identity of a passwordless user: %v, want ErrLastSignInMethod", err)
+		}
+		// A user with a password may drop every identity.
+		if err := s.LinkIdentity(ctx, "u1", iss, "p1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UnlinkIdentity(ctx, "u1", iss, "p1"); err != nil {
+			t.Errorf("unlink for a user with a password: %v", err)
+		}
+		// An identity the user does not hold is a no-op, not a refusal.
+		if err := s.UnlinkIdentity(ctx, "u3", iss, "never"); err != nil {
+			t.Errorf("unlink of an identity not held: %v", err)
+		}
+	})
+
 	t.Run("unlink", func(t *testing.T) {
 		t.Parallel()
 		s := seed(t)

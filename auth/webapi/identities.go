@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -34,14 +35,18 @@ type IdentityInfo struct {
 	LinkedAt time.Time `json:"linked_at"`
 }
 
-// identityID names a link without exposing the subject: a digest of the pair.
-func identityID(issuer, subject string) string {
-	sum := sha256.Sum256([]byte(issuer + "\x00" + subject))
-	return hex.EncodeToString(sum[:16])
+// identityID names a link without exposing the subject: a keyed digest of the
+// pair (HMAC-SHA-256 under the API's recovery key, truncated). Unkeyed, the ID
+// would be the same in every deployment and a low-entropy subject, such as a
+// numeric provider user ID, could be recovered from audit records by guessing.
+func (a *API) identityID(issuer, subject string) string {
+	m := hmac.New(sha256.New, a.cfg.RecoveryKey)
+	m.Write([]byte("webapi identity id v1\x00" + issuer + "\x00" + subject))
+	return hex.EncodeToString(m.Sum(nil)[:16])
 }
 
 func (a *API) identityInfo(i Identity) IdentityInfo {
-	info := IdentityInfo{ID: identityID(i.Issuer, i.Subject), Issuer: i.Issuer, Provider: i.ProviderID, LinkedAt: i.LinkedAt}
+	info := IdentityInfo{ID: a.identityID(i.Issuer, i.Subject), Issuer: i.Issuer, Provider: i.ProviderID, LinkedAt: i.LinkedAt}
 	for k := range a.set.providers {
 		p := &a.set.providers[k]
 		if p.ID == i.ProviderID || (i.ProviderID == "" && p.Issuer == i.Issuer) {
@@ -77,8 +82,9 @@ func (a *API) listIdentities(w http.ResponseWriter, r *http.Request, id *identit
 
 // unlinkIdentity removes one identity of the signed-in user. It refuses to
 // remove the last way to sign in: an account without a password keeps at
-// least one identity. (Two concurrent unlinks can race past that check; a
-// store that must prevent it enforces the rule itself.)
+// least one identity. The check here gives the early answer; the store
+// enforces the same rule atomically ([IdentityLinker.UnlinkIdentity]), so two
+// concurrent unlinks cannot both pass it.
 func (a *API) unlinkIdentity(w http.ResponseWriter, r *http.Request, id *identity) error {
 	l, _ := a.linker()
 	if err := a.stepUp(id, id.user.TOTPEnabled); err != nil {
@@ -91,7 +97,7 @@ func (a *API) unlinkIdentity(w http.ResponseWriter, r *http.Request, id *identit
 	want := r.PathValue("id")
 	var target *Identity
 	for i := range list {
-		if identityID(list[i].Issuer, list[i].Subject) == want {
+		if a.identityID(list[i].Issuer, list[i].Subject) == want {
 			target = &list[i]
 			break
 		}
@@ -101,15 +107,22 @@ func (a *API) unlinkIdentity(w http.ResponseWriter, r *http.Request, id *identit
 	}
 	t := audit.Target{Kind: "identity", ID: want}
 	if id.user.PasswordHash == "" && len(list) < 2 {
-		a.audit(r, &id.user, "identity.unlink", audit.OutcomeDenied, "last_sign_in_method", t, nil)
-		return apperr.New(apperr.CodeConflict, "this is the only way to sign in to the account: set a password or link another identity first")
+		return a.lastSignIn(r, id, t)
 	}
 	if err := l.UnlinkIdentity(r.Context(), id.user.ID, target.Issuer, target.Subject); err != nil {
+		if errors.Is(err, ErrLastSignInMethod) {
+			return a.lastSignIn(r, id, t)
+		}
 		return a.internal("unlink identity", err)
 	}
 	a.audit(r, &id.user, "identity.unlink", audit.OutcomeSuccess, "", t, map[string]any{"issuer": target.Issuer})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+func (a *API) lastSignIn(r *http.Request, id *identity, t audit.Target) error {
+	a.audit(r, &id.user, "identity.unlink", audit.OutcomeDenied, "last_sign_in_method", t, nil)
+	return apperr.New(apperr.CodeConflict, "this is the only way to sign in to the account: set a password or link another identity first")
 }
 
 // ssoLinked completes a link flow: the flow must belong to the signed-in
@@ -123,7 +136,7 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 		a.ssoFailed(w, r, "failed")
 		return nil
 	}
-	t := audit.Target{Kind: "identity", ID: identityID(res.Claims.Issuer, res.Claims.Subject)}
+	t := audit.Target{Kind: "identity", ID: a.identityID(res.Claims.Issuer, res.Claims.Subject)}
 	err := l.LinkIdentity(r.Context(), id.user.ID, res.Claims.Issuer, res.Claims.Subject)
 	switch {
 	case errors.Is(err, ErrIdentityLinked):

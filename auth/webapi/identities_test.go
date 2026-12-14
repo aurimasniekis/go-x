@@ -15,7 +15,13 @@ import (
 // linkFlow runs the link flow for a signed-in client and returns the callback.
 func (se *ssoEnv) linkFlow(c *client, query string) resp {
 	se.t.Helper()
-	return se.flow(c, "/auth/sso/idp/link"+query)
+	se.t.Helper()
+	r := c.postEmpty("/auth/sso/idp/link" + query)
+	if r.Status != http.StatusOK {
+		se.t.Fatalf("link start: %d %s", r.Status, r.Raw)
+	}
+	cb := se.idp.Authorize(se.t.Context(), r.str("url"))
+	return c.get(cb.RequestURI())
 }
 
 func (se *ssoEnv) identityIDs(c *client) []string {
@@ -122,7 +128,7 @@ func TestLinkNeedsSessionAndRecentSignIn(t *testing.T) {
 	se := newSSOEnv(t, nil)
 	se.addUser("alice", "member")
 	anon := se.newClient()
-	anon.wantStatus(anon.get("/auth/sso/idp/link"), http.StatusUnauthorized, "unauthenticated")
+	anon.wantStatus(anon.postEmpty("/auth/sso/idp/link"), http.StatusUnauthorized, "unauthenticated")
 	anon.wantStatus(anon.get("/auth/identities"), http.StatusUnauthorized, "unauthenticated")
 	anon.wantStatus(anon.delete("/auth/identities/x"), http.StatusUnauthorized, "unauthenticated")
 
@@ -131,9 +137,9 @@ func TestLinkNeedsSessionAndRecentSignIn(t *testing.T) {
 	se.linkFlow(c, "")
 	ids := se.identityIDs(c)
 	se.advance(10 * time.Minute)
-	c.wantStatus(c.get("/auth/sso/idp/link"), http.StatusUnauthorized, "reauth_required")
+	c.wantStatus(c.postEmpty("/auth/sso/idp/link"), http.StatusUnauthorized, "reauth_required")
 	c.wantStatus(c.delete("/auth/identities/"+ids[0]), http.StatusUnauthorized, "reauth_required")
-	c.wantStatus(c.get("/auth/sso/nope/link"), http.StatusNotFound, "not_found")
+	c.wantStatus(c.postEmpty("/auth/sso/nope/link"), http.StatusNotFound, "not_found")
 	if len(se.identityIDs(c)) != 1 {
 		t.Error("an identity was unlinked without a recent sign-in")
 	}
@@ -146,8 +152,8 @@ func TestLinkFlowMustBelongToTheSession(t *testing.T) {
 	se.addUser("bob", "member")
 	alice := se.newClient()
 	alice.login("alice")
-	r := alice.get("/auth/sso/idp/link")
-	cb := se.idp.Authorize(t.Context(), r.Header.Get("Location"))
+	r := alice.postEmpty("/auth/sso/idp/link")
+	cb := se.idp.Authorize(t.Context(), r.str("url"))
 
 	// Bob finishes alice's flow in his browser (with her binding cookie, as
 	// far as the flow knows): refused, linked to nobody.
@@ -235,7 +241,7 @@ func TestIdentitiesEndpointsNeedASupportingStore(t *testing.T) {
 	c := se.newClient()
 	c.login("alice")
 	c.wantStatus(c.get("/auth/identities"), http.StatusNotFound, "not_found")
-	c.wantStatus(c.get("/auth/sso/idp/link"), http.StatusNotFound, "not_found")
+	c.wantStatus(c.postEmpty("/auth/sso/idp/link"), http.StatusNotFound, "not_found")
 	if n := c.get("/auth/me").json()["identities"]; n != float64(0) {
 		t.Errorf("identities = %v", n)
 	}
@@ -250,5 +256,46 @@ func TestLinkNextIsLocalOnly(t *testing.T) {
 	r := se.linkFlow(c, "?next="+url.QueryEscape("https://evil.example/x"))
 	if loc := r.Header.Get("Location"); loc != "/" || strings.Contains(loc, "evil") {
 		t.Errorf("redirect = %q", loc)
+	}
+}
+
+// A link start must come from the SPA: a cross-site request (a link, a form,
+// a redirect) must not start a flow for the signed-in user, whose cookie the
+// browser attaches to a top-level navigation. The flow also makes the provider
+// authenticate the user again.
+func TestLinkStartIsSameOriginOnly(t *testing.T) {
+	t.Parallel()
+	se := newSSOEnv(t, nil)
+	se.addUser("alice", "member")
+	c := se.newClient()
+	c.login("alice")
+
+	// The old shape, a navigation (GET), is not a way to start a flow.
+	r := c.do(http.MethodGet, "/auth/sso/idp/link", nil, withHeader("Sec-Fetch-Site", "cross-site"))
+	if r.Status == http.StatusSeeOther || r.Header.Get("Location") != "" {
+		t.Fatalf("GET link start redirected: %d %q", r.Status, r.Header.Get("Location"))
+	}
+	for name, opt := range map[string]reqOpt{
+		"cross-site": func(r *http.Request) {
+			r.Header.Set("Origin", "")
+			r.Header.Set("Sec-Fetch-Site", "cross-site")
+		},
+		"foreign":      withHeader("Origin", "https://evil.example"),
+		"missing csrf": withHeader("X-CSRF-Token", ""),
+	} {
+		t.Log(name)
+		c.wantStatus(c.do(http.MethodPost, "/auth/sso/idp/link", nil, opt), http.StatusForbidden, "csrf_failed")
+	}
+
+	ok := c.postEmpty("/auth/sso/idp/link")
+	if ok.Status != http.StatusOK {
+		t.Fatalf("same-origin start: %d %s", ok.Status, ok.Raw)
+	}
+	u, err := url.Parse(ok.str("url"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := u.Query(); q.Get("prompt") != "login" || q.Get("max_age") != "0" {
+		t.Errorf("link flow does not force a fresh sign-in at the provider: %v", q)
 	}
 }

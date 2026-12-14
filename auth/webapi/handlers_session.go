@@ -74,7 +74,7 @@ func (a *API) buildHandler() http.Handler {
 	m.HandleFunc("GET "+p+"/sso/{provider}/start", a.plain(a.ssoStart))
 	m.HandleFunc("GET "+p+"/sso/{provider}/callback", a.plain(a.ssoCallback))
 	if _, ok := a.linker(); ok {
-		m.HandleFunc("GET "+p+"/sso/{provider}/link", a.plain(func(w http.ResponseWriter, r *http.Request) error { return a.ssoBegin(w, r, true) }))
+		m.HandleFunc("POST "+p+"/sso/{provider}/link", a.plain(func(w http.ResponseWriter, r *http.Request) error { return a.ssoBegin(w, r, true) }))
 		m.HandleFunc("GET "+p+"/identities", a.full(a.listIdentities))
 		m.HandleFunc("DELETE "+p+"/identities/{id}", a.full(a.unlinkIdentity))
 	}

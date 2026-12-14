@@ -63,7 +63,7 @@ func (a *API) ssoStart(w http.ResponseWriter, r *http.Request) error {
 }
 
 // ssoBegin starts a flow: login (or reauth) normally, link for the signed-in
-// user when link is set.
+// user when link is set. A link start answers with JSON instead of a redirect.
 func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error {
 	p, ok := a.findProvider(r.PathValue("provider"))
 	if !ok || a.set.oidc == nil {
@@ -94,7 +94,10 @@ func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error 
 		if err := a.stepUp(id, id.user.TOTPEnabled); err != nil {
 			return err
 		}
-		in.Purpose, in.UserID, in.SessionID = "link", id.user.ID, id.sess.ID
+		// Reauth: the provider must ask the user to authenticate (prompt=login,
+		// max_age=0) and vouch for a fresh sign-in, so a provider session the
+		// user did not choose cannot silently supply the identity.
+		in.Purpose, in.Reauth, in.UserID, in.SessionID = "link", true, id.user.ID, id.sess.ID
 	case r.URL.Query().Get("reauth") == "1":
 		id, err := fullIdentity(r)
 		if err != nil {
@@ -112,8 +115,20 @@ func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error 
 		Name: bindingCookie, Value: start.Binding, Path: a.callbackPath(p.ID), Expires: start.ExpiresAt,
 		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
 	})
+	if link {
+		// The SPA navigates to the URL itself: a link start is a POST with
+		// the CSRF token, so another site cannot start one for the user.
+		writeJSON(w, http.StatusOK, linkStartDoc{URL: start.RedirectURL})
+		return nil
+	}
 	http.Redirect(w, r, start.RedirectURL, http.StatusSeeOther)
 	return nil
+}
+
+// linkStartDoc is the response of POST /sso/{provider}/link.
+type linkStartDoc struct {
+	// URL is the provider's authorization URL; the browser navigates to it.
+	URL string `json:"url"`
 }
 
 // ssoCallback finishes the flow and redirects back into the SPA. Errors are

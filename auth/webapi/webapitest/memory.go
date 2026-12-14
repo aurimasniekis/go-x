@@ -308,6 +308,17 @@ func (s *MemoryStore) UnlinkIdentity(ctx context.Context, userID, issuer, subjec
 	defer s.mu.Unlock()
 	key := [2]string{issuer, subject}
 	if s.identities[key] == userID {
+		if u := s.users[userID]; u != nil && u.PasswordHash == "" {
+			held := 0
+			for _, owner := range s.identities {
+				if owner == userID {
+					held++
+				}
+			}
+			if held < 2 {
+				return webapi.ErrLastSignInMethod
+			}
+		}
 		delete(s.identities, key)
 		delete(s.linked, key)
 	}
