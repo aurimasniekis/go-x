@@ -5,10 +5,11 @@ weight: 40
 summary: "What a commit refuses: size limits and their defaults, path rules and forbidden paths, allowed extensions, text-only content and the secret scan."
 ---
 
-Validation is the only way a commit fails. Paths, content, the per-note and
+Besides [conflicts](merging.md), validation is the only way a commit
+fails. Paths, content, the per-note and
 per-commit sizes and the secret scan are checked before anything is
 written. The collection-wide limits (`Files`, `CollectionBytes`) can only
-be checked on the merged result, after the commit's new content is stored;
+be checked on the resulting collection, after the commit's new content is stored;
 a commit refused there leaves that content unreferenced, and
 [garbage collection](history.md) removes it. Error messages name the path,
 line or total, and never include note content or secrets.
@@ -26,7 +27,6 @@ with `ErrTooLarge`.
 | All files of a collection, after the commit | `CollectionBytes` | 64 MiB |
 | Files in a collection | `Files` | 5,000 |
 | Directory depth of a file | `Depth` | 4 |
-| Diff work of one commit's line merges | `MergeSteps` | 16,777,216 steps |
 
 The collection-wide limits only refuse commits that grow a collection past
 them: a commit that keeps or lowers the file count or the total size always
@@ -35,11 +35,6 @@ by deleting.
 
 Sessions also refuse files over `SessionSpec.MaxFileBytes` while scanning
 their folder. It defaults to the store's `NoteBytes`.
-
-`MergeSteps` is shared by every line merge of a commit, retries included.
-A file whose versions are so different that merging them would take more
-than is left is kept as a [conflict sibling](merging.md) instead; a
-negative value removes the bound.
 
 ## Paths
 
@@ -60,7 +55,8 @@ A path must be:
   set;
 - not matching a `WithForbidden` pattern (`path.Match` syntax; a pattern
   ending in `/` covers everything below);
-- not a new conflict-sibling name (`stem~name.ext`);
+- not a new name of the form `stem~name.ext` (earlier versions wrote conflict
+  siblings with it; a commit cannot create one);
 - of an allowed extension: `.md`, `.txt`, `.json`, `.yaml` or `.yml` by
   default. `WithExtensions(...)` changes the list, and `WithExtensions()`
   with no arguments allows any extension.

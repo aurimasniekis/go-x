@@ -75,19 +75,34 @@ func TestRemoteSessions(t *testing.T) {
 		sessions[i] = s
 	}
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var won, lost int
 	for _, s := range sessions {
 		wg.Go(func() {
-			if _, err := s.Commit(ctx, "remote"); err != nil {
+			_, err := s.Commit(ctx, "remote")
+			mu.Lock()
+			defer mu.Unlock()
+			switch ce, ok := errors.AsType[*memory.ConflictError](err); {
+			case err == nil:
+				won++
+			case errors.Is(err, memory.ErrConflict) && ok && len(ce.Conflicts) == 1 && ce.Conflicts[0].Path == "a.md" && ce.Revision != "":
+				lost++
+			default:
 				t.Error(err)
 			}
 		})
 	}
 	wg.Wait()
+	// All six wrote from the same base: one wins, the others are rejected
+	// with the conflict (and the current version) carried over the wire.
+	if won != 1 || lost != 5 {
+		t.Fatalf("won %d, lost %d; want 1 and 5", won, lost)
+	}
 	snap, err := st.Collection(sc).Snapshot(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snap.Files) != 6 { // a.md and five siblings
+	if len(snap.Files) != 1 { // no sibling notes
 		t.Fatalf("files after remote commits: %+v", snap.Files)
 	}
 }

@@ -47,19 +47,24 @@ mux.Handle("/memory/", http.StripPrefix("/memory", h))
 - Two endpoints, both `POST` with JSON bodies: `/checkout` (scope, revision,
   hashes the caller already has) returns a `memory.Tree`, and `/commit`
   (scope, base, changes, meta) returns a `memory.Result`.
-- All [validation](limits.md) and [merging](merging.md) happen on the server.
+- All [validation](limits.md) and [conflict checks](merging.md) happen on the
+  server.
 - Request bodies are capped by `WithMaxBodyBytes` (default
   `DefaultMaxBodyBytes`, about 23 MiB: a commit of `DefaultCommitBytes`
   base64-encoded, plus room for metadata). Decoding a request holds its
-  content a few times in memory, and a commit can take a while to merge, so
+  content a few times in memory, and a commit can take a while, so
   wrap the handler in a timeout (`http.TimeoutHandler`) and a concurrency
   limit, and raise the body cap only together with `Limits.CommitBytes`.
 - Errors are RFC 9457 problem documents from the apperr module, with one
   code per memory error (`forbidden_path`, `secret_in_content`,
   `too_large`, `invalid_scope`, `invalid_content`, `invalid_note`,
-  `corrupt_object`, plus apperr's `not_found`, `unavailable` for
-  `ErrBusy` and `validation_failed` for `ErrInvalidOption`). 5xx
-  responses are logged when `WithLogger` is set.
+  `corrupt_object`, plus apperr's `not_found`, `conflict` (HTTP 409) for
+  `ErrConflict`, `unavailable` for `ErrBusy` and `validation_failed` for `ErrInvalidOption`). A
+  conflict problem carries the head revision (field `revision`) and each
+  stale path with its current version (field = path), and the client turns
+  it back into a `*memory.ConflictError`, so `errors.Is(err,
+  memory.ErrConflict)` and `errors.As` work across the wire. 5xx responses
+  are logged when `WithLogger` is set.
 
 ## Client
 

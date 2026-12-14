@@ -77,13 +77,13 @@ func ExampleSession_Resolve() {
 	m := memory.NewMemory()
 	store, _ := memory.New(m, m)
 	scope := memory.MustParseScope("demo")
-	_, _ = store.Commit(ctx, scope, "", []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship friday\n")}}, memory.Meta{})
+	first, _ := store.Commit(ctx, scope, "", []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship friday\n")}}, memory.Meta{})
 
 	s, _ := store.OpenSession(ctx, memory.SessionSpec{ID: "bob", Mounts: []memory.Mount{{Scope: scope, Write: true}}})
 	_ = s.Write(scope, &memory.Note{Path: "plan.md", Body: "ship tuesday\n"})
 
 	// Meanwhile another writer changed the plan.
-	_, _ = store.Commit(ctx, scope, "", []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship monday\n")}}, memory.Meta{Session: "alice"})
+	_, _ = store.Commit(ctx, scope, first.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship monday\n")}}, memory.Meta{Session: "alice"})
 
 	_, err := s.Commit(ctx, "plan")
 	fmt.Println("conflict:", errors.Is(err, memory.ErrConflict))

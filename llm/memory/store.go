@@ -438,8 +438,10 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 			}
 		}
 	}
+	baseGone := false
 	baseFiles, err := s.filesAt(ctx, scope, base)
 	if errors.Is(err, ErrNotFound) {
+		baseGone = true
 		res.Notes = append(res.Notes, "base revision not found (removed by maintenance): changes were checked against an empty base")
 		baseFiles = map[string]File{}
 	} else if err != nil {
@@ -453,7 +455,7 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 			}
 		}
 		start := time.Now()
-		r, err := s.tryCommit(ctx, scope, base, baseFiles, prep, m, res)
+		r, err := s.tryCommit(ctx, scope, base, baseFiles, baseGone, prep, m, res)
 		took = time.Since(start)
 		if errors.Is(err, ErrHeadMoved) {
 			if s.log != nil {
@@ -510,7 +512,7 @@ func (s *Store) put(ctx context.Context, scope Scope, sm sum, data []byte) error
 	return fmt.Errorf("%w: blob %s keeps disappearing", ErrBusy, hexOf(sm))
 }
 
-func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFiles map[string]File, prep []prepared, m Meta, pre *Result) (*Result, error) {
+func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFiles map[string]File, baseGone bool, prep []prepared, m Meta, pre *Result) (*Result, error) {
 	head, err := s.heads.Head(ctx, scope)
 	if err != nil {
 		return nil, fmt.Errorf("memory: read head: %w", err)
@@ -531,7 +533,7 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 	if err != nil {
 		return nil, err
 	}
-	files0, err := s.apply(baseFiles, headFiles, head, prep)
+	files0, err := s.apply(baseFiles, baseGone, headFiles, head, prep)
 	if err != nil {
 		return nil, err
 	}

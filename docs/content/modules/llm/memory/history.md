@@ -47,15 +47,15 @@ snapshots do not. A commit racing with maintenance makes `Maintain` retry
 
 A session whose base revision was dropped keeps working. Sessions send the
 content each change was made from with the change (`Change.Base`, see
-[merging](merging.md)), so their edits and deletes merge exactly as they
-would against the revision. Edits still need that content to merge line by
-line: once maintenance deleted it, an edit main also changed becomes a
-sibling. Nothing is lost either way.
+[conflicts](merging.md)), so their edits and deletes are checked exactly as
+they would be against the revision, and a file that changed meanwhile is
+rejected with `ErrConflict`. Nothing is lost either way.
 
 A plain `Store.Commit` whose base was dropped and whose changes carry no
-`Change.Base` merges against an empty base and says so in `Result.Notes`.
-Its deletes then cannot be checked against main, so a file it deletes that
-still exists is kept, with a `MergeKeptEdit` event and a note. Pick a
+`Change.Base` is checked against an empty base and says so in
+`Result.Notes`. It cannot tell whether a file changed, so its edits of
+existing files and its deletes conflict (`ErrConflict`) instead of being
+applied blindly. Pick a
 retention that outlives your longest session.
 
 ## Garbage collection

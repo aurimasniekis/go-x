@@ -126,6 +126,7 @@ type mountState struct {
 	scope   Scope
 	data    map[string][]byte  // API mode: content by path at the base
 	overlay map[string]*[]byte // API mode: uncommitted changes (nil = deleted)
+	heads   map[string]string  // versions [Session.ReadHead] returned, by path
 }
 
 type sessionState struct {
@@ -918,17 +919,32 @@ func (s *Session) ReadHead(ctx context.Context, scope Scope, p string) (*Note, e
 	}
 	for i := range t.Files {
 		if t.Files[i].Path == p {
-			return ParseNote(p, t.Files[i].Data)
+			n, err := ParseNote(p, t.Files[i].Data)
+			if err == nil {
+				m.setHead(p, t.Files[i].Blob)
+			}
+			return n, err
 		}
 	}
+	m.setHead(p, Absent)
 	return nil, fmt.Errorf("%w: %q", ErrNotFound, p)
+}
+
+func (m *mountState) setHead(p, v string) {
+	if m.heads == nil {
+		m.heads = map[string]string{}
+	}
+	m.heads[p] = v
 }
 
 // Resolve tells the session that the files at paths in a mounted scope were
 // reconciled with the collection's current head, usually after
 // [ErrConflict]: their content in the session is now based on the head's
 // version, so the next [Session.Commit] replaces it, unless it changed again
-// in the meantime (then that conflicts again). Files without local changes
+// in the meantime (then that conflicts again). When the file was read with
+// [Session.ReadHead], its content is based on the version that call
+// returned, so a change that landed between ReadHead and Resolve is not
+// overwritten but conflicts on the next commit. Files without local changes
 // are just brought up to date. It returns an error wrapping [ErrReadOnly]
 // for a read-only mount.
 func (s *Session) Resolve(ctx context.Context, scope Scope, paths ...string) error {
@@ -959,8 +975,12 @@ func (s *Session) Resolve(ctx context.Context, scope Scope, paths ...string) err
 			delete(m.Files, p)
 		default:
 			rec.MergeBase = ""
+			if v, ok := m.heads[p]; ok && v != rec.Blob {
+				rec.MergeBase = v // the head moved after ReadHead: stay based on what was read
+			}
 			m.Files[p] = rec
 		}
+		delete(m.heads, p)
 	}
 	return s.save()
 }

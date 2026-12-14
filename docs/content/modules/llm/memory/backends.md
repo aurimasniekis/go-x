@@ -125,8 +125,10 @@ func TestBackend(t *testing.T) {
 ```
 
 It checks content storage and isolation, the compare-and-swap under a race of
-goroutines, many sessions committing at once through a `Store` with the
-default retries, idempotent commits and, when `BlobLister` is implemented,
+goroutines, stale writes rejected with `ErrConflict` (of writers from one
+base exactly one wins, and a retry after re-reading goes through), many
+sessions retrying at once through a `Store` with the default retries,
+idempotent commits and, when `BlobLister` is implemented,
 touch and delete (also racing each other) and maintenance with a commit
 bringing content back in the middle of it. Set `Backend.Other` to a second
 view of the same storage (a second `Dir` on the root, a second connection

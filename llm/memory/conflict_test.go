@@ -224,6 +224,7 @@ func TestRetryAfterConflict(t *testing.T) {
 	if _, err := st.Commit(ctx, demo, r0.Revision, []memory.Change{ch}, memory.Meta{}); err != nil {
 		t.Fatalf("commit with a Base: %v", err)
 	}
+	ch.Data = []byte("other\n")
 	ch.Base = hexSum("1\n")
 	if _, err := st.Commit(ctx, demo, r0.Revision, []memory.Change{ch}, memory.Meta{}); !errors.Is(err, memory.ErrConflict) {
 		t.Fatalf("commit with a stale Base: %v", err)

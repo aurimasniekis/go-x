@@ -66,7 +66,7 @@ type mergeResult struct {
 // and a path whose current version is another one conflicts. Nothing is
 // merged: the commit either applies completely or returns a [ConflictError]
 // naming every stale path.
-func (s *Store) apply(base, head map[string]File, headRev string, prep []prepared) (map[string]File, error) {
+func (s *Store) apply(base map[string]File, baseGone bool, head map[string]File, headRev string, prep []prepared) (map[string]File, error) {
 	out := maps.Clone(head)
 	var conflicts []PathConflict
 	for i := range prep {
@@ -82,6 +82,11 @@ func (s *Store) apply(base, head map[string]File, headRev string, prep []prepare
 		put := c.op == OpPut
 		sf := File{Path: c.path, Blob: hexOf(c.sum), Size: int64(len(c.data))}
 		switch {
+		case baseGone && c.base == "" && !put && curOK:
+			// The base revision is gone, so whether the file changed since
+			// it was read is unknown: refuse rather than drop it silently.
+			conflicts = append(conflicts, PathConflict{Path: c.path, Version: cur.Blob})
+			continue
 		case put == expOK && (!put || exp.Blob == sf.Blob):
 			continue // the change leaves the file as it was read
 		case put == curOK && (!put || cur.Blob == sf.Blob):

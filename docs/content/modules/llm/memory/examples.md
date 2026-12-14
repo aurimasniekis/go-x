@@ -46,32 +46,6 @@ release-order - Release the sibling first
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-package)
 
-### Collection.Conflicts
-
-Two sessions changed the same lines: one version is kept as a conflict sibling for someone (or a later dream) to reconcile.
-
-```go
-ctx := context.Background()
-m := memory.NewMemory()
-store, _ := memory.New(m, m)
-scope := memory.MustParseScope("demo")
-base, _ := store.Commit(ctx, scope, "", []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship friday\n")}}, memory.Meta{})
-_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship monday\n")}}, memory.Meta{Session: "alice"})
-_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship tuesday\n")}}, memory.Meta{Session: "bob"})
-open, _ := store.Collection(scope).Conflicts(ctx)
-for i := range open {
-    fmt.Printf("%s conflicts with %s: %s", open[i].Path, open[i].Conflict, open[i].Body)
-}
-```
-
-Output:
-
-```text
-plan~bob.md conflicts with plan.md: ship tuesday
-```
-
-[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Collection.Conflicts)
-
 ### Collection.Diff
 
 What changed between two revisions.
@@ -348,6 +322,43 @@ Never push to main.
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Render)
 
+### Session.Resolve
+
+A session's commit is rejected when a file it changed was changed in the collection since the session read it. ReadHead shows the current version; after redoing the change, Resolve tells the session its file is based on it, and the commit goes through.
+
+```go
+ctx := context.Background()
+m := memory.NewMemory()
+store, _ := memory.New(m, m)
+scope := memory.MustParseScope("demo")
+first, _ := store.Commit(ctx, scope, "", []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship friday\n")}}, memory.Meta{})
+
+s, _ := store.OpenSession(ctx, memory.SessionSpec{ID: "bob", Mounts: []memory.Mount{{Scope: scope, Write: true}}})
+_ = s.Write(scope, &memory.Note{Path: "plan.md", Body: "ship tuesday\n"})
+
+// Meanwhile another writer changed the plan.
+_, _ = store.Commit(ctx, scope, first.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship monday\n")}}, memory.Meta{Session: "alice"})
+
+_, err := s.Commit(ctx, "plan")
+fmt.Println("conflict:", errors.Is(err, memory.ErrConflict))
+theirs, _ := s.ReadHead(ctx, scope, "plan.md")
+_ = s.Write(scope, &memory.Note{Path: "plan.md", Body: strings.TrimSpace(theirs.Body) + ", maybe tuesday\n"})
+_ = s.Resolve(ctx, scope, "plan.md")
+_, err = s.Commit(ctx, "plan")
+data, _ := store.Collection(scope).ReadFile(ctx, "", "plan.md")
+fmt.Printf("retry: %v\n%s", err, data)
+```
+
+Output:
+
+```text
+conflict: true
+retry: <nil>
+ship monday, maybe tuesday
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Session.Resolve)
+
 ### Store.Checkout
 
 Checkout returns a revision's files; content the caller already has (by hash) comes without data.
@@ -379,7 +390,7 @@ b.md 2 bytes, data sent: true
 
 ### Store.Commit
 
-Two writers start from the same revision. Their edits to different lines merge; overlapping edits keep both versions.
+Two writers start from the same revision, like two clones of a git repository. The first push wins; the second is rejected with ErrConflict carrying the current version, re-reads, redoes its change and commits again. Nothing is merged and no sibling note is created.
 
 ```go
 ctx := context.Background()
@@ -387,32 +398,36 @@ m := memory.NewMemory()
 store, _ := memory.New(m, m)
 scope := memory.MustParseScope("demo")
 base, _ := store.Commit(ctx, scope, "", []memory.Change{
-    {Op: memory.OpPut, Path: "facts.md", Data: []byte("one\ntwo\nthree\n")},
+    {Op: memory.OpPut, Path: "facts.md", Data: []byte("one\n")},
 }, memory.Meta{})
 
 _, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{
-    {Op: memory.OpPut, Path: "facts.md", Data: []byte("ONE\ntwo\nthree\n")},
+    {Op: memory.OpPut, Path: "facts.md", Data: []byte("one\nfrom alice\n")},
 }, memory.Meta{Session: "alice"})
-res, _ := store.Commit(ctx, scope, base.Revision, []memory.Change{
-    {Op: memory.OpPut, Path: "facts.md", Data: []byte("one\ntwo\nTHREE\n")},
+_, err := store.Commit(ctx, scope, base.Revision, []memory.Change{
+    {Op: memory.OpPut, Path: "facts.md", Data: []byte("one\nfrom bob\n")},
 }, memory.Meta{Session: "bob"})
-data, _ := store.Collection(scope).ReadFile(ctx, "", "facts.md")
-fmt.Printf("merged=%v\n%s", res.Merged, data)
+fmt.Println("conflict:", errors.Is(err, memory.ErrConflict))
 
-res, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{
-    {Op: memory.OpPut, Path: "facts.md", Data: []byte("uno\ntwo\nthree\n")},
-}, memory.Meta{Session: "carol"})
-fmt.Println("siblings:", res.Siblings)
+// Re-read at the revision the error names, redo the change, retry.
+if ce, ok := errors.AsType[*memory.ConflictError](err); ok {
+    cur, _ := store.Collection(scope).ReadFile(ctx, ce.Revision, "facts.md")
+    _, err = store.Commit(ctx, scope, ce.Revision, []memory.Change{
+        {Op: memory.OpPut, Path: "facts.md", Data: append(cur, "from bob\n"...)},
+    }, memory.Meta{Session: "bob"})
+}
+data, _ := store.Collection(scope).ReadFile(ctx, "", "facts.md")
+fmt.Printf("retry: %v\n%s", err, data)
 ```
 
 Output:
 
 ```text
-merged=true
-ONE
-two
-THREE
-siblings: [facts~carol.md]
+conflict: true
+retry: <nil>
+one
+from alice
+from bob
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Store.Commit)

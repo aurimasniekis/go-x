@@ -502,9 +502,31 @@ func TestConcurrentFolderSessions(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				if _, err := s.Commit(ctx, "loop"); err != nil {
-					t.Error(err)
-					return
+				// A rejected commit means another session's commit landed:
+				// re-read the head, redo the line on it and retry.
+				for range n * 3 {
+					_, err := s.Commit(ctx, "loop")
+					if err == nil {
+						break
+					}
+					if !errors.Is(err, memory.ErrConflict) {
+						t.Error(err)
+						return
+					}
+					cur, err := s.ReadHead(ctx, role, "shared.md")
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					cur.Body += fmt.Sprintf("w%d-%d\n", i, j)
+					if err := s.Write(role, cur); err != nil {
+						t.Error(err)
+						return
+					}
+					if err := s.Resolve(ctx, role, "shared.md"); err != nil {
+						t.Error(err)
+						return
+					}
 				}
 			}
 			if err := s.Close(ctx); err != nil {

@@ -2,13 +2,14 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/llm/memory.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory)
 
-Conflict-free memory for agents. Notes are plain Markdown files with
+Concurrency-safe memory for agents. Notes are plain Markdown files with
 frontmatter. Each memory collection keeps one linear history of
 content-addressed snapshots, like git without branches or a git binary. Many
 agents can work at once: each gets a session, a copy of the notes in a folder
-or in memory. A commit merges its changes onto whatever the collection
-became in the meantime, file by file, and never fails because of a conflict.
-Overlapping edits keep both versions. Storage is pluggable: memory, a local
+or in memory. A write works like `git push`: a note that
+changed since you read it is rejected with `ErrConflict` (and the current
+version), never merged or duplicated, so you re-read, redo the change and
+retry. Storage is pluggable: memory, a local
 directory, an object store (local disk or S3), or any `database/sql`
 database.
 
@@ -42,12 +43,16 @@ if err != nil {
     return err
 }
 // ... the agent works in s.Path(scope) ...
-results, err := s.Commit(ctx, "idle") // merge onto the current head
+results, err := s.Commit(ctx, "idle") // rejected if a note changed since it was read
+if errors.Is(err, memory.ErrConflict) {
+    // Re-read the current note, redo the change, then Resolve and Commit
+    // again: see the sessions guide.
+}
 if err != nil {
     return err
 }
 for _, r := range results {
-    log.Printf("revision %s, siblings %v", r.Revision, r.Siblings)
+    log.Printf("revision %s", r.Revision)
 }
 err = s.Close(ctx) // final commit; removes the folder when everything is in
 ```
@@ -67,8 +72,8 @@ Sub-packages:
 
 - [Sessions](docs/sessions.md): folders for agents, API-only sessions,
   commit, refresh, close and crash recovery.
-- [Merge rules](docs/merging.md): how concurrent commits merge, conflict
-  siblings, frontmatter merging and idempotent commits.
+- [Conflicts and concurrent writes](docs/merging.md): stale writes rejected
+  with `ErrConflict`, versions, retrying, races and idempotent commits.
 - [Notes and the index](docs/notes.md): the note format, the frontmatter
   subset, `MEMORY.md` and `Render`.
 - [Limits and validation](docs/limits.md): size limits, forbidden paths and
