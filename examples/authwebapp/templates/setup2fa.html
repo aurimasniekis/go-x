@@ -1,0 +1,30 @@
+{{define "content"}}
+<h1>Two-factor authentication</h1>
+{{with .Data}}
+  {{if .RecoveryCodes}}
+    <p>Recovery codes (each works once):</p>
+    <pre>{{range .RecoveryCodes}}{{.}}
+{{end}}</pre>
+    <p><a href="/account">Continue</a></p>
+  {{else if .Enabled}}
+    <p>Two-factor authentication is <strong>on</strong>. To turn it off, enter a current code.</p>
+    <form method="post" action="/account/2fa/disable">
+      {{template "csrf" $}}
+      <label for="code">Code</label>
+      <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code">
+      <button type="submit">Turn off</button>
+    </form>
+  {{else}}
+    <p>Add this account to an authenticator app, using the setup key below
+    (or the <code>otpauth</code> link, which many apps and QR generators accept), then enter the first code.</p>
+    <p>Setup key: <code>{{.Secret}}</code></p>
+    <p>Link: <code>{{.URI}}</code></p>
+    <form method="post" action="/account/2fa/enable">
+      {{template "csrf" $}}
+      <label for="code">First code</label>
+      <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code">
+      <button type="submit">Turn on</button>
+    </form>
+  {{end}}
+{{end}}
+{{end}}

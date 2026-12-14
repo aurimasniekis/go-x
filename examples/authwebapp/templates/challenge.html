@@ -1,0 +1,17 @@
+{{define "content"}}
+<h1>Two-factor code</h1>
+<p>Enter the 6-digit code from your authenticator app.</p>
+<form method="post" action="/login/2fa">
+  {{template "csrf" .}}
+  <label for="code">Code</label>
+  <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code">
+  <button type="submit">Verify</button>
+</form>
+<p>Lost your device? Use a recovery code instead. Each works once.</p>
+<form method="post" action="/login/2fa">
+  {{template "csrf" .}}
+  <label for="recovery_code">Recovery code</label>
+  <input id="recovery_code" name="recovery_code" type="text" autocomplete="off">
+  <button type="submit">Use recovery code</button>
+</form>
+{{end}}

@@ -1,0 +1,13 @@
+{{define "content"}}
+<h1>Users</h1>
+<table>
+  <tr><th>Username</th><th>Two-factor</th><th>Role</th><th></th></tr>
+  {{range .Data}}
+  <tr><td>{{.Username}}</td><td>{{if .TOTPEnabled}}on{{else}}off{{end}}</td><td><code>{{.Role}}</code></td>
+    <td><form class="inline" method="post" action="/admin/users/{{.ID}}/role">
+      {{template "csrf" $}}
+      <select name="role"><option value="member"{{if eq .Role "member"}} selected{{end}}>member</option><option value="admin"{{if eq .Role "admin"}} selected{{end}}>admin</option></select>
+      <button type="submit">Set</button></form></td></tr>
+  {{end}}
+</table>
+{{end}}

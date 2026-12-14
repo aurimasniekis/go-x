@@ -1,0 +1,12 @@
+{{define "content"}}
+<h1>Create an account</h1>
+<form method="post" action="/signup">
+  <label for="username">Username</label>
+  <input id="username" name="username" type="text" autocomplete="username" required>
+  <label for="password">Password (at least 12 characters)</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required>
+  <button type="submit">Sign up</button>
+</form>
+{{if .SSO}}<p><a href="/auth/sso/start">Sign up with {{.SSO}}</a></p>{{end}}
+<p>Already registered? <a href="/login">Sign in</a>. The first account becomes the administrator.</p>
+{{end}}
