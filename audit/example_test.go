@@ -192,6 +192,29 @@ func ExampleWithECS() {
 }
 
 // Tee sends every event to several sinks, such as a log and a database.
+func ExampleRecorder_RecordTx() {
+	// A real caller passes its *sql.Tx; MemorySink has no transaction and
+	// accepts a nil Querier.
+	var sink audit.MemorySink
+	rec := audit.New(&sink)
+	actor := audit.Actor{Kind: audit.KindUser, ID: "u1", Via: "oauth", Run: "run-7", Channel: "ops"}
+	ctx := audit.WithActor(context.Background(), actor)
+	if err := rec.RecordTx(ctx, nil, audit.Event{Action: "project.delete"}); err != nil {
+		fmt.Println(err)
+		return
+	}
+	e := sink.Events()[0]
+	fmt.Println(e.Action, e.Actor.Run, e.Actor.Channel)
+
+	// A sink that only implements Write cannot take part in a transaction.
+	plain := audit.New(audit.SinkFunc(func(context.Context, audit.Event) error { return nil }))
+	err := plain.RecordTx(ctx, nil, audit.Event{Action: "project.delete"})
+	fmt.Println(errors.Is(err, audit.ErrTxUnsupported))
+	// Output:
+	// project.delete run-7 ops
+	// true
+}
+
 func ExampleTee() {
 	first, second := &audit.MemorySink{}, &audit.MemorySink{}
 	rec := audit.New(audit.Tee(first, second))

@@ -19,6 +19,22 @@ func TestRunMemorySink(t *testing.T) {
 	})
 }
 
+// sqlLike writes through the querier and never stores in memory.
+type sqlLike struct{ audit.MemorySink }
+
+func (s *sqlLike) WriteTx(ctx context.Context, q audit.Querier, _ audit.Event) error {
+	_, err := q.ExecContext(ctx, "INSERT")
+	return err
+}
+
+func TestRunSQLLikeSink(t *testing.T) {
+	t.Parallel()
+	audittest.Run(t, func(*testing.T) audittest.Harness {
+		s := &sqlLike{}
+		return audittest.Harness{Sink: s, Events: func(context.Context) ([]audit.Event, error) { return s.Events(), nil }}
+	})
+}
+
 // millis stores times with millisecond precision and returns events newest
 // first, like a store ordered by time descending.
 type millis struct{ audit.MemorySink }

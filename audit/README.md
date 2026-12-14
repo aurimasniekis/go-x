@@ -63,9 +63,15 @@ empty), the actor and metadata from the context, and writes:
 - **Record or Emit**: `Record` returns write errors so an action that must
   not go unaudited can fail; `Emit` logs them and fits
   `func(context.Context, audit.Event)` hooks.
-- **Own storage**: `Prepare` returns the completed event, so you can
-  insert it in the transaction of the change it describes; or implement
-  `Sink` and check it with `audittest.Run`.
+- **Actor attributes**: besides kind, ID and name, an `Actor` has optional
+  `Via`, `Run` and `Channel` strings; they are written by every sink.
+- **Transactions**: `Recorder.RecordTx(ctx, q, e)` writes in the caller's SQL
+  transaction through a `TxSink` (`WriteTx(ctx, q Querier, e)`), so the
+  event commits or rolls back with the change. A sink without `WriteTx`
+  gives `ErrTxUnsupported`, as does `SlogSink`: a log line cannot be rolled back.
+  `MemorySink` (for tests, recorded at once) and `Tee` of such sinks support it.
+- **Own storage**: implement `Sink` (and `TxSink` for SQL) and check it
+  with `audittest.Run`, or use `Prepare` and store the event yourself.
 - **slog**: one record per event, at its time, written whatever the
   handler's minimum level. `WithECS` switches to ECS field names.
 - **Not yet**: hash-chained, tamper-evident storage is planned; see
