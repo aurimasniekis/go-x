@@ -159,6 +159,9 @@
     "httpserver": {
       "component": "httpserver"
     },
+    "humakit": {
+      "component": "humakit"
+    },
     "jobs": {
       "component": "jobs"
     },

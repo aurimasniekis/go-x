@@ -169,6 +169,11 @@
       "description": "Hardened http.Server defaults (every timeout, a header size cap) and a group that runs several servers with graceful shutdown."
     },
     {
+      "name": "humakit",
+      "tier": "feature",
+      "description": "Helpers for huma v2 APIs: apperr problems, If-Match and ETag, opaque cursors, Idempotency-Key replay, schema names and per-operation rules."
+    },
+    {
       "name": "jobs",
       "tier": "feature",
       "description": "Durable SQL job queue with leases, deduplication, retries with backoff and panic recovery, plus a panic-safe Periodic loop.",
