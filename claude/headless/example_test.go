@@ -13,6 +13,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/claude/headless"
 	"github.com/aurimasniekis/go-x/claude/headless/headlesstest"
+	"github.com/aurimasniekis/go-x/claude/settings"
 	"github.com/aurimasniekis/go-x/hostexec"
 )
 
@@ -440,6 +441,35 @@ func ExampleWithHook() {
 	}
 	// Output:
 	// PreToolUse Write {"file_path":".env"}
+}
+
+// This example runs claude with the files and flags that a claude/settings
+// Profile renders. Profile.Render returns a Bundle whose Launch holds
+// the flags, the variables (credential included) and the inherited
+// variables to remove; [WithLaunch] applies all of it. Here a Launch is
+// written by hand instead of rendered, so that the output is fixed. The
+// credential reaches claude through its environment only, never the
+// command line. Write or upload Bundle.Config first, as the settings
+// profile guide shows.
+func ExampleWithLaunch() {
+	launch := settings.Launch{
+		Args:      []string{"--strict-mcp-config", "--add-dir", "/srv/shared"},
+		Env:       map[string]string{"CLAUDE_CONFIG_DIR": "/srv/agents/review/claude"},
+		SecretEnv: map[string]string{"ANTHROPIC_API_KEY": "sk-example"},
+		Unset:     []string{"ANTHROPIC_BASE_URL"},
+	}
+	cmd, err := headless.New().Command(headless.WithModel("haiku"), headless.WithLaunch(launch))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(strings.Join(cmd.Args, " "))
+	fmt.Println("unset:", cmd.Unset)
+	fmt.Println("secret on the command line:", strings.Contains(cmd.String(), "sk-example"))
+	// Output:
+	// -p --output-format stream-json --input-format stream-json --verbose --model=haiku --strict-mcp-config --add-dir /srv/shared
+	// unset: [CLAUDECODE ANTHROPIC_BASE_URL]
+	// secret on the command line: false
 }
 
 // This example serves an MCP server from this process with

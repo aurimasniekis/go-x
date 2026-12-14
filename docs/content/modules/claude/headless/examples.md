@@ -757,6 +757,37 @@ blue #0000ff
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-WithJSONSchema)
 
+### WithLaunch
+
+This example runs claude with the files and flags that a claude/settings Profile renders. Profile.Render returns a Bundle whose Launch holds the flags, the variables (credential included) and the inherited variables to remove; [WithLaunch](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithLaunch) applies all of it. Here a Launch is written by hand instead of rendered, so that the output is fixed. The credential reaches claude through its environment only, never the command line. Write or upload Bundle.Config first, as the settings profile guide shows.
+
+```go
+launch := settings.Launch{
+    Args:      []string{"--strict-mcp-config", "--add-dir", "/srv/shared"},
+    Env:       map[string]string{"CLAUDE_CONFIG_DIR": "/srv/agents/review/claude"},
+    SecretEnv: map[string]string{"ANTHROPIC_API_KEY": "sk-example"},
+    Unset:     []string{"ANTHROPIC_BASE_URL"},
+}
+cmd, err := headless.New().Command(headless.WithModel("haiku"), headless.WithLaunch(launch))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println(strings.Join(cmd.Args, " "))
+fmt.Println("unset:", cmd.Unset)
+fmt.Println("secret on the command line:", strings.Contains(cmd.String(), "sk-example"))
+```
+
+Output:
+
+```text
+-p --output-format stream-json --input-format stream-json --verbose --model=haiku --strict-mcp-config --add-dir /srv/shared
+unset: [CLAUDECODE ANTHROPIC_BASE_URL]
+secret on the command line: false
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#example-WithLaunch)
+
 ### WithPartialMessages
 
 This example prints text as the model writes it: with [WithPartialMessages](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#WithPartialMessages) the CLI sends [\*StreamEvent](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#StreamEvent) messages, and [StreamEvent.TextDelta](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#StreamEvent.TextDelta) returns the text of each text delta. The complete [\*AssistantMessage](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/headless#AssistantMessage) still follows.
