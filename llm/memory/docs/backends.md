@@ -45,10 +45,15 @@ with respect to `Touch`.
 **Dir** keeps `<root>/<scope>/.blobs/<aa>/<hash>` and `<root>/<scope>/.head`.
 It swaps heads under an exclusive file lock with an atomic rename, waiting
 while another process holds the lock. Files and new directories are synced
-before a write returns. A touch sets the content file's modification time;
+before a write returns. A touch sets the content file's modification time and counts as done only
+when the file is still in place afterwards (a `Delete` may have moved it
+while the time was being set); a `Put` never replaces an existing file;
 `Delete` first renames the file to a tombstone (`<hash>.del`) that a racing
-touch (or read) can still use, then removes it only if its time is old.
-A tombstone left by a crash is still read, but not collected.
+touch (or read) can still use. Every `Delete` of one object shares that name,
+so it then claims the content by renaming the tombstone to a name of its own
+(`<hash>.del-<random>`), and only the claimant checks the time and removes the
+file (or puts it back when the time is recent). A tombstone left by a crash is
+still read, but not collected.
 A crash in the middle of a write can leave a temporary file
 (`.<hash>.tmp-*`) next to the content; it is never read and can be removed
 while nothing writes. The root must be private (0700, owned by the user) and
