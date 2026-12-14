@@ -41,6 +41,11 @@
       "description": "Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap."
     },
     {
+      "name": "auth/rbac",
+      "tier": "feature",
+      "description": "Role-based access control with domains on top of Casbin: roles defined in code, grants loaded from a store, atomic reload, permission scope helpers."
+    },
+    {
       "name": "auth/session",
       "tier": "foundation",
       "description": "Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware."

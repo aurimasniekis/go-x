@@ -84,6 +84,9 @@
     "auth/password": {
       "component": "auth/password"
     },
+    "auth/rbac": {
+      "component": "auth/rbac"
+    },
     "auth/session": {
       "component": "auth/session"
     },
