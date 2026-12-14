@@ -75,6 +75,7 @@ res, err := s.Ask(ctx, "Create hello.go")       // send and read one turn
 err = s.SetModel(ctx, "opus")
 s.SendText(ctx, "Now add a test")
 for m, err := range s.Turn(ctx) { /* ... */ }    // messages up to the result
+turn, err := s.ReadTurn(ctx)                       // messages, text, thinking, timings, turn cost
 _, err = s.Interrupt(ctx, false)                 // stop a running turn
 servers, err := s.MCPStatus(ctx)
 ```

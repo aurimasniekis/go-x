@@ -64,8 +64,9 @@ type Session struct {
 	init       *SystemInit
 	initResp   *InitializeResponse
 	lastResult *Result
-	turnOpen   bool // a prompt was sent and its result has not arrived
-	resultSeen bool // a result arrived since the last prompt
+	prevCost   float64 // TotalCostUSD of the previous result
+	turnOpen   bool    // a prompt was sent and its result has not arrived
+	resultSeen bool    // a result arrived since the last prompt
 	sawState   bool
 	state      string
 	fatal      error
@@ -265,6 +266,11 @@ func (s *Session) onState(m *SessionStateChanged) bool {
 func (s *Session) onResult(m *Result) {
 	s.smu.Lock()
 	s.lastResult = m
+	m.TurnCostUSD = m.TotalCostUSD - s.prevCost
+	if m.TurnCostUSD < 0 {
+		m.TurnCostUSD = m.TotalCostUSD // the CLI reports a cost per turn
+	}
+	s.prevCost = m.TotalCostUSD
 	s.turnOpen = false
 	s.resultSeen = true
 	endRun := s.oneShot && (!s.cfg.hasCallbacks() || !s.sawState || s.state == StateIdle)
