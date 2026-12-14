@@ -36,6 +36,7 @@ Import the ones you need and pin each independently.
 | [cron](cron/_index.md) | foundation | Cron and interval schedules in an IANA zone: parse five-field specs, preview upcoming runs and apply missed-run policies across DST. |
 | [deadline](deadline/_index.md) | foundation | Earliest-deadline scheduler loop: one timer for several named deadlines, woken early by a coalescing kick, with backoff after failed rounds. |
 | [fsguard](fsguard/_index.md) | foundation | Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes. |
+| [gitexec](gitexec/_index.md) | foundation | Run the git CLI safely in repositories an untrusted agent can write to: scrubbed environment, no hooks, guarded configuration, graceful kill, bundles and worktrees. |
 | [health](health/_index.md) | foundation | Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe. |
 | [herdr/core](herdr/core/_index.md) | foundation | Client for herdr-core (hc): terminals, attach streams, events, files, documents and machines over its JSON-RPC protocol. |
 | [hostexec](hostexec/_index.md) | foundation | Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries. |
