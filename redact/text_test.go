@@ -160,20 +160,35 @@ func adversarial() map[string]string {
 }
 
 // TestTextLinearTime guards against rules that cost O(values × line length).
-// A 128 KB line takes under 0.1 s (under 1 s with -race); a quadratic rule took
-// over 10 s. The bound is loose so that slow machines and
-// -race pass. The test and its subtests run alone, one at a time, so that
-// they do not compete with other tests for CPU time.
+// It times Text on lines of two sizes, 8 times apart, and compares the best
+// of several runs of each: linear work grows about 8 times, quadratic work
+// about 64 times. Taking the best run and comparing a ratio, not an absolute
+// time, keeps the test stable on loaded or slow machines (and under -race),
+// while a quadratic rule still lands far above the bound. The test runs alone,
+// one subtest at a time, so that it does not compete with other tests.
 func TestTextLinearTime(t *testing.T) { //nolint:paralleltest // timed: must not compete with parallel tests
-	const size, limit = 128 << 10, 5 * time.Second
+	const (
+		small, large = 4 << 10, 32 << 10
+		runs         = 5
+		maxRatio     = 30.0 // linear is about 8, quadratic about 64
+	)
 	r := redact.New()
-	for name, unit := range adversarial() {
-		t.Run(name, func(t *testing.T) {
-			in := strings.Repeat(unit, size/len(unit))
+	best := func(in string) time.Duration {
+		d := time.Duration(1<<63 - 1)
+		for range runs {
 			start := time.Now()
 			_ = r.Text(in)
-			if d := time.Since(start); d > limit {
-				t.Errorf("Text on a %d-byte line of %q took %v, want under %v", len(in), unit, d, limit)
+			d = min(d, time.Since(start))
+		}
+		return d
+	}
+	for name, unit := range adversarial() {
+		t.Run(name, func(t *testing.T) {
+			a := best(strings.Repeat(unit, small/len(unit)))
+			b := best(strings.Repeat(unit, large/len(unit)))
+			if ratio := float64(b) / float64(max(a, time.Microsecond)); ratio > maxRatio {
+				t.Errorf("Text on %q: %d bytes took %v, %d bytes took %v (%.1fx for 8x the input), want under %.0fx",
+					unit, small, a, large, b, ratio, maxRatio)
 			}
 		})
 	}
