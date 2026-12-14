@@ -181,6 +181,9 @@
     "llm/core": {
       "component": "llm/core"
     },
+    "llm/dreamer": {
+      "component": "llm/dreamer"
+    },
     "llm/gemini": {
       "component": "llm/gemini"
     },
