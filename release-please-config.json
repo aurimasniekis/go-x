@@ -235,6 +235,9 @@
     "objstore": {
       "component": "objstore"
     },
+    "oggopus": {
+      "component": "oggopus"
+    },
     "outbox": {
       "component": "outbox"
     },
