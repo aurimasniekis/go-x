@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/aurimasniekis/go-x/compare/llm/memory/v0.1.1...llm/memory/v0.1.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **llm/memory:** close the Dir touch/delete races that lost touched blobs ([#366](https://github.com/aurimasniekis/go-x/issues/366)) ([0d708de](https://github.com/aurimasniekis/go-x/commit/0d708de942d7245db3faeee34fc075d70a21bc0e))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/llm/memory/v0.1.0...llm/memory/v0.1.1) (2026-12-14)
 
 
