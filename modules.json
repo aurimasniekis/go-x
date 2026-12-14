@@ -272,6 +272,14 @@
       "description": "Open SQLite the same way everywhere: WAL, pragmas, a single writer and a read-only pool, busy-retrying transactions, snapshots and a test helper."
     },
     {
+      "name": "sqlkeystore",
+      "tier": "feature",
+      "description": "SQLite KeyStore for keyring, plus a resumable column resealer that rewraps sealed columns after a key rotation and reports key versions in use.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "sqlmigrate",
       "tier": "feature",
       "description": "Forward-only SQL schema migrations for any database/sql driver: embedded files or Go functions, one transaction each, checksums, and refusal of unknown, out-of-order or too-new versions."

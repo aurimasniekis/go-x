@@ -219,6 +219,9 @@
     "sqlitedb": {
       "component": "sqlitedb"
     },
+    "sqlkeystore": {
+      "component": "sqlkeystore"
+    },
     "sqlmigrate": {
       "component": "sqlmigrate"
     },
