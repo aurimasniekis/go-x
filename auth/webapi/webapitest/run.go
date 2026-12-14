@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -287,6 +288,242 @@ func Run(t *testing.T, newStore func(t *testing.T) Seeder) {
 		}
 		if len(seen) != 1 {
 			t.Errorf("racing first sign-ins made %d users, want 1", len(seen))
+		}
+	})
+}
+
+// IdentitySeeder is what RunIdentities needs: a [Seeder] whose store also
+// links identities.
+type IdentitySeeder interface {
+	Seeder
+	webapi.IdentityLinker
+}
+
+// RunIdentities checks the [webapi.IdentityLinker] part of a store against
+// its contract. The function makes a fresh, empty store for each subtest.
+func RunIdentities(t *testing.T, newStore func(t *testing.T) IdentitySeeder) {
+	t.Helper()
+	ctx := t.Context()
+	const iss = "https://idp.example"
+	seed := func(t *testing.T) IdentitySeeder {
+		t.Helper()
+		s := newStore(t)
+		s.Add(webapi.User{ID: "u1", Username: "alice", PasswordHash: "hash-1"})
+		s.Add(webapi.User{ID: "u2", Username: "bob", PasswordHash: "hash-2"})
+		return s
+	}
+	must := func(t *testing.T, err error, what string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	subjects := func(t *testing.T, s IdentitySeeder, user string) []string {
+		t.Helper()
+		list, err := s.Identities(ctx, user)
+		if err != nil {
+			t.Fatalf("Identities(%s): %v", user, err)
+		}
+		out := []string{}
+		for _, i := range list {
+			if i.Issuer != iss || i.LinkedAt.IsZero() {
+				t.Errorf("identity %+v: want issuer %s and a link time", i, iss)
+			}
+			out = append(out, i.Subject)
+		}
+		return out
+	}
+
+	t.Run("link, look up and list", func(t *testing.T) {
+		t.Parallel()
+		s := seed(t)
+		if got := subjects(t, s, "u1"); len(got) != 0 {
+			t.Fatalf("new user has identities %v", got)
+		}
+		for _, sub := range []string{"s1", "s2"} {
+			if err := s.LinkIdentity(ctx, "u1", iss, sub); err != nil {
+				t.Fatalf("LinkIdentity %s: %v", sub, err)
+			}
+		}
+		if got := subjects(t, s, "u1"); len(got) != 2 || got[0] != "s1" || got[1] != "s2" {
+			t.Errorf("identities = %v, want [s1 s2] oldest first", got)
+		}
+		if u, err := s.UserByIdentity(ctx, iss, "s2"); err != nil || u.ID != "u1" {
+			t.Errorf("UserByIdentity: %v, %v", u, err)
+		}
+		if got := subjects(t, s, "u2"); len(got) != 0 {
+			t.Errorf("another user lists %v", got)
+		}
+	})
+
+	t.Run("linking is idempotent for the same user", func(t *testing.T) {
+		t.Parallel()
+		s := seed(t)
+		for range 2 {
+			must(t, s.LinkIdentity(ctx, "u1", iss, "s1"), "LinkIdentity")
+		}
+		if got := subjects(t, s, "u1"); len(got) != 1 {
+			t.Errorf("identities = %v, want one", got)
+		}
+	})
+
+	t.Run("an identity of another user is refused and unchanged", func(t *testing.T) {
+		t.Parallel()
+		s := seed(t)
+		must(t, s.LinkIdentity(ctx, "u1", iss, "s1"), "setup")
+		if err := s.LinkIdentity(ctx, "u2", iss, "s1"); !errors.Is(err, webapi.ErrIdentityLinked) {
+			t.Fatalf("LinkIdentity of another user's identity: %v, want ErrIdentityLinked", err)
+		}
+		if u, err := s.UserByIdentity(ctx, iss, "s1"); err != nil || u.ID != "u1" {
+			t.Errorf("owner after refusal: %v, %v", u, err)
+		}
+		if got := subjects(t, s, "u2"); len(got) != 0 {
+			t.Errorf("refused user lists %v", got)
+		}
+	})
+
+	t.Run("a federated identity cannot be taken", func(t *testing.T) {
+		t.Parallel()
+		s := seed(t)
+		u, err := s.CreateFederated(ctx, oidc.Claims{Issuer: iss, Subject: "fed", PreferredUsername: "carol"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.LinkIdentity(ctx, "u1", iss, "fed"); !errors.Is(err, webapi.ErrIdentityLinked) {
+			t.Errorf("LinkIdentity of a federated identity: %v, want ErrIdentityLinked", err)
+		}
+		if got := subjects(t, s, u.ID); len(got) != 1 || got[0] != "fed" {
+			t.Errorf("federated user identities = %v", got)
+		}
+	})
+
+	t.Run("unknown user", func(t *testing.T) {
+		t.Parallel()
+		s := seed(t)
+		if err := s.LinkIdentity(ctx, "nobody", iss, "s1"); !errors.Is(err, webapi.ErrNotFound) {
+			t.Errorf("LinkIdentity for an unknown user: %v, want ErrNotFound", err)
+		}
+		if _, err := s.UserByIdentity(ctx, iss, "s1"); !errors.Is(err, webapi.ErrNotFound) {
+			t.Errorf("identity of an unknown user was stored: %v", err)
+		}
+	})
+
+	t.Run("unlink keeps the last way to sign in", func(t *testing.T) {
+		t.Parallel()
+		s := seed(t)
+		// Racing unlinks of a passwordless user's last two identities: exactly
+		// one succeeds and one identity stays. Repeated on fresh users, because
+		// a store without a proper lock fails only some of the rounds. The
+		// last round is u3.
+		var left []string
+		for round := range 20 {
+			uid := fmt.Sprintf("race%d", round)
+			if round == 19 {
+				uid = "u3"
+			}
+			s.Add(webapi.User{ID: uid, Username: "user-" + uid}) // no password
+			for _, sub := range []string{uid + "-a", uid + "-b"} {
+				must(t, s.LinkIdentity(ctx, uid, iss, sub), "setup")
+			}
+			errs := make(chan error, 2)
+			for _, sub := range []string{uid + "-a", uid + "-b"} {
+				go func() { errs <- s.UnlinkIdentity(ctx, uid, iss, sub) }()
+			}
+			var ok, last int
+			for range 2 {
+				switch err := <-errs; {
+				case err == nil:
+					ok++
+				case errors.Is(err, webapi.ErrLastSignInMethod):
+					last++
+				default:
+					t.Fatalf("round %d: UnlinkIdentity: %v", round, err)
+				}
+			}
+			if ok != 1 || last != 1 {
+				t.Fatalf("round %d: racing unlinks: %d succeeded, %d refused; want 1 and 1", round, ok, last)
+			}
+			if left = subjects(t, s, uid); len(left) != 1 {
+				t.Fatalf("round %d: identities left = %v, want exactly one", round, left)
+			}
+		}
+		if err := s.UnlinkIdentity(ctx, "u3", iss, left[0]); !errors.Is(err, webapi.ErrLastSignInMethod) {
+			t.Errorf("unlinking the only identity of a passwordless user: %v, want ErrLastSignInMethod", err)
+		}
+		// A user with a password may drop every identity.
+		must(t, s.LinkIdentity(ctx, "u1", iss, "p1"), "setup")
+		must(t, s.UnlinkIdentity(ctx, "u1", iss, "p1"), "unlink for a user with a password")
+		// An identity the user does not hold is a no-op, not a refusal.
+		must(t, s.UnlinkIdentity(ctx, "u3", iss, "never"), "unlink of an identity not held")
+	})
+
+	t.Run("unlink", func(t *testing.T) {
+		t.Parallel()
+		s := seed(t)
+		for _, sub := range []string{"s1", "s2"} {
+			must(t, s.LinkIdentity(ctx, "u1", iss, sub), "setup")
+		}
+		// Another user cannot unlink it; nothing changes.
+		must(t, s.UnlinkIdentity(ctx, "u2", iss, "s1"), "UnlinkIdentity by a non-owner")
+		if got := subjects(t, s, "u1"); len(got) != 2 {
+			t.Fatalf("a non-owner unlinked: %v", got)
+		}
+		must(t, s.UnlinkIdentity(ctx, "u1", iss, "s1"), "UnlinkIdentity")
+		if _, err := s.UserByIdentity(ctx, iss, "s1"); !errors.Is(err, webapi.ErrNotFound) {
+			t.Errorf("unlinked identity still signs in: %v", err)
+		}
+		if got := subjects(t, s, "u1"); len(got) != 1 || got[0] != "s2" {
+			t.Errorf("identities = %v, want [s2]", got)
+		}
+		// Idempotent, and the identity is free to link again, to anyone.
+		must(t, s.UnlinkIdentity(ctx, "u1", iss, "s1"), "second UnlinkIdentity")
+		must(t, s.LinkIdentity(ctx, "u2", iss, "s1"), "relink to another user")
+	})
+
+	t.Run("done context changes nothing", func(t *testing.T) {
+		t.Parallel()
+		s := seed(t)
+		must(t, s.LinkIdentity(ctx, "u1", iss, "s2"), "setup")
+		done, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := s.LinkIdentity(done, "u1", iss, "s1"); !errors.Is(err, context.Canceled) {
+			t.Errorf("LinkIdentity: %v, want context.Canceled", err)
+		}
+		if err := s.UnlinkIdentity(done, "u1", iss, "s2"); !errors.Is(err, context.Canceled) {
+			t.Errorf("UnlinkIdentity: %v, want context.Canceled", err)
+		}
+		if _, err := s.Identities(done, "u1"); !errors.Is(err, context.Canceled) {
+			t.Errorf("Identities: %v, want context.Canceled", err)
+		}
+		if got := subjects(t, s, "u1"); len(got) != 1 || got[0] != "s2" {
+			t.Errorf("identities = %v, want [s2]", got)
+		}
+	})
+
+	t.Run("racing links of one identity: one winner", func(t *testing.T) {
+		t.Parallel()
+		s := seed(t)
+		var wins, refused atomic.Int32
+		var wg sync.WaitGroup
+		for _, u := range []string{"u1", "u2"} {
+			wg.Go(func() {
+				switch err := s.LinkIdentity(ctx, u, iss, "race"); {
+				case err == nil:
+					wins.Add(1)
+				case errors.Is(err, webapi.ErrIdentityLinked):
+					refused.Add(1)
+				default:
+					t.Errorf("LinkIdentity: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		if wins.Load() != 1 || refused.Load() != 1 {
+			t.Errorf("wins = %d, refused = %d, want 1 and 1", wins.Load(), refused.Load())
+		}
+		n := len(subjects(t, s, "u1")) + len(subjects(t, s, "u2"))
+		if n != 1 {
+			t.Errorf("%d users hold the identity, want 1", n)
 		}
 	})
 }

@@ -75,8 +75,9 @@ type Config struct {
 	RBAC *rbac.Engine
 	// Domain is the RBAC domain of the service's users. Required.
 	Domain string
-	// RecoveryKey keys the digests of recovery codes, at least 32 random
-	// bytes of a persistent secret. Required.
+	// RecoveryKey keys the digests of recovery codes and the public IDs of
+	// linked identities (GET /identities, DELETE /identities/{id}), at least
+	// 32 random bytes of a persistent secret. Required.
 	RecoveryKey []byte
 	// Hasher hashes and verifies passwords. Default: a zero password.Hasher
 	// (Argon2id with the library defaults).

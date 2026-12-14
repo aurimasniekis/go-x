@@ -21,6 +21,17 @@ func ExampleRun() {
 	// Output: conformance suite
 }
 
+// RunIdentities checks the optional webapi.IdentityLinker part of a store.
+func ExampleRunIdentities() {
+	// In a _test.go file of the service:
+	//
+	//     func TestIdentityLinker(t *testing.T) {
+	//         webapitest.RunIdentities(t, func(t *testing.T) webapitest.IdentitySeeder { return newMyStore(t) })
+	//     }
+	fmt.Println("identity conformance suite")
+	// Output: identity conformance suite
+}
+
 // MemoryStore holds users for tests of a service that mounts webapi.
 func ExampleMemoryStore() {
 	store := &webapitest.MemoryStore{}

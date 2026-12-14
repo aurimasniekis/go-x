@@ -18,6 +18,11 @@ import (
 // the callback path as its Path.
 const bindingCookie = "webapi_sso_binding"
 
+// linkMarkerCookie marks the browser of a link flow, so a refused callback
+// (whose flow state is gone) is audited as identity.link. It carries no
+// authority: it only picks the audit action.
+const linkMarkerCookie = "webapi_sso_link"
+
 func (a *API) findProvider(id string) (*provider, bool) {
 	for i := range a.set.providers {
 		if a.set.providers[i].ID == id {
@@ -59,6 +64,12 @@ func (a *API) ssoFailed(w http.ResponseWriter, r *http.Request, flag string) {
 // session it asks the provider to authenticate the user again, which
 // satisfies a reauth_required problem for accounts without a password.
 func (a *API) ssoStart(w http.ResponseWriter, r *http.Request) error {
+	return a.ssoBegin(w, r, false)
+}
+
+// ssoBegin starts a flow: login (or reauth) normally, link for the signed-in
+// user when link is set. A link start answers with JSON instead of a redirect.
+func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error {
 	p, ok := a.findProvider(r.PathValue("provider"))
 	if !ok || a.set.oidc == nil {
 		return apperr.New(apperr.CodeNotFound, "no such provider")
@@ -79,7 +90,20 @@ func (a *API) ssoStart(w http.ResponseWriter, r *http.Request) error {
 	if in.ReturnTo == "" {
 		in.ReturnTo = "/"
 	}
-	if r.URL.Query().Get("reauth") == "1" {
+	switch {
+	case link:
+		id, err := fullIdentity(r)
+		if err != nil {
+			return err
+		}
+		if err := a.stepUp(id, id.user.TOTPEnabled); err != nil {
+			return err
+		}
+		// Reauth: the provider must ask the user to authenticate (prompt=login,
+		// max_age=0) and vouch for a fresh sign-in, so a provider session the
+		// user did not choose cannot silently supply the identity.
+		in.Purpose, in.Reauth, in.UserID, in.SessionID = "link", true, id.user.ID, id.sess.ID
+	case r.URL.Query().Get("reauth") == "1":
 		id, err := fullIdentity(r)
 		if err != nil {
 			return err
@@ -96,8 +120,24 @@ func (a *API) ssoStart(w http.ResponseWriter, r *http.Request) error {
 		Name: bindingCookie, Value: start.Binding, Path: a.callbackPath(p.ID), Expires: start.ExpiresAt,
 		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
 	})
+	if link {
+		http.SetCookie(w, &http.Cookie{ //nolint:gosec // as above: Secure follows the public URL scheme
+			Name: linkMarkerCookie, Value: "1", Path: a.callbackPath(p.ID), Expires: start.ExpiresAt,
+			HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
+		})
+		// The SPA navigates to the URL itself: a link start is a POST with
+		// the CSRF token, so another site cannot start one for the user.
+		writeJSON(w, http.StatusOK, linkStartDoc{URL: start.RedirectURL})
+		return nil
+	}
 	http.Redirect(w, r, start.RedirectURL, http.StatusSeeOther)
 	return nil
+}
+
+// linkStartDoc is the response of POST /sso/{provider}/link.
+type linkStartDoc struct {
+	// URL is the provider's authorization URL; the browser navigates to it.
+	URL string `json:"url"`
 }
 
 // ssoCallback finishes the flow and redirects back into the SPA. Errors are
@@ -116,6 +156,11 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 		Name: bindingCookie, Path: a.callbackPath(p.ID), Expires: time.Unix(0, 0), MaxAge: -1,
 		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
 	})
+	_, markerErr := r.Cookie(linkMarkerCookie)
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // as above: Secure follows the public URL scheme
+		Name: linkMarkerCookie, Path: a.callbackPath(p.ID), Expires: time.Unix(0, 0), MaxAge: -1,
+		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
+	})
 	q := r.URL.Query()
 	res, err := a.set.oidc.Callback(r.Context(), p.Provider, oidc.CallbackInput{
 		State: q.Get("state"), Code: q.Get("code"), Binding: binding, Issuer: q.Get("iss"),
@@ -123,7 +168,11 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 	})
 	if err != nil {
 		a.set.log.WarnContext(r.Context(), "webapi: oidc callback refused", "provider", p.ID, "err", err)
-		a.audit(r, nil, "login", audit.OutcomeFailure, "sso_refused", audit.Target{}, map[string]any{"method": "oidc", "provider": p.ID})
+		action := "login"
+		if markerErr == nil {
+			action = "identity.link"
+		}
+		a.audit(r, nil, action, audit.OutcomeFailure, "sso_refused", audit.Target{}, map[string]any{"method": "oidc", "provider": p.ID})
 		flag := "failed"
 		switch {
 		case errors.Is(err, oidc.ErrAuthorizationFailed):
@@ -135,8 +184,11 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	dest := a.safeNext(res.ReturnTo, a.set.ssoSuccess)
-	if res.Purpose == "reauth" {
+	switch res.Purpose {
+	case "reauth":
 		return a.ssoReauth(w, r, res, dest)
+	case "link":
+		return a.ssoLinked(w, r, res, dest)
 	}
 	u, err := a.cfg.Users.UserByIdentity(r.Context(), res.Claims.Issuer, res.Claims.Subject)
 	if errors.Is(err, ErrNotFound) {

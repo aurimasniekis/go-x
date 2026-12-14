@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aurimasniekis/go-x/auth/oidc"
 	"github.com/aurimasniekis/go-x/auth/webapi"
@@ -19,11 +21,17 @@ type MemoryStore struct {
 	mu         sync.Mutex
 	users      map[string]*webapi.User
 	identities map[[2]string]string
+	linked     map[[2]string]linkInfo
 	codes      map[string][]*code
 	seq        int
 	// OnCreate, when set, is called with each federated user after it is
 	// created, under the store's lock, so a test can grant it a role.
 	OnCreate func(webapi.User)
+}
+
+type linkInfo struct {
+	n  int // order of linking
+	at time.Time
 }
 
 type code struct {
@@ -43,6 +51,7 @@ func (s *MemoryStore) add(u webapi.User) {
 	if s.users == nil {
 		s.users = map[string]*webapi.User{}
 		s.identities = map[[2]string]string{}
+		s.linked = map[[2]string]linkInfo{}
 		s.codes = map[string][]*code{}
 	}
 	if u.ID == "" || u.Username == "" || s.byName(u.Username) != nil || s.users[u.ID] != nil {
@@ -137,6 +146,7 @@ func (s *MemoryStore) CreateFederated(_ context.Context, c oidc.Claims) (webapi.
 	u := webapi.User{ID: "sso-user-" + strconv.Itoa(s.seq), Username: name, DisplayName: c.Name}
 	s.add(u)
 	s.identities[[2]string{c.Issuer, c.Subject}] = u.ID
+	s.linked[[2]string{c.Issuer, c.Subject}] = linkInfo{n: s.seq, at: time.Now().UTC().Truncate(time.Microsecond)}
 	if s.OnCreate != nil {
 		s.OnCreate(u)
 	}
@@ -266,4 +276,77 @@ func (s *MemoryStore) replaceCodes(userID string, digests [][]byte) {
 	s.codes[userID] = list
 }
 
-var _ webapi.UserStore = (*MemoryStore)(nil)
+// LinkIdentity implements [webapi.IdentityLinker].
+func (s *MemoryStore) LinkIdentity(ctx context.Context, userID, issuer, subject string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("webapitest: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.users[userID]; !ok {
+		return notFound("user")
+	}
+	key := [2]string{issuer, subject}
+	if owner, ok := s.identities[key]; ok {
+		if owner == userID {
+			return nil
+		}
+		return webapi.ErrIdentityLinked
+	}
+	s.seq++
+	s.identities[key] = userID
+	s.linked[key] = linkInfo{n: s.seq, at: time.Now().UTC().Truncate(time.Microsecond)}
+	return nil
+}
+
+// UnlinkIdentity implements [webapi.IdentityLinker].
+func (s *MemoryStore) UnlinkIdentity(ctx context.Context, userID, issuer, subject string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("webapitest: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := [2]string{issuer, subject}
+	if s.identities[key] == userID {
+		if u := s.users[userID]; u != nil && u.PasswordHash == "" {
+			held := 0
+			for _, owner := range s.identities {
+				if owner == userID {
+					held++
+				}
+			}
+			if held < 2 {
+				return webapi.ErrLastSignInMethod
+			}
+		}
+		delete(s.identities, key)
+		delete(s.linked, key)
+	}
+	return nil
+}
+
+// Identities implements [webapi.IdentityLinker].
+func (s *MemoryStore) Identities(ctx context.Context, userID string) ([]webapi.Identity, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("webapitest: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var keys [][2]string
+	for k, owner := range s.identities {
+		if owner == userID {
+			keys = append(keys, k)
+		}
+	}
+	slices.SortFunc(keys, func(a, b [2]string) int { return s.linked[a].n - s.linked[b].n })
+	out := make([]webapi.Identity, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, webapi.Identity{Issuer: k[0], Subject: k[1], LinkedAt: s.linked[k].at})
+	}
+	return out, nil
+}
+
+var (
+	_ webapi.UserStore      = (*MemoryStore)(nil)
+	_ webapi.IdentityLinker = (*MemoryStore)(nil)
+)
