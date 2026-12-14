@@ -38,9 +38,19 @@ import (
 // concurrent writer.
 const stateRetries = 8
 
-// maxStateBytes bounds state.json: older decided proposals are dropped to
-// stay under it.
+// maxStateBytes is the size at which older decided proposals are dropped
+// from state.json. The proposal that the current change decided is never
+// dropped, and open or merging proposals are bounded by the feedback limits
+// below instead.
 const maxStateBytes = 256 << 10
+
+// maxFeedbackRecords and maxFeedbackBytes bound the feedback kept per
+// proposal: the oldest records are dropped first (and counted in
+// [Proposal.FeedbackDropped]); the newest record is always kept.
+const (
+	maxFeedbackRecords = 50
+	maxFeedbackBytes   = 32 << 10
+)
 
 // stateFile is the content of state.json.
 type stateFile struct {
@@ -61,18 +71,21 @@ type record struct {
 	Siblings   []string         `json:"siblings,omitempty"`
 	MergeNotes []string         `json:"merge_notes,omitempty"`
 	Feedback   []FeedbackRecord `json:"feedback,omitempty"`
+	FbDropped  int              `json:"feedback_dropped,omitempty"`
 }
 
 func recordOf(p *Proposal) record {
 	return record{
 		ID: p.ID, Created: p.Created, Status: p.Status, Decided: p.Decided, MergeOps: p.MergeOps,
 		Revision: p.Revision, Siblings: p.Siblings, MergeNotes: p.MergeNotes, Feedback: p.Feedback,
+		FbDropped: p.FeedbackDropped,
 	}
 }
 
 func (r *record) applyTo(p *Proposal) {
 	p.ID, p.Created, p.Status, p.Decided, p.MergeOps = r.ID, r.Created, r.Status, r.Decided, r.MergeOps
 	p.Revision, p.Siblings, p.MergeNotes, p.Feedback = r.Revision, r.Siblings, r.MergeNotes, r.Feedback
+	p.FeedbackDropped = r.FbDropped
 }
 
 // state is what the state collection holds about one dreamed collection.
@@ -221,6 +234,9 @@ type txn struct {
 	// dream, when set, is recorded as the last dream.
 	dream  string
 	reason string
+	// pin is a proposal that the pruning must keep: the one this change
+	// decided, so that its feedback reaches later dreams.
+	pin string
 }
 
 // update loads scope's state, lets fn change it and commits the change as
@@ -352,7 +368,9 @@ func (d *Dreamer) stateChanges(st *state, tx *txn) ([]memory.Change, error) {
 	}
 	// Prune decided proposals beyond the kept number, then the oldest
 	// decided ones while the state file is too large.
-	keep := func(i int) bool { return i < d.keep || !decided(st.proposals[i].Status) }
+	keep := func(i int) bool {
+		return i < d.keep || !decided(st.proposals[i].Status) || st.proposals[i].ID == tx.pin
+	}
 	drop := map[int]bool{}
 	for i := range st.proposals {
 		if !keep(i) {
@@ -378,7 +396,7 @@ func (d *Dreamer) stateChanges(st *state, tx *txn) ([]memory.Change, error) {
 		}
 		last := -1
 		for j, p := range slices.Backward(st.proposals) {
-			if !drop[j] && decided(p.Status) {
+			if !drop[j] && decided(p.Status) && p.ID != tx.pin {
 				last = j
 				break
 			}
@@ -445,7 +463,7 @@ func (d *Dreamer) review(ctx context.Context, scope memory.Scope, id, reason str
 		if err := fn(p); err != nil {
 			return nil, err
 		}
-		return &txn{reason: reason + " " + id}, nil
+		return &txn{reason: reason + " " + id, pin: id}, nil
 	})
 	if err != nil {
 		return nil, err
@@ -456,9 +474,29 @@ func (d *Dreamer) review(ctx context.Context, scope memory.Scope, id, reason str
 // FeedbackBytes is the longest stored feedback text; longer text is cut.
 const FeedbackBytes = 4 << 10
 
+// addFeedback appends a record to p and drops the oldest ones beyond the
+// per-proposal limits.
+func (d *Dreamer) addFeedback(p *Proposal, v Verdict, f *Feedback) {
+	p.Feedback = append(p.Feedback, d.record(p, v, f))
+	size := 0
+	for _, r := range p.Feedback {
+		size += len(r.Text) + len(r.Author) + 64
+	}
+	drop := 0
+	for drop < len(p.Feedback)-1 && (len(p.Feedback)-drop > maxFeedbackRecords || size > maxFeedbackBytes) {
+		r := p.Feedback[drop]
+		size -= len(r.Text) + len(r.Author) + 64
+		drop++
+	}
+	if drop > 0 {
+		p.Feedback = slices.Clone(p.Feedback[drop:])
+		p.FeedbackDropped += drop
+	}
+}
+
 func (d *Dreamer) record(p *Proposal, v Verdict, f *Feedback) FeedbackRecord {
 	return FeedbackRecord{
-		ID:      p.ID + "." + strconv.Itoa(len(p.Feedback)+1),
+		ID:      p.ID + "." + strconv.Itoa(p.FeedbackDropped+len(p.Feedback)+1),
 		Verdict: v,
 		Author:  cut(d.red.Text(f.Author), 200),
 		Text:    cut(d.red.Text(f.Text), FeedbackBytes),
@@ -525,12 +563,36 @@ func (d *Dreamer) accept(ctx context.Context, scope memory.Scope, id string, f *
 			ops = f.Ops
 		}
 	case StatusMerging:
+		if err := checkOps(p, p.MergeOps); err != nil {
+			// The stored ops cannot be merged, so nothing landed: give the
+			// proposal back to review.
+			err = fmt.Errorf("%w: %s: merge_ops: %w", memory.ErrCorrupt, p.ID, err)
+			if rerr := d.reopen(ctx, scope, id); rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+			return nil, err
+		}
 		ops = p.MergeOps
+		// A merge commit that already landed is only marked: the guards
+		// are not run again on the changes it made.
+		if rev, ok, err := d.landed(ctx, p.Scope, mergeKey(p, ops)); err != nil {
+			return nil, err
+		} else if ok {
+			return d.markMerged(ctx, scope, p, rev, nil, nil)
+		}
 	default:
 		return nil, fmt.Errorf("%w: %s is %s", ErrDecided, p.ID, p.Status)
 	}
 	ch, base, err := d.prepare(ctx, p, ops)
 	if err != nil {
+		if p.Status == StatusMerging {
+			// The merge never landed and the guardrails no longer allow it:
+			// give the proposal back to review, so that it can be closed.
+			if rerr := d.reopen(ctx, scope, id); rerr != nil {
+				return nil, errors.Join(err, rerr)
+			}
+			err = fmt.Errorf("%w (the proposal is open again)", err)
+		}
 		return nil, err
 	}
 	if p.Status == StatusOpen {
@@ -546,21 +608,14 @@ func (d *Dreamer) accept(ctx context.Context, scope memory.Scope, id string, f *
 			q.MergeOps = slices.Clone(ops)
 			q.Decided = d.now().UTC()
 			if f != nil {
-				q.Feedback = append(q.Feedback, d.record(q, VerdictAccept, f))
+				d.addFeedback(q, VerdictAccept, f)
 			}
 			return &txn{reason: "accept " + id}, nil
 		}); err != nil {
 			return nil, err
 		}
 	}
-	key := "dream-" + p.ID
-	if len(ops) > 0 {
-		parts := make([]string, len(ops))
-		for i, j := range ops {
-			parts[i] = strconv.Itoa(j)
-		}
-		key += "-" + strings.Join(parts, ".")
-	}
+	key := mergeKey(p, ops)
 	summary := strings.Join(strings.Fields(p.Report.Summary), " ")
 	res, err := d.store.Commit(ctx, p.Scope, base, ch, memory.Meta{
 		Key: key, Session: "dream-" + p.ID, Author: d.author,
@@ -569,7 +624,57 @@ func (d *Dreamer) accept(ctx context.Context, scope memory.Scope, id string, f *
 	if err != nil {
 		return nil, fmt.Errorf("dreamer: merge (the proposal stays merging; accept again to finish): %w", err)
 	}
-	st, err = d.update(ctx, scope, func(st *state) (*txn, error) {
+	return d.markMerged(ctx, scope, p, res.Revision, res.Siblings, res.Notes)
+}
+
+// reopen returns a merging proposal to open, with the decision time cleared.
+// The feedback recorded by the Accept stays.
+func (d *Dreamer) reopen(ctx context.Context, scope memory.Scope, id string) error {
+	_, err := d.update(ctx, scope, func(st *state) (*txn, error) {
+		q := st.byID(id)
+		if q == nil || q.Status != StatusMerging {
+			return nil, nil //nolint:nilnil // a nil txn writes nothing: someone else decided
+		}
+		q.Status = StatusOpen
+		q.MergeOps = nil
+		q.Decided = time.Time{}
+		return &txn{reason: "reopen " + id}, nil
+	})
+	return err
+}
+
+// mergeKey is the idempotency key of the merge commit of p's ops.
+func mergeKey(p *Proposal, ops []int) string {
+	key := "dream-" + p.ID
+	if len(ops) > 0 {
+		parts := make([]string, len(ops))
+		for i, j := range ops {
+			parts[i] = strconv.Itoa(j)
+		}
+		key += "-" + strings.Join(parts, ".")
+	}
+	return key
+}
+
+// landed returns the revision of the commit with idempotency key, if the
+// collection of scope has one.
+func (d *Dreamer) landed(ctx context.Context, scope memory.Scope, key string) (string, bool, error) {
+	log, err := d.store.Collection(scope).Log(ctx, "", 0)
+	if err != nil {
+		return "", false, fmt.Errorf("dreamer: log: %w", err)
+	}
+	for i := range log {
+		if log[i].Key == key {
+			return log[i].Hash, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// markMerged records that the merge of p landed at revision.
+func (d *Dreamer) markMerged(ctx context.Context, scope memory.Scope, p *Proposal, revision string, siblings, notes []string) (*Proposal, error) {
+	id := p.ID
+	st, err := d.update(ctx, scope, func(st *state) (*txn, error) {
 		q := st.byID(id)
 		switch {
 		case q == nil:
@@ -580,17 +685,17 @@ func (d *Dreamer) accept(ctx context.Context, scope memory.Scope, id string, f *
 			return nil, fmt.Errorf("%w: %s is %s", ErrDecided, q.ID, q.Status)
 		}
 		q.Status = StatusMerged
-		q.Revision = res.Revision
-		q.Siblings = res.Siblings
-		q.MergeNotes = res.Notes
+		q.Revision = revision
+		q.Siblings = siblings
+		q.MergeNotes = notes
 		q.Decided = d.now().UTC()
-		return &txn{reason: "merged " + id}, nil
+		return &txn{reason: "merged " + id, pin: id}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	d.logInfo(ctx, "dreamer: proposal merged", "scope", p.Scope.String(), "proposal", p.ID, "revision", res.Revision,
-		"siblings", len(res.Siblings))
+	d.logInfo(ctx, "dreamer: proposal merged", "scope", p.Scope.String(), "proposal", p.ID, "revision", revision,
+		"siblings", len(siblings))
 	return st.byID(id), nil
 }
 
@@ -650,7 +755,10 @@ func (d *Dreamer) prepare(ctx context.Context, p *Proposal, idx []int) ([]memory
 }
 
 // Reject closes an open proposal without merging it and records the
-// feedback, which later dreams see. Of concurrent Accept and Reject calls,
+// feedback, which later dreams see. A merging proposal is not open: finish
+// it with Accept, which returns a merge that fails the guardrails again
+// (and whose commit never landed) to open, so that it can be rejected. Of
+// concurrent Accept and Reject calls,
 // in any process, exactly one decides the proposal. It returns an error
 // wrapping [ErrNotFound], [ErrDecided] or [ErrInvalidOption], or the
 // store's error.
@@ -662,7 +770,7 @@ func (d *Dreamer) Reject(ctx context.Context, scope memory.Scope, id string, f F
 		if err := checkOps(p, f.Ops); err != nil {
 			return err
 		}
-		p.Feedback = append(p.Feedback, d.record(p, VerdictReject, &f))
+		d.addFeedback(p, VerdictReject, &f)
 		p.Status = StatusRejected
 		p.Decided = d.now().UTC()
 		return nil
@@ -681,7 +789,7 @@ func (d *Dreamer) Comment(ctx context.Context, scope memory.Scope, id string, f 
 		if err := checkOps(p, f.Ops); err != nil {
 			return err
 		}
-		p.Feedback = append(p.Feedback, d.record(p, VerdictComment, &f))
+		d.addFeedback(p, VerdictComment, &f)
 		return nil
 	})
 }

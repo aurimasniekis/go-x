@@ -222,6 +222,9 @@ type Proposal struct {
 	Raw string `json:"raw,omitempty"`
 	// Feedback is the review so far.
 	Feedback []FeedbackRecord `json:"feedback,omitempty"`
+	// FeedbackDropped counts the oldest feedback records that were removed
+	// to keep the proposal's feedback within its limits.
+	FeedbackDropped int `json:"feedback_dropped,omitempty"`
 	// MergeOps are the accepted ops being merged, for a partial accept.
 	MergeOps []int `json:"merge_ops,omitempty"`
 	// Revision is the collection revision a merge produced.
