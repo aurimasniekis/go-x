@@ -1,7 +1,8 @@
 # Makefile for the go-x multi-module repository.
 #
 # Every per-module target works across all library modules listed in
-# modules.json and accepts MODULE=<name> to target a single one.
+# modules.json plus the example modules under examples/, and accepts
+# MODULE=<name> (MODULE=examples/<name> for an example) to target one.
 # Run `make help` for the list of targets.
 
 SHELL := /usr/bin/env bash
@@ -40,7 +41,7 @@ TESTFLAGS ?=
 # module runs even when an earlier one fails; the target then fails and
 # names them (a plain for loop would only report the last module's status).
 define each
-	@mods="$$($(GOX) modules $(if $(MODULE),--only $(MODULE)))" || exit 1; \
+	@mods="$$($(GOX) modules --examples $(if $(MODULE),--only $(MODULE)))" || exit 1; \
 	failed=""; \
 	for m in $$mods; do \
 		echo "==> $(1) $$m"; \
@@ -70,18 +71,18 @@ help: ## Show this help.
 ##@ Workspace
 
 .PHONY: work
-work: $(GOX) ## Generate go.work for local development (never committed).
+work: $(GOX) ## Generate go.work (library modules and examples) for local development; never committed.
 	@$(GOX) work
 
 .PHONY: modules
-modules: $(GOX) ## List library modules.
-	@$(GOX) modules
+modules: $(GOX) ## List library modules; EXAMPLES=1 also lists the examples.
+	@$(GOX) modules $(if $(EXAMPLES),--examples)
 
 ##@ Build and test
 
 .PHONY: build
 build: $(GOX) $(WORK_DEP) ## Build every package.
-	$(call each,build,$(GOWORK_ENV) go build ./...)
+	$(call each,build,$(GOWORK_ENV) go build -o /dev/null ./...)
 
 .PHONY: vet
 vet: $(GOX) $(WORK_DEP) ## Run go vet.
@@ -234,7 +235,7 @@ release-check: $(GOX) $(BIN)/apidiff $(BIN)/golangci-lint ## Check a module is r
 	@$(GOX) release-check --module "$(MODULE)" $(if $(VERSION),--version $(VERSION))
 
 .PHONY: bump-sibling
-bump-sibling: $(GOX) ## Require the latest release of DEP in modules that use it [MODULE=<name>] [VERSION=vX.Y.Z].
+bump-sibling: $(GOX) ## Require the latest release of DEP in modules and examples that use it [MODULE=<name>|examples/<name>] [VERSION=vX.Y.Z].
 	@$(GOX) bump-sibling --dep "$(DEP)" $(if $(MODULE),--only $(MODULE)) $(if $(VERSION),--version $(VERSION))
 
 ##@ Tooling

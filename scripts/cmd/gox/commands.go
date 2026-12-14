@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/aurimasniekis/go-x/scripts/internal/changed"
@@ -30,14 +31,20 @@ func findRoot() (string, error) {
 // selectModules filters names by a comma-separated list, rejecting unknown
 // names so a typo in MODULE= fails instead of silently doing nothing.
 func selectModules(m *repo.Manifest, names []string, only string) ([]string, error) {
+	return selectFrom(m.Names(), names, only)
+}
+
+// selectFrom filters names by a comma-separated list that may only name
+// entries of known.
+func selectFrom(known, names []string, only string) ([]string, error) {
 	if only == "" {
 		return names, nil
 	}
 	var out []string
 	for name := range strings.SplitSeq(only, ",") {
 		name = strings.TrimSpace(name)
-		if _, ok := m.Module(name); !ok {
-			return nil, usageErrorf("unknown module %q (known: %s)", name, strings.Join(m.Names(), ", "))
+		if !slices.Contains(known, name) {
+			return nil, usageErrorf("unknown module %q (known: %s)", name, strings.Join(known, ", "))
 		}
 		out = append(out, name)
 	}
@@ -67,6 +74,7 @@ func runModules(_ context.Context, e *env, args []string) error {
 	asJSON := fs.Bool("json", false, "print a JSON array (for CI matrices)")
 	only := fs.String("only", "", "comma-separated module names to select (validated)")
 	tier := fs.String("tier", "", "only modules of this tier")
+	examples := fs.Bool("examples", false, "also list the example modules (examples/<name>), which --only then accepts too")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -74,7 +82,11 @@ func runModules(_ context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	names, err := selectModules(m, m.Names(), *only)
+	all := m.Names()
+	if *examples {
+		all = m.AllNames()
+	}
+	names, err := selectFrom(all, all, *only)
 	if err != nil {
 		return err
 	}
@@ -95,12 +107,20 @@ func runChanged(ctx context.Context, e *env, args []string) error {
 	base := fs.String("base", "", "base git ref or commit; empty or all-zero selects every module")
 	head := fs.String("head", "HEAD", "head git ref or commit")
 	asJSON := fs.Bool("json", false, "print a JSON array (for CI matrices)")
+	libraries := fs.Bool("libraries", false, "list library modules only, leaving out examples")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	names, err := changed.Modules(ctx, e.root, *base, *head)
 	if err != nil {
 		return err
+	}
+	if *libraries {
+		m, err := repo.Load(e.root)
+		if err != nil {
+			return err
+		}
+		names = slices.DeleteFunc(names, func(n string) bool { _, ok := m.Module(n); return !ok })
 	}
 	return printNames(e, names, *asJSON)
 }

@@ -28,7 +28,8 @@ type block struct {
 type Profiles map[string][]block
 
 // ParseProfiles reads Go cover profiles. Import paths under root are mapped
-// to repository-relative paths; other files are ignored.
+// to repository-relative paths; other files, and the files of examples/, are
+// ignored.
 func ParseProfiles(root string, readers ...io.Reader) (Profiles, error) {
 	p := Profiles{}
 	for _, r := range readers {
@@ -58,8 +59,8 @@ func ParseProfiles(root string, readers ...io.Reader) (Profiles, error) {
 				return nil, fmt.Errorf("bad profile numbers %q", line)
 			}
 			rel, ok := strings.CutPrefix(fileAndRange, root+"/")
-			if !ok {
-				continue
+			if !ok || strings.HasPrefix(rel, repo.ExamplesDir+"/") {
+				continue // not ours, or an example: demos are exempt from the patch threshold
 			}
 			p[rel] = append(p[rel], block{startLine: startLine, endLine: endLine, count: count})
 		}

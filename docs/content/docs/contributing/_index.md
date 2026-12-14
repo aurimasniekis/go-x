@@ -8,6 +8,7 @@ Start with the repository's `AGENTS.md`: it is the full contributor guide,
 written for agents and people alike. The pages here go deeper:
 
 - [Adding a module](adding-a-module.md)
+- [Adding an example](adding-an-example.md)
 - [Releasing](releasing.md), including the order of releases between
   modules that depend on each other
 - [Dependencies](dependencies.md): adding or upgrading one

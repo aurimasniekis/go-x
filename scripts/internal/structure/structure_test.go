@@ -1,6 +1,8 @@
 package structure_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -198,6 +200,81 @@ func TestCheck(t *testing.T) {
 				f.Write("web/x.go", "package web\n\nimport _ \"example.com/x/ghost\"\n")
 			},
 			want: []string{"web/x.go: imports example.com/x/ghost, which is not a module listed in modules.json"},
+		},
+		{
+			name: "valid example",
+			mutate: func(f *repotest.Fixture) {
+				f.AddExample("hello", "ulid", "web")
+			},
+		},
+		{
+			name: "example needs no manifest entry but a good go.mod",
+			mutate: func(f *repotest.Fixture) {
+				f.AddExample("hello", "ulid")
+				f.Write("examples/hello/go.mod", "module example.com/x/hello\n\ngo 1.26.0\n\ntoolchain go1.27.5\n\nrequire example.com/x/ulid v0.1.0\n")
+			},
+			want: []string{
+				"examples/hello/go.mod: go directive must be 1.27.0 (the version in modules.json)",
+				"examples/hello/go.mod: module path must be example.com/x/examples/hello",
+				"examples/hello/go.mod: toolchain lines are not allowed",
+			},
+		},
+		{
+			name: "example requires a sibling as a pseudo-version",
+			mutate: func(f *repotest.Fixture) {
+				f.AddExample("hello", "ulid")
+				f.Write("examples/hello/go.mod", "module example.com/x/examples/hello\n\ngo 1.27.0\n\nrequire example.com/x/ulid v0.0.0-20260101000000-abcdefabcdef\n")
+			},
+			want: []string{"examples/hello/go.mod: example.com/x/ulid must be required at a released version, not \"v0.0.0-20260101000000-abcdefabcdef\" (release it first, then `make bump-sibling DEP=ulid MODULE=examples/hello`)"},
+		},
+		{
+			name: "example with a replace directive",
+			mutate: func(f *repotest.Fixture) {
+				f.AddExample("hello", "ulid")
+				f.Write("examples/hello/go.mod", "module example.com/x/examples/hello\n\ngo 1.27.0\n\nrequire example.com/x/ulid v0.1.0\n\nreplace example.com/x/ulid => ../../ulid\n")
+			},
+			want: []string{"examples/hello/go.mod: replace directives must not be committed (use the generated go.work for local development)"},
+		},
+		{
+			name: "example without a README or with a changelog",
+			mutate: func(f *repotest.Fixture) {
+				f.AddExample("hello", "ulid")
+				if err := os.Remove(filepath.Join(f.Root, "examples/hello/README.md")); err != nil {
+					t.Fatal(err)
+				}
+				f.Write("examples/hello/CHANGELOG.md", "")
+			},
+			want: []string{
+				"examples/hello/CHANGELOG.md: examples are never released; remove it",
+				"examples/hello: missing README.md (the docs site lists it under Examples)",
+			},
+		},
+		{
+			name: "example with a grab-bag name",
+			mutate: func(f *repotest.Fixture) {
+				f.AddExample("utils", "ulid")
+			},
+			want: []string{`examples/utils: example name "utils" must be one lowercase word matching [a-z][a-z0-9]* that says what it shows, not a grab-bag name`},
+		},
+		{
+			name: "example imports an unknown sibling and another example",
+			mutate: func(f *repotest.Fixture) {
+				f.AddExample("hello", "ulid")
+				f.AddExample("other")
+				f.Write("examples/hello/more.go", "package main\n\nimport (\n\t_ \"example.com/x/ghost\"\n\t_ \"example.com/x/examples/other\"\n)\n")
+			},
+			want: []string{
+				"examples/hello/more.go: imports example.com/x/examples/other, which is not a module listed in modules.json",
+				"examples/hello/more.go: imports example.com/x/ghost, which is not a module listed in modules.json",
+			},
+		},
+		{
+			name: "module nested in an example is not listed",
+			mutate: func(f *repotest.Fixture) {
+				f.AddExample("hello", "ulid")
+				f.Write("examples/hello/sub/go.mod", "module example.com/x/examples/hello/sub\n\ngo 1.27.0\n")
+			},
+			want: []string{"examples/hello/sub/go.mod: module is not listed in modules.json (add it with `make new-module`, or list it under tooling)"},
 		},
 		{
 			name: "cycle",

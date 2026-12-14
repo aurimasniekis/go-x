@@ -6,7 +6,8 @@ title: go-x
 Go module with its own version, so you import only what you need and upgrade
 each library on its own schedule.
 
-- Browse the [modules](/modules/_index.md).
+- Browse the [modules](/modules/_index.md) or the runnable
+  [examples](/examples/_index.md) that combine several of them.
 - Read [getting started](/docs/getting-started.md).
 - Learn how the repository is [versioned](/docs/versioning.md) and how to
   [contribute](/docs/contributing/_index.md).

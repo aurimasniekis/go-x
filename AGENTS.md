@@ -41,6 +41,7 @@ Step-by-step checklists in `.claude/skills/`. Use them for these tasks:
 | Skill | When |
 | ----- | ---- |
 | `add-module` | Creating a new module |
+| `add-example` | Adding a runnable example project under `examples/` |
 | `release-module` | Releasing, or ordering releases between dependent modules |
 | `manage-dependency` | Adding or upgrading a dependency, a sibling module or a pinned tool |
 | `breaking-change` | Removing or changing exported API, deprecating, v2+ |
@@ -50,6 +51,7 @@ Step-by-step checklists in `.claude/skills/`. Use them for these tasks:
 | Path | What it is |
 | ---- | ---------- |
 | `<module>/` | A library module (e.g. `ulid/`): `go.mod`, `doc.go`, `README.md`, `CHANGELOG.md`, code, tests, `example_test.go`, guides in `docs/` |
+| `examples/<name>/` | A runnable example project combining several modules: its own Go module, never released; see the `add-example` skill |
 | `modules.json` | Manifest: every module with tier, description, optional `allow` list. Source of truth for all tooling |
 | `scripts/cmd/gox` | Repository automation CLI behind the make targets (`.bin/gox help`) |
 | `scripts/internal/` | gox packages: structure checks, generators, release tooling, scaffold templates |
@@ -63,7 +65,7 @@ Step-by-step checklists in `.claude/skills/`. Use them for these tasks:
 | Command | What it does |
 | ------- | ------------ |
 | `make help` | Lists every target |
-| `make fix [MODULE=m]` | `go mod tidy`, gofumpt + gci formatting, regenerate generated files |
+| `make fix [MODULE=m]` | `go mod tidy`, gofumpt + gci formatting, regenerate generated files (`MODULE=examples/<name>` selects an example) |
 | `make check [MODULE=m]` | Everything CI runs |
 | `make test [MODULE=m] [MODE=isolated]` | Race tests; `MODE=isolated` sets `GOWORK=off` (published sibling versions) |
 | `make cover [MODULE=m]` | Coverage profiles in `coverage/<module>.out` |
@@ -73,7 +75,7 @@ Step-by-step checklists in `.claude/skills/`. Use them for these tasks:
 | `make fuzz MODULE=m FUZZTIME=30s`, `make bench MODULE=m` | Fuzzing and benchmarks |
 | `make structure` | Tiers, cycles, forbidden names, `replace`, registries |
 | `make new-module NAME=n TIER=t DESC="..."` | Scaffold and register a module |
-| `make bump-sibling DEP=d [MODULE=m]` | Require the latest release of sibling `d` |
+| `make bump-sibling DEP=d [MODULE=m]` | Require the latest release of sibling `d` in the modules and examples that use it |
 | `make release-check MODULE=m` | Release readiness |
 | `make docs-build`, `make docs-serve` | Build (fails on broken links) or preview the docs site |
 | `make hooks-install` | Optional git hooks: format staged Go files, check commit messages, quick pre-push checks |
@@ -101,6 +103,7 @@ do not weaken the check, skip it, or add `//nolint` without a reason.
   standard library is not enough, its maintenance health and license, and
   what it pulls in. Tests may use `github.com/google/go-cmp` in feature
   modules; foundation modules use the standard library only.
+- **Examples:** `examples/<name>` is its own module (`github.com/aurimasniekis/go-x/examples/<name>`), found by its directory, not listed in `modules.json`, never released or tagged, outside the tiers. It requires go-x modules at released versions, like a consumer, has a `README.md` (listed on the docs site) and may be a `main` package. CI builds, vets, lints and tests it in workspace and `GOWORK=off` mode whenever it or a module it requires changes; patch coverage ignores it. Examples never import each other.
 - **Siblings:** require released versions only. Release the sibling first,
   then `make bump-sibling`.
 - **Retiring a module:** remove it from `modules.json` (and its directory) only
@@ -198,6 +201,7 @@ Never edit these by hand; change the source and run `make gen` (or
 | `docs/content/modules/**` | `modules.json`, `<module>/README.md`, `<module>/docs/*.md` and `Example` functions |
 | `packages` in `release-please-config.json` | `modules.json` |
 | Module block in `.github/CODEOWNERS` | `modules.json` |
+| `docs/content/examples/**` | `examples/<name>/README.md` |
 
 `CHANGELOG.md` files and `.release-please-manifest.json` are written by
 release-please; leave them alone. A new module's `CHANGELOG.md` stays empty
@@ -206,7 +210,7 @@ title after the first entry.
 
 ## Definition of done
 
-- `make check MODULE=<module>` passes (`make check` if shared files changed).
+- `make check MODULE=<module>` passes (`make check` if shared files changed; `MODULE=examples/<name>` for an example).
 - New or changed behaviour is tested; at least 80% of changed lines are
   covered.
 - Exported API is documented, with an `Example` for new entry points.

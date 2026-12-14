@@ -45,6 +45,7 @@ func TestModulesCommand(t *testing.T) { //nolint:paralleltest // uses t.Setenv.
 	f := repotest.New(t)
 	f.AddModule("ulid", repo.Foundation)
 	f.AddModule("web", repo.Feature)
+	f.AddExample("hello", "ulid")
 	tests := []struct {
 		args []string
 		code int
@@ -56,6 +57,9 @@ func TestModulesCommand(t *testing.T) { //nolint:paralleltest // uses t.Setenv.
 		{[]string{"modules", "--tier", "foundation"}, 0, "ulid\n"},
 		{[]string{"modules", "--tier", "feature", "--json", "--only", "ulid"}, 0, "[]\n"},
 		{[]string{"modules", "--only", "ghost"}, 2, ""},
+		{[]string{"modules", "--examples"}, 0, "ulid\nweb\nexamples/hello\n"},
+		{[]string{"modules", "--examples", "--only", "examples/hello,ulid"}, 0, "examples/hello\nulid\n"},
+		{[]string{"modules", "--only", "examples/hello"}, 2, ""},
 	}
 	for _, tt := range tests {
 		code, out, _ := gox(t, f, tt.args...)
@@ -77,6 +81,21 @@ func TestChangedCommand(t *testing.T) { //nolint:paralleltest // uses t.Setenv.
 	}
 }
 
+func TestChangedCommandExamples(t *testing.T) { //nolint:paralleltest // uses t.Setenv.
+	f := repotest.New(t)
+	f.AddModule("ulid", repo.Foundation)
+	f.AddExample("hello", "ulid")
+	base := f.Commit("modules")
+	f.Write("ulid/x.go", "package ulid\n")
+	f.Commit("ulid")
+	if code, out, errOut := gox(t, f, "changed", "--base", base, "--json"); code != 0 || out != "[\"examples/hello\",\"ulid\"]\n" {
+		t.Errorf("changed: %d, %q, %q", code, out, errOut)
+	}
+	if code, out, errOut := gox(t, f, "changed", "--base", base, "--json", "--libraries"); code != 0 || out != "[\"ulid\"]\n" {
+		t.Errorf("changed --libraries: %d, %q, %q", code, out, errOut)
+	}
+}
+
 func TestWorkCommand(t *testing.T) { //nolint:paralleltest // uses t.Setenv.
 	f := repotest.New(t)
 	f.AddModule("ulid", repo.Foundation)
@@ -87,7 +106,7 @@ func TestWorkCommand(t *testing.T) { //nolint:paralleltest // uses t.Setenv.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "\t./ulid\n") {
+	if !strings.Contains(string(data), "\t./ulid\n") || strings.Contains(string(data), "examples") {
 		t.Errorf("go.work does not use ./ulid:\n%s", data)
 	}
 }

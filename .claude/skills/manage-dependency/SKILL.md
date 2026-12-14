@@ -31,6 +31,8 @@ Require a released version only, never a pseudo-version or `replace`:
 make bump-sibling DEP=<sibling> MODULE=<module> [VERSION=vX.Y.Z]
 ```
 
+`make bump-sibling DEP=<sibling>` without `MODULE` also bumps the examples under `examples/` that use it (`MODULE=examples/<name>` targets one).
+
 A foundation module may require other foundation siblings. If the sibling is a feature module and `<module>` is too, add the sibling to
 `<module>`'s `allow` list in `modules.json`. Then `make check`.
 

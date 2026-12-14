@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"go/version"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -64,6 +65,12 @@ type Manifest struct {
 	// hold non-library modules: never released, exempt from tier rules.
 	Tooling []string `json:"tooling"`
 
+	// Examples lists the example modules found under examples/ by Load, as
+	// slash-separated directories (examples/hello), sorted. They are not
+	// part of the manifest file: an example exists because its directory
+	// does. Examples are consumers, never released, never listed in Modules.
+	Examples []string `json:"-"`
+
 	// paths holds module paths read from go.mod by ResolvePaths, which
 	// differ from Root/name for major versions 2 and up (name/v2).
 	paths map[string]string
@@ -107,7 +114,61 @@ func Load(root string) (*Manifest, error) {
 	if m.Modules == nil {
 		m.Modules = []Module{}
 	}
+	if m.Examples, err = findExamples(root); err != nil {
+		return nil, err
+	}
 	return &m, nil
+}
+
+// ExamplesDir is the top-level directory of runnable example projects. Each
+// example is its own Go module at ExamplesDir/<name>.
+const ExamplesDir = "examples"
+
+// findExamples returns the directories examples/<name> that hold a go.mod.
+func findExamples(root string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(root, ExamplesDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", ExamplesDir, err)
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() || skipDir(ExamplesDir+"/"+e.Name(), e.Name()) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(root, ExamplesDir, e.Name(), "go.mod")); err == nil {
+			out = append(out, ExamplesDir+"/"+e.Name())
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// IsExample reports whether dir, a slash-separated path relative to the
+// repository root, is a direct child of examples/ (not necessarily one that
+// exists yet): the place a single example module lives.
+func IsExample(dir string) bool {
+	name, ok := strings.CutPrefix(dir, ExamplesDir+"/")
+	return ok && name != "" && !strings.Contains(name, "/")
+}
+
+// ExampleOf returns the example module that contains rel, a slash-separated
+// path relative to the repository root.
+func (m *Manifest) ExampleOf(rel string) (string, bool) {
+	for _, ex := range m.Examples {
+		if rel == ex || strings.HasPrefix(rel, ex+"/") {
+			return ex, true
+		}
+	}
+	return "", false
+}
+
+// AllNames returns the library module names followed by the example
+// modules, the set that build, vet, lint and test targets cover.
+func (m *Manifest) AllNames() []string {
+	return append(m.Names(), m.Examples...)
 }
 
 // Save writes the manifest to root with modules sorted by name.
@@ -259,6 +320,8 @@ func (m *Manifest) Validate() []string {
 	seen := make(map[string]bool, len(m.Modules))
 	for i, mod := range m.Modules {
 		switch {
+		case mod.Name == ExamplesDir || strings.HasPrefix(mod.Name, ExamplesDir+"/"):
+			problems = append(problems, fmt.Sprintf("manifest: module name %q is reserved: %s/ holds example projects, not libraries", mod.Name, ExamplesDir))
 		case !ValidName(mod.Name):
 			problems = append(problems, fmt.Sprintf("manifest: module name %q must be lowercase path segments matching [a-z][a-z0-9]* (e.g. ulid, claude/headless), none of the form vN", mod.Name))
 		case IsForbiddenName(mod.Name):

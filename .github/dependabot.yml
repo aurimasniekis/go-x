@@ -5,7 +5,7 @@ updates:
   - package-ecosystem: gomod
     directories:
       - "/*"
-      - "/*/*" # nested modules such as claude/headless
+      - "/*/*" # nested modules such as claude/headless, and examples
       - "/scripts/tools/*"
     schedule:
       interval: weekly

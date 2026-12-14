@@ -36,15 +36,18 @@ menu:
     - name: Modules
       pageRef: /modules
       weight: 2
+    - name: Examples
+      pageRef: /examples
+      weight: 3
     - name: ADRs
       pageRef: /adr
-      weight: 3
-    - name: Search
       weight: 4
+    - name: Search
+      weight: 5
       params:
         type: search
     - name: GitHub
-      weight: 5
+      weight: 6
       url: https://github.com/aurimasniekis/go-x
       params:
         icon: github
