@@ -2,9 +2,12 @@ package webapi
 
 import (
 	"errors"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/apperr"
@@ -33,6 +36,36 @@ func (a *API) findProvider(id string) (*provider, bool) {
 }
 
 func (a *API) callbackPath(id string) string { return a.set.prefix + "/sso/" + id + "/callback" }
+
+// redirectURI is the absolute callback URL of one provider: what a flow sends
+// as redirect_uri and what the identity provider must have registered. It
+// is built from [Config.PublicURL]; with [WithLoopbackAlias] a request on
+// another loopback host (localhost vs 127.0.0.1) keeps that host, because the
+// binding cookie is scoped to the host the flow started on.
+func (a *API) redirectURI(r *http.Request, id string) string {
+	pub, err := url.Parse(a.cfg.PublicURL)
+	if err != nil {
+		return ""
+	}
+	host := pub.Host
+	if a.set.loopback && isLoopbackHost(pub.Hostname()) {
+		if h, _, err := net.SplitHostPort(r.Host); err == nil && isLoopbackHost(h) && r.Host != "" {
+			host = r.Host
+		} else if isLoopbackHost(r.Host) {
+			host = r.Host
+		}
+	}
+	return pub.Scheme + "://" + host + a.callbackPath(id)
+}
+
+func isLoopbackHost(h string) bool {
+	h = strings.Trim(h, "[]")
+	if h == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(h)
+	return err == nil && ip.IsLoopback()
+}
 
 // safeNext returns the SPA path to go to: next when it is a safe local path
 // that is not under the API prefix, def otherwise.
@@ -86,7 +119,7 @@ func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error 
 		a.ssoFailed(w, r, "rate_limited")
 		return nil
 	}
-	in := oidc.StartInput{Purpose: "login", ReturnTo: a.safeNext(r.URL.Query().Get("next"), "")}
+	in := oidc.StartInput{Purpose: "login", RedirectURI: a.redirectURI(r, p.ID), ReturnTo: a.safeNext(r.URL.Query().Get("next"), "")}
 	if in.ReturnTo == "" {
 		in.ReturnTo = "/"
 	}
