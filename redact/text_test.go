@@ -160,21 +160,23 @@ func adversarial() map[string]string {
 }
 
 // TestTextLinearTime guards against rules that cost O(values × line length).
-// It times Text on lines of two sizes, 8 times apart, and compares the best
-// of several runs of each: linear work grows about 8 times, quadratic work
-// about 64 times. Taking the best run and comparing a ratio, not an absolute
-// time, keeps the test stable on loaded or slow machines (and under -race),
-// while a quadratic rule still lands far above the bound. The test runs alone,
-// one subtest at a time, so that it does not compete with other tests.
+// It times Text on lines of two sizes, 16 times apart, and compares the best
+// run of each: linear work grows about 16 times, quadratic work about 256
+// times. A ratio of best runs, not an absolute time, keeps the test stable on
+// slow machines and under -race; when a loaded machine inflates a run, the
+// measurement is repeated (keeping the best times seen so far) before the test
+// fails. A quadratic rule stays far above the bound on every attempt. The test
+// runs alone, one subtest at a time, so that it does not compete with other
+// tests.
 func TestTextLinearTime(t *testing.T) { //nolint:paralleltest // timed: must not compete with parallel tests
 	const (
-		small, large = 4 << 10, 32 << 10
+		small, large = 2 << 10, 32 << 10
 		runs         = 5
-		maxRatio     = 30.0 // linear is about 8, quadratic about 64
+		attempts     = 4
+		maxRatio     = 80.0 // linear is about 16, quadratic about 256
 	)
 	r := redact.New()
-	best := func(in string) time.Duration {
-		d := time.Duration(1<<63 - 1)
+	best := func(in string, d time.Duration) time.Duration {
 		for range runs {
 			start := time.Now()
 			_ = r.Text(in)
@@ -184,12 +186,18 @@ func TestTextLinearTime(t *testing.T) { //nolint:paralleltest // timed: must not
 	}
 	for name, unit := range adversarial() {
 		t.Run(name, func(t *testing.T) {
-			a := best(strings.Repeat(unit, small/len(unit)))
-			b := best(strings.Repeat(unit, large/len(unit)))
-			if ratio := float64(b) / float64(max(a, time.Microsecond)); ratio > maxRatio {
-				t.Errorf("Text on %q: %d bytes took %v, %d bytes took %v (%.1fx for 8x the input), want under %.0fx",
-					unit, small, a, large, b, ratio, maxRatio)
+			smallIn := strings.Repeat(unit, small/len(unit))
+			largeIn := strings.Repeat(unit, large/len(unit))
+			a, b := time.Duration(1<<63-1), time.Duration(1<<63-1)
+			var ratio float64
+			for range attempts {
+				a, b = best(smallIn, a), best(largeIn, b)
+				if ratio = float64(b) / float64(max(a, time.Microsecond)); ratio <= maxRatio {
+					return
+				}
 			}
+			t.Errorf("Text on %q: %d bytes took %v, %d bytes took %v (%.1fx for 16x the input), want under %.0fx",
+				unit, small, a, large, b, ratio, maxRatio)
 		})
 	}
 }
