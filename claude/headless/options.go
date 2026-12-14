@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/aurimasniekis/go-x/claude/settings"
 	"github.com/aurimasniekis/go-x/hostexec"
 )
 
@@ -270,6 +272,45 @@ func WithOAuthToken(token string) Option {
 // resuming needs the same directory.
 func WithConfigDir(path string) Option {
 	return WithEnv("CLAUDE_CONFIG_DIR", path)
+}
+
+// WithLaunch applies a claude/settings Launch, as Profile.Render returns
+// it, so a profile's flags and environment need no hand-written glue:
+//
+//   - l.Args are appended like [WithArgs], after every flag this package
+//     builds, so the values of --mcp-config and --add-dir cannot swallow
+//     them. They come after the arguments of earlier WithArgs calls.
+//   - l.Env and l.SecretEnv are set like [WithEnv] (SecretEnv wins over
+//     Env for the same name). Values never appear on a command line or
+//     in logs; names are applied in sorted order.
+//   - l.Unset is removed like [WithoutEnv]: from the inherited
+//     environment only, so it never removes a value set by WithLaunch,
+//     [WithEnv], [WithAPIKey] or [WithOAuthToken].
+//
+// It composes with [WithSDKMCPServer], [WithMCPConfig] and
+// [WithStrictMCPConfig]: every --mcp-config value is passed (the
+// Launch's after this package's own) and --strict-mcp-config applies to
+// all of them. Flags that both the Launch and an option produce reach
+// claude twice, so set each in one place; see the settings profile
+// guide.
+//
+// A Launch normally sets CLAUDE_CONFIG_DIR. When WithLaunch and
+// [WithConfigDir] (or WithEnv) both set it, the one applied later wins,
+// like any two WithEnv calls. [WithConfigFS] sets the variable itself
+// and rejects any other value with [ErrInvalidOption]: remove
+// CLAUDE_CONFIG_DIR from a copy of Launch.Env first. An invalid
+// variable name in Env or SecretEnv is reported as [ErrInvalidOption]
+// before anything starts.
+func WithLaunch(l settings.Launch) Option {
+	return func(c *config) {
+		c.unset = append(c.unset, l.Unset...)
+		for _, env := range []map[string]string{l.Env, l.SecretEnv} {
+			for _, name := range slices.Sorted(maps.Keys(env)) {
+				c.setEnv(name, env[name])
+			}
+		}
+		c.extraArgs = append(c.extraArgs, l.Args...)
+	}
 }
 
 // WithLogger sets a logger for debug records: the command line (never
