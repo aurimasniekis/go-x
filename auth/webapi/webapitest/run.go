@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -410,32 +411,41 @@ func RunIdentities(t *testing.T, newStore func(t *testing.T) IdentitySeeder) {
 	t.Run("unlink keeps the last way to sign in", func(t *testing.T) {
 		t.Parallel()
 		s := seed(t)
-		s.Add(webapi.User{ID: "u3", Username: "carol"}) // no password
-		for _, sub := range []string{"s1", "s2"} {
-			must(t, s.LinkIdentity(ctx, "u3", iss, sub), "setup")
-		}
-		// Racing unlinks of both: exactly one succeeds, one identity stays.
-		errs := make(chan error, 2)
-		for _, sub := range []string{"s1", "s2"} {
-			go func() { errs <- s.UnlinkIdentity(ctx, "u3", iss, sub) }()
-		}
-		var ok, last int
-		for range 2 {
-			switch err := <-errs; {
-			case err == nil:
-				ok++
-			case errors.Is(err, webapi.ErrLastSignInMethod):
-				last++
-			default:
-				t.Fatalf("UnlinkIdentity: %v", err)
+		// Racing unlinks of a passwordless user's last two identities: exactly
+		// one succeeds and one identity stays. Repeated on fresh users, because
+		// a store without a proper lock fails only some of the rounds. The
+		// last round is u3.
+		var left []string
+		for round := range 20 {
+			uid := fmt.Sprintf("race%d", round)
+			if round == 19 {
+				uid = "u3"
 			}
-		}
-		if ok != 1 || last != 1 {
-			t.Fatalf("racing unlinks: %d succeeded, %d refused; want 1 and 1", ok, last)
-		}
-		left := subjects(t, s, "u3")
-		if len(left) != 1 {
-			t.Fatalf("identities left = %v, want exactly one", left)
+			s.Add(webapi.User{ID: uid, Username: "user-" + uid}) // no password
+			for _, sub := range []string{uid + "-a", uid + "-b"} {
+				must(t, s.LinkIdentity(ctx, uid, iss, sub), "setup")
+			}
+			errs := make(chan error, 2)
+			for _, sub := range []string{uid + "-a", uid + "-b"} {
+				go func() { errs <- s.UnlinkIdentity(ctx, uid, iss, sub) }()
+			}
+			var ok, last int
+			for range 2 {
+				switch err := <-errs; {
+				case err == nil:
+					ok++
+				case errors.Is(err, webapi.ErrLastSignInMethod):
+					last++
+				default:
+					t.Fatalf("round %d: UnlinkIdentity: %v", round, err)
+				}
+			}
+			if ok != 1 || last != 1 {
+				t.Fatalf("round %d: racing unlinks: %d succeeded, %d refused; want 1 and 1", round, ok, last)
+			}
+			if left = subjects(t, s, uid); len(left) != 1 {
+				t.Fatalf("round %d: identities left = %v, want exactly one", round, left)
+			}
 		}
 		if err := s.UnlinkIdentity(ctx, "u3", iss, left[0]); !errors.Is(err, webapi.ErrLastSignInMethod) {
 			t.Errorf("unlinking the only identity of a passwordless user: %v, want ErrLastSignInMethod", err)

@@ -11,6 +11,7 @@ import (
 	"github.com/aurimasniekis/go-x/apperr"
 	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/auth/oidc"
+	"github.com/aurimasniekis/go-x/auth/session"
 )
 
 // linker returns the store's [IdentityLinker] when SSO is on and the store
@@ -115,9 +116,41 @@ func (a *API) unlinkIdentity(w http.ResponseWriter, r *http.Request, id *identit
 		}
 		return a.internal("unlink identity", err)
 	}
-	a.audit(r, &id.user, "identity.unlink", audit.OutcomeSuccess, "", t, map[string]any{"issuer": target.Issuer})
+	// End the other sessions that signed in through this identity's issuer:
+	// a session records the issuer as its provider, not the subject, so a
+	// second identity of the same issuer loses its sessions too. The current
+	// session stays: the user just proved themselves in it.
+	ended, err := a.endIssuerSessions(r, id, target.Issuer)
+	if err != nil {
+		return a.internal("end sessions of unlinked identity", err)
+	}
+	a.audit(r, &id.user, "identity.unlink", audit.OutcomeSuccess, "", t, map[string]any{"issuer": target.Issuer, "sessions_ended": ended})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// endIssuerSessions revokes the user's sessions, other than the current one,
+// that were created by an SSO sign-in through issuer.
+func (a *API) endIssuerSessions(r *http.Request, id *identity, issuer string) (int, error) {
+	list, err := a.cfg.Sessions.List(r.Context(), id.user.ID)
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	for i := range list {
+		s := &list[i]
+		if s.ID == id.sess.ID || s.Method != "oidc" || s.Provider != issuer {
+			continue
+		}
+		switch err := a.cfg.Sessions.RevokeID(r.Context(), id.user.ID, s.ID, "identity_unlinked"); {
+		case err == nil:
+			n++
+		case errors.Is(err, session.ErrNotFound):
+		default:
+			return n, err
+		}
+	}
+	return n, nil
 }
 
 func (a *API) lastSignIn(r *http.Request, id *identity, t audit.Target) error {
@@ -131,7 +164,7 @@ func (a *API) lastSignIn(r *http.Request, id *identity, t audit.Target) error {
 func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result, dest string) error {
 	l, ok := a.linker()
 	id := identityFrom(r.Context())
-	if !ok || id == nil || id.p.Limited || id.p.FromToken() || res.SessionID != id.sess.ID || res.UserID != id.user.ID {
+	if !ok || id == nil || id.p.Limited || id.p.FromToken() || res.SessionID != id.sess.ID || res.UserID != id.user.ID || !res.Reauth {
 		a.audit(r, nil, "identity.link", audit.OutcomeFailure, "session_mismatch", audit.Target{}, nil)
 		a.ssoFailed(w, r, "failed")
 		return nil

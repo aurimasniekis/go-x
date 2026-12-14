@@ -17,7 +17,7 @@ summary: Every Config field and option, its default, and what to set in producti
 | `Users` | yes | The service's `UserStore`. |
 | `Sessions` | yes | `*session.Manager`. Its reauthentication window sets how long a sign-in counts as recent. |
 | `RBAC`, `Domain` | yes | The engine and the domain whose roles and permissions are reported and capped. |
-| `RecoveryKey` | yes | 32+ bytes keying the recovery code digests. Keep it stable: changing it invalidates every stored recovery code. |
+| `RecoveryKey` | yes | 32+ bytes keying the recovery code digests and the public identity IDs. Keep it stable: changing it invalidates every stored recovery code and changes every identity ID. |
 | `Hasher` | no | `*password.Hasher`; default is the library's Argon2id defaults. |
 | `Tokens` | no | `*token.Manager[webapi.TokenScope]`; without it the token endpoints are not mounted and `Bearer` refuses every token. |
 
@@ -71,7 +71,13 @@ would leave the account without a password or another identity. The API checks
 it for the early answer and the store enforces it atomically:
 `UnlinkIdentity` returns `ErrLastSignInMethod` when the user has no password
 and it is their only identity, so concurrent unlinks cannot both pass.
-`webapitest.RunIdentities` covers the race. Identity IDs in responses and audit
+An SQL store gets this by locking the user row (`SELECT … FOR UPDATE`) before
+counting and deleting, or by running the transaction as `SERIALIZABLE` with a
+retry; a single conditional `DELETE` under `READ COMMITTED` is not enough
+(shown on PostgreSQL). `webapitest.RunIdentities` covers the race. After a
+successful unlink the API ends the user's other sessions that signed in
+through the same issuer (a session records the issuer, not the subject; the
+current session stays). Identity IDs in responses and audit
 targets are an HMAC under `Config.RecoveryKey`, so they do not reveal the
 subject.
 

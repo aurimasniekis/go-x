@@ -18,6 +18,11 @@ import (
 // the callback path as its Path.
 const bindingCookie = "webapi_sso_binding"
 
+// linkMarkerCookie marks the browser of a link flow, so a refused callback
+// (whose flow state is gone) is audited as identity.link. It carries no
+// authority: it only picks the audit action.
+const linkMarkerCookie = "webapi_sso_link"
+
 func (a *API) findProvider(id string) (*provider, bool) {
 	for i := range a.set.providers {
 		if a.set.providers[i].ID == id {
@@ -116,6 +121,10 @@ func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error 
 		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
 	})
 	if link {
+		http.SetCookie(w, &http.Cookie{ //nolint:gosec // as above: Secure follows the public URL scheme
+			Name: linkMarkerCookie, Value: "1", Path: a.callbackPath(p.ID), Expires: start.ExpiresAt,
+			HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
+		})
 		// The SPA navigates to the URL itself: a link start is a POST with
 		// the CSRF token, so another site cannot start one for the user.
 		writeJSON(w, http.StatusOK, linkStartDoc{URL: start.RedirectURL})
@@ -147,6 +156,11 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 		Name: bindingCookie, Path: a.callbackPath(p.ID), Expires: time.Unix(0, 0), MaxAge: -1,
 		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
 	})
+	_, markerErr := r.Cookie(linkMarkerCookie)
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // as above: Secure follows the public URL scheme
+		Name: linkMarkerCookie, Path: a.callbackPath(p.ID), Expires: time.Unix(0, 0), MaxAge: -1,
+		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
+	})
 	q := r.URL.Query()
 	res, err := a.set.oidc.Callback(r.Context(), p.Provider, oidc.CallbackInput{
 		State: q.Get("state"), Code: q.Get("code"), Binding: binding, Issuer: q.Get("iss"),
@@ -154,7 +168,11 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 	})
 	if err != nil {
 		a.set.log.WarnContext(r.Context(), "webapi: oidc callback refused", "provider", p.ID, "err", err)
-		a.audit(r, nil, "login", audit.OutcomeFailure, "sso_refused", audit.Target{}, map[string]any{"method": "oidc", "provider": p.ID})
+		action := "login"
+		if markerErr == nil {
+			action = "identity.link"
+		}
+		a.audit(r, nil, action, audit.OutcomeFailure, "sso_refused", audit.Target{}, map[string]any{"method": "oidc", "provider": p.ID})
 		flag := "failed"
 		switch {
 		case errors.Is(err, oidc.ErrAuthorizationFailed):

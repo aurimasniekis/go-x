@@ -168,6 +168,18 @@ type IdentityLinker interface {
 	// identity. The check and the removal are one atomic step: of two
 	// concurrent unlinks of a passwordless user's last two identities,
 	// exactly one succeeds.
+	//
+	// An SQL store meets the atomic contract by locking the user row first
+	// (SELECT … FOR UPDATE on it in the same transaction, then count the
+	// identities and delete) or by running the transaction as SERIALIZABLE
+	// and retrying on a serialization failure. One conditional DELETE (for
+	// example DELETE … WHERE EXISTS another identity) under READ COMMITTED is
+	// not enough: two concurrent statements each see the other's row and both
+	// delete, which was shown on PostgreSQL.
+	//
+	// The API ends the user's other sessions that signed in through the
+	// identity's issuer after a successful unlink; the store does nothing
+	// about sessions.
 	UnlinkIdentity(ctx context.Context, userID, issuer, subject string) error
 	// Identities lists the user's identities, oldest link first. A user
 	// without any gets an empty list and a nil error.

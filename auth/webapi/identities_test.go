@@ -202,6 +202,30 @@ func TestUnlinkIdentity(t *testing.T) {
 	}
 }
 
+func TestUnlinkEndsSessionsSignedInThroughTheIdentity(t *testing.T) {
+	t.Parallel()
+	se := newSSOEnv(t, nil)
+	se.addUser("alice", "member")
+	c := se.newClient()
+	c.login("alice")
+	se.linkFlow(c, "")
+	ids := se.identityIDs(c)
+	sso := se.newClient()
+	if r := se.flow(sso, "/auth/sso/idp/start"); r.Header.Get("Location") != "/" {
+		t.Fatalf("sign-in through the identity: %q", r.Header.Get("Location"))
+	}
+	if r := sso.get("/auth/me"); r.json()["authenticated"] != true {
+		t.Fatalf("SSO session before unlinking: %s", r.Raw)
+	}
+	c.wantStatus(c.delete("/auth/identities/"+ids[0]), http.StatusNoContent, "")
+	if r := sso.get("/auth/me"); r.json()["authenticated"] != false {
+		t.Errorf("SSO session after unlinking: %s, want signed out", r.Raw)
+	}
+	if r := c.get("/auth/me"); r.json()["authenticated"] != true {
+		t.Errorf("the session that unlinked: %s, want signed in", r.Raw)
+	}
+}
+
 func TestUnlinkRefusesTheLastWayToSignIn(t *testing.T) {
 	t.Parallel()
 	se := newSSOEnv(t, &oidc.JITRules{})
