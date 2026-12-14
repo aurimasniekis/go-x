@@ -213,6 +213,9 @@
     "redact": {
       "component": "redact"
     },
+    "s3": {
+      "component": "s3"
+    },
     "spa": {
       "component": "spa"
     },
