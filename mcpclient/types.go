@@ -25,18 +25,21 @@ type Server struct {
 	// required and must stay stable for the server.
 	ID string
 	// Slug is the short name used in namespaced tool names and error texts;
-	// see [SplitName] for the allowed form. Default: ID.
+	// see [SplitName] for the allowed form. Default: ID. The pool does not
+	// check that slugs are unique; two servers with one slug offer the same
+	// namespaced names, which the caller must avoid.
 	Slug string
 	// URL and Headers are for the [Dial] function (see [HTTPTransport]);
 	// the pool does not read them.
 	URL     string
 	Headers map[string]string
 	// Revision tells the pool when the server's configuration changed: a
-	// session opened for another revision is closed and reopened. Default:
-	// empty.
+	// session opened for another revision is closed and reopened, so every
+	// caller must pass the current value (see [Pool]). Default: empty.
 	Revision string
 	// MaxResult overrides the pool's result limit (see [WithMaxResult])
-	// when positive.
+	// when positive. It applies to the marshaled result; a [Dial] function
+	// other than [HTTPTransport] has no cap on the upstream body.
 	MaxResult int64
 	// MaxConcurrent overrides the pool's per-server concurrent call limit
 	// (see [WithPerServer]) when positive.

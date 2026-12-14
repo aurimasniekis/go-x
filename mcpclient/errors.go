@@ -74,7 +74,10 @@ type Error struct {
 	Kind error
 	// Server is the server's slug (its ID when it has none).
 	Server string
-	// Detail is a short sanitized description.
+	// Detail is a short sanitized description. For [ErrRejected] it holds the
+	// upstream server's own message (cut in length), and for [ErrUnknownTool]
+	// a quoted, shortened copy of the caller's tool name: treat both as
+	// untrusted text.
 	Detail string
 }
 

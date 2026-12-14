@@ -99,8 +99,9 @@ type httpTransport struct {
 	lt *limitTransport
 }
 
-// limitHit reports whether a response body exceeded the limit.
-func (t *httpTransport) limitHit() bool { return t.lt.hit.Load() }
+// takeLimitHit reports whether a response body exceeded the limit since the
+// last call, and clears the flag.
+func (t *httpTransport) takeLimitHit() bool { return t.lt.hit.Swap(false) }
 
 func cloneHeaders(h map[string]string) map[string]string {
 	out := make(map[string]string, len(h))
