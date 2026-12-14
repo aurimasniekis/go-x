@@ -1,6 +1,6 @@
 module github.com/aurimasniekis/go-x/s3
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/aurimasniekis/go-x/netpolicy v0.2.0

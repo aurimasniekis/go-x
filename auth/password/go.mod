@@ -1,6 +1,6 @@
 module github.com/aurimasniekis/go-x/auth/password
 
-go 1.27.0
+go 1.27.5
 
 require (
 	golang.org/x/crypto v0.61.0
