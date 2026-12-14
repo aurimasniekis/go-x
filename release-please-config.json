@@ -207,6 +207,9 @@
     "redact": {
       "component": "redact"
     },
+    "sealstream": {
+      "component": "sealstream"
+    },
     "spa": {
       "component": "spa"
     },

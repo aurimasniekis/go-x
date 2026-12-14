@@ -252,6 +252,11 @@
       "description": "Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text."
     },
     {
+      "name": "sealstream",
+      "tier": "feature",
+      "description": "Streaming authenticated encryption for large files such as backups: framed ChaCha20-Poly1305 (SMBAK1) with per-stream HKDF keys, a wrapped data key and truncation, append and reorder detection."
+    },
+    {
       "name": "spa",
       "tier": "foundation",
       "description": "Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces."
