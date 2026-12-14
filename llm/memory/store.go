@@ -165,10 +165,10 @@ func WithExtensions(exts ...string) Option {
 
 // WithRejectStale does nothing: a store always rejects stale writes.
 //
-// Deprecated: Rejecting stale writes with [ErrConflict] is the only
-// behavior since v0.3.0, so the option is not needed. It is kept so that
-// code written for v0.2.0 keeps compiling, and will be removed in a later
-// release.
+// Rejecting stale writes with [ErrConflict] is the only behavior since
+// v0.3.0, so the option is not needed. It is kept so that code written for
+// v0.2.0 keeps compiling, and it will be marked deprecated and removed in a
+// later release.
 func WithRejectStale() Option { return func(*Store) {} }
 
 // WithRetries sets how many times a commit checks again after losing the

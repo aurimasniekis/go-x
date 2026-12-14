@@ -139,7 +139,7 @@ Versions before 0.3.0 merged concurrent edits by default and wrote conflict
 siblings. Since 0.3.0 a stale write is always rejected:
 
 - Handle `ErrConflict` where you commit: re-read, redo, retry (above).
-- `WithRejectStale` is a deprecated no-op; remove it.
+- `WithRejectStale` is a no-op now; remove it (it will be deprecated and removed later).
 - Removed: `Result.Merged`, `Result.Siblings`, `Result.Events`,
   `MergeEvent` and the `Merge*` constants, `MergeRecord`,
   `Revision.Merge`, `Collection.Conflicts`, `Note.Conflict` (a `conflict:`
