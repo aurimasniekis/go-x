@@ -583,11 +583,10 @@ func TestOverflow(t *testing.T) {
 
 		e.start()
 		e.wait(2)
-		e.until(func() bool { return len(e.sent(7)) == 3 })
+		e.until(func() bool { return len(e.sent(7)) == 2 })
 
-		got := e.sent(7)
-		if len(got) != 3 || got[2] != "1 update - open the app" {
-			t.Errorf("chat got %v, want both messages and a notice for the refused one", got)
+		if got := e.sent(7); len(got) != 2 {
+			t.Errorf("chat got %v, want both messages and no notice for the refused one", got)
 		}
 	})
 

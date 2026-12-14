@@ -18,6 +18,11 @@ import (
 // reason (429, 5xx or transport failure).
 const MaxRetries = 3
 
+// MaxGlobalPause caps how long a global 429 (a call without a chat, or a
+// 429 that looks global) pauses every chat, whatever retry_after says. A
+// chat-level pause is not capped: it holds back only that chat.
+const MaxGlobalPause = 5 * time.Minute
+
 // retryDelay spaces the retries of 5xx answers and transport failures after
 // the n-th attempt: 1, 2 and 4 seconds.
 func retryDelay(attempt int) time.Duration {
@@ -168,6 +173,7 @@ type Queue struct {
 	byClass   [numClasses]list.List
 	keys      map[coalesceKey]*item
 	total     int // queued items over every chat, notices excluded
+	notices   int // queued overflow notices, capped at Limits.QueueTotal
 	depth     [numClasses]int
 	seq       uint64
 	inflight  int
@@ -370,8 +376,10 @@ func (q *Queue) Depth(p Priority) int {
 // [ErrBlocked] for a blocked chat and [ErrQueueFull] when a bound is reached
 // and m is not more urgent than anything queued (otherwise the oldest of the
 // least urgent queued messages is dropped to make room, and its Done gets
-// ErrQueueFull). A chat that lost a message gets one overflow notice
-// afterwards.
+// ErrQueueFull). A refused m is not counted as lost, so it gets no overflow
+// notice. A chat that lost a queued message gets one overflow notice
+// afterwards; at most [Limits].QueueTotal notices are queued at a time, and
+// past that a loss goes unannounced.
 func (q *Queue) Enqueue(m Message) error {
 	if m.Send == nil {
 		return fmt.Errorf("%w: no Send function", ErrInvalidMessage)
@@ -456,13 +464,13 @@ func (q *Queue) Enqueue(m Message) error {
 }
 
 // makeRoomLocked drops the oldest of the least urgent queued messages for
-// it, or reports false (after counting it lost) when it is less urgent than
-// all of them.
+// it, or reports false when it is less urgent than all of them.
 func (q *Queue) makeRoomLocked(fx *effects, c *chatState, it *item, lists func(p int) *list.List) bool {
 	victim := lowest(lists)
 	if victim == nil || victim.prio < it.prio {
+		// The newcomer is refused, not lost: the caller still has it, so
+		// no notice is queued for it.
 		q.ev(fx, Event{Kind: EventDroppedFull, Priority: it.prio, ChatID: c.id})
-		q.lostLocked(fx, c)
 
 		return false
 	}
@@ -572,9 +580,16 @@ func (q *Queue) lostLocked(fx *effects, c *chatState) {
 		return
 	}
 
+	if c.notice == nil && q.notices >= q.limits.QueueTotal {
+		// Notices are bounded like messages; past the bound the loss goes
+		// unannounced.
+		return
+	}
+
 	c.dropped++
 
 	if c.notice == nil {
+		q.notices++
 		q.seq++
 		c.notice = &item{prio: Normal, seq: q.seq, enq: q.clk.Now(), notice: true, chat: c}
 		q.depth[Normal.idx()]++
@@ -598,6 +613,7 @@ func (q *Queue) dropChatLocked(fx *effects, c *chatState, err error, k EventKind
 	if c.notice != nil {
 		q.ev(fx, Event{Kind: k, Priority: Normal, ChatID: c.id})
 		q.depth[Normal.idx()]--
+		q.notices--
 		c.notice = nil
 	}
 
@@ -772,6 +788,7 @@ func (q *Queue) dispatchLocked(ctx context.Context, it *item, now time.Time) {
 		c.notice = nil
 		c.dropped = 0
 		q.depth[Normal.idx()]--
+		q.notices--
 
 		if !c.queued() {
 			delete(q.active, c.id)
@@ -868,6 +885,10 @@ func (q *Queue) finishLocked(ctx context.Context, fx *effects, it *item, err err
 		wait = max(ra, time.Second)
 
 		global := c.id == 0 || (q.last429ID != c.id && !q.last429At.IsZero() && now.Sub(q.last429At) < time.Second)
+		if global {
+			wait = min(wait, MaxGlobalPause)
+		}
+
 		q.last429ID, q.last429At = c.id, now
 		q.ev(fx, Event{Kind: EventRateLimited, Priority: it.prio, ChatID: c.id, Wait: wait, Global: global})
 
@@ -885,7 +906,8 @@ func (q *Queue) finishLocked(ctx context.Context, fx *effects, it *item, err err
 		ev(EventFailed)
 
 		if l := q.cfg.logger; l != nil {
-			l.Warn("telegram send failed", "priority", it.prio.String(), "attempts", it.attempts, "error", err.Error())
+			prio, attempts, msg := it.prio.String(), it.attempts, err.Error()
+			*fx = append(*fx, func() { l.Warn("telegram send failed", "priority", prio, "attempts", attempts, "error", msg) })
 		}
 
 		done(err)

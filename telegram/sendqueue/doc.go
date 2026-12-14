@@ -30,10 +30,12 @@
 //     newcomer, and a newcomer that is less urgent than everything queued is
 //     refused with [ErrQueueFull]. The chat that lost a message gets one
 //     overflow notice ("N updates - open the app", see [WithOverflow]), which
-//     is outside the bounds: at most one per chat is queued.
+//     is bounded separately: at most one per chat, and at most
+//     [Limits].QueueTotal notices in all; a refused Enqueue gets none.
 //   - 429: retry_after pauses the chat, or every chat when the answer is
 //     global (a call without a chat, or a second chat got a 429 within a
-//     second; Telegram does not say which limit it was). A message is retried
+//     second; Telegram does not say which limit it was); a global pause is
+//     capped at [MaxGlobalPause]. A message is retried
 //     at most [MaxRetries] times, whatever the reason; 5xx answers and
 //     transport failures back off 1, 2 and 4 seconds.
 //   - 403: the chat is marked blocked, its queue is dropped ([ErrBlocked])

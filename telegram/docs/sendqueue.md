@@ -43,7 +43,9 @@ exactly once.
 `Bulk` (digests). The queue sends the most urgent message among the chats
 whose buckets allow a send, oldest first within a class. A quarter of the
 workers are kept for `Interactive` messages, so long multi-call sends cannot
-delay a callback answer. One call per chat is in flight at a time, so a
+delay a callback answer. Priority is strict: under sustained more urgent
+load, `Low` and `Bulk` messages can wait indefinitely, so do not use them
+for anything that must go out. One call per chat is in flight at a time, so a
 chat's messages keep their order within a class.
 
 ## Coalescing
@@ -60,6 +62,8 @@ A 429 pauses the chat for `retry_after` (at least a second), or every chat
 when the answer is global: a call without a chat, or a second chat got a 429
 within a second of another's (Telegram does not say which limit it hit).
 5xx answers and transport failures are retried after 1, 2 and 4 seconds.
+A global pause is capped at `MaxGlobalPause` (5 minutes) so one odd answer
+cannot silence the bot for days; a chat-level pause is not capped.
 Every message is retried at most `MaxRetries` (3) times; then `Done` gets
 the last error. Permanent errors are not retried.
 
@@ -76,7 +80,8 @@ for the chats you recorded as blocked.
 `Limits.QueueTotal` and `Limits.QueuePerChat` bound the queue. When one is
 reached, the oldest message of the least urgent class is dropped
 (`ErrQueueFull` to its `Done`); a newcomer that is less urgent than
-everything queued is refused with `ErrQueueFull` instead. A chat that lost
+everything queued is refused with `ErrQueueFull` instead; a refused message
+is still the caller's, so it gets no notice. A chat that lost queued
 messages gets one overflow notice, "N updates - open the app" by default
 (`WithOverflow` changes it). Change limits at run time with `SetLimits`.
 

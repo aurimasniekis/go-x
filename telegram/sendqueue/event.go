@@ -8,6 +8,11 @@ import (
 // Priority is a message's class. A lower value is more urgent: the queue
 // always sends the most urgent message among the chats whose buckets allow a
 // send, and when a bound is reached it drops the least urgent one first.
+//
+// Priority is strict: within a chat a more urgent message always goes first,
+// and across chats a more urgent message wins whenever the global bucket is
+// the bottleneck. Under sustained more urgent load, [Low] and [Bulk] messages
+// can wait indefinitely.
 type Priority uint8
 
 // Priority classes, most urgent first.
