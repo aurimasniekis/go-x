@@ -16,8 +16,9 @@ send and edit messages with inline keyboards or forced replies, upload
 documents, photos and albums, manage forum topics and chats, answer button
 taps, receive updates by long polling or webhook, and download files. Errors never
 contain the bot token, redirects are never followed, and every failure can
-be sorted into permanent, rate-limited and worth retrying. Standard library
-only.
+be sorted into permanent, rate-limited and worth retrying. The client uses only the
+standard library; the `sendqueue` subpackage adds the `clock` and `backoff`
+modules.
 
 ## Usage
 
@@ -78,6 +79,29 @@ The guides cover [updates and webhooks](https://github.com/aurimasniekis/go-x/bl
 [uploads, topics and chat management](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/uploads.md) and
 [testing](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/testing.md).
 
+## Sending without hitting flood control
+
+`telegram/sendqueue` is an outbound queue that keeps a bot inside Telegram's
+rate limits: a global bucket and one per chat or group, priorities, one call
+in flight per chat, coalescing by key, pauses on 429, blocked-chat handling
+and bounded queues with an overflow notice. It needs the `clock` and
+`backoff` modules; see the [send queue guide](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/sendqueue.md).
+
+```go
+q, _ := sendqueue.New(bot)
+go q.Run(ctx)
+
+_ = q.Enqueue(sendqueue.Message{
+    ChatID:   chatID,
+    Priority: sendqueue.Normal,
+    Key:      "build-42", // a newer message with this key replaces a queued one
+    Send: func(ctx context.Context, c *telegram.Client) error {
+        _, err := c.SendMessage(ctx, &telegram.SendMessageParams{ChatID: chatID, Text: "built"})
+        return err
+    },
+})
+```
+
 ## Testing your bot
 
 `telegram/telegramtest` is a fake Bot API server for tests. It enforces the
@@ -106,4 +130,5 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/tel
 - [Files](files.md)
 - [Uploads, topics and chat management](uploads.md)
 - [Testing](testing.md)
+- [Send queue](sendqueue.md)
 - [Examples](examples.md): every runnable example, with its output

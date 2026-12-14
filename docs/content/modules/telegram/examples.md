@@ -355,6 +355,244 @@ rate limited, retry in 3s
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-IsPermanent)
 
+## Package sendqueue
+
+`github.com/aurimasniekis/go-x/telegram/sendqueue`
+
+### Message (coalescing)
+
+A message with a Key replaces a queued message with the same chat and key: only the newest status update is sent, and the replaced message's Done gets ErrCoalesced. The queue is not running yet, so both are still queued.
+
+```go
+t := &exampleT{}
+defer t.finish()
+
+srv := telegramtest.New(t)
+client, _ := telegram.New(srv.Token(), telegram.WithBaseURL(srv.URL()))
+q, _ := sendqueue.New(client)
+
+replaced := make(chan error, 1)
+delivered := make(chan error, 1)
+
+_ = q.Enqueue(sendqueue.Message{
+    ChatID: 7, Priority: sendqueue.Low, Key: "build-42", Send: say(7, "building 10%"),
+    Done: func(err error) { replaced <- err },
+})
+_ = q.Enqueue(sendqueue.Message{
+    ChatID: 7, Priority: sendqueue.Low, Key: "build-42", Send: say(7, "building 90%"),
+    Done: func(err error) { delivered <- err },
+})
+
+fmt.Println("first:", errors.Is(<-replaced, sendqueue.ErrCoalesced))
+
+ctx, cancel := context.WithCancel(context.Background())
+done := make(chan struct{})
+
+go func() {
+    _ = q.Run(ctx)
+
+    close(done)
+}()
+
+fmt.Println("second:", <-delivered)
+cancel()
+<-done
+
+msgs := srv.Messages(7)
+for i := range msgs {
+    fmt.Println(msgs[i].Text)
+}
+```
+
+Output:
+
+```text
+first: true
+second: <nil>
+building 90%
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram/sendqueue#example-Message-coalescing)
+
+### New
+
+Create a queue, start it with Run and enqueue a message. Done reports the outcome once Telegram answered.
+
+```go
+srv, q, stop := example()
+defer stop()
+
+sent := make(chan error, 1)
+
+err := q.Enqueue(sendqueue.Message{
+    ChatID:   7,
+    Priority: sendqueue.Normal,
+    Send:     say(7, "hello"),
+    Done:     func(err error) { sent <- err },
+})
+fmt.Println("enqueued:", err)
+fmt.Println("sent:", <-sent)
+
+msgs := srv.Messages(7)
+for i := range msgs {
+    fmt.Println(msgs[i].Text)
+}
+```
+
+Output:
+
+```text
+enqueued: <nil>
+sent: <nil>
+hello
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram/sendqueue#example-New)
+
+### Queue.SetBlocked
+
+When a chat blocks the bot, its queue is dropped, WithOnBlocked is called once and Enqueue refuses the chat until SetBlocked clears it.
+
+```go
+t := &exampleT{}
+defer t.finish()
+
+srv := telegramtest.New(t)
+client, _ := telegram.New(srv.Token(), telegram.WithBaseURL(srv.URL()))
+blocked := make(chan int64, 1)
+q, _ := sendqueue.New(client, sendqueue.WithOnBlocked(func(chat int64) { blocked <- chat }))
+
+ctx, cancel := context.WithCancel(context.Background())
+done := make(chan struct{})
+
+go func() {
+    _ = q.Run(ctx)
+
+    close(done)
+}()
+
+srv.Block(7)
+
+result := make(chan error, 1)
+_ = q.Enqueue(sendqueue.Message{ChatID: 7, Priority: sendqueue.Normal, Send: say(7, "hi"), Done: func(err error) { result <- err }})
+
+fmt.Println("blocked chat:", <-blocked)
+fmt.Println("done is ErrBlocked:", errors.Is(<-result, sendqueue.ErrBlocked))
+
+err := q.Enqueue(sendqueue.Message{ChatID: 7, Priority: sendqueue.Normal, Send: say(7, "again")})
+fmt.Println("enqueue:", errors.Is(err, sendqueue.ErrBlocked))
+
+srv.Unblock(7)
+q.SetBlocked(7, false)
+fmt.Println("after unblock:", q.Enqueue(sendqueue.Message{ChatID: 7, Priority: sendqueue.Normal, Send: say(7, "again")}))
+
+cancel()
+<-done
+```
+
+Output:
+
+```text
+blocked chat: 7
+done is ErrBlocked: true
+enqueue: true
+after unblock: <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram/sendqueue#example-Queue.SetBlocked)
+
+### Take
+
+A SendFunc that makes several calls calls Take before each call after the first, so the extra calls obey the same limits.
+
+```go
+srv, q, stop := example()
+defer stop()
+
+sent := make(chan error, 1)
+
+_ = q.Enqueue(sendqueue.Message{
+    ChatID:   7,
+    Priority: sendqueue.Normal,
+    Send: func(ctx context.Context, c *telegram.Client) error {
+        for i, part := range []string{"part 1", "part 2"} {
+            if i > 0 {
+                if err := sendqueue.Take(ctx); err != nil {
+                    return err
+                }
+            }
+
+            if err := say(7, part)(ctx, c); err != nil {
+                return err
+            }
+        }
+
+        return nil
+    },
+    Done: func(err error) { sent <- err },
+})
+fmt.Println(<-sent)
+
+msgs := srv.Messages(7)
+for i := range msgs {
+    fmt.Println(msgs[i].Text)
+}
+```
+
+Output:
+
+```text
+<nil>
+part 1
+part 2
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram/sendqueue#example-Take)
+
+### WithObserver
+
+WithObserver reports what the queue does, for metrics.
+
+```go
+t := &exampleT{}
+defer t.finish()
+
+srv := telegramtest.New(t)
+client, _ := telegram.New(srv.Token(), telegram.WithBaseURL(srv.URL()))
+events := make(chan sendqueue.Event, 8)
+q, _ := sendqueue.New(client, sendqueue.WithObserver(func(e sendqueue.Event) { events <- e }))
+
+ctx, cancel := context.WithCancel(context.Background())
+done := make(chan struct{})
+
+go func() {
+    _ = q.Run(ctx)
+
+    close(done)
+}()
+
+_ = q.Enqueue(sendqueue.Message{ChatID: 7, Priority: sendqueue.Urgent, Send: say(7, "hi")})
+
+var kinds []string
+for len(kinds) < 2 {
+    kinds = append(kinds, (<-events).Kind.String())
+}
+
+slices.Sort(kinds)
+fmt.Println(kinds)
+
+cancel()
+<-done
+```
+
+Output:
+
+```text
+[queue_wait sent]
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram/sendqueue#example-WithObserver)
+
 ## Package telegramtest
 
 `github.com/aurimasniekis/go-x/telegram/telegramtest`
