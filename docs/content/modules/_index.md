@@ -64,6 +64,7 @@ Import the ones you need and pin each independently.
 | [ratelimit](ratelimit/_index.md) | foundation | Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks. |
 | [redact](redact/_index.md) | foundation | Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text. |
 | [s3](s3/_index.md) | foundation | S3-compatible object client (AWS S3, R2, MinIO) on the standard library: SigV4, path-style and virtual-hosted URLs, streaming put and get, ranges, paginated listing, no redirects and private-network refusal. |
+| [sealstream](sealstream/_index.md) | feature | Streaming authenticated encryption for large files such as backups: framed ChaCha20-Poly1305 (SMBAK1) with per-stream HKDF keys, a wrapped data key and truncation, append and reorder detection. |
 | [spa](spa/_index.md) | foundation | Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces. |
 | [sqlitedb](sqlitedb/_index.md) | feature | Open SQLite the same way everywhere: WAL, pragmas, a single writer and a read-only pool, busy-retrying transactions, snapshots and a test helper. |
 | [sqlkeystore](sqlkeystore/_index.md) | feature | SQLite KeyStore for keyring, plus a resumable column resealer that rewraps sealed columns after a key rotation and reports key versions in use. |

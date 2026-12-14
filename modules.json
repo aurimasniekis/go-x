@@ -288,6 +288,11 @@
       "description": "S3-compatible object client (AWS S3, R2, MinIO) on the standard library: SigV4, path-style and virtual-hosted URLs, streaming put and get, ranges, paginated listing, no redirects and private-network refusal."
     },
     {
+      "name": "sealstream",
+      "tier": "feature",
+      "description": "Streaming authenticated encryption for large files such as backups: framed ChaCha20-Poly1305 (SMBAK1) with per-stream HKDF keys, a wrapped data key and truncation, append and reorder detection."
+    },
+    {
       "name": "spa",
       "tier": "foundation",
       "description": "Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces."

@@ -225,6 +225,9 @@
     "s3": {
       "component": "s3"
     },
+    "sealstream": {
+      "component": "sealstream"
+    },
     "spa": {
       "component": "spa"
     },
