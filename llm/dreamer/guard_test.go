@@ -12,7 +12,7 @@ import (
 )
 
 // guardBase builds a collection with ordinary, pinned, linked and protected
-// notes and an open conflict sibling, and returns the sibling's path and the
+// notes and an open (legacy) conflict sibling, and returns the sibling's path and the
 // revision that wrote it.
 func guardBase(t *testing.T, s *memory.Store) (sibling, rev string) {
 	t.Helper()
@@ -32,7 +32,8 @@ func guardBase(t *testing.T, s *memory.Store) (sibling, rev string) {
 	if _, err := s.Commit(t.Context(), demo, head, []memory.Change{{Op: memory.OpPut, Path: "c.md", Data: []byte(note("c", "C", "one"))}}, memory.Meta{Session: "s1"}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.Commit(t.Context(), demo, head, []memory.Change{{Op: memory.OpPut, Path: "c.md", Data: []byte(note("c", "C", "two"))}}, memory.Meta{Session: "s2"})
+	// Only a merging store writes a conflict sibling: this is a legacy one.
+	res, err := legacyOf(s).Commit(t.Context(), demo, head, []memory.Change{{Op: memory.OpPut, Path: "c.md", Data: []byte(note("c", "C", "two"))}}, memory.Meta{Session: "s2"})
 	if err != nil || len(res.Siblings) != 1 {
 		t.Fatalf("sibling: %+v %v", res, err)
 	}

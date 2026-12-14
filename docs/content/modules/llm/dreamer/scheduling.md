@@ -54,13 +54,15 @@ gets a directory named after its scope, with `+` between segments:
 - `project+demo/proposals/<id>.json` holds each proposal's body, written
   once.
 
-Every change rewrites `state.json` with a fresh value in one commit. Two
-writers that start from the same state therefore always conflict on it: the
-store keeps the first commit's file and writes the second one's as a
-conflict sibling. The second writer sees the sibling in its commit result,
-removes what its commit left behind and applies its change again to the new
-state, where the checks run again (is a proposal open, is this proposal
-still open). Leftovers of a writer that crashed in between are ignored.
+Every change rewrites `state.json` with a fresh value in one commit. The
+store must be created with `memory.WithRejectStale`, so two writers that
+start from the same state conflict on it: the first commit wins, and the
+second fails with `memory.ErrConflict` and writes nothing. The second
+writer waits a short, growing, jittered time, reads the new state and
+applies its change again, where the checks run again (is a proposal open, is
+this proposal still open). It gives up after 8 tries with `ErrBusy` (which
+also wraps `memory.ErrBusy`). A store that merges instead is reported with
+`ErrInvalidOption` the first time it merges a state commit.
 
 The state collection is an
 ordinary llm/memory collection, so it has history, any backend works for it,

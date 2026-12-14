@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	mrand "math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,20 +24,25 @@ import (
 //
 //   - <dir>/state.json holds everything that changes: each proposal's
 //     status and review, and the evidence cursors. Every change rewrites it,
-//     with a fresh token, in one commit. Two writers that start from the same
-//     state therefore always conflict on it: the store keeps the first and
-//     writes the second as a conflict sibling, which tells the second writer
-//     that it lost. The loser removes what its commit left behind and runs
-//     its change again on the new state, so every check (one open proposal,
-//     a proposal still open when it is accepted or rejected) holds across
-//     Dreamer values and processes.
+//     with a fresh token, in one commit. The store must reject stale writes
+//     ([memory.WithRejectStale]), so of two writers that start from the same
+//     state exactly one commits: the other gets an error wrapping
+//     [memory.ErrConflict], and nothing of its commit is written. The loser
+//     reads the new state and runs its change again, after a short backoff,
+//     so every check (one open proposal, a proposal still open when it is
+//     accepted or rejected) holds across Dreamer values and processes.
 //   - <dir>/proposals/<id>.json holds a proposal's body: what the dream
 //     produced. It is written once, in the commit that adds the proposal to
 //     state.json, and a body that state.json does not list is ignored.
 
-// stateRetries is how often a state change is retried after losing to a
-// concurrent writer.
-const stateRetries = 8
+// stateRetries is how many times a state change is tried when it keeps
+// losing to concurrent writers. The wait between tries grows from
+// retryBase to at most retryMax, with jitter.
+const (
+	stateRetries = 8
+	retryBase    = 2 * time.Millisecond
+	retryMax     = 50 * time.Millisecond
+)
 
 // maxStateBytes is the size at which older decided proposals are dropped
 // from state.json. The proposal that the current change decided is never
@@ -158,12 +164,6 @@ func proposalPath(dir, id string) string { return dir + "/proposals/" + id + ".j
 
 func statePath(dir string) string { return dir + "/state.json" }
 
-// lostRace reports whether a state commit lost to a concurrent writer: its
-// state file was written as a conflict sibling.
-func lostRace(dir string, res *memory.Result) bool {
-	return slices.ContainsFunc(res.Siblings, func(s string) bool { return strings.HasPrefix(s, dir+"/state~") })
-}
-
 // encode marshals v as one line of JSON without HTML escaping.
 func encode(v any) ([]byte, error) {
 	var b bytes.Buffer
@@ -240,94 +240,63 @@ type txn struct {
 }
 
 // update loads scope's state, lets fn change it and commits the change as
-// one state commit. When the commit loses to a concurrent writer, update
-// removes what it left behind and runs fn again on the new state. fn
-// returning a nil txn writes nothing. update returns the state as
+// one state commit. When the commit is rejected because a concurrent writer
+// changed the state first ([memory.ErrConflict]; nothing was written), update
+// waits a little, reads the new state and runs fn again, at most
+// [stateRetries] times, then fails with an error wrapping [memory.ErrBusy].
+// fn returning a nil txn writes nothing. update returns the state as
 // committed.
 func (d *Dreamer) update(ctx context.Context, scope memory.Scope, fn func(st *state) (*txn, error)) (*state, error) {
-	var junk []string // siblings and bodies of lost commits
-	for range stateRetries {
+	for attempt := range stateRetries {
+		if attempt > 0 {
+			if err := sleep(ctx, retryDelay(attempt)); err != nil {
+				return nil, err
+			}
+		}
 		st, err := d.loadState(ctx, scope)
 		if err != nil {
-			return nil, d.clean(ctx, junk, err)
+			return nil, err
 		}
 		tx, err := fn(st)
 		if err != nil || tx == nil {
-			return st, d.clean(ctx, junk, err)
+			return st, err
 		}
 		ch, err := d.stateChanges(st, tx)
 		if err != nil {
-			return nil, d.clean(ctx, junk, err)
-		}
-		writes := map[string]bool{}
-		for _, c := range ch {
-			writes[c.Path] = true
-		}
-		for _, j := range junk {
-			if st.files[j] && !writes[j] {
-				ch = append(ch, memory.Change{Op: memory.OpDelete, Path: j})
-			}
+			return nil, err
 		}
 		res, err := d.store.Commit(ctx, d.state, st.rev, ch, memory.Meta{Author: d.author, Reason: tx.reason, Session: "dreamer"})
-		if err != nil {
-			return nil, d.clean(ctx, junk, fmt.Errorf("dreamer: state: %w", err))
+		switch {
+		case errors.Is(err, memory.ErrConflict):
+			continue
+		case err != nil:
+			return nil, fmt.Errorf("dreamer: state: %w", err)
+		case res.Merged || len(res.Siblings) > 0:
+			return nil, errf(ErrInvalidOption, "the store merged a state commit: create it with memory.WithRejectStale")
 		}
-		if !lostRace(st.dir, res) {
-			st.rev = res.Revision
-			return st, nil
-		}
-		junk = append(junk, res.Siblings...)
-		for _, p := range tx.add {
-			junk = append(junk, proposalPath(st.dir, p.ID))
-		}
+		st.rev = res.Revision
+		return st, nil
 	}
-	return nil, d.clean(ctx, junk, fmt.Errorf("dreamer: state of %s: %w: lost to concurrent writers %d times", scope, memory.ErrBusy, stateRetries))
+	return nil, fmt.Errorf("%w: state of %s: %w: rejected as stale %d times", ErrBusy, scope, memory.ErrBusy, stateRetries)
 }
 
-// clean removes what lost state commits left behind (their conflict
-// siblings, and bodies that the state does not list) and returns err. It is
-// best effort: leftovers are ignored by loadState.
-func (d *Dreamer) clean(ctx context.Context, junk []string, err error) error {
-	if len(junk) == 0 {
-		return err
+// retryDelay is the wait before try number attempt (1 is the first retry):
+// exponential, capped, and randomized between half and all of it.
+func retryDelay(attempt int) time.Duration {
+	d := min(retryBase<<min(attempt, 10), retryMax)
+	return d/2 + mrand.N(d/2+1) //nolint:gosec // jitter, not security
+}
+
+// sleep waits for dur or until ctx ends, and returns ctx's error then.
+func sleep(ctx context.Context, dur time.Duration) error {
+	t := time.NewTimer(dur)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("dreamer: %w", context.Cause(ctx))
+	case <-t.C:
+		return nil
 	}
-	col := d.store.Collection(d.state)
-	snap, serr := col.Snapshot(ctx, "")
-	if serr != nil {
-		return err
-	}
-	have := map[string]bool{}
-	for _, f := range snap.Files {
-		have[f.Path] = true
-	}
-	listed := map[string]bool{}
-	for _, j := range junk {
-		dir, _, _ := strings.Cut(j, "/")
-		if listed[dir] || !have[statePath(dir)] {
-			continue
-		}
-		listed[dir] = true
-		if data, rerr := col.ReadFile(ctx, snap.Revision, statePath(dir)); rerr == nil {
-			var sf stateFile
-			if json.Unmarshal(data, &sf) == nil {
-				for i := range sf.Proposals {
-					listed[proposalPath(dir, sf.Proposals[i].ID)] = true
-				}
-			}
-		}
-	}
-	var ch []memory.Change
-	for _, j := range junk {
-		if have[j] && !listed[j] {
-			ch = append(ch, memory.Change{Op: memory.OpDelete, Path: j})
-			have[j] = false
-		}
-	}
-	if len(ch) > 0 {
-		_, _ = d.store.Commit(context.WithoutCancel(ctx), d.state, snap.Revision, ch,
-			memory.Meta{Author: d.author, Reason: "remove leftovers of a lost state commit", Session: "dreamer"})
-	}
-	return err
 }
 
 func newToken() string {
@@ -348,8 +317,8 @@ func (d *Dreamer) stateChanges(st *state, tx *txn) ([]memory.Change, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Base Absent: a body is always (re)created, also when a lost
-		// commit wrote it and a cleanup removed it since.
+		// Base Absent: the body is new. A rejected commit writes nothing,
+		// so no earlier attempt left one.
 		ch = append(ch, memory.Change{Op: memory.OpPut, Path: proposalPath(st.dir, p.ID), Data: body, Base: memory.Absent})
 		st.proposals = append(st.proposals, p)
 	}
@@ -514,9 +483,17 @@ func checkOps(p *Proposal, ops []int) error {
 	return nil
 }
 
-// Accept merges an open proposal into its collection, the same three-way
-// merge as any session commit, and records the feedback. With f.Ops, only
-// those accepted ops are merged, applied in order to the proposal's base.
+// Accept merges an open proposal into its collection and records the
+// feedback. With f.Ops, only those accepted ops are merged, applied in order
+// to the proposal's base.
+//
+// The merge is a commit onto the proposal's base that the store checks like
+// a git push (the store must use [memory.WithRejectStale]): changes to
+// notes that nobody touched since the base land, even when the collection
+// has moved on, but when a note the proposal changes was changed since the
+// base, nothing is merged. Accept then gives the proposal back to review
+// (open, ready to be rejected, so that the next dream sees the current notes)
+// and returns an error wrapping [ErrStale] and [memory.ErrConflict].
 //
 // Before merging, Accept checks the stored ops against the guardrails
 // again (the current [Guards], the base's and the head's [PolicyFile], and
@@ -532,8 +509,8 @@ func checkOps(p *Proposal, ops []int) error {
 // can be called again to finish.
 //
 // It returns the updated proposal, or an error wrapping [ErrNotFound],
-// [ErrDecided] (not open or merging), [ErrInvalidOption], or the store's
-// error.
+// [ErrDecided] (not open or merging), [ErrInvalidOption], [ErrStale], or the
+// store's error.
 func (d *Dreamer) Accept(ctx context.Context, scope memory.Scope, id string, f Feedback) (*Proposal, error) {
 	if err := d.checkScope(scope); err != nil {
 		return nil, err
@@ -578,7 +555,7 @@ func (d *Dreamer) accept(ctx context.Context, scope memory.Scope, id string, f *
 		if rev, ok, err := d.landed(ctx, p.Scope, mergeKey(p, ops)); err != nil {
 			return nil, err
 		} else if ok {
-			return d.markMerged(ctx, scope, p, rev, nil, nil)
+			return d.markMerged(ctx, scope, p, rev, nil)
 		}
 	default:
 		return nil, fmt.Errorf("%w: %s is %s", ErrDecided, p.ID, p.Status)
@@ -621,10 +598,19 @@ func (d *Dreamer) accept(ctx context.Context, scope memory.Scope, id string, f *
 		Key: key, Session: "dream-" + p.ID, Author: d.author,
 		Reason: cut("dream "+p.ID+": "+summary, 200),
 	})
+	if errors.Is(err, memory.ErrConflict) {
+		// Nothing landed: a note the proposal changes was changed since its
+		// base. Give the proposal back to review, so that it can be closed.
+		err = fmt.Errorf("%w: %s: %w (the proposal is open again)", ErrStale, p.ID, err)
+		if rerr := d.reopen(ctx, scope, id); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("dreamer: merge (the proposal stays merging; accept again to finish): %w", err)
 	}
-	return d.markMerged(ctx, scope, p, res.Revision, res.Siblings, res.Notes)
+	return d.markMerged(ctx, scope, p, res.Revision, res.Notes)
 }
 
 // reopen returns a merging proposal to open, with the decision time cleared.
@@ -672,7 +658,7 @@ func (d *Dreamer) landed(ctx context.Context, scope memory.Scope, key string) (s
 }
 
 // markMerged records that the merge of p landed at revision.
-func (d *Dreamer) markMerged(ctx context.Context, scope memory.Scope, p *Proposal, revision string, siblings, notes []string) (*Proposal, error) {
+func (d *Dreamer) markMerged(ctx context.Context, scope memory.Scope, p *Proposal, revision string, notes []string) (*Proposal, error) {
 	id := p.ID
 	st, err := d.update(ctx, scope, func(st *state) (*txn, error) {
 		q := st.byID(id)
@@ -686,7 +672,6 @@ func (d *Dreamer) markMerged(ctx context.Context, scope memory.Scope, p *Proposa
 		}
 		q.Status = StatusMerged
 		q.Revision = revision
-		q.Siblings = siblings
 		q.MergeNotes = notes
 		q.Decided = d.now().UTC()
 		return &txn{reason: "merged " + id, pin: id}, nil
@@ -694,8 +679,7 @@ func (d *Dreamer) markMerged(ctx context.Context, scope memory.Scope, p *Proposa
 	if err != nil {
 		return nil, err
 	}
-	d.logInfo(ctx, "dreamer: proposal merged", "scope", p.Scope.String(), "proposal", p.ID, "revision", revision,
-		"siblings", len(siblings))
+	d.logInfo(ctx, "dreamer: proposal merged", "scope", p.Scope.String(), "proposal", p.ID, "revision", revision)
 	return st.byID(id), nil
 }
 

@@ -13,8 +13,17 @@ var (
 
 	// ErrBusy means another dream of the collection finished while
 	// [Dreamer.Run] ran (the dream is then discarded, and nothing is
-	// stored), or a state change kept losing to concurrent writers.
+	// stored), or a state change was rejected as stale too many times in a
+	// row after reading the state again (the error also wraps
+	// [memory.ErrBusy]).
 	ErrBusy = errors.New("dreamer: the collection is busy")
+
+	// ErrStale means [Dreamer.Accept] could not merge a proposal because a
+	// note it changes was changed since the proposal's base. The store
+	// rejected the merge ([memory.ErrConflict]), nothing landed and the
+	// proposal is open again: reject it, and the next dream starts from the
+	// current notes.
+	ErrStale = errors.New("dreamer: the proposal is stale")
 
 	// ErrBudget means the budget ran out. Backends return it, with the
 	// output so far, to end a dream early; [Dreamer.Run] keeps that output

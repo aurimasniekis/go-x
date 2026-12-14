@@ -16,7 +16,7 @@ A dream never writes to the collection directly. It stores a `Proposal`:
 | `Spend`, `BudgetExhausted` | what it cost; whether the budget ran out |
 | `Evidence` | the evidence the dream saw, as short excerpts |
 | `Feedback` | the review so far (each text cut to 4 KiB) |
-| `Revision`, `Siblings`, `MergeNotes` | what the merge produced: the revision, conflict siblings, the store's remarks |
+| `Revision`, `MergeNotes` | what the merge produced: the revision and the store's remarks (`Siblings` is deprecated and always empty: nothing is merged into siblings any more) |
 | `Notes` | what was dropped to keep the stored proposal small |
 
 `d.Changes(ctx, p)` returns the changeset an accept would commit, against
@@ -48,10 +48,13 @@ d.Comment(ctx, scope, p.ID, dreamer.Feedback{Author: "bob", Text: "Prefer one no
 ```
 
 - `Accept` checks the stored ops against the [guardrails](guardrails.md)
-  again, then commits the changes from the proposal's base revision. This
-  is the same three-way merge as any llm/memory session commit, so edits
-  made to the collection during review merge cleanly, or end as conflict
-  siblings (listed in `Siblings`) that the next dream folds.
+  again, then commits the changes from the proposal's base revision. The
+  store checks the commit like a git push (`memory.WithRejectStale`):
+  edits made to other notes during review do not matter, but when a note
+  the proposal changes was changed since its base, nothing is merged.
+  `Accept` then puts the proposal back to `open` and returns an error
+  wrapping `ErrStale` (and `memory.ErrConflict`): `Reject` it, and the
+  next dream works from the current notes.
 - `Accept` first marks the proposal `merging`, then commits, then marks it
   `merged`. The commit is idempotent: if `Accept` fails after the mark,
   the proposal stays `merging` and calling `Accept` again finishes it.

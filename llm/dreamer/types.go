@@ -33,7 +33,8 @@ const (
 // Ref is a citation that justifies an [Op] or a [Finding]: the ID of an
 // [Evidence] item, "memory:<path>" for a note, "feedback:<id>" for a
 // reviewer's [FeedbackRecord] or "revision:<hash>" for the revision whose
-// merge wrote an open conflict sibling. Only IDs given to the dream are valid;
+// merge wrote an open conflict sibling (legacy: stores that reject stale
+// writes write none). Only IDs given to the dream are valid;
 // an op citing anything else is rejected as fabricated.
 type Ref struct {
 	// ID is the cited item.
@@ -229,9 +230,11 @@ type Proposal struct {
 	MergeOps []int `json:"merge_ops,omitempty"`
 	// Revision is the collection revision a merge produced.
 	Revision string `json:"revision,omitempty"`
-	// Siblings are the conflict siblings the merge wrote, where the
-	// collection had changed the same lines during review; the next dream
-	// folds them.
+	// Siblings are the conflict siblings a merge wrote.
+	//
+	// Deprecated: always empty for merges made by this version, which needs
+	// a store with [memory.WithRejectStale] and never merges. It is kept so
+	// that proposals stored by earlier versions still decode.
 	Siblings []string `json:"siblings,omitempty"`
 	// MergeNotes are the store's remarks on the merge.
 	MergeNotes []string `json:"merge_notes,omitempty"`

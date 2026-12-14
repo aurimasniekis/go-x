@@ -14,12 +14,12 @@ github.com/aurimasniekis/go-x/hostexec v0.2.0 h1:kktRW38Q6QwabPBJ1yqg7NcL5V0cehC
 github.com/aurimasniekis/go-x/hostexec v0.2.0/go.mod h1:k9N8Q6phPhxTJNTzPv3wjKOgLCI13BkYbfvNNY9H/8A=
 github.com/aurimasniekis/go-x/llm/core v0.1.0 h1:fEmdgyMLmIRezX9fwLYHmBqjCx7E3215TeLlUGwQt8s=
 github.com/aurimasniekis/go-x/llm/core v0.1.0/go.mod h1:sb9ZCaQA5YioGxP96XjORY/Q10Ff2QPaGRYmhPMgI2s=
-github.com/aurimasniekis/go-x/llm/memory v0.1.0 h1:2T1/aGnWH4YeZP4OIFBQyNt9JWYsLeBL7eH9wzp8b7w=
-github.com/aurimasniekis/go-x/llm/memory v0.1.0/go.mod h1:SJYA/n7z3brT7fzB8wh4u7fqTqX8cT6APZYfd+b/2fM=
+github.com/aurimasniekis/go-x/llm/memory v0.2.0 h1:U5JPEUwaHXtJAWa7zO0esyqJRUk5F7nXki5GJtjkdRw=
+github.com/aurimasniekis/go-x/llm/memory v0.2.0/go.mod h1:iNK4wkm+IFJu43nzRnayARgjEXmtgrQRTI9+VfPwfhs=
 github.com/aurimasniekis/go-x/netpolicy v0.2.0 h1:9npQ+9JRzyoF14jBy3WeTOgXpdxDiW6AyI8xNF9AP9Y=
 github.com/aurimasniekis/go-x/netpolicy v0.2.0/go.mod h1:GqTbzpAyH9jo40/zq/zaNXsImupyd6PynxbPNhbqMW8=
-github.com/aurimasniekis/go-x/objstore v0.1.0 h1:rjoBXOV6mM3nDBlHpLMl3l4TWE2wjOlf29zKxXKOIOA=
-github.com/aurimasniekis/go-x/objstore v0.1.0/go.mod h1:XrmZUDNl49+bPv6FqCZ9xSwHMDZXTcfr/4+6tKoz9tc=
+github.com/aurimasniekis/go-x/objstore v0.1.1 h1:L4/HCFtvX6SmtOwwena1R9BesxPY5KLo7x6srFtwwNY=
+github.com/aurimasniekis/go-x/objstore v0.1.1/go.mod h1:XrmZUDNl49+bPv6FqCZ9xSwHMDZXTcfr/4+6tKoz9tc=
 github.com/aurimasniekis/go-x/redact v0.1.2 h1:RnD/zMG/UAydZsklKtpmPMtygoQGC4uwlxteYc8WuPc=
 github.com/aurimasniekis/go-x/redact v0.1.2/go.mod h1:UaQLXUvq9VxHb1XLLJoeP30UuUb/PVs+s/rrIaRz+yM=
 github.com/aurimasniekis/go-x/s3 v0.1.0 h1:wRcAxc6ezVGzBYlZBG7XYo4SK+Bus/S3n0nMv/SPrX8=

@@ -29,7 +29,7 @@ llm/router. Each request carries:
 - the full text of the notes most related to the evidence chunk, within
   `Budget.NoteBytes`: first open conflicts and expired notes, then pinned
   notes, then notes sharing the most words with the chunk;
-- open conflict siblings, expired notes and recent reviewer feedback;
+- open legacy conflict siblings (none are written any more), expired notes and recent reviewer feedback;
 - one chunk of evidence (`Budget.ChunkBytes`), in delimited blocks with
   IDs.
 

@@ -39,9 +39,10 @@
 // evidence excerpts. Proposals wait for review by default; [Plan.AutoMerge]
 // merges a proposal at once when every op passed. Reviewers call
 // [Dreamer.Accept] (optionally for some ops only), [Dreamer.Reject] or
-// [Dreamer.Comment]. Accepting is an ordinary three-way merge
-// ([memory.Store.Commit]), so the collection moving on during review is
-// harmless. Feedback is stored with the proposal and shown to later dreams of
+// [Dreamer.Comment]. Accepting is a commit onto the proposal's base that the
+// store checks like a git push: notes that nobody touched since land even
+// when the collection moved on during review, and when a note the proposal
+// changes was changed, nothing is merged and Accept returns [ErrStale]. Feedback is stored with the proposal and shown to later dreams of
 // the collection, which may cite it.
 //
 // Proposals, feedback and evidence cursors live in a state collection of the
@@ -55,6 +56,18 @@
 // open at a time ([ErrDreamOpen]). [Budget] bounds the evidence, the model
 // requests, the agent turns and the cost; cost control beyond it is the
 // caller's.
+//
+// # Strict store
+//
+// Dreamer needs a store created with [memory.WithRejectStale]. Its state
+// changes, and the merge of an accepted proposal, then lose to a concurrent
+// writer with [memory.ErrConflict] instead of being merged into conflict
+// siblings. A state change is read again and redone after a short backoff,
+// a bounded number of times ([ErrBusy] after that); Accept returns the
+// proposal to review with [ErrStale]. Conflict siblings written by earlier
+// stores are still shown to dreams ([Input.Conflicts]) and can be folded, but
+// nothing here writes new ones. A store that merges is detected when it
+// does, with [ErrInvalidOption].
 //
 // # Concurrency
 //
