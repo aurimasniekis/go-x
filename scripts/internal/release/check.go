@@ -25,7 +25,7 @@ var ErrCheckFailed = errors.New("release check failed")
 type CheckOptions struct {
 	Module string
 	// Version is the version to release (X.Y.Z or vX.Y.Z). Empty means the
-	// version in .release-please-manifest.json, as on a release PR branch.
+	// version in .release-please-manifest.json, as on the combined release PR branch.
 	Version string
 	// SkipClean skips the clean-tree check (for local dry runs).
 	SkipClean bool
