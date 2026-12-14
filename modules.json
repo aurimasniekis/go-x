@@ -233,6 +233,11 @@
       "description": "OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming."
     },
     {
+      "name": "llm/providers",
+      "tier": "foundation",
+      "description": "Named presets and serialisable config that open any supported LLM provider as one core.Provider: OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, xAI, Ollama, vLLM, LM Studio and the Jev decision client."
+    },
+    {
       "name": "llm/router",
       "tier": "foundation",
       "description": "Route LLM requests across providers: retry with backoff, safe failover that never replays an ambiguous attempt, capability filtering, health and cooldowns, a limiter and an explaining Decision."

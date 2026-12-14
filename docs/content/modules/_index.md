@@ -53,6 +53,7 @@ Import the ones you need and pin each independently.
 | [llm/jev](llm/jev/_index.md) | foundation | Typed client for Jev, TypeSafe AI's System One decision model: state plus Choice, Score and Noul questions in, probabilities, choice, score and confidence out; with a fake server. |
 | [llm/openaichat](llm/openaichat/_index.md) | foundation | OpenAI Chat Completions adapter for llm/core with dialects for OpenAI, DeepSeek, OpenRouter, xAI, Ollama, vLLM and LM Studio. |
 | [llm/openairesponses](llm/openairesponses/_index.md) | foundation | OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming. |
+| [llm/providers](llm/providers/_index.md) | foundation | Named presets and serialisable config that open any supported LLM provider as one core.Provider: OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, xAI, Ollama, vLLM, LM Studio and the Jev decision client. |
 | [llm/router](llm/router/_index.md) | foundation | Route LLM requests across providers: retry with backoff, safe failover that never replays an ambiguous attempt, capability filtering, health and cooldowns, a limiter and an explaining Decision. |
 | [logger](logger/_index.md) | foundation | slog setup for services: level and format parsing, correlation attributes carried in context, service identity, optional ECS keys. |
 | [mcpbridge](mcpbridge/_index.md) | feature | Serve an MCP Go SDK server in process, one JSON-RPC message at a time: in-process (sdk) MCP servers for claude/headless. |
