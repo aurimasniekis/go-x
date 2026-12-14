@@ -11,7 +11,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/backoff"
 	"github.com/aurimasniekis/go-x/clock"
-	"github.com/aurimasniekis/go-x/telegram"
+	"github.com/aurimasniekis/go-x/telegram" //nolint:staticcheck // the module's own subpackages stay on it until telegram/bot replaces it
 )
 
 // MaxRetries is how often one message is retried at most, whatever the

@@ -1,5 +1,9 @@
 # telegram
 
+> **Deprecated:** this module moved to `github.com/aurimasniekis/go-x/telegram/bot`.
+> It gets no further updates; use `telegram/bot` for new code. `telegram/bot`
+> is not released yet and will replace this module in a later release.
+
 [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/telegram.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram)
 
 A minimal client for the [Telegram Bot API](https://core.telegram.org/bots/api):

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aurimasniekis/go-x/telegram"
+	"github.com/aurimasniekis/go-x/telegram" //nolint:staticcheck // telegram is deprecated; tgmarkdown moves to telegram/bot in the follow-up move PR
 	"github.com/aurimasniekis/go-x/tgmarkdown"
 )
 

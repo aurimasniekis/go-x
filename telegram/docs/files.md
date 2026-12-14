@@ -4,6 +4,9 @@ weight: 40
 summary: "Download files users send with GetFile and Download, size limits, and what a self-hosted Bot API server changes."
 ---
 
+> **Deprecated:** this module moved to `github.com/aurimasniekis/go-x/telegram/bot`;
+> it gets no further updates. `telegram/bot` is not released yet.
+
 Messages carry file IDs (`Document.FileID`, `Voice.FileID`, the largest
 `PhotoSize` in `Message.Photo`, ...). Downloading takes two steps:
 

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aurimasniekis/go-x/telegram"
+	"github.com/aurimasniekis/go-x/telegram" //nolint:staticcheck // telegram is deprecated; tgmarkdown moves to telegram/bot in the follow-up move PR
 )
 
 // The hostile-input tests check by default that every input renders validly, with no timing comparison: by time

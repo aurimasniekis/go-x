@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aurimasniekis/go-x/telegram"
+	"github.com/aurimasniekis/go-x/telegram" //nolint:staticcheck // the module's own subpackages stay on it until telegram/bot replaces it
 	"github.com/aurimasniekis/go-x/telegram/telegramtest"
 )
 

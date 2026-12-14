@@ -2,6 +2,10 @@
 // edit messages, upload files, answer inline keyboard taps, receive updates by long
 // polling or webhook, and download files.
 //
+// Deprecated: moved to github.com/aurimasniekis/go-x/telegram/bot; this module
+// gets no further updates. Existing code keeps compiling against this module,
+// but new work should use telegram/bot.
+//
 // Create a Client with New and a bot token; WithBaseURL points it at a
 // self-hosted Bot API server or a test server, WithHTTPClient supplies the
 // HTTP client. The typed methods cover what most bots need (GetMe,

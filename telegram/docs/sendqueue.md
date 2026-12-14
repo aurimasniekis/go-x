@@ -4,6 +4,9 @@ weight: 70
 summary: "Send through telegram/sendqueue to stay inside Telegram's flood control: priorities, coalescing, 429 pauses, blocked chats, bounds, multi-call sends and testing with a fake clock."
 ---
 
+> **Deprecated:** this module moved to `github.com/aurimasniekis/go-x/telegram/bot`;
+> it gets no further updates. `telegram/bot` is not released yet.
+
 Telegram limits a bot to about 30 messages a second overall, about one a
 second per private chat (with short bursts) and 20 a minute per group. A bot
 that ignores this gets 429 answers and, if it keeps going, longer and longer
