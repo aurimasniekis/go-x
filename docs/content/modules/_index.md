@@ -75,7 +75,7 @@ Import the ones you need and pin each independently.
 | [sqlmigrate](sqlmigrate/_index.md) | feature | Forward-only SQL schema migrations for any database/sql driver: embedded files or Go functions, one transaction each, checksums, and refusal of unknown, out-of-order or too-new versions. |
 | [sse](sse/_index.md) | foundation | Server-Sent Events for net/http: framed events with ids, comments, heartbeats, Last-Event-ID resume parsing and an authorization guard. |
 | [sshkey](sshkey/_index.md) | feature | SSH key material for git automation: Ed25519 key generation, known_hosts parsing, a signing-only ephemeral ssh-agent and a git-over-SSH test server. |
-| [telegram](telegram/_index.md) | foundation | Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification. |
+| [telegram/bot](telegram/bot/_index.md) | foundation | Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification. |
 | [term/recording](term/recording/_index.md) | feature | Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast. |
 | [tgmarkdown](tgmarkdown/_index.md) | feature | Safe Markdown to Telegram message entities: GFM parsed into a small AST, UTF-16 entity offsets, block-aware splitting, a link allowlist, hostile-input caps and entities back to Markdown. |
 | [ulid](ulid/_index.md) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |
