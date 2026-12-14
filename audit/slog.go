@@ -93,14 +93,6 @@ func NewSlogSink(logger *slog.Logger, opts ...SlogOption) *SlogSink {
 	return s
 }
 
-// WriteTx is [SlogSink.Write]; a log record has no transaction, so q is
-// ignored and may be nil, and the record is not undone when the caller's
-// transaction rolls back. It exists so a [Tee] of a log sink and a SQL sink
-// can write in a transaction.
-func (s *SlogSink) WriteTx(ctx context.Context, _ Querier, e Event) error {
-	return s.Write(ctx, e)
-}
-
 // Write writes e as one record and returns the handler's error, wrapped.
 func (s *SlogSink) Write(ctx context.Context, e Event) error {
 	if s == nil || s.handler == nil {

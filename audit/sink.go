@@ -122,7 +122,9 @@ func (m *MemorySink) Write(_ context.Context, e Event) error {
 }
 
 // WriteTx is [MemorySink.Write]; the memory sink has no transaction, so q is
-// ignored and may be nil. It returns nil.
+// ignored and may be nil. It returns nil. The event is recorded at once and is
+// not removed when the caller's transaction rolls back; the method exists for
+// tests.
 func (m *MemorySink) WriteTx(ctx context.Context, _ Querier, e Event) error {
 	return m.Write(ctx, e)
 }

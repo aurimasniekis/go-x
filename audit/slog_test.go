@@ -135,16 +135,34 @@ func TestSlogSinkConformance(t *testing.T) {
 	}
 }
 
-func TestSlogSinkWriteTx(t *testing.T) {
+func TestSlogSinkRecordTxUnsupported(t *testing.T) {
 	t.Parallel()
 	buf := &lockedBuffer{}
 	sink := audit.NewSlogSink(slog.New(slog.NewJSONHandler(buf, nil)))
-	if err := audit.New(sink).RecordTx(t.Context(), nil, audit.Event{Action: "a.b", Actor: audit.Actor{Kind: "user", Via: "oauth", Run: "r", Channel: "c"}}); err != nil {
-		t.Fatal(err)
+	ev := audit.Event{Action: "a.b"}
+	cases := []struct {
+		name string
+		do   func() error
+	}{
+		{"recorder", func() error { return audit.New(sink).RecordTx(t.Context(), nil, ev) }},
+		{"tee", func() error {
+			ts, ok := audit.Tee(sink, &audit.MemorySink{}).(audit.TxSink)
+			if !ok {
+				return errors.New("tee is not a TxSink")
+			}
+			return ts.WriteTx(t.Context(), nil, ev)
+		}},
 	}
-	l := buf.lines()
-	if len(l) != 1 || !strings.Contains(l[0], `"actor":{"kind":"user","via":"oauth","run":"r","channel":"c"}`) {
-		t.Errorf("lines = %q", l)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if err := c.do(); !errors.Is(err, audit.ErrTxUnsupported) {
+				t.Errorf("err = %v, want ErrTxUnsupported", err)
+			}
+		})
+	}
+	if l := buf.lines(); len(l) != 0 {
+		t.Errorf("lines = %q, want none", l)
 	}
 }
 

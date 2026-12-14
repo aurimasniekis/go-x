@@ -143,9 +143,13 @@ return tx.Commit()
   `WriteTx`. If the sink has no `WriteTx` it returns `ErrTxUnsupported`; it
   never falls back to a write outside the transaction.
 - A sink never begins, commits or rolls back on `q` and does not keep it.
-- `MemorySink` and `SlogSink` implement `WriteTx` and ignore `q` (a nil `q` is
-  fine); a log record is not undone by a rollback. `Tee` supports it when
-  every sink does, and writes nothing otherwise.
+- `MemorySink` implements `WriteTx` for tests and ignores `q` (a nil `q` is
+  fine); it records the event at once and a rollback does not remove it.
+- `SlogSink` has no `WriteTx`: a log line cannot be undone, so one written for
+  a transaction that rolls back would describe something that never happened.
+  `RecordTx` with it returns `ErrTxUnsupported`, and so does a `Tee` that
+  contains it. Log after commit with `Record` instead.
+- `Tee` supports `WriteTx` when every sink does, and writes nothing otherwise.
 - `audittest.Run` runs transactional cases for any sink that implements
   `TxSink`, using a fake `Querier`: a sink that ignores `q` must store the
   event, and one that uses `q` must return its errors. Prove real atomicity

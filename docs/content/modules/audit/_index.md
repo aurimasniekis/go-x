@@ -71,7 +71,8 @@ empty), the actor and metadata from the context, and writes:
 - **Transactions**: `Recorder.RecordTx(ctx, q, e)` writes in the caller's SQL
   transaction through a `TxSink` (`WriteTx(ctx, q Querier, e)`), so the
   event commits or rolls back with the change. A sink without `WriteTx`
-  gives `ErrTxUnsupported`. `MemorySink`, `SlogSink` and `Tee` support it.
+  gives `ErrTxUnsupported`, as does `SlogSink`: a log line cannot be rolled back.
+  `MemorySink` (for tests, recorded at once) and `Tee` of such sinks support it.
 - **Own storage**: implement `Sink` (and `TxSink` for SQL) and check it
   with `audittest.Run`, or use `Prepare` and store the event yourself.
 - **slog**: one record per event, at its time, written whatever the

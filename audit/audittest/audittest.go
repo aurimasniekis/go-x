@@ -266,6 +266,10 @@ func (f *fakeQuerier) QueryRowContext(context.Context, string, ...any) *sql.Row 
 	return nil
 }
 
+// testTx writes through WriteTx with a fake Querier. It does not roll
+// anything back: real atomicity is for the sink author to prove against a
+// database.
+//
 // testTx writes through WriteTx with a fake Querier. A sink without SQL
 // ignores the querier and must then store the event; a SQL sink must use
 // the querier it is given (the case cannot read back through a fake).
