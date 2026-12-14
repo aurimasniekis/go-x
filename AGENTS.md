@@ -103,6 +103,12 @@ do not weaken the check, skip it, or add `//nolint` without a reason.
   modules; foundation modules use the standard library only.
 - **Siblings:** require released versions only. Release the sibling first,
   then `make bump-sibling`.
+- **Retiring a module:** remove it from `modules.json` (and its directory) only
+  with the operator's approval, after its last release is deprecated. A
+  module that still imports it keeps working while its `go.mod` requires the
+  retired module at a tagged version: `make structure` treats that as an
+  ordinary external dependency, and the release and bump tooling ignore it.
+  Move the importers to the replacement, then drop the requirement.
 
 ### API design
 

@@ -18,6 +18,9 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
+
 	"github.com/aurimasniekis/go-x/scripts/internal/repo"
 )
 
@@ -127,7 +130,11 @@ func (c *checker) checkModuleFiles(context.Context) error {
 		for _, req := range f.Require {
 			sib, ok := c.m.SiblingOf(req.Mod.Path)
 			if ok {
-				c.addEdge(dir, sib)
+				// A retired module (no longer listed) is an ordinary
+				// external dependency, not a node in the module graph.
+				if _, listed := c.m.Module(sib); listed {
+					c.addEdge(dir, sib)
+				}
 				continue
 			}
 			if mod.Tier == repo.Foundation {
@@ -213,6 +220,9 @@ func (c *checker) checkImport(mod repo.Module, file, importPath string) {
 	}
 	other, known := c.m.Module(sib)
 	if !known {
+		if c.requiresTagged(mod.Name, importPath) {
+			return // retired module consumed as an external dependency
+		}
 		c.addf("%s/%s: imports %s, which is not a module listed in %s", mod.Name, file, importPath, repo.ManifestFile)
 		return
 	}
@@ -223,6 +233,25 @@ func (c *checker) checkImport(mod repo.Module, file, importPath string) {
 	case mod.Tier == repo.Feature && other.Tier == repo.Feature && !slices.Contains(mod.Allow, sib):
 		c.addf("%s/%s: feature module imports feature module %s without an allowance (add %q to its \"allow\" list in %s and justify it in the PR)", mod.Name, file, sib, sib, repo.ManifestFile)
 	}
+}
+
+// requiresTagged reports whether the go.mod of the module in dir requires the
+// module providing importPath at a tagged (non-pseudo) version. It is how a
+// retired go-x module, one removed from the manifest, is still accepted as
+// an import: it is then just a released external dependency.
+func (c *checker) requiresTagged(dir, importPath string) bool {
+	f, err := repo.ReadModFile(filepath.Join(c.root, dir))
+	if err != nil {
+		return false
+	}
+	for _, req := range f.Require {
+		p := req.Mod.Path
+		if (importPath == p || strings.HasPrefix(importPath, p+"/")) &&
+			semver.IsValid(req.Mod.Version) && !module.IsPseudoVersion(req.Mod.Version) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkCycles reports every dependency cycle between library modules.

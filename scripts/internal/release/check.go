@@ -186,8 +186,8 @@ func checkRequires(ctx context.Context, root string, m *repo.Manifest, name stri
 	}
 	for _, req := range f.Require {
 		sib, ok := m.SiblingOf(req.Mod.Path)
-		if !ok {
-			continue
+		if _, listed := m.Module(sib); !ok || !listed {
+			continue // not a go-x module, or a retired one: an external dependency
 		}
 		v := req.Mod.Version
 		if module.IsPseudoVersion(v) {

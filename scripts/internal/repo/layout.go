@@ -129,7 +129,9 @@ func SiblingRequires(root string, m *Manifest) (map[string][]string, error) {
 			return nil, fmt.Errorf("module %s: %w", mod.Name, err)
 		}
 		for _, req := range f.Require {
-			if name, ok := m.SiblingOf(req.Mod.Path); ok && name != mod.Name {
+			// Unlisted (retired) go-x modules are external dependencies.
+			name, ok := m.SiblingOf(req.Mod.Path)
+			if _, listed := m.Module(name); ok && listed && name != mod.Name {
 				deps[mod.Name] = append(deps[mod.Name], name)
 			}
 		}
