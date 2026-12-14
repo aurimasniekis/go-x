@@ -81,7 +81,8 @@ notes/release~ses-42.md   # the commit's version, "conflict: notes/release.md"
 A commit reads the head, merges in memory, writes the new snapshot and
 revision, and swaps the head from the version it read to the new one. If
 another commit won the race (`ErrHeadMoved`), it waits a random time (up to
-2 ms after the first loss, doubling to at most 512 ms, and returning early
+2 ms after the first loss, doubling to at most 512 ms, or up to twice the
+time one attempt took when that is longer, at most 2 s; it returns early
 with the context's error) and merges again onto the new head. File merges
 from earlier attempts are reused when the head's version of the file has
 not changed. After `WithRetries` retries (default 16) it gives up with

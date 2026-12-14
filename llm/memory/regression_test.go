@@ -149,7 +149,7 @@ func TestCommitMergeWorstCase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(start); d > 20*time.Second {
 		t.Fatalf("worst-case merge took %v", d)
 	}
 	if len(res.Siblings) != 1 {

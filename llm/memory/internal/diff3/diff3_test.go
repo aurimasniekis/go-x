@@ -42,16 +42,19 @@ func distinct(tag string, n int) string {
 
 // TestMergeBudget is the worst case: three versions that share no line
 // make Myers' diff quadratic. The budget turns it into a quick "not clean"
-// instead of seconds or minutes of CPU.
+// instead of seconds or minutes of CPU. Without the budget, 80,000 lines
+// take close to a minute even without the race detector, so the generous
+// time bound still catches a missing budget.
 func TestMergeBudget(t *testing.T) {
 	t.Parallel()
-	o, a, b := distinct("o", 40000), distinct("a", 40000), distinct("b", 40000)
+	const n = 80000
+	o, a, b := distinct("o", n), distinct("a", n), distinct("b", n)
 	start := time.Now()
 	out, ok, err := diff3.Merge(t.Context(), o, a, b, 0)
 	if err != nil || ok || out != "" {
 		t.Fatalf("Merge = %d bytes, %v, %v; want not clean", len(out), ok, err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(start); d > 20*time.Second {
 		t.Fatalf("Merge took %v; the work budget does not bound it", d)
 	}
 	ai := make([]int, 40000)

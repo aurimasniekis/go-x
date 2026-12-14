@@ -391,7 +391,8 @@ func (s *Store) scan(p string, data []byte) ([]byte, error) {
 // always go through.
 //
 // Losing the race to another commit makes Commit wait a random time (up to
-// 2ms after the first loss, doubling up to 512ms) and merge again, at most
+// 2ms after the first loss, doubling up to 512ms, or up to twice the time
+// an attempt took when that is longer, at most 2s) and merge again, at most
 // [WithRetries] times.
 //
 // Errors wrap [ErrInvalidScope], [ErrForbiddenPath], [ErrInvalidContent],
@@ -434,13 +435,16 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 		return nil, err
 	}
 	memo := map[string]memoEntry{}
+	var took time.Duration
 	for attempt := 0; attempt <= s.retries; attempt++ {
 		if attempt > 0 {
-			if err := sleepCtx(ctx, retryDelay(attempt)); err != nil {
+			if err := sleepCtx(ctx, retryDelay(attempt, took)); err != nil {
 				return nil, err
 			}
 		}
+		start := time.Now()
 		r, err := s.tryCommit(ctx, scope, base, baseFiles, prep, m, res, memo)
+		took = time.Since(start)
 		if errors.Is(err, ErrHeadMoved) {
 			if s.log != nil {
 				s.log.DebugContext(ctx, "memory: head moved, merging again", "scope", scope.String(), "attempt", attempt+1)
@@ -456,9 +460,12 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 }
 
 // retryDelay is the wait before retry attempt n (1-based): a random time up
-// to a window that doubles from 2ms to 512ms ("full jitter").
-func retryDelay(n int) time.Duration {
+// to a window that doubles from 2ms to 512ms, or twice the last attempt's
+// duration when that is longer (at most 2s), so that slow backends spread
+// their contenders out as much as fast ones ("full jitter").
+func retryDelay(n int, took time.Duration) time.Duration {
 	window := int64(2*time.Millisecond) << min(n-1, 8)
+	window = min(max(window, 2*int64(took)), int64(2*time.Second))
 	return time.Duration(rand.Int64N(window) + 1) //nolint:gosec // G404: jitter, not security
 }
 
