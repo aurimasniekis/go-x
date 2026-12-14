@@ -169,6 +169,11 @@
       "description": "Earliest-deadline scheduler loop: one timer for several named deadlines, woken early by a coalescing kick, with backoff after failed rounds."
     },
     {
+      "name": "deepgram",
+      "tier": "feature",
+      "description": "Deepgram provider for speech: live WebSocket recognition (Nova) with interim and final transcripts, and batch transcription."
+    },
+    {
       "name": "elevenlabs",
       "tier": "feature",
       "description": "ElevenLabs provider for speech: streaming v3/v4 and Flash text to speech with alignment, Scribe realtime recognition, batch synthesis and transcription."

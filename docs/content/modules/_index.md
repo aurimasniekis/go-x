@@ -39,6 +39,7 @@ Import the ones you need and pin each independently.
 | [config](config/_index.md) | feature | Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources. |
 | [cron](cron/_index.md) | foundation | Cron and interval schedules in an IANA zone: parse five-field specs, preview upcoming runs and apply missed-run policies across DST. |
 | [deadline](deadline/_index.md) | foundation | Earliest-deadline scheduler loop: one timer for several named deadlines, woken early by a coalescing kick, with backoff after failed rounds. |
+| [deepgram](deepgram/_index.md) | feature | Deepgram provider for speech: live WebSocket recognition (Nova) with interim and final transcripts, and batch transcription. |
 | [elevenlabs](elevenlabs/_index.md) | feature | ElevenLabs provider for speech: streaming v3/v4 and Flash text to speech with alignment, Scribe realtime recognition, batch synthesis and transcription. |
 | [fsguard](fsguard/_index.md) | foundation | Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes. |
 | [gitexec](gitexec/_index.md) | foundation | Run the git CLI safely in repositories an untrusted agent can write to: scrubbed environment, no hooks, guarded configuration, graceful kill, bundles and worktrees. |

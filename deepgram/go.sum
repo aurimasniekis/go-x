@@ -1,0 +1,10 @@
+github.com/aurimasniekis/go-x/audio v0.1.0 h1:jQiy+NRZL2WleN5/eMgo8iQ9DKb8Xaa2YALRnnoz3o4=
+github.com/aurimasniekis/go-x/audio v0.1.0/go.mod h1:s7zaq/4SO8xs+SkzjEy3Vaxt6chO5U3D2KVAlHK37ng=
+github.com/aurimasniekis/go-x/backoff v0.1.0 h1:6Be63DZzgxZfs9Dm6SOO4cZPsk68xzN035q6qUXyqx8=
+github.com/aurimasniekis/go-x/backoff v0.1.0/go.mod h1:pN8cPaAjmcUgV96HxFhB/tXgDGfi00NQ2KQbvHKs18c=
+github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=
+github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
+github.com/aurimasniekis/go-x/speech v0.1.0 h1:856jhYh+3Ucey31PxY8LzCS0l1meaiJA7xq4yOdIQSs=
+github.com/aurimasniekis/go-x/speech v0.1.0/go.mod h1:Nl7kQL3IFDmxg8DtaX2u9yWQQ0MA6/5PWaeKX8Q30Xc=
+github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
+github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
