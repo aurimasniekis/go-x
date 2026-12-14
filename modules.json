@@ -268,6 +268,14 @@
       "description": "Blob store interface with local-disk and S3 backends: checksum-verified puts, seekable objects, copy and migrate between backends, and content-addressed storage with deduplication and GC."
     },
     {
+      "name": "outbox",
+      "tier": "feature",
+      "description": "Transactional outbox: enqueue messages inside the caller's SQL transaction and relay them through a Publisher with backoff, dead-lettering, kick wake-ups and lag status.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "pubsub",
       "tier": "foundation",
       "description": "In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking."
