@@ -85,6 +85,79 @@ token: malformed token: length 13, want 51
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/token#example-Format.Check)
 
+## Manager.IssuePurpose
+
+This example issues a secretless purpose token and looks it up later. The record has no raw value and no digest, so it can never authenticate.
+
+```go
+ctx := context.Background()
+m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+rec, err := m.IssuePurpose(ctx, token.IssueInput[Scope]{
+    OwnerID: "user-1",
+    Purpose: "email-verify",
+    TTL:     time.Hour,
+})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+got, err := m.FindPurpose(ctx, "user-1", "email-verify")
+fmt.Println(got.ID == rec.ID, got.Hint == "", err)
+
+_, err = m.FindPurpose(ctx, "user-2", "email-verify")
+fmt.Println(errors.Is(err, token.ErrNotFound))
+```
+
+Output:
+
+```text
+true true <nil>
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/token#example-Manager.IssuePurpose)
+
+## Manager.IssueTx
+
+This example issues and revokes tokens through the Tx methods. Here the querier is nil because the memory store has no transaction; with an SQL store pass the caller's \*sql.Tx, and the token commits or rolls back with it.
+
+```go
+ctx := context.Background()
+m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+_, rec, err := m.IssueTx(ctx, nil, token.IssueInput[Scope]{OwnerID: "user-1"})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println(m.RevokeTx(ctx, nil, rec.ID))
+got, _ := m.Get(ctx, rec.ID)
+fmt.Println(got.Revoked())
+
+// A store without token.TxStore is refused, not written without the transaction.
+plain := struct{ token.Store[Scope] }{token.NewMemoryStore[Scope]()}
+m2, _ := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](plain))
+_, _, err = m2.IssueTx(ctx, nil, token.IssueInput[Scope]{OwnerID: "user-1"})
+fmt.Println(err)
+```
+
+Output:
+
+```text
+<nil>
+true
+token: store does not support transactions
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/token#example-Manager.IssueTx)
+
 ## Manager.Revoke
 
 A child token is issued under a parent: it inherits the owner and source restrictions, cannot outlive the parent, and is revoked with it.

@@ -41,6 +41,7 @@ func Run[S any](t *testing.T, newStore func(t *testing.T) token.Store[S], scope 
 		{"RevokeCascade", s.revokeCascade},
 		{"RevokeAgain", s.revokeAgain},
 		{"List", s.list},
+		{"Secretless", s.secretless},
 		{"ListCopies", s.listCopies},
 		{"Concurrent", s.concurrent},
 		{"Canceled", s.canceled},
@@ -63,6 +64,7 @@ func (s suite[S]) record(i int, owner, parent string) token.Record[S] {
 		Name:      fmt.Sprintf("token %d", i),
 		OwnerID:   owner,
 		ParentID:  parent,
+		Purpose:   fmt.Sprintf("purpose%d", i%3),
 		Hint:      fmt.Sprintf("h%03d", i),
 		Scope:     s.scope(i),
 		CreatedAt: base.Add(time.Duration(i) * time.Second),
@@ -119,7 +121,7 @@ func (s suite[S]) zeroValues(t *testing.T) {
 	t.Helper()
 	st := s.newStore(t)
 	r := s.record(1, "", "")
-	r.Name, r.Hint, r.ExpiresAt = "", "", time.Time{}
+	r.Name, r.Purpose, r.Hint, r.ExpiresAt = "", "", "", time.Time{}
 	s.insert(t, st, r)
 	got := get(t, st, r.ID)
 	equal(t, "Get", got, r)
@@ -481,6 +483,7 @@ func equal[S any](t *testing.T, what string, got, want token.Record[S]) {
 	check("Name", got.Name == want.Name, got.Name, want.Name)
 	check("OwnerID", got.OwnerID == want.OwnerID, got.OwnerID, want.OwnerID)
 	check("ParentID", got.ParentID == want.ParentID, got.ParentID, want.ParentID)
+	check("Purpose", got.Purpose == want.Purpose, got.Purpose, want.Purpose)
 	check("Hint", got.Hint == want.Hint, got.Hint, want.Hint)
 	check("Scope", reflect.DeepEqual(got.Scope, want.Scope), got.Scope, want.Scope)
 	check("CIDRs", slices.Equal(got.CIDRs, want.CIDRs), got.CIDRs, want.CIDRs)
@@ -491,5 +494,44 @@ func equal[S any](t *testing.T, what string, got, want token.Record[S]) {
 	check("RevokedAt", got.RevokedAt.Equal(want.RevokedAt), got.RevokedAt, want.RevokedAt)
 	for _, d := range diffs {
 		t.Errorf("%s: %s: %s", what, want.ID, d)
+	}
+}
+
+// secretless checks records stored with an empty digest and the Purpose
+// filter.
+func (s suite[S]) secretless(t *testing.T) {
+	t.Helper()
+	st := s.newStore(t)
+	a, b, c := s.record(1, "o", ""), s.record(2, "o", ""), s.record(3, "o2", "")
+	a.Purpose, b.Purpose, c.Purpose = "verify", "verify", "reset"
+	a.Hint, b.Hint, c.Hint = "", "", ""
+	for _, r := range []token.Record[S]{a, b, c} {
+		must(t, "Insert without digest", st.Insert(t.Context(), r, nil))
+	}
+	for _, r := range []token.Record[S]{a, b, c} {
+		equal(t, "Get", get(t, st, r.ID), r)
+	}
+	_, err := st.ByDigest(t.Context(), nil)
+	wantErr(t, "ByDigest(nil)", err, token.ErrNotFound)
+	_, err = st.ByDigest(t.Context(), []byte{})
+	wantErr(t, "ByDigest(empty)", err, token.ErrNotFound)
+	for _, tc := range []struct {
+		name string
+		f    token.Filter
+		want []string
+	}{
+		{"purpose", token.Filter{Purpose: "verify"}, []string{a.ID, b.ID}},
+		{"purpose and owner", token.Filter{Purpose: "reset", OwnerID: "o2"}, []string{c.ID}},
+		{"no match", token.Filter{Purpose: "verify", OwnerID: "o2"}, nil},
+	} {
+		got, err := st.List(t.Context(), tc.f)
+		must(t, "List "+tc.name, err)
+		var ids []string
+		for _, r := range got {
+			ids = append(ids, r.ID)
+		}
+		if !slices.Equal(ids, tc.want) {
+			t.Errorf("List %s = %v, want %v", tc.name, ids, tc.want)
+		}
 	}
 }

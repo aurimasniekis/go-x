@@ -47,11 +47,13 @@ func (s *MemoryStore[S]) Insert(ctx context.Context, r Record[S], digest []byte)
 	if _, ok := s.byID[r.ID]; ok {
 		return fmt.Errorf("%w: id %q", ErrDuplicate, r.ID)
 	}
-	if _, ok := s.byDigest[string(digest)]; ok {
+	if _, ok := s.byDigest[string(digest)]; ok && len(digest) > 0 {
 		return fmt.Errorf("%w: digest", ErrDuplicate)
 	}
 	s.byID[r.ID] = &memoryEntry[S]{rec: clone(r)}
-	s.byDigest[string(digest)] = r.ID
+	if len(digest) > 0 {
+		s.byDigest[string(digest)] = r.ID
+	}
 	return nil
 }
 
@@ -138,7 +140,7 @@ func (s *MemoryStore[S]) List(ctx context.Context, f Filter) ([]Record[S], error
 	defer s.mu.Unlock()
 	var out []Record[S]
 	for _, e := range s.byID {
-		if matches(f, e.rec.OwnerID, e.rec.ParentID, e.rec.Revoked()) {
+		if matches(f, e.rec.OwnerID, e.rec.ParentID, e.rec.Purpose, e.rec.Revoked()) {
 			out = append(out, clone(e.rec))
 		}
 	}
@@ -147,6 +149,31 @@ func (s *MemoryStore[S]) List(ctx context.Context, f Filter) ([]Record[S], error
 	})
 	return out, nil
 }
+
+// The Tx methods ignore q: the memory store has no transaction, so they
+// behave like the plain methods and q may be nil.
+
+// InsertTx implements [TxStore.InsertTx].
+func (s *MemoryStore[S]) InsertTx(ctx context.Context, _ Querier, r Record[S], digest []byte) error {
+	return s.Insert(ctx, r, digest)
+}
+
+// GetTx implements [TxStore.GetTx].
+func (s *MemoryStore[S]) GetTx(ctx context.Context, _ Querier, id string) (Record[S], error) {
+	return s.Get(ctx, id)
+}
+
+// ListTx implements [TxStore.ListTx].
+func (s *MemoryStore[S]) ListTx(ctx context.Context, _ Querier, f Filter) ([]Record[S], error) {
+	return s.List(ctx, f)
+}
+
+// RevokeTx implements [TxStore.RevokeTx].
+func (s *MemoryStore[S]) RevokeTx(ctx context.Context, _ Querier, id string, at time.Time) error {
+	return s.Revoke(ctx, id, at)
+}
+
+var _ TxStore[struct{}] = (*MemoryStore[struct{}])(nil)
 
 // clone copies a record so callers cannot change stored slices.
 func clone[S any](r Record[S]) Record[S] {

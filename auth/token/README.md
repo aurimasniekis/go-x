@@ -73,6 +73,12 @@ restrictions, cannot outlive their parent and are revoked with it.
 - **Storage**: implement `token.Store[S]`; check it with
   `tokentest.Run`. `MemoryStore` is included for tests.
 
+- **Transactions**: `IssueTx`, `RevokeTx` and the purpose methods take the
+  caller's `Querier` (a `*sql.Tx`) when the store implements
+  `token.TxStore`; otherwise they return `ErrTxUnsupported`.
+- **Purpose tokens**: `IssuePurpose` stores a secretless record with a
+  `Purpose` (no raw token, no digest); `FindPurpose` looks it up.
+
 ## Guides
 
 - [Issuing and authenticating tokens](docs/issuing.md)

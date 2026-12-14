@@ -47,6 +47,13 @@ var (
 	// ErrDuplicate means [Store.Insert] was given a record whose ID or
 	// digest is already stored.
 	ErrDuplicate = errors.New("token: duplicate record")
+	// ErrInvalidPurpose means a token purpose is too long, not valid UTF-8,
+	// or missing where it is required. Returned by [Manager.Issue],
+	// [Manager.IssuePurpose] and [Manager.FindPurpose].
+	ErrInvalidPurpose = errors.New("token: invalid purpose")
+	// ErrTxUnsupported means a Tx method of the [Manager] was called but
+	// its store does not implement [TxStore]. Nothing was written.
+	ErrTxUnsupported = errors.New("token: store does not support transactions")
 	// ErrInvalidOption means [NewManager] was given an inconsistent
 	// option, such as TTL bounds with min > max or a scope check for a
 	// different scope type.
