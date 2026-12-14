@@ -3,7 +3,7 @@ package tgmarkdown
 import (
 	"unicode/utf16"
 
-	"github.com/aurimasniekis/go-x/telegram" //nolint:staticcheck // telegram is deprecated; tgmarkdown moves to telegram/bot in the follow-up move PR
+	"github.com/aurimasniekis/go-x/telegram" //nolint:staticcheck,nolintlint // telegram is deprecated (only in the workspace); tgmarkdown moves to telegram/bot in the follow-up move PR
 )
 
 // split cuts the rendered text into parts of at most o.limit() UTF-16 units, preferring block boundaries, then list
