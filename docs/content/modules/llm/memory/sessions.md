@@ -141,6 +141,15 @@ session whose state file and folder still exist *resumes* it:
    changed since;
 3. it refreshes the folder.
 
+With `WithRejectStale`, step 1 can be rejected with `ErrConflict` (the
+files in the folder changed in the collection meanwhile). `OpenSession`
+then still returns the session, together with the `*ConflictError`, so
+a caller that follows the retry loop above (`ReadHead`, redo, `Resolve`,
+`Commit`) can finish the change; a plain `errors.Is(err, ErrConflict)` check
+before using the session is all it takes. The versions `ReadHead` returned
+are kept in the state file, so they survive a resume or a crash: a change
+(or delete) that lands between `ReadHead` and `Resolve` still conflicts.
+
 Open a given session ID in one place at a time. Two rare cases are worth
 knowing:
 

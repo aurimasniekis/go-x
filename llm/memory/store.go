@@ -70,7 +70,9 @@ type Result struct {
 	// changed nothing.
 	Revision string `json:"revision"`
 	// Merged is true when the head had moved past the commit's base and the
-	// changes were merged onto it.
+	// changes were merged onto it. It is always false with [WithRejectStale]:
+	// nothing is merged there, a commit onto a moved head is only checked
+	// (the revision still records the head it was made onto).
 	Merged bool `json:"merged,omitempty"`
 	// Replayed is true when the commit's key was found in the history: the
 	// earlier commit's result is returned and nothing new was written.
@@ -460,7 +462,11 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 	baseFiles, err := s.filesAt(ctx, scope, base)
 	if errors.Is(err, ErrNotFound) {
 		run.baseGone = true
-		res.Notes = append(res.Notes, "base revision not found (removed by maintenance): merged against an empty base")
+		what := "merged against"
+		if s.reject {
+			what = "checked against"
+		}
+		res.Notes = append(res.Notes, "base revision not found (removed by maintenance): "+what+" an empty base")
 		baseFiles = map[string]File{}
 	} else if err != nil {
 		return nil, err
@@ -549,7 +555,7 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 		} else if prev != nil {
 			r := &Result{Revision: prev.Hash, Replayed: true, Notes: slices.Clone(pre.Notes)}
 			if prev.Merge != nil {
-				r.Merged = true
+				r.Merged = !s.reject
 				r.Events = slices.Clone(prev.Merge.Events)
 				for _, e := range prev.Merge.Events {
 					if e.Kind == MergeSibling {
@@ -596,7 +602,7 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 		return nil, fmt.Errorf("%w: collection would be %d bytes, limit %d", ErrTooLarge, total, s.limits.CollectionBytes)
 	}
 	res := &Result{
-		Merged: head != base, Notes: append(slices.Clone(pre.Notes), mr.notes...), Siblings: mr.siblings,
+		Merged: head != base && !s.reject, Notes: append(slices.Clone(pre.Notes), mr.notes...), Siblings: mr.siblings,
 		Events: append(slices.Clone(pre.Events), mr.events...),
 	}
 	snap := encodeSnapshot(files)

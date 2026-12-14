@@ -332,6 +332,27 @@ func TestClientHardening(t *testing.T) {
 	}
 }
 
+// TestClientBare409: a 409 without the conflict body (a proxy's, say) is not a
+// *ConflictError, so a retry loop cannot start from an empty revision.
+func TestClientBare409(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /bare/commit", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "conflict", http.StatusConflict)
+	})
+	c, err := remote.NewClient("http://memory.example/bare", remote.WithHTTPClient(&http.Client{Transport: inProcess{mux}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Commit(t.Context(), memory.MustParseScope("demo"), "", []memory.Change{{Op: memory.OpPut, Path: "a.md", Data: []byte("x\n")}}, memory.Meta{})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if _, ok := errors.AsType[*memory.ConflictError](err); ok || errors.Is(err, memory.ErrConflict) {
+		t.Fatalf("bare 409 became a conflict error: %v", err)
+	}
+}
+
 func TestNewHandlerValidates(t *testing.T) {
 	t.Parallel()
 	if _, err := remote.NewHandler(nil, allowAll); !errors.Is(err, memory.ErrInvalidOption) {

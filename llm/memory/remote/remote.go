@@ -432,13 +432,21 @@ func unclassify(e *apperr.Error) error {
 	case CodeTooLarge:
 		sentinel = memory.ErrTooLarge
 	case apperr.CodeConflict:
+		// Only a 409 that carries the conflict body (the revision field) is a
+		// *ConflictError: a bare 409, such as a proxy's, must not look like one
+		// to a caller that retries from the revision it carries.
 		ce := &memory.ConflictError{}
+		found := false
 		for _, f := range e.Fields {
 			if f.Field == revisionField {
 				ce.Revision = f.Message
+				found = true
 			} else {
 				ce.Conflicts = append(ce.Conflicts, memory.PathConflict{Path: f.Field, Version: f.Message})
 			}
+		}
+		if !found {
+			return fmt.Errorf("remote: %w", e)
 		}
 		return fmt.Errorf("remote: %w (%w)", ce, e)
 	case apperr.CodeUnavailable:

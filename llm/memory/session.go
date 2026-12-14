@@ -85,7 +85,8 @@ type Mount struct {
 // SessionSpec configures [OpenSession].
 type SessionSpec struct {
 	// ID names the session: 1 to 128 letters, digits, '.', '_' and '-'.
-	// Commit keys derive from it. Re-opening an
+	// Commit keys, and the names of conflict siblings (without
+	// [WithRejectStale]), derive from it. Re-opening an
 	// ID whose state file exists resumes it.
 	ID string
 	// Dir, when set, is the session folder: each mount is written to
@@ -122,11 +123,13 @@ type mountState struct {
 	Write bool               `json:"write"`
 	Base  string             `json:"base"`
 	Files map[string]fileRec `json:"files"`
+	// Heads are the versions [Session.ReadHead] returned, by path, until
+	// [Session.Resolve]. They are saved, so that a resumed session keeps them.
+	Heads map[string]string `json:"heads,omitempty"`
 
 	scope   Scope
 	data    map[string][]byte  // API mode: content by path at the base
 	overlay map[string]*[]byte // API mode: uncommitted changes (nil = deleted)
-	heads   map[string]string  // versions [Session.ReadHead] returned, by path
 }
 
 type sessionState struct {
@@ -191,9 +194,11 @@ func committedScan(m *mountState, sc map[string]scanned, p *pendingCommit) map[s
 // Session is a working copy of one or more collections: a snapshot of each
 // head (its base), changed by an agent through plain files in a folder or by
 // a host through Read, Write and Delete, and committed back with
-// [Session.Commit]. A commit is rejected with [ErrConflict] when a file the
-// session changed has changed in the collection since the session read it;
-// see [Session.ReadHead] and [Session.Resolve].
+// [Session.Commit]. With [WithRejectStale], a commit is rejected with
+// [ErrConflict] when a file the session changed has changed in the
+// collection since the session read it; see [Session.ReadHead] and
+// [Session.Resolve]. Without it, such changes are merged onto the head and
+// overlapping ones become conflict siblings.
 //
 // A Session is not safe for concurrent use, and one session ID must be open
 // in one place at a time. Folder I/O goes through [os.Root], so symbolic
@@ -209,7 +214,9 @@ type Session struct {
 // OpenSession opens (or resumes) a session against repo. A new session
 // checks out each mount's head. A resumed one (its state file exists and so
 // does Dir) first commits whatever the previous run left uncommitted, then
-// refreshes. Errors wrap [ErrInvalidOption] or [ErrInvalidScope] for an
+// refreshes. With [WithRejectStale], when the resume commit is rejected with
+// [ErrConflict], the session is still returned (usable: ReadHead, Resolve and
+// Commit work) together with the *[ConflictError]. Errors wrap [ErrInvalidOption] or [ErrInvalidScope] for an
 // invalid spec, or come from the repository.
 func OpenSession(ctx context.Context, repo Repository, spec SessionSpec) (*Session, error) {
 	if err := checkSpec(&spec); err != nil {
@@ -251,15 +258,18 @@ func OpenSession(ctx context.Context, repo Repository, spec SessionSpec) (*Sessi
 	}
 	s.root = root
 	if resumed {
-		if _, err := s.Commit(ctx, "resume"); err != nil {
+		_, cerr := s.Commit(ctx, "resume")
+		if cerr != nil && !errors.Is(cerr, ErrConflict) {
 			_ = root.Close()
-			return nil, err
+			return nil, cerr
 		}
+		// A rejected resume commit keeps the session usable, so that the
+		// agent can ReadHead, redo the change and Resolve it.
 		if err := s.Refresh(ctx); err != nil {
 			_ = root.Close()
 			return nil, err
 		}
-		return s, nil
+		return s, cerr
 	}
 	for _, m := range s.st.Mounts {
 		if err := root.MkdirAll(m.Name, 0o700); err != nil {
@@ -792,8 +802,8 @@ func changes(m *mountState, sc map[string]scanned) []Change {
 // changeBase is the version a change to the file was made from: the one the
 // session read before the file changed on main meanwhile, otherwise what the
 // session checked out ([Absent] for a new file). Sending it with every change
-// keeps the conflict check exact even when maintenance has removed the
-// session's base revision.
+// lets a store with [WithRejectStale] check exactly, even when maintenance has
+// removed the session's base revision; without it, it feeds the merge.
 func (r fileRec) changeBase() string {
 	switch {
 	case r.MergeBase != "":
@@ -811,12 +821,13 @@ func (r fileRec) changeBase() string {
 // index file is regenerated. Files changed while the commit ran are left
 // alone and committed next time.
 //
-// When a file changed in the collection since the session read it, that
-// mount's commit is rejected as a whole with an error wrapping [ErrConflict]
-// (a [*ConflictError] with the current versions): nothing of it is written
-// and the session's files are left as they are. Read the current version
-// with [Session.ReadHead], redo the change in the file, call
-// [Session.Resolve] for it and commit again.
+// With [WithRejectStale], when a file changed in the collection since the
+// session read it, that mount's commit is rejected as a whole with an error
+// wrapping [ErrConflict] (a [*ConflictError] with the current versions):
+// nothing of it is written and the session's files are left as they are. Read
+// the current version with [Session.ReadHead], redo the change in the file,
+// call [Session.Resolve] for it and commit again. Without it, such changes
+// are merged onto the head.
 //
 // It returns one [Result] per mount that had changes. On an error the
 // results of the mounts committed before it are returned with it; nothing is
@@ -922,19 +933,23 @@ func (s *Session) ReadHead(ctx context.Context, scope Scope, p string) (*Note, e
 			n, err := ParseNote(p, t.Files[i].Data)
 			if err == nil {
 				m.setHead(p, t.Files[i].Blob)
+				err = s.save()
 			}
 			return n, err
 		}
 	}
 	m.setHead(p, Absent)
+	if err := s.save(); err != nil {
+		return nil, err
+	}
 	return nil, fmt.Errorf("%w: %q", ErrNotFound, p)
 }
 
 func (m *mountState) setHead(p, v string) {
-	if m.heads == nil {
-		m.heads = map[string]string{}
+	if m.Heads == nil {
+		m.Heads = map[string]string{}
 	}
-	m.heads[p] = v
+	m.Heads[p] = v
 }
 
 // Resolve tells the session that the files at paths in a mounted scope were
@@ -972,15 +987,22 @@ func (s *Session) Resolve(ctx context.Context, scope Scope, paths ...string) err
 		switch {
 		case !ok:
 		case rec.Blob == "":
-			delete(m.Files, p)
+			// The head no longer has the file. When ReadHead returned a
+			// version of it, stay based on that one, so that the next commit
+			// conflicts instead of re-creating a note deleted since.
+			if v, ok := m.Heads[p]; ok && v != Absent {
+				m.Files[p] = fileRec{MergeBase: v}
+			} else {
+				delete(m.Files, p)
+			}
 		default:
 			rec.MergeBase = ""
-			if v, ok := m.heads[p]; ok && v != rec.Blob {
+			if v, ok := m.Heads[p]; ok && v != rec.Blob {
 				rec.MergeBase = v // the head moved after ReadHead: stay based on what was read
 			}
 			m.Files[p] = rec
 		}
-		delete(m.heads, p)
+		delete(m.Heads, p)
 	}
 	return s.save()
 }

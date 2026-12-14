@@ -211,7 +211,8 @@ when maintenance has removed the session's base revision.
 
 ## What a commit returns
 
-`Result.Revision` is the new head. `Merged` says whether the head had moved.
+`Result.Revision` is the new head. `Merged` says whether the head had moved
+and the changes were merged onto it; with `WithRejectStale` it is always false.
 `Siblings` lists the conflict siblings written. `Notes` has readable remarks
 such as "edited here but deleted on main". `Events` has the same decisions
 as data, and they are stored in `Revision.Merge` too. A commit that changes

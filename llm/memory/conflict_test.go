@@ -109,8 +109,8 @@ func TestStaleWrites(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !res.Merged && res.Revision != head {
-					t.Fatal("a new revision with Merged = false")
+				if res.Merged {
+					t.Fatal("Merged = true in strict mode")
 				}
 				return
 			}
@@ -225,7 +225,7 @@ func TestStrictMergeRecord(t *testing.T) {
 	commit(t, st, base, put("b.md", "b\n"))
 	res := commit(t, st, base, put("c.md", "c\n"))
 	rev, err := st.Collection(demo).Revision(t.Context(), res.Revision)
-	if err != nil || !res.Merged || rev.Merge == nil || rev.Base != base {
+	if err != nil || res.Merged || rev.Merge == nil || rev.Base != base {
 		t.Fatalf("revision = %+v, %v (%+v)", rev, err, res)
 	}
 }
