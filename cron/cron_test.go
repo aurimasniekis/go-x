@@ -392,6 +392,43 @@ func TestEveryFarAnchor(t *testing.T) {
 	}
 }
 
+func TestMissedVeryOldLast(t *testing.T) {
+	t.Parallel()
+	now := ts(t, "2026-12-14T00:00:00Z")
+	yearly := mustParse(t, "0 0 1 1 *", "UTC")
+	minutely := mustParse(t, "* * * * *", "UTC")
+	every, err := cron.Every(time.Second, ts(t, "2020-01-01T00:00:00Z"), "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		s    cron.Schedule
+		last time.Time
+		p    cron.Policy
+		want []string
+	}{
+		{"zero yearly once", yearly, time.Time{}, cron.Once, []string{"2026-01-01T00:00:00Z"}},
+		{"zero yearly catchup3", yearly, time.Time{}, cron.CatchUp(3), []string{"2024-01-01T00:00:00Z", "2025-01-01T00:00:00Z", "2026-01-01T00:00:00Z"}},
+		{"500y yearly once", yearly, now.AddDate(-500, 0, 0), cron.Once, []string{"2026-01-01T00:00:00Z"}},
+		{"500y yearly catchup3", yearly, now.AddDate(-500, 0, 0), cron.CatchUp(3), []string{"2024-01-01T00:00:00Z", "2025-01-01T00:00:00Z", "2026-01-01T00:00:00Z"}},
+		{"zero minutely once", minutely, time.Time{}, cron.Once, []string{"2026-12-14T00:00:00Z"}},
+		{"zero minutely catchup3", minutely, time.Time{}, cron.CatchUp(3), []string{"2026-12-13T23:58:00Z", "2026-12-13T23:59:00Z", "2026-12-14T00:00:00Z"}},
+		{"500y minutely catchup3", minutely, now.AddDate(-500, 0, 0), cron.CatchUp(3), []string{"2026-12-13T23:58:00Z", "2026-12-13T23:59:00Z", "2026-12-14T00:00:00Z"}},
+		{"zero every-second once", every, time.Time{}, cron.Once, []string{"2026-12-14T00:00:00Z"}},
+		{"500y every-second catchup2", every, now.AddDate(-500, 0, 0), cron.CatchUp(2), []string{"2026-12-13T23:59:59Z", "2026-12-14T00:00:00Z"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := formatAll(cron.Missed(tt.p, tt.last, now, tt.s))
+			if !equal(got, tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPolicyString(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

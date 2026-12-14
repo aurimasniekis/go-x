@@ -6,6 +6,9 @@ import (
 	"time"
 )
 
+// maxWindow caps the backward window so doubling can never overflow.
+const maxWindow = 100 * 365 * 24 * time.Hour
+
 // MaxScan bounds the work [Missed] does: it examines at most MaxScan
 // occurrences at a time, and a [CatchUp] count above MaxScan is treated as
 // MaxScan. The length of the outage never changes which occurrences are
@@ -52,8 +55,10 @@ func (p Policy) String() string {
 // last is the last occurrence already handled and now the current time.
 // Missed does not decide which occurrences count as late: pass the time
 // you want treated as the end of the window, for example now minus a grace
-// period, so a run that is merely due is left to the normal path. At most
-// [MaxScan] occurrences are examined.
+// period, so a run that is merely due is left to the normal path. A zero last
+// (the schedule never ran) means every occurrence up to now is missed, and
+// the policy still limits the result to the latest ones. At most [MaxScan]
+// occurrences are examined at a time.
 func Missed(p Policy, last, now time.Time, s Schedule) []time.Time {
 	if p < Once || !now.After(last) {
 		return nil
@@ -65,8 +70,10 @@ func Missed(p Policy, last, now time.Time, s Schedule) []time.Time {
 	total := 0
 	hi, w := now, time.Hour
 	for total < keep {
+		// Compare instants, never durations: hi.Sub(last) saturates for a
+		// very old or zero last.
 		lo, final := hi.Add(-w), false
-		if hi.Sub(last) <= w {
+		if !lo.After(last) {
 			lo, final = last, true
 		}
 		seg, ok := scan(s, lo, hi)
@@ -74,6 +81,9 @@ func Missed(p Policy, last, now time.Time, s Schedule) []time.Time {
 			w /= 2
 			continue
 		}
+		// !ok with w <= 1s cannot happen: every schedule fires at most once
+		// a second ([MinInterval], and cron has minute resolution), so a
+		// window of one second or less holds at most one occurrence.
 		if len(seg) > 0 {
 			segs = append(segs, seg)
 			total += len(seg)
@@ -83,7 +93,7 @@ func Missed(p Policy, last, now time.Time, s Schedule) []time.Time {
 		}
 		hi = lo
 		if len(seg) == 0 || total < keep {
-			w *= 2
+			w = min(w*2, maxWindow)
 		}
 	}
 	out := make([]time.Time, 0, min(total, keep))

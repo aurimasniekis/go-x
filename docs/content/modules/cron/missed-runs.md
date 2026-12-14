@@ -26,6 +26,9 @@ for _, at := range runs {
 | `cron.CatchUp(n)` | the `n` most recent missed occurrences, oldest first; `n < 1` is `Skip` |
 
 Missed occurrences are those strictly after `last` and not after `now`.
+A zero `last` (`time.Time{}`, the schedule never ran) or a very old one is
+fine: every occurrence up to `now` counts as missed, the policy keeps only
+the latest, and the work done does not grow with the length of the outage.
 `Missed` returns nil when there are none or when `now` is not after `last`.
 
 ## Late versus on time
