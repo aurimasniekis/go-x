@@ -50,6 +50,7 @@ the defaults):
 | Markers | 16 | stacked quote and list markers kept per line |
 | Delimiters | 256 | emphasis delimiters per paragraph before they are escaped |
 | Brackets | 256 | link brackets per paragraph before they are escaped |
+| Footnotes | 256 | footnote definitions kept; later ones are escaped and show as text |
 | Depth | 8 | nesting of quotes, lists and details; deeper content is lifted |
 | InlineDepth | 6 | nesting of styles; deeper styles are dropped, their text stays |
 

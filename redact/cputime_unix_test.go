@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix && !linux
 
 package redact_test
 
@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// cpuTime returns the CPU time the process has used so far. Unlike wall-clock
+// cpuTime returns the CPU time the whole process has used so far. Unlike wall-clock
 // time it does not grow while the process waits for a busy machine to
 // schedule it.
 func cpuTime() time.Duration {

@@ -2,6 +2,8 @@ package tgmarkdown
 
 import (
 	"fmt"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -10,10 +12,10 @@ import (
 )
 
 // hostileBodies are inputs that froze the web renderer (ADR-0082) or are known to be expensive for Markdown parsers.
-// Each must render to valid Telegram messages in roughly linear time. scale multiplies every repeat count (scale 16 is the size this test was first written with), so
-// TestHostileInputs can compare the cost of two sizes of the same input.
+// Each must render to valid Telegram messages in roughly linear time. scale multiplies every repeat count (scale 32 is
+// the size this test was first written with), so TestHostileInputs can compare the cost of two sizes of the same input.
 func hostileBodies(scale int) map[string]string {
-	n := func(x int) int { return max(x*scale/16, 1) }
+	n := func(x int) int { return max(x*scale/32, 1) }
 	lines := func(count int, f func(i int) string) string {
 		var b strings.Builder
 		for i := range n(count) {
@@ -28,8 +30,8 @@ func hostileBodies(scale int) map[string]string {
 		"nested lists by indent":    lines(32000/scale, func(i int) string { return strings.Repeat(" ", i*2) + "- x" }),
 		"nested quotes":             strings.Repeat(">", n(5000)) + " x",
 		"nested quotes per line":    lines(3000, func(i int) string { return strings.Repeat("> ", i%40) + "x" }),
-		"unmatched emphasis":        strings.Repeat("*a ", n(8000)),
-		"unmatched emphasis lines":  strings.Repeat("*a\n", n(8000)),
+		"unmatched emphasis":        strings.Repeat("*a ", n(64000)),
+		"unmatched emphasis lines":  strings.Repeat("*a\n", n(64000)),
 		"unmatched underscores":     strings.Repeat("_a", n(60000)),
 		"unmatched strike":          strings.Repeat("~~a ", n(30000)),
 		"nested emphasis":           strings.Repeat("**", n(5000)) + "x" + strings.Repeat("**", n(5000)),
@@ -49,7 +51,7 @@ func hostileBodies(scale int) map[string]string {
 		"many fences":               strings.Repeat("```\n", n(30000)),
 		"many code blocks":          strings.Repeat("```mermaid\ngraph TD\n```\n", n(5000)),
 		"many links":                strings.Repeat("[javascript](javascript:alert(1)) [tg](tg://x) [ok](https://example.com) ", n(3000)),
-		"many images":               strings.Repeat("![](spaceman://attachment/att_0123456789abcdefghijklmnop)", n(5000)),
+		"many images":               strings.Repeat("![](spaceman://attachment/att_0123456789abcdefghijklmnop)", n(10000)),
 		"surrogates and controls":   strings.Repeat("😀\x00\x1b\u2028\xff\xfe🇱🇹e\u0301", n(20000)),
 		"long line":                 strings.Repeat("x", n(500000)),
 		"setext headings":           strings.Repeat("a\n=\n", n(30000)),
@@ -58,58 +60,82 @@ func hostileBodies(scale int) map[string]string {
 }
 
 // The test renders every input at two sizes, hostileSmall and hostileLarge times the base size. Linear cost grows
-// by their ratio (8), n log n a little more, quadratic cost by 64. The bound is loose because wall-clock time is
-// noisy, and each size is measured up to hostileAttempts times, keeping the best.
+// by their ratio (16), n log n a little more, quadratic cost by 256. The bound is loose: memory effects (caches, page
+// faults, race and coverage instrumentation) make the large input cost several times more per byte than the small
+// one, and each size is measured up to hostileAttempts times, keeping the best. Cost is the CPU time of the test's
+// own OS thread (see cpuTime), not wall-clock time, which under -race on a busy runner varies by far more than the
+// bound; each size is repeated until its batch is long enough to clear the CPU clock's resolution.
 const (
-	hostileSmall    = 1
-	hostileLarge    = 8
-	hostileGrowth   = 25
-	hostileMinTime  = 20 * time.Millisecond // below this the ratio is noise
-	hostileMaxTime  = 60 * time.Second      // absolute limit for the large input: nothing here may take minutes
-	hostileAttempts = 3
+	hostileSmall     = 1
+	hostileLarge     = 16
+	hostileGrowth    = 60
+	hostileMinTime   = 5 * time.Millisecond  // below this a batch is noise
+	hostileBatchTime = 10 * time.Millisecond // each size is repeated until its batch takes this long
+	hostileMaxReps   = 1024                  // repeat limit, for inputs too small to be worth timing
+	hostileMaxTime   = 60 * time.Second      // absolute limit for the large input: nothing here may take minutes
+	hostileAttempts  = 3
 )
-
-// hostileCapBound lists inputs that are known to cost more than linear time: "unmatched emphasis lines" is quadratic up
-// to the parser's caps (about 3 GB allocated at 16x the base size) and "many footnotes" grows about n^1.7. Comparing
-// sizes would measure the cap, or fail, so they are rendered once at the base size and held to validity only. Remove
-// an entry once its cause is fixed.
-var hostileCapBound = map[string]bool{"unmatched emphasis lines": true, "many footnotes": true}
 
 // TestHostileInputs renders each hostile input at two sizes and checks that the cost grows about linearly. It
 // compares sizes instead of using a fixed time budget, so a slow or busy machine does not fail it, and it runs
-// the cases one at a time so that they do not compete for CPU.
+// the cases one at a time so that they do not compete for CPU. The collector is paused while it measures.
 func TestHostileInputs(t *testing.T) { //nolint:paralleltest // timed: must not compete with parallel tests
 	o := Options{}
+	// Garbage collection would add its cost to whichever run it lands in, so it is paused while measuring and run
+	// before each timed render instead.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	small, large := hostileBodies(hostileSmall), hostileBodies(hostileLarge)
 	for name := range small {
 		t.Run(name, func(t *testing.T) {
-			if hostileCapBound[name] {
-				m := Parse(hostileBodies(1)[name]).Render(o)
-				if err := validateMessage(m, o); err != nil {
-					t.Fatal(err)
-				}
-				return
-			}
-			render := func(body string) time.Duration {
-				start := time.Now()
-				m := Parse(body).Render(o)
-				took := time.Since(start)
+			runtime.LockOSThread() // per subtest: each runs in its own goroutine; see cpuTime
+			defer runtime.UnlockOSThread()
+			check := func(m Message) {
 				if err := validateMessage(m, o); err != nil {
 					t.Fatal(err)
 				}
 				for _, p := range m.Parts {
 					FromEntities(p.Text, p.Entities)
 				}
+			}
+			// batch returns the CPU time of reps renders of body. A collection is run before the timed part, and
+			// none is due inside it because the collector is paused.
+			batch := func(body string, reps int) time.Duration {
+				runtime.GC()
+				start := cpuTime()
+				var m Message
+				for range reps {
+					m = Parse(body).Render(o)
+				}
+				took := cpuTime() - start
+				check(m)
 				return took
 			}
+			// A single render is too fast to time (the thread's CPU clock ticks about once per millisecond, and race
+			// instrumentation adds jitter), so each size is rendered reps times, enough for the batch to clear the
+			// floor by a wide margin.
+			calibrate := func(body string) int {
+				reps := 1
+				for reps < hostileMaxReps && batch(body, reps) < hostileBatchTime {
+					reps *= 2
+				}
+				return reps
+			}
+			smallReps, largeReps := calibrate(small[name]), calibrate(large[name])
 			bestSmall, bestLarge := time.Duration(1<<62), time.Duration(1<<62)
 			for range hostileAttempts {
-				bestSmall = min(bestSmall, render(small[name]))
-				bestLarge = min(bestLarge, render(large[name]))
+				smallBatch, largeBatch := batch(small[name], smallReps), batch(large[name], largeReps)
+				if smallBatch < hostileMinTime || largeBatch < hostileMinTime {
+					return // too fast to compare, even repeated hostileMaxReps times
+				}
+				bestSmall = min(bestSmall, smallBatch/time.Duration(smallReps))
+				bestLarge = min(bestLarge, largeBatch/time.Duration(largeReps))
 				if bestLarge > hostileMaxTime {
 					t.Fatalf("%dx input took %v (limit %v)", hostileLarge, bestLarge, hostileMaxTime)
 				}
-				if bestSmall < hostileMinTime || bestLarge <= hostileGrowth*bestSmall {
+				if testing.Verbose() {
+					t.Logf("%s: %dx%d small %v, %dx%d large %v", name, smallReps, hostileSmall, bestSmall, largeReps, hostileLarge, bestLarge)
+				}
+				if bestLarge <= hostileGrowth*bestSmall {
 					return
 				}
 			}
