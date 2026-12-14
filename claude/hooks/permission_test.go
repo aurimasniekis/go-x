@@ -60,10 +60,10 @@ func TestAllowPermissionWithNothingMatchesAllowPermission(t *testing.T) {
 	}
 }
 
-func TestAllowPermissionWithInvalidInputFallsBack(t *testing.T) {
+func TestAllowPermissionWithInvalidInputDenies(t *testing.T) {
 	t.Parallel()
-	out := hooks.AllowPermissionWith(json.RawMessage(`{bad`))
-	if d := decisionOf(t, out); d["behavior"] != "allow" || len(d) != 1 {
+	out := hooks.AllowPermissionWith(json.RawMessage("{"), hooks.AllowRules(hooks.PermissionRule{ToolName: "Bash"}))
+	if d := decisionOf(t, out); d["behavior"] != "deny" || d["message"] != "hooks: invalid updatedInput" || d["updatedPermissions"] != nil {
 		t.Fatalf("decision = %v", d)
 	}
 }

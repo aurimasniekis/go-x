@@ -138,7 +138,8 @@ func AllowRules(rules ...PermissionRule) PermissionUpdate {
 // AllowPermissionWith answers a PermissionRequest with an allow that also
 // applies updates to the permission rules, and replaces the tool's input
 // with updatedInput unless it is nil. An update without a Destination goes
-// to the session.
+// to the session. If updatedInput is not valid JSON the answer is a deny
+// ("hooks: invalid updatedInput"), never an allow of the original input.
 func AllowPermissionWith(updatedInput json.RawMessage, updates ...PermissionUpdate) HookOutput {
 	d := map[string]any{"behavior": "allow"}
 	if updatedInput != nil {
@@ -158,8 +159,8 @@ func AllowPermissionWith(updatedInput json.RawMessage, updates ...PermissionUpda
 		"hookEventName": string(HookPermissionRequest),
 		"decision":      d,
 	})
-	if err != nil { // invalid updatedInput: fall back to a plain allow
-		return AllowPermission()
+	if err != nil { // invalid updatedInput: fail closed
+		return DenyPermission("hooks: invalid updatedInput")
 	}
 	return HookOutput{HookSpecific: b}
 }
