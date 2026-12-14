@@ -1,0 +1,155 @@
+package auditchain
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/aurimasniekis/go-x/audit"
+	"github.com/aurimasniekis/go-x/sqlitedb"
+)
+
+// Filter selects events for [Store.Query]. The zero Filter selects every
+// event, oldest first. Every set field must match.
+type Filter struct {
+	// AfterSeq selects events with a sequence number above it, for paging.
+	AfterSeq int64
+	// Since selects events at or after this time; the zero time is no bound.
+	Since time.Time
+	// Until selects events before this time; the zero time is no bound.
+	Until time.Time
+	// Action selects one action, such as "user.login".
+	Action string
+	// Outcome selects one outcome.
+	Outcome audit.Outcome
+	// ActorID selects events by this actor's ID.
+	ActorID string
+	// TargetKind and TargetID select events about this target. Either may
+	// be set alone.
+	TargetKind, TargetID string
+	// Limit caps the number of events returned; 0 or less means no cap.
+	Limit int
+	// Newest returns the newest events first instead of the oldest.
+	Newest bool
+}
+
+// Record is an event as stored, with its place in the chain.
+type Record struct {
+	// Seq is the sequence number in the chain, from 1.
+	Seq int64
+	// Event is the stored event. Its Time has microsecond precision. Details
+	// are nil when the event has none, or when they are sealed and the Store
+	// has no sealer (see Sealed).
+	Event audit.Event
+	// Sealed is true when the event's details are stored sealed.
+	Sealed bool
+	// Hash is the chain hash of the event.
+	Hash []byte
+}
+
+// Query returns the events selected by f, oldest first unless
+// [Filter.Newest]. With a sealer ([WithSealer]) sealed details are opened;
+// without one they are left out and Record.Sealed is true, so a Store
+// without the key can list who did what but not read the details. It
+// returns an error when a sealed detail cannot be opened (wrong or missing
+// key version, or a row that was copied from another place), wrapping the
+// sealer's error. Query does not verify the chain: call [Store.Verify].
+func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
+	var (
+		where []string
+		args  []any
+	)
+	add := func(cond string, v any) {
+		where = append(where, cond)
+		args = append(args, v)
+	}
+	if f.AfterSeq > 0 {
+		add("seq > ?", f.AfterSeq)
+	}
+	if !f.Since.IsZero() {
+		add("at >= ?", sqlitedb.Micros(f.Since))
+	}
+	if !f.Until.IsZero() {
+		add("at < ?", sqlitedb.Micros(f.Until))
+	}
+	if f.Action != "" {
+		add("action = ?", f.Action)
+	}
+	if f.Outcome != "" {
+		add("outcome = ?", string(f.Outcome))
+	}
+	if f.ActorID != "" {
+		add("actor_id = ?", f.ActorID)
+	}
+	if f.TargetKind != "" {
+		add("target_kind = ?", f.TargetKind)
+	}
+	if f.TargetID != "" {
+		add("target_id = ?", f.TargetID)
+	}
+	query := "SELECT " + columns + " FROM auditchain_events"
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	if f.Newest {
+		query += " ORDER BY seq DESC"
+	} else {
+		query += " ORDER BY seq"
+	}
+	if f.Limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, f.Limit)
+	}
+	var out []Record
+	err := s.db.ReadTx(ctx, "auditchain.query", func(tx *sqlitedb.Tx) error {
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("auditchain: query events: %w", err)
+		}
+		defer rows.Close() //nolint:errcheck // read-only cursor
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(r.dest()...); err != nil {
+				return fmt.Errorf("auditchain: query events: %w", err)
+			}
+			rec, err := s.record(&r)
+			if err != nil {
+				return err
+			}
+			out = append(out, rec)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("auditchain: query events: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) record(r *row) (Record, error) {
+	e, err := r.event()
+	if err != nil {
+		return Record{}, err
+	}
+	rec := Record{Seq: r.seq, Sealed: len(r.sealed) > 0, Hash: r.hash}
+	doc := []byte(r.details)
+	if rec.Sealed {
+		doc = nil
+		if s.sealer != nil {
+			if doc, err = s.sealer.Open(detailsAAD(r.id, r.seq), r.sealed); err != nil {
+				return Record{}, fmt.Errorf("auditchain: open details of event %d: %w", r.seq, err)
+			}
+		}
+	}
+	if doc != nil {
+		if err := decodeDetails(&e, doc); err != nil {
+			return Record{}, fmt.Errorf("auditchain: decode details of event %d: %w", r.seq, err)
+		}
+	}
+	rec.Event = e
+	return rec, nil
+}

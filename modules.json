@@ -21,6 +21,14 @@
       "description": "Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite."
     },
     {
+      "name": "auditchain",
+      "tier": "feature",
+      "description": "Tamper-evident audit log store on SQLite: audit events appended in the caller's transaction to a SHA-256 hash chain, details sealed by keyring, Verify and pruning with an anchor.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "auth/oauth",
       "tier": "foundation",
       "description": "OAuth 2.1 authorization server for MCP clients: authorization code with PKCE, dynamic registration, client ID metadata documents, rotating refresh tokens, revocation and RFC 8414 and 9728 metadata."
