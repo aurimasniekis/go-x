@@ -6,10 +6,10 @@ summary: "Give an agent a folder of plain files (or work through the API), then 
 
 A `Session` is a working copy of one or more collections. It starts from each
 collection's current head (its *base*). Changes are made locally, and
-`Commit` is rejected with `ErrConflict` when a file the session changed
-has changed in the collection since the session read it (see
-[conflicts](merging.md)). Nothing is merged: re-read, redo the change and
-commit again.
+`Commit` merges them onto whatever the head has become (see
+[merge rules](merging.md)). With a store built with `WithRejectStale`, it is
+rejected with `ErrConflict` instead when a file the session changed has
+changed since the session read it; see [Conflicts](#conflicts-strict-mode).
 
 ## Folder sessions
 
@@ -19,7 +19,7 @@ file tools and needs no git and no special client.
 
 ```go
 s, err := store.OpenSession(ctx, memory.SessionSpec{
-    ID:       "run-42",                  // names commits
+    ID:       "run-42",                  // names commits and conflict siblings
     Dir:      runDir + "/memory",        // must not exist, or be empty
     StateDir: runDir + "/state",         // outside the agent's reach
     Author:   "planner",
@@ -62,13 +62,15 @@ n.Body += "Prefers answers in English.\n"
 err = s.Write(scope, n)
 ```
 
-## Conflicts
+## Conflicts (strict mode)
 
-`Commit` returns an error wrapping `ErrConflict` (a `*ConflictError` with the
-head revision and the stale paths and versions) when a file the session
-changed was changed or deleted in the collection since the session read it.
-The commit is rejected as a whole; nothing was written and the session's
-files are untouched. Redo the change on the current version:
+With `WithRejectStale` on the store (the default mode merges and is
+deprecated), `Commit` returns an error wrapping `ErrConflict` (a
+`*ConflictError` with the head revision and the stale paths and versions)
+when a file the session changed was changed or deleted in the collection
+since the session read it. The commit is rejected as a whole; nothing was
+written and the session's files are untouched. Redo the change on the current
+version:
 
 ```go
 for {
@@ -94,23 +96,24 @@ for {
 ```
 
 `ReadHead` remembers the version it returned, and `Resolve` bases the file on
-it. If the note changes again between the two, the next commit conflicts
-again instead of overwriting that change, so the loop is safe with any
-number of writers and ends when a commit goes through.
+it. If the note changes again between the two, the next commit conflicts again
+instead of overwriting that change, so the loop is safe with any number of
+writers and ends when a commit goes through.
 
 ## Commit, refresh, close
 
 - `Commit(ctx, reason)` scans each writable mount and commits what changed
   since the last sync. Then it brings the session up to date: files the
-  session did not change are updated, new notes appear, and `MEMORY.md` is rebuilt. It returns one `Result` per mount
+  session did not change are updated, new notes and conflict siblings
+  appear, and `MEMORY.md` is rebuilt. It returns one `Result` per mount
   that had changes.
 - A file the agent changes *while* a commit is in flight is left alone. The
-  session records what it was made from, so the next commit is checked
-  against that version.
+  session records what it was made from, and the next commit merges it
+  correctly.
 - `Refresh(ctx)` pulls the current head without committing. Files the
   session has changed (in the folder, or with `Write` and `Delete` in an
-  API-only session) are kept, and the next commit is rejected with
-  `ErrConflict` if the head changed them meanwhile.
+  API-only session) are kept, and the next commit merges them against the
+  content they were made from.
 - `Close(ctx)` commits once more. It removes the folder and the state file
   only when nothing is left uncommitted. Otherwise it returns the error (or
   `ErrUncommitted`) and keeps both. Files a commit never takes (a hidden
@@ -132,8 +135,8 @@ session whose state file and folder still exist *resumes* it:
    result, the store finds the key in the history and returns the earlier
    result instead of applying the changes twice. The session records what
    each commit contains in its state file before sending it, so it moves
-   the folder to that revision as if the commit had just returned (nothing
-   is written twice) and then commits whatever
+   the folder to that revision as if the commit had just returned (conflict
+   siblings appear, nothing is written twice) and then commits whatever
    changed since;
 3. it refreshes the folder.
 
@@ -141,8 +144,9 @@ Open a given session ID in one place at a time. Two rare cases are worth
 knowing:
 
 - API-only sessions keep no record of a commit in flight, so a replayed
-  commit is followed by a commit of what is left, which is a no-op for
-  content the head already has;
+  commit is followed by a commit of what is left; when the replayed commit
+  had written a conflict sibling, that can write a second one (`~id-2`)
+  with the same content;
 - the key search walks at most 1,000 revisions back from the head, so a
   session that resumes after more than 1,000 other commits landed can apply
   its last changes twice (usually as identical content, which is a no-op).

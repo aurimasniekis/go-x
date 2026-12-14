@@ -68,35 +68,21 @@ func ExampleCollection_Revert() {
 	// true
 }
 
-// A session's commit is rejected when a file it changed was changed in the
-// collection since the session read it. ReadHead shows the current version;
-// after redoing the change, Resolve tells the session its file is based on
-// it, and the commit goes through.
-func ExampleSession_Resolve() {
+// Two sessions changed the same lines: one version is kept as a conflict
+// sibling for someone (or a later dream) to reconcile.
+func ExampleCollection_Conflicts() {
 	ctx := context.Background()
 	m := memory.NewMemory()
 	store, _ := memory.New(m, m)
 	scope := memory.MustParseScope("demo")
-	first, _ := store.Commit(ctx, scope, "", []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship friday\n")}}, memory.Meta{})
-
-	s, _ := store.OpenSession(ctx, memory.SessionSpec{ID: "bob", Mounts: []memory.Mount{{Scope: scope, Write: true}}})
-	_ = s.Write(scope, &memory.Note{Path: "plan.md", Body: "ship tuesday\n"})
-
-	// Meanwhile another writer changed the plan.
-	_, _ = store.Commit(ctx, scope, first.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship monday\n")}}, memory.Meta{Session: "alice"})
-
-	_, err := s.Commit(ctx, "plan")
-	fmt.Println("conflict:", errors.Is(err, memory.ErrConflict))
-	theirs, _ := s.ReadHead(ctx, scope, "plan.md")
-	_ = s.Write(scope, &memory.Note{Path: "plan.md", Body: strings.TrimSpace(theirs.Body) + ", maybe tuesday\n"})
-	_ = s.Resolve(ctx, scope, "plan.md")
-	_, err = s.Commit(ctx, "plan")
-	data, _ := store.Collection(scope).ReadFile(ctx, "", "plan.md")
-	fmt.Printf("retry: %v\n%s", err, data)
-	// Output:
-	// conflict: true
-	// retry: <nil>
-	// ship monday, maybe tuesday
+	base, _ := store.Commit(ctx, scope, "", []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship friday\n")}}, memory.Meta{})
+	_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship monday\n")}}, memory.Meta{Session: "alice"})
+	_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship tuesday\n")}}, memory.Meta{Session: "bob"})
+	open, _ := store.Collection(scope).Conflicts(ctx)
+	for i := range open {
+		fmt.Printf("%s conflicts with %s: %s", open[i].Path, open[i].Conflict, open[i].Body)
+	}
+	// Output: plan~bob.md conflicts with plan.md: ship tuesday
 }
 
 // Checkout returns a revision's files; content the caller already has
@@ -140,4 +126,35 @@ func ExampleOpenSession() {
 	// Output:
 	// 1 commit
 	// write the report
+}
+
+// With [memory.WithRejectStale], a session's commit is rejected when a file it changed was changed in the
+// collection since the session read it. ReadHead shows the current version;
+// after redoing the change, Resolve tells the session its file is based on
+// it, and the commit goes through.
+func ExampleSession_Resolve() {
+	ctx := context.Background()
+	m := memory.NewMemory()
+	store, _ := memory.New(m, m, memory.WithRejectStale())
+	scope := memory.MustParseScope("demo")
+	first, _ := store.Commit(ctx, scope, "", []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship friday\n")}}, memory.Meta{})
+
+	s, _ := store.OpenSession(ctx, memory.SessionSpec{ID: "bob", Mounts: []memory.Mount{{Scope: scope, Write: true}}})
+	_ = s.Write(scope, &memory.Note{Path: "plan.md", Body: "ship tuesday\n"})
+
+	// Meanwhile another writer changed the plan.
+	_, _ = store.Commit(ctx, scope, first.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship monday\n")}}, memory.Meta{Session: "alice"})
+
+	_, err := s.Commit(ctx, "plan")
+	fmt.Println("conflict:", errors.Is(err, memory.ErrConflict))
+	theirs, _ := s.ReadHead(ctx, scope, "plan.md")
+	_ = s.Write(scope, &memory.Note{Path: "plan.md", Body: strings.TrimSpace(theirs.Body) + ", maybe tuesday\n"})
+	_ = s.Resolve(ctx, scope, "plan.md")
+	_, err = s.Commit(ctx, "plan")
+	data, _ := store.Collection(scope).ReadFile(ctx, "", "plan.md")
+	fmt.Printf("retry: %v\n%s", err, data)
+	// Output:
+	// conflict: true
+	// retry: <nil>
+	// ship monday, maybe tuesday
 }

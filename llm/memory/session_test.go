@@ -190,10 +190,7 @@ func files2(tb testing.TB, st *memory.Store, sc memory.Scope) map[string]string 
 	return out
 }
 
-// TestSessionConflict: two sessions edit one note. The second to commit is
-// rejected, its folder is left alone and no sibling is written; it reads the
-// current version, redoes its change, resolves and commits.
-func TestSessionConflict(t *testing.T) {
+func TestSessionConflictSibling(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := dirStore(t)
@@ -210,31 +207,25 @@ func TestSessionConflict(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(s1.Path(role), "n.md"), "fact from one\n")
 	writeFile(t, filepath.Join(s2.Path(role), "n.md"), "fact from two\n")
-	writeFile(t, filepath.Join(s2.Path(role), "other.md"), "other\n")
 	if _, err := s1.Commit(ctx, "c"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s2.Commit(ctx, "c")
-	ce, ok := errors.AsType[*memory.ConflictError](err)
-	if !errors.Is(err, memory.ErrConflict) || !ok || len(ce.Conflicts) != 1 || ce.Conflicts[0].Path != "n.md" || ce.Conflicts[0].Version != hexSum("fact from one\n") {
-		t.Fatalf("Commit = %v, want a conflict on n.md", err)
+	res, err := s2.Commit(ctx, "c")
+	if err != nil || len(res) != 1 || len(res[0].Siblings) != 1 || res[0].Siblings[0] != "n~two.md" {
+		t.Fatalf("Commit = %+v, %v", res, err)
 	}
-	if got := readFile(t, filepath.Join(s2.Path(role), "n.md")); got != "fact from two\n" {
+	if got := readFile(t, filepath.Join(s2.Path(role), "n.md")); got != "fact from one\n" {
 		t.Fatalf("n.md in session two = %q", got)
 	}
-	if got := files2(t, st, role); len(got) != 1 || got["n.md"] != "fact from one\n" {
-		t.Fatalf("a rejected commit left %q", got)
+	if got := readFile(t, filepath.Join(s2.Path(role), "n~two.md")); got != "---\nconflict: n.md\n---\nfact from two\n" {
+		t.Fatalf("sibling = %q", got)
 	}
-	// Retrying without resolving conflicts again.
-	if _, err := s2.Commit(ctx, "again"); !errors.Is(err, memory.ErrConflict) {
-		t.Fatalf("second try: %v", err)
+	if !strings.Contains(readFile(t, filepath.Join(s2.Path(role), memory.IndexFile)), "(conflict sibling of n.md)") {
+		t.Fatal("index does not mark the sibling")
 	}
-	theirs, err := s2.ReadHead(ctx, role, "n.md")
-	if err != nil || theirs.Body != "fact from one\n" {
-		t.Fatalf("ReadHead = %+v, %v", theirs, err)
-	}
+	// Session two folds the sibling back and deletes it.
 	writeFile(t, filepath.Join(s2.Path(role), "n.md"), "fact from one and two\n")
-	if err := s2.Resolve(ctx, role, "n.md"); err != nil {
+	if err := os.Remove(filepath.Join(s2.Path(role), "n~two.md")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s2.Commit(ctx, "fold"); err != nil {
@@ -246,10 +237,8 @@ func TestSessionConflict(t *testing.T) {
 	if got := readFile(t, filepath.Join(s1.Path(role), "n.md")); got != "fact from one and two\n" {
 		t.Fatalf("session one after refresh = %q", got)
 	}
-	for p := range files2(t, st, role) {
-		if strings.Contains(p, "~") {
-			t.Fatalf("sibling %s", p)
-		}
+	if conf, _ := st.Collection(role).Conflicts(ctx); len(conf) != 0 {
+		t.Fatalf("open conflicts: %+v", conf)
 	}
 }
 
@@ -375,10 +364,11 @@ func TestSessionReplay(t *testing.T) {
 	}
 }
 
-// TestSessionReplayAfterHeadMoved: the crashed commit was applied on top of
-// a head that had moved. Resuming must not commit it again; it moves to the
-// committed revision and commits only what changed after the crash.
-func TestSessionReplayAfterHeadMoved(t *testing.T) {
+// TestSessionReplaySibling: the crashed commit had to keep the session's
+// version as a conflict sibling. Resuming must not commit it again (which
+// would write a second sibling); it moves to the committed revision and
+// commits only what changed after the crash.
+func TestSessionReplaySibling(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := dirStore(t)
@@ -392,7 +382,7 @@ func TestSessionReplayAfterHeadMoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Commit(ctx, role, base.Revision, []memory.Change{put("c.md", "main\n")}, memory.Meta{}); err != nil {
+	if _, err := st.Commit(ctx, role, base.Revision, []memory.Change{put("a.md", "main\n2\n3\n")}, memory.Meta{}); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(s.Path(role), "a.md"), "mine\n2\n3\n")
@@ -406,10 +396,16 @@ func TestSessionReplayAfterHeadMoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := files2(t, st, role)
-	if len(got) != 3 || got["a.md"] != "mine\n2\n3\n" || got["b.md"] != "b\n" || got["c.md"] != "main\n" {
+	var siblings []string
+	for p := range got {
+		if strings.Contains(p, "~") {
+			siblings = append(siblings, p)
+		}
+	}
+	if len(siblings) != 1 || got[siblings[0]] == "" || got["a.md"] != "main\n2\n3\n" || got["b.md"] != "b\n" {
 		t.Fatalf("after replay: %q", got)
 	}
-	if f := readFile(t, filepath.Join(s2.Path(role), "a.md")); f != "mine\n2\n3\n" {
+	if f := readFile(t, filepath.Join(s2.Path(role), "a.md")); f != "main\n2\n3\n" {
 		t.Fatalf("folder a.md after replay = %q", f)
 	}
 	if err := s2.Close(ctx); err != nil {
@@ -445,8 +441,8 @@ func TestSessionFileChangedDuringCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Main changes another file meanwhile.
-	if _, err := st.Commit(ctx, role, base.Revision, []memory.Change{put("x.md", "x\n")}, memory.Meta{}); err != nil {
+	// Main changes line 7 meanwhile.
+	if _, err := st.Commit(ctx, role, base.Revision, []memory.Change{put("n.md", "1\n2\n3\n4\n5\n6\nseven\n")}, memory.Meta{}); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(s.Path(role), "n.md")
@@ -461,10 +457,10 @@ func TestSessionFileChangedDuringCommit(t *testing.T) {
 	if _, err := s.Commit(ctx, "second"); err != nil {
 		t.Fatal(err)
 	}
-	if got := files2(t, st, role)["n.md"]; got != "one\n2\n3\nfour\n5\n6\n7\n" {
-		t.Fatalf("committed = %q", got)
+	if got := files2(t, st, role)["n.md"]; got != "one\n2\n3\nfour\n5\n6\nseven\n" {
+		t.Fatalf("merged = %q", got)
 	}
-	if got := readFile(t, p); got != "one\n2\n3\nfour\n5\n6\n7\n" {
+	if got := readFile(t, p); got != "one\n2\n3\nfour\n5\n6\nseven\n" {
 		t.Fatalf("folder after second commit = %q", got)
 	}
 }
@@ -502,31 +498,9 @@ func TestConcurrentFolderSessions(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				// A rejected commit means another session's commit landed:
-				// re-read the head, redo the line on it and retry.
-				for range n * 3 {
-					_, err := s.Commit(ctx, "loop")
-					if err == nil {
-						break
-					}
-					if !errors.Is(err, memory.ErrConflict) {
-						t.Error(err)
-						return
-					}
-					cur, err := s.ReadHead(ctx, role, "shared.md")
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					cur.Body += fmt.Sprintf("w%d-%d\n", i, j)
-					if err := s.Write(role, cur); err != nil {
-						t.Error(err)
-						return
-					}
-					if err := s.Resolve(ctx, role, "shared.md"); err != nil {
-						t.Error(err)
-						return
-					}
+				if _, err := s.Commit(ctx, "loop"); err != nil {
+					t.Error(err)
+					return
 				}
 			}
 			if err := s.Close(ctx); err != nil {

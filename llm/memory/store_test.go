@@ -235,15 +235,12 @@ func TestConflictsAndIndex(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := newStore(t)
-	// Conflict siblings are only written by versions before stale writes
-	// were rejected.
-	memory.WriteLegacyFiles(t, st, demo, map[string]string{
-		"n.md":      "---\nname: n\ndescription: d\n---\nmain\n",
-		"n~ses.md":  "---\nname: n\ndescription: d\nconflict: n.md\n---\nses\n",
-		"t.txt":     "main\n",
-		"t~ses.txt": "ses\n",
-		"m.md":      "links [[n]] [[missing]]\n",
-	})
+	base := commit(t, st, "", put("n.md", "---\nname: n\ndescription: d\n---\nx\n"), put("t.txt", "x\n"), put("m.md", "links [[n]] [[missing]]\n"))
+	commit(t, st, base.Revision, put("n.md", "---\nname: n\ndescription: d\n---\nmain\n"), put("t.txt", "main\n"))
+	r := commit(t, st, base.Revision, put("n.md", "---\nname: n\ndescription: d\n---\nses\n"), put("t.txt", "ses\n"))
+	if len(r.Siblings) != 2 {
+		t.Fatalf("siblings = %v", r.Siblings)
+	}
 	conf, err := st.Collection(demo).Conflicts(ctx)
 	if err != nil || len(conf) != 2 || conf[0].Conflict != "n.md" || conf[1].Conflict != "t.txt" {
 		t.Fatalf("Conflicts = %+v, %v", conf, err)
@@ -266,7 +263,7 @@ func TestIdempotentKeyAcrossMerges(t *testing.T) {
 	ctx := t.Context()
 	st := newStore(t)
 	base := commit(t, st, "", put("a.md", "a\n"), put("b.md", "1\n2\n3\n"))
-	commit(t, st, base.Revision, put("a.md", "A\n"))
+	commit(t, st, base.Revision, put("b.md", "1\n2\nTHREE\n"))
 	ch := []memory.Change{put("b.md", "ONE\n2\n3\n")}
 	r1, err := st.Commit(ctx, demo, base.Revision, ch, memory.Meta{Key: "k"})
 	if err != nil || !r1.Merged {

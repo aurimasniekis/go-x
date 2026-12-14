@@ -24,6 +24,10 @@ const (
 	DefaultFiles = 5000
 	// DefaultDepth is the default deepest directory nesting of a file.
 	DefaultDepth = 4
+	// DefaultMergeSteps is the default diff work one commit may spend on
+	// line merges: about 16 million steps, the default budget of two
+	// merges of large, heavily edited notes.
+	DefaultMergeSteps = 1 << 24
 )
 
 // Limits bounds what a commit may contain. A zero field means its default; a
@@ -44,6 +48,11 @@ type Limits struct {
 	// Depth is the largest number of directories above a file (default
 	// [DefaultDepth]); "a/b/c.md" has depth 2.
 	Depth int
+	// MergeSteps is the diff work, in steps, that one commit may spend on
+	// line merges, shared by all of its files and retries (default
+	// [DefaultMergeSteps]). A file whose merge would need more than is left
+	// is not merged: the commit's version is kept as a conflict sibling.
+	MergeSteps int
 }
 
 func (l Limits) withDefaults() Limits {
@@ -61,6 +70,9 @@ func (l Limits) withDefaults() Limits {
 	}
 	if l.Depth == 0 {
 		l.Depth = DefaultDepth
+	}
+	if l.MergeSteps == 0 {
+		l.MergeSteps = DefaultMergeSteps
 	}
 	return l
 }

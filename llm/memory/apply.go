@@ -53,14 +53,7 @@ func (e *ConflictError) Error() string {
 // Is reports whether target is [ErrConflict].
 func (e *ConflictError) Is(target error) bool { return target == ErrConflict }
 
-// mergeResult is the collection a commit produces: its files, and content
-// the store generated while building it (the stored index).
-type mergeResult struct {
-	files map[string]File
-	blobs map[sum][]byte
-}
-
-// apply puts prep (made from base) onto head, file by file, like a push that
+// apply is the commit check of a store with [WithRejectStale]. It puts prep (made from base) onto head, file by file, like a push that
 // is accepted only when nothing it touches has changed: each change names
 // the version it was made from (its Base, or the file in the base revision),
 // and a path whose current version is another one conflicts. Nothing is

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"path"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aurimasniekis/go-x/llm/memory/internal/diff3"
 	"github.com/aurimasniekis/go-x/redact"
 )
 
@@ -53,7 +55,7 @@ type Meta struct {
 	// history since its base returns the earlier result instead of applying
 	// the changes again. Empty means no idempotency.
 	Key string `json:"key,omitempty"`
-	// Session names the writer.
+	// Session names the writer; conflict siblings are named after it.
 	Session string `json:"session,omitempty"`
 	// Author and Reason are recorded in the revision.
 	Author string `json:"author,omitempty"`
@@ -68,21 +70,20 @@ type Result struct {
 	// changed nothing.
 	Revision string `json:"revision"`
 	// Merged is true when the head had moved past the commit's base and the
-	// changes, none of which touched a file that moved, were applied on top
-	// of it.
+	// changes were merged onto it.
 	Merged bool `json:"merged,omitempty"`
 	// Replayed is true when the commit's key was found in the history: the
 	// earlier commit's result is returned and nothing new was written.
 	Replayed bool `json:"replayed,omitempty"`
-	// Siblings is always empty.
+	// Siblings are the conflict siblings the merge wrote.
 	//
-	// Deprecated: commits no longer write conflict siblings; a conflicting
-	// commit fails with [ErrConflict] instead. The field remains so that
-	// existing callers keep compiling.
+	// Deprecated: merging is deprecated in favor of [WithRejectStale], where
+	// a conflicting commit fails with [ErrConflict] and this is always empty.
 	Siblings []string `json:"siblings,omitempty"`
-	// Notes are human-readable remarks: ignored changes, a missing base.
+	// Notes are human-readable remarks: ignored changes, edit-beats-delete
+	// decisions, a missing base.
 	Notes []string `json:"notes,omitempty"`
-	// Events are the recorded decisions, such as ignored changes.
+	// Events are the recorded merge decisions.
 	Events []MergeEvent `json:"events,omitempty"`
 }
 
@@ -99,7 +100,7 @@ const (
 	SecretAllow
 )
 
-// DefaultRetries is the default number of times a commit checks again after
+// DefaultRetries is the default number of times a commit merges again after
 // losing the compare-and-swap race.
 const DefaultRetries = 16
 
@@ -123,6 +124,7 @@ type Store struct {
 	exts    []string
 	retries int
 	stored  bool
+	reject  bool
 	render  RenderOptions
 
 	cacheMu sync.Mutex
@@ -148,7 +150,7 @@ func WithSecretPolicy(p SecretPolicy) Option { return func(s *Store) { s.secrets
 // time.Now).
 func WithClock(now func() time.Time) Option { return func(s *Store) { s.now = now } }
 
-// WithLogger sets a logger for commit retries and conflicts (default: none).
+// WithLogger sets a logger for commit retries and merges (default: none).
 // Note content is never logged.
 func WithLogger(l *slog.Logger) Option { return func(s *Store) { s.log = l } }
 
@@ -175,7 +177,24 @@ func WithExtensions(exts ...string) Option {
 	}
 }
 
-// WithRetries sets how many times a commit checks again after losing the
+// WithRejectStale makes the store reject stale writes like a rejected git
+// push, instead of merging them.
+//
+// With it, [Store.Commit] checks every change against the version of its
+// file the writer saw (the file in the base revision, or [Change.Base]).
+// A commit that changes a file that has changed since fails as a whole with
+// an error wrapping [ErrConflict], a [*ConflictError] carrying the head and
+// the current versions. Nothing is merged, no conflict sibling is written and
+// nothing is lost: re-read, redo the change and commit again ([Session]
+// has [Session.ReadHead] and [Session.Resolve] for that). Creating a file
+// that exists conflicts too. Without the option, concurrent edits are merged
+// and overlapping ones become conflict siblings.
+//
+// Merging and conflict siblings are deprecated: a later release will remove
+// them and make rejection the only mode.
+func WithRejectStale() Option { return func(s *Store) { s.reject = true } }
+
+// WithRetries sets how many times a commit merges again after losing the
 // compare-and-swap race before it fails with [ErrBusy] (default
 // [DefaultRetries]).
 func WithRetries(n int) Option { return func(s *Store) { s.retries = n } }
@@ -370,24 +389,17 @@ func (s *Store) scan(p string, data []byte) ([]byte, error) {
 	return nil, fmt.Errorf("%w: %q line %d", ErrSecret, p, line)
 }
 
-// Commit applies changes to the collection at scope, like a git push: it is
-// rejected when a file it changes has changed since it was read. base is the
-// revision the changes were made from ("" for an empty collection). Each
-// change is checked against the version of its path the writer saw: the file
-// in base, or [Change.Base] when that is set. When the head has moved past
-// base but none of the changed paths moved, the changes are applied on top
-// of the head. When one did, the whole commit fails with an error wrapping
-// [ErrConflict] (a [*ConflictError] naming every stale path and its current
-// version) and nothing is written: nothing is merged, no sibling file is
-// made, and nothing is lost. Re-read the current files, redo the change
-// against them and commit again. Creating a path that exists, deleting one
-// that changed and editing one that was deleted conflict the same way; a
-// change whose result the head already has is not a conflict.
+// Commit applies changes to the collection at scope. With [WithRejectStale]
+// a commit that changes a file that changed since it was read is rejected
+// with [ErrConflict] instead of being merged (see that option); the rest of
+// this comment describes the default, deprecated mode. base is the revision
+// the changes were made from ("" for an empty collection). When the head has
+// moved past base, the changes are merged onto it file by file (see the
+// package documentation for the rules) and the result is committed with a
+// compare-and-swap, merging again when another commit won the race.
 //
-// The result is committed with a compare-and-swap of the head; when another
-// commit won the race, the changes are checked against the new head again.
-//
-// Other failures are validation errors:
+// Commits fail only on validation, never on content conflicts (unless
+// [WithRejectStale] is set). Validation:
 //
 //   - paths are clean, relative, UTF-8 without control, combining or format
 //     characters, at most [Limits.Depth] directories deep, with an allowed
@@ -395,8 +407,7 @@ func (s *Store) scan(p string, data []byte) ([]byte, error) {
 //   - hidden files, version control data and harness configuration (.git*,
 //     .claude, .codex, .agents, .mcp.json) are refused, and [PolicyDir] needs
 //     [Meta.Policy];
-//   - new paths may not use the conflict sibling form "stem~name.ext"
-//     (earlier versions wrote such files);
+//   - new paths may not use the conflict sibling form "stem~name.ext";
 //   - content is UTF-8 text without NUL bytes, within the [Limits], and
 //     passes the secret scan ([WithSecretPolicy]), as do the paths and the
 //     Meta strings (a flagged path is refused even under [SecretMask]);
@@ -408,12 +419,11 @@ func (s *Store) scan(p string, data []byte) ([]byte, error) {
 //
 // Losing the race to another commit makes Commit wait a random time (up to
 // 2ms after the first loss, doubling up to 512ms, or up to twice the time
-// an attempt took when that is longer, at most 2s) and check again, at most
+// an attempt took when that is longer, at most 2s) and merge again, at most
 // [WithRetries] times.
 //
-// Errors wrap [ErrConflict], [ErrInvalidScope], [ErrForbiddenPath],
-// [ErrInvalidContent], [ErrTooLarge], [ErrSecret], [ErrInvalidOption] or
-// [ErrBusy], are ctx's
+// Errors wrap [ErrConflict] (with [WithRejectStale]), [ErrInvalidScope], [ErrForbiddenPath], [ErrInvalidContent],
+// [ErrTooLarge], [ErrSecret], [ErrInvalidOption] or [ErrBusy], are ctx's
 // error, or come from the backend. A commit that changes nothing returns the
 // current head.
 func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []Change, m Meta) (*Result, error) {
@@ -444,11 +454,11 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 			}
 		}
 	}
-	baseGone := false
+	run := &commitRun{memo: map[string]memoEntry{}, budget: diff3.NewBudget(s.mergeSteps())}
 	baseFiles, err := s.filesAt(ctx, scope, base)
 	if errors.Is(err, ErrNotFound) {
-		baseGone = true
-		res.Notes = append(res.Notes, "base revision not found (removed by maintenance): changes were checked against an empty base")
+		run.baseGone = true
+		res.Notes = append(res.Notes, "base revision not found (removed by maintenance): merged against an empty base")
 		baseFiles = map[string]File{}
 	} else if err != nil {
 		return nil, err
@@ -461,11 +471,11 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 			}
 		}
 		start := time.Now()
-		r, err := s.tryCommit(ctx, scope, base, baseFiles, baseGone, prep, m, res)
+		r, err := s.tryCommit(ctx, scope, base, baseFiles, prep, m, res, run)
 		took = time.Since(start)
 		if errors.Is(err, ErrHeadMoved) {
 			if s.log != nil {
-				s.log.DebugContext(ctx, "memory: head moved, checking again", "scope", scope.String(), "attempt", attempt+1)
+				s.log.DebugContext(ctx, "memory: head moved, merging again", "scope", scope.String(), "attempt", attempt+1)
 			}
 			continue
 		}
@@ -475,6 +485,14 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 		return r, nil
 	}
 	return nil, fmt.Errorf("%w: %s after %d attempts", ErrBusy, scope, s.retries+1)
+}
+
+// mergeSteps is the diff work budget of one commit.
+func (s *Store) mergeSteps() int {
+	if s.limits.MergeSteps < 0 {
+		return math.MaxInt
+	}
+	return s.limits.MergeSteps
 }
 
 // retryDelay is the wait before retry attempt n (1-based): a random time up
@@ -518,7 +536,7 @@ func (s *Store) put(ctx context.Context, scope Scope, sm sum, data []byte) error
 	return fmt.Errorf("%w: blob %s keeps disappearing", ErrBusy, hexOf(sm))
 }
 
-func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFiles map[string]File, baseGone bool, prep []prepared, m Meta, pre *Result) (*Result, error) {
+func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFiles map[string]File, prep []prepared, m Meta, pre *Result, run *commitRun) (*Result, error) {
 	head, err := s.heads.Head(ctx, scope)
 	if err != nil {
 		return nil, fmt.Errorf("memory: read head: %w", err)
@@ -531,6 +549,11 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 			if prev.Merge != nil {
 				r.Merged = true
 				r.Events = slices.Clone(prev.Merge.Events)
+				for _, e := range prev.Merge.Events {
+					if e.Kind == MergeSibling {
+						r.Siblings = append(r.Siblings, e.Sibling)
+					}
+				}
 			}
 			return r, nil
 		}
@@ -539,11 +562,16 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 	if err != nil {
 		return nil, err
 	}
-	files0, err := s.apply(baseFiles, baseGone, headFiles, head, prep)
-	if err != nil {
+	var mr *mergeResult
+	if s.reject {
+		files0, err := s.apply(baseFiles, run.baseGone, headFiles, head, prep)
+		if err != nil {
+			return nil, err
+		}
+		mr = &mergeResult{files: files0, blobs: map[sum][]byte{}, used: map[sum]struct{}{}}
+	} else if mr, err = s.merge(ctx, scope, baseFiles, headFiles, prep, m, run); err != nil {
 		return nil, err
 	}
-	mr := &mergeResult{files: files0, blobs: map[sum][]byte{}}
 	if s.stored {
 		if err := s.storeIndex(ctx, scope, mr); err != nil {
 			return nil, err
@@ -566,8 +594,8 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 		return nil, fmt.Errorf("%w: collection would be %d bytes, limit %d", ErrTooLarge, total, s.limits.CollectionBytes)
 	}
 	res := &Result{
-		Merged: head != base, Notes: slices.Clone(pre.Notes),
-		Events: slices.Clone(pre.Events),
+		Merged: head != base, Notes: append(slices.Clone(pre.Notes), mr.notes...), Siblings: mr.siblings,
+		Events: append(slices.Clone(pre.Events), mr.events...),
 	}
 	snap := encodeSnapshot(files)
 	snapSum := hashOf(snap)

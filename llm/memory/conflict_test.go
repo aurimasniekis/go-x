@@ -10,61 +10,10 @@ import (
 	"github.com/aurimasniekis/go-x/llm/memory"
 )
 
-func newStore(tb testing.TB, opts ...memory.Option) *memory.Store {
+// strictStore is a store that rejects stale writes.
+func strictStore(tb testing.TB, opts ...memory.Option) *memory.Store {
 	tb.Helper()
-	m := memory.NewMemory()
-	st, err := memory.New(m, m, opts...)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	return st
-}
-
-var demo = memory.MustParseScope("project/demo")
-
-func put(p, data string) memory.Change {
-	return memory.Change{Op: memory.OpPut, Path: p, Data: []byte(data)}
-}
-
-func del(p string) memory.Change { return memory.Change{Op: memory.OpDelete, Path: p} }
-
-func commit(tb testing.TB, st *memory.Store, base string, ch ...memory.Change) *memory.Result {
-	tb.Helper()
-	r, err := st.Commit(tb.Context(), demo, base, ch, memory.Meta{Session: "ses-b", Key: ""})
-	if err != nil {
-		tb.Fatalf("Commit: %v", err)
-	}
-	return r
-}
-
-func files(tb testing.TB, st *memory.Store) map[string]string {
-	tb.Helper()
-	c := st.Collection(demo)
-	snap, err := c.Snapshot(tb.Context(), "")
-	if err != nil {
-		tb.Fatal(err)
-	}
-	out := map[string]string{}
-	for _, f := range snap.Files {
-		d, err := c.ReadFile(tb.Context(), "", f.Path)
-		if err != nil {
-			tb.Fatal(err)
-		}
-		out[f.Path] = string(d)
-	}
-	return out
-}
-
-func mapsEqual(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if w, ok := b[k]; !ok || w != v {
-			return false
-		}
-	}
-	return true
+	return newStore(tb, append([]memory.Option{memory.WithRejectStale()}, opts...)...)
 }
 
 // TestStaleWrites covers every row of the conflict table: the base revision
@@ -149,7 +98,7 @@ func TestStaleWrites(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			st := newStore(t)
+			st := strictStore(t)
 			base := commit(t, st, "", tt.base...).Revision
 			head := commit(t, st, base, tt.mainCh...).Revision
 			res, err := st.Commit(t.Context(), demo, base, tt.sesCh, memory.Meta{Session: "ses-b"})
@@ -198,7 +147,7 @@ func TestStaleWrites(t *testing.T) {
 func TestRetryAfterConflict(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	st := newStore(t)
+	st := strictStore(t)
 	r0 := commit(t, st, "", put("n.md", "1\n"))
 	commit(t, st, r0.Revision, put("n.md", "1\n2\n"))
 	_, err := st.Commit(ctx, demo, r0.Revision, []memory.Change{put("n.md", "1\n3\n")}, memory.Meta{})
@@ -244,7 +193,7 @@ func TestRetryAfterConflict(t *testing.T) {
 // is created.
 func TestTwoWritersFromOneBase(t *testing.T) {
 	t.Parallel()
-	st := newStore(t)
+	st := strictStore(t)
 	r0 := commit(t, st, "", put("n.md", "base\n"))
 	const n = 8
 	errs := make([]error, n)
@@ -269,9 +218,9 @@ func TestTwoWritersFromOneBase(t *testing.T) {
 	}
 }
 
-func TestMergeRecord(t *testing.T) {
+func TestStrictMergeRecord(t *testing.T) {
 	t.Parallel()
-	st := newStore(t)
+	st := strictStore(t)
 	base := commit(t, st, "", put("a.md", "a\n")).Revision
 	commit(t, st, base, put("b.md", "b\n"))
 	res := commit(t, st, base, put("c.md", "c\n"))
@@ -283,7 +232,7 @@ func TestMergeRecord(t *testing.T) {
 
 func TestLegacySiblingsStillListed(t *testing.T) {
 	t.Parallel()
-	st := newStore(t)
+	st := strictStore(t)
 	memory.WriteLegacyFiles(t, st, demo, map[string]string{"n.md": "x\n", "n~old.md": "---\nconflict: n.md\n---\ny\n"})
 	conf, err := st.Collection(demo).Conflicts(t.Context())
 	if err != nil || len(conf) != 1 || conf[0].Conflict != "n.md" {

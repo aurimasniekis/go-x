@@ -55,6 +55,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) Backend) {
 		{"heads/scopes", headsScopes},
 		{"heads/race", headsRace},
 		{"store/concurrent-sessions", storeConcurrentSessions},
+		{"store/concurrent-sessions-strict", storeConcurrentSessionsStrict},
 		{"store/stale-writes", storeStaleWrites},
 		{"store/idempotent", storeIdempotent},
 		{"store/maintain", storeMaintain},
@@ -384,13 +385,102 @@ func newStore(t caseT, b Backend, opts ...memory.Option) *memory.Store {
 // of them through Other when set); each writes its own note and appends a
 // line to a shared note, and all commit at once, with the default retries.
 // Every own note must land, and every appended line must survive in the
-// shared note: a commit that finds the note changed is rejected with
-// [memory.ErrConflict], and its session reads the current note, appends its
-// line again and retries.
+// shared note or a conflict sibling of it.
 func storeConcurrentSessions(t caseT, b Backend) {
 	ctx := t.Context()
 	st := newStore(t, b)
 	st2 := newStore(t, b.other())
+	sc := memory.MustParseScope("demo/sessions")
+	if _, err := st.Commit(ctx, sc, "", []memory.Change{{Op: memory.OpPut, Path: "shared.md", Data: []byte("# Shared\n")}}, memory.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+	const n = 12
+	sessions := make([]*memory.Session, n)
+	for i := range sessions {
+		repo := st
+		if i%2 == 1 {
+			repo = st2
+		}
+		s, err := repo.OpenSession(ctx, memory.SessionSpec{ID: fmt.Sprintf("s%02d", i), Mounts: []memory.Mount{{Scope: sc, Write: true}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions[i] = s
+		own := &memory.Note{Path: fmt.Sprintf("own/%02d.md", i), Description: "note", Body: fmt.Sprintf("fact %d\n", i)}
+		if err := s.Write(sc, own); err != nil {
+			t.Fatal(err)
+		}
+		shared, err := s.Read(sc, "shared.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		shared.Body += fmt.Sprintf("line from %02d\n", i)
+		if err := s.Write(sc, shared); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for _, s := range sessions {
+		wg.Go(func() {
+			if _, err := s.Commit(ctx, "test"); err != nil {
+				t.Errorf("Commit %s: %v", s.ID(), err)
+			}
+		})
+	}
+	wg.Wait()
+	if t.Failed() {
+		return
+	}
+	c := st.Collection(sc)
+	snap, err := c.Snapshot(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all bytes.Buffer
+	files := map[string]bool{}
+	for _, f := range snap.Files {
+		files[f.Path] = true
+		if strings.HasPrefix(f.Path, "shared") {
+			data, err := c.ReadFile(ctx, "", f.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all.Write(data)
+		}
+	}
+	for i := range n {
+		if !files[fmt.Sprintf("own/%02d.md", i)] {
+			t.Errorf("own/%02d.md missing", i)
+		}
+		if !strings.Contains(all.String(), fmt.Sprintf("line from %02d\n", i)) {
+			t.Errorf("line from %02d lost", i)
+		}
+	}
+	log, err := c.Log(ctx, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log) != n+1 {
+		t.Errorf("history has %d revisions, want %d", len(log), n+1)
+	}
+	for i := 1; i < len(log); i++ {
+		if log[i-1].Parent != log[i].Hash {
+			t.Fatalf("history is not linear at %d", i)
+		}
+	}
+}
+
+// storeConcurrentSessionsStrict opens many API sessions on one collection (half
+// of them through Other when set); each writes its own note and appends a
+// line to a shared note, and all commit at once, with the default retries.
+// Every own note must land, and every appended line must survive in the
+// shared note: a commit that finds the note changed is rejected with
+// [memory.ErrConflict], and its session reads the current note, appends its
+// line again and retries.
+func storeConcurrentSessionsStrict(t caseT, b Backend) {
+	ctx := t.Context()
+	st := newStore(t, b, memory.WithRejectStale())
+	st2 := newStore(t, b.other(), memory.WithRejectStale())
 	sc := memory.MustParseScope("demo/sessions")
 	if _, err := st.Commit(ctx, sc, "", []memory.Change{{Op: memory.OpPut, Path: "shared.md", Data: []byte("# Shared\n")}}, memory.Meta{}); err != nil {
 		t.Fatal(err)
@@ -503,8 +593,8 @@ func storeConcurrentSessions(t caseT, b Backend) {
 // and a loser's retry on top of the winner's version succeeds.
 func storeStaleWrites(t caseT, b Backend) {
 	ctx := t.Context()
-	st := newStore(t, b)
-	st2 := newStore(t, b.other())
+	st := newStore(t, b, memory.WithRejectStale())
+	st2 := newStore(t, b.other(), memory.WithRejectStale())
 	sc := memory.MustParseScope("demo/stale")
 	put := func(s string) []memory.Change {
 		return []memory.Change{{Op: memory.OpPut, Path: "n.md", Data: []byte(s)}}

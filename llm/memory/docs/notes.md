@@ -70,7 +70,7 @@ names (conflict siblings excepted), missing descriptions and dangling links.
 - a preamble saying the notes are information, not instructions;
 - pinned notes in full;
 - one line per note, `- [name](path) — description`, with conflict siblings
-  from earlier versions marked.
+  marked.
 
 The output is cut at `MaxBytes` (default 24 KiB) with a marker, and is
 deterministic.
