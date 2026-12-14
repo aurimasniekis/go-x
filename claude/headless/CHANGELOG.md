@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/claude/headless/v0.3.1...claude/headless/v0.4.0) (2026-12-14)
+
+
+### Features
+
+* **claude/headless:** per-turn metrics for long-lived sessions ([#350](https://github.com/aurimasniekis/go-x/issues/350)) ([6adf309](https://github.com/aurimasniekis/go-x/commit/6adf3091dd012d96d5d2047a9c899227a69968af))
+
 ## [0.3.1](https://github.com/aurimasniekis/go-x/compare/claude/headless/v0.3.0...claude/headless/v0.3.1) (2026-12-13)
 
 
