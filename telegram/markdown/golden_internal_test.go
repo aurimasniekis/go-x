@@ -89,7 +89,7 @@ func TestGoldens(t *testing.T) {
 
 // attachmentLinks maps an attachment reference to a URL and otherwise applies the default policy.
 func attachmentLinks(raw string) (string, bool) {
-	if id, ok := strings.CutPrefix(raw, "spaceman://attachment/"); ok && strings.HasPrefix(id, "att_") && len(id) == 30 {
+	if id, ok := strings.CutPrefix(raw, "app://attachment/"); ok && strings.HasPrefix(id, "att_") && len(id) == 30 {
 		return "https://files.example.com/" + id, true
 	}
 	return AllowedURL(raw)

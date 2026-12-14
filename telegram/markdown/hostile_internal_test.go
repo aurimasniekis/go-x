@@ -60,7 +60,7 @@ func hostileBodies(scale int) map[string]string {
 		"many fences":               strings.Repeat("```\n", n(30000)),
 		"many code blocks":          strings.Repeat("```mermaid\ngraph TD\n```\n", n(5000)),
 		"many links":                strings.Repeat("[javascript](javascript:alert(1)) [tg](tg://x) [ok](https://example.com) ", n(3000)),
-		"many images":               strings.Repeat("![](spaceman://attachment/att_0123456789abcdefghijklmnop)", n(10000)),
+		"many images":               strings.Repeat("![](app://attachment/att_0123456789abcdefghijklmnop)", n(10000)),
 		"surrogates and controls":   strings.Repeat("😀\x00\x1b\u2028\xff\xfe🇱🇹e\u0301", n(20000)),
 		"long line":                 strings.Repeat("x", n(500000)),
 		"setext headings":           strings.Repeat("a\n=\n", n(30000)),

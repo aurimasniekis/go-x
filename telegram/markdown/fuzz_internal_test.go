@@ -12,7 +12,7 @@ func FuzzRender(f *testing.F) {
 	for _, s := range []string{
 		"", "# h\n\n**b** *i* ~~s~~ `c` [l](https://x.com)", "> q\n> ```\n> c\n> ```", "- [x] a\n  1. b",
 		"| a | b |\n|-|-:|\n| 1 | 2 |", "```mermaid\ngraph TD\n```", "x[^1]\n\n[^1]: n", "<details><summary>s</summary>\n\nb\n\n</details>",
-		"[js](javascript:alert(1)) [tg](tg://user?id=1) ![a](spaceman://attachment/att_0123456789abcdefghijklmnop)",
+		"[js](javascript:alert(1)) [tg](tg://user?id=1) ![a](app://attachment/att_0123456789abcdefghijklmnop)",
 		"😀\xff\x00e\u0301", "**a `b` c**", "***", "[a](<b c>)", "&#xD800; &#0;",
 	} {
 		f.Add(s, uint16(0))
