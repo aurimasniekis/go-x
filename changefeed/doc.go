@@ -1,0 +1,44 @@
+// Package changefeed is a durable, ordered change log that is written in the
+// caller's SQL transaction, wakes live readers after commit and serves them
+// over Server-Sent Events without losing or silently skipping changes.
+//
+// A change names a resource (type, id, action, optional scope and version)
+// and carries identifiers only: clients re-read the resource through your
+// API, which applies authorization again. The log lives in one table whose
+// SQL is [Schema]; [Install] runs it, or put [Schema] in your migrations.
+// The SQL is SQLite-flavored and is designed for the single-writer pool of
+// sqlitedb.
+//
+// # Writing
+//
+// [NewRecorder] returns a [Recorder]. [Recorder.Record] inserts one row
+// through the caller's transaction (a [Tx]: a [Querier] that also has
+// AfterCommit, which sqlitedb.Tx satisfies), so the change commits or rolls
+// back with the data it describes. After the commit, and only then, the
+// recorder publishes the change on a pubsub bus as a wake-up.
+//
+// # Reading
+//
+// [Since], [Oldest] and [Latest] read the log; [Prune] deletes old rows.
+// [Handler] is the HTTP endpoint: it replays everything retained after the
+// position the client sends (the after query parameter, else Last-Event-ID),
+// then follows live changes woken by the bus. Events:
+//
+//   - change: id is the sequence number, data is the [Change] as JSON.
+//   - gap: the client's position is older than the retained log (or from
+//     before a restore); data is {"after":N,"oldest":M}. The client must
+//     re-list instead of trusting its cache.
+//   - position: with live=1 and no position, the newest sequence number
+//     (id, and {"seq":N} as data), so the client can resume from it.
+//   - end: sent by the optional [WithGuard] when the stream's authorization
+//     stops being valid.
+//
+// The bus only lowers latency. A subscriber that misses a wake-up loses
+// nothing, because every wake-up and every reconnect reads the table.
+//
+// # Concurrency
+//
+// A [Recorder] is safe for concurrent use. The package-level read and prune
+// functions are safe for concurrent use if the [Querier] is. The handler
+// serves any number of concurrent streams. A nil bus disables live wake-ups.
+package changefeed

@@ -1,0 +1,63 @@
+# changefeed
+
+[![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/changefeed.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/changefeed)
+
+Durable ordered change log written in the caller's SQL transaction, with a post-commit wake and a gap-aware Server-Sent Events watch endpoint.
+
+A change row (resource type, id, action, optional scope and version) is
+inserted in the same transaction as the change it describes. After the
+commit, a [pubsub](../pubsub/) bus wakes open streams, which read the
+table, so a slow or reconnecting client misses nothing that is still
+retained and sees an explicit `gap` event for anything pruned.
+
+## Install
+
+```sh
+go get github.com/aurimasniekis/go-x/changefeed@latest
+```
+
+## Usage
+
+```go
+// Once, at startup (or put changefeed.Schema in your migrations):
+if err := changefeed.Install(ctx, db.Write()); err != nil { ... }
+
+bus := pubsub.New[changefeed.Change]()
+rec := changefeed.NewRecorder(bus)
+
+// Writer: inside the transaction that changes your data.
+err := db.Tx(ctx, "update-doc", func(tx *sqlitedb.Tx) error {
+    // ... UPDATE the document ...
+    _, err := rec.Record(ctx, tx, changefeed.Change{
+        Type: "doc", ID: "d1", Action: changefeed.Updated, Version: 4,
+    })
+    return err
+}) // after commit, and only then, the bus is woken
+
+// Reader: mount behind your authentication middleware.
+mux.Handle("GET /watch", changefeed.Handler(db.Read(), bus,
+    changefeed.WithFilter(func(ctx context.Context, c changefeed.Change) bool {
+        return allowed(ctx, c) // per-change authorization
+    })))
+
+// Housekeeping: keep the newest week, however you pick the cut-off.
+n, err := changefeed.Prune(ctx, db.Write(), cutoffSeq)
+```
+
+`rec.Record` takes a `changefeed.Tx`: a `Querier` that also has
+`AfterCommit(func())`, which `sqlitedb.Tx` satisfies. See the
+[transaction convention](https://aurimasniekis.github.io/go-x/docs/transactions/).
+
+## The stream
+
+`GET` the handler with `?after=<seq>` or a `Last-Event-ID` header (what
+`EventSource` sends on reconnect). Events:
+
+- `change`: the change as JSON, with its sequence number as the SSE id.
+- `gap`: `{"after":N,"oldest":M}`. Pruning outran the client; it must re-list.
+- `position`: `{"seq":N}`. With `live=1` and no position: start at the newest change.
+- `end`: `{"reason":"..."}`. The optional guard found the stream no longer authorized.
+
+The module needs SQLite-flavored SQL and is tested with
+[sqlitedb](../sqlitedb/). Read the guides for the details, and the
+[API reference](https://pkg.go.dev/github.com/aurimasniekis/go-x/changefeed).
