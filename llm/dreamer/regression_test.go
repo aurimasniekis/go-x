@@ -114,7 +114,7 @@ func gatedStore(tb testing.TB, opts ...memory.Option) (*memory.Store, *gateHeads
 	tb.Helper()
 	m := memory.NewMemory()
 	g := &gateHeads{Heads: m}
-	s, err := memory.New(m, g, append([]memory.Option{memory.WithRejectStale()}, opts...)...)
+	s, err := memory.New(m, g, opts...)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestProposalSize(t *testing.T) {
 	t.Run("too large for the store", func(t *testing.T) {
 		t.Parallel()
 		m := memory.NewMemory()
-		s, err := memory.New(m, m, memory.WithRejectStale(), memory.WithLimits(memory.Limits{NoteBytes: 40 << 10}))
+		s, err := memory.New(m, m, memory.WithLimits(memory.Limits{NoteBytes: 40 << 10}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -394,7 +394,7 @@ func TestWorkspaceHiddenFiles(t *testing.T) {
 	setup := func(t *testing.T, opts ...memory.Option) *memory.Store {
 		t.Helper()
 		m := memory.NewMemory()
-		s, err := memory.New(m, m, append([]memory.Option{memory.WithRejectStale()}, opts...)...)
+		s, err := memory.New(m, m, opts...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -544,7 +544,7 @@ func TestStateRetriesBounded(t *testing.T) {
 	t.Parallel()
 	m := memory.NewMemory()
 	g := &conflictHeads{Heads: m}
-	s, err := memory.New(m, g, memory.WithRejectStale())
+	s, err := memory.New(m, g)
 	if err != nil {
 		t.Fatal(err)
 	}

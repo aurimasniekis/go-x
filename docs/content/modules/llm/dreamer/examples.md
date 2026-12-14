@@ -249,7 +249,7 @@ This example tests host code that runs dreams with a scripted backend: no model,
 ```go
 ctx := context.Background()
 b := memory.NewMemory()
-store, _ := memory.New(b, b, memory.WithRejectStale())
+store, _ := memory.New(b, b)
 
 backend := dreamertest.New(dreamertest.Step{Report: dreamer.Report{
     Summary: "Added a note.",

@@ -46,8 +46,8 @@ type File struct {
 	Content string `json:"content"`
 }
 
-// Conflict is an open conflict sibling, a file `stem~name.md` that a store
-// without [memory.WithRejectStale] wrote when it merged concurrent edits.
+// Conflict is an open conflict sibling, a file `stem~name.md` that an
+// earlier llm/memory store wrote when it merged concurrent edits.
 // Dreamer's own store rejects stale writes, which writes none.
 //
 // Deprecated: dreamer no longer reports conflict siblings, so [Input.Conflicts]

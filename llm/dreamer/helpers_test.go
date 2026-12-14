@@ -53,7 +53,7 @@ func ids() func() string {
 func newStore(tb testing.TB) *memory.Store {
 	tb.Helper()
 	m := memory.NewMemory()
-	s, err := memory.New(m, m, memory.WithRejectStale())
+	s, err := memory.New(m, m)
 	if err != nil {
 		tb.Fatal(err)
 	}

@@ -53,7 +53,7 @@ func TestLateReopenKeepsNewerMerge(t *testing.T) {
 	demo := memory.MustParseScope("project/demo")
 	m := memory.NewMemory()
 	g := &afterSwapHeads{Heads: m, scope: demo.String()}
-	s, err := memory.New(m, g, memory.WithRejectStale())
+	s, err := memory.New(m, g)
 	if err != nil {
 		t.Fatal(err)
 	}
