@@ -22,7 +22,7 @@ prefix is optional and only helps secret scanners recognize leaks.
   The scheme is case-insensitive and any number of spaces may follow it
   (RFC 9110, RFC 7235).
 - A bearer credential that is empty ("Bearer" alone), lacks the prefix or
-  is refused: 401 with `WWW-Authenticate: Bearer`, the handler is not
+  is refused: 401 with `WWW-Authenticate: Bearer error="invalid_token"`, the handler is not
   called. A store error: 500. Override with `BearerConfig.OnError`.
   Tokens never appear in responses, errors or the audit hook.
 - No Origin or CSRF checks: browsers do not attach the header on their

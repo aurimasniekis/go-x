@@ -207,6 +207,9 @@ func (st *MemoryStore) RevokeScope(ctx context.Context, scope, reason string, at
 	if err := ctx.Err(); err != nil {
 		return 0, fmt.Errorf("session: %w", err)
 	}
+	if scope == "" {
+		return 0, fmt.Errorf("%w: empty scope", ErrInvalidInput)
+	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	var n int64

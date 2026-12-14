@@ -122,7 +122,9 @@ func (m *Manager) random() ([]byte, error) {
 // new one: never reuse a token from before sign-in.
 //
 // It returns an error wrapping [ErrInvalidInput] for an empty
-// in.UserID, and the store's or the random source's error wrapped. To
+// in.UserID, [ErrScopeUnsupported] for a non-empty in.Scope when the
+// store does not implement [ScopeStore] (it would drop the scope), and
+// the store's or the random source's error wrapped. To
 // create the session in a SQL transaction of your own, use
 // [Manager.CreateTx].
 func (m *Manager) Create(ctx context.Context, in CreateInput) (string, Session, error) {
@@ -133,6 +135,9 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (string, Session, 
 func (m *Manager) create(ctx context.Context, in CreateInput, o ops) (string, Session, error) {
 	if in.UserID == "" {
 		return "", Session{}, fmt.Errorf("%w: empty user ID", ErrInvalidInput)
+	}
+	if err := m.checkScope(in.Scope); err != nil {
+		return "", Session{}, err
 	}
 	now := m.clock()
 	s := Session{
@@ -161,6 +166,19 @@ func (m *Manager) create(ctx context.Context, in CreateInput, o ops) (string, Se
 	return token, s, nil
 }
 
+// checkScope returns [ErrScopeUnsupported] for a non-empty scope the
+// store would silently drop: a rule keyed on [Session.Scope] must never
+// see an empty one by accident.
+func (m *Manager) checkScope(scope string) error {
+	if scope == "" {
+		return nil
+	}
+	if _, ok := m.st.(ScopeStore); !ok {
+		return ErrScopeUnsupported
+	}
+	return nil
+}
+
 // store makes a token and CSRF secret for s and stores it.
 func (m *Manager) store(ctx context.Context, s Session, o ops) (string, Session, error) {
 	raw, err := m.random()
@@ -176,11 +194,15 @@ func (m *Manager) store(ctx context.Context, s Session, o ops) (string, Session,
 	if err != nil {
 		return "", Session{}, fmt.Errorf("session: digest: %w", err)
 	}
+	// The generation is read before the write, as check does before a
+	// lookup: a revocation that lands during the write must make
+	// [Manager.Watch] signal, not be hidden by a later snapshot.
+	gen := m.revs.Generation()
 	if err := o.create(ctx, s.Clone(), digest, secret); err != nil {
 		return "", Session{}, fmt.Errorf("session: create: %w", err)
 	}
 	s.csrf = secret
-	s.gen = m.revs.Generation()
+	s.gen = gen
 	return token, s, nil
 }
 
@@ -318,7 +340,9 @@ func (m *Manager) Deadline(s Session) time.Time {
 // in between signs the user out rather than leaving two sessions. When
 // several calls rotate the same token at once exactly one wins; the
 // others get [ErrUnauthorized] and create no session. It returns
-// [ErrUnauthorized] like [Manager.Validate], and store errors wrapped.
+// [ErrUnauthorized] like [Manager.Validate], [ErrScopeUnsupported] for a
+// non-empty in.Scope when the store does not implement [ScopeStore]
+// (checked before the old session is revoked), and store errors wrapped.
 // To rotate in a SQL transaction of your own, use [Manager.RotateTx].
 func (m *Manager) Rotate(ctx context.Context, token string, in RotateInput) (string, Session, error) {
 	return m.rotate(ctx, token, in, m.direct())
@@ -361,6 +385,9 @@ func (m *Manager) rotate(ctx context.Context, token string, in RotateInput, o op
 	if in.Data != nil {
 		s.Data = maps.Clone(in.Data)
 	}
+	if err := m.checkScope(in.Scope); err != nil {
+		return "", Session{}, err
+	}
 	if err := o.revoke(ctx, digest, ReasonRotated, now); err != nil {
 		if errors.Is(err, ErrRevoked) || errors.Is(err, ErrNotFound) {
 			// A concurrent call revoked or rotated the token first.
@@ -375,7 +402,7 @@ func (m *Manager) rotate(ctx context.Context, token string, in RotateInput, o op
 	}
 	o.after(func() {
 		m.notify(Revocation{SessionID: old.ID})
-		m.emit(ctx, Event{Type: EventRotated, At: now, SessionID: s.ID, UserID: s.UserID, PreviousID: old.ID})
+		m.emit(context.WithoutCancel(ctx), Event{Type: EventRotated, At: now, SessionID: s.ID, UserID: s.UserID, PreviousID: old.ID})
 	})
 	return newToken, s, nil
 }
@@ -422,7 +449,7 @@ func (m *Manager) revokeToken(ctx context.Context, token, reason string, o ops) 
 		}
 		o.after(func() {
 			m.notify(Revocation{SessionID: s.ID})
-			m.emit(ctx, Event{Type: EventRevoked, At: now, SessionID: s.ID, UserID: s.UserID, Detail: reason})
+			m.emit(context.WithoutCancel(ctx), Event{Type: EventRevoked, At: now, SessionID: s.ID, UserID: s.UserID, Detail: reason})
 		})
 		return nil
 	}
@@ -450,7 +477,7 @@ func (m *Manager) revokeID(ctx context.Context, userID, id, reason string, o ops
 	}
 	o.after(func() {
 		m.notify(Revocation{SessionID: id})
-		m.emit(ctx, Event{Type: EventRevoked, At: now, SessionID: id, UserID: userID, Detail: reason})
+		m.emit(context.WithoutCancel(ctx), Event{Type: EventRevoked, At: now, SessionID: id, UserID: userID, Detail: reason})
 	})
 	return nil
 }
@@ -477,7 +504,7 @@ func (m *Manager) revokeUser(ctx context.Context, userID, exceptID, reason strin
 	}
 	o.after(func() {
 		m.notify(Revocation{UserID: userID})
-		m.emit(ctx, Event{Type: EventRevokedUser, At: now, SessionID: exceptID, UserID: userID, Detail: reason, Count: n})
+		m.emit(context.WithoutCancel(ctx), Event{Type: EventRevokedUser, At: now, SessionID: exceptID, UserID: userID, Detail: reason, Count: n})
 	})
 	return n, nil
 }

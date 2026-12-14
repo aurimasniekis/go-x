@@ -18,7 +18,14 @@ import (
 // Run checks the store returned by newStore against the [session.Store]
 // contract, in subtests. When the store also implements
 // [session.TxStore] or [session.ScopeStore], their contracts are checked
-// too (see below); otherwise those subtests are skipped. newStore must return a new, empty store on
+// too (see below); otherwise those subtests are skipped.
+//
+// The transactional checks need no database: they pass a Querier whose
+// every statement fails. A store that writes through it must therefore
+// fail, and leave nothing behind outside the (never started) transaction;
+// a store that ignores it is checked like the plain methods. The suite
+// cannot check that a successful write through the Querier is visible
+// through ByDigestTx: test that against your real database driver. newStore must return a new, empty store on
 // each call, and should register its cleanup with t.Cleanup.
 func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 	t.Helper()

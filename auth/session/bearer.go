@@ -17,7 +17,7 @@ type BearerConfig struct {
 	// OnError answers a request whose bearer token is refused or cannot
 	// be checked. err is [ErrUnauthorized] for a refused token and a
 	// store or check error otherwise. Default: 401 Unauthorized with a
-	// "WWW-Authenticate: Bearer" header for a refused token, and 500
+	// "WWW-Authenticate: Bearer error=\"invalid_token\"" header for a refused token, and 500
 	// Internal Server Error otherwise.
 	OnError func(w http.ResponseWriter, r *http.Request, err error)
 }
@@ -87,7 +87,7 @@ func bearerToken(r *http.Request) (string, bool) {
 // defaultBearerError writes 401 for a refused token and 500 otherwise.
 func defaultBearerError(w http.ResponseWriter, _ *http.Request, err error) {
 	if errors.Is(err, ErrUnauthorized) {
-		w.Header().Set("WWW-Authenticate", "Bearer")
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
 	}

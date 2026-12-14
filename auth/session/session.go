@@ -234,7 +234,9 @@ type ScopeStore interface {
 	Store
 	// RevokeScope revokes every session of scope that is not revoked
 	// yet, as [Store.RevokeUser] does for a user, and returns how many
-	// it revoked.
+	// it revoked. scope is never empty when the manager calls it; a
+	// store given an empty scope must return an error wrapping
+	// [ErrInvalidInput] rather than revoke every unscoped session.
 	RevokeScope(ctx context.Context, scope, reason string, at time.Time) (int64, error)
 }
 

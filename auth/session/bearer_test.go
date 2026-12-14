@@ -72,7 +72,7 @@ func TestBearerMiddleware(t *testing.T) {
 			if seen && got.ID != want.ID {
 				t.Errorf("session ID = %q, want %q", got.ID, want.ID)
 			}
-			if has := rec.Header().Get("WWW-Authenticate") == "Bearer"; has != tc.wantAuth {
+			if has := rec.Header().Get("WWW-Authenticate") == `Bearer error="invalid_token"`; has != tc.wantAuth {
 				t.Errorf("WWW-Authenticate set = %v, want %v", has, tc.wantAuth)
 			}
 			if strings.Contains(rec.Body.String(), tok) {

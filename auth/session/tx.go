@@ -28,7 +28,10 @@ type Querier interface {
 // TxQuerier, because the revocation signal and the audit event must not
 // run for a transaction that rolls back. The callback registered with
 // AfterCommit runs only if the transaction commits, and must not block
-// or use the Querier.
+// or use the Querier. The manager's callbacks run the audit hook, with
+// the ctx of the call that registered them, so a hook must not rely on
+// that ctx still being alive: the manager detaches it from
+// cancellation first ([context.WithoutCancel]).
 type TxQuerier interface {
 	Querier
 	AfterCommit(f func())
