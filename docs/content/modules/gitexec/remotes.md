@@ -23,6 +23,16 @@ hosts that start with `-` (option injection into ssh), whitespace and control
 characters, query strings and fragments, a missing host, unknown schemes and
 anything over 2000 bytes.
 
+## Pass the address, not a remote name
+
+The repository's own configuration (`remote.<name>.url`, `pushurl`,
+`branch.<name>.remote`, `remote.pushDefault`) is written by whoever writes
+the repository. `fetch origin` or `push origin` therefore goes wherever the
+agent pointed `origin`: a local path to another private repository, or any
+GitHub repository your SSH key can write. Run
+`g.Run(ctx, dir, "fetch", r.String(), refspec)` with the address you
+validated with `ParseRemote`, never a remote name or a bare `push`.
+
 ## Showing an address
 
 `RedactURL` removes user information (an SSH user name without a password

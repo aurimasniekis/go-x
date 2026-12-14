@@ -104,6 +104,7 @@ func TestRedactURL(t *testing.T) {
 		{"ssh password removed", "ssh://git:pw@example.com/r.git", "ssh://example.com/r.git"},
 		{"query and fragment", "https://example.com/r?token=abc#frag", "https://example.com/r"},
 		{"nothing to hide", "https://example.com/r.git", "https://example.com/r.git"},
+		{"scp with password", "user:pw@example.com:o/r.git", "example.com:o/r.git"},
 		{"scp unchanged", "git@github.com:o/r.git", "git@github.com:o/r.git"},
 		{"not a url", "just text", "just text"},
 		{"empty", "", ""},

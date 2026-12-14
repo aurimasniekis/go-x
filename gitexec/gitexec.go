@@ -118,17 +118,17 @@ func forbiddenEnv() []string {
 // A Git is immutable after [New] (but for Close) and safe for concurrent use. The zero value
 // is not usable: create it with [New].
 type Git struct {
-	bin            string
-	name, email    string
-	killDelay      time.Duration
-	guardTimeout   time.Duration
-	env            []string
-	now            func() time.Time
-	red            *redact.Redactor
-	refuseGitlinks bool
-	home           string // HOME and XDG_CONFIG_HOME of every call
-	ownsHome       bool   // home was created by New and is removed by Close
-	closed         atomic.Bool
+	bin           string
+	name, email   string
+	killDelay     time.Duration
+	guardTimeout  time.Duration
+	env           []string
+	now           func() time.Time
+	red           *redact.Redactor
+	allowGitlinks bool
+	home          string // HOME and XDG_CONFIG_HOME of every call
+	ownsHome      bool   // home was created by New and is removed by Close
+	closed        atomic.Bool
 }
 
 // Option configures [New].
@@ -242,13 +242,17 @@ func WithRedactor(r *redact.Redactor) Option {
 	}
 }
 
-// WithRefuseGitlinks makes [Git.Run] refuse, before any command that reads
-// the work tree, a repository whose index records a gitlink (a submodule or
-// an embedded repository). For a populated gitlink git starts a child git in
-// that folder with that repository's own configuration, which the guard never
-// saw. See [Git.Gitlinks].
-func WithRefuseGitlinks() Option {
-	return func(g *Git) error { g.refuseGitlinks = true; return nil }
+// WithAllowGitlinks turns off the gitlink check of [Git.Run]. By default Run
+// refuses, before any command that reads the work tree, a repository whose
+// index records a gitlink (a submodule or an embedded repository) with
+// [ErrGitlink]: for a populated gitlink git starts a child git in that
+// folder (add -A runs its clean filters, for example) with that repository's
+// own configuration, which the guard never saw, so an untrusted agent could
+// make git run a program. Allow gitlinks only when the repository is trusted
+// to hold none, or the nested repositories are written by nobody untrusted.
+// [Git.Gitlinks] stays available for an explicit check.
+func WithAllowGitlinks() Option {
+	return func(g *Git) error { g.allowGitlinks = true; return nil }
 }
 
 // New returns a Git that runs the given git binary. An empty bin means
@@ -401,14 +405,14 @@ func treeless(sub string) bool {
 }
 
 // guard runs the checks before a guarded subcommand: the configuration and,
-// with [WithRefuseGitlinks], the index.
+// unless [WithAllowGitlinks], the index.
 func (g *Git) guard(ctx context.Context, dir, sub string) error {
 	gctx, cancel := context.WithTimeout(ctx, g.guardTimeout)
 	defer cancel()
 	if err := g.checkConfig(gctx, dir); err != nil {
 		return err
 	}
-	if g.refuseGitlinks && !treeless(sub) {
+	if !g.allowGitlinks && !treeless(sub) {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
 			return g.gitlinks(gctx, dir)
 		}
@@ -443,7 +447,12 @@ func (g *Git) exec(ctx context.Context, dir string, o execOpts, args ...string) 
 	// pipes open must not block Wait for ever.
 	// Own process group: signals reach git's children too.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	}
 	cmd.WaitDelay = g.killDelay
 	if o.stdin != nil {
 		cmd.Stdin = bytes.NewReader(o.stdin)
@@ -451,9 +460,11 @@ func (g *Git) exec(ctx context.Context, dir string, o execOpts, args ...string) 
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
-	if ctx.Err() != nil {
+	if err != nil && ctx.Err() != nil && cmd.Process != nil {
 		// Git has exited or was killed after the delay; whatever of its group
-		// ignored SIGTERM goes now.
+		// ignored SIGTERM goes now. A call that ended without error skips
+		// this (the group id could be reused) and so does one whose process
+		// never started (a context that ended before Start).
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	if err != nil {

@@ -153,6 +153,16 @@ func parseURL(raw string, c remoteConfig, bad func(string, ...any) (Remote, erro
 // it) and any query string or fragment. Text that is not a URL, such as an
 // scp-like address, is returned unchanged.
 func RedactURL(raw string) string {
+	if !strings.Contains(raw, "://") {
+		// git reads user:secret@host:path as an scp-like address; drop the
+		// credentials that Go's parser would take for a scheme.
+		if i := strings.IndexByte(raw, '@'); i > 0 {
+			if u, _, ok := strings.Cut(raw[:i], ":"); ok && u != "" && !strings.Contains(raw[:i], "/") {
+				return raw[i+1:]
+			}
+		}
+		return raw
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" {
 		return raw

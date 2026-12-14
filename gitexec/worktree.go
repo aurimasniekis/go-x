@@ -408,6 +408,9 @@ func (g *Git) cleanTree(ctx context.Context, dir string) error {
 		if err != nil {
 			return err
 		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("walking the worktree: %w", err)
+		}
 		if d.Name() == ".git" && p != filepath.Join(dir, ".git") {
 			nested = p[len(dir)+1:]
 			return fs.SkipAll

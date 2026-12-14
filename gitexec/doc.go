@@ -31,7 +31,7 @@
 //
 //   - [New] with [WithIdentity], [WithKillDelay], [WithGuardTimeout],
 //     [WithEnv], [WithHome], [WithClock], [WithRedactor] and
-//     [WithRefuseGitlinks] builds a [*Git]; call [Git.Close] when done.
+//     [WithAllowGitlinks] builds a [*Git]; call [Git.Close] when done.
 //   - [Git.Run] and [Git.RunInput] run a subcommand; failures are an [*Error].
 //   - [Git.RevParse], [Git.IsAncestor], [Git.Count], [Git.Bundle] and
 //     [Git.Unbundle] cover history queries and offline transfer.

@@ -21,6 +21,12 @@ func TestCheckConfig(t *testing.T) {
 		value   string
 		wantKey string // "" means the configuration is accepted
 	}{
+		{"http sslVerify", "http.sslVerify", "false", "http.sslverify"},
+		{"http url sslVerify", "http.https://example.com/.sslVerify", "false", "http.https://example.com/.sslverify"},
+		{"http proxy", "http.proxy", "http://127.0.0.1:1", "http.proxy"},
+		{"http cookieFile", "http.cookieFile", "/etc/passwd", "http.cookiefile"},
+		{"http curloptResolve", "http.curloptResolve", "example.com:443:127.0.0.1", "http.curloptresolve"},
+		{"remote proxy", "remote.origin.proxy", "http://127.0.0.1:1", "remote.origin.proxy"},
 		{"fsmonitor program", "core.fsmonitor", "/bin/true", "core.fsmonitor"},
 		{"fsmonitor builtin daemon", "core.fsmonitor", "true", "core.fsmonitor"},
 		{"fsmonitor off", "core.fsmonitor", "false", ""},
@@ -144,7 +150,7 @@ func TestConfigRepairsUnsafeRepository(t *testing.T) {
 
 func TestGitlinks(t *testing.T) {
 	t.Parallel()
-	g := newGit(t, gitexec.WithRefuseGitlinks())
+	g := newGit(t)
 	dir := newRepo(t, g)
 	if err := g.Gitlinks(t.Context(), dir); err != nil {
 		t.Fatalf("clean repository: %v", err)
@@ -160,8 +166,8 @@ func TestGitlinks(t *testing.T) {
 	if _, err := g.Run(t.Context(), dir, "rev-parse", "HEAD"); err != nil {
 		t.Errorf("rev-parse never reads the work tree: %v", err)
 	}
-	plain := newGit(t)
+	plain := newGit(t, gitexec.WithAllowGitlinks())
 	if _, err := plain.Run(t.Context(), dir, "ls-files"); err != nil {
-		t.Errorf("without WithRefuseGitlinks: %v", err)
+		t.Errorf("with WithAllowGitlinks: %v", err)
 	}
 }

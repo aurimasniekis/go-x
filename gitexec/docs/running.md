@@ -55,7 +55,11 @@ move git.
 `remote.*.uploadpack|receivepack|vcs`, `gpg.*program`, `protocol.*allow`,
 `url.*.insteadOf|pushInsteadOf`, `ssh.variant`, `hook.*`,
 `trailer.*.cmd|command`, `interactive.diffFilter`, `difftool|mergetool.*.cmd|path`,
-`browser|man.*.cmd|path`, `web.browser` and `gpg.ssh.defaultKeyCommand`; and by
+`browser|man.*.cmd|path`, `web.browser`, `gpg.ssh.defaultKeyCommand`,
+`tar.*.command`, `imap.tunnel`, `sendemail.*cmd|smtpServer`, `guitool.*.cmd`,
+`instaweb.httpd`, every `http.*` key (proxy, TLS verification, CA files,
+cookies, resolver overrides: a repository that sets them could send HTTPS
+credentials through its own proxy) and `remote.*.proxy`; and by
 value `submodule.*.update` and `alias.*` starting with `!`, and `pager.<cmd>`
 that is not a boolean.
 
@@ -91,9 +95,16 @@ did not exit by itself), `Stderr` (the beginning and end of git's stderr,
 
 - The checks happen before git starts. An agent that keeps writing the
   repository while git runs can still plant files in that window.
-- Submodules: with `WithRefuseGitlinks` a repository whose index has a
-  gitlink is refused with `ErrGitlink` before work-tree commands
-  (`Git.Gitlinks` is the same check on demand).
+- Submodules and embedded repositories: a repository whose index has a
+  gitlink is refused with `ErrGitlink` before work-tree commands, because
+  `git add -A` would run the nested repository's own filters
+  (`Git.Gitlinks` is the same check on demand). `WithAllowGitlinks` turns the
+  check off; do that only when nobody untrusted can write the nested
+  repositories.
+- Remote names: `remote.<name>.url`, `pushurl`, `branch.*.remote` and
+  `remote.pushDefault` are writable by the agent, so `fetch origin` or
+  `push origin` goes wherever it pointed them. Pass the URL you validated
+  with `ParseRemote`, never a remote name (see remotes.md).
 - gitexec does not check that `.git` is a plain directory: a symlink or a
   `gitdir:` file can point git at another repository. Check that before you
   hand a folder over, or keep the checkout where the agent cannot replace

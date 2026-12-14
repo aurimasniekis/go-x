@@ -9,7 +9,7 @@ import (
 )
 
 // ErrGitlink is returned by [Git.Gitlinks] (and by [Git.Run] with
-// [WithRefuseGitlinks]) for an index that records a submodule or an embedded
+// unless [WithAllowGitlinks]) for an index that records a submodule or an embedded
 // repository; the message names the path.
 var ErrGitlink = errors.New("gitexec: the index has a submodule or an embedded git repository")
 
@@ -39,7 +39,7 @@ func (e *UnsafeConfigError) Is(target error) bool { return target == ErrUnsafeCo
 // includes, URL rewriting, protocol allowances, hooks and fsmonitor.
 var unsafeConfig = regexp.MustCompile(`^(filter\..+\.(clean|smudge|process)|merge\..+\.driver|diff\..+\.(command|textconv)|diff\.external|` +
 	`core\.(sshcommand|gitproxy|askpass|pager|editor|alternaterefscommand|worktree|hookspath)|sequence\.editor|include\.path|includeif\..+\.path|` +
-	`credential\..*|uploadpack\.packobjectshook|gc\..*hook|remote\..+\.(uploadpack|receivepack|vcs)|gpg\..*program|protocol\..*allow|` +
+	`credential\..*|http\..*|remote\..+\.proxy|uploadpack\.packobjectshook|gc\..*hook|remote\..+\.(uploadpack|receivepack|vcs)|gpg\..*program|protocol\..*allow|` +
 	`url\..+\.(insteadof|pushinsteadof)|ssh\.variant|` +
 	`hook\..+|trailer\..+\.(cmd|command)|interactive\.difffilter|(difftool|mergetool)\..+\.(cmd|path)|` +
 	`(browser|man)\..+\.(cmd|path)|web\.browser|gpg\.ssh\.defaultkeycommand|` +
@@ -63,7 +63,7 @@ func configListArgs() []string { return []string{"config", "--list", "--show-sco
 // CheckConfig refuses a repository whose own configuration (the local and
 // worktree scopes, with everything they include) would make git run a
 // program: filter, merge and diff drivers, pagers, editors, SSH and proxy
-// commands, credential helpers, includes, URL rewriting, protocol
+// commands, credential helpers, HTTP transport settings (proxy, TLS, cookies), includes, URL rewriting, protocol
 // allowances, hooks, fsmonitor and core.worktree, and the values of
 // submodule.<name>.update and alias.<name> that start with "!" or of
 // pager.<cmd> that name a program. The command-line options of this package

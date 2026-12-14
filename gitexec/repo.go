@@ -43,7 +43,7 @@ func (g *Git) RevParse(ctx context.Context, dir, ref string) (string, error) {
 	out, err := g.Run(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	if err != nil {
 		var ge *Error
-		if errors.As(err, &ge) && ge.ExitCode == 1 && ge.Stderr == "" {
+		if errors.As(err, &ge) && ge.Op == "rev-parse" && ge.ExitCode == 1 && ge.Stderr == "" {
 			return "", fmt.Errorf("%w: %s", ErrRefNotFound, ref)
 		}
 		return "", err
