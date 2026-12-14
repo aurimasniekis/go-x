@@ -119,6 +119,11 @@
       "description": "Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes."
     },
     {
+      "name": "gitexec",
+      "tier": "foundation",
+      "description": "Run the git CLI safely in repositories an untrusted agent can write to: scrubbed environment, no hooks, guarded configuration, graceful kill, bundles and worktrees."
+    },
+    {
       "name": "health",
       "tier": "foundation",
       "description": "Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe."

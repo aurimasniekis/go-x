@@ -129,6 +129,9 @@
     "fsguard": {
       "component": "fsguard"
     },
+    "gitexec": {
+      "component": "gitexec"
+    },
     "health": {
       "component": "health"
     },
