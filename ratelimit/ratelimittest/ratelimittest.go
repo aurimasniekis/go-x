@@ -1,12 +1,3 @@
-// Package ratelimittest checks implementations of
-// [ratelimit.BackoffStore]. Run [TestBackoffStore] from a test in the
-// package that implements the store:
-//
-//	func TestStore(t *testing.T) {
-//		ratelimittest.TestBackoffStore(t, func(t *testing.T) ratelimit.BackoffStore {
-//			return newTestStore(t) // an empty store, cleaned up by t.Cleanup
-//		})
-//	}
 package ratelimittest
 
 import (

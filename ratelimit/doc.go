@@ -9,7 +9,9 @@
 // bursts of up to burst. [Bucket.Allow] and [Bucket.AllowN] take tokens and
 // return how long to wait when there are too few, for a Retry-After header.
 // [Bucket.Reserve] takes a token that can be refunded, to count only some
-// outcomes. [WithCeiling] adds a limit shared by all keys.
+// outcomes. [WithCeiling] adds a limit shared by all keys. [Bucket.ReadyAt]
+// tells when the next token is ready, and [Bucket.Pause] blocks a key for a
+// duration the other side announced (a Retry-After).
 //
 // A [Window] counts requests per key in fixed periods ("5 per 15
 // minutes"), which is easier to explain to users but allows bursts at
@@ -32,6 +34,12 @@
 // [BackoffAttempt.Succeed]. Every change is one atomic
 // [BackoffStore.Update], so instances sharing a store never lose a count.
 // Package ratelimittest checks a BackoffStore implementation.
+//
+// A store that writes SQL can also implement [TxStore] and take part in the
+// caller's transaction: [Backoff.FailTx], [Backoff.ResetTx],
+// [Backoff.BlockedTx], [BackoffAttempt.FailTx] and [BackoffAttempt.SucceedTx]
+// pass a [Querier] (a *sql.Tx, say) to the store, and return
+// [ErrTxUnsupported] if it is not a TxStore.
 //
 // # Keys and locks
 //

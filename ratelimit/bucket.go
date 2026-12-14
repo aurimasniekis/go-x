@@ -41,8 +41,9 @@ type limit struct {
 
 // tokens is the state of one bucket.
 type tokens struct {
-	n    float64
-	last time.Time
+	n     float64
+	last  time.Time
+	until time.Time // paused until then; the zero time means not paused
 }
 
 // refill adds the tokens earned since st.last. A clock that went backwards
@@ -155,12 +156,7 @@ func (b *Bucket) take(key string, n float64) (bool, time.Duration, bool) {
 	}
 	now := b.clock()
 	st, isNew, overflow := b.lookup(key, now)
-	b.lim.refill(st, now)
-	wait := b.lim.wait(st, n)
-	if b.ceiling != nil {
-		b.ceiling.refill(&b.ceilState, now)
-		wait = max(wait, b.ceiling.wait(&b.ceilState, n))
-	}
+	wait := b.waitFor(st, n, now)
 	if wait > 0 {
 		return false, wait, overflow
 	}
@@ -172,6 +168,77 @@ func (b *Bucket) take(key string, n float64) (bool, time.Duration, bool) {
 		b.keys[key] = st
 	}
 	return true, 0, overflow
+}
+
+// waitFor returns how long until st (and the ceiling) hold n tokens and st
+// is not paused, refilling both first.
+func (b *Bucket) waitFor(st *tokens, n float64, now time.Time) time.Duration {
+	b.lim.refill(st, now)
+	wait := b.lim.wait(st, n)
+	if b.ceiling != nil {
+		b.ceiling.refill(&b.ceilState, now)
+		wait = max(wait, b.ceiling.wait(&b.ceilState, n))
+	}
+	return max(wait, st.pausedFor(now))
+}
+
+// pausedFor returns how long st stays paused after now.
+func (st *tokens) pausedFor(now time.Time) time.Duration {
+	if st.until.After(now) {
+		return st.until.Sub(now)
+	}
+	return 0
+}
+
+// ReadyAt reports when one token will be available for key: the current
+// time if one is available now, and otherwise the time the key's refill, the
+// ceiling and any [Bucket.Pause] allow. ok is false if that never happens:
+// the rate is 0 and the bucket has no token left. ReadyAt takes nothing and
+// is the same check as [Bucket.Allow] without the take, so a caller that
+// sleeps until ReadyAt and then calls Allow succeeds unless others took the
+// token meanwhile. The zero Bucket returns (time.Time{}, false).
+func (b *Bucket) ReadyAt(key string) (at time.Time, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.clock == nil || b.lim.burst < 1 {
+		return time.Time{}, false
+	}
+	now := b.clock()
+	st, _, _ := b.lookup(key, now)
+	wait := b.waitFor(st, 1, now)
+	if wait == Forever {
+		return time.Time{}, false
+	}
+	return now.Add(wait), true
+}
+
+// Pause blocks key for d from now, whatever tokens it holds: until then
+// [Bucket.Allow] and its relatives refuse it with the remaining time, and
+// [Bucket.ReadyAt] reports the end of the pause. Use it to obey a limit
+// the other side tells you about, such as a Retry-After. A pause only ever
+// extends: pausing for less than what remains changes nothing, and so does
+// a d of zero or less. Tokens keep refilling during the pause. A paused key
+// is never swept, so a pause survives a flood of new keys; if the Bucket
+// already tracks [WithMaxKeys] keys and key is new, the pause goes on the
+// shared overflow entry, as for [Bucket.Allow]. Pause does nothing on the
+// zero Bucket.
+func (b *Bucket) Pause(key string, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.clock == nil || b.keys == nil {
+		return
+	}
+	now := b.clock()
+	st, isNew, _ := b.lookup(key, now)
+	if until := now.Add(d); until.After(st.until) {
+		st.until = until
+	}
+	if isNew {
+		b.keys[key] = st
+	}
 }
 
 // lookup returns the state for key. A new key's state is not stored yet;
@@ -204,13 +271,13 @@ func (b *Bucket) sweep(now time.Time) {
 	b.swept, b.lastSweep = true, now
 	for k, st := range b.keys {
 		b.lim.refill(st, now)
-		if st.n >= b.lim.burst {
+		if st.n >= b.lim.burst && st.pausedFor(now) == 0 {
 			delete(b.keys, k)
 		}
 	}
 	if b.overflow != nil {
 		b.lim.refill(b.overflow, now)
-		if b.overflow.n >= b.lim.burst {
+		if b.overflow.n >= b.lim.burst && b.overflow.pausedFor(now) == 0 {
 			b.overflow = nil
 		}
 	}
