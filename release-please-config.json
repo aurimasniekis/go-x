@@ -151,6 +151,9 @@
     "deadline": {
       "component": "deadline"
     },
+    "deepgram": {
+      "component": "deepgram"
+    },
     "elevenlabs": {
       "component": "elevenlabs"
     },
