@@ -220,7 +220,7 @@ sequenceDiagram
     participant A as App
     participant P as OIDC provider
     B->>A: GET /auth/sso/start
-    A->>A: client.Start (state, nonce, PKCE; stores digests)
+    A->>A: client.Start (state, nonce, PKCE, stores digests)
     A-->>B: 303 to the provider + binding cookie
     B->>P: authorize, sign in
     P-->>B: 302 /auth/sso/callback?code=...&state=...
