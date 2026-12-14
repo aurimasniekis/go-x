@@ -70,18 +70,23 @@ func uriEncode(s string, keepSlash bool) string {
 // canonicalQuery returns q as the canonical query string: names and values
 // encoded, sorted by name and then value.
 func canonicalQuery(q url.Values) string {
-	keys := make([]string, 0, len(q))
-	for k := range q {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var parts []string
-	for _, k := range keys {
-		vs := append([]string(nil), q[k]...)
-		sort.Strings(vs)
+	// Sort by encoded name, then encoded value, as the SigV4 spec says.
+	type pair struct{ k, v string }
+	var pairs []pair
+	for k, vs := range q {
 		for _, v := range vs {
-			parts = append(parts, uriEncode(k, false)+"="+uriEncode(v, false))
+			pairs = append(pairs, pair{uriEncode(k, false), uriEncode(v, false)})
 		}
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].k != pairs[j].k {
+			return pairs[i].k < pairs[j].k
+		}
+		return pairs[i].v < pairs[j].v
+	})
+	parts := make([]string, len(pairs))
+	for i, p := range pairs {
+		parts[i] = p.k + "=" + p.v
 	}
 	return strings.Join(parts, "&")
 }

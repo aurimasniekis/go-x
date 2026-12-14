@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,6 +60,7 @@ type Server struct {
 	objects  map[string]*object // "bucket/key"
 	fail     func(*http.Request) int
 	pageSize int
+	now      func() time.Time
 	requests int
 	ranges   int
 }
@@ -181,6 +183,20 @@ func (s *Server) PageSize(n int) {
 		n = 1000
 	}
 	s.pageSize = n
+}
+
+// MaxSkew is the clock difference the server tolerates once [Server.SetClock]
+// enables the check, as real S3 does (RequestTimeTooSkewed beyond it).
+const MaxSkew = 15 * time.Minute
+
+// SetClock makes the server compare each request's X-Amz-Date, which must
+// also match the credential scope day, with now and refuse it with
+// SignatureDoesNotMatch beyond [MaxSkew]. Nil (the default) turns the check
+// off.
+func (s *Server) SetClock(now func() time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.now = now
 }
 
 // Requests returns the number of requests received, failed ones included.
@@ -438,6 +454,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, bucket string, pag
 // verify checks the request's SigV4 Authorization header and returns the
 // declared payload hash.
 func (s *Server) verify(r *http.Request) (payload string, ok bool) {
+	s.mu.Lock()
+	now := s.now
+	s.mu.Unlock()
 	auth, found := strings.CutPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ")
 	if !found {
 		return "", false
@@ -458,6 +477,20 @@ func (s *Server) verify(r *http.Request) (payload string, ok bool) {
 	}
 
 	names := strings.Split(fields["SignedHeaders"], ";")
+	for _, need := range []string{"host", "x-amz-date", "x-amz-content-sha256"} {
+		if !slices.Contains(names, need) {
+			return "", false
+		}
+	}
+	if now != nil {
+		t, err := time.Parse("20060102T150405Z", date)
+		if err != nil || t.Format("20060102") != scope[1] {
+			return "", false
+		}
+		if d := now().Sub(t); d > MaxSkew || d < -MaxSkew {
+			return "", false
+		}
+	}
 	var hdrs strings.Builder
 	for _, n := range names {
 		v := r.Header.Get(n)
@@ -480,13 +513,23 @@ func (s *Server) verify(r *http.Request) (payload string, ok bool) {
 }
 
 func canonQuery(q url.Values) string {
-	var parts []string
+	type pair struct{ k, v string }
+	var pairs []pair
 	for k, vs := range q {
 		for _, v := range vs {
-			parts = append(parts, encode(k, false)+"="+encode(v, false))
+			pairs = append(pairs, pair{encode(k, false), encode(v, false)})
 		}
 	}
-	sort.Strings(parts)
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].k != pairs[j].k {
+			return pairs[i].k < pairs[j].k
+		}
+		return pairs[i].v < pairs[j].v
+	})
+	parts := make([]string, len(pairs))
+	for i, p := range pairs {
+		parts[i] = p.k + "=" + p.v
+	}
 	return strings.Join(parts, "&")
 }
 

@@ -2,6 +2,7 @@ package s3
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -99,5 +100,15 @@ func TestUriEncode(t *testing.T) {
 		if got := uriEncode(tt.in, tt.keepSlash); got != tt.want {
 			t.Errorf("uriEncode(%q, %v) = %q, want %q", tt.in, tt.keepSlash, got, tt.want)
 		}
+	}
+}
+
+func TestCanonicalQueryOrder(t *testing.T) {
+	t.Parallel()
+	q := url.Values{"a/b": {"2", "1"}, "a-b": {"x"}, "a": {"/", "-"}}
+	// Sorted by encoded name, then encoded value: "%" (0x25) sorts before "-" (0x2D).
+	want := "a=%2F&a=-&a%2Fb=1&a%2Fb=2&a-b=x"
+	if got := canonicalQuery(q); got != want {
+		t.Errorf("canonicalQuery = %q, want %q", got, want)
 	}
 }

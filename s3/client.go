@@ -10,11 +10,14 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"math"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/netpolicy"
 	"github.com/aurimasniekis/go-x/redact"
@@ -49,12 +52,19 @@ var ErrNotFound = errors.New("s3: not found")
 
 // ErrRangeNotHonored is returned by [Client.GetRange] when the server
 // answers a range request with something other than 206 Partial Content (or
-// 200 for a range that starts at zero and covers the whole object).
+// 200 holding no more than the requested bytes of a range that starts at
+// zero), or a 206 whose Content-Range does not start at the requested offset.
 var ErrRangeNotHonored = errors.New("s3: range request not honored")
 
-// ErrListLoop is returned by the list iterators when the server repeats a
-// continuation token, which would otherwise loop forever.
+// ErrListLoop is returned by the list iterators when the server returns a
+// continuation token it already returned, which would otherwise loop forever.
 var ErrListLoop = errors.New("s3: listing did not advance")
+
+// ErrListIncomplete is returned by the list iterators when the server says
+// the listing is truncated but gives no continuation token to fetch the rest
+// (a ListObjects V1-only or non-conforming server). The entries already
+// yielded are not the whole listing.
+var ErrListIncomplete = errors.New("s3: truncated listing without continuation token")
 
 // Config describes a bucket and how to reach it. The zero Config is not
 // valid: Endpoint, Bucket, AccessKey and SecretKey are required.
@@ -71,7 +81,10 @@ type Config struct {
 	Region string
 
 	// Bucket is the bucket name: 3 to 63 lowercase letters, digits, dots or
-	// hyphens.
+	// hyphens, not shaped like an IP address and without ".." ".-" or "-.".
+	// A name with dots needs PathStyle: with virtual-hosted addressing it
+	// would not match the provider's wildcard certificate, so [New] refuses
+	// it.
 	Bucket string
 
 	// AccessKey is the access key ID.
@@ -83,7 +96,8 @@ type Config struct {
 
 	// PathStyle addresses the bucket as <endpoint>/<bucket>/<key> (MinIO,
 	// IP-literal and localhost endpoints). When false the bucket is part of
-	// the host: <bucket>.<endpoint host>/<key>.
+	// the host: <bucket>.<endpoint host>/<key>; an IP-literal endpoint is
+	// then refused.
 	PathStyle bool
 
 	// CABundlePEM adds PEM certificate authorities to the roots the client
@@ -114,7 +128,8 @@ func WithClock(now func() time.Time) ClientOption {
 
 // WithHeaderTimeout bounds the wait for response headers. Bodies are not
 // bounded: cancel the context to stop a transfer. Default:
-// [DefaultHeaderTimeout].
+// [DefaultHeaderTimeout]. It is ignored when [WithHTTPClient] is used: set
+// the timeout on that client's transport instead.
 func WithHeaderTimeout(d time.Duration) ClientOption {
 	return func(o *clientOptions) { o.headerTimeout = d }
 }
@@ -131,11 +146,10 @@ func WithHTTPClient(c *http.Client) ClientOption {
 // Client talks to one bucket. A Client is safe for concurrent use; build one
 // and reuse it.
 type Client struct {
-	cfg    Config
-	secret string
-	base   *url.URL
-	http   *http.Client
-	now    func() time.Time
+	cfg  Config // cfg.SecretKey stays a redact.Secret: revealed only to sign
+	base *url.URL
+	http *http.Client
+	now  func() time.Time
 }
 
 // Object describes a stored object.
@@ -220,10 +234,17 @@ func New(cfg Config, opts ...ClientOption) (*Client, error) {
 		return nil, fmt.Errorf("%w: endpoint must be an origin such as https://s3.example.com", ErrInvalidOption)
 	}
 	if !validBucket(cfg.Bucket) {
-		return nil, fmt.Errorf("%w: bucket must be 3-63 lowercase letters, digits, dots or hyphens", ErrInvalidOption)
+		return nil, fmt.Errorf("%w: bucket must be 3-63 lowercase letters, digits, dots or hyphens, not IP-shaped", ErrInvalidOption)
 	}
-	secret := cfg.SecretKey.Reveal()
-	if cfg.AccessKey == "" || secret == "" {
+	if !cfg.PathStyle {
+		if strings.Contains(cfg.Bucket, ".") {
+			return nil, fmt.Errorf("%w: bucket with dots needs PathStyle (virtual-hosted TLS names cannot match)", ErrInvalidOption)
+		}
+		if _, err := netip.ParseAddr(u.Hostname()); err == nil {
+			return nil, fmt.Errorf("%w: virtual-hosted addressing needs a host name endpoint, not an IP address: set PathStyle", ErrInvalidOption)
+		}
+	}
+	if cfg.AccessKey == "" || cfg.SecretKey.Reveal() == "" {
 		return nil, fmt.Errorf("%w: access key and secret key are required", ErrInvalidOption)
 	}
 	if cfg.Region == "" {
@@ -249,7 +270,7 @@ func New(cfg Config, opts ...ClientOption) (*Client, error) {
 		policy.ExtraRoots = append(append([]*x509.Certificate(nil), policy.ExtraRoots...), certs...)
 		hc = policy.StreamingClient(o.headerTimeout)
 	}
-	return &Client{cfg: cfg, secret: secret, base: u, http: hc, now: o.now}, nil
+	return &Client{cfg: cfg, base: u, http: hc, now: o.now}, nil
 }
 
 func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -282,6 +303,12 @@ func parsePEM(bundle []byte) ([]*x509.Certificate, error) {
 
 func validBucket(b string) bool {
 	if len(b) < 3 || len(b) > 63 {
+		return false
+	}
+	if strings.Contains(b, "..") || strings.Contains(b, ".-") || strings.Contains(b, "-.") {
+		return false
+	}
+	if _, err := netip.ParseAddr(b); err == nil {
 		return false
 	}
 	for i := range len(b) {
@@ -328,7 +355,7 @@ func (c *Client) do(ctx context.Context, method, key string, q url.Values, hdr h
 			req.Header.Add(k, v)
 		}
 	}
-	sign(req, payloadHash, c.cfg.AccessKey, c.secret, c.cfg.Region, c.now())
+	sign(req, payloadHash, c.cfg.AccessKey, c.cfg.SecretKey.Reveal(), c.cfg.Region, c.now())
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("s3: %s %s: %w", method, key, scrub(err))
@@ -373,9 +400,25 @@ func finish(resp *http.Response) error {
 	return nil
 }
 
+// maxKeyLen is the S3 limit on the UTF-8 length of an object key.
+const maxKeyLen = 1024
+
+// checkKey refuses keys that proxies may rewrite or S3 rejects: empty, longer
+// than 1024 bytes, invalid UTF-8, or holding a "." or ".." path segment. A
+// leading "/" is allowed and sent as an empty first segment.
 func checkKey(key string) error {
-	if key == "" {
+	switch {
+	case key == "":
 		return fmt.Errorf("%w: empty key", ErrInvalidOption)
+	case len(key) > maxKeyLen:
+		return fmt.Errorf("%w: key is %d bytes, limit %d", ErrInvalidOption, len(key), maxKeyLen)
+	case !utf8.ValidString(key):
+		return fmt.Errorf("%w: key is not valid UTF-8", ErrInvalidOption)
+	}
+	for seg := range strings.SplitSeq(key, "/") {
+		if seg == "." || seg == ".." {
+			return fmt.Errorf("%w: key has a %q path segment", ErrInvalidOption, seg)
+		}
 	}
 	return nil
 }
@@ -415,7 +458,8 @@ func (c *Client) Put(ctx context.Context, key string, r io.Reader, size int64, s
 }
 
 // Get opens the object for streaming and returns its body and size. The
-// caller must close the body.
+// size is -1 when the server did not say (a chunked response). The caller
+// must close the body.
 //
 // A missing object returns an *[Error] that matches [ErrNotFound].
 func (c *Client) Get(ctx context.Context, key string) (io.ReadCloser, int64, error) {
@@ -434,7 +478,9 @@ func (c *Client) Get(ctx context.Context, key string) (io.ReadCloser, int64, err
 // holds (shorter than n when the object ends first). The caller must close
 // the body. n == 0 returns an empty body without a request.
 //
-// Errors wrap [ErrInvalidOption] for an empty key or a negative offset;
+// The size is -1 when the server did not say (a chunked 206).
+//
+// Errors wrap [ErrInvalidOption] for an invalid key or a negative offset;
 // [ErrRangeNotHonored] when the server ignores the range; an *[Error] with
 // status 416 when off is at or beyond the end of the object, and one that
 // matches [ErrNotFound] for a missing object.
@@ -449,6 +495,9 @@ func (c *Client) GetRange(ctx context.Context, key string, off, n int64) (io.Rea
 		return http.NoBody, 0, nil
 	}
 	spec := "bytes=" + strconv.FormatInt(off, 10) + "-"
+	if n > math.MaxInt64-off {
+		n = -1 // the end would overflow: read to the end of the object
+	}
 	if n > 0 {
 		spec += strconv.FormatInt(off+n-1, 10)
 	}
@@ -456,12 +505,33 @@ func (c *Client) GetRange(ctx context.Context, key string, off, n int64) (io.Rea
 	if err != nil {
 		return nil, 0, err
 	}
-	// A range that covers the whole object may be answered with a 200.
-	if resp.StatusCode != http.StatusPartialContent && (resp.StatusCode != http.StatusOK || off != 0) {
+	// A range that covers the whole object may be answered with a 200, as
+	// long as it holds no more than was asked for.
+	ok := false
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
+		ok = rangeStarts(resp.Header.Get("Content-Range"), off)
+	case http.StatusOK:
+		ok = off == 0 && (n < 0 || (resp.ContentLength >= 0 && resp.ContentLength <= n))
+	}
+	if !ok {
 		_ = resp.Body.Close()
 		return nil, 0, fmt.Errorf("%w: %s answered HTTP %d", ErrRangeNotHonored, key, resp.StatusCode)
 	}
 	return resp.Body, resp.ContentLength, nil
+}
+
+// rangeStarts reports whether a Content-Range header ("bytes 5-9/20") starts
+// at off. An absent or unparseable header is accepted: only a clearly wrong
+// start is refused.
+func rangeStarts(h string, off int64) bool {
+	rest, ok := strings.CutPrefix(h, "bytes ")
+	if !ok {
+		return true
+	}
+	start, _, _ := strings.Cut(rest, "-")
+	v, err := strconv.ParseInt(start, 10, 64)
+	return err != nil || v == off
 }
 
 // Stat returns the object's size and modification time without fetching
@@ -515,6 +585,7 @@ type listResult struct {
 func (c *Client) pages(ctx context.Context, prefix, delimiter string) iter.Seq2[*listResult, error] {
 	return func(yield func(*listResult, error) bool) {
 		token := ""
+		seen := map[string]bool{}
 		for {
 			q := url.Values{"list-type": {"2"}, "prefix": {prefix}}
 			if delimiter != "" {
@@ -531,13 +602,18 @@ func (c *Client) pages(ctx context.Context, prefix, delimiter string) iter.Seq2[
 			if !yield(res, nil) {
 				return
 			}
-			if !res.IsTruncated || res.NextContinuationToken == "" {
+			if !res.IsTruncated {
 				return
 			}
-			if res.NextContinuationToken == token {
+			if res.NextContinuationToken == "" {
+				yield(nil, ErrListIncomplete)
+				return
+			}
+			if seen[res.NextContinuationToken] {
 				yield(nil, ErrListLoop)
 				return
 			}
+			seen[res.NextContinuationToken] = true
 			token = res.NextContinuationToken
 		}
 	}
@@ -566,8 +642,8 @@ func (c *Client) listPage(ctx context.Context, q url.Values) (*listResult, error
 // loop early stops the requests. The iterator is single-use per range loop
 // but may be created again from the same Client.
 //
-// Errors are an *[Error] from the server, [ErrListLoop] and the transport
-// errors of the requests. A nonexistent prefix yields nothing.
+// Errors are an *[Error] from the server, [ErrListLoop], [ErrListIncomplete]
+// and the transport errors of the requests. A nonexistent prefix yields nothing.
 func (c *Client) List(ctx context.Context, prefix string) iter.Seq2[Object, error] {
 	return func(yield func(Object, error) bool) {
 		for res, err := range c.pages(ctx, prefix, "") {

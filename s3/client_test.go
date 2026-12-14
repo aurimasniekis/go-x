@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -650,7 +652,7 @@ func TestNewValidation(t *testing.T) {
 		{"upper-case bucket", mod(func(c *s3.Config) { c.Bucket = "MyBucket" }), nil, s3.ErrInvalidOption},
 		{"bucket with edge hyphen", mod(func(c *s3.Config) { c.Bucket = "bucket-" }), nil, s3.ErrInvalidOption},
 		{"bucket with edge dot", mod(func(c *s3.Config) { c.Bucket = ".bucket" }), nil, s3.ErrInvalidOption},
-		{"bucket with dots", mod(func(c *s3.Config) { c.Bucket = "my.bucket-1" }), nil, nil},
+		{"bucket with dots path style", mod(func(c *s3.Config) { c.Bucket = "my.bucket-1"; c.PathStyle = true }), nil, nil},
 		{"no access key", mod(func(c *s3.Config) { c.AccessKey = "" }), nil, s3.ErrInvalidOption},
 		{"no secret key", mod(func(c *s3.Config) { c.SecretKey = redact.Secret[string]{} }), nil, s3.ErrInvalidOption},
 		{"garbage CA", mod(func(c *s3.Config) { c.CABundlePEM = []byte("not pem") }), nil, s3.ErrInvalidOption},
@@ -736,4 +738,174 @@ func TestConcurrentUse(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestFindingRegressions(t *testing.T) {
+	t.Parallel()
+	listPage := func(trunc bool, token string) string {
+		s := "<ListBucketResult><IsTruncated>" + strconv.FormatBool(trunc) + "</IsTruncated>"
+		if token != "" {
+			s += "<NextContinuationToken>" + token + "</NextContinuationToken>"
+		}
+		return s + "<Contents><Key>a</Key><Size>1</Size></Contents></ListBucketResult>"
+	}
+	t.Run("200 larger than the range is refused", func(t *testing.T) {
+		t.Parallel()
+		c := stubClient(t, func(*http.Request) (*http.Response, error) { return reply(200, nil, "whole-object"), nil })
+		if _, _, err := c.GetRange(t.Context(), "k", 0, 3); !errors.Is(err, s3.ErrRangeNotHonored) {
+			t.Fatalf("err = %v, want ErrRangeNotHonored", err)
+		}
+	})
+	t.Run("200 within the range is accepted", func(t *testing.T) {
+		t.Parallel()
+		c := stubClient(t, func(*http.Request) (*http.Response, error) { return reply(200, nil, "abc"), nil })
+		body, n, err := c.GetRange(t.Context(), "k", 0, 10)
+		if err != nil || n != 3 {
+			t.Fatalf("GetRange = %d, %v", n, err)
+		}
+		_ = body.Close()
+	})
+	t.Run("206 starting elsewhere is refused", func(t *testing.T) {
+		t.Parallel()
+		c := stubClient(t, func(*http.Request) (*http.Response, error) {
+			return reply(206, http.Header{"Content-Range": {"bytes 0-2/10"}}, "abc"), nil
+		})
+		if _, _, err := c.GetRange(t.Context(), "k", 5, 3); !errors.Is(err, s3.ErrRangeNotHonored) {
+			t.Fatalf("err = %v, want ErrRangeNotHonored", err)
+		}
+	})
+	t.Run("range end overflow reads to the end", func(t *testing.T) {
+		t.Parallel()
+		var got string
+		c := stubClient(t, func(r *http.Request) (*http.Response, error) {
+			got = r.Header.Get("Range")
+			return reply(206, nil, "x"), nil
+		})
+		body, _, err := c.GetRange(t.Context(), "k", 5, math.MaxInt64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = body.Close()
+		if got != "bytes=5-" {
+			t.Errorf("Range = %q, want bytes=5-", got)
+		}
+	})
+	t.Run("alternating tokens end the listing", func(t *testing.T) {
+		t.Parallel()
+		calls := 0
+		c := stubClient(t, func(*http.Request) (*http.Response, error) {
+			calls++
+			tok := "A"
+			if calls%2 == 0 {
+				tok = "B"
+			}
+			return reply(200, nil, listPage(true, tok)), nil
+		})
+		var last error
+		for _, err := range c.List(t.Context(), "") {
+			last = err
+		}
+		if !errors.Is(last, s3.ErrListLoop) || calls > 4 {
+			t.Errorf("err = %v after %d calls, want ErrListLoop", last, calls)
+		}
+	})
+	t.Run("truncated without token is an error", func(t *testing.T) {
+		t.Parallel()
+		c := stubClient(t, func(*http.Request) (*http.Response, error) { return reply(200, nil, listPage(true, "")), nil })
+		var last error
+		for _, err := range c.List(t.Context(), "") {
+			last = err
+		}
+		if !errors.Is(last, s3.ErrListIncomplete) {
+			t.Errorf("err = %v, want ErrListIncomplete", last)
+		}
+	})
+	t.Run("Get reports unknown size as -1", func(t *testing.T) {
+		t.Parallel()
+		c := stubClient(t, func(*http.Request) (*http.Response, error) {
+			r := reply(200, nil, "abc")
+			r.ContentLength = -1
+			return r, nil
+		})
+		body, n, err := c.Get(t.Context(), "k")
+		if err != nil || n != -1 {
+			t.Fatalf("Get = %d, %v", n, err)
+		}
+		_ = body.Close()
+	})
+	t.Run("secret does not print", func(t *testing.T) {
+		t.Parallel()
+		cfg := baseConfig("https://s3.example.com")
+		cfg.SecretKey = redact.NewSecret("hunter2-secret")
+		c, err := s3.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := fmt.Sprintf("%+v %#v", *c, *c); strings.Contains(s, "hunter2-secret") {
+			t.Error("secret key printed in clear")
+		}
+	})
+}
+
+func TestKeyValidation(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		key  string
+		want bool
+	}{
+		{"a/b", true},
+		{"/lead", true},
+		{"a..b", true},
+		{"..", false},
+		{".", false},
+		{"../other/x", false},
+		{"a/./b", false},
+		{"a/..", false},
+		{strings.Repeat("k", 1025), false},
+		{strings.Repeat("k", 1024), true},
+		{"bad\xff", false},
+	}
+	c := stubClient(t, func(*http.Request) (*http.Response, error) { return reply(200, nil, ""), nil })
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%.20q", tt.key), func(t *testing.T) {
+			t.Parallel()
+			_, err := c.Stat(t.Context(), tt.key)
+			if got := !errors.Is(err, s3.ErrInvalidOption); got != tt.want {
+				t.Errorf("Stat(%.20q) valid = %v, want %v (%v)", tt.key, got, tt.want, err)
+			}
+		})
+	}
+}
+
+func TestNewAddressingValidation(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		endpoint  string
+		bucket    string
+		pathStyle bool
+		ok        bool
+	}{
+		{"dotted bucket virtual", "https://s3.example.com", "my.bucket", false, false},
+		{"dotted bucket path", "https://s3.example.com", "my.bucket", true, true},
+		{"IPv4 endpoint virtual", "https://192.0.2.1", "mybucket", false, false},
+		{"IPv6 endpoint virtual", "https://[2001:db8::1]:9000", "mybucket", false, false},
+		{"IP endpoint path", "https://192.0.2.1", "mybucket", true, true},
+		{"double dot", "https://s3.example.com", "my..bucket", true, false},
+		{"dot hyphen", "https://s3.example.com", "my.-bucket", true, false},
+		{"hyphen dot", "https://s3.example.com", "my-.bucket", true, false},
+		{"IP-shaped bucket", "https://s3.example.com", "192.168.5.4", true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := baseConfig(tt.endpoint)
+			cfg.Bucket, cfg.PathStyle = tt.bucket, tt.pathStyle
+			cfg.Policy = &netpolicy.Policy{AllowPrivate: true}
+			_, err := s3.New(cfg)
+			if tt.ok && err != nil || !tt.ok && !errors.Is(err, s3.ErrInvalidOption) {
+				t.Errorf("New = %v, want ok=%v", err, tt.ok)
+			}
+		})
+	}
 }

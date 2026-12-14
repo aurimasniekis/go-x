@@ -1,10 +1,13 @@
 package s3test_test
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/aurimasniekis/go-x/s3"
 	"github.com/aurimasniekis/go-x/s3/s3test"
 )
 
@@ -67,5 +70,37 @@ func TestServerAccessors(t *testing.T) {
 	}
 	if _, ok := srv.Object("b-1", "missing"); ok {
 		t.Error("Object found a missing key")
+	}
+}
+
+func TestServerClockSkew(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC)
+	tests := []struct {
+		name   string
+		client time.Time
+		ok     bool
+	}{
+		{"in sync", now, true},
+		{"14 minutes ahead", now.Add(14 * time.Minute), true},
+		{"1 hour behind", now.Add(-time.Hour), false},
+		{"1 hour ahead", now.Add(time.Hour), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := s3test.New(t, "AKIATEST")
+			srv.SetClock(func() time.Time { return now })
+			srv.SetObject("bucket-one", "k", []byte("v"))
+			c := srv.Client(t, "bucket-one", true, s3.WithClock(func() time.Time { return tt.client }))
+			_, err := c.Stat(t.Context(), "k")
+			var se *s3.Error
+			switch {
+			case tt.ok && err != nil:
+				t.Errorf("Stat: %v", err)
+			case !tt.ok && (!errors.As(err, &se) || se.Status != 403):
+				t.Errorf("Stat = %v, want 403", err)
+			}
+		})
 	}
 }

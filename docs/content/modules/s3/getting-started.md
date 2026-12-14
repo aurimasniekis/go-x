@@ -78,6 +78,14 @@ case err != nil:
 }
 ```
 
+`ErrListLoop` (a repeated continuation token) and `ErrListIncomplete` (a
+truncated listing with no token) end a listing that cannot be completed.
+A `403` with code `RequestTimeTooSkewed` means the client clock is more than
+15 minutes off: fix the clock. `Get` and `GetRange` report size -1 when the
+server sent a chunked response. Keys may not contain `.` or `..` path segments,
+exceed 1024 bytes or be invalid UTF-8; a leading `/` is sent as is. Buckets with
+dots need `PathStyle`; `WithHeaderTimeout` is ignored with `WithHTTPClient`.
+
 `Delete` treats a missing object as success. Transport failures (DNS, TLS,
 refused connections, cancelled contexts) are returned wrapped, so
 `errors.Is(err, context.Canceled)` works. A 3xx answer is never followed: it
