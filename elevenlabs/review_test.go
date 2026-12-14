@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -537,5 +538,175 @@ func TestClassifyPrefersCodeAndStatus(t *testing.T) {
 				t.Errorf("err = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// Canceling the context of one Write or CloseSend must neither end the
+// session nor turn into a provider failure.
+func TestRecognizeCanceledWriteKeepsSession(t *testing.T) {
+	t.Parallel()
+	for range 20 {
+		rec := &recorder{}
+		srv := serve(t, scribe(t, rec, nil))
+		s, err := newClient(t, srv).Recognize(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := s.Write(cctx, silence(16000, 1600)); !errors.Is(err, context.Canceled) || errors.Is(err, speech.ErrUnavailable) {
+			t.Fatalf("Write(canceled) = %v", err)
+		}
+		if err := s.Write(t.Context(), silence(16000, 1600)); err != nil {
+			t.Fatalf("next Write = %v", err)
+		}
+		if err := s.CloseSend(cctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("CloseSend(canceled) = %v", err)
+		}
+		if err := s.CloseSend(t.Context()); err != nil {
+			t.Fatalf("CloseSend = %v", err)
+		}
+		if got, err := events(t, s); err != nil || len(got) == 0 {
+			t.Fatalf("events = %v, %v", got, err)
+		}
+		_ = s.Close()
+	}
+}
+
+// The same for the synthesis stream, plus: no keep-alive follows the closing
+// message.
+func TestStreamCanceledWriteKeepsSession(t *testing.T) {
+	t.Parallel()
+	for _, model := range []string{"eleven_v3", "eleven_multilingual_v2"} {
+		t.Run(model, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var msgs []map[string]any
+			handlerDone := make(chan struct{})
+			srv := serve(t, wsHandler(t, func(ctx context.Context, _ *http.Request, c *websocket.Conn) {
+				defer close(handlerDone)
+				for {
+					m, err := readMsg(ctx, c)
+					if err != nil {
+						return
+					}
+					mu.Lock()
+					msgs = append(msgs, m)
+					mu.Unlock()
+				}
+			}))
+			clk := clock.NewFake(time.Unix(0, 0))
+			s, err := newClient(t, srv, elevenlabs.WithModel(model), elevenlabs.WithClock(clk), elevenlabs.WithKeepAlive(5*time.Second)).SynthesizeStream(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close() }()
+			if err := clk.AwaitWaiters(t.Context(), 1); err != nil { // the keep-alive goroutine is running
+				t.Fatal(err)
+			}
+			cctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if err := s.Write(cctx, "hello there"); !errors.Is(err, context.Canceled) || errors.Is(err, speech.ErrUnavailable) {
+				t.Fatalf("Write(canceled) = %v", err)
+			}
+			if err := s.Write(t.Context(), "hello there, friend"); err != nil {
+				t.Fatalf("next Write = %v", err)
+			}
+			if err := s.CloseSend(cctx); !errors.Is(err, context.Canceled) {
+				t.Fatalf("CloseSend(canceled) = %v", err)
+			}
+			if err := s.CloseSend(t.Context()); err != nil {
+				t.Fatalf("CloseSend = %v", err)
+			}
+			// The keep-alive timer has been waiting since the start; let it
+			// fire after the closing message: it must stop instead of sending.
+			clk.Advance(5 * time.Second)
+			for clk.Waiters() != 0 {
+				if t.Context().Err() != nil {
+					t.Fatal("keep-alive goroutine still waiting")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			_ = s.Close()
+			<-handlerDone
+			mu.Lock()
+			defer mu.Unlock()
+			closing := -1
+			for i, m := range msgs {
+				if m["close_socket"] == true || m["text"] == "" {
+					closing = i
+				}
+			}
+			if closing < 0 {
+				t.Fatalf("no closing message in %v", msgs)
+			}
+			if closing != len(msgs)-1 {
+				t.Errorf("messages after the closing one: %v", msgs[closing+1:])
+			}
+		})
+	}
+}
+
+// Writing to a closed stream reports speech.ErrClosed, not a ctx or
+// provider error.
+func TestWriteAfterCloseIsErrClosed(t *testing.T) {
+	t.Parallel()
+	srv := serve(t, scribe(t, &recorder{}, nil))
+	rs, err := newClient(t, srv).Recognize(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rs.Close()
+	if err := rs.Write(t.Context(), silence(16000, 1600)); !errors.Is(err, speech.ErrClosed) {
+		t.Errorf("Recognize Write after Close = %v", err)
+	}
+
+	ss, err := newClient(t, serve(t, wsHandler(t, func(ctx context.Context, _ *http.Request, c *websocket.Conn) {
+		for {
+			if _, err := readMsg(ctx, c); err != nil {
+				return
+			}
+		}
+	}))).SynthesizeStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ss.Close()
+	if err := ss.Write(t.Context(), "hello"); !errors.Is(err, speech.ErrClosed) {
+		t.Errorf("SynthesizeStream Write after Close = %v", err)
+	}
+}
+
+// A write to a connection the server has dropped fails with an error instead
+// of hanging, and keeps failing.
+func TestWriteToDroppedConnectionFails(t *testing.T) {
+	t.Parallel()
+	drop := wsHandler(t, func(context.Context, *http.Request, *websocket.Conn) {})
+	rs, err := newClient(t, serve(t, drop)).Recognize(t.Context())
+	if err != nil {
+		t.Skipf("handshake: %v", err)
+	}
+	defer func() { _ = rs.Close() }()
+	var werr error
+	for i := 0; i < 500 && werr == nil && t.Context().Err() == nil; i++ {
+		werr = rs.Write(t.Context(), silence(16000, 1600))
+		time.Sleep(time.Millisecond)
+	}
+	if werr == nil {
+		t.Error("Recognize Write to a dropped connection never failed")
+	}
+
+	ss, err := newClient(t, serve(t, drop)).SynthesizeStream(t.Context())
+	if err != nil {
+		t.Skipf("handshake: %v", err)
+	}
+	defer func() { _ = ss.Close() }()
+	werr = nil
+	for i := 0; i < 500 && werr == nil && t.Context().Err() == nil; i++ {
+		werr = ss.Write(t.Context(), "hello")
+		time.Sleep(time.Millisecond)
+	}
+	if werr == nil {
+		t.Error("SynthesizeStream Write to a dropped connection never failed")
 	}
 }

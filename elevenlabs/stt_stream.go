@@ -74,6 +74,7 @@ func (c Client) Recognize(ctx context.Context) (speech.RecognitionStream, error)
 	cfg.debug("recognition connected", "model", cfg.rtModel, "commit_strategy", string(cfg.strategy))
 	s := &recStream{
 		cfg:      cfg,
+		sctx:     sctx,
 		stop:     sctx.Done(),
 		cancel:   cancel,
 		conn:     conn,
@@ -88,6 +89,7 @@ func (c Client) Recognize(ctx context.Context) (speech.RecognitionStream, error)
 
 type recStream struct {
 	cfg    *config
+	sctx   context.Context //nolint:containedctx // the session's own context: socket writes use it, never a caller's
 	stop   <-chan struct{} // closed when the stream is over
 	cancel context.CancelFunc
 	conn   *websocket.Conn
@@ -128,6 +130,10 @@ func (s *recStream) state() error {
 	return nil
 }
 
+// sendAudio writes one chunk. A canceled ctx is reported before anything is
+// sent. The socket write itself runs on the session's context: the websocket
+// library closes the whole connection when the context of a write ends,
+// which would turn one canceled call into a dead session.
 func (s *recStream) sendAudio(ctx context.Context, samples []int16, commit bool) error {
 	b := audio.PCM{Rate: scribeRate, Samples: samples}.Bytes()
 	msg, _ := json.Marshal(audioChunk{
@@ -138,7 +144,10 @@ func (s *recStream) sendAudio(ctx context.Context, samples []int16, commit bool)
 	})
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	if err := s.conn.Write(ctx, websocket.MessageText, msg); err != nil {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("elevenlabs: write: %w", err)
+	}
+	if err := s.conn.Write(s.sctx, websocket.MessageText, msg); err != nil { //nolint:contextcheck // deliberately not the caller's ctx
 		s.mu.Lock()
 		closed, terr := s.closed, s.err
 		s.mu.Unlock()
@@ -147,8 +156,6 @@ func (s *recStream) sendAudio(ctx context.Context, samples []int16, commit bool)
 			return speech.ErrClosed
 		case terr != nil:
 			return terr
-		case ctx.Err() != nil:
-			return fmt.Errorf("elevenlabs: write: %w", ctx.Err())
 		}
 		return s.cfg.closeErr(err)
 	}
@@ -174,6 +181,9 @@ func (s *recStream) Write(ctx context.Context, p audio.PCM) error {
 // CloseSend sends the rest of the audio with a commit and starts waiting for
 // the final transcript.
 func (s *recStream) CloseSend(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("elevenlabs: close send: %w", err) // before anything is consumed: a retry still works
+	}
 	s.mu.Lock()
 	if s.sendClose && !s.closed {
 		s.mu.Unlock()

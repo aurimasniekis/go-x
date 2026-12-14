@@ -54,6 +54,7 @@ func (c Client) SynthesizeStream(ctx context.Context) (speech.SynthesisStream, e
 	sctx, cancel := context.WithCancel(ctx)
 	s := &synthStream{
 		cfg:    cfg,
+		sctx:   sctx,
 		stop:   sctx.Done(),
 		cause:  sctx.Err,
 		cancel: cancel,
@@ -69,6 +70,7 @@ func (c Client) SynthesizeStream(ctx context.Context) (speech.SynthesisStream, e
 
 type synthStream struct {
 	cfg    *config
+	sctx   context.Context //nolint:containedctx // the session's own context: socket writes use it, never a caller's
 	stop   <-chan struct{} // closed when the stream is over
 	cause  func() error    // why: the context's Err
 	cancel context.CancelFunc
@@ -154,7 +156,7 @@ func (s *synthStream) run(ctx context.Context) {
 		}
 		first = m
 	}
-	if err := s.send(ctx, first); err != nil {
+	if err := s.send(ctx, first, false); err != nil {
 		s.mu.Lock()
 		s.dialErr = err
 		s.mu.Unlock()
@@ -311,7 +313,7 @@ func (s *synthStream) keepAlive(ctx context.Context) {
 			return
 		}
 		if wait <= 0 {
-			if err := s.send(ctx, msg); err != nil {
+			if err := s.send(ctx, msg, true); err != nil {
 				return
 			}
 			continue
@@ -324,8 +326,12 @@ func (s *synthStream) keepAlive(ctx context.Context) {
 	}
 }
 
-// send writes one JSON message.
-func (s *synthStream) send(ctx context.Context, v any) error {
+// send writes one JSON message. A canceled ctx is reported before anything
+// is sent. The socket write itself runs on the session's context: the
+// websocket library closes the whole connection when the context of a write
+// ends, which would turn one canceled call into a dead session. A keepAlive
+// message is dropped once the closing message has begun, so none follows it.
+func (s *synthStream) send(ctx context.Context, v any, keepAlive bool) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("elevenlabs: encode message: %w", err)
@@ -333,12 +339,15 @@ func (s *synthStream) send(ctx context.Context, v any) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	s.mu.Lock()
-	conn := s.conn
+	conn, closed, closing := s.conn, s.closed, s.sentClose
 	s.mu.Unlock()
-	if conn == nil {
+	if conn == nil || closed || (keepAlive && closing) {
 		return speech.ErrClosed
 	}
-	if err := conn.Write(ctx, websocket.MessageText, b); err != nil {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("elevenlabs: write: %w", err)
+	}
+	if err := conn.Write(s.sctx, websocket.MessageText, b); err != nil { //nolint:contextcheck // deliberately not the caller's ctx
 		s.mu.Lock()
 		closed, terr := s.closed, s.err
 		s.mu.Unlock()
@@ -347,8 +356,6 @@ func (s *synthStream) send(ctx context.Context, v any) error {
 			return speech.ErrClosed
 		case terr != nil:
 			return terr
-		case ctx.Err() != nil:
-			return fmt.Errorf("elevenlabs: write: %w", ctx.Err())
 		}
 		return s.cfg.closeErr(err)
 	}
@@ -361,6 +368,9 @@ func (s *synthStream) send(ctx context.Context, v any) error {
 // wait blocks until the handshake is over and returns the stream's state as
 // an error when it cannot be written to.
 func (s *synthStream) wait(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("elevenlabs: %w", err) // a canceled call sends nothing and consumes nothing
+	}
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
@@ -416,7 +426,7 @@ func (s *synthStream) sendText(ctx context.Context, text string) error {
 		}
 		msg = map[string]any{"text": text}
 	}
-	if err := s.send(ctx, msg); err != nil {
+	if err := s.send(ctx, msg, false); err != nil {
 		return err
 	}
 	s.cfg.report(speech.ServiceTTS, s.cfg.model, "characters", float64(chars))
@@ -450,7 +460,7 @@ func (s *synthStream) CloseSend(ctx context.Context) error {
 	if s.dlg {
 		msg = map[string]any{"close_socket": true}
 	}
-	return s.send(ctx, msg)
+	return s.send(ctx, msg, false)
 }
 
 // Chunks yields the audio in order. It yields one error and ends when the
