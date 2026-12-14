@@ -129,6 +129,9 @@
     "config": {
       "component": "config"
     },
+    "deadline": {
+      "component": "deadline"
+    },
     "fsguard": {
       "component": "fsguard"
     },
