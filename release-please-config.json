@@ -193,6 +193,9 @@
     "llm/openairesponses": {
       "component": "llm/openairesponses"
     },
+    "llm/providers": {
+      "component": "llm/providers"
+    },
     "llm/router": {
       "component": "llm/router"
     },

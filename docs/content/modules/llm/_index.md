@@ -12,4 +12,5 @@ summary: "Modules under llm/."
 | [llm/jev](jev/_index.md) | foundation | Typed client for Jev, TypeSafe AI's System One decision model: state plus Choice, Score and Noul questions in, probabilities, choice, score and confidence out; with a fake server. |
 | [llm/openaichat](openaichat/_index.md) | foundation | OpenAI Chat Completions adapter for llm/core with dialects for OpenAI, DeepSeek, OpenRouter, xAI, Ollama, vLLM and LM Studio. |
 | [llm/openairesponses](openairesponses/_index.md) | foundation | OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming. |
+| [llm/providers](providers/_index.md) | foundation | Named presets and serialisable config that open any supported LLM provider as one core.Provider: OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, xAI, Ollama, vLLM, LM Studio and the Jev decision client. |
 | [llm/router](router/_index.md) | foundation | Route LLM requests across providers: retry with backoff, safe failover that never replays an ambiguous attempt, capability filtering, health and cooldowns, a limiter and an explaining Decision. |
