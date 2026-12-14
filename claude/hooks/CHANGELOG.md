@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/claude/hooks/v0.1.1...claude/hooks/v0.2.0) (2026-12-14)
+
+
+### Features
+
+* **claude/hooks:** allow PermissionRequest decisions with permission rule updates ([#357](https://github.com/aurimasniekis/go-x/issues/357)) ([1999f06](https://github.com/aurimasniekis/go-x/commit/1999f06ea26409aaf8314dcefeaf62644abe58ed))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/claude/hooks/v0.1.0...claude/hooks/v0.1.1) (2026-12-13)
 
 
