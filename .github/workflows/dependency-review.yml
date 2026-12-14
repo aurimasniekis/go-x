@@ -5,6 +5,11 @@ on:
 
 permissions: {}
 
+# A new push to a pull request cancels its older review run.
+concurrency:
+  group: dependency-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   review:
     name: dependency-review
