@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/aurimasniekis/go-x/telegram"
+	"github.com/aurimasniekis/go-x/telegram" //nolint:staticcheck // the module's own subpackages stay on it until telegram/bot replaces it
 )
 
 // Limits are the fake's rate limits. A zero field means its default.

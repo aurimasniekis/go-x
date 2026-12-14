@@ -4,6 +4,9 @@ weight: 60
 summary: "Test code that talks to Telegram against the telegramtest fake Bot API server: limits, 429 retry_after with a fake clock, updates, webhooks, topics and injected failures."
 ---
 
+> **Deprecated:** this module moved to `github.com/aurimasniekis/go-x/telegram/bot`;
+> it gets no further updates. `telegram/bot` is not released yet.
+
 The `telegram/telegramtest` package is a fake Bot API server for tests.
 It runs on a loopback port, needs no token or network, and enforces the
 limits that make real bots fail, so a client that ignores them fails its

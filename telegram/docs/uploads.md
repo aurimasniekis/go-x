@@ -4,6 +4,9 @@ weight: 50
 summary: "Send documents, photos and albums with multipart uploads, reply markup (inline keyboard, ForceReply), forum topics and ErrTopicGone, and the chat-management methods."
 ---
 
+> **Deprecated:** this module moved to `github.com/aurimasniekis/go-x/telegram/bot`;
+> it gets no further updates. `telegram/bot` is not released yet.
+
 ## Upload files
 
 `SendDocument`, `SendPhoto` and `SendMediaGroup` send

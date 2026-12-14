@@ -5,6 +5,9 @@ weight: 20
 summary: "Receive updates by long polling with GetUpdates or by webhook with SetWebhook and CheckSecretToken, confirm them with offsets, and answer button taps."
 ---
 
+> **Deprecated:** this module moved to `github.com/aurimasniekis/go-x/telegram/bot`;
+> it gets no further updates. `telegram/bot` is not released yet.
+
 A bot receives updates (new messages, button taps, ...) in one of two
 ways, never both at once: Telegram refuses `getUpdates` while a webhook is
 set, with an `*Error` that matches `ErrConflict`.

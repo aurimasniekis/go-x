@@ -4,6 +4,9 @@ weight: 30
 summary: "What each error type means, which failures to retry and how long to wait, and how the bot token is kept out of errors and logs."
 ---
 
+> **Deprecated:** this module moved to `github.com/aurimasniekis/go-x/telegram/bot`;
+> it gets no further updates. `telegram/bot` is not released yet.
+
 ## Error types
 
 | Error | When | Retry? |
