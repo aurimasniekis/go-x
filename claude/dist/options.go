@@ -43,8 +43,9 @@ func WithBaseURL(u string) Option { return func(c *config) { c.baseURL = u } }
 // "darwin-x64", "darwin-arm64"). The default is [Platform].
 func WithPlatform(p string) Option { return func(c *config) { c.platform = p } }
 
-// WithKeep sets how many of the newest versions [Manager.GC] keeps besides protected ones. It must be positive. The
-// default is [DefaultKeep].
+// WithKeep sets how many of the newest cached versions [Manager.GC] keeps. Protected versions (pinned, in use, held,
+// channel targets) are always kept as well; they count toward the n when they are among the newest, and older ones are
+// kept on top of them. It must be positive. The default is [DefaultKeep].
 func WithKeep(n int) Option { return func(c *config) { c.keep = n } }
 
 // WithRefresh sets how long a channel pointer is memoised and how often [Manager.Run] re-resolves. It must be

@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"github.com/aurimasniekis/go-x/backoff"
 )
 
 var sha256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -54,7 +56,9 @@ func (m *Manager) Ensure(ctx context.Context, v Version) (Installed, error) {
 	}
 }
 
-// Prefetch starts installing v in the background unless it is cached or already being installed. An invalid v is ignored. It does not wait; failures are logged.
+// Prefetch starts installing v in the background unless it is cached, already being installed, or its last install
+// failed recently (the retry waits for a backoff window, so a target that stays broken on the release host is not
+// downloaded again on every launch). An invalid v is ignored. It does not wait; failures are logged.
 func (m *Manager) Prefetch(v Version) {
 	version := string(v)
 	if !ValidVersion(version) {
@@ -63,7 +67,24 @@ func (m *Manager) Prefetch(v Version) {
 	if _, ok := m.lookup(version); ok {
 		return
 	}
+	if m.backedOff(version) {
+		return
+	}
 	m.start(version)
+}
+
+// backedOff reports whether version's last background installs failed recently: Prefetch (and so every launch and Run
+// tick) does not download it again until the backoff window has passed. The window doubles with each failure in a row,
+// from one refresh interval up to eight. Ensure always tries.
+func (m *Manager) backedOff(version string) bool {
+	m.mu.Lock()
+	f, ok := m.failed[version]
+	m.mu.Unlock()
+	if !ok {
+		return false
+	}
+	p := backoff.Policy{Base: m.refresh, Max: 8 * m.refresh, Factor: 2}
+	return m.clk.Now().Sub(f.at) < p.Delay(f.n, nil)
 }
 
 // start joins or starts the single in-process install of version.
@@ -90,6 +111,13 @@ func (m *Manager) start(version string) *call {
 			m.log.Info("dist installed", slog.String("version", version), slog.Int64("size", c.inst.Size))
 		}
 		m.mu.Lock()
+		switch {
+		case c.err == nil:
+			delete(m.failed, version)
+		case m.ctx.Err() == nil: // a Close cuts installs short without the version being at fault
+			f := m.failed[version]
+			m.failed[version] = failure{n: f.n + 1, at: m.clk.Now()}
+		}
 		delete(m.inflight, version)
 		m.mu.Unlock()
 		close(c.done)
@@ -272,7 +300,7 @@ func (m *Manager) check(version string) (Installed, error) {
 	return inst, nil
 }
 
-// openVersion opens <dir>/<version> as a handle, refusing a link or a swap (as the agent's openDir does): the name is
+// openVersion opens <dir>/<version> as a handle, refusing a link or a swap: the name is
 // opened first, then must be a real directory and the very one that was opened. Files are then read relative to the
 // handle, so a link planted inside or a directory swapped afterwards is never followed by path.
 func (m *Manager) openVersion(version string) (*os.Root, error) {
@@ -389,10 +417,23 @@ func (m *Manager) Verify(ctx context.Context, versions ...Version) map[Version]e
 	return out
 }
 
+// verifyErr classifies a failed check of version: an error that already is ErrVerify, or says the file is gone, proves
+// damage and is wrapped as ErrVerify (Verify then removes the version); any other error (EMFILE, EACCES, an I/O error)
+// proves nothing and is returned as it is, so the version is kept.
+func verifyErr(version, what string, err error) error {
+	if errors.Is(err, ErrVerify) || errors.Is(err, fs.ErrNotExist) {
+		if what != "" {
+			return fmt.Errorf("%w: %s: %s: %w", ErrVerify, version, what, err)
+		}
+		return fmt.Errorf("%w: %s: %w", ErrVerify, version, err)
+	}
+	return fmt.Errorf("dist %s: %w", version, err)
+}
+
 func (m *Manager) verifyOne(ctx context.Context, version string) error {
 	inst, err := m.check(version)
 	if err != nil {
-		return fmt.Errorf("%w: %s: %w", ErrVerify, version, err)
+		return verifyErr(version, "", err)
 	}
 	vd, err := m.openVersion(version)
 	if err != nil {
@@ -402,7 +443,7 @@ func (m *Manager) verifyOne(ctx context.Context, version string) error {
 	// The release manifest kept beside the binary must still be the one verified.json was derived from.
 	raw, err := readRegular(vd, manifestFile, maxManifestBytes)
 	if err != nil {
-		return fmt.Errorf("%w: %s: manifest.json: %w", ErrVerify, version, err)
+		return verifyErr(version, "manifest.json", err)
 	}
 	msum := sha256.Sum256(raw)
 	var mf manifest
@@ -455,6 +496,7 @@ func ctxReader(ctx context.Context, r io.Reader) io.Reader {
 func (m *Manager) versionDir(v string) string { return filepath.Join(m.dir, v) }
 func (m *Manager) binaryPath(v string) string { return filepath.Join(m.dir, v, BinaryName) }
 func (m *Manager) lockPath(v string) string   { return filepath.Join(m.dir, "."+v+".lock") }
+func (m *Manager) holdPath(v string) string   { return filepath.Join(m.dir, "."+v+".hold") }
 
 // writeReadOnly creates path (0400) with b and syncs it.
 func writeReadOnly(path string, b []byte) error {
@@ -495,8 +537,9 @@ func writeFileAtomic(path string, v any) error {
 	}
 	if err != nil {
 		_ = os.Remove(name)
+		return fmt.Errorf("dist: write %s: %w", filepath.Base(path), err)
 	}
-	return fmt.Errorf("dist: rename: %w", err)
+	return nil
 }
 
 func syncDir(dir string) error {

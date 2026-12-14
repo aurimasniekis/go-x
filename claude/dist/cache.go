@@ -32,7 +32,7 @@ func (m *Manager) Installed() []Installed {
 
 // GC removes cached versions beyond the newest [WithKeep] count, except protected ones: the versions pinned by profiles (supplied
 // by the caller), the versions inUse returns (the caller's live runs), the versions held by an Acquire
-// that has not been released, and the memoised channel targets and their previous targets (the fallbacks). A version
+// that has not been released (in this or another process on the directory), and the memoised channel targets and their previous targets (the fallbacks). A version
 // another process is installing or removing is skipped. It returns the removed versions, and the error of inUse or of a removal; a canceled ctx stops the pass.
 //
 // GC runs under the lock Acquire registers its hold under, and calls inUse under it too, so a version is never removed
@@ -116,6 +116,13 @@ func (m *Manager) removeIfUnlocked(version string) (bool, error) {
 		return false, err
 	}
 	defer unlock()
+	// A process that holds the version (Acquire) has its hold file locked shared: leave the version alone. The
+	// exclusive lock is kept until the removal is done, so no hold starts meanwhile.
+	holdUnlock, free, err := tryLockFile(m.holdPath(version))
+	if err != nil || !free {
+		return false, err
+	}
+	defer holdUnlock()
 	return true, m.remove(version)
 }
 

@@ -21,7 +21,17 @@
 // [Manager.GC] never removes a held, pinned or in-use version, nor a channel's current and previous target. Acquire
 // re-hashes the binary only when its stat fingerprint (device, inode, size, mode, ctime) differs from the one recorded
 // when this manager last hashed it. The read-only modes only stop accidental changes: runs share the user's uid, so the
-// check finds a binary changed before it, not one replaced between the check and the exec.
+// check finds a binary changed before it, not one replaced between the check and the exec. A hold also protects the
+// version from GC in other processes on the same directory: it keeps a shared flock on <dir>/.<v>.hold, which GC
+// respects.
+//
+// # Directory layout
+//
+// A cache directory belongs to one platform: a manager for another platform treats the first one's installs as
+// unusable and replaces them. The empty lock files <dir>/.<v>.lock and <dir>/.<v>.hold stay behind (one pair per version
+// ever seen); they are harmless and neither GC nor [Manager.Clean] removes them. A target version whose install fails is
+// not fetched again by [Manager.Prefetch], [Manager.Acquire] or [Manager.Run] until a backoff window (one refresh
+// interval, doubling up to eight) has passed; [Manager.Ensure] always tries.
 //
 // # Concurrency and zero values
 //

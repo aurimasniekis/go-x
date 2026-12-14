@@ -28,7 +28,7 @@ var (
 
 // Defaults.
 const (
-	// DefaultKeep is how many of the newest versions GC keeps besides protected ones.
+	// DefaultKeep is how many of the newest versions GC keeps; protected versions are kept as well.
 	DefaultKeep = 3
 	// DefaultRefresh is how long a channel pointer is memoised and how often Run re-resolves.
 	DefaultRefresh = 15 * time.Minute
@@ -129,6 +129,19 @@ type memoEntry struct {
 	ResolvedAt time.Time `json:"resolved_at"`
 }
 
+// failure is a failed background install: how often in a row, and when it last failed.
+type failure struct {
+	n  int
+	at time.Time
+}
+
+// chanCall is one shared channel pointer fetch.
+type chanCall struct {
+	done chan struct{}
+	v    string
+	err  error
+}
+
 type call struct {
 	done chan struct{}
 	inst Installed
@@ -158,10 +171,16 @@ type Manager struct {
 	inflight map[string]*call
 	// hashed are the stat fingerprints of binaries this manager hashed itself (install, Verify), by version.
 	hashed map[string]fingerprint
+	// failed are the versions whose background install failed, for the backoff before the next one (see Prefetch).
+	failed map[string]failure
+	// chanFlight are the channel pointer fetches in progress, shared by concurrent callers.
+	chanFlight map[string]*chanCall
 
 	// gcMu serializes GC with the launch holds: Acquire registers a hold under it and GC reads the holds under it.
 	gcMu sync.Mutex
 	held map[string]int
+	// holdLocks are the shared locks on hold files for the versions in held (not those still installing).
+	holdLocks map[string]*holdLock
 
 	// hashes counts full binary hashes (tests); afterHold, when set, runs right after Acquire took its hold (tests race
 	// GC and removals there).
@@ -223,6 +242,7 @@ func New(dir string, opts ...Option) (*Manager, error) {
 		dir: dir, base: base, platform: c.platform, keep: c.keep, refresh: c.refresh, timeout: c.downloadTimeout,
 		client: client, log: c.log, clk: c.clk, onWait: c.onWait, ctx: ctx, cancel: cancel,
 		memo: map[string]memoEntry{}, inflight: map[string]*call{}, hashed: map[string]fingerprint{}, held: map[string]int{},
+		holdLocks: map[string]*holdLock{}, failed: map[string]failure{}, chanFlight: map[string]*chanCall{},
 	}
 	m.loadMemo()
 	return m, nil
@@ -400,8 +420,32 @@ func (m *Manager) channel(ctx context.Context, channel string) (string, error) {
 	if ok && m.clk.Now().Sub(e.ResolvedAt) < m.refresh && !e.ResolvedAt.After(m.clk.Now()) {
 		return e.Version, nil
 	}
-	defer m.waiting(ctx, "channel")()
-	return m.refreshChannel(ctx, channel)
+	defer m.waiting(ctx, WaitChannel)()
+	m.mu.Lock()
+	c, shared := m.chanFlight[channel]
+	if !shared {
+		c = &chanCall{done: make(chan struct{})}
+		if err := m.ctx.Err(); err != nil { // closed
+			m.mu.Unlock()
+			return "", fmt.Errorf("dist: %w", err)
+		}
+		m.chanFlight[channel] = c
+		m.wg.Go(func() {
+			// The fetch is shared, so it runs on the manager's context (bounded by pointerTimeout), not one caller's.
+			c.v, c.err = m.refreshChannel(m.ctx, channel)
+			m.mu.Lock()
+			delete(m.chanFlight, channel)
+			m.mu.Unlock()
+			close(c.done)
+		})
+	}
+	m.mu.Unlock()
+	select {
+	case <-c.done:
+		return c.v, c.err
+	case <-ctx.Done():
+		return "", fmt.Errorf("dist: %w", ctx.Err())
+	}
 }
 
 // waiting reports a wait to the WithWaitHook callback and returns the function that ends it.

@@ -46,7 +46,7 @@ removed, err := m.GC(ctx, pinned, func(ctx context.Context) ([]dist.Version, err
 ```
 
 `GC` removes versions beyond the newest `WithKeep` count except: the `pinned` versions, those `inUse` returns, those
-held by an unreleased `Acquire`, and each channel's current and previous target. `inUse` runs under GC's lock. A
+held by an unreleased `Acquire` (in this process or another one on the directory: a hold keeps a shared flock on `.<v>.hold`, which GC respects), and each channel's current and previous target. `inUse` runs under GC's lock. A
 version another process is installing or removing is skipped.
 
 ## Tamper policy

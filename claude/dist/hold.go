@@ -2,6 +2,7 @@ package dist
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"slices"
@@ -11,6 +12,8 @@ import (
 // acquireAttempts bounds how often Acquire decides again after installing a version or after the version it held
 // failed its launch check.
 const acquireAttempts = 5
+
+var errHoldBusy = errors.New("dist: version is being removed by another process")
 
 // fingerprint identifies a binary file as it was when this manager hashed it.
 type fingerprint struct {
@@ -24,14 +27,18 @@ type fingerprint struct {
 // a held version, so the binary a launch resolved is still there when the launch executes it. The decision from the
 // cache and the hold are taken together under GC's lock (network requests and downloads happen outside it; a version
 // being installed for the launch is held while it downloads), so no GC runs between them. The caller releases the hold
-// once the run is recorded where GC's inUse reads it (the agent's journal). release may be called more than once.
+// once the run is recorded where GC's inUse reads it. release may be called more than once.
 //
-// Acquire then checks the binary at launch (the tamper policy, ADR-0077): when its stat fingerprint (device, inode,
+// The hold also reaches other processes: while it is live, the version's hold file (<dir>/.<v>.hold) is locked shared,
+// and GC, in this or any other process on the directory, skips a version whose hold file is locked. (A version being
+// installed for the launch is protected in this process only, until it is cached.) A hold does not stop [Manager.Verify]
+// from removing a version that is damaged.
+//
+// Acquire then checks the binary at launch (the tamper policy): when its stat fingerprint (device, inode,
 // size, mode and ctime) is the one recorded when this manager last hashed it (at install or Verify), it runs as is;
 // otherwise it is hashed again (about 0.35 s for 340 MB) and, when that fails, removed and resolved again. This finds a
 // binary changed before the check, not one replaced between the check (Acquire) and the exec by something running as
-// the node's user; that gap includes whatever launch preparation the caller does after Acquire (the agent acquires
-// right before it builds the launch with HoldCached, then writes the launch files and starts it). Runs share that uid, so the cache is
+// the node's user; that gap includes whatever launch preparation the caller does after Acquire. Runs share that uid, so the cache is
 // no boundary against them. A check cut short by ctx keeps the version (Verify).
 //
 // An exact version that is not cached is installed first (the call waits, bounded by ctx and the download timeout). A
@@ -45,17 +52,24 @@ func (m *Manager) Acquire(ctx context.Context, req Request) (Resolution, func(),
 		return Resolution{}, nil, err
 	}
 	var last error
+	busy := false
 	pending := func() {} // the hold on a version being installed for this launch
 	defer func() { pending() }()
 	for range acquireAttempts {
 		m.lockGC(ctx)
 		res, want, err := m.pick(requested, target, perr) //nolint:contextcheck // pick only starts background installs on the manager's context
+		busy = false
 		switch {
 		case err != nil:
 		case want != "":
 			m.held[want]++
 		default:
-			m.held[string(res.Version)]++
+			var locked bool
+			if locked, err = m.lockHold(string(res.Version)); err == nil {
+				if busy = !locked; !busy {
+					m.held[string(res.Version)]++
+				}
+			}
 		}
 		m.gcMu.Unlock()
 		pending()
@@ -63,14 +77,23 @@ func (m *Manager) Acquire(ctx context.Context, req Request) (Resolution, func(),
 		if err != nil {
 			return Resolution{}, nil, err
 		}
+		if busy { // another process is removing the version right now: decide again once it is gone
+			last = errHoldBusy
+			select {
+			case <-ctx.Done():
+				return Resolution{}, nil, fmt.Errorf("dist: %w", ctx.Err())
+			case <-m.clk.After(lockPoll):
+			}
+			continue
+		}
 		if want != "" {
-			pending = m.releaser(want)
+			pending = m.releaser(want, false)
 			if _, err := m.Ensure(ctx, Version(want)); err != nil {
 				return Resolution{}, nil, err
 			}
 			continue // picked again under the lock, now from the cache
 		}
-		release := m.releaser(string(res.Version))
+		release := m.releaser(string(res.Version), true)
 		if m.afterHold != nil {
 			m.afterHold(res)
 		}
@@ -100,8 +123,29 @@ func (m *Manager) lockGC(ctx context.Context) {
 	end()
 }
 
-// releaser returns the idempotent release of one hold on version.
-func (m *Manager) releaser(version string) func() {
+// holdLock is the shared lock on a version's hold file, shared by this manager's holds on the version.
+type holdLock struct {
+	unlock func()
+	n      int
+}
+
+// lockHold takes (or joins) this manager's shared lock on version's hold file; ok is false when another process holds
+// it exclusively (it is removing the version). The caller holds gcMu.
+func (m *Manager) lockHold(version string) (ok bool, err error) {
+	if h := m.holdLocks[version]; h != nil {
+		h.n++
+		return true, nil
+	}
+	unlock, ok, err := tryLockShared(m.holdPath(version))
+	if err != nil || !ok {
+		return false, err
+	}
+	m.holdLocks[version] = &holdLock{unlock: unlock, n: 1}
+	return true, nil
+}
+
+// releaser returns the idempotent release of one hold on version; locked says the hold took lockHold's lock.
+func (m *Manager) releaser(version string, locked bool) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -109,6 +153,12 @@ func (m *Manager) releaser(version string) func() {
 			defer m.gcMu.Unlock()
 			if m.held[version]--; m.held[version] <= 0 {
 				delete(m.held, version)
+			}
+			if h := m.holdLocks[version]; locked && h != nil {
+				if h.n--; h.n <= 0 {
+					h.unlock()
+					delete(m.holdLocks, version)
+				}
 			}
 		})
 	}

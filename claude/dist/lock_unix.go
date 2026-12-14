@@ -11,12 +11,22 @@ import (
 
 // tryLockFile takes an exclusive flock on path without waiting; ok is false when another process holds it.
 func tryLockFile(path string) (unlock func(), ok bool, err error) {
+	return tryFlock(path, syscall.LOCK_EX)
+}
+
+// tryLockShared takes a shared flock on path without waiting; ok is false when another process holds it exclusively.
+// Any number of processes may hold it shared at once.
+func tryLockShared(path string) (unlock func(), ok bool, err error) {
+	return tryFlock(path, syscall.LOCK_SH)
+}
+
+func tryFlock(path string, how int) (unlock func(), ok bool, err error) {
 	// O_NOFOLLOW: a link planted at the lock's name is refused, never followed to create or lock another file.
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, false, fmt.Errorf("dist: open lock: %w", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, false, nil
