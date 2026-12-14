@@ -228,6 +228,9 @@
     "term/recording": {
       "component": "term/recording"
     },
+    "tgmarkdown": {
+      "component": "tgmarkdown"
+    },
     "ulid": {
       "component": "ulid"
     }
