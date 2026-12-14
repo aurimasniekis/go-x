@@ -169,3 +169,44 @@ func TestPacerDefaults(t *testing.T) {
 		t.Errorf("default frame = %d samples, want 480", n)
 	}
 }
+
+func TestPacerFrameSizeNotDivisibleByNanoseconds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rate  int
+		frame time.Duration
+		want  int
+	}{
+		{22050, 10 * time.Millisecond, 220},
+		{44100, 15 * time.Millisecond, 661},
+		{48000, 10 * time.Millisecond, 480},
+	} {
+		p := speech.NewPacer(tc.rate, tc.frame)
+		if p.FrameSamples() != tc.want {
+			t.Fatalf("%d Hz: FrameSamples = %d, want %d", tc.rate, p.FrameSamples(), tc.want)
+		}
+		p.Push("a", completeTake(tc.rate, tc.want*5))
+		for i := range 5 {
+			f, _ := p.Next()
+			if countTone(f) != tc.want {
+				t.Fatalf("%d Hz frame %d: %d tone samples, want all %d", tc.rate, i, countTone(f), tc.want)
+			}
+		}
+	}
+}
+
+func TestPacerStoppedTakeCutsAtOnce(t *testing.T) {
+	t.Parallel()
+	p := speech.NewPacer(24000, 10*time.Millisecond)
+	live := speech.NewTake(24000)
+	live.Append(speech.Chunk{Audio: tone(24000, 5000)})
+	p.Push("b", live)
+	if f, _ := p.Next(); countTone(f) != 240 {
+		t.Fatal("take did not start")
+	}
+	live.Stop()
+	f, ended := p.Next()
+	if countTone(f) != 0 || len(ended) != 1 || !errors.Is(ended[0].Err, speech.ErrStopped) {
+		t.Errorf("after Stop: %d tone, ended %v", countTone(f), ended)
+	}
+}

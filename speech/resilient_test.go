@@ -550,3 +550,106 @@ func TestFakeRecognizerConformance(t *testing.T) {
 		return speechtest.NewRecognizer("fake", speechtest.Session{})
 	})
 }
+
+func TestResilientReplayKeepsUnconfirmedAudio(t *testing.T) {
+	t.Parallel()
+	words := []speech.Word{{Text: "one", Start: 0, End: 100 * time.Millisecond}}
+	prim := speechtest.NewRecognizer("a",
+		speechtest.Session{Steps: []speechtest.Step{
+			{Event: speech.Event{Kind: speech.Final, Text: "one", Words: words}, AfterWrites: 3},
+			{Err: speech.ErrUnavailable, OnCloseSend: true},
+		}},
+		speechtest.Session{Steps: []speechtest.Step{{Event: final("two"), OnCloseSend: true}}},
+	)
+	clk := clock.NewFake(time.Unix(0, 0))
+	s := newResilient(t, prim, speech.WithClock(clk), speech.WithReplay(true))
+	ctx := t.Context()
+	for range 3 { // the whole clip is written before the first final arrives
+		if err := s.Write(ctx, pcm()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ev := next(t, s); ev.Text != "one" {
+		t.Fatalf("event = %+v", ev)
+	}
+	if err := s.CloseSend(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := clk.AwaitWaiters(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Second)
+	evs, err := collect(t, s)
+	if err != nil || len(evs) != 1 || evs[0].Text != "two" {
+		t.Fatalf("events = %+v, err = %v", evs, err)
+	}
+	// 3 chunks in session 1, then the 2 beyond the confirmed first 100 ms.
+	if got := len(prim.Audio()); got != 5 {
+		t.Errorf("provider received %d chunks, want 3 + 2 replayed", got)
+	}
+}
+
+func TestResilientFallbackFailureIsReported(t *testing.T) {
+	t.Parallel()
+	prim := speechtest.NewRecognizer("a", speechtest.Session{OpenErr: speech.ErrUnauthorized})
+	fb := speechtest.NewRecognizer("b", speechtest.Session{OpenErr: speech.ErrQuotaExceeded})
+	var rec recorder
+	s := newResilient(t, prim, speech.WithFallback(fb), speech.WithHealth(rec.onHealth))
+	if err := s.Write(t.Context(), pcm()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collect(t, s); !errors.Is(err, speech.ErrExhausted) {
+		t.Fatalf("err = %v", err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.health) != 2 || rec.health[0].Provider != "a" || rec.health[1].Provider != "b" ||
+		rec.health[1].Healthy || !rec.health[1].Fallback {
+		t.Errorf("health = %+v", rec.health)
+	}
+}
+
+func TestResilientUsageFollowsTheProvider(t *testing.T) {
+	t.Parallel()
+	prim := speechtest.NewRecognizer("a", speechtest.Session{Steps: []speechtest.Step{{Err: speech.ErrUnavailable, AfterWrites: 2}}})
+	fb := speechtest.NewRecognizer("b", speechtest.Session{Steps: []speechtest.Step{{Event: final("hi"), AfterWrites: 1}}})
+	var rec recorder
+	s := newResilient(t, prim, speech.WithRetries(0), speech.WithFallback(fb), speech.WithUsage(rec.onUsage))
+	ctx := t.Context()
+	for range 2 {
+		if err := s.Write(ctx, pcm()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeUntil(t, s, func() bool { return fb.Opened() == 1 })
+	if ev := next(t, s); ev.Text != "hi" {
+		t.Fatalf("event = %+v", ev)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	var a, b float64
+	for _, u := range rec.usage {
+		switch u.Provider {
+		case "a":
+			a += u.Amount
+		case "b":
+			b += u.Amount
+		}
+	}
+	if a < 0.19 || a > 0.21 || b <= 0 {
+		t.Errorf("usage a = %v, b = %v; want a = 0.2 and b > 0 (reports %+v)", a, b, rec.usage)
+	}
+}
+
+func TestResilientFallbackOpensWithoutMoreAudio(t *testing.T) {
+	t.Parallel()
+	prim := speechtest.NewRecognizer("a", speechtest.Session{OpenErr: speech.ErrUnauthorized})
+	fb := speechtest.NewRecognizer("b", speechtest.Session{Steps: []speechtest.Step{{Event: final("rescued"), AfterWrites: 1}}})
+	s := newResilient(t, prim, speech.WithFallback(fb))
+	if err := s.Write(t.Context(), pcm()); err != nil { // the only write
+		t.Fatal(err)
+	}
+	if ev := next(t, s); ev.Text != "rescued" {
+		t.Fatalf("event = %+v", ev)
+	}
+}

@@ -15,10 +15,9 @@ const timeout = 10 * time.Second
 
 // Run checks the [speech.RecognitionStream] contract of the recognizers
 // newRecognizer returns: a name, an idempotent Close, [speech.ErrClosed]
-// from Write and CloseSend after Close, an Events sequence that ends when
-// the stream is closed or its context is canceled, and no leak of
-// goroutines blocked on the consumer. newRecognizer is called once per
-// check; it should return a provider wired to a fake server and register
+// from Write and CloseSend after Close, and an Events sequence that ends
+// after CloseSend, after Close and on context cancellation. newRecognizer is
+// called once per check; it should return a provider wired to a fake server and register
 // its cleanup with t.Cleanup. The checks write a little silence.
 func Run(t *testing.T, newRecognizer func(t *testing.T) speech.Recognizer) {
 	t.Helper()
@@ -89,6 +88,18 @@ func Run(t *testing.T, newRecognizer func(t *testing.T) speech.Recognizer) {
 		}
 		_ = s.Close()
 		waitDone(t, done, "after Close")
+	})
+	t.Run("close send ends events", func(t *testing.T) {
+		t.Parallel()
+		s := open(t, t.Context())
+		done := drain(t, t.Context(), s)
+		if err := s.Write(t.Context(), silence); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		if err := s.CloseSend(t.Context()); err != nil {
+			t.Fatalf("CloseSend: %v", err)
+		}
+		waitDone(t, done, "after CloseSend")
 	})
 	t.Run("context ends events", func(t *testing.T) {
 		t.Parallel()

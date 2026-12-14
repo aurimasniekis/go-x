@@ -123,7 +123,7 @@ func (b *Box[T]) Pop(ctx context.Context) (v T, ok bool, err error) {
 		select {
 		case <-wake:
 		case <-ctx.Done():
-			return v, false, fmt.Errorf("mailbox: %w", ctx.Err())
+			return v, false, fmt.Errorf("speech: %w", ctx.Err())
 		}
 	}
 }

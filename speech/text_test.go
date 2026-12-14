@@ -1,6 +1,7 @@
 package speech_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -226,4 +227,34 @@ func FuzzText(f *testing.F) {
 		_ = speech.StripTags(s)
 		_ = speech.Blank(s)
 	})
+}
+
+func TestSplitterIncrementalMatchesWhole(t *testing.T) {
+	t.Parallel()
+	text := "Hello there, Dr. Smith! This is 3.5 times... better than before. Really?\"Yes.\" And so on. " + strings.Repeat("word ", 50) + "End."
+	collect := func(chunk int) []string {
+		s := speech.NewSplitter(speech.WithMinLength(10), speech.WithFirstClause(8))
+		var out []string
+		for i := 0; i < len(text); i += chunk {
+			out = append(out, s.Push(text[i:min(i+chunk, len(text))])...)
+		}
+		return append(out, s.Flush()...)
+	}
+	want := collect(len(text))
+	for _, n := range []int{1, 2, 3, 7} {
+		if got := collect(n); !slices.Equal(got, want) {
+			t.Errorf("chunk %d: %q, want %q", n, got, want)
+		}
+	}
+}
+
+func TestUnbalancedBracketsAreLinear(t *testing.T) {
+	t.Parallel()
+	s := strings.Repeat("[", 200000) + " hi"
+	if got := speech.StripTags(s); !strings.HasSuffix(got, "hi") {
+		t.Errorf("StripTags lost the text: %q", got[len(got)-5:])
+	}
+	if speech.Blank(s) {
+		t.Error("Blank = true for text with letters")
+	}
 }

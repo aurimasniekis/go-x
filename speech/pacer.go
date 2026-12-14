@@ -1,6 +1,7 @@
 package speech
 
 import (
+	"errors"
 	"sync"
 	"time"
 
@@ -98,6 +99,13 @@ func NewPacer(rate int, frame time.Duration, opts ...PacerOption) *Pacer {
 // returns.
 func (p *Pacer) FrameSamples() int { return p.frame }
 
+// frameDuration returns the frame length rounded up to a whole nanosecond,
+// so that converting it back to samples yields exactly p.frame.
+func (p *Pacer) frameDuration() time.Duration {
+	n, r := int64(p.frame)*int64(time.Second), int64(p.rate)
+	return time.Duration((n + r - 1) / r)
+}
+
 // Push queues t to play after everything already queued, under id.
 func (p *Pacer) Push(id string, t *Take) {
 	p.mu.Lock()
@@ -105,7 +113,7 @@ func (p *Pacer) Push(id string, t *Take) {
 	p.queue = append(p.queue, &pacerItem{
 		id:      id,
 		take:    t,
-		chunker: audio.NewChunker(p.rate, time.Duration(p.frame)*time.Second/time.Duration(p.rate)),
+		chunker: audio.NewChunker(p.rate, p.frameDuration()),
 	})
 }
 
@@ -184,6 +192,10 @@ const (
 
 // step produces the next frame of it, reading the take as needed.
 func (p *Pacer) step(it *pacerItem) ([]int16, stepResult) {
+	if st := it.take.Snapshot(); st.Done && errors.Is(st.Err, ErrStopped) {
+		it.ready = nil // a stopped take is cut at once, buffered audio included
+		return nil, stepEnded
+	}
 	rate := it.take.Rate()
 	buf := make([]int16, p.frame*rate/p.rate+2)
 	for len(it.ready) == 0 {

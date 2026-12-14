@@ -155,10 +155,13 @@ func WithClock(clk clock.Clock) ResilientOption {
 	}
 }
 
-// WithReplay keeps the audio written since the last final transcript and
-// replays it into every provider the stream (re)opens, instead of dropping
-// audio while waiting. Use it for recordings such as voice notes, where the
-// whole clip is written and then closed; for live calls leave it off.
+// WithReplay keeps the audio written and replays it into every provider the
+// stream (re)opens, instead of dropping audio while waiting. After a final
+// transcript that carries word timings, the audio up to its last word end is
+// dropped, because the provider has confirmed it; without word timings
+// nothing is dropped except by [WithReplayLimit]. Use it for recordings such
+// as voice notes, where the whole clip is written and then closed; for live
+// calls leave it off.
 // Default off. See [WithReplayLimit] for the bound.
 func WithReplay(on bool) ResilientOption {
 	return func(c *resilientConfig) { c.replay = on }
@@ -185,8 +188,9 @@ func WithHealth(fn func(HealthChange)) ResilientOption {
 }
 
 // WithUsage sets a callback that receives the seconds of audio sent to the
-// provider, as a [Usage] with [ServiceSTT], after every final transcript
-// and when the stream ends. Replayed audio counts, because it is billed. It
+// provider, as a [Usage] with [ServiceSTT], after every final transcript,
+// when the stream switches to the fallback (attributed to the provider that
+// failed) and when the stream ends. Replayed audio counts, because it is billed. It
 // runs on the stream's background goroutine.
 func WithUsage(fn func(Usage)) ResilientOption {
 	return func(c *resilientConfig) { c.usage = fn }
@@ -277,7 +281,9 @@ type resilientStream struct {
 	closeSent bool
 	buf       []audio.PCM // pending or replay audio
 	bufDur    time.Duration
-	writeErr  error // failure seen by Write for cur
+	bufStart  time.Duration // stream offset of buf[0]
+	origin    time.Duration // stream offset of the current provider session's time zero
+	writeErr  error         // failure seen by Write for cur
 	ended     bool
 	endErr    error
 }
@@ -328,11 +334,28 @@ func (s *resilientStream) signal() {
 	}
 }
 
+// trimBufLocked drops the replay chunks that end at or before the stream
+// offset upto: the provider has confirmed them.
+func (s *resilientStream) trimBufLocked(upto time.Duration) {
+	for len(s.buf) > 0 {
+		d := s.buf[0].Duration()
+		if s.bufStart+d > upto {
+			return
+		}
+		s.bufDur -= d
+		s.bufStart += d
+		s.buf[0] = audio.PCM{}
+		s.buf = s.buf[1:]
+	}
+}
+
 func (s *resilientStream) appendBufLocked(p audio.PCM) {
 	s.buf = append(s.buf, p)
 	s.bufDur += p.Duration()
 	for len(s.buf) > 1 && s.bufDur > s.r.cfg.replayLimit {
-		s.bufDur -= s.buf[0].Duration()
+		d := s.buf[0].Duration()
+		s.bufDur -= d
+		s.bufStart += d
 		s.buf[0] = audio.PCM{}
 		s.buf = s.buf[1:]
 	}
@@ -486,6 +509,15 @@ func (s *resilientStream) finish(err error) {
 	s.box.Close(err)
 }
 
+// lastWordEnd returns the latest end offset among words, or 0.
+func lastWordEnd(words []Word) time.Duration {
+	var end time.Duration
+	for _, w := range words {
+		end = max(end, w.End)
+	}
+	return end
+}
+
 func mergeEvents(last *Event, v Event) bool {
 	switch {
 	case last.Kind == Partial && v.Kind == Partial:
@@ -502,7 +534,8 @@ type run struct {
 	rec       Recognizer
 	fails     int
 	fellBack  bool
-	unhealthy bool
+	unhealthy bool // the last health report was unhealthy: report recovery on the next text
+	reported  bool // the current provider's failure has been reported
 }
 
 func (s *resilientStream) supervise(ctx context.Context) {
@@ -572,6 +605,7 @@ func (s *resilientStream) goLive(ctx context.Context, in RecognitionStream) erro
 	defer s.release()
 	s.mu.Lock()
 	pending := s.buf
+	s.origin = s.bufStart // the new session's time zero is the first replayed chunk
 	if !s.r.cfg.replay {
 		s.buf, s.bufDur = nil, 0
 		s.demand = false // everything that asked for a provider is delivered below
@@ -634,13 +668,19 @@ func (s *resilientStream) deliver(ctx context.Context, st *run, ev Event) {
 		}
 		st.fails = 0
 		if st.unhealthy {
-			st.unhealthy = false
+			st.unhealthy, st.reported = false, false
 			s.health(st, nil)
 		}
 	}
 	if ev.Kind == Final {
 		s.mu.Lock()
-		s.buf, s.bufDur = nil, 0
+		if !s.r.cfg.replay {
+			s.buf, s.bufDur = nil, 0
+		} else if end := lastWordEnd(ev.Words); end > 0 {
+			// Keep the audio the provider has not confirmed: with the
+			// whole clip written up front, later utterances are still in it.
+			s.trimBufLocked(s.origin + end)
+		}
 		s.mu.Unlock()
 		s.reportUsage(st)
 	}
@@ -672,8 +712,8 @@ func (s *resilientStream) handleFailure(ctx context.Context, st *run, err error)
 		return true
 	}
 	s.warn("speech: provider failed", "provider", st.rec.Name(), "error", err)
-	if !st.unhealthy {
-		st.unhealthy = true
+	if !st.reported {
+		st.unhealthy, st.reported = true, true
 		s.health(st, err)
 	}
 	s.requeue()
@@ -686,7 +726,8 @@ func (s *resilientStream) handleFailure(ctx context.Context, st *run, err error)
 	}
 	if !st.fellBack && cfg.fallback != nil {
 		s.warn("speech: switching to the fallback", "from", st.rec.Name(), "to", cfg.fallback.Name())
-		st.rec, st.fellBack, st.fails = cfg.fallback, true, 0
+		s.reportUsage(st) // audio sent so far was billed by the failed provider
+		st.rec, st.fellBack, st.fails, st.reported = cfg.fallback, true, 0, false
 		return true
 	}
 	return false
@@ -696,7 +737,7 @@ func (s *resilientStream) handleFailure(ctx context.Context, st *run, err error)
 // be delivered to the next provider.
 func (s *resilientStream) requeue() {
 	s.mu.Lock()
-	if s.closeSent || (s.r.cfg.replay && len(s.buf) > 0) {
+	if s.closeSent || len(s.buf) > 0 {
 		s.demand = true
 	}
 	s.mu.Unlock()

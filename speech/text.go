@@ -62,7 +62,7 @@ func Speakable(s string, opts ...TextOption) string {
 }
 
 // StripTags removes bracketed audio tags such as [laughs] or [whispering]
-// and tidies the spaces they leave. Brackets that are never closed, or that
+// and tidies the spaces they leave. Brackets that are never closed, that are longer than 512 runes, or that
 // span a line break, are left alone.
 func StripTags(s string) string {
 	var b strings.Builder
@@ -79,11 +79,16 @@ func StripTags(s string) string {
 	return strings.TrimSpace(reSpace.ReplaceAllString(b.String(), " "))
 }
 
+// maxGroup bounds how far closing looks for a closing bracket, which keeps
+// unbalanced input linear: a bracketed group longer than this is not a tag.
+const maxGroup = 512
+
 // closing returns the index of the bracket that closes the one at rs[i], or
-// -1 when it is missing or a line break comes first.
+// -1 when it is missing, a line break comes first or the group is longer
+// than maxGroup runes.
 func closing(rs []rune, i int, open, shut rune) int {
 	depth := 0
-	for j := i; j < len(rs); j++ {
+	for j := i; j < len(rs) && j-i <= maxGroup; j++ {
 		switch rs[j] {
 		case open:
 			depth++

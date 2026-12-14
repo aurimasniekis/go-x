@@ -44,7 +44,7 @@ go func() { // the audio source; Write blocks when the provider is slow
     stream.CloseSend(ctx)
 }()
 for ev, err := range stream.Events(ctx) {
-    if err != nil { return err } // only ErrExhausted: every provider failed
+    if err != nil { return err } // ErrExhausted (every provider failed) or the ctx error
     if ev.Kind == speech.Final { handle(ev.Text) }
 }
 ```

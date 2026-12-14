@@ -48,6 +48,11 @@ type Splitter struct {
 	firstClause int
 	buf         string
 	emitted     bool // a piece was returned since the start or Flush
+
+	// scanned and scannedRunes are where the last fruitless scan of buf
+	// stopped, so the next Push resumes there instead of rescanning.
+	scanned      int
+	scannedRunes int
 }
 
 // NewSplitter returns a Splitter with the given options.
@@ -76,6 +81,7 @@ func (s *Splitter) Push(delta string) []string {
 		}
 		piece := strings.TrimSpace(s.buf[:end])
 		s.buf = strings.TrimLeftFunc(s.buf[end:], unicode.IsSpace)
+		s.scanned, s.scannedRunes = 0, 0
 		if piece != "" {
 			out = append(out, piece)
 			s.emitted = true
@@ -88,6 +94,7 @@ func (s *Splitter) Push(delta string) []string {
 func (s *Splitter) Flush() []string {
 	rest := strings.TrimSpace(s.buf)
 	s.buf = ""
+	s.scanned, s.scannedRunes = 0, 0
 	s.emitted = false
 	if rest == "" {
 		return nil
@@ -98,9 +105,10 @@ func (s *Splitter) Flush() []string {
 // boundary returns the end offset of the first complete piece in the
 // buffer, or -1.
 func (s *Splitter) boundary(minLen int) int {
-	runes := 0
+	runes := s.scannedRunes
 	text := s.buf
-	for i := 0; i < len(text); {
+	i := s.scanned
+	for i < len(text) {
 		r, size := utf8.DecodeRuneInString(text[i:])
 		runes++
 		next := i + size
@@ -129,6 +137,18 @@ func (s *Splitter) boundary(minLen int) int {
 		}
 		i = next
 	}
+	// A mark at the very end waits for the character after it, so resume
+	// before the trailing run of marks and closers.
+	j, r := len(text), runes
+	for j > 0 {
+		c, cs := utf8.DecodeLastRuneInString(text[:j])
+		if !isSentenceMark(c) && !isCloser(c) && !isClauseMark(c) {
+			break
+		}
+		j -= cs
+		r--
+	}
+	s.scanned, s.scannedRunes = j, r
 	return -1
 }
 
