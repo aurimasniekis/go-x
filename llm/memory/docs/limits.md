@@ -25,6 +25,7 @@ with `ErrTooLarge`.
 | All files of a collection, after the commit | `CollectionBytes` | 64 MiB |
 | Files in a collection | `Files` | 5,000 |
 | Directory depth of a file | `Depth` | 4 |
+| Diff work of one commit's line merges | `MergeSteps` | 16,777,216 steps |
 
 The collection-wide limits only refuse commits that grow a collection past
 them: a commit that keeps or lowers the file count or the total size always
@@ -34,9 +35,10 @@ by deleting.
 Sessions also refuse files over `SessionSpec.MaxFileBytes` while scanning
 their folder. It defaults to the store's `NoteBytes`.
 
-A line merge has a work budget too (about 4 million diff steps, a few
-milliseconds): versions so different that merging them would take longer
-are kept as a [conflict sibling](merging.md) instead.
+`MergeSteps` is shared by every line merge of a commit, retries included.
+A file whose versions are so different that merging them would take more
+than is left is kept as a [conflict sibling](merging.md) instead; a
+negative value removes the bound.
 
 ## Paths
 

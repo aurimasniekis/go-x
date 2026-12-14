@@ -50,12 +50,15 @@ note, expect siblings and fold them in regularly, or give each writer its
 own note.
 
 The diff behind diff3 (Myers) is quadratic in the worst case: versions that
-share almost no lines. Each diff has a work budget of about 4 million steps
-(a few milliseconds); a merge that would need more is treated as not clean
-and the commit's version becomes a sibling, so nothing is lost and a
-hostile or unlucky commit cannot pin a CPU. Ordinary edits, even dozens of
-scattered ones in a 1 MiB note, stay far below the budget. A merge also
-stops when the commit's context ends.
+share almost no lines. So the line merges of one commit share a work budget,
+`Limits.MergeSteps` (default about 16 million diff steps, tens of
+milliseconds), across all of its files and retries. A file whose merge would
+need more than is left is treated as not clean and the commit's version
+becomes a sibling, so nothing is lost, and a hostile or unlucky commit
+cannot pin a CPU however many files it touches. Ordinary edits, even dozens
+of scattered ones in a 1 MiB note, stay far below the budget. The count is
+of steps, not time, so the outcome does not depend on the machine. A merge
+also stops when the commit's context ends.
 
 ## Conflict siblings
 
@@ -108,8 +111,10 @@ same changes twice.
 
 `Change.Base` can name the content a change was made from when that is not
 the file at the commit's base revision: the hex SHA-256 of that content, or
-`memory.Absent`. Sessions use it for files that changed while a commit was
-in flight, so the next commit merges them against the right ancestor.
+`memory.Absent`. Sessions send it with every change: the content they
+checked out, or the merge base of a file that changed while a commit was
+in flight. The next commit then merges against the right ancestor, even
+when maintenance has removed the session's base revision.
 
 ## What a commit returns
 

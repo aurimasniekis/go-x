@@ -22,7 +22,8 @@ import (
 // [objstore.Lister] (Local and S3 do). Object stores cannot set modification
 // times, so a touch is a small marker object under
 // "<scope>/.touch/<2 hex>/<64 hex>" holding the time; markers of deleted
-// content are left behind. Object stores have no compare-and-swap,
+// content are left behind, and so is the tombstone of a Delete that was
+// interrupted (Get puts its content back). Object stores have no compare-and-swap,
 // so there is no objstore [Heads]: pair it with a [Dir] (one host) or [SQL]
 // (several hosts) for the heads. ObjstoreBlobs is safe for concurrent use.
 type ObjstoreBlobs struct {
@@ -62,34 +63,78 @@ func (o *ObjstoreBlobs) Put(ctx context.Context, scope Scope, s [32]byte, data [
 	} else if !errors.Is(err, objstore.ErrNotFound) {
 		return fmt.Errorf("memory: %w", err)
 	}
-	if err := o.store.Put(ctx, key, bytes.NewReader(data), int64(len(data)), hexOf(s)); err != nil {
+	if err := o.put(ctx, key, data, s); err != nil {
 		return fmt.Errorf("memory: %w", err)
 	}
 	return nil
 }
 
-// Get implements [Blobs], verifying the content.
+// Get implements [Blobs], verifying the content. Content a [Delete]
+// left in its tombstone (it was interrupted, or a Touch raced with it) is
+// found there and put back.
 func (o *ObjstoreBlobs) Get(ctx context.Context, scope Scope, s [32]byte) ([]byte, error) {
 	key, err := objKey(scope, s)
 	if err != nil {
 		return nil, err
 	}
-	obj, err := o.store.Open(ctx, key)
-	if errors.Is(err, objstore.ErrNotFound) {
-		return nil, fmt.Errorf("%w: blob %s in %s", ErrNotFound, hexOf(s), scope)
+	data, err := o.read(ctx, key, s)
+	if !errors.Is(err, objstore.ErrNotFound) {
+		if err != nil {
+			return nil, o.readErr(err, scope, s)
+		}
+		return data, nil
 	}
+	dkey, _ := objKeyIn(scope, ".del", s)
+	data, err = o.read(ctx, dkey, s)
 	if err != nil {
-		return nil, fmt.Errorf("memory: %w", err)
+		return nil, o.readErr(err, scope, s)
+	}
+	// Best effort: the tombstone keeps the content either way.
+	_ = o.put(ctx, key, data, s)
+	return data, nil
+}
+
+// put writes one object. A store that removes empty directories (Local)
+// can remove the one a concurrent Put is about to use, which fails with a
+// transient error; put tries again a few times.
+func (o *ObjstoreBlobs) put(ctx context.Context, key string, data []byte, s sum) error {
+	var err error
+	for range 4 {
+		err = o.store.Put(ctx, key, bytes.NewReader(data), int64(len(data)), hexOf(s))
+		if err == nil || ctx.Err() != nil || errors.Is(err, objstore.ErrChecksum) {
+			break
+		}
+	}
+	return err
+}
+
+// read reads and verifies one object; a missing object returns
+// [objstore.ErrNotFound] and a mismatch [ErrCorrupt].
+func (o *ObjstoreBlobs) read(ctx context.Context, key string, s sum) ([]byte, error) {
+	obj, err := o.store.Open(ctx, key)
+	if err != nil {
+		return nil, err
 	}
 	defer func() { _ = obj.Close() }()
 	data, err := io.ReadAll(io.LimitReader(obj, o.max))
 	if err != nil {
-		return nil, fmt.Errorf("memory: %w", err)
+		return nil, err //nolint:wrapcheck // wrapped by readErr
 	}
 	if hashOf(data) != s {
-		return nil, fmt.Errorf("%w: blob %s in %s", ErrCorrupt, hexOf(s), scope)
+		return nil, ErrCorrupt
 	}
 	return data, nil
+}
+
+func (o *ObjstoreBlobs) readErr(err error, scope Scope, s sum) error {
+	switch {
+	case errors.Is(err, objstore.ErrNotFound):
+		return fmt.Errorf("%w: blob %s in %s", ErrNotFound, hexOf(s), scope)
+	case errors.Is(err, ErrCorrupt):
+		return fmt.Errorf("%w: blob %s in %s", ErrCorrupt, hexOf(s), scope)
+	default:
+		return fmt.Errorf("memory: %w", err)
+	}
 }
 
 // List implements [BlobLister]. It yields an error wrapping
@@ -128,7 +173,8 @@ func (o *ObjstoreBlobs) List(ctx context.Context, scope Scope) iter.Seq2[[32]byt
 }
 
 // Touch implements [BlobLister]: it writes the time to the content's marker
-// object, then checks that the content exists.
+// object, then checks that the content exists, putting it back from its
+// tombstone when a [Delete] is under way or was interrupted.
 func (o *ObjstoreBlobs) Touch(ctx context.Context, scope Scope, s [32]byte, at time.Time) error {
 	key, err := objKey(scope, s)
 	if err != nil {
@@ -143,10 +189,18 @@ func (o *ObjstoreBlobs) Touch(ctx context.Context, scope Scope, s [32]byte, at t
 			return fmt.Errorf("memory: %w", err)
 		}
 	}
-	if _, err := o.store.Stat(ctx, key); errors.Is(err, objstore.ErrNotFound) {
-		return fmt.Errorf("%w: blob %s in %s", ErrNotFound, hexOf(s), scope)
-	} else if err != nil {
+	if _, err := o.store.Stat(ctx, key); err == nil {
+		return nil
+	} else if !errors.Is(err, objstore.ErrNotFound) {
 		return fmt.Errorf("memory: %w", err)
+	}
+	dkey, _ := objKeyIn(scope, ".del", s)
+	data, err := o.read(ctx, dkey, s)
+	if err != nil {
+		return o.readErr(err, scope, s)
+	}
+	if err := o.put(ctx, key, data, s); err != nil {
+		return fmt.Errorf("memory: restore blob: %w", err)
 	}
 	return nil
 }
@@ -174,35 +228,56 @@ func (o *ObjstoreBlobs) touched(ctx context.Context, tkey string) (time.Time, er
 }
 
 // Delete implements [BlobLister]. Object stores have no conditional delete,
-// so Delete reads the content first, deletes it, and puts it back when the
-// marker shows a Touch that raced with it; Touch writes its marker before it
-// checks the content, so one of the two always sees the other.
+// so Delete copies the content to a tombstone ("<scope>/.del/<2 hex>/<64
+// hex>"), deletes it, then reads the marker again: when a Touch raced with
+// it, it puts the content back. Touch writes its marker before it checks
+// the content, so one of the two always sees the other. The tombstone is
+// removed last, so the content always exists in one of the two places until
+// Delete has decided: an interrupted Delete (a crash, or ctx ending) leaves
+// at worst a tombstone, which Get and Touch read and put back. The re-check
+// and the restore ignore ctx's cancellation for the same reason.
 func (o *ObjstoreBlobs) Delete(ctx context.Context, scope Scope, s [32]byte, before time.Time) (bool, error) {
 	key, err := objKey(scope, s)
 	if err != nil {
 		return false, err
 	}
 	tkey, _ := objKeyIn(scope, ".touch", s)
+	dkey, _ := objKeyIn(scope, ".del", s)
 	if t, err := o.touched(ctx, tkey); err != nil || !t.Before(before) {
 		return false, err
 	}
-	data, err := o.Get(ctx, scope, s)
-	if errors.Is(err, ErrNotFound) {
+	data, err := o.read(ctx, key, s)
+	switch {
+	case errors.Is(err, objstore.ErrNotFound):
 		return false, nil
-	}
-	if err != nil && !errors.Is(err, ErrCorrupt) {
-		return false, err
+	case errors.Is(err, ErrCorrupt):
+		data = nil // nothing worth keeping
+	case err != nil:
+		return false, fmt.Errorf("memory: %w", err)
+	default:
+		if err := o.put(ctx, dkey, data, s); err != nil {
+			return false, fmt.Errorf("memory: %w", err)
+		}
 	}
 	if err := o.store.Delete(ctx, key); err != nil {
 		return false, fmt.Errorf("memory: %w", err)
 	}
-	if t, err := o.touched(ctx, tkey); err != nil || !t.Before(before) {
+	// From here on the content exists only in the tombstone: finish even
+	// when ctx ends.
+	ctx = context.WithoutCancel(ctx)
+	t, err := o.touched(ctx, tkey)
+	if err != nil || !t.Before(before) {
 		if data != nil {
-			if perr := o.store.Put(ctx, key, bytes.NewReader(data), int64(len(data)), hexOf(s)); perr != nil {
+			if perr := o.put(ctx, key, data, s); perr != nil {
 				return false, fmt.Errorf("memory: restore blob: %w", perr)
 			}
 		}
+		_ = o.store.Delete(ctx, dkey) // the content is back; a leftover tombstone is harmless
 		return false, err
+	}
+	if err := o.store.Delete(ctx, dkey); err != nil && !errors.Is(err, objstore.ErrNotFound) {
+		// A concurrent Delete of the same content removed it first.
+		return false, fmt.Errorf("memory: %w", err)
 	}
 	return true, nil
 }

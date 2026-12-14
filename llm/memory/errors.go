@@ -33,7 +33,7 @@ var (
 	// ErrSecret means the secret scan found a secret in a change and the
 	// secret policy is [SecretReject]. The error names the path and line,
 	// never the value.
-	ErrSecret = errors.New("memory: secret in content")
+	ErrSecret = errors.New("memory: secret found")
 
 	// ErrReadOnly means a session tried to change a collection it mounted
 	// read-only.

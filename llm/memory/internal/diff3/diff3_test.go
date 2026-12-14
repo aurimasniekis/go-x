@@ -8,14 +8,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aurimasniekis/go-x/llm/memory/internal/diff3"
 )
 
 func merge(tb testing.TB, o, a, b string) (string, bool) {
 	tb.Helper()
-	out, ok, err := diff3.Merge(tb.Context(), o, a, b, 0)
+	out, ok, err := diff3.Merge(tb.Context(), o, a, b, nil)
 	if err != nil {
 		tb.Fatalf("Merge: %v", err)
 	}
@@ -24,7 +23,7 @@ func merge(tb testing.TB, o, a, b string) (string, bool) {
 
 func match(tb testing.TB, a, b []int) []int {
 	tb.Helper()
-	m, err := diff3.Match(tb.Context(), a, b, 0)
+	m, err := diff3.Match(tb.Context(), a, b, nil)
 	if err != nil {
 		tb.Fatalf("Match: %v", err)
 	}
@@ -41,29 +40,69 @@ func distinct(tag string, n int) string {
 }
 
 // TestMergeBudget is the worst case: three versions that share no line
-// make Myers' diff quadratic. The budget turns it into a quick "not clean"
-// instead of seconds or minutes of CPU. Without the budget, 80,000 lines
-// take close to a minute even without the race detector, so the generous
-// time bound still catches a missing budget.
+// make Myers' diff quadratic (about 80,000² steps here). The default budget
+// stops it: the merge is reported as not clean after at most DefaultBudget
+// counted steps. The check counts steps, not time, so it does not depend on
+// the machine.
 func TestMergeBudget(t *testing.T) {
 	t.Parallel()
 	const n = 80000
 	o, a, b := distinct("o", n), distinct("a", n), distinct("b", n)
-	start := time.Now()
-	out, ok, err := diff3.Merge(t.Context(), o, a, b, 0)
+	budget := diff3.NewBudget(0)
+	out, ok, err := diff3.Merge(t.Context(), o, a, b, budget)
 	if err != nil || ok || out != "" {
 		t.Fatalf("Merge = %d bytes, %v, %v; want not clean", len(out), ok, err)
 	}
-	if d := time.Since(start); d > 20*time.Second {
-		t.Fatalf("Merge took %v; the work budget does not bound it", d)
+	if budget.Left() != 0 || budget.Used() > diff3.DefaultBudget {
+		t.Fatalf("budget used %d, left %d; want it spent and at most %d", budget.Used(), budget.Left(), diff3.DefaultBudget)
 	}
-	ai := make([]int, 40000)
-	bi := make([]int, 40000)
+	ai := make([]int, n/2)
+	bi := make([]int, n/2)
 	for i := range ai {
 		ai[i], bi[i] = i, -i-1
 	}
-	if _, err := diff3.Match(t.Context(), ai, bi, 1000); !errors.Is(err, diff3.ErrBudget) {
+	if _, err := diff3.Match(t.Context(), ai, bi, nil); !errors.Is(err, diff3.ErrBudget) {
+		t.Fatalf("Match at the default budget: %v, want ErrBudget", err)
+	}
+	if _, err := diff3.Match(t.Context(), ai, bi, diff3.NewBudget(1000)); !errors.Is(err, diff3.ErrBudget) {
 		t.Fatalf("Match over budget: %v, want ErrBudget", err)
+	}
+}
+
+// TestBudgetShared: one budget bounds the total work of several merges, and
+// the step count of a merge is deterministic.
+func TestBudgetShared(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	o := distinct("o", 400)
+	lines := strings.SplitAfter(o, "\n")
+	for i := 0; i < 200; i += 2 {
+		lines[i] = "head " + lines[i]
+	}
+	head := strings.Join(lines, "")
+	mine := o + "appended\n"
+	want := head + "appended\n"
+	one := diff3.NewBudget(0)
+	if got, ok, err := diff3.Merge(ctx, o, head, mine, one); err != nil || !ok || got != want {
+		t.Fatalf("clean merge = %v, %v", ok, err)
+	}
+	u := one.Used()
+	if u <= 0 {
+		t.Fatalf("a merge with 100 changed lines used %d steps", u)
+	}
+	again := diff3.NewBudget(0)
+	if _, _, _ = diff3.Merge(ctx, o, head, mine, again); again.Used() != u {
+		t.Fatalf("second run used %d steps, first %d", again.Used(), u)
+	}
+	shared := diff3.NewBudget(u + u/2)
+	if _, ok, err := diff3.Merge(ctx, o, head, mine, shared); err != nil || !ok {
+		t.Fatalf("first merge on a shared budget: %v, %v", ok, err)
+	}
+	if _, ok, err := diff3.Merge(ctx, o, head, mine, shared); err != nil || ok {
+		t.Fatalf("second merge past the shared budget: clean=%v, %v; want not clean", ok, err)
+	}
+	if shared.Left() != 0 {
+		t.Fatalf("left = %d after running out", shared.Left())
 	}
 }
 
@@ -71,7 +110,7 @@ func TestMergeCanceled(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := diff3.Merge(ctx, "a\nb\n", "a\nB\n", "A\nb\n", 0); !errors.Is(err, context.Canceled) {
+	if _, _, err := diff3.Merge(ctx, "a\nb\n", "a\nB\n", "A\nb\n", nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Merge with a canceled context: %v", err)
 	}
 	// A canceled context is noticed inside a long diff too.
@@ -81,7 +120,7 @@ func TestMergeCanceled(t *testing.T) {
 	for i := range ai {
 		ai[i], bi[i] = i, -i-1
 	}
-	if _, err := diff3.Match(ctx, ai, bi, 0); !errors.Is(err, context.Canceled) {
+	if _, err := diff3.Match(ctx, ai, bi, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Match with a canceled context: %v", err)
 	}
 }

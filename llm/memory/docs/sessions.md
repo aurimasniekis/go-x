@@ -93,16 +93,20 @@ session whose state file and folder still exist *resumes* it:
 1. it commits whatever the previous run left in the folder;
 2. if the previous run had committed but crashed before recording the
    result, the store finds the key in the history and returns the earlier
-   result instead of applying the changes twice. The session then commits
-   whatever is left on top of it;
+   result instead of applying the changes twice. The session records what
+   each commit contains in its state file before sending it, so it moves
+   the folder to that revision as if the commit had just returned (conflict
+   siblings appear, nothing is written twice) and then commits whatever
+   changed since;
 3. it refreshes the folder.
 
 Open a given session ID in one place at a time. Two rare cases are worth
 knowing:
 
-- a replayed commit that had written a conflict sibling is followed by the
-  session's commit of what is left, which can write a second sibling
-  (`~id-2`) with the same content;
+- API-only sessions keep no record of a commit in flight, so a replayed
+  commit is followed by a commit of what is left; when the replayed commit
+  had written a conflict sibling, that can write a second one (`~id-2`)
+  with the same content;
 - the key search walks at most 1,000 revisions back from the head, so a
   session that resumes after more than 1,000 other commits landed can apply
   its last changes twice (usually as identical content, which is a no-op).

@@ -208,6 +208,27 @@ func TestRemoteMeta(t *testing.T) {
 	if _, err := c2.Commit(ctx, sc, "", []memory.Change{{Op: memory.OpPut, Path: "a.md", Data: []byte("a")}}, memory.Meta{}); !errors.Is(err, apperr.ErrForbidden) {
 		t.Fatalf("denied by WithMeta: %v", err)
 	}
+	// A MetaFunc that turns Policy on does not skip the policy check.
+	writeOnly := func(_ *http.Request, _ memory.Scope, a remote.Access) error {
+		if a == remote.AccessPolicy {
+			return errors.New("no policy access")
+		}
+		return nil
+	}
+	setPolicy := remote.WithMeta(func(_ *http.Request, _ memory.Scope, m *memory.Meta) error {
+		m.Policy = true
+		return nil
+	})
+	c3, err := remote.NewClient("http://x.example", remote.WithHTTPClient(&http.Client{Transport: inProcess{newHandler(t, st, writeOnly, setPolicy)}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c3.Commit(ctx, sc, "", []memory.Change{{Op: memory.OpPut, Path: ".memory/x.json", Data: []byte("{}")}}, memory.Meta{}); !errors.Is(err, apperr.ErrForbidden) {
+		t.Fatalf("policy turned on by WithMeta: %v, want forbidden", err)
+	}
+	if _, err := st.Collection(sc).ReadFile(ctx, "", ".memory/x.json"); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("policy file written: %v", err)
+	}
 }
 
 // TestClientHardening checks that redirects are not followed (credentials

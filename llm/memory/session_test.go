@@ -364,6 +364,55 @@ func TestSessionReplay(t *testing.T) {
 	}
 }
 
+// TestSessionReplaySibling: the crashed commit had to keep the session's
+// version as a conflict sibling. Resuming must not commit it again (which
+// would write a second sibling); it moves to the committed revision and
+// commits only what changed after the crash.
+func TestSessionReplaySibling(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := dirStore(t)
+	base, err := st.Commit(ctx, role, "", []memory.Change{put("a.md", "1\n2\n3\n")}, memory.Meta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := &crashAfterCommit{Store: st}
+	sp := spec(t, "replay2")
+	s, err := memory.OpenSession(ctx, repo, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Commit(ctx, role, base.Revision, []memory.Change{put("a.md", "main\n2\n3\n")}, memory.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(s.Path(role), "a.md"), "mine\n2\n3\n")
+	repo.crash = true
+	if _, err := s.Commit(ctx, "c"); err == nil {
+		t.Fatal("crash not reported")
+	}
+	writeFile(t, filepath.Join(s.Path(role), "b.md"), "b\n")
+	s2, err := memory.OpenSession(ctx, repo, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := files2(t, st, role)
+	var siblings []string
+	for p := range got {
+		if strings.Contains(p, "~") {
+			siblings = append(siblings, p)
+		}
+	}
+	if len(siblings) != 1 || got[siblings[0]] == "" || got["a.md"] != "main\n2\n3\n" || got["b.md"] != "b\n" {
+		t.Fatalf("after replay: %q", got)
+	}
+	if f := readFile(t, filepath.Join(s2.Path(role), "a.md")); f != "main\n2\n3\n" {
+		t.Fatalf("folder a.md after replay = %q", f)
+	}
+	if err := s2.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // editDuringCommit changes a session file while the commit is in flight.
 type editDuringCommit struct {
 	*memory.Store

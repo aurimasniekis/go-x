@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"path"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aurimasniekis/go-x/llm/memory/internal/diff3"
 	"github.com/aurimasniekis/go-x/redact"
 )
 
@@ -427,14 +429,15 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 			}
 		}
 	}
+	run := &commitRun{memo: map[string]memoEntry{}, budget: diff3.NewBudget(s.mergeSteps())}
 	baseFiles, err := s.filesAt(ctx, scope, base)
 	if errors.Is(err, ErrNotFound) {
+		run.baseGone = true
 		res.Notes = append(res.Notes, "base revision not found (removed by maintenance): merged against an empty base")
 		baseFiles = map[string]File{}
 	} else if err != nil {
 		return nil, err
 	}
-	memo := map[string]memoEntry{}
 	var took time.Duration
 	for attempt := 0; attempt <= s.retries; attempt++ {
 		if attempt > 0 {
@@ -443,7 +446,7 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 			}
 		}
 		start := time.Now()
-		r, err := s.tryCommit(ctx, scope, base, baseFiles, prep, m, res, memo)
+		r, err := s.tryCommit(ctx, scope, base, baseFiles, prep, m, res, run)
 		took = time.Since(start)
 		if errors.Is(err, ErrHeadMoved) {
 			if s.log != nil {
@@ -457,6 +460,14 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 		return r, nil
 	}
 	return nil, fmt.Errorf("%w: %s after %d attempts", ErrBusy, scope, s.retries+1)
+}
+
+// mergeSteps is the diff work budget of one commit.
+func (s *Store) mergeSteps() int {
+	if s.limits.MergeSteps < 0 {
+		return math.MaxInt
+	}
+	return s.limits.MergeSteps
 }
 
 // retryDelay is the wait before retry attempt n (1-based): a random time up
@@ -500,7 +511,7 @@ func (s *Store) put(ctx context.Context, scope Scope, sm sum, data []byte) error
 	return fmt.Errorf("%w: blob %s keeps disappearing", ErrBusy, hexOf(sm))
 }
 
-func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFiles map[string]File, prep []prepared, m Meta, pre *Result, memo map[string]memoEntry) (*Result, error) {
+func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFiles map[string]File, prep []prepared, m Meta, pre *Result, run *commitRun) (*Result, error) {
 	head, err := s.heads.Head(ctx, scope)
 	if err != nil {
 		return nil, fmt.Errorf("memory: read head: %w", err)
@@ -526,7 +537,7 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 	if err != nil {
 		return nil, err
 	}
-	mr, err := s.merge(ctx, scope, baseFiles, headFiles, prep, m, memo)
+	mr, err := s.merge(ctx, scope, baseFiles, headFiles, prep, m, run)
 	if err != nil {
 		return nil, err
 	}

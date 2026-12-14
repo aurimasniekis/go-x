@@ -42,6 +42,8 @@ mux.Handle("/memory/", http.StripPrefix("/memory", h))
 - The commit's `Meta` comes from the client. `Author`, `Session` and
   `Reason` are recorded in the history as sent unless `WithMeta` sets or
   checks them from the authenticated request; an error from it answers 403.
+  When `WithMeta` turns `Meta.Policy` on, the `Authorizer` is asked for
+  `AccessPolicy` too.
 - Two endpoints, both `POST` with JSON bodies: `/checkout` (scope, revision,
   hashes the caller already has) returns a `memory.Tree`, and `/commit`
   (scope, base, changes, meta) returns a `memory.Result`.

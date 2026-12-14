@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aurimasniekis/go-x/llm/memory"
+	"github.com/aurimasniekis/go-x/llm/memory/internal/diff3"
 )
 
 // TestSessionAPIRefreshKeepsChanges: an API-only session's uncommitted
@@ -144,13 +144,9 @@ func TestCommitMergeWorstCase(t *testing.T) {
 	st := newStore(t)
 	base := commit(t, st, "", put("n.txt", distinctLines("o", 30000)))
 	commit(t, st, base.Revision, put("n.txt", distinctLines("a", 30000)))
-	start := time.Now()
 	res, err := st.Commit(ctx, demo, base.Revision, []memory.Change{put("n.txt", distinctLines("b", 30000))}, memory.Meta{Session: "b"})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if d := time.Since(start); d > 20*time.Second {
-		t.Fatalf("worst-case merge took %v", d)
 	}
 	if len(res.Siblings) != 1 {
 		t.Fatalf("result = %+v, want one sibling", res)
@@ -159,6 +155,61 @@ func TestCommitMergeWorstCase(t *testing.T) {
 	cancel()
 	if _, err := st.Commit(canceled, demo, base.Revision, []memory.Change{put("n.txt", distinctLines("c", 100))}, memory.Meta{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("commit with a canceled context: %v", err)
+	}
+}
+
+// TestCommitMergeBudgetPerCommit: the diff work budget is shared by all
+// of a commit's merges. Three files whose clean merges cost u steps each
+// get a budget of 2.5u: two merge, the third becomes a sibling. The step
+// count is deterministic, so this does not depend on timing.
+func TestCommitMergeBudgetPerCommit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	o := distinctLines("o", 400)
+	lines := strings.SplitAfter(o, "\n")
+	for i := 0; i < 200; i += 2 {
+		lines[i] = "main " + lines[i]
+	}
+	head := strings.Join(lines, "")
+	mine := o + "appended\n"
+	one := diff3.NewBudget(0)
+	if _, ok, err := diff3.Merge(ctx, o, head, mine, one); err != nil || !ok {
+		t.Fatalf("calibration merge: %v, %v", ok, err)
+	}
+	u := one.Used()
+	paths := []string{"a.txt", "b.txt", "c.txt"}
+	run := func(steps int) *memory.Result {
+		st := newStore(t, memory.WithLimits(memory.Limits{MergeSteps: steps}))
+		var base, main []memory.Change
+		for _, p := range paths {
+			base = append(base, put(p, o))
+			main = append(main, put(p, head))
+		}
+		b, err := st.Commit(ctx, demo, "", base, memory.Meta{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Commit(ctx, demo, b.Revision, main, memory.Meta{}); err != nil {
+			t.Fatal(err)
+		}
+		var mineCh []memory.Change
+		for _, p := range paths {
+			mineCh = append(mineCh, put(p, mine))
+		}
+		res, err := st.Commit(ctx, demo, b.Revision, mineCh, memory.Meta{Session: "s"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := run(3 * u); len(res.Siblings) != 0 {
+		t.Fatalf("budget 3u: siblings %v, want none", res.Siblings)
+	}
+	if res := run(2*u + u/2); len(res.Siblings) != 1 || res.Siblings[0] != "c~s.txt" {
+		t.Fatalf("budget 2.5u: siblings %v, want [c~s.txt]", res.Siblings)
+	}
+	if res := run(-1); len(res.Siblings) != 0 {
+		t.Fatalf("unlimited budget: siblings %v, want none", res.Siblings)
 	}
 }
 
@@ -305,5 +356,69 @@ func TestSessionRefusesBadTrees(t *testing.T) {
 	ok := badRepo{&memory.Tree{Files: []memory.TreeFile{{Path: ".memory/policy.json", Blob: hexSum("{}"), Data: []byte("{}")}}}}
 	if _, err := memory.OpenSession(t.Context(), ok, memory.SessionSpec{ID: "ok", Mounts: []memory.Mount{{Scope: demo}}}); err != nil {
 		t.Fatalf("policy files: %v", err)
+	}
+}
+
+// switchRepo lets a test move a session to another Store over the same
+// backend (one without cached revisions).
+type switchRepo struct{ memory.Repository }
+
+// TestBaseGoneDeletes: maintenance removed the base revision a delete was
+// made from. A session still applies its delete (it sends the content it
+// deleted as the change's base); a bare Store.Commit without a base keeps
+// the file and says so instead of dropping the delete silently.
+func TestBaseGoneDeletes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m := memory.NewMemory()
+	st, err := memory.New(m, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r0 := commit(t, st, "", put("a.md", "a\n"), put("b.md", "b\n"), put("c.md", "1\n"))
+	repo := &switchRepo{Repository: st}
+	s, err := memory.OpenSession(ctx, repo, memory.SessionSpec{ID: "stale", Mounts: []memory.Mount{{Scope: demo, Write: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(demo, "a.md"); err != nil {
+		t.Fatal(err)
+	}
+	head := r0.Revision
+	for i := range 3 {
+		head = commit(t, st, head, put("c.md", strconv.Itoa(i)+"\n")).Revision
+	}
+	for range 2 { // the first run marks, the second deletes
+		if _, err := st.Collection(demo).Maintain(ctx, memory.Retention{KeepRevisions: 1, Grace: -1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fresh, err := memory.New(m, m) // no cached revisions
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fresh.Collection(demo).Revision(ctx, r0.Revision); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("base revision still there: %v", err)
+	}
+	repo.Repository = fresh
+	if _, err := s.Commit(ctx, "drop a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := files(t, st)["a.md"]; ok {
+		t.Fatal("the session's delete was dropped")
+	}
+	res, err := fresh.Commit(ctx, demo, r0.Revision, []memory.Change{del("b.md")}, memory.Meta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files(t, st)["b.md"] != "b\n" {
+		t.Fatal("b.md deleted without a base to check it against")
+	}
+	var kept bool
+	for _, e := range res.Events {
+		kept = kept || (e.Path == "b.md" && e.Kind == memory.MergeKeptEdit)
+	}
+	if !kept || !strings.Contains(strings.Join(res.Notes, "\n"), "b.md: deleted here, but the base revision was removed") {
+		t.Fatalf("result = %+v, want a kept-file event and note for b.md", res)
 	}
 }

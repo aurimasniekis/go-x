@@ -45,11 +45,17 @@ the kept revisions are rewritten onto it. Their hashes change, but their
 snapshots do not. A commit racing with maintenance makes `Maintain` retry
 (after the store's retries it fails with `ErrHeadMoved`).
 
-A session whose base revision was dropped keeps working: its next commit
-merges against an empty base and reports that in `Result.Notes`. Its
-content is never lost (an edit that cannot be merged becomes a sibling),
-but its deletes of files that still exist are dropped: against an empty
-base, a delete looks like "never had the file", so the file stays. Pick a
+A session whose base revision was dropped keeps working. Sessions send the
+content each change was made from with the change (`Change.Base`, see
+[merging](merging.md)), so their edits and deletes merge exactly as they
+would against the revision. Edits still need that content to merge line by
+line: once maintenance deleted it, an edit main also changed becomes a
+sibling. Nothing is lost either way.
+
+A plain `Store.Commit` whose base was dropped and whose changes carry no
+`Change.Base` merges against an empty base and says so in `Result.Notes`.
+Its deletes then cannot be checked against main, so a file it deletes that
+still exists is kept, with a `MergeKeptEdit` event and a note. Pick a
 retention that outlives your longest session.
 
 ## Garbage collection

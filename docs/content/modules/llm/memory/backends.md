@@ -49,6 +49,7 @@ while another process holds the lock. Files and new directories are synced
 before a write returns. A touch sets the content file's modification time;
 `Delete` first renames the file to a tombstone (`<hash>.del`) that a racing
 touch (or read) can still use, then removes it only if its time is old.
+A tombstone left by a crash is still read, but not collected.
 A crash in the middle of a write can leave a temporary file
 (`.<hash>.tmp-*`) next to the content; it is never read and can be removed
 while nothing writes. The root must be private (0700, owned by the user) and
@@ -58,9 +59,16 @@ on a local filesystem, because network filesystems do not keep file locks.
 put and on read. Object stores cannot set modification times, so a touch
 writes a small marker object, `<scope>/.touch/<aa>/<hash>`, holding the time;
 markers stay behind after their content is deleted. Object stores have no
-conditional delete either: `Delete` reads the content, deletes it, reads the
-marker again and puts the content back if a touch raced with it. A read in
-that short window can fail with `ErrNotFound` once. Object stores have no
+conditional delete either: `Delete` copies the content to a tombstone
+(`<scope>/.del/<aa>/<hash>`), deletes it, reads the marker again, puts the
+content back if a touch raced with it, and removes the tombstone last. The
+re-check and the restore run even when the context has ended. Reads and
+touches fall back to the tombstone and put the content back, so a `Delete`
+interrupted by a crash leaves at worst a tombstone, never a head that
+references missing content. Leftover tombstones and markers are not
+collected; they only cost storage. Two touches of one object that race can
+leave the older time in its marker; commits touch with the current time,
+so that matters only if they run more than `Grace` apart. Object stores have no
 compare-and-swap, so pair them with `Dir` heads on one host or `SQL` heads
 across hosts:
 

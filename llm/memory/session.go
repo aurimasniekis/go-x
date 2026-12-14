@@ -129,11 +129,62 @@ type mountState struct {
 }
 
 type sessionState struct {
-	V       int           `json:"v"`
-	ID      string        `json:"id"`
-	Dir     string        `json:"dir,omitempty"`
-	Counter int           `json:"counter"`
-	Mounts  []*mountState `json:"mounts"`
+	V       int            `json:"v"`
+	ID      string         `json:"id"`
+	Dir     string         `json:"dir,omitempty"`
+	Counter int            `json:"counter"`
+	Mounts  []*mountState  `json:"mounts"`
+	Pending *pendingCommit `json:"pending,omitempty"`
+}
+
+// pendingCommit records a commit before it is sent, so that a session that
+// finds it already committed (the process died before recording the
+// result) knows exactly which content it contained.
+type pendingCommit struct {
+	Scope string            `json:"scope"`
+	Key   string            `json:"key"`
+	Files map[string]string `json:"files"` // path → committed blob, "" for a delete
+}
+
+func newPending(m *mountState, key string, ch []Change) *pendingCommit {
+	p := &pendingCommit{Scope: m.Scope, Key: key, Files: map[string]string{}}
+	for i := range ch {
+		if ch[i].Op == OpPut {
+			p.Files[ch[i].Path] = hexOf(hashOf(ch[i].Data))
+		} else {
+			p.Files[ch[i].Path] = ""
+		}
+	}
+	return p
+}
+
+// committedScan rebuilds the scan a replayed commit was made from: the
+// synchronized state with the pending changes applied. Files whose content
+// is still the same carry it; the others carry only the hash, so that sync
+// keeps them as changes made since.
+func committedScan(m *mountState, sc map[string]scanned, p *pendingCommit) map[string]scanned {
+	blobs := map[string]string{}
+	for path, rec := range m.Files {
+		if rec.Blob != "" {
+			blobs[path] = rec.Blob
+		}
+	}
+	for path, b := range p.Files {
+		if b == "" {
+			delete(blobs, path)
+		} else {
+			blobs[path] = b
+		}
+	}
+	out := make(map[string]scanned, len(blobs))
+	for path, b := range blobs {
+		if f, ok := sc[path]; ok && f.blob == b {
+			out[path] = f
+		} else {
+			out[path] = scanned{blob: b}
+		}
+	}
+	return out
 }
 
 // Session is a working copy of one or more collections: a snapshot of each
@@ -723,16 +774,32 @@ func changes(m *mountState, sc map[string]scanned) []Change {
 		if rec.Blob == f.blob {
 			continue
 		}
-		out = append(out, Change{Op: OpPut, Path: p, Data: f.data, Base: rec.MergeBase})
+		out = append(out, Change{Op: OpPut, Path: p, Data: f.data, Base: rec.changeBase()})
 	}
 	for _, p := range slices.Sorted(maps.Keys(m.Files)) {
 		rec := m.Files[p]
 		if _, ok := sc[p]; ok || rec.Blob == "" {
 			continue
 		}
-		out = append(out, Change{Op: OpDelete, Path: p, Base: rec.MergeBase})
+		out = append(out, Change{Op: OpDelete, Path: p, Base: rec.changeBase()})
 	}
 	return out
+}
+
+// changeBase is the content a change to the file was made from: its merge
+// base when it changed on main meanwhile, otherwise what the session
+// checked out ([Absent] for a new file). Sending it with every change keeps
+// merges exact even when maintenance has removed the session's base
+// revision: a delete then still applies when main left the file alone.
+func (r fileRec) changeBase() string {
+	switch {
+	case r.MergeBase != "":
+		return r.MergeBase
+	case r.Blob != "":
+		return r.Blob
+	default:
+		return Absent
+	}
 }
 
 // Commit commits each writable mount's changes, merging them onto the
@@ -752,6 +819,7 @@ func (s *Session) Commit(ctx context.Context, reason string) ([]Result, error) {
 		if !m.Write {
 			continue
 		}
+		var last *Result
 		for range 2 {
 			sc, err := s.scan(m)
 			if err != nil {
@@ -762,24 +830,44 @@ func (s *Session) Commit(ctx context.Context, reason string) ([]Result, error) {
 				break
 			}
 			meta := Meta{Key: s.spec.ID + "/" + strconv.Itoa(s.st.Counter), Session: s.spec.ID, Author: s.spec.Author, Reason: reason}
+			crashed := s.st.Pending
+			if s.root != nil {
+				s.st.Pending = newPending(m, meta.Key, ch)
+				if err := s.save(); err != nil {
+					return out, err
+				}
+			}
 			res, err := s.repo.Commit(ctx, m.scope, m.Base, ch, meta)
 			if err != nil {
 				return out, err
 			}
+			s.st.Pending = nil
 			s.st.Counter++
 			if err := s.save(); err != nil {
 				return out, err
 			}
 			if res.Replayed {
 				// A previous run committed this key and crashed before
-				// recording it; commit what is left on top of it.
+				// recording it. When its record says what it contained,
+				// move to that revision as if it had just been committed
+				// (keeping any change made since); otherwise commit what
+				// is left on top of it.
+				if s.root != nil && crashed != nil && crashed.Key == meta.Key && crashed.Scope == m.Scope {
+					if err := s.sync(ctx, m, res.Revision, committedScan(m, sc, crashed), false); err != nil {
+						return out, err
+					}
+					last = res
+				}
 				continue
 			}
 			if err := s.sync(ctx, m, res.Revision, sc, false); err != nil {
 				return out, err
 			}
-			out = append(out, *res)
+			last = res
 			break
+		}
+		if last != nil {
+			out = append(out, *last)
 		}
 	}
 	return out, nil

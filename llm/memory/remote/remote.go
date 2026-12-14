@@ -121,7 +121,9 @@ func WithLogger(l *slog.Logger) HandlerOption { return func(h *handler) { h.pw.L
 // WithMeta sets a function that fills in or checks each commit's
 // [memory.Meta] from the request. Without it, Author, Reason, Session and
 // Key are what the client sent, so stamp Author from the authenticated
-// caller here when the history should be trusted.
+// caller here when the history should be trusted. A MetaFunc that turns
+// Meta.Policy on makes the commit ask the Authorizer for [AccessPolicy]
+// as well.
 func WithMeta(fn MetaFunc) HandlerOption { return func(h *handler) { h.meta = fn } }
 
 // NewHandler returns the HTTP API for repo. Mount it under any prefix with
@@ -267,9 +269,16 @@ func (h *handler) commit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.meta != nil {
+		policy := req.Meta.Policy
 		if err := h.meta(r, sc, &req.Meta); err != nil {
 			h.deny(w, r, err, "commit to %s denied", sc)
 			return
+		}
+		if req.Meta.Policy && !policy {
+			// The MetaFunc turned Policy on: it needs policy access too.
+			if _, ok := h.authorize(w, r, req.Scope, AccessPolicy); !ok {
+				return
+			}
 		}
 	}
 	res, err := h.repo.Commit(r.Context(), sc, req.Base, req.Changes, req.Meta)

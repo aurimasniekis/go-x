@@ -22,6 +22,15 @@ type mergeResult struct {
 	notes    []string
 }
 
+// commitRun is the state one [Store.Commit] call keeps across its
+// attempts: content merges already done, the diff work budget all of its
+// merges share, and whether its base revision is gone.
+type commitRun struct {
+	memo     map[string]memoEntry
+	budget   *diff3.Budget
+	baseGone bool
+}
+
 // memoEntry is the outcome of one content merge, kept across the retries of
 // a commit: the base and commit content do not change between attempts, so
 // the result only depends on the path and the head's content.
@@ -31,9 +40,9 @@ type memoEntry struct {
 	events []MergeEvent
 }
 
-// merge applies prep (made from base) onto head, file by file. memo carries
-// content merges from earlier attempts of the same commit.
-func (s *Store) merge(ctx context.Context, scope Scope, base, head map[string]File, prep []prepared, m Meta, memo map[string]memoEntry) (*mergeResult, error) {
+// merge applies prep (made from base) onto head, file by file. run carries
+// content merges from earlier attempts of the same commit and its budget.
+func (s *Store) merge(ctx context.Context, scope Scope, base, head map[string]File, prep []prepared, m Meta, run *commitRun) (*mergeResult, error) {
 	mr := &mergeResult{files: maps.Clone(head), blobs: map[sum][]byte{}, used: map[sum]struct{}{}}
 	for i := range prep {
 		c := &prep[i]
@@ -60,6 +69,11 @@ func (s *Store) merge(ctx context.Context, scope Scope, base, head map[string]Fi
 			return nil, pathErr(c.path, "names of the form stem~name are reserved for conflict siblings")
 		}
 		switch {
+		case run.baseGone && c.base == "" && !sok && mok:
+			// The base is gone, so there is no telling whether main edited
+			// the file since: keep it rather than drop the delete silently.
+			mr.events = append(mr.events, MergeEvent{Path: c.path, Kind: MergeKeptEdit})
+			mr.notes = append(mr.notes, c.path+": deleted here, but the base revision was removed by maintenance; the file was kept")
 		case same(sok, sf, bok, bf):
 			// The commit did not change this file relative to its base.
 		case same(mok, mf, bok, bf), same(sok, sf, mok, mf):
@@ -72,7 +86,7 @@ func (s *Store) merge(ctx context.Context, scope Scope, base, head map[string]Fi
 			mr.events = append(mr.events, MergeEvent{Path: c.path, Kind: MergeKeptEdit})
 			mr.notes = append(mr.notes, c.path+": deleted here but edited on main; the edit was kept")
 		default:
-			if err := s.mergeFile(ctx, scope, mr, c, bok, bf, mf, m, memo); err != nil {
+			if err := s.mergeFile(ctx, scope, mr, c, bok, bf, mf, m, run); err != nil {
 				return nil, err
 			}
 		}
@@ -81,9 +95,9 @@ func (s *Store) merge(ctx context.Context, scope Scope, base, head map[string]Fi
 }
 
 // mergeFile merges a file both sides changed (or both created).
-func (s *Store) mergeFile(ctx context.Context, scope Scope, mr *mergeResult, c *prepared, bok bool, bf, mf File, m Meta, memo map[string]memoEntry) error {
+func (s *Store) mergeFile(ctx context.Context, scope Scope, mr *mergeResult, c *prepared, bok bool, bf, mf File, m Meta, run *commitRun) error {
 	key := c.path + "\x00" + bf.Blob + "\x00" + mf.Blob
-	e, ok := memo[key]
+	e, ok := run.memo[key]
 	if !ok {
 		var bdata []byte
 		if bok {
@@ -97,11 +111,11 @@ func (s *Store) mergeFile(ctx context.Context, scope Scope, mr *mergeResult, c *
 		if err != nil {
 			return err
 		}
-		e.merged, e.clean, e.events, err = mergeContent(ctx, c.path, string(bdata), string(mdata), string(c.data))
+		e.merged, e.clean, e.events, err = mergeContent(ctx, run.budget, c.path, string(bdata), string(mdata), string(c.data))
 		if err != nil {
 			return fmt.Errorf("memory: merge %q: %w", c.path, err)
 		}
-		memo[key] = e
+		run.memo[key] = e
 	}
 	merged, clean, events := e.merged, e.clean, slices.Clone(e.events)
 	if clean {
@@ -181,14 +195,14 @@ func siblingPath(p, tag string, taken map[string]File) string {
 
 // mergeContent three-way merges file content: Markdown frontmatter key by
 // key and the body line by line; other files line by line. A line merge
-// that needs more than [diff3.DefaultBudget] steps is not clean.
-func mergeContent(ctx context.Context, p, b, m, s string) (string, bool, []MergeEvent, error) {
+// that needs more diff steps than budget has left is not clean.
+func mergeContent(ctx context.Context, budget *diff3.Budget, p, b, m, s string) (string, bool, []MergeEvent, error) {
 	if isMarkdown(p) {
 		bf, bb, e1 := splitFrontmatter(b)
 		mf, mb, e2 := splitFrontmatter(m)
 		sf, sb, e3 := splitFrontmatter(s)
 		if e1 == nil && e2 == nil && e3 == nil && (bf != nil || mf != nil || sf != nil) {
-			body, ok, err := diff3.Merge(ctx, bb, mb, sb, 0)
+			body, ok, err := diff3.Merge(ctx, bb, mb, sb, budget)
 			if err != nil || !ok {
 				return "", false, nil, err
 			}
@@ -196,7 +210,7 @@ func mergeContent(ctx context.Context, p, b, m, s string) (string, bool, []Merge
 			return fm + body, true, events, nil
 		}
 	}
-	out, ok, err := diff3.Merge(ctx, b, m, s, 0)
+	out, ok, err := diff3.Merge(ctx, b, m, s, budget)
 	return out, ok, nil, err
 }
 
