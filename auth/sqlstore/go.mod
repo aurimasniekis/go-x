@@ -1,6 +1,6 @@
 module github.com/aurimasniekis/go-x/auth/sqlstore
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/aurimasniekis/go-x/auth/oidc v0.2.0

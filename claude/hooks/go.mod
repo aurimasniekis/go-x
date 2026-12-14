@@ -1,6 +1,6 @@
 module github.com/aurimasniekis/go-x/claude/hooks
 
-go 1.27.0
+go 1.27.5
 
 require github.com/aurimasniekis/go-x/claude/settings v0.3.0
 

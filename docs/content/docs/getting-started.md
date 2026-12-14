@@ -19,9 +19,9 @@ understands them.
 
 ## Go version
 
-Modules support the latest stable Go release. Each `go.mod` declares the
-oldest patch release of that minor version (for example `go 1.27.0`), so any
-patch release of the current Go version works.
+Modules support the latest stable Go release. Each `go.mod` declares a patch
+release of that minor version (currently `go 1.27.5`), so that patch release
+or any newer one works.
 
 ## Stability
 

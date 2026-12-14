@@ -1,6 +1,6 @@
 module github.com/aurimasniekis/go-x/scripts/tools/hugo
 
-go 1.27.0
+go 1.27.5
 
 tool github.com/gohugoio/hugo
 

@@ -1,6 +1,6 @@
 module github.com/aurimasniekis/go-x/scripts/tools/actionlint
 
-go 1.27.0
+go 1.27.5
 
 tool github.com/rhysd/actionlint/cmd/actionlint
 

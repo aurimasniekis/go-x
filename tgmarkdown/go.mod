@@ -1,7 +1,7 @@
 // Deprecated: moved to github.com/aurimasniekis/go-x/telegram/markdown; this module gets no further updates.
 module github.com/aurimasniekis/go-x/tgmarkdown
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/aurimasniekis/go-x/telegram v0.2.0

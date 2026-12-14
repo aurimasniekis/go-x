@@ -97,7 +97,7 @@ do not weaken the check, skip it, or add `//nolint` without a reason.
   (`claude/headless` is package `headless`): short, lowercase, one word.
   Never `common`, `util`, `utils`, `helpers`, `shared`, `misc` or `base`,
   and no `vN` segments. No stutter (`ulid.Parse`, not `ulid.ParseULID`).
-- **Go version:** latest stable only. Library `go.mod` files say `go 1.N.0`,
+- **Go version:** latest stable only. Library `go.mod` files say `go 1.N.P`,
   matching `modules.json`, with no `toolchain` line.
 - **New dependency:** explain in the pull request what it does, why the
   standard library is not enough, its maintenance health and license, and
