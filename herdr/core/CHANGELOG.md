@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/herdr/core/v0.3.0...herdr/core/v0.4.0) (2026-12-14)
+
+
+### Features
+
+* **herdr/core:** secret environment for Run that is never stored ([#358](https://github.com/aurimasniekis/go-x/issues/358)) ([c49f000](https://github.com/aurimasniekis/go-x/commit/c49f0007da9996329b252bab111d545365299650))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/herdr/core/v0.2.1...herdr/core/v0.3.0) (2026-12-14)
 
 

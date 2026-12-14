@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/aurimasniekis/go-x/compare/objstore/v0.1.0...objstore/v0.1.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **objstore:** make Local.Put safe against concurrent Delete pruning ([#361](https://github.com/aurimasniekis/go-x/issues/361)) ([b6e4bf4](https://github.com/aurimasniekis/go-x/commit/b6e4bf4d9452042b8e31added023d45a9f1b5290))
+
 ## 0.1.0 (2026-12-14)
 
 
