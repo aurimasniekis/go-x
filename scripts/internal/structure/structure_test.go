@@ -170,6 +170,29 @@ func TestCheck(t *testing.T) {
 			},
 		},
 		{
+			name: "import of retired module required at a tag",
+			mutate: func(f *repotest.Fixture) {
+				f.Write("web/go.mod", "module example.com/x/web\n\ngo 1.27.0\n\nrequire example.com/x/ghost v0.2.0\n")
+				f.Write("web/x.go", "package web\n\nimport _ \"example.com/x/ghost/sub\"\n")
+			},
+		},
+		{
+			name: "import of retired module required as a pseudo-version",
+			mutate: func(f *repotest.Fixture) {
+				f.Write("web/go.mod", "module example.com/x/web\n\ngo 1.27.0\n\nrequire example.com/x/ghost v0.0.0-20260101000000-abcdefabcdef\n")
+				f.Write("web/x.go", "package web\n\nimport _ \"example.com/x/ghost\"\n")
+			},
+			want: []string{"web/x.go: imports example.com/x/ghost, which is not a module listed in modules.json"},
+		},
+		{
+			name: "import of unlisted module another module requires",
+			mutate: func(f *repotest.Fixture) {
+				f.Write("auth/go.mod", "module example.com/x/auth\n\ngo 1.27.0\n\nrequire example.com/x/ghost v0.2.0\n")
+				f.Write("web/x.go", "package web\n\nimport _ \"example.com/x/ghost\"\n")
+			},
+			want: []string{"web/x.go: imports example.com/x/ghost, which is not a module listed in modules.json"},
+		},
+		{
 			name: "import of unknown sibling",
 			mutate: func(f *repotest.Fixture) {
 				f.Write("web/x.go", "package web\n\nimport _ \"example.com/x/ghost\"\n")

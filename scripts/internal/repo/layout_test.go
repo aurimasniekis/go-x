@@ -53,6 +53,8 @@ func TestSiblingRequires(t *testing.T) {
 	f := repotest.New(t)
 	f.AddModule("auth", repo.Feature, "ulid")
 	f.AddModule("ulid", repo.Foundation)
+	// A retired (unlisted) go-x module is an external dependency.
+	f.Write("auth/go.mod", "module example.com/x/auth\n\ngo 1.27.0\n\nrequire (\n\texample.com/x/ghost v0.2.0\n\texample.com/x/ulid v0.1.0\n)\n")
 	got, err := repo.SiblingRequires(f.Root, f.Manifest)
 	if err != nil {
 		t.Fatal(err)
