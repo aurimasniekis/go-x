@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/llm/openairesponses/v0.1.0...llm/openairesponses/v0.2.0) (2026-12-14)
+
+
+### Features
+
+* **llm/openairesponses:** redact credentials when a Client or its errors are printed or logged ([#238](https://github.com/aurimasniekis/go-x/issues/238)) ([f5dfd86](https://github.com/aurimasniekis/go-x/commit/f5dfd861cb05aad421f87561c5519e53e350f2a6))
+
 ## 0.1.0 (2026-12-13)
 
 
