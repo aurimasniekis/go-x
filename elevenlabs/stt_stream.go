@@ -34,7 +34,12 @@ import (
 // turn; with [CommitManual] transcripts are committed only at CloseSend.
 //
 // CloseSend sends the remaining audio with a commit and waits for the final
-// transcript (at most [WithFlushTimeout]) before Events ends. When the server
+// transcript (at most [WithFlushTimeout]) before Events ends. With
+// [CommitTurnPrediction] or [CommitVAD] that end is best effort (the server
+// gives no end marker, so the stream ends when it has been quiet for
+// [WithFlushQuiet] after a commit and no partial is waiting for one); use
+// [CommitManual], or [Client.Transcribe] for a whole voice note, when the end
+// must be deterministic. When the server
 // ends the session normally, because of its time limit or too little audio
 // activity, Events yields a [*speech.ProviderError] wrapping
 // [speech.ErrSessionEnded], which [speech.Resilient] handles by reconnecting;
@@ -98,6 +103,7 @@ type recStream struct {
 	sendClose bool
 	closeSent bool  // the closing commit is being or was written
 	sawCommit bool  // a commit arrived after that
+	pending   bool  // a partial arrived after the latest commit: its commit is still to come
 	err       error // terminal error
 	activity  chan struct{}
 }
@@ -212,8 +218,10 @@ func (s *recStream) notify() {
 // flushWatch ends the stream after CloseSend. With a server-side commit
 // strategy several commits can follow the closing one (turns the server was
 // still processing), so the end is the server going quiet after a commit,
-// not the first commit. If that has not happened within the flush timeout,
-// the stream ends with an error: the end of the transcript may be missing.
+// not the first commit. The protocol has no end marker, so this is best
+// effort; but the stream never ends while a partial transcript is waiting
+// for its commit. If the end has not come within the flush timeout, the
+// stream ends with an error: the end of the transcript may be missing.
 func (s *recStream) flushWatch() {
 	deadline := s.cfg.clk.After(s.cfg.flush)
 	var quiet <-chan time.Time
@@ -230,12 +238,20 @@ func (s *recStream) flushWatch() {
 			return
 		case <-s.activity:
 			s.mu.Lock()
-			saw := s.sawCommit
+			saw, pending := s.sawCommit, s.pending
 			s.mu.Unlock()
-			if saw {
+			quiet = nil
+			if saw && !pending {
 				quiet = s.cfg.clk.After(s.cfg.quiet)
 			}
 		case <-quiet:
+			s.mu.Lock()
+			pending := s.pending
+			s.mu.Unlock()
+			if pending {
+				quiet = nil // a tail is being transcribed: wait for its commit
+				continue
+			}
 			s.q.close(nil)
 			s.shutdown()
 			return
@@ -320,6 +336,9 @@ func (s *recStream) handle(m *wireTranscript) bool {
 	switch m.Type {
 	case "partial_transcript":
 		if !speech.Blank(m.Text) {
+			s.mu.Lock()
+			s.pending = true
+			s.mu.Unlock()
 			s.q.push(speech.Event{Kind: speech.Partial, Text: m.Text, Language: m.Language})
 		}
 		s.notify()
@@ -346,6 +365,7 @@ func (s *recStream) handle(m *wireTranscript) bool {
 			s.q.push(ev)
 		}
 		s.mu.Lock()
+		s.pending = false
 		after := s.closeSent
 		if after {
 			s.sawCommit = true

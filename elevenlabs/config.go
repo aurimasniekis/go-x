@@ -38,7 +38,7 @@ const (
 	// DefaultFlushQuiet is how long a recognition stream waits after CloseSend
 	// and a commit for further commits before it ends: with turn prediction
 	// or VAD the server may still have commits of earlier audio in flight.
-	DefaultFlushQuiet = time.Second
+	DefaultFlushQuiet = 2 * time.Second
 )
 
 // scribeRate is the sample rate [Client.Recognize] sends: 16 kHz.
@@ -190,7 +190,11 @@ func WithFlushTimeout(d time.Duration) Option { return func(c *config) { c.flush
 // server-side commit strategy (turn prediction or VAD) waits without any
 // transcript after a commit before it ends. Several commits can follow
 // CloseSend (turns of audio the server was still processing), and every
-// transcript restarts the wait. Default [DefaultFlushQuiet].
+// transcript restarts the wait, and a partial transcript waiting for its
+// commit holds the stream open until the commit or the flush timeout. The
+// protocol has no end marker, so with these strategies the end is best
+// effort: [CommitManual] and [Client.Transcribe] are the deterministic paths
+// (use Transcribe for voice notes). Default [DefaultFlushQuiet].
 func WithFlushQuiet(d time.Duration) Option { return func(c *config) { c.quiet = d } }
 
 func validRate(hz int) bool {

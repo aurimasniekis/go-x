@@ -34,10 +34,15 @@ padded with 10 ms of silence to carry it) and waits for the transcript of
 the last audio. With `CommitManual` that is the first commit. With turn
 prediction or VAD the server may still have commits of earlier audio in
 flight (a voice note is written faster than real time), so `Events` ends once
-the server has been quiet for `WithFlushQuiet` (default one second) after a
-commit; every transcript restarts the wait. If that has not happened within
-`WithFlushTimeout`, `Events` ends with a `*speech.ProviderError` wrapping
-`speech.ErrUnavailable`: the end of the transcript may be missing.
+the server has been quiet for `WithFlushQuiet` (default two seconds) after a
+commit; every transcript restarts the wait, and a partial transcript that is
+still waiting for its commit holds `Events` open. If the end has not come
+within `WithFlushTimeout`, `Events` ends with a `*speech.ProviderError`
+wrapping `speech.ErrUnavailable`: the end of the transcript may be missing.
+
+The protocol has no end marker, so with turn prediction or VAD the end after
+`CloseSend` is best effort. `CommitManual` (the only commit is yours) and
+`Transcribe` are the deterministic paths. Use `Transcribe` for voice notes.
 
 When the server ends the session by itself, because of its session time limit
 or too little audio activity, `Events` yields a `*speech.ProviderError`

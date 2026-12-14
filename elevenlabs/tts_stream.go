@@ -90,10 +90,9 @@ type synthStream struct {
 	strip     tagStripper
 
 	// reader goroutine only
-	dec      pcmDecoder
-	samples  int           // samples emitted so far
-	alignEnd time.Duration // end of the latest placed alignment (Text to Speech API)
-	final    bool
+	dec     pcmDecoder
+	samples int // samples emitted so far
+	final   bool
 }
 
 func (s *synthStream) url() string {
@@ -217,7 +216,7 @@ func (s *synthStream) read(ctx context.Context, conn *websocket.Conn) {
 			off := time.Duration(int64(s.samples) * int64(time.Second) / int64(s.cfg.rate))
 			c.Align = m.alignment().chars(off)
 		} else {
-			c.Align = s.placeSpeech(m.alignment())
+			c.Align = s.placeSpeech(m.alignment(), time.Duration(int64(s.samples)*int64(time.Second)/int64(s.cfg.rate)))
 		}
 		s.samples += len(c.Audio.Samples)
 		if m.final() {
@@ -240,29 +239,29 @@ func (s *synthStream) read(ctx context.Context, conn *websocket.Conn) {
 	}
 }
 
-// alignSlack is how far before the end of the alignment placed so far a
-// message may start and still count as timed from the start of the take.
+// alignSlack is how far before the audio emitted so far a message may start
+// and still count as timed from the start of the take.
 const alignSlack = 20 * time.Millisecond
 
 // placeSpeech puts the alignment of a Text to Speech message on the stream's
 // clock. The API reference says the times are relative to the returned
 // chunk, while some servers time them from the start of the stream: a
-// message that starts before the end of what was placed is chunk relative
-// and follows it, any other is used as it is.
-func (s *synthStream) placeSpeech(a *wireAlignment) []speech.Char {
+// message that starts before the audio already emitted (off) is chunk
+// relative and is moved by off, as the v3/v4 path does; any other is used as
+// it is. A chunk-relative message whose leading silence reaches past off
+// cannot be told apart from a take-relative one.
+func (s *synthStream) placeSpeech(a *wireAlignment, off time.Duration) []speech.Char {
 	chars := a.chars(0)
 	if len(chars) == 0 {
 		return nil
 	}
-	var off time.Duration
-	if chars[0].Start+alignSlack < s.alignEnd {
-		off = s.alignEnd
+	if chars[0].Start+alignSlack >= off {
+		off = 0
 	}
 	for i := range chars {
 		chars[i].Start += off
 		chars[i].End += off
 	}
-	s.alignEnd = max(s.alignEnd, chars[len(chars)-1].End)
 	return chars
 }
 
