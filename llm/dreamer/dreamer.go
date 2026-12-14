@@ -189,8 +189,7 @@ type Plan struct {
 // one process or many, sharing a store. Every change to a collection's
 // state (a new proposal, a decision, a comment) is one commit that rewrites
 // the collection's state file; of two concurrent changes the store keeps
-// one, the other is rejected, reads the new state and applies again
-// (needing a store with [memory.WithRejectStale]). So at
+// one, the other is rejected, reads the new state and applies again. So at
 // most one proposal per collection is open, and exactly one of concurrent
 // Accept and Reject calls decides a proposal. A dream that finds another
 // dream finished while it ran is not stored ([ErrBusy]); within one Dreamer,
@@ -221,10 +220,10 @@ type Dreamer struct {
 	locks map[string]*sync.Mutex
 }
 
-// New returns a Dreamer over store using backend. The store must be created
-// with [memory.WithRejectStale]; see the package documentation. It returns an error
-// wrapping [ErrInvalidOption] for a nil store or backend, an invalid state
-// scope, or sources with invalid or duplicate names.
+// New returns a Dreamer over store using backend; see the package
+// documentation. It returns an error wrapping [ErrInvalidOption] for a nil
+// store or backend, an invalid state scope, or sources with invalid or
+// duplicate names.
 func New(store *memory.Store, backend Backend, opts ...Option) (*Dreamer, error) {
 	d := &Dreamer{
 		store:   store,
@@ -328,7 +327,6 @@ func (d *Dreamer) logInfo(ctx context.Context, msg string, args ...any) {
 //     Run returns the open proposal together with the error: an error
 //     wrapping [ErrStale] when a note the proposal changes was changed in the
 //     meantime (reject the proposal, then dream again), or the store's error.
-//   - The store must use [memory.WithRejectStale]; Run does not check it.
 func (d *Dreamer) Run(ctx context.Context, plan Plan) (*Proposal, error) {
 	if err := d.checkScope(plan.Scope); err != nil {
 		return nil, err

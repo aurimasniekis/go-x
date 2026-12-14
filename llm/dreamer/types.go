@@ -244,8 +244,7 @@ type Proposal struct {
 	Revision string `json:"revision,omitempty"`
 	// Siblings are the conflict siblings a merge wrote.
 	//
-	// Deprecated: always empty for merges made by this version, which needs
-	// a store with [memory.WithRejectStale] and never merges. It is kept so
+	// Deprecated: always empty, since this version never merges. It is kept so
 	// that proposals stored by earlier versions still decode.
 	Siblings []string `json:"siblings,omitempty"`
 	// MergeNotes are the store's remarks on the merge.

@@ -48,7 +48,7 @@ d.Comment(ctx, scope, p.ID, dreamer.Feedback{Author: "bob", Text: "Prefer one no
 
 - `Accept` checks the stored ops against the [guardrails](guardrails.md)
   again, then commits the changes from the proposal's base revision. The
-  store checks the commit like a git push (`memory.WithRejectStale`):
+  store checks the commit like a git push:
   edits made to other notes during review do not matter, but when a note
   the proposal changes was changed since its base, nothing is merged.
   `Accept` then puts the proposal back to `open` and returns an error

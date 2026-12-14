@@ -27,7 +27,7 @@ func modelReply(r dreamer.Report) coretest.Step {
 // exampleStore is a memory store with one note, for the examples.
 func exampleStore(ctx context.Context) (*memory.Store, memory.Scope) {
 	b := memory.NewMemory()
-	store, _ := memory.New(b, b, memory.WithRejectStale())
+	store, _ := memory.New(b, b)
 	scope := memory.MustParseScope("project/demo")
 	_, _ = store.Commit(ctx, scope, "", []memory.Change{{
 		Op: memory.OpPut, Path: "release.md",

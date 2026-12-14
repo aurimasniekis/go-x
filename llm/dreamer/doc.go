@@ -59,10 +59,10 @@
 //
 // # Strict store
 //
-// Dreamer needs a store created with [memory.WithRejectStale]. Its state
-// changes, and the merge of an accepted proposal, then lose to a concurrent
-// writer with [memory.ErrConflict] instead of being merged into conflict
-// siblings. A state change is read again and redone after a short backoff,
+// The store rejects stale writes, as every llm/memory store does. Dreamer's
+// state changes, and the merge of an accepted proposal, then lose to a
+// concurrent writer with [memory.ErrConflict] instead of being merged into
+// conflict siblings. A state change is read again and redone after a short backoff,
 // a bounded number of times ([ErrBusy] after that); Accept returns the
 // proposal to review with [ErrStale]. Conflict siblings written by earlier
 // stores are plain files to dreams, which can fold them (a file named

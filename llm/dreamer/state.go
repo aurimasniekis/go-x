@@ -24,9 +24,9 @@ import (
 //
 //   - <dir>/state.json holds everything that changes: each proposal's
 //     status and review, and the evidence cursors. Every change rewrites it,
-//     with a fresh token, in one commit. The store must reject stale writes
-//     ([memory.WithRejectStale]), so of two writers that start from the same
-//     state exactly one commits: the other gets an error wrapping
+//     with a fresh token, in one commit. The store rejects stale writes, so
+//     of two writers that start from the same state exactly one commits: the
+//     other gets an error wrapping
 //     [memory.ErrConflict], and nothing of its commit is written. The loser
 //     reads the new state and runs its change again, after a short backoff,
 //     so every check (one open proposal, a proposal still open when it is
@@ -487,10 +487,9 @@ func checkOps(p *Proposal, ops []int) error {
 // to the proposal's base.
 //
 // The merge is a commit onto the proposal's base that the store checks like
-// a git push (the store must use [memory.WithRejectStale]): changes to
-// notes that nobody touched since the base land, even when the collection
-// has moved on, but when a note the proposal changes was changed since the
-// base, nothing is merged. Accept then gives the proposal back to review
+// a git push: changes to notes that nobody touched since the base land,
+// even when the collection has moved on, but when a note the proposal changes
+// was changed since the base, nothing is merged. Accept then gives the proposal back to review
 // (open, ready to be rejected, so that the next dream sees the current notes)
 // and returns an error wrapping [ErrStale] and [memory.ErrConflict].
 //
