@@ -311,6 +311,12 @@ func RunIdentities(t *testing.T, newStore func(t *testing.T) IdentitySeeder) {
 		s.Add(webapi.User{ID: "u2", Username: "bob", PasswordHash: "hash-2"})
 		return s
 	}
+	must := func(t *testing.T, err error, what string) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
 	subjects := func(t *testing.T, s IdentitySeeder, user string) []string {
 		t.Helper()
 		list, err := s.Identities(ctx, user)
@@ -353,9 +359,7 @@ func RunIdentities(t *testing.T, newStore func(t *testing.T) IdentitySeeder) {
 		t.Parallel()
 		s := seed(t)
 		for range 2 {
-			if err := s.LinkIdentity(ctx, "u1", iss, "s1"); err != nil {
-				t.Fatalf("LinkIdentity: %v", err)
-			}
+			must(t, s.LinkIdentity(ctx, "u1", iss, "s1"), "LinkIdentity")
 		}
 		if got := subjects(t, s, "u1"); len(got) != 1 {
 			t.Errorf("identities = %v, want one", got)
@@ -365,9 +369,7 @@ func RunIdentities(t *testing.T, newStore func(t *testing.T) IdentitySeeder) {
 	t.Run("an identity of another user is refused and unchanged", func(t *testing.T) {
 		t.Parallel()
 		s := seed(t)
-		if err := s.LinkIdentity(ctx, "u1", iss, "s1"); err != nil {
-			t.Fatal(err)
-		}
+		must(t, s.LinkIdentity(ctx, "u1", iss, "s1"), "setup")
 		if err := s.LinkIdentity(ctx, "u2", iss, "s1"); !errors.Is(err, webapi.ErrIdentityLinked) {
 			t.Fatalf("LinkIdentity of another user's identity: %v, want ErrIdentityLinked", err)
 		}
@@ -410,9 +412,7 @@ func RunIdentities(t *testing.T, newStore func(t *testing.T) IdentitySeeder) {
 		s := seed(t)
 		s.Add(webapi.User{ID: "u3", Username: "carol"}) // no password
 		for _, sub := range []string{"s1", "s2"} {
-			if err := s.LinkIdentity(ctx, "u3", iss, sub); err != nil {
-				t.Fatal(err)
-			}
+			must(t, s.LinkIdentity(ctx, "u3", iss, sub), "setup")
 		}
 		// Racing unlinks of both: exactly one succeeds, one identity stays.
 		errs := make(chan error, 2)
@@ -441,36 +441,24 @@ func RunIdentities(t *testing.T, newStore func(t *testing.T) IdentitySeeder) {
 			t.Errorf("unlinking the only identity of a passwordless user: %v, want ErrLastSignInMethod", err)
 		}
 		// A user with a password may drop every identity.
-		if err := s.LinkIdentity(ctx, "u1", iss, "p1"); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.UnlinkIdentity(ctx, "u1", iss, "p1"); err != nil {
-			t.Errorf("unlink for a user with a password: %v", err)
-		}
+		must(t, s.LinkIdentity(ctx, "u1", iss, "p1"), "setup")
+		must(t, s.UnlinkIdentity(ctx, "u1", iss, "p1"), "unlink for a user with a password")
 		// An identity the user does not hold is a no-op, not a refusal.
-		if err := s.UnlinkIdentity(ctx, "u3", iss, "never"); err != nil {
-			t.Errorf("unlink of an identity not held: %v", err)
-		}
+		must(t, s.UnlinkIdentity(ctx, "u3", iss, "never"), "unlink of an identity not held")
 	})
 
 	t.Run("unlink", func(t *testing.T) {
 		t.Parallel()
 		s := seed(t)
 		for _, sub := range []string{"s1", "s2"} {
-			if err := s.LinkIdentity(ctx, "u1", iss, sub); err != nil {
-				t.Fatal(err)
-			}
+			must(t, s.LinkIdentity(ctx, "u1", iss, sub), "setup")
 		}
 		// Another user cannot unlink it; nothing changes.
-		if err := s.UnlinkIdentity(ctx, "u2", iss, "s1"); err != nil {
-			t.Fatalf("UnlinkIdentity by a non-owner: %v", err)
-		}
+		must(t, s.UnlinkIdentity(ctx, "u2", iss, "s1"), "UnlinkIdentity by a non-owner")
 		if got := subjects(t, s, "u1"); len(got) != 2 {
 			t.Fatalf("a non-owner unlinked: %v", got)
 		}
-		if err := s.UnlinkIdentity(ctx, "u1", iss, "s1"); err != nil {
-			t.Fatalf("UnlinkIdentity: %v", err)
-		}
+		must(t, s.UnlinkIdentity(ctx, "u1", iss, "s1"), "UnlinkIdentity")
 		if _, err := s.UserByIdentity(ctx, iss, "s1"); !errors.Is(err, webapi.ErrNotFound) {
 			t.Errorf("unlinked identity still signs in: %v", err)
 		}
@@ -478,20 +466,14 @@ func RunIdentities(t *testing.T, newStore func(t *testing.T) IdentitySeeder) {
 			t.Errorf("identities = %v, want [s2]", got)
 		}
 		// Idempotent, and the identity is free to link again, to anyone.
-		if err := s.UnlinkIdentity(ctx, "u1", iss, "s1"); err != nil {
-			t.Errorf("second UnlinkIdentity: %v", err)
-		}
-		if err := s.LinkIdentity(ctx, "u2", iss, "s1"); err != nil {
-			t.Errorf("relink to another user: %v", err)
-		}
+		must(t, s.UnlinkIdentity(ctx, "u1", iss, "s1"), "second UnlinkIdentity")
+		must(t, s.LinkIdentity(ctx, "u2", iss, "s1"), "relink to another user")
 	})
 
 	t.Run("done context changes nothing", func(t *testing.T) {
 		t.Parallel()
 		s := seed(t)
-		if err := s.LinkIdentity(ctx, "u1", iss, "s2"); err != nil {
-			t.Fatal(err)
-		}
+		must(t, s.LinkIdentity(ctx, "u1", iss, "s2"), "setup")
 		done, cancel := context.WithCancel(ctx)
 		cancel()
 		if err := s.LinkIdentity(done, "u1", iss, "s1"); !errors.Is(err, context.Canceled) {
