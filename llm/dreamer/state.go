@@ -129,7 +129,7 @@ func (d *Dreamer) saveState(ctx context.Context, st *state, upd []*Proposal, cur
 		}
 	}
 	if cursors != nil {
-		merged := make(map[string][]byte, len(st.cursors)+len(cursors))
+		merged := map[string][]byte{}
 		maps.Copy(merged, st.cursors)
 		maps.Copy(merged, cursors)
 		data, err := json.Marshal(merged)
