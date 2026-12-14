@@ -10,6 +10,8 @@ github.com/aurimasniekis/go-x/auth/rbac v0.1.0 h1:qtwDJhhRMddY7hYlTdngyIHOhMQ3C2
 github.com/aurimasniekis/go-x/auth/rbac v0.1.0/go.mod h1:fFrql1PYLsEt+1VBtZ/lUb0oPYylqT3IBYZlXtO0E6I=
 github.com/aurimasniekis/go-x/auth/session v0.3.0 h1:3zGVi0zfnzp7jOskYiTEENL+huddOgz3miY02Ywjyt8=
 github.com/aurimasniekis/go-x/auth/session v0.3.0/go.mod h1:UZqNFCYxceNqA0fjTfU4nH7BGhwaoOOnjKUmCmWUmNI=
+github.com/aurimasniekis/go-x/auth/sqlstore v0.1.0 h1:yQwC1Msc7upH9ADPg7c9Er6+f3VeYD+Y9KzPAySj7hc=
+github.com/aurimasniekis/go-x/auth/sqlstore v0.1.0/go.mod h1:eS7YUx8GRbgRb1roxv9PLUVDr8NBWvWIvw5mmeECHdg=
 github.com/aurimasniekis/go-x/auth/token v0.3.0 h1:TepGOL9iNkXCiN0uQ4gJlt7m2g5XUTT+4fcNVmKAI/4=
 github.com/aurimasniekis/go-x/auth/token v0.3.0/go.mod h1:SSSus4b44UtNQRhB5YURu/7vu38PnDc9RTm8S+Z+/Sk=
 github.com/aurimasniekis/go-x/config v0.2.0 h1:7oiqmDXvj95RxCJM3UycbNS7cCadqIlQXOeMsgmqPuc=

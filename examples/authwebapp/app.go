@@ -22,6 +22,7 @@ import (
 	"github.com/aurimasniekis/go-x/auth/password"
 	"github.com/aurimasniekis/go-x/auth/rbac"
 	"github.com/aurimasniekis/go-x/auth/session"
+	"github.com/aurimasniekis/go-x/auth/sqlstore"
 	"github.com/aurimasniekis/go-x/auth/token"
 	"github.com/aurimasniekis/go-x/httpmw"
 	"github.com/aurimasniekis/go-x/netpolicy"
@@ -164,7 +165,7 @@ func newApp(ctx context.Context, d Deps) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.sessions, err = session.NewManager(sessionStore{d.DB}, session.WithNamespace("authapp"), session.WithHasher(sessHasher))
+	a.sessions, err = session.NewManager(sqlstore.Sessions(d.DB), session.WithNamespace("authapp"), session.WithHasher(sessHasher))
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +176,7 @@ func newApp(ctx context.Context, d Deps) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.tokens, err = token.NewManager[tokenScope](tokenFormat, tokenStore[tokenScope]{d.DB},
+	a.tokens, err = token.NewManager[tokenScope](tokenFormat, sqlstore.Tokens[tokenScope](d.DB),
 		token.WithHasher(tokHasher),
 		token.WithAudit(func(ctx context.Context, e token.Event) {
 			log.DebugContext(ctx, "token event", "event", e.Type.String())
@@ -218,7 +219,9 @@ func newApp(ctx context.Context, d Deps) (*App, error) {
 	return a, nil
 }
 
-// migrate applies migrations/*.sql in order, each in its own transaction.
+// migrate applies migrations/*.sql in order, each in its own transaction (the
+// application tables), then installs the session and token tables of
+// auth/sqlstore.
 func migrate(ctx context.Context, db *sqlitedb.DB, log *slog.Logger) error {
 	dir, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {
@@ -234,6 +237,9 @@ func migrate(ctx context.Context, db *sqlitedb.DB, log *slog.Logger) error {
 	}
 	if _, err := m.Up(ctx, db.Write()); err != nil {
 		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := sqlstore.Install(ctx, db); err != nil {
+		return fmt.Errorf("install auth stores: %w", err)
 	}
 	return nil
 }

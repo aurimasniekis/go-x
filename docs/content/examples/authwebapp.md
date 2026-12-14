@@ -99,19 +99,19 @@ flowchart LR
     AU --> LOG[(structured log)]
 ```
 
-| Concern                    | Module(s)                | Where                                                        |
-| -------------------------- | ------------------------ | ------------------------------------------------------------ |
-| Password hashing, policy   | `auth/password`          | `handlers_auth.go` (sign-up, login, rehash)                  |
-| Second factor              | `auth/otp`               | `handlers_auth.go` (challenge), `handlers_account.go`        |
-| Single sign-on             | `auth/oidc`              | `handlers_sso.go`                                            |
-| Sessions, cookies, CSRF    | `auth/session`           | `app.go` (wiring), `store_session.go` (SQLite store)         |
-| API tokens                 | `auth/token`             | `handlers_account.go`, `handlers_admin.go`, `store_token.go` |
-| Roles and permissions      | `auth/rbac`              | `app.go` (policy), `store_user.go` (grants), handlers        |
-| Login throttling           | `ratelimit`              | `handlers_auth.go`                                           |
-| Security events            | `audit`                  | `App.record` in `app.go`                                     |
-| Storage and schema         | `sqlitedb`, `sqlmigrate` | `migrations/*.sql`, `store_*.go`                             |
-| HTTP server and middleware | `httpserver`, `httpmw`   | `main.go`, `App.Handler`                                     |
-| Configuration              | `config`                 | `config.go`                                                  |
+| Concern                    | Module(s)                                 | Where                                                 |
+| -------------------------- | ----------------------------------------- | ----------------------------------------------------- |
+| Password hashing, policy   | `auth/password`                           | `handlers_auth.go` (sign-up, login, rehash)           |
+| Second factor              | `auth/otp`                                | `handlers_auth.go` (challenge), `handlers_account.go` |
+| Single sign-on             | `auth/oidc`                               | `handlers_sso.go`                                     |
+| Sessions, cookies, CSRF    | `auth/session`, `auth/sqlstore`           | `app.go` (wiring and the SQLite session store)        |
+| API tokens                 | `auth/token`, `auth/sqlstore`             | `handlers_account.go`, `handlers_admin.go`, `app.go`  |
+| Roles and permissions      | `auth/rbac`                               | `app.go` (policy), `store_user.go` (grants), handlers |
+| Login throttling           | `ratelimit`                               | `handlers_auth.go`                                    |
+| Security events            | `audit`                                   | `App.record` in `app.go`                              |
+| Storage and schema         | `sqlitedb`, `sqlmigrate`, `auth/sqlstore` | `migrations/*.sql`, `store_user.go`                   |
+| HTTP server and middleware | `httpserver`, `httpmw`                    | `main.go`, `App.Handler`                              |
+| Configuration              | `config`                                  | `config.go`                                           |
 
 `auth/oauth` is not used: it is an OAuth authorization server (for apps that
 hand out tokens to other clients), while this app is only an OIDC client of one.
@@ -131,9 +131,14 @@ protection. Both ask the same RBAC engine, with permissions such as
 start by `sqlmigrate`, each in its own transaction. `sqlitedb` provides the
 single-writer, many-reader connection pool; every write goes through
 `db.Tx`. Tables: `users`, `identities` (SSO links), `recovery_codes`, `grants`,
-`sessions` and `api_tokens`. The session and token stores are about 150 lines
-each and are checked by the modules' own conformance suites
-(`sessiontest.Run`, `tokentest.Run`) in the tests.
+`sessions` and `api_tokens`. The migrations hold the application's own
+tables (`users`, `identities`, `recovery_codes`, `grants`); the session and
+token tables, and their stores, come from
+[auth/sqlstore](https://github.com/aurimasniekis/go-x/blob/main/examples/authwebapp/../../auth/sqlstore/README.md) (`sqlstore.Install` runs after the
+migrations, `sqlstore.Sessions` and `sqlstore.Tokens` plug into the managers),
+which is checked by the modules' conformance suites. A database created by an
+earlier version of this example, which had its own `0002` and `0003`
+migrations, is newer than the migrations known now: delete it, it is only a demo.
 
 ## Flows
 
@@ -359,7 +364,7 @@ This is what the example leaves out, or does in the simplest possible way.
       instance.
 - [ ] SQLite with `WithLock` means one process per database file. Move to a server
       database to scale out, and back up with `db.Snapshot`.
-- [ ] Purge expired sessions on a schedule (`Manager.Purge`).
+- [ ] Purge expired sessions on a schedule (`sqlstore.Purge`).
 
 ### Operations
 
