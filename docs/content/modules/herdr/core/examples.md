@@ -721,6 +721,27 @@ tester: "pi" quiet=true "Run the tests."
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-ParseTemplate)
 
+### RunRequest (secretEnv)
+
+Start a program with credentials in its environment. [RunRequest.Env](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#RunRequest.Env) is stored by the core in plaintext, so secrets go in [RunRequest.SecretEnv](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#RunRequest.SecretEnv): they reach the program through a 0600 file the program's launch line deletes, and are never stored.
+
+```go
+ctx := context.Background()
+c := exampleCore(ctx)
+defer func() { _ = c.Close() }()
+
+_, err := c.Run(ctx, core.RunRequest{
+    Argv:      []string{"deploy", "--prod"},
+    Env:       map[string]string{"REGION": "eu"},
+    SecretEnv: map[string]string{"API_TOKEN": os.Getenv("API_TOKEN")},
+})
+if err != nil {
+    fmt.Println(err)
+}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/herdr/core#example-RunRequest-secretEnv)
+
 ### SocketPath
 
 Find the socket of a session as hc does. lookupEnv stands in for the environment, here a CI runner's; nil means os.LookupEnv.
