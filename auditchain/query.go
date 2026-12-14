@@ -28,11 +28,21 @@ type Filter struct {
 	// TargetKind and TargetID select events about this target. Either may
 	// be set alone.
 	TargetKind, TargetID string
-	// Limit caps the number of events returned; 0 or less means no cap.
+	// Limit caps the number of events returned. 0 or less means
+	// [DefaultQueryLimit]; values above [MaxQueryLimit] are lowered to it.
+	// Page through more with AfterSeq.
 	Limit int
 	// Newest returns the newest events first instead of the oldest.
 	Newest bool
 }
+
+const (
+	// DefaultQueryLimit is how many events [Store.Query] returns when
+	// [Filter.Limit] is not set.
+	DefaultQueryLimit = 1000
+	// MaxQueryLimit is the most events one [Store.Query] returns.
+	MaxQueryLimit = 10000
+)
 
 // Record is an event as stored, with its place in the chain.
 type Record struct {
@@ -46,15 +56,22 @@ type Record struct {
 	Sealed bool
 	// Hash is the chain hash of the event.
 	Hash []byte
+	// Err is set when this event's details could not be opened or decoded
+	// (wrong or lost key, a row copied from elsewhere); Event then has no
+	// details. The other records of the same Query are unaffected.
+	Err error
 }
 
 // Query returns the events selected by f, oldest first unless
 // [Filter.Newest]. With a sealer ([WithSealer]) sealed details are opened;
 // without one they are left out and Record.Sealed is true, so a Store
 // without the key can list who did what but not read the details. It
-// returns an error when a sealed detail cannot be opened (wrong or missing
-// key version, or a row that was copied from another place), wrapping the
-// sealer's error. Query does not verify the chain: call [Store.Verify].
+// sets Record.Err, and still returns the other records, when a sealed detail
+// cannot be opened (wrong or lost key version, or a row copied from another
+// place); Err wraps the sealer's error. At most [Filter.Limit] events
+// ([DefaultQueryLimit] when unset, never more than [MaxQueryLimit]) are
+// returned: page with [Filter.AfterSeq]. Query does not verify the chain:
+// call [Store.Verify].
 func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 	var (
 		where []string
@@ -97,10 +114,12 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 	} else {
 		query += " ORDER BY seq"
 	}
-	if f.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, f.Limit)
+	limit := f.Limit
+	if limit <= 0 {
+		limit = DefaultQueryLimit
 	}
+	query += " LIMIT ?"
+	args = append(args, min(limit, MaxQueryLimit))
 	var out []Record
 	err := s.db.ReadTx(ctx, "auditchain.query", func(tx *sqlitedb.Tx) error {
 		rows, err := tx.QueryContext(ctx, query, args...)
@@ -136,18 +155,21 @@ func (s *Store) record(r *row) (Record, error) {
 		return Record{}, err
 	}
 	rec := Record{Seq: r.seq, Sealed: len(r.sealed) > 0, Hash: r.hash}
+	rec.Event = e
 	doc := []byte(r.details)
 	if rec.Sealed {
 		doc = nil
 		if s.sealer != nil {
 			if doc, err = s.sealer.Open(detailsAAD(r.id, r.seq), r.sealed); err != nil {
-				return Record{}, fmt.Errorf("auditchain: open details of event %d: %w", r.seq, err)
+				rec.Err = fmt.Errorf("auditchain: open details of event %d: %w", r.seq, err)
+				return rec, nil
 			}
 		}
 	}
 	if doc != nil {
 		if err := decodeDetails(&e, doc); err != nil {
-			return Record{}, fmt.Errorf("auditchain: decode details of event %d: %w", r.seq, err)
+			rec.Err = fmt.Errorf("auditchain: decode details of event %d: %w", r.seq, err)
+			return rec, nil
 		}
 	}
 	rec.Event = e

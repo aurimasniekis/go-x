@@ -41,9 +41,12 @@ begins, commits or rolls back it and does not keep it.
 
 Inside `sqlitedb.DB.Tx` the transaction is `BEGIN IMMEDIATE` on the single
 writer, so two appends never read the same chain head. With another kind of
-transaction (a deferred `*sql.Tx`) they may; the second insert then fails on the
-sequence number with an error that satisfies `sqlitedb.IsConstraint`. Retry the
-transaction.
+transaction (a deferred `*sql.Tx`) they may; the second append then fails, and the
+chain never forks (the sequence number is the primary key). The error satisfies
+`sqlitedb.IsBusy` (SQLite's busy-snapshot error, `database is locked`, when the
+other transaction committed after this one began reading) or
+`sqlitedb.IsConstraint` (duplicate sequence number). Retry the transaction when
+either is true.
 
 ## Details
 

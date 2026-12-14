@@ -99,18 +99,18 @@ func TestPruneBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, err := s.Prune(t.Context(), epoch.Add(24*time.Hour))
-	// Earlier batches' audit.pruned events carry the fixed clock time and are
-	// old enough to go too, so more than total events can be deleted.
-	if err != nil || n < total {
-		t.Fatalf("Prune = %d, %v; want at least %d", n, err, total)
+	// The newest event of the original chain stays, and so do the events
+	// Prune appended (one per batch).
+	if err != nil || n != total-1 {
+		t.Fatalf("Prune = %d, %v; want %d", n, err, total-1)
 	}
 	res := verify(t, s)
-	if !res.OK || res.PrunedThrough < total {
+	if !res.OK || res.PrunedThrough != total-1 {
 		t.Fatalf("Verify = %+v", res)
 	}
 	pruned, err := s.Query(t.Context(), auditchain.Filter{Action: auditchain.ActionPruned})
-	if err != nil || len(pruned) == 0 {
-		t.Fatalf("prune events = %d, %v; want the last batch's event", len(pruned), err)
+	if err != nil || len(pruned) != 3 {
+		t.Fatalf("prune events = %d, %v; want one per batch", len(pruned), err)
 	}
 }
 
@@ -152,7 +152,50 @@ func TestAppendAfterEveryEventWasPruned(t *testing.T) {
 	if err := s.Write(t.Context(), event(9)); err != nil {
 		t.Fatal(err)
 	}
-	if res := verify(t, s); !res.OK || res.Events != 1 {
+	// The deleted audit.pruned event no longer backs the anchor.
+	if res := verify(t, s); res.OK {
+		t.Fatalf("Verify = %+v, want a broken anchor", res)
+	}
+}
+
+func TestVerifyDetectsForgedAnchor(t *testing.T) {
+	t.Parallel()
+	s, db := fill(t, 8)
+	// No Prune ever ran: delete a prefix and forge the anchor for it.
+	var hash []byte
+	if err := db.Read().QueryRowContext(t.Context(), "SELECT hash FROM auditchain_events WHERE seq = 3").Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, "DELETE FROM auditchain_events WHERE seq <= 3")
+	exec(t, db, "INSERT INTO auditchain_prune VALUES (1, 3, ?, 0, 3)", hash)
+	res := verify(t, s)
+	if res.OK || res.BrokenAt != 3 || res.HeadHash != nil {
+		t.Fatalf("Verify = %+v, want a broken anchor at 3", res)
+	}
+}
+
+func TestPruneOutOfOrderTimesAcrossBatches(t *testing.T) {
+	t.Parallel()
+	s, db := newStore(t)
+	auditchain.SetPruneBatch(s, 4)
+	hours := []int{0, 0, 50, 50, 0, 0, 0, 0, 0, 0, 0, 60}
+	err := db.Tx(t.Context(), "test", func(tx *sqlitedb.Tx) error {
+		for _, h := range hours {
+			e := audit.Event{Action: "bulk.add", Time: epoch.Add(time.Duration(h) * time.Hour)}
+			if _, err := s.Append(t.Context(), tx, e); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.Prune(t.Context(), epoch.Add(10*time.Hour))
+	if err != nil || n != 11 {
+		t.Fatalf("Prune = %d, %v; want 11", n, err)
+	}
+	if res := verify(t, s); !res.OK || res.PrunedThrough != 11 {
 		t.Fatalf("Verify = %+v", res)
 	}
 }

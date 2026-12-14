@@ -28,6 +28,15 @@ ID and name, request ID, correlation ID, IP address, user agent, via, and the
 plain details JSON. Length prefixes mean that no two different rows hash the same
 input.
 
+## Threat model
+
+The hash is unkeyed SHA-256, so the chain is tamper-evident, not tamper-proof:
+someone with full write access to the database can rewrite every row and
+recompute every hash, and Verify will accept the result. Tamper evidence against
+them needs the head (`HeadSeq`, `HeadHash` from Verify) exported regularly to
+somewhere they cannot write. The chain does catch edits, deleted or reordered
+events and forged prune anchors by anyone who cannot do that rewrite.
+
 ## Sealed details
 
 With `WithSealer(kr.Sealer("audit"))` the Details of an event are encoded as JSON
@@ -50,7 +59,7 @@ plain columns so they can be queried. Put anything confidential in Details.
 
 go-spaceman's `audit_events` chain uses a smaller field set (actor type and ID,
 target type and ID, source IP, correlation ID) and the label
-`spaceman/audit/v1`, with nanosecond-free microsecond times. go-x events have
+`spaceman/audit/v1`, and microsecond times (as go-x does). go-x events have
 more fields, and a chain is only verifiable over the exact fields it hashed, so
 the two cannot verify each other's rows. To move a log, read the old events and
 append them here with their original times; the new chain starts fresh.

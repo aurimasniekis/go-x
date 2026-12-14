@@ -3,7 +3,9 @@ package auditchain
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"fmt"
+	"strconv"
 
 	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/sqlitedb"
@@ -41,6 +43,12 @@ type Result struct {
 // no key is needed). After [Store.Prune] the walk starts at the first
 // retained event, linked to the hash recorded for the last pruned one.
 //
+// The prune anchor is trusted only when a retained, hash-verified
+// ActionPruned event after it names the anchor's sequence number and hash
+// (in its target ID and name), which is how an anchor forged to hide deleted
+// history is caught: the forger would have to append such an event, and that
+// moves the head.
+//
 // A damaged chain is a Result with OK false, not an error. The error is for
 // failing to read the database. Verify cannot detect an attacker who
 // rewrites the whole chain and the prune anchor consistently, or who
@@ -58,6 +66,8 @@ func (s *Store) Verify(ctx context.Context) (Result, error) {
 			prev, expect, res.PrunedThrough = a.hash, a.seq+1, a.seq
 		}
 		after := res.PrunedThrough
+		attested := !found
+		wantID, wantName := strconv.FormatInt(a.seq, 10), hex.EncodeToString(a.hash)
 		for {
 			batch, err := s.page(ctx, tx, after, verifyPage)
 			if err != nil {
@@ -77,12 +87,19 @@ func (s *Store) Verify(ctx context.Context) (Result, error) {
 					res.fail(r.seq, "hash mismatch (event modified)")
 					return nil
 				}
+				if found && !attested && r.action == ActionPruned && r.targetID == wantID && r.targetName == wantName {
+					attested = true
+				}
 				prev, after, res.HeadSeq = r.hash, r.seq, r.seq
 				expect++
 			}
 			if len(batch) < verifyPage {
 				break
 			}
+		}
+		if !attested {
+			res.fail(a.seq, "prune anchor is not backed by a retained "+ActionPruned+" event (anchor forged or its event deleted)")
+			return nil
 		}
 		if res.HeadSeq > 0 {
 			res.HeadHash = prev
