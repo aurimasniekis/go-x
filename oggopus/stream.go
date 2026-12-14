@@ -8,14 +8,24 @@ import (
 // stream is the Opus logical stream of an Ogg file.
 type stream struct {
 	head    opusHead
-	packets [][]byte // audio packets, headers excluded; alias the input
+	packets [][]byte // audio packets, headers excluded; alias the input; nil when not kept
+	// count is the number of audio packets and samples the 48 kHz samples
+	// their table-of-contents bytes announce, whether or not they are kept.
+	count   int
+	samples int64
 	// last is the granule position of the last page that has one, or -1.
 	last int64
 }
 
 // parseStream reads the first Opus logical stream of data. Other streams
 // are skipped and parsing stops at the Opus stream's last page.
-func parseStream(data []byte) (*stream, error) {
+//
+// When keep is set the audio packets are collected and their announced
+// duration is checked against maxSamples (48 kHz samples) as parsing goes,
+// so a file cannot make the parser allocate more than the limit allows;
+// empty packets are dropped and a packet that announces no audio is
+// malformed. Without keep the packets are only counted.
+func parseStream(data []byte, keep bool, maxSamples int64) (*stream, error) {
 	var (
 		s       *stream
 		serial  uint32
@@ -52,7 +62,21 @@ func parseStream(data []byte) (*stream, error) {
 					return nil, fmt.Errorf("%w: missing OpusTags", ErrInvalidOgg)
 				}
 			default:
-				s.packets = append(s.packets, p)
+				if len(p) == 0 {
+					break // carries nothing and decodes to nothing
+				}
+				n := int64(packetSamples48(p))
+				if keep && n == 0 {
+					return nil, fmt.Errorf("%w: malformed packet %d", ErrInvalidOgg, s.count)
+				}
+				s.samples += n
+				if keep {
+					if s.samples > maxSamples {
+						return nil, ErrTooLong
+					}
+					s.packets = append(s.packets, p)
+				}
+				s.count++
 			}
 			npacket++
 		}

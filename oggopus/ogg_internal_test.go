@@ -36,6 +36,9 @@ func TestAppendPageLacing(t *testing.T) {
 		}
 		var asm assembler
 		got, err := asm.add(pg)
+		if size == 0 { // empty packets are dropped
+			got = append([][]byte{pkt}, got...)
+		}
 		if err != nil || len(got) != 2 || !bytes.Equal(got[0], pkt) || !bytes.Equal(got[1], []byte{1, 2, 3}) {
 			t.Errorf("size %d: reassembled %d packets, err %v", size, len(got), err)
 		}

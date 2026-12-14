@@ -13,7 +13,7 @@ import (
 // packetModes counts the packets of a file by coding mode: silk, hybrid, celt.
 func packetModes(t *testing.T, b []byte) map[string]int {
 	t.Helper()
-	s, err := parseStream(b)
+	s, err := parseStream(b, true, 1<<40)
 	if err != nil {
 		t.Fatal(err)
 	}

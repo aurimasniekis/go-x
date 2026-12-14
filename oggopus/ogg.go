@@ -143,10 +143,11 @@ func parsePage(b []byte) (page, int, error) {
 // assembler joins the segments of one logical stream into packets.
 type assembler struct {
 	pending []byte
-	partial bool // pending holds the start of a packet continued on the next page
+	out     [][]byte // reused result slice; valid until the next add
+	partial bool     // pending holds the start of a packet continued on the next page
 }
 
-// add feeds one page of the stream and returns the packets it completes.
+// add feeds one page of the stream and returns the packets it completes, without empty ones. The returned slice is only valid until the next call.
 func (a *assembler) add(pg page) ([][]byte, error) {
 	continued := pg.flags&flagContinued != 0
 	dropping := false
@@ -156,7 +157,7 @@ func (a *assembler) add(pg page) ([][]byte, error) {
 	case continued && !a.partial:
 		dropping = true // continues a packet we never saw
 	}
-	var out [][]byte
+	out := a.out[:0]
 	body := pg.body
 	for _, l := range pg.lacing {
 		seg := body[:l]
@@ -168,7 +169,9 @@ func (a *assembler) add(pg page) ([][]byte, error) {
 			continue
 		}
 		if !a.partial && l < 255 {
-			out = append(out, seg) // whole packet inside the page
+			if l > 0 { // an empty packet carries nothing
+				out = append(out, seg) // whole packet inside the page
+			}
 			continue
 		}
 		if len(a.pending)+len(seg) > maxPacketLen {
@@ -181,5 +184,6 @@ func (a *assembler) add(pg page) ([][]byte, error) {
 			a.pending, a.partial = a.pending[:0], false
 		}
 	}
+	a.out = out
 	return out, nil
 }

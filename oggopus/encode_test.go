@@ -127,7 +127,7 @@ func TestEncodeStructure(t *testing.T) {
 		t.Errorf("Probe = %+v", info)
 	}
 	// Every packet is 20 ms of VoIP audio.
-	s, _ := parseStream(b)
+	s, _ := parseStream(b, true, 1<<40)
 	for i, p := range s.packets {
 		if got := packetSamples48(p); got != 960 {
 			t.Fatalf("packet %d is %d samples", i, got)

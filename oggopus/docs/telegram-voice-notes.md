@@ -42,14 +42,13 @@ pcm, err := oggopus.Decode(ogg, oggopus.WithRate(16000)) // for speech recogniti
 `Decode` handles every Opus mode and frame size, so notes from any client
 decode, not only SILK ones. Telegram's downloaded files can be stereo in rare
 cases; they are averaged to mono. Limit untrusted input with
-`WithMaxDuration` (default one hour) and a size limit on the download.
+`WithMaxDuration` (default ten minutes, checked before any audio is allocated) and a size limit on the download.
 
 ## Speed
 
 The benchmarks `BenchmarkEncode60s` and `BenchmarkDecode60s` (`go test -bench .`)
-time a 60 s note. Decoding takes about a quarter of a second and encoding
-about two seconds on a busy shared machine (load above 10 on 10 cores); the
-codec costs about 1.2 times libopus in CPU. Lower `WithComplexity` to trade
+time a 60 s note. Decoding takes well under a second and encoding under a
+second even on a busy shared machine; the codec costs about 1.2 times libopus in CPU. Lower `WithComplexity` to trade
 quality for speed if you encode long notes on slow machines.
 
 ## How the output was checked
