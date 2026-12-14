@@ -27,6 +27,12 @@ Server-side browser sessions: tokens, idle and absolute expiry, rotation, revoca
   `X-CSRF-Token`, plus an Origin / Sec-Fetch-Site check on every unsafe
   request.
 - **Safe redirects** after sign-in, with shared test vectors.
+- **Transactions**: create, rotate and revoke inside your SQL transaction
+  (`CreateTx`, `RotateTx`, an optional `TxStore`).
+- **Revocation signal**: open streams (SSE, WebSocket) end when their
+  session is revoked (`Revocations`, `Manager.Watch`).
+- **Bearer sessions** for clients without cookies, with caller-defined
+  revocation scopes (`BearerMiddleware`, `RevokeScope`, `WithCheck`).
 
 Standard library only, apart from the go-x `ulid` module for session IDs.
 
@@ -70,6 +76,9 @@ works for tests. The examples on pkg.go.dev cover the whole API.
 - [Setting up sessions in a web application](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/setup.md)
 - [Second factors and step-up](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/step-up.md)
 - [Implementing a store](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/storage.md)
+- [Sessions in your transaction](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/transactions.md)
+- [Ending open streams on revocation](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/streams.md)
+- [Bearer sessions and scopes](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/bearer.md)
 - [Threat model](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/threat-model.md)
 
 ## Stability
@@ -84,4 +93,7 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/aut
 - [Second factors and step-up](step-up.md)
 - [Implementing a store](storage.md)
 - [Threat model](threat-model.md)
+- [Sessions in your transaction](transactions.md)
+- [Ending open streams on revocation](streams.md)
+- [Bearer sessions and scopes](bearer.md)
 - [Examples](examples.md): every runnable example, with its output

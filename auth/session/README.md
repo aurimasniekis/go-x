@@ -18,6 +18,12 @@ Server-side browser sessions: tokens, idle and absolute expiry, rotation, revoca
   `X-CSRF-Token`, plus an Origin / Sec-Fetch-Site check on every unsafe
   request.
 - **Safe redirects** after sign-in, with shared test vectors.
+- **Transactions**: create, rotate and revoke inside your SQL transaction
+  (`CreateTx`, `RotateTx`, an optional `TxStore`).
+- **Revocation signal**: open streams (SSE, WebSocket) end when their
+  session is revoked (`Revocations`, `Manager.Watch`).
+- **Bearer sessions** for clients without cookies, with caller-defined
+  revocation scopes (`BearerMiddleware`, `RevokeScope`, `WithCheck`).
 
 Standard library only, apart from the go-x `ulid` module for session IDs.
 
@@ -67,6 +73,9 @@ works for tests. The examples on pkg.go.dev cover the whole API.
 - [Setting up sessions in a web application](docs/setup.md)
 - [Second factors and step-up](docs/step-up.md)
 - [Implementing a store](docs/storage.md)
+- [Sessions in your transaction](docs/transactions.md)
+- [Ending open streams on revocation](docs/streams.md)
+- [Bearer sessions and scopes](docs/bearer.md)
 - [Threat model](docs/threat-model.md)
 
 ## Stability

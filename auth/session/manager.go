@@ -45,6 +45,8 @@ type Manager struct {
 	reauth     time.Duration
 	touchEvery time.Duration
 	csrfDomain string
+	revs       *Revocations
+	verify     func(context.Context, Session) error
 }
 
 // NewManager returns a manager for the sessions in st. Without options
@@ -79,7 +81,7 @@ func NewManager(st Store, opts ...Option) (*Manager, error) {
 		return nil, fmt.Errorf("%w: touch interval %v not shorter than idle timeout %v", ErrInvalidOption, c.touchEvery, c.idle)
 	}
 	m := &Manager{
-		st: st, hasher: c.hasher, now: c.now, rand: c.rand, ids: c.ids, audit: c.audit,
+		st: st, hasher: c.hasher, now: c.now, rand: c.rand, ids: c.ids, audit: c.audit, revs: c.revs, verify: c.verify,
 		idle: c.idle, absolute: c.absolute, reauth: c.reauth, touchEvery: c.touchEvery,
 		csrfDomain: c.namespace + "/csrf/v1",
 	}
@@ -120,8 +122,15 @@ func (m *Manager) random() ([]byte, error) {
 // new one: never reuse a token from before sign-in.
 //
 // It returns an error wrapping [ErrInvalidInput] for an empty
-// in.UserID, and the store's or the random source's error wrapped.
+// in.UserID, and the store's or the random source's error wrapped. To
+// create the session in a SQL transaction of your own, use
+// [Manager.CreateTx].
 func (m *Manager) Create(ctx context.Context, in CreateInput) (string, Session, error) {
+	return m.create(ctx, in, m.direct())
+}
+
+// create is [Manager.Create] over o.
+func (m *Manager) create(ctx context.Context, in CreateInput, o ops) (string, Session, error) {
 	if in.UserID == "" {
 		return "", Session{}, fmt.Errorf("%w: empty user ID", ErrInvalidInput)
 	}
@@ -131,6 +140,7 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (string, Session, 
 		UserID:     in.UserID,
 		Method:     in.Method,
 		Provider:   in.Provider,
+		Scope:      in.Scope,
 		AuthAt:     now,
 		Limited:    in.Limited,
 		CreatedAt:  now,
@@ -143,7 +153,7 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (string, Session, 
 	if in.MFA {
 		s.MFAAt = now
 	}
-	token, s, err := m.store(ctx, s)
+	token, s, err := m.store(ctx, s, o)
 	if err != nil {
 		return "", Session{}, err
 	}
@@ -152,7 +162,7 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (string, Session, 
 }
 
 // store makes a token and CSRF secret for s and stores it.
-func (m *Manager) store(ctx context.Context, s Session) (string, Session, error) {
+func (m *Manager) store(ctx context.Context, s Session, o ops) (string, Session, error) {
 	raw, err := m.random()
 	if err != nil {
 		return "", Session{}, err
@@ -166,10 +176,11 @@ func (m *Manager) store(ctx context.Context, s Session) (string, Session, error)
 	if err != nil {
 		return "", Session{}, fmt.Errorf("session: digest: %w", err)
 	}
-	if err := m.st.Create(ctx, s.Clone(), digest, secret); err != nil {
+	if err := o.create(ctx, s.Clone(), digest, secret); err != nil {
 		return "", Session{}, fmt.Errorf("session: create: %w", err)
 	}
 	s.csrf = secret
+	s.gen = m.revs.Generation()
 	return token, s, nil
 }
 
@@ -191,7 +202,7 @@ func (m *Manager) Authenticate(ctx context.Context, token string) (Session, erro
 // that runs after the session is validated and before it is touched, so
 // that a refused request does not extend the session.
 func (m *Manager) authenticate(ctx context.Context, token string, verify func(Session) error) (Session, error) {
-	s, digest, err := m.check(ctx, token)
+	s, digest, err := m.check(ctx, token, m.st.ByDigest)
 	if err != nil {
 		return Session{}, err
 	}
@@ -216,13 +227,14 @@ func (m *Manager) authenticate(ctx context.Context, token string, verify func(Se
 // during a long-lived response, such as a server-sent event stream, so
 // that an open tab does not keep the session alive by itself.
 func (m *Manager) Validate(ctx context.Context, token string) (Session, error) {
-	s, _, err := m.check(ctx, token)
+	s, _, err := m.check(ctx, token, m.st.ByDigest)
 	return s, err
 }
 
 // check looks token up and applies every rule except touching. It
 // returns the session and the digest it was found under.
-func (m *Manager) check(ctx context.Context, token string) (Session, []byte, error) {
+func (m *Manager) check(ctx context.Context, token string, byDigest func(context.Context, []byte) (Session, []byte, error)) (Session, []byte, error) {
+	gen := m.revs.Generation() // before the lookup: see Revocations.Watch
 	if !validToken(token) {
 		m.reject(ctx, ReasonMalformed, nil)
 		return Session{}, nil, ErrUnauthorized
@@ -232,7 +244,7 @@ func (m *Manager) check(ctx context.Context, token string) (Session, []byte, err
 		return Session{}, nil, fmt.Errorf("session: digest: %w", err)
 	}
 	for _, d := range digests {
-		s, secret, err := m.st.ByDigest(ctx, d)
+		s, secret, err := byDigest(ctx, d)
 		if errors.Is(err, ErrNotFound) {
 			continue
 		}
@@ -243,7 +255,16 @@ func (m *Manager) check(ctx context.Context, token string) (Session, []byte, err
 			m.reject(ctx, r, &s)
 			return Session{}, nil, ErrUnauthorized
 		}
-		s.csrf = secret
+		if m.verify != nil {
+			if err := m.verify(ctx, s.Clone()); err != nil {
+				if errors.Is(err, ErrUnauthorized) {
+					m.reject(ctx, ReasonCheck, &s)
+					return Session{}, nil, ErrUnauthorized
+				}
+				return Session{}, nil, fmt.Errorf("session: check: %w", err)
+			}
+		}
+		s.csrf, s.gen = secret, gen
 		return s, d, nil
 	}
 	m.reject(ctx, ReasonUnknown, nil)
@@ -298,8 +319,14 @@ func (m *Manager) Deadline(s Session) time.Time {
 // several calls rotate the same token at once exactly one wins; the
 // others get [ErrUnauthorized] and create no session. It returns
 // [ErrUnauthorized] like [Manager.Validate], and store errors wrapped.
+// To rotate in a SQL transaction of your own, use [Manager.RotateTx].
 func (m *Manager) Rotate(ctx context.Context, token string, in RotateInput) (string, Session, error) {
-	old, digest, err := m.check(ctx, token)
+	return m.rotate(ctx, token, in, m.direct())
+}
+
+// rotate is [Manager.Rotate] over o.
+func (m *Manager) rotate(ctx context.Context, token string, in RotateInput, o ops) (string, Session, error) {
+	old, digest, err := m.check(ctx, token, o.byDigest)
 	if err != nil {
 		return "", Session{}, err
 	}
@@ -322,6 +349,9 @@ func (m *Manager) Rotate(ctx context.Context, token string, in RotateInput) (str
 	if in.Provider != "" {
 		s.Provider = in.Provider
 	}
+	if in.Scope != "" {
+		s.Scope = in.Scope
+	}
 	if in.IP != "" {
 		s.IP = in.IP
 	}
@@ -331,7 +361,7 @@ func (m *Manager) Rotate(ctx context.Context, token string, in RotateInput) (str
 	if in.Data != nil {
 		s.Data = maps.Clone(in.Data)
 	}
-	if err := m.st.Revoke(ctx, digest, ReasonRotated, now); err != nil {
+	if err := o.revoke(ctx, digest, ReasonRotated, now); err != nil {
 		if errors.Is(err, ErrRevoked) || errors.Is(err, ErrNotFound) {
 			// A concurrent call revoked or rotated the token first.
 			m.reject(ctx, ReasonRevoked, &old)
@@ -339,19 +369,28 @@ func (m *Manager) Rotate(ctx context.Context, token string, in RotateInput) (str
 		}
 		return "", Session{}, fmt.Errorf("session: revoke: %w", err)
 	}
-	newToken, s, err := m.store(ctx, s)
+	newToken, s, err := m.store(ctx, s, o)
 	if err != nil {
 		return "", Session{}, err
 	}
-	m.emit(ctx, Event{Type: EventRotated, At: now, SessionID: s.ID, UserID: s.UserID, PreviousID: old.ID})
+	o.after(func() {
+		m.notify(Revocation{SessionID: old.ID})
+		m.emit(ctx, Event{Type: EventRotated, At: now, SessionID: s.ID, UserID: s.UserID, PreviousID: old.ID})
+	})
 	return newToken, s, nil
 }
 
 // Revoke ends the session of token, for signing out. reason is stored
 // with it; empty means [ReasonLogout]. A malformed, unknown or already
 // revoked token is not an error, so signing out twice is harmless. It
-// returns store errors wrapped.
+// returns store errors wrapped. Streams watching the session are
+// signaled (see [WithRevocations]).
 func (m *Manager) Revoke(ctx context.Context, token, reason string) error {
+	return m.revokeToken(ctx, token, reason, m.direct())
+}
+
+// revokeToken is [Manager.Revoke] over o.
+func (m *Manager) revokeToken(ctx context.Context, token, reason string, o ops) error {
 	if reason == "" {
 		reason = ReasonLogout
 	}
@@ -363,7 +402,7 @@ func (m *Manager) Revoke(ctx context.Context, token, reason string) error {
 		return fmt.Errorf("session: digest: %w", err)
 	}
 	for _, d := range digests {
-		s, _, err := m.st.ByDigest(ctx, d)
+		s, _, err := o.byDigest(ctx, d)
 		if errors.Is(err, ErrNotFound) {
 			continue
 		}
@@ -374,14 +413,17 @@ func (m *Manager) Revoke(ctx context.Context, token, reason string) error {
 			return nil
 		}
 		now := m.clock()
-		err = m.st.Revoke(ctx, d, reason, now)
+		err = o.revoke(ctx, d, reason, now)
 		if errors.Is(err, ErrRevoked) || errors.Is(err, ErrNotFound) {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("session: revoke: %w", err)
 		}
-		m.emit(ctx, Event{Type: EventRevoked, At: now, SessionID: s.ID, UserID: s.UserID, Detail: reason})
+		o.after(func() {
+			m.notify(Revocation{SessionID: s.ID})
+			m.emit(ctx, Event{Type: EventRevoked, At: now, SessionID: s.ID, UserID: s.UserID, Detail: reason})
+		})
 		return nil
 	}
 	return nil
@@ -392,15 +434,24 @@ func (m *Manager) Revoke(ctx context.Context, token, reason string) error {
 // signed-in user's ID, never one taken from the request. reason empty
 // means [ReasonLogout]. It returns an error wrapping [ErrNotFound] when
 // userID has no session with that ID, and other store errors wrapped.
+// Streams watching the session are signaled.
 func (m *Manager) RevokeID(ctx context.Context, userID, id, reason string) error {
+	return m.revokeID(ctx, userID, id, reason, m.direct())
+}
+
+// revokeID is [Manager.RevokeID] over o.
+func (m *Manager) revokeID(ctx context.Context, userID, id, reason string, o ops) error {
 	if reason == "" {
 		reason = ReasonLogout
 	}
 	now := m.clock()
-	if err := m.st.RevokeID(ctx, userID, id, reason, now); err != nil {
+	if err := o.revokeID(ctx, userID, id, reason, now); err != nil {
 		return fmt.Errorf("session: revoke %s: %w", id, err)
 	}
-	m.emit(ctx, Event{Type: EventRevoked, At: now, SessionID: id, UserID: userID, Detail: reason})
+	o.after(func() {
+		m.notify(Revocation{SessionID: id})
+		m.emit(ctx, Event{Type: EventRevoked, At: now, SessionID: id, UserID: userID, Detail: reason})
+	})
 	return nil
 }
 
@@ -408,17 +459,54 @@ func (m *Manager) RevokeID(ctx context.Context, userID, id, reason string) error
 // exceptID (none when empty), and returns how many it ended. Use it
 // after a password change or when an account is disabled, with
 // exceptID set to the current session to keep the user signed in where
-// they made the change. It returns store errors wrapped.
+// they made the change. It returns store errors wrapped. Streams of the
+// user are signaled, the kept session's too: it re-checks and stays.
 func (m *Manager) RevokeUser(ctx context.Context, userID, exceptID, reason string) (int64, error) {
+	return m.revokeUser(ctx, userID, exceptID, reason, m.direct())
+}
+
+// revokeUser is [Manager.RevokeUser] over o.
+func (m *Manager) revokeUser(ctx context.Context, userID, exceptID, reason string, o ops) (int64, error) {
 	if reason == "" {
 		reason = ReasonLogout
 	}
 	now := m.clock()
-	n, err := m.st.RevokeUser(ctx, userID, exceptID, reason, now)
+	n, err := o.revokeUser(ctx, userID, exceptID, reason, now)
 	if err != nil {
 		return 0, fmt.Errorf("session: revoke user: %w", err)
 	}
-	m.emit(ctx, Event{Type: EventRevokedUser, At: now, SessionID: exceptID, UserID: userID, Detail: reason, Count: n})
+	o.after(func() {
+		m.notify(Revocation{UserID: userID})
+		m.emit(ctx, Event{Type: EventRevokedUser, At: now, SessionID: exceptID, UserID: userID, Detail: reason, Count: n})
+	})
+	return n, nil
+}
+
+// RevokeScope ends every session whose [Session.Scope] is scope, such
+// as all the sessions of one link or one signing-key generation, and
+// returns how many it ended. reason empty means [ReasonLogout]. Streams
+// whose session has that scope are signaled. It returns
+// [ErrScopeUnsupported] when the store does not implement [ScopeStore],
+// an error wrapping [ErrInvalidInput] for an empty scope, and store
+// errors wrapped.
+func (m *Manager) RevokeScope(ctx context.Context, scope, reason string) (int64, error) {
+	ss, ok := m.st.(ScopeStore)
+	if !ok {
+		return 0, ErrScopeUnsupported
+	}
+	if scope == "" {
+		return 0, fmt.Errorf("%w: empty scope", ErrInvalidInput)
+	}
+	if reason == "" {
+		reason = ReasonLogout
+	}
+	now := m.clock()
+	n, err := ss.RevokeScope(ctx, scope, reason, now)
+	if err != nil {
+		return 0, fmt.Errorf("session: revoke scope: %w", err)
+	}
+	m.notify(Revocation{Scope: scope})
+	m.emit(ctx, Event{Type: EventRevokedScope, At: now, Scope: scope, Detail: reason, Count: n})
 	return n, nil
 }
 

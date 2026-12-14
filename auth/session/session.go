@@ -27,6 +27,12 @@ type Session struct {
 	// Provider names the identity provider for federated sign-in, such
 	// as an OIDC issuer. Empty otherwise.
 	Provider string
+	// Scope is an optional revocation scope chosen by the application,
+	// such as a link ID or a signing-key generation, so that all the
+	// sessions of one scope can be revoked at once ([Manager.RevokeScope])
+	// and their streams signaled. Stores that implement [ScopeStore]
+	// keep it and may index it. Empty means none.
+	Scope string
 	// AuthAt is when the user last proved a primary credential in this
 	// session: at creation, or at a rotation with
 	// [RotateInput.Reauthenticated].
@@ -69,6 +75,9 @@ type Session struct {
 	// sessions it returned from the store. Session.Format and
 	// Session.LogValue never show it.
 	csrf []byte
+	// gen is the [Revocations] generation read before the session was
+	// looked up, for [Manager.Watch].
+	gen uint64
 }
 
 // plainSession has the fields of [Session] and none of its methods, so
@@ -79,7 +88,7 @@ type plainSession Session
 // except that the CSRF secret is left out, so that "%v", "%+v" and
 // "%#v" never show it.
 func (s Session) Format(f fmt.State, verb rune) {
-	s.csrf = nil
+	s.csrf, s.gen = nil, 0
 	_, _ = fmt.Fprintf(f, fmt.FormatString(f, verb), plainSession(s))
 }
 
@@ -91,6 +100,7 @@ func (s Session) LogValue() slog.Value {
 		slog.String("user_id", s.UserID),
 		slog.String("method", s.Method),
 		slog.String("provider", s.Provider),
+		slog.String("scope", s.Scope),
 		slog.Time("auth_at", s.AuthAt),
 		slog.Time("mfa_at", s.MFAAt),
 		slog.Bool("limited", s.Limited),
@@ -131,6 +141,8 @@ type CreateInput struct {
 	// Method and Provider are stored as given (see [Session.Method]).
 	Method   string
 	Provider string
+	// Scope is stored as given (see [Session.Scope]).
+	Scope string
 	// MFA records that the user also passed a second factor while
 	// signing in: MFAAt is set to the creation time.
 	MFA bool
@@ -157,6 +169,8 @@ type RotateInput struct {
 	// Method and Provider replace the old values when not empty.
 	Method   string
 	Provider string
+	// Scope replaces the old value when not empty.
+	Scope string
 	// IP and UserAgent replace the old values when not empty.
 	IP        string
 	UserAgent string
@@ -210,6 +224,18 @@ type Store interface {
 	// not after expiredBefore, or whose LastSeenAt is not after
 	// idleBefore, and returns how many it deleted.
 	Purge(ctx context.Context, expiredBefore, idleBefore time.Time) (int64, error)
+}
+
+// ScopeStore is a [Store] that can revoke every session of a
+// [Session.Scope]. It is optional: without it [Manager.RevokeScope]
+// returns [ErrScopeUnsupported]. Stores keep Scope with the session and
+// should index it. [MemoryStore] implements it.
+type ScopeStore interface {
+	Store
+	// RevokeScope revokes every session of scope that is not revoked
+	// yet, as [Store.RevokeUser] does for a user, and returns how many
+	// it revoked.
+	RevokeScope(ctx context.Context, scope, reason string, at time.Time) (int64, error)
 }
 
 // ctxKey is the context key of the session put there by the middleware.

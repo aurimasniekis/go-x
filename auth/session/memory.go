@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// MemoryStore is a [Store] in memory, for tests, examples and
+// MemoryStore is a [Store], [TxStore] and [ScopeStore] in memory, for tests, examples and
 // single-process applications that accept losing every session on
 // restart. Its zero value is empty and ready to use; it is safe for
 // concurrent use. It copies sessions in and out, so callers cannot
@@ -200,4 +200,45 @@ func (st *MemoryStore) Purge(ctx context.Context, expiredBefore, idleBefore time
 		n++
 	}
 	return n, nil
+}
+
+// RevokeScope implements [ScopeStore].
+func (st *MemoryStore) RevokeScope(ctx context.Context, scope, reason string, at time.Time) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, fmt.Errorf("session: %w", err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var n int64
+	for _, row := range st.rows {
+		if row.s.Scope == scope && st.revoke(row, reason, at) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// CreateTx implements [TxStore]; it ignores q, which may be nil.
+func (st *MemoryStore) CreateTx(ctx context.Context, _ Querier, s Session, digest, csrfSecret []byte) error {
+	return st.Create(ctx, s, digest, csrfSecret)
+}
+
+// ByDigestTx implements [TxStore]; it ignores q, which may be nil.
+func (st *MemoryStore) ByDigestTx(ctx context.Context, _ Querier, digest []byte) (Session, []byte, error) {
+	return st.ByDigest(ctx, digest)
+}
+
+// RevokeTx implements [TxStore]; it ignores q, which may be nil.
+func (st *MemoryStore) RevokeTx(ctx context.Context, _ Querier, digest []byte, reason string, at time.Time) error {
+	return st.Revoke(ctx, digest, reason, at)
+}
+
+// RevokeIDTx implements [TxStore]; it ignores q, which may be nil.
+func (st *MemoryStore) RevokeIDTx(ctx context.Context, _ Querier, userID, id, reason string, at time.Time) error {
+	return st.RevokeID(ctx, userID, id, reason, at)
+}
+
+// RevokeUserTx implements [TxStore]; it ignores q, which may be nil.
+func (st *MemoryStore) RevokeUserTx(ctx context.Context, _ Querier, userID, exceptID, reason string, at time.Time) (int64, error) {
+	return st.RevokeUser(ctx, userID, exceptID, reason, at)
 }

@@ -3,6 +3,8 @@ package sessiontest
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,7 +16,9 @@ import (
 )
 
 // Run checks the store returned by newStore against the [session.Store]
-// contract, in subtests. newStore must return a new, empty store on
+// contract, in subtests. When the store also implements
+// [session.TxStore] or [session.ScopeStore], their contracts are checked
+// too (see below); otherwise those subtests are skipped. newStore must return a new, empty store on
 // each call, and should register its cleanup with t.Cleanup.
 func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 	t.Helper()
@@ -35,6 +39,10 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 		{"Purge", purge},
 		{"Copies", copies},
 		{"Canceled", canceled},
+		{"TxCreate", txCreate},
+		{"TxRevoke", txRevoke},
+		{"TxRevokeIDUser", txRevokeIDUser},
+		{"Scope", scope},
 	}
 	for _, c := range checks {
 		t.Run(c.name, func(t *testing.T) {
@@ -441,5 +449,254 @@ func canceled(t *testing.T, st session.Store) {
 	}
 	if _, err := st.Purge(ctx, at, at); err == nil {
 		t.Error("Purge with a canceled context succeeded")
+	}
+}
+
+// errFakeQuerier is what fakeQuerier's methods fail with.
+var errFakeQuerier = errors.New("sessiontest: fake querier used")
+
+// fakeQuerier is a [session.Querier] that needs no database: it counts
+// its calls and every one fails with errFakeQuerier, through a database/sql
+// connector whose connections refuse all statements (no driver is
+// registered or imported). A store that writes through it therefore fails
+// with that error and leaves nothing behind; a store that ignores it (an
+// in-memory one) succeeds.
+type fakeQuerier struct {
+	db    *sql.DB
+	mu    sync.Mutex
+	calls int
+}
+
+func newFakeQuerier(t *testing.T) *fakeQuerier {
+	t.Helper()
+	db := sql.OpenDB(failConnector{})
+	t.Cleanup(func() { _ = db.Close() })
+	return &fakeQuerier{db: db}
+}
+
+func (f *fakeQuerier) use() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+}
+
+// ExecContext implements [session.Querier]; it always fails.
+func (f *fakeQuerier) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	f.use()
+	res, err := f.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("exec: %w", err)
+	}
+	return res, nil
+}
+
+// QueryContext implements [session.Querier]; it always fails.
+func (f *fakeQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	f.use()
+	rows, err := f.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query: %w", err)
+	}
+	return rows, nil
+}
+
+// QueryRowContext implements [session.Querier]; scanning its row fails.
+func (f *fakeQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	f.use()
+	return f.db.QueryRowContext(ctx, query, args...)
+}
+
+// failConnector hands out connections whose statements all fail with
+// errFakeQuerier.
+type failConnector struct{}
+
+// Connect implements [driver.Connector].
+func (failConnector) Connect(context.Context) (driver.Conn, error) { return failConn{}, nil }
+
+// Driver implements [driver.Connector].
+func (failConnector) Driver() driver.Driver { return failDriver{} }
+
+type failDriver struct{}
+
+// Open implements [driver.Driver].
+func (failDriver) Open(string) (driver.Conn, error) { return failConn{}, nil }
+
+type failConn struct{}
+
+// Prepare implements [driver.Conn]; it always fails.
+func (failConn) Prepare(string) (driver.Stmt, error) { return nil, errFakeQuerier }
+
+// Close implements [driver.Conn].
+func (failConn) Close() error { return nil }
+
+// Begin implements [driver.Conn]; it always fails.
+func (failConn) Begin() (driver.Tx, error) { return nil, errFakeQuerier }
+
+// viaQuerier classifies the error of a Tx method called with a
+// fakeQuerier: false when the store ignored q (err is nil), true when it
+// used q and failed with its error. Anything else is a test failure.
+func viaQuerier(t *testing.T, name string, err error) bool {
+	t.Helper()
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, errFakeQuerier):
+		return true
+	}
+	t.Fatalf("%s: %v, want nil or an error wrapping the querier's", name, err)
+	return false
+}
+
+// txStore returns st as a [session.TxStore], skipping the test if it is
+// not one.
+func txStore(t *testing.T, st session.Store) session.TxStore {
+	t.Helper()
+	ts, ok := st.(session.TxStore)
+	if !ok {
+		t.Skip("store does not implement session.TxStore")
+	}
+	return ts
+}
+
+// txCreate checks CreateTx and ByDigestTx: either the store writes
+// through q, and then nothing may appear outside it when q fails, or it
+// ignores q and behaves like Create.
+func txCreate(t *testing.T, st session.Store) {
+	t.Helper()
+	ts := txStore(t, st)
+	ctx := t.Context()
+	q := newFakeQuerier(t)
+	want := sample(1, "alice")
+	used := viaQuerier(t, "CreateTx", ts.CreateTx(ctx, q, want, digest(1), secret(1)))
+	if used {
+		if _, _, err := st.ByDigest(ctx, digest(1)); !errors.Is(err, session.ErrNotFound) {
+			t.Errorf("ByDigest after a failed CreateTx = %v, want ErrNotFound: the store wrote outside the Querier", err)
+		}
+		if q.calls == 0 {
+			t.Error("CreateTx failed with the Querier's error without calling it")
+		}
+		return
+	}
+	got, sec, err := ts.ByDigestTx(ctx, q, digest(1))
+	if viaQuerier(t, "ByDigestTx", err) {
+		t.Fatal("CreateTx ignored the Querier but ByDigestTx used it")
+	}
+	if d := diff(got, want); d != "" {
+		t.Errorf("ByDigestTx: %s", d)
+	}
+	if !bytes.Equal(sec, secret(1)) {
+		t.Errorf("ByDigestTx CSRF secret = %x, want %x", sec, secret(1))
+	}
+	if err := ts.CreateTx(ctx, q, sample(2, "alice"), digest(1), secret(2)); !errors.Is(err, session.ErrDuplicate) {
+		t.Errorf("CreateTx with a stored digest = %v, want ErrDuplicate", err)
+	}
+	if _, _, err := ts.ByDigestTx(ctx, q, digest(9)); !errors.Is(err, session.ErrNotFound) {
+		t.Errorf("ByDigestTx(unknown) = %v, want ErrNotFound", err)
+	}
+}
+
+// txRevoke checks RevokeTx, including that exactly one revocation wins.
+func txRevoke(t *testing.T, st session.Store) {
+	t.Helper()
+	ts := txStore(t, st)
+	ctx := t.Context()
+	create(t, st, 1, "alice")
+	q := newFakeQuerier(t)
+	at := base().Add(time.Minute)
+	used := viaQuerier(t, "RevokeTx", ts.RevokeTx(ctx, q, digest(1), "rotated", at))
+	got := get(t, st, 1)
+	if used {
+		if !got.RevokedAt.IsZero() {
+			t.Error("RevokeTx failed but the session is revoked: the store wrote outside the Querier")
+		}
+		return
+	}
+	if !got.RevokedAt.Equal(at) || got.RevokeReason != "rotated" {
+		t.Errorf("after RevokeTx: RevokedAt %v, RevokeReason %q", got.RevokedAt, got.RevokeReason)
+	}
+	if err := ts.RevokeTx(ctx, q, digest(1), "again", at.Add(time.Minute)); !errors.Is(err, session.ErrRevoked) {
+		t.Errorf("second RevokeTx = %v, want ErrRevoked", err)
+	}
+	if err := ts.RevokeTx(ctx, q, digest(9), "x", at); !errors.Is(err, session.ErrNotFound) {
+		t.Errorf("RevokeTx(unknown) = %v, want ErrNotFound", err)
+	}
+}
+
+// txRevokeIDUser checks RevokeIDTx and RevokeUserTx.
+func txRevokeIDUser(t *testing.T, st session.Store) {
+	t.Helper()
+	ts := txStore(t, st)
+	ctx := t.Context()
+	create(t, st, 1, "alice")
+	create(t, st, 2, "alice")
+	create(t, st, 3, "bob")
+	q := newFakeQuerier(t)
+	at := base().Add(time.Minute)
+
+	used := viaQuerier(t, "RevokeIDTx", ts.RevokeIDTx(ctx, q, "alice", "ses001", "logout", at))
+	if used {
+		if !get(t, st, 1).RevokedAt.IsZero() {
+			t.Error("RevokeIDTx failed but the session is revoked: the store wrote outside the Querier")
+		}
+	} else {
+		if got := get(t, st, 1); got.RevokedAt.IsZero() {
+			t.Error("RevokeIDTx did not revoke the session")
+		}
+		if err := ts.RevokeIDTx(ctx, q, "bob", "ses002", "logout", at); !errors.Is(err, session.ErrNotFound) {
+			t.Errorf("RevokeIDTx(other user's session) = %v, want ErrNotFound", err)
+		}
+	}
+
+	n, err := ts.RevokeUserTx(ctx, q, "alice", "", "reset", at)
+	if viaQuerier(t, "RevokeUserTx", err) {
+		if !get(t, st, 2).RevokedAt.IsZero() {
+			t.Error("RevokeUserTx failed but a session is revoked: the store wrote outside the Querier")
+		}
+		return
+	}
+	if n < 1 || get(t, st, 2).RevokedAt.IsZero() {
+		t.Errorf("RevokeUserTx = %d, session 2 revoked %v", n, !get(t, st, 2).RevokedAt.IsZero())
+	}
+	if !get(t, st, 3).RevokedAt.IsZero() {
+		t.Error("RevokeUserTx revoked another user's session")
+	}
+}
+
+// scope checks [session.ScopeStore.RevokeScope] and that Scope is kept.
+func scope(t *testing.T, st session.Store) {
+	t.Helper()
+	ss, ok := st.(session.ScopeStore)
+	if !ok {
+		t.Skip("store does not implement session.ScopeStore")
+	}
+	ctx := t.Context()
+	for i, sc := range []string{"link-1", "link-1", "link-2", ""} {
+		s := sample(i+1, "alice")
+		s.Scope = sc
+		if err := st.Create(ctx, s, digest(i+1), secret(i+1)); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+	}
+	if got := get(t, st, 1).Scope; got != "link-1" {
+		t.Errorf("Scope = %q, want link-1", got)
+	}
+	at := base().Add(time.Minute)
+	if n, err := ss.RevokeScope(ctx, "link-1", "link revoked", at); err != nil || n != 2 {
+		t.Fatalf("RevokeScope = %d, %v, want 2, nil", n, err)
+	}
+	for i, revoked := range []bool{true, true, false, false} {
+		got := get(t, st, i+1)
+		if gotRevoked := !got.RevokedAt.IsZero(); gotRevoked != revoked {
+			t.Errorf("session %d revoked = %v, want %v", i+1, gotRevoked, revoked)
+		}
+	}
+	if got := get(t, st, 1); got.RevokeReason != "link revoked" {
+		t.Errorf("RevokeReason = %q, want \"link revoked\"", got.RevokeReason)
+	}
+	if n, err := ss.RevokeScope(ctx, "link-1", "again", at); err != nil || n != 0 {
+		t.Errorf("second RevokeScope = %d, %v, want 0, nil", n, err)
+	}
+	if n, err := ss.RevokeScope(ctx, "none", "x", at); err != nil || n != 0 {
+		t.Errorf("RevokeScope(unknown) = %d, %v, want 0, nil", n, err)
 	}
 }

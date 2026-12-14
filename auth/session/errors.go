@@ -46,6 +46,9 @@ var (
 	// ErrInvalidKey means an [HMACKey] is too short, has version 0 or
 	// repeats a version.
 	ErrInvalidKey = errors.New("session: invalid key")
+	// ErrScopeUnsupported means [Manager.RevokeScope] was called but the
+	// configured [Store] does not implement [ScopeStore].
+	ErrScopeUnsupported = errors.New("session: store does not support scopes")
 	// ErrInvalidOption means [NewManager] was given a nil store or
 	// inconsistent lifetimes, such as an idle timeout longer than the
 	// absolute lifetime.

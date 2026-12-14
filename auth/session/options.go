@@ -36,6 +36,8 @@ type config struct {
 	rand       io.Reader
 	ids        func() string
 	audit      func(context.Context, Event)
+	revs       *Revocations
+	verify     func(context.Context, Session) error
 }
 
 // WithIdle sets how long a session may go unused before it is refused.
@@ -116,6 +118,29 @@ func WithIDFunc(ids func() string) Option {
 	}
 }
 
+// WithRevocations sets the [Revocations] the manager notifies after it
+// revokes sessions ([Manager.Revoke], [Manager.RevokeID],
+// [Manager.RevokeUser], [Manager.RevokeScope] and the rotation of
+// [Manager.Rotate]), and the one [Manager.Watch] registers streams with.
+// The transactional methods notify only after the caller's transaction
+// commits. A signal means "check again", not "revoked". Default: none.
+func WithRevocations(r *Revocations) Option { return func(c *config) { c.revs = r } }
+
+// WithCheck sets an extra validity check that [Manager.Authenticate],
+// [Manager.Validate] and [Manager.Rotate] (and so both middlewares)
+// run after the built-in ones and before the use is recorded. Use it
+// for rules the store cannot express, such as "the signing key
+// generation kept in [Session.Data] is still the current one" or "the
+// link in [Session.Scope] is still active". The function gets a copy of
+// the session. Returning [ErrUnauthorized] (or an error wrapping it)
+// refuses the token with [ReasonCheck]; any other error is returned
+// wrapped, as "could not check". It runs on every request: keep it
+// fast, and make it safe for concurrent use. A nil function keeps no
+// check, the default.
+func WithCheck(check func(ctx context.Context, s Session) error) Option {
+	return func(c *config) { c.verify = check }
+}
+
 // WithAudit sets a hook called synchronously after a session is
 // created, rotated, revoked or refused, after a failed touch and after
 // a purge. It never receives tokens, digests or CSRF secrets. Keep it
@@ -147,6 +172,9 @@ const (
 	EventTouchFailed
 	// EventPurged: old sessions were deleted; [Event.Count] says how many.
 	EventPurged
+	// EventRevokedScope: the sessions of a scope were revoked;
+	// [Event.Scope] is the scope and [Event.Count] says how many.
+	EventRevokedScope
 )
 
 // String returns the event type in lowercase, such as "rejected".
@@ -166,6 +194,8 @@ func (t EventType) String() string {
 		return "touch_failed"
 	case EventPurged:
 		return "purged"
+	case EventRevokedScope:
+		return "revoked_scope"
 	default:
 		return "unknown"
 	}
@@ -181,6 +211,7 @@ const (
 	ReasonRevoked   Reason = "revoked"   // the session is revoked
 	ReasonIdle      Reason = "idle"      // unused for longer than the idle timeout
 	ReasonExpired   Reason = "expired"   // past its absolute lifetime
+	ReasonCheck     Reason = "check"     // refused by the function of WithCheck
 )
 
 // Event is what the audit hook receives (see [WithAudit]). It holds no
@@ -198,11 +229,13 @@ type Event struct {
 	UserID    string
 	// PreviousID is the replaced session for [EventRotated].
 	PreviousID string
-	// Detail is the revoke reason for [EventRevoked] and
-	// [EventRevokedUser].
+	// Scope is the revoked scope for [EventRevokedScope].
+	Scope string
+	// Detail is the revoke reason for [EventRevoked],
+	// [EventRevokedUser] and [EventRevokedScope].
 	Detail string
 	// Count is the number of sessions for [EventRevokedUser] and
-	// [EventPurged].
+	// [EventPurged] and [EventRevokedScope].
 	Count int64
 	// Err is the store's error for [EventTouchFailed].
 	Err error
