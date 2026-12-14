@@ -202,6 +202,9 @@
     "mcpbridge": {
       "component": "mcpbridge"
     },
+    "mcpclient": {
+      "component": "mcpclient"
+    },
     "mcpserver": {
       "component": "mcpserver"
     },
@@ -214,6 +217,9 @@
     "objstore": {
       "component": "objstore"
     },
+    "outbox": {
+      "component": "outbox"
+    },
     "pubsub": {
       "component": "pubsub"
     },
@@ -225,6 +231,9 @@
     },
     "s3": {
       "component": "s3"
+    },
+    "sealstream": {
+      "component": "sealstream"
     },
     "spa": {
       "component": "spa"

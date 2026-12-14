@@ -51,14 +51,17 @@
 /llm/router/ @aurimasniekis
 /logger/ @aurimasniekis
 /mcpbridge/ @aurimasniekis
+/mcpclient/ @aurimasniekis
 /mcpserver/ @aurimasniekis
 /metrics/ @aurimasniekis
 /netpolicy/ @aurimasniekis
 /objstore/ @aurimasniekis
+/outbox/ @aurimasniekis
 /pubsub/ @aurimasniekis
 /ratelimit/ @aurimasniekis
 /redact/ @aurimasniekis
 /s3/ @aurimasniekis
+/sealstream/ @aurimasniekis
 /spa/ @aurimasniekis
 /sqlitedb/ @aurimasniekis
 /sqlkeystore/ @aurimasniekis

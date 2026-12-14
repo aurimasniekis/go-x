@@ -248,6 +248,11 @@
       "description": "Serve an MCP Go SDK server in process, one JSON-RPC message at a time: in-process (sdk) MCP servers for claude/headless."
     },
     {
+      "name": "mcpclient",
+      "tier": "feature",
+      "description": "Pooled MCP client gateway: sessions per owner and server with shared connects, idle close and concurrency limits, capped tool lists and results, namespaced tools, sanitized errors and SSRF-safe streamable HTTP."
+    },
+    {
       "name": "mcpserver",
       "tier": "feature",
       "description": "Serve an application's own HTTP API as MCP tools with the official Go SDK: tools from OpenAPI or a registry, in-process or remote dispatch, a hardened streamable HTTP handler and stdio."
@@ -268,6 +273,14 @@
       "description": "Blob store interface with local-disk and S3 backends: checksum-verified puts, seekable objects, copy and migrate between backends, and content-addressed storage with deduplication and GC."
     },
     {
+      "name": "outbox",
+      "tier": "feature",
+      "description": "Transactional outbox: enqueue messages inside the caller's SQL transaction and relay them through a Publisher with backoff, dead-lettering, kick wake-ups and lag status.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "pubsub",
       "tier": "foundation",
       "description": "In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking."
@@ -286,6 +299,11 @@
       "name": "s3",
       "tier": "foundation",
       "description": "S3-compatible object client (AWS S3, R2, MinIO) on the standard library: SigV4, path-style and virtual-hosted URLs, streaming put and get, ranges, paginated listing, no redirects and private-network refusal."
+    },
+    {
+      "name": "sealstream",
+      "tier": "feature",
+      "description": "Streaming authenticated encryption for large files such as backups: framed ChaCha20-Poly1305 (SMBAK1) with per-stream HKDF keys, a wrapped data key and truncation, append and reorder detection."
     },
     {
       "name": "spa",

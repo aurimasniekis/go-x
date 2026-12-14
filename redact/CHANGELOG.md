@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/aurimasniekis/go-x/compare/redact/v0.1.0...redact/v0.1.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **redact:** make TestTextLinearTime robust on loaded CI runners ([#328](https://github.com/aurimasniekis/go-x/issues/328)) ([ada69d9](https://github.com/aurimasniekis/go-x/commit/ada69d9b7f20fa6f398413edfd03c7a332ea6bac))
+* **redact:** walk structured values in ReplaceAttr and stop calling String methods ([#216](https://github.com/aurimasniekis/go-x/issues/216)) ([66cfc14](https://github.com/aurimasniekis/go-x/commit/66cfc14bda80dbd5aeaab76aabdc2b96b7b02f56))
+
 ## 0.1.0 (2026-12-13)
 
 
