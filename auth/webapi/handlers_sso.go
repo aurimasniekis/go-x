@@ -2,12 +2,10 @@ package webapi
 
 import (
 	"errors"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/apperr"
@@ -48,18 +46,13 @@ func (a *API) redirectURI(r *http.Request, id string) string {
 		return ""
 	}
 	host := pub.Host
-	if a.set.loopback && isLoopbackHost(pub.Hostname()) {
-		if h, _, err := net.SplitHostPort(r.Host); err == nil && isLoopbackHost(h) && r.Host != "" {
-			host = r.Host
-		} else if isLoopbackHost(r.Host) {
-			host = r.Host
-		}
+	if rh, err := url.Parse("//" + r.Host); a.set.loopback && err == nil && isLoopbackHost(pub.Hostname()) && isLoopbackHost(rh.Hostname()) {
+		host = rh.Host
 	}
 	return pub.Scheme + "://" + host + a.callbackPath(id)
 }
 
 func isLoopbackHost(h string) bool {
-	h = strings.Trim(h, "[]")
 	if h == "localhost" {
 		return true
 	}
