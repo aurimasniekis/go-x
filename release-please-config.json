@@ -210,6 +210,9 @@
     "sqlmigrate": {
       "component": "sqlmigrate"
     },
+    "sse": {
+      "component": "sse"
+    },
     "sshkey": {
       "component": "sshkey"
     },

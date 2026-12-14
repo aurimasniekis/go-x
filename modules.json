@@ -257,6 +257,11 @@
       "description": "Forward-only SQL schema migrations for any database/sql driver: embedded files or Go functions, one transaction each, checksums, and refusal of unknown, out-of-order or too-new versions."
     },
     {
+      "name": "sse",
+      "tier": "foundation",
+      "description": "Server-Sent Events for net/http: framed events with ids, comments, heartbeats, Last-Event-ID resume parsing and an authorization guard."
+    },
+    {
       "name": "sshkey",
       "tier": "feature",
       "description": "SSH key material for git automation: Ed25519 key generation, known_hosts parsing, a signing-only ephemeral ssh-agent and a git-over-SSH test server."
