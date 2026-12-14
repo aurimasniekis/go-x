@@ -18,6 +18,7 @@
 /backoff/ @aurimasniekis
 /buildinfo/ @aurimasniekis
 /claude/dialog/ @aurimasniekis
+/claude/dist/ @aurimasniekis
 /claude/headless/ @aurimasniekis
 /claude/hooks/ @aurimasniekis
 /claude/interactive/ @aurimasniekis
