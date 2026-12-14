@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/llm/memory/v0.2.0...llm/memory/v0.3.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **llm/memory:** Commit never merges. Handle `ErrConflict` where you commit (re-read, redo, retry; see docs/conflicts.md). Removed: `Result.Merged`, `Result.Siblings`, `Result.Events`, `MergeEvent` and the `Merge*` constants, `MergeRecord`, `Revision.Merge`, `Collection.Conflicts`, `Note.Conflict`, `Limits.MergeSteps` and `DefaultMergeSteps`. Names of the form `stem~name.ext` are no longer reserved. `WithRejectStale` is deprecated and does nothing.
+
+### Features
+
+* **llm/memory:** reject stale writes only, remove merging and conflict siblings ([#390](https://github.com/aurimasniekis/go-x/issues/390)) ([3a2eef7](https://github.com/aurimasniekis/go-x/commit/3a2eef786f9af5d3505508ead04e5ae58170b529))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/llm/memory/v0.1.2...llm/memory/v0.2.0) (2026-12-14)
 
 
