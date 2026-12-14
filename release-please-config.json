@@ -238,6 +238,9 @@
     "spa": {
       "component": "spa"
     },
+    "speech": {
+      "component": "speech"
+    },
     "sqlitedb": {
       "component": "sqlitedb"
     },

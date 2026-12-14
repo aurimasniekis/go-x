@@ -311,6 +311,11 @@
       "description": "Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces."
     },
     {
+      "name": "speech",
+      "tier": "foundation",
+      "description": "Provider-neutral streaming speech recognition and synthesis: stream interfaces, resilient fallback, takes, pacing, text helpers and test fakes."
+    },
+    {
       "name": "sqlitedb",
       "tier": "feature",
       "description": "Open SQLite the same way everywhere: WAL, pragmas, a single writer and a read-only pool, busy-retrying transactions, snapshots and a test helper."
