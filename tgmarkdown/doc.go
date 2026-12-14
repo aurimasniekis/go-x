@@ -1,6 +1,10 @@
 // Package tgmarkdown turns Markdown into Telegram message entities and
 // Telegram messages back into Markdown.
 //
+// Deprecated: moved to github.com/aurimasniekis/go-x/telegram/markdown; this
+// module gets no further updates. Existing code keeps compiling against this
+// module, but new work should use telegram/markdown, which has the same API.
+//
 // Markdown is parsed with goldmark (CommonMark plus the GFM extensions and
 // footnotes) into this package's own small AST, a [Document]. Telegram
 // structures are built from that AST only: Telegram's MarkdownV2 or HTML parse

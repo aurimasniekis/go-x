@@ -5,6 +5,9 @@ weight: 20
 summary: "The link allowlist, rewriting links with Options.Links, and the caps that bound the work a hostile body can cause."
 ---
 
+> **Deprecated:** this module moved to `github.com/aurimasniekis/go-x/telegram/markdown`;
+> it gets no further updates. Use `telegram/markdown`, which has the same API.
+
 Message bodies are untrusted. tgmarkdown never passes text to Telegram's
 Markdown or HTML parsers, so the only injection surface left is links and
 sheer size.

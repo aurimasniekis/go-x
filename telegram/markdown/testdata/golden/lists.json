@@ -1,0 +1,16 @@
+{
+  "parts": [
+    {
+      "text": "• one\n• two\n  • nested bold\n    1. deep\n☑ done task\n☐ open task\n\n3. three\n4. four\n5. item with two paragraphs\n  second paragraph",
+      "entities": [
+        {
+          "type": "bold",
+          "offset": 23,
+          "length": 4,
+          "covers": "bold"
+        }
+      ]
+    }
+  ],
+  "markdown": "• one\\\n• two\\\n&#32;&#32;• nested **bold**\\\n&#32;&#32;&#32;&#32;1\\. deep\\\n☑ done task\\\n☐ open task\n\n3\\. three\\\n4\\. four\\\n5\\. item with two paragraphs\\\n&#32;&#32;second paragraph"
+}

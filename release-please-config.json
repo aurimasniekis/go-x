@@ -262,6 +262,9 @@
     "telegram/bot": {
       "component": "telegram/bot"
     },
+    "telegram/markdown": {
+      "component": "telegram/markdown"
+    },
     "term/recording": {
       "component": "term/recording"
     },

@@ -7,3 +7,4 @@ summary: "Modules under telegram/."
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
 | [telegram/bot](bot/_index.md) | foundation | Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification. |
+| [telegram/markdown](markdown/_index.md) | feature | Safe Markdown to Telegram message entities: GFM parsed into a small AST, UTF-16 entity offsets, block-aware splitting, a link allowlist, hostile-input caps and entities back to Markdown. |
