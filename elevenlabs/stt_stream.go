@@ -1,0 +1,371 @@
+package elevenlabs
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"iter"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/aurimasniekis/go-x/audio"
+	"github.com/aurimasniekis/go-x/speech"
+)
+
+// Recognize opens a Scribe realtime session ([DefaultRealtimeModel] unless
+// [WithRealtimeModel] says otherwise) and returns once the WebSocket is
+// connected. Handshake failures are returned here as [*speech.ProviderError]s
+// ([speech.ErrUnauthorized] for a bad key and so on), which lets
+// [speech.Resilient] switch to a fallback.
+//
+// Write accepts audio of any rate; it is converted to 16 kHz and sent in
+// 100 ms chunks. Scribe starts transcribing after about 2 seconds of audio.
+// partial_transcript messages become [speech.Partial] events and
+// committed_transcript messages [speech.Final] events (with [WithWords], the
+// timestamped variant becomes the final and carries Words). With
+// [CommitTurnPrediction] (the default for scribe_v3_live) every commit is a
+// turn; with [CommitManual] transcripts are committed only at CloseSend.
+//
+// CloseSend sends the remaining audio with a commit and waits for the final
+// transcript (at most [WithFlushTimeout]) before Events ends. When the server
+// ends the session normally, because of its time limit or too little audio
+// activity, Events yields a [*speech.ProviderError] wrapping
+// [speech.ErrSessionEnded], which [speech.Resilient] handles by reconnecting;
+// it is not a failure of the provider.
+func (c Client) Recognize(ctx context.Context) (speech.RecognitionStream, error) {
+	cfg := c.c
+	if cfg == nil {
+		return nil, fmt.Errorf("elevenlabs: use New to create a Client: %w", speech.ErrInvalidOption)
+	}
+	q := url.Values{}
+	q.Set("model_id", cfg.rtModel)
+	q.Set("audio_format", "pcm_16000")
+	q.Set("commit_strategy", string(cfg.strategy))
+	if cfg.lang != "" {
+		q.Set("language_code", cfg.lang)
+	}
+	if cfg.words {
+		q.Set("include_timestamps", "true")
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	conn, resp, err := websocket.Dial( //nolint:bodyclose // a failed handshake body is closed by httpError; a successful one is handed to the websocket
+		sctx, cfg.endpoint("/v1/speech-to-text/realtime", q, true), &websocket.DialOptions{
+			HTTPClient: cfg.http,
+			HTTPHeader: http.Header{"xi-api-key": {cfg.key}},
+		})
+	if err != nil {
+		err = cfg.connectErr(sctx, resp, err)
+		cancel()
+		return nil, err
+	}
+	conn.SetReadLimit(readLimit)
+	cfg.debug("recognition connected", "model", cfg.rtModel, "commit_strategy", string(cfg.strategy))
+	s := &recStream{
+		cfg:     cfg,
+		stop:    sctx.Done(),
+		cancel:  cancel,
+		conn:    conn,
+		chunker: audio.NewChunker(scribeRate, audio.DefaultChunkFrame),
+		q:       newEventQueue(),
+		done:    make(chan struct{}),
+	}
+	go s.read(sctx)
+	return s, nil
+}
+
+type recStream struct {
+	cfg    *config
+	stop   <-chan struct{} // closed when the stream is over
+	cancel context.CancelFunc
+	conn   *websocket.Conn
+	q      *eventQueue
+	done   chan struct{}
+
+	wmu     sync.Mutex // serializes socket writes
+	chunker *audio.Chunker
+	sent    bool // whether any audio was sent (Write goroutine only)
+
+	mu        sync.Mutex
+	closed    bool
+	sendClose bool
+	err       error // terminal error
+}
+
+type audioChunk struct {
+	MessageType string `json:"message_type"`
+	Audio       string `json:"audio_base_64"`
+	Commit      bool   `json:"commit"`
+	SampleRate  int    `json:"sample_rate"`
+}
+
+// state returns the error Write and CloseSend must return, if any.
+func (s *recStream) state() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.closed || s.sendClose:
+		return speech.ErrClosed
+	case s.err != nil:
+		return s.err
+	}
+	return nil
+}
+
+func (s *recStream) sendAudio(ctx context.Context, samples []int16, commit bool) error {
+	b := audio.PCM{Rate: scribeRate, Samples: samples}.Bytes()
+	msg, _ := json.Marshal(audioChunk{
+		MessageType: "input_audio_chunk",
+		Audio:       base64.StdEncoding.EncodeToString(b),
+		Commit:      commit,
+		SampleRate:  scribeRate,
+	})
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	if err := s.conn.Write(ctx, websocket.MessageText, msg); err != nil {
+		s.mu.Lock()
+		closed, terr := s.closed, s.err
+		s.mu.Unlock()
+		switch {
+		case closed:
+			return speech.ErrClosed
+		case terr != nil:
+			return terr
+		case ctx.Err() != nil:
+			return fmt.Errorf("elevenlabs: write: %w", ctx.Err())
+		}
+		return s.cfg.closeErr(err)
+	}
+	return nil
+}
+
+// Write converts p to 16 kHz and sends it; it blocks until the socket
+// accepts the audio.
+func (s *recStream) Write(ctx context.Context, p audio.PCM) error {
+	if err := s.state(); err != nil {
+		return err
+	}
+	for _, f := range s.chunker.Push(p) {
+		if err := s.sendAudio(ctx, f, false); err != nil {
+			return err
+		}
+		s.sent = true
+	}
+	s.cfg.report(speech.ServiceSTT, s.cfg.rtModel, "seconds", p.Duration().Seconds())
+	return nil
+}
+
+// CloseSend sends the rest of the audio with a commit and starts waiting for
+// the final transcript.
+func (s *recStream) CloseSend(ctx context.Context) error {
+	s.mu.Lock()
+	if s.sendClose && !s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+	if err := s.state(); err != nil {
+		return err
+	}
+	rest := s.chunker.Rest()
+	s.mu.Lock()
+	s.sendClose = true
+	s.mu.Unlock()
+	if !s.sent && len(rest) == 0 {
+		// Nothing was said: there is nothing to commit.
+		s.q.close(nil)
+		s.shutdown()
+		return nil
+	}
+	if len(rest) == 0 {
+		rest = make([]int16, scribeRate/100) // 10 ms of silence carries the commit
+	}
+	if err := s.sendAudio(ctx, rest, true); err != nil {
+		return err
+	}
+	go func() {
+		select {
+		case <-s.stop:
+		case <-s.cfg.clk.After(s.cfg.flush):
+			s.cfg.debug("flush timeout")
+			s.q.close(nil)
+			s.shutdown()
+		}
+	}()
+	return nil
+}
+
+// Events yields transcripts in order; see [Client.Recognize].
+func (s *recStream) Events(ctx context.Context) iter.Seq2[speech.Event, error] {
+	return func(yield func(speech.Event, error) bool) {
+		for {
+			ev, ok, err := s.q.pop(ctx)
+			if !ok {
+				if err != nil {
+					yield(speech.Event{}, err)
+				}
+				return
+			}
+			if !yield(ev, nil) {
+				return
+			}
+		}
+	}
+}
+
+// Close ends the session; it is idempotent.
+func (s *recStream) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.q.close(nil)
+	s.shutdown()
+	<-s.done
+	return nil
+}
+
+func (s *recStream) shutdown() {
+	s.cancel()
+	_ = s.conn.CloseNow()
+}
+
+// wireTranscript is one message of the realtime socket.
+type wireTranscript struct {
+	Type     string          `json:"message_type"`
+	Text     string          `json:"text"`
+	Language string          `json:"language_code"`
+	Error    json.RawMessage `json:"error"`
+	Words    []struct {
+		Text    string  `json:"text"`
+		Start   float64 `json:"start"`
+		End     float64 `json:"end"`
+		Type    string  `json:"type"`
+		Speaker string  `json:"speaker_id"`
+	} `json:"words"`
+}
+
+func (s *recStream) read(ctx context.Context) {
+	defer close(s.done)
+	defer s.shutdown()
+	for {
+		typ, data, err := s.conn.Read(ctx)
+		if err != nil {
+			s.readEnded(ctx, err)
+			return
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+		var m wireTranscript
+		if err := json.Unmarshal(data, &m); err != nil {
+			s.cfg.debug("ignoring undecodable message", "bytes", len(data))
+			continue
+		}
+		if s.handle(&m) {
+			return
+		}
+	}
+}
+
+// handle processes one message and reports whether the stream is over.
+func (s *recStream) handle(m *wireTranscript) bool {
+	switch m.Type {
+	case "partial_transcript":
+		if !speech.Blank(m.Text) {
+			s.q.push(speech.Event{Kind: speech.Partial, Text: m.Text, Language: m.Language})
+		}
+		return false
+	case "committed_transcript", "committed_transcript_with_timestamps":
+		// With WithWords only the timestamped variant is used, otherwise only
+		// the plain one: the server sends both when timestamps are on.
+		if (m.Type == "committed_transcript_with_timestamps") != s.cfg.words {
+			return false
+		}
+		if !speech.Blank(m.Text) {
+			ev := speech.Event{Kind: speech.Final, Text: m.Text, Language: m.Language}
+			for _, w := range m.Words {
+				if w.Type != "" && w.Type != "word" {
+					continue
+				}
+				ev.Words = append(ev.Words, speech.Word{
+					Text:    w.Text,
+					Start:   time.Duration(w.Start * float64(time.Second)),
+					End:     time.Duration(w.End * float64(time.Second)),
+					Speaker: w.Speaker,
+				})
+			}
+			s.q.push(ev)
+		}
+		s.mu.Lock()
+		flushing := s.sendClose
+		s.mu.Unlock()
+		if flushing {
+			s.q.close(nil)
+			return true
+		}
+		return false
+	case "session_started":
+		return false
+	}
+	if !strings.HasSuffix(m.Type, "error") && !isEndType(m.Type) && len(m.Error) == 0 {
+		return false // an unknown informational message
+	}
+	msg, _ := messageOf(m.Error)
+	if msg == "" {
+		msg = m.Text
+	}
+	pe := s.cfg.providerErr(0, m.Type, msg)
+	s.mu.Lock()
+	flushing := s.sendClose
+	if s.err == nil {
+		s.err = pe
+	}
+	s.mu.Unlock()
+	if flushing && errors.Is(pe, speech.ErrSessionEnded) {
+		s.q.close(nil) // the end we asked for
+		return true
+	}
+	s.q.close(pe)
+	return true
+}
+
+// isEndType reports whether t is a message that ends the session normally.
+func isEndType(t string) bool {
+	return t == "session_time_limit_exceeded" || t == "insufficient_audio_activity"
+}
+
+// readEnded handles a failed socket read.
+func (s *recStream) readEnded(ctx context.Context, err error) {
+	s.mu.Lock()
+	closed, flushing := s.closed, s.sendClose
+	s.mu.Unlock()
+	switch {
+	case closed || ctx.Err() != nil:
+		s.q.close(nil)
+	case websocket.CloseStatus(err) == websocket.StatusNormalClosure:
+		if flushing {
+			s.q.close(nil)
+			return
+		}
+		pe := s.cfg.providerErr(0, "closed", "session closed by the server")
+		pe.Err = speech.ErrSessionEnded
+		s.fail(pe)
+	default:
+		s.fail(s.cfg.closeErr(err))
+	}
+}
+
+func (s *recStream) fail(err error) {
+	s.mu.Lock()
+	if s.err == nil {
+		s.err = err
+	}
+	s.mu.Unlock()
+	s.q.close(err)
+}

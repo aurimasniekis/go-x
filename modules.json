@@ -169,6 +169,11 @@
       "description": "Earliest-deadline scheduler loop: one timer for several named deadlines, woken early by a coalescing kick, with backoff after failed rounds."
     },
     {
+      "name": "elevenlabs",
+      "tier": "feature",
+      "description": "ElevenLabs provider for speech: streaming v3/v4 and Flash text to speech with alignment, Scribe realtime recognition, batch synthesis and transcription."
+    },
+    {
       "name": "fsguard",
       "tier": "foundation",
       "description": "Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes."
