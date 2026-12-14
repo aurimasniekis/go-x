@@ -1,0 +1,101 @@
+---
+title: Sessions
+weight: 10
+summary: "Give an agent a folder of plain files (or work through the API), then commit, refresh and close; crash recovery and wiring into an agent harness."
+---
+
+A `Session` is a working copy of one or more collections. It starts from each
+collection's current head (its *base*). Changes are made locally, and
+`Commit` merges them onto whatever the head has become (see
+[merge rules](merging.md)).
+
+## Folder sessions
+
+With `SessionSpec.Dir` set, each mount is checked out into
+`Dir/<name>/` as ordinary files. An agent reads and writes them with its own
+file tools and needs no git and no special client.
+
+```go
+s, err := store.OpenSession(ctx, memory.SessionSpec{
+    ID:       "run-42",                  // names commits and conflict siblings
+    Dir:      runDir + "/memory",        // must not exist, or be empty
+    StateDir: runDir + "/state",         // outside the agent's reach
+    Author:   "planner",
+    Mounts: []memory.Mount{
+        {Scope: memory.MustParseScope("project/demo/role/planner"), Write: true, Name: "role"},
+        {Scope: memory.MustParseScope("project/demo")}, // read-only
+    },
+})
+```
+
+- A mount's folder name defaults to the scope's segments joined by ".".
+- Read-only mounts are written with mode 0400. `Refresh` restores them, and
+  `Write` and `Delete` return `ErrReadOnly`.
+- Each mount gets a generated `MEMORY.md` index (mode 0400). Edits to it are
+  ignored. Set `NoIndexFile` to skip it, and `Index` to change how it is
+  rendered.
+- The session's state (base revisions and the hash of each file) lives in
+  `StateDir/<ID>.json`, outside the folder, so the agent cannot tamper with
+  it.
+
+The folder is scanned without following symbolic links. A symbolic link, a
+special file or an executable file makes `Commit` fail with
+`ErrForbiddenPath`, and a file over `MaxFileBytes` with `ErrTooLarge`.
+Hidden files and directories (`.claude/`, `.git/`, editor scratch files,
+...) are skipped and never committed. All folder I/O goes through
+`os.Root`, so a link planted in the folder cannot redirect writes outside it.
+
+## API-only sessions
+
+Without `Dir`, the session keeps its copy in memory. Hosts use `Read`,
+`Write` (a `*Note`, written with `Note.Marshal`) and `Delete`:
+
+```go
+n, err := s.Read(scope, "user.md")
+n.Body += "Prefers answers in English.\n"
+err = s.Write(scope, n)
+```
+
+## Commit, refresh, close
+
+- `Commit(ctx, reason)` scans each writable mount and commits what changed
+  since the last sync. Then it brings the session up to date: files the
+  session did not change are updated, new notes and conflict siblings
+  appear, and `MEMORY.md` is rebuilt. It returns one `Result` per mount
+  that had changes.
+- A file the agent changes *while* a commit is in flight is left alone. The
+  session records what it was made from, and the next commit merges it
+  correctly.
+- `Refresh(ctx)` pulls the current head without committing. Files the
+  session has changed are kept and merged on the next commit.
+- `Close(ctx)` commits once more. It removes the folder and the state file
+  only when nothing is left uncommitted. Otherwise it returns the error (or
+  `ErrUncommitted`) and keeps both.
+
+When to commit is up to the host: when the agent goes idle, at the end of a
+run, on a timer. A good default is a few seconds after the agent goes idle,
+and once more when the run ends.
+
+## Crash recovery
+
+Every commit carries an idempotency key, `<ID>/<counter>`. Opening a
+session whose state file and folder still exist *resumes* it:
+
+1. it commits whatever the previous run left in the folder;
+2. if the previous run had committed but crashed before recording the
+   result, the store finds the key in the history and returns the earlier
+   result instead of applying the changes twice. The session then commits
+   whatever is left on top of it;
+3. it refreshes the folder.
+
+Open a given session ID in one place at a time.
+
+## Wiring into an agent harness
+
+Point the harness's memory directory at the session folder of the writable
+mount, `s.Path(scope)`. For Claude Code that is the `autoMemoryDirectory`
+setting. The harness then reads `MEMORY.md` and writes one-fact notes as
+usual. Commit when the run goes idle and close the session when it ends.
+
+Remote agents, such as one in a container, can run the same session against
+a `remote.Client` instead of a `*Store`; see [remote sessions](remote.md).

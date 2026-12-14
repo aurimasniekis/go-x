@@ -223,6 +223,14 @@
       "description": "Typed client for Jev, TypeSafe AI's System One decision model: state plus Choice, Score and Noul questions in, probabilities, choice, score and confidence out; with a fake server."
     },
     {
+      "name": "llm/memory",
+      "tier": "feature",
+      "allow": [
+        "sqlitedb"
+      ],
+      "description": "Conflict-free agent memory: content-addressed notes, snapshots and revisions on one linear history per collection, three-way merging sessions, and pluggable backends (memory, directory, objstore, database/sql)."
+    },
+    {
       "name": "llm/openaichat",
       "tier": "foundation",
       "description": "OpenAI Chat Completions adapter for llm/core with dialects for OpenAI, DeepSeek, OpenRouter, xAI, Ollama, vLLM and LM Studio."
