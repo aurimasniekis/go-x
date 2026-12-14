@@ -57,9 +57,14 @@ mux.Handle("/memory/", http.StripPrefix("/memory", h))
 - Errors are RFC 9457 problem documents from the apperr module, with one
   code per memory error (`forbidden_path`, `secret_in_content`,
   `too_large`, `invalid_scope`, `invalid_content`, `invalid_note`,
-  `corrupt_object`, plus apperr's `not_found`, `unavailable` for
-  `ErrBusy` and `validation_failed` for `ErrInvalidOption`). 5xx
-  responses are logged when `WithLogger` is set.
+  `corrupt_object`, plus apperr's `not_found`, `conflict` (HTTP 409) for
+  `ErrConflict` (stores built with `WithRejectStale`), `unavailable` for
+  `ErrBusy` and `validation_failed` for `ErrInvalidOption`). A
+  conflict problem carries the head revision (field `revision`) and each
+  stale path with its current version (field = path), and the client turns
+  it back into a `*memory.ConflictError`, so `errors.Is(err,
+  memory.ErrConflict)` and `errors.As` work across the wire. 5xx responses
+  are logged when `WithLogger` is set.
 
 ## Client
 

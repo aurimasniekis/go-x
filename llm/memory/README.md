@@ -2,13 +2,18 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/llm/memory.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory)
 
-Conflict-free memory for agents. Notes are plain Markdown files with
+Concurrency-safe memory for agents. Notes are plain Markdown files with
 frontmatter. Each memory collection keeps one linear history of
 content-addressed snapshots, like git without branches or a git binary. Many
 agents can work at once: each gets a session, a copy of the notes in a folder
 or in memory. A commit merges its changes onto whatever the collection
 became in the meantime, file by file, and never fails because of a conflict.
-Overlapping edits keep both versions. Storage is pluggable: memory, a local
+Overlapping edits keep both versions. Opt in to strict mode
+(`WithRejectStale`) and a write works like `git push` instead: a note that
+changed since you read it is rejected with `ErrConflict` and its current
+version, never merged or duplicated, so you re-read, redo the change and
+retry. Merging is deprecated and will go away in favour of strict mode.
+Storage is pluggable: memory, a local
 directory, an object store (local disk or S3), or any `database/sql`
 database.
 
@@ -67,8 +72,9 @@ Sub-packages:
 
 - [Sessions](docs/sessions.md): folders for agents, API-only sessions,
   commit, refresh, close and crash recovery.
-- [Merge rules](docs/merging.md): how concurrent commits merge, conflict
-  siblings, frontmatter merging and idempotent commits.
+- [Merge rules and strict mode](docs/merging.md): how concurrent commits
+  merge (deprecated), strict mode with `ErrConflict`, versions, retrying and
+  idempotent commits.
 - [Notes and the index](docs/notes.md): the note format, the frontmatter
   subset, `MEMORY.md` and `Render`.
 - [Limits and validation](docs/limits.md): size limits, forbidden paths and

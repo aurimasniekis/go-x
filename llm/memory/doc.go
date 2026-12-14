@@ -43,6 +43,20 @@
 // found by the redact module's scanner ([WithSecretPolicy]). A commit with a
 // [Meta.Key] is idempotent.
 //
+// # Strict mode: stale writes are rejected
+//
+// Merging is deprecated. With [WithRejectStale], [Store.Commit] works like a
+// git push: every change is checked against the version of its file the writer
+// saw (the file in the base, or [Change.Base]), and a commit that changes a
+// file that has changed since fails as a whole with an error wrapping
+// [ErrConflict], a [*ConflictError] carrying the head and every stale path
+// with its current version. Nothing is merged, no sibling note is created, and
+// nothing is lost: re-read, redo the change and commit again (see
+// [Session.ReadHead] and [Session.Resolve]). Creating a file that exists, and
+// editing one that was deleted, conflict the same way. Exactly one of any
+// number of writers from one base wins, on every backend. A later release will
+// make this the only mode.
+//
 // # Sessions
 //
 // A [Session] is a working copy: [Store.OpenSession] (or [OpenSession] with a

@@ -8,7 +8,9 @@ summary: "Give an agent a folder of plain files (or work through the API), then 
 A `Session` is a working copy of one or more collections. It starts from each
 collection's current head (its *base*). Changes are made locally, and
 `Commit` merges them onto whatever the head has become (see
-[merge rules](merging.md)).
+[merge rules](merging.md)). With a store built with `WithRejectStale`, it is
+rejected with `ErrConflict` instead when a file the session changed has
+changed since the session read it; see [Conflicts](#conflicts-strict-mode).
 
 ## Folder sessions
 
@@ -61,6 +63,44 @@ n.Body += "Prefers answers in English.\n"
 err = s.Write(scope, n)
 ```
 
+## Conflicts (strict mode)
+
+With `WithRejectStale` on the store (the default mode merges and is
+deprecated), `Commit` returns an error wrapping `ErrConflict` (a
+`*ConflictError` with the head revision and the stale paths and versions)
+when a file the session changed was changed or deleted in the collection
+since the session read it. The commit is rejected as a whole; nothing was
+written and the session's files are untouched. Redo the change on the current
+version:
+
+```go
+for {
+    _, err := s.Commit(ctx, "idle")
+    ce, ok := errors.AsType[*memory.ConflictError](err)
+    if !ok {
+        return err
+    }
+    for _, c := range ce.Conflicts {
+        cur, err := s.ReadHead(ctx, scope, c.Path) // the current version
+        if err != nil {
+            return err
+        }
+        cur.Body += "Prefers answers in English.\n" // redo the change
+        if err := s.Write(scope, cur); err != nil {
+            return err
+        }
+        if err := s.Resolve(ctx, scope, c.Path); err != nil {
+            return err
+        }
+    }
+}
+```
+
+`ReadHead` remembers the version it returned, and `Resolve` bases the file on
+it. If the note changes again between the two, the next commit conflicts again
+instead of overwriting that change, so the loop is safe with any number of
+writers and ends when a commit goes through.
+
 ## Commit, refresh, close
 
 - `Commit(ctx, reason)` scans each writable mount and commits what changed
@@ -100,6 +140,15 @@ session whose state file and folder still exist *resumes* it:
    siblings appear, nothing is written twice) and then commits whatever
    changed since;
 3. it refreshes the folder.
+
+With `WithRejectStale`, step 1 can be rejected with `ErrConflict` (the
+files in the folder changed in the collection meanwhile). `OpenSession`
+then still returns the session, together with the `*ConflictError`, so
+a caller that follows the retry loop above (`ReadHead`, redo, `Resolve`,
+`Commit`) can finish the change; a plain `errors.Is(err, ErrConflict)` check
+before using the session is all it takes. The versions `ReadHead` returned
+are kept in the state file, so they survive a resume or a crash: a change
+(or delete) that lands between `ReadHead` and `Resolve` still conflicts.
 
 Open a given session ID in one place at a time. Two rare cases are worth
 knowing:

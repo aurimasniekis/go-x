@@ -1,8 +1,13 @@
 ---
-title: Merge rules
+title: Merge rules and strict mode
 weight: 20
-summary: "How a commit merges onto a moved head: the per-file rules, line-level diff3, frontmatter merging, conflict siblings, edit-beats-delete, retries and idempotency."
+summary: "How a commit merges onto a moved head (deprecated default), and the opt-in strict mode that rejects stale writes with ErrConflict like a git push: per-file rules, versions, retrying, races and idempotency."
 ---
+
+> **Deprecated:** merging concurrent edits, and the conflict siblings it writes,
+> will be removed in a later release, and rejecting stale writes (see
+> [strict mode](#strict-mode-reject-stale-writes) below, `WithRejectStale`)
+> will become the only mode. New code should use strict mode.
 
 `Store.Commit(ctx, scope, base, changes, meta)` applies changes that were made
 from revision `base`. If the head is still `base`, the changes apply as they
@@ -10,7 +15,95 @@ are. If another commit has landed in between, the changes are *merged* onto
 the new head, file by file. Then the head moves by compare-and-swap. A commit
 never fails because of content: it only fails on [validation](limits.md).
 
-## Per-file rules
+## Strict mode: reject stale writes
+
+`memory.New(blobs, heads, memory.WithRejectStale())` makes the store behave
+like `git push`. You cannot push a note that changed since you read it: the
+write is rejected with `ErrConflict`. Nothing is merged, nothing is lost, and
+no sibling note is created. Everything above about merging and siblings
+applies only without the option.
+
+Each changed path is checked on its own. The commit goes through only when
+**none** of the paths it changes has moved; then the head moves by
+compare-and-swap. Besides conflicts, a commit fails only on
+[validation](limits.md).
+
+For every changed path, with **B** the version the change was made from (the
+file at the base revision, or `Change.Base`), **H** the file at the current
+head and **S** the commit's version:
+
+| B vs H | Change | Result |
+| --- | --- | --- |
+| same version | any | applied |
+| H already equals S (or both deleted) | any | accepted, nothing to do |
+| H changed or deleted | put or delete | `ErrConflict` |
+| B absent, H exists | create | `ErrConflict`: creating an existing note conflicts too |
+| H absent, B existed | edit | `ErrConflict`: the note was deleted since |
+
+Paths the commit did not touch keep the head's version. If any path
+conflicts, the whole commit is rejected and nothing is written.
+
+### The conflict error
+
+A rejected commit returns an error that satisfies
+`errors.Is(err, memory.ErrConflict)`. With `errors.As` it is a
+`*memory.ConflictError`:
+
+```go
+_, err := store.Commit(ctx, scope, base, changes, meta)
+if ce, ok := errors.AsType[*memory.ConflictError](err); ok {
+    // ce.Revision: the head the check was made against.
+    for _, c := range ce.Conflicts {
+        // c.Path:    the rejected path (sorted).
+        // c.Version: its current version at ce.Revision: the content hash
+        //            (File.Blob), or memory.Absent when it was deleted.
+    }
+}
+```
+
+The error carries versions, never content. To retry: read the current files
+(`Collection.ReadFile(ctx, ce.Revision, path)`), redo the change on top of
+them, and commit again with `ce.Revision` as the base (or `c.Version` as
+`Change.Base`). A conflicting retry is rejected again, so loop until it goes
+through. Each rejection means another commit landed, so the loop makes
+progress.
+
+```go
+for {
+    _, err := store.Commit(ctx, scope, base, changes, meta)
+    ce, ok := errors.AsType[*memory.ConflictError](err)
+    if !ok {
+        return err
+    }
+    base = ce.Revision
+    changes = redo(ce) // re-read ce.Conflicts' paths and rebuild the changes
+}
+```
+
+Sessions have the same flow with `Session.ReadHead` and `Session.Resolve`; see
+[sessions](sessions.md). Over [HTTP](remote.md) the error keeps its type and
+versions, and the server answers 409.
+
+Two sessions that both append to the end of one note are two writers from the
+same base: one wins and the other is rejected, re-reads, appends again and
+wins on the retry. The check and the head's compare-and-swap give every
+backend (memory, `Dir`, object store, SQL) the same guarantee: of any number
+of writers from one base, exactly one wins.
+
+### Versions
+
+A *version* is a file's content hash: the hex SHA-256 in `File.Blob`, or
+`memory.Absent` for a file that does not exist. Equal content has an equal
+version, so a writer that rewrites a note to what the head already has is not
+in conflict. When the base revision has been removed by maintenance and a
+change carries no `Change.Base`, the commit is checked against an empty base
+and says so in `Result.Notes`: edits of existing files and deletes conflict
+instead of being applied blindly.
+
+Existing conflict siblings (`stem~name.ext`) stay ordinary notes, so they can
+be folded and deleted, but a commit cannot create new ones.
+
+## Per-file rules (default mode)
 
 For every changed path, with **B** the file at the base, **M** the file at the
 current head and **S** the commit's version:
@@ -118,7 +211,8 @@ when maintenance has removed the session's base revision.
 
 ## What a commit returns
 
-`Result.Revision` is the new head. `Merged` says whether the head had moved.
+`Result.Revision` is the new head. `Merged` says whether the head had moved
+and the changes were merged onto it; with `WithRejectStale` it is always false.
 `Siblings` lists the conflict siblings written. `Notes` has readable remarks
 such as "edited here but deleted on main". `Events` has the same decisions
 as data, and they are stored in `Revision.Merge` too. A commit that changes

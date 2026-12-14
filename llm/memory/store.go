@@ -70,12 +70,19 @@ type Result struct {
 	// changed nothing.
 	Revision string `json:"revision"`
 	// Merged is true when the head had moved past the commit's base and the
-	// changes were merged onto it.
+	// changes were merged onto it. It is always false with [WithRejectStale]:
+	// nothing is merged there, a commit onto a moved head is only checked
+	// (the revision still records the head it was made onto).
 	Merged bool `json:"merged,omitempty"`
 	// Replayed is true when the commit's key was found in the history: the
 	// earlier commit's result is returned and nothing new was written.
 	Replayed bool `json:"replayed,omitempty"`
 	// Siblings are the conflict siblings the merge wrote.
+	//
+	// Merging and conflict siblings are being phased out in favor of
+	// [WithRejectStale], where a conflicting commit fails with [ErrConflict]
+	// and this is always empty. (Not marked deprecated for tooling yet, so
+	// that dependents can migrate first.)
 	Siblings []string `json:"siblings,omitempty"`
 	// Notes are human-readable remarks: ignored changes, edit-beats-delete
 	// decisions, a missing base.
@@ -121,6 +128,7 @@ type Store struct {
 	exts    []string
 	retries int
 	stored  bool
+	reject  bool
 	render  RenderOptions
 
 	cacheMu sync.Mutex
@@ -172,6 +180,23 @@ func WithExtensions(exts ...string) Option {
 		}
 	}
 }
+
+// WithRejectStale makes the store reject stale writes like a rejected git
+// push, instead of merging them.
+//
+// With it, [Store.Commit] checks every change against the version of its
+// file the writer saw (the file in the base revision, or [Change.Base]).
+// A commit that changes a file that has changed since fails as a whole with
+// an error wrapping [ErrConflict], a [*ConflictError] carrying the head and
+// the current versions. Nothing is merged, no conflict sibling is written and
+// nothing is lost: re-read, redo the change and commit again ([Session]
+// has [Session.ReadHead] and [Session.Resolve] for that). Creating a file
+// that exists conflicts too. Without the option, concurrent edits are merged
+// and overlapping ones become conflict siblings.
+//
+// Merging and conflict siblings are deprecated: a later release will remove
+// them and make rejection the only mode.
+func WithRejectStale() Option { return func(s *Store) { s.reject = true } }
 
 // WithRetries sets how many times a commit merges again after losing the
 // compare-and-swap race before it fails with [ErrBusy] (default
@@ -368,13 +393,17 @@ func (s *Store) scan(p string, data []byte) ([]byte, error) {
 	return nil, fmt.Errorf("%w: %q line %d", ErrSecret, p, line)
 }
 
-// Commit applies changes to the collection at scope. base is the revision
+// Commit applies changes to the collection at scope. With [WithRejectStale]
+// a commit that changes a file that changed since it was read is rejected
+// with [ErrConflict] instead of being merged (see that option); the rest of
+// this comment describes the default, deprecated mode. base is the revision
 // the changes were made from ("" for an empty collection). When the head has
 // moved past base, the changes are merged onto it file by file (see the
 // package documentation for the rules) and the result is committed with a
 // compare-and-swap, merging again when another commit won the race.
 //
-// Commits fail only on validation, never on content conflicts. Validation:
+// Commits fail only on validation, never on content conflicts (unless
+// [WithRejectStale] is set). Validation:
 //
 //   - paths are clean, relative, UTF-8 without control, combining or format
 //     characters, at most [Limits.Depth] directories deep, with an allowed
@@ -397,7 +426,7 @@ func (s *Store) scan(p string, data []byte) ([]byte, error) {
 // an attempt took when that is longer, at most 2s) and merge again, at most
 // [WithRetries] times.
 //
-// Errors wrap [ErrInvalidScope], [ErrForbiddenPath], [ErrInvalidContent],
+// Errors wrap [ErrConflict] (with [WithRejectStale]), [ErrInvalidScope], [ErrForbiddenPath], [ErrInvalidContent],
 // [ErrTooLarge], [ErrSecret], [ErrInvalidOption] or [ErrBusy], are ctx's
 // error, or come from the backend. A commit that changes nothing returns the
 // current head.
@@ -433,7 +462,11 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 	baseFiles, err := s.filesAt(ctx, scope, base)
 	if errors.Is(err, ErrNotFound) {
 		run.baseGone = true
-		res.Notes = append(res.Notes, "base revision not found (removed by maintenance): merged against an empty base")
+		what := "merged against"
+		if s.reject {
+			what = "checked against"
+		}
+		res.Notes = append(res.Notes, "base revision not found (removed by maintenance): "+what+" an empty base")
 		baseFiles = map[string]File{}
 	} else if err != nil {
 		return nil, err
@@ -522,7 +555,7 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 		} else if prev != nil {
 			r := &Result{Revision: prev.Hash, Replayed: true, Notes: slices.Clone(pre.Notes)}
 			if prev.Merge != nil {
-				r.Merged = true
+				r.Merged = !s.reject
 				r.Events = slices.Clone(prev.Merge.Events)
 				for _, e := range prev.Merge.Events {
 					if e.Kind == MergeSibling {
@@ -537,8 +570,14 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 	if err != nil {
 		return nil, err
 	}
-	mr, err := s.merge(ctx, scope, baseFiles, headFiles, prep, m, run)
-	if err != nil {
+	var mr *mergeResult
+	if s.reject {
+		files0, err := s.apply(baseFiles, run.baseGone, headFiles, head, prep)
+		if err != nil {
+			return nil, err
+		}
+		mr = &mergeResult{files: files0, blobs: map[sum][]byte{}, used: map[sum]struct{}{}}
+	} else if mr, err = s.merge(ctx, scope, baseFiles, headFiles, prep, m, run); err != nil {
 		return nil, err
 	}
 	if s.stored {
@@ -563,7 +602,7 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 		return nil, fmt.Errorf("%w: collection would be %d bytes, limit %d", ErrTooLarge, total, s.limits.CollectionBytes)
 	}
 	res := &Result{
-		Merged: head != base, Notes: append(slices.Clone(pre.Notes), mr.notes...), Siblings: mr.siblings,
+		Merged: head != base && !s.reject, Notes: append(slices.Clone(pre.Notes), mr.notes...), Siblings: mr.siblings,
 		Events: append(slices.Clone(pre.Events), mr.events...),
 	}
 	snap := encodeSnapshot(files)
