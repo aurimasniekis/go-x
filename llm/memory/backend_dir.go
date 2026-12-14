@@ -124,42 +124,20 @@ func (d *Dir) Put(ctx context.Context, scope Scope, s [32]byte, data []byte) err
 
 // writeNew writes data to a temporary file and links it to p, which is left
 // alone when it exists: the object a concurrent Put or Touch made (with its
-// touch time) must not be replaced by one with a fresh time. Like
-// [fsguard.WriteFileSync], it syncs the file and the directory, and applies
-// mode 0600 exactly.
-func writeNew(p string, data []byte) (err error) {
-	dir := filepath.Dir(p)
-	f, err := os.CreateTemp(dir, "."+filepath.Base(p)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create temp file in %s: %w", dir, err)
-	}
-	tmp := f.Name()
-	defer func() {
-		if err != nil {
-			_ = f.Close()
+// touch time) must not be replaced by one with a fresh time.
+func writeNew(p string, data []byte) error {
+	tmp := claimName(p)
+	err := fsguard.WriteFileSync(tmp, data, 0o600)
+	if err == nil {
+		if err = os.Link(tmp, p); errors.Is(err, fs.ErrExist) {
+			err = nil
 		}
 		_ = os.Remove(tmp)
-	}()
-	if _, err = f.Write(data); err != nil {
-		return fmt.Errorf("write %s: %w", tmp, err)
 	}
-	if err = f.Chmod(0o600); err != nil {
-		return fmt.Errorf("chmod %s: %w", tmp, err)
+	if err == nil {
+		err = fsguard.FsyncDir(filepath.Dir(p))
 	}
-	if err = f.Sync(); err != nil {
-		return fmt.Errorf("sync %s: %w", tmp, err)
-	}
-	if err = f.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", tmp, err)
-	}
-	if err = os.Link(tmp, p); err != nil && !errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("link %s to %s: %w", tmp, p, err)
-	}
-	err = nil
-	if err = fsguard.FsyncDir(dir); err != nil {
-		return fmt.Errorf("sync %s: %w", dir, err)
-	}
-	return nil
+	return err
 }
 
 // Get implements [Blobs], verifying the content.
@@ -239,15 +217,9 @@ func (d *Dir) List(ctx context.Context, scope Scope) iter.Seq2[[32]byte, error] 
 // tombSuffix names an object while Delete decides whether to remove it.
 const tombSuffix = ".del"
 
-// claimName is a name only one Delete uses: p, the tombstone suffix and a
+// claimName is a name only one caller uses: p, the tombstone suffix and a
 // random token.
-func claimName(p string) (string, error) {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("memory: %w", err)
-	}
-	return p + tombSuffix + "-" + hex.EncodeToString(b[:]), nil
-}
+func claimName(p string) string { return p + tombSuffix + "-" + rand.Text() }
 
 func (d *Dir) at(stage string) {
 	if d.hook != nil {
@@ -338,34 +310,27 @@ func (d *Dir) Delete(ctx context.Context, scope Scope, s [32]byte, before time.T
 		return false, fmt.Errorf("memory: %w", err)
 	}
 	d.at("tombstoned")
-	own, err := claimName(p)
-	if err != nil {
-		return false, err
-	}
+	own := claimName(p)
 	if err := os.Rename(tomb, own); errors.Is(err, fs.ErrNotExist) {
 		return false, nil // a Touch took it back, or another Delete holds it
 	} else if err != nil {
 		return false, fmt.Errorf("memory: %w", err)
 	}
 	info, err := os.Lstat(own)
-	if err == nil && info.ModTime().Before(before) {
+	deleting := err == nil && info.ModTime().Before(before)
+	if deleting {
 		d.at("checked")
-		if err := os.Remove(own); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return false, fmt.Errorf("memory: %w", err)
-		}
-		return true, nil
-	}
-	// Touched meanwhile (or unreadable): put it back, unless a Put already did.
-	if lerr := os.Link(own, p); lerr != nil && !errors.Is(lerr, fs.ErrExist) && !errors.Is(lerr, fs.ErrNotExist) {
+	} else if lerr := os.Link(own, p); lerr != nil && !errors.Is(lerr, fs.ErrExist) && !errors.Is(lerr, fs.ErrNotExist) {
+		// Touched meanwhile (or unreadable): put it back, unless a Put already did.
 		return false, fmt.Errorf("memory: %w", lerr)
 	}
-	if err := os.Remove(own); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, fmt.Errorf("memory: %w", err)
+	if rerr := os.Remove(own); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		return false, fmt.Errorf("memory: %w", rerr)
 	}
 	if err != nil {
 		return false, fmt.Errorf("memory: %w", err)
 	}
-	return false, nil
+	return deleting, nil
 }
 
 // mkdirSynced creates dir and its missing parents, syncing each parent

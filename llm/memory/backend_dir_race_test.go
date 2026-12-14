@@ -3,6 +3,7 @@ package memory_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -203,5 +204,77 @@ func TestDirTouchSeesDeleteThatMovedTheFile(t *testing.T) {
 	}
 	if _, err := toucher.Get(ctx, sc, s); !errors.Is(err, memory.ErrNotFound) {
 		t.Fatalf("Get = %v, want ErrNotFound", err)
+	}
+}
+
+// TestDirTouchReplacedAndFailing: a file replaced by one with an older time
+// while its time is being set is touched again; a failing Chtimes is
+// reported.
+func TestDirTouchReplacedAndFailing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	d, err := memory.NewDir(t.TempDir() + "/store")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := memory.MustParseScope("demo/race")
+	data := []byte("object")
+	s := sum32(data)
+	cutoff := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := d.Put(ctx, sc, s, data); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	memory.SetDirChtimes(d, func(name string, atime, mtime time.Time) error {
+		calls++
+		if err := os.Chtimes(name, atime, mtime); err != nil {
+			return err
+		}
+		if calls == 1 { // a file with a fresh time takes its place
+			tmp := name + ".new"
+			if err := os.WriteFile(tmp, data, 0o600); err != nil {
+				return err
+			}
+			return os.Rename(tmp, name)
+		}
+		return nil
+	})
+	if err := d.Touch(ctx, sc, s, cutoff); err != nil || calls != 2 {
+		t.Fatalf("Touch = %v after %d calls, want nil after 2", err, calls)
+	}
+	if deleted, err := d.Delete(ctx, sc, s, cutoff); err != nil || deleted {
+		t.Fatalf("Delete of a touched object = %v, %v; want false", deleted, err)
+	}
+
+	failure := errors.New("chtimes failed")
+	memory.SetDirChtimes(d, func(string, time.Time, time.Time) error { return failure })
+	if err := d.Touch(ctx, sc, s, cutoff.Add(time.Hour)); !errors.Is(err, failure) {
+		t.Fatalf("Touch with a failing Chtimes = %v, want %v", err, failure)
+	}
+}
+
+// TestDirPutFailure: a Put that cannot write reports the error.
+func TestDirPutFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	root := t.TempDir() + "/store"
+	d, err := memory.NewDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := memory.MustParseScope("demo/bad")
+	data := []byte("object")
+	s := sum32(data)
+	// A file where the directory for the object belongs.
+	fan := filepath.Join(root, "demo", "bad", ".blobs", hex.EncodeToString(s[:1]))
+	if err := os.MkdirAll(filepath.Dir(fan), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fan, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Put(ctx, sc, s, data); err == nil {
+		t.Fatal("Put below a file succeeded")
 	}
 }
