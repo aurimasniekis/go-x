@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/tgmarkdown/v0.2.0...tgmarkdown/v0.2.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **telegram:** deprecate module in favour of telegram/bot ([#343](https://github.com/aurimasniekis/go-x/issues/343)) ([36639d9](https://github.com/aurimasniekis/go-x/commit/36639d9c919190dddf63cac3a89378ff898e5ed5))
+* **tgmarkdown:** keep the telegram deprecation lint suppression valid outside the workspace ([#345](https://github.com/aurimasniekis/go-x/issues/345)) ([2e6c8f7](https://github.com/aurimasniekis/go-x/commit/2e6c8f79c91caa3aa4d4a6b27d03484c097578f4))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/tgmarkdown/v0.1.0...tgmarkdown/v0.2.0) (2026-12-14)
 
 

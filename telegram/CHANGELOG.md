@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/aurimasniekis/go-x/compare/telegram/v0.4.0...telegram/v0.4.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **telegram:** deprecate module in favour of telegram/bot ([#343](https://github.com/aurimasniekis/go-x/issues/343)) ([36639d9](https://github.com/aurimasniekis/go-x/commit/36639d9c919190dddf63cac3a89378ff898e5ed5))
+
 ## [0.4.0](https://github.com/aurimasniekis/go-x/compare/telegram/v0.3.0...telegram/v0.4.0) (2026-12-14)
 
 
