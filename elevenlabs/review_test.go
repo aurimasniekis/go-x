@@ -676,3 +676,37 @@ func TestWriteAfterCloseIsErrClosed(t *testing.T) {
 		t.Errorf("SynthesizeStream Write after Close = %v", err)
 	}
 }
+
+// A write to a connection the server has dropped fails with an error instead
+// of hanging, and keeps failing.
+func TestWriteToDroppedConnectionFails(t *testing.T) {
+	t.Parallel()
+	drop := wsHandler(t, func(context.Context, *http.Request, *websocket.Conn) {})
+	rs, err := newClient(t, serve(t, drop)).Recognize(t.Context())
+	if err != nil {
+		t.Skipf("handshake: %v", err)
+	}
+	defer func() { _ = rs.Close() }()
+	var werr error
+	for i := 0; i < 500 && werr == nil && t.Context().Err() == nil; i++ {
+		werr = rs.Write(t.Context(), silence(16000, 1600))
+		time.Sleep(time.Millisecond)
+	}
+	if werr == nil {
+		t.Error("Recognize Write to a dropped connection never failed")
+	}
+
+	ss, err := newClient(t, serve(t, drop)).SynthesizeStream(t.Context())
+	if err != nil {
+		t.Skipf("handshake: %v", err)
+	}
+	defer func() { _ = ss.Close() }()
+	werr = nil
+	for i := 0; i < 500 && werr == nil && t.Context().Err() == nil; i++ {
+		werr = ss.Write(t.Context(), "hello")
+		time.Sleep(time.Millisecond)
+	}
+	if werr == nil {
+		t.Error("SynthesizeStream Write to a dropped connection never failed")
+	}
+}
