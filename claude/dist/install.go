@@ -131,12 +131,27 @@ func (m *Manager) install(ctx context.Context, version string) (Installed, error
 		return Installed{}, err
 	}
 	defer unlock()
-	if inst, ok := m.lookup(version); ok {
-		return inst, nil // another agent on this directory installed it meanwhile
+	cached, cerr := m.check(version)
+	if cerr == nil {
+		return cached, nil // another agent on this directory installed it meanwhile
 	}
-	// Whatever sits at <v> now failed lookup (damaged, tampered with, not a real directory): remove it, or the rename
-	// below would fail on every attempt and a channel target would download again and again.
+	// A check that fails for a reason other than damage (EACCES, EMFILE, an I/O error) proves nothing: the version may
+	// be sound and in use by another process, so it is neither replaced nor removed.
+	if verr := verifyErr(version, "", cerr); !errors.Is(verr, ErrVerify) {
+		return Installed{}, verr
+	}
+	// Whatever sits at <v> now failed the check (damaged, tampered with, not a real directory): remove it, or the
+	// rename below would fail on every attempt and a channel target would download again and again. A version another
+	// process holds (Acquire) is not removed, as in GC.
 	if _, err := os.Lstat(m.versionDir(version)); err == nil {
+		holdUnlock, free, err := tryLockFile(m.holdPath(version))
+		if err != nil {
+			return Installed{}, fmt.Errorf("dist %s: %w", version, err)
+		}
+		if !free {
+			return Installed{}, fmt.Errorf("dist %s: %w", version, errHeldUnusable)
+		}
+		defer holdUnlock()
 		if err := m.remove(version); err != nil {
 			return Installed{}, fmt.Errorf("dist %s: remove the unusable cached copy: %w", version, err)
 		}
@@ -311,6 +326,11 @@ func (m *Manager) openVersion(version string) (*os.Root, error) {
 	defer func() { _ = parent.Close() }()
 	child, err := parent.OpenRoot(version)
 	if err != nil {
+		// A link or a plain file at the name is damage (it escapes the directory or is not one); any other failure
+		// (EACCES, EMFILE) proves nothing.
+		if li, lerr := parent.Lstat(version); lerr == nil && !li.IsDir() {
+			return nil, fmt.Errorf("%w: %s is not a directory: %w", ErrVerify, version, err)
+		}
 		return nil, fmt.Errorf("dist: open directory: %w", err)
 	}
 	li, err := parent.Lstat(version)

@@ -13,6 +13,8 @@ import (
 // failed its launch check.
 const acquireAttempts = 5
 
+var errHeldUnusable = errors.New("dist: the cached copy is unusable but a running launch holds it")
+
 var errHoldBusy = errors.New("dist: version is being removed by another process")
 
 // fingerprint identifies a binary file as it was when this manager hashed it.
@@ -55,7 +57,7 @@ func (m *Manager) Acquire(ctx context.Context, req Request) (Resolution, func(),
 	busy := false
 	pending := func() {} // the hold on a version being installed for this launch
 	defer func() { pending() }()
-	for range acquireAttempts {
+	for attempt := 0; attempt < acquireAttempts; attempt++ {
 		m.lockGC(ctx)
 		res, want, err := m.pick(requested, target, perr) //nolint:contextcheck // pick only starts background installs on the manager's context
 		busy = false
@@ -79,6 +81,7 @@ func (m *Manager) Acquire(ctx context.Context, req Request) (Resolution, func(),
 		}
 		if busy { // another process is removing the version right now: decide again once it is gone
 			last = errHoldBusy
+			attempt-- // waiting is bounded by ctx, and does not use up an attempt
 			select {
 			case <-ctx.Done():
 				return Resolution{}, nil, fmt.Errorf("dist: %w", ctx.Err())

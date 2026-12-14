@@ -464,3 +464,62 @@ func TestClean(t *testing.T) {
 		t.Fatalf("entries %v", names)
 	}
 }
+
+func TestEnsureKeepsHeldVersionOnTransientCheckError(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.install(t, "2.1.1")
+	_, release, err := e.m.Acquire(t.Context(), dist.Request{Target: "2.1.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	before, err := os.Stat(e.binary("2.1.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	verified := filepath.Join(e.dir, "2.1.1", "verified.json")
+	if err := os.Chmod(verified, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(verified, 0o400) }()
+	if _, err := os.ReadFile(verified); err == nil {
+		t.Skip("file permissions are not enforced (running as root?)")
+	}
+
+	other := e.srv.Manager(t, e.dir, dist.WithClock(e.clk))
+	if _, err := other.Ensure(t.Context(), "2.1.1"); err == nil {
+		t.Fatal("Ensure replaced or accepted a version it could not check")
+	}
+	after, err := os.Stat(e.binary("2.1.1"))
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("the held binary was replaced: %v", err)
+	}
+}
+
+func TestEnsureKeepsHeldDamagedVersion(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.install(t, "2.1.1")
+	_, release, err := e.m.Acquire(t.Context(), dist.Request{Target: "2.1.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	dir := filepath.Join(e.dir, "2.1.1")
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a directory needs x
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, dist.BinaryName)); err != nil {
+		t.Fatal(err)
+	}
+
+	other := e.srv.Manager(t, e.dir, dist.WithClock(e.clk))
+	if _, err := other.Ensure(t.Context(), "2.1.1"); err == nil {
+		t.Fatal("Ensure removed a version another launch holds")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("the held version directory is gone: %v", err)
+	}
+}
