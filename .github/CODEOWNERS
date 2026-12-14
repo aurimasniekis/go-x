@@ -53,6 +53,7 @@
 /mcpserver/ @aurimasniekis
 /metrics/ @aurimasniekis
 /netpolicy/ @aurimasniekis
+/objstore/ @aurimasniekis
 /pubsub/ @aurimasniekis
 /ratelimit/ @aurimasniekis
 /redact/ @aurimasniekis

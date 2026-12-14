@@ -207,6 +207,9 @@
     "netpolicy": {
       "component": "netpolicy"
     },
+    "objstore": {
+      "component": "objstore"
+    },
     "pubsub": {
       "component": "pubsub"
     },
