@@ -50,14 +50,32 @@ func ids() func() string {
 	}
 }
 
+// legacyStores maps a store from newStore to a merging store over the same
+// backend, which only tests of legacy conflict siblings use to write them.
+var legacyStores sync.Map
+
 func newStore(tb testing.TB) *memory.Store {
 	tb.Helper()
 	m := memory.NewMemory()
-	s, err := memory.New(m, m)
+	s, err := memory.New(m, m, memory.WithRejectStale())
 	if err != nil {
 		tb.Fatal(err)
 	}
+	l, err := memory.New(m, m)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	legacyStores.Store(s, l)
 	return s
+}
+
+// legacyOf returns the merging store over the backend of s.
+func legacyOf(s *memory.Store) *memory.Store {
+	l, ok := legacyStores.Load(s)
+	if !ok {
+		panic("legacyOf: store is not from newStore")
+	}
+	return l.(*memory.Store) //nolint:errcheck,forcetypeassert // only newStore stores
 }
 
 // seed commits files to scope.

@@ -444,7 +444,7 @@ func TestKeepProposals(t *testing.T) {
 	}
 }
 
-func TestConflictsAndExpiredInInput(t *testing.T) {
+func TestLegacyConflictsAndExpiredInInput(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	seed(t, s, demo, map[string]string{
@@ -455,7 +455,9 @@ func TestConflictsAndExpiredInInput(t *testing.T) {
 	if _, err := s.Commit(t.Context(), demo, base, []memory.Change{{Op: memory.OpPut, Path: "a.md", Data: []byte(note("a", "A", "one"))}}, memory.Meta{Session: "s1"}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.Commit(t.Context(), demo, base, []memory.Change{{Op: memory.OpPut, Path: "a.md", Data: []byte(note("a", "A", "two"))}}, memory.Meta{Session: "s2"})
+	// A stale write to a strict store is rejected, so the sibling comes from
+	// a merging (legacy) store over the same backend.
+	res, err := legacyOf(s).Commit(t.Context(), demo, base, []memory.Change{{Op: memory.OpPut, Path: "a.md", Data: []byte(note("a", "A", "two"))}}, memory.Meta{Session: "s2"})
 	if err != nil || len(res.Siblings) != 1 {
 		t.Fatalf("no sibling: %+v, %v", res, err)
 	}

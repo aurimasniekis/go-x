@@ -33,7 +33,8 @@ const (
 // Ref is a citation that justifies an [Op] or a [Finding]: the ID of an
 // [Evidence] item, "memory:<path>" for a note, "feedback:<id>" for a
 // reviewer's [FeedbackRecord] or "revision:<hash>" for the revision whose
-// merge wrote an open conflict sibling. Only IDs given to the dream are valid;
+// merge wrote an open conflict sibling (legacy: stores that reject stale
+// writes write none). Only IDs given to the dream are valid;
 // an op citing anything else is rejected as fabricated.
 type Ref struct {
 	// ID is the cited item.
@@ -183,8 +184,10 @@ type FeedbackRecord struct {
 // guardrails accepted and rejected, the resulting changes against the base
 // revision, what it cost, and the review.
 //
-// Applying a proposal is an ordinary [memory.Store.Commit] from Base, so the
-// collection moving on during review is harmless: the changes are merged.
+// Applying a proposal is a [memory.Store.Commit] from Base that the store
+// checks like a git push: notes that nobody touched since Base land even
+// when the collection moved on during review, and a note the proposal
+// changes that was changed since fails the whole merge ([ErrStale]).
 // [Dreamer.Changes] returns the changeset.
 //
 // A stored proposal stays within [WithMaxProposalBytes]: rejected ops keep
@@ -227,11 +230,23 @@ type Proposal struct {
 	FeedbackDropped int `json:"feedback_dropped,omitempty"`
 	// MergeOps are the accepted ops being merged, for a partial accept.
 	MergeOps []int `json:"merge_ops,omitempty"`
+	// mergeToken names the merge attempt that marked the proposal merging,
+	// so that only that attempt can give it back to review.
+	mergeToken string
+	// BaseBlobs are the versions of the notes the accepted ops touch in the
+	// base revision, by path: the note's content hash ([memory.File.Blob]),
+	// or [memory.Absent] for a note that did not exist. Accept sends them as
+	// the base of each change, so the store's stale check stays exact when
+	// maintenance has removed the base revision. A proposal stored by an
+	// earlier version has none; it cannot be merged once its base is gone.
+	BaseBlobs map[string]string `json:"base_blobs,omitempty"`
 	// Revision is the collection revision a merge produced.
 	Revision string `json:"revision,omitempty"`
-	// Siblings are the conflict siblings the merge wrote, where the
-	// collection had changed the same lines during review; the next dream
-	// folds them.
+	// Siblings are the conflict siblings a merge wrote.
+	//
+	// Deprecated: always empty for merges made by this version, which needs
+	// a store with [memory.WithRejectStale] and never merges. It is kept so
+	// that proposals stored by earlier versions still decode.
 	Siblings []string `json:"siblings,omitempty"`
 	// MergeNotes are the store's remarks on the merge.
 	MergeNotes []string `json:"merge_notes,omitempty"`

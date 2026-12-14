@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +29,56 @@ type gateHeads struct {
 }
 
 var errSwap = errors.New("swap failed")
+
+// conflictHeads wraps a Heads backend. Armed with rival, a swap of the
+// state collection is first preceded by a commit of another writer to the
+// state file (every swap, or only the first one), so that the swapping
+// commit is stale.
+type conflictHeads struct {
+	memory.Heads
+	mu    sync.Mutex
+	store *memory.Store
+	every bool
+	n     int
+	busy  bool
+}
+
+func (g *conflictHeads) rival(s *memory.Store, every bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.store, g.every = s, every
+}
+
+func (g *conflictHeads) commits() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.n
+}
+
+func (g *conflictHeads) Swap(ctx context.Context, scope memory.Scope, old, next string) error {
+	g.mu.Lock()
+	hit := g.store != nil && !g.busy && scope.String() == dreamer.DefaultStateScope && (g.every || g.n == 0)
+	if hit {
+		g.busy = true
+		g.n++
+	}
+	n, s := g.n, g.store
+	g.mu.Unlock()
+	if hit {
+		state := memory.Scope{dreamer.DefaultStateScope}
+		head, err := s.Collection(state).Head(ctx)
+		if err == nil {
+			_, err = s.Commit(ctx, state, head, []memory.Change{{Op: memory.OpPut, Path: "project+demo/state.json", Data: []byte(`{"write":"rival` + strconv.Itoa(n) + `"}`)}}, memory.Meta{Author: "rival"})
+		}
+		g.mu.Lock()
+		g.busy = false
+		g.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	return g.Heads.Swap(ctx, scope, old, next)
+}
 
 func (g *gateHeads) arm(n int) {
 	g.mu.Lock()
@@ -63,7 +114,7 @@ func gatedStore(tb testing.TB, opts ...memory.Option) (*memory.Store, *gateHeads
 	tb.Helper()
 	m := memory.NewMemory()
 	g := &gateHeads{Heads: m}
-	s, err := memory.New(m, g, opts...)
+	s, err := memory.New(m, g, append([]memory.Option{memory.WithRejectStale()}, opts...)...)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -289,7 +340,7 @@ func TestProposalSize(t *testing.T) {
 	t.Run("too large for the store", func(t *testing.T) {
 		t.Parallel()
 		m := memory.NewMemory()
-		s, err := memory.New(m, m, memory.WithLimits(memory.Limits{NoteBytes: 40 << 10}))
+		s, err := memory.New(m, m, memory.WithRejectStale(), memory.WithLimits(memory.Limits{NoteBytes: 40 << 10}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -343,7 +394,7 @@ func TestWorkspaceHiddenFiles(t *testing.T) {
 	setup := func(t *testing.T, opts ...memory.Option) *memory.Store {
 		t.Helper()
 		m := memory.NewMemory()
-		s, err := memory.New(m, m, opts...)
+		s, err := memory.New(m, m, append([]memory.Option{memory.WithRejectStale()}, opts...)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -432,24 +483,98 @@ func TestAcceptRechecksGuards(t *testing.T) {
 	}
 }
 
-func TestAcceptRecordsSiblings(t *testing.T) {
+// TestAcceptStale checks the merge of an accepted proposal like a git push:
+// a note changed since the proposal's base makes Accept fail with ErrStale
+// and hands the proposal back to review, while a change to another note
+// does not matter.
+func TestAcceptStale(t *testing.T) {
 	t.Parallel()
-	s := newStore(t)
-	seed(t, s, demo, map[string]string{"a.md": note("a", "A", "alpha")})
-	d := newDreamer(t, s, dreamertest.New(dreamertest.Step{Report: dreamer.Report{Ops: []dreamer.Op{
-		{Kind: dreamer.OpUpdate, Path: "a.md", Content: note("a", "A", "dreamed")},
-	}}}))
-	p, err := d.Run(t.Context(), dreamer.Plan{Scope: demo})
+	for _, tc := range []struct {
+		name, edited string
+		stale        bool
+	}{
+		{"same note", "a.md", true},
+		{"other note", "b.md", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStore(t)
+			seed(t, s, demo, map[string]string{"a.md": note("a", "A", "alpha"), "b.md": note("b", "B", "beta")})
+			d := newDreamer(t, s, dreamertest.New(dreamertest.Step{Report: dreamer.Report{Ops: []dreamer.Op{
+				{Kind: dreamer.OpUpdate, Path: "a.md", Content: note("a", "A", "dreamed")},
+			}}}))
+			p, err := d.Run(t.Context(), dreamer.Plan{Scope: demo})
+			if err != nil {
+				t.Fatal(err)
+			}
+			head, _ := s.Collection(demo).Head(t.Context())
+			edit := []memory.Change{{Op: memory.OpPut, Path: tc.edited, Data: []byte(note(strings.TrimSuffix(tc.edited, ".md"), "X", "edited"))}}
+			if _, err := s.Commit(t.Context(), demo, head, edit, memory.Meta{Session: "agent"}); err != nil {
+				t.Fatal(err)
+			}
+			got, err := d.Accept(t.Context(), demo, p.ID, dreamer.Feedback{Text: "yes"})
+			if !tc.stale {
+				if err != nil || got.Status != dreamer.StatusMerged || len(got.Siblings) != 0 {
+					t.Fatalf("%+v %v", got, err)
+				}
+				if a, _ := read(t, s, demo, "a.md"); !strings.Contains(a, "dreamed") {
+					t.Fatalf("a.md = %q", a)
+				}
+				return
+			}
+			if !errors.Is(err, dreamer.ErrStale) || !errors.Is(err, memory.ErrConflict) {
+				t.Fatalf("accept: %v", err)
+			}
+			if a, _ := read(t, s, demo, "a.md"); strings.Contains(a, "dreamed") || !strings.Contains(a, "edited") {
+				t.Fatalf("a.md = %q", a)
+			}
+			if got, err = d.Proposal(t.Context(), demo, p.ID); err != nil || got.Status != dreamer.StatusOpen {
+				t.Fatalf("%+v %v", got, err)
+			}
+			if _, err := d.Reject(t.Context(), demo, p.ID, dreamer.Feedback{Text: "stale"}); err != nil {
+				t.Fatalf("reject: %v", err)
+			}
+		})
+	}
+}
+
+// TestStateRetriesBounded checks that a state change that keeps losing
+// fails with ErrBusy instead of looping.
+func TestStateRetriesBounded(t *testing.T) {
+	t.Parallel()
+	m := memory.NewMemory()
+	g := &conflictHeads{Heads: m}
+	s, err := memory.New(m, g, memory.WithRejectStale())
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, _ := s.Collection(demo).Head(t.Context())
-	if _, err := s.Commit(t.Context(), demo, head, []memory.Change{{Op: memory.OpPut, Path: "a.md", Data: []byte(note("a", "A", "edited"))}}, memory.Meta{Session: "agent"}); err != nil {
+	seed(t, s, demo, map[string]string{"a.md": note("a", "A", "alpha")})
+	d := newDreamer(t, s, dreamertest.New(dreamertest.Step{Report: dreamer.Report{Ops: []dreamer.Op{{Kind: dreamer.OpCreate, Path: "x.md", Content: "x\n"}}}}))
+	g.rival(s, true)
+	if _, err := d.Run(t.Context(), dreamer.Plan{Scope: demo}); !errors.Is(err, dreamer.ErrBusy) || !errors.Is(err, memory.ErrBusy) {
+		t.Fatalf("run: %v", err)
+	}
+	if n := g.commits(); n < 2 {
+		t.Fatalf("retried %d times", n)
+	}
+}
+
+// TestMergingStoreRejected checks that a store that merges state commits is
+// reported.
+func TestMergingStoreRejected(t *testing.T) {
+	t.Parallel()
+	// Another writer changes the state between this dream's read and its commit.
+	m := memory.NewMemory()
+	g := &conflictHeads{Heads: m}
+	l, err := memory.New(m, g)
+	if err != nil {
 		t.Fatal(err)
 	}
-	p, err = d.Accept(t.Context(), demo, p.ID, dreamer.Feedback{})
-	if err != nil || p.Status != dreamer.StatusMerged || len(p.Siblings) != 1 || len(p.MergeNotes) == 0 {
-		t.Fatalf("%+v %v", p, err)
+	d := newDreamer(t, l, dreamertest.New(dreamertest.Step{Report: dreamer.Report{Ops: []dreamer.Op{{Kind: dreamer.OpCreate, Path: "x.md", Content: "x\n"}}}}))
+	seed(t, l, demo, map[string]string{"a.md": note("a", "A", "alpha")})
+	g.rival(l, false)
+	if _, err := d.Run(t.Context(), dreamer.Plan{Scope: demo}); !errors.Is(err, dreamer.ErrInvalidOption) || !strings.Contains(err.Error(), "WithRejectStale") {
+		t.Fatalf("run: %v", err)
 	}
 }
 
@@ -471,5 +596,21 @@ func TestDotProposalID(t *testing.T) {
 		if _, err := d.Run(t.Context(), dreamer.Plan{Scope: demo}); !errors.Is(err, dreamer.ErrInvalidOption) {
 			t.Fatalf("id %q: %v", id, err)
 		}
+	}
+}
+
+// TestDuplicateProposalID checks that a state change whose proposal ID is
+// taken fails instead of overwriting.
+func TestDuplicateProposalID(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	seed(t, s, demo, map[string]string{"a.md": note("a", "d", "body")})
+	step := dreamertest.Step{Report: dreamer.Report{Ops: []dreamer.Op{{Kind: dreamer.OpCreate, Path: "x.md", Content: "hello\n"}}}}
+	d := newDreamer(t, s, dreamertest.New(step, step), dreamer.WithIDs(func() string { return "same" }))
+	if _, err := d.Run(t.Context(), dreamer.Plan{Scope: demo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Run(t.Context(), dreamer.Plan{Scope: demo, Supersede: true}); !errors.Is(err, dreamer.ErrInvalidOption) {
+		t.Fatalf("second run: %v", err)
 	}
 }

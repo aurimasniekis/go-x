@@ -189,7 +189,8 @@ type Plan struct {
 // one process or many, sharing a store. Every change to a collection's
 // state (a new proposal, a decision, a comment) is one commit that rewrites
 // the collection's state file; of two concurrent changes the store keeps
-// one, and the other is checked and applied again on the new state. So at
+// one, the other is rejected, reads the new state and applies again
+// (needing a store with [memory.WithRejectStale]). So at
 // most one proposal per collection is open, and exactly one of concurrent
 // Accept and Reject calls decides a proposal. A dream that finds another
 // dream finished while it ran is not stored ([ErrBusy]); within one Dreamer,
@@ -220,7 +221,8 @@ type Dreamer struct {
 	locks map[string]*sync.Mutex
 }
 
-// New returns a Dreamer over store using backend. It returns an error
+// New returns a Dreamer over store using backend. The store must be created
+// with [memory.WithRejectStale]; see the package documentation. It returns an error
 // wrapping [ErrInvalidOption] for a nil store or backend, an invalid state
 // scope, or sources with invalid or duplicate names.
 func New(store *memory.Store, backend Backend, opts ...Option) (*Dreamer, error) {
@@ -320,7 +322,18 @@ func (d *Dreamer) logInfo(ctx context.Context, msg string, args ...any) {
 // collection finished while this one ran, [ErrInvalidOption] or
 // [memory.ErrInvalidScope] for a bad plan, or the backend's, a source's or
 // the store's error; then nothing is stored and the cursors stay where they
-// were.
+// were. Two cases differ:
+//
+//   - With AutoMerge, the proposal is stored first. When the merge then fails,
+//     Run returns the open proposal together with the error: an error
+//     wrapping [ErrStale] when a note the proposal changes was changed in the
+//     meantime (reject the proposal, then dream again), or the store's error.
+//   - The store must use [memory.WithRejectStale]. A store that merges is
+//     detected only when it merges a state commit (another writer committed
+//     the same state at the same time), and after that commit landed: Run
+//     then returns [ErrInvalidOption], but the proposal is stored and the
+//     cursors have moved. Create the store with WithRejectStale before the
+//     first dream; this check is a backstop, not a way to probe a store.
 func (d *Dreamer) Run(ctx context.Context, plan Plan) (*Proposal, error) {
 	if err := d.checkScope(plan.Scope); err != nil {
 		return nil, err
@@ -390,8 +403,10 @@ func (d *Dreamer) Run(ctx context.Context, plan Plan) (*Proposal, error) {
 		e.Text = cut(e.Text, d.budget.ExcerptBytes)
 		p.Evidence = append(p.Evidence, e)
 	}
-	if len(changes(base, c.cur)) == 0 {
+	if ch := changes(base, c.cur); len(ch) == 0 {
 		p.Status = StatusNoChange
+	} else {
+		p.BaseBlobs = baseBlobs(tr, c.accepted, ch)
 	}
 	if err := d.fit(p, d.maxProposal); err != nil {
 		return nil, err

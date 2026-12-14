@@ -19,7 +19,7 @@ go get github.com/aurimasniekis/go-x/llm/dreamer@latest
 ## Usage
 
 ```go
-store, err := memory.New(blobs, heads) // the llm/memory store agents use
+store, err := memory.New(blobs, heads, memory.WithRejectStale()) // the llm/memory store agents use, in strict mode
 if err != nil {
     return err
 }
