@@ -12,10 +12,10 @@ import (
 )
 
 // hostileBodies are inputs that froze the web renderer (ADR-0082) or are known to be expensive for Markdown parsers.
-// Each must render to valid Telegram messages in roughly linear time. scale multiplies every repeat count (scale 16 is the size this test was first written with), so
-// TestHostileInputs can compare the cost of two sizes of the same input.
+// Each must render to valid Telegram messages in roughly linear time. scale multiplies every repeat count (scale 32 is
+// the size this test was first written with), so TestHostileInputs can compare the cost of two sizes of the same input.
 func hostileBodies(scale int) map[string]string {
-	n := func(x int) int { return max(x*scale/16, 1) }
+	n := func(x int) int { return max(x*scale/32, 1) }
 	lines := func(count int, f func(i int) string) string {
 		var b strings.Builder
 		for i := range n(count) {
@@ -51,7 +51,7 @@ func hostileBodies(scale int) map[string]string {
 		"many fences":               strings.Repeat("```\n", n(30000)),
 		"many code blocks":          strings.Repeat("```mermaid\ngraph TD\n```\n", n(5000)),
 		"many links":                strings.Repeat("[javascript](javascript:alert(1)) [tg](tg://x) [ok](https://example.com) ", n(3000)),
-		"many images":               strings.Repeat("![](spaceman://attachment/att_0123456789abcdefghijklmnop)", n(5000)),
+		"many images":               strings.Repeat("![](spaceman://attachment/att_0123456789abcdefghijklmnop)", n(10000)),
 		"surrogates and controls":   strings.Repeat("😀\x00\x1b\u2028\xff\xfe🇱🇹e\u0301", n(20000)),
 		"long line":                 strings.Repeat("x", n(500000)),
 		"setext headings":           strings.Repeat("a\n=\n", n(30000)),
@@ -60,14 +60,15 @@ func hostileBodies(scale int) map[string]string {
 }
 
 // The test renders every input at two sizes, hostileSmall and hostileLarge times the base size. Linear cost grows
-// by their ratio (8), n log n a little more, quadratic cost by 64. The bound is loose, and each size is measured up
-// to hostileAttempts times, keeping the best. Cost is the CPU time of the test's own OS thread (see cpuTime), not
-// wall-clock time, which under -race on a busy runner varies by far more than the bound; each size is repeated
-// until its batch is long enough to clear the CPU clock's resolution.
+// by their ratio (16), n log n a little more, quadratic cost by 256. The bound is loose: memory effects (caches, page
+// faults, race and coverage instrumentation) make the large input cost several times more per byte than the small
+// one, and each size is measured up to hostileAttempts times, keeping the best. Cost is the CPU time of the test's
+// own OS thread (see cpuTime), not wall-clock time, which under -race on a busy runner varies by far more than the
+// bound; each size is repeated until its batch is long enough to clear the CPU clock's resolution.
 const (
 	hostileSmall     = 1
-	hostileLarge     = 8
-	hostileGrowth    = 25
+	hostileLarge     = 16
+	hostileGrowth    = 60
 	hostileMinTime   = 5 * time.Millisecond  // below this a batch is noise
 	hostileBatchTime = 10 * time.Millisecond // each size is repeated until its batch takes this long
 	hostileMaxReps   = 1024                  // repeat limit, for inputs too small to be worth timing
