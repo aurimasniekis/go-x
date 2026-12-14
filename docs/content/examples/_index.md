@@ -11,4 +11,5 @@ your own project would, and CI builds and tests it. Copy one as a starting point
 
 | Example | What it shows |
 | ------- | ------------- |
+| [authwebapp](authwebapp.md) | A runnable reference web app that shows how the go-x authentication modules fit together: password sign-in, TOTP two-factor authentication with recovery codes, "Sign in with SSO" through any OpenID Connect provider, sessions, API tokens and role-based access, stored in SQLite and served with the go-x HTTP modules. |
 | [hello](hello.md) | A placeholder example that shows how example projects are laid out: one runnable program that combines the `ulid` and `logger` modules to log a line carrying a fresh ULID as its request ID. Real examples follow the same shape. |
