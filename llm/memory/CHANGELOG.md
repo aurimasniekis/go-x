@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/llm/memory/v0.1.2...llm/memory/v0.2.0) (2026-12-14)
+
+
+### Features
+
+* **llm/memory:** add WithRejectStale to reject stale writes with ErrConflict ([#376](https://github.com/aurimasniekis/go-x/issues/376)) ([76a3d5e](https://github.com/aurimasniekis/go-x/commit/76a3d5e087abaf1ac974fa18b513c7de26d118ba))
+
 ## [0.1.2](https://github.com/aurimasniekis/go-x/compare/llm/memory/v0.1.1...llm/memory/v0.1.2) (2026-12-14)
 
 
