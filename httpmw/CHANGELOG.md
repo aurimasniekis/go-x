@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/httpmw/v0.1.0...httpmw/v0.2.0) (2026-12-14)
+
+
+### Features
+
+* **httpmw:** keep sendfile, keep body-limit connection close behind wrappers, redact logged paths ([#199](https://github.com/aurimasniekis/go-x/issues/199)) ([722b6cc](https://github.com/aurimasniekis/go-x/commit/722b6cc89454f4207b4fe16900798ba32b1131a1))
+* **httpmw:** read and write progress guards against slow clients ([#251](https://github.com/aurimasniekis/go-x/issues/251)) ([97e40f5](https://github.com/aurimasniekis/go-x/commit/97e40f50a3a445847b1f11dbc1e8ca116a20daad))
+
 ## 0.1.0 (2026-12-13)
 
 
