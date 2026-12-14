@@ -646,3 +646,33 @@ func TestStreamCanceledWriteKeepsSession(t *testing.T) {
 		})
 	}
 }
+
+// Writing to a closed stream reports speech.ErrClosed, not a ctx or
+// provider error.
+func TestWriteAfterCloseIsErrClosed(t *testing.T) {
+	t.Parallel()
+	srv := serve(t, scribe(t, &recorder{}, nil))
+	rs, err := newClient(t, srv).Recognize(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rs.Close()
+	if err := rs.Write(t.Context(), silence(16000, 1600)); !errors.Is(err, speech.ErrClosed) {
+		t.Errorf("Recognize Write after Close = %v", err)
+	}
+
+	ss, err := newClient(t, serve(t, wsHandler(t, func(ctx context.Context, _ *http.Request, c *websocket.Conn) {
+		for {
+			if _, err := readMsg(ctx, c); err != nil {
+				return
+			}
+		}
+	}))).SynthesizeStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ss.Close()
+	if err := ss.Write(t.Context(), "hello"); !errors.Is(err, speech.ErrClosed) {
+		t.Errorf("SynthesizeStream Write after Close = %v", err)
+	}
+}
