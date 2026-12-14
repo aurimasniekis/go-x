@@ -141,3 +141,15 @@ such as a pending email verification: it returns only the record, stores an empt
 token can never authenticate. `Manager.FindPurpose(ctx, ownerID, purpose)` returns the newest
 active one, or `ErrNotFound`; revoke it with `Revoke` like any token. Ordinary tokens may carry a
 `Purpose` too.
+
+`FindPurpose` re-checks purpose and owner on every record the store returns, and skips records with
+a revoked ancestor or a refused owner, so a store that predates `Filter.Purpose` fails safe instead
+of returning the wrong token. `Authenticate` never looks up an empty digest, and `Issue` refuses a
+hasher that returns one.
+
+### Migrating an existing store
+
+Stores written before purpose tokens must: add a nullable `purpose` column and persist
+`Record.Purpose`; allow a NULL (or empty) digest, since secretless records have none, and keep it
+out of the unique index; return `ErrNotFound` from `ByDigest` for an empty or nil digest; and honour
+`Filter.Purpose` in `List`. `tokentest.Run` checks all of this, so it fails for an un-migrated store.

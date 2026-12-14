@@ -513,6 +513,8 @@ func (s suite[S]) secretless(t *testing.T) {
 	}
 	_, err := st.ByDigest(t.Context(), nil)
 	wantErr(t, "ByDigest(nil)", err, token.ErrNotFound)
+	_, err = st.ByDigest(t.Context(), []byte{})
+	wantErr(t, "ByDigest(empty)", err, token.ErrNotFound)
 	for _, tc := range []struct {
 		name string
 		f    token.Filter

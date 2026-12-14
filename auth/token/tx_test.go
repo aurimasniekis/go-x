@@ -3,7 +3,9 @@ package token_test
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -179,5 +181,117 @@ func TestIssueTxUnderParent(t *testing.T) {
 	}
 	if rec, err := e.store.GetTx(ctx, nil, child.ID); err != nil || rec.ParentID != parent.ID {
 		t.Errorf("GetTx = %+v, %v", rec, err)
+	}
+}
+
+// ignoreFilterStore drops Filter.Purpose, like a store written before the field existed.
+type ignoreFilterStore struct{ token.Store[testScope] }
+
+func (f ignoreFilterStore) List(ctx context.Context, fl token.Filter) ([]token.Record[testScope], error) {
+	fl.Purpose = ""
+	return f.Store.List(ctx, fl)
+}
+
+func TestFindPurposeIgnoredFilter(t *testing.T) {
+	t.Parallel()
+	st := token.NewMemoryStore[testScope]()
+	m, err := token.NewManager(testFormat, token.Store[testScope](ignoreFilterStore{st}), token.WithNeverExpires(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if _, err := m.IssuePurpose(ctx, token.IssueInput[testScope]{OwnerID: "o", Purpose: "verify", NeverExpires: true, Scope: testScope{Role: "low"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.IssuePurpose(ctx, token.IssueInput[testScope]{OwnerID: "o2", Purpose: "verify", NeverExpires: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.Issue(ctx, token.IssueInput[testScope]{OwnerID: "o", NeverExpires: true, Scope: testScope{Role: "admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.FindPurpose(ctx, "o", "verify")
+	if err != nil || got.Purpose != "verify" || got.OwnerID != "o" || got.Scope.Role != "low" {
+		t.Errorf("FindPurpose = %+v, %v", got, err)
+	}
+	if _, err := m.FindPurpose(ctx, "o", "other"); !errors.Is(err, token.ErrNotFound) {
+		t.Errorf("FindPurpose(other) = %v, want ErrNotFound", err)
+	}
+}
+
+func TestFindPurposeChecks(t *testing.T) {
+	t.Parallel()
+	var banned atomic.Bool
+	e := newEnv(t, token.WithNeverExpires(true), token.WithOwnerCheck(func(_ context.Context, o string) error {
+		if o == "banned" && banned.Load() {
+			return errTest
+		}
+		return nil
+	}))
+	ctx := t.Context()
+	_, parent := e.issue(t, token.IssueInput[testScope]{OwnerID: "o"})
+	child, err := e.m.IssuePurpose(ctx, token.IssueInput[testScope]{OwnerID: "o", Purpose: "p", ParentID: parent.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.m.FindPurpose(ctx, "o", "p"); err != nil || got.ID != child.ID {
+		t.Fatalf("FindPurpose = %+v, %v", got, err)
+	}
+	// Revoke the parent without the cascade, as a racing transaction could leave it.
+	if err := e.store.Revoke(ctx, parent.ID, e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.m.FindPurpose(ctx, "o", "p"); !errors.Is(err, token.ErrNotFound) {
+		t.Errorf("FindPurpose(revoked ancestor) = %v, want ErrNotFound", err)
+	}
+	if _, err := e.m.IssuePurpose(ctx, token.IssueInput[testScope]{OwnerID: "banned", Purpose: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	banned.Store(true)
+	if _, err := e.m.FindPurpose(ctx, "banned", "p"); !errors.Is(err, token.ErrNotFound) {
+		t.Errorf("FindPurpose(refused owner) = %v, want ErrNotFound", err)
+	}
+}
+
+// emptyHasher returns empty digests.
+type emptyHasher struct{}
+
+func (emptyHasher) Digest(string) ([]byte, error)    { return nil, nil }
+func (emptyHasher) Digests(string) ([][]byte, error) { return [][]byte{{}}, nil }
+
+// emptyKeyStore looks up the empty digest like a store keeping hex(digest) in a column.
+type emptyKeyStore struct{ token.Store[testScope] }
+
+func (s emptyKeyStore) ByDigest(ctx context.Context, d []byte) (token.Record[testScope], error) {
+	if len(d) == 0 {
+		recs, _ := s.List(ctx, token.Filter{})
+		for _, r := range recs {
+			if r.Purpose != "" {
+				return r, nil
+			}
+		}
+	}
+	return s.Store.ByDigest(ctx, d)
+}
+
+func TestEmptyDigestRefused(t *testing.T) {
+	t.Parallel()
+	st := emptyKeyStore{token.NewMemoryStore[testScope]()}
+	m, err := token.NewManager(testFormat, token.Store[testScope](st), token.WithHasher(emptyHasher{}), token.WithNeverExpires(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if _, _, err := m.Issue(ctx, token.IssueInput[testScope]{OwnerID: "o"}); err == nil {
+		t.Error("Issue with an empty digest succeeded")
+	}
+	if _, err := m.IssuePurpose(ctx, token.IssueInput[testScope]{OwnerID: "o", Purpose: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := testFormat.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Authenticate(ctx, raw, netip.Addr{}); !errors.Is(err, token.ErrInvalid) {
+		t.Errorf("Authenticate = %v, want ErrInvalid", err)
 	}
 }

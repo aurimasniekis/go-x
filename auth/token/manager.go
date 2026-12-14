@@ -182,6 +182,14 @@ func (m *Manager[S]) IssuePurposeTx(ctx context.Context, q Querier, in IssueInpu
 // FindPurpose returns the newest active token of this owner with this
 // purpose, or an error wrapping [ErrNotFound] when there is none. An
 // empty ownerID matches tokens of any owner.
+//
+// The manager re-checks purpose and owner on every listed record, so a
+// store that ignores [Filter.Purpose] cannot make it return another
+// token. Like [Manager.Authenticate] it skips records with a revoked or
+// missing ancestor and, with [WithOwnerCheck], records whose owner is
+// refused. Ordinary tokens may carry a purpose too, so the result can be a
+// bearer token. "Newest" follows the store's List order (creation time,
+// then ID); it needs sortable IDs when two tokens share a second.
 func (m *Manager[S]) FindPurpose(ctx context.Context, ownerID, purpose string) (Record[S], error) {
 	return m.findPurpose(ctx, m.plainOps(), ownerID, purpose)
 }
@@ -207,12 +215,26 @@ func (m *Manager[S]) findPurpose(ctx context.Context, o storeOps[S], ownerID, pu
 	}
 	now := m.clock()
 	for _, r := range slices.Backward(recs) {
-		if r.Active(now) {
-			return r, nil
+		if r.Purpose != purpose || (ownerID != "" && r.OwnerID != ownerID) || !r.Active(now) {
+			continue
 		}
+		if r.ParentID != "" {
+			switch err := m.ancestorsActive(ctx, o, r.ParentID); {
+			case errors.Is(err, ErrInvalidParent):
+				continue
+			case err != nil:
+				return Record[S]{}, err
+			}
+		}
+		if m.ownerCheck != nil && r.OwnerID != "" && m.ownerCheck(ctx, r.OwnerID) != nil {
+			continue
+		}
+		return r, nil
 	}
 	return Record[S]{}, fmt.Errorf("%w: purpose %q", ErrNotFound, purpose)
 }
+
+var errEmptyDigest = errors.New("hasher returned an empty digest")
 
 // storeOps is the set of store calls a manager operation makes, either
 // plain or bound to a caller's transaction.
@@ -280,6 +302,9 @@ func (m *Manager[S]) issue(ctx context.Context, o storeOps[S], in IssueInput[S],
 		}
 		if digest, err = m.hasher.Digest(raw); err != nil {
 			return "", Record[S]{}, fmt.Errorf("token: digest: %w", err)
+		}
+		if len(digest) == 0 {
+			return "", Record[S]{}, fmt.Errorf("token: digest: %w", errEmptyDigest)
 		}
 		rec.Hint = Hint(raw)
 	}
@@ -443,6 +468,9 @@ func (m *Manager[S]) Authenticate(ctx context.Context, raw string, ip netip.Addr
 		found bool
 	)
 	for _, d := range digests {
+		if len(d) == 0 {
+			continue // an empty digest would match secretless records
+		}
 		r, err := m.store.ByDigest(ctx, d)
 		if errors.Is(err, ErrNotFound) {
 			continue
