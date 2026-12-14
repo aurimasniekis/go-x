@@ -41,7 +41,8 @@ request, so the core's defaults apply. The fields that matter most:
 | `Cwd` | The working directory; default the core's, or the home directory with `On`. |
 | `On` | Run on a machine the core added; the address is then `machine/tN`. |
 | `Labels` | Free-form `key=value` pairs, for `List`, `Subscribe` and `View` filters. |
-| `Env` | Variables added to or overriding the core's environment. **Never secrets**: see below. |
+| `Env` | Variables added to or overriding the core's environment. **Never secrets**: use `SecretEnv`, see below. |
+| `SecretEnv` | Credentials for the program's environment, delivered without being stored: see below. |
 | `Size` | The initial grid; nil means the core's headless size (default 200x120). |
 | `Remove` | Remove the terminal right after its program exits. |
 | `Keep` | Recover the terminal in place with a new shell if its program is lost. |
@@ -51,11 +52,35 @@ request, so the core's defaults apply. The fields that matter most:
 
 The core **persists `RunRequest.Env` in plaintext** in its state
 directory, and shows it to anyone who can connect to the core. Do not
-pass API keys, tokens or passwords in `Env`. Write them to a file with
-mode 0600 that only the program reads (or let the program fetch them
-itself), and pass the file's path instead. `Env` can only add or
-override variables; to remove one, start the program through
+pass API keys, tokens or passwords in `Env`: use `SecretEnv`. `Env` can
+only add or override variables; to remove one, start the program through
 `env -u NAME ...`.
+
+### Secret environment: SecretEnv
+
+```go
+r, err := c.Run(ctx, core.RunRequest{
+    Argv:      []string{"deploy", "--prod"},
+    SecretEnv: map[string]string{"API_TOKEN": token},
+})
+```
+
+`Run` writes the values to a mode 0600 file in a private folder on the
+machine the terminal runs on, using `Exec` (so the values travel as
+stdin of a one-off command, not as `Run` parameters), and starts the
+program through a shell line that loads the file, deletes it and then
+`exec`s `Argv` (or runs `Line`). The terminal's recorded line names
+the file but holds no value, so the values are not in the core's state,
+in `List` and `Get` results, in events, or in this package's logs. If
+`Run` fails, the file is removed.
+
+- Names must be valid shell variable names and must not also be in
+  `Env`; `Argv` and `Line` together are `ErrInvalid`.
+- It needs a POSIX shell, `mktemp` and `rm` on the machine, and the
+  core's `Exec`.
+- A template name in `Argv` does not work: the line replaces `Argv`.
+- The program still has the values: if it prints or logs its
+  environment, they appear there. Descendants inherit them.
 
 ### Running to completion
 

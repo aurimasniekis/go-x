@@ -27,9 +27,22 @@ type RunRequest struct {
 	On string
 	// Env overrides the core's environment. The core persists it in
 	// plaintext in its state directory and shows it to anyone who can
-	// connect: never pass secrets here; put them in files only the
-	// program reads.
+	// connect: never pass secrets here; use SecretEnv.
 	Env map[string]string
+	// SecretEnv is environment for credentials, such as tokens. Run
+	// stages it in a mode 0600 file in a private folder on the machine
+	// the terminal runs on (through Exec, so the values travel as Exec
+	// input, not as Run parameters), and starts the program through a
+	// shell line that loads the file, deletes it and then runs Argv
+	// (exec'd) or Line. The terminal's recorded line names the file but
+	// holds no value, so the values are not in the core's state, in
+	// listings, in events or in this package's logs. The file is also
+	// removed when Run fails. Names must be valid shell variable names
+	// and not also in Env; setting Argv and Line together is an error.
+	// It needs a POSIX shell and mktemp on the machine, and a program
+	// that prints its environment still shows it. A template name in
+	// Argv does not work with it: the line replaces Argv.
+	SecretEnv map[string]string
 	// Labels are free-form key=value pairs.
 	Labels map[string]string
 	// Parent is the parent terminal; NoParent starts it without one even
@@ -65,7 +78,8 @@ type RunRequest struct {
 //
 // Errors: a *Error with KindInvalidParams, KindNameTaken,
 // KindSpawnFailed, KindUnavailable, KindInvalidTemplate, KindNotFound,
-// KindMachineUnknown, KindConfig or KindDenied; ErrUnsupported.
+// KindMachineUnknown, KindConfig or KindDenied; ErrUnsupported; ErrInvalid
+// for a bad SecretEnv (it also returns the errors of Exec).
 func (c *Client) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 	p := runParams{
 		Argv: req.Argv, Line: req.Line, Size: req.Size, Display: req.Display,
@@ -74,6 +88,9 @@ func (c *Client) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		Parent: req.Parent, NoParent: req.NoParent, NoNotify: req.NoNotify,
 		OutliveParent: req.OutliveParent, Remove: req.Remove, Keep: req.Keep,
 		Wait: req.Wait, Timeout: seconds(req.Timeout), Caller: c.caller,
+	}
+	if len(req.SecretEnv) > 0 {
+		return c.runWithSecrets(ctx, req, p)
 	}
 	var r RunResult
 	if err := c.do(ctx, "terminal.run", p, &r); err != nil {
