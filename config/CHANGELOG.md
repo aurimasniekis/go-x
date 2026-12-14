@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/config/v0.1.1...config/v0.2.0) (2026-12-14)
+
+
+### Features
+
+* **config:** code defaults, strict unknown-environment mode, exclude prefixes and list values ([#253](https://github.com/aurimasniekis/go-x/issues/253)) ([5f64aa0](https://github.com/aurimasniekis/go-x/commit/5f64aa0bb992a3ccd93bc0db6170ff526187e3a3))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/config/v0.1.0...config/v0.1.1) (2026-12-13)
 
 
