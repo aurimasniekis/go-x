@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/telegram/v0.1.1...telegram/v0.2.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **telegram:** `SendMessageParams.ReplyMarkup` is now the `ReplyMarkup` interface instead of `*InlineKeyboardMarkup`; assigning `&InlineKeyboardMarkup{...}` still works, code that reads the field as `*InlineKeyboardMarkup` must type-assert it.
+
+### Features
+
+* **telegram:** missing types, reply-markup interface, typed methods, forum topics and multipart uploads ([#250](https://github.com/aurimasniekis/go-x/issues/250)) ([a8ccbe1](https://github.com/aurimasniekis/go-x/commit/a8ccbe17f5fa657fe39321617186603ccd018503))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/telegram/v0.1.0...telegram/v0.1.1) (2026-12-13)
 
 
