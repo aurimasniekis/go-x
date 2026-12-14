@@ -46,7 +46,9 @@ before the Store sees the event; `Store.Append` stores what it is given.
 - **Detects** edits, deletions and reordering of stored events, and a prune
   anchor that no retained `audit.pruned` event backs (so deleting a prefix of
   history and forging an anchor is caught), by anyone who cannot also
-  recompute the whole chain.
+  recompute the whole chain. The `audit.pruned` action is reserved:
+  `Append`, `Write` and `WriteTx` refuse it (`ErrReservedAction`) so that
+  only `Prune` can record one.
 - **Does not detect** an attacker with full write access who rewrites the whole
   chain (the hash is unkeyed), or who removes the newest events. Tamper evidence
   against such an attacker needs the head exported regularly to somewhere they

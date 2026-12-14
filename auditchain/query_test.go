@@ -97,3 +97,35 @@ func TestQueryIsBounded(t *testing.T) {
 		})
 	}
 }
+
+func TestQueryLimitClamp(t *testing.T) {
+	t.Parallel()
+	s, _ := newStore(t)
+	for i := range 5 {
+		if err := s.Write(t.Context(), event(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	auditchain.SetMaxQuery(s, 3)
+	tests := []struct {
+		name  string
+		limit int
+		want  int
+	}{
+		{"unset uses the default, then the cap", 0, 3},
+		{"above the cap is lowered", 100, 3},
+		{"below the cap is kept", 2, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			recs, err := s.Query(t.Context(), auditchain.Filter{Limit: tt.limit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(recs) != tt.want {
+				t.Fatalf("got %d records, want %d", len(recs), tt.want)
+			}
+		})
+	}
+}

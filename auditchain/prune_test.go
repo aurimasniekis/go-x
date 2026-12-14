@@ -1,6 +1,7 @@
 package auditchain_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -197,5 +198,33 @@ func TestPruneOutOfOrderTimesAcrossBatches(t *testing.T) {
 	}
 	if res := verify(t, s); !res.OK || res.PrunedThrough != 11 {
 		t.Fatalf("Verify = %+v", res)
+	}
+}
+
+func TestReservedActionRefused(t *testing.T) {
+	t.Parallel()
+	s, db := newStore(t)
+	e := event(0)
+	e.Action = auditchain.ActionPruned
+	write := map[string]func() error{
+		"Write": func() error { return s.Write(t.Context(), e) },
+		"WriteTx": func() error {
+			return db.Tx(t.Context(), "test", func(tx *sqlitedb.Tx) error { return s.WriteTx(t.Context(), tx, e) })
+		},
+		"Append": func() error {
+			return db.Tx(t.Context(), "test", func(tx *sqlitedb.Tx) error { _, err := s.Append(t.Context(), tx, e); return err })
+		},
+	}
+	for name, fn := range write {
+		if err := fn(); !errors.Is(err, auditchain.ErrReservedAction) {
+			t.Errorf("%s error = %v, want ErrReservedAction", name, err)
+		}
+	}
+	recs, err := s.Query(t.Context(), auditchain.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 0 {
+		t.Fatalf("%d events stored, want none", len(recs))
 	}
 }

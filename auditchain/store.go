@@ -87,6 +87,7 @@ type Store struct {
 	ids    *ulid.Generator
 
 	pruneBatch int64
+	maxQuery   int
 }
 
 var _ audit.TxSink = (*Store)(nil)
@@ -102,7 +103,7 @@ func New(ctx context.Context, db *sqlitedb.DB, opts ...Option) (*Store, error) {
 	if db == nil {
 		return nil, fmt.Errorf("%w: nil database", ErrInvalidOption)
 	}
-	s := &Store{db: db, now: time.Now, pruneBatch: defaultPruneBatch}
+	s := &Store{db: db, now: time.Now, pruneBatch: defaultPruneBatch, maxQuery: MaxQueryLimit}
 	for _, opt := range opts {
 		if opt == nil {
 			continue
@@ -122,7 +123,7 @@ func New(ctx context.Context, db *sqlitedb.DB, opts ...Option) (*Store, error) {
 }
 
 // Write appends e in a transaction of its own ([sqlitedb.DB.Tx]) and
-// returns nil, or the error of [Store.Append]. It makes a Store an
+// returns nil, or the error of [Store.Append] (including [ErrReservedAction]). It makes a Store an
 // [audit.Sink] for events that need no caller transaction.
 func (s *Store) Write(ctx context.Context, e audit.Event) error {
 	return s.db.Tx(ctx, "auditchain.write", func(tx *sqlitedb.Tx) error {
@@ -149,8 +150,19 @@ func (s *Store) WriteTx(ctx context.Context, q audit.Querier, e audit.Event) err
 // sealer ([WithSealer]) Details are stored sealed, bound to the event's ID
 // and sequence number; a non-empty Details that is not JSON-encodable is an
 // error. It returns an error wrapping [audit.ErrInvalidEvent] when Action is
-// empty, the sealer's or the database's error otherwise.
+// empty, one wrapping [ErrReservedAction] when Action is [ActionPruned]
+// (only [Store.Prune] records that action), the sealer's or the database's
+// error otherwise.
 func (s *Store) Append(ctx context.Context, q audit.Querier, e audit.Event) (int64, error) {
+	if e.Action == ActionPruned {
+		return 0, fmt.Errorf("%w: %s is recorded only by Prune", ErrReservedAction, ActionPruned)
+	}
+	return s.append(ctx, q, e)
+}
+
+// append is [Store.Append] without the reserved-action check; Prune uses it
+// to record ActionPruned.
+func (s *Store) append(ctx context.Context, q audit.Querier, e audit.Event) (int64, error) {
 	if e.Action == "" {
 		return 0, fmt.Errorf("%w: action is required", audit.ErrInvalidEvent)
 	}
