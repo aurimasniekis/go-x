@@ -99,6 +99,9 @@
     "buildinfo": {
       "component": "buildinfo"
     },
+    "changefeed": {
+      "component": "changefeed"
+    },
     "claude/dialog": {
       "component": "claude/dialog"
     },

@@ -17,6 +17,7 @@
 /auth/token/ @aurimasniekis
 /backoff/ @aurimasniekis
 /buildinfo/ @aurimasniekis
+/changefeed/ @aurimasniekis
 /claude/dialog/ @aurimasniekis
 /claude/dist/ @aurimasniekis
 /claude/headless/ @aurimasniekis
