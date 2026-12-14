@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.2.0...auth/token/v0.3.0) (2026-12-14)
+
+
+### Features
+
+* **auth/token:** transactional issue and revoke, and purpose tokens ([#292](https://github.com/aurimasniekis/go-x/issues/292)) ([3936658](https://github.com/aurimasniekis/go-x/commit/393665864b1f48f5b195c47792ed9335e4924f60))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.1.0...auth/token/v0.2.0) (2026-12-13)
 
 
