@@ -96,7 +96,9 @@ func (g *Git) Count(ctx context.Context, dir, a, b string) (int, error) {
 // Bundle packs the commits of ref that are not in base (an empty base packs
 // all of them) and returns the bundle's bytes. A maxBytes above zero limits
 // the size: a bigger bundle is [ErrTooLarge]. The bundle goes through a
-// temporary file in the system's temporary folder, which is removed again.
+// temporary file in the system's temporary folder, which is removed again;
+// git writes the whole bundle there before the size is checked, so maxBytes
+// bounds the memory used but not the disk space or time git needs.
 func (g *Git) Bundle(ctx context.Context, dir, base, ref string, maxBytes int64) ([]byte, error) {
 	if err := revArgs(dir, ref); err != nil {
 		return nil, err
@@ -135,11 +137,17 @@ func (g *Git) Bundle(ctx context.Context, dir, base, ref string, maxBytes int64)
 // Unbundle verifies a bundle against the repository, fetches its ref into
 // the reference target (forced) and returns the commit that target now names.
 // A bundle whose base commits the repository lacks is [ErrMissingBase]; an
-// invalid bundle is an [*Error]. The bundle goes through a temporary file in
+// invalid bundle is an [*Error]. ref and target must be plain names without
+// glob, range or revision syntax ("*", ":", "^", "~", "?", "[", "\\", "..",
+// "@{"), and target a full "refs/..." name, otherwise [ErrInvalidArgument].
+// The bundle goes through a temporary file in
 // the system's temporary folder, which is removed again.
 func (g *Git) Unbundle(ctx context.Context, dir string, bundle []byte, ref, target string) (string, error) {
 	if err := revArgs(dir, ref, target); err != nil {
 		return "", err
+	}
+	if !plainRef(ref) || !strings.HasPrefix(target, "refs/") || !plainRef(target) {
+		return "", fmt.Errorf("%w: ref must be a plain name and target a full refs/ name", ErrInvalidArgument)
 	}
 	f, err := os.CreateTemp("", "gitexec-*.bundle")
 	if err != nil {

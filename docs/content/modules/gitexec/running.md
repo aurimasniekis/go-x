@@ -73,8 +73,9 @@ are not judged: a Git ignores the last two.
 
 ## Stopping git
 
-When the context ends, git gets SIGTERM, so it can remove `index.lock`; after
-the kill delay (`WithKillDelay`, default 5s) it is killed. The delay also
+When the context ends, git's process group gets SIGTERM, so git can remove
+`index.lock`; after the kill delay (`WithKillDelay`, default 5s) the whole
+group, git's children included (ssh, filters, remote helpers), is killed. The delay also
 bounds how long a grandchild holding the output pipes can block the call. The
 guard's own git calls have a separate bound (`WithGuardTimeout`, default 30s),
 because a FIFO named by an include would block git for ever.

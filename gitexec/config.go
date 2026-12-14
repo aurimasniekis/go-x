@@ -42,7 +42,8 @@ var unsafeConfig = regexp.MustCompile(`^(filter\..+\.(clean|smudge|process)|merg
 	`credential\..*|uploadpack\.packobjectshook|gc\..*hook|remote\..+\.(uploadpack|receivepack|vcs)|gpg\..*program|protocol\..*allow|` +
 	`url\..+\.(insteadof|pushinsteadof)|ssh\.variant|` +
 	`hook\..+|trailer\..+\.(cmd|command)|interactive\.difffilter|(difftool|mergetool)\..+\.(cmd|path)|` +
-	`(browser|man)\..+\.(cmd|path)|web\.browser|gpg\.ssh\.defaultkeycommand)$`)
+	`(browser|man)\..+\.(cmd|path)|web\.browser|gpg\.ssh\.defaultkeycommand|` +
+	`tar\..+\.command|imap\.tunnel|sendemail\..*(cmd|smtpserver)|guitool\..+\.cmd|instaweb\.httpd)$`)
 
 // Keys that are unsafe by value only.
 var (

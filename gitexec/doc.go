@@ -21,7 +21,9 @@
 //     protection that does not depend on it.
 //
 // A git that outlives its context gets SIGTERM, so it can remove its lock
-// files, and is killed after the kill delay ([WithKillDelay]).
+// files, and is killed after the kill delay ([WithKillDelay]). Git runs in
+// its own process group and the whole group is signaled, so its children
+// (ssh, filters, remote helpers) do not outlive the call.
 // [Git.ClearStaleIndexLock] removes the index.lock of one that was killed
 // anyway.
 //

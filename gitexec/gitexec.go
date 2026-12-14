@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -26,6 +27,9 @@ var (
 	// an empty directory, an empty or option-like subcommand, an option-like
 	// reference, a NUL byte or an invalid branch name.
 	ErrInvalidArgument = errors.New("gitexec: invalid argument")
+	// ErrClosed is returned by calls on a [Git] whose private home was removed
+	// by [Git.Close].
+	ErrClosed = errors.New("gitexec: closed")
 )
 
 // Defaults of the options of [New].
@@ -91,7 +95,9 @@ func forbiddenEnv() []string {
 // a program ([Git.CheckConfig]). That makes it safe to run in repositories
 // that an untrusted agent can write to, .git included. A git that outlives
 // its context is stopped with SIGTERM first, so it can remove its lock files,
-// and killed after the kill delay.
+// and killed after the kill delay. Git runs in its own process group and the
+// signals go to the whole group, so its children (ssh, filters, remote
+// helpers) are stopped with it.
 //
 // The checks run before git starts. An agent that keeps writing the
 // repository while git runs can still change files after they were checked;
@@ -101,14 +107,15 @@ func forbiddenEnv() []string {
 // HOME and XDG_CONFIG_HOME point at an empty private directory (created by
 // [New] unless [WithHome] names one), never at the repository: files planted
 // in a checkout (.gitconfig, .ssh, .netrc) are not read by git, ssh or
-// credential tools. Call [Git.Close] to remove that directory.
+// credential tools. Call [Git.Close] to remove that directory; calls after it
+// return [ErrClosed].
 //
 // The guard of repository configuration is a denylist of keys that run
 // programs: it is defense in depth. The protection that does not depend on
 // knowing every key is the set of forced -c options and the scrubbed
 // environment.
 //
-// A Git is immutable after [New] and safe for concurrent use. The zero value
+// A Git is immutable after [New] (but for Close) and safe for concurrent use. The zero value
 // is not usable: create it with [New].
 type Git struct {
 	bin            string
@@ -121,6 +128,7 @@ type Git struct {
 	refuseGitlinks bool
 	home           string // HOME and XDG_CONFIG_HOME of every call
 	ownsHome       bool   // home was created by New and is removed by Close
+	closed         atomic.Bool
 }
 
 // Option configures [New].
@@ -187,7 +195,8 @@ func WithHome(dir string) Option {
 
 // WithEnv adds environment variables ("KEY=value") to every call, for example
 // SSH_AUTH_SOCK or GIT_SSH_COMMAND. They are chosen by the program, never by
-// untrusted data, and win over the defaults. Variables that would
+// untrusted data, and win over the defaults. HOME and XDG_CONFIG_HOME (use
+// [WithHome]) and PATH are refused too. Variables that would
 // redirect git to another repository or index, inject configuration or move
 // its programs (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY,
 // GIT_CONFIG_*, GIT_EXEC_PATH and similar) are refused, as is anything that
@@ -197,7 +206,7 @@ func WithEnv(kv ...string) Option {
 		for _, e := range kv {
 			k, _, ok := strings.Cut(e, "=")
 			up := strings.ToUpper(k)
-			if !ok || k == "" || strings.ContainsAny(e, "\x00") ||
+			if !ok || k == "" || strings.ContainsAny(e, "\x00") || up == "HOME" || up == "XDG_CONFIG_HOME" || up == "PATH" ||
 				slices.Contains(forbiddenEnv(), up) || strings.HasPrefix(up, "GIT_CONFIG") {
 				return fmt.Errorf("%w: environment entry for %q is not allowed", ErrInvalidOption, k)
 			}
@@ -274,13 +283,13 @@ func New(bin string, opts ...Option) (*Git, error) {
 
 // Close removes the private home directory that [New] created. It is a no-op
 // with [WithHome]. It does not stop running calls; call it when none is in
-// flight. It is safe to call more than once. It does local file I/O only,
+// flight. It is safe to call more than once and from several goroutines; a
+// call that starts after it returns [ErrClosed]. It does local file I/O only,
 // which is why it takes no context.
 func (g *Git) Close() error {
-	if !g.ownsHome {
+	if !g.ownsHome || !g.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	g.ownsHome = false
 	if err := os.RemoveAll(g.home); err != nil {
 		return fmt.Errorf("gitexec: %w", err)
 	}
@@ -324,7 +333,9 @@ func (e *Error) Unwrap() error { return e.Err }
 // Inside an existing repository the repository's configuration is checked
 // first and git is not run when it would execute a configured program: Run
 // then returns an error matching [ErrUnsafeConfig]. The subcommands init,
-// clone, config and version skip that check.
+// clone, config and version skip that check; config is bounded by the guard
+// timeout ([WithGuardTimeout]) because an include in the configuration can
+// block git.
 //
 // A failing git returns an [*Error]; the output read so far is returned too.
 // Run is safe for concurrent use; git calls in one repository still contend
@@ -337,6 +348,11 @@ func (g *Git) Run(ctx context.Context, dir string, args ...string) ([]byte, erro
 func (g *Git) RunInput(ctx context.Context, dir string, stdin []byte, args ...string) ([]byte, error) {
 	if err := checkArgs(dir, args); err != nil {
 		return nil, err
+	}
+	if args[0] == "config" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, g.guardTimeout)
+		defer cancel()
 	}
 	if guarded(args[0]) {
 		if err := g.guard(ctx, dir, args[0]); err != nil {
@@ -412,6 +428,9 @@ type execOpts struct {
 
 // exec runs git without any guard check.
 func (g *Git) exec(ctx context.Context, dir string, o execOpts, args ...string) ([]byte, error) {
+	if g.closed.Load() {
+		return nil, ErrClosed
+	}
 	full := make([]string, 0, 2*(len(safeOpts())+len(o.opts))+len(args))
 	for _, c := range append(safeOpts(), o.opts...) {
 		full = append(full, "-c", c)
@@ -422,14 +441,22 @@ func (g *Git) exec(ctx context.Context, dir string, o execOpts, args ...string) 
 	cmd.Env = g.environ(dir, o.env)
 	// SIGTERM first so git removes its lock files; a grandchild holding the
 	// pipes open must not block Wait for ever.
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	// Own process group: signals reach git's children too.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = g.killDelay
 	if o.stdin != nil {
 		cmd.Stdin = bytes.NewReader(o.stdin)
 	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		// Git has exited or was killed after the delay; whatever of its group
+		// ignored SIGTERM goes now.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	if err != nil {
 		return out.Bytes(), g.newError(ctx, args[0], err, errb.String())
 	}
 	return out.Bytes(), nil
@@ -444,7 +471,7 @@ func (g *Git) environ(dir string, extra []string) []string {
 		ceiling = "GIT_CEILING_DIRECTORIES=" + filepath.Dir(abs)
 	}
 	env := []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + g.home, "XDG_CONFIG_HOME=" + g.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"PATH=" + safePath(os.Getenv("PATH")), "HOME=" + g.home, "XDG_CONFIG_HOME=" + g.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "GIT_EDITOR=:", "GIT_PAGER=cat",
 	}
 	if ceiling != "" {
@@ -455,6 +482,19 @@ func (g *Git) environ(dir string, extra []string) []string {
 	}
 	env = append(env, g.env...)
 	return append(env, extra...)
+}
+
+// safePath drops the empty and relative entries of a PATH: git's own lookup
+// (ssh, gpg, remote helpers) treats them as the current directory, which is
+// the untrusted repository.
+func safePath(p string) string {
+	var keep []string
+	for e := range strings.SplitSeq(p, string(os.PathListSeparator)) {
+		if filepath.IsAbs(e) {
+			keep = append(keep, e)
+		}
+	}
+	return strings.Join(keep, string(os.PathListSeparator))
 }
 
 func (g *Git) newError(ctx context.Context, op string, err error, stderr string) *Error {

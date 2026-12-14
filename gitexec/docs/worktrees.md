@@ -60,7 +60,10 @@ commit, err := g.Unbundle(ctx, dstDir, bundle, "HEAD", "refs/heads/imported")
 
 An empty base bundles every commit of the ref. `Unbundle` verifies the bundle,
 fetches it into the target reference (forced, no tags) and returns the commit.
-References are checked: option-like or empty names are `ErrInvalidArgument`.
+References are checked: option-like or empty names, glob, range and revision
+syntax (`*`, `:`, `^`, `~`, `..`, `@{`) and a target that is not a full `refs/...`
+name are `ErrInvalidArgument`. The size limit is checked after git wrote the
+bundle to a temporary file: it bounds memory, not disk space or time.
 
 ## Stale index.lock
 

@@ -55,6 +55,13 @@ func TestCheckConfig(t *testing.T) {
 		{"uploadpack", "remote.o.uploadpack", "/bin/true", "remote.o.uploadpack"},
 		{"gpg program", "gpg.program", "/bin/true", "gpg.program"},
 		{"mergetool cmd", "mergetool.x.cmd", "/bin/true", "mergetool.x.cmd"},
+		{"tar command", "tar.tgz.command", "touch x; cat", "tar.tgz.command"},
+		{"imap tunnel", "imap.tunnel", "/bin/true", "imap.tunnel"},
+		{"sendemail sendmailcmd", "sendemail.sendmailCmd", "/bin/true", "sendemail.sendmailcmd"},
+		{"sendemail per-identity tocmd", "sendemail.x.toCmd", "/bin/true", "sendemail.x.tocmd"},
+		{"sendemail smtpserver program", "sendemail.smtpServer", "/bin/true", "sendemail.smtpserver"},
+		{"guitool cmd", "guitool.x.cmd", "/bin/true", "guitool.x.cmd"},
+		{"instaweb httpd", "instaweb.httpd", "/bin/true", "instaweb.httpd"},
 		{"user name is harmless", "user.name", "Someone", ""},
 		{"core.bare is harmless", "core.bare", "false", ""},
 	}

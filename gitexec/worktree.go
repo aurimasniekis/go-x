@@ -36,6 +36,9 @@ const (
 	RefuseUnpushed RefusalCode = "unpushed"
 	// RefuseGit is a git failure, so the state of the worktree is not known.
 	RefuseGit RefusalCode = "git_error"
+	// RefuseUnsafeConfig is a repository whose configuration would run a
+	// program; the error wraps the [*UnsafeConfigError].
+	RefuseUnsafeConfig RefusalCode = "unsafe_config"
 )
 
 // RefusalError is why [Git.WorktreeRemove] left a worktree in place. The
@@ -45,10 +48,25 @@ type RefusalError struct {
 	Code RefusalCode
 	// Reason is a sentence for people.
 	Reason string
+	// Err is the underlying error, if any (an [*UnsafeConfigError] or an
+	// [*Error]).
+	Err error
 }
 
 // Error returns "worktree not removed: <reason>".
 func (e *RefusalError) Error() string { return "worktree not removed: " + e.Reason }
+
+// Unwrap returns the underlying error, so errors.Is(err, ErrUnsafeConfig)
+// works on a refusal.
+func (e *RefusalError) Unwrap() error { return e.Err }
+
+// refuseConfig turns a CheckConfig failure into a refusal.
+func refuseConfig(err error) error {
+	if errors.Is(err, ErrUnsafeConfig) {
+		return &RefusalError{Code: RefuseUnsafeConfig, Reason: err.Error(), Err: err}
+	}
+	return &RefusalError{Code: RefuseGit, Reason: "git config: " + clipMiddle(err.Error(), 300), Err: err}
+}
 
 func refuse(code RefusalCode, format string, args ...any) error {
 	return &RefusalError{Code: code, Reason: fmt.Sprintf(format, args...)}
@@ -186,7 +204,9 @@ func strictOpts() []string {
 //
 // If the removal succeeded but the prune failed, the returned error wraps
 // the [*Error] of the prune and the worktree is gone. Other git failures are
-// refusals with [RefuseGit].
+// refusals with [RefuseGit]; a repository or worktree configuration that
+// would run a program is a refusal with [RefuseUnsafeConfig] (its Unwrap
+// matches [ErrUnsafeConfig]).
 func (g *Git) WorktreeRemove(ctx context.Context, repo, path string, opts ...RemoveOption) error {
 	var rc removeConfig
 	for _, o := range opts {
@@ -206,7 +226,9 @@ func (g *Git) WorktreeRemove(ctx context.Context, repo, path string, opts ...Rem
 		return refuse(RefuseOutside, "%s does not resolve", filepath.Base(path))
 	}
 	list, err := g.listWorktrees(ctx, repo)
-	if err != nil {
+	if errors.Is(err, ErrUnsafeConfig) {
+		return refuseConfig(err)
+	} else if err != nil {
 		return refuse(RefuseGit, "git worktree list: %s", clipMiddle(err.Error(), 300))
 	}
 	var found *worktreeEntry
@@ -225,7 +247,7 @@ func (g *Git) WorktreeRemove(ctx context.Context, repo, path string, opts ...Rem
 	// The worktree's own configuration is checked once; the commands below
 	// run without the per-call guard.
 	if err := g.CheckConfig(ctx, realDir); err != nil {
-		return err
+		return refuseConfig(err)
 	}
 	if err := g.cleanTree(ctx, realDir); err != nil {
 		return err
@@ -273,7 +295,7 @@ func (g *Git) checkReachable(ctx context.Context, repo, head string, tips []stri
 		}
 	}
 	if err := g.CheckConfig(ctx, repo); err != nil {
-		return err
+		return refuseConfig(err)
 	}
 	common, err := g.strict(ctx, repo, nil, "rev-parse", "--git-common-dir")
 	if common = strings.TrimSpace(common); err != nil || common == "" {

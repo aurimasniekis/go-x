@@ -39,8 +39,10 @@ What every call does:
 - forces `core.hooksPath=/dev/null`, `core.fsmonitor=false`, no submodule
   recursion and no `ext::` transport;
 - refuses repositories whose configuration would run a program;
-- stops a git that outlives its context with SIGTERM, then SIGKILL after the
-  kill delay.
+- stops a git that outlives its context, and its children (one process
+  group), with SIGTERM, then SIGKILL after the kill delay;
+- drops empty and relative `PATH` entries, so git never runs a program from
+  the repository.
 
 The configuration guard is a denylist of known keys and therefore defence in
 depth; the forced options and the environment carry the protection.

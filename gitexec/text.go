@@ -7,8 +7,9 @@ import (
 )
 
 // credInURL matches the user information of a URL inside free text
-// (scheme://user:password@host).
-var credInURL = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@`)
+// (scheme://user:password@host). It is greedy up to the last "@" before the
+// next "/" or white space, so a password that contains "@" is removed whole.
+var credInURL = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s]+@`)
 
 // urlQuery matches a URL's query string or fragment (signed links,
 // access_token) inside free text.

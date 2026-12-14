@@ -14,6 +14,7 @@ import (
 	"github.com/aurimasniekis/go-x/redact"
 )
 
+// TestNew uses "sh" as a stand-in binary so it runs without git installed.
 func TestNew(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -31,6 +32,9 @@ func TestNew(t *testing.T) {
 		{"nil redactor", "sh", []gitexec.Option{gitexec.WithRedactor(nil)}, gitexec.ErrInvalidOption},
 		{"relative home", "sh", []gitexec.Option{gitexec.WithHome("rel")}, gitexec.ErrInvalidOption},
 		{"env without equals", "sh", []gitexec.Option{gitexec.WithEnv("FOO")}, gitexec.ErrInvalidOption},
+		{"env HOME", "sh", []gitexec.Option{gitexec.WithEnv("HOME=/x")}, gitexec.ErrInvalidOption},
+		{"env lower-case xdg_config_home", "sh", []gitexec.Option{gitexec.WithEnv("xdg_config_home=/x")}, gitexec.ErrInvalidOption},
+		{"env PATH", "sh", []gitexec.Option{gitexec.WithEnv("PATH=/x")}, gitexec.ErrInvalidOption},
 		{"env GIT_DIR", "sh", []gitexec.Option{gitexec.WithEnv("GIT_DIR=/x")}, gitexec.ErrInvalidOption},
 		{"env lower-case git_work_tree", "sh", []gitexec.Option{gitexec.WithEnv("git_work_tree=/x")}, gitexec.ErrInvalidOption},
 		{"env GIT_CONFIG_COUNT", "sh", []gitexec.Option{gitexec.WithEnv("GIT_CONFIG_COUNT=1")}, gitexec.ErrInvalidOption},

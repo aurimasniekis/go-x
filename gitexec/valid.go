@@ -52,6 +52,12 @@ func validRev(s string) bool {
 	return s != "" && s[0] != '-' && strings.IndexFunc(s, func(r rune) bool { return r <= ' ' || r == 0x7f }) < 0
 }
 
+// plainRef reports whether s is free of the characters that turn a name into
+// a refspec pattern, range or revision expression.
+func plainRef(s string) bool {
+	return !strings.ContainsAny(s, "*:^~?[\\") && !strings.Contains(s, "..") && !strings.Contains(s, "@{") && !strings.HasSuffix(s, "/")
+}
+
 // isObjectID reports whether s is a full SHA-1 or SHA-256 object name.
 func isObjectID(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
