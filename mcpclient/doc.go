@@ -11,6 +11,8 @@
 //     injection and a response body cap.
 //   - [Pool.Tools] lists a server's tools, [Pool.Call] calls one, and
 //     [Pool.CloseWhere] and [Pool.Close] end sessions.
+//   - [Pool.Serve] re-serves an allowlisted subset of a server as an
+//     [mcp.Server], for agents that must not hold the credentials.
 //   - [Namespace] and [SplitName] build and split "slug__tool" names, the
 //     form in which an agent sees tools of several servers at once.
 //
