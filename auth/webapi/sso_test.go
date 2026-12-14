@@ -19,11 +19,20 @@ type ssoEnv struct {
 	idp *oidctest.IDP
 }
 
+func newIDP(t *testing.T) *oidctest.IDP { t.Helper(); return oidctest.New(t) }
+
 func newSSOEnv(t *testing.T, jit *oidc.JITRules) *ssoEnv {
 	t.Helper()
-	idp := oidctest.New(t)
+	return newSSOEnvWith(t, newIDP(t), jit, nil)
+}
+
+func newSSOEnvWith(t *testing.T, idp *oidctest.IDP, jit *oidc.JITRules, tweak func(*env)) *ssoEnv {
+	t.Helper()
 	se := &ssoEnv{idp: idp}
 	se.env = newEnv(t, func(e *env, o *[]webapi.Option) {
+		if tweak != nil {
+			tweak(e)
+		}
 		client := oidc.NewClient(oidc.NewMemoryStore(),
 			oidc.WithRedirectURI("http://"+e.srv.Listener.Addr().String()+"/auth/sso/idp/callback"),
 			oidc.WithNetPolicy(idp.NetPolicy()))

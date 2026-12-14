@@ -1,6 +1,7 @@
 package webapi_test
 
 import (
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -282,6 +283,11 @@ func TestCustomPrefixAndCookie(t *testing.T) {
 
 func TestUserNeverPrintsCredentials(t *testing.T) {
 	t.Parallel()
+	var logged strings.Builder
+	slog.New(slog.NewTextHandler(&logged, nil)).Info("user", "user", webapi.User{ID: "u1", Username: "alice", PasswordHash: "$argon2id$secret-hash"})
+	if strings.Contains(logged.String(), "secret") || !strings.Contains(logged.String(), "alice") {
+		t.Errorf("User logs as %q", logged.String())
+	}
 	u := webapi.User{ID: "u1", Username: "alice", PasswordHash: "$argon2id$secret-hash", TOTPSecret: []byte("topsecret")}
 	for _, got := range []string{sprint("%v", u), sprint("%+v", u), sprint("%#v", u)} {
 		if strings.Contains(got, "secret") || !strings.Contains(got, "alice") {

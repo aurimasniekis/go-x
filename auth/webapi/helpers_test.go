@@ -101,6 +101,9 @@ type env struct {
 	hasher   *password.Hasher
 	skew     atomic.Int64
 	secret   []byte
+	// wrapUsers, set by the mutate function of newEnv, replaces the store
+	// the API sees (to inject failures).
+	wrapUsers func(webapi.UserStore) webapi.UserStore
 }
 
 func (e *env) now() time.Time {
@@ -149,8 +152,12 @@ func newEnv(t *testing.T, mutate func(*env, *[]webapi.Option)) *env {
 	if mutate != nil {
 		mutate(e, &opts)
 	}
+	var users webapi.UserStore = e.users
+	if e.wrapUsers != nil {
+		users = e.wrapUsers(users)
+	}
 	e.api, err = webapi.New(webapi.Config{
-		PublicURL: pub, Users: e.users, Sessions: e.sessions, RBAC: e.rbac, Domain: "app",
+		PublicURL: pub, Users: users, Sessions: e.sessions, RBAC: e.rbac, Domain: "app",
 		RecoveryKey: e.secret, Hasher: e.hasher, Tokens: e.tokens,
 	}, opts...)
 	if err != nil {
