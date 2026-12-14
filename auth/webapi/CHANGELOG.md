@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.2.0...auth/webapi/v0.2.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **auth/webapi:** send each SSO provider its own redirect URI ([#380](https://github.com/aurimasniekis/go-x/issues/380)) ([981f7f2](https://github.com/aurimasniekis/go-x/commit/981f7f2fa5f339c57fdf724cb70beda21ae4ad7f))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.1.0...auth/webapi/v0.2.0) (2026-12-14)
 
 
