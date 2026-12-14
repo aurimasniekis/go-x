@@ -78,10 +78,6 @@ Today is 2026-12-14.
 <notes>
 </notes>
 
-<open-conflicts>
-- memory:release~s2.md conflicts with memory:release.md (written by revision:abc123)
-</open-conflicts>
-
 <expired-notes>
 - memory:old.md
 </expired-notes>

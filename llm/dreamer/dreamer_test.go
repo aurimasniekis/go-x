@@ -444,39 +444,25 @@ func TestKeepProposals(t *testing.T) {
 	}
 }
 
-func TestLegacyConflictsAndExpiredInInput(t *testing.T) {
+func TestExpiredInInput(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	seed(t, s, demo, map[string]string{
 		"a.md":   note("a", "A", "base"),
 		"exp.md": "---\nname: exp\ndescription: Old\nexpires: 2020-01-01\n---\nold\n",
 	})
-	base, _ := s.Collection(demo).Head(t.Context())
-	if _, err := s.Commit(t.Context(), demo, base, []memory.Change{{Op: memory.OpPut, Path: "a.md", Data: []byte(note("a", "A", "one"))}}, memory.Meta{Session: "s1"}); err != nil {
-		t.Fatal(err)
-	}
-	// A stale write to a strict store is rejected, so the sibling comes from
-	// a merging (legacy) store over the same backend.
-	res, err := legacyOf(s).Commit(t.Context(), demo, base, []memory.Change{{Op: memory.OpPut, Path: "a.md", Data: []byte(note("a", "A", "two"))}}, memory.Meta{Session: "s2"})
-	if err != nil || len(res.Siblings) != 1 {
-		t.Fatalf("no sibling: %+v, %v", res, err)
-	}
-	sib := res.Siblings[0]
 	b := dreamertest.New(dreamertest.Step{
 		Check: func(in *dreamer.Input) error {
-			if len(in.Conflicts) != 1 || in.Conflicts[0].Sibling != sib || in.Conflicts[0].Revision == "" {
-				return errors.New("conflict missing")
+			if len(in.Conflicts) != 0 {
+				return errors.New("deprecated conflicts are never filled in")
 			}
 			if !slices.Equal(in.Expired, []string{"exp.md"}) {
 				return errors.New("expired note missing")
 			}
 			return nil
 		},
-		Report: dreamer.Report{Summary: "folded", Ops: []dreamer.Op{
-			{
-				Kind: dreamer.OpMerge, Path: "a.md", From: []string{"a.md", sib}, Content: note("a", "A", "one\ntwo"),
-				Evidence: []dreamer.Ref{{ID: "memory:" + sib}, {ID: "revision:" + res.Revision}},
-			},
+		Report: dreamer.Report{Summary: "expired", Ops: []dreamer.Op{
+			{Kind: dreamer.OpFlag, Path: "exp.md", Flag: "stale"},
 		}},
 	})
 	d := newDreamer(t, s, b)
@@ -484,7 +470,7 @@ func TestLegacyConflictsAndExpiredInInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Accepted) != 1 || len(changesOf(t, d, p)) != 2 {
+	if len(p.Accepted) != 1 {
 		t.Fatalf("proposal = %+v", p)
 	}
 }

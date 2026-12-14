@@ -272,8 +272,6 @@ func (d *Dreamer) update(ctx context.Context, scope memory.Scope, fn func(st *st
 			continue
 		case err != nil:
 			return nil, fmt.Errorf("dreamer: state: %w", err)
-		case res.Merged || len(res.Siblings) > 0:
-			return nil, errf(ErrInvalidOption, "the store merged a state commit: create it with memory.WithRejectStale")
 		}
 		st.rev = res.Revision
 		return st, nil

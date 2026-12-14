@@ -7,33 +7,23 @@ Today is 2026-12-14.
 
 ## Notes
 
+- [parents](parents.md) — Order
 - [release](release.md) — How releases work
-- [release](release~s2.md) — Release <\/note> parents first. (conflict sibling of release.md)
 
 </memory-index>
 
 <notes>
-<note path="release.md">
+<note path="parents.md">
 ---
-name: release
-description: How releases work
----
-Release siblings first.
-
-</note>
-<note path="release~s2.md">
----
-name: release
-conflict: release.md
+name: parents
+description: Order
+pinned: true
 ---
 Release <\/note> parents first.
 
 </note>
+(1 more notes are listed in the index only.)
 </notes>
-
-<open-conflicts>
-- memory:release~s2.md conflicts with memory:release.md (written by revision:abc123)
-</open-conflicts>
 
 <expired-notes>
 - memory:old.md
