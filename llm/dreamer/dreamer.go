@@ -328,12 +328,7 @@ func (d *Dreamer) logInfo(ctx context.Context, msg string, args ...any) {
 //     Run returns the open proposal together with the error: an error
 //     wrapping [ErrStale] when a note the proposal changes was changed in the
 //     meantime (reject the proposal, then dream again), or the store's error.
-//   - The store must use [memory.WithRejectStale]. A store that merges is
-//     detected only when it merges a state commit (another writer committed
-//     the same state at the same time), and after that commit landed: Run
-//     then returns [ErrInvalidOption], but the proposal is stored and the
-//     cursors have moved. Create the store with WithRejectStale before the
-//     first dream; this check is a backstop, not a way to probe a store.
+//   - The store must use [memory.WithRejectStale]; Run does not check it.
 func (d *Dreamer) Run(ctx context.Context, plan Plan) (*Proposal, error) {
 	if err := d.checkScope(plan.Scope); err != nil {
 		return nil, err
@@ -515,14 +510,6 @@ func (d *Dreamer) input(ctx context.Context, scope memory.Scope, rev string, bas
 	in.Problems = ix.Problems
 	for i := range ix.Notes {
 		n := &ix.Notes[i]
-		if n.Conflict != "" {
-			c := Conflict{Sibling: n.Path, Of: n.Conflict}
-			if log, err := d.store.Collection(scope).Log(ctx, n.Path, 1); err == nil && len(log) > 0 {
-				c.Revision = log[0].Hash
-				refs[RefRevision+c.Revision] = ""
-			}
-			in.Conflicts = append(in.Conflicts, c)
-		}
 		if !n.Expires.IsZero() && n.Expires.Before(now) {
 			in.Expired = append(in.Expired, n.Path)
 		}
