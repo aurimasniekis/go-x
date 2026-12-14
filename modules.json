@@ -21,6 +21,14 @@
       "description": "Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite."
     },
     {
+      "name": "auditchain",
+      "tier": "feature",
+      "description": "Tamper-evident audit log store on SQLite: audit events appended in the caller's transaction to a SHA-256 hash chain, details sealed by keyring, Verify and pruning with an anchor.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "auth/oauth",
       "tier": "foundation",
       "description": "OAuth 2.1 authorization server for MCP clients: authorization code with PKCE, dynamic registration, client ID metadata documents, rotating refresh tokens, revocation and RFC 8414 and 9728 metadata."
@@ -64,6 +72,14 @@
       "name": "buildinfo",
       "tier": "foundation",
       "description": "Report a binary's name, version, commit, build date, Go version and platform from values main passes in, with the Go build info as fallback."
+    },
+    {
+      "name": "changefeed",
+      "tier": "feature",
+      "description": "Durable ordered change log written in the caller's SQL transaction, with a post-commit wake and a gap-aware Server-Sent Events watch endpoint.",
+      "allow": [
+        "sqlitedb"
+      ]
     },
     {
       "name": "claude/dialog",
@@ -247,6 +263,11 @@
       "description": "SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies."
     },
     {
+      "name": "objstore",
+      "tier": "foundation",
+      "description": "Blob store interface with local-disk and S3 backends: checksum-verified puts, seekable objects, copy and migrate between backends, and content-addressed storage with deduplication and GC."
+    },
+    {
       "name": "pubsub",
       "tier": "foundation",
       "description": "In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking."
@@ -262,6 +283,11 @@
       "description": "Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text."
     },
     {
+      "name": "s3",
+      "tier": "foundation",
+      "description": "S3-compatible object client (AWS S3, R2, MinIO) on the standard library: SigV4, path-style and virtual-hosted URLs, streaming put and get, ranges, paginated listing, no redirects and private-network refusal."
+    },
+    {
       "name": "spa",
       "tier": "foundation",
       "description": "Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces."
@@ -270,6 +296,14 @@
       "name": "sqlitedb",
       "tier": "feature",
       "description": "Open SQLite the same way everywhere: WAL, pragmas, a single writer and a read-only pool, busy-retrying transactions, snapshots and a test helper."
+    },
+    {
+      "name": "sqlkeystore",
+      "tier": "feature",
+      "description": "SQLite KeyStore for keyring, plus a resumable column resealer that rewraps sealed columns after a key rotation and reports key versions in use.",
+      "allow": [
+        "sqlitedb"
+      ]
     },
     {
       "name": "sqlmigrate",
@@ -295,6 +329,11 @@
       "name": "term/recording",
       "tier": "feature",
       "description": "Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast."
+    },
+    {
+      "name": "tgmarkdown",
+      "tier": "feature",
+      "description": "Safe Markdown to Telegram message entities: GFM parsed into a small AST, UTF-16 entity offsets, block-aware splitting, a link allowlist, hostile-input caps and entities back to Markdown."
     },
     {
       "name": "ulid",

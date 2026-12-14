@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/auth/session/v0.2.0...auth/session/v0.3.0) (2026-12-14)
+
+
+### Features
+
+* **auth/session:** transactional create and rotate, revocation signal and bearer sessions ([#293](https://github.com/aurimasniekis/go-x/issues/293)) ([edf65bc](https://github.com/aurimasniekis/go-x/commit/edf65bce59807de02d2cfc0b41b293eefa9d0540))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auth/session/v0.1.0...auth/session/v0.2.0) (2026-12-13)
 
 

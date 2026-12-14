@@ -8,6 +8,7 @@
 /apperr/ @aurimasniekis
 /audio/ @aurimasniekis
 /audit/ @aurimasniekis
+/auditchain/ @aurimasniekis
 /auth/oauth/ @aurimasniekis
 /auth/oidc/ @aurimasniekis
 /auth/otp/ @aurimasniekis
@@ -17,6 +18,7 @@
 /auth/token/ @aurimasniekis
 /backoff/ @aurimasniekis
 /buildinfo/ @aurimasniekis
+/changefeed/ @aurimasniekis
 /claude/dialog/ @aurimasniekis
 /claude/dist/ @aurimasniekis
 /claude/headless/ @aurimasniekis
@@ -52,16 +54,20 @@
 /mcpserver/ @aurimasniekis
 /metrics/ @aurimasniekis
 /netpolicy/ @aurimasniekis
+/objstore/ @aurimasniekis
 /pubsub/ @aurimasniekis
 /ratelimit/ @aurimasniekis
 /redact/ @aurimasniekis
+/s3/ @aurimasniekis
 /spa/ @aurimasniekis
 /sqlitedb/ @aurimasniekis
+/sqlkeystore/ @aurimasniekis
 /sqlmigrate/ @aurimasniekis
 /sse/ @aurimasniekis
 /sshkey/ @aurimasniekis
 /telegram/ @aurimasniekis
 /term/recording/ @aurimasniekis
+/tgmarkdown/ @aurimasniekis
 /ulid/ @aurimasniekis
 
 # END MODULES

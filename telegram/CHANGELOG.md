@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/telegram/v0.2.0...telegram/v0.3.0) (2026-12-14)
+
+
+### Features
+
+* **telegram:** add telegramtest fake Bot API server package ([#306](https://github.com/aurimasniekis/go-x/issues/306)) ([b83546d](https://github.com/aurimasniekis/go-x/commit/b83546d0a596bcad9bff66ed83f9dc8ade41c923))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/telegram/v0.1.1...telegram/v0.2.0) (2026-12-14)
 
 
