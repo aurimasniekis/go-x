@@ -185,12 +185,19 @@ func parseFrontmatter(lines []string) (*frontmatter, error) {
 func parseBlock(key string, lines []string) (fmValue, error) {
 	var items []string
 	var pairs []fmPair
+	indent := ""
 	for _, l := range lines {
 		if isBlankOrComment(l) {
 			continue
 		}
 		if strings.HasPrefix(l, "\t") || strings.Contains(leadingSpace(l), "\t") {
 			return fmValue{}, noteErr("frontmatter key %q: tab indentation", key)
+		}
+		switch ls := leadingSpace(l); {
+		case indent == "":
+			indent = ls
+		case ls != indent:
+			return fmValue{}, noteErr("frontmatter key %q: inconsistent indentation (deeper nesting is not supported)", key)
 		}
 		t := strings.TrimSpace(lineText(l))
 		if t == "-" || strings.HasPrefix(t, "- ") {
