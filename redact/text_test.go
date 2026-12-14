@@ -3,6 +3,8 @@ package redact_test
 import (
 	"fmt"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -166,7 +168,9 @@ func adversarial() map[string]string {
 // quadratic in the line length costs about 32 times more on the long line.
 // The best of several runs is compared against a loose bound, and a noisy
 // measurement is repeated before the test fails. The test runs alone, one
-// subtest at a time, so that it does not compete with other tests.
+// subtest at a time, pinned to one thread (where the platform reports
+// per-thread CPU time) with garbage collection paused, so that neither other
+// tests nor collector work add to the measurement.
 func TestTextLinearTime(t *testing.T) { //nolint:paralleltest // timed: must not compete with parallel tests
 	const (
 		short, long = 1 << 10, 32 << 10
@@ -174,9 +178,14 @@ func TestTextLinearTime(t *testing.T) { //nolint:paralleltest // timed: must not
 		attempts    = 4
 		maxRatio    = 6.0 // linear is about 1, quadratic about 32
 	)
+	// Measure on one pinned thread with the collector off: GC work and other
+	// goroutines would otherwise add CPU time that has nothing to do with the
+	// shape of the input, most visibly under -race on a busy CI machine.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	r := redact.New()
 	best := func(in string, n int, d time.Duration) time.Duration {
 		for range runs {
+			runtime.GC() // outside the measurement, so none is due inside it
 			start := cpuTime()
 			for range n {
 				_ = r.Text(in)
@@ -187,6 +196,8 @@ func TestTextLinearTime(t *testing.T) { //nolint:paralleltest // timed: must not
 	}
 	for name, unit := range adversarial() {
 		t.Run(name, func(t *testing.T) {
+			runtime.LockOSThread() // per subtest: each runs in its own goroutine
+			defer runtime.UnlockOSThread()
 			shortIn := strings.Repeat(unit, short/len(unit))
 			longIn := strings.Repeat(unit, long/len(unit))
 			a, b := time.Duration(1<<63-1), time.Duration(1<<63-1)
