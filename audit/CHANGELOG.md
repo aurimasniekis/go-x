@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/audit/v0.2.0...audit/v0.3.0) (2026-12-14)
+
+
+### Features
+
+* **audit:** transactional sink and actor attributes ([#289](https://github.com/aurimasniekis/go-x/issues/289)) ([00ff47c](https://github.com/aurimasniekis/go-x/commit/00ff47c6dd9afc7fe0ed8f7d6cadf3b2fe6f745b))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/audit/v0.1.0...audit/v0.2.0) (2026-12-13)
 
 
