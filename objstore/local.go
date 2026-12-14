@@ -146,12 +146,34 @@ func (l *Local) Put(ctx context.Context, key string, r io.Reader, size int64, su
 	case want != nil && !bytes.Equal(h.Sum(nil), want):
 		return fmt.Errorf("%w: %s", ErrChecksum, key)
 	}
-	if dir := filepath.Dir(dst); dir != "." {
-		if err := root.MkdirAll(dir, 0o700); err != nil {
-			return mapErr(key, wrap(err))
+	return mapErr(key, wrap(place(root, tmp, dst)))
+}
+
+// placeAttempts bounds how often [place] retries a lost race with prune.
+const placeAttempts = 1000
+
+// place renames src to dst, creating the parent directories of dst first. A
+// concurrent Delete or Rename may prune a parent that was just created (or
+// was empty) between the MkdirAll and the rename, which surfaces as a missing
+// directory or a lost mkdir race; the pair is then retried, a bounded number
+// of times, so a put is never failed by another key's pruning.
+func place(root *os.Root, src, dst string) error {
+	dir := filepath.Dir(dst)
+	var err error
+	for range placeAttempts {
+		if dir != "." {
+			if err = root.MkdirAll(dir, 0o700); err != nil {
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist) {
+					continue
+				}
+				return wrap(err)
+			}
+		}
+		if err = root.Rename(src, dst); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			return wrap(err)
 		}
 	}
-	return mapErr(key, wrap(root.Rename(tmp, dst)))
+	return wrap(err)
 }
 
 // createTemp creates a fresh file in the reserved folder of root.
@@ -299,13 +321,8 @@ func (l *Local) Rename(ctx context.Context, from, to string) error {
 	if src == dst {
 		return nil
 	}
-	if dir := filepath.Dir(dst); dir != "." {
-		if err := root.MkdirAll(dir, 0o700); err != nil {
-			return mapErr(to, wrap(err))
-		}
-	}
-	if err := root.Rename(src, dst); err != nil {
-		return mapErr(from, err)
+	if err := place(root, src, dst); err != nil {
+		return mapErr(from, wrap(err))
 	}
 	prune(root, filepath.Dir(src))
 	return nil
