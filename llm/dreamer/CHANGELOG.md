@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/llm/dreamer/v0.2.0...llm/dreamer/v0.2.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **llm/dreamer:** build against llm/memory v0.3.0 ([#394](https://github.com/aurimasniekis/go-x/issues/394)) ([69c7a55](https://github.com/aurimasniekis/go-x/commit/69c7a55bb999fcf9c4e4d19f7780d16b76f0bceb))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/llm/dreamer/v0.1.0...llm/dreamer/v0.2.0) (2026-12-14)
 
 
