@@ -120,3 +120,36 @@ func TestLocalSymlinkInsideStore(t *testing.T) {
 		t.Fatalf("read through an in-store link = %q", got)
 	}
 }
+
+func TestLocalDirectoryRemoved(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "store")
+	l, err := objstore.NewLocal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Open(ctx, "k"); err == nil || errors.Is(err, objstore.ErrNotFound) {
+		t.Errorf("Open = %v, want a plain error", err)
+	}
+	if _, err := l.Stat(ctx, "k"); err == nil {
+		t.Error("Stat succeeded")
+	}
+	if err := l.Put(ctx, "k", strings.NewReader("x"), 1, ""); err == nil {
+		t.Error("Put succeeded")
+	}
+	if err := l.Delete(ctx, "k"); err == nil {
+		t.Error("Delete succeeded")
+	}
+	if err := l.Rename(ctx, "a", "b"); err == nil {
+		t.Error("Rename succeeded")
+	}
+	for _, err := range l.List(ctx, "") {
+		if err == nil {
+			t.Error("List yielded an object")
+		}
+	}
+}
