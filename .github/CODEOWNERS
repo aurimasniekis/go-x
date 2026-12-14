@@ -53,6 +53,7 @@
 /pubsub/ @aurimasniekis
 /ratelimit/ @aurimasniekis
 /redact/ @aurimasniekis
+/s3/ @aurimasniekis
 /spa/ @aurimasniekis
 /sqlitedb/ @aurimasniekis
 /sqlmigrate/ @aurimasniekis
