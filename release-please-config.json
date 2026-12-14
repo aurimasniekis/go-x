@@ -259,8 +259,8 @@
     "sshkey": {
       "component": "sshkey"
     },
-    "telegram": {
-      "component": "telegram"
+    "telegram/bot": {
+      "component": "telegram/bot"
     },
     "term/recording": {
       "component": "term/recording"
