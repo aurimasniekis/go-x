@@ -3,10 +3,10 @@ package elevenlabs_test
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/audio"
 	"github.com/aurimasniekis/go-x/elevenlabs"
-	"github.com/aurimasniekis/go-x/speech"
 )
 
 // TestLive talks to the real ElevenLabs API. It is skipped unless
@@ -46,21 +46,13 @@ func TestLive(t *testing.T) {
 	}
 	t.Logf("transcript: %q", tr.Text)
 
-	s, err := cl.SynthesizeStream(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s.Close() }()
-	take := speech.NewTake(16000)
-	go func() {
-		_ = s.Write(t.Context(), "Hello again, streaming this time.")
-		_ = s.CloseSend(t.Context())
-	}()
-	if err := speech.Fill(t.Context(), take, s); err != nil {
-		t.Fatalf("Fill: %v", err)
-	}
-	if take.Len() == 0 {
-		t.Error("empty take")
+	// Alignment of both wire APIs must run forward on the take's clock.
+	for _, model := range []string{"eleven_flash_v2_5", "eleven_v4_turbo"} {
+		mc, err := elevenlabs.New(key, elevenlabs.WithVoice(voice), elevenlabs.WithOutputRate(16000), elevenlabs.WithModel(model))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkLiveStream(t, mc, model)
 	}
 
 	rs, err := cl.Recognize(t.Context())
@@ -78,5 +70,44 @@ func TestLive(t *testing.T) {
 			break
 		}
 		t.Logf("%s: %q", ev.Kind, ev.Text)
+	}
+}
+
+// checkLiveStream synthesizes a few sentences and checks the chunks: audio
+// arrives, alignment starts never decrease and the last character ends no
+// later than the audio does.
+func checkLiveStream(t *testing.T, cl elevenlabs.Client, model string) {
+	t.Helper()
+	s, err := cl.SynthesizeStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	go func() {
+		_ = s.Write(t.Context(), "Hello again, streaming this time. ")
+		_ = s.Write(t.Context(), "Here is a second sentence, so there are several chunks.")
+		_ = s.CloseSend(t.Context())
+	}()
+	var samples, rate int
+	var prev, end time.Duration
+	for c, err := range s.Chunks(t.Context()) {
+		if err != nil {
+			t.Fatalf("%s: Chunks: %v", model, err)
+		}
+		samples += len(c.Audio.Samples)
+		rate = c.Audio.Rate
+		for _, ch := range c.Align {
+			if ch.Start < prev {
+				t.Errorf("%s: alignment goes back: %q starts at %v after %v", model, ch.R, ch.Start, prev)
+			}
+			prev = ch.Start
+			end = max(end, ch.End)
+		}
+	}
+	if samples == 0 {
+		t.Fatalf("%s: no audio", model)
+	}
+	if total := time.Duration(samples) * time.Second / time.Duration(rate); end > total+50*time.Millisecond {
+		t.Errorf("%s: alignment ends at %v, audio is %v long", model, end, total)
 	}
 }

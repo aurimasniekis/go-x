@@ -9,11 +9,14 @@ summary: "Pick a model, stream text in, place alignment on one clock, and unders
 | Model | API | Audio tags | Alignment times |
 | ----- | --- | ---------- | --------------- |
 | `eleven_v4_turbo` (default), `eleven_v4`, `eleven_v3*` | Text to Dialogue WebSocket | passed through | from each message's own start |
-| `eleven_flash_v2_5`, `eleven_multilingual_v2`, others | Text to Speech WebSocket (auto mode) | stripped | from the start of the stream |
+| `eleven_flash_v2_5`, `eleven_multilingual_v2`, others | Text to Speech WebSocket (auto mode) | stripped | per returned chunk (the vendor reference), or from the start of the stream |
 
 Either way `Chunk.Align` is measured from the start of the stream's audio:
 the provider's per-message times are placed after the audio that came before
 the message, so a `speech.Take` and a `speech.Pacer` see one continuous clock.
+On the Text to Speech socket a message whose times restart before the end of
+what was placed (per-chunk times) is placed after it, and times that already
+run on from the stream's start are kept, so times never decrease.
 
 ```go
 c, _ := elevenlabs.New(key, elevenlabs.WithVoice(id), elevenlabs.WithModel("eleven_flash_v2_5"))
@@ -25,7 +28,10 @@ s, _ := c.SynthesizeStream(ctx)
 The call returns at once and the handshake runs in the background, so it
 overlaps whatever the caller does before its first text. A rejected key or
 exhausted quota therefore comes from the first `Write`, `CloseSend` or
-`Chunks`, as a `*speech.ProviderError`.
+`Chunks`, as a `*speech.ProviderError`. A TTS fallback therefore has to
+switch on the first `Write` or `Chunks` error, not on the error of
+`SynthesizeStream`. A canceled context ends `Chunks` with its error, never
+with a silent end, so a truncated take is not mistaken for a complete one.
 
 ## Text and tags
 

@@ -35,8 +35,9 @@ const chunkBuffer = 32
 // server starts speaking after about 40 characters or 8 words, and the
 // alignment of each audio message is timed from that message's own start, so
 // it is placed after the audio before it. Other models use the Text to Speech
-// WebSocket with auto mode: tags are removed from the text and alignment is
-// timed from the start of the stream. In both, Chunk.Align times are
+// WebSocket with auto mode: tags are removed from the text and a message
+// whose alignment restarts near zero (the API reference times it from the
+// returned chunk) is placed after the previous one. In both, Chunk.Align times are
 // measured from the start of the stream's audio, and Chunk.Audio is mono
 // 16-bit PCM at the configured output rate.
 //
@@ -89,9 +90,10 @@ type synthStream struct {
 	strip     tagStripper
 
 	// reader goroutine only
-	dec     pcmDecoder
-	samples int // samples emitted so far
-	final   bool
+	dec      pcmDecoder
+	samples  int           // samples emitted so far
+	alignEnd time.Duration // end of the latest placed alignment (Text to Speech API)
+	final    bool
 }
 
 func (s *synthStream) url() string {
@@ -215,7 +217,7 @@ func (s *synthStream) read(ctx context.Context, conn *websocket.Conn) {
 			off := time.Duration(int64(s.samples) * int64(time.Second) / int64(s.cfg.rate))
 			c.Align = m.alignment().chars(off)
 		} else {
-			c.Align = m.alignment().chars(0)
+			c.Align = s.placeSpeech(m.alignment())
 		}
 		s.samples += len(c.Audio.Samples)
 		if m.final() {
@@ -227,9 +229,41 @@ func (s *synthStream) read(ctx context.Context, conn *websocket.Conn) {
 		select {
 		case s.ch <- c:
 		case <-ctx.Done():
+			s.mu.Lock()
+			closed := s.closed
+			s.mu.Unlock()
+			if !closed {
+				s.fail(fmt.Errorf("elevenlabs: %w", ctx.Err()))
+			}
 			return
 		}
 	}
+}
+
+// alignSlack is how far before the end of the alignment placed so far a
+// message may start and still count as timed from the start of the take.
+const alignSlack = 20 * time.Millisecond
+
+// placeSpeech puts the alignment of a Text to Speech message on the stream's
+// clock. The API reference says the times are relative to the returned
+// chunk, while some servers time them from the start of the stream: a
+// message that starts before the end of what was placed is chunk relative
+// and follows it, any other is used as it is.
+func (s *synthStream) placeSpeech(a *wireAlignment) []speech.Char {
+	chars := a.chars(0)
+	if len(chars) == 0 {
+		return nil
+	}
+	var off time.Duration
+	if chars[0].Start+alignSlack < s.alignEnd {
+		off = s.alignEnd
+	}
+	for i := range chars {
+		chars[i].Start += off
+		chars[i].End += off
+	}
+	s.alignEnd = max(s.alignEnd, chars[len(chars)-1].End)
+	return chars
 }
 
 // readEnded decides whether a failed read is the normal end of the stream.
@@ -268,22 +302,25 @@ func (s *synthStream) keepAlive(ctx context.Context) {
 		msg = map[string]any{"text": " "}
 	}
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.cfg.clk.After(iv):
-		}
+		// Wake when the stream would have been idle for iv since the last
+		// write (a write moves the deadline), so the gap never exceeds iv.
 		s.mu.Lock()
+		wait := iv - s.cfg.clk.Now().Sub(s.lastWrite)
 		stop := s.closed || s.sentClose
-		idle := s.cfg.clk.Now().Sub(s.lastWrite) >= iv
 		s.mu.Unlock()
 		if stop {
 			return
 		}
-		if idle {
+		if wait <= 0 {
 			if err := s.send(ctx, msg); err != nil {
 				return
 			}
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.cfg.clk.After(wait):
 		}
 	}
 }
@@ -370,6 +407,7 @@ func (s *synthStream) sendText(ctx context.Context, text string) error {
 	if text == "" {
 		return nil
 	}
+	chars := utf8.RuneCountInString(text) // before the separator below
 	var msg any
 	if s.dlg {
 		msg = map[string]any{"inputs": []map[string]string{{"text": text, "voice_id": s.cfg.voice}}}
@@ -382,7 +420,7 @@ func (s *synthStream) sendText(ctx context.Context, text string) error {
 	if err := s.send(ctx, msg); err != nil {
 		return err
 	}
-	s.cfg.report(speech.ServiceTTS, s.cfg.model, "characters", float64(utf8.RuneCountInString(text)))
+	s.cfg.report(speech.ServiceTTS, s.cfg.model, "characters", float64(chars))
 	return nil
 }
 
@@ -436,6 +474,7 @@ func (s *synthStream) Chunks(ctx context.Context) iter.Seq2[speech.Chunk, error]
 					return
 				}
 			case <-ctx.Done():
+				yield(speech.Chunk{}, fmt.Errorf("elevenlabs: %w", ctx.Err()))
 				return
 			}
 		}

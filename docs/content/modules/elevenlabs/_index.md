@@ -51,6 +51,10 @@ stream, err := r.Recognize(ctx)
 // stream.Write(ctx, pcm) ...; for ev, err := range stream.Events(ctx) { ... }
 ```
 
+Recognition falls back through `speech.Resilient`; synthesis has no such wrapper, and `SynthesizeStream` returns at once while the handshake runs in the background, so a TTS fallback switches on the first `Write` or `Chunks` error (a bad key or quota shows there), not on the error of `SynthesizeStream`.
+
+The client never follows HTTP redirects (the API key would go to the other host); a 3xx is an error.
+
 The server speaks after about 40 characters or 8 words of text on the v3 and v4 models, and Scribe starts transcribing after about 2 seconds of audio.
 
 ## Guides

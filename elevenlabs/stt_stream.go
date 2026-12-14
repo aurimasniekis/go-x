@@ -68,13 +68,14 @@ func (c Client) Recognize(ctx context.Context) (speech.RecognitionStream, error)
 	conn.SetReadLimit(readLimit)
 	cfg.debug("recognition connected", "model", cfg.rtModel, "commit_strategy", string(cfg.strategy))
 	s := &recStream{
-		cfg:     cfg,
-		stop:    sctx.Done(),
-		cancel:  cancel,
-		conn:    conn,
-		chunker: audio.NewChunker(scribeRate, audio.DefaultChunkFrame),
-		q:       newEventQueue(),
-		done:    make(chan struct{}),
+		cfg:      cfg,
+		stop:     sctx.Done(),
+		cancel:   cancel,
+		conn:     conn,
+		chunker:  audio.NewChunker(scribeRate, audio.DefaultChunkFrame),
+		q:        newEventQueue(),
+		done:     make(chan struct{}),
+		activity: make(chan struct{}, 1),
 	}
 	go s.read(sctx)
 	return s, nil
@@ -95,7 +96,10 @@ type recStream struct {
 	mu        sync.Mutex
 	closed    bool
 	sendClose bool
+	closeSent bool  // the closing commit is being or was written
+	sawCommit bool  // a commit arrived after that
 	err       error // terminal error
+	activity  chan struct{}
 }
 
 type audioChunk struct {
@@ -186,19 +190,57 @@ func (s *recStream) CloseSend(ctx context.Context) error {
 	if len(rest) == 0 {
 		rest = make([]int16, scribeRate/100) // 10 ms of silence carries the commit
 	}
+	s.mu.Lock()
+	s.closeSent = true // before the write: the answer can beat its return
+	s.mu.Unlock()
 	if err := s.sendAudio(ctx, rest, true); err != nil {
 		return err
 	}
-	go func() {
+	go s.flushWatch()
+	return nil
+}
+
+// notify tells flushWatch that the server said something after the closing
+// commit.
+func (s *recStream) notify() {
+	select {
+	case s.activity <- struct{}{}:
+	default:
+	}
+}
+
+// flushWatch ends the stream after CloseSend. With a server-side commit
+// strategy several commits can follow the closing one (turns the server was
+// still processing), so the end is the server going quiet after a commit,
+// not the first commit. If that has not happened within the flush timeout,
+// the stream ends with an error: the end of the transcript may be missing.
+func (s *recStream) flushWatch() {
+	deadline := s.cfg.clk.After(s.cfg.flush)
+	var quiet <-chan time.Time
+	for {
 		select {
 		case <-s.stop:
-		case <-s.cfg.clk.After(s.cfg.flush):
+			return
+		case <-deadline:
 			s.cfg.debug("flush timeout")
+			pe := s.cfg.providerErr(0, "flush_timeout", "no final transcript before the flush timeout; the end of the transcript may be missing")
+			pe.Err = speech.ErrUnavailable
+			s.fail(pe)
+			s.shutdown()
+			return
+		case <-s.activity:
+			s.mu.Lock()
+			saw := s.sawCommit
+			s.mu.Unlock()
+			if saw {
+				quiet = s.cfg.clk.After(s.cfg.quiet)
+			}
+		case <-quiet:
 			s.q.close(nil)
 			s.shutdown()
+			return
 		}
-	}()
-	return nil
+	}
 }
 
 // Events yields transcripts in order; see [Client.Recognize].
@@ -280,6 +322,7 @@ func (s *recStream) handle(m *wireTranscript) bool {
 		if !speech.Blank(m.Text) {
 			s.q.push(speech.Event{Kind: speech.Partial, Text: m.Text, Language: m.Language})
 		}
+		s.notify()
 		return false
 	case "committed_transcript", "committed_transcript_with_timestamps":
 		// With WithWords only the timestamped variant is used, otherwise only
@@ -303,11 +346,17 @@ func (s *recStream) handle(m *wireTranscript) bool {
 			s.q.push(ev)
 		}
 		s.mu.Lock()
-		flushing := s.sendClose
+		after := s.closeSent
+		if after {
+			s.sawCommit = true
+		}
 		s.mu.Unlock()
-		if flushing {
-			s.q.close(nil)
-			return true
+		if after {
+			if s.cfg.strategy == CommitManual {
+				s.q.close(nil) // the only commit is the one CloseSend sent
+				return true
+			}
+			s.notify()
 		}
 		return false
 	case "session_started":

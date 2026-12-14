@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -94,7 +95,7 @@ func (r *recorder) requestURL() (string, string) {
 // newClient returns a client for srv with test defaults plus opts.
 func newClient(t *testing.T, srv *httptest.Server, opts ...elevenlabs.Option) elevenlabs.Client {
 	t.Helper()
-	base := []elevenlabs.Option{elevenlabs.WithBaseURL(srv.URL), elevenlabs.WithVoice("voice1")}
+	base := []elevenlabs.Option{elevenlabs.WithBaseURL(srv.URL), elevenlabs.WithVoice("voice1"), elevenlabs.WithFlushQuiet(40 * time.Millisecond)}
 	c, err := elevenlabs.New(testKey, append(base, opts...)...)
 	if err != nil {
 		t.Fatal(err)

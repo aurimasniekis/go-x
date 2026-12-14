@@ -32,8 +32,13 @@ const (
 	// it sends a keep-alive message.
 	DefaultKeepAlive = 10 * time.Second
 	// DefaultFlushTimeout is how long a recognition stream waits after
-	// CloseSend for the final transcript before it ends anyway.
+	// CloseSend for the transcript of the last audio before it gives up
+	// with an error.
 	DefaultFlushTimeout = 10 * time.Second
+	// DefaultFlushQuiet is how long a recognition stream waits after CloseSend
+	// and a commit for further commits before it ends: with turn prediction
+	// or VAD the server may still have commits of earlier audio in flight.
+	DefaultFlushQuiet = time.Second
 )
 
 // scribeRate is the sample rate [Client.Recognize] sends: 16 kHz.
@@ -103,6 +108,7 @@ type config struct {
 	clk       clock.Clock
 	keepAlive time.Duration
 	flush     time.Duration
+	quiet     time.Duration
 }
 
 // Option configures [New].
@@ -153,7 +159,7 @@ func WithWords(on bool) Option { return func(c *config) { c.words = on } }
 
 // WithHTTPClient sets the client used for requests and WebSocket handshakes
 // (transport, proxy, TLS). Its Timeout should be zero: connections are
-// long-lived, use contexts to bound calls. Default is a plain [http.Client].
+// long-lived, use contexts to bound calls. Redirects are never followed (the API key would go to the other host): a copy of the client is used with that rule. Default is a plain [http.Client].
 func WithHTTPClient(h *http.Client) Option { return func(c *config) { c.http = h } }
 
 // WithLogger sets the logger for debug messages. It never receives the API
@@ -174,8 +180,18 @@ func WithClock(clk clock.Clock) Option { return func(c *config) { c.clk = clk } 
 func WithKeepAlive(d time.Duration) Option { return func(c *config) { c.keepAlive = d } }
 
 // WithFlushTimeout sets how long a recognition stream waits after CloseSend
-// for the last transcript. Default [DefaultFlushTimeout].
+// for the transcript of the last audio. When it passes without the stream
+// having settled, Events ends with a [*speech.ProviderError] wrapping
+// [speech.ErrUnavailable]: the end of the transcript may be missing. Default
+// [DefaultFlushTimeout].
 func WithFlushTimeout(d time.Duration) Option { return func(c *config) { c.flush = d } }
+
+// WithFlushQuiet sets how long, after CloseSend, a recognition stream with a
+// server-side commit strategy (turn prediction or VAD) waits without any
+// transcript after a commit before it ends. Several commits can follow
+// CloseSend (turns of audio the server was still processing), and every
+// transcript restarts the wait. Default [DefaultFlushQuiet].
+func WithFlushQuiet(d time.Duration) Option { return func(c *config) { c.quiet = d } }
 
 func validRate(hz int) bool {
 	switch hz {
@@ -198,6 +214,7 @@ func New(apiKey string, opts ...Option) (Client, error) {
 		rate:      DefaultOutputRate,
 		keepAlive: DefaultKeepAlive,
 		flush:     DefaultFlushTimeout,
+		quiet:     DefaultFlushQuiet,
 	}
 	for _, o := range opts {
 		o(c)
@@ -229,9 +246,14 @@ func New(apiKey string, opts ...Option) (Client, error) {
 		return Client{}, fmt.Errorf("elevenlabs: base URL scheme %q: %w", u.Scheme, speech.ErrInvalidOption)
 	}
 	c.baseURL = strings.TrimRight(c.baseURL, "/")
-	if c.http == nil {
-		c.http = &http.Client{}
+	// Never follow a redirect: the key is a custom header, which Go would
+	// forward to another host. A 3xx becomes an error.
+	h := http.Client{}
+	if c.http != nil {
+		h = *c.http
 	}
+	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c.http = &h
 	if c.clk == nil {
 		c.clk = clock.System()
 	}

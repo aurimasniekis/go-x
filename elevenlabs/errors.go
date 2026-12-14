@@ -16,10 +16,34 @@ import (
 
 // classify maps an ElevenLabs failure to a sentinel of package speech. code
 // is the vendor's error code or status string, msg its message and status the
-// HTTP status (0 inside an open stream).
+// HTTP status (0 inside an open stream). The vendor code wins, then the HTTP
+// status; the words of the message are only a fallback when neither says
+// anything, because a message may mention credits or keys for any reason.
 func classify(status int, code, msg string) error {
 	code = strings.ToLower(code)
-	text := code + " " + strings.ToLower(msg)
+	if err := byWords(code); err != nil {
+		return err
+	}
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return speech.ErrUnauthorized
+	case status == http.StatusPaymentRequired:
+		return speech.ErrQuotaExceeded
+	case status == http.StatusTooManyRequests:
+		return speech.ErrRateLimited
+	case status >= 500:
+		return speech.ErrUnavailable
+	case status >= 400:
+		return speech.ErrInvalidRequest
+	}
+	if err := byWords(strings.ToLower(msg)); err != nil {
+		return err
+	}
+	return speech.ErrUnavailable
+}
+
+// byWords maps known vendor codes and phrases in text to a sentinel, or nil.
+func byWords(text string) error {
 	has := func(subs ...string) bool {
 		for _, s := range subs {
 			if strings.Contains(text, s) {
@@ -42,19 +66,7 @@ func classify(status int, code, msg string) error {
 	case has("input_error", "chunk_size", "invalid_request", "bad_request", "invalid request", "validation"):
 		return speech.ErrInvalidRequest
 	}
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return speech.ErrUnauthorized
-	case status == http.StatusPaymentRequired:
-		return speech.ErrQuotaExceeded
-	case status == http.StatusTooManyRequests:
-		return speech.ErrRateLimited
-	case status >= 500 || status == 0:
-		return speech.ErrUnavailable
-	case status >= 400:
-		return speech.ErrInvalidRequest
-	}
-	return speech.ErrUnavailable
+	return nil
 }
 
 // providerErr builds the error for a vendor failure.
@@ -146,7 +158,7 @@ func (c *config) connectErr(ctx interface{ Err() error }, resp *http.Response, e
 	if e := ctx.Err(); e != nil {
 		return fmt.Errorf("elevenlabs: connect: %w", e)
 	}
-	if resp != nil && resp.StatusCode >= 400 {
+	if resp != nil && resp.StatusCode >= 300 {
 		return fmt.Errorf("elevenlabs: connect: %w", c.httpError(resp))
 	}
 	pe := c.providerErr(0, "", c.scrubErr(err).Error())

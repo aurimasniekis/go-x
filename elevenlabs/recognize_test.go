@@ -377,8 +377,8 @@ func TestRecognizeCloseSendPadsEmptyTail(t *testing.T) {
 
 func TestRecognizeFlushTimeout(t *testing.T) {
 	t.Parallel()
-	// The server never answers the commit: the stream ends after the flush
-	// timeout instead of hanging.
+	// The server never answers the commit: the stream ends with an error after
+	// the flush timeout instead of hanging.
 	srv := serve(t, wsHandler(t, func(ctx context.Context, _ *http.Request, c *websocket.Conn) {
 		for {
 			if _, err := readMsg(ctx, c); err != nil {
@@ -398,7 +398,9 @@ func TestRecognizeFlushTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	clk.Advance(3 * time.Second)
-	if got, err := events(t, s); err != nil || len(got) != 0 {
-		t.Errorf("events = %v, %v", got, err)
+	// Nothing covered the last audio: that is an error, not a clean end.
+	got, err := events(t, s)
+	if len(got) != 0 || !errors.Is(err, speech.ErrUnavailable) {
+		t.Errorf("events = %v, %v; want ErrUnavailable", got, err)
 	}
 }
