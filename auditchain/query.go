@@ -116,7 +116,7 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 	}
 	limit := f.Limit
 	if limit <= 0 {
-		limit = DefaultQueryLimit
+		limit = s.defQuery
 	}
 	query += " LIMIT ?"
 	args = append(args, min(limit, s.maxQuery))

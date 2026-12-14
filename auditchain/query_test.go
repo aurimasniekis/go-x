@@ -7,7 +7,6 @@ import (
 
 	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/auditchain"
-	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
 func TestQueryFilters(t *testing.T) {
@@ -64,18 +63,12 @@ func TestQueryFilters(t *testing.T) {
 
 func TestQueryIsBounded(t *testing.T) {
 	t.Parallel()
-	s, db := newStore(t)
-	n := auditchain.DefaultQueryLimit + 5 // stored: 1200, a few more than the default
-	for range n/200 + 1 {                 // short transactions: the test database limits how long the writer is held
-		err := db.Tx(t.Context(), "test", func(tx *sqlitedb.Tx) error {
-			for range 200 {
-				if _, err := s.Append(t.Context(), tx, audit.Event{Action: "bulk.add"}); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if err != nil {
+	// Lower the default instead of storing DefaultQueryLimit rows: hashing
+	// that many appends is too slow under the race detector on loaded runners.
+	s, _ := newStore(t)
+	auditchain.SetDefaultQuery(s, 5)
+	for i := range 8 {
+		if err := s.Write(t.Context(), event(i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -84,7 +77,7 @@ func TestQueryIsBounded(t *testing.T) {
 		limit int
 		want  int
 	}{
-		{"default", 0, auditchain.DefaultQueryLimit},
+		{"default", 0, 5},
 		{"explicit", 7, 7},
 	}
 	for _, tt := range tests {

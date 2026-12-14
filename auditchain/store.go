@@ -88,6 +88,7 @@ type Store struct {
 
 	pruneBatch int64
 	maxQuery   int
+	defQuery   int // limit used when Filter.Limit is unset
 }
 
 var _ audit.TxSink = (*Store)(nil)
@@ -103,7 +104,7 @@ func New(ctx context.Context, db *sqlitedb.DB, opts ...Option) (*Store, error) {
 	if db == nil {
 		return nil, fmt.Errorf("%w: nil database", ErrInvalidOption)
 	}
-	s := &Store{db: db, now: time.Now, pruneBatch: defaultPruneBatch, maxQuery: MaxQueryLimit}
+	s := &Store{db: db, now: time.Now, pruneBatch: defaultPruneBatch, maxQuery: MaxQueryLimit, defQuery: DefaultQueryLimit}
 	for _, opt := range opts {
 		if opt == nil {
 			continue
