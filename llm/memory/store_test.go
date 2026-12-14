@@ -42,7 +42,6 @@ func TestCommitValidation(t *testing.T) {
 		{"no extension", put("README", "x"), memory.Meta{}, memory.ErrForbiddenPath},
 		{"forbidden dir", put("private/a.md", "x"), memory.Meta{}, memory.ErrForbiddenPath},
 		{"forbidden glob", put("x.secret.md", "x"), memory.Meta{}, memory.ErrForbiddenPath},
-		{"sibling form", put("a~b.md", "x"), memory.Meta{}, memory.ErrForbiddenPath},
 		{"not UTF-8", put("a.md", "\xff"), memory.Meta{}, memory.ErrInvalidContent},
 		{"NUL", put("a.md", "a\x00"), memory.Meta{}, memory.ErrInvalidContent},
 		{"too large", put("a.md", strings.Repeat("x", 101)), memory.Meta{}, memory.ErrTooLarge},
@@ -162,7 +161,7 @@ func TestCommitNoopAndObserver(t *testing.T) {
 		t.Fatalf("no-op commits made revisions: %s %s %s, %d observer calls", r1.Revision, r2.Revision, r3.Revision, calls.Load())
 	}
 	r4 := commit(t, st, r1.Revision, put("MEMORY.md", "hand-written"))
-	if r4.Revision != r1.Revision || len(r4.Notes) != 1 || r4.Events[0].Kind != memory.MergeIgnored {
+	if r4.Revision != r1.Revision || len(r4.Notes) != 1 {
 		t.Fatalf("index edit = %+v", r4)
 	}
 }
@@ -231,20 +230,11 @@ func TestHistory(t *testing.T) {
 	}
 }
 
-func TestConflictsAndIndex(t *testing.T) {
+func TestIndexProblems(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := newStore(t)
-	base := commit(t, st, "", put("n.md", "---\nname: n\ndescription: d\n---\nx\n"), put("t.txt", "x\n"), put("m.md", "links [[n]] [[missing]]\n"))
-	commit(t, st, base.Revision, put("n.md", "---\nname: n\ndescription: d\n---\nmain\n"), put("t.txt", "main\n"))
-	r := commit(t, st, base.Revision, put("n.md", "---\nname: n\ndescription: d\n---\nses\n"), put("t.txt", "ses\n"))
-	if len(r.Siblings) != 2 {
-		t.Fatalf("siblings = %v", r.Siblings)
-	}
-	conf, err := st.Collection(demo).Conflicts(ctx)
-	if err != nil || len(conf) != 2 || conf[0].Conflict != "n.md" || conf[1].Conflict != "t.txt" {
-		t.Fatalf("Conflicts = %+v, %v", conf, err)
-	}
+	commit(t, st, "", put("n.md", "---\nname: n\ndescription: d\n---\nx\n"), put("t.txt", "x\n"), put("m.md", "links [[n]] [[missing]]\n"))
 	ix, err := st.Collection(demo).Index(ctx, "")
 	if err != nil {
 		t.Fatal(err)
@@ -258,20 +248,20 @@ func TestConflictsAndIndex(t *testing.T) {
 	}
 }
 
-func TestIdempotentKeyAcrossMerges(t *testing.T) {
+func TestIdempotentKeyOnMovedHead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := newStore(t)
-	base := commit(t, st, "", put("a.md", "a\n"), put("b.md", "1\n2\n3\n"))
-	commit(t, st, base.Revision, put("b.md", "1\n2\nTHREE\n"))
-	ch := []memory.Change{put("b.md", "ONE\n2\n3\n")}
+	base := commit(t, st, "", put("a.md", "a\n"), put("b.md", "b\n"))
+	commit(t, st, base.Revision, put("a.md", "A\n"))
+	ch := []memory.Change{put("b.md", "B\n")}
 	r1, err := st.Commit(ctx, demo, base.Revision, ch, memory.Meta{Key: "k"})
-	if err != nil || !r1.Merged {
+	if err != nil {
 		t.Fatalf("first = %+v, %v", r1, err)
 	}
 	commit(t, st, r1.Revision, put("c.md", "c\n"))
 	r2, err := st.Commit(ctx, demo, base.Revision, ch, memory.Meta{Key: "k"})
-	if err != nil || !r2.Replayed || r2.Revision != r1.Revision || !r2.Merged {
+	if err != nil || !r2.Replayed || r2.Revision != r1.Revision {
 		t.Fatalf("retry = %+v, %v", r2, err)
 	}
 }

@@ -85,8 +85,7 @@ type Mount struct {
 // SessionSpec configures [OpenSession].
 type SessionSpec struct {
 	// ID names the session: 1 to 128 letters, digits, '.', '_' and '-'.
-	// Commit keys, and the names of conflict siblings (without
-	// [WithRejectStale]), derive from it. Re-opening an
+	// Commit keys derive from it. Re-opening an
 	// ID whose state file exists resumes it.
 	ID string
 	// Dir, when set, is the session folder: each mount is written to
@@ -194,11 +193,9 @@ func committedScan(m *mountState, sc map[string]scanned, p *pendingCommit) map[s
 // Session is a working copy of one or more collections: a snapshot of each
 // head (its base), changed by an agent through plain files in a folder or by
 // a host through Read, Write and Delete, and committed back with
-// [Session.Commit]. With [WithRejectStale], a commit is rejected with
-// [ErrConflict] when a file the session changed has changed in the
-// collection since the session read it; see [Session.ReadHead] and
-// [Session.Resolve]. Without it, such changes are merged onto the head and
-// overlapping ones become conflict siblings.
+// [Session.Commit]. A commit is rejected with [ErrConflict] when a file the
+// session changed has changed in the collection since the session read it; see
+// [Session.ReadHead] and [Session.Resolve].
 //
 // A Session is not safe for concurrent use, and one session ID must be open
 // in one place at a time. Folder I/O goes through [os.Root], so symbolic
@@ -214,9 +211,9 @@ type Session struct {
 // OpenSession opens (or resumes) a session against repo. A new session
 // checks out each mount's head. A resumed one (its state file exists and so
 // does Dir) first commits whatever the previous run left uncommitted, then
-// refreshes. With [WithRejectStale], when the resume commit is rejected with
-// [ErrConflict], the session is still returned (usable: ReadHead, Resolve and
-// Commit work) together with the *[ConflictError]. Errors wrap [ErrInvalidOption] or [ErrInvalidScope] for an
+// refreshes. When the resume commit is rejected with [ErrConflict], the session
+// is still returned (usable: ReadHead, Resolve and Commit work) together with
+// the *[ConflictError]. Errors wrap [ErrInvalidOption] or [ErrInvalidScope] for an
 // invalid spec, or come from the repository.
 func OpenSession(ctx context.Context, repo Repository, spec SessionSpec) (*Session, error) {
 	if err := checkSpec(&spec); err != nil {
@@ -802,8 +799,8 @@ func changes(m *mountState, sc map[string]scanned) []Change {
 // changeBase is the version a change to the file was made from: the one the
 // session read before the file changed on main meanwhile, otherwise what the
 // session checked out ([Absent] for a new file). Sending it with every change
-// lets a store with [WithRejectStale] check exactly, even when maintenance has
-// removed the session's base revision; without it, it feeds the merge.
+// lets the store check exactly, even when maintenance has removed the
+// session's base revision.
 func (r fileRec) changeBase() string {
 	switch {
 	case r.MergeBase != "":
@@ -821,13 +818,12 @@ func (r fileRec) changeBase() string {
 // index file is regenerated. Files changed while the commit ran are left
 // alone and committed next time.
 //
-// With [WithRejectStale], when a file changed in the collection since the
+// When a file changed in the collection since the
 // session read it, that mount's commit is rejected as a whole with an error
 // wrapping [ErrConflict] (a [*ConflictError] with the current versions):
 // nothing of it is written and the session's files are left as they are. Read
 // the current version with [Session.ReadHead], redo the change in the file,
-// call [Session.Resolve] for it and commit again. Without it, such changes
-// are merged onto the head.
+// call [Session.Resolve] for it and commit again.
 //
 // It returns one [Result] per mount that had changes. On an error the
 // results of the mounts committed before it are returned with it; nothing is
@@ -1009,8 +1005,8 @@ func (s *Session) Resolve(ctx context.Context, scope Scope, paths ...string) err
 
 // sync moves a mount to revision rev ("" for the head). sc is the scan the
 // session's state is compared with: files whose content still equals the
-// scan are brought up to date; others are kept, with their merge base
-// recorded. When refresh is set, sc is the current content rather than what
+// scan are brought up to date; others are kept, with the version they were
+// made from recorded. When refresh is set, sc is the current content rather than what
 // was committed.
 func (s *Session) sync(ctx context.Context, m *mountState, rev string, sc map[string]scanned, refresh bool) error {
 	have := make([]string, 0, len(sc))
@@ -1183,7 +1179,7 @@ func (s *Session) diskBlob(m *mountState, p string) (string, error) {
 
 // syncMemory is sync for API-only sessions. After a commit, the overlay
 // was committed and is dropped; on Refresh it is kept, and each changed
-// path remembers the content it was made from as its merge base.
+// path remembers the version it was made from.
 func (s *Session) syncMemory(m *mountState, t *Tree, tree map[string]TreeFile, sc map[string]scanned, refresh bool) error {
 	old, oldFiles := m.data, m.Files
 	m.data = map[string][]byte{}

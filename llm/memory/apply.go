@@ -53,12 +53,19 @@ func (e *ConflictError) Error() string {
 // Is reports whether target is [ErrConflict].
 func (e *ConflictError) Is(target error) bool { return target == ErrConflict }
 
-// apply is the commit check of a store with [WithRejectStale]. It puts prep (made from base) onto head, file by file, like a push that
-// is accepted only when nothing it touches has changed: each change names
-// the version it was made from (its Base, or the file in the base revision),
-// and a path whose current version is another one conflicts. Nothing is
-// merged: the commit either applies completely or returns a [ConflictError]
-// naming every stale path.
+// staged is the file set a commit would write, with the content that is new
+// in it (the generated index).
+type staged struct {
+	files map[string]File
+	blobs map[sum][]byte
+}
+
+// apply is the commit check. It puts prep (made from base) onto head, file
+// by file, like a push that is accepted only when nothing it touches has
+// changed: each change names the version it was made from (its Base, or the
+// file in the base revision), and a path whose current version is another
+// one conflicts. Nothing is merged: the commit either applies completely or
+// returns a [ConflictError] naming every stale path.
 func (s *Store) apply(base map[string]File, baseGone bool, head map[string]File, headRev string, prep []prepared) (map[string]File, error) {
 	out := maps.Clone(head)
 	var conflicts []PathConflict
@@ -91,9 +98,6 @@ func (s *Store) apply(base map[string]File, baseGone bool, head map[string]File,
 			}
 			conflicts = append(conflicts, PathConflict{Path: c.path, Version: v})
 			continue
-		}
-		if !expOK && put && siblingOf(c.path) != "" {
-			return nil, pathErr(c.path, "names of the form stem~name are reserved for conflict siblings written by earlier versions")
 		}
 		if put {
 			out[c.path] = sf

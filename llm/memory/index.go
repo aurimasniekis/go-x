@@ -90,17 +90,15 @@ func indexFiles(files []rawFile) *Index {
 		n, err := ParseNote(f.path, f.data)
 		if err != nil {
 			ix.Problems = append(ix.Problems, Problem{Path: f.path, Kind: ProblemInvalid, Detail: err.Error()})
-			n = &Note{Path: f.path, Name: stem(f.path), Conflict: siblingOf(f.path)}
+			n = &Note{Path: f.path, Name: stem(f.path)}
 		}
-		if n.Conflict == "" {
-			if other, ok := names[n.Name]; ok {
-				ix.Problems = append(ix.Problems, Problem{
-					Path: f.path, Kind: ProblemDuplicateName,
-					Detail: "name " + strconv.Quote(n.Name) + " is also used by " + other,
-				})
-			} else {
-				names[n.Name] = f.path
-			}
+		if other, ok := names[n.Name]; ok {
+			ix.Problems = append(ix.Problems, Problem{
+				Path: f.path, Kind: ProblemDuplicateName,
+				Detail: "name " + strconv.Quote(n.Name) + " is also used by " + other,
+			})
+		} else {
+			names[n.Name] = f.path
 		}
 		if n.Description == "" && err == nil {
 			ix.Problems = append(ix.Problems, Problem{Path: f.path, Kind: ProblemNoDescription, Detail: "no description and an empty body"})
@@ -143,8 +141,7 @@ type RenderOptions struct {
 
 // Render renders an index as Markdown for a prompt or an [IndexFile]: the
 // title and preamble, pinned notes in full, then one line per note,
-// "- [name](path) — description", sorted by path, with conflict siblings
-// marked. The output is deterministic.
+// "- [name](path) — description", sorted by path. The output is deterministic.
 func Render(ix *Index, o RenderOptions) string {
 	if o.MaxBytes == 0 {
 		o.MaxBytes = DefaultRenderBytes
@@ -165,7 +162,7 @@ func Render(ix *Index, o RenderOptions) string {
 	var pinned []string
 	for i := range ix.Notes {
 		n := &ix.Notes[i]
-		if n.Pinned && !o.OmitPinned && n.Conflict == "" {
+		if n.Pinned && !o.OmitPinned {
 			body := strings.TrimSpace(n.Body)
 			pinned = append(pinned, "### "+n.Name+" ("+n.Path+")\n\n"+body+"\n\n")
 			continue
@@ -184,9 +181,6 @@ func Render(ix *Index, o RenderOptions) string {
 			if n.Description != "" {
 				line += " — " + n.Description
 			}
-			if n.Conflict != "" {
-				line += " (conflict sibling of " + n.Conflict + ")"
-			}
 			parts = append(parts, line+"\n")
 		}
 	}
@@ -201,8 +195,8 @@ func Render(ix *Index, o RenderOptions) string {
 	return b.String()
 }
 
-// storeIndex adds the generated index file to a merge result.
-func (s *Store) storeIndex(ctx context.Context, scope Scope, mr *mergeResult) error {
+// storeIndex adds the generated index file to the commit being staged.
+func (s *Store) storeIndex(ctx context.Context, scope Scope, mr *staged) error {
 	delete(mr.files, IndexFile)
 	var files []rawFile
 	for _, p := range slices.Sorted(maps.Keys(mr.files)) {
@@ -222,8 +216,8 @@ func (s *Store) storeIndex(ctx context.Context, scope Scope, mr *mergeResult) er
 	return nil
 }
 
-// fileData reads content that is either new in the merge or stored.
-func (s *Store) fileData(ctx context.Context, scope Scope, mr *mergeResult, h string) ([]byte, error) {
+// fileData reads content that is either new in the commit or stored.
+func (s *Store) fileData(ctx context.Context, scope Scope, mr *staged, h string) ([]byte, error) {
 	if sm, err := parseHash(h); err == nil {
 		if d, ok := mr.blobs[sm]; ok {
 			return d, nil

@@ -86,21 +86,17 @@ func TestParseNoteDefaults(t *testing.T) {
 	if err != nil || other.Body != "{\"a\": 1}" || string(other.Marshal()) != "{\"a\": 1}" {
 		t.Fatalf("non-Markdown file = %+v, %v", other, err)
 	}
-	sib, err := memory.ParseNote("a/b~ses.md", []byte("x\n"))
-	if err != nil || sib.Conflict != "a/b.md" {
-		t.Fatalf("sibling name = %+v, %v", sib, err)
-	}
 }
 
 func TestNoteMarshalNew(t *testing.T) {
 	t.Parallel()
 	n := &memory.Note{
 		Path: "x.md", Name: "custom", Description: "true", Type: "user", Tags: []string{"a,b", "c"},
-		Expires: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), Conflict: "y.md",
-		Meta: map[string]string{"z": "1", "a": "line\nbreak"}, Body: "body\n",
+		Expires: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC),
+		Meta:    map[string]string{"z": "1", "a": "line\nbreak"}, Body: "body\n",
 	}
 	got := string(n.Marshal())
-	want := "---\nname: custom\ndescription: \"true\"\ntype: user\ntags: [\"a,b\", c]\nexpires: 2027-01-02T03:04:05Z\nconflict: y.md\nmetadata:\n  a: \"line\\nbreak\"\n  z: \"1\"\n---\nbody\n"
+	want := "---\nname: custom\ndescription: \"true\"\ntype: user\ntags: [\"a,b\", c]\nexpires: 2027-01-02T03:04:05Z\nmetadata:\n  a: \"line\\nbreak\"\n  z: \"1\"\n---\nbody\n"
 	if got != want {
 		t.Fatalf("Marshal =\n%s\nwant\n%s", got, want)
 	}

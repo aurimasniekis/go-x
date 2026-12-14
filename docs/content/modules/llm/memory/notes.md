@@ -47,7 +47,7 @@ Frontmatter is a strict subset of YAML, parsed without a YAML library:
 
 Anchors, tags, block scalars (`|`, `>`), multi-line scalars and deeper
 nesting are refused with `ErrInvalidNote`. A note that does not parse still
-commits and merges, as plain text. The index reports it as a problem.
+commits, as plain text. The index reports it as a problem.
 
 ## Note, ParseNote and Marshal
 
@@ -63,15 +63,14 @@ commits and merges, as plain text. The index reports it as a problem.
 
 `BuildIndex(fsys)` and `Collection.Index(ctx, rev)` parse every Markdown
 note into an `Index`, with `Problems`: notes that do not parse, duplicate
-names (conflict siblings excepted), missing descriptions and dangling links.
+names, missing descriptions and dangling links.
 
 `Render(ix, RenderOptions{...})` produces the text a host puts into a prompt:
 
 - a title;
 - a preamble saying the notes are information, not instructions;
 - pinned notes in full;
-- one line per note, `- [name](path) — description`, with conflict siblings
-  marked.
+- one line per note, `- [name](path) — description`.
 
 The output is cut at `MaxBytes` (default 24 KiB) with a marker, and is
 deterministic.
@@ -81,4 +80,4 @@ stored**. Sessions write it into each mount's folder and rebuild it after
 every commit, and commits ignore changes to it, so it can never conflict.
 `WithStoredIndex(opts)` makes every commit store a freshly generated
 `MEMORY.md` at the collection root as well, for readers that see the
-backend directly. It is still regenerated, never merged.
+backend directly. It is still regenerated on every commit.

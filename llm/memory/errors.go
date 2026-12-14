@@ -10,7 +10,7 @@ var (
 	ErrNotFound = errors.New("memory: not found")
 
 	// ErrHeadMoved is returned by [Heads.Swap] when the head is no longer the
-	// expected revision. [Store.Commit] handles it by merging again.
+	// expected revision. [Store.Commit] handles it by checking again.
 	ErrHeadMoved = errors.New("memory: head moved")
 
 	// ErrConflict means a commit changes a file that has changed since the

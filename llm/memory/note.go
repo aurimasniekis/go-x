@@ -37,10 +37,6 @@ type Note struct {
 	// Expires is the date after which the note is stale; zero when unset
 	// (frontmatter "expires", YYYY-MM-DD or RFC 3339).
 	Expires time.Time
-	// Conflict is set on a conflict sibling: the path of the note it
-	// conflicts with (frontmatter "conflict"). For files without
-	// frontmatter it is derived from a sibling's file name.
-	Conflict string
 	// Meta holds the free-form "metadata" map, one level of scalar values.
 	Meta map[string]string
 	// Links are the [[name]] links found in Body, in order, without
@@ -59,7 +55,6 @@ type noteOrig struct {
 	tags                     []string
 	pinned                   bool
 	expires                  time.Time
-	conflict                 string
 	meta                     map[string]string
 	derivedName, derivedDesc string
 }
@@ -86,7 +81,6 @@ func ParseNote(p string, data []byte) (*Note, error) {
 	if !isMarkdown(p) {
 		n.Body = s
 		n.orig = &noteOrig{body: s, derivedName: n.Name}
-		n.Conflict = siblingOf(p)
 		return n, nil
 	}
 	fm, body, err := splitFrontmatter(s)
@@ -101,12 +95,9 @@ func ParseNote(p string, data []byte) (*Note, error) {
 			return nil, err
 		}
 	}
-	if n.Conflict == "" && (fm == nil || !hasKey(fm, "conflict")) {
-		n.Conflict = siblingOf(p)
-	}
 	o.name, o.description, o.typ = n.Name, n.Description, n.Type
 	o.tags = slices.Clone(n.Tags)
-	o.pinned, o.expires, o.conflict = n.Pinned, n.Expires, n.Conflict
+	o.pinned, o.expires = n.Pinned, n.Expires
 	o.meta = maps.Clone(n.Meta)
 	n.orig = o
 	n.Links = parseLinks(body)
@@ -123,7 +114,7 @@ func (n *Note) decode(fm *frontmatter) error {
 		e := &fm.entries[i]
 		v := e.val
 		switch e.key {
-		case "name", "description", "type", "conflict":
+		case "name", "description", "type":
 			if v.kind != fmScalar && v.kind != fmNull {
 				return noteErr("frontmatter key %q: want a single value", e.key)
 			}
@@ -134,10 +125,8 @@ func (n *Note) decode(fm *frontmatter) error {
 				}
 			case "description":
 				n.Description = v.s
-			case "type":
-				n.Type = v.s
 			default:
-				n.Conflict = v.s
+				n.Type = v.s
 			}
 		case "tags":
 			switch v.kind {
@@ -245,19 +234,6 @@ func parseLinks(body string) []string {
 	}
 }
 
-// siblingOf returns the path a conflict sibling's file name points at
-// ("a/b~ses.md" → "a/b.md"), or "" when p is not a sibling name.
-func siblingOf(p string) string {
-	dir, file := path.Split(p)
-	ext := path.Ext(file)
-	st := strings.TrimSuffix(file, ext)
-	i := strings.LastIndexByte(st, '~')
-	if i <= 0 || i == len(st)-1 {
-		return ""
-	}
-	return dir + st[:i] + ext
-}
-
 // Marshal returns the note's file content. An unchanged parsed note returns
 // exactly the bytes it was parsed from. Files that are not Markdown are their
 // Body.
@@ -309,7 +285,7 @@ func (n *Note) Marshal() []byte {
 }
 
 func knownKeys() []string {
-	return []string{"name", "description", "type", "tags", "pinned", "expires", "conflict", "metadata"}
+	return []string{"name", "description", "type", "tags", "pinned", "expires", "metadata"}
 }
 
 // value returns the frontmatter value for a known key, and false when the key
@@ -329,8 +305,6 @@ func (n *Note) value(k string, o *noteOrig) (fmValue, bool) {
 		return scalar(n.Description)
 	case "type":
 		return scalar(n.Type)
-	case "conflict":
-		return scalar(n.Conflict)
 	case "tags":
 		return fmValue{kind: fmList, list: n.Tags}, len(n.Tags) > 0
 	case "pinned":
@@ -356,7 +330,6 @@ func (n *Note) changedKeys(o *noteOrig) map[string]bool {
 	c["tags"] = !slices.Equal(n.Tags, o.tags)
 	c["pinned"] = n.Pinned != o.pinned
 	c["expires"] = !n.Expires.Equal(o.expires)
-	c["conflict"] = n.Conflict != o.conflict
 	c["metadata"] = !maps.Equal(n.Meta, o.meta)
 	for k, v := range c {
 		if !v {

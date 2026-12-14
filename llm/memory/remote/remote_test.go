@@ -35,14 +35,8 @@ func newHandler(tb testing.TB, repo memory.Repository, auth remote.Authorizer, o
 
 func setup(tb testing.TB, auth remote.Authorizer, opts ...remote.HandlerOption) (*memory.Store, *remote.Client) {
 	tb.Helper()
-	return setupStore(tb, nil, auth, opts...)
-}
-
-// setupStore is setup with options for the store.
-func setupStore(tb testing.TB, storeOpts []memory.Option, auth remote.Authorizer, opts ...remote.HandlerOption) (*memory.Store, *remote.Client) {
-	tb.Helper()
 	m := memory.NewMemory()
-	st, err := memory.New(m, m, storeOpts...)
+	st, err := memory.New(m, m)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -60,48 +54,6 @@ func TestRemoteSessions(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st, c := setup(t, allowAll)
-	sc := memory.MustParseScope("project/demo")
-	if _, err := st.Commit(ctx, sc, "", []memory.Change{{Op: memory.OpPut, Path: "a.md", Data: []byte("a\n")}}, memory.Meta{}); err != nil {
-		t.Fatal(err)
-	}
-	sessions := make([]*memory.Session, 6)
-	for i := range sessions {
-		s, err := memory.OpenSession(ctx, c, memory.SessionSpec{ID: "remote-" + string(rune('a'+i)), Mounts: []memory.Mount{{Scope: sc, Write: true}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		n, err := s.Read(sc, "a.md")
-		if err != nil {
-			t.Fatal(err)
-		}
-		n.Body += "line " + string(rune('a'+i)) + "\n"
-		if err := s.Write(sc, n); err != nil {
-			t.Fatal(err)
-		}
-		sessions[i] = s
-	}
-	var wg sync.WaitGroup
-	for _, s := range sessions {
-		wg.Go(func() {
-			if _, err := s.Commit(ctx, "remote"); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-	wg.Wait()
-	snap, err := st.Collection(sc).Snapshot(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(snap.Files) != 6 { // a.md and five siblings
-		t.Fatalf("files after remote commits: %+v", snap.Files)
-	}
-}
-
-func TestRemoteStrictSessions(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st, c := setupStore(t, []memory.Option{memory.WithRejectStale()}, allowAll)
 	sc := memory.MustParseScope("project/demo")
 	if _, err := st.Commit(ctx, sc, "", []memory.Change{{Op: memory.OpPut, Path: "a.md", Data: []byte("a\n")}}, memory.Meta{}); err != nil {
 		t.Fatal(err)

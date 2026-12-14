@@ -13,7 +13,6 @@ func TestBuildIndexAndRender(t *testing.T) {
 	fsys := fstest.MapFS{
 		"a.md":         {Data: []byte("---\nname: alpha\ndescription: First note\npinned: true\n---\nPinned body [[beta]].\n")},
 		"b/beta.md":    {Data: []byte("# Beta heading\n")},
-		"b/beta~s1.md": {Data: []byte("---\nconflict: b/beta.md\n---\n# Beta other\n")},
 		"c.md":         {Data: []byte("---\nname: alpha\n---\nduplicate\n")},
 		"d.md":         {Data: []byte("---\nname: [bad\n---\n")},
 		"e.md":         {Data: []byte("")},
@@ -32,7 +31,7 @@ func TestBuildIndexAndRender(t *testing.T) {
 	for _, p := range ix.Problems {
 		problems = append(problems, p.Kind+":"+p.Path)
 	}
-	if strings.Join(paths, ",") != "a.md,b/beta.md,b/beta~s1.md,c.md,d.md,e.md" {
+	if strings.Join(paths, ",") != "a.md,b/beta.md,c.md,d.md,e.md" {
 		t.Fatalf("notes = %v", paths)
 	}
 	if strings.Join(problems, ",") != "duplicate-name:c.md,invalid:d.md,no-description:e.md" {
@@ -43,7 +42,6 @@ func TestBuildIndexAndRender(t *testing.T) {
 		"## Pinned\n\n### alpha (a.md)\n\nPinned body [[beta]].\n\n" +
 		"## Notes\n\n" +
 		"- [beta](b/beta.md) — Beta heading\n" +
-		"- [beta~s1](b/beta~s1.md) — Beta other (conflict sibling of b/beta.md)\n" +
 		"- [alpha](c.md) — duplicate\n" +
 		"- [d](d.md)\n" +
 		"- [e](e.md)\n"
