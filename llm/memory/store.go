@@ -77,8 +77,10 @@ type Result struct {
 	Replayed bool `json:"replayed,omitempty"`
 	// Siblings are the conflict siblings the merge wrote.
 	//
-	// Deprecated: merging is deprecated in favor of [WithRejectStale], where
-	// a conflicting commit fails with [ErrConflict] and this is always empty.
+	// Merging and conflict siblings are being phased out in favor of
+	// [WithRejectStale], where a conflicting commit fails with [ErrConflict]
+	// and this is always empty. (Not marked deprecated for tooling yet, so
+	// that dependents can migrate first.)
 	Siblings []string `json:"siblings,omitempty"`
 	// Notes are human-readable remarks: ignored changes, edit-beats-delete
 	// decisions, a missing base.
