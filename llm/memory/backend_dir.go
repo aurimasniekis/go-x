@@ -3,6 +3,7 @@ package memory
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -35,6 +36,12 @@ type Dir struct {
 	root  string
 	clock clock.Clock
 	locks sync.Map // scope string -> *sync.Mutex
+
+	// hook, when set (tests only), is called at named points of Put and Delete.
+	hook func(stage string)
+
+	// chtimes sets a file's times (tests replace it).
+	chtimes func(name string, atime, mtime time.Time) error
 }
 
 // DirOption configures [NewDir].
@@ -57,7 +64,7 @@ func NewDir(root string, opts ...DirOption) (*Dir, error) {
 	if err := fsguard.CheckLocal(root); err != nil {
 		return nil, fmt.Errorf("memory: %w", err)
 	}
-	d := &Dir{root: root, clock: clock.System()}
+	d := &Dir{root: root, clock: clock.System(), chtimes: os.Chtimes}
 	for _, o := range opts {
 		o(d)
 	}
@@ -108,8 +115,49 @@ func (d *Dir) Put(ctx context.Context, scope Scope, s [32]byte, data []byte) err
 	if err := mkdirSynced(filepath.Dir(p)); err != nil {
 		return err
 	}
-	if err := fsguard.WriteFileSync(p, data, 0o600); err != nil {
+	d.at("put-checked")
+	if err := writeNew(p, data); err != nil {
 		return fmt.Errorf("memory: %w", err)
+	}
+	return nil
+}
+
+// writeNew writes data to a temporary file and links it to p, which is left
+// alone when it exists: the object a concurrent Put or Touch made (with its
+// touch time) must not be replaced by one with a fresh time. Like
+// [fsguard.WriteFileSync], it syncs the file and the directory, and applies
+// mode 0600 exactly.
+func writeNew(p string, data []byte) (err error) {
+	dir := filepath.Dir(p)
+	f, err := os.CreateTemp(dir, "."+filepath.Base(p)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temp file in %s: %w", dir, err)
+	}
+	tmp := f.Name()
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+		}
+		_ = os.Remove(tmp)
+	}()
+	if _, err = f.Write(data); err != nil {
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	if err = f.Chmod(0o600); err != nil {
+		return fmt.Errorf("chmod %s: %w", tmp, err)
+	}
+	if err = f.Sync(); err != nil {
+		return fmt.Errorf("sync %s: %w", tmp, err)
+	}
+	if err = f.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", tmp, err)
+	}
+	if err = os.Link(tmp, p); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("link %s to %s: %w", tmp, p, err)
+	}
+	err = nil
+	if err = fsguard.FsyncDir(dir); err != nil {
+		return fmt.Errorf("sync %s: %w", dir, err)
 	}
 	return nil
 }
@@ -191,6 +239,22 @@ func (d *Dir) List(ctx context.Context, scope Scope) iter.Seq2[[32]byte, error] 
 // tombSuffix names an object while Delete decides whether to remove it.
 const tombSuffix = ".del"
 
+// claimName is a name only one Delete uses: p, the tombstone suffix and a
+// random token.
+func claimName(p string) (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("memory: %w", err)
+	}
+	return p + tombSuffix + "-" + hex.EncodeToString(b[:]), nil
+}
+
+func (d *Dir) at(stage string) {
+	if d.hook != nil {
+		d.hook(stage)
+	}
+}
+
 // Touch implements [BlobLister]: it sets the file's modification time to at
 // (when later than the current one).
 func (d *Dir) Touch(ctx context.Context, scope Scope, s [32]byte, at time.Time) error {
@@ -201,16 +265,13 @@ func (d *Dir) Touch(ctx context.Context, scope Scope, s [32]byte, at time.Time) 
 	if err != nil {
 		return err
 	}
-	for range 2 {
-		info, err := os.Lstat(p)
-		if err == nil {
-			if !at.After(info.ModTime()) {
-				return nil
-			}
-			err = os.Chtimes(p, at, at)
-		}
+	for range 3 {
+		err := d.touchFile(p, at)
 		if err == nil {
 			return nil
+		}
+		if errors.Is(err, errReplaced) {
+			continue
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("memory: %w", err)
@@ -224,9 +285,44 @@ func (d *Dir) Touch(ctx context.Context, scope Scope, s [32]byte, at time.Time) 
 	return fmt.Errorf("%w: blob %s in %s", ErrNotFound, hexOf(s), scope)
 }
 
+// errReplaced reports that the file touched was replaced by one with an
+// older time.
+var errReplaced = errors.New("replaced")
+
+// touchFile sets the modification time of the file at p to at, unless it is
+// already later, and returns nil only when the file still at p has that time
+// afterwards. Chtimes resolves the path and sets the time on the file in two
+// steps, so a Delete that renames the file in between has the time set on a
+// file it has already looked at (and is about to remove): only a file found
+// at p after the change is known to be seen by every later Delete.
+func (d *Dir) touchFile(p string, at time.Time) error {
+	info, err := os.Lstat(p)
+	if err != nil {
+		return err //nolint:wrapcheck // the caller checks the cause
+	}
+	if !at.After(info.ModTime()) {
+		return nil
+	}
+	if err := d.chtimes(p, at, at); err != nil {
+		return err
+	}
+	info, err = os.Lstat(p)
+	if err != nil {
+		return err //nolint:wrapcheck // the caller checks the cause
+	}
+	if at.After(info.ModTime()) {
+		return errReplaced
+	}
+	return nil
+}
+
 // Delete implements [BlobLister]. The file is first renamed to a tombstone,
-// which a concurrent Touch can rename back, so that the time check and the
-// removal are atomic with respect to Touch.
+// which a concurrent Touch can rename back. The tombstone's name is shared by
+// every Delete of the object, so Delete then claims the content by renaming
+// the tombstone to a name of its own: only the claimant checks the time and
+// removes, and what it removes is what it checked. (Checking the shared
+// tombstone and removing it later could remove another Delete's tombstone,
+// which held content a Touch had just saved.)
 func (d *Dir) Delete(ctx context.Context, scope Scope, s [32]byte, before time.Time) (bool, error) {
 	if err := ctxErr(ctx); err != nil {
 		return false, err
@@ -241,29 +337,35 @@ func (d *Dir) Delete(ctx context.Context, scope Scope, s [32]byte, before time.T
 	} else if err != nil {
 		return false, fmt.Errorf("memory: %w", err)
 	}
-	info, err := os.Lstat(tomb)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil // a Touch took it back
+	d.at("tombstoned")
+	own, err := claimName(p)
+	if err != nil {
+		return false, err
+	}
+	if err := os.Rename(tomb, own); errors.Is(err, fs.ErrNotExist) {
+		return false, nil // a Touch took it back, or another Delete holds it
+	} else if err != nil {
+		return false, fmt.Errorf("memory: %w", err)
+	}
+	info, err := os.Lstat(own)
+	if err == nil && info.ModTime().Before(before) {
+		d.at("checked")
+		if err := os.Remove(own); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("memory: %w", err)
+		}
+		return true, nil
+	}
+	// Touched meanwhile (or unreadable): put it back, unless a Put already did.
+	if lerr := os.Link(own, p); lerr != nil && !errors.Is(lerr, fs.ErrExist) && !errors.Is(lerr, fs.ErrNotExist) {
+		return false, fmt.Errorf("memory: %w", lerr)
+	}
+	if err := os.Remove(own); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, fmt.Errorf("memory: %w", err)
 	}
 	if err != nil {
 		return false, fmt.Errorf("memory: %w", err)
 	}
-	if !info.ModTime().Before(before) {
-		// Touched meanwhile: put it back, unless a Put already did.
-		if err := os.Link(tomb, p); err != nil && !errors.Is(err, fs.ErrExist) && !errors.Is(err, fs.ErrNotExist) {
-			return false, fmt.Errorf("memory: %w", err)
-		}
-		if err := os.Remove(tomb); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return false, fmt.Errorf("memory: %w", err)
-		}
-		return false, nil
-	}
-	if err := os.Remove(tomb); errors.Is(err, fs.ErrNotExist) {
-		return false, nil // a Touch took it back
-	} else if err != nil {
-		return false, fmt.Errorf("memory: %w", err)
-	}
-	return true, nil
+	return false, nil
 }
 
 // mkdirSynced creates dir and its missing parents, syncing each parent
