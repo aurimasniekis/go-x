@@ -1,6 +1,6 @@
 module github.com/aurimasniekis/go-x/auth/rbac
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/casbin/casbin/v2 v2.135.0

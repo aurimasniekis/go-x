@@ -1,6 +1,6 @@
 module github.com/aurimasniekis/go-x/claude/headless
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/aurimasniekis/go-x/claude/hooks v0.1.0

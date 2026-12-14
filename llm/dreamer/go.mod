@@ -1,6 +1,6 @@
 module github.com/aurimasniekis/go-x/llm/dreamer
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/aurimasniekis/go-x/claude/headless v0.4.0
