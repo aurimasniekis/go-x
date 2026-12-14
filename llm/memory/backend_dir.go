@@ -10,6 +10,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -65,20 +66,22 @@ func NewDir(root string, opts ...DirOption) (*Dir, error) {
 	return d, nil
 }
 
-func (d *Dir) scopeDir(scope Scope) (string, error) {
+// path is the file for parts below scope's directory. The scope is checked,
+// and the joined path must stay below the root.
+func (d *Dir) path(scope Scope, parts ...string) (string, error) {
 	if err := checkBackendScope(scope); err != nil {
 		return "", err
 	}
-	return filepath.Join(append([]string{d.root}, scope...)...), nil
+	rel := filepath.Join(append(slices.Clone([]string(scope)), parts...)...)
+	if !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%w: %s", ErrInvalidScope, scope)
+	}
+	return filepath.Join(d.root, filepath.Clean("/"+rel)), nil
 }
 
 func (d *Dir) blobPath(scope Scope, s sum) (string, error) {
-	dir, err := d.scopeDir(scope)
-	if err != nil {
-		return "", err
-	}
 	h := hexOf(s)
-	return filepath.Join(dir, ".blobs", h[:2], h), nil
+	return d.path(scope, ".blobs", h[:2], h)
 }
 
 func ctxErr(ctx context.Context) error {
@@ -135,12 +138,11 @@ func (d *Dir) Get(ctx context.Context, scope Scope, s [32]byte) ([]byte, error) 
 // List implements [BlobLister].
 func (d *Dir) List(ctx context.Context, scope Scope) iter.Seq2[[32]byte, error] {
 	return func(yield func([32]byte, error) bool) {
-		dir, err := d.scopeDir(scope)
+		base, err := d.path(scope, ".blobs")
 		if err != nil {
 			yield(sum{}, err)
 			return
 		}
-		base := filepath.Join(dir, ".blobs")
 		fans, err := os.ReadDir(base)
 		if errors.Is(err, fs.ErrNotExist) {
 			return
@@ -197,11 +199,11 @@ func (d *Dir) Head(ctx context.Context, scope Scope) (string, error) {
 	if err := ctxErr(ctx); err != nil {
 		return "", err
 	}
-	dir, err := d.scopeDir(scope)
+	p, err := d.path(scope, ".head")
 	if err != nil {
 		return "", err
 	}
-	return readHead(filepath.Join(dir, ".head"))
+	return readHead(p)
 }
 
 func readHead(p string) (string, error) {
@@ -222,7 +224,15 @@ func (d *Dir) Swap(ctx context.Context, scope Scope, old, next string) error {
 	if next == "" {
 		return fmt.Errorf("%w: empty next revision", ErrInvalidOption)
 	}
-	dir, err := d.scopeDir(scope)
+	dir, err := d.path(scope)
+	if err != nil {
+		return err
+	}
+	lockPath, err := d.path(scope, ".head.lock")
+	if err != nil {
+		return err
+	}
+	p, err := d.path(scope, ".head")
 	if err != nil {
 		return err
 	}
@@ -233,12 +243,11 @@ func (d *Dir) Swap(ctx context.Context, scope Scope, old, next string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("memory: %w", err)
 	}
-	lock, err := d.acquire(ctx, filepath.Join(dir, ".head.lock"))
+	lock, err := d.acquire(ctx, lockPath)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
-	p := filepath.Join(dir, ".head")
 	cur, err := readHead(p)
 	if err != nil {
 		return err
