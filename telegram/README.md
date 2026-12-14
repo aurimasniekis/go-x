@@ -7,8 +7,9 @@ send and edit messages with inline keyboards or forced replies, upload
 documents, photos and albums, manage forum topics and chats, answer button
 taps, receive updates by long polling or webhook, and download files. Errors never
 contain the bot token, redirects are never followed, and every failure can
-be sorted into permanent, rate-limited and worth retrying. Standard library
-only.
+be sorted into permanent, rate-limited and worth retrying. The client uses only the
+standard library; the `sendqueue` subpackage adds the `clock` and `backoff`
+modules.
 
 ## Install
 
@@ -74,6 +75,29 @@ The guides cover [updates and webhooks](docs/updates.md),
 [errors and retries](docs/errors.md), [files](docs/files.md),
 [uploads, topics and chat management](docs/uploads.md) and
 [testing](docs/testing.md).
+
+## Sending without hitting flood control
+
+`telegram/sendqueue` is an outbound queue that keeps a bot inside Telegram's
+rate limits: a global bucket and one per chat or group, priorities, one call
+in flight per chat, coalescing by key, pauses on 429, blocked-chat handling
+and bounded queues with an overflow notice. It needs the `clock` and
+`backoff` modules; see the [send queue guide](docs/sendqueue.md).
+
+```go
+q, _ := sendqueue.New(bot)
+go q.Run(ctx)
+
+_ = q.Enqueue(sendqueue.Message{
+    ChatID:   chatID,
+    Priority: sendqueue.Normal,
+    Key:      "build-42", // a newer message with this key replaces a queued one
+    Send: func(ctx context.Context, c *telegram.Client) error {
+        _, err := c.SendMessage(ctx, &telegram.SendMessageParams{ChatID: chatID, Text: "built"})
+        return err
+    },
+})
+```
 
 ## Testing your bot
 
