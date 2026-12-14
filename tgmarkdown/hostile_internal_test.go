@@ -2,6 +2,7 @@ package tgmarkdown
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -11,9 +12,17 @@ import (
 	"github.com/aurimasniekis/go-x/telegram"
 )
 
+// The hostile-input tests check by default that every input renders validly, with no timing comparison: by time
+// only against generous absolute limits (TestHostileInputs), and against regressions to superlinear cost by counting
+// work (TestHostileAllocations). Comparing the cost of two sizes (TestHostileGrowth) is not reliable on shared,
+// loaded CI runners, so it is opt-in with the environment variable GOX_TIMING_TESTS=1 and never runs under the race
+// detector:
+//
+//	GOX_TIMING_TESTS=1 go test -run TestHostileGrowth ./tgmarkdown
+
 // hostileBodies are inputs that froze the web renderer (ADR-0082) or are known to be expensive for Markdown parsers.
 // Each must render to valid Telegram messages in roughly linear time. scale multiplies every repeat count (scale 32 is
-// the size this test was first written with), so TestHostileInputs can compare the cost of two sizes of the same input.
+// the size this test was first written with), so TestHostileGrowth can compare the cost of two sizes of the same input.
 func hostileBodies(scale int) map[string]string {
 	n := func(x int) int { return max(x*scale/32, 1) }
 	lines := func(count int, f func(i int) string) string {
@@ -59,12 +68,97 @@ func hostileBodies(scale int) map[string]string {
 	}
 }
 
-// The test renders every input at two sizes, hostileSmall and hostileLarge times the base size. Linear cost grows
-// by their ratio (16), n log n a little more, quadratic cost by 256. The bound is loose: memory effects (caches, page
-// faults, race and coverage instrumentation) make the large input cost several times more per byte than the small
-// one, and each size is measured up to hostileAttempts times, keeping the best. Cost is the CPU time of the test's
-// own OS thread (see cpuTime), not wall-clock time, which under -race on a busy runner varies by far more than the
-// bound; each size is repeated until its batch is long enough to clear the CPU clock's resolution.
+// TestHostileInputs renders every input once at hostileBase and checks that the result is valid and that no input
+// takes anywhere near minutes. The limits are absolute and generous: on a shared CI runner under -race and coverage
+// the slowest input takes a few seconds, so they only catch a parser that hangs. Regressions that make the cost grow
+// faster than the input are caught by TestHostileAllocations, which counts work instead of timing it, and by
+// TestHostileGrowth, which compares sizes and only runs when GOX_TIMING_TESTS=1.
+const (
+	hostileBase       = 32               // the size every input is rendered at by default
+	hostileInputLimit = 60 * time.Second // per input
+	hostileSetLimit   = 5 * time.Minute  // for the whole set
+)
+
+func TestHostileInputs(t *testing.T) { //nolint:paralleltest // timed: must not compete with parallel tests
+	o := Options{}
+	bodies := hostileBodies(hostileBase)
+	var total time.Duration
+	for name, body := range bodies {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			m := Parse(body).Render(o)
+			took := time.Since(start)
+			total += took
+			checkHostile(t, m, o)
+			if took > hostileInputLimit {
+				t.Fatalf("took %v (limit %v)", took, hostileInputLimit)
+			}
+		})
+	}
+	if total > hostileSetLimit {
+		t.Fatalf("all inputs took %v (limit %v)", total, hostileSetLimit)
+	}
+}
+
+// checkHostile checks that m is a valid message for o and that its entities convert back to Markdown.
+func checkHostile(tb testing.TB, m Message, o Options) {
+	tb.Helper()
+	if err := validateMessage(m, o); err != nil {
+		tb.Fatal(err)
+	}
+	for _, p := range m.Parts {
+		FromEntities(p.Text, p.Entities)
+	}
+}
+
+// allocatedBytes returns the bytes of heap memory allocated while f runs. Callers must not run in parallel with
+// other tests, whose allocations would count too.
+func allocatedBytes(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// TestHostileAllocations guards the regressions fixed for unmatched emphasis lines and many footnotes by counting
+// work, which unlike time does not depend on the machine. Merging text nodes pairwise copied the growing paragraph
+// for every line: 16000 lines of "*a" allocated about 400 MiB, quadratic in the line count, where linear work
+// allocates about 11 MiB (35 MiB under -race, whose sync.Pool drops entries at random).
+func TestHostileAllocations(t *testing.T) { //nolint:paralleltest // counts the process's allocations
+	t.Run("unmatched emphasis lines", func(t *testing.T) {
+		const lines, limit = 40000, 512 << 20 // linear: ~30 MiB, ~90 MiB under -race; quadratic: ~2.5 GiB
+		body := strings.Repeat("*a\n", lines)
+		var m Message
+		got := allocatedBytes(func() { m = Parse(body).Render(Options{}) })
+		checkHostile(t, m, Options{})
+		if got > limit {
+			t.Fatalf("rendering %d lines allocated %d MiB (limit %d MiB)", lines, got>>20, limit>>20)
+		}
+	})
+	t.Run("many footnotes", func(t *testing.T) {
+		// goldmark is quadratic in footnote definitions, so Parse keeps Limits.Footnotes of them and escapes the rest.
+		const defs = 4000
+		var b strings.Builder
+		for i := range defs {
+			fmt.Fprintf(&b, "x[^%d]\n\n[^%d]: n\n", i, i)
+		}
+		doc := Parse(b.String())
+		if got, want := len(doc.Footnotes), 256; got != want { // the default Limits.Footnotes
+			t.Fatalf("%d definitions kept %d footnotes, want %d", defs, got, want)
+		}
+		checkHostile(t, doc.Render(Options{}), Options{})
+	})
+}
+
+// TestHostileGrowth renders each hostile input at two sizes and checks that the cost grows about linearly. Timing
+// ratios are not reliable on shared, loaded CI runners, so it only runs with GOX_TIMING_TESTS=1, and never under the
+// race detector, whose instrumentation makes large inputs cost several times more per byte than small ones. Linear cost grows by the size ratio (16), n log n a little more, quadratic cost by 256. The bound is loose: memory
+// effects (caches, page faults) make the large input cost more per byte than the small one, and each size is
+// measured up to hostileAttempts times, keeping the best. Cost is the CPU time of the test's own OS thread (see
+// cpuTime), not wall-clock time; each size is repeated until its batch is long enough to clear the CPU clock's
+// resolution. The cases run one at a time so that they do not compete for CPU, and the collector is paused while
+// they are measured.
 const (
 	hostileSmall     = 1
 	hostileLarge     = 16
@@ -72,14 +166,16 @@ const (
 	hostileMinTime   = 5 * time.Millisecond  // below this a batch is noise
 	hostileBatchTime = 10 * time.Millisecond // each size is repeated until its batch takes this long
 	hostileMaxReps   = 1024                  // repeat limit, for inputs too small to be worth timing
-	hostileMaxTime   = 60 * time.Second      // absolute limit for the large input: nothing here may take minutes
 	hostileAttempts  = 3
 )
 
-// TestHostileInputs renders each hostile input at two sizes and checks that the cost grows about linearly. It
-// compares sizes instead of using a fixed time budget, so a slow or busy machine does not fail it, and it runs
-// the cases one at a time so that they do not compete for CPU. The collector is paused while it measures.
-func TestHostileInputs(t *testing.T) { //nolint:paralleltest // timed: must not compete with parallel tests
+func TestHostileGrowth(t *testing.T) { //nolint:paralleltest // timed: must not compete with parallel tests
+	if os.Getenv("GOX_TIMING_TESTS") != "1" {
+		t.Skip("timing comparison; set GOX_TIMING_TESTS=1 to run it")
+	}
+	if raceEnabled {
+		t.Skip("timing comparison; not run under the race detector")
+	}
 	o := Options{}
 	// Garbage collection would add its cost to whichever run it lands in, so it is paused while measuring and run
 	// before each timed render instead.
@@ -89,14 +185,6 @@ func TestHostileInputs(t *testing.T) { //nolint:paralleltest // timed: must not 
 		t.Run(name, func(t *testing.T) {
 			runtime.LockOSThread() // per subtest: each runs in its own goroutine; see cpuTime
 			defer runtime.UnlockOSThread()
-			check := func(m Message) {
-				if err := validateMessage(m, o); err != nil {
-					t.Fatal(err)
-				}
-				for _, p := range m.Parts {
-					FromEntities(p.Text, p.Entities)
-				}
-			}
 			// batch returns the CPU time of reps renders of body. A collection is run before the timed part, and
 			// none is due inside it because the collector is paused.
 			batch := func(body string, reps int) time.Duration {
@@ -107,12 +195,11 @@ func TestHostileInputs(t *testing.T) { //nolint:paralleltest // timed: must not 
 					m = Parse(body).Render(o)
 				}
 				took := cpuTime() - start
-				check(m)
+				checkHostile(t, m, o)
 				return took
 			}
-			// A single render is too fast to time (the thread's CPU clock ticks about once per millisecond, and race
-			// instrumentation adds jitter), so each size is rendered reps times, enough for the batch to clear the
-			// floor by a wide margin.
+			// A single render is too fast to time (the thread's CPU clock ticks about once per millisecond), so each
+			// size is rendered reps times, enough for the batch to clear the floor by a wide margin.
 			calibrate := func(body string) int {
 				reps := 1
 				for reps < hostileMaxReps && batch(body, reps) < hostileBatchTime {
@@ -129,9 +216,6 @@ func TestHostileInputs(t *testing.T) { //nolint:paralleltest // timed: must not 
 				}
 				bestSmall = min(bestSmall, smallBatch/time.Duration(smallReps))
 				bestLarge = min(bestLarge, largeBatch/time.Duration(largeReps))
-				if bestLarge > hostileMaxTime {
-					t.Fatalf("%dx input took %v (limit %v)", hostileLarge, bestLarge, hostileMaxTime)
-				}
 				if testing.Verbose() {
 					t.Logf("%s: %dx%d small %v, %dx%d large %v", name, smallReps, hostileSmall, bestSmall, largeReps, hostileLarge, bestLarge)
 				}
