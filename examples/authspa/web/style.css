@@ -1,0 +1,8 @@
+body { font: 16px/1.4 system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; }
+form, section { display: grid; gap: .5rem; margin: 1rem 0; }
+input, button { font: inherit; padding: .4rem .6rem; }
+.error { color: #b00020; }
+.note { color: #555; font-size: .9rem; }
+code, pre { background: #f2f2f2; padding: .1rem .3rem; word-break: break-all; white-space: pre-wrap; }
+pre { padding: .5rem; max-height: 14rem; overflow: auto; }
+dialog form { min-width: 18rem; }

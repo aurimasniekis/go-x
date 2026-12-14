@@ -46,6 +46,23 @@ type userStore struct{ db *sqlitedb.DB }
 
 const userColumns = `id, username, password_hash, totp_secret, totp_enabled, totp_last_step`
 
+type rowScanner interface{ Scan(dest ...any) error }
+
+// requireRow turns "no row changed" into the given sentinel.
+func requireRow(res sql.Result, err error, missing error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return missing
+	}
+	return nil
+}
+
 func scanUser(row rowScanner) (User, error) {
 	var u User
 	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.TOTPSecret, &u.TOTPEnabled, &u.TOTPLastStep)

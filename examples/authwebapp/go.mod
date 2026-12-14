@@ -9,6 +9,7 @@ require (
 	github.com/aurimasniekis/go-x/auth/password v0.1.1
 	github.com/aurimasniekis/go-x/auth/rbac v0.1.0
 	github.com/aurimasniekis/go-x/auth/session v0.3.0
+	github.com/aurimasniekis/go-x/auth/sqlstore v0.1.0
 	github.com/aurimasniekis/go-x/auth/token v0.3.0
 	github.com/aurimasniekis/go-x/config v0.2.0
 	github.com/aurimasniekis/go-x/httpmw v0.2.0

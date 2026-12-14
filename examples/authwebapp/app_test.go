@@ -12,11 +12,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/auth/oidc"
 	"github.com/aurimasniekis/go-x/auth/oidc/oidctest"
-	"github.com/aurimasniekis/go-x/auth/rbac"
-	"github.com/aurimasniekis/go-x/auth/session"
-	"github.com/aurimasniekis/go-x/auth/session/sessiontest"
 	"github.com/aurimasniekis/go-x/auth/token"
-	"github.com/aurimasniekis/go-x/auth/token/tokentest"
 	"github.com/aurimasniekis/go-x/config"
 	"github.com/aurimasniekis/go-x/sqlitedb/sqlitetest"
 )
@@ -381,34 +377,6 @@ func TestSecurityHeaders(t *testing.T) {
 	if len(nonce) < 2 || !strings.Contains(r.Header.Get("Content-Security-Policy"), "'nonce-"+nonce[1]+"'") {
 		t.Error("the inline style does not carry the CSP nonce")
 	}
-}
-
-// ---- the stores pass the modules' own conformance suites ----------------------
-
-func TestSessionStoreConformance(t *testing.T) {
-	t.Parallel()
-	sessiontest.Run(t, func(t *testing.T) session.Store {
-		t.Helper()
-		db := sqlitetest.Open(t)
-		if err := migrate(context.Background(), db, nil); err != nil {
-			t.Fatal(err)
-		}
-		return sessionStore{db}
-	})
-}
-
-func TestTokenStoreConformance(t *testing.T) {
-	t.Parallel()
-	tokentest.Run(t, func(t *testing.T) token.Store[tokenScope] {
-		t.Helper()
-		db := sqlitetest.Open(t)
-		if err := migrate(context.Background(), db, nil); err != nil {
-			t.Fatal(err)
-		}
-		return tokenStore[tokenScope]{db}
-	}, func(i int) tokenScope {
-		return tokenScope{Perms: []rbac.Permission{{Object: "obj", Action: string(rune('a' + i%26))}}}
-	})
 }
 
 // ---- configuration ---------------------------------------------------------------
