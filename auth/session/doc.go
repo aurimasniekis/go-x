@@ -25,6 +25,13 @@
 //     Sec-Fetch-Site check, [SafeRedirect] for post-sign-in redirects.
 //   - [Manager.Middleware], which ties these together for an
 //     [net/http.Handler], and [FromContext] for handlers.
+//   - [Manager.CreateTx], [Manager.RotateTx] and the other Tx methods
+//     write in the caller's SQL transaction ([TxStore], [Querier]).
+//   - [Revocations], [WithRevocations] and [Manager.Watch] tell open
+//     streams to check again when a session is revoked.
+//   - [Manager.BearerMiddleware] for clients without cookies,
+//     [Session.Scope] with [Manager.RevokeScope], and [WithCheck] for
+//     rules of your own.
 //
 // Refused tokens always produce the same unwrapped [ErrUnauthorized];
 // the reason goes to the optional audit hook ([WithAudit]). Errors and
@@ -32,9 +39,11 @@
 //
 // A Manager is created with [NewManager]; its zero value is not usable.
 // It is safe for concurrent use when its store and hooks are. The zero
-// [MemoryStore] and the zero [Cookie] are ready to use.
+// [MemoryStore], [Revocations] and [Cookie] are ready to use; Revocations
+// is safe for concurrent use and never blocks the code that revokes.
 //
 // The sessiontest package checks a Store implementation against the
 // contract. The module's guides cover setup, step-up and second
-// factors, storage, and the threat model.
+// factors, storage, transactions, streams, bearer sessions, and the
+// threat model.
 package session
