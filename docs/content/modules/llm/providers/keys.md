@@ -19,6 +19,11 @@ If none is given, no credential is sent. That suits local servers and
 gateways that authenticate otherwise; for hosted APIs the first request
 fails with an authentication error (`core.ErrAuthentication`).
 
+A config file is trusted input: `key_env` together with `base_url` lets a
+file send any environment variable to any host when `WithKeyFromEnv` is on.
+Do not load configs from untrusted sources, or build them without
+`WithKeyFromEnv`.
+
 An empty variable with `WithKeyFromEnv` fails at build time with
 `providers.ErrMissingKey`, so a misconfigured deployment fails at startup.
 For tests, `providers.WithEnv` replaces `os.Getenv`. The adapters never put

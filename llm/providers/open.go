@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"os"
 
@@ -82,10 +81,7 @@ func WithHeader(name, value string) Option {
 			s.invalid = append(s.invalid, "WithHeader: empty name")
 			return
 		}
-		if s.headers == nil {
-			s.headers = map[string]string{}
-		}
-		s.headers[name] = value
+		s.headers = mergeHeaders(s.headers, map[string]string{name: value})
 	}
 }
 
@@ -138,7 +134,7 @@ func (s *settings) credentials(c Config) (key string, keyFunc func(context.Conte
 		if v := s.env(c.KeyEnv); v != "" {
 			return v, nil, nil
 		}
-		return "", nil, fmt.Errorf("%w: environment variable %s is empty for provider %q", ErrMissingKey, c.KeyEnv, c.Name)
+		return "", nil, fmt.Errorf("%w: environment variable %s is empty for provider %q", ErrMissingKey, c.KeyEnv, c.label())
 	}
 	return "", nil, nil
 }
@@ -148,10 +144,10 @@ func (s *settings) credentials(c Config) (key string, keyFunc func(context.Conte
 // [ErrUnknownProvider], wrapped, for an unknown name, [ErrNotChatProvider]
 // for "jev" and the errors of [FromConfig].
 func Open(name string, opts ...Option) (core.Provider, error) {
-	if _, ok := Lookup(name); !ok {
+	n, ok := Lookup(name)
+	if !ok {
 		return nil, fmt.Errorf("%w: %q (known: %v)", ErrUnknownProvider, name, Names())
 	}
-	n, _ := Lookup(name)
 	return FromConfig(Config{Preset: n.Name}, opts...)
 }
 
@@ -160,7 +156,10 @@ func Open(name string, opts ...Option) (core.Provider, error) {
 // [ErrInvalidConfig] (no or unknown Kind, unusable headers),
 // [ErrUnknownProvider] (unknown Preset or Dialect), [ErrInvalidOption],
 // [ErrMissingKey] and [ErrNotChatProvider] for the jev kind. Adapter errors
-// for a bad base URL are wrapped and match the adapter's ErrInvalidOption.
+// for a bad base URL are caught first: a base URL that is not absolute http
+// or https, a malformed header, a Kind that differs from the Preset's, or
+// a Name on the gemini kind all return [ErrInvalidConfig]. Kind is
+// case-insensitive.
 func FromConfig(c Config, opts ...Option) (core.Provider, error) {
 	s, err := newSettings(opts)
 	if err != nil {
@@ -171,6 +170,12 @@ func FromConfig(c Config, opts ...Option) (core.Provider, error) {
 		return nil, err
 	}
 	s.apply(&c)
+	if c.Kind == KindJev {
+		return nil, fmt.Errorf("%w: %q is a decision client, use OpenJev", ErrNotChatProvider, c.label())
+	}
+	if err := c.validate(); err != nil {
+		return nil, err
+	}
 	key, keyFunc, err := s.credentials(c)
 	if err != nil {
 		return nil, err
@@ -222,7 +227,7 @@ func FromConfig(c Config, opts ...Option) (core.Provider, error) {
 		o = appendKey(o, key, keyFunc, openaichat.WithAPIKey, openaichat.WithKeyFunc)
 		p, err := openaichat.New(o...)
 		if err != nil {
-			return nil, fmt.Errorf("providers: open %q: %w", c.Name, err)
+			return nil, fmt.Errorf("providers: open %s: %w", c.label(), err)
 		}
 		return p, nil
 	case KindOpenAIResponses:
@@ -245,9 +250,6 @@ func FromConfig(c Config, opts ...Option) (core.Provider, error) {
 		o = appendKey(o, key, keyFunc, openairesponses.WithAPIKey, openairesponses.WithKeyFunc)
 		return openairesponses.New(o...), nil
 	case KindGemini:
-		if len(c.Headers) > 0 {
-			return nil, fmt.Errorf("%w: the gemini kind cannot carry headers", ErrInvalidConfig)
-		}
 		o := []gemini.Option{}
 		if c.BaseURL != "" {
 			o = append(o, gemini.WithBaseURL(c.BaseURL))
@@ -261,7 +263,7 @@ func FromConfig(c Config, opts ...Option) (core.Provider, error) {
 		o = appendKey(o, key, keyFunc, gemini.WithAPIKey, gemini.WithKeyFunc)
 		p, err := gemini.New(o...)
 		if err != nil {
-			return nil, fmt.Errorf("providers: open %q: %w", c.Name, err)
+			return nil, fmt.Errorf("providers: open %s: %w", c.label(), err)
 		}
 		return p, nil
 	case KindJev:
@@ -285,8 +287,8 @@ func OpenJev(ctx context.Context, opts ...Option) (*jev.Client, error) {
 	}
 	c, _ := Lookup("jev")
 	s.apply(&c)
-	if len(c.Headers) > 0 {
-		return nil, fmt.Errorf("%w: the jev kind cannot carry headers", ErrInvalidConfig)
+	if err := c.validate(); err != nil {
+		return nil, err
 	}
 	key, keyFunc, err := s.credentials(c)
 	if err != nil {
@@ -315,14 +317,7 @@ func (s *settings) apply(c *Config) {
 	if s.baseURL != "" {
 		c.BaseURL = s.baseURL
 	}
-	if len(s.headers) > 0 {
-		h := cloneHeaders(c.Headers)
-		if h == nil {
-			h = map[string]string{}
-		}
-		maps.Copy(h, s.headers)
-		c.Headers = h
-	}
+	c.Headers = mergeHeaders(c.Headers, s.headers)
 }
 
 func appendKey[O any](o []O, key string, f func(context.Context) (string, error), withKey func(string) O, withFunc func(func(context.Context) (string, error)) O) []O {

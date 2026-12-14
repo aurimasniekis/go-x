@@ -42,7 +42,11 @@ built-in values; other fields override them.
 Kinds: `anthropic`, `openai-chat`, `openai-responses` and `gemini`. For
 `openai-chat`, `dialect` picks provider quirks (`openai`, `deepseek`,
 `openrouter`, `xai`, `ollama`, `vllm`, `lmstudio`); without one the
-generic dialect needs a `base_url`. Gemini and Jev cannot carry static headers.
+generic dialect needs a `base_url`. Kind is case-insensitive. Gemini and Jev cannot carry static headers, and the
+gemini kind is always named `gemini`. `FromConfig` rejects a base URL that is not
+absolute http or https, a malformed header and a `kind` that differs from the
+`preset`'s with `ErrInvalidConfig`. A config file is trusted input; see
+[keys](keys.md).
 
 ## Provider:model references
 

@@ -3,7 +3,8 @@ package providers
 import (
 	"errors"
 	"fmt"
-	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 )
@@ -60,7 +61,8 @@ type Config struct {
 	// Name is the provider name reported by Provider.Name and in errors. It
 	// defaults to the preset name.
 	Name string `json:"name,omitempty" yaml:"name,omitempty"`
-	// Kind is the wire protocol. It is required unless Preset sets it.
+	// Kind is the wire protocol, case-insensitive. It is required unless
+	// Preset sets it, and must match the preset's kind when both are given.
 	Kind Kind `json:"kind,omitempty" yaml:"kind,omitempty"`
 	// BaseURL is the API base URL. It defaults to the preset's, or to the
 	// adapter's default for the kind (required for openai-chat without a
@@ -68,7 +70,7 @@ type Config struct {
 	BaseURL string `json:"base_url,omitempty" yaml:"base_url,omitempty"`
 	// Headers are static headers sent with every request, for example
 	// OpenRouter's "HTTP-Referer" and "X-Title". Gemini and Jev cannot
-	// carry headers.
+	// carry headers. Names are canonicalised, so "x-title" is "X-Title".
 	Headers map[string]string `json:"headers,omitempty" yaml:"headers,omitempty"`
 	// KeyEnv is the name of the environment variable that holds the API
 	// key, read only when [WithKeyFromEnv] is given.
@@ -129,19 +131,30 @@ func Lookup(name string) (Config, bool) {
 }
 
 func (c Config) clone() Config {
-	c.Headers = cloneHeaders(c.Headers)
+	c.Headers = mergeHeaders(nil, c.Headers)
 	return c
 }
 
-func cloneHeaders(h map[string]string) map[string]string {
-	if h == nil {
+// mergeHeaders copies src over dst with canonical header names, so "x-title"
+// and "X-Title" are the same header and the later source wins. It returns nil
+// when both are empty.
+func mergeHeaders(dst, src map[string]string) map[string]string {
+	if len(dst) == 0 && len(src) == 0 {
 		return nil
 	}
-	return maps.Clone(h)
+	out := make(map[string]string, len(dst)+len(src))
+	for _, m := range []map[string]string{dst, src} {
+		for k, v := range m {
+			out[http.CanonicalHeaderKey(k)] = v
+		}
+	}
+	return out
 }
 
-// resolve merges the preset named by c.Preset under c's own fields.
+// resolve merges the preset named by c.Preset under c's own fields and
+// normalises Kind and header names.
 func (c Config) resolve() (Config, error) {
+	c.Kind = Kind(strings.ToLower(strings.TrimSpace(string(c.Kind))))
 	if c.Preset == "" {
 		return c.clone(), nil
 	}
@@ -149,12 +162,13 @@ func (c Config) resolve() (Config, error) {
 	if !ok {
 		return Config{}, fmt.Errorf("%w: preset %q (known: %s)", ErrUnknownProvider, c.Preset, strings.Join(allNames(), ", "))
 	}
+	if c.Kind != "" && c.Kind != base.Kind {
+		return Config{}, fmt.Errorf("%w: preset %q is a %s provider and its URL and dialect do not fit kind %q; set Kind without Preset", ErrInvalidConfig, base.Name, base.Kind, c.Kind)
+	}
 	if c.Name == "" {
 		c.Name = base.Name
 	}
-	if c.Kind == "" {
-		c.Kind = base.Kind
-	}
+	c.Kind = base.Kind
 	if c.BaseURL == "" {
 		c.BaseURL = base.BaseURL
 	}
@@ -164,13 +178,58 @@ func (c Config) resolve() (Config, error) {
 	if c.Dialect == "" {
 		c.Dialect = base.Dialect
 	}
-	h := cloneHeaders(base.Headers)
-	if h == nil && len(c.Headers) > 0 {
-		h = map[string]string{}
-	}
-	maps.Copy(h, c.Headers)
-	c.Headers = h
+	c.Headers = mergeHeaders(base.Headers, c.Headers)
 	return c, nil
+}
+
+// label names the config in error messages.
+func (c Config) label() string {
+	switch {
+	case c.Name != "":
+		return c.Name
+	case c.Kind != "":
+		return string(c.Kind)
+	}
+	return "config"
+}
+
+// validate checks what the adapters would only report at the first request.
+func (c Config) validate() error {
+	if c.BaseURL != "" {
+		u, err := url.Parse(c.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("%w: base URL %q of %s is not an absolute http or https URL", ErrInvalidConfig, c.BaseURL, c.label())
+		}
+	}
+	for k, v := range c.Headers {
+		if !validHeaderName(k) || strings.ContainsAny(v, "\r\n\x00") {
+			return fmt.Errorf("%w: invalid header %q of %s", ErrInvalidConfig, k, c.label())
+		}
+	}
+	if c.Kind == KindGemini {
+		if len(c.Headers) > 0 {
+			return fmt.Errorf("%w: the gemini kind cannot carry headers", ErrInvalidConfig)
+		}
+		if c.Name != "" && c.Name != "gemini" {
+			return fmt.Errorf("%w: the gemini kind is always named \"gemini\", not %q", ErrInvalidConfig, c.Name)
+		}
+	}
+	if c.Kind == KindJev && len(c.Headers) > 0 {
+		return fmt.Errorf("%w: the jev kind cannot carry headers", ErrInvalidConfig)
+	}
+	return nil
+}
+
+func validHeaderName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r > 0x7e || r <= 0x20 || strings.ContainsRune("\"(),/:;<=>?@[\\]{}", r) {
+			return false
+		}
+	}
+	return true
 }
 
 func allNames() []string {

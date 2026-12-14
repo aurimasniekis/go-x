@@ -14,13 +14,19 @@ import (
 // recorder is an http.RoundTripper that records requests and answers every
 // one with HTTP 401, so a Generate call fails fast and offline.
 type recorder struct {
-	mu   sync.Mutex
-	reqs []*http.Request
+	mu     sync.Mutex
+	reqs   []*http.Request
+	bodies []string
 }
 
 func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	var body []byte
+	if req.Body != nil {
+		body, _ = io.ReadAll(req.Body)
+	}
 	r.mu.Lock()
 	r.reqs = append(r.reqs, req)
+	r.bodies = append(r.bodies, string(body))
 	r.mu.Unlock()
 	return &http.Response{
 		StatusCode: http.StatusUnauthorized,
@@ -28,6 +34,16 @@ func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 		Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"no"}}`)),
 		Request:    req,
 	}, nil
+}
+
+// lastBody returns the body of the most recent request.
+func (r *recorder) lastBody() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.bodies) == 0 {
+		return ""
+	}
+	return r.bodies[len(r.bodies)-1]
 }
 
 func (r *recorder) client() *http.Client { return &http.Client{Transport: r} }

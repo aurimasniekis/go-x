@@ -3,6 +3,7 @@ package providers_test
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/llm/providers"
@@ -95,7 +96,15 @@ func TestFromConfigErrors(t *testing.T) {
 		{"jev kind", providers.Config{Kind: providers.KindJev}, providers.ErrNotChatProvider},
 		{"gemini headers", providers.Config{Kind: providers.KindGemini, Headers: map[string]string{"A": "b"}}, providers.ErrInvalidConfig},
 		{"openai-chat without url", providers.Config{Kind: providers.KindOpenAIChat}, nil},
-		{"gemini bad url", providers.Config{Kind: providers.KindGemini, BaseURL: "::"}, nil},
+		{"gemini bad url", providers.Config{Kind: providers.KindGemini, BaseURL: "::"}, providers.ErrInvalidConfig},
+		{"anthropic bad url", providers.Config{Kind: providers.KindAnthropic, BaseURL: "ftp://x"}, providers.ErrInvalidConfig},
+		{"responses bad url", providers.Config{Kind: providers.KindOpenAIResponses, BaseURL: "::bad"}, providers.ErrInvalidConfig},
+		{"url without host", providers.Config{Kind: providers.KindAnthropic, BaseURL: "https://"}, providers.ErrInvalidConfig},
+		{"gemini renamed", providers.Config{Preset: "gemini", Name: "custom"}, providers.ErrInvalidConfig},
+		{"kind differs from preset", providers.Config{Preset: "deepseek", Kind: providers.KindAnthropic}, providers.ErrInvalidConfig},
+		{"header name with space", providers.Config{Preset: "openai", Headers: map[string]string{"Bad Name": "x"}}, providers.ErrInvalidConfig},
+		{"empty header name", providers.Config{Preset: "openai", Headers: map[string]string{"": "x"}}, providers.ErrInvalidConfig},
+		{"header value with newline", providers.Config{Preset: "openai", Headers: map[string]string{"X-A": "a\r\nX-B: c"}}, providers.ErrInvalidConfig},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,6 +117,25 @@ func TestFromConfigErrors(t *testing.T) {
 				t.Errorf("err = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestFromConfigKindIsCaseInsensitive(t *testing.T) {
+	t.Parallel()
+	p, err := providers.FromConfig(providers.Config{Name: "x", Kind: " Anthropic ", BaseURL: "http://a.test"})
+	if err != nil || p.Name() != "x" {
+		t.Fatalf("FromConfig = %v, %v", p, err)
+	}
+	if _, err := providers.FromConfig(providers.Config{Preset: "deepseek", Kind: "OpenAI-Chat"}); err != nil {
+		t.Fatalf("same kind in other case rejected: %v", err)
+	}
+}
+
+func TestFromConfigUnnamedErrorLabel(t *testing.T) {
+	t.Parallel()
+	_, err := providers.FromConfig(providers.Config{Kind: providers.KindOpenAIChat})
+	if err == nil || !strings.Contains(err.Error(), "openai-chat") || strings.Contains(err.Error(), `""`) {
+		t.Fatalf("err = %v, want the kind as label", err)
 	}
 }
 

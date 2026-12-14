@@ -3,6 +3,7 @@ package providers_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/llm/core"
@@ -244,4 +245,57 @@ func FuzzParse(f *testing.F) {
 			t.Fatalf("Parse(%q) = %q, %q without error", ref, p, m)
 		}
 	})
+}
+
+func TestDialectsOnTheWire(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		preset string
+		want   string
+		not    string
+	}{
+		{"openai-chat", `"max_completion_tokens":7`, `"max_tokens"`},
+		{"deepseek", `"max_tokens":7`, `"max_completion_tokens"`},
+		{"openrouter", `"max_tokens":7`, `"max_completion_tokens"`},
+		{"xai", `"max_completion_tokens":7`, `"max_tokens"`},
+		{"ollama", `"max_tokens":7`, `"max_completion_tokens"`},
+		{"vllm", `"max_tokens":7`, `"max_completion_tokens"`},
+		{"lmstudio", `"max_tokens":7`, `"max_completion_tokens"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.preset, func(t *testing.T) {
+			t.Parallel()
+			rec := &recorder{}
+			p, err := providers.Open(tc.preset, providers.WithAPIKey("k"), providers.WithHTTPClient(rec.client()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 7
+			_, _ = p.Generate(t.Context(), &core.Request{Model: "m", MaxOutputTokens: &n, Messages: []core.Message{core.User("hi")}})
+			body := rec.lastBody()
+			if !strings.Contains(body, tc.want) || strings.Contains(body, tc.not) {
+				t.Errorf("body = %s, want %s and not %s", body, tc.want, tc.not)
+			}
+		})
+	}
+}
+
+func TestHeaderOptionBeatsConfigCaseInsensitively(t *testing.T) {
+	t.Parallel()
+	for _, preset := range []string{"openrouter", "anthropic", "openai"} {
+		t.Run(preset, func(t *testing.T) {
+			t.Parallel()
+			for range 50 { // map order is random: repeat
+				rec := &recorder{}
+				p, err := providers.FromConfig(providers.Config{Preset: preset, Headers: map[string]string{"X-Title": "cfg"}},
+					providers.WithHeader("x-title", "opt"), providers.WithAPIKey("k"), providers.WithHTTPClient(rec.client()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := rec.call(t, p).Header.Get("X-Title"); got != "opt" {
+					t.Fatalf("X-Title = %q, want opt", got)
+				}
+			}
+		})
+	}
 }
