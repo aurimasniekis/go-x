@@ -50,7 +50,11 @@ Objects are files below the directory, created if needed. Writes go to a
 temporary file in `.objstore-tmp`, are synced and renamed into place, so readers
 never see partial content. That folder name is reserved: it is not a valid
 first key segment and listings skip it. Because the key space is the directory
-tree, a key cannot be an object and a folder at once. Deleting an object
+tree, a key cannot be an object and a folder at once. Every file operation is
+confined to the directory with `os.Root`: a symbolic link planted inside it
+(or restored from a backup) that leads outside is never followed, and `Open`,
+`Stat`, `Put`, `Delete` and `Rename` through it return `ErrInvalidKey`;
+`List` skips links. Links that stay inside the directory still work. Deleting an object
 removes the folders it leaves empty.
 
 ## S3
