@@ -17,6 +17,7 @@ example.com/x/ulid/ulid.go:10.20,12.2 2 5
 example.com/x/ulid/ulid.go:14.20,16.10 1 0
 example.com/x/ulid/ulid.go:16.10,18.3 1 3
 other.org/y/z.go:1.1,2.2 1 1
+example.com/x/examples/hello/main.go:5.1,6.2 1 0
 `
 
 const diff = `diff --git a/ulid/ulid.go b/ulid/ulid.go
@@ -42,6 +43,9 @@ func TestParseAndCompute(t *testing.T) {
 	p, err := patchcov.ParseProfiles("example.com/x", strings.NewReader(profile))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := p["examples/hello/main.go"]; ok {
+		t.Error("ParseProfiles kept a file of an example")
 	}
 	changed, err := patchcov.ParseDiff(strings.NewReader(diff))
 	if err != nil {

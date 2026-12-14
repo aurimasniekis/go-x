@@ -45,6 +45,7 @@ type config struct {
 	env         []string // WithEnv values, without the defaults; see environ
 	unset       []string
 	logger      *slog.Logger
+	clock       func() time.Time
 	stderr      func(string)
 	maxLine     int
 	grace       time.Duration
@@ -276,6 +277,13 @@ func WithConfigDir(path string) Option {
 // logger, the default, keeps the package silent.
 func WithLogger(l *slog.Logger) Option {
 	return func(c *config) { c.logger = l }
+}
+
+// WithClock sets the source of "now" that [Session.ReadTurn] uses for its
+// timings. The default is time.Now. Tests pass a fake to get exact
+// durations.
+func WithClock(now func() time.Time) Option {
+	return func(c *config) { c.clock = now }
 }
 
 // WithStderr calls fn with each line claude writes to standard error, as

@@ -277,3 +277,64 @@ func TestModulePaths(t *testing.T) {
 		t.Errorf("ImportPath after ResolvePaths = %q", got)
 	}
 }
+
+func TestExamples(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	write := func(rel string) {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("modules.json")
+	if err := os.WriteFile(filepath.Join(root, "modules.json"), []byte(`{"root": "example.com/x", "go": "1.27.0", "owners": ["@o"], "modules": [], "tooling": []}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	write("examples/zeta/go.mod")
+	write("examples/hello/go.mod")
+	write("examples/hello/sub/go.mod")
+	write("examples/nogomod/main.go")
+	write("examples/_hidden/go.mod")
+	write("examples/README.md")
+
+	m, err := repo.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"examples/hello", "examples/zeta"}
+	if diff := cmp.Diff(want, m.Examples); diff != "" {
+		t.Errorf("Load().Examples mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(want, m.AllNames()); diff != "" {
+		t.Errorf("AllNames() mismatch (-want +got):\n%s", diff)
+	}
+	for rel, want := range map[string]string{"examples/hello": "examples/hello", "examples/hello/main.go": "examples/hello", "examples/hellox": "", "examples": ""} {
+		if got, _ := m.ExampleOf(rel); got != want {
+			t.Errorf("ExampleOf(%q) = %q, want %q", rel, got, want)
+		}
+	}
+	for dir, want := range map[string]bool{"examples/hello": true, "examples/hello/sub": false, "examples": false, "examples/": false, "ulid": false} {
+		if got := repo.IsExample(dir); got != want {
+			t.Errorf("IsExample(%q) = %v, want %v", dir, got, want)
+		}
+	}
+}
+
+func TestValidateReservesExamples(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"examples", "examples/auth"} {
+		m := &repo.Manifest{Root: "example.com/x", Go: "1.27.0", Owners: []string{"@o"}, Modules: []repo.Module{{Name: name, Tier: repo.Foundation, Description: "d"}}}
+		var found bool
+		for _, p := range m.Validate() {
+			found = found || strings.Contains(p, "is reserved")
+		}
+		if !found {
+			t.Errorf("Validate() accepted module name %q", name)
+		}
+	}
+}

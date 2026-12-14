@@ -1,0 +1,6 @@
+github.com/aurimasniekis/go-x/logger v0.2.0 h1:ztcKvNDZa5yXFTBjBOLb52KY1XFZ3XrzGZuGNeBTq+A=
+github.com/aurimasniekis/go-x/logger v0.2.0/go.mod h1:Jn+srTVf3Vt3QQAcTEAeySiWl7Vtt7NSq3VGf23BMpM=
+github.com/aurimasniekis/go-x/redact v0.1.2 h1:RnD/zMG/UAydZsklKtpmPMtygoQGC4uwlxteYc8WuPc=
+github.com/aurimasniekis/go-x/redact v0.1.2/go.mod h1:UaQLXUvq9VxHb1XLLJoeP30UuUb/PVs+s/rrIaRz+yM=
+github.com/aurimasniekis/go-x/ulid v0.3.0 h1:hSEjGXZudPB0/HEwufEMtfFFecrnSivKnp/f3HF79MU=
+github.com/aurimasniekis/go-x/ulid v0.3.0/go.mod h1:H4cYmZBfLasMW2SiXcs8coroj5xrpennzc1MJ+sKqGg=

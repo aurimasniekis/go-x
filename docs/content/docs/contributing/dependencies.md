@@ -52,7 +52,7 @@ changes from a sibling, release the sibling first and then bump the
 requirement:
 
 ```sh
-make bump-sibling DEP=ulid            # every module that requires ulid
+make bump-sibling DEP=ulid            # every module and example that requires ulid
 make bump-sibling DEP=ulid MODULE=auth VERSION=v0.3.0
 ```
 

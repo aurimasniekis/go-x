@@ -163,8 +163,10 @@ for _, srv := range servers {
 }
 err = s.ToggleMCPServer(ctx, "browser", false)
 
-// How full the context window is, by category (JSON as the CLI reports it).
+// How full the context window is, by category (JSON as the CLI reports it),
+// or decoded: categories, tokens in use and the limit, with the JSON in Raw.
 usage, err := s.ContextUsage(ctx)
+breakdown, err := s.ContextBreakdown(ctx)
 
 // Stop a background task, named by a *TaskEvent's TaskID.
 err = s.StopTask(ctx, taskID)
@@ -205,6 +207,43 @@ Requests that the official SDKs send but the CLI does not document
 (`SetMaxThinkingTokens`, `ApplyFlagSettings`, `SetMCPServers`,
 `ReloadPlugins`) are marked experimental; see
 [Errors, shutdown and CLI versions](errors.md#experimental-options).
+
+## Per-turn metrics
+
+A long-lived session answers many prompts, and its `Result.TotalCostUSD`
+is the cost of the whole session so far. A session sets
+`Result.TurnCostUSD` on every result it delivers: the cost of that turn
+alone, the difference from the previous result's total. A total that is
+lower than the previous one means the CLI already reports a cost per turn,
+and then `TurnCostUSD` equals `TotalCostUSD`.
+
+`ReadTurn` reads the running turn like `Turn` and collects what a
+caller usually measures: the messages, the result, the text and thinking of
+the main conversation, and `TurnStats`:
+
+```go
+s, err := client.Start(ctx, headless.WithPartialMessages())
+// ...
+_, err = s.SendText(ctx, "Summarize the plan")
+turn, err := s.ReadTurn(ctx, headless.TurnMatch(func(streamed string) bool {
+    return strings.Contains(streamed, "\n\n") // the first paragraph is complete
+}))
+fmt.Println(turn.Stats.FirstText) // time to the first text delta (needs WithPartialMessages)
+fmt.Println(turn.Stats.Match)     // time the predicate first returned true
+fmt.Println(turn.Stats.Total)     // time to the result
+fmt.Println(turn.Stats.Compacted) // a compact boundary happened in this turn
+fmt.Println(turn.Result.TurnCostUSD, turn.Thinking)
+```
+
+Times count from the `ReadTurn` call, or from `TurnStart(t)` (take the
+time before `Send` to include the write). Only the main conversation counts
+for the first text and the predicate, not subagent text. `WithClock` sets
+the clock, for tests. On an error result `ReadTurn` returns the collected
+turn with a `*ResultError`, like `Ask`.
+
+`AssistantMessage.Thinking()` returns the text of the thinking blocks;
+redacted (encrypted) thinking has no text, is skipped, and
+`RedactedThinking()` counts it.
 
 ## Why a session ended
 

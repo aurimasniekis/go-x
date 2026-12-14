@@ -1,6 +1,6 @@
-// Package changed works out which library modules a change affects: the
-// modules whose files changed, every module that depends on them, and all
-// modules when shared configuration changed.
+// Package changed works out which library modules and examples a change
+// affects: the modules whose files changed, every module or example that
+// depends on them, and everything when shared configuration changed.
 package changed
 
 import (
@@ -22,17 +22,20 @@ func IsShared(file string) bool {
 	return strings.HasPrefix(file, "scripts/") || strings.HasPrefix(file, ".github/actions/")
 }
 
-// Select returns the sorted names of modules affected by the changed files,
-// expanded with every transitive reverse dependency. deps maps a module to
-// the sibling modules it depends on.
+// Select returns the sorted names of modules and examples (examples/<name>)
+// affected by the changed files, expanded with every transitive reverse
+// dependency. deps maps a module or example to the sibling modules it
+// depends on.
 func Select(m *repo.Manifest, deps map[string][]string, files []string) []string {
 	affected := map[string]bool{}
 	for _, f := range files {
 		if IsShared(f) {
-			return m.Names()
+			return m.AllNames()
 		}
 		if name, ok := m.ModuleOf(path.Clean(f)); ok {
 			affected[name] = true
+		} else if ex, ok := m.ExampleOf(path.Clean(f)); ok {
+			affected[ex] = true
 		}
 	}
 	reverse := map[string][]string{}
@@ -81,7 +84,8 @@ func Files(ctx context.Context, root, base, head string) (files []string, ok boo
 	return repo.Lines(out), true, nil
 }
 
-// Modules returns the modules affected by the changes between base and head.
+// Modules returns the modules and examples affected by the changes between
+// base and head.
 func Modules(ctx context.Context, root, base, head string) ([]string, error) {
 	m, err := repo.Load(root)
 	if err != nil {
@@ -92,7 +96,7 @@ func Modules(ctx context.Context, root, base, head string) ([]string, error) {
 		return nil, err
 	}
 	if !ok {
-		return m.Names(), nil
+		return m.AllNames(), nil
 	}
 	deps, err := repo.SiblingRequires(root, m)
 	if err != nil {

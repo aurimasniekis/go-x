@@ -119,18 +119,20 @@ func ReadModFile(dir string) (*modfile.File, error) {
 	return f, nil
 }
 
-// SiblingRequires returns, for every library module, the names of the
-// sibling library modules its go.mod requires.
+// SiblingRequires returns, for every library module and example, the names
+// of the listed sibling library modules its go.mod requires.
 func SiblingRequires(root string, m *Manifest) (map[string][]string, error) {
-	deps := make(map[string][]string, len(m.Modules))
-	for _, mod := range m.Modules {
-		f, err := ReadModFile(filepath.Join(root, mod.Name))
+	deps := make(map[string][]string, len(m.Modules)+len(m.Examples))
+	for _, mod := range m.AllNames() {
+		f, err := ReadModFile(filepath.Join(root, mod))
 		if err != nil {
-			return nil, fmt.Errorf("module %s: %w", mod.Name, err)
+			return nil, fmt.Errorf("module %s: %w", mod, err)
 		}
 		for _, req := range f.Require {
-			if name, ok := m.SiblingOf(req.Mod.Path); ok && name != mod.Name {
-				deps[mod.Name] = append(deps[mod.Name], name)
+			// Unlisted (retired) go-x modules are external dependencies.
+			name, ok := m.SiblingOf(req.Mod.Path)
+			if _, listed := m.Module(name); ok && listed && name != mod {
+				deps[mod] = append(deps[mod], name)
 			}
 		}
 	}

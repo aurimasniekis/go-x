@@ -357,7 +357,7 @@
       "description": "SSH key material for git automation: Ed25519 key generation, known_hosts parsing, a signing-only ephemeral ssh-agent and a git-over-SSH test server."
     },
     {
-      "name": "telegram",
+      "name": "telegram/bot",
       "tier": "foundation",
       "description": "Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification."
     },

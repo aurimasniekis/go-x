@@ -148,9 +148,48 @@ func (s *Session) MCPStatus(ctx context.Context) ([]MCPServerStatus, error) {
 }
 
 // ContextUsage returns a breakdown of the context window by category, as
-// the CLI reports it.
+// the CLI reports it, as JSON. [Session.ContextBreakdown] decodes it.
 func (s *Session) ContextUsage(ctx context.Context) (json.RawMessage, error) {
 	return s.control(ctx, "get_context_usage", nil)
+}
+
+// ContextCategory is one slice of the context window: system prompt,
+// tools, messages, free space and so on.
+type ContextCategory struct {
+	Name     string `json:"name"`
+	Tokens   int64  `json:"tokens"`
+	Color    string `json:"color,omitempty"`
+	Deferred bool   `json:"isDeferred,omitempty"`
+}
+
+// ContextBreakdown is the CLI's report of how full the context window is.
+// Fields the CLI does not send are zero; Raw holds the whole answer.
+type ContextBreakdown struct {
+	Categories []ContextCategory `json:"categories"`
+	// TotalTokens is the number of tokens in use.
+	TotalTokens int64 `json:"totalTokens"`
+	// MaxTokens is the usable limit; RawMaxTokens is the model's window.
+	MaxTokens    int64 `json:"maxTokens"`
+	RawMaxTokens int64 `json:"rawMaxTokens"`
+	// Percentage is TotalTokens as a share of MaxTokens, 0 to 100.
+	Percentage float64 `json:"percentage"`
+	Model      string  `json:"model,omitempty"`
+	// Raw is the whole response, with the fields this type leaves out.
+	Raw json.RawMessage `json:"-"`
+}
+
+// ContextBreakdown returns [Session.ContextUsage] decoded: the categories,
+// the tokens in use and the limit.
+func (s *Session) ContextBreakdown(ctx context.Context) (*ContextBreakdown, error) {
+	raw, err := s.ContextUsage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b := &ContextBreakdown{Raw: raw}
+	if err := json.Unmarshal(raw, b); err != nil {
+		return nil, fmt.Errorf("headless: get_context_usage response: %w", err)
+	}
+	return b, nil
 }
 
 // RewindFiles restores the files Claude changed to their state at the

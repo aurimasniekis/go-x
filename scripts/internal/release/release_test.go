@@ -306,6 +306,13 @@ func TestCheckSiblingRequirements(t *testing.T) {
 		t.Errorf("missing tag not reported:\n%s", out.String())
 	}
 
+	f.Write("auth/go.mod", "module example.com/x/auth\n\ngo 1.27.0\n\nrequire example.com/x/ghost v0.2.0\n")
+	out.Reset()
+	_ = release.Check(t.Context(), f.Root, f.Manifest, release.CheckOptions{Module: "auth", Version: "0.1.0", SkipClean: true, Out: &out})
+	if strings.Contains(out.String(), "does not exist") || strings.Contains(out.String(), "pseudo-version") {
+		t.Errorf("retired module requirement was checked as a sibling:\n%s", out.String())
+	}
+
 	f.Write("auth/go.mod", "module example.com/x/auth\n\ngo 1.27.0\n\nrequire example.com/x/ulid v0.1.0\n")
 	out.Reset()
 	_ = release.Check(t.Context(), f.Root, f.Manifest, release.CheckOptions{Module: "auth", Version: "0.1.0", SkipClean: true, Out: &out})
