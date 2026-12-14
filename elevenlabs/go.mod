@@ -1,6 +1,6 @@
 module github.com/aurimasniekis/go-x/elevenlabs
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/aurimasniekis/go-x/audio v0.1.0
