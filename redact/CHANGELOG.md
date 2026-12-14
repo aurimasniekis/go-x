@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/aurimasniekis/go-x/compare/redact/v0.1.1...redact/v0.1.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **redact:** make TestTextLinearTime immune to GC and background CPU ([#337](https://github.com/aurimasniekis/go-x/issues/337)) ([e22a125](https://github.com/aurimasniekis/go-x/commit/e22a125b5e870d4f5c0172d4dbdbe19cc2f0241d))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/redact/v0.1.0...redact/v0.1.1) (2026-12-14)
 
 
