@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/hostexec/v0.2.1...hostexec/v0.3.0) (2026-12-14)
+
+
+### Features
+
+* **hostexec:** parent-death signal for local processes ([#264](https://github.com/aurimasniekis/go-x/issues/264)) ([63672a1](https://github.com/aurimasniekis/go-x/commit/63672a101b8adb90d247212382166f80f37046b2))
+
 ## [0.2.1](https://github.com/aurimasniekis/go-x/compare/hostexec/v0.2.0...hostexec/v0.2.1) (2026-12-13)
 
 

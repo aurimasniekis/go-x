@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.1.1...mcpserver/v0.2.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **mcpserver:** `mcpserver.Class` is now a string type, not an int. Replace `Class(0)` / `c != 0` with `Class("")` / `c != ""`; do not persist or compare the old numeric values (the predefined constants keep their names and now serialise as "read", "write", "destructive").
+
+### Features
+
+* **mcpserver:** open tool classes, approval hook, per-principal tool filter and protocol floor ([#258](https://github.com/aurimasniekis/go-x/issues/258)) ([b692420](https://github.com/aurimasniekis/go-x/commit/b6924204601796d69f54a6381c36c3135ceae6d3))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.1.0...mcpserver/v0.1.1) (2026-12-13)
 
 

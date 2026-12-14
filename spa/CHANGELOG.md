@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/spa/v0.1.1...spa/v0.2.0) (2026-12-14)
+
+
+### Features
+
+* **spa:** configurable shell file and hidden files ([#241](https://github.com/aurimasniekis/go-x/issues/241)) ([233e4e9](https://github.com/aurimasniekis/go-x/commit/233e4e9280815b1c859bdff657d94d753b9d973c))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/spa/v0.1.0...spa/v0.1.1) (2026-12-13)
 
 
