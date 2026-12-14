@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"sync"
 	"testing"
@@ -82,6 +83,22 @@ func RunTx[S any](t *testing.T, newStore func(t *testing.T) token.Store[S], newQ
 	}
 }
 
+// must fails the test now unless err is nil.
+func must(t *testing.T, what string, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+// wantErr reports a test error unless err wraps want.
+func wantErr(t *testing.T, what string, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Errorf("%s = %v, want %v", what, err, want)
+	}
+}
+
 func (s suite[S]) storeTx(t *testing.T, q token.Querier) {
 	t.Helper()
 	ts, ok := s.newStore(t).(token.TxStore[S])
@@ -92,41 +109,30 @@ func (s suite[S]) storeTx(t *testing.T, q token.Querier) {
 	parent, child := s.record(1, "o", ""), s.record(2, "o", "rec001")
 	secretless := s.record(3, "o", "")
 	secretless.Purpose, secretless.Hint = "verify", ""
-	for i, r := range []token.Record[S]{parent, child} {
-		if err := ts.InsertTx(ctx, q, r, digest(i+1)); err != nil {
-			t.Fatalf("InsertTx(%s): %v", r.ID, err)
-		}
-	}
-	if err := ts.InsertTx(ctx, q, secretless, nil); err != nil {
-		t.Fatalf("InsertTx without digest: %v", err)
-	}
-	if err := ts.InsertTx(ctx, q, parent, digest(9)); !errors.Is(err, token.ErrDuplicate) {
-		t.Errorf("InsertTx with a stored ID = %v, want ErrDuplicate", err)
-	}
+	must(t, "InsertTx parent", ts.InsertTx(ctx, q, parent, digest(1)))
+	must(t, "InsertTx child", ts.InsertTx(ctx, q, child, digest(2)))
+	must(t, "InsertTx without digest", ts.InsertTx(ctx, q, secretless, nil))
+	wantErr(t, "InsertTx with a stored ID", ts.InsertTx(ctx, q, parent, digest(9)), token.ErrDuplicate)
 	got, err := ts.GetTx(ctx, q, child.ID)
-	if err != nil {
-		t.Fatalf("GetTx: %v", err)
-	}
+	must(t, "GetTx", err)
 	equal(t, "GetTx", got, child)
-	if _, err := ts.GetTx(ctx, q, "nope"); !errors.Is(err, token.ErrNotFound) {
-		t.Errorf("GetTx(unknown) = %v, want ErrNotFound", err)
-	}
+	_, err = ts.GetTx(ctx, q, "nope")
+	wantErr(t, "GetTx(unknown)", err, token.ErrNotFound)
 	list, err := ts.ListTx(ctx, q, token.Filter{Purpose: "verify"})
-	if err != nil || len(list) != 1 || list[0].ID != secretless.ID {
-		t.Errorf("ListTx(purpose) = %v, %v", list, err)
+	must(t, "ListTx", err)
+	if len(list) != 1 || list[0].ID != secretless.ID {
+		t.Errorf("ListTx(purpose) = %v", list)
 	}
 	at := base.Add(time.Hour)
-	if err := ts.RevokeTx(ctx, q, parent.ID, at); err != nil {
-		t.Fatalf("RevokeTx: %v", err)
-	}
+	must(t, "RevokeTx", ts.RevokeTx(ctx, q, parent.ID, at))
 	for _, id := range []string{parent.ID, child.ID} {
-		if r, err := ts.GetTx(ctx, q, id); err != nil || !r.RevokedAt.Equal(at) {
-			t.Errorf("after RevokeTx, %s: RevokedAt = %v, %v; want %v", id, r.RevokedAt, err, at)
+		r, err := ts.GetTx(ctx, q, id)
+		must(t, "GetTx after RevokeTx", err)
+		if !r.RevokedAt.Equal(at) {
+			t.Errorf("after RevokeTx, %s: RevokedAt = %v, want %v", id, r.RevokedAt, at)
 		}
 	}
-	if err := ts.RevokeTx(ctx, q, "nope", at); !errors.Is(err, token.ErrNotFound) {
-		t.Errorf("RevokeTx(unknown) = %v, want ErrNotFound", err)
-	}
+	wantErr(t, "RevokeTx(unknown)", ts.RevokeTx(ctx, q, "nope", at), token.ErrNotFound)
 }
 
 // manager returns a manager over st with a fixed clock and deterministic IDs.
@@ -136,9 +142,7 @@ func (s suite[S]) manager(t *testing.T, st token.Store[S]) *token.Manager[S] {
 	m, err := token.NewManager(token.MustFormat("tt", "at"), st,
 		token.WithClock(func() time.Time { return base }),
 		token.WithIDFunc(func() string { n++; return fmt.Sprintf("id%03d", n) }))
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
+	must(t, "NewManager", err)
 	return m
 }
 
@@ -150,30 +154,28 @@ func (s suite[S]) managerTx(t *testing.T, q token.Querier) {
 	}
 	ctx, m := t.Context(), s.manager(t, st)
 	raw, parent, err := m.IssueTx(ctx, q, token.IssueInput[S]{OwnerID: "o", Scope: s.scope(1), Purpose: "api"})
-	if err != nil || raw == "" || parent.Purpose != "api" {
-		t.Fatalf("IssueTx = %q, %+v, %v", raw, parent, err)
+	must(t, "IssueTx", err)
+	if raw == "" || parent.Purpose != "api" {
+		t.Errorf("IssueTx = %q, %+v", raw, parent)
 	}
-	if _, err := m.Authenticate(ctx, raw, parent.LastUsedIP); err != nil {
-		t.Errorf("Authenticate(IssueTx token) = %v", err)
-	}
+	_, err = m.Authenticate(ctx, raw, netip.Addr{})
+	must(t, "Authenticate(IssueTx token)", err)
 	_, child, err := m.IssueTx(ctx, q, token.IssueInput[S]{ParentID: parent.ID, Scope: s.scope(1)})
-	if err != nil || child.OwnerID != "o" {
-		t.Fatalf("IssueTx(child) = %+v, %v", child, err)
+	must(t, "IssueTx(child)", err)
+	if child.OwnerID != "o" {
+		t.Errorf("child owner = %q, want o", child.OwnerID)
 	}
-	if _, _, err := m.IssueTx(ctx, q, token.IssueInput[S]{ParentID: "nope", Scope: s.scope(1)}); !errors.Is(err, token.ErrInvalidParent) {
-		t.Errorf("IssueTx(unknown parent) = %v, want ErrInvalidParent", err)
-	}
-	if err := m.RevokeTx(ctx, q, parent.ID); err != nil {
-		t.Fatalf("RevokeTx: %v", err)
-	}
+	_, _, err = m.IssueTx(ctx, q, token.IssueInput[S]{ParentID: "nope", Scope: s.scope(1)})
+	wantErr(t, "IssueTx(unknown parent)", err, token.ErrInvalidParent)
+	must(t, "RevokeTx", m.RevokeTx(ctx, q, parent.ID))
 	for _, id := range []string{parent.ID, child.ID} {
-		if r, err := m.Get(ctx, id); err != nil || !r.Revoked() {
-			t.Errorf("after RevokeTx, %s revoked = %v, %v", id, r.Revoked(), err)
+		r, err := m.Get(ctx, id)
+		must(t, "Get after RevokeTx", err)
+		if !r.Revoked() {
+			t.Errorf("after RevokeTx, %s is not revoked", id)
 		}
 	}
-	if err := m.RevokeTx(ctx, q, "nope"); !errors.Is(err, token.ErrNotFound) {
-		t.Errorf("RevokeTx(unknown) = %v, want ErrNotFound", err)
-	}
+	wantErr(t, "RevokeTx(unknown)", m.RevokeTx(ctx, q, "nope"), token.ErrNotFound)
 }
 
 func (s suite[S]) managerPurposeTx(t *testing.T, q token.Querier) {
@@ -184,25 +186,22 @@ func (s suite[S]) managerPurposeTx(t *testing.T, q token.Querier) {
 	}
 	ctx, m := t.Context(), s.manager(t, st)
 	rec, err := m.IssuePurposeTx(ctx, q, token.IssueInput[S]{OwnerID: "o", Scope: s.scope(1), Purpose: "verify", TTL: time.Hour})
-	if err != nil || rec.Hint != "" || rec.Purpose != "verify" {
-		t.Fatalf("IssuePurposeTx = %+v, %v", rec, err)
+	must(t, "IssuePurposeTx", err)
+	if rec.Hint != "" || rec.Purpose != "verify" {
+		t.Errorf("IssuePurposeTx = %+v", rec)
 	}
 	got, err := m.FindPurposeTx(ctx, q, "o", "verify")
-	if err != nil || got.ID != rec.ID {
-		t.Fatalf("FindPurposeTx = %+v, %v; want %s", got, err, rec.ID)
+	must(t, "FindPurposeTx", err)
+	if got.ID != rec.ID {
+		t.Errorf("FindPurposeTx = %s, want %s", got.ID, rec.ID)
 	}
-	if _, err := m.FindPurposeTx(ctx, q, "other", "verify"); !errors.Is(err, token.ErrNotFound) {
-		t.Errorf("FindPurposeTx(other owner) = %v, want ErrNotFound", err)
-	}
-	if _, err := m.IssuePurposeTx(ctx, q, token.IssueInput[S]{OwnerID: "o", Scope: s.scope(1)}); !errors.Is(err, token.ErrInvalidPurpose) {
-		t.Errorf("IssuePurposeTx without purpose = %v, want ErrInvalidPurpose", err)
-	}
-	if err := m.RevokeTx(ctx, q, rec.ID); err != nil {
-		t.Fatalf("RevokeTx: %v", err)
-	}
-	if _, err := m.FindPurposeTx(ctx, q, "o", "verify"); !errors.Is(err, token.ErrNotFound) {
-		t.Errorf("FindPurposeTx after revoke = %v, want ErrNotFound", err)
-	}
+	_, err = m.FindPurposeTx(ctx, q, "other", "verify")
+	wantErr(t, "FindPurposeTx(other owner)", err, token.ErrNotFound)
+	_, err = m.IssuePurposeTx(ctx, q, token.IssueInput[S]{OwnerID: "o", Scope: s.scope(1)})
+	wantErr(t, "IssuePurposeTx without purpose", err, token.ErrInvalidPurpose)
+	must(t, "RevokeTx", m.RevokeTx(ctx, q, rec.ID))
+	_, err = m.FindPurposeTx(ctx, q, "o", "verify")
+	wantErr(t, "FindPurposeTx after revoke", err, token.ErrNotFound)
 }
 
 // plainStore hides the TxStore methods of a store.
@@ -212,16 +211,16 @@ func (s suite[S]) unsupported(t *testing.T, q token.Querier) {
 	t.Helper()
 	ctx, m := t.Context(), s.manager(t, plainStore[S]{s.newStore(t)})
 	in := token.IssueInput[S]{OwnerID: "o", Scope: s.scope(1), Purpose: "p"}
-	_, _, err1 := m.IssueTx(ctx, q, in)
-	_, err2 := m.IssuePurposeTx(ctx, q, in)
-	_, err3 := m.FindPurposeTx(ctx, q, "o", "p")
-	err4 := m.RevokeTx(ctx, q, "x")
-	for i, err := range []error{err1, err2, err3, err4} {
-		if !errors.Is(err, token.ErrTxUnsupported) {
-			t.Errorf("Tx method %d on a plain store = %v, want ErrTxUnsupported", i, err)
-		}
-	}
-	if recs, err := m.List(ctx, token.Filter{}); err != nil || len(recs) != 0 {
-		t.Errorf("a refused Tx call wrote records: %v, %v", recs, err)
+	_, _, err := m.IssueTx(ctx, q, in)
+	wantErr(t, "IssueTx on a plain store", err, token.ErrTxUnsupported)
+	_, err = m.IssuePurposeTx(ctx, q, in)
+	wantErr(t, "IssuePurposeTx on a plain store", err, token.ErrTxUnsupported)
+	_, err = m.FindPurposeTx(ctx, q, "o", "p")
+	wantErr(t, "FindPurposeTx on a plain store", err, token.ErrTxUnsupported)
+	wantErr(t, "RevokeTx on a plain store", m.RevokeTx(ctx, q, "x"), token.ErrTxUnsupported)
+	recs, err := m.List(ctx, token.Filter{})
+	must(t, "List", err)
+	if len(recs) != 0 {
+		t.Errorf("a refused Tx call wrote records: %v", recs)
 	}
 }

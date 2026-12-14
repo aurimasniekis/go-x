@@ -506,16 +506,13 @@ func (s suite[S]) secretless(t *testing.T) {
 	a.Purpose, b.Purpose, c.Purpose = "verify", "verify", "reset"
 	a.Hint, b.Hint, c.Hint = "", "", ""
 	for _, r := range []token.Record[S]{a, b, c} {
-		if err := st.Insert(t.Context(), r, nil); err != nil {
-			t.Fatalf("Insert(%s) without digest: %v", r.ID, err)
-		}
+		must(t, "Insert without digest", st.Insert(t.Context(), r, nil))
 	}
 	for _, r := range []token.Record[S]{a, b, c} {
 		equal(t, "Get", get(t, st, r.ID), r)
 	}
-	if _, err := st.ByDigest(t.Context(), nil); !errors.Is(err, token.ErrNotFound) {
-		t.Errorf("ByDigest(nil) = %v, want ErrNotFound", err)
-	}
+	_, err := st.ByDigest(t.Context(), nil)
+	wantErr(t, "ByDigest(nil)", err, token.ErrNotFound)
 	for _, tc := range []struct {
 		name string
 		f    token.Filter
@@ -526,9 +523,7 @@ func (s suite[S]) secretless(t *testing.T) {
 		{"no match", token.Filter{Purpose: "verify", OwnerID: "o2"}, nil},
 	} {
 		got, err := st.List(t.Context(), tc.f)
-		if err != nil {
-			t.Fatalf("List %s: %v", tc.name, err)
-		}
+		must(t, "List "+tc.name, err)
 		var ids []string
 		for _, r := range got {
 			ids = append(ids, r.ID)

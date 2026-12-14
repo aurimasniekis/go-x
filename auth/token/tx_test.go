@@ -1,6 +1,7 @@
 package token_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -121,5 +122,62 @@ func TestTxAudit(t *testing.T) {
 	}
 	if _, err := e.m.FindPurposeTx(ctx, nil, "u", "api"); !errors.Is(err, token.ErrNotFound) {
 		t.Errorf("FindPurposeTx(revoked) = %v", err)
+	}
+}
+
+// purposeFailStore fails the calls the manager makes when listing or inserting.
+type purposeFailStore struct {
+	token.Store[testScope]
+	listErr, insertErr error
+}
+
+func (f purposeFailStore) List(ctx context.Context, fl token.Filter) ([]token.Record[testScope], error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.Store.List(ctx, fl)
+}
+
+func (f purposeFailStore) Insert(ctx context.Context, r token.Record[testScope], d []byte) error {
+	if f.insertErr != nil {
+		return f.insertErr
+	}
+	return f.Store.Insert(ctx, r, d)
+}
+
+func TestPurposeStoreErrors(t *testing.T) {
+	t.Parallel()
+	m, err := token.NewManager(testFormat, token.Store[testScope](purposeFailStore{
+		Store: token.NewMemoryStore[testScope](), listErr: errTest, insertErr: errTest,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.FindPurpose(t.Context(), "u", "p"); !errors.Is(err, errTest) {
+		t.Errorf("FindPurpose = %v, want the store error", err)
+	}
+	if _, err := m.IssuePurpose(t.Context(), token.IssueInput[testScope]{Purpose: "p"}); !errors.Is(err, errTest) {
+		t.Errorf("IssuePurpose = %v, want the store error", err)
+	}
+}
+
+func TestIssueTxUnderParent(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	_, parent, err := e.m.IssueTx(ctx, nil, token.IssueInput[testScope]{OwnerID: "u", Scope: testScope{Role: "r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, child, err := e.m.IssueTx(ctx, nil, token.IssueInput[testScope]{ParentID: parent.ID, Scope: testScope{Role: "r"}})
+	if err != nil || child.OwnerID != "u" {
+		t.Fatalf("IssueTx(child) = %+v, %v", child, err)
+	}
+	got, err := e.m.FindPurposeTx(ctx, nil, "u", "none")
+	if !errors.Is(err, token.ErrNotFound) {
+		t.Errorf("FindPurposeTx = %+v, %v", got, err)
+	}
+	if rec, err := e.store.GetTx(ctx, nil, child.ID); err != nil || rec.ParentID != parent.ID {
+		t.Errorf("GetTx = %+v, %v", rec, err)
 	}
 }
