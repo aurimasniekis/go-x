@@ -90,6 +90,22 @@ func (f *Fixture) AddModule(name string, tier repo.Tier, deps ...string) {
 	f.Write(name+"/CHANGELOG.md", "")
 }
 
+// AddExample writes an example module examples/<name> that requires the
+// given library modules at v0.1.0 and imports them, with a README.
+func (f *Fixture) AddExample(name string, deps ...string) {
+	f.t.Helper()
+	var gomod, imports strings.Builder
+	fmt.Fprintf(&gomod, "module %s/examples/%s\n\ngo 1.27.0\n", Root, name)
+	for _, d := range deps {
+		fmt.Fprintf(&gomod, "\nrequire %s/%s v0.1.0\n", Root, d)
+		fmt.Fprintf(&imports, "import _ %q\n", Root+"/"+d)
+	}
+	f.Write("examples/"+name+"/go.mod", gomod.String())
+	f.Write("examples/"+name+"/main.go", fmt.Sprintf("package main\n\n%s\nfunc main() {}\n", imports.String()))
+	f.Write("examples/"+name+"/README.md", "# "+name+"\n\nShows the "+name+" example.\n")
+	f.Manifest.Examples = append(f.Manifest.Examples, "examples/"+name)
+}
+
 // Git runs git in the fixture root and returns trimmed output.
 func (f *Fixture) Git(args ...string) string {
 	f.t.Helper()

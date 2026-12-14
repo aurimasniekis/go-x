@@ -43,6 +43,68 @@ func TestSelect(t *testing.T) {
 	}
 }
 
+func TestSelectExamples(t *testing.T) {
+	t.Parallel()
+	m := &repo.Manifest{
+		Modules:  []repo.Module{{Name: "auth"}, {Name: "logger"}, {Name: "ulid"}},
+		Examples: []string{"examples/hello", "examples/login"},
+	}
+	// hello uses ulid and logger; login uses auth, which uses ulid.
+	deps := map[string][]string{
+		"examples/hello": {"logger", "ulid"},
+		"examples/login": {"auth"},
+		"auth":           {"ulid"},
+	}
+	tests := []struct {
+		name  string
+		files []string
+		want  []string
+	}{
+		{"example only", []string{"examples/hello/main.go"}, []string{"examples/hello"}},
+		{"example docs", []string{"examples/login/README.md"}, []string{"examples/login"}},
+		{"direct dependency", []string{"logger/logger.go"}, []string{"examples/hello", "logger"}},
+		{"transitive dependency", []string{"ulid/ulid.go"}, []string{"auth", "examples/hello", "examples/login", "ulid"}},
+		{"unrelated module", []string{"auth/x.go"}, []string{"auth", "examples/login"}},
+		{"examples directory itself", []string{"examples/README.md"}, []string{}},
+		{"shared config", []string{"Makefile"}, []string{"auth", "logger", "ulid", "examples/hello", "examples/login"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := changed.Select(m, deps, tt.files)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("Select() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestModulesExamples(t *testing.T) {
+	t.Parallel()
+	f := repotest.New(t)
+	f.AddModule("ulid", repo.Foundation)
+	f.AddModule("web", repo.Feature)
+	f.AddExample("hello", "ulid")
+	base := f.Commit("modules")
+	f.Write("ulid/ulid.go", "package ulid\n")
+	f.Commit("change ulid")
+
+	got, err := changed.Modules(t.Context(), f.Root, base, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]string{"examples/hello", "ulid"}, got); diff != "" {
+		t.Errorf("Modules() mismatch (-want +got):\n%s", diff)
+	}
+	got, err = changed.Modules(t.Context(), f.Root, "", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]string{"ulid", "web", "examples/hello"}, got); diff != "" {
+		t.Errorf("Modules() with no base mismatch (-want +got):\n%s", diff)
+	}
+}
+
 func TestSelectNested(t *testing.T) {
 	t.Parallel()
 	m := &repo.Manifest{Modules: []repo.Module{{Name: "claude/headless"}, {Name: "claude/settings"}, {Name: "herdr/core"}}}

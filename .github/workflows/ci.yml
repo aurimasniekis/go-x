@@ -31,8 +31,12 @@ jobs:
     permissions:
       contents: read
     outputs:
+      # Library modules and examples (examples/<name>) to build and test.
       modules: ${{ steps.changed.outputs.modules }}
+      # Library modules only, for checks that do not apply to examples.
+      libraries: ${{ steps.changed.outputs.libraries }}
       modules-csv: ${{ steps.changed.outputs.csv }}
+      libraries-csv: ${{ steps.changed.outputs.libraries-csv }}
       release-modules: ${{ steps.release.outputs.modules }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,10 +51,16 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
+          # An example reruns when it or any module it requires changed.
           modules=$(.bin/gox changed --base "$BASE" --json)
-          echo "modules=$modules" >> "$GITHUB_OUTPUT"
-          echo "csv=$(jq -r 'join(",")' <<<"$modules")" >> "$GITHUB_OUTPUT"
-          echo "Modules to check: \`$modules\`" >> "$GITHUB_STEP_SUMMARY"
+          libraries=$(.bin/gox changed --base "$BASE" --json --libraries)
+          {
+            echo "modules=$modules"
+            echo "csv=$(jq -r 'join(",")' <<<"$modules")"
+            echo "libraries=$libraries"
+            echo "libraries-csv=$(jq -r 'join(",")' <<<"$libraries")"
+          } >> "$GITHUB_OUTPUT"
+          echo "Modules and examples to check: \`$modules\`" >> "$GITHUB_STEP_SUMMARY"
       - id: release
         name: Detect a release-please pull request
         if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')
@@ -226,7 +236,7 @@ jobs:
   apidiff:
     name: apidiff
     needs: plan
-    if: github.event_name == 'pull_request' && needs.plan.outputs.modules != '[]'
+    if: github.event_name == 'pull_request' && needs.plan.outputs.libraries != '[]'
     runs-on: >-
       ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
@@ -245,7 +255,7 @@ jobs:
       - id: diff
         name: Compare APIs with the latest releases
         env:
-          MODULES: ${{ needs.plan.outputs.modules-csv }}
+          MODULES: ${{ needs.plan.outputs.libraries-csv }}
           TITLE: ${{ github.event.pull_request.title }}
           BODY: ${{ github.event.pull_request.body }}
         run: |

@@ -189,7 +189,7 @@ func runBumpSibling(ctx context.Context, e *env, args []string) error {
 	fs := newFlags("bump-sibling", e.stderr)
 	dep := fs.String("dep", "", "the released sibling module to require (required)")
 	version := fs.String("version", "", "version to require; default: its latest release tag")
-	only := fs.String("only", "", "comma-separated modules to update; default: every module that requires --dep")
+	only := fs.String("only", "", "comma-separated modules or examples (examples/<name>) to update; default: every module and example that requires --dep")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -202,7 +202,7 @@ func runBumpSibling(ctx context.Context, e *env, args []string) error {
 	}
 	var targets []string
 	if *only != "" {
-		if targets, err = selectModules(m, nil, *only); err != nil {
+		if targets, err = selectFrom(m.AllNames(), nil, *only); err != nil {
 			return err
 		}
 	}
