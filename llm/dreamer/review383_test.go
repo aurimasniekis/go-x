@@ -1,7 +1,6 @@
 package dreamer_test
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -90,59 +89,6 @@ func TestAcceptPrunedBaseIsStale(t *testing.T) {
 			t.Fatalf("changes: %v", err)
 		}
 	})
-}
-
-// rivalStateHeads commits, once, a state file of another collection just
-// before this dream's state swap: on a merging store that is a clean merge.
-type rivalStateHeads struct {
-	memory.Heads
-	mu    sync.Mutex
-	store *memory.Store
-	done  bool
-}
-
-func (g *rivalStateHeads) Swap(ctx context.Context, scope memory.Scope, old, next string) error {
-	g.mu.Lock()
-	hit := g.store != nil && !g.done && scope.String() == dreamer.DefaultStateScope
-	if hit {
-		g.done = true
-	}
-	s := g.store
-	g.mu.Unlock()
-	if hit {
-		st := memory.Scope{dreamer.DefaultStateScope}
-		head, _ := s.Collection(st).Head(ctx)
-		if _, err := s.Commit(ctx, st, head, []memory.Change{{Op: memory.OpPut, Path: "project+other/state.json", Data: []byte("{}")}}, memory.Meta{Author: "other"}); err != nil {
-			return err
-		}
-	}
-	return g.Heads.Swap(ctx, scope, old, next)
-}
-
-// TestMergingStoreErrorComesAfterTheWrite pins what [dreamer.Dreamer.Run]
-// documents: a merging store is detected after the state commit landed, so
-// the proposal is stored although Run returns ErrInvalidOption.
-func TestMergingStoreErrorComesAfterTheWrite(t *testing.T) {
-	t.Parallel()
-	m := memory.NewMemory()
-	g := &rivalStateHeads{Heads: m}
-	l, err := memory.New(m, g) // not strict
-	if err != nil {
-		t.Fatal(err)
-	}
-	seed(t, l, demo, map[string]string{"a.md": note("a", "A", "alpha")})
-	d := newDreamer(t, l, dreamertest.New(dreamertest.Step{Report: dreamer.Report{Ops: []dreamer.Op{{Kind: dreamer.OpCreate, Path: "x.md", Content: "x\n"}}}}))
-	g.mu.Lock()
-	g.store = l
-	g.mu.Unlock()
-	_, err = d.Run(t.Context(), dreamer.Plan{Scope: demo})
-	ps, perr := d.Proposals(t.Context(), demo)
-	t.Logf("run err: %v; stored proposals: %d (%v)", err, len(ps), perr)
-	// Run documents this: the merging store is detected after the state
-	// commit, so the proposal is stored although Run fails.
-	if !errors.Is(err, dreamer.ErrInvalidOption) || len(ps) != 1 {
-		t.Errorf("run err %v with %d stored proposals; want ErrInvalidOption and the proposal stored", err, len(ps))
-	}
 }
 
 // TestTwoScopesShareStateWithoutBusy runs concurrent dreams of two

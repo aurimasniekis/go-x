@@ -559,25 +559,6 @@ func TestStateRetriesBounded(t *testing.T) {
 	}
 }
 
-// TestMergingStoreRejected checks that a store that merges state commits is
-// reported.
-func TestMergingStoreRejected(t *testing.T) {
-	t.Parallel()
-	// Another writer changes the state between this dream's read and its commit.
-	m := memory.NewMemory()
-	g := &conflictHeads{Heads: m}
-	l, err := memory.New(m, g)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := newDreamer(t, l, dreamertest.New(dreamertest.Step{Report: dreamer.Report{Ops: []dreamer.Op{{Kind: dreamer.OpCreate, Path: "x.md", Content: "x\n"}}}}))
-	seed(t, l, demo, map[string]string{"a.md": note("a", "A", "alpha")})
-	g.rival(l, false)
-	if _, err := d.Run(t.Context(), dreamer.Plan{Scope: demo}); !errors.Is(err, dreamer.ErrInvalidOption) || !strings.Contains(err.Error(), "WithRejectStale") {
-		t.Fatalf("run: %v", err)
-	}
-}
-
 func TestHeadlessMaxTurns(t *testing.T) {
 	t.Parallel()
 	client, _ := fakeHeadless(t, headlesstest.Handshake(), headlesstest.Expect("user"),

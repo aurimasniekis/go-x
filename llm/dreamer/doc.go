@@ -65,9 +65,9 @@
 // siblings. A state change is read again and redone after a short backoff,
 // a bounded number of times ([ErrBusy] after that); Accept returns the
 // proposal to review with [ErrStale]. Conflict siblings written by earlier
-// stores are still shown to dreams ([Input.Conflicts]) and can be folded, but
-// nothing here writes new ones. A store that merges is detected when it
-// does, with [ErrInvalidOption].
+// stores are plain files to dreams, which can fold them (a file named
+// stem~name.md is removed only while citing it); [Input.Conflicts] is
+// deprecated and always empty.
 //
 // # Concurrency
 //

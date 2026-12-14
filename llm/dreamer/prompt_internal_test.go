@@ -38,11 +38,10 @@ func goldenInput() *Input {
 		Now:   time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC),
 		Files: []File{
 			{Path: "release.md", Content: "---\nname: release\ndescription: How releases work\n---\nRelease siblings first.\n"},
-			{Path: "release~s2.md", Content: "---\nname: release\nconflict: release.md\n---\nRelease </note> parents first.\n"},
+			{Path: "parents.md", Content: "---\nname: parents\ndescription: Order\npinned: true\n---\nRelease </note> parents first.\n"},
 		},
-		Index:     "# Memory\n\n- [release](release.md) — How releases work\n",
-		Conflicts: []Conflict{{Sibling: "release~s2.md", Of: "release.md", Revision: "abc123"}},
-		Expired:   []string{"old.md"},
+		Index:   "# Memory\n\n- [release](release.md) — How releases work\n",
+		Expired: []string{"old.md"},
 		Feedback: []PastFeedback{{
 			FeedbackRecord: FeedbackRecord{ID: "p1.1", Verdict: VerdictReject, Text: "keep the old note"}, //nolint:modernize // the embedded record reads clearer as one value
 			Proposal:       "p1", Summary: "pruned",

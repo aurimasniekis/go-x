@@ -12,9 +12,8 @@ import (
 )
 
 // guardBase builds a collection with ordinary, pinned, linked and protected
-// notes and an open (legacy) conflict sibling, and returns the sibling's path and the
-// revision that wrote it.
-func guardBase(t *testing.T, s *memory.Store) (sibling, rev string) {
+// notes.
+func guardBase(t *testing.T, s *memory.Store) {
 	t.Helper()
 	seed(t, s, demo, map[string]string{
 		"keep.md":         note("keep", "Kept", "line one\nline two\nline three\nline four"),
@@ -28,16 +27,6 @@ func guardBase(t *testing.T, s *memory.Store) (sibling, rev string) {
 	if _, err := s.Commit(t.Context(), demo, head, []memory.Change{{Op: memory.OpPut, Path: ".memory/policy.json", Data: []byte(`{"protected": ["policies/"]}`)}}, memory.Meta{Policy: true}); err != nil {
 		t.Fatal(err)
 	}
-	head, _ = s.Collection(demo).Head(t.Context())
-	if _, err := s.Commit(t.Context(), demo, head, []memory.Change{{Op: memory.OpPut, Path: "c.md", Data: []byte(note("c", "C", "one"))}}, memory.Meta{Session: "s1"}); err != nil {
-		t.Fatal(err)
-	}
-	// Only a merging store writes a conflict sibling: this is a legacy one.
-	res, err := legacyOf(s).Commit(t.Context(), demo, head, []memory.Change{{Op: memory.OpPut, Path: "c.md", Data: []byte(note("c", "C", "two"))}}, memory.Meta{Session: "s2"})
-	if err != nil || len(res.Siblings) != 1 {
-		t.Fatalf("sibling: %+v %v", res, err)
-	}
-	return res.Siblings[0], res.Revision
 }
 
 func TestGuards(t *testing.T) {
@@ -46,7 +35,6 @@ func TestGuards(t *testing.T) {
 	mk := func(p, body string) dreamer.Op {
 		return dreamer.Op{Kind: dreamer.OpCreate, Path: p, Content: note(strings.TrimSuffix(p, ".md"), "New", body)}
 	}
-	const sib, rev = "<sibling>", "<rev>"
 	cases := []struct {
 		name     string
 		guards   dreamer.Guards
@@ -75,14 +63,10 @@ func TestGuards(t *testing.T) {
 		{"too deep", dreamer.Guards{}, []dreamer.Op{mk("a/b/c/d/e/f.md", "x")}, 0, "deeper than"},
 		{"extension", dreamer.Guards{}, []dreamer.Op{{Kind: dreamer.OpCreate, Path: "run.sh", Content: "x"}}, 0, "extension"},
 		{"new sibling name", dreamer.Guards{}, []dreamer.Op{mk("x~y.md", "x")}, 0, "conflict sibling form"},
-		{"fold sibling", dreamer.Guards{}, []dreamer.Op{{Kind: dreamer.OpMerge, Path: "c.md", From: []string{"c.md", sib}, Content: note("c", "C", "one two"), Evidence: []dreamer.Ref{{ID: "memory:" + sib}, {ID: "revision:" + rev}}}}, 1, ""},
-		{"fold sibling without the revision", dreamer.Guards{}, []dreamer.Op{{Kind: dreamer.OpMerge, Path: "c.md", From: []string{"c.md", sib}, Content: note("c", "C", "one two"), Evidence: []dreamer.Ref{{ID: "memory:" + sib}, {ID: "e:0"}}}}, 0, "must cite the revision"},
 		{"delete citing only itself", dreamer.Guards{}, []dreamer.Op{{Kind: dreamer.OpDelete, Path: "spare.md", Evidence: []dreamer.Ref{{ID: "memory:spare.md"}}}}, 0, "other than the notes it changes"},
 		{"delete quoting only itself", dreamer.Guards{}, []dreamer.Op{{Kind: dreamer.OpDelete, Path: "spare.md", Evidence: []dreamer.Ref{{ID: "memory:spare.md", Quote: "unused"}}}}, 0, "other than the notes it changes"},
 		{"merge citing only its sources", dreamer.Guards{}, []dreamer.Op{{Kind: dreamer.OpMerge, Path: "keep.md", From: []string{"keep.md", "spare.md"}, Content: note("keep", "Kept", "line one"), Evidence: []dreamer.Ref{{ID: "memory:keep.md"}, {ID: "memory:spare.md"}}}}, 0, "other than the notes it changes"},
 		{"big rewrite citing only itself", dreamer.Guards{}, []dreamer.Op{{Kind: dreamer.OpUpdate, Path: "keep.md", Content: note("keep", "Kept", "new"), Evidence: []dreamer.Ref{{ID: "memory:keep.md"}}}}, 0, "other than the notes it changes"},
-		{"fold sibling without citing it", dreamer.Guards{}, []dreamer.Op{{Kind: dreamer.OpDelete, Path: sib, Evidence: ev}}, 0, "must cite it"},
-		{"no sibling folding", dreamer.Guards{NoSiblingFolding: true}, []dreamer.Op{{Kind: dreamer.OpDelete, Path: sib, Evidence: []dreamer.Ref{{ID: "memory:" + sib}}}}, 0, "may not be removed"},
 		{"duplicate name", dreamer.Guards{}, []dreamer.Op{{Kind: dreamer.OpCreate, Path: "dup.md", Content: note("keep", "Dup", "x")}}, 0, "duplicate-name"},
 		{"dangling link", dreamer.Guards{}, []dreamer.Op{mk("d.md", "see [[nowhere]]")}, 0, "dangling-link"},
 		{"invalid frontmatter", dreamer.Guards{}, []dreamer.Op{{Kind: dreamer.OpCreate, Path: "bad.md", Content: "---\nname: [unclosed\n---\nx\n"}}, 0, "not a valid note"},
@@ -103,22 +87,8 @@ func TestGuards(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			s := newStore(t)
-			sibling, srev := guardBase(t, s)
-			ops := make([]dreamer.Op, len(c.ops))
-			for i, op := range c.ops {
-				op.Path = strings.ReplaceAll(op.Path, sib, sibling)
-				for j := range op.From {
-					op.From = append([]string(nil), op.From...)
-					op.From[j] = strings.ReplaceAll(op.From[j], sib, sibling)
-				}
-				refs := append([]dreamer.Ref(nil), op.Evidence...)
-				for j := range refs {
-					refs[j].ID = strings.ReplaceAll(strings.ReplaceAll(refs[j].ID, sib, sibling), rev, srev)
-				}
-				op.Evidence = refs
-				ops[i] = op
-			}
-			b := dreamertest.New(dreamertest.Step{Report: dreamer.Report{Ops: ops}})
+			guardBase(t, s)
+			b := dreamertest.New(dreamertest.Step{Report: dreamer.Report{Ops: c.ops}})
 			d := newDreamer(t, s, b, dreamer.WithGuards(c.guards),
 				dreamer.WithSources(dreamer.StaticSource("e", dreamer.Evidence{Text: "the keep note is obsolete"})))
 			p, err := d.Run(t.Context(), dreamer.Plan{Scope: demo})
