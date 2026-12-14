@@ -1,7 +1,7 @@
 ---
 title: "ADR 0003: Release tooling"
 weight: 3
-summary: "release-please in manifest mode produces per-module `<module>/vX.Y.Z` tags and release pull requests."
+summary: "release-please in manifest mode produces per-module `<module>/vX.Y.Z` tags and a combined release pull request."
 ---
 
 **Status:** Accepted, 2026-12-12
@@ -21,8 +21,13 @@ manifest mode (`release-please-config.json`,
 - `include-component-in-tag: true`, `tag-separator: "/"` and
   `include-v-in-tag: true` give `ulid/v0.1.0`. google-cloud-go releases its
   modules with this setup; `make structure` guards the settings.
-- `separate-pull-requests: true`: one release pull request per module, so
-  dependent modules can be released in order.
+- `separate-pull-requests: false`: one combined release pull request
+  (`chore: release main`, from `group-pull-request-title-pattern`) for all
+  pending modules; tags and changelogs stay per module. Originally one pull
+  request per module was used so dependent modules could be released in
+  order; the order is now enforced by `release-check` and `bump-sibling`
+  (a dependent module is bumped only after its sibling is tagged), at the
+  cost that pending modules cannot be released separately.
 - `bump-minor-pre-major: true`: breaking changes before v1 bump the minor
   version.
 - `initial-version: 0.1.0` for new modules.

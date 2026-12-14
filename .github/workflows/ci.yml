@@ -33,7 +33,7 @@ jobs:
     outputs:
       modules: ${{ steps.changed.outputs.modules }}
       modules-csv: ${{ steps.changed.outputs.csv }}
-      release-module: ${{ steps.release.outputs.module }}
+      release-modules: ${{ steps.release.outputs.modules }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,9 +55,16 @@ jobs:
         name: Detect a release-please pull request
         if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')
         env:
-          HEAD_REF: ${{ github.head_ref }}
-        # Branch: release-please--branches--main--components--<module>
-        run: echo "module=${HEAD_REF##*--components--}" >> "$GITHUB_OUTPUT"
+          BASE: ${{ github.event.pull_request.base.sha }}
+        # One combined pull request (branch release-please--branches--main)
+        # releases every module whose version in the manifest changed.
+        run: |
+          modules=$(jq -c -n \
+            --argjson old "$(git show "$BASE:.release-please-manifest.json")" \
+            --argjson new "$(cat .release-please-manifest.json)" \
+            '[$new | to_entries[] | select($old[.key] != .value) | .key] | sort')
+          echo "modules=$modules" >> "$GITHUB_OUTPUT"
+          echo "Modules released by this pull request: \`$modules\`" >> "$GITHUB_STEP_SUMMARY"
 
   structure:
     name: structure
@@ -288,9 +295,13 @@ jobs:
         run: make vuln
 
   release-check:
-    name: release-check
+    name: release-check (${{ matrix.module }})
     needs: plan
-    if: needs.plan.outputs.release-module != ''
+    if: needs.plan.outputs.release-modules != '' && needs.plan.outputs.release-modules != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.plan.outputs.release-modules) }}
     runs-on: >-
       ${{ (vars.SELF_HOSTED_RUNNERS == 'true' &&
       (github.event_name != 'pull_request' ||
@@ -307,7 +318,7 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Release readiness
         env:
-          MODULE: ${{ needs.plan.outputs.release-module }}
+          MODULE: ${{ matrix.module }}
         run: make release-check
 
   # The single required status check for branch protection.

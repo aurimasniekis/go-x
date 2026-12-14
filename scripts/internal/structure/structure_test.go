@@ -194,6 +194,15 @@ func TestCheck(t *testing.T) {
 			},
 		},
 		{
+			name: "release-please separate pull requests",
+			mutate: func(f *repotest.Fixture) {
+				f.Write("release-please-config.json", `{"release-type": "go", "include-component-in-tag": true, "include-v-in-tag": true, "tag-separator": "/", "separate-pull-requests": true, "packages": {}}`)
+			},
+			want: []string{
+				`release-please-config.json: "separate-pull-requests" must be false: one combined release pull request releases every module (CI release-check derives the modules from the manifest diff)`,
+			},
+		},
+		{
 			name: "release-please package overrides",
 			mutate: func(f *repotest.Fixture) {
 				f.Write("release-please-config.json", `{"release-type": "go", "include-component-in-tag": true, "include-v-in-tag": true, "tag-separator": "/",

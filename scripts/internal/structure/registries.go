@@ -43,6 +43,9 @@ func (c *checker) checkRegistries(context.Context) error {
 			c.addf("%s: %q must be %v so tags are <module>/vX.Y.Z", gen.ReleaseConfigFile, key, want)
 		}
 	}
+	if cfg["separate-pull-requests"] == true {
+		c.addf("%s: \"separate-pull-requests\" must be false: one combined release pull request releases every module (CI release-check derives the modules from the manifest diff)", gen.ReleaseConfigFile)
+	}
 	packages, _ := cfg["packages"].(map[string]any)
 	for name, raw := range packages {
 		if _, ok := c.m.Module(name); !ok {

@@ -32,7 +32,7 @@ git commit -m "<type>(<module>): <summary>"
 - Push and open pull requests only when your operator allows it. Then:
   `gh pr create --fill`, and fill in the template's checklist.
 - Never create, move or delete tags. Releases happen by merging the
-  release-please pull requests (see the `release-module` skill).
+  the release-please pull request (see the `release-module` skill).
 
 ## Task skills
 

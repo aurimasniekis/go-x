@@ -59,6 +59,7 @@
     }
   ],
   "component-no-space": true,
+  "group-pull-request-title-pattern": "chore: release ${branch}",
   "include-component-in-tag": true,
   "include-v-in-tag": true,
   "initial-version": "0.1.0",
@@ -265,9 +266,8 @@
       "component": "ulid"
     }
   },
-  "pull-request-header": "This release was prepared by release-please. Merge it after its `release-check` job passes; modules that depend on this one are bumped in a follow-up PR.",
-  "pull-request-title-pattern": "chore(${component}): release ${version}",
+  "pull-request-header": "This release was prepared by release-please. It releases every module listed below at once; merge it after its `release-check` jobs pass. Modules that depend on a released module are bumped in a follow-up PR.",
   "release-type": "go",
-  "separate-pull-requests": true,
+  "separate-pull-requests": false,
   "tag-separator": "/"
 }

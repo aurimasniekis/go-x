@@ -63,5 +63,5 @@ Before writing much code, check the API against the
 ## 5. Open the pull request
 
 Title it `feat(retry): add retry module`. After it merges, release-please
-opens a release pull request for `retry/v0.1.0`. See
+adds `retry/v0.1.0` to the combined release pull request. See
 [releasing](releasing.md).

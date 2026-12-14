@@ -14,18 +14,23 @@ mode. Nobody creates tags by hand.
    to the module: `feat(ulid): ...`, `fix(ulid): ...`. A breaking change adds
    `!` (`feat(ulid)!: ...`) or a `BREAKING CHANGE:` footer.
 2. On every push to `main`, the `release` workflow runs release-please. For
-   each module with releasable commits since its last tag, it opens or
-   updates one release pull request, titled `chore(ulid): release 0.2.0`.
-   That pull request updates the module's `CHANGELOG.md` and
-   `.release-please-manifest.json`.
-3. CI on the release pull request also runs `make release-check MODULE=ulid`.
+   the modules with releasable commits since their last tag, it opens or
+   updates one combined release pull request, titled `chore: release main`,
+   on the branch `release-please--branches--main`. It updates each released
+   module's `CHANGELOG.md` and `.release-please-manifest.json`; the pull
+   request body lists the modules and their changelog entries.
+3. CI on the release pull request also runs `make release-check MODULE=<m>`
+   for every module whose version in the manifest changed (for example
+   `ulid`).
    It requires a clean tree, no `replace` directives, sibling requirements on
    released versions only, a tidy `go.mod`, build, vet, race tests and lint
    with `GOWORK=off`, an API diff that matches the version bump, and a
    changelog entry.
-4. Merging the release pull request makes release-please create the tag
-   `ulid/v0.2.0` and a GitHub release.
-5. The workflow then runs `gox release-verify --tag ulid/v0.2.0`, which
+4. Merging the release pull request makes release-please create one tag
+   (`ulid/v0.2.0`) and one GitHub release per released module. Tags and
+   changelogs stay per module; only the pull request is shared. All pending
+   modules are released together: there is no way to hold one back.
+5. The workflow then runs `gox release-verify --tag ulid/v0.2.0,...`, which
    fetches the version through `proxy.golang.org` and `sum.golang.org` (with
    retries) and checks that it resolves. Fetching it through the proxy also
    prompts pkg.go.dev to index it within minutes.
@@ -54,8 +59,8 @@ Review the generated changelog, wait for `release-check`, merge.
 
 When module `auth` needs unreleased changes from `ulid`:
 
-1. Merge the `ulid` change. Merge the `ulid` release pull request first;
-   wait for the release workflow to tag and verify `ulid/v0.3.0`.
+1. Merge the `ulid` change. Merge the combined release pull request that
+   releases `ulid`; wait for the release workflow to tag and verify `ulid/v0.3.0`.
 2. Bump `auth` to the published version in its own pull request:
 
    ```sh
@@ -65,7 +70,8 @@ When module `auth` needs unreleased changes from `ulid`:
    Title it `deps(auth): require ulid v0.3.0`, or `feat(auth): ...` if it
    ships the feature that needed the new `ulid`. Dependabot also opens these
    bumps on its weekly run.
-3. Merge it; release-please then proposes the `auth` release.
+3. Merge it; release-please then adds the `auth` release to the next
+   combined release pull request.
 
 `release-check` for `auth` fails while `auth/go.mod` points at a
 pseudo-version of unreleased `ulid` code or at a missing tag. It also notes
@@ -78,7 +84,8 @@ them. In workspace mode everything builds together at HEAD; isolated mode
 See [versioning: major versions](../versioning.md#major-versions-v2-and-later).
 In short: change the module path to `.../<module>/vN`, update the imports,
 land it as `feat(<module>)!: ...` with a `Release-As: N.0.0` footer, and
-release as usual. apidiff skips the comparison because the module path
+release as usual (the footer only affects that module in the combined
+pull request). apidiff skips the comparison because the module path
 changed.
 
 ## Forcing a version
