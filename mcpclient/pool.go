@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -16,10 +18,19 @@ import (
 )
 
 // Dial returns the client transport for one new session with srv. It runs
-// once per session, with a context that is canceled when the connect times
-// out or the session is dropped; [HTTPTransport] is the usual result. An
+// once per session, with a context that lives as long as the session: it is
+// canceled when the connect times out or fails, or when the session is
+// dropped or closed (never merely because the connect finished), so a
+// transport may tie a subprocess or connection to it. [HTTPTransport] is the
+// usual result. An
 // error it returns is sanitized like any other upstream failure.
 type Dial func(ctx context.Context, srv Server) (mcp.Transport, error)
+
+var urlQuery = regexp.MustCompile(`(https?://[^\s"'?#]*)\?[^\s"']*`)
+
+// scrubURLs replaces the query strings of URLs in a log text, which often
+// carry credentials, by "?…".
+func scrubURLs(s string) string { return urlQuery.ReplaceAllString(s, "$1?…") }
 
 // Defaults of a [Pool].
 const (
@@ -92,7 +103,9 @@ func WithConnectTimeout(d time.Duration) PoolOption {
 func WithClock(c clock.Clock) PoolOption { return func(p *poolConfig) { p.clock = c } }
 
 // WithLogger sets the logger that receives raw upstream errors and session
-// events. Default: none; the pool logs nothing.
+// events. Query strings of URLs in the logged errors are replaced by "?…",
+// but errors from a custom [Dial] function are otherwise logged as they are.
+// Default: none; the pool logs nothing.
 func WithLogger(l *slog.Logger) PoolOption { return func(c *poolConfig) { c.log = l } }
 
 // WithClientInfo sets the name and version the pool announces to upstream
@@ -114,6 +127,11 @@ func WithClientInfo(name, version string) PoolOption {
 // sampling, elicitation or roots. Authorization (which owner may use which
 // server or tool) is the caller's business.
 //
+// Callers must pass the latest [Server] on every call: a call whose
+// [Server.Revision] differs from the open session's closes and replaces it,
+// in either direction, so two callers with different revisions for one key
+// keep replacing each other's session.
+//
 // A Pool is safe for concurrent use. Create it with [NewPool]; it must not
 // be copied.
 type Pool struct {
@@ -128,9 +146,11 @@ type Pool struct {
 	wg       sync.WaitGroup
 }
 
+// slotSet counts the calls holding slots of one server; guarded by Pool.mu.
+// wake is closed (and replaced) whenever a slot is released.
 type slotSet struct {
-	size int
-	ch   chan struct{}
+	used int
+	wake chan struct{}
 }
 
 // session is one upstream session. Fields after ready are written once
@@ -140,8 +160,8 @@ type session struct {
 	slug     string
 	revision string
 	ready    chan struct{}
-	cancel   context.CancelFunc
-	done     chan struct{} // closed when the session is dropped
+	cancel   context.CancelFunc // ends the session's context: dropped or connect failed
+	done     chan struct{}      // closed when the session is dropped
 
 	tr    mcp.Transport
 	cs    *mcp.ClientSession
@@ -235,7 +255,7 @@ func (p *Pool) Call(ctx context.Context, owner string, srv Server, name string, 
 	}
 	defer p.release(s)
 	if _, ok := s.tools[name]; !ok {
-		return nil, newError(ErrUnknownTool, slug, "it does not offer %s", name)
+		return nil, newError(ErrUnknownTool, slug, "it does not offer the tool %.64q", name)
 	}
 	var a any
 	if len(args) > 0 {
@@ -246,7 +266,7 @@ func (p *Pool) Call(ctx context.Context, owner string, srv Server, name string, 
 		if _, ok := answered(err); !ok {
 			p.drop(s)
 		}
-		p.log.Warn("mcp call failed", slog.String("server", slug), slog.String("tool", name), slog.Any("error", err))
+		p.log.Warn("mcp call failed", slog.String("server", slug), slog.String("tool", name), slog.String("error", scrubURLs(err.Error())))
 		return nil, sanitize(ctx, slug, s.classify(err))
 	}
 	out, err := json.Marshal(res)
@@ -366,24 +386,49 @@ func (p *Pool) release(s *session) {
 // startLocked registers a connecting session and starts its connect, which
 // does not depend on the first caller's cancellation.
 func (p *Pool) startLocked(ctx context.Context, key Key, srv Server) *session {
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.cfg.connectTimeout)
+	lctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s := &session{key: key, slug: srv.slug(), revision: srv.Revision, ready: make(chan struct{}), cancel: cancel, done: make(chan struct{}), last: p.cfg.clock.Now()}
 	p.sessions[key] = s
 	p.wg.Add(1)
-	go p.connect(cctx, s, srv)
+	go p.connect(lctx, s, srv)
 	return s
 }
 
-func (p *Pool) connect(ctx context.Context, s *session, srv Server) {
+// connect opens the session. The connect timeout cancels the session's
+// context, which also ends the dial, the handshake and the tool listing; a
+// successful connect leaves the context alive until the session is dropped.
+func (p *Pool) connect(lctx context.Context, s *session, srv Server) {
 	defer p.wg.Done()
-	defer s.cancel()
-	cs, tools, list, err := p.open(ctx, s, srv)
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(p.cfg.connectTimeout, func() {
+		timedOut.Store(true)
+		s.cancel()
+	})
+	cs, tools, list, err := p.open(lctx, s, srv)
+	timer.Stop()
+	if timedOut.Load() {
+		if cs != nil {
+			_ = cs.Close()
+			cs = nil
+		}
+		err = context.DeadlineExceeded
+	}
 	p.mu.Lock()
 	s.cs, s.tools, s.list = cs, tools, list
 	live := p.sessions[s.key] == s
 	if err != nil {
-		p.log.Warn("mcp connect failed", slog.String("server", s.slug), slog.Any("error", err))
-		s.err = sanitize(ctx, s.slug, err)
+		p.log.Warn("mcp connect failed", slog.String("server", s.slug), slog.String("error", scrubURLs(err.Error())))
+		switch {
+		case !live && !timedOut.Load() && p.closed:
+			s.err = ErrClosed
+		case !live && !timedOut.Load():
+			s.err = newError(ErrUnavailable, s.slug, "the upstream session was closed while connecting")
+		default:
+			// The connect's own context is not the caller's: a cancellation
+			// here is never the caller's.
+			s.err = sanitize(context.WithoutCancel(lctx), s.slug, err)
+		}
+		s.cancel()
 		if live {
 			delete(p.sessions, s.key)
 		}
@@ -409,14 +454,21 @@ func (p *Pool) open(ctx context.Context, s *session, srv Server) (*mcp.ClientSes
 	}
 	tools := map[string]*mcp.Tool{}
 	var list []Tool
+	seen := 0
 	for t, err := range cs.Tools(ctx, nil) {
 		if err != nil {
 			_ = cs.Close()
 			return nil, nil, nil, s.classify(err)
 		}
-		if len(tools) >= p.cfg.maxTools {
+		// Every listed entry counts, so a server repeating one name cannot
+		// keep the listing going.
+		if seen >= p.cfg.maxTools {
 			p.log.Warn("mcp tool list capped", slog.String("server", s.slug), slog.Int("max", p.cfg.maxTools))
 			break
+		}
+		seen++
+		if _, dup := tools[t.Name]; dup {
+			continue
 		}
 		schema, err := json.Marshal(t.InputSchema)
 		if err != nil {
@@ -434,8 +486,9 @@ func (p *Pool) open(ctx context.Context, s *session, srv Server) (*mcp.ClientSes
 
 // classify marks err as [ErrTooLarge] when the session's transport saw a
 // response body over its limit, which the SDK reports as a plain failure.
+// The transport's flag is cleared by reading it, so it explains one failure.
 func (s *session) classify(err error) error {
-	if t, ok := s.tr.(interface{ limitHit() bool }); ok && t.limitHit() {
+	if t, ok := s.tr.(interface{ takeLimitHit() bool }); ok && t.takeLimitHit() {
 		return fmt.Errorf("%w: %w", ErrTooLarge, err)
 	}
 	return err
@@ -502,20 +555,41 @@ func (p *Pool) slot(ctx context.Context, srv Server) (func(), error) {
 	if srv.MaxConcurrent > 0 {
 		size = srv.MaxConcurrent
 	}
-	p.mu.Lock()
-	ss, ok := p.slots[srv.ID]
-	if !ok || ss.size != size {
-		ss = &slotSet{size: size, ch: make(chan struct{}, size)}
-		p.slots[srv.ID] = ss
-	}
-	p.mu.Unlock()
-	select {
-	case ss.ch <- struct{}{}:
-		return func() { <-ss.ch }, nil
-	case <-ctx.Done():
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return nil, fmt.Errorf("mcpclient: %s: %w", srv.slug(), ctx.Err())
+	for {
+		p.mu.Lock()
+		ss, ok := p.slots[srv.ID]
+		if !ok {
+			ss = &slotSet{wake: make(chan struct{})}
+			p.slots[srv.ID] = ss
 		}
-		return nil, newError(ErrBusy, srv.slug(), "it is at its limit of %d concurrent calls; retry later", size)
+		if ss.used < size {
+			ss.used++
+			p.mu.Unlock()
+			return func() { p.releaseSlot(srv.ID, ss) }, nil
+		}
+		wake := ss.wake
+		p.mu.Unlock()
+		select {
+		case <-wake:
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return nil, fmt.Errorf("mcpclient: %s: %w", srv.slug(), ctx.Err())
+			}
+			return nil, newError(ErrBusy, srv.slug(), "it is at its limit of %d concurrent calls; retry later", size)
+		}
+	}
+}
+
+// releaseSlot returns a slot, wakes the waiters and forgets the server's
+// entry once no call holds a slot, so the map does not grow with the servers
+// seen.
+func (p *Pool) releaseSlot(id string, ss *slotSet) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ss.used--
+	close(ss.wake)
+	ss.wake = make(chan struct{})
+	if ss.used == 0 && p.slots[id] == ss {
+		delete(p.slots, id)
 	}
 }

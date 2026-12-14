@@ -37,6 +37,11 @@ type env struct {
 	// closed receives once per upstream session that ended.
 	closed chan struct{}
 	last   atomic.Pointer[mcp.ServerSession]
+
+	// dialCtx is the context of the latest Dial call; dupTools makes the
+	// upstream repeat one tool name on endless list pages.
+	dialCtx  atomic.Pointer[context.Context]
+	dupTools bool
 }
 
 func newEnv(t *testing.T) *env {
@@ -65,6 +70,7 @@ type echoIn struct {
 
 func (e *env) dial(ctx context.Context, _ mcpclient.Server) (mcp.Transport, error) {
 	e.dials.Add(1)
+	e.dialCtx.Store(&ctx)
 	e.dialing <- struct{}{}
 	if e.gate != nil {
 		select {
@@ -104,8 +110,21 @@ func (e *env) dial(ctx context.Context, _ mcpclient.Server) (mcp.Transport, erro
 		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return nil, errors.New("rejected with detail 10.0.0.1")
 		})
+	if e.dupTools {
+		s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				if method == "tools/list" {
+					return &mcp.ListToolsResult{
+						Tools:      []*mcp.Tool{{Name: "dup", InputSchema: map[string]any{"type": "object"}}},
+						NextCursor: "more",
+					}, nil
+				}
+				return next(ctx, method, req)
+			}
+		})
+	}
 	ct, st := mcp.NewInMemoryTransports()
-	ss, err := s.Connect(context.WithoutCancel(ctx), st, nil)
+	ss, err := s.Connect(ctx, st, nil)
 	if err != nil {
 		return nil, err
 	}
