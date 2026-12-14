@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.2.0...auth/oauth/v0.2.1) (2026-12-14)
+
+
+### Dependencies
+
+* **auth/oauth:** bump auth/token to v0.2.0 ([#233](https://github.com/aurimasniekis/go-x/issues/233)) ([71059ca](https://github.com/aurimasniekis/go-x/commit/71059cada31320f41af5861f0909b6566f3829c9))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.1.0...auth/oauth/v0.2.0) (2026-12-13)
 
 
