@@ -51,6 +51,7 @@
 /llm/router/ @aurimasniekis
 /logger/ @aurimasniekis
 /mcpbridge/ @aurimasniekis
+/mcpclient/ @aurimasniekis
 /mcpserver/ @aurimasniekis
 /metrics/ @aurimasniekis
 /netpolicy/ @aurimasniekis

@@ -201,6 +201,9 @@
     "mcpbridge": {
       "component": "mcpbridge"
     },
+    "mcpclient": {
+      "component": "mcpclient"
+    },
     "mcpserver": {
       "component": "mcpserver"
     },
