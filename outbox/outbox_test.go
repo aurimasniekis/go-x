@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver sqlitedb opens
 
@@ -255,10 +257,10 @@ func TestRetryBackoffAndOrdering(t *testing.T) {
 	if got := e.pub.ids(); !slices.Equal(got, []string{"1"}) {
 		t.Fatalf("published %v, want [1]; 3 must not overtake 2", got)
 	}
-	// 2 backs off 10s, so 3 (still due) may go next; 2 stays behind it only because it is waiting.
+	// 2 backs off 10s and holds 3 back, although 3 is due.
 	pub, failed, _ = r.Once(t.Context())
-	if pub != 1 || failed != 0 || !slices.Equal(e.pub.ids(), []string{"1", "3"}) {
-		t.Fatalf("round 2 = %d, %d, %v", pub, failed, e.pub.ids())
+	if pub != 0 || failed != 0 || !slices.Equal(e.pub.ids(), []string{"1"}) {
+		t.Fatalf("round 2 = %d, %d, %v; 3 must wait for 2", pub, failed, e.pub.ids())
 	}
 	e.clk.Advance(9 * time.Second)
 	if pub, _, _ := r.Once(t.Context()); pub != 0 {
@@ -266,8 +268,8 @@ func TestRetryBackoffAndOrdering(t *testing.T) {
 	}
 	broken = false
 	e.clk.Advance(time.Second)
-	if pub, _, _ := r.Once(t.Context()); pub != 1 {
-		t.Fatalf("not retried after the backoff")
+	if pub, _, _ := r.Once(t.Context()); pub != 2 || !slices.Equal(e.pub.ids(), []string{"1", "2", "3"}) {
+		t.Fatalf("after the backoff published %d: %v, want 2 then 3", pub, e.pub.ids())
 	}
 	st, err := r.Status(t.Context())
 	if err != nil || st.Pending != 0 || st.Published != 3 || st.FailedSinceStart != 1 || st.LastError != "down" {
@@ -503,14 +505,15 @@ func TestStatusLagAndPurge(t *testing.T) {
 	}
 	e.enqueue(t, msg("pending"))
 	e.clk.Advance(2 * time.Hour)
-	// old and new are published; pending is kept whatever its age.
+	// old and new were published two hours ago; pending is kept whatever its
+	// age. Retention counts from publishing, not from enqueue.
 	n, err := r.Purge(t.Context(), 3*time.Hour)
-	if err != nil || n != 1 {
-		t.Fatalf("Purge = %d, %v; want only the old published row", n, err)
+	if err != nil || n != 0 {
+		t.Fatalf("Purge = %d, %v; want nothing: published only 2h ago", n, err)
 	}
-	n, err = r.Purge(t.Context(), time.Minute)
-	if err != nil || n != 1 {
-		t.Fatalf("Purge = %d, %v; want the other published row", n, err)
+	n, err = r.Purge(t.Context(), time.Hour)
+	if err != nil || n != 2 {
+		t.Fatalf("Purge = %d, %v; want both published rows", n, err)
 	}
 	st, _ = r.Status(t.Context())
 	if st.Pending != 1 || st.Published != 0 {
@@ -688,5 +691,182 @@ func TestConcurrentUse(t *testing.T) {
 	}
 	if got := len(e.pub.ids()); got != 8 {
 		t.Fatalf("published %d, want 8", got)
+	}
+}
+
+// countingPub fails every publish and signals each attempt.
+type countingPub struct {
+	mu       sync.Mutex
+	attempts int
+	signal   chan int
+}
+
+func (p *countingPub) Publish(context.Context, outbox.Message) error {
+	p.mu.Lock()
+	p.attempts++
+	n := p.attempts
+	p.mu.Unlock()
+	p.signal <- n
+	return errors.New("destination down")
+}
+
+func (p *countingPub) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.attempts
+}
+
+func TestRunOutageTriesOneRowPerBackoff(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	pub := &countingPub{signal: make(chan int, 100)}
+	r, err := outbox.NewRelay(e.db.Write(), pub, outbox.WithClock(e.clk), outbox.WithRand(func() float64 { return 0.5 }),
+		outbox.WithPolicy(backoff.Policy{Base: time.Minute, Max: time.Minute}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.enqueue(t, msg("1"), msg("2"), msg("3"), msg("4"), msg("5"))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	if n := waitFor(t, pub.signal); n != 1 {
+		t.Fatalf("attempt %d", n)
+	}
+	if err := e.clk.AwaitWaiters(ctx, 1); err != nil { // sleeping until the retry
+		t.Fatal(err)
+	}
+	// A kick wakes Run, but the failed row still holds the others back.
+	r.Kick()
+	if err := e.clk.AwaitWaiters(ctx, 2); err != nil { // a new timer: the round after the kick is over
+		t.Fatal(err)
+	}
+	if n := pub.count(); n != 1 {
+		t.Fatalf("%d publish attempts before the backoff elapsed, want 1", n)
+	}
+	e.clk.Advance(time.Minute)
+	if n := waitFor(t, pub.signal); n != 2 {
+		t.Fatalf("attempt %d, want the retry of the same row", n)
+	}
+	cancel()
+	_ = waitFor(t, done)
+	if st, _ := r.Status(t.Context()); st.Pending != 5 || st.Retrying != 1 {
+		t.Fatalf("Status = %+v; only the head row may have been tried", st)
+	}
+}
+
+// A second relay that already published the row must not see it dead-lettered
+// or rescheduled by this relay's failure.
+func TestFailureDoesNotUndoPublishedRow(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		opts []outbox.RelayOption
+	}{
+		{"retry", nil},
+		{"dead letter", []outbox.RelayOption{outbox.WithMaxAttempts(1)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.enqueue(t, msg("a"))
+			pub := publishFunc(func(ctx context.Context, m outbox.Message) error {
+				// The other relay publishes and records the row meanwhile.
+				_, err := e.db.Write().ExecContext(ctx, "UPDATE outbox SET published_at = ? WHERE id = ?", e.clk.Now().UnixMicro(), m.ID)
+				if err != nil {
+					t.Error(err)
+				}
+				return errors.New("lost the race")
+			})
+			r, err := outbox.NewRelay(e.db.Write(), pub, append([]outbox.RelayOption{outbox.WithClock(e.clk)}, tt.opts...)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := r.Once(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			st, _ := r.Status(t.Context())
+			if st.Published != 1 || st.Dead != 0 || st.Pending != 0 {
+				t.Fatalf("Status = %+v; want published only", st)
+			}
+			if err := r.Requeue(t.Context(), "a"); !errors.Is(err, outbox.ErrNotFound) {
+				t.Fatalf("Requeue = %v, want ErrNotFound", err)
+			}
+		})
+	}
+}
+
+func TestPublishedThenCancelledIsRecorded(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.enqueue(t, msg("a"), msg("b"))
+	ctx, cancel := context.WithCancel(t.Context())
+	e.pub.fail = func(outbox.Message) error { cancel(); return nil } // delivered, then shutdown
+	r := e.relay(t)
+	pub, _, err := r.Once(ctx)
+	if !errors.Is(err, context.Canceled) || pub != 1 {
+		t.Fatalf("Once = %d, %v; want 1 and context.Canceled", pub, err)
+	}
+	st, _ := r.Status(t.Context())
+	if st.Published != 1 || st.Pending != 1 {
+		t.Fatalf("Status = %+v; the delivered row must be recorded, the next not tried", st)
+	}
+}
+
+func TestPurgeCountsFromSettling(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.pub.fail = func(outbox.Message) error { return errors.New("nope") }
+	r := e.relay(t, outbox.WithMaxAge(time.Hour))
+	e.enqueue(t, msg("a"))
+	e.clk.Advance(time.Hour)
+	if _, failed, err := r.Once(t.Context()); failed != 1 || err != nil {
+		t.Fatalf("Once = %d, %v", failed, err)
+	}
+	if n, err := r.Purge(t.Context(), 30*time.Minute); err != nil || n != 0 {
+		t.Fatalf("Purge = %d, %v; a row dead-lettered just now must be kept", n, err)
+	}
+	e.clk.Advance(31 * time.Minute)
+	if n, err := r.Purge(t.Context(), 30*time.Minute); err != nil || n != 1 {
+		t.Fatalf("Purge = %d, %v; want the dead row", n, err)
+	}
+}
+
+func TestUndecodableHeadersDeadLetterTheRow(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.enqueue(t, msg("bad"), msg("good"))
+	if _, err := e.db.Write().ExecContext(t.Context(), "UPDATE outbox SET headers = 'not json' WHERE id = 'bad'"); err != nil {
+		t.Fatal(err)
+	}
+	r := e.relay(t)
+	pub, failed, err := r.Once(t.Context())
+	if pub != 1 || failed != 1 || err != nil {
+		t.Fatalf("Once = %d, %d, %v; want the bad row dead and the good one published", pub, failed, err)
+	}
+	st, _ := r.Status(t.Context())
+	if st.Dead != 1 || st.Published != 1 || len(st.RecentFailures) != 1 || st.RecentFailures[0].ID != "bad" {
+		t.Fatalf("Status = %+v", st)
+	}
+	if got := e.pub.ids(); !slices.Equal(got, []string{"good"}) {
+		t.Fatalf("published %v", got)
+	}
+}
+
+func TestLastErrorIsTruncatedOnRuneBoundary(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	long := strings.Repeat("a", 499) + "é" + "tail" // é straddles byte 500
+	e.pub.fail = func(outbox.Message) error { return errors.New(long) }
+	r := e.relay(t)
+	e.enqueue(t, msg("a"))
+	if _, _, err := r.Once(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := r.Status(t.Context())
+	got := st.RecentFailures[0].LastError
+	if !utf8.ValidString(got) || len(got) > 500 || !utf8.ValidString(st.LastError) {
+		t.Fatalf("last error %d bytes, valid=%v", len(got), utf8.ValidString(got))
 	}
 }

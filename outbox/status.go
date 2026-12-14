@@ -60,14 +60,24 @@ func (r *Relay) Status(ctx context.Context) (Status, error) {
 		st              Status
 		oldest, lastPub sql.NullInt64
 	)
-	err := r.db.QueryRowContext(ctx, `SELECT
-  COALESCE(SUM(published_at IS NULL AND dead_at IS NULL), 0),
-  COALESCE(SUM(published_at IS NULL AND dead_at IS NULL AND attempts > 0), 0),
-  COALESCE(SUM(dead_at IS NOT NULL), 0),
-  COALESCE(SUM(published_at IS NOT NULL), 0),
-  MIN(CASE WHEN published_at IS NULL AND dead_at IS NULL THEN created_at END),
-  MAX(published_at)
-FROM outbox`).Scan(&st.Pending, &st.Retrying, &st.Dead, &st.Published, &oldest, &lastPub)
+	// One indexed query per figure: each hits a partial index.
+	for _, q := range []struct {
+		dst *int64
+		sql string
+	}{
+		{&st.Pending, `SELECT COUNT(*) FROM outbox WHERE published_at IS NULL AND dead_at IS NULL`},
+		{&st.Retrying, `SELECT COUNT(*) FROM outbox WHERE published_at IS NULL AND dead_at IS NULL AND attempts > 0`},
+		{&st.Dead, `SELECT COUNT(*) FROM outbox WHERE dead_at IS NOT NULL`},
+		{&st.Published, `SELECT COUNT(*) FROM outbox WHERE published_at IS NOT NULL`},
+	} {
+		if err := r.db.QueryRowContext(ctx, q.sql).Scan(q.dst); err != nil {
+			return Status{}, fmt.Errorf("outbox: read status: %w", err)
+		}
+	}
+	err := r.db.QueryRowContext(ctx, `SELECT MIN(created_at) FROM outbox WHERE published_at IS NULL AND dead_at IS NULL`).Scan(&oldest)
+	if err == nil {
+		err = r.db.QueryRowContext(ctx, `SELECT MAX(published_at) FROM outbox WHERE published_at IS NOT NULL`).Scan(&lastPub)
+	}
 	if err != nil {
 		return Status{}, fmt.Errorf("outbox: read status: %w", err)
 	}
@@ -117,7 +127,9 @@ var ErrNotFound = errors.New("outbox: dead message not found")
 // Its age limit counts from enqueue, so a message already older than
 // [WithMaxAge] is dead-lettered again by its next failure. It returns an
 // error wrapping [ErrNotFound] when id is not dead-lettered, and the
-// database error otherwise. Call [Relay.Kick] afterwards to publish at once.
+// database error otherwise. The message keeps its last error, so it stays in
+// [Status.RecentFailures] (with zero attempts) until it publishes. Call
+// [Relay.Kick] afterwards to publish at once.
 func (r *Relay) Requeue(ctx context.Context, id string) error {
 	res, err := r.db.ExecContext(ctx, `UPDATE outbox SET dead_at = NULL, attempts = 0, next_attempt_at = ?
 WHERE id = ? AND dead_at IS NOT NULL`, r.clk.Now().UnixMicro(), id)
@@ -145,13 +157,14 @@ WHERE dead_at IS NOT NULL`, r.clk.Now().UnixMicro())
 	return n, nil
 }
 
-// Purge deletes published and dead-lettered messages that were enqueued more
-// than olderThan before the relay's clock, and returns how many it deleted.
+// Purge deletes published and dead-lettered messages that were published or
+// dead-lettered more than olderThan before the relay's clock, and returns how
+// many it deleted. The retention counts from that moment, not from enqueue.
 // Pending messages are never deleted. It returns the database error.
 func (r *Relay) Purge(ctx context.Context, olderThan time.Duration) (int64, error) {
 	cutoff := r.clk.Now().Add(-olderThan).UnixMicro()
 	res, err := r.db.ExecContext(ctx, `DELETE FROM outbox
-WHERE (published_at IS NOT NULL OR dead_at IS NOT NULL) AND created_at < ?`, cutoff)
+WHERE (published_at IS NOT NULL OR dead_at IS NOT NULL) AND COALESCE(published_at, dead_at) < ?`, cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("outbox: purge: %w", err)
 	}

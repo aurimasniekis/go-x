@@ -6,7 +6,8 @@ package outbox
 // Unix microseconds in UTC.
 //
 // A row is pending until it is published (published_at set) or
-// dead-lettered (dead_at set). Columns other than these two are managed by
+// dead-lettered (dead_at set). Each query of [Relay] and [Relay.Status] has a
+// partial index of its own, so none scans the table of settled rows. Columns other than these two are managed by
 // [Enqueue] and [Relay]; do not update them by hand.
 const Schema = `CREATE TABLE IF NOT EXISTS outbox (
     id              TEXT    PRIMARY KEY,
@@ -21,7 +22,13 @@ const Schema = `CREATE TABLE IF NOT EXISTS outbox (
     published_at    INTEGER,
     dead_at         INTEGER
 );
-CREATE INDEX IF NOT EXISTS outbox_due ON outbox (next_attempt_at, created_at)
+CREATE INDEX IF NOT EXISTS outbox_pending ON outbox (created_at)
     WHERE published_at IS NULL AND dead_at IS NULL;
-CREATE INDEX IF NOT EXISTS outbox_settled ON outbox (created_at)
+CREATE INDEX IF NOT EXISTS outbox_failing ON outbox (created_at)
+    WHERE published_at IS NULL AND last_error <> '';
+CREATE INDEX IF NOT EXISTS outbox_published ON outbox (published_at)
+    WHERE published_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS outbox_dead ON outbox (dead_at)
+    WHERE dead_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS outbox_settled ON outbox (COALESCE(published_at, dead_at))
     WHERE published_at IS NOT NULL OR dead_at IS NOT NULL;`

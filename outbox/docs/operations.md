@@ -23,12 +23,14 @@ relay.Kick()
 
 A requeued row starts again with zero attempts. Its age still counts from
 enqueue, so one older than `WithMaxAge` is dead-lettered again by its next
-failure.
+failure. A requeued row keeps its last error, so it stays in
+`Status.RecentFailures` (with zero attempts) until it publishes.
 
 ## Purge
 
-`relay.Purge(ctx, 7*24*time.Hour)` deletes published and dead rows enqueued
-more than that long ago. Pending rows are never deleted. Run it on a schedule.
+`relay.Purge(ctx, 7*24*time.Hour)` deletes published and dead rows that were
+published or dead-lettered more than that long ago (not enqueued: a row
+dead-lettered by `WithMaxAge` keeps its full retention). Pending rows are never deleted. Run it on a schedule.
 
 ## Test
 

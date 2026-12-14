@@ -53,15 +53,25 @@ panics is recovered and counted as a failure.
 
 ## Ordering and retries
 
-Rows are read in creation order. The **first failure ends the round**: the
-failed row is rescheduled (or dead-lettered) and rows behind it are not tried
-in that round, because the destination is probably down. A message that keeps
-failing therefore delays everything behind it until its backoff puts it
-behind later rows, or it dies. Once a message is dead-lettered it no longer
-blocks anything.
+Delivery is strictly in creation order. The **first failure ends the round**:
+the failed row is rescheduled (or dead-lettered) and rows behind it are not
+tried, because the destination is probably down. Until the failed row's
+backoff has elapsed it holds back every row behind it, even when a kick wakes
+the relay; `Run` sleeps until the retry is due, so an outage costs one
+attempt per backoff. A message that keeps failing therefore delays everything
+behind it until it publishes or dies. Once a message is dead-lettered it no
+longer blocks anything. A row whose stored headers cannot be decoded (a hand
+edit) is dead-lettered without being published.
+
+The `Publisher` must honor its context: the per-call timeout
+(`WithTimeout`) works only through it, so a publisher that ignores it can
+block the relay.
 
 ## One relay per table
 
-Rows are not claimed or leased. Two relays, or two overlapping `Once`
-calls, read the same rows and publish them twice. Run exactly one `Run` per
-table; with several processes, elect a single one.
+Rows are not claimed or leased. Two relays (separate `Relay` values or
+processes) read the same rows and publish them twice, although the outcome is
+only recorded on rows still pending, so a row is never both published and
+dead. Run exactly one `Run` per table; with several processes, elect a
+single one. Rounds of one `Relay` are serialized, so calling `Once` while
+`Run` is going is safe: it waits for the running round.

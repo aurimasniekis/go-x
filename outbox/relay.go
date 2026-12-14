@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/backoff"
 	"github.com/aurimasniekis/go-x/clock"
@@ -42,23 +44,28 @@ var errPublisherPanic = errors.New("outbox: publisher panicked")
 type Publisher interface {
 	// Publish sends m and returns nil only once the destination has accepted
 	// it. A non-nil error makes the relay retry later with backoff. A panic
-	// is recovered and counted as a failure.
+	// is recovered and counted as a failure. Publish must honor ctx: the
+	// per-call timeout works only through it, so an implementation that
+	// ignores ctx can block the relay indefinitely.
 	Publish(ctx context.Context, m Message) error
 }
 
 // Relay publishes the rows [Enqueue] wrote. It reads due rows in creation
 // order, hands them to a [Publisher], and records the outcome: published, to
 // retry after a backoff, or dead-lettered once it failed MaxAttempts times
-// or is older than MaxAge. A failed publish ends the round, so the rows
-// behind it are not published ahead of it.
+// or is older than MaxAge. Delivery is strictly in order: a failed row is
+// retried after its backoff, and until then it holds back every row created
+// after it (it stops holding them back once it is dead-lettered).
 //
 // [Relay.Run] never polls: it sleeps until [Relay.Kick] or until the earliest
 // retry falls due.
 //
-// A Relay is safe for concurrent use, except that rounds must not overlap:
-// run one [Relay.Run] (or call [Relay.Once] from one goroutine at a time) per
-// outbox table. Rows are not claimed or leased, so a second relay, or an
-// overlapping round, reads the same pending rows and publishes them twice.
+// A Relay is safe for concurrent use; its rounds are serialized, so [Relay.Once]
+// called while [Relay.Run] is going waits for the running round. Run one
+// Relay per outbox table: rows are not claimed or leased, so a second relay
+// (another Relay value, or another process) reads the same pending rows and
+// publishes them twice. Outcomes are only recorded on rows that are still
+// pending, so such a duplicate never leaves a row both published and dead.
 // [Relay.Kick], [Relay.Status], [Relay.Purge] and the requeue methods may be
 // called at any time.
 type Relay struct {
@@ -73,6 +80,7 @@ type Relay struct {
 	clk       clock.Clock
 	log       *slog.Logger
 	kick      chan struct{}
+	round     sync.Mutex // serializes rounds
 	mu        sync.Mutex
 	published int64
 	failed    int64
@@ -101,7 +109,8 @@ func WithMaxAge(d time.Duration) RelayOption { return func(r *Relay) { r.maxAge 
 func WithBatch(n int) RelayOption { return func(r *Relay) { r.batch = n } }
 
 // WithTimeout bounds each [Publisher.Publish] call (default
-// [DefaultTimeout]). It must be positive.
+// [DefaultTimeout]). It must be positive. The bound is a context deadline, so
+// it only takes effect if the [Publisher] honors its context.
 func WithTimeout(d time.Duration) RelayOption { return func(r *Relay) { r.timeout = d } }
 
 // WithClock sets the clock that decides which rows are due, stamps retries
@@ -179,10 +188,16 @@ func (r *Relay) Kick() {
 	}
 }
 
-// Run publishes due rows until ctx ends, and returns an error wrapping ctx's. It first
-// drains what is due, then sleeps on [Relay.Kick] and one timer set to the
-// earliest pending retry (never longer than an hour); it does not poll.
-// A database error is logged and retried after the policy's delay.
+// Run publishes due rows until ctx ends, and returns an error wrapping ctx's.
+// It first drains what is due, then sleeps on [Relay.Kick] and one timer set
+// to the earliest pending retry (never longer than an hour); it does not
+// poll. After a failed publish it sleeps until that message's retry is due,
+// so a destination that is down is tried once per backoff, not once per
+// pending row. A database error is logged and retried after the policy's
+// delay.
+//
+// Each wake-up arms a new timer on the clock; the previous one is abandoned,
+// so a [clock.Fake] counts one more waiter per kick.
 func (r *Relay) Run(ctx context.Context) error {
 	errs := 0
 	for {
@@ -199,7 +214,7 @@ func (r *Relay) Run(ctx context.Context) error {
 // drain publishes rounds until nothing is due and returns how long to sleep.
 func (r *Relay) drain(ctx context.Context, errs *int) time.Duration {
 	for {
-		n, failed, err := r.Once(ctx)
+		res, err := r.once(ctx)
 		if ctx.Err() != nil {
 			return 0
 		}
@@ -209,7 +224,11 @@ func (r *Relay) drain(ctx context.Context, errs *int) time.Duration {
 			return r.policy.Delay(*errs, r.rnd)
 		}
 		*errs = 0
-		if failed > 0 || n < r.batch {
+		if !res.retryAt.IsZero() {
+			// The head of the queue is backing off; nothing behind it is due.
+			return min(max(res.retryAt.Sub(r.clk.Now()), 0), idle)
+		}
+		if res.failed == 0 && res.published < r.batch {
 			break
 		}
 	}
@@ -225,17 +244,19 @@ func (r *Relay) drain(ctx context.Context, errs *int) time.Duration {
 // idle is the longest sleep when nothing is pending; a kick ends it early.
 const idle = time.Hour
 
+// untilNext returns how long until the oldest pending row is due. Rows
+// behind it wait for it, so its time is the time of the next round.
 func (r *Relay) untilNext(ctx context.Context) (time.Duration, error) {
-	var next sql.NullInt64
-	err := r.db.QueryRowContext(ctx, `SELECT MIN(next_attempt_at) FROM outbox
-WHERE published_at IS NULL AND dead_at IS NULL`).Scan(&next)
+	var next int64
+	err := r.db.QueryRowContext(ctx, `SELECT next_attempt_at FROM outbox
+WHERE published_at IS NULL AND dead_at IS NULL ORDER BY created_at, rowid LIMIT 1`).Scan(&next)
+	if errors.Is(err, sql.ErrNoRows) {
+		return idle, nil
+	}
 	if err != nil {
 		return 0, fmt.Errorf("outbox: read next attempt: %w", err)
 	}
-	if !next.Valid {
-		return idle, nil
-	}
-	return min(max(time.UnixMicro(next.Int64).Sub(r.clk.Now()), 0), idle), nil
+	return min(max(time.UnixMicro(next).Sub(r.clk.Now()), 0), idle), nil
 }
 
 type row struct {
@@ -244,42 +265,81 @@ type row struct {
 	attempts int
 }
 
+// badRow is a pending row that cannot be published as stored.
+type badRow struct {
+	id  string
+	err error
+}
+
+// roundResult is the outcome of one round.
+type roundResult struct {
+	published, failed int
+	// retryAt is when the row that failed is tried again; zero when no row
+	// failed or the failed row was dead-lettered.
+	retryAt time.Time
+}
+
 // Once publishes one batch of due messages in creation order and returns how
-// many were published and how many failed. The first failure ends the round
-// (failed is then 1): the destination is probably unreachable, and later rows
-// must not overtake the failed one. The failed row is rescheduled with the
-// policy's backoff, or dead-lettered when it reached the attempt limit or
-// the age limit. Once returns the database error, or an error wrapping ctx's if ctx ends
-// during a publish (the row is then left untouched).
+// many were published and how many failed. Delivery is strictly in order: a
+// row that is not yet due (it is backing off) holds back every row created
+// after it, and the first failure ends the round (failed is then 1), because
+// the destination is probably unreachable. The failed row is rescheduled
+// with the policy's backoff, or dead-lettered when it reached the attempt
+// limit or the age limit; a dead-lettered row no longer holds anything back.
+// A row whose stored headers cannot be decoded is dead-lettered without
+// being published and counts as failed.
+//
+// Once returns the database error, or an error wrapping ctx's if ctx ends
+// during a publish (the row is then left untouched). A message that was
+// published is recorded even when ctx ends right after. Rounds of one Relay
+// are serialized: a Once call waits for a running round (including one of
+// [Relay.Run]) to finish.
 func (r *Relay) Once(ctx context.Context) (published, failed int, err error) {
-	now := r.clk.Now()
-	rows, err := r.due(ctx, now)
+	res, err := r.once(ctx)
+	return res.published, res.failed, err
+}
+
+func (r *Relay) once(ctx context.Context) (res roundResult, err error) {
+	r.round.Lock()
+	defer r.round.Unlock()
+	rows, bad, err := r.due(ctx, r.clk.Now())
 	if err != nil {
-		return 0, 0, err
+		return res, err
+	}
+	for _, b := range bad {
+		res.failed++
+		if err := r.markDead(ctx, b.id, fmt.Sprintf("undecodable headers: %v", b.err)); err != nil {
+			return res, err
+		}
 	}
 	for _, rw := range rows {
 		pctx, cancel := context.WithTimeout(ctx, r.timeout)
 		perr := r.publish(pctx, rw.msg)
 		cancel()
-		if ctx.Err() != nil {
-			return published, failed, fmt.Errorf("outbox: publish interrupted: %w", ctx.Err())
-		}
 		if perr == nil {
 			if err := r.markPublished(ctx, rw.msg.ID); err != nil {
-				return published, failed, err
+				return res, err
 			}
-			published++
+			res.published++
 			r.note(nil)
+			if ctx.Err() != nil {
+				return res, fmt.Errorf("outbox: publish interrupted: %w", ctx.Err())
+			}
 			continue
 		}
-		failed++
-		if err := r.markFailed(ctx, rw, perr, now); err != nil {
-			return published, failed, err
+		if ctx.Err() != nil {
+			return res, fmt.Errorf("outbox: publish interrupted: %w", ctx.Err())
 		}
+		res.failed++
+		retryAt, err := r.markFailed(ctx, rw, perr)
+		if err != nil {
+			return res, err
+		}
+		res.retryAt = retryAt
 		r.note(perr)
 		break
 	}
-	return published, failed, nil
+	return res, nil
 }
 
 func (r *Relay) publish(ctx context.Context, m Message) (err error) {
@@ -291,43 +351,51 @@ func (r *Relay) publish(ctx context.Context, m Message) (err error) {
 	return r.pub.Publish(ctx, m)
 }
 
-func (r *Relay) due(ctx context.Context, now time.Time) ([]row, error) {
-	rs, err := r.db.QueryContext(ctx, `SELECT id, subject, type, headers, payload, created_at, attempts FROM outbox
-WHERE published_at IS NULL AND dead_at IS NULL AND next_attempt_at <= ?
-ORDER BY created_at, rowid LIMIT ?`, now.UnixMicro(), r.batch)
+// due reads up to a batch of the oldest pending rows and returns those that
+// are due, stopping at the first one that is not. Rows with undecodable
+// headers are returned separately.
+func (r *Relay) due(ctx context.Context, now time.Time) (rows []row, bad []badRow, err error) {
+	rs, err := r.db.QueryContext(ctx, `SELECT id, subject, type, headers, payload, created_at, attempts, next_attempt_at FROM outbox
+WHERE published_at IS NULL AND dead_at IS NULL
+ORDER BY created_at, rowid LIMIT ?`, r.batch)
 	if err != nil {
-		return nil, fmt.Errorf("outbox: read due rows: %w", err)
+		return nil, nil, fmt.Errorf("outbox: read due rows: %w", err)
 	}
 	defer func() { _ = rs.Close() }() // a read-only result set; Err below reports failures
-	var out []row
 	for rs.Next() {
 		var (
 			rw      row
 			headers string
 			created int64
+			next    int64
 		)
-		if err := rs.Scan(&rw.msg.ID, &rw.msg.Subject, &rw.msg.Type, &headers, &rw.msg.Payload, &created, &rw.attempts); err != nil {
-			return nil, fmt.Errorf("outbox: scan row: %w", err)
+		if err := rs.Scan(&rw.msg.ID, &rw.msg.Subject, &rw.msg.Type, &headers, &rw.msg.Payload, &created, &rw.attempts, &next); err != nil {
+			return nil, nil, fmt.Errorf("outbox: scan row: %w", err)
+		}
+		if next > now.UnixMicro() {
+			break
 		}
 		if headers != "" && headers != "{}" {
 			if err := json.Unmarshal([]byte(headers), &rw.msg.Headers); err != nil {
-				return nil, fmt.Errorf("outbox: decode headers of %s: %w", rw.msg.ID, err)
+				bad = append(bad, badRow{id: rw.msg.ID, err: err})
+				continue
 			}
 		}
 		rw.created = time.UnixMicro(created).UTC()
-		out = append(out, rw)
+		rows = append(rows, rw)
 	}
 	if err := rs.Err(); err != nil {
-		return nil, fmt.Errorf("outbox: read due rows: %w", err)
+		return nil, nil, fmt.Errorf("outbox: read due rows: %w", err)
 	}
-	return out, nil
+	return rows, bad, nil
 }
 
 // The mark functions ignore cancellation of ctx: a message that was
-// delivered must be recorded as such.
+// delivered must be recorded as such. They only touch rows that are still
+// pending, so a second relay cannot undo the other's outcome.
 func (r *Relay) markPublished(ctx context.Context, id string) error {
 	_, err := r.db.ExecContext(context.WithoutCancel(ctx),
-		`UPDATE outbox SET published_at = ?, last_error = '' WHERE id = ? AND published_at IS NULL`,
+		`UPDATE outbox SET published_at = ?, last_error = '' WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`,
 		r.clk.Now().UnixMicro(), id)
 	if err != nil {
 		return fmt.Errorf("outbox: mark %s published: %w", id, err)
@@ -335,24 +403,34 @@ func (r *Relay) markPublished(ctx context.Context, id string) error {
 	return nil
 }
 
-func (r *Relay) markFailed(ctx context.Context, rw row, perr error, now time.Time) error {
+func (r *Relay) markDead(ctx context.Context, id, msg string) error {
+	r.log.Error("outbox: message dead-lettered", slog.String("id", id), slog.String("error", msg))
+	_, err := r.db.ExecContext(context.WithoutCancel(ctx),
+		`UPDATE outbox SET last_error = ?, dead_at = ? WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`,
+		msg, r.clk.Now().UnixMicro(), id)
+	return wrapMark(id, err)
+}
+
+// markFailed records a failed attempt using the time it failed at, and
+// returns when the row is tried again (zero when it was dead-lettered).
+func (r *Relay) markFailed(ctx context.Context, rw row, perr error) (time.Time, error) {
+	now := r.clk.Now()
 	attempts := rw.attempts + 1
 	msg := truncate(perr.Error(), 500)
 	ctx = context.WithoutCancel(ctx)
-	dead := attempts >= r.maxTries || now.Sub(rw.created) >= r.maxAge
-	if dead {
+	if attempts >= r.maxTries || now.Sub(rw.created) >= r.maxAge {
 		r.log.Error("outbox: message dead-lettered", slog.String("id", rw.msg.ID), slog.String("subject", rw.msg.Subject),
 			slog.Int("attempts", attempts), slog.String("error", msg))
-		_, err := r.db.ExecContext(ctx, `UPDATE outbox SET attempts = ?, last_error = ?, dead_at = ? WHERE id = ?`,
-			attempts, msg, now.UnixMicro(), rw.msg.ID)
-		return wrapMark(rw.msg.ID, err)
+		_, err := r.db.ExecContext(ctx, `UPDATE outbox SET attempts = ?, last_error = ?, dead_at = ?
+WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`, attempts, msg, now.UnixMicro(), rw.msg.ID)
+		return time.Time{}, wrapMark(rw.msg.ID, err)
 	}
 	r.log.Warn("outbox: publish failed, will retry", slog.String("id", rw.msg.ID), slog.String("subject", rw.msg.Subject),
 		slog.Int("attempts", attempts), slog.String("error", msg))
 	next := now.Add(r.policy.Delay(attempts, r.rnd))
-	_, err := r.db.ExecContext(ctx, `UPDATE outbox SET attempts = ?, last_error = ?, next_attempt_at = ? WHERE id = ?`,
-		attempts, msg, next.UnixMicro(), rw.msg.ID)
-	return wrapMark(rw.msg.ID, err)
+	_, err := r.db.ExecContext(ctx, `UPDATE outbox SET attempts = ?, last_error = ?, next_attempt_at = ?
+WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`, attempts, msg, next.UnixMicro(), rw.msg.ID)
+	return next, wrapMark(rw.msg.ID, err)
 }
 
 func wrapMark(id string, err error) error {
@@ -373,9 +451,15 @@ func (r *Relay) note(err error) {
 	r.lastErr, r.lastErrAt = truncate(err.Error(), 500), r.clk.Now()
 }
 
+// truncate cuts s to at most n bytes without splitting a UTF-8 character and
+// replaces invalid UTF-8 with U+FFFD.
 func truncate(s string, n int) string {
+	s = strings.ToValidUTF8(s, string(utf8.RuneError))
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n]
 }

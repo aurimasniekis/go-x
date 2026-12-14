@@ -21,18 +21,19 @@
 //
 // Delivery is at least once: a crash between a publish and its record
 // publishes again, so the [Publisher] passes [Message.ID] on as a
-// deduplication key. Ordering: the first failure ends a round, so a stuck
-// message delays the rows behind it until it backs off or dies.
+// deduplication key. Ordering is strict: a failed message is retried after its
+// backoff and holds back the rows behind it until it publishes or dies, so
+// [Relay.Run] tries a destination that is down once per backoff.
 //
 // # Operating
 //
 // [Relay.Status] reports pending, retrying, dead and published counts, lag
 // and recent failures; [Relay.Requeue] and [Relay.RequeueDead] give dead
-// rows another go; [Relay.Purge] deletes old settled rows. Run one relay per
+// rows another go; [Relay.Purge] deletes rows published or dead-lettered long enough ago. Run one relay per
 // table: rows are not leased.
 //
 // Enqueue is safe for concurrent use as far as its Querier is; a [Relay] is
-// safe for concurrent use except that rounds must not overlap. The relay
+// safe for concurrent use, and serializes its own rounds. The relay
 // logs only IDs, subjects, counts and errors, never payloads or headers,
 // and nothing without [WithLogger]. Time comes from [WithClock]; tests use
 // clock.Fake.

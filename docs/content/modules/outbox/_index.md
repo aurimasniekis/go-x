@@ -42,11 +42,13 @@ and must use it as a deduplication key: delivery is at least once.
 ## Guarantees and limits
 
 - **Atomic:** a rolled-back transaction leaves no message and wakes nobody.
-- **Ordering:** rows are published in creation order, and the first failure
-  ends the round. One stuck message therefore delays everything behind it
-  until it backs off (then later rows go ahead of it) or is dead-lettered.
-- **One relay per table:** rows are not leased. A second relay, or two
-  overlapping rounds, publish the same rows twice.
+- **Ordering:** rows are published strictly in creation order. A failed
+  message is retried after its backoff and holds back every row behind it
+  until it publishes or is dead-lettered, so an outage costs one attempt per
+  backoff, not one per pending row.
+- **One relay per table:** rows are not leased. A second relay (another
+  Relay value or process) publishes the same rows twice, though it can never
+  leave a row both published and dead. Rounds of one Relay are serialized.
 - **Dead letters:** a row is dead after `WithMaxAttempts` failures (default 50)
   or when it fails and is older than `WithMaxAge` (default 24 h). Requeue with
   `Relay.Requeue` or `RequeueDead`.
