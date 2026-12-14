@@ -73,6 +73,11 @@ func (a *API) buildHandler() http.Handler {
 	}
 	m.HandleFunc("GET "+p+"/sso/{provider}/start", a.plain(a.ssoStart))
 	m.HandleFunc("GET "+p+"/sso/{provider}/callback", a.plain(a.ssoCallback))
+	if _, ok := a.linker(); ok {
+		m.HandleFunc("GET "+p+"/sso/{provider}/link", a.plain(func(w http.ResponseWriter, r *http.Request) error { return a.ssoBegin(w, r, true) }))
+		m.HandleFunc("GET "+p+"/identities", a.full(a.listIdentities))
+		m.HandleFunc("DELETE "+p+"/identities/{id}", a.full(a.unlinkIdentity))
+	}
 	m.HandleFunc(p+"/", a.plain(func(http.ResponseWriter, *http.Request) error {
 		return apperr.New(apperr.CodeNotFound, "no such endpoint")
 	}))
@@ -117,6 +122,10 @@ type Me struct {
 	// response.
 	CSRFToken string         `json:"csrf_token"`
 	Providers []ProviderInfo `json:"providers"`
+	// Identities is how many SSO identities are linked to the user: 0 when
+	// the store does not implement [IdentityLinker]. GET /identities lists
+	// them.
+	Identities int `json:"identities"`
 }
 
 func (a *API) providerInfos() []ProviderInfo {
@@ -133,7 +142,7 @@ func (a *API) providerInfos() []ProviderInfo {
 }
 
 // meDoc builds the document for an identity.
-func (a *API) meDoc(id *identity) Me {
+func (a *API) meDoc(ctx context.Context, id *identity) Me {
 	m := Me{Roles: []rbac.Role{}, Permissions: []rbac.Permission{}, Providers: a.providerInfos()}
 	if id == nil {
 		return m
@@ -146,11 +155,18 @@ func (a *API) meDoc(id *identity) Me {
 	m.HasPassword = id.user.PasswordHash != ""
 	m.Limited, m.MFARequired = id.p.Limited, id.p.Limited
 	m.CSRFToken = a.cfg.Sessions.CSRFToken(id.sess)
+	if l, ok := a.linker(); ok && !id.p.Limited {
+		if list, err := l.Identities(ctx, id.user.ID); err != nil {
+			a.set.log.WarnContext(ctx, "webapi: list identities for /me", "err", err)
+		} else {
+			m.Identities = len(list)
+		}
+	}
 	return m
 }
 
 func (a *API) me(w http.ResponseWriter, r *http.Request) error {
-	writeJSON(w, http.StatusOK, a.meDoc(identityFrom(r.Context())))
+	writeJSON(w, http.StatusOK, a.meDoc(r.Context(), identityFrom(r.Context())))
 	return nil
 }
 
@@ -267,7 +283,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	a.audit(r, &u, "login", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"method": "password", "second_factor_pending": u.TOTPEnabled})
-	writeJSON(w, http.StatusOK, a.meDoc(id))
+	writeJSON(w, http.StatusOK, a.meDoc(r.Context(), id))
 	return nil
 }
 
@@ -294,7 +310,7 @@ func (a *API) login2FA(w http.ResponseWriter, r *http.Request, id *identity) err
 		return err
 	}
 	a.audit(r, &id.user, "mfa.verify", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"factor": kind})
-	writeJSON(w, http.StatusOK, a.meDoc(fresh))
+	writeJSON(w, http.StatusOK, a.meDoc(r.Context(), fresh))
 	return nil
 }
 
@@ -430,7 +446,7 @@ func (a *API) reauth(w http.ResponseWriter, r *http.Request, id *identity) error
 		return err
 	}
 	a.audit(r, &id.user, "session.reauth", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"password": usePW, "mfa": useMFA})
-	writeJSON(w, http.StatusOK, a.meDoc(fresh))
+	writeJSON(w, http.StatusOK, a.meDoc(r.Context(), fresh))
 	return nil
 }
 

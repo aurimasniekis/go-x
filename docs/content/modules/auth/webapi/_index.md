@@ -65,7 +65,7 @@ without a session.
 
 | Endpoint | Needs | Does |
 | -------- | ----- | ---- |
-| `GET /me` | nothing | The signed-in user (`id`, `username`, `name`), `roles`, `permissions`, `two_factor_enabled`, `has_password`, `limited` (2FA pending), `csrf_token` and the SSO `providers`. With no session: `authenticated: false`, which is what the sign-in page needs. |
+| `GET /me` | nothing | The signed-in user (`id`, `username`, `name`), `roles`, `permissions`, `two_factor_enabled`, `has_password`, `limited` (2FA pending), `csrf_token`, the SSO `providers` and `identities` (how many SSO identities are linked; 0 without an `IdentityLinker` store). With no session: `authenticated: false`, which is what the sign-in page needs. |
 | `POST /login` `{username, password}` | same-origin | 200 with the session document; `mfa_required: true` and `limited: true` when TOTP is on (a limited session may only do `/login/2fa`, `/reauth`, `/logout`). Wrong credentials: 401 `invalid_credentials`. Throttled: 429 `rate_limited` with `Retry-After`. |
 | `POST /login/2fa` `{code}` or `{recovery_code}` | limited session, CSRF | Completes sign-in (session rotated, `limited: false`). 401 `invalid_code` when wrong, replayed or used. |
 | `POST /logout` | CSRF | 204; revokes the session and clears the cookie. |
@@ -82,7 +82,10 @@ without a session.
 | `GET /tokens` | session | The user's tokens, without raw values. |
 | `DELETE /tokens/{id}` | session, CSRF | Revokes a token; 404 for anyone else's. |
 | `GET /sso/{provider}/start?next=&reauth=1` | nothing (`reauth`: session) | 303 to the provider. `next` is a local path; anything else is ignored. Rate limited per network: over the limit it redirects with `sso_error=rate_limited`. `reauth=1` reauthenticates an account that has no password. |
-| `GET /sso/{provider}/callback` | binding cookie | 303 back into the SPA: to `next` or the success path; on error to the failure path with `?sso_error=failed\|denied\|unavailable\|not_allowed`. |
+| `GET /sso/{provider}/callback` | binding cookie | 303 back into the SPA: to `next` or the success path; on error to the failure path with `?sso_error=failed\|denied\|unavailable\|not_allowed\|linked_elsewhere`. It also completes link flows. |
+| `GET /sso/{provider}/link?next=` | step-up, session | Links a provider identity to the signed-in user: 303 to the provider, and the callback (the same redirect URI) links it, then goes to `next` or the success path. The flow is bound to the user and the session. Linking is by (issuer, subject) only, never by e-mail; an identity owned by another user ends in `sso_error=linked_elsewhere`, changing nothing. Needs a store that implements `IdentityLinker`. |
+| `GET /identities` | session | The user's linked identities: `{identities: [{id, issuer, provider, label, linked_at}]}`. Needs `IdentityLinker`. |
+| `DELETE /identities/{id}` | step-up, CSRF | 204; unlinks the identity. 409 `conflict` when it is the last way to sign in (no password and no other identity); 404 for anyone else's. Needs `IdentityLinker`. |
 
 "Step-up" endpoints answer 401 `reauth_required` when the last password
 sign-in is older than the session manager's reauthentication window (5 minutes

@@ -59,6 +59,12 @@ func (a *API) ssoFailed(w http.ResponseWriter, r *http.Request, flag string) {
 // session it asks the provider to authenticate the user again, which
 // satisfies a reauth_required problem for accounts without a password.
 func (a *API) ssoStart(w http.ResponseWriter, r *http.Request) error {
+	return a.ssoBegin(w, r, false)
+}
+
+// ssoBegin starts a flow: login (or reauth) normally, link for the signed-in
+// user when link is set.
+func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error {
 	p, ok := a.findProvider(r.PathValue("provider"))
 	if !ok || a.set.oidc == nil {
 		return apperr.New(apperr.CodeNotFound, "no such provider")
@@ -79,7 +85,17 @@ func (a *API) ssoStart(w http.ResponseWriter, r *http.Request) error {
 	if in.ReturnTo == "" {
 		in.ReturnTo = "/"
 	}
-	if r.URL.Query().Get("reauth") == "1" {
+	switch {
+	case link:
+		id, err := fullIdentity(r)
+		if err != nil {
+			return err
+		}
+		if err := a.stepUp(id, id.user.TOTPEnabled); err != nil {
+			return err
+		}
+		in.Purpose, in.UserID, in.SessionID = "link", id.user.ID, id.sess.ID
+	case r.URL.Query().Get("reauth") == "1":
 		id, err := fullIdentity(r)
 		if err != nil {
 			return err
@@ -135,8 +151,11 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	dest := a.safeNext(res.ReturnTo, a.set.ssoSuccess)
-	if res.Purpose == "reauth" {
+	switch res.Purpose {
+	case "reauth":
 		return a.ssoReauth(w, r, res, dest)
+	case "link":
+		return a.ssoLinked(w, r, res, dest)
 	}
 	u, err := a.cfg.Users.UserByIdentity(r.Context(), res.Claims.Issuer, res.Claims.Subject)
 	if errors.Is(err, ErrNotFound) {

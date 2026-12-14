@@ -64,7 +64,7 @@ func Example() {
 	fmt.Print(rec.Body.String())
 	// Output:
 	// 200 application/json
-	// {"authenticated":false,"user":null,"roles":[],"permissions":[],"two_factor_enabled":false,"has_password":false,"limited":false,"mfa_required":false,"csrf_token":"","providers":[]}
+	// {"authenticated":false,"user":null,"roles":[],"permissions":[],"two_factor_enabled":false,"has_password":false,"limited":false,"mfa_required":false,"csrf_token":"","providers":[],"identities":0}
 }
 
 // Routes of the service itself use one of the two chains: Browser for the

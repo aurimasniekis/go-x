@@ -54,6 +54,20 @@ for: the local TOTP applies to password sign-ins only, unless you set
 step-up work without a password, the SPA sends them to
 `/sso/<id>/start?reauth=1`.
 
+## Linking SSO identities to existing accounts
+
+A user store that also implements `IdentityLinker` (`LinkIdentity`,
+`UnlinkIdentity`, `Identities`) turns on `GET /sso/{provider}/link`,
+`GET /identities` and `DELETE /identities/{id}`. The link flow uses the same
+redirect URI as sign-in, so identity providers need no new registration. The
+identities stay in the service's own tables; check the store with
+`webapitest.RunIdentities`. The browser lands on `next` (a local path) or the
+success path of `WithSSOPaths`; a failure goes to the failure path with
+`sso_error=failed` or `sso_error=linked_elsewhere`. Unlinking is refused when it
+would leave the account without a password or another identity. The check is
+made in the API; a store that must also stop two concurrent unlinks racing past
+it enforces the rule itself.
+
 ## Roles of new SSO users
 
 `CreateFederated` must give the new user a role in the same transaction as

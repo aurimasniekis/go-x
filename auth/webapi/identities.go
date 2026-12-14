@@ -1,0 +1,139 @@
+package webapi
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/aurimasniekis/go-x/apperr"
+	"github.com/aurimasniekis/go-x/audit"
+	"github.com/aurimasniekis/go-x/auth/oidc"
+)
+
+// linker returns the store's [IdentityLinker] when SSO is on and the store
+// supports linking.
+func (a *API) linker() (IdentityLinker, bool) {
+	if a.set.oidc == nil {
+		return nil, false
+	}
+	l, ok := a.cfg.Users.(IdentityLinker)
+	return l, ok
+}
+
+// IdentityInfo is a linked SSO identity in API responses. The subject is not
+// part of it: the ID names the link in DELETE /identities/{id}.
+type IdentityInfo struct {
+	ID       string `json:"id"`
+	Issuer   string `json:"issuer"`
+	Provider string `json:"provider"`
+	// Label is the provider's button text, empty when no configured provider
+	// matches the identity.
+	Label    string    `json:"label"`
+	LinkedAt time.Time `json:"linked_at"`
+}
+
+// identityID names a link without exposing the subject: a digest of the pair.
+func identityID(issuer, subject string) string {
+	sum := sha256.Sum256([]byte(issuer + "\x00" + subject))
+	return hex.EncodeToString(sum[:16])
+}
+
+func (a *API) identityInfo(i Identity) IdentityInfo {
+	info := IdentityInfo{ID: identityID(i.Issuer, i.Subject), Issuer: i.Issuer, Provider: i.ProviderID, LinkedAt: i.LinkedAt}
+	for k := range a.set.providers {
+		p := &a.set.providers[k]
+		if p.ID == i.ProviderID || (i.ProviderID == "" && p.Issuer == i.Issuer) {
+			info.Provider = p.ID
+			info.Label = p.label
+			if info.Label == "" {
+				info.Label = p.ID
+			}
+			break
+		}
+	}
+	return info
+}
+
+// identitiesDoc is the response of GET /identities.
+type identitiesDoc struct {
+	Identities []IdentityInfo `json:"identities"`
+}
+
+func (a *API) listIdentities(w http.ResponseWriter, r *http.Request, id *identity) error {
+	l, _ := a.linker()
+	list, err := l.Identities(r.Context(), id.user.ID)
+	if err != nil {
+		return a.internal("list identities", err)
+	}
+	doc := identitiesDoc{Identities: make([]IdentityInfo, 0, len(list))}
+	for _, i := range list {
+		doc.Identities = append(doc.Identities, a.identityInfo(i))
+	}
+	writeJSON(w, http.StatusOK, doc)
+	return nil
+}
+
+// unlinkIdentity removes one identity of the signed-in user. It refuses to
+// remove the last way to sign in: an account without a password keeps at
+// least one identity. (Two concurrent unlinks can race past that check; a
+// store that must prevent it enforces the rule itself.)
+func (a *API) unlinkIdentity(w http.ResponseWriter, r *http.Request, id *identity) error {
+	l, _ := a.linker()
+	if err := a.stepUp(id, id.user.TOTPEnabled); err != nil {
+		return err
+	}
+	list, err := l.Identities(r.Context(), id.user.ID)
+	if err != nil {
+		return a.internal("list identities", err)
+	}
+	want := r.PathValue("id")
+	var target *Identity
+	for i := range list {
+		if identityID(list[i].Issuer, list[i].Subject) == want {
+			target = &list[i]
+			break
+		}
+	}
+	if target == nil {
+		return apperr.New(apperr.CodeNotFound, "no such identity")
+	}
+	t := audit.Target{Kind: "identity", ID: want}
+	if id.user.PasswordHash == "" && len(list) < 2 {
+		a.audit(r, &id.user, "identity.unlink", audit.OutcomeDenied, "last_sign_in_method", t, nil)
+		return apperr.New(apperr.CodeConflict, "this is the only way to sign in to the account: set a password or link another identity first")
+	}
+	if err := l.UnlinkIdentity(r.Context(), id.user.ID, target.Issuer, target.Subject); err != nil {
+		return a.internal("unlink identity", err)
+	}
+	a.audit(r, &id.user, "identity.unlink", audit.OutcomeSuccess, "", t, map[string]any{"issuer": target.Issuer})
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// ssoLinked completes a link flow: the flow must belong to the signed-in
+// user and this very session. The identity is linked by (issuer, subject)
+// only, never by e-mail address.
+func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result, dest string) error {
+	l, ok := a.linker()
+	id := identityFrom(r.Context())
+	if !ok || id == nil || id.p.Limited || id.p.FromToken() || res.SessionID != id.sess.ID || res.UserID != id.user.ID {
+		a.audit(r, nil, "identity.link", audit.OutcomeFailure, "session_mismatch", audit.Target{}, nil)
+		a.ssoFailed(w, r, "failed")
+		return nil
+	}
+	t := audit.Target{Kind: "identity", ID: identityID(res.Claims.Issuer, res.Claims.Subject)}
+	err := l.LinkIdentity(r.Context(), id.user.ID, res.Claims.Issuer, res.Claims.Subject)
+	switch {
+	case errors.Is(err, ErrIdentityLinked):
+		a.audit(r, &id.user, "identity.link", audit.OutcomeDenied, "linked_elsewhere", t, map[string]any{"provider": res.ProviderID})
+		a.ssoFailed(w, r, "linked_elsewhere")
+		return nil
+	case err != nil:
+		return a.internal("link identity", err)
+	}
+	a.audit(r, &id.user, "identity.link", audit.OutcomeSuccess, "", t, map[string]any{"provider": res.ProviderID, "issuer": res.Claims.Issuer})
+	http.Redirect(w, r, dest, http.StatusSeeOther)
+	return nil
+}

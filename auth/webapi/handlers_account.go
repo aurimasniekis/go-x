@@ -107,7 +107,7 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 		return err
 	}
 	a.audit(r, &u, "password.change", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"sessions_revoked": n})
-	writeJSON(w, http.StatusOK, a.meDoc(fresh))
+	writeJSON(w, http.StatusOK, a.meDoc(r.Context(), fresh))
 	return nil
 }
 
@@ -218,7 +218,7 @@ func (a *API) confirmTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 		return err
 	}
 	a.audit(r, &u, "mfa.enable", audit.OutcomeSuccess, "", audit.Target{}, nil)
-	me := a.meDoc(fresh)
+	me := a.meDoc(r.Context(), fresh)
 	writeJSON(w, http.StatusOK, Confirmation{RecoveryCodes: codes, Me: &me})
 	return nil
 }

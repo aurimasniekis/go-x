@@ -32,7 +32,7 @@ Output:
 
 ```text
 200 application/json
-{"authenticated":false,"user":null,"roles":[],"permissions":[],"two_factor_enabled":false,"has_password":false,"limited":false,"mfa_required":false,"csrf_token":"","providers":[]}
+{"authenticated":false,"user":null,"roles":[],"permissions":[],"two_factor_enabled":false,"has_password":false,"limited":false,"mfa_required":false,"csrf_token":"","providers":[],"identities":0}
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-package)
@@ -136,3 +136,24 @@ conformance suite
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi/webapitest#example-Run)
+
+### RunIdentities
+
+RunIdentities checks the optional webapi.IdentityLinker part of a store.
+
+```go
+// In a _test.go file of the service:
+//
+//     func TestIdentityLinker(t *testing.T) {
+//         webapitest.RunIdentities(t, func(t *testing.T) webapitest.IdentitySeeder { return newMyStore(t) })
+//     }
+fmt.Println("identity conformance suite")
+```
+
+Output:
+
+```text
+identity conformance suite
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi/webapitest#example-RunIdentities)

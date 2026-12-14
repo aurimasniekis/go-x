@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/aurimasniekis/go-x/auth/oidc"
 )
@@ -17,6 +18,9 @@ var (
 	// already has two-factor authentication on: a live secret is never
 	// replaced by an enrollment.
 	ErrTOTPEnabled = errors.New("webapi: two-factor authentication is already enabled")
+	// ErrIdentityLinked is what [IdentityLinker.LinkIdentity] returns when the
+	// identity already belongs to another user. Nothing changes.
+	ErrIdentityLinked = errors.New("webapi: identity is linked to another user")
 	// ErrInvalidOption means [New] was given an unusable [Config] or option.
 	ErrInvalidOption = errors.New("webapi: invalid option")
 )
@@ -125,6 +129,40 @@ type UserStore interface {
 	// ReplaceRecoveryCodes deletes every recovery code of the user, used or
 	// not, and stores the digests as unused codes, atomically.
 	ReplaceRecoveryCodes(ctx context.Context, userID string, digests [][]byte) error
+}
+
+// Identity is one SSO identity linked to a user.
+type Identity struct {
+	// Issuer and Subject are the OIDC identity, the pair UserByIdentity
+	// looks up. Never an e-mail address.
+	Issuer, Subject string
+	// ProviderID is the configured provider's ID when the store knows it.
+	// It may be empty: the API then finds the provider by issuer.
+	ProviderID string
+	// LinkedAt is when the identity was linked to the user.
+	LinkedAt time.Time
+}
+
+// IdentityLinker is the optional extension of [UserStore] that lets a
+// signed-in user link and unlink SSO identities. The API mounts GET
+// /sso/{provider}/link, GET /identities and DELETE /identities/{id} only when
+// the configured store implements it (and SSO is enabled). The identities
+// stay in the service's own tables: a store that creates federated users
+// already has them. webapitest.RunIdentities checks an implementation.
+type IdentityLinker interface {
+	// LinkIdentity links (issuer, subject) to the user. It is idempotent for
+	// the same user (nil error, nothing changes) and returns
+	// [ErrIdentityLinked], changing nothing, when another user holds the
+	// identity. It returns an error wrapping [ErrNotFound] for an unknown
+	// user. Two racing links of one identity to two users: exactly one wins.
+	LinkIdentity(ctx context.Context, userID, issuer, subject string) error
+	// UnlinkIdentity removes the link of (issuer, subject) from the user. It
+	// is idempotent: an identity the user does not hold (including one that
+	// belongs to another user, which stays untouched) is not an error.
+	UnlinkIdentity(ctx context.Context, userID, issuer, subject string) error
+	// Identities lists the user's identities, oldest link first. A user
+	// without any gets an empty list and a nil error.
+	Identities(ctx context.Context, userID string) ([]Identity, error)
 }
 
 // Sealer encrypts secrets at rest. keyring.Keyring.Sealer satisfies it, so
