@@ -68,6 +68,9 @@ A readiness answer (details only from `Details` or `WithDetails`):
   2s). A check that ignores its context is abandoned at the timeout and
   not started again until it returns. Panics are recovered and reported
   with code `panic`.
+- **Flag and custom codes**: `Flag(name, code, ok)` is a check that
+  fails with `code` while `ok()` is false; `WithCode(CodeDiskLow, "disk_reserve")`
+  makes `DiskSpace` and `DirWritable` report your own code.
 - **Codes and details**: public responses carry short codes
   (`timeout`, `check_failed`, `disk_full`, your own from `Fail`
   and `Degrade`); error text, which may name paths and hosts, only

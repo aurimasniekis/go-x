@@ -592,3 +592,20 @@ func ExampleStatusLine_Wrap() {
 	fmt.Println(l.Wrap("/usr/bin/env", "FOO=1").Command)
 	// Output: /usr/bin/env FOO=1 'my-status --short'
 }
+
+// A gateway-only profile points Claude Code at one gateway with one token
+// and refuses anything that would add another credential or endpoint.
+func ExampleAuth_gatewayOnly() {
+	p := settings.Profile{
+		Auth: settings.Auth{GatewayOnly: true, BaseURL: "https://gateway.example", AuthToken: "child-token"},
+		User: settings.Scope{Settings: &settings.Settings{APIKeyHelper: "print-key"}},
+		Env:  map[string]string{"HTTPS_PROXY": "http://proxy.example"},
+	}
+	_, err := p.Render(settings.Layout{ConfigDir: "/srv/run/claude"})
+	for _, problem := range settings.Problems(err) {
+		fmt.Println(problem.Path, errors.Is(problem, settings.ErrGateway))
+	}
+	// Output:
+	// user.settings.apiKeyHelper true
+	// env.HTTPS_PROXY true
+}

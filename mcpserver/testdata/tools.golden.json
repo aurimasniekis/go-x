@@ -3,7 +3,8 @@
     "Name": "create_note",
     "Title": "Create a note",
     "Description": "Create a note",
-    "Class": 2,
+    "Class": "write",
+    "ApprovalRequired": false,
     "Method": "POST",
     "Path": "/notes",
     "Params": [
@@ -68,7 +69,8 @@
     "Name": "delete_note",
     "Title": "Delete a note",
     "Description": "Delete a note",
-    "Class": 3,
+    "Class": "destructive",
+    "ApprovalRequired": false,
     "Method": "DELETE",
     "Path": "/notes/{id}",
     "Params": [
@@ -101,7 +103,8 @@
     "Name": "edit_note",
     "Title": "Change some fields of a note",
     "Description": "Change some fields of a note",
-    "Class": 2,
+    "Class": "write",
+    "ApprovalRequired": false,
     "Method": "PATCH",
     "Path": "/notes/{id}",
     "Params": [
@@ -143,7 +146,8 @@
     "Name": "get_note",
     "Title": "Get a note",
     "Description": "Get a note",
-    "Class": 1,
+    "Class": "read",
+    "ApprovalRequired": false,
     "Method": "GET",
     "Path": "/notes/{id}",
     "Params": [
@@ -176,7 +180,8 @@
     "Name": "list_notes",
     "Title": "List notes",
     "Description": "List notes. Notes newest first, optionally by tag.",
-    "Class": 1,
+    "Class": "read",
+    "ApprovalRequired": false,
     "Method": "GET",
     "Path": "/notes",
     "Params": [
@@ -219,7 +224,8 @@
     "Name": "update_note",
     "Title": "Replace a note",
     "Description": "Replace a note. Send the ETag you read as if_match.",
-    "Class": 2,
+    "Class": "write",
+    "ApprovalRequired": false,
     "Method": "PUT",
     "Path": "/notes/{id}",
     "Params": [

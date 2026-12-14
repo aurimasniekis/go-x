@@ -1,0 +1,62 @@
+{
+  "id": "resp_r1",
+  "object": "response",
+  "status": "completed",
+  "model": "model-2026-01-01",
+  "output": [
+    {
+      "id": "rs_1",
+      "type": "reasoning",
+      "summary": [
+        {
+          "type": "summary_text",
+          "text": "Checking the weather."
+        }
+      ],
+      "encrypted_content": "enc_abc=="
+    },
+    {
+      "id": "msg_1",
+      "type": "message",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "Let me look.",
+          "annotations": []
+        }
+      ]
+    },
+    {
+      "id": "fc_1",
+      "type": "function_call",
+      "status": "completed",
+      "call_id": "call_1",
+      "name": "get_weather",
+      "arguments": "{\"city\":\"Paris\"}"
+    },
+    {
+      "id": "fc_2",
+      "type": "function_call",
+      "status": "completed",
+      "call_id": "call_2",
+      "name": "get_time",
+      "arguments": "{\"tz\":\"CET\"}"
+    }
+  ],
+  "usage": {
+    "input_tokens": 100,
+    "input_tokens_details": {
+      "cached_tokens": 40
+    },
+    "output_tokens": 60,
+    "output_tokens_details": {
+      "reasoning_tokens": 30
+    },
+    "total_tokens": 160
+  },
+  "future_field": {
+    "a": 1
+  }
+}

@@ -5,7 +5,9 @@
 //
 // A [Policy] describes the schedule: the delay after the first failure
 // (Base), the growth per further failure (Factor), the cap (Max) and how
-// much of each delay is randomly subtracted (Jitter). [Policy.Delay]
+// much of each delay is randomized (Jitter, in the JitterMode chosen:
+// subtracted by default, or spread both ways with [JitterSymmetric]).
+// [Policy.Delay]
 // returns the wait after a given number of consecutive failures. It suits
 // code that stores its retry schedule, such as an outbox relay or a job
 // table with a next-attempt column: record the failure count, and set the

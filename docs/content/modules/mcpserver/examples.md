@@ -116,6 +116,34 @@ remove_todo (DELETE /todos/{id}, destructive): {"type":"object","properties":{"i
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-FromOpenAPI)
 
+## HandlerOptions
+
+MinProtocolVersion refuses clients that send an older Mcp-Protocol-Version header, before any MCP processing.
+
+```go
+srv, err := mcpserver.New(nil, nil, mcpserver.InProcess(http.NotFoundHandler()))
+if err != nil {
+    log.Fatal(err)
+}
+h := srv.Handler(mcpserver.HandlerOptions{AllowUnauthenticated: true, MinProtocolVersion: "2025-06-18"})
+r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "https://app.example.com/mcp",
+    strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+r.Header.Set("Content-Type", "application/json")
+r.Header.Set("Accept", "application/json, text/event-stream")
+r.Header.Set("Mcp-Protocol-Version", "2025-03-26")
+w := httptest.NewRecorder()
+h.ServeHTTP(w, r)
+fmt.Println(w.Code, strings.Contains(w.Body.String(), "protocol version 2025-06-18 or later"))
+```
+
+Output:
+
+```text
+400 true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-HandlerOptions)
+
 ## NewHandler
 
 NewHandler and ObserveCalls give servers with typed SDK tools, which do not go through an HTTP API, the same hardened endpoint and the same call observation (audit, metrics) as a Server.
@@ -283,3 +311,83 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-Server.Markdown)
+
+## WithApprover
+
+WithApprover decides, per call, whether a tool marked ApprovalRequired may run. A held call does not reach the API; the model is told how to get approval and can call again.
+
+```go
+tools := []mcpserver.Tool{{
+    Name: "drop_todos", Class: mcpserver.ClassDestructive, Method: http.MethodDelete, Path: "/todos",
+    ApprovalRequired: true,
+}}
+srv, err := mcpserver.New(nil, tools, mcpserver.InProcess(http.NotFoundHandler()),
+    mcpserver.WithApprover(func(_ context.Context, r mcpserver.ApprovalRequest) mcpserver.Approval {
+        // The zero Approval allows the call; this one holds it.
+        return mcpserver.Approval{
+            Verdict: mcpserver.ApprovalHold,
+            Message: "a person must approve " + r.Tool.Name,
+            Details: map[string]any{"request_id": "req-1"},
+        }
+    }))
+if err != nil {
+    log.Fatal(err)
+}
+res, err := callOnce(context.Background(), srv.MCP(), "drop_todos")
+if err != nil {
+    log.Fatal(err)
+}
+printResult(res)
+```
+
+Output:
+
+```text
+isError=true {"error":{"code":"approval_required","message":"a person must approve drop_todos","request_id":"req-1"}}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-WithApprover)
+
+## WithToolFilter
+
+WithToolFilter offers each caller the tools its context allows: put the principal in the request context with middleware in front of [Server.Handler](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#Server.Handler), read it in the filter. A rejected tool is neither listed nor callable. Here ToolsFor shows what each role is offered.
+
+```go
+tools := []mcpserver.Tool{
+    {Name: "get_todo", Class: mcpserver.ClassRead, Method: http.MethodGet, Path: "/todos/{id}", Params: []mcpserver.Param{{Name: "id", In: mcpserver.InPath}}},
+    {Name: "get_token", Class: mcpserver.ClassSensitiveRead, Method: http.MethodGet, Path: "/token"},
+    {Name: "drop_todos", Class: mcpserver.ClassDestructive, Method: http.MethodDelete, Path: "/todos"},
+    {Name: "debug_dump", Class: mcpserver.ClassExcluded, Method: http.MethodGet, Path: "/debug"},
+}
+byRole := map[string]mcpserver.ToolFilter{
+    "viewer": mcpserver.AllowClasses(mcpserver.ClassRead),
+    "admin":  mcpserver.AllowClasses(mcpserver.ClassRead, mcpserver.ClassSensitiveRead, mcpserver.ClassDestructive),
+}
+srv, err := mcpserver.New(nil, tools, mcpserver.InProcess(newTodoAPI()),
+    mcpserver.WithToolFilter(func(ctx context.Context, t mcpserver.Tool) bool {
+        role, _ := ctx.Value(roleKey{}).(string)
+        f := byRole[role]
+        return f != nil && f(ctx, t)
+    }))
+if err != nil {
+    log.Fatal(err)
+}
+for _, role := range []string{"viewer", "admin", "stranger"} {
+    ctx := context.WithValue(context.Background(), roleKey{}, role)
+    var names []string
+    for _, t := range srv.ToolsFor(ctx) { //nolint:gocritic // rangeValCopy: an example, clarity first
+        names = append(names, t.Name)
+    }
+    fmt.Printf("%s: %v\n", role, names)
+}
+```
+
+Output:
+
+```text
+viewer: [get_todo]
+admin: [drop_todos get_todo get_token]
+stranger: []
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-WithToolFilter)

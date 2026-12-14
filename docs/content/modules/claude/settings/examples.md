@@ -244,6 +244,31 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-Auth)
 
+## Auth (gatewayOnly)
+
+A gateway-only profile points Claude Code at one gateway with one token and refuses anything that would add another credential or endpoint.
+
+```go
+p := settings.Profile{
+    Auth: settings.Auth{GatewayOnly: true, BaseURL: "https://gateway.example", AuthToken: "child-token"},
+    User: settings.Scope{Settings: &settings.Settings{APIKeyHelper: "print-key"}},
+    Env:  map[string]string{"HTTPS_PROXY": "http://proxy.example"},
+}
+_, err := p.Render(settings.Layout{ConfigDir: "/srv/run/claude"})
+for _, problem := range settings.Problems(err) {
+    fmt.Println(problem.Path, errors.Is(problem, settings.ErrGateway))
+}
+```
+
+Output:
+
+```text
+user.settings.apiKeyHelper true
+env.HTTPS_PROXY true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-Auth-gatewayOnly)
+
 ## Command.Render
 
 Command renders a custom slash command. A Name with a slash places the file in a subdirectory of commands/.
@@ -402,6 +427,36 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-MCPConfig)
+
+## MergeFile
+
+MergeFile merges keys into a JSON file that Claude Code also writes, keeping every key it does not mention, and replaces the file atomically.
+
+```go
+dir, _ := os.MkdirTemp("", "claude-config")
+defer func() { _ = os.RemoveAll(dir) }()
+dir, _ = filepath.EvalSymlinks(dir)
+_ = os.WriteFile(filepath.Join(dir, ".claude.json"), []byte(`{"userID":"u1","projects":{"/a":{"trusted":true}}}`), 0o600)
+
+patch := map[string]any{"theme": "dark", "projects": map[string]any{"/b": map[string]any{"trusted": true}}}
+if err := settings.MergeFile(context.Background(), nil, dir, ".claude.json", patch); err != nil {
+    fmt.Println(err)
+    return
+}
+data, _ := os.ReadFile(filepath.Join(dir, ".claude.json"))
+var out map[string]any
+_ = json.Unmarshal(data, &out)
+projects, _ := out["projects"].(map[string]any)
+fmt.Println(out["userID"], out["theme"], len(projects))
+```
+
+Output:
+
+```text
+u1 dark 2
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/settings#example-MergeFile)
 
 ## MergeProfiles
 

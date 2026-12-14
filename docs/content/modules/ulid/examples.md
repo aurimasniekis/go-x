@@ -262,6 +262,35 @@ ord_01hqwy5cg00000000000000001
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ulid#example-NewIDAt)
 
+## NewPrefixed
+
+NewPrefixed creates an ID whose prefix is known only at run time, such as a name read from configuration. ValidPrefixed checks text against the same prefix. Use a generator with a fixed clock and entropy for deterministic output.
+
+```go
+g := ulid.NewGenerator(
+    ulid.WithClock(func() time.Time { return time.UnixMilli(1_700_000_000_000) }),
+    ulid.WithEntropy(func(b []byte) { clear(b) }),
+)
+id, err := g.NewPrefixed("job")
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(id, ulid.ValidPrefixed("job", id), ulid.ValidPrefixed("usr", id))
+
+_, err = ulid.NewPrefixed("Job")
+fmt.Println(errors.Is(err, ulid.ErrInvalidPrefix))
+```
+
+Output:
+
+```text
+job_01hf7yat000000000000000000 true false
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ulid#example-NewPrefixed)
+
 ## Parse
 
 Parse reads the canonical 26-character form in either case. Its errors wrap sentinels such as [ErrInvalidCharacters](https://pkg.go.dev/github.com/aurimasniekis/go-x/ulid#ErrInvalidCharacters), so compare them with [errors.Is](https://pkg.go.dev/errors#Is).
@@ -431,6 +460,26 @@ true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ulid#example-ULID.Scan)
+
+## ValidPrefixed
+
+ValidPrefixed reports whether text is an ID with exactly the given prefix, the check [ParseID](https://pkg.go.dev/github.com/aurimasniekis/go-x/ulid#ParseID) makes for a typed kind.
+
+```go
+fmt.Println(ulid.ValidPrefixed("usr", "usr_01hf7yat0004hmasw9nf6yy093"))
+fmt.Println(ulid.ValidPrefixed("ord", "usr_01hf7yat0004hmasw9nf6yy093"))
+fmt.Println(ulid.ValidPrefixed("usr", "01hf7yat0004hmasw9nf6yy093"))
+```
+
+Output:
+
+```text
+true
+false
+false
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ulid#example-ValidPrefixed)
 
 ## ValidateKind
 

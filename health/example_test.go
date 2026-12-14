@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -168,4 +169,33 @@ func ExampleDiskUsage_Reserve() {
 	// 5 GiB reserve
 	// below: true
 	// used: 97%
+}
+
+// Flag turns a boolean into an optional check: it fails with the given
+// code while the function returns false.
+func ExampleFlag() {
+	warm := false
+	checker := health.New(health.WithClock(fixedClock{}), health.WithCacheTTL(0))
+	checker.MustAdd(health.Flag("cache.warm", "cache_cold", func() bool { return warm }))
+	checker.MarkReady()
+
+	get(checker.Readiness(), "/readyz")
+	warm = true
+	get(checker.Readiness(), "/readyz")
+	// Output:
+	// 200 {"status":"degraded","checks":[{"name":"cache.warm","status":"degraded","required":false,"code":"cache_cold"}],"checked_at":"2026-01-02T03:04:05Z"}
+	// 200 {"status":"ready","checks":[{"name":"cache.warm","status":"ok","required":false}],"checked_at":"2026-01-02T03:04:05Z"}
+}
+
+// WithCode makes a built-in check report your own code, for example to
+// keep a code that dashboards already know.
+func ExampleWithCode() {
+	chk := health.DiskSpace("data.disk", os.TempDir(), math.MaxUint64, 0,
+		health.WithCode(health.CodeDiskLow, "disk_reserve"))
+	checker := health.New(health.WithClock(fixedClock{}))
+	checker.MustAdd(chk)
+	checker.MarkReady()
+	r := checker.Evaluate(context.Background())
+	fmt.Println(r.Checks[0].Code)
+	// Output: disk_reserve
 }

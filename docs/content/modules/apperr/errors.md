@@ -24,6 +24,8 @@ Use the built-in codes where they fit:
 | `precondition_failed` | `CodePrecondition` | 412 | an If-Match version or similar precondition is stale |
 | `precondition_required` | `CodePreconditionRequired` | 428 | a write must state a precondition and did not |
 | `unauthenticated` | `CodeUnauthenticated` | 401 | credentials are missing or invalid |
+| `reauth_required` | `CodeReauthRequired` | 401 | the caller must prove a recent authentication again before this action |
+| `mfa_required` | `CodeMFARequired` | 401 | the action needs multi-factor authentication that is not complete |
 | `forbidden` | `CodeForbidden` | 403 | the caller is known but not allowed |
 | `rate_limited` | `CodeRateLimited` | 429 | the caller must slow down |
 | `unavailable` | `CodeUnavailable` | 503 | a dependency is down; retrying later may work |
@@ -36,9 +38,9 @@ own. Codes are part of your API: once published, a code's meaning never
 changes.
 
 ```go
-const CodeReauthRequired apperr.Code = "reauth_required"
+const CodeQuotaExceeded apperr.Code = "quota_exceeded"
 
-err := apperr.New(CodeReauthRequired, "confirm your password to continue")
+err := apperr.New(CodeQuotaExceeded, "storage quota exceeded")
 ```
 
 Map it to an HTTP status with `ProblemWriter.Status` (see
@@ -87,7 +89,20 @@ return &apperr.Error{
   `context.DeadlineExceeded`;
 - `internal_error` for every other error, and `""` for nil.
 
-Branch on the code rather than on sentinel errors:
+Branch on the code with `CodeOf`, or with `errors.Is` and the sentinel
+for that code (`ErrNotFound`, `ErrConflict`, `ErrReauthRequired`, one per
+built-in code):
+
+```go
+if errors.Is(err, apperr.ErrNotFound) {
+    // create it
+}
+```
+
+`errors.Is` compares only the code, so it matches any `*Error` with that
+code whatever its message, fields or cause, and it also matches when a
+matching error is wrapped deeper in the chain. `CodeOf` reports only the
+outermost classification. Use a switch to branch on several codes:
 
 ```go
 switch apperr.CodeOf(err) {

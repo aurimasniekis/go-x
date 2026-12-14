@@ -13,15 +13,19 @@ Import the ones you need and pin each independently.
 | [apperr](apperr/_index.md) | foundation | Typed application errors with stable codes, safe messages and field errors, mapped to HTTP statuses and RFC 9457 problem+json. |
 | [audio](audio/_index.md) | foundation | Mono 16-bit PCM audio: WAV, resampling, chunking, metering and energy voice activity detection |
 | [audit](audit/_index.md) | foundation | Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite. |
+| [auditchain](auditchain/_index.md) | feature | Tamper-evident audit log store on SQLite: audit events appended in the caller's transaction to a SHA-256 hash chain, details sealed by keyring, Verify and pruning with an anchor. |
 | [auth/oauth](auth/oauth/_index.md) | foundation | OAuth 2.1 authorization server for MCP clients: authorization code with PKCE, dynamic registration, client ID metadata documents, rotating refresh tokens, revocation and RFC 8414 and 9728 metadata. |
 | [auth/oidc](auth/oidc/_index.md) | feature | Hardened OpenID Connect relying party: discovery and key sets through netpolicy, Authorization Code with PKCE and single-use state, ID token verification, claim extraction and an in-process test IdP. |
 | [auth/otp](auth/otp/_index.md) | foundation | One-time second-factor codes: RFC 6238 TOTP with replay guard and provisioning URIs, and recovery codes matched in constant time. |
 | [auth/password](auth/password/_index.md) | feature | Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap. |
+| [auth/rbac](auth/rbac/_index.md) | feature | Role-based access control with domains on top of Casbin: roles defined in code, grants loaded from a store, atomic reload, permission scope helpers. |
 | [auth/session](auth/session/_index.md) | foundation | Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware. |
 | [auth/token](auth/token/_index.md) | foundation | Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens. |
 | [backoff](backoff/_index.md) | foundation | Exponential retry backoff with jitter and a cap: a delay policy for stored retry schedules and a context-aware Retry loop with permanent errors and server-requested delays. |
 | [buildinfo](buildinfo/_index.md) | foundation | Report a binary's name, version, commit, build date, Go version and platform from values main passes in, with the Go build info as fallback. |
+| [changefeed](changefeed/_index.md) | feature | Durable ordered change log written in the caller's SQL transaction, with a post-commit wake and a gap-aware Server-Sent Events watch endpoint. |
 | [claude/dialog](claude/dialog/_index.md) | foundation | Recognize Claude Code's interactive dialogs in terminal screen text: classify them, and answer the known safe ones only when asked. |
+| [claude/dist](claude/dist/_index.md) | foundation | Resolve, download, verify, cache, hold and garbage-collect Claude Code release binaries, with a fake release host for tests. |
 | [claude/headless](claude/headless/_index.md) | foundation | Run Claude Code in print mode (claude -p) locally, over SSH or in containers: one-shot queries, streaming sessions, the control protocol and permission, hook and MCP callbacks. |
 | [claude/hooks](claude/hooks/_index.md) | foundation | Hooks, status line and MCP relay for interactive Claude Code sessions: typed hook I/O and a token-authenticated socket between the supervising process and the commands Claude runs. |
 | [claude/interactive](claude/interactive/_index.md) | feature | Run, adopt, drive, stop, record and take over interactive Claude Code in herdr-core terminals. |
@@ -29,26 +33,45 @@ Import the ones you need and pin each independently.
 | [claude/transcript](claude/transcript/_index.md) | foundation | Find and scan Claude Code session transcripts incrementally: typed records, token usage and cost, and usage-limit detection. |
 | [cli](cli/_index.md) | foundation | Boring main for commands: signal-aware Main, exit codes, subcommand dispatch, version and healthcheck commands. |
 | [clock](clock/_index.md) | foundation | Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns. |
+| [codex/settings](codex/settings/_index.md) | foundation | Generate Codex CLI launch configuration (CODEX_HOME tree, config overrides, auth, skills) and discover sessions. |
 | [config](config/_index.md) | feature | Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources. |
+| [cron](cron/_index.md) | foundation | Cron and interval schedules in an IANA zone: parse five-field specs, preview upcoming runs and apply missed-run policies across DST. |
+| [deadline](deadline/_index.md) | foundation | Earliest-deadline scheduler loop: one timer for several named deadlines, woken early by a coalescing kick, with backoff after failed rounds. |
+| [fsguard](fsguard/_index.md) | foundation | Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes. |
+| [gitexec](gitexec/_index.md) | foundation | Run the git CLI safely in repositories an untrusted agent can write to: scrubbed environment, no hooks, guarded configuration, graceful kill, bundles and worktrees. |
 | [health](health/_index.md) | foundation | Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe. |
 | [herdr/core](herdr/core/_index.md) | foundation | Client for herdr-core (hc): terminals, attach streams, events, files, documents and machines over its JSON-RPC protocol. |
 | [hostexec](hostexec/_index.md) | foundation | Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries. |
 | [httpmw](httpmw/_index.md) | foundation | Standard HTTP middleware: request IDs, client IP behind trusted proxies, panic recovery, security headers with CSP nonces, body limits and access logs. |
 | [httpserver](httpserver/_index.md) | foundation | Hardened http.Server defaults (every timeout, a header size cap) and a group that runs several servers with graceful shutdown. |
+| [humakit](humakit/_index.md) | feature | Helpers for huma v2 APIs: apperr problems, If-Match and ETag, opaque cursors, Idempotency-Key replay, schema names and per-operation rules. |
 | [jobs](jobs/_index.md) | feature | Durable SQL job queue with leases, deduplication, retries with backoff and panic recovery, plus a panic-safe Periodic loop. |
 | [keyring](keyring/_index.md) | foundation | Versioned AES-256-GCM sealing and HMAC keys separated by purpose: data keys wrapped by a key-encryption key, rotation, retirement and resealing over a pluggable key store. |
+| [llm/anthropic](llm/anthropic/_index.md) | foundation | Anthropic Messages API adapter for llm/core: generate and stream replies, tools, thinking, prompt caching, model listing and classified errors, over raw HTTP. |
 | [llm/core](llm/core/_index.md) | foundation | Provider-neutral LLM vocabulary: request, message, part, tool, response and stream types, the Provider interface, Collect, Requirements, exact cost, an SSE reader and a fake provider with a conformance suite. |
+| [llm/gemini](llm/gemini/_index.md) | foundation | Gemini API adapter for llm/core: generateContent and streamGenerateContent over raw HTTP, with thinking, tools, structured output and sealed thought signatures. |
+| [llm/jev](llm/jev/_index.md) | foundation | Typed client for Jev, TypeSafe AI's System One decision model: state plus Choice, Score and Noul questions in, probabilities, choice, score and confidence out; with a fake server. |
+| [llm/openaichat](llm/openaichat/_index.md) | foundation | OpenAI Chat Completions adapter for llm/core with dialects for OpenAI, DeepSeek, OpenRouter, xAI, Ollama, vLLM and LM Studio. |
+| [llm/openairesponses](llm/openairesponses/_index.md) | foundation | OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming. |
+| [llm/router](llm/router/_index.md) | foundation | Route LLM requests across providers: retry with backoff, safe failover that never replays an ambiguous attempt, capability filtering, health and cooldowns, a limiter and an explaining Decision. |
 | [logger](logger/_index.md) | foundation | slog setup for services: level and format parsing, correlation attributes carried in context, service identity, optional ECS keys. |
 | [mcpbridge](mcpbridge/_index.md) | feature | Serve an MCP Go SDK server in process, one JSON-RPC message at a time: in-process (sdk) MCP servers for claude/headless. |
 | [mcpserver](mcpserver/_index.md) | feature | Serve an application's own HTTP API as MCP tools with the official Go SDK: tools from OpenAPI or a registry, in-process or remote dispatch, a hardened streamable HTTP handler and stdio. |
 | [metrics](metrics/_index.md) | feature | Prometheus metrics for HTTP services: a private registry with runtime, build and readiness metrics, HTTP middleware with bounded labels, store, job, backup and health metrics, and test helpers. |
 | [netpolicy](netpolicy/_index.md) | foundation | SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies. |
+| [objstore](objstore/_index.md) | foundation | Blob store interface with local-disk and S3 backends: checksum-verified puts, seekable objects, copy and migrate between backends, and content-addressed storage with deduplication and GC. |
+| [pubsub](pubsub/_index.md) | foundation | In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking. |
 | [ratelimit](ratelimit/_index.md) | foundation | Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks. |
 | [redact](redact/_index.md) | foundation | Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text. |
+| [s3](s3/_index.md) | foundation | S3-compatible object client (AWS S3, R2, MinIO) on the standard library: SigV4, path-style and virtual-hosted URLs, streaming put and get, ranges, paginated listing, no redirects and private-network refusal. |
 | [spa](spa/_index.md) | foundation | Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces. |
 | [speech](speech/_index.md) | foundation | Provider-neutral streaming speech recognition and synthesis: stream interfaces, resilient fallback, takes, pacing, text helpers and test fakes. |
 | [sqlitedb](sqlitedb/_index.md) | feature | Open SQLite the same way everywhere: WAL, pragmas, a single writer and a read-only pool, busy-retrying transactions, snapshots and a test helper. |
+| [sqlkeystore](sqlkeystore/_index.md) | feature | SQLite KeyStore for keyring, plus a resumable column resealer that rewraps sealed columns after a key rotation and reports key versions in use. |
 | [sqlmigrate](sqlmigrate/_index.md) | feature | Forward-only SQL schema migrations for any database/sql driver: embedded files or Go functions, one transaction each, checksums, and refusal of unknown, out-of-order or too-new versions. |
+| [sse](sse/_index.md) | foundation | Server-Sent Events for net/http: framed events with ids, comments, heartbeats, Last-Event-ID resume parsing and an authorization guard. |
+| [sshkey](sshkey/_index.md) | feature | SSH key material for git automation: Ed25519 key generation, known_hosts parsing, a signing-only ephemeral ssh-agent and a git-over-SSH test server. |
 | [telegram](telegram/_index.md) | foundation | Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification. |
 | [term/recording](term/recording/_index.md) | feature | Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast. |
+| [tgmarkdown](tgmarkdown/_index.md) | feature | Safe Markdown to Telegram message entities: GFM parsed into a small AST, UTF-16 entity offsets, block-aware splitting, a link allowlist, hostile-input caps and entities back to Markdown. |
 | [ulid](ulid/_index.md) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |

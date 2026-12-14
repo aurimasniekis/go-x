@@ -29,7 +29,8 @@ var ErrInvalidOption = errors.New("metrics: invalid option")
 // the build_info and ready gauges, and the families behind
 // [Metrics.HTTPMiddleware], [Metrics.StoreTx], [Metrics.JobRun],
 // [Metrics.BackupRun] and [Metrics.RegisterHealth]. Every metric name
-// starts with the namespace given to [New].
+// starts with the namespace given to [New]; [WithMetricName] renames a
+// built-in family.
 //
 // A family that depends on events appears in the exposition once its first
 // event has been recorded. Register the service's own collectors with
@@ -54,6 +55,9 @@ type Metrics struct {
 
 	txTotal    *prometheus.CounterVec
 	txDuration *prometheus.HistogramVec
+
+	writerWait    *prometheus.HistogramVec
+	txBusyRetries *prometheus.CounterVec
 
 	jobRuns        *prometheus.CounterVec
 	jobDuration    *prometheus.HistogramVec
@@ -85,6 +89,9 @@ func New(namespace string, opts ...Option) (*Metrics, error) {
 			o(&cfg)
 		}
 	}
+	if err := cfg.validateNames(); err != nil {
+		return nil, err
+	}
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -100,69 +107,79 @@ func New(namespace string, opts ...Option) (*Metrics, error) {
 	b := cfg.buildInfo()
 	build := prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace:   namespace,
-		Name:        "build_info",
+		Name:        cfg.name("build_info"),
 		Help:        "Build information of the running binary; always 1.",
 		ConstLabels: prometheus.Labels{"version": b.Version, "revision": b.Revision, "goversion": b.GoVersion},
 	})
 	build.Set(1)
 	m.ready = prometheus.NewGauge(prometheus.GaugeOpts{
-		Namespace: namespace, Name: "ready",
+		Namespace: namespace, Name: cfg.name("ready"),
 		Help: "1 when the service is ready to serve traffic, 0 otherwise.",
 	})
 
 	m.httpRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: namespace, Name: "http_requests_total",
+		Namespace: namespace, Name: cfg.name("http_requests_total"),
 		Help: "HTTP requests by route template, method and status class.",
 	}, []string{"route", "method", "code"})
 	m.httpDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Namespace: namespace, Name: "http_request_duration_seconds",
+		Namespace: namespace, Name: cfg.name("http_request_duration_seconds"),
 		Help:    "HTTP request duration by route template and method.",
 		Buckets: cfg.buckets.HTTP,
 	}, []string{"route", "method"})
 	m.httpInFlight = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace, Name: "http_requests_in_flight",
+		Namespace: namespace, Name: cfg.name("http_requests_in_flight"),
 		Help: "HTTP requests currently being served.",
 	}, nil)
 
 	m.txTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: namespace, Name: "store_tx_total",
+		Namespace: namespace, Name: cfg.name("store_tx_total"),
 		Help: "Store transactions by name and final result.",
 	}, []string{"name", "result"})
 	m.txDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Namespace: namespace, Name: "store_tx_duration_seconds",
+		Namespace: namespace, Name: cfg.name("store_tx_duration_seconds"),
 		Help:    "Store transaction duration, retries included, by name.",
 		Buckets: cfg.buckets.StoreTx,
 	}, []string{"name"})
 
 	m.jobRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: namespace, Name: "job_runs_total",
+		Namespace: namespace, Name: cfg.name("job_runs_total"),
 		Help: "Background job runs by job name and result.",
 	}, []string{"job", "result"})
 	m.jobDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Namespace: namespace, Name: "job_duration_seconds",
+		Namespace: namespace, Name: cfg.name("job_duration_seconds"),
 		Help:    "Background job run duration by job name.",
 		Buckets: cfg.buckets.Job,
 	}, []string{"job"})
 	m.jobLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace, Name: "job_last_success_timestamp_seconds",
+		Namespace: namespace, Name: cfg.name("job_last_success_timestamp_seconds"),
 		Help: "End time of the last successful run of a job, in Unix seconds.",
 	}, []string{"job"})
 
 	m.backupRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: namespace, Name: "backup_runs_total",
+		Namespace: namespace, Name: cfg.name("backup_runs_total"),
 		Help: "Backup runs by result.",
 	}, []string{"result"})
 	m.backupDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Namespace: namespace, Name: "backup_duration_seconds",
+		Namespace: namespace, Name: cfg.name("backup_duration_seconds"),
 		Help:    "Backup run duration.",
 		Buckets: cfg.buckets.Backup,
 	}, nil)
 	m.backupLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace, Name: "backup_last_success_timestamp_seconds",
+		Namespace: namespace, Name: cfg.name("backup_last_success_timestamp_seconds"),
 		Help: "End time of the last successful backup, in Unix seconds.",
 	}, nil)
 
-	m.reg.MustRegister(build, m.ready,
+	m.writerWait = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace, Name: cfg.name("store_writer_wait_seconds"),
+		Help:    "Time store transactions waited for the single writer.",
+		Buckets: cfg.buckets.StoreTx,
+	}, nil)
+	m.txBusyRetries = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Name: cfg.name("store_tx_busy_retries_total"),
+		Help: "Store transaction attempts retried after the database was busy.",
+	}, nil)
+
+	m.reg.MustRegister(build, m.ready, m.writerWait, m.txBusyRetries,
 		m.httpRequests, m.httpDuration, m.httpInFlight,
 		m.txTotal, m.txDuration,
 		m.jobRuns, m.jobDuration, m.jobLastSuccess,

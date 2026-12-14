@@ -48,6 +48,14 @@ an error string is not touched by them; `WithRedactor` also masks by value
 shape there. Redaction is a safety net, not a substitute for not logging
 secrets.
 
+## Error key and lenient levels
+
+`WithErrorKey("error.message")` writes the top-level attribute made by `Err`
+under that key, with or without `WithECS`; attributes inside groups keep
+`error`. For levels read from a flag or environment, `ParseLevelLenient(s)`
+returns info for an unknown name, and `WithLenientLevel()` does the same inside
+`New` instead of returning `ErrInvalidLevel`; `ParseLevel` stays strict.
+
 ## Cost and caveats
 
 - Inside a group (`WithGroup`), a record that has context attributes or trace

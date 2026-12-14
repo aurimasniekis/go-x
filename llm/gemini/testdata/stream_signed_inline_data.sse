@@ -1,0 +1,2 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"aWNvbg=="},"thoughtSignature":"SIG"},{"executableCode":{"language":"PYTHON","code":"print(1)"}}]},"finishReason":"STOP"}],"modelVersion":"gemini-2.5-flash","responseId":"resp-1"}
+

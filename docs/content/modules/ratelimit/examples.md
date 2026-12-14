@@ -8,7 +8,11 @@ summary: "Runnable examples of ratelimit, taken from its Example functions."
 These examples are the module's `Example` functions: they compile and run
 with the tests, and those with an output section check it.
 
-## Package
+## Package ratelimit
+
+`github.com/aurimasniekis/go-x/ratelimit`
+
+### Package
 
 Example shows a login check with the persistent backoff, keyed by account and by the client's network. Attempt records the attempt before the password is checked, so parallel guesses cannot slip past the schedule; the attempt is then resolved as a failure or a success. checkPassword stands in for the real credential check.
 
@@ -62,7 +66,7 @@ welcome
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit#example-package)
 
-## Backoff.Delay
+### Backoff.Delay
 
 ExampleBackoff\_Delay prints the default schedule: three free failures, then 1 s doubling up to 15 min.
 
@@ -89,7 +93,84 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit#example-Backoff.Delay)
 
-## Bucket.Reserve
+### Backoff.FailTx
+
+ExampleBackoff\_FailTx records a failed login in the caller's transaction, so the failure commits or rolls back with it. Any store that implements TxStore works; the memory store ignores the querier. With a SQL store, pass the \*sql.Tx.
+
+```go
+ctx := context.Background()
+store := ratelimit.NewMemoryStore()
+throttle := ratelimit.NewBackoff(store)
+
+// In real code q is the *sql.Tx the login already runs in.
+var q ratelimit.Querier
+if err := throttle.FailTx(ctx, q, "acct:alice"); err != nil {
+    fmt.Println("error:", err)
+    return
+}
+st, _, _ := store.GetTx(ctx, q, "acct:alice")
+fmt.Println(st.Failures)
+```
+
+Output:
+
+```text
+1
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit#example-Backoff.FailTx)
+
+### Bucket.Pause
+
+ExampleBucket\_Pause obeys a limit the other side announced, such as a server's Retry-After, and uses ReadyAt to know when to try again.
+
+```go
+now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+send := ratelimit.NewBucket(30, 30, ratelimit.WithClock(func() time.Time { return now }))
+
+// The server answered 429 with "retry after 5 seconds".
+send.Pause("chat:42", 5*time.Second)
+
+ok, retryAfter := send.Allow("chat:42")
+fmt.Println(ok, retryAfter)
+at, _ := send.ReadyAt("chat:42")
+fmt.Println(at.Sub(now))
+```
+
+Output:
+
+```text
+false 5s
+5s
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit#example-Bucket.Pause)
+
+### Bucket.ReadyAt
+
+ExampleBucket\_ReadyAt asks when the next token is ready without taking it, to schedule work instead of polling.
+
+```go
+now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+b := ratelimit.NewBucket(2, 1, ratelimit.WithClock(func() time.Time { return now }))
+
+at, _ := b.ReadyAt("a")
+fmt.Println("before:", at.Sub(now))
+b.Allow("a")
+at, _ = b.ReadyAt("a")
+fmt.Println("after:", at.Sub(now))
+```
+
+Output:
+
+```text
+before: 0s
+after: 500ms
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit#example-Bucket.ReadyAt)
+
+### Bucket.Reserve
 
 ExampleBucket\_Reserve counts only failed attempts: the token taken before the attempt is refunded when the attempt succeeds.
 
@@ -129,7 +210,7 @@ refused, retry in 1m0s
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit#example-Bucket.Reserve)
 
-## IPKey
+### IPKey
 
 ExampleIPKey keys clients by address: IPv4 as is, IPv6 by /64, with any port removed.
 
@@ -157,7 +238,7 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit#example-IPKey)
 
-## IPKeyMask
+### IPKeyMask
 
 ExampleIPKeyMask keys IPv4 clients by /24 and IPv6 clients by /48.
 
@@ -175,7 +256,7 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit#example-IPKeyMask)
 
-## Locks
+### Locks
 
 ExampleLocks serializes work per key; other keys proceed in parallel.
 
@@ -202,7 +283,7 @@ ratelimit: lock: context deadline exceeded
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit#example-Locks)
 
-## NewBucket
+### NewBucket
 
 ExampleNewBucket limits each client to 1 request per second with bursts of 2. The retry-after value fits a Retry-After header.
 
@@ -229,7 +310,7 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit#example-NewBucket)
 
-## NewWindow
+### NewWindow
 
 ExampleNewWindow allows 3 codes per 15 minutes per account.
 
@@ -255,7 +336,7 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit#example-NewWindow)
 
-## WithCeiling
+### WithCeiling
 
 ExampleWithCeiling caps the total rate of an endpoint while still limiting each client: here 10 per second per client, 2 per second in total.
 
@@ -280,3 +361,29 @@ c false 500ms
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit#example-WithCeiling)
+
+## Package ratelimittest
+
+`github.com/aurimasniekis/go-x/ratelimit/ratelimittest`
+
+### TestBackoffTxStore
+
+ExampleTestBackoffTxStore checks a store's transactional path. Pass a querier that talks to your test database; an in-memory store takes a FakeQuerier, which fails the check if the store uses it.
+
+```go
+var t testing.T // in a real test, the *testing.T of the test function
+_ = func() {
+    ratelimittest.TestBackoffTxStore(&t,
+        func(*testing.T) ratelimit.TxStore { return ratelimit.NewMemoryStore() },
+        func(*testing.T) ratelimit.Querier { return &ratelimittest.FakeQuerier{} })
+}
+fmt.Println("see ratelimittest_test.go")
+```
+
+Output:
+
+```text
+see ratelimittest_test.go
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/ratelimit/ratelimittest#example-TestBackoffTxStore)

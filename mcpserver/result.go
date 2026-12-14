@@ -26,6 +26,12 @@ const (
 	// CodeTooLarge: a read succeeded but its answer was too large to
 	// return.
 	CodeTooLarge = "too_large"
+	// CodeApprovalRequired: the [Approver] held the call, or the tool
+	// needs approval and the server has no approver; details come from the
+	// [Approval].
+	CodeApprovalRequired = "approval_required"
+	// CodeApprovalRefused: the [Approver] refused the call.
+	CodeApprovalRefused = "approval_refused"
 )
 
 // ErrorResult returns a tool error: isError set, the structured content
@@ -65,7 +71,7 @@ func (s *Server) result(t *Tool, r Response) *mcp.CallToolResult {
 		return apiError(r)
 	}
 	if r.Truncated {
-		if t.Class == ClassRead {
+		if tr, _ := s.c.traitsOf(t.Class); tr.ReadOnly {
 			return ErrorResult(CodeTooLarge, "the answer is too large to return; narrow the request (filters, a smaller page)",
 				map[string]any{"status": r.Status})
 		}

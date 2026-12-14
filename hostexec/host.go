@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"syscall"
 )
 
 // Host is a place where programs run and files live: this machine, an SSH
@@ -26,7 +27,9 @@ type Host struct {
 	closed bool
 
 	cfg commonConfig
-	drv driver // nil for the local machine
+	// pdeathsig is the local parent-death signal; zero means none.
+	pdeathsig syscall.Signal
+	drv       driver // nil for the local machine
 }
 
 // driver is a remote backend: SSH or a container engine.
@@ -62,7 +65,7 @@ func Local(opts ...LocalOption) *Host {
 			opt.applyLocal(&cfg)
 		}
 	}
-	return &Host{cfg: cfg.common}
+	return &Host{cfg: cfg.common, pdeathsig: cfg.pdeathsig}
 }
 
 // String describes the target: "local", "ssh:<dest>", "docker:<name>" or

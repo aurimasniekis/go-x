@@ -57,6 +57,11 @@ case "mcp":
 }
 ```
 
+The MCP relay (`RelayMCP`, `Server.OnMCP`) is harness-neutral: it works for
+any stdio MCP client, such as Codex, not only Claude sessions. Only the
+`CLAUDE_HOOKS_*` variable names and `Registration.Settings` output are
+Claude-specific.
+
 See the [guides](docs/) for the wiring, the failure behavior and the MCP
 relay.
 

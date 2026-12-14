@@ -2,6 +2,7 @@ package token
 
 import (
 	"context"
+	"database/sql"
 	"net/netip"
 	"slices"
 	"time"
@@ -25,7 +26,12 @@ type Record[S any] struct {
 	// ParentID is the ID of the token this one was issued under, or "".
 	// Revoking a token revokes its descendants.
 	ParentID string
-	// Hint is the last characters of the raw token (see [Hint]).
+	// Purpose labels what the token is for, such as "email-verify". It
+	// is empty for ordinary tokens. A record with a purpose and no digest
+	// is a secretless token (see [Manager.IssuePurpose]).
+	Purpose string
+	// Hint is the last characters of the raw token (see [Hint]). Empty
+	// for secretless tokens.
 	Hint string
 	// Scope is what the token grants, in the application's terms.
 	Scope S
@@ -81,13 +87,16 @@ type Filter struct {
 	OwnerID string
 	// ParentID, when set, selects the direct children of this token.
 	ParentID string
+	// Purpose, when set, selects the records with this purpose.
+	Purpose string
 	// IncludeRevoked also selects revoked records.
 	IncludeRevoked bool
 }
 
 // matches applies a Filter to the fields it looks at.
-func matches(f Filter, owner, parent string, revoked bool) bool {
+func matches(f Filter, owner, parent, purpose string, revoked bool) bool {
 	return (f.OwnerID == "" || f.OwnerID == owner) &&
+		(f.Purpose == "" || f.Purpose == purpose) &&
 		(f.ParentID == "" || f.ParentID == parent) &&
 		(f.IncludeRevoked || !revoked)
 }
@@ -103,7 +112,9 @@ func matches(f Filter, owner, parent string, revoked bool) bool {
 // example NULL).
 type Store[S any] interface {
 	// Insert stores r with its lookup digest. It returns an error wrapping
-	// [ErrDuplicate] when r.ID or digest is already stored.
+	// [ErrDuplicate] when r.ID or a non-empty digest is already stored.
+	// An empty digest stores a secretless record: nothing is indexed, so
+	// [Store.ByDigest] never returns it and any number may be stored.
 	Insert(ctx context.Context, r Record[S], digest []byte) error
 	// Get returns the record with this ID, revoked or not, or an error
 	// wrapping [ErrNotFound].
@@ -128,4 +139,31 @@ type Store[S any] interface {
 	// List returns the records f selects, ordered by CreatedAt and then
 	// ID, oldest first.
 	List(ctx context.Context, f Filter) ([]Record[S], error)
+}
+
+// Querier is the part of *sql.DB, *sql.Tx and *sql.Conn that a store needs
+// to write in the caller's transaction. A store never begins, commits or
+// rolls back a transaction on it and never keeps it after a call returns.
+type Querier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// TxStore is a [Store] that can also read and write through the caller's
+// transaction. The Tx methods mirror the plain ones with the same
+// contract, using q for the duration of the call. [MemoryStore]
+// implements it and ignores q (which may be nil); an SQL store uses q for
+// every statement. Use it through [Manager.IssueTx], [Manager.RevokeTx]
+// and the other Tx methods of the manager.
+type TxStore[S any] interface {
+	Store[S]
+	// InsertTx is [Store.Insert] in the transaction q.
+	InsertTx(ctx context.Context, q Querier, r Record[S], digest []byte) error
+	// GetTx is [Store.Get] in the transaction q, seeing its uncommitted writes.
+	GetTx(ctx context.Context, q Querier, id string) (Record[S], error)
+	// ListTx is [Store.List] in the transaction q, seeing its uncommitted writes.
+	ListTx(ctx context.Context, q Querier, f Filter) ([]Record[S], error)
+	// RevokeTx is [Store.Revoke] in the transaction q.
+	RevokeTx(ctx context.Context, q Querier, id string, at time.Time) error
 }

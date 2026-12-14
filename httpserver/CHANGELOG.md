@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/httpserver/v0.1.0...httpserver/v0.2.0) (2026-12-13)
+
+
+### Features
+
+* **httpserver:** TLS from certificate and key files with reload ([#260](https://github.com/aurimasniekis/go-x/issues/260)) ([00ff86e](https://github.com/aurimasniekis/go-x/commit/00ff86e0eaa2fc8b8dfe58f77c02541fcfcfa34c))
+
+
+### Bug Fixes
+
+* **httpserver:** document composed BaseContext and listener lifetime ([#205](https://github.com/aurimasniekis/go-x/issues/205)) ([a011e00](https://github.com/aurimasniekis/go-x/commit/a011e00406983e1a8a4d55cce963151e60197ac2))
+
 ## 0.1.0 (2026-12-13)
 
 

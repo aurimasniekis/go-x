@@ -72,6 +72,9 @@
     "audit": {
       "component": "audit"
     },
+    "auditchain": {
+      "component": "auditchain"
+    },
     "auth/oauth": {
       "component": "auth/oauth"
     },
@@ -83,6 +86,9 @@
     },
     "auth/password": {
       "component": "auth/password"
+    },
+    "auth/rbac": {
+      "component": "auth/rbac"
     },
     "auth/session": {
       "component": "auth/session"
@@ -96,8 +102,14 @@
     "buildinfo": {
       "component": "buildinfo"
     },
+    "changefeed": {
+      "component": "changefeed"
+    },
     "claude/dialog": {
       "component": "claude/dialog"
+    },
+    "claude/dist": {
+      "component": "claude/dist"
     },
     "claude/headless": {
       "component": "claude/headless"
@@ -120,8 +132,23 @@
     "clock": {
       "component": "clock"
     },
+    "codex/settings": {
+      "component": "codex/settings"
+    },
     "config": {
       "component": "config"
+    },
+    "cron": {
+      "component": "cron"
+    },
+    "deadline": {
+      "component": "deadline"
+    },
+    "fsguard": {
+      "component": "fsguard"
+    },
+    "gitexec": {
+      "component": "gitexec"
     },
     "health": {
       "component": "health"
@@ -138,14 +165,35 @@
     "httpserver": {
       "component": "httpserver"
     },
+    "humakit": {
+      "component": "humakit"
+    },
     "jobs": {
       "component": "jobs"
     },
     "keyring": {
       "component": "keyring"
     },
+    "llm/anthropic": {
+      "component": "llm/anthropic"
+    },
     "llm/core": {
       "component": "llm/core"
+    },
+    "llm/gemini": {
+      "component": "llm/gemini"
+    },
+    "llm/jev": {
+      "component": "llm/jev"
+    },
+    "llm/openaichat": {
+      "component": "llm/openaichat"
+    },
+    "llm/openairesponses": {
+      "component": "llm/openairesponses"
+    },
+    "llm/router": {
+      "component": "llm/router"
     },
     "logger": {
       "component": "logger"
@@ -162,11 +210,20 @@
     "netpolicy": {
       "component": "netpolicy"
     },
+    "objstore": {
+      "component": "objstore"
+    },
+    "pubsub": {
+      "component": "pubsub"
+    },
     "ratelimit": {
       "component": "ratelimit"
     },
     "redact": {
       "component": "redact"
+    },
+    "s3": {
+      "component": "s3"
     },
     "spa": {
       "component": "spa"
@@ -177,14 +234,26 @@
     "sqlitedb": {
       "component": "sqlitedb"
     },
+    "sqlkeystore": {
+      "component": "sqlkeystore"
+    },
     "sqlmigrate": {
       "component": "sqlmigrate"
+    },
+    "sse": {
+      "component": "sse"
+    },
+    "sshkey": {
+      "component": "sshkey"
     },
     "telegram": {
       "component": "telegram"
     },
     "term/recording": {
       "component": "term/recording"
+    },
+    "tgmarkdown": {
+      "component": "tgmarkdown"
     },
     "ulid": {
       "component": "ulid"

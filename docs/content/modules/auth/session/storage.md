@@ -95,3 +95,16 @@ in two calls. If the second fails, the user is signed out, which is the
 safe outcome; no transaction is needed. If your store can do both in one
 transaction, nothing in the manager prevents it, but the interface keeps
 them apart so that simple stores stay simple.
+
+## Optional interfaces
+
+Implement these next to `Store` when you need them; `sessiontest.Run`
+checks each one the store implements.
+
+- `session.TxStore`: the same writes inside the caller's SQL transaction,
+  see [sessions in your transaction](transactions.md).
+- `session.ScopeStore`: `RevokeScope`. Add a `scope text NOT NULL DEFAULT ''`
+  column (indexed) holding `Session.Scope`, and revoke with
+  `UPDATE sessions SET revoked_at = $2, revoke_reason = $3 WHERE scope = $1
+  AND revoked_at IS NULL`, returning the rows affected. Stores that do not
+  keep `Scope` keep working; scoped revocation is then unavailable.

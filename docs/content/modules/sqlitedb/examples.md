@@ -60,6 +60,46 @@ hello
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlitedb#example-package)
 
+### DB.Checkpoint
+
+Run maintenance on a live database: check it, move the WAL into the database file, and read the file sizes for a metrics gauge.
+
+```go
+dir := exampleDir()
+defer func() { _ = os.RemoveAll(dir) }()
+ctx := context.Background()
+db, err := sqlitedb.Open(ctx, filepath.Join(dir, "app.db"))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+defer func() { _ = db.Close() }()
+if _, err := db.Write().ExecContext(ctx, "CREATE TABLE t (v INTEGER)"); err != nil {
+    fmt.Println(err)
+    return
+}
+
+fmt.Println("quick check:", db.QuickCheck(ctx))
+fmt.Println("pragmas:", db.VerifyPragmas(ctx))
+res, err := db.Checkpoint(ctx, sqlitedb.CheckpointTruncate)
+fmt.Println("checkpoint:", res.Busy, err)
+dbBytes, walBytes := db.Sizes()
+fmt.Println("sizes:", dbBytes > 0, walBytes)
+fmt.Println("writer queue:", db.WriterQueue())
+```
+
+Output:
+
+```text
+quick check: <nil>
+pragmas: <nil>
+checkpoint: false <nil>
+sizes: true 0
+writer queue: 0
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlitedb#example-DB.Checkpoint)
+
 ### DB.ReadTx
 
 ReadTx gives several queries the same snapshot, even while writers commit.
@@ -208,6 +248,58 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlitedb#example-FromMicros)
 
+### Health
+
+Track storage health for a readiness check. A full disk degrades it, and AcceptsWrites stays false until the space probe commits. NewHealth is for tracking by hand; a DB has its own tracker, DB.Health, fed by its write transactions.
+
+```go
+ctx := context.Background()
+spaceBack := false
+h := sqlitedb.NewHealth(sqlitedb.WithSpaceProbe(func(context.Context) error {
+    if !spaceBack {
+        return errors.New("still full")
+    }
+    return nil
+}))
+
+h.Observe(nil)
+fmt.Println(h.Status().State)
+
+// An error from a write transaction, as the driver reports a full disk.
+h.Observe(fullError{})
+fmt.Println(h.Status().State, h.Status().Reason, h.AcceptsWrites(ctx))
+
+spaceBack = true
+fmt.Println(h.AcceptsWrites(ctx), h.Status().State)
+```
+
+Output:
+
+```text
+ok
+degraded database disk full false
+true ok
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlitedb#example-Health)
+
+### IsFull
+
+Classify driver errors by storage class.
+
+```go
+var err error = fullError{}
+fmt.Println(sqlitedb.IsFull(err), sqlitedb.IsIO(err), sqlitedb.IsCorrupt(err), sqlitedb.IsBusy(err))
+```
+
+Output:
+
+```text
+true false false false
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlitedb#example-IsFull)
+
 ### Open
 
 Choose durability and pool sizes with options. SynchronousFull makes every commit survive power loss; WithLock keeps a second process away.
@@ -285,6 +377,39 @@ broken: attempts=1 failed=true
 
 `github.com/aurimasniekis/go-x/sqlitedb/sqlitetest`
 
+### CommitFault
+
+Fail the first two commits as a busy writer would: the transaction is retried and succeeds on the third attempt.
+
+```go
+// In a real test, t is the *testing.T of the test function.
+testRetry := func(t *testing.T) {
+    t.Helper()
+    failures := 2
+    db := sqlitetest.Open(t, sqlitetest.CommitFault(func(string) error {
+        if failures > 0 {
+            failures--
+            return sqlitetest.Busy()
+        }
+        return nil
+    }))
+    err := db.Tx(t.Context(), "w", func(*sqlitedb.Tx) error { return nil })
+    if err != nil {
+        t.Fatal(err)
+    }
+}
+_ = testRetry
+fmt.Println(sqlitedb.IsBusy(sqlitetest.Busy()))
+```
+
+Output:
+
+```text
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlitedb/sqlitetest#example-CommitFault)
+
 ### Open
 
 A store test opens a fresh database per test. A slow seed is exempt from the guard; every other write transaction must stay under the limit.
@@ -310,3 +435,34 @@ _ = testStore
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlitedb/sqlitetest#example-Open)
+
+### Template
+
+Migrate and seed once, copy per test. Declare the template in a package-level variable of a \_test.go file and open every test's database from it.
+
+```go
+tpl := sqlitetest.NewTemplate(func(ctx context.Context, db *sqlitedb.DB) error {
+    _, err := db.Write().ExecContext(ctx, "CREATE TABLE notes (body TEXT NOT NULL); INSERT INTO notes VALUES ('seed')")
+    return err
+})
+
+// In a real test, t is the *testing.T of the test function.
+testNotes := func(t *testing.T) {
+    t.Helper()
+    db := tpl.Open(t)
+    var n int
+    if err := db.Read().QueryRowContext(t.Context(), "SELECT count(*) FROM notes").Scan(&n); err != nil || n != 1 {
+        t.Fatalf("notes = %d, %v", n, err)
+    }
+}
+_ = testNotes
+fmt.Println("builds before first test:", tpl.Builds())
+```
+
+Output:
+
+```text
+builds before first test: 0
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlitedb/sqlitetest#example-Template)

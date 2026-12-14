@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"unicode/utf8"
 )
 
 // op is a deferred WithAttrs or WithGroup call, kept so that context
@@ -22,6 +23,7 @@ type ctxHandler struct {
 	grouped  bool
 	traceIDs func(context.Context) (string, string)
 	traceKey [2]string
+	maxCorr  int // byte cap for string correlation values; <= 0 means none
 }
 
 // Enabled reports whether the wrapped handler handles level l.
@@ -40,7 +42,27 @@ func (h *ctxHandler) extra(ctx context.Context) []slog.Attr {
 			attrs = append(attrs, slog.String(h.traceKey[1], span))
 		}
 	}
+	if h.maxCorr > 0 {
+		for i := range attrs {
+			attrs[i].Value = capValue(attrs[i].Value, h.maxCorr)
+		}
+	}
 	return attrs
+}
+
+// capValue truncates a string value to limit bytes on a UTF-8 boundary.
+func capValue(v slog.Value, limit int) slog.Value {
+	if v.Kind() != slog.KindString {
+		return v
+	}
+	s := v.String()
+	if len(s) <= limit {
+		return v
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return slog.StringValue(s[:limit])
 }
 
 // Handle adds the context attributes at the top level and passes r on.

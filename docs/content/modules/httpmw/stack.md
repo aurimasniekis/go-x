@@ -159,5 +159,5 @@ then never see the raw one. `Recover`'s panic record also logs the path.
 `httpmw.NewStatusWriter(w)` wraps a `ResponseWriter` and records the
 status and body size. It keeps `Flush`, `Hijack`, `ReadFrom` (sendfile)
 and `http.ResponseController` working, so streaming responses and
-WebSocket upgrades pass through. Wrapping a `*StatusWriter` again returns
+WebSocket upgrades pass through (hijacking is forwarded). Wrapping a `*StatusWriter` again returns
 it unchanged, so stacked middleware share one record.

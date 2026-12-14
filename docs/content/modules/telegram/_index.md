@@ -12,11 +12,13 @@ go get github.com/aurimasniekis/go-x/telegram@latest
 ```
 
 A minimal client for the [Telegram Bot API](https://core.telegram.org/bots/api):
-send and edit messages with inline keyboards, answer button taps, receive
-updates by long polling or webhook, and download files. Errors never
+send and edit messages with inline keyboards or forced replies, upload
+documents, photos and albums, manage forum topics and chats, answer button
+taps, receive updates by long polling or webhook, and download files. Errors never
 contain the bot token, redirects are never followed, and every failure can
-be sorted into permanent, rate-limited and worth retrying. Standard library
-only.
+be sorted into permanent, rate-limited and worth retrying. The client uses only the
+standard library; the `sendqueue` subpackage adds the `clock` and `backoff`
+modules.
 
 ## Usage
 
@@ -49,7 +51,10 @@ default:
 
 Receive updates with `GetUpdates` (long polling) or a webhook registered
 with `SetWebhook` and checked with `CheckSecretToken`; answer every
-callback query with `AnswerCallbackQuery`. `Client.Call` reaches any Bot
+callback query with `AnswerCallbackQuery`. `SendDocument`, `SendPhoto` and
+`SendMediaGroup` upload files (`UploadFile`, `FileRef`), `CreateForumTopic`
+and `IsTopicGone` handle forum topics, and `ReplyMarkup` accepts an inline
+keyboard or a `ForceReply`. `Client.Call` reaches any Bot
 API method without a typed wrapper.
 
 ## Behavior
@@ -66,11 +71,51 @@ API method without a typed wrapper.
   default (`WithMaxDownloadSize`), error descriptions are cut to 256 bytes.
 - **No hidden timeouts**: the default HTTP client has no timeout; bound
   every call with its context.
-- **Not included**: file uploads, inline mode, payments, games, and the
-  hundreds of other methods; use `Call` with your own types.
+- **Not included**: inline mode, payments, games, and the hundreds of other
+  methods; use `Call` with your own types.
 
 The guides cover [updates and webhooks](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/updates.md),
-[errors and retries](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/errors.md) and [files](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/files.md).
+[errors and retries](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/errors.md), [files](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/files.md),
+[uploads, topics and chat management](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/uploads.md) and
+[testing](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/testing.md).
+
+## Sending without hitting flood control
+
+`telegram/sendqueue` is an outbound queue that keeps a bot inside Telegram's
+rate limits: a global bucket and one per chat or group, priorities, one call
+in flight per chat, coalescing by key, pauses on 429, blocked-chat handling
+and bounded queues with an overflow notice. It needs the `clock` and
+`backoff` modules; see the [send queue guide](https://github.com/aurimasniekis/go-x/blob/main/telegram/docs/sendqueue.md).
+
+```go
+q, _ := sendqueue.New(bot)
+go q.Run(ctx)
+
+_ = q.Enqueue(sendqueue.Message{
+    ChatID:   chatID,
+    Priority: sendqueue.Normal,
+    Key:      "build-42", // a newer message with this key replaces a queued one
+    Send: func(ctx context.Context, c *telegram.Client) error {
+        _, err := c.SendMessage(ctx, &telegram.SendMessageParams{ChatID: chatID, Text: "built"})
+        return err
+    },
+})
+```
+
+## Testing your bot
+
+`telegram/telegramtest` is a fake Bot API server for tests. It enforces the
+documented limits (4,096 UTF-16 units of text, 64 bytes of callback data,
+`web_app` buttons only in private chats), answers 429 with `retry_after`
+from token buckets that read a clock you control, delivers updates by
+`getUpdates` or webhook, simulates forum topics and records every call:
+
+```go
+srv := telegramtest.New(t)
+bot, _ := telegram.New(srv.Token(), telegram.WithBaseURL(srv.URL()))
+_, _ = bot.SendMessage(t.Context(), &telegram.SendMessageParams{ChatID: 7, Text: "hello"})
+msgs := srv.Messages(7)
+```
 
 ## Stability
 
@@ -83,4 +128,7 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/tel
 - [Updates and webhooks](updates.md)
 - [Errors and retries](errors.md)
 - [Files](files.md)
+- [Uploads, topics and chat management](uploads.md)
+- [Testing](testing.md)
+- [Send queue](sendqueue.md)
 - [Examples](examples.md): every runnable example, with its output

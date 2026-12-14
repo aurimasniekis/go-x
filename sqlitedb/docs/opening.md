@@ -103,12 +103,53 @@ is left in place after `Close`. On platforms without `flock` (Windows),
 `WithLock` makes `Open` fail with an error wrapping
 `errors.ErrUnsupported`.
 
+## Storage health and maintenance
+
+`db.Health()` returns a sticky storage-health tracker that a readiness check
+can read. Write transactions, checkpoints, vacuums and integrity checks feed
+it (reads do not, so a successful read never hides a busy writer):
+
+| Error | Effect |
+| ----- | ------ |
+| `IsFull` (disk full) | degraded; clears only when the space probe commits |
+| `IsIO` | degraded; failed after `IOFailThreshold` (3) in a row; a degraded state clears on the next success |
+| `IsCorrupt` | failed, and stays failed |
+| `IsBusy` | degraded only after `BusyDegradeAfter` (30 s) of continuous busy results |
+
+```go
+if !db.Health().AcceptsWrites(ctx) { // runs the space probe while degraded as full
+    return errors.New("storage unavailable: " + db.Health().Status().Reason)
+}
+```
+
+`Degrade(reason)` and `Recover(reason)` let you mark an external condition
+(low free space on the volume, say). The probe, `db.ProbeSpace`, commits a
+write that allocates 64 KiB and frees it again inside one transaction, so it
+succeeds only when the file can grow; nothing stays in the schema.
+
+Maintenance helpers, all on `*DB`:
+
+| Method | What it does |
+| ------ | ------------ |
+| `QuickCheck(ctx)`, `IntegrityCheck(ctx)` | `PRAGMA quick_check` / `integrity_check` on a reader; an error wrapping `ErrCorrupt` lists the first problems |
+| `VerifyPragmas(ctx)` | checks every connection of both pools for WAL, synchronous, foreign keys, trusted schema, busy timeout and query-only; an error wraps `ErrPragma` |
+| `Checkpoint(ctx, mode)` | `CheckpointPassive`, `Full`, `Restart` or `Truncate`; the result says whether it was blocked |
+| `IncrementalVacuum(ctx, pages)` | returns free pages to the file system (0 = all) |
+| `Sizes()` | database and WAL file sizes in bytes, for a metrics gauge |
+| `WriterQueue()` | write transactions waiting for the writer, for a gauge |
+
+Run `QuickCheck` at startup and `IntegrityCheck` on a schedule; both can take
+long on a big database.
+
 ## Closing
 
 `DB.Close` first refuses new transactions (they fail with `ErrClosed`) and
 waits up to ten seconds for running ones, then closes the readers, then the
-writer, then releases the lock. If a transaction is still running after the
-wait, `Close` returns an error and keeps the lock until the process exits,
-so another owner never opens the database under a live writer. When the last connection to the file closes, SQLite checkpoints the WAL into
+writer, and waits (within the same ten seconds) until every connection is
+really closed: a connection still held by unclosed `sql.Rows` stays open
+until it is released. Then it releases the lock. If a transaction or a
+connection is still in use after the wait, `Close` returns an error wrapping
+`ErrCloseTimeout` and keeps the lock until the process exits, so another
+owner never opens the database under a live writer. When the last connection to the file closes, SQLite checkpoints the WAL into
 the database and removes the `-wal` file. `Close` is safe to call more
 than once.

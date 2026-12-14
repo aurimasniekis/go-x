@@ -2,6 +2,8 @@ package oidc
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -38,6 +40,43 @@ type Claims struct {
 	ACR string
 	// AMR is the amr claim.
 	AMR []string
+	// Tenant is the tid claim: the Microsoft Entra tenant the user signed in
+	// through; empty when absent. Pin it with [JITRules.Tenants].
+	Tenant string
+	// HostedDomain is the hd claim: the Google Workspace domain of the
+	// account; empty when absent (consumer accounts have none). Pin it with
+	// [JITRules.HostedDomains].
+	HostedDomain string
+	// Raw holds every claim of the verified ID token as a JSON object, for
+	// claims this package does not model. Read single claims with
+	// [Claims.Extra]. It is nil on a Claims you build yourself.
+	Raw json.RawMessage
+}
+
+// ErrClaimNotFound is returned by [Claims.Extra] when the ID token has no
+// such claim, or when the Claims carry no raw token claims.
+var ErrClaimNotFound = errors.New("oidc: claim not found")
+
+// Extra decodes the named top-level claim of the ID token into v, which must
+// be a non-nil pointer, as [json.Unmarshal] does. It returns
+// [ErrClaimNotFound] when the claim is absent, and a wrapped decoding error
+// when the claim does not fit v. It is safe for concurrent use.
+func (c Claims) Extra(name string, v any) error {
+	if len(c.Raw) == 0 {
+		return fmt.Errorf("%w: %s", ErrClaimNotFound, name)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(c.Raw, &m); err != nil {
+		return fmt.Errorf("oidc: raw claims: %w", err)
+	}
+	raw, ok := m[name]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrClaimNotFound, name)
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return fmt.Errorf("oidc: claim %s: %w", name, err)
+	}
+	return nil
 }
 
 // JITRules decides whether a user the provider vouches for may be created
@@ -57,13 +96,25 @@ type JITRules struct {
 	// Groups lists groups of which the user must have at least one, compared
 	// exactly. Empty allows any groups.
 	Groups []string
+	// Tenants lists the allowed Microsoft Entra tenant IDs (the tid claim),
+	// compared with ASCII-only case folding. A token without tid is
+	// rejected. Use it with a multi-tenant Entra provider ("common" or
+	// "organizations" issuer), where the issuer alone does not pin your
+	// tenant. Empty allows any.
+	Tenants []string
+	// HostedDomains lists the allowed Google Workspace domains (the hd
+	// claim), compared with ASCII-only case folding. A token without hd
+	// (a consumer account) is rejected. Unlike an e-mail domain it does not
+	// need a verified e-mail. Empty allows any.
+	HostedDomains []string
 	// RequireVerifiedEmail requires email_verified to be true.
 	RequireVerifiedEmail bool
 }
 
 // Allow reports whether c satisfies the rules. When it does not, the
 // string is a short reason code: "email_unverified", "email_missing",
-// "email_domain" or "group". Rules are checked in that order. The reason is
+// "email_domain", "tenant", "hosted_domain" or "group". Rules are checked in
+// that order. The reason is
 // for logs and audit; show users a generic message.
 func (r JITRules) Allow(c Claims) (bool, string) {
 	if (r.RequireVerifiedEmail || len(r.EmailDomains) > 0) && !c.EmailVerified {
@@ -85,6 +136,12 @@ func (r JITRules) Allow(c Claims) (bool, string) {
 			return false, "email_domain"
 		}
 	}
+	if len(r.Tenants) > 0 && !containsFold(r.Tenants, c.Tenant) {
+		return false, "tenant"
+	}
+	if len(r.HostedDomains) > 0 && !containsFold(r.HostedDomains, c.HostedDomain) {
+		return false, "hosted_domain"
+	}
 	if len(r.Groups) > 0 {
 		for _, g := range c.Groups {
 			if slices.Contains(r.Groups, g) {
@@ -94,6 +151,12 @@ func (r JITRules) Allow(c Claims) (bool, string) {
 		return false, "group"
 	}
 	return true, ""
+}
+
+// containsFold reports whether list holds a non-empty entry equal to v under
+// [asciiEqualFold].
+func containsFold(list []string, v string) bool {
+	return v != "" && slices.ContainsFunc(list, func(s string) bool { return asciiEqualFold(s, v) })
 }
 
 // asciiEqualFold reports whether a and b are equal when only ASCII letters
@@ -146,6 +209,11 @@ func claimsFrom(m map[string]any, groupsClaim string) Claims {
 		ACR:               strClaim(m, "acr"),
 		AMR:               stringList(m["amr"]),
 		Groups:            stringList(lookupPath(m, groupsClaim)),
+		Tenant:            strClaim(m, "tid"),
+		HostedDomain:      strClaim(m, "hd"),
+	}
+	if raw, err := json.Marshal(m); err == nil {
+		c.Raw = raw
 	}
 	if t, ok := timeClaim(m, "auth_time"); ok {
 		c.AuthTime = t

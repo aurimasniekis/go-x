@@ -85,7 +85,10 @@ func readECS(lines []string) ([]audit.Event, error) {
 		if o := s("audit.outcome"); o != "" {
 			e.Outcome = audit.Outcome(o)
 		}
-		e.Actor = audit.Actor{Kind: s("audit.actor.kind"), ID: s("user.id") + s("service.id"), Name: s("user.name") + s("service.name")}
+		e.Actor = audit.Actor{
+			Kind: s("audit.actor.kind"), ID: s("user.id") + s("service.id"), Name: s("user.name") + s("service.name"),
+			Via: s("audit.actor.via"), Run: s("audit.actor.run"), Channel: s("audit.actor.channel"),
+		}
 		e.Target = audit.Target{Kind: s("audit.target.kind"), ID: s("audit.target.id"), Name: s("audit.target.name")}
 		e.Meta = audit.Meta{
 			RequestID: s("http.request.id"), CorrelationID: s("audit.correlation_id"),
@@ -129,6 +132,37 @@ func TestSlogSinkConformance(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestSlogSinkRecordTxUnsupported(t *testing.T) {
+	t.Parallel()
+	buf := &lockedBuffer{}
+	sink := audit.NewSlogSink(slog.New(slog.NewJSONHandler(buf, nil)))
+	ev := audit.Event{Action: "a.b"}
+	cases := []struct {
+		name string
+		do   func() error
+	}{
+		{"recorder", func() error { return audit.New(sink).RecordTx(t.Context(), nil, ev) }},
+		{"tee", func() error {
+			ts, ok := audit.Tee(sink, &audit.MemorySink{}).(audit.TxSink)
+			if !ok {
+				return errors.New("tee is not a TxSink")
+			}
+			return ts.WriteTx(t.Context(), nil, ev)
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if err := c.do(); !errors.Is(err, audit.ErrTxUnsupported) {
+				t.Errorf("err = %v, want ErrTxUnsupported", err)
+			}
+		})
+	}
+	if l := buf.lines(); len(l) != 0 {
+		t.Errorf("lines = %q, want none", l)
 	}
 }
 

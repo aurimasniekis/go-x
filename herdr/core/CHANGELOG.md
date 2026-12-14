@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/herdr/core/v0.2.0...herdr/core/v0.2.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **herdr/core:** make writes cancellable, Close race-free and bound queued frames ([#153](https://github.com/aurimasniekis/go-x/issues/153)) ([2dfe1be](https://github.com/aurimasniekis/go-x/commit/2dfe1beba45569469b0e9c90d1ac5a291d66cd98))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/herdr/core/v0.1.0...herdr/core/v0.2.0) (2026-12-13)
 
 

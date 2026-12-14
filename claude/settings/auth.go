@@ -11,7 +11,9 @@ import (
 // rotate, and macOS keeps logins in a Keychain entry per directory).
 //
 // At most one of OAuthToken, APIKey and AuthToken may be set
-// ([ErrAuth]). The zero Auth sets nothing, so Claude Code falls back to
+// ([ErrAuth]). With GatewayOnly, the credential is exactly the gateway's
+// BaseURL and AuthToken, and Render refuses anything in the profile that
+// would add another ([ErrGateway]). The zero Auth sets nothing, so Claude Code falls back to
 // a login stored in the config directory, if any. String, GoString and
 // LogValue redact every value, so an Auth is safe to print and log.
 type Auth struct {
@@ -27,6 +29,17 @@ type Auth struct {
 	// BaseURL is the API origin, passed as ANTHROPIC_BASE_URL. It goes to
 	// SecretEnv too, so that a gateway address is not persisted.
 	BaseURL string
+	// GatewayOnly makes the launch talk only to the gateway at BaseURL
+	// with AuthToken. Profile.Render then requires both, refuses OAuthToken
+	// and APIKey, and refuses profile content that would give Claude Code
+	// another credential or endpoint, or reroute its traffic: settings
+	// keys such as apiKeyHelper, forceLoginMethod and the cloud auth
+	// helpers; environment variables that start with ANTHROPIC_, CLAUDE_CODE_
+	// ones other than output, UI and behavior switches, and proxy and TLS
+	// variables, in Env, SecretEnv and the env of every settings scope;
+	// and a login in State. Problems wrap [ErrGateway]. BaseURL must be an
+	// http or https URL with a host and no credentials.
+	GatewayOnly bool
 }
 
 // String returns a description of a that names the set fields and
@@ -82,6 +95,15 @@ func (a Auth) env() map[string]string {
 
 // validate reports problems with a at path at.
 func (a Auth) validate(ps *problems, at string) {
+	if a.GatewayOnly {
+		for _, f := range a.fields() {
+			if strings.ContainsRune(f.value, 0) {
+				ps.addf(field(at, f.field), ErrInvalid, "value holds NUL")
+			}
+		}
+		a.validateGateway(ps, at)
+		return
+	}
 	var creds []string
 	for _, f := range a.fields() {
 		if f.credential && f.value != "" {

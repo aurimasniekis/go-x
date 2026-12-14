@@ -18,7 +18,11 @@ fine for tests and single-process tools; it loses everything on exit.
 | `ByDigest(digest)` | Exact match on the digest bytes, revoked or not; `ErrNotFound` |
 | `Touch(id, at, ip, ifBefore)` | Set last use only when it is unset or before `ifBefore`; `ErrNotFound` |
 | `Revoke(id, at)` | Set `RevokedAt` on the record and all descendants not yet revoked, also below records already revoked; `ErrNotFound` |
-| `List(filter)` | Filter by owner, parent and revocation; order by `CreatedAt`, then `ID` |
+| `List(filter)` | Filter by owner, parent, purpose and revocation; order by `CreatedAt`, then `ID` |
+
+`Insert` with an empty digest stores a secretless purpose token: index
+nothing (a SQL column must allow NULL, with the unique index ignoring it),
+so any number can be stored and `ByDigest` never returns them.
 
 Wrap `ErrNotFound` and `ErrDuplicate` (`fmt.Errorf("...: %w",
 token.ErrNotFound)`) so the manager can recognize them. Return every
@@ -105,3 +109,48 @@ and order, defensive copies and context cancellation. Scopes are compared
 with `reflect.DeepEqual`, so make the sample function return values your
 store reproduces exactly (for example no nil-versus-empty slice
 differences).
+
+## Transactions
+
+To let `Manager.IssueTx`, `RevokeTx`, `IssuePurposeTx` and `FindPurposeTx` run
+in the caller's transaction, also implement `token.TxStore`: `InsertTx`,
+`GetTx`, `ListTx` and `RevokeTx`, each the same as the plain method but with a
+`token.Querier` (`*sql.DB`, `*sql.Tx`, `*sql.Conn` or `sqlitedb.Tx`) right after
+`ctx`. Use only that querier for the call; never begin, commit or roll back, and
+never keep it. Without `TxStore` the manager returns `ErrTxUnsupported` and
+writes nothing. `MemoryStore` implements it and ignores the querier.
+
+```go
+tx, err := db.BeginTx(ctx, nil)
+// ...
+defer tx.Rollback() //nolint:errcheck // no-op after Commit
+raw, rec, err := m.IssueTx(ctx, tx, token.IssueInput[Scope]{OwnerID: "u1"})
+// ...
+return tx.Commit()
+```
+
+The audit hook runs before the caller commits, so an event can be reported for a
+transaction that later rolls back. Check the transactional path with
+`tokentest.RunTx`, passing a function that returns your transaction as
+`newQuerier` (nil uses `tokentest.FakeQuerier`, enough for stores that ignore
+the querier). See [transactions](https://aurimasniekis.github.io/go-x/docs/transactions/).
+
+## Purpose tokens
+
+`Manager.IssuePurpose` creates a record with a `Purpose` and no secret, for internal grants
+such as a pending email verification: it returns only the record, stores an empty digest, and the
+token can never authenticate. `Manager.FindPurpose(ctx, ownerID, purpose)` returns the newest
+active one, or `ErrNotFound`; revoke it with `Revoke` like any token. Ordinary tokens may carry a
+`Purpose` too.
+
+`FindPurpose` re-checks purpose and owner on every record the store returns, and skips records with
+a revoked ancestor or a refused owner, so a store that predates `Filter.Purpose` fails safe instead
+of returning the wrong token. `Authenticate` never looks up an empty digest, and `Issue` refuses a
+hasher that returns one.
+
+### Migrating an existing store
+
+Stores written before purpose tokens must: add a nullable `purpose` column and persist
+`Record.Purpose`; allow a NULL (or empty) digest, since secretless records have none, and keep it
+out of the unique index; return `ErrNotFound` from `ByDigest` for an empty or nil digest; and honour
+`Filter.Purpose` in `List`. `tokentest.Run` checks all of this, so it fails for an un-migrated store.

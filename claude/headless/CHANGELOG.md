@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/aurimasniekis/go-x/compare/claude/headless/v0.3.0...claude/headless/v0.3.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **claude/headless:** never block shutdown behind a stuck stdin write, recover callback panics, redact mcp-config ([#152](https://github.com/aurimasniekis/go-x/issues/152)) ([4fece23](https://github.com/aurimasniekis/go-x/commit/4fece2356e3c5df2aedff11bbe0b9b8d00c53a9d))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/claude/headless/v0.2.1...claude/headless/v0.3.0) (2026-12-13)
 
 

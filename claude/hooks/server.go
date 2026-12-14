@@ -139,8 +139,9 @@ func (s *Server) OnStatusLine(fn StatusFunc) {
 	s.status = fn
 }
 
-// OnMCP serves the MCP server name through f; a nil f removes it. Claude
-// sees its tools as "mcp__<name>__<tool>".
+// OnMCP serves the MCP server name through f; a nil f removes it. The
+// server is reached through [RelayMCP], which works for any stdio MCP
+// client; Claude Code sees its tools as "mcp__<name>__<tool>".
 func (s *Server) OnMCP(name string, f MCPSessionFactory) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

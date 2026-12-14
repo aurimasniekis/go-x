@@ -69,13 +69,13 @@ func TestProblemWriterProblem(t *testing.T) {
 		{
 			"custom status mapping",
 			apperr.ProblemWriter{Status: func(c apperr.Code) int {
-				if c == "reauth_required" {
+				if c == "session_expired" {
 					return http.StatusUnauthorized
 				}
 				return 0
 			}},
-			apperr.New("reauth_required", "sign in again"),
-			apperr.Problem{Type: "about:blank", Title: "Unauthorized", Status: 401, Code: "reauth_required", Detail: "sign in again"},
+			apperr.New("session_expired", "sign in again"),
+			apperr.Problem{Type: "about:blank", Title: "Unauthorized", Status: 401, Code: "session_expired", Detail: "sign in again"},
 		},
 		{
 			"custom mapping falls back",

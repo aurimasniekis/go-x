@@ -1,0 +1,16 @@
+{
+  "parts": [
+    {
+      "text": "A claim[1] and another[2], plus a missing one[^nope].\n\n──────────\n[1] The source.\n[2] Second note.",
+      "entities": [
+        {
+          "type": "italic",
+          "offset": 74,
+          "length": 6,
+          "covers": "source"
+        }
+      ]
+    }
+  ],
+  "markdown": "A claim\\[1\\] and another\\[2\\], plus a missing one\\[^nope\\].\n\n──────────\\\n\\[1\\] The *source*.\\\n\\[2\\] Second note."
+}

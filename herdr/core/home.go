@@ -3,7 +3,9 @@ package core
 import (
 	"context"
 	"fmt"
+	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/aurimasniekis/go-x/herdr/core/internal/endpoint"
@@ -150,11 +152,23 @@ func (h Home) envOn(host *hostexec.Host) ([]string, error) {
 	}, nil
 }
 
-// Unset returns the variables to remove so a program inside one of the
-// user's terminals does not reach that core as its caller:
-// HC_TERMINAL_ID and HC_TERMINAL_SOCKET.
+// Unset returns the variables to remove so a program started for the
+// Home does not reach the user's own core: HC_TERMINAL_ID,
+// HC_TERMINAL_SOCKET, HC_SESSION and HC_SOCKET, plus every other HC_*
+// variable in this process's environment, sorted. The Home's own HC_*
+// values (Env) are applied after the removal, so they are kept. The
+// environment is read when Unset is called; variables set on another
+// host are only removed when they are in the fixed list. Safe for
+// concurrent use.
 func (Home) Unset() []string {
-	return []string{"HC_TERMINAL_ID", "HC_TERMINAL_SOCKET"}
+	names := []string{"HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SESSION", "HC_SOCKET"}
+	for _, kv := range os.Environ() {
+		if name, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(name, "HC_") && name != "HC_" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // CLI returns a CLI for the Home on host (nil means this machine). Its

@@ -3,6 +3,7 @@ package hostexec
 import (
 	"log/slog"
 	"slices"
+	"syscall"
 )
 
 // LocalOption configures a Host created by [Local].
@@ -50,7 +51,14 @@ type commonConfig struct {
 
 type localConfig struct {
 	common commonConfig
+	// pdeathsig is the parent-death signal; zero means none.
+	pdeathsig syscall.Signal
 }
+
+// localOption is a LocalOption that changes localConfig.
+type localOption func(cfg *localConfig)
+
+func (o localOption) applyLocal(cfg *localConfig) { o(cfg) }
 
 // commonOption is an Option that changes commonConfig.
 type commonOption func(cfg *commonConfig)
@@ -59,6 +67,27 @@ func (o commonOption) applyLocal(cfg *localConfig)         { o(&cfg.common) }
 func (o commonOption) applySSH(cfg *sshConfig)             { o(&cfg.common) }
 func (o commonOption) applyContainer(cfg *containerConfig) { o(&cfg.common) }
 func (o commonOption) applyStart(cfg *containerConfig)     { o(&cfg.common) }
+
+// WithParentDeathSignal asks the kernel to send sig to every program the
+// local Host starts when the parent process that started it dies, so that
+// children do not outlive a crashed or killed parent. It is a [LocalOption]
+// and has no effect on remote Hosts.
+//
+// It is implemented with Linux's PR_SET_PDEATHSIG (SysProcAttr.Pdeathsig)
+// and is a documented no-op on every other platform, where the program is
+// started without a parent-death signal. A zero sig, the default, sets
+// none.
+//
+// Caveat: the kernel ties the signal to the operating-system thread that
+// created the child, not to the process. If the Go runtime later retires
+// that thread, the signal is delivered although the parent is still
+// running. hostexec does not lock the thread, because a thread that stays
+// locked forever would leak; programs that need a strict guarantee should
+// start commands from a goroutine that called runtime.LockOSThread and
+// keep it locked for the life of the process.
+func WithParentDeathSignal(sig syscall.Signal) LocalOption {
+	return localOption(func(cfg *localConfig) { cfg.pdeathsig = sig })
+}
 
 // WithLogger sets the logger for debug records about what the Host runs:
 // the transport command line (ssh or engine arguments), the program's

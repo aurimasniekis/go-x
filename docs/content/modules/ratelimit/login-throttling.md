@@ -112,6 +112,22 @@ warning or a CAPTCHA before the form is submitted. `Backoff.Fail` counts
 a failure that was not checked through `Attempt`; do not call it after
 an allowed `Attempt`, or the failure counts twice.
 
+## In the request's transaction
+
+To record failures in the SQL transaction the request already runs in, use
+`FailTx`, `ResetTx`, `BlockedTx` and, on an attempt, `FailTx` and
+`SucceedTx`. They take the transaction (a `Querier`) after `ctx` and need a
+store that implements `TxStore` (see the storage guide); otherwise they
+return `ErrTxUnsupported`. `Attempt` itself always writes outside the
+transaction, because the pending mark must be visible to other requests
+before the credential is checked.
+
+```go
+func recordFailure(ctx context.Context, tx *sql.Tx, throttle *ratelimit.Backoff, keys []string) error {
+    return throttle.FailTx(ctx, tx, keys...)
+}
+```
+
 ## MFA and recovery codes
 
 Use a separate key namespace (`"totp:" + accountID`), so password

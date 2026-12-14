@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strings"
 	"testing/fstest"
 	"time"
 
@@ -212,4 +213,33 @@ func ExampleSecret() {
 	// Output:
 	// [REDACTED] [REDACTED] [REDACTED] {Token:[REDACTED]}
 	// true 11
+}
+
+// Defaults built in code replace default tags where they set a value, and
+// StrictEnv refuses misspelled variables. AllowEnv names variables the
+// program uses itself; ExcludeEnvPrefixes ignores another program's.
+func ExampleOptions_strictEnv() {
+	environ := []string{"APP_NAME=prod", "APP_CONFIG=/etc/app.yaml", "APP_AGENT_TOKEN=x", "APP_NAEM=typo"}
+	lookup := func(name string) (string, bool) {
+		for _, kv := range environ {
+			if k, v, _ := strings.Cut(kv, "="); k == name {
+				return v, true
+			}
+		}
+		return "", false
+	}
+	_, err := config.Load[Server](config.Options{
+		Defaults:           func() Server { return Server{Name: "from-code"} },
+		Prefix:             "APP",
+		StrictEnv:          true,
+		AllowEnv:           []string{"APP_CONFIG"},
+		ExcludeEnvPrefixes: []string{"APP_AGENT_"},
+		LookupEnv:          lookup,
+		Environ:            func() []string { return environ },
+	})
+	fmt.Println(err)
+	fmt.Println(errors.Is(err, config.ErrUnknownKey))
+	// Output:
+	// config: env APP_NAEM: unknown variable
+	// true
 }

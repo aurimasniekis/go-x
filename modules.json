@@ -21,6 +21,14 @@
       "description": "Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite."
     },
     {
+      "name": "auditchain",
+      "tier": "feature",
+      "description": "Tamper-evident audit log store on SQLite: audit events appended in the caller's transaction to a SHA-256 hash chain, details sealed by keyring, Verify and pruning with an anchor.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "auth/oauth",
       "tier": "foundation",
       "description": "OAuth 2.1 authorization server for MCP clients: authorization code with PKCE, dynamic registration, client ID metadata documents, rotating refresh tokens, revocation and RFC 8414 and 9728 metadata."
@@ -39,6 +47,11 @@
       "name": "auth/password",
       "tier": "feature",
       "description": "Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap."
+    },
+    {
+      "name": "auth/rbac",
+      "tier": "feature",
+      "description": "Role-based access control with domains on top of Casbin: roles defined in code, grants loaded from a store, atomic reload, permission scope helpers."
     },
     {
       "name": "auth/session",
@@ -61,9 +74,22 @@
       "description": "Report a binary's name, version, commit, build date, Go version and platform from values main passes in, with the Go build info as fallback."
     },
     {
+      "name": "changefeed",
+      "tier": "feature",
+      "description": "Durable ordered change log written in the caller's SQL transaction, with a post-commit wake and a gap-aware Server-Sent Events watch endpoint.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "claude/dialog",
       "tier": "foundation",
       "description": "Recognize Claude Code's interactive dialogs in terminal screen text: classify them, and answer the known safe ones only when asked."
+    },
+    {
+      "name": "claude/dist",
+      "tier": "foundation",
+      "description": "Resolve, download, verify, cache, hold and garbage-collect Claude Code release binaries, with a fake release host for tests."
     },
     {
       "name": "claude/headless",
@@ -104,9 +130,34 @@
       "description": "Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns."
     },
     {
+      "name": "codex/settings",
+      "tier": "foundation",
+      "description": "Generate Codex CLI launch configuration (CODEX_HOME tree, config overrides, auth, skills) and discover sessions."
+    },
+    {
       "name": "config",
       "tier": "feature",
       "description": "Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources."
+    },
+    {
+      "name": "cron",
+      "tier": "foundation",
+      "description": "Cron and interval schedules in an IANA zone: parse five-field specs, preview upcoming runs and apply missed-run policies across DST."
+    },
+    {
+      "name": "deadline",
+      "tier": "foundation",
+      "description": "Earliest-deadline scheduler loop: one timer for several named deadlines, woken early by a coalescing kick, with backoff after failed rounds."
+    },
+    {
+      "name": "fsguard",
+      "tier": "foundation",
+      "description": "Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes."
+    },
+    {
+      "name": "gitexec",
+      "tier": "foundation",
+      "description": "Run the git CLI safely in repositories an untrusted agent can write to: scrubbed environment, no hooks, guarded configuration, graceful kill, bundles and worktrees."
     },
     {
       "name": "health",
@@ -134,6 +185,11 @@
       "description": "Hardened http.Server defaults (every timeout, a header size cap) and a group that runs several servers with graceful shutdown."
     },
     {
+      "name": "humakit",
+      "tier": "feature",
+      "description": "Helpers for huma v2 APIs: apperr problems, If-Match and ETag, opaque cursors, Idempotency-Key replay, schema names and per-operation rules."
+    },
+    {
       "name": "jobs",
       "tier": "feature",
       "description": "Durable SQL job queue with leases, deduplication, retries with backoff and panic recovery, plus a panic-safe Periodic loop.",
@@ -147,9 +203,39 @@
       "description": "Versioned AES-256-GCM sealing and HMAC keys separated by purpose: data keys wrapped by a key-encryption key, rotation, retirement and resealing over a pluggable key store."
     },
     {
+      "name": "llm/anthropic",
+      "tier": "foundation",
+      "description": "Anthropic Messages API adapter for llm/core: generate and stream replies, tools, thinking, prompt caching, model listing and classified errors, over raw HTTP."
+    },
+    {
       "name": "llm/core",
       "tier": "foundation",
       "description": "Provider-neutral LLM vocabulary: request, message, part, tool, response and stream types, the Provider interface, Collect, Requirements, exact cost, an SSE reader and a fake provider with a conformance suite."
+    },
+    {
+      "name": "llm/gemini",
+      "tier": "foundation",
+      "description": "Gemini API adapter for llm/core: generateContent and streamGenerateContent over raw HTTP, with thinking, tools, structured output and sealed thought signatures."
+    },
+    {
+      "name": "llm/jev",
+      "tier": "foundation",
+      "description": "Typed client for Jev, TypeSafe AI's System One decision model: state plus Choice, Score and Noul questions in, probabilities, choice, score and confidence out; with a fake server."
+    },
+    {
+      "name": "llm/openaichat",
+      "tier": "foundation",
+      "description": "OpenAI Chat Completions adapter for llm/core with dialects for OpenAI, DeepSeek, OpenRouter, xAI, Ollama, vLLM and LM Studio."
+    },
+    {
+      "name": "llm/openairesponses",
+      "tier": "foundation",
+      "description": "OpenAI Responses API adapter for llm/core: items, function calls, reasoning with sealed encrypted state, structured output, streaming."
+    },
+    {
+      "name": "llm/router",
+      "tier": "foundation",
+      "description": "Route LLM requests across providers: retry with backoff, safe failover that never replays an ambiguous attempt, capability filtering, health and cooldowns, a limiter and an explaining Decision."
     },
     {
       "name": "logger",
@@ -177,6 +263,16 @@
       "description": "SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies."
     },
     {
+      "name": "objstore",
+      "tier": "foundation",
+      "description": "Blob store interface with local-disk and S3 backends: checksum-verified puts, seekable objects, copy and migrate between backends, and content-addressed storage with deduplication and GC."
+    },
+    {
+      "name": "pubsub",
+      "tier": "foundation",
+      "description": "In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking."
+    },
+    {
       "name": "ratelimit",
       "tier": "foundation",
       "description": "Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks."
@@ -185,6 +281,11 @@
       "name": "redact",
       "tier": "foundation",
       "description": "Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text."
+    },
+    {
+      "name": "s3",
+      "tier": "foundation",
+      "description": "S3-compatible object client (AWS S3, R2, MinIO) on the standard library: SigV4, path-style and virtual-hosted URLs, streaming put and get, ranges, paginated listing, no redirects and private-network refusal."
     },
     {
       "name": "spa",
@@ -202,9 +303,27 @@
       "description": "Open SQLite the same way everywhere: WAL, pragmas, a single writer and a read-only pool, busy-retrying transactions, snapshots and a test helper."
     },
     {
+      "name": "sqlkeystore",
+      "tier": "feature",
+      "description": "SQLite KeyStore for keyring, plus a resumable column resealer that rewraps sealed columns after a key rotation and reports key versions in use.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "sqlmigrate",
       "tier": "feature",
       "description": "Forward-only SQL schema migrations for any database/sql driver: embedded files or Go functions, one transaction each, checksums, and refusal of unknown, out-of-order or too-new versions."
+    },
+    {
+      "name": "sse",
+      "tier": "foundation",
+      "description": "Server-Sent Events for net/http: framed events with ids, comments, heartbeats, Last-Event-ID resume parsing and an authorization guard."
+    },
+    {
+      "name": "sshkey",
+      "tier": "feature",
+      "description": "SSH key material for git automation: Ed25519 key generation, known_hosts parsing, a signing-only ephemeral ssh-agent and a git-over-SSH test server."
     },
     {
       "name": "telegram",
@@ -215,6 +334,11 @@
       "name": "term/recording",
       "tier": "feature",
       "description": "Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast."
+    },
+    {
+      "name": "tgmarkdown",
+      "tier": "feature",
+      "description": "Safe Markdown to Telegram message entities: GFM parsed into a small AST, UTF-16 entity offsets, block-aware splitting, a link allowlist, hostile-input caps and entities back to Markdown."
     },
     {
       "name": "ulid",

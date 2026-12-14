@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-// Codes set by the built-in checks.
+// Codes set by the built-in checks. Remap one with [WithCode].
 const (
 	// CodeNotWritable is set by [DirWritable] when the probe file cannot be
 	// written.
@@ -77,6 +77,46 @@ func (u DiskUsage) BelowReserve(minFreeBytes uint64, minFreePercent float64) boo
 	return u.Avail < u.Reserve(minFreeBytes, minFreePercent)
 }
 
+// CheckOption customizes a built-in check such as [DiskSpace] and
+// [DirWritable]. Options are applied when the check is built.
+type CheckOption func(*checkConfig)
+
+type checkConfig struct{ codes map[string]string }
+
+// WithCode makes a built-in check report code instead of its default
+// code def, one of [CodeNotWritable], [CodeDiskFull], [CodeDiskLow] and
+// [CodeDiskStat]: WithCode(CodeDiskLow, "disk_reserve"). An invalid code
+// (see [Error]) is ignored, so the default stays. Defaults are unchanged
+// without it.
+func WithCode(def, code string) CheckOption {
+	return func(c *checkConfig) {
+		if !validCode(code) {
+			return
+		}
+		if c.codes == nil {
+			c.codes = map[string]string{}
+		}
+		c.codes[def] = code
+	}
+}
+
+func newCheckConfig(opts []CheckOption) checkConfig {
+	var c checkConfig
+	for _, o := range opts {
+		if o != nil {
+			o(&c)
+		}
+	}
+	return c
+}
+
+func (c checkConfig) code(def string) string {
+	if s, ok := c.codes[def]; ok {
+		return s
+	}
+	return def
+}
+
 // DiskSpace returns an optional check that degrades readiness when the
 // space available on the filesystem holding path is below the reserve
 // ([DiskUsage.Reserve]): code [CodeDiskLow], with [ErrBelowReserve] in
@@ -84,18 +124,19 @@ func (u DiskUsage) BelowReserve(minFreeBytes uint64, minFreePercent float64) boo
 // [CodeDiskStat]. On platforms where [StatDisk] returns [ErrUnsupported]
 // the check cannot know and is skipped: it always passes, so it never
 // degrades readiness forever. Set Required on the returned check to fail
-// readiness instead.
-func DiskSpace(name, path string, minFreeBytes uint64, minFreePercent float64) Check {
+// readiness instead. Options such as [WithCode] change the reported codes.
+func DiskSpace(name, path string, minFreeBytes uint64, minFreePercent float64, opts ...CheckOption) Check {
+	cc := newCheckConfig(opts)
 	return Check{Name: name, Func: func(context.Context) error {
 		u, err := StatDisk(path)
 		if errors.Is(err, ErrUnsupported) {
 			return nil
 		}
 		if err != nil {
-			return Degrade(CodeDiskStat, err)
+			return Degrade(cc.code(CodeDiskStat), err)
 		}
 		if reserve := u.Reserve(minFreeBytes, minFreePercent); u.Avail < reserve {
-			return Degrade(CodeDiskLow, fmt.Errorf("%w: %d bytes available, reserve %d bytes",
+			return Degrade(cc.code(CodeDiskLow), fmt.Errorf("%w: %d bytes available, reserve %d bytes",
 				ErrBelowReserve, u.Avail, reserve))
 		}
 		return nil
@@ -105,27 +146,28 @@ func DiskSpace(name, path string, minFreeBytes uint64, minFreePercent float64) C
 // DirWritable returns a required check that creates, writes, syncs and
 // removes a hidden temporary file in dir. A full filesystem degrades
 // readiness with [CodeDiskFull]; any other failure fails it with
-// [CodeNotWritable].
-func DirWritable(name, dir string) Check {
+// [CodeNotWritable]. Options such as [WithCode] change the reported codes.
+func DirWritable(name, dir string, opts ...CheckOption) Check {
+	cc := newCheckConfig(opts)
 	return Check{Name: name, Required: true, Func: func(context.Context) error {
 		f, err := os.CreateTemp(dir, ".health-*")
 		if err != nil {
-			return writeError(err)
+			return cc.writeError(err)
 		}
 		_, werr := f.WriteString("ok\n")
 		serr := f.Sync()
 		cerr := f.Close()
 		rerr := os.Remove(f.Name())
 		if err := errors.Join(werr, serr, cerr, rerr); err != nil {
-			return writeError(err)
+			return cc.writeError(err)
 		}
 		return nil
 	}}
 }
 
-func writeError(err error) error {
+func (c checkConfig) writeError(err error) error {
 	if isNoSpace(err) {
-		return Degrade(CodeDiskFull, err)
+		return Degrade(c.code(CodeDiskFull), err)
 	}
-	return Fail(CodeNotWritable, err)
+	return Fail(c.code(CodeNotWritable), err)
 }

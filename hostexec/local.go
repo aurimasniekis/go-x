@@ -36,7 +36,7 @@ func (c *Cmd) startLocal(ctx context.Context, p prepared) error {
 		Args:        p.args,
 		Env:         env,
 		Dir:         p.dir,
-		SysProcAttr: procAttr(),
+		SysProcAttr: procAttr(c.host.pdeathsig),
 	}
 	// Goroutines that copy the caller's Stdin and output start only once
 	// the program is running: if Start fails, none ever touches the

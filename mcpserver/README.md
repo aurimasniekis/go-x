@@ -81,6 +81,10 @@ What you get:
   and the SDK's DNS-rebinding check off so it works behind a reverse proxy.
 - **stdio**: `srv.ServeStdio(ctx)` with a `Remote` dispatcher that calls
   the running API.
+- **Governance**: open tool classes (`ClassSensitiveRead`, `ClassExcluded`,
+  custom ones), a per-principal `WithToolFilter` for list and call, an
+  `Approver` hook for tools marked `ApprovalRequired`, and a
+  `MinProtocolVersion` floor on the endpoint.
 - **A tool reference**: `srv.Markdown()`, to commit and test against.
 
 Servers with typed SDK tools that do not go through an HTTP API can still
@@ -97,6 +101,7 @@ To give the same tools to an in-process Claude Code session, hand
 - [Offer an API as MCP tools](docs/api-tools.md)
 - [Serve over HTTP and stdio](docs/serving.md)
 - [Results, errors and observation](docs/results.md)
+- [Control who sees and calls which tool](docs/governance.md)
 
 ## Stability
 

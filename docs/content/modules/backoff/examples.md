@@ -73,6 +73,27 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/backoff#example-Policy.Delay-jitter)
 
+## Policy.Delay (symmetricJitter)
+
+JitterSymmetric spreads a delay both ways around the exponential delay instead of only shortening it: with Jitter 0.5 the delay lies between 0.5 and 1.5 times the base delay, still never above Max.
+
+```go
+p := backoff.Policy{Base: 2 * time.Second, Max: time.Minute, Jitter: 0.5, JitterMode: backoff.JitterSymmetric}
+for _, r := range []float64{0, 0.5, 0.75} {
+    fmt.Println(p.Delay(1, func() float64 { return r }))
+}
+```
+
+Output:
+
+```text
+1s
+2s
+2.5s
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/backoff#example-Policy.Delay-symmetricJitter)
+
 ## Policy.Validate
 
 Validate rejects a policy whose fields are out of range; Retry does the same before its first call.

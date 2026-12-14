@@ -246,6 +246,12 @@ func writeText(w io.Writer, s string) error {
 // server closes the connection or ctx ends. It returns nil on a clean end
 // of input and [ErrUnauthorized] or an error wrapping [ErrServer] when the
 // server refuses.
+//
+// RelayMCP is harness-neutral: it never looks at who is on the other end
+// of stdin and stdout, so any stdio MCP client (Claude Code, Codex, an
+// editor, a script) can use it. Only [EnvAddr] and [EnvToken] are named
+// after Claude; a command that gets its registration some other way builds
+// an [Env] directly.
 func RelayMCP(ctx context.Context, env Env, name string, stdin io.Reader, stdout io.Writer) error {
 	c, err := env.connect(ctx)
 	if err != nil {

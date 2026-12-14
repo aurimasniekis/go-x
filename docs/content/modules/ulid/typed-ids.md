@@ -192,6 +192,29 @@ Strings of mixed kinds sort by prefix first, then by time.
 sees an ID can read it, so do not use typed IDs where the creation time is
 private. IDs are not secrets either: do not use them as access tokens.
 
+## Prefixes known only at run time
+
+When the prefix comes from data rather than from a type, for example one
+of dozens of entity names in a table, use the string API. It produces and
+checks the same text as typed IDs, so the two interoperate:
+
+```go
+id, err := ulid.NewPrefixed(name)   // "job_01hf7yat0004hmasw9nf6yy093"
+if err != nil {
+    return err                       // wraps ulid.ErrInvalidPrefix
+}
+ok := ulid.ValidPrefixed("job", id)  // true; false for another prefix
+```
+
+`MustNewPrefixed` panics instead of returning an error, for constant
+prefixes. `Generator.NewPrefixed` and `Generator.NewPrefixedAt` do the same
+from a [generator](generator.md), so IDs stay ordered within a millisecond
+and tests can inject a clock and entropy. The prefix follows the rules in
+[Choose prefixes that last](#choose-prefixes-that-last). `ValidPrefixed`
+is false for an invalid prefix, a bare ULID, the all-zero ULID and any
+other prefix; use `SplitID` or `ParseID` when you need the error. Prefer
+typed IDs when the prefix is a constant: the compiler then checks it.
+
 ## Route IDs of unknown kind
 
 Sometimes the kind is known only at run time, for example in a generic

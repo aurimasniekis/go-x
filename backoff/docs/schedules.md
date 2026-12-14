@@ -51,12 +51,14 @@ Most hand-written versions map onto a `Policy` directly:
 | `base << (n-1)`, capped at `max` | `Policy{Base: base, Max: max}` |
 | A random delay in `[d/2, d]` | `Jitter: 0.5` |
 | A random delay in `[0, d]` | `Jitter: 1` |
+| `d * (0.5 + r)`, a delay in `[d/2, 1.5d]` | `Jitter: 0.5, JitterMode: backoff.JitterSymmetric` |
 | No jitter | `Jitter: 0` (the zero value) |
 | `base * 3^(n-1)` | `Factor: 3` |
 | A count starting at 0 for the first failure | `Delay(n+1, rnd)` |
 
-Jitter here only shortens a delay, so a delay never exceeds `Max`. Versions
-that scale a delay up and down around `d` (for example `d * (0.8 + 0.4r)`)
-match exactly with `Jitter: 1.0/3` and `Base` and `Max` 1.2 times
-higher (`d * 1.2` shortened by up to a third gives `[0.8d, 1.2d]`); the
-result is at most 1.2 times `Max`, since the cap is scaled too.
+By default jitter only shortens a delay, so a delay never exceeds `Max`.
+Versions that scale a delay up and down around `d` (for example
+`d * (0.8 + 0.4r)`) match with `JitterMode: backoff.JitterSymmetric` and
+`Jitter: 0.2`: the delay lies in `[0.8d, 1.2d]`. In that mode the result is
+still cut off at `Max`, so near the cap the upper half of the range is
+clipped; set `Max` higher if the full spread matters there.

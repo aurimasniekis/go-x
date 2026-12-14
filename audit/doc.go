@@ -13,11 +13,16 @@
 //     metadata from the context), bounds and filters its details, checks it
 //     ([ErrInvalidEvent]) and writes it to a [Sink]. [Recorder.Emit] does
 //     the same without an error result, and [Recorder.Prepare] returns the
-//     completed event for storing it yourself.
+//     completed event for storing it yourself. [Recorder.RecordTx] writes
+//     in the caller's SQL transaction through a [TxSink] (with the module's
+//     own [Querier]) and returns [ErrTxUnsupported] for any other sink,
+//     including [SlogSink]: a log line cannot be rolled back. [MemorySink]
+//     accepts it for tests and records at once.
 //   - [Sink] is where events go. [SlogSink] writes them as log records,
 //     with the event's JSON keys or with Elastic Common Schema names
 //     ([WithECS]). [MemorySink] keeps them for tests. [Tee] and [SinkFunc]
-//     combine and adapt sinks. The audittest package checks that a sink
+//     combine and adapt sinks. [Actor] has optional Via, Run and Channel
+//     fields next to Kind, ID and Name. The audittest package checks that a sink
 //     keeps every field.
 //
 // Events are not hash-chained yet: a tamper-evident chain over stored

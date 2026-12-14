@@ -48,6 +48,9 @@ row.NextAttemptAt = now.Add(p.Delay(row.Attempts, nil))
   `min(Base * Factor^(n-1), Max)`; jitter then subtracts a random part of
   up to `Jitter` of it, so the delay lies in `[d*(1-Jitter), d]` and never
   exceeds `Max`. Jitter 0.5 is "equal jitter", 1 is "full jitter".
+  Set `JitterMode: backoff.JitterSymmetric` to spread the delay both ways
+  instead, into `[d*(1-Jitter), d*(1+Jitter)]` cut off at `Max` (Jitter 0.5
+  gives 0.5d to 1.5d, like `d * (0.5 + r)`).
 - **Zero values**: the zero `Policy` waits 1s, 2s, 4s, … up to 5m, without
   jitter. Zero fields take `DefaultBase`, `DefaultMax` and
   `DefaultFactor`; a zero `Jitter` means none. `Retry` makes at most

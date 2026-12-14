@@ -174,6 +174,30 @@ keys: failed keys_missing (keys_missing)
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/health#example-Fail)
 
+## Flag
+
+Flag turns a boolean into an optional check: it fails with the given code while the function returns false.
+
+```go
+warm := false
+checker := health.New(health.WithClock(fixedClock{}), health.WithCacheTTL(0))
+checker.MustAdd(health.Flag("cache.warm", "cache_cold", func() bool { return warm }))
+checker.MarkReady()
+
+get(checker.Readiness(), "/readyz")
+warm = true
+get(checker.Readiness(), "/readyz")
+```
+
+Output:
+
+```text
+200 {"status":"degraded","checks":[{"name":"cache.warm","status":"degraded","required":false,"code":"cache_cold"}],"checked_at":"2026-01-02T03:04:05Z"}
+200 {"status":"ready","checks":[{"name":"cache.warm","status":"ok","required":false}],"checked_at":"2026-01-02T03:04:05Z"}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/health#example-Flag)
+
 ## Probe
 
 Probe is the body of a healthcheck subcommand for images without a shell or curl: exit 0 when the endpoint answers 2xx, 1 otherwise.
@@ -199,3 +223,25 @@ true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/health#example-Probe)
+
+## WithCode
+
+WithCode makes a built-in check report your own code, for example to keep a code that dashboards already know.
+
+```go
+chk := health.DiskSpace("data.disk", os.TempDir(), math.MaxUint64, 0,
+    health.WithCode(health.CodeDiskLow, "disk_reserve"))
+checker := health.New(health.WithClock(fixedClock{}))
+checker.MustAdd(chk)
+checker.MarkReady()
+r := checker.Evaluate(context.Background())
+fmt.Println(r.Checks[0].Code)
+```
+
+Output:
+
+```text
+disk_reserve
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/health#example-WithCode)

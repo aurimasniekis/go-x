@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/ulid/v0.2.0...ulid/v0.3.0) (2026-12-13)
+
+
+### Features
+
+* **ulid:** runtime string prefixes ([#257](https://github.com/aurimasniekis/go-x/issues/257)) ([e64942f](https://github.com/aurimasniekis/go-x/commit/e64942f3d1dcc125c17781b2015137a23b1235e6))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/ulid/v0.1.1...ulid/v0.2.0) (2026-12-13)
 
 

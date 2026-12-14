@@ -530,7 +530,7 @@ func TestNewErrors(t *testing.T) {
 	}{
 		{"no name", with(func(tl *mcpserver.Tool) { tl.Name = "" }), "1 to 128"},
 		{"bad name", with(func(tl *mcpserver.Tool) { tl.Name = "get note" }), "contains"},
-		{"no class", with(func(tl *mcpserver.Tool) { tl.Class = 0 }), "no class"},
+		{"no class", with(func(tl *mcpserver.Tool) { tl.Class = "" }), "no class"},
 		{"bad method", with(func(tl *mcpserver.Tool) { tl.Method = "FETCH" }), "unknown method"},
 		{"relative path", with(func(tl *mcpserver.Tool) { tl.Path = "x/{id}" }), "does not start with /"},
 		{"unmatched brace", with(func(tl *mcpserver.Tool) { tl.Path = "/x/{id" }), "unmatched {"},

@@ -197,3 +197,65 @@ func ExampleWithRoute() {
 	// Output:
 	// shop_http_requests_total{code="2xx",method="POST",route="/carts/:id"} 1
 }
+
+// A store reports how long each transaction waited for the writer and how
+// many attempts it took; the queue depth and the file sizes are read at
+// every scrape. None of this needs the store's package.
+func ExampleMetrics_StoreTxInfo() {
+	m, err := metrics.New("shop", metrics.WithoutRuntimeCollectors())
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	// In a service: func(info sqlitedb.TxInfo) { m.StoreTxInfo(info.Wait, info.Attempts) }
+	m.StoreTxInfo(3*time.Millisecond, 3)
+	err = m.RegisterStoreSizes(func() (db, wal int64) { return 8192, 4096 })
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(scrape(m.Handler(), "shop_store_tx_busy_retries_total"))
+	fmt.Println(scrape(m.Handler(), "shop_store_db_bytes "))
+	// Output:
+	// shop_store_tx_busy_retries_total 2
+	// shop_store_db_bytes 8192
+}
+
+// RegisterFilesystems exports the capacity of the filesystems behind named
+// paths. WithStatfs replaces the system call, here with fixed values.
+func ExampleMetrics_RegisterFilesystems() {
+	statfs := func(string) (metrics.FilesystemStats, error) {
+		return metrics.FilesystemStats{Size: 100 << 30, Avail: 40 << 30}, nil
+	}
+	m, err := metrics.New("shop", metrics.WithoutRuntimeCollectors(), metrics.WithStatfs(statfs))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	if err := m.RegisterFilesystems(map[string]string{"data": "/var/lib/shop"}); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(scrape(m.Handler(), "shop_storage_filesystem_avail_bytes"))
+	// Output:
+	// shop_storage_filesystem_avail_bytes{volume="data"} 4.294967296e+10
+}
+
+// WithMetricName keeps an existing dashboard working by exporting a
+// built-in family under another name.
+func ExampleWithMetricName() {
+	m, err := metrics.New("shop", metrics.WithoutRuntimeCollectors(),
+		metrics.WithMetricName("health_status", "readiness_state"))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	err = m.RegisterHealth(func() metrics.HealthReport { return metrics.HealthReport{Status: "ready"} })
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(scrape(m.Handler(), "shop_readiness_state{status=\"ready\"}"))
+	// Output:
+	// shop_readiness_state{status="ready"} 1
+}

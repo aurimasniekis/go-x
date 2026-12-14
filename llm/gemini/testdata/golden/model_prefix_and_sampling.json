@@ -1,0 +1,22 @@
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        {
+          "text": "Hi"
+        }
+      ]
+    }
+  ],
+  "generationConfig": {
+    "maxOutputTokens": 256,
+    "temperature": 0.5,
+    "topP": 0.9,
+    "topK": 40,
+    "stopSequences": [
+      "END"
+    ],
+    "seed": 7
+  }
+}

@@ -6,8 +6,8 @@ The generic part of a service's Prometheus metrics, on
 [client_golang](https://github.com/prometheus/client_golang): a private
 registry with Go runtime, process, `build_info` and `ready` metrics, HTTP
 middleware labeled by route template with bounded cardinality, store
-transaction, job, backup and health metrics, and a `metricstest` package
-for asserting values in tests.
+transaction, writer, job, backup and health metrics, filesystem capacity
+for named volumes, and a `metricstest` package for asserting values in tests.
 
 ## Install
 
@@ -49,11 +49,15 @@ Exposed families (with namespace `shop`):
 | `shop_http_request_duration_seconds` | `route`, `method` |
 | `shop_http_requests_in_flight` | |
 | `shop_store_tx_total`, `shop_store_tx_duration_seconds` | `name`, `result` |
+| `shop_store_writer_wait_seconds`, `shop_store_tx_busy_retries_total` | |
+| `shop_store_writer_queue_depth`, `shop_store_db_bytes`, `shop_store_wal_bytes` | |
+| `shop_storage_filesystem_size_bytes`, `shop_storage_filesystem_avail_bytes` | `volume` |
 | `shop_job_runs_total`, `shop_job_duration_seconds`, `shop_job_last_success_timestamp_seconds` | `job`, `result` |
 | `shop_backup_runs_total`, `shop_backup_duration_seconds`, `shop_backup_last_success_timestamp_seconds` | `result` |
 | `shop_health_status`, `shop_health_check_status` | `status`, `check` |
 
-Plus `go_*`, `process_*` and `promhttp_metric_handler_*`. Families that
+Any family can be renamed with `WithMetricName` (for example `health_status`
+to `readiness_state`). Plus `go_*`, `process_*` and `promhttp_metric_handler_*`. Families that
 depend on events appear after the first event.
 
 In tests:

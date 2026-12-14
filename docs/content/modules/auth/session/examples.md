@@ -71,6 +71,55 @@ __Host-acme_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-Cookie)
 
+## Manager.BearerMiddleware
+
+Bearer sessions for clients that cannot use cookies. A session scope (here a link) lets one call end all sessions of that link, and WithCheck refuses sessions from an older key generation.
+
+```go
+ctx := context.Background()
+m, err := session.NewManager(session.NewMemoryStore(),
+    session.WithCheck(func(_ context.Context, s session.Session) error {
+        if s.Data["keygen"] != "2" {
+            return session.ErrUnauthorized // signed under an old key
+        }
+        return nil
+    }))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+token, _, _ := m.Create(ctx, session.CreateInput{
+    UserID: "tg:42", Scope: "link-7", Data: map[string]string{"keygen": "2"},
+})
+
+handler := m.BearerMiddleware(session.BearerConfig{Prefix: "acme_s_"})(
+    http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        s, _ := session.FromContext(r.Context())
+        _, _ = fmt.Fprint(w, "hello ", s.UserID)
+    }))
+call := func() {
+    r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api", nil)
+    r.Header.Set("Authorization", "Bearer acme_s_"+token)
+    w := httptest.NewRecorder()
+    handler.ServeHTTP(w, r)
+    fmt.Println(w.Code)
+}
+call()
+n, _ := m.RevokeScope(ctx, "link-7", "link revoked")
+fmt.Println("revoked:", n)
+call()
+```
+
+Output:
+
+```text
+200
+revoked: 1
+401
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-Manager.BearerMiddleware)
+
 ## Manager.Middleware
 
 The middleware puts the session in the request context and refuses unsafe requests without a same-origin proof and a CSRF token.
@@ -171,6 +220,30 @@ with second factor: session: recent second factor required
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-Manager.RequireRecent)
 
+## Manager.RevokeScope
+
+```go
+ctx := context.Background()
+m, err := session.NewManager(session.NewMemoryStore())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+for range 2 {
+    _, _, _ = m.Create(ctx, session.CreateInput{UserID: "tg:42", Scope: "link-7"})
+}
+n, err := m.RevokeScope(ctx, "link-7", "link revoked")
+fmt.Println(n, err)
+```
+
+Output:
+
+```text
+2 <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-Manager.RevokeScope)
+
 ## Manager.RevokeUser
 
 A "where you are signed in" page lists the user's sessions and lets them end the others.
@@ -251,6 +324,80 @@ new token: <nil>
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-Manager.Rotate)
 
+## Manager.RotateTx
+
+RotateTx rotates inside the caller's transaction. The revocation signal and the audit event wait for the commit, which the caller reports through the TxQuerier (a real transaction type from sqlitedb has AfterCommit; for a \*sql.Tx use [session.NewTxQuerier](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#NewTxQuerier)).
+
+```go
+ctx := context.Background()
+m, err := session.NewManager(session.NewMemoryStore(),
+    session.WithRevocations(session.NewRevocations()),
+    session.WithAudit(func(_ context.Context, e session.Event) { fmt.Println("event:", e.Type) }))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+token, _, _ := m.Create(ctx, session.CreateInput{UserID: "alice"})
+
+var afterCommit []func()
+var q session.Querier // the *sql.Tx of the caller; the memory store ignores it
+tx := session.NewTxQuerier(q, func(f func()) { afterCommit = append(afterCommit, f) })
+
+_, _, err = m.RotateTx(ctx, tx, token, session.RotateInput{MFA: true})
+fmt.Println("rotated:", err == nil)
+
+// tx.Commit() succeeded: run the deferred work.
+for _, f := range afterCommit {
+    f()
+}
+```
+
+Output:
+
+```text
+event: created
+rotated: true
+event: rotated
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-Manager.RotateTx)
+
+## Manager.Watch
+
+An open stream (server-sent events, a WebSocket) watches its session. When the session is revoked the watch fires and the stream validates the session again, which now fails, and ends.
+
+```go
+ctx := context.Background()
+revs := session.NewRevocations()
+m, err := session.NewManager(session.NewMemoryStore(), session.WithRevocations(revs))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+token, _, _ := m.Create(ctx, session.CreateInput{UserID: "alice"})
+
+// In the stream handler: authenticate once, then watch.
+s, _ := m.Authenticate(ctx, token)
+w := m.Watch(s)
+defer w.Close()
+
+// Elsewhere, the user signs out on another device.
+_ = m.Revoke(ctx, token, "")
+
+<-w.C // a signal means "check again", not "revoked"
+if _, err := m.Validate(ctx, token); err != nil {
+    fmt.Println("stream ends:", err)
+}
+```
+
+Output:
+
+```text
+stream ends: session: unauthorized
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-Manager.Watch)
+
 ## NewHMAC
 
 Keyed digests: with an HMAC key, a copy of the session table alone cannot confirm a stolen token. Listing the previous key keeps sessions created before a key rotation valid until they expire.
@@ -279,6 +426,55 @@ alice <nil>
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-NewHMAC)
+
+## NewTxQuerier
+
+```go
+var q session.Querier // your *sql.Tx
+var pending []func()
+tx := session.NewTxQuerier(q, func(f func()) { pending = append(pending, f) })
+tx.AfterCommit(func() { fmt.Println("signaled after commit") })
+fmt.Println("before commit:", len(pending))
+for _, f := range pending { // after tx.Commit() succeeded
+    f()
+}
+```
+
+Output:
+
+```text
+before commit: 1
+signaled after commit
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-NewTxQuerier)
+
+## Revocations
+
+```go
+revs := session.NewRevocations()
+w := revs.Watch(session.WatchTarget{UserID: "alice", Scopes: []string{"link-7"}}, revs.Generation())
+defer w.Close()
+
+revs.Notify(session.Revocation{UserID: "bob"}) // not alice: no signal
+revs.Notify(session.Revocation{Scope: "link-7"})
+revs.Notify(session.Revocation{Scope: "link-7"}) // coalesced
+<-w.C
+select {
+case <-w.C:
+    fmt.Println("two signals")
+default:
+    fmt.Println("one signal, generation", revs.Generation())
+}
+```
+
+Output:
+
+```text
+one signal, generation 3
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-Revocations)
 
 ## SafeRedirect
 

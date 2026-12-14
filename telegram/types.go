@@ -1,9 +1,6 @@
 package telegram
 
-import (
-	"encoding/json"
-	"time"
-)
+import "time"
 
 // ParseMode selects how Telegram parses entities in a message text.
 type ParseMode string
@@ -35,6 +32,9 @@ const (
 	// UpdateCallbackQuery is the kind of Update.CallbackQuery: a tap on an
 	// inline keyboard button.
 	UpdateCallbackQuery = "callback_query"
+	// UpdateMyChatMember is the kind of Update.MyChatMember: the bot's own
+	// membership in a chat changed (added, removed, blocked by a user).
+	UpdateMyChatMember = "my_chat_member"
 )
 
 // User is a Telegram user or bot.
@@ -45,6 +45,12 @@ type User struct {
 	LastName     string `json:"last_name,omitempty"`
 	Username     string `json:"username,omitempty"`
 	LanguageCode string `json:"language_code,omitempty"`
+	// HasTopicsEnabled is set by GetMe for a bot whose private chats have
+	// topics enabled.
+	HasTopicsEnabled bool `json:"has_topics_enabled,omitempty"`
+	// AllowsUsersToCreateTopics is set by GetMe for a bot whose users may
+	// create topics in their private chat with it.
+	AllowsUsersToCreateTopics bool `json:"allows_users_to_create_topics,omitempty"`
 }
 
 // Chat is a private chat, group, supergroup or channel.
@@ -57,6 +63,9 @@ type Chat struct {
 	FirstName string `json:"first_name,omitempty"`
 	LastName  string `json:"last_name,omitempty"`
 	IsForum   bool   `json:"is_forum,omitempty"`
+	// Description and InviteLink are set only by GetChat.
+	Description string `json:"description,omitempty"`
+	InviteLink  string `json:"invite_link,omitempty"`
 }
 
 // MessageEntity marks a special part of a message text: a command, a
@@ -68,6 +77,8 @@ type MessageEntity struct {
 	URL      string `json:"url,omitempty"`
 	User     *User  `json:"user,omitempty"`
 	Language string `json:"language,omitempty"`
+	// CustomEmojiID is set for the "custom_emoji" type.
+	CustomEmojiID string `json:"custom_emoji_id,omitempty"`
 }
 
 // PhotoSize is one size of a photo; Message.Photo lists them from the
@@ -109,6 +120,69 @@ type Voice struct {
 	FileSize     int64  `json:"file_size,omitempty"`
 }
 
+// Video is a video file attached to a message.
+type Video struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	Duration     int    `json:"duration"`
+	FileName     string `json:"file_name,omitempty"`
+	MimeType     string `json:"mime_type,omitempty"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
+// Animation is a GIF or an H.264/MPEG-4 AVC video without sound attached to
+// a message.
+type Animation struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	Duration     int    `json:"duration"`
+	FileName     string `json:"file_name,omitempty"`
+	MimeType     string `json:"mime_type,omitempty"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
+// VideoNote is a round video message.
+type VideoNote struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	Length       int    `json:"length"`
+	Duration     int    `json:"duration"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
+// Sticker is a sticker attached to a message.
+type Sticker struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	Type         string `json:"type,omitempty"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	Emoji        string `json:"emoji,omitempty"`
+	SetName      string `json:"set_name,omitempty"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
+// MessageOrigin says where a forwarded message came from. Type is "user",
+// "hidden_user", "chat" or "channel"; the other fields depend on it.
+type MessageOrigin struct {
+	Type string `json:"type"`
+	// Date is the Unix time in seconds the original message was sent.
+	Date int64 `json:"date"`
+	// SenderUser is set for type "user".
+	SenderUser *User `json:"sender_user,omitempty"`
+	// SenderUserName is set for type "hidden_user".
+	SenderUserName string `json:"sender_user_name,omitempty"`
+	// SenderChat is set for type "chat"; Chat for type "channel".
+	SenderChat      *Chat  `json:"sender_chat,omitempty"`
+	Chat            *Chat  `json:"chat,omitempty"`
+	MessageID       int64  `json:"message_id,omitempty"`
+	AuthorSignature string `json:"author_signature,omitempty"`
+}
+
 // Message is a message in a chat. It carries the fields most bots read;
 // use Client.Call with your own type for the rest.
 type Message struct {
@@ -129,10 +203,20 @@ type Message struct {
 	Text           string          `json:"text,omitempty"`
 	Entities       []MessageEntity `json:"entities,omitempty"`
 	Caption        string          `json:"caption,omitempty"`
-	Photo          []PhotoSize     `json:"photo,omitempty"`
-	Document       *Document       `json:"document,omitempty"`
-	Audio          *Audio          `json:"audio,omitempty"`
-	Voice          *Voice          `json:"voice,omitempty"`
+	// CaptionEntities mark the special parts of Caption.
+	CaptionEntities []MessageEntity `json:"caption_entities,omitempty"`
+	// ForwardOrigin is set for a forwarded message.
+	ForwardOrigin *MessageOrigin `json:"forward_origin,omitempty"`
+	// IsTopicMessage is set for a message sent in a forum topic.
+	IsTopicMessage bool        `json:"is_topic_message,omitempty"`
+	Photo          []PhotoSize `json:"photo,omitempty"`
+	Document       *Document   `json:"document,omitempty"`
+	Audio          *Audio      `json:"audio,omitempty"`
+	Voice          *Voice      `json:"voice,omitempty"`
+	Video          *Video      `json:"video,omitempty"`
+	Animation      *Animation  `json:"animation,omitempty"`
+	VideoNote      *VideoNote  `json:"video_note,omitempty"`
+	Sticker        *Sticker    `json:"sticker,omitempty"`
 }
 
 // Time returns Date as a UTC time, or the zero time when Date is zero.
@@ -169,6 +253,29 @@ type Update struct {
 	ChannelPost       *Message       `json:"channel_post,omitempty"`
 	EditedChannelPost *Message       `json:"edited_channel_post,omitempty"`
 	CallbackQuery     *CallbackQuery `json:"callback_query,omitempty"`
+	// MyChatMember is set when the bot's own membership in a chat changed.
+	MyChatMember *ChatMemberUpdated `json:"my_chat_member,omitempty"`
+}
+
+// ChatMember is a user's membership in a chat. It carries the status and
+// the user; use Client.Call with your own type for the permission flags.
+type ChatMember struct {
+	// Status is "creator", "administrator", "member", "restricted", "left"
+	// or "kicked".
+	Status string `json:"status"`
+	User   User   `json:"user"`
+}
+
+// ChatMemberUpdated is a change of a chat member's status, as delivered in
+// Update.MyChatMember for the bot itself.
+type ChatMemberUpdated struct {
+	Chat Chat `json:"chat"`
+	// From is the user who made the change.
+	From User `json:"from"`
+	// Date is the Unix time in seconds of the change.
+	Date          int64      `json:"date"`
+	OldChatMember ChatMember `json:"old_chat_member"`
+	NewChatMember ChatMember `json:"new_chat_member"`
 }
 
 // File is a file ready to download, as GetFile returns it.
@@ -180,32 +287,6 @@ type File struct {
 	// FilePath is the relative path Download fetches. Telegram keeps it
 	// valid for at least an hour; call GetFile again after that.
 	FilePath string `json:"file_path,omitempty"`
-}
-
-// InlineKeyboardButton is one button of an inline keyboard. Set exactly
-// one of CallbackData and URL.
-type InlineKeyboardButton struct {
-	Text string `json:"text"`
-	// CallbackData comes back in CallbackQuery.Data (1-64 bytes).
-	CallbackData string `json:"callback_data,omitempty"`
-	URL          string `json:"url,omitempty"`
-}
-
-// InlineKeyboardMarkup is an inline keyboard attached to a message: rows
-// of buttons. An empty keyboard, which removes the buttons in an edit,
-// encodes as "inline_keyboard": [].
-type InlineKeyboardMarkup struct {
-	InlineKeyboard [][]InlineKeyboardButton `json:"inline_keyboard"`
-}
-
-// MarshalJSON encodes a nil InlineKeyboard as an empty list, which
-// Telegram requires.
-func (m InlineKeyboardMarkup) MarshalJSON() ([]byte, error) {
-	type plain InlineKeyboardMarkup
-	if m.InlineKeyboard == nil {
-		m.InlineKeyboard = [][]InlineKeyboardButton{}
-	}
-	return json.Marshal(plain(m)) //nolint:wrapcheck // called by encoding/json, which adds its own context
 }
 
 // LinkPreviewOptions controls the link preview of a message.

@@ -16,6 +16,9 @@
 // chain that has one, [CodeCanceled] and [CodeDeadlineExceeded] for context
 // errors, and [CodeInternal] for everything else. A nil error has no code.
 //
+// [Error.Is] matches errors by code, so errors.Is(err, [ErrNotFound]) works
+// with the sentinel [Err…] variables, one per built-in code.
+//
 // [Validation] collects field problems and turns them into one
 // [CodeInvalid] error listing every field.
 //

@@ -1,0 +1,57 @@
+# humakit
+
+[![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/humakit.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit)
+
+Helpers for [huma](https://github.com/danielgtaylor/huma) v2 APIs: apperr
+problems as huma errors, If-Match and ETag, opaque cursor pagination,
+Idempotency-Key replay over a store interface, package-prefixed schema names
+and a middleware that refuses operations that have no rule.
+
+## Install
+
+```sh
+go get github.com/aurimasniekis/go-x/humakit@latest
+```
+
+## Usage
+
+```go
+humakit.Install() // once, at start-up: huma's own errors become problems
+
+cfg := huma.DefaultConfig("My API", "1.0.0")
+cfg.Components.Schemas = huma.NewMapRegistry("#/components/schemas/", humakit.SchemaNamer)
+api := humago.New(mux, cfg)
+
+humakit.RequireRules(api, rules, func(ctx huma.Context, r Rule) error {
+    return authorize(ctx.Context(), r) // returns apperr errors
+})
+
+huma.Register(api, op, func(ctx context.Context, in *UpdateInput) (*Output, error) {
+    cur, err := store.Get(ctx, in.ID)
+    if err != nil {
+        return nil, humakit.Problem(err)
+    }
+    if err := humakit.IfMatch(in.IfMatch, humakit.ETag(cur)); err != nil {
+        return nil, humakit.Problem(err) // 428 or 412
+    }
+    // ...
+})
+```
+
+A handler returns `humakit.Problem(err)`: an [apperr](../apperr) error keeps
+its code, message and fields, any other error becomes an opaque 500.
+`reauth_required` and `mfa_required` are 401, a stale If-Match is 412.
+
+## Guides
+
+- [Errors](docs/errors.md): problems, codes and the Install caveat.
+- [Preconditions and pagination](docs/preconditions-and-pagination.md):
+  If-Match, ETags and opaque cursors.
+- [Idempotency](docs/idempotency.md): Idempotency-Key replay and stores.
+- [Operation rules](docs/rules.md): refusing operations without a rule and
+  naming schemas.
+
+## Stability
+
+This module is pre-1.0: minor releases may change the API, and every change
+is listed in the [changelog](CHANGELOG.md).

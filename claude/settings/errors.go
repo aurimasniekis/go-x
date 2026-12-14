@@ -50,6 +50,12 @@ var (
 	// ErrAuth reports an [Auth] with more than one credential.
 	ErrAuth = errors.New("settings: more than one credential")
 
+	// ErrGateway reports a profile with [Auth.GatewayOnly] that lacks the
+	// gateway's address or token, carries another credential, or sets
+	// settings, environment or state that would add one or reroute the
+	// traffic. Profile.Render reports it in [*ValidationError] values.
+	ErrGateway = errors.New("settings: gateway-only profile refuses other credentials")
+
 	// ErrLayout reports a [Layout] whose directories are not absolute,
 	// clean slash paths, or that lacks a directory the profile needs.
 	// Profile.Render returns it, wrapped.

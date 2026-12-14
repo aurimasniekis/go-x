@@ -50,6 +50,17 @@ func TestDelay(t *testing.T) {
 		{"jitter above one clamps", backoff.Policy{Jitter: 3}, 1, fixed(0.5), 500 * time.Millisecond},
 		{"negative jitter is none", backoff.Policy{Jitter: -1}, 1, fixed(0.5), time.Second},
 		{"NaN jitter is none", backoff.Policy{Jitter: math.NaN()}, 1, fixed(0.5), time.Second},
+		{"subtract mode is the default", backoff.Policy{Jitter: 0.5, JitterMode: backoff.JitterSubtract}, 2, fixed(0.5), 1500 * time.Millisecond},
+		{"unknown mode acts as subtract", backoff.Policy{Jitter: 0.5, JitterMode: 9}, 2, fixed(0.5), 1500 * time.Millisecond},
+		{"symmetric low end", backoff.Policy{Jitter: 0.5, JitterMode: backoff.JitterSymmetric}, 2, fixed(0), time.Second},
+		{"symmetric middle is unjittered", backoff.Policy{Jitter: 0.5, JitterMode: backoff.JitterSymmetric}, 2, fixed(0.5), 2 * time.Second},
+		{"symmetric quarter", backoff.Policy{Jitter: 0.5, JitterMode: backoff.JitterSymmetric}, 2, fixed(0.25), 1500 * time.Millisecond},
+		{"symmetric high end", backoff.Policy{Jitter: 0.5, JitterMode: backoff.JitterSymmetric}, 2, fixed(1), 3 * time.Second},
+		{"symmetric NaN rnd is low end", backoff.Policy{Jitter: 0.5, JitterMode: backoff.JitterSymmetric}, 2, fixed(math.NaN()), time.Second},
+		{"symmetric capped at max", backoff.Policy{Max: 10 * time.Second, Jitter: 0.5, JitterMode: backoff.JitterSymmetric}, 10, fixed(0.99), 10 * time.Second},
+		{"symmetric below cap", backoff.Policy{Max: 10 * time.Second, Jitter: 0.5, JitterMode: backoff.JitterSymmetric}, 10, fixed(0), 5 * time.Second},
+		{"symmetric full jitter low end", backoff.Policy{Jitter: 1, JitterMode: backoff.JitterSymmetric}, 1, fixed(0), 0},
+		{"symmetric without jitter", backoff.Policy{JitterMode: backoff.JitterSymmetric}, 3, fixed(0.9), 4 * time.Second},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -111,6 +122,47 @@ func TestDelayBounds(t *testing.T) {
 	}
 }
 
+func TestDelaySymmetricBounds(t *testing.T) {
+	t.Parallel()
+	src := rand.New(rand.NewPCG(3, 4)) //nolint:gosec // seeded for reproducible property cases
+	for i := range 20000 {
+		p := backoff.Policy{
+			Base:       time.Duration(src.Int64N(int64(time.Hour))) + 1,
+			Factor:     1 + src.Float64()*4,
+			Jitter:     src.Float64(),
+			JitterMode: backoff.JitterSymmetric,
+		}
+		p.Max = p.Base + time.Duration(src.Int64N(int64(24*time.Hour)))
+		attempt := src.IntN(80)
+		r := src.Float64()
+
+		got := p.Delay(attempt, fixed(r))
+		plain := backoff.Policy{Base: p.Base, Max: p.Max, Factor: p.Factor}.Delay(attempt, nil)
+		low := time.Duration(float64(plain) * (1 - p.Jitter))
+		high := min(time.Duration(float64(plain)*(1+p.Jitter))+1, p.Max)
+		if got < low-1 || got > high || got > p.Max {
+			t.Fatalf("case %d: %+v Delay(%d, %v) = %v, want within [%v, %v], max %v", i, p, attempt, r, got, low, high, p.Max)
+		}
+	}
+}
+
+func TestJitterModeString(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		mode backoff.JitterMode
+		want string
+	}{
+		{backoff.JitterSubtract, "subtract"},
+		{backoff.JitterSymmetric, "symmetric"},
+		{backoff.JitterMode(7), "JitterMode(7)"},
+	}
+	for _, tt := range tests {
+		if got := tt.mode.String(); got != tt.want {
+			t.Errorf("JitterMode(%d).String() = %q, want %q", int(tt.mode), got, tt.want)
+		}
+	}
+}
+
 func TestValidate(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -133,6 +185,9 @@ func TestValidate(t *testing.T) {
 		{"negative jitter", backoff.Policy{Jitter: -0.1}, false},
 		{"jitter above one", backoff.Policy{Jitter: 1.1}, false},
 		{"NaN jitter", backoff.Policy{Jitter: math.NaN()}, false},
+		{"symmetric mode", backoff.Policy{Jitter: 0.5, JitterMode: backoff.JitterSymmetric}, true},
+		{"unknown mode", backoff.Policy{JitterMode: 5}, false},
+		{"negative mode", backoff.Policy{JitterMode: -1}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

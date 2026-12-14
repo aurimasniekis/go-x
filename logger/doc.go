@@ -12,9 +12,11 @@
 //     every record logged with that context through a logger built by [New]
 //     carries them at the top level, even below [slog.Logger.WithGroup].
 //     [Attrs] reads them back.
+//   - [ParseLevelLenient] and [WithLenientLevel] turn an unknown level into info.
 //   - [WithService], [WithECS], [WithTraceIDs], [WithRedactor] and [WithReplaceAttr] add the
 //     service identity, Elastic Common Schema key names, trace correlation
-//     and attribute rewriting such as redaction.
+//     and attribute rewriting such as redaction. [WithErrorKey] renames the
+//     [Err] attribute and [WithMaxCorrelationLen] caps correlation values.
 //   - [Discard] is a logger that drops everything; [Err] makes the error attribute.
 //
 // The package writes only to the [io.Writer] it is given and keeps no global

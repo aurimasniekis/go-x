@@ -3,8 +3,11 @@ package keyring_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 
 	"github.com/aurimasniekis/go-x/keyring"
 )
@@ -204,4 +207,71 @@ func ExampleAAD() {
 	// Output:
 	// false
 	// "\x05users\x0242"
+}
+
+// withTempDir runs f in a fresh directory that is removed afterwards.
+func withTempDir(f func(dir string)) {
+	dir, err := os.MkdirTemp("", "kek-example")
+	if err != nil {
+		panic(err)
+	}
+	f(dir)
+	_ = os.RemoveAll(dir)
+}
+
+// Create a key file once, with WriteKEKFile, and load it at every start
+// with LoadKEK. The file is private to its owner (mode 0600); LoadKEK
+// refuses one that group or others can read.
+func ExampleLoadKEK() {
+	withTempDir(func(dir string) {
+		path := filepath.Join(dir, "kek")
+		if err := keyring.WriteKEKFile(path, keyring.GenerateKEK()); err != nil {
+			log.Fatal(err)
+		}
+		kek, err := keyring.LoadKEK(path)
+		if err != nil {
+			log.Fatal(err)
+		}
+		w, err := keyring.NewLocalWrapper(kek)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(len(kek), "byte key, wrapper", len(w.ID()), "characters")
+
+		// Opening up the permissions makes the file unusable.
+		if err := os.Chmod(path, 0o640); err != nil { //nolint:gosec // G302: group access on purpose, to show the refusal
+			log.Fatal(err)
+		}
+		_, err = keyring.LoadKEK(path)
+		fmt.Println(errors.Is(err, keyring.ErrKEKFile))
+	})
+	// Output:
+	// 32 byte key, wrapper 22 characters
+	// true
+}
+
+// Read the KEK from an environment variable. A missing variable is
+// ErrKEKNotSet, which a program can tell from a malformed value.
+func ExampleLoadKEKEnv() {
+	_, err := keyring.LoadKEKEnv("EXAMPLE_APP_KEK_UNSET")
+	fmt.Println(errors.Is(err, keyring.ErrKEKNotSet))
+	// Output: true
+}
+
+// DevKEKFile creates a random KEK on first use and returns the same one
+// afterwards. Use it only for development: the key sits beside the data.
+func ExampleDevKEKFile() {
+	withTempDir(func(dir string) {
+		path := filepath.Join(dir, "data", "dev-kek")
+		first, err := keyring.DevKEKFile(path)
+		if err != nil {
+			log.Fatal(err)
+		}
+		second, err := keyring.DevKEKFile(path)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(bytes.Equal(first, second))
+	})
+	// Output: true
 }

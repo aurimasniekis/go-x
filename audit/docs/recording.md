@@ -17,7 +17,7 @@ audit an action. This page shows how to fill an
 | `Action` | What was done, `noun.verb` | Required |
 | `Outcome` | `success`, `failure` or `denied` | `success` |
 | `Reason` | Why it failed or was denied | |
-| `Actor` | Who: kind, ID, name | The context's actor, else `anonymous` |
+| `Actor` | Who: kind, ID, name, and optional via, run, channel | The context's actor, else `anonymous` |
 | `Target` | To what: kind, ID, name | |
 | `Meta` | Request ID, correlation ID, IP, user agent, channel | Each empty field from the context |
 | `Details` | Extra JSON-encodable facts | |
@@ -62,6 +62,14 @@ rec.Record(ctx, audit.Event{
     Actor:   audit.Actor{Kind: audit.KindUser, Name: username},
 })
 ```
+
+An actor may also carry `Via` (how it reached the system, such as
+`oauth`), `Run` (the run, session or job execution it acted in) and
+`Channel` (the conversation or channel). They are plain optional strings
+rather than a map, which keeps `Actor` comparable with `==`; they are
+written as `actor.via`, `actor.run` and `actor.channel` (ECS:
+`audit.actor.via`, `audit.actor.run`, `audit.actor.channel`) and capped like
+other text fields. `Meta.Via` still names the request channel.
 
 Background jobs use `audit.Actor{Kind: audit.KindSystem, ID: "<job name>"}`.
 

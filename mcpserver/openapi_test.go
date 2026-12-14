@@ -50,7 +50,7 @@ func TestFromOpenAPISelection(t *testing.T) {
 				case "deleteNote":
 					return false
 				}
-				return tl.Class != 0
+				return tl.Class != ""
 			})},
 			want: []string{"create_note:write", "edit_note:write", "get_note:read", "list_notes:read", "rebuild_index:write", "update_note:write"},
 		},
@@ -137,7 +137,7 @@ func TestFromOpenAPIErrors(t *testing.T) {
 	}{
 		{"not JSON", `{`, "unexpected end"},
 		{"swagger 2", `{"swagger":"2.0","paths":{}}`, "not 3.x"},
-		{"bad class", op(`{"operationId":"a","x-mcp-class":"maybe"}`), "not read, write or destructive"},
+		{"bad class", op(`{"operationId":"a","x-mcp-class":"maybe"}`), "not read, write, destructive"},
 		{"tool not a string", op(`{"operationId":"a","x-mcp-class":"read","x-mcp-tool":5}`), "x-mcp-tool must be a non-empty string"},
 		{"no name", op(`{"x-mcp-class":"read","parameters":[{"name":"id","in":"path"}]}`), "needs a class and a name"},
 		{"external ref", op(`{"operationId":"a","x-mcp-class":"read","parameters":[{"name":"id","in":"path","schema":{"$ref":"other.json#/X"}}]}`), "does not point at #/components/schemas"},
@@ -187,7 +187,7 @@ func TestParseClass(t *testing.T) {
 	if _, ok := mcpserver.ParseClass("none"); ok {
 		t.Error("ParseClass(none) succeeded")
 	}
-	if s := mcpserver.Class(0).String(); s != "" {
+	if s := mcpserver.Class("").String(); s != "" {
 		t.Errorf("Class(0).String() = %q", s)
 	}
 }

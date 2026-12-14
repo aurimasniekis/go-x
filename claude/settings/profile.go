@@ -463,6 +463,9 @@ func (p *Profile) validate(ps *problems) {
 	}
 	p.State.validate(ps, "state")
 	p.Auth.validate(ps, "auth")
+	if p.Auth.GatewayOnly {
+		p.validateGateway(ps)
+	}
 	checkEnv(ps, "env", p.Env)
 	checkReserved(ps, "env", p.Env)
 	checkEnv(ps, "secretEnv", p.SecretEnv)

@@ -160,21 +160,45 @@ func adversarial() map[string]string {
 }
 
 // TestTextLinearTime guards against rules that cost O(values × line length).
-// A 128 KB line takes under 0.1 s (under 1 s with -race); a quadratic rule took
-// over 10 s. The bound is loose so that slow machines and
-// -race pass. The test and its subtests run alone, one at a time, so that
-// they do not compete with other tests for CPU time.
+// It measures the CPU time (not wall-clock time, which inflates on a loaded
+// machine) of Text over the same number of bytes in two shapes: one long line
+// and many short ones. Linear work costs the same either way; a rule that is
+// quadratic in the line length costs about 32 times more on the long line.
+// The best of several runs is compared against a loose bound, and a noisy
+// measurement is repeated before the test fails. The test runs alone, one
+// subtest at a time, so that it does not compete with other tests.
 func TestTextLinearTime(t *testing.T) { //nolint:paralleltest // timed: must not compete with parallel tests
-	const size, limit = 128 << 10, 5 * time.Second
+	const (
+		short, long = 1 << 10, 32 << 10
+		runs        = 5
+		attempts    = 4
+		maxRatio    = 6.0 // linear is about 1, quadratic about 32
+	)
 	r := redact.New()
+	best := func(in string, n int, d time.Duration) time.Duration {
+		for range runs {
+			start := cpuTime()
+			for range n {
+				_ = r.Text(in)
+			}
+			d = min(d, cpuTime()-start)
+		}
+		return d
+	}
 	for name, unit := range adversarial() {
 		t.Run(name, func(t *testing.T) {
-			in := strings.Repeat(unit, size/len(unit))
-			start := time.Now()
-			_ = r.Text(in)
-			if d := time.Since(start); d > limit {
-				t.Errorf("Text on a %d-byte line of %q took %v, want under %v", len(in), unit, d, limit)
+			shortIn := strings.Repeat(unit, short/len(unit))
+			longIn := strings.Repeat(unit, long/len(unit))
+			a, b := time.Duration(1<<63-1), time.Duration(1<<63-1)
+			var ratio float64
+			for range attempts {
+				a, b = best(shortIn, long/short, a), best(longIn, 1, b)
+				if ratio = float64(b) / float64(max(a, time.Microsecond)); ratio <= maxRatio {
+					return
+				}
 			}
+			t.Errorf("Text on %q: %d lines of %d bytes took %v CPU, one line of %d bytes took %v (%.1fx), want under %.0fx",
+				unit, long/short, short, a, long, b, ratio, maxRatio)
 		})
 	}
 }

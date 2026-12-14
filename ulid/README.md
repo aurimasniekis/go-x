@@ -46,6 +46,14 @@ u := gen.New()
 id := ulid.NewIDWith[User](&gen)
 ```
 
+When the prefix is known only at run time, use the string API, which is
+wire-compatible with typed IDs:
+
+```go
+id, err := ulid.NewPrefixed("job")        // job_01hf7yat0004hmasw9nf6yy093; ErrInvalidPrefix if invalid
+ok := ulid.ValidPrefixed("job", id)       // true
+```
+
 `ULID` and `ID` implement `encoding.TextMarshaler`/`TextUnmarshaler`,
 `sql.Scanner` and `driver.Valuer`, so they work with `encoding/json` and
 `database/sql` directly. The zero `ID` marshals to an empty string, is stored

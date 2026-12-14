@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/telegram/v0.3.0...telegram/v0.4.0) (2026-12-14)
+
+
+### Features
+
+* **telegram:** add sendqueue flood-control send queue package ([#319](https://github.com/aurimasniekis/go-x/issues/319)) ([434e4aa](https://github.com/aurimasniekis/go-x/commit/434e4aaf9fa11150428f07ba130ff301a4d64fc4))
+
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/telegram/v0.2.0...telegram/v0.3.0) (2026-12-14)
+
+
+### Features
+
+* **telegram:** add telegramtest fake Bot API server package ([#306](https://github.com/aurimasniekis/go-x/issues/306)) ([b83546d](https://github.com/aurimasniekis/go-x/commit/b83546d0a596bcad9bff66ed83f9dc8ade41c923))
+
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/telegram/v0.1.1...telegram/v0.2.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **telegram:** `SendMessageParams.ReplyMarkup` is now the `ReplyMarkup` interface instead of `*InlineKeyboardMarkup`; assigning `&InlineKeyboardMarkup{...}` still works, code that reads the field as `*InlineKeyboardMarkup` must type-assert it.
+
+### Features
+
+* **telegram:** missing types, reply-markup interface, typed methods, forum topics and multipart uploads ([#250](https://github.com/aurimasniekis/go-x/issues/250)) ([a8ccbe1](https://github.com/aurimasniekis/go-x/commit/a8ccbe17f5fa657fe39321617186603ccd018503))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/telegram/v0.1.0...telegram/v0.1.1) (2026-12-13)
 
 

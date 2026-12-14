@@ -246,3 +246,54 @@ func MatchRecovery(digest func(norm string) []byte, code string, stored [][]byte
 
 	return idx, found == 1
 }
+
+// MatchRecoveryAny is [MatchRecovery] for codes stored under several
+// digest functions, such as [RecoveryHMAC] under the current key and under
+// rotated-out keys. digests lists them in order of preference, the current
+// one first. It normalizes code once, digests it with every function and
+// compares each result with every entry of stored. It returns the index of
+// the matching entry, the index in digests of the function that produced
+// the match, and true; or -1, -1 and false.
+//
+// When several pairs match, the lowest key index wins, then the lowest
+// entry index. A caller whose key is greater than 0 matched a code stored
+// under an older key and should store the code again under digests[0]
+// (digest it with digests[0] of [NormalizeRecovery] of the typed code) while
+// it marks the old entry used.
+//
+// Every pair is compared in constant time and the scan never stops early,
+// so timing reveals neither whether, where nor under which key a code
+// matched. Entries that are nil or empty never match, and nil functions in
+// digests or functions that return an empty digest are skipped. Input that
+// normalizes to nothing or to more than [MaxRecoveryLength] bytes is
+// rejected without calling any digest function. The same single-use rules
+// as for [MatchRecovery] apply to the matched entry.
+func MatchRecoveryAny(digests []func(norm string) []byte, code string, stored [][]byte) (index, key int, ok bool) {
+	if !recoveryFits(code) {
+		return -1, -1, false
+	}
+
+	norm := NormalizeRecovery(code)
+	idx, keyIdx, found := -1, -1, 0
+
+	for k, digest := range digests {
+		if digest == nil {
+			continue
+		}
+
+		got := digest(norm)
+		if len(got) == 0 {
+			continue
+		}
+
+		for i, s := range stored {
+			eq := subtle.ConstantTimeCompare(s, got)
+			take := eq &^ found
+			idx = subtle.ConstantTimeSelect(take, i, idx)
+			keyIdx = subtle.ConstantTimeSelect(take, k, keyIdx)
+			found |= eq
+		}
+	}
+
+	return idx, keyIdx, found == 1
+}

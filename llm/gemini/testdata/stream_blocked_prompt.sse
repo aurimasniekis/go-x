@@ -1,0 +1,2 @@
+data: {"promptFeedback":{"blockReason":"SAFETY","blockReasonMessage":"blocked for testing"},"usageMetadata":{"promptTokenCount":5,"totalTokenCount":5},"modelVersion":"gemini-2.5-flash"}
+
