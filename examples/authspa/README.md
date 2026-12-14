@@ -1,6 +1,6 @@
 # authspa
 
-A single-page app flow on top of [auth/webapi](../../auth/webapi/README.md): a
+A single-page app flow on top of `auth/webapi`: a
 small Go server mounts the JSON sign-in API and serves a static page written
 in plain JavaScript (no build step) that signs in with and without a TOTP
 second factor, enrolls and uses recovery codes, calls the service's own
