@@ -37,6 +37,12 @@ res, err := pool.Call(ctx, runID, srv, "read", []byte(`{"path":"a.txt"}`))
 fmt.Println(res.Text())
 ```
 
+Serve only some tools of a server to a sandboxed agent, without its credentials:
+
+```go
+served, err := pool.Serve(ctx, runID, srv, []string{"read"}) // *mcp.Server with just "read"
+```
+
 Route a model's tool call back with `mcpclient.SplitName("files__read")`.
 Failures are `*mcpclient.Error` values: `errors.Is(err, mcpclient.ErrBusy)`,
 `ErrTooLarge`, `ErrDenied`, `ErrTimeout`, `ErrUnavailable`, `ErrRejected`.
@@ -47,6 +53,8 @@ Failures are `*mcpclient.Error` values: `errors.Is(err, mcpclient.ErrBusy)`,
   revisions, slots and caps.
 - [Reaching servers safely](https://github.com/aurimasniekis/go-x/blob/main/mcpclient/docs/transport.md): egress policy, headers,
   body caps, errors and what never leaves the pool.
+- [Serving a subset of a server](https://github.com/aurimasniekis/go-x/blob/main/mcpclient/docs/serve.md): an allowlisted in-process
+  `mcp.Server` for sandboxed agents.
 
 ## Stability
 
@@ -57,4 +65,5 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/mcp
 
 - [Sessions and limits](sessions.md)
 - [Reaching servers safely](transport.md)
+- [Serving a subset of a server](serve.md)
 - [Examples](examples.md): every runnable example, with its output
