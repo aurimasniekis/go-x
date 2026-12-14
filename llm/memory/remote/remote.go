@@ -3,6 +3,8 @@ package remote
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,15 +26,64 @@ const (
 	CodeSecret apperr.Code = "secret_in_content"
 	// CodeTooLarge carries [memory.ErrTooLarge] (413).
 	CodeTooLarge apperr.Code = "too_large"
+	// CodeInvalidScope carries [memory.ErrInvalidScope] (422).
+	CodeInvalidScope apperr.Code = "invalid_scope"
+	// CodeInvalidContent carries [memory.ErrInvalidContent] (422).
+	CodeInvalidContent apperr.Code = "invalid_content"
+	// CodeInvalidNote carries [memory.ErrInvalidNote] (422).
+	CodeInvalidNote apperr.Code = "invalid_note"
+	// CodeCorrupt carries [memory.ErrCorrupt] (500).
+	CodeCorrupt apperr.Code = "corrupt_object"
 )
 
-// DefaultMaxBodyBytes is the default request and response body limit.
-const DefaultMaxBodyBytes = 96 << 20
+// DefaultMaxBodyBytes is the default request body limit of the handler: a
+// commit of [memory.DefaultCommitBytes] of content, base64-encoded in JSON,
+// plus room for paths and metadata.
+const DefaultMaxBodyBytes = memory.DefaultCommitBytes*4/3 + 2<<20
 
-// Authorizer decides whether r may read (write false) or commit to (write
-// true) scope. It returns nil to allow. An error matching
-// apperr.ErrUnauthenticated answers 401; any other error answers 403.
-type Authorizer func(r *http.Request, scope memory.Scope, write bool) error
+// DefaultMaxResponseBytes is the default response body limit of the client:
+// a checkout of a whole collection of [memory.DefaultCollectionBytes],
+// base64-encoded in JSON, plus room for the file list.
+const DefaultMaxResponseBytes = memory.DefaultCollectionBytes*4/3 + 8<<20
+
+// Access is what a request wants to do with a scope.
+type Access int
+
+// Access levels. A commit asks for AccessWrite, and also for AccessPolicy
+// when its [memory.Meta.Policy] is set.
+const (
+	// AccessRead is POST /checkout.
+	AccessRead Access = iota + 1
+	// AccessWrite is POST /commit.
+	AccessWrite
+	// AccessPolicy is a commit that may change files below
+	// [memory.PolicyDir] (Meta.Policy set).
+	AccessPolicy
+)
+
+// String returns "read", "write" or "policy".
+func (a Access) String() string {
+	switch a {
+	case AccessRead:
+		return "read"
+	case AccessWrite:
+		return "write"
+	case AccessPolicy:
+		return "policy"
+	default:
+		return "access(" + fmt.Sprint(int(a)) + ")"
+	}
+}
+
+// Authorizer decides whether r may have access to scope. It returns nil to
+// allow. An error matching apperr.ErrUnauthenticated answers 401; any other
+// error answers 403.
+type Authorizer func(r *http.Request, scope memory.Scope, access Access) error
+
+// MetaFunc sets or checks a commit's metadata from the request, for
+// example Author from the authenticated caller, before the commit runs. An
+// error answers 403 (401 for apperr.ErrUnauthenticated).
+type MetaFunc func(r *http.Request, scope memory.Scope, m *memory.Meta) error
 
 // CheckoutRequest is the body of POST /checkout.
 type CheckoutRequest struct {
@@ -52,6 +103,7 @@ type CommitRequest struct {
 type handler struct {
 	repo memory.Repository
 	auth Authorizer
+	meta MetaFunc
 	max  int64
 	pw   apperr.ProblemWriter
 }
@@ -65,30 +117,43 @@ func WithMaxBodyBytes(n int64) HandlerOption { return func(h *handler) { h.max =
 // WithLogger logs 5xx responses (default: none).
 func WithLogger(l *slog.Logger) HandlerOption { return func(h *handler) { h.pw.Logger = l } }
 
+// WithMeta sets a function that fills in or checks each commit's
+// [memory.Meta] from the request. Without it, Author, Reason, Session and
+// Key are what the client sent, so stamp Author from the authenticated
+// caller here when the history should be trusted.
+func WithMeta(fn MetaFunc) HandlerOption { return func(h *handler) { h.meta = fn } }
+
 // NewHandler returns the HTTP API for repo. Mount it under any prefix with
-// [http.StripPrefix]. It panics when repo or auth is nil: authorization is
-// required.
-func NewHandler(repo memory.Repository, auth Authorizer, opts ...HandlerOption) http.Handler {
+// [http.StripPrefix], and wrap it in a timeout and a concurrency limit
+// (each request can hold a commit's content several times in memory). It
+// returns an error wrapping [memory.ErrInvalidOption] when repo or auth is
+// nil (authorization is required) or the body limit is not positive.
+func NewHandler(repo memory.Repository, auth Authorizer, opts ...HandlerOption) (http.Handler, error) {
 	if repo == nil || auth == nil {
-		panic("remote: NewHandler needs a repository and an Authorizer")
+		return nil, fmt.Errorf("%w: NewHandler needs a repository and an Authorizer", memory.ErrInvalidOption)
 	}
 	h := &handler{repo: repo, auth: auth, max: DefaultMaxBodyBytes}
 	h.pw.Status = status
 	for _, o := range opts {
 		o(h)
 	}
+	if h.max <= 0 {
+		return nil, fmt.Errorf("%w: body limit %d", memory.ErrInvalidOption, h.max)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /checkout", h.checkout)
 	mux.HandleFunc("POST /commit", h.commit)
-	return mux
+	return mux, nil
 }
 
 func status(c apperr.Code) int {
 	switch c {
-	case CodeForbiddenPath, CodeSecret:
+	case CodeForbiddenPath, CodeSecret, CodeInvalidScope, CodeInvalidContent, CodeInvalidNote:
 		return http.StatusUnprocessableEntity
 	case CodeTooLarge:
 		return http.StatusRequestEntityTooLarge
+	case CodeCorrupt:
+		return http.StatusInternalServerError
 	default:
 		return 0
 	}
@@ -107,8 +172,15 @@ func classify(err error) error {
 		return apperr.Wrap(CodeTooLarge, err, "%s", err.Error())
 	case errors.Is(err, memory.ErrBusy):
 		return apperr.Wrap(apperr.CodeUnavailable, err, "%s", err.Error())
-	case errors.Is(err, memory.ErrInvalidScope), errors.Is(err, memory.ErrInvalidOption),
-		errors.Is(err, memory.ErrInvalidContent), errors.Is(err, memory.ErrInvalidNote):
+	case errors.Is(err, memory.ErrInvalidScope):
+		return apperr.Wrap(CodeInvalidScope, err, "%s", err.Error())
+	case errors.Is(err, memory.ErrInvalidContent):
+		return apperr.Wrap(CodeInvalidContent, err, "%s", err.Error())
+	case errors.Is(err, memory.ErrInvalidNote):
+		return apperr.Wrap(CodeInvalidNote, err, "%s", err.Error())
+	case errors.Is(err, memory.ErrCorrupt):
+		return apperr.Wrap(CodeCorrupt, err, "%s", err.Error())
+	case errors.Is(err, memory.ErrInvalidOption):
 		return apperr.Wrap(apperr.CodeInvalid, err, "%s", err.Error())
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
@@ -135,21 +207,27 @@ func (h *handler) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-func (h *handler) authorize(w http.ResponseWriter, r *http.Request, scope string, write bool) (memory.Scope, bool) {
+func (h *handler) authorize(w http.ResponseWriter, r *http.Request, scope string, access ...Access) (memory.Scope, bool) {
 	sc, err := memory.ParseScope(scope)
 	if err != nil {
 		h.fail(w, r, classify(err))
 		return nil, false
 	}
-	if err := h.auth(r, sc, write); err != nil {
-		if errors.Is(err, apperr.ErrUnauthenticated) {
-			h.fail(w, r, apperr.New(apperr.CodeUnauthenticated, "authentication required"))
-		} else {
-			h.fail(w, r, apperr.New(apperr.CodeForbidden, "access to %s denied", sc))
+	for _, a := range access {
+		if err := h.auth(r, sc, a); err != nil {
+			h.deny(w, r, err, "%s access to %s denied", a, sc)
+			return nil, false
 		}
-		return nil, false
 	}
 	return sc, true
+}
+
+func (h *handler) deny(w http.ResponseWriter, r *http.Request, err error, format string, args ...any) {
+	if errors.Is(err, apperr.ErrUnauthenticated) {
+		h.fail(w, r, apperr.New(apperr.CodeUnauthenticated, "authentication required"))
+		return
+	}
+	h.fail(w, r, apperr.New(apperr.CodeForbidden, format, args...))
 }
 
 func reply(w http.ResponseWriter, v any) {
@@ -162,7 +240,7 @@ func (h *handler) checkout(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &req) {
 		return
 	}
-	sc, ok := h.authorize(w, r, req.Scope, false)
+	sc, ok := h.authorize(w, r, req.Scope, AccessRead)
 	if !ok {
 		return
 	}
@@ -179,9 +257,19 @@ func (h *handler) commit(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &req) {
 		return
 	}
-	sc, ok := h.authorize(w, r, req.Scope, true)
+	access := []Access{AccessWrite}
+	if req.Meta.Policy {
+		access = append(access, AccessPolicy)
+	}
+	sc, ok := h.authorize(w, r, req.Scope, access...)
 	if !ok {
 		return
+	}
+	if h.meta != nil {
+		if err := h.meta(r, sc, &req.Meta); err != nil {
+			h.deny(w, r, err, "commit to %s denied", sc)
+			return
+		}
 	}
 	res, err := h.repo.Commit(r.Context(), sc, req.Base, req.Changes, req.Meta)
 	if err != nil {
@@ -203,7 +291,10 @@ type Client struct {
 // ClientOption configures [NewClient].
 type ClientOption func(*Client)
 
-// WithHTTPClient sets the HTTP client (default [http.DefaultClient]).
+// WithHTTPClient sets the HTTP client (default: a zero [http.Client]). The
+// client is copied and never follows redirects, so that credentials added
+// by [WithRequestEditor] cannot leak to another host and a POST is never
+// turned into a GET; a redirect is reported as an error.
 func WithHTTPClient(hc *http.Client) ClientOption { return func(c *Client) { c.hc = hc } }
 
 // WithRequestEditor sets a function that edits every request before it is
@@ -213,7 +304,7 @@ func WithRequestEditor(fn func(*http.Request) error) ClientOption {
 }
 
 // WithMaxResponseBytes caps response bodies (default
-// [DefaultMaxBodyBytes]).
+// [DefaultMaxResponseBytes]).
 func WithMaxResponseBytes(n int64) ClientOption { return func(c *Client) { c.max = n } }
 
 // NewClient returns a client for the API at baseURL (an absolute http or
@@ -224,13 +315,16 @@ func NewClient(baseURL string, opts ...ClientOption) (*Client, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("%w: base URL %q", memory.ErrInvalidOption, baseURL)
 	}
-	c := &Client{base: strings.TrimSuffix(baseURL, "/"), hc: http.DefaultClient, max: DefaultMaxBodyBytes}
+	c := &Client{base: strings.TrimSuffix(baseURL, "/"), hc: &http.Client{}, max: DefaultMaxResponseBytes}
 	for _, o := range opts {
 		o(c)
 	}
 	if c.hc == nil || c.max <= 0 {
 		return nil, fmt.Errorf("%w: client option", memory.ErrInvalidOption)
 	}
+	hc := *c.hc
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c.hc = &hc
 	return c, nil
 }
 
@@ -239,6 +333,14 @@ func (c *Client) Checkout(ctx context.Context, scope memory.Scope, rev string, h
 	var t memory.Tree
 	if err := c.call(ctx, "/checkout", CheckoutRequest{Scope: scope.String(), Rev: rev, Have: have}, &t); err != nil {
 		return nil, err
+	}
+	for _, f := range t.Files {
+		if f.Data == nil {
+			continue
+		}
+		if h := sha256.Sum256(f.Data); hex.EncodeToString(h[:]) != f.Blob {
+			return nil, fmt.Errorf("remote: %w: content of %q does not match its hash", memory.ErrCorrupt, f.Path)
+		}
 	}
 	return &t, nil
 }
@@ -307,6 +409,14 @@ func unclassify(e *apperr.Error) error {
 		sentinel = memory.ErrTooLarge
 	case apperr.CodeUnavailable:
 		sentinel = memory.ErrBusy
+	case CodeInvalidScope:
+		sentinel = memory.ErrInvalidScope
+	case CodeInvalidContent:
+		sentinel = memory.ErrInvalidContent
+	case CodeInvalidNote:
+		sentinel = memory.ErrInvalidNote
+	case CodeCorrupt:
+		sentinel = memory.ErrCorrupt
 	case apperr.CodeInvalid:
 		sentinel = memory.ErrInvalidOption
 	default:

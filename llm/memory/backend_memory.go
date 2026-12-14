@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 )
 
 // Memory is an in-memory backend implementing [Blobs], [BlobLister] and
@@ -15,13 +16,18 @@ import (
 // for concurrent use; contents are lost with the value.
 type Memory struct {
 	mu    sync.Mutex
-	blobs map[string]map[sum][]byte
+	blobs map[string]map[sum]*memBlob
 	heads map[string]string
+}
+
+type memBlob struct {
+	data    []byte
+	touched time.Time
 }
 
 // NewMemory returns an empty in-memory backend.
 func NewMemory() *Memory {
-	return &Memory{blobs: map[string]map[sum][]byte{}, heads: map[string]string{}}
+	return &Memory{blobs: map[string]map[sum]*memBlob{}, heads: map[string]string{}}
 }
 
 // Put implements [Blobs]. The data is copied.
@@ -33,10 +39,10 @@ func (m *Memory) Put(ctx context.Context, scope Scope, s [32]byte, data []byte) 
 	defer m.mu.Unlock()
 	k := scope.String()
 	if m.blobs[k] == nil {
-		m.blobs[k] = map[sum][]byte{}
+		m.blobs[k] = map[sum]*memBlob{}
 	}
 	if _, ok := m.blobs[k][s]; !ok {
-		m.blobs[k][s] = bytes.Clone(data)
+		m.blobs[k][s] = &memBlob{data: bytes.Clone(data)}
 	}
 	return nil
 }
@@ -48,11 +54,11 @@ func (m *Memory) Get(ctx context.Context, scope Scope, s [32]byte) ([]byte, erro
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	d, ok := m.blobs[scope.String()][s]
+	b, ok := m.blobs[scope.String()][s]
 	if !ok {
 		return nil, fmt.Errorf("%w: blob %s in %s", ErrNotFound, hexOf(s), scope)
 	}
-	return bytes.Clone(d), nil
+	return bytes.Clone(b.data), nil
 }
 
 // List implements [BlobLister]: the sums in sorted order.
@@ -73,15 +79,36 @@ func (m *Memory) List(ctx context.Context, scope Scope) iter.Seq2[[32]byte, erro
 	}
 }
 
-// Delete implements [BlobLister].
-func (m *Memory) Delete(ctx context.Context, scope Scope, s [32]byte) error {
+// Touch implements [BlobLister].
+func (m *Memory) Touch(ctx context.Context, scope Scope, s [32]byte, at time.Time) error {
 	if err := memCheck(ctx, scope); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.blobs[scope.String()], s)
+	b, ok := m.blobs[scope.String()][s]
+	if !ok {
+		return fmt.Errorf("%w: blob %s in %s", ErrNotFound, hexOf(s), scope)
+	}
+	if at.After(b.touched) {
+		b.touched = at
+	}
 	return nil
+}
+
+// Delete implements [BlobLister].
+func (m *Memory) Delete(ctx context.Context, scope Scope, s [32]byte, before time.Time) (bool, error) {
+	if err := memCheck(ctx, scope); err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.blobs[scope.String()][s]
+	if !ok || !b.touched.Before(before) {
+		return false, nil
+	}
+	delete(m.blobs[scope.String()], s)
+	return true, nil
 }
 
 // Head implements [Heads].

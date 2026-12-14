@@ -47,7 +47,7 @@ func (c *Collection) resolve(ctx context.Context, rev string) (string, error) {
 }
 
 // Revision returns one revision. A missing revision returns an error
-// wrapping [ErrNotFound].
+// wrapping [ErrNotFound]. The result is the caller's to modify.
 func (c *Collection) Revision(ctx context.Context, rev string) (*Revision, error) {
 	rev, err := c.resolve(ctx, rev)
 	if err != nil {
@@ -60,8 +60,20 @@ func (c *Collection) Revision(ctx context.Context, rev string) (*Revision, error
 	if err != nil {
 		return nil, err
 	}
+	return r.clone(), nil
+}
+
+// clone copies a revision deeply, so that callers cannot change the store's
+// cache.
+func (r *Revision) clone() *Revision {
 	cp := *r
-	return &cp, nil
+	cp.Changes = slices.Clone(r.Changes)
+	if r.Merge != nil {
+		m := *r.Merge
+		m.Events = slices.Clone(r.Merge.Events)
+		cp.Merge = &m
+	}
+	return &cp
 }
 
 // Snapshot returns the file list of a revision.
@@ -158,7 +170,9 @@ func (c *Collection) Conflicts(ctx context.Context) ([]Note, error) {
 }
 
 // Log returns the revisions that changed path (every revision for ""),
-// newest first, at most n of them (n <= 0: all).
+// newest first, at most n of them (n <= 0: all). Errors wrap
+// [ErrInvalidScope] or [ErrNotFound] (history removed by a concurrent
+// [Collection.Maintain]), or come from the backend.
 func (c *Collection) Log(ctx context.Context, path string, n int) ([]Revision, error) {
 	r, err := c.Head(ctx)
 	if err != nil {
@@ -171,7 +185,7 @@ func (c *Collection) Log(ctx context.Context, path string, n int) ([]Revision, e
 			return nil, err
 		}
 		if path == "" || slices.ContainsFunc(rev.Changes, func(ch ChangeRecord) bool { return ch.Path == path }) {
-			out = append(out, *rev)
+			out = append(out, *rev.clone())
 		}
 		r = rev.Parent
 	}
@@ -189,7 +203,9 @@ type FileDiff struct {
 }
 
 // Diff lists the files that differ from revision a to revision b, sorted by
-// path. Here "" means an empty collection, not the head.
+// path. Here "" means an empty collection, not the head. Errors wrap
+// [ErrInvalidScope] or [ErrNotFound] (an unknown revision), or come from the
+// backend.
 func (c *Collection) Diff(ctx context.Context, a, b string) ([]FileDiff, error) {
 	if err := c.scope.Validate(); err != nil {
 		return nil, err
@@ -223,7 +239,8 @@ func (c *Collection) Diff(ctx context.Context, a, b string) ([]FileDiff, error) 
 
 // Revert commits path's content as of revision rev on top of the head: the
 // file is restored, or deleted when it did not exist at rev. History is not
-// rewritten.
+// rewritten. Errors wrap [ErrInvalidOption] (rev ""), [ErrNotFound] (an
+// unknown revision), or are those of [Store.Commit].
 func (c *Collection) Revert(ctx context.Context, rev, path string, m Meta) (*Result, error) {
 	if rev == "" {
 		return nil, fmt.Errorf("%w: revert needs a revision", ErrInvalidOption)
@@ -300,10 +317,16 @@ type gcState struct {
 //
 // Garbage collection needs a [BlobLister] backend. An object unreferenced by
 // the history is deleted only when a previous Maintain, at least
-// [Retention.Grace] earlier, also found it unreferenced; the pending list is
-// stored in the collection. Commits re-write objects they need if a
-// collection removed them mid-commit, but run Maintain when the collection
-// is quiet if you can.
+// [Retention.Grace] earlier, also found it unreferenced (the pending list is
+// stored in the collection), and when no commit has touched it within the
+// last Grace: commits touch every object they write before they move the
+// head, so content that comes back into use while Maintain runs is kept.
+// This holds as long as each commit and each Maintain finishes within Grace.
+//
+// Errors wrap [ErrInvalidScope], [ErrInvalidOption] (negative retention),
+// [ErrNotFound] or [ErrCorrupt] (damaged history), or [ErrHeadMoved] when
+// commits kept moving the head through all of the store's retries; or they
+// are ctx's error or come from the backend.
 func (c *Collection) Maintain(ctx context.Context, r Retention) (*MaintainReport, error) {
 	if err := c.scope.Validate(); err != nil {
 		return nil, err
@@ -337,7 +360,7 @@ func (c *Collection) Maintain(ctx context.Context, r Retention) (*MaintainReport
 			nr.Parent = parent
 			data := encodeRevision(&nr)
 			sm := hashOf(data)
-			if err := c.s.blobs.Put(ctx, c.scope, sm, data); err != nil {
+			if err := c.s.put(ctx, c.scope, sm, data); err != nil {
 				return nil, fmt.Errorf("memory: write revision: %w", err)
 			}
 			nr.Hash = hexOf(sm)
@@ -438,22 +461,31 @@ func (c *Collection) collect(ctx context.Context, chain []*Revision, r Retention
 	for _, h := range st.Pending {
 		pending[h] = true
 	}
+	// Objects touched since the cutoff came back into use (or were just
+	// written by a commit in flight): Delete keeps them.
+	before := now.Add(-r.Grace)
+	if r.Grace < 0 {
+		before = now.Add(100 * 365 * 24 * time.Hour)
+	}
 	var left []string
 	for _, h := range unreachable {
 		if r.Grace < 0 || pending[h] {
 			sm, _ := parseHash(h)
-			if err := c.s.lister.Delete(ctx, c.scope, sm); err != nil {
+			deleted, err := c.s.lister.Delete(ctx, c.scope, sm, before)
+			if err != nil {
 				return fmt.Errorf("memory: delete blob: %w", err)
 			}
-			rep.Deleted++
-			continue
+			if deleted {
+				rep.Deleted++
+				continue
+			}
 		}
 		left = append(left, h)
 	}
 	rep.Pending = len(left)
 	data, _ := json.Marshal(gcState{At: now, Pending: append([]string{}, left...)}) //nolint:errchkjson // plain struct
 	sm := hashOf(data)
-	if err := c.s.blobs.Put(ctx, c.scope, sm, data); err != nil {
+	if err := c.s.put(ctx, c.scope, sm, data); err != nil {
 		return fmt.Errorf("memory: write maintenance state: %w", err)
 	}
 	if err := c.s.heads.Swap(ctx, gcKey, stateRev, hexOf(sm)); err != nil && !errors.Is(err, ErrHeadMoved) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"time"
 )
 
 // Blobs stores immutable content by SHA-256, separately per scope: notes,
@@ -30,12 +31,30 @@ type Blobs interface {
 // BlobLister is implemented by [Blobs] that can enumerate and delete content.
 // [Collection.Maintain] needs it to garbage-collect; without it, Maintain
 // only shortens history.
+//
+// Touch and Delete form the write barrier that keeps garbage collection from
+// removing content a commit has just started to use again: before a commit
+// moves the head, the store touches every object it wrote (with the store's
+// clock), and Maintain deletes only objects not touched since its cutoff.
+// The two must be atomic with respect to each other: once Touch(sum, at) has
+// returned nil, no Delete(sum, before) with before <= at may remove sum, and
+// Touch of a sum that is not stored (or that a Delete is removing) must
+// return an error wrapping [ErrNotFound], after which the store puts it
+// again. On [ObjstoreBlobs], a Get racing a Delete that ends up keeping
+// the object can fail once with [ErrNotFound]; Memory, Dir and SQL never
+// fail that way.
 type BlobLister interface {
 	// List yields every sum stored in scope, in any order. A failure is
 	// yielded as the last element.
 	List(ctx context.Context, scope Scope) iter.Seq2[[32]byte, error]
-	// Delete removes sum from scope. Deleting a missing sum succeeds.
-	Delete(ctx context.Context, scope Scope, sum [32]byte) error
+	// Touch records that sum is in use as of at. Touching with an older time than
+	// the recorded one keeps the newer time. It returns an error wrapping [ErrNotFound] when sum is not
+	// stored.
+	Touch(ctx context.Context, scope Scope, sum [32]byte, at time.Time) error
+	// Delete removes sum from scope unless it was touched at or after
+	// before, and reports whether it removed it. Deleting a missing sum
+	// succeeds and reports false.
+	Delete(ctx context.Context, scope Scope, sum [32]byte, before time.Time) (bool, error)
 }
 
 // Heads holds each collection's current revision: a mutable pointer updated

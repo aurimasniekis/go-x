@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"iter"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/llm/memory"
 )
@@ -18,6 +20,19 @@ import (
 type Backend struct {
 	Blobs memory.Blobs
 	Heads memory.Heads
+	// Other, when set, returns another Backend over the same storage, as a
+	// second process would open it (a second Dir on the same root, a second
+	// database connection pool). The race cases then spread their workers
+	// over both, so that cross-process locking is exercised too.
+	Other func() Backend
+}
+
+// other returns b.Other() or b.
+func (b Backend) other() Backend {
+	if b.Other == nil {
+		return b
+	}
+	return b.Other()
 }
 
 type caseT struct{ *testing.T }
@@ -34,12 +49,15 @@ func Run(t *testing.T, newBackend func(t *testing.T) Backend) {
 		{"blobs/scopes", blobsScopes},
 		{"blobs/canceled", blobsCanceled},
 		{"blobs/list-delete", blobsListDelete},
+		{"blobs/touch", blobsTouch},
+		{"blobs/touch-delete-race", blobsTouchDeleteRace},
 		{"heads/swap", headsSwap},
 		{"heads/scopes", headsScopes},
 		{"heads/race", headsRace},
 		{"store/concurrent-sessions", storeConcurrentSessions},
 		{"store/idempotent", storeIdempotent},
 		{"store/maintain", storeMaintain},
+		{"store/maintain-commit-race", storeMaintainCommitRace},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -144,12 +162,13 @@ func blobsListDelete(t caseT, b Backend) {
 			t.Fatalf("List misses %x", s)
 		}
 	}
+	now := time.Now()
 	for s := range want {
-		if err := l.Delete(ctx, sc, s); err != nil {
-			t.Fatalf("Delete: %v", err)
+		if ok, err := l.Delete(ctx, sc, s, now); err != nil || !ok {
+			t.Fatalf("Delete = %v, %v; want true", ok, err)
 		}
-		if err := l.Delete(ctx, sc, s); err != nil {
-			t.Fatalf("Delete missing: %v", err)
+		if ok, err := l.Delete(ctx, sc, s, now); err != nil || ok {
+			t.Fatalf("Delete missing = %v, %v; want false", ok, err)
 		}
 		if _, err := b.Blobs.Get(ctx, sc, s); !errors.Is(err, memory.ErrNotFound) {
 			t.Fatalf("Get after Delete: %v", err)
@@ -160,6 +179,103 @@ func blobsListDelete(t caseT, b Backend) {
 			t.Fatal(err)
 		}
 		t.Fatal("List after deleting everything yielded a sum")
+	}
+}
+
+func blobsTouch(t caseT, b Backend) {
+	l, ok := b.Blobs.(memory.BlobLister)
+	if !ok {
+		t.Skip("blobs do not implement BlobLister")
+	}
+	ctx := t.Context()
+	sc := memory.MustParseScope("demo/touch")
+	data := []byte("touched")
+	s := sum(data)
+	t1 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := l.Touch(ctx, sc, s, t1); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("Touch of a missing sum: %v, want ErrNotFound", err)
+	}
+	if err := b.Blobs.Put(ctx, sc, s, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Touch(ctx, sc, s, t1); err != nil {
+		t.Fatalf("Touch: %v", err)
+	}
+	if err := l.Touch(ctx, sc, s, t1.Add(-time.Hour)); err != nil {
+		t.Fatalf("Touch with an older time: %v", err)
+	}
+	if ok, err := l.Delete(ctx, sc, s, t1); err != nil || ok {
+		t.Fatalf("Delete before the touch time = %v, %v; want kept", ok, err)
+	}
+	if got, err := b.Blobs.Get(ctx, sc, s); err != nil || string(got) != "touched" {
+		t.Fatalf("Get after a refused Delete = %q, %v", got, err)
+	}
+	if ok, err := l.Delete(ctx, sc, s, t1.Add(time.Second)); err != nil || !ok {
+		t.Fatalf("Delete after the touch time = %v, %v; want deleted", ok, err)
+	}
+	if err := l.Touch(ctx, sc, s, t1); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("Touch after Delete: %v, want ErrNotFound", err)
+	}
+}
+
+// blobsTouchDeleteRace runs Touch (putting again on ErrNotFound, as the
+// store does) against Delete with an earlier cutoff: every object whose
+// touch succeeded must survive.
+func blobsTouchDeleteRace(t caseT, b Backend) {
+	l, ok := b.Blobs.(memory.BlobLister)
+	if !ok {
+		t.Skip("blobs do not implement BlobLister")
+	}
+	ctx := t.Context()
+	sc := memory.MustParseScope("demo/race")
+	cutoff := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	const n = 40
+	data := make([][]byte, n)
+	for i := range data {
+		data[i] = []byte(fmt.Sprintf("object %d", i))
+		if err := b.Blobs.Put(ctx, sc, sum(data[i]), data[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ob := b.other()
+	ol, ok := ob.Blobs.(memory.BlobLister)
+	if !ok {
+		t.Fatal("Other() blobs do not implement BlobLister")
+	}
+	var wg sync.WaitGroup
+	for round := range 3 {
+		wg.Go(func() {
+			for i := range data {
+				if _, err := ol.Delete(ctx, sc, sum(data[(i+round)%n]), cutoff); err != nil {
+					t.Errorf("Delete: %v", err)
+					return
+				}
+			}
+		})
+	}
+	wg.Go(func() {
+		for i := range data {
+			for {
+				err := l.Touch(ctx, sc, sum(data[i]), cutoff)
+				if err == nil {
+					break
+				}
+				if !errors.Is(err, memory.ErrNotFound) {
+					t.Errorf("Touch: %v", err)
+					return
+				}
+				if err := b.Blobs.Put(ctx, sc, sum(data[i]), data[i]); err != nil {
+					t.Errorf("Put: %v", err)
+					return
+				}
+			}
+		}
+	})
+	wg.Wait()
+	for i := range data {
+		if got, err := b.Blobs.Get(ctx, sc, sum(data[i])); err != nil || !bytes.Equal(got, data[i]) {
+			t.Fatalf("object %d after the race = %q, %v", i, got, err)
+		}
 	}
 }
 
@@ -213,10 +329,15 @@ func headsRace(t caseT, b Backend) {
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	var wg sync.WaitGroup
+	ob := b.other()
 	for w := range workers {
+		h := b.Heads
+		if w%2 == 1 {
+			h = ob.Heads
+		}
 		wg.Go(func() {
 			for i := 0; i < each; {
-				cur, err := b.Heads.Head(ctx, sc)
+				cur, err := h.Head(ctx, sc)
 				if err != nil {
 					t.Errorf("Head: %v", err)
 					return
@@ -226,7 +347,7 @@ func headsRace(t caseT, b Backend) {
 					next = next[:64]
 				}
 				next = fmt.Sprintf("%x", sha256.Sum256([]byte(next)))
-				err = b.Heads.Swap(ctx, sc, cur, next)
+				err = h.Swap(ctx, sc, cur, next)
 				if errors.Is(err, memory.ErrHeadMoved) {
 					continue
 				}
@@ -250,21 +371,23 @@ func headsRace(t caseT, b Backend) {
 	}
 }
 
-func newStore(t caseT, b Backend) *memory.Store {
-	st, err := memory.New(b.Blobs, b.Heads, memory.WithRetries(1000))
+func newStore(t caseT, b Backend, opts ...memory.Option) *memory.Store {
+	st, err := memory.New(b.Blobs, b.Heads, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return st
 }
 
-// storeConcurrentSessions opens many API sessions on one collection; each
-// writes its own note and appends a line to a shared note, and all commit
-// at once. Every own note must land, and every appended line must survive in
-// the shared note or a conflict sibling of it.
+// storeConcurrentSessions opens many API sessions on one collection (half
+// of them through Other when set); each writes its own note and appends a
+// line to a shared note, and all commit at once, with the default retries.
+// Every own note must land, and every appended line must survive in the
+// shared note or a conflict sibling of it.
 func storeConcurrentSessions(t caseT, b Backend) {
 	ctx := t.Context()
 	st := newStore(t, b)
+	st2 := newStore(t, b.other())
 	sc := memory.MustParseScope("demo/sessions")
 	if _, err := st.Commit(ctx, sc, "", []memory.Change{{Op: memory.OpPut, Path: "shared.md", Data: []byte("# Shared\n")}}, memory.Meta{}); err != nil {
 		t.Fatal(err)
@@ -272,7 +395,11 @@ func storeConcurrentSessions(t caseT, b Backend) {
 	const n = 12
 	sessions := make([]*memory.Session, n)
 	for i := range sessions {
-		s, err := st.OpenSession(ctx, memory.SessionSpec{ID: fmt.Sprintf("s%02d", i), Mounts: []memory.Mount{{Scope: sc, Write: true}}})
+		repo := st
+		if i%2 == 1 {
+			repo = st2
+		}
+		s, err := repo.OpenSession(ctx, memory.SessionSpec{ID: fmt.Sprintf("s%02d", i), Mounts: []memory.Mount{{Scope: sc, Write: true}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -392,5 +519,92 @@ func storeMaintain(t caseT, b Backend) {
 	}
 	if _, err := st.Commit(ctx, sc, head, []memory.Change{{Op: memory.OpPut, Path: "m.md", Data: []byte("m\n")}}, memory.Meta{}); err != nil {
 		t.Fatalf("commit on a squashed base: %v", err)
+	}
+}
+
+// hookLister calls hook once, from the middle of the first List.
+type hookLister struct {
+	memory.Blobs
+	l    memory.BlobLister
+	once sync.Once
+	hook func()
+}
+
+func (h *hookLister) List(ctx context.Context, sc memory.Scope) iter.Seq2[[32]byte, error] {
+	return func(yield func([32]byte, error) bool) {
+		first := true
+		for s, err := range h.l.List(ctx, sc) {
+			if first {
+				first = false
+				h.once.Do(h.hook)
+			}
+			if !yield(s, err) {
+				return
+			}
+		}
+	}
+}
+
+func (h *hookLister) Touch(ctx context.Context, sc memory.Scope, s [32]byte, at time.Time) error {
+	return h.l.Touch(ctx, sc, s, at) //nolint:wrapcheck // test double
+}
+
+func (h *hookLister) Delete(ctx context.Context, sc memory.Scope, s [32]byte, before time.Time) (bool, error) {
+	return h.l.Delete(ctx, sc, s, before) //nolint:wrapcheck // test double
+}
+
+// storeMaintainCommitRace brings deleted content back while Maintain is
+// collecting it: a note is deleted and its content becomes pending garbage;
+// after the grace period, a commit re-creates the same content in the
+// middle of Maintain's listing. The content must survive.
+func storeMaintainCommitRace(t caseT, b Backend) {
+	l, ok := b.Blobs.(memory.BlobLister)
+	if !ok {
+		t.Skip("blobs do not implement BlobLister")
+	}
+	ctx := t.Context()
+	var mu sync.Mutex
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	hl := &hookLister{Blobs: b.Blobs, l: l}
+	st := newStore(t, Backend{Blobs: hl, Heads: b.Heads}, memory.WithClock(clock))
+	sc := memory.MustParseScope("demo/gc")
+	c := st.Collection(sc)
+	content := []byte("comes back\n")
+	r1, err := st.Commit(ctx, sc, "", []memory.Change{{Op: memory.OpPut, Path: "a.md", Data: content}}, memory.Meta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := st.Commit(ctx, sc, r1.Revision, []memory.Change{{Op: memory.OpDelete, Path: "a.md"}}, memory.Meta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hl.once.Do(func() {}) // no hook for the first run
+	if _, err := c.Maintain(ctx, memory.Retention{KeepRevisions: 1, Grace: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	now = now.Add(2 * time.Hour)
+	mu.Unlock()
+	hl.once = sync.Once{}
+	hl.hook = func() {
+		if _, err := st.Commit(ctx, sc, r2.Revision, []memory.Change{{Op: memory.OpPut, Path: "b.md", Data: content}}, memory.Meta{}); err != nil {
+			t.Errorf("commit during Maintain: %v", err)
+		}
+	}
+	rep, err := c.Maintain(ctx, memory.Retention{Grace: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deleted == 0 {
+		t.Errorf("Maintain deleted nothing: %+v", rep)
+	}
+	got, err := c.ReadFile(ctx, "", "b.md")
+	if err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("b.md after Maintain = %q, %v; the commit's content was collected", got, err)
 	}
 }

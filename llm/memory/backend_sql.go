@@ -9,6 +9,7 @@ import (
 	"iter"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // SQLDialect describes the SQL differences between databases that [SQL]
@@ -18,7 +19,8 @@ type SQLDialect struct {
 	Name string
 	// Dollar selects $1, $2 placeholders instead of ?.
 	Dollar bool
-	// TextType is the column type of scopes and hashes (indexed).
+	// TextType is the column type of scopes and hashes (indexed). It must
+	// hold [MaxScopeBytes] bytes.
 	TextType string
 	// BlobType is the column type of content.
 	BlobType string
@@ -35,9 +37,11 @@ func DialectPostgres() SQLDialect {
 	return SQLDialect{Name: "postgres", Dollar: true, TextType: "TEXT", BlobType: "BYTEA"}
 }
 
-// DialectMySQL uses VARCHAR keys and LONGBLOB content.
+// DialectMySQL uses VARCHAR(600) ASCII keys (long enough for
+// [MaxScopeBytes], and within InnoDB's index key limit) and LONGBLOB
+// content.
 func DialectMySQL() SQLDialect {
-	return SQLDialect{Name: "mysql", TextType: "VARCHAR(255)", BlobType: "LONGBLOB"}
+	return SQLDialect{Name: "mysql", TextType: "VARCHAR(600) CHARACTER SET ascii COLLATE ascii_bin", BlobType: "LONGBLOB"}
 }
 
 // SQL is a [database/sql] backend implementing [Blobs], [BlobLister] and
@@ -47,7 +51,7 @@ func DialectMySQL() SQLDialect {
 //
 // Tables, with the default prefix "memory_":
 //
-//	memory_blobs(scope, sum, data)  primary key (scope, sum)
+//	memory_blobs(scope, sum, data, touched)  primary key (scope, sum)
 //	memory_heads(scope, rev)        primary key (scope)
 //
 // Swap is a conditional UPDATE (or an INSERT that the primary key makes
@@ -97,7 +101,7 @@ func (s *SQL) Schema() []string {
 	t, b := s.dialect.TextType, s.dialect.BlobType
 	return []string{
 		"CREATE TABLE IF NOT EXISTS " + s.prefix + "blobs (scope " + t + " NOT NULL, sum " + t +
-			" NOT NULL, data " + b + " NOT NULL, PRIMARY KEY (scope, sum))",
+			" NOT NULL, data " + b + " NOT NULL, touched BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (scope, sum))",
 		"CREATE TABLE IF NOT EXISTS " + s.prefix + "heads (scope " + t + " NOT NULL PRIMARY KEY, rev " + t + " NOT NULL)",
 	}
 }
@@ -233,16 +237,49 @@ func (s *SQL) List(ctx context.Context, scope Scope) iter.Seq2[[32]byte, error] 
 	}
 }
 
-// Delete implements [BlobLister].
-func (s *SQL) Delete(ctx context.Context, scope Scope, sm [32]byte) error {
+// Touch implements [BlobLister] with a conditional UPDATE of the touched
+// column (Unix nanoseconds).
+func (s *SQL) Touch(ctx context.Context, scope Scope, sm [32]byte, at time.Time) error {
 	k, err := s.scopeKey(scope)
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, s.q("DELETE FROM "+s.prefix+"blobs WHERE scope = ? AND sum = ?"), k, hexOf(sm)); err != nil {
+	h := hexOf(sm)
+	ns := at.UnixNano()
+	res, err := s.db.ExecContext(ctx, s.q("UPDATE "+s.prefix+"blobs SET touched = ? WHERE scope = ? AND sum = ? AND touched < ?"), ns, k, h, ns)
+	if err != nil {
 		return fmt.Errorf("memory: %w", err)
 	}
-	return nil
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("memory: %w", err)
+	} else if n > 0 {
+		return nil
+	}
+	ok, err := s.exists(ctx, k, h)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: blob %s in %s", ErrNotFound, h, scope)
+	}
+	return nil // already touched at or after at
+}
+
+// Delete implements [BlobLister] with one conditional DELETE.
+func (s *SQL) Delete(ctx context.Context, scope Scope, sm [32]byte, before time.Time) (bool, error) {
+	k, err := s.scopeKey(scope)
+	if err != nil {
+		return false, err
+	}
+	res, err := s.db.ExecContext(ctx, s.q("DELETE FROM "+s.prefix+"blobs WHERE scope = ? AND sum = ? AND touched < ?"), k, hexOf(sm), before.UnixNano())
+	if err != nil {
+		return false, fmt.Errorf("memory: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("memory: %w", err)
+	}
+	return n > 0, nil
 }
 
 // Head implements [Heads].

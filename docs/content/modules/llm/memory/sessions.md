@@ -45,6 +45,10 @@ special file or an executable file makes `Commit` fail with
 Hidden files and directories (`.claude/`, `.git/`, editor scratch files,
 ...) are skipped and never committed. All folder I/O goes through
 `os.Root`, so a link planted in the folder cannot redirect writes outside it.
+A tree checked out from a repository (a remote one in particular) is
+validated before it is written: paths must be clean, relative and not
+hidden or harness configuration, and content must match its hash
+(`ErrCorrupt` otherwise).
 
 ## API-only sessions
 
@@ -68,10 +72,15 @@ err = s.Write(scope, n)
   session records what it was made from, and the next commit merges it
   correctly.
 - `Refresh(ctx)` pulls the current head without committing. Files the
-  session has changed are kept and merged on the next commit.
+  session has changed (in the folder, or with `Write` and `Delete` in an
+  API-only session) are kept, and the next commit merges them against the
+  content they were made from.
 - `Close(ctx)` commits once more. It removes the folder and the state file
   only when nothing is left uncommitted. Otherwise it returns the error (or
-  `ErrUncommitted`) and keeps both.
+  `ErrUncommitted`) and keeps both. Files a commit never takes (a hidden
+  `.scratch.md`, `.claude/settings.json`) count as uncommitted too: `Close`
+  names the first one and keeps the folder instead of deleting them with it.
+  Remove them (or the folder) yourself when they are disposable.
 
 When to commit is up to the host: when the agent goes idle, at the end of a
 run, on a timer. A good default is a few seconds after the agent goes idle,
@@ -89,7 +98,15 @@ session whose state file and folder still exist *resumes* it:
    whatever is left on top of it;
 3. it refreshes the folder.
 
-Open a given session ID in one place at a time.
+Open a given session ID in one place at a time. Two rare cases are worth
+knowing:
+
+- a replayed commit that had written a conflict sibling is followed by the
+  session's commit of what is left, which can write a second sibling
+  (`~id-2`) with the same content;
+- the key search walks at most 1,000 revisions back from the head, so a
+  session that resumes after more than 1,000 other commits landed can apply
+  its last changes twice (usually as identical content, which is a no-op).
 
 ## Wiring into an agent harness
 

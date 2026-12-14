@@ -43,6 +43,20 @@ Paths the commit did not touch always keep the head's version.
   apply. Edits that overlap or touch adjacent lines are a conflict.
 - **Other files** merge line by line with diff3.
 
+Two sessions that both append to the end of the same note always conflict:
+diff3 sees two insertions at the same place and cannot order them, so one of
+the appends becomes a sibling. With many writers appending to one shared
+note, expect siblings and fold them in regularly, or give each writer its
+own note.
+
+The diff behind diff3 (Myers) is quadratic in the worst case: versions that
+share almost no lines. Each diff has a work budget of about 4 million steps
+(a few milliseconds); a merge that would need more is treated as not clean
+and the commit's version becomes a sibling, so nothing is lost and a
+hostile or unlucky commit cannot pin a CPU. Ordinary edits, even dozens of
+scattered ones in a 1 MiB note, stay far below the budget. A merge also
+stops when the commit's context ends.
+
 ## Conflict siblings
 
 When a merge is not clean, nothing is lost. The head's version stays at the
@@ -66,9 +80,20 @@ notes/release~ses-42.md   # the commit's version, "conflict: notes/release.md"
 
 A commit reads the head, merges in memory, writes the new snapshot and
 revision, and swaps the head from the version it read to the new one. If
-another commit won the race (`ErrHeadMoved`), it merges again onto the new
-head. After `WithRetries` attempts (default 8) it gives up with `ErrBusy`;
-nothing was committed, and the commit can be retried.
+another commit won the race (`ErrHeadMoved`), it waits a random time (up to
+2 ms after the first loss, doubling to at most 512 ms, and returning early
+with the context's error) and merges again onto the new head. File merges
+from earlier attempts are reused when the head's version of the file has
+not changed. After `WithRetries` retries (default 16) it gives up with
+`ErrBusy`; nothing was committed, and the commit can be retried.
+
+One collection takes commits one at a time, so its throughput is bounded by
+how long one commit takes on the backend: thousands per second in memory,
+and tens per second on a `Dir` whose every write is synced to disk. Bursts
+of concurrent commits well above that rate (say 32 writers committing as
+fast as they can to one `Dir` collection) get some `ErrBusy` results; 12
+sessions committing at once, the case the conformance suite runs on every
+backend, do not.
 
 ## Idempotent commits
 

@@ -5,9 +5,13 @@ weight: 40
 summary: "What a commit refuses: size limits and their defaults, path rules and forbidden paths, allowed extensions, text-only content and the secret scan."
 ---
 
-Validation is the only way a commit fails. Everything here happens before
-anything is written. Error messages name the path, line or total, and never
-include note content.
+Validation is the only way a commit fails. Paths, content, the per-note and
+per-commit sizes and the secret scan are checked before anything is
+written. The collection-wide limits (`Files`, `CollectionBytes`) can only
+be checked on the merged result, after the commit's new content is stored;
+a commit refused there leaves that content unreferenced, and
+[garbage collection](history.md) removes it. Error messages name the path,
+line or total, and never include note content or secrets.
 
 ## Size limits
 
@@ -23,8 +27,17 @@ with `ErrTooLarge`.
 | Files in a collection | `Files` | 5,000 |
 | Directory depth of a file | `Depth` | 4 |
 
+The collection-wide limits only refuse commits that grow a collection past
+them: a commit that keeps or lowers the file count or the total size always
+goes through, so a collection over a lowered limit can still be cleaned up
+by deleting.
+
 Sessions also refuse files over `SessionSpec.MaxFileBytes` while scanning
 their folder. It defaults to the store's `NoteBytes`.
+
+A line merge has a work budget too (about 4 million diff steps, a few
+milliseconds): versions so different that merging them would take longer
+are kept as a [conflict sibling](merging.md) instead.
 
 ## Paths
 
@@ -34,7 +47,10 @@ A path must be:
   most 255 bytes;
 - free of backslashes, control characters, and Unicode combining or format
   characters. Without Unicode normalization in the standard library, these
-  are refused so that one name cannot be spelled two ways;
+  are refused to remove the most common way of spelling one name two ways.
+  This is not complete: singleton equivalents (U+212B ANGSTROM SIGN and
+  U+00C5), Hangul jamo and precomposed syllables, and names that differ only
+  in case on a case-insensitive session filesystem still pass;
 - not hidden: no segment may start with `.`;
 - not version-control data or harness configuration: `.git*`, `.claude`,
   `.codex`, `.agents`, `.mcp.json`;
@@ -57,16 +73,21 @@ do not belong in memory.
 
 ## Secrets
 
-Every change is scanned with the redact module's `Redactor.Text`. That
-covers its default token prefixes and patterns (API keys, private keys, ...)
-and any secret registered with `Redactor.Add`. Pass your own scanner with
-`WithRedactor`. What happens on a match is set with `WithSecretPolicy`:
+Every change's content and path, and the commit's `Meta` strings (`Key`,
+`Session`, `Author`, `Reason`), are scanned with the redact module's
+`Redactor.Text`. That covers its default token prefixes and patterns (API
+keys, private keys, ...) and any secret registered with `Redactor.Add`.
+Pass your own scanner with `WithRedactor`. What happens on a match is set
+with `WithSecretPolicy`:
 
-| Policy | Effect |
-| --- | --- |
-| `SecretReject` (default) | The commit fails with `ErrSecret`, naming the path and line, never the value |
-| `SecretMask` | The secret is replaced by the redactor's mask and the commit goes on |
-| `SecretAllow` | No scan |
+| Policy | Content and `Meta` | Paths |
+| --- | --- | --- |
+| `SecretReject` (default) | The commit fails with `ErrSecret`, naming the path and line (or the `Meta` field), never the value | refused |
+| `SecretMask` | The secret is replaced by the redactor's mask and the commit goes on | refused (a path cannot be masked) |
+| `SecretAllow` | No scan | no scan |
+
+A refused path is named by its position in the commit, never by the path
+itself.
 
 Treat blobs in an object store or database as being as sensitive as the
 transcripts the notes came from. Encrypt the bucket or database at rest.

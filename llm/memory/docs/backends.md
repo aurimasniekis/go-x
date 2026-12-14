@@ -14,7 +14,8 @@ type Blobs interface {
 }
 type BlobLister interface { // optional: garbage collection
     List(ctx context.Context, scope Scope) iter.Seq2[[32]byte, error]
-    Delete(ctx context.Context, scope Scope, sum [32]byte) error
+    Touch(ctx context.Context, scope Scope, sum [32]byte, at time.Time) error      // ErrNotFound when missing
+    Delete(ctx context.Context, scope Scope, sum [32]byte, before time.Time) (bool, error) // only if not touched since before
 }
 type Heads interface {
     Head(ctx context.Context, scope Scope) (string, error)
@@ -24,6 +25,13 @@ type Heads interface {
 
 Note content, snapshots and revisions are all blobs. Only changed files are
 new, so keeping history is cheap.
+
+`Touch` and `Delete` are the write barrier of
+[garbage collection](history.md): once `Touch(sum, at)` has returned nil,
+no `Delete(sum, before)` with `before <= at` may remove the object, and a
+`Touch` of an object a `Delete` removed returns `ErrNotFound` (the store
+then puts it again). The check and the removal in `Delete` must be atomic
+with respect to `Touch`.
 
 ## Shipped backends
 
@@ -36,16 +44,28 @@ new, so keeping history is cheap.
 
 **Dir** keeps `<root>/<scope>/.blobs/<aa>/<hash>` and `<root>/<scope>/.head`.
 It swaps heads under an exclusive file lock with an atomic rename, waiting
-while another process holds the lock. The root must be private (0700, owned
-by the user) and on a local filesystem, because network filesystems do not
-keep file locks.
+while another process holds the lock. Files and new directories are synced
+before a write returns. A touch sets the content file's modification time;
+`Delete` first renames the file to a tombstone (`<hash>.del`) that a racing
+touch (or read) can still use, then removes it only if its time is old.
+A crash in the middle of a write can leave a temporary file
+(`.<hash>.tmp-*`) next to the content; it is never read and can be removed
+while nothing writes. The root must be private (0700, owned by the user) and
+on a local filesystem, because network filesystems do not keep file locks.
 
 **objstore** blobs live under `<scope>/.blobs/<aa>/<hash>` and are checked on
-put and on read. Object stores have no compare-and-swap, so pair them with
-`Dir` heads on one host or `SQL` heads across hosts:
+put and on read. Object stores cannot set modification times, so a touch
+writes a small marker object, `<scope>/.touch/<aa>/<hash>`, holding the time;
+markers stay behind after their content is deleted. Object stores have no
+conditional delete either: `Delete` reads the content, deletes it, reads the
+marker again and puts the content back if a touch raced with it. A read in
+that short window can fail with `ErrNotFound` once. Object stores have no
+compare-and-swap, so pair them with `Dir` heads on one host or `SQL` heads
+across hosts:
 
 ```go
-st, err := memory.New(memory.NewObjstoreBlobs(s3store), sqlBackend)
+blobs, err := memory.NewObjstoreBlobs(s3store)
+st, err := memory.New(blobs, sqlBackend)
 ```
 
 **SQL** uses `database/sql` and ships no driver: open the `*sql.DB` with any
@@ -53,15 +73,20 @@ driver, then create the tables with `CreateTables`, or take the statements
 from `Schema`:
 
 ```sql
-CREATE TABLE IF NOT EXISTS memory_blobs (scope TEXT NOT NULL, sum TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY (scope, sum))
+CREATE TABLE IF NOT EXISTS memory_blobs (scope TEXT NOT NULL, sum TEXT NOT NULL, data BLOB NOT NULL, touched BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (scope, sum))
 CREATE TABLE IF NOT EXISTS memory_heads (scope TEXT NOT NULL PRIMARY KEY, rev TEXT NOT NULL)
 ```
 
 `Swap` is `UPDATE ... SET rev = new WHERE scope = ? AND rev = old`, or an
 `INSERT` that the primary key rejects when another writer was first.
+`Touch` and `Delete` are single conditional statements on the `touched`
+column (Unix nanoseconds).
 `WithSQLDialect` selects placeholders and column types: `DialectSQLite`
-(default, and the one the tests run), `DialectPostgres` and `DialectMySQL`.
-`WithSQLTablePrefix` renames the tables.
+(default, and the one the tests run), `DialectPostgres` and `DialectMySQL`
+(`VARCHAR(600)` ASCII keys: scopes can be `MaxScopeBytes`, 523 bytes, long).
+A custom dialect's text type must hold `MaxScopeBytes` bytes; a column that
+truncates would mix up collections. `WithSQLTablePrefix` renames the
+tables.
 
 ## Scopes in backends
 
@@ -86,5 +111,10 @@ func TestBackend(t *testing.T) {
 ```
 
 It checks content storage and isolation, the compare-and-swap under a race of
-goroutines, many sessions committing at once through a `Store`, idempotent
-commits and, when `BlobLister` is implemented, maintenance.
+goroutines, many sessions committing at once through a `Store` with the
+default retries, idempotent commits and, when `BlobLister` is implemented,
+touch and delete (also racing each other) and maintenance with a commit
+bringing content back in the middle of it. Set `Backend.Other` to a second
+view of the same storage (a second `Dir` on the root, a second connection
+pool) and the race cases spread their workers over both, so cross-process
+locking is exercised too.

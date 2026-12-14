@@ -6,6 +6,7 @@ import (
 	"iter"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/llm/memory"
 	"github.com/aurimasniekis/go-x/objstore"
@@ -30,8 +31,12 @@ func (o objDir) Get(ctx context.Context, s memory.Scope, h [32]byte) ([]byte, er
 	return o.ObjstoreBlobs.Get(ctx, s, h)
 }
 
-func (o objDir) Delete(ctx context.Context, s memory.Scope, h [32]byte) error {
-	return o.ObjstoreBlobs.Delete(ctx, s, h)
+func (o objDir) Delete(ctx context.Context, s memory.Scope, h [32]byte, before time.Time) (bool, error) {
+	return o.ObjstoreBlobs.Delete(ctx, s, h, before)
+}
+
+func (o objDir) Touch(ctx context.Context, s memory.Scope, h [32]byte, at time.Time) error {
+	return o.ObjstoreBlobs.Touch(ctx, s, h, at)
 }
 
 func (o objDir) List(ctx context.Context, s memory.Scope) iter.Seq2[[32]byte, error] {
@@ -48,7 +53,7 @@ func allBackends(t *testing.T) map[string]fullBackend {
 		"memory":   memory.NewMemory(),
 		"dir":      newDir(t),
 		"sql":      newSQL(t),
-		"objstore": objDir{memory.NewObjstoreBlobs(local), newDir(t)},
+		"objstore": objDir{newObjstoreBlobs(t, local), newDir(t)},
 	}
 }
 
@@ -70,8 +75,11 @@ func TestBackendErrors(t *testing.T) {
 				if _, err := b.Get(live, bad, sum); err == nil {
 					t.Errorf("Get(%q) succeeded", bad)
 				}
-				if err := b.Delete(live, bad, sum); err == nil {
+				if _, err := b.Delete(live, bad, sum, time.Now()); err == nil {
 					t.Errorf("Delete(%q) succeeded", bad)
+				}
+				if err := b.Touch(live, bad, sum, time.Now()); err == nil {
+					t.Errorf("Touch(%q) succeeded", bad)
 				}
 				for _, err := range b.List(live, bad) {
 					if err == nil {
@@ -95,8 +103,11 @@ func TestBackendErrors(t *testing.T) {
 			if _, err := b.Get(canceled, demo, sum); err == nil {
 				t.Error("Get on a canceled context succeeded")
 			}
-			if err := b.Delete(canceled, demo, sum); err == nil {
+			if _, err := b.Delete(canceled, demo, sum, time.Now()); err == nil {
 				t.Error("Delete on a canceled context succeeded")
+			}
+			if err := b.Touch(canceled, demo, sum, time.Now()); err == nil {
+				t.Error("Touch on a canceled context succeeded")
 			}
 			for _, err := range b.List(canceled, demo) {
 				if err == nil {
@@ -111,8 +122,8 @@ func TestBackendErrors(t *testing.T) {
 				t.Error("Swap on a canceled context succeeded")
 			}
 			// Deleting a missing sum is not an error; a stopped List stops.
-			if err := b.Delete(live, demo, sha([]byte("missing"))); err != nil {
-				t.Errorf("Delete missing: %v", err)
+			if ok, err := b.Delete(live, demo, sha([]byte("missing")), time.Now()); err != nil || ok {
+				t.Errorf("Delete missing = %v, %v", ok, err)
 			}
 			if err := b.Put(live, demo, sha([]byte("y")), []byte("y")); err != nil {
 				t.Fatal(err)

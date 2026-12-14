@@ -495,9 +495,21 @@ func (s *Session) removeFile(m *mountState, p string) error {
 	return nil
 }
 
+// checkoutTree is repo.Checkout followed by [checkTree].
+func (s *Session) checkoutTree(ctx context.Context, scope Scope, rev string, have []string) (*Tree, error) {
+	t, err := s.repo.Checkout(ctx, scope, rev, have)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the repository's error
+	}
+	if err := checkTree(t); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
 // checkout loads a mount's head into the folder or memory.
 func (s *Session) checkout(ctx context.Context, m *mountState) error {
-	t, err := s.repo.Checkout(ctx, m.scope, "", nil)
+	t, err := s.checkoutTree(ctx, m.scope, "", nil)
 	if err != nil {
 		return err
 	}
@@ -636,6 +648,71 @@ func (s *Session) scan(m *mountState) (map[string]scanned, error) {
 	return out, nil
 }
 
+// skippedFile returns the first file in a writable mount's folder that
+// scan skips (hidden files and harness configuration), or "".
+func (s *Session) skippedFile(m *mountState) (string, error) {
+	if s.root == nil || !m.Write {
+		return "", nil
+	}
+	sub, err := s.root.OpenRoot(m.Name)
+	if err != nil {
+		return "", fmt.Errorf("memory: %w", err)
+	}
+	defer func() { _ = sub.Close() }()
+	found := ""
+	err = fs.WalkDir(sub.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == "." || d.IsDir() || !(strings.HasPrefix(d.Name(), ".") || harnessPath(p) || hiddenDir(p)) {
+			return nil
+		}
+		if rec, ok := m.Files[p]; ok {
+			// Checked out from the collection (such as policy files).
+			if data, err := sub.ReadFile(p); err == nil && hexOf(hashOf(data)) == rec.Blob {
+				return nil
+			}
+		}
+		found = p
+		return fs.SkipAll
+	})
+	if err != nil {
+		return "", fmt.Errorf("memory: scan session folder: %w", err)
+	}
+	return found, nil
+}
+
+// hiddenDir reports whether a directory above p is hidden.
+func hiddenDir(p string) bool {
+	dir, _ := path.Split(p)
+	for seg := range strings.SplitSeq(strings.TrimSuffix(dir, "/"), "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
+}
+
+// checkTree validates a tree from the repository before the session
+// writes it: paths must be clean, relative, not hidden (except below
+// [PolicyDir]) and not harness configuration, and content must match its
+// hash. A remote repository cannot write outside the mount this way.
+func checkTree(t *Tree) error {
+	for i := range t.Files {
+		f := &t.Files[i]
+		if err := cleanRel(f.Path); err != nil {
+			return fmt.Errorf("%w: checkout path %q", ErrCorrupt, f.Path)
+		}
+		if harnessPath(f.Path) || (hiddenDir(f.Path) || strings.HasPrefix(path.Base(f.Path), ".")) && !strings.HasPrefix(f.Path, PolicyDir+"/") {
+			return fmt.Errorf("%w: checkout path %q", ErrCorrupt, f.Path)
+		}
+		if f.Data != nil && hexOf(hashOf(f.Data)) != f.Blob {
+			return fmt.Errorf("%w: checkout content of %q does not match its hash", ErrCorrupt, f.Path)
+		}
+	}
+	return nil
+}
+
 // changes compares a scan with the synchronized state.
 func changes(m *mountState, sc map[string]scanned) []Change {
 	var out []Change
@@ -739,7 +816,7 @@ func (s *Session) sync(ctx context.Context, m *mountState, rev string, sc map[st
 			have = append(have, hexOf(hashOf(d)))
 		}
 	}
-	t, err := s.repo.Checkout(ctx, m.scope, rev, have)
+	t, err := s.checkoutTree(ctx, m.scope, rev, have)
 	if err != nil {
 		return err
 	}
@@ -750,7 +827,7 @@ func (s *Session) sync(ctx context.Context, m *mountState, rev string, sc map[st
 		}
 	}
 	if s.root == nil {
-		return s.syncMemory(m, t, tree, sc)
+		return s.syncMemory(m, t, tree, sc, refresh)
 	}
 	paths := map[string]bool{}
 	for p := range tree {
@@ -835,7 +912,7 @@ func (s *Session) writeIndexFrom(ctx context.Context, m *mountState, t *Tree) er
 				if cur, err := s.root.ReadFile(path.Join(m.Name, IndexFile)); err == nil && hexOf(hashOf(cur)) == f.Blob {
 					return nil
 				}
-				full, err := s.repo.Checkout(ctx, m.scope, t.Revision, nil)
+				full, err := s.checkoutTree(ctx, m.scope, t.Revision, nil)
 				if err != nil {
 					return err
 				}
@@ -867,7 +944,7 @@ func (s *Session) treeData(ctx context.Context, m *mountState, t *Tree, tf TreeF
 			}
 		}
 	}
-	full, err := s.repo.Checkout(ctx, m.scope, t.Revision, nil)
+	full, err := s.checkoutTree(ctx, m.scope, t.Revision, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -898,8 +975,11 @@ func (s *Session) diskBlob(m *mountState, p string) (string, error) {
 	return hexOf(hashOf(data)), nil
 }
 
-func (s *Session) syncMemory(m *mountState, t *Tree, tree map[string]TreeFile, sc map[string]scanned) error {
-	old := m.data
+// syncMemory is sync for API-only sessions. After a commit, the overlay
+// was committed and is dropped; on Refresh it is kept, and each changed
+// path remembers the content it was made from as its merge base.
+func (s *Session) syncMemory(m *mountState, t *Tree, tree map[string]TreeFile, sc map[string]scanned, refresh bool) error {
+	old, oldFiles := m.data, m.Files
 	m.data = map[string][]byte{}
 	m.Files = map[string]fileRec{}
 	byBlob := map[string][]byte{}
@@ -917,7 +997,29 @@ func (s *Session) syncMemory(m *mountState, t *Tree, tree map[string]TreeFile, s
 		m.data[p] = data
 		m.Files[p] = fileRec{Blob: f.Blob}
 	}
-	m.overlay = nil
+	if !refresh {
+		m.overlay = nil
+		m.Base = t.Revision
+		return nil
+	}
+	for p, o := range m.overlay {
+		rec := m.Files[p]
+		if (o != nil && hexOf(hashOf(*o)) == rec.Blob) || (o == nil && rec.Blob == "") {
+			delete(m.overlay, p) // the head already has this change
+			continue
+		}
+		mb := oldFiles[p].MergeBase
+		if mb == "" {
+			mb = oldFiles[p].Blob
+		}
+		if mb == "" {
+			mb = Absent
+		}
+		if rec.Blob != mb && (rec.Blob != "" || mb != Absent) {
+			rec.MergeBase = mb
+			m.Files[p] = rec
+		}
+	}
 	m.Base = t.Revision
 	return nil
 }
@@ -925,7 +1027,10 @@ func (s *Session) syncMemory(m *mountState, t *Tree, tree map[string]TreeFile, s
 // Close commits what is left and ends the session. With a folder, the folder
 // and state file are removed only when everything was committed; otherwise
 // Close returns an error wrapping [ErrUncommitted] (or the commit's error)
-// and keeps both, so that re-opening the session resumes it.
+// and keeps both, so that re-opening the session resumes it. Files a commit
+// never takes (hidden files such as ".scratch.md", harness configuration)
+// also make Close fail with [ErrUncommitted] instead of being deleted with
+// the folder: remove them first, or remove the folder yourself.
 func (s *Session) Close(ctx context.Context) error {
 	if _, err := s.Commit(ctx, "close"); err != nil {
 		return err
@@ -943,6 +1048,13 @@ func (s *Session) Close(ctx context.Context) error {
 		}
 		if len(changes(m, sc)) > 0 {
 			return fmt.Errorf("%w: %s", ErrUncommitted, m.Scope)
+		}
+	}
+	for _, m := range s.st.Mounts {
+		if p, err := s.skippedFile(m); err != nil {
+			return err
+		} else if p != "" {
+			return fmt.Errorf("%w: %s: %q is not committed (hidden and harness files never are); remove it to close", ErrUncommitted, m.Scope, p)
 		}
 	}
 	_ = s.root.Close()

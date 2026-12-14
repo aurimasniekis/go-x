@@ -22,7 +22,16 @@ func (t inProcess) RoundTrip(r *http.Request) (*http.Response, error) {
 	return rec.Result(), nil
 }
 
-func allowAll(*http.Request, memory.Scope, bool) error { return nil }
+func allowAll(*http.Request, memory.Scope, remote.Access) error { return nil }
+
+func newHandler(tb testing.TB, repo memory.Repository, auth remote.Authorizer, opts ...remote.HandlerOption) http.Handler {
+	tb.Helper()
+	h, err := remote.NewHandler(repo, auth, opts...)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return h
+}
 
 func setup(tb testing.TB, auth remote.Authorizer, opts ...remote.HandlerOption) (*memory.Store, *remote.Client) {
 	tb.Helper()
@@ -31,7 +40,7 @@ func setup(tb testing.TB, auth remote.Authorizer, opts ...remote.HandlerOption) 
 	if err != nil {
 		tb.Fatal(err)
 	}
-	h := remote.NewHandler(st, auth, opts...)
+	h := newHandler(tb, st, auth, opts...)
 	c, err := remote.NewClient("http://memory.example/api", remote.WithHTTPClient(&http.Client{
 		Transport: inProcess{http.StripPrefix("/api", h)},
 	}))
@@ -87,11 +96,11 @@ func TestRemoteErrors(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	denied := errors.New("no")
-	auth := func(r *http.Request, sc memory.Scope, write bool) error {
+	auth := func(r *http.Request, sc memory.Scope, a remote.Access) error {
 		switch {
 		case r.Header.Get("Authorization") == "":
 			return apperr.ErrUnauthenticated
-		case write && sc.String() == "read/only":
+		case a >= remote.AccessWrite && sc.String() == "read/only", a == remote.AccessPolicy:
 			return denied
 		}
 		return nil
@@ -101,7 +110,7 @@ func TestRemoteErrors(t *testing.T) {
 	if !errors.Is(err, apperr.ErrUnauthenticated) {
 		t.Fatalf("no credentials: %v", err)
 	}
-	authed2, err := remote.NewClient("http://x.example", remote.WithHTTPClient(&http.Client{Transport: inProcess{remote.NewHandler(mustStore(t), auth, remote.WithMaxBodyBytes(1<<10))}}),
+	authed2, err := remote.NewClient("http://x.example", remote.WithHTTPClient(&http.Client{Transport: inProcess{newHandler(t, mustStore(t), auth, remote.WithMaxBodyBytes(1<<10))}}),
 		remote.WithRequestEditor(func(r *http.Request) error { r.Header.Set("Authorization", "Bearer test"); return nil }))
 	if err != nil {
 		t.Fatal(err)
@@ -110,16 +119,20 @@ func TestRemoteErrors(t *testing.T) {
 		name  string
 		scope string
 		ch    memory.Change
+		meta  memory.Meta
 		want  error
 	}{
-		{"forbidden", "read/only", memory.Change{Op: memory.OpPut, Path: "a.md", Data: []byte("x")}, apperr.ErrForbidden},
-		{"path", "demo", memory.Change{Op: memory.OpPut, Path: ".claude/x.md", Data: []byte("x")}, memory.ErrForbiddenPath},
-		{"too large", "demo", memory.Change{Op: memory.OpPut, Path: "a.md", Data: []byte(strings.Repeat("x", 2<<10))}, memory.ErrTooLarge},
-		{"invalid scope", "Bad", memory.Change{Op: memory.OpPut, Path: "a.md", Data: []byte("x")}, memory.ErrInvalidOption},
+		{"forbidden", "read/only", memory.Change{Op: memory.OpPut, Path: "a.md", Data: []byte("x")}, memory.Meta{}, apperr.ErrForbidden},
+		{"policy right", "demo", memory.Change{Op: memory.OpPut, Path: ".memory/policy.json", Data: []byte("{}")}, memory.Meta{Policy: true}, apperr.ErrForbidden},
+		{"path", "demo", memory.Change{Op: memory.OpPut, Path: ".claude/x.md", Data: []byte("x")}, memory.Meta{}, memory.ErrForbiddenPath},
+		{"too large", "demo", memory.Change{Op: memory.OpPut, Path: "a.md", Data: []byte(strings.Repeat("x", 2<<10))}, memory.Meta{}, memory.ErrTooLarge},
+		{"invalid scope", "Bad", memory.Change{Op: memory.OpPut, Path: "a.md", Data: []byte("x")}, memory.Meta{}, memory.ErrInvalidScope},
+		{"invalid content", "demo", memory.Change{Op: memory.OpPut, Path: "a.md", Data: []byte{0xff, 0xfe}}, memory.Meta{}, memory.ErrInvalidContent},
+		{"invalid option", "demo", memory.Change{Op: "rename", Path: "a.md"}, memory.Meta{}, memory.ErrInvalidOption},
 	}
 	for _, tt := range tests {
 		sc := memory.Scope(strings.Split(tt.scope, "/"))
-		_, err := authed2.Commit(ctx, sc, "", []memory.Change{tt.ch}, memory.Meta{})
+		_, err := authed2.Commit(ctx, sc, "", []memory.Change{tt.ch}, tt.meta)
 		if !errors.Is(err, tt.want) {
 			t.Errorf("%s: %v, want %v", tt.name, err, tt.want)
 		}
@@ -145,5 +158,105 @@ func TestNewClientValidates(t *testing.T) {
 		if _, err := remote.NewClient(u); !errors.Is(err, memory.ErrInvalidOption) {
 			t.Errorf("NewClient(%q) = %v", u, err)
 		}
+	}
+}
+
+// TestRemoteMeta checks that the policy right is asked for separately and
+// that WithMeta can stamp the author.
+func TestRemoteMeta(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var asked []remote.Access
+	var mu sync.Mutex
+	auth := func(_ *http.Request, _ memory.Scope, a remote.Access) error {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, a)
+		return nil
+	}
+	stamp := remote.WithMeta(func(r *http.Request, _ memory.Scope, m *memory.Meta) error {
+		m.Author = r.Header.Get("X-Caller")
+		return nil
+	})
+	st, _ := setup(t, auth)
+	c, err := remote.NewClient("http://x.example", remote.WithHTTPClient(&http.Client{Transport: inProcess{newHandler(t, st, auth, stamp)}}),
+		remote.WithRequestEditor(func(r *http.Request) error { r.Header.Set("X-Caller", "alice"); return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := memory.MustParseScope("demo")
+	res, err := c.Commit(ctx, sc, "", []memory.Change{{Op: memory.OpPut, Path: ".memory/policy.json", Data: []byte("{}")}},
+		memory.Meta{Policy: true, Author: "someone-else"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := st.Collection(sc).Revision(ctx, res.Revision)
+	if err != nil || rev.Author != "alice" {
+		t.Fatalf("author = %q, %v; want the stamped caller", rev.Author, err)
+	}
+	if len(asked) != 2 || asked[0] != remote.AccessWrite || asked[1] != remote.AccessPolicy {
+		t.Fatalf("access asked = %v, want [write policy]", asked)
+	}
+	if remote.AccessRead.String() != "read" || remote.Access(9).String() != "access(9)" {
+		t.Fatal("Access.String")
+	}
+	deny := remote.WithMeta(func(*http.Request, memory.Scope, *memory.Meta) error { return errors.New("no") })
+	c2, err := remote.NewClient("http://x.example", remote.WithHTTPClient(&http.Client{Transport: inProcess{newHandler(t, st, auth, deny)}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c2.Commit(ctx, sc, "", []memory.Change{{Op: memory.OpPut, Path: "a.md", Data: []byte("a")}}, memory.Meta{}); !errors.Is(err, apperr.ErrForbidden) {
+		t.Fatalf("denied by WithMeta: %v", err)
+	}
+}
+
+// TestClientHardening checks that redirects are not followed (credentials
+// would go to the new host) and that checkout content is verified.
+func TestClientHardening(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var leaked bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/checkout", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/elsewhere/checkout", http.StatusTemporaryRedirect) //nolint:gosec // test server
+	})
+	mux.HandleFunc("/elsewhere/", func(w http.ResponseWriter, r *http.Request) {
+		leaked = r.Header.Get("X-Api-Key") != ""
+	})
+	mux.HandleFunc("POST /bad/checkout", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"revision":"","files":[{"path":"a.md","blob":"` + strings.Repeat("0", 64) + `","size":1,"data":"eA=="}]}`))
+	})
+	hc := &http.Client{Transport: inProcess{mux}}
+	c, err := remote.NewClient("http://memory.example/api", remote.WithHTTPClient(hc),
+		remote.WithRequestEditor(func(r *http.Request) error { r.Header.Set("X-Api-Key", "k"); return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Checkout(ctx, memory.MustParseScope("demo"), "", nil); err == nil || leaked {
+		t.Fatalf("redirect: err %v, credentials sent to the new location: %v", err, leaked)
+	}
+	if hc.CheckRedirect != nil {
+		t.Fatal("NewClient changed the caller's http.Client")
+	}
+	bad, err := remote.NewClient("http://memory.example/bad", remote.WithHTTPClient(hc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bad.Checkout(ctx, memory.MustParseScope("demo"), "", nil); !errors.Is(err, memory.ErrCorrupt) {
+		t.Fatalf("content not matching its hash: %v, want ErrCorrupt", err)
+	}
+}
+
+func TestNewHandlerValidates(t *testing.T) {
+	t.Parallel()
+	if _, err := remote.NewHandler(nil, allowAll); !errors.Is(err, memory.ErrInvalidOption) {
+		t.Errorf("nil repository: %v", err)
+	}
+	if _, err := remote.NewHandler(mustStore(t), nil); !errors.Is(err, memory.ErrInvalidOption) {
+		t.Errorf("nil authorizer: %v", err)
+	}
+	if _, err := remote.NewHandler(mustStore(t), allowAll, remote.WithMaxBodyBytes(0)); !errors.Is(err, memory.ErrInvalidOption) {
+		t.Errorf("zero body limit: %v", err)
 	}
 }

@@ -8,6 +8,11 @@ import (
 // MaxScopeSegments is the largest number of segments in a [Scope].
 const MaxScopeSegments = 8
 
+// MaxScopeBytes is the longest scope string a backend is given: the longest
+// valid [Scope] (8 segments of 64 bytes and their separators) plus the
+// store's ".gc" bookkeeping segment.
+const MaxScopeBytes = MaxScopeSegments*64 + MaxScopeSegments - 1 + len("/.gc")
+
 // Scope addresses one collection: an ordered list of segments chosen by the
 // caller, such as {"project", "demo", "role", "planner"}. Each segment is 1 to
 // 64 bytes of lower-case ASCII letters, digits, '.', '_' and '-', starting

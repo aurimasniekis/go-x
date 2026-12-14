@@ -46,6 +46,73 @@ release-order - Release the sibling first
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-package)
 
+### Collection.Conflicts
+
+Two sessions changed the same lines: one version is kept as a conflict sibling for someone (or a later dream) to reconcile.
+
+```go
+ctx := context.Background()
+m := memory.NewMemory()
+store, _ := memory.New(m, m)
+scope := memory.MustParseScope("demo")
+base, _ := store.Commit(ctx, scope, "", []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship friday\n")}}, memory.Meta{})
+_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship monday\n")}}, memory.Meta{Session: "alice"})
+_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship tuesday\n")}}, memory.Meta{Session: "bob"})
+open, _ := store.Collection(scope).Conflicts(ctx)
+for _, n := range open {
+    fmt.Printf("%s conflicts with %s: %s", n.Path, n.Conflict, n.Body)
+}
+```
+
+Output:
+
+```text
+plan~bob.md conflicts with plan.md: ship tuesday
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Collection.Conflicts)
+
+### Collection.Diff
+
+What changed between two revisions.
+
+```go
+store, scope, revs := historyStore()
+diff, _ := store.Collection(scope).Diff(context.Background(), revs[0], revs[2])
+for _, d := range diff {
+    fmt.Println(d.Op, d.Path)
+}
+```
+
+Output:
+
+```text
+modify a.md
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Collection.Diff)
+
+### Collection.Log
+
+The history of one file, newest first.
+
+```go
+store, scope, _ := historyStore()
+log, _ := store.Collection(scope).Log(context.Background(), "a.md", 0)
+for _, rev := range log {
+    fmt.Println(rev.Reason, rev.Changes)
+}
+```
+
+Output:
+
+```text
+step 2 [{put a.md} {put b.md}]
+step 1 [{put a.md}]
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Collection.Log)
+
 ### Collection.Maintain
 
 Maintain keeps the newest revisions and collects what nothing references.
@@ -76,6 +143,32 @@ kept 2 squashed 3
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Collection.Maintain)
+
+### Collection.Revert
+
+Restore a file as it was at an older revision, as a new commit.
+
+```go
+ctx := context.Background()
+store, scope, revs := historyStore()
+c := store.Collection(scope)
+if _, err := c.Revert(ctx, revs[1], "b.md", memory.Meta{}); err != nil {
+    panic(err)
+}
+data, _ := c.ReadFile(ctx, "", "b.md")
+last, _ := c.Revision(ctx, "")
+fmt.Print(string(data))
+fmt.Println(strings.HasPrefix(last.Reason, "revert b.md to "))
+```
+
+Output:
+
+```text
+b
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Collection.Revert)
 
 ### NewDir
 
@@ -112,7 +205,8 @@ tmp, _ := os.MkdirTemp("", "memory-obj")
 defer func() { _ = os.RemoveAll(tmp) }()
 local, _ := objstore.NewLocal(filepath.Join(tmp, "objects"))
 heads, _ := memory.NewDir(filepath.Join(tmp, "heads"))
-store, _ := memory.New(memory.NewObjstoreBlobs(local), heads)
+blobs, _ := memory.NewObjstoreBlobs(local)
+store, _ := memory.New(blobs, heads)
 _, err := store.Commit(context.Background(), memory.MustParseScope("demo"), "", []memory.Change{
     {Op: memory.OpPut, Path: "a.md", Data: []byte("a\n")},
 }, memory.Meta{})
@@ -160,6 +254,36 @@ true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-NewSQL)
+
+### OpenSession
+
+OpenSession works against any Repository: a Store, or a remote client from package remote.
+
+```go
+ctx := context.Background()
+m := memory.NewMemory()
+store, _ := memory.New(m, m)
+var repo memory.Repository = store
+scope := memory.MustParseScope("agent/alice")
+s, err := memory.OpenSession(ctx, repo, memory.SessionSpec{ID: "run-1", Mounts: []memory.Mount{{Scope: scope, Write: true}}})
+if err != nil {
+    panic(err)
+}
+_ = s.Write(scope, &memory.Note{Path: "todo.md", Body: "write the report\n"})
+res, _ := s.Commit(ctx, "done for today")
+fmt.Println(len(res), "commit")
+n, _ := s.Read(scope, "todo.md")
+fmt.Print(n.Body)
+```
+
+Output:
+
+```text
+1 commit
+write the report
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-OpenSession)
 
 ### ParseNote
 
@@ -223,6 +347,35 @@ Never push to main.
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Render)
+
+### Store.Checkout
+
+Checkout returns a revision's files; content the caller already has (by hash) comes without data.
+
+```go
+ctx := context.Background()
+m := memory.NewMemory()
+store, _ := memory.New(m, m)
+scope := memory.MustParseScope("demo")
+_, _ = store.Commit(ctx, scope, "", []memory.Change{
+    {Op: memory.OpPut, Path: "a.md", Data: []byte("a\n")},
+    {Op: memory.OpPut, Path: "b.md", Data: []byte("b\n")},
+}, memory.Meta{})
+first, _ := store.Checkout(ctx, scope, "", nil)
+again, _ := store.Checkout(ctx, scope, "", []string{first.Files[0].Blob})
+for _, f := range again.Files {
+    fmt.Printf("%s %d bytes, data sent: %v\n", f.Path, f.Size, f.Data != nil)
+}
+```
+
+Output:
+
+```text
+a.md 2 bytes, data sent: false
+b.md 2 bytes, data sent: true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/llm/memory#example-Store.Checkout)
 
 ### Store.Commit
 
@@ -375,13 +528,25 @@ ctx := context.Background()
 m := memory.NewMemory()
 store, _ := memory.New(m, m)
 
-auth := func(r *http.Request, scope memory.Scope, write bool) error {
+auth := func(r *http.Request, scope memory.Scope, access remote.Access) error {
     if r.Header.Get("Authorization") != "Bearer agent-key" {
         return errors.New("unknown caller")
     }
+    if access == remote.AccessPolicy {
+        return errors.New("agents may not change policy files")
+    }
     return nil
 }
-handler := remote.NewHandler(store, auth)
+// The history records the authenticated caller, not what the client
+// claims.
+stampAuthor := remote.WithMeta(func(r *http.Request, scope memory.Scope, m *memory.Meta) error {
+    m.Author = "agent"
+    return nil
+})
+handler, err := remote.NewHandler(store, auth, stampAuthor)
+if err != nil {
+    panic(err)
+}
 
 client, err := remote.NewClient("https://memory.example/api",
     remote.WithHTTPClient(&http.Client{Transport: inProcess{http.StripPrefix("/api", handler)}}),

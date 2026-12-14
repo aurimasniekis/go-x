@@ -1,6 +1,28 @@
 // Package diff3 implements a line-based diff (Myers, linear space) and a
 // three-way merge of texts that derive from a common original.
+//
+// Myers' algorithm takes O((N+M)·D) steps for N and M lines with D
+// differences, which is quadratic for texts that share nothing. Every call
+// therefore takes a work budget; a diff that would need more steps gives up
+// with [ErrBudget], and a merge that gives up is reported as not clean.
 package diff3
+
+import (
+	"context"
+	"errors"
+)
+
+// DefaultBudget is a work budget of about 4 million diff steps, a few
+// milliseconds of CPU: enough for any pair of texts with a few thousand
+// differing lines, however long they are.
+const DefaultBudget = 1 << 22
+
+// ErrBudget is returned by [Match] when the diff needs more steps than its
+// budget.
+var ErrBudget = errors.New("diff3: work budget exceeded")
+
+// checkEvery is how many steps pass between context checks.
+const checkEvery = 1 << 14
 
 // Lines splits s into lines, each keeping its trailing newline; the last line
 // may lack one. An empty string has no lines.
@@ -21,17 +43,22 @@ func Lines(s string) []string {
 
 // Merge merges a and b, which both derive from o, line by line. Changes made on
 // only one side are taken; identical changes on both sides are taken once. When
-// both sides changed the same region differently, the merge is not clean: Merge
-// returns ("", false).
-func Merge(o, a, b string) (string, bool) {
+// both sides changed the same region differently, or when either diff needs
+// more than budget steps (budget <= 0 means [DefaultBudget]), the merge is not
+// clean: Merge returns ("", false, nil). It returns ctx's error when ctx ends
+// first.
+func Merge(ctx context.Context, o, a, b string, budget int) (string, bool, error) {
 	if a == b {
-		return a, true
+		return a, true, nil
 	}
 	if a == o {
-		return b, true
+		return b, true, nil
 	}
 	if b == o {
-		return a, true
+		return a, true, nil
+	}
+	if budget <= 0 {
+		budget = DefaultBudget
 	}
 	ol, al, bl := Lines(o), Lines(a), Lines(b)
 	ids := map[string]int{}
@@ -48,8 +75,23 @@ func Merge(o, a, b string) (string, bool) {
 		return out
 	}
 	oi, ai, bi := intern(ol), intern(al), intern(bl)
-	ma := Match(oi, ai)
-	mb := Match(oi, bi)
+	ma, err := Match(ctx, oi, ai, budget)
+	if err == nil {
+		var mb []int
+		mb, err = Match(ctx, oi, bi, budget)
+		if err == nil {
+			out, ok := zip(ol, al, bl, ma, mb)
+			return out, ok, nil
+		}
+	}
+	if errors.Is(err, ErrBudget) {
+		return "", false, nil
+	}
+	return "", false, err
+}
+
+// zip walks the original and both matchings, taking one-sided changes.
+func zip(ol, al, bl []string, ma, mb []int) (string, bool) {
 
 	var out []byte
 	i, x, y := 0, 0, 0
@@ -107,15 +149,26 @@ func equal(a, b []string) bool {
 
 // Match returns, for every element of a, the index of the element of b it is
 // paired with in a longest common subsequence, or -1. The pairs are strictly
-// increasing in both sequences.
-func Match(a, b []int) []int {
+// increasing in both sequences. It returns [ErrBudget] when the diff needs
+// more than budget steps (budget <= 0 means [DefaultBudget]) and ctx's error
+// when ctx ends first.
+func Match(ctx context.Context, a, b []int, budget int) ([]int, error) {
+	if budget <= 0 {
+		budget = DefaultBudget
+	}
 	m := make([]int, len(a))
 	for i := range m {
 		m[i] = -1
 	}
-	d := differ{a: a, b: b, m: m}
+	d := differ{a: a, b: b, m: m, ctx: ctx, left: budget, next: checkEvery}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	d.compare(0, len(a), 0, len(b))
-	return m
+	if d.err != nil {
+		return nil, d.err
+	}
+	return m, nil
 }
 
 type differ struct {
@@ -123,9 +176,36 @@ type differ struct {
 	m    []int
 	vf   []int
 	vb   []int
+
+	ctx  context.Context //nolint:containedctx // one call's state
+	left int             // steps left in the budget
+	next int             // steps until the next context check
+	err  error
+}
+
+// spend charges n steps; it reports false once the budget is gone or the
+// context has ended.
+func (d *differ) spend(n int) bool {
+	d.left -= n
+	if d.left < 0 {
+		d.err = ErrBudget
+		return false
+	}
+	d.next -= n
+	if d.next <= 0 {
+		d.next = checkEvery
+		if err := d.ctx.Err(); err != nil {
+			d.err = err
+			return false
+		}
+	}
+	return true
 }
 
 func (d *differ) compare(aLo, aHi, bLo, bHi int) {
+	if d.err != nil {
+		return
+	}
 	for aLo < aHi && bLo < bHi && d.a[aLo] == d.b[bLo] {
 		d.m[aLo] = bLo
 		aLo++
@@ -140,6 +220,9 @@ func (d *differ) compare(aLo, aHi, bLo, bHi int) {
 		return
 	}
 	x0, y0, x1, y1, ok := d.middle(aLo, aHi, bLo, bHi)
+	if d.err != nil {
+		return
+	}
 	if !ok || (x0 == aLo && y0 == bLo && x1 == aHi && y1 == bHi) {
 		return // no progress possible: treat the region as different
 	}
@@ -162,6 +245,9 @@ func (d *differ) middle(aLo, aHi, bLo, bHi int) (x0, y0, x1, y1 int, ok bool) {
 		d.vf = make([]int, size)
 		d.vb = make([]int, size)
 	}
+	if !d.spend(size) {
+		return 0, 0, 0, 0, false
+	}
 	vf, vb := d.vf[:size], d.vb[:size]
 	off := maxD + 1
 	for i := range vf {
@@ -182,6 +268,9 @@ func (d *differ) middle(aLo, aHi, bLo, bHi int) (x0, y0, x1, y1 int, ok bool) {
 				x++
 				y++
 			}
+			if !d.spend(1 + x - sx) {
+				return 0, 0, 0, 0, false
+			}
 			vf[off+k] = x
 			kb := delta - k
 			if odd && kb >= -(dd-1) && kb <= dd-1 && vf[off+k]+vb[off+kb] >= n {
@@ -200,6 +289,9 @@ func (d *differ) middle(aLo, aHi, bLo, bHi int) (x0, y0, x1, y1 int, ok bool) {
 			for x < n && y < m && d.a[aHi-1-x] == d.b[bHi-1-y] {
 				x++
 				y++
+			}
+			if !d.spend(1 + x - sx) {
+				return 0, 0, 0, 0, false
 			}
 			vb[off+k] = x
 			kf := delta - k

@@ -42,10 +42,15 @@ sets keeps it:
 
 The head is always kept. The oldest kept revision becomes the new root, and
 the kept revisions are rewritten onto it. Their hashes change, but their
-snapshots do not. A commit racing with maintenance makes `Maintain` retry.
+snapshots do not. A commit racing with maintenance makes `Maintain` retry
+(after the store's retries it fails with `ErrHeadMoved`).
+
 A session whose base revision was dropped keeps working: its next commit
-merges against an empty base, which can only produce siblings, never lose
-data.
+merges against an empty base and reports that in `Result.Notes`. Its
+content is never lost (an edit that cannot be merged becomes a sibling),
+but its deletes of files that still exist are dropped: against an empty
+base, a delete looks like "never had the file", so the file stays. Pick a
+retention that outlives your longest session.
 
 ## Garbage collection
 
@@ -55,13 +60,22 @@ phases:
 
 1. it records what is unreferenced now (stored in the collection);
 2. a later `Maintain`, at least `Retention.Grace` after the first
-   (default 7 days), deletes what was unreferenced both times.
+   (default 7 days), deletes what was unreferenced both times **and** has
+   not been touched within the last `Grace`.
 
-This protects commits in flight, whose new objects are not referenced yet.
-A commit also re-writes any object of its own that disappeared before its
-head swap. Still, run `Maintain` when the collection is quiet if you can. A
-negative `Grace` deletes at once, which is only safe when nothing commits to
-the collection.
+The touch is a write barrier. Content is addressed by its hash, so a commit
+can bring back content that was garbage a moment ago: a note re-created
+with the same bytes, a `Revert`, an empty file. Before a commit moves the
+head, it touches every object it wrote (`BlobLister.Touch`, with the
+store's clock), and `BlobLister.Delete` removes an object only when it was
+not touched since `Maintain`'s cutoff, atomically with respect to the
+touch. So an object that comes back into use while `Maintain` is deleting
+is kept, whichever of the two gets there first. This holds as long as each
+commit and each `Maintain` run finishes within `Grace`, and the clocks of
+the processes sharing a backend agree to well within it.
+
+A negative `Grace` deletes unreferenced objects at once, touched or not,
+which is only safe when nothing commits to the collection.
 
 `MaintainReport` says how many revisions were kept and squashed, how many
 objects were deleted and how many are pending.

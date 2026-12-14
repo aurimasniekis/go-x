@@ -1,13 +1,109 @@
 package diff3_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/llm/memory/internal/diff3"
 )
+
+func merge(tb testing.TB, o, a, b string) (string, bool) {
+	tb.Helper()
+	out, ok, err := diff3.Merge(tb.Context(), o, a, b, 0)
+	if err != nil {
+		tb.Fatalf("Merge: %v", err)
+	}
+	return out, ok
+}
+
+func match(tb testing.TB, a, b []int) []int {
+	tb.Helper()
+	m, err := diff3.Match(tb.Context(), a, b, 0)
+	if err != nil {
+		tb.Fatalf("Match: %v", err)
+	}
+	return m
+}
+
+// distinct returns n lines no other call with a different tag shares.
+func distinct(tag string, n int) string {
+	var sb strings.Builder
+	for i := range n {
+		fmt.Fprintf(&sb, "%s line %d\n", tag, i)
+	}
+	return sb.String()
+}
+
+// TestMergeBudget is the worst case: three versions that share no line
+// make Myers' diff quadratic. The budget turns it into a quick "not clean"
+// instead of seconds or minutes of CPU.
+func TestMergeBudget(t *testing.T) {
+	t.Parallel()
+	o, a, b := distinct("o", 40000), distinct("a", 40000), distinct("b", 40000)
+	start := time.Now()
+	out, ok, err := diff3.Merge(t.Context(), o, a, b, 0)
+	if err != nil || ok || out != "" {
+		t.Fatalf("Merge = %d bytes, %v, %v; want not clean", len(out), ok, err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("Merge took %v; the work budget does not bound it", d)
+	}
+	ai := make([]int, 40000)
+	bi := make([]int, 40000)
+	for i := range ai {
+		ai[i], bi[i] = i, -i-1
+	}
+	if _, err := diff3.Match(t.Context(), ai, bi, 1000); !errors.Is(err, diff3.ErrBudget) {
+		t.Fatalf("Match over budget: %v, want ErrBudget", err)
+	}
+}
+
+func TestMergeCanceled(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := diff3.Merge(ctx, "a\nb\n", "a\nB\n", "A\nb\n", 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Merge with a canceled context: %v", err)
+	}
+	// A canceled context is noticed inside a long diff too.
+	ctx, cancel = context.WithCancel(t.Context())
+	cancel()
+	ai, bi := make([]int, 5000), make([]int, 5000)
+	for i := range ai {
+		ai[i], bi[i] = i, -i-1
+	}
+	if _, err := diff3.Match(ctx, ai, bi, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Match with a canceled context: %v", err)
+	}
+}
+
+// TestMergeLargeNoteWithinBudget makes sure the budget does not refuse
+// ordinary merges of a note at the default 1 MiB limit: many scattered,
+// disjoint edits on both sides still merge cleanly.
+func TestMergeLargeNoteWithinBudget(t *testing.T) {
+	t.Parallel()
+	const n = 120000
+	base := make([]string, n)
+	for i := range base {
+		base[i] = fmt.Sprintf("%d\n", i)
+	}
+	a, b := slices.Clone(base), slices.Clone(base)
+	for i := 0; i < n; i += n / 200 {
+		a[i] = "A\n"
+		b[i+n/400] = "B\n"
+	}
+	o := strings.Join(base, "")
+	got, ok := merge(t, o, strings.Join(a, ""), strings.Join(b, ""))
+	if !ok || strings.Count(got, "A\n") != 200 || strings.Count(got, "B\n") != 200 {
+		t.Fatalf("large merge: clean %v, %d A, %d B", ok, strings.Count(got, "A\n"), strings.Count(got, "B\n"))
+	}
+}
 
 func TestMerge(t *testing.T) {
 	t.Parallel()
@@ -34,7 +130,7 @@ func TestMerge(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, clean := diff3.Merge(tt.o, tt.a, tt.b)
+			got, clean := merge(t, tt.o, tt.a, tt.b)
 			if clean != tt.clean || got != tt.want {
 				t.Fatalf("Merge = %q, %v; want %q, %v", got, clean, tt.want, tt.clean)
 			}
@@ -48,7 +144,7 @@ func TestMatchIsCommonSubsequence(t *testing.T) {
 	for range 500 {
 		a := randSeq(r, r.IntN(40))
 		b := randSeq(r, r.IntN(40))
-		m := diff3.Match(a, b)
+		m := match(t, a, b)
 		last := -1
 		n := 0
 		for i, j := range m {
@@ -105,14 +201,14 @@ func TestMergeProperties(t *testing.T) {
 		o := strings.Join(base, "")
 		a := edit(r, base, 0, len(base)/2-1, "A")
 		b := edit(r, base, len(base)/2+1, len(base), "B")
-		if got, ok := diff3.Merge(o, a, o); !ok || got != a {
+		if got, ok := merge(t, o, a, o); !ok || got != a {
 			t.Fatalf("unchanged b: %q", got)
 		}
-		if got, ok := diff3.Merge(o, o, b); !ok || got != b {
+		if got, ok := merge(t, o, o, b); !ok || got != b {
 			t.Fatalf("unchanged a: %q", got)
 		}
-		ab, ok1 := diff3.Merge(o, a, b)
-		ba, ok2 := diff3.Merge(o, b, a)
+		ab, ok1 := merge(t, o, a, b)
+		ba, ok2 := merge(t, o, b, a)
 		if !ok1 || !ok2 || ab != ba {
 			t.Fatalf("disjoint edits: %v %v\n%q\n%q", ok1, ok2, ab, ba)
 		}
@@ -144,7 +240,7 @@ func FuzzMerge(f *testing.F) {
 	f.Add("a\nb\nc\n", "a\nB\nc\n", "a\nb\nC\n")
 	f.Add("", "x", "y")
 	f.Fuzz(func(t *testing.T, o, a, b string) {
-		got, clean := diff3.Merge(o, a, b)
+		got, clean := merge(t, o, a, b)
 		if !clean {
 			return
 		}
@@ -154,7 +250,7 @@ func FuzzMerge(f *testing.F) {
 		if b == o && got != a {
 			t.Fatalf("unchanged b: got %q want %q", got, a)
 		}
-		ba, ok := diff3.Merge(o, b, a)
+		ba, ok := merge(t, o, b, a)
 		if !ok || ba != got {
 			t.Fatalf("not symmetric: %q vs %q (%v)", got, ba, ok)
 		}
@@ -172,7 +268,7 @@ func BenchmarkMerge(b *testing.B) {
 	a := "head\n" + o
 	c := o + "tail\n"
 	for b.Loop() {
-		if _, ok := diff3.Merge(o, a, c); !ok {
+		if _, ok := merge(b, o, a, c); !ok {
 			b.Fatal("conflict")
 		}
 	}

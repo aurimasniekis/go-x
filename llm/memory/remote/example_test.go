@@ -18,13 +18,25 @@ func Example() {
 	m := memory.NewMemory()
 	store, _ := memory.New(m, m)
 
-	auth := func(r *http.Request, scope memory.Scope, write bool) error {
+	auth := func(r *http.Request, scope memory.Scope, access remote.Access) error {
 		if r.Header.Get("Authorization") != "Bearer agent-key" {
 			return errors.New("unknown caller")
 		}
+		if access == remote.AccessPolicy {
+			return errors.New("agents may not change policy files")
+		}
 		return nil
 	}
-	handler := remote.NewHandler(store, auth)
+	// The history records the authenticated caller, not what the client
+	// claims.
+	stampAuthor := remote.WithMeta(func(r *http.Request, scope memory.Scope, m *memory.Meta) error {
+		m.Author = "agent"
+		return nil
+	})
+	handler, err := remote.NewHandler(store, auth, stampAuthor)
+	if err != nil {
+		panic(err)
+	}
 
 	client, err := remote.NewClient("https://memory.example/api",
 		remote.WithHTTPClient(&http.Client{Transport: inProcess{http.StripPrefix("/api", handler)}}),

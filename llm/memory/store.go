@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"path"
 	"slices"
 	"strings"
@@ -96,7 +97,7 @@ const (
 
 // DefaultRetries is the default number of times a commit merges again after
 // losing the compare-and-swap race.
-const DefaultRetries = 8
+const DefaultRetries = 16
 
 // Store is a memory store over a [Blobs] and a [Heads] backend: any number of
 // collections, each with one linear history. Create it with [New].
@@ -242,8 +243,18 @@ type prepared struct {
 	base string
 }
 
-// prepare validates changes and scans them for secrets.
-func (s *Store) prepare(changes []Change, m Meta) ([]prepared, *Result, error) {
+// prepare validates changes and scans them and the commit's metadata for
+// secrets; with [SecretMask] the returned Meta is masked.
+func (s *Store) prepare(changes []Change, m Meta) ([]prepared, *Result, Meta, error) {
+	m, err := s.scanMeta(m)
+	if err != nil {
+		return nil, nil, m, err
+	}
+	out, res, err := s.prepareChanges(changes, m)
+	return out, res, m, err
+}
+
+func (s *Store) prepareChanges(changes []Change, m Meta) ([]prepared, *Result, error) {
 	res := &Result{}
 	seen := map[string]bool{}
 	var out []prepared
@@ -260,6 +271,9 @@ func (s *Store) prepare(changes []Change, m Meta) ([]prepared, *Result, error) {
 			continue
 		}
 		if err := s.checkPath(c.Path, m.Policy); err != nil {
+			return nil, nil, err
+		}
+		if err := s.scanPath(i, c.Path); err != nil {
 			return nil, nil, err
 		}
 		if c.Base != "" && c.Base != Absent {
@@ -294,6 +308,37 @@ func (s *Store) prepare(changes []Change, m Meta) ([]prepared, *Result, error) {
 		return nil, nil, fmt.Errorf("%w: commit writes %d bytes, limit %d", ErrTooLarge, total, s.limits.CommitBytes)
 	}
 	return out, res, nil
+}
+
+// scanPath refuses a path the secret scan flags, under every policy but
+// [SecretAllow]: a path cannot be masked. The error names the change by
+// index, never the path.
+func (s *Store) scanPath(i int, p string) error {
+	if s.secrets == SecretAllow || s.red.Text(p) == p {
+		return nil
+	}
+	return fmt.Errorf("%w: the path of change %d", ErrSecret, i)
+}
+
+// scanMeta applies the secret policy to the commit's metadata strings.
+func (s *Store) scanMeta(m Meta) (Meta, error) {
+	if s.secrets == SecretAllow {
+		return m, nil
+	}
+	for _, f := range []struct {
+		name string
+		v    *string
+	}{{"Key", &m.Key}, {"Session", &m.Session}, {"Author", &m.Author}, {"Reason", &m.Reason}} {
+		masked := s.red.Text(*f.v)
+		if masked == *f.v {
+			continue
+		}
+		if s.secrets == SecretReject {
+			return m, fmt.Errorf("%w: commit metadata field %s", ErrSecret, f.name)
+		}
+		*f.v = masked
+	}
+	return m, nil
 }
 
 // scan applies the secret policy to data.
@@ -337,12 +382,22 @@ func (s *Store) scan(p string, data []byte) ([]byte, error) {
 //     [Meta.Policy];
 //   - new paths may not use the conflict sibling form "stem~name.ext";
 //   - content is UTF-8 text without NUL bytes, within the [Limits], and
-//     passes the secret scan ([WithSecretPolicy]);
+//     passes the secret scan ([WithSecretPolicy]), as do the paths and the
+//     Meta strings (a flagged path is refused even under [SecretMask]);
 //   - changes to [IndexFile] are ignored and reported in Result.Notes.
 //
+// The collection-wide limits ([Limits.Files], [Limits.CollectionBytes]) only
+// refuse commits that grow a collection that is over them, so deletions
+// always go through.
+//
+// Losing the race to another commit makes Commit wait a random time (up to
+// 2ms after the first loss, doubling up to 512ms) and merge again, at most
+// [WithRetries] times.
+//
 // Errors wrap [ErrInvalidScope], [ErrForbiddenPath], [ErrInvalidContent],
-// [ErrTooLarge], [ErrSecret], [ErrInvalidOption] or [ErrBusy], or come from
-// the backend. A commit that changes nothing returns the current head.
+// [ErrTooLarge], [ErrSecret], [ErrInvalidOption] or [ErrBusy], are ctx's
+// error, or come from the backend. A commit that changes nothing returns the
+// current head.
 func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []Change, m Meta) (*Result, error) {
 	if err := scope.Validate(); err != nil {
 		return nil, err
@@ -352,7 +407,7 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 			return nil, fmt.Errorf("%w: base revision %q", ErrNotFound, base)
 		}
 	}
-	prep, res, err := s.prepare(changes, m)
+	prep, res, m, err := s.prepare(changes, m)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +421,7 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 	}
 	for i := range prep {
 		if prep[i].op == OpPut {
-			if err := s.blobs.Put(ctx, scope, prep[i].sum, prep[i].data); err != nil {
+			if err := s.put(ctx, scope, prep[i].sum, prep[i].data); err != nil {
 				return nil, fmt.Errorf("memory: write blob: %w", err)
 			}
 		}
@@ -378,8 +433,14 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 	} else if err != nil {
 		return nil, err
 	}
+	memo := map[string]memoEntry{}
 	for attempt := 0; attempt <= s.retries; attempt++ {
-		r, err := s.tryCommit(ctx, scope, base, baseFiles, prep, m, res)
+		if attempt > 0 {
+			if err := sleepCtx(ctx, retryDelay(attempt)); err != nil {
+				return nil, err
+			}
+		}
+		r, err := s.tryCommit(ctx, scope, base, baseFiles, prep, m, res, memo)
 		if errors.Is(err, ErrHeadMoved) {
 			if s.log != nil {
 				s.log.DebugContext(ctx, "memory: head moved, merging again", "scope", scope.String(), "attempt", attempt+1)
@@ -394,7 +455,45 @@ func (s *Store) Commit(ctx context.Context, scope Scope, base string, changes []
 	return nil, fmt.Errorf("%w: %s after %d attempts", ErrBusy, scope, s.retries+1)
 }
 
-func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFiles map[string]File, prep []prepared, m Meta, pre *Result) (*Result, error) {
+// retryDelay is the wait before retry attempt n (1-based): a random time up
+// to a window that doubles from 2ms to 512ms ("full jitter").
+func retryDelay(n int) time.Duration {
+	window := int64(2*time.Millisecond) << min(n-1, 8)
+	return time.Duration(rand.Int64N(window) + 1) //nolint:gosec // G404: jitter, not security
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("memory: %w", ctx.Err())
+	case <-t.C:
+		return nil
+	}
+}
+
+// put stores an object and, on a backend that can delete, touches it: the
+// write barrier that keeps a concurrent [Collection.Maintain] from deleting
+// it before the head references it (see [BlobLister]). A Touch that finds
+// the object gone puts it again.
+func (s *Store) put(ctx context.Context, scope Scope, sm sum, data []byte) error {
+	for range 4 {
+		if err := s.blobs.Put(ctx, scope, sm, data); err != nil {
+			return err //nolint:wrapcheck // callers wrap
+		}
+		if s.lister == nil {
+			return nil
+		}
+		err := s.lister.Touch(ctx, scope, sm, s.now())
+		if !errors.Is(err, ErrNotFound) {
+			return err //nolint:wrapcheck // callers wrap
+		}
+	}
+	return fmt.Errorf("%w: blob %s keeps disappearing", ErrBusy, hexOf(sm))
+}
+
+func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFiles map[string]File, prep []prepared, m Meta, pre *Result, memo map[string]memoEntry) (*Result, error) {
 	head, err := s.heads.Head(ctx, scope)
 	if err != nil {
 		return nil, fmt.Errorf("memory: read head: %w", err)
@@ -420,7 +519,7 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 	if err != nil {
 		return nil, err
 	}
-	mr, err := s.merge(ctx, scope, baseFiles, headFiles, prep, m)
+	mr, err := s.merge(ctx, scope, baseFiles, headFiles, prep, m, memo)
 	if err != nil {
 		return nil, err
 	}
@@ -430,14 +529,19 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 		}
 	}
 	files := slices.SortedFunc(maps.Values(mr.files), func(a, b File) int { return strings.Compare(a.Path, b.Path) })
-	var total int64
+	var total, headTotal int64
 	for _, f := range files {
 		total += f.Size
 	}
-	if len(files) > s.limits.Files && s.limits.Files >= 0 {
+	for _, f := range headFiles {
+		headTotal += f.Size
+	}
+	// Only growth is refused, so that a collection over a (lowered) limit
+	// can still be cleaned up.
+	if len(files) > s.limits.Files && s.limits.Files >= 0 && len(files) > len(headFiles) {
 		return nil, fmt.Errorf("%w: collection would have %d files, limit %d", ErrTooLarge, len(files), s.limits.Files)
 	}
-	if total > s.limits.CollectionBytes && s.limits.CollectionBytes >= 0 {
+	if total > s.limits.CollectionBytes && s.limits.CollectionBytes >= 0 && total > headTotal {
 		return nil, fmt.Errorf("%w: collection would be %d bytes, limit %d", ErrTooLarge, total, s.limits.CollectionBytes)
 	}
 	res := &Result{
@@ -452,11 +556,11 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 		return res, nil
 	}
 	for sm, data := range mr.blobs {
-		if err := s.blobs.Put(ctx, scope, sm, data); err != nil {
+		if err := s.put(ctx, scope, sm, data); err != nil {
 			return nil, fmt.Errorf("memory: write blob: %w", err)
 		}
 	}
-	if err := s.blobs.Put(ctx, scope, snapSum, snap); err != nil {
+	if err := s.put(ctx, scope, snapSum, snap); err != nil {
 		return nil, fmt.Errorf("memory: write snapshot: %w", err)
 	}
 	rev := &Revision{
@@ -470,7 +574,7 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 	}
 	data := encodeRevision(rev)
 	revSum := hashOf(data)
-	if err := s.blobs.Put(ctx, scope, revSum, data); err != nil {
+	if err := s.put(ctx, scope, revSum, data); err != nil {
 		return nil, fmt.Errorf("memory: write revision: %w", err)
 	}
 	rev.Hash = hexOf(revSum)
@@ -481,49 +585,11 @@ func (s *Store) tryCommit(ctx context.Context, scope Scope, base string, baseFil
 		return nil, fmt.Errorf("memory: swap head: %w", err)
 	}
 	s.cachePut(scope, "r:"+rev.Hash, rev)
-	if err := s.verifyAfterSwap(ctx, scope, prep, mr, snapSum, snap, revSum, data); err != nil {
-		return nil, err
-	}
 	res.Revision = rev.Hash
 	if s.observe != nil {
 		s.observe(slices.Clone(scope), res)
 	}
 	return res, nil
-}
-
-// verifyAfterSwap re-writes any object a concurrent garbage collection
-// removed between the write and the head swap. It only runs for backends
-// that can delete.
-func (s *Store) verifyAfterSwap(ctx context.Context, scope Scope, prep []prepared, mr *mergeResult, snapSum sum, snap []byte, revSum sum, rev []byte) error {
-	if s.lister == nil {
-		return nil
-	}
-	check := func(sm sum, data []byte) error {
-		if _, err := s.blobs.Get(ctx, scope, sm); errors.Is(err, ErrNotFound) {
-			if err := s.blobs.Put(ctx, scope, sm, data); err != nil {
-				return fmt.Errorf("memory: restore blob: %w", err)
-			}
-		}
-		return nil
-	}
-	for i := range prep {
-		if prep[i].op == OpPut {
-			if _, ok := mr.used[prep[i].sum]; ok {
-				if err := check(prep[i].sum, prep[i].data); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	for sm, data := range mr.blobs {
-		if err := check(sm, data); err != nil {
-			return err
-		}
-	}
-	if err := check(snapSum, snap); err != nil {
-		return err
-	}
-	return check(revSum, rev)
 }
 
 func diffFiles(old, cur map[string]File) []ChangeRecord {

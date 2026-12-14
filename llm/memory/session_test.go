@@ -146,6 +146,21 @@ func TestSessionFolder(t *testing.T) {
 	if err := s.Delete(role, "z.md"); err != nil {
 		t.Fatal(err)
 	}
+	// Harness and hidden files are never committed: Close refuses to
+	// delete them with the folder.
+	if err := s.Close(ctx); !errors.Is(err, memory.ErrUncommitted) || !strings.Contains(err.Error(), "settings.json") {
+		t.Fatalf("Close with a harness file: %v, want ErrUncommitted", err)
+	}
+	if err := os.RemoveAll(filepath.Join(rdir, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(rdir, ".scratch.md"), "agent scratch\n")
+	if err := s.Close(ctx); !errors.Is(err, memory.ErrUncommitted) || !strings.Contains(err.Error(), ".scratch.md") {
+		t.Fatalf("Close with a hidden file: %v, want ErrUncommitted", err)
+	}
+	if err := os.Remove(filepath.Join(rdir, ".scratch.md")); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Close(ctx); err != nil {
 		t.Fatal(err)
 	}

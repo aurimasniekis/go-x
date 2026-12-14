@@ -217,7 +217,8 @@ func ExampleNewObjstoreBlobs() {
 	defer func() { _ = os.RemoveAll(tmp) }()
 	local, _ := objstore.NewLocal(filepath.Join(tmp, "objects"))
 	heads, _ := memory.NewDir(filepath.Join(tmp, "heads"))
-	store, _ := memory.New(memory.NewObjstoreBlobs(local), heads)
+	blobs, _ := memory.NewObjstoreBlobs(local)
+	store, _ := memory.New(blobs, heads)
 	_, err := store.Commit(context.Background(), memory.MustParseScope("demo"), "", []memory.Change{
 		{Op: memory.OpPut, Path: "a.md", Data: []byte("a\n")},
 	}, memory.Meta{})

@@ -60,7 +60,8 @@
 // [Collection.Read]), restores files ([Collection.Revert]) and lists open
 // conflict siblings ([Collection.Conflicts]). [Collection.Maintain] applies a
 // [Retention] (by age, by revision count, both, or none) and garbage-collects
-// unreferenced content after a grace period.
+// unreferenced content after a grace period, behind a write barrier that
+// keeps content a concurrent commit brings back ([BlobLister]).
 //
 // # Concurrency
 //
