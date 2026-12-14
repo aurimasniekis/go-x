@@ -73,6 +73,7 @@ type record struct {
 	Status     Status           `json:"status"`
 	Decided    time.Time        `json:"decided,omitzero"`
 	MergeOps   []int            `json:"merge_ops,omitempty"`
+	MergeToken string           `json:"attempt,omitempty"`
 	Revision   string           `json:"revision,omitempty"`
 	Siblings   []string         `json:"siblings,omitempty"`
 	MergeNotes []string         `json:"merge_notes,omitempty"`
@@ -82,7 +83,7 @@ type record struct {
 
 func recordOf(p *Proposal) record {
 	return record{
-		ID: p.ID, Created: p.Created, Status: p.Status, Decided: p.Decided, MergeOps: p.MergeOps,
+		ID: p.ID, Created: p.Created, Status: p.Status, Decided: p.Decided, MergeOps: p.MergeOps, MergeToken: p.mergeToken,
 		Revision: p.Revision, Siblings: p.Siblings, MergeNotes: p.MergeNotes, Feedback: p.Feedback,
 		FbDropped: p.FeedbackDropped,
 	}
@@ -91,7 +92,7 @@ func recordOf(p *Proposal) record {
 func (r *record) applyTo(p *Proposal) {
 	p.ID, p.Created, p.Status, p.Decided, p.MergeOps = r.ID, r.Created, r.Status, r.Decided, r.MergeOps
 	p.Revision, p.Siblings, p.MergeNotes, p.Feedback = r.Revision, r.Siblings, r.MergeNotes, r.Feedback
-	p.FeedbackDropped = r.FbDropped
+	p.FeedbackDropped, p.mergeToken = r.FbDropped, r.MergeToken
 }
 
 // state is what the state collection holds about one dreamed collection.
@@ -502,6 +503,14 @@ func checkOps(p *Proposal, ops []int) error {
 // again, nor call the [Reviewer]. An op that fails, or that needs an op left
 // out, fails Accept with [ErrInvalidOption].
 //
+// Notes that an op only cites ("memory:<path>" evidence) are not checked: the
+// store has no read-set precondition, so an edit to a cited note during
+// review does not make the proposal stale. When the proposal's base revision
+// has been removed by maintenance, the versions stored at Run
+// ([Proposal.BaseBlobs]) stand in for it, so a note changed during review is
+// still detected; a proposal stored by an earlier version has none, and then
+// fails with [ErrStale].
+//
 // Accept first marks the proposal [StatusMerging], which only one of
 // several concurrent Accept and Reject calls (in any process) can do, then
 // commits the changes and marks it merged. The merge commit is idempotent:
@@ -544,7 +553,7 @@ func (d *Dreamer) accept(ctx context.Context, scope memory.Scope, id string, f *
 			// The stored ops cannot be merged, so nothing landed: give the
 			// proposal back to review.
 			err = fmt.Errorf("%w: %s: merge_ops: %w", memory.ErrCorrupt, p.ID, err)
-			if rerr := d.reopen(ctx, scope, id); rerr != nil {
+			if rerr := d.reopen(ctx, scope, id, p.mergeToken); rerr != nil {
 				err = errors.Join(err, rerr)
 			}
 			return nil, err
@@ -565,14 +574,16 @@ func (d *Dreamer) accept(ctx context.Context, scope memory.Scope, id string, f *
 		if p.Status == StatusMerging {
 			// The merge never landed and the guardrails no longer allow it:
 			// give the proposal back to review, so that it can be closed.
-			if rerr := d.reopen(ctx, scope, id); rerr != nil {
+			if rerr := d.reopen(ctx, scope, id, p.mergeToken); rerr != nil {
 				return nil, errors.Join(err, rerr)
 			}
 			err = fmt.Errorf("%w (the proposal is open again)", err)
 		}
 		return nil, err
 	}
+	token := p.mergeToken
 	if p.Status == StatusOpen {
+		token = ""
 		if _, err := d.update(ctx, scope, func(st *state) (*txn, error) {
 			q := st.byID(id)
 			if q == nil {
@@ -583,6 +594,8 @@ func (d *Dreamer) accept(ctx context.Context, scope memory.Scope, id string, f *
 			}
 			q.Status = StatusMerging
 			q.MergeOps = slices.Clone(ops)
+			q.mergeToken = newToken()
+			token = q.mergeToken
 			q.Decided = d.now().UTC()
 			if f != nil {
 				d.addFeedback(q, VerdictAccept, f)
@@ -602,7 +615,7 @@ func (d *Dreamer) accept(ctx context.Context, scope memory.Scope, id string, f *
 		// Nothing landed: a note the proposal changes was changed since its
 		// base. Give the proposal back to review, so that it can be closed.
 		err = fmt.Errorf("%w: %s: %w (the proposal is open again)", ErrStale, p.ID, err)
-		if rerr := d.reopen(ctx, scope, id); rerr != nil {
+		if rerr := d.reopen(ctx, scope, id, token); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 		return nil, err
@@ -614,15 +627,19 @@ func (d *Dreamer) accept(ctx context.Context, scope memory.Scope, id string, f *
 }
 
 // reopen returns a merging proposal to open, with the decision time cleared.
-// The feedback recorded by the Accept stays.
-func (d *Dreamer) reopen(ctx context.Context, scope memory.Scope, id string) error {
+// The feedback recorded by the Accept stays. It acts only on the merge
+// attempt that token names (the one the merging mark was made with): a late
+// reopen of an older attempt finds another token, or none, and writes
+// nothing, so that it cannot undo the mark of a newer Accept.
+func (d *Dreamer) reopen(ctx context.Context, scope memory.Scope, id, token string) error {
 	_, err := d.update(ctx, scope, func(st *state) (*txn, error) {
 		q := st.byID(id)
-		if q == nil || q.Status != StatusMerging {
-			return nil, nil //nolint:nilnil // a nil txn writes nothing: someone else decided
+		if q == nil || q.Status != StatusMerging || q.mergeToken != token {
+			return nil, nil //nolint:nilnil // a nil txn writes nothing: someone else decided, or a newer attempt runs
 		}
 		q.Status = StatusOpen
 		q.MergeOps = nil
+		q.mergeToken = ""
 		q.Decided = time.Time{}
 		return &txn{reason: "reopen " + id}, nil
 	})
@@ -671,6 +688,7 @@ func (d *Dreamer) markMerged(ctx context.Context, scope memory.Scope, p *Proposa
 			return nil, fmt.Errorf("%w: %s is %s", ErrDecided, q.ID, q.Status)
 		}
 		q.Status = StatusMerged
+		q.mergeToken = ""
 		q.Revision = revision
 		q.MergeNotes = notes
 		q.Decided = d.now().UTC()
@@ -685,8 +703,10 @@ func (d *Dreamer) markMerged(ctx context.Context, scope memory.Scope, p *Proposa
 
 // Changes returns the changeset that accepting p (or only its accepted ops
 // at the indexes ops) would commit, and the revision it applies to: p.Base,
-// or the collection's head when retention has removed the base. It runs the
-// same checks as [Dreamer.Accept].
+// or the collection's head when retention has removed the base (each change
+// then carries the version from [Proposal.BaseBlobs] as its Base, and a note
+// that no longer has it fails with an error wrapping [ErrStale]). It runs
+// the same checks as [Dreamer.Accept].
 func (d *Dreamer) Changes(ctx context.Context, p *Proposal, ops ...int) ([]memory.Change, string, error) {
 	if p == nil {
 		return nil, "", errf(ErrInvalidOption, "nil proposal")
@@ -704,7 +724,8 @@ func (d *Dreamer) Changes(ctx context.Context, p *Proposal, ops ...int) ([]memor
 // guardrails on its base and returns the changes and the base revision.
 func (d *Dreamer) prepare(ctx context.Context, p *Proposal, idx []int) ([]memory.Change, string, error) {
 	tr, err := d.store.Checkout(ctx, p.Scope, p.Base, nil)
-	if errors.Is(err, memory.ErrNotFound) {
+	gone := errors.Is(err, memory.ErrNotFound)
+	if gone {
 		tr, err = d.store.Checkout(ctx, p.Scope, "", nil)
 	}
 	if err != nil {
@@ -726,6 +747,14 @@ func (d *Dreamer) prepare(ctx context.Context, p *Proposal, idx []int) ([]memory
 	if raw, err := d.store.Collection(p.Scope).ReadFile(ctx, "", PolicyFile); err == nil {
 		c.protect = append(c.protect, policyGlobs(string(raw))...)
 	}
+	if gone {
+		// Maintenance removed the base: what the ops were made from is
+		// known only by the versions stored with the proposal, and the
+		// head must still have them.
+		if err := checkBlobs(p, sel, tr.Files); err != nil {
+			return nil, "", err
+		}
+	}
 	ops := slices.Clone(sel)
 	if err := c.run(ctx, ops); err != nil {
 		return nil, "", err
@@ -735,7 +764,68 @@ func (d *Dreamer) prepare(ctx context.Context, p *Proposal, idx []int) ([]memory
 		r := c.rejected[0]
 		return nil, "", errf(ErrInvalidOption, "%s %s does not pass the guardrails: %s", r.Op.Kind, r.Op.Path, r.Reason)
 	}
-	return changes(base, c.cur), tr.Revision, nil
+	ch := changes(base, c.cur)
+	if gone {
+		for i := range ch {
+			v, ok := p.BaseBlobs[ch[i].Path]
+			if !ok {
+				return nil, "", errf(ErrStale, "%s: the base revision is gone and the version of %s it was made from is unknown", p.ID, ch[i].Path)
+			}
+			ch[i].Base = v
+		}
+	}
+	return ch, tr.Revision, nil
+}
+
+// checkBlobs returns an error wrapping [ErrStale] when a note that ops
+// touch is not, in head, the version the proposal recorded.
+func checkBlobs(p *Proposal, ops []Op, head []memory.TreeFile) error {
+	cur := make(map[string]string, len(head))
+	for _, f := range head {
+		cur[f.Path] = f.Blob
+	}
+	for i := range ops {
+		for _, path := range touched(&ops[i]) {
+			want, ok := p.BaseBlobs[path]
+			if !ok {
+				return errf(ErrStale, "%s: the base revision is gone and the version of %s it was made from is unknown", p.ID, path)
+			}
+			got, ok := cur[path]
+			if !ok {
+				got = memory.Absent
+			}
+			if got != want {
+				return errf(ErrStale, "%s: %s changed since the proposal's base, which is gone", p.ID, path)
+			}
+		}
+	}
+	return nil
+}
+
+// baseBlobs records the versions in tr of the notes ops touch, and of the
+// notes ch changes.
+func baseBlobs(tr *memory.Tree, ops []Op, ch []memory.Change) map[string]string {
+	cur := make(map[string]string, len(tr.Files))
+	for _, f := range tr.Files {
+		cur[f.Path] = f.Blob
+	}
+	out := map[string]string{}
+	add := func(path string) {
+		v, ok := cur[path]
+		if !ok {
+			v = memory.Absent
+		}
+		out[path] = v
+	}
+	for i := range ops {
+		for _, path := range touched(&ops[i]) {
+			add(path)
+		}
+	}
+	for i := range ch {
+		add(ch[i].Path)
+	}
+	return out
 }
 
 // Reject closes an open proposal without merging it and records the

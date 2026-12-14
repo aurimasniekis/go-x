@@ -48,9 +48,10 @@ type File struct {
 
 // Conflict is an open conflict sibling, a file `stem~name.md` that a store
 // without [memory.WithRejectStale] wrote when it merged concurrent edits.
-// Dreamer needs a store that rejects stale writes, which writes none, so
-// this lists only siblings left by earlier versions, until they are folded
-// or deleted. A merge that finds notes changed during review is reported by
+// Dreamer's own store rejects stale writes, which writes none, so this
+// lists siblings written by merging stores (deprecated) that share the
+// backend, such as an agent's own [memory.Store], and by earlier versions,
+// until they are folded or deleted. A merge that finds notes changed during review is reported by
 // [Dreamer.Accept] ([ErrStale]) instead.
 type Conflict struct {
 	// Sibling is the sibling's path; Of the note it conflicts with.
@@ -88,7 +89,8 @@ type Input struct {
 	Index string
 	// Problems are the index problems at Base.
 	Problems []memory.Problem
-	// Conflicts are the open legacy conflict siblings (see [Conflict]).
+	// Conflicts are the open conflict siblings written by merging stores
+	// (deprecated; see [Conflict]).
 	Conflicts []Conflict
 	// Expired are notes whose expiry date has passed.
 	Expired []string

@@ -22,7 +22,10 @@ var (
 	// note it changes was changed since the proposal's base. The store
 	// rejected the merge ([memory.ErrConflict]), nothing landed and the
 	// proposal is open again: reject it, and the next dream starts from the
-	// current notes.
+	// current notes. [Dreamer.Run] with [Plan.AutoMerge] can return it after
+	// the proposal was stored. It is also returned when the base revision is
+	// gone and the version a change was made from is unknown or no longer the
+	// note's version.
 	ErrStale = errors.New("dreamer: the proposal is stale")
 
 	// ErrBudget means the budget ran out. Backends return it, with the

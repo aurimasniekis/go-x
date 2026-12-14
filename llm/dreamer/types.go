@@ -184,8 +184,10 @@ type FeedbackRecord struct {
 // guardrails accepted and rejected, the resulting changes against the base
 // revision, what it cost, and the review.
 //
-// Applying a proposal is an ordinary [memory.Store.Commit] from Base, so the
-// collection moving on during review is harmless: the changes are merged.
+// Applying a proposal is a [memory.Store.Commit] from Base that the store
+// checks like a git push: notes that nobody touched since Base land even
+// when the collection moved on during review, and a note the proposal
+// changes that was changed since fails the whole merge ([ErrStale]).
 // [Dreamer.Changes] returns the changeset.
 //
 // A stored proposal stays within [WithMaxProposalBytes]: rejected ops keep
@@ -228,6 +230,16 @@ type Proposal struct {
 	FeedbackDropped int `json:"feedback_dropped,omitempty"`
 	// MergeOps are the accepted ops being merged, for a partial accept.
 	MergeOps []int `json:"merge_ops,omitempty"`
+	// mergeToken names the merge attempt that marked the proposal merging,
+	// so that only that attempt can give it back to review.
+	mergeToken string
+	// BaseBlobs are the versions of the notes the accepted ops touch in the
+	// base revision, by path: the note's content hash ([memory.File.Blob]),
+	// or [memory.Absent] for a note that did not exist. Accept sends them as
+	// the base of each change, so the store's stale check stays exact when
+	// maintenance has removed the base revision. A proposal stored by an
+	// earlier version has none; it cannot be merged once its base is gone.
+	BaseBlobs map[string]string `json:"base_blobs,omitempty"`
 	// Revision is the collection revision a merge produced.
 	Revision string `json:"revision,omitempty"`
 	// Siblings are the conflict siblings a merge wrote.

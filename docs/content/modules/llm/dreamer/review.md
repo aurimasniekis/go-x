@@ -54,7 +54,14 @@ d.Comment(ctx, scope, p.ID, dreamer.Feedback{Author: "bob", Text: "Prefer one no
   the proposal changes was changed since its base, nothing is merged.
   `Accept` then puts the proposal back to `open` and returns an error
   wrapping `ErrStale` (and `memory.ErrConflict`): `Reject` it, and the
-  next dream works from the current notes.
+  next dream works from the current notes. A note an op only cites
+  (`memory:<path>` evidence) is not checked: a change to it during review
+  does not make the proposal stale.
+- If maintenance removed the proposal's base revision, `Accept` still
+  detects a changed note: `Run` stored the version of every note the ops
+  touch (`Proposal.BaseBlobs`) and `Accept` sends it as each change's base.
+  A proposal stored by an earlier version has none and fails with
+  `ErrStale`.
 - `Accept` first marks the proposal `merging`, then commits, then marks it
   `merged`. The commit is idempotent: if `Accept` fails after the mark,
   the proposal stays `merging` and calling `Accept` again finishes it.
@@ -79,6 +86,8 @@ picture. Ops may cite feedback as `feedback:<id>`.
 `Plan{AutoMerge: true}` merges a proposal as soon as it is stored, but only
 when every op passed the guardrails. A proposal with any rejection waits
 for review. Enable it per collection where unattended changes are fine.
+The proposal is stored first: when the merge then finds a changed note,
+`Run` returns the open proposal together with an error wrapping `ErrStale`.
 
 ## One open proposal
 

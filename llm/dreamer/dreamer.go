@@ -322,7 +322,18 @@ func (d *Dreamer) logInfo(ctx context.Context, msg string, args ...any) {
 // collection finished while this one ran, [ErrInvalidOption] or
 // [memory.ErrInvalidScope] for a bad plan, or the backend's, a source's or
 // the store's error; then nothing is stored and the cursors stay where they
-// were.
+// were. Two cases differ:
+//
+//   - With AutoMerge, the proposal is stored first. When the merge then fails,
+//     Run returns the open proposal together with the error: an error
+//     wrapping [ErrStale] when a note the proposal changes was changed in the
+//     meantime (reject the proposal, then dream again), or the store's error.
+//   - The store must use [memory.WithRejectStale]. A store that merges is
+//     detected only when it merges a state commit (another writer committed
+//     the same state at the same time), and after that commit landed: Run
+//     then returns [ErrInvalidOption], but the proposal is stored and the
+//     cursors have moved. Create the store with WithRejectStale before the
+//     first dream; this check is a backstop, not a way to probe a store.
 func (d *Dreamer) Run(ctx context.Context, plan Plan) (*Proposal, error) {
 	if err := d.checkScope(plan.Scope); err != nil {
 		return nil, err
@@ -392,8 +403,10 @@ func (d *Dreamer) Run(ctx context.Context, plan Plan) (*Proposal, error) {
 		e.Text = cut(e.Text, d.budget.ExcerptBytes)
 		p.Evidence = append(p.Evidence, e)
 	}
-	if len(changes(base, c.cur)) == 0 {
+	if ch := changes(base, c.cur); len(ch) == 0 {
 		p.Status = StatusNoChange
+	} else {
+		p.BaseBlobs = baseBlobs(tr, c.accepted, ch)
 	}
 	if err := d.fit(p, d.maxProposal); err != nil {
 		return nil, err

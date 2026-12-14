@@ -14,7 +14,7 @@ import (
 func Example() {
 	ctx := context.Background()
 	b := memory.NewMemory()
-	store, _ := memory.New(b, b)
+	store, _ := memory.New(b, b, memory.WithRejectStale())
 
 	backend := dreamertest.New(dreamertest.Step{Report: dreamer.Report{
 		Summary: "Added a note.",
