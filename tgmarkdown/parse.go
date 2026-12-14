@@ -267,9 +267,36 @@ func (c *converter) lines(n gast.Node) string {
 // inlines converts the inline children of n. depth is the number of styles and links above them.
 func (c *converter) inlines(n gast.Node, depth int) []Inline {
 	var out []Inline
-	for ch := n.FirstChild(); ch != nil; ch = ch.NextSibling() {
-		out = c.inline(out, ch, depth)
+	// Adjacent text nodes are gathered in one buffer: merging them pairwise copies the growing string each time,
+	// which is quadratic for a paragraph of many unmatched delimiters.
+	var text strings.Builder
+	flush := func() {
+		if text.Len() > 0 {
+			out = appendInlines(out, Text(text.String()))
+			text.Reset()
+		}
 	}
+	for ch := n.FirstChild(); ch != nil; ch = ch.NextSibling() {
+		switch t := ch.(type) {
+		case *gast.Text:
+			if t.IsRaw() {
+				text.Write(t.Segment.Value(c.src))
+			} else {
+				text.WriteString(unescape(t.Segment.Value(c.src)))
+			}
+			switch {
+			case t.HardLineBreak():
+				flush()
+				out = append(out, Break{})
+			case t.SoftLineBreak():
+				text.WriteByte(' ')
+			}
+		default:
+			flush()
+			out = c.inline(out, ch, depth)
+		}
+	}
+	flush()
 	return out
 }
 
@@ -284,21 +311,9 @@ func styled(out []Inline, s Style, kids []Inline, depth, maxDepth int) []Inline 
 	return append(out, Styled{Style: s, Children: kids})
 }
 
+// inline converts one inline node other than *gast.Text, which inlines batches.
 func (c *converter) inline(out []Inline, n gast.Node, depth int) []Inline {
 	switch n := n.(type) {
-	case *gast.Text:
-		v := n.Segment.Value(c.src)
-		if n.IsRaw() {
-			out = appendInlines(out, Text(v))
-		} else {
-			out = appendInlines(out, Text(unescape(v)))
-		}
-		switch {
-		case n.HardLineBreak():
-			out = append(out, Break{})
-		case n.SoftLineBreak():
-			out = appendInlines(out, Text(" "))
-		}
 	case *gast.String:
 		if n.IsRaw() || n.IsCode() {
 			return appendInlines(out, Text(n.Value))

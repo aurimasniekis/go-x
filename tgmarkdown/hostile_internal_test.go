@@ -64,16 +64,10 @@ const (
 	hostileSmall    = 1
 	hostileLarge    = 8
 	hostileGrowth   = 25
-	hostileMinTime  = 20 * time.Millisecond // below this the ratio is noise
-	hostileMaxTime  = 60 * time.Second      // absolute limit for the large input: nothing here may take minutes
+	hostileMinTime  = 5 * time.Millisecond // below this the ratio is noise
+	hostileMaxTime  = 60 * time.Second     // absolute limit for the large input: nothing here may take minutes
 	hostileAttempts = 3
 )
-
-// hostileCapBound lists inputs that are known to cost more than linear time: "unmatched emphasis lines" is quadratic up
-// to the parser's caps (about 3 GB allocated at 16x the base size) and "many footnotes" grows about n^1.7. Comparing
-// sizes would measure the cap, or fail, so they are rendered once at the base size and held to validity only. Remove
-// an entry once its cause is fixed.
-var hostileCapBound = map[string]bool{"unmatched emphasis lines": true, "many footnotes": true}
 
 // TestHostileInputs renders each hostile input at two sizes and checks that the cost grows about linearly. It
 // compares sizes instead of using a fixed time budget, so a slow or busy machine does not fail it, and it runs
@@ -83,13 +77,6 @@ func TestHostileInputs(t *testing.T) { //nolint:paralleltest // timed: must not 
 	small, large := hostileBodies(hostileSmall), hostileBodies(hostileLarge)
 	for name := range small {
 		t.Run(name, func(t *testing.T) {
-			if hostileCapBound[name] {
-				m := Parse(hostileBodies(1)[name]).Render(o)
-				if err := validateMessage(m, o); err != nil {
-					t.Fatal(err)
-				}
-				return
-			}
 			render := func(body string) time.Duration {
 				start := time.Now()
 				m := Parse(body).Render(o)

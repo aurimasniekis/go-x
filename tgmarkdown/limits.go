@@ -38,6 +38,10 @@ type Limits struct {
 	// which brackets are escaped; goldmark is quadratic in unclosed links.
 	// Default 256.
 	Brackets int
+	// Footnotes is the number of footnote definitions ("[^n]: text") kept;
+	// later definitions are escaped and show as ordinary text. goldmark is
+	// quadratic in the number of definitions. Default 256.
+	Footnotes int
 	// Depth is the nesting depth of block containers (lists, quotes, details)
 	// kept in the AST; deeper content is lifted into the deepest kept
 	// container. Default 8.
@@ -58,6 +62,7 @@ func (l Limits) withDefaults() Limits {
 	def(&l.Markers, 16)
 	def(&l.Delimiters, 256)
 	def(&l.Brackets, 256)
+	def(&l.Footnotes, 256)
 	def(&l.Depth, 8)
 	def(&l.InlineDepth, 6)
 	return l
@@ -80,6 +85,8 @@ var (
 	// delimiterRE matches what escapeDelimiters leaves alone (an escape, a code span) or a delimiter to escape.
 	delimiterRE = regexp.MustCompile("\\\\[\\s\\S]|(`+)|[*_~]")
 	bracketRE   = regexp.MustCompile("\\\\[\\s\\S]|(`+)|[\\[\\]]")
+	// footnoteDefRE matches the start of a footnote definition line, after any block markers.
+	footnoteDefRE = regexp.MustCompile(`^(?:` + marker + `)*[ \t]{0,3}(\[)\^[^\]\s]+\]:`)
 )
 
 // sanitize makes the body valid UTF-8 without control characters other than tab and newline, with \n line ends, and
@@ -116,7 +123,8 @@ func sanitize(md string, lim Limits) (string, bool) {
 
 // limitNesting bounds the parser's work outside fenced code, as the web renderer does: leading indentation is capped at
 // lim.Indent columns, stacked block markers at Limits.Markers per line, and a paragraph with more than
-// lim.Delimiters emphasis delimiters has them escaped so they show literally.
+// lim.Delimiters emphasis delimiters has them escaped so they show literally. Footnote definitions beyond
+// lim.Footnotes are escaped too.
 func limitNesting(md string, lim Limits) string {
 	markers := regexp.MustCompile(`^((?:` + marker + `){` + strconv.Itoa(lim.Markers) + `})(?:` + marker + `)+`)
 	var out, block []string
@@ -135,6 +143,7 @@ func limitNesting(md string, lim Limits) string {
 		block = block[:0]
 	}
 	fence := ""
+	defs := 0
 	for line := range strings.SplitSeq(md, "\n") {
 		f := fenceRE.FindStringSubmatch(line)
 		if fence != "" {
@@ -166,6 +175,11 @@ func limitNesting(md string, lim Limits) string {
 		}
 		if cols > lim.Indent {
 			line = strings.Repeat(" ", lim.Indent) + line[ws:]
+		}
+		if m := footnoteDefRE.FindStringSubmatchIndex(line); m != nil {
+			if defs++; defs > lim.Footnotes {
+				line = line[:m[2]] + "\\" + line[m[2]:]
+			}
 		}
 		block = append(block, markers.ReplaceAllString(line, "$1"))
 	}
