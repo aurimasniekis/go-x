@@ -52,6 +52,10 @@ for _, c := range codes {
 }
 
 i, ok := otp.MatchRecovery(digest, typed, stored) // then mark stored[i] used
+
+// After a key rotation, match under the current and older keys; key is the
+// index of the matching digest function (> 0: re-digest under the current key).
+i, key, ok := otp.MatchRecoveryAny([]func(string) []byte{digest, oldDigest}, typed, stored)
 ```
 
 ## Behavior
@@ -68,6 +72,8 @@ i, ok := otp.MatchRecovery(digest, typed, stored) // then mark stored[i] used
   in groups of four. `NormalizeRecovery` drops spaces, tabs, line breaks and hyphens, lowers
   case and reads `o` as `0`, `i` and `l` as `1`. `MatchRecovery` digests
   once and compares with every stored digest without stopping early.
+  `MatchRecoveryAny` does the same under several rotated keys and reports
+  which key matched.
 - **Panics**: only for invalid settings (`Digits: 5`, a sub-second
   `Period`, `SecretSize` under 16, recovery `Length` outside 16 to 64,
   a `RecoveryHMAC` key under 16 bytes).

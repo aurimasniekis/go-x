@@ -30,6 +30,7 @@ Import the ones you need and pin each independently.
 | [cli](cli/_index.md) | foundation | Boring main for commands: signal-aware Main, exit codes, subcommand dispatch, version and healthcheck commands. |
 | [clock](clock/_index.md) | foundation | Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns. |
 | [config](config/_index.md) | feature | Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources. |
+| [fsguard](fsguard/_index.md) | foundation | Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes. |
 | [health](health/_index.md) | foundation | Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe. |
 | [herdr/core](herdr/core/_index.md) | foundation | Client for herdr-core (hc): terminals, attach streams, events, files, documents and machines over its JSON-RPC protocol. |
 | [hostexec](hostexec/_index.md) | foundation | Run programs, write files and reach Unix sockets locally, over SSH or in Docker and Podman containers, through the system binaries. |
@@ -49,12 +50,14 @@ Import the ones you need and pin each independently.
 | [mcpserver](mcpserver/_index.md) | feature | Serve an application's own HTTP API as MCP tools with the official Go SDK: tools from OpenAPI or a registry, in-process or remote dispatch, a hardened streamable HTTP handler and stdio. |
 | [metrics](metrics/_index.md) | feature | Prometheus metrics for HTTP services: a private registry with runtime, build and readiness metrics, HTTP middleware with bounded labels, store, job, backup and health metrics, and test helpers. |
 | [netpolicy](netpolicy/_index.md) | foundation | SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies. |
+| [pubsub](pubsub/_index.md) | foundation | In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking. |
 | [ratelimit](ratelimit/_index.md) | foundation | Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks. |
 | [redact](redact/_index.md) | foundation | Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text. |
 | [spa](spa/_index.md) | foundation | Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces. |
 | [sqlitedb](sqlitedb/_index.md) | feature | Open SQLite the same way everywhere: WAL, pragmas, a single writer and a read-only pool, busy-retrying transactions, snapshots and a test helper. |
 | [sqlmigrate](sqlmigrate/_index.md) | feature | Forward-only SQL schema migrations for any database/sql driver: embedded files or Go functions, one transaction each, checksums, and refusal of unknown, out-of-order or too-new versions. |
 | [sse](sse/_index.md) | foundation | Server-Sent Events for net/http: framed events with ids, comments, heartbeats, Last-Event-ID resume parsing and an authorization guard. |
+| [sshkey](sshkey/_index.md) | feature | SSH key material for git automation: Ed25519 key generation, known_hosts parsing, a signing-only ephemeral ssh-agent and a git-over-SSH test server. |
 | [telegram](telegram/_index.md) | foundation | Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification. |
 | [term/recording](term/recording/_index.md) | feature | Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast. |
 | [ulid](ulid/_index.md) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |

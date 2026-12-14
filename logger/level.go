@@ -15,6 +15,17 @@ var ErrInvalidLevel = errors.New("logger: invalid level")
 // "json" or "text".
 var ErrInvalidFormat = errors.New("logger: invalid format")
 
+// ParseLevelLenient parses a level name like [ParseLevel] but never fails: an
+// unknown name becomes [slog.LevelInfo]. Use it for environment variables and
+// flags where a typo must not stop a service from starting.
+func ParseLevelLenient(s string) slog.Level {
+	l, err := ParseLevel(s)
+	if err != nil {
+		return slog.LevelInfo
+	}
+	return l
+}
+
 // ParseLevel parses a level name, ignoring case and surrounding space.
 //
 // It accepts "debug", "info", "warn", "warning" and "error", each optionally

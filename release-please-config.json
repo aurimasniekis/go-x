@@ -123,6 +123,9 @@
     "config": {
       "component": "config"
     },
+    "fsguard": {
+      "component": "fsguard"
+    },
     "health": {
       "component": "health"
     },
@@ -180,6 +183,9 @@
     "netpolicy": {
       "component": "netpolicy"
     },
+    "pubsub": {
+      "component": "pubsub"
+    },
     "ratelimit": {
       "component": "ratelimit"
     },
@@ -197,6 +203,9 @@
     },
     "sse": {
       "component": "sse"
+    },
+    "sshkey": {
+      "component": "sshkey"
     },
     "telegram": {
       "component": "telegram"

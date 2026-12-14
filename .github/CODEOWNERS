@@ -25,6 +25,7 @@
 /cli/ @aurimasniekis
 /clock/ @aurimasniekis
 /config/ @aurimasniekis
+/fsguard/ @aurimasniekis
 /health/ @aurimasniekis
 /herdr/core/ @aurimasniekis
 /hostexec/ @aurimasniekis
@@ -44,12 +45,14 @@
 /mcpserver/ @aurimasniekis
 /metrics/ @aurimasniekis
 /netpolicy/ @aurimasniekis
+/pubsub/ @aurimasniekis
 /ratelimit/ @aurimasniekis
 /redact/ @aurimasniekis
 /spa/ @aurimasniekis
 /sqlitedb/ @aurimasniekis
 /sqlmigrate/ @aurimasniekis
 /sse/ @aurimasniekis
+/sshkey/ @aurimasniekis
 /telegram/ @aurimasniekis
 /term/recording/ @aurimasniekis
 /ulid/ @aurimasniekis

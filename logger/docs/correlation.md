@@ -30,6 +30,12 @@ Rules:
 - `Attrs(ctx)` returns a copy for code that needs the values, for example to
   put the request ID in a response header.
 
+## Capping value length
+
+`WithMaxCorrelationLen(n)` truncates string values added from `WithAttrs` and
+`WithTraceIDs` to `n` bytes, never splitting a UTF-8 character, so a client
+supplied request ID cannot bloat every record. The default is no cap.
+
 ## Trace IDs
 
 `WithTraceIDs` takes a function from context to trace and span ID strings.

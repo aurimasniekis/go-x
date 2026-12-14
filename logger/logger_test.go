@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/logger"
 	"github.com/aurimasniekis/go-x/redact"
@@ -464,5 +465,125 @@ func TestWithGroupValuerResolvedOnce(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), `"grp":{"calls":1,"inner":2}`) {
 		t.Errorf("output = %s", buf.String())
+	}
+}
+
+func TestParseLevelLenient(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		in   string
+		want slog.Level
+	}{
+		{"", slog.LevelInfo},
+		{"debug", slog.LevelDebug},
+		{" Warning ", slog.LevelWarn},
+		{"error", slog.LevelError},
+		{"warn+1", slog.LevelWarn + 1},
+		{"loud", slog.LevelInfo},
+		{"ınfo", slog.LevelInfo},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			t.Parallel()
+			if got := logger.ParseLevelLenient(tt.in); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWithLenientLevel(t *testing.T) {
+	t.Parallel()
+	if _, _, err := logger.New(nil, logger.Config{Level: "loud"}); !errors.Is(err, logger.ErrInvalidLevel) {
+		t.Errorf("strict err = %v", err)
+	}
+	_, lv, err := logger.New(nil, logger.Config{Level: "loud"}, logger.WithLenientLevel())
+	if err != nil || lv.Level() != slog.LevelInfo {
+		t.Errorf("lenient: level %v err %v", lv.Level(), err)
+	}
+}
+
+func TestWithErrorKey(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		opts []logger.Option
+		want string
+	}{
+		{"default", nil, "error"},
+		{"custom", []logger.Option{logger.WithErrorKey("err.msg")}, "err.msg"},
+		{"overrides ecs", []logger.Option{logger.WithECS(), logger.WithErrorKey("fault")}, "fault"},
+		{"empty keeps ecs", []logger.Option{logger.WithECS(), logger.WithErrorKey("")}, "error.message"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			l, buf, _ := build(t, logger.Config{}, tt.opts...)
+			l.Error("x", logger.Err(errors.New("boom")))
+			var m map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &m); err != nil {
+				t.Fatal(err)
+			}
+			if m[tt.want] != "boom" {
+				t.Errorf("key %q missing in %s", tt.want, buf)
+			}
+		})
+	}
+}
+
+func TestWithErrorKeyGroupUnchanged(t *testing.T) {
+	t.Parallel()
+	l, buf, _ := build(t, logger.Config{}, logger.WithErrorKey("fault"))
+	l.WithGroup("g").Error("x", logger.Err(errors.New("boom")))
+	if !strings.Contains(buf.String(), `"g":{"error":"boom"}`) {
+		t.Errorf("got %s", buf)
+	}
+}
+
+func TestWithMaxCorrelationLen(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		max   int
+		in    string
+		trace string
+		want  string
+	}{
+		{"no cap", 0, "abcdef", "", "abcdef"},
+		{"under", 10, "abc", "", "abc"},
+		{"exact", 3, "abc", "", "abc"},
+		{"ascii cut", 3, "abcdef", "", "abc"},
+		{"boundary kept", 4, "abéé", "", "abé"},
+		{"mid rune backs up", 3, "abé", "", "ab"},
+		{"tiny cap", 1, "é", "", ""},
+		{"trace capped", 2, "ok", "trace-123", "ok"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			opts := []logger.Option{logger.WithMaxCorrelationLen(tt.max)}
+			if tt.trace != "" {
+				opts = append(opts, logger.WithTraceIDs(func(context.Context) (string, string) { return tt.trace, "" }))
+			}
+			l, buf, _ := build(t, logger.Config{}, opts...)
+			ctx := logger.WithAttrs(context.Background(), slog.String("request_id", tt.in), slog.Int("n", 123456))
+			l.InfoContext(ctx, "x")
+			var m map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &m); err != nil {
+				t.Fatal(err)
+			}
+			if m["request_id"] != tt.want {
+				t.Errorf("request_id = %q, want %q", m["request_id"], tt.want)
+			}
+			if got, _ := m["request_id"].(string); !utf8.ValidString(got) {
+				t.Error("invalid UTF-8")
+			}
+			if m["n"] != float64(123456) {
+				t.Errorf("non-string changed: %v", m["n"])
+			}
+			if tt.trace != "" && m["trace_id"] != "tr" {
+				t.Errorf("trace_id = %v", m["trace_id"])
+			}
+		})
 	}
 }
