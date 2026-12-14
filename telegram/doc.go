@@ -13,6 +13,12 @@
 // ForceReply. Webhook handlers check the secret token with
 // CheckSecretToken and decode the body into an Update.
 //
+// # Testing
+//
+// The telegramtest subpackage is a fake Bot API server for tests of code that
+// uses this package: it enforces Telegram's documented limits, rate limits
+// with retry_after, delivers updates and simulates forum topics.
+//
 // # The token stays out of errors
 //
 // The bot token is part of every request URL, and net/http prints URLs in

@@ -8,7 +8,11 @@ summary: "Runnable examples of telegram, taken from its Example functions."
 These examples are the module's `Example` functions: they compile and run
 with the tests, and those with an output section check it.
 
-## Package
+## Package telegram
+
+`github.com/aurimasniekis/go-x/telegram`
+
+### Package
 
 Example sends an HTML message with an inline keyboard. WithBaseURL points the client at a local fake of the Bot API; without it the client talks to api.telegram.org.
 
@@ -45,7 +49,7 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-package)
 
-## CheckSecretToken
+### CheckSecretToken
 
 ExampleCheckSecretToken guards a webhook handler: refuse requests without the secret token given to SetWebhook, bound the body, then decode the update.
 
@@ -84,7 +88,7 @@ status 200
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-CheckSecretToken)
 
-## Client.CreateForumTopic
+### Client.CreateForumTopic
 
 ExampleClient\_CreateForumTopic creates a topic and posts into it. When the topic is deleted later, IsTopicGone tells the failure apart from other errors.
 
@@ -119,7 +123,7 @@ gone: true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-Client.CreateForumTopic)
 
-## Client.DeleteMessage
+### Client.DeleteMessage
 
 ExampleClient\_DeleteMessage deletes a message the bot sent.
 
@@ -142,7 +146,7 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-Client.DeleteMessage)
 
-## Client.Download
+### Client.Download
 
 ExampleClient\_Download fetches a file a user sent: GetFile first, then Download, which never reveals the token-bearing file URL.
 
@@ -178,7 +182,7 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-Client.Download)
 
-## Client.EditMessageText
+### Client.EditMessageText
 
 ExampleClient\_EditMessageText repeats an edit, as a redelivered update would. Telegram refuses an edit that changes nothing; treat that as success.
 
@@ -211,7 +215,7 @@ error: <nil>
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-Client.EditMessageText)
 
-## Client.GetUpdates
+### Client.GetUpdates
 
 ExampleClient\_GetUpdates long-polls for updates. Each call asks for the updates after the last one handled, which confirms the earlier ones. Real loops use a Timeout of 30-50 seconds and stop when ctx ends.
 
@@ -262,7 +266,7 @@ next offset: 102
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-Client.GetUpdates)
 
-## Client.SendDocument
+### Client.SendDocument
 
 ExampleClient\_SendDocument uploads a file from memory. UploadFile streams the reader as a multipart part; FileRef would send a file\_id or URL instead.
 
@@ -294,7 +298,7 @@ report.txt 15
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-Client.SendDocument)
 
-## ForceReply
+### ForceReply
 
 ExampleForceReply asks the user for a reply: the client opens the reply interface for the message. A ForceReply and an inline keyboard are both a ReplyMarkup.
 
@@ -319,7 +323,7 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-ForceReply)
 
-## IsPermanent
+### IsPermanent
 
 ExampleIsPermanent sorts failures: drop permanent ones, wait as long as Telegram asks after a rate limit, and retry the rest with a backoff.
 
@@ -350,3 +354,213 @@ rate limited, retry in 3s
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram#example-IsPermanent)
+
+## Package telegramtest
+
+`github.com/aurimasniekis/go-x/telegram/telegramtest`
+
+### New
+
+Start a fake Bot API server, point a client at it and read back what the bot sent.
+
+```go
+t := &exampleT{} // in a test, use the *testing.T you already have
+defer t.finish()
+
+srv := telegramtest.New(t)
+client, _ := telegram.New(srv.Token(), telegram.WithBaseURL(srv.URL()))
+
+_, err := client.SendMessage(context.Background(), &telegram.SendMessageParams{ChatID: 7, Text: "hello"})
+fmt.Println(err)
+msgs := srv.Messages(7)
+for i := range msgs {
+    fmt.Println(msgs[i].MessageID, msgs[i].Text)
+}
+```
+
+Output:
+
+```text
+<nil>
+1 hello
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram/telegramtest#example-New)
+
+### Server.Calls
+
+The fake enforces the documented limits: a message over 4096 UTF-16 code units is refused with a 400 that is permanent, so retrying is pointless.
+
+```go
+t := &exampleT{}
+defer t.finish()
+
+srv := telegramtest.New(t)
+client, _ := telegram.New(srv.Token(), telegram.WithBaseURL(srv.URL()))
+
+_, err := client.SendMessage(context.Background(), &telegram.SendMessageParams{ChatID: 7, Text: strings.Repeat("a", 4097)})
+fmt.Println(telegram.IsPermanent(err))
+calls := srv.Calls("sendMessage")
+for i := range calls {
+    fmt.Println(calls[i].Method, calls[i].Status)
+}
+```
+
+Output:
+
+```text
+true
+sendMessage 400
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram/telegramtest#example-Server.Calls)
+
+### Server.Deliver
+
+Deliver posts an update to a webhook with the secret token the bot registered, the way Telegram does. WithWebhookTarget points deliveries at a local handler while the registered URL stays a realistic https one.
+
+```go
+t := &exampleT{}
+defer t.finish()
+
+const secret = "my-secret-token"
+handler := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    fmt.Println("secret ok:", telegram.CheckSecretToken(r, secret))
+}))
+defer handler.Close()
+
+srv := telegramtest.New(t, telegramtest.WithWebhookTarget(handler.URL))
+client, _ := telegram.New(srv.Token(), telegram.WithBaseURL(srv.URL()))
+_ = client.SetWebhook(context.Background(), &telegram.SetWebhookParams{URL: "https://bot.example.com/hook", SecretToken: secret})
+
+status, err := srv.Deliver(context.Background(), telegram.Update{Message: &telegram.Message{Text: "hi"}})
+fmt.Println(status, err)
+```
+
+Output:
+
+```text
+secret ok: true
+200 <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram/telegramtest#example-Server.Deliver)
+
+### Server.FailNext
+
+FailNext queues a failure for the next call of a method: here a 429 that asks the bot to wait 30 seconds.
+
+```go
+t := &exampleT{}
+defer t.finish()
+
+srv := telegramtest.New(t)
+client, _ := telegram.New(srv.Token(), telegram.WithBaseURL(srv.URL()))
+
+srv.FailNext("sendMessage", http.StatusTooManyRequests, "Too Many Requests: retry after 30", 30)
+_, err := client.SendMessage(context.Background(), &telegram.SendMessageParams{ChatID: 7, Text: "x"})
+wait, ok := telegram.RetryAfter(err)
+fmt.Println(wait, ok)
+```
+
+Output:
+
+```text
+30s true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram/telegramtest#example-Server.FailNext)
+
+### Server.GoneTopics
+
+GoneTopics simulates a forum whose topics vanished: sends into a topic fail with an error telegram.IsTopicGone recognizes.
+
+```go
+t := &exampleT{}
+defer t.finish()
+
+srv := telegramtest.New(t)
+client, _ := telegram.New(srv.Token(), telegram.WithBaseURL(srv.URL()))
+
+topic, _ := client.CreateForumTopic(context.Background(), &telegram.CreateForumTopicParams{ChatID: -100, Name: "Builds"})
+srv.GoneTopics(-100)
+_, err := client.SendMessage(context.Background(), &telegram.SendMessageParams{ChatID: -100, MessageThreadID: topic.MessageThreadID, Text: "x"})
+fmt.Println(telegram.IsTopicGone(err))
+```
+
+Output:
+
+```text
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram/telegramtest#example-Server.GoneTopics)
+
+### Server.PushUpdate
+
+PushUpdate queues updates for getUpdates, which confirms them with the next offset.
+
+```go
+t := &exampleT{}
+defer t.finish()
+
+srv := telegramtest.New(t)
+client, _ := telegram.New(srv.Token(), telegram.WithBaseURL(srv.URL()))
+
+srv.PushUpdate(telegram.Update{Message: &telegram.Message{Text: "first"}})
+srv.PushUpdate(telegram.Update{Message: &telegram.Message{Text: "second"}})
+
+updates, _ := client.GetUpdates(context.Background(), telegram.GetUpdatesParams{})
+for _, u := range updates {
+    fmt.Println(u.UpdateID, u.Message.Text)
+}
+next := updates[len(updates)-1].UpdateID + 1
+updates, _ = client.GetUpdates(context.Background(), telegram.GetUpdatesParams{Offset: next})
+fmt.Println(len(updates), "left")
+```
+
+Output:
+
+```text
+1 first
+2 second
+0 left
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram/telegramtest#example-Server.PushUpdate)
+
+### WithClock
+
+Rate limits read the clock given to WithClock, so a test advances time instead of sleeping: the fourth message in a second gets a 429 whose retry\_after says how long to wait.
+
+```go
+t := &exampleT{}
+defer t.finish()
+
+now := time.Unix(1_700_000_000, 0)
+srv := telegramtest.New(t, telegramtest.WithClock(func() time.Time { return now }))
+client, _ := telegram.New(srv.Token(), telegram.WithBaseURL(srv.URL()))
+
+send := func() error {
+    _, err := client.SendMessage(context.Background(), &telegram.SendMessageParams{ChatID: 7, Text: "x"})
+    return err
+}
+for range 3 {
+    _ = send()
+}
+err := send()
+wait, _ := telegram.RetryAfter(err)
+fmt.Println("limited:", wait)
+
+now = now.Add(wait)
+fmt.Println("after waiting:", send())
+```
+
+Output:
+
+```text
+limited: 1s
+after waiting: <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/telegram/telegramtest#example-WithClock)
