@@ -44,6 +44,7 @@
 /keyring/ @aurimasniekis
 /llm/anthropic/ @aurimasniekis
 /llm/core/ @aurimasniekis
+/llm/dreamer/ @aurimasniekis
 /llm/gemini/ @aurimasniekis
 /llm/jev/ @aurimasniekis
 /llm/memory/ @aurimasniekis
