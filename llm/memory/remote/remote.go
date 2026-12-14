@@ -37,6 +37,11 @@ const (
 	CodeCorrupt apperr.Code = "corrupt_object"
 )
 
+// revisionField names the problem field that carries a conflict's head
+// revision; every other field of a conflict is a path (which always has an
+// extension, so it never equals this).
+const revisionField = "revision"
+
 // DefaultMaxBodyBytes is the default request body limit of the handler: a
 // commit of [memory.DefaultCommitBytes] of content, base64-encoded in JSON,
 // plus room for paths and metadata.
@@ -173,6 +178,15 @@ func classify(err error) error {
 		return apperr.Wrap(CodeSecret, err, "%s", err.Error())
 	case errors.Is(err, memory.ErrTooLarge):
 		return apperr.Wrap(CodeTooLarge, err, "%s", err.Error())
+	case errors.Is(err, memory.ErrConflict):
+		e := apperr.Wrap(apperr.CodeConflict, err, "%s", err.Error())
+		if ce, ok := errors.AsType[*memory.ConflictError](err); ok {
+			e.Fields = append(e.Fields, apperr.FieldError{Field: revisionField, Message: ce.Revision})
+			for _, c := range ce.Conflicts {
+				e.Fields = append(e.Fields, apperr.FieldError{Field: c.Path, Message: c.Version})
+			}
+		}
+		return e
 	case errors.Is(err, memory.ErrBusy):
 		return apperr.Wrap(apperr.CodeUnavailable, err, "%s", err.Error())
 	case errors.Is(err, memory.ErrInvalidScope):
@@ -417,6 +431,16 @@ func unclassify(e *apperr.Error) error {
 		sentinel = memory.ErrSecret
 	case CodeTooLarge:
 		sentinel = memory.ErrTooLarge
+	case apperr.CodeConflict:
+		ce := &memory.ConflictError{}
+		for _, f := range e.Fields {
+			if f.Field == revisionField {
+				ce.Revision = f.Message
+			} else {
+				ce.Conflicts = append(ce.Conflicts, memory.PathConflict{Path: f.Field, Version: f.Message})
+			}
+		}
+		return fmt.Errorf("remote: %w (%w)", ce, e)
 	case apperr.CodeUnavailable:
 		sentinel = memory.ErrBusy
 	case CodeInvalidScope:

@@ -55,6 +55,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) Backend) {
 		{"heads/scopes", headsScopes},
 		{"heads/race", headsRace},
 		{"store/concurrent-sessions", storeConcurrentSessions},
+		{"store/stale-writes", storeStaleWrites},
 		{"store/idempotent", storeIdempotent},
 		{"store/maintain", storeMaintain},
 		{"store/maintain-commit-race", storeMaintainCommitRace},
@@ -383,7 +384,9 @@ func newStore(t caseT, b Backend, opts ...memory.Option) *memory.Store {
 // of them through Other when set); each writes its own note and appends a
 // line to a shared note, and all commit at once, with the default retries.
 // Every own note must land, and every appended line must survive in the
-// shared note or a conflict sibling of it.
+// shared note: a commit that finds the note changed is rejected with
+// [memory.ErrConflict], and its session reads the current note, appends its
+// line again and retries.
 func storeConcurrentSessions(t caseT, b Backend) {
 	ctx := t.Context()
 	st := newStore(t, b)
@@ -418,11 +421,34 @@ func storeConcurrentSessions(t caseT, b Backend) {
 		}
 	}
 	var wg sync.WaitGroup
-	for _, s := range sessions {
+	for i, s := range sessions {
 		wg.Go(func() {
-			if _, err := s.Commit(ctx, "test"); err != nil {
-				t.Errorf("Commit %s: %v", s.ID(), err)
+			// Every rejected attempt means another session's commit landed,
+			// so n attempts always suffice: no timing is involved.
+			for range n + 1 {
+				_, err := s.Commit(ctx, "test")
+				if !errors.Is(err, memory.ErrConflict) {
+					if err != nil {
+						t.Errorf("Commit %s: %v", s.ID(), err)
+					}
+					return
+				}
+				cur, err := s.ReadHead(ctx, sc, "shared.md")
+				if err != nil {
+					t.Errorf("ReadHead %s: %v", s.ID(), err)
+					return
+				}
+				cur.Body += fmt.Sprintf("line from %02d\n", i)
+				if err := s.Write(sc, cur); err != nil {
+					t.Errorf("Write %s: %v", s.ID(), err)
+					return
+				}
+				if err := s.Resolve(ctx, sc, "shared.md"); err != nil {
+					t.Errorf("Resolve %s: %v", s.ID(), err)
+					return
+				}
 			}
+			t.Errorf("session %s never got through", s.ID())
 		})
 	}
 	wg.Wait()
@@ -438,6 +464,9 @@ func storeConcurrentSessions(t caseT, b Backend) {
 	files := map[string]bool{}
 	for _, f := range snap.Files {
 		files[f.Path] = true
+		if strings.Contains(f.Path, "~") {
+			t.Errorf("sibling note %s written", f.Path)
+		}
 		if strings.HasPrefix(f.Path, "shared") {
 			data, err := c.ReadFile(ctx, "", f.Path)
 			if err != nil {
@@ -465,6 +494,68 @@ func storeConcurrentSessions(t caseT, b Backend) {
 		if log[i-1].Parent != log[i].Hash {
 			t.Fatalf("history is not linear at %d", i)
 		}
+	}
+}
+
+// storeStaleWrites: writers (half of them through another Store over the
+// same storage) all commit a change to one note from the same base
+// revision. Exactly one wins, every other one is rejected with ErrConflict,
+// and a loser's retry on top of the winner's version succeeds.
+func storeStaleWrites(t caseT, b Backend) {
+	ctx := t.Context()
+	st := newStore(t, b)
+	st2 := newStore(t, b.other())
+	sc := memory.MustParseScope("demo/stale")
+	put := func(s string) []memory.Change {
+		return []memory.Change{{Op: memory.OpPut, Path: "n.md", Data: []byte(s)}}
+	}
+	r0, err := st.Commit(ctx, sc, "", put("base\n"), memory.Meta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 8
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		repo := st
+		if i%2 == 1 {
+			repo = st2
+		}
+		wg.Go(func() {
+			_, errs[i] = repo.Commit(ctx, sc, r0.Revision, put(fmt.Sprintf("writer %d\n", i)), memory.Meta{Session: fmt.Sprintf("w%d", i)})
+		})
+	}
+	wg.Wait()
+	won := -1
+	for i, err := range errs {
+		switch {
+		case err == nil && won < 0:
+			won = i
+		case err == nil:
+			t.Fatalf("writers %d and %d both won", won, i)
+		case !errors.Is(err, memory.ErrConflict):
+			t.Fatalf("writer %d: %v, want ErrConflict", i, err)
+		}
+	}
+	if won < 0 {
+		t.Fatal("no writer won")
+	}
+	c := st.Collection(sc)
+	snap, err := c.Snapshot(ctx, "")
+	if err != nil || len(snap.Files) != 1 {
+		t.Fatalf("files = %+v, %v; want only n.md", snap, err)
+	}
+	data, err := c.ReadFile(ctx, "", "n.md")
+	if err != nil || string(data) != fmt.Sprintf("writer %d\n", won) {
+		t.Fatalf("n.md = %q, %v", data, err)
+	}
+	loser := (won + 1) % n
+	var ce *memory.ConflictError
+	if !errors.As(errs[loser], &ce) || len(ce.Conflicts) != 1 || ce.Conflicts[0].Path != "n.md" {
+		t.Fatalf("loser error = %v", errs[loser])
+	}
+	if _, err := st2.Commit(ctx, sc, ce.Revision, put("retry\n"), memory.Meta{}); err != nil {
+		t.Fatalf("retry after re-read: %v", err)
 	}
 }
 

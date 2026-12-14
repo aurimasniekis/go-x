@@ -13,6 +13,14 @@ var (
 	// expected revision. [Store.Commit] handles it by merging again.
 	ErrHeadMoved = errors.New("memory: head moved")
 
+	// ErrConflict means a commit changes a file that has changed since the
+	// commit was based on it, like a rejected git push. The error is a
+	// [*ConflictError] carrying the current versions; nothing was written
+	// and nothing is merged. Read the current files, redo the change and
+	// commit again with the new base. Creating a file that exists conflicts
+	// too.
+	ErrConflict = errors.New("memory: conflict")
+
 	// ErrBusy means a commit lost the compare-and-swap race more times than
 	// the retry limit allows ([WithRetries]). Nothing was committed; the
 	// commit can be retried.

@@ -44,7 +44,9 @@ type ChangeRecord struct {
 	Path string `json:"path"`
 }
 
-// MergeEvent records one decision of a three-way merge.
+// MergeEvent records one decision made while applying a commit. Revisions
+// written before commits stopped merging also hold the kinds listed under
+// "Legacy merge event kinds".
 type MergeEvent struct {
 	// Path is the file the decision is about.
 	Path string `json:"path"`
@@ -52,8 +54,7 @@ type MergeEvent struct {
 	Kind string `json:"kind"`
 	// Key is the frontmatter key, for [MergeFrontmatter].
 	Key string `json:"key,omitempty"`
-	// Old is the value that lost: the head's frontmatter value for
-	// [MergeFrontmatter].
+	// Old is the value that lost, for [MergeFrontmatter].
 	Old string `json:"old,omitempty"`
 	// Sibling is the conflict sibling's path, for [MergeSibling].
 	Sibling string `json:"sibling,omitempty"`
@@ -61,32 +62,37 @@ type MergeEvent struct {
 
 // Merge event kinds.
 const (
-	// MergeClean means both sides edited the file and the line merge was
-	// clean.
-	MergeClean = "merged"
-	// MergeSibling means the edits overlapped: the head's version stays at
-	// the path and the commit's version was written as a conflict sibling.
-	MergeSibling = "sibling"
-	// MergeEditBeatsDelete means the commit edited a file the head had
-	// deleted: the edit was kept.
-	MergeEditBeatsDelete = "edit-beats-delete"
-	// MergeKeptEdit means the commit deleted a file the head had edited:
-	// the edit was kept and the delete dropped.
-	MergeKeptEdit = "kept-edit"
-	// MergeFrontmatter means both sides changed one frontmatter scalar
-	// differently: the commit's value won and Old holds the head's.
-	MergeFrontmatter = "frontmatter"
 	// MergeIgnored means the change was dropped, such as an edit of the
 	// generated index file.
 	MergeIgnored = "ignored"
 )
 
-// MergeRecord describes how a commit was merged onto a head that had moved
-// past its base.
+// Legacy merge event kinds: only revisions written by earlier versions,
+// which merged concurrent edits, hold them.
+const (
+	// MergeClean meant both sides edited the file and the line merge was
+	// clean.
+	MergeClean = "merged"
+	// MergeSibling meant the edits overlapped and the commit's version was
+	// written as a conflict sibling.
+	MergeSibling = "sibling"
+	// MergeEditBeatsDelete meant the commit edited a file the head had
+	// deleted and the edit was kept.
+	MergeEditBeatsDelete = "edit-beats-delete"
+	// MergeKeptEdit meant the commit deleted a file the head had edited
+	// and the edit was kept.
+	MergeKeptEdit = "kept-edit"
+	// MergeFrontmatter meant both sides changed one frontmatter scalar
+	// differently and the commit's value won.
+	MergeFrontmatter = "frontmatter"
+)
+
+// MergeRecord is stored with a commit that was applied on top of a head that
+// had moved past its base (the commit touched no file that moved).
 type MergeRecord struct {
-	// Onto is the head revision the commit was merged onto.
+	// Onto is the head revision the commit was applied onto.
 	Onto string `json:"onto"`
-	// Events are the merge decisions worth recording.
+	// Events are the decisions worth recording.
 	Events []MergeEvent `json:"events,omitempty"`
 }
 

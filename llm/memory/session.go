@@ -85,7 +85,7 @@ type Mount struct {
 // SessionSpec configures [OpenSession].
 type SessionSpec struct {
 	// ID names the session: 1 to 128 letters, digits, '.', '_' and '-'.
-	// Commit keys and conflict sibling names derive from it. Re-opening an
+	// Commit keys derive from it. Re-opening an
 	// ID whose state file exists resumes it.
 	ID string
 	// Dir, when set, is the session folder: each mount is written to
@@ -190,7 +190,9 @@ func committedScan(m *mountState, sc map[string]scanned, p *pendingCommit) map[s
 // Session is a working copy of one or more collections: a snapshot of each
 // head (its base), changed by an agent through plain files in a folder or by
 // a host through Read, Write and Delete, and committed back with
-// [Session.Commit], which merges onto whatever the head became meanwhile.
+// [Session.Commit]. A commit is rejected with [ErrConflict] when a file the
+// session changed has changed in the collection since the session read it;
+// see [Session.ReadHead] and [Session.Resolve].
 //
 // A Session is not safe for concurrent use, and one session ID must be open
 // in one place at a time. Folder I/O goes through [os.Root], so symbolic
@@ -786,11 +788,11 @@ func changes(m *mountState, sc map[string]scanned) []Change {
 	return out
 }
 
-// changeBase is the content a change to the file was made from: its merge
-// base when it changed on main meanwhile, otherwise what the session
-// checked out ([Absent] for a new file). Sending it with every change keeps
-// merges exact even when maintenance has removed the session's base
-// revision: a delete then still applies when main left the file alone.
+// changeBase is the version a change to the file was made from: the one the
+// session read before the file changed on main meanwhile, otherwise what the
+// session checked out ([Absent] for a new file). Sending it with every change
+// keeps the conflict check exact even when maintenance has removed the
+// session's base revision.
 func (r fileRec) changeBase() string {
 	switch {
 	case r.MergeBase != "":
@@ -802,11 +804,18 @@ func (r fileRec) changeBase() string {
 	}
 }
 
-// Commit commits each writable mount's changes, merging them onto the
-// current heads, and then brings the session up to date with the result:
-// files the session did not change since the scan are updated, conflict
-// siblings appear, and the index file is regenerated. Files changed while
-// the commit ran are left alone and committed next time.
+// Commit commits each writable mount's changes, each based on the version of
+// its file the session read, and then brings the session up to date with the
+// result: files the session did not change since the scan are updated and the
+// index file is regenerated. Files changed while the commit ran are left
+// alone and committed next time.
+//
+// When a file changed in the collection since the session read it, that
+// mount's commit is rejected as a whole with an error wrapping [ErrConflict]
+// (a [*ConflictError] with the current versions): nothing of it is written
+// and the session's files are left as they are. Read the current version
+// with [Session.ReadHead], redo the change in the file, call
+// [Session.Resolve] for it and commit again.
 //
 // It returns one [Result] per mount that had changes. On an error the
 // results of the mounts committed before it are returned with it; nothing is
@@ -875,8 +884,9 @@ func (s *Session) Commit(ctx context.Context, reason string) ([]Result, error) {
 
 // Refresh brings every mount up to its current head without committing:
 // files the session has not changed are updated, changed ones are left
-// alone (and merged on the next commit). Read-only mounts are restored
-// completely.
+// alone, and the next commit rejects them with [ErrConflict] when they also
+// changed in the collection (see [Session.Resolve]). Read-only mounts are
+// restored completely.
 func (s *Session) Refresh(ctx context.Context) error {
 	for _, m := range s.st.Mounts {
 		sc, err := s.scan(m)
@@ -888,6 +898,71 @@ func (s *Session) Refresh(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// ReadHead returns a file of a mounted scope as it is in the collection's
+// current head, not the session's copy of it: the version to redo a change
+// against after [ErrConflict]. A file that does not exist returns an error
+// wrapping [ErrNotFound].
+func (s *Session) ReadHead(ctx context.Context, scope Scope, p string) (*Note, error) {
+	m, err := s.mount(scope)
+	if err != nil {
+		return nil, err
+	}
+	if err := cleanRel(p); err != nil {
+		return nil, err
+	}
+	t, err := s.checkoutTree(ctx, m.scope, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	for i := range t.Files {
+		if t.Files[i].Path == p {
+			return ParseNote(p, t.Files[i].Data)
+		}
+	}
+	return nil, fmt.Errorf("%w: %q", ErrNotFound, p)
+}
+
+// Resolve tells the session that the files at paths in a mounted scope were
+// reconciled with the collection's current head, usually after
+// [ErrConflict]: their content in the session is now based on the head's
+// version, so the next [Session.Commit] replaces it, unless it changed again
+// in the meantime (then that conflicts again). Files without local changes
+// are just brought up to date. It returns an error wrapping [ErrReadOnly]
+// for a read-only mount.
+func (s *Session) Resolve(ctx context.Context, scope Scope, paths ...string) error {
+	m, err := s.mount(scope)
+	if err != nil {
+		return err
+	}
+	if !m.Write {
+		return fmt.Errorf("%w: %s", ErrReadOnly, m.Scope)
+	}
+	for _, p := range paths {
+		if err := cleanRel(p); err != nil {
+			return err
+		}
+	}
+	sc, err := s.scan(m)
+	if err != nil {
+		return err
+	}
+	if err := s.sync(ctx, m, "", sc, true); err != nil {
+		return err
+	}
+	for _, p := range paths {
+		rec, ok := m.Files[p]
+		switch {
+		case !ok:
+		case rec.Blob == "":
+			delete(m.Files, p)
+		default:
+			rec.MergeBase = ""
+			m.Files[p] = rec
+		}
+	}
+	return s.save()
 }
 
 // sync moves a mount to revision rev ("" for the head). sc is the scan the

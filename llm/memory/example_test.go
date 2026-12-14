@@ -3,6 +3,7 @@ package memory_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,36 +37,42 @@ func Example() {
 	// Output: release-order - Release the sibling first
 }
 
-// Two writers start from the same revision. Their edits to different lines
-// merge; overlapping edits keep both versions.
+// Two writers start from the same revision, like two clones of a git
+// repository. The first push wins; the second is rejected with ErrConflict
+// carrying the current version, re-reads, redoes its change and commits
+// again. Nothing is merged and no sibling note is created.
 func ExampleStore_Commit() {
 	ctx := context.Background()
 	m := memory.NewMemory()
 	store, _ := memory.New(m, m)
 	scope := memory.MustParseScope("demo")
 	base, _ := store.Commit(ctx, scope, "", []memory.Change{
-		{Op: memory.OpPut, Path: "facts.md", Data: []byte("one\ntwo\nthree\n")},
+		{Op: memory.OpPut, Path: "facts.md", Data: []byte("one\n")},
 	}, memory.Meta{})
 
 	_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{
-		{Op: memory.OpPut, Path: "facts.md", Data: []byte("ONE\ntwo\nthree\n")},
+		{Op: memory.OpPut, Path: "facts.md", Data: []byte("one\nfrom alice\n")},
 	}, memory.Meta{Session: "alice"})
-	res, _ := store.Commit(ctx, scope, base.Revision, []memory.Change{
-		{Op: memory.OpPut, Path: "facts.md", Data: []byte("one\ntwo\nTHREE\n")},
+	_, err := store.Commit(ctx, scope, base.Revision, []memory.Change{
+		{Op: memory.OpPut, Path: "facts.md", Data: []byte("one\nfrom bob\n")},
 	}, memory.Meta{Session: "bob"})
-	data, _ := store.Collection(scope).ReadFile(ctx, "", "facts.md")
-	fmt.Printf("merged=%v\n%s", res.Merged, data)
+	fmt.Println("conflict:", errors.Is(err, memory.ErrConflict))
 
-	res, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{
-		{Op: memory.OpPut, Path: "facts.md", Data: []byte("uno\ntwo\nthree\n")},
-	}, memory.Meta{Session: "carol"})
-	fmt.Println("siblings:", res.Siblings)
+	// Re-read at the revision the error names, redo the change, retry.
+	if ce, ok := errors.AsType[*memory.ConflictError](err); ok {
+		cur, _ := store.Collection(scope).ReadFile(ctx, ce.Revision, "facts.md")
+		_, err = store.Commit(ctx, scope, ce.Revision, []memory.Change{
+			{Op: memory.OpPut, Path: "facts.md", Data: append(cur, "from bob\n"...)},
+		}, memory.Meta{Session: "bob"})
+	}
+	data, _ := store.Collection(scope).ReadFile(ctx, "", "facts.md")
+	fmt.Printf("retry: %v\n%s", err, data)
 	// Output:
-	// merged=true
-	// ONE
-	// two
-	// THREE
-	// siblings: [facts~carol.md]
+	// conflict: true
+	// retry: <nil>
+	// one
+	// from alice
+	// from bob
 }
 
 // A session in API-only mode: read, change and commit without a folder.
