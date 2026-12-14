@@ -249,3 +249,147 @@ func TestLegacySiblingsStillListed(t *testing.T) {
 		t.Fatalf("sibling not resolved: %+v", conf)
 	}
 }
+
+// TestStrictApplyEdges: a change that leaves a file as it was read is not a
+// conflict even when the file moved; a new path cannot be a sibling name; and
+// a conflict error names its paths.
+func TestStrictApplyEdges(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := strictStore(t)
+	r0 := commit(t, st, "", put("n.md", "a\n"))
+	commit(t, st, r0.Revision, put("n.md", "b\n"))
+	if _, err := st.Commit(ctx, demo, r0.Revision, []memory.Change{put("n.md", "a\n")}, memory.Meta{}); err != nil {
+		t.Fatalf("a change that leaves the file as read: %v", err)
+	}
+	if got := files(t, st)["n.md"]; got != "b\n" {
+		t.Fatalf("n.md = %q", got)
+	}
+	if _, err := st.Commit(ctx, demo, "", []memory.Change{put("x~other.md", "x\n")}, memory.Meta{}); !errors.Is(err, memory.ErrForbiddenPath) {
+		t.Fatalf("new sibling name: %v", err)
+	}
+
+	// Many stale paths: the message lists the first five.
+	var first, stale []memory.Change
+	for i := range 7 {
+		p := string(rune('a'+i)) + ".md"
+		first = append(first, put(p, "1\n"))
+		stale = append(stale, put(p, "2\n"))
+	}
+	st2 := strictStore(t)
+	b := commit(t, st2, "", first...)
+	commit(t, st2, b.Revision, put("a.md", "moved\n"), put("b.md", "moved\n"), put("c.md", "moved\n"), put("d.md", "moved\n"), put("e.md", "moved\n"), put("f.md", "moved\n"), put("g.md", "moved\n"))
+	_, err := st2.Commit(ctx, demo, b.Revision, stale, memory.Meta{})
+	ce, ok := errors.AsType[*memory.ConflictError](err)
+	if !ok || len(ce.Conflicts) != 7 || !strings.Contains(err.Error(), "and 2 more") || !strings.Contains(err.Error(), "(head ") {
+		t.Fatalf("error = %v", err)
+	}
+	bare := &memory.ConflictError{Conflicts: []memory.PathConflict{{Path: "n.md", Version: memory.Absent}}}
+	if !errors.Is(bare, memory.ErrConflict) || errors.Is(bare, memory.ErrBusy) || strings.Contains(bare.Error(), "head") {
+		t.Fatalf("bare error: %v", bare)
+	}
+}
+
+// TestStrictSessionHeadErrors: ReadHead and Resolve refuse what they cannot
+// act on, and Resolve copes with a new file and an unknown path.
+func TestStrictSessionHeadErrors(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := strictStore(t)
+	other := memory.MustParseScope("project/other")
+	if _, err := st.Commit(ctx, demo, "", []memory.Change{put("a.md", "a\n")}, memory.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := st.OpenSession(ctx, memory.SessionSpec{ID: "heads", Mounts: []memory.Mount{{Scope: demo, Write: true}, {Scope: other}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadHead(ctx, memory.MustParseScope("project/none"), "a.md"); !errors.Is(err, memory.ErrInvalidScope) {
+		t.Fatalf("ReadHead unmounted: %v", err)
+	}
+	if _, err := s.ReadHead(ctx, demo, "../a.md"); !errors.Is(err, memory.ErrForbiddenPath) {
+		t.Fatalf("ReadHead bad path: %v", err)
+	}
+	if _, err := s.ReadHead(ctx, demo, "missing.md"); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("ReadHead missing: %v", err)
+	}
+	if err := s.Resolve(ctx, memory.MustParseScope("project/none"), "a.md"); !errors.Is(err, memory.ErrInvalidScope) {
+		t.Fatalf("Resolve unmounted: %v", err)
+	}
+	if err := s.Resolve(ctx, other, "a.md"); !errors.Is(err, memory.ErrReadOnly) {
+		t.Fatalf("Resolve read-only: %v", err)
+	}
+	if err := s.Resolve(ctx, demo, "../a.md"); !errors.Is(err, memory.ErrForbiddenPath) {
+		t.Fatalf("Resolve bad path: %v", err)
+	}
+	// A new file nobody has in the head, and a path the session never saw.
+	if err := s.Write(demo, &memory.Note{Path: "new.md", Body: "new\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadHead(ctx, demo, "new.md"); !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("ReadHead new: %v", err)
+	}
+	if err := s.Resolve(ctx, demo, "new.md", "never-seen.md"); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if _, err := s.Commit(ctx, "new"); err != nil {
+		t.Fatalf("commit after Resolve: %v", err)
+	}
+	if got := files(t, st)["new.md"]; got != "new\n" {
+		t.Fatalf("new.md = %q", got)
+	}
+}
+
+// TestStrictResolveStaysBasedOnReadHead: a change that lands between ReadHead
+// and Resolve is not overwritten; the next commit conflicts again, and a second
+// round on the newest version goes through.
+func TestStrictResolveStaysBasedOnReadHead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := strictStore(t)
+	r0 := commit(t, st, "", put("n.md", "1\n"))
+	s, err := st.OpenSession(ctx, memory.SessionSpec{ID: "late", Mounts: []memory.Mount{{Scope: demo, Write: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1 := commit(t, st, r0.Revision, put("n.md", "1\n2\n"))
+	if err := s.Write(demo, &memory.Note{Path: "n.md", Body: "mine\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Commit(ctx, "first"); !errors.Is(err, memory.ErrConflict) {
+		t.Fatalf("first commit: %v", err)
+	}
+	cur, err := s.ReadHead(ctx, demo, "n.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit(t, st, r1.Revision, put("n.md", "1\n2\n3\n")) // lands after ReadHead
+	if err := s.Write(demo, &memory.Note{Path: "n.md", Body: cur.Body + "mine\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Resolve(ctx, demo, "n.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Commit(ctx, "second"); !errors.Is(err, memory.ErrConflict) {
+		t.Fatalf("second commit overwrote a newer version: %v", err)
+	}
+	if got := files(t, st)["n.md"]; got != "1\n2\n3\n" {
+		t.Fatalf("n.md = %q", got)
+	}
+	cur, err = s.ReadHead(ctx, demo, "n.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Write(demo, &memory.Note{Path: "n.md", Body: cur.Body + "mine\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Resolve(ctx, demo, "n.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Commit(ctx, "third"); err != nil {
+		t.Fatalf("third commit: %v", err)
+	}
+	if got := files(t, st)["n.md"]; got != "1\n2\n3\nmine\n" {
+		t.Fatalf("n.md = %q", got)
+	}
+}
