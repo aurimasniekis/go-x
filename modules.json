@@ -323,6 +323,11 @@
       "description": "Pure-Go (no cgo) Ogg/Opus encode and decode of mono PCM, with Telegram voice-note helpers (duration and waveform)."
     },
     {
+      "name": "openaistt",
+      "tier": "foundation",
+      "description": "OpenAI-compatible speech to text over POST /v1/audio/transcriptions (OpenAI, Groq, whisper.cpp servers) as a speech.Transcriber, with usage and speech error mapping."
+    },
+    {
       "name": "outbox",
       "tier": "feature",
       "description": "Transactional outbox: enqueue messages inside the caller's SQL transaction and relay them through a Publisher with backoff, dead-lettering, kick wake-ups and lag status.",
