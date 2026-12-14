@@ -56,8 +56,10 @@ hashed in plain columns), made by the actor on the context or a system actor.
 `Verify` accepts the anchor only if a retained event of that action after it names
 exactly the anchor's sequence number and hash; otherwise it reports a broken
 anchor. A forger who moves the anchor forward must therefore append such an
-event, which moves the head, and that is caught by the exported copy. Do not
-record your own `audit.pruned` events.
+event, which moves the head, and that is caught by the exported copy. The action
+is reserved: `Append`, `Write` and `WriteTx` refuse an event whose action is
+`audit.pruned` with an error wrapping `ErrReservedAction`, so only `Prune`
+can record one.
 
 The cut is decided against the chain as it was when `Prune` started and covers
 the whole range even if event times are out of order; the events `Prune` appends

@@ -18,7 +18,8 @@ import (
 const defaultPruneBatch = 5000
 
 // ActionPruned is the Action of the event [Store.Prune] appends after each
-// batch it deletes.
+// batch it deletes. The action is reserved: [Store.Append] and [Store.Write]
+// refuse it with [ErrReservedAction].
 const ActionPruned = "audit.pruned"
 
 // Prune deletes the oldest events recorded before the given time and
@@ -124,7 +125,7 @@ func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, to
 		Target:  audit.Target{Kind: "audit", ID: strconv.FormatInt(b.seq, 10), Name: hex.EncodeToString(b.hash)},
 		Details: map[string]any{"through_seq": b.seq, "through_hash": hex.EncodeToString(b.hash), "deleted": n, "reason": "retention"},
 	}
-	if _, err := s.Append(ctx, q, ev); err != nil {
+	if _, err := s.append(ctx, q, ev); err != nil {
 		return 0, err
 	}
 	return n, nil

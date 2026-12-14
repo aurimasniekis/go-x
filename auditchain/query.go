@@ -116,10 +116,10 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 	}
 	limit := f.Limit
 	if limit <= 0 {
-		limit = DefaultQueryLimit
+		limit = s.defQuery
 	}
 	query += " LIMIT ?"
-	args = append(args, min(limit, MaxQueryLimit))
+	args = append(args, min(limit, s.maxQuery))
 	var out []Record
 	err := s.db.ReadTx(ctx, "auditchain.query", func(tx *sqlitedb.Tx) error {
 		rows, err := tx.QueryContext(ctx, query, args...)
