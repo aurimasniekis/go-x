@@ -18,15 +18,18 @@ sequence number and `Problem` to a sentence:
 | Edit a field of an event | hash mismatch (event modified) at that event |
 | Delete an event | sequence gap at the next event |
 | Reorder events | previous hash does not match at the first moved event |
+| Delete a prefix and forge the prune anchor | anchor not backed by a retained `audit.pruned` event |
 
 A broken chain is a result, not an error; the error is for a database that
 cannot be read. Verify needs no key, even with sealed details.
 
 ## What Verify cannot see
 
-Anyone who can write the whole database can recompute every hash, and anyone
-who deletes the newest events leaves a shorter, valid chain. Defend against both
-by storing the head elsewhere (a log pipeline, a signed note, another system)
+The hash is unkeyed, so anyone who can write the whole database can recompute
+every hash of a rewritten chain, and anyone who deletes the newest events leaves
+a shorter, valid chain. Tamper evidence against such an attacker needs the head
+(`HeadSeq`, `HeadHash`) exported regularly to somewhere they cannot write:
+a log pipeline, a signed note, another system, on a schedule (a log pipeline, a signed note, another system)
 on a schedule:
 
 ```go
@@ -46,10 +49,19 @@ than `before` goes, and the newest event of the chain is never deleted.
 Before deleting, the hash of the last deleted event is saved in the prune
 anchor (`auditchain_prune`). `Verify` then starts at the first retained event
 and links it to that hash, so the retained chain still verifies, and editing the
-anchor or the retained events is still detected (`Result.PrunedThrough` shows the
+retained events or the anchor's hash is detected (`Result.PrunedThrough` shows the
 cut). Each batch also appends an `audit.pruned` event (`ActionPruned`) with the
-range, the count and the anchor hash, made by the actor on the context or a
-system actor.
+range, the count and the anchor hash (in its target ID and name, which are
+hashed in plain columns), made by the actor on the context or a system actor.
+`Verify` accepts the anchor only if a retained event of that action after it names
+exactly the anchor's sequence number and hash; otherwise it reports a broken
+anchor. A forger who moves the anchor forward must therefore append such an
+event, which moves the head, and that is caught by the exported copy. Do not
+record your own `audit.pruned` events.
+
+The cut is decided against the chain as it was when `Prune` started and covers
+the whole range even if event times are out of order; the events `Prune` appends
+are not deleted by the same call.
 
 Pruning works in batches of 5000 events, one transaction each, so the writer is
 never held for long. If it fails midway the finished batches stay done; call it

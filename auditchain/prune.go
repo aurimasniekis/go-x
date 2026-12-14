@@ -31,31 +31,41 @@ const ActionPruned = "audit.pruned"
 // ActionPruned event (actor from [audit.ActorFrom], else a system actor)
 // recording the range, the count and the anchor hash. Prune works in batches
 // of 5000 events, one transaction each, and stops when a batch deletes
-// nothing; if it fails midway the batches already done stay done. It returns
+// nothing, so a range whose event times are out of sequence is still cut
+// in full; if it fails midway the batches already done stay done. It returns
 // the database's error wrapped.
+//
+// The cut is decided once, against the chain as it was when Prune started:
+// the events that Prune itself appends are never deleted by the same call.
 func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
-	var total int64
+	var total, top int64
 	for {
 		var n int64
 		err := s.db.Tx(ctx, "auditchain.prune", func(tx *sqlitedb.Tx) error {
 			var err error
-			n, err = s.pruneOnce(ctx, tx, sqlitedb.Micros(before))
+			n, err = s.pruneOnce(ctx, tx, sqlitedb.Micros(before), &top)
 			return err
 		})
 		if err != nil {
 			return total, err
 		}
-		total += n
-		if n < s.pruneBatch {
+		if n == 0 {
 			return total, nil
 		}
+		total += n
 	}
 }
 
-func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64) (int64, error) {
-	head, err := s.head(ctx, q)
-	if err != nil {
-		return 0, err
+// pruneOnce deletes one batch. top is the head sequence number when Prune
+// started (0 until the first batch reads it); the newest event of that
+// chain and everything after it are kept.
+func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, top *int64) (int64, error) {
+	if *top == 0 {
+		head, err := s.head(ctx, q)
+		if err != nil {
+			return 0, err
+		}
+		*top = head.seq
 	}
 	a, found, err := anchor(ctx, q)
 	if err != nil {
@@ -65,9 +75,20 @@ func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64) (i
 	if found {
 		from, already = a.seq, a.count
 	}
+	// newest is the newest old event; the batch ends at it or after
+	// pruneBatch events, whichever comes first.
+	var newest int64
+	err = q.QueryRowContext(ctx, `SELECT seq FROM auditchain_events
+		WHERE at < ? AND seq > ? AND seq < ? ORDER BY seq DESC LIMIT 1`, cutoff, from, *top).Scan(&newest)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, nil
+	case err != nil:
+		return 0, fmt.Errorf("auditchain: find prune boundary: %w", err)
+	}
 	var b pruned
-	err = q.QueryRowContext(ctx, `SELECT seq, hash, at FROM auditchain_events
-		WHERE at < ? AND seq > ? AND seq <= ? ORDER BY seq DESC LIMIT 1`, cutoff, from, min(head.seq-1, from+s.pruneBatch)).
+	err = q.QueryRowContext(ctx, `SELECT seq, hash, at FROM (SELECT seq, hash, at FROM auditchain_events
+		WHERE seq > ? AND seq <= ? ORDER BY seq LIMIT ?) ORDER BY seq DESC LIMIT 1`, from, newest, s.pruneBatch).
 		Scan(&b.seq, &b.hash, &b.at)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -98,7 +119,9 @@ func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64) (i
 	}
 	ev := audit.Event{
 		Action: ActionPruned, Outcome: audit.OutcomeSuccess, Actor: actor,
-		Target:  audit.Target{Kind: "audit", ID: strconv.FormatInt(b.seq, 10)},
+		// Target ID and Name sit in hashed plain columns, so Verify can
+		// check the anchor against this event without the sealer's key.
+		Target:  audit.Target{Kind: "audit", ID: strconv.FormatInt(b.seq, 10), Name: hex.EncodeToString(b.hash)},
 		Details: map[string]any{"through_seq": b.seq, "through_hash": hex.EncodeToString(b.hash), "deleted": n, "reason": "retention"},
 	}
 	if _, err := s.Append(ctx, q, ev); err != nil {

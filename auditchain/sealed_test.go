@@ -47,8 +47,14 @@ func TestSealedDetails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wrong.Query(t.Context(), auditchain.Filter{}); !errors.Is(err, keyring.ErrUnknownVersion) && !errors.Is(err, keyring.ErrDecrypt) {
-		t.Fatalf("Query with wrong key = %v, want a keyring error", err)
+	recs, err = wrong.Query(t.Context(), auditchain.Filter{})
+	if err != nil || len(recs) == 0 {
+		t.Fatalf("Query with wrong key = %d records, %v; want the records with errors", len(recs), err)
+	}
+	for _, r := range recs {
+		if !errors.Is(r.Err, keyring.ErrUnknownVersion) && !errors.Is(r.Err, keyring.ErrDecrypt) {
+			t.Fatalf("record %d Err = %v, want a keyring error", r.Seq, r.Err)
+		}
 	}
 }
 
@@ -60,8 +66,9 @@ func TestSealedDetailsAreBoundToTheEvent(t *testing.T) {
 	if res := verify(t, s); res.OK || res.BrokenAt != 2 {
 		t.Fatalf("Verify = %+v, want a break at 2", res)
 	}
-	if _, err := s.Query(t.Context(), auditchain.Filter{}); !errors.Is(err, keyring.ErrDecrypt) {
-		t.Fatalf("Query = %v, want ErrDecrypt", err)
+	recs, err := s.Query(t.Context(), auditchain.Filter{})
+	if err != nil || len(recs) != 2 || recs[0].Err != nil || !errors.Is(recs[1].Err, keyring.ErrDecrypt) {
+		t.Fatalf("Query = %+v, %v; want only event 2 to fail with ErrDecrypt", recs, err)
 	}
 }
 

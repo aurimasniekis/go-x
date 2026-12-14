@@ -72,8 +72,11 @@ func schemaIndexes() []string {
 // for concurrent use: SQLite's single writer serializes the chain head
 // when the transaction is a [sqlitedb.DB.Tx]. With another kind of
 // transaction two writers may both read the same head; the second insert
-// then fails on the sequence number and returns an error that satisfies
-// [sqlitedb.IsConstraint], and the caller retries.
+// then fails: with SQLite's busy-snapshot error (satisfies
+// [sqlitedb.IsBusy]) when the other transaction committed after this one
+// began reading, or with a constraint error (satisfies
+// [sqlitedb.IsConstraint]) on the duplicate sequence number. The chain never
+// forks; the caller retries when either is true.
 //
 // A Store is safe for concurrent use. Create it with [New]; the zero value
 // is not usable.

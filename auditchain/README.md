@@ -40,10 +40,14 @@ before the Store sees the event; `Store.Append` stores what it is given.
 
 ## What it protects against
 
-- **Detects** edits, deletions and reordering of stored events, and edits of
-  the prune anchor, by anyone who cannot also recompute the whole chain.
-- **Does not detect** an attacker who rewrites the whole chain, or who removes
-  the newest events: keep `Result.HeadSeq` and `Result.HeadHash` somewhere the
+- **Detects** edits, deletions and reordering of stored events, and a prune
+  anchor that no retained `audit.pruned` event backs (so deleting a prefix of
+  history and forging an anchor is caught), by anyone who cannot also
+  recompute the whole chain.
+- **Does not detect** an attacker with full write access who rewrites the whole
+  chain (the hash is unkeyed), or who removes the newest events. Tamper evidence
+  against such an attacker needs the head exported regularly to somewhere they
+  cannot write: keep `Result.HeadSeq` and `Result.HeadHash` somewhere the
   database's writers cannot reach (a log pipeline, a signed note) and compare.
 - Sealed details stay confidential without the key; the chain covers the
   ciphertext, so verifying needs no key.
@@ -52,8 +56,7 @@ before the Store sees the event; `Store.Append` stores what it is given.
 
 The chain format is **not** compatible with the `audit_events` table of
 go-spaceman. go-x events carry more fields (actor name, run and channel,
-target name, reason, request metadata and the user agent), times are stored
-in microseconds and the hashed bytes start with the label `go-x/auditchain/v1`
+target name, reason, request metadata and the user agent), the hashed bytes start with the label `go-x/auditchain/v1`
 where go-spaceman's start with `spaceman/audit/v1`. The idea is the same
 (length-prefixed fields, `hash = SHA-256(prev_hash || row)`, a pruned prefix
 with an anchor), but a chain cannot be verified across the two. Migrating

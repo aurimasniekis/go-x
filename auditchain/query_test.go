@@ -7,6 +7,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/auditchain"
+	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
 func TestQueryFilters(t *testing.T) {
@@ -56,6 +57,42 @@ func TestQueryFilters(t *testing.T) {
 			}
 			if !slices.Equal(got, tt.want) {
 				t.Fatalf("seqs = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestQueryIsBounded(t *testing.T) {
+	t.Parallel()
+	s, db := newStore(t)
+	n := auditchain.DefaultQueryLimit + 5 // stored: 1200, a few more than the default
+	for range n/200 + 1 {                 // short transactions: the test database limits how long the writer is held
+		err := db.Tx(t.Context(), "test", func(tx *sqlitedb.Tx) error {
+			for range 200 {
+				if _, err := s.Append(t.Context(), tx, audit.Event{Action: "bulk.add"}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		name  string
+		limit int
+		want  int
+	}{
+		{"default", 0, auditchain.DefaultQueryLimit},
+		{"explicit", 7, 7},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			recs, err := s.Query(t.Context(), auditchain.Filter{Limit: tt.limit})
+			if err != nil || len(recs) != tt.want {
+				t.Fatalf("Query = %d records, %v; want %d", len(recs), err, tt.want)
 			}
 		})
 	}
