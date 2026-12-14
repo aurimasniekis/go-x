@@ -199,3 +199,62 @@ func ExampleWithAudit() {
 	// rejected: malformed
 	// token: invalid token
 }
+
+// This example issues a secretless purpose token and looks it up later.
+// The record has no raw value and no digest, so it can never authenticate.
+func ExampleManager_IssuePurpose() {
+	ctx := context.Background()
+	m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	rec, err := m.IssuePurpose(ctx, token.IssueInput[Scope]{
+		OwnerID: "user-1",
+		Purpose: "email-verify",
+		TTL:     time.Hour,
+	})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	got, err := m.FindPurpose(ctx, "user-1", "email-verify")
+	fmt.Println(got.ID == rec.ID, got.Hint == "", err)
+
+	_, err = m.FindPurpose(ctx, "user-2", "email-verify")
+	fmt.Println(errors.Is(err, token.ErrNotFound))
+	// Output:
+	// true true <nil>
+	// true
+}
+
+// This example issues and revokes tokens through the Tx methods. Here the
+// querier is nil because the memory store has no transaction; with an SQL
+// store pass the caller's *sql.Tx, and the token commits or rolls back with
+// it.
+func ExampleManager_IssueTx() {
+	ctx := context.Background()
+	m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	_, rec, err := m.IssueTx(ctx, nil, token.IssueInput[Scope]{OwnerID: "user-1"})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(m.RevokeTx(ctx, nil, rec.ID))
+	got, _ := m.Get(ctx, rec.ID)
+	fmt.Println(got.Revoked())
+
+	// A store without token.TxStore is refused, not written without the transaction.
+	plain := struct{ token.Store[Scope] }{token.NewMemoryStore[Scope]()}
+	m2, _ := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](plain))
+	_, _, err = m2.IssueTx(ctx, nil, token.IssueInput[Scope]{OwnerID: "user-1"})
+	fmt.Println(err)
+	// Output:
+	// <nil>
+	// true
+	// token: store does not support transactions
+}

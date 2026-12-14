@@ -18,6 +18,8 @@ const (
 	DefaultTouchEvery = time.Minute
 	// MaxNameLen is the longest token name in bytes.
 	MaxNameLen = 256
+	// MaxPurposeLen is the longest token purpose in bytes.
+	MaxPurposeLen = 128
 )
 
 // Option configures a [Manager]. Options are applied in order.

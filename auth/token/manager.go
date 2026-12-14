@@ -39,6 +39,10 @@ type IssueInput[S any] struct {
 	// NeverExpires issues a token without expiry. It needs
 	// [WithNeverExpires] and a zero TTL.
 	NeverExpires bool
+	// Purpose labels what the token is for, at most [MaxPurposeLen] bytes
+	// of UTF-8. It is optional for [Manager.Issue] and required for
+	// [Manager.IssuePurpose].
+	Purpose string
 }
 
 // Manager issues, authenticates, lists and revokes tokens of one
@@ -132,9 +136,118 @@ func (m *Manager[S]) clock() time.Time { return m.now().Round(0) }
 // [ErrInvalidTTL] or [ErrInvalidParent] for input it refuses, the owner
 // check's error, or a wrapped store error.
 func (m *Manager[S]) Issue(ctx context.Context, in IssueInput[S]) (string, Record[S], error) {
+	return m.issue(ctx, m.plainOps(), in, false)
+}
+
+// IssueTx is [Manager.Issue] running in the caller's transaction: every
+// store read and write goes through q, so the token commits or rolls back
+// with it. The audit event is emitted before the caller commits.
+//
+// It returns [ErrTxUnsupported] when the store does not implement
+// [TxStore], and otherwise the errors of [Manager.Issue].
+func (m *Manager[S]) IssueTx(ctx context.Context, q Querier, in IssueInput[S]) (string, Record[S], error) {
+	o, err := m.txOps(q)
+	if err != nil {
+		return "", Record[S]{}, err
+	}
+	return m.issue(ctx, o, in, false)
+}
+
+// IssuePurpose creates a secretless token: a record that carries a
+// [Record.Purpose] but no secret, so it has no raw value, no digest and no
+// hint, and [Manager.Authenticate] can never accept it. Use it for
+// internal grants that code looks up with [Manager.FindPurpose] and
+// revokes like any token. in.Purpose is required; the other fields behave
+// as in [Manager.Issue].
+//
+// It returns an error wrapping [ErrInvalidPurpose] for a missing or
+// invalid purpose, and otherwise the errors of [Manager.Issue].
+func (m *Manager[S]) IssuePurpose(ctx context.Context, in IssueInput[S]) (Record[S], error) {
+	_, rec, err := m.issue(ctx, m.plainOps(), in, true)
+	return rec, err
+}
+
+// IssuePurposeTx is [Manager.IssuePurpose] running in the caller's
+// transaction, like [Manager.IssueTx]. It returns [ErrTxUnsupported] when
+// the store does not implement [TxStore].
+func (m *Manager[S]) IssuePurposeTx(ctx context.Context, q Querier, in IssueInput[S]) (Record[S], error) {
+	o, err := m.txOps(q)
+	if err != nil {
+		return Record[S]{}, err
+	}
+	_, rec, err := m.issue(ctx, o, in, true)
+	return rec, err
+}
+
+// FindPurpose returns the newest active token of this owner with this
+// purpose, or an error wrapping [ErrNotFound] when there is none. An
+// empty ownerID matches tokens of any owner.
+func (m *Manager[S]) FindPurpose(ctx context.Context, ownerID, purpose string) (Record[S], error) {
+	return m.findPurpose(ctx, m.plainOps(), ownerID, purpose)
+}
+
+// FindPurposeTx is [Manager.FindPurpose] reading through the caller's
+// transaction, so it sees the transaction's uncommitted writes. It
+// returns [ErrTxUnsupported] when the store does not implement [TxStore].
+func (m *Manager[S]) FindPurposeTx(ctx context.Context, q Querier, ownerID, purpose string) (Record[S], error) {
+	o, err := m.txOps(q)
+	if err != nil {
+		return Record[S]{}, err
+	}
+	return m.findPurpose(ctx, o, ownerID, purpose)
+}
+
+func (m *Manager[S]) findPurpose(ctx context.Context, o storeOps[S], ownerID, purpose string) (Record[S], error) {
+	if purpose == "" {
+		return Record[S]{}, fmt.Errorf("%w: empty purpose", ErrInvalidPurpose)
+	}
+	recs, err := o.list(ctx, Filter{OwnerID: ownerID, Purpose: purpose})
+	if err != nil {
+		return Record[S]{}, fmt.Errorf("token: find purpose: %w", err)
+	}
+	now := m.clock()
+	for _, r := range slices.Backward(recs) {
+		if r.Active(now) {
+			return r, nil
+		}
+	}
+	return Record[S]{}, fmt.Errorf("%w: purpose %q", ErrNotFound, purpose)
+}
+
+// storeOps is the set of store calls a manager operation makes, either
+// plain or bound to a caller's transaction.
+type storeOps[S any] struct {
+	get    func(ctx context.Context, id string) (Record[S], error)
+	insert func(ctx context.Context, r Record[S], digest []byte) error
+	revoke func(ctx context.Context, id string, at time.Time) error
+	list   func(ctx context.Context, f Filter) ([]Record[S], error)
+}
+
+func (m *Manager[S]) plainOps() storeOps[S] {
+	return storeOps[S]{get: m.store.Get, insert: m.store.Insert, revoke: m.store.Revoke, list: m.store.List}
+}
+
+func (m *Manager[S]) txOps(q Querier) (storeOps[S], error) {
+	ts, ok := m.store.(TxStore[S])
+	if !ok {
+		return storeOps[S]{}, ErrTxUnsupported
+	}
+	return storeOps[S]{
+		get:    func(ctx context.Context, id string) (Record[S], error) { return ts.GetTx(ctx, q, id) },
+		insert: func(ctx context.Context, r Record[S], d []byte) error { return ts.InsertTx(ctx, q, r, d) },
+		revoke: func(ctx context.Context, id string, at time.Time) error { return ts.RevokeTx(ctx, q, id, at) },
+		list:   func(ctx context.Context, f Filter) ([]Record[S], error) { return ts.ListTx(ctx, q, f) },
+	}, nil
+}
+
+// issue is the shared body of Issue and IssuePurpose.
+func (m *Manager[S]) issue(ctx context.Context, o storeOps[S], in IssueInput[S], secretless bool) (string, Record[S], error) {
 	now := m.clock()
 	if len(in.Name) > MaxNameLen || !utf8.ValidString(in.Name) {
 		return "", Record[S]{}, fmt.Errorf("%w: want at most %d bytes of UTF-8", ErrInvalidName, MaxNameLen)
+	}
+	if len(in.Purpose) > MaxPurposeLen || !utf8.ValidString(in.Purpose) || (secretless && in.Purpose == "") {
+		return "", Record[S]{}, fmt.Errorf("%w: want 1 to %d bytes of UTF-8", ErrInvalidPurpose, MaxPurposeLen)
 	}
 	cidrs, err := m.checkCIDRs(in.CIDRs)
 	if err != nil {
@@ -145,11 +258,11 @@ func (m *Manager[S]) Issue(ctx context.Context, in IssueInput[S]) (string, Recor
 		return "", Record[S]{}, err
 	}
 	rec := Record[S]{
-		Name: in.Name, OwnerID: in.OwnerID, ParentID: in.ParentID, Scope: in.Scope,
+		Name: in.Name, OwnerID: in.OwnerID, ParentID: in.ParentID, Purpose: in.Purpose, Scope: in.Scope,
 		CIDRs: cidrs, CreatedAt: now, ExpiresAt: expires,
 	}
 	if in.ParentID != "" {
-		if err := m.underParent(ctx, now, &rec, in.TTL == 0 && !in.NeverExpires); err != nil {
+		if err := m.underParent(ctx, o, now, &rec, in.TTL == 0 && !in.NeverExpires); err != nil {
 			return "", Record[S]{}, err
 		}
 	}
@@ -158,25 +271,28 @@ func (m *Manager[S]) Issue(ctx context.Context, in IssueInput[S]) (string, Recor
 			return "", Record[S]{}, fmt.Errorf("token: owner check: %w", err)
 		}
 	}
-	raw, err := m.format.New(nil)
-	if err != nil {
-		return "", Record[S]{}, err
-	}
-	digest, err := m.hasher.Digest(raw)
-	if err != nil {
-		return "", Record[S]{}, fmt.Errorf("token: digest: %w", err)
+	var raw string
+	var digest []byte
+	if !secretless {
+		var err error
+		if raw, err = m.format.New(nil); err != nil {
+			return "", Record[S]{}, err
+		}
+		if digest, err = m.hasher.Digest(raw); err != nil {
+			return "", Record[S]{}, fmt.Errorf("token: digest: %w", err)
+		}
+		rec.Hint = Hint(raw)
 	}
 	rec.ID = m.ids()
-	rec.Hint = Hint(raw)
-	if err := m.store.Insert(ctx, rec, digest); err != nil {
+	if err := o.insert(ctx, rec, digest); err != nil {
 		return "", Record[S]{}, fmt.Errorf("token: insert: %w", err)
 	}
 	if rec.ParentID != "" {
 		// The parent may have been revoked between the check above and the
 		// insert, after its cascade ran. Either this read sees the
 		// revocation or the cascade saw the new row.
-		if err := m.ancestorsActive(ctx, rec.ParentID); err != nil {
-			if rerr := m.store.Revoke(context.WithoutCancel(ctx), rec.ID, now); rerr != nil && !errors.Is(rerr, ErrNotFound) {
+		if err := m.ancestorsActive(ctx, o, rec.ParentID); err != nil {
+			if rerr := o.revoke(context.WithoutCancel(ctx), rec.ID, now); rerr != nil && !errors.Is(rerr, ErrNotFound) {
 				err = errors.Join(err, fmt.Errorf("token: revoke orphan: %w", rerr))
 			}
 			return "", Record[S]{}, err
@@ -227,8 +343,8 @@ func (m *Manager[S]) expiry(now time.Time, ttl time.Duration, never bool) (time.
 // expiry can therefore be shorter than the manager's minimum TTL. Expiries
 // are compared at whole seconds, so a child may outlive its parent by less
 // than one second.
-func (m *Manager[S]) underParent(ctx context.Context, now time.Time, rec *Record[S], clamp bool) error {
-	parent, err := m.store.Get(ctx, rec.ParentID)
+func (m *Manager[S]) underParent(ctx context.Context, o storeOps[S], now time.Time, rec *Record[S], clamp bool) error {
+	parent, err := o.get(ctx, rec.ParentID)
 	switch {
 	case errors.Is(err, ErrNotFound):
 		return fmt.Errorf("%w: parent %q not found", ErrInvalidParent, rec.ParentID)
@@ -279,9 +395,9 @@ const maxDepth = 256
 // ancestors are not revoked. It returns an error wrapping
 // [ErrInvalidParent] when one is revoked or missing, or a wrapped store
 // error.
-func (m *Manager[S]) ancestorsActive(ctx context.Context, id string) error {
+func (m *Manager[S]) ancestorsActive(ctx context.Context, o storeOps[S], id string) error {
 	for range maxDepth {
-		rec, err := m.store.Get(ctx, id)
+		rec, err := o.get(ctx, id)
 		switch {
 		case errors.Is(err, ErrNotFound):
 			return fmt.Errorf("%w: ancestor %q not found", ErrInvalidParent, id)
@@ -352,7 +468,7 @@ func (m *Manager[S]) Authenticate(ctx context.Context, raw string, ip netip.Addr
 	if ev.Reason == "" && rec.ParentID != "" {
 		// Defense in depth: a child stored during a race with its
 		// parent's revocation must not keep working.
-		switch err := m.ancestorsActive(ctx, rec.ParentID); {
+		switch err := m.ancestorsActive(ctx, m.plainOps(), rec.ParentID); {
 		case errors.Is(err, ErrInvalidParent):
 			ev.Reason = ReasonRevoked
 		case err != nil:
@@ -418,8 +534,25 @@ func (m *Manager[S]) List(ctx context.Context, f Filter) ([]Record[S], error) {
 // wrapping [ErrNotFound] for an unknown ID, or a wrapped store error.
 // The manager does not check who asks: do that first, with [Manager.Get].
 func (m *Manager[S]) Revoke(ctx context.Context, id string) error {
+	return m.revoke(ctx, m.plainOps(), id)
+}
+
+// RevokeTx is [Manager.Revoke] running in the caller's transaction: the
+// revocation commits or rolls back with it. The audit event is emitted
+// before the caller commits. It returns [ErrTxUnsupported] when the store
+// does not implement [TxStore], and otherwise the errors of
+// [Manager.Revoke].
+func (m *Manager[S]) RevokeTx(ctx context.Context, q Querier, id string) error {
+	o, err := m.txOps(q)
+	if err != nil {
+		return err
+	}
+	return m.revoke(ctx, o, id)
+}
+
+func (m *Manager[S]) revoke(ctx context.Context, o storeOps[S], id string) error {
 	now := m.clock()
-	if err := m.store.Revoke(ctx, id, now); err != nil {
+	if err := o.revoke(ctx, id, now); err != nil {
 		return fmt.Errorf("token: revoke %q: %w", id, err)
 	}
 	m.emit(ctx, Event{Type: EventRevoked, At: now, TokenID: id})
