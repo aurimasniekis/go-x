@@ -71,8 +71,24 @@ API method without a typed wrapper.
   methods; use `Call` with your own types.
 
 The guides cover [updates and webhooks](docs/updates.md),
-[errors and retries](docs/errors.md), [files](docs/files.md) and
-[uploads, topics and chat management](docs/uploads.md).
+[errors and retries](docs/errors.md), [files](docs/files.md),
+[uploads, topics and chat management](docs/uploads.md) and
+[testing](docs/testing.md).
+
+## Testing your bot
+
+`telegram/telegramtest` is a fake Bot API server for tests. It enforces the
+documented limits (4,096 UTF-16 units of text, 64 bytes of callback data,
+`web_app` buttons only in private chats), answers 429 with `retry_after`
+from token buckets that read a clock you control, delivers updates by
+`getUpdates` or webhook, simulates forum topics and records every call:
+
+```go
+srv := telegramtest.New(t)
+bot, _ := telegram.New(srv.Token(), telegram.WithBaseURL(srv.URL()))
+_, _ = bot.SendMessage(t.Context(), &telegram.SendMessageParams{ChatID: 7, Text: "hello"})
+msgs := srv.Messages(7)
+```
 
 ## Stability
 

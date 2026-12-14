@@ -236,6 +236,11 @@ func (c *Client) send(ctx context.Context, method string, req *http.Request, sec
 		)
 	}
 	if err != nil {
+		// When the context ends mid-upload, the transport may close the
+		// request body first and report that (io.ErrClosedPipe) instead.
+		if cerr := ctx.Err(); cerr != nil && !errors.Is(err, cerr) {
+			err = cerr
+		}
 		return nil, c.transportError(method, err, secrets...)
 	}
 	return resp, nil
