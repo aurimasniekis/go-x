@@ -13,6 +13,12 @@
 // ForceReply. Webhook handlers check the secret token with
 // CheckSecretToken and decode the body into an Update.
 //
+// # Flood control
+//
+// The sendqueue subpackage is an outbound queue that keeps a bot inside
+// Telegram's rate limits (global and per-chat buckets, priorities,
+// coalescing, 429 pauses, blocked chats, bounded memory).
+//
 // # Testing
 //
 // The telegramtest subpackage is a fake Bot API server for tests of code that
