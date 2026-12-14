@@ -77,4 +77,9 @@ the snapshot, and a dead server never hides the line.
 `HookInput` decodes the common fields and keeps the whole input in `Raw`.
 `HookOutput` carries `decision`, `reason`, `continue` and the
 event-specific `hookSpecificOutput`. `DenyPermission` and
-`AllowPermission` build the PermissionRequest answers.
+`AllowPermission` build the PermissionRequest answers. To also turn an
+approval into a native rule, answer with `AllowPermissionWith(nil,
+hooks.AllowRules(hooks.PermissionRule{ToolName: "Bash", RuleContent:
+"go test:*"}))`: Claude Code then allows later matching requests in the
+session itself. `updatedInput` and other `PermissionUpdate` types
+(`setMode`, directories) are supported too.
