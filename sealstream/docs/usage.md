@@ -39,14 +39,16 @@ r, info, err := sealstream.Open(ctx, src, w, sealstream.Header{Kind: kind, ID: i
 Pass the Kind and ID you expect: that is what stops a stream from being
 swapped for another one sealed with the same key. An empty Kind or ID
 accepts any, and `info` says what the stream turned out to be; use that
-for tools that list or inspect, not for restores.
+for tools that list or inspect, not for restores. `info` comes from the
+header, which is authenticated only once the first frame has been read.
 
 | Error | Meaning |
 | ----- | ------- |
-| `ErrWrongKey` | The stream was sealed under another KEK (the wrapper IDs differ). Try another wrapper; the stream is not known to be damaged |
+| `ErrWrongKey` | The header names another KEK than the wrapper's (the header is not yet authenticated, so the stream is not known to be damaged). Try another wrapper |
 | `ErrInvalid` | Not a sealed stream, edited, reordered, extended, a different kind or ID than wanted, or the data key does not unwrap |
 | `ErrTruncated` | The stream ended early. It also matches `ErrInvalid` |
-| `ErrInvalidHeader` | `Header.Magic` is not 4 to 32 bytes, or Seal got an empty Kind or ID, or they are too long |
+| `ErrInvalidHeader` | `Header.Magic` is not 4 to 32 bytes, or Seal got an empty Kind or ID, one that is not valid UTF-8 (the header is JSON), or they are too long |
+| the source's own error | A read error of the source other than `io.EOF` (for example a network failure), wrapped and neither `ErrTruncated` nor `ErrInvalid`: retry it |
 | the wrapper's own error | For example an unreachable key service while unwrapping, wrapped and not `ErrInvalid` |
 
 Unwrap errors count as `ErrInvalid` only when they match

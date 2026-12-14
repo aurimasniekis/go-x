@@ -26,15 +26,18 @@ var (
 	// errors.Is(err, ErrInvalid) is true for it.
 	ErrTruncated error = &sentinel{msg: "sealstream: sealed stream is truncated", parent: ErrInvalid}
 
-	// ErrWrongKey means the stream was sealed under a key-encryption key
-	// with another ID than the wrapper given to [Open]. It is returned
-	// before any decryption is attempted, so it does not say the stream is
-	// damaged.
+	// ErrWrongKey means the stream's header names a key-encryption key with
+	// another ID than the wrapper given to [Open]. It is returned before
+	// any decryption is attempted, from a header that is not yet
+	// authenticated, so it does not say the stream is damaged: try another
+	// wrapper.
 	ErrWrongKey = errors.New("sealstream: sealed under another key")
 
 	// ErrInvalidHeader means a [Header] passed to [Seal] or [Open] cannot be
 	// used: a magic outside 4 to 32 bytes, or, for [Seal], an empty Kind or
-	// ID, or a Kind and ID too long for the 4096-byte header limit.
+	// ID, a Kind or ID that is not valid UTF-8 (the header is JSON, which
+	// cannot carry it unchanged), or a Kind and ID too long for the
+	// 4096-byte header limit.
 	ErrInvalidHeader = errors.New("sealstream: invalid header")
 
 	// ErrInvalidOption means an option passed to [Seal] has an unusable

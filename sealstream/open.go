@@ -31,7 +31,8 @@ type Info struct {
 //
 // Open returns [ErrTruncated] when the header is cut short, [ErrInvalid]
 // for a bad magic, header, kind or ID or a data key that fails to unwrap,
-// [ErrWrongKey] when w has another ID than the stream's key wrapper,
+// [ErrWrongKey] when the (not yet authenticated) header names another key
+// wrapper ID than w's,
 // [ErrInvalidHeader] for an unusable want.Magic, and any other error w
 // returns from Unwrap (for instance an unreachable key service) wrapped.
 // ctx is used for Unwrap only; the returned reader does not observe it.
@@ -41,7 +42,10 @@ type Info struct {
 // when a Read returns io.EOF: until then truncation is not yet known.
 // Reads return [ErrTruncated] or [ErrInvalid] (matching errors.Is) for
 // truncated, modified, reordered or extended streams and keep returning
-// the same error afterwards. The reader is not safe for concurrent use.
+// the same error afterwards. An error of src other than io.EOF (a network
+// failure, say) is returned wrapped, and matches neither [ErrTruncated] nor
+// [ErrInvalid], so a caller can retry it. Info comes from the header, which
+// is authenticated only once the first frame has been read. The reader is not safe for concurrent use.
 // Info is returned even with some errors, to say what was found.
 func Open(ctx context.Context, src io.Reader, w keyring.KeyWrapper, want Header) (io.Reader, Info, error) {
 	if err := want.checkMagic(); err != nil {
@@ -51,7 +55,7 @@ func Open(ctx context.Context, src io.Reader, w keyring.KeyWrapper, want Header)
 	br := bufio.NewReaderSize(src, 256<<10)
 	prefix := make([]byte, len(magic)+4)
 	if _, err := io.ReadFull(br, prefix); err != nil {
-		return nil, Info{}, fmt.Errorf("%w: short header", ErrTruncated)
+		return nil, Info{}, readError(err, "short header")
 	}
 	if string(prefix[:len(magic)]) != magic {
 		return nil, Info{}, fmt.Errorf("%w: bad magic", ErrInvalid)
@@ -62,7 +66,7 @@ func Open(ctx context.Context, src io.Reader, w keyring.KeyWrapper, want Header)
 	}
 	header := make([]byte, hl)
 	if _, err := io.ReadFull(br, header); err != nil {
-		return nil, Info{}, fmt.Errorf("%w: short header", ErrTruncated)
+		return nil, Info{}, readError(err, "short header")
 	}
 	var h wireHeader
 	dec := json.NewDecoder(bytes.NewReader(header))
@@ -75,7 +79,7 @@ func Open(ctx context.Context, src io.Reader, w keyring.KeyWrapper, want Header)
 		return nil, info, fmt.Errorf("%w: stream is %q of %q, want %q of %q", ErrInvalid, h.Kind, h.ID, want.Kind, want.ID)
 	}
 	if h.KEKID != w.ID() {
-		return nil, info, fmt.Errorf("%w: sealed under %s, the wrapper is %s", ErrWrongKey, h.KEKID, w.ID())
+		return nil, info, fmt.Errorf("%w: the header names key %q, the wrapper is %q", ErrWrongKey, h.KEKID, w.ID())
 	}
 	dek, err := w.Unwrap(ctx, h.WrappedDEK, dekAAD(h.Kind, h.ID))
 	defer clear(dek)
@@ -118,10 +122,13 @@ func (s *reader) Read(p []byte) (int, error) {
 		}
 		if s.done {
 			// Nothing may follow the final frame.
-			if _, err := s.r.ReadByte(); err == nil {
+			switch _, err := s.r.ReadByte(); {
+			case err == nil:
 				s.err = fmt.Errorf("%w: data after the final frame", ErrInvalid)
-			} else {
+			case errors.Is(err, io.EOF):
 				s.err = io.EOF
+			default:
+				s.err = fmt.Errorf("sealstream: read: %w", err)
 			}
 			return 0, s.err
 		}
@@ -132,11 +139,21 @@ func (s *reader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// readError classifies an error from reading the sealed stream: an early end
+// is [ErrTruncated]; anything else is a failure of the source, which says
+// nothing about the stream, so it is wrapped and is not an [ErrInvalid].
+func readError(err error, what string) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("%w: %s", ErrTruncated, what)
+	}
+	return fmt.Errorf("sealstream: read: %w", err)
+}
+
 // next reads, authenticates and decrypts the next frame.
 func (s *reader) next() error {
 	var l [4]byte
 	if _, err := io.ReadFull(s.r, l[:]); err != nil {
-		return fmt.Errorf("%w: no final frame", ErrTruncated)
+		return readError(err, "no final frame")
 	}
 	n := binary.BigEndian.Uint32(l[:])
 	over := uint32(s.aead.Overhead())
@@ -148,7 +165,7 @@ func (s *reader) next() error {
 	}
 	s.ct = s.ct[:n]
 	if _, err := io.ReadFull(s.r, s.ct); err != nil {
-		return fmt.Errorf("%w: short frame %d", ErrTruncated, s.i)
+		return readError(err, fmt.Sprintf("short frame %d", s.i))
 	}
 	// A frame opens under exactly one of the two flags; the final flag ends the stream.
 	pt, err := s.aead.Open(s.plain[:0], frameNonce(s.i, false), s.ct, s.aad)

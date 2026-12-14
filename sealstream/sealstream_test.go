@@ -601,3 +601,124 @@ func TestReferenceStreams(t *testing.T) {
 		})
 	}
 }
+
+// errAfter reads from r and then fails with err instead of ending.
+type errAfter struct {
+	r   io.Reader
+	err error
+}
+
+func (e errAfter) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		return n, e.err
+	}
+	return n, err
+}
+
+func TestSealRejectsInvalidUTF8(t *testing.T) {
+	t.Parallel()
+	w := newWrapper(t)
+	for _, h := range []sealstream.Header{
+		{Kind: "file:caf\xe9.txt", ID: id1},
+		{Kind: kindDB, ID: "bkp_\xff"},
+	} {
+		var b bytes.Buffer
+		err := sealstream.Seal(t.Context(), &b, strings.NewReader("x"), w, h)
+		if !errors.Is(err, sealstream.ErrInvalidHeader) || b.Len() != 0 {
+			t.Errorf("%q: err = %v, wrote %d bytes", h.Kind, err, b.Len())
+		}
+	}
+}
+
+func TestSourceErrorsAreNotTruncation(t *testing.T) {
+	t.Parallel()
+	w := newWrapper(t)
+	h := sealstream.Header{Kind: kindDB, ID: id1}
+	sealed := seal(t, w, randBytes(3*frameMax+5), h)
+	start := headerEnd(sealed)
+	frame := 4 + frameMax + tagSize
+	cuts := map[string]int{
+		"in magic":        3,
+		"in header":       magicLen + 4 + 10,
+		"in frame length": start + frame + 2,
+		"in frame":        start + frame + 100,
+		"between frames":  start + 2*frame,
+	}
+	for name, cut := range cuts {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			src := errAfter{bytes.NewReader(sealed[:cut]), errBoom}
+			r, _, err := sealstream.Open(t.Context(), src, w, h)
+			if err == nil {
+				_, err = io.ReadAll(r)
+			}
+			if !errors.Is(err, errBoom) || errors.Is(err, sealstream.ErrInvalid) || errors.Is(err, sealstream.ErrTruncated) {
+				t.Fatalf("err = %v, want the source error only", err)
+			}
+		})
+	}
+	t.Run("after the final frame", func(t *testing.T) {
+		t.Parallel()
+		r, _, err := sealstream.Open(t.Context(), errAfter{bytes.NewReader(sealed), errBoom}, w, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadAll(r); !errors.Is(err, errBoom) {
+			t.Fatalf("err = %v, want the source error", err)
+		}
+	})
+}
+
+func TestNoPlaintextFromBadFrame(t *testing.T) {
+	t.Parallel()
+	w := newWrapper(t)
+	h := sealstream.Header{Kind: kindDB, ID: id1}
+	data := randBytes(3 * frameMax)
+	sealed := seal(t, w, data, h)
+	sealed[headerEnd(sealed)+4+frameMax+tagSize+4+100] ^= 1 // frame 1
+	r, _, err := sealstream.Open(t.Context(), bytes.NewReader(sealed), w, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(r)
+	if !errors.Is(err, sealstream.ErrInvalid) {
+		t.Fatalf("err = %v", err)
+	}
+	if !bytes.Equal(got, data[:frameMax]) {
+		t.Fatalf("got %d bytes before the error, want exactly frame 0 (%d)", len(got), frameMax)
+	}
+}
+
+func TestOpenWrongKeyIDQuoted(t *testing.T) {
+	t.Parallel()
+	w := newWrapper(t)
+	h := sealstream.Header{Kind: kindDB, ID: id1}
+	_, _, err := sealstream.Open(t.Context(), bytes.NewReader(seal(t, w, []byte("x"), h)), fixedID{w, "a\x1b[31mb"}, h)
+	if !errors.Is(err, sealstream.ErrWrongKey) || strings.ContainsRune(err.Error(), 0x1b) {
+		t.Fatalf("err = %q", err)
+	}
+}
+
+// cancelReader cancels a context once its first Read has been served.
+type cancelReader struct {
+	r      io.Reader
+	cancel context.CancelFunc
+}
+
+func (c cancelReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.cancel()
+	return n, err
+}
+
+func TestSealCanceledMidStream(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	src := cancelReader{bytes.NewReader(randBytes(4 * frameMax)), cancel}
+	err := sealstream.Seal(ctx, io.Discard, src, newWrapper(t), sealstream.Header{Kind: "k", ID: "i"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/keyring"
 )
@@ -28,10 +29,13 @@ type Header struct {
 	// opens only with the magic it was sealed with.
 	Magic string
 	// Kind says what the stream holds, for example "manifest" or
-	// "file:path/in/backup". Required by [Seal]; empty in [Open] accepts any.
+	// "file:path/in/backup". Required by [Seal], which rejects invalid UTF-8
+	// with [ErrInvalidHeader] (the header is JSON); empty in [Open] accepts
+	// any.
 	Kind string
 	// ID identifies the object the stream belongs to, for example a backup
-	// ID. Required by [Seal]; empty in [Open] accepts any.
+	// ID. Required by [Seal], which rejects invalid UTF-8 with
+	// [ErrInvalidHeader]; empty in [Open] accepts any.
 	ID string
 }
 
@@ -100,6 +104,9 @@ func Seal(ctx context.Context, dst io.Writer, src io.Reader, w keyring.KeyWrappe
 	}
 	if h.Kind == "" || h.ID == "" {
 		return fmt.Errorf("%w: kind and ID are required", ErrInvalidHeader)
+	}
+	if !utf8.ValidString(h.Kind) || !utf8.ValidString(h.ID) {
+		return fmt.Errorf("%w: kind and ID must be valid UTF-8", ErrInvalidHeader)
 	}
 	dek := make([]byte, dekSize)
 	defer clear(dek)

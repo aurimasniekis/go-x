@@ -81,7 +81,7 @@ These give the guarantees:
 | Append frames or bytes | The final frame must be last; extra bytes after it are an error |
 | Make a non-final frame short | Rejected: non-final frames must be full |
 | Splice frames from another stream | Different K and H |
-| Move the stream to another Kind or ID | The wrapped key does not unwrap with the new aad |
+| Move the stream to another Kind or ID | H no longer matches, so the first frame fails (the key aad `label\|kind\|id` is ambiguous when Kind or ID contain `\|`, so the wrapped key alone is not relied on) |
 
 A reader tries the non-final nonce first and the final one second. A frame
 that authenticates as final ends the stream; any byte after it is
