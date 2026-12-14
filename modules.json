@@ -41,6 +41,11 @@
       "description": "Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap."
     },
     {
+      "name": "auth/rbac",
+      "tier": "feature",
+      "description": "Role-based access control with domains on top of Casbin: roles defined in code, grants loaded from a store, atomic reload, permission scope helpers."
+    },
+    {
       "name": "auth/session",
       "tier": "foundation",
       "description": "Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware."
@@ -104,6 +109,11 @@
       "description": "Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns."
     },
     {
+      "name": "codex/settings",
+      "tier": "foundation",
+      "description": "Generate Codex CLI launch configuration (CODEX_HOME tree, config overrides, auth, skills) and discover sessions."
+    },
+    {
       "name": "config",
       "tier": "feature",
       "description": "Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources."
@@ -112,6 +122,11 @@
       "name": "cron",
       "tier": "foundation",
       "description": "Cron and interval schedules in an IANA zone: parse five-field specs, preview upcoming runs and apply missed-run policies across DST."
+    },
+    {
+      "name": "deadline",
+      "tier": "foundation",
+      "description": "Earliest-deadline scheduler loop: one timer for several named deadlines, woken early by a coalescing kick, with backoff after failed rounds."
     },
     {
       "name": "fsguard",
@@ -245,6 +260,11 @@
       "name": "sqlmigrate",
       "tier": "feature",
       "description": "Forward-only SQL schema migrations for any database/sql driver: embedded files or Go functions, one transaction each, checksums, and refusal of unknown, out-of-order or too-new versions."
+    },
+    {
+      "name": "sshkey",
+      "tier": "feature",
+      "description": "SSH key material for git automation: Ed25519 key generation, known_hosts parsing, a signing-only ephemeral ssh-agent and a git-over-SSH test server."
     },
     {
       "name": "telegram",

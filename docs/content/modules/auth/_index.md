@@ -10,5 +10,6 @@ summary: "Modules under auth/."
 | [auth/oidc](oidc/_index.md) | feature | Hardened OpenID Connect relying party: discovery and key sets through netpolicy, Authorization Code with PKCE and single-use state, ID token verification, claim extraction and an in-process test IdP. |
 | [auth/otp](otp/_index.md) | foundation | One-time second-factor codes: RFC 6238 TOTP with replay guard and provisioning URIs, and recovery codes matched in constant time. |
 | [auth/password](password/_index.md) | feature | Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap. |
+| [auth/rbac](rbac/_index.md) | feature | Role-based access control with domains on top of Casbin: roles defined in code, grants loaded from a store, atomic reload, permission scope helpers. |
 | [auth/session](session/_index.md) | foundation | Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware. |
 | [auth/token](token/_index.md) | foundation | Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens. |

@@ -17,6 +17,7 @@ Import the ones you need and pin each independently.
 | [auth/oidc](auth/oidc/_index.md) | feature | Hardened OpenID Connect relying party: discovery and key sets through netpolicy, Authorization Code with PKCE and single-use state, ID token verification, claim extraction and an in-process test IdP. |
 | [auth/otp](auth/otp/_index.md) | foundation | One-time second-factor codes: RFC 6238 TOTP with replay guard and provisioning URIs, and recovery codes matched in constant time. |
 | [auth/password](auth/password/_index.md) | feature | Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap. |
+| [auth/rbac](auth/rbac/_index.md) | feature | Role-based access control with domains on top of Casbin: roles defined in code, grants loaded from a store, atomic reload, permission scope helpers. |
 | [auth/session](auth/session/_index.md) | foundation | Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware. |
 | [auth/token](auth/token/_index.md) | foundation | Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens. |
 | [backoff](backoff/_index.md) | foundation | Exponential retry backoff with jitter and a cap: a delay policy for stored retry schedules and a context-aware Retry loop with permanent errors and server-requested delays. |
@@ -29,8 +30,10 @@ Import the ones you need and pin each independently.
 | [claude/transcript](claude/transcript/_index.md) | foundation | Find and scan Claude Code session transcripts incrementally: typed records, token usage and cost, and usage-limit detection. |
 | [cli](cli/_index.md) | foundation | Boring main for commands: signal-aware Main, exit codes, subcommand dispatch, version and healthcheck commands. |
 | [clock](clock/_index.md) | foundation | Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns. |
+| [codex/settings](codex/settings/_index.md) | foundation | Generate Codex CLI launch configuration (CODEX_HOME tree, config overrides, auth, skills) and discover sessions. |
 | [config](config/_index.md) | feature | Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources. |
 | [cron](cron/_index.md) | foundation | Cron and interval schedules in an IANA zone: parse five-field specs, preview upcoming runs and apply missed-run policies across DST. |
+| [deadline](deadline/_index.md) | foundation | Earliest-deadline scheduler loop: one timer for several named deadlines, woken early by a coalescing kick, with backoff after failed rounds. |
 | [fsguard](fsguard/_index.md) | foundation | Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes. |
 | [health](health/_index.md) | foundation | Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe. |
 | [herdr/core](herdr/core/_index.md) | foundation | Client for herdr-core (hc): terminals, attach streams, events, files, documents and machines over its JSON-RPC protocol. |
@@ -57,6 +60,7 @@ Import the ones you need and pin each independently.
 | [spa](spa/_index.md) | foundation | Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces. |
 | [sqlitedb](sqlitedb/_index.md) | feature | Open SQLite the same way everywhere: WAL, pragmas, a single writer and a read-only pool, busy-retrying transactions, snapshots and a test helper. |
 | [sqlmigrate](sqlmigrate/_index.md) | feature | Forward-only SQL schema migrations for any database/sql driver: embedded files or Go functions, one transaction each, checksums, and refusal of unknown, out-of-order or too-new versions. |
+| [sshkey](sshkey/_index.md) | feature | SSH key material for git automation: Ed25519 key generation, known_hosts parsing, a signing-only ephemeral ssh-agent and a git-over-SSH test server. |
 | [telegram](telegram/_index.md) | foundation | Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification. |
 | [term/recording](term/recording/_index.md) | feature | Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast. |
 | [ulid](ulid/_index.md) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |

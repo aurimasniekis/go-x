@@ -84,6 +84,9 @@
     "auth/password": {
       "component": "auth/password"
     },
+    "auth/rbac": {
+      "component": "auth/rbac"
+    },
     "auth/session": {
       "component": "auth/session"
     },
@@ -120,11 +123,17 @@
     "clock": {
       "component": "clock"
     },
+    "codex/settings": {
+      "component": "codex/settings"
+    },
     "config": {
       "component": "config"
     },
     "cron": {
       "component": "cron"
+    },
+    "deadline": {
+      "component": "deadline"
     },
     "fsguard": {
       "component": "fsguard"
@@ -203,6 +212,9 @@
     },
     "sqlmigrate": {
       "component": "sqlmigrate"
+    },
+    "sshkey": {
+      "component": "sshkey"
     },
     "telegram": {
       "component": "telegram"

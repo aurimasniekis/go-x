@@ -12,6 +12,7 @@
 /auth/oidc/ @aurimasniekis
 /auth/otp/ @aurimasniekis
 /auth/password/ @aurimasniekis
+/auth/rbac/ @aurimasniekis
 /auth/session/ @aurimasniekis
 /auth/token/ @aurimasniekis
 /backoff/ @aurimasniekis
@@ -24,8 +25,10 @@
 /claude/transcript/ @aurimasniekis
 /cli/ @aurimasniekis
 /clock/ @aurimasniekis
+/codex/settings/ @aurimasniekis
 /config/ @aurimasniekis
 /cron/ @aurimasniekis
+/deadline/ @aurimasniekis
 /fsguard/ @aurimasniekis
 /health/ @aurimasniekis
 /herdr/core/ @aurimasniekis
@@ -52,6 +55,7 @@
 /spa/ @aurimasniekis
 /sqlitedb/ @aurimasniekis
 /sqlmigrate/ @aurimasniekis
+/sshkey/ @aurimasniekis
 /telegram/ @aurimasniekis
 /term/recording/ @aurimasniekis
 /ulid/ @aurimasniekis
