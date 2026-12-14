@@ -59,6 +59,15 @@
       "description": "Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware."
     },
     {
+      "name": "auth/sqlstore",
+      "tier": "feature",
+      "description": "SQLite stores for auth/session, auth/token, auth/oidc flow state and ratelimit backoff: schema, Install and purge, through sqlitedb.",
+      "allow": [
+        "auth/oidc",
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "auth/token",
       "tier": "foundation",
       "description": "Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens."
@@ -215,10 +224,10 @@
     {
       "name": "llm/dreamer",
       "tier": "feature",
+      "description": "Memory consolidation for llm/memory over any LLM backend: evidence from transcripts and logs, guarded proposals held for review, reviewer feedback fed into later dreams.",
       "allow": [
         "llm/memory"
-      ],
-      "description": "Memory consolidation for llm/memory over any LLM backend: evidence from transcripts and logs, guarded proposals held for review, reviewer feedback fed into later dreams."
+      ]
     },
     {
       "name": "llm/gemini",

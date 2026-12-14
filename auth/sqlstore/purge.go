@@ -1,0 +1,71 @@
+package sqlstore
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/aurimasniekis/go-x/ratelimit"
+	"github.com/aurimasniekis/go-x/sqlitedb"
+)
+
+// PurgeOptions says what [Purge] deletes. The zero value deletes revoked and
+// expired sessions, expired sign-in flows and decayed backoff states, and
+// keeps API tokens.
+type PurgeOptions struct {
+	// SessionIdle, when positive, also deletes sessions not seen for this
+	// long. Set it to the manager's idle timeout (session.WithIdleTimeout).
+	// Zero deletes no session for idleness alone.
+	SessionIdle time.Duration
+	// BackoffDecay is how long a backoff state is kept after its last
+	// failure or attempt. Zero means [ratelimit.DefaultDecay]; set it to the
+	// decay the [ratelimit.Backoff] uses.
+	BackoffDecay time.Duration
+	// TokenGrace, when positive, deletes API tokens that expired or were
+	// revoked more than this long ago. Zero keeps every token record.
+	TokenGrace time.Duration
+}
+
+// PurgeReport counts what [Purge] deleted.
+type PurgeReport struct {
+	Sessions int64
+	Tokens   int64
+	States   int64
+	Backoff  int64
+}
+
+// Purge deletes the rows that can no longer matter, at time now, in this
+// order: sessions, API tokens, sign-in flows, backoff states. It stops at the
+// first error and returns the counts so far with it. Call it from a
+// periodic job, for example every few minutes; it is safe to run
+// concurrently with the stores and in several processes. Each table is
+// purged in its own transaction, so a long backlog never holds the writer
+// for the whole run.
+func Purge(ctx context.Context, db *sqlitedb.DB, now time.Time, opts PurgeOptions) (PurgeReport, error) {
+	var rep PurgeReport
+	if db == nil {
+		return rep, fmt.Errorf("sqlstore: purge: nil database: %w", ErrInvalidOption)
+	}
+	var idleBefore time.Time // the zero time never matches a session that was seen
+	if opts.SessionIdle > 0 {
+		idleBefore = now.Add(-opts.SessionIdle)
+	}
+	var err error
+	if rep.Sessions, err = Sessions(db).Purge(ctx, now, idleBefore); err != nil {
+		return rep, err
+	}
+	if opts.TokenGrace > 0 {
+		if rep.Tokens, err = Tokens[struct{}](db).Purge(ctx, now.Add(-opts.TokenGrace)); err != nil {
+			return rep, err
+		}
+	}
+	if rep.States, err = OIDCStates(db).Purge(ctx, now); err != nil {
+		return rep, err
+	}
+	decay := opts.BackoffDecay
+	if decay <= 0 {
+		decay = ratelimit.DefaultDecay
+	}
+	rep.Backoff, err = Backoff(db).Prune(ctx, now.Add(-decay))
+	return rep, err
+}
