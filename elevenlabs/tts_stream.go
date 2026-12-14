@@ -339,21 +339,17 @@ func (s *synthStream) send(ctx context.Context, v any, keepAlive bool) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	s.mu.Lock()
-	conn, closed, terr, closing := s.conn, s.closed, s.err, s.sentClose
+	conn, closed, closing := s.conn, s.closed, s.sentClose
 	s.mu.Unlock()
-	switch {
-	case keepAlive && (closed || closing):
+	if conn == nil || closed || (keepAlive && closing) {
 		return speech.ErrClosed
-	case conn == nil || closed:
-		return speech.ErrClosed
-	case terr != nil:
-		return terr
-	case ctx.Err() != nil:
-		return fmt.Errorf("elevenlabs: write: %w", ctx.Err())
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("elevenlabs: write: %w", err)
 	}
 	if err := conn.Write(s.sctx, websocket.MessageText, b); err != nil { //nolint:contextcheck // deliberately not the caller's ctx
 		s.mu.Lock()
-		closed, terr = s.closed, s.err
+		closed, terr := s.closed, s.err
 		s.mu.Unlock()
 		switch {
 		case closed:

@@ -144,20 +144,12 @@ func (s *recStream) sendAudio(ctx context.Context, samples []int16, commit bool)
 	})
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	s.mu.Lock()
-	closed, terr := s.closed, s.err
-	s.mu.Unlock()
-	switch {
-	case closed:
-		return speech.ErrClosed
-	case terr != nil:
-		return terr
-	case ctx.Err() != nil:
-		return fmt.Errorf("elevenlabs: write: %w", ctx.Err())
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("elevenlabs: write: %w", err)
 	}
 	if err := s.conn.Write(s.sctx, websocket.MessageText, msg); err != nil { //nolint:contextcheck // deliberately not the caller's ctx
 		s.mu.Lock()
-		closed, terr = s.closed, s.err
+		closed, terr := s.closed, s.err
 		s.mu.Unlock()
 		switch {
 		case closed:
