@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/aurimasniekis/go-x/apperr"
@@ -71,7 +72,7 @@ func (a Access) String() string {
 	case AccessPolicy:
 		return "policy"
 	default:
-		return "access(" + fmt.Sprint(int(a)) + ")"
+		return "access(" + strconv.Itoa(int(a)) + ")"
 	}
 }
 

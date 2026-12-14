@@ -499,7 +499,7 @@ func (s *Session) removeFile(m *mountState, p string) error {
 func (s *Session) checkoutTree(ctx context.Context, scope Scope, rev string, have []string) (*Tree, error) {
 	t, err := s.repo.Checkout(ctx, scope, rev, have)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the repository's error
+		return nil, err
 	}
 	if err := checkTree(t); err != nil {
 		return nil, err
@@ -664,7 +664,8 @@ func (s *Session) skippedFile(m *mountState) (string, error) {
 		if err != nil {
 			return err
 		}
-		if p == "." || d.IsDir() || !(strings.HasPrefix(d.Name(), ".") || harnessPath(p) || hiddenDir(p)) {
+		skipped := strings.HasPrefix(d.Name(), ".") || harnessPath(p) || hiddenDir(p)
+		if p == "." || d.IsDir() || !skipped {
 			return nil
 		}
 		if rec, ok := m.Files[p]; ok {

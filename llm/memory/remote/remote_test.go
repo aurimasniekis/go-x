@@ -218,7 +218,7 @@ func TestClientHardening(t *testing.T) {
 	var leaked bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/checkout", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/elsewhere/checkout", http.StatusTemporaryRedirect) //nolint:gosec // test server
+		http.Redirect(w, r, "/elsewhere/checkout", http.StatusTemporaryRedirect)
 	})
 	mux.HandleFunc("/elsewhere/", func(w http.ResponseWriter, r *http.Request) {
 		leaked = r.Header.Get("X-Api-Key") != ""

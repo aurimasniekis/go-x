@@ -10,6 +10,7 @@ package diff3
 import (
 	"context"
 	"errors"
+	"fmt"
 )
 
 // DefaultBudget is a work budget of about 4 million diff steps, a few
@@ -92,7 +93,6 @@ func Merge(ctx context.Context, o, a, b string, budget int) (string, bool, error
 
 // zip walks the original and both matchings, taking one-sided changes.
 func zip(ol, al, bl []string, ma, mb []int) (string, bool) {
-
 	var out []byte
 	i, x, y := 0, 0, 0
 	for {
@@ -162,7 +162,7 @@ func Match(ctx context.Context, a, b []int, budget int) ([]int, error) {
 	}
 	d := differ{a: a, b: b, m: m, ctx: ctx, left: budget, next: checkEvery}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("diff3: %w", err)
 	}
 	d.compare(0, len(a), 0, len(b))
 	if d.err != nil {
@@ -195,7 +195,7 @@ func (d *differ) spend(n int) bool {
 	if d.next <= 0 {
 		d.next = checkEvery
 		if err := d.ctx.Err(); err != nil {
-			d.err = err
+			d.err = fmt.Errorf("diff3: %w", err)
 			return false
 		}
 	}

@@ -167,7 +167,8 @@ func (o *ObjstoreBlobs) touched(ctx context.Context, tkey string) (time.Time, er
 	}
 	t, err := time.Parse(time.RFC3339Nano, string(data))
 	if err != nil {
-		return time.Time{}, nil //nolint:nilerr // a damaged marker counts as never touched
+		// A damaged marker counts as never touched.
+		return time.Time{}, nil
 	}
 	return t, nil
 }

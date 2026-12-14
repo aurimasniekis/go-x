@@ -6,8 +6,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"strings"
 	"iter"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -530,6 +530,7 @@ type hookLister struct {
 	hook func()
 }
 
+// List implements [memory.BlobLister], calling the hook once.
 func (h *hookLister) List(ctx context.Context, sc memory.Scope) iter.Seq2[[32]byte, error] {
 	return func(yield func([32]byte, error) bool) {
 		first := true
@@ -545,12 +546,14 @@ func (h *hookLister) List(ctx context.Context, sc memory.Scope) iter.Seq2[[32]by
 	}
 }
 
+// Touch implements [memory.BlobLister].
 func (h *hookLister) Touch(ctx context.Context, sc memory.Scope, s [32]byte, at time.Time) error {
-	return h.l.Touch(ctx, sc, s, at) //nolint:wrapcheck // test double
+	return h.l.Touch(ctx, sc, s, at)
 }
 
+// Delete implements [memory.BlobLister].
 func (h *hookLister) Delete(ctx context.Context, sc memory.Scope, s [32]byte, before time.Time) (bool, error) {
-	return h.l.Delete(ctx, sc, s, before) //nolint:wrapcheck // test double
+	return h.l.Delete(ctx, sc, s, before)
 }
 
 // storeMaintainCommitRace brings deleted content back while Maintain is

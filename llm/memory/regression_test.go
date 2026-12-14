@@ -174,7 +174,7 @@ func (c *countingBlobs) Get(ctx context.Context, sc memory.Scope, s [32]byte) ([
 	if s == c.target {
 		c.gets++
 	}
-	return c.Memory.Get(ctx, sc, s) //nolint:wrapcheck // test double
+	return c.Memory.Get(ctx, sc, s)
 }
 
 type countingHeads struct {
@@ -189,15 +189,15 @@ type countingHeads struct {
 func (h *countingHeads) Swap(ctx context.Context, sc memory.Scope, old, next string) error {
 	if h.moves > 0 {
 		h.moves--
-		head, err := h.Memory.Head(ctx, sc)
+		head, err := h.Head(ctx, sc)
 		if err != nil {
-			return err //nolint:wrapcheck // test double
+			return err
 		}
 		if _, err := h.st.Commit(ctx, sc, head, []memory.Change{put("other"+strconv.Itoa(h.moves)+".md", "o\n")}, memory.Meta{}); err != nil {
 			h.tb.Errorf("racing commit: %v", err)
 		}
 	}
-	return h.Memory.Swap(ctx, sc, old, next) //nolint:wrapcheck // test double
+	return h.Memory.Swap(ctx, sc, old, next)
 }
 
 func TestCommitRetryKeepsMerge(t *testing.T) {

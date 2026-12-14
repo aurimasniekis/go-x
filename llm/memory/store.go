@@ -480,14 +480,14 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 func (s *Store) put(ctx context.Context, scope Scope, sm sum, data []byte) error {
 	for range 4 {
 		if err := s.blobs.Put(ctx, scope, sm, data); err != nil {
-			return err //nolint:wrapcheck // callers wrap
+			return err
 		}
 		if s.lister == nil {
 			return nil
 		}
 		err := s.lister.Touch(ctx, scope, sm, s.now())
 		if !errors.Is(err, ErrNotFound) {
-			return err //nolint:wrapcheck // callers wrap
+			return err
 		}
 	}
 	return fmt.Errorf("%w: blob %s keeps disappearing", ErrBusy, hexOf(sm))

@@ -32,8 +32,8 @@ func historyStore() (*memory.Store, memory.Scope, []string) {
 func ExampleCollection_Log() {
 	store, scope, _ := historyStore()
 	log, _ := store.Collection(scope).Log(context.Background(), "a.md", 0)
-	for _, rev := range log {
-		fmt.Println(rev.Reason, rev.Changes)
+	for i := range log {
+		fmt.Println(log[i].Reason, log[i].Changes)
 	}
 	// Output:
 	// step 2 [{put a.md} {put b.md}]
@@ -78,8 +78,8 @@ func ExampleCollection_Conflicts() {
 	_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship monday\n")}}, memory.Meta{Session: "alice"})
 	_, _ = store.Commit(ctx, scope, base.Revision, []memory.Change{{Op: memory.OpPut, Path: "plan.md", Data: []byte("ship tuesday\n")}}, memory.Meta{Session: "bob"})
 	open, _ := store.Collection(scope).Conflicts(ctx)
-	for _, n := range open {
-		fmt.Printf("%s conflicts with %s: %s", n.Path, n.Conflict, n.Body)
+	for i := range open {
+		fmt.Printf("%s conflicts with %s: %s", open[i].Path, open[i].Conflict, open[i].Body)
 	}
 	// Output: plan~bob.md conflicts with plan.md: ship tuesday
 }
