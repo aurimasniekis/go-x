@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/llm/dreamer/v0.1.0...llm/dreamer/v0.2.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **llm/dreamer:** llm/dreamer needs a store created with memory.WithRejectStale. Accept returns ErrStale instead of merging edits to the same note into a conflict sibling. Proposal.Siblings is deprecated (always empty) and Input.Conflicts lists only conflict siblings written by merging stores.
+
+### Features
+
+* **llm/dreamer:** use llm/memory strict mode with a retry loop ([#383](https://github.com/aurimasniekis/go-x/issues/383)) ([b37cf8e](https://github.com/aurimasniekis/go-x/commit/b37cf8e6b75ef31cbf0398f928e04ed6dc68fb88))
+
 ## 0.1.0 (2026-12-14)
 
 
