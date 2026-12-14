@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/aurimasniekis/go-x/apperr"
@@ -42,7 +43,15 @@ func (a *API) safeNext(next, def string) string {
 
 // ssoFailed sends the browser back to the SPA with an error flag.
 func (a *API) ssoFailed(w http.ResponseWriter, r *http.Request, flag string) {
-	u := url.URL{Path: a.set.ssoFailure, RawQuery: url.Values{"sso_error": {flag}}.Encode()}
+	// The configured path may carry a query of its own (SafeRedirect allows
+	// one): add the flag to it rather than escape the '?'.
+	u, err := url.Parse(a.set.ssoFailure)
+	if err != nil {
+		u = &url.URL{Path: "/"}
+	}
+	q := u.Query()
+	q.Set("sso_error", flag)
+	u.RawQuery = q.Encode()
 	http.Redirect(w, r, u.String(), http.StatusSeeOther)
 }
 
@@ -53,6 +62,18 @@ func (a *API) ssoStart(w http.ResponseWriter, r *http.Request) error {
 	p, ok := a.findProvider(r.PathValue("provider"))
 	if !ok || a.set.oidc == nil {
 		return apperr.New(apperr.CodeNotFound, "no such provider")
+	}
+	// Every start stores a flow record, and nobody has to be signed in to
+	// ask: bound what one network can add (and so what it can crowd out).
+	if !a.ip(r).IsValid() {
+		a.set.log.ErrorContext(r.Context(), "webapi: no valid client address; refusing an SSO start (see WithClientIP)")
+		a.ssoFailed(w, r, "unavailable")
+		return nil
+	}
+	if ok, wait := a.start.Allow(a.ipKey(r)); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(max(wait, time.Second).Round(time.Second)/time.Second)))
+		a.ssoFailed(w, r, "rate_limited")
+		return nil
 	}
 	in := oidc.StartInput{Purpose: "login", ReturnTo: a.safeNext(r.URL.Query().Get("next"), "")}
 	if in.ReturnTo == "" {
@@ -141,11 +162,13 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 		return a.internal("sso sign-in", err)
 	}
 	// The provider vouched for the user, including any second factor it
-	// asks for: the local TOTP applies to password sign-ins only.
-	if _, err := a.startSession(w, r, u, "oidc", res.Claims.Issuer, false); err != nil {
+	// asks for: the local TOTP applies to password sign-ins only, unless
+	// WithSSOSecondFactor asks for it here too.
+	limited := a.set.ssoMFA && u.TOTPEnabled
+	if _, err := a.startSession(w, r, u, "oidc", res.Claims.Issuer, limited); err != nil {
 		return err
 	}
-	a.audit(r, &u, "login", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer})
+	a.audit(r, &u, "login", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer, "second_factor_pending": limited})
 	http.Redirect(w, r, dest, http.StatusSeeOther)
 	return nil
 }

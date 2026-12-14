@@ -22,7 +22,12 @@ summary: What each protection of the JSON sign-in API stops, and what stays the 
 | Account takeover through SSO | Identities are matched by (issuer, subject), never by e-mail; accounts are created only with `WithJIT` rules. A reauthentication flow must belong to the session and user that started it. |
 | Secrets at rest | TOTP secrets go through the `Sealer` bound to the user ID; password hashes are Argon2id; session and token digests are what the stores hold. |
 | Secrets in logs | Passwords, codes, tokens and secrets are never logged or put in audit events; `User` prints without credentials. |
+| Flooding SSO starts | Every start stores a flow record. Starts are rate limited per network (`WithSSOStartLimit`, default 1 per 2 s, burst 10), so one client cannot fill the flow store and refuse SSO to everyone; a client over the limit is sent back with `sso_error=rate_limited`. A distributed flood is still the store limit's job: give oidc a bounded store and purge it. |
+| SSO skips the local second factor | By default a provider's sign-in is trusted, including its own MFA, so an account with local TOTP signs in through SSO without a code. For providers without MFA (consumer ones), turn on `WithSSOSecondFactor`: the session starts limited until a TOTP or recovery code is sent. |
+| Unknown client address | When `WithClientIP` yields no valid address, throttled endpoints answer 503 instead of sharing one network bucket. |
 | Token abuse | Scope capped by the owner at issue and at use; revoked and expired tokens fail with one error; raw values appear only in the issue response. |
+
+Not done, on purpose: a password change ends other sessions but not API tokens (revoke tokens separately), enabling 2FA ends no session, and a limited (2FA-pending) session lives as long as a normal one (throttling, not lifetime, limits guessing).
 
 Out of scope: TLS and security headers (use httpmw), proxy trust (supply
 `WithClientIP`), password breach lists, device or location risk scoring, and

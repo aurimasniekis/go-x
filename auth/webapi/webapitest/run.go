@@ -2,6 +2,7 @@ package webapitest
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -156,7 +157,7 @@ func Run(t *testing.T, newStore func(t *testing.T) Seeder) {
 		var wg sync.WaitGroup
 		for range 16 {
 			wg.Go(func() {
-				if ok, err := s.UseRecoveryCode(ctx, "u1", codes[0].ID); ok && err == nil {
+				if ok, err := s.UseRecoveryCode(ctx, "u1", codes[0].ID, codes[0].Digest); ok && err == nil {
 					wins.Add(1)
 				}
 			})
@@ -173,6 +174,119 @@ func Run(t *testing.T, newStore func(t *testing.T) Seeder) {
 		}
 		if left, _ := s.UnusedRecoveryCodes(ctx, "u1"); len(left) != 1 || !bytes.Equal(left[0].Digest, []byte{9}) {
 			t.Errorf("replace did not discard the old codes: %v", left)
+		}
+	})
+
+	t.Run("replaced recovery code cannot be used", func(t *testing.T) {
+		t.Parallel()
+		// A code looked up, then replaced by a regeneration, must not be
+		// redeemable by its old ID and digest, even if the store names
+		// codes by position and the new code now holds that position.
+		s, _ := seed(t)
+		if err := s.ReplaceRecoveryCodes(ctx, "u1", [][]byte{{1}, {2}}); err != nil {
+			t.Fatal(err)
+		}
+		old, _ := s.UnusedRecoveryCodes(ctx, "u1")
+		if err := s.ReplaceRecoveryCodes(ctx, "u1", [][]byte{{7}, {8}}); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range old {
+			if ok, err := s.UseRecoveryCode(ctx, "u1", c.ID, c.Digest); ok || err != nil {
+				t.Errorf("replaced code %q: %v, %v, want false, nil", c.ID, ok, err)
+			}
+		}
+		if left, _ := s.UnusedRecoveryCodes(ctx, "u1"); len(left) != 2 {
+			t.Errorf("a stale use consumed a new code: %d left, want 2", len(left))
+		}
+		// The digest must match too: the right ID with another digest fails.
+		cur, _ := s.UnusedRecoveryCodes(ctx, "u1")
+		if ok, _ := s.UseRecoveryCode(ctx, "u1", cur[0].ID, []byte{99}); ok {
+			t.Error("UseRecoveryCode ignored the digest")
+		}
+		if ok, err := s.UseRecoveryCode(ctx, "u1", cur[0].ID, cur[0].Digest); !ok || err != nil {
+			t.Errorf("current code: %v, %v, want true, nil", ok, err)
+		}
+	})
+
+	t.Run("recovery codes are per user", func(t *testing.T) {
+		t.Parallel()
+		s, _ := seed(t)
+		s.Add(webapi.User{ID: "u2", Username: "bob", PasswordHash: "hash-2"})
+		if err := s.ReplaceRecoveryCodes(ctx, "u1", [][]byte{{1}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ReplaceRecoveryCodes(ctx, "u2", [][]byte{{2}}); err != nil {
+			t.Fatal(err)
+		}
+		c1, _ := s.UnusedRecoveryCodes(ctx, "u1")
+		if ok, err := s.UseRecoveryCode(ctx, "u2", c1[0].ID, c1[0].Digest); ok || err != nil {
+			t.Errorf("user 2 used user 1's code: %v, %v, want false, nil", ok, err)
+		}
+		if left, _ := s.UnusedRecoveryCodes(ctx, "u1"); len(left) != 1 {
+			t.Errorf("user 1 lost a code to user 2's call: %d left", len(left))
+		}
+	})
+
+	t.Run("done context changes nothing", func(t *testing.T) {
+		t.Parallel()
+		s, _ := seed(t)
+		if err := s.ReplaceRecoveryCodes(ctx, "u1", [][]byte{{1}}); err != nil {
+			t.Fatal(err)
+		}
+		codes, _ := s.UnusedRecoveryCodes(ctx, "u1")
+		done, cancel := context.WithCancel(ctx)
+		cancel()
+		if ok, err := s.AdvanceTOTPStep(done, "u1", 0, 5); ok || err == nil {
+			t.Errorf("AdvanceTOTPStep: %v, %v, want false and an error", ok, err)
+		}
+		if ok, err := s.UseRecoveryCode(done, "u1", codes[0].ID, codes[0].Digest); ok || err == nil {
+			t.Errorf("UseRecoveryCode: %v, %v, want false and an error", ok, err)
+		}
+		if ok, err := s.ReplacePasswordHash(done, "u1", "hash-1", "hash-2"); ok || err == nil {
+			t.Errorf("ReplacePasswordHash: %v, %v, want false and an error", ok, err)
+		}
+		// Nothing moved: the same calls still succeed with a live context.
+		if ok, _ := s.AdvanceTOTPStep(ctx, "u1", 0, 5); !ok {
+			t.Error("a canceled AdvanceTOTPStep changed the step")
+		}
+		if ok, _ := s.UseRecoveryCode(ctx, "u1", codes[0].ID, codes[0].Digest); !ok {
+			t.Error("a canceled UseRecoveryCode used the code")
+		}
+		if ok, _ := s.ReplacePasswordHash(ctx, "u1", "hash-1", "hash-2"); !ok {
+			t.Error("a canceled ReplacePasswordHash changed the hash")
+		}
+	})
+
+	t.Run("federated identity is created once", func(t *testing.T) {
+		t.Parallel()
+		s, _ := seed(t)
+		c := oidc.Claims{Issuer: "https://idp.example", Subject: "sub-1", PreferredUsername: "bob"}
+		first, err := s.CreateFederated(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := s.CreateFederated(ctx, c)
+		if err != nil || second.ID != first.ID {
+			t.Errorf("second CreateFederated: %v, %v, want the linked user %q", second, err, first.ID)
+		}
+		var wg sync.WaitGroup
+		ids := make(chan string, 8)
+		c2 := oidc.Claims{Issuer: "https://idp.example", Subject: "sub-2", PreferredUsername: "carol"}
+		for range 8 {
+			wg.Go(func() {
+				if u, err := s.CreateFederated(ctx, c2); err == nil {
+					ids <- u.ID
+				}
+			})
+		}
+		wg.Wait()
+		close(ids)
+		seen := map[string]bool{}
+		for id := range ids {
+			seen[id] = true
+		}
+		if len(seen) != 1 {
+			t.Errorf("racing first sign-ins made %d users, want 1", len(seen))
 		}
 	})
 }

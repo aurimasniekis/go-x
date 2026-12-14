@@ -26,7 +26,7 @@ func newSSOEnv(t *testing.T, jit *oidc.JITRules) *ssoEnv {
 	return newSSOEnvWith(t, newIDP(t), jit, nil)
 }
 
-func newSSOEnvWith(t *testing.T, idp *oidctest.IDP, jit *oidc.JITRules, tweak func(*env)) *ssoEnv {
+func newSSOEnvWith(t *testing.T, idp *oidctest.IDP, jit *oidc.JITRules, tweak func(*env), extra ...webapi.Option) *ssoEnv {
 	t.Helper()
 	se := &ssoEnv{idp: idp}
 	se.env = newEnv(t, func(e *env, o *[]webapi.Option) {
@@ -40,6 +40,8 @@ func newSSOEnvWith(t *testing.T, idp *oidctest.IDP, jit *oidc.JITRules, tweak fu
 		if jit != nil {
 			*o = append(*o, webapi.WithJIT(*jit))
 		}
+		*o = append(*o, webapi.WithSSOStartLimit(1000, 1000)) // tests start many flows from one address
+		*o = append(*o, extra...)
 	})
 	return se
 }
@@ -271,4 +273,139 @@ func TestSSOReauthMustBelongToTheSession(t *testing.T) {
 func userID(me map[string]any) any {
 	u, _ := me["user"].(map[string]any)
 	return u["id"]
+}
+
+func TestRequireAuth(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, nil)
+	e.addUser("alice", "member")
+	anon := e.newClient()
+	anon.wantStatus(anon.get("/app/plain"), http.StatusUnauthorized, "unauthenticated")
+
+	c := e.newClient()
+	c.login("alice")
+	_, _ = c.enableTOTP()
+	c.wantStatus(c.get("/app/plain"), http.StatusOK, "")
+
+	limited := e.newClient()
+	limited.post("/auth/login", map[string]string{"username": "alice", "password": goodPassword})
+	limited.wantStatus(limited.get("/app/plain"), http.StatusUnauthorized, "mfa_required")
+
+	if e.api.Handler() == nil || e.api.Prefix() != "/auth" {
+		t.Error("Handler or Prefix is unset")
+	}
+}
+
+// With WithSSOSecondFactor an SSO sign-in of an account that has local TOTP
+// starts a limited session; without it, it does not.
+func TestSSOSecondFactorOption(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{false, true} {
+		se := newSSOEnvWith(t, newIDP(t), &oidc.JITRules{}, nil, webapi.WithSSOSecondFactor(on))
+		c := se.newClient()
+		se.flow(c, "/auth/sso/idp/start")
+		me := c.get("/auth/me").json()
+		// Turn two-factor on for the SSO user through the store, as the
+		// service's account page would.
+		uid, _ := userID(me).(string)
+		secret := []byte("12345678901234567890")
+		if err := se.users.BeginTOTP(t.Context(), uid, secret); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := se.users.EnableTOTP(t.Context(), uid, secret, 1, [][]byte{{1}}); !ok || err != nil {
+			t.Fatalf("EnableTOTP: %v, %v", ok, err)
+		}
+		c2 := se.newClient()
+		r := se.flow(c2, "/auth/sso/idp/start")
+		if r.Status != http.StatusSeeOther {
+			t.Fatalf("callback: %d", r.Status)
+		}
+		me = c2.get("/auth/me").json()
+		if got := me["limited"]; got != on {
+			t.Errorf("WithSSOSecondFactor(%v): limited = %v, want %v (me: %v)", on, got, on, me)
+		}
+		if on {
+			c2.wantStatus(c2.get("/app/plain"), http.StatusUnauthorized, "mfa_required")
+		}
+	}
+}
+
+func TestSSOFailurePathKeepsItsQuery(t *testing.T) {
+	t.Parallel()
+	se := newSSOEnvWith(t, newIDP(t), nil, nil, webapi.WithSSOPaths("/", "/login?src=sso"))
+	c := se.newClient()
+	r := se.flow(c, "/auth/sso/idp/start")
+	if loc := r.Header.Get("Location"); loc != "/login?src=sso&sso_error=not_allowed" {
+		t.Errorf("Location = %q", loc)
+	}
+}
+
+// ssoReauth refuses a flow that finishes in a session other than the one that
+// started it, and one whose identity belongs to another user.
+func TestSSOReauthMismatchBranches(t *testing.T) {
+	t.Parallel()
+	reasons := func(se *ssoEnv) []string {
+		var out []string
+		evs := se.sink.Events()
+		for i := range evs {
+			if evs[i].Action == "session.reauth" {
+				out = append(out, evs[i].Reason)
+			}
+		}
+		return out
+	}
+	t.Run("other session", func(t *testing.T) {
+		t.Parallel()
+		se := newSSOEnv(t, &oidc.JITRules{})
+		alice := se.newClient()
+		se.flow(alice, "/auth/sso/idp/start")
+		alice.get("/auth/me")
+		se.advance(10 * 60e9)
+		r := alice.get("/auth/sso/idp/start?reauth=1")
+		cb := se.idp.Authorize(t.Context(), r.Header.Get("Location"))
+
+		se.idp.ModifyClaims(func(c map[string]any) { c["sub"] = "bob" })
+		bob := se.newClient()
+		se.flow(bob, "/auth/sso/idp/start")
+		// Bob's browser holds alice's binding cookie, so the flow's own
+		// binding check passes and only the session check can refuse it.
+		cu, _ := url.Parse(se.srv.URL + "/auth/sso/idp/callback")
+		for _, ck := range alice.hc.Jar.Cookies(cu) {
+			if ck.Name == "webapi_sso_binding" {
+				bob.hc.Jar.SetCookies(cu, []*http.Cookie{ck})
+			}
+		}
+		got := bob.get(cb.RequestURI())
+		if got.Header.Get("Location") != "/login?sso_error=failed" {
+			t.Errorf("Location = %q", got.Header.Get("Location"))
+		}
+		if !slices.Contains(reasons(se), "sso_session_mismatch") {
+			t.Errorf("reauth reasons: %v", reasons(se))
+		}
+		alice.wantStatus(alice.postEmpty("/app/sensitive"), http.StatusUnauthorized, "reauth_required")
+	})
+	t.Run("identity of another user", func(t *testing.T) {
+		t.Parallel()
+		se := newSSOEnv(t, &oidc.JITRules{})
+		bob := se.newClient()
+		se.idp.ModifyClaims(func(c map[string]any) { c["sub"] = "bob" })
+		se.flow(bob, "/auth/sso/idp/start")
+		alice := se.newClient()
+		se.idp.ModifyClaims(func(c map[string]any) { c["sub"] = "alice" })
+		se.flow(alice, "/auth/sso/idp/start")
+		alice.get("/auth/me")
+		se.advance(10 * 60e9)
+		// Alice's session reauthenticates, but the provider answers as bob.
+		r := alice.get("/auth/sso/idp/start?reauth=1")
+		cb := se.idp.Authorize(t.Context(), r.Header.Get("Location"))
+		se.idp.ModifyClaims(func(c map[string]any) { c["sub"] = "bob" })
+		got := alice.get(cb.RequestURI())
+		if got.Header.Get("Location") != "/login?sso_error=failed" {
+			t.Errorf("Location = %q", got.Header.Get("Location"))
+		}
+		if !slices.Contains(reasons(se), "sso_identity_mismatch") {
+			t.Errorf("reauth reasons: %v", reasons(se))
+		}
+		alice.wantStatus(alice.postEmpty("/app/sensitive"), http.StatusUnauthorized, "reauth_required")
+	})
 }

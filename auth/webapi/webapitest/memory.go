@@ -126,6 +126,9 @@ func (s *MemoryStore) UserByIdentity(_ context.Context, issuer, subject string) 
 func (s *MemoryStore) CreateFederated(_ context.Context, c oidc.Claims) (webapi.User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if id, ok := s.identities[[2]string{c.Issuer, c.Subject}]; ok {
+		return clone(*s.users[id]), nil
+	}
 	s.seq++
 	name := strings.ToLower(c.PreferredUsername)
 	if name == "" || s.byName(name) != nil {
@@ -141,7 +144,10 @@ func (s *MemoryStore) CreateFederated(_ context.Context, c oidc.Claims) (webapi.
 }
 
 // ReplacePasswordHash implements [webapi.UserStore].
-func (s *MemoryStore) ReplacePasswordHash(_ context.Context, userID, oldHash, newHash string) (bool, error) {
+func (s *MemoryStore) ReplacePasswordHash(ctx context.Context, userID, oldHash, newHash string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("webapitest: %w", err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u, ok := s.users[userID]
@@ -194,7 +200,10 @@ func (s *MemoryStore) DisableTOTP(_ context.Context, userID string) error {
 }
 
 // AdvanceTOTPStep implements [webapi.UserStore].
-func (s *MemoryStore) AdvanceTOTPStep(_ context.Context, userID string, prev, next int64) (bool, error) {
+func (s *MemoryStore) AdvanceTOTPStep(ctx context.Context, userID string, prev, next int64) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("webapitest: %w", err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u, ok := s.users[userID]
@@ -219,11 +228,14 @@ func (s *MemoryStore) UnusedRecoveryCodes(_ context.Context, userID string) ([]w
 }
 
 // UseRecoveryCode implements [webapi.UserStore].
-func (s *MemoryStore) UseRecoveryCode(_ context.Context, userID, codeID string) (bool, error) {
+func (s *MemoryStore) UseRecoveryCode(ctx context.Context, userID, codeID string, digest []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("webapitest: %w", err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range s.codes[userID] {
-		if c.rc.ID == codeID {
+		if c.rc.ID == codeID && bytes.Equal(c.rc.Digest, digest) {
 			if c.used {
 				return false, nil
 			}

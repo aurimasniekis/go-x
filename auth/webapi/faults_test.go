@@ -116,11 +116,11 @@ func (f *faulty) UnusedRecoveryCodes(ctx context.Context, id string) ([]webapi.R
 	return f.UserStore.UnusedRecoveryCodes(ctx, id)
 }
 
-func (f *faulty) UseRecoveryCode(ctx context.Context, id, c string) (bool, error) {
+func (f *faulty) UseRecoveryCode(ctx context.Context, id, c string, d []byte) (bool, error) {
 	if err := f.err("UseRecoveryCode"); err != nil {
 		return false, err
 	}
-	return f.UserStore.UseRecoveryCode(ctx, id, c)
+	return f.UserStore.UseRecoveryCode(ctx, id, c, d)
 }
 
 func (f *faulty) ReplaceRecoveryCodes(ctx context.Context, id string, d [][]byte) error {

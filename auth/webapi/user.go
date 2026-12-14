@@ -61,14 +61,17 @@ func (u User) Format(f fmt.State, _ rune) {
 
 // RecoveryCode is one unused recovery code as the store keeps it.
 type RecoveryCode struct {
-	// ID identifies the code within the user's codes.
+	// ID identifies the code within the user's codes. Prefer IDs that are
+	// never reused for another code of the same user; the API does not rely
+	// on it, because [UserStore.UseRecoveryCode] also checks the digest.
 	ID string
 	// Digest is the keyed digest of the normalized code; never the code.
 	Digest []byte
 }
 
-// UserStore is what the service implements over its database. Every method
-// is safe for concurrent use, and every compare-and-swap method is one atomic
+// UserStore is what the service implements over its database. A method
+// called with a done context returns that context's error and changes
+// nothing. Every method is safe for concurrent use, and every compare-and-swap method is one atomic
 // statement: that is what makes a recovery code single-use and a TOTP step
 // non-replayable, even across processes. The webapitest package checks an
 // implementation against this contract.
@@ -86,7 +89,9 @@ type UserStore interface {
 	// identity (c.Issuer, c.Subject) to it, in one transaction. It is called
 	// only when the JIT rules (see [WithJIT]) allow the claims. The service
 	// chooses the username and the grants; the API reloads the RBAC engine
-	// afterwards.
+	// afterwards. When the identity is already linked (two first sign-ins
+	// raced), it creates nothing and returns the linked user with a nil
+	// error, so one identity never gets two users.
 	CreateFederated(ctx context.Context, c oidc.Claims) (User, error)
 	// ReplacePasswordHash sets the hash to newHash only if it is still
 	// oldHash (oldHash may be empty for an SSO-only account) and reports
@@ -109,9 +114,14 @@ type UserStore interface {
 	AdvanceTOTPStep(ctx context.Context, userID string, prev, next int64) (bool, error)
 	// UnusedRecoveryCodes returns the recovery codes not yet used.
 	UnusedRecoveryCodes(ctx context.Context, userID string) ([]RecoveryCode, error)
-	// UseRecoveryCode marks the code used only if it is not yet and
-	// reports whether it did. Exactly one of several racing uses gets true.
-	UseRecoveryCode(ctx context.Context, userID, codeID string) (bool, error)
+	// UseRecoveryCode marks the code used only if the user still has an
+	// unused code with this ID AND this digest, and reports whether it did.
+	// Checking the digest is what keeps a code that was replaced by
+	// [UserStore.ReplaceRecoveryCodes] between the lookup and this call
+	// from being redeemed, even when the store names codes by position.
+	// Exactly one of several racing uses gets true. A code of another user
+	// never matches.
+	UseRecoveryCode(ctx context.Context, userID, codeID string, digest []byte) (bool, error)
 	// ReplaceRecoveryCodes deletes every recovery code of the user, used or
 	// not, and stores the digests as unused codes, atomically.
 	ReplaceRecoveryCodes(ctx context.Context, userID string, digests [][]byte) error

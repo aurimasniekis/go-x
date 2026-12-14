@@ -51,8 +51,8 @@ api.Mount(mux) // /auth/...
 ```
 
 Without options the API is already safe by default: an in-memory throttle,
-no SSO, no account creation from SSO, TOTP secrets stored as given (set a
-`Sealer` in production), no audit sink. See the
+no SSO, no account creation from SSO, no audit sink. TOTP secrets are stored
+as given unless you set a `Sealer`: always do in production. See the
 [configuration guide](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/configuration.md).
 
 ## Endpoints
@@ -81,7 +81,7 @@ without a session.
 | `POST /tokens` `{name, permissions?, expires_in?}` | step-up, CSRF | Issues an API token: `{token, id, name, hint, permissions, expires_at}`; `token` is shown once. Permissions are capped by the owner's (`rbac.Cap`); asking for none the owner holds is 403. |
 | `GET /tokens` | session | The user's tokens, without raw values. |
 | `DELETE /tokens/{id}` | session, CSRF | Revokes a token; 404 for anyone else's. |
-| `GET /sso/{provider}/start?next=&reauth=1` | nothing (`reauth`: session) | 303 to the provider. `next` is a local path; anything else is ignored. `reauth=1` reauthenticates an account that has no password. |
+| `GET /sso/{provider}/start?next=&reauth=1` | nothing (`reauth`: session) | 303 to the provider. `next` is a local path; anything else is ignored. Rate limited per network: over the limit it redirects with `sso_error=rate_limited`. `reauth=1` reauthenticates an account that has no password. |
 | `GET /sso/{provider}/callback` | binding cookie | 303 back into the SPA: to `next` or the success path; on error to the failure path with `?sso_error=failed\|denied\|unavailable\|not_allowed`. |
 
 "Step-up" endpoints answer 401 `reauth_required` when the last password
@@ -139,7 +139,7 @@ type UserStore interface {
     DisableTOTP(ctx, userID) error                     // deletes secret, step, recovery codes
     AdvanceTOTPStep(ctx, userID, prev, next int64) (bool, error) // CAS: the replay guard
     UnusedRecoveryCodes(ctx, userID) ([]RecoveryCode, error)
-    UseRecoveryCode(ctx, userID, codeID) (bool, error) // CAS: single use
+    UseRecoveryCode(ctx, userID, codeID string, digest []byte) (bool, error) // CAS on ID and digest: single use
     ReplaceRecoveryCodes(ctx, userID, digests [][]byte) error // atomic
 }
 ```

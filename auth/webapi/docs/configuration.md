@@ -39,6 +39,8 @@ summary: Every Config field and option, its default, and what to set in producti
 | `WithOIDC` | no SSO |
 | `WithJIT` | off: an SSO identity with no linked user is refused |
 | `WithSSOPaths` | success `/`, failure `/login` |
+| `WithSSOStartLimit` | 1 start per 2 s per network, burst 10 |
+| `WithSSOSecondFactor` | off: SSO skips the local TOTP |
 | `WithTokenTTL` | 30 days default, 365 days longest |
 
 ## SSO setup
@@ -47,7 +49,8 @@ Build the `oidc.Client` with the redirect URI
 `<PublicURL><prefix>/sso/<provider id>/callback` and register the same URI at
 the provider. Provider IDs are URL segments: `[a-z0-9][a-z0-9_-]{0,31}`. A
 provider that vouches for the user also vouches for any second factor it asks
-for: the local TOTP applies to password sign-ins only. To make an SSO user's
+for: the local TOTP applies to password sign-ins only, unless you set
+`WithSSOSecondFactor(true)`. To make an SSO user's
 step-up work without a password, the SPA sends them to
 `/sso/<id>/start?reauth=1`.
 

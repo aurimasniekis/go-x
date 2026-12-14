@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -188,16 +189,16 @@ func (a *API) confirmTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 	}
 	secret, err := a.openSecret(u)
 	if err != nil {
-		_ = at.Fail(r.Context())
+		_ = at.Fail(context.WithoutCancel(r.Context()))
 		return a.internal("open totp secret", err)
 	}
 	step, ok := a.set.totp.Verify(secret, in.Code, a.now(), 0)
 	if !ok {
-		_ = at.Fail(r.Context())
+		_ = at.Fail(context.WithoutCancel(r.Context()))
 		a.audit(r, &u, "mfa.enroll_confirm", audit.OutcomeFailure, "bad_code", audit.Target{}, nil)
 		return apperr.New(CodeInvalidCode, "that code did not match: check the clock of your device")
 	}
-	_ = at.Succeed(r.Context(), mfa)
+	_ = at.Succeed(context.WithoutCancel(r.Context()), mfa)
 	codes, digests, err := a.newRecoveryCodes(u.ID)
 	if err != nil {
 		return a.internal("recovery codes", err)

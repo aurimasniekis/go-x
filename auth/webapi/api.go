@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,6 +114,9 @@ type settings struct {
 	ssoFailure   string
 	tokenTTL     time.Duration
 	tokenMaxTTL  time.Duration
+	startRate    float64
+	startBurst   int
+	ssoMFA       bool
 	optionErrors []error
 }
 
@@ -168,7 +172,10 @@ func WithIssuer(name string) Option { return func(s *settings) { s.issuer = name
 func WithSealer(sl Sealer) Option { return func(s *settings) { s.sealer = sl } }
 
 // WithClientIP sets how the client's network address is found, for
-// throttling, sessions and audit. Default: the request's RemoteAddr. Behind a
+// throttling, sessions and audit. Default: the request's RemoteAddr. When the
+// function returns no valid address (the zero netip.Addr), throttled
+// endpoints fail closed with 503 rather than put every such client in one
+// shared bucket, so make sure it always yields an address. Behind a
 // reverse proxy, give a function that reads the address your trusted proxy
 // layer resolved; never read X-Forwarded-For here without trusting the proxy.
 func WithClientIP(f func(*http.Request) netip.Addr) Option {
@@ -241,6 +248,30 @@ func WithSSOPaths(success, failure string) Option {
 	}
 }
 
+// WithSSOStartLimit sets how fast one network may begin SSO flows: rate
+// starts per second on average, with bursts of up to burst. Each start stores
+// a flow record (see oidc's store limits), so this also bounds how much one
+// client can add to the flow store; a start over the limit is redirected to
+// the failure path with sso_error=rate_limited and a Retry-After header.
+// Default: one start every 2 seconds, bursts of 10. Non-positive values are
+// refused.
+func WithSSOStartLimit(rate float64, burst int) Option {
+	return func(s *settings) {
+		if rate <= 0 || burst < 1 {
+			s.optionErrors = append(s.optionErrors, fmt.Errorf("%w: SSO start limit %v/s, burst %d", ErrInvalidOption, rate, burst))
+			return
+		}
+		s.startRate, s.startBurst = rate, burst
+	}
+}
+
+// WithSSOSecondFactor makes an SSO sign-in of a user whose local two-factor
+// authentication is on start a limited session, like a password sign-in: the
+// user must still send a TOTP or recovery code to POST /login/2fa. Default:
+// off, because a corporate identity provider normally enforces its own
+// second factor. Turn it on for providers that do not (consumer providers).
+func WithSSOSecondFactor(on bool) Option { return func(s *settings) { s.ssoMFA = on } }
+
 // WithTokenTTL sets the lifetime of API tokens issued without a request for
 // one, and the longest a client may ask for. Defaults: 30 days and 365 days.
 // The token manager's own bounds apply as well.
@@ -264,6 +295,7 @@ type API struct {
 	secure   bool
 	pw       *apperr.ProblemWriter
 	throttle *ratelimit.Backoff
+	start    *ratelimit.Bucket
 	handler  http.Handler
 }
 
@@ -272,7 +304,7 @@ type API struct {
 // URL, a short recovery key or a bad option.
 func New(cfg Config, opts ...Option) (*API, error) {
 	set := settings{
-		prefix: "/auth", now: time.Now, ssoSuccess: "/", ssoFailure: "/login",
+		prefix: "/auth", now: time.Now, ssoSuccess: "/", ssoFailure: "/login", startRate: 0.5, startBurst: 10,
 		tokenTTL: 30 * 24 * time.Hour, tokenMaxTTL: 365 * 24 * time.Hour,
 	}
 	for _, o := range opts {
@@ -312,6 +344,7 @@ func New(cfg Config, opts ...Option) (*API, error) {
 	if a.throttle == nil {
 		a.throttle = ratelimit.NewBackoff(ratelimit.NewMemoryStore(), ratelimit.WithClock(set.now))
 	}
+	a.start = ratelimit.NewBucket(set.startRate, set.startBurst, ratelimit.WithClock(set.now))
 	a.pw = set.pw
 	if a.pw == nil {
 		a.pw = &apperr.ProblemWriter{Status: Status, Logger: a.set.log}
@@ -385,6 +418,11 @@ func (a *API) ipKey(r *http.Request) string { return "ip:" + ratelimit.IPKey(a.i
 // error (with Retry-After) when the keys are blocked, and an unavailable
 // error when the throttle itself fails: guessing is never allowed unthrottled.
 func (a *API) attempt(r *http.Request, keys ...string) (*ratelimit.BackoffAttempt, error) {
+	if !a.ip(r).IsValid() {
+		// One shared "ip:" key would let any client throttle all the others.
+		a.set.log.ErrorContext(r.Context(), "webapi: no valid client address; refusing a throttled request (see WithClientIP)")
+		return nil, apperr.New(apperr.CodeUnavailable, "try again later")
+	}
 	at, err := a.throttle.Attempt(r.Context(), keys...)
 	if err != nil {
 		a.set.log.ErrorContext(r.Context(), "webapi: throttle", "err", err)
@@ -399,7 +437,8 @@ func (a *API) attempt(r *http.Request, keys ...string) (*ratelimit.BackoffAttemp
 }
 
 func (a *API) audit(r *http.Request, u *User, action string, outcome audit.Outcome, reason string, target audit.Target, details map[string]any) {
-	ctx := audit.WithMeta(r.Context(), audit.Meta{IP: a.ip(r), UserAgent: r.UserAgent(), Via: "http"})
+	// A client that disconnects must not drop the security event.
+	ctx := audit.WithMeta(context.WithoutCancel(r.Context()), audit.Meta{IP: a.ip(r), UserAgent: r.UserAgent(), Via: "http"})
 	if u != nil {
 		ctx = audit.WithActor(ctx, audit.Actor{Kind: audit.KindUser, ID: u.ID, Name: u.Username})
 	}

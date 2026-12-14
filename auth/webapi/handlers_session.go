@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -188,6 +189,15 @@ func (a *API) rotate(w http.ResponseWriter, r *http.Request, id *identity, in se
 	return a.sessionIdentity(id.user, s), nil
 }
 
+// auditName shortens a typed username for the audit trail: people paste
+// passwords into the username field.
+func auditName(s string) string {
+	if len(s) > 32 {
+		return s[:32] + "..."
+	}
+	return s
+}
+
 func normUsername(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
 // verifyPassword checks pw against the user's hash in constant work: an
@@ -205,7 +215,7 @@ func (a *API) verifyPassword(r *http.Request, u *User, pw string) bool {
 	}
 	if rehash {
 		if fresh, err := a.hasher.Hash(ctx, pw); err == nil {
-			if _, err := a.cfg.Users.ReplacePasswordHash(ctx, u.ID, u.PasswordHash, fresh); err != nil {
+			if _, err := a.cfg.Users.ReplacePasswordHash(context.WithoutCancel(ctx), u.ID, u.PasswordHash, fresh); err != nil {
 				a.set.log.WarnContext(ctx, "webapi: rehash password", "err", err)
 			}
 		}
@@ -232,12 +242,12 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) error {
 	acct := "acct:" + username
 	at, err := a.attempt(r, acct, a.ipKey(r))
 	if err != nil {
-		a.audit(r, nil, "login", audit.OutcomeDenied, "throttled", audit.Target{Kind: "user", Name: username}, nil)
+		a.audit(r, nil, "login", audit.OutcomeDenied, "throttled", audit.Target{Kind: "user", Name: auditName(username)}, nil)
 		return err
 	}
 	u, lookupErr := a.cfg.Users.UserByUsername(r.Context(), username)
 	if lookupErr != nil && !errors.Is(lookupErr, ErrNotFound) {
-		_ = at.Fail(r.Context())
+		_ = at.Fail(context.WithoutCancel(r.Context()))
 		return a.internal("load user", lookupErr)
 	}
 	var up *User
@@ -245,11 +255,11 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) error {
 		up = &u
 	}
 	if !a.verifyPassword(r, up, in.Password) {
-		_ = at.Fail(r.Context())
-		a.audit(r, nil, "login", audit.OutcomeFailure, "bad_credentials", audit.Target{Kind: "user", Name: username}, nil)
+		_ = at.Fail(context.WithoutCancel(r.Context()))
+		a.audit(r, nil, "login", audit.OutcomeFailure, "bad_credentials", audit.Target{Kind: "user", Name: auditName(username)}, nil)
 		return apperr.New(CodeInvalidCredentials, "wrong username or password")
 	}
-	_ = at.Succeed(r.Context(), acct) // forgive the account's failures; the network's stay
+	_ = at.Succeed(context.WithoutCancel(r.Context()), acct) // forgive the account's failures; the network's stay
 	// With TOTP on, the session starts limited: it proves the password and
 	// opens nothing but the second-factor step.
 	id, err := a.startSession(w, r, u, "password", "", u.TOTPEnabled)
@@ -311,15 +321,15 @@ func (a *API) checkSecondFactor(r *http.Request, u User, in secondFactorRequest)
 	}
 	kind, ok, err := a.redeem(r, u, code, rec)
 	if err != nil {
-		_ = at.Fail(ctx)
+		_ = at.Fail(context.WithoutCancel(ctx))
 		return "", err
 	}
 	if !ok {
-		_ = at.Fail(ctx)
+		_ = at.Fail(context.WithoutCancel(ctx))
 		a.audit(r, &u, "mfa.verify", audit.OutcomeFailure, "bad_code", audit.Target{}, map[string]any{"factor": kind})
 		return "", apperr.New(CodeInvalidCode, "that code did not work")
 	}
-	_ = at.Succeed(ctx, mfa)
+	_ = at.Succeed(context.WithoutCancel(ctx), mfa)
 	if kind == "recovery" {
 		a.audit(r, &u, "mfa.recovery_code_used", audit.OutcomeSuccess, "", audit.Target{}, nil)
 	}
@@ -355,7 +365,7 @@ func (a *API) redeem(r *http.Request, u User, code, rec string) (kind string, ok
 	if !valid {
 		return "recovery", false, nil
 	}
-	won, err := a.cfg.Users.UseRecoveryCode(ctx, u.ID, stored[i].ID)
+	won, err := a.cfg.Users.UseRecoveryCode(ctx, u.ID, stored[i].ID, stored[i].Digest)
 	if err != nil {
 		return "recovery", false, a.internal("use recovery code", err)
 	}
@@ -434,11 +444,11 @@ func (a *API) checkPassword(r *http.Request, u User, pw string) error {
 		return err
 	}
 	if !a.verifyPassword(r, &u, pw) {
-		_ = at.Fail(r.Context())
+		_ = at.Fail(context.WithoutCancel(r.Context()))
 		a.audit(r, &u, "password.verify", audit.OutcomeFailure, "bad_credentials", audit.Target{}, nil)
 		return apperr.New(CodeInvalidCredentials, "wrong password")
 	}
-	_ = at.Succeed(r.Context(), acct)
+	_ = at.Succeed(context.WithoutCancel(r.Context()), acct)
 	return nil
 }
 
