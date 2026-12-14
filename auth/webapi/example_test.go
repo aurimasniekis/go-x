@@ -1,0 +1,108 @@
+package webapi_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+
+	"github.com/aurimasniekis/go-x/auth/password"
+	"github.com/aurimasniekis/go-x/auth/rbac"
+	"github.com/aurimasniekis/go-x/auth/session"
+	"github.com/aurimasniekis/go-x/auth/token"
+	"github.com/aurimasniekis/go-x/auth/webapi"
+	"github.com/aurimasniekis/go-x/auth/webapi/webapitest"
+)
+
+type staticGrants []rbac.Grant
+
+func (g staticGrants) LoadGrants(context.Context) ([]rbac.Grant, error) { return g, nil }
+
+// exampleAPI wires the collaborators a service already has: a user store,
+// the session manager, RBAC and the API token manager.
+func exampleAPI() (*webapi.API, *webapitest.MemoryStore, *token.Manager[webapi.TokenScope]) {
+	ctx := context.Background()
+	users := &webapitest.MemoryStore{}
+	hash, _ := (&password.Hasher{}).Hash(ctx, "correct horse battery staple")
+	users.Add(webapi.User{ID: "u1", Username: "alice", PasswordHash: hash})
+
+	engine, _ := rbac.New(ctx, rbac.Policy{
+		Roles: map[rbac.Role][]rbac.Permission{"member": {{Object: "notes", Action: "read"}}},
+		Order: []rbac.Role{"member"},
+	}, staticGrants{{Subject: "u1", Role: "member", Domain: "app"}})
+	sessions, _ := session.NewManager(session.NewMemoryStore())
+	tokens, _ := token.NewManager[webapi.TokenScope](token.MustFormat("acme", "at"), token.NewMemoryStore[webapi.TokenScope]())
+
+	api, err := webapi.New(webapi.Config{
+		PublicURL:   "https://app.example.com",
+		Users:       users,
+		Sessions:    sessions,
+		RBAC:        engine,
+		Domain:      "app",
+		RecoveryKey: []byte("0123456789abcdef0123456789abcdef"), // from your secret store
+		Tokens:      tokens,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return api, users, tokens
+}
+
+// Mount the sign-in API on the service's mux. The SPA starts every page load
+// with GET /auth/me: it says who is signed in, whether a second factor is
+// pending, the CSRF token for unsafe requests and the SSO providers.
+func Example() {
+	api, _, _ := exampleAPI()
+	mux := http.NewServeMux()
+	api.Mount(mux)
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/auth/me", http.NoBody)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	fmt.Println(rec.Code, rec.Header().Get("Content-Type"))
+	fmt.Print(rec.Body.String())
+	// Output:
+	// 200 application/json
+	// {"authenticated":false,"user":null,"roles":[],"permissions":[],"two_factor_enabled":false,"has_password":false,"limited":false,"mfa_required":false,"csrf_token":"","providers":[]}
+}
+
+// Routes of the service itself use one of the two chains: Browser for the
+// SPA (session cookie, same-origin check, CSRF) and Bearer for API clients
+// (API token, no cookies, no CSRF). Both yield the same Principal.
+func ExampleAPI_Bearer() {
+	api, _, tokens := exampleAPI()
+
+	// The service's own route, for API clients holding a token.
+	notes := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, _ := webapi.PrincipalFrom(r.Context())
+		_, _ = fmt.Fprintln(w, p.UserID, p.FromToken(), p.Can(rbac.Permission{Object: "notes", Action: "read"}))
+	})
+	read := rbac.Permission{Object: "notes", Action: "read"}
+	handler := api.Bearer()(api.RequirePermission(read)(notes))
+
+	raw, _, _ := tokens.Issue(context.Background(), token.IssueInput[webapi.TokenScope]{
+		Name: "ci", OwnerID: "u1", Scope: webapi.TokenScope{Permissions: []rbac.Permission{read}},
+	})
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/notes", http.NoBody)
+	req.Header.Set("Authorization", "Bearer "+raw)
+	req.RemoteAddr = netip.MustParseAddrPort("192.0.2.1:4000").String()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	fmt.Print(rec.Code, " ", rec.Body.String())
+
+	// Without a token the guard answers 401 problem+json.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/notes", http.NoBody))
+	fmt.Println(rec.Code, rec.Header().Get("Content-Type"))
+	// Output:
+	// 200 u1 true true
+	// 401 application/problem+json
+}
+
+// Status maps the codes this package adds to apperr's. Use it when you
+// bring your own apperr.ProblemWriter.
+func ExampleStatus() {
+	fmt.Println(webapi.Status(webapi.CodeInvalidCredentials), webapi.Status(webapi.CodeCSRFFailed), webapi.Status("not_found"))
+	// Output: 401 403 0
+}

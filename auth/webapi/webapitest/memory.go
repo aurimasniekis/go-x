@@ -1,0 +1,269 @@
+package webapitest
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/aurimasniekis/go-x/auth/oidc"
+	"github.com/aurimasniekis/go-x/auth/webapi"
+)
+
+// MemoryStore is an in-memory [webapi.UserStore]. Create users with Add or
+// let first SSO sign-ins create them. The zero value is ready to use and safe
+// for concurrent use.
+type MemoryStore struct {
+	mu         sync.Mutex
+	users      map[string]*webapi.User
+	identities map[[2]string]string
+	codes      map[string][]*code
+	seq        int
+	// OnCreate, when set, is called with each federated user after it is
+	// created, under the store's lock, so a test can grant it a role.
+	OnCreate func(webapi.User)
+}
+
+type code struct {
+	rc   webapi.RecoveryCode
+	used bool
+}
+
+// Add stores u. It panics on an empty or duplicate ID or username: a test
+// setup error.
+func (s *MemoryStore) Add(u webapi.User) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.add(u)
+}
+
+func (s *MemoryStore) add(u webapi.User) {
+	if s.users == nil {
+		s.users = map[string]*webapi.User{}
+		s.identities = map[[2]string]string{}
+		s.codes = map[string][]*code{}
+	}
+	if u.ID == "" || u.Username == "" || s.byName(u.Username) != nil || s.users[u.ID] != nil {
+		panic("webapitest: empty or duplicate user ID or username")
+	}
+	s.users[u.ID] = &u
+}
+
+func (s *MemoryStore) byName(name string) *webapi.User {
+	for _, u := range s.users {
+		if u.Username == name {
+			return u
+		}
+	}
+	return nil
+}
+
+// User returns the current state of a user, for assertions.
+func (s *MemoryStore) User(id string) (webapi.User, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[id]
+	if !ok {
+		return webapi.User{}, false
+	}
+	return clone(*u), true
+}
+
+func clone(u webapi.User) webapi.User {
+	u.TOTPSecret = bytes.Clone(u.TOTPSecret)
+	return u
+}
+
+// UnusedCodes returns how many recovery codes the user has left.
+func (s *MemoryStore) UnusedCodes(id string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, c := range s.codes[id] {
+		if !c.used {
+			n++
+		}
+	}
+	return n
+}
+
+func notFound(what string) error { return fmt.Errorf("%s: %w", what, webapi.ErrNotFound) }
+
+// UserByUsername implements [webapi.UserStore].
+func (s *MemoryStore) UserByUsername(_ context.Context, username string) (webapi.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u := s.byName(username); u != nil {
+		return clone(*u), nil
+	}
+	return webapi.User{}, notFound("user")
+}
+
+// UserByID implements [webapi.UserStore].
+func (s *MemoryStore) UserByID(_ context.Context, id string) (webapi.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u, ok := s.users[id]; ok {
+		return clone(*u), nil
+	}
+	return webapi.User{}, notFound("user")
+}
+
+// UserByIdentity implements [webapi.UserStore].
+func (s *MemoryStore) UserByIdentity(_ context.Context, issuer, subject string) (webapi.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id, ok := s.identities[[2]string{issuer, subject}]; ok {
+		return clone(*s.users[id]), nil
+	}
+	return webapi.User{}, notFound("identity")
+}
+
+// CreateFederated implements [webapi.UserStore]: the username is the
+// preferred_username claim or "sso-<n>".
+func (s *MemoryStore) CreateFederated(_ context.Context, c oidc.Claims) (webapi.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id, ok := s.identities[[2]string{c.Issuer, c.Subject}]; ok {
+		return clone(*s.users[id]), nil
+	}
+	s.seq++
+	name := strings.ToLower(c.PreferredUsername)
+	if name == "" || s.byName(name) != nil {
+		name = "sso-" + strconv.Itoa(s.seq)
+	}
+	u := webapi.User{ID: "sso-user-" + strconv.Itoa(s.seq), Username: name, DisplayName: c.Name}
+	s.add(u)
+	s.identities[[2]string{c.Issuer, c.Subject}] = u.ID
+	if s.OnCreate != nil {
+		s.OnCreate(u)
+	}
+	return u, nil
+}
+
+// ReplacePasswordHash implements [webapi.UserStore].
+func (s *MemoryStore) ReplacePasswordHash(ctx context.Context, userID, oldHash, newHash string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("webapitest: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[userID]
+	if !ok || u.PasswordHash != oldHash {
+		return false, nil
+	}
+	u.PasswordHash = newHash
+	return true, nil
+}
+
+// BeginTOTP implements [webapi.UserStore].
+func (s *MemoryStore) BeginTOTP(_ context.Context, userID string, secret []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[userID]
+	switch {
+	case !ok:
+		return notFound("user")
+	case u.TOTPEnabled:
+		return webapi.ErrTOTPEnabled
+	}
+	u.TOTPSecret = bytes.Clone(secret)
+	return nil
+}
+
+// EnableTOTP implements [webapi.UserStore].
+func (s *MemoryStore) EnableTOTP(_ context.Context, userID string, secret []byte, step int64, recovery [][]byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[userID]
+	if !ok || u.TOTPEnabled || len(u.TOTPSecret) == 0 || !bytes.Equal(u.TOTPSecret, secret) {
+		return false, nil
+	}
+	u.TOTPEnabled, u.TOTPLastStep = true, step
+	s.replaceCodes(userID, recovery)
+	return true, nil
+}
+
+// DisableTOTP implements [webapi.UserStore].
+func (s *MemoryStore) DisableTOTP(_ context.Context, userID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[userID]
+	if !ok {
+		return notFound("user")
+	}
+	u.TOTPEnabled, u.TOTPSecret, u.TOTPLastStep = false, nil, 0
+	delete(s.codes, userID)
+	return nil
+}
+
+// AdvanceTOTPStep implements [webapi.UserStore].
+func (s *MemoryStore) AdvanceTOTPStep(ctx context.Context, userID string, prev, next int64) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("webapitest: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[userID]
+	if !ok || u.TOTPLastStep != prev {
+		return false, nil
+	}
+	u.TOTPLastStep = next
+	return true, nil
+}
+
+// UnusedRecoveryCodes implements [webapi.UserStore].
+func (s *MemoryStore) UnusedRecoveryCodes(_ context.Context, userID string) ([]webapi.RecoveryCode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []webapi.RecoveryCode
+	for _, c := range s.codes[userID] {
+		if !c.used {
+			out = append(out, webapi.RecoveryCode{ID: c.rc.ID, Digest: bytes.Clone(c.rc.Digest)})
+		}
+	}
+	return out, nil
+}
+
+// UseRecoveryCode implements [webapi.UserStore].
+func (s *MemoryStore) UseRecoveryCode(ctx context.Context, userID, codeID string, digest []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("webapitest: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.codes[userID] {
+		if c.rc.ID == codeID && bytes.Equal(c.rc.Digest, digest) {
+			if c.used {
+				return false, nil
+			}
+			c.used = true
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ReplaceRecoveryCodes implements [webapi.UserStore].
+func (s *MemoryStore) ReplaceRecoveryCodes(_ context.Context, userID string, digests [][]byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.users[userID]; !ok {
+		return notFound("user")
+	}
+	s.replaceCodes(userID, digests)
+	return nil
+}
+
+func (s *MemoryStore) replaceCodes(userID string, digests [][]byte) {
+	list := make([]*code, len(digests))
+	for i, d := range digests {
+		s.seq++
+		list[i] = &code{rc: webapi.RecoveryCode{ID: strconv.Itoa(s.seq), Digest: bytes.Clone(d)}}
+	}
+	s.codes[userID] = list
+}
+
+var _ webapi.UserStore = (*MemoryStore)(nil)

@@ -14,3 +14,4 @@ summary: "Modules under auth/."
 | [auth/session](session/_index.md) | foundation | Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware. |
 | [auth/sqlstore](sqlstore/_index.md) | feature | SQLite stores for auth/session, auth/token, auth/oidc flow state and ratelimit backoff: schema, Install and purge, through sqlitedb. |
 | [auth/token](token/_index.md) | foundation | Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens. |
+| [auth/webapi](webapi/_index.md) | feature | JSON sign-in API for single-page apps: password, TOTP, recovery codes, OIDC, sessions and API tokens on net/http, with step-up, throttling, audit and problem+json errors. |
