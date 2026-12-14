@@ -140,7 +140,10 @@ func TestHeadlessBackend(t *testing.T) {
 		t.Fatalf("calls: %v %v", calls, err)
 	}
 	args := strings.Join(calls[0].Args, " ")
-	for _, want := range []string{"--tools=Read,Glob,Grep,Edit,Write", "--permission-mode=acceptEdits", "--json-schema=", "--max-turns=7", "--max-budget-usd=1", "--no-session-persistence"} {
+	for _, want := range []string{
+		"--tools=Read,Glob,Grep,Edit,Write", "--allowedTools=Read(./**),Edit(./memory/**),Write(./memory/**)",
+		"--strict-mcp-config", "--setting-sources=", "--permission-mode=acceptEdits", "--json-schema=", "--max-turns=7", "--max-budget-usd=1", "--no-session-persistence",
+	} {
 		if !strings.Contains(args, want) {
 			t.Errorf("args miss %q: %s", want, args)
 		}

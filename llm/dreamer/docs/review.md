@@ -8,14 +8,28 @@ A dream never writes to the collection directly. It stores a `Proposal`:
 
 | Field | What it holds |
 | ----- | ------------- |
-| `Status` | `open`, `merged`, `rejected`, `superseded` or `no_change` |
+| `Status` | `open`, `merging`, `merged`, `rejected`, `superseded` or `no_change` |
 | `Report` | the backend's summary, ops (without content) and findings |
 | `Accepted` | the ops that passed the [guardrails](guardrails.md), with content |
-| `Rejected` | the refused ops and ignored workspace changes, with reasons |
-| `Changes` | the accepted ops as a changeset against `Base` |
+| `Rejected` | the refused ops and ignored workspace changes, with reasons (content cut to an excerpt, at most 100) |
 | `Spend`, `BudgetExhausted` | what it cost; whether the budget ran out |
 | `Evidence` | the evidence the dream saw, as short excerpts |
-| `Feedback` | the review so far |
+| `Feedback` | the review so far (each text cut to 4 KiB) |
+| `Revision`, `Siblings`, `MergeNotes` | what the merge produced: the revision, conflict siblings, the store's remarks |
+| `Notes` | what was dropped to keep the stored proposal small |
+
+`d.Changes(ctx, p)` returns the changeset an accept would commit, against
+`Base` (or the head, when retention removed the base).
+
+A stored proposal stays within `WithMaxProposalBytes` (1 MiB, the store's
+default note size). Accepted content is stored once; rejected ops keep a
+short excerpt and their length. When a proposal is still too large, the raw
+output, evidence excerpts, report ops, findings and rejections are dropped
+in that order, and as a last resort its accepted ops are rejected ("too
+large to store"). The proposal is stored either way and the evidence cursors
+advance, so the next dream does not pay for the same evidence again. If the
+store refuses the proposal as too large (its note limit is below
+`WithMaxProposalBytes`), it is cut to 16 KiB and stored.
 
 A proposal with no accepted change is `no_change`: nothing to review,
 though its findings and rejections may still be worth reading.
@@ -32,14 +46,17 @@ d.Reject(ctx, scope, p.ID, dreamer.Feedback{Author: "alice", Text: "Keep the old
 d.Comment(ctx, scope, p.ID, dreamer.Feedback{Author: "bob", Text: "Prefer one note per tool."})
 ```
 
-- `Accept` commits the changes from the proposal's base revision. This is
-  the same three-way merge as any llm/memory session commit, so edits made
-  to the collection during review merge cleanly, or end as conflict
-  siblings that the next dream folds. The commit is idempotent: `Accept`
-  can be retried after an error.
+- `Accept` checks the stored ops against the [guardrails](guardrails.md)
+  again, then commits the changes from the proposal's base revision. This
+  is the same three-way merge as any llm/memory session commit, so edits
+  made to the collection during review merge cleanly, or end as conflict
+  siblings (listed in `Siblings`) that the next dream folds.
+- `Accept` first marks the proposal `merging`, then commits, then marks it
+  `merged`. The commit is idempotent: if `Accept` fails after the mark,
+  the proposal stays `merging` and calling `Accept` again finishes it.
 - With `Ops`, only those accepted ops are merged, replayed in order on the
   base. An op that needs one that was left out (an update of a note another
-  op creates) fails with `ErrInvalidOption`.
+  op creates, a link to such a note) fails with `ErrInvalidOption`.
 - `Reject` closes the proposal. `Comment` works on any proposal and decides
   nothing.
 
@@ -63,5 +80,11 @@ for review. Enable it per collection where unattended changes are fine.
 
 While a proposal of a collection is open, `Run` fails with
 `ErrDreamOpen`. `Plan{Supersede: true}` marks the open one `superseded` and
-dreams again. Old proposals beyond `WithKeepProposals` (100) are deleted
+dreams again.
+
+This holds across `Dreamer` values and processes that share a store, and
+so does the review: of concurrent `Accept` and `Reject` calls on one
+proposal, exactly one decides it, and the other fails with `ErrDecided`. A
+dream that finds that another dream of the collection finished while it ran
+is discarded with `ErrBusy`. See [scheduling](scheduling.md#state). Old proposals beyond `WithKeepProposals` (100) are deleted
 once decided. Their history stays in the state collection's revisions.

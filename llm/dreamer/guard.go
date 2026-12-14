@@ -24,8 +24,9 @@ const (
 	// collection.
 	DefaultMinChangedBytes = 64 << 10
 	// DefaultMaxChangedBytes is the largest default for
-	// [Guards.MaxChangedBytes], which keeps a stored proposal well within
-	// the store's default note size.
+	// [Guards.MaxChangedBytes]. With the content of accepted ops stored
+	// once, it keeps a typical proposal well within the store's default
+	// note size; see [Proposal] for how larger ones are cut.
 	DefaultMaxChangedBytes = 256 << 10
 	// DefaultRemoveRatio is the share of a file's bytes an update may
 	// remove without citing evidence.
@@ -48,11 +49,14 @@ const PolicyFile = memory.PolicyDir + "/policy.json"
 //     [memory.IndexFile]) and not creating a conflict sibling name;
 //   - cite only evidence the dream was given (an unknown ID, or a quote
 //     that is not in the cited text, rejects the op as fabricated);
-//   - cite at least one item when it deletes, moves or merges, or when an
-//     update removes more than RemoveRatio of the file;
+//   - cite at least one item other than the notes it changes ("memory:" of
+//     its own paths) when it deletes, moves or merges, or when an update
+//     removes more than RemoveRatio of the file;
 //   - leave pinned notes, Protected globs and the [PolicyFile] list alone;
-//   - remove a conflict sibling only while citing it ("memory:<sibling>"),
-//     and not at all with NoSiblingFolding;
+//   - remove a conflict sibling only while citing it ("memory:<sibling>")
+//     and, when known, the revision whose merge wrote it
+//     ("revision:<hash>", listed in [Input.Conflicts]), and not at all with
+//     NoSiblingFolding;
 //   - write UTF-8 text within NoteBytes that the secret scan passes and
 //     that parses as a note, without adding index problems (invalid
 //     frontmatter, duplicate names, dangling links);
@@ -144,6 +148,12 @@ type checker struct {
 	protect  []string
 	review   Reviewer
 	problems map[string]int
+	// trustRefs skips the citation lookups (on accept, when the cited
+	// evidence is no longer at hand); citations must still be present.
+	trustRefs bool
+	// siblingRev maps an open conflict sibling to the revision whose merge
+	// wrote it, when known.
+	siblingRev map[string]string
 
 	ops, deletes, creates int
 	changed               int64
@@ -164,15 +174,21 @@ func newChecker(g Guards, base tree, refs map[string]string, red *redact.Redacto
 	}
 	c.protect = slices.Clone(c.g.Protected)
 	if raw, ok := base[PolicyFile]; ok {
-		var pol struct {
-			Protected []string `json:"protected"`
-		}
-		if json.Unmarshal([]byte(raw), &pol) == nil {
-			c.protect = append(c.protect, pol.Protected...)
-		}
+		c.protect = append(c.protect, policyGlobs(raw)...)
 	}
 	c.problems = problemSet(c.cur)
 	return c
+}
+
+// policyGlobs returns the "protected" list of a [PolicyFile].
+func policyGlobs(raw string) []string {
+	var pol struct {
+		Protected []string `json:"protected"`
+	}
+	if json.Unmarshal([]byte(raw), &pol) != nil {
+		return nil
+	}
+	return pol.Protected
 }
 
 // run checks ops in order.
@@ -209,10 +225,10 @@ func (c *checker) check(ctx context.Context, op *Op) (string, error) {
 	if r := c.checkRefs(op); r != "" {
 		return r, nil
 	}
-	if r := c.checkEvidence(op); r != "" {
+	if r := c.checkProtected(op); r != "" {
 		return r, nil
 	}
-	if r := c.checkProtected(op); r != "" {
+	if r := c.checkEvidence(op); r != "" {
 		return r, nil
 	}
 	if r := c.checkContent(op); r != "" {
@@ -331,6 +347,9 @@ func (c *checker) refText(id string) (string, bool) {
 }
 
 func (c *checker) checkRefs(op *Op) string {
+	if c.trustRefs {
+		return ""
+	}
 	for _, r := range op.Evidence {
 		text, ok := c.refText(r.ID)
 		if !ok {
@@ -350,8 +369,17 @@ func (c *checker) checkEvidence(op *Op) string {
 			need = float64(removedBytes(old, op.Content))/float64(len(old)) > c.g.RemoveRatio
 		}
 	}
-	if need && len(op.Evidence) == 0 {
-		return fmt.Sprintf("%s of %q cites no evidence", op.Kind, op.Path)
+	if !need {
+		return ""
+	}
+	// The note an op removes or rewrites does not justify that by itself:
+	// at least one citation must be something else.
+	self := touched(op)
+	if !slices.ContainsFunc(op.Evidence, func(r Ref) bool {
+		p, ok := strings.CutPrefix(r.ID, RefMemory)
+		return !ok || !slices.Contains(self, p)
+	}) {
+		return fmt.Sprintf("%s of %q cites no evidence other than the notes it changes", op.Kind, op.Path)
 	}
 	return ""
 }
@@ -428,11 +456,18 @@ func (c *checker) checkProtected(op *Op) string {
 		if c.g.NoSiblingFolding {
 			return fmt.Sprintf("conflict sibling %q may not be removed", p)
 		}
-		if !slices.ContainsFunc(op.Evidence, func(r Ref) bool { return r.ID == RefMemory+p }) {
+		if !cites(op, RefMemory+p) {
 			return fmt.Sprintf("removing conflict sibling %q must cite it", p)
+		}
+		if rev := c.siblingRev[p]; rev != "" && !cites(op, RefRevision+rev) {
+			return fmt.Sprintf("removing conflict sibling %q must cite the revision that wrote it (%s%s)", p, RefRevision, rev)
 		}
 	}
 	return ""
+}
+
+func cites(op *Op, id string) bool {
+	return slices.ContainsFunc(op.Evidence, func(r Ref) bool { return r.ID == id })
 }
 
 func (c *checker) checkContent(op *Op) string {

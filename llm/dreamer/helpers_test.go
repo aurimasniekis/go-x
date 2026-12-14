@@ -99,6 +99,16 @@ func reply(tb testing.TB, r dreamer.Report) coretest.Step {
 	}}
 }
 
+// changesOf returns the changes accepting p would commit.
+func changesOf(tb testing.TB, d *dreamer.Dreamer, p *dreamer.Proposal) []memory.Change {
+	tb.Helper()
+	ch, _, err := d.Changes(tb.Context(), p)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return ch
+}
+
 func note(name, desc, body string) string {
 	return "---\nname: " + name + "\ndescription: " + desc + "\n---\n" + body + "\n"
 }

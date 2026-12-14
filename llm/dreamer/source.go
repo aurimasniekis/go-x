@@ -390,7 +390,7 @@ func recordText(r transcript.Record) string {
 
 // validName reports whether s is a valid source name.
 func validName(s string) bool {
-	if s == "" || len(s) > 64 {
+	if s == "" || s == "." || s == ".." || len(s) > 64 {
 		return false
 	}
 	for _, r := range s {

@@ -36,16 +36,32 @@ otherwise true when every set condition of the trigger holds.
   across processes.
 
 Within one process, a `Dreamer` already serializes dreams and reviews of a
-collection. Across processes that share a store, keep one writer per
-collection. If two processes change one proposal at once, its file gets a
-conflict sibling, which the dreamer ignores.
+collection. Across `Dreamer` values and processes, the rules still hold
+(one open proposal per collection, one decision per proposal; see
+[State](#state)), but a dream that loses the race is discarded with
+`ErrBusy` after its backend ran and was paid for. So run one dream per
+collection at a time anyway.
 
 ## State
 
 Proposals, feedback and evidence cursors live in one collection of the same
 store: `dreamer` by default (`WithStateScope`). Each dreamed collection
-gets a directory named after its scope, with `+` between segments
-(`project+demo/proposals/<id>.json`, `project+demo/cursors.json`). It is an
+gets a directory named after its scope, with `+` between segments:
+
+- `project+demo/state.json` holds everything that changes: each proposal's
+  status and feedback, and the evidence cursors;
+- `project+demo/proposals/<id>.json` holds each proposal's body, written
+  once.
+
+Every change rewrites `state.json` with a fresh value in one commit. Two
+writers that start from the same state therefore always conflict on it: the
+store keeps the first commit's file and writes the second one's as a
+conflict sibling. The second writer sees the sibling in its commit result,
+removes what its commit left behind and applies its change again to the new
+state, where the checks run again (is a proposal open, is this proposal
+still open). Leftovers of a writer that crashed in between are ignored.
+
+The state collection is an
 ordinary llm/memory collection, so it has history, any backend works for it,
 and `Collection.Maintain` applies retention to it like any other.
 

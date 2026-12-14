@@ -74,11 +74,12 @@ ctx := context.Background()
 store, scope := exampleStore(ctx)
 provider := coretest.NewFake(
     modelReply(dreamer.Report{Summary: "Pruned the release note.", Ops: []dreamer.Op{
-        {Kind: dreamer.OpDelete, Path: "release.md", Evidence: []dreamer.Ref{{ID: "memory:release.md"}}},
+        {Kind: dreamer.OpDelete, Path: "release.md", Evidence: []dreamer.Ref{{ID: "chat:m1"}}},
     }}),
     modelReply(dreamer.Report{Summary: "Nothing to do.", NoChange: true}),
 )
-d, _ := dreamer.New(store, dreamer.Model(provider, "any-model"), fixedIDs(), fixedClock())
+chat := dreamer.StaticSource("chat", dreamer.Evidence{ID: "m1", Text: "Is the release note still right?"})
+d, _ := dreamer.New(store, dreamer.Model(provider, "any-model"), fixedIDs(), fixedClock(), dreamer.WithSources(chat))
 
 p, _ := d.Run(ctx, dreamer.Plan{Scope: scope})
 _, err := d.Reject(ctx, scope, p.ID, dreamer.Feedback{Author: "alice", Text: "We still release this way."})
@@ -161,7 +162,7 @@ Output:
 
 ```text
 no_change
-delete release.md: delete of "release.md" cites no evidence
+delete release.md: delete of "release.md" cites no evidence other than the notes it changes
 create new.md: cites unknown evidence "chat:99"
 ```
 

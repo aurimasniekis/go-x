@@ -1,12 +1,15 @@
 package dreamer
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,11 +18,70 @@ import (
 	"github.com/aurimasniekis/go-x/llm/memory"
 )
 
+// The state of one dreamed collection is a directory of the state
+// collection:
+//
+//   - <dir>/state.json holds everything that changes: each proposal's
+//     status and review, and the evidence cursors. Every change rewrites it,
+//     with a fresh token, in one commit. Two writers that start from the same
+//     state therefore always conflict on it: the store keeps the first and
+//     writes the second as a conflict sibling, which tells the second writer
+//     that it lost. The loser removes what its commit left behind and runs
+//     its change again on the new state, so every check (one open proposal,
+//     a proposal still open when it is accepted or rejected) holds across
+//     Dreamer values and processes.
+//   - <dir>/proposals/<id>.json holds a proposal's body: what the dream
+//     produced. It is written once, in the commit that adds the proposal to
+//     state.json, and a body that state.json does not list is ignored.
+
+// stateRetries is how often a state change is retried after losing to a
+// concurrent writer.
+const stateRetries = 8
+
+// maxStateBytes bounds state.json: older decided proposals are dropped to
+// stay under it.
+const maxStateBytes = 256 << 10
+
+// stateFile is the content of state.json.
+type stateFile struct {
+	Token     string            `json:"write"`
+	LastDream string            `json:"last_dream,omitempty"`
+	Cursors   map[string][]byte `json:"cursors,omitempty"`
+	Proposals []record          `json:"proposals,omitempty"`
+}
+
+// record is the mutable part of a proposal.
+type record struct {
+	ID         string           `json:"id"`
+	Created    time.Time        `json:"created"`
+	Status     Status           `json:"status"`
+	Decided    time.Time        `json:"decided,omitzero"`
+	MergeOps   []int            `json:"merge_ops,omitempty"`
+	Revision   string           `json:"revision,omitempty"`
+	Siblings   []string         `json:"siblings,omitempty"`
+	MergeNotes []string         `json:"merge_notes,omitempty"`
+	Feedback   []FeedbackRecord `json:"feedback,omitempty"`
+}
+
+func recordOf(p *Proposal) record {
+	return record{
+		ID: p.ID, Created: p.Created, Status: p.Status, Decided: p.Decided, MergeOps: p.MergeOps,
+		Revision: p.Revision, Siblings: p.Siblings, MergeNotes: p.MergeNotes, Feedback: p.Feedback,
+	}
+}
+
+func (r *record) applyTo(p *Proposal) {
+	p.ID, p.Created, p.Status, p.Decided, p.MergeOps = r.ID, r.Created, r.Status, r.Decided, r.MergeOps
+	p.Revision, p.Siblings, p.MergeNotes, p.Feedback = r.Revision, r.Siblings, r.MergeNotes, r.Feedback
+}
+
 // state is what the state collection holds about one dreamed collection.
 type state struct {
 	dir       string
 	rev       string
-	proposals []*Proposal // newest first
+	lastDream string
+	files     map[string]bool // the files below dir
+	proposals []*Proposal     // newest first
 	cursors   map[string][]byte
 }
 
@@ -39,6 +101,12 @@ func (st *state) byID(id string) *Proposal {
 		}
 	}
 	return nil
+}
+
+func sortProposals(ps []*Proposal) {
+	slices.SortFunc(ps, func(a, b *Proposal) int {
+		return cmp.Or(b.Created.Compare(a.Created), cmp.Compare(b.ID, a.ID))
+	})
 }
 
 // recentFeedback returns up to n feedback records, newest first.
@@ -75,12 +143,28 @@ func stateDir(scope memory.Scope) string { return strings.Join(scope, "+") }
 
 func proposalPath(dir, id string) string { return dir + "/proposals/" + id + ".json" }
 
-func cursorPath(dir string) string { return dir + "/cursors.json" }
+func statePath(dir string) string { return dir + "/state.json" }
+
+// lostRace reports whether a state commit lost to a concurrent writer: its
+// state file was written as a conflict sibling.
+func lostRace(dir string, res *memory.Result) bool {
+	return slices.ContainsFunc(res.Siblings, func(s string) bool { return strings.HasPrefix(s, dir+"/state~") })
+}
+
+// encode marshals v as one line of JSON without HTML escaping.
+func encode(v any) ([]byte, error) {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	if err := e.Encode(v); err != nil {
+		return nil, fmt.Errorf("dreamer: %w", err)
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte{'\n'}), nil
+}
 
 // loadState reads scope's state from the head of the state collection.
-// Files with a "~" (conflict siblings of concurrent writers) are ignored.
 func (d *Dreamer) loadState(ctx context.Context, scope memory.Scope) (*state, error) {
-	st := &state{dir: stateDir(scope), cursors: map[string][]byte{}}
+	st := &state{dir: stateDir(scope), cursors: map[string][]byte{}, files: map[string]bool{}}
 	col := d.store.Collection(d.state)
 	snap, err := col.Snapshot(ctx, "")
 	if err != nil {
@@ -88,76 +172,238 @@ func (d *Dreamer) loadState(ctx context.Context, scope memory.Scope) (*state, er
 	}
 	st.rev = snap.Revision
 	for _, f := range snap.Files {
-		if !strings.HasPrefix(f.Path, st.dir+"/") || strings.Contains(f.Path, "~") {
-			continue
-		}
-		data, err := col.ReadFile(ctx, st.rev, f.Path)
-		if err != nil {
-			return nil, fmt.Errorf("dreamer: state: %w", err)
-		}
-		switch {
-		case f.Path == cursorPath(st.dir):
-			if err := json.Unmarshal(data, &st.cursors); err != nil {
-				return nil, fmt.Errorf("dreamer: state: %w: cursors: %w", memory.ErrCorrupt, err)
-			}
-		case path.Dir(f.Path) == st.dir+"/proposals" && path.Ext(f.Path) == ".json":
-			p := &Proposal{}
-			if err := json.Unmarshal(data, p); err != nil {
-				return nil, fmt.Errorf("dreamer: state: %w: %s: %w", memory.ErrCorrupt, f.Path, err)
-			}
-			st.proposals = append(st.proposals, p)
+		if strings.HasPrefix(f.Path, st.dir+"/") {
+			st.files[f.Path] = true
 		}
 	}
-	slices.SortFunc(st.proposals, func(a, b *Proposal) int {
-		return cmp.Or(b.Created.Compare(a.Created), cmp.Compare(b.ID, a.ID))
-	})
+	if !st.files[statePath(st.dir)] {
+		return st, nil
+	}
+	data, err := col.ReadFile(ctx, st.rev, statePath(st.dir))
+	if err != nil {
+		return nil, fmt.Errorf("dreamer: state: %w", err)
+	}
+	var sf stateFile
+	if err := json.Unmarshal(data, &sf); err != nil {
+		return nil, fmt.Errorf("dreamer: state: %w: %s: %w", memory.ErrCorrupt, statePath(st.dir), err)
+	}
+	st.lastDream = sf.LastDream
+	if sf.Cursors != nil {
+		st.cursors = sf.Cursors
+	}
+	for i := range sf.Proposals {
+		r := &sf.Proposals[i]
+		p := &Proposal{}
+		bp := proposalPath(st.dir, r.ID)
+		if st.files[bp] {
+			body, err := col.ReadFile(ctx, st.rev, bp)
+			if err != nil {
+				return nil, fmt.Errorf("dreamer: state: %w", err)
+			}
+			if err := json.Unmarshal(body, p); err != nil {
+				return nil, fmt.Errorf("dreamer: state: %w: %s: %w", memory.ErrCorrupt, bp, err)
+			}
+		}
+		r.applyTo(p)
+		st.proposals = append(st.proposals, p)
+	}
+	sortProposals(st.proposals)
 	return st, nil
 }
 
-// saveState writes changed proposals and, when not nil, new cursors in one
-// commit, and prunes old decided proposals.
-func (d *Dreamer) saveState(ctx context.Context, st *state, upd []*Proposal, cursors map[string][]byte, reason string) error {
-	var ch []memory.Change
-	for _, p := range upd {
-		data, err := json.Marshal(p)
+// txn is one change to a collection's state, made by an [update] function
+// on the loaded state.
+type txn struct {
+	// add are new proposals, whose bodies are written.
+	add []*Proposal
+	// cursors, when not nil, are merged into the stored cursors.
+	cursors map[string][]byte
+	// dream, when set, is recorded as the last dream.
+	dream  string
+	reason string
+}
+
+// update loads scope's state, lets fn change it and commits the change as
+// one state commit. When the commit loses to a concurrent writer, update
+// removes what it left behind and runs fn again on the new state. fn
+// returning a nil txn writes nothing. update returns the state as
+// committed.
+func (d *Dreamer) update(ctx context.Context, scope memory.Scope, fn func(st *state) (*txn, error)) (*state, error) {
+	var junk []string // siblings and bodies of lost commits
+	for range stateRetries {
+		st, err := d.loadState(ctx, scope)
 		if err != nil {
-			return fmt.Errorf("dreamer: %w", err)
+			return nil, d.clean(ctx, junk, err)
 		}
-		ch = append(ch, memory.Change{Op: memory.OpPut, Path: proposalPath(st.dir, p.ID), Data: data})
-		if st.byID(p.ID) == nil {
-			st.proposals = append(st.proposals, p)
+		tx, err := fn(st)
+		if err != nil || tx == nil {
+			return st, d.clean(ctx, junk, err)
+		}
+		ch, err := d.stateChanges(st, tx)
+		if err != nil {
+			return nil, d.clean(ctx, junk, err)
+		}
+		writes := map[string]bool{}
+		for _, c := range ch {
+			writes[c.Path] = true
+		}
+		for _, j := range junk {
+			if st.files[j] && !writes[j] {
+				ch = append(ch, memory.Change{Op: memory.OpDelete, Path: j})
+			}
+		}
+		res, err := d.store.Commit(ctx, d.state, st.rev, ch, memory.Meta{Author: d.author, Reason: tx.reason, Session: "dreamer"})
+		if err != nil {
+			return nil, d.clean(ctx, junk, fmt.Errorf("dreamer: state: %w", err))
+		}
+		if !lostRace(st.dir, res) {
+			st.rev = res.Revision
+			return st, nil
+		}
+		junk = append(junk, res.Siblings...)
+		for _, p := range tx.add {
+			junk = append(junk, proposalPath(st.dir, p.ID))
 		}
 	}
-	if cursors != nil {
-		merged := map[string][]byte{}
-		maps.Copy(merged, st.cursors)
-		maps.Copy(merged, cursors)
-		data, err := json.Marshal(merged)
-		if err != nil {
-			return fmt.Errorf("dreamer: %w", err)
+	return nil, d.clean(ctx, junk, fmt.Errorf("dreamer: state of %s: %w: lost to concurrent writers %d times", scope, memory.ErrBusy, stateRetries))
+}
+
+// clean removes what lost state commits left behind (their conflict
+// siblings, and bodies that the state does not list) and returns err. It is
+// best effort: leftovers are ignored by loadState.
+func (d *Dreamer) clean(ctx context.Context, junk []string, err error) error {
+	if len(junk) == 0 {
+		return err
+	}
+	col := d.store.Collection(d.state)
+	snap, serr := col.Snapshot(ctx, "")
+	if serr != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for _, f := range snap.Files {
+		have[f.Path] = true
+	}
+	listed := map[string]bool{}
+	for _, j := range junk {
+		dir, _, _ := strings.Cut(j, "/")
+		if listed[dir] || !have[statePath(dir)] {
+			continue
 		}
-		ch = append(ch, memory.Change{Op: memory.OpPut, Path: cursorPath(st.dir), Data: data})
+		listed[dir] = true
+		if data, rerr := col.ReadFile(ctx, snap.Revision, statePath(dir)); rerr == nil {
+			var sf stateFile
+			if json.Unmarshal(data, &sf) == nil {
+				for i := range sf.Proposals {
+					listed[proposalPath(dir, sf.Proposals[i].ID)] = true
+				}
+			}
+		}
+	}
+	var ch []memory.Change
+	for _, j := range junk {
+		if have[j] && !listed[j] {
+			ch = append(ch, memory.Change{Op: memory.OpDelete, Path: j})
+			have[j] = false
+		}
+	}
+	if len(ch) > 0 {
+		_, _ = d.store.Commit(context.WithoutCancel(ctx), d.state, snap.Revision, ch,
+			memory.Meta{Author: d.author, Reason: "remove leftovers of a lost state commit", Session: "dreamer"})
+	}
+	return err
+}
+
+func newToken() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// stateChanges applies tx to st and returns the commit that stores it:
+// the new bodies, the state file, and the deletion of pruned bodies.
+func (d *Dreamer) stateChanges(st *state, tx *txn) ([]memory.Change, error) {
+	var ch []memory.Change
+	for _, p := range tx.add {
+		if st.byID(p.ID) != nil {
+			return nil, errf(ErrInvalidOption, "proposal ID %q is not unique", p.ID)
+		}
+		body, err := encode(p)
+		if err != nil {
+			return nil, err
+		}
+		// Base Absent: a body is always (re)created, also when a lost
+		// commit wrote it and a cleanup removed it since.
+		ch = append(ch, memory.Change{Op: memory.OpPut, Path: proposalPath(st.dir, p.ID), Data: body, Base: memory.Absent})
+		st.proposals = append(st.proposals, p)
+	}
+	if tx.cursors != nil {
+		merged := maps.Clone(st.cursors)
+		maps.Copy(merged, tx.cursors)
 		st.cursors = merged
 	}
-	slices.SortFunc(st.proposals, func(a, b *Proposal) int {
-		return cmp.Or(b.Created.Compare(a.Created), cmp.Compare(b.ID, a.ID))
-	})
-	kept := st.proposals[:0]
+	if tx.dream != "" {
+		st.lastDream = tx.dream
+	}
+	sortProposals(st.proposals)
+	sf := stateFile{Token: newToken(), LastDream: st.lastDream, Cursors: st.cursors}
+	for _, p := range st.proposals {
+		sf.Proposals = append(sf.Proposals, recordOf(p))
+	}
+	// Prune decided proposals beyond the kept number, then the oldest
+	// decided ones while the state file is too large.
+	keep := func(i int) bool { return i < d.keep || !decided(st.proposals[i].Status) }
+	drop := map[int]bool{}
+	for i := range st.proposals {
+		if !keep(i) {
+			drop[i] = true
+		}
+	}
+	var data []byte
+	for {
+		var recs []record
+		for i := range sf.Proposals {
+			if !drop[i] {
+				recs = append(recs, sf.Proposals[i])
+			}
+		}
+		out := sf
+		out.Proposals = recs
+		var err error
+		if data, err = encode(out); err != nil {
+			return nil, err
+		}
+		if len(data) <= maxStateBytes {
+			break
+		}
+		last := -1
+		for j, p := range slices.Backward(st.proposals) {
+			if !drop[j] && decided(p.Status) {
+				last = j
+				break
+			}
+		}
+		if last < 0 {
+			break
+		}
+		drop[last] = true
+	}
+	kept := st.proposals[:0:0]
 	for i, p := range st.proposals {
-		if i >= d.keep && p.Status != StatusOpen && !slices.Contains(upd, p) {
-			ch = append(ch, memory.Change{Op: memory.OpDelete, Path: proposalPath(st.dir, p.ID)})
+		if drop[i] {
+			if bp := proposalPath(st.dir, p.ID); st.files[bp] {
+				ch = append(ch, memory.Change{Op: memory.OpDelete, Path: bp})
+			}
 			continue
 		}
 		kept = append(kept, p)
 	}
 	st.proposals = kept
-	res, err := d.store.Commit(ctx, d.state, st.rev, ch, memory.Meta{Author: d.author, Reason: reason})
-	if err != nil {
-		return fmt.Errorf("dreamer: state: %w", err)
-	}
-	st.rev = res.Revision
-	return nil
+	ch = append(ch, memory.Change{Op: memory.OpPut, Path: statePath(st.dir), Data: data})
+	return ch, nil
 }
+
+func decided(s Status) bool { return s != StatusOpen && s != StatusMerging }
 
 // Proposals returns the stored proposals of scope, newest first.
 func (d *Dreamer) Proposals(ctx context.Context, scope memory.Scope) ([]*Proposal, error) {
@@ -185,32 +431,37 @@ func (d *Dreamer) Proposal(ctx context.Context, scope memory.Scope, id string) (
 	return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
 }
 
-// review loads a proposal under the collection's lock and runs fn on it.
-func (d *Dreamer) review(ctx context.Context, scope memory.Scope, id string, fn func(st *state, p *Proposal) error) (*Proposal, error) {
+// review changes one proposal of scope with fn and stores the result.
+func (d *Dreamer) review(ctx context.Context, scope memory.Scope, id, reason string, fn func(p *Proposal) error) (*Proposal, error) {
 	if err := d.checkScope(scope); err != nil {
 		return nil, err
 	}
 	defer d.lock(scope)()
-	st, err := d.loadState(ctx, scope)
+	st, err := d.update(ctx, scope, func(st *state) (*txn, error) {
+		p := st.byID(id)
+		if p == nil {
+			return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
+		}
+		if err := fn(p); err != nil {
+			return nil, err
+		}
+		return &txn{reason: reason + " " + id}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	p := st.byID(id)
-	if p == nil {
-		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
-	}
-	if err := fn(st, p); err != nil {
-		return nil, err
-	}
-	return p, nil
+	return st.byID(id), nil
 }
 
-func (d *Dreamer) record(p *Proposal, v Verdict, f Feedback) *FeedbackRecord {
-	return &FeedbackRecord{
+// FeedbackBytes is the longest stored feedback text; longer text is cut.
+const FeedbackBytes = 4 << 10
+
+func (d *Dreamer) record(p *Proposal, v Verdict, f *Feedback) FeedbackRecord {
+	return FeedbackRecord{
 		ID:      p.ID + "." + strconv.Itoa(len(p.Feedback)+1),
 		Verdict: v,
-		Author:  d.red.Text(f.Author),
-		Text:    d.red.Text(f.Text),
+		Author:  cut(d.red.Text(f.Author), 200),
+		Text:    cut(d.red.Text(f.Text), FeedbackBytes),
 		Ops:     slices.Clone(f.Ops),
 		At:      d.now().UTC(),
 	}
@@ -227,87 +478,194 @@ func checkOps(p *Proposal, ops []int) error {
 
 // Accept merges an open proposal into its collection, the same three-way
 // merge as any session commit, and records the feedback. With f.Ops, only
-// those accepted ops are merged, applied in order to the proposal's base;
-// an op that needs an op left out fails with [ErrInvalidOption].
+// those accepted ops are merged, applied in order to the proposal's base.
+//
+// Before merging, Accept checks the stored ops against the guardrails
+// again (the current [Guards], the base's and the head's [PolicyFile], and
+// the index check for a partial accept), so a proposal edited in the state
+// collection cannot write protected notes; it does not check citations
+// again, nor call the [Reviewer]. An op that fails, or that needs an op left
+// out, fails Accept with [ErrInvalidOption].
+//
+// Accept first marks the proposal [StatusMerging], which only one of
+// several concurrent Accept and Reject calls (in any process) can do, then
+// commits the changes and marks it merged. The merge commit is idempotent:
+// when Accept fails after the mark, the proposal stays merging and Accept
+// can be called again to finish.
 //
 // It returns the updated proposal, or an error wrapping [ErrNotFound],
-// [ErrDecided] (not open), [ErrInvalidOption], or the store's error (such
-// as [memory.ErrNotFound] when the base revision of a partial accept was
-// removed by retention). The merge commit is idempotent, so Accept can be
-// retried after a failure.
+// [ErrDecided] (not open or merging), [ErrInvalidOption], or the store's
+// error.
 func (d *Dreamer) Accept(ctx context.Context, scope memory.Scope, id string, f Feedback) (*Proposal, error) {
-	return d.review(ctx, scope, id, func(st *state, p *Proposal) error {
-		if p.Status != StatusOpen {
-			return fmt.Errorf("%w: %s is %s", ErrDecided, p.ID, p.Status)
-		}
-		if err := checkOps(p, f.Ops); err != nil {
-			return err
-		}
-		return d.merge(ctx, st, p, f.Ops, d.record(p, VerdictAccept, f))
-	})
+	if err := d.checkScope(scope); err != nil {
+		return nil, err
+	}
+	defer d.lock(scope)()
+	return d.accept(ctx, scope, id, &f)
 }
 
-// merge commits p (or the ops at idx) and stores it as merged.
-func (d *Dreamer) merge(ctx context.Context, st *state, p *Proposal, idx []int, rec *FeedbackRecord) error {
-	ch := p.Changes
-	key := "dream-" + p.ID
-	if len(idx) > 0 {
-		tr, err := d.store.Checkout(ctx, p.Scope, p.Base, nil)
-		if err != nil {
-			return fmt.Errorf("dreamer: checkout: %w", err)
-		}
-		base := tree{}
-		for _, f := range tr.Files {
-			base[f.Path] = string(f.Data)
-		}
-		t := base.clone()
-		var parts []string
-		for _, j := range idx {
-			op := p.Accepted[j]
-			if r := t.apply(&op); r != "" {
-				return errf(ErrInvalidOption, "op %d does not apply without the ops left out: %s", j, r)
+// accept merges proposal id; f nil is an auto-merge, which records no
+// feedback.
+func (d *Dreamer) accept(ctx context.Context, scope memory.Scope, id string, f *Feedback) (*Proposal, error) {
+	st, err := d.loadState(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	p := st.byID(id)
+	if p == nil {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	var ops []int
+	switch p.Status {
+	case StatusOpen:
+		if f != nil {
+			if err := checkOps(p, f.Ops); err != nil {
+				return nil, err
 			}
-			parts = append(parts, strconv.Itoa(j))
+			ops = f.Ops
 		}
-		ch = changes(base, t)
+	case StatusMerging:
+		ops = p.MergeOps
+	default:
+		return nil, fmt.Errorf("%w: %s is %s", ErrDecided, p.ID, p.Status)
+	}
+	ch, base, err := d.prepare(ctx, p, ops)
+	if err != nil {
+		return nil, err
+	}
+	if p.Status == StatusOpen {
+		if _, err := d.update(ctx, scope, func(st *state) (*txn, error) {
+			q := st.byID(id)
+			if q == nil {
+				return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
+			}
+			if q.Status != StatusOpen {
+				return nil, fmt.Errorf("%w: %s is %s", ErrDecided, q.ID, q.Status)
+			}
+			q.Status = StatusMerging
+			q.MergeOps = slices.Clone(ops)
+			q.Decided = d.now().UTC()
+			if f != nil {
+				q.Feedback = append(q.Feedback, d.record(q, VerdictAccept, f))
+			}
+			return &txn{reason: "accept " + id}, nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	key := "dream-" + p.ID
+	if len(ops) > 0 {
+		parts := make([]string, len(ops))
+		for i, j := range ops {
+			parts[i] = strconv.Itoa(j)
+		}
 		key += "-" + strings.Join(parts, ".")
 	}
 	summary := strings.Join(strings.Fields(p.Report.Summary), " ")
-	res, err := d.store.Commit(ctx, p.Scope, p.Base, ch, memory.Meta{
+	res, err := d.store.Commit(ctx, p.Scope, base, ch, memory.Meta{
 		Key: key, Session: "dream-" + p.ID, Author: d.author,
 		Reason: cut("dream "+p.ID+": "+summary, 200),
 	})
 	if err != nil {
-		return fmt.Errorf("dreamer: merge: %w", err)
+		return nil, fmt.Errorf("dreamer: merge (the proposal stays merging; accept again to finish): %w", err)
 	}
-	p.Status = StatusMerged
-	p.Revision = res.Revision
-	p.Decided = d.now().UTC()
-	if rec != nil {
-		p.Feedback = append(p.Feedback, *rec)
+	st, err = d.update(ctx, scope, func(st *state) (*txn, error) {
+		q := st.byID(id)
+		switch {
+		case q == nil:
+			return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
+		case q.Status == StatusMerged:
+			return nil, nil //nolint:nilnil // a nil txn writes nothing: already merged
+		case q.Status != StatusMerging:
+			return nil, fmt.Errorf("%w: %s is %s", ErrDecided, q.ID, q.Status)
+		}
+		q.Status = StatusMerged
+		q.Revision = res.Revision
+		q.Siblings = res.Siblings
+		q.MergeNotes = res.Notes
+		q.Decided = d.now().UTC()
+		return &txn{reason: "merged " + id}, nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	if err := d.saveState(ctx, st, []*Proposal{p}, nil, "merge "+p.ID); err != nil {
-		return err
+	d.logInfo(ctx, "dreamer: proposal merged", "scope", p.Scope.String(), "proposal", p.ID, "revision", res.Revision,
+		"siblings", len(res.Siblings))
+	return st.byID(id), nil
+}
+
+// Changes returns the changeset that accepting p (or only its accepted ops
+// at the indexes ops) would commit, and the revision it applies to: p.Base,
+// or the collection's head when retention has removed the base. It runs the
+// same checks as [Dreamer.Accept].
+func (d *Dreamer) Changes(ctx context.Context, p *Proposal, ops ...int) ([]memory.Change, string, error) {
+	if p == nil {
+		return nil, "", errf(ErrInvalidOption, "nil proposal")
 	}
-	d.logInfo(ctx, "dreamer: proposal merged", "scope", p.Scope.String(), "proposal", p.ID, "revision", res.Revision)
-	return nil
+	if err := d.checkScope(p.Scope); err != nil {
+		return nil, "", err
+	}
+	if err := checkOps(p, ops); err != nil {
+		return nil, "", err
+	}
+	return d.prepare(ctx, p, ops)
+}
+
+// prepare checks p's accepted ops (all, or those at idx) against the
+// guardrails on its base and returns the changes and the base revision.
+func (d *Dreamer) prepare(ctx context.Context, p *Proposal, idx []int) ([]memory.Change, string, error) {
+	tr, err := d.store.Checkout(ctx, p.Scope, p.Base, nil)
+	if errors.Is(err, memory.ErrNotFound) {
+		tr, err = d.store.Checkout(ctx, p.Scope, "", nil)
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("dreamer: checkout: %w", err)
+	}
+	base := tree{}
+	for _, f := range tr.Files {
+		base[f.Path] = string(f.Data)
+	}
+	sel := p.Accepted
+	if len(idx) > 0 {
+		sel = make([]Op, len(idx))
+		for i, j := range idx {
+			sel[i] = p.Accepted[j]
+		}
+	}
+	c := newChecker(d.guards, base, nil, d.red, nil)
+	c.trustRefs = true
+	if raw, err := d.store.Collection(p.Scope).ReadFile(ctx, "", PolicyFile); err == nil {
+		c.protect = append(c.protect, policyGlobs(string(raw))...)
+	}
+	ops := slices.Clone(sel)
+	if err := c.run(ctx, ops); err != nil {
+		return nil, "", err
+	}
+	c.finish()
+	if len(c.rejected) > 0 {
+		r := c.rejected[0]
+		return nil, "", errf(ErrInvalidOption, "%s %s does not pass the guardrails: %s", r.Op.Kind, r.Op.Path, r.Reason)
+	}
+	return changes(base, c.cur), tr.Revision, nil
 }
 
 // Reject closes an open proposal without merging it and records the
-// feedback, which later dreams see. It returns an error wrapping
-// [ErrNotFound], [ErrDecided] or [ErrInvalidOption], or the store's error.
+// feedback, which later dreams see. Of concurrent Accept and Reject calls,
+// in any process, exactly one decides the proposal. It returns an error
+// wrapping [ErrNotFound], [ErrDecided] or [ErrInvalidOption], or the
+// store's error.
 func (d *Dreamer) Reject(ctx context.Context, scope memory.Scope, id string, f Feedback) (*Proposal, error) {
-	return d.review(ctx, scope, id, func(st *state, p *Proposal) error {
+	return d.review(ctx, scope, id, "reject", func(p *Proposal) error {
 		if p.Status != StatusOpen {
 			return fmt.Errorf("%w: %s is %s", ErrDecided, p.ID, p.Status)
 		}
 		if err := checkOps(p, f.Ops); err != nil {
 			return err
 		}
-		p.Feedback = append(p.Feedback, *d.record(p, VerdictReject, f))
+		p.Feedback = append(p.Feedback, d.record(p, VerdictReject, &f))
 		p.Status = StatusRejected
 		p.Decided = d.now().UTC()
-		return d.saveState(ctx, st, []*Proposal{p}, nil, "reject "+p.ID)
+		return nil
 	})
 }
 
@@ -319,12 +677,12 @@ func (d *Dreamer) Comment(ctx context.Context, scope memory.Scope, id string, f 
 	if strings.TrimSpace(f.Text) == "" {
 		return nil, errf(ErrInvalidOption, "empty comment")
 	}
-	return d.review(ctx, scope, id, func(st *state, p *Proposal) error {
+	return d.review(ctx, scope, id, "comment", func(p *Proposal) error {
 		if err := checkOps(p, f.Ops); err != nil {
 			return err
 		}
-		p.Feedback = append(p.Feedback, *d.record(p, VerdictComment, f))
-		return d.saveState(ctx, st, []*Proposal{p}, nil, "comment "+p.ID)
+		p.Feedback = append(p.Feedback, d.record(p, VerdictComment, &f))
+		return nil
 	})
 }
 

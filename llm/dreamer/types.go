@@ -98,10 +98,13 @@ type Report struct {
 	Findings []Finding `json:"findings,omitempty"`
 }
 
-// Rejection is an op the guardrails refused, with the reason.
+// Rejection is an op the guardrails refused, with the reason. A stored
+// rejection keeps only an excerpt of the op's content ([Budget.ExcerptBytes]);
+// ContentBytes is the length of the whole content.
 type Rejection struct {
-	Op     Op     `json:"op"`
-	Reason string `json:"reason"`
+	Op           Op     `json:"op"`
+	Reason       string `json:"reason"`
+	ContentBytes int    `json:"content_bytes,omitempty"`
 }
 
 // Spend is what a dream cost.
@@ -126,6 +129,9 @@ const (
 	// StatusOpen: waiting for review. At most one proposal per collection
 	// is open; see [Plan.Supersede].
 	StatusOpen Status = "open"
+	// StatusMerging: accepted, and the merge commit is in progress or
+	// failed; [Dreamer.Accept] finishes it.
+	StatusMerging Status = "merging"
 	// StatusMerged: accepted and committed to the collection.
 	StatusMerged Status = "merged"
 	// StatusRejected: rejected by a reviewer.
@@ -179,6 +185,13 @@ type FeedbackRecord struct {
 //
 // Applying a proposal is an ordinary [memory.Store.Commit] from Base, so the
 // collection moving on during review is harmless: the changes are merged.
+// [Dreamer.Changes] returns the changeset.
+//
+// A stored proposal stays within [WithMaxProposalBytes]: rejected ops keep
+// only an excerpt of their content, and when it is still too large the raw
+// output, evidence excerpts, report ops, findings and rejections are dropped
+// in that order (Notes says what was dropped). A proposal whose accepted ops
+// alone are too large is stored with them rejected.
 type Proposal struct {
 	ID      string       `json:"id"`
 	Scope   memory.Scope `json:"scope"`
@@ -191,10 +204,12 @@ type Proposal struct {
 	// with their content.
 	Accepted []Op `json:"accepted,omitempty"`
 	// Rejected are the ops the guardrails refused, and changes found in a
-	// workspace that no op reported.
+	// workspace that no op reported, at most 100.
 	Rejected []Rejection `json:"rejected,omitempty"`
-	// Changes are the accepted ops as a changeset against Base.
-	Changes []memory.Change `json:"changes,omitempty"`
+	// RejectedOmitted counts the rejections not stored.
+	RejectedOmitted int `json:"rejected_omitted,omitempty"`
+	// Notes says what was dropped to keep the stored proposal small.
+	Notes []string `json:"notes,omitempty"`
 	// Spend is what the dream cost.
 	Spend Spend `json:"spend"`
 	// BudgetExhausted is set when the budget ran out before all evidence
@@ -207,8 +222,16 @@ type Proposal struct {
 	Raw string `json:"raw,omitempty"`
 	// Feedback is the review so far.
 	Feedback []FeedbackRecord `json:"feedback,omitempty"`
+	// MergeOps are the accepted ops being merged, for a partial accept.
+	MergeOps []int `json:"merge_ops,omitempty"`
 	// Revision is the collection revision a merge produced.
 	Revision string `json:"revision,omitempty"`
+	// Siblings are the conflict siblings the merge wrote, where the
+	// collection had changed the same lines during review; the next dream
+	// folds them.
+	Siblings []string `json:"siblings,omitempty"`
+	// MergeNotes are the store's remarks on the merge.
+	MergeNotes []string `json:"merge_notes,omitempty"`
 	// Decided is when the proposal was merged, rejected or superseded.
 	Decided time.Time `json:"decided,omitzero"`
 }

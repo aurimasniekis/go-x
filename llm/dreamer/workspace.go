@@ -42,10 +42,25 @@ func writeWorkspace(dir string, base tree) error {
 	return nil
 }
 
+// unscanned reports whether p is a path scanWorkspace does not return:
+// hidden paths (such as [PolicyFile]) and the root index.
+func unscanned(p string) bool {
+	if p == memory.IndexFile {
+		return true
+	}
+	for s := range strings.SplitSeq(p, "/") {
+		if strings.HasPrefix(s, ".") {
+			return true
+		}
+	}
+	return false
+}
+
 // scanWorkspace reads dir/memory back. Files that cannot be memory (links,
-// special or hidden files, oversized or binary files) are listed as
-// rejections; the generated index is skipped.
-func scanWorkspace(dir string, maxBytes int64) (tree, []Rejection, error) {
+// special files, oversized or binary files, and hidden files the agent
+// created, changed or removed) are listed as rejections; hidden files left
+// as they were in base, and the root index, are skipped.
+func scanWorkspace(dir string, base tree, maxBytes int64) (tree, []Rejection, error) {
 	root, err := os.OpenRoot(filepath.Join(dir, MemoryDir))
 	if err != nil {
 		return nil, nil, fmt.Errorf("dreamer: workspace: %w", err)
@@ -56,6 +71,15 @@ func scanWorkspace(dir string, maxBytes int64) (tree, []Rejection, error) {
 	reject := func(p, why string) {
 		bad = append(bad, Rejection{Op: Op{Kind: OpCreate, Path: p}, Reason: "workspace: " + why})
 	}
+	seen := map[string]bool{}
+	inBase := func(dir string) bool {
+		for p := range base {
+			if strings.HasPrefix(p, dir+"/") {
+				return true
+			}
+		}
+		return false
+	}
 	err = fs.WalkDir(root.FS(), ".", func(p string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -65,7 +89,7 @@ func scanWorkspace(dir string, maxBytes int64) (tree, []Rejection, error) {
 		}
 		hidden := strings.HasPrefix(e.Name(), ".")
 		switch {
-		case e.IsDir() && hidden:
+		case e.IsDir() && hidden && !inBase(p):
 			reject(p, "hidden directory is not memory; ignored")
 			return fs.SkipDir
 		case e.IsDir():
@@ -75,9 +99,6 @@ func scanWorkspace(dir string, maxBytes int64) (tree, []Rejection, error) {
 			return nil
 		case !e.Type().IsRegular():
 			reject(p, "special file is not memory; ignored")
-			return nil
-		case hidden:
-			reject(p, "hidden file is not memory; ignored")
 			return nil
 		case p == memory.IndexFile:
 			return nil
@@ -92,6 +113,11 @@ func scanWorkspace(dir string, maxBytes int64) (tree, []Rejection, error) {
 			return fmt.Errorf("read %s: %w", p, err)
 		}
 		switch {
+		case unscanned(p):
+			seen[p] = true
+			if b, ok := base[p]; !ok || b != string(data) {
+				reject(p, "hidden file is not memory; ignored")
+			}
 		case maxBytes >= 0 && int64(len(data)) > maxBytes:
 			reject(p, "file is too large; ignored")
 		case !utf8.Valid(data) || strings.ContainsRune(string(data), 0):
@@ -103,6 +129,11 @@ func scanWorkspace(dir string, maxBytes int64) (tree, []Rejection, error) {
 	})
 	if err != nil && !errors.Is(err, fs.SkipDir) {
 		return nil, nil, fmt.Errorf("dreamer: workspace: %w", err)
+	}
+	for _, p := range base.paths() {
+		if unscanned(p) && p != memory.IndexFile && !seen[p] {
+			bad = append(bad, Rejection{Op: Op{Kind: OpDelete, Path: p}, Reason: "workspace: hidden file is not memory; its removal is ignored"})
+		}
 	}
 	return out, bad, nil
 }
@@ -124,7 +155,7 @@ func changedAny(before map[string]string, t tree, paths []string) bool {
 // match the workspace are rejected, and changes no op reported are rejected
 // (so they are never proposed).
 func reconcile(dir string, base tree, ops []Op, maxBytes int64) ([]Op, []Rejection, error) {
-	ws, rejected, err := scanWorkspace(dir, maxBytes)
+	ws, rejected, err := scanWorkspace(dir, base, maxBytes)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -168,6 +199,9 @@ func reconcile(dir string, base tree, ops []Op, maxBytes int64) ([]Op, []Rejecti
 	mismatch := map[string]bool{}
 	for _, t := range []tree{exp, ws, base} {
 		for p := range t {
+			if unscanned(p) {
+				continue // scanWorkspace reported real changes
+			}
 			e, eok := exp[p]
 			w, wok := ws[p]
 			if eok != wok || e != w {

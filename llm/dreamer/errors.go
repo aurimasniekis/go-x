@@ -11,6 +11,11 @@ var (
 	// collection and [Plan.Supersede] was not set.
 	ErrDreamOpen = errors.New("dreamer: an open proposal is waiting for review")
 
+	// ErrBusy means another dream of the collection finished while
+	// [Dreamer.Run] ran (the dream is then discarded, and nothing is
+	// stored), or a state change kept losing to concurrent writers.
+	ErrBusy = errors.New("dreamer: the collection is busy")
+
 	// ErrBudget means the budget ran out. Backends return it, with the
 	// output so far, to end a dream early; [Dreamer.Run] keeps that output
 	// and sets [Proposal.BudgetExhausted] instead of failing.
@@ -23,7 +28,7 @@ var (
 	ErrNotFound = errors.New("dreamer: proposal not found")
 
 	// ErrDecided means a proposal is no longer open, so it cannot be
-	// accepted or rejected.
+	// accepted or rejected (or, for Accept, merging).
 	ErrDecided = errors.New("dreamer: proposal already decided")
 
 	// ErrInvalidOption means an option, plan or argument value is not

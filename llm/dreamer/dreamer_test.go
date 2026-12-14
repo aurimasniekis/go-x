@@ -38,7 +38,7 @@ func TestModelDreamReviewAccept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Status != dreamer.StatusOpen || len(p.Accepted) != 2 || len(p.Rejected) != 0 || len(p.Changes) != 2 {
+	if p.Status != dreamer.StatusOpen || len(p.Accepted) != 2 || len(p.Rejected) != 0 || len(changesOf(t, d, p)) != 2 {
 		t.Fatalf("proposal = %+v", p)
 	}
 	if p.Spend.Requests != 1 || p.Spend.Usage.Input == nil || *p.Spend.Usage.Input != 100 {
@@ -97,7 +97,7 @@ func TestFeedbackReachesLaterDreams(t *testing.T) {
 	s := newStore(t)
 	seed(t, s, demo, map[string]string{"a.md": note("a", "A note", "alpha")})
 	b := dreamertest.New(
-		dreamertest.Step{Report: dreamer.Report{Summary: "drop a", Ops: []dreamer.Op{{Kind: dreamer.OpDelete, Path: "a.md", Evidence: []dreamer.Ref{{ID: "memory:a.md"}}}}}},
+		dreamertest.Step{Report: dreamer.Report{Summary: "drop a", Ops: []dreamer.Op{{Kind: dreamer.OpDelete, Path: "a.md", Evidence: []dreamer.Ref{{ID: "chat:m1"}}}}}},
 		dreamertest.Step{
 			Check: func(in *dreamer.Input) error {
 				if len(in.Feedback) != 1 || in.Feedback[0].Verdict != dreamer.VerdictReject || in.Feedback[0].Text != "keep a" {
@@ -111,7 +111,7 @@ func TestFeedbackReachesLaterDreams(t *testing.T) {
 			Report: dreamer.Report{Summary: "flag a", Ops: []dreamer.Op{{Kind: dreamer.OpFlag, Path: "a.md", Flag: "stale", Evidence: []dreamer.Ref{{ID: "feedback:p1.1", Quote: "keep"}}}}},
 		},
 	)
-	d := newDreamer(t, s, b)
+	d := newDreamer(t, s, b, dreamer.WithSources(dreamer.StaticSource("chat", dreamer.Evidence{ID: "m1", Text: "a is not needed"})))
 	p, err := d.Run(t.Context(), dreamer.Plan{Scope: demo})
 	if err != nil {
 		t.Fatal(err)
@@ -326,7 +326,7 @@ func TestModelChunksSeeEarlierOps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Accepted) != 2 || p.Report.Summary != "one\ntwo" || len(p.Changes) != 1 {
+	if len(p.Accepted) != 2 || p.Report.Summary != "one\ntwo" || len(changesOf(t, d, p)) != 1 {
 		t.Fatalf("proposal = %+v", p)
 	}
 }
@@ -482,7 +482,7 @@ func TestConflictsAndExpiredInInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Accepted) != 1 || len(p.Changes) != 2 {
+	if len(p.Accepted) != 1 || len(changesOf(t, d, p)) != 2 {
 		t.Fatalf("proposal = %+v", p)
 	}
 }

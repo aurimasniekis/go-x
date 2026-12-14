@@ -110,7 +110,7 @@ func (m *modelBackend) request(in *Input, chunk []Evidence, n, of int) *core.Req
 	cur := in.Current()
 	notes, omitted := selectNotes(cur, chunk, in, in.Budget.NoteBytes)
 	parts := promptParts{
-		index:     currentIndex(cur),
+		index:     currentIndex(cur, in.Budget.NoteBytes),
 		notes:     notes,
 		omitted:   omitted,
 		conflicts: in.Conflicts,
@@ -137,8 +137,8 @@ func (m *modelBackend) request(in *Input, chunk []Evidence, n, of int) *core.Req
 	return req
 }
 
-// currentIndex renders the index of files.
-func currentIndex(files []File) string {
+// currentIndex renders the index of files, cut to maxBytes.
+func currentIndex(files []File, maxBytes int64) string {
 	fsys := fstest.MapFS{}
 	for _, f := range files {
 		if strings.HasSuffix(strings.ToLower(f.Path), ".md") {
@@ -149,7 +149,7 @@ func currentIndex(files []File) string {
 	if err != nil {
 		return ""
 	}
-	return memory.Render(ix, memory.RenderOptions{MaxBytes: -1, OmitPinned: true})
+	return memory.Render(ix, memory.RenderOptions{MaxBytes: int(min(maxBytes, 1<<30)), OmitPinned: true})
 }
 
 // chunkEvidence splits items into chunks of at most size bytes of text; an

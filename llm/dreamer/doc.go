@@ -25,7 +25,8 @@
 //
 // Every op passes the [Guards], enforced in code whatever the backend says:
 // deletes, moves, merges and large rewrites must cite evidence the dream was
-// given (a fabricated citation rejects the op), ops and deletes are capped,
+// given, other than the notes they change (a fabricated citation rejects the
+// op), ops and deletes are capped,
 // pinned notes and protected paths are read-only, added text passes a secret
 // scan, notes must stay valid, and a workspace may hold only the changes its
 // report describes. An optional [Reviewer] gets a second opinion on

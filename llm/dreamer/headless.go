@@ -27,8 +27,20 @@ func WithHeadlessOptions(opts ...headless.Option) HeadlessOption {
 // (package claude/headless) in the dream's workspace: the collection in
 // ./memory, each evidence item in ./evidence, and DREAM.md with the method,
 // the dream's data and the rules. The agent gets the file tools only (Read,
-// Glob, Grep, Edit, Write; no shell, no network), edits notes in place and
+// Glob, Grep, Edit, Write; no shell, no network), allowed to read the
+// workspace and to write its memory directory only, edits notes in place and
 // ends with a [Report] ([ReportSchema]) listing every change it made.
+//
+// The run is kept apart from the machine's Claude Code configuration as far
+// as the CLI allows: --strict-mcp-config (no MCP servers from any
+// configuration) and --setting-sources with no sources (no user, project or
+// local settings, so no allow rules or hooks from them). Plugins installed
+// in the configuration directory still load; give the client a fresh one
+// (headless.WithConfigDir or headless.WithConfigFS) for full isolation.
+// The evidence in the workspace is masked, but the unmasked transcripts and
+// logs it came from may be readable by the claude process: rely on the
+// permission rules above, and run claude as a user that cannot read them
+// where that matters.
 //
 // The dreamer then diffs the workspace against the collection: each
 // reported op takes its content from the workspace, an op whose effect is
@@ -37,7 +49,9 @@ func WithHeadlessOptions(opts ...headless.Option) HeadlessOption {
 //
 // The client must run claude on this machine, since the workspace is a local
 // folder. [Budget.MaxTurns] and [Budget.MaxCost] (in USD) become the run's
-// --max-turns and --max-budget-usd.
+// --max-turns and --max-budget-usd; running out of either ends the dream
+// like [ErrBudget]. Options given with [WithHeadlessOptions] are applied
+// last and can override all of the above.
 func Headless(c *headless.Client, opts ...HeadlessOption) WorkspaceBackend {
 	h := &headlessBackend{c: c}
 	for _, o := range opts {
@@ -57,6 +71,14 @@ func (h *headlessBackend) Workspace() bool { return true }
 // headlessTools are the only tools a workspace dream gets.
 const headlessTools = "Read,Glob,Grep,Edit,Write"
 
+// headlessAllowed are the permission rules of a workspace dream: reads in
+// the workspace (Claude Code applies Read rules to Glob and Grep too),
+// edits in its memory directory. Anything else would need a permission
+// prompt, which print mode refuses.
+func headlessAllowed() []string {
+	return []string{"Read(./**)", "Edit(./" + MemoryDir + "/**)", "Write(./" + MemoryDir + "/**)"}
+}
+
 // Dream implements [Backend].
 func (h *headlessBackend) Dream(ctx context.Context, in *Input) (*Output, error) {
 	if h.c == nil {
@@ -68,11 +90,12 @@ func (h *headlessBackend) Dream(ctx context.Context, in *Input) (*Output, error)
 	if err := writeManifest(in); err != nil {
 		return nil, err
 	}
-	tools := strings.Split(headlessTools, ",")
 	opts := []headless.Option{
 		headless.WithDir(in.Dir),
-		headless.WithTools(tools...),
-		headless.WithAllowedTools(tools...),
+		headless.WithTools(strings.Split(headlessTools, ",")...),
+		headless.WithAllowedTools(headlessAllowed()...),
+		headless.WithStrictMCPConfig(),
+		headless.WithSettingSources(),
 		headless.WithPermissionMode(headless.PermissionAcceptEdits),
 		headless.WithNoSessionPersistence(),
 		headless.WithJSONSchema(json.RawMessage(reportSchema)),
@@ -93,7 +116,7 @@ func (h *headlessBackend) Dream(ctx context.Context, in *Input) (*Output, error)
 		out.Raw = res.Result
 	}
 	if err != nil {
-		if res != nil && res.Subtype == "error_max_budget_usd" {
+		if res != nil && (res.Subtype == headless.ResultErrorMaxBudgetUSD || res.Subtype == headless.ResultErrorMaxTurns) {
 			return out, fmt.Errorf("%w: %w", ErrBudget, err)
 		}
 		return nil, fmt.Errorf("dreamer: claude: %w", err)

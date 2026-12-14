@@ -62,11 +62,27 @@ temporary directory) with:
 - `DREAM.md`: the method, the rules of the workspace, the list of evidence
   files and the index, conflicts, expired notes and feedback.
 
-Claude Code runs there in print mode with only the Read, Glob, Grep, Edit
-and Write tools, `acceptEdits` permissions, no session persistence,
-`--max-turns` from `Budget.MaxTurns` and `--max-budget-usd` from
-`Budget.MaxCost` (USD only). It must end with the report as structured
-output.
+Claude Code runs there in print mode with:
+
+- only the Read, Glob, Grep, Edit and Write tools (`--tools`), allowed by
+  the rules `Read(./**)`, `Edit(./memory/**)` and `Write(./memory/**)`
+  with `acceptEdits` permissions; anything else would need a permission
+  prompt, which print mode refuses;
+- `--strict-mcp-config` and `--setting-sources` with no sources, so no MCP
+  servers and no user, project or local settings (allow rules, hooks) from
+  the machine's configuration;
+- no session persistence, `--max-turns` from `Budget.MaxTurns` and
+  `--max-budget-usd` from `Budget.MaxCost` (USD only). Running out of
+  either stores the proposal with `BudgetExhausted` set, like `ErrBudget`.
+
+It must end with the report as structured output. `WithHeadlessOptions`
+are applied last and can override any of this.
+
+Plugins installed in claude's configuration directory still load. For a run
+fully apart from the machine's configuration, give the client a fresh one
+(`headless.WithConfigDir` or `headless.WithConfigFS`). The evidence files
+in the workspace are masked, but the transcripts and logs they came from are
+not: where that matters, run claude as a user that cannot read them.
 
 The dreamer then compares the workspace with the collection:
 
@@ -74,8 +90,10 @@ The dreamer then compares the workspace with the collection:
   workspace file;
 - a reported op whose effect is not in the workspace is rejected;
 - a change no op reported is rejected and never proposed;
-- symbolic links, hidden, special, oversized and binary files are ignored
-  and listed as rejected.
+- symbolic links, special, oversized and binary files, and hidden files the
+  agent created, changed or removed, are ignored and listed as rejected.
+  Hidden files left as they were (such as `.memory/policy.json`) and the
+  index are not changes, so they do not stop an auto-merge.
 
 The surviving ops then pass the guardrails like in model mode. The agent's
 file access is never trusted on its own. The workspace is removed after the
