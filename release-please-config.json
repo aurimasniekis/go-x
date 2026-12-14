@@ -129,6 +129,9 @@
     "config": {
       "component": "config"
     },
+    "cron": {
+      "component": "cron"
+    },
     "deadline": {
       "component": "deadline"
     },
