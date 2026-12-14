@@ -70,6 +70,7 @@ func WithSlogMessage(msg string) SlogOption {
 //
 // Fields ECS has no name for go under the custom "audit." prefix:
 // audit.outcome ("denied", written only for that outcome), audit.actor.kind,
+// audit.actor.via, audit.actor.run, audit.actor.channel,
 // audit.target.kind, audit.target.id, audit.target.name,
 // audit.correlation_id, audit.via and audit.details. The record's time is
 // the event's time; rename it to "@timestamp" in the handler's ReplaceAttr
@@ -90,6 +91,14 @@ func NewSlogSink(logger *slog.Logger, opts ...SlogOption) *SlogSink {
 		opt(s)
 	}
 	return s
+}
+
+// WriteTx is [SlogSink.Write]; a log record has no transaction, so q is
+// ignored and may be nil, and the record is not undone when the caller's
+// transaction rolls back. It exists so a [Tee] of a log sink and a SQL sink
+// can write in a transaction.
+func (s *SlogSink) WriteTx(ctx context.Context, _ Querier, e Event) error {
+	return s.Write(ctx, e)
 }
 
 // Write writes e as one record and returns the handler's error, wrapped.
@@ -121,7 +130,11 @@ func eventAttrs(e *Event) []slog.Attr {
 	attrs = append(attrs, slog.String("action", e.Action))
 	attrs = appendString(attrs, "outcome", string(e.Outcome))
 	attrs = appendString(attrs, "reason", e.Reason)
-	attrs = appendGroup(attrs, "actor", appendNamed(nil, e.Actor.Kind, e.Actor.ID, e.Actor.Name))
+	actor := appendNamed(nil, e.Actor.Kind, e.Actor.ID, e.Actor.Name)
+	actor = appendString(actor, "via", e.Actor.Via)
+	actor = appendString(actor, "run", e.Actor.Run)
+	actor = appendString(actor, "channel", e.Actor.Channel)
+	attrs = appendGroup(attrs, "actor", actor)
 	attrs = appendGroup(attrs, "target", appendNamed(nil, e.Target.Kind, e.Target.ID, e.Target.Name))
 	m := &e.Meta
 	var meta []slog.Attr
@@ -140,7 +153,7 @@ func eventAttrs(e *Event) []slog.Attr {
 }
 
 func ecsAttrs(e *Event) []slog.Attr {
-	const maxAttrs = 18
+	const maxAttrs = 21
 	attrs := make([]slog.Attr, 0, maxAttrs)
 	attrs = append(attrs, slog.String("event.kind", "event"))
 	attrs = appendString(attrs, "event.id", e.ID)
@@ -163,6 +176,9 @@ func ecsAttrs(e *Event) []slog.Attr {
 	}
 	attrs = appendString(attrs, actorKey+".id", e.Actor.ID)
 	attrs = appendString(attrs, actorKey+".name", e.Actor.Name)
+	attrs = appendString(attrs, "audit.actor.via", e.Actor.Via)
+	attrs = appendString(attrs, "audit.actor.run", e.Actor.Run)
+	attrs = appendString(attrs, "audit.actor.channel", e.Actor.Channel)
 	attrs = appendString(attrs, "audit.target.kind", e.Target.Kind)
 	attrs = appendString(attrs, "audit.target.id", e.Target.ID)
 	attrs = appendString(attrs, "audit.target.name", e.Target.Name)

@@ -85,7 +85,10 @@ func readECS(lines []string) ([]audit.Event, error) {
 		if o := s("audit.outcome"); o != "" {
 			e.Outcome = audit.Outcome(o)
 		}
-		e.Actor = audit.Actor{Kind: s("audit.actor.kind"), ID: s("user.id") + s("service.id"), Name: s("user.name") + s("service.name")}
+		e.Actor = audit.Actor{
+			Kind: s("audit.actor.kind"), ID: s("user.id") + s("service.id"), Name: s("user.name") + s("service.name"),
+			Via: s("audit.actor.via"), Run: s("audit.actor.run"), Channel: s("audit.actor.channel"),
+		}
 		e.Target = audit.Target{Kind: s("audit.target.kind"), ID: s("audit.target.id"), Name: s("audit.target.name")}
 		e.Meta = audit.Meta{
 			RequestID: s("http.request.id"), CorrelationID: s("audit.correlation_id"),
@@ -129,6 +132,19 @@ func TestSlogSinkConformance(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestSlogSinkWriteTx(t *testing.T) {
+	t.Parallel()
+	buf := &lockedBuffer{}
+	sink := audit.NewSlogSink(slog.New(slog.NewJSONHandler(buf, nil)))
+	if err := audit.New(sink).RecordTx(t.Context(), nil, audit.Event{Action: "a.b", Actor: audit.Actor{Kind: "user", Via: "oauth", Run: "r", Channel: "c"}}); err != nil {
+		t.Fatal(err)
+	}
+	l := buf.lines()
+	if len(l) != 1 || !strings.Contains(l[0], `"actor":{"kind":"user","via":"oauth","run":"r","channel":"c"}`) {
+		t.Errorf("lines = %q", l)
 	}
 }
 

@@ -169,6 +169,37 @@ func (r *Recorder) Record(ctx context.Context, e Event) error {
 	return nil
 }
 
+// RecordTx is [Recorder.Record] that writes in the caller's SQL transaction:
+// it completes e (see [Recorder.Prepare]) and calls WriteTx on the sink with
+// q, so the event commits or rolls back with the transaction. The sink gets
+// the context's values but not its cancellation, as in Record. RecordTx
+// never begins, commits or rolls back q.
+//
+// It returns an error wrapping [ErrInvalidEvent] for an invalid event,
+// [ErrTxUnsupported] when the sink does not implement [TxSink], or the
+// sink's error, wrapped. A Recorder without a sink discards the event and
+// returns nil, as Record does. A nil *Recorder does nothing.
+func (r *Recorder) RecordTx(ctx context.Context, q Querier, e Event) error {
+	if r == nil {
+		return nil
+	}
+	ev, err := r.Prepare(ctx, e)
+	if err != nil {
+		return err
+	}
+	if r.sink == nil {
+		return nil
+	}
+	ts, ok := r.sink.(TxSink)
+	if !ok {
+		return ErrTxUnsupported
+	}
+	if err := ts.WriteTx(context.WithoutCancel(ctx), q, ev); err != nil {
+		return fmt.Errorf("audit: write %s event: %w", ev.Action, err)
+	}
+	return nil
+}
+
 // Emit is [Recorder.Record] without an error result: a failure is logged to
 // the logger set by [WithLogger], or dropped. The method value rec.Emit
 // fits hooks of type func(context.Context, audit.Event).
@@ -247,7 +278,7 @@ func (r *Recorder) Prepare(ctx context.Context, e Event) (Event, error) {
 func (e *Event) capFields(n int) {
 	for _, p := range []*string{
 		&e.Reason,
-		&e.Actor.Kind, &e.Actor.ID, &e.Actor.Name,
+		&e.Actor.Kind, &e.Actor.ID, &e.Actor.Name, &e.Actor.Via, &e.Actor.Run, &e.Actor.Channel,
 		&e.Target.Kind, &e.Target.ID, &e.Target.Name,
 		&e.Meta.RequestID, &e.Meta.CorrelationID, &e.Meta.UserAgent, &e.Meta.Via,
 	} {

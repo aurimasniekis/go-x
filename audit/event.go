@@ -73,7 +73,9 @@ func (o Outcome) Valid() bool {
 	}
 }
 
-// Actor identifies who performed an action. The zero Actor means "not
+// Actor identifies who performed an action. Via, Run and Channel are
+// optional string fields rather than a map, so an Actor stays comparable
+// with ==. The zero Actor means "not
 // known"; a [Recorder] replaces it with the context's actor, or with
 // Actor{Kind: KindAnonymous}.
 type Actor struct {
@@ -85,6 +87,16 @@ type Actor struct {
 	// Name is a human-readable name, such as a user name. It may change
 	// over time; ID should not.
 	Name string `json:"name,omitempty"`
+	// Via names how the actor reached the system when that differs from
+	// the request channel in [Meta.Via], such as "oauth" or "api_key". It
+	// is optional.
+	Via string `json:"via,omitempty"`
+	// Run identifies the run, session or job execution the actor acted
+	// in, such as an agent run ID. It is optional.
+	Run string `json:"run,omitempty"`
+	// Channel names the conversation or channel the actor acted in, such
+	// as a chat room. It is optional.
+	Channel string `json:"channel,omitempty"`
 }
 
 // Actor kinds for [Actor.Kind]. Other kinds are allowed.

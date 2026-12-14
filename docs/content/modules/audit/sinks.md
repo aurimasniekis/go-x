@@ -115,6 +115,42 @@ CREATE TABLE audit_log (
 );
 ```
 
+## Writing in the caller's transaction
+
+Implement `TxSink` next to `Sink` so an event commits or rolls back with the
+change it describes. It follows the repository's
+[transaction convention](https://github.com/aurimasniekis/go-x/blob/main/audit/../docs/content/docs/transactions.md): `audit`
+declares its own `Querier` (`ExecContext`, `QueryContext`, `QueryRowContext`),
+which `*sql.DB`, `*sql.Tx`, `*sql.Conn` and `sqlitedb.Tx` satisfy.
+
+```go
+func (s *DBSink) WriteTx(ctx context.Context, q audit.Querier, e audit.Event) error {
+    _, err := q.ExecContext(ctx, insertEvent, e.ID, e.Time.UnixMilli(), encode(e))
+    return err
+}
+
+// Caller side: the audit row is part of the business transaction.
+tx, _ := db.BeginTx(ctx, nil)
+defer tx.Rollback() //nolint:errcheck // no-op after Commit
+// ... business writes on tx ...
+if err := rec.RecordTx(ctx, tx, audit.Event{Action: "project.delete"}); err != nil {
+    return err
+}
+return tx.Commit()
+```
+
+- `Recorder.RecordTx` completes and checks the event like `Record`, then calls
+  `WriteTx`. If the sink has no `WriteTx` it returns `ErrTxUnsupported`; it
+  never falls back to a write outside the transaction.
+- A sink never begins, commits or rolls back on `q` and does not keep it.
+- `MemorySink` and `SlogSink` implement `WriteTx` and ignore `q` (a nil `q` is
+  fine); a log record is not undone by a rollback. `Tee` supports it when
+  every sink does, and writes nothing otherwise.
+- `audittest.Run` runs transactional cases for any sink that implements
+  `TxSink`, using a fake `Querier`: a sink that ignores `q` must store the
+  event, and one that uses `q` must return its errors. Prove real atomicity
+  (roll back, assert nothing remains) against your database in your own tests.
+
 ## Check a sink with audittest
 
 [`audittest.Run`](https://github.com/aurimasniekis/go-x/blob/main/audit/audittest/audittest.go) writes a set of events and

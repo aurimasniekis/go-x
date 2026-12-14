@@ -15,13 +15,17 @@
 //
 // The cases cover a full event, a minimal one, quoting and Unicode, nested
 // details, write order, concurrent writes and callers that change an
-// event's details map after writing it. Run calls t.Parallel in each case
+// event's details map after writing it. Sinks that implement audit.TxSink
+// also run the transactional cases with a fake audit.Querier. Run calls t.Parallel in each case
 // and builds a new harness for each.
 package audittest
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strconv"
@@ -64,6 +68,8 @@ func Run(t *testing.T, newHarness func(t *testing.T) Harness) {
 		{"order", testOrder},
 		{"concurrent writes", testConcurrent},
 		{"caller changes details after write", testMutation},
+		{"transaction write", testTx},
+		{"transaction querier error", testTxError},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -93,7 +99,7 @@ func Full() audit.Event {
 		Action:  "project.update",
 		Outcome: audit.OutcomeDenied,
 		Reason:  "missing_permission",
-		Actor:   audit.Actor{Kind: audit.KindUser, ID: "user-1", Name: "alice"},
+		Actor:   audit.Actor{Kind: audit.KindUser, ID: "user-1", Name: "alice", Via: "oauth", Run: "run-3", Channel: "ops"},
 		Target:  audit.Target{Kind: "project", ID: "project-7", Name: "Example project"},
 		Meta: audit.Meta{
 			RequestID:     "req-42",
@@ -209,6 +215,89 @@ func testMutation(t *testing.T, h Harness) {
 	ev.Details["added"] = true
 	delete(ev.Details, "count")
 	check(t, h, want)
+}
+
+// fakeQuerier records the calls a sink makes and fails them when err is
+// set. Foundation tests may not import a SQL driver, so it stands in for a
+// transaction.
+var (
+	errNoRows  = errors.New("audittest: fake querier has no rows")
+	errQuerier = errors.New("audittest: fake querier failure")
+)
+
+type fakeQuerier struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+}
+
+func (f *fakeQuerier) hit() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.err
+}
+
+func (f *fakeQuerier) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// ExecContext records the call and returns the configured error.
+func (f *fakeQuerier) ExecContext(context.Context, string, ...any) (sql.Result, error) {
+	if err := f.hit(); err != nil {
+		return nil, err
+	}
+	return driver.RowsAffected(1), nil
+}
+
+// QueryContext records the call and returns the configured error.
+func (f *fakeQuerier) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+	if err := f.hit(); err != nil {
+		return nil, err
+	}
+	return nil, errNoRows
+}
+
+// QueryRowContext records the call; it returns no row.
+func (f *fakeQuerier) QueryRowContext(context.Context, string, ...any) *sql.Row {
+	_ = f.hit()
+	return nil
+}
+
+// testTx writes through WriteTx with a fake Querier. A sink without SQL
+// ignores the querier and must then store the event; a SQL sink must use
+// the querier it is given (the case cannot read back through a fake).
+func testTx(t *testing.T, h Harness) {
+	t.Helper()
+	ts, ok := h.Sink.(audit.TxSink)
+	if !ok {
+		t.Skip("sink does not implement audit.TxSink")
+	}
+	q := &fakeQuerier{}
+	want := Full()
+	if err := ts.WriteTx(t.Context(), q, want); err != nil {
+		t.Fatalf("WriteTx: %v", err)
+	}
+	if q.count() == 0 {
+		check(t, h, want)
+	}
+}
+
+// testTxError checks that a failure of the querier is returned, when the
+// sink uses the querier at all.
+func testTxError(t *testing.T, h Harness) {
+	t.Helper()
+	ts, ok := h.Sink.(audit.TxSink)
+	if !ok {
+		t.Skip("sink does not implement audit.TxSink")
+	}
+	q := &fakeQuerier{err: errQuerier}
+	err := ts.WriteTx(t.Context(), q, Full())
+	if q.count() > 0 && !errors.Is(err, errQuerier) {
+		t.Errorf("WriteTx = %v, want an error wrapping the querier's", err)
+	}
 }
 
 func write(t *testing.T, h Harness, e audit.Event) {

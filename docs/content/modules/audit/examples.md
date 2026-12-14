@@ -144,6 +144,39 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/audit#example-Recorder.Prepare)
 
+## Recorder.RecordTx
+
+Tee sends every event to several sinks, such as a log and a database.
+
+```go
+// A real caller passes its *sql.Tx; MemorySink has no transaction and
+// accepts a nil Querier.
+var sink audit.MemorySink
+rec := audit.New(&sink)
+actor := audit.Actor{Kind: audit.KindUser, ID: "u1", Via: "oauth", Run: "run-7", Channel: "ops"}
+ctx := audit.WithActor(context.Background(), actor)
+if err := rec.RecordTx(ctx, nil, audit.Event{Action: "project.delete"}); err != nil {
+    fmt.Println(err)
+    return
+}
+e := sink.Events()[0]
+fmt.Println(e.Action, e.Actor.Run, e.Actor.Channel)
+
+// A sink that only implements Write cannot take part in a transaction.
+plain := audit.New(audit.SinkFunc(func(context.Context, audit.Event) error { return nil }))
+err := plain.RecordTx(ctx, nil, audit.Event{Action: "project.delete"})
+fmt.Println(errors.Is(err, audit.ErrTxUnsupported))
+```
+
+Output:
+
+```text
+project.delete run-7 ops
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/audit#example-Recorder.RecordTx)
+
 ## Recorder.Record (denied)
 
 Record a refused action with OutcomeDenied and a short reason. Without an actor on the context, the event is attributed to an anonymous actor.
@@ -195,8 +228,6 @@ Output:
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/audit#example-SinkFunc)
 
 ## Tee
-
-Tee sends every event to several sinks, such as a log and a database.
 
 ```go
 first, second := &audit.MemorySink{}, &audit.MemorySink{}
