@@ -4,7 +4,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/aurimasniekis/go-x/telegram"
+	"github.com/aurimasniekis/go-x/telegram" //nolint:staticcheck // telegram is deprecated; tgmarkdown moves to telegram/bot in the follow-up move PR
 )
 
 // FuzzRender: any body renders without a panic to entity parts that satisfy Telegram's rules.
