@@ -53,6 +53,22 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/hooks#example-package)
 
+## AllowPermissionWith
+
+```go
+out := hooks.AllowPermissionWith(nil, hooks.AllowRules(hooks.PermissionRule{ToolName: "Bash", RuleContent: "go test:*"}))
+b, _ := json.Marshal(out)
+fmt.Println(string(b))
+```
+
+Output:
+
+```text
+{"hookSpecificOutput":{"decision":{"behavior":"allow","updatedPermissions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"go test:*"}],"behavior":"allow","destination":"session"}]},"hookEventName":"PermissionRequest"}}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/hooks#example-AllowPermissionWith)
+
 ## Registration.Settings
 
 Registration.Settings returns the Claude Code configuration that routes hooks, the status line and MCP servers to the host's binary.

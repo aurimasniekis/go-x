@@ -138,3 +138,11 @@ func ExampleRelayMCP() {
 	// Output:
 	// {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}
 }
+
+func ExampleAllowPermissionWith() {
+	out := hooks.AllowPermissionWith(nil, hooks.AllowRules(hooks.PermissionRule{ToolName: "Bash", RuleContent: "go test:*"}))
+	b, _ := json.Marshal(out)
+	fmt.Println(string(b))
+	// Output:
+	// {"hookSpecificOutput":{"decision":{"behavior":"allow","updatedPermissions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"go test:*"}],"behavior":"allow","destination":"session"}]},"hookEventName":"PermissionRequest"}}
+}

@@ -101,3 +101,65 @@ func DenyPermission(msg string) HookOutput { return permissionOutput("deny", msg
 
 // AllowPermission answers a PermissionRequest with an allow.
 func AllowPermission() HookOutput { return permissionOutput("allow", "") }
+
+// PermissionRule matches tool calls: a tool name, and optionally what
+// within the tool, such as "go test:*" for Bash. An empty RuleContent
+// matches every use of the tool.
+type PermissionRule struct {
+	ToolName    string `json:"toolName"`
+	RuleContent string `json:"ruleContent,omitempty"`
+}
+
+// PermissionUpdate changes permission rules, as returned with
+// [AllowPermissionWith] in a PermissionRequest answer.
+type PermissionUpdate struct {
+	// Type is "addRules", "replaceRules", "removeRules", "setMode",
+	// "addDirectories" or "removeDirectories".
+	Type string `json:"type"`
+	// Rules and Behavior ("allow", "deny" or "ask") go with the *Rules
+	// types.
+	Rules    []PermissionRule `json:"rules,omitempty"`
+	Behavior string           `json:"behavior,omitempty"`
+	// Mode goes with "setMode", for example "acceptEdits".
+	Mode string `json:"mode,omitempty"`
+	// Directories go with the *Directories types.
+	Directories []string `json:"directories,omitempty"`
+	// Destination is where the change is kept: "session" (used when
+	// empty), "localSettings", "projectSettings" or "userSettings".
+	Destination string `json:"destination,omitempty"`
+}
+
+// AllowRules returns an update that adds allow rules for the rest of the
+// session, so Claude Code lets later matching requests through itself.
+func AllowRules(rules ...PermissionRule) PermissionUpdate {
+	return PermissionUpdate{Type: "addRules", Behavior: "allow", Rules: rules, Destination: "session"}
+}
+
+// AllowPermissionWith answers a PermissionRequest with an allow that also
+// applies updates to the permission rules, and replaces the tool's input
+// with updatedInput unless it is nil. An update without a Destination goes
+// to the session.
+func AllowPermissionWith(updatedInput json.RawMessage, updates ...PermissionUpdate) HookOutput {
+	d := map[string]any{"behavior": "allow"}
+	if updatedInput != nil {
+		d["updatedInput"] = updatedInput
+	}
+	if len(updates) > 0 {
+		us := make([]PermissionUpdate, len(updates))
+		for i, u := range updates {
+			if u.Destination == "" {
+				u.Destination = "session"
+			}
+			us[i] = u
+		}
+		d["updatedPermissions"] = us
+	}
+	b, err := json.Marshal(map[string]any{
+		"hookEventName": string(HookPermissionRequest),
+		"decision":      d,
+	})
+	if err != nil { // invalid updatedInput: fall back to a plain allow
+		return AllowPermission()
+	}
+	return HookOutput{HookSpecific: b}
+}
