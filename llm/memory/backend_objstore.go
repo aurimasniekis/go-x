@@ -94,18 +94,9 @@ func (o *ObjstoreBlobs) Get(ctx context.Context, scope Scope, s [32]byte) ([]byt
 	return data, nil
 }
 
-// put writes one object. A store that removes empty directories (Local)
-// can remove the one a concurrent Put is about to use, which fails with a
-// transient error; put tries again a few times.
+// put writes one object.
 func (o *ObjstoreBlobs) put(ctx context.Context, key string, data []byte, s sum) error {
-	var err error
-	for range 4 {
-		err = o.store.Put(ctx, key, bytes.NewReader(data), int64(len(data)), hexOf(s))
-		if err == nil || ctx.Err() != nil || errors.Is(err, objstore.ErrChecksum) {
-			break
-		}
-	}
-	return err
+	return o.store.Put(ctx, key, bytes.NewReader(data), int64(len(data)), hexOf(s))
 }
 
 // read reads and verifies one object; a missing object returns
