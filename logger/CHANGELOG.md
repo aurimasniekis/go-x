@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/logger/v0.1.0...logger/v0.2.0) (2026-12-14)
+
+
+### Features
+
+* **logger:** error key option, lenient level parsing and correlation value cap ([#267](https://github.com/aurimasniekis/go-x/issues/267)) ([36ba978](https://github.com/aurimasniekis/go-x/commit/36ba978b5be456ef01e8ffdac277a8b3ac37b7de))
+
+
+### Bug Fixes
+
+* **logger:** resolve With LogValuers once, strict level parsing, accurate docs ([#213](https://github.com/aurimasniekis/go-x/issues/213)) ([b101f09](https://github.com/aurimasniekis/go-x/commit/b101f09e6470c216721ba82b238ac1d65d51bacf))
+
 ## 0.1.0 (2026-12-13)
 
 
