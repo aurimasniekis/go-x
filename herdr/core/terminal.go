@@ -27,9 +27,33 @@ type RunRequest struct {
 	On string
 	// Env overrides the core's environment. The core persists it in
 	// plaintext in its state directory and shows it to anyone who can
-	// connect: never pass secrets here; put them in files only the
-	// program reads.
+	// connect: never pass secrets here; use SecretEnv.
 	Env map[string]string
+	// SecretEnv is environment for credentials, such as tokens. Run
+	// stages it in a mode 0600 file in a private folder on the machine
+	// the terminal runs on (through Exec, so the values travel as Exec
+	// input, not as Run parameters), and starts the program through a
+	// shell line that opens the file, deletes it, and only then loads
+	// it and runs Argv (exec'd) or Line. The terminal's recorded line
+	// (Terminal.Argv, RunResult.Argv) is therefore that wrapper line,
+	// not your Argv; it names the file but holds no value. With
+	// herdr-core 0.1.x the values are not in the core's state, in
+	// listings, in events or in this package's logs; that is the core's
+	// behavior, not this package's guarantee (a core that logs Exec
+	// input at a debug level would keep them), and it is not verified
+	// for On (the input then passes over the machine link). The file is
+	// removed when Run fails or ctx ends; if the client dies between
+	// staging and start it stays until the next SecretEnv run on that
+	// machine sweeps it, after an hour.
+	//
+	// Names must be valid shell variable names, not also in Env, and not
+	// ones that change the loading shell (PATH, IFS, ENV, SHELL, PS4 and
+	// similar): those are ErrInvalid. Setting Argv and Line together is
+	// an error. It needs a POSIX shell, mktemp and find on the machine,
+	// and a program that prints its environment still shows it. A
+	// template name in Argv does not work with it: the line replaces
+	// Argv.
+	SecretEnv map[string]string
 	// Labels are free-form key=value pairs.
 	Labels map[string]string
 	// Parent is the parent terminal; NoParent starts it without one even
@@ -65,7 +89,8 @@ type RunRequest struct {
 //
 // Errors: a *Error with KindInvalidParams, KindNameTaken,
 // KindSpawnFailed, KindUnavailable, KindInvalidTemplate, KindNotFound,
-// KindMachineUnknown, KindConfig or KindDenied; ErrUnsupported.
+// KindMachineUnknown, KindConfig or KindDenied; ErrUnsupported; ErrInvalid
+// for a bad SecretEnv (it also returns the errors of Exec).
 func (c *Client) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 	p := runParams{
 		Argv: req.Argv, Line: req.Line, Size: req.Size, Display: req.Display,
@@ -74,6 +99,9 @@ func (c *Client) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		Parent: req.Parent, NoParent: req.NoParent, NoNotify: req.NoNotify,
 		OutliveParent: req.OutliveParent, Remove: req.Remove, Keep: req.Keep,
 		Wait: req.Wait, Timeout: seconds(req.Timeout), Caller: c.caller,
+	}
+	if len(req.SecretEnv) > 0 {
+		return c.runWithSecrets(ctx, req, p)
 	}
 	var r RunResult
 	if err := c.do(ctx, "terminal.run", p, &r); err != nil {

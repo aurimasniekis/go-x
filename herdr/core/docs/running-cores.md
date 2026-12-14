@@ -47,8 +47,8 @@ not offered.
 The core the environment of `StartServer` gives it is the environment
 of every terminal it starts. Start it from an environment you would be
 happy for those programs to inherit, and remember that terminals'
-`RunRequest.Env` is stored in plaintext; see
-[terminals](terminals.md).
+`RunRequest.Env` is stored in plaintext; pass secrets in
+`RunRequest.SecretEnv`, see [terminals](terminals.md).
 
 ## Server methods on a Client
 

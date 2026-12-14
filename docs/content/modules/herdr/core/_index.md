@@ -186,7 +186,7 @@ res, err := c.Send(t.Context(), core.SendRequest{Terminal: "agent", Text: "hi", 
 | Reconnect | None: when `Client.Done` is closed, dial again and take a fresh snapshot. Event sequence numbers restart with each core process. |
 | Autostart | `DialCommand` without `WithNoAutostart` starts a core on the target when none is running. |
 | Socket discovery | `Dial` and `DialSocket` are Unix-only; on Windows use `DialCommand`. The `config.toml` socket key is read with a minimal TOML reader: an unreadable file is ignored, as hc does. |
-| Plaintext environment | `RunRequest.Env` is stored by the core in plaintext; pass secrets in files with mode 0600. |
+| Plaintext environment | `RunRequest.Env` is stored by the core in plaintext; pass secrets in `RunRequest.SecretEnv`, which is delivered through a 0600 file and never stored. |
 | Experimental API | Methods and fields marked "Experimental:" (device networks, machine access, size control) follow unreleased herdr-core features and may change in any release. |
 | Catch-up repaints | herdr-core marks a fresh repaint for a reader that fell behind only by the RESIZE it sends observers that asked for `ResizeNotifications`; for other viewers it arrives as plain output. |
 | Interactive commands | `hc attach` and `hc machine login` need a person at a terminal; `CLI` does not run them. |

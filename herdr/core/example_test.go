@@ -37,6 +37,27 @@ func Example() {
 	// t1 exited 0: "ok\n"
 }
 
+// Start a program with credentials in its environment. [RunRequest.Env]
+// is stored by the core in plaintext, so secrets go in
+// [RunRequest.SecretEnv]: they reach the program through a 0600 file the
+// program's launch line deletes, and are never stored.
+//
+//nolint:testableexamples // needs a core whose machine has a POSIX shell, so it is compiled, not run
+func ExampleRunRequest_secretEnv() {
+	ctx := context.Background()
+	c := exampleCore(ctx)
+	defer func() { _ = c.Close() }()
+
+	_, err := c.Run(ctx, core.RunRequest{
+		Argv:      []string{"deploy", "--prod"},
+		Env:       map[string]string{"REGION": "eu"},
+		SecretEnv: map[string]string{"API_TOKEN": os.Getenv("API_TOKEN")},
+	})
+	if err != nil {
+		fmt.Println(err)
+	}
+}
+
 // Connect to the core of this machine. [Dial] resolves the socket as hc
 // does and never starts a core: when none runs it fails with
 // [ErrNotRunning], and [CLI.StartServer] starts one.
