@@ -35,6 +35,28 @@ func openExample(ctx context.Context) (db *sqlitedb.DB, cleanup func()) {
 // a secret store. Never put a real KEK in source code.
 func exampleKEK() []byte { return bytes.Repeat([]byte{0x5c}, keyring.KEKSize) }
 
+// Check tables that were created by your own migrations, or use other table
+// names for the store.
+func ExampleVerify() {
+	ctx := context.Background()
+	db, cleanup := openExample(ctx)
+	defer cleanup()
+
+	fmt.Println("default tables:", sqlkeystore.Verify(ctx, db))
+
+	tables := sqlkeystore.Tables{Keys: "app_keys", Canary: "app_canary"}
+	fmt.Println("app tables before:", tables.Verify(ctx, db) != nil)
+	if err := tables.Install(ctx, db); err != nil {
+		panic(err)
+	}
+	_ = sqlkeystore.New(db, sqlkeystore.WithTables(tables))
+	fmt.Println("app tables after:", tables.Verify(ctx, db))
+	// Output:
+	// default tables: <nil>
+	// app tables before: true
+	// app tables after: <nil>
+}
+
 // Keep a keyring's keys in SQLite: install the tables, then pass the store
 // to keyring.Load.
 func Example() {

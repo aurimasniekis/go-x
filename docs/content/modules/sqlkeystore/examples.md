@@ -108,6 +108,36 @@ retire version 1: <nil>
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlkeystore#example-ResealColumns)
 
+## Verify
+
+Check tables that were created by your own migrations, or use other table names for the store.
+
+```go
+ctx := context.Background()
+db, cleanup := openExample(ctx)
+defer cleanup()
+
+fmt.Println("default tables:", sqlkeystore.Verify(ctx, db))
+
+tables := sqlkeystore.Tables{Keys: "app_keys", Canary: "app_canary"}
+fmt.Println("app tables before:", tables.Verify(ctx, db) != nil)
+if err := tables.Install(ctx, db); err != nil {
+    panic(err)
+}
+_ = sqlkeystore.New(db, sqlkeystore.WithTables(tables))
+fmt.Println("app tables after:", tables.Verify(ctx, db))
+```
+
+Output:
+
+```text
+default tables: <nil>
+app tables before: true
+app tables after: <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlkeystore#example-Verify)
+
 ## VersionsInUse
 
 Count the values sealed with each key version, for example before retiring one.

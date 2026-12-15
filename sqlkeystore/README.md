@@ -24,7 +24,7 @@ The module uses [`sqlitedb`](../sqlitedb/README.md); import a SQLite driver
 
 ```go
 db, _ := sqlitedb.Open(ctx, "app.db")
-_ = sqlkeystore.Install(ctx, db) // CREATE TABLE IF NOT EXISTS; safe on every start
+_ = sqlkeystore.Install(ctx, db) // creates and verifies the STRICT tables; safe on every start
 
 kr, err := keyring.Load(ctx, sqlkeystore.New(db), wrapper, []keyring.Purpose{"field"})
 
@@ -41,7 +41,7 @@ network: use `sqlitetest.Open` for a throwaway database.
 
 ## Guides
 
-- [Key store and schema](docs/store.md): the tables, concurrency and testing.
+- [Key store and schema](docs/store.md): the tables, table names, `Verify`, upgrading from v0.1, concurrency and testing.
 - [Reseal after a rotation](docs/reseal.md): batches, resuming, conflicts and
   retiring old versions.
 - [Coming from go-spaceman](docs/migration.md): why its key table cannot be

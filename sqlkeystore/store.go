@@ -22,17 +22,34 @@ import (
 // [keyring.ErrNotFound], and a done context an error wrapping ctx.Err()
 // with nothing changed. Other errors are the database's, wrapped.
 type Store struct {
-	db *sqlitedb.DB
+	db     *sqlitedb.DB
+	tables Tables
 }
 
 var _ keyring.KeyStore = (*Store)(nil)
 
-// New returns a Store over db. It panics if db is nil.
-func New(db *sqlitedb.DB) *Store {
+// Option configures a [Store].
+type Option func(*Store)
+
+// WithTables sets the tables a [Store] uses. The default is
+// [DefaultTables]. Create them with [Tables.Install] under the same names.
+// New panics when a name is not a plain SQL identifier.
+func WithTables(t Tables) Option { return func(s *Store) { s.tables = t } }
+
+// New returns a Store over db. It panics if db is nil or if the table names
+// given with [WithTables] are not plain SQL identifiers.
+func New(db *sqlitedb.DB, opts ...Option) *Store {
 	if db == nil {
 		panic("sqlkeystore: New with a nil database")
 	}
-	return &Store{db: db}
+	s := &Store{db: db, tables: DefaultTables}
+	for _, o := range opts {
+		o(s)
+	}
+	if err := s.tables.check(); err != nil {
+		panic(err.Error())
+	}
+	return s
 }
 
 // check returns an error wrapping ctx.Err() when ctx is done.
@@ -52,7 +69,7 @@ func (s *Store) Keys(ctx context.Context) ([]keyring.Key, error) {
 	var keys []keyring.Key
 	err := s.db.ReadTx(ctx, "sqlkeystore.keys", func(tx *sqlitedb.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT purpose, version, wrapper_id, wrapped, created_at, retired_at
-FROM keyring_keys ORDER BY purpose, version`)
+FROM `+s.tables.Keys+` ORDER BY purpose, version`)
 		if err != nil {
 			return err
 		}
@@ -68,9 +85,9 @@ FROM keyring_keys ORDER BY purpose, version`)
 				return fmt.Errorf("scan: %w", err)
 			}
 			k.Purpose = keyring.Purpose(purpose)
-			k.CreatedAt = sqlitedb.FromMicros(created)
+			k.CreatedAt = sqlitedb.FromMillis(created)
 			if retired.Valid {
-				k.RetiredAt = sqlitedb.FromMicros(retired.V)
+				k.RetiredAt = sqlitedb.FromMillis(retired.V)
 			}
 			keys = append(keys, k)
 		}
@@ -94,11 +111,11 @@ func (s *Store) CreateKey(ctx context.Context, k keyring.Key) error {
 	}
 	var retired sql.Null[int64]
 	if !k.RetiredAt.IsZero() {
-		retired = sql.Null[int64]{V: sqlitedb.Micros(k.RetiredAt), Valid: true}
+		retired = sql.Null[int64]{V: sqlitedb.Millis(k.RetiredAt), Valid: true}
 	}
 	err := s.db.Tx(ctx, "sqlkeystore.create-key", func(tx *sqlitedb.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO keyring_keys (purpose, version, wrapper_id, wrapped, created_at, retired_at)
-VALUES (?, ?, ?, ?, ?, ?)`, string(k.Purpose), k.Version, k.WrapperID, slices.Clone(k.Wrapped), sqlitedb.Micros(k.CreatedAt), retired)
+		_, err := tx.ExecContext(ctx, `INSERT INTO `+s.tables.Keys+` (purpose, version, wrapper_id, wrapped, created_at, retired_at)
+VALUES (?, ?, ?, ?, ?, ?)`, string(k.Purpose), k.Version, k.WrapperID, slices.Clone(k.Wrapped), sqlitedb.Millis(k.CreatedAt), retired)
 		return err
 	})
 	switch {
@@ -118,15 +135,15 @@ func (s *Store) RetireKey(ctx context.Context, p keyring.Purpose, version uint32
 		return err
 	}
 	err := s.db.Tx(ctx, "sqlkeystore.retire-key", func(tx *sqlitedb.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE keyring_keys SET retired_at = ?, wrapped = NULL
-WHERE purpose = ? AND version = ? AND retired_at IS NULL`, sqlitedb.Micros(at), string(p), version)
+		res, err := tx.ExecContext(ctx, `UPDATE `+s.tables.Keys+` SET retired_at = ?, wrapped = NULL
+WHERE purpose = ? AND version = ? AND retired_at IS NULL`, sqlitedb.Millis(at), string(p), version)
 		if err != nil {
 			return err
 		}
 		if changed, err := rowsChanged(res); err != nil || changed {
 			return err
 		}
-		return keyMissing(ctx, tx, p, version)
+		return keyMissing(ctx, tx, s.tables.Keys, p, version)
 	})
 	if err != nil {
 		return fmt.Errorf("sqlkeystore: retire key %q version %d: %w", p, version, err)
@@ -143,7 +160,7 @@ func (s *Store) RewrapKey(ctx context.Context, p keyring.Purpose, version uint32
 		return err
 	}
 	err := s.db.Tx(ctx, "sqlkeystore.rewrap-key", func(tx *sqlitedb.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE keyring_keys SET wrapper_id = ?, wrapped = ?
+		res, err := tx.ExecContext(ctx, `UPDATE `+s.tables.Keys+` SET wrapper_id = ?, wrapped = ?
 WHERE purpose = ? AND version = ? AND wrapper_id = ? AND retired_at IS NULL`,
 			wrapperID, slices.Clone(wrapped), string(p), version, fromWrapperID)
 		if err != nil {
@@ -152,7 +169,7 @@ WHERE purpose = ? AND version = ? AND wrapper_id = ? AND retired_at IS NULL`,
 		if changed, err := rowsChanged(res); err != nil || changed {
 			return err
 		}
-		if err := keyMissing(ctx, tx, p, version); err != nil {
+		if err := keyMissing(ctx, tx, s.tables.Keys, p, version); err != nil {
 			return err
 		}
 		return keyring.ErrConflict
@@ -165,9 +182,9 @@ WHERE purpose = ? AND version = ? AND wrapper_id = ? AND retired_at IS NULL`,
 
 // keyMissing returns [keyring.ErrNotFound] when no key of p and version
 // exists, and nil when it does.
-func keyMissing(ctx context.Context, tx *sqlitedb.Tx, p keyring.Purpose, version uint32) error {
+func keyMissing(ctx context.Context, tx *sqlitedb.Tx, table string, p keyring.Purpose, version uint32) error {
 	var one int
-	err := tx.QueryRowContext(ctx, "SELECT 1 FROM keyring_keys WHERE purpose = ? AND version = ?", string(p), version).Scan(&one)
+	err := tx.QueryRowContext(ctx, "SELECT 1 FROM "+table+" WHERE purpose = ? AND version = ?", string(p), version).Scan(&one)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return keyring.ErrNotFound
@@ -193,7 +210,7 @@ func (s *Store) Canary(ctx context.Context) (keyring.Canary, error) {
 	}
 	var c keyring.Canary
 	err := s.db.ReadTx(ctx, "sqlkeystore.canary", func(tx *sqlitedb.Tx) error {
-		err := tx.QueryRowContext(ctx, "SELECT wrapper_id, wrapped FROM keyring_canary WHERE id = 1").Scan(&c.WrapperID, &c.Wrapped)
+		err := tx.QueryRowContext(ctx, "SELECT wrapper_id, wrapped FROM "+s.tables.Canary+" WHERE id = 1").Scan(&c.WrapperID, &c.Wrapped)
 		if errors.Is(err, sql.ErrNoRows) {
 			return keyring.ErrNotFound
 		}
@@ -218,14 +235,14 @@ func (s *Store) PutCanary(ctx context.Context, c keyring.Canary, fromWrapperID s
 	}
 	err := s.db.Tx(ctx, "sqlkeystore.put-canary", func(tx *sqlitedb.Tx) error {
 		if fromWrapperID == "" {
-			_, err := tx.ExecContext(ctx, "INSERT INTO keyring_canary (id, wrapper_id, wrapped) VALUES (1, ?, ?)",
+			_, err := tx.ExecContext(ctx, "INSERT INTO "+s.tables.Canary+" (id, wrapper_id, wrapped) VALUES (1, ?, ?)",
 				c.WrapperID, slices.Clone(c.Wrapped))
 			if sqlitedb.IsConstraint(err) {
 				return keyring.ErrConflict
 			}
 			return err
 		}
-		res, err := tx.ExecContext(ctx, "UPDATE keyring_canary SET wrapper_id = ?, wrapped = ? WHERE id = 1 AND wrapper_id = ?",
+		res, err := tx.ExecContext(ctx, "UPDATE "+s.tables.Canary+" SET wrapper_id = ?, wrapped = ? WHERE id = 1 AND wrapper_id = ?",
 			c.WrapperID, slices.Clone(c.Wrapped), fromWrapperID)
 		if err != nil {
 			return err

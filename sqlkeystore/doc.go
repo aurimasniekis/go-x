@@ -4,8 +4,11 @@
 // # Key store
 //
 // [Store] implements [keyring.KeyStore] over a [sqlitedb.DB]. Create its
-// two tables with [Install] (or put [Schema] in a migration), then pass
-// [New] to [keyring.Load]:
+// two STRICT tables with [Install] (or put [Schema] in a migration and
+// check it with [Verify]), then pass [New] to [keyring.Load]. Times are Unix
+// milliseconds. [Tables], [SchemaFor] and [WithTables] use other table names.
+// Install fails with [ErrSchemaMismatch] on a table of the same name with
+// other columns, for example a v0.1 database; the docs give the migration:
 //
 //	db, _ := sqlitedb.Open(ctx, path)
 //	_ = sqlkeystore.Install(ctx, db)
