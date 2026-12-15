@@ -17,7 +17,8 @@ import (
 // (shallowly).
 type Record[S any] struct {
 	// ID identifies the record. It is not secret and appears in lists,
-	// audit events and revocation requests.
+	// audit events and revocation requests. The Manager's default is
+	// "tok_" and a lowercase ULID (see [WithIDFunc]).
 	ID string
 	// Name is a label chosen by the owner, such as "ci deploy".
 	Name string

@@ -97,10 +97,11 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// WithIDFunc sets how record IDs are made. Default: a lowercase ULID
-// from a generator that reads the manager's clock, so IDs sort by
-// creation time. IDs must be unique; they are not secret. A nil function
-// keeps the default.
+// WithIDFunc sets how record IDs are made. Default: "tok_" and a
+// lowercase ULID, such as "tok_01hf7yat0004hmasw9nf6yy093", from a
+// generator that reads the manager's clock, so IDs sort by creation
+// time. IDs must be unique; they are not secret. A nil function keeps
+// the default.
 func WithIDFunc(ids func() string) Option {
 	return func(c *config) {
 		if ids != nil {
