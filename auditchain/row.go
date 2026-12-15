@@ -11,9 +11,9 @@ import (
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
-// hashDomain labels the hash input; changing the layout of a row means a
-// new label.
-const hashDomain = "go-x/auditchain/v1"
+// hashDomain labels the hash input; changing the layout or the meaning of a field
+// (v2 hashes the time in milliseconds, v1 in microseconds) means a new label.
+const hashDomain = "go-x/auditchain/v2"
 
 // genesis returns the previous hash of the first event: 32 zero bytes.
 func genesis() []byte { return make([]byte, sha256.Size) }
@@ -89,7 +89,7 @@ func (r *row) compute(prev []byte) []byte {
 // details or chain fields.
 func newRow(e audit.Event) row {
 	r := row{
-		at: sqlitedb.Micros(e.Time), id: e.ID, action: e.Action, outcome: string(e.Outcome), reason: e.Reason,
+		at: sqlitedb.Millis(e.Time), id: e.ID, action: e.Action, outcome: string(e.Outcome), reason: e.Reason,
 		actorKind: e.Actor.Kind, actorID: e.Actor.ID, actorName: e.Actor.Name, actorVia: e.Actor.Via,
 		actorRun: e.Actor.Run, actorChannel: e.Actor.Channel,
 		targetKind: e.Target.Kind, targetID: e.Target.ID, targetName: e.Target.Name,
@@ -104,7 +104,7 @@ func newRow(e audit.Event) row {
 // event converts r back to an event; details are decoded separately.
 func (r *row) event() (audit.Event, error) {
 	e := audit.Event{
-		ID: r.id, Time: sqlitedb.FromMicros(r.at), Action: r.action, Outcome: audit.Outcome(r.outcome), Reason: r.reason,
+		ID: r.id, Time: sqlitedb.FromMillis(r.at), Action: r.action, Outcome: audit.Outcome(r.outcome), Reason: r.reason,
 		Actor:  audit.Actor{Kind: r.actorKind, ID: r.actorID, Name: r.actorName, Via: r.actorVia, Run: r.actorRun, Channel: r.actorChannel},
 		Target: audit.Target{Kind: r.targetKind, ID: r.targetID, Name: r.targetName},
 		Meta:   audit.Meta{RequestID: r.requestID, CorrelationID: r.correlationID, UserAgent: r.userAgent, Via: r.via},

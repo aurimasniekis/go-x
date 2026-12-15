@@ -30,9 +30,9 @@ there is no event, and the next event reuses its sequence number.
   and metadata from the context), bound and filter its details, and validate it.
   Prefer them.
 - `Store.Append(ctx, q, e)` stores `e` as given and returns the sequence
-  number. It fills only an empty ID (a ULID) and a zero time (the clock from
+  number. It fills only an empty ID (`evt_` and a lowercase ULID, or the result of `WithIDFunc`) and a zero time (the clock from
   `WithClock`), and returns an error wrapping `audit.ErrInvalidEvent` for an
-  empty action. Times are kept as UTC microseconds.
+  empty action. Times are kept as Unix milliseconds; the sub-millisecond part is dropped.
 
 `q` is any `audit.Querier`: `sqlitedb.Tx`, `*sql.Tx` or `*sql.Conn`. The Store never
 begins, commits or rolls back it and does not keep it.

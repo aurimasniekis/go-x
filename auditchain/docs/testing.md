@@ -14,7 +14,7 @@ audittest.Run(t, func(t *testing.T) audittest.Harness {
     store, _ := auditchain.New(t.Context(), db)
     return audittest.Harness{
         Sink:          store,
-        TimePrecision: time.Microsecond, // the Store keeps microseconds
+        TimePrecision: time.Millisecond, // the Store keeps milliseconds
         Events: func(ctx context.Context) ([]audit.Event, error) {
             recs, err := store.Query(ctx, auditchain.Filter{})
             ...
@@ -32,7 +32,7 @@ To test that your monitoring notices tampering, change rows with plain SQL
 through `db.Write()` and check `Verify`:
 
 ```go
-_, _ = db.Write().ExecContext(ctx, "UPDATE auditchain_events SET actor_id = 'x' WHERE seq = 2")
+_, _ = db.Write().ExecContext(ctx, "UPDATE audit_events SET actor_id = 'x' WHERE seq = 2")
 res, _ := store.Verify(ctx)
 // res.OK == false, res.BrokenAt == 2
 ```

@@ -44,7 +44,7 @@ func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
 		var n int64
 		err := s.db.Tx(ctx, "auditchain.prune", func(tx *sqlitedb.Tx) error {
 			var err error
-			n, err = s.pruneOnce(ctx, tx, sqlitedb.Micros(before), &top)
+			n, err = s.pruneOnce(ctx, tx, sqlitedb.Millis(before), &top)
 			return err
 		})
 		if err != nil {
@@ -68,7 +68,7 @@ func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, to
 		}
 		*top = head.seq
 	}
-	a, found, err := anchor(ctx, q)
+	a, found, err := s.anchor(ctx, q)
 	if err != nil {
 		return 0, err
 	}
@@ -79,8 +79,8 @@ func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, to
 	// newest is the newest old event; the batch ends at it or after
 	// pruneBatch events, whichever comes first.
 	var newest int64
-	err = q.QueryRowContext(ctx, `SELECT seq FROM auditchain_events
-		WHERE at < ? AND seq > ? AND seq < ? ORDER BY seq DESC LIMIT 1`, cutoff, from, *top).Scan(&newest)
+	err = q.QueryRowContext(ctx, "SELECT seq FROM "+s.tables.Events+
+		" WHERE at < ? AND seq > ? AND seq < ? ORDER BY seq DESC LIMIT 1", cutoff, from, *top).Scan(&newest)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return 0, nil
@@ -88,8 +88,8 @@ func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, to
 		return 0, fmt.Errorf("auditchain: find prune boundary: %w", err)
 	}
 	var b pruned
-	err = q.QueryRowContext(ctx, `SELECT seq, hash, at FROM (SELECT seq, hash, at FROM auditchain_events
-		WHERE seq > ? AND seq <= ? ORDER BY seq LIMIT ?) ORDER BY seq DESC LIMIT 1`, from, newest, s.pruneBatch).
+	err = q.QueryRowContext(ctx, "SELECT seq, hash, at FROM (SELECT seq, hash, at FROM "+s.tables.Events+
+		" WHERE seq > ? AND seq <= ? ORDER BY seq LIMIT ?) ORDER BY seq DESC LIMIT 1", from, newest, s.pruneBatch).
 		Scan(&b.seq, &b.hash, &b.at)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -97,7 +97,7 @@ func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, to
 	case err != nil:
 		return 0, fmt.Errorf("auditchain: find prune boundary: %w", err)
 	}
-	res, err := q.ExecContext(ctx, "DELETE FROM auditchain_events WHERE seq <= ?", b.seq)
+	res, err := q.ExecContext(ctx, "DELETE FROM "+s.tables.Events+" WHERE seq <= ?", b.seq)
 	if err != nil {
 		return 0, fmt.Errorf("auditchain: delete events: %w", err)
 	}
@@ -108,7 +108,7 @@ func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, to
 	if n == 0 {
 		return 0, nil
 	}
-	if _, err := q.ExecContext(ctx, `INSERT INTO auditchain_prune (id, through_seq, through_hash, through_at, pruned)
+	if _, err := q.ExecContext(ctx, "INSERT INTO "+s.tables.Prune+` (id, through_seq, through_hash, through_at, pruned)
 		VALUES (1, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET through_seq = excluded.through_seq,
 		through_hash = excluded.through_hash, through_at = excluded.through_at, pruned = excluded.pruned`,
 		b.seq, b.hash, b.at, already+n); err != nil {

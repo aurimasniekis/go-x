@@ -3,6 +3,7 @@ package auditchain_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,6 +36,25 @@ func exampleStore(opts ...auditchain.Option) (*auditchain.Store, *sqlitedb.DB, f
 		panic(err)
 	}
 	return s, db, func() { _ = db.Close(); _ = os.RemoveAll(dir) }
+}
+
+// Install and Verify create and check the tables without a Store, for apps
+// that copy auditchain.Schema into their own migrations.
+func ExampleVerify() {
+	_, db, cleanup := exampleStore()
+	defer cleanup()
+	ctx := context.Background()
+	fmt.Println(auditchain.Verify(ctx, db.Read()))
+	_, err := db.Write().ExecContext(ctx, "CREATE TABLE other_audit (seq INTEGER PRIMARY KEY)")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	err = auditchain.Tables{Events: "other_audit", Prune: "other_prune"}.Install(ctx, db.Write())
+	fmt.Println(errors.Is(err, auditchain.ErrSchemaMismatch))
+	// Output:
+	// <nil>
+	// true
 }
 
 // Record an audit event in the same transaction as the change it describes,
@@ -79,7 +99,7 @@ func ExampleStore_Verify() {
 			return
 		}
 	}
-	if _, err := db.Write().ExecContext(ctx, "UPDATE auditchain_events SET actor_id = 'mallory' WHERE seq = 2"); err != nil {
+	if _, err := db.Write().ExecContext(ctx, "UPDATE audit_events SET actor_id = 'mallory' WHERE seq = 2"); err != nil {
 		fmt.Println(err)
 		return
 	}

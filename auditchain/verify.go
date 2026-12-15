@@ -58,7 +58,7 @@ func (s *Store) Verify(ctx context.Context) (Result, error) {
 	res := Result{OK: true}
 	err := s.db.ReadTx(ctx, "auditchain.verify", func(tx *sqlitedb.Tx) error {
 		prev, expect := genesis(), int64(1)
-		a, found, err := anchor(ctx, tx)
+		a, found, err := s.anchor(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -119,7 +119,7 @@ func (r *Result) fail(seq int64, problem string) {
 
 // page reads up to limit events with a sequence number above after.
 func (s *Store) page(ctx context.Context, q audit.Querier, after int64, limit int) ([]row, error) {
-	rows, err := q.QueryContext(ctx, "SELECT "+columns+" FROM auditchain_events WHERE seq > ? ORDER BY seq LIMIT ?", after, limit)
+	rows, err := q.QueryContext(ctx, "SELECT "+columns+" FROM "+s.tables.Events+" WHERE seq > ? ORDER BY seq LIMIT ?", after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("auditchain: read events: %w", err)
 	}

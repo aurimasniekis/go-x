@@ -122,10 +122,10 @@ func TestVerifyDetectsTamperAfterPrune(t *testing.T) {
 		mutate string
 		wantAt int64
 	}{
-		{"edit retained event", "UPDATE auditchain_events SET action = 'x.y' WHERE seq = 5", 5},
-		{"delete retained event", "DELETE FROM auditchain_events WHERE seq = 5", 6},
-		{"edit anchor hash", "UPDATE auditchain_prune SET through_hash = x'00'", 4},
-		{"edit anchor sequence", "UPDATE auditchain_prune SET through_seq = through_seq - 1", 4},
+		{"edit retained event", "UPDATE audit_events SET action = 'x.y' WHERE seq = 5", 5},
+		{"delete retained event", "DELETE FROM audit_events WHERE seq = 5", 6},
+		{"edit anchor hash", "UPDATE audit_prune SET through_hash = x'00'", 4},
+		{"edit anchor sequence", "UPDATE audit_prune SET through_seq = through_seq - 1", 4},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -149,7 +149,7 @@ func TestAppendAfterEveryEventWasPruned(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Even if an operator emptied the table, the chain continues from the anchor.
-	exec(t, db, "DELETE FROM auditchain_events")
+	exec(t, db, "DELETE FROM audit_events")
 	if err := s.Write(t.Context(), event(9)); err != nil {
 		t.Fatal(err)
 	}
@@ -164,11 +164,11 @@ func TestVerifyDetectsForgedAnchor(t *testing.T) {
 	s, db := fill(t, 8)
 	// No Prune ever ran: delete a prefix and forge the anchor for it.
 	var hash []byte
-	if err := db.Read().QueryRowContext(t.Context(), "SELECT hash FROM auditchain_events WHERE seq = 3").Scan(&hash); err != nil {
+	if err := db.Read().QueryRowContext(t.Context(), "SELECT hash FROM audit_events WHERE seq = 3").Scan(&hash); err != nil {
 		t.Fatal(err)
 	}
-	exec(t, db, "DELETE FROM auditchain_events WHERE seq <= 3")
-	exec(t, db, "INSERT INTO auditchain_prune VALUES (1, 3, ?, 0, 3)", hash)
+	exec(t, db, "DELETE FROM audit_events WHERE seq <= 3")
+	exec(t, db, "INSERT INTO audit_prune VALUES (1, 3, ?, 0, 3)", hash)
 	res := verify(t, s)
 	if res.OK || res.BrokenAt != 3 || res.HeadHash != nil {
 		t.Fatalf("Verify = %+v, want a broken anchor at 3", res)

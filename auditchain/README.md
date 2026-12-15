@@ -36,7 +36,40 @@ recs, err := store.Query(ctx, auditchain.Filter{Action: "project.rename"})
 ```
 
 `audit.Recorder` fills the ID, time, outcome, actor and request metadata
-before the Store sees the event; `Store.Append` stores what it is given.
+before the Store sees the event; `Store.Append` stores what it is given
+(an empty ID becomes `evt_` and a lowercase ULID, see `WithIDFunc`).
+
+## Tables, time and verification
+
+`New` installs two STRICT tables, `audit_events` and `audit_prune`, and
+fails with an error wrapping `auditchain.ErrSchemaMismatch` when a table of
+that name already exists with other columns or without STRICT. Times (`at`,
+`through_at`) are INTEGER Unix milliseconds. Apps that keep their schema in
+their own migrations copy `auditchain.Schema` into one and call
+`auditchain.Verify(ctx, db.Read())` afterwards (`Store.Verify` checks the hash
+chain, not the schema). `auditchain.Install` does the install alone.
+
+For other names use `WithEventsTable("app_audit")` and
+`WithPruneTable("app_audit_prune")`, and `auditchain.Tables` with
+`SchemaFor`, `Install` and `Verify` outside a Store.
+
+## Upgrading from before milliseconds (v0.1)
+
+The hash covers the time, so the conversion from microseconds to
+milliseconds changes the hash of every event and **an existing chain cannot
+be converted in place**: its stored hashes would no longer verify (the hash
+label is now `go-x/auditchain/v2`). The tables are also renamed and STRICT.
+Verify the old chain with the old version first, then keep it as an archive
+and let the new version start a new chain:
+
+```sql
+ALTER TABLE auditchain_events RENAME TO auditchain_events_v0;
+ALTER TABLE auditchain_prune RENAME TO auditchain_prune_v0;
+```
+
+To carry the events over, read the archived rows (with the old version, for
+sealed details) and `Append` them to the new Store with their original IDs
+and times; the new chain starts fresh, as when moving from another format.
 
 ## What it protects against
 
@@ -56,9 +89,9 @@ before the Store sees the event; `Store.Append` stores what it is given.
 
 ## Compatibility with go-spaceman
 
-The chain format is **not** compatible with the `audit_events` table of
-go-spaceman. go-x events carry more fields (actor name, run and channel,
-target name, reason, request metadata and the user agent), the hashed bytes start with the label `go-x/auditchain/v1`
+The chain format is **not** compatible with the table of the same name,
+`audit_events`, in go-spaceman. go-x events carry more fields (actor name, run and channel,
+target name, reason, request metadata and the user agent), the hashed bytes start with the label `go-x/auditchain/v2`
 where go-spaceman's start with `spaceman/audit/v1`. The idea is the same
 (length-prefixed fields, `hash = SHA-256(prev_hash || row)`, a pruned prefix
 with an anchor), but a chain cannot be verified across the two. Migrating

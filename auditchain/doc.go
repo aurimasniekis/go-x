@@ -6,7 +6,11 @@
 // The main entry points:
 //
 //   - [New] returns a [Store] over a [sqlitedb.DB] and creates its two
-//     tables (auditchain_events, auditchain_prune).
+//     tables (audit_events, audit_prune; STRICT, times in Unix
+//     milliseconds). New fails with [ErrSchemaMismatch] when such a table
+//     exists with other columns. [Schema], [Install] and [Verify] serve apps
+//     that keep their schema in their own migrations; [WithEventsTable] and
+//     [WithPruneTable] choose other names.
 //   - [Store.Append] adds an [audit.Event] to the chain in the caller's SQL
 //     transaction and returns its sequence number, so the event commits or
 //     rolls back with the change it describes. [Store.WriteTx] and
