@@ -136,8 +136,22 @@ Each SQL migration runs as one `ExecContext` call inside a transaction.
 | PostgreSQL (`pgx` stdlib, `lib/pq`) | Add `WithPlaceholder(func(n int) string { return "$" + strconv.Itoa(n) })`. Several statements per file work. DDL is transactional; `CREATE INDEX CONCURRENTLY` cannot run in a transaction. |
 | MySQL (`go-sql-driver/mysql`) | Add `multiStatements=true` to the DSN for files with several statements. DDL commits implicitly: a failed migration can be left half applied and must be cleaned up by hand. |
 
-The migrations table uses `BIGINT` and `TEXT` columns, which these
-databases all accept.
+The migrations table is a SQLite `STRICT` table with `INTEGER` columns by
+default. `STRICT` is SQLite syntax and `INTEGER` is only 32 bits on
+PostgreSQL and MySQL, so for those pass `WithStrict(false)`: the table is then
+created with `BIGINT` columns and no `STRICT`, and `Verify` only checks that
+the four columns can be selected.
+
+File names: `<version>_<name>.sql`, and the pair layouts
+`<version>_<name>_up.sql` / `_down.sql` and `.up.sql` / `.down.sql` (the
+`_up` or `.up` is dropped from the name, down files are skipped). A version
+of up to 18 digits is fine, such as a millisecond timestamp
+`20260115123045123`.
+
+Apps that keep the table in their own bootstrap SQL can copy the `Schema`
+constant (`SchemaFor` for another name) and call `Migrator.Verify` at start:
+it fails with `ErrSchema` when the columns differ. `Up` does the same through
+`Install` and never writes into a table of another shape.
 
 ## Several processes
 

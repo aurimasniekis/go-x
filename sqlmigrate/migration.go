@@ -94,10 +94,13 @@ func versionLabel(v int64, name string) string {
 //
 // A migration file is named <version>_<name>.sql, such as
 // 0001_create_users.sql: the version is the decimal number before the first
-// underscore (leading zeros allowed), the name is the rest. The
-// golang-migrate layout also works: <version>_<name>.up.sql files are
-// loaded with ".up" dropped from the name, and <version>_<name>.down.sql
-// files are skipped. Subdirectories, files starting with "." and files
+// underscore (leading zeros allowed), the name is the rest. Versions of up
+// to 18 digits fit, so timestamp versions such as 20260115123045123
+// (17 digits, milliseconds) work. Up/down pairs are accepted in two
+// layouts: <version>_<name>_up.sql and <version>_<name>.up.sql files are
+// loaded with "_up" or ".up" dropped from the name, and
+// <version>_<name>_down.sql and <version>_<name>.down.sql files are
+// skipped. Subdirectories, files starting with "." and files
 // not ending in ".sql" are ignored, so a README can sit next to the
 // migrations.
 //
@@ -121,7 +124,7 @@ func Load(fsys fs.FS) ([]Migration, error) {
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".sql") ||
-			strings.HasSuffix(name, ".down.sql") {
+			strings.HasSuffix(name, ".down.sql") || strings.HasSuffix(name, "_down.sql") {
 			continue
 		}
 		version, label, err := parseName(name)
@@ -146,6 +149,9 @@ func parseName(file string) (int64, string, error) {
 	base, _ := strings.CutSuffix(file, ".sql")
 	base, _ = strings.CutSuffix(base, ".up")
 	num, name, ok := strings.Cut(base, "_")
+	if ok && name != "up" {
+		name, _ = strings.CutSuffix(name, "_up")
+	}
 	if !ok || num == "" || name == "" {
 		return 0, "", fmt.Errorf("%w: migration file %q: want <version>_<name>.sql", ErrInvalid, file)
 	}

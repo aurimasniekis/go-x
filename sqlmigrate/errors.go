@@ -12,6 +12,14 @@ var (
 	// Load and New return it.
 	ErrInvalid = errors.New("sqlmigrate: invalid migrations")
 
+	// ErrSchema reports a migrations table that exists with other columns
+	// than Schema describes: the table of another tool (golang-migrate's
+	// schema_migrations), or this module's own table from before
+	// milliseconds and STRICT. Install, Verify, Status and Up return it. Use
+	// WithTable to pick another name, or adopt the old table with
+	// ImportLegacy.
+	ErrSchema = errors.New("sqlmigrate: migrations table has other columns than expected")
+
 	// ErrTooNew reports a database that has a migration applied whose
 	// version is higher than every known migration: it was migrated by a
 	// newer release. Running an older binary against it is refused; run

@@ -5,7 +5,10 @@
 // with Load, Go functions (Migration.Func), or both. New validates them and
 // returns a Migrator; Migrator.Up applies the pending ones in version order,
 // each in its own transaction together with the row that records it in the
-// migrations table (DefaultTable unless WithTable names another).
+// migrations table (DefaultTable unless WithTable names another): a STRICT
+// SQLite table with INTEGER columns and applied_at in Unix milliseconds (see
+// Schema; Install creates it, Verify checks it, ErrSchema reports a table of
+// the same name with other columns).
 // Migrator.Status reports the state of a database without changing its
 // schema.
 //
@@ -24,7 +27,8 @@
 // "-- +sqlmigrate NO TRANSACTION" line in the file) runs outside a
 // transaction, for statements such as VACUUM; its version is recorded only
 // after it succeeded, and it is not atomic. Migrator.ImportGoose adopts a
-// database that goose migrated, and WithSnapshots takes a snapshot before
+// database that goose migrated, Migrator.ImportLegacy one whose applied
+// versions sit in any other (version, name, applied_at) table, and WithSnapshots takes a snapshot before
 // each Up and keeps the newest N.
 //
 // A failed migration is rolled back and reported as a *MigrationError; the

@@ -14,15 +14,19 @@ func file(s string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(s)} }
 func TestLoad(t *testing.T) {
 	t.Parallel()
 	fsys := fstest.MapFS{
-		"0002_create_notes.sql":    file("CREATE TABLE notes (id INTEGER);\n"),
-		"0001_create_users.sql":    file("CREATE TABLE users (id INTEGER);\n"),
-		"10_add_index.up.sql":      file("CREATE INDEX notes_id ON notes (id);\n"),
-		"10_add_index.down.sql":    file("DROP INDEX notes_id;\n"),
-		"README.md":                file("# migrations\n"),
-		".0003_hidden.sql":         file("garbage"),
-		"old/0004_in_subdir.sql":   file("garbage"),
-		"0011_goose.sql":           file("-- +goose Up\nCREATE TABLE g (id INTEGER);\n-- +goose Down\nDROP TABLE g;\n"),
-		"0012_multi_part_name.sql": file("SELECT 1;"),
+		"0002_create_notes.sql":         file("CREATE TABLE notes (id INTEGER);\n"),
+		"0001_create_users.sql":         file("CREATE TABLE users (id INTEGER);\n"),
+		"10_add_index.up.sql":           file("CREATE INDEX notes_id ON notes (id);\n"),
+		"10_add_index.down.sql":         file("DROP INDEX notes_id;\n"),
+		"README.md":                     file("# migrations\n"),
+		".0003_hidden.sql":              file("garbage"),
+		"old/0004_in_subdir.sql":        file("garbage"),
+		"0011_goose.sql":                file("-- +goose Up\nCREATE TABLE g (id INTEGER);\n-- +goose Down\nDROP TABLE g;\n"),
+		"0012_multi_part_name.sql":      file("SELECT 1;"),
+		"0013_add_col_up.sql":           file("SELECT 13;"),
+		"0013_add_col_down.sql":         file("SELECT -13;"),
+		"20260115123045123_ms_up.sql":   file("SELECT 17;"),
+		"20260115123045123_ms_down.sql": file("SELECT -17;"),
 	}
 	migs, err := sqlmigrate.Load(fsys)
 	if err != nil {
@@ -38,6 +42,8 @@ func TestLoad(t *testing.T) {
 		{10, "add_index", "CREATE INDEX notes_id ON notes (id);\n"},
 		{11, "goose", "CREATE TABLE g (id INTEGER);\n"},
 		{12, "multi_part_name", "SELECT 1;"},
+		{13, "add_col", "SELECT 13;"},
+		{20260115123045123, "ms", "SELECT 17;"},
 	}
 	if len(migs) != len(want) {
 		t.Fatalf("got %d migrations, want %d: %+v", len(migs), len(want), migs)
@@ -50,7 +56,7 @@ func TestLoad(t *testing.T) {
 	}
 
 	db := openDB(t)
-	if res := mustUp(t, db, migs); res.To != 12 || !tableExists(t, db, "g") {
+	if res := mustUp(t, db, migs); res.To != 20260115123045123 || !tableExists(t, db, "g") {
 		t.Fatalf("res = %+v", res)
 	}
 }

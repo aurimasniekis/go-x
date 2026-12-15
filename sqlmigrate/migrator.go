@@ -26,10 +26,14 @@ type DB interface {
 
 // Migrator applies a fixed, validated set of migrations to databases.
 //
-// It records applied migrations in a table (DefaultTable unless WithTable
-// names another) with the columns version (BIGINT, primary key), name
-// (TEXT), checksum (TEXT, "" for Go migrations) and applied_at (BIGINT, Unix
-// microseconds, UTC). Up and Status create the table when it is missing.
+// It records applied migrations in a STRICT table (DefaultTable unless
+// WithTable names another) with the columns version (INTEGER, primary key),
+// name (TEXT), checksum (TEXT, "" for Go migrations) and applied_at (INTEGER,
+// Unix milliseconds, UTC); see Schema. Up and Install create the table when
+// it is missing and refuse a table of the same name with other columns
+// (ErrSchema); Verify runs that check alone. STRICT is SQLite syntax: for
+// PostgreSQL or MySQL use WithStrict(false), which creates the table with
+// BIGINT columns and no STRICT.
 //
 // A Migrator is immutable after New and safe for concurrent use. It does
 // not coordinate several processes migrating one database at the same
@@ -40,6 +44,7 @@ type Migrator struct {
 	createSQL   string
 	selectSQL   string
 	insertSQL   string
+	strict      bool
 	checksums   bool
 	now         func() time.Time
 	logger      *slog.Logger
@@ -50,6 +55,7 @@ type Migrator struct {
 type options struct {
 	snapshots   *snapshotConfig
 	table       string
+	strict      bool
 	placeholder func(n int) string
 	checksums   bool
 	now         func() time.Time
@@ -67,6 +73,17 @@ type Option func(*options)
 // returns ErrInvalid for anything else. It is used unquoted.
 func WithTable(name string) Option {
 	return func(o *options) { o.table = name }
+}
+
+// WithStrict chooses the shape of the migrations table. On (the default) it
+// is a SQLite STRICT table with INTEGER columns, and Install and Verify
+// compare the existing table's columns with it through
+// PRAGMA table_info. Off creates a portable table with BIGINT columns and no
+// STRICT clause, for PostgreSQL and MySQL (INTEGER is 32 bits there, too
+// small for versions and millisecond times); Verify then only checks that
+// the four columns can be selected.
+func WithStrict(on bool) Option {
+	return func(o *options) { o.strict = on }
 }
 
 // WithPlaceholder sets how the n-th (1-based) query argument is written in
@@ -132,7 +149,7 @@ func WithAfterEach(fn func(ctx context.Context, tx *sql.Tx, m Migration) error) 
 // the WithTable name is not a plain identifier. An empty set is valid: Up
 // then only checks the database.
 func New(migrations []Migration, opts ...Option) (*Migrator, error) {
-	o := options{table: DefaultTable, checksums: true}
+	o := options{table: DefaultTable, checksums: true, strict: true}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -159,9 +176,9 @@ func New(migrations []Migration, opts ...Option) (*Migrator, error) {
 	return &Migrator{
 		migrations: migs,
 		table:      t,
-		createSQL: "CREATE TABLE IF NOT EXISTS " + t + " (version BIGINT NOT NULL PRIMARY KEY, " +
-			"name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at BIGINT NOT NULL)",
-		selectSQL: "SELECT version, name, checksum, applied_at FROM " + t + " ORDER BY version",
+		createSQL:  schemaSQL(t, o.strict),
+		strict:     o.strict,
+		selectSQL:  "SELECT version, name, checksum, applied_at FROM " + t + " ORDER BY version",
 		insertSQL: "INSERT INTO " + t + " (version, name, checksum, applied_at) VALUES (" +
 			o.placeholder(1) + ", " + o.placeholder(2) + ", " + o.placeholder(3) + ", " + o.placeholder(4) + ")",
 		checksums:   o.checksums,
@@ -279,9 +296,18 @@ func (s *Status) Err() error {
 // migrations. It only reads: it never creates the table or writes
 // anything, so it is safe on a read-only connection or replica. A missing
 // table reads as "nothing applied" (the driver's "no such table" or "does
-// not exist" error is recognized by its text). It returns an error only
-// when the database cannot be read; what Up would refuse is in Status.Err.
+// not exist" error is recognized by its text). It returns an error when
+// the database cannot be read and an error wrapping ErrSchema when the
+// table exists with other columns than Schema (see Verify); what Up would
+// refuse for the migrations themselves is in Status.Err.
 func (m *Migrator) Status(ctx context.Context, db DB) (Status, error) {
+	exists, err := m.check(ctx, db)
+	if err != nil {
+		return Status{}, err
+	}
+	if !exists {
+		return m.status(nil), nil
+	}
 	applied, err := m.read(ctx, db)
 	if err != nil {
 		if isMissingTable(err, m.table) {
@@ -372,7 +398,7 @@ func (m *Migrator) read(ctx context.Context, db DB) ([]Record, error) {
 		if err := rows.Scan(&r.Version, &r.Name, &r.Checksum, &at); err != nil {
 			return nil, fmt.Errorf("sqlmigrate: read migrations table: %w", err)
 		}
-		r.AppliedAt = time.UnixMicro(at).UTC()
+		r.AppliedAt = time.UnixMilli(at).UTC()
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -404,21 +430,21 @@ type Result struct {
 // migrations applied before it stay applied and are listed in the Result.
 // Databases whose DDL is not transactional (MySQL) can be left with part
 // of the failed migration applied; the same holds for a NoTransaction
-// migration on any database, and no version is recorded for it. A table of the same name but another
-// shape (for example golang-migrate's schema_migrations) makes Up return
-// the read error and apply nothing; use WithTable to pick another name.
+// migration on any database, and no version is recorded for it. A table of the same name but other
+// columns (for example golang-migrate's schema_migrations, or this module's
+// table from before milliseconds) makes Up return an error wrapping
+// ErrSchema and apply nothing; use WithTable to pick another name, or
+// ImportLegacy.
 // Up also stops, with the context's error
 // wrapped, when ctx ends between migrations. A second Up with nothing
 // pending only checks the database.
 func (m *Migrator) Up(ctx context.Context, db DB) (Result, error) {
-	if _, err := db.ExecContext(ctx, m.createSQL); err != nil {
-		return Result{}, fmt.Errorf("sqlmigrate: create migrations table: %w", err)
+	if err := m.Install(ctx, db); err != nil {
+		return Result{}, err
 	}
-	// The table exists now, so a read error is never "nothing applied":
-	// it may be a table of another shape (for example golang-migrate's).
 	applied, err := m.read(ctx, db)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w (is %q a table of another tool? use WithTable to pick another name)", err, m.table)
+		return Result{}, err
 	}
 	st := m.status(applied)
 	res := Result{From: st.Current, To: st.Current}
@@ -466,8 +492,8 @@ func (m *Migrator) apply(ctx context.Context, db DB, mig *Migration) (Record, er
 		return fail(err)
 	}
 	// Truncate to the stored precision so the Result matches what Status reads back.
-	rec := Record{Version: mig.Version, Name: mig.Name, Checksum: mig.checksum(), AppliedAt: m.now().UTC().Truncate(time.Microsecond)}
-	if _, err := tx.ExecContext(ctx, m.insertSQL, rec.Version, rec.Name, rec.Checksum, rec.AppliedAt.UnixMicro()); err != nil {
+	rec := Record{Version: mig.Version, Name: mig.Name, Checksum: mig.checksum(), AppliedAt: m.now().UTC().Truncate(time.Millisecond)}
+	if _, err := tx.ExecContext(ctx, m.insertSQL, rec.Version, rec.Name, rec.Checksum, rec.AppliedAt.UnixMilli()); err != nil {
 		_ = tx.Rollback()
 		if errors.Is(err, sql.ErrTxDone) {
 			return fail(fmt.Errorf("migration committed or rolled back its transaction (a Func must not): %w", err))
@@ -490,8 +516,8 @@ func (m *Migrator) applyNoTx(ctx context.Context, db DB, mig *Migration, start t
 	if err := m.execSafe(ctx, db, mig.SQL); err != nil {
 		return fail(err)
 	}
-	rec := Record{Version: mig.Version, Name: mig.Name, Checksum: mig.checksum(), AppliedAt: m.now().UTC().Truncate(time.Microsecond)}
-	if _, err := db.ExecContext(ctx, m.insertSQL, rec.Version, rec.Name, rec.Checksum, rec.AppliedAt.UnixMicro()); err != nil {
+	rec := Record{Version: mig.Version, Name: mig.Name, Checksum: mig.checksum(), AppliedAt: m.now().UTC().Truncate(time.Millisecond)}
+	if _, err := db.ExecContext(ctx, m.insertSQL, rec.Version, rec.Name, rec.Checksum, rec.AppliedAt.UnixMilli()); err != nil {
 		return fail(fmt.Errorf("record version (the migration itself ran and will run again): %w", err))
 	}
 	m.logApplied(ctx, rec, start)

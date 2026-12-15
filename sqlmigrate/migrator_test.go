@@ -19,8 +19,8 @@ import (
 func TestUpFreshAndIdempotent(t *testing.T) {
 	t.Parallel()
 	db := openDB(t)
-	at := time.Date(2026, 1, 2, 3, 4, 5, 6789, time.FixedZone("x", 3600))
-	stored := at.Truncate(time.Microsecond) // applied_at keeps microseconds
+	at := time.Date(2026, 1, 2, 3, 4, 5, 6_789_000, time.FixedZone("x", 3600))
+	stored := at.Truncate(time.Millisecond) // applied_at keeps milliseconds
 	m := mustNew(t, base(), sqlmigrate.WithNow(func() time.Time { return at }))
 
 	res, err := m.Up(t.Context(), db)
@@ -70,8 +70,8 @@ func TestUpFreshAndIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(t.Context(), "SELECT applied_at FROM schema_migrations WHERE version = 1").Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	if want := stored.UnixMicro(); raw != want {
-		t.Errorf("raw applied_at = %d, want %d (Unix microseconds)", raw, want)
+	if want := stored.UnixMilli(); raw != want {
+		t.Errorf("raw applied_at = %d, want %d (Unix milliseconds)", raw, want)
 	}
 }
 
@@ -518,7 +518,7 @@ func TestDatabaseErrors(t *testing.T) {
 	t.Run("bad table contents", func(t *testing.T) {
 		t.Parallel()
 		db := openDB(t)
-		if _, err := db.ExecContext(t.Context(), "CREATE TABLE schema_migrations (version BIGINT, name TEXT, checksum TEXT, applied_at TEXT)"); err != nil {
+		if _, err := db.ExecContext(t.Context(), "CREATE TABLE schema_migrations (version INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at INTEGER NOT NULL)"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.ExecContext(t.Context(), "INSERT INTO schema_migrations VALUES (1, 'x', '', 'yesterday')"); err != nil {

@@ -10,24 +10,64 @@ once, then letting `Up` take over. Keep the migration files and their
 version numbers as they are.
 
 `sqlmigrate` records applied migrations in a table with the columns
-`version` (BIGINT, primary key), `name` (TEXT), `checksum` (TEXT) and
-`applied_at` (BIGINT, Unix microseconds). Rows with an empty checksum are
-not compared, which is what adopted rows should have.
+`version` (INTEGER, primary key), `name` (TEXT), `checksum` (TEXT) and
+`applied_at` (INTEGER, Unix milliseconds) in a `STRICT` table, and refuses a
+table of the same name with other columns (`ErrSchema`). Rows with an empty
+checksum are not compared, which is what adopted rows should have.
+
+## From any other history table
+
+`Migrator.ImportLegacy(ctx, db, table, opts...)` adopts a table with a
+version column and optionally a name and an `applied_at` column into
+`sqlmigrate`'s table: names come from the known migrations, checksums are
+recomputed from their text, and times are converted to milliseconds.
+`applied_at` may be an integer in seconds, milliseconds, microseconds or
+nanoseconds (guessed per value, or fixed with `WithLegacyTimeUnit`) or text
+(RFC 3339, `2006-01-02 15:04:05`, a number); a missing or NULL time takes the
+Migrator's clock. Other column names: `WithLegacyColumns("v", "label", "at")`.
+It is idempotent and imports in one transaction; the old table is left alone.
+
+```go
+n, err := m.ImportLegacy(ctx, db, "old_migrations")
+```
+
+An earlier `sqlmigrate` release kept its table with `BIGINT` columns and
+microseconds. When you upgrade, rename it, then import it:
+
+```sql
+ALTER TABLE schema_migrations RENAME TO schema_migrations_old;
+```
+
+```go
+n, err := m.ImportLegacy(ctx, db, "schema_migrations_old",
+    sqlmigrate.WithLegacyTimeUnit(sqlmigrate.UnitMicroseconds))
+```
+
+Or convert it in SQL, in one transaction:
+
+```sql
+ALTER TABLE schema_migrations RENAME TO schema_migrations_old;
+CREATE TABLE schema_migrations (
+    version INTEGER NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    checksum TEXT NOT NULL,
+    applied_at INTEGER NOT NULL
+) STRICT;
+INSERT INTO schema_migrations
+SELECT version, name, checksum, applied_at / 1000 FROM schema_migrations_old;
+DROP TABLE schema_migrations_old;
+```
 
 ## From a hand-written schema_migrations runner
 
 Many small runners keep `schema_migrations(version, name, applied_at)`.
 Two differences matter: the checksum column is missing, and `applied_at`
-may hold milliseconds or seconds. Add the column once, before the first
-`Up`, in your own startup code:
+may hold milliseconds or seconds. Rename it
+and use `ImportLegacy` (below), which adds the checksums.
 
-```sql
-ALTER TABLE schema_migrations ADD COLUMN checksum TEXT NOT NULL DEFAULT '';
-```
-
-Old `applied_at` values are only read back by `Status` (as times far in the
-past when they are milliseconds); nothing depends on them. Use
-`WithTable` if the old table has another name.
+Prefer `ImportLegacy`, which converts the times for you; `applied_at` is
+only read back by `Status`. Rename the old table first, or use `WithTable`
+for the new one.
 
 Runners that numbered migrations 1..n by position and required no gaps work
 unchanged: `sqlmigrate` accepts gaps but does not need them.
@@ -82,11 +122,11 @@ creates the new table, before the first `Up`:
 
 ```sql
 CREATE TABLE IF NOT EXISTS schema_migrations (
-    version BIGINT NOT NULL PRIMARY KEY,
+    version INTEGER NOT NULL PRIMARY KEY,
     name TEXT NOT NULL,
     checksum TEXT NOT NULL,
-    applied_at BIGINT NOT NULL
-);
+    applied_at INTEGER NOT NULL
+) STRICT;
 INSERT INTO schema_migrations (version, name, checksum, applied_at)
 SELECT version_id, '', '', 0
 FROM goose_db_version

@@ -233,6 +233,45 @@ applied: 1 <nil>
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlmigrate#example-Migrator.ImportGoose)
 
+## Migrator.ImportLegacy
+
+Adopt a table of applied migrations that another runner (or this module's earlier release) wrote, whatever its time unit: versions, names and times are recorded in the new format, with checksums recomputed.
+
+```go
+db := memoryDB()
+defer func() { _ = db.Close() }()
+for _, q := range []string{
+    "CREATE TABLE old_migrations (version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)",
+    "INSERT INTO old_migrations VALUES (1, 'create_users', 1767312000123456)", // microseconds
+    "CREATE TABLE users (id INTEGER PRIMARY KEY)",
+} {
+    if _, err := db.ExecContext(context.Background(), q); err != nil {
+        fmt.Println(err)
+        return
+    }
+}
+m, _ := sqlmigrate.New([]sqlmigrate.Migration{
+    {Version: 1, Name: "create_users", SQL: "CREATE TABLE users (id INTEGER PRIMARY KEY);"},
+    {Version: 2, Name: "create_notes", SQL: "CREATE TABLE notes (id INTEGER PRIMARY KEY);"},
+})
+n, err := m.ImportLegacy(context.Background(), db, "old_migrations")
+fmt.Println("imported:", n, err)
+st, _ := m.Status(context.Background(), db)
+fmt.Println(st.Applied[0].AppliedAt.Format(time.RFC3339Nano))
+res, err := m.Up(context.Background(), db)
+fmt.Println("applied:", len(res.Applied), err)
+```
+
+Output:
+
+```text
+imported: 1 <nil>
+2026-01-02T00:00:00.123Z
+applied: 1 <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlmigrate#example-Migrator.ImportLegacy)
+
 ## Migrator.Status
 
 Status shows where a database stands without migrating it.
@@ -263,6 +302,33 @@ current 1, latest 2, pending 1, problem: <nil>
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlmigrate#example-Migrator.Status)
+
+## Migrator.Verify
+
+Verify checks a migrations table that an app created from the Schema constant in its own bootstrap SQL.
+
+```go
+db := memoryDB()
+defer func() { _ = db.Close() }()
+m, _ := sqlmigrate.New(nil)
+_, _ = db.ExecContext(context.Background(), sqlmigrate.Schema)
+fmt.Println("matching table:", m.Verify(context.Background(), db))
+
+other := memoryDB()
+defer func() { _ = other.Close() }()
+_, _ = other.ExecContext(context.Background(), "CREATE TABLE schema_migrations (version BIGINT, dirty BOOLEAN)")
+err := m.Verify(context.Background(), other)
+fmt.Println("other columns:", errors.Is(err, sqlmigrate.ErrSchema))
+```
+
+Output:
+
+```text
+matching table: <nil>
+other columns: true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlmigrate#example-Migrator.Verify)
 
 ## WithBeforeApply
 
