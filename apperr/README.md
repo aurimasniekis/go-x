@@ -72,7 +72,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
   `*apperr.Error` with that code; there is one `Err…` sentinel per
   built-in code. Only the code is compared.
 - **Nothing leaks**: an error that is not an `*apperr.Error` becomes a
-  generic 500 problem; the cause of a 5xx response goes to the logger only.
+  generic 500 problem; the cause of a 5xx response goes to the logger only (at ERROR, except
+  `canceled` at DEBUG and `deadline_exceeded` at WARN).
 - **Problem documents**: `type`, `title`, `status`, `detail`, `instance`
   plus the extension members `code` and `errors` (field problems) and any
   `Extensions`. Responses carry `Cache-Control: no-store`,
