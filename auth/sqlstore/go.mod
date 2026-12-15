@@ -7,13 +7,13 @@ require (
 	github.com/aurimasniekis/go-x/auth/session v0.3.0
 	github.com/aurimasniekis/go-x/auth/token v0.3.0
 	github.com/aurimasniekis/go-x/ratelimit v0.3.0
-	github.com/aurimasniekis/go-x/sqlitedb v0.2.0
+	github.com/aurimasniekis/go-x/sqlitedb v0.3.0
+	github.com/aurimasniekis/go-x/ulid v0.3.0
 	modernc.org/sqlite v1.64.0
 )
 
 require (
 	github.com/aurimasniekis/go-x/netpolicy v0.1.0 // indirect
-	github.com/aurimasniekis/go-x/ulid v0.1.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
 	github.com/google/uuid v1.6.0 // indirect

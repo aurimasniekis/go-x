@@ -403,8 +403,8 @@ func TestSessionRevokeScope(t *testing.T) {
 func TestSessionRevokeScopeUsesPartialIndex(t *testing.T) {
 	t.Parallel()
 	db := openDB(t)
-	rows, err := db.Read().QueryContext(t.Context(), `EXPLAIN QUERY PLAN UPDATE sessions SET revoked_us = ?, revoke_reason = ?
-		WHERE scope = ? AND scope <> '' AND revoked_us = 0`, 1, "r", "tenant-a")
+	rows, err := db.Read().QueryContext(t.Context(), `EXPLAIN QUERY PLAN UPDATE auth_sessions SET revoked_at = ?, revoke_reason = ?
+		WHERE scope = ? AND scope <> '' AND revoked_at = 0`, 1, "r", "tenant-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,8 +418,8 @@ func TestSessionRevokeScopeUsesPartialIndex(t *testing.T) {
 		}
 		plan.WriteString(detail + "\n")
 	}
-	if !strings.Contains(plan.String(), "sessions_scope") {
-		t.Errorf("RevokeScope plan does not use sessions_scope:\n%s", plan.String())
+	if !strings.Contains(plan.String(), "auth_sessions_scope") {
+		t.Errorf("RevokeScope plan does not use auth_sessions_scope:\n%s", plan.String())
 	}
 }
 

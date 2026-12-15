@@ -12,7 +12,7 @@ import (
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
-// SessionStore keeps [session.Session] values in the sessions table. It
+// SessionStore keeps [session.Session] values in the auth_sessions table (or the table set with [WithTables]). It
 // implements [session.Store], [session.ScopeStore] and [session.TxStore], so
 // [session.NewManager] accepts it and the manager's transactional methods
 // work. Create it with [Sessions].
@@ -21,7 +21,10 @@ import (
 // Every plain method is one transaction on the database's single writer
 // (reads use the read pool); the Tx methods run in the caller's
 // transaction. A SessionStore is safe for concurrent use.
-type SessionStore struct{ db *sqlitedb.DB }
+type SessionStore struct {
+	db *sqlitedb.DB
+	t  Tables
+}
 
 var (
 	_ session.Store      = SessionStore{}
@@ -29,39 +32,40 @@ var (
 	_ session.TxStore    = SessionStore{}
 )
 
-// Sessions returns the session store over db, whose tables must exist (see
-// [Install] and [Schema]). It panics if db is nil.
-func Sessions(db *sqlitedb.DB) SessionStore {
+// Sessions returns the session store over db, whose tables must exist (see [Install] and [Schema]). Pass the
+// same [WithTables] option to every call that touches the tables; an invalid
+// table name panics, as does a nil db.
+func Sessions(db *sqlitedb.DB, opts ...Option) SessionStore {
 	if db == nil {
 		panic("sqlstore: Sessions: nil database")
 	}
-	return SessionStore{db: db}
+	return SessionStore{db: db, t: mustTables("Sessions", opts)}
 }
 
-const sessionColumns = `id, user_id, method, provider, scope, auth_us, mfa_us, limited, created_us,
-	last_seen_us, expires_us, ip, user_agent, data, revoked_us, revoke_reason`
+const sessionColumns = `id, user_id, method, provider, scope, auth_at, mfa_at, limited, created_at,
+	last_seen_at, expires_at, ip, user_agent, data, revoked_at, revoke_reason`
 
 // Create implements [session.Store]. A duplicate digest or ID returns an
 // error wrapping [session.ErrDuplicate].
 func (st SessionStore) Create(ctx context.Context, s session.Session, digest, csrfSecret []byte) error {
-	return write(ctx, st.db, "session.create", func(q querier) error { return createSession(ctx, q, s, digest, csrfSecret) })
+	return write(ctx, st.db, "session.create", func(q querier) error { return createSession(ctx, q, st.t.Sessions, s, digest, csrfSecret) })
 }
 
 // CreateTx implements [session.TxStore] in the transaction q.
-func (SessionStore) CreateTx(ctx context.Context, q session.Querier, s session.Session, digest, csrfSecret []byte) error {
-	return wrap("session.create", createSession(ctx, q, s, digest, csrfSecret))
+func (st SessionStore) CreateTx(ctx context.Context, q session.Querier, s session.Session, digest, csrfSecret []byte) error {
+	return wrap("session.create", createSession(ctx, q, st.t.Sessions, s, digest, csrfSecret))
 }
 
-func createSession(ctx context.Context, q querier, s session.Session, digest, csrfSecret []byte) error {
+func createSession(ctx context.Context, q querier, tbl string, s session.Session, digest, csrfSecret []byte) error {
 	data, err := json.Marshal(s.Data)
 	if err != nil {
 		return fmt.Errorf("encode data: %w", err)
 	}
-	_, err = q.ExecContext(ctx, `INSERT INTO sessions (digest, csrf_secret, `+sessionColumns+`)
+	_, err = q.ExecContext(ctx, `INSERT INTO `+tbl+` (digest, csrf_secret, `+sessionColumns+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		digest, csrfSecret, s.ID, s.UserID, s.Method, s.Provider, s.Scope, micros(s.AuthAt), micros(s.MFAAt),
-		s.Limited, micros(s.CreatedAt), micros(s.LastSeenAt), micros(s.ExpiresAt), s.IP, s.UserAgent,
-		string(data), micros(s.RevokedAt), s.RevokeReason)
+		digest, csrfSecret, s.ID, s.UserID, s.Method, s.Provider, s.Scope, millis(s.AuthAt), millis(s.MFAAt),
+		s.Limited, millis(s.CreatedAt), millis(s.LastSeenAt), millis(s.ExpiresAt), s.IP, s.UserAgent,
+		string(data), millis(s.RevokedAt), s.RevokeReason)
 	if isDuplicate(err) {
 		return fmt.Errorf("%w: %w", session.ErrDuplicate, err)
 	}
@@ -82,8 +86,8 @@ func scanSession(row rowScanner, extra ...any) (session.Session, error) {
 	if err := row.Scan(dest...); err != nil {
 		return session.Session{}, err
 	}
-	s.AuthAt, s.MFAAt, s.CreatedAt = fromMicros(auth), fromMicros(mfa), fromMicros(created)
-	s.LastSeenAt, s.ExpiresAt, s.RevokedAt = fromMicros(seen), fromMicros(expires), fromMicros(revoked)
+	s.AuthAt, s.MFAAt, s.CreatedAt = fromMillis(auth), fromMillis(mfa), fromMillis(created)
+	s.LastSeenAt, s.ExpiresAt, s.RevokedAt = fromMillis(seen), fromMillis(expires), fromMillis(revoked)
 	if err := json.Unmarshal([]byte(data), &s.Data); err != nil {
 		return session.Session{}, fmt.Errorf("decode data: %w", err)
 	}
@@ -99,7 +103,7 @@ func (st SessionStore) ByDigest(ctx context.Context, digest []byte) (session.Ses
 	)
 	err := read(ctx, st.db, "session.by_digest", func(q querier) error {
 		var err error
-		s, csrf, err = sessionByDigest(ctx, q, digest)
+		s, csrf, err = sessionByDigest(ctx, q, st.t.Sessions, digest)
 		return err
 	})
 	return s, csrf, err
@@ -107,14 +111,14 @@ func (st SessionStore) ByDigest(ctx context.Context, digest []byte) (session.Ses
 
 // ByDigestTx implements [session.TxStore] in the transaction q, so it sees
 // the transaction's own uncommitted writes.
-func (SessionStore) ByDigestTx(ctx context.Context, q session.Querier, digest []byte) (session.Session, []byte, error) {
-	s, csrf, err := sessionByDigest(ctx, q, digest)
+func (st SessionStore) ByDigestTx(ctx context.Context, q session.Querier, digest []byte) (session.Session, []byte, error) {
+	s, csrf, err := sessionByDigest(ctx, q, st.t.Sessions, digest)
 	return s, csrf, wrap("session.by_digest", err)
 }
 
-func sessionByDigest(ctx context.Context, q querier, digest []byte) (session.Session, []byte, error) {
+func sessionByDigest(ctx context.Context, q querier, tbl string, digest []byte) (session.Session, []byte, error) {
 	var csrf []byte
-	s, err := scanSession(q.QueryRowContext(ctx, `SELECT `+sessionColumns+`, csrf_secret FROM sessions
+	s, err := scanSession(q.QueryRowContext(ctx, `SELECT `+sessionColumns+`, csrf_secret FROM `+tbl+`
 		WHERE digest = ?`, digest), &csrf)
 	if errors.Is(err, sql.ErrNoRows) {
 		return session.Session{}, nil, fmt.Errorf("%w: digest", session.ErrNotFound)
@@ -125,8 +129,8 @@ func sessionByDigest(ctx context.Context, q querier, digest []byte) (session.Ses
 // Touch implements [session.Store]: it only ever moves LastSeenAt forward.
 func (st SessionStore) Touch(ctx context.Context, digest []byte, at time.Time) error {
 	return write(ctx, st.db, "session.touch", func(q querier) error {
-		res, err := q.ExecContext(ctx, `UPDATE sessions SET last_seen_us = max(last_seen_us, ?) WHERE digest = ?`,
-			micros(at), digest)
+		res, err := q.ExecContext(ctx, `UPDATE `+st.t.Sessions+` SET last_seen_at = max(last_seen_at, ?) WHERE digest = ?`,
+			millis(at), digest)
 		return requireRow(res, err, session.ErrNotFound)
 	})
 }
@@ -135,24 +139,24 @@ func (st SessionStore) Touch(ctx context.Context, digest []byte, at time.Time) e
 // concurrent calls exactly one succeeds and the rest get
 // [session.ErrRevoked].
 func (st SessionStore) Revoke(ctx context.Context, digest []byte, reason string, at time.Time) error {
-	return write(ctx, st.db, "session.revoke", func(q querier) error { return revokeSession(ctx, q, digest, reason, at) })
+	return write(ctx, st.db, "session.revoke", func(q querier) error { return revokeSession(ctx, q, st.t.Sessions, digest, reason, at) })
 }
 
 // RevokeTx implements [session.TxStore] in the transaction q.
-func (SessionStore) RevokeTx(ctx context.Context, q session.Querier, digest []byte, reason string, at time.Time) error {
-	return wrap("session.revoke", revokeSession(ctx, q, digest, reason, at))
+func (st SessionStore) RevokeTx(ctx context.Context, q session.Querier, digest []byte, reason string, at time.Time) error {
+	return wrap("session.revoke", revokeSession(ctx, q, st.t.Sessions, digest, reason, at))
 }
 
-func revokeSession(ctx context.Context, q querier, digest []byte, reason string, at time.Time) error {
-	n, err := execCount(ctx, q, `UPDATE sessions SET revoked_us = ?, revoke_reason = ?
-		WHERE digest = ? AND revoked_us = 0`, micros(at), reason, digest)
+func revokeSession(ctx context.Context, q querier, tbl string, digest []byte, reason string, at time.Time) error {
+	n, err := execCount(ctx, q, `UPDATE `+tbl+` SET revoked_at = ?, revoke_reason = ?
+		WHERE digest = ? AND revoked_at = 0`, millis(at), reason, digest)
 	if err != nil {
 		return err
 	}
 	if n > 0 {
 		return nil
 	}
-	found, err := exists(ctx, q, `SELECT 1 FROM sessions WHERE digest = ?`, digest)
+	found, err := exists(ctx, q, `SELECT 1 FROM `+tbl+` WHERE digest = ?`, digest)
 	if err != nil {
 		return err
 	}
@@ -165,21 +169,21 @@ func revokeSession(ctx context.Context, q querier, digest []byte, reason string,
 // RevokeID implements [session.Store]; an already revoked session keeps its
 // first revocation and is not an error.
 func (st SessionStore) RevokeID(ctx context.Context, userID, id, reason string, at time.Time) error {
-	return write(ctx, st.db, "session.revoke_id", func(q querier) error { return revokeSessionID(ctx, q, userID, id, reason, at) })
+	return write(ctx, st.db, "session.revoke_id", func(q querier) error { return revokeSessionID(ctx, q, st.t.Sessions, userID, id, reason, at) })
 }
 
 // RevokeIDTx implements [session.TxStore] in the transaction q.
-func (SessionStore) RevokeIDTx(ctx context.Context, q session.Querier, userID, id, reason string, at time.Time) error {
-	return wrap("session.revoke_id", revokeSessionID(ctx, q, userID, id, reason, at))
+func (st SessionStore) RevokeIDTx(ctx context.Context, q session.Querier, userID, id, reason string, at time.Time) error {
+	return wrap("session.revoke_id", revokeSessionID(ctx, q, st.t.Sessions, userID, id, reason, at))
 }
 
-func revokeSessionID(ctx context.Context, q querier, userID, id, reason string, at time.Time) error {
-	n, err := execCount(ctx, q, `UPDATE sessions SET revoked_us = ?, revoke_reason = ?
-		WHERE id = ? AND user_id = ? AND revoked_us = 0`, micros(at), reason, id, userID)
+func revokeSessionID(ctx context.Context, q querier, tbl string, userID, id, reason string, at time.Time) error {
+	n, err := execCount(ctx, q, `UPDATE `+tbl+` SET revoked_at = ?, revoke_reason = ?
+		WHERE id = ? AND user_id = ? AND revoked_at = 0`, millis(at), reason, id, userID)
 	if err != nil || n > 0 {
 		return err
 	}
-	found, err := exists(ctx, q, `SELECT 1 FROM sessions WHERE id = ? AND user_id = ?`, id, userID)
+	found, err := exists(ctx, q, `SELECT 1 FROM `+tbl+` WHERE id = ? AND user_id = ?`, id, userID)
 	if err != nil {
 		return err
 	}
@@ -194,21 +198,21 @@ func (st SessionStore) RevokeUser(ctx context.Context, userID, exceptID, reason 
 	var n int64
 	err := write(ctx, st.db, "session.revoke_user", func(q querier) error {
 		var err error
-		n, err = revokeSessionUser(ctx, q, userID, exceptID, reason, at)
+		n, err = revokeSessionUser(ctx, q, st.t.Sessions, userID, exceptID, reason, at)
 		return err
 	})
 	return n, err
 }
 
 // RevokeUserTx implements [session.TxStore] in the transaction q.
-func (SessionStore) RevokeUserTx(ctx context.Context, q session.Querier, userID, exceptID, reason string, at time.Time) (int64, error) {
-	n, err := revokeSessionUser(ctx, q, userID, exceptID, reason, at)
+func (st SessionStore) RevokeUserTx(ctx context.Context, q session.Querier, userID, exceptID, reason string, at time.Time) (int64, error) {
+	n, err := revokeSessionUser(ctx, q, st.t.Sessions, userID, exceptID, reason, at)
 	return n, wrap("session.revoke_user", err)
 }
 
-func revokeSessionUser(ctx context.Context, q querier, userID, exceptID, reason string, at time.Time) (int64, error) {
-	return execCount(ctx, q, `UPDATE sessions SET revoked_us = ?, revoke_reason = ?
-		WHERE user_id = ? AND id <> ? AND revoked_us = 0`, micros(at), reason, userID, exceptID)
+func revokeSessionUser(ctx context.Context, q querier, tbl string, userID, exceptID, reason string, at time.Time) (int64, error) {
+	return execCount(ctx, q, `UPDATE `+tbl+` SET revoked_at = ?, revoke_reason = ?
+		WHERE user_id = ? AND id <> ? AND revoked_at = 0`, millis(at), reason, userID, exceptID)
 }
 
 // RevokeScope implements [session.ScopeStore]. An empty scope returns an
@@ -220,8 +224,8 @@ func (st SessionStore) RevokeScope(ctx context.Context, scope, reason string, at
 	var n int64
 	err := write(ctx, st.db, "session.revoke_scope", func(q querier) error {
 		var err error
-		n, err = execCount(ctx, q, `UPDATE sessions SET revoked_us = ?, revoke_reason = ?
-			WHERE scope = ? AND scope <> '' AND revoked_us = 0`, micros(at), reason, scope)
+		n, err = execCount(ctx, q, `UPDATE `+st.t.Sessions+` SET revoked_at = ?, revoke_reason = ?
+			WHERE scope = ? AND scope <> '' AND revoked_at = 0`, millis(at), reason, scope)
 		return err
 	})
 	return n, err
@@ -232,8 +236,8 @@ func (st SessionStore) RevokeScope(ctx context.Context, scope, reason string, at
 func (st SessionStore) List(ctx context.Context, userID string) ([]session.Session, error) {
 	var out []session.Session
 	err := read(ctx, st.db, "session.list", func(q querier) error {
-		rows, err := q.QueryContext(ctx, `SELECT `+sessionColumns+` FROM sessions
-			WHERE user_id = ? AND revoked_us = 0 ORDER BY created_us, id`, userID)
+		rows, err := q.QueryContext(ctx, `SELECT `+sessionColumns+` FROM `+st.t.Sessions+`
+			WHERE user_id = ? AND revoked_at = 0 ORDER BY created_at, id`, userID)
 		if err != nil {
 			return err
 		}
@@ -255,6 +259,6 @@ func (st SessionStore) List(ctx context.Context, userID string) ([]session.Sessi
 // seen at or before idleBefore, and returns how many it deleted. Run it
 // from a periodic job (see [Purge]).
 func (st SessionStore) Purge(ctx context.Context, expiredBefore, idleBefore time.Time) (int64, error) {
-	return deleteBatched(ctx, st.db, "session.purge", "sessions",
-		`revoked_us <> 0 OR expires_us <= ? OR last_seen_us <= ?`, micros(expiredBefore), micros(idleBefore))
+	return deleteBatched(ctx, st.db, "session.purge", st.t.Sessions,
+		`revoked_at <> 0 OR expires_at <= ? OR last_seen_at <= ?`, millis(expiredBefore), millis(idleBefore))
 }

@@ -24,6 +24,9 @@ type PurgeOptions struct {
 	// TokenGrace, when positive, deletes API tokens that expired or were
 	// revoked more than this long ago. Zero keeps every token record.
 	TokenGrace time.Duration
+	// Tables names the tables to purge; zero fields mean the defaults (see
+	// [WithTables]).
+	Tables Tables
 }
 
 // PurgeReport counts what [Purge] deleted.
@@ -46,26 +49,29 @@ func Purge(ctx context.Context, db *sqlitedb.DB, now time.Time, opts PurgeOption
 	if db == nil {
 		return rep, fmt.Errorf("sqlstore: purge: nil database: %w", ErrInvalidOption)
 	}
+	if _, err := resolveTables([]Option{WithTables(opts.Tables)}); err != nil {
+		return rep, fmt.Errorf("sqlstore: purge: %w", err)
+	}
 	var idleBefore time.Time // the zero time never matches a session that was seen
 	if opts.SessionIdle > 0 {
 		idleBefore = now.Add(-opts.SessionIdle)
 	}
 	var err error
-	if rep.Sessions, err = Sessions(db).Purge(ctx, now, idleBefore); err != nil {
+	if rep.Sessions, err = Sessions(db, WithTables(opts.Tables)).Purge(ctx, now, idleBefore); err != nil {
 		return rep, err
 	}
 	if opts.TokenGrace > 0 {
-		if rep.Tokens, err = Tokens[struct{}](db).Purge(ctx, now.Add(-opts.TokenGrace)); err != nil {
+		if rep.Tokens, err = Tokens[struct{}](db, WithTables(opts.Tables)).Purge(ctx, now.Add(-opts.TokenGrace)); err != nil {
 			return rep, err
 		}
 	}
-	if rep.States, err = OIDCStates(db).Purge(ctx, now); err != nil {
+	if rep.States, err = OIDCStates(db, WithTables(opts.Tables)).Purge(ctx, now); err != nil {
 		return rep, err
 	}
 	decay := opts.BackoffDecay
 	if decay <= 0 {
 		decay = ratelimit.DefaultDecay
 	}
-	rep.Backoff, err = Backoff(db).Prune(ctx, now.Add(-decay))
+	rep.Backoff, err = Backoff(db, WithTables(opts.Tables)).Prune(ctx, now.Add(-decay))
 	return rep, err
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
-// OIDCStateStore keeps [oidc.FlowState] records in the oidc_states table. It
+// OIDCStateStore keeps [oidc.FlowState] records in the auth_oidc_states table (or the table set with [WithTables]). It
 // implements [oidc.StateStore]: a flow is stored by Put when a sign-in
 // starts and removed by Take when the callback arrives, so a state is
 // single use even across processes sharing the database. Create it with
@@ -22,21 +22,25 @@ import (
 // (see [Purge]). Because starting a sign-in needs no authentication, rate
 // limit the endpoint that does it. An OIDCStateStore is safe for concurrent
 // use.
-type OIDCStateStore struct{ db *sqlitedb.DB }
+type OIDCStateStore struct {
+	db *sqlitedb.DB
+	t  Tables
+}
 
 var _ oidc.StateStore = OIDCStateStore{}
 
-// OIDCStates returns the sign-in flow store over db, whose tables must exist
-// (see [Install] and [Schema]). It panics if db is nil.
-func OIDCStates(db *sqlitedb.DB) OIDCStateStore {
+// OIDCStates returns the sign-in flow store over db, whose tables must exist (see [Install] and [Schema]). Pass the
+// same [WithTables] option to every call that touches the tables; an invalid
+// table name panics, as does a nil db.
+func OIDCStates(db *sqlitedb.DB, opts ...Option) OIDCStateStore {
 	if db == nil {
 		panic("sqlstore: OIDCStates: nil database")
 	}
-	return OIDCStateStore{db: db}
+	return OIDCStateStore{db: db, t: mustTables("OIDCStates", opts)}
 }
 
 const stateColumns = `state_digest, nonce_digest, binding_digest, verifier, provider_id, purpose, return_to,
-	user_id, session_id, redirect_uri, reauth, started_us, expires_us`
+	user_id, session_id, redirect_uri, reauth, started_at, expires_at`
 
 // Put implements [oidc.StateStore]. It returns an error for an empty digest
 // and for a digest that is already stored.
@@ -45,11 +49,11 @@ func (st OIDCStateStore) Put(ctx context.Context, fs oidc.FlowState) error {
 		return fmt.Errorf("sqlstore: oidc.put: empty state digest: %w", ErrInvalidOption)
 	}
 	return write(ctx, st.db, "oidc.put", func(q querier) error {
-		_, err := q.ExecContext(ctx, `INSERT INTO oidc_states (`+stateColumns+`)
+		_, err := q.ExecContext(ctx, `INSERT INTO `+st.t.OIDCStates+` (`+stateColumns+`)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			fs.StateDigest, orEmpty(fs.NonceDigest), orEmpty(fs.BindingDigest), orEmpty(fs.Verifier), fs.ProviderID,
 			fs.Purpose, fs.ReturnTo, fs.UserID, fs.SessionID, fs.RedirectURI, fs.Reauth,
-			micros(fs.StartedAt), micros(fs.ExpiresAt))
+			millis(fs.StartedAt), millis(fs.ExpiresAt))
 		if isDuplicate(err) {
 			return fmt.Errorf("duplicate flow: %w", err)
 		}
@@ -72,13 +76,13 @@ func (st OIDCStateStore) Take(ctx context.Context, stateDigest []byte) (oidc.Flo
 	var fs oidc.FlowState
 	err := write(ctx, st.db, "oidc.take", func(q querier) error {
 		var started, expires int64
-		err := q.QueryRowContext(ctx, `DELETE FROM oidc_states WHERE state_digest = ? RETURNING `+stateColumns, stateDigest).
+		err := q.QueryRowContext(ctx, `DELETE FROM `+st.t.OIDCStates+` WHERE state_digest = ? RETURNING `+stateColumns, stateDigest).
 			Scan(&fs.StateDigest, &fs.NonceDigest, &fs.BindingDigest, &fs.Verifier, &fs.ProviderID, &fs.Purpose,
 				&fs.ReturnTo, &fs.UserID, &fs.SessionID, &fs.RedirectURI, &fs.Reauth, &started, &expires)
 		if errors.Is(err, sql.ErrNoRows) {
 			return oidc.ErrStateNotFound
 		}
-		fs.StartedAt, fs.ExpiresAt = fromMicros(started), fromMicros(expires)
+		fs.StartedAt, fs.ExpiresAt = fromMillis(started), fromMillis(expires)
 		return err //nolint:wrapcheck // wrapped by write
 	})
 	if err != nil {
@@ -90,5 +94,5 @@ func (st OIDCStateStore) Take(ctx context.Context, stateDigest []byte) (oidc.Flo
 // Purge deletes every flow that expired before now and returns how many it
 // deleted.
 func (st OIDCStateStore) Purge(ctx context.Context, now time.Time) (int64, error) {
-	return deleteBatched(ctx, st.db, "oidc.purge", "oidc_states", `expires_us < ?`, micros(now))
+	return deleteBatched(ctx, st.db, "oidc.purge", st.t.OIDCStates, `expires_at < ?`, millis(now))
 }

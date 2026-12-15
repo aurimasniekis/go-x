@@ -2,9 +2,11 @@ package sqlstore_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // the SQLite driver sqlitedb opens by default
@@ -38,7 +40,7 @@ func Example() {
 	}
 
 	// Sessions survive restarts and are shared by every process.
-	m, err := session.NewManager(sqlstore.Sessions(db))
+	m, err := session.NewManager(sqlstore.Sessions(db), session.WithIDFunc(sqlstore.NewSessionID))
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -49,7 +51,7 @@ func Example() {
 		return
 	}
 	s, err := m.Authenticate(ctx, tok)
-	fmt.Println("user:", s.UserID, err)
+	fmt.Println("user:", s.UserID, strings.HasPrefix(s.ID, "ses_"), err)
 
 	// Failed logins are throttled across restarts too.
 	b := ratelimit.NewBackoff(sqlstore.Backoff(db))
@@ -60,7 +62,42 @@ func Example() {
 	rep, err := sqlstore.Purge(ctx, db, time.Now(), sqlstore.PurgeOptions{SessionIdle: session.DefaultIdle})
 	fmt.Println("purged sessions:", rep.Sessions, err)
 	// Output:
-	// user: alice <nil>
+	// user: alice true <nil>
 	// blocked: false <nil>
 	// purged sessions: 0 <nil>
+}
+
+// Install under other table names, and check a schema that the application
+// created itself, as its migrations do.
+func ExampleVerify() {
+	ctx := context.Background()
+	dir, err := os.MkdirTemp("", "sqlstore-example")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	db, err := sqlitedb.Open(ctx, filepath.Join(dir, "app.db"))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = db.Close() }()
+
+	tables := sqlstore.WithTables(sqlstore.Tables{Sessions: "app_sessions"})
+	script, err := sqlstore.SchemaFor(tables) // the SQL to put in a migration
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	if _, err := db.Write().ExecContext(ctx, script); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println("verify custom names:", sqlstore.Verify(ctx, db, tables))
+	// The default names were never created.
+	fmt.Println("verify default names:", errors.Is(sqlstore.Verify(ctx, db), sqlitedb.ErrTableMissing))
+	// Output:
+	// verify custom names: <nil>
+	// verify default names: true
 }

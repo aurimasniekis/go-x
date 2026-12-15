@@ -24,19 +24,19 @@ type querier interface {
 // rowScanner is what *sql.Row and *sql.Rows share.
 type rowScanner interface{ Scan(dest ...any) error }
 
-// micros maps the zero time to 0, the "not set" of the schema.
-func micros(t time.Time) int64 {
+// millis maps the zero time to 0, the "not set" of the schema.
+func millis(t time.Time) int64 {
 	if t.IsZero() {
 		return 0
 	}
-	return sqlitedb.Micros(t)
+	return sqlitedb.Millis(t)
 }
 
-func fromMicros(us int64) time.Time {
-	if us == 0 {
+func fromMillis(ms int64) time.Time {
+	if ms == 0 {
 		return time.Time{}
 	}
-	return sqlitedb.FromMicros(us)
+	return sqlitedb.FromMillis(ms)
 }
 
 // wrap adds the operation to a non-nil error, keeping it matchable with
