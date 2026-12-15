@@ -87,17 +87,38 @@ driver, then create the tables with `CreateTables`, or take the statements
 from `Schema`:
 
 ```sql
-CREATE TABLE IF NOT EXISTS memory_blobs (scope TEXT NOT NULL, sum TEXT NOT NULL, data BLOB NOT NULL, touched BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (scope, sum))
-CREATE TABLE IF NOT EXISTS memory_heads (scope TEXT NOT NULL PRIMARY KEY, rev TEXT NOT NULL)
+CREATE TABLE IF NOT EXISTS memory_blobs (scope TEXT NOT NULL, sum TEXT NOT NULL, data BLOB NOT NULL, touched_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (scope, sum)) STRICT
+CREATE TABLE IF NOT EXISTS memory_heads (scope TEXT NOT NULL PRIMARY KEY, rev TEXT NOT NULL) STRICT
 ```
+
+`CreateTables` does not trust an existing table of the same name: it runs
+`Verify`, which returns an error wrapping `ErrSchemaMismatch` when a table
+is missing or has other columns. Applications that copy the SQL into their
+own migrations call `backend.Verify(ctx)` in a test or at startup. Verify
+checks column names only, not types or the unit of stored times.
+
+Versions before this one stored nanoseconds in a column named `touched`.
+Migrate an existing database once, before starting the new version:
+
+```sql
+ALTER TABLE memory_blobs RENAME COLUMN touched TO touched_at;
+UPDATE memory_blobs SET touched_at = touched_at / 1000000;
+```
+
+(Use your table prefix instead of `memory_`. SQLite cannot convert an
+existing table to `STRICT` in place; a table made by the old version works
+unchanged, and a new database gets `STRICT` tables. To convert, create the
+new tables, `INSERT ... SELECT` into them and rename.)
 
 `Swap` is `UPDATE ... SET rev = new WHERE scope = ? AND rev = old`, or an
 `INSERT` that the primary key rejects when another writer was first.
 `Touch` and `Delete` are single conditional statements on the `touched`
-column (Unix nanoseconds).
+column (INTEGER Unix milliseconds; a time is truncated to the millisecond).
 `WithSQLDialect` selects placeholders and column types: `DialectSQLite`
 (default, and the one the tests run), `DialectPostgres` and `DialectMySQL`
 (`VARCHAR(600)` ASCII keys: scopes can be `MaxScopeBytes`, 523 bytes, long).
+SQLite uses `INTEGER` and `STRICT` tables; Postgres and MySQL use `BIGINT`
+because their `INTEGER` has only 32 bits.
 A custom dialect's text type must hold `MaxScopeBytes` bytes; a column that
 truncates would mix up collections. `WithSQLTablePrefix` renames the
 tables.
