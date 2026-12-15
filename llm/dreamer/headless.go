@@ -50,7 +50,9 @@ func WithHeadlessOptions(opts ...headless.Option) HeadlessOption {
 // The client must run claude on this machine, since the workspace is a local
 // folder. [Budget.MaxTurns] and [Budget.MaxCost] (in USD) become the run's
 // --max-turns and --max-budget-usd; running out of either ends the dream
-// like [ErrBudget]. Options given with [WithHeadlessOptions] are applied
+// like [ErrBudget]. Claude Code's auto memory is turned off
+// (CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 and --settings autoMemoryEnabled=false):
+// its instructions use another note format than the collection's. Options given with [WithHeadlessOptions] are applied
 // last and can override all of the above.
 func Headless(c *headless.Client, opts ...HeadlessOption) WorkspaceBackend {
 	h := &headlessBackend{c: c}
@@ -101,6 +103,11 @@ func (h *headlessBackend) Dream(ctx context.Context, in *Input) (*Output, error)
 		headless.WithJSONSchema(json.RawMessage(reportSchema)),
 		headless.WithAppendSystemPrompt(systemPrompt(in.Instructions)),
 		headless.WithMaxTurns(in.Budget.MaxTurns),
+		// Claude Code's auto memory carries its own system-prompt
+		// instructions with another frontmatter format (nested
+		// metadata.type) that [memory.ParseNote] refuses.
+		headless.WithEnv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+		headless.WithSettingsJSON(map[string]any{"autoMemoryEnabled": false}),
 	}
 	if mc := in.Budget.MaxCost; mc.Amount > 0 {
 		if mc.Currency != "" && mc.Currency != "USD" {

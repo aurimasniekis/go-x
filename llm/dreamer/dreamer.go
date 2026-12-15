@@ -315,7 +315,9 @@ func (d *Dreamer) logInfo(ctx context.Context, msg string, args ...any) {
 // then advances the evidence cursors (not when the budget ran out). With
 // [Plan.AutoMerge] a proposal whose ops all passed is merged at once.
 //
-// A proposal with no accepted change has [StatusNoChange]. Run returns an
+// A proposal with no accepted change has [StatusNoChange], or
+// [StatusRefused] (and the evidence cursors do not advance) when ops were
+// proposed and every one was refused. Run returns an
 // error wrapping [ErrDreamOpen] while an open proposal waits for review
 // (unless [Plan.Supersede]), [ErrBusy] when another dream of the
 // collection finished while this one ran, [ErrInvalidOption] or
@@ -398,6 +400,12 @@ func (d *Dreamer) Run(ctx context.Context, plan Plan) (*Proposal, error) {
 	}
 	if ch := changes(base, c.cur); len(ch) == 0 {
 		p.Status = StatusNoChange
+		if len(c.accepted) == 0 && len(p.Rejected)+p.RejectedOmitted > 0 {
+			// Every op was refused: the evidence was not used, so keep it
+			// for the next dream.
+			p.Status = StatusRefused
+			cursors = nil
+		}
 	} else {
 		p.BaseBlobs = baseBlobs(tr, c.accepted, ch)
 	}

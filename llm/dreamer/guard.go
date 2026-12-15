@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -202,7 +203,67 @@ func (c *checker) run(ctx context.Context, ops []Op) error {
 			c.rejected = append(c.rejected, Rejection{Op: ops[i], Reason: reason})
 		}
 	}
+	c.settleLinks()
 	return nil
+}
+
+// settleLinks checks dangling links against the tree after all ops, so notes
+// created in one proposal may link to each other. While a link stays
+// dangling, it rejects the last accepted op that touches the note holding it
+// (or else the last destructive op, or else the last op) and replays the rest.
+func (c *checker) settleLinks() {
+	before := dangling(c.base)
+	for len(c.accepted) > 0 {
+		after := dangling(c.cur)
+		key, bad := "", []string(nil)
+		for _, k := range slices.Sorted(maps.Keys(after)) {
+			if len(after[k]) > len(before[k]) {
+				key, bad = k, after[k]
+				break
+			}
+		}
+		if key == "" {
+			return
+		}
+		culprit := -1
+		for i := len(c.accepted) - 1; i >= 0 && culprit < 0; i-- {
+			for _, p := range append([]string{c.accepted[i].Path}, c.accepted[i].From...) {
+				if slices.Contains(bad, p) {
+					culprit = i
+					break
+				}
+			}
+		}
+		for i := len(c.accepted) - 1; i >= 0 && culprit < 0; i-- {
+			if destructive(c.accepted[i].Kind) {
+				culprit = i
+			}
+		}
+		if culprit < 0 {
+			culprit = len(c.accepted) - 1
+		}
+		c.rejected = append(c.rejected, Rejection{Op: c.accepted[culprit], Reason: "adds index problem " + key + " (after all ops of the proposal)"})
+		rest := slices.Delete(slices.Clone(c.accepted), culprit, culprit+1)
+		c.replay(rest)
+	}
+}
+
+// replay rebuilds the working tree and counters from ops that already passed
+// every check.
+func (c *checker) replay(ops []Op) {
+	c.cur = c.base.clone()
+	c.ops, c.deletes, c.creates, c.changed = 0, 0, 0, 0
+	c.accepted = nil
+	for i := range ops {
+		next := c.cur.clone()
+		if next.apply(&ops[i]) != "" {
+			continue
+		}
+		c.count(&ops[i])
+		c.cur = next
+		c.accepted = append(c.accepted, ops[i])
+	}
+	c.problems = problemSet(c.cur)
 }
 
 // finish rejects everything when a cap was hit and Partial is off.
@@ -555,25 +616,42 @@ func (c *checker) count(op *Op) {
 // problemSet counts the index problems of t's notes that the guardrails
 // care about, by kind and detail.
 func problemSet(t tree) map[string]int {
+	out := map[string]int{}
+	for _, p := range indexProblems(t) {
+		switch p.Kind {
+		case memory.ProblemInvalid, memory.ProblemDuplicateName:
+			d, _, _ := strings.Cut(p.Detail, " is also used by ")
+			out[p.Kind+": "+d]++
+		}
+	}
+	return out
+}
+
+// dangling lists, per problem key, the notes holding a dangling link. Links
+// are judged apart from problemSet: only on the tree after all ops.
+func dangling(t tree) map[string][]string {
+	out := map[string][]string{}
+	for _, p := range indexProblems(t) {
+		if p.Kind == memory.ProblemDanglingLink {
+			k := p.Kind + ": " + p.Detail
+			out[k] = append(out[k], p.Path)
+		}
+	}
+	return out
+}
+
+func indexProblems(t tree) []memory.Problem {
 	fsys := fstest.MapFS{}
 	for p, s := range t {
 		if strings.EqualFold(path.Ext(p), ".md") {
 			fsys[p] = &fstest.MapFile{Data: []byte(s)}
 		}
 	}
-	out := map[string]int{}
 	ix, err := memory.BuildIndex(fsys)
 	if err != nil {
-		return out
+		return nil
 	}
-	for _, p := range ix.Problems {
-		switch p.Kind {
-		case memory.ProblemInvalid, memory.ProblemDuplicateName, memory.ProblemDanglingLink:
-			d, _, _ := strings.Cut(p.Detail, " is also used by ")
-			out[p.Kind+": "+d]++
-		}
-	}
-	return out
+	return ix.Problems
 }
 
 func newProblem(before, after map[string]int) string {
