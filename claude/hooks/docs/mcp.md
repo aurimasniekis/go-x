@@ -18,6 +18,26 @@ between Claude and the server's connection. Claude sees the tools as
 srv.OnMCP("tools", mcpbridge.New(mcpServer))
 ```
 
+## Which session is calling
+
+The ctx passed to `NewMCPSession`, and to every `HandleMCP` call, carries
+the name of the registered session (the argument of `Server.Register`) that
+opened the connection. Read it with `hooks.SessionFromContext(ctx)`, for
+example to answer a tool call for *this* session:
+
+```go
+func (f *factory) NewMCPSession(ctx context.Context, send hooks.MCPSendFunc) (hooks.MCPSessionHandler, error) {
+    session, _ := hooks.SessionFromContext(ctx)
+    return &handler{session: session}, nil
+}
+```
+
+The value is set by the server after the token is checked, so a client cannot
+choose it. Every registered session can still open every `OnMCP` name: the
+factory decides what a given session may do (and can return an error from
+`NewMCPSession` to refuse it). mcpbridge needs no change; its handlers can
+call `SessionFromContext` on the ctx they are given.
+
 ## Any stdio MCP client
 
 The relay is harness-neutral. `RelayMCP` only copies newline-delimited
