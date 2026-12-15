@@ -44,7 +44,7 @@ Step-by-step checklists in `.claude/skills/`. Use them for these tasks:
 | `add-example` | Adding a runnable example project under `examples/` |
 | `release-module` | Releasing, or ordering releases between dependent modules |
 | `manage-dependency` | Adding or upgrading a dependency, a sibling module or a pinned tool |
-| `breaking-change` | Removing or changing exported API, deprecating, v2+ |
+| `breaking-change` | Removing or changing exported API or stored schema, deprecating, v2+ |
 
 ## Repository map
 
@@ -157,6 +157,33 @@ do not weaken the check, skip it, or add `//nolint` without a reason.
 - Accept interfaces, return concrete types; define interfaces where they are
   consumed.
 
+### SQL tables
+
+A module that owns SQL tables follows these conventions:
+
+- **Names:** reuse the name most of the operator's services already use for
+  the same concept (`event_outbox`, `login_throttle`, `audit_events`), with
+  an area prefix only where a name is too generic (`auth_sessions`, not
+  `sessions`). Every table also gets a name option (`WithTable`-style, like
+  `sqlmigrate.WithTable`).
+  Keep the `Schema` const for the defaults and offer a function that returns
+  the schema for custom names.
+- **Columns:** `STRICT` tables; `INTEGER`, never `BIGINT`; booleans are
+  `INTEGER NOT NULL CHECK (x IN (0,1))`; JSON is `TEXT`; IDs are `TEXT`: prefixed by default
+  (`<prefix>_` + lowercase ULID from the `ulid` module, one shared monotonic
+  `Generator`, e.g. `ses_`, `tok_`, `evt_`, `job_`); callers may supply their
+  own IDs or an ID function.
+- **Durability:** `PRAGMA synchronous` is configurable (`WithSynchronous`),
+  default `NORMAL`; document the trade-off (`FULL` is safer on power loss).
+- **Time:** `INTEGER` milliseconds since the Unix epoch, in columns named
+  `*_at` (bare `at` for an event time), no unit suffixes.
+- **Install** fails with a clear error when a table of that name exists with
+  different columns, instead of a silent `CREATE TABLE IF NOT EXISTS`.
+  `Verify(ctx, db)` runs the same check, for apps that copy the SQL into
+  their own migrations.
+- Changing any of this for an existing table (including the ID format) is a breaking change (see the
+  `breaking-change` skill).
+
 ### Documentation
 
 Consumers are mostly agents that read `go doc`, examples and the module
@@ -226,6 +253,8 @@ title after the first entry.
 - `xxxtest` packages have `doc.go`, an `Example` and a `Run` suite.
 - Sentinel error messages carry the package prefix.
 - README, doc comments and docs site match the new behaviour.
+- SQL tables follow the SQL tables rules; a stored schema, table name, unit
+  or format change is marked breaking with the migration SQL.
 - Breaking changes are intended, marked (`!` / `BREAKING CHANGE:`) and
   explained; from v1 on they need a new major version.
 

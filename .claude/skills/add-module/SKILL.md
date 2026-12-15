@@ -24,7 +24,8 @@ description: Add a new go-x library module (scaffold, register, design, test, do
    package-prefixed sentinels, useful zero values, per-type `With…` options
    (`WithClock` for time, `WithRand`, `ErrInvalidOption`; no shared `Option`
    across unrelated types), panics only for documented programmer errors,
-   documented concurrency safety, minimal exported surface. Use `backoff`,
+   documented concurrency safety, minimal exported surface. A module that
+   owns SQL tables follows the "SQL tables" rules in `AGENTS.md`. Use `backoff`,
    `clock`, `apperr` and `redact` instead of new copies. Any `xxxtest`
    package gets a `doc.go`, an Example and `Run(t, newX)`.
 4. Implement with tests (table-driven, parallel, fuzz for parsers,
