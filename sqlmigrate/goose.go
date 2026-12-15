@@ -37,8 +37,8 @@ func (m *Migrator) ImportGoose(ctx context.Context, db DB, gooseTable string) (i
 	if !validTable(gooseTable) {
 		return 0, fmt.Errorf("%w: goose table name %q", ErrInvalid, gooseTable)
 	}
-	if _, err := db.ExecContext(ctx, m.createSQL); err != nil {
-		return 0, fmt.Errorf("sqlmigrate: create migrations table: %w", err)
+	if err := m.Install(ctx, db); err != nil {
+		return 0, err
 	}
 	have, err := m.read(ctx, db)
 	if err != nil {
@@ -69,7 +69,7 @@ func (m *Migrator) ImportGoose(ctx context.Context, db DB, gooseTable string) (i
 	if err != nil {
 		return 0, fmt.Errorf("sqlmigrate: import goose history: begin: %w", err)
 	}
-	at := m.now().UTC().Truncate(time.Microsecond).UnixMicro()
+	at := m.now().UTC().Truncate(time.Millisecond).UnixMilli()
 	for _, v := range todo {
 		if _, err := tx.ExecContext(ctx, m.insertSQL, v, names[v], "", at); err != nil {
 			_ = tx.Rollback()

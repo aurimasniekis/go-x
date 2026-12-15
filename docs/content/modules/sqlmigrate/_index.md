@@ -44,13 +44,18 @@ func migrate(ctx context.Context, db *sql.DB, log *slog.Logger) error {
 ## Behavior
 
 - **Files**: `Load` reads `<version>_<name>.sql` files from the root of an
-  `fs.FS`. `.up.sql`/`.down.sql` pairs (golang-migrate) and goose files
-  (`-- +goose Up`/`Down`) work too: only the up part runs. Other files are
-  ignored.
+  `fs.FS`. `_up.sql`/`_down.sql` and `.up.sql`/`.down.sql` pairs (golang-migrate) and
+  goose files (`-- +goose Up`/`Down`) work too: only the up part runs. Versions
+  may be up to 18 digits, so `20260115123045123_name.sql` timestamps work.
+  Other files are ignored.
 - **Order**: migrations run in version order, each in its own transaction
   with the row that records it in `schema_migrations` (version, name,
-  checksum, applied_at in Unix microseconds UTC). The table is created when
-  missing; `WithTable` renames it.
+  checksum, applied_at in Unix milliseconds UTC). The table is a SQLite
+  `STRICT` table with `INTEGER` columns (the `Schema` constant,
+  `SchemaFor(name)` for another name). `Install` creates it and fails with
+  `ErrSchema` when a table of that name has other columns; `Verify` runs
+  the same check for apps that copy the SQL. `WithTable` renames it;
+  `WithStrict(false)` gives a portable `BIGINT` table for PostgreSQL and MySQL.
 - **Refusals**: before applying anything, `Up` refuses a database with a
   version newer than every known migration (`ErrTooNew`), an applied
   version that is not known (`ErrUnknown`), an applied SQL migration whose
@@ -69,6 +74,9 @@ func migrate(ctx context.Context, db *sql.DB, log *slog.Logger) error {
   before each `Up` that has work and keeps the newest `keep` files.
 - **Goose**: `Migrator.ImportGoose` records the versions in `goose_db_version`
   once, idempotently, so `Up` does not repeat them.
+- **Legacy tables**: `Migrator.ImportLegacy` adopts any table of
+  `(version, name?, applied_at)` (integer seconds, milliseconds, microseconds
+  or nanoseconds, or text dates), recomputing checksums.
 - **Hooks**: `WithBeforeApply` runs once before anything is applied; `WithAfterEach` runs inside each migration's transaction
   (for example a foreign key check).
 - **Drivers**: SQL runs in one `ExecContext` call, so files with several
