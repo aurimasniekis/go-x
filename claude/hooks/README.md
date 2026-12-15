@@ -31,6 +31,7 @@ srv.OnStatusLine(func(ctx context.Context, session string, s hooks.StatusSnapsho
     return fmt.Sprintf("%s %.0f%%", s.Model, s.ContextUsedPercent)
 })
 srv.OnMCP("tools", bridge) // anything with NewMCPSession, such as an mcpbridge bridge
+// inside NewMCPSession/HandleMCP: hooks.SessionFromContext(ctx) is the registered session
 
 l, _ := net.Listen("unix", socketPath)
 go srv.Serve(ctx, l)

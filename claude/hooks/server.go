@@ -44,10 +44,24 @@ type MCPSessionHandler = interface {
 // MCPSessionFactory creates the handler for one MCP connection. It has the
 // shape of claude/headless's factory and is satisfied by an mcpbridge
 // bridge, so `mcpbridge.New(server)` plugs in without adapters. send
-// delivers server-initiated messages (notifications) to Claude. When the
-// connection ends the handler is closed if it implements [io.Closer].
+// delivers server-initiated messages (notifications) to Claude. The ctx
+// carries the registered session that opened the connection: read it with
+// [SessionFromContext]. When the connection ends the handler is closed if it implements [io.Closer].
 type MCPSessionFactory interface {
 	NewMCPSession(ctx context.Context, send MCPSendFunc) (MCPSessionHandler, error)
+}
+
+type sessionKey struct{}
+
+// SessionFromContext returns the name of the registered session (the
+// argument of [Server.Register]) that opened the MCP connection a
+// [MCPSessionFactory] or [MCPSessionHandler] is serving. The ctx passed to
+// NewMCPSession and to every HandleMCP call carries it, so a host can serve
+// per-session tools. ok is false for a ctx that does not come from a
+// [Server].
+func SessionFromContext(ctx context.Context) (session string, ok bool) {
+	session, ok = ctx.Value(sessionKey{}).(string)
+	return session, ok
 }
 
 // StatusFunc renders the status line for session from a sanitized
@@ -464,6 +478,7 @@ func (s *Server) handleMCP(ctx context.Context, cancel context.CancelFunc, sessi
 		_ = writeLine(c, response{Error: fmt.Sprintf("no MCP server %q", name)})
 		return
 	}
+	ctx = context.WithValue(ctx, sessionKey{}, session)
 	var wmu sync.Mutex
 	write := func(b []byte) error {
 		wmu.Lock()

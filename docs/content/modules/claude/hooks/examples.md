@@ -177,3 +177,47 @@ true rate_limit
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/hooks#example-SanitizeStopFailure)
+
+## SessionFromContext
+
+A factory learns which registered session opened the connection with SessionFromContext, so it can serve per-session tools.
+
+```go
+srv := &hooks.Server{}
+srv.OnMCP("tools", sessionMCP{})
+reg, err := srv.Register("session-a")
+if err != nil {
+    panic(err)
+}
+env := hooks.Env{
+    Network: "pipe", Address: "-", Token: reg.Token,
+    Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+        client, server := net.Pipe()
+        go srv.ServeConn(context.WithoutCancel(ctx), server)
+        return client, nil
+    },
+}
+inR, inW := io.Pipe()
+outR, outW := io.Pipe()
+done := make(chan error, 1)
+go func() {
+    err := hooks.RelayMCP(context.Background(), env, "tools", inR, outW)
+    _ = outW.Close()
+    done <- err
+}()
+_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":1,"method":"whoami"}`+"\n")
+reply, _ := bufio.NewReader(outR).ReadString('\n')
+_ = inW.Close()
+if err := <-done; err != nil {
+    panic(err)
+}
+fmt.Print(reply)
+```
+
+Output:
+
+```text
+{"jsonrpc":"2.0","id":1,"result":"session-a"}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/claude/hooks#example-SessionFromContext)

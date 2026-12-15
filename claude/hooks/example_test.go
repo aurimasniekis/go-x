@@ -139,6 +139,54 @@ func ExampleRelayMCP() {
 	// {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}
 }
 
+// sessionMCP answers every request with the registered session it serves.
+type sessionMCP struct{ session string }
+
+func (sessionMCP) NewMCPSession(ctx context.Context, _ hooks.MCPSendFunc) (hooks.MCPSessionHandler, error) {
+	session, _ := hooks.SessionFromContext(ctx)
+	return sessionMCP{session: session}, nil
+}
+
+func (m sessionMCP) HandleMCP(context.Context, json.RawMessage) (json.RawMessage, error) {
+	return json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":"` + m.session + `"}`), nil
+}
+
+// A factory learns which registered session opened the connection with
+// SessionFromContext, so it can serve per-session tools.
+func ExampleSessionFromContext() {
+	srv := &hooks.Server{}
+	srv.OnMCP("tools", sessionMCP{})
+	reg, err := srv.Register("session-a")
+	if err != nil {
+		panic(err)
+	}
+	env := hooks.Env{
+		Network: "pipe", Address: "-", Token: reg.Token,
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go srv.ServeConn(context.WithoutCancel(ctx), server)
+			return client, nil
+		},
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := hooks.RelayMCP(context.Background(), env, "tools", inR, outW)
+		_ = outW.Close()
+		done <- err
+	}()
+	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":1,"method":"whoami"}`+"\n")
+	reply, _ := bufio.NewReader(outR).ReadString('\n')
+	_ = inW.Close()
+	if err := <-done; err != nil {
+		panic(err)
+	}
+	fmt.Print(reply)
+	// Output:
+	// {"jsonrpc":"2.0","id":1,"result":"session-a"}
+}
+
 func ExampleAllowPermissionWith() {
 	out := hooks.AllowPermissionWith(nil, hooks.AllowRules(hooks.PermissionRule{ToolName: "Bash", RuleContent: "go test:*"}))
 	b, _ := json.Marshal(out)
