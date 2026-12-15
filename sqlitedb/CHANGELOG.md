@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/sqlitedb/v0.2.0...sqlitedb/v0.3.0) (2026-12-15)
+
+
+### Features
+
+* **sqlitedb:** VerifyTable/EnsureTable column checks, millisecond helpers ([#400](https://github.com/aurimasniekis/go-x/issues/400)) ([c191572](https://github.com/aurimasniekis/go-x/commit/c191572968f6dd0587f0e8ae383bdba9ed865214))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/sqlitedb/v0.1.0...sqlitedb/v0.2.0) (2026-12-14)
 
 
