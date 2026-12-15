@@ -20,7 +20,7 @@ if err != nil {
 }
 defer func() { _ = db.Close() }()
 db.SetMaxOpenConns(1)
-if _, err := db.ExecContext(ctx, outbox.Schema); err != nil {
+if err := outbox.Install(ctx, db); err != nil {
     panic(err)
 }
 relay, err := outbox.NewRelay(db, printPublisher{})
@@ -62,6 +62,65 @@ orders.created acme {"order":42}
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/outbox#example-package)
 
+## Install
+
+Install fails clearly when a table of the same name has other columns, and Verify checks a table an app created from Schema in its own migrations. Another table name goes through outbox.Table and the WithTable options.
+
+```go
+ctx := context.Background()
+db, _ := sql.Open("sqlite", "file:outbox-install?mode=memory&cache=shared")
+defer func() { _ = db.Close() }()
+db.SetMaxOpenConns(1)
+
+// A leftover table of the same name with other columns is refused.
+_, _ = db.ExecContext(ctx, "CREATE TABLE event_outbox (id TEXT PRIMARY KEY) STRICT")
+err := outbox.Install(ctx, db)
+fmt.Println(errors.Is(err, outbox.ErrSchemaMismatch))
+_, _ = db.ExecContext(ctx, "DROP TABLE event_outbox")
+
+fmt.Println(outbox.Install(ctx, db))
+fmt.Println(outbox.Verify(ctx, db))
+fmt.Println(outbox.Table("billing_outbox").Install(ctx, db))
+```
+
+Output:
+
+```text
+true
+<nil>
+<nil>
+<nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/outbox#example-Install)
+
+## KeepDead
+
+KeepDead removes old published rows but leaves dead letters in the table for inspection.
+
+```go
+ctx := context.Background()
+db, _ := sql.Open("sqlite", "file:outbox-keepdead?mode=memory&cache=shared")
+defer func() { _ = db.Close() }()
+db.SetMaxOpenConns(1)
+_ = outbox.Install(ctx, db)
+relay, _ := outbox.NewRelay(db, failing{}, outbox.WithMaxAttempts(1))
+_, _ = outbox.Enqueue(ctx, db, outbox.Message{ID: "m1", Subject: "s"})
+_, _, _ = relay.Once(ctx) // the only attempt fails: m1 is dead-lettered
+
+n, _ := relay.Purge(ctx, 0, outbox.KeepDead())
+st, _ := relay.Status(ctx)
+fmt.Println(n, st.Dead)
+```
+
+Output:
+
+```text
+0 1
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/outbox#example-KeepDead)
+
 ## Relay.Status
 
 A failing publisher backs off; the status shows the retry.
@@ -71,7 +130,7 @@ ctx := context.Background()
 db, _ := sql.Open("sqlite", "file:outbox-status?mode=memory&cache=shared")
 defer func() { _ = db.Close() }()
 db.SetMaxOpenConns(1)
-_, _ = db.ExecContext(ctx, outbox.Schema)
+_ = outbox.Install(ctx, db)
 relay, _ := outbox.NewRelay(db, failing{})
 _, _ = outbox.Enqueue(ctx, db, outbox.Message{ID: "m1", Subject: "s"})
 _, failed, _ := relay.Once(ctx)

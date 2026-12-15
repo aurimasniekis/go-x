@@ -33,6 +33,15 @@ failure. A requeued row keeps its last error, so it stays in
 published or dead-lettered more than that long ago (not enqueued: a row
 dead-lettered by `WithMaxAge` keeps its full retention). Pending rows are never deleted. Run it on a schedule.
 
+Pass `outbox.KeepDead()` to delete only published rows and keep dead letters
+for inspection, `Status` and `Requeue`:
+
+```go
+n, err := relay.Purge(ctx, 7*24*time.Hour, outbox.KeepDead())
+```
+
+Dead rows then stay until you requeue them or purge without `KeepDead`.
+
 ## Test
 
 Give the database a fake clock, the relay the same clock and a fake
@@ -41,7 +50,7 @@ publisher, and drive rounds with `Once`:
 ```go
 clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 db := sqlitetest.Open(t, sqlitetest.With(sqlitedb.WithClock(clk.Now)))
-_, _ = db.Write().ExecContext(ctx, outbox.Schema)
+_ = outbox.Install(ctx, db.Write())
 relay, _ := outbox.NewRelay(db.Write(), fake,
     outbox.WithClock(clk), outbox.WithRand(func() float64 { return 0.5 }))
 ```

@@ -19,8 +19,9 @@ go get github.com/aurimasniekis/go-x/outbox@latest
 ## Usage
 
 ```go
-// Once, at start-up or in a migration.
-_, err := db.ExecContext(ctx, outbox.Schema)
+// Once, at start-up: creates the event_outbox table, or fails clearly if a
+// table of that name has other columns.
+err := outbox.Install(ctx, db)
 
 relay, err := outbox.NewRelay(db, publisher) // publisher implements outbox.Publisher
 go relay.Run(ctx)                            // sleeps on Kick and one retry timer
@@ -36,6 +37,53 @@ The [Publisher](https://pkg.go.dev/github.com/aurimasniekis/go-x/outbox#Publishe
 receives [Message.ID](https://pkg.go.dev/github.com/aurimasniekis/go-x/outbox#Message)
 and must use it as a deduplication key: delivery is at least once.
 
+## Table, time and verification
+
+`outbox.Install(ctx, db)` creates the table `event_outbox` (STRICT, times in
+Unix milliseconds) and its partial indexes, then checks the columns. A table
+of that name with other columns, or one that is not STRICT (a database from
+before milliseconds), fails with an error wrapping `outbox.ErrSchemaMismatch`
+instead of being silently kept. Apps that copy `outbox.Schema` into their own
+migrations call `outbox.Verify(ctx, db)` afterwards.
+
+Another table name: `outbox.Table("billing_outbox").Install(ctx, db)`,
+`outbox.SchemaFor(name)`, `outbox.WithTable(name)` for `Enqueue` and
+`outbox.WithRelayTable(name)` for `NewRelay`.
+
+### Migrating from before milliseconds
+
+Earlier versions used a table named `outbox` with microsecond times and no
+STRICT, and generated bare ULIDs (existing rows keep their IDs). Run once
+before starting the new version:
+
+```sql
+BEGIN;
+CREATE TABLE event_outbox (
+    id              TEXT    PRIMARY KEY,
+    subject         TEXT    NOT NULL,
+    type            TEXT    NOT NULL DEFAULT '',
+    headers         TEXT    NOT NULL DEFAULT '{}',
+    payload         BLOB    NOT NULL,
+    created_at      INTEGER NOT NULL,
+    next_attempt_at INTEGER NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    last_error      TEXT    NOT NULL DEFAULT '',
+    published_at    INTEGER,
+    dead_at         INTEGER
+) STRICT;
+INSERT INTO event_outbox
+    SELECT id, subject, type, headers, payload, created_at / 1000, next_attempt_at / 1000,
+           attempts, last_error, published_at / 1000, dead_at / 1000
+    FROM outbox;
+DROP TABLE outbox; -- also drops its indexes
+COMMIT;
+```
+
+Then call `outbox.Install`, which creates the indexes. To keep the old table
+name instead, use `outbox.Table("outbox")`, `WithTable("outbox")` and
+`WithRelayTable("outbox")`, rebuild it as above under that name and divide the
+times by 1000.
+
 ## Guarantees and limits
 
 - **Atomic:** a rolled-back transaction leaves no message and wakes nobody.
@@ -50,7 +98,10 @@ and must use it as a deduplication key: delivery is at least once.
   or when it fails and is older than `WithMaxAge` (default 24 h). Requeue with
   `Relay.Requeue` or `RequeueDead`.
 - **Timestamps:** `Enqueue` uses `q.Now()` when the querier has one
-  (`sqlitedb.Tx` does) and the system clock otherwise.
+  (`sqlitedb.Tx` does) and the system clock otherwise. Every time column is
+  **Unix milliseconds**.
+- **IDs:** a message without an ID gets `evt_` and a lowercase ULID, strictly
+  increasing within a process. Supply your own `Message.ID`, or `WithIDFunc`.
 - **Logging:** only IDs, subjects, counts and errors; never payloads or headers.
 
 ## Guides

@@ -14,6 +14,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/backoff"
 	"github.com/aurimasniekis/go-x/clock"
+	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
 // Defaults of a [Relay] built without the matching option.
@@ -70,6 +71,7 @@ type Publisher interface {
 // called at any time.
 type Relay struct {
 	db        *sql.DB
+	table     Table
 	pub       Publisher
 	policy    backoff.Policy
 	rnd       func() float64
@@ -113,6 +115,11 @@ func WithBatch(n int) RelayOption { return func(r *Relay) { r.batch = n } }
 // it only takes effect if the [Publisher] honors its context.
 func WithTimeout(d time.Duration) RelayOption { return func(r *Relay) { r.timeout = d } }
 
+// WithRelayTable sets the outbox table the relay reads and updates (default
+// [DefaultTable]). An invalid name makes [NewRelay] return [ErrInvalidOption].
+// Give [Enqueue] the same name with [WithTable].
+func WithRelayTable(name string) RelayOption { return func(r *Relay) { r.table = Table(name) } }
+
 // WithClock sets the clock that decides which rows are due, stamps retries
 // and ages, and provides the timer [Relay.Run] sleeps on (default
 // [clock.System]). A nil clock is ignored.
@@ -126,8 +133,8 @@ func WithLogger(l *slog.Logger) RelayOption { return func(r *Relay) { r.log = l 
 // math/rand/v2). Tests pass a fixed function for deterministic delays.
 func WithRand(rnd func() float64) RelayOption { return func(r *Relay) { r.rnd = rnd } }
 
-// NewRelay returns a relay that publishes the outbox table of db through
-// pub. Defaults: [WithPolicy] one second doubling to five minutes with
+// NewRelay returns a relay that publishes the outbox table of db ([DefaultTable]
+// unless [WithRelayTable] says otherwise) through pub. Defaults: [WithPolicy] one second doubling to five minutes with
 // symmetric jitter 0.5, [DefaultMaxAttempts], [DefaultMaxAge],
 // [DefaultBatch], [DefaultTimeout], the system clock and no logging. It
 // returns an error wrapping [ErrInvalidOption] when db or pub is nil or an
@@ -135,6 +142,7 @@ func WithRand(rnd func() float64) RelayOption { return func(r *Relay) { r.rnd = 
 func NewRelay(db *sql.DB, pub Publisher, opts ...RelayOption) (*Relay, error) {
 	r := &Relay{
 		db:       db,
+		table:    DefaultTable,
 		pub:      pub,
 		policy:   backoff.Policy{Base: time.Second, Max: 5 * time.Minute, Jitter: 0.5, JitterMode: backoff.JitterSymmetric},
 		maxTries: DefaultMaxAttempts,
@@ -153,6 +161,8 @@ func NewRelay(db *sql.DB, pub Publisher, opts ...RelayOption) (*Relay, error) {
 		return nil, fmt.Errorf("%w: nil database", ErrInvalidOption)
 	case pub == nil:
 		return nil, fmt.Errorf("%w: nil publisher", ErrInvalidOption)
+	case r.table.check() != nil:
+		return nil, fmt.Errorf("%w: table name %q is not a plain identifier", ErrInvalidOption, string(r.table))
 	case r.maxTries <= 0:
 		return nil, fmt.Errorf("%w: max attempts %d", ErrInvalidOption, r.maxTries)
 	case r.maxAge <= 0:
@@ -248,15 +258,15 @@ const idle = time.Hour
 // behind it wait for it, so its time is the time of the next round.
 func (r *Relay) untilNext(ctx context.Context) (time.Duration, error) {
 	var next int64
-	err := r.db.QueryRowContext(ctx, `SELECT next_attempt_at FROM outbox
-WHERE published_at IS NULL AND dead_at IS NULL ORDER BY created_at, rowid LIMIT 1`).Scan(&next)
+	err := r.db.QueryRowContext(ctx, r.table.sql(`SELECT next_attempt_at FROM {t}
+WHERE published_at IS NULL AND dead_at IS NULL ORDER BY created_at, rowid LIMIT 1`)).Scan(&next)
 	if errors.Is(err, sql.ErrNoRows) {
 		return idle, nil
 	}
 	if err != nil {
 		return 0, fmt.Errorf("outbox: read next attempt: %w", err)
 	}
-	return min(max(time.UnixMicro(next).Sub(r.clk.Now()), 0), idle), nil
+	return min(max(sqlitedb.FromMillis(next).Sub(r.clk.Now()), 0), idle), nil
 }
 
 type row struct {
@@ -355,9 +365,9 @@ func (r *Relay) publish(ctx context.Context, m Message) (err error) {
 // are due, stopping at the first one that is not. Rows with undecodable
 // headers are returned separately.
 func (r *Relay) due(ctx context.Context, now time.Time) (rows []row, bad []badRow, err error) {
-	rs, err := r.db.QueryContext(ctx, `SELECT id, subject, type, headers, payload, created_at, attempts, next_attempt_at FROM outbox
+	rs, err := r.db.QueryContext(ctx, r.table.sql(`SELECT id, subject, type, headers, payload, created_at, attempts, next_attempt_at FROM {t}
 WHERE published_at IS NULL AND dead_at IS NULL
-ORDER BY created_at, rowid LIMIT ?`, r.batch)
+ORDER BY created_at, rowid LIMIT ?`), r.batch)
 	if err != nil {
 		return nil, nil, fmt.Errorf("outbox: read due rows: %w", err)
 	}
@@ -372,7 +382,7 @@ ORDER BY created_at, rowid LIMIT ?`, r.batch)
 		if err := rs.Scan(&rw.msg.ID, &rw.msg.Subject, &rw.msg.Type, &headers, &rw.msg.Payload, &created, &rw.attempts, &next); err != nil {
 			return nil, nil, fmt.Errorf("outbox: scan row: %w", err)
 		}
-		if next > now.UnixMicro() {
+		if next > sqlitedb.Millis(now) {
 			break
 		}
 		if headers != "" && headers != "{}" {
@@ -381,7 +391,7 @@ ORDER BY created_at, rowid LIMIT ?`, r.batch)
 				continue
 			}
 		}
-		rw.created = time.UnixMicro(created).UTC()
+		rw.created = sqlitedb.FromMillis(created)
 		rows = append(rows, rw)
 	}
 	if err := rs.Err(); err != nil {
@@ -394,9 +404,8 @@ ORDER BY created_at, rowid LIMIT ?`, r.batch)
 // delivered must be recorded as such. They only touch rows that are still
 // pending, so a second relay cannot undo the other's outcome.
 func (r *Relay) markPublished(ctx context.Context, id string) error {
-	_, err := r.db.ExecContext(context.WithoutCancel(ctx),
-		`UPDATE outbox SET published_at = ?, last_error = '' WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`,
-		r.clk.Now().UnixMicro(), id)
+	_, err := r.db.ExecContext(context.WithoutCancel(ctx), r.table.sql(`UPDATE {t} SET published_at = ?, last_error = '' WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`),
+		sqlitedb.Millis(r.clk.Now()), id)
 	if err != nil {
 		return fmt.Errorf("outbox: mark %s published: %w", id, err)
 	}
@@ -405,9 +414,8 @@ func (r *Relay) markPublished(ctx context.Context, id string) error {
 
 func (r *Relay) markDead(ctx context.Context, id, msg string) error {
 	r.log.Error("outbox: message dead-lettered", slog.String("id", id), slog.String("error", msg))
-	_, err := r.db.ExecContext(context.WithoutCancel(ctx),
-		`UPDATE outbox SET last_error = ?, dead_at = ? WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`,
-		msg, r.clk.Now().UnixMicro(), id)
+	_, err := r.db.ExecContext(context.WithoutCancel(ctx), r.table.sql(`UPDATE {t} SET last_error = ?, dead_at = ? WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`),
+		msg, sqlitedb.Millis(r.clk.Now()), id)
 	return wrapMark(id, err)
 }
 
@@ -421,15 +429,15 @@ func (r *Relay) markFailed(ctx context.Context, rw row, perr error) (time.Time, 
 	if attempts >= r.maxTries || now.Sub(rw.created) >= r.maxAge {
 		r.log.Error("outbox: message dead-lettered", slog.String("id", rw.msg.ID), slog.String("subject", rw.msg.Subject),
 			slog.Int("attempts", attempts), slog.String("error", msg))
-		_, err := r.db.ExecContext(ctx, `UPDATE outbox SET attempts = ?, last_error = ?, dead_at = ?
-WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`, attempts, msg, now.UnixMicro(), rw.msg.ID)
+		_, err := r.db.ExecContext(ctx, r.table.sql(`UPDATE {t} SET attempts = ?, last_error = ?, dead_at = ?
+WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`), attempts, msg, sqlitedb.Millis(now), rw.msg.ID)
 		return time.Time{}, wrapMark(rw.msg.ID, err)
 	}
 	r.log.Warn("outbox: publish failed, will retry", slog.String("id", rw.msg.ID), slog.String("subject", rw.msg.Subject),
 		slog.Int("attempts", attempts), slog.String("error", msg))
 	next := now.Add(r.policy.Delay(attempts, r.rnd))
-	_, err := r.db.ExecContext(ctx, `UPDATE outbox SET attempts = ?, last_error = ?, next_attempt_at = ?
-WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`, attempts, msg, next.UnixMicro(), rw.msg.ID)
+	_, err := r.db.ExecContext(ctx, r.table.sql(`UPDATE {t} SET attempts = ?, last_error = ?, next_attempt_at = ?
+WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`), attempts, msg, sqlitedb.Millis(next), rw.msg.ID)
 	return next, wrapMark(rw.msg.ID, err)
 }
 
