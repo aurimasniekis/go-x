@@ -17,7 +17,7 @@ import (
 type Session struct {
 	// ID identifies the session to its owner, for listing and revoking
 	// it from another device. It is not secret and cannot be used to
-	// sign in. The default is a lowercase ULID (see [WithIDFunc]).
+	// sign in. The default is "ses_" and a lowercase ULID (see [WithIDFunc]).
 	ID string
 	// UserID is the account the session belongs to. Never empty.
 	UserID string

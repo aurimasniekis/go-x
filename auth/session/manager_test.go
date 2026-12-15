@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -88,8 +89,9 @@ func TestCreateDefaultIDs(t *testing.T) {
 	e := newEnv(t)
 	_, a := e.create(t, session.CreateInput{})
 	_, b := e.create(t, session.CreateInput{})
-	if len(a.ID) != 26 || a.ID != strings.ToLower(a.ID) || a.ID >= b.ID {
-		t.Errorf("IDs %q, %q: want increasing lowercase ULIDs", a.ID, b.ID)
+	re := regexp.MustCompile("^ses_[0-9a-z]{26}$")
+	if !re.MatchString(a.ID) || !re.MatchString(b.ID) || a.ID >= b.ID {
+		t.Errorf("IDs %q, %q: want increasing ses_ + lowercase ULIDs", a.ID, b.ID)
 	}
 }
 

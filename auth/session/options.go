@@ -107,8 +107,8 @@ func WithRand(r io.Reader) Option {
 }
 
 // WithIDFunc sets how session IDs ([Session.ID]) are made. Default: a
-// lowercase ULID from a generator that reads the manager's clock, so
-// IDs sort by creation time. IDs must be unique; they are not secret. A
+// "ses_" and a lowercase ULID, such as "ses_01hf7yat0004hmasw9nf6yy093",
+// from a generator that reads the manager's clock, so IDs sort by creation time. IDs must be unique; they are not secret. A
 // nil function keeps the default.
 func WithIDFunc(ids func() string) Option {
 	return func(c *config) {
