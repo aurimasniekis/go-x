@@ -69,9 +69,10 @@ The driver must accept a plain file path as its data source name.
 
 In WAL mode, `synchronous=NORMAL` (the default) never corrupts the
 database. A power loss or OS crash can lose the last few committed
-transactions, never part of one. Use `SynchronousFull` where every commit
-must survive power loss (audit logs, ledgers, credentials); each commit then
-waits for an fsync.
+transactions, never part of one. The trade-off: `NORMAL` skips the fsync at
+each commit, so it is faster; `FULL` is safer on power loss and what most
+services use for audit logs, ledgers and credentials, but each commit waits
+for an fsync. The default stays NORMAL; opt in with `WithSynchronous`.
 
 ```go
 db, err := sqlitedb.Open(ctx, path, sqlitedb.WithSynchronous(sqlitedb.SynchronousFull))

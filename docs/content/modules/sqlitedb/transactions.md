@@ -13,7 +13,7 @@ connection and commits it when `fn` returns nil:
 ```go
 err := db.Tx(ctx, "orders.create", func(tx *sqlitedb.Tx) error {
     res, err := tx.ExecContext(ctx,
-        "INSERT INTO orders (customer, created_us) VALUES (?, ?)", customer, tx.NowMicros())
+        "INSERT INTO orders (customer, created_at) VALUES (?, ?)", customer, tx.NowMillis())
     if err != nil {
         return err
     }
@@ -44,8 +44,12 @@ There is one writer. While `fn` runs, every other write waits. In `fn`:
   sleeps;
 - compute what you can before `Tx`, and do side effects in `AfterCommit`.
 
-`Tx` may run `fn` more than once (see below), so `fn` must not change
-anything outside the transaction.
+`Tx` may run `fn` more than once (see below), so `fn` must be safe to
+re-run: it must not change anything outside the transaction (no counters, no
+file writes, no published events), because a busy attempt is rolled back and
+`fn` runs again, up to 5 attempts. Put side effects in `AfterCommit`, which
+runs once. `WithMaxAttempts(1)` disables the retry, so `fn` runs once and a
+busy error is returned as it is.
 
 ## Pitfalls inside fn
 
@@ -103,17 +107,18 @@ a worker, invalidating a cache.
 `tx.Now()` is read from the clock (`WithNow`, default `time.Now`) once per
 attempt, after the transaction started. For `Tx` that is after the write
 lock was taken, so on a steady clock the timestamps of committed writes
-never go backwards. It is in UTC and truncated to microseconds, so a value
-stored as `tx.NowMicros()` reads back equal:
+never go backwards. It is in UTC and truncated to microseconds. Store it as `tx.NowMillis()`
+(or `sqlitedb.Millis(t)` for other times): go-x tables keep times as
+`INTEGER` Unix milliseconds in columns named `*_at`.
 
 ```go
-var createdUs int64
-err := row.Scan(&createdUs)
-created := sqlitedb.FromMicros(createdUs) // UTC, == the tx.Now() it was written with
+var createdAt int64
+err := row.Scan(&createdAt)
+created := sqlitedb.FromMillis(createdAt) // UTC, == tx.Now() truncated to the millisecond
 ```
 
-Store times as `INTEGER` Unix microseconds in UTC with `sqlitedb.Micros`;
-use a NULL column (`sql.Null[int64]`) for "no time".
+Use a NULL column (`sql.Null[int64]`) for "no time". `Micros`, `FromMicros`
+and `Tx.NowMicros` still work but are deprecated.
 
 ## Read with ReadTx
 
