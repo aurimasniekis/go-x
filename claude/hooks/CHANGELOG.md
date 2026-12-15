@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/claude/hooks/v0.2.0...claude/hooks/v0.3.0) (2026-12-15)
+
+
+### Features
+
+* **claude/hooks:** tell an MCP session which registered session it serves ([#397](https://github.com/aurimasniekis/go-x/issues/397)) ([217987f](https://github.com/aurimasniekis/go-x/commit/217987f67a924e9e368e690e0694b62824ac7bb4))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/claude/hooks/v0.1.1...claude/hooks/v0.2.0) (2026-12-14)
 
 
