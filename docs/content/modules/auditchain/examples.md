@@ -135,7 +135,7 @@ for _, action := range []string{"user.login", "token.create", "token.revoke"} {
         return
     }
 }
-if _, err := db.Write().ExecContext(ctx, "UPDATE auditchain_events SET actor_id = 'mallory' WHERE seq = 2"); err != nil {
+if _, err := db.Write().ExecContext(ctx, "UPDATE audit_events SET actor_id = 'mallory' WHERE seq = 2"); err != nil {
     fmt.Println(err)
     return
 }
@@ -155,6 +155,33 @@ ok: false, broken at 2: hash mismatch (event modified)
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.Verify)
+
+## Verify
+
+Install and Verify create and check the tables without a Store, for apps that copy auditchain.Schema into their own migrations.
+
+```go
+_, db, cleanup := exampleStore()
+defer cleanup()
+ctx := context.Background()
+fmt.Println(auditchain.Verify(ctx, db.Read()))
+_, err := db.Write().ExecContext(ctx, "CREATE TABLE other_audit (seq INTEGER PRIMARY KEY)")
+if err != nil {
+    fmt.Println(err)
+    return
+}
+err = auditchain.Tables{Events: "other_audit", Prune: "other_prune"}.Install(ctx, db.Write())
+fmt.Println(errors.Is(err, auditchain.ErrSchemaMismatch))
+```
+
+Output:
+
+```text
+<nil>
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Verify)
 
 ## WithSealer
 

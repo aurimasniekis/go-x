@@ -48,7 +48,7 @@ const (
 type Record struct {
 	// Seq is the sequence number in the chain, from 1.
 	Seq int64
-	// Event is the stored event. Its Time has microsecond precision. Details
+	// Event is the stored event. Its Time has millisecond precision. Details
 	// are nil when the event has none, or when they are sealed and the Store
 	// has no sealer (see Sealed).
 	Event audit.Event
@@ -85,10 +85,10 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 		add("seq > ?", f.AfterSeq)
 	}
 	if !f.Since.IsZero() {
-		add("at >= ?", sqlitedb.Micros(f.Since))
+		add("at >= ?", sqlitedb.Millis(f.Since))
 	}
 	if !f.Until.IsZero() {
-		add("at < ?", sqlitedb.Micros(f.Until))
+		add("at < ?", sqlitedb.Millis(f.Until))
 	}
 	if f.Action != "" {
 		add("action = ?", f.Action)
@@ -105,7 +105,7 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 	if f.TargetID != "" {
 		add("target_id = ?", f.TargetID)
 	}
-	query := "SELECT " + columns + " FROM auditchain_events"
+	query := "SELECT " + columns + " FROM " + s.tables.Events
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}

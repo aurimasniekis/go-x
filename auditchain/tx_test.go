@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -85,7 +86,7 @@ func TestAppendDefaultsAndErrors(t *testing.T) {
 		t.Fatalf("Query = %v, %v", recs, err)
 	}
 	e := recs[0].Event
-	if len(e.ID) != 26 || !e.Time.Equal(epoch) || e.Meta.IP.String() != "192.0.2.1" {
+	if len(e.ID) != 30 || !strings.HasPrefix(e.ID, "evt_") || e.ID != strings.ToLower(e.ID) || !e.Time.Equal(epoch) || e.Meta.IP.String() != "192.0.2.1" {
 		t.Fatalf("defaults not applied: %+v", e)
 	}
 	if res := verify(t, s); !res.OK {

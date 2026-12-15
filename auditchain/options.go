@@ -45,3 +45,36 @@ func WithClock(now func() time.Time) Option {
 		return nil
 	}
 }
+
+// WithEventsTable sets the name of the events table. The default is
+// [DefaultEventsTable]. A name that is not a plain SQL identifier is
+// [ErrInvalidOption].
+func WithEventsTable(name string) Option {
+	return func(st *Store) error {
+		st.tables.Events = name
+		return st.tables.check()
+	}
+}
+
+// WithPruneTable sets the name of the prune anchor table. The default is
+// [DefaultPruneTable]. A name that is not a plain SQL identifier is
+// [ErrInvalidOption].
+func WithPruneTable(name string) Option {
+	return func(st *Store) error {
+		st.tables.Prune = name
+		return st.tables.check()
+	}
+}
+
+// WithIDFunc sets the function that makes the ID of an event whose ID is
+// empty. The default is "evt_" and a lowercase ULID, increasing within a
+// Store. The ID must be unique in the table. A nil fn is [ErrInvalidOption].
+func WithIDFunc(fn func() string) Option {
+	return func(st *Store) error {
+		if fn == nil {
+			return fmt.Errorf("%w: WithIDFunc: nil function", ErrInvalidOption)
+		}
+		st.idFn = fn
+		return nil
+	}
+}

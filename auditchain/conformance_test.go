@@ -22,7 +22,7 @@ func harness(t *testing.T, opts ...auditchain.Option) audittest.Harness {
 	s, _ := newStore(t, opts...)
 	return audittest.Harness{
 		Sink:          plainSink{s},
-		TimePrecision: time.Microsecond,
+		TimePrecision: time.Millisecond,
 		Events: func(ctx context.Context) ([]audit.Event, error) {
 			recs, err := s.Query(ctx, auditchain.Filter{})
 			if err != nil {

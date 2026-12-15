@@ -16,7 +16,7 @@ func TestSealedDetails(t *testing.T) {
 
 	// The database holds no plaintext of the details.
 	var plain, sealed []byte
-	if err := db.Read().QueryRowContext(t.Context(), "SELECT details, sealed FROM auditchain_events WHERE seq = 2").Scan(&plain, &sealed); err != nil {
+	if err := db.Read().QueryRowContext(t.Context(), "SELECT details, sealed FROM audit_events WHERE seq = 2").Scan(&plain, &sealed); err != nil {
 		t.Fatal(err)
 	}
 	if string(plain) != "{}" || len(sealed) == 0 || bytes.Contains(sealed, []byte("hunter2")) {
@@ -62,7 +62,7 @@ func TestSealedDetailsAreBoundToTheEvent(t *testing.T) {
 	t.Parallel()
 	s, db := fill(t, 2, auditchain.WithSealer(newKeyring(t)))
 	// Copy the sealed details of event 1 onto event 2 (and fix nothing else).
-	exec(t, db, "UPDATE auditchain_events SET sealed = (SELECT sealed FROM auditchain_events WHERE seq = 1) WHERE seq = 2")
+	exec(t, db, "UPDATE audit_events SET sealed = (SELECT sealed FROM audit_events WHERE seq = 1) WHERE seq = 2")
 	if res := verify(t, s); res.OK || res.BrokenAt != 2 {
 		t.Fatalf("Verify = %+v, want a break at 2", res)
 	}
@@ -76,7 +76,7 @@ func TestPlainDetailsWithoutSealer(t *testing.T) {
 	t.Parallel()
 	s, db := fill(t, 1)
 	var plain string
-	if err := db.Read().QueryRowContext(t.Context(), "SELECT details FROM auditchain_events").Scan(&plain); err != nil || plain != `{"n":0,"secret":"hunter2"}` {
+	if err := db.Read().QueryRowContext(t.Context(), "SELECT details FROM audit_events").Scan(&plain); err != nil || plain != `{"n":0,"secret":"hunter2"}` {
 		t.Fatalf("details = %q, %v", plain, err)
 	}
 	recs, err := s.Query(t.Context(), auditchain.Filter{})

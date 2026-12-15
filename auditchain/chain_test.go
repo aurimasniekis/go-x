@@ -30,15 +30,15 @@ func TestTamper(t *testing.T) {
 		wantAt   int64
 		wantPart string
 	}{
-		{"edit action", "UPDATE auditchain_events SET action = 'x.y' WHERE seq = 2", 2, "modified"},
-		{"edit actor", "UPDATE auditchain_events SET actor_id = 'mallory' WHERE seq = 3", 3, "modified"},
-		{"edit time", "UPDATE auditchain_events SET at = at + 1 WHERE seq = 1", 1, "modified"},
-		{"edit details", "UPDATE auditchain_events SET details = '{}' WHERE seq = 4", 4, "modified"},
-		{"edit and rehash only the event", "UPDATE auditchain_events SET hash = prev_hash WHERE seq = 2", 2, "modified"},
-		{"delete first", "DELETE FROM auditchain_events WHERE seq = 1", 2, "gap"},
-		{"delete middle", "DELETE FROM auditchain_events WHERE seq = 3", 4, "gap"},
-		{"reorder", "UPDATE auditchain_events SET seq = 100 WHERE seq = 2; UPDATE auditchain_events SET seq = 2 WHERE seq = 3; UPDATE auditchain_events SET seq = 3 WHERE seq = 100", 2, "previous hash"},
-		{"renumber", "UPDATE auditchain_events SET seq = seq + 10 WHERE seq >= 3", 13, "gap"},
+		{"edit action", "UPDATE audit_events SET action = 'x.y' WHERE seq = 2", 2, "modified"},
+		{"edit actor", "UPDATE audit_events SET actor_id = 'mallory' WHERE seq = 3", 3, "modified"},
+		{"edit time", "UPDATE audit_events SET at = at + 1 WHERE seq = 1", 1, "modified"},
+		{"edit details", "UPDATE audit_events SET details = '{}' WHERE seq = 4", 4, "modified"},
+		{"edit and rehash only the event", "UPDATE audit_events SET hash = prev_hash WHERE seq = 2", 2, "modified"},
+		{"delete first", "DELETE FROM audit_events WHERE seq = 1", 2, "gap"},
+		{"delete middle", "DELETE FROM audit_events WHERE seq = 3", 4, "gap"},
+		{"reorder", "UPDATE audit_events SET seq = 100 WHERE seq = 2; UPDATE audit_events SET seq = 2 WHERE seq = 3; UPDATE audit_events SET seq = 3 WHERE seq = 100", 2, "previous hash"},
+		{"renumber", "UPDATE audit_events SET seq = seq + 10 WHERE seq >= 3", 13, "gap"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

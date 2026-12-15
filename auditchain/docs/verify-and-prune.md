@@ -46,7 +46,7 @@ and returns how many. It is a prefix cut: everything up to the newest event olde
 than `before` goes, and the newest event of the chain is never deleted.
 
 Before deleting, the hash of the last deleted event is saved in the prune
-anchor (`auditchain_prune`). `Verify` then starts at the first retained event
+anchor (`audit_prune`). `Verify` then starts at the first retained event
 and links it to that hash, so the retained chain still verifies, and editing the
 retained events or the anchor's hash is detected (`Result.PrunedThrough` shows the
 cut). Each batch also appends an `audit.pruned` event (`ActionPruned`) with the
