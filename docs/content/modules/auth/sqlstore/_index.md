@@ -20,10 +20,10 @@ module is that code, checked by each module's own conformance suite.
 
 | Constructor | Implements | Table |
 | ----------- | ---------- | ----- |
-| `Sessions(db)` | `session.Store`, `session.ScopeStore`, `session.TxStore` | `sessions` |
-| `Tokens[S](db)` | `token.Store[S]`, `token.TxStore[S]` (scope stored as JSON) | `api_tokens` |
-| `OIDCStates(db)` | `oidc.StateStore` (single-use `Take`) | `oidc_states` |
-| `Backoff(db)` | `ratelimit.BackoffStore`, `ratelimit.TxStore` (atomic `Update`) | `auth_backoff` |
+| `Sessions(db)` | `session.Store`, `session.ScopeStore`, `session.TxStore` | `auth_sessions` |
+| `Tokens[S](db)` | `token.Store[S]`, `token.TxStore[S]` (scope stored as JSON) | `auth_api_tokens` |
+| `OIDCStates(db)` | `oidc.StateStore` (single-use `Take`) | `auth_oidc_states` |
+| `Backoff(db)` | `ratelimit.BackoffStore`, `ratelimit.TxStore` (atomic `Update`) | `auth_login_throttle` |
 
 User accounts, recovery codes, identities and grants are not here: they are
 shaped by the application (see [below](#application-tables)).
@@ -33,12 +33,14 @@ shaped by the application (see [below](#application-tables)).
 ```go
 db, err := sqlitedb.Open(ctx, path)
 if err != nil { ... }
-if err := sqlstore.Install(ctx, db); err != nil { ... } // or put sqlstore.Schema in your migrations
+if err := sqlstore.Install(ctx, db); err != nil { ... } // or put sqlstore.Schema in your migrations and call sqlstore.Verify
 
 sessions, err := session.NewManager(sqlstore.Sessions(db),
-    session.WithHasher(kr.Hasher("session")))
+    session.WithHasher(kr.Hasher("session")),
+    session.WithIDFunc(sqlstore.NewSessionID)) // ses_<ulid>
 tokens, err := token.NewManager[Scope](format, sqlstore.Tokens[Scope](db),
-    token.WithHasher(tokHasher))
+    token.WithHasher(tokHasher),
+    token.WithIDFunc(sqlstore.NewTokenID)) // tok_<ulid>
 oidcClient := oidc.NewClient(sqlstore.OIDCStates(db), oidcOptions...)
 loginThrottle := ratelimit.NewBackoff(sqlstore.Backoff(db))
 ```
@@ -53,13 +55,35 @@ with the rest of the transaction.
 
 ## Schema
 
-`Install` runs this idempotent script; the table names are fixed. Every statement is `IF NOT EXISTS`, so `Install` keeps an existing table of another shape as it is and does not migrate it. To keep it
-in your own migrations, copy `sqlstore.Schema` (the version below belongs to
-this release; later releases only add `IF NOT EXISTS` objects or document a
-migration in the changelog). Times are Unix microseconds, 0 meaning "not set".
+`Install` creates these tables in one transaction. Every table is `STRICT`
+(SQLite 3.37 or newer), boolean columns have `CHECK` constraints, and every
+time is INTEGER **Unix milliseconds** in a column named `*_at`, 0 meaning
+"not set". If a table of the same name already exists with other columns
+(for example a database from before v0.2, see the migration below), `Install`
+fails with an error wrapping `sqlitedb.ErrSchemaMismatch` that names the
+differences, and creates nothing; it does not migrate or silently keep it.
+
+To keep the SQL in your own migrations, copy `sqlstore.Schema` (the version
+below belongs to this release) and call `sqlstore.Verify(ctx, db)` at start
+or in a test: it checks the column names, types, NOT NULL flags and primary
+keys of all four tables.
+
+### Other table names
+
+```go
+tables := sqlstore.WithTables(sqlstore.Tables{Sessions: "app_sessions"}) // empty fields keep the defaults
+_ = sqlstore.Install(ctx, db, tables)
+sessions := sqlstore.Sessions(db, tables)
+sql, _ := sqlstore.SchemaFor(tables) // the SQL for your migrations; index names follow
+```
+
+Pass the same option to `Install`, `Verify`, every constructor, and (as
+`PurgeOptions.Tables`) `Purge`.
+
+### SQL
 
 ```sql
-CREATE TABLE IF NOT EXISTS sessions (
+CREATE TABLE IF NOT EXISTS auth_sessions (
     id            TEXT    NOT NULL PRIMARY KEY,
     digest        BLOB    NOT NULL UNIQUE,
     csrf_secret   BLOB    NOT NULL,
@@ -67,21 +91,21 @@ CREATE TABLE IF NOT EXISTS sessions (
     method        TEXT    NOT NULL,
     provider      TEXT    NOT NULL,
     scope         TEXT    NOT NULL,
-    auth_us       INTEGER NOT NULL,
-    mfa_us        INTEGER NOT NULL,
-    limited       INTEGER NOT NULL,
-    created_us    INTEGER NOT NULL,
-    last_seen_us  INTEGER NOT NULL,
-    expires_us    INTEGER NOT NULL,
+    auth_at       INTEGER NOT NULL,
+    mfa_at        INTEGER NOT NULL,
+    limited       INTEGER NOT NULL CHECK (limited IN (0, 1)),
+    created_at    INTEGER NOT NULL,
+    last_seen_at  INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
     ip            TEXT    NOT NULL,
     user_agent    TEXT    NOT NULL,
     data          TEXT    NOT NULL,
-    revoked_us    INTEGER NOT NULL,
+    revoked_at    INTEGER NOT NULL,
     revoke_reason TEXT    NOT NULL
-);
-CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id, created_us);
-CREATE INDEX IF NOT EXISTS sessions_scope ON sessions (scope) WHERE scope <> '';
-CREATE TABLE IF NOT EXISTS api_tokens (
+) STRICT;
+CREATE INDEX IF NOT EXISTS auth_sessions_user ON auth_sessions (user_id, created_at);
+CREATE INDEX IF NOT EXISTS auth_sessions_scope ON auth_sessions (scope) WHERE scope <> '';
+CREATE TABLE IF NOT EXISTS auth_api_tokens (
     id           TEXT    NOT NULL PRIMARY KEY,
     digest       BLOB    UNIQUE,
     name         TEXT    NOT NULL,
@@ -91,15 +115,15 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     hint         TEXT    NOT NULL,
     scope        TEXT    NOT NULL,
     cidrs        TEXT    NOT NULL,
-    created_us   INTEGER NOT NULL,
-    expires_us   INTEGER NOT NULL,
-    last_used_us INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL,
     last_used_ip TEXT    NOT NULL,
-    revoked_us   INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS api_tokens_owner ON api_tokens (owner_id, created_us);
-CREATE INDEX IF NOT EXISTS api_tokens_parent ON api_tokens (parent_id);
-CREATE TABLE IF NOT EXISTS oidc_states (
+    revoked_at   INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS auth_api_tokens_owner ON auth_api_tokens (owner_id, created_at);
+CREATE INDEX IF NOT EXISTS auth_api_tokens_parent ON auth_api_tokens (parent_id);
+CREATE TABLE IF NOT EXISTS auth_oidc_states (
     state_digest   BLOB    NOT NULL PRIMARY KEY,
     nonce_digest   BLOB    NOT NULL,
     binding_digest BLOB    NOT NULL,
@@ -110,24 +134,83 @@ CREATE TABLE IF NOT EXISTS oidc_states (
     user_id        TEXT    NOT NULL,
     session_id     TEXT    NOT NULL,
     redirect_uri   TEXT    NOT NULL,
-    reauth         INTEGER NOT NULL,
-    started_us     INTEGER NOT NULL,
-    expires_us     INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS oidc_states_expires ON oidc_states (expires_us);
-CREATE TABLE IF NOT EXISTS auth_backoff (
+    reauth         INTEGER NOT NULL CHECK (reauth IN (0, 1)),
+    started_at     INTEGER NOT NULL,
+    expires_at     INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS auth_oidc_states_expires ON auth_oidc_states (expires_at);
+CREATE TABLE IF NOT EXISTS auth_login_throttle (
     key             TEXT    NOT NULL PRIMARY KEY,
     failures        INTEGER NOT NULL,
-    last_failure_us INTEGER NOT NULL,
+    last_failure_at INTEGER NOT NULL,
     pending         INTEGER NOT NULL,
-    last_attempt_us INTEGER NOT NULL,
+    last_attempt_at INTEGER NOT NULL,
     started         INTEGER NOT NULL
-);
+) STRICT;
 ```
+
+### IDs
+
+`sqlstore.NewSessionID` and `sqlstore.NewTokenID` make prefixed IDs: `ses_` or
+`tok_` plus a lowercase ULID from one shared monotonic generator. The managers
+make the IDs, so pass them with `session.WithIDFunc` and `token.WithIDFunc`
+(as in the usage above). The `id` columns are plain TEXT: any ID a manager is
+given (or an older plain ULID) is stored as is.
+
+### Durability
+
+`sqlitedb.Open` sets `PRAGMA synchronous` (default `NORMAL`, configurable with
+its `WithSynchronous` option). With WAL, `NORMAL` can lose the last
+transactions on power loss (not on a process crash) but never corrupts the
+database; `FULL` makes every commit durable. For sessions and tokens
+`NORMAL` is usually fine; choose `FULL` if a lost revocation after a power
+failure is not acceptable.
+
+### Migrating from v0.1
+
+Run once, in a transaction, before starting the new version (for a database
+created by v0.1 with the default names; adjust if you copied the SQL):
+
+```sql
+BEGIN;
+ALTER TABLE sessions RENAME TO auth_sessions;
+ALTER TABLE api_tokens RENAME TO auth_api_tokens;
+ALTER TABLE oidc_states RENAME TO auth_oidc_states;
+ALTER TABLE auth_backoff RENAME TO auth_login_throttle;
+ALTER TABLE auth_sessions RENAME COLUMN auth_us TO auth_at;
+ALTER TABLE auth_sessions RENAME COLUMN mfa_us TO mfa_at;
+ALTER TABLE auth_sessions RENAME COLUMN created_us TO created_at;
+ALTER TABLE auth_sessions RENAME COLUMN last_seen_us TO last_seen_at;
+ALTER TABLE auth_sessions RENAME COLUMN expires_us TO expires_at;
+ALTER TABLE auth_sessions RENAME COLUMN revoked_us TO revoked_at;
+ALTER TABLE auth_api_tokens RENAME COLUMN created_us TO created_at;
+ALTER TABLE auth_api_tokens RENAME COLUMN expires_us TO expires_at;
+ALTER TABLE auth_api_tokens RENAME COLUMN last_used_us TO last_used_at;
+ALTER TABLE auth_api_tokens RENAME COLUMN revoked_us TO revoked_at;
+ALTER TABLE auth_oidc_states RENAME COLUMN started_us TO started_at;
+ALTER TABLE auth_oidc_states RENAME COLUMN expires_us TO expires_at;
+ALTER TABLE auth_login_throttle RENAME COLUMN last_failure_us TO last_failure_at;
+ALTER TABLE auth_login_throttle RENAME COLUMN last_attempt_us TO last_attempt_at;
+-- microseconds to milliseconds
+UPDATE auth_sessions SET auth_at = auth_at / 1000, mfa_at = mfa_at / 1000, created_at = created_at / 1000,
+  last_seen_at = last_seen_at / 1000, expires_at = expires_at / 1000, revoked_at = revoked_at / 1000;
+UPDATE auth_api_tokens SET created_at = created_at / 1000, expires_at = expires_at / 1000,
+  last_used_at = last_used_at / 1000, revoked_at = revoked_at / 1000;
+UPDATE auth_oidc_states SET started_at = started_at / 1000, expires_at = expires_at / 1000;
+UPDATE auth_login_throttle SET last_failure_at = last_failure_at / 1000, last_attempt_at = last_attempt_at / 1000;
+COMMIT;
+```
+
+The tables stay non-STRICT after the renames (SQLite cannot add STRICT in
+place); `Verify` and `Install` accept them, since they check columns. To get
+STRICT and the CHECK constraints, create the new tables from `Schema` under
+temporary names and `INSERT ... SELECT` the converted rows, or, for the
+short-lived session, flow and throttle tables, drop the old ones and let
+`Install` create them (everybody signs in again).
 
 ## Sensitive columns
 
-`sessions.csrf_secret` and `oidc_states.verifier` (the PKCE code verifier) are
+`auth_sessions.csrf_secret` and `auth_oidc_states.verifier` (the PKCE code verifier) are
 stored as given. Configure an `oidc.Sealer` (`oidc.WithSealer`) so that the
 verifier reaches the store already sealed, and protect the database file
 like any other secret.

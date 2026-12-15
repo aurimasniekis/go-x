@@ -23,16 +23,29 @@
 //
 // # Schema
 //
-// [Install] creates the tables, or copy [Schema] into the service's own
-// migrations. The table names (sessions, api_tokens, oidc_states,
-// auth_backoff) are fixed. Times are Unix microseconds, 0 meaning "not set".
+// [Install] creates the tables (STRICT, in one transaction), or copy [Schema]
+// into the service's own migrations and check them with [Verify]. The default
+// names are auth_sessions, auth_api_tokens, auth_oidc_states and
+// auth_login_throttle; [WithTables] sets other names and [SchemaFor] returns
+// the SQL for them. Install fails with an error wrapping
+// [sqlitedb.ErrSchemaMismatch] when a table of that name exists with other
+// columns, instead of keeping it silently. Times are INTEGER Unix
+// milliseconds in columns named *_at, 0 meaning "not set".
+//
+// # IDs
+//
+// Session and token record IDs are made by their managers. [NewSessionID]
+// and [NewTokenID] make prefixed IDs ("ses_" / "tok_" followed by a
+// lowercase ULID); pass them with session.WithIDFunc and token.WithIDFunc.
 //
 // # Wiring
 //
 //	db, _ := sqlitedb.Open(ctx, path)
 //	_ = sqlstore.Install(ctx, db)
-//	sessions, _ := session.NewManager(sqlstore.Sessions(db), session.WithHasher(kr.Hasher("session")))
-//	tokens, _ := token.NewManager[Scope](format, sqlstore.Tokens[Scope](db), token.WithHasher(h))
+//	sessions, _ := session.NewManager(sqlstore.Sessions(db),
+//		session.WithHasher(kr.Hasher("session")), session.WithIDFunc(sqlstore.NewSessionID))
+//	tokens, _ := token.NewManager[Scope](format, sqlstore.Tokens[Scope](db),
+//		token.WithHasher(h), token.WithIDFunc(sqlstore.NewTokenID))
 //	backoff := ratelimit.NewBackoff(sqlstore.Backoff(db))
 //
 // # Purging

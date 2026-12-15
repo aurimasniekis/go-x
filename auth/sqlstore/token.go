@@ -14,7 +14,7 @@ import (
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
-// TokenStore keeps [token.Record] values in the api_tokens table. It
+// TokenStore keeps [token.Record] values in the auth_api_tokens table (or the table set with [WithTables]). It
 // implements [token.Store] and [token.TxStore] for any scope type S that
 // encoding/json can round-trip; the scope is stored as JSON. Create it with
 // [Tokens].
@@ -24,34 +24,38 @@ import (
 // transaction on the database's single writer (reads use the read pool);
 // the Tx methods run in the caller's transaction. A TokenStore is safe for
 // concurrent use.
-type TokenStore[S any] struct{ db *sqlitedb.DB }
+type TokenStore[S any] struct {
+	db *sqlitedb.DB
+	t  Tables
+}
 
 var _ token.TxStore[struct{}] = TokenStore[struct{}]{}
 
-// Tokens returns the token store over db for scope type S, whose tables must
-// exist (see [Install] and [Schema]). It panics if db is nil.
-func Tokens[S any](db *sqlitedb.DB) TokenStore[S] {
+// Tokens returns the token store over db for scope type S, whose tables must exist (see [Install] and [Schema]). Pass the
+// same [WithTables] option to every call that touches the tables; an invalid
+// table name panics, as does a nil db.
+func Tokens[S any](db *sqlitedb.DB, opts ...Option) TokenStore[S] {
 	if db == nil {
 		panic("sqlstore: Tokens: nil database")
 	}
-	return TokenStore[S]{db: db}
+	return TokenStore[S]{db: db, t: mustTables("Tokens", opts)}
 }
 
-const recordColumns = `id, name, owner_id, parent_id, purpose, hint, scope, cidrs, created_us, expires_us,
-	last_used_us, last_used_ip, revoked_us`
+const recordColumns = `id, name, owner_id, parent_id, purpose, hint, scope, cidrs, created_at, expires_at,
+	last_used_at, last_used_ip, revoked_at`
 
 // Insert implements [token.Store]. A duplicate ID or digest returns an error
 // wrapping [token.ErrDuplicate].
 func (st TokenStore[S]) Insert(ctx context.Context, r token.Record[S], digest []byte) error {
-	return write(ctx, st.db, "token.insert", func(q querier) error { return insertToken(ctx, q, r, digest) })
+	return write(ctx, st.db, "token.insert", func(q querier) error { return insertToken(ctx, q, st.t.APITokens, r, digest) })
 }
 
 // InsertTx implements [token.TxStore] in the transaction q.
-func (TokenStore[S]) InsertTx(ctx context.Context, q token.Querier, r token.Record[S], digest []byte) error {
-	return wrap("token.insert", insertToken(ctx, q, r, digest))
+func (st TokenStore[S]) InsertTx(ctx context.Context, q token.Querier, r token.Record[S], digest []byte) error {
+	return wrap("token.insert", insertToken(ctx, q, st.t.APITokens, r, digest))
 }
 
-func insertToken[S any](ctx context.Context, q querier, r token.Record[S], digest []byte) error {
+func insertToken[S any](ctx context.Context, q querier, tbl string, r token.Record[S], digest []byte) error {
 	scope, err := json.Marshal(r.Scope)
 	if err != nil {
 		return fmt.Errorf("encode scope: %w", err)
@@ -68,10 +72,10 @@ func insertToken[S any](ctx context.Context, q querier, r token.Record[S], diges
 	if r.LastUsedIP.IsValid() {
 		ip = r.LastUsedIP.String()
 	}
-	_, err = q.ExecContext(ctx, `INSERT INTO api_tokens (digest, `+recordColumns+`)
+	_, err = q.ExecContext(ctx, `INSERT INTO `+tbl+` (digest, `+recordColumns+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		dig, r.ID, r.Name, r.OwnerID, r.ParentID, r.Purpose, r.Hint, string(scope), strings.Join(cidrs, ","),
-		micros(r.CreatedAt), micros(r.ExpiresAt), micros(r.LastUsedAt), ip, micros(r.RevokedAt))
+		millis(r.CreatedAt), millis(r.ExpiresAt), millis(r.LastUsedAt), ip, millis(r.RevokedAt))
 	if isDuplicate(err) {
 		return fmt.Errorf("%w: %w", token.ErrDuplicate, err)
 	}
@@ -104,12 +108,12 @@ func scanToken[S any](row rowScanner) (token.Record[S], error) {
 			return r, fmt.Errorf("decode last used ip: %w", err)
 		}
 	}
-	r.CreatedAt, r.ExpiresAt, r.LastUsedAt, r.RevokedAt = fromMicros(created), fromMicros(expires), fromMicros(lastUsed), fromMicros(revoked)
+	r.CreatedAt, r.ExpiresAt, r.LastUsedAt, r.RevokedAt = fromMillis(created), fromMillis(expires), fromMillis(lastUsed), fromMillis(revoked)
 	return r, nil
 }
 
-func oneToken[S any](ctx context.Context, q querier, where string, arg any) (token.Record[S], error) {
-	r, err := scanToken[S](q.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM api_tokens WHERE `+where, arg))
+func oneToken[S any](ctx context.Context, q querier, tbl string, where string, arg any) (token.Record[S], error) {
+	r, err := scanToken[S](q.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM `+tbl+` WHERE `+where, arg))
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, token.ErrNotFound
 	}
@@ -122,15 +126,15 @@ func (st TokenStore[S]) Get(ctx context.Context, id string) (token.Record[S], er
 	var r token.Record[S]
 	err := read(ctx, st.db, "token.get", func(q querier) error {
 		var err error
-		r, err = oneToken[S](ctx, q, "id = ?", id)
+		r, err = oneToken[S](ctx, q, st.t.APITokens, "id = ?", id)
 		return err
 	})
 	return r, err
 }
 
 // GetTx implements [token.TxStore] in the transaction q.
-func (TokenStore[S]) GetTx(ctx context.Context, q token.Querier, id string) (token.Record[S], error) {
-	r, err := oneToken[S](ctx, q, "id = ?", id)
+func (st TokenStore[S]) GetTx(ctx context.Context, q token.Querier, id string) (token.Record[S], error) {
+	r, err := oneToken[S](ctx, q, st.t.APITokens, "id = ?", id)
 	return r, wrap("token.get", err)
 }
 
@@ -140,7 +144,7 @@ func (st TokenStore[S]) ByDigest(ctx context.Context, digest []byte) (token.Reco
 	var r token.Record[S]
 	err := read(ctx, st.db, "token.by_digest", func(q querier) error {
 		var err error
-		r, err = oneToken[S](ctx, q, "digest = ?", digest)
+		r, err = oneToken[S](ctx, q, st.t.APITokens, "digest = ?", digest)
 		return err
 	})
 	return r, err
@@ -154,12 +158,12 @@ func (st TokenStore[S]) Touch(ctx context.Context, id string, at time.Time, ip n
 		ipText = ip.String()
 	}
 	return write(ctx, st.db, "token.touch", func(q querier) error {
-		n, err := execCount(ctx, q, `UPDATE api_tokens SET last_used_us = ?, last_used_ip = ?
-			WHERE id = ? AND (last_used_us = 0 OR last_used_us < ?)`, micros(at), ipText, id, micros(ifBefore))
+		n, err := execCount(ctx, q, `UPDATE `+st.t.APITokens+` SET last_used_at = ?, last_used_ip = ?
+			WHERE id = ? AND (last_used_at = 0 OR last_used_at < ?)`, millis(at), ipText, id, millis(ifBefore))
 		if err != nil || n > 0 {
 			return err
 		}
-		found, err := exists(ctx, q, `SELECT 1 FROM api_tokens WHERE id = ?`, id) // too recent (fine) or unknown
+		found, err := exists(ctx, q, `SELECT 1 FROM `+st.t.APITokens+` WHERE id = ?`, id) // too recent (fine) or unknown
 		if err != nil {
 			return err
 		}
@@ -173,16 +177,16 @@ func (st TokenStore[S]) Touch(ctx context.Context, id string, at time.Time, ip n
 // Revoke implements [token.Store]: it revokes the token and all of its
 // descendants in one statement.
 func (st TokenStore[S]) Revoke(ctx context.Context, id string, at time.Time) error {
-	return write(ctx, st.db, "token.revoke", func(q querier) error { return revokeToken(ctx, q, id, at) })
+	return write(ctx, st.db, "token.revoke", func(q querier) error { return revokeToken(ctx, q, st.t.APITokens, id, at) })
 }
 
 // RevokeTx implements [token.TxStore] in the transaction q.
-func (TokenStore[S]) RevokeTx(ctx context.Context, q token.Querier, id string, at time.Time) error {
-	return wrap("token.revoke", revokeToken(ctx, q, id, at))
+func (st TokenStore[S]) RevokeTx(ctx context.Context, q token.Querier, id string, at time.Time) error {
+	return wrap("token.revoke", revokeToken(ctx, q, st.t.APITokens, id, at))
 }
 
-func revokeToken(ctx context.Context, q querier, id string, at time.Time) error {
-	found, err := exists(ctx, q, `SELECT 1 FROM api_tokens WHERE id = ?`, id)
+func revokeToken(ctx context.Context, q querier, tbl string, id string, at time.Time) error {
+	found, err := exists(ctx, q, `SELECT 1 FROM `+tbl+` WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -190,11 +194,11 @@ func revokeToken(ctx context.Context, q querier, id string, at time.Time) error 
 		return token.ErrNotFound
 	}
 	_, err = q.ExecContext(ctx, `WITH RECURSIVE tree(id) AS (
-			SELECT id FROM api_tokens WHERE id = ?
+			SELECT id FROM `+tbl+` WHERE id = ?
 			UNION
-			SELECT t.id FROM api_tokens t JOIN tree ON t.parent_id = tree.id
+			SELECT t.id FROM `+tbl+` t JOIN tree ON t.parent_id = tree.id
 		)
-		UPDATE api_tokens SET revoked_us = ? WHERE revoked_us = 0 AND id IN (SELECT id FROM tree)`, id, micros(at))
+		UPDATE `+tbl+` SET revoked_at = ? WHERE revoked_at = 0 AND id IN (SELECT id FROM tree)`, id, millis(at))
 	return err
 }
 
@@ -204,19 +208,19 @@ func (st TokenStore[S]) List(ctx context.Context, f token.Filter) ([]token.Recor
 	var out []token.Record[S]
 	err := read(ctx, st.db, "token.list", func(q querier) error {
 		var err error
-		out, err = listTokens[S](ctx, q, f)
+		out, err = listTokens[S](ctx, q, st.t.APITokens, f)
 		return err
 	})
 	return out, err
 }
 
 // ListTx implements [token.TxStore] in the transaction q.
-func (TokenStore[S]) ListTx(ctx context.Context, q token.Querier, f token.Filter) ([]token.Record[S], error) {
-	out, err := listTokens[S](ctx, q, f)
+func (st TokenStore[S]) ListTx(ctx context.Context, q token.Querier, f token.Filter) ([]token.Record[S], error) {
+	out, err := listTokens[S](ctx, q, st.t.APITokens, f)
 	return out, wrap("token.list", err)
 }
 
-func listTokens[S any](ctx context.Context, q querier, f token.Filter) ([]token.Record[S], error) {
+func listTokens[S any](ctx context.Context, q querier, tbl string, f token.Filter) ([]token.Record[S], error) {
 	conds, args := []string{"1 = 1"}, []any{}
 	for _, c := range []struct{ col, val string }{{"owner_id", f.OwnerID}, {"parent_id", f.ParentID}, {"purpose", f.Purpose}} {
 		if c.val != "" {
@@ -225,10 +229,10 @@ func listTokens[S any](ctx context.Context, q querier, f token.Filter) ([]token.
 		}
 	}
 	if !f.IncludeRevoked {
-		conds = append(conds, "revoked_us = 0")
+		conds = append(conds, "revoked_at = 0")
 	}
-	rows, err := q.QueryContext(ctx, `SELECT `+recordColumns+` FROM api_tokens WHERE `+strings.Join(conds, " AND ")+
-		` ORDER BY created_us, id`, args...)
+	rows, err := q.QueryContext(ctx, `SELECT `+recordColumns+` FROM `+tbl+` WHERE `+strings.Join(conds, " AND ")+
+		` ORDER BY created_at, id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +255,7 @@ func listTokens[S any](ctx context.Context, q querier, f token.Filter) ([]token.
 // record cannot be revoked or listed any more, so choose a cutoff well
 // behind the time you still want to show them.
 func (st TokenStore[S]) Purge(ctx context.Context, cutoff time.Time) (int64, error) {
-	return deleteBatched(ctx, st.db, "token.purge", "api_tokens",
-		`(revoked_us <> 0 AND revoked_us <= ?) OR (expires_us <> 0 AND expires_us <= ?)`,
-		micros(cutoff), micros(cutoff))
+	return deleteBatched(ctx, st.db, "token.purge", st.t.APITokens,
+		`(revoked_at <> 0 AND revoked_at <= ?) OR (expires_at <> 0 AND expires_at <= ?)`,
+		millis(cutoff), millis(cutoff))
 }

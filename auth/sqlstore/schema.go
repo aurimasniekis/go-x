@@ -4,30 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
 // ErrInvalidOption is returned for an invalid argument, such as a nil
-// database given to [Install].
+// database given to [Install] or an invalid table name.
 var ErrInvalidOption = errors.New("sqlstore: invalid option")
 
-// Schema is the SQL that creates the stores' tables. It is idempotent (every
-// statement is IF NOT EXISTS) and holds several statements separated by
-// semicolons: run it with [Install], or copy it into the service's own
-// migrations. The table names are fixed:
-//
-//   - sessions, for [Sessions]: one row per browser session, keyed by id and
-//     by the digest of the cookie token (the token itself is never stored);
-//   - api_tokens, for [Tokens]: one row per token record, with the lookup
-//     digest (NULL for secretless records) and the scope as JSON;
-//   - oidc_states, for [OIDCStates]: one row per pending sign-in flow, keyed
-//     by the digest of the state parameter;
-//   - auth_backoff, for [Backoff]: one row per throttled key.
-//
-// Every time is an INTEGER of Unix microseconds in UTC, and 0 means "not
-// set" (never expires, never revoked, never seen).
-const Schema = `CREATE TABLE IF NOT EXISTS sessions (
+const schemaSessions = `CREATE TABLE IF NOT EXISTS auth_sessions (
     id            TEXT    NOT NULL PRIMARY KEY,
     digest        BLOB    NOT NULL UNIQUE,
     csrf_secret   BLOB    NOT NULL,
@@ -35,21 +21,23 @@ const Schema = `CREATE TABLE IF NOT EXISTS sessions (
     method        TEXT    NOT NULL,
     provider      TEXT    NOT NULL,
     scope         TEXT    NOT NULL,
-    auth_us       INTEGER NOT NULL,
-    mfa_us        INTEGER NOT NULL,
-    limited       INTEGER NOT NULL,
-    created_us    INTEGER NOT NULL,
-    last_seen_us  INTEGER NOT NULL,
-    expires_us    INTEGER NOT NULL,
+    auth_at       INTEGER NOT NULL,
+    mfa_at        INTEGER NOT NULL,
+    limited       INTEGER NOT NULL CHECK (limited IN (0, 1)),
+    created_at    INTEGER NOT NULL,
+    last_seen_at  INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
     ip            TEXT    NOT NULL,
     user_agent    TEXT    NOT NULL,
     data          TEXT    NOT NULL,
-    revoked_us    INTEGER NOT NULL,
+    revoked_at    INTEGER NOT NULL,
     revoke_reason TEXT    NOT NULL
-);
-CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id, created_us);
-CREATE INDEX IF NOT EXISTS sessions_scope ON sessions (scope) WHERE scope <> '';
-CREATE TABLE IF NOT EXISTS api_tokens (
+) STRICT;
+CREATE INDEX IF NOT EXISTS auth_sessions_user ON auth_sessions (user_id, created_at);
+CREATE INDEX IF NOT EXISTS auth_sessions_scope ON auth_sessions (scope) WHERE scope <> '';
+`
+
+const schemaAPITokens = `CREATE TABLE IF NOT EXISTS auth_api_tokens (
     id           TEXT    NOT NULL PRIMARY KEY,
     digest       BLOB    UNIQUE,
     name         TEXT    NOT NULL,
@@ -59,15 +47,17 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     hint         TEXT    NOT NULL,
     scope        TEXT    NOT NULL,
     cidrs        TEXT    NOT NULL,
-    created_us   INTEGER NOT NULL,
-    expires_us   INTEGER NOT NULL,
-    last_used_us INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL,
     last_used_ip TEXT    NOT NULL,
-    revoked_us   INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS api_tokens_owner ON api_tokens (owner_id, created_us);
-CREATE INDEX IF NOT EXISTS api_tokens_parent ON api_tokens (parent_id);
-CREATE TABLE IF NOT EXISTS oidc_states (
+    revoked_at   INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS auth_api_tokens_owner ON auth_api_tokens (owner_id, created_at);
+CREATE INDEX IF NOT EXISTS auth_api_tokens_parent ON auth_api_tokens (parent_id);
+`
+
+const schemaOIDCStates = `CREATE TABLE IF NOT EXISTS auth_oidc_states (
     state_digest   BLOB    NOT NULL PRIMARY KEY,
     nonce_digest   BLOB    NOT NULL,
     binding_digest BLOB    NOT NULL,
@@ -78,30 +68,161 @@ CREATE TABLE IF NOT EXISTS oidc_states (
     user_id        TEXT    NOT NULL,
     session_id     TEXT    NOT NULL,
     redirect_uri   TEXT    NOT NULL,
-    reauth         INTEGER NOT NULL,
-    started_us     INTEGER NOT NULL,
-    expires_us     INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS oidc_states_expires ON oidc_states (expires_us);
-CREATE TABLE IF NOT EXISTS auth_backoff (
-    key             TEXT    NOT NULL PRIMARY KEY,
-    failures        INTEGER NOT NULL,
-    last_failure_us INTEGER NOT NULL,
-    pending         INTEGER NOT NULL,
-    last_attempt_us INTEGER NOT NULL,
-    started         INTEGER NOT NULL
-);
+    reauth         INTEGER NOT NULL CHECK (reauth IN (0, 1)),
+    started_at     INTEGER NOT NULL,
+    expires_at     INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS auth_oidc_states_expires ON auth_oidc_states (expires_at);
 `
 
-// Install creates the stores' tables in db by running [Schema]. It is safe to
-// call on every start. It returns [ErrInvalidOption] for a nil db, and
-// otherwise the database's error, wrapped.
-func Install(ctx context.Context, db *sqlitedb.DB) error {
+const schemaLoginThrottle = `CREATE TABLE IF NOT EXISTS auth_login_throttle (
+    key             TEXT    NOT NULL PRIMARY KEY,
+    failures        INTEGER NOT NULL,
+    last_failure_at INTEGER NOT NULL,
+    pending         INTEGER NOT NULL,
+    last_attempt_at INTEGER NOT NULL,
+    started         INTEGER NOT NULL
+) STRICT;
+`
+
+// Schema is the SQL that creates the stores' tables under their default
+// names. It is idempotent (every statement is IF NOT EXISTS) and holds
+// several statements separated by semicolons: run it with [Install], or copy
+// it into the service's own migrations and check the result with [Verify].
+// For other table names use [SchemaFor] or [WithTables]. The tables are:
+//
+//   - auth_sessions, for [Sessions]: one row per browser session, keyed by
+//     id and by the digest of the cookie token (the token itself is never
+//     stored);
+//   - auth_api_tokens, for [Tokens]: one row per token record, with the
+//     lookup digest (NULL for secretless records) and the scope as JSON;
+//   - auth_oidc_states, for [OIDCStates]: one row per pending sign-in flow,
+//     keyed by the digest of the state parameter;
+//   - auth_login_throttle, for [Backoff]: one row per throttled key.
+//
+// The tables are STRICT (SQLite 3.37 or newer) and the boolean columns have
+// CHECK constraints. Every time is an INTEGER of Unix milliseconds in UTC in
+// a column named *_at, and 0 means "not set" (never expires, never revoked,
+// never seen).
+const Schema = schemaSessions + schemaAPITokens + schemaOIDCStates + schemaLoginThrottle
+
+// SchemaFor returns [Schema] with the table names (and the index names
+// derived from them) of the [WithTables] option. It returns an error
+// wrapping [ErrInvalidOption] for an invalid or duplicate name.
+func SchemaFor(opts ...Option) (string, error) {
+	t, err := resolveTables(opts)
+	if err != nil {
+		return "", err
+	}
+	return renameSchema(Schema, t), nil
+}
+
+// renameSchema replaces the default table names in ddl in one pass, so a
+// custom name equal to another default name is not replaced again. It also
+// renames the indexes, which are named <table>_<suffix>.
+func renameSchema(ddl string, t Tables) string {
+	return strings.NewReplacer(
+		DefaultSessionsTable, t.Sessions,
+		DefaultAPITokensTable, t.APITokens,
+		DefaultOIDCStatesTable, t.OIDCStates,
+		DefaultLoginThrottleTable, t.LoginThrottle,
+	).Replace(ddl)
+}
+
+// tableSpec is one table of the schema: its DDL (with indexes) and columns.
+type tableSpec struct {
+	name string
+	ddl  string
+	cols []sqlitedb.Column
+}
+
+func col(name, typ string, notNull bool) sqlitedb.Column {
+	return sqlitedb.Column{Name: name, Type: typ, NotNull: notNull}
+}
+
+func pk(name, typ string) sqlitedb.Column {
+	return sqlitedb.Column{Name: name, Type: typ, NotNull: true, PK: 1}
+}
+
+func specs(t Tables) []tableSpec {
+	return []tableSpec{
+		{t.Sessions, renameSchema(schemaSessions, t), []sqlitedb.Column{
+			pk("id", "TEXT"), col("digest", "BLOB", true), col("csrf_secret", "BLOB", true),
+			col("user_id", "TEXT", true), col("method", "TEXT", true), col("provider", "TEXT", true),
+			col("scope", "TEXT", true), col("auth_at", "INTEGER", true), col("mfa_at", "INTEGER", true),
+			col("limited", "INTEGER", true), col("created_at", "INTEGER", true), col("last_seen_at", "INTEGER", true),
+			col("expires_at", "INTEGER", true), col("ip", "TEXT", true), col("user_agent", "TEXT", true),
+			col("data", "TEXT", true), col("revoked_at", "INTEGER", true), col("revoke_reason", "TEXT", true),
+		}},
+		{t.APITokens, renameSchema(schemaAPITokens, t), []sqlitedb.Column{
+			pk("id", "TEXT"), col("digest", "BLOB", false), col("name", "TEXT", true), col("owner_id", "TEXT", true),
+			col("parent_id", "TEXT", true), col("purpose", "TEXT", true), col("hint", "TEXT", true),
+			col("scope", "TEXT", true), col("cidrs", "TEXT", true), col("created_at", "INTEGER", true),
+			col("expires_at", "INTEGER", true), col("last_used_at", "INTEGER", true), col("last_used_ip", "TEXT", true),
+			col("revoked_at", "INTEGER", true),
+		}},
+		{t.OIDCStates, renameSchema(schemaOIDCStates, t), []sqlitedb.Column{
+			pk("state_digest", "BLOB"), col("nonce_digest", "BLOB", true), col("binding_digest", "BLOB", true),
+			col("verifier", "BLOB", true), col("provider_id", "TEXT", true), col("purpose", "TEXT", true),
+			col("return_to", "TEXT", true), col("user_id", "TEXT", true), col("session_id", "TEXT", true),
+			col("redirect_uri", "TEXT", true), col("reauth", "INTEGER", true), col("started_at", "INTEGER", true),
+			col("expires_at", "INTEGER", true),
+		}},
+		{t.LoginThrottle, renameSchema(schemaLoginThrottle, t), []sqlitedb.Column{
+			pk("key", "TEXT"), col("failures", "INTEGER", true), col("last_failure_at", "INTEGER", true),
+			col("pending", "INTEGER", true), col("last_attempt_at", "INTEGER", true), col("started", "INTEGER", true),
+		}},
+	}
+}
+
+// Install creates the stores' tables in db, in one transaction, and checks
+// them. A table that already exists under the same name with other columns
+// (for example one from before times were stored in milliseconds, see the
+// CHANGELOG) is not replaced or silently kept: Install fails with an error
+// wrapping [sqlitedb.ErrSchemaMismatch] that names the differences. It is
+// safe to call on every start. It returns [ErrInvalidOption] for a nil db or
+// an invalid table name, and otherwise the database's error, wrapped.
+func Install(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
 	if db == nil {
 		return fmt.Errorf("sqlstore: install: nil database: %w", ErrInvalidOption)
 	}
-	if _, err := db.Write().ExecContext(ctx, Schema); err != nil {
+	t, err := resolveTables(opts)
+	if err != nil {
+		return fmt.Errorf("sqlstore: install: %w", err)
+	}
+	err = db.Tx(ctx, "sqlstore.install", func(tx *sqlitedb.Tx) error {
+		for _, s := range specs(t) {
+			if err := sqlitedb.EnsureTable(ctx, tx, s.name, s.ddl, s.cols); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return fmt.Errorf("sqlstore: install schema: %w", err)
+	}
+	return nil
+}
+
+// Verify checks that the stores' tables exist in db with the columns of
+// [Schema], for applications that copy the SQL into their own migrations. It
+// returns nil when they match, an error wrapping [sqlitedb.ErrTableMissing] or
+// [sqlitedb.ErrSchemaMismatch] naming the table and the differences
+// otherwise, and an error wrapping [ErrInvalidOption] for a nil db or an
+// invalid table name. It compares column names, types, NOT NULL and the
+// primary key, not CHECK constraints, indexes or STRICT.
+func Verify(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
+	if db == nil {
+		return fmt.Errorf("sqlstore: verify: nil database: %w", ErrInvalidOption)
+	}
+	t, err := resolveTables(opts)
+	if err != nil {
+		return fmt.Errorf("sqlstore: verify: %w", err)
+	}
+	for _, s := range specs(t) {
+		if err := sqlitedb.VerifyTable(ctx, db.Read(), s.name, s.cols); err != nil {
+			return fmt.Errorf("sqlstore: verify: %w", err)
+		}
 	}
 	return nil
 }
