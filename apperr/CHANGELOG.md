@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/apperr/v0.2.0...apperr/v0.2.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **apperr:** log canceled requests below ERROR in ProblemWriter ([#420](https://github.com/aurimasniekis/go-x/issues/420)) ([c2cad78](https://github.com/aurimasniekis/go-x/commit/c2cad78a85d3c7162b554a1faa97194d3b22d6d8))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/apperr/v0.1.0...apperr/v0.2.0) (2026-12-13)
 
 
