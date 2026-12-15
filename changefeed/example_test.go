@@ -120,7 +120,7 @@ func ExampleHandler() {
 
 	bus := pubsub.New[changefeed.Change]()
 	// A fixed clock keeps the output stable; the default is time.Now.
-	rec := changefeed.NewRecorder(bus, changefeed.WithClock(func() time.Time { return time.UnixMicro(1000) }))
+	rec := changefeed.NewRecorder(bus, changefeed.WithClock(func() time.Time { return time.UnixMilli(1000) }))
 	err = db.Tx(ctx, "seed", func(tx *sqlitedb.Tx) error {
 		for _, id := range []string{"d1", "d2"} {
 			if _, err := rec.Record(ctx, tx, changefeed.Change{Type: "doc", ID: id, Action: changefeed.Created}); err != nil {
@@ -154,4 +154,90 @@ func ExampleHandler() {
 	// event: change
 	// id: 2
 	// data: {"seq":2,"at":1000,"type":"doc","id":"d2","action":"created"}
+}
+
+// Verify checks an existing table against the schema; use it after copying
+// Schema into your own migrations. A table with other columns is reported
+// with ErrSchemaMismatch.
+func ExampleVerify() {
+	ctx := context.Background()
+	db, cleanup, err := exampleDB(ctx)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer cleanup()
+	fmt.Println(changefeed.Verify(ctx, db.Read()))
+	// Output: <nil>
+}
+
+// A Table names a non-default changes table. Give the Recorder and the
+// Handler the same name with WithTable and WithStreamTable.
+func ExampleTable() {
+	ctx := context.Background()
+	db, cleanup, err := exampleDB(ctx)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer cleanup()
+
+	orders := changefeed.Table("order_changes")
+	if err := orders.Install(ctx, db.Write()); err != nil {
+		fmt.Println(err)
+		return
+	}
+	rec := changefeed.NewRecorder(nil, changefeed.WithTable("order_changes"))
+	err = db.Tx(ctx, "create-order", func(tx *sqlitedb.Tx) error {
+		_, err := rec.Record(ctx, tx, changefeed.Change{Type: "order", ID: "o1", Action: changefeed.Created})
+		return err
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	latest, _ := orders.Latest(ctx, db.Read())
+	fmt.Println(latest)
+	// Output: 1
+}
+
+// WithPollEvery lets a stream see rows written by another process, such as
+// a CLI on the same SQLite file, whose commits never wake this process's bus.
+func ExampleWithPollEvery() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	db, cleanup, err := exampleDB(ctx)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer cleanup()
+	srv := httptest.NewServer(changefeed.Handler(db.Read(), nil, changefeed.WithPollEvery(10*time.Millisecond)))
+	defer srv.Close()
+
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"?live=1", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer resp.Body.Close() //nolint:errcheck // example
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() && sc.Text() != "" { // skip the position frame
+	}
+
+	// Another process commits a change; no bus is involved.
+	_, err = db.Write().ExecContext(ctx,
+		"INSERT INTO changes (at, type, id, action) VALUES (1000, 'doc', 'd1', 'created')")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for sc.Scan() && sc.Text() != "" {
+		fmt.Println(sc.Text())
+	}
+	// Output:
+	// event: change
+	// id: 1
+	// data: {"seq":1,"at":1000,"type":"doc","id":"d1","action":"created"}
 }
