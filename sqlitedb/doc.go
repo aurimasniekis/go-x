@@ -30,7 +30,7 @@
 // disables the retry.
 //
 // Persisted times are INTEGER Unix milliseconds in UTC: [Millis] and
-// [FromMillis] convert (prefer them over [Micros] and [FromMicros]).
+// [FromMillis] convert (use them instead of the deprecated [Micros] and [FromMicros]).
 // [VerifyTable] and [EnsureTable] check a table's columns against an expected
 // set, for modules that own tables. [IsBusy], [IsConstraint], [IsFull], [IsIO] and
 // [IsCorrupt] classify driver errors.
