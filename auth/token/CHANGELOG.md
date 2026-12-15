@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.3.0...auth/token/v0.4.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth/token:** the default token record ID is now "tok_" followed by a lowercase ULID instead of a bare lowercase ULID. WithIDFunc still overrides it.
+
+### Features
+
+* **auth/token:** default token record IDs to tok_ + lowercase ULID ([#415](https://github.com/aurimasniekis/go-x/issues/415)) ([29e546a](https://github.com/aurimasniekis/go-x/commit/29e546aec21be51235cbdc1e6f92d82068c2041e))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.2.0...auth/token/v0.3.0) (2026-12-14)
 
 
