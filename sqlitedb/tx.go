@@ -110,11 +110,16 @@ func (t *Tx) ReadOnly() bool { return t.readOnly }
 // per attempt, after the transaction started (for [DB.Tx], after the write
 // lock was acquired, so timestamps of committed writes never go backwards
 // between transactions on a steady clock). It is in UTC, truncated to whole
-// microseconds, so FromMicros(Micros(t.Now())) == t.Now().
+// microseconds; [Tx.NowMillis] truncates it further to milliseconds.
 func (t *Tx) Now() time.Time { return t.now }
 
-// NowMicros returns [Tx.Now] as Unix microseconds, the form to store in
-// INTEGER columns.
+// NowMillis returns [Tx.Now] as Unix milliseconds, the form to store in
+// INTEGER *_at columns.
+func (t *Tx) NowMillis() int64 { return Millis(t.now) }
+
+// NowMicros returns [Tx.Now] as Unix microseconds.
+//
+// go-x stores times as INTEGER milliseconds; prefer [Tx.NowMillis].
 func (t *Tx) NowMicros() int64 { return Micros(t.now) }
 
 // AfterCommit registers fn to run after the transaction commits, for side

@@ -30,13 +30,13 @@ defer func() { _ = db.Close() }()
 
 // Schema changes go straight to the writer pool.
 if _, err := db.Write().ExecContext(ctx,
-    "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, created_us INTEGER NOT NULL)"); err != nil {
+    "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, created_at INTEGER NOT NULL)"); err != nil {
     fmt.Println(err)
     return
 }
 
 err = db.Tx(ctx, "notes.add", func(tx *sqlitedb.Tx) error {
-    _, err := tx.ExecContext(ctx, "INSERT INTO notes (body, created_us) VALUES (?, ?)", "hello", tx.NowMicros())
+    _, err := tx.ExecContext(ctx, "INSERT INTO notes (body, created_at) VALUES (?, ?)", "hello", tx.NowMillis())
     return err
 })
 if err != nil {
@@ -228,25 +228,66 @@ duplicate: true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlitedb#example-DB.Tx)
 
-### FromMicros
+### EnsureTable
 
-Store times as INTEGER Unix microseconds in UTC and convert them back with FromMicros.
+A store module installs its table with EnsureTable and lets apps that copy the SQL into their own migrations check it with VerifyTable.
 
 ```go
-t := time.Date(2026, 3, 1, 12, 30, 0, 123456789, time.UTC)
-us := sqlitedb.Micros(t)
-fmt.Println(us)
-fmt.Println(sqlitedb.FromMicros(us).Format(time.RFC3339Nano))
+ctx := context.Background()
+dir := exampleDir()
+defer func() { _ = os.RemoveAll(dir) }()
+db, err := sqlitedb.Open(ctx, filepath.Join(dir, "app.db"))
+if err != nil {
+    panic(err)
+}
+defer func() { _ = db.Close() }()
+
+want := []sqlitedb.Column{
+    {Name: "id", Type: "TEXT", PK: 1},
+    {Name: "created_at", Type: "INTEGER", NotNull: true},
+}
+const ddl = "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL) STRICT"
+err = db.Tx(ctx, "jobs.install", func(tx *sqlitedb.Tx) error {
+    return sqlitedb.EnsureTable(ctx, tx, "jobs", ddl, want)
+})
+fmt.Println("install:", err)
+
+// An existing table with other columns is reported, not silently kept.
+other := []sqlitedb.Column{want[0], {Name: "created_us", Type: "INTEGER", NotNull: true}}
+err = sqlitedb.VerifyTable(ctx, db.Read(), "jobs", other)
+fmt.Println(errors.Is(err, sqlitedb.ErrSchemaMismatch))
+fmt.Println(err)
 ```
 
 Output:
 
 ```text
-1772368200123456
-2026-03-01T12:30:00.123456Z
+install: <nil>
+true
+sqlitedb: table columns do not match: table "jobs": missing column created_us (INTEGER NOT NULL); unexpected column created_at
 ```
 
-[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlitedb#example-FromMicros)
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlitedb#example-EnsureTable)
+
+### FromMillis
+
+Store times as INTEGER Unix milliseconds in UTC and convert them back with FromMillis.
+
+```go
+t := time.Date(2026, 3, 1, 12, 30, 0, 123456789, time.UTC)
+ms := sqlitedb.Millis(t)
+fmt.Println(ms)
+fmt.Println(sqlitedb.FromMillis(ms).Format(time.RFC3339Nano))
+```
+
+Output:
+
+```text
+1772368200123
+2026-03-01T12:30:00.123Z
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/sqlitedb#example-FromMillis)
 
 ### Health
 

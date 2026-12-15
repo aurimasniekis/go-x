@@ -42,11 +42,11 @@ defer db.Close()
 // Write: BEGIN IMMEDIATE on the single writer, retried on SQLITE_BUSY.
 err = db.Tx(ctx, "notes.add", func(tx *sqlitedb.Tx) error {
     _, err := tx.ExecContext(ctx,
-        "INSERT INTO notes (body, created_us) VALUES (?, ?)", body, tx.NowMicros())
+        "INSERT INTO notes (body, created_at) VALUES (?, ?)", body, tx.NowMillis())
     if err != nil {
         return err
     }
-    tx.AfterCommit(func() { events.Publish("note.added") }) // only after the commit
+    tx.AfterCommit(func() { events.Publish("note.added") }) // only after the commit, never on a retry
     return nil
 })
 if sqlitedb.IsConstraint(err) {
@@ -83,8 +83,38 @@ commit failures, observe busy retries and record reads.
 Defaults (all `Default*` constants): synchronous=NORMAL, busy_timeout 5s,
 foreign_keys=ON, 32 MiB page cache per connection, incremental auto-vacuum,
 a 64 MiB WAL size limit, file mode 0600, max(4, GOMAXPROCS) readers, 5
-attempts per transaction. Times are stored as INTEGER Unix microseconds in
-UTC (`Micros`, `FromMicros`, `Tx.NowMicros`).
+attempts per transaction. Times are stored as INTEGER Unix milliseconds in
+UTC, in columns named `*_at` (`Millis`, `FromMillis`, `Tx.NowMillis`; the
+microsecond forms are no longer preferred).
+
+Transaction bodies must be safe to re-run: when an attempt fails with
+`SQLITE_BUSY`, `Tx` rolls it back and runs the function again, up to 5 attempts.
+Touch only the database inside the function and put side effects (publishing,
+waking a worker, writing a file) in `tx.AfterCommit`, which runs once, after
+the commit. `WithMaxAttempts(1)` disables the retry.
+
+Durability: `synchronous=NORMAL` (the default) never corrupts a WAL database
+but can lose the last few commits on power loss; `WithSynchronous(SynchronousFull)`
+makes every commit survive power loss at the cost of an fsync per commit. Use
+FULL for audit logs, ledgers and credentials.
+
+### Table checks for store modules
+
+Modules that own tables (`auth/sqlstore`, `changefeed`, `outbox`, ...) check
+the columns of an existing table with `VerifyTable` and create-and-check with
+`EnsureTable`; both report problems as `ErrTableMissing` or
+`ErrSchemaMismatch` with every difference in the message:
+
+```go
+cols := []sqlitedb.Column{
+    {Name: "id", Type: "TEXT", PK: 1},
+    {Name: "created_at", Type: "INTEGER", NotNull: true},
+}
+err := db.Tx(ctx, "jobs.install", func(tx *sqlitedb.Tx) error {
+    return sqlitedb.EnsureTable(ctx, tx, "jobs", ddl, cols) // fails on a same-named table with other columns
+})
+err = sqlitedb.VerifyTable(ctx, db.Read(), "jobs", cols) // for apps that copied the SQL into their migrations
+```
 
 ## Guides
 
@@ -92,6 +122,8 @@ UTC (`Micros`, `FromMicros`, `Tx.NowMicros`).
   the lock file, storage health and maintenance.
 - [Transactions](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/transactions.md): `Tx`, `ReadTx`, busy retries,
   `AfterCommit`, timestamps and observers.
+- [Table checks](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/schema.md): `VerifyTable` and `EnsureTable` for modules
+  that own tables.
 - [Backups](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/backups.md): `Snapshot` and restoring from it.
 - [Testing stores](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/testing.md): `sqlitetest`, the slow-transaction
   guard, template databases and fault injection.
@@ -106,5 +138,6 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/sql
 - [Open a database](opening.md)
 - [Transactions](transactions.md)
 - [Backups](backups.md)
+- [Table checks](schema.md)
 - [Testing stores](testing.md)
 - [Examples](examples.md): every runnable example, with its output
