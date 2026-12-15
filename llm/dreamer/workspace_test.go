@@ -148,6 +148,12 @@ func TestHeadlessBackend(t *testing.T) {
 			t.Errorf("args miss %q: %s", want, args)
 		}
 	}
+	if !strings.Contains(args, "autoMemoryEnabled") || !strings.Contains(args, "false") {
+		t.Errorf("auto memory setting missing: %s", args)
+	}
+	if v, ok := calls[0].Getenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY"); !ok || v != "1" {
+		t.Errorf("CLAUDE_CODE_DISABLE_AUTO_MEMORY = %q, %v", v, ok)
+	}
 	if !strings.Contains(filepath.Base(calls[0].Dir), "dream-") {
 		t.Errorf("not run in the workspace: %s", calls[0].Dir)
 	}

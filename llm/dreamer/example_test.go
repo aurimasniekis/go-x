@@ -116,7 +116,7 @@ func ExampleGuards() {
 		fmt.Printf("%s %s: %s\n", r.Op.Kind, r.Op.Path, r.Reason)
 	}
 	// Output:
-	// no_change
+	// refused
 	// delete release.md: delete of "release.md" cites no evidence other than the notes it changes
 	// create new.md: cites unknown evidence "chat:99"
 }

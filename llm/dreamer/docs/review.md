@@ -8,7 +8,7 @@ A dream never writes to the collection directly. It stores a `Proposal`:
 
 | Field | What it holds |
 | ----- | ------------- |
-| `Status` | `open`, `merging`, `merged`, `rejected`, `superseded` or `no_change` |
+| `Status` | `open`, `merging`, `merged`, `rejected`, `superseded`, `no_change` or `refused` |
 | `Report` | the backend's summary, ops (without content) and findings |
 | `Accepted` | the ops that passed the [guardrails](guardrails.md), with content |
 | `Rejected` | the refused ops and ignored workspace changes, with reasons (content cut to an excerpt, at most 100) |
@@ -27,12 +27,15 @@ short excerpt and their length. When a proposal is still too large, the raw
 output, evidence excerpts, report ops, findings and rejections are dropped
 in that order, and as a last resort its accepted ops are rejected ("too
 large to store"). The proposal is stored either way and the evidence cursors
-advance, so the next dream does not pay for the same evidence again. If the
+advance (except for a `refused` proposal), so the next dream does not pay for the same evidence again. If the
 store refuses the proposal as too large (its note limit is below
 `WithMaxProposalBytes`), it is cut to 16 KiB and stored.
 
 A proposal with no accepted change is `no_change`: nothing to review,
-though its findings and rejections may still be worth reading.
+though its findings and rejections may still be worth reading. When the dream
+proposed ops and the guardrails refused every one (a formatting mistake, say),
+the status is `refused` instead, and the evidence cursors stay where they
+were: the next dream is offered the same evidence again.
 
 ## Reviewing
 

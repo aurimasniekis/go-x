@@ -161,7 +161,7 @@ for i := range p.Rejected {
 Output:
 
 ```text
-no_change
+refused
 delete release.md: delete of "release.md" cites no evidence other than the notes it changes
 create new.md: cites unknown evidence "chat:99"
 ```

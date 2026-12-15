@@ -38,8 +38,11 @@ is masked.
    It must pass the secret scan, and a Markdown note must parse (the
    frontmatter subset of llm/memory).
 7. **Index.** An op may not add an index problem: invalid frontmatter, a
-   duplicate name, or a dangling `[[link]]`. That includes deleting a note
-   that other notes link to.
+   duplicate name, or a dangling `[[link]]`. Dangling links are checked
+   against the tree after all ops of the proposal, so notes created in one
+   dream may link to each other; a link that stays dangling (including from a
+   delete that other notes link to) rejects the last op touching the note that
+   holds it.
 8. **Caps.** `MaxOps` (50), `MaxDeletes` (5; files removed by deletes and
    merges), `MaxNewNotes` (20) and `MaxChangedBytes` (bytes written plus bytes
    removed; a quarter of the collection, between 64 KiB and 256 KiB). Over a

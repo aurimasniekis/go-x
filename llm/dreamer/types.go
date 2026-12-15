@@ -143,6 +143,11 @@ const (
 	// guardrails. Nothing needs review, though rejected ops and findings
 	// may still be worth reading.
 	StatusNoChange Status = "no_change"
+	// StatusRefused: the dream proposed ops, but the guardrails refused
+	// every one of them and none was accepted. Nothing needs review, but the
+	// rejections are worth reading. The evidence cursors stay where they were,
+	// so the next dream sees the same evidence again.
+	StatusRefused Status = "refused"
 )
 
 // Verdict is the kind of a [FeedbackRecord].

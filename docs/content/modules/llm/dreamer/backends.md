@@ -80,7 +80,11 @@ are applied last and can override any of this.
 
 Plugins installed in claude's configuration directory still load. For a run
 fully apart from the machine's configuration, give the client a fresh one
-(`headless.WithConfigDir` or `headless.WithConfigFS`). The evidence files
+(`headless.WithConfigDir` or `headless.WithConfigFS`). Claude Code's auto
+memory is turned off (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and
+`autoMemoryEnabled=false` in `--settings`): its system-prompt instructions use
+another note format (nested `metadata.type`) than the collection's, and
+the notes it wrote would be refused. `WithHeadlessOptions` can override this. The evidence files
 in the workspace are masked, but the transcripts and logs they came from are
 not: where that matters, run claude as a user that cannot read them.
 
