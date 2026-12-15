@@ -5,7 +5,7 @@
 Opaque, prefixed bearer tokens (API tokens, personal access tokens,
 service tokens) and a storage-backed manager that issues, authenticates,
 lists and revokes them. Only lookup digests are stored. Standard library
-only, plus the sibling `ulid` module for record IDs.
+only, plus the sibling `ulid` module for record IDs (`tok_` + lowercase ULID).
 
 ## Install
 

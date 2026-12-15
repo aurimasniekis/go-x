@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -117,7 +116,10 @@ func NewManager[S any](f Format, st Store[S], opts ...Option) (*Manager[S], erro
 	}
 	if m.ids == nil {
 		gen := ulid.NewGenerator(ulid.WithClock(m.now))
-		m.ids = func() string { return strings.ToLower(gen.New().String()) }
+		m.ids = func() string {
+			id, _ := gen.NewPrefixed("tok") // the prefix is valid: no error
+			return id
+		}
 	}
 	return m, nil
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -888,8 +889,10 @@ func TestIDs(t *testing.T) {
 	if !slices.IsSorted(ids) || len(slices.Compact(slices.Clone(ids))) != len(ids) {
 		t.Errorf("default IDs are not unique and sorted: %v", ids)
 	}
-	if len(ids[0]) != 26 || strings.ToLower(ids[0]) != ids[0] {
-		t.Errorf("default ID %q is not a lowercase ULID", ids[0])
+	for _, id := range ids {
+		if !regexp.MustCompile("^tok_[0-9a-z]{26}$").MatchString(id) {
+			t.Errorf("default ID %q does not match tok_ + lowercase ULID", id)
+		}
 	}
 	n := 0
 	custom := newEnv(t, token.WithIDFunc(func() string { n++; return fmt.Sprint("tok", n) }))
