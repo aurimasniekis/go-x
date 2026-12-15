@@ -31,9 +31,12 @@ type ProblemWriter struct {
 	// {"error":{...}} body ([Problem.WriteEnvelope]) instead of
 	// problem+json.
 	Envelope bool
-	// Logger receives one error record, "request failed", for each response
+	// Logger receives one "request failed" record for each response
 	// [ProblemWriter.Write] sends with a 5xx status, with the code, status,
-	// request method and path and the full error text. Nil logs nothing.
+	// request method and path and the full error text, at ERROR level. Two
+	// codes that do not mean a server failure log lower: [CodeCanceled]
+	// (the client went away) at DEBUG, also when its status is below 500,
+	// and [CodeDeadlineExceeded] at WARN. Nil logs nothing.
 	Logger *slog.Logger
 }
 
@@ -84,7 +87,7 @@ func (pw *ProblemWriter) Write(w http.ResponseWriter, r *http.Request, err error
 		ctx = r.Context()
 	}
 	p := pw.problem(ctx, err)
-	if p.Status >= http.StatusInternalServerError && pw.Logger != nil {
+	if pw.Logger != nil && (p.Status >= http.StatusInternalServerError || p.Code == CodeCanceled) {
 		pw.log(r, p, err)
 	}
 	if pw.Envelope {
@@ -135,7 +138,21 @@ func (pw *ProblemWriter) log(r *http.Request, p *Problem, err error) {
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
 	}
-	pw.Logger.LogAttrs(ctx, slog.LevelError, "request failed", attrs...)
+	pw.Logger.LogAttrs(ctx, logLevel(p.Code), "request failed", attrs...)
+}
+
+// logLevel is the level of the "request failed" record: a canceled request
+// is the client's doing and a deadline is not necessarily a fault of this
+// server, so neither is an ERROR.
+func logLevel(code Code) slog.Level {
+	switch code {
+	case CodeCanceled:
+		return slog.LevelDebug
+	case CodeDeadlineExceeded:
+		return slog.LevelWarn
+	default:
+		return slog.LevelError
+	}
 }
 
 // genericDetail is the detail sent for an error that is not an *Error.

@@ -93,10 +93,13 @@ in whole seconds, rounded up. `ProblemWriter.RetryAfter` is the default for
 
 ## Logging
 
-With a `Logger`, `Write` logs one error record, "request failed", for
-every 5xx response, with `code`, `status`, `method`, `path` and `error`
-(the full error text, cause included). Client errors are not logged. Without
-a logger nothing is logged.
+With a `Logger`, `Write` logs one "request failed" record for every 5xx
+response, at ERROR level, with `code`, `status`, `method`, `path` and
+`error` (the full error text, cause included). Two codes log lower so that
+a client going away does not look like a server failure: `canceled` at
+DEBUG and `deadline_exceeded` at WARN. A canceled request is logged even
+though its status is below 500. Other client errors are not logged. Without a
+logger nothing is logged.
 
 ## The error envelope
 

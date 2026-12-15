@@ -242,6 +242,24 @@ func TestProblemWriterLogs(t *testing.T) {
 				"error": "try later: pool exhausted",
 			},
 		},
+		{
+			"canceled is debug",
+			context.Canceled,
+			true,
+			map[string]any{
+				"level": "DEBUG", "msg": "request failed", "code": "canceled", "status": 499.0,
+				"method": "POST", "path": "/widgets", "error": "context canceled",
+			},
+		},
+		{
+			"deadline exceeded is warn",
+			context.DeadlineExceeded,
+			true,
+			map[string]any{
+				"level": "WARN", "msg": "request failed", "code": "deadline_exceeded", "status": 504.0,
+				"method": "POST", "path": "/widgets", "error": "context deadline exceeded",
+			},
+		},
 		{"client error is not logged", apperr.New(apperr.CodeNotFound, "x"), true, nil},
 		{"nil error", nil, false, map[string]any{"level": "ERROR", "msg": "request failed", "code": "internal_error", "status": 500.0}},
 	}
@@ -250,6 +268,7 @@ func TestProblemWriterLogs(t *testing.T) {
 			t.Parallel()
 			var buf bytes.Buffer
 			h := slog.NewJSONHandler(&buf, &slog.HandlerOptions{
+				Level: slog.LevelDebug,
 				ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 					if a.Key == slog.TimeKey {
 						return slog.Attr{}
