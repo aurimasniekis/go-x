@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -51,7 +50,7 @@ type Manager struct {
 
 // NewManager returns a manager for the sessions in st. Without options
 // it uses [DefaultIdle], [DefaultAbsolute], [DefaultReauthWindow],
-// [DefaultTouchEvery], an unkeyed SHA-256 hasher, crypto/rand and ULID
+// [DefaultTouchEvery], an unkeyed SHA-256 hasher, crypto/rand and `ses_`-prefixed ULID
 // session IDs.
 //
 // It returns an error wrapping [ErrInvalidOption] when st is nil, a
@@ -90,7 +89,10 @@ func NewManager(st Store, opts ...Option) (*Manager, error) {
 	}
 	if m.ids == nil {
 		gen := ulid.NewGenerator(ulid.WithClock(m.now))
-		m.ids = func() string { return strings.ToLower(gen.New().String()) }
+		m.ids = func() string {
+			id, _ := gen.NewPrefixed("ses") // the prefix is valid: no error
+			return id
+		}
 	}
 	return m, nil
 }

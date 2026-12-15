@@ -25,7 +25,7 @@ Server-side browser sessions: tokens, idle and absolute expiry, rotation, revoca
 - **Bearer sessions** for clients without cookies, with caller-defined
   revocation scopes (`BearerMiddleware`, `RevokeScope`, `WithCheck`).
 
-Standard library only, apart from the go-x `ulid` module for session IDs.
+Standard library only, apart from the go-x `ulid` module for session IDs (`ses_` + lowercase ULID).
 
 ## Install
 
