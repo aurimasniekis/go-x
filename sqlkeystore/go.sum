@@ -1,7 +1,7 @@
 github.com/aurimasniekis/go-x/keyring v0.2.0 h1:R4ehVbzmQqxPLjYrsOC25VgI+XynR+9R/lfAZnxHwHc=
 github.com/aurimasniekis/go-x/keyring v0.2.0/go.mod h1:AdOQZhLwggJNkQHWGShMeSXnMIkIlxT0ys8ns8/wiXc=
-github.com/aurimasniekis/go-x/sqlitedb v0.2.0 h1:r2DG6s9l755ZQQwEBHf8BnEyYBSXTq55HZRP8OQiubQ=
-github.com/aurimasniekis/go-x/sqlitedb v0.2.0/go.mod h1:UBn5eqMKjixl6OwcVgqsabVzieA0qpj2bq6IQQefUtE=
+github.com/aurimasniekis/go-x/sqlitedb v0.3.0 h1:9RHXHxBVXprbGqMFaCXQS2AmF0UX3FJ0de1Ihhrq6Bc=
+github.com/aurimasniekis/go-x/sqlitedb v0.3.0/go.mod h1:PgVTqOVMP/r/XjSmjbXGYtYCepMtXrqnt8WIKr+rOzU=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqfIsZ0qt9OOGHSWfZQ4zvx+WgWs=
