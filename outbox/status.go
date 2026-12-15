@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
 // Failure is an unpublished message that has failed at least once.
@@ -65,31 +67,31 @@ func (r *Relay) Status(ctx context.Context) (Status, error) {
 		dst *int64
 		sql string
 	}{
-		{&st.Pending, `SELECT COUNT(*) FROM outbox WHERE published_at IS NULL AND dead_at IS NULL`},
-		{&st.Retrying, `SELECT COUNT(*) FROM outbox WHERE published_at IS NULL AND dead_at IS NULL AND attempts > 0`},
-		{&st.Dead, `SELECT COUNT(*) FROM outbox WHERE dead_at IS NOT NULL`},
-		{&st.Published, `SELECT COUNT(*) FROM outbox WHERE published_at IS NOT NULL`},
+		{&st.Pending, r.table.sql(`SELECT COUNT(*) FROM {t} WHERE published_at IS NULL AND dead_at IS NULL`)},
+		{&st.Retrying, r.table.sql(`SELECT COUNT(*) FROM {t} WHERE published_at IS NULL AND dead_at IS NULL AND attempts > 0`)},
+		{&st.Dead, r.table.sql(`SELECT COUNT(*) FROM {t} WHERE dead_at IS NOT NULL`)},
+		{&st.Published, r.table.sql(`SELECT COUNT(*) FROM {t} WHERE published_at IS NOT NULL`)},
 	} {
 		if err := r.db.QueryRowContext(ctx, q.sql).Scan(q.dst); err != nil {
 			return Status{}, fmt.Errorf("outbox: read status: %w", err)
 		}
 	}
-	err := r.db.QueryRowContext(ctx, `SELECT MIN(created_at) FROM outbox WHERE published_at IS NULL AND dead_at IS NULL`).Scan(&oldest)
+	err := r.db.QueryRowContext(ctx, r.table.sql(`SELECT MIN(created_at) FROM {t} WHERE published_at IS NULL AND dead_at IS NULL`)).Scan(&oldest)
 	if err == nil {
-		err = r.db.QueryRowContext(ctx, `SELECT MAX(published_at) FROM outbox WHERE published_at IS NOT NULL`).Scan(&lastPub)
+		err = r.db.QueryRowContext(ctx, r.table.sql(`SELECT MAX(published_at) FROM {t} WHERE published_at IS NOT NULL`)).Scan(&lastPub)
 	}
 	if err != nil {
 		return Status{}, fmt.Errorf("outbox: read status: %w", err)
 	}
 	if oldest.Valid {
-		st.OldestPendingAt = time.UnixMicro(oldest.Int64).UTC()
+		st.OldestPendingAt = sqlitedb.FromMillis(oldest.Int64)
 		st.Lag = max(r.clk.Now().Sub(st.OldestPendingAt), 0)
 	}
 	if lastPub.Valid {
-		st.LastPublishedAt = time.UnixMicro(lastPub.Int64).UTC()
+		st.LastPublishedAt = sqlitedb.FromMillis(lastPub.Int64)
 	}
-	rs, err := r.db.QueryContext(ctx, `SELECT id, subject, type, attempts, last_error, created_at, dead_at FROM outbox
-WHERE published_at IS NULL AND last_error <> '' ORDER BY created_at DESC, rowid DESC LIMIT ?`, recentFailures)
+	rs, err := r.db.QueryContext(ctx, r.table.sql(`SELECT id, subject, type, attempts, last_error, created_at, dead_at FROM {t}
+WHERE published_at IS NULL AND last_error <> '' ORDER BY created_at DESC, rowid DESC LIMIT ?`), recentFailures)
 	if err != nil {
 		return Status{}, fmt.Errorf("outbox: read failures: %w", err)
 	}
@@ -103,9 +105,9 @@ WHERE published_at IS NULL AND last_error <> '' ORDER BY created_at DESC, rowid 
 		if err := rs.Scan(&f.ID, &f.Subject, &f.Type, &f.Attempts, &f.LastError, &created, &dead); err != nil {
 			return Status{}, fmt.Errorf("outbox: scan failure: %w", err)
 		}
-		f.CreatedAt = time.UnixMicro(created).UTC()
+		f.CreatedAt = sqlitedb.FromMillis(created)
 		if dead.Valid {
-			f.DeadAt = time.UnixMicro(dead.Int64).UTC()
+			f.DeadAt = sqlitedb.FromMillis(dead.Int64)
 		}
 		st.RecentFailures = append(st.RecentFailures, f)
 	}
@@ -131,8 +133,8 @@ var ErrNotFound = errors.New("outbox: dead message not found")
 // [Status.RecentFailures] (with zero attempts) until it publishes. Call
 // [Relay.Kick] afterwards to publish at once.
 func (r *Relay) Requeue(ctx context.Context, id string) error {
-	res, err := r.db.ExecContext(ctx, `UPDATE outbox SET dead_at = NULL, attempts = 0, next_attempt_at = ?
-WHERE id = ? AND dead_at IS NOT NULL`, r.clk.Now().UnixMicro(), id)
+	res, err := r.db.ExecContext(ctx, r.table.sql(`UPDATE {t} SET dead_at = NULL, attempts = 0, next_attempt_at = ?
+WHERE id = ? AND dead_at IS NOT NULL`), sqlitedb.Millis(r.clk.Now()), id)
 	if err != nil {
 		return fmt.Errorf("outbox: requeue %s: %w", id, err)
 	}
@@ -145,8 +147,8 @@ WHERE id = ? AND dead_at IS NOT NULL`, r.clk.Now().UnixMicro(), id)
 // RequeueDead requeues every dead-lettered message as [Relay.Requeue] does
 // and returns how many there were. It returns the database error.
 func (r *Relay) RequeueDead(ctx context.Context) (int64, error) {
-	res, err := r.db.ExecContext(ctx, `UPDATE outbox SET dead_at = NULL, attempts = 0, next_attempt_at = ?
-WHERE dead_at IS NOT NULL`, r.clk.Now().UnixMicro())
+	res, err := r.db.ExecContext(ctx, r.table.sql(`UPDATE {t} SET dead_at = NULL, attempts = 0, next_attempt_at = ?
+WHERE dead_at IS NOT NULL`), sqlitedb.Millis(r.clk.Now()))
 	if err != nil {
 		return 0, fmt.Errorf("outbox: requeue dead: %w", err)
 	}
@@ -157,14 +159,37 @@ WHERE dead_at IS NOT NULL`, r.clk.Now().UnixMicro())
 	return n, nil
 }
 
+// PurgeOption configures [Relay.Purge].
+type PurgeOption func(*purgeConfig)
+
+type purgeConfig struct{ keepDead bool }
+
+// KeepDead makes [Relay.Purge] delete only published messages and leave
+// dead-lettered ones in the table, where [Relay.Status], [Relay.Requeue] and
+// plain SQL can still inspect them. Dead rows then stay until [Relay.Requeue]
+// or a purge without KeepDead removes them.
+func KeepDead() PurgeOption { return func(c *purgeConfig) { c.keepDead = true } }
+
 // Purge deletes published and dead-lettered messages that were published or
 // dead-lettered more than olderThan before the relay's clock, and returns how
 // many it deleted. The retention counts from that moment, not from enqueue.
-// Pending messages are never deleted. It returns the database error.
-func (r *Relay) Purge(ctx context.Context, olderThan time.Duration) (int64, error) {
-	cutoff := r.clk.Now().Add(-olderThan).UnixMicro()
-	res, err := r.db.ExecContext(ctx, `DELETE FROM outbox
-WHERE (published_at IS NOT NULL OR dead_at IS NOT NULL) AND COALESCE(published_at, dead_at) < ?`, cutoff)
+// Pending messages are never deleted. With [KeepDead] dead-lettered messages
+// are never deleted either, only published ones. It returns the database
+// error.
+func (r *Relay) Purge(ctx context.Context, olderThan time.Duration, opts ...PurgeOption) (int64, error) {
+	var cfg purgeConfig
+	for _, o := range opts {
+		if o != nil {
+			o(&cfg)
+		}
+	}
+	cutoff := sqlitedb.Millis(r.clk.Now().Add(-olderThan))
+	q := `DELETE FROM {t}
+WHERE (published_at IS NOT NULL OR dead_at IS NOT NULL) AND COALESCE(published_at, dead_at) < ?`
+	if cfg.keepDead {
+		q = `DELETE FROM {t} WHERE published_at IS NOT NULL AND published_at < ?`
+	}
+	res, err := r.db.ExecContext(ctx, r.table.sql(q), cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("outbox: purge: %w", err)
 	}

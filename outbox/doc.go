@@ -5,7 +5,10 @@
 //
 // # Recording
 //
-// Create the table once with [Schema] (SQLite dialect), then call [Enqueue]
+// Create the table once with [Install] (table event_outbox, STRICT, times in
+// Unix milliseconds; [Verify] checks tables made from [Schema] by hand, and
+// [Table], [SchemaFor], [WithTable] and [WithRelayTable] choose another
+// name), then call [Enqueue]
 // with the open transaction, which satisfies [Querier] (*sql.Tx, *sql.Conn
 // and sqlitedb.Tx do). Nothing is sent from inside the transaction. Pass
 // [WithRelay] to wake the relay after the commit.
@@ -29,7 +32,8 @@
 //
 // [Relay.Status] reports pending, retrying, dead and published counts, lag
 // and recent failures; [Relay.Requeue] and [Relay.RequeueDead] give dead
-// rows another go; [Relay.Purge] deletes rows published or dead-lettered long enough ago. Run one relay per
+// rows another go; [Relay.Purge] deletes rows published or dead-lettered long enough ago ([KeepDead] spares the dead
+// ones). Run one relay per
 // table: rows are not leased.
 //
 // Enqueue is safe for concurrent use as far as its Querier is; a [Relay] is

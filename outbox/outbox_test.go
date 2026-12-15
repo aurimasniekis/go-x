@@ -22,7 +22,7 @@ import (
 	"github.com/aurimasniekis/go-x/ulid"
 )
 
-func validULID(s string) bool { _, err := ulid.Parse(s); return err == nil }
+func validID(s string) bool { return ulid.ValidPrefixed(outbox.IDPrefix, s) }
 
 var epoch = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
@@ -196,7 +196,7 @@ func TestEnqueueErrors(t *testing.T) {
 	t.Run("plain sql.DB uses wall clock", func(t *testing.T) {
 		t.Parallel()
 		id, err := outbox.Enqueue(t.Context(), e.db.Write(), outbox.Message{Subject: "s"})
-		if err != nil || !validULID(id) {
+		if err != nil || !validID(id) {
 			t.Fatalf("Enqueue = %q, %v", id, err)
 		}
 	})
@@ -471,7 +471,7 @@ func TestOnceDatabaseError(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	r := e.relay(t)
-	if _, err := e.db.Write().ExecContext(t.Context(), "DROP TABLE outbox"); err != nil {
+	if _, err := e.db.Write().ExecContext(t.Context(), "DROP TABLE event_outbox"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := r.Once(t.Context()); err == nil {
@@ -638,7 +638,7 @@ func TestRunSurvivesDatabaseErrors(t *testing.T) {
 	e := newEnv(t)
 	e.pub.seen = make(chan outbox.Message, 10)
 	r := e.relay(t)
-	if _, err := e.db.Write().ExecContext(t.Context(), "ALTER TABLE outbox RENAME TO parked"); err != nil {
+	if _, err := e.db.Write().ExecContext(t.Context(), "ALTER TABLE event_outbox RENAME TO parked"); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -647,7 +647,7 @@ func TestRunSurvivesDatabaseErrors(t *testing.T) {
 	if err := e.clk.AwaitWaiters(ctx, 1); err != nil { // sleeping after the failed round
 		t.Fatal(err)
 	}
-	if _, err := e.db.Write().ExecContext(ctx, "ALTER TABLE parked RENAME TO outbox"); err != nil {
+	if _, err := e.db.Write().ExecContext(ctx, "ALTER TABLE parked RENAME TO event_outbox"); err != nil {
 		t.Fatal(err)
 	}
 	e.enqueue(t, msg("a"))
@@ -773,7 +773,7 @@ func TestFailureDoesNotUndoPublishedRow(t *testing.T) {
 			e.enqueue(t, msg("a"))
 			pub := publishFunc(func(ctx context.Context, m outbox.Message) error {
 				// The other relay publishes and records the row meanwhile.
-				_, err := e.db.Write().ExecContext(ctx, "UPDATE outbox SET published_at = ? WHERE id = ?", e.clk.Now().UnixMicro(), m.ID)
+				_, err := e.db.Write().ExecContext(ctx, "UPDATE event_outbox SET published_at = ? WHERE id = ?", e.clk.Now().UnixMilli(), m.ID)
 				if err != nil {
 					t.Error(err)
 				}
@@ -837,7 +837,7 @@ func TestUndecodableHeadersDeadLetterTheRow(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.enqueue(t, msg("bad"), msg("good"))
-	if _, err := e.db.Write().ExecContext(t.Context(), "UPDATE outbox SET headers = 'not json' WHERE id = 'bad'"); err != nil {
+	if _, err := e.db.Write().ExecContext(t.Context(), "UPDATE event_outbox SET headers = 'not json' WHERE id = 'bad'"); err != nil {
 		t.Fatal(err)
 	}
 	r := e.relay(t)

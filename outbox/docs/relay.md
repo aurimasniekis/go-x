@@ -6,8 +6,14 @@ summary: "Create the table, enqueue in a transaction, run the relay, and what re
 
 ## Set up
 
-Create the table with `outbox.Schema` (idempotent, SQLite dialect) at
-start-up or inside a migration. With `sqlitedb` pass the writer pool,
+Create the table with `outbox.Install(ctx, db.Write())` at start-up. It runs
+`outbox.Schema` (idempotent, STRICT, SQLite dialect, times in Unix
+milliseconds) and fails with `outbox.ErrSchemaMismatch` when a table named
+`event_outbox` exists with other columns. An app that keeps the SQL in its own
+migrations copies `outbox.Schema` and checks it with `outbox.Verify`. For a
+different table name use `outbox.Table(name).Install` and pass the name to
+`Enqueue` (`outbox.WithTable(name)`) and `NewRelay`
+(`outbox.WithRelayTable(name)`). With `sqlitedb` pass the writer pool,
 `db.Write()`, to `NewRelay`.
 
 ## Enqueue in the caller's transaction
@@ -25,7 +31,7 @@ err := db.Tx(ctx, "place-order", func(tx *sqlitedb.Tx) error {
 ```
 
 `Enqueue` takes the module's own `Querier`, so a `*sql.Tx`, `*sql.Conn` or
-`sqlitedb.Tx` all work. When the message `ID` is empty a ULID is generated; a
+`sqlitedb.Tx` all work. When the message `ID` is empty `evt_` and a lowercase ULID are generated (change it with `outbox.WithIDFunc`); a
 caller-supplied ID that already exists returns `ErrDuplicate`.
 `WithRelay` registers `relay.Kick` through `AfterCommit`, which `sqlitedb.Tx`
 has; with a plain `*sql.Tx` call `relay.Kick()` yourself after `Commit`.
