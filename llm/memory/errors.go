@@ -63,6 +63,11 @@ var (
 	// subset, or a known key has a value of the wrong type.
 	ErrInvalidNote = errors.New("memory: invalid note")
 
+	// ErrSchemaMismatch means a SQL table is missing or has different
+	// columns than [SQL.Schema] creates, for example a table from a version
+	// that stored times in nanoseconds.
+	ErrSchemaMismatch = errors.New("memory: SQL schema mismatch")
+
 	// ErrInvalidOption means an option or argument value is not valid.
 	ErrInvalidOption = errors.New("memory: invalid option")
 )
