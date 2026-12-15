@@ -453,7 +453,15 @@ func (a *API) audit(r *http.Request, u *User, action string, outcome audit.Outco
 }
 
 // internal wraps err as the generic internal error: clients see a fixed
-// message, the cause reaches the problem writer's logger.
+// message, the cause reaches the problem writer's logger. A canceled or
+// timed-out context is not a server fault, so it keeps its own code
+// ([apperr.CodeCanceled], [apperr.CodeDeadlineExceeded]).
 func (a *API) internal(what string, err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return apperr.Wrap(apperr.CodeCanceled, fmt.Errorf("%s: %w", what, err), "request canceled")
+	case errors.Is(err, context.DeadlineExceeded):
+		return apperr.Wrap(apperr.CodeDeadlineExceeded, fmt.Errorf("%s: %w", what, err), "deadline exceeded")
+	}
 	return apperr.Wrap(apperr.CodeInternal, fmt.Errorf("%s: %w", what, err), "something went wrong")
 }

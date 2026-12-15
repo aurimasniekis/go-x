@@ -3,6 +3,7 @@ package webapi_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -183,6 +184,45 @@ func TestStoreFailuresAreGenericInternalErrors(t *testing.T) {
 			f.set(tc.method, errInjected)
 			wantInternal(t, tc.call(c))
 		})
+	}
+}
+
+// A canceled or timed-out context is reported as such, not as a server fault;
+// any other store error stays a generic internal error.
+func TestContextErrorsKeepTheirCodes(t *testing.T) {
+	t.Parallel()
+	pw := map[string]string{"username": "alice", "password": goodPassword}
+	cases := []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"canceled", fmt.Errorf("sqlstore: begin: %w", context.Canceled), 499, "canceled"},
+		{"deadline exceeded", fmt.Errorf("sqlstore: begin: %w", context.DeadlineExceeded), http.StatusGatewayTimeout, "deadline_exceeded"},
+		{"other", errInjected, http.StatusInternalServerError, "internal_error"},
+	}
+	for _, tc := range cases {
+		for _, where := range []string{"login lookup", "session user lookup"} {
+			t.Run(tc.name+"/"+where, func(t *testing.T) {
+				t.Parallel()
+				e, f := newFaultyEnv(t)
+				e.addUser("alice", "member")
+				c := e.newClient()
+				var r resp
+				if where == "login lookup" {
+					f.set("UserByUsername", tc.err)
+					r = c.post("/auth/login", pw)
+				} else {
+					c.login("alice")
+					f.set("UserByID", tc.err)
+					r = c.get("/auth/me")
+				}
+				if r.Status != tc.status || r.code() != tc.code {
+					t.Fatalf("got %d %s, want %d %s", r.Status, r.Raw, tc.status, tc.code)
+				}
+			})
+		}
 	}
 }
 
