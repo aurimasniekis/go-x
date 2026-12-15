@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auth/session/v0.3.0...auth/session/v0.4.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth/session:** the default session ID is now "ses_" followed by a lowercase ULID instead of a bare lowercase ULID. WithIDFunc still overrides it.
+
+### Features
+
+* **auth/session:** default session IDs to ses_ + lowercase ULID ([#413](https://github.com/aurimasniekis/go-x/issues/413)) ([a692990](https://github.com/aurimasniekis/go-x/commit/a692990526b7dec5c95ff79c590a48d9cbf9086f))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/auth/session/v0.2.0...auth/session/v0.3.0) (2026-12-14)
 
 
