@@ -165,7 +165,8 @@ func newApp(ctx context.Context, d Deps) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.sessions, err = session.NewManager(sqlstore.Sessions(d.DB), session.WithNamespace("authapp"), session.WithHasher(sessHasher))
+	a.sessions, err = session.NewManager(sqlstore.Sessions(d.DB), session.WithNamespace("authapp"), session.WithHasher(sessHasher),
+		session.WithIDFunc(sqlstore.NewSessionID))
 	if err != nil {
 		return nil, err
 	}
@@ -178,6 +179,7 @@ func newApp(ctx context.Context, d Deps) (*App, error) {
 	}
 	a.tokens, err = token.NewManager[tokenScope](tokenFormat, sqlstore.Tokens[tokenScope](d.DB),
 		token.WithHasher(tokHasher),
+		token.WithIDFunc(sqlstore.NewTokenID),
 		token.WithAudit(func(ctx context.Context, e token.Event) {
 			log.DebugContext(ctx, "token event", "event", e.Type.String())
 		}))
