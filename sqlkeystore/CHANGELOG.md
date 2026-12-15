@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/sqlkeystore/v0.1.0...sqlkeystore/v0.2.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sqlkeystore:** the tables are STRICT and `created_at`/`retired_at` are Unix milliseconds instead of microseconds. `Install` refuses an existing v0.1 table. Migrate an existing database once, before Install:
+
+### Features
+
+* **sqlkeystore:** STRICT tables, milliseconds, table names, Verify ([#409](https://github.com/aurimasniekis/go-x/issues/409)) ([79af471](https://github.com/aurimasniekis/go-x/commit/79af4714a457757b73002221b9c315ebd8ea9735))
+
 ## 0.1.0 (2026-12-14)
 
 

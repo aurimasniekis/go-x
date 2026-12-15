@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/outbox/v0.1.0...outbox/v0.2.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **outbox:** the default table is renamed from `outbox` to `event_outbox`, it is now STRICT, time columns are Unix milliseconds instead of microseconds, and generated message IDs are `evt_`-prefixed. `Install` refuses an old table. Migrate an existing database once, before starting the new version (existing IDs are kept as they are; `Install` afterwards creates the indexes):
+
+### Features
+
+* **outbox:** event_outbox table, milliseconds, STRICT, Verify, KeepDead purge ([#407](https://github.com/aurimasniekis/go-x/issues/407)) ([e104431](https://github.com/aurimasniekis/go-x/commit/e104431537afc62d23b5886fe7270d737843dd89))
+
 ## 0.1.0 (2026-12-14)
 
 

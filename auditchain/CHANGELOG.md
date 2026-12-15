@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.1.0...auditchain/v0.2.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auditchain:** tables are renamed, STRICT and in milliseconds; the hash covers the time, so existing chains do not verify after conversion and event IDs now default to `evt_<ulid>`. Migrate by archiving the old chain, the new version starts a new one:
+
+### Features
+
+* **auditchain:** audit_ tables, STRICT, millisecond times, Install/Verify, evt_ IDs ([#410](https://github.com/aurimasniekis/go-x/issues/410)) ([e15576f](https://github.com/aurimasniekis/go-x/commit/e15576fefb1527a7c27a0c2e32b55a27b1085809))
+
 ## 0.1.0 (2026-12-14)
 
 

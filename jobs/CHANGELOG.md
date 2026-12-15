@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/jobs/v0.1.1...jobs/v0.2.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **jobs:** the jobs table is STRICT, times are Unix milliseconds instead of microseconds, and `lease_until` is now `lease_expires_at`. `Install` refuses an existing table with the old columns. Migrate an existing database with:
+
+### Features
+
+* **jobs:** STRICT table, millisecond times, WithTable, Verify ([#408](https://github.com/aurimasniekis/go-x/issues/408)) ([2bcdc5a](https://github.com/aurimasniekis/go-x/commit/2bcdc5ae9fee83378cb444047a97ca1361960cd4))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/jobs/v0.1.0...jobs/v0.1.1) (2026-12-13)
 
 
