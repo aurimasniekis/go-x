@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.2.1...auth/webapi/v0.2.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **auth/webapi:** report a canceled or timed-out request as such, not as a 500 ([#418](https://github.com/aurimasniekis/go-x/issues/418)) ([d74205e](https://github.com/aurimasniekis/go-x/commit/d74205e521bcf26b8cd3ba315057d80e50080436))
+
 ## [0.2.1](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.2.0...auth/webapi/v0.2.1) (2026-12-14)
 
 
