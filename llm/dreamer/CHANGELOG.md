@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/llm/dreamer/v0.2.1...llm/dreamer/v0.3.0) (2026-12-15)
+
+
+### Features
+
+* **llm/dreamer:** keep evidence when every op is refused, allow links between new notes, disable auto memory ([#411](https://github.com/aurimasniekis/go-x/issues/411)) ([dac2ebf](https://github.com/aurimasniekis/go-x/commit/dac2ebf9ce737e21856e77704567e088718e3a03))
+
 ## [0.2.1](https://github.com/aurimasniekis/go-x/compare/llm/dreamer/v0.2.0...llm/dreamer/v0.2.1) (2026-12-14)
 
 
