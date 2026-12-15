@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/llm/memory/v0.3.0...llm/memory/v0.4.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **llm/memory:** the SQL backend's time column is now `touched_at` in milliseconds (was `touched` in nanoseconds), and `CreateTables` returns an error wrapping `ErrSchemaMismatch` on an existing old table. Migrate an existing database once, before starting the new version (use your table prefix instead of `memory_`):
+
+### Features
+
+* **llm/memory:** store SQL times in milliseconds, STRICT tables, verify schema ([#402](https://github.com/aurimasniekis/go-x/issues/402)) ([5d4b7bd](https://github.com/aurimasniekis/go-x/commit/5d4b7bd635f750af93299ec334ce59029b4972bd))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/llm/memory/v0.2.0...llm/memory/v0.3.0) (2026-12-14)
 
 

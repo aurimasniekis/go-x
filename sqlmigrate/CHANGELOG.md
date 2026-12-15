@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/sqlmigrate/v0.2.0...sqlmigrate/v0.3.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sqlmigrate:** the migrations table is now `STRICT` with `INTEGER` columns and `applied_at` in Unix milliseconds (was `BIGINT` and microseconds). A database created by an earlier release has the old table, and `Up`/`Status` return `ErrSchema` for it until it is converted. Convert it before upgrading, in one transaction:
+
+### Features
+
+* **sqlmigrate:** _up/_down file names, ImportLegacy and a STRICT millisecond migrations table ([#401](https://github.com/aurimasniekis/go-x/issues/401)) ([bb94ed6](https://github.com/aurimasniekis/go-x/commit/bb94ed69e9e461324beaa4f904f11d4e80060094))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/sqlmigrate/v0.1.0...sqlmigrate/v0.2.0) (2026-12-13)
 
 
