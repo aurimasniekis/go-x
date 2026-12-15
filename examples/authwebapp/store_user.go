@@ -106,8 +106,8 @@ func insert(ctx context.Context, tx *sqlitedb.Tx, username, hash string) (User, 
 		role = roleAdmin
 	}
 	u := User{ID: strings.ToLower(ulid.New().String()), Username: username, PasswordHash: hash, Role: role}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, username, password_hash, created_us) VALUES (?, ?, ?, ?)`,
-		u.ID, u.Username, u.PasswordHash, tx.NowMicros()); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)`,
+		u.ID, u.Username, u.PasswordHash, tx.NowMillis()); err != nil {
 		if sqlitedb.IsConstraint(err) {
 			return User{}, errUsernameTaken
 		}
@@ -141,8 +141,8 @@ func (st userStore) createFederated(ctx context.Context, issuer, subject, hint s
 			if u, err = insert(ctx, tx, name, ""); err != nil {
 				return err
 			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO identities (issuer, subject, user_id, created_us) VALUES (?, ?, ?, ?)`,
-				issuer, subject, u.ID, tx.NowMicros())
+			_, err = tx.ExecContext(ctx, `INSERT INTO identities (issuer, subject, user_id, created_at) VALUES (?, ?, ?, ?)`,
+				issuer, subject, u.ID, tx.NowMillis())
 			return err
 		})
 		if !errors.Is(err, errUsernameTaken) {
@@ -248,7 +248,7 @@ type recoveryCode struct {
 func (st userStore) unusedRecovery(ctx context.Context, id string) ([]recoveryCode, error) {
 	var out []recoveryCode
 	err := st.db.ReadTx(ctx, "recovery.list", func(tx *sqlitedb.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id, digest FROM recovery_codes WHERE user_id = ? AND used_us = 0 ORDER BY id`, id)
+		rows, err := tx.QueryContext(ctx, `SELECT id, digest FROM recovery_codes WHERE user_id = ? AND used_at = 0 ORDER BY id`, id)
 		if err != nil {
 			return err
 		}
@@ -269,7 +269,7 @@ func (st userStore) unusedRecovery(ctx context.Context, id string) ([]recoveryCo
 func (st userStore) useRecovery(ctx context.Context, codeID int64) (bool, error) {
 	ok := false
 	err := st.db.Tx(ctx, "recovery.use", func(tx *sqlitedb.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE recovery_codes SET used_us = ? WHERE id = ? AND used_us = 0`, tx.NowMicros(), codeID)
+		res, err := tx.ExecContext(ctx, `UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at = 0`, tx.NowMillis(), codeID)
 		if err != nil {
 			return err
 		}
@@ -285,7 +285,7 @@ func (st userStore) listUsers(ctx context.Context) ([]User, error) {
 	var out []User
 	err := st.db.ReadTx(ctx, "user.list", func(tx *sqlitedb.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT u.id, u.username, u.totp_enabled, coalesce(g.role, '')
-			FROM users u LEFT JOIN grants g ON g.subject = u.id AND g.domain = ? ORDER BY u.created_us, u.id`, domain)
+			FROM users u LEFT JOIN grants g ON g.subject = u.id AND g.domain = ? ORDER BY u.created_at, u.id`, domain)
 		if err != nil {
 			return err
 		}

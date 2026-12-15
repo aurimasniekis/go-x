@@ -93,6 +93,10 @@ type backend struct {
 	sessions session.Store
 	tokens   token.Store[webapi.TokenScope]
 	backoff  ratelimit.BackoffStore
+	// sessionOpts and tokenOpts configure the managers for this store, for
+	// example the ID format auth/sqlstore expects.
+	sessionOpts []session.Option
+	tokenOpts   []token.Option
 	// seed creates an account with the member role unless it exists.
 	seed func(ctx context.Context, username, display, hash string) error
 	// close releases what the backend opened.
@@ -153,9 +157,11 @@ func sqliteBackend(ctx context.Context, path string) (*backend, error) {
 	}
 	return &backend{
 		users: users, grants: users,
-		sessions: sqlstore.Sessions(db),
-		tokens:   sqlstore.Tokens[webapi.TokenScope](db),
-		backoff:  sqlstore.Backoff(db),
+		sessions:    sqlstore.Sessions(db),
+		tokens:      sqlstore.Tokens[webapi.TokenScope](db),
+		backoff:     sqlstore.Backoff(db),
+		sessionOpts: []session.Option{session.WithIDFunc(sqlstore.NewSessionID)},
+		tokenOpts:   []token.Option{token.WithIDFunc(sqlstore.NewTokenID)},
 		seed: func(ctx context.Context, username, display, hash string) error {
 			if _, err := users.UserByUsername(ctx, username); err == nil {
 				return nil
@@ -213,7 +219,8 @@ func wire(ctx context.Context, cfg Config, be *backend) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("session hasher: %w", err)
 	}
-	sessions, err := session.NewManager(be.sessions, session.WithNamespace("authspa"), session.WithHasher(sessHasher))
+	sessions, err := session.NewManager(be.sessions,
+		append([]session.Option{session.WithNamespace("authspa"), session.WithHasher(sessHasher)}, be.sessionOpts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("session manager: %w", err)
 	}
@@ -222,7 +229,8 @@ func wire(ctx context.Context, cfg Config, be *backend) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("token hasher: %w", err)
 	}
-	tokens, err := token.NewManager[webapi.TokenScope](format, be.tokens, token.WithHasher(tokHasher))
+	tokens, err := token.NewManager[webapi.TokenScope](format, be.tokens,
+		append([]token.Option{token.WithHasher(tokHasher)}, be.tokenOpts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("token manager: %w", err)
 	}

@@ -302,8 +302,8 @@ type seedable struct {
 func (s seedable) Add(u webapi.User) {
 	s.t.Helper()
 	err := s.db.Tx(s.t.Context(), "test.seed", func(tx *sqlitedb.Tx) error {
-		_, err := tx.ExecContext(s.t.Context(), `INSERT INTO users (id, username, display_name, password_hash, totp_secret, totp_enabled, totp_last_step, created_us)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, u.ID, u.Username, u.DisplayName, u.PasswordHash, u.TOTPSecret, u.TOTPEnabled, u.TOTPLastStep, tx.NowMicros())
+		_, err := tx.ExecContext(s.t.Context(), `INSERT INTO users (id, username, display_name, password_hash, totp_secret, totp_enabled, totp_last_step, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, u.ID, u.Username, u.DisplayName, u.PasswordHash, u.TOTPSecret, u.TOTPEnabled, u.TOTPLastStep, tx.NowMillis())
 		return err
 	})
 	if err != nil {

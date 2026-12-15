@@ -27,30 +27,30 @@ CREATE TABLE IF NOT EXISTS users (
     display_name   TEXT NOT NULL,
     password_hash  TEXT NOT NULL DEFAULT '',
     totp_secret    BLOB,
-    totp_enabled   INTEGER NOT NULL DEFAULT 0,
+    totp_enabled   INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1)),
     totp_last_step INTEGER NOT NULL DEFAULT 0,
-    created_us     INTEGER NOT NULL
-);
+    created_at     INTEGER NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS identities (
     issuer     TEXT NOT NULL,
     subject    TEXT NOT NULL,
     user_id    TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    created_us INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
     PRIMARY KEY (issuer, subject)
-);
+) STRICT;
 CREATE TABLE IF NOT EXISTS recovery_codes (
     id      INTEGER PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     digest  BLOB NOT NULL,
-    used_us INTEGER NOT NULL DEFAULT 0
-);
+    used_at INTEGER NOT NULL DEFAULT 0
+) STRICT;
 CREATE INDEX IF NOT EXISTS recovery_codes_user ON recovery_codes (user_id);
 CREATE TABLE IF NOT EXISTS grants (
     subject TEXT NOT NULL,
     role    TEXT NOT NULL,
     domain  TEXT NOT NULL,
     PRIMARY KEY (subject, role, domain)
-);`
+) STRICT;`
 
 // sqlUsers is a webapi.UserStore (and an rbac.GrantLoader) on SQLite.
 // webapitest.Run checks it against the store contract.
@@ -112,12 +112,12 @@ func (st sqlUsers) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.U
 			name = "sso-" + strings.ToLower(ulid.New().String())
 		}
 		id = ulid.New().String()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, username, display_name, created_us) VALUES (?, ?, ?, ?)`,
-			id, name, c.Name, tx.NowMicros()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, username, display_name, created_at) VALUES (?, ?, ?, ?)`,
+			id, name, c.Name, tx.NowMillis()); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO identities (issuer, subject, user_id, created_us) VALUES (?, ?, ?, ?)`,
-			c.Issuer, c.Subject, id, tx.NowMicros()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO identities (issuer, subject, user_id, created_at) VALUES (?, ?, ?, ?)`,
+			c.Issuer, c.Subject, id, tx.NowMillis()); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO grants (subject, role, domain) VALUES (?, ?, ?)`, id, "member", domain)
@@ -133,8 +133,8 @@ func (st sqlUsers) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.U
 func (st sqlUsers) create(ctx context.Context, username, display, hash string, role rbac.Role) (string, error) {
 	id := ulid.New().String()
 	err := st.db.Tx(ctx, "user.create", func(tx *sqlitedb.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, username, display_name, password_hash, created_us)
-			VALUES (?, ?, ?, ?, ?)`, id, username, display, hash, tx.NowMicros()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, username, display_name, password_hash, created_at)
+			VALUES (?, ?, ?, ?, ?)`, id, username, display, hash, tx.NowMillis()); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO grants (subject, role, domain) VALUES (?, ?, ?)`, id, string(role), domain)
@@ -177,8 +177,8 @@ func (st sqlUsers) UseRecoveryCode(ctx context.Context, userID, codeID string, d
 	}
 	var ok bool
 	err = st.db.Tx(ctx, "recovery.use", func(tx *sqlitedb.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE recovery_codes SET used_us = ?
-			WHERE id = ? AND user_id = ? AND digest = ? AND used_us = 0`, tx.NowMicros(), id, userID, digest)
+		res, err := tx.ExecContext(ctx, `UPDATE recovery_codes SET used_at = ?
+			WHERE id = ? AND user_id = ? AND digest = ? AND used_at = 0`, tx.NowMillis(), id, userID, digest)
 		if err != nil {
 			return err
 		}
@@ -237,7 +237,7 @@ func (st sqlUsers) UnusedRecoveryCodes(ctx context.Context, userID string) ([]we
 	var out []webapi.RecoveryCode
 	err := st.db.ReadTx(ctx, "recovery.list", func(tx *sqlitedb.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT id, digest FROM recovery_codes
-			WHERE user_id = ? AND used_us = 0 ORDER BY id`, userID)
+			WHERE user_id = ? AND used_at = 0 ORDER BY id`, userID)
 		if err != nil {
 			return err
 		}

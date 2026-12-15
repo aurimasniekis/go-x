@@ -10,8 +10,8 @@ github.com/aurimasniekis/go-x/auth/rbac v0.1.0 h1:qtwDJhhRMddY7hYlTdngyIHOhMQ3C2
 github.com/aurimasniekis/go-x/auth/rbac v0.1.0/go.mod h1:fFrql1PYLsEt+1VBtZ/lUb0oPYylqT3IBYZlXtO0E6I=
 github.com/aurimasniekis/go-x/auth/session v0.3.0 h1:3zGVi0zfnzp7jOskYiTEENL+huddOgz3miY02Ywjyt8=
 github.com/aurimasniekis/go-x/auth/session v0.3.0/go.mod h1:UZqNFCYxceNqA0fjTfU4nH7BGhwaoOOnjKUmCmWUmNI=
-github.com/aurimasniekis/go-x/auth/sqlstore v0.1.0 h1:yQwC1Msc7upH9ADPg7c9Er6+f3VeYD+Y9KzPAySj7hc=
-github.com/aurimasniekis/go-x/auth/sqlstore v0.1.0/go.mod h1:eS7YUx8GRbgRb1roxv9PLUVDr8NBWvWIvw5mmeECHdg=
+github.com/aurimasniekis/go-x/auth/sqlstore v0.2.0 h1:bZVbFEzU3epH1fZD26m10YujUMEJSuUrT8PBC5zPS6Q=
+github.com/aurimasniekis/go-x/auth/sqlstore v0.2.0/go.mod h1:cdv315FrLTkd+i/ry38RegUk4bjL10J61tJC2U6BCI8=
 github.com/aurimasniekis/go-x/auth/token v0.3.0 h1:TepGOL9iNkXCiN0uQ4gJlt7m2g5XUTT+4fcNVmKAI/4=
 github.com/aurimasniekis/go-x/auth/token v0.3.0/go.mod h1:SSSus4b44UtNQRhB5YURu/7vu38PnDc9RTm8S+Z+/Sk=
 github.com/aurimasniekis/go-x/config v0.2.0 h1:7oiqmDXvj95RxCJM3UycbNS7cCadqIlQXOeMsgmqPuc=
@@ -24,10 +24,10 @@ github.com/aurimasniekis/go-x/netpolicy v0.2.0 h1:9npQ+9JRzyoF14jBy3WeTOgXpdxDiW
 github.com/aurimasniekis/go-x/netpolicy v0.2.0/go.mod h1:GqTbzpAyH9jo40/zq/zaNXsImupyd6PynxbPNhbqMW8=
 github.com/aurimasniekis/go-x/ratelimit v0.3.0 h1:fak/OCbh7EwCtMWRGPR0TqDlIo131fOOKsMDLZQVMsA=
 github.com/aurimasniekis/go-x/ratelimit v0.3.0/go.mod h1:pv8B5K7Ppig/3wzifPX0polK5N6Q85W8I2rrzMxZsKw=
-github.com/aurimasniekis/go-x/sqlitedb v0.2.0 h1:r2DG6s9l755ZQQwEBHf8BnEyYBSXTq55HZRP8OQiubQ=
-github.com/aurimasniekis/go-x/sqlitedb v0.2.0/go.mod h1:UBn5eqMKjixl6OwcVgqsabVzieA0qpj2bq6IQQefUtE=
-github.com/aurimasniekis/go-x/sqlmigrate v0.2.0 h1:VIHL0TOwvz8Lnc6NCbSYMMLM6YcVyZaFZqsUWaauvrs=
-github.com/aurimasniekis/go-x/sqlmigrate v0.2.0/go.mod h1:Wr0yoTeaU03mptvFgygBRUSwMwiaS1clZyGHOybcSI4=
+github.com/aurimasniekis/go-x/sqlitedb v0.3.0 h1:9RHXHxBVXprbGqMFaCXQS2AmF0UX3FJ0de1Ihhrq6Bc=
+github.com/aurimasniekis/go-x/sqlitedb v0.3.0/go.mod h1:PgVTqOVMP/r/XjSmjbXGYtYCepMtXrqnt8WIKr+rOzU=
+github.com/aurimasniekis/go-x/sqlmigrate v0.3.0 h1:cCUamZ5iuxHlTuL8gpnoAk1dLOVieTh3MlTQ1UKZ6Lw=
+github.com/aurimasniekis/go-x/sqlmigrate v0.3.0/go.mod h1:MIiTncBTUhU5dbMXa3rKdCMe+M2BDwwMiEzUTucBtB0=
 github.com/aurimasniekis/go-x/ulid v0.3.0 h1:hSEjGXZudPB0/HEwufEMtfFFecrnSivKnp/f3HF79MU=
 github.com/aurimasniekis/go-x/ulid v0.3.0/go.mod h1:H4cYmZBfLasMW2SiXcs8coroj5xrpennzc1MJ+sKqGg=
 github.com/bmatcuk/doublestar/v4 v4.6.1 h1:FH9SifrbvJhnlQpztAx++wlkk70QBf0iBWDwNy7PA4I=

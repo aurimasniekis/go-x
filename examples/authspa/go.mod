@@ -8,11 +8,11 @@ require (
 	github.com/aurimasniekis/go-x/auth/password v0.1.1
 	github.com/aurimasniekis/go-x/auth/rbac v0.1.0
 	github.com/aurimasniekis/go-x/auth/session v0.3.0
-	github.com/aurimasniekis/go-x/auth/sqlstore v0.1.0
+	github.com/aurimasniekis/go-x/auth/sqlstore v0.2.0
 	github.com/aurimasniekis/go-x/auth/token v0.3.0
 	github.com/aurimasniekis/go-x/auth/webapi v0.1.0
 	github.com/aurimasniekis/go-x/ratelimit v0.3.0
-	github.com/aurimasniekis/go-x/sqlitedb v0.2.0
+	github.com/aurimasniekis/go-x/sqlitedb v0.3.0
 	github.com/aurimasniekis/go-x/ulid v0.3.0
 	modernc.org/sqlite v1.64.0
 )
