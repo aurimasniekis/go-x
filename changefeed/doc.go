@@ -5,7 +5,9 @@
 // A change names a resource (type, id, action, optional scope and version)
 // and carries identifiers only: clients re-read the resource through your
 // API, which applies authorization again. The log lives in one table whose
-// SQL is [Schema]; [Install] runs it, or put [Schema] in your migrations.
+// SQL is [Schema] (a STRICT table, times in Unix milliseconds); [Install] runs it and
+// checks the result, or put [Schema] in your migrations and call [Verify]. Use
+// [Table] and [SchemaFor] for another table name.
 // The SQL is SQLite-flavored and is designed for the single-writer pool of
 // sqlitedb.
 //

@@ -2,8 +2,8 @@ github.com/aurimasniekis/go-x/clock v0.1.0 h1:UD5nkdijQrP+R7v0vzyZ6V4nyVNFKbyVBD
 github.com/aurimasniekis/go-x/clock v0.1.0/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
 github.com/aurimasniekis/go-x/pubsub v0.1.0 h1:CGjDJB4ayyCAoWLULAW+E203Vt6WuvRiY5gxr2JOhvs=
 github.com/aurimasniekis/go-x/pubsub v0.1.0/go.mod h1:7F4qO0Uahdb+/mpKeajH+YCAX5nykvlW7LddjpyrXsQ=
-github.com/aurimasniekis/go-x/sqlitedb v0.2.0 h1:r2DG6s9l755ZQQwEBHf8BnEyYBSXTq55HZRP8OQiubQ=
-github.com/aurimasniekis/go-x/sqlitedb v0.2.0/go.mod h1:UBn5eqMKjixl6OwcVgqsabVzieA0qpj2bq6IQQefUtE=
+github.com/aurimasniekis/go-x/sqlitedb v0.3.0 h1:9RHXHxBVXprbGqMFaCXQS2AmF0UX3FJ0de1Ihhrq6Bc=
+github.com/aurimasniekis/go-x/sqlitedb v0.3.0/go.mod h1:PgVTqOVMP/r/XjSmjbXGYtYCepMtXrqnt8WIKr+rOzU=
 github.com/aurimasniekis/go-x/sse v0.1.0 h1:lbS4c3GM2hzE0Qr7eCyQUlIzzoKEYhaHU9HKvW5rgd0=
 github.com/aurimasniekis/go-x/sse v0.1.0/go.mod h1:vA+zW3eYIT+R3fPyp0tE36KbmxDN7hTdqOzcfI+rbE8=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=

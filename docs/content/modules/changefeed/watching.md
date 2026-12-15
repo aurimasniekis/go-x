@@ -56,6 +56,11 @@ dropped wake-up or a client that connects late loses nothing, because the next
 wake-up or reconnect reads the table. A nil bus catches up once and then only
 sends heartbeats.
 
+Rows committed by another process (a CLI on the same SQLite file) never wake
+this process's bus. `WithPollEvery(d)` makes each stream also read the table
+every `d` (measured on the `WithStreamClock` clock), so those rows arrive
+without a reconnect. It is off by default and works with a nil bus.
+
 Because the recorder publishes from `AfterCommit`, a rolled-back transaction
 produces no row and no event, and sequence numbers of rolled-back inserts are
 not consumed.

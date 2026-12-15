@@ -72,6 +72,23 @@ func WithStreamClock(c clock.Clock) HandlerOption {
 	}
 }
 
+// WithStreamTable sets the table the stream reads. The default is
+// [DefaultTable]. An invalid name makes the handler answer 500. Give
+// [Recorder] the same name with [WithTable].
+func WithStreamTable(name string) HandlerOption {
+	return func(h *handler) { h.table = Table(name) }
+}
+
+// WithPollEvery makes an open stream also look for new changes every d, in
+// addition to the bus wake-ups. Use it when another process writes to the same
+// SQLite file (a CLI, a second server): its commits never reach this process's
+// bus, so without polling a stream would only see them on reconnect. A
+// non-positive d (the default) disables polling. The interval is measured on
+// the clock of [WithStreamClock]. Polling also works with a nil bus.
+func WithPollEvery(d time.Duration) HandlerOption {
+	return func(h *handler) { h.poll = d }
+}
+
 // WithGuard re-checks authorization while a stream is open. fn runs once
 // per stream with the request and returns the [sse.Guard] to run beside it;
 // when its check fails the guard sends the final "end" event and the stream
@@ -89,6 +106,8 @@ type handler struct {
 	bus       *pubsub.Bus[Change]
 	filter    func(context.Context, Change) bool
 	heartbeat time.Duration
+	poll      time.Duration
+	table     Table
 	batch     int
 	clk       clock.Clock
 	guard     func(*http.Request) sse.Guard
@@ -109,13 +128,16 @@ type handler struct {
 // position of 0 never gaps. A fully pruned log reports a gap to any client
 // that has a position, which only costs a re-list.
 //
+// Changes written by another process do not wake the bus: add
+// [WithPollEvery] to pick them up.
+//
 // The handler subscribes to bus (topic [Topic]) before it reads the log, so
 // no commit is missed, and reads again on every wake-up. With a nil bus it
 // catches up once and then only sends heartbeats. q is read-only here: with
 // SQLite pass the reader pool. A write error ends the stream. The handler is
 // safe for concurrent use.
 func Handler(q Querier, bus *pubsub.Bus[Change], opts ...HandlerOption) http.Handler {
-	h := &handler{q: q, bus: bus, heartbeat: defaultHeartbeat, batch: defaultBatch, clk: clock.System()}
+	h := &handler{q: q, bus: bus, heartbeat: defaultHeartbeat, batch: defaultBatch, clk: clock.System(), table: DefaultTable}
 	for _, o := range opts {
 		if o != nil {
 			o(h)
@@ -125,6 +147,10 @@ func Handler(q Querier, bus *pubsub.Bus[Change], opts ...HandlerOption) http.Han
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if err := h.table.check(); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	after, hasPos, ok := position(r)
 	if !ok {
 		http.Error(w, "changefeed: after must be a non-negative integer", http.StatusBadRequest)
@@ -163,9 +189,17 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for {
+		var tick <-chan time.Time
+		if h.poll > 0 {
+			tick = h.clk.After(h.poll)
+		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-tick:
+			if after, err = h.catchUp(ctx, sw, after); err != nil {
+				return
+			}
 		case _, open := <-wake:
 			if !open {
 				wake = nil
@@ -180,7 +214,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // start handles the rewound-log gap and the live=1 position event.
 func (h *handler) start(ctx context.Context, sw *sse.Writer, r *http.Request, after int64, hasPos bool) (int64, error) {
-	latest, err := Latest(ctx, h.q)
+	latest, err := h.table.Latest(ctx, h.q)
 	if err != nil {
 		return after, err
 	}
@@ -201,7 +235,7 @@ func (h *handler) start(ctx context.Context, sw *sse.Writer, r *http.Request, af
 // allows, preceded by a gap event when the position is behind the log, and
 // returns the new position.
 func (h *handler) catchUp(ctx context.Context, sw *sse.Writer, after int64) (int64, error) {
-	oldest, err := Oldest(ctx, h.q)
+	oldest, err := h.table.Oldest(ctx, h.q)
 	if err != nil {
 		return after, err
 	}
@@ -211,7 +245,7 @@ func (h *handler) catchUp(ctx context.Context, sw *sse.Writer, after int64) (int
 		}
 	}
 	for {
-		batch, err := Since(ctx, h.q, after, h.batch)
+		batch, err := h.table.Since(ctx, h.q, after, h.batch)
 		if err != nil {
 			return after, err
 		}

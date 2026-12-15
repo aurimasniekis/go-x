@@ -22,7 +22,8 @@ retained and sees an explicit `gap` event for anything pruned.
 ## Usage
 
 ```go
-// Once, at startup (or put changefeed.Schema in your migrations):
+// Once, at startup (or put changefeed.Schema in your migrations and call
+// changefeed.Verify afterwards):
 if err := changefeed.Install(ctx, db.Write()); err != nil { ... }
 
 bus := pubsub.New[changefeed.Change]()
@@ -50,6 +51,55 @@ n, err := changefeed.Prune(ctx, db.Write(), cutoffSeq)
 `rec.Record` takes a `changefeed.Tx`: a `Querier` that also has
 `AfterCommit(func())`, which `sqlitedb.Tx` satisfies. See the
 [transaction convention](https://aurimasniekis.github.io/go-x/docs/transactions/).
+
+## Table, time and verification
+
+The default table is `changes`; `changefeed.Schema` creates it as a `STRICT`
+table whose `at` column is **Unix milliseconds**. `Install` runs the schema
+and then checks it: if a table of that name already exists with other
+columns, or without `STRICT`, it fails with an error wrapping
+`changefeed.ErrSchemaMismatch` and changes nothing. Apps that copy the SQL
+into their own migrations call `changefeed.Verify(ctx, db.Read())` afterwards.
+
+For another table name use `changefeed.Table("order_changes")` (its methods
+`Install`, `Verify`, `Since`, `Oldest`, `Latest`, `Prune`), `changefeed.SchemaFor(name)`
+for the SQL, `changefeed.WithTable(name)` for the recorder and
+`changefeed.WithStreamTable(name)` for the handler.
+
+### Writers in other processes
+
+`Handler` is woken by the in-process bus, so rows committed by another
+process (a CLI on the same SQLite file) do not reach open streams on their
+own. Add `changefeed.WithPollEvery(d)`: the stream also reads the table every
+`d`.
+
+### Migrating from before milliseconds
+
+Earlier versions stored microseconds in a non-STRICT table, which `Install`
+now refuses. Migrate once, before starting the new version (SQLite rebuilds
+the table because STRICT cannot be added in place):
+
+```sql
+BEGIN;
+CREATE TABLE changes_new (
+    seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+    at      INTEGER NOT NULL,
+    scope   TEXT    NOT NULL DEFAULT '',
+    type    TEXT    NOT NULL,
+    id      TEXT    NOT NULL,
+    action  TEXT    NOT NULL,
+    version INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT INTO changes_new (seq, at, scope, type, id, action, version)
+    SELECT seq, at / 1000, scope, type, id, action, version FROM changes;
+UPDATE sqlite_sequence SET seq = (SELECT seq FROM sqlite_sequence WHERE name = 'changes')
+    WHERE name = 'changes_new';
+DROP TABLE changes;
+ALTER TABLE changes_new RENAME TO changes;
+COMMIT;
+```
+
+For a custom table name, replace `changes` and `changes_new` accordingly.
 
 ## The stream
 

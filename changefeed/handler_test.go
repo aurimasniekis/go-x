@@ -60,7 +60,7 @@ func TestReplay(t *testing.T) {
 
 func TestChangeData(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t, changefeed.WithClock(func() time.Time { return time.UnixMicro(1234) }))
+	e := newEnv(t, changefeed.WithClock(func() time.Time { return time.UnixMilli(1234) }))
 	e.record(t, changefeed.Change{Scope: "s", Type: "doc", ID: "a", Action: "updated", Version: 7})
 	f := connect(t, e.handler(), "", nil).nextEvent()
 	want := `{"seq":1,"at":1234,"scope":"s","type":"doc","id":"a","action":"updated","version":7}`
@@ -391,5 +391,87 @@ func TestConcurrentWriters(t *testing.T) {
 	}
 	for range writers {
 		<-done
+	}
+}
+
+func TestPollEveryPicksUpForeignWrites(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	fake := clock.NewFake(time.UnixMilli(1_000_000))
+	const every = 5 * time.Second
+	// nil bus: nothing but the poll can wake the stream.
+	h := changefeed.Handler(e.db.Read(), nil,
+		changefeed.WithStreamClock(fake), changefeed.WithHeartbeat(0), changefeed.WithPollEvery(every))
+	s := connect(t, h, "live=1", nil)
+	if f := s.nextEvent(); f.Event != "position" {
+		t.Fatalf("got %+v, want position", f)
+	}
+	// Rows written behind the recorder's back, as another process would.
+	insert := func(id string) {
+		t.Helper()
+		_, err := e.db.Write().ExecContext(t.Context(),
+			"INSERT INTO changes (at, type, id, action) VALUES (1, 'doc', ?, 'created')", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"a", "b"} {
+		insert(id)
+		if err := fake.AwaitWaiters(t.Context(), 1); err != nil {
+			t.Fatal(err)
+		}
+		fake.Advance(every)
+		if f := s.nextEvent(); f.Event != "change" || !strings.Contains(f.Data, `"id":"`+id+`"`) {
+			t.Fatalf("got %+v, want change %s", f, id)
+		}
+	}
+}
+
+func TestPollDisabledByDefault(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	fake := clock.NewFake(time.UnixMilli(0))
+	s := connect(t, e.handler(changefeed.WithStreamClock(fake), changefeed.WithHeartbeat(0), changefeed.WithPollEvery(0)), "live=1", nil)
+	if f := s.nextEvent(); f.Event != "position" {
+		t.Fatalf("got %+v", f)
+	}
+	e.record(t, ch("1")) // the bus still wakes the stream
+	if f := s.nextEvent(); f.Event != "change" {
+		t.Fatalf("got %+v", f)
+	}
+	if n := fake.Waiters(); n != 0 {
+		t.Fatalf("waiters = %d, want no timer without WithPollEvery", n)
+	}
+}
+
+func TestHandlerCustomTable(t *testing.T) {
+	t.Parallel()
+	db := openBare(t)
+	tbl := changefeed.Table("feed_a")
+	if err := tbl.Install(t.Context(), db.Write()); err != nil {
+		t.Fatal(err)
+	}
+	rec := changefeed.NewRecorder(nil, changefeed.WithTable("feed_a"))
+	err := db.Tx(t.Context(), "r", func(tx *sqlitedb.Tx) error {
+		_, err := rec.Record(t.Context(), tx, ch("x"))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := changefeed.Handler(db.Read(), nil, changefeed.WithStreamTable("feed_a"))
+	if f := connect(t, h, "", nil).nextEvent(); f.Event != "change" || f.ID != "1" {
+		t.Fatalf("got %+v", f)
+	}
+}
+
+func TestHandlerInvalidTable(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	rr := httptest.NewRecorder()
+	h := e.handler(changefeed.WithStreamTable("bad name"))
+	h.ServeHTTP(rr, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d", rr.Code)
 	}
 }

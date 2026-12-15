@@ -2,6 +2,7 @@ package changefeed_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,8 +52,8 @@ func TestRecordAssignsSeqAndTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []changefeed.Change{
-		{Seq: 1, At: at.UnixMicro(), Type: "doc", ID: "a", Action: "created"},
-		{Seq: 2, At: at.UnixMicro(), Scope: "s", Type: "doc", ID: "b", Action: "updated", Version: 2},
+		{Seq: 1, At: at.UnixMilli(), Type: "doc", ID: "a", Action: "created"},
+		{Seq: 2, At: at.UnixMilli(), Scope: "s", Type: "doc", ID: "b", Action: "updated", Version: 2},
 	}
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("got %+v, want %+v", got, want)
@@ -211,6 +212,215 @@ func BenchmarkRecord(b *testing.B) {
 		})
 		if err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+func TestSchemaIsStrictAndMillis(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if err := changefeed.Verify(t.Context(), e.db.Read()); err != nil {
+		t.Fatal(err)
+	}
+	// STRICT rejects text in an INTEGER column.
+	_, err := e.db.Write().ExecContext(t.Context(),
+		"INSERT INTO changes (at, type, id, action) VALUES ('yesterday', 't', '1', 'a')")
+	if err == nil {
+		t.Fatal("STRICT table accepted text in at")
+	}
+	at := time.UnixMilli(1_700_000_000_123)
+	rec := changefeed.NewRecorder(nil, changefeed.WithClock(func() time.Time { return at }))
+	err = e.db.Tx(t.Context(), "r", func(tx *sqlitedb.Tx) error {
+		_, err := rec.Record(t.Context(), tx, ch("a"))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw int64
+	if err := e.db.Read().QueryRowContext(t.Context(), "SELECT at FROM changes").Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw != 1_700_000_000_123 {
+		t.Fatalf("stored at = %d, want milliseconds", raw)
+	}
+}
+
+func TestInstallIdempotentAndVerifyMissing(t *testing.T) {
+	t.Parallel()
+	db := openBare(t)
+	ctx := t.Context()
+	if err := changefeed.Verify(ctx, db.Read()); !errors.Is(err, changefeed.ErrTableMissing) {
+		t.Fatalf("Verify on empty db = %v", err)
+	}
+	for range 2 {
+		if err := changefeed.Install(ctx, db.Write()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := changefeed.Verify(ctx, db.Read()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstallRefusesOtherColumns(t *testing.T) {
+	t.Parallel()
+	db := openBare(t)
+	ctx := t.Context()
+	if _, err := db.Write().ExecContext(ctx, "CREATE TABLE changes (seq INTEGER PRIMARY KEY, note TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	err := changefeed.Install(ctx, db.Write())
+	if !errors.Is(err, changefeed.ErrSchemaMismatch) {
+		t.Fatalf("Install = %v, want ErrSchemaMismatch", err)
+	}
+}
+
+// legacySchema is the table of the previous version: same columns, not STRICT,
+// microseconds.
+const legacySchema = `CREATE TABLE changes (
+    seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+    at      INTEGER NOT NULL,
+    scope   TEXT    NOT NULL DEFAULT '',
+    type    TEXT    NOT NULL,
+    id      TEXT    NOT NULL,
+    action  TEXT    NOT NULL,
+    version INTEGER NOT NULL DEFAULT 0
+)`
+
+// migrationSQL is the migration documented in the README.
+const migrationSQL = `CREATE TABLE changes_new (
+    seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+    at      INTEGER NOT NULL,
+    scope   TEXT    NOT NULL DEFAULT '',
+    type    TEXT    NOT NULL,
+    id      TEXT    NOT NULL,
+    action  TEXT    NOT NULL,
+    version INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT INTO changes_new (seq, at, scope, type, id, action, version)
+    SELECT seq, at / 1000, scope, type, id, action, version FROM changes;
+UPDATE sqlite_sequence SET seq = (SELECT seq FROM sqlite_sequence WHERE name = 'changes')
+    WHERE name = 'changes_new';
+DROP TABLE changes;
+ALTER TABLE changes_new RENAME TO changes;`
+
+func TestLegacyTableRefusedThenMigrated(t *testing.T) {
+	t.Parallel()
+	db := openBare(t)
+	ctx := t.Context()
+	w := db.Write()
+	if _, err := w.ExecContext(ctx, legacySchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.ExecContext(ctx,
+		"INSERT INTO changes (at, type, id, action) VALUES (1700000000123456, 't', '1', 'a'), (1700000000123999, 't', '2', 'a')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.ExecContext(ctx, "DELETE FROM changes WHERE seq = 2"); err != nil {
+		t.Fatal(err)
+	}
+	err := changefeed.Install(ctx, w)
+	if !errors.Is(err, changefeed.ErrSchemaMismatch) || !strings.Contains(err.Error(), "STRICT") {
+		t.Fatalf("Install on legacy table = %v", err)
+	}
+	if _, err := w.ExecContext(ctx, migrationSQL); err != nil {
+		t.Fatal(err)
+	}
+	if err := changefeed.Install(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	got, err := changefeed.Since(ctx, w, 0, 10)
+	if err != nil || len(got) != 1 || got[0].At != 1700000000123 {
+		t.Fatalf("migrated rows = %+v, %v", got, err)
+	}
+	// The sequence counter survives: seq 2 is not reused.
+	rec := changefeed.NewRecorder(nil)
+	err = db.Tx(ctx, "r", func(tx *sqlitedb.Tx) error {
+		seq, err := rec.Record(ctx, tx, ch("x"))
+		if seq != 3 {
+			t.Errorf("seq = %d, want 3", seq)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCustomTable(t *testing.T) {
+	t.Parallel()
+	db := openBare(t)
+	ctx := t.Context()
+	tbl := changefeed.Table("app_changes")
+	if err := tbl.Install(ctx, db.Write()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.Verify(ctx, db.Read()); err != nil {
+		t.Fatal(err)
+	}
+	// The default table was not created.
+	if err := changefeed.Verify(ctx, db.Read()); !errors.Is(err, changefeed.ErrTableMissing) {
+		t.Fatalf("default table: %v", err)
+	}
+	ddl, err := changefeed.SchemaFor("app_changes")
+	if err != nil || !strings.HasPrefix(ddl, "CREATE TABLE IF NOT EXISTS app_changes (") || !strings.HasSuffix(ddl, "STRICT") {
+		t.Fatalf("SchemaFor = %q, %v", ddl, err)
+	}
+	rec := changefeed.NewRecorder(nil, changefeed.WithTable("app_changes"))
+	err = db.Tx(ctx, "r", func(tx *sqlitedb.Tx) error {
+		_, err := rec.Record(ctx, tx, ch("a"))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := tbl.Since(ctx, db.Read(), 0, 10)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Since = %+v, %v", got, err)
+	}
+	if l, _ := tbl.Latest(ctx, db.Read()); l != 1 {
+		t.Fatalf("Latest = %d", l)
+	}
+	if o, _ := tbl.Oldest(ctx, db.Read()); o != 1 {
+		t.Fatalf("Oldest = %d", o)
+	}
+	if n, err := tbl.Prune(ctx, db.Write(), 5); err != nil || n != 1 {
+		t.Fatalf("Prune = %d, %v", n, err)
+	}
+}
+
+func TestInvalidTableName(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openBare(t)
+	for _, name := range []string{"", "a b", "x; DROP TABLE y", "1abc", "a-b"} {
+		if _, err := changefeed.SchemaFor(name); !errors.Is(err, changefeed.ErrInvalid) {
+			t.Errorf("SchemaFor(%q) = %v", name, err)
+		}
+		tbl := changefeed.Table(name)
+		if err := tbl.Install(ctx, db.Write()); !errors.Is(err, changefeed.ErrInvalid) {
+			t.Errorf("Install(%q) = %v", name, err)
+		}
+		if err := tbl.Verify(ctx, db.Read()); !errors.Is(err, changefeed.ErrInvalid) {
+			t.Errorf("Verify(%q) = %v", name, err)
+		}
+		if _, err := tbl.Since(ctx, db.Read(), 0, 1); !errors.Is(err, changefeed.ErrInvalid) {
+			t.Errorf("Since(%q) = %v", name, err)
+		}
+		if _, err := tbl.Latest(ctx, db.Read()); !errors.Is(err, changefeed.ErrInvalid) {
+			t.Errorf("Latest(%q) = %v", name, err)
+		}
+		if _, err := tbl.Prune(ctx, db.Write(), 1); !errors.Is(err, changefeed.ErrInvalid) {
+			t.Errorf("Prune(%q) = %v", name, err)
+		}
+		rec := changefeed.NewRecorder(nil, changefeed.WithTable(name))
+		err := db.Tx(ctx, "r", func(tx *sqlitedb.Tx) error {
+			_, err := rec.Record(ctx, tx, ch("a"))
+			return err
+		})
+		if !errors.Is(err, changefeed.ErrInvalid) {
+			t.Errorf("Record(%q) = %v", name, err)
 		}
 	}
 }
