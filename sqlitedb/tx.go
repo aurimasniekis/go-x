@@ -119,7 +119,7 @@ func (t *Tx) NowMillis() int64 { return Millis(t.now) }
 
 // NowMicros returns [Tx.Now] as Unix microseconds.
 //
-// Deprecated: go-x stores times as INTEGER milliseconds; use [Tx.NowMillis].
+// go-x stores times as INTEGER milliseconds; prefer [Tx.NowMillis].
 func (t *Tx) NowMicros() int64 { return Micros(t.now) }
 
 // AfterCommit registers fn to run after the transaction commits, for side

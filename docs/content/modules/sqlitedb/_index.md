@@ -85,7 +85,7 @@ foreign_keys=ON, 32 MiB page cache per connection, incremental auto-vacuum,
 a 64 MiB WAL size limit, file mode 0600, max(4, GOMAXPROCS) readers, 5
 attempts per transaction. Times are stored as INTEGER Unix milliseconds in
 UTC, in columns named `*_at` (`Millis`, `FromMillis`, `Tx.NowMillis`; the
-microsecond forms are deprecated).
+microsecond forms are no longer preferred).
 
 Transaction bodies must be safe to re-run: when an attempt fails with
 `SQLITE_BUSY`, `Tx` rolls it back and runs the function again, up to 5 attempts.

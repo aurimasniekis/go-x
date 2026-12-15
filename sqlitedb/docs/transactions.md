@@ -117,7 +117,7 @@ created := sqlitedb.FromMillis(createdAt) // UTC, == tx.Now() truncated to the m
 ```
 
 Use a NULL column (`sql.Null[int64]`) for "no time". `Micros`, `FromMicros`
-and `Tx.NowMicros` still work but are deprecated.
+and `Tx.NowMicros` still work, but prefer the millisecond forms.
 
 ## Read with ReadTx
 
