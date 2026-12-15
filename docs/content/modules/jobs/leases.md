@@ -7,7 +7,7 @@ summary: "How claiming works, how long a lease lasts, and what happens to jobs o
 
 Claiming is one atomic statement that picks the oldest due job of a
 registered kind, marks it `running`, counts the attempt and sets
-`lease_until` to now plus the kind's `Timeout` plus `WithLeaseGrace`
+`lease_expires_at` to now plus the kind's `Timeout` plus `WithLeaseGrace`
 (default 30s). Two runners over the same table never claim the same job on SQLite, whose single
 writer serializes the statement; the statement also re-checks `state = 'queued'`
 so other engines do not hand one job out twice, but test that before relying on it.

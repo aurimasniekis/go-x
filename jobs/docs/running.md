@@ -6,10 +6,19 @@ summary: "Create the table, register handlers, enqueue in a transaction, dedupli
 
 ## The table
 
-`jobs.Schema` is the SQL for the `jobs` table (fixed name) and its two
-indexes; every statement is `IF NOT EXISTS`. Call `jobs.Install(ctx, db)` at
-startup, or paste `Schema` into a migration (for example with
-[sqlmigrate](../sqlmigrate/)). Times are INTEGER Unix microseconds in UTC.
+`jobs.Schema` is the SQL for the `jobs` table and its two indexes. The table
+is `STRICT`, `state` has a `CHECK`, and every statement is `IF NOT EXISTS`.
+Call `jobs.Install(ctx, db)` at startup, or paste `Schema` into a migration
+(for example with [sqlmigrate](../sqlmigrate/)) and call `jobs.Verify(ctx, db)`
+afterwards. `Install` and `Verify` fail with `jobs.ErrSchemaMismatch` when a
+table of that name exists with other columns or without `STRICT`, and with
+`jobs.ErrTableMissing` (`Verify`) when it does not exist. Times are INTEGER
+Unix milliseconds.
+
+To use another table name, give the same name to `jobs.WithTable(name)` and to
+`jobs.Table(name).Install` (or `jobs.SchemaFor(name)` for a migration; the
+indexes are named `<name>_due` and `<name>_dedup`). Job ids are `job_` plus a
+lowercase ULID; `jobs.WithIDFunc` supplies your own.
 The queries use `?` placeholders, `UPDATE ... RETURNING` and partial
 indexes, which SQLite supports; with sqlitedb pass `DB.Write()`, because
 claiming and finishing a job are writes.

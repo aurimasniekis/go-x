@@ -57,6 +57,8 @@ type config struct {
 	pollInterval    time.Duration
 	leaseGrace      time.Duration
 	shutdownTimeout time.Duration
+	table           Table
+	idFunc          func() string
 	err             error
 }
 
@@ -72,6 +74,25 @@ func WithClock(c Clock) Option {
 	return func(cfg *config) {
 		if c != nil {
 			cfg.clock = c
+		}
+	}
+}
+
+// WithTable sets the name of the jobs table. The default is [DefaultTable].
+// The table must have been created with [SchemaFor] (or [Table.Install]) for
+// the same name. NewRunner rejects a name that is not a plain SQL identifier.
+func WithTable(name string) Option {
+	return func(cfg *config) { cfg.table = Table(name) }
+}
+
+// WithIDFunc sets the function that makes the id of a new job. The default
+// makes "job_" followed by a lowercase ULID, monotonic within the Runner. The
+// function must return a unique, non-empty string and be safe for concurrent
+// use. A nil function is ignored.
+func WithIDFunc(f func() string) Option {
+	return func(cfg *config) {
+		if f != nil {
+			cfg.idFunc = f
 		}
 	}
 }

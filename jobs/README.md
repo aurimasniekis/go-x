@@ -16,10 +16,32 @@ Delivery is at least once: make handlers idempotent.
 go get github.com/aurimasniekis/go-x/jobs@latest
 ```
 
+## Upgrading from v0.1
+
+The table is now STRICT, times are Unix milliseconds (they were
+microseconds), `lease_until` is `lease_expires_at`, and `Install` refuses an
+existing table with other columns. Migrate an old database before starting:
+
+```sql
+ALTER TABLE jobs RENAME TO jobs_old;
+ALTER TABLE jobs_old RENAME COLUMN lease_until TO lease_expires_at;
+DROP INDEX IF EXISTS jobs_due;
+DROP INDEX IF EXISTS jobs_dedup;
+-- create the new table and indexes: run jobs.Schema, then
+INSERT INTO jobs (id, kind, payload, state, attempts, max_attempts, run_at, lease_expires_at,
+                  dedup_key, correlation_id, last_error, created_at, updated_at)
+SELECT id, kind, payload, state, attempts, max_attempts, run_at / 1000, lease_expires_at / 1000,
+       dedup_key, correlation_id, last_error, created_at / 1000, updated_at / 1000
+FROM jobs_old;
+DROP TABLE jobs_old;
+```
+
 ## Usage
 
 ```go
-// Once, at startup (or put jobs.Schema in your migrations):
+// Once, at startup (or put jobs.Schema in your migrations and call
+// jobs.Verify afterwards). Another table name: jobs.WithTable and
+// jobs.Table(name).Install.
 if err := jobs.Install(ctx, db.Write()); err != nil { ... }
 
 runner, err := jobs.NewRunner(db.Write(), jobs.WithConcurrency(4))

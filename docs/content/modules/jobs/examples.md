@@ -56,6 +56,43 @@ run ended: <nil>
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/jobs#example-package)
 
+## Install
+
+Install creates the table, Verify checks one you created yourself, and a table of that name with other columns is refused.
+
+```go
+ctx := context.Background()
+db, cleanup := openExampleDB(ctx)
+defer cleanup()
+
+fmt.Println("verify:", jobs.Verify(ctx, db.Write()))
+fmt.Println("install again:", jobs.Install(ctx, db.Write()))
+
+// Another name: the Runner needs the same name through WithTable.
+fmt.Println("custom table:", jobs.Table("app_jobs").Install(ctx, db.Write()))
+_, err := jobs.NewRunner(db.Write(), jobs.WithTable("app_jobs"))
+fmt.Println("runner:", err)
+
+_, err = db.Write().ExecContext(ctx, "CREATE TABLE other_jobs (id TEXT)")
+if err != nil {
+    panic(err)
+}
+err = jobs.Table("other_jobs").Install(ctx, db.Write())
+fmt.Println("mismatch:", errors.Is(err, jobs.ErrSchemaMismatch))
+```
+
+Output:
+
+```text
+verify: <nil>
+install again: <nil>
+custom table: <nil>
+runner: <nil>
+mismatch: true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/jobs#example-Install)
+
 ## Periodic
 
 Periodic runs housekeeping on a timer and survives errors and panics: here the first call panics and the loop carries on.
