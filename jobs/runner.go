@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-x/backoff"
+	"github.com/aurimasniekis/go-x/sqlitedb"
 	"github.com/aurimasniekis/go-x/ulid"
 )
 
@@ -40,6 +41,8 @@ type Runner struct {
 	db  *sql.DB
 	cfg config
 	gen *ulid.Generator
+	// table is the validated name of the jobs table.
+	table string
 
 	wake chan struct{}
 
@@ -49,7 +52,7 @@ type Runner struct {
 }
 
 // NewRunner returns a Runner over db, which must hold the table created by
-// Schema. With SQLite, pass the writer pool (sqlitedb's DB.Write): claiming
+// Schema (or SchemaFor, for a table set with WithTable). With SQLite, pass the writer pool (sqlitedb's DB.Write): claiming
 // and finishing jobs are writes. It returns an error wrapping
 // ErrInvalidOption for a nil db or an option value out of range.
 func NewRunner(db *sql.DB, opts ...Option) (*Runner, error) {
@@ -58,6 +61,7 @@ func NewRunner(db *sql.DB, opts ...Option) (*Runner, error) {
 	}
 	cfg := config{
 		clock:           systemClock{},
+		table:           DefaultTable,
 		concurrency:     DefaultConcurrency,
 		pollInterval:    DefaultPollInterval,
 		leaseGrace:      DefaultLeaseGrace,
@@ -71,6 +75,9 @@ func NewRunner(db *sql.DB, opts ...Option) (*Runner, error) {
 	if cfg.err != nil {
 		return nil, cfg.err
 	}
+	if err := cfg.table.check(); err != nil {
+		return nil, err
+	}
 	if cfg.log == nil {
 		cfg.log = slog.New(slog.DiscardHandler)
 	}
@@ -78,6 +85,7 @@ func NewRunner(db *sql.DB, opts ...Option) (*Runner, error) {
 		db:       db,
 		cfg:      cfg,
 		gen:      ulid.NewGenerator(ulid.WithClock(cfg.clock.Now)),
+		table:    string(cfg.table),
 		wake:     make(chan struct{}, 1),
 		handlers: map[string]registration{},
 	}, nil
@@ -165,12 +173,12 @@ func (r *Runner) Enqueue(ctx context.Context, q Querier, kind string, payload []
 	// A conflicting job can finish between the insert and the lookup of its
 	// id, which frees the key again: try once more.
 	for range 2 {
-		id = ulid.NewIDWith[idKind](r.gen).String()
-		res, err := q.ExecContext(ctx, `INSERT INTO jobs
+		id = r.newID()
+		res, err := q.ExecContext(ctx, r.sql(`INSERT INTO {jobs}
 (id, kind, payload, state, attempts, max_attempts, run_at, dedup_key, correlation_id, created_at, updated_at)
 VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (kind, dedup_key) WHERE dedup_key IS NOT NULL AND state IN ('queued', 'running') DO NOTHING`,
-			id, kind, payload, maxAttempts, micros(runAt), dedup, opts.CorrelationID, micros(now), micros(now))
+ON CONFLICT (kind, dedup_key) WHERE dedup_key IS NOT NULL AND state IN ('queued', 'running') DO NOTHING`),
+			id, kind, payload, maxAttempts, millis(runAt), dedup, opts.CorrelationID, millis(now), millis(now))
 		if err != nil {
 			return "", false, fmt.Errorf("jobs: enqueue %s: %w", kind, err)
 		}
@@ -178,8 +186,8 @@ ON CONFLICT (kind, dedup_key) WHERE dedup_key IS NOT NULL AND state IN ('queued'
 			return id, true, nil
 		}
 		var existing string
-		err = q.QueryRowContext(ctx, `SELECT id FROM jobs
-WHERE kind = ? AND dedup_key = ? AND state IN ('queued', 'running')`, kind, opts.DedupKey).Scan(&existing)
+		err = q.QueryRowContext(ctx, r.sql(`SELECT id FROM {jobs}
+WHERE kind = ? AND dedup_key = ? AND state IN ('queued', 'running')`), kind, opts.DedupKey).Scan(&existing)
 		switch {
 		case err == nil:
 			return existing, false, nil
@@ -204,8 +212,8 @@ func (r *Runner) Get(ctx context.Context, id string) (Info, error) {
 		dedup                           sql.NullString
 		correlation, lastError, jobKind string
 	)
-	err := r.db.QueryRowContext(ctx, `SELECT id, kind, payload, state, attempts, max_attempts, run_at, lease_until,
-dedup_key, correlation_id, last_error, created_at, updated_at FROM jobs WHERE id = ?`, id).Scan(
+	err := r.db.QueryRowContext(ctx, r.sql(`SELECT id, kind, payload, state, attempts, max_attempts, run_at, lease_expires_at,
+dedup_key, correlation_id, last_error, created_at, updated_at FROM {jobs} WHERE id = ?`), id).Scan(
 		&info.ID, &jobKind, &payload, &state, &info.Attempt, &info.MaxAttempts, &runAt, &lease,
 		&dedup, &correlation, &lastError, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -216,9 +224,9 @@ dedup_key, correlation_id, last_error, created_at, updated_at FROM jobs WHERE id
 	}
 	info.Kind, info.Payload, info.State = jobKind, payload, State(state)
 	info.CorrelationID, info.LastError, info.DedupKey = correlation, lastError, dedup.String
-	info.RunAt, info.CreatedAt, info.UpdatedAt = fromMicros(runAt), fromMicros(created), fromMicros(updated)
+	info.RunAt, info.CreatedAt, info.UpdatedAt = fromMillis(runAt), fromMillis(created), fromMillis(updated)
 	if lease.Valid {
-		info.LeaseUntil = fromMicros(lease.Int64)
+		info.LeaseUntil = fromMillis(lease.Int64)
 	}
 	return info, nil
 }
@@ -227,8 +235,8 @@ dedup_key, correlation_id, last_error, created_at, updated_at FROM jobs WHERE id
 // olderThan ago and returns how many it deleted. Queued and running jobs
 // are never deleted. Run it from Periodic to keep the table small.
 func (r *Runner) Purge(ctx context.Context, olderThan time.Duration) (int64, error) {
-	cutoff := micros(r.cfg.clock.Now().Add(-olderThan))
-	res, err := r.db.ExecContext(ctx, `DELETE FROM jobs WHERE state IN ('succeeded', 'failed') AND updated_at < ?`, cutoff)
+	cutoff := millis(r.cfg.clock.Now().Add(-olderThan))
+	res, err := r.db.ExecContext(ctx, r.sql(`DELETE FROM {jobs} WHERE state IN ('succeeded', 'failed') AND updated_at < ?`), cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("jobs: purge: %w", err)
 	}
@@ -245,14 +253,14 @@ func (r *Runner) Purge(ctx context.Context, olderThan time.Duration) (int64, err
 // job's ID and Kind set. Run does this on every poll, so calling it is only
 // needed for a Runner that never runs, such as a cleanup command.
 func (r *Runner) ReleaseOrphanedLeases(ctx context.Context) (requeued, failed int64, err error) {
-	now := micros(r.cfg.clock.Now())
-	failedJobs, err := r.releaseLeases(ctx, `UPDATE jobs SET state = 'failed', lease_until = NULL, last_error = ?, updated_at = ?
-WHERE state = 'running' AND lease_until <= ? AND attempts >= max_attempts RETURNING id, kind`, now)
+	now := millis(r.cfg.clock.Now())
+	failedJobs, err := r.releaseLeases(ctx, `UPDATE {jobs} SET state = 'failed', lease_expires_at = NULL, last_error = ?, updated_at = ?
+WHERE state = 'running' AND lease_expires_at <= ? AND attempts >= max_attempts RETURNING id, kind`, now)
 	if err != nil {
 		return 0, 0, err
 	}
-	requeuedJobs, err := r.releaseLeases(ctx, `UPDATE jobs SET state = 'queued', run_at = ?, lease_until = NULL, last_error = ?, updated_at = ?
-WHERE state = 'running' AND lease_until <= ? AND attempts < max_attempts RETURNING id, kind`, now, true)
+	requeuedJobs, err := r.releaseLeases(ctx, `UPDATE {jobs} SET state = 'queued', run_at = ?, lease_expires_at = NULL, last_error = ?, updated_at = ?
+WHERE state = 'running' AND lease_expires_at <= ? AND attempts < max_attempts RETURNING id, kind`, now, true)
 	failed, requeued = int64(len(failedJobs)), int64(len(requeuedJobs))
 	// The statements commit one by one, so report what the first one did
 	// even when the second one failed.
@@ -273,6 +281,7 @@ WHERE state = 'running' AND lease_until <= ? AND attempts < max_attempts RETURNI
 // new run_at (only when requeue is the last argument), the error text, the
 // update time and the lease cutoff.
 func (r *Runner) releaseLeases(ctx context.Context, query string, now int64, requeue ...bool) ([]Job, error) {
+	query = r.sql(query)
 	args := []any{errLeaseExpired.Error(), now, now}
 	if len(requeue) > 0 {
 		args = []any{now, errLeaseExpired.Error(), now, now}
@@ -415,13 +424,13 @@ func (r *Runner) claimQuery(handlers map[string]registration) (string, []any) {
 	lease.WriteString("CASE kind")
 	for _, k := range kinds {
 		lease.WriteString(" WHEN ? THEN ?")
-		args = append(args, k, int64((handlers[k].spec.Timeout+r.cfg.leaseGrace)/time.Microsecond))
+		args = append(args, k, int64((handlers[k].spec.Timeout+r.cfg.leaseGrace)/time.Millisecond))
 	}
 	lease.WriteString(" END")
 	in := strings.TrimSuffix(strings.Repeat("?,", len(kinds)), ",")
-	q := "UPDATE jobs SET state = 'running', attempts = attempts + 1, " +
-		"lease_until = ? + " + lease.String() + ", updated_at = ? " +
-		"WHERE state = 'queued' AND id = (SELECT id FROM jobs WHERE state = 'queued' AND run_at <= ? AND kind IN (" + in + ") " +
+	q := "UPDATE " + r.table + " SET state = 'running', attempts = attempts + 1, " +
+		"lease_expires_at = ? + " + lease.String() + ", updated_at = ? " +
+		"WHERE state = 'queued' AND id = (SELECT id FROM " + r.table + " WHERE state = 'queued' AND run_at <= ? AND kind IN (" + in + ") " +
 		"ORDER BY run_at, id LIMIT 1) " +
 		"RETURNING id, kind, payload, attempts, max_attempts, correlation_id, run_at, created_at"
 	// Placeholders appear in the order: lease base, CASE pairs, updated_at,
@@ -438,7 +447,7 @@ func (r *Runner) claim(ctx context.Context, query string, caseArgs []any) (Job, 
 	// without a worker until its lease expires.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
-	now := micros(r.cfg.clock.Now())
+	now := millis(r.cfg.clock.Now())
 	args := make([]any, 0, len(caseArgs)+8)
 	args = append(args, now)
 	args = append(args, caseArgs...)
@@ -460,7 +469,7 @@ func (r *Runner) claim(ctx context.Context, query string, caseArgs []any) (Job, 
 		return Job{}, false, fmt.Errorf("jobs: claim: %w", err)
 	}
 	j.Kind, j.Payload, j.CorrelationID = kindOf, payload, correlation
-	j.RunAt, j.CreatedAt = fromMicros(runAt), fromMicros(createdAt)
+	j.RunAt, j.CreatedAt = fromMillis(runAt), fromMillis(createdAt)
 	return j, true, nil
 }
 
@@ -477,19 +486,19 @@ func (r *Runner) execute(hctx context.Context, reg registration, job Job, cut fu
 	now := r.cfg.clock.Now()
 	switch {
 	case err == nil:
-		r.finish(wctx, job, took, `UPDATE jobs SET state = 'succeeded', lease_until = NULL, last_error = '', updated_at = ?
-WHERE id = ? AND state = 'running' AND attempts = ?`, Event{Type: EventSucceeded, Job: job, Duration: took}, micros(now), job.ID, job.Attempt)
+		r.finish(wctx, job, took, `UPDATE {jobs} SET state = 'succeeded', lease_expires_at = NULL, last_error = '', updated_at = ?
+WHERE id = ? AND state = 'running' AND attempts = ?`, Event{Type: EventSucceeded, Job: job, Duration: took}, millis(now), job.ID, job.Attempt)
 	case cut() && hctx.Err() != nil && errors.Is(err, context.Canceled):
 		// Cut off by shutdown: queue it again without using up the attempt.
 		// Any other error, Permanent included, is handled as usual.
-		r.finish(wctx, job, took, `UPDATE jobs SET state = 'queued', attempts = attempts - 1, run_at = ?, lease_until = NULL, last_error = ?, updated_at = ?
+		r.finish(wctx, job, took, `UPDATE {jobs} SET state = 'queued', attempts = attempts - 1, run_at = ?, lease_expires_at = NULL, last_error = ?, updated_at = ?
 WHERE id = ? AND state = 'running' AND attempts = ?`, Event{Type: EventReleased, Job: job, Err: err, Duration: took},
-			micros(now), err.Error(), micros(now), job.ID, job.Attempt)
+			millis(now), err.Error(), millis(now), job.ID, job.Attempt)
 	case backoff.IsPermanent(err) || job.Attempt >= job.MaxAttempts:
 		log.Error("jobs: job failed", slog.Any("error", err), slog.Bool("permanent", backoff.IsPermanent(err)))
-		r.finish(wctx, job, took, `UPDATE jobs SET state = 'failed', lease_until = NULL, last_error = ?, updated_at = ?
+		r.finish(wctx, job, took, `UPDATE {jobs} SET state = 'failed', lease_expires_at = NULL, last_error = ?, updated_at = ?
 WHERE id = ? AND state = 'running' AND attempts = ?`, Event{Type: EventFailed, Job: job, Err: err, Duration: took},
-			err.Error(), micros(now), job.ID, job.Attempt)
+			err.Error(), millis(now), job.ID, job.Attempt)
 	default:
 		delay, ok := backoff.RequestedDelay(err)
 		if !ok {
@@ -497,9 +506,9 @@ WHERE id = ? AND state = 'running' AND attempts = ?`, Event{Type: EventFailed, J
 		}
 		retryAt := now.Add(delay)
 		log.Warn("jobs: attempt failed, will retry", slog.Any("error", err), slog.Time("retry_at", retryAt))
-		r.finish(wctx, job, took, `UPDATE jobs SET state = 'queued', run_at = ?, lease_until = NULL, last_error = ?, updated_at = ?
+		r.finish(wctx, job, took, `UPDATE {jobs} SET state = 'queued', run_at = ?, lease_expires_at = NULL, last_error = ?, updated_at = ?
 WHERE id = ? AND state = 'running' AND attempts = ?`, Event{Type: EventRetry, Job: job, Err: err, Duration: took, RetryAt: retryAt.UTC()},
-			micros(retryAt), err.Error(), micros(now), job.ID, job.Attempt)
+			millis(retryAt), err.Error(), millis(now), job.ID, job.Attempt)
 	}
 }
 
@@ -522,7 +531,7 @@ func (r *Runner) call(hctx context.Context, reg registration, job Job, log *slog
 // attempt number, so a result for a lease that was released and claimed again
 // is dropped.
 func (r *Runner) finish(ctx context.Context, job Job, took time.Duration, query string, ev Event, args ...any) {
-	res, err := r.db.ExecContext(ctx, query, args...)
+	res, err := r.db.ExecContext(ctx, r.sql(query), args...)
 	if err != nil {
 		r.log().Error("jobs: record outcome", slog.String("job_id", job.ID), slog.Any("error", err))
 		return
@@ -549,11 +558,23 @@ func (r *Runner) observe(e Event) {
 
 func (r *Runner) log() *slog.Logger { return r.cfg.log }
 
-func micros(t time.Time) int64 { return t.UnixMicro() }
+func millis(t time.Time) int64 { return sqlitedb.Millis(t) }
 
-func fromMicros(n int64) time.Time { return time.UnixMicro(n).UTC() }
+func fromMillis(n int64) time.Time { return sqlitedb.FromMillis(n) }
 
 var (
 	errKeyChurn     = errors.New("dedup key kept changing state")
 	errLeaseExpired = errors.New("lease expired")
 )
+
+// sql fills the table name into a statement written with {jobs}.
+func (r *Runner) sql(q string) string { return strings.ReplaceAll(q, "{jobs}", r.table) }
+
+// newID returns the id of a new job: the WithIDFunc function's result, or
+// "job_" and a lowercase ULID.
+func (r *Runner) newID() string {
+	if r.cfg.idFunc != nil {
+		return r.cfg.idFunc()
+	}
+	return ulid.NewIDWith[idKind](r.gen).String()
+}

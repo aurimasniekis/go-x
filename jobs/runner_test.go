@@ -415,10 +415,10 @@ func TestReleaseOrphanedLeasesReportsFailedWhenRequeueErrors(t *testing.T) {
 	h := newHarness(t)
 	spent := h.enqueue("x", "", jobs.EnqueueOptions{MaxAttempts: 1})
 	retry := h.enqueue("x", "", jobs.EnqueueOptions{MaxAttempts: 3})
-	past := start.Add(-time.Second).UnixMicro()
+	past := start.Add(-time.Second).UnixMilli()
 	for _, id := range []string{spent, retry} {
 		if _, err := h.db.ExecContext(t.Context(),
-			"UPDATE jobs SET state = 'running', attempts = 1, lease_until = ? WHERE id = ?", past, id); err != nil {
+			"UPDATE jobs SET state = 'running', attempts = 1, lease_expires_at = ? WHERE id = ?", past, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -461,10 +461,10 @@ func TestReleaseOrphanedLeases(t *testing.T) {
 	retry := h.enqueue("x", "", jobs.EnqueueOptions{MaxAttempts: 3})
 	spent := h.enqueue("x", "", jobs.EnqueueOptions{MaxAttempts: 1})
 	live := h.enqueue("x", "", jobs.EnqueueOptions{MaxAttempts: 3})
-	past, future := start.Add(-time.Second).UnixMicro(), start.Add(time.Minute).UnixMicro()
+	past, future := start.Add(-time.Second).UnixMilli(), start.Add(time.Minute).UnixMilli()
 	for id, lease := range map[string]int64{retry: past, spent: past, live: future} {
 		if _, err := h.db.ExecContext(t.Context(),
-			"UPDATE jobs SET state = 'running', attempts = 1, lease_until = ? WHERE id = ?", lease, id); err != nil {
+			"UPDATE jobs SET state = 'running', attempts = 1, lease_expires_at = ? WHERE id = ?", lease, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -737,7 +737,7 @@ func TestPurge(t *testing.T) {
 	stop()
 	h.clock.Advance(48 * time.Hour)
 	fresh := h.enqueue("other", "", jobs.EnqueueOptions{MaxAttempts: 1})
-	if _, err := h.db.ExecContext(t.Context(), "UPDATE jobs SET state = 'failed', updated_at = ? WHERE id = ?", h.clock.Now().UnixMicro(), fresh); err != nil {
+	if _, err := h.db.ExecContext(t.Context(), "UPDATE jobs SET state = 'failed', updated_at = ? WHERE id = ?", h.clock.Now().UnixMilli(), fresh); err != nil {
 		t.Fatal(err)
 	}
 	n, err := h.runner.Purge(t.Context(), 24*time.Hour)

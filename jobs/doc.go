@@ -4,9 +4,13 @@
 //
 // # Storing jobs
 //
-// Jobs live in one table whose SQL is the Schema constant; Install runs it,
-// or hand Schema to a migration tool such as sqlmigrate. The SQL is written
-// for SQLite (question-mark placeholders, INTEGER Unix microseconds, partial
+// Jobs live in one STRICT table, "jobs" by default (WithTable and SchemaFor
+// pick another name), whose SQL is the Schema constant; Install runs it and
+// fails with ErrSchemaMismatch when a table of that name has other columns,
+// or hand Schema to a migration tool such as sqlmigrate and check the result
+// with Verify. Job ids are "job_" and a lowercase ULID unless WithIDFunc says
+// otherwise. The SQL is written
+// for SQLite (question-mark placeholders, INTEGER Unix milliseconds, partial
 // indexes, UPDATE ... RETURNING) and is tested only there. Claiming is safe
 // against double claims on SQLite, whose single writer serializes statements;
 // the claim statement also re-checks the job's state so that other databases

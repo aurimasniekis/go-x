@@ -32,6 +32,35 @@ func openExampleDB(ctx context.Context) (db *sqlitedb.DB, cleanup func()) {
 	return db, func() { _ = db.Close(); _ = os.RemoveAll(dir) }
 }
 
+// Install creates the table, Verify checks one you created yourself, and a
+// table of that name with other columns is refused.
+func ExampleInstall() {
+	ctx := context.Background()
+	db, cleanup := openExampleDB(ctx)
+	defer cleanup()
+
+	fmt.Println("verify:", jobs.Verify(ctx, db.Write()))
+	fmt.Println("install again:", jobs.Install(ctx, db.Write()))
+
+	// Another name: the Runner needs the same name through WithTable.
+	fmt.Println("custom table:", jobs.Table("app_jobs").Install(ctx, db.Write()))
+	_, err := jobs.NewRunner(db.Write(), jobs.WithTable("app_jobs"))
+	fmt.Println("runner:", err)
+
+	_, err = db.Write().ExecContext(ctx, "CREATE TABLE other_jobs (id TEXT)")
+	if err != nil {
+		panic(err)
+	}
+	err = jobs.Table("other_jobs").Install(ctx, db.Write())
+	fmt.Println("mismatch:", errors.Is(err, jobs.ErrSchemaMismatch))
+	// Output:
+	// verify: <nil>
+	// install again: <nil>
+	// custom table: <nil>
+	// runner: <nil>
+	// mismatch: true
+}
+
 // Register a handler, enqueue a job and run the worker until the handler has
 // seen it. Run takes the database's write pool; Enqueue joins the caller's
 // transaction when it gets one.
