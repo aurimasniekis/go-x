@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.2.0...auth/sqlstore/v0.3.0) (2026-12-17)
+
+
+### Features
+
+* **auth/sqlstore:** update token name and expiry in place ([#427](https://github.com/aurimasniekis/go-x/issues/427)) ([22d85c9](https://github.com/aurimasniekis/go-x/commit/22d85c94b79bfd1f1565d2a3b760e3a5a0d77010))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.1.0...auth/sqlstore/v0.2.0) (2026-12-15)
 
 

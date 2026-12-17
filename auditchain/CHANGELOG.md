@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.2.0...auditchain/v0.3.0) (2026-12-17)
+
+
+### Features
+
+* **auditchain:** paged list with cursor and filters ([#431](https://github.com/aurimasniekis/go-x/issues/431)) ([f7bbec8](https://github.com/aurimasniekis/go-x/commit/f7bbec80faa393eba9efe5db7c80ada5b93744ed))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.1.0...auditchain/v0.2.0) (2026-12-15)
 
 

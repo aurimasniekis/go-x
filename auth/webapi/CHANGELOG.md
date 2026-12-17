@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.2.2...auth/webapi/v0.3.0) (2026-12-17)
+
+
+### Features
+
+* **auth/webapi:** SSO paths per flow, problem responses on link start, next in body, provider ID on sessions ([#428](https://github.com/aurimasniekis/go-x/issues/428)) ([28b95e0](https://github.com/aurimasniekis/go-x/commit/28b95e0d27f93de9ca8d18d0074c3d388f8e5d48))
+
 ## [0.2.2](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.2.1...auth/webapi/v0.2.2) (2026-12-15)
 
 
