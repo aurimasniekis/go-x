@@ -271,6 +271,9 @@
     "speech": {
       "component": "speech"
     },
+    "sqlidempotency": {
+      "component": "sqlidempotency"
+    },
     "sqlitedb": {
       "component": "sqlitedb"
     },
