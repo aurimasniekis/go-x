@@ -115,3 +115,52 @@ func TestSplitEveryInstance(t *testing.T) {
 		})
 	}
 }
+
+func TestExpandNeverMatchingSubDailyRuleFailsFast(t *testing.T) {
+	t.Parallel()
+	for _, rule := range []string{
+		"FREQ=MINUTELY;BYSETPOS=2",
+		"FREQ=SECONDLY;BYSETPOS=2",
+		"FREQ=SECONDLY;BYHOUR=3;BYMINUTE=0;BYSECOND=0;BYSETPOS=2",
+		"FREQ=HOURLY;INTERVAL=24;BYHOUR=3",
+		"FREQ=MINUTELY;INTERVAL=1440;BYHOUR=3",
+		"FREQ=SECONDLY;INTERVAL=3600;BYMINUTE=1",
+	} {
+		t.Run(rule, func(t *testing.T) {
+			t.Parallel()
+			master := ical.Event{Start: ical.NewInstant(utc(2026, 1, 1, 0, 0)), RRule: rule}
+			done := make(chan error, 1)
+			go func() {
+				_, err := ical.Expand(master, nil, utc(2026, 1, 1, 0, 0), utc(2026, 1, 2, 0, 0), time.UTC)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if !errors.Is(err, ical.ErrTooManyInstances) {
+					t.Errorf("err = %v, want ErrTooManyInstances", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("Expand did not return")
+			}
+		})
+	}
+}
+
+func TestSplitRecurrenceBeforeStart(t *testing.T) {
+	t.Parallel()
+	ny := zone(t, "America/New_York")
+	master := ical.Event{Start: at(ny, 2026, 1, 5, 9, 0), RRule: "FREQ=WEEKLY;COUNT=3", RDates: []ical.EventTime{at(ny, 2026, 1, 1, 9, 0)}}
+	if _, _, err := ical.SplitRecurrence(master, at(ny, 2026, 1, 1, 9, 0), ny); !errors.Is(err, ical.ErrSplitAtStart) {
+		t.Errorf("err = %v, want ErrSplitAtStart", err)
+	}
+}
+
+func TestExpandSubDailyTimeOfDayFilters(t *testing.T) {
+	t.Parallel()
+	// Every 15 minutes between 09:00 and 10:59 is a legitimate rule.
+	master := ical.Event{Start: ical.NewInstant(utc(2026, 1, 1, 9, 0)), RRule: "FREQ=MINUTELY;INTERVAL=15;BYHOUR=9,10"}
+	occ, err := ical.Expand(master, nil, utc(2026, 1, 5, 0, 0), utc(2026, 1, 6, 0, 0), time.UTC)
+	if err != nil || len(occ) != 8 {
+		t.Errorf("occ = %d, err = %v", len(occ), err)
+	}
+}

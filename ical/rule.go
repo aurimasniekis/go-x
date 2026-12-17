@@ -3,6 +3,7 @@ package ical
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,6 +83,9 @@ func parseRule(s string) (*rule, error) {
 	if r.count > 0 && r.until.set {
 		return nil, fmt.Errorf("%w: COUNT and UNTIL are mutually exclusive", ErrInvalidRule)
 	}
+	if err := r.checkSetPos(); err != nil {
+		return nil, err
+	}
 	// Validate the parts once, with a fixed start.
 	if _, err := r.build(time.Unix(0, 0).UTC(), r.count); err != nil {
 		return nil, err
@@ -113,13 +117,16 @@ func parseUntil(v string) (until, error) {
 // build returns the rrule-go rule for the given wall-clock start (in UTC
 // fields) and COUNT. UNTIL is not passed on: callers filter on it, because
 // it can be a UTC instant while the rule runs on wall-clock fields.
-func (r *rule) build(dtstart time.Time, count int) (*rrule.RRule, error) {
+func (r *rule) build(dtstart time.Time, count int, until ...time.Time) (*rrule.RRule, error) {
 	opt, err := rrule.StrToROption(strings.Join(r.parts, ";"))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidRule, err)
 	}
 	opt.Dtstart = dtstart
 	opt.Count = count
+	if len(until) > 0 {
+		opt.Until = until[0]
+	}
 	rr, err := rrule.NewRRule(*opt)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidRule, err)
@@ -140,9 +147,107 @@ func (r *rule) format(count int, untilValue string) string {
 	return strings.Join(parts, ";")
 }
 
+// checkSetPos rejects a BYSETPOS that can never select anything in a sub-day
+// rule. The rule engine does not stop on such a rule (FREQ=MINUTELY;BYSETPOS=2
+// has one instance per period, so position 2 never exists) and would step
+// through periods until year 9999.
+func (r *rule) checkSetPos() error {
+	period, _ := r.freqUnit()
+	if period == 0 {
+		return nil
+	}
+	var pos []string
+	size := 1 // instances per period at most
+	for _, p := range r.parts {
+		k, v, _ := strings.Cut(p, "=")
+		n := len(strings.Split(v, ","))
+		switch k {
+		case "BYSETPOS":
+			pos = strings.Split(v, ",")
+		case "BYSECOND":
+			if period >= time.Minute {
+				size *= n
+			}
+		case "BYMINUTE":
+			if period >= time.Hour {
+				size *= n
+			}
+		}
+	}
+	for _, p := range pos {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			continue // rejected by the rule parser
+		}
+		if n > size || -n > size {
+			return fmt.Errorf("%w: %w: BYSETPOS=%d never matches in a rule with at most %d instance(s) per period", ErrInvalidRule, ErrTooManyInstances, n, size)
+		}
+	}
+	return nil
+}
+
+// checkTimeOfDay rejects a sub-day rule whose time-of-day filters can never
+// match the times the rule steps through, such as FREQ=HOURLY;INTERVAL=24;
+// BYHOUR=3 started at midnight. The rule engine never yields for those and
+// would step through periods until year 9999. The times of day the rule
+// visits repeat within a day, so a scan of one day is enough.
+func (r *rule) checkTimeOfDay(dtstart time.Time) error {
+	unit, _ := r.freqUnit()
+	period := r.subDay()
+	if unit == 0 {
+		return nil
+	}
+	var hours, minutes, seconds []int
+	for _, p := range r.parts {
+		k, v, _ := strings.Cut(p, "=")
+		var dst *[]int
+		switch k {
+		case "BYHOUR":
+			dst = &hours
+		case "BYMINUTE":
+			if unit < time.Hour { // an hourly rule expands BYMINUTE instead
+				dst = &minutes
+			}
+		case "BYSECOND":
+			if unit < time.Minute { // a minutely rule expands BYSECOND instead
+				dst = &seconds
+			}
+		}
+		if dst == nil {
+			continue
+		}
+		for s := range strings.SplitSeq(v, ",") {
+			if n, err := strconv.Atoi(s); err == nil {
+				*dst = append(*dst, n)
+			}
+		}
+	}
+	if len(hours)+len(minutes)+len(seconds) == 0 {
+		return nil
+	}
+	const day = 86400
+	step := int64(period/time.Second) % day
+	tod := int64(dtstart.Hour()*3600 + dtstart.Minute()*60 + dtstart.Second())
+	for range day + 1 {
+		ok := func(vals []int, n int64) bool { return len(vals) == 0 || slices.Contains(vals, int(n)) }
+		if ok(hours, tod/3600) && ok(minutes, tod%3600/60) && ok(seconds, tod%60) {
+			return nil
+		}
+		tod = (tod + step) % day
+	}
+	return fmt.Errorf("%w: %w: the time-of-day parts never match the times the rule steps through", ErrInvalidRule, ErrTooManyInstances)
+}
+
 // subDay returns the length of one period of a sub-day rule (FREQ=SECONDLY,
 // MINUTELY or HOURLY, times INTERVAL), or 0 for other rules.
 func (r *rule) subDay() time.Duration {
+	unit, interval := r.freqUnit()
+	return unit * time.Duration(interval)
+}
+
+// freqUnit returns the length of the frequency's unit (0 unless sub-day) and
+// the INTERVAL.
+func (r *rule) freqUnit() (time.Duration, int) {
 	var unit time.Duration
 	interval := 1
 	for _, p := range r.parts {
@@ -162,7 +267,7 @@ func (r *rule) subDay() time.Duration {
 			}
 		}
 	}
-	return unit * time.Duration(interval)
+	return unit, interval
 }
 
 // iterate calls visit with the wall-clock starts (UTC fields) of the series in
@@ -171,6 +276,9 @@ func (r *rule) subDay() time.Duration {
 // instance even when the rule would not generate it, and it counts towards
 // COUNT.
 func (r *rule) iterate(dtstart time.Time, visit func(time.Time) bool) error {
+	if err := r.checkTimeOfDay(dtstart); err != nil {
+		return err
+	}
 	period := r.subDay()
 	probe, err := r.build(dtstart, r.count)
 	if err != nil {
@@ -192,26 +300,43 @@ func (r *rule) iterate(dtstart time.Time, visit func(time.Time) bool) error {
 			}
 		}
 	}
-	rr, err := r.build(dtstart, count)
+	// Sub-day rules get a synthetic UNTIL so the rule engine itself stops:
+	// some rules never yield (FREQ=MINUTELY;BYSETPOS=2) and the engine would
+	// step through periods forever.
+	var limit time.Time
+	capped := false
+	if period > 0 {
+		// Computed in seconds: the Duration would overflow for HOURLY.
+		limit = time.Unix(dtstart.Unix()+4*MaxIterations*int64(period/time.Second), 0).UTC()
+		capped = true
+		if r.until.set && r.until.t.Add(48*time.Hour).Before(limit) {
+			limit, capped = r.until.t.Add(48*time.Hour), false
+		}
+	}
+	var rr *rrule.RRule
+	if period > 0 {
+		rr, err = r.build(dtstart, count, limit)
+	} else {
+		rr, err = r.build(dtstart, count)
+	}
 	if err != nil {
 		return err
 	}
+	yielded := 0
 	next := rr.Iterator()
 	for {
 		t, ok := next()
 		if !ok {
+			if capped && (count == 0 || yielded < count) {
+				return fmt.Errorf("%w: more than %d periods since DTSTART", ErrTooManyInstances, 4*MaxIterations)
+			}
 			return nil
 		}
+		yielded++
 		// Instances past UNTIL are not wanted (UNTIL may be UTC and the
 		// fields are wall-clock, hence the padding).
 		if r.until.set && !t.Equal(dtstart) && t.After(r.until.t.Add(48*time.Hour)) {
 			return nil
-		}
-		// The rule engine steps through every period, whatever its BYxxx
-		// parts filter out, so a sparse sub-day rule (FREQ=SECONDLY;BYHOUR=3
-		// started years ago) is slow although it yields few instances.
-		if period > 0 && t.Sub(dtstart)/period > 4*MaxIterations {
-			return fmt.Errorf("%w: more than %d periods since DTSTART", ErrTooManyInstances, 4*MaxIterations)
 		}
 		if n++; n > MaxIterations {
 			return fmt.Errorf("%w: more than %d instances before the end of the range", ErrTooManyInstances, MaxIterations)

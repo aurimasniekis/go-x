@@ -58,6 +58,13 @@ An open-ended `FREQ=SECONDLY` or `MINUTELY` series that started years before
 the window hits it; an hourly series does not. Handle the error as a bad
 event, not a server fault.
 
+Sub-day rules that can never yield an instance are rejected up front with an
+error that wraps both `ErrInvalidRule` and `ErrTooManyInstances`: a
+`BYSETPOS` larger than the instances in a period (`FREQ=MINUTELY;BYSETPOS=2`),
+or BYHOUR, BYMINUTE or BYSECOND values that the stepping never reaches
+(`FREQ=HOURLY;INTERVAL=24;BYHOUR=3` from midnight). Other never-matching
+combinations of day filters are not detected.
+
 ## Window, COUNT and UNTIL
 
 `Expand(master, overrides, from, to, loc)` returns instances that start before

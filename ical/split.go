@@ -55,6 +55,9 @@ func SplitRecurrence(master Event, at EventTime, loc *time.Location) (head, tail
 		return Event{}, Event{}, fmt.Errorf("%w: split point is zero", ErrInvalidEventTime)
 	}
 	atKey := e.matchKey(at)
+	if e.matchKey(at) != e.matchKey(master.Start) && at.Instant(e.loc).Before(master.Start.Instant(e.loc)) {
+		return Event{}, Event{}, ErrSplitAtStart // before DTSTART: there is nothing earlier to keep
+	}
 	if atKey == e.matchKey(master.Start) {
 		return Event{}, Event{}, ErrSplitAtStart
 	}
