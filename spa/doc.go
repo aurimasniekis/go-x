@@ -2,7 +2,7 @@
 // in the binary with go:embed, with the rules such a UI needs:
 //
 //   - an existing file is served as is, with a Content-Type from its
-//     extension;
+//     extension (a .webmanifest file is always application/manifest+json);
 //   - a path that names no file and has no extension is a client-side
 //     route, so it gets the shell (index.html) with 200, and deep links and
 //     reloads reach the router;
