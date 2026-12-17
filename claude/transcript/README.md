@@ -55,9 +55,12 @@ if l, ok := limits.Limit(); ok {
 per model, counting each streamed message once, and Claude's own cost
 estimate. Over several scans use a `transcript.UsageCounter`, which
 keeps counting a message right when its records straddle two scans.
+`Usage.Reported` holds the per-model totals of the last `cost-state`
+record, apart from the folded tokens.
 
-The record field names behind cost and limits (`totalCostUSD`,
-`rateLimitType`, `resetsAt` and similar) are unverified against real
+The cost-state field names (`totalCostUSD`, `hasUnknownModelCost`,
+`modelUsage`) match Claude Code 2.1.351. The limit field names
+(`rateLimitType`, `resetsAt` and similar) are unverified against real
 transcripts; missing fields are tolerated.
 
 ## Guides

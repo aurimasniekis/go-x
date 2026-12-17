@@ -21,6 +21,15 @@ estimate (the last `totalCostUSD` seen), `nil` if none was written;
 `UnknownModelCost` means a model could not be priced, so the figure is
 a lower bound.
 
+Claude Code also writes `cost-state` records with its own per-model
+totals (tokens, thinking tokens and cost). `Usage.Reported` holds those of
+the last one seen, `nil` if there was none: `ModelUsage` has
+`Tokens`, `Thinking` and `CostUSD`. It is kept apart from `Models`
+because cost-state is written late and can count requests that have no
+assistant record, so the two need not match. `UsageState` carries it, so
+a restored counter keeps it. On the record itself it is
+`Record.ModelUsage`.
+
 `SumUsage` counts what it is given, with a fresh state. To count a
 session over several scans, keep one `UsageCounter` and `Feed` (or
 `Scan`) every scan into it; it remembers the last usage per message ID,
@@ -37,11 +46,13 @@ The counter holds one small entry per message ID, so it grows with the
 session (and so does its `State`); usage that is all zero (such as
 API-error records) is ignored.
 
-> **Unverified field names.** The record fields behind the cost and the
-> limits (`totalCostUSD`, `unknownModelCost`, `rateLimitType`,
-> `resetsAt`, `apiError`, `usageLimitNote`, `origin.kind`) were not checked
-> against real transcripts. A missing field is tolerated and reads as
-> zero, but `CostUSD` assumes `totalCostUSD` is a running total.
+> **Field names.** The cost-state fields (`totalCostUSD`,
+> `hasUnknownModelCost`, `modelUsage`) were checked against Claude Code
+> 2.1.351; the older name `unknownModelCost` is still read. The limit
+> fields (`rateLimitType`, `resetsAt`, `apiError`, `usageLimitNote`,
+> `origin.kind`) were not checked against real transcripts. A missing
+> field is tolerated and reads as zero, and a field of the wrong type
+> reads as zero too.
 
 ## Usage limits
 
