@@ -33,6 +33,8 @@ func HTTPStatus(code Code) int {
 		return http.StatusForbidden
 	case CodeRateLimited:
 		return http.StatusTooManyRequests
+	case CodeTooLarge:
+		return http.StatusRequestEntityTooLarge
 	case CodeUnavailable:
 		return http.StatusServiceUnavailable
 	case CodeCanceled:
@@ -76,6 +78,8 @@ func CodeForStatus(status int) Code {
 		return CodePrecondition
 	case http.StatusPreconditionRequired:
 		return CodePreconditionRequired
+	case http.StatusRequestEntityTooLarge:
+		return CodeTooLarge
 	case http.StatusTooManyRequests:
 		return CodeRateLimited
 	case statusClientClosedRequest:

@@ -42,6 +42,9 @@ const (
 	CodeForbidden Code = "forbidden"
 	// CodeRateLimited means the caller sent too many requests (429).
 	CodeRateLimited Code = "rate_limited"
+	// CodeTooLarge means the request body or an upload exceeds a size limit
+	// (413).
+	CodeTooLarge Code = "too_large"
 	// CodeUnavailable means a dependency is down or overloaded and the
 	// request may succeed later (503).
 	CodeUnavailable Code = "unavailable"
@@ -83,6 +86,8 @@ var (
 	ErrForbidden = &Error{Code: CodeForbidden, Message: "apperr: forbidden"}
 	// ErrRateLimited matches errors with [CodeRateLimited].
 	ErrRateLimited = &Error{Code: CodeRateLimited, Message: "apperr: rate_limited"}
+	// ErrTooLarge matches errors with [CodeTooLarge].
+	ErrTooLarge = &Error{Code: CodeTooLarge, Message: "apperr: too_large"}
 	// ErrUnavailable matches errors with [CodeUnavailable].
 	ErrUnavailable = &Error{Code: CodeUnavailable, Message: "apperr: unavailable"}
 	// ErrCanceled matches errors with [CodeCanceled].

@@ -25,6 +25,7 @@ func TestHTTPStatus(t *testing.T) {
 		{apperr.CodeMFARequired, http.StatusUnauthorized},
 		{apperr.CodeForbidden, http.StatusForbidden},
 		{apperr.CodeRateLimited, http.StatusTooManyRequests},
+		{apperr.CodeTooLarge, http.StatusRequestEntityTooLarge},
 		{apperr.CodeUnavailable, http.StatusServiceUnavailable},
 		{apperr.CodeCanceled, 499},
 		{apperr.CodeDeadlineExceeded, http.StatusGatewayTimeout},
@@ -60,6 +61,7 @@ func TestCodeForStatus(t *testing.T) {
 		{http.StatusConflict, apperr.CodeConflict},
 		{http.StatusPreconditionFailed, apperr.CodePrecondition},
 		{http.StatusPreconditionRequired, apperr.CodePreconditionRequired},
+		{http.StatusRequestEntityTooLarge, apperr.CodeTooLarge},
 		{http.StatusTooManyRequests, apperr.CodeRateLimited},
 		{499, apperr.CodeCanceled},
 		{http.StatusInternalServerError, apperr.CodeInternal},
@@ -68,7 +70,6 @@ func TestCodeForStatus(t *testing.T) {
 		{http.StatusGatewayTimeout, apperr.CodeDeadlineExceeded},
 		{799, apperr.CodeInternal},
 		{http.StatusMethodNotAllowed, "method_not_allowed"},
-		{http.StatusRequestEntityTooLarge, "request_entity_too_large"},
 		{http.StatusUnsupportedMediaType, "unsupported_media_type"},
 		{http.StatusTeapot, "i_m_a_teapot"},
 		{http.StatusRequestURITooLong, "request_uri_too_long"},
@@ -110,7 +111,7 @@ func TestStatusRoundTrip(t *testing.T) {
 	codes := []apperr.Code{
 		apperr.CodeInvalid, apperr.CodeNotFound, apperr.CodeConflict, apperr.CodePrecondition,
 		apperr.CodePreconditionRequired, apperr.CodeUnauthenticated, apperr.CodeForbidden,
-		apperr.CodeRateLimited, apperr.CodeUnavailable, apperr.CodeCanceled,
+		apperr.CodeRateLimited, apperr.CodeTooLarge, apperr.CodeUnavailable, apperr.CodeCanceled,
 		apperr.CodeDeadlineExceeded, apperr.CodeInternal,
 	}
 	for _, c := range codes {

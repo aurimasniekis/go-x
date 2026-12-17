@@ -28,6 +28,7 @@ Use the built-in codes where they fit:
 | `mfa_required` | `CodeMFARequired` | 401 | the action needs multi-factor authentication that is not complete |
 | `forbidden` | `CodeForbidden` | 403 | the caller is known but not allowed |
 | `rate_limited` | `CodeRateLimited` | 429 | the caller must slow down |
+| `too_large` | `CodeTooLarge` | 413 | a request body or upload exceeds a size limit |
 | `unavailable` | `CodeUnavailable` | 503 | a dependency is down; retrying later may work |
 | `canceled` | `CodeCanceled` | 499 | the caller gave up |
 | `deadline_exceeded` | `CodeDeadlineExceeded` | 504 | the work ran out of time |
