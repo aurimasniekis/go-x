@@ -28,6 +28,8 @@
 //     [ActionPruned] event that records the deletion.
 //   - [Store.Query] lists events by time, action, actor, target and
 //     outcome, opening sealed details when the Store has the sealer.
+//   - [Store.List] returns one page at a time, newest first, with an opaque
+//     cursor and the same filters, for listings such as an audit page.
 //
 // The chain format is this module's own (see the format guide); it is not
 // the format of go-spaceman's audit table. A chain proves that stored events

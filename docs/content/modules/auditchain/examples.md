@@ -46,6 +46,51 @@ ok: true events: 1 head: 1
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-package)
 
+## Store.List
+
+List pages through events, newest first, with an opaque cursor and filters.
+
+```go
+s, _, cleanup := exampleStore()
+defer cleanup()
+ctx := context.Background()
+for i, action := range []string{"user.login", "project.rename", "user.login", "user.logout"} {
+    e := audit.Event{Action: action, Time: time.Date(2030, 1, 2, 3, i, 0, 0, time.UTC), Actor: audit.Actor{ID: "u1"}}
+    if err := s.Write(ctx, e); err != nil {
+        fmt.Println(err)
+        return
+    }
+}
+opts := auditchain.ListOptions{ActorID: "u1", Limit: 3}
+for {
+    page, err := s.List(ctx, opts)
+    if err != nil {
+        fmt.Println(err)
+        return
+    }
+    for i := range page.Records {
+        fmt.Println(page.Records[i].Seq, page.Records[i].Event.Action)
+    }
+    if page.NextCursor == "" {
+        break
+    }
+    fmt.Println("-- next page")
+    opts.Cursor = page.NextCursor
+}
+```
+
+Output:
+
+```text
+4 user.logout
+3 user.login
+2 project.rename
+-- next page
+1 user.login
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.List)
+
 ## Store.Prune
 
 Prune deletes old events but keeps the hash of the last one as an anchor, so the rest of the chain still verifies. It also appends an audit.pruned event that records what was deleted.

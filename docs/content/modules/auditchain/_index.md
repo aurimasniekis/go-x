@@ -36,11 +36,25 @@ err = db.Tx(ctx, "project.rename", func(tx *sqlitedb.Tx) error {
 res, err := store.Verify(ctx)             // res.OK, res.BrokenAt, res.HeadHash
 deleted, err := store.Prune(ctx, cutoff)  // keeps an anchor; chain still verifies
 recs, err := store.Query(ctx, auditchain.Filter{Action: "project.rename"})
+page, err := store.List(ctx, auditchain.ListOptions{ActorID: "u1", Limit: 50}) // page.NextCursor for the next page
 ```
 
 `audit.Recorder` fills the ID, time, outcome, actor and request metadata
 before the Store sees the event; `Store.Append` stores what it is given
 (an empty ID becomes `evt_` and a lowercase ULID, see `WithIDFunc`).
+
+## Listing in pages
+
+`Store.List` is for screens such as an audit page. It returns a `Page` with up
+to `Limit` records (default `DefaultListLimit`, at most `MaxListLimit`),
+newest first (`Oldest: true` reverses), ordered by time and then sequence
+number, and a `NextCursor` that is empty on the last page. Filters: `Since`
+(inclusive) and `Until` (exclusive), `Action`, `Outcome`, `ActorID`,
+`TargetKind` and `TargetID`. Pass the cursor back with the same filters and
+ordering; a cursor that is garbled or from the other ordering returns an error
+wrapping `auditchain.ErrInvalidCursor`. It needs no schema change: the
+ordering uses the existing `at` index. `Query` stays for walking the chain by
+sequence number.
 
 ## Tables, time and verification
 
