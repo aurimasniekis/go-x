@@ -21,7 +21,7 @@ module is that code, checked by each module's own conformance suite.
 | Constructor | Implements | Table |
 | ----------- | ---------- | ----- |
 | `Sessions(db)` | `session.Store`, `session.ScopeStore`, `session.TxStore` | `auth_sessions` |
-| `Tokens[S](db)` | `token.Store[S]`, `token.TxStore[S]` (scope stored as JSON) | `auth_api_tokens` |
+| `Tokens[S](db)` | `token.Store[S]`, `token.TxStore[S]`, `token.TxUpdater[S]` (rename and expiry; scope stored as JSON) | `auth_api_tokens` |
 | `OIDCStates(db)` | `oidc.StateStore` (single-use `Take`) | `auth_oidc_states` |
 | `Backoff(db)` | `ratelimit.BackoffStore`, `ratelimit.TxStore` (atomic `Update`) | `auth_login_throttle` |
 
