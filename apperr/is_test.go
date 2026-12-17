@@ -26,6 +26,7 @@ func TestSentinels(t *testing.T) {
 		{apperr.CodeMFARequired, apperr.ErrMFARequired},
 		{apperr.CodeForbidden, apperr.ErrForbidden},
 		{apperr.CodeRateLimited, apperr.ErrRateLimited},
+		{apperr.CodeTooLarge, apperr.ErrTooLarge},
 		{apperr.CodeUnavailable, apperr.ErrUnavailable},
 		{apperr.CodeCanceled, apperr.ErrCanceled},
 		{apperr.CodeDeadlineExceeded, apperr.ErrDeadlineExceeded},
