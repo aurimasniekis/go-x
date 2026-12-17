@@ -76,6 +76,12 @@ restrictions, cannot outlive their parent and are revoked with it.
 - **Transactions**: `IssueTx`, `RevokeTx` and the purpose methods take the
   caller's `Querier` (a `*sql.Tx`) when the store implements
   `token.TxStore`; otherwise they return `ErrTxUnsupported`.
+- **Rename and expiry**: `Rename` and `SetExpiry` (and `RenameTx`,
+  `SetExpiryTx`) change a token's name or lifetime without re-issuing it,
+  with the same TTL bounds, never-expires and parent rules as `Issue`.
+  They need a store that implements the optional `token.Updater` (and
+  `token.TxUpdater` for the Tx methods); otherwise they return
+  `ErrUpdateUnsupported`.
 - **Purpose tokens**: `IssuePurpose` stores a secretless record with a
   `Purpose` (no raw token, no digest); `FindPurpose` looks it up.
 

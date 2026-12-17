@@ -12,7 +12,8 @@
 // round-tripping of every record field (including zero times, the zero
 // address and IPv4 and IPv6 CIDRs), conditional touches, cascading and
 // idempotent revocation, list filters and order, and context
-// cancellation. It uses whole-second times in UTC, so stores may
+// cancellation. When the store implements the optional [token.Updater],
+// Run also checks Update; otherwise that check is skipped. It uses whole-second times in UTC, so stores may
 // truncate finer precision.
 //
 // The package has no state; Run may be called from parallel tests if the

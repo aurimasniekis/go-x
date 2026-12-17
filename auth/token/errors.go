@@ -28,17 +28,20 @@ var (
 	// [ParseCIDRs] and [Manager.Issue].
 	ErrInvalidCIDR = errors.New("token: invalid CIDR")
 	// ErrInvalidTTL means a requested lifetime is negative, outside the
-	// manager's bounds, or "never expires" when that is not allowed.
-	// Returned by [Manager.Issue].
+	// manager's bounds, or "never expires" when that is not allowed, or
+	// would outlive an active child. Returned by [Manager.Issue] and
+	// [Manager.SetExpiry].
 	ErrInvalidTTL = errors.New("token: invalid lifetime")
 	// ErrInvalidName means a token name is too long or not valid UTF-8.
-	// Returned by [Manager.Issue].
+	// Returned by [Manager.Issue] and [Manager.Rename].
 	ErrInvalidName = errors.New("token: invalid name")
 	// ErrInvalidParent means a child token cannot be issued under its
 	// parent: the parent is unknown, revoked or expired, belongs to
 	// another owner, the child would outlive it, be usable from
 	// addresses the parent is not, or have a scope the manager cannot show
-	// to be within the parent's (see [WithScopeCheck]). Returned by [Manager.Issue].
+	// to be within the parent's (see [WithScopeCheck]). Returned by
+	// [Manager.Issue], and by [Manager.SetExpiry] for an expiry past the
+	// parent's.
 	ErrInvalidParent = errors.New("token: invalid parent")
 	// ErrNotFound means no record has the requested ID or digest. Stores
 	// return it from [Store.Get], [Store.ByDigest], [Store.Touch] and
@@ -54,6 +57,10 @@ var (
 	// ErrTxUnsupported means a Tx method of the [Manager] was called but
 	// its store does not implement [TxStore]. Nothing was written.
 	ErrTxUnsupported = errors.New("token: store does not support transactions")
+	// ErrUpdateUnsupported means [Manager.Rename] or [Manager.SetExpiry]
+	// (or their Tx variants) was called but the store does not implement
+	// [Updater] (or [TxUpdater] for the Tx variants). Nothing was written.
+	ErrUpdateUnsupported = errors.New("token: store does not support updates")
 	// ErrInvalidOption means [NewManager] was given an inconsistent
 	// option, such as TTL bounds with min > max or a scope check for a
 	// different scope type.

@@ -179,6 +179,11 @@ const (
 	// EventTouchFailed: a token was accepted but writing its last use
 	// failed; [Event.Err] holds the store error.
 	EventTouchFailed
+	// EventRenamed: a token was renamed; [Event.Name] is the new name.
+	EventRenamed
+	// EventExpiryChanged: a token's expiry was changed;
+	// [Event.ExpiresAt] is the new expiry, zero for never.
+	EventExpiryChanged
 )
 
 // String returns the event type in lowercase, such as "rejected".
@@ -194,6 +199,10 @@ func (t EventType) String() string {
 		return "revoked"
 	case EventTouchFailed:
 		return "touch_failed"
+	case EventRenamed:
+		return "renamed"
+	case EventExpiryChanged:
+		return "expiry_changed"
 	default:
 		return "unknown"
 	}
@@ -225,6 +234,11 @@ type Event struct {
 	// for malformed and unknown tokens.
 	TokenID string
 	OwnerID string
+	// Name is the new name for [EventRenamed].
+	Name string
+	// ExpiresAt is the new expiry for [EventExpiryChanged]; the zero time
+	// means the token no longer expires.
+	ExpiresAt time.Time
 	// IP is the source address passed to [Manager.Authenticate], if any.
 	IP netip.Addr
 	// Err is the owner check's error for [ReasonOwner] and the store's

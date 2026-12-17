@@ -200,6 +200,46 @@ token: invalid token
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/token#example-Manager.Revoke)
 
+## Manager.SetExpiry
+
+A token can be renamed and its expiry changed without re-issuing it.
+
+```go
+ctx := context.Background()
+m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+_, rec, err := m.Issue(ctx, token.IssueInput[Scope]{Name: "ci", OwnerID: "user-1", TTL: time.Hour})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+if err := m.Rename(ctx, rec.ID, "ci deploy"); err != nil {
+    fmt.Println("error:", err)
+    return
+}
+if err := m.SetExpiry(ctx, rec.ID, time.Now().Add(24*time.Hour)); err != nil {
+    fmt.Println("error:", err)
+    return
+}
+got, _ := m.Get(ctx, rec.ID)
+fmt.Println(got.Name, got.ExpiresAt.After(rec.ExpiresAt))
+
+// The zero time means "never", which the manager must allow.
+fmt.Println(errors.Is(m.SetExpiry(ctx, rec.ID, time.Time{}), token.ErrInvalidTTL))
+```
+
+Output:
+
+```text
+ci deploy true
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/token#example-Manager.SetExpiry)
+
 ## NewFormat
 
 NewFormat builds the "\<app>\_\<kind>\_" prefix. Use one kind per kind of token (API tokens, refresh tokens, ...) so that a leaked token says what it is and secret scanners can match it.

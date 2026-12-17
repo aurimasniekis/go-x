@@ -45,6 +45,7 @@ func Run[S any](t *testing.T, newStore func(t *testing.T) token.Store[S], scope 
 		{"ListCopies", s.listCopies},
 		{"Concurrent", s.concurrent},
 		{"Canceled", s.canceled},
+		{"Update", s.update},
 	}
 	for _, c := range checks {
 		t.Run(c.name, c.fn)
@@ -468,6 +469,79 @@ func (s suite[S]) canceled(t *testing.T) {
 		}
 	}
 	equal(t, "record after canceled calls", get(t, st, r.ID), r)
+}
+
+// errUpdate is returned by the update callbacks of the Update check.
+var errUpdate = errors.New("tokentest: update refused")
+
+// update checks the optional [token.Updater] contract; it skips stores
+// without it.
+func (s suite[S]) update(t *testing.T) {
+	t.Helper()
+	st, ok := s.newStore(t).(token.Updater[S])
+	if !ok {
+		t.Skip("store does not implement token.Updater")
+	}
+	ctx := t.Context()
+	r, other := s.record(1, "o", ""), s.record(2, "o", "")
+	s.insert(t, st, r, other)
+	newExp := base.Add(48 * time.Hour)
+	err := st.Update(ctx, r.ID, func(p *token.Record[S]) error {
+		equal(t, "record passed to fn", *p, r)
+		p.Name, p.ExpiresAt = "renamed", newExp
+		// Changes to other fields must not be saved.
+		p.OwnerID, p.Purpose, p.Hint, p.RevokedAt = "x", "x", "x", base
+		return nil
+	})
+	must(t, "Update", err)
+	want := r
+	want.Name, want.ExpiresAt = "renamed", newExp
+	equal(t, "updated record", get(t, st, r.ID), want)
+	equal(t, "unrelated record", get(t, st, other.ID), other)
+
+	err = st.Update(ctx, r.ID, func(p *token.Record[S]) error {
+		p.ExpiresAt = time.Time{}
+		return nil
+	})
+	must(t, "Update to never expires", err)
+	want.ExpiresAt = time.Time{}
+	equal(t, "record that never expires", get(t, st, r.ID), want)
+	byDigest, err := st.ByDigest(ctx, digest(1))
+	must(t, "ByDigest after Update", err)
+	equal(t, "ByDigest after Update", byDigest, want)
+
+	err = st.Update(ctx, r.ID, func(p *token.Record[S]) error {
+		p.Name = "discarded"
+		return errUpdate
+	})
+	wantErr(t, "Update with a failing fn", err, errUpdate)
+	equal(t, "record after a failing fn", get(t, st, r.ID), want)
+
+	called := false
+	err = st.Update(ctx, "nope", func(*token.Record[S]) error { called = true; return nil })
+	wantErr(t, "Update(unknown)", err, token.ErrNotFound)
+	if called {
+		t.Error("Update(unknown) called fn")
+	}
+
+	must(t, "Revoke", st.Revoke(ctx, r.ID, base.Add(time.Hour)))
+	err = st.Update(ctx, r.ID, func(p *token.Record[S]) error {
+		if p.RevokedAt.IsZero() {
+			t.Error("fn got a revoked record without RevokedAt")
+		}
+		p.Name = "after revoke"
+		return nil
+	})
+	must(t, "Update of a revoked record", err)
+	if got := get(t, st, r.ID); got.Name != "after revoke" || got.RevokedAt.IsZero() {
+		t.Errorf("revoked record after Update = %+v", got)
+	}
+
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	err = st.Update(cctx, other.ID, func(p *token.Record[S]) error { p.Name = "canceled"; return nil })
+	wantErr(t, "Update with a canceled context", err, context.Canceled)
+	equal(t, "record after canceled Update", get(t, st, other.ID), other)
 }
 
 // equal fails the test unless got and want hold the same values.

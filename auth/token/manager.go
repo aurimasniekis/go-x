@@ -245,10 +245,16 @@ type storeOps[S any] struct {
 	insert func(ctx context.Context, r Record[S], digest []byte) error
 	revoke func(ctx context.Context, id string, at time.Time) error
 	list   func(ctx context.Context, f Filter) ([]Record[S], error)
+	// update is nil when the store cannot update records.
+	update func(ctx context.Context, id string, fn func(*Record[S]) error) error
 }
 
 func (m *Manager[S]) plainOps() storeOps[S] {
-	return storeOps[S]{get: m.store.Get, insert: m.store.Insert, revoke: m.store.Revoke, list: m.store.List}
+	o := storeOps[S]{get: m.store.Get, insert: m.store.Insert, revoke: m.store.Revoke, list: m.store.List}
+	if u, ok := m.store.(Updater[S]); ok {
+		o.update = u.Update
+	}
+	return o
 }
 
 func (m *Manager[S]) txOps(q Querier) (storeOps[S], error) {
@@ -256,12 +262,18 @@ func (m *Manager[S]) txOps(q Querier) (storeOps[S], error) {
 	if !ok {
 		return storeOps[S]{}, ErrTxUnsupported
 	}
-	return storeOps[S]{
+	o := storeOps[S]{
 		get:    func(ctx context.Context, id string) (Record[S], error) { return ts.GetTx(ctx, q, id) },
 		insert: func(ctx context.Context, r Record[S], d []byte) error { return ts.InsertTx(ctx, q, r, d) },
 		revoke: func(ctx context.Context, id string, at time.Time) error { return ts.RevokeTx(ctx, q, id, at) },
 		list:   func(ctx context.Context, f Filter) ([]Record[S], error) { return ts.ListTx(ctx, q, f) },
-	}, nil
+	}
+	if tu, ok := m.store.(TxUpdater[S]); ok {
+		o.update = func(ctx context.Context, id string, fn func(*Record[S]) error) error {
+			return tu.UpdateTx(ctx, q, id, fn)
+		}
+	}
+	return o, nil
 }
 
 // issue is the shared body of Issue and IssuePurpose.
@@ -586,6 +598,161 @@ func (m *Manager[S]) revoke(ctx context.Context, o storeOps[S], id string) error
 		return fmt.Errorf("token: revoke %q: %w", id, err)
 	}
 	m.emit(ctx, Event{Type: EventRevoked, At: now, TokenID: id})
+	return nil
+}
+
+// Rename changes the name of the token with this ID. The name is checked
+// like [IssueInput.Name]; an empty name clears it. Revoked tokens cannot
+// be renamed.
+//
+// It returns an error wrapping [ErrInvalidName] for a bad name,
+// [ErrNotFound] for an unknown or revoked token, [ErrUpdateUnsupported]
+// when the store does not implement [Updater], or a wrapped store error.
+// On success it emits [EventRenamed]. The manager does not check who
+// asks: do that first, with [Manager.Get].
+func (m *Manager[S]) Rename(ctx context.Context, id, name string) error {
+	return m.rename(ctx, m.plainOps(), id, name)
+}
+
+// RenameTx is [Manager.Rename] running in the caller's transaction. It
+// returns [ErrTxUnsupported] when the store does not implement [TxStore],
+// [ErrUpdateUnsupported] when it does not implement [TxUpdater], and
+// otherwise the errors of [Manager.Rename]. The audit event is emitted
+// before the caller commits.
+func (m *Manager[S]) RenameTx(ctx context.Context, q Querier, id, name string) error {
+	o, err := m.txOps(q)
+	if err != nil {
+		return err
+	}
+	return m.rename(ctx, o, id, name)
+}
+
+func (m *Manager[S]) rename(ctx context.Context, o storeOps[S], id, name string) error {
+	if len(name) > MaxNameLen || !utf8.ValidString(name) {
+		return fmt.Errorf("%w: want at most %d bytes of UTF-8", ErrInvalidName, MaxNameLen)
+	}
+	if o.update == nil {
+		return ErrUpdateUnsupported
+	}
+	var owner string
+	err := o.update(ctx, id, func(r *Record[S]) error {
+		if r.Revoked() {
+			return fmt.Errorf("%w: token %q is revoked", ErrNotFound, id)
+		}
+		owner, r.Name = r.OwnerID, name
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("token: rename %q: %w", id, err)
+	}
+	m.emit(ctx, Event{Type: EventRenamed, At: m.clock(), TokenID: id, OwnerID: owner, Name: name})
+	return nil
+}
+
+// SetExpiry changes when the token with this ID stops working, without
+// re-issuing it. A non-zero expiresAt must lie within the manager's TTL
+// bounds counted from now (see [WithTTLBounds]), so it can extend or
+// shorten the lifetime and can revive an expired token. The zero time
+// means the token never expires and needs [WithNeverExpires]. A child
+// token cannot be set to outlive its parent, and a token cannot be
+// shortened below an active child's expiry: shorten the children first.
+// Revoked tokens cannot be changed.
+//
+// It returns an error wrapping [ErrInvalidTTL] for an expiry outside the
+// bounds, a "never" the manager does not allow, or one that would leave an
+// active child outliving the token; [ErrInvalidParent] for an expiry past
+// the parent's; [ErrNotFound] for an unknown or revoked token;
+// [ErrUpdateUnsupported] when the store does not implement [Updater]; or
+// a wrapped store error. On success it emits [EventExpiryChanged]. The
+// manager does not check who asks: do that first, with [Manager.Get].
+//
+// The parent and child checks read other records before the update, so a
+// child issued at the same moment can escape them; use the Tx variant in a
+// serializable transaction where that matters.
+func (m *Manager[S]) SetExpiry(ctx context.Context, id string, expiresAt time.Time) error {
+	return m.setExpiry(ctx, m.plainOps(), id, expiresAt)
+}
+
+// SetExpiryTx is [Manager.SetExpiry] running in the caller's transaction,
+// like [Manager.RenameTx].
+func (m *Manager[S]) SetExpiryTx(ctx context.Context, q Querier, id string, expiresAt time.Time) error {
+	o, err := m.txOps(q)
+	if err != nil {
+		return err
+	}
+	return m.setExpiry(ctx, o, id, expiresAt)
+}
+
+func (m *Manager[S]) setExpiry(ctx context.Context, o storeOps[S], id string, expiresAt time.Time) error {
+	if o.update == nil {
+		return ErrUpdateUnsupported
+	}
+	now := m.clock()
+	expiresAt = expiresAt.Round(0)
+	switch ttl := expiresAt.Sub(now); {
+	case expiresAt.IsZero():
+		if !m.never {
+			return fmt.Errorf("%w: tokens that never expire are not allowed", ErrInvalidTTL)
+		}
+	case ttl < m.minTTL || ttl > m.maxTTL:
+		return fmt.Errorf("%w: %s outside %s to %s", ErrInvalidTTL, ttl, m.minTTL, m.maxTTL)
+	}
+	rec, err := o.get(ctx, id)
+	if err != nil {
+		return fmt.Errorf("token: set expiry %q: %w", id, err)
+	}
+	if rec.Revoked() {
+		return fmt.Errorf("token: set expiry %q: %w: token is revoked", id, ErrNotFound)
+	}
+	if err := m.expiryFits(ctx, o, now, rec, expiresAt); err != nil {
+		return err
+	}
+	err = o.update(ctx, id, func(r *Record[S]) error {
+		if r.Revoked() {
+			return fmt.Errorf("%w: token %q is revoked", ErrNotFound, id)
+		}
+		r.ExpiresAt = expiresAt
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("token: set expiry %q: %w", id, err)
+	}
+	m.emit(ctx, Event{Type: EventExpiryChanged, At: now, TokenID: id, OwnerID: rec.OwnerID, ExpiresAt: expiresAt})
+	return nil
+}
+
+// expiryFits checks a new expiry of rec against its parent and its
+// active children. Expiries are compared at whole seconds, like
+// [Manager.underParent].
+func (m *Manager[S]) expiryFits(ctx context.Context, o storeOps[S], now time.Time, rec Record[S], expiresAt time.Time) error {
+	if rec.ParentID != "" {
+		parent, err := o.get(ctx, rec.ParentID)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return fmt.Errorf("%w: parent %q not found", ErrInvalidParent, rec.ParentID)
+		case err != nil:
+			return fmt.Errorf("token: get parent: %w", err)
+		}
+		if !parent.ExpiresAt.IsZero() && (expiresAt.IsZero() ||
+			expiresAt.Truncate(time.Second).After(parent.ExpiresAt.Truncate(time.Second))) {
+			return fmt.Errorf("%w: would outlive its parent (expires %s)", ErrInvalidParent, parent.ExpiresAt.Format(time.RFC3339))
+		}
+	}
+	if expiresAt.IsZero() {
+		return nil
+	}
+	children, err := o.list(ctx, Filter{ParentID: rec.ID})
+	if err != nil {
+		return fmt.Errorf("token: list children: %w", err)
+	}
+	for _, c := range children {
+		if c.ParentID != rec.ID || !c.Active(now) {
+			continue
+		}
+		if c.ExpiresAt.IsZero() || c.ExpiresAt.Truncate(time.Second).After(expiresAt.Truncate(time.Second)) {
+			return fmt.Errorf("%w: child %q would outlive it", ErrInvalidTTL, c.ID)
+		}
+	}
 	return nil
 }
 

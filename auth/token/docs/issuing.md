@@ -164,6 +164,25 @@ if rec.OwnerID != user.ID {
 err = m.Revoke(ctx, id) // also revokes its children
 ```
 
+### Rename and change the expiry
+
+```go
+err = m.Rename(ctx, id, "ci deploy (prod)")
+err = m.SetExpiry(ctx, id, time.Now().Add(90*24*time.Hour)) // zero time = never
+```
+
+`SetExpiry` takes the new expiry as a time and applies the same rules as
+`Issue`: counted from now it must lie within the TTL bounds
+(`ErrInvalidTTL`), the zero time means "never" and needs
+`WithNeverExpires(true)`, and a child cannot be set past its parent's expiry
+(`ErrInvalidParent`). A token cannot be shortened below an active child's
+expiry (`ErrInvalidTTL`): shorten the children first. It can extend or shorten
+a lifetime and can revive an expired token. Revoked and unknown tokens return
+`ErrNotFound`. Both methods need a store that implements `token.Updater`,
+otherwise they return `ErrUpdateUnsupported`; `RenameTx` and `SetExpiryTx` need
+`token.TxStore` and `token.TxUpdater`. Like `Revoke`, they do not check who
+is asking.
+
 `List` includes expired records; `Record.Active` tells them apart.
 `Revoke` does not check who is asking: always load the record and check
 ownership first.
@@ -171,7 +190,9 @@ ownership first.
 ## Audit
 
 `WithAudit` receives an `Event` for every issue, authentication,
-refusal (with a `Reason`), revocation and failed touch. Events carry
+refusal (with a `Reason`), revocation, rename (`EventRenamed`, with the new
+`Name`), expiry change (`EventExpiryChanged`, with the new `ExpiresAt`) and
+failed touch. Events carry
 token and owner IDs and the source address, never the token or its
 digest. Log refusals with their reason, count them for alerting, and keep
 issue and revoke events as the audit trail. The hook runs synchronously,

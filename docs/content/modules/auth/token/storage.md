@@ -110,6 +110,19 @@ with `reflect.DeepEqual`, so make the sample function return values your
 store reproduces exactly (for example no nil-versus-empty slice
 differences).
 
+## Updates (optional)
+
+`Manager.Rename` and `Manager.SetExpiry` need `token.Updater`:
+`Update(ctx, id, fn func(*token.Record[S]) error) error`. Read the record
+(lock the row in SQL), call `fn` with a copy, and if it returns nil save only
+`Name` and `ExpiresAt` from the copy, in one atomic step; if `fn` returns an
+error write nothing and return an error wrapping it. `ErrNotFound` for an
+unknown ID, without calling `fn`. Revoked records are passed to `fn` too, and
+`fn` must not call the store. A store without it keeps working: the two
+methods return `ErrUpdateUnsupported`. For the Tx methods also implement
+`token.TxUpdater` (`UpdateTx` with a `Querier`). `tokentest.Run` and
+`tokentest.RunTx` check both and skip them when the store lacks them.
+
 ## Transactions
 
 To let `Manager.IssueTx`, `RevokeTx`, `IssuePurposeTx` and `FindPurposeTx` run
