@@ -3,7 +3,7 @@ package ical_test
 import (
 	"testing"
 	"time"
-	_ "time/tzdata" // zone data independent of the host
+	_ "time/tzdata" // fallback when the host has no zoneinfo; LoadLocation prefers the host's data
 
 	"github.com/aurimasniekis/go-x/ical"
 )

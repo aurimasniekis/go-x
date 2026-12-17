@@ -34,8 +34,10 @@ cal.Children = append(cal.Children, vtz) // cal is a *goical.Calendar
 
 DTSTART of an observance is the local time of the change in the offset it
 changes from, as RFC 5545 requires. Go marks the winter time of a zone with
-negative DST (such as `Europe/Dublin`) as daylight time; the offsets are
-still correct.
+negative DST (such as `Europe/Dublin` and `Africa/Casablanca`) as daylight
+time, so the component labels winter as `DAYLIGHT` and summer (IST) as
+`STANDARD`. The offsets are correct and the output is valid, but some clients
+show those labels.
 
 Pick `from` before the earliest time in the calendar object and `to` after
 the last one a client may show. Encode the component with go-ical's encoder.

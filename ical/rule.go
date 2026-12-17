@@ -10,6 +10,18 @@ import (
 	"github.com/teambition/rrule-go"
 )
 
+// MaxIterations bounds the work of one expansion: the number of instances a
+// rule may generate, counted from DTSTART, before the end of the range being
+// expanded. A rule that needs more (such as FREQ=SECONDLY started years
+// before the window) makes [Expand] and [SplitRecurrence] fail with
+// [ErrTooManyInstances] instead of burning CPU, which keeps expanding
+// user-supplied events safe.
+const MaxIterations = 1 << 20
+
+// ErrTooManyInstances is returned (wrapped) when expansion would generate more
+// than [MaxIterations] instances.
+var ErrTooManyInstances = errors.New("ical: too many instances to expand")
+
 // ErrInvalidRule is returned (wrapped) when an RRULE value cannot be parsed
 // or combines COUNT and UNTIL.
 var ErrInvalidRule = errors.New("ical: invalid recurrence rule")
@@ -128,38 +140,63 @@ func (r *rule) format(count int, untilValue string) string {
 	return strings.Join(parts, ";")
 }
 
-// walls returns the wall-clock starts (UTC fields) of the series in
-// [lo, hi], DTSTART included. RFC 5545 makes DTSTART the first instance even
-// when the rule would not generate it, and it counts towards COUNT.
-func (r *rule) walls(dtstart, lo, hi time.Time) ([]time.Time, error) {
+// iterate calls visit with the wall-clock starts (UTC fields) of the series in
+// order, DTSTART included, until visit returns false, the series ends or
+// [MaxIterations] starts were generated. RFC 5545 makes DTSTART the first
+// instance even when the rule would not generate it, and it counts towards
+// COUNT.
+func (r *rule) iterate(dtstart time.Time, visit func(time.Time) bool) error {
 	probe, err := r.build(dtstart, r.count)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	first, ok := probe.Iterator()()
 	includeStart := !ok || !first.Equal(dtstart)
 	count := r.count
-	var out []time.Time
+	n := 0
 	if includeStart {
-		if !dtstart.Before(lo) && !dtstart.After(hi) {
-			out = append(out, dtstart)
+		n++
+		if !visit(dtstart) {
+			return nil
 		}
 		if count > 0 {
 			count--
 			if count == 0 {
-				return out, nil
+				return nil
 			}
 		}
 	}
-	if lo.Before(dtstart) {
-		lo = dtstart
-	}
-	if hi.Before(lo) {
-		return out, nil
-	}
 	rr, err := r.build(dtstart, count)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return append(out, rr.Between(lo, hi, true)...), nil
+	next := rr.Iterator()
+	for {
+		t, ok := next()
+		if !ok {
+			return nil
+		}
+		if n++; n > MaxIterations {
+			return fmt.Errorf("%w: more than %d instances before the end of the range", ErrTooManyInstances, MaxIterations)
+		}
+		if !visit(t) {
+			return nil
+		}
+	}
+}
+
+// walls returns the wall-clock starts (UTC fields) of the series in [lo, hi],
+// DTSTART included.
+func (r *rule) walls(dtstart, lo, hi time.Time) ([]time.Time, error) {
+	var out []time.Time
+	err := r.iterate(dtstart, func(t time.Time) bool {
+		if t.After(hi) {
+			return false
+		}
+		if !t.Before(lo) {
+			out = append(out, t)
+		}
+		return true
+	})
+	return out, err
 }

@@ -3,6 +3,7 @@ package ical
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -21,14 +22,21 @@ var (
 //
 // The head has the same start and rule, with COUNT replaced by an UNTIL just
 // before at: one second earlier, in UTC (or without Z for a floating time),
-// or the previous day for an all-day series. The tail starts at at with the
-// same rule. When the rule had a COUNT, the tail keeps what remains of it,
-// that is COUNT minus the instances before at; an UNTIL is kept as is. The
-// tail has the master's length. RDATEs and EXDATEs are divided between the
-// two series by their start. Overrides are not part of an Event: assign the
-// ones whose RecurrenceID is at or after at to the tail, the others to the
-// head. Edits that apply to the tail (a new title, a new start time) are made
-// by the caller on the returned tail.
+// or the previous day for an all-day series. The tail's rule is the same, and
+// when it had a COUNT the tail keeps what remains of it. An UNTIL is kept as
+// is. The tail has the master's length. RDATEs and EXDATEs are divided
+// between the two series by their start. Overrides are not part of an Event:
+// assign the ones whose RecurrenceID is at or after at to the tail, the others
+// to the head.
+//
+// The tail starts at at when at is an instance the rule generates. When at is
+// an RDATE the rule does not generate, or a local time inside a
+// spring-forward gap (which is shifted after the gap, see [Expand]), the
+// tail's DTSTART is the next rule instance with an existing wall-clock time,
+// so its rule keeps the master's wall clock and weekday, and at stays an
+// instance of the tail as an RDATE. When no rule instance is left, the tail
+// has no rule and starts at at. Edits that apply to the tail (a new title, a
+// new start time) are made by the caller on the returned tail.
 //
 // at must be an instance the rule generates (or an RDATE) and not the first
 // instance, otherwise the errors are [ErrNotInstance], [ErrSplitAtStart] or,
@@ -51,53 +59,103 @@ func SplitRecurrence(master Event, at EventTime, loc *time.Location) (head, tail
 		return Event{}, Event{}, ErrSplitAtStart
 	}
 
-	// Count the rule instances before at, and make sure at is one.
+	// Find at among the rule's instances (by their wall-clock fields, so an
+	// instance in a spring-forward gap is still found) or the RDATEs.
 	atWall := at.Wall()
 	if at.kind == KindInstant && e.ev.Start.kind == KindInstant {
 		atWall = wallOf(at.t.In(e.zone)) // the master's zone, whatever zone at is in
 	}
-	got, err := e.starts(e.ev.Start.Wall(), atWall)
+	dt := e.ev.Start.Wall()
+	raw, err := e.ruleWalls(dt, atWall)
 	if err != nil {
 		return Event{}, Event{}, err
 	}
-	before, found := 0, false
-	for _, s := range got {
-		if e.matchKey(s) == atKey {
-			found = true
-		} else if s.Wall().Before(atWall) {
-			before++
+	var (
+		ruleWall time.Time
+		isRule   bool
+		atEt     EventTime // the instance, as it is generated
+	)
+	for _, w := range raw {
+		if s := e.mapWall(w); e.matchKey(s) == atKey {
+			ruleWall, isRule, atEt = w, true, s
 		}
 	}
-	if !found {
+	from := ruleWall // the first rule instance that goes to the tail
+	if !isRule {
 		for _, r := range master.RDates {
 			if !r.IsZero() && e.matchKey(r) == atKey {
-				found = true
+				atEt = r
 			}
 		}
+		if atEt.IsZero() {
+			return Event{}, Event{}, fmt.Errorf("%w: %s", ErrNotInstance, RecurrenceKey(at))
+		}
+		from = atWall
 	}
-	if !found {
-		return Event{}, Event{}, fmt.Errorf("%w: %s", ErrNotInstance, RecurrenceKey(at))
+
+	// The tail's DTSTART is the first rule instance at or after the split
+	// point whose wall-clock time exists. Instances before it that are not
+	// rule instances with an existing wall time (an RDATE the rule does not
+	// generate, or a time in a spring-forward gap) are carried as RDATEs, so
+	// the tail's rule keeps the master's wall clock and its COUNT lines up.
+	var carried []EventTime
+	var found time.Time
+	idx := 0 // rule instances before found
+	err = e.rule.iterate(dt, func(w time.Time) bool {
+		s := e.mapWall(w)
+		if !w.Equal(dt) && !e.allowedByUntil(s) {
+			return false
+		}
+		if w.Before(from) {
+			idx++
+			return true
+		}
+		if e.exists(s, w) {
+			found = w
+			return false
+		}
+		carried = append(carried, s)
+		idx++
+		return true
+	})
+	if err != nil {
+		return Event{}, Event{}, err
 	}
 
 	head, tail = master, master
-	tail.Start = e.mapWall(atWall)
-	tail.End = e.endOf(tail.Start)
-	if master.End.IsZero() {
-		tail.End = EventTime{}
-	}
-	if e.rule.count > 0 {
-		left := e.rule.count - before
-		if left < 1 {
-			return Event{}, Event{}, fmt.Errorf("%w: %s", ErrNotInstance, RecurrenceKey(at))
+	head.RRule = e.rule.format(0, e.untilBefore(atEt))
+	head.RDates, tail.RDates = e.partition(master.RDates, atEt)
+	head.ExDates, tail.ExDates = e.partition(master.ExDates, atEt)
+	for _, c := range carried {
+		if !slices.ContainsFunc(tail.RDates, func(r EventTime) bool { return e.matchKey(r) == e.matchKey(c) }) {
+			tail.RDates = append(tail.RDates, c)
 		}
-		tail.RRule = e.rule.format(left, "")
-	} else {
+	}
+	switch {
+	case found.IsZero():
+		// No rule instance is left: the tail is the split instance and the
+		// RDATEs, without a rule.
+		tail.Start, tail.RRule = atEt, ""
+		tail.RDates = slices.DeleteFunc(tail.RDates, func(r EventTime) bool { return e.matchKey(r) == atKey })
+	case e.rule.count > 0:
+		tail.Start = e.mapWall(found)
+		tail.RRule = e.rule.format(e.rule.count-idx, "")
+	default:
+		tail.Start = e.mapWall(found)
 		tail.RRule = e.rule.format(0, e.rule.until.value())
 	}
-	head.RRule = e.rule.format(0, e.untilBefore(tail.Start))
-	head.RDates, tail.RDates = e.partition(master.RDates, tail.Start)
-	head.ExDates, tail.ExDates = e.partition(master.ExDates, tail.Start)
+	if master.End.IsZero() {
+		tail.End = EventTime{}
+	} else {
+		tail.End = e.endOf(tail.Start)
+	}
 	return head, tail, nil
+}
+
+// exists reports whether the wall-clock time w, resolved as s, is a real
+// local time (not in a spring-forward gap).
+func (e *engine) exists(s EventTime, w time.Time) bool {
+	return s.kind != KindInstant || wallOf(s.t.In(e.zone)).Equal(w)
 }
 
 // partition divides times into those before the split instant and the rest.

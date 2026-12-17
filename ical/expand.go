@@ -148,6 +148,20 @@ func (e *engine) allowedByUntil(s EventTime) bool {
 // starts returns the rule-generated instance starts (DTSTART included)
 // whose wall-clock start lies in [lo, hi], within UNTIL.
 func (e *engine) starts(lo, hi time.Time) ([]EventTime, error) {
+	walls, err := e.ruleWalls(lo, hi)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]EventTime, 0, len(walls))
+	for _, w := range walls {
+		out = append(out, e.mapWall(w))
+	}
+	return out, nil
+}
+
+// ruleWalls is like starts but returns the wall-clock fields of the rule,
+// before they are resolved in the zone (so a time in a gap is still 02:30).
+func (e *engine) ruleWalls(lo, hi time.Time) ([]time.Time, error) {
 	dt := e.ev.Start.Wall()
 	var walls []time.Time
 	if e.rule == nil {
@@ -160,11 +174,10 @@ func (e *engine) starts(lo, hi time.Time) ([]EventTime, error) {
 			return nil, err
 		}
 	}
-	out := make([]EventTime, 0, len(walls))
+	out := walls[:0:0]
 	for _, w := range walls {
-		s := e.mapWall(w)
-		if w.Equal(e.ev.Start.Wall()) || e.allowedByUntil(s) { // DTSTART is always the first instance
-			out = append(out, s)
+		if w.Equal(dt) || e.allowedByUntil(e.mapWall(w)) { // DTSTART is always the first instance
+			out = append(out, w)
 		}
 	}
 	return out, nil
@@ -212,7 +225,14 @@ func (e *engine) excluded() func(EventTime) bool {
 // instance is the exact duration of the master, an all-day instance spans the
 // same number of dates, and all-day series stay on their dates. Floating times
 // and dates are placed in loc (nil means UTC) for the window comparison;
-// sub-day frequencies also step through wall-clock time.
+// sub-day frequencies also step through wall-clock time, so a local time that
+// does not exist is resolved like any other: FREQ=HOURLY across a
+// spring-forward change generates 02:00 as 03:00, which duplicates the next
+// instance and is dropped, and that instance still counts towards COUNT.
+//
+// RFC 5545 section 3.3.10 says a generated local time that does not exist
+// MUST be ignored and not counted. Like most calendar clients, Expand
+// deliberately keeps such an instance, shifted after the gap, instead.
 //
 // An instance overlaps the window when it starts before to and ends after
 // from, or, for a zero-length instance, starts at or after from. Overrides
@@ -223,8 +243,9 @@ func (e *engine) excluded() func(EventTime) bool {
 // generates; an override for an excluded start is dropped.
 //
 // A rule without COUNT or UNTIL is expanded only as far as to. Errors wrap
-// [ErrInvalidEventTime] or [ErrInvalidRule]. Expand is safe for concurrent
-// use.
+// [ErrInvalidEventTime] or [ErrInvalidRule]; a rule that would generate more
+// than [MaxIterations] instances before the end of the window fails with
+// [ErrTooManyInstances]. Expand is safe for concurrent use.
 func Expand(master Event, overrides []Override, from, to time.Time, loc *time.Location) ([]Occurrence, error) {
 	e, err := newEngine(master, loc)
 	if err != nil {

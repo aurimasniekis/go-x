@@ -38,8 +38,9 @@ head, tail, err := ical.SplitRecurrence(master, occ[3].RecurrenceID, loc)
 vtz, err := ical.VTimezone(loc, from, to)
 ```
 
-Choices where RFC 5545 leaves room: a local time inside a spring-forward gap
-uses the offset before the gap, an ambiguous one is the first occurrence,
+Choices: a generated local time inside a spring-forward gap is kept and
+shifted after the gap (RFC 5545 section 3.3.10 says to ignore it, most clients
+keep it), an ambiguous one is the first occurrence,
 DTSTART is always the first instance and counts towards COUNT, and the length
 of a timed instance is the master's exact duration.
 

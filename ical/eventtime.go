@@ -244,7 +244,7 @@ func ParseEventTimeIn(value string, loc *time.Location) (EventTime, error) {
 }
 
 func hasZ(v string) bool {
-	return len(v) == len(layoutUTC) && (v[len(v)-1] == 'Z' || v[len(v)-1] == 'z')
+	return len(v) == len(layoutUTC) && v[len(v)-1] == 'Z'
 }
 
 // RecurrenceKey returns the canonical identifier of a recurrence instance for

@@ -358,3 +358,48 @@ func FuzzExpand(f *testing.F) {
 		}
 	})
 }
+
+func TestExpandIsBounded(t *testing.T) {
+	t.Parallel()
+	for _, freq := range []string{"SECONDLY", "MINUTELY"} {
+		t.Run(freq, func(t *testing.T) {
+			t.Parallel()
+			master := ical.Event{Start: ical.NewInstant(utc(2000, 1, 1, 0, 0)), RRule: "FREQ=" + freq}
+			start := time.Now()
+			_, err := ical.Expand(master, nil, utc(2026, 1, 1, 0, 0), utc(2026, 1, 1, 0, 5), time.UTC)
+			if !errors.Is(err, ical.ErrTooManyInstances) {
+				t.Errorf("err = %v, want ErrTooManyInstances", err)
+			}
+			if d := time.Since(start); d > 10*time.Second {
+				t.Errorf("took %v", d)
+			}
+			if _, _, err := ical.SplitRecurrence(master, ical.NewInstant(utc(2026, 1, 1, 0, 0)), time.UTC); !errors.Is(err, ical.ErrTooManyInstances) {
+				t.Errorf("split err = %v, want ErrTooManyInstances", err)
+			}
+		})
+	}
+	t.Run("reasonable rules are fine", func(t *testing.T) {
+		t.Parallel()
+		master := ical.Event{Start: ical.NewInstant(utc(2000, 1, 1, 0, 0)), RRule: "FREQ=HOURLY"}
+		occ, err := ical.Expand(master, nil, utc(2026, 1, 1, 0, 0), utc(2026, 1, 1, 3, 0), time.UTC)
+		if err != nil || len(occ) != 3 {
+			t.Errorf("occ = %d, err = %v", len(occ), err)
+		}
+	})
+}
+
+func TestExpandHourlyAcrossSpringForward(t *testing.T) {
+	t.Parallel()
+	ny := zone(t, "America/New_York")
+	master := ical.Event{Start: at(ny, 2026, 3, 8, 0, 0), RRule: "FREQ=HOURLY;COUNT=5"}
+	occ, err := ical.Expand(master, nil, utc(2026, 3, 8, 0, 0), utc(2026, 3, 9, 0, 0), ny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The 02:00 instance is shifted to 03:00, duplicates the next one and
+	// still counts towards COUNT.
+	want := []string{"2026-03-08 00:00 -0500", "2026-03-08 01:00 -0500", "2026-03-08 03:00 -0400", "2026-03-08 04:00 -0400"}
+	if got := starts(t, occ, ny); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}

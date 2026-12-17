@@ -159,3 +159,12 @@ func FuzzParseRecurrenceKey(f *testing.F) {
 		}
 	})
 }
+
+func TestParseEventTimeLowercaseZ(t *testing.T) {
+	t.Parallel()
+	// A lowercase z is not a valid UTC designator: the value is rejected
+	// consistently instead of being half-accepted.
+	if _, err := ical.ParseEventTime("20240308T143000z", "America/New_York"); err == nil {
+		t.Error("lowercase z was accepted")
+	}
+}

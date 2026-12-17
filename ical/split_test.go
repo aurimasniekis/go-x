@@ -209,3 +209,104 @@ func TestSplitRecurrenceRDate(t *testing.T) {
 		t.Errorf("head = %+v tail = %+v", head, tail)
 	}
 }
+
+func TestSplitRecurrenceAtRDateKeepsRule(t *testing.T) {
+	t.Parallel()
+	loc := time.UTC
+	// Mondays 09:00Z x4: Jan 5, 12, 19, 26; plus a Wednesday RDATE.
+	master := ical.Event{
+		Start: ical.NewInstant(utc(2026, 1, 5, 9, 0)), RRule: "FREQ=WEEKLY;BYDAY=MO;COUNT=4",
+		RDates: []ical.EventTime{ical.NewInstant(utc(2026, 1, 14, 9, 0))},
+	}
+	head, tail, err := ical.SplitRecurrence(master, ical.NewInstant(utc(2026, 1, 14, 9, 0)), loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ical.RecurrenceKey(tail.Start); got != "20260119T090000Z" {
+		t.Errorf("tail start = %q, want the next rule instance", got)
+	}
+	if tail.RRule != "FREQ=WEEKLY;BYDAY=MO;COUNT=2" {
+		t.Errorf("tail rule = %q", tail.RRule)
+	}
+	all := func(e ical.Event) []string {
+		occ, err := ical.Expand(e, nil, utc(2026, 1, 1, 0, 0), utc(2026, 3, 1, 0, 0), loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return starts(t, occ, loc)
+	}
+	want := []string{"2026-01-14 09:00 +0000", "2026-01-19 09:00 +0000", "2026-01-26 09:00 +0000"}
+	if got := all(tail); !slices.Equal(got, want) {
+		t.Errorf("tail = %v, want %v", got, want)
+	}
+	if got, want := slices.Concat(all(head), all(tail)), all(master); !slices.Equal(got, want) {
+		t.Errorf("head+tail = %v, want %v", got, want)
+	}
+}
+
+func TestSplitRecurrenceAtLastRDate(t *testing.T) {
+	t.Parallel()
+	master := ical.Event{
+		Start: ical.NewInstant(utc(2026, 1, 5, 9, 0)), RRule: "FREQ=WEEKLY;BYDAY=MO;COUNT=2",
+		RDates: []ical.EventTime{ical.NewInstant(utc(2026, 1, 21, 9, 0))},
+	}
+	_, tail, err := ical.SplitRecurrence(master, ical.NewInstant(utc(2026, 1, 21, 9, 0)), time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tail.RRule != "" || len(tail.RDates) != 0 || ical.RecurrenceKey(tail.Start) != "20260121T090000Z" {
+		t.Errorf("tail = %+v, want only the RDATE as start", tail)
+	}
+}
+
+func TestSplitRecurrenceInSpringForwardGap(t *testing.T) {
+	t.Parallel()
+	ny := zone(t, "America/New_York")
+	// 02:30 does not exist on 2026-03-08.
+	master := ical.Event{Start: at(ny, 2026, 3, 1, 2, 30), End: at(ny, 2026, 3, 1, 3, 0), RRule: "FREQ=WEEKLY;COUNT=6"}
+	gap := at(ny, 2026, 3, 8, 3, 30) // where Expand puts the instance
+	head, tail, err := ical.SplitRecurrence(master, gap, ny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	occ, err := ical.Expand(tail, nil, utc(2026, 3, 1, 0, 0), utc(2026, 6, 1, 0, 0), ny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"2026-03-08 03:30 -0400", "2026-03-15 02:30 -0400", "2026-03-22 02:30 -0400",
+		"2026-03-29 02:30 -0400", "2026-04-05 02:30 -0400",
+	}
+	if got := starts(t, occ, ny); !slices.Equal(got, want) {
+		t.Errorf("tail = %v, want %v", got, want)
+	}
+	if got := ical.RecurrenceKey(tail.Start); got != "20260315T063000Z" {
+		t.Errorf("tail start = %q, want 02:30 on Mar 15", got)
+	}
+	hocc, err := ical.Expand(head, nil, utc(2026, 3, 1, 0, 0), utc(2026, 6, 1, 0, 0), ny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := starts(t, hocc, ny); !slices.Equal(got, []string{"2026-03-01 02:30 -0500"}) {
+		t.Errorf("head = %v", got)
+	}
+}
+
+func TestSplitRecurrenceHourlyGap(t *testing.T) {
+	t.Parallel()
+	ny := zone(t, "America/New_York")
+	master := ical.Event{Start: at(ny, 2026, 3, 8, 0, 0), RRule: "FREQ=HOURLY;COUNT=8"}
+	_, tail, err := ical.SplitRecurrence(master, at(ny, 2026, 3, 8, 3, 0), ny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 00:00 01:00 [02:00 -> 03:00] 03:00 04:00 ...: the gap instance is a
+	// duplicate of 03:00, so splitting at it keeps the tail well-formed.
+	occ, err := ical.Expand(tail, nil, utc(2026, 3, 8, 0, 0), utc(2026, 3, 9, 0, 0), ny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(occ) == 0 || ical.RecurrenceKey(occ[0].Start) != "20260308T070000Z" {
+		t.Errorf("tail = %v", starts(t, occ, ny))
+	}
+}
