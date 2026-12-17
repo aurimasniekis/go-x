@@ -101,7 +101,7 @@ func SplitRecurrence(master Event, at EventTime, loc *time.Location) (head, tail
 	var carried []EventTime
 	var found time.Time
 	idx := 0 // rule instances before found
-	err = e.rule.iterate(dt, func(w time.Time) bool {
+	err = e.rule.iterate(dt, atWall, func(w time.Time) bool {
 		s := e.mapWall(w)
 		if !w.Equal(dt) && !e.allowedByUntil(s) {
 			return false
@@ -123,7 +123,14 @@ func SplitRecurrence(master Event, at EventTime, loc *time.Location) (head, tail
 	}
 
 	head, tail = master, master
-	head.RRule = e.rule.format(0, e.untilBefore(atEt))
+	switch {
+	case found.IsZero() && e.rule.count > 0:
+		head.RRule = e.rule.format(e.rule.count, "") // the rule ended before at: never extend it
+	case !e.allowedByUntil(atEt):
+		head.RRule = e.rule.format(0, e.rule.until.value()) // UNTIL is already before at
+	default:
+		head.RRule = e.rule.format(0, e.untilBefore(atEt))
+	}
 	head.RDates, tail.RDates = e.partition(master.RDates, atEt)
 	head.ExDates, tail.ExDates = e.partition(master.ExDates, atEt)
 	for _, c := range carried {

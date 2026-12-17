@@ -310,3 +310,30 @@ func TestSplitRecurrenceHourlyGap(t *testing.T) {
 		t.Errorf("tail = %v", starts(t, occ, ny))
 	}
 }
+
+func TestSplitRecurrenceAtRDateAfterRuleEnd(t *testing.T) {
+	t.Parallel()
+	ny := zone(t, "America/New_York")
+	for _, rule := range []string{"FREQ=WEEKLY;COUNT=2", "FREQ=WEEKLY;UNTIL=20260113T000000Z"} {
+		master := ical.Event{
+			Start: at(ny, 2026, 1, 5, 9, 0), RRule: rule,
+			RDates: []ical.EventTime{at(ny, 2026, 1, 20, 9, 0), at(ny, 2026, 1, 25, 9, 0)},
+		}
+		expand := func(e ical.Event) []string {
+			occ, err := ical.Expand(e, nil, utc(2026, 1, 1, 0, 0), utc(2026, 3, 1, 0, 0), ny)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return starts(t, occ, ny)
+		}
+		for _, split := range []ical.EventTime{at(ny, 2026, 1, 20, 9, 0), at(ny, 2026, 1, 25, 9, 0)} {
+			head, tail, err := ical.SplitRecurrence(master, split, ny)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := slices.Concat(expand(head), expand(tail)), expand(master); !slices.Equal(got, want) {
+				t.Errorf("%s split at %s: head+tail = %v, want %v (head rule %q)", rule, ical.RecurrenceKey(split), got, want, head.RRule)
+			}
+		}
+	}
+}

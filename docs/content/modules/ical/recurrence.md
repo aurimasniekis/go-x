@@ -52,7 +52,9 @@ RDATE of a timed series has no length (start equals end). Avoid mixing kinds.
 
 Expansion is bounded so that user-supplied events are safe to expand: a rule
 that would generate more than `MaxIterations` (1,048,576) instances, counted
-from DTSTART, before the end of the window fails with `ErrTooManyInstances`.
+from DTSTART, before the end of the window, or a `SECONDLY`, `MINUTELY` or
+`HOURLY` rule that would step through more than four times that many periods
+(whatever its BY parts filter out), fails with `ErrTooManyInstances`.
 An open-ended `FREQ=SECONDLY` or `MINUTELY` series that started years before
 the window hits it; an hourly series does not. Handle the error as a bad
 event, not a server fault.

@@ -403,3 +403,19 @@ func TestExpandHourlyAcrossSpringForward(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+func TestExpandSparseSubDailyRuleIsBounded(t *testing.T) {
+	t.Parallel()
+	master := ical.Event{Start: ical.NewInstant(utc(1800, 1, 1, 0, 0)), RRule: "FREQ=SECONDLY;BYHOUR=3;BYMINUTE=0;BYSECOND=0"}
+	start := time.Now()
+	_, err := ical.Expand(master, nil, utc(2026, 1, 1, 0, 0), utc(2026, 1, 2, 0, 0), time.UTC)
+	if !errors.Is(err, ical.ErrTooManyInstances) {
+		t.Errorf("err = %v, want ErrTooManyInstances", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %v", d)
+	}
+	if _, _, err := ical.SplitRecurrence(master, ical.NewInstant(utc(2026, 1, 1, 3, 0)), time.UTC); !errors.Is(err, ical.ErrTooManyInstances) {
+		t.Errorf("split err = %v, want ErrTooManyInstances", err)
+	}
+}

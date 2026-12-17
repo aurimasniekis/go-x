@@ -140,12 +140,48 @@ func (r *rule) format(count int, untilValue string) string {
 	return strings.Join(parts, ";")
 }
 
+// checkPeriods rejects a sub-day rule that would have to step through too many
+// periods between dtstart and end, whatever its BYxxx filters leave: the rule
+// engine steps through every period, so FREQ=SECONDLY;BYHOUR=3 started in
+// 1990 is slow even though it yields one instance a day.
+func (r *rule) checkPeriods(dtstart, end time.Time) error {
+	var unit time.Duration
+	interval := 1
+	for _, p := range r.parts {
+		switch k, v, _ := strings.Cut(p, "="); k {
+		case "FREQ":
+			switch strings.ToUpper(v) {
+			case "SECONDLY":
+				unit = time.Second
+			case "MINUTELY":
+				unit = time.Minute
+			case "HOURLY":
+				unit = time.Hour
+			}
+		case "INTERVAL":
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				interval = n
+			}
+		}
+	}
+	if unit == 0 || !end.After(dtstart) {
+		return nil
+	}
+	if periods := int(end.Sub(dtstart)/unit) / interval; periods > 4*MaxIterations {
+		return fmt.Errorf("%w: more than %d periods between DTSTART and the end of the range", ErrTooManyInstances, 4*MaxIterations)
+	}
+	return nil
+}
+
 // iterate calls visit with the wall-clock starts (UTC fields) of the series in
 // order, DTSTART included, until visit returns false, the series ends or
 // [MaxIterations] starts were generated. RFC 5545 makes DTSTART the first
 // instance even when the rule would not generate it, and it counts towards
 // COUNT.
-func (r *rule) iterate(dtstart time.Time, visit func(time.Time) bool) error {
+func (r *rule) iterate(dtstart, end time.Time, visit func(time.Time) bool) error {
+	if err := r.checkPeriods(dtstart, end); err != nil {
+		return err
+	}
 	probe, err := r.build(dtstart, r.count)
 	if err != nil {
 		return err
@@ -189,7 +225,7 @@ func (r *rule) iterate(dtstart time.Time, visit func(time.Time) bool) error {
 // DTSTART included.
 func (r *rule) walls(dtstart, lo, hi time.Time) ([]time.Time, error) {
 	var out []time.Time
-	err := r.iterate(dtstart, func(t time.Time) bool {
+	err := r.iterate(dtstart, hi, func(t time.Time) bool {
 		if t.After(hi) {
 			return false
 		}
