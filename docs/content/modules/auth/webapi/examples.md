@@ -93,6 +93,28 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-Status)
 
+### WithSSOLinkPaths
+
+A signed-in user whose link or reauthentication fails should not land on the sign-in page: give those flows paths of their own, and optionally sso\_flow in the redirect.
+
+```go
+opts := []webapi.Option{
+    webapi.WithSSOPaths("/", "/login"),
+    webapi.WithSSOLinkPaths("/settings/security", "/settings/security"),
+    webapi.WithSSOReauthPaths("", "/settings/security"),
+    webapi.WithSSOFlowParam(true),
+}
+fmt.Println(len(opts))
+```
+
+Output:
+
+```text
+4
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-WithSSOLinkPaths)
+
 ## Package webapitest
 
 `github.com/aurimasniekis/go-x/auth/webapi/webapitest`

@@ -19,10 +19,39 @@ import (
 // the callback path as its Path.
 const bindingCookie = "webapi_sso_binding"
 
-// linkMarkerCookie marks the browser of a link flow, so a refused callback
-// (whose flow state is gone) is audited as identity.link. It carries no
-// authority: it only picks the audit action.
+// linkMarkerCookie marks the browser of a link or reauth flow (its value is
+// the flow kind), so a refused callback, whose flow state is gone, is audited
+// as identity.link and sent to that flow's failure path. It carries no
+// authority: it only picks the audit action and the failure path.
 const linkMarkerCookie = "webapi_sso_link"
+
+// SSO flow kinds: the values of the sso_flow redirect parameter (see
+// [WithSSOFlowParam]).
+const (
+	flowLogin  = "login"
+	flowLink   = "link"
+	flowReauth = "reauth"
+)
+
+// ssoPaths returns the SPA paths of one flow: its own when set, the general
+// ones of [WithSSOPaths] otherwise.
+func (a *API) ssoPaths(flow string) (success, failure string) {
+	success, failure = a.set.ssoSuccess, a.set.ssoFailure
+	var s, f string
+	switch flow {
+	case flowLink:
+		s, f = a.set.linkSuccess, a.set.linkFailure
+	case flowReauth:
+		s, f = a.set.reauthSuccess, a.set.reauthFailure
+	}
+	if s != "" {
+		success = s
+	}
+	if f != "" {
+		failure = f
+	}
+	return success, failure
+}
 
 func (a *API) findProvider(id string) (*provider, bool) {
 	for i := range a.set.providers {
@@ -73,15 +102,19 @@ func (a *API) safeNext(next, def string) string {
 }
 
 // ssoFailed sends the browser back to the SPA with an error flag.
-func (a *API) ssoFailed(w http.ResponseWriter, r *http.Request, flag string) {
+func (a *API) ssoFailed(w http.ResponseWriter, r *http.Request, flow, flag string) {
+	_, failure := a.ssoPaths(flow)
 	// The configured path may carry a query of its own (SafeRedirect allows
 	// one): add the flag to it rather than escape the '?'.
-	u, err := url.Parse(a.set.ssoFailure)
+	u, err := url.Parse(failure)
 	if err != nil {
 		u = &url.URL{Path: "/"}
 	}
 	q := u.Query()
 	q.Set("sso_error", flag)
+	if a.set.ssoFlowParam {
+		q.Set("sso_flow", flow)
+	}
 	u.RawQuery = q.Encode()
 	http.Redirect(w, r, u.String(), http.StatusSeeOther)
 }
@@ -93,6 +126,30 @@ func (a *API) ssoStart(w http.ResponseWriter, r *http.Request) error {
 	return a.ssoBegin(w, r, false)
 }
 
+// linkBody is the optional JSON body of POST /sso/{provider}/link.
+type linkBody struct {
+	// Next is the SPA path to return to; the next query parameter wins when
+	// both are given.
+	Next string `json:"next"`
+}
+
+// linkNext reads next for a link start: the query parameter when present,
+// else the JSON body's next. A request without a Content-Type has no body to
+// read.
+func linkNext(w http.ResponseWriter, r *http.Request) (string, error) {
+	if next := r.URL.Query().Get("next"); next != "" {
+		return next, nil
+	}
+	if r.Header.Get("Content-Type") == "" {
+		return "", nil
+	}
+	var b linkBody
+	if err := decode(w, r, &b); err != nil {
+		return "", err
+	}
+	return b.Next, nil
+}
+
 // ssoBegin starts a flow: login (or reauth) normally, link for the signed-in
 // user when link is set. A link start answers with JSON instead of a redirect.
 func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error {
@@ -100,19 +157,48 @@ func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error 
 	if !ok || a.set.oidc == nil {
 		return apperr.New(apperr.CodeNotFound, "no such provider")
 	}
+	flow := flowLogin
+	switch {
+	case link:
+		flow = flowLink
+	case r.URL.Query().Get("reauth") == "1":
+		flow = flowReauth
+	}
+	// A link start is a JSON endpoint: its failures are problem+json (the
+	// same codes the flags carry), not a redirect a fetch would follow to the
+	// SPA's HTML. The browser flows keep redirecting.
+	failStart := func(code apperr.Code, msg, flag string) error {
+		if link {
+			return apperr.New(code, "%s", msg)
+		}
+		a.ssoFailed(w, r, flow, flag)
+		return nil
+	}
 	// Every start stores a flow record, and nobody has to be signed in to
 	// ask: bound what one network can add (and so what it can crowd out).
 	if !a.ip(r).IsValid() {
 		a.set.log.ErrorContext(r.Context(), "webapi: no valid client address; refusing an SSO start (see WithClientIP)")
-		a.ssoFailed(w, r, "unavailable")
-		return nil
+		return failStart(apperr.CodeUnavailable, "try again later", "unavailable")
 	}
 	if ok, wait := a.start.Allow(a.ipKey(r)); !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(int(max(wait, time.Second).Round(time.Second)/time.Second)))
-		a.ssoFailed(w, r, "rate_limited")
+		wait = max(wait, time.Second)
+		if link {
+			e := apperr.New(apperr.CodeRateLimited, "too many sign-in attempts, wait and try again")
+			e.RetryAfter = wait
+			return e
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Round(time.Second)/time.Second)))
+		a.ssoFailed(w, r, flow, "rate_limited")
 		return nil
 	}
-	in := oidc.StartInput{Purpose: "login", RedirectURI: a.redirectURI(r, p.ID), ReturnTo: a.safeNext(r.URL.Query().Get("next"), "")}
+	next := r.URL.Query().Get("next")
+	if link {
+		var err error
+		if next, err = linkNext(w, r); err != nil {
+			return err
+		}
+	}
+	in := oidc.StartInput{Purpose: "login", RedirectURI: a.redirectURI(r, p.ID), ReturnTo: a.safeNext(next, "")}
 	if in.ReturnTo == "" {
 		in.ReturnTo = "/"
 	}
@@ -129,7 +215,7 @@ func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error 
 		// max_age=0) and vouch for a fresh sign-in, so a provider session the
 		// user did not choose cannot silently supply the identity.
 		in.Purpose, in.Reauth, in.UserID, in.SessionID = "link", true, id.user.ID, id.sess.ID
-	case r.URL.Query().Get("reauth") == "1":
+	case flow == flowReauth:
 		id, err := fullIdentity(r)
 		if err != nil {
 			return err
@@ -139,18 +225,19 @@ func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error 
 	start, err := a.set.oidc.Start(r.Context(), p.Provider, in)
 	if err != nil {
 		a.set.log.WarnContext(r.Context(), "webapi: oidc start", "provider", p.ID, "err", err)
-		a.ssoFailed(w, r, "unavailable")
-		return nil
+		return failStart(apperr.CodeUnavailable, "the identity provider is unavailable, try again later", "unavailable")
 	}
 	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure follows the public URL scheme: plain HTTP is for local development only
 		Name: bindingCookie, Value: start.Binding, Path: a.callbackPath(p.ID), Expires: start.ExpiresAt,
 		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
 	})
-	if link {
+	if flow != flowLogin {
 		http.SetCookie(w, &http.Cookie{ //nolint:gosec // as above: Secure follows the public URL scheme
-			Name: linkMarkerCookie, Value: "1", Path: a.callbackPath(p.ID), Expires: start.ExpiresAt,
+			Name: linkMarkerCookie, Value: flow, Path: a.callbackPath(p.ID), Expires: start.ExpiresAt,
 			HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
 		})
+	}
+	if link {
 		// The SPA navigates to the URL itself: a link start is a POST with
 		// the CSRF token, so another site cannot start one for the user.
 		writeJSON(w, http.StatusOK, linkStartDoc{URL: start.RedirectURL})
@@ -182,7 +269,15 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 		Name: bindingCookie, Path: a.callbackPath(p.ID), Expires: time.Unix(0, 0), MaxAge: -1,
 		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
 	})
-	_, markerErr := r.Cookie(linkMarkerCookie)
+	// The marker names the flow of a refused callback; "1" is what earlier
+	// versions set for a link.
+	flow := flowLogin
+	if c, err := r.Cookie(linkMarkerCookie); err == nil {
+		flow = flowLink
+		if c.Value == flowReauth {
+			flow = flowReauth
+		}
+	}
 	http.SetCookie(w, &http.Cookie{ //nolint:gosec // as above: Secure follows the public URL scheme
 		Name: linkMarkerCookie, Path: a.callbackPath(p.ID), Expires: time.Unix(0, 0), MaxAge: -1,
 		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
@@ -195,8 +290,11 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		a.set.log.WarnContext(r.Context(), "webapi: oidc callback refused", "provider", p.ID, "err", err)
 		action := "login"
-		if markerErr == nil {
+		switch flow {
+		case flowLink:
 			action = "identity.link"
+		case flowReauth:
+			action = "session.reauth"
 		}
 		a.audit(r, nil, action, audit.OutcomeFailure, "sso_refused", audit.Target{}, map[string]any{"method": "oidc", "provider": p.ID})
 		flag := "failed"
@@ -206,14 +304,22 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 		case errors.Is(err, oidc.ErrProviderUnavailable), errors.Is(err, oidc.ErrExchangeFailed):
 			flag = "unavailable"
 		}
-		a.ssoFailed(w, r, flag)
+		a.ssoFailed(w, r, flow, flag)
 		return nil
 	}
-	dest := a.safeNext(res.ReturnTo, a.set.ssoSuccess)
+	flow = flowLogin
 	switch res.Purpose {
 	case "reauth":
-		return a.ssoReauth(w, r, res, dest)
+		flow = flowReauth
 	case "link":
+		flow = flowLink
+	}
+	success, _ := a.ssoPaths(flow)
+	dest := a.safeNext(res.ReturnTo, success)
+	switch flow {
+	case flowReauth:
+		return a.ssoReauth(w, r, res, dest)
+	case flowLink:
 		return a.ssoLinked(w, r, res, dest)
 	}
 	u, err := a.cfg.Users.UserByIdentity(r.Context(), res.Claims.Issuer, res.Claims.Subject)
@@ -222,12 +328,12 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 		// an account: providers differ on whether they verify it.
 		if a.set.jit == nil {
 			a.audit(r, nil, "login", audit.OutcomeDenied, "sso_unknown_identity", audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer})
-			a.ssoFailed(w, r, "not_allowed")
+			a.ssoFailed(w, r, flowLogin, "not_allowed")
 			return nil
 		}
 		if allowed, reason := a.set.jit.Allow(res.Claims); !allowed {
 			a.audit(r, nil, "login", audit.OutcomeDenied, "sso_jit_"+reason, audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer})
-			a.ssoFailed(w, r, "not_allowed")
+			a.ssoFailed(w, r, flowLogin, "not_allowed")
 			return nil
 		}
 		u, err = a.cfg.Users.CreateFederated(r.Context(), res.Claims)
@@ -243,7 +349,7 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 	// asks for: the local TOTP applies to password sign-ins only, unless
 	// WithSSOSecondFactor asks for it here too.
 	limited := a.set.ssoMFA && u.TOTPEnabled
-	if _, err := a.startSession(w, r, u, "oidc", res.Claims.Issuer, limited); err != nil {
+	if _, err := a.startSession(w, r, u, "oidc", p.ID, limited); err != nil {
 		return err
 	}
 	a.audit(r, &u, "login", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer, "second_factor_pending": limited})
@@ -257,13 +363,13 @@ func (a *API) ssoReauth(w http.ResponseWriter, r *http.Request, res *oidc.Result
 	id := identityFrom(r.Context())
 	if id == nil || id.p.Limited || res.SessionID != id.sess.ID || res.UserID != id.user.ID || !res.Reauth {
 		a.audit(r, nil, "session.reauth", audit.OutcomeFailure, "sso_session_mismatch", audit.Target{}, nil)
-		a.ssoFailed(w, r, "failed")
+		a.ssoFailed(w, r, flowReauth, "failed")
 		return nil
 	}
 	u, err := a.cfg.Users.UserByIdentity(r.Context(), res.Claims.Issuer, res.Claims.Subject)
 	if err != nil || u.ID != id.user.ID {
 		a.audit(r, &id.user, "session.reauth", audit.OutcomeFailure, "sso_identity_mismatch", audit.Target{}, nil)
-		a.ssoFailed(w, r, "failed")
+		a.ssoFailed(w, r, flowReauth, "failed")
 		return nil //nolint:nilerr // a store error and a mismatch both end in the same flag; the audit event records it
 	}
 	if _, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}); err != nil {

@@ -96,29 +96,35 @@ type provider struct {
 }
 
 type settings struct {
-	prefix       string
-	cookie       *session.Cookie
-	log          *slog.Logger
-	rec          *audit.Recorder
-	throttle     *ratelimit.Backoff
-	now          func() time.Time
-	totp         otp.TOTP
-	issuer       string
-	sealer       Sealer
-	clientIP     func(*http.Request) netip.Addr
-	pw           *apperr.ProblemWriter
-	loopback     bool
-	oidc         *oidc.Client
-	providers    []provider
-	jit          *oidc.JITRules
-	ssoSuccess   string
-	ssoFailure   string
-	tokenTTL     time.Duration
-	tokenMaxTTL  time.Duration
-	startRate    float64
-	startBurst   int
-	ssoMFA       bool
-	optionErrors []error
+	prefix      string
+	cookie      *session.Cookie
+	log         *slog.Logger
+	rec         *audit.Recorder
+	throttle    *ratelimit.Backoff
+	now         func() time.Time
+	totp        otp.TOTP
+	issuer      string
+	sealer      Sealer
+	clientIP    func(*http.Request) netip.Addr
+	pw          *apperr.ProblemWriter
+	loopback    bool
+	oidc        *oidc.Client
+	providers   []provider
+	jit         *oidc.JITRules
+	ssoSuccess  string
+	ssoFailure  string
+	linkSuccess string
+	linkFailure string
+
+	reauthSuccess string
+	reauthFailure string
+	ssoFlowParam  bool
+	tokenTTL      time.Duration
+	tokenMaxTTL   time.Duration
+	startRate     float64
+	startBurst    int
+	ssoMFA        bool
+	optionErrors  []error
 }
 
 // WithPrefix sets the path the endpoints are mounted under. Default: "/auth".
@@ -239,7 +245,9 @@ func WithJIT(r oidc.JITRules) Option { return func(s *settings) { s.jit = &r } }
 // WithSSOPaths sets the SPA paths the browser is sent to after an SSO flow:
 // success is where to go when the flow carried no (safe) next path, failure
 // is where errors land, with the query flag sso_error=<failed|denied|
-// unavailable|not_allowed>. Defaults: "/" and "/login".
+// unavailable|not_allowed>. Defaults: "/" and "/login". Link and reauth flows
+// use these too, unless [WithSSOLinkPaths] or [WithSSOReauthPaths] say
+// otherwise; [WithSSOFlowParam] tells the flows apart in the redirect.
 func WithSSOPaths(success, failure string) Option {
 	return func(s *settings) {
 		for _, p := range []string{success, failure} {
@@ -252,11 +260,59 @@ func WithSSOPaths(success, failure string) Option {
 	}
 }
 
+// WithSSOLinkPaths sets the SPA paths the browser is sent to after linking an
+// SSO identity (POST /sso/{provider}/link): success where the flow carried no
+// (safe) next path, failure for errors, with the same sso_error flags as
+// [WithSSOPaths]. A signed-in user whose link fails then lands in the
+// account settings, not on the sign-in page. An empty path keeps the one of
+// [WithSSOPaths]. Default: both empty.
+func WithSSOLinkPaths(success, failure string) Option {
+	return func(s *settings) {
+		if !validFlowPaths(s, success, failure) {
+			return
+		}
+		s.linkSuccess, s.linkFailure = success, failure
+	}
+}
+
+// WithSSOReauthPaths is [WithSSOLinkPaths] for reauthentication
+// (GET /sso/{provider}/start?reauth=1).
+func WithSSOReauthPaths(success, failure string) Option {
+	return func(s *settings) {
+		if !validFlowPaths(s, success, failure) {
+			return
+		}
+		s.reauthSuccess, s.reauthFailure = success, failure
+	}
+}
+
+// validFlowPaths checks the paths of a per-flow option: each is empty (use
+// the general one) or a safe local path.
+func validFlowPaths(s *settings, paths ...string) bool {
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if _, ok := session.SafeRedirect(p); !ok {
+			s.optionErrors = append(s.optionErrors, fmt.Errorf("%w: SSO path %q", ErrInvalidOption, p))
+			return false
+		}
+	}
+	return true
+}
+
+// WithSSOFlowParam adds sso_flow=login|link|reauth to every SSO failure
+// redirect, next to sso_error, so one failure path can tell the flows apart.
+// Default: off, the redirect carries sso_error only.
+func WithSSOFlowParam(on bool) Option { return func(s *settings) { s.ssoFlowParam = on } }
+
 // WithSSOStartLimit sets how fast one network may begin SSO flows: rate
 // starts per second on average, with bursts of up to burst. Each start stores
 // a flow record (see oidc's store limits), so this also bounds how much one
 // client can add to the flow store; a start over the limit is redirected to
-// the failure path with sso_error=rate_limited and a Retry-After header.
+// the failure path with sso_error=rate_limited and a Retry-After header. A
+// link start (POST /sso/{provider}/link) is a JSON endpoint and answers 429
+// problem+json with Retry-After instead.
 // Default: one start every 2 seconds, bursts of 10. Non-positive values are
 // refused.
 func WithSSOStartLimit(rate float64, burst int) Option {

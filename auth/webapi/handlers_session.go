@@ -128,6 +128,14 @@ type Me struct {
 	Identities int `json:"identities"`
 }
 
+// providerLabel is the button text of p: its label, else its ID.
+func (a *API) providerLabel(p *provider) string {
+	if p.label == "" {
+		return p.ID
+	}
+	return p.label
+}
+
 func (a *API) providerInfos() []ProviderInfo {
 	out := make([]ProviderInfo, 0, len(a.set.providers))
 	for i := range a.set.providers {
@@ -470,15 +478,22 @@ func (a *API) checkPassword(r *http.Request, u User, pw string) error {
 
 // SessionInfo describes one of the user's sessions.
 type SessionInfo struct {
-	ID         string    `json:"id"`
-	Current    bool      `json:"current"`
-	Method     string    `json:"method"`
-	Provider   string    `json:"provider,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	LastSeenAt time.Time `json:"last_seen_at"`
-	ExpiresAt  time.Time `json:"expires_at"`
-	IP         string    `json:"ip,omitempty"`
-	UserAgent  string    `json:"user_agent,omitempty"`
+	ID      string `json:"id"`
+	Current bool   `json:"current"`
+	Method  string `json:"method"`
+	// Provider is the ID of the SSO provider that signed the user in, as in
+	// GET /me. Sessions created before this API stored the provider ID hold
+	// the issuer URL: it is mapped to the configured provider with that issuer,
+	// and kept as stored when none matches.
+	Provider string `json:"provider,omitempty"`
+	// ProviderLabel is that provider's button text; empty when the provider
+	// is not configured any more.
+	ProviderLabel string    `json:"provider_label,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	LastSeenAt    time.Time `json:"last_seen_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	IP            string    `json:"ip,omitempty"`
+	UserAgent     string    `json:"user_agent,omitempty"`
 }
 
 func (a *API) listSessions(w http.ResponseWriter, r *http.Request, id *identity) error {
@@ -489,12 +504,35 @@ func (a *API) listSessions(w http.ResponseWriter, r *http.Request, id *identity)
 	out := make([]SessionInfo, 0, len(list))
 	for i := range list {
 		s := &list[i]
-		out = append(out, SessionInfo{
+		info := SessionInfo{
 			ID: s.ID, Current: s.ID == id.sess.ID, Method: s.Method, Provider: s.Provider,
 			CreatedAt: s.CreatedAt, LastSeenAt: s.LastSeenAt, ExpiresAt: s.ExpiresAt, IP: s.IP, UserAgent: s.UserAgent,
-		})
+		}
+		if s.Method == "oidc" {
+			if p := a.sessionProvider(s.Provider); p != nil {
+				info.Provider, info.ProviderLabel = p.ID, a.providerLabel(p)
+			}
+		}
+		out = append(out, info)
 	}
 	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// sessionProvider finds the configured provider a session's Provider value
+// names: its ID, or for sessions of earlier versions its issuer URL.
+func (a *API) sessionProvider(v string) *provider {
+	if v == "" {
+		return nil
+	}
+	if p, ok := a.findProvider(v); ok {
+		return p
+	}
+	for i := range a.set.providers {
+		if a.set.providers[i].Issuer == v {
+			return &a.set.providers[i]
+		}
+	}
 	return nil
 }
 
