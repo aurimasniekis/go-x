@@ -30,6 +30,9 @@ func (m *Manager) RefuseReadOnlyDirRename() {
 	}
 }
 
+// SetRenameDir replaces the rename of version directories.
+func (m *Manager) SetRenameDir(fn func(oldpath, newpath string) error) { m.renameDir = fn }
+
 // CheckRedirect exposes the manager's redirect policy for base.
 func CheckRedirect(base string) func(string, int) error {
 	u, _ := url.Parse(base)

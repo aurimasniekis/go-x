@@ -311,3 +311,34 @@ func TestInstallAndRemoveWhereReadOnlyDirRenameIsRefused(t *testing.T) {
 		t.Fatalf("2.1.1 still there: %v", err)
 	}
 }
+
+func TestEnsureFailedRenameLeavesNothing(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.m.SetRenameDir(func(string, string) error { return os.ErrPermission })
+	e.add("2.1.1")
+	if _, err := e.m.Ensure(ctxT(t), "2.1.1"); err == nil {
+		t.Fatal("Ensure succeeded though the rename failed")
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, "2.1.1")); !os.IsNotExist(err) {
+		t.Fatalf("version directory exists: %v", err)
+	}
+}
+
+func TestEnsureFailedChmodRemovesVersion(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.m.SetRenameDir(func(oldpath, newpath string) error {
+		if err := os.Rename(oldpath, newpath); err != nil {
+			return err
+		}
+		return os.RemoveAll(newpath) // the chmod after the rename now fails
+	})
+	e.add("2.1.1")
+	if _, err := e.m.Ensure(ctxT(t), "2.1.1"); err == nil {
+		t.Fatal("Ensure succeeded though the chmod failed")
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, "2.1.1")); !os.IsNotExist(err) {
+		t.Fatalf("version directory exists: %v", err)
+	}
+}

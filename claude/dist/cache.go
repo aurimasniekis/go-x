@@ -146,9 +146,8 @@ func (m *Manager) remove(version string) error {
 	gone := filepath.Join(m.dir, version+".gc-"+randSuffix())
 	// A verified version directory is read-only (0500), and macOS refuses to rename a directory its owner cannot write.
 	if fi, err := os.Lstat(m.versionDir(version)); err == nil && fi.IsDir() {
-		if err := os.Chmod(m.versionDir(version), 0o700); err != nil && !os.IsNotExist(err) { //nolint:gosec // G302: our own directory, to rename and delete it
-			return fmt.Errorf("dist: chmod: %w", err)
-		}
+		// A failed chmod surfaces as the rename's error below.
+		_ = os.Chmod(m.versionDir(version), 0o700) //nolint:gosec // G302: our own directory, to rename and delete it
 	}
 	if err := m.rename(m.versionDir(version), gone); err != nil {
 		if os.IsNotExist(err) {
