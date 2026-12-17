@@ -2,6 +2,7 @@ package humakit_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -52,6 +53,26 @@ func ExampleIfMatch() {
 	// <nil>
 	// 412
 	// 428
+}
+
+// TagItems fills the embedded etag field of list items from their version, so
+// a client echoes it as If-Match without computing a tag itself.
+func ExampleTagItems() {
+	type note struct {
+		humakit.ETagField
+		ID      string `json:"id"`
+		Version int64  `json:"version"`
+	}
+	notes := humakit.TagItems(
+		[]note{{ID: "n1", Version: 3}},
+		func(n note) any { return n.Version },
+	)
+	b, _ := json.Marshal(notes[0])
+	fmt.Println(string(b))
+	fmt.Println(humakit.IfMatch(notes[0].ETag, humakit.ETag(int64(3))))
+	// Output:
+	// {"etag":"\"4e07408562bedb8b60ce05c1decfe3ad\"","id":"n1","version":3}
+	// <nil>
 }
 
 // Paginate trims one extra row into the next cursor; DecodeCursor reads it

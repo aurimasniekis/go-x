@@ -171,3 +171,31 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-RequireRules)
+
+## TagItems
+
+TagItems fills the embedded etag field of list items from their version, so a client echoes it as If-Match without computing a tag itself.
+
+```go
+type note struct {
+    humakit.ETagField
+    ID      string `json:"id"`
+    Version int64  `json:"version"`
+}
+notes := humakit.TagItems(
+    []note{{ID: "n1", Version: 3}},
+    func(n note) any { return n.Version },
+)
+b, _ := json.Marshal(notes[0])
+fmt.Println(string(b))
+fmt.Println(humakit.IfMatch(notes[0].ETag, humakit.ETag(int64(3))))
+```
+
+Output:
+
+```text
+{"etag":"\"4e07408562bedb8b60ce05c1decfe3ad\"","id":"n1","version":3}
+<nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-TagItems)

@@ -23,6 +23,33 @@ A missing header is 428 `precondition_required`; no matching tag is 412
 existing resource". Comparison is strong, so weak tags (`W/"..."`) never
 match.
 
+### Stable tag format
+
+The format of `ETag(v)` is stable API: a double quote, the lowercase hex of the
+first 16 bytes of the SHA-256 of `json.Marshal(v)`, and a double quote. For
+example `ETag(int64(3))` is `"4e07408562bedb8b60ce05c1decfe3ad"` (a test pins it).
+A client can recompute it, but should echo the tag the server sent instead.
+
+### ETags on list items
+
+Embed `humakit.ETagField` in the item type and fill it with `TagItems`, giving
+the value the single-item ETag is computed from (usually the version):
+
+```go
+type Note struct {
+    humakit.ETagField
+    ID      string `json:"id"`
+    Version int64  `json:"version"`
+}
+
+page := humakit.Paginate(rows, size, cursorOf)
+humakit.TagItems(page.Items, func(n Note) any { return n.Version })
+```
+
+Each item then carries `"etag"`, which the client sends back as `If-Match`; the
+handler checks it against `humakit.ETag(version)` as above. This keeps the hash
+on the server, so web clients need no copy of the algorithm.
+
 ## Cursors
 
 Embed `humakit.PageParams` (`cursor`, `limit`: default 50, maximum 200) in a

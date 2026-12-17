@@ -14,6 +14,36 @@ import (
 	"github.com/aurimasniekis/go-x/humakit"
 )
 
+// TestETagFormatStable pins the documented tag format: clients re-implement it.
+func TestETagFormatStable(t *testing.T) {
+	t.Parallel()
+	for v, want := range map[any]string{
+		int64(3): `"4e07408562bedb8b60ce05c1decfe3ad"`,
+		"abc":    `"6cc43f858fbb763301637b5af970e2a4"`,
+	} {
+		if got := humakit.ETag(v); got != want {
+			t.Errorf("ETag(%#v) = %s, want %s", v, got, want)
+		}
+	}
+}
+
+func TestTagItems(t *testing.T) {
+	t.Parallel()
+	type item struct {
+		humakit.ETagField
+		ID      string `json:"id"`
+		Version int64  `json:"version"`
+	}
+	items := []item{{ID: "a", Version: 3}, {ID: "b", Version: 4}}
+	got := humakit.TagItems(items, func(i item) any { return i.Version })
+	if got[0].ETag != humakit.ETag(int64(3)) || got[1].ETag != humakit.ETag(int64(4)) || items[0].ETag != got[0].ETag {
+		t.Errorf("tags = %q, %q", got[0].ETag, got[1].ETag)
+	}
+	if err := humakit.IfMatch(got[0].ETag, humakit.ETag(int64(3))); err != nil {
+		t.Errorf("echoed tag rejected: %v", err)
+	}
+}
+
 func TestETag(t *testing.T) {
 	t.Parallel()
 	a := humakit.ETag(map[string]int{"v": 1})
