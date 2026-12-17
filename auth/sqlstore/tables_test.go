@@ -8,6 +8,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/auth/session"
 	"github.com/aurimasniekis/go-x/auth/sqlstore"
+	"github.com/aurimasniekis/go-x/auth/token"
 	"github.com/aurimasniekis/go-x/ratelimit"
 	"github.com/aurimasniekis/go-x/sqlitedb"
 	"github.com/aurimasniekis/go-x/sqlitedb/sqlitetest"
@@ -79,6 +80,21 @@ func TestCustomTables(t *testing.T) {
 		t.Fatalf("default-named objects exist: %d, %v", n, err)
 	}
 	at := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	toks := sqlstore.Tokens[struct{}](db, opt)
+	rec := token.Record[struct{}]{ID: "tok_a", Name: "old", OwnerID: "o", CreatedAt: at}
+	if err := toks.Insert(ctx, rec, []byte("digest-a")); err != nil {
+		t.Fatal(err)
+	}
+	exp := at.Add(time.Hour)
+	if err := toks.Update(ctx, "tok_a", func(r *token.Record[struct{}]) error {
+		r.Name, r.ExpiresAt, r.OwnerID = "new", exp, "changed"
+		return nil
+	}); err != nil {
+		t.Fatalf("Update in custom table: %v", err)
+	}
+	if got, err := toks.Get(ctx, "tok_a"); err != nil || got.Name != "new" || !got.ExpiresAt.Equal(exp) || got.OwnerID != "o" {
+		t.Errorf("after Update = %+v, %v", got, err)
+	}
 	m, err := session.NewManager(sqlstore.Sessions(db, opt))
 	if err != nil {
 		t.Fatal(err)

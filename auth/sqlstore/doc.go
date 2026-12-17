@@ -9,7 +9,7 @@
 //
 //   - [Sessions] is a [session.Store], [session.ScopeStore] and
 //     [session.TxStore] (suite: sessiontest);
-//   - [Tokens] is a [token.Store] and [token.TxStore] for any scope type
+//   - [Tokens] is a [token.Store], [token.TxStore] and [token.TxUpdater] for any scope type
 //     that encoding/json round-trips (suite: tokentest);
 //   - [OIDCStates] is an [oidc.StateStore] with single-use [OIDCStateStore.Take]
 //     (suite: oidctest);

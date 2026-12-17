@@ -2,8 +2,8 @@ github.com/aurimasniekis/go-x/auth/oidc v0.2.0 h1:SPlitzUuvp4JvaSkW17zJ+gL4oP+nM
 github.com/aurimasniekis/go-x/auth/oidc v0.2.0/go.mod h1:T2esn1RU7jCL6UD34HuxnvqXX43WKHqawFdtZTTxCj0=
 github.com/aurimasniekis/go-x/auth/session v0.3.0 h1:3zGVi0zfnzp7jOskYiTEENL+huddOgz3miY02Ywjyt8=
 github.com/aurimasniekis/go-x/auth/session v0.3.0/go.mod h1:UZqNFCYxceNqA0fjTfU4nH7BGhwaoOOnjKUmCmWUmNI=
-github.com/aurimasniekis/go-x/auth/token v0.3.0 h1:TepGOL9iNkXCiN0uQ4gJlt7m2g5XUTT+4fcNVmKAI/4=
-github.com/aurimasniekis/go-x/auth/token v0.3.0/go.mod h1:SSSus4b44UtNQRhB5YURu/7vu38PnDc9RTm8S+Z+/Sk=
+github.com/aurimasniekis/go-x/auth/token v0.5.0 h1:gdgF48gPhalifQ1mdlCTn1wUzGk5AZndkgedkNwSlD4=
+github.com/aurimasniekis/go-x/auth/token v0.5.0/go.mod h1:4UCKoezkUOmjd7E2BAn7p88db5+br/xCD1zxpRhuxNM=
 github.com/aurimasniekis/go-x/netpolicy v0.1.0 h1:6HerpqAUWxyLo2cWilJ4i93ynXvVn40tJg+aoik1kTc=
 github.com/aurimasniekis/go-x/netpolicy v0.1.0/go.mod h1:GqTbzpAyH9jo40/zq/zaNXsImupyd6PynxbPNhbqMW8=
 github.com/aurimasniekis/go-x/ratelimit v0.3.0 h1:fak/OCbh7EwCtMWRGPR0TqDlIo131fOOKsMDLZQVMsA=

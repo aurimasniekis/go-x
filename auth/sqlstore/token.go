@@ -29,7 +29,10 @@ type TokenStore[S any] struct {
 	t  Tables
 }
 
-var _ token.TxStore[struct{}] = TokenStore[struct{}]{}
+var (
+	_ token.TxStore[struct{}]   = TokenStore[struct{}]{}
+	_ token.TxUpdater[struct{}] = TokenStore[struct{}]{}
+)
 
 // Tokens returns the token store over db for scope type S, whose tables must exist (see [Install] and [Schema]). Pass the
 // same [WithTables] option to every call that touches the tables; an invalid
@@ -148,6 +151,31 @@ func (st TokenStore[S]) ByDigest(ctx context.Context, digest []byte) (token.Reco
 		return err
 	})
 	return r, err
+}
+
+// Update implements [token.Updater]: it reads the record, calls fn with a
+// copy and writes back only Name and ExpiresAt, all in one write
+// transaction on the database's single writer, so no other write falls
+// between the read and the write. fn must not call the store.
+func (st TokenStore[S]) Update(ctx context.Context, id string, fn func(*token.Record[S]) error) error {
+	return write(ctx, st.db, "token.update", func(q querier) error { return updateToken(ctx, q, st.t.APITokens, id, fn) })
+}
+
+// UpdateTx implements [token.TxUpdater] in the transaction q.
+func (st TokenStore[S]) UpdateTx(ctx context.Context, q token.Querier, id string, fn func(*token.Record[S]) error) error {
+	return wrap("token.update", updateToken(ctx, q, st.t.APITokens, id, fn))
+}
+
+func updateToken[S any](ctx context.Context, q querier, tbl string, id string, fn func(*token.Record[S]) error) error {
+	r, err := oneToken[S](ctx, q, tbl, "id = ?", id)
+	if err != nil {
+		return err
+	}
+	if err := fn(&r); err != nil {
+		return err
+	}
+	_, err = q.ExecContext(ctx, `UPDATE `+tbl+` SET name = ?, expires_at = ? WHERE id = ?`, r.Name, millis(r.ExpiresAt), id)
+	return err
 }
 
 // Touch implements [token.Store] as one conditional UPDATE, so concurrent
