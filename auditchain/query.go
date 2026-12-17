@@ -120,8 +120,17 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 	}
 	query += " LIMIT ?"
 	args = append(args, min(limit, s.maxQuery))
-	var out []Record
-	err := s.db.ReadTx(ctx, "auditchain.query", func(tx *sqlitedb.Tx) error {
+	out, _, err := s.scan(ctx, "auditchain.query", query, args)
+	return out, err
+}
+
+// scan runs a SELECT of [columns] and returns its records and raw rows.
+func (s *Store) scan(ctx context.Context, name, query string, args []any) ([]Record, []row, error) {
+	var (
+		out  []Record
+		raws []row
+	)
+	err := s.db.ReadTx(ctx, name, func(tx *sqlitedb.Tx) error {
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return fmt.Errorf("auditchain: query events: %w", err)
@@ -137,6 +146,7 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 				return err
 			}
 			out = append(out, rec)
+			raws = append(raws, r)
 		}
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("auditchain: query events: %w", err)
@@ -144,9 +154,9 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return out, nil
+	return out, raws, nil
 }
 
 func (s *Store) record(r *row) (Record, error) {
