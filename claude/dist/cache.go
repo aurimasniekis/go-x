@@ -144,13 +144,26 @@ func (m *Manager) removeLocked(ctx context.Context, version string) error {
 func (m *Manager) remove(version string) error {
 	m.forgetHashed(version)
 	gone := filepath.Join(m.dir, version+".gc-"+randSuffix())
-	if err := os.Rename(m.versionDir(version), gone); err != nil {
+	// A verified version directory is read-only (0500), and macOS refuses to rename a directory its owner cannot write.
+	if fi, err := os.Lstat(m.versionDir(version)); err == nil && fi.IsDir() {
+		// A failed chmod surfaces as the rename's error below.
+		_ = os.Chmod(m.versionDir(version), 0o700) //nolint:gosec // G302: our own directory, to rename and delete it
+	}
+	if err := m.rename(m.versionDir(version), gone); err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return fmt.Errorf("dist: rename: %w", err)
 	}
 	return removeTree(gone)
+}
+
+// rename moves a version directory: os.Rename unless a test replaced it.
+func (m *Manager) rename(oldpath, newpath string) error {
+	if m.renameDir != nil {
+		return m.renameDir(oldpath, newpath)
+	}
+	return os.Rename(oldpath, newpath) //nolint:wrapcheck // the callers add the context
 }
 
 // removeTree deletes path. A real directory is made writable first: verified version directories are read-only

@@ -208,13 +208,17 @@ func (m *Manager) install(ctx context.Context, version string) (Installed, error
 	if err := syncDir(tmp); err != nil {
 		return Installed{}, err
 	}
+	// Rename first and make the directory read-only after: macOS refuses to rename a directory its owner cannot write.
+	// The directory is complete and verified before it appears under its version name either way.
+	if err := m.rename(tmp, m.versionDir(version)); err != nil {
+		return Installed{}, fmt.Errorf("dist %s: install: %w", version, err)
+	}
 	// Read-only from here on: this guards against accidental changes only, since runs share the node's uid (whoever
 	// can write as that user can chmod it back).
-	if err := os.Chmod(tmp, 0o500); err != nil { //nolint:gosec // G302: a directory needs x to be read
-		return Installed{}, fmt.Errorf("dist: chmod: %w", err)
-	}
-	if err := os.Rename(tmp, m.versionDir(version)); err != nil {
-		return Installed{}, fmt.Errorf("dist %s: install: %w", version, err)
+	if err := os.Chmod(m.versionDir(version), 0o500); err != nil { //nolint:gosec // G302: a directory needs x to be read
+		// Don't leave a version that is installed but not read-only: take it out again (the caller holds its lock).
+		_ = m.remove(version)
+		return Installed{}, fmt.Errorf("dist %s: chmod: %w", version, err)
 	}
 	if err := syncDir(m.dir); err != nil {
 		return Installed{}, err

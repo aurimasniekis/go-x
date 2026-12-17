@@ -288,3 +288,57 @@ func TestCloseIsIdempotentAndStopsInstalls(t *testing.T) {
 		t.Fatalf("cached version after Close: %v", err)
 	}
 }
+
+// TestInstallAndRemoveWhereReadOnlyDirRenameIsRefused covers macOS, where renaming a directory its owner cannot write
+// fails: install must rename before making the directory read-only, and removal must make it writable before renaming.
+func TestInstallAndRemoveWhereReadOnlyDirRenameIsRefused(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, dist.WithKeep(1))
+	e.m.RefuseReadOnlyDirRename()
+	e.install(t, "2.1.1", "2.1.2")
+	fi, err := os.Stat(filepath.Join(e.dir, "2.1.2"))
+	if err != nil || fi.Mode().Perm() != 0o500 {
+		t.Fatalf("installed directory = %v, %v; want mode 0500", fi, err)
+	}
+	removed, err := e.m.GC(ctxT(t), nil, nil)
+	if err != nil {
+		t.Fatalf("GC: %v", err)
+	}
+	if len(removed) != 1 || removed[0] != "2.1.1" {
+		t.Fatalf("GC removed %v, want [2.1.1]", removed)
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, "2.1.1")); !os.IsNotExist(err) {
+		t.Fatalf("2.1.1 still there: %v", err)
+	}
+}
+
+func TestEnsureFailedRenameLeavesNothing(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.m.SetRenameDir(func(string, string) error { return os.ErrPermission })
+	e.add("2.1.1")
+	if _, err := e.m.Ensure(ctxT(t), "2.1.1"); err == nil {
+		t.Fatal("Ensure succeeded though the rename failed")
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, "2.1.1")); !os.IsNotExist(err) {
+		t.Fatalf("version directory exists: %v", err)
+	}
+}
+
+func TestEnsureFailedChmodRemovesVersion(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.m.SetRenameDir(func(oldpath, newpath string) error {
+		if err := os.Rename(oldpath, newpath); err != nil {
+			return err
+		}
+		return os.RemoveAll(newpath) // the chmod after the rename now fails
+	})
+	e.add("2.1.1")
+	if _, err := e.m.Ensure(ctxT(t), "2.1.1"); err == nil {
+		t.Fatal("Ensure succeeded though the chmod failed")
+	}
+	if _, err := os.Stat(filepath.Join(e.dir, "2.1.1")); !os.IsNotExist(err) {
+		t.Fatalf("version directory exists: %v", err)
+	}
+}
