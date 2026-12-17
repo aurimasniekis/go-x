@@ -49,6 +49,7 @@ Import the ones you need and pin each independently.
 | [httpmw](httpmw/_index.md) | foundation | Standard HTTP middleware: request IDs, client IP behind trusted proxies, panic recovery, security headers with CSP nonces, body limits and access logs. |
 | [httpserver](httpserver/_index.md) | foundation | Hardened http.Server defaults (every timeout, a header size cap) and a group that runs several servers with graceful shutdown. |
 | [humakit](humakit/_index.md) | feature | Helpers for huma v2 APIs: apperr problems, If-Match and ETag, opaque cursors, Idempotency-Key replay, schema names and per-operation rules. |
+| [ical](ical/_index.md) | feature | Calendar event times, RRULE expansion across DST, this-and-future splits and VTIMEZONE generation for iCalendar (RFC 5545). |
 | [jobs](jobs/_index.md) | feature | Durable SQL job queue with leases, deduplication, retries with backoff and panic recovery, plus a panic-safe Periodic loop. |
 | [keyring](keyring/_index.md) | foundation | Versioned AES-256-GCM sealing and HMAC keys separated by purpose: data keys wrapped by a key-encryption key, rotation, retirement and resealing over a pluggable key store. |
 | [llm/anthropic](llm/anthropic/_index.md) | foundation | Anthropic Messages API adapter for llm/core: generate and stream replies, tools, thinking, prompt caching, model listing and classified errors, over raw HTTP. |

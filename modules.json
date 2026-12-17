@@ -219,6 +219,11 @@
       "description": "Helpers for huma v2 APIs: apperr problems, If-Match and ETag, opaque cursors, Idempotency-Key replay, schema names and per-operation rules."
     },
     {
+      "name": "ical",
+      "tier": "feature",
+      "description": "Calendar event times, RRULE expansion across DST, this-and-future splits and VTIMEZONE generation for iCalendar (RFC 5545)."
+    },
+    {
       "name": "jobs",
       "tier": "feature",
       "description": "Durable SQL job queue with leases, deduplication, retries with backoff and panic recovery, plus a panic-safe Periodic loop.",

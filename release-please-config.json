@@ -181,6 +181,9 @@
     "humakit": {
       "component": "humakit"
     },
+    "ical": {
+      "component": "ical"
+    },
     "jobs": {
       "component": "jobs"
     },
