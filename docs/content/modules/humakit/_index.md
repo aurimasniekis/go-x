@@ -41,6 +41,9 @@ huma.Register(api, op, func(ctx context.Context, in *UpdateInput) (*Output, erro
 })
 ```
 
+`ETag` has a stable, documented format, and `ETagField` with `TagItems` gives
+list items an `etag` field that clients echo as `If-Match`.
+
 A handler returns `humakit.Problem(err)`: an [apperr](https://github.com/aurimasniekis/go-x/blob/main/humakit/../apperr) error keeps
 its code, message and fields, any other error becomes an opaque 500.
 `reauth_required` and `mfa_required` are 401, a stale If-Match is 412.
