@@ -3,6 +3,7 @@ package spa_test
 import (
 	"errors"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -127,6 +128,29 @@ func TestRouting(t *testing.T) {
 	}
 }
 
+// TestWebManifestType checks that a manifest is served as application/manifest+json
+// even when the system MIME table maps the extension to something else. It is
+// not parallel: it changes the process-wide MIME table and restores it.
+func TestWebManifestType(t *testing.T) { //nolint:paralleltest // changes the process-wide MIME table and restores it
+	const want = "application/manifest+json"
+	if err := mime.AddExtensionType(".webmanifest", "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := mime.AddExtensionType(".webmanifest", want); err != nil {
+			t.Error(err)
+		}
+	})
+	h := newHandler(t, testTree())
+	rec := do(t, h, "GET", "/manifest.webmanifest")
+	if rec.Code != 200 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Type"); got != want {
+		t.Errorf("Content-Type = %q, want %q", got, want)
+	}
+}
+
 func TestHeaders(t *testing.T) {
 	t.Parallel()
 	h := newHandler(t, testTree(), spa.WithRevalidate("/sw.js", "manifest.webmanifest"))
@@ -141,7 +165,7 @@ func TestHeaders(t *testing.T) {
 		{"/assets/app-1a2b.css", "public, max-age=31536000, immutable", "text/css"},
 		{"/assets/sw.js", "public, max-age=31536000, immutable", "text/javascript"},
 		{"/sw.js", "no-cache", "text/javascript"},
-		{"/manifest.webmanifest", "no-cache", ""},
+		{"/manifest.webmanifest", "no-cache", "application/manifest+json"},
 		{"/favicon.svg", "public, max-age=3600", "image/svg+xml"},
 		{"/robots.txt", "public, max-age=3600", "text/plain"},
 		{"/noext", "public, max-age=3600", "text/plain"},

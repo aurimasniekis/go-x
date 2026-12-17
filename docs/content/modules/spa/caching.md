@@ -46,6 +46,9 @@ version on every load:
 spa.WithRevalidate("sw.js", "manifest.webmanifest")
 ```
 
+A `.webmanifest` file is served as `application/manifest+json` whatever the
+system MIME table says, because browsers need that type to install a PWA.
+
 `WithRevalidate` wins over the immutable prefixes, so it also works for a
 stable name inside `assets/`.
 

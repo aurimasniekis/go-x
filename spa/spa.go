@@ -144,10 +144,7 @@ func New(files fs.FS, opts ...Option) (*Handler, error) {
 }
 
 func (h *Handler) newFile(name string, data []byte) file {
-	f := file{data: data, ctype: mime.TypeByExtension(path.Ext(name)), cache: cacheDefault}
-	if f.ctype == "" {
-		f.ctype = http.DetectContentType(data)
-	}
+	f := file{data: data, ctype: contentType(name, data), cache: cacheDefault}
 	switch {
 	case h.cfg.revalidate[name]:
 		f.cache = cacheRevalid
@@ -158,6 +155,21 @@ func (h *Handler) newFile(name string, data []byte) file {
 		f.etag = etagOf(data)
 	}
 	return f
+}
+
+// contentType returns the Content-Type of the file name. A web app manifest
+// is always application/manifest+json, whatever the system MIME table says,
+// because browsers need that type to install a PWA. Other files take the type
+// of their extension, or else one sniffed from the data.
+func contentType(name string, data []byte) string {
+	ext := path.Ext(name)
+	if strings.EqualFold(ext, ".webmanifest") {
+		return "application/manifest+json"
+	}
+	if ct := mime.TypeByExtension(ext); ct != "" {
+		return ct
+	}
+	return http.DetectContentType(data)
 }
 
 func etagOf(data []byte) string {
