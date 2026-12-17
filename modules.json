@@ -376,6 +376,15 @@
       "description": "Provider-neutral streaming speech recognition and synthesis: stream interfaces, resilient fallback, takes, pacing, text helpers and test fakes."
     },
     {
+      "name": "sqlidempotency",
+      "tier": "feature",
+      "description": "SQLite store for humakit's Idempotency-Key replay: records survive restarts, with expiry and purge, through sqlitedb.",
+      "allow": [
+        "humakit",
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "sqlitedb",
       "tier": "feature",
       "description": "Open SQLite the same way everywhere: WAL, pragmas, a single writer and a read-only pool, busy-retrying transactions, snapshots and a test helper."
