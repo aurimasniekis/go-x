@@ -100,6 +100,20 @@ func ExampleAPI_Bearer() {
 	// 401 application/problem+json
 }
 
+// A signed-in user whose link or reauthentication fails should not land on
+// the sign-in page: give those flows paths of their own, and optionally
+// sso_flow in the redirect.
+func ExampleWithSSOLinkPaths() {
+	opts := []webapi.Option{
+		webapi.WithSSOPaths("/", "/login"),
+		webapi.WithSSOLinkPaths("/settings/security", "/settings/security"),
+		webapi.WithSSOReauthPaths("", "/settings/security"),
+		webapi.WithSSOFlowParam(true),
+	}
+	fmt.Println(len(opts))
+	// Output: 4
+}
+
 // Status maps the codes this package adds to apperr's. Use it when you
 // bring your own apperr.ProblemWriter.
 func ExampleStatus() {

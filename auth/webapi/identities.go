@@ -52,10 +52,7 @@ func (a *API) identityInfo(i Identity) IdentityInfo {
 		p := &a.set.providers[k]
 		if p.ID == i.ProviderID || (i.ProviderID == "" && p.Issuer == i.Issuer) {
 			info.Provider = p.ID
-			info.Label = p.label
-			if info.Label == "" {
-				info.Label = p.ID
-			}
+			info.Label = a.providerLabel(p)
 			break
 		}
 	}
@@ -139,7 +136,7 @@ func (a *API) endIssuerSessions(r *http.Request, id *identity, issuer string) (i
 	var n int
 	for i := range list {
 		s := &list[i]
-		if s.ID == id.sess.ID || s.Method != "oidc" || s.Provider != issuer {
+		if s.ID == id.sess.ID || s.Method != "oidc" || !a.sessionFromIssuer(s.Provider, issuer) {
 			continue
 		}
 		switch err := a.cfg.Sessions.RevokeID(r.Context(), id.user.ID, s.ID, "identity_unlinked"); {
@@ -151,6 +148,16 @@ func (a *API) endIssuerSessions(r *http.Request, id *identity, issuer string) (i
 		}
 	}
 	return n, nil
+}
+
+// sessionFromIssuer reports whether a session's Provider value (a provider
+// ID, or the issuer URL in sessions of earlier versions) stands for issuer.
+func (a *API) sessionFromIssuer(v, issuer string) bool {
+	if v == issuer {
+		return true
+	}
+	p, ok := a.findProvider(v)
+	return ok && p.Issuer == issuer
 }
 
 func (a *API) lastSignIn(r *http.Request, id *identity, t audit.Target) error {
@@ -166,7 +173,7 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 	id := identityFrom(r.Context())
 	if !ok || id == nil || id.p.Limited || id.p.FromToken() || res.SessionID != id.sess.ID || res.UserID != id.user.ID || !res.Reauth {
 		a.audit(r, nil, "identity.link", audit.OutcomeFailure, "session_mismatch", audit.Target{}, nil)
-		a.ssoFailed(w, r, "failed")
+		a.ssoFailed(w, r, flowLink, "failed")
 		return nil
 	}
 	t := audit.Target{Kind: "identity", ID: a.identityID(res.Claims.Issuer, res.Claims.Subject)}
@@ -174,7 +181,7 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 	switch {
 	case errors.Is(err, ErrIdentityLinked):
 		a.audit(r, &id.user, "identity.link", audit.OutcomeDenied, "linked_elsewhere", t, map[string]any{"provider": res.ProviderID})
-		a.ssoFailed(w, r, "linked_elsewhere")
+		a.ssoFailed(w, r, flowLink, "linked_elsewhere")
 		return nil
 	case err != nil:
 		return a.internal("link identity", err)

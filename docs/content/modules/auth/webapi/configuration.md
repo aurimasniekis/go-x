@@ -40,6 +40,8 @@ summary: Every Config field and option, its default, and what to set in producti
 | `WithOIDC` | no SSO |
 | `WithJIT` | off: an SSO identity with no linked user is refused |
 | `WithSSOPaths` | success `/`, failure `/login` |
+| `WithSSOLinkPaths`, `WithSSOReauthPaths` | the paths of `WithSSOPaths` |
+| `WithSSOFlowParam` | off: no `sso_flow` in failure redirects |
 | `WithSSOStartLimit` | 1 start per 2 s per network, burst 10 |
 | `WithSSOSecondFactor` | off: SSO skips the local TOTP |
 | `WithTokenTTL` | 30 days default, 365 days longest |
@@ -57,6 +59,18 @@ for: the local TOTP applies to password sign-ins only, unless you set
 step-up work without a password, the SPA sends them to
 `/sso/<id>/start?reauth=1`.
 
+## Paths of the SSO flows
+
+`WithSSOPaths` sets where every flow lands. A signed-in user whose link or
+reauthentication fails should not land on the sign-in page, so give those
+flows paths of their own with `WithSSOLinkPaths` and `WithSSOReauthPaths`;
+an empty path keeps the general one. To keep one failure path, add
+`WithSSOFlowParam(true)`: failure redirects then carry
+`sso_flow=login|link|reauth` next to `sso_error`. A refused callback finds
+its flow through a short-lived marker cookie set at the start. The session of
+an SSO sign-in stores the provider ID (`provider`), and `GET /sessions` adds
+its label (`provider_label`).
+
 ## Linking SSO identities to existing accounts
 
 A user store that also implements `IdentityLinker` (`LinkIdentity`,
@@ -67,8 +81,8 @@ identities stay in the service's own tables. The start is a POST with the CSRF
 token that returns `{"url"}` for the SPA to navigate to, and it asks the
 provider to authenticate the user again. Check the store with
 `webapitest.RunIdentities`. The browser lands on `next` (a local path) or the
-success path of `WithSSOPaths`; a failure goes to the failure path with
-`sso_error=failed` or `sso_error=linked_elsewhere`. Unlinking is refused when it
+success path of `WithSSOLinkPaths` (`WithSSOPaths` without it); a failure goes to the failure path with
+`sso_error=failed` or `sso_error=linked_elsewhere`. `next` comes from the query or the optional JSON body `{"next": ...}` (the query wins). A start that fails (rate limited, provider unavailable) is a JSON answer, `429`/`503` problem+json, because the SPA calls it with `fetch`. Unlinking is refused when it
 would leave the account without a password or another identity. The API checks
 it for the early answer and the store enforces it atomically:
 `UnlinkIdentity` returns `ErrLastSignInMethod` when the user has no password
@@ -78,7 +92,7 @@ counting and deleting, or by running the transaction as `SERIALIZABLE` with a
 retry; a single conditional `DELETE` under `READ COMMITTED` is not enough
 (shown on PostgreSQL). `webapitest.RunIdentities` covers the race. After a
 successful unlink the API ends the user's other sessions that signed in
-through the same issuer (a session records the issuer, not the subject; the
+through the same issuer (a session records the provider, not the subject; the
 current session stays). Identity IDs in responses and audit
 targets are an HMAC under `Config.RecoveryKey`, so they do not reveal the
 subject.
