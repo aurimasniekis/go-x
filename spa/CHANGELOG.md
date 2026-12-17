@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/spa/v0.2.0...spa/v0.2.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **spa:** serve .webmanifest as application/manifest+json ([#432](https://github.com/aurimasniekis/go-x/issues/432)) ([97e8393](https://github.com/aurimasniekis/go-x/commit/97e83934c34985cfef308b78321eec2f0cef39eb))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/spa/v0.1.1...spa/v0.2.0) (2026-12-14)
 
 

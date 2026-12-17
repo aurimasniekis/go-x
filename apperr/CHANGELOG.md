@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/apperr/v0.2.1...apperr/v0.3.0) (2026-12-17)
+
+
+### Features
+
+* **apperr:** add CodeTooLarge (413) ([#430](https://github.com/aurimasniekis/go-x/issues/430)) ([b54f024](https://github.com/aurimasniekis/go-x/commit/b54f02496a5bcc8284cebb330bf83dbf5cb30653))
+
 ## [0.2.1](https://github.com/aurimasniekis/go-x/compare/apperr/v0.2.0...apperr/v0.2.1) (2026-12-15)
 
 
