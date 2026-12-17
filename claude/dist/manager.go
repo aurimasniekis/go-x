@@ -186,6 +186,9 @@ type Manager struct {
 	// GC and removals there).
 	hashes    atomic.Int64
 	afterHold func(Resolution)
+	// renameDir, when set, replaces os.Rename for version directories (tests simulate platforms that refuse to rename
+	// a directory its owner cannot write).
+	renameDir func(oldpath, newpath string) error
 }
 
 // New validates the options, creates the cache directory dir and loads the memoised channel pointers.

@@ -3,6 +3,8 @@ package dist
 import (
 	"net/http"
 	"net/url"
+	"os"
+	"syscall"
 )
 
 // PlatformFor exposes the platform mapping with an alternative root for the musl check.
@@ -16,6 +18,17 @@ func (m *Manager) Wait() { m.wg.Wait() }
 
 // SetAfterHold installs a hook that runs right after Acquire took its hold.
 func (m *Manager) SetAfterHold(fn func(Resolution)) { m.afterHold = fn }
+
+// RefuseReadOnlyDirRename makes the manager refuse, like macOS, to rename a directory its owner cannot write.
+func (m *Manager) RefuseReadOnlyDirRename() {
+	m.renameDir = func(oldpath, newpath string) error {
+		fi, err := os.Lstat(oldpath)
+		if err == nil && fi.IsDir() && fi.Mode().Perm()&0o200 == 0 {
+			return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EACCES}
+		}
+		return os.Rename(oldpath, newpath)
+	}
+}
 
 // CheckRedirect exposes the manager's redirect policy for base.
 func CheckRedirect(base string) func(string, int) error {
