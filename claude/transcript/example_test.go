@@ -60,6 +60,22 @@ func ExampleSumUsage() {
 	// Output: input 14 output 31 cost 0.02
 }
 
+// A cost-state record carries Claude's own per-model totals. They are
+// reported apart from the tokens folded from the messages.
+func ExampleUsage_reported() {
+	data := `{"message":{"id":"m1","model":"model-a","usage":{"input_tokens":10,"output_tokens":5}}}
+{"type":"cost-state","totalCostUSD":0.5,"modelUsage":{"model-a":{"inputTokens":12,"outputTokens":6,"thinkingTokens":2,"costUSD":0.5}},"hasUnknownModelCost":false}
+`
+	usage, err := transcript.SumUsage(transcript.NewScanner(strings.NewReader(data), 0).All())
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	r := usage.Reported["model-a"]
+	fmt.Println("folded input", usage.Models["model-a"].Input, "reported input", r.Tokens.Input, "thinking", r.Thinking, "cost", r.CostUSD)
+	// Output: folded input 10 reported input 12 thinking 2 cost 0.5
+}
+
 // A LimitTracker turns records into the limit currently in effect.
 // State and Restore carry it across a restart, next to the scanner offset.
 func ExampleLimitTracker() {

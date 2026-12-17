@@ -18,6 +18,11 @@ type Usage struct {
 	// UnknownModelCost is true when a record said Claude could not price
 	// one of the models, so CostUSD is a lower bound.
 	UnknownModelCost bool
+	// Reported is the per-model totals of the last cost-state record seen,
+	// or nil when there was none. It is kept apart from Models: Claude
+	// writes it late and it can count requests that have no assistant
+	// record, so the two need not agree.
+	Reported map[string]ModelUsage
 }
 
 // Total returns the token counts of all models added together.
@@ -46,6 +51,7 @@ type UsageCounter struct {
 	anon  map[string]TokenCounts
 	cost  *float64
 	unk   bool
+	rep   map[string]ModelUsage
 }
 
 type usageSlot struct {
@@ -60,6 +66,9 @@ func (c *UsageCounter) Feed(r Record) {
 		c.cost = &v
 	}
 	c.unk = c.unk || r.UnknownModelCost
+	if len(r.ModelUsage) > 0 {
+		c.rep = maps.Clone(r.ModelUsage)
+	}
 	m := r.Message
 	if m == nil || m.Usage == nil || m.Usage.Total() == 0 {
 		return
@@ -95,7 +104,7 @@ func (c *UsageCounter) Scan(recs iter.Seq2[Record, error]) error {
 // Usage returns the usage of all records fed so far. It does not reset
 // the counter, and the returned value shares nothing with it.
 func (c *UsageCounter) Usage() Usage {
-	u := Usage{Models: map[string]TokenCounts{}, UnknownModelCost: c.unk}
+	u := Usage{Models: map[string]TokenCounts{}, UnknownModelCost: c.unk, Reported: maps.Clone(c.rep)}
 	if c.cost != nil {
 		v := *c.cost
 		u.CostUSD = &v
@@ -136,6 +145,8 @@ type UsageState struct {
 	CostUSD *float64 `json:"costUSD,omitempty"`
 	// UnknownModelCost is true once a record reported an unpriced model.
 	UnknownModelCost bool `json:"unknownModelCost,omitempty"`
+	// Reported is the per-model totals of the last cost-state record seen.
+	Reported map[string]ModelUsage `json:"reported,omitempty"`
 }
 
 // UsageMessage is the last usage seen for one message ID.
@@ -148,7 +159,7 @@ type UsageMessage struct {
 // State returns the state of the counter. It shares nothing with the
 // counter.
 func (c *UsageCounter) State() UsageState {
-	s := UsageState{UnknownModelCost: c.unk, CostUSD: cloneFloat(c.cost)}
+	s := UsageState{UnknownModelCost: c.unk, CostUSD: cloneFloat(c.cost), Reported: maps.Clone(c.rep)}
 	for _, id := range c.order {
 		slot := c.byID[id]
 		s.Messages = append(s.Messages, UsageMessage{ID: id, Model: slot.model, Counts: slot.c})
@@ -165,6 +176,9 @@ func (c *UsageCounter) State() UsageState {
 // entry.
 func (c *UsageCounter) Restore(s UsageState) {
 	*c = UsageCounter{cost: cloneFloat(s.CostUSD), unk: s.UnknownModelCost}
+	if len(s.Reported) > 0 {
+		c.rep = maps.Clone(s.Reported)
+	}
 	for _, m := range s.Messages {
 		if c.byID == nil {
 			c.byID = map[string]usageSlot{}

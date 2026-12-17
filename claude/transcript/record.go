@@ -51,11 +51,16 @@ type Record struct {
 	// "auto-continuation" after a limit.
 	Origin *Origin
 	// CostUSD is Claude's own cumulative cost estimate when the record
-	// carries one, and UnknownModelCost whether it could not price a model.
-	// Unverified: the field names totalCostUSD and unknownModelCost are
-	// guesses, and totalCostUSD is assumed to be a running total.
+	// carries one (totalCostUSD, assumed to be a running total), and
+	// UnknownModelCost whether it could not price a model. The latter reads
+	// hasUnknownModelCost, as written by Claude Code 2.1.351, and the older
+	// name unknownModelCost.
 	CostUSD          *float64
 	UnknownModelCost bool
+	// ModelUsage is the per-model totals of a "cost-state" record, keyed by
+	// model name. It is nil on every other record and on a cost-state
+	// record with no models.
+	ModelUsage map[string]ModelUsage
 
 	// Offset is the byte offset of the start of the line in the
 	// transcript, and Size its length including the newline. The next
@@ -102,6 +107,18 @@ func (c TokenCounts) Add(o TokenCounts) TokenCounts {
 		CacheCreation: c.CacheCreation + o.CacheCreation,
 		CacheRead:     c.CacheRead + o.CacheRead,
 	}
+}
+
+// ModelUsage is one model's totals in a "cost-state" record. Claude Code
+// writes them late and they can include requests that have no assistant
+// record, so they can differ from the tokens folded from messages.
+type ModelUsage struct {
+	// Tokens holds the input, output and cache token totals.
+	Tokens TokenCounts `json:"tokens"`
+	// Thinking is the thinking token total (thinkingTokens).
+	Thinking int64 `json:"thinking"`
+	// CostUSD is the model's cost in US dollars (costUSD).
+	CostUSD float64 `json:"costUSD"`
 }
 
 // Origin says where a record came from.
@@ -166,6 +183,17 @@ type wireRecord struct {
 	Origin            json.RawMessage `json:"origin"`
 	TotalCostUSD      json.RawMessage `json:"totalCostUSD"`
 	UnknownModelCost  lenBool         `json:"unknownModelCost"`
+	HasUnknownCost    lenBool         `json:"hasUnknownModelCost"`
+	ModelUsage        json.RawMessage `json:"modelUsage"`
+}
+
+type wireModelUsage struct {
+	Input         lenInt   `json:"inputTokens"`
+	Output        lenInt   `json:"outputTokens"`
+	Thinking      lenInt   `json:"thinkingTokens"`
+	CacheCreation lenInt   `json:"cacheCreationInputTokens"`
+	CacheRead     lenInt   `json:"cacheReadInputTokens"`
+	CostUSD       lenFloat `json:"costUSD"`
 }
 
 type wireMessage struct {
@@ -191,10 +219,21 @@ type wireOrigin struct {
 // Lenient scalar types: a value of another JSON type decodes as zero and
 // is not an error.
 type (
-	lenStr  string
-	lenBool bool
-	lenInt  int64
+	lenStr   string
+	lenBool  bool
+	lenInt   int64
+	lenFloat float64
 )
+
+// UnmarshalJSON accepts any non-negative finite JSON number and ignores
+// any other type.
+func (v *lenFloat) UnmarshalJSON(b []byte) error {
+	var f float64
+	if json.Unmarshal(b, &f) == nil && f >= 0 {
+		*v = lenFloat(f)
+	}
+	return nil
+}
 
 // UnmarshalJSON reads a string and ignores any other type.
 func (v *lenStr) UnmarshalJSON(b []byte) error {
@@ -247,7 +286,8 @@ func decode(line []byte) (Record, error) {
 		RateLimitType:     string(w.RateLimitType),
 		ResetsAt:          parseReset(w.ResetsAt),
 		UsageLimitNote:    string(w.UsageLimitNote),
-		UnknownModelCost:  bool(w.UnknownModelCost),
+		UnknownModelCost:  bool(w.UnknownModelCost || w.HasUnknownCost),
+		ModelUsage:        decodeModelUsage(w.ModelUsage),
 		Raw:               json.RawMessage(line),
 	}
 	var cost float64
@@ -279,6 +319,35 @@ func decode(line []byte) (Record, error) {
 		}
 	}
 	return r, nil
+}
+
+// decodeModelUsage reads the modelUsage object of a cost-state record. An
+// entry that is not an object, and fields of an unexpected type, read as
+// zero. It returns nil for anything but a non-empty object.
+func decodeModelUsage(raw json.RawMessage) map[string]ModelUsage {
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]ModelUsage, len(m))
+	for name, v := range m {
+		var w wireModelUsage
+		if len(v) > 0 && v[0] == '{' {
+			_ = json.Unmarshal(v, &w)
+		}
+		out[name] = ModelUsage{
+			Tokens: TokenCounts{
+				Input: int64(w.Input), Output: int64(w.Output),
+				CacheCreation: int64(w.CacheCreation), CacheRead: int64(w.CacheRead),
+			},
+			Thinking: int64(w.Thinking),
+			CostUSD:  float64(w.CostUSD),
+		}
+	}
+	return out
 }
 
 // parseReset reads a reset time written as Unix seconds, Unix
