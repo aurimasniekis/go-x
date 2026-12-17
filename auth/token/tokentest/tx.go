@@ -56,8 +56,9 @@ var _ token.Querier = (*FakeQuerier)(nil)
 
 // RunTx checks the transactional path of the store returned by newStore,
 // in subtests: the [token.TxStore] methods (skipped when the store does
-// not implement it), and the manager's IssueTx, IssuePurposeTx,
-// FindPurposeTx and RevokeTx on top of it, plus that a store without
+// not implement it), the [token.TxUpdater] method UpdateTx (skipped
+// likewise), and the manager's IssueTx, IssuePurposeTx, FindPurposeTx,
+// RevokeTx, RenameTx and SetExpiryTx on top of them, plus that a store without
 // [token.TxStore] gets [token.ErrTxUnsupported]. newQuerier returns the
 // querier to pass; nil means a [FakeQuerier]. An SQL store passes its
 // transaction here and proves rollback in its own tests. newStore and
@@ -76,6 +77,8 @@ func RunTx[S any](t *testing.T, newStore func(t *testing.T) token.Store[S], newQ
 		{"StoreTx", s.storeTx},
 		{"ManagerIssueRevokeTx", s.managerTx},
 		{"ManagerPurposeTx", s.managerPurposeTx},
+		{"UpdateStoreTx", s.updateStoreTx},
+		{"ManagerUpdateTx", s.managerUpdateTx},
 		{"Unsupported", s.unsupported},
 	}
 	for _, c := range checks {
@@ -133,6 +136,56 @@ func (s suite[S]) storeTx(t *testing.T, q token.Querier) {
 		}
 	}
 	wantErr(t, "RevokeTx(unknown)", ts.RevokeTx(ctx, q, "nope", at), token.ErrNotFound)
+}
+
+func (s suite[S]) updateStoreTx(t *testing.T, q token.Querier) {
+	t.Helper()
+	st := s.newStore(t)
+	tu, ok := st.(token.TxUpdater[S])
+	if !ok {
+		t.Skip("store does not implement token.TxUpdater")
+	}
+	ctx := t.Context()
+	r := s.record(1, "o", "")
+	must(t, "Insert", st.Insert(ctx, r, digest(1)))
+	newExp := base.Add(48 * time.Hour)
+	must(t, "UpdateTx", tu.UpdateTx(ctx, q, r.ID, func(p *token.Record[S]) error {
+		p.Name, p.ExpiresAt = "renamed", newExp
+		return nil
+	}))
+	got, err := st.Get(ctx, r.ID)
+	must(t, "Get", err)
+	want := r
+	want.Name, want.ExpiresAt = "renamed", newExp
+	equal(t, "UpdateTx", got, want)
+	err = tu.UpdateTx(ctx, q, r.ID, func(*token.Record[S]) error { return errUpdate })
+	wantErr(t, "UpdateTx with a failing fn", err, errUpdate)
+	wantErr(t, "UpdateTx(unknown)", tu.UpdateTx(ctx, q, "nope", func(*token.Record[S]) error { return nil }), token.ErrNotFound)
+}
+
+func (s suite[S]) managerUpdateTx(t *testing.T, q token.Querier) {
+	t.Helper()
+	st := s.newStore(t)
+	_, tx := st.(token.TxStore[S])
+	if _, up := st.(token.TxUpdater[S]); !tx || !up {
+		t.Skip("store does not implement token.TxStore and token.TxUpdater")
+	}
+	ctx, m := t.Context(), s.manager(t, st)
+	_, rec, err := m.IssueTx(ctx, q, token.IssueInput[S]{Name: "old", OwnerID: "o", Scope: s.scope(1), TTL: time.Hour})
+	must(t, "IssueTx", err)
+	must(t, "RenameTx", m.RenameTx(ctx, q, rec.ID, "new"))
+	exp := base.Add(2 * time.Hour)
+	must(t, "SetExpiryTx", m.SetExpiryTx(ctx, q, rec.ID, exp))
+	got, err := m.Get(ctx, rec.ID)
+	must(t, "Get", err)
+	if got.Name != "new" || !got.ExpiresAt.Equal(exp) {
+		t.Errorf("after RenameTx and SetExpiryTx: name %q, expires %v", got.Name, got.ExpiresAt)
+	}
+	wantErr(t, "RenameTx(unknown)", m.RenameTx(ctx, q, "nope", "x"), token.ErrNotFound)
+	wantErr(t, "SetExpiryTx(unknown)", m.SetExpiryTx(ctx, q, "nope", exp), token.ErrNotFound)
+	must(t, "RevokeTx", m.RevokeTx(ctx, q, rec.ID))
+	wantErr(t, "RenameTx(revoked)", m.RenameTx(ctx, q, rec.ID, "x"), token.ErrNotFound)
+	wantErr(t, "SetExpiryTx(revoked)", m.SetExpiryTx(ctx, q, rec.ID, exp), token.ErrNotFound)
 }
 
 // manager returns a manager over st with a fixed clock and deterministic IDs.
@@ -218,6 +271,8 @@ func (s suite[S]) unsupported(t *testing.T, q token.Querier) {
 	_, err = m.FindPurposeTx(ctx, q, "o", "p")
 	wantErr(t, "FindPurposeTx on a plain store", err, token.ErrTxUnsupported)
 	wantErr(t, "RevokeTx on a plain store", m.RevokeTx(ctx, q, "x"), token.ErrTxUnsupported)
+	wantErr(t, "RenameTx on a plain store", m.RenameTx(ctx, q, "x", "n"), token.ErrTxUnsupported)
+	wantErr(t, "SetExpiryTx on a plain store", m.SetExpiryTx(ctx, q, "x", base.Add(time.Hour)), token.ErrTxUnsupported)
 	recs, err := m.List(ctx, token.Filter{})
 	must(t, "List", err)
 	if len(recs) != 0 {

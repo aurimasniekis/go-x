@@ -150,6 +150,25 @@ func (s *MemoryStore[S]) List(ctx context.Context, f Filter) ([]Record[S], error
 	return out, nil
 }
 
+// Update implements [Updater.Update].
+func (s *MemoryStore[S]) Update(ctx context.Context, id string, fn func(*Record[S]) error) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("token: memory store: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.byID[id]
+	if !ok {
+		return fmt.Errorf("%w: id %q", ErrNotFound, id)
+	}
+	r := clone(e.rec)
+	if err := fn(&r); err != nil {
+		return err
+	}
+	e.rec.Name, e.rec.ExpiresAt = r.Name, r.ExpiresAt
+	return nil
+}
+
 // The Tx methods ignore q: the memory store has no transaction, so they
 // behave like the plain methods and q may be nil.
 
@@ -173,7 +192,16 @@ func (s *MemoryStore[S]) RevokeTx(ctx context.Context, _ Querier, id string, at 
 	return s.Revoke(ctx, id, at)
 }
 
-var _ TxStore[struct{}] = (*MemoryStore[struct{}])(nil)
+// UpdateTx implements [TxUpdater.UpdateTx].
+func (s *MemoryStore[S]) UpdateTx(ctx context.Context, _ Querier, id string, fn func(*Record[S]) error) error {
+	return s.Update(ctx, id, fn)
+}
+
+var (
+	_ TxStore[struct{}]   = (*MemoryStore[struct{}])(nil)
+	_ Updater[struct{}]   = (*MemoryStore[struct{}])(nil)
+	_ TxUpdater[struct{}] = (*MemoryStore[struct{}])(nil)
+)
 
 // clone copies a record so callers cannot change stored slices.
 func clone[S any](r Record[S]) Record[S] {

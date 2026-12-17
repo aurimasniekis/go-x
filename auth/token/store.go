@@ -142,6 +142,34 @@ type Store[S any] interface {
 	List(ctx context.Context, f Filter) ([]Record[S], error)
 }
 
+// Updater is a [Store] that can change a record's name and expiry in
+// place. It is optional: a store without it still works with every other
+// [Manager] method, and [Manager.Rename] and [Manager.SetExpiry] return
+// [ErrUpdateUnsupported]. [MemoryStore] implements it.
+type Updater[S any] interface {
+	Store[S]
+	// Update reads the record with this ID and calls fn with a copy of it.
+	// If fn returns nil, the store saves the Name and ExpiresAt that fn
+	// left in the copy and ignores any other change; if fn returns an
+	// error, nothing is written and Update returns an error wrapping it
+	// ([errors.Is] must still match). Read, fn and write form one atomic
+	// step: no other write to the record may fall between them (an SQL
+	// store reads the row with a lock). fn runs while the store may hold a
+	// lock, so it must not call the store. An unknown ID returns an error
+	// wrapping [ErrNotFound] and does not call fn. Revoked records are
+	// passed to fn too; the manager decides whether to refuse them.
+	Update(ctx context.Context, id string, fn func(*Record[S]) error) error
+}
+
+// TxUpdater is an [Updater] that can also update through the caller's
+// transaction. It is needed by [Manager.RenameTx] and
+// [Manager.SetExpiryTx], together with [TxStore].
+type TxUpdater[S any] interface {
+	Updater[S]
+	// UpdateTx is [Updater.Update] in the transaction q.
+	UpdateTx(ctx context.Context, q Querier, id string, fn func(*Record[S]) error) error
+}
+
 // Querier is the part of *sql.DB, *sql.Tx and *sql.Conn that a store needs
 // to write in the caller's transaction. A store never begins, commits or
 // rolls back a transaction on it and never keeps it after a call returns.

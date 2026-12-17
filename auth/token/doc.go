@@ -47,6 +47,14 @@
 // record with a [Record.Purpose], no raw value and no digest, which
 // [Manager.FindPurpose] looks up and which can never authenticate.
 //
+// # Rename and expiry
+//
+// [Manager.Rename] and [Manager.SetExpiry], and their Tx variants, change a
+// token's name or expiry without re-issuing it. They need a store that
+// implements the optional [Updater] ([TxUpdater] for the Tx variants), or
+// return [ErrUpdateUnsupported]. Each emits an audit event
+// ([EventRenamed], [EventExpiryChanged]).
+//
 // # Concurrency and zero values
 //
 // [Format], [SHA256Hasher] and [HMACHasher] are immutable values, safe

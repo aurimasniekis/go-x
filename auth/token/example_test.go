@@ -172,6 +172,37 @@ func ExampleManager_Revoke() {
 	// token: invalid token
 }
 
+// A token can be renamed and its expiry changed without re-issuing it.
+func ExampleManager_SetExpiry() {
+	ctx := context.Background()
+	m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	_, rec, err := m.Issue(ctx, token.IssueInput[Scope]{Name: "ci", OwnerID: "user-1", TTL: time.Hour})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	if err := m.Rename(ctx, rec.ID, "ci deploy"); err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	if err := m.SetExpiry(ctx, rec.ID, time.Now().Add(24*time.Hour)); err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	got, _ := m.Get(ctx, rec.ID)
+	fmt.Println(got.Name, got.ExpiresAt.After(rec.ExpiresAt))
+
+	// The zero time means "never", which the manager must allow.
+	fmt.Println(errors.Is(m.SetExpiry(ctx, rec.ID, time.Time{}), token.ErrInvalidTTL))
+	// Output:
+	// ci deploy true
+	// true
+}
+
 // Authenticate returns the same error for every refusal, so responses
 // cannot tell an attacker which check failed. The audit hook gets the
 // reason for logs and metrics.
