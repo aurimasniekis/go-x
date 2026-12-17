@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/humakit/v0.1.0...humakit/v0.2.0) (2026-12-17)
+
+
+### Features
+
+* **humakit:** stable ETag format and ETags for list items ([#425](https://github.com/aurimasniekis/go-x/issues/425)) ([fc97ac2](https://github.com/aurimasniekis/go-x/commit/fc97ac22517ac2992f15e47aea9f6b1a5053948c))
+
 ## 0.1.0 (2026-12-14)
 
 

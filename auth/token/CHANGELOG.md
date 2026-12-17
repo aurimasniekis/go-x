@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.4.0...auth/token/v0.5.0) (2026-12-17)
+
+
+### Features
+
+* **auth/token:** rename a token and change its expiry ([#423](https://github.com/aurimasniekis/go-x/issues/423)) ([5d75dde](https://github.com/aurimasniekis/go-x/commit/5d75ddecf6dab74d9fc19a1ed9ebf28ea8c527f9))
+
 ## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.3.0...auth/token/v0.4.0) (2026-12-15)
 
 
