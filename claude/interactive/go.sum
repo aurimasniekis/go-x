@@ -8,5 +8,5 @@ github.com/aurimasniekis/go-x/hostexec v0.3.0 h1:SoC14lbNmWbc/zvbvRGrMw7yosARQFD
 github.com/aurimasniekis/go-x/hostexec v0.3.0/go.mod h1:k9N8Q6phPhxTJNTzPv3wjKOgLCI13BkYbfvNNY9H/8A=
 github.com/aurimasniekis/go-x/term/recording v0.3.0 h1:oBvWTNjWm4QYLHBwow9935WE96pN77PKnB821p/vgVA=
 github.com/aurimasniekis/go-x/term/recording v0.3.0/go.mod h1:+39a3vTSsqeXn7COOf12KLK4ImPnnY/uHObBmBnz6/I=
-github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
-github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/klauspost/compress v1.21.0 h1:sGk6j2IOVftytfzKQhHFlCqk29knNsn5S4tp4k0vNGw=
+github.com/klauspost/compress v1.21.0/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
