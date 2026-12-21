@@ -53,10 +53,21 @@ dev := netpolicy.Policy{
 }
 
 prod := netpolicy.Policy{
-    AllowPrefixes: []netip.Prefix{netip.MustParsePrefix("10.0.5.20/32")}, // one internal IdP
-    ExtraRoots:    []*x509.Certificate{internalCA},
+    PrivatePrefixes: []netip.Prefix{netip.MustParsePrefix("10.0.5.20/32")}, // one internal IdP
+    ExtraRoots:      []*x509.Certificate{internalCA},
 }
 ```
+
+There are three ways to reach internal addresses:
+
+| Field | Opens | Link-local and cloud metadata |
+| ----- | ----- | ----------------------------- |
+| `AllowPrivate` | every private address | stay blocked |
+| `PrivatePrefixes` | private addresses inside the listed ranges | stay blocked, even with `0.0.0.0/0` and `::/0` |
+| `AllowPrefixes` | every address inside the listed ranges | **opened** if listed |
+
+Use `PrivatePrefixes` when the ranges come from configuration you do not
+fully control.
 
 To keep a provider's advertised endpoints on its own site:
 

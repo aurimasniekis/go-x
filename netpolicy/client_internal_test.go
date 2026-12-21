@@ -109,6 +109,8 @@ func TestClientChecksResolvedAddress(t *testing.T) {
 	}{
 		{"zero policy", Policy{AllowHTTP: allowHTTP}, true},
 		{"allow private", Policy{AllowHTTP: allowHTTP, AllowPrivate: true}, false},
+		{"private prefix", Policy{AllowHTTP: allowHTTP, PrivatePrefixes: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}, false},
+		{"other private prefix", Policy{AllowHTTP: allowHTTP, PrivatePrefixes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -138,6 +140,22 @@ func TestClientChecksResolvedAddress(t *testing.T) {
 				t.Fatalf("body = %q", f.Body)
 			}
 		})
+	}
+}
+
+// A name that resolves to the metadata service is refused at dial time,
+// however wide PrivatePrefixes is.
+func TestClientPrivatePrefixesNeverReachMetadata(t *testing.T) {
+	t.Parallel()
+
+	p := Policy{
+		AllowHTTP:       func(string) bool { return true },
+		PrivatePrefixes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")},
+	}
+	c := &http.Client{Transport: p.transport(fakeResolver(t, netip.MustParseAddr("169.254.169.254")), 5*time.Second)}
+	_, err := p.Fetch(t.Context(), c, "http://rebind.example/", 0)
+	if !errors.Is(err, ErrBlockedAddress) {
+		t.Fatalf("Fetch = %v, want ErrBlockedAddress", err)
 	}
 }
 
