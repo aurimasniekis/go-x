@@ -223,6 +223,32 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/netpolicy#example-Policy.Transport)
 
+## Policy (privatePrefixes)
+
+PrivatePrefixes opens chosen internal ranges. Unlike AllowPrefixes it never opens a cloud metadata or link-local address, however wide the entry is.
+
+```go
+scoped := netpolicy.Policy{PrivatePrefixes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+wide := netpolicy.Policy{PrivatePrefixes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}}
+exception := netpolicy.Policy{AllowPrefixes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}}
+
+for _, s := range []string{"10.0.5.20", "192.168.1.1", "169.254.169.254"} {
+    addr := netip.MustParseAddr(s)
+    fmt.Printf("%-15s scoped: %-5v wide: %-5v AllowPrefixes: %v\n", s,
+        scoped.CheckAddr(addr) == nil, wide.CheckAddr(addr) == nil, exception.CheckAddr(addr) == nil)
+}
+```
+
+Output:
+
+```text
+10.0.5.20       scoped: true  wide: true  AllowPrefixes: true
+192.168.1.1     scoped: false wide: true  AllowPrefixes: true
+169.254.169.254 scoped: false wide: false AllowPrefixes: true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/netpolicy#example-Policy-privatePrefixes)
+
 ## SameSite
 
 SameSite checks that the endpoints a provider advertises live on the provider's own site. Without a public suffix list it accepts only the same host and its parent or subdomains; pass a list (for example golang.org/x/net/publicsuffix.List) to accept sibling hosts too.

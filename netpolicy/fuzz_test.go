@@ -60,6 +60,9 @@ func FuzzCheckAddr(f *testing.F) {
 	}
 	strict := netpolicy.Policy{}
 	relaxed := netpolicy.Policy{AllowPrivate: true}
+	scoped := netpolicy.Policy{PrivatePrefixes: []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0"),
+	}}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if len(b) != 16 {
 			return
@@ -68,6 +71,9 @@ func FuzzCheckAddr(f *testing.F) {
 		s, r := strict.CheckAddr(a), relaxed.CheckAddr(a)
 		if s == nil && r != nil {
 			t.Fatalf("%s allowed by the zero policy but not with AllowPrivate", a)
+		}
+		if (scoped.CheckAddr(a) == nil) != (r == nil) {
+			t.Fatalf("%s: PrivatePrefixes of everything and AllowPrivate disagree", a)
 		}
 		if a.Is4In6() && (s == nil) != (strict.CheckAddr(a.Unmap()) == nil) {
 			t.Fatalf("%s and its IPv4 form disagree", a)

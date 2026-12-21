@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -55,15 +56,35 @@ type Policy struct {
 	// (240.0.0.0/4), link-local (169.254.0.0/16, fe80::/10) and cloud
 	// metadata addresses (169.254.169.254, fd00:ec2::/32,
 	// 100.100.100.200 and similar) stay blocked; only an AllowPrefixes
-	// entry reaches them. Default: false.
+	// entry reaches them. To open only some internal ranges, use
+	// PrivatePrefixes instead. Default: false.
 	AllowPrivate bool
+
+	// PrivatePrefixes is the scoped form of AllowPrivate: an address that
+	// AllowPrivate would allow is allowed when it is inside one of these
+	// ranges. Everything AllowPrivate keeps blocked (unspecified,
+	// multicast, broadcast, reserved, link-local and cloud metadata
+	// addresses) stays blocked whatever is listed, even with 0.0.0.0/0 and
+	// ::/0. That is the difference from AllowPrefixes, which opens any
+	// address it lists.
+	//
+	// An entry matches the address as given (without its zone) and the
+	// IPv4 address it is judged by: the one inside an IPv4-mapped, NAT64
+	// (64:ff9b::/96) or 6to4 (2002::/16) address, so 10.0.0.0/8 also allows
+	// 64:ff9b::a00:1. A prefix matches only its own address family:
+	// 0.0.0.0/0 allows no IPv6 address such as ::1.
+	//
+	// It only adds to AllowPrivate: with AllowPrivate set, every private
+	// address is allowed already. Default: none.
+	PrivatePrefixes []netip.Prefix
 
 	// AllowPrefixes lists address ranges that are allowed even though the
 	// policy would block them: an explicit exception for one internal
 	// destination, such as an identity provider at 10.0.5.20/32. An address
 	// inside any of these prefixes is always allowed, even link-local and
-	// cloud metadata addresses, so keep entries as narrow as possible.
-	// Default: none.
+	// cloud metadata addresses, so keep entries as narrow as possible. For
+	// an exception that can never open those, use PrivatePrefixes. Default:
+	// none.
 	AllowPrefixes []netip.Prefix
 
 	// AllowHTTP reports whether plain http is allowed for a host name (as
@@ -92,22 +113,33 @@ func (p Policy) CheckAddr(addr netip.Addr) error {
 	}
 	plain := addr.WithZone("")
 	unmapped := plain.Unmap()
-	for _, pfx := range p.AllowPrefixes {
-		if pfx.Contains(plain) || pfx.Contains(unmapped) {
-			return nil
-		}
+	if containsAny(p.AllowPrefixes, plain, unmapped) {
+		return nil
 	}
 	c, reason := classify(unmapped)
 	switch c {
 	case classPublic:
 		return nil
 	case classPrivate:
-		if p.AllowPrivate {
+		if p.AllowPrivate || containsAny(p.PrivatePrefixes, plain, unmapped) {
+			return nil
+		}
+		if v4, ok := carried(unmapped); ok && containsAny(p.PrivatePrefixes, v4) {
 			return nil
 		}
 	case classNever:
 	}
 	return fmt.Errorf("%w: %s is %s", ErrBlockedAddress, plain, reason)
+}
+
+// containsAny reports whether one of prefixes contains one of addrs.
+func containsAny(prefixes []netip.Prefix, addrs ...netip.Addr) bool {
+	for _, pfx := range prefixes {
+		if slices.ContainsFunc(addrs, pfx.Contains) {
+			return true
+		}
+	}
+	return false
 }
 
 // CheckURL reports whether p allows fetching u, as far as the URL alone can
