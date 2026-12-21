@@ -4,5 +4,5 @@ go 1.27.5
 
 require (
 	github.com/aurimasniekis/go-x/netpolicy v0.2.0
-	github.com/aurimasniekis/go-x/redact v0.1.0
+	github.com/aurimasniekis/go-x/redact v0.1.2
 )

@@ -8,6 +8,6 @@ require (
 )
 
 require (
-	github.com/aurimasniekis/go-x/backoff v0.1.0 // indirect
-	github.com/aurimasniekis/go-x/clock v0.1.0 // indirect
+	github.com/aurimasniekis/go-x/backoff v0.2.0 // indirect
+	github.com/aurimasniekis/go-x/clock v0.1.1 // indirect
 )

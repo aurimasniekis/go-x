@@ -3,12 +3,12 @@ module github.com/aurimasniekis/go-x/llm/memory
 go 1.27.5
 
 require (
-	github.com/aurimasniekis/go-x/apperr v0.2.0
+	github.com/aurimasniekis/go-x/apperr v0.3.0
 	github.com/aurimasniekis/go-x/clock v0.1.1
 	github.com/aurimasniekis/go-x/fsguard v0.1.0
 	github.com/aurimasniekis/go-x/objstore v0.1.1
 	github.com/aurimasniekis/go-x/redact v0.1.2
-	github.com/aurimasniekis/go-x/sqlitedb v0.2.0
+	github.com/aurimasniekis/go-x/sqlitedb v0.3.0
 	modernc.org/sqlite v1.64.0
 )
 

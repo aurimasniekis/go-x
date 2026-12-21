@@ -1,6 +1,6 @@
 github.com/aurimasniekis/go-x/netpolicy v0.2.0 h1:9npQ+9JRzyoF14jBy3WeTOgXpdxDiW6AyI8xNF9AP9Y=
 github.com/aurimasniekis/go-x/netpolicy v0.2.0/go.mod h1:GqTbzpAyH9jo40/zq/zaNXsImupyd6PynxbPNhbqMW8=
-github.com/aurimasniekis/go-x/redact v0.1.0 h1:+ddoAb5l0nXVahVnJVBdjt63WsRncr9jKO9ykDje0ls=
-github.com/aurimasniekis/go-x/redact v0.1.0/go.mod h1:UaQLXUvq9VxHb1XLLJoeP30UuUb/PVs+s/rrIaRz+yM=
+github.com/aurimasniekis/go-x/redact v0.1.2 h1:RnD/zMG/UAydZsklKtpmPMtygoQGC4uwlxteYc8WuPc=
+github.com/aurimasniekis/go-x/redact v0.1.2/go.mod h1:UaQLXUvq9VxHb1XLLJoeP30UuUb/PVs+s/rrIaRz+yM=
 github.com/aurimasniekis/go-x/s3 v0.1.0 h1:wRcAxc6ezVGzBYlZBG7XYo4SK+Bus/S3n0nMv/SPrX8=
 github.com/aurimasniekis/go-x/s3 v0.1.0/go.mod h1:xcSq0UIVKcIiQrTXkCS54Srj5tIBGR84Kf4knm0FWtI=

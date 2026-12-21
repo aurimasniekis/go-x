@@ -1,6 +1,6 @@
-github.com/aurimasniekis/go-x/claude/hooks v0.1.0 h1:DVGKKUgOq0i2Lf09/z6mKMmmO7kU/+uSqFoK+2gKAvI=
-github.com/aurimasniekis/go-x/claude/hooks v0.1.0/go.mod h1:9hRwldKIMmRw6fqppxNOZ3cAFN7bCmG5z6C34dW1H1o=
+github.com/aurimasniekis/go-x/claude/hooks v0.3.0 h1:oQBcQ23sOk729WG8B8P0DQRypPeBaEnSz4HeEkDglQw=
+github.com/aurimasniekis/go-x/claude/hooks v0.3.0/go.mod h1:l8uFHyCduBB+k5LoUznAasc8klrtI/beA6rd+rB8l0w=
 github.com/aurimasniekis/go-x/claude/settings v0.4.0 h1:ySVdvni35lOEtLKzOpzbJYqYMWDKNGPeRNBtfgwScUY=
 github.com/aurimasniekis/go-x/claude/settings v0.4.0/go.mod h1:oqY29UE484bQhOfWVAeilj3eR+aiidUoOEBCZ6rSgHg=
-github.com/aurimasniekis/go-x/hostexec v0.2.0 h1:kktRW38Q6QwabPBJ1yqg7NcL5V0cehCe3NkMCZQQj/8=
-github.com/aurimasniekis/go-x/hostexec v0.2.0/go.mod h1:k9N8Q6phPhxTJNTzPv3wjKOgLCI13BkYbfvNNY9H/8A=
+github.com/aurimasniekis/go-x/hostexec v0.3.0 h1:SoC14lbNmWbc/zvbvRGrMw7yosARQFDongohhRfsguU=
+github.com/aurimasniekis/go-x/hostexec v0.3.0/go.mod h1:k9N8Q6phPhxTJNTzPv3wjKOgLCI13BkYbfvNNY9H/8A=

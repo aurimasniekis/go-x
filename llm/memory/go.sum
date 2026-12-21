@@ -1,5 +1,5 @@
-github.com/aurimasniekis/go-x/apperr v0.2.0 h1:oBR+LEjPr9rMmrA6GSqFP9WoxHlmROxZwIJ5gI90RsM=
-github.com/aurimasniekis/go-x/apperr v0.2.0/go.mod h1:uC5Tvb/lLPaaQUkCkdnwZOdf5AEZFPl4bIXZJI7Cb34=
+github.com/aurimasniekis/go-x/apperr v0.3.0 h1:4TxMR4J+m9sTyP6jW7nLDD3BwHkovv+NDP03WvUlbZg=
+github.com/aurimasniekis/go-x/apperr v0.3.0/go.mod h1:sCJNYjzZwRQ9MhwDK3oJ8qkn+dE+dsFcGIMZPR78MMQ=
 github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=
 github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
 github.com/aurimasniekis/go-x/fsguard v0.1.0 h1:NDneYICDNjlip3Q6PdL0VcvjssXZnhyhrUOdgBXWCC4=
@@ -12,8 +12,8 @@ github.com/aurimasniekis/go-x/redact v0.1.2 h1:RnD/zMG/UAydZsklKtpmPMtygoQGC4uwl
 github.com/aurimasniekis/go-x/redact v0.1.2/go.mod h1:UaQLXUvq9VxHb1XLLJoeP30UuUb/PVs+s/rrIaRz+yM=
 github.com/aurimasniekis/go-x/s3 v0.1.0 h1:wRcAxc6ezVGzBYlZBG7XYo4SK+Bus/S3n0nMv/SPrX8=
 github.com/aurimasniekis/go-x/s3 v0.1.0/go.mod h1:xcSq0UIVKcIiQrTXkCS54Srj5tIBGR84Kf4knm0FWtI=
-github.com/aurimasniekis/go-x/sqlitedb v0.2.0 h1:r2DG6s9l755ZQQwEBHf8BnEyYBSXTq55HZRP8OQiubQ=
-github.com/aurimasniekis/go-x/sqlitedb v0.2.0/go.mod h1:UBn5eqMKjixl6OwcVgqsabVzieA0qpj2bq6IQQefUtE=
+github.com/aurimasniekis/go-x/sqlitedb v0.3.0 h1:9RHXHxBVXprbGqMFaCXQS2AmF0UX3FJ0de1Ihhrq6Bc=
+github.com/aurimasniekis/go-x/sqlitedb v0.3.0/go.mod h1:PgVTqOVMP/r/XjSmjbXGYtYCepMtXrqnt8WIKr+rOzU=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqfIsZ0qt9OOGHSWfZQ4zvx+WgWs=
