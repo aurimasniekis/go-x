@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.5.0...auth/token/v0.6.0) (2026-12-21)
+
+
+### Features
+
+* **auth/token:** accept tokens of an application's old format ([#450](https://github.com/aurimasniekis/go-x/issues/450)) ([c88dfdc](https://github.com/aurimasniekis/go-x/commit/c88dfdc1c6c67a9622066e5ae8d0ea8e5b4f5fd1))
+
 ## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.4.0...auth/token/v0.5.0) (2026-12-17)
 
 
