@@ -32,7 +32,7 @@ type Status struct {
 	Pending int64
 	// Retrying counts pending messages that failed at least once.
 	Retrying int64
-	// Dead counts dead-lettered messages.
+	// Dead counts dead-lettered messages; [Relay.ListDead] lists them.
 	Dead int64
 	// Published counts published messages not yet purged.
 	Published int64
@@ -95,23 +95,7 @@ WHERE published_at IS NULL AND last_error <> '' ORDER BY created_at DESC, rowid 
 	if err != nil {
 		return Status{}, fmt.Errorf("outbox: read failures: %w", err)
 	}
-	defer func() { _ = rs.Close() }() // a read-only result set; Err below reports failures
-	for rs.Next() {
-		var (
-			f       Failure
-			created int64
-			dead    sql.NullInt64
-		)
-		if err := rs.Scan(&f.ID, &f.Subject, &f.Type, &f.Attempts, &f.LastError, &created, &dead); err != nil {
-			return Status{}, fmt.Errorf("outbox: scan failure: %w", err)
-		}
-		f.CreatedAt = sqlitedb.FromMillis(created)
-		if dead.Valid {
-			f.DeadAt = sqlitedb.FromMillis(dead.Int64)
-		}
-		st.RecentFailures = append(st.RecentFailures, f)
-	}
-	if err := rs.Err(); err != nil {
+	if st.RecentFailures, err = scanFailures(rs); err != nil {
 		return Status{}, fmt.Errorf("outbox: read failures: %w", err)
 	}
 	r.mu.Lock()
@@ -165,8 +149,8 @@ type PurgeOption func(*purgeConfig)
 type purgeConfig struct{ keepDead bool }
 
 // KeepDead makes [Relay.Purge] delete only published messages and leave
-// dead-lettered ones in the table, where [Relay.Status], [Relay.Requeue] and
-// plain SQL can still inspect them. Dead rows then stay until [Relay.Requeue]
+// dead-lettered ones in the table, where [Relay.Status],
+// [Relay.ListDead] and [Relay.Requeue] can still reach them. Dead rows then stay until [Relay.Requeue]
 // or a purge without KeepDead removes them.
 func KeepDead() PurgeOption { return func(c *purgeConfig) { c.keepDead = true } }
 

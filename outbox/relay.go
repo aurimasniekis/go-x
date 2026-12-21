@@ -67,7 +67,7 @@ type Publisher interface {
 // (another Relay value, or another process) reads the same pending rows and
 // publishes them twice. Outcomes are only recorded on rows that are still
 // pending, so such a duplicate never leaves a row both published and dead.
-// [Relay.Kick], [Relay.Status], [Relay.Purge] and the requeue methods may be
+// [Relay.Kick], [Relay.Status], [Relay.ListDead], [Relay.Purge] and the requeue methods may be
 // called at any time.
 type Relay struct {
 	db        *sql.DB

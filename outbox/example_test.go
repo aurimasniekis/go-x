@@ -126,3 +126,33 @@ func ExampleKeepDead() {
 	fmt.Println(n, st.Dead)
 	// Output: 0 1
 }
+
+// ListDead pages through the messages that ran out of publish attempts, the
+// most recently dead-lettered first.
+func ExampleRelay_ListDead() {
+	ctx := context.Background()
+	db, _ := sql.Open("sqlite", "file:outbox-listdead?mode=memory&cache=shared")
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	_ = outbox.Install(ctx, db)
+	relay, _ := outbox.NewRelay(db, failing{}, outbox.WithMaxAttempts(1))
+	_, _ = outbox.Enqueue(ctx, db, outbox.Message{ID: "m1", Subject: "orders.created"})
+	_, _, _ = relay.Once(ctx) // the only attempt fails: m1 is dead-lettered
+
+	opts := outbox.ListDeadOptions{Limit: 50}
+	for {
+		page, err := relay.ListDead(ctx, opts)
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+		for _, m := range page.Messages {
+			fmt.Println(m.ID, m.Subject, m.Attempts, m.LastError)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		opts.Cursor = page.NextCursor
+	}
+	// Output: m1 orders.created 1 broker down
+}
