@@ -19,9 +19,18 @@ import (
 func TestStreamIdleTimeoutBeforeHeaders(t *testing.T) {
 	t.Parallel()
 	fake := clock.NewFake(time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC))
+	// The handler reports that the request arrived and then blocks until the
+	// client goes away or the test ends, so cleanup can never hang on it.
+	arrived := make(chan struct{}, 1)
+	release := make(chan struct{})
 	_, opts := serve(t, func(_ http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
+		arrived <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
 	})
+	t.Cleanup(func() { close(release) }) // runs before the server's Close
 	c := anthropic.New(append(opts, anthropic.WithClock(fake), anthropic.WithIdleTimeout(time.Minute))...)
 	done := make(chan error, 1)
 	go func() {
@@ -31,6 +40,13 @@ func TestStreamIdleTimeoutBeforeHeaders(t *testing.T) {
 		}
 		done <- nil
 	}()
+	// Fire the timeout only once the server holds the request, so the
+	// cancellation always hits an in-flight request.
+	select {
+	case <-arrived:
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	}
 	if err := fake.AwaitWaiters(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
