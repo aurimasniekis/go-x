@@ -60,8 +60,10 @@ reviewer can see exactly what a deployment allows:
   link-local and cloud metadata addresses (`169.254.0.0/16`, `fe80::/10`,
   `fd00:ec2::/32`, `100.100.100.200`) stay blocked, so a service on a
   cloud VM cannot be pointed at the instance metadata service.
-- `AllowPrefixes` is for production deployments that must reach one known
-  internal destination. Prefer a `/32` or `/128` over `AllowPrivate`. It is
+- `PrivatePrefixes` is for production deployments that must reach known
+  internal destinations. Prefer a `/32` or `/128` over `AllowPrivate`. No
+  entry, however wide, opens a link-local or metadata address.
+- `AllowPrefixes` allows whatever it lists. It is
   also the only way to reach a link-local or metadata address, so never
   list one unless you mean it.
 - `AllowHTTP` takes a function of the host so that http can be limited to

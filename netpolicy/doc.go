@@ -12,7 +12,9 @@
 // documentation and benchmarking addresses, also when they arrive
 // disguised as IPv4-mapped, NAT64 or 6to4 IPv6 addresses. Its fields relax
 // one rule each: [Policy.AllowPrivate] for development and tests,
-// [Policy.AllowPrefixes] for an explicit exception per destination,
+// [Policy.PrivatePrefixes] for only some internal ranges (never link-local
+// or cloud metadata), [Policy.AllowPrefixes] for an explicit exception per
+// destination, whatever it is,
 // [Policy.AllowHTTP] for plain http to chosen hosts, and
 // [Policy.ExtraRoots] for private certificate authorities.
 //

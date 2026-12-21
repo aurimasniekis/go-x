@@ -68,6 +68,25 @@ func ExamplePolicy_CheckAddr() {
 	// 0.0.0.0           strict: false dev: false
 }
 
+// PrivatePrefixes opens chosen internal ranges. Unlike AllowPrefixes it
+// never opens a cloud metadata or link-local address, however wide the
+// entry is.
+func ExamplePolicy_privatePrefixes() {
+	scoped := netpolicy.Policy{PrivatePrefixes: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	wide := netpolicy.Policy{PrivatePrefixes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}}
+	exception := netpolicy.Policy{AllowPrefixes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}}
+
+	for _, s := range []string{"10.0.5.20", "192.168.1.1", "169.254.169.254"} {
+		addr := netip.MustParseAddr(s)
+		fmt.Printf("%-15s scoped: %-5v wide: %-5v AllowPrefixes: %v\n", s,
+			scoped.CheckAddr(addr) == nil, wide.CheckAddr(addr) == nil, exception.CheckAddr(addr) == nil)
+	}
+	// Output:
+	// 10.0.5.20       scoped: true  wide: true  AllowPrefixes: true
+	// 192.168.1.1     scoped: false wide: true  AllowPrefixes: true
+	// 169.254.169.254 scoped: false wide: false AllowPrefixes: true
+}
+
 // The client from Policy.Client checks every address it connects to, after
 // DNS resolution. Here the target is a test server on loopback: the zero
 // policy refuses to connect, while an explicit exception for that one

@@ -8,7 +8,8 @@ type class int
 const (
 	// classPublic is publicly routable and always allowed.
 	classPublic class = iota
-	// classPrivate is not publicly routable; allowed with AllowPrivate.
+	// classPrivate is not publicly routable; allowed with AllowPrivate or
+	// inside a PrivatePrefixes entry.
 	classPrivate
 	// classNever is never a sensible unicast destination, or a link-local or
 	// cloud metadata address; only an AllowPrefixes entry reaches it.
@@ -86,6 +87,12 @@ func classify6(b [16]byte) (class, string) {
 		return classNever, "link-local (fe80::/10)"
 	case b[0] == 0xfd && b[1] == 0 && b[2] == 0x0e && b[3] == 0xc2:
 		return classNever, "cloud metadata (fd00:ec2::/32)"
+	case b == [16]byte{0: 0xfd, 1: 0x20, 3: 0xce, 14: 0x02, 15: 0x54}:
+		return classNever, "cloud metadata (fd20:ce::254)"
+	case b == [16]byte{0: 0xfd, 3: 0xc1, 12: 0xa9, 13: 0xfe, 14: 0xa9, 15: 0xfe}:
+		return classNever, "cloud metadata (fd00:c1::a9fe:a9fe)"
+	case b == [16]byte{0: 0xfd, 3: 0x42, 15: 0x42}:
+		return classNever, "cloud metadata (fd00:42::42)"
 	case b[0] == 0xfe && b[1]&0xc0 == 0xc0:
 		return classPrivate, "site-local (fec0::/10)"
 	case b[0]&0xfe == 0xfc:
@@ -135,6 +142,22 @@ func localUse(b [16]byte) (class, string) {
 		}
 	}
 	return worst, why
+}
+
+// carried returns the IPv4 address by which a NAT64 (64:ff9b::/96) or 6to4
+// (2002::/16) address is judged.
+func carried(a netip.Addr) (netip.Addr, bool) {
+	if !a.Is6() {
+		return netip.Addr{}, false
+	}
+	b := a.As16()
+	switch {
+	case b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && allZero(b[4:12]):
+		return netip.AddrFrom4([4]byte(b[12:16])), true
+	case b[0] == 0x20 && b[1] == 0x02:
+		return netip.AddrFrom4([4]byte(b[2:6])), true
+	}
+	return netip.Addr{}, false
 }
 
 // embedded classifies an IPv6 address by the IPv4 address it carries.
