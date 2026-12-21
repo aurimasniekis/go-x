@@ -33,14 +33,15 @@ func redirectError(reason string) error {
 //   - the scheme is not in the deny-list (javascript, data, file, ...) and has
 //     at least two characters (not a Windows drive letter);
 //   - http only for the loopback IP literals 127.0.0.1 and [::1] (RFC 8252
-//     section 8.3 discourages "localhost", whose name can resolve elsewhere);
+//     section 8.3 discourages "localhost", whose name can resolve elsewhere),
+//     and for "localhost" when allowed, see [WithLocalhostRedirects];
 //   - https with an ASCII host (internationalized names in their punycode
 //     form), matched against hosts, when given, case-insensitively for ASCII
 //     letters only;
 //   - any other scheme is a private-use scheme for native apps: it must
 //     contain a dot (reverse domain name, RFC 8252 section 7.1) and have a
 //     non-empty remainder.
-func parseRedirectURI(raw string, hosts []string) (*url.URL, error) {
+func parseRedirectURI(raw string, hosts []string, localhost bool) (*url.URL, error) {
 	if raw == "" {
 		return nil, redirectError("empty")
 	}
@@ -74,7 +75,7 @@ func parseRedirectURI(raw string, hosts []string) (*url.URL, error) {
 	}
 	switch scheme {
 	case "http":
-		if !isLoopbackIP(u.Hostname()) {
+		if !isLoopbackRedirect(u.Hostname(), localhost) {
 			return nil, redirectError("http is only allowed for 127.0.0.1 and [::1]")
 		}
 	case "https":
@@ -102,8 +103,14 @@ func parseRedirectURI(raw string, hosts []string) (*url.URL, error) {
 // isLoopbackIP reports whether host is exactly the literal 127.0.0.1 or
 // ::1: the only hosts that get plain http and the any-port rule for redirect
 // URIs. Other spellings of loopback (localhost, 127.0.0.2, ::ffff:127.0.0.1)
-// are not accepted.
+// are not accepted, except localhost by [isLoopbackRedirect].
 func isLoopbackIP(host string) bool { return host == "127.0.0.1" || host == "::1" }
+
+// isLoopbackRedirect reports whether an http redirect URI may use host:
+// a loopback IP literal, or exactly "localhost" when allowed.
+func isLoopbackRedirect(host string, localhost bool) bool {
+	return isLoopbackIP(host) || localhost && host == "localhost"
+}
 
 // isLoopbackHost reports whether host is localhost or a loopback address. It
 // is used for the operator's own issuer and endpoint URLs, not for redirect
@@ -159,15 +166,17 @@ func hostAllowed(host string, allowed []string) bool {
 
 // matchRedirectURI reports whether requested equals one of the registered
 // URIs. The comparison is exact string equality, except that for loopback
-// http URIs the port is ignored (RFC 8252 section 7.3): the scheme, host
-// literal, path and query must still be equal. Both sides must already be
-// valid; an invalid requested URI never matches.
-func matchRedirectURI(registered []string, requested string) bool {
-	ru, err := parseRedirectURI(requested, nil)
+// http URIs the port is ignored (RFC 8252 section 7.3): the scheme, host,
+// path and query must still be equal. A port registered for a loopback IP
+// literal must be equal too; one registered for localhost (only with the
+// localhost argument) is ignored. Both sides must already be valid; an
+// invalid requested URI never matches.
+func matchRedirectURI(registered []string, requested string, localhost bool) bool {
+	ru, err := parseRedirectURI(requested, nil, localhost)
 	if err != nil {
 		return false
 	}
-	loopback := ru.Scheme == "http" && isLoopbackIP(ru.Hostname())
+	loopback := ru.Scheme == "http" && isLoopbackRedirect(ru.Hostname(), localhost)
 	for _, reg := range registered {
 		if reg == requested {
 			return true
@@ -175,11 +184,11 @@ func matchRedirectURI(registered []string, requested string) bool {
 		if !loopback {
 			continue
 		}
-		u, err := parseRedirectURI(reg, nil)
-		if err != nil || u.Scheme != "http" || !isLoopbackIP(u.Hostname()) {
+		u, err := parseRedirectURI(reg, nil, localhost)
+		if err != nil || u.Scheme != "http" || !isLoopbackRedirect(u.Hostname(), localhost) {
 			continue
 		}
-		if u.Port() != "" {
+		if u.Port() != "" && isLoopbackIP(u.Hostname()) {
 			continue // a registered port is part of the identity
 		}
 		if u.Hostname() == ru.Hostname() && u.EscapedPath() == ru.EscapedPath() && u.RawQuery == ru.RawQuery {

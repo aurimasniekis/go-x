@@ -114,7 +114,7 @@ func (s *Server[S]) Authorize(ctx context.Context, ip string, p AuthorizeParams)
 		s.emit(ctx, Event{Type: EventRejected, IP: ip, Reason: string(e.Code)})
 		return "", e
 	}
-	if p.RedirectURI == "" || !matchRedirectURI(c.uris, p.RedirectURI) {
+	if p.RedirectURI == "" || !matchRedirectURI(c.uris, p.RedirectURI, s.cfg.localhost) {
 		s.emit(ctx, Event{Type: EventRejected, ClientID: c.id, IP: ip, Reason: "redirect_uri"})
 		return "", badRequest(CodeInvalidRequest, "redirect_uri does not match a registered URI")
 	}
@@ -285,6 +285,12 @@ func (s *Server[S]) Decide(ctx context.Context, handle, userID string, approve b
 // valid, and the worst outcome is that the client stays evictable.
 func (s *Server[S]) markClientUsed(ctx context.Context, pr PendingRequest) {
 	if pr.ClientSource != SourceDynamic || strings.TrimSpace(pr.ClientID) == "" {
+		return
+	}
+	if st, ok := s.st.(ClientSecretStore); ok {
+		// Touch only LastUsedAt, so that a concurrent secret rotation is
+		// not overwritten.
+		_ = st.MarkClientUsed(ctx, pr.ClientID, s.now())
 		return
 	}
 	c, err := s.st.Client(ctx, pr.ClientID)

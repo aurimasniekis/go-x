@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/aurimasniekis/go-x/ratelimit"
 )
 
 // verifierRE matches a PKCE code verifier (RFC 7636 section 4.1).
@@ -44,8 +42,9 @@ type TokenResponse struct {
 // client, the redirect URI and the PKCE verifier. A code presented twice
 // revokes the grant it created. Each refresh token can be used once: it is
 // replaced by a new one, and presenting a used one revokes the whole grant.
-// Static confidential clients must authenticate; failures are throttled with
-// exponential backoff per client and per address.
+// Confidential clients (static or registered for a secret) must
+// authenticate; failures are throttled with exponential backoff per client
+// and per address.
 //
 // Errors follow RFC 6749 section 5.2: invalid_request, invalid_client (401),
 // invalid_grant, unsupported_grant_type, invalid_scope, invalid_target,
@@ -58,7 +57,7 @@ func (s *Server[S]) Token(ctx context.Context, ip string, form url.Values, basic
 	if e := onceOnly(form, "grant_type", "code", "redirect_uri", "code_verifier", "refresh_token", "client_id", "client_secret", "scope", "resource"); e != nil {
 		return nil, e
 	}
-	clientID, e := s.authenticateClient(ctx, ip, form, basic)
+	clientID, unknown, e := s.authenticateClient(ctx, ip, form, basic)
 	if e != nil {
 		s.emit(ctx, Event{Type: EventRejected, IP: ip, Reason: string(e.Code)})
 		return nil, e
@@ -66,9 +65,9 @@ func (s *Server[S]) Token(ctx context.Context, ip string, form url.Values, basic
 	var resp *TokenResponse
 	switch gt := form.Get("grant_type"); gt {
 	case "authorization_code":
-		resp, e = s.exchangeCode(ctx, ip, clientID, form)
+		resp, e = s.exchangeCode(ctx, ip, clientID, unknown, form)
 	case "refresh_token":
-		resp, e = s.refresh(ctx, ip, clientID, form)
+		resp, e = s.refresh(ctx, ip, clientID, unknown, form)
 	case "":
 		e = badRequest(CodeInvalidRequest, "grant_type is required")
 	default:
@@ -94,50 +93,66 @@ func onceOnly(form url.Values, keys ...string) *Error {
 func clientKey(id string) string { return "oauth-client:" + id }
 
 // authenticateClient establishes the client ID of a token or revocation
-// request, and authenticates it when it is a static confidential client.
-// Other clients are public: their requests are bound to them by the code or
-// token they present, not by a secret.
-func (s *Server[S]) authenticateClient(ctx context.Context, ip string, form url.Values, basic *ClientAuth) (string, *Error) {
+// request, and authenticates it when it is a confidential client: a static
+// one with a secret, or one registered for a secret. Other clients are
+// public: their requests are bound to them by the code or token they present,
+// not by a secret.
+//
+// unknownConfidential is set for an ID with the form of a confidential client
+// that has no record and came without a secret. It is let through like any
+// unknown ID, but must not be given tokens: the record may have been deleted
+// while codes or refresh tokens of the client live on.
+func (s *Server[S]) authenticateClient(ctx context.Context, ip string, form url.Values, basic *ClientAuth) (clientID string, unknownConfidential bool, e *Error) {
 	id, secret := form.Get("client_id"), form.Get("client_secret")
 	if basic != nil {
 		if secret != "" {
-			return "", badRequest(CodeInvalidRequest, "use one client authentication method")
+			return "", false, badRequest(CodeInvalidRequest, "use one client authentication method")
 		}
 		if id != "" && id != basic.ID {
-			return "", badRequest(CodeInvalidRequest, "client_id does not match the Authorization header")
+			return "", false, badRequest(CodeInvalidRequest, "client_id does not match the Authorization header")
 		}
 		id, secret = basic.ID, basic.Secret
 	}
 	if id == "" {
-		return "", badRequest(CodeInvalidRequest, "client_id is required")
+		return "", false, badRequest(CodeInvalidRequest, "client_id is required")
 	}
 	if len(id) > maxClientIDURLLen {
-		return "", invalidClient()
+		return "", false, invalidClient()
 	}
-	sc, isStatic := s.static[id]
-	if !isStatic || !sc.secret {
+	var check func() (bool, error)
+	switch sc, isStatic := s.static[id]; {
+	case isStatic && sc.secret:
+		check = func() (bool, error) {
+			got := sha256.Sum256([]byte(secret))
+			return subtle.ConstantTimeCompare(got[:], sc.digest[:]) == 1, nil
+		}
+	case !isStatic && s.fmtConfidential.Check(id) == nil:
+		// Look the client up before the throttle: only a client that
+		// exists gets backoff state, or anyone could fill the backoff store
+		// with made-up IDs.
+		c, err := s.st.Client(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			if secret != "" {
+				return "", false, invalidClient()
+			}
+			return id, true, nil
+		}
+		if err != nil {
+			return "", false, internalError("get client", err)
+		}
+		// The ID format says a secret is required, so that an incomplete
+		// record never turns the client into a public one.
+		check = func() (bool, error) { return s.checkRegisteredSecret(c, secret), nil }
+	default:
 		if secret != "" {
-			return "", invalidClient()
+			return "", false, invalidClient()
 		}
-		return id, nil
+		return id, false, nil
 	}
-	att, err := s.cfg.limits.ClientAuth.Attempt(ctx, clientKey(id), "oauth-ip:"+ratelimit.IPKey(ip))
-	if err != nil && !att.Allowed {
-		if att.RetryAfter > 0 {
-			return "", rateLimited(att.RetryAfter)
-		}
-		return "", internalError("client auth throttle", err)
+	if e := s.throttle(ctx, ip, id, check); e != nil {
+		return "", false, e
 	}
-	if !att.Allowed {
-		return "", rateLimited(att.RetryAfter)
-	}
-	got := sha256.Sum256([]byte(secret))
-	if subtle.ConstantTimeCompare(got[:], sc.digest[:]) != 1 {
-		_ = att.Fail(ctx)
-		return "", invalidClient()
-	}
-	_ = att.Succeed(ctx, clientKey(id))
-	return id, nil
+	return id, false, nil
 }
 
 func invalidClient() *Error {
@@ -150,7 +165,7 @@ func pkceChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func (s *Server[S]) exchangeCode(ctx context.Context, ip, clientID string, form url.Values) (*TokenResponse, *Error) {
+func (s *Server[S]) exchangeCode(ctx context.Context, ip, clientID string, unknown bool, form url.Values) (*TokenResponse, *Error) {
 	code, verifier, redirect := form.Get("code"), form.Get("code_verifier"), form.Get("redirect_uri")
 	if code == "" || verifier == "" || redirect == "" {
 		return nil, badRequest(CodeInvalidRequest, "code, redirect_uri and code_verifier are required")
@@ -163,7 +178,7 @@ func (s *Server[S]) exchangeCode(ctx context.Context, ip, clientID string, form 
 	}
 	invalid := badRequest(CodeInvalidGrant, "the authorization code is invalid, expired or already used")
 	digests := s.lookupDigests(s.fmtCode, code)
-	if digests == nil {
+	if digests == nil || unknown {
 		return nil, invalid
 	}
 	// Check the bindings with a read that does not consume the code: a
@@ -216,7 +231,7 @@ func (s *Server[S]) exchangeCode(ctx context.Context, ip, clientID string, form 
 	return resp, nil
 }
 
-func (s *Server[S]) refresh(ctx context.Context, ip, clientID string, form url.Values) (*TokenResponse, *Error) {
+func (s *Server[S]) refresh(ctx context.Context, ip, clientID string, unknown bool, form url.Values) (*TokenResponse, *Error) {
 	raw := form.Get("refresh_token")
 	if raw == "" {
 		return nil, badRequest(CodeInvalidRequest, "refresh_token is required")
@@ -226,7 +241,7 @@ func (s *Server[S]) refresh(ctx context.Context, ip, clientID string, form url.V
 	}
 	invalid := badRequest(CodeInvalidGrant, "the refresh token is invalid, expired or already used")
 	digests := s.lookupDigests(s.fmtRefresh, raw)
-	if digests == nil {
+	if digests == nil || unknown {
 		return nil, invalid
 	}
 	rec, err := find(digests, func(d []byte) (TokenRecord, error) { return s.st.TokenByDigest(ctx, d) })
@@ -355,7 +370,7 @@ func (s *Server[S]) Revoke(ctx context.Context, ip string, form url.Values, basi
 	if e := onceOnly(form, "token", "client_id", "client_secret", "token_type_hint"); e != nil {
 		return e
 	}
-	clientID, e := s.authenticateClient(ctx, ip, form, basic)
+	clientID, _, e := s.authenticateClient(ctx, ip, form, basic)
 	if e != nil {
 		return e
 	}

@@ -69,13 +69,12 @@ func (s *Server[S]) Metadata() Metadata {
 		AuthorizationResponseIssParameter: true,
 		ClientIDMetadataDocumentSupported: s.cimd != nil,
 	}
-	if len(s.static) > 0 {
-		for _, c := range s.static {
-			if c.secret {
-				m.TokenEndpointAuthMethodsSupported = append(m.TokenEndpointAuthMethodsSupported, "client_secret_basic", "client_secret_post")
-				break
-			}
-		}
+	secrets := s.cfg.confidential
+	for _, c := range s.static {
+		secrets = secrets || c.secret
+	}
+	if secrets {
+		m.TokenEndpointAuthMethodsSupported = append(m.TokenEndpointAuthMethodsSupported, authSecretBasic, authSecretPost)
 	}
 	m.RevocationEndpointAuthMethods = m.TokenEndpointAuthMethodsSupported
 	if s.cfg.dcr {

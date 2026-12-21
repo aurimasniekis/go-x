@@ -90,6 +90,8 @@ your application: check the token prefix, then pick the verifier.
 | Dynamic registration | off; cap of 500 unused clients | `WithDCR` |
 | Metadata documents | on, zero `netpolicy.Policy` | `WithMetadataDocuments`, `WithoutMetadataDocuments` |
 | Static clients | none | `WithStaticClients` |
+| Confidential dynamic clients | off | `WithConfidentialClients` |
+| `localhost` redirect URIs | refused | `WithLocalhostRedirects` |
 | Register limit | burst 5, one per 10 s, per address | `WithLimits` |
 | Authorize limit | burst 30, one per 2 s | `WithLimits` |
 | Token and revoke limit | burst 30, one per second | `WithLimits` |

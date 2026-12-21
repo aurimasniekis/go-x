@@ -4,8 +4,8 @@
 
 OAuth 2.1 authorization server for MCP clients: authorization code with
 PKCE (S256 only), dynamic client registration (RFC 7591), client ID
-metadata documents fetched through `netpolicy`, optional static
-confidential clients, rotating refresh tokens with reuse detection,
+metadata documents fetched through `netpolicy`, optional static and
+dynamically registered confidential clients, rotating refresh tokens with reuse detection,
 revocation (RFC 7009), audience binding to one resource (RFC 8707) and the
 RFC 8414 and RFC 9728 metadata documents.
 
@@ -56,7 +56,8 @@ if errors.Is(err, oauth.ErrInvalidToken) {
 
 - **PKCE**: required, S256 only; the verifier is compared in constant time.
 - **Redirect URIs**: exact match; only the port of a registered
-  `127.0.0.1` or `[::1]` http URI is ignored (`localhost` is refused).
+  `127.0.0.1` or `[::1]` http URI is ignored (`localhost` is refused unless
+  `WithLocalhostRedirects`).
   Schemes like `javascript`, `data` and `file` are denied; other
   private-use schemes must be reverse domain names (contain a dot); http is
   loopback only; repeated authorization parameters are refused; `WithRedirectHosts` restricts https hosts.
@@ -69,9 +70,11 @@ if errors.Is(err, oauth.ErrInvalidToken) {
   digests; `WithHasher` adds a keyed HMAC.
 - **Clients**: dynamic public clients (cap of 500 unused ones, oldest
   evicted), client ID metadata documents (on, fetched under a netpolicy
-  policy), static clients (off).
+  policy), static clients (off). Dynamic clients with a secret
+  (`WithConfidentialClients`, off; stored as a digest, rotated with
+  `RotateClientSecret`).
 - **Limits**: per-address token buckets (IPv6 per /64) and persistent
-  exponential backoff for static client secrets.
+  exponential backoff for client secrets.
 - **Audit**: `WithAudit` receives events without secrets.
 
 ## Guides

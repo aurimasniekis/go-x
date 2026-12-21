@@ -83,8 +83,8 @@ type Limits struct {
 	Token *ratelimit.Bucket
 	// Revoke limits revocation requests.
 	Revoke *ratelimit.Bucket
-	// ClientAuth throttles failed static client secrets, per client and
-	// per address, with persistent exponential backoff.
+	// ClientAuth throttles failed client secrets (static and registered
+	// confidential clients), per client and per address, with persistent exponential backoff.
 	ClientAuth *ratelimit.Backoff
 }
 
@@ -95,14 +95,16 @@ type EventType string
 const (
 	EventClientRegistered EventType = "client_registered"
 	EventClientEvicted    EventType = "client_evicted"
-	EventAuthorize        EventType = "authorize"
-	EventApproved         EventType = "approved"
-	EventDenied           EventType = "denied"
-	EventTokenIssued      EventType = "token_issued"
-	EventTokenRefreshed   EventType = "token_refreshed"
-	EventRejected         EventType = "rejected"
-	EventReuseDetected    EventType = "reuse_detected"
-	EventRevoked          EventType = "revoked"
+	// EventClientSecretRotated reports [Server.RotateClientSecret].
+	EventClientSecretRotated EventType = "client_secret_rotated"
+	EventAuthorize           EventType = "authorize"
+	EventApproved            EventType = "approved"
+	EventDenied              EventType = "denied"
+	EventTokenIssued         EventType = "token_issued"
+	EventTokenRefreshed      EventType = "token_refreshed"
+	EventRejected            EventType = "rejected"
+	EventReuseDetected       EventType = "reuse_detected"
+	EventRevoked             EventType = "revoked"
 )
 
 // Event is what the audit hook receives. It holds no tokens, codes,
@@ -130,6 +132,8 @@ type config struct {
 	ttls          TTLs
 	dcr           bool
 	maxUnused     int
+	confidential  bool
+	localhost     bool
 	cimd          bool
 	cimdPolicy    netpolicy.Policy
 	static        []StaticClient
@@ -188,7 +192,8 @@ func WithTTLs(t TTLs) Option {
 	}
 }
 
-// WithDCR enables dynamic client registration (RFC 7591) for public clients.
+// WithDCR enables dynamic client registration (RFC 7591) for public clients
+// (and, with [WithConfidentialClients], confidential ones).
 // At most maxUnused registered clients that no user has approved are kept:
 // registering more evicts the oldest unused ones. maxUnused <= 0 means
 // [DefaultMaxUnusedClients]. Registration is off by default.
@@ -198,6 +203,33 @@ func WithDCR(maxUnused int) Option {
 		c.maxUnused = maxUnused
 	}
 }
+
+// WithConfidentialClients lets clients registered at run time ask for a
+// secret, with token_endpoint_auth_method client_secret_basic or
+// client_secret_post. It is off by default: anyone can register, so the
+// secret does not show who the client is; it binds codes and tokens to
+// whoever holds it, in addition to PKCE. It needs [WithDCR] and a store that
+// implements [ClientSecretStore], or [New] fails.
+//
+// The server generates the secret, returns it once and stores only its
+// digest. A client that names no method stays public, unlike the
+// client_secret_basic default of RFC 7591. Turning the option off again stops
+// new confidential registrations; existing clients still have to
+// authenticate.
+func WithConfidentialClients() Option { return func(c *config) { c.confidential = true } }
+
+// WithLocalhostRedirects also accepts redirect URIs of the form
+// "http://localhost[:port]/path", for clients that cannot use a loopback IP
+// literal. A registered localhost URI matches a request with any port (with
+// or without a registered port) and the same path and query; it does not
+// match 127.0.0.1 or [::1], nor they it.
+//
+// It is off by default because RFC 8252 section 8.3 advises against
+// localhost: the name is resolved on the user's machine, where a hosts file,
+// DNS setup or a listener on another address family can send the
+// authorization code somewhere else than the client. PKCE still keeps a
+// stolen code from being exchanged by someone without the verifier.
+func WithLocalhostRedirects() Option { return func(c *config) { c.localhost = true } }
 
 // WithMetadataDocuments sets the netpolicy policy used to fetch client ID
 // metadata documents. Metadata documents are on by default under the zero
