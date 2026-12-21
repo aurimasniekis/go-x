@@ -10,4 +10,4 @@ require (
 	github.com/aurimasniekis/go-x/term/recording v0.3.0
 )
 
-require github.com/klauspost/compress v1.20.5 // indirect
+require github.com/klauspost/compress v1.21.0 // indirect
