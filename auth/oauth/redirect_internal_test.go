@@ -75,7 +75,7 @@ func TestParseRedirectURI(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			u, err := parseRedirectURI(tt.uri, tt.hosts)
+			u, err := parseRedirectURI(tt.uri, tt.hosts, false)
 			if (err == nil) != tt.ok {
 				t.Fatalf("parseRedirectURI(%q) = %v, want ok=%v", tt.uri, err, tt.ok)
 			}
@@ -130,7 +130,7 @@ func TestMatchRedirectURI(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := matchRedirectURI(tt.registered, tt.requested); got != tt.want {
+			if got := matchRedirectURI(tt.registered, tt.requested, false); got != tt.want {
 				t.Fatalf("matchRedirectURI(%q, %q) = %v, want %v", tt.registered, tt.requested, got, tt.want)
 			}
 		})
@@ -168,11 +168,11 @@ func TestParseMetadataDocument(t *testing.T) {
 	t.Parallel()
 	const id = "https://client.example/meta.json"
 	good := `{"client_id":"` + id + `","client_name":"X","redirect_uris":["https://app.example.org/cb"]}`
-	if c, err := parseMetadataDocument(id, []byte(good), nil); err != nil || c.id != id || c.source != SourceMetadata {
+	if c, err := parseMetadataDocument(id, []byte(good), nil, false); err != nil || c.id != id || c.source != SourceMetadata {
 		t.Fatalf("good document: %+v, %v", c, err)
 	}
 	for _, body := range []string{"", "null", "[]", "1", `{"client_id":"x"}`, `{"client_id":"` + id + `"}`} {
-		if _, err := parseMetadataDocument(id, []byte(body), nil); err == nil {
+		if _, err := parseMetadataDocument(id, []byte(body), nil, false); err == nil {
 			t.Errorf("accepted %q", body)
 		}
 	}
@@ -196,12 +196,12 @@ func FuzzParseRedirectURI(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, raw string) {
-		u, err := parseRedirectURI(raw, nil)
+		u, err := parseRedirectURI(raw, nil, false)
 		if err != nil {
 			if !errors.Is(err, ErrInvalidRedirectURI) {
 				t.Fatalf("error does not wrap ErrInvalidRedirectURI: %v", err)
 			}
-			if matchRedirectURI([]string{raw}, raw) {
+			if matchRedirectURI([]string{raw}, raw, false) {
 				t.Fatalf("an invalid URI matches itself: %q", raw)
 			}
 			return
@@ -220,7 +220,7 @@ func FuzzParseRedirectURI(f *testing.F) {
 				t.Fatalf("accepted %q with byte %#x", raw, raw[i])
 			}
 		}
-		if !matchRedirectURI([]string{raw}, raw) {
+		if !matchRedirectURI([]string{raw}, raw, false) {
 			t.Fatalf("a valid URI does not match itself: %q", raw)
 		}
 	})
@@ -232,7 +232,7 @@ func FuzzParseMetadataDocument(f *testing.F) {
 	f.Add([]byte(`{"client_secret":"x"}`))
 	f.Add([]byte("{"))
 	f.Fuzz(func(t *testing.T, body []byte) {
-		c, err := parseMetadataDocument(id, body, nil)
+		c, err := parseMetadataDocument(id, body, nil, false)
 		if err != nil {
 			return
 		}
@@ -240,7 +240,7 @@ func FuzzParseMetadataDocument(f *testing.F) {
 			t.Fatalf("accepted an unusable document: %+v", c)
 		}
 		for _, u := range c.uris {
-			if _, err := parseRedirectURI(u, nil); err != nil {
+			if _, err := parseRedirectURI(u, nil, false); err != nil {
 				t.Fatalf("accepted redirect URI %q: %v", u, err)
 			}
 		}

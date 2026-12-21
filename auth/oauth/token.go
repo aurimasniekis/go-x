@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/aurimasniekis/go-x/ratelimit"
 )
 
 // verifierRE matches a PKCE code verifier (RFC 7636 section 4.1).
@@ -44,8 +42,9 @@ type TokenResponse struct {
 // client, the redirect URI and the PKCE verifier. A code presented twice
 // revokes the grant it created. Each refresh token can be used once: it is
 // replaced by a new one, and presenting a used one revokes the whole grant.
-// Static confidential clients must authenticate; failures are throttled with
-// exponential backoff per client and per address.
+// Confidential clients (static or registered for a secret) must
+// authenticate; failures are throttled with exponential backoff per client
+// and per address.
 //
 // Errors follow RFC 6749 section 5.2: invalid_request, invalid_client (401),
 // invalid_grant, unsupported_grant_type, invalid_scope, invalid_target,
@@ -94,9 +93,10 @@ func onceOnly(form url.Values, keys ...string) *Error {
 func clientKey(id string) string { return "oauth-client:" + id }
 
 // authenticateClient establishes the client ID of a token or revocation
-// request, and authenticates it when it is a static confidential client.
-// Other clients are public: their requests are bound to them by the code or
-// token they present, not by a secret.
+// request, and authenticates it when it is a confidential client: a static
+// one with a secret, or one registered for a secret. Other clients are
+// public: their requests are bound to them by the code or token they present,
+// not by a secret.
 func (s *Server[S]) authenticateClient(ctx context.Context, ip string, form url.Values, basic *ClientAuth) (string, *Error) {
 	id, secret := form.Get("client_id"), form.Get("client_secret")
 	if basic != nil {
@@ -114,29 +114,26 @@ func (s *Server[S]) authenticateClient(ctx context.Context, ip string, form url.
 	if len(id) > maxClientIDURLLen {
 		return "", invalidClient()
 	}
-	sc, isStatic := s.static[id]
-	if !isStatic || !sc.secret {
+	var check func() (bool, error)
+	switch sc, isStatic := s.static[id]; {
+	case isStatic && sc.secret:
+		check = func() (bool, error) {
+			got := sha256.Sum256([]byte(secret))
+			return subtle.ConstantTimeCompare(got[:], sc.digest[:]) == 1, nil
+		}
+	case !isStatic && s.fmtConfidential.Check(id) == nil:
+		// The ID format says a secret is required, so that a missing or
+		// incomplete record never turns the client into a public one.
+		check = func() (bool, error) { return s.checkRegisteredSecret(ctx, id, secret) }
+	default:
 		if secret != "" {
 			return "", invalidClient()
 		}
 		return id, nil
 	}
-	att, err := s.cfg.limits.ClientAuth.Attempt(ctx, clientKey(id), "oauth-ip:"+ratelimit.IPKey(ip))
-	if err != nil && !att.Allowed {
-		if att.RetryAfter > 0 {
-			return "", rateLimited(att.RetryAfter)
-		}
-		return "", internalError("client auth throttle", err)
+	if e := s.throttle(ctx, ip, id, check); e != nil {
+		return "", e
 	}
-	if !att.Allowed {
-		return "", rateLimited(att.RetryAfter)
-	}
-	got := sha256.Sum256([]byte(secret))
-	if subtle.ConstantTimeCompare(got[:], sc.digest[:]) != 1 {
-		_ = att.Fail(ctx)
-		return "", invalidClient()
-	}
-	_ = att.Succeed(ctx, clientKey(id))
 	return id, nil
 }
 

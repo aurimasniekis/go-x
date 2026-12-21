@@ -8,7 +8,8 @@ summary: "How clients are identified (registration, metadata documents, static c
 ## Three kinds of client
 
 **Dynamic clients** (RFC 7591) register themselves at `/oauth/register` when
-you enable `WithDCR`. They are public (no secret): the authorization code is
+you enable `WithDCR`. They are public (no secret) unless you also allow
+[confidential ones](#confidential-dynamic-clients): the authorization code is
 protected by PKCE. The registered `client_id` has the form `oauth_cl_...`.
 Registrations that no user ever approved are capped (500 by default): when
 the cap is reached the oldest unused ones are evicted, so a flood of
@@ -41,6 +42,50 @@ digest of the secret is kept in memory. Load secrets from your secret store,
 not from source code. A secret must be at least 32 bytes
 (`MinStaticSecretLen`) or `New` fails: generate it from a CSPRNG.
 
+## Confidential dynamic clients
+
+`WithConfidentialClients` lets a client register with
+`token_endpoint_auth_method` `client_secret_basic` or `client_secret_post`.
+It is off by default. Registration is open to anyone, so a secret says nothing
+about *who* the client is (show these clients as unvetted, like any dynamic
+client). What it adds is that a stolen code or refresh token is useless
+without the secret too. PKCE stays required.
+
+It needs `WithDCR` and a store that implements
+[`ClientSecretStore`](storage.md#confidential-clients); `MemoryStore` does.
+
+- The response carries `client_secret` (`oauth_cs_...`, 256 random bits) and
+  `client_secret_expires_at: 0`. The secret is shown once; the store gets
+  only its digest, from the same hasher as tokens (`WithHasher`).
+- The `client_id` has the form `oauth_cc_...`. An ID of that form must
+  authenticate at the token and revocation endpoints, even if its record is
+  missing. Either method is accepted, whichever was registered.
+- A request that names no method registers a public client, although RFC 7591
+  would default to `client_secret_basic`.
+- Failed secrets back off exponentially per client and per address
+  (`Limits.ClientAuth`). Anyone who knows a `client_id` can trigger that
+  client's backoff. The default store is per process: with several processes
+  pass a `ratelimit.Backoff` over a shared one.
+- Metadata document clients stay public. Never used confidential clients are
+  evicted under the same cap as public ones.
+- Turning the option off stops new registrations; existing clients keep
+  authenticating.
+
+### Rotating a secret
+
+```go
+// Both secrets work for a day.
+secret, err := srv.RotateClientSecret(ctx, clientID, 24*time.Hour)
+// After a leak: the old secret stops working at once.
+secret, err = srv.RotateClientSecret(ctx, clientID, 0)
+```
+
+The server has no endpoint for this: call it from your own administration or
+client management page, after checking that the caller may do it. At most two
+secrets are valid, so rotating again during a grace period drops the oldest.
+Rotation does not revoke grants; after a leak also revoke the ones you doubt
+with `RevokeGrant`.
+
 ## Grant types
 
 A client's `grant_types` (in a registration or a metadata document) may list
@@ -66,8 +111,9 @@ for static clients) if it:
   `view-source`, `chrome`, `chrome-extension`, `ws`, `wss`, or a
   single-letter scheme;
 - is https, http to the loopback IP literals `127.0.0.1` or `[::1]` (not
-  `localhost`, other `127.x` addresses or `[::ffff:127.0.0.1]`: RFC 8252
-  section 8.3 recommends against names that may resolve elsewhere), or a
+  `localhost` [unless allowed](#localhost-redirects), other `127.x` addresses
+  or `[::ffff:127.0.0.1]`: RFC 8252 section 8.3 recommends against names that
+  may resolve elsewhere), or a
   private-use scheme named by a reverse domain name, so it must contain a dot,
   such as `com.example.app:/callback` (RFC 8252 section 7.1; `myapp://x`,
   `ms-msdt:` or `search-ms:` are refused);
@@ -81,6 +127,22 @@ one, byte for byte. The one exception is RFC 8252 section 7.3: a registered
 loopback http URI *without* a port (`http://127.0.0.1/cb`) matches any port
 on the same host literal, path and query. `127.0.0.1` and `[::1]` are
 different literals, and a registered port is part of the identity.
+
+### Localhost redirects
+
+Some clients can only register `http://localhost/...`.
+`WithLocalhostRedirects` accepts exactly the host `localhost` (lower case) for
+dynamic, metadata document and static clients. A registered localhost URI
+matches a requested one with **any port**, also when it was registered with a
+port, and the same path and query. It does not match `127.0.0.1` or `[::1]`,
+nor do they match it.
+
+It is off by default for a reason. The name is resolved on the user's machine:
+a hosts file or DNS setup can point it elsewhere, and it may resolve to both
+`127.0.0.1` and `::1`, so that another local program listening on the address
+the client does not use receives the authorization code. PKCE keeps that code
+from being exchanged without the verifier, but it does not stop the request
+from being intercepted or the sign-in from failing. Prefer the IP literals.
 
 The authorization request must not repeat `response_type`, `client_id`,
 `redirect_uri`, `scope`, `state`, `code_challenge` or

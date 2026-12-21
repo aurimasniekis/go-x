@@ -20,8 +20,10 @@ const (
 	SourceStatic ClientSource = "static"
 )
 
-// Client is a dynamically registered public client, as a [Store] keeps it.
-// Static and metadata-document clients are not stored.
+// Client is a dynamically registered client, as a [Store] keeps it. It is
+// public unless it registered for a client secret, see
+// [WithConfidentialClients]. Static and metadata-document clients are not
+// stored.
 type Client struct {
 	// ID is the client_id the server issued.
 	ID string
@@ -41,6 +43,44 @@ type Client struct {
 	// zero time means the client is unused, which is what the cap on
 	// unused clients counts.
 	LastUsedAt time.Time
+
+	// The fields below are set only for confidential clients. A store used
+	// with [WithConfidentialClients] must persist them and implement
+	// [ClientSecretStore].
+
+	// AuthMethod is the token_endpoint_auth_method the client registered
+	// with, "client_secret_basic" or "client_secret_post", or "" for a
+	// public client.
+	AuthMethod string
+	// SecretDigest is the digest of the current client secret. The secret
+	// itself is never stored.
+	SecretDigest []byte
+	// OldSecretDigest is the digest of the secret replaced by the last
+	// rotation that had a grace period, or empty.
+	OldSecretDigest []byte
+	// OldSecretExpiresAt is when the old secret stops being accepted; the
+	// zero time when there is none.
+	OldSecretExpiresAt time.Time
+}
+
+// ClientSecretStore is the optional interface of a [Store] that keeps
+// confidential clients; [WithConfidentialClients] and
+// [Server.RotateClientSecret] require it. A store that implements it must
+// round-trip every [Client] field.
+//
+// Both methods change only the fields they name and must be atomic across
+// processes sharing the database, so that a consent being recorded while a
+// secret is rotated cannot write the old secret back. A missing client is
+// reported with an error wrapping [ErrNotFound].
+type ClientSecretStore interface {
+	// RotateClientSecret makes digest the client's SecretDigest and sets
+	// OldSecretExpiresAt to oldExpiresAt. When oldExpiresAt is not zero,
+	// OldSecretDigest becomes the previous SecretDigest; when it is zero,
+	// OldSecretDigest is cleared. An earlier old digest is dropped either
+	// way.
+	RotateClientSecret(ctx context.Context, id string, digest []byte, oldExpiresAt time.Time) error
+	// MarkClientUsed sets the client's LastUsedAt to at.
+	MarkClientUsed(ctx context.Context, id string, at time.Time) error
 }
 
 // PendingRequest is an authorization request waiting for the user's

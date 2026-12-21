@@ -20,6 +20,31 @@ and single-process tools; it loses everything on exit.
 | Housekeeping | `Purge(before)` | Deletes records that expired before the time. |
 | Housekeeping (optional) | `RequestPurger.PurgeRequests(before)` | Deletes pending requests that expired before the time; `Server.Purge` calls it with the current time. |
 
+### Confidential clients
+
+To use `WithConfidentialClients`, implement the optional `ClientSecretStore`
+and persist the four extra `Client` fields: `AuthMethod`, `SecretDigest`,
+`OldSecretDigest` and `OldSecretExpiresAt` (empty digests and the zero time
+for public clients).
+
+| Method | Notes |
+| ------ | ----- |
+| `RotateClientSecret(id, digest, oldExpiresAt)` | **Atomic.** The current digest becomes the old one when `oldExpiresAt` is set, else the old one is cleared. |
+| `MarkClientUsed(id, at)` | Sets only `LastUsedAt`, so it cannot write back a rotated secret. |
+
+```sql
+-- RotateClientSecret: one statement; the right side reads the old row
+UPDATE oauth_clients SET
+  old_secret_digest = CASE WHEN $3 IS NULL THEN NULL ELSE secret_digest END,
+  old_secret_expires_at = $3,
+  secret_digest = $2
+WHERE id = $1;
+```
+
+No row changed means `ErrNotFound`. `New` refuses the option for a store
+without these methods, so that a store written before them cannot drop a
+secret silently.
+
 `Client`, `PendingRequest` and `Grant` carry a `NoRefresh` flag: persist it, or
 clients that registered without `refresh_token` will get refresh tokens.
 
@@ -42,7 +67,9 @@ UPDATE oauth_tokens SET used_at = $2 WHERE id = $1 AND used_at IS NULL;
 ## Schema sketch
 
 ```sql
-CREATE TABLE oauth_clients  (id TEXT PRIMARY KEY, name TEXT, uri TEXT, redirect_uris TEXT, created_at BIGINT, last_used_at BIGINT);
+CREATE TABLE oauth_clients  (id TEXT PRIMARY KEY, name TEXT, uri TEXT, redirect_uris TEXT, no_refresh INTEGER,
+                             auth_method TEXT, secret_digest BLOB, old_secret_digest BLOB, old_secret_expires_at BIGINT,
+                             created_at BIGINT, last_used_at BIGINT);
 CREATE TABLE oauth_requests (digest BLOB PRIMARY KEY, data TEXT, expires_at BIGINT);
 CREATE TABLE oauth_codes    (digest BLOB PRIMARY KEY, grant_id TEXT, client_id TEXT, redirect_uri TEXT, code_challenge TEXT,
                              created_at BIGINT, expires_at BIGINT, used_at BIGINT);
@@ -70,7 +97,8 @@ func TestStore(t *testing.T) {
 
 `oauthtest.Run` covers every method, the three atomic operations under
 concurrency, the replay marker, ordering, idempotent revocation, purge rules
-and context cancellation.
+and context cancellation. For a `ClientSecretStore` it also checks hashed
+secrets and rotation.
 
 ## Digests and key rotation
 

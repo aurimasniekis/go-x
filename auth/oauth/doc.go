@@ -22,7 +22,7 @@
 //   - PKCE with S256 only, always; the plain method does not exist.
 //   - Exact redirect URI matching, with only the port of registered
 //     http URIs for 127.0.0.1 and [::1] ignored (RFC 8252; "localhost" is
-//     refused). A scheme deny-list (javascript, data, file, ...), https,
+//     refused unless [WithLocalhostRedirects]). A scheme deny-list (javascript, data, file, ...), https,
 //     loopback http or reverse-domain private-use schemes only, and an
 //     optional host allow-list ([WithRedirectHosts]). Repeated
 //     authorization parameters are refused.
@@ -32,12 +32,13 @@
 //   - Refresh tokens rotate; presenting a used one revokes the grant, with no
 //     grace period.
 //   - Tokens are bound to one resource (RFC 8707) and refused for any other.
-//   - Public clients only for registered clients; client ID metadata
-//     documents are fetched through netpolicy (no private networks, no
-//     redirects, bounded size). Static confidential clients exist but are
-//     off unless configured.
+//   - Registered clients are public unless [WithConfidentialClients] lets
+//     them ask for a secret, which is stored as a digest and rotated with
+//     [Server.RotateClientSecret]. Client ID metadata documents are fetched
+//     through netpolicy (no private networks, no redirects, bounded size).
+//     Static confidential clients exist but are off unless configured.
 //   - Rate limits per client address (IPv6 per /64) and persistent
-//     exponential backoff for static client secrets.
+//     exponential backoff for client secrets.
 //
 // # Tokens and storage
 //

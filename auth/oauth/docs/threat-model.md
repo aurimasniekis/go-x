@@ -8,7 +8,7 @@ summary: "What the OAuth server defends against, what it leaves to the applicati
 
 - **Authorization codes, access and refresh tokens**: bearer credentials.
 - **The grant table**: who approved what for which client.
-- **Static client secrets and HMAC keys**, when used.
+- **Client secrets** (static or registered) **and HMAC keys**, when used.
 - **The user's consent**: a decision that must be informed and deliberate.
 
 ## Threats and mitigations
@@ -17,7 +17,7 @@ summary: "What the OAuth server defends against, what it leaves to the applicati
 | ------ | ---------- | ----------------------- |
 | Code interception or injection | PKCE with S256 always; code bound to client, redirect URI and verifier; 60 s, single use. The bindings are checked *before* the code is consumed, so someone who only saw a code cannot spend it or make the real exchange look like a replay | Serve the authorization endpoint only over https |
 | Code replay | Atomic single use; a replay revokes the grant it created | Alert on `EventReuseDetected` |
-| Open redirect, token leak to another site | Exact redirect matching; any-port only for `127.0.0.1` and `[::1]` (not `localhost`); scheme deny-list and reverse-domain private-use schemes; https or loopback only; optional host allow-list; repeated authorization parameters refused with a direct error; untrusted redirects are never followed with an error | Choose `WithRedirectHosts` when your clients are known |
+| Open redirect, token leak to another site | Exact redirect matching; any-port only for `127.0.0.1` and `[::1]` (`localhost` is refused unless `WithLocalhostRedirects`, see [the clients guide](clients.md#localhost-redirects)); scheme deny-list and reverse-domain private-use schemes; https or loopback only; optional host allow-list; repeated authorization parameters refused with a direct error; untrusted redirects are never followed with an error | Choose `WithRedirectHosts` when your clients are known |
 | Stolen refresh token | Rotation on every use; reuse revokes the grant, no grace period | Show connected apps; offer revocation |
 | Token for another service (confused deputy) | Tokens bound to one resource; `Authenticate` refuses others; `resource` checked at every endpoint | Serve one resource per server |
 | Malicious dynamic client impersonating a known app | Consent shows the redirect host and labels names as client-claimed; unvetted sources are flagged | Display them prominently and escaped |
@@ -27,7 +27,8 @@ summary: "What the OAuth server defends against, what it leaves to the applicati
 | Weak or leaked tokens | 256 random bits, only digests stored, optional keyed HMAC | Keep keys outside the database |
 | Database leak | Digests only; secrets never stored | Encrypt backups |
 | Learning why a token failed | `Authenticate` returns one `ErrInvalidToken`; token errors are generic | Answer 401 uniformly |
-| Guessing static client secrets | SHA-256 compare in constant time; persistent exponential backoff per client and address | Secrets of at least 32 bytes are required; generate them randomly |
+| Guessing client secrets | Digest compare in constant time; persistent exponential backoff per client and address; registered secrets are 256 random bits | Generate static secrets randomly (at least 32 bytes are required) |
+| Leaked registered client secret | Rotation with no grace period ends it at once; only digests are stored | Authorize rotation yourself; revoke doubtful grants |
 | Secrets in logs | Errors, descriptions and audit events never contain tokens, codes, handles or verifiers | Do not log request bodies or `Authorization` headers |
 | Cross-origin abuse of endpoints | No cookies are used; CORS is open on purpose | Protect your consent form against CSRF |
 | Consent clickjacking and CSRF | Not in scope of this module | Frame-deny headers and a CSRF token on the decision form |
@@ -70,14 +71,17 @@ ones when it is full.
   scopes; the grant is the unit of consent.
 - **Revoking any token revokes its grant.** Simpler to reason about, and the
   safe direction when a client reports a token as compromised.
-- **Public clients for registered clients.** Registered secrets of unvetted
-  clients protect nothing; confidential clients are operator-configured.
+- **Public clients by default for registered clients.** A secret handed to an
+  unvetted client does not identify it. `WithConfidentialClients` is for
+  applications whose clients keep a secret and want codes and refresh tokens
+  bound to it as well. Confidential client IDs have their own format, so that
+  a lost record fails closed instead of becoming a public client.
 
 ## Timing and comparisons
 
 Codes, tokens and handles are looked up by digest, so lookup timing reveals
 nothing about a secret an attacker does not already hold. The PKCE verifier
-and static client secrets are compared with constant-time functions
+and client secrets are compared with constant-time functions
 (`crypto/subtle`) over fixed-length digests.
 
 ## Out of scope

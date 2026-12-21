@@ -36,8 +36,12 @@ type Server[S any] struct {
 	fmtCode    token.Format
 	fmtHandle  token.Format
 	fmtClient  token.Format
-	hasher     token.Hasher
-	cimd       *cimdFetcher
+	// fmtConfidential and fmtSecret shape the ID and the secret of a
+	// confidential client registered at run time.
+	fmtConfidential token.Format
+	fmtSecret       token.Format
+	hasher          token.Hasher
+	cimd            *cimdFetcher
 
 	// backoffStore is the default ClientAuth store, kept so that Purge can
 	// prune it; nil when the application supplied its own Backoff.
@@ -108,12 +112,21 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 	}
 	for kind, dst := range map[string]*token.Format{
 		"at": &s.fmtAccess, "rt": &s.fmtRefresh, "ac": &s.fmtCode, "rq": &s.fmtHandle, "cl": &s.fmtClient,
+		"cc": &s.fmtConfidential, "cs": &s.fmtSecret,
 	} {
 		f, err := token.NewFormat(cfg.prefix, kind)
 		if err != nil {
 			return bad("token prefix: %v", err)
 		}
 		*dst = f
+	}
+	if cfg.confidential {
+		if !cfg.dcr {
+			return bad("confidential clients need dynamic client registration (WithDCR)")
+		}
+		if _, ok := st.(ClientSecretStore); !ok {
+			return bad("confidential clients need a store that implements ClientSecretStore")
+		}
 	}
 	s.hasher = cfg.hasher
 	if s.hasher == nil {
@@ -123,7 +136,7 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 		s.static = make(map[string]staticClient, len(cfg.static))
 	}
 	for _, c := range cfg.static {
-		if c.ID == "" || strings.Contains(c.ID, "://") || s.fmtClient.Check(c.ID) == nil {
+		if c.ID == "" || strings.Contains(c.ID, "://") || s.issuedID(c.ID) {
 			return bad("static client ID %q is empty or looks like a URL or issued ID", c.ID)
 		}
 		if _, dup := s.static[c.ID]; dup {
@@ -133,7 +146,7 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 			return bad("static client %q has no redirect URIs", c.ID)
 		}
 		for _, u := range c.RedirectURIs {
-			if _, err := parseRedirectURI(u, cfg.redirectHosts); err != nil {
+			if _, err := parseRedirectURI(u, cfg.redirectHosts, cfg.localhost); err != nil {
 				return bad("static client %q: %v", c.ID, err)
 			}
 		}
@@ -149,9 +162,14 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 	}
 	s.fillLimits()
 	if cfg.cimd {
-		s.cimd = newCIMDFetcher(cfg.cimdPolicy, cfg.redirectHosts, cfg.now)
+		s.cimd = newCIMDFetcher(cfg.cimdPolicy, cfg.redirectHosts, cfg.localhost, cfg.now)
 	}
 	return s, nil
+}
+
+// issuedID reports whether id looks like a client ID the server issues.
+func (s *Server[S]) issuedID(id string) bool {
+	return s.fmtClient.Check(id) == nil || s.fmtConfidential.Check(id) == nil
 }
 
 // fillLimits installs the default rate limiters for the nil ones.

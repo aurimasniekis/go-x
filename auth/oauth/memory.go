@@ -51,6 +51,8 @@ func notFound(what string) error { return fmt.Errorf("%w: %s", ErrNotFound, what
 
 func cloneClient(c Client) Client {
 	c.RedirectURIs = slices.Clone(c.RedirectURIs)
+	c.SecretDigest = slices.Clone(c.SecretDigest)
+	c.OldSecretDigest = slices.Clone(c.OldSecretDigest)
 	return c
 }
 
@@ -85,6 +87,40 @@ func (m *MemoryStore[S]) Client(ctx context.Context, id string) (Client, error) 
 		return Client{}, notFound("client")
 	}
 	return cloneClient(c), nil
+}
+
+// RotateClientSecret implements [ClientSecretStore.RotateClientSecret].
+func (m *MemoryStore[S]) RotateClientSecret(ctx context.Context, id string, digest []byte, oldExpiresAt time.Time) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	c, ok := m.clients[id]
+	if !ok {
+		return notFound("client")
+	}
+	c.OldSecretDigest = nil
+	if !oldExpiresAt.IsZero() {
+		c.OldSecretDigest = c.SecretDigest
+	}
+	c.SecretDigest, c.OldSecretExpiresAt = slices.Clone(digest), oldExpiresAt
+	m.clients[id] = c
+	return nil
+}
+
+// MarkClientUsed implements [ClientSecretStore.MarkClientUsed].
+func (m *MemoryStore[S]) MarkClientUsed(ctx context.Context, id string, at time.Time) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	c, ok := m.clients[id]
+	if !ok {
+		return notFound("client")
+	}
+	c.LastUsedAt = at
+	m.clients[id] = c
+	return nil
 }
 
 // CountUnusedClients implements [Store.CountUnusedClients].

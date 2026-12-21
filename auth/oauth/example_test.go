@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/aurimasniekis/go-x/auth/oauth"
 )
@@ -181,6 +182,71 @@ func ExampleServer_Register() {
 	// Output:
 	// [authorization_code]
 	// invalid_redirect_uri
+}
+
+// A service that can keep a secret registers as a confidential client, which
+// the server allows only with WithConfidentialClients. The secret is returned
+// once. Rotating it with a grace period lets the service switch over while
+// the old secret still works.
+func ExampleServer_RotateClientSecret() {
+	ctx := context.Background()
+	srv, err := oauth.New[Project](oauth.NewMemoryStore[Project](),
+		oauth.WithIssuer("https://auth.example.com"),
+		oauth.WithDCR(0),
+		oauth.WithConfidentialClients(),
+	)
+	if err != nil {
+		panic(err)
+	}
+	reg, oerr := srv.Register(ctx, "192.0.2.10", oauth.Registration{
+		RedirectURIs:            []string{"https://client.example.org/callback"},
+		TokenEndpointAuthMethod: "client_secret_basic",
+	})
+	if oerr != nil {
+		panic(oerr)
+	}
+	fmt.Println(reg.TokenEndpointAuthMethod, reg.ClientSecret != "")
+
+	newSecret, err := srv.RotateClientSecret(ctx, reg.ClientID, 24*time.Hour)
+	if err != nil {
+		panic(err)
+	}
+	// The token and revocation endpoints accept both until the grace ends.
+	for _, secret := range []string{reg.ClientSecret, newSecret, "wrong"} {
+		oerr := srv.Revoke(ctx, "192.0.2.10", url.Values{"token": {"some-token"}},
+			&oauth.ClientAuth{ID: reg.ClientID, Secret: secret})
+		fmt.Println(oerr == nil)
+	}
+	// Output:
+	// client_secret_basic true
+	// true
+	// true
+	// false
+}
+
+// Native clients that can only listen on "localhost" need
+// WithLocalhostRedirects, off by default (RFC 8252 section 8.3). A registered
+// localhost URI then accepts any port.
+func ExampleWithLocalhostRedirects() {
+	ctx := context.Background()
+	srv, err := oauth.New[Project](oauth.NewMemoryStore[Project](),
+		oauth.WithIssuer("https://auth.example.com"),
+		oauth.WithDCR(0),
+		oauth.WithLocalhostRedirects(),
+	)
+	if err != nil {
+		panic(err)
+	}
+	reg, oerr := srv.Register(ctx, "192.0.2.10", oauth.Registration{RedirectURIs: []string{"http://localhost/callback"}})
+	if oerr != nil {
+		panic(oerr)
+	}
+	_, oerr = srv.Authorize(ctx, "192.0.2.10", oauth.AuthorizeParams{
+		ResponseType: "code", ClientID: reg.ClientID, RedirectURI: "http://localhost:51234/callback",
+		CodeChallenge: strings.Repeat("A", 43), CodeChallengeMethod: "S256",
+	})
+	fmt.Println("accepted:", oerr == nil)
+	// Output: accepted: true
 }
 
 // Purge removes expired records; run it periodically. It also prunes the

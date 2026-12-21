@@ -11,7 +11,10 @@
 // Run covers every Store method: round trips of all fields (including zero
 // times), ErrNotFound, the atomic take of pending requests and codes, replay
 // detection on codes, single use of refresh tokens, idempotent revocation,
-// grant listing and the eviction and purge rules. It uses whole-second
+// grant listing and the eviction and purge rules. For a store that implements
+// [oauth.ClientSecretStore] it also checks confidential clients: hashed
+// secrets, atomic rotation with and without a grace period, and a whole flow
+// on a [oauth.Server]. It uses whole-second
 // times in UTC, so stores may truncate finer precision.
 //
 // The package has no state; Run may be called from parallel tests whose

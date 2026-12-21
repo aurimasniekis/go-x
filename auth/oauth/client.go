@@ -45,7 +45,8 @@ var errFetchBusy = errors.New("too many metadata document fetches in flight")
 
 // Registration is the client metadata of dynamic client registration
 // (RFC 7591), as sent by a client and as returned by [Server.Register].
-// Only public clients (token_endpoint_auth_method "none") are supported.
+// Clients are public (token_endpoint_auth_method "none") unless the server
+// allows confidential ones, see [WithConfidentialClients].
 type Registration struct {
 	// ClientID is set in the response.
 	ClientID string `json:"client_id,omitempty"`
@@ -57,7 +58,9 @@ type Registration struct {
 	ClientURI string `json:"client_uri,omitempty"`
 	// RedirectURIs are required: one to ten valid redirect URIs.
 	RedirectURIs []string `json:"redirect_uris"`
-	// TokenEndpointAuthMethod must be "none" or empty.
+	// TokenEndpointAuthMethod must be "none" or empty, or, with
+	// [WithConfidentialClients], "client_secret_basic" or
+	// "client_secret_post". Empty means "none".
 	TokenEndpointAuthMethod string `json:"token_endpoint_auth_method,omitempty"`
 	// GrantTypes defaults to authorization_code and refresh_token.
 	GrantTypes []string `json:"grant_types,omitempty"`
@@ -66,6 +69,12 @@ type Registration struct {
 	// Scope is the space-separated scopes the client intends to use; it
 	// must name known scopes.
 	Scope string `json:"scope,omitempty"`
+	// ClientSecret is set in the response to a confidential client, only
+	// this once. It is ignored in a request.
+	ClientSecret string `json:"client_secret,omitempty"`
+	// ClientSecretExpiresAt is set in the response together with
+	// ClientSecret; 0 means that the secret does not expire.
+	ClientSecretExpiresAt *int64 `json:"client_secret_expires_at,omitempty"`
 }
 
 // resolved is a client as authorization needs it.
@@ -97,9 +106,15 @@ func problem(code ErrorCode, format string, a ...any) *metadataError {
 }
 
 // cleanMetadata validates the metadata shared by dynamic registration and
-// metadata documents and returns the normalized pieces.
-func cleanMetadata(name, clientURI string, uris []string, authMethod string, grants, responses []string, hosts []string) (cleanName string, cleanURIs []string, p *metadataError) {
-	if authMethod != "" && authMethod != "none" {
+// metadata documents and returns the normalized pieces. secrets allows the
+// client secret authentication methods.
+func cleanMetadata(name, clientURI string, uris []string, authMethod string, grants, responses []string, secrets bool, hosts []string, localhost bool) (cleanName string, cleanURIs []string, p *metadataError) {
+	switch {
+	case authMethod == "" || authMethod == authNone:
+	case secrets && (authMethod == authSecretBasic || authMethod == authSecretPost):
+	case secrets:
+		return "", nil, problem(CodeInvalidClientMetadata, "unsupported token_endpoint_auth_method")
+	default:
 		return "", nil, problem(CodeInvalidClientMetadata, "only token_endpoint_auth_method \"none\" is supported")
 	}
 	for _, g := range grants {
@@ -119,7 +134,7 @@ func cleanMetadata(name, clientURI string, uris []string, authMethod string, gra
 		return "", nil, problem(CodeInvalidRedirectURI, "redirect_uris needs between 1 and %d entries", maxRedirectURIs)
 	}
 	for _, u := range uris {
-		if _, err := parseRedirectURI(u, hosts); err != nil {
+		if _, err := parseRedirectURI(u, hosts, localhost); err != nil {
 			return "", nil, problem(CodeInvalidRedirectURI, "%s", strings.TrimPrefix(err.Error(), ErrInvalidRedirectURI.Error()+": "))
 		}
 	}
@@ -164,8 +179,9 @@ func printable(s string) bool {
 	return true
 }
 
-// Register registers a public client (RFC 7591) and returns its metadata
-// with the new client_id. ip is the client's address, for rate limiting.
+// Register registers a client (RFC 7591) and returns its metadata with the
+// new client_id and, for a confidential client (see
+// [WithConfidentialClients]), its client_secret. ip is the client's address, for rate limiting.
 // Registration must be enabled with [WithDCR]; otherwise it returns an error
 // with status 404.
 //
@@ -180,7 +196,7 @@ func (s *Server[S]) Register(ctx context.Context, ip string, in Registration) (*
 	if e := s.allow(s.cfg.limits.Register, ip); e != nil {
 		return nil, e
 	}
-	name, uris, p := cleanMetadata(in.ClientName, in.ClientURI, in.RedirectURIs, in.TokenEndpointAuthMethod, in.GrantTypes, in.ResponseTypes, s.cfg.redirectHosts)
+	name, uris, p := cleanMetadata(in.ClientName, in.ClientURI, in.RedirectURIs, in.TokenEndpointAuthMethod, in.GrantTypes, in.ResponseTypes, s.cfg.confidential, s.cfg.redirectHosts, s.cfg.localhost)
 	if p != nil {
 		return nil, badRequest(p.code, p.reason)
 	}
@@ -198,12 +214,26 @@ func (s *Server[S]) Register(ctx context.Context, ip string, in Registration) (*
 		}
 		s.emit(ctx, Event{Type: EventClientEvicted, IP: ip, Reason: "unused cap"})
 	}
-	id, err := s.fmtClient.New(nil)
+	method, idFormat := authNone, s.fmtClient
+	if in.TokenEndpointAuthMethod == authSecretBasic || in.TokenEndpointAuthMethod == authSecretPost {
+		method, idFormat = in.TokenEndpointAuthMethod, s.fmtConfidential
+	}
+	id, err := idFormat.New(nil)
 	if err != nil {
 		return nil, internalError("client id", err)
 	}
 	now := s.now()
 	c := Client{ID: id, Name: name, URI: in.ClientURI, RedirectURIs: uris, CreatedAt: now, NoRefresh: noRefresh(in.GrantTypes)}
+	var secret string
+	var secretExpiresAt *int64
+	if method != authNone {
+		c.AuthMethod = method
+		secret, c.SecretDigest, err = s.newSecret(s.fmtSecret)
+		if err != nil {
+			return nil, internalError("client secret", err)
+		}
+		secretExpiresAt = new(int64) // 0: it does not expire
+	}
 	if err := s.st.PutClient(ctx, c); err != nil {
 		return nil, internalError("put client", err)
 	}
@@ -214,8 +244,8 @@ func (s *Server[S]) Register(ctx context.Context, ip string, in Registration) (*
 	}
 	return &Registration{
 		ClientID: id, ClientIDIssuedAt: now.Unix(), ClientName: name, ClientURI: in.ClientURI,
-		RedirectURIs: uris, TokenEndpointAuthMethod: "none", GrantTypes: grants,
-		ResponseTypes: []string{"code"}, Scope: scope,
+		RedirectURIs: uris, TokenEndpointAuthMethod: method, GrantTypes: grants,
+		ResponseTypes: []string{"code"}, Scope: scope, ClientSecret: secret, ClientSecretExpiresAt: secretExpiresAt,
 	}, nil
 }
 
@@ -280,7 +310,7 @@ func (s *Server[S]) resolveClient(ctx context.Context, ip, id string) (*resolved
 		}
 		return c, nil
 	}
-	if s.cfg.dcr && s.fmtClient.Check(id) == nil {
+	if s.cfg.dcr && s.issuedID(id) {
 		c, err := s.st.Client(ctx, id)
 		if errors.Is(err, ErrNotFound) {
 			return nil, badRequest(CodeInvalidRequest, "unknown client")
@@ -299,8 +329,10 @@ type cimdFetcher struct {
 	policy netpolicy.Policy
 	client *http.Client
 	hosts  []string
-	now    func() time.Time
-	slots  chan struct{} // limits concurrent fetches
+	// localhost: see [WithLocalhostRedirects].
+	localhost bool
+	now       func() time.Time
+	slots     chan struct{} // limits concurrent fetches
 
 	mu    sync.Mutex
 	perIP map[string]int // fetches in flight per requester key
@@ -314,9 +346,9 @@ type cimdEntry struct {
 	expires time.Time
 }
 
-func newCIMDFetcher(p netpolicy.Policy, hosts []string, now func() time.Time) *cimdFetcher {
+func newCIMDFetcher(p netpolicy.Policy, hosts []string, localhost bool, now func() time.Time) *cimdFetcher {
 	return &cimdFetcher{
-		policy: p, client: p.Client(metadataTimeout), hosts: hosts, now: now,
+		policy: p, client: p.Client(metadataTimeout), hosts: hosts, localhost: localhost, now: now,
 		slots: make(chan struct{}, cimdMaxFetches), cache: map[string]cimdEntry{}, perIP: map[string]int{},
 	}
 }
@@ -478,7 +510,7 @@ func (f *cimdFetcher) download(ctx context.Context, id string) (*resolved, time.
 			return nil, 0, problem(CodeInvalidRequest, "document is not JSON")
 		}
 	}
-	c, err := parseMetadataDocument(id, res.Body, f.hosts)
+	c, err := parseMetadataDocument(id, res.Body, f.hosts, f.localhost)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -487,7 +519,7 @@ func (f *cimdFetcher) download(ctx context.Context, id string) (*resolved, time.
 
 // parseMetadataDocument validates the body of a metadata document fetched
 // from id.
-func parseMetadataDocument(id string, body []byte, hosts []string) (*resolved, error) {
+func parseMetadataDocument(id string, body []byte, hosts []string, localhost bool) (*resolved, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, problem(CodeInvalidRequest, "document is not a JSON object")
@@ -504,7 +536,7 @@ func parseMetadataDocument(id string, body []byte, hosts []string) (*resolved, e
 	if doc.ClientID != id {
 		return nil, problem(CodeInvalidRequest, "client_id does not match the document URL")
 	}
-	name, uris, p := cleanMetadata(doc.ClientName, doc.ClientURI, doc.RedirectURIs, doc.TokenEndpointAuthMethod, doc.GrantTypes, doc.ResponseTypes, hosts)
+	name, uris, p := cleanMetadata(doc.ClientName, doc.ClientURI, doc.RedirectURIs, doc.TokenEndpointAuthMethod, doc.GrantTypes, doc.ResponseTypes, false, hosts, localhost)
 	if p != nil {
 		return nil, p
 	}
