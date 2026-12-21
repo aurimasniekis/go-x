@@ -20,11 +20,11 @@ each, and what remains the application's job.
 | ------ | ---------- | ----------------------- |
 | Guessing a token | 256 random bits from `crypto/rand` | Rate-limit failed authentications per client |
 | Database leak | Only digests are stored; keyed digests with `NewHMAC` | Keep the HMAC key outside the database |
-| Database write access | With `NewHMAC`, an attacker cannot forge a digest for a token they invent | Protect the database |
+| Database write access | With `NewHMAC`, an attacker cannot forge a digest for a token they invent; not so for formats accepted with `WithLegacyFormat`, which use their own digests | Protect the database; retire old formats |
 | Token leaked in code, logs or chat | Distinctive prefix for secret scanners; expiry by default; revocation | Register the prefix with your scanners; never log `Authorization` headers |
 | Stolen token used elsewhere | Optional source CIDRs; last use and address recorded | Pass the real client address; show last use to owners |
 | Learning why a token failed | One unwrapped `ErrInvalid` for every refusal | Return one response for all of them |
-| Garbage or huge input | Length and alphabet check before any hashing or lookup | Limit header sizes |
+| Garbage or huge input | Length and alphabet check before any hashing or lookup (for legacy formats, the application's `Check`) | Limit header sizes |
 | Long-lived credentials | Max 366 days, default 30; "never expires" off by default | Remind owners before expiry |
 | Child token escalating | Children cannot change owner, outlive or widen the parent's CIDRs; revoked with it; children keep the parent's scope unless `WithScopeCheck` (narrowing rule) or `WithAnyChildScope` (explicit opt-out) is set | Write the narrowing rule for your scope model |
 | Disabled user's tokens | `WithOwnerCheck` refuses them at every use | Implement the check |

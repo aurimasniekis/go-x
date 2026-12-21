@@ -32,6 +32,13 @@
 // rules ([WithScopeCheck]) and owner status ([WithOwnerCheck]) are
 // application callbacks.
 //
+// # Existing tokens
+//
+// An application that already issued tokens of its own format keeps
+// accepting them with [WithLegacyFormat]: a [LegacyFormat] recognizes an old
+// token and computes the digest its record is stored under. New tokens are
+// always of the manager's Format.
+//
 // # Storage
 //
 // Applications implement [Store] over their database. [MemoryStore] is an
