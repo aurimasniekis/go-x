@@ -208,7 +208,13 @@ HUGO_FLAGS ?=
 
 .PHONY: docs-build
 docs-build: $(BIN)/hugo gen-check ## Build the docs site into docs/public (fails on broken links).
-	@cd docs && GOWORK=off hugo build --gc --minify --cleanDestinationDir --panicOnWarning $(HUGO_FLAGS)
+	@# Hugo downloads the Hextra theme module into its cache dir. A shared,
+	@# persistent cache can end up with a half-populated theme (no config, no
+	@# layouts), which fails the build or, worse, renders it without the theme.
+	@# Every build therefore gets a private cache and downloads the pinned
+	@# module again (go.sum verifies it).
+	@cache=$$(mktemp -d) && trap 'chmod -R u+w "$$cache"; rm -rf "$$cache"' EXIT && \
+		cd docs && GOWORK=off HUGO_CACHEDIR="$$cache" hugo build --gc --minify --cleanDestinationDir --panicOnWarning $(HUGO_FLAGS)
 
 .PHONY: docs-serve
 docs-serve: $(BIN)/hugo ## Serve the docs site locally with live reload.
