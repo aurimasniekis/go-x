@@ -105,6 +105,9 @@ func WithPathPrefix(prefix string) DispatchOption {
 // application's own handler, in this goroutine: no listener, no network.
 // Pass the full handler, with the application's middleware, so that
 // authentication, limits, logging and audit apply as to any HTTP request.
+// To mark these requests as MCP calls (for an audit log, say), pass a
+// handler that adds a context value and then calls the application's: only
+// this Dispatcher's requests go through it, so no client can set the mark.
 //
 // The request carries the tool call's context, so context values set
 // around the MCP endpoint reach h. Its RemoteAddr is that of the MCP HTTP

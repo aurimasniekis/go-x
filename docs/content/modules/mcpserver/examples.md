@@ -144,6 +144,59 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-HandlerOptions)
 
+## InProcess
+
+InProcess calls reach the API handler with the tool call's context, so an application that audits changes can tell them apart without a header a client could forge: wrap the handler given to InProcess, and only tool calls and resource reads pass through the wrapper. Who is calling comes from the context that the middleware around /mcp set up, from the forwarded credentials, or, as here, from headers that WithCredentials derives from the MCP request.
+
+```go
+// The application's API; its audit log reads the channel and the client.
+api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    channel, _ := r.Context().Value(ctxKey("channel")).(string)
+    if channel == "" {
+        channel = "http"
+    }
+    fmt.Printf("audit: %s %s via %s, client %q\n", r.Method, r.URL.Path, channel, r.Header.Get("X-Mcp-Client"))
+    w.Header().Set("Content-Type", "application/json")
+    _, _ = w.Write([]byte(`{}`))
+})
+// Only the dispatcher gets this wrapper: the mark cannot be set from outside.
+viaMCP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey("channel"), "mcp")))
+})
+
+tools := []mcpserver.Tool{{Name: "add_todo", Class: mcpserver.ClassWrite, Method: http.MethodPost, Path: "/todos"}}
+srv, err := mcpserver.New(nil, tools, mcpserver.InProcess(viaMCP),
+    mcpserver.WithCredentials(func(_ context.Context, req *mcp.CallToolRequest) http.Header {
+        h := http.Header{}
+        // Over HTTP, keep the caller's token: this replaces the default.
+        if x := req.GetExtra(); x != nil && x.Header != nil {
+            h["Authorization"] = x.Header.Values("Authorization")
+        }
+        // The client names itself, and not every client does: record
+        // it, but never authorize by it.
+        if c := req.ClientInfo(); c != nil {
+            h.Set("X-Mcp-Client", c.Name)
+        }
+        return h
+    }))
+if err != nil {
+    log.Fatal(err)
+}
+
+err = callAs(context.Background(), srv.MCP(), "helper-agent", &mcp.CallToolParams{Name: "add_todo"})
+if err != nil {
+    log.Fatal(err)
+}
+```
+
+Output:
+
+```text
+audit: POST /todos via mcp, client "helper-agent"
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-InProcess)
+
 ## NewHandler
 
 NewHandler and ObserveCalls give servers with typed SDK tools, which do not go through an HTTP API, the same hardened endpoint and the same call observation (audit, metrics) as a Server.
@@ -348,6 +401,44 @@ isError=true {"error":{"code":"approval_required","message":"a person must appro
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-WithApprover)
 
+## WithDefaultIfMatch
+
+WithDefaultIfMatch lets a model change something without first reading its version: a write tool that takes If-Match sends "\*" when the call leaves if\_match out.
+
+```go
+api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    fmt.Println(r.Method, r.URL.Path, "If-Match:", r.Header.Get("If-Match"))
+    w.WriteHeader(http.StatusNoContent)
+})
+tools := []mcpserver.Tool{{
+    Name: "remove_todo", Class: mcpserver.ClassDestructive, Method: http.MethodDelete, Path: "/todos/{id}",
+    Params: []mcpserver.Param{
+        {Name: "id", In: mcpserver.InPath},
+        {Name: "if_match", In: mcpserver.InHeader, Header: "If-Match"},
+    },
+}}
+srv, err := mcpserver.New(nil, tools, mcpserver.InProcess(api), mcpserver.WithDefaultIfMatch("*"))
+if err != nil {
+    log.Fatal(err)
+}
+
+err = callAs(context.Background(), srv.MCP(), "agent",
+    &mcp.CallToolParams{Name: "remove_todo", Arguments: map[string]any{"id": "7"}},
+    &mcp.CallToolParams{Name: "remove_todo", Arguments: map[string]any{"id": "8", "if_match": `"v2"`}})
+if err != nil {
+    log.Fatal(err)
+}
+```
+
+Output:
+
+```text
+DELETE /todos/7 If-Match: *
+DELETE /todos/8 If-Match: "v2"
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-WithDefaultIfMatch)
+
 ## WithFlatBodies
 
 WithFlatBodies offers the properties of an object request body as top-level arguments, so a model calls {"title":"Buy milk"} and not {"body":{"title":"Buy milk"}}.
@@ -380,6 +471,34 @@ true {"type":"object","properties":{"done":{"type":"boolean"},"title":{"type":"s
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-WithFlatBodies)
+
+## WithPermissionExtension
+
+WithPermissionExtension reads each tool's permission from the extension a document already uses.
+
+```go
+doc := []byte(`{
+  "openapi": "3.1.0",
+  "paths": {
+"/todos": {
+  "get": {"operationId": "listTodos", "x-mcp-class": "read", "x-required-permission": "todos:read"}
+}
+  }
+}`)
+tools, err := mcpserver.FromOpenAPI(doc, mcpserver.WithPermissionExtension("x-required-permission"))
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(tools[0].Name, tools[0].Permission)
+```
+
+Output:
+
+```text
+list_todos todos:read
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-WithPermissionExtension)
 
 ## WithToolFilter
 

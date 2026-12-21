@@ -20,12 +20,16 @@
 //   - Tools: [FromOpenAPI] derives [Tool]s from an OpenAPI 3.x JSON
 //     document, from the x-mcp-class, x-mcp-tool and x-mcp-permission
 //     extensions or a [Classifier]; a hand-written []Tool is a registry.
+//     [WithPermissionExtension] names another permission extension.
 //   - Dispatch: [InProcess] runs the application's handler without a
 //     network hop; [Remote] calls a running API (for stdio). Both cap the
-//     answer they keep ([WithMaxResponseBytes]).
+//     answer they keep ([WithMaxResponseBytes]). In process, the API handler
+//     gets the tool call's context; wrap the handler given to InProcess to
+//     mark calls as MCP (see its example).
 //   - Server: [New] builds the SDK server, with options for credentials,
 //     a [Limiter], an [Observer] (audit and metrics), the result [Shape],
-//     error mapping and read-only [Resource]s. [Server.MCP] returns the SDK
+//     error mapping, a default If-Match ([WithDefaultIfMatch]) and read-only
+//     [Resource]s. [Server.MCP] returns the SDK
 //     server, for any SDK transport or for go-x mcpbridge.
 //   - Transports: [Server.Handler] (streamable HTTP) and
 //     [Server.ServeStdio]. [NewHandler] and [ObserveCalls] give the same

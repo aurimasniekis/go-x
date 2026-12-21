@@ -438,3 +438,129 @@ func callOnce(ctx context.Context, server *mcp.Server, tool string) (*mcp.CallTo
 	defer func() { _ = cs.Close() }()
 	return cs.CallTool(ctx, &mcp.CallToolParams{Name: tool})
 }
+
+// callAs connects an in-memory client named client to server and makes the
+// calls.
+func callAs(ctx context.Context, server *mcp.Server, client string, calls ...*mcp.CallToolParams) error {
+	clientT, serverT := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, serverT, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ss.Close() }()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: client}, nil).Connect(ctx, clientT, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cs.Close() }()
+	for _, c := range calls {
+		if _, err := cs.CallTool(ctx, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ctxKey keys the values the application keeps in request contexts.
+type ctxKey string
+
+// InProcess calls reach the API handler with the tool call's context, so an
+// application that audits changes can tell them apart without a header a
+// client could forge: wrap the handler given to InProcess, and only tool
+// calls and resource reads pass through the wrapper. Who is calling comes
+// from the context that the middleware around /mcp set up, from the
+// forwarded credentials, or, as here, from headers that WithCredentials
+// derives from the MCP request.
+func ExampleInProcess() {
+	// The application's API; its audit log reads the channel and the client.
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		channel, _ := r.Context().Value(ctxKey("channel")).(string)
+		if channel == "" {
+			channel = "http"
+		}
+		fmt.Printf("audit: %s %s via %s, client %q\n", r.Method, r.URL.Path, channel, r.Header.Get("X-Mcp-Client"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	})
+	// Only the dispatcher gets this wrapper: the mark cannot be set from outside.
+	viaMCP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey("channel"), "mcp")))
+	})
+
+	tools := []mcpserver.Tool{{Name: "add_todo", Class: mcpserver.ClassWrite, Method: http.MethodPost, Path: "/todos"}}
+	srv, err := mcpserver.New(nil, tools, mcpserver.InProcess(viaMCP),
+		mcpserver.WithCredentials(func(_ context.Context, req *mcp.CallToolRequest) http.Header {
+			h := http.Header{}
+			// Over HTTP, keep the caller's token: this replaces the default.
+			if x := req.GetExtra(); x != nil && x.Header != nil {
+				h["Authorization"] = x.Header.Values("Authorization")
+			}
+			// The client names itself, and not every client does: record
+			// it, but never authorize by it.
+			if c := req.ClientInfo(); c != nil {
+				h.Set("X-Mcp-Client", c.Name)
+			}
+			return h
+		}))
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	err = callAs(context.Background(), srv.MCP(), "helper-agent", &mcp.CallToolParams{Name: "add_todo"})
+	if err != nil {
+		log.Fatal(err)
+	}
+	// Output:
+	// audit: POST /todos via mcp, client "helper-agent"
+}
+
+// WithDefaultIfMatch lets a model change something without first reading
+// its version: a write tool that takes If-Match sends "*" when the call
+// leaves if_match out.
+func ExampleWithDefaultIfMatch() {
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Println(r.Method, r.URL.Path, "If-Match:", r.Header.Get("If-Match"))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	tools := []mcpserver.Tool{{
+		Name: "remove_todo", Class: mcpserver.ClassDestructive, Method: http.MethodDelete, Path: "/todos/{id}",
+		Params: []mcpserver.Param{
+			{Name: "id", In: mcpserver.InPath},
+			{Name: "if_match", In: mcpserver.InHeader, Header: "If-Match"},
+		},
+	}}
+	srv, err := mcpserver.New(nil, tools, mcpserver.InProcess(api), mcpserver.WithDefaultIfMatch("*"))
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	err = callAs(context.Background(), srv.MCP(), "agent",
+		&mcp.CallToolParams{Name: "remove_todo", Arguments: map[string]any{"id": "7"}},
+		&mcp.CallToolParams{Name: "remove_todo", Arguments: map[string]any{"id": "8", "if_match": `"v2"`}})
+	if err != nil {
+		log.Fatal(err)
+	}
+	// Output:
+	// DELETE /todos/7 If-Match: *
+	// DELETE /todos/8 If-Match: "v2"
+}
+
+// WithPermissionExtension reads each tool's permission from the extension a
+// document already uses.
+func ExampleWithPermissionExtension() {
+	doc := []byte(`{
+  "openapi": "3.1.0",
+  "paths": {
+    "/todos": {
+      "get": {"operationId": "listTodos", "x-mcp-class": "read", "x-required-permission": "todos:read"}
+    }
+  }
+}`)
+	tools, err := mcpserver.FromOpenAPI(doc, mcpserver.WithPermissionExtension("x-required-permission"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(tools[0].Name, tools[0].Permission)
+	// Output:
+	// list_todos todos:read
+}

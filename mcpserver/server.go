@@ -28,8 +28,10 @@ var (
 	errRead            = errors.New("mcpserver: resource")
 )
 
-// ErrInvalidOption is returned, wrapped, by [New] when an option is
-// invalid: [WithClassTraits] names a predefined or malformed class.
+// ErrInvalidOption is returned, wrapped, when an option is invalid: by
+// [New] when [WithClassTraits] names a predefined or malformed class or
+// [WithDefaultIfMatch] is not a header value, and by [FromOpenAPI] when
+// [WithPermissionExtension] is not an extension name of its own.
 var ErrInvalidOption = errors.New("mcpserver: invalid option")
 
 // Server is an MCP server whose tools are API operations. Build it with
@@ -156,6 +158,7 @@ type config struct {
 	approver     Approver
 	filter       ToolFilter
 	traits       map[Class]ClassTraits
+	ifMatch      string
 	optErr       error
 }
 
@@ -264,6 +267,31 @@ func WithClassTraits(class Class, t ClassTraits) Option {
 	}
 }
 
+// WithDefaultIfMatch gives write tools a value for the If-Match header,
+// usually "*", which RFC 9110 reads as "any current version". It applies to
+// every tool that has an [InHeader] parameter for If-Match (with
+// [FromOpenAPI], the "if_match" argument) and whose class is not ReadOnly:
+// when a call leaves the argument out, or gives it empty or null, the
+// request carries value. A value the call gives is always sent as it is.
+//
+// New then drops the argument from those tools' required arguments and sets
+// value as the "default" of its schema, so the model can see it. Tools
+// without the parameter, read-only tools and resource reads are unchanged.
+// "*" gives up the protection against lost updates for calls that omit the
+// argument; leave the option out to make the model send the version it read.
+//
+// The default is none, as is an empty value. [New] returns an error
+// wrapping [ErrInvalidOption] when value contains control characters.
+func WithDefaultIfMatch(value string) Option {
+	return func(c *config) {
+		if !validHeaderValue(value) {
+			c.optErr = fmt.Errorf("%w: the default If-Match contains control characters", ErrInvalidOption)
+			return
+		}
+		c.ifMatch = value
+	}
+}
+
 // traitsOf returns the traits of class c and whether the server knows it.
 func (c *config) traitsOf(class Class) (ClassTraits, bool) {
 	if t, ok := predefined(class); ok {
@@ -276,8 +304,9 @@ func (c *config) traitsOf(class Class) (ClassTraits, bool) {
 // boundTool is a tool with its resolved schema.
 type boundTool struct {
 	Tool
-	schema *jsonschema.Resolved
-	traits ClassTraits
+	schema  *jsonschema.Resolved
+	traits  ClassTraits
+	ifMatch string // the If-Match of a call that has none, or ""
 }
 
 // New builds a server with one MCP tool per tool, dispatched with d, and
@@ -311,11 +340,15 @@ func New(impl *mcp.Implementation, tools []Tool, d Dispatcher, opts ...Option) (
 	bound := make([]*boundTool, 0, len(tools))
 	names := map[string]bool{}
 	for i := range tools {
-		b, err := bind(tools[i])
+		traits, known := c.traitsOf(tools[i].Class)
+		ifMatch := c.ifMatch
+		if traits.ReadOnly {
+			ifMatch = ""
+		}
+		b, err := bind(tools[i], ifMatch)
 		if err != nil {
 			return nil, err
 		}
-		traits, known := c.traitsOf(b.Class)
 		if !known {
 			return nil, fmt.Errorf("%w: tool %q: unknown class %q; declare it with WithClassTraits", ErrInvalidTool, b.Name, b.Class)
 		}
@@ -361,8 +394,9 @@ func New(impl *mcp.Implementation, tools []Tool, d Dispatcher, opts ...Option) (
 	return s, nil
 }
 
-// bind checks t, copies it and resolves its schema.
-func bind(t Tool) (*boundTool, error) {
+// bind checks t, copies it, applies the default If-Match ifMatch ("" for
+// none) and resolves its schema.
+func bind(t Tool, ifMatch string) (*boundTool, error) {
 	if err := t.check(); err != nil {
 		return nil, err
 	}
@@ -376,11 +410,36 @@ func bind(t Tool) (*boundTool, error) {
 	if t.InputSchema.Type != "object" {
 		return nil, fmt.Errorf("%w: tool %q: the input schema must have type object", ErrInvalidTool, t.Name)
 	}
+	if !defaultIfMatch(&t, ifMatch) {
+		ifMatch = ""
+	}
 	res, err := t.InputSchema.Resolve(nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: tool %q: input schema: %w", ErrInvalidTool, t.Name, err)
 	}
-	return &boundTool{Tool: t, schema: res}, nil
+	return &boundTool{Tool: t, schema: res, ifMatch: ifMatch}, nil
+}
+
+// defaultIfMatch makes the If-Match arguments of t, whose schema is already
+// a copy, optional with the default value, and reports whether t has one.
+func defaultIfMatch(t *Tool, value string) bool {
+	if value == "" {
+		return false
+	}
+	found := false
+	for _, p := range t.Params {
+		if p.In != InHeader || !strings.EqualFold(p.Header, headerIfMatch) {
+			continue
+		}
+		found = true
+		// The clone shares the slice's array with the caller's schema.
+		t.InputSchema.Required = slices.DeleteFunc(slices.Clone(t.InputSchema.Required),
+			func(name string) bool { return name == p.Name })
+		if prop := t.InputSchema.Properties[p.Name]; prop != nil {
+			prop.Default, _ = json.Marshal(value) // a string always marshals
+		}
+	}
+	return found
 }
 
 // description is the MCP description of t.
@@ -403,6 +462,8 @@ func description(t *Tool, tag string) string {
 	}
 	return strings.TrimSpace(d)
 }
+
+const headerIfMatch = "If-Match"
 
 // Meta keys the server sets on every tool.
 const (
@@ -532,6 +593,9 @@ func (s *Server) call(ctx context.Context, b *boundTool, req *mcp.CallToolReques
 		var r Request
 		r, err = buildRequest(&b.Tool, args)
 		if err == nil {
+			if b.ifMatch != "" && r.Header.Get(headerIfMatch) == "" {
+				r.Header.Set(headerIfMatch, b.ifMatch)
+			}
 			if res := s.approve(ctx, b, req, raw, info); res != nil {
 				return res
 			}

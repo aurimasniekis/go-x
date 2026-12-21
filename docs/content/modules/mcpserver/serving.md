@@ -24,8 +24,8 @@ Pass `InProcess` the full API handler, with its middleware, so that
 authentication, request limits, logging and audit apply to tool calls as to
 any request. The handler runs in the tool call's goroutine with the tool
 call's context, so values your middleware puts in the context of the
-`/mcp` request reach it, and its `RemoteAddr` is the MCP client's. Add a
-channel marker or anything else with `WithRequestHook`:
+`/mcp` request reach it, and its `RemoteAddr` is the MCP client's. Add
+headers or anything else with `WithRequestHook`:
 
 ```go
 mcpserver.InProcess(apiHandler,
@@ -35,6 +35,56 @@ mcpserver.InProcess(apiHandler,
         r.Header.Set("X-MCP-Tool", call.Tool)
     }))
 ```
+
+## Mark and identify MCP calls
+
+An application that audits changes wants to know that a call came through
+MCP, and who made it. With `InProcess` both travel in the request context.
+
+**The channel.** Give the dispatcher a wrapper of your handler. Only tool
+calls and resource reads pass through it, so unlike a header, the mark
+cannot be set by a client:
+
+```go
+viaMCP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    api.ServeHTTP(w, r.WithContext(audit.WithChannel(r.Context(), "mcp")))
+})
+srv, err := mcpserver.New(impl, tools, mcpserver.InProcess(viaMCP))
+```
+
+(`audit.WithChannel` stands for your application's own context value.) The
+wrapper is also the place to accept a credential that is only valid for MCP,
+such as an OAuth token issued for the `/mcp` resource, or to remove routing
+state that the router of `/mcp` left in the context (chi, when both are chi
+routers).
+
+**The caller.** The API sees the forwarded `Authorization` header, so the
+token or app is identified as on any request. What your middleware around
+`/mcp` put in the context, such as the authenticated principal or the SDK's
+`auth.TokenInfoFromContext`, reaches the handler too.
+
+**The MCP client's name** is part of the MCP request, not of the HTTP one.
+Pass it on from `WithCredentials`, which replaces the default, so keep the
+`Authorization` header:
+
+```go
+mcpserver.WithCredentials(func(_ context.Context, req *mcp.CallToolRequest) http.Header {
+    h := http.Header{}
+    if x := req.GetExtra(); x != nil && x.Header != nil {
+        h["Authorization"] = x.Header.Values("Authorization")
+    }
+    if c := req.ClientInfo(); c != nil {
+        h.Set("X-Mcp-Client", c.Name)
+    }
+    return h
+})
+```
+
+The client names itself, so record the name but never authorize by it. It
+may be missing: over the stateless endpoint only clients that send it with
+every request (MCP protocol 2026-07-28 and later) have one. Trust the
+`X-Mcp-Client` header only when the context carries your MCP mark, because
+any HTTP client can send it to the API directly.
 
 What the handler does:
 
