@@ -31,8 +31,8 @@
 // # Operating
 //
 // [Relay.Status] reports pending, retrying, dead and published counts, lag
-// and recent failures; [Relay.Requeue] and [Relay.RequeueDead] give dead
-// rows another go; [Relay.Purge] deletes rows published or dead-lettered long enough ago ([KeepDead] spares the dead
+// and recent failures; [Relay.ListDead] pages through the dead rows;
+// [Relay.Requeue] and [Relay.RequeueDead] give them another go; [Relay.Purge] deletes rows published or dead-lettered long enough ago ([KeepDead] spares the dead
 // ones). Run one relay per
 // table: rows are not leased.
 //

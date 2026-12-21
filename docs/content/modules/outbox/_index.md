@@ -98,8 +98,9 @@ times by 1000.
   Relay value or process) publishes the same rows twice, though it can never
   leave a row both published and dead. Rounds of one Relay are serialized.
 - **Dead letters:** a row is dead after `WithMaxAttempts` failures (default 50)
-  or when it fails and is older than `WithMaxAge` (default 24 h). Requeue with
-  `Relay.Requeue` or `RequeueDead`.
+  or when it fails and is older than `WithMaxAge` (default 24 h). List them with
+  `Relay.ListDead` (paged), count them with `Relay.Status`, and requeue with
+  `Relay.Requeue` or `RequeueDead`. `Purge` with `KeepDead()` keeps them.
 - **Timestamps:** `Enqueue` uses `q.Now()` when the querier has one
   (`sqlitedb.Tx` does) and the system clock otherwise. Every time column is
   **Unix milliseconds**.
@@ -110,7 +111,7 @@ times by 1000.
 ## Guides
 
 - [Relay](https://github.com/aurimasniekis/go-x/blob/main/outbox/docs/relay.md): running, retries, dead letters and ordering.
-- [Operations](https://github.com/aurimasniekis/go-x/blob/main/outbox/docs/operations.md): status, lag, requeue, purge and testing.
+- [Operations](https://github.com/aurimasniekis/go-x/blob/main/outbox/docs/operations.md): status, lag, dead letters, requeue, purge and testing.
 
 ## Stability
 
