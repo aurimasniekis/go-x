@@ -65,6 +65,12 @@ checks the token as for any request. Without OpenAPI, write the `[]Tool`
 registry by hand: name, class, method, path, parameters and, optionally, a
 JSON Schema.
 
+A JSON request body is one `body` argument by default. Pass
+`mcpserver.WithFlatBodies()` to `FromOpenAPI` to offer an object body's
+properties as top-level arguments instead (`{"title":"x"}`, not
+`{"body":{"title":"x"}}`); operations whose body is not a plain object, or
+whose property names clash with a parameter, keep `body`.
+
 What you get:
 
 - **Tool definitions** with `readOnlyHint`, `destructiveHint`,

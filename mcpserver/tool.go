@@ -132,7 +132,8 @@ type Param struct {
 //
 // A call validates its arguments against InputSchema, then maps them to an
 // HTTP request: each [Param] fills the path, the query or a header, and the
-// "body" argument, when Body is set, is sent verbatim as the request body.
+// "body" argument, when Body is set, is sent verbatim as the request body
+// (with FlatBody, the other arguments together make the body).
 // Tool is a plain value; [New] copies the tools it is given.
 type Tool struct {
 	// Name is the MCP tool name: 1 to 128 ASCII letters, digits, '_', '-'
@@ -165,6 +166,14 @@ type Tool struct {
 	// BodyType is the request's Content-Type for a body; empty means
 	// "application/json".
 	BodyType string
+	// FlatBody, with Body, makes the body's properties top-level arguments
+	// instead of one "body" argument: every argument that is not named by a
+	// [Param] is a property of the JSON object sent as the request body. The
+	// request then always has a body, "{}" when no such argument is given.
+	// There is no "body" argument; InputSchema describes the properties
+	// itself, and when nil [New] accepts any property. [FromOpenAPI] sets
+	// it with [WithFlatBodies].
+	FlatBody bool
 	// InputSchema is the JSON Schema (2020-12) of the arguments, an object
 	// schema. When nil, [New] derives one: every Param a string (path
 	// parameters required), and "body" an object.
@@ -216,9 +225,12 @@ func (t *Tool) check() error {
 	if err != nil {
 		return fmt.Errorf("tool %q: %w", t.Name, err)
 	}
+	if t.FlatBody && !t.Body {
+		return fmt.Errorf("%w: tool %q: FlatBody needs Body", ErrInvalidTool, t.Name)
+	}
 	seen := map[string]bool{}
 	for _, p := range t.Params {
-		if p.Name == "" || (t.Body && p.Name == bodyArg) {
+		if p.Name == "" || (t.Body && !t.FlatBody && p.Name == bodyArg) {
 			return fmt.Errorf("%w: tool %q: invalid parameter name %q", ErrInvalidTool, t.Name, p.Name)
 		}
 		if seen[p.Name] {
@@ -326,7 +338,9 @@ func defaultSchema(t *Tool) *jsonschema.Schema {
 			s.Required = append(s.Required, p.Name)
 		}
 	}
-	if t.Body {
+	if t.Body && t.FlatBody {
+		s.AdditionalProperties = nil // any property is a body property
+	} else if t.Body {
 		s.Properties[bodyArg] = &jsonschema.Schema{Type: "object"}
 	}
 	return s

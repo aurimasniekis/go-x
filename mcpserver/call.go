@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -85,17 +86,36 @@ func buildRequest(t *Tool, a args) (Request, error) {
 			r.Header.Set(p.Header, s)
 		}
 	}
-	if t.Body {
+	if t.Body && t.FlatBody {
+		body := map[string]json.RawMessage{}
+		for k, v := range a {
+			if !slices.ContainsFunc(t.Params, func(p Param) bool { return p.Name == k }) {
+				body[k] = v
+			}
+		}
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(body); err != nil {
+			return Request{}, argError("the body arguments are not valid JSON")
+		}
+		r.Body = bytes.TrimSpace(buf.Bytes())
+		r.Header.Set("Content-Type", contentType(t.BodyType))
+	} else if t.Body {
 		if v, ok := a[bodyArg]; ok && !isNull(v) {
 			r.Body = []byte(v)
-			ct := t.BodyType
-			if ct == "" {
-				ct = "application/json"
-			}
-			r.Header.Set("Content-Type", ct)
+			r.Header.Set("Content-Type", contentType(t.BodyType))
 		}
 	}
 	return r, nil
+}
+
+// contentType is the Content-Type of a body of type bt.
+func contentType(bt string) string {
+	if bt == "" {
+		return "application/json"
+	}
+	return bt
 }
 
 func isNull(v json.RawMessage) bool { return bytes.Equal(bytes.TrimSpace(v), []byte("null")) }

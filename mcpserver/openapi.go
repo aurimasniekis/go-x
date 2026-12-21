@@ -57,6 +57,7 @@ type openAPIConfig struct {
 	classify       Classifier
 	headers        map[string]string
 	optionalBodies bool
+	flatBodies     bool
 }
 
 // WithClassifier decides which operations become tools and how, instead of
@@ -80,6 +81,24 @@ func WithHeaderArgs(m map[string]string) OpenAPIOption {
 // body argument is required exactly when the document's requestBody is.
 func WithOptionalBodies() OpenAPIOption {
 	return func(o *openAPIConfig) { o.optionalBodies = true }
+}
+
+// WithFlatBodies offers the properties of an object request body as
+// top-level arguments, so a model calls {"location":"home"} instead of
+// {"body":{"location":"home"}}. A call sends the arguments that are not
+// parameters as the JSON request body (see [Tool.FlatBody]).
+//
+// An operation is flattened when its body schema, after following a
+// reference to #/components/schemas, is a plain object: type object with
+// properties, additionalProperties absent or false, and no allOf, anyOf,
+// oneOf, not, if, patternProperties or propertyNames. Descriptions, $defs
+// and additionalProperties:false are kept; the properties the body requires
+// are required when the document's requestBody is. Any other operation keeps
+// the "body" argument, as does one whose body property has the name of a
+// path, query or header argument. Neither is an error: flattening is
+// chosen per operation, and [Tool.FlatBody] says which were flattened.
+func WithFlatBodies() OpenAPIOption {
+	return func(o *openAPIConfig) { o.flatBodies = true }
 }
 
 // operationKeys are the operation keys of a path item, in output order.
@@ -202,11 +221,11 @@ func (b *builder) tool(path, method string, item, op map[string]any) (Tool, bool
 		return Tool{}, false, fmt.Errorf("%w: a tool needs a class and a name (x-mcp-tool or operationId)", ErrInvalidDocument)
 	}
 	if t.InputSchema == nil {
-		schema, params, hasBody, bodyType, err := b.input(item, op)
+		schema, params, body, err := b.input(item, op)
 		if err != nil {
 			return Tool{}, false, err
 		}
-		t.InputSchema, t.Params, t.Body, t.BodyType = schema, params, hasBody, bodyType
+		t.InputSchema, t.Params, t.Body, t.BodyType, t.FlatBody = schema, params, body.present, body.typ, body.flat
 	}
 	if err := t.check(); err != nil {
 		return Tool{}, false, fmt.Errorf("%w: %w", ErrInvalidDocument, err)
@@ -214,8 +233,15 @@ func (b *builder) tool(path, method string, item, op map[string]any) (Tool, bool
 	return t, true, nil
 }
 
+// bodyInfo is what an operation's request body turned into.
+type bodyInfo struct {
+	present bool
+	typ     string // the Content-Type, "" for application/json
+	flat    bool   // the properties are top-level arguments
+}
+
 // input builds the input schema and parameter mapping of an operation.
-func (b *builder) input(item, op map[string]any) (*jsonschema.Schema, []Param, bool, string, error) {
+func (b *builder) input(item, op map[string]any) (*jsonschema.Schema, []Param, bodyInfo, error) {
 	refs := map[string]bool{}
 	props := map[string]any{}
 	var required []string
@@ -236,10 +262,10 @@ func (b *builder) input(item, op map[string]any) (*jsonschema.Schema, []Param, b
 			continue
 		}
 		if param.Name == "" {
-			return nil, nil, false, "", fmt.Errorf("%w: a parameter has no name", ErrInvalidDocument)
+			return nil, nil, bodyInfo{}, fmt.Errorf("%w: a parameter has no name", ErrInvalidDocument)
 		}
 		if _, dup := props[param.Name]; dup {
-			return nil, nil, false, "", fmt.Errorf("%w: two arguments are named %q", ErrInvalidDocument, param.Name)
+			return nil, nil, bodyInfo{}, fmt.Errorf("%w: two arguments are named %q", ErrInvalidDocument, param.Name)
 		}
 		sch, _ := p["schema"].(map[string]any)
 		if sch == nil {
@@ -247,7 +273,7 @@ func (b *builder) input(item, op map[string]any) (*jsonschema.Schema, []Param, b
 		}
 		rewritten, err := b.rewrite(sch, refs)
 		if err != nil {
-			return nil, nil, false, "", err
+			return nil, nil, bodyInfo{}, err
 		}
 		m, _ := rewritten.(map[string]any)
 		if desc, ok := p["description"].(string); ok && desc != "" {
@@ -259,33 +285,53 @@ func (b *builder) input(item, op map[string]any) (*jsonschema.Schema, []Param, b
 			required = append(required, param.Name)
 		}
 	}
-	hasBody, bodyType := false, ""
+	hasBody, bodyType, flat := false, "", false
 	if rb := b.deref(op["requestBody"]); rb != nil {
 		content, _ := rb["content"].(map[string]any)
 		bodyType = jsonType(content)
 		if bodyType == "" {
-			return nil, nil, false, "", fmt.Errorf("%w: the request body has no JSON content type", ErrInvalidDocument)
+			return nil, nil, bodyInfo{}, fmt.Errorf("%w: the request body has no JSON content type", ErrInvalidDocument)
 		}
 		if _, dup := props[bodyArg]; dup {
-			return nil, nil, false, "", fmt.Errorf("%w: a parameter is named %q", ErrInvalidDocument, bodyArg)
+			return nil, nil, bodyInfo{}, fmt.Errorf("%w: a parameter is named %q", ErrInvalidDocument, bodyArg)
 		}
 		media, _ := content[bodyType].(map[string]any)
 		sch, _ := media["schema"].(map[string]any)
 		if sch == nil {
 			sch = map[string]any{}
 		}
-		rewritten, err := b.rewrite(sch, refs)
-		if err != nil {
-			return nil, nil, false, "", err
-		}
-		m, _ := rewritten.(map[string]any)
-		if desc, ok := rb["description"].(string); ok && desc != "" {
-			m["description"] = desc
-		}
-		props[bodyArg] = m
 		hasBody = true
-		if req, _ := rb["required"].(bool); req && (!b.cfg.optionalBodies || b.requiresSomething(sch)) {
-			required = append(required, bodyArg)
+		req, _ := rb["required"].(bool)
+		if flatSrc := b.flatSource(sch, props); b.cfg.flatBodies && flatSrc != nil {
+			flat = true
+			flatProps, _ := flatSrc["properties"].(map[string]any)
+			for _, name := range slices.Sorted(maps.Keys(flatProps)) {
+				r, err := b.rewrite(flatProps[name], refs)
+				if err != nil {
+					return nil, nil, bodyInfo{}, err
+				}
+				props[name] = r
+			}
+			if req {
+				for _, n := range asSlice(flatSrc["required"]) {
+					if name, ok := n.(string); ok {
+						required = append(required, name)
+					}
+				}
+			}
+		} else {
+			rewritten, err := b.rewrite(sch, refs)
+			if err != nil {
+				return nil, nil, bodyInfo{}, err
+			}
+			bodySchema, _ := rewritten.(map[string]any)
+			if desc, ok := rb["description"].(string); ok && desc != "" {
+				bodySchema["description"] = desc
+			}
+			props[bodyArg] = bodySchema
+			if req && (!b.cfg.optionalBodies || b.requiresSomething(sch)) {
+				required = append(required, bodyArg)
+			}
 		}
 		if bodyType == "application/json" {
 			bodyType = ""
@@ -297,20 +343,20 @@ func (b *builder) input(item, op map[string]any) (*jsonschema.Schema, []Param, b
 	}
 	defs, err := b.defs(refs)
 	if err != nil {
-		return nil, nil, false, "", err
+		return nil, nil, bodyInfo{}, err
 	}
 	if len(defs) > 0 {
 		schema["$defs"] = defs
 	}
 	raw, err := json.Marshal(schema)
 	if err != nil {
-		return nil, nil, false, "", fmt.Errorf("%w: input schema: %w", ErrInvalidDocument, err)
+		return nil, nil, bodyInfo{}, fmt.Errorf("%w: input schema: %w", ErrInvalidDocument, err)
 	}
 	var s jsonschema.Schema
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return nil, nil, false, "", fmt.Errorf("%w: input schema: %w", ErrInvalidDocument, err)
+		return nil, nil, bodyInfo{}, fmt.Errorf("%w: input schema: %w", ErrInvalidDocument, err)
 	}
-	return &s, params, hasBody, bodyType, nil
+	return &s, params, bodyInfo{present: hasBody, typ: bodyType, flat: flat}, nil
 }
 
 // parameters merges path-level and operation-level parameters; the
@@ -469,6 +515,53 @@ func (b *builder) defs(refs map[string]bool) (map[string]any, error) {
 		}
 	}
 	return out, nil
+}
+
+// flatSource returns the object schema of a request body that can become
+// top-level arguments, or nil: sch, once a reference to a component schema
+// is followed, must be a plain object with properties, none named like an
+// argument in taken.
+func (b *builder) flatSource(sch map[string]any, taken map[string]any) map[string]any {
+	for range 8 {
+		ref, ok := sch["$ref"].(string)
+		if !ok {
+			break
+		}
+		if len(sch) > 1 {
+			return nil // siblings of a $ref are not merged
+		}
+		sch, _ = b.pointer(ref).(map[string]any)
+	}
+	if sch == nil {
+		return nil
+	}
+	if _, isRef := sch["$ref"]; isRef {
+		return nil
+	}
+	if t, _ := sch["type"].(string); t != "object" {
+		return nil
+	}
+	if n, _ := sch["nullable"].(bool); n {
+		return nil
+	}
+	if ap, has := sch["additionalProperties"]; has && ap != false {
+		return nil
+	}
+	for _, kw := range []string{"allOf", "anyOf", "oneOf", "not", "if", "then", "else", "patternProperties", "propertyNames", "unevaluatedProperties", "dependentSchemas"} {
+		if _, has := sch[kw]; has {
+			return nil
+		}
+	}
+	props, _ := sch["properties"].(map[string]any)
+	if len(props) == 0 {
+		return nil
+	}
+	for name := range props {
+		if _, clash := taken[name]; clash {
+			return nil
+		}
+	}
+	return sch
 }
 
 // requiresSomething reports whether a body schema requires a property or

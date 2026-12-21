@@ -153,6 +153,32 @@ func ExampleFromOpenAPI() {
 	// remove_todo (DELETE /todos/{id}, destructive): {"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}
 }
 
+// WithFlatBodies offers the properties of an object request body as
+// top-level arguments, so a model calls {"title":"Buy milk"} and not
+// {"body":{"title":"Buy milk"}}.
+func ExampleWithFlatBodies() {
+	doc := []byte(`{
+  "openapi": "3.1.0",
+  "paths": {
+    "/todos": {
+      "post": {"operationId": "createTodo", "x-mcp-class": "write",
+               "requestBody": {"required": true, "content": {"application/json":
+                 {"schema": {"$ref": "#/components/schemas/NewTodo"}}}}}
+    }
+  },
+  "components": {"schemas": {"NewTodo": {"type": "object", "required": ["title"],
+    "properties": {"title": {"type": "string"}, "done": {"type": "boolean"}}}}}
+}`)
+	tools, err := mcpserver.FromOpenAPI(doc, mcpserver.WithFlatBodies())
+	if err != nil {
+		log.Fatal(err)
+	}
+	schema, _ := json.Marshal(tools[0].InputSchema)
+	fmt.Println(tools[0].FlatBody, string(schema))
+	// Output:
+	// true {"type":"object","properties":{"done":{"type":"boolean"},"title":{"type":"string"}},"required":["title"],"additionalProperties":false}
+}
+
 // Handler serves the tools over streamable HTTP, next to the API. The
 // caller's bearer token is checked first and then forwarded to the API
 // with every call; batches and cross-origin browser requests are refused.
