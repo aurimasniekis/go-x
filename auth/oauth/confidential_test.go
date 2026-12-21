@@ -15,6 +15,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/auth/oauth"
 	"github.com/aurimasniekis/go-x/auth/token"
+	"github.com/aurimasniekis/go-x/ratelimit"
 )
 
 func (e *env) registerConfidential(tb testing.TB) *oauth.Registration {
@@ -331,5 +332,65 @@ func TestConfidentialClientStoreErrors(t *testing.T) {
 	}
 	if _, err := srv.RotateClientSecret(t.Context(), id, 0); !errors.Is(err, errBroken) {
 		t.Fatalf("RotateClientSecret = %v", err)
+	}
+}
+
+type failingHasher struct{}
+
+func (failingHasher) Digest(string) ([]byte, error)    { return nil, errBroken }
+func (failingHasher) Digests(string) ([][]byte, error) { return nil, errBroken }
+
+// Without a digest there is no secret to hand out.
+func TestConfidentialClientHasherError(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, oauth.WithConfidentialClients(), oauth.WithHasher(failingHasher{}))
+	_, oerr := e.srv.Register(t.Context(), testIP, oauth.Registration{
+		RedirectURIs: []string{testRedirect}, TokenEndpointAuthMethod: "client_secret_post",
+	})
+	if oerr == nil || oerr.Code != oauth.CodeServerError {
+		t.Fatalf("Register = %v, want server_error", oerr)
+	}
+	s, err := e.srv.RotateClientSecret(t.Context(), "oauth_cc_"+strings.Repeat("A", 43), 0)
+	if !errors.Is(err, errBroken) || s != "" {
+		t.Fatalf("RotateClientSecret = %q, %v", s, err)
+	}
+}
+
+type brokenBackoffStore struct{ *ratelimit.MemoryStore }
+
+func (brokenBackoffStore) Get(context.Context, string) (ratelimit.BackoffState, bool, error) {
+	return ratelimit.BackoffState{}, false, errBroken
+}
+
+// A throttle that cannot be read refuses the right secret too.
+func TestConfidentialClientThrottleError(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, oauth.WithConfidentialClients(), oauth.WithLimits(oauth.Limits{
+		ClientAuth: ratelimit.NewBackoff(brokenBackoffStore{&ratelimit.MemoryStore{}}),
+	}))
+	reg := e.registerConfidential(t)
+	if oerr := e.revokeWith(t.Context(), reg.ClientID, reg.ClientSecret); oerr == nil || oerr.Code != oauth.CodeServerError {
+		t.Fatalf("Revoke = %v, want server_error", oerr)
+	}
+}
+
+func TestMemoryStoreClientSecretErrors(t *testing.T) {
+	t.Parallel()
+	st := oauth.NewMemoryStore[grantPayload]()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, tc := range map[string]struct {
+		ctx  context.Context //nolint:containedctx // a test case input
+		want error
+	}{
+		"missing client": {t.Context(), oauth.ErrNotFound},
+		"canceled":       {canceled, context.Canceled},
+	} {
+		if err := st.RotateClientSecret(tc.ctx, "missing", []byte("d"), time.Time{}); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: RotateClientSecret = %v", name, err)
+		}
+		if err := st.MarkClientUsed(tc.ctx, "missing", time.Time{}); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: MarkClientUsed = %v", name, err)
+		}
 	}
 }
