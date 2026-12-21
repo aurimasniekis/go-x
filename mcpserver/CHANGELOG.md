@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.2.0...mcpserver/v0.3.0) (2026-12-21)
+
+
+### Features
+
+* **mcpserver:** flatten object request bodies into top-level tool arguments ([#438](https://github.com/aurimasniekis/go-x/issues/438)) ([5297ccc](https://github.com/aurimasniekis/go-x/commit/5297ccc281399735f3585c4d88676c96d3994db5))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.1.1...mcpserver/v0.2.0) (2026-12-14)
 
 
