@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/outbox/v0.2.1...outbox/v0.3.0) (2026-12-21)
+
+
+### Features
+
+* **outbox:** list dead-lettered messages with Relay.ListDead ([#455](https://github.com/aurimasniekis/go-x/issues/455)) ([59cba06](https://github.com/aurimasniekis/go-x/commit/59cba06e0b969d4a7243641f9b5c4df42bd854f8))
+
 ## [0.2.1](https://github.com/aurimasniekis/go-x/compare/outbox/v0.2.0...outbox/v0.2.1) (2026-12-21)
 
 
