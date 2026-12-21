@@ -65,6 +65,7 @@ type Manager[S any] struct {
 	ownerCheck    func(context.Context, string) error
 	scopeCheck    func(context.Context, Record[S], S) error
 	anyChildScope bool
+	legacy        []LegacyFormat
 }
 
 // NewManager returns a Manager for tokens of format f stored in st. See
@@ -106,6 +107,7 @@ func NewManager[S any](f Format, st Store[S], opts ...Option) (*Manager[S], erro
 		minTTL: c.minTTL, maxTTL: c.maxTTL, defTTL: c.defTTL, never: c.never,
 		touchEvery: c.touchEvery, minV4: c.minV4, minV6: c.minV6,
 		audit: c.audit, ownerCheck: c.ownerCheck, anyChildScope: c.anyChildScope,
+		legacy: c.legacy,
 	}
 	if c.scopeCheck != nil {
 		check, ok := c.scopeCheck.(func(context.Context, Record[S], S) error)
@@ -452,14 +454,16 @@ func (m *Manager[S]) ancestorsActive(ctx context.Context, o storeOps[S], id stri
 	return fmt.Errorf("%w: ancestors nested deeper than %d", ErrInvalidParent, maxDepth)
 }
 
-// Authenticate looks up raw, checks that it is usable from ip right now
-// and returns its record. ip may be the zero Addr when unknown; a token
+// Authenticate looks up raw, a token of the manager's [Format] or of a
+// format given with [WithLegacyFormat], checks that it is usable from ip
+// right now and returns its record. ip may be the zero Addr when unknown; a token
 // with CIDRs is then refused.
 //
 // Every refusal (malformed, unknown, revoked or with a revoked ancestor,
 // expired, outside its CIDRs, refused by the owner check) returns exactly [ErrInvalid], the
 // same unwrapped value, and the cause goes to the audit hook. A failure
-// to look the token up (a store or hasher error) is returned wrapped
+// to look the token up (a store, hasher or legacy digest error) is
+// returned wrapped
 // instead, so that an outage is not mistaken for a bad credential;
 // callers should answer it with a server error, not a 401.
 //
@@ -470,12 +474,12 @@ func (m *Manager[S]) ancestorsActive(ctx context.Context, o storeOps[S], id stri
 func (m *Manager[S]) Authenticate(ctx context.Context, raw string, ip netip.Addr) (Record[S], error) {
 	now := m.clock()
 	ip = ip.Unmap()
-	if m.format.Check(raw) != nil {
-		return m.reject(ctx, Event{Reason: ReasonMalformed, At: now, IP: ip})
-	}
-	digests, err := m.hasher.Digests(raw)
+	digests, known, err := m.digests(raw)
 	if err != nil {
 		return Record[S]{}, fmt.Errorf("token: digest: %w", err)
+	}
+	if !known {
+		return m.reject(ctx, Event{Reason: ReasonMalformed, At: now, IP: ip})
 	}
 	var (
 		rec   Record[S]

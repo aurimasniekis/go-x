@@ -54,6 +54,18 @@ default:
 }
 ```
 
+Keep the tokens an application issued before it used this module: describe
+how to recognize one and how its stored digest is computed, and copy the old
+records into the store. New tokens are still issued in the format above:
+
+```go
+m, err := token.NewManager(apiTokens, store,
+    token.WithLegacyFormat(oldFormat{}), // your token.LegacyFormat
+)
+```
+
+See [Keeping existing tokens](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/legacy-tokens.md).
+
 Child tokens (`IssueInput.ParentID`) inherit the owner and source
 restrictions, cannot outlive their parent and are revoked with it.
 
@@ -91,6 +103,7 @@ restrictions, cannot outlive their parent and are revoked with it.
 ## Guides
 
 - [Issuing and authenticating tokens](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/issuing.md)
+- [Keeping existing tokens](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/legacy-tokens.md)
 - [Implementing a store](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/storage.md)
 - [Digests and key rotation](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/hashing.md)
 - [Threat model](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/threat-model.md)
@@ -104,6 +117,7 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/aut
 ## Guides and examples
 
 - [Issuing and authenticating tokens](issuing.md)
+- [Keeping existing tokens](legacy-tokens.md)
 - [Implementing a store](storage.md)
 - [Digests and key rotation](hashing.md)
 - [Threat model](threat-model.md)

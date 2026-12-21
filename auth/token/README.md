@@ -51,6 +51,18 @@ default:
 }
 ```
 
+Keep the tokens an application issued before it used this module: describe
+how to recognize one and how its stored digest is computed, and copy the old
+records into the store. New tokens are still issued in the format above:
+
+```go
+m, err := token.NewManager(apiTokens, store,
+    token.WithLegacyFormat(oldFormat{}), // your token.LegacyFormat
+)
+```
+
+See [Keeping existing tokens](docs/legacy-tokens.md).
+
 Child tokens (`IssueInput.ParentID`) inherit the owner and source
 restrictions, cannot outlive their parent and are revoked with it.
 
@@ -88,6 +100,7 @@ restrictions, cannot outlive their parent and are revoked with it.
 ## Guides
 
 - [Issuing and authenticating tokens](docs/issuing.md)
+- [Keeping existing tokens](docs/legacy-tokens.md)
 - [Implementing a store](docs/storage.md)
 - [Digests and key rotation](docs/hashing.md)
 - [Threat model](docs/threat-model.md)
