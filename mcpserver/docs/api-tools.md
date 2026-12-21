@@ -50,6 +50,39 @@ By default the `body` argument is required exactly when the document's
 requestBody is. `WithOptionalBodies()` makes it optional when its schema
 requires no property, so a call that takes every default may leave it out.
 
+### Flatten request bodies
+
+When an operation's whole input is its JSON body, a model does better with
+`{"location":"home"}` than with `{"body":{"location":"home"}}`.
+`WithFlatBodies()` offers the properties of an object body as top-level
+arguments:
+
+```go
+tools, err := mcpserver.FromOpenAPI(doc, mcpserver.WithFlatBodies())
+```
+
+The input schema keeps each property's description, `$defs` and
+`additionalProperties: false`, and requires the properties the body requires
+(when the document's requestBody is required). A call sends every argument
+that is not a path, query or header parameter as the JSON request body, with
+the values exactly as the client sent them: a string with a newline arrives
+unchanged. The call is validated against the flattened schema, and it works
+the same with `InProcess` and `Remote`. The request always has a body,
+`{}` when no body argument is given.
+
+Flattening is decided per operation, and is never an error. An operation
+keeps the `body` argument when:
+
+- the body is not a plain object: an array, a scalar, a `oneOf`, `anyOf`,
+  `allOf` or `not`, a nullable object, or an object without properties;
+- the body allows other properties (`additionalProperties` is true or a
+  schema), which top-level arguments could not express;
+- a body property has the name of a path, query or header argument.
+
+`Tool.FlatBody` tells which tools were flattened. In a hand-written
+registry set `Body` and `FlatBody` yourself and describe the properties in
+`InputSchema`; without a schema, any argument is a body property.
+
 ## A classifier
 
 When the classification lives in code, a reviewed table say, give

@@ -348,6 +348,39 @@ isError=true {"error":{"code":"approval_required","message":"a person must appro
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-WithApprover)
 
+## WithFlatBodies
+
+WithFlatBodies offers the properties of an object request body as top-level arguments, so a model calls {"title":"Buy milk"} and not {"body":{"title":"Buy milk"}}.
+
+```go
+doc := []byte(`{
+  "openapi": "3.1.0",
+  "paths": {
+"/todos": {
+  "post": {"operationId": "createTodo", "x-mcp-class": "write",
+           "requestBody": {"required": true, "content": {"application/json":
+             {"schema": {"$ref": "#/components/schemas/NewTodo"}}}}}
+}
+  },
+  "components": {"schemas": {"NewTodo": {"type": "object", "required": ["title"],
+"properties": {"title": {"type": "string"}, "done": {"type": "boolean"}}}}}
+}`)
+tools, err := mcpserver.FromOpenAPI(doc, mcpserver.WithFlatBodies())
+if err != nil {
+    log.Fatal(err)
+}
+schema, _ := json.Marshal(tools[0].InputSchema)
+fmt.Println(tools[0].FlatBody, string(schema))
+```
+
+Output:
+
+```text
+true {"type":"object","properties":{"done":{"type":"boolean"},"title":{"type":"string"}},"required":["title"],"additionalProperties":false}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-WithFlatBodies)
+
 ## WithToolFilter
 
 WithToolFilter offers each caller the tools its context allows: put the principal in the request context with middleware in front of [Server.Handler](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#Server.Handler), read it in the filter. A rejected tool is neither listed nor callable. Here ToolsFor shows what each role is offered.
