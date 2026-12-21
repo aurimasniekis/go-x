@@ -77,7 +77,8 @@ whose property names clash with a parameter, keep `body`.
 
 In process, your handler receives the tool call's context, so it can tell
 who is calling and that the call came through MCP:
-[mark and identify MCP calls](docs/serving.md#mark-and-identify-mcp-calls).
+see "Mark and identify MCP calls" in
+[Serve over HTTP and stdio](https://github.com/aurimasniekis/go-x/blob/main/mcpserver/docs/serving.md).
 If your API wants `If-Match` on changes, `WithDefaultIfMatch("*")` sends it
 for write tools when the model leaves it out.
 
