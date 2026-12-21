@@ -12,6 +12,20 @@ disableKinds: [taxonomy, term]
 
 # Agents are the main readers: besides HTML, publish /llms.txt (an index of
 # every page) and a Markdown copy of each page (<page>/index.md).
+# The formats are declared here as well as in the Hextra theme (same
+# definitions), so the build does not depend on the theme's own config being
+# merged in.
+outputFormats:
+  llms:
+    baseName: llms
+    mediaType: text/plain
+    isPlainText: true
+  markdown:
+    baseName: index
+    mediaType: text/markdown
+    isPlainText: true
+    ugly: true
+
 outputs:
   home: [html, rss, llms]
   section: [html, rss, markdown]
