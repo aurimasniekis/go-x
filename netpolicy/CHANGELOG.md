@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/netpolicy/v0.2.0...netpolicy/v0.3.0) (2026-12-21)
+
+
+### Features
+
+* **netpolicy:** add Policy.PrivatePrefixes, a scoped AllowPrivate ([#453](https://github.com/aurimasniekis/go-x/issues/453)) ([b3476e4](https://github.com/aurimasniekis/go-x/commit/b3476e414e87452157862955447440f897c3c976))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/netpolicy/v0.1.0...netpolicy/v0.2.0) (2026-12-13)
 
 
