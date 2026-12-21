@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.2.2...auth/oauth/v0.3.0) (2026-12-21)
+
+
+### Features
+
+* **auth/oauth:** add opt-in confidential dynamic clients and localhost redirects ([#452](https://github.com/aurimasniekis/go-x/issues/452)) ([e804567](https://github.com/aurimasniekis/go-x/commit/e8045679326333b4cdfae9c88e0e1f100b321e68))
+
 ## [0.2.2](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.2.1...auth/oauth/v0.2.2) (2026-12-21)
 
 
