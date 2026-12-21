@@ -189,6 +189,45 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/httpmw#example-LimitBody)
 
+## LimitBodyFunc
+
+LimitBodyFunc gives an upload route a larger limit inside one global chain; every other request gets the default.
+
+```go
+uploadLimit := func(r *http.Request) int64 {
+    if r.Method == http.MethodPost && r.URL.Path == "/api/import" {
+        return 32 // in a real server, for example 90 << 20
+    }
+    return 0 // the default
+}
+handler := httpmw.Chain(
+    httpmw.Recover(nil, nil),
+    httpmw.LimitBodyFunc(8, uploadLimit, nil),
+)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    if _, err := io.ReadAll(r.Body); err != nil {
+        http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+        return
+    }
+    _, _ = fmt.Fprint(w, "stored")
+}))
+
+for _, path := range []string{"/api/import", "/api/items"} {
+    r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, strings.NewReader("twenty bytes of data"))
+    w := httptest.NewRecorder()
+    handler.ServeHTTP(w, r)
+    fmt.Println(path, w.Code)
+}
+```
+
+Output:
+
+```text
+/api/import 200
+/api/items 413
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/httpmw#example-LimitBodyFunc)
+
 ## NoStore
 
 NoStore marks API and account responses as uncacheable.

@@ -30,7 +30,7 @@ Why this order:
 | 4 | `NoStore` | Same: set before any response is written. |
 | 5 | `AccessLog` | Sees the final status, including the 500 `Recover` writes. |
 | 6 | `Recover` | Inside the access log, so a recovered panic is logged as a 500. |
-| 7 | `LimitBody` | Applies to every handler; it does not replace the request. |
+| 7 | `LimitBody` or `LimitBodyFunc` | Applies to every handler; it does not replace the request. |
 
 The first four replace the `*http.Request` (they add values to its
 context). `AccessLog` must come after them and directly before the
@@ -94,8 +94,43 @@ if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 }
 ```
 
-For upload routes, register them on a separate handler with a larger
-`LimitBody` instead of raising the global limit.
+## A larger limit for one route
+
+A global `LimitBody` cannot be raised further in: a second `LimitBody`
+around the upload handler reads through the outer one, which still stops at
+its own limit (and refuses a larger `Content-Length` before the route is
+reached). Put `LimitBodyFunc` in the chain instead and choose the limit per
+request:
+
+```go
+limit := func(r *http.Request) int64 {
+    if r.Method == http.MethodPost && r.URL.Path == "/api/import" {
+        return 90 << 20 // 90 MiB
+    }
+    return 0 // the default below
+}
+
+handler := httpmw.Chain(
+    // ...the other middleware, as above
+    httpmw.Recover(logger, nil),
+    httpmw.LimitBodyFunc(1<<20, limit, nil),
+)(mux)
+```
+
+- A result of zero or less means the default, so a route the function does
+  not know stays capped. Return `math.MaxInt64` to lift the cap.
+- The function runs before `http.ServeMux` routes the request, so match on
+  the method and `r.URL.Path`; `r.Pattern` is still empty. Match exact
+  paths where you can: a broad prefix raises the limit for more routes than
+  intended.
+- The function sees the request before any authentication further in, so an
+  anonymous client gets the large limit too. Refuse unauthenticated requests
+  before reading the body.
+- A large upload also takes longer. A server-wide `ReadTimeout` or a total
+  body bound may cut it off; see [slow clients](slow-clients.md).
+
+The request body is still streamed: the limit reserves no memory, but a
+handler that reads it all with `io.ReadAll` holds that much per request.
 
 ## Panics
 
