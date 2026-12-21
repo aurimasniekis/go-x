@@ -3,7 +3,6 @@ package oauth
 import (
 	"context"
 	"crypto/subtle"
-	"errors"
 	"fmt"
 	"time"
 
@@ -60,16 +59,9 @@ func (s *Server[S]) RotateClientSecret(ctx context.Context, clientID string, gra
 	return secret, nil
 }
 
-// checkRegisteredSecret reports whether secret authenticates the
-// confidential client id, registered at run time.
-func (s *Server[S]) checkRegisteredSecret(ctx context.Context, id, secret string) (bool, error) {
-	c, err := s.st.Client(ctx, id)
-	if errors.Is(err, ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("get client: %w", err)
-	}
+// checkRegisteredSecret reports whether secret authenticates c, a
+// confidential client registered at run time.
+func (s *Server[S]) checkRegisteredSecret(c Client, secret string) bool {
 	grace := s.now().Before(c.OldSecretExpiresAt)
 	match := 0
 	// The secret may be stored under an older hashing key; compare every
@@ -80,7 +72,7 @@ func (s *Server[S]) checkRegisteredSecret(ctx context.Context, id, secret string
 			match |= subtle.ConstantTimeCompare(d, c.OldSecretDigest)
 		}
 	}
-	return match == 1, nil
+	return match == 1
 }
 
 // throttle runs a client secret check under the persistent backoff of the

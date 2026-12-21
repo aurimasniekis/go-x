@@ -16,7 +16,9 @@ var base = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC) //nolint:gochecknoglobals
 
 // Run checks the store returned by newStore against the [oauth.Store]
 // contract, in subtests. The subtests of confidential clients are skipped for
-// a store that does not implement [oauth.ClientSecretStore]. newStore must return a new, empty store on each
+// a store that does not implement [oauth.ClientSecretStore], and the check that
+// overlaps two client updates for one that does not implement
+// [ClientUpdateHooker]. newStore must return a new, empty store on each
 // call and should register its cleanup with t.Cleanup. scope returns a
 // distinct sample grant payload for each i; payloads are compared with
 // [reflect.DeepEqual] after a round trip, so it should return values the
@@ -44,6 +46,7 @@ func Run[S any](t *testing.T, newStore func(t *testing.T) oauth.Store[S], scope 
 		{"ConfidentialClientRoundTrip", s.confidentialRoundTrip},
 		{"RotateClientSecret", s.rotateClientSecret},
 		{"RotateClientSecretConcurrent", s.rotateClientSecretConcurrent},
+		{"ClientUpdatesInterleaved", s.clientUpdatesInterleaved},
 		{"MarkClientUsed", s.markClientUsed},
 		{"ConfidentialClientFlow", s.confidentialFlow},
 	}

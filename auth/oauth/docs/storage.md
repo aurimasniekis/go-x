@@ -100,6 +100,26 @@ concurrency, the replay marker, ordering, idempotent revocation, purge rules
 and context cancellation. For a `ClientSecretStore` it also checks hashed
 secrets and rotation.
 
+Racing two rotations finds a store that is not atomic only when they happen to
+overlap. To have it found every time, give `Run` a store that also implements
+`oauthtest.ClientUpdateHooker`, a test-only wrapper or method: it calls the
+hook between reading and writing the client, inside the lock or transaction
+that protects the two.
+
+```go
+// In a _test.go file of the store's package.
+func (s *Store) SetClientUpdateHook(hook func()) { s.hook = hook }
+
+// In RotateClientSecret and MarkClientUsed, after the read:
+if s.hook != nil {
+    s.hook()
+}
+```
+
+A store that does each update in one statement, as above, has no such point
+and need not implement it. An atomic store makes the suite wait one second per
+scenario.
+
 ## Digests and key rotation
 
 Codes, tokens and handles are stored as digests from a `token.Hasher`. The

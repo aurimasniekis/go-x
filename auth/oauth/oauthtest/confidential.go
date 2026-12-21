@@ -106,8 +106,12 @@ func (s suite[S]) rotateClientSecret(t *testing.T) {
 	notFound(t, "Client after rotating a missing one", err)
 }
 
+// rotationRounds is how often two rotations are raced against each other.
+const rotationRounds = 200
+
 // Concurrent rotations must be applied one after the other: the old digest is
-// the one the last rotation replaced, never the current one.
+// the one the other rotation wrote. This finds a store that is not atomic only
+// when the two happen to overlap; see [ClientUpdateHooker].
 func (s suite[S]) rotateClientSecretConcurrent(t *testing.T) {
 	t.Helper()
 	st, ctx := s.secrets(t), t.Context()
@@ -115,26 +119,37 @@ func (s suite[S]) rotateClientSecretConcurrent(t *testing.T) {
 	if err := st.PutClient(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	var wg sync.WaitGroup
-	for i := range 8 {
+	for i := range rotationRounds {
+		first, second := []byte{'a', byte(i)}, []byte{'b', byte(i)}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for _, digest := range [][]byte{first, second} {
+			wg.Go(func() {
+				<-start
+				if err := st.RotateClientSecret(ctx, c.ID, digest, base.Add(time.Hour)); err != nil {
+					t.Errorf("RotateClientSecret: %v", err)
+				}
+			})
+		}
+		used := base.Add(time.Duration(i+1) * time.Minute)
 		wg.Go(func() {
-			if err := st.RotateClientSecret(ctx, c.ID, []byte{'n', byte(i)}, base.Add(time.Hour)); err != nil {
-				t.Errorf("RotateClientSecret: %v", err)
+			<-start
+			if err := st.MarkClientUsed(ctx, c.ID, used); err != nil {
+				t.Errorf("MarkClientUsed: %v", err)
 			}
 		})
-	}
-	wg.Go(func() {
-		if err := st.MarkClientUsed(ctx, c.ID, base.Add(time.Minute)); err != nil {
-			t.Errorf("MarkClientUsed: %v", err)
+		close(start)
+		wg.Wait()
+		got := readClient(t, st, c.ID)
+		inOrder := func(old, current []byte) bool {
+			return bytes.Equal(got.OldSecretDigest, old) && bytes.Equal(got.SecretDigest, current)
 		}
-	})
-	wg.Wait()
-	got := readClient(t, st, c.ID)
-	if len(got.SecretDigest) != 2 || len(got.OldSecretDigest) != 2 || bytes.Equal(got.SecretDigest, got.OldSecretDigest) {
-		t.Fatalf("secret %v, old %v: want the digests of the last two rotations", got.SecretDigest, got.OldSecretDigest)
-	}
-	if !got.LastUsedAt.Equal(base.Add(time.Minute)) {
-		t.Fatalf("LastUsedAt = %v: a concurrent rotation overwrote it", got.LastUsedAt)
+		if !inOrder(first, second) && !inOrder(second, first) {
+			t.Fatalf("round %d: secret %v, old %v: want the digests of both rotations", i, got.SecretDigest, got.OldSecretDigest)
+		}
+		if !got.LastUsedAt.Equal(used) {
+			t.Fatalf("round %d: LastUsedAt = %v: a concurrent rotation overwrote it", i, got.LastUsedAt)
+		}
 	}
 }
 

@@ -56,9 +56,12 @@ It needs `WithDCR` and a store that implements
 - The response carries `client_secret` (`oauth_cs_...`, 256 random bits) and
   `client_secret_expires_at: 0`. The secret is shown once; the store gets
   only its digest, from the same hasher as tokens (`WithHasher`).
-- The `client_id` has the form `oauth_cc_...`. An ID of that form must
-  authenticate at the token and revocation endpoints, even if its record is
-  missing. Either method is accepted, whichever was registered.
+- The `client_id` has the form `oauth_cc_...`. A stored client with such an ID
+  must authenticate at the token and revocation endpoints, even if its record
+  has lost the secret. Either method is accepted, whichever was registered.
+- An ID of that form without a record is an unknown client: it gets no tokens,
+  also not for codes and refresh tokens issued before the record was deleted,
+  and leaves no backoff state.
 - A request that names no method registers a public client, although RFC 7591
   would default to `client_secret_basic`.
 - Failed secrets back off exponentially per client and per address

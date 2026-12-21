@@ -14,8 +14,11 @@
 // grant listing and the eviction and purge rules. For a store that implements
 // [oauth.ClientSecretStore] it also checks confidential clients: hashed
 // secrets, atomic rotation with and without a grace period, and a whole flow
-// on a [oauth.Server]. It uses whole-second
-// times in UTC, so stores may truncate finer precision.
+// on a [oauth.Server]. Atomicity is
+// checked deterministically only for a store that also implements
+// [ClientUpdateHooker]; without it two rotations are raced, which may miss a
+// store that is not atomic. It uses whole-second times in UTC, so stores may
+// truncate finer precision.
 //
 // The package has no state; Run may be called from parallel tests whose
 // stores are independent.

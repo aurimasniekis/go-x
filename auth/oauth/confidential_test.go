@@ -160,7 +160,7 @@ func TestConfidentialClientFlow(t *testing.T) {
 }
 
 // A confidential client ID never authenticates as a public client, also when
-// its record is gone or has lost its secret, or the options are off again.
+// its record has lost its secret, or the options are off again.
 func TestConfidentialClientFailsClosed(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, oauth.WithConfidentialClients())
@@ -179,9 +179,6 @@ func TestConfidentialClientFailsClosed(t *testing.T) {
 		t.Fatalf("options off, secret: %v", oerr)
 	}
 
-	if oerr := e.revokeWith(t.Context(), "oauth_cc_"+strings.Repeat("A", 43), ""); oerr == nil || oerr.Code != oauth.CodeInvalidClient {
-		t.Fatalf("unknown ID: %v", oerr)
-	}
 	c, err := e.store.Client(t.Context(), reg.ClientID)
 	if err != nil {
 		t.Fatal(err)
@@ -193,6 +190,97 @@ func TestConfidentialClientFailsClosed(t *testing.T) {
 	for _, secret := range []string{"", reg.ClientSecret} {
 		if oerr := e.revokeWith(t.Context(), reg.ClientID, secret); oerr == nil || oerr.Code != oauth.CodeInvalidClient {
 			t.Fatalf("lost digest, secret %d bytes: %v", len(secret), oerr)
+		}
+	}
+}
+
+type countingBackoffStore struct {
+	*ratelimit.MemoryStore
+
+	keys *[]string
+}
+
+func (s countingBackoffStore) Get(ctx context.Context, key string) (ratelimit.BackoffState, bool, error) {
+	*s.keys = append(*s.keys, key)
+	return s.MemoryStore.Get(ctx, key)
+}
+
+// Made-up IDs of the confidential form are treated like any unknown ID and
+// leave no backoff state behind.
+func TestUnknownConfidentialIDWritesNoBackoff(t *testing.T) {
+	t.Parallel()
+	var keys []string
+	e := newEnv(t, oauth.WithLimits(oauth.Limits{
+		ClientAuth: ratelimit.NewBackoff(countingBackoffStore{&ratelimit.MemoryStore{}, &keys}),
+	}))
+	for _, c := range []string{"A", "B", "C"} {
+		id := "oauth_cc_" + strings.Repeat(c, 43)
+		for _, secret := range []string{"", "guess"} {
+			form := url.Values{"token": {"x"}, "client_id": {id}, "client_secret": {secret}}
+			oerr := e.srv.Revoke(t.Context(), testIP, form, nil)
+			if secret == "" && oerr != nil {
+				t.Fatalf("revoke without a secret: %v", oerr)
+			}
+			if secret != "" && (oerr == nil || oerr.Code != oauth.CodeInvalidClient) {
+				t.Fatalf("revoke with a secret: %v", oerr)
+			}
+			form = codeForm(id, "oauth_ac_"+strings.Repeat("A", 43), testRedirect, strings.Repeat("v", 43))
+			form.Set("client_secret", secret)
+			want := oauth.CodeInvalidGrant
+			if secret != "" {
+				want = oauth.CodeInvalidClient
+			}
+			if _, oerr := e.srv.Token(t.Context(), testIP, form, nil); oerr == nil || oerr.Code != want {
+				t.Fatalf("token, secret %q: %v, want %s", secret, oerr, want)
+			}
+		}
+	}
+	if len(keys) != 0 {
+		t.Fatalf("backoff keys: %q", keys)
+	}
+}
+
+// forgetfulStore loses a client's record, as an application deleting it would.
+type forgetfulStore struct {
+	*oauth.MemoryStore[grantPayload]
+
+	forgotten string
+}
+
+func (s *forgetfulStore) Client(ctx context.Context, id string) (oauth.Client, error) {
+	if id == s.forgotten {
+		return oauth.Client{}, oauth.ErrNotFound
+	}
+	return s.MemoryStore.Client(ctx, id)
+}
+
+// The codes and refresh tokens of a confidential client whose record is gone
+// buy nothing without the secret.
+func TestDeletedConfidentialClientGetsNoTokens(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, oauth.WithConfidentialClients())
+	reg := e.registerConfidential(t)
+	st := &forgetfulStore{MemoryStore: e.store}
+	srv, err := oauth.New[grantPayload](st, oauth.WithIssuer(testIssuer), oauth.WithClock(e.clock.Now),
+		oauth.WithResource(testResource), oauth.WithScopes([]oauth.ScopeInfo{{Name: "read"}, {Name: "write"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approve := func() url.Values {
+		q := e.approve(t, reg.ClientID, testRedirect)
+		return codeForm(reg.ClientID, q.Get("code"), testRedirect, testVerifier)
+	}
+	first := approve()
+	first.Set("client_secret", reg.ClientSecret)
+	tokens, oerr := srv.Token(t.Context(), testIP, first, nil)
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	code := approve()
+	st.forgotten = reg.ClientID
+	for name, form := range map[string]url.Values{"code": code, "refresh": refreshForm(reg.ClientID, tokens.RefreshToken)} {
+		if _, oerr := srv.Token(t.Context(), testIP, form, nil); oerr == nil || oerr.Code != oauth.CodeInvalidGrant {
+			t.Fatalf("%s: %v, want invalid_grant", name, oerr)
 		}
 	}
 }
