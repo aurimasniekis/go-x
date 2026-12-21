@@ -1,5 +1,5 @@
-github.com/aurimasniekis/go-x/clock v0.1.0 h1:UD5nkdijQrP+R7v0vzyZ6V4nyVNFKbyVBDaLDCxLKpI=
-github.com/aurimasniekis/go-x/clock v0.1.0/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
+github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=
+github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
 github.com/aurimasniekis/go-x/pubsub v0.1.0 h1:CGjDJB4ayyCAoWLULAW+E203Vt6WuvRiY5gxr2JOhvs=
 github.com/aurimasniekis/go-x/pubsub v0.1.0/go.mod h1:7F4qO0Uahdb+/mpKeajH+YCAX5nykvlW7LddjpyrXsQ=
 github.com/aurimasniekis/go-x/sqlitedb v0.3.0 h1:9RHXHxBVXprbGqMFaCXQS2AmF0UX3FJ0de1Ihhrq6Bc=

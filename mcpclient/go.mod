@@ -3,7 +3,7 @@ module github.com/aurimasniekis/go-x/mcpclient
 go 1.27.5
 
 require (
-	github.com/aurimasniekis/go-x/clock v0.1.0
+	github.com/aurimasniekis/go-x/clock v0.1.1
 	github.com/aurimasniekis/go-x/netpolicy v0.2.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 )

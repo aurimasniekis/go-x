@@ -1,7 +1,7 @@
-github.com/aurimasniekis/go-x/backoff v0.1.0 h1:6Be63DZzgxZfs9Dm6SOO4cZPsk68xzN035q6qUXyqx8=
-github.com/aurimasniekis/go-x/backoff v0.1.0/go.mod h1:pN8cPaAjmcUgV96HxFhB/tXgDGfi00NQ2KQbvHKs18c=
-github.com/aurimasniekis/go-x/clock v0.1.0 h1:UD5nkdijQrP+R7v0vzyZ6V4nyVNFKbyVBDaLDCxLKpI=
-github.com/aurimasniekis/go-x/clock v0.1.0/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
+github.com/aurimasniekis/go-x/backoff v0.2.0 h1:yXrxMitNe1Lm8tPmDYpLQiqJZIkCzcKJcxRGCDSGQNY=
+github.com/aurimasniekis/go-x/backoff v0.2.0/go.mod h1:pN8cPaAjmcUgV96HxFhB/tXgDGfi00NQ2KQbvHKs18c=
+github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=
+github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
 github.com/aurimasniekis/go-x/llm/anthropic v0.1.0 h1:k4tR8H2tRsmaF7eSQBmpKkcYiiS5AH9rKQVdc4B6avI=
 github.com/aurimasniekis/go-x/llm/anthropic v0.1.0/go.mod h1:ddhLuXFH/hImBmF2scPIb6g9TlcxmFsg10f7+YJPJaA=
 github.com/aurimasniekis/go-x/llm/core v0.1.0 h1:fEmdgyMLmIRezX9fwLYHmBqjCx7E3215TeLlUGwQt8s=
@@ -14,5 +14,5 @@ github.com/aurimasniekis/go-x/llm/openaichat v0.1.0 h1:ZDAaCoykcj0vv4oOoZ8pO7GXJ
 github.com/aurimasniekis/go-x/llm/openaichat v0.1.0/go.mod h1:qSSiiOJV+Mcr+sFDyveM158iIrz+V91l2cHJ12spcqo=
 github.com/aurimasniekis/go-x/llm/openairesponses v0.2.0 h1:9wWDAvMhzFd/hKKIPt7hT+aQpIMh9l7xjftxy1SDCWQ=
 github.com/aurimasniekis/go-x/llm/openairesponses v0.2.0/go.mod h1:9x+8ibudFLu2SkVde4WYuJAznVohLZBOaVXq6BzrnRk=
-github.com/aurimasniekis/go-x/redact v0.1.0 h1:+ddoAb5l0nXVahVnJVBdjt63WsRncr9jKO9ykDje0ls=
-github.com/aurimasniekis/go-x/redact v0.1.0/go.mod h1:UaQLXUvq9VxHb1XLLJoeP30UuUb/PVs+s/rrIaRz+yM=
+github.com/aurimasniekis/go-x/redact v0.1.2 h1:RnD/zMG/UAydZsklKtpmPMtygoQGC4uwlxteYc8WuPc=
+github.com/aurimasniekis/go-x/redact v0.1.2/go.mod h1:UaQLXUvq9VxHb1XLLJoeP30UuUb/PVs+s/rrIaRz+yM=

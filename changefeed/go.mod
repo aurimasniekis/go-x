@@ -3,7 +3,7 @@ module github.com/aurimasniekis/go-x/changefeed
 go 1.27.5
 
 require (
-	github.com/aurimasniekis/go-x/clock v0.1.0
+	github.com/aurimasniekis/go-x/clock v0.1.1
 	github.com/aurimasniekis/go-x/pubsub v0.1.0
 	github.com/aurimasniekis/go-x/sqlitedb v0.3.0
 	github.com/aurimasniekis/go-x/sse v0.1.0
