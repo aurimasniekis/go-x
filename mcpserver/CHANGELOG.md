@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.3.1...mcpserver/v0.4.0) (2026-12-21)
+
+
+### Features
+
+* **mcpserver:** add a default If-Match and a configurable permission extension ([#459](https://github.com/aurimasniekis/go-x/issues/459)) ([b71ec2e](https://github.com/aurimasniekis/go-x/commit/b71ec2e35c95868837600fb4d986ae31956ee6d8))
+
 ## [0.3.1](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.3.0...mcpserver/v0.3.1) (2026-12-21)
 
 
