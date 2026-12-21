@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/httpmw/v0.2.1...httpmw/v0.3.0) (2026-12-21)
+
+
+### Features
+
+* **httpmw:** add LimitBodyFunc for a per-request body limit ([#457](https://github.com/aurimasniekis/go-x/issues/457)) ([df0a77b](https://github.com/aurimasniekis/go-x/commit/df0a77b560839f035d8a55fd36ff28521ce8d221))
+
 ## [0.2.1](https://github.com/aurimasniekis/go-x/compare/httpmw/v0.2.0...httpmw/v0.2.1) (2026-12-21)
 
 
