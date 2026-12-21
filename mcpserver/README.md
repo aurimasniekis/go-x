@@ -23,7 +23,8 @@ go get github.com/aurimasniekis/go-x/mcpserver@latest
 Mark the operations to offer in your OpenAPI document with the
 `x-mcp-class` extension (`read`, `write` or `destructive`), and
 optionally `x-mcp-tool` (the tool name; the default is the operationId in
-snake_case) and `x-mcp-permission`:
+snake_case) and `x-mcp-permission` (or your own extension, with
+`WithPermissionExtension`):
 
 ```json
 "/items/{id}": {
@@ -70,6 +71,12 @@ A JSON request body is one `body` argument by default. Pass
 properties as top-level arguments instead (`{"title":"x"}`, not
 `{"body":{"title":"x"}}`); operations whose body is not a plain object, or
 whose property names clash with a parameter, keep `body`.
+
+In process, your handler receives the tool call's context, so it can tell
+who is calling and that the call came through MCP:
+[mark and identify MCP calls](docs/serving.md#mark-and-identify-mcp-calls).
+If your API wants `If-Match` on changes, `WithDefaultIfMatch("*")` sends it
+for write tools when the model leaves it out.
 
 What you get:
 

@@ -24,7 +24,8 @@ const (
 	// ExtTool is the tool name; the default is the operationId in
 	// snake_case.
 	ExtTool = "x-mcp-tool"
-	// ExtPermission is the [Tool.Permission] (optional).
+	// ExtPermission is the [Tool.Permission] (optional); rename it with
+	// [WithPermissionExtension].
 	ExtPermission = "x-mcp-permission"
 )
 
@@ -58,6 +59,21 @@ type openAPIConfig struct {
 	headers        map[string]string
 	optionalBodies bool
 	flatBodies     bool
+	permissionExt  string
+}
+
+// WithPermissionExtension reads [Tool.Permission] from the extension name,
+// such as "x-required-permission", instead of [ExtPermission], for documents
+// that already name the permission of each operation. It replaces the
+// default, so x-mcp-permission is then ignored. An empty name keeps the
+// default. [FromOpenAPI] returns an error wrapping [ErrInvalidOption] when
+// name does not start with "x-" or is [ExtClass] or [ExtTool].
+func WithPermissionExtension(name string) OpenAPIOption {
+	return func(o *openAPIConfig) {
+		if name != "" {
+			o.permissionExt = name
+		}
+	}
 }
 
 // WithClassifier decides which operations become tools and how, instead of
@@ -120,11 +136,19 @@ func operationKeys() []string {
 // It returns an error wrapping [ErrInvalidDocument] when doc is not an
 // OpenAPI 3.x JSON object, an extension has the wrong type, a $ref points
 // outside the document's components, two arguments or two tools share a
-// name, or an exposed operation's request body is not JSON.
+// name, or an exposed operation's request body is not JSON. It returns an
+// error wrapping [ErrInvalidOption] for an invalid
+// [WithPermissionExtension].
 func FromOpenAPI(doc []byte, opts ...OpenAPIOption) ([]Tool, error) {
-	cfg := openAPIConfig{headers: map[string]string{"If-Match": "if_match", "Idempotency-Key": "idempotency_key"}}
+	cfg := openAPIConfig{
+		headers:       map[string]string{headerIfMatch: "if_match", "Idempotency-Key": "idempotency_key"},
+		permissionExt: ExtPermission,
+	}
 	for _, o := range opts {
 		o(&cfg)
+	}
+	if e := cfg.permissionExt; !strings.HasPrefix(e, "x-") || e == ExtClass || e == ExtTool {
+		return nil, fmt.Errorf("%w: %q cannot be the permission extension", ErrInvalidOption, e)
 	}
 	var d map[string]any
 	if err := json.Unmarshal(doc, &d); err != nil {
@@ -193,7 +217,7 @@ func (b *builder) tool(path, method string, item, op map[string]any) (Tool, bool
 		Description: joinText(info.Summary, info.Description),
 		Name:        snake(info.ID),
 	}
-	for ext, dst := range map[string]*string{ExtTool: &t.Name, ExtPermission: &t.Permission} {
+	for ext, dst := range map[string]*string{ExtTool: &t.Name, b.cfg.permissionExt: &t.Permission} {
 		if v, ok := op[ext]; ok {
 			s, isStr := v.(string)
 			if !isStr || s == "" {

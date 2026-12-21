@@ -24,6 +24,11 @@ Mark each operation agents may call:
 tools, err := mcpserver.FromOpenAPI(doc)
 ```
 
+A document that already names each operation's permission in another
+extension needs no second one:
+`mcpserver.WithPermissionExtension("x-required-permission")` reads that one
+instead of `x-mcp-permission`. The name must start with `x-`.
+
 The input schema is an object with one property per path and query
 parameter, the header parameters you map, and `body` for a JSON request
 body (`application/json` or any `+json` type, such as
@@ -45,6 +50,22 @@ tools, err := mcpserver.FromOpenAPI(doc, mcpserver.WithHeaderArgs(map[string]str
     "X-Dry-Run":       "dry_run",
 }))
 ```
+
+### A default If-Match
+
+An API with optimistic concurrency often refuses a change without
+`If-Match` (428). `WithDefaultIfMatch`, an option of `New`, sends a value
+for write and destructive tools that have an `If-Match` header parameter
+when a call leaves the argument out:
+
+```go
+srv, err := mcpserver.New(impl, tools, dispatcher, mcpserver.WithDefaultIfMatch("*"))
+```
+
+The argument becomes optional in those tools' schemas, with the value as its
+`default`; a value the model gives is sent unchanged. `*` means "whatever
+the current version is", so calls that omit the argument can overwrite a
+concurrent change. Leave the option out where that matters.
 
 By default the `body` argument is required exactly when the document's
 requestBody is. `WithOptionalBodies()` makes it optional when its schema
