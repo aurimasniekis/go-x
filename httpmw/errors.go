@@ -11,9 +11,9 @@ import (
 var ErrInvalidPrefix = errors.New("httpmw: invalid prefix")
 
 // ErrorFunc writes an error response with the given HTTP status. [Recover]
-// calls it with 500 after a panic and [LimitBody] with 413 for a body that is
-// declared too large. Supply your own to render errors in the application's
-// envelope; nil means [Problem].
+// calls it with 500 after a panic, and [LimitBody] and [LimitBodyFunc] with 413
+// for a body that is declared too large. Supply your own to render errors in
+// the application's envelope; nil means [Problem].
 type ErrorFunc func(w http.ResponseWriter, r *http.Request, status int)
 
 // problem is the RFC 9457 body [Problem] writes.

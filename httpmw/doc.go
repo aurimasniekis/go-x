@@ -31,7 +31,8 @@
 //     fresh nonce ([Nonce]), nosniff, frame denial, referrer, cross-origin
 //     and permissions policies, and optionally HSTS.
 //   - [NoStore] sets Cache-Control: no-store on chosen paths.
-//   - [LimitBody] caps request bodies.
+//   - [LimitBody] caps request bodies; [LimitBodyFunc] chooses the cap per
+//     request, for a larger upload route inside one chain.
 //   - [WriteProgress] and [ReadProgress] cut off clients that stop reading
 //     the response or stop sending the request body, by giving every write
 //     and every body read an idle deadline: slow clients that keep moving

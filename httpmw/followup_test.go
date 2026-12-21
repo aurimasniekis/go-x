@@ -62,31 +62,40 @@ func TestLimitBodyClosesConnectionBehindWrappers(t *testing.T) {
 			return httpmw.AccessLog(httpmw.AccessLogConfig{})(httpmw.Recover(nil, nil)(h))
 		}},
 	}
+	limits := []struct {
+		name  string
+		limit func(http.Handler) http.Handler
+	}{
+		{"LimitBody", httpmw.LimitBody(4, nil)},
+		{"LimitBodyFunc", httpmw.LimitBodyFunc(2, func(*http.Request) int64 { return 4 }, nil)},
+	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			h := tt.wrap(httpmw.LimitBody(4, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if _, err := io.Copy(io.Discard, r.Body); err != nil {
-					w.WriteHeader(http.StatusRequestEntityTooLarge)
+		for _, l := range limits {
+			t.Run(tt.name+"/"+l.name, func(t *testing.T) {
+				t.Parallel()
+				h := tt.wrap(l.limit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if _, err := io.Copy(io.Discard, r.Body); err != nil {
+						w.WriteHeader(http.StatusRequestEntityTooLarge)
+					}
+				})))
+				srv := httptest.NewServer(h) // loopback only
+				t.Cleanup(srv.Close)
+				// An unknown length (chunked) body, so only MaxBytesReader can refuse it.
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL,
+					io.NopCloser(strings.NewReader(strings.Repeat("x", 1000))))
+				if err != nil {
+					t.Fatal(err)
 				}
-			})))
-			srv := httptest.NewServer(h) // loopback only
-			t.Cleanup(srv.Close)
-			// An unknown length (chunked) body, so only MaxBytesReader can refuse it.
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL,
-				io.NopCloser(strings.NewReader(strings.Repeat("x", 1000))))
-			if err != nil {
-				t.Fatal(err)
-			}
-			resp, err := srv.Client().Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = resp.Body.Close() }()
-			if resp.StatusCode != http.StatusRequestEntityTooLarge || !resp.Close {
-				t.Fatalf("status %d, Close %v: the connection must be closed after the 413", resp.StatusCode, resp.Close)
-			}
-		})
+				resp, err := srv.Client().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = resp.Body.Close() }()
+				if resp.StatusCode != http.StatusRequestEntityTooLarge || !resp.Close {
+					t.Fatalf("status %d, Close %v: the connection must be closed after the 413", resp.StatusCode, resp.Close)
+				}
+			})
+		}
 	}
 }
 

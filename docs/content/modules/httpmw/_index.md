@@ -59,6 +59,20 @@ nonce := httpmw.Nonce(r.Context())        // for <script nonce="...">
 - **Request IDs**: incoming `X-Request-ID` values are ignored unless
   `TrustIncoming` is set, and even then only short, log-safe values are
   kept.
+- **Body limits**: `LimitBody` caps every request body. `LimitBodyFunc`
+  chooses the cap per request, so one route (an upload) can have a larger
+  one inside a global chain:
+
+  ```go
+  httpmw.LimitBodyFunc(1<<20, func(r *http.Request) int64 {
+      if r.URL.Path == "/api/import" {
+          return 90 << 20
+      }
+      return 0 // the default, 1 MiB
+  }, nil)
+  ```
+
+  See [the middleware stack](https://github.com/aurimasniekis/go-x/blob/main/httpmw/docs/stack.md).
 - **Errors**: `Recover` and `LimitBody` answer with an RFC 9457 problem
   document by default; pass an `ErrorFunc` to use your own envelope. Panic
   values and stacks go to the log only.
