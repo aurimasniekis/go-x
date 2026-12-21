@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/aurimasniekis/go-x/compare/llm/anthropic/v0.1.1...llm/anthropic/v0.1.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **llm/anthropic:** make the idle-timeout test deterministic ([#447](https://github.com/aurimasniekis/go-x/issues/447)) ([0b9d60c](https://github.com/aurimasniekis/go-x/commit/0b9d60c0d89450a281bc31592c10e4784e6bb7bf))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/llm/anthropic/v0.1.0...llm/anthropic/v0.1.1) (2026-12-21)
 
 
