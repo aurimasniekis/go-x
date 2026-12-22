@@ -85,8 +85,13 @@ states := sqlstore.OIDCStates(db)
 The stores are `StoreSessions`, `StoreAPITokens`, `StoreOIDCStates` and
 `StoreLoginThrottle`; `Schema` always holds all four. The OAuth tables have
 their own functions (see [OAuth](#oauth-authorization-server)), which ignore
-`WithStores`. So does `Purge`, which needs the tables it purges: with a
-subset, call the purge methods of the stores you use (see [Purging](#purging)).
+`WithStores`. `Purge` takes the same selection in `PurgeOptions.Stores`:
+
+```go
+rep, err := sqlstore.Purge(ctx, db, time.Now(), sqlstore.PurgeOptions{
+    Stores: sqlstore.NewStoreSet(sqlstore.StoreOIDCStates),
+})
+```
 
 ### Other table names
 

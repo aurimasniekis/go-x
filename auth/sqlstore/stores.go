@@ -19,30 +19,53 @@ const (
 	StoreLoginThrottle
 )
 
+// StoreSet is a selection of stores, for PurgeOptions.Stores. The zero value
+// selects them all. Make other values with [NewStoreSet]. It is a plain
+// value, safe to copy and compare.
+type StoreSet uint
+
+// invalidStoreSet marks a set that was made from no store or an unknown one.
+// It is bit 0, which no StoreKind uses.
+const invalidStoreSet StoreSet = 1
+
+// NewStoreSet returns the set of the given stores; order and repetition do
+// not matter. A set made from no store or from an unknown one is invalid:
+// [Purge] returns an error wrapping [ErrInvalidOption] for it.
+func NewStoreSet(stores ...StoreKind) StoreSet {
+	var set StoreSet
+	if len(stores) == 0 {
+		set = invalidStoreSet
+	}
+	for _, k := range stores {
+		if k < StoreSessions || k > StoreLoginThrottle {
+			set |= invalidStoreSet
+			continue
+		}
+		set |= 1 << k
+	}
+	return set
+}
+
+// has reports whether k is selected.
+func (s StoreSet) has(k StoreKind) bool { return s == 0 || s&(1<<k) != 0 }
+
+func (s StoreSet) check() error {
+	if s&invalidStoreSet != 0 {
+		return fmt.Errorf("sqlstore: no store or an unknown one selected: %w", ErrInvalidOption)
+	}
+	return nil
+}
+
 // WithStores limits [Install], [Verify] and [SchemaFor] to the tables of the
 // given stores, for an application that does not use them all. Without it
 // they cover all four. Several WithStores options add up, and the order and
 // repetition of the stores do not matter. Those three functions return an
 // error wrapping [ErrInvalidOption] when a WithStores option names no store
-// or an unknown one. The store constructors, the OAuth functions and [Purge]
-// ignore it.
-//
-// [Purge] works on the sessions, sign-in flow and backoff tables (and the API
-// token table with PurgeOptions.TokenGrace), so with some of them left out,
-// call the purge methods of the stores in use instead.
+// or an unknown one. The store constructors and the OAuth functions ignore it.
+// For [Purge], set PurgeOptions.Stores to the same stores with [NewStoreSet].
 func WithStores(stores ...StoreKind) Option {
-	return func(c *config) {
-		if len(stores) == 0 {
-			c.storeErr = "WithStores names no store"
-		}
-		for _, k := range stores {
-			if k < StoreSessions || k > StoreLoginThrottle {
-				c.storeErr = fmt.Sprintf("unknown store %d", int(k))
-				continue
-			}
-			c.stores |= 1 << k
-		}
-	}
+	set := NewStoreSet(stores...)
+	return func(c *config) { c.stores |= set }
 }
 
 // resolveSpecs applies opts and returns the table names and the tables of the
@@ -53,17 +76,13 @@ func resolveSpecs(opts []Option) (Tables, []tableSpec, error) {
 	if err != nil {
 		return t, nil, err
 	}
-	c := applyOptions(opts)
-	if c.storeErr != "" {
-		return t, nil, fmt.Errorf("sqlstore: %s: %w", c.storeErr, ErrInvalidOption)
-	}
-	all := specs(t)
-	if c.stores == 0 {
-		return t, all, nil
+	set := applyOptions(opts).stores
+	if err := set.check(); err != nil {
+		return t, nil, err
 	}
 	var out []tableSpec
-	for i, s := range all { // specs is in the order of the StoreKind values
-		if c.stores&(1<<(StoreSessions+StoreKind(i))) != 0 {
+	for i, s := range specs(t) { // specs is in the order of the StoreKind values
+		if set.has(StoreSessions + StoreKind(i)) {
 			out = append(out, s)
 		}
 	}

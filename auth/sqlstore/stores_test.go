@@ -4,7 +4,9 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/aurimasniekis/go-x/auth/oidc"
 	"github.com/aurimasniekis/go-x/auth/sqlstore"
 	"github.com/aurimasniekis/go-x/sqlitedb"
 	"github.com/aurimasniekis/go-x/sqlitedb/sqlitetest"
@@ -117,7 +119,7 @@ func TestWithStoresSubsetStore(t *testing.T) {
 	// The constructor accepts the same options, and the other tables are
 	// still reported missing without them.
 	if _, err := sqlstore.OIDCStates(db, only).Purge(t.Context(), oauthEpoch); err != nil {
-		t.Errorf("Purge: %v", err)
+		t.Errorf("OIDCStateStore.Purge: %v", err)
 	}
 	if err := sqlstore.Verify(t.Context(), db); !errors.Is(err, sqlitedb.ErrTableMissing) {
 		t.Errorf("Verify of all stores = %v, want ErrTableMissing", err)
@@ -152,5 +154,76 @@ func TestWithStoresInvalid(t *testing.T) {
 				t.Errorf("tables created: %v", got)
 			}
 		})
+	}
+}
+
+func TestPurgeStores(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		kinds []sqlstore.StoreKind
+	}{
+		{"sessions", []sqlstore.StoreKind{sqlstore.StoreSessions}},
+		{"api tokens", []sqlstore.StoreKind{sqlstore.StoreAPITokens}},
+		{"oidc states", []sqlstore.StoreKind{sqlstore.StoreOIDCStates}},
+		{"login throttle", []sqlstore.StoreKind{sqlstore.StoreLoginThrottle}},
+		{"two", []sqlstore.StoreKind{sqlstore.StoreOIDCStates, sqlstore.StoreSessions}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			db := sqlitetest.Open(t, sqlitetest.Exempt("sqlstore.install"))
+			if err := sqlstore.Install(t.Context(), db, sqlstore.WithStores(tt.kinds...)); err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+			// The other tables do not exist, so touching one would fail.
+			rep, err := sqlstore.Purge(t.Context(), db, oauthEpoch, sqlstore.PurgeOptions{
+				TokenGrace: time.Hour,
+				Stores:     sqlstore.NewStoreSet(tt.kinds...),
+			})
+			if err != nil || rep != (sqlstore.PurgeReport{}) {
+				t.Errorf("Purge = %+v, %v; want nothing purged", rep, err)
+			}
+		})
+	}
+}
+
+func TestPurgeOIDCStatesOnly(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := sqlitetest.Open(t, sqlitetest.Exempt("sqlstore.install"))
+	only := sqlstore.WithStores(sqlstore.StoreOIDCStates)
+	if err := sqlstore.Install(ctx, db, only); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	states := sqlstore.OIDCStates(db)
+	for i, expires := range []time.Time{oauthEpoch.Add(-time.Minute), oauthEpoch.Add(time.Minute)} {
+		err := states.Put(ctx, oidc.FlowState{
+			StateDigest: []byte{byte(i)}, NonceDigest: []byte{1}, BindingDigest: []byte{1}, Verifier: []byte{1},
+			StartedAt: oauthEpoch.Add(-time.Hour), ExpiresAt: expires,
+		})
+		if err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+	rep, err := sqlstore.Purge(ctx, db, oauthEpoch, sqlstore.PurgeOptions{
+		Stores: sqlstore.NewStoreSet(sqlstore.StoreOIDCStates),
+	})
+	if err != nil || rep != (sqlstore.PurgeReport{States: 1}) {
+		t.Errorf("Purge = %+v, %v; want one state", rep, err)
+	}
+}
+
+func TestPurgeInvalidStores(t *testing.T) {
+	t.Parallel()
+	db := openDB(t)
+	for name, set := range map[string]sqlstore.StoreSet{
+		"no store":      sqlstore.NewStoreSet(),
+		"unknown store": sqlstore.NewStoreSet(sqlstore.StoreSessions, sqlstore.StoreLoginThrottle+1),
+	} {
+		_, err := sqlstore.Purge(t.Context(), db, oauthEpoch, sqlstore.PurgeOptions{Stores: set})
+		if !errors.Is(err, sqlstore.ErrInvalidOption) {
+			t.Errorf("%s: Purge = %v, want ErrInvalidOption", name, err)
+		}
 	}
 }

@@ -78,9 +78,8 @@ func DefaultTables() Tables {
 type Option func(*config)
 
 type config struct {
-	tables   Tables
-	stores   uint   // bit k set: WithStores named StoreKind k; 0 means all
-	storeErr string // what is wrong with a WithStores option, if anything
+	tables Tables
+	stores StoreSet
 }
 
 func applyOptions(opts []Option) config {
