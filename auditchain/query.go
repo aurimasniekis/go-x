@@ -57,7 +57,8 @@ type Record struct {
 	Seq int64
 	// Event is the stored event. Its Time has millisecond precision. Details
 	// are nil when the event has none, or when they are sealed and the Store
-	// has no sealer (see Sealed).
+	// has no sealer (see Sealed). Numbers in Details are float64, which
+	// rounds integers above 2^53, unless the Store has [WithUseNumber].
 	Event audit.Event
 	// Sealed is true when the event's details are stored sealed.
 	Sealed bool
@@ -163,6 +164,7 @@ func (s *Store) scan(ctx context.Context, name, query string, args []any) ([]Rec
 		raws []row
 	)
 	err := s.db.ReadTx(ctx, name, func(tx *sqlitedb.Tx) error {
+		out, raws = nil, nil // ReadTx runs fn again on SQLITE_BUSY
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return fmt.Errorf("auditchain: query events: %w", err)
@@ -209,7 +211,7 @@ func (s *Store) record(r *row) (Record, error) {
 		}
 	}
 	if doc != nil {
-		if err := decodeDetails(&e, doc); err != nil {
+		if err := decodeDetails(&e, doc, s.useNumber); err != nil {
 			rec.Err = fmt.Errorf("auditchain: decode details of event %d: %w", r.seq, err)
 			return rec, nil
 		}

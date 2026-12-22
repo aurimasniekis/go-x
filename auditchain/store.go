@@ -45,9 +45,10 @@ type Store struct {
 
 	pruneBatch int64
 	maxQuery   int
-	defQuery   int // limit used when Filter.Limit is unset
-	listDef    int // page size used when ListOptions.Limit is unset
-	listMax    int // largest page size
+	defQuery   int  // limit used when Filter.Limit is unset
+	listDef    int  // page size used when ListOptions.Limit is unset
+	listMax    int  // largest page size
+	useNumber  bool // decode numbers in Details as json.Number
 }
 
 var _ audit.TxSink = (*Store)(nil)
@@ -58,7 +59,8 @@ var _ audit.TxSink = (*Store)(nil)
 //
 // Defaults: no sealer (details are stored as JSON, see [WithSealer]), the
 // clock time.Now (see [WithClock]) and event IDs of the form "evt_" plus a
-// lowercase ULID (see [WithIDFunc]). New returns an error wrapping
+// lowercase ULID (see [WithIDFunc]); numbers in Details are read back as
+// float64 (see [WithUseNumber]). New returns an error wrapping
 // [ErrInvalidOption] for a nil db or a bad option or table name, an error
 // wrapping [ErrSchemaMismatch] when a table of that name exists with other
 // columns or without STRICT, or the database's error when the tables cannot

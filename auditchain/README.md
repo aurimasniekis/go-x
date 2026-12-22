@@ -55,6 +55,23 @@ ordering uses the existing `at` index. `Query` stays for walking the chain by
 sequence number. See [Listing and filtering](docs/listing.md) for the action
 prefix, the channel and indexes.
 
+## Exact numbers in Details
+
+`Details` is a `map[string]any`, and by default its numbers come back as
+`float64`, which rounds integers above 2^53. Create the Store with
+`auditchain.WithUseNumber()` to get every number as a `json.Number` with
+its exact stored text:
+
+```go
+store, err := auditchain.New(ctx, db, auditchain.WithUseNumber())
+// ...
+recs, err := store.Query(ctx, auditchain.Filter{})
+id, err := recs[0].Event.Details["id"].(json.Number).Int64() // checked in real code
+```
+
+It changes only how `Query` and `List` decode: nothing stored or hashed is
+different, so it works on existing chains.
+
 ## Tables, time and verification
 
 `New` installs two STRICT tables, `audit_events` and `audit_prune`, and

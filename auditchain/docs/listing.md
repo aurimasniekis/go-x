@@ -30,6 +30,15 @@ starts with the text: `"user."` selects `user.login` and `user.logout`. The
 prefix is literal and compared byte for byte, so case matters and `%` and `_`
 are not wildcards. Include the separator: `"user"` also selects `users.list`.
 
+## Numbers in Details
+
+Numbers in `Event.Details` are `float64` by default, so an integer above 2^53
+is rounded when read. With the `auditchain.WithUseNumber()` option, `List` and
+`Query` return every number, at any depth, as a `json.Number` holding the
+stored text. Use `Int64` on it, or `strconv` or `math/big` for values that do
+not fit. Code that type-switches on the values must then expect `json.Number`
+instead of `float64`. The stored events and their hashes are unaffected.
+
 ## Channel
 
 `Via` matches `Meta.Via` exactly, the channel the request arrived through,

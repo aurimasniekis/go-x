@@ -1,6 +1,7 @@
 package auditchain
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -119,10 +120,21 @@ func (r *row) event() (audit.Event, error) {
 	return e, nil
 }
 
-// decodeDetails fills e.Details from a JSON document.
-func decodeDetails(e *audit.Event, doc []byte) error {
+// unmarshal is json.Unmarshal with the option of [json.Decoder.UseNumber].
+func unmarshal(doc []byte, v any, useNumber bool) error {
+	if !useNumber || !json.Valid(doc) {
+		return json.Unmarshal(doc, v) //nolint:wrapcheck // wrapped by the caller
+	}
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	dec.UseNumber()
+	return dec.Decode(v) //nolint:wrapcheck // wrapped by the caller
+}
+
+// decodeDetails fills e.Details from a JSON document. Numbers are float64, or
+// json.Number with useNumber.
+func decodeDetails(e *audit.Event, doc []byte, useNumber bool) error {
 	var m map[string]any
-	if err := json.Unmarshal(doc, &m); err != nil {
+	if err := unmarshal(doc, &m, useNumber); err != nil {
 		return fmt.Errorf("decode: %w", err)
 	}
 	if len(m) > 0 {

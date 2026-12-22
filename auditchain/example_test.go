@@ -3,6 +3,7 @@ package auditchain_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -224,6 +225,51 @@ func ExampleWithSealer() {
 	// Output:
 	// with the key: leaked in a chat
 	// without the key: token.revoke true map[]
+}
+
+// WithUseNumber reads the numbers in Details back exactly, as json.Number.
+// Without it they are float64, which rounds integers above 2^53.
+func ExampleWithUseNumber() {
+	s, db, cleanup := exampleStore(auditchain.WithUseNumber())
+	defer cleanup()
+	ctx := context.Background()
+	e := audit.Event{Action: "file.upload", Details: map[string]any{"bytes": int64(9007199254740993)}}
+	if err := s.Write(ctx, e); err != nil {
+		fmt.Println(err)
+		return
+	}
+	recs, err := s.Query(ctx, auditchain.Filter{})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	num, ok := recs[0].Event.Details["bytes"].(json.Number)
+	if !ok {
+		fmt.Println("not a json.Number")
+		return
+	}
+	size, err := num.Int64()
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println("exact:", size)
+
+	// The same event read by a Store without the option.
+	lossy, err := auditchain.New(ctx, db)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	recs, err = lossy.Query(ctx, auditchain.Filter{})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Printf("float64: %.0f\n", recs[0].Event.Details["bytes"])
+	// Output:
+	// exact: 9007199254740993
+	// float64: 9007199254740992
 }
 
 // Prune deletes old events but keeps the hash of the last one as an anchor,

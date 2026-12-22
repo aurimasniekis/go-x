@@ -33,6 +33,22 @@ func WithSealer(s Sealer) Option {
 	}
 }
 
+// WithUseNumber makes [Store.Query] and [Store.List] decode the numbers in
+// Details, at any depth, as [encoding/json.Number]
+// ([encoding/json.Decoder.UseNumber]): the number's exact stored text. Use it
+// when Details hold integers that may exceed 2^53, such as int64 identifiers
+// or nanosecond times, which the default float64 rounds. Read them with
+// [encoding/json.Number.Int64], or with strconv or math/big for values outside
+// int64. It affects reading only: stored events, hashes and [Store.Verify] are
+// the same with and without it.
+// The default is off: numbers are float64.
+func WithUseNumber() Option {
+	return func(st *Store) error {
+		st.useNumber = true
+		return nil
+	}
+}
+
 // WithClock sets the clock used to time events whose Time is zero and
 // the audit.pruned events [Store.Prune] writes. The default is time.Now. A
 // nil now is [ErrInvalidOption].
