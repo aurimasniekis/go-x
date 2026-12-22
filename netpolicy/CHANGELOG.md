@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/aurimasniekis/go-x/compare/netpolicy/v0.3.1...netpolicy/v0.3.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **netpolicy:** require every NAT64 local-use candidate in PrivatePrefixes ([#475](https://github.com/aurimasniekis/go-x/issues/475)) ([b77abf9](https://github.com/aurimasniekis/go-x/commit/b77abf9f0b5d9e16b30fd4530941c50540b60970))
+
 ## [0.3.1](https://github.com/aurimasniekis/go-x/compare/netpolicy/v0.3.0...netpolicy/v0.3.1) (2026-12-22)
 
 
