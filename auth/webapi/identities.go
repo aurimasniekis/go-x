@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/apperr"
@@ -114,9 +115,9 @@ func (a *API) unlinkIdentity(w http.ResponseWriter, r *http.Request, id *identit
 		return a.internal("unlink identity", err)
 	}
 	// End the other sessions that signed in through this identity's issuer:
-	// a session records the issuer as its provider, not the subject, so a
-	// second identity of the same issuer loses its sessions too. The current
-	// session stays: the user just proved themselves in it.
+	// a session records the issuer, not the subject, so a second identity of
+	// the same issuer loses its sessions too. The current session stays: the
+	// user just proved themselves in it.
 	ended, err := a.endIssuerSessions(r, id, target.Issuer)
 	if err != nil {
 		return a.internal("end sessions of unlinked identity", err)
@@ -126,8 +127,14 @@ func (a *API) unlinkIdentity(w http.ResponseWriter, r *http.Request, id *identit
 	return nil
 }
 
+// sessionIssuerKey is the [session.Session.Data] key under which an SSO
+// sign-in records the issuer it went through. A provider ID alone does not
+// say which issuer it stood for once the settings have changed.
+const sessionIssuerKey = "webapi.oidc_issuer"
+
 // endIssuerSessions revokes the user's sessions, other than the current one,
-// that were created by an SSO sign-in through issuer.
+// that were created by an SSO sign-in through issuer, and those that may
+// have been (see mayBeFromIssuer).
 func (a *API) endIssuerSessions(r *http.Request, id *identity, issuer string) (int, error) {
 	list, err := a.cfg.Sessions.List(r.Context(), id.user.ID)
 	if err != nil {
@@ -136,7 +143,7 @@ func (a *API) endIssuerSessions(r *http.Request, id *identity, issuer string) (i
 	var n int
 	for i := range list {
 		s := &list[i]
-		if s.ID == id.sess.ID || s.Method != "oidc" || !a.sessionFromIssuer(s.Provider, issuer) {
+		if s.ID == id.sess.ID || s.Method != "oidc" || !a.mayBeFromIssuer(s, issuer) {
 			continue
 		}
 		switch err := a.cfg.Sessions.RevokeID(r.Context(), id.user.ID, s.ID, "identity_unlinked"); {
@@ -150,14 +157,20 @@ func (a *API) endIssuerSessions(r *http.Request, id *identity, issuer string) (i
 	return n, nil
 }
 
-// sessionFromIssuer reports whether a session's Provider value (a provider
-// ID, or the issuer URL in sessions of earlier versions) stands for issuer.
-func (a *API) sessionFromIssuer(v, issuer string) bool {
-	if v == issuer {
-		return true
+// mayBeFromIssuer reports whether an SSO session was, or may have been,
+// signed in through issuer. The recorded issuer decides. A session without
+// one, from an earlier version, holds a provider ID or an issuer URL as its
+// Provider: an ID that no configured provider has (it was renamed or removed)
+// could have stood for any issuer, so it counts as a match.
+func (a *API) mayBeFromIssuer(s *session.Session, issuer string) bool {
+	if v, ok := s.Data[sessionIssuerKey]; ok {
+		return v == issuer
 	}
-	p, ok := a.findProvider(v)
-	return ok && p.Issuer == issuer
+	if p, ok := a.findProvider(s.Provider); ok {
+		return p.Issuer == issuer
+	}
+	// A provider ID cannot contain ':', so this is another issuer's URL.
+	return s.Provider == issuer || !strings.Contains(s.Provider, "://")
 }
 
 func (a *API) lastSignIn(r *http.Request, id *identity, t audit.Target) error {

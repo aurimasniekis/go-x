@@ -178,8 +178,9 @@ type IdentityLinker interface {
 	// delete, which was shown on PostgreSQL.
 	//
 	// The API ends the user's other sessions that signed in through the
-	// identity's issuer after a successful unlink; the store does nothing
-	// about sessions.
+	// identity's issuer after a successful unlink, and those of an earlier
+	// version whose provider is not configured any more; the store does
+	// nothing about sessions.
 	UnlinkIdentity(ctx context.Context, userID, issuer, subject string) error
 	// Identities lists the user's identities, oldest link first. A user
 	// without any gets an empty list and a nil error.
