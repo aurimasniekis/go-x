@@ -63,6 +63,7 @@
 /mcpclient/ @aurimasniekis
 /mcpserver/ @aurimasniekis
 /metrics/ @aurimasniekis
+/natsoutbox/ @aurimasniekis
 /netpolicy/ @aurimasniekis
 /objstore/ @aurimasniekis
 /oggopus/ @aurimasniekis

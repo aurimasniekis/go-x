@@ -326,6 +326,14 @@
       "description": "Prometheus metrics for HTTP services: a private registry with runtime, build and readiness metrics, HTTP middleware with bounded labels, store, job, backup and health metrics, and test helpers."
     },
     {
+      "name": "natsoutbox",
+      "tier": "feature",
+      "description": "NATS JetStream publisher for the outbox relay: subject mapping, message-ID deduplication, checked publish acks, error classification and a test fake.",
+      "allow": [
+        "outbox"
+      ]
+    },
+    {
       "name": "netpolicy",
       "tier": "foundation",
       "description": "SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies."
