@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/aurimasniekis/go-x/compare/netpolicy/v0.3.0...netpolicy/v0.3.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **netpolicy:** check the IPv4 address embedded in Teredo addresses ([#462](https://github.com/aurimasniekis/go-x/issues/462)) ([052e4ff](https://github.com/aurimasniekis/go-x/commit/052e4ffa2b3ee89ae778b3c1594328192358892f))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/netpolicy/v0.2.0...netpolicy/v0.3.0) (2026-12-21)
 
 
