@@ -37,6 +37,17 @@ The [Publisher](https://pkg.go.dev/github.com/aurimasniekis/go-x/outbox#Publishe
 receives [Message.ID](https://pkg.go.dev/github.com/aurimasniekis/go-x/outbox#Message)
 and must use it as a deduplication key: delivery is at least once.
 
+It returns an ordinary error for a failure worth retrying, and marks one that
+publishing the same message again cannot fix with
+[backoff.Permanent](https://pkg.go.dev/github.com/aurimasniekis/go-x/backoff#Permanent),
+which dead-letters the message at once:
+
+```go
+if len(m.Payload) > maxPayload {
+    return backoff.Permanent(errTooLarge)
+}
+```
+
 ## Table, time and verification
 
 `outbox.Install(ctx, db)` creates the table `event_outbox` (STRICT, times in
@@ -94,8 +105,9 @@ times by 1000.
 - **One relay per table:** rows are not leased. A second relay (another
   Relay value or process) publishes the same rows twice, though it can never
   leave a row both published and dead. Rounds of one Relay are serialized.
-- **Dead letters:** a row is dead after `WithMaxAttempts` failures (default 50)
-  or when it fails and is older than `WithMaxAge` (default 24 h). List them with
+- **Dead letters:** a row is dead after `WithMaxAttempts` failures (default 50),
+  when it fails and is older than `WithMaxAge` (default 24 h), or on the first
+  `backoff.Permanent` error from the publisher. List them with
   `Relay.ListDead` (paged), count them with `Relay.Status`, and requeue with
   `Relay.Requeue` or `RequeueDead`. `Purge` with `KeepDead()` keeps them.
 - **Timestamps:** `Enqueue` uses `q.Now()` when the querier has one

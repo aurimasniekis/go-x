@@ -57,6 +57,28 @@ a lost acknowledgement, publishes the message again, so the `Publisher` must
 pass `Message.ID` to the broker as a deduplication key. A publisher that
 panics is recovered and counted as a failure.
 
+## Permanent errors
+
+Some failures cannot be fixed by publishing again: an invalid subject, or a
+payload over the broker's limit. Mark those with
+[backoff.Permanent](https://pkg.go.dev/github.com/aurimasniekis/go-x/backoff#Permanent)
+(wrapping the result further is fine):
+
+```go
+func (p *publisher) Publish(ctx context.Context, m outbox.Message) error {
+    err := p.broker.Send(ctx, m.Subject, m.ID, m.Payload)
+    if errors.Is(err, errBadSubject) || errors.Is(err, errTooLarge) {
+        return backoff.Permanent(err)
+    }
+    return err // temporary: retried with backoff
+}
+```
+
+The relay dead-letters such a message on that attempt, records the error as its
+last error and goes on to the messages behind it. Mark only errors that are
+about the message itself: an outage or a timeout marked permanent would
+dead-letter one message after another.
+
 ## Ordering and retries
 
 Delivery is strictly in creation order. The **first failure ends the round**:
@@ -65,7 +87,7 @@ tried, because the destination is probably down. Until the failed row's
 backoff has elapsed it holds back every row behind it, even when a kick wakes
 the relay; `Run` sleeps until the retry is due, so an outage costs one
 attempt per backoff. A message that keeps failing therefore delays everything
-behind it until it publishes or dies. Once a message is dead-lettered it no
+behind it until it publishes or dies (at once for a permanent error). Once a message is dead-lettered it no
 longer blocks anything. A row whose stored headers cannot be decoded (a hand
 edit) is dead-lettered without being published.
 

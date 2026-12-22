@@ -49,7 +49,8 @@ relay.Kick()
 ```
 
 A requeued row starts again with zero attempts. Its age still counts from
-enqueue, so one older than `WithMaxAge` is dead-lettered again by its next
+enqueue, so one the publisher rejects as permanent is dead-lettered again
+unless the cause is fixed, and one older than `WithMaxAge` is dead-lettered again by its next
 failure. A requeued row keeps its last error, so it stays in
 `Status.RecentFailures` (with zero attempts) until it publishes.
 
