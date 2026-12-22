@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.6.0...auth/sqlstore/v0.7.0) (2026-12-22)
+
+
+### Features
+
+* **auth/sqlstore:** OAuth store in the caller's transaction ([#491](https://github.com/aurimasniekis/go-x/issues/491)) ([eae284a](https://github.com/aurimasniekis/go-x/commit/eae284a40ce4d9914d6a6c5d28d0f7b1f85c70a1))
+
 ## [0.6.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.5.0...auth/sqlstore/v0.6.0) (2026-12-22)
 
 

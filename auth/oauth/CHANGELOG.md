@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.4.0...auth/oauth/v0.5.0) (2026-12-22)
+
+
+### Features
+
+* **auth/oauth:** scope choice, narrowing and grant administration ([#490](https://github.com/aurimasniekis/go-x/issues/490)) ([b41ac00](https://github.com/aurimasniekis/go-x/commit/b41ac00e141cf8b280b1c17ddce004fad7d6adab))
+
 ## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.3.0...auth/oauth/v0.4.0) (2026-12-22)
 
 
