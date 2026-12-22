@@ -2,10 +2,10 @@ github.com/aurimasniekis/go-x/auth/oauth v0.6.0 h1:BgbTR89SC9cXEM0t8a4vI96duxzh5
 github.com/aurimasniekis/go-x/auth/oauth v0.6.0/go.mod h1:P2tWegioRDBM5uwy6l7qVgJZXRMfW6ROuc+CkB6TLZw=
 github.com/aurimasniekis/go-x/auth/oidc v0.2.0 h1:SPlitzUuvp4JvaSkW17zJ+gL4oP+nMpat+Jb6i7PlmI=
 github.com/aurimasniekis/go-x/auth/oidc v0.2.0/go.mod h1:T2esn1RU7jCL6UD34HuxnvqXX43WKHqawFdtZTTxCj0=
-github.com/aurimasniekis/go-x/auth/session v0.5.0 h1:Jj6A2rTQqrIA7XjXhESqgfVwIRgUyqIdZeO9BtdVNgY=
-github.com/aurimasniekis/go-x/auth/session v0.5.0/go.mod h1:A6suvC3ECU4CnHOPT9R+S+fzScrY8smCuFk8LkBgbLo=
-github.com/aurimasniekis/go-x/auth/token v0.7.0 h1:wylRzCrm45tumjlfUF4ffz/JB/j/u89aaLpQDxXtpLA=
-github.com/aurimasniekis/go-x/auth/token v0.7.0/go.mod h1:4UCKoezkUOmjd7E2BAn7p88db5+br/xCD1zxpRhuxNM=
+github.com/aurimasniekis/go-x/auth/session v0.6.0 h1:sr2ylnXRI5E7fmiEjkWNWqeaaxTUm+zjsaQ8lJ1XdiY=
+github.com/aurimasniekis/go-x/auth/session v0.6.0/go.mod h1:A6suvC3ECU4CnHOPT9R+S+fzScrY8smCuFk8LkBgbLo=
+github.com/aurimasniekis/go-x/auth/token v0.8.0 h1:4sCeTKUkvuRGwLbBShOyEfoO6Y0G3/qNmNzqKRIIH8A=
+github.com/aurimasniekis/go-x/auth/token v0.8.0/go.mod h1:4UCKoezkUOmjd7E2BAn7p88db5+br/xCD1zxpRhuxNM=
 github.com/aurimasniekis/go-x/netpolicy v0.2.0 h1:9npQ+9JRzyoF14jBy3WeTOgXpdxDiW6AyI8xNF9AP9Y=
 github.com/aurimasniekis/go-x/netpolicy v0.2.0/go.mod h1:GqTbzpAyH9jo40/zq/zaNXsImupyd6PynxbPNhbqMW8=
 github.com/aurimasniekis/go-x/ratelimit v0.3.0 h1:fak/OCbh7EwCtMWRGPR0TqDlIo131fOOKsMDLZQVMsA=

@@ -8,11 +8,12 @@
 // the conformance suite of the module it serves:
 //
 //   - [Sessions] is a [session.Store], [session.ScopeStore],
-//     [session.TxStore], [session.ReauthTxStore], [session.IDStore] and
-//     [session.RetentionStore] (suite: sessiontest);
-//   - [Tokens] is a [token.Store], [token.TxStore], [token.TxUpdater] and
-//     [token.PublicIDStore] for any scope type that encoding/json
-//     round-trips (suite: tokentest);
+//     [session.TxStore], [session.ReauthTxStore], [session.IDStore],
+//     [session.RetentionStore] and [session.ReportTxStore] (suite:
+//     sessiontest);
+//   - [Tokens] is a [token.Store], [token.TxStore], [token.TxUpdater],
+//     [token.PublicIDStore] and [token.TxRevokeReporter] for any scope type
+//     that encoding/json round-trips (suite: tokentest);
 //   - [OIDCStates] is an [oidc.StateStore] with single-use [OIDCStateStore.Take]
 //     (suite: oidctest);
 //   - [Backoff] is a [ratelimit.BackoffStore] and [ratelimit.TxStore] whose
