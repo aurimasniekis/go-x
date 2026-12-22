@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.4.0...mcpserver/v0.4.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **mcpserver:** recover request hook panics in InProcess and log panic stacks ([#477](https://github.com/aurimasniekis/go-x/issues/477)) ([b222fe4](https://github.com/aurimasniekis/go-x/commit/b222fe41cab62faaafe88e8c735f570477380a47))
+
 ## [0.4.0](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.3.1...mcpserver/v0.4.0) (2026-12-21)
 
 
