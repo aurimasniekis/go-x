@@ -168,3 +168,21 @@ parameter (RFC 8707) must name the server's resource, compared with the
 scheme and host lowercased and default ports dropped; absent means the
 server's resource. Refresh requests may repeat the grant's scope but cannot
 widen or narrow it.
+
+## Scopes a client may request
+
+A client can be limited to some of the server's scopes: `StaticClient.Scopes`
+for configured clients, `Client.Scopes` for stored ones. A dynamic client that
+registers with a `scope` is limited to it when the store implements
+[`GrantStore`](storage.md#grant-administration); metadata documents are not
+limited. Empty means every scope.
+
+A limited client that asks for another scope gets `invalid_scope`. One that
+names no scope asks for its whole list, never for a grant without scopes, which
+an application might read as full access.
+
+Some clients send scopes a server does not have (`offline_access`, another
+server's names). `WithIgnoreUnknownScopes` drops them, and those outside the
+client's list, instead of refusing the request. If nothing is left, a limited
+client asks for its list and any other request is as if it sent no `scope`. A
+refresh drops the unknown ones too.

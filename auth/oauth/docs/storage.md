@@ -17,7 +17,7 @@ and single-process tools; it loses everything on exit.
 | Codes | `PutCode`, `Code`, `TakeCode` | `Code` reads without consuming (the server checks client, redirect URI and PKCE with it first). **`TakeCode(at)` is atomic** and keeps the row: it sets `UsedAt` to `at` and returns the record *as it was*, so a zero `UsedAt` means first use. |
 | Grants | `PutGrant`, `Grant`, `RevokeGrant`, `ListGrants` | `RevokeGrant` is idempotent and keeps the first `RevokedAt`. `ListGrants` omits revoked grants, newest first. |
 | Tokens | `PutToken`, `TokenByDigest`, `MarkRefreshUsed` | **`MarkRefreshUsed` is atomic**: true for exactly one caller. |
-| Housekeeping | `Purge(before)` | Deletes records that expired before the time. |
+| Housekeeping | `Purge(before)` | Deletes records that expired before the time; a grant with a zero `ExpiresAt` has not. |
 | Housekeeping (optional) | `RequestPurger.PurgeRequests(before)` | Deletes pending requests that expired before the time; `Server.Purge` calls it with the current time. |
 
 ### Confidential clients
@@ -64,19 +64,52 @@ UPDATE oauth_codes SET used_at = $2 WHERE digest = $1 AND used_at IS NULL;
 UPDATE oauth_tokens SET used_at = $2 WHERE id = $1 AND used_at IS NULL;
 ```
 
+### Grant administration
+
+The optional [`GrantStore`](../grants.go) adds listing and revoking grants
+across users, narrowed refreshes, grants without an end date and per-client
+scope limits. Implementing it promises to persist `Client.Scopes`,
+`Grant.LastUsedAt`, `Grant.RevokeReason` and `TokenRecord.Scope`, and to keep
+grants with a zero `ExpiresAt` in `Purge`.
+
+| Method | Notes |
+| ------ | ----- |
+| `FindGrants(filter)` | Newest first by `(CreatedAt, ID)`, strictly after the cursor; `Limit` defaults to 100, at most 1000. |
+| `RevokeGrants(selector, reason, at)` | **Atomic.** Only grants not revoked yet change and are returned. Refuse an empty selector with `ErrInvalidOption`. |
+| `TouchGrant(id, at)` | Sets only `LastUsedAt`, so it cannot undo a revocation. |
+
+Their `Tx` forms run in the caller's transaction; a store without `TxStore`
+returns `ErrTxUnsupported` from them. The server then revokes single grants
+with `RevokeGrants`, so that the reason is recorded.
+
+```sql
+UPDATE oauth_grants SET revoked_at = $1, revoke_reason = $2
+WHERE user_id = $3 AND revoked_at IS NULL
+RETURNING id, user_id, client_id;
+
+SELECT ... FROM oauth_grants
+WHERE (created_at, id) < ($1, $2)          -- omit for the first page
+ORDER BY created_at DESC, id DESC LIMIT $3;
+```
+
+Without `GrantStore`, a refresh cannot narrow the scope, `NoExpiry` and
+`WithLastUse` are refused, and `FindGrants` and `RevokeGrants` return an error
+wrapping `errors.ErrUnsupported`.
+
 ## Schema sketch
 
 ```sql
 CREATE TABLE oauth_clients  (id TEXT PRIMARY KEY, name TEXT, uri TEXT, redirect_uris TEXT, no_refresh INTEGER,
                              auth_method TEXT, secret_digest BLOB, old_secret_digest BLOB, old_secret_expires_at BIGINT,
-                             created_at BIGINT, last_used_at BIGINT);
+                             scopes TEXT, created_at BIGINT, last_used_at BIGINT);
 CREATE TABLE oauth_requests (digest BLOB PRIMARY KEY, data TEXT, expires_at BIGINT);
 CREATE TABLE oauth_codes    (digest BLOB PRIMARY KEY, grant_id TEXT, client_id TEXT, redirect_uri TEXT, code_challenge TEXT,
                              created_at BIGINT, expires_at BIGINT, used_at BIGINT);
 CREATE TABLE oauth_grants   (id TEXT PRIMARY KEY, user_id TEXT, client_id TEXT, client_name TEXT, resource TEXT, scopes TEXT,
-                             payload TEXT, created_at BIGINT, expires_at BIGINT, revoked_at BIGINT);
+                             payload TEXT, created_at BIGINT, expires_at BIGINT, revoked_at BIGINT,
+                             last_used_at BIGINT, revoke_reason TEXT);
 CREATE TABLE oauth_tokens   (digest BLOB PRIMARY KEY, id TEXT UNIQUE, kind TEXT, grant_id TEXT, created_at BIGINT,
-                             expires_at BIGINT, used_at BIGINT);
+                             expires_at BIGINT, used_at BIGINT, scope TEXT);
 CREATE INDEX oauth_grants_user ON oauth_grants (user_id, created_at DESC);
 CREATE INDEX oauth_clients_unused ON oauth_clients (created_at) WHERE last_used_at IS NULL;
 ```
@@ -95,7 +128,8 @@ func TestStore(t *testing.T) {
 }
 ```
 
-`oauthtest.Run` covers every method, the three atomic operations under
+`oauthtest.Run` covers every method (those of `GrantStore` when the store has
+them), the three atomic operations under
 concurrency, the replay marker, ordering, idempotent revocation, purge rules
 and context cancellation. For a `ClientSecretStore` it also checks hashed
 secrets and rotation.
@@ -137,7 +171,8 @@ The optional [`TxStore`](../tx.go) lets the server write in one SQL
 transaction, see [Transactions and audit](transactions.md). It embeds
 `Store` and `ClientSecretStore` and adds a `...Tx(ctx, q, ...)` form of their
 client, code, grant and token methods, `RequestTx` and `TakeRequestTx`.
-`PutRequest`, `ListGrants` and the purges have none. Writing each query once
+`PutRequest`, `ListGrants` and the purges have none; `GrantStore` has its own
+`Tx` methods. Writing each query once
 against `Querier`, and calling it with the database or with `q`, keeps the two
 forms the same. A method that is atomic because it opens a transaction of its
 own must, in its Tx form, do the same statements in `q`'s.

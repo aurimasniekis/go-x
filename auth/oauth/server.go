@@ -42,6 +42,8 @@ type Server[S any] struct {
 	fmtSecret       token.Format
 	hasher          token.Hasher
 	cimd            *cimdFetcher
+	// uses throttles the writes of [WithLastUse].
+	uses useGuard
 
 	// backoffStore is the default ClientAuth store, kept so that Purge can
 	// prune it; nil when the application supplied its own Backoff.
@@ -51,14 +53,16 @@ type Server[S any] struct {
 type staticClient struct {
 	name   string
 	uris   []string
+	scopes []string
 	digest [sha256.Size]byte // of the secret; zero value when public
 	secret bool
 }
 
 // New returns a Server keeping its records in st. WithIssuer is required.
 // It returns an error wrapping [ErrInvalidOption] for a nil store, a missing
-// or malformed issuer or resource, invalid static clients, negative TTLs or
-// an invalid token prefix.
+// or malformed issuer or resource, invalid static clients, negative TTLs
+// (other than [NoExpiry] as the grant TTL) or intervals, an option the store
+// does not support, or an invalid token prefix.
 func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 	cfg := defaultConfig()
 	for _, o := range opts {
@@ -89,9 +93,23 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 	} else if _, err := parseEndpointURL(cfg.authzEndpoint); err != nil {
 		return bad("authorization endpoint: %v", err)
 	}
-	for _, d := range []time.Duration{cfg.ttls.Request, cfg.ttls.Code, cfg.ttls.Access, cfg.ttls.Refresh, cfg.ttls.Grant} {
+	for _, d := range []time.Duration{cfg.ttls.Request, cfg.ttls.Code, cfg.ttls.Access, cfg.ttls.Refresh} {
 		if d < 0 {
 			return bad("negative TTL")
+		}
+	}
+	if cfg.ttls.Grant < 0 && cfg.ttls.Grant != NoExpiry {
+		return bad("negative TTL")
+	}
+	if cfg.lastUse < 0 {
+		return bad("negative last-use interval")
+	}
+	if _, ok := st.(GrantStore[S]); !ok {
+		if cfg.ttls.Grant == NoExpiry {
+			return bad("NoExpiry needs a store that implements GrantStore")
+		}
+		if cfg.lastUse > 0 {
+			return bad("WithLastUse needs a store that implements GrantStore")
 		}
 	}
 	if cfg.maxUnused <= 0 {
@@ -162,6 +180,12 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 			return bad("static client %q: secret must be at least %d bytes", c.ID, MinStaticSecretLen)
 		}
 		sc := staticClient{name: c.Name, uris: slices.Clone(c.RedirectURIs)}
+		for _, name := range c.Scopes {
+			if _, ok := s.scopeNames[name]; !ok {
+				return bad("static client %q: unknown scope %q", c.ID, name)
+			}
+		}
+		sc.scopes = dedupe(c.Scopes)
 		if c.Secret != "" {
 			sc.secret = true
 			sc.digest = sha256.Sum256([]byte(c.Secret))
@@ -344,10 +368,10 @@ func (c change[S]) revokeGrant(ctx context.Context, userID, grantID string) erro
 	if userID == "" || g.UserID != userID {
 		return fmt.Errorf("oauth: revoke grant: %w", ErrNotFound)
 	}
-	if err := c.st.RevokeGrant(ctx, grantID, c.s.now()); err != nil {
+	if err := c.revokeOne(ctx, grantID, RevokedByUser); err != nil {
 		return fmt.Errorf("oauth: revoke grant: %w", err)
 	}
-	if err := c.changed(ctx, Event{Type: EventRevoked, ClientID: g.ClientID, UserID: userID, GrantID: g.ID, Reason: "user"}); err != nil {
+	if err := c.changed(ctx, Event{Type: EventRevoked, ClientID: g.ClientID, UserID: userID, GrantID: g.ID, Reason: RevokedByUser}); err != nil {
 		return fmt.Errorf("oauth: revoke grant: %w", err)
 	}
 	return nil

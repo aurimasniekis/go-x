@@ -78,6 +78,7 @@ func RunTx[S any](t *testing.T, newStore func(t *testing.T) oauth.Store[S], newQ
 		{"RequestsTx", s.requestsTx},
 		{"CodesTx", s.codesTx},
 		{"GrantsTx", s.grantsTx},
+		{"GrantAdminTx", s.grantAdminTx},
 		{"TokensTx", s.tokensTx},
 		{"ServerTx", s.serverTx},
 		{"EndpointsTx", s.endpointsTx},

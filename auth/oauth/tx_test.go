@@ -281,6 +281,30 @@ func (d *txDB) GrantTx(ctx context.Context, q oauth.Querier, id string) (oauth.G
 	return d.MemoryStore.GrantTx(ctx, q, id)
 }
 
+func (d *txDB) RevokeGrants(ctx context.Context, sel oauth.GrantSelector, reason string, at time.Time) ([]oauth.GrantRef, error) {
+	d.outside("RevokeGrant")
+	return d.MemoryStore.RevokeGrants(ctx, sel, reason, at)
+}
+
+func (d *txDB) RevokeGrantsTx(ctx context.Context, q oauth.Querier, sel oauth.GrantSelector, reason string, at time.Time) ([]oauth.GrantRef, error) {
+	if err := d.through("RevokeGrantTx", q); err != nil {
+		return nil, err
+	}
+	return d.MemoryStore.RevokeGrantsTx(ctx, q, sel, reason, at)
+}
+
+func (d *txDB) TouchGrant(ctx context.Context, id string, at time.Time) error {
+	d.outside("TouchGrant")
+	return d.MemoryStore.TouchGrant(ctx, id, at)
+}
+
+func (d *txDB) TouchGrantTx(ctx context.Context, q oauth.Querier, id string, at time.Time) error {
+	if err := d.through("TouchGrantTx", q); err != nil {
+		return err
+	}
+	return d.MemoryStore.TouchGrantTx(ctx, q, id, at)
+}
+
 func (d *txDB) RevokeGrantTx(ctx context.Context, q oauth.Querier, id string, at time.Time) error {
 	if err := d.through("RevokeGrantTx", q); err != nil {
 		return err

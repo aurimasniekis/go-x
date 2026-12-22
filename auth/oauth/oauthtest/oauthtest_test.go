@@ -1,8 +1,10 @@
 package oauthtest_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/auth/oauth"
 	"github.com/aurimasniekis/go-x/auth/oauth/oauthtest"
@@ -32,6 +34,30 @@ func TestRunTxMemoryStore(t *testing.T) {
 		return oauth.NewMemoryStore[payload]()
 	}, nil, func(i int) payload { return payload{Project: fmt.Sprint("p", i)} })
 }
+
+// A GrantStore without TxStore refuses its Tx methods.
+func TestGrantStoreWithoutTx(t *testing.T) {
+	t.Parallel()
+	oauthtest.Run(t, func(*testing.T) oauth.Store[payload] {
+		return grantsOnly{oauth.NewMemoryStore[payload]()}
+	}, func(i int) payload { return payload{Project: fmt.Sprint("p", i)} })
+}
+
+// grantsOnly is a MemoryStore as a GrantStore that has no transactions.
+type grantsOnly struct{ *memory }
+
+type memory = oauth.MemoryStore[payload]
+
+func (grantsOnly) RevokeGrantsTx(context.Context, oauth.Querier, oauth.GrantSelector, string, time.Time) ([]oauth.GrantRef, error) {
+	return nil, oauth.ErrTxUnsupported
+}
+
+func (grantsOnly) TouchGrantTx(context.Context, oauth.Querier, string, time.Time) error {
+	return oauth.ErrTxUnsupported
+}
+
+// PutClientTx hides the TxStore method, so that grantsOnly is not a TxStore.
+func (grantsOnly) PutClientTx() {}
 
 // A store without TxStore passes; those checks are skipped.
 func TestRunTxPlainStore(t *testing.T) {

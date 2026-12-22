@@ -180,7 +180,6 @@ func TestRefreshRejections(t *testing.T) {
 		{"access token", func(_ string, tok *oauth.TokenResponse, f url.Values) { f.Set("refresh_token", tok.AccessToken) }, oauth.CodeInvalidGrant},
 		{"other client", func(_ string, _ *oauth.TokenResponse, f url.Values) { f.Set("client_id", e.register(t)) }, oauth.CodeInvalidGrant},
 		{"scope broadening", func(_ string, _ *oauth.TokenResponse, f url.Values) { f.Set("scope", "read write admin") }, oauth.CodeInvalidScope},
-		{"scope narrowing", func(_ string, _ *oauth.TokenResponse, f url.Values) { f.Set("scope", "read") }, oauth.CodeInvalidScope},
 		{"other resource", func(_ string, _ *oauth.TokenResponse, f url.Values) { f.Set("resource", "https://other.example.com") }, oauth.CodeInvalidTarget},
 	}
 	for _, tt := range tests {

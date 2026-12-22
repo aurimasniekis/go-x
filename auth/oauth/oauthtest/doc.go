@@ -12,6 +12,9 @@
 // times), ErrNotFound, the atomic take of pending requests and codes, replay
 // detection on codes, single use of refresh tokens, idempotent revocation,
 // grant listing and the eviction and purge rules. For a store that implements
+// [oauth.GrantStore] it also checks the fields that interface promises to
+// keep, finding and paging grants, revocation by selector, last use, and that
+// grants without an end date survive a purge. For a store that implements
 // [oauth.ClientSecretStore] it also checks confidential clients: hashed
 // secrets, atomic rotation with and without a grace period, and a whole flow
 // on a [oauth.Server]. Atomicity is

@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -412,9 +413,12 @@ func (c change[S]) exchangeCode(ctx context.Context, r *TokenRequest, res *Token
 	if err != nil {
 		return internalError("get grant", err)
 	}
-	resp, e := c.issue(ctx, g)
+	resp, e := c.issue(ctx, g, "")
 	if e != nil {
 		return e
+	}
+	if err := c.touch(ctx, g.ID); err != nil {
+		return internalError("touch grant", err)
 	}
 	if err := c.changed(ctx, Event{Type: EventTokenIssued, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip}); err != nil {
 		return internalError("issue tokens", err)
@@ -446,7 +450,8 @@ func (c change[S]) refresh(ctx context.Context, r *TokenRequest, res *TokenResul
 	if g.NoRefresh {
 		return badRequest(CodeUnauthorizedClient, "the client did not register the refresh_token grant")
 	}
-	if se := checkRefreshScope(r.scope, g.Scopes); se != nil {
+	narrow, se := s.refreshScope(r.scope, g.Scopes)
+	if se != nil {
 		return se
 	}
 	first := rec.UsedAt.IsZero()
@@ -465,9 +470,12 @@ func (c change[S]) refresh(ctx context.Context, r *TokenRequest, res *TokenResul
 		}
 		return invalidRefresh()
 	}
-	resp, e := c.issue(ctx, g)
+	resp, e := c.issue(ctx, g, narrow)
 	if e != nil {
 		return e
+	}
+	if err := c.touch(ctx, g.ID); err != nil {
+		return internalError("touch grant", err)
 	}
 	if err := c.changed(ctx, Event{Type: EventTokenRefreshed, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip}); err != nil {
 		return internalError("refresh tokens", err)
@@ -493,7 +501,7 @@ func (c change[S]) endReused(ctx context.Context, e Event) *Error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
-	if err := c.st.RevokeGrant(ctx, e.GrantID, c.s.now()); err != nil && !errors.Is(err, ErrNotFound) {
+	if err := c.revokeOne(ctx, e.GrantID, reuseReason(e)); err != nil && !errors.Is(err, ErrNotFound) {
 		return internalError("revoke grant", err)
 	}
 	if err := c.changed(ctx, e); err != nil {
@@ -509,7 +517,7 @@ func (s *Server[S]) revokeReused(ctx context.Context, e Event, cause error) erro
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
 	err := s.atomically(ctx, "oauth.revoke_reused", func(c change[S]) error {
-		err := c.st.RevokeGrant(ctx, e.GrantID, s.now())
+		err := c.revokeOne(ctx, e.GrantID, reuseReason(e))
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
@@ -522,33 +530,54 @@ func (s *Server[S]) revokeReused(ctx context.Context, e Event, cause error) erro
 	return cause
 }
 
-// parseRefreshScope checks the optional scope of a refresh request: it must
-// name exactly the grant's scopes, since tokens cannot be narrowed.
-func checkRefreshScope(raw string, granted []string) *Error {
-	if raw == "" {
-		return nil
+// reuseReason is the RevokeReason for the reuse event e.
+func reuseReason(e Event) string {
+	if e.Reason == "code" {
+		return RevokedCodeReuse
 	}
-	want := strings.Fields(raw)
-	for _, w := range want {
-		if !slices.Contains(granted, w) {
-			return badRequest(CodeInvalidScope, "scope exceeds the grant")
-		}
-	}
-	for _, g := range granted {
-		if !slices.Contains(want, g) {
-			return badRequest(CodeInvalidScope, "narrowing the scope of a refresh is not supported")
-		}
-	}
-	return nil
+	return RevokedTokenReuse
 }
 
-// issue creates and stores an access token and a refresh token for g.
-func (c change[S]) issue(ctx context.Context, g Grant[S]) (*TokenResponse, *Error) {
+// refreshScope checks the optional scope of a refresh request, which may name
+// any of the grant's scopes, and returns the narrowed scope of the access
+// token, or "" for all of them. Narrowing needs a [GrantStore], which keeps
+// the token's scope.
+func (s *Server[S]) refreshScope(raw string, granted []string) (string, *Error) {
+	want := strings.Fields(raw)
+	if s.cfg.ignoreUnknown {
+		want = slices.DeleteFunc(want, func(w string) bool {
+			_, known := s.scopeNames[w]
+			return !known && !slices.Contains(granted, w)
+		})
+	}
+	// Nothing named, or nothing left, is as if no scope was sent.
+	if len(want) == 0 {
+		return "", nil
+	}
+	for _, w := range want {
+		if !slices.Contains(granted, w) {
+			return "", badRequest(CodeInvalidScope, "scope exceeds the grant")
+		}
+	}
+	narrowed := slices.DeleteFunc(slices.Clone(granted), func(g string) bool { return !slices.Contains(want, g) })
+	if len(narrowed) == len(granted) {
+		return "", nil
+	}
+	if _, ok := s.st.(GrantStore[S]); !ok {
+		return "", badRequest(CodeInvalidScope, "narrowing the scope of a refresh is not supported")
+	}
+	return strings.Join(narrowed, " "), nil
+}
+
+// issue creates and stores an access token and a refresh token for g. A
+// non-empty narrow is the scope of the access token; the refresh token keeps
+// the whole grant (RFC 6749 section 6).
+func (c change[S]) issue(ctx context.Context, g Grant[S], narrow string) (*TokenResponse, *Error) {
 	s := c.s
 	now := s.now()
 	capped := func(d time.Duration) time.Time {
 		t := now.Add(d)
-		if t.After(g.ExpiresAt) {
+		if !g.ExpiresAt.IsZero() && t.After(g.ExpiresAt) {
 			return g.ExpiresAt
 		}
 		return t
@@ -561,13 +590,13 @@ func (c change[S]) issue(ctx context.Context, g Grant[S]) (*TokenResponse, *Erro
 	if err != nil {
 		return nil, internalError("token id", err)
 	}
-	at := TokenRecord{ID: aid, Kind: KindAccess, GrantID: g.ID, CreatedAt: now, ExpiresAt: capped(s.cfg.ttls.Access)}
+	at := TokenRecord{ID: aid, Kind: KindAccess, GrantID: g.ID, CreatedAt: now, ExpiresAt: capped(s.cfg.ttls.Access), Scope: narrow}
 	if err := c.st.PutToken(ctx, accessDigest, at); err != nil {
 		return nil, internalError("put token", err)
 	}
 	resp := &TokenResponse{
 		AccessToken: access, TokenType: "Bearer", ExpiresIn: int64(at.ExpiresAt.Sub(now) / time.Second),
-		Scope: strings.Join(g.Scopes, " "),
+		Scope: cmp.Or(narrow, strings.Join(g.Scopes, " ")),
 	}
 	if g.NoRefresh {
 		return resp, nil
@@ -738,10 +767,10 @@ func (c change[S]) revoke(ctx context.Context, r *RevokeRequest) (RevokeResult, 
 	if !ok {
 		return res, nil
 	}
-	if err := c.st.RevokeGrant(ctx, g.ID, c.s.now()); err != nil && !errors.Is(err, ErrNotFound) {
+	if err := c.revokeOne(ctx, g.ID, RevokedByClient); err != nil && !errors.Is(err, ErrNotFound) {
 		return RevokeResult{}, internalError("revoke grant", err)
 	}
-	if err := c.changed(ctx, Event{Type: EventRevoked, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip, Reason: "client"}); err != nil {
+	if err := c.changed(ctx, Event{Type: EventRevoked, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip, Reason: RevokedByClient}); err != nil {
 		return RevokeResult{}, internalError("revoke", err)
 	}
 	res.Revoked, res.UserID, res.GrantID = true, g.UserID, g.ID
@@ -750,6 +779,7 @@ func (c change[S]) revoke(ctx context.Context, r *RevokeRequest) (RevokeResult, 
 
 // Authenticate checks a bearer access token and returns the grant it
 // belongs to. The application then enforces the grant's scopes and payload.
+// For a token narrowed at refresh, [Grant.Scopes] are the token's.
 //
 // Every refusal (malformed, unknown, a refresh token, expired, revoked
 // grant, a grant for another resource) returns exactly [ErrInvalidToken]. A
@@ -781,5 +811,14 @@ func (s *Server[S]) Authenticate(ctx context.Context, raw string) (*Grant[S], er
 	if !g.Active(now) || g.Resource != s.resource {
 		return nil, ErrInvalidToken
 	}
+	if rec.Scope != "" {
+		want := strings.Fields(rec.Scope)
+		g.Scopes = slices.DeleteFunc(slices.Clone(g.Scopes), func(name string) bool { return !slices.Contains(want, name) })
+		// A grant without scopes might read as full access.
+		if len(g.Scopes) == 0 {
+			return nil, ErrInvalidToken
+		}
+	}
+	s.recordUse(ctx, &g, now)
 	return &g, nil
 }

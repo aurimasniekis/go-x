@@ -68,6 +68,32 @@ and returns the client's redirect URI with `code`, `state` and `iss`
 (RFC 9207); on denial it returns the same URI with `error=access_denied`.
 `userID` must come from your authenticated session, never from the request.
 
+### Let the user choose scopes
+
+`Decide` grants every requested scope. To grant fewer, pass the ticked ones to
+`DecideWith`:
+
+```go
+res, err := a.oauth.DecideWith(ctx, handle, oauth.Decision[Access]{
+    UserID: user.ID, Approve: true, Payload: access,
+    Scopes: oauth.OnlyScopes(ticked...), // no names means none, never all
+    GrantTTL: 30 * 24 * time.Hour,       // 0: the server's TTL
+})
+if errors.Is(err, oauth.ErrScopeChoice) {
+    // nothing ticked, or a scope that was not requested: show the page again
+}
+```
+
+The request stays pending after `ErrScopeChoice`. Leave `Scopes` at its zero
+value only when the page offers no choice. The client learns what it got from
+the `scope` of the token response.
+
+`GrantTTL: oauth.NoExpiry` (or `TTLs.Grant: oauth.NoExpiry` for every grant)
+makes a grant that lasts until it is revoked; it needs a
+[`GrantStore`](storage.md#grant-administration). Access and refresh tokens
+still expire, so a client that stops refreshing leaves a listed but unusable
+grant, which `LastUsedAt` shows.
+
 ## Connected applications
 
 ```go
@@ -77,3 +103,24 @@ err = a.oauth.RevokeGrant(ctx, user.ID, grantID)      // ErrNotFound for others'
 
 Revoking a grant invalidates its access and refresh tokens at once. The
 `Event` hook reports approvals, denials, revocations and reuse.
+
+## Administration
+
+With a `GrantStore` (`MemoryStore` is one) an administrator can list and
+revoke grants across users. Check the caller's rights yourself.
+
+```go
+page, err := a.oauth.FindGrants(ctx, oauth.GrantFilter{ClientID: id, ActiveAt: time.Now()})
+last := page[len(page)-1] // next page: Before: oauth.Cursor{At: last.CreatedAt, ID: last.ID}
+
+// Every grant of a user, with the reason recorded and one EventRevoked each:
+n, err := a.oauth.RevokeGrants(ctx, oauth.GrantSelector{UserID: userID}, "account_closed")
+```
+
+The set fields of a `GrantSelector` are ANDed, and an empty one is refused. A
+grant keeps the first `RevokeReason`; the server sets `user`, `client`,
+`code_reuse` and `refresh_reuse` (the `Revoked...` constants).
+
+`LastUsedAt` is recorded on code exchange and refresh, so it is about as fresh
+as the access token TTL. `WithLastUse(time.Hour)` also records use in
+`Authenticate`, at the price of a write on some API calls.

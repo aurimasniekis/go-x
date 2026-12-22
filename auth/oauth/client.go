@@ -67,7 +67,9 @@ type Registration struct {
 	// ResponseTypes defaults to "code".
 	ResponseTypes []string `json:"response_types,omitempty"`
 	// Scope is the space-separated scopes the client intends to use; it
-	// must name known scopes.
+	// must name known scopes, unless [WithIgnoreUnknownScopes] drops the
+	// others. With a [GrantStore] it limits what the client may request
+	// later, see [Client.Scopes].
 	Scope string `json:"scope,omitempty"`
 	// ClientSecret is set in the response to a confidential client, only
 	// this once. It is ignored in a request.
@@ -86,6 +88,8 @@ type resolved struct {
 	uris   []string
 	// noRefresh: the client registered grant_types without refresh_token.
 	noRefresh bool
+	// scopes are the scopes the client is limited to; empty: every scope.
+	scopes []string
 }
 
 // noRefresh reports whether grant types, when given, leave out refresh_token.
@@ -255,6 +259,11 @@ func (c change[S]) register(ctx context.Context, ip string, in Registration, nam
 		}
 		secretExpiresAt = new(int64) // 0: it does not expire
 	}
+	// Only a GrantStore promises to keep the limit; without one the scope
+	// is only echoed.
+	if _, ok := s.st.(GrantStore[S]); ok {
+		cl.Scopes = strings.Fields(scope)
+	}
 	if err := c.st.PutClient(ctx, cl); err != nil {
 		return nil, internalError("put client", err)
 	}
@@ -272,26 +281,54 @@ func (c change[S]) register(ctx context.Context, ip string, in Registration, nam
 	}, nil
 }
 
-// cleanScope parses a scope parameter into a normalized string, refusing
-// unknown scopes.
+// cleanScope parses a scope parameter into a normalized string, refusing or
+// dropping unknown scopes.
 func (s *Server[S]) cleanScope(raw string) (string, *Error) {
-	list, e := s.parseScopes(raw)
+	list, e := s.parseScopes(raw, nil)
 	if e != nil {
 		return "", e
 	}
 	return strings.Join(list, " "), nil
 }
 
-// parseScopes splits a space-separated scope list, drops duplicates and
-// refuses scopes the server does not know.
-func (s *Server[S]) parseScopes(raw string) ([]string, *Error) {
+// requestScopes returns the scopes of an authorization request of a client
+// limited to limit (empty: not limited). A limited client never gets a request
+// without scopes, which an application might read as full access.
+func (s *Server[S]) requestScopes(raw string, limit []string) ([]string, *Error) {
+	out, e := s.parseScopes(raw, limit)
+	if e != nil || len(out) > 0 || len(limit) == 0 {
+		return out, e
+	}
+	// The server may have dropped a scope the client still lists.
+	for _, name := range limit {
+		if _, ok := s.scopeNames[name]; ok && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	if len(out) == 0 {
+		return nil, badRequest(CodeInvalidScope, "the client may not request any scope")
+	}
+	return out, nil
+}
+
+// parseScopes splits a space-separated scope list and drops duplicates. A
+// scope the server does not know, or one outside a non-empty limit, is refused,
+// or dropped with [WithIgnoreUnknownScopes].
+func (s *Server[S]) parseScopes(raw string, limit []string) ([]string, *Error) {
 	if len(raw) > 2048 {
 		return nil, badRequest(CodeInvalidScope, "scope is too long")
 	}
 	var out []string
 	for f := range strings.FieldsSeq(raw) {
-		if _, ok := s.scopeNames[f]; !ok {
-			return nil, badRequest(CodeInvalidScope, "unknown scope")
+		_, known := s.scopeNames[f]
+		if !known || (len(limit) > 0 && !slices.Contains(limit, f)) {
+			if s.cfg.ignoreUnknown {
+				continue
+			}
+			if !known {
+				return nil, badRequest(CodeInvalidScope, "unknown scope")
+			}
+			return nil, badRequest(CodeInvalidScope, "the client may not request this scope")
 		}
 		if !slices.Contains(out, f) {
 			out = append(out, f)
@@ -315,7 +352,7 @@ func (s *Server[S]) resolveClient(ctx context.Context, ip, id string) (*resolved
 		return nil, badRequest(CodeInvalidRequest, "unknown client")
 	}
 	if c, ok := s.static[id]; ok {
-		return &resolved{id: id, name: c.name, source: SourceStatic, uris: c.uris}, nil
+		return &resolved{id: id, name: c.name, source: SourceStatic, uris: c.uris, scopes: c.scopes}, nil
 	}
 	if looksLikeURL(id) {
 		if s.cimd == nil {
@@ -341,7 +378,7 @@ func (s *Server[S]) resolveClient(ctx context.Context, ip, id string) (*resolved
 		if err != nil {
 			return nil, internalError("get client", err)
 		}
-		return &resolved{id: c.ID, name: c.Name, uri: c.URI, source: SourceDynamic, uris: c.RedirectURIs, noRefresh: c.NoRefresh}, nil
+		return &resolved{id: c.ID, name: c.Name, uri: c.URI, source: SourceDynamic, uris: c.RedirectURIs, noRefresh: c.NoRefresh, scopes: c.Scopes}, nil
 	}
 	return nil, badRequest(CodeInvalidRequest, "unknown client")
 }

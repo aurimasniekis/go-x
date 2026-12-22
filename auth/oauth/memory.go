@@ -55,6 +55,7 @@ func notFound(what string) error { return fmt.Errorf("%w: %s", ErrNotFound, what
 
 func cloneClient(c Client) Client {
 	c.RedirectURIs = slices.Clone(c.RedirectURIs)
+	c.Scopes = slices.Clone(c.Scopes)
 	c.SecretDigest = slices.Clone(c.SecretDigest)
 	c.OldSecretDigest = slices.Clone(c.OldSecretDigest)
 	return c
@@ -339,7 +340,8 @@ func (m *MemoryStore[S]) MarkRefreshUsed(ctx context.Context, id string, at time
 		return false, err
 	}
 	defer m.mu.Unlock()
-	for k, t := range m.tokens {
+	for k := range m.tokens {
+		t := m.tokens[k]
 		if t.ID != id {
 			continue
 		}
@@ -389,7 +391,7 @@ func (m *MemoryStore[S]) Purge(ctx context.Context, before time.Time) error {
 		}
 	}
 	for k := range m.grants {
-		if g := m.grants[k]; g.ExpiresAt.Before(before) || (!g.RevokedAt.IsZero() && g.RevokedAt.Before(before)) {
+		if g := m.grants[k]; (!g.ExpiresAt.IsZero() && g.ExpiresAt.Before(before)) || (!g.RevokedAt.IsZero() && g.RevokedAt.Before(before)) {
 			delete(m.grants, k)
 		}
 	}
@@ -481,4 +483,78 @@ func (m *MemoryStore[S]) MarkRefreshUsedTx(ctx context.Context, _ Querier, id st
 	return m.MarkRefreshUsed(ctx, id, at)
 }
 
-var _ TxStore[struct{}] = (*MemoryStore[struct{}])(nil)
+// FindGrants implements [GrantStore.FindGrants].
+func (m *MemoryStore[S]) FindGrants(ctx context.Context, f GrantFilter) ([]Grant[S], error) {
+	if err := m.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer m.mu.Unlock()
+	f = f.normalized()
+	newest := func(a, b Grant[S]) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
+	}
+	before := Grant[S]{CreatedAt: f.Before.At, ID: f.Before.ID}
+	var out []Grant[S]
+	for _, g := range m.grants {
+		if (f.UserID != "" && g.UserID != f.UserID) || (f.ClientID != "" && g.ClientID != f.ClientID) ||
+			(!f.ActiveAt.IsZero() && !g.Active(f.ActiveAt)) || (!f.Before.IsZero() && newest(g, before) <= 0) {
+			continue
+		}
+		out = append(out, cloneGrant(g))
+	}
+	slices.SortFunc(out, newest)
+	return out[:min(len(out), f.Limit)], nil
+}
+
+// RevokeGrants implements [GrantStore.RevokeGrants].
+func (m *MemoryStore[S]) RevokeGrants(ctx context.Context, sel GrantSelector, reason string, at time.Time) ([]GrantRef, error) {
+	if err := sel.check(); err != nil {
+		return nil, err
+	}
+	if err := m.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer m.mu.Unlock()
+	var out []GrantRef
+	for id, g := range m.grants {
+		if (sel.GrantID != "" && g.ID != sel.GrantID) || (sel.UserID != "" && g.UserID != sel.UserID) ||
+			(sel.ClientID != "" && g.ClientID != sel.ClientID) || !g.RevokedAt.IsZero() {
+			continue
+		}
+		g.RevokedAt, g.RevokeReason = at, reason
+		m.grants[id] = g
+		out = append(out, GrantRef{ID: g.ID, UserID: g.UserID, ClientID: g.ClientID})
+	}
+	slices.SortFunc(out, func(a, b GrantRef) int { return cmp.Compare(a.ID, b.ID) })
+	return out, nil
+}
+
+// TouchGrant implements [GrantStore.TouchGrant].
+func (m *MemoryStore[S]) TouchGrant(ctx context.Context, id string, at time.Time) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	g, ok := m.grants[id]
+	if !ok {
+		return notFound("grant")
+	}
+	g.LastUsedAt = at
+	m.grants[id] = g
+	return nil
+}
+
+// RevokeGrantsTx implements [GrantStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) RevokeGrantsTx(ctx context.Context, _ Querier, sel GrantSelector, reason string, at time.Time) ([]GrantRef, error) {
+	return m.RevokeGrants(ctx, sel, reason, at)
+}
+
+// TouchGrantTx implements [GrantStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) TouchGrantTx(ctx context.Context, _ Querier, id string, at time.Time) error {
+	return m.TouchGrant(ctx, id, at)
+}
+
+var (
+	_ TxStore[struct{}]    = (*MemoryStore[struct{}])(nil)
+	_ GrantStore[struct{}] = (*MemoryStore[struct{}])(nil)
+)

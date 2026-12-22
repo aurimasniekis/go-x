@@ -69,8 +69,16 @@ ones when it is full.
 - **No grace period for refresh rotation.** A client that loses the response
   to a refresh must re-authorize; the alternative leaves a window in which a
   stolen token and the real one both work.
-- **Scope cannot be narrowed at refresh.** Narrowing would need per-token
-  scopes; the grant is the unit of consent.
+- **Scope narrows, never widens.** The user may grant fewer scopes than
+  requested; a refresh may ask for a narrower access token, while the refresh
+  token keeps the grant (RFC 6749 section 6). Narrowing needs a `GrantStore`,
+  which keeps the scope of each token. Nothing adds a scope to a grant.
+- **No choice never means everything.** `OnlyScopes()` with no names is an
+  error for a request with scopes, a client limited to a list never gets a
+  grant without scopes, and an empty `GrantSelector` revokes nothing.
+- **Grants without an end date** (`NoExpiry`) rest on revocation: access and
+  refresh tokens still expire, and `FindGrants` with `LastUsedAt` shows the
+  idle ones.
 - **Revoking any token revokes its grant.** Simpler to reason about, and the
   safe direction when a client reports a token as compromised.
 - **Public clients by default for registered clients.** A secret handed to an

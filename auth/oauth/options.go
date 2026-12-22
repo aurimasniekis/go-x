@@ -45,7 +45,8 @@ type TTLs struct {
 	// Refresh is the life of a refresh token, renewed on each rotation
 	// (default 30 days).
 	Refresh time.Duration
-	// Grant is the absolute life of a grant (default 180 days).
+	// Grant is the absolute life of a grant (default 180 days), or
+	// [NoExpiry] for grants without an end date.
 	Grant time.Duration
 }
 
@@ -69,6 +70,9 @@ type StaticClient struct {
 	// secret shorter than [MinStaticSecretLen] bytes is refused by [New]:
 	// generate it from a CSPRNG, not by hand.
 	Secret string
+	// Scopes are the scopes the client may request, each known to the
+	// server; empty means every scope. See [Client.Scopes].
+	Scopes []string
 }
 
 // Limits are the rate limiters of the protocol endpoints, keyed by client
@@ -130,6 +134,8 @@ type config struct {
 	authzEndpoint string
 	scopes        []ScopeInfo
 	ttls          TTLs
+	ignoreUnknown bool
+	lastUse       time.Duration
 	dcr           bool
 	maxUnused     int
 	confidential  bool
@@ -172,6 +178,21 @@ func WithAuthorizationEndpoint(u string) Option { return func(c *config) { c.aut
 func WithScopes(scopes []ScopeInfo) Option {
 	return func(c *config) { c.scopes = append([]ScopeInfo(nil), scopes...) }
 }
+
+// WithIgnoreUnknownScopes drops scopes the server does not know, and scopes
+// outside the client's own list (see [Client.Scopes]), from authorization and
+// registration requests instead of refusing them; a refresh drops the unknown
+// ones. A client limited to a list, all of whose scopes were dropped, asks for
+// its whole list; for other clients it is as if no scope was sent.
+func WithIgnoreUnknownScopes() Option { return func(c *config) { c.ignoreUnknown = true } }
+
+// WithLastUse also records [Grant.LastUsedAt] in [Server.Authenticate], at
+// most once per grant and interval (in one process). It adds a store write to
+// API calls, made outside any transaction; a failed write does not fail the
+// call. Without it, use is recorded on code exchange and refresh only. It
+// needs a store that implements [GrantStore], or [New] fails; zero leaves it
+// off.
+func WithLastUse(every time.Duration) Option { return func(c *config) { c.lastUse = every } }
 
 // WithTTLs overrides lifetimes; zero fields keep their defaults.
 func WithTTLs(t TTLs) Option {
@@ -272,7 +293,7 @@ func WithClock(now func() time.Time) Option { return func(c *config) { c.now = n
 
 // WithTransactor makes the server open the transaction itself: [Server.Decide],
 // [Server.DecideWith], [Server.Token], [Server.Revoke], [Server.RevokeGrant],
-// [Server.RotateClientSecret] and [Server.Register], and so also
+// [Server.RevokeGrants], [Server.RotateClientSecret] and [Server.Register], and so also
 // [Server.Handler], each run their writes in one call of run. It needs a store
 // that implements [TxStore], or [New] fails. Without it those methods write
 // step by step, as separate store calls.

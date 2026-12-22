@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -95,8 +96,9 @@ type Request struct {
 // limiting.
 //
 // It requires response_type=code, PKCE with code_challenge_method=S256, an
-// exactly registered redirect_uri, only known scopes, and the server's
-// resource, and refuses repeated single-valued parameters. Errors with a non-empty [Error.RedirectURL] must be sent to the
+// exactly registered redirect_uri, only known scopes the client may request
+// (see [Client.Scopes] and [WithIgnoreUnknownScopes]; a limited client that
+// names none asks for its whole list), and the server's resource, and refuses repeated single-valued parameters. Errors with a non-empty [Error.RedirectURL] must be sent to the
 // client as a redirect; other errors (unknown client or redirect URI) must
 // be shown to the user, never redirected to.
 func (s *Server[S]) Authorize(ctx context.Context, ip string, p AuthorizeParams) (string, *Error) {
@@ -141,7 +143,7 @@ func (s *Server[S]) Authorize(ctx context.Context, ip string, p AuthorizeParams)
 	if !challengeRE.MatchString(p.CodeChallenge) {
 		return fail(CodeInvalidRequest, "code_challenge is not a SHA-256 digest in base64url")
 	}
-	scopes, se := s.parseScopes(p.Scope)
+	scopes, se := s.requestScopes(p.Scope, c.scopes)
 	if se != nil {
 		return fail(se.Code, se.Description)
 	}
@@ -228,6 +230,12 @@ type Decision[S any] struct {
 	// Payload is the application's payload for the grant, see
 	// [Grant.Scope]. It is ignored for a denial.
 	Payload S
+	// Scopes chooses which of the requested scopes to grant; the zero
+	// value grants all of them. It is ignored for a denial.
+	Scopes ScopeChoice
+	// GrantTTL is the absolute life of the grant: zero means the server's
+	// ([TTLs.Grant]), [NoExpiry] no end date. It is ignored for a denial.
+	GrantTTL time.Duration
 }
 
 // DecisionResult is the outcome of a recorded [Decision].
@@ -259,7 +267,10 @@ func (s *Server[S]) Decide(ctx context.Context, handle, userID string, approve b
 // DecideWith records a decision on a pending request, as [Server.Decide]
 // describes, and also reports the client and the new grant. It returns
 // [ErrUnknownRequest] when the handle is unknown, expired or already decided,
-// an error for an empty user ID, and store errors wrapped. With
+// an error for an empty user ID, [ErrScopeChoice] wrapped for an invalid
+// [Decision.Scopes], [ErrInvalidOption] wrapped for a negative GrantTTL other
+// than [NoExpiry] or for NoExpiry without a [GrantStore], and store errors
+// wrapped. An invalid choice or TTL leaves the request pending. With
 // [WithTransactor] it runs in one transaction: on an error nothing is stored
 // and the request can be decided again.
 func (s *Server[S]) DecideWith(ctx context.Context, handle string, d Decision[S]) (DecisionResult, error) {
@@ -303,6 +314,24 @@ func (s *Server[S]) DecideTx(ctx context.Context, q TxQuerier, handle string, d 
 func (c change[S]) decide(ctx context.Context, handle string, d Decision[S]) (DecisionResult, error) {
 	s := c.s
 	none := DecisionResult{}
+	// Check the decision before the request is taken, so that an invalid
+	// one leaves it pending. The request does not change while it is.
+	var ttl time.Duration
+	if d.Approve {
+		var err error
+		if ttl, err = s.grantTTL(d.GrantTTL); err != nil {
+			return none, err
+		}
+		if d.Scopes.limited {
+			peek, err := s.pending(ctx, c.st, handle, false)
+			if err != nil {
+				return none, err
+			}
+			if _, err := d.Scopes.apply(peek.Scopes); err != nil {
+				return none, err
+			}
+		}
+	}
 	pr, err := s.pending(ctx, c.st, handle, true)
 	if err != nil {
 		return none, err
@@ -316,14 +345,22 @@ func (c change[S]) decide(ctx context.Context, handle string, d Decision[S]) (De
 		return DecisionResult{RedirectURL: e.RedirectURL(), ClientID: pr.ClientID}, nil
 	}
 	now := s.now()
+	scopes, err := d.Scopes.apply(pr.Scopes)
+	if err != nil {
+		return none, err
+	}
+	var expires time.Time
+	if ttl != NoExpiry {
+		expires = now.Add(ttl)
+	}
 	grantID, err := newID()
 	if err != nil {
 		return none, wrapOp("grant id", err)
 	}
 	g := Grant[S]{
 		ID: grantID, ClientID: pr.ClientID, ClientName: pr.ClientName, UserID: d.UserID,
-		Resource: pr.Resource, Scopes: pr.Scopes, Scope: d.Payload, NoRefresh: pr.NoRefresh,
-		CreatedAt: now, ExpiresAt: now.Add(s.cfg.ttls.Grant),
+		Resource: pr.Resource, Scopes: scopes, Scope: d.Payload, NoRefresh: pr.NoRefresh,
+		CreatedAt: now, ExpiresAt: expires,
 	}
 	if err := c.st.PutGrant(ctx, g); err != nil {
 		return none, wrapOp("put grant", err)
@@ -357,6 +394,23 @@ func (c change[S]) decide(ctx context.Context, handle string, d Decision[S]) (De
 	q.Set("iss", s.cfg.issuer)
 	u.RawQuery = q.Encode()
 	return DecisionResult{RedirectURL: u.String(), ClientID: pr.ClientID, GrantID: g.ID}, nil
+}
+
+// grantTTL returns the life of a grant a decision asked d for.
+func (s *Server[S]) grantTTL(d time.Duration) (time.Duration, error) {
+	if d == 0 {
+		d = s.cfg.ttls.Grant
+	}
+	if d == NoExpiry {
+		if _, ok := s.st.(GrantStore[S]); !ok {
+			return 0, fmt.Errorf("%w: NoExpiry needs a store that implements GrantStore", ErrInvalidOption)
+		}
+		return d, nil
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("%w: negative grant TTL", ErrInvalidOption)
+	}
+	return d, nil
 }
 
 // markClientUsed stamps a dynamic client as used so that the cap on unused
