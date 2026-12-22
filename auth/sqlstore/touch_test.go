@@ -21,7 +21,7 @@ func TestTouchIsNotRetried(t *testing.T) {
 		retries int
 	)
 	db := sqlitetest.Open(t,
-		sqlitetest.Exempt("sqlstore.install"),
+		sqlitetest.Exempt("sqlstore.install", "sqlstore.install_oauth"),
 		sqlitetest.With(sqlitedb.WithBusyTimeout(0)),
 		sqlitetest.BusyRetry(func(string, int, error) {
 			mu.Lock()
@@ -30,6 +30,10 @@ func TestTouchIsNotRetried(t *testing.T) {
 		}))
 	ctx := t.Context()
 	if err := sqlstore.Install(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sqlstore.InstallOAuth(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 
@@ -49,6 +53,7 @@ func TestTouchIsNotRetried(t *testing.T) {
 
 	sessions := sqlstore.Sessions(db)
 	tokens := sqlstore.Tokens[struct{}](db)
+	grants := sqlstore.OAuth[struct{}](db)
 	at := fixedClock()()
 	tests := []struct {
 		name        string
@@ -57,6 +62,8 @@ func TestTouchIsNotRetried(t *testing.T) {
 	}{
 		{"session touch", func() error { return sessions.Touch(ctx, []byte("d"), at) }, 0},
 		{"token touch", func() error { return tokens.Touch(ctx, "tok_1", at, netip.Addr{}, at) }, 0},
+		{"oauth touch grant", func() error { return grants.TouchGrant(ctx, "g", at) }, 0},
+		{"oauth mark client used", func() error { return grants.MarkClientUsed(ctx, "c", at) }, 0},
 		{
 			"ordinary write",
 			func() error { return sessions.Revoke(ctx, []byte("d"), session.ReasonLogout, at) },

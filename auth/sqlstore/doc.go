@@ -90,8 +90,11 @@
 // Writes run in [sqlitedb.DB.Tx], which retries a busy database (up to
 // sqlitedb.WithMaxAttempts times, each waiting up to the busy timeout). The
 // last-use time is a convenience field written on the request path, so
-// [SessionStore.Touch] and [TokenStore.Touch] are tried once instead and wait
-// for the write lock for at most one busy timeout. The session and token
-// managers report a failed Touch to their audit hook and do not fail the
-// request.
+// [SessionStore.Touch], [TokenStore.Touch], [OAuthStore.TouchGrant] and
+// [OAuthStore.MarkClientUsed] are tried once instead and wait for the write
+// lock for at most one busy timeout. A failure does not fail the request: the
+// session and token managers report a failed Touch to their audit hook, and
+// the oauth server ignores one outside a transaction. TouchGrantTx and
+// MarkClientUsedTx are part of the caller's transaction, where the oauth
+// server returns a failure.
 package sqlstore
