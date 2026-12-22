@@ -239,6 +239,9 @@ func (s txSuite[S]) codesTx(t *testing.T) {
 	must(t, "TakeCodeTx", err)
 	want.UsedAt = at
 	equal(t, "second TakeCodeTx", got, want)
+	got, err = st.CodeTx(ctx, q, digest)
+	must(t, "CodeTx after take", err)
+	equal(t, "CodeTx after take", got, want)
 	_, err = st.TakeCodeTx(ctx, q, []byte("missing"), at)
 	notFound(t, "TakeCodeTx", err)
 }

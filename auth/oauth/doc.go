@@ -28,7 +28,8 @@
 //     authorization parameters are refused.
 //   - Authorization codes live 60 seconds, work once, and are bound to the
 //     client, the redirect URI and the verifier. A replayed code revokes the
-//     grant it created.
+//     grant it created, also after the code has expired. A code that expired
+//     unused is only refused, however often it is sent.
 //   - Refresh tokens rotate; presenting a used one revokes the grant, with no
 //     grace period.
 //   - Tokens are bound to one resource (RFC 8707) and refused for any other.

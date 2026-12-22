@@ -62,7 +62,9 @@ if errors.Is(err, oauth.ErrInvalidToken) {
   private-use schemes must be reverse domain names (contain a dot); http is
   loopback only; repeated authorization parameters are refused; `WithRedirectHosts` restricts https hosts.
 - **Codes**: 60 seconds, single use, bound to client, redirect URI and
-  verifier; a replay revokes the grant it created.
+  verifier; a replay revokes the grant it created, also after the code has
+  expired. A code that expired unused is only refused, however often it is
+  sent.
 - **Refresh tokens**: rotate on every use (30 days, sliding, capped by the
   grant's 180 days); using a rotated one revokes the grant. No grace period.
 - **Scopes**: the consent page may grant fewer than were requested

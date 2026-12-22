@@ -14,7 +14,7 @@ and single-process tools; it loses everything on exit.
 | ------- | ------- | ----- |
 | Clients | `PutClient`, `Client`, `CountUnusedClients`, `EvictOldestUnused` | `PutClient` upserts. Unused means `LastUsedAt` is zero. |
 | Pending requests | `PutRequest`, `Request`, `TakeRequest` | Keyed by the digest of the handle. **`TakeRequest` is atomic**: delete and return, one winner. |
-| Codes | `PutCode`, `Code`, `TakeCode` | `Code` reads without consuming (the server checks client, redirect URI and PKCE with it first). **`TakeCode(at)` is atomic** and keeps the row: it sets `UsedAt` to `at` and returns the record *as it was*, so a zero `UsedAt` means first use. |
+| Codes | `PutCode`, `Code`, `TakeCode` | `Code` reads without consuming (the server checks client, redirect URI and PKCE with it first); it must return `UsedAt`, or the replay of an expired code goes unnoticed. **`TakeCode(at)` is atomic** and keeps the row: it sets `UsedAt` to `at` and returns the record *as it was*, so a zero `UsedAt` means first use. |
 | Grants | `PutGrant`, `Grant`, `RevokeGrant`, `ListGrants` | `RevokeGrant` is idempotent and keeps the first `RevokedAt`. `ListGrants` omits revoked grants, newest first. |
 | Tokens | `PutToken`, `TokenByDigest`, `MarkRefreshUsed` | **`MarkRefreshUsed` is atomic**: true for exactly one caller. |
 | Housekeeping | `Purge(before)` | Deletes records that expired before the time; a grant with a zero `ExpiresAt` has not. |
