@@ -116,7 +116,7 @@ func TestCustomTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"app_sess (", "app_sess_user ON app_sess", "app_tok_parent", "app_oidc_expires", "app_throttle ("} {
+	for _, want := range []string{"app_sess (", "app_sess_user ON app_sess", "app_tok_parent", "app_tok_public_id ON app_tok", "app_oidc_expires", "app_throttle ("} {
 		if !strings.Contains(got, want) {
 			t.Errorf("SchemaFor lacks %q", want)
 		}

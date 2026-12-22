@@ -7,10 +7,12 @@
 // Each constructor takes a [sqlitedb.DB] and returns a store that passes
 // the conformance suite of the module it serves:
 //
-//   - [Sessions] is a [session.Store], [session.ScopeStore] and
-//     [session.TxStore] (suite: sessiontest);
-//   - [Tokens] is a [token.Store], [token.TxStore] and [token.TxUpdater] for any scope type
-//     that encoding/json round-trips (suite: tokentest);
+//   - [Sessions] is a [session.Store], [session.ScopeStore],
+//     [session.TxStore], [session.ReauthTxStore], [session.IDStore] and
+//     [session.RetentionStore] (suite: sessiontest);
+//   - [Tokens] is a [token.Store], [token.TxStore], [token.TxUpdater] and
+//     [token.PublicIDStore] for any scope type that encoding/json
+//     round-trips (suite: tokentest);
 //   - [OIDCStates] is an [oidc.StateStore] with single-use [OIDCStateStore.Take]
 //     (suite: oidctest);
 //   - [Backoff] is a [ratelimit.BackoffStore] and [ratelimit.TxStore] whose
@@ -34,6 +36,9 @@
 // [sqlitedb.ErrSchemaMismatch] when a table of that name exists with other
 // columns, instead of keeping it silently. Times are INTEGER Unix
 // milliseconds in columns named *_at, 0 meaning "not set".
+//
+// An API token table from before the public_id column (v0.5 and earlier) is
+// not changed by Install, which fails on it; run the migration in the README.
 //
 // An application that uses only some of the stores passes [WithStores] to
 // [Install], [Verify] and [SchemaFor], and sets PurgeOptions.Stores (see
@@ -64,7 +69,8 @@
 // Nothing in the stores deletes old rows by itself. Run [Purge] from a
 // periodic job, or call the stores' own purge methods
 // ([SessionStore.Purge], [TokenStore.Purge], [OIDCStateStore.Purge],
-// [BackoffStore.Prune]). The OAuth tables are purged by
+// [BackoffStore.Prune]). A session manager with session.WithRetention needs
+// the same duration in PurgeOptions.SessionRetention. The OAuth tables are purged by
 // [oauth.Server.Purge], not by [Purge].
 //
 // Purge deletes in batches of 1000 rows, each batch in its own write

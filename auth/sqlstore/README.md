@@ -11,8 +11,8 @@ every time; this module is that code, checked by each module's own conformance s
 
 | Constructor | Implements | Table |
 | ----------- | ---------- | ----- |
-| `Sessions(db)` | `session.Store`, `session.ScopeStore`, `session.TxStore` | `auth_sessions` |
-| `Tokens[S](db)` | `token.Store[S]`, `token.TxStore[S]`, `token.TxUpdater[S]` (rename and expiry; scope stored as JSON) | `auth_api_tokens` |
+| `Sessions(db)` | `session.Store`, `session.ScopeStore`, `session.TxStore`, `session.ReauthTxStore`, `session.IDStore`, `session.RetentionStore` | `auth_sessions` |
+| `Tokens[S](db)` | `token.Store[S]`, `token.TxStore[S]`, `token.TxUpdater[S]`, `token.PublicIDStore[S]` (scope stored as JSON) | `auth_api_tokens` |
 | `OIDCStates(db)` | `oidc.StateStore` (single-use `Take`) | `auth_oidc_states` |
 | `Backoff(db)` | `ratelimit.BackoffStore`, `ratelimit.TxStore` (atomic `Update`) | `auth_login_throttle` |
 | `OAuth[S](db)` | `oauth.Store[S]`, `oauth.ClientSecretStore`, `oauth.RequestPurger` (grant payload stored as JSON) | `auth_oauth_*` (five, see [OAuth](#oauth-authorization-server)) |
@@ -50,6 +50,12 @@ digests. Without `WithHasher` the managers use an unkeyed hash.
 The Tx methods (`CreateTx`, `InsertTx`, `UpdateTx`, ...) write through the
 caller's `*sqlitedb.Tx`, so the manager's `...Tx` methods commit or roll back
 with the rest of the transaction.
+
+The session store supports the manager's optional features:
+`Reauthenticate` (and `ReauthenticateTx`), `ValidateID` and
+`session.WithRetention` (see [Purging](#purging)). The token store keeps
+`Record.PublicID`, so a format from `token.NewPublicIDFormat` and
+`FindByPublicID` work.
 
 ## Schema
 
@@ -141,8 +147,10 @@ CREATE TABLE IF NOT EXISTS auth_api_tokens (
     expires_at   INTEGER NOT NULL,
     last_used_at INTEGER NOT NULL,
     last_used_ip TEXT    NOT NULL,
-    revoked_at   INTEGER NOT NULL
+    revoked_at   INTEGER NOT NULL,
+    public_id    TEXT
 ) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS auth_api_tokens_public_id ON auth_api_tokens (public_id);
 CREATE INDEX IF NOT EXISTS auth_api_tokens_owner ON auth_api_tokens (owner_id, created_at);
 CREATE INDEX IF NOT EXISTS auth_api_tokens_parent ON auth_api_tokens (parent_id);
 CREATE TABLE IF NOT EXISTS auth_oidc_states (
@@ -188,7 +196,29 @@ database; `FULL` makes every commit durable. For sessions and tokens
 `NORMAL` is usually fine; choose `FULL` if a lost revocation after a power
 failure is not acceptable.
 
+### Migrating to the `public_id` column
+
+The API token table of v0.5 and earlier has no `public_id` column, so
+`Install` and `Verify` fail on it with `sqlitedb.ErrSchemaMismatch`. Run
+once, before starting the new version (with [other table
+names](#other-table-names), use yours, and name the index `<table>_public_id`):
+
+```sql
+BEGIN;
+ALTER TABLE auth_api_tokens ADD COLUMN public_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS auth_api_tokens_public_id ON auth_api_tokens (public_id);
+COMMIT;
+```
+
+Existing records keep a NULL `public_id`, and their tokens stay as they are.
+Create the index as well as the column: `Verify` does not check indexes, and
+without it two records could get the same identifier. Applications that do not
+use the token store (see [only some stores](#only-some-stores)) have nothing
+to run.
+
 ### Migrating from v0.1
+
+Coming from v0.1, run this first and then the `public_id` migration above.
 
 Run once, in a transaction, before starting the new version (for a database
 created by v0.1 with the default names; adjust if you copied the SQL):
@@ -284,7 +314,11 @@ rep, err := sqlstore.Purge(ctx, db, time.Now(), sqlstore.PurgeOptions{
 ```
 
 It deletes revoked and expired sessions (and, with `SessionIdle`, idle ones),
-expired sign-in flows and backoff states older than the decay. API tokens are
+expired sign-in flows and backoff states older than the decay. If the session
+manager uses `session.WithRetention`, pass the same duration as
+`SessionRetention`: ended sessions are then deleted only that long after they
+were revoked, expired or went idle. Without it `Purge` deletes revoked
+sessions at once, whatever the manager's option says. API tokens are
 kept unless `TokenGrace` is set. The per-store methods
 `SessionStore.Purge`, `TokenStore.Purge`, `OIDCStateStore.Purge` and
 `BackoffStore.Prune` do one table each. Every purge deletes in batches of

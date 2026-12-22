@@ -51,8 +51,10 @@ const schemaAPITokens = `CREATE TABLE IF NOT EXISTS auth_api_tokens (
     expires_at   INTEGER NOT NULL,
     last_used_at INTEGER NOT NULL,
     last_used_ip TEXT    NOT NULL,
-    revoked_at   INTEGER NOT NULL
+    revoked_at   INTEGER NOT NULL,
+    public_id    TEXT
 ) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS auth_api_tokens_public_id ON auth_api_tokens (public_id);
 CREATE INDEX IF NOT EXISTS auth_api_tokens_owner ON auth_api_tokens (owner_id, created_at);
 CREATE INDEX IF NOT EXISTS auth_api_tokens_parent ON auth_api_tokens (parent_id);
 `
@@ -95,7 +97,8 @@ const schemaLoginThrottle = `CREATE TABLE IF NOT EXISTS auth_login_throttle (
 //     id and by the digest of the cookie token (the token itself is never
 //     stored);
 //   - auth_api_tokens, for [Tokens]: one row per token record, with the
-//     lookup digest (NULL for secretless records) and the scope as JSON;
+//     lookup digest (NULL for secretless records), the public identifier
+//     (NULL when there is none) and the scope as JSON;
 //   - auth_oidc_states, for [OIDCStates]: one row per pending sign-in flow,
 //     keyed by the digest of the state parameter;
 //   - auth_login_throttle, for [Backoff]: one row per throttled key.
@@ -173,7 +176,7 @@ func specs(t Tables) []tableSpec {
 			col("parent_id", "TEXT", true), col("purpose", "TEXT", true), col("hint", "TEXT", true),
 			col("scope", "TEXT", true), col("cidrs", "TEXT", true), col("created_at", "INTEGER", true),
 			col("expires_at", "INTEGER", true), col("last_used_at", "INTEGER", true), col("last_used_ip", "TEXT", true),
-			col("revoked_at", "INTEGER", true),
+			col("revoked_at", "INTEGER", true), col("public_id", "TEXT", false),
 		}},
 		{t.OIDCStates, renameSchema(schemaOIDCStates, t), []sqlitedb.Column{
 			pk("state_digest", "BLOB"), col("nonce_digest", "BLOB", true), col("binding_digest", "BLOB", true),
