@@ -39,6 +39,31 @@ func FuzzCheck(f *testing.F) {
 	})
 }
 
+// FuzzPublicIDCheck also checks that redacting an accepted token leaves no
+// secret behind.
+func FuzzPublicIDCheck(f *testing.F) {
+	format := token.MustPublicIDFormat("acme", "")
+	f.Add("acme_abcd2345_" + strings.Repeat("A", 43))
+	f.Add("acme_abcd2345_" + strings.Repeat("-", 42) + "w")
+	f.Add("acme_abcd2345-" + strings.Repeat("A", 43))
+	f.Add("acme_")
+	f.Fuzz(func(t *testing.T, raw string) {
+		if err := format.Check(raw); err != nil {
+			if !errors.Is(err, token.ErrMalformed) {
+				t.Fatalf("Check error %v does not wrap ErrMalformed", err)
+			}
+			return
+		}
+		if len(raw) != format.Len() {
+			t.Fatalf("Check accepted %q with a wrong length", raw)
+		}
+		head := raw[:format.Len()-token.EncodedSecretLen]
+		if got := format.Redact(raw); got != head+"[REDACTED]" {
+			t.Fatalf("Redact(%q) = %q", raw, got)
+		}
+	})
+}
+
 func FuzzParseCIDRs(f *testing.F) {
 	for _, s := range []string{"10.0.0.0/16", "192.0.2.7", "2001:db8::/48", "::ffff:10.0.0.0/112", "10.0.0.1/8", "fe80::1%eth0", "", "x"} {
 		f.Add(s)

@@ -66,18 +66,24 @@ type Manager[S any] struct {
 	scopeCheck    func(context.Context, Record[S], S) error
 	anyChildScope bool
 	legacy        []LegacyFormat
+	previous      []previousFormat
 }
 
 // NewManager returns a Manager for tokens of format f stored in st. See
 // the With* options for the defaults. It returns an error wrapping
-// [ErrInvalidFormat] for the zero Format, or [ErrInvalidOption] for a nil
-// store or inconsistent options.
+// [ErrInvalidFormat] for the zero Format, [ErrPublicIDUnsupported] for a
+// format from [NewPublicIDFormat] with a store that is not a
+// [PublicIDStore], or [ErrInvalidOption] for a nil store or inconsistent
+// options.
 func NewManager[S any](f Format, st Store[S], opts ...Option) (*Manager[S], error) {
 	if f.prefix == "" {
 		return nil, ErrInvalidFormat
 	}
 	if st == nil {
 		return nil, fmt.Errorf("%w: nil store", ErrInvalidOption)
+	}
+	if _, ok := st.(PublicIDStore[S]); f.publicID && !ok {
+		return nil, ErrPublicIDUnsupported
 	}
 	c := config{
 		hasher:     NewSHA256(f.prefix),
@@ -94,6 +100,11 @@ func NewManager[S any](f Format, st Store[S], opts ...Option) (*Manager[S], erro
 			o(&c)
 		}
 	}
+	for _, p := range c.previous {
+		if p.format.prefix == "" {
+			return nil, fmt.Errorf("%w: previous format is the zero Format", ErrInvalidOption)
+		}
+	}
 	switch {
 	case c.minTTL <= 0 || c.minTTL > c.maxTTL:
 		return nil, fmt.Errorf("%w: TTL bounds %s to %s", ErrInvalidOption, c.minTTL, c.maxTTL)
@@ -107,7 +118,7 @@ func NewManager[S any](f Format, st Store[S], opts ...Option) (*Manager[S], erro
 		minTTL: c.minTTL, maxTTL: c.maxTTL, defTTL: c.defTTL, never: c.never,
 		touchEvery: c.touchEvery, minV4: c.minV4, minV6: c.minV6,
 		audit: c.audit, ownerCheck: c.ownerCheck, anyChildScope: c.anyChildScope,
-		legacy: c.legacy,
+		legacy: c.legacy, previous: c.previous,
 	}
 	if c.scopeCheck != nil {
 		check, ok := c.scopeCheck.(func(context.Context, Record[S], S) error)
@@ -138,7 +149,10 @@ func (m *Manager[S]) clock() time.Time { return m.now().Round(0) }
 //
 // It returns an error wrapping [ErrInvalidName], [ErrInvalidCIDR],
 // [ErrInvalidTTL] or [ErrInvalidParent] for input it refuses, the owner
-// check's error, or a wrapped store error.
+// check's error, or a wrapped store error. With a format from
+// [NewPublicIDFormat] the new public identifier can, very rarely, already
+// be taken (40 random bits): the store then returns [ErrDuplicate] and
+// Issue can be called again.
 func (m *Manager[S]) Issue(ctx context.Context, in IssueInput[S]) (string, Record[S], error) {
 	return m.issue(ctx, m.plainOps(), in, false)
 }
@@ -323,6 +337,9 @@ func (m *Manager[S]) issue(ctx context.Context, o storeOps[S], in IssueInput[S],
 			return "", Record[S]{}, fmt.Errorf("token: digest: %w", errEmptyDigest)
 		}
 		rec.Hint = Hint(raw)
+		if m.format.publicID {
+			rec.PublicID = raw[len(m.format.prefix):][:PublicIDLen]
+		}
 	}
 	rec.ID = m.ids()
 	if err := o.insert(ctx, rec, digest); err != nil {
@@ -455,7 +472,7 @@ func (m *Manager[S]) ancestorsActive(ctx context.Context, o storeOps[S], id stri
 }
 
 // Authenticate looks up raw, a token of the manager's [Format] or of a
-// format given with [WithLegacyFormat], checks that it is usable from ip
+// format given with [WithPreviousFormat] or [WithLegacyFormat], checks that it is usable from ip
 // right now and returns its record. ip may be the zero Addr when unknown; a token
 // with CIDRs is then refused.
 //
@@ -561,6 +578,34 @@ func (m *Manager[S]) Get(ctx context.Context, id string) (Record[S], error) {
 	rec, err := m.store.Get(ctx, id)
 	if err != nil {
 		return Record[S]{}, fmt.Errorf("token: get %q: %w", id, err)
+	}
+	return rec, nil
+}
+
+// FindByPublicID returns the record of the token with this public
+// identifier (see [NewPublicIDFormat]), revoked, expired or not, without
+// needing the token. It proves nothing about who asks: use
+// [Manager.Authenticate] for that, and check that the caller may see the
+// record before showing or revoking it.
+//
+// It returns an error wrapping [ErrNotFound] when no record has the
+// identifier, [ErrPublicIDUnsupported] when the store does not implement
+// [PublicIDStore], or a wrapped store error. The error never contains
+// publicID, in case a whole token was passed by mistake.
+func (m *Manager[S]) FindByPublicID(ctx context.Context, publicID string) (Record[S], error) {
+	st, ok := m.store.(PublicIDStore[S])
+	if !ok {
+		return Record[S]{}, ErrPublicIDUnsupported
+	}
+	if publicID == "" {
+		return Record[S]{}, fmt.Errorf("token: find by public id: %w", ErrNotFound)
+	}
+	rec, err := st.ByPublicID(ctx, publicID)
+	if err != nil {
+		return Record[S]{}, fmt.Errorf("token: find by public id: %w", err)
+	}
+	if rec.PublicID != publicID {
+		return Record[S]{}, fmt.Errorf("token: find by public id: %w", ErrNotFound)
 	}
 	return rec, nil
 }

@@ -61,6 +61,10 @@ var (
 	// (or their Tx variants) was called but the store does not implement
 	// [Updater] (or [TxUpdater] for the Tx variants). Nothing was written.
 	ErrUpdateUnsupported = errors.New("token: store does not support updates")
+	// ErrPublicIDUnsupported means the store does not implement
+	// [PublicIDStore]. Returned by [NewManager] for a format from
+	// [NewPublicIDFormat], and by [Manager.FindByPublicID].
+	ErrPublicIDUnsupported = errors.New("token: store does not support public identifiers")
 	// ErrInvalidOption means [NewManager] was given an inconsistent
 	// option, such as TTL bounds with min > max or a scope check for a
 	// different scope type.

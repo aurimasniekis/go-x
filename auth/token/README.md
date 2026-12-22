@@ -66,11 +66,35 @@ See [Keeping existing tokens](docs/legacy-tokens.md).
 Child tokens (`IssueInput.ParentID`) inherit the owner and source
 restrictions, cannot outlive their parent and are revoked with it.
 
+## Public identifiers
+
+Opt in to tokens that can be named without their secret:
+
+```go
+var apiKeys = token.MustPublicIDFormat("acme", "") // acme_<id>_<secret>; or a kind: acme_at_<id>_<secret>
+
+m, err := token.NewManager(apiKeys, store, // a token.PublicIDStore
+    token.WithPreviousFormat(apiTokens, nil), // acme_at_ tokens issued before still work
+)
+
+raw, rec, err := m.Issue(ctx, token.IssueInput[Scope]{OwnerID: userID})
+// rec.PublicID is the 8-character identifier, also in m.List results.
+
+found, err := m.FindByPublicID(ctx, rec.PublicID) // no secret needed
+safe := apiKeys.Redact(logLine)                   // acme_<id>_[REDACTED]
+```
+
+The store must implement `token.PublicIDStore` (`MemoryStore` does; see
+[Implementing a store](docs/storage.md)). `Format.Pattern` gives the same
+rule to other maskers, such as the `redact` module's `WithPatterns`.
+
 ## Behaviour
 
 - **Format**: `<app>_<kind>_` plus 32 random bytes in 43 base64url
-  characters; no public ID, no checksum. `Format.Check` validates the
-  shape (canonical encoding included) before any lookup.
+  characters; no checksum. `NewPublicIDFormat` adds an 8-character random
+  identifier (40 bits) before the secret and makes the kind optional.
+  `Format.Check` validates the shape (canonical encoding included) before
+  any lookup.
 - **Digests**: SHA-256 over a domain and the token by default;
   `NewHMAC` adds a server key with versions, so keys rotate without
   invalidating tokens (digest = version byte + MAC).

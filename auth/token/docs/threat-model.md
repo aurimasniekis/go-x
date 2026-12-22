@@ -21,7 +21,8 @@ each, and what remains the application's job.
 | Guessing a token | 256 random bits from `crypto/rand` | Rate-limit failed authentications per client |
 | Database leak | Only digests are stored; keyed digests with `NewHMAC` | Keep the HMAC key outside the database |
 | Database write access | With `NewHMAC`, an attacker cannot forge a digest for a token they invent; not so for formats accepted with `WithLegacyFormat`, which use their own digests | Protect the database; retire old formats |
-| Token leaked in code, logs or chat | Distinctive prefix for secret scanners; expiry by default; revocation | Register the prefix with your scanners; never log `Authorization` headers |
+| Token leaked in code, logs or chat | Distinctive prefix for secret scanners; expiry by default; revocation; `Format.Redact` | Register the prefix with your scanners; never log `Authorization` headers |
+| Public identifier seen by others | It is no part of the secret: the 256 random bits are separate, and a record found by identifier authenticates nobody | Check the caller's rights before showing or revoking a record found by identifier |
 | Stolen token used elsewhere | Optional source CIDRs; last use and address recorded | Pass the real client address; show last use to owners |
 | Learning why a token failed | One unwrapped `ErrInvalid` for every refusal | Return one response for all of them |
 | Garbage or huge input | Length and alphabet check before any hashing or lookup (for legacy formats, the application's `Check`) | Limit header sizes |
