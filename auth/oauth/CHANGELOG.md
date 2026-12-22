@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.6.0...auth/oauth/v0.7.0) (2026-12-22)
+
+
+### Features
+
+* **auth/oauth:** own client ID format, real metadata documents and lockout control ([#503](https://github.com/aurimasniekis/go-x/issues/503)) ([3af5ed8](https://github.com/aurimasniekis/go-x/commit/3af5ed856474afe20645a70b3b97f5644f41939f))
+
 ## [0.6.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.5.0...auth/oauth/v0.6.0) (2026-12-22)
 
 
