@@ -30,6 +30,7 @@ summary: "What the OAuth server defends against, what it leaves to the applicati
 | Database leak | Digests only; secrets never stored | Encrypt backups |
 | Learning why a token failed | `Authenticate` returns one `ErrInvalidToken`; token errors are generic | Answer 401 uniformly |
 | Guessing client secrets | Digest compare in constant time; persistent exponential backoff per client and address; registered secrets are 256 random bits | Generate static secrets randomly (at least 32 bytes are required) |
+| A deleted or changed managed client still getting access | `DeleteClient` revokes its grants; `Decide` checks the client and redirect URI again | Authorize management yourself |
 | Leaked registered client secret | Rotation with no grace period ends it at once; only digests are stored | Authorize rotation yourself; revoke doubtful grants |
 | Secrets in logs | Errors, descriptions and audit events never contain tokens, codes, handles or verifiers | Do not log request bodies or `Authorization` headers |
 | Cross-origin abuse of endpoints | No cookies are used; CORS is open on purpose | Protect your consent form against CSRF |

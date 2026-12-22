@@ -146,6 +146,14 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 			return bad("confidential clients need a store that implements ClientSecretStore")
 		}
 	}
+	if cfg.managed {
+		if _, ok := st.(ManagedClientStore); !ok {
+			return bad("managed clients need a store that implements ManagedClientStore")
+		}
+		if _, ok := st.(GrantStore[S]); !ok {
+			return bad("managed clients need a store that implements GrantStore")
+		}
+	}
 	if cfg.transactor != nil {
 		if _, ok := st.(TxStore[S]); !ok {
 			return bad("WithTransactor needs a store that implements TxStore")

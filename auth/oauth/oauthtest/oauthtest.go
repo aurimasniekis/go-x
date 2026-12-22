@@ -18,8 +18,9 @@ var base = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC) //nolint:gochecknoglobals
 // contract, in subtests. The subtests of grant administration are skipped for
 // a store that does not implement [oauth.GrantStore], those of confidential
 // clients for
-// a store that does not implement [oauth.ClientSecretStore], and the check that
-// overlaps two client updates for one that does not implement
+// a store that does not implement [oauth.ClientSecretStore], those of managed
+// clients for one that does not implement [oauth.ManagedClientStore], and the
+// checks that overlap two client updates for one that does not implement
 // [ClientUpdateHooker]. newStore must return a new, empty store on each
 // call and should register its cleanup with t.Cleanup. scope returns a
 // distinct sample grant payload for each i; payloads are compared with
@@ -59,6 +60,15 @@ func Run[S any](t *testing.T, newStore func(t *testing.T) oauth.Store[S], scope 
 		{"ClientUpdatesInterleaved", s.clientUpdatesInterleaved},
 		{"MarkClientUsed", s.markClientUsed},
 		{"ConfidentialClientFlow", s.confidentialFlow},
+		{"ManagedClientRoundTrip", s.managedRoundTrip},
+		{"ManagedClientUpdate", s.managedUpdate},
+		{"ManagedClientDelete", s.managedDelete},
+		{"ManagedClientsNotEvicted", s.managedNotEvicted},
+		{"ManagedClientUpdateConcurrent", s.managedUpdateConcurrent},
+		{"ManagedClientUpdateInterleaved", s.managedUpdateInterleaved},
+		{"ManagedClientTxUnsupported", s.managedTxUnsupported},
+		{"ManagedClientFlow", s.managedFlow},
+		{"FindClients", s.findClients},
 	}
 	for _, c := range checks {
 		t.Run(c.name, func(t *testing.T) {

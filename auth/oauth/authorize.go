@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -75,8 +76,9 @@ type Request struct {
 	ClientName string
 	ClientURI  string
 	// ClientSource says whether the client registered dynamically, is
-	// described by a metadata document or is configured statically.
-	// Dynamic and metadata clients are not vetted by anyone.
+	// described by a metadata document, is configured statically or is
+	// managed by the application. Dynamic and metadata clients are not
+	// vetted by anyone; static and managed ones were set up by the operator.
 	ClientSource ClientSource
 	// RedirectURI is where the user goes after the decision. Show its
 	// host: it is what identifies the client.
@@ -181,10 +183,16 @@ func (s *Server[S]) resourceMatches(resources []string) bool {
 }
 
 // Request returns the pending request for the consent page. It returns
-// [ErrUnknownRequest] when the handle is unknown, expired or already decided.
+// [ErrUnknownRequest] when the handle is unknown, expired or already decided,
+// and wrapped when a managed client was deleted, or lost the request's
+// redirect URI or one of its scopes, while the request waited, so that the
+// page does not open for it. Store errors are returned wrapped.
 func (s *Server[S]) Request(ctx context.Context, handle string) (*Request, error) {
 	pr, err := s.pending(ctx, s.st, handle, false)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := s.direct().stillManaged(ctx, pr); err != nil {
 		return nil, err
 	}
 	out := &Request{
@@ -268,7 +276,9 @@ func (s *Server[S]) Decide(ctx context.Context, handle, userID string, approve b
 // describes, and also reports the client and the new grant. It returns
 // [ErrUnknownRequest] when the handle is unknown, expired or already decided,
 // an error for an empty user ID, [ErrScopeChoice] wrapped for an invalid
-// [Decision.Scopes], [ErrInvalidOption] wrapped for a negative GrantTTL other
+// [Decision.Scopes], [ErrUnknownRequest] wrapped when a managed client was
+// deleted, or lost the request's redirect URI or one of its scopes, while the
+// request waited (no grant is made), [ErrInvalidOption] wrapped for a negative GrantTTL other
 // than [NoExpiry] or for NoExpiry without a [GrantStore], and store errors
 // wrapped. An invalid choice or TTL leaves the request pending. With
 // [WithTransactor] it runs in one transaction: on an error nothing is stored
@@ -336,6 +346,9 @@ func (c change[S]) decide(ctx context.Context, handle string, d Decision[S]) (De
 	if err != nil {
 		return none, err
 	}
+	if pr, err = c.stillManaged(ctx, pr); err != nil {
+		return none, err
+	}
 	if !d.Approve {
 		if err := c.changed(ctx, Event{Type: EventDenied, ClientID: pr.ClientID, UserID: d.UserID}); err != nil {
 			return none, wrapOp("decide", err)
@@ -376,6 +389,21 @@ func (c change[S]) decide(ctx context.Context, handle string, d Decision[S]) (De
 	if err := c.st.PutCode(ctx, digest, rec); err != nil {
 		return none, wrapOp("put code", err)
 	}
+	// Without a transaction, a client deleted since the check above may
+	// have had its grants revoked before this one was stored.
+	if !c.inTx {
+		if _, err := c.stillManaged(ctx, pr); err != nil {
+			// Only a client that is really gone is recorded as deleted.
+			var reason string
+			if errors.Is(err, errClientGone) {
+				reason = RevokedClientDeleted
+			}
+			if _, rerr := c.revokeOne(context.WithoutCancel(ctx), g.ID, reason); rerr != nil {
+				return none, errors.Join(err, wrapOp("revoke grant", rerr))
+			}
+			return none, err
+		}
+	}
 	if err := c.markClientUsed(ctx, pr); err != nil {
 		return none, wrapOp("mark client used", err)
 	}
@@ -413,14 +441,48 @@ func (s *Server[S]) grantTTL(d time.Duration) (time.Duration, error) {
 	return d, nil
 }
 
-// markClientUsed stamps a dynamic client as used so that the cap on unused
-// clients no longer counts it. Outside a transaction failures are ignored:
+// errClientGone is what stillManaged returns for a deleted client.
+var errClientGone = fmt.Errorf("%w: the client was deleted", ErrUnknownRequest)
+
+// stillManaged checks that the managed client of a pending request still
+// exists, has the request's redirect URI and may still ask for its scopes, so
+// that a client deleted or changed during consent gets neither a grant nor a
+// redirect. It returns pr with NoRefresh as the client has it now.
+func (c change[S]) stillManaged(ctx context.Context, pr PendingRequest) (PendingRequest, error) {
+	if pr.ClientSource != SourceManaged {
+		return pr, nil
+	}
+	cl, err := c.st.Client(ctx, pr.ClientID)
+	switch {
+	case errors.Is(err, ErrNotFound), err == nil && !cl.Managed:
+		return pr, errClientGone
+	case err != nil:
+		return pr, wrapOp("get client", err)
+	case !matchRedirectURI(cl.RedirectURIs, pr.RedirectURI, c.s.cfg.localhost), !allowsScopes(cl.Scopes, pr.Scopes):
+		return pr, fmt.Errorf("%w: the client was changed", ErrUnknownRequest)
+	}
+	pr.NoRefresh = cl.NoRefresh
+	return pr, nil
+}
+
+// allowsScopes reports whether a client limited to limit (empty: not limited)
+// may be granted requested. A limited client is never granted a request without
+// scopes, which an application might read as full access.
+func allowsScopes(limit, requested []string) bool {
+	if len(limit) == 0 {
+		return true
+	}
+	return len(requested) > 0 && !slices.ContainsFunc(requested, func(s string) bool { return !slices.Contains(limit, s) })
+}
+
+// markClientUsed stamps a stored client as used, so that the cap on unused
+// clients no longer counts a dynamic one. Outside a transaction failures are ignored:
 // the grant is already valid, and the worst outcome is that the client stays
 // evictable. In a transaction they are returned, except a client that is
 // gone, because on some databases a failed statement breaks the whole
 // transaction.
 func (c change[S]) markClientUsed(ctx context.Context, pr PendingRequest) error {
-	if pr.ClientSource != SourceDynamic || strings.TrimSpace(pr.ClientID) == "" {
+	if (pr.ClientSource != SourceDynamic && pr.ClientSource != SourceManaged) || strings.TrimSpace(pr.ClientID) == "" {
 		return nil
 	}
 	if c.secrets != nil {
@@ -430,6 +492,11 @@ func (c change[S]) markClientUsed(ctx context.Context, pr PendingRequest) error 
 		if c.inTx && err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
+		return nil
+	}
+	// Never write a whole managed client back: it could restore a deleted
+	// or just updated one.
+	if pr.ClientSource == SourceManaged {
 		return nil
 	}
 	cl, err := c.st.Client(ctx, pr.ClientID)

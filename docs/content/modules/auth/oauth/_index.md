@@ -80,7 +80,9 @@ if errors.Is(err, oauth.ErrInvalidToken) {
   digests; `WithHasher` adds a keyed HMAC.
 - **Clients**: dynamic public clients (cap of 500 unused ones, oldest
   evicted), client ID metadata documents (on, fetched under a netpolicy
-  policy), static clients (off). Dynamic clients with a secret
+  policy), static clients (off), and clients your application creates, updates and
+  deletes (`WithManagedClients`, off; never evicted, public or confidential,
+  no dynamic registration needed). Dynamic clients with a secret
   (`WithConfidentialClients`, off; stored as a digest, rotated with
   `RotateClientSecret`).
 - **Limits**: per-address token buckets (IPv6 per /64) and persistent
@@ -89,7 +91,8 @@ if errors.Is(err, oauth.ErrInvalidToken) {
 - **Transactions**: with a store that implements `TxStore`,
   `WithTransactor` runs each change in one transaction and `WithAuditTx`
   writes the audit entry in it; `DecideTx`, `TokenTx`, `RevokeTx`,
-  `RevokeGrantTx`, `RevokeGrantsTx` and `RotateClientSecretTx` write in yours.
+  `RevokeGrantTx`, `RevokeGrantsTx`, `RotateClientSecretTx` and the
+  `CreateClientTx`, `UpdateClientTx` and `DeleteClientTx` write in yours.
 
 ## Guides
 

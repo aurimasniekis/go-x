@@ -75,6 +75,7 @@ func RunTx[S any](t *testing.T, newStore func(t *testing.T) oauth.Store[S], newQ
 		fn   func(t *testing.T)
 	}{
 		{"ClientsTx", s.clientsTx},
+		{"ManagedClientsTx", s.managedClientsTx},
 		{"RequestsTx", s.requestsTx},
 		{"CodesTx", s.codesTx},
 		{"GrantsTx", s.grantsTx},
@@ -144,6 +145,52 @@ func (s txSuite[S]) clientsTx(t *testing.T) {
 	notFound(t, "evicted client", err)
 	_, err = st.ClientTx(ctx, q, first.ID)
 	must(t, "ClientTx of a used client", err)
+}
+
+func (s txSuite[S]) managedClientsTx(t *testing.T) {
+	t.Helper()
+	st, ok := s.txStore(t).(interface {
+		oauth.TxStore[S]
+		oauth.ManagedClientStore
+	})
+	if !ok {
+		t.Skip("store does not implement oauth.ManagedClientStore")
+	}
+	ctx, q := t.Context(), s.newQuerier(t)
+	c := fullClient[S](st, 0)
+	must(t, "InsertClientTx", st.InsertClientTx(ctx, q, c))
+	if err := st.InsertClientTx(ctx, q, c); !errors.Is(err, oauth.ErrClientExists) {
+		t.Fatalf("InsertClientTx twice: err = %v, want ErrClientExists", err)
+	}
+	got, err := st.ClientTx(ctx, q, c.ID)
+	must(t, "ClientTx", err)
+	sameClient(t, "inserted client", got, c)
+	in, want := edit(c)
+	must(t, "UpdateClientTx", st.UpdateClientTx(ctx, q, in))
+	got, err = st.ClientTx(ctx, q, c.ID)
+	must(t, "ClientTx", err)
+	sameClient(t, "updated client (only the editable fields)", got, want)
+
+	// Managed clients, used or not, are not counted or evicted.
+	unused, dynamic := managedClient(1, base), client(2, base.Add(time.Minute))
+	must(t, "InsertClientTx", st.InsertClientTx(ctx, q, unused))
+	must(t, "PutClientTx", st.PutClientTx(ctx, q, dynamic))
+	n, err := st.CountUnusedClientsTx(ctx, q)
+	must(t, "CountUnusedClientsTx", err)
+	equal(t, "unused clients, managed ones left out", n, 1)
+	must(t, "EvictOldestUnusedTx", st.EvictOldestUnusedTx(ctx, q, 10))
+	_, err = st.ClientTx(ctx, q, dynamic.ID)
+	notFound(t, "evicted self-registered client", err)
+	for _, id := range []string{c.ID, unused.ID} {
+		_, err = st.ClientTx(ctx, q, id)
+		must(t, "ClientTx of a managed client after eviction", err)
+	}
+
+	must(t, "DeleteClientTx", st.DeleteClientTx(ctx, q, c.ID))
+	_, err = st.ClientTx(ctx, q, c.ID)
+	notFound(t, "ClientTx after delete", err)
+	notFound(t, "DeleteClientTx twice", st.DeleteClientTx(ctx, q, c.ID))
+	notFound(t, "UpdateClientTx of a deleted client", st.UpdateClientTx(ctx, q, c))
 }
 
 func (s txSuite[S]) requestsTx(t *testing.T) {

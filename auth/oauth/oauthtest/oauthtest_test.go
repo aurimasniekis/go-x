@@ -56,6 +56,18 @@ func (grantsOnly) TouchGrantTx(context.Context, oauth.Querier, string, time.Time
 	return oauth.ErrTxUnsupported
 }
 
+func (grantsOnly) InsertClientTx(context.Context, oauth.Querier, oauth.Client) error {
+	return oauth.ErrTxUnsupported
+}
+
+func (grantsOnly) UpdateClientTx(context.Context, oauth.Querier, oauth.Client) error {
+	return oauth.ErrTxUnsupported
+}
+
+func (grantsOnly) DeleteClientTx(context.Context, oauth.Querier, string) error {
+	return oauth.ErrTxUnsupported
+}
+
 // PutClientTx hides the TxStore method, so that grantsOnly is not a TxStore.
 func (grantsOnly) PutClientTx() {}
 

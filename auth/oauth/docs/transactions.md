@@ -13,8 +13,8 @@ querier and cannot roll back.
 ## Let the server open the transaction
 
 This is what you want for [`Handler`](../handler.go), and for the plain
-`Decide`, `Token`, `Revoke`, `RevokeGrant`, `RevokeGrants`, `RotateClientSecret` and
-`Register`. With sqlitedb:
+`Decide`, `Token`, `Revoke`, `RevokeGrant`, `RevokeGrants`, `RotateClientSecret`,
+`CreateClient`, `UpdateClient`, `DeleteClient` and `Register`. With sqlitedb:
 
 ```go
 oauth.WithTransactor(func(ctx context.Context, name string, fn func(oauth.TxQuerier) error) error {
@@ -82,6 +82,7 @@ undo the revocation.
 | `RevokeGrant` | `RevokeGrantTx` |
 | `RevokeGrants` | `RevokeGrantsTx` |
 | `RotateClientSecret` | `RotateClientSecretTx` |
+| `CreateClient`, `UpdateClient`, `DeleteClient` | `CreateClientTx`, `UpdateClientTx`, `DeleteClientTx` |
 
 A Tx method on a store without `TxStore` returns `ErrTxUnsupported` and
 writes nothing. `Register` has no Tx form; `Authorize` writes only a pending
@@ -95,7 +96,7 @@ limit is taken twice and events wait for the commit.
 
 | Events | Receiver |
 | ------ | -------- |
-| Client registered or evicted, secret rotated, approved, denied, token issued or refreshed, reuse detected, revoked | `WithAuditTx` if set, inside the transaction; else `WithAudit`, after the commit |
+| Client registered, evicted, created, updated or deleted, secret rotated, approved, denied, token issued or refreshed, reuse detected, revoked | `WithAuditTx` if set, inside the transaction; else `WithAudit`, after the commit |
 | Authorize, rejected | `WithAudit` |
 
 Each event is delivered once, and `WithAudit` gets nothing for a change that

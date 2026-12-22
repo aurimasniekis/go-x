@@ -16,7 +16,9 @@ import (
 // updates to overlap, so that a store that is not atomic fails every run
 // rather than now and then.
 //
-// SetClientUpdateHook makes RotateClientSecret and MarkClientUsed call hook
+// SetClientUpdateHook makes RotateClientSecret and MarkClientUsed, and
+// UpdateClient of an [oauth.ManagedClientStore] if it reads before it writes,
+// call hook
 // after they have read the client and before they write it, inside whatever
 // lock or transaction protects the two. A nil hook removes it. The hook may
 // block: an atomic store keeps the other update waiting until it returns. It

@@ -253,7 +253,10 @@ type change[S any] struct {
 	secrets ClientSecretStore
 	// grants is nil when the store does not implement [GrantStore].
 	grants grantWriter
-	inTx   bool
+	// managed is nil when the store does not implement
+	// [ManagedClientStore].
+	managed managedWriter
+	inTx    bool
 	// q is the caller's or the transactor's querier; nil outside a
 	// transaction, and for a memory store called with a nil querier.
 	q TxQuerier
@@ -269,6 +272,9 @@ func (s *Server[S]) direct() change[S] {
 	if gs, ok := s.st.(GrantStore[S]); ok {
 		c.grants = gs
 	}
+	if ms, ok := s.st.(ManagedClientStore); ok {
+		c.managed = ms
+	}
 	return c
 }
 
@@ -283,6 +289,9 @@ func (s *Server[S]) within(q TxQuerier) (change[S], error) {
 	c := change[S]{s: s, st: v, secrets: v, inTx: true, q: q}
 	if gs, ok := s.st.(GrantStore[S]); ok {
 		c.grants = grantTxView[S]{st: gs, q: q}
+	}
+	if ms, ok := s.st.(ManagedClientStore); ok {
+		c.managed = managedTxView{st: ms, q: q}
 	}
 	return c, nil
 }
