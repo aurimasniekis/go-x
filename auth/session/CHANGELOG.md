@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auth/session/v0.4.0...auth/session/v0.5.0) (2026-12-22)
+
+
+### Features
+
+* **auth/session:** re-authenticate in place, validate by session ID, retain ended sessions ([#483](https://github.com/aurimasniekis/go-x/issues/483)) ([8981a2e](https://github.com/aurimasniekis/go-x/commit/8981a2e66c36a337f8519f8c9fd1dc3160b54070))
+
 ## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auth/session/v0.3.0...auth/session/v0.4.0) (2026-12-15)
 
 
