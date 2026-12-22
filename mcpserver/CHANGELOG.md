@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.4.1...mcpserver/v0.5.0) (2026-12-22)
+
+
+### Features
+
+* **mcpserver:** add option to disable cross-origin protection ([#479](https://github.com/aurimasniekis/go-x/issues/479)) ([f453ffa](https://github.com/aurimasniekis/go-x/commit/f453ffae7daaf1098de1db1ea17ada0af1f3e8e4))
+
 ## [0.4.1](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.4.0...mcpserver/v0.4.1) (2026-12-22)
 
 
