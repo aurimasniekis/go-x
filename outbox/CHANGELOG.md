@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/outbox/v0.3.0...outbox/v0.4.0) (2026-12-22)
+
+
+### Features
+
+* **outbox:** dead-letter permanent publish errors at once ([#471](https://github.com/aurimasniekis/go-x/issues/471)) ([c44a493](https://github.com/aurimasniekis/go-x/commit/c44a4934273767ebaa88b062b3d36199a626a688))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/outbox/v0.2.1...outbox/v0.3.0) (2026-12-21)
 
 
