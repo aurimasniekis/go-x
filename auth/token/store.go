@@ -193,6 +193,33 @@ type TxUpdater[S any] interface {
 	UpdateTx(ctx context.Context, q Querier, id string, fn func(*Record[S]) error) error
 }
 
+// RevokeReporter is a [Store] that can say whether a revocation changed
+// anything. It is optional: a store without it still works with every other
+// [Manager] method, and [Manager.RevokeReport] returns
+// [ErrRevokeReportUnsupported]. [MemoryStore] implements it.
+//
+// A store that wraps another and overrides Revoke must override
+// RevokeReport too.
+type RevokeReporter[S any] interface {
+	Store[S]
+	// RevokeReport is [Store.Revoke] that also returns whether it set
+	// RevokedAt on at least one record: the one with this ID or a
+	// descendant. The answer must come from the write itself (in SQL the
+	// affected row count), not from an earlier read, so that of concurrent
+	// calls over the same records only one gets true. It returns false with
+	// every error, including one wrapping [ErrNotFound] for an unknown ID.
+	RevokeReport(ctx context.Context, id string, at time.Time) (bool, error)
+}
+
+// TxRevokeReporter is a [RevokeReporter] that can also revoke through the
+// caller's transaction. It is needed by [Manager.RevokeReportTx], together
+// with [TxStore].
+type TxRevokeReporter[S any] interface {
+	RevokeReporter[S]
+	// RevokeReportTx is [RevokeReporter.RevokeReport] in the transaction q.
+	RevokeReportTx(ctx context.Context, q Querier, id string, at time.Time) (bool, error)
+}
+
 // Querier is the part of *sql.DB, *sql.Tx and *sql.Conn that a store needs
 // to write in the caller's transaction. A store never begins, commits or
 // rolls back a transaction on it and never keeps it after a call returns.

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +41,7 @@ func Run[S any](t *testing.T, newStore func(t *testing.T) token.Store[S], scope 
 		{"Revoke", s.revoke},
 		{"RevokeCascade", s.revokeCascade},
 		{"RevokeAgain", s.revokeAgain},
+		{"RevokeReport", s.revokeReport},
 		{"List", s.list},
 		{"Secretless", s.secretless},
 		{"ListCopies", s.listCopies},
@@ -335,6 +337,68 @@ func (s suite[S]) revokeCascade(t *testing.T) {
 	}
 	if got := get(t, st, deep.ID).RevokedAt; !got.Equal(t1) {
 		t.Errorf("deep RevokedAt = %v, want the first revocation %v", got, t1)
+	}
+}
+
+// revokeReport checks the optional [token.RevokeReporter] contract; it skips
+// stores without it.
+func (s suite[S]) revokeReport(t *testing.T) {
+	t.Helper()
+	st, ok := s.newStore(t).(token.RevokeReporter[S])
+	if !ok {
+		t.Skip("store does not implement token.RevokeReporter")
+	}
+	ctx := t.Context()
+	root := s.record(1, "o", "")
+	child := s.record(2, "o", root.ID)
+	other := s.record(3, "o", "")
+	s.insert(t, st, root, child, other)
+	t1, t2 := base.Add(time.Hour), base.Add(2*time.Hour)
+	report := func(what, id string, at time.Time, want bool) {
+		t.Helper()
+		got, err := st.RevokeReport(ctx, id, at)
+		must(t, what, err)
+		if got != want {
+			t.Errorf("%s = %t, want %t", what, got, want)
+		}
+	}
+	report("RevokeReport(child)", child.ID, t1, true)
+	report("RevokeReport(child) again", child.ID, t2, false)
+	report("RevokeReport(root) with a revoked child", root.ID, t2, true)
+	report("RevokeReport(root) again", root.ID, t2, false)
+	for id, want := range map[string]time.Time{root.ID: t2, child.ID: t1, other.ID: {}} {
+		if got := get(t, st, id).RevokedAt; !got.Equal(want) {
+			t.Errorf("%s: RevokedAt = %v, want %v", id, got, want)
+		}
+	}
+
+	// A child stored after the cascade: the revoked parent still ends it.
+	s.insert(t, st, s.record(4, "o", root.ID))
+	report("RevokeReport(root) with a late child", root.ID, t2, true)
+
+	ended, err := st.RevokeReport(ctx, "nope", t2)
+	wantErr(t, "RevokeReport(unknown)", err, token.ErrNotFound)
+	if ended {
+		t.Error("RevokeReport(unknown) = true")
+	}
+
+	const n = 16
+	var wg sync.WaitGroup
+	var wins atomic.Int32
+	for range n {
+		wg.Go(func() {
+			ok, err := st.RevokeReport(ctx, other.ID, t2)
+			if err != nil {
+				t.Errorf("concurrent RevokeReport: %v", err)
+			}
+			if ok {
+				wins.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if got := wins.Load(); got != 1 {
+		t.Errorf("%d concurrent RevokeReport calls ended the token, want exactly 1", got)
 	}
 }
 

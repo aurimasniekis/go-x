@@ -176,6 +176,45 @@ token: store does not support transactions
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/token#example-Manager.IssueTx)
 
+## Manager.Issue (expiresAt)
+
+IssueInput.ExpiresAt sets the expiry itself instead of a lifetime, such as the date a user picked. It is held to the same bounds as a TTL.
+
+```go
+ctx := context.Background()
+m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()),
+    // A fixed clock keeps the example's output stable.
+    token.WithClock(func() time.Time { return time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC) }))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+_, rec, err := m.Issue(ctx, token.IssueInput[Scope]{
+    OwnerID:   "user-1",
+    ExpiresAt: time.Date(2030, 6, 30, 0, 0, 0, 0, time.UTC),
+})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+fmt.Println(rec.ExpiresAt.Format(time.DateOnly))
+
+_, _, err = m.Issue(ctx, token.IssueInput[Scope]{
+    OwnerID:   "user-1",
+    ExpiresAt: time.Date(2029, 1, 1, 0, 0, 0, 0, time.UTC), // in the past
+})
+fmt.Println(errors.Is(err, token.ErrInvalidTTL))
+```
+
+Output:
+
+```text
+2030-06-30
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/token#example-Manager.Issue-expiresAt)
+
 ## Manager.Revoke
 
 A child token is issued under a parent: it inherits the owner and source restrictions, cannot outlive the parent, and is revoked with it.
@@ -217,6 +256,41 @@ token: invalid token
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/token#example-Manager.Revoke)
+
+## Manager.RevokeReport
+
+RevokeReport tells whether the call ended anything, for example to answer "already revoked" or to notify only once.
+
+```go
+ctx := context.Background()
+m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+_, rec, err := m.Issue(ctx, token.IssueInput[Scope]{OwnerID: "user-1"})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+for range 2 {
+    ended, err := m.RevokeReport(ctx, rec.ID)
+    if err != nil {
+        fmt.Println("error:", err)
+        return
+    }
+    fmt.Println(ended)
+}
+```
+
+Output:
+
+```text
+true
+false
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/token#example-Manager.RevokeReport)
 
 ## Manager.SetExpiry
 

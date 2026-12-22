@@ -27,9 +27,11 @@ var (
 	// in canonical form, or is broader than allowed. Returned by
 	// [ParseCIDRs] and [Manager.Issue].
 	ErrInvalidCIDR = errors.New("token: invalid CIDR")
-	// ErrInvalidTTL means a requested lifetime is negative, outside the
-	// manager's bounds, or "never expires" when that is not allowed, or
-	// would outlive an active child. Returned by [Manager.Issue] and
+	// ErrInvalidTTL means a requested lifetime or expiry is negative or in
+	// the past, outside the manager's bounds, "never expires" when that is
+	// not allowed, a combination of [IssueInput.TTL],
+	// [IssueInput.NeverExpires] and [IssueInput.ExpiresAt], or would
+	// outlive an active child. Returned by [Manager.Issue] and
 	// [Manager.SetExpiry].
 	ErrInvalidTTL = errors.New("token: invalid lifetime")
 	// ErrInvalidName means a token name is too long or not valid UTF-8.
@@ -45,7 +47,8 @@ var (
 	ErrInvalidParent = errors.New("token: invalid parent")
 	// ErrNotFound means no record has the requested ID or digest. Stores
 	// return it from [Store.Get], [Store.ByDigest], [Store.Touch] and
-	// [Store.Revoke]; [Manager.Get] and [Manager.Revoke] pass it on.
+	// [Store.Revoke]; [Manager.Get], [Manager.Revoke] and
+	// [Manager.RevokeReport] pass it on.
 	ErrNotFound = errors.New("token: not found")
 	// ErrDuplicate means [Store.Insert] was given a record whose ID or
 	// digest is already stored.
@@ -61,6 +64,10 @@ var (
 	// (or their Tx variants) was called but the store does not implement
 	// [Updater] (or [TxUpdater] for the Tx variants). Nothing was written.
 	ErrUpdateUnsupported = errors.New("token: store does not support updates")
+	// ErrRevokeReportUnsupported means [Manager.RevokeReport] or
+	// [Manager.RevokeReportTx] was called but the store does not implement
+	// [RevokeReporter] (or [TxRevokeReporter]). Nothing was revoked.
+	ErrRevokeReportUnsupported = errors.New("token: store does not support revoke reports")
 	// ErrPublicIDUnsupported means the store does not implement
 	// [PublicIDStore]. Returned by [NewManager] for a format from
 	// [NewPublicIDFormat], and by [Manager.FindByPublicID].
