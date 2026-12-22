@@ -158,7 +158,14 @@ func oauthSpecs(t Tables) []tableSpec {
 // for a nil db or an invalid table name, and otherwise the database's error,
 // wrapped.
 func InstallOAuth(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
-	return install(ctx, db, "install oauth", oauthSpecs, opts)
+	if db == nil {
+		return fmt.Errorf("sqlstore: install oauth: nil database: %w", ErrInvalidOption)
+	}
+	t, err := resolveTables(opts)
+	if err != nil {
+		return fmt.Errorf("sqlstore: install oauth: %w", err)
+	}
+	return install(ctx, db, "install oauth", oauthSpecs(t))
 }
 
 // VerifyOAuth checks that the tables of [OAuth] exist in db with the columns

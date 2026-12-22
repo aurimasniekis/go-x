@@ -77,7 +77,20 @@ func DefaultTables() Tables {
 // counterparts and the store constructors.
 type Option func(*config)
 
-type config struct{ tables Tables }
+type config struct {
+	tables Tables
+	stores StoreSet
+}
+
+func applyOptions(opts []Option) config {
+	c := config{tables: DefaultTables()}
+	for _, o := range opts {
+		if o != nil {
+			o(&c)
+		}
+	}
+	return c
+}
 
 // WithTables sets the table names; empty fields keep the defaults. Every
 // call that touches the tables (the constructors, [Install], [Verify]) must
@@ -109,13 +122,7 @@ var identRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 // resolveTables applies opts to the defaults and validates the result. The
 // error wraps [ErrInvalidOption].
 func resolveTables(opts []Option) (Tables, error) {
-	c := config{tables: DefaultTables()}
-	for _, o := range opts {
-		if o != nil {
-			o(&c)
-		}
-	}
-	t := c.tables
+	t := applyOptions(opts).tables
 	seen := map[string]string{}
 	for _, f := range []struct{ field, name string }{
 		{"Sessions", t.Sessions},

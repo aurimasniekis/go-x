@@ -11,7 +11,7 @@ import (
 
 // PurgeOptions says what [Purge] deletes. The zero value deletes revoked and
 // expired sessions, expired sign-in flows and decayed backoff states, and
-// keeps API tokens.
+// keeps API tokens. With Stores it works on the selected stores only.
 type PurgeOptions struct {
 	// SessionIdle, when positive, also deletes sessions not seen for this
 	// long. Set it to the manager's idle timeout (session.WithIdleTimeout).
@@ -27,6 +27,11 @@ type PurgeOptions struct {
 	// Tables names the tables to purge; zero fields mean the defaults (see
 	// [WithTables]).
 	Tables Tables
+	// Stores selects the stores to purge, as [WithStores] does for
+	// [Install]: `Stores: sqlstore.NewStoreSet(sqlstore.StoreOIDCStates)`.
+	// The zero value means all of them. The tables of the others are not
+	// touched and need not exist, and their counts stay zero.
+	Stores StoreSet
 }
 
 // PurgeReport counts what [Purge] deleted.
@@ -43,7 +48,9 @@ type PurgeReport struct {
 // periodic job, for example every few minutes; it is safe to run
 // concurrently with the stores and in several processes. Each table is
 // purged in its own transaction, so a long backlog never holds the writer
-// for the whole run.
+// for the whole run. It returns an error wrapping [ErrInvalidOption] for a
+// nil db, an invalid table name or an invalid PurgeOptions.Stores, before
+// deleting anything.
 func Purge(ctx context.Context, db *sqlitedb.DB, now time.Time, opts PurgeOptions) (PurgeReport, error) {
 	var rep PurgeReport
 	if db == nil {
@@ -52,21 +59,31 @@ func Purge(ctx context.Context, db *sqlitedb.DB, now time.Time, opts PurgeOption
 	if _, err := resolveTables([]Option{WithTables(opts.Tables)}); err != nil {
 		return rep, fmt.Errorf("sqlstore: purge: %w", err)
 	}
+	if err := opts.Stores.check(); err != nil {
+		return rep, fmt.Errorf("sqlstore: purge: %w", err)
+	}
 	var idleBefore time.Time // the zero time never matches a session that was seen
 	if opts.SessionIdle > 0 {
 		idleBefore = now.Add(-opts.SessionIdle)
 	}
 	var err error
-	if rep.Sessions, err = Sessions(db, WithTables(opts.Tables)).Purge(ctx, now, idleBefore); err != nil {
-		return rep, err
+	if opts.Stores.has(StoreSessions) {
+		if rep.Sessions, err = Sessions(db, WithTables(opts.Tables)).Purge(ctx, now, idleBefore); err != nil {
+			return rep, err
+		}
 	}
-	if opts.TokenGrace > 0 {
+	if opts.TokenGrace > 0 && opts.Stores.has(StoreAPITokens) {
 		if rep.Tokens, err = Tokens[struct{}](db, WithTables(opts.Tables)).Purge(ctx, now.Add(-opts.TokenGrace)); err != nil {
 			return rep, err
 		}
 	}
-	if rep.States, err = OIDCStates(db, WithTables(opts.Tables)).Purge(ctx, now); err != nil {
-		return rep, err
+	if opts.Stores.has(StoreOIDCStates) {
+		if rep.States, err = OIDCStates(db, WithTables(opts.Tables)).Purge(ctx, now); err != nil {
+			return rep, err
+		}
+	}
+	if !opts.Stores.has(StoreLoginThrottle) {
+		return rep, nil
 	}
 	decay := opts.BackoffDecay
 	if decay <= 0 {
