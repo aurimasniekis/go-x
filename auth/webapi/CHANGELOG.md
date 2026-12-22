@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.3.1...auth/webapi/v0.3.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **auth/webapi:** end unlinked SSO sessions after a provider rename or removal ([#509](https://github.com/aurimasniekis/go-x/issues/509)) ([b07a5ac](https://github.com/aurimasniekis/go-x/commit/b07a5ac5931cf6622877a77b6b67f145bfad389c))
+
 ## [0.3.1](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.3.0...auth/webapi/v0.3.1) (2026-12-21)
 
 
