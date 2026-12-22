@@ -145,6 +145,18 @@ methods return `ErrUpdateUnsupported`. For the Tx methods also implement
 `token.TxUpdater` (`UpdateTx` with a `Querier`). `tokentest.Run` and
 `tokentest.RunTx` check both and skip them when the store lacks them.
 
+## Revoke reports (optional)
+
+`Manager.RevokeReport` needs `token.RevokeReporter`:
+`RevokeReport(ctx, id, at) (bool, error)` does what `Revoke` does and returns
+whether it set `RevokedAt` on any record. Take the answer from the update's
+affected row count, never from an earlier read, so that concurrent calls
+cannot both get true. An unknown ID still returns `ErrNotFound`. In SQL,
+`Revoke` can then call it and drop the bool. For `RevokeReportTx` also
+implement `token.TxRevokeReporter`. A store without these keeps working: the
+two methods return `ErrRevokeReportUnsupported`. `tokentest.Run` and
+`tokentest.RunTx` check both and skip them when the store lacks them.
+
 ## Transactions
 
 To let `Manager.IssueTx`, `RevokeTx`, `IssuePurposeTx` and `FindPurposeTx` run

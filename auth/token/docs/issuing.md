@@ -105,6 +105,20 @@ A token that never expires is a standing credential. Allow it only where
 the grant is narrow (one resource, read-only) or something else rotates
 it, and set `IssueInput.NeverExpires` with a zero TTL.
 
+To set the expiry itself, such as a date the user picked, use
+`IssueInput.ExpiresAt` instead of `TTL`:
+
+```go
+raw, rec, err := m.Issue(ctx, token.IssueInput[Scope]{
+    OwnerID:   user.ID,
+    ExpiresAt: form.ExpiresAt,
+})
+```
+
+Counted from the manager's time it must lie within the TTL bounds, so a past
+time is refused. Combining it with `TTL` or `NeverExpires` is refused too.
+All of these return `ErrInvalidTTL`.
+
 ### Source restrictions
 
 `IssueInput.CIDRs` limits the addresses a token works from. Parse user
@@ -130,8 +144,8 @@ child:
 - belongs to the parent's owner (an `OwnerID` that differs is refused);
 - cannot expire after the parent, and cannot be "never expires" under a
   parent that expires. With a zero `TTL` the default lifetime is cut back
-  to the parent's expiry instead of refused; an explicit `TTL` that would
-  outlive the parent is refused. The clamped lifetime can be shorter than
+  to the parent's expiry instead of refused; an explicit `TTL` or
+  `ExpiresAt` that would outlive the parent is refused. The clamped lifetime can be shorter than
   the minimum TTL bound. Expiries are compared at whole seconds, so a child
   may outlive its parent by less than one second;
 - is checked again after it is stored: if the parent was revoked in the
@@ -209,6 +223,20 @@ if rec.OwnerID != user.ID {
 }
 err = m.Revoke(ctx, id) // also revokes its children
 ```
+
+`Revoke` returns nil for a token that was revoked before. When that matters,
+for example to notify the owner once, use `RevokeReport`:
+
+```go
+ended, err := m.RevokeReport(ctx, id)
+```
+
+`ended` is true when this call revoked the token or one of its descendants,
+and false when all of them were revoked already. An expired token that was
+never revoked counts as ended. The store decides this in the write itself, so
+it needs the optional `token.RevokeReporter`; without it the method revokes
+nothing and returns `ErrRevokeReportUnsupported`. `RevokeReportTx` needs
+`token.TxStore` and `token.TxRevokeReporter`.
 
 ### Rename and change the expiry
 

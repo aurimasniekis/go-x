@@ -33,11 +33,19 @@ type IssueInput[S any] struct {
 	// parent's CIDRs for a child.
 	CIDRs []netip.Prefix
 	// TTL is the token's lifetime, within the manager's bounds. Zero
-	// means the default (see [WithDefaultTTL]).
+	// means the default (see [WithDefaultTTL]) unless ExpiresAt is set.
 	TTL time.Duration
 	// NeverExpires issues a token without expiry. It needs
-	// [WithNeverExpires] and a zero TTL.
+	// [WithNeverExpires], a zero TTL and a zero ExpiresAt.
 	NeverExpires bool
+	// ExpiresAt is when the token stops working, as an alternative to TTL;
+	// setting both, or ExpiresAt with NeverExpires, is refused. Counted
+	// from the manager's time at the call it must lie within the TTL bounds
+	// (see [WithTTLBounds]), so a time in the past is refused, and so is
+	// one the caller computed as its own "now" plus the minimum TTL, which
+	// is slightly too soon by then. A child's ExpiresAt past its parent's
+	// is refused, not cut back. Zero means unset.
+	ExpiresAt time.Time
 	// Purpose labels what the token is for, at most [MaxPurposeLen] bytes
 	// of UTF-8. It is optional for [Manager.Issue] and required for
 	// [Manager.IssuePurpose].
@@ -305,7 +313,7 @@ func (m *Manager[S]) issue(ctx context.Context, o storeOps[S], in IssueInput[S],
 	if err != nil {
 		return "", Record[S]{}, err
 	}
-	expires, err := m.expiry(now, in.TTL, in.NeverExpires)
+	expires, err := m.expiry(now, in.TTL, in.NeverExpires, in.ExpiresAt.Round(0))
 	if err != nil {
 		return "", Record[S]{}, err
 	}
@@ -314,7 +322,8 @@ func (m *Manager[S]) issue(ctx context.Context, o storeOps[S], in IssueInput[S],
 		CIDRs: cidrs, CreatedAt: now, ExpiresAt: expires,
 	}
 	if in.ParentID != "" {
-		if err := m.underParent(ctx, o, now, &rec, in.TTL == 0 && !in.NeverExpires); err != nil {
+		defaultTTL := in.TTL == 0 && !in.NeverExpires && in.ExpiresAt.IsZero()
+		if err := m.underParent(ctx, o, now, &rec, defaultTTL); err != nil {
 			return "", Record[S]{}, err
 		}
 	}
@@ -376,8 +385,19 @@ func (m *Manager[S]) checkCIDRs(in []netip.Prefix) ([]netip.Prefix, error) {
 	return normalizePrefixes(out), nil
 }
 
-// expiry returns the expiry time of a token issued now.
-func (m *Manager[S]) expiry(now time.Time, ttl time.Duration, never bool) (time.Time, error) {
+// expiry returns the expiry time of a token issued now. A non-zero at is
+// the requested expiry itself, held to the same bounds as a TTL.
+func (m *Manager[S]) expiry(now time.Time, ttl time.Duration, never bool, at time.Time) (time.Time, error) {
+	if !at.IsZero() {
+		if ttl != 0 || never {
+			return time.Time{}, fmt.Errorf("%w: ExpiresAt cannot be combined with a TTL or never expires", ErrInvalidTTL)
+		}
+		// Not ttl = at.Sub(now): a zero difference would mean the default.
+		if d := at.Sub(now); d < m.minTTL || d > m.maxTTL {
+			return time.Time{}, fmt.Errorf("%w: %s outside %s to %s", ErrInvalidTTL, d, m.minTTL, m.maxTTL)
+		}
+		return at, nil
+	}
 	switch {
 	case never && !m.never:
 		return time.Time{}, fmt.Errorf("%w: tokens that never expire are not allowed", ErrInvalidTTL)
@@ -621,9 +641,10 @@ func (m *Manager[S]) List(ctx context.Context, f Filter) ([]Record[S], error) {
 }
 
 // Revoke revokes the token with this ID and all of its descendants.
-// Revoking a revoked token again is not an error. It returns an error
-// wrapping [ErrNotFound] for an unknown ID, or a wrapped store error.
-// The manager does not check who asks: do that first, with [Manager.Get].
+// Revoking a revoked token again is not an error; use
+// [Manager.RevokeReport] to learn whether a call ended anything. It returns
+// an error wrapping [ErrNotFound] for an unknown ID, or a wrapped store
+// error. The manager does not check who asks: do that first, with [Manager.Get].
 func (m *Manager[S]) Revoke(ctx context.Context, id string) error {
 	return m.revoke(ctx, m.plainOps(), id)
 }
@@ -648,6 +669,56 @@ func (m *Manager[S]) revoke(ctx context.Context, o storeOps[S], id string) error
 	}
 	m.emit(ctx, Event{Type: EventRevoked, At: now, TokenID: id})
 	return nil
+}
+
+// RevokeReport is [Manager.Revoke] that also reports whether the call ended
+// anything: true when it revoked the token or at least one of its
+// descendants, false when all of them were revoked already. An expired token
+// that was never revoked counts as ended by the call; compare
+// [Record.Expired] (from [Manager.Get]) if that matters. The store decides
+// atomically, so of concurrent calls for one token only one gets true,
+// unless a descendant is added between them.
+//
+// It returns [ErrRevokeReportUnsupported], revoking nothing, when the store
+// does not implement [RevokeReporter], and otherwise the errors of
+// [Manager.Revoke]. It emits [EventRevoked] like Revoke, whatever it
+// reports.
+func (m *Manager[S]) RevokeReport(ctx context.Context, id string) (bool, error) {
+	st, ok := m.store.(RevokeReporter[S])
+	if !ok {
+		return false, ErrRevokeReportUnsupported
+	}
+	return m.revokeReport(ctx, id, st.RevokeReport)
+}
+
+// RevokeReportTx is [Manager.RevokeReport] running in the caller's
+// transaction, like [Manager.RevokeTx]; what it reports holds only if the
+// transaction commits. It returns [ErrTxUnsupported] when the store does not
+// implement [TxStore] and [ErrRevokeReportUnsupported] when it does not
+// implement [TxRevokeReporter].
+func (m *Manager[S]) RevokeReportTx(ctx context.Context, q Querier, id string) (bool, error) {
+	if _, ok := m.store.(TxStore[S]); !ok {
+		return false, ErrTxUnsupported
+	}
+	st, ok := m.store.(TxRevokeReporter[S])
+	if !ok {
+		return false, ErrRevokeReportUnsupported
+	}
+	return m.revokeReport(ctx, id, func(ctx context.Context, id string, at time.Time) (bool, error) {
+		return st.RevokeReportTx(ctx, q, id, at)
+	})
+}
+
+func (m *Manager[S]) revokeReport(ctx context.Context, id string,
+	revoke func(context.Context, string, time.Time) (bool, error),
+) (bool, error) {
+	now := m.clock()
+	ended, err := revoke(ctx, id, now)
+	if err != nil {
+		return false, fmt.Errorf("token: revoke %q: %w", id, err)
+	}
+	m.emit(ctx, Event{Type: EventRevoked, At: now, TokenID: id})
+	return ended, nil
 }
 
 // Rename changes the name of the token with this ID. The name is checked
