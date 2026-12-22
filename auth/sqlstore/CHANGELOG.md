@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.5.0...auth/sqlstore/v0.6.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth/sqlstore:** the API token table gets a nullable public_id column with a unique index, and Install and Verify fail with sqlitedb.ErrSchemaMismatch on a table without it. Applications using the token store run this once before upgrading (with other table names, use yours and name the index <table>_public_id):
+
+### Features
+
+* **auth/sqlstore:** store token public IDs and support session reauth, ID lookup and retention ([#488](https://github.com/aurimasniekis/go-x/issues/488)) ([5d4fe22](https://github.com/aurimasniekis/go-x/commit/5d4fe22d3031793231dbef7941afc57139894f4b))
+
 ## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.4.0...auth/sqlstore/v0.5.0) (2026-12-22)
 
 

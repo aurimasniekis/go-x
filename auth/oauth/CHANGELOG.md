@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.3.0...auth/oauth/v0.4.0) (2026-12-22)
+
+
+### Features
+
+* **auth/oauth:** run changes in the caller's transaction ([#486](https://github.com/aurimasniekis/go-x/issues/486)) ([b3de884](https://github.com/aurimasniekis/go-x/commit/b3de884f69ca8450ef73a534ff4bf323ce468415))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.2.2...auth/oauth/v0.3.0) (2026-12-21)
 
 
