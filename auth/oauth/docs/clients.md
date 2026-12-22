@@ -80,12 +80,14 @@ then advertises `client_secret_basic` and `client_secret_post`.
 - They are never evicted and do not count towards the cap on unused clients.
 - `UpdateClient` replaces name, URI, redirect URIs, scopes and `NoRefresh`
   (all of them: pass the current value to keep one) and never touches secrets.
-  Narrowing scopes affects new consents only; to apply it at once, also call
+  Narrowing scopes does not end grants; to apply it to them, also call
   `RevokeGrants(ctx, oauth.GrantSelector{ClientID: id}, reason)`. A consent
-  already waiting gets no grant if its redirect URI was removed.
+  already waiting gets `ErrUnknownRequest` if its redirect URI or one of its
+  scopes was removed, and its grant takes the client's `NoRefresh` as it is
+  when the user decides.
 - `DeleteClient` revokes the client's grants (reason `client_deleted`), so
   its codes and tokens stop working, and a consent waiting at that moment gets
-  `ErrUnknownRequest`. With `WithTransactor` it is one transaction.
+  `ErrUnknownRequest`, from `Request` as well as `Decide`. With `WithTransactor` it is one transaction.
 - `UpdateClient` and `DeleteClient` return `ErrNotFound` for self-registered
   clients. `FindClient` and `FindClients` return both kinds, without secret
   digests.

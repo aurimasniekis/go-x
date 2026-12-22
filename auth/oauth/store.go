@@ -137,9 +137,15 @@ func (f ClientFilter) normalized() ClientFilter {
 // transaction, under the rules of [TxStore]. A store that does not implement
 // TxStore returns [ErrTxUnsupported] from them. On a database that runs
 // write transactions side by side (read committed, say), [TxStore.ClientTx]
-// should lock the row it reads against deletion (SELECT ... FOR SHARE), so
-// that [Server.DeleteClient] waits for a consent being decided and then
-// revokes its grant.
+// should lock the row it reads against deletion, so that
+// [Server.DeleteClient] waits for a consent being decided and then revokes its
+// grant: use SELECT ... FOR KEY SHARE on Postgres and FOR UPDATE elsewhere.
+// Do not use FOR SHARE: a decision then updates the row (MarkClientUsedTx), so
+// two concurrent ones deadlock. SQLite, with one writer at a time, needs
+// neither.
+//
+// On a store without [ClientSecretStore], the LastUsedAt of a public managed
+// client stays zero: the server never writes a whole managed client back.
 type ManagedClientStore interface {
 	// InsertClient inserts c. It never replaces a client: it returns an
 	// error wrapping [ErrClientExists] when c.ID is taken.

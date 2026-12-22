@@ -484,8 +484,9 @@ func (c change[S]) refresh(ctx context.Context, r *TokenRequest, res *TokenResul
 	return nil
 }
 
-// revokeTimeout bounds the revocation of a reused code or refresh token,
-// which does not end with the request's context.
+// revokeTimeout bounds the revocation of a reused code or refresh token, and
+// of the late grants of a deleted client, which do not end with the request's
+// context.
 const revokeTimeout = 5 * time.Second
 
 // errReuseAudit marks the error of the [WithAuditTx] hook on a reuse event.

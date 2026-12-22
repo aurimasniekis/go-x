@@ -147,9 +147,16 @@ func TestDecideClientReadFailure(t *testing.T) {
 			if loc, err := srv.Decide(ctx, handle, "user-1", true, grantPayload{}); !errors.Is(err, errStore) || loc != "" {
 				t.Fatalf("Decide = %q, %v", loc, err)
 			}
-			grants, err := srv.Grants(ctx, "user-1")
-			if err != nil || len(grants) != 0 {
+			st.method = ""
+			grants, err := srv.FindGrants(ctx, oauth.GrantFilter{})
+			if err != nil || len(grants) != n {
 				t.Fatalf("grants = %+v, %v", grants, err)
+			}
+			// The client is still there, so it is not recorded as deleted.
+			for _, g := range grants {
+				if g.RevokedAt.IsZero() || g.RevokeReason != "" {
+					t.Fatalf("grant = %+v", g)
+				}
 			}
 		})
 	}

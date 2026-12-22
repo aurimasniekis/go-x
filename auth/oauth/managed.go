@@ -164,10 +164,10 @@ func (c change[S]) createClient(ctx context.Context, in ManagedClient, confident
 // UpdateClient replaces the editable fields of a managed client with in and
 // returns the client. It never changes its secret, so it is safe while the
 // secret is rotated. Grants keep their scopes: narrowing a client's scopes
-// affects new consents only; to apply it at once, also call
-// [Server.RevokeGrants] with [GrantSelector.ClientID]. A consent already
-// waiting keeps the scopes it asked for, but gets no grant when its redirect
-// URI was removed.
+// does not end grants; to apply it to them, also call [Server.RevokeGrants]
+// with [GrantSelector.ClientID]. A consent already waiting gets no grant when
+// its redirect URI or one of its scopes was removed, and its grant takes the
+// client's NoRefresh as it is when the user decides.
 //
 // The method does not check who is asking: authorize the caller first.
 //
@@ -310,7 +310,14 @@ func (c change[S]) deleteClient(ctx context.Context, id string) error {
 	if err := c.changed(ctx, Event{Type: EventClientDeleted, ClientID: id}); err != nil {
 		return err
 	}
-	// And again for a consent decided meanwhile.
+	// And again for a consent decided meanwhile. Without a transaction the
+	// client is gone for good by now, so a caller that hangs up must not
+	// stop this.
+	if !c.inTx {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+		defer cancel()
+	}
 	if _, err := c.revokeGrants(ctx, sel, RevokedClientDeleted); err != nil {
 		if !c.inTx {
 			return fmt.Errorf("the client is deleted, but revoking its late grants failed: %w", err)

@@ -88,8 +88,14 @@ WHERE id = $6;
 
 `InsertClient`, `UpdateClient` and `DeleteClient` have `Tx` forms. If your
 database runs write transactions side by side (read committed, say), have
-`ClientTx` lock the row (`SELECT ... FOR SHARE`), so that `DeleteClient` waits
-for a consent being decided and then revokes its grant.
+`ClientTx` lock the row, so that `DeleteClient` waits for a consent being
+decided and then revokes its grant: `SELECT ... FOR KEY SHARE` on Postgres,
+`FOR UPDATE` elsewhere. Do not use `FOR SHARE`: the decision then updates the
+row (`MarkClientUsedTx`), so two concurrent ones deadlock. SQLite, with one
+writer at a time, is unaffected.
+
+On a store without `ClientSecretStore`, the `LastUsedAt` of a public managed
+client stays zero.
 
 ### Grant administration
 

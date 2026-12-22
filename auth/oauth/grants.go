@@ -28,8 +28,8 @@ const (
 	RevokedCodeReuse = "code_reuse"
 	// RevokedTokenReuse is set when a rotated refresh token is presented.
 	RevokedTokenReuse = "refresh_reuse"
-	// RevokedClientDeleted is for grants of a deleted client. The server has
-	// no method that deletes a client; use it when your application does.
+	// RevokedClientDeleted is set by [Server.DeleteClient]. Use it too when
+	// your application deletes a client itself.
 	RevokedClientDeleted = "client_deleted"
 )
 

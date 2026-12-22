@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -182,10 +183,16 @@ func (s *Server[S]) resourceMatches(resources []string) bool {
 }
 
 // Request returns the pending request for the consent page. It returns
-// [ErrUnknownRequest] when the handle is unknown, expired or already decided.
+// [ErrUnknownRequest] when the handle is unknown, expired or already decided,
+// and wrapped when a managed client was deleted, or lost the request's
+// redirect URI or one of its scopes, while the request waited, so that the
+// page does not open for it. Store errors are returned wrapped.
 func (s *Server[S]) Request(ctx context.Context, handle string) (*Request, error) {
 	pr, err := s.pending(ctx, s.st, handle, false)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := s.direct().stillManaged(ctx, pr); err != nil {
 		return nil, err
 	}
 	out := &Request{
@@ -270,8 +277,8 @@ func (s *Server[S]) Decide(ctx context.Context, handle, userID string, approve b
 // [ErrUnknownRequest] when the handle is unknown, expired or already decided,
 // an error for an empty user ID, [ErrScopeChoice] wrapped for an invalid
 // [Decision.Scopes], [ErrUnknownRequest] wrapped when a managed client was
-// deleted, or lost the request's redirect URI, while the request waited (no
-// grant is made), [ErrInvalidOption] wrapped for a negative GrantTTL other
+// deleted, or lost the request's redirect URI or one of its scopes, while the
+// request waited (no grant is made), [ErrInvalidOption] wrapped for a negative GrantTTL other
 // than [NoExpiry] or for NoExpiry without a [GrantStore], and store errors
 // wrapped. An invalid choice or TTL leaves the request pending. With
 // [WithTransactor] it runs in one transaction: on an error nothing is stored
@@ -339,7 +346,7 @@ func (c change[S]) decide(ctx context.Context, handle string, d Decision[S]) (De
 	if err != nil {
 		return none, err
 	}
-	if err := c.stillManaged(ctx, pr); err != nil {
+	if pr, err = c.stillManaged(ctx, pr); err != nil {
 		return none, err
 	}
 	if !d.Approve {
@@ -385,8 +392,13 @@ func (c change[S]) decide(ctx context.Context, handle string, d Decision[S]) (De
 	// Without a transaction, a client deleted since the check above may
 	// have had its grants revoked before this one was stored.
 	if !c.inTx {
-		if err := c.stillManaged(ctx, pr); err != nil {
-			if _, rerr := c.revokeOne(context.WithoutCancel(ctx), g.ID, RevokedClientDeleted); rerr != nil {
+		if _, err := c.stillManaged(ctx, pr); err != nil {
+			// Only a client that is really gone is recorded as deleted.
+			var reason string
+			if errors.Is(err, errClientGone) {
+				reason = RevokedClientDeleted
+			}
+			if _, rerr := c.revokeOne(context.WithoutCancel(ctx), g.ID, reason); rerr != nil {
 				return none, errors.Join(err, wrapOp("revoke grant", rerr))
 			}
 			return none, err
@@ -429,21 +441,38 @@ func (s *Server[S]) grantTTL(d time.Duration) (time.Duration, error) {
 	return d, nil
 }
 
+// errClientGone is what stillManaged returns for a deleted client.
+var errClientGone = fmt.Errorf("%w: the client was deleted", ErrUnknownRequest)
+
 // stillManaged checks that the managed client of a pending request still
-// exists and has the request's redirect URI, so that a client deleted or
-// changed during consent gets neither a grant nor a redirect.
-func (c change[S]) stillManaged(ctx context.Context, pr PendingRequest) error {
+// exists, has the request's redirect URI and may still ask for its scopes, so
+// that a client deleted or changed during consent gets neither a grant nor a
+// redirect. It returns pr with NoRefresh as the client has it now.
+func (c change[S]) stillManaged(ctx context.Context, pr PendingRequest) (PendingRequest, error) {
 	if pr.ClientSource != SourceManaged {
-		return nil
+		return pr, nil
 	}
 	cl, err := c.st.Client(ctx, pr.ClientID)
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return wrapOp("get client", err)
+	switch {
+	case errors.Is(err, ErrNotFound), err == nil && !cl.Managed:
+		return pr, errClientGone
+	case err != nil:
+		return pr, wrapOp("get client", err)
+	case !matchRedirectURI(cl.RedirectURIs, pr.RedirectURI, c.s.cfg.localhost), !allowsScopes(cl.Scopes, pr.Scopes):
+		return pr, fmt.Errorf("%w: the client was changed", ErrUnknownRequest)
 	}
-	if err != nil || !cl.Managed || !matchRedirectURI(cl.RedirectURIs, pr.RedirectURI, c.s.cfg.localhost) {
-		return fmt.Errorf("%w: the client was deleted or changed", ErrUnknownRequest)
+	pr.NoRefresh = cl.NoRefresh
+	return pr, nil
+}
+
+// allowsScopes reports whether a client limited to limit (empty: not limited)
+// may be granted requested. A limited client is never granted a request without
+// scopes, which an application might read as full access.
+func allowsScopes(limit, requested []string) bool {
+	if len(limit) == 0 {
+		return true
 	}
-	return nil
+	return len(requested) > 0 && !slices.ContainsFunc(requested, func(s string) bool { return !slices.Contains(limit, s) })
 }
 
 // markClientUsed stamps a stored client as used, so that the cap on unused

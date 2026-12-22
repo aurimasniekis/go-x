@@ -306,6 +306,7 @@ type deletingStore struct {
 	*oauth.MemoryStore[grantPayload]
 
 	onPutGrant func()
+	failRevoke bool
 }
 
 func (s *deletingStore) PutGrant(ctx context.Context, g oauth.Grant[grantPayload]) error {
@@ -313,6 +314,13 @@ func (s *deletingStore) PutGrant(ctx context.Context, g oauth.Grant[grantPayload
 		s.onPutGrant()
 	}
 	return s.MemoryStore.PutGrant(ctx, g)
+}
+
+func (s *deletingStore) RevokeGrants(ctx context.Context, sel oauth.GrantSelector, reason string, at time.Time) ([]oauth.GrantRef, error) {
+	if s.failRevoke {
+		return nil, errStore
+	}
+	return s.MemoryStore.RevokeGrants(ctx, sel, reason, at)
 }
 
 func TestDeleteClient(t *testing.T) {
@@ -373,9 +381,55 @@ func TestDeleteClient(t *testing.T) {
 	}
 }
 
-// A client deleted, or stripped of the redirect URI, while the decision is
-// being made leaves no usable grant.
-func TestDecideRacingDelete(t *testing.T) {
+// A client deleted, or changed, while the decision is being made leaves no
+// usable grant, and only a deleted one is recorded as such.
+func TestDecideRacingChange(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		change func(ctx context.Context, srv *oauth.Server[grantPayload], id string) error
+		reason string
+	}{
+		"deleted": {deleteClient, oauth.RevokedClientDeleted},
+		"redirect removed": {func(ctx context.Context, srv *oauth.Server[grantPayload], id string) error {
+			in := managedInput()
+			in.RedirectURIs = []string{"https://app.example/new"}
+			_, err := srv.UpdateClient(ctx, id, in)
+			return err
+		}, ""},
+		"scope removed": {func(ctx context.Context, srv *oauth.Server[grantPayload], id string) error {
+			in := managedInput()
+			in.Scopes = []string{"write"}
+			_, err := srv.UpdateClient(ctx, id, in)
+			return err
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := &deletingStore{MemoryStore: oauth.NewMemoryStore[grantPayload]()}
+			srv, _ := newManagedEnv(t, st)
+			c, _ := create(t, srv, managedInput(), false)
+			handle, oerr := srv.Authorize(ctx, testIP, authParams(c.ID, managedRedirect))
+			if oerr != nil {
+				t.Fatal(oerr)
+			}
+			st.onPutGrant = func() {
+				if err := tc.change(ctx, srv, c.ID); err != nil {
+					t.Error(err)
+				}
+			}
+			if loc, err := srv.Decide(ctx, handle, "user-1", true, grantPayload{}); !errors.Is(err, oauth.ErrUnknownRequest) || loc != "" {
+				t.Fatalf("Decide = %q, %v", loc, err)
+			}
+			grants, err := srv.FindGrants(ctx, oauth.GrantFilter{})
+			if err != nil || len(grants) != 1 || grants[0].RevokedAt.IsZero() || grants[0].RevokeReason != tc.reason {
+				t.Fatalf("grants = %+v, %v; want one revoked with reason %q", grants, err, tc.reason)
+			}
+		})
+	}
+}
+
+func TestDecideRevokeFailsAfterDelete(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := &deletingStore{MemoryStore: oauth.NewMemoryStore[grantPayload]()}
@@ -389,13 +443,106 @@ func TestDecideRacingDelete(t *testing.T) {
 		if err := srv.DeleteClient(ctx, c.ID); err != nil {
 			t.Error(err)
 		}
+		st.failRevoke = true
 	}
-	if _, err := srv.Decide(ctx, handle, "user-1", true, grantPayload{}); !errors.Is(err, oauth.ErrUnknownRequest) {
-		t.Fatalf("Decide = %v", err)
+	loc, err := srv.Decide(ctx, handle, "user-1", true, grantPayload{})
+	if !errors.Is(err, oauth.ErrUnknownRequest) || !errors.Is(err, errStore) || loc != "" {
+		t.Fatalf("Decide = %q, %v", loc, err)
 	}
-	grants, err := srv.FindGrants(ctx, oauth.GrantFilter{ActiveAt: time.Now()})
-	if err != nil || len(grants) != 0 {
-		t.Fatalf("active grants = %+v, %v", grants, err)
+}
+
+// The consent page and the decision follow the client as it is now.
+func TestConsentAfterClientChange(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		scope   string // requested
+		limit   []string
+		change  func(*oauth.ManagedClient)
+		remove  bool
+		refused bool
+	}{
+		"deleted":             {scope: "read", remove: true, refused: true},
+		"redirect removed":    {scope: "read", change: func(in *oauth.ManagedClient) { in.RedirectURIs = []string{"https://app.example/new"} }, refused: true},
+		"scope removed":       {scope: "read write", change: func(in *oauth.ManagedClient) { in.Scopes = []string{"read"} }, refused: true},
+		"other scope removed": {scope: "read", change: func(in *oauth.ManagedClient) { in.Scopes = []string{"read"} }},
+		"limit lifted":        {scope: "read", change: func(in *oauth.ManagedClient) { in.Scopes = nil }},
+		"limited without scopes": {
+			limit: []string{}, change: func(in *oauth.ManagedClient) { in.Scopes = []string{"read"} }, refused: true,
+		},
+		"refresh turned off": {scope: "read", change: func(in *oauth.ManagedClient) { in.NoRefresh = true }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			srv, _ := newManagedEnv(t, oauth.NewMemoryStore[grantPayload]())
+			in := managedInput()
+			if tc.limit != nil {
+				in.Scopes = tc.limit
+			}
+			c, _ := create(t, srv, in, false)
+			p := authParams(c.ID, managedRedirect)
+			p.Scope = tc.scope
+			handle, oerr := srv.Authorize(ctx, testIP, p)
+			if oerr != nil {
+				t.Fatal(oerr)
+			}
+			if tc.remove {
+				if err := srv.DeleteClient(ctx, c.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				tc.change(&in)
+				if _, err := srv.UpdateClient(ctx, c.ID, in); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var want error
+			if tc.refused {
+				want = oauth.ErrUnknownRequest
+			}
+			if _, err := srv.Request(ctx, handle); !errors.Is(err, want) {
+				t.Fatalf("Request = %v, want %v", err, want)
+			}
+			loc, err := srv.Decide(ctx, handle, "user-1", true, grantPayload{})
+			if !errors.Is(err, want) || (loc == "") != tc.refused {
+				t.Fatalf("Decide = %q, %v, want %v", loc, err, want)
+			}
+			if tc.refused {
+				return
+			}
+			res, oerr := srv.Token(ctx, testIP, tokenForm(c.ID, codeFrom(t, loc), managedRedirect), nil)
+			if oerr != nil {
+				t.Fatal(oerr)
+			}
+			if (res.RefreshToken == "") != in.NoRefresh {
+				t.Fatalf("refresh token of length %d with NoRefresh %t", len(res.RefreshToken), in.NoRefresh)
+			}
+		})
+	}
+}
+
+// hangUpStore cancels the caller's context once the client is deleted.
+type hangUpStore struct {
+	*oauth.MemoryStore[grantPayload]
+
+	cancel context.CancelFunc
+}
+
+func (s *hangUpStore) DeleteClient(ctx context.Context, id string) error {
+	err := s.MemoryStore.DeleteClient(ctx, id)
+	s.cancel()
+	return err
+}
+
+func TestDeleteClientCallerHangsUp(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	st := &hangUpStore{MemoryStore: oauth.NewMemoryStore[grantPayload](), cancel: cancel}
+	srv, _ := newManagedEnv(t, st)
+	c, _ := create(t, srv, managedInput(), false)
+	if err := srv.DeleteClient(ctx, c.ID); err != nil {
+		t.Fatalf("DeleteClient = %v, want the late grants revoked all the same", err)
 	}
 }
 
@@ -465,8 +612,57 @@ func TestManagedClientsTx(t *testing.T) {
 		}
 	}
 
+	// A failing audit hook rolls back a create and an update.
+	kept, _ := create(t, srv, managedInput(), false)
+	other := managedInput()
+	other.Name = "Other"
+	before = db.transactions()
+	db.set(func() { db.fail = "audit" })
+	if made, secret, err := srv.CreateClient(ctx, other, true); !errors.Is(err, errStore) || made.ID != "" || secret != "" {
+		t.Fatalf("CreateClient = %+v, %v", made, err)
+	}
+	if _, err := srv.UpdateClient(ctx, kept.ID, other); !errors.Is(err, errStore) {
+		t.Fatalf("UpdateClient = %v", err)
+	}
+	db.set(func() { db.fail = "" })
+	clients, err := srv.FindClients(ctx, oauth.ClientFilter{})
+	if err != nil || len(clients) != 1 || clients[0].Name != kept.Name {
+		t.Fatalf("clients after rolled back changes = %+v, %v", clients, err)
+	}
+	if n := db.transactions() - before; n != 2 {
+		t.Fatalf("%d transactions for two changes", n)
+	}
+
+	// So does a failure of the second revoke of a delete.
+	_, code = approve(t, srv, kept.ID, managedRedirect)
+	res, oerr = srv.Token(ctx, testIP, tokenForm(kept.ID, code, managedRedirect), nil)
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	var revokes int
+	db.set(func() {
+		db.call = func(method string) {
+			if method != "RevokeGrantTx" {
+				return
+			}
+			if revokes++; revokes == 2 {
+				db.set(func() { db.fail = method })
+			}
+		}
+	})
+	if err := srv.DeleteClient(ctx, kept.ID); !errors.Is(err, errStore) || revokes != 2 {
+		t.Fatalf("DeleteClient = %v after %d revokes", err, revokes)
+	}
+	db.set(func() { db.fail, db.call = "", nil })
+	if _, err := srv.FindClient(ctx, kept.ID); err != nil {
+		t.Fatalf("the client after a rolled back delete: %v", err)
+	}
+	if _, err := srv.Authenticate(ctx, res.AccessToken); err != nil {
+		t.Fatalf("a rolled back delete revoked the grant: %v", err)
+	}
+
 	// The caller's transaction.
-	err := db.run(ctx, "oauth.test", func(q oauth.TxQuerier) error {
+	err = db.run(ctx, "oauth.test", func(q oauth.TxQuerier) error {
 		made, secret, err := srv.CreateClientTx(ctx, q, managedInput(), true)
 		if err != nil {
 			return err
