@@ -1,0 +1,546 @@
+package sqlstore_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/aurimasniekis/go-x/auth/oauth"
+	"github.com/aurimasniekis/go-x/auth/oauth/oauthtest"
+	"github.com/aurimasniekis/go-x/auth/sqlstore"
+	"github.com/aurimasniekis/go-x/sqlitedb"
+	"github.com/aurimasniekis/go-x/sqlitedb/sqlitetest"
+)
+
+const (
+	oauthRedirect = "https://client.example/cb"
+	oauthVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+	oauthIP       = "192.0.2.1"
+)
+
+var oauthEpoch = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+
+// openOAuthDB returns a new database with the OAuth tables installed.
+func openOAuthDB(t *testing.T, opts ...sqlstore.Option) *sqlitedb.DB {
+	t.Helper()
+	// Creating a new file's tables is slow on a loaded machine and says
+	// nothing about the store's own transactions.
+	db := sqlitetest.Open(t, sqlitetest.Exempt("sqlstore.install_oauth"))
+	if err := sqlstore.InstallOAuth(t.Context(), db, opts...); err != nil {
+		t.Fatalf("InstallOAuth: %v", err)
+	}
+	return db
+}
+
+func oauthScope(i int) scope { return scope{Org: fmt.Sprint("org-", i), Roles: []string{"reader"}} }
+
+func TestOAuthStore(t *testing.T) {
+	t.Parallel()
+	custom := sqlstore.WithTables(sqlstore.Tables{
+		OAuthClients: "app_clients", OAuthRequests: "app_requests", OAuthCodes: "app_codes",
+		OAuthGrants: "app_grants", OAuthTokens: "app_tokens",
+	})
+	for name, opts := range map[string][]sqlstore.Option{"DefaultTables": nil, "CustomTables": {custom}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			oauthtest.Run(t, func(t *testing.T) oauth.Store[scope] {
+				t.Helper()
+				return sqlstore.OAuth[scope](openOAuthDB(t, opts...), opts...)
+			}, oauthScope)
+		})
+	}
+}
+
+func TestInstallOAuth(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := sqlitetest.Open(t)
+	if err := sqlstore.Install(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	// Install alone leaves the authorization server tables out.
+	if err := sqlstore.VerifyOAuth(ctx, db); !errors.Is(err, sqlitedb.ErrTableMissing) {
+		t.Errorf("VerifyOAuth after Install = %v, want ErrTableMissing", err)
+	}
+	for range 2 {
+		if err := sqlstore.InstallOAuth(ctx, db); err != nil {
+			t.Fatalf("InstallOAuth: %v", err)
+		}
+	}
+	if err := sqlstore.VerifyOAuth(ctx, db); err != nil {
+		t.Errorf("VerifyOAuth: %v", err)
+	}
+	if err := sqlstore.InstallOAuth(ctx, nil); !errors.Is(err, sqlstore.ErrInvalidOption) {
+		t.Errorf("InstallOAuth(nil) = %v", err)
+	}
+	if err := sqlstore.VerifyOAuth(ctx, nil); !errors.Is(err, sqlstore.ErrInvalidOption) {
+		t.Errorf("VerifyOAuth(nil) = %v", err)
+	}
+	bad := sqlstore.WithTables(sqlstore.Tables{OAuthTokens: "auth_oauth_codes"}) //nolint:gosec // table names, not credentials
+	if err := sqlstore.InstallOAuth(ctx, db, bad); !errors.Is(err, sqlstore.ErrInvalidOption) {
+		t.Errorf("InstallOAuth with duplicate names = %v", err)
+	}
+	if err := sqlstore.VerifyOAuth(ctx, db, bad); !errors.Is(err, sqlstore.ErrInvalidOption) {
+		t.Errorf("VerifyOAuth with duplicate names = %v", err)
+	}
+	if _, err := sqlstore.OAuthSchemaFor(bad); !errors.Is(err, sqlstore.ErrInvalidOption) {
+		t.Errorf("OAuthSchemaFor with duplicate names = %v", err)
+	}
+}
+
+func TestOAuthSchema(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := sqlitetest.Open(t)
+	if _, err := db.Write().ExecContext(ctx, sqlstore.OAuthSchema); err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlstore.VerifyOAuth(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if def, err := sqlstore.OAuthSchemaFor(); err != nil || def != sqlstore.OAuthSchema {
+		t.Errorf("OAuthSchemaFor() differs from OAuthSchema: %v", err)
+	}
+	got, err := sqlstore.OAuthSchemaFor(sqlstore.WithTables(sqlstore.Tables{
+		OAuthClients: "a1", OAuthRequests: "a2", OAuthCodes: "a3", OAuthGrants: "a4", OAuthTokens: "a5",
+	}))
+	if err != nil || strings.Contains(got, "auth_oauth") || !strings.Contains(got, "a4_user ON a4") {
+		t.Errorf("OAuthSchemaFor = %v\n%s", err, got)
+	}
+}
+
+func TestInstallOAuthRejectsOtherColumns(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := sqlitetest.Open(t)
+	if _, err := db.Write().ExecContext(ctx, `CREATE TABLE auth_oauth_tokens (token TEXT NOT NULL PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	err := sqlstore.InstallOAuth(ctx, db)
+	if !errors.Is(err, sqlitedb.ErrSchemaMismatch) || !strings.Contains(err.Error(), "auth_oauth_tokens") {
+		t.Fatalf("InstallOAuth = %v, want ErrSchemaMismatch naming the table", err)
+	}
+	var n int
+	if err := db.Read().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE name = 'auth_oauth_clients'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("auth_oauth_clients exists after a failed InstallOAuth: %d, %v", n, err)
+	}
+}
+
+// oauthServer is a server with dynamic confidential clients on st.
+func oauthServer(t *testing.T, st oauth.Store[scope]) *oauth.Server[scope] {
+	t.Helper()
+	srv, err := oauth.New[scope](st, oauth.WithIssuer("https://auth.example.com"), oauth.WithDCR(0),
+		oauth.WithConfidentialClients(), oauth.WithClock(func() time.Time { return oauthEpoch }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv
+}
+
+// authorization is a registered client with an approved, unexchanged code.
+type authorization struct {
+	reg          oauth.Registration
+	handle, code string
+}
+
+func (a authorization) exchange() url.Values {
+	return url.Values{
+		"grant_type": {"authorization_code"}, "code": {a.code},
+		"redirect_uri": {oauthRedirect}, "code_verifier": {oauthVerifier},
+	}
+}
+
+func (a authorization) clientAuth() *oauth.ClientAuth {
+	return &oauth.ClientAuth{ID: a.reg.ClientID, Secret: a.reg.ClientSecret}
+}
+
+func authorize(t *testing.T, srv *oauth.Server[scope]) authorization {
+	t.Helper()
+	ctx := t.Context()
+	reg, oerr := srv.Register(ctx, oauthIP, oauth.Registration{
+		RedirectURIs: []string{oauthRedirect}, TokenEndpointAuthMethod: "client_secret_basic",
+	})
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	sum := sha256.Sum256([]byte(oauthVerifier))
+	handle, oerr := srv.Authorize(ctx, oauthIP, oauth.AuthorizeParams{
+		ResponseType: "code", ClientID: reg.ClientID, RedirectURI: oauthRedirect,
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), CodeChallengeMethod: "S256",
+	})
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	loc, err := srv.Decide(ctx, handle, "alice", true, oauthScope(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return authorization{reg: *reg, handle: handle, code: u.Query().Get("code")}
+}
+
+// dump returns every value of every table of db as one string.
+func dump(t *testing.T, db *sqlitedb.DB, tables ...string) string {
+	t.Helper()
+	var sb strings.Builder
+	for _, table := range tables {
+		rows, err := db.Read().QueryContext(t.Context(), `SELECT * FROM `+table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, err := rows.Columns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			for _, v := range vals {
+				if b, ok := v.([]byte); ok {
+					v = string(b)
+				}
+				fmt.Fprintln(&sb, v)
+			}
+			n++
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			t.Errorf("%s is empty: the check does not cover it", table)
+		}
+	}
+	return sb.String()
+}
+
+// A whole flow leaves no handle, code, token or client secret in any table.
+func TestOAuthStoresNoSecrets(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openOAuthDB(t)
+	srv := oauthServer(t, sqlstore.OAuth[scope](db))
+	a := authorize(t, srv)
+	first, oerr := srv.Token(ctx, oauthIP, a.exchange(), a.clientAuth())
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	second, oerr := srv.Token(ctx, oauthIP, url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {first.RefreshToken},
+	}, a.clientAuth())
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	rotated, err := srv.RotateClientSecret(ctx, a.reg.ClientID, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One request is left pending so that its table has a row.
+	pending := authorize(t, srv)
+	sum := sha256.Sum256([]byte(oauthVerifier))
+	handle, oerr := srv.Authorize(ctx, oauthIP, oauth.AuthorizeParams{
+		ResponseType: "code", ClientID: pending.reg.ClientID, RedirectURI: oauthRedirect,
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), CodeChallengeMethod: "S256",
+	})
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+
+	all := dump(t, db, "auth_oauth_clients", "auth_oauth_requests", "auth_oauth_codes", "auth_oauth_grants", "auth_oauth_tokens")
+	for name, secret := range map[string]string{
+		"code": a.code, "pending code": pending.code, "handle": a.handle, "pending handle": handle,
+		"access token": first.AccessToken, "refresh token": first.RefreshToken,
+		"rotated access token": second.AccessToken, "rotated refresh token": second.RefreshToken,
+		"client secret": a.reg.ClientSecret, "rotated client secret": rotated,
+	} {
+		if secret == "" {
+			t.Fatalf("no %s", name)
+		}
+		if strings.Contains(all, secret) {
+			t.Errorf("the %s is stored in plain text", name)
+		}
+	}
+}
+
+// Code exchange and refresh rotation are single use when the calls race, the
+// same on the SQL store as on the MemoryStore.
+func TestOAuthSingleUseUnderConcurrency(t *testing.T) {
+	t.Parallel()
+	for name, newStore := range map[string]func(t *testing.T) oauth.Store[scope]{
+		"MemoryStore": func(*testing.T) oauth.Store[scope] { return oauth.NewMemoryStore[scope]() },
+		"OAuthStore": func(t *testing.T) oauth.Store[scope] {
+			t.Helper()
+			return sqlstore.OAuth[scope](openOAuthDB(t))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			srv := oauthServer(t, newStore(t))
+			race := func(form url.Values, auth *oauth.ClientAuth) (won []oauth.TokenResponse) {
+				var (
+					mu sync.Mutex
+					wg sync.WaitGroup
+				)
+				for range 8 {
+					wg.Go(func() {
+						res, oerr := srv.Token(ctx, oauthIP, form, auth)
+						if oerr != nil {
+							if oerr.Code != oauth.CodeInvalidGrant {
+								t.Errorf("Token: %v", oerr)
+							}
+							return
+						}
+						mu.Lock()
+						defer mu.Unlock()
+						won = append(won, *res)
+					})
+				}
+				wg.Wait()
+				return won
+			}
+
+			a := authorize(t, srv)
+			if won := race(a.exchange(), a.clientAuth()); len(won) != 1 {
+				t.Fatalf("%d concurrent code exchanges succeeded, want 1", len(won))
+			}
+			b := authorize(t, srv)
+			first, oerr := srv.Token(ctx, oauthIP, b.exchange(), b.clientAuth())
+			if oerr != nil {
+				t.Fatal(oerr)
+			}
+			refresh := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {first.RefreshToken}}
+			won := race(refresh, b.clientAuth())
+			if len(won) != 1 {
+				t.Fatalf("%d concurrent refreshes succeeded, want 1", len(won))
+			}
+			// Reuse revoked the grant, the winner's new tokens included.
+			if _, err := srv.Authenticate(ctx, won[0].AccessToken); err == nil {
+				t.Error("the access token still verifies after refresh token reuse")
+			}
+		})
+	}
+}
+
+// Stores on separate handles of one database file behave like separate
+// processes: each operation still has exactly one winner.
+func TestOAuthAtomicAcrossDatabases(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "oauth.db")
+	var stores []*sqlstore.OAuthStore[scope]
+	for range 4 {
+		db, err := sqlitedb.Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		if err := sqlstore.InstallOAuth(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		stores = append(stores, sqlstore.OAuth[scope](db))
+	}
+	for i := range 10 {
+		digest, id := []byte{byte(i)}, fmt.Sprint("tok-", i)
+		later := oauthEpoch.Add(time.Hour)
+		if err := errors.Join(
+			stores[0].PutRequest(ctx, digest, oauth.PendingRequest{ExpiresAt: later}),
+			stores[0].PutCode(ctx, digest, oauth.CodeRecord{ExpiresAt: later}),
+			stores[0].PutToken(ctx, digest, oauth.TokenRecord{ID: id, ExpiresAt: later}),
+		); err != nil {
+			t.Fatal(err)
+		}
+		var requests, codes, tokens atomic.Int32
+		var wg sync.WaitGroup
+		for _, st := range stores {
+			wg.Go(func() {
+				if _, err := st.TakeRequest(ctx, digest); err == nil {
+					requests.Add(1)
+				} else if !errors.Is(err, oauth.ErrNotFound) {
+					t.Errorf("TakeRequest: %v", err)
+				}
+				if c, err := st.TakeCode(ctx, digest, oauthEpoch); err != nil {
+					t.Errorf("TakeCode: %v", err)
+				} else if c.UsedAt.IsZero() {
+					codes.Add(1)
+				}
+				if first, err := st.MarkRefreshUsed(ctx, id, oauthEpoch); err != nil {
+					t.Errorf("MarkRefreshUsed: %v", err)
+				} else if first {
+					tokens.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if requests.Load() != 1 || codes.Load() != 1 || tokens.Load() != 1 {
+			t.Fatalf("round %d: winners: requests %d, codes %d, tokens %d; want 1 each",
+				i, requests.Load(), codes.Load(), tokens.Load())
+		}
+	}
+}
+
+func count(t *testing.T, db *sqlitedb.DB, table string) int {
+	t.Helper()
+	var n int
+	if err := db.Read().QueryRowContext(t.Context(), `SELECT count(*) FROM `+table).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Purge deletes what expired or was revoked before the cutoff, in more than
+// one batch when needed, and keeps the rest and every client.
+func TestOAuthPurge(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openOAuthDB(t)
+	st := sqlstore.OAuth[scope](db)
+	cutoff := oauthEpoch
+	old, fresh := cutoff.Add(-time.Millisecond), cutoff
+	const backlog = 2500
+	if _, err := db.Write().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO auth_oauth_tokens SELECT CAST(i AS BLOB), 'bulk-' || i, 'access', 'g', 0, 1, 0 FROM n`, backlog); err != nil {
+		t.Fatal(err)
+	}
+	for i, at := range []time.Time{old, fresh} {
+		d := []byte{'d', byte(i)}
+		if err := errors.Join(
+			st.PutClient(ctx, oauth.Client{ID: fmt.Sprint("c", i), CreatedAt: at}),
+			st.PutRequest(ctx, d, oauth.PendingRequest{ExpiresAt: at}),
+			st.PutCode(ctx, d, oauth.CodeRecord{ExpiresAt: at}),
+			st.PutToken(ctx, d, oauth.TokenRecord{ID: fmt.Sprint("t", i), ExpiresAt: at}),
+			st.PutGrant(ctx, oauth.Grant[scope]{ID: fmt.Sprint("expired", i), ExpiresAt: at}),
+			st.PutGrant(ctx, oauth.Grant[scope]{ID: fmt.Sprint("revoked", i), ExpiresAt: cutoff.Add(time.Hour), RevokedAt: at}),
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Purge(ctx, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	for table, want := range map[string]int{
+		"auth_oauth_clients": 2, "auth_oauth_requests": 1, "auth_oauth_codes": 1,
+		"auth_oauth_tokens": 1, "auth_oauth_grants": 2,
+	} {
+		if got := count(t, db, table); got != want {
+			t.Errorf("%s has %d rows after Purge, want %d", table, got, want)
+		}
+	}
+
+	// PurgeRequests touches pending requests only.
+	if err := st.PurgeRequests(ctx, cutoff.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if r, c := count(t, db, "auth_oauth_requests"), count(t, db, "auth_oauth_codes"); r != 0 || c != 1 {
+		t.Errorf("after PurgeRequests: %d requests, %d codes; want 0, 1", r, c)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := st.Purge(canceled, cutoff); err == nil {
+		t.Error("Purge with a canceled context succeeded")
+	}
+}
+
+func TestOAuthMaxRequests(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := sqlstore.OAuth[scope](openOAuthDB(t))
+	st.MaxRequests = 2
+	put := func(digest string, created time.Time) error {
+		return st.PutRequest(ctx, []byte(digest), oauth.PendingRequest{CreatedAt: created, ExpiresAt: created.Add(time.Minute)})
+	}
+	if err := errors.Join(put("a", oauthEpoch), put("b", oauthEpoch.Add(time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if err := put("c", oauthEpoch.Add(time.Minute)); !errors.Is(err, oauth.ErrStoreFull) {
+		t.Fatalf("over the bound = %v, want ErrStoreFull", err)
+	}
+	if err := put("b", oauthEpoch.Add(time.Minute)); err != nil {
+		t.Errorf("replacing a request of a full store: %v", err)
+	}
+	// "a" has expired by now and makes room.
+	if err := put("c", oauthEpoch.Add(2*time.Minute)); err != nil {
+		t.Fatalf("after a request expired: %v", err)
+	}
+	if _, err := st.Request(ctx, []byte("a")); !errors.Is(err, oauth.ErrNotFound) {
+		t.Errorf("expired request = %v, want ErrNotFound", err)
+	}
+}
+
+func TestOAuthEvictNegative(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openOAuthDB(t)
+	st := sqlstore.OAuth[scope](db)
+	if err := st.PutClient(ctx, oauth.Client{ID: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EvictOldestUnused(ctx, -1); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, db, "auth_oauth_clients"); n != 1 {
+		t.Errorf("EvictOldestUnused(-1) left %d clients, want 1", n)
+	}
+}
+
+// A payload that JSON cannot encode, and rows damaged outside the store, are
+// errors and not missing records.
+func TestOAuthBadData(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openOAuthDB(t)
+	bad := sqlstore.OAuth[func()](db)
+	if err := bad.PutGrant(ctx, oauth.Grant[func()]{ID: "g", Scope: func() {}}); err == nil {
+		t.Error("PutGrant stored a func payload")
+	}
+	st := sqlstore.OAuth[scope](db)
+	d := []byte("d")
+	if err := errors.Join(
+		st.PutClient(ctx, oauth.Client{ID: "c"}),
+		st.PutRequest(ctx, d, oauth.PendingRequest{}),
+		st.PutGrant(ctx, oauth.Grant[scope]{ID: "g", UserID: "u"}),
+		st.PutGrant(ctx, oauth.Grant[scope]{ID: "h", UserID: "v"}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`UPDATE auth_oauth_clients SET redirect_uris = '{'`, `UPDATE auth_oauth_requests SET scopes = '{'`,
+		`UPDATE auth_oauth_grants SET payload = '{' WHERE id = 'g'`, `UPDATE auth_oauth_grants SET scopes = '{' WHERE id = 'h'`,
+	} {
+		if _, err := db.Write().ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, clientErr := st.Client(ctx, "c")
+	_, requestErr := st.Request(ctx, d)
+	_, takeErr := st.TakeRequest(ctx, d)
+	_, grantErr := st.Grant(ctx, "g")
+	_, scopesErr := st.Grant(ctx, "h")
+	_, listErr := st.ListGrants(ctx, "u")
+	for name, err := range map[string]error{
+		"Client": clientErr, "Request": requestErr, "TakeRequest": takeErr, "Grant": grantErr,
+		"Grant scopes": scopesErr, "ListGrants": listErr,
+	} {
+		if err == nil || errors.Is(err, oauth.ErrNotFound) {
+			t.Errorf("%s = %v, want a decode error", name, err)
+		}
+	}
+}

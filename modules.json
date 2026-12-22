@@ -61,7 +61,7 @@
     {
       "name": "auth/sqlstore",
       "tier": "feature",
-      "description": "SQLite stores for auth/session, auth/token, auth/oidc flow state and ratelimit backoff: schema, Install and purge, through sqlitedb.",
+      "description": "SQLite stores for auth/session, auth/token, auth/oidc flow state, auth/oauth and ratelimit backoff: schema, Install and purge, through sqlitedb.",
       "allow": [
         "auth/oidc",
         "sqlitedb"

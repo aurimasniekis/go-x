@@ -1,3 +1,5 @@
+github.com/aurimasniekis/go-x/auth/oauth v0.3.0 h1:iAqh5kx9BVytTXO/veXjaF/qe5QK17z583Sjus6zdvg=
+github.com/aurimasniekis/go-x/auth/oauth v0.3.0/go.mod h1:P2tWegioRDBM5uwy6l7qVgJZXRMfW6ROuc+CkB6TLZw=
 github.com/aurimasniekis/go-x/auth/oidc v0.2.0 h1:SPlitzUuvp4JvaSkW17zJ+gL4oP+nMpat+Jb6i7PlmI=
 github.com/aurimasniekis/go-x/auth/oidc v0.2.0/go.mod h1:T2esn1RU7jCL6UD34HuxnvqXX43WKHqawFdtZTTxCj0=
 github.com/aurimasniekis/go-x/auth/session v0.4.0 h1:IpAcx6X2DaCsK0/a2cfMGLC0rWNft7+mg0cRvlGIXrM=

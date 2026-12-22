@@ -18,6 +18,18 @@ const (
 	DefaultOIDCStatesTable = "auth_oidc_states"
 	// DefaultLoginThrottleTable is the default table of [Backoff].
 	DefaultLoginThrottleTable = "auth_login_throttle"
+	// DefaultOAuthClientsTable is the default client table of [OAuth].
+	DefaultOAuthClientsTable = "auth_oauth_clients"
+	// DefaultOAuthRequestsTable is the default pending request table of
+	// [OAuth].
+	DefaultOAuthRequestsTable = "auth_oauth_requests"
+	// DefaultOAuthCodesTable is the default authorization code table of
+	// [OAuth].
+	DefaultOAuthCodesTable = "auth_oauth_codes"
+	// DefaultOAuthGrantsTable is the default grant table of [OAuth].
+	DefaultOAuthGrantsTable = "auth_oauth_grants"
+	// DefaultOAuthTokensTable is the default token table of [OAuth].
+	DefaultOAuthTokensTable = "auth_oauth_tokens" //nolint:gosec // a table name, not a credential
 )
 
 // Tables names the tables of the stores. An empty field means the default
@@ -34,6 +46,16 @@ type Tables struct {
 	OIDCStates string
 	// LoginThrottle is the table of [Backoff].
 	LoginThrottle string
+	// OAuthClients is the client table of [OAuth].
+	OAuthClients string
+	// OAuthRequests is the pending request table of [OAuth].
+	OAuthRequests string
+	// OAuthCodes is the authorization code table of [OAuth].
+	OAuthCodes string
+	// OAuthGrants is the grant table of [OAuth].
+	OAuthGrants string
+	// OAuthTokens is the token table of [OAuth].
+	OAuthTokens string
 }
 
 // DefaultTables returns the names used when none are set.
@@ -43,11 +65,16 @@ func DefaultTables() Tables {
 		APITokens:     DefaultAPITokensTable,
 		OIDCStates:    DefaultOIDCStatesTable,
 		LoginThrottle: DefaultLoginThrottleTable,
+		OAuthClients:  DefaultOAuthClientsTable,
+		OAuthRequests: DefaultOAuthRequestsTable,
+		OAuthCodes:    DefaultOAuthCodesTable,
+		OAuthGrants:   DefaultOAuthGrantsTable,
+		OAuthTokens:   DefaultOAuthTokensTable,
 	}
 }
 
-// Option configures [Install], [Verify], [SchemaFor] and the store
-// constructors.
+// Option configures [Install], [Verify], [SchemaFor], their OAuth
+// counterparts and the store constructors.
 type Option func(*config)
 
 type config struct{ tables Tables }
@@ -62,6 +89,11 @@ func WithTables(t Tables) Option {
 		c.tables.APITokens = firstNonEmpty(t.APITokens, c.tables.APITokens)
 		c.tables.OIDCStates = firstNonEmpty(t.OIDCStates, c.tables.OIDCStates)
 		c.tables.LoginThrottle = firstNonEmpty(t.LoginThrottle, c.tables.LoginThrottle)
+		c.tables.OAuthClients = firstNonEmpty(t.OAuthClients, c.tables.OAuthClients)
+		c.tables.OAuthRequests = firstNonEmpty(t.OAuthRequests, c.tables.OAuthRequests)
+		c.tables.OAuthCodes = firstNonEmpty(t.OAuthCodes, c.tables.OAuthCodes)
+		c.tables.OAuthGrants = firstNonEmpty(t.OAuthGrants, c.tables.OAuthGrants)
+		c.tables.OAuthTokens = firstNonEmpty(t.OAuthTokens, c.tables.OAuthTokens)
 	}
 }
 
@@ -86,7 +118,15 @@ func resolveTables(opts []Option) (Tables, error) {
 	t := c.tables
 	seen := map[string]string{}
 	for _, f := range []struct{ field, name string }{
-		{"Sessions", t.Sessions}, {"APITokens", t.APITokens}, {"OIDCStates", t.OIDCStates}, {"LoginThrottle", t.LoginThrottle},
+		{"Sessions", t.Sessions},
+		{"APITokens", t.APITokens},
+		{"OIDCStates", t.OIDCStates},
+		{"LoginThrottle", t.LoginThrottle},
+		{"OAuthClients", t.OAuthClients},
+		{"OAuthRequests", t.OAuthRequests},
+		{"OAuthCodes", t.OAuthCodes},
+		{"OAuthGrants", t.OAuthGrants},
+		{"OAuthTokens", t.OAuthTokens},
 	} {
 		if !identRE.MatchString(f.name) {
 			return t, fmt.Errorf("sqlstore: table name %s %q is not a plain identifier: %w", f.field, f.name, ErrInvalidOption)

@@ -100,6 +100,8 @@ const schemaLoginThrottle = `CREATE TABLE IF NOT EXISTS auth_login_throttle (
 //     keyed by the digest of the state parameter;
 //   - auth_login_throttle, for [Backoff]: one row per throttled key.
 //
+// The tables of the OAuth authorization server store are in [OAuthSchema].
+//
 // The tables are STRICT (SQLite 3.37 or newer) and the boolean columns have
 // CHECK constraints. Every time is an INTEGER of Unix milliseconds in UTC in
 // a column named *_at, and 0 means "not set" (never expires, never revoked,
@@ -126,6 +128,11 @@ func renameSchema(ddl string, t Tables) string {
 		DefaultAPITokensTable, t.APITokens,
 		DefaultOIDCStatesTable, t.OIDCStates,
 		DefaultLoginThrottleTable, t.LoginThrottle,
+		DefaultOAuthClientsTable, t.OAuthClients,
+		DefaultOAuthRequestsTable, t.OAuthRequests,
+		DefaultOAuthCodesTable, t.OAuthCodes,
+		DefaultOAuthGrantsTable, t.OAuthGrants,
+		DefaultOAuthTokensTable, t.OAuthTokens,
 	).Replace(ddl)
 }
 
@@ -183,15 +190,20 @@ func specs(t Tables) []tableSpec {
 // safe to call on every start. It returns [ErrInvalidOption] for a nil db or
 // an invalid table name, and otherwise the database's error, wrapped.
 func Install(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
+	return install(ctx, db, "install", specs, opts)
+}
+
+// install creates and checks the tables of specsOf in one transaction.
+func install(ctx context.Context, db *sqlitedb.DB, op string, specsOf func(Tables) []tableSpec, opts []Option) error {
 	if db == nil {
-		return fmt.Errorf("sqlstore: install: nil database: %w", ErrInvalidOption)
+		return fmt.Errorf("sqlstore: %s: nil database: %w", op, ErrInvalidOption)
 	}
 	t, err := resolveTables(opts)
 	if err != nil {
-		return fmt.Errorf("sqlstore: install: %w", err)
+		return fmt.Errorf("sqlstore: %s: %w", op, err)
 	}
-	err = db.Tx(ctx, "sqlstore.install", func(tx *sqlitedb.Tx) error {
-		for _, s := range specs(t) {
+	err = db.Tx(ctx, "sqlstore."+strings.ReplaceAll(op, " ", "_"), func(tx *sqlitedb.Tx) error {
+		for _, s := range specsOf(t) {
 			if err := sqlitedb.EnsureTable(ctx, tx, s.name, s.ddl, s.cols); err != nil {
 				return err
 			}
@@ -199,7 +211,7 @@ func Install(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("sqlstore: install schema: %w", err)
+		return fmt.Errorf("sqlstore: %s schema: %w", op, err)
 	}
 	return nil
 }
@@ -219,9 +231,13 @@ func Verify(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
 	if err != nil {
 		return fmt.Errorf("sqlstore: verify: %w", err)
 	}
-	for _, s := range specs(t) {
+	return verify(ctx, db, "verify", specs(t))
+}
+
+func verify(ctx context.Context, db *sqlitedb.DB, op string, tables []tableSpec) error {
+	for _, s := range tables {
 		if err := sqlitedb.VerifyTable(ctx, db.Read(), s.name, s.cols); err != nil {
-			return fmt.Errorf("sqlstore: verify: %w", err)
+			return fmt.Errorf("sqlstore: %s: %w", op, err)
 		}
 	}
 	return nil
