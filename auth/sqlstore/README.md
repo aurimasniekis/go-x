@@ -2,12 +2,12 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/auth/sqlstore.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlstore)
 
-SQLite stores for auth/session, auth/token, auth/oidc flow state and ratelimit backoff: schema, Install and purge, through sqlitedb.
+SQLite stores for auth/session, auth/token, auth/oidc flow state, auth/oauth and ratelimit backoff: schema, Install and purge, through sqlitedb.
 
 The auth modules ship in-memory stores only. A service that wants sessions,
-API tokens, sign-in flows and login throttling to survive restarts and be
-shared between processes needs the same four SQL stores every time; this
-module is that code, checked by each module's own conformance suite.
+API tokens, sign-in flows, login throttling or an authorization server to
+survive restarts and be shared between processes needs the same SQL stores
+every time; this module is that code, checked by each module's own conformance suite.
 
 | Constructor | Implements | Table |
 | ----------- | ---------- | ----- |
@@ -15,8 +15,9 @@ module is that code, checked by each module's own conformance suite.
 | `Tokens[S](db)` | `token.Store[S]`, `token.TxStore[S]`, `token.TxUpdater[S]` (rename and expiry; scope stored as JSON) | `auth_api_tokens` |
 | `OIDCStates(db)` | `oidc.StateStore` (single-use `Take`) | `auth_oidc_states` |
 | `Backoff(db)` | `ratelimit.BackoffStore`, `ratelimit.TxStore` (atomic `Update`) | `auth_login_throttle` |
+| `OAuth[S](db)` | `oauth.Store[S]`, `oauth.ClientSecretStore`, `oauth.RequestPurger` (grant payload stored as JSON) | `auth_oauth_*` (five, see [OAuth](#oauth-authorization-server)) |
 
-User accounts, recovery codes, identities and grants are not here: they are
+User accounts, recovery codes, identities and role grants are not here: they are
 shaped by the application (see [below](#application-tables)).
 
 ## Install
@@ -204,6 +205,41 @@ STRICT and the CHECK constraints, create the new tables from `Schema` under
 temporary names and `INSERT ... SELECT` the converted rows, or, for the
 short-lived session, flow and throttle tables, drop the old ones and let
 `Install` create them (everybody signs in again).
+
+## OAuth authorization server
+
+`OAuth[S](db)` keeps everything an [`auth/oauth`](../oauth) server records:
+dynamically registered clients (confidential ones too), pending authorization
+requests, codes, grants, and access and refresh tokens. Only digests of
+handles, codes, tokens and client secrets are stored.
+
+Its tables are installed separately, so a service without an authorization
+server does not get them:
+
+```go
+if err := sqlstore.InstallOAuth(ctx, db); err != nil { ... } // or sqlstore.OAuthSchema + sqlstore.VerifyOAuth
+store := sqlstore.OAuth[Access](db)
+srv, err := oauth.New[Access](store, oauth.WithIssuer("https://app.example.com"), oauth.WithDCR(0))
+```
+
+| Table | Rows |
+| ----- | ---- |
+| `auth_oauth_clients` | Registered clients |
+| `auth_oauth_requests` | Authorization requests waiting for a decision |
+| `auth_oauth_codes` | Authorization codes, kept after use so a replay is recognized |
+| `auth_oauth_grants` | What users approved; `payload` is your grant type as JSON |
+| `auth_oauth_tokens` | Access and refresh tokens |
+
+They follow the same rules as the other tables: `STRICT`, millisecond
+`*_at` columns, renamable (`Tables.OAuthClients` and so on, with
+`WithTables`; `OAuthSchemaFor` returns the SQL), and `InstallOAuth` fails
+with `sqlitedb.ErrSchemaMismatch` on a table with other columns.
+
+It behaves like `oauth.MemoryStore` and passes `oauthtest`. Code exchange
+and refresh token use stay single use across processes sharing the database.
+`MaxRequests` caps the pending requests (default 10000), since anyone can
+create them. Clean up with `oauth.Server.Purge` from a periodic job;
+`sqlstore.Purge` does not touch these tables.
 
 ## Sensitive columns
 

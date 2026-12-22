@@ -1,6 +1,6 @@
 // Package sqlstore keeps the state of the go-x auth modules in SQLite,
 // through [sqlitedb]: browser sessions, API tokens, OpenID Connect sign-in
-// flows and credential backoff.
+// flows, credential backoff and OAuth authorization server records.
 //
 // # Stores
 //
@@ -14,12 +14,15 @@
 //   - [OIDCStates] is an [oidc.StateStore] with single-use [OIDCStateStore.Take]
 //     (suite: oidctest);
 //   - [Backoff] is a [ratelimit.BackoffStore] and [ratelimit.TxStore] whose
-//     updates are atomic (suite: ratelimittest).
+//     updates are atomic (suite: ratelimittest);
+//   - [OAuth] is an [oauth.Store], [oauth.ClientSecretStore] and
+//     [oauth.RequestPurger] (suite: oauthtest). Only digests of codes, tokens
+//     and client secrets are stored.
 //
 // The Tx methods write through the caller's [sqlitedb.Tx] (or any value
 // with the three Querier methods), so a change commits or rolls back with
 // the rest of the transaction. User accounts, recovery codes, identities
-// and grants are not here: they are shaped by the application.
+// and role grants are not here: they are shaped by the application.
 //
 // # Schema
 //
@@ -31,6 +34,10 @@
 // [sqlitedb.ErrSchemaMismatch] when a table of that name exists with other
 // columns, instead of keeping it silently. Times are INTEGER Unix
 // milliseconds in columns named *_at, 0 meaning "not set".
+//
+// The five auth_oauth_* tables of [OAuth] are separate: [InstallOAuth],
+// [OAuthSchema], [OAuthSchemaFor] and [VerifyOAuth] do for them what
+// [Install], [Schema], [SchemaFor] and [Verify] do for the rest.
 //
 // # IDs
 //
@@ -53,7 +60,8 @@
 // Nothing in the stores deletes old rows by itself. Run [Purge] from a
 // periodic job, or call the stores' own purge methods
 // ([SessionStore.Purge], [TokenStore.Purge], [OIDCStateStore.Purge],
-// [BackoffStore.Prune]).
+// [BackoffStore.Prune]). The OAuth tables are purged by
+// [oauth.Server.Purge], not by [Purge].
 //
 // Purge deletes in batches of 1000 rows, each batch in its own write
 // transaction, so a large backlog never holds the writer for long.

@@ -29,7 +29,7 @@ import (
 // openDB returns a new database with the tables installed.
 func openDB(t *testing.T) *sqlitedb.DB {
 	t.Helper()
-	db := sqlitetest.Open(t)
+	db := sqlitetest.Open(t, sqlitetest.Exempt("sqlstore.install"))
 	if err := sqlstore.Install(t.Context(), db); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
@@ -157,6 +157,7 @@ func TestNilDatabasePanics(t *testing.T) {
 		"Tokens":     func() { sqlstore.Tokens[scope](nil) },
 		"OIDCStates": func() { sqlstore.OIDCStates(nil) },
 		"Backoff":    func() { sqlstore.Backoff(nil) },
+		"OAuth":      func() { sqlstore.OAuth[scope](nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
