@@ -137,6 +137,42 @@ func TestHandlerRefusals(t *testing.T) {
 	}
 }
 
+func TestHandlerCrossOriginProtection(t *testing.T) {
+	t.Parallel()
+	srv := mcp.NewServer(&mcp.Implementation{Name: "x"}, nil)
+	authenticate := func(r *http.Request) bool { return r.Header.Get("Authorization") == token }
+	ping := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	tests := []struct {
+		name     string
+		disabled bool
+		header   map[string]string
+		status   int
+	}{
+		{name: "default cross-site", header: map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://assistant.example.net"}, status: http.StatusForbidden},
+		{name: "default foreign origin", header: map[string]string{"Origin": "https://assistant.example.net"}, status: http.StatusForbidden},
+		{name: "disabled cross-site", disabled: true, header: map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://assistant.example.net"}, status: http.StatusOK},
+		{name: "disabled foreign origin", disabled: true, header: map[string]string{"Origin": "https://assistant.example.net"}, status: http.StatusOK},
+		{name: "disabled still authenticates", disabled: true, header: map[string]string{"Sec-Fetch-Site": "cross-site", "Authorization": "Bearer wrong"}, status: http.StatusUnauthorized},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := mcpserver.NewHandler(srv, mcpserver.HandlerOptions{
+				Authenticate:                 authenticate,
+				DisableCrossOriginProtection: tt.disabled,
+			})
+			w := post(h, ping, func(r *http.Request) {
+				for k, v := range tt.header {
+					r.Header.Set(k, v)
+				}
+			})
+			if w.Code != tt.status {
+				t.Errorf("status = %d, want %d: %s", w.Code, tt.status, w.Body)
+			}
+		})
+	}
+}
+
 func TestHandlerChallengeQuoting(t *testing.T) {
 	t.Parallel()
 	h := mcpserver.NewHandler(mcp.NewServer(&mcp.Implementation{Name: "x"}, nil), mcpserver.HandlerOptions{
