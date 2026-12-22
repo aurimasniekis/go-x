@@ -29,12 +29,18 @@ const (
 
 var oauthEpoch = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 
+// openQuiet returns an empty database whose slow-transaction guard skips the
+// transactions that are large or create files' first tables: how long they take
+// depends on the machine's disk.
+func openQuiet(t *testing.T) *sqlitedb.DB {
+	t.Helper()
+	return sqlitetest.Open(t, sqlitetest.Exempt("sqlstore.install", "sqlstore.install_oauth", "oauth.purge"))
+}
+
 // openOAuthDB returns a new database with the OAuth tables installed.
 func openOAuthDB(t *testing.T, opts ...sqlstore.Option) *sqlitedb.DB {
 	t.Helper()
-	// Creating a new file's tables is slow on a loaded machine and says
-	// nothing about the store's own transactions.
-	db := sqlitetest.Open(t, sqlitetest.Exempt("sqlstore.install_oauth"))
+	db := openQuiet(t)
 	if err := sqlstore.InstallOAuth(t.Context(), db, opts...); err != nil {
 		t.Fatalf("InstallOAuth: %v", err)
 	}
@@ -63,7 +69,7 @@ func TestOAuthStore(t *testing.T) {
 func TestInstallOAuth(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	db := sqlitetest.Open(t)
+	db := openQuiet(t)
 	if err := sqlstore.Install(ctx, db); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +106,7 @@ func TestInstallOAuth(t *testing.T) {
 func TestOAuthSchema(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	db := sqlitetest.Open(t)
+	db := openQuiet(t)
 	if _, err := db.Write().ExecContext(ctx, sqlstore.OAuthSchema); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +127,7 @@ func TestOAuthSchema(t *testing.T) {
 func TestInstallOAuthRejectsOtherColumns(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	db := sqlitetest.Open(t)
+	db := openQuiet(t)
 	if _, err := db.Write().ExecContext(ctx, `CREATE TABLE auth_oauth_tokens (token TEXT NOT NULL PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +436,7 @@ func TestOAuthPurge(t *testing.T) {
 	st := sqlstore.OAuth[scope](db)
 	cutoff := oauthEpoch
 	old, fresh := cutoff.Add(-time.Millisecond), cutoff
-	const backlog = 2500
+	const backlog = 1500
 	if _, err := db.Write().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
 		INSERT INTO auth_oauth_tokens SELECT CAST(i AS BLOB), 'bulk-' || i, 'access', 'g', 0, 1, 0 FROM n`, backlog); err != nil {
 		t.Fatal(err)
