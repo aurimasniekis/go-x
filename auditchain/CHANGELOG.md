@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.4.0...auditchain/v0.5.0) (2026-12-22)
+
+
+### Features
+
+* **auditchain:** add WithUseNumber and fix doubled results after a busy retry ([#494](https://github.com/aurimasniekis/go-x/issues/494)) ([107f271](https://github.com/aurimasniekis/go-x/commit/107f271d430f605977a4c2b93da0105b77f302a1))
+
+
+### Bug Fixes
+
+* **auditchain:** build Verify, Query and List results afresh on each ([107f271](https://github.com/aurimasniekis/go-x/commit/107f271d430f605977a4c2b93da0105b77f302a1))
+
 ## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.3.0...auditchain/v0.4.0) (2026-12-22)
 
 
