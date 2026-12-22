@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.6.0...auth/token/v0.7.0) (2026-12-22)
+
+
+### Features
+
+* **auth/token:** add opt-in token format with a public identifier ([#482](https://github.com/aurimasniekis/go-x/issues/482)) ([861cff9](https://github.com/aurimasniekis/go-x/commit/861cff9e5b0c859c0d9f08e0a62d86ce6eb3810e))
+
 ## [0.6.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.5.0...auth/token/v0.6.0) (2026-12-21)
 
 

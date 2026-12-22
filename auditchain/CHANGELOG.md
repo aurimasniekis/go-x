@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.3.0...auditchain/v0.4.0) (2026-12-22)
+
+
+### Features
+
+* **auditchain:** filter by action prefix and channel ([#481](https://github.com/aurimasniekis/go-x/issues/481)) ([5f39e00](https://github.com/aurimasniekis/go-x/commit/5f39e00ed10454d70ebb8852c7032d01a6a99355))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.2.0...auditchain/v0.3.0) (2026-12-17)
 
 
