@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.4.0...auth/sqlstore/v0.5.0) (2026-12-22)
+
+
+### Features
+
+* **auth/sqlstore:** choose stores for Schema, Install and Verify ([#485](https://github.com/aurimasniekis/go-x/issues/485)) ([b777c94](https://github.com/aurimasniekis/go-x/commit/b777c949cb33460aaad2aae1067182f067263908))
+
 ## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.3.1...auth/sqlstore/v0.4.0) (2026-12-22)
 
 
