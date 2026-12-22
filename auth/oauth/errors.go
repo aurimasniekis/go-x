@@ -125,6 +125,15 @@ func internalError(op string, err error) *Error {
 	return &Error{Code: CodeServerError, Status: 500, Description: "internal error", cause: wrapOp(op, err)}
 }
 
+// asError turns a failure of a change into the protocol error to answer
+// with: the *Error it already is, or a server_error with err as its cause.
+func asError(err error) *Error {
+	if e, ok := errors.AsType[*Error](err); ok {
+		return e
+	}
+	return &Error{Code: CodeServerError, Status: 500, Description: "internal error", cause: err}
+}
+
 func rateLimited(after time.Duration) *Error {
 	e := newError(CodeTemporarilyUnavailable, 429, "too many requests")
 	e.RetryAfter = after

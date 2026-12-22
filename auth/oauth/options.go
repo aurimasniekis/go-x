@@ -141,6 +141,8 @@ type config struct {
 	limits        Limits
 	now           func() time.Time
 	audit         func(context.Context, Event)
+	auditTx       func(context.Context, TxQuerier, Event) error
+	transactor    TxFunc
 	prefix        string
 	hasher        token.Hasher
 	clientIP      func(*http.Request) string
@@ -268,8 +270,51 @@ func WithLimits(l Limits) Option { return func(c *config) { c.limits = l } }
 // WithClock sets the time source. Default: time.Now.
 func WithClock(now func() time.Time) Option { return func(c *config) { c.now = now } }
 
+// WithTransactor makes the server open the transaction itself: [Server.Decide],
+// [Server.DecideWith], [Server.Token], [Server.Revoke], [Server.RevokeGrant],
+// [Server.RotateClientSecret] and [Server.Register], and so also
+// [Server.Handler], each run their writes in one call of run. It needs a store
+// that implements [TxStore], or [New] fails. Without it those methods write
+// step by step, as separate store calls.
+//
+// With it, these methods must not be called inside another write
+// transaction (with one writer connection they would wait for themselves):
+// use the Tx methods there. Rate limits, client authentication and its
+// backoff stay outside the transaction, and malformed or unknown codes,
+// tokens and consent handles are refused without opening one.
+//
+// [WithAudit] then receives the events of a change after the commit.
+func WithTransactor(run TxFunc) Option { return func(c *config) { c.transactor = run } }
+
+// WithAuditTx sets a hook that writes the audit entry of a change in the
+// change's own transaction, through q; its error rolls the change back. It
+// receives the events of stored changes: client registered and evicted,
+// client secret rotated, approved, denied, token issued and refreshed, reuse
+// detected and revoked. Those are then not given to [WithAudit], which still
+// receives the events without a change (authorize, rejected).
+//
+// It runs in the Tx methods too, with the caller's q. It may run again for
+// the same event when the transaction is retried; only the committed entry
+// stays. It must write through q only and must not call the server.
+// It needs [WithTransactor], or [New] fails: otherwise the plain methods
+// would go unaudited.
+//
+// The one exception is [EventReuseDetected]: a failing hook does not roll back
+// the revocation that follows a reused code or refresh token. The revocation
+// commits without the entry and the request answers server_error (see
+// [Server.Token]), so log the hook's own errors. Anything the hook wrote
+// before failing commits too. On a database where a failed statement aborts
+// the transaction, a hook used with [Server.TokenTx] must isolate its
+// statements with a savepoint, or the caller's commit fails and the
+// revocation is lost.
+func WithAuditTx(hook func(ctx context.Context, q TxQuerier, e Event) error) Option {
+	return func(c *config) { c.auditTx = hook }
+}
+
 // WithAudit sets a hook called synchronously for each [Event]. It must not
-// block.
+// block. Events of a change made in a transaction are delivered after the
+// commit, and not at all when [WithAuditTx] takes them or the transaction
+// rolls back.
 func WithAudit(hook func(ctx context.Context, e Event)) Option {
 	return func(c *config) { c.audit = hook }
 }

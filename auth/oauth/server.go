@@ -128,6 +128,14 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 			return bad("confidential clients need a store that implements ClientSecretStore")
 		}
 	}
+	if cfg.transactor != nil {
+		if _, ok := st.(TxStore[S]); !ok {
+			return bad("WithTransactor needs a store that implements TxStore")
+		}
+	}
+	if cfg.auditTx != nil && cfg.transactor == nil {
+		return bad("WithAuditTx needs WithTransactor")
+	}
 	s.hasher = cfg.hasher
 	if s.hasher == nil {
 		s.hasher = token.NewSHA256("oauth")
@@ -308,19 +316,40 @@ func (s *Server[S]) Grants(ctx context.Context, userID string) ([]Grant[S], erro
 
 // RevokeGrant revokes a grant of the user, and with it all its tokens. It
 // returns an error wrapping [ErrNotFound] when the grant does not exist or
-// belongs to another user.
+// belongs to another user. With [WithTransactor] it runs in one transaction.
 func (s *Server[S]) RevokeGrant(ctx context.Context, userID, grantID string) error {
-	g, err := s.st.Grant(ctx, grantID)
+	return s.atomically(ctx, "oauth.revoke_grant", func(c change[S]) error {
+		return c.revokeGrant(ctx, userID, grantID)
+	})
+}
+
+// RevokeGrantTx is [Server.RevokeGrant] in the caller's transaction. It
+// returns [ErrTxUnsupported] when the store does not implement [TxStore], and
+// the errors of RevokeGrant; on an error roll the transaction back. The audit
+// event is written by [WithAuditTx] in the transaction, or given to
+// [WithAudit] after the commit.
+func (s *Server[S]) RevokeGrantTx(ctx context.Context, q TxQuerier, userID, grantID string) error {
+	c, err := s.within(q)
+	if err != nil {
+		return err
+	}
+	return c.revokeGrant(ctx, userID, grantID)
+}
+
+func (c change[S]) revokeGrant(ctx context.Context, userID, grantID string) error {
+	g, err := c.st.Grant(ctx, grantID)
 	if err != nil {
 		return fmt.Errorf("oauth: revoke grant: %w", err)
 	}
 	if userID == "" || g.UserID != userID {
 		return fmt.Errorf("oauth: revoke grant: %w", ErrNotFound)
 	}
-	if err := s.st.RevokeGrant(ctx, grantID, s.now()); err != nil {
+	if err := c.st.RevokeGrant(ctx, grantID, c.s.now()); err != nil {
 		return fmt.Errorf("oauth: revoke grant: %w", err)
 	}
-	s.emit(ctx, Event{Type: EventRevoked, ClientID: g.ClientID, UserID: userID, GrantID: g.ID, Reason: "user"})
+	if err := c.changed(ctx, Event{Type: EventRevoked, ClientID: g.ClientID, UserID: userID, GrantID: g.ID, Reason: "user"}); err != nil {
+		return fmt.Errorf("oauth: revoke grant: %w", err)
+	}
 	return nil
 }
 

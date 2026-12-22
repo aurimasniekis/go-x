@@ -79,6 +79,10 @@ if errors.Is(err, oauth.ErrInvalidToken) {
 - **Limits**: per-address token buckets (IPv6 per /64) and persistent
   exponential backoff for client secrets.
 - **Audit**: `WithAudit` receives events without secrets.
+- **Transactions**: with a store that implements `TxStore`,
+  `WithTransactor` runs each change in one transaction and `WithAuditTx`
+  writes the audit entry in it; `DecideTx`, `TokenTx`, `RevokeTx`,
+  `RevokeGrantTx` and `RotateClientSecretTx` write in yours.
 
 ## Guides
 
@@ -86,6 +90,7 @@ if errors.Is(err, oauth.ErrInvalidToken) {
 - [The consent page](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/docs/consent.md)
 - [Clients and redirect URIs](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/docs/clients.md)
 - [Implementing a store](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/docs/storage.md)
+- [Transactions and audit](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/docs/transactions.md)
 - [Threat model](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/docs/threat-model.md)
 
 ## Stability
@@ -98,6 +103,7 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/aut
 - [Setting up the server](setup.md)
 - [The consent page](consent.md)
 - [Clients and redirect URIs](clients.md)
+- [Transactions and audit](transactions.md)
 - [Implementing a store](storage.md)
 - [Threat model](threat-model.md)
 - [Examples](examples.md): every runnable example, with its output
