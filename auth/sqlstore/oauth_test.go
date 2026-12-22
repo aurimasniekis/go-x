@@ -35,7 +35,8 @@ var oauthEpoch = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 // depends on the machine's disk.
 func openQuiet(t *testing.T) *sqlitedb.DB {
 	t.Helper()
-	return sqlitetest.Open(t, sqlitetest.Exempt("sqlstore.install", "sqlstore.install_oauth", "oauth.purge"))
+	return sqlitetest.Open(t, sqlitetest.Exempt("sqlstore.install", "sqlstore.install_oauth", "oauth.purge",
+		"oauth.put_grant")) // the conformance suite stores over a thousand
 }
 
 // openOAuthDB returns a new database with the OAuth tables installed.
@@ -439,7 +440,7 @@ func TestOAuthPurge(t *testing.T) {
 	old, fresh := cutoff.Add(-time.Millisecond), cutoff
 	const backlog = 1500
 	if _, err := db.Write().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-		INSERT INTO auth_oauth_tokens SELECT CAST(i AS BLOB), 'bulk-' || i, 'access', 'g', 0, 1, 0 FROM n`, backlog); err != nil {
+		INSERT INTO auth_oauth_tokens SELECT CAST(i AS BLOB), 'bulk-' || i, 'access', 'g', 0, 1, 0, '' FROM n`, backlog); err != nil {
 		t.Fatal(err)
 	}
 	for i, at := range []time.Time{old, fresh} {
@@ -455,12 +456,16 @@ func TestOAuthPurge(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A grant without an end date has not expired.
+	if err := st.PutGrant(ctx, oauth.Grant[scope]{ID: "endless"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.Purge(ctx, cutoff); err != nil {
 		t.Fatal(err)
 	}
 	for table, want := range map[string]int{
 		"auth_oauth_clients": 2, "auth_oauth_requests": 1, "auth_oauth_codes": 1,
-		"auth_oauth_tokens": 1, "auth_oauth_grants": 2,
+		"auth_oauth_tokens": 1, "auth_oauth_grants": 3,
 	} {
 		if got := count(t, db, table); got != want {
 			t.Errorf("%s has %d rows after Purge, want %d", table, got, want)

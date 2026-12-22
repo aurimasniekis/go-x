@@ -17,9 +17,10 @@
 //     (suite: oidctest);
 //   - [Backoff] is a [ratelimit.BackoffStore] and [ratelimit.TxStore] whose
 //     updates are atomic (suite: ratelimittest);
-//   - [OAuth] is an [oauth.Store], [oauth.ClientSecretStore], [oauth.TxStore]
-//     and [oauth.RequestPurger] (suite: oauthtest). Only digests of codes,
-//     tokens and client secrets are stored.
+//   - [OAuth] is an [oauth.Store], [oauth.ClientSecretStore], [oauth.TxStore],
+//     [oauth.GrantStore], [oauth.ManagedClientStore] and
+//     [oauth.RequestPurger] (suite: oauthtest). Only digests of codes, tokens
+//     and client secrets are stored.
 //
 // The Tx methods write through the caller's [sqlitedb.Tx] (or any value
 // with the three Querier methods), so a change commits or rolls back with
@@ -46,7 +47,9 @@
 //
 // The five auth_oauth_* tables of [OAuth] are separate: [InstallOAuth],
 // [OAuthSchema], [OAuthSchemaFor] and [VerifyOAuth] do for them what
-// [Install], [Schema], [SchemaFor] and [Verify] do for the rest.
+// [Install], [Schema], [SchemaFor] and [Verify] do for the rest. OAuth tables
+// from v0.7 and earlier lack columns and are not changed by InstallOAuth,
+// which fails on them: stop, run the migration in the README, start.
 //
 // # IDs
 //

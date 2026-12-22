@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/auth/oauth"
@@ -20,9 +21,11 @@ const DefaultMaxRequests = 10000
 // OAuthStore keeps the records of an authorization server in the
 // auth_oauth_* tables (or the tables set with [WithTables]). It implements
 // [oauth.Store], [oauth.ClientSecretStore] (so confidential clients work),
-// [oauth.TxStore] (so oauth.WithTransactor and the server's Tx methods work)
-// and [oauth.RequestPurger], for any grant payload S that encoding/json can
-// round-trip; the payload is stored as JSON. Create it with [OAuth].
+// [oauth.TxStore] (so oauth.WithTransactor and the server's Tx methods work),
+// [oauth.GrantStore] (grant administration, grants without an end date,
+// narrowed refreshes and per-client scopes), [oauth.ManagedClientStore] (so
+// oauth.WithManagedClients works) and [oauth.RequestPurger], for any grant
+// payload S that encoding/json can round-trip; the payload is stored as JSON. Create it with [OAuth].
 //
 // Only digests of handles, codes, tokens and client secrets reach the store.
 // The IDs of clients, grants and tokens are made by the server and stored as
@@ -47,10 +50,12 @@ type OAuthStore[S any] struct {
 }
 
 var (
-	_ oauth.Store[struct{}]   = (*OAuthStore[struct{}])(nil)
-	_ oauth.ClientSecretStore = (*OAuthStore[struct{}])(nil)
-	_ oauth.TxStore[struct{}] = (*OAuthStore[struct{}])(nil)
-	_ oauth.RequestPurger     = (*OAuthStore[struct{}])(nil)
+	_ oauth.Store[struct{}]      = (*OAuthStore[struct{}])(nil)
+	_ oauth.ClientSecretStore    = (*OAuthStore[struct{}])(nil)
+	_ oauth.TxStore[struct{}]    = (*OAuthStore[struct{}])(nil)
+	_ oauth.GrantStore[struct{}] = (*OAuthStore[struct{}])(nil)
+	_ oauth.ManagedClientStore   = (*OAuthStore[struct{}])(nil)
+	_ oauth.RequestPurger        = (*OAuthStore[struct{}])(nil)
 )
 
 // OAuth returns the authorization server store over db for grant payload type
@@ -87,7 +92,7 @@ func notFound(err error) error {
 }
 
 const clientColumns = `id, name, uri, redirect_uris, no_refresh, auth_method, secret_digest, old_secret_digest,
-	old_secret_expires_at, created_at, last_used_at`
+	old_secret_expires_at, created_at, last_used_at, managed, scopes`
 
 // PutClient implements [oauth.Store]: it inserts or replaces the client.
 func (st *OAuthStore[S]) PutClient(ctx context.Context, c oauth.Client) error {
@@ -101,14 +106,32 @@ func (st *OAuthStore[S]) PutClientTx(ctx context.Context, q oauth.Querier, c oau
 }
 
 func (st *OAuthStore[S]) putClient(ctx context.Context, q querier, c oauth.Client) error {
+	return st.writeClient(ctx, q, "INSERT OR REPLACE", c)
+}
+
+// encodeScopes stores no scopes as "[]", the default of the column.
+func encodeScopes(scopes []string) (string, error) {
+	if len(scopes) == 0 {
+		return "[]", nil
+	}
+	return encodeJSON(scopes)
+}
+
+// writeClient writes every column of c with the given INSERT verb.
+func (st *OAuthStore[S]) writeClient(ctx context.Context, q querier, verb string, c oauth.Client) error {
 	uris, err := encodeJSON(c.RedirectURIs)
 	if err != nil {
 		return fmt.Errorf("encode redirect URIs: %w", err)
 	}
-	_, err = q.ExecContext(ctx, `INSERT OR REPLACE INTO `+st.t.OAuthClients+` (`+clientColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	scopes, err := encodeScopes(c.Scopes)
+	if err != nil {
+		return fmt.Errorf("encode scopes: %w", err)
+	}
+	_, err = q.ExecContext(ctx, verb+` INTO `+st.t.OAuthClients+` (`+clientColumns+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.Name, c.URI, uris, c.NoRefresh, c.AuthMethod, nullBytes(c.SecretDigest),
-		nullBytes(c.OldSecretDigest), millis(c.OldSecretExpiresAt), millis(c.CreatedAt), millis(c.LastUsedAt))
+		nullBytes(c.OldSecretDigest), millis(c.OldSecretExpiresAt), millis(c.CreatedAt), millis(c.LastUsedAt),
+		c.Managed, scopes)
 	return err
 }
 
@@ -135,19 +158,28 @@ func (st *OAuthStore[S]) ClientTx(ctx context.Context, q oauth.Querier, id strin
 }
 
 func (st *OAuthStore[S]) client(ctx context.Context, q querier, id string) (oauth.Client, error) {
+	return scanClient(q.QueryRowContext(ctx, `SELECT `+clientColumns+` FROM `+st.t.OAuthClients+` WHERE id = ?`, id))
+}
+
+func scanClient(row rowScanner) (oauth.Client, error) {
 	var (
 		c                             oauth.Client
-		uris                          string
+		uris, scopes                  string
 		oldExpires, created, lastUsed int64
 	)
-	err := q.QueryRowContext(ctx, `SELECT `+clientColumns+` FROM `+st.t.OAuthClients+` WHERE id = ?`, id).
-		Scan(&c.ID, &c.Name, &c.URI, &uris, &c.NoRefresh, &c.AuthMethod, &c.SecretDigest, &c.OldSecretDigest,
-			&oldExpires, &created, &lastUsed)
+	err := row.Scan(&c.ID, &c.Name, &c.URI, &uris, &c.NoRefresh, &c.AuthMethod, &c.SecretDigest, &c.OldSecretDigest,
+		&oldExpires, &created, &lastUsed, &c.Managed, &scopes)
 	if err != nil {
 		return oauth.Client{}, notFound(err)
 	}
 	if err := json.Unmarshal([]byte(uris), &c.RedirectURIs); err != nil {
 		return oauth.Client{}, fmt.Errorf("decode redirect URIs: %w", err)
+	}
+	if err := json.Unmarshal([]byte(scopes), &c.Scopes); err != nil {
+		return oauth.Client{}, fmt.Errorf("decode scopes: %w", err)
+	}
+	if len(c.Scopes) == 0 {
+		c.Scopes = nil
 	}
 	c.OldSecretExpiresAt, c.CreatedAt, c.LastUsedAt = fromMillis(oldExpires), fromMillis(created), fromMillis(lastUsed)
 	return c, nil
@@ -176,7 +208,7 @@ func (st *OAuthStore[S]) CountUnusedClientsTx(ctx context.Context, q oauth.Queri
 
 func (st *OAuthStore[S]) countUnusedClients(ctx context.Context, q querier) (int, error) {
 	var n int
-	err := q.QueryRowContext(ctx, `SELECT count(*) FROM `+st.t.OAuthClients+` WHERE last_used_at = 0`).Scan(&n)
+	err := q.QueryRowContext(ctx, `SELECT count(*) FROM `+st.t.OAuthClients+` WHERE last_used_at = 0 AND managed = 0`).Scan(&n)
 	return n, err //nolint:wrapcheck // wrapped by the caller
 }
 
@@ -193,7 +225,7 @@ func (st *OAuthStore[S]) EvictOldestUnusedTx(ctx context.Context, q oauth.Querie
 
 func (st *OAuthStore[S]) evictOldestUnused(ctx context.Context, q querier, n int) error {
 	_, err := q.ExecContext(ctx, `DELETE FROM `+st.t.OAuthClients+` WHERE id IN (SELECT id FROM `+st.t.OAuthClients+
-		` WHERE last_used_at = 0 ORDER BY created_at, id LIMIT ?)`, max(n, 0)) // a negative LIMIT means all
+		` WHERE last_used_at = 0 AND managed = 0 ORDER BY created_at, id LIMIT ?)`, max(n, 0)) // a negative LIMIT means all
 	return err
 }
 
@@ -234,6 +266,140 @@ func (st *OAuthStore[S]) MarkClientUsedTx(ctx context.Context, q oauth.Querier, 
 func (st *OAuthStore[S]) markClientUsed(ctx context.Context, q querier, id string, at time.Time) error {
 	res, err := q.ExecContext(ctx, `UPDATE `+st.t.OAuthClients+` SET last_used_at = ? WHERE id = ?`, millis(at), id)
 	return requireRow(res, err, oauth.ErrNotFound)
+}
+
+// InsertClient implements [oauth.ManagedClientStore]: it never replaces a
+// client. A taken ID returns an error wrapping [oauth.ErrClientExists].
+func (st *OAuthStore[S]) InsertClient(ctx context.Context, c oauth.Client) error {
+	return write(ctx, st.db, "oauth.insert_client", func(q querier) error { return st.insertClient(ctx, q, c) })
+}
+
+// InsertClientTx implements [oauth.ManagedClientStore]: it is
+// [OAuthStore.InsertClient] in the transaction q.
+func (st *OAuthStore[S]) InsertClientTx(ctx context.Context, q oauth.Querier, c oauth.Client) error {
+	return wrap("oauth.insert_client", st.insertClient(ctx, q, c))
+}
+
+func (st *OAuthStore[S]) insertClient(ctx context.Context, q querier, c oauth.Client) error {
+	err := st.writeClient(ctx, q, "INSERT", c)
+	if isDuplicate(err) {
+		return fmt.Errorf("%w: %w", oauth.ErrClientExists, err)
+	}
+	return err
+}
+
+// UpdateClient implements [oauth.ManagedClientStore]: one UPDATE of Name,
+// URI, RedirectURIs, Scopes and NoRefresh only. An unknown ID returns an
+// error wrapping [oauth.ErrNotFound].
+func (st *OAuthStore[S]) UpdateClient(ctx context.Context, c oauth.Client) error {
+	return write(ctx, st.db, "oauth.update_client", func(q querier) error { return st.updateClient(ctx, q, c) })
+}
+
+// UpdateClientTx implements [oauth.ManagedClientStore]: it is
+// [OAuthStore.UpdateClient] in the transaction q.
+func (st *OAuthStore[S]) UpdateClientTx(ctx context.Context, q oauth.Querier, c oauth.Client) error {
+	return wrap("oauth.update_client", st.updateClient(ctx, q, c))
+}
+
+func (st *OAuthStore[S]) updateClient(ctx context.Context, q querier, c oauth.Client) error {
+	uris, err := encodeJSON(c.RedirectURIs)
+	if err != nil {
+		return fmt.Errorf("encode redirect URIs: %w", err)
+	}
+	scopes, err := encodeScopes(c.Scopes)
+	if err != nil {
+		return fmt.Errorf("encode scopes: %w", err)
+	}
+	res, err := q.ExecContext(ctx, `UPDATE `+st.t.OAuthClients+
+		` SET name = ?, uri = ?, redirect_uris = ?, scopes = ?, no_refresh = ? WHERE id = ?`,
+		c.Name, c.URI, uris, scopes, c.NoRefresh, c.ID)
+	return requireRow(res, err, oauth.ErrNotFound)
+}
+
+// DeleteClient implements [oauth.ManagedClientStore]. It leaves the client's
+// grants alone. An unknown ID returns an error wrapping [oauth.ErrNotFound].
+func (st *OAuthStore[S]) DeleteClient(ctx context.Context, id string) error {
+	return write(ctx, st.db, "oauth.delete_client", func(q querier) error { return st.deleteClient(ctx, q, id) })
+}
+
+// DeleteClientTx implements [oauth.ManagedClientStore]: it is
+// [OAuthStore.DeleteClient] in the transaction q.
+func (st *OAuthStore[S]) DeleteClientTx(ctx context.Context, q oauth.Querier, id string) error {
+	return wrap("oauth.delete_client", st.deleteClient(ctx, q, id))
+}
+
+func (st *OAuthStore[S]) deleteClient(ctx context.Context, q querier, id string) error {
+	res, err := q.ExecContext(ctx, `DELETE FROM `+st.t.OAuthClients+` WHERE id = ?`, id)
+	return requireRow(res, err, oauth.ErrNotFound)
+}
+
+// FindClients implements [oauth.ManagedClientStore]: newest first, at most
+// f.Limit clients (100 when zero or negative, at most 1000).
+func (st *OAuthStore[S]) FindClients(ctx context.Context, f oauth.ClientFilter) ([]oauth.Client, error) {
+	var w conditions
+	if f.Managed != nil {
+		w.add(`managed = ?`, *f.Managed)
+	}
+	if !f.Before.IsZero() {
+		w.add(`(created_at, id) < (?, ?)`, millis(f.Before.At), f.Before.ID)
+	}
+	var out []oauth.Client
+	err := read(ctx, st.db, "oauth.find_clients", func(q querier) error {
+		var err error
+		out, err = queryAll(ctx, q, scanClient, `SELECT `+clientColumns+` FROM `+st.t.OAuthClients+w.where()+
+			` ORDER BY created_at DESC, id DESC LIMIT ?`, append(w.args, listLimit(f.Limit))...)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// listLimit applies the default and the maximum of the limit of a filter.
+func listLimit(n int) int {
+	if n <= 0 {
+		return 100
+	}
+	return min(n, 1000)
+}
+
+// conditions collects the ANDed conditions of a WHERE clause and their
+// arguments.
+type conditions struct {
+	list []string
+	args []any
+}
+
+func (c *conditions) add(condition string, args ...any) {
+	c.list = append(c.list, condition)
+	c.args = append(c.args, args...)
+}
+
+// where is the WHERE clause, or "" without conditions.
+func (c *conditions) where() string {
+	if len(c.list) == 0 {
+		return ""
+	}
+	return " WHERE " + strings.Join(c.list, " AND ")
+}
+
+// queryAll returns the rows of the query, each read with scan.
+func queryAll[T any](ctx context.Context, q querier, scan func(rowScanner) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []T
+	for rows.Next() {
+		v, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 const requestColumns = `client_id, client_name, client_uri, client_source, no_refresh, redirect_uri, state,
@@ -468,7 +634,7 @@ func (st *OAuthStore[S]) takeCode(ctx context.Context, q querier, digest []byte,
 }
 
 const grantColumns = `id, client_id, client_name, user_id, resource, scopes, no_refresh, payload, created_at,
-	expires_at, revoked_at`
+	expires_at, revoked_at, last_used_at, revoke_reason`
 
 // PutGrant implements [oauth.Store]: it inserts or replaces the grant. It
 // returns an error when the payload cannot be encoded as JSON.
@@ -492,20 +658,20 @@ func (st *OAuthStore[S]) putGrant(ctx context.Context, q querier, g oauth.Grant[
 		return fmt.Errorf("encode grant payload: %w", err)
 	}
 	_, err = q.ExecContext(ctx, `INSERT OR REPLACE INTO `+st.t.OAuthGrants+` (`+grantColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		g.ID, g.ClientID, g.ClientName, g.UserID, g.Resource, scopes, g.NoRefresh, payload,
-		millis(g.CreatedAt), millis(g.ExpiresAt), millis(g.RevokedAt))
+		millis(g.CreatedAt), millis(g.ExpiresAt), millis(g.RevokedAt), millis(g.LastUsedAt), g.RevokeReason)
 	return err
 }
 
 func scanGrant[S any](row rowScanner) (oauth.Grant[S], error) {
 	var (
-		g                         oauth.Grant[S]
-		scopes, payload           string
-		created, expires, revoked int64
+		g                                   oauth.Grant[S]
+		scopes, payload                     string
+		created, expires, revoked, lastUsed int64
 	)
 	err := row.Scan(&g.ID, &g.ClientID, &g.ClientName, &g.UserID, &g.Resource, &scopes, &g.NoRefresh, &payload,
-		&created, &expires, &revoked)
+		&created, &expires, &revoked, &lastUsed, &g.RevokeReason)
 	if err != nil {
 		return oauth.Grant[S]{}, notFound(err)
 	}
@@ -516,6 +682,7 @@ func scanGrant[S any](row rowScanner) (oauth.Grant[S], error) {
 		return oauth.Grant[S]{}, fmt.Errorf("decode grant payload: %w", err)
 	}
 	g.CreatedAt, g.ExpiresAt, g.RevokedAt = fromMillis(created), fromMillis(expires), fromMillis(revoked)
+	g.LastUsedAt = fromMillis(lastUsed)
 	return g, nil
 }
 
@@ -568,26 +735,109 @@ func (st *OAuthStore[S]) revokeGrant(ctx context.Context, q querier, id string, 
 func (st *OAuthStore[S]) ListGrants(ctx context.Context, userID string) ([]oauth.Grant[S], error) {
 	var out []oauth.Grant[S]
 	err := read(ctx, st.db, "oauth.list_grants", func(q querier) error {
-		out = nil
-		rows, err := q.QueryContext(ctx, `SELECT `+grantColumns+` FROM `+st.t.OAuthGrants+
+		var err error
+		out, err = queryAll(ctx, q, scanGrant[S], `SELECT `+grantColumns+` FROM `+st.t.OAuthGrants+
 			` WHERE user_id = ? AND revoked_at = 0 ORDER BY created_at DESC, id DESC`, userID)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			g, err := scanGrant[S](rows)
-			if err != nil {
-				return err
-			}
-			out = append(out, g)
-		}
-		return rows.Err()
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// FindGrants implements [oauth.GrantStore]: newest first, at most f.Limit
+// grants (100 when zero or negative, at most 1000).
+func (st *OAuthStore[S]) FindGrants(ctx context.Context, f oauth.GrantFilter) ([]oauth.Grant[S], error) {
+	var w conditions
+	if f.UserID != "" {
+		w.add(`user_id = ?`, f.UserID)
+	}
+	if f.ClientID != "" {
+		w.add(`client_id = ?`, f.ClientID)
+	}
+	if !f.ActiveAt.IsZero() {
+		w.add(`revoked_at = 0 AND (expires_at = 0 OR expires_at > ?)`, millis(f.ActiveAt))
+	}
+	if !f.Before.IsZero() {
+		w.add(`(created_at, id) < (?, ?)`, millis(f.Before.At), f.Before.ID)
+	}
+	var out []oauth.Grant[S]
+	err := read(ctx, st.db, "oauth.find_grants", func(q querier) error {
+		var err error
+		out, err = queryAll(ctx, q, scanGrant[S], `SELECT `+grantColumns+` FROM `+st.t.OAuthGrants+w.where()+
+			` ORDER BY created_at DESC, id DESC LIMIT ?`, append(w.args, listLimit(f.Limit))...)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RevokeGrants implements [oauth.GrantStore] as one UPDATE ... RETURNING, so
+// of concurrent calls exactly one is told it revoked a grant. An empty
+// selector returns an error wrapping [oauth.ErrInvalidOption].
+func (st *OAuthStore[S]) RevokeGrants(ctx context.Context, sel oauth.GrantSelector, reason string, at time.Time) ([]oauth.GrantRef, error) {
+	var refs []oauth.GrantRef
+	err := write(ctx, st.db, "oauth.revoke_grants", func(q querier) error {
+		var err error
+		refs, err = st.revokeGrants(ctx, q, sel, reason, at)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return refs, nil
+}
+
+// RevokeGrantsTx implements [oauth.GrantStore]: it is
+// [OAuthStore.RevokeGrants] in the transaction q.
+func (st *OAuthStore[S]) RevokeGrantsTx(ctx context.Context, q oauth.Querier, sel oauth.GrantSelector, reason string, at time.Time) ([]oauth.GrantRef, error) {
+	refs, err := st.revokeGrants(ctx, q, sel, reason, at)
+	return refs, wrap("oauth.revoke_grants", err)
+}
+
+func (st *OAuthStore[S]) revokeGrants(ctx context.Context, q querier, sel oauth.GrantSelector, reason string, at time.Time) ([]oauth.GrantRef, error) {
+	// Checked before anything is added: an empty selector must never mean
+	// every grant.
+	if sel == (oauth.GrantSelector{}) {
+		return nil, fmt.Errorf("%w: empty grant selector", oauth.ErrInvalidOption)
+	}
+	var w conditions
+	if sel.GrantID != "" {
+		w.add(`id = ?`, sel.GrantID)
+	}
+	if sel.UserID != "" {
+		w.add(`user_id = ?`, sel.UserID)
+	}
+	if sel.ClientID != "" {
+		w.add(`client_id = ?`, sel.ClientID)
+	}
+	w.add(`revoked_at = 0`)
+	scan := func(row rowScanner) (r oauth.GrantRef, err error) {
+		err = row.Scan(&r.ID, &r.UserID, &r.ClientID)
+		return r, err //nolint:wrapcheck // wrapped by the caller
+	}
+	return queryAll(ctx, q, scan, `UPDATE `+st.t.OAuthGrants+` SET revoked_at = ?, revoke_reason = ?`+w.where()+
+		` RETURNING id, user_id, client_id`, append([]any{millis(at), reason}, w.args...)...)
+}
+
+// TouchGrant implements [oauth.GrantStore]: it changes only LastUsedAt. An
+// unknown ID returns an error wrapping [oauth.ErrNotFound].
+func (st *OAuthStore[S]) TouchGrant(ctx context.Context, id string, at time.Time) error {
+	return write(ctx, st.db, "oauth.touch_grant", func(q querier) error { return st.touchGrant(ctx, q, id, at) })
+}
+
+// TouchGrantTx implements [oauth.GrantStore]: it is [OAuthStore.TouchGrant]
+// in the transaction q.
+func (st *OAuthStore[S]) TouchGrantTx(ctx context.Context, q oauth.Querier, id string, at time.Time) error {
+	return wrap("oauth.touch_grant", st.touchGrant(ctx, q, id, at))
+}
+
+func (st *OAuthStore[S]) touchGrant(ctx context.Context, q querier, id string, at time.Time) error {
+	res, err := q.ExecContext(ctx, `UPDATE `+st.t.OAuthGrants+` SET last_used_at = ? WHERE id = ?`, millis(at), id)
+	return requireRow(res, err, oauth.ErrNotFound)
 }
 
 // PutToken implements [oauth.Store].
@@ -603,8 +853,9 @@ func (st *OAuthStore[S]) PutTokenTx(ctx context.Context, q oauth.Querier, digest
 
 func (st *OAuthStore[S]) putToken(ctx context.Context, q querier, digest []byte, t oauth.TokenRecord) error {
 	_, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO `+st.t.OAuthTokens+
-		` (digest, id, kind, grant_id, created_at, expires_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		orEmpty(digest), t.ID, string(t.Kind), t.GrantID, millis(t.CreatedAt), millis(t.ExpiresAt), millis(t.UsedAt))
+		` (digest, id, kind, grant_id, created_at, expires_at, used_at, scope) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		orEmpty(digest), t.ID, string(t.Kind), t.GrantID, millis(t.CreatedAt), millis(t.ExpiresAt), millis(t.UsedAt),
+		t.Scope)
 	return err
 }
 
@@ -636,9 +887,9 @@ func (st *OAuthStore[S]) tokenByDigest(ctx context.Context, q querier, digest []
 		kind                   string
 		created, expires, used int64
 	)
-	err := q.QueryRowContext(ctx, `SELECT id, kind, grant_id, created_at, expires_at, used_at FROM `+
+	err := q.QueryRowContext(ctx, `SELECT id, kind, grant_id, created_at, expires_at, used_at, scope FROM `+
 		st.t.OAuthTokens+` WHERE digest = ?`, orEmpty(digest)).
-		Scan(&t.ID, &kind, &t.GrantID, &created, &expires, &used)
+		Scan(&t.ID, &kind, &t.GrantID, &created, &expires, &used, &t.Scope)
 	if err != nil {
 		return oauth.TokenRecord{}, notFound(err)
 	}
@@ -684,7 +935,8 @@ func (st *OAuthStore[S]) markRefreshUsed(ctx context.Context, q querier, id stri
 
 // Purge implements [oauth.Store]: it deletes pending requests, codes and
 // tokens that expired before the given time, and grants that expired or were
-// revoked before it. Registered clients are kept. Like [Purge] it deletes in
+// revoked before it; a grant with a zero ExpiresAt has no end and is kept
+// until it is revoked. Clients are kept. Like [Purge] it deletes in
 // batches, each in its own write transaction. Call [oauth.Server.Purge],
 // which chooses the times, from a periodic job.
 func (st *OAuthStore[S]) Purge(ctx context.Context, before time.Time) error {
@@ -696,7 +948,7 @@ func (st *OAuthStore[S]) Purge(ctx context.Context, before time.Time) error {
 		{st.t.OAuthRequests, `expires_at < ?`, []any{ms}},
 		{st.t.OAuthCodes, `expires_at < ?`, []any{ms}},
 		{st.t.OAuthTokens, `expires_at < ?`, []any{ms}},
-		{st.t.OAuthGrants, `expires_at < ? OR (revoked_at <> 0 AND revoked_at < ?)`, []any{ms, ms}},
+		{st.t.OAuthGrants, `(expires_at <> 0 AND expires_at < ?) OR (revoked_at <> 0 AND revoked_at < ?)`, []any{ms, ms}},
 	} {
 		if _, err := deleteBatched(ctx, st.db, "oauth.purge", p.table, p.where, p.args...); err != nil {
 			return err
