@@ -596,11 +596,12 @@ func TestOAuthStoreTx(t *testing.T) {
 				return sqlstore.OAuth[scope](db, opts...)
 			}, func(t *testing.T) oauth.Querier {
 				t.Helper()
-				db, ok := dbs.Load(t)
+				v, _ := dbs.Load(t)
+				db, ok := v.(*sqlitedb.DB)
 				if !ok {
 					t.Fatal("no database")
 				}
-				tx, err := db.(*sqlitedb.DB).Write().BeginTx(t.Context(), nil) //nolint:forcetypeassert // only databases are stored
+				tx, err := db.Write().BeginTx(t.Context(), nil)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -177,7 +177,7 @@ func (st *OAuthStore[S]) CountUnusedClientsTx(ctx context.Context, q oauth.Queri
 func (st *OAuthStore[S]) countUnusedClients(ctx context.Context, q querier) (int, error) {
 	var n int
 	err := q.QueryRowContext(ctx, `SELECT count(*) FROM `+st.t.OAuthClients+` WHERE last_used_at = 0`).Scan(&n)
-	return n, err
+	return n, err //nolint:wrapcheck // wrapped by the caller
 }
 
 // EvictOldestUnused implements [oauth.Store].

@@ -289,6 +289,28 @@ They follow the same rules as the other tables: `STRICT`, millisecond
 `WithTables`; `OAuthSchemaFor` returns the SQL), and `InstallOAuth` fails
 with `sqlitedb.ErrSchemaMismatch` on a table with other columns.
 
+The store implements `oauth.TxStore`, so a change can commit or roll back
+together with your own rows, such as an audit entry. Let the server open the
+transaction, which also covers its HTTP handler:
+
+```go
+srv, err := oauth.New[Access](store,
+    oauth.WithIssuer("https://app.example.com"), oauth.WithDCR(0),
+    oauth.WithTransactor(func(ctx context.Context, name string, fn func(oauth.TxQuerier) error) error {
+        return db.Tx(ctx, name, func(tx *sqlitedb.Tx) error { return fn(tx) })
+    }),
+    oauth.WithAuditTx(func(ctx context.Context, q oauth.TxQuerier, e oauth.Event) error {
+        _, err := q.ExecContext(ctx, `INSERT INTO audit_events (type, user_id) VALUES (?, ?)`, e.Type, e.UserID)
+        return err
+    }))
+```
+
+Or pass a `*sqlitedb.Tx` to the server's Tx methods (`DecideTx`, `TokenTx`,
+`RevokeTx`, `RevokeGrantTx`, `RotateClientSecretTx`); see
+[transactions](../oauth/docs/transactions.md). Client authentication and its
+backoff (`sqlstore.Backoff` on the same database works) stay outside the
+transaction.
+
 It behaves like `oauth.MemoryStore` and passes `oauthtest`. Code exchange
 and refresh token use stay single use across processes sharing the database.
 `MaxRequests` caps the pending requests (default 10000), since anyone can
