@@ -10,6 +10,7 @@
 /audit/ @aurimasniekis
 /auditchain/ @aurimasniekis
 /auth/oauth/ @aurimasniekis
+/auth/oauthclient/ @aurimasniekis
 /auth/oidc/ @aurimasniekis
 /auth/otp/ @aurimasniekis
 /auth/password/ @aurimasniekis

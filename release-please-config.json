@@ -79,6 +79,9 @@
     "auth/oauth": {
       "component": "auth/oauth"
     },
+    "auth/oauthclient": {
+      "component": "auth/oauthclient"
+    },
     "auth/oidc": {
       "component": "auth/oidc"
     },
