@@ -151,6 +151,16 @@ It keeps at most 8 MiB of an answer (`WithMaxResponseBytes`), and its
 errors never reach the model: the tool result says only that the request
 did not complete, and `WithLogger` logs the cause.
 
+## Panics
+
+`InProcess` runs the handler on a goroutine of the MCP SDK, where there is
+no `net/http` server to catch a panic. It recovers every panic of the
+handler or the request hook, `http.ErrAbortHandler` included (what a
+recover middleware raises once the response has started). The tool call
+ends with an `unavailable` error, any partial answer is dropped, and
+`WithLogger` logs the panic with its stack. A panic in a goroutine that
+your handler starts is not covered: recover it there.
+
 ## In-process Claude Code sessions
 
 `srv.MCP()` is an ordinary SDK server. Hand it to
