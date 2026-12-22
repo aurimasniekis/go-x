@@ -235,6 +235,9 @@
     "metrics": {
       "component": "metrics"
     },
+    "natsoutbox": {
+      "component": "natsoutbox"
+    },
     "netpolicy": {
       "component": "netpolicy"
     },

@@ -67,6 +67,7 @@ Import the ones you need and pin each independently.
 | [mcpclient](mcpclient/_index.md) | feature | Pooled MCP client gateway: sessions per owner and server with shared connects, idle close and concurrency limits, capped tool lists and results, namespaced tools, sanitized errors and SSRF-safe streamable HTTP. |
 | [mcpserver](mcpserver/_index.md) | feature | Serve an application's own HTTP API as MCP tools with the official Go SDK: tools from OpenAPI or a registry, in-process or remote dispatch, a hardened streamable HTTP handler and stdio. |
 | [metrics](metrics/_index.md) | feature | Prometheus metrics for HTTP services: a private registry with runtime, build and readiness metrics, HTTP middleware with bounded labels, store, job, backup and health metrics, and test helpers. |
+| [natsoutbox](natsoutbox/_index.md) | feature | NATS JetStream publisher for the outbox relay: subject mapping, message-ID deduplication, checked publish acks, error classification and a test fake. |
 | [netpolicy](netpolicy/_index.md) | foundation | SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies. |
 | [objstore](objstore/_index.md) | foundation | Blob store interface with local-disk and S3 backends: checksum-verified puts, seekable objects, copy and migrate between backends, and content-addressed storage with deduplication and GC. |
 | [oggopus](oggopus/_index.md) | feature | Pure-Go (no cgo) Ogg/Opus encode and decode of mono PCM, with Telegram voice-note helpers (duration and waveform). |
