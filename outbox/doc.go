@@ -19,7 +19,8 @@
 // rows in creation order, sleeps on [Relay.Kick] and one timer for the
 // earliest retry (it never polls), backs off failed rows with a
 // [backoff.Policy] (symmetric jitter by default) and dead-letters a row
-// after [WithMaxAttempts] failures or when it is older than [WithMaxAge].
+// after [WithMaxAttempts] failures or when it is older than [WithMaxAge], and
+// at once when the [Publisher] returns a [backoff.Permanent] error.
 // [Relay.Once] runs one round, for tests and cron-style use.
 //
 // Delivery is at least once: a crash between a publish and its record

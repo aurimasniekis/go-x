@@ -330,6 +330,79 @@ func TestDeadLetter(t *testing.T) {
 	}
 }
 
+func TestPermanentErrorDeadLettersAtOnce(t *testing.T) {
+	t.Parallel()
+	bad := errors.New("bad subject")
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"permanent", backoff.Permanent(bad)},
+		{"wrapped permanent", fmt.Errorf("publish: %w", backoff.Permanent(bad))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.pub.fail = func(m outbox.Message) error {
+				if m.ID == "poison" {
+					return tt.err
+				}
+				return nil
+			}
+			r := e.relay(t)
+			e.enqueue(t, msg("poison"), msg("behind"))
+			// The clock never moves: no backoff stands between the two rounds.
+			for i, want := range [][2]int{{0, 1}, {1, 0}} {
+				pub, failed, err := r.Once(t.Context())
+				if pub != want[0] || failed != want[1] || err != nil {
+					t.Fatalf("round %d = %d, %d, %v", i, pub, failed, err)
+				}
+			}
+			if got := e.pub.ids(); !slices.Equal(got, []string{"behind"}) {
+				t.Fatalf("published %v", got)
+			}
+			st, err := r.Status(t.Context())
+			if err != nil || st.Dead != 1 || st.Pending != 0 || st.Retrying != 0 {
+				t.Fatalf("Status = %+v, %v", st, err)
+			}
+			page, err := r.ListDead(t.Context(), outbox.ListDeadOptions{})
+			if err != nil || len(page.Messages) != 1 {
+				t.Fatalf("ListDead = %+v, %v", page, err)
+			}
+			m := page.Messages[0]
+			if m.ID != "poison" || m.Attempts != 1 || m.LastError != tt.err.Error() || !m.DeadAt.Equal(epoch) {
+				t.Fatalf("dead message = %+v", m)
+			}
+		})
+	}
+}
+
+func TestRunGoesOnAfterPermanentError(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.pub.seen = make(chan outbox.Message, 1)
+	e.pub.fail = func(m outbox.Message) error {
+		if m.ID == "poison" {
+			return backoff.Permanent(errors.New("too large"))
+		}
+		return nil
+	}
+	r := e.relay(t)
+	e.enqueue(t, msg("poison"), msg("behind"))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+	// The clock never moves and nobody kicks.
+	if m := waitFor(t, e.pub.seen); m.ID != "behind" {
+		t.Fatalf("published %q", m.ID)
+	}
+	cancel()
+	if err := waitFor(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v", err)
+	}
+}
+
 func TestDeadMessageStopsBlocking(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

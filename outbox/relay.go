@@ -44,8 +44,12 @@ var errPublisherPanic = errors.New("outbox: publisher panicked")
 // acknowledgement, so implementations pass ID on as a deduplication key.
 type Publisher interface {
 	// Publish sends m and returns nil only once the destination has accepted
-	// it. A non-nil error makes the relay retry later with backoff. A panic
-	// is recovered and counted as a failure. Publish must honor ctx: the
+	// it. A non-nil error makes the relay retry later with backoff, unless
+	// [backoff.IsPermanent] is true for it: mark an error that publishing the
+	// same message again cannot fix (an invalid subject, a payload over the
+	// limit) with [backoff.Permanent], and the relay dead-letters the message
+	// at once. Leave every other error unmarked. A panic is recovered and
+	// counted as a failure to retry. Publish must honor ctx: the
 	// per-call timeout works only through it, so an implementation that
 	// ignores ctx can block the relay indefinitely.
 	Publish(ctx context.Context, m Message) error
@@ -53,8 +57,8 @@ type Publisher interface {
 
 // Relay publishes the rows [Enqueue] wrote. It reads due rows in creation
 // order, hands them to a [Publisher], and records the outcome: published, to
-// retry after a backoff, or dead-lettered once it failed MaxAttempts times
-// or is older than MaxAge. Delivery is strictly in order: a failed row is
+// retry after a backoff, or dead-lettered once it failed MaxAttempts times,
+// is older than MaxAge or failed with a [backoff.Permanent] error. Delivery is strictly in order: a failed row is
 // retried after its backoff, and until then it holds back every row created
 // after it (it stops holding them back once it is dead-lettered).
 //
@@ -295,7 +299,8 @@ type roundResult struct {
 // after it, and the first failure ends the round (failed is then 1), because
 // the destination is probably unreachable. The failed row is rescheduled
 // with the policy's backoff, or dead-lettered when it reached the attempt
-// limit or the age limit; a dead-lettered row no longer holds anything back.
+// limit or the age limit, or at once when the error is permanent
+// ([backoff.IsPermanent]); a dead-lettered row no longer holds anything back.
 // A row whose stored headers cannot be decoded is dead-lettered without
 // being published and counts as failed.
 //
@@ -426,7 +431,7 @@ func (r *Relay) markFailed(ctx context.Context, rw row, perr error) (time.Time, 
 	attempts := rw.attempts + 1
 	msg := truncate(perr.Error(), 500)
 	ctx = context.WithoutCancel(ctx)
-	if attempts >= r.maxTries || now.Sub(rw.created) >= r.maxAge {
+	if backoff.IsPermanent(perr) || attempts >= r.maxTries || now.Sub(rw.created) >= r.maxAge {
 		r.log.Error("outbox: message dead-lettered", slog.String("id", rw.msg.ID), slog.String("subject", rw.msg.Subject),
 			slog.Int("attempts", attempts), slog.String("error", msg))
 		_, err := r.db.ExecContext(ctx, r.table.sql(`UPDATE {t} SET attempts = ?, last_error = ?, dead_at = ?
