@@ -232,7 +232,10 @@ func install(ctx context.Context, db *sqlitedb.DB, op string, tables []tableSpec
 // [sqlitedb.ErrSchemaMismatch] naming the table and the differences
 // otherwise, and an error wrapping [ErrInvalidOption] for a nil db, an
 // invalid table name or an invalid WithStores. It compares column names, types, NOT NULL and the
-// primary key, not CHECK constraints, indexes or STRICT.
+// primary key, not CHECK constraints, foreign keys (REFERENCES ... ON DELETE ...),
+// indexes or STRICT. So a foreign key that an application adds to a copied
+// table, such as user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+// does not make Verify fail.
 func Verify(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
 	if db == nil {
 		return fmt.Errorf("sqlstore: verify: nil database: %w", ErrInvalidOption)

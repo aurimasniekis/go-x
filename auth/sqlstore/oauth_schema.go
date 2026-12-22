@@ -172,7 +172,9 @@ func InstallOAuth(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
 // of [OAuthSchema], like [Verify] does for the other stores. It returns an
 // error wrapping [sqlitedb.ErrTableMissing] or
 // [sqlitedb.ErrSchemaMismatch], or [ErrInvalidOption] for a nil db or an
-// invalid table name.
+// invalid table name. Like Verify, it compares column names, types, NOT NULL
+// and the primary key only, not CHECK constraints, foreign keys
+// (REFERENCES ... ON DELETE ...), indexes or STRICT.
 func VerifyOAuth(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
 	if db == nil {
 		return fmt.Errorf("sqlstore: verify oauth: nil database: %w", ErrInvalidOption)
