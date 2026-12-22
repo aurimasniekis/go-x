@@ -17,6 +17,7 @@ import (
 	"github.com/aurimasniekis/go-x/auth/oauth"
 	"github.com/aurimasniekis/go-x/auth/oauth/oauthtest"
 	"github.com/aurimasniekis/go-x/auth/sqlstore"
+	"github.com/aurimasniekis/go-x/ratelimit"
 	"github.com/aurimasniekis/go-x/sqlitedb"
 	"github.com/aurimasniekis/go-x/sqlitedb/sqlitetest"
 )
@@ -563,5 +564,284 @@ func TestOAuthBadData(t *testing.T) {
 		if err == nil || errors.Is(err, oauth.ErrNotFound) {
 			t.Errorf("%s = %v, want a decode error", name, err)
 		}
+	}
+}
+
+// openTxDB returns a database with the OAuth tables, whose slow-transaction
+// guard also skips the server's transactions.
+func openTxDB(t *testing.T, opts ...sqlstore.Option) *sqlitedb.DB {
+	t.Helper()
+	db := sqlitetest.Open(t, sqlitetest.Exempt("sqlstore.install", "sqlstore.install_oauth", "test", "oauth.register",
+		"oauth.put_request", "oauth.decide", "oauth.token", "oauth.revoke", "backoff.update"))
+	if err := sqlstore.InstallOAuth(t.Context(), db, opts...); err != nil {
+		t.Fatalf("InstallOAuth: %v", err)
+	}
+	return db
+}
+
+func TestOAuthStoreTx(t *testing.T) {
+	t.Parallel()
+	custom := sqlstore.WithTables(sqlstore.Tables{
+		OAuthClients: "app_clients", OAuthRequests: "app_requests", OAuthCodes: "app_codes",
+		OAuthGrants: "app_grants", OAuthTokens: "app_tokens",
+	})
+	for name, opts := range map[string][]sqlstore.Option{"DefaultTables": nil, "CustomTables": {custom}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var dbs sync.Map // *testing.T to the database of its store
+			oauthtest.RunTx(t, func(t *testing.T) oauth.Store[scope] {
+				t.Helper()
+				db := openTxDB(t, opts...)
+				dbs.Store(t, db)
+				return sqlstore.OAuth[scope](db, opts...)
+			}, func(t *testing.T) oauth.Querier {
+				t.Helper()
+				db, ok := dbs.Load(t)
+				if !ok {
+					t.Fatal("no database")
+				}
+				tx, err := db.(*sqlitedb.DB).Write().BeginTx(t.Context(), nil) //nolint:forcetypeassert // only databases are stored
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = tx.Rollback() })
+				return tx
+			}, oauthScope)
+		})
+	}
+}
+
+func transactor(db *sqlitedb.DB) oauth.TxFunc {
+	return func(ctx context.Context, name string, fn func(oauth.TxQuerier) error) error {
+		return db.Tx(ctx, name, func(tx *sqlitedb.Tx) error { return fn(tx) })
+	}
+}
+
+// txServer is a server on db that writes each change in one transaction and
+// audits it into the audit table.
+func txServer(t *testing.T, db *sqlitedb.DB, opts ...oauth.Option) *oauth.Server[scope] {
+	t.Helper()
+	if _, err := db.Write().ExecContext(t.Context(), `CREATE TABLE audit (type TEXT NOT NULL) STRICT`); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := oauth.New[scope](sqlstore.OAuth[scope](db), append([]oauth.Option{
+		oauth.WithIssuer("https://auth.example.com"), oauth.WithDCR(0), oauth.WithConfidentialClients(),
+		oauth.WithClock(func() time.Time { return oauthEpoch }), oauth.WithTransactor(transactor(db)),
+		oauth.WithAuditTx(func(ctx context.Context, q oauth.TxQuerier, e oauth.Event) error {
+			_, err := q.ExecContext(ctx, `INSERT INTO audit (type) VALUES (?)`, string(e.Type))
+			return err
+		}),
+	}, opts...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv
+}
+
+// snapshot is the content of the OAuth tables and the audit table.
+func snapshot(t *testing.T, db *sqlitedb.DB) string {
+	t.Helper()
+	var sb strings.Builder
+	for _, table := range []string{"auth_oauth_clients", "auth_oauth_requests", "auth_oauth_codes", "auth_oauth_grants", "auth_oauth_tokens", "audit"} {
+		rows, err := db.Read().QueryContext(t.Context(), `SELECT * FROM `+table+` ORDER BY rowid`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, err := rows.Columns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(&sb, table)
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintln(&sb, vals...)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return sb.String()
+}
+
+// Each of the five changes, with the audit row written beside it, is undone by
+// a rollback of the caller's transaction and kept by a commit.
+func TestOAuthTxRollback(t *testing.T) {
+	t.Parallel()
+	type change func(tx *sqlitedb.Tx) error
+	exchange := func(t *testing.T, srv *oauth.Server[scope]) (authorization, *oauth.TokenResponse) {
+		t.Helper()
+		a := authorize(t, srv, "client_secret_basic")
+		res, oerr := srv.Token(t.Context(), oauthIP, a.exchange(), a.clientAuth())
+		if oerr != nil {
+			t.Fatal(oerr)
+		}
+		return a, res
+	}
+	tests := []struct {
+		name  string
+		event oauth.EventType
+		setup func(t *testing.T, srv *oauth.Server[scope]) change
+	}{
+		{"Decide", oauth.EventApproved, func(t *testing.T, srv *oauth.Server[scope]) change {
+			t.Helper()
+			reg, oerr := srv.Register(t.Context(), oauthIP, oauth.Registration{RedirectURIs: []string{oauthRedirect}})
+			if oerr != nil {
+				t.Fatal(oerr)
+			}
+			sum := sha256.Sum256([]byte(oauthVerifier))
+			handle, oerr := srv.Authorize(t.Context(), oauthIP, oauth.AuthorizeParams{
+				ResponseType: "code", ClientID: reg.ClientID, RedirectURI: oauthRedirect,
+				CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), CodeChallengeMethod: "S256",
+			})
+			if oerr != nil {
+				t.Fatal(oerr)
+			}
+			return func(tx *sqlitedb.Tx) error {
+				_, err := srv.DecideTx(t.Context(), tx, handle, oauth.Decision[scope]{UserID: "alice", Approve: true, Payload: oauthScope(1)})
+				return err
+			}
+		}},
+		{"Token", oauth.EventTokenIssued, func(t *testing.T, srv *oauth.Server[scope]) change {
+			t.Helper()
+			a := authorize(t, srv, "client_secret_basic")
+			req, oerr := srv.PrepareToken(t.Context(), oauthIP, a.exchange(), a.clientAuth())
+			if oerr != nil {
+				t.Fatal(oerr)
+			}
+			return func(tx *sqlitedb.Tx) error {
+				res, err := srv.TokenTx(t.Context(), tx, req)
+				if err == nil && res.Refused != nil {
+					return res.Refused
+				}
+				return err
+			}
+		}},
+		{"Revoke", oauth.EventRevoked, func(t *testing.T, srv *oauth.Server[scope]) change {
+			t.Helper()
+			a, tokens := exchange(t, srv)
+			req, oerr := srv.PrepareRevoke(t.Context(), oauthIP, url.Values{"token": {tokens.RefreshToken}}, a.clientAuth())
+			if oerr != nil {
+				t.Fatal(oerr)
+			}
+			return func(tx *sqlitedb.Tx) error {
+				_, err := srv.RevokeTx(t.Context(), tx, req)
+				return err
+			}
+		}},
+		{"RevokeGrant", oauth.EventRevoked, func(t *testing.T, srv *oauth.Server[scope]) change {
+			t.Helper()
+			exchange(t, srv)
+			grants, err := srv.Grants(t.Context(), "alice")
+			if err != nil || len(grants) != 1 {
+				t.Fatalf("Grants = %v, %v", grants, err)
+			}
+			return func(tx *sqlitedb.Tx) error { return srv.RevokeGrantTx(t.Context(), tx, "alice", grants[0].ID) }
+		}},
+		{"RotateClientSecret", oauth.EventClientSecretRotated, func(t *testing.T, srv *oauth.Server[scope]) change {
+			t.Helper()
+			a := authorize(t, srv, "client_secret_basic")
+			return func(tx *sqlitedb.Tx) error {
+				_, err := srv.RotateClientSecretTx(t.Context(), tx, a.reg.ClientID, time.Hour)
+				return err
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			db := openTxDB(t)
+			run := tt.setup(t, txServer(t, db))
+			audited := func() (n int) {
+				t.Helper()
+				err := db.Read().QueryRowContext(ctx, `SELECT count(*) FROM audit WHERE type = ?`, string(tt.event)).Scan(&n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			before, events := snapshot(t, db), audited()
+			rollback := errors.New("roll back")
+			err := db.Tx(ctx, "test", func(tx *sqlitedb.Tx) error {
+				if err := run(tx); err != nil {
+					return err
+				}
+				return rollback
+			})
+			if !errors.Is(err, rollback) {
+				t.Fatal(err)
+			}
+			if got := snapshot(t, db); got != before {
+				t.Fatalf("after a rollback:\n%s\nbefore:\n%s", got, before)
+			}
+			// The same change still applies: the request is pending, the code unused.
+			if err := db.Tx(ctx, "test", run); err != nil {
+				t.Fatal(err)
+			}
+			if snapshot(t, db) == before {
+				t.Error("the committed change left no trace")
+			}
+			if got := audited(); got != events+1 {
+				t.Errorf("%d %s audit rows after the commit, want %d", got, tt.event, events+1)
+			}
+		})
+	}
+}
+
+// Client authentication and its backoff on the same database stay outside the
+// server's transaction, so they do not wait for the single writer it holds.
+func TestOAuthTransactorWithSQLBackoff(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	db := openTxDB(t)
+	if err := sqlstore.Install(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	srv := txServer(t, db, oauth.WithLimits(oauth.Limits{ClientAuth: ratelimit.NewBackoff(sqlstore.Backoff(db))}))
+	a := authorize(t, srv, "client_secret_basic")
+	wrong := a.clientAuth()
+	wrong.Secret = "wrong"
+	if _, oerr := srv.Token(ctx, oauthIP, a.exchange(), wrong); oerr == nil || oerr.Code != oauth.CodeInvalidClient {
+		t.Fatalf("Token with a wrong secret = %v, want invalid_client", oerr)
+	}
+	if count(t, db, "auth_login_throttle") == 0 {
+		t.Fatal("the backoff did not use the database")
+	}
+	if _, oerr := srv.Token(ctx, oauthIP, a.exchange(), a.clientAuth()); oerr != nil {
+		t.Fatalf("Token: %v", oerr)
+	}
+}
+
+// With a transactor each exchange is one transaction, so of two parallel ones
+// exactly one gets a token.
+func TestOAuthTransactorSingleExchange(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	srv := txServer(t, openTxDB(t))
+	a := authorize(t, srv, "")
+	form := a.exchange()
+	form.Set("client_id", a.reg.ClientID)
+	var won atomic.Int32
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			if _, oerr := srv.Token(ctx, oauthIP, form, nil); oerr == nil {
+				won.Add(1)
+			} else if oerr.Code != oauth.CodeInvalidGrant {
+				t.Errorf("Token: %v", oerr)
+			}
+		})
+	}
+	wg.Wait()
+	if n := won.Load(); n != 1 {
+		t.Fatalf("%d parallel exchanges succeeded, want 1", n)
 	}
 }
