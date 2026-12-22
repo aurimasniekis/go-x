@@ -251,7 +251,9 @@ type change[S any] struct {
 	st records[S]
 	// secrets is nil when the store does not implement [ClientSecretStore].
 	secrets ClientSecretStore
-	inTx    bool
+	// grants is nil when the store does not implement [GrantStore].
+	grants grantWriter
+	inTx   bool
 	// q is the caller's or the transactor's querier; nil outside a
 	// transaction, and for a memory store called with a nil querier.
 	q TxQuerier
@@ -263,7 +265,11 @@ type change[S any] struct {
 // direct returns the change of a call outside any transaction.
 func (s *Server[S]) direct() change[S] {
 	secrets, _ := s.st.(ClientSecretStore)
-	return change[S]{s: s, st: s.st, secrets: secrets}
+	c := change[S]{s: s, st: s.st, secrets: secrets}
+	if gs, ok := s.st.(GrantStore[S]); ok {
+		c.grants = gs
+	}
+	return c
 }
 
 // within returns the change of a call in q's transaction, or
@@ -274,7 +280,11 @@ func (s *Server[S]) within(q TxQuerier) (change[S], error) {
 		return change[S]{}, ErrTxUnsupported
 	}
 	v := txView[S]{st: ts, q: q}
-	return change[S]{s: s, st: v, secrets: v, inTx: true, q: q}, nil
+	c := change[S]{s: s, st: v, secrets: v, inTx: true, q: q}
+	if gs, ok := s.st.(GrantStore[S]); ok {
+		c.grants = grantTxView[S]{st: gs, q: q}
+	}
+	return c, nil
 }
 
 // atomically runs fn in one transaction of the [WithTransactor] function, or

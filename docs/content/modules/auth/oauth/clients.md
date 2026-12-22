@@ -166,5 +166,28 @@ Only scopes from `WithScopes` exist. Clients may omit `scope`; the grant
 then has none and the application decides what that means. A `resource`
 parameter (RFC 8707) must name the server's resource, compared with the
 scheme and host lowercased and default ports dropped; absent means the
-server's resource. Refresh requests may repeat the grant's scope but cannot
-widen or narrow it.
+server's resource. A refresh may name a subset
+of the grant's scopes (with a `GrantStore`), never more.
+
+## Scopes a client may request
+
+A client can be limited to some of the server's scopes: `StaticClient.Scopes`
+for configured clients, `Client.Scopes` for stored ones. A dynamic client that
+registers with a `scope` is limited to it when the store implements
+[`GrantStore`](storage.md#grant-administration); metadata documents are not
+limited. Empty means every scope.
+
+A limited client that asks for another scope gets `invalid_scope`. One that
+names no scope asks for its whole list, never for a grant without scopes, which
+an application might read as full access.
+
+Some clients send scopes a server does not have (`offline_access`, another
+server's names). `WithIgnoreUnknownScopes` drops them, and those outside the
+client's list, instead of refusing the request. If nothing is left, a limited
+client asks for its list and any other request is as if it sent no `scope`. A
+refresh drops the unknown ones too.
+
+Changing a client's limit does not affect grants it already has: they keep
+their scopes, also across refreshes. To end them, revoke them with
+`RevokeGrants(ctx, oauth.GrantSelector{ClientID: id}, reason)` (needs a
+`GrantStore`); the client then has to be authorized again.

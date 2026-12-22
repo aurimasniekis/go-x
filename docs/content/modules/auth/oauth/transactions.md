@@ -14,7 +14,7 @@ querier and cannot roll back.
 ## Let the server open the transaction
 
 This is what you want for [`Handler`](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/handler.go), and for the plain
-`Decide`, `Token`, `Revoke`, `RevokeGrant`, `RotateClientSecret` and
+`Decide`, `Token`, `Revoke`, `RevokeGrant`, `RevokeGrants`, `RotateClientSecret` and
 `Register`. With sqlitedb:
 
 ```go
@@ -81,6 +81,7 @@ undo the revocation.
 | `Token` | `PrepareToken`, then `TokenTx` |
 | `Revoke` | `PrepareRevoke`, then `RevokeTx` |
 | `RevokeGrant` | `RevokeGrantTx` |
+| `RevokeGrants` | `RevokeGrantsTx` |
 | `RotateClientSecret` | `RotateClientSecretTx` |
 
 A Tx method on a store without `TxStore` returns `ErrTxUnsupported` and

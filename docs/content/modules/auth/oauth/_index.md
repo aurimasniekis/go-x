@@ -68,6 +68,13 @@ if errors.Is(err, oauth.ErrInvalidToken) {
   verifier; a replay revokes the grant it created.
 - **Refresh tokens**: rotate on every use (30 days, sliding, capped by the
   grant's 180 days); using a rotated one revokes the grant. No grace period.
+- **Scopes**: the consent page may grant fewer than were requested
+  (`Decision.Scopes`, `OnlyScopes`); a refresh may ask for a narrower access
+  token (needs a `GrantStore`); clients can be limited to a list
+  (`Client.Scopes`, `StaticClient.Scopes`); `WithIgnoreUnknownScopes` drops
+  what would be refused.
+- **Grants**: a lifetime per decision, or none (`NoExpiry`); with a
+  `GrantStore`, `FindGrants`, `RevokeGrants`, last use and revocation reasons.
 - **Audience**: tokens are for one resource; `Authenticate` refuses others.
 - **Formats**: `<app>_<kind>_<43 base64url>` (`oauth_at_...`), stored as
   digests; `WithHasher` adds a keyed HMAC.
@@ -82,7 +89,7 @@ if errors.Is(err, oauth.ErrInvalidToken) {
 - **Transactions**: with a store that implements `TxStore`,
   `WithTransactor` runs each change in one transaction and `WithAuditTx`
   writes the audit entry in it; `DecideTx`, `TokenTx`, `RevokeTx`,
-  `RevokeGrantTx` and `RotateClientSecretTx` write in yours.
+  `RevokeGrantTx`, `RevokeGrantsTx` and `RotateClientSecretTx` write in yours.
 
 ## Guides
 

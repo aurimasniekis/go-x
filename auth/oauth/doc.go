@@ -40,14 +40,23 @@
 //   - Rate limits per client address (IPv6 per /64) and persistent
 //     exponential backoff for client secrets.
 //
+// # Scopes and grants
+//
+// [Decision.Scopes] grants fewer scopes than were requested ([OnlyScopes]) and
+// [Decision.GrantTTL] sets the life of the grant. Clients can be limited to a
+// list ([Client.Scopes], [StaticClient.Scopes]). With a store that implements
+// [GrantStore] a refresh may narrow the access token, grants may have no end
+// date ([NoExpiry]), [Server.FindGrants] and [Server.RevokeGrants] administer
+// them, and each records its last use and why it was revoked.
+//
 // # Transactions
 //
 // A store that implements [TxStore] can write a change in one SQL
 // transaction: [WithTransactor] lets the server open it, also for
 // [Server.Handler], with [WithAuditTx] writing the audit entry in it, and
 // [Server.DecideTx], [Server.TokenTx], [Server.RevokeTx],
-// [Server.RevokeGrantTx] and [Server.RotateClientSecretTx] write in the
-// caller's. Without either, the server writes step by step.
+// [Server.RevokeGrantTx], [Server.RevokeGrantsTx] and
+// [Server.RotateClientSecretTx] write in the caller's. Without either, the server writes step by step.
 //
 // # Tokens and storage
 //

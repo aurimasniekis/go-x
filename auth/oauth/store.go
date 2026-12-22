@@ -39,6 +39,11 @@ type Client struct {
 	// refresh_token; no refresh token is issued for its grants. The zero
 	// value means the default, both grants. A store must persist it.
 	NoRefresh bool
+	// Scopes are the scopes the client may request; empty means every
+	// scope of the server. A [GrantStore] must persist them. Changing them
+	// does not affect existing grants; revoke those with
+	// [Server.RevokeGrants] and [GrantSelector.ClientID].
+	Scopes []string
 	// LastUsedAt is when a user last approved a grant for the client. The
 	// zero time means the client is unused, which is what the cap on
 	// unused clients counts.
@@ -133,6 +138,10 @@ type TokenRecord struct {
 	ExpiresAt time.Time
 	// UsedAt is when a refresh token was exchanged; zero until then.
 	UsedAt time.Time
+	// Scope is the space-separated scopes of an access token narrowed at
+	// refresh, or "" for the grant's scopes. A [GrantStore] must persist
+	// it.
+	Scope string
 }
 
 // Grant is what a user approved for one client: the client may act for the
@@ -154,20 +163,31 @@ type Grant[S any] struct {
 	// NoRefresh is copied from the client: no refresh token is issued and
 	// the refresh_token grant is refused. A store must persist it.
 	NoRefresh bool
-	// Scope is the application's payload.
+	// Scope is the application's payload. A refresh that narrows the scope
+	// does not narrow it: [Server.Authenticate] returns it whole, with only
+	// Scopes narrowed, so authorize from Scopes when using narrowing.
 	Scope     S
 	CreatedAt time.Time
 	// ExpiresAt is the absolute end of the grant, however often its
-	// refresh tokens are rotated.
+	// refresh tokens are rotated. The zero time means no end date, see
+	// [NoExpiry].
 	ExpiresAt time.Time
-	// RevokedAt is zero for an active grant.
+	// RevokedAt is zero for a grant that was not revoked.
 	RevokedAt time.Time
+	// LastUsedAt is when the client last exchanged a code or refreshed, and,
+	// with [WithLastUse], used an access token; zero when not recorded. Only
+	// a [GrantStore] is asked to record and persist it.
+	LastUsedAt time.Time
+	// RevokeReason says why the grant was revoked, such as
+	// [RevokedByUser]; the first reason is kept. Only a [GrantStore] is
+	// asked to record and persist it.
+	RevokeReason string
 }
 
-// Active reports whether the grant is neither revoked nor expired at the
-// given time.
+// Active reports whether the grant is neither revoked nor ended at the given
+// time. A grant with a zero ExpiresAt has no end.
 func (g Grant[S]) Active(at time.Time) bool {
-	return g.RevokedAt.IsZero() && at.Before(g.ExpiresAt)
+	return g.RevokedAt.IsZero() && (g.ExpiresAt.IsZero() || at.Before(g.ExpiresAt))
 }
 
 // RequestPurger is an optional interface of a [Store]. [Server.Purge] calls
@@ -243,6 +263,6 @@ type Store[S any] interface {
 
 	// Purge deletes pending requests, codes and tokens that expired
 	// before the given time, and grants that expired or were revoked
-	// before it.
+	// before it. A grant with a zero ExpiresAt has not expired.
 	Purge(ctx context.Context, before time.Time) error
 }
