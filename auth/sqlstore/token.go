@@ -23,8 +23,9 @@ import (
 // Only the lookup digest of a token is stored, NULL for a secretless record
 // (the UNIQUE index allows any number of those), and Record.PublicID is stored
 // with its own unique index, NULL when empty. Every plain method is one
-// transaction on the database's single writer (reads use the read pool);
-// the Tx methods run in the caller's transaction. A TokenStore is safe for
+// transaction on the database's single writer (reads use the read pool),
+// except [TokenStore.Touch], a single statement that is not retried; the Tx
+// methods run in the caller's transaction. A TokenStore is safe for
 // concurrent use.
 type TokenStore[S any] struct {
 	db *sqlitedb.DB
@@ -202,27 +203,30 @@ func updateToken[S any](ctx context.Context, q querier, tbl string, id string, f
 }
 
 // Touch implements [token.Store] as one conditional UPDATE, so concurrent
-// requests write at most once per interval.
+// requests write at most once per interval. An unknown ID returns an error
+// wrapping [token.ErrNotFound].
+//
+// The write is best effort and is tried once, unlike the store's other
+// writes: while another process holds SQLite's write lock it waits at most
+// one busy timeout and then returns an error for which [sqlitedb.IsBusy] is
+// true. It is not a [sqlitedb.DB.Tx], so sqlitedb.WithObserver does not see
+// it. Waiting for this process's writer connection, which other writes may
+// hold, comes on top and ends with ctx.
 func (st TokenStore[S]) Touch(ctx context.Context, id string, at time.Time, ip netip.Addr, ifBefore time.Time) error {
 	ipText := ""
 	if ip.IsValid() {
 		ipText = ip.String()
 	}
-	return write(ctx, st.db, "token.touch", func(q querier) error {
-		n, err := execCount(ctx, q, `UPDATE `+st.t.APITokens+` SET last_used_at = ?, last_used_ip = ?
-			WHERE id = ? AND (last_used_at = 0 OR last_used_at < ?)`, millis(at), ipText, id, millis(ifBefore))
-		if err != nil || n > 0 {
-			return err
+	n, err := touchExec(ctx, st.db, `UPDATE `+st.t.APITokens+` SET last_used_at = ?, last_used_ip = ?
+		WHERE id = ? AND (last_used_at = 0 OR last_used_at < ?)`, millis(at), ipText, id, millis(ifBefore))
+	if err == nil && n == 0 {
+		var found bool // too recent (fine) or unknown
+		found, err = exists(ctx, st.db.Read(), `SELECT 1 FROM `+st.t.APITokens+` WHERE id = ?`, id)
+		if err == nil && !found {
+			err = token.ErrNotFound
 		}
-		found, err := exists(ctx, q, `SELECT 1 FROM `+st.t.APITokens+` WHERE id = ?`, id) // too recent (fine) or unknown
-		if err != nil {
-			return err
-		}
-		if !found {
-			return token.ErrNotFound
-		}
-		return nil
-	})
+	}
+	return wrap("token.touch", err)
 }
 
 // Revoke implements [token.Store]: it revokes the token and all of its

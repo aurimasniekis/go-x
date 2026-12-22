@@ -23,8 +23,9 @@ import (
 //
 // Only the digest of the session token and the CSRF secret are stored.
 // Every plain method is one transaction on the database's single writer
-// (reads use the read pool); the Tx methods run in the caller's
-// transaction. A SessionStore is safe for concurrent use.
+// (reads use the read pool), except [SessionStore.Touch], a single statement
+// that is not retried; the Tx methods run in the caller's transaction. A
+// SessionStore is safe for concurrent use.
 type SessionStore struct {
 	db *sqlitedb.DB
 	t  Tables
@@ -189,13 +190,22 @@ func updateLive(ctx context.Context, q querier, tbl string, digest []byte, query
 	return session.ErrRevoked
 }
 
-// Touch implements [session.Store]: it only ever moves LastSeenAt forward.
+// Touch implements [session.Store]: it only ever moves LastSeenAt forward. An
+// unknown digest returns an error wrapping [session.ErrNotFound].
+//
+// The write is best effort and is tried once, unlike the store's other
+// writes: while another process holds SQLite's write lock it waits at most
+// one busy timeout and then returns an error for which [sqlitedb.IsBusy] is
+// true. It is not a [sqlitedb.DB.Tx], so sqlitedb.WithObserver does not see
+// it. Waiting for this process's writer connection, which other writes may
+// hold, comes on top and ends with ctx.
 func (st SessionStore) Touch(ctx context.Context, digest []byte, at time.Time) error {
-	return write(ctx, st.db, "session.touch", func(q querier) error {
-		res, err := q.ExecContext(ctx, `UPDATE `+st.t.Sessions+` SET last_seen_at = max(last_seen_at, ?) WHERE digest = ?`,
-			millis(at), digest)
-		return requireRow(res, err, session.ErrNotFound)
-	})
+	n, err := touchExec(ctx, st.db, `UPDATE `+st.t.Sessions+` SET last_seen_at = max(last_seen_at, ?) WHERE digest = ?`,
+		millis(at), digest)
+	if err == nil && n == 0 {
+		err = session.ErrNotFound
+	}
+	return wrap("session.touch", err)
 }
 
 // Revoke implements [session.Store]: one conditional UPDATE, so of several
