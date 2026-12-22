@@ -409,6 +409,12 @@ func (c change[S]) exchangeCode(ctx context.Context, r *TokenRequest, res *Token
 		return invalidCode()
 	}
 	now := s.now()
+	// A code that expired unused is only late: refuse it without taking it,
+	// so that a retry is not seen as a replay. A used one goes on to the
+	// reuse handling however old it is (RFC 6749 section 4.1.2).
+	if peek.UsedAt.IsZero() && !now.Before(peek.ExpiresAt) {
+		return invalidCode()
+	}
 	rec, err := find(r.digests, func(d []byte) (CodeRecord, error) { return c.st.TakeCode(ctx, d, now) })
 	if errors.Is(err, ErrNotFound) {
 		return invalidCode()

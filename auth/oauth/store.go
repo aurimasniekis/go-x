@@ -337,7 +337,10 @@ type Store[S any] interface {
 	PutCode(ctx context.Context, digest []byte, c CodeRecord) error
 	// Code returns the code record without changing it, or ErrNotFound.
 	// The server reads it first to check the client, redirect URI and PKCE
-	// verifier, and only then takes the code.
+	// verifier, and only then takes the code. The record must carry UsedAt
+	// as TakeCode set it: the server does not take an expired code whose
+	// UsedAt is zero, so a store that leaves it out hides the replay of an
+	// expired code.
 	Code(ctx context.Context, digest []byte) (CodeRecord, error)
 	// TakeCode atomically marks the code used (setting UsedAt to at, if
 	// it was not set yet) and returns the record as it was before: a zero

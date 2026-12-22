@@ -102,6 +102,80 @@ func TestCodeExpiresAfter60Seconds(t *testing.T) {
 	}
 }
 
+// exchanges are the ways to run a code exchange.
+var exchanges = map[string]struct{ transactor, callerTx bool }{
+	"plain":      {},
+	"transactor": {transactor: true},
+	"TokenTx":    {transactor: true, callerTx: true},
+}
+
+// exchange sends form to the token endpoint and returns the refusal, or nil.
+func exchange(t *testing.T, e *txEnv, callerTx bool, form url.Values) *oauth.Error {
+	t.Helper()
+	if !callerTx {
+		_, oerr := e.srv.Token(t.Context(), testIP, form, nil)
+		return oerr
+	}
+	req, oerr := e.srv.PrepareToken(t.Context(), testIP, form, nil)
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	var res oauth.TokenResult
+	if err := inTx(t.Context(), e, func(q oauth.TxQuerier) (err error) {
+		res, err = e.srv.TokenTx(t.Context(), q, req)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return res.Refused
+}
+
+func TestExpiredUnusedCodeIsNeverReuse(t *testing.T) {
+	t.Parallel()
+	for name, tt := range exchanges {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newTxEnv(t, tt.transactor)
+			clientID := e.register(t)
+			form := codeForm(clientID, e.approve(t, clientID, testRedirect).Get("code"), testRedirect, testVerifier)
+			e.clock.Advance(time.Minute)
+			for attempt := range 3 {
+				if oerr := exchange(t, e, tt.callerTx, form); oerr == nil || oerr.Code != oauth.CodeInvalidGrant {
+					t.Fatalf("attempt %d: %v, want invalid_grant", attempt, oerr)
+				}
+			}
+			if h, a := e.count(oauth.EventReuseDetected); h != 0 || a != 0 {
+				t.Fatalf("reuse events: hook %d, audit %d", h, a)
+			}
+			gs, err := e.srv.Grants(t.Context(), "user-1")
+			if err != nil || len(gs) != 1 || !gs[0].RevokedAt.IsZero() {
+				t.Fatalf("the grant must survive: %+v, %v", gs, err)
+			}
+		})
+	}
+}
+
+func TestUsedCodeReplayedAfterExpiryRevokes(t *testing.T) {
+	t.Parallel()
+	for name, tt := range exchanges {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newTxEnv(t, tt.transactor)
+			form, access := reuse(t, e, "authorization_code")
+			e.clock.Advance(time.Minute)
+			if oerr := exchange(t, e, tt.callerTx, form); oerr == nil || oerr.Code != oauth.CodeInvalidGrant {
+				t.Fatalf("replay: %v, want invalid_grant", oerr)
+			}
+			if h, a := e.count(oauth.EventReuseDetected); h+a != 1 {
+				t.Fatalf("reuse events: hook %d, audit %d", h, a)
+			}
+			if _, err := e.srv.Authenticate(t.Context(), access); !errors.Is(err, oauth.ErrInvalidToken) {
+				t.Fatalf("access token after replay: %v", err)
+			}
+		})
+	}
+}
+
 func TestCodeJustBeforeExpiry(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
