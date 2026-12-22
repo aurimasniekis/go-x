@@ -54,8 +54,8 @@ yourself, use `natsoutbox.NewFromConn(nc)`, or `natsoutbox.New(js)` with a
 `IsPermanent(err)` is true for an invalid subject or header and for a payload
 above the server's or stream's limit. Everything else (ack timeout, no stream,
 no responders, lost connection, authorization) is temporary. The outbox relay
-currently treats both alike: it backs off and dead-letters at its attempt or
-age limit, and a failing message holds back the ones behind it until then. See
+dead-letters a message at once when its error is permanent, and retries every
+other error with backoff until its attempt or age limit. See
 [Errors and retries](docs/errors.md).
 
 ## Testing

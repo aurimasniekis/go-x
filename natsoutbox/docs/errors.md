@@ -26,17 +26,23 @@ A custom `SubjectFunc` makes its failure permanent by wrapping
 
 ## What the outbox relay does
 
-The relay of the outbox module has one rule for every error: retry with
-backoff, and dead-letter after `outbox.WithMaxAttempts` (default 50) or
-`outbox.WithMaxAge` (default 24 h). It does not yet dead-letter a permanent
-error at once. Delivery is in order, so such a message holds back the ones
-behind it until it dies.
+The relay of the outbox module dead-letters a message at once when its error
+is permanent: `Publish` marks every error that `IsPermanent` reports with
+`backoff.Permanent`, and the relay does not retry those. An invalid subject,
+an invalid message or a payload above a limit is dead-lettered on its first
+attempt. Every other error is retried with backoff, and the message is
+dead-lettered after `outbox.WithMaxAttempts` (default 50) or
+`outbox.WithMaxAge` (default 24 h). Delivery is in order: a message that is
+backing off holds back the ones behind it, and a dead-lettered message no
+longer does.
 
 - Check what can be checked before `Enqueue`: the payload size, and the
   subject with `ValidateSubject`.
-- Alert on `Relay.Status`: a growing lag with a `natsoutbox: invalid ...` or
-  `payload too large` last error needs a fix, not patience.
-- After fixing the cause, `Relay.Requeue` brings dead letters back.
+- Alert on dead letters: `Relay.ListDead` shows a message dead-lettered with a
+  `natsoutbox: invalid ...` or `payload too large` error, which needs a fix
+  to the message or its limits, not a retry.
+- After fixing the cause, `Relay.Requeue` brings one dead letter back, and
+  `Relay.RequeueDead` brings back all of them.
 
 ## Test it
 

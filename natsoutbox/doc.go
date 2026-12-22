@@ -26,8 +26,9 @@
 // cannot fix (an invalid subject or header, a payload above the limit) from
 // temporary ones (ack timeout, no stream, no responders, connection loss,
 // authorization). Permanent errors are also marked with backoff.Permanent.
-// The relay of the outbox module treats every error alike: it retries with
-// backoff until its attempt or age limit and then dead-letters.
+// The relay of the outbox module dead-letters a message at once when its error
+// is permanent, and retries every other error with backoff until its attempt or
+// age limit.
 //
 // # Zero values and concurrency
 //

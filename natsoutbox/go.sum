@@ -2,8 +2,8 @@ github.com/aurimasniekis/go-x/backoff v0.2.0 h1:yXrxMitNe1Lm8tPmDYpLQiqJZIkCzcKJ
 github.com/aurimasniekis/go-x/backoff v0.2.0/go.mod h1:pN8cPaAjmcUgV96HxFhB/tXgDGfi00NQ2KQbvHKs18c=
 github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=
 github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
-github.com/aurimasniekis/go-x/outbox v0.3.0 h1:3kUPbNvCSpeuTY5J3kHkabG+sjih2nmSb4diLZSC0sk=
-github.com/aurimasniekis/go-x/outbox v0.3.0/go.mod h1:MNLbLWPEd+DUb6gucWQwOwP/+HTn+kXeefVRADOpGlg=
+github.com/aurimasniekis/go-x/outbox v0.4.0 h1:Cth+V94rQAQu2/Vou5u/efSflKHbU5MdZUFHFbefBvk=
+github.com/aurimasniekis/go-x/outbox v0.4.0/go.mod h1:MNLbLWPEd+DUb6gucWQwOwP/+HTn+kXeefVRADOpGlg=
 github.com/aurimasniekis/go-x/sqlitedb v0.3.0 h1:9RHXHxBVXprbGqMFaCXQS2AmF0UX3FJ0de1Ihhrq6Bc=
 github.com/aurimasniekis/go-x/sqlitedb v0.3.0/go.mod h1:PgVTqOVMP/r/XjSmjbXGYtYCepMtXrqnt8WIKr+rOzU=
 github.com/aurimasniekis/go-x/ulid v0.3.0 h1:hSEjGXZudPB0/HEwufEMtfFFecrnSivKnp/f3HF79MU=
