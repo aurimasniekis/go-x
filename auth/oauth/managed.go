@@ -130,14 +130,31 @@ func (s *Server[S]) checkCreate(in ManagedClient, confidential bool) (ManagedCli
 	return out, nil
 }
 
+// managedClientID returns the ID of a new managed client, from the generator
+// of [WithClientIDs] when there is one.
+func (s *Server[S]) managedClientID(confidential bool) (string, error) {
+	if s.cfg.newClientID == nil {
+		if confidential {
+			return s.fmtConfidential.New(nil)
+		}
+		return s.fmtClient.New(nil)
+	}
+	id, err := s.cfg.newClientID()
+	if err != nil {
+		return "", err
+	}
+	_, static := s.static[id]
+	metadata := s.cimd != nil && looksLikeURL(id)
+	if id == "" || len(id) > maxClientIDURLLen || !printable(id) || static || metadata || !s.stored(id) {
+		return "", fmt.Errorf("%w: the client ID generator returned an unusable ID", ErrInvalidOption)
+	}
+	return id, nil
+}
+
 // createClient stores a new client from validated fields.
 func (c change[S]) createClient(ctx context.Context, in ManagedClient, confidential bool) (Client, string, error) {
 	s := c.s
-	idFormat := s.fmtClient
-	if confidential {
-		idFormat = s.fmtConfidential
-	}
-	id, err := idFormat.New(nil)
+	id, err := s.managedClientID(confidential)
 	if err != nil {
 		return Client{}, "", fmt.Errorf("client id: %w", err)
 	}
@@ -222,7 +239,7 @@ func (s *Server[S]) checkUpdate(in ManagedClient) (ManagedClient, error) {
 
 // managedClient returns the managed client with this ID, or ErrNotFound.
 func (c change[S]) managedClient(ctx context.Context, id string) (Client, error) {
-	if !c.s.issuedID(id) {
+	if !c.s.stored(id) {
 		return Client{}, notFound("managed client")
 	}
 	cl, err := c.st.Client(ctx, id)

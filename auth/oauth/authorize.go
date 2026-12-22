@@ -366,7 +366,7 @@ func (c change[S]) decide(ctx context.Context, handle string, d Decision[S]) (De
 	if ttl != NoExpiry {
 		expires = now.Add(ttl)
 	}
-	grantID, err := newID()
+	grantID, err := generateID(s.cfg.newGrantID)
 	if err != nil {
 		return none, wrapOp("grant id", err)
 	}

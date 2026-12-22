@@ -167,9 +167,8 @@ func hostAllowed(host string, allowed []string) bool {
 // matchRedirectURI reports whether requested equals one of the registered
 // URIs. The comparison is exact string equality, except that for loopback
 // http URIs the port is ignored (RFC 8252 section 7.3): the scheme, host,
-// path and query must still be equal. A port registered for a loopback IP
-// literal must be equal too; one registered for localhost (only with the
-// localhost argument) is ignored. Both sides must already be valid; an
+// path and query must still be equal, and a registered port is ignored too.
+// localhost matches only with the localhost argument. Both sides must already be valid; an
 // invalid requested URI never matches.
 func matchRedirectURI(registered []string, requested string, localhost bool) bool {
 	ru, err := parseRedirectURI(requested, nil, localhost)
@@ -187,9 +186,6 @@ func matchRedirectURI(registered []string, requested string, localhost bool) boo
 		u, err := parseRedirectURI(reg, nil, localhost)
 		if err != nil || u.Scheme != "http" || !isLoopbackRedirect(u.Hostname(), localhost) {
 			continue
-		}
-		if u.Port() != "" && isLoopbackIP(u.Hostname()) {
-			continue // a registered port is part of the identity
 		}
 		if u.Hostname() == ru.Hostname() && u.EscapedPath() == ru.EscapedPath() && u.RawQuery == ru.RawQuery {
 			return true

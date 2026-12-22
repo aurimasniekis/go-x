@@ -44,7 +44,7 @@ func TestLocalhostRedirects(t *testing.T) {
 		{"https", "https://localhost:51234/cb", false},
 		{"not the IP literal", "http://127.0.0.1:51234/cb", false},
 		{"IP registration does not take localhost", "http://localhost:4000/ip", false},
-		{"IP port stays exact", "http://127.0.0.1:4001/ip", false},
+		{"registered IP port is ignored", "http://127.0.0.1:4001/ip", true},
 		{"lookalike", "http://localhost.example.com:51234/cb", false},
 		{"subdomain", "http://a.localhost:51234/cb", false},
 		{"trailing dot", "http://localhost.:51234/cb", false},

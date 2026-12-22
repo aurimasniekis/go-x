@@ -41,7 +41,14 @@
 //     [Server.CreateClient]) are off unless enabled, need no dynamic
 //     registration and are never evicted.
 //   - Rate limits per client address (IPv6 per /64) and persistent
-//     exponential backoff for client secrets.
+//     exponential backoff for client secrets ([WithClientAuthPerAddress]).
+//
+// # IDs
+//
+// [WithClientIDs] admits client IDs in the application's own format, also
+// those of clients moved over from another server; whether such a client is
+// confidential comes from its record. [WithGrantIDs] and [WithTokenIDs] name
+// grants and token records.
 //
 // # Scopes and grants
 //

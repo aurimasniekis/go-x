@@ -166,6 +166,9 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 	if s.hasher == nil {
 		s.hasher = token.NewSHA256("oauth")
 	}
+	if cfg.newClientID != nil && cfg.acceptID == nil {
+		return bad("a client ID generator needs a function that accepts its IDs (WithClientIDs)")
+	}
 	if len(cfg.static) > 0 {
 		s.static = make(map[string]staticClient, len(cfg.static))
 	}
@@ -210,6 +213,19 @@ func New[S any](st Store[S], opts ...Option) (*Server[S], error) {
 // issuedID reports whether id looks like a client ID the server issues.
 func (s *Server[S]) issuedID(id string) bool {
 	return s.fmtClient.Check(id) == nil || s.fmtConfidential.Check(id) == nil
+}
+
+// stored reports whether id is looked up in the store: one in the server's
+// formats, or one [WithClientIDs] accepts.
+func (s *Server[S]) stored(id string) bool {
+	return s.issuedID(id) || s.cfg.acceptID != nil && s.cfg.acceptID(id)
+}
+
+// needsSecret reports whether the stored client c, known as id, is
+// confidential. The record decides; an ID in the confidential format requires
+// a secret too, so that an incomplete record never makes a client public.
+func (s *Server[S]) needsSecret(id string, c Client) bool {
+	return c.Confidential() || len(c.SecretDigest) > 0 || s.fmtConfidential.Check(id) == nil
 }
 
 // fillLimits installs the default rate limiters for the nil ones.
@@ -300,6 +316,22 @@ func find[T any](digests [][]byte, get func([]byte) (T, error)) (T, error) {
 		lastErr = err
 	}
 	return zero, lastErr
+}
+
+// generateID returns a new record ID from gen, or a random one when gen is
+// nil.
+func generateID(gen func() (string, error)) (string, error) {
+	if gen == nil {
+		return newID()
+	}
+	id, err := gen()
+	if err != nil {
+		return "", fmt.Errorf("generate ID: %w", err)
+	}
+	if id == "" {
+		return "", reasonError("the ID generator returned an empty ID")
+	}
+	return id, nil
 }
 
 func newID() (string, error) {

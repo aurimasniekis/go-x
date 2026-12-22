@@ -354,10 +354,7 @@ func (s *Server[S]) resolveClient(ctx context.Context, ip, id string) (*resolved
 	if c, ok := s.static[id]; ok {
 		return &resolved{id: id, name: c.name, source: SourceStatic, uris: c.uris, scopes: c.scopes}, nil
 	}
-	if looksLikeURL(id) {
-		if s.cimd == nil {
-			return nil, badRequest(CodeInvalidRequest, "unknown client")
-		}
+	if s.cimd != nil && looksLikeURL(id) {
 		c, err := s.cimd.fetch(ctx, ratelimit.IPKey(ip), id)
 		if errors.Is(err, errFetchBusy) {
 			return nil, rateLimited(cimdBusyRetryAfter)
@@ -370,7 +367,7 @@ func (s *Server[S]) resolveClient(ctx context.Context, ip, id string) (*resolved
 		}
 		return c, nil
 	}
-	if (s.cfg.dcr || s.cfg.managed) && s.issuedID(id) {
+	if (s.cfg.dcr || s.cfg.managed) && s.stored(id) {
 		c, err := s.st.Client(ctx, id)
 		if errors.Is(err, ErrNotFound) {
 			return nil, badRequest(CodeInvalidRequest, "unknown client")
@@ -519,6 +516,25 @@ type metadataDocument struct {
 	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
 	GrantTypes              []string `json:"grant_types"`
 	ResponseTypes           []string `json:"response_types"`
+	// TokenEndpointAuthMethodsSupported is not part of RFC 7591; some
+	// clients list every method they can use.
+	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
+}
+
+// publicAuthMethod returns the authentication method to treat the document's
+// client with. The client is public when it names "none" or lists it among the
+// methods it supports, even if it prefers private_key_jwt.
+func (d *metadataDocument) publicAuthMethod() (string, *metadataError) {
+	supported := d.TokenEndpointAuthMethodsSupported
+	public := slices.Contains(supported, authNone)
+	switch method := d.TokenEndpointAuthMethod; {
+	case method == "private_key_jwt" && public:
+		return authNone, nil
+	case method == "" && len(supported) > 0 && !public:
+		return "", problem(CodeInvalidClientMetadata, "only token_endpoint_auth_method \"none\" is supported")
+	default:
+		return method, nil
+	}
 }
 
 // fetch returns the client described by the document at id, from the cache
@@ -592,7 +608,7 @@ func parseMetadataDocument(id string, body []byte, hosts []string, localhost boo
 		return nil, problem(CodeInvalidRequest, "document is not a JSON object")
 	}
 	for k := range raw {
-		if strings.HasPrefix(k, "client_secret") || k == "jwks" || k == "jwks_uri" {
+		if strings.HasPrefix(k, "client_secret") || k == "jwks" {
 			return nil, problem(CodeInvalidRequest, "document must not carry client credentials")
 		}
 	}
@@ -603,9 +619,21 @@ func parseMetadataDocument(id string, body []byte, hosts []string, localhost boo
 	if doc.ClientID != id {
 		return nil, problem(CodeInvalidRequest, "client_id does not match the document URL")
 	}
-	name, uris, p := cleanMetadata(doc.ClientName, doc.ClientURI, doc.RedirectURIs, doc.TokenEndpointAuthMethod, doc.GrantTypes, doc.ResponseTypes, false, hosts, localhost)
+	method, p := doc.publicAuthMethod()
 	if p != nil {
 		return nil, p
 	}
-	return &resolved{id: id, name: name, uri: doc.ClientURI, source: SourceMetadata, uris: uris, noRefresh: noRefresh(doc.GrantTypes)}, nil
+	// A document describes its client to every server: grant types this one
+	// does not offer are ignored.
+	grants := slices.DeleteFunc(slices.Clone(doc.GrantTypes), func(g string) bool {
+		return g != "authorization_code" && g != "refresh_token"
+	})
+	if len(doc.GrantTypes) > 0 && !slices.Contains(grants, "authorization_code") {
+		return nil, problem(CodeInvalidClientMetadata, "grant_types must include authorization_code")
+	}
+	name, uris, p := cleanMetadata(doc.ClientName, doc.ClientURI, doc.RedirectURIs, method, grants, doc.ResponseTypes, false, hosts, localhost)
+	if p != nil {
+		return nil, p
+	}
+	return &resolved{id: id, name: name, uri: doc.ClientURI, source: SourceMetadata, uris: uris, noRefresh: noRefresh(grants)}, nil
 }

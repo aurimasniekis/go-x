@@ -76,7 +76,7 @@ func (s *Server[S]) checkRotation(clientID string, grace time.Duration) error {
 	if grace < 0 {
 		return fmt.Errorf("%w: negative grace period", ErrInvalidOption)
 	}
-	if s.fmtConfidential.Check(clientID) != nil {
+	if !s.stored(clientID) {
 		return notFound("confidential client")
 	}
 	return nil
@@ -87,6 +87,13 @@ func (c change[S]) rotateClientSecret(ctx context.Context, clientID string, grac
 	secret, digest, err := s.newSecret(s.fmtSecret)
 	if err != nil {
 		return "", err
+	}
+	cl, err := c.st.Client(ctx, clientID)
+	if err != nil {
+		return "", fmt.Errorf("get client: %w", err)
+	}
+	if !s.needsSecret(clientID, cl) {
+		return "", notFound("confidential client")
 	}
 	var oldExpiresAt time.Time
 	if grace > 0 {
@@ -106,9 +113,14 @@ func (c change[S]) rotateClientSecret(ctx context.Context, clientID string, grac
 func (s *Server[S]) checkRegisteredSecret(c Client, secret string) bool {
 	grace := s.now().Before(c.OldSecretExpiresAt)
 	match := 0
-	// The secret may be stored under an older hashing key; compare every
-	// candidate, so that timing does not say which one matched.
-	for _, d := range s.lookupDigests(s.fmtSecret, secret) {
+	// Any secret is hashed, whatever its form: an imported client may have
+	// one in another. It may be stored under an older hashing key; compare
+	// every candidate, so that timing does not say which one matched.
+	digests, err := s.hasher.Digests(secret)
+	if err != nil {
+		return false
+	}
+	for _, d := range digests {
 		match |= subtle.ConstantTimeCompare(d, c.SecretDigest)
 		if grace {
 			match |= subtle.ConstantTimeCompare(d, c.OldSecretDigest)
@@ -118,9 +130,21 @@ func (s *Server[S]) checkRegisteredSecret(c Client, secret string) bool {
 }
 
 // throttle runs a client secret check under the persistent backoff of the
-// client and the address.
+// client and the address. An id of "" means there is no such client: the
+// failure counts under a key of the address instead, so that made-up IDs cost
+// the same store steps without adding keys.
 func (s *Server[S]) throttle(ctx context.Context, ip, id string, check func() (bool, error)) *Error {
-	att, err := s.cfg.limits.ClientAuth.Attempt(ctx, clientKey(id), "oauth-ip:"+ratelimit.IPKey(ip))
+	addr := ratelimit.IPKey(ip)
+	var own string
+	switch {
+	case id == "":
+		own = "oauth-unknown:" + addr
+	case s.cfg.authByAddress:
+		own = "oauth-client-ip:" + addr + " " + id
+	default:
+		own = clientKey(id)
+	}
+	att, err := s.cfg.limits.ClientAuth.Attempt(ctx, own, "oauth-ip:"+addr)
 	if err != nil && !att.Allowed {
 		if att.RetryAfter > 0 {
 			return rateLimited(att.RetryAfter)
@@ -141,6 +165,6 @@ func (s *Server[S]) throttle(ctx context.Context, ip, id string, check func() (b
 		_ = att.Fail(done)
 		return invalidClient()
 	}
-	_ = att.Succeed(done, clientKey(id))
+	_ = att.Succeed(done, own)
 	return nil
 }

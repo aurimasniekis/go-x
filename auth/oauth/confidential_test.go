@@ -205,13 +205,13 @@ func (s countingBackoffStore) Get(ctx context.Context, key string) (ratelimit.Ba
 	return s.MemoryStore.Get(ctx, key)
 }
 
-// Made-up IDs of the confidential form are treated like any unknown ID and
-// leave no backoff state behind.
-func TestUnknownConfidentialIDWritesNoBackoff(t *testing.T) {
+// Made-up IDs cost the same backoff steps as a wrong secret, but under keys of
+// the address only: they leave no state of their own behind.
+func TestUnknownConfidentialIDWritesNoBackoffPerID(t *testing.T) {
 	t.Parallel()
 	var keys []string
 	e := newEnv(t, oauth.WithLimits(oauth.Limits{
-		ClientAuth: ratelimit.NewBackoff(countingBackoffStore{&ratelimit.MemoryStore{}, &keys}),
+		ClientAuth: ratelimit.NewBackoff(countingBackoffStore{&ratelimit.MemoryStore{}, &keys}, ratelimit.WithFree(100)),
 	}))
 	for _, c := range []string{"A", "B", "C"} {
 		id := "oauth_cc_" + strings.Repeat(c, 43)
@@ -235,8 +235,13 @@ func TestUnknownConfidentialIDWritesNoBackoff(t *testing.T) {
 			}
 		}
 	}
-	if len(keys) != 0 {
-		t.Fatalf("backoff keys: %q", keys)
+	if len(keys) == 0 {
+		t.Fatal("no backoff steps: an unknown ID is cheaper than a wrong secret")
+	}
+	for _, k := range keys {
+		if k != "oauth-unknown:"+testIP && k != "oauth-ip:"+testIP {
+			t.Fatalf("backoff key: %q", k)
+		}
 	}
 }
 

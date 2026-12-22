@@ -31,7 +31,8 @@ const (
 //
 // Clients returned by a [Server] carry no secret digests.
 type Client struct {
-	// ID is the client_id the server issued.
+	// ID is the client_id: one the server issued, or one [WithClientIDs]
+	// accepts.
 	ID string
 	// Name is the display name of the client.
 	Name string
