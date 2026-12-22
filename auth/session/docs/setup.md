@@ -179,5 +179,41 @@ Secrets stay out of logs and formatted output. `%v`, `%+v` and `%#v` never show 
 
 ## Cleaning up
 
-Revoked and expired sessions stay in the store until `m.Purge(ctx)`
+Revoked, idle and expired sessions stay in the store until `m.Purge(ctx)`
 deletes them. Run it periodically, for example hourly.
+
+To keep a history of ended sessions, give the manager a retention period:
+
+```go
+m, err := session.NewManager(store, session.WithRetention(30*24*time.Hour))
+```
+
+`Purge` then deletes a session only once it has been ended (revoked or
+rotated, idle, or past its absolute lifetime) for that long. Kept sessions
+are refused like any ended one and `m.List` does not show them; read the
+history from your own tables. The store must implement
+`session.RetentionStore`. Only `Manager.Purge` applies the retention: a
+job that calls the store's `Purge` directly still deletes revoked sessions
+at once. A kept session that ended only by idling is not marked revoked, so
+raising the idle timeout can make it valid again until its absolute
+lifetime ends.
+
+## Acting for a session by its ID
+
+An upload link or an OAuth connection can store `Session.ID` and check the
+session later, without the token:
+
+```go
+s, err := m.ValidateID(ctx, link.SessionID)
+if errors.Is(err, session.ErrUnauthorized) {
+    // the session ended or your WithCheck function refuses it
+} else if err != nil {
+    // could not check: answer with a server error
+}
+```
+
+It applies the same rules as `Validate`, `WithCheck` included, and does not
+record a use, so the idle timeout still counts from the user's own last
+request. An ID is not a secret and not a credential: only pass one your
+server stored itself. Rotation gives the session a new ID, so move stored
+IDs when you rotate. The store must implement `session.IDStore`.

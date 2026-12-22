@@ -10,8 +10,9 @@ import (
 	"time"
 )
 
-// MemoryStore is a [Store], [TxStore] and [ScopeStore] in memory, for tests, examples and
-// single-process applications that accept losing every session on
+// MemoryStore is a [Store] in memory that also implements [TxStore],
+// [ScopeStore], [ReauthStore], [ReauthTxStore], [IDStore] and
+// [RetentionStore], for tests, examples and single-process applications that accept losing every session on
 // restart. Its zero value is empty and ready to use; it is safe for
 // concurrent use. It copies sessions in and out, so callers cannot
 // change stored data through a returned value.
@@ -178,6 +179,17 @@ func (st *MemoryStore) List(ctx context.Context, userID string) ([]Session, erro
 
 // Purge implements [Store.Purge].
 func (st *MemoryStore) Purge(ctx context.Context, expiredBefore, idleBefore time.Time) (int64, error) {
+	return st.purge(ctx, expiredBefore, idleBefore, func(time.Time) bool { return true })
+}
+
+// PurgeRetained implements [RetentionStore].
+func (st *MemoryStore) PurgeRetained(ctx context.Context, revokedBefore, expiredBefore, idleBefore time.Time) (int64, error) {
+	return st.purge(ctx, expiredBefore, idleBefore, func(at time.Time) bool { return !at.After(revokedBefore) })
+}
+
+// purge deletes the expired and idle sessions, and the revoked ones
+// whose revocation time purgeRevoked accepts.
+func (st *MemoryStore) purge(ctx context.Context, expiredBefore, idleBefore time.Time, purgeRevoked func(time.Time) bool) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, fmt.Errorf("session: %w", err)
 	}
@@ -186,7 +198,8 @@ func (st *MemoryStore) Purge(ctx context.Context, expiredBefore, idleBefore time
 	var n int64
 	for key, row := range st.rows {
 		s := &row.s
-		if s.RevokedAt.IsZero() && s.ExpiresAt.After(expiredBefore) && s.LastSeenAt.After(idleBefore) {
+		revoked := !s.RevokedAt.IsZero() && purgeRevoked(s.RevokedAt)
+		if !revoked && s.ExpiresAt.After(expiredBefore) && s.LastSeenAt.After(idleBefore) {
 			continue
 		}
 		delete(st.rows, key)
@@ -219,6 +232,48 @@ func (st *MemoryStore) RevokeScope(ctx context.Context, scope, reason string, at
 		}
 	}
 	return n, nil
+}
+
+// Reauthenticate implements [ReauthStore].
+func (st *MemoryStore) Reauthenticate(ctx context.Context, digest []byte, authAt, mfaAt time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("session: %w", err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	row, ok := st.rows[string(digest)]
+	switch {
+	case !ok:
+		return ErrNotFound
+	case !row.s.RevokedAt.IsZero():
+		return ErrRevoked
+	}
+	if authAt.After(row.s.AuthAt) {
+		row.s.AuthAt = authAt
+	}
+	if mfaAt.After(row.s.MFAAt) {
+		row.s.MFAAt = mfaAt
+	}
+	return nil
+}
+
+// ReauthenticateTx implements [ReauthTxStore]; it ignores q, which may be nil.
+func (st *MemoryStore) ReauthenticateTx(ctx context.Context, _ Querier, digest []byte, authAt, mfaAt time.Time) error {
+	return st.Reauthenticate(ctx, digest, authAt, mfaAt)
+}
+
+// ByID implements [IDStore].
+func (st *MemoryStore) ByID(ctx context.Context, id string) (Session, error) {
+	if err := ctx.Err(); err != nil {
+		return Session{}, fmt.Errorf("session: %w", err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	row, ok := st.ids[id]
+	if !ok {
+		return Session{}, ErrNotFound
+	}
+	return row.s.Clone(), nil
 }
 
 // CreateTx implements [TxStore]; it ignores q, which may be nil.

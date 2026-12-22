@@ -13,9 +13,14 @@
 //
 //   - [Manager.Create] after sign-in, [Manager.Authenticate] per
 //     request, [Manager.Validate] to re-check without counting as use.
-//   - [Manager.Rotate] whenever privilege changes (second factor passed,
-//     reauthentication), [Manager.Revoke], [Manager.RevokeID],
-//     [Manager.RevokeUser], [Manager.List] and [Manager.Purge].
+//   - [Manager.Rotate] whenever privilege changes (such as the second
+//     factor of a limited session), [Manager.Revoke], [Manager.RevokeID],
+//     [Manager.RevokeUser], [Manager.List] and [Manager.Purge]
+//     ([WithRetention] keeps ended sessions for a while).
+//   - [Manager.Reauthenticate] records a password or second factor
+//     confirmed again without replacing the token or CSRF secret.
+//   - [Manager.ValidateID] checks a session by its ID, for things that
+//     act for it, such as upload links.
 //   - [Manager.RequireRecent] for step-up: a recent primary
 //     authentication, optionally a recent second factor. A
 //     [Session.Limited] session (second factor pending) never passes.

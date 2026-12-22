@@ -48,6 +48,14 @@ func (s wrongStore) RevokeUserTx(ctx context.Context, q session.Querier, u, e, r
 	return 0, err
 }
 
+func (s wrongStore) ReauthenticateTx(ctx context.Context, q session.Querier, d []byte, authAt, mfaAt time.Time) error {
+	if err := s.Reauthenticate(ctx, d, authAt, mfaAt); err != nil {
+		return err
+	}
+	_, err := q.ExecContext(ctx, "UPDATE")
+	return err
+}
+
 const childEnv = "SESSIONTEST_WRONG_STORE_CHILD"
 
 // TestWrongStoreChild is the suite run that must fail; it only runs as
@@ -78,6 +86,7 @@ func TestWrongStoreIsFlagged(t *testing.T) {
 		"RevokeTx failed but the session is revoked",
 		"RevokeIDTx failed but the session is revoked",
 		"RevokeUserTx failed but a session is revoked",
+		"ReauthenticateTx failed but the session changed",
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
