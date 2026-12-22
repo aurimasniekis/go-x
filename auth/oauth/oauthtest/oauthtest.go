@@ -282,12 +282,8 @@ func (s suite[S]) codeTake(t *testing.T) {
 	second.UsedAt = time.Time{}
 	equal(t, "second take (other fields)", second, rec)
 	used, err := st.Code(ctx, d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !used.UsedAt.Equal(base.Add(time.Second)) {
-		t.Fatalf("Code after TakeCode: UsedAt = %v, want the time given to TakeCode", used.UsedAt)
-	}
+	must(t, "Code after TakeCode", err)
+	equal(t, "Code after TakeCode: UsedAt", used.UsedAt.UTC(), base.Add(time.Second).UTC())
 
 	// Exactly one concurrent taker sees a zero UsedAt.
 	d2 := []byte("code-2")
