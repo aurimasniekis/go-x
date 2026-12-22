@@ -389,6 +389,15 @@
       "description": "Provider-neutral streaming speech recognition and synthesis: stream interfaces, resilient fallback, takes, pacing, text helpers and test fakes."
     },
     {
+      "name": "sqlbackup",
+      "tier": "feature",
+      "description": "Backup and restore for SQLite apps: online backups with a manifest, verification, offline restore bundles, pre-migration backups and pruning.",
+      "allow": [
+        "sqlitedb",
+        "sqlmigrate"
+      ]
+    },
+    {
       "name": "sqlidempotency",
       "tier": "feature",
       "description": "SQLite store for humakit's Idempotency-Key replay: records survive restarts, with expiry and purge, through sqlitedb.",
