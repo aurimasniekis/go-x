@@ -74,6 +74,9 @@ ones when it is full.
   requested; a refresh may ask for a narrower access token, while the refresh
   token keeps the grant (RFC 6749 section 6). Narrowing needs a `GrantStore`,
   which keeps the scope of each token. Nothing adds a scope to a grant.
+  Narrowing covers `Grant.Scopes` only: a narrowed token still carries the
+  whole application payload (`Grant.Scope`), so an application that uses
+  narrowing should authorize from `Scopes`, not from the payload.
 - **No choice never means everything.** `OnlyScopes()` with no names is an
   error for a request with scopes, a client limited to a list never gets a
   grant without scopes, and an empty `GrantSelector` revokes nothing.

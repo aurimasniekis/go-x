@@ -161,7 +161,9 @@ type Grant[S any] struct {
 	// NoRefresh is copied from the client: no refresh token is issued and
 	// the refresh_token grant is refused. A store must persist it.
 	NoRefresh bool
-	// Scope is the application's payload.
+	// Scope is the application's payload. A refresh that narrows the scope
+	// does not narrow it: [Server.Authenticate] returns it whole, with only
+	// Scopes narrowed, so authorize from Scopes when using narrowing.
 	Scope     S
 	CreatedAt time.Time
 	// ExpiresAt is the absolute end of the grant, however often its

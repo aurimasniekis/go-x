@@ -779,7 +779,10 @@ func (c change[S]) revoke(ctx context.Context, r *RevokeRequest) (RevokeResult, 
 
 // Authenticate checks a bearer access token and returns the grant it
 // belongs to. The application then enforces the grant's scopes and payload.
-// For a token narrowed at refresh, [Grant.Scopes] are the token's.
+// For a token narrowed at refresh, [Grant.Scopes] are the token's, but
+// [Grant.Scope], the application's payload, is still the whole grant's. An
+// application that uses narrowing should authorize from Scopes, not from the
+// payload.
 //
 // Every refusal (malformed, unknown, a refresh token, expired, revoked
 // grant, a grant for another resource) returns exactly [ErrInvalidToken]. A
