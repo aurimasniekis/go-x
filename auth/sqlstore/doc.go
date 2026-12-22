@@ -35,6 +35,9 @@
 // columns, instead of keeping it silently. Times are INTEGER Unix
 // milliseconds in columns named *_at, 0 meaning "not set".
 //
+// An application that uses only some of the stores passes [WithStores] to
+// [Install], [Verify] and [SchemaFor]; without it they cover all four.
+//
 // The five auth_oauth_* tables of [OAuth] are separate: [InstallOAuth],
 // [OAuthSchema], [OAuthSchemaFor] and [VerifyOAuth] do for them what
 // [Install], [Schema], [SchemaFor] and [Verify] do for the rest.

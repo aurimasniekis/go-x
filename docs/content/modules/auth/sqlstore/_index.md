@@ -56,7 +56,7 @@ with the rest of the transaction.
 
 ## Schema
 
-`Install` creates these tables in one transaction. Every table is `STRICT`
+`Install` creates these tables (or [some of them](#only-some-stores)) in one transaction. Every table is `STRICT`
 (SQLite 3.37 or newer), boolean columns have `CHECK` constraints, and every
 time is INTEGER **Unix milliseconds** in a column named `*_at`, 0 meaning
 "not set". If a table of the same name already exists with other columns
@@ -67,7 +67,26 @@ differences, and creates nothing; it does not migrate or silently keep it.
 To keep the SQL in your own migrations, copy `sqlstore.Schema` (the version
 below belongs to this release) and call `sqlstore.Verify(ctx, db)` at start
 or in a test: it checks the column names, types, NOT NULL flags and primary
-keys of all four tables.
+keys of all four tables (or of the [selected ones](#only-some-stores)).
+
+### Only some stores
+
+`Install`, `Verify` and `SchemaFor` cover all four tables by default. An
+application that uses only some of the stores names them with `WithStores`:
+
+```go
+only := sqlstore.WithStores(sqlstore.StoreOIDCStates)
+_ = sqlstore.Install(ctx, db, only) // creates auth_oidc_states, nothing else
+_ = sqlstore.Verify(ctx, db, only)  // does not ask for the other tables
+sql, _ := sqlstore.SchemaFor(only)  // the SQL for your migrations
+states := sqlstore.OIDCStates(db)
+```
+
+The stores are `StoreSessions`, `StoreAPITokens`, `StoreOIDCStates` and
+`StoreLoginThrottle`; `Schema` always holds all four. The OAuth tables have
+their own functions (see [OAuth](#oauth-authorization-server)), which ignore
+`WithStores`. So does `Purge`, which needs the tables it purges: with a
+subset, call the purge methods of the stores you use (see [Purging](#purging)).
 
 ### Other table names
 

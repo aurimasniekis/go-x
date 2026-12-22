@@ -101,3 +101,31 @@ func ExampleVerify() {
 	// verify custom names: <nil>
 	// verify default names: true
 }
+
+// An application that only signs users in with OpenID Connect needs one table.
+func ExampleWithStores() {
+	ctx := context.Background()
+	dir, err := os.MkdirTemp("", "sqlstore")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	db, err := sqlitedb.Open(ctx, filepath.Join(dir, "app.db"))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = db.Close() }()
+
+	only := sqlstore.WithStores(sqlstore.StoreOIDCStates)
+	if err := sqlstore.Install(ctx, db, only); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println("verify the OIDC states:", sqlstore.Verify(ctx, db, only))
+	fmt.Println("sessions table missing:", errors.Is(sqlstore.Verify(ctx, db), sqlitedb.ErrTableMissing))
+	// Output:
+	// verify the OIDC states: <nil>
+	// sessions table missing: true
+}

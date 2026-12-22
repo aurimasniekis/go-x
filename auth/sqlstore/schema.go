@@ -100,7 +100,9 @@ const schemaLoginThrottle = `CREATE TABLE IF NOT EXISTS auth_login_throttle (
 //     keyed by the digest of the state parameter;
 //   - auth_login_throttle, for [Backoff]: one row per throttled key.
 //
-// The tables of the OAuth authorization server store are in [OAuthSchema].
+// It holds all four; [SchemaFor] with [WithStores] returns the SQL for some of
+// them. The tables of the OAuth authorization server store are in
+// [OAuthSchema].
 //
 // The tables are STRICT (SQLite 3.37 or newer) and the boolean columns have
 // CHECK constraints. Every time is an INTEGER of Unix milliseconds in UTC in
@@ -109,14 +111,19 @@ const schemaLoginThrottle = `CREATE TABLE IF NOT EXISTS auth_login_throttle (
 const Schema = schemaSessions + schemaAPITokens + schemaOIDCStates + schemaLoginThrottle
 
 // SchemaFor returns [Schema] with the table names (and the index names
-// derived from them) of the [WithTables] option. It returns an error
-// wrapping [ErrInvalidOption] for an invalid or duplicate name.
+// derived from them) of the [WithTables] option, limited to the tables of the
+// [WithStores] option. It returns an error wrapping [ErrInvalidOption] for an
+// invalid or duplicate name or an invalid WithStores.
 func SchemaFor(opts ...Option) (string, error) {
-	t, err := resolveTables(opts)
+	_, tables, err := resolveSpecs(opts)
 	if err != nil {
 		return "", err
 	}
-	return renameSchema(Schema, t), nil
+	var b strings.Builder
+	for _, s := range tables {
+		b.WriteString(s.ddl)
+	}
+	return b.String(), nil
 }
 
 // renameSchema replaces the default table names in ddl in one pass, so a
@@ -182,28 +189,28 @@ func specs(t Tables) []tableSpec {
 	}
 }
 
-// Install creates the stores' tables in db, in one transaction, and checks
-// them. A table that already exists under the same name with other columns
+// Install creates the stores' tables (all four, or those of [WithStores]) in
+// db, in one transaction, and checks them. A table that already exists under the same name with other columns
 // (for example one from before times were stored in milliseconds, see the
 // CHANGELOG) is not replaced or silently kept: Install fails with an error
 // wrapping [sqlitedb.ErrSchemaMismatch] that names the differences. It is
-// safe to call on every start. It returns [ErrInvalidOption] for a nil db or
-// an invalid table name, and otherwise the database's error, wrapped.
+// safe to call on every start. It returns [ErrInvalidOption] for a nil db, an
+// invalid table name or an invalid [WithStores], and otherwise the database's error, wrapped.
 func Install(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
-	return install(ctx, db, "install", specs, opts)
+	if db == nil {
+		return fmt.Errorf("sqlstore: install: nil database: %w", ErrInvalidOption)
+	}
+	_, tables, err := resolveSpecs(opts)
+	if err != nil {
+		return fmt.Errorf("sqlstore: install: %w", err)
+	}
+	return install(ctx, db, "install", tables)
 }
 
-// install creates and checks the tables of specsOf in one transaction.
-func install(ctx context.Context, db *sqlitedb.DB, op string, specsOf func(Tables) []tableSpec, opts []Option) error {
-	if db == nil {
-		return fmt.Errorf("sqlstore: %s: nil database: %w", op, ErrInvalidOption)
-	}
-	t, err := resolveTables(opts)
-	if err != nil {
-		return fmt.Errorf("sqlstore: %s: %w", op, err)
-	}
-	err = db.Tx(ctx, "sqlstore."+strings.ReplaceAll(op, " ", "_"), func(tx *sqlitedb.Tx) error {
-		for _, s := range specsOf(t) {
+// install creates and checks the tables in one transaction.
+func install(ctx context.Context, db *sqlitedb.DB, op string, tables []tableSpec) error {
+	err := db.Tx(ctx, "sqlstore."+strings.ReplaceAll(op, " ", "_"), func(tx *sqlitedb.Tx) error {
+		for _, s := range tables {
 			if err := sqlitedb.EnsureTable(ctx, tx, s.name, s.ddl, s.cols); err != nil {
 				return err
 			}
@@ -216,22 +223,22 @@ func install(ctx context.Context, db *sqlitedb.DB, op string, specsOf func(Table
 	return nil
 }
 
-// Verify checks that the stores' tables exist in db with the columns of
-// [Schema], for applications that copy the SQL into their own migrations. It
+// Verify checks that the stores' tables (all four, or those of [WithStores])
+// exist in db with the columns of [Schema], for applications that copy the SQL into their own migrations. It
 // returns nil when they match, an error wrapping [sqlitedb.ErrTableMissing] or
 // [sqlitedb.ErrSchemaMismatch] naming the table and the differences
-// otherwise, and an error wrapping [ErrInvalidOption] for a nil db or an
-// invalid table name. It compares column names, types, NOT NULL and the
+// otherwise, and an error wrapping [ErrInvalidOption] for a nil db, an
+// invalid table name or an invalid WithStores. It compares column names, types, NOT NULL and the
 // primary key, not CHECK constraints, indexes or STRICT.
 func Verify(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
 	if db == nil {
 		return fmt.Errorf("sqlstore: verify: nil database: %w", ErrInvalidOption)
 	}
-	t, err := resolveTables(opts)
+	_, tables, err := resolveSpecs(opts)
 	if err != nil {
 		return fmt.Errorf("sqlstore: verify: %w", err)
 	}
-	return verify(ctx, db, "verify", specs(t))
+	return verify(ctx, db, "verify", tables)
 }
 
 func verify(ctx context.Context, db *sqlitedb.DB, op string, tables []tableSpec) error {

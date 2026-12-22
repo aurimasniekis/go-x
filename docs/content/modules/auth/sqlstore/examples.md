@@ -196,3 +196,40 @@ verify default names: true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlstore#example-Verify)
+
+## WithStores
+
+An application that only signs users in with OpenID Connect needs one table.
+
+```go
+ctx := context.Background()
+dir, err := os.MkdirTemp("", "sqlstore")
+if err != nil {
+    fmt.Println(err)
+    return
+}
+defer func() { _ = os.RemoveAll(dir) }()
+db, err := sqlitedb.Open(ctx, filepath.Join(dir, "app.db"))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+defer func() { _ = db.Close() }()
+
+only := sqlstore.WithStores(sqlstore.StoreOIDCStates)
+if err := sqlstore.Install(ctx, db, only); err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println("verify the OIDC states:", sqlstore.Verify(ctx, db, only))
+fmt.Println("sessions table missing:", errors.Is(sqlstore.Verify(ctx, db), sqlitedb.ErrTableMissing))
+```
+
+Output:
+
+```text
+verify the OIDC states: <nil>
+sessions table missing: true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlstore#example-WithStores)
