@@ -21,6 +21,13 @@ type Filter struct {
 	Until time.Time
 	// Action selects one action, such as "user.login".
 	Action string
+	// ActionPrefix selects the actions that start with this text, such as
+	// "user.". It is compared byte for byte: case matters, and "%" and "_"
+	// are ordinary characters. When Action is set too, both must match.
+	ActionPrefix string
+	// Via selects events that arrived through this channel: the exact value
+	// of the event's Meta.Via, such as "http". Actor.Via is not considered.
+	Via string
 	// Outcome selects one outcome.
 	Outcome audit.Outcome
 	// ActorID selects events by this actor's ID.
@@ -93,6 +100,15 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 	if f.Action != "" {
 		add("action = ?", f.Action)
 	}
+	if f.ActionPrefix != "" {
+		add("action >= ?", f.ActionPrefix)
+		if end, ok := prefixEnd(f.ActionPrefix); ok {
+			add("action < ?", end)
+		}
+	}
+	if f.Via != "" {
+		add("via = ?", f.Via)
+	}
 	if f.Outcome != "" {
 		add("outcome = ?", string(f.Outcome))
 	}
@@ -122,6 +138,22 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 	args = append(args, min(limit, s.maxQuery))
 	out, _, err := s.scan(ctx, "auditchain.query", query, args)
 	return out, err
+}
+
+// prefixEnd returns the smallest string above every string that starts with p,
+// so that "s >= p AND s < end" selects the prefix under SQLite's byte-wise
+// BINARY collation. A range needs no escaping and can use an index, unlike
+// LIKE, which also ignores ASCII case. ok is false when there is no such bound
+// (p is empty or all 0xff bytes).
+func prefixEnd(p string) (end string, ok bool) {
+	b := []byte(p)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xff {
+			b[i]++
+			return string(b[:i+1]), true
+		}
+	}
+	return "", false
 }
 
 // scan runs a SELECT of [columns] and returns its records and raw rows.

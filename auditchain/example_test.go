@@ -149,6 +149,36 @@ func ExampleStore_List() {
 	// 1 user.login
 }
 
+// ActionPrefix selects a family of actions and Via the channel they arrived
+// through (Meta.Via).
+func ExampleStore_List_actionPrefixAndVia() {
+	s, _, cleanup := exampleStore()
+	defer cleanup()
+	ctx := context.Background()
+	for _, e := range []struct{ action, via string }{
+		{"user.login", "http"},
+		{"user.login", "cli"},
+		{"project.rename", "http"},
+		{"user.logout", "http"},
+	} {
+		if err := s.Write(ctx, audit.Event{Action: e.action, Meta: audit.Meta{Via: e.via}}); err != nil {
+			fmt.Println(err)
+			return
+		}
+	}
+	page, err := s.List(ctx, auditchain.ListOptions{ActionPrefix: "user.", Via: "http"})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for i := range page.Records {
+		fmt.Println(page.Records[i].Seq, page.Records[i].Event.Action)
+	}
+	// Output:
+	// 4 user.logout
+	// 1 user.login
+}
+
 // Seal the details of every event with a keyring purpose. The database holds
 // ciphertext, Verify needs no key, and Query opens the details only through a
 // Store that has the key.
