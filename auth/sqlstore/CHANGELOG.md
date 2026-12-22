@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.7.0...auth/sqlstore/v0.8.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth/sqlstore:** the auth_oauth_clients, auth_oauth_grants and auth_oauth_tokens tables have new columns. Stop every process that uses the database, run the migration SQL below (with custom table names, use yours), then start the new version; neither version accepts the other's tables.
+
+### Features
+
+* **auth/sqlstore:** managed clients, client scopes and grant details ([#496](https://github.com/aurimasniekis/go-x/issues/496)) ([f296f30](https://github.com/aurimasniekis/go-x/commit/f296f3099301b8a9b98e05adca3726cfff0bc40e))
+
 ## [0.7.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.6.0...auth/sqlstore/v0.7.0) (2026-12-22)
 
 

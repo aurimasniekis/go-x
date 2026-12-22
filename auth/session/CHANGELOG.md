@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/aurimasniekis/go-x/compare/auth/session/v0.5.0...auth/session/v0.6.0) (2026-12-22)
+
+
+### Features
+
+* **auth/session:** keep the cookie of a rotated session and report whether a revoke ended one ([#498](https://github.com/aurimasniekis/go-x/issues/498)) ([42bdf82](https://github.com/aurimasniekis/go-x/commit/42bdf828269909b62daecd82d9a3d55d9913d05e))
+
 ## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auth/session/v0.4.0...auth/session/v0.5.0) (2026-12-22)
 
 
