@@ -91,6 +91,7 @@ your application: check the token prefix, then pick the verifier.
 | Metadata documents | on, zero `netpolicy.Policy` | `WithMetadataDocuments`, `WithoutMetadataDocuments` |
 | Static clients | none | `WithStaticClients` |
 | Confidential dynamic clients | off | `WithConfidentialClients` |
+| Managed clients | off | `WithManagedClients` |
 | `localhost` redirect URIs | refused | `WithLocalhostRedirects` |
 | Register limit | burst 5, one per 10 s, per address | `WithLimits` |
 | Authorize limit | burst 30, one per 2 s | `WithLimits` |

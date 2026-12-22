@@ -15,6 +15,9 @@ import (
 // use and must not be copied after first use. Grant payloads are stored as
 // given (a shallow copy).
 //
+// MemoryStore also implements [ClientSecretStore], [GrantStore] and
+// [ManagedClientStore].
+//
 // MemoryStore implements [TxStore] so that the transactional methods of a
 // [Server] can be used in tests. It ignores the querier and has no rollback:
 // a write stays even when the caller's transaction does not commit.
@@ -136,7 +139,7 @@ func (m *MemoryStore[S]) CountUnusedClients(ctx context.Context) (int, error) {
 	defer m.mu.Unlock()
 	n := 0
 	for id := range m.clients {
-		if c := m.clients[id]; c.LastUsedAt.IsZero() {
+		if c := m.clients[id]; c.LastUsedAt.IsZero() && !c.Managed {
 			n++
 		}
 	}
@@ -151,7 +154,7 @@ func (m *MemoryStore[S]) EvictOldestUnused(ctx context.Context, n int) error {
 	defer m.mu.Unlock()
 	var unused []Client
 	for id := range m.clients {
-		if c := m.clients[id]; c.LastUsedAt.IsZero() {
+		if c := m.clients[id]; c.LastUsedAt.IsZero() && !c.Managed {
 			unused = append(unused, c)
 		}
 	}
@@ -162,6 +165,71 @@ func (m *MemoryStore[S]) EvictOldestUnused(ctx context.Context, n int) error {
 		delete(m.clients, unused[i].ID)
 	}
 	return nil
+}
+
+// InsertClient implements [ManagedClientStore.InsertClient].
+func (m *MemoryStore[S]) InsertClient(ctx context.Context, c Client) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	if _, ok := m.clients[c.ID]; ok {
+		return fmt.Errorf("%w: %s", ErrClientExists, c.ID)
+	}
+	m.clients[c.ID] = cloneClient(c)
+	return nil
+}
+
+// UpdateClient implements [ManagedClientStore.UpdateClient].
+func (m *MemoryStore[S]) UpdateClient(ctx context.Context, c Client) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	cur, ok := m.clients[c.ID]
+	if !ok {
+		return notFound("client")
+	}
+	cur.Name, cur.URI, cur.NoRefresh = c.Name, c.URI, c.NoRefresh
+	cur.RedirectURIs, cur.Scopes = slices.Clone(c.RedirectURIs), slices.Clone(c.Scopes)
+	m.clients[c.ID] = cur
+	return nil
+}
+
+// DeleteClient implements [ManagedClientStore.DeleteClient].
+func (m *MemoryStore[S]) DeleteClient(ctx context.Context, id string) error {
+	if err := m.lock(ctx); err != nil {
+		return err
+	}
+	defer m.mu.Unlock()
+	if _, ok := m.clients[id]; !ok {
+		return notFound("client")
+	}
+	delete(m.clients, id)
+	return nil
+}
+
+// FindClients implements [ManagedClientStore.FindClients].
+func (m *MemoryStore[S]) FindClients(ctx context.Context, f ClientFilter) ([]Client, error) {
+	if err := m.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer m.mu.Unlock()
+	f = f.normalized()
+	newest := func(a, b Client) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
+	}
+	before := Client{CreatedAt: f.Before.At, ID: f.Before.ID}
+	var out []Client
+	for id := range m.clients {
+		c := m.clients[id]
+		if (f.Managed != nil && c.Managed != *f.Managed) || (!f.Before.IsZero() && newest(c, before) <= 0) {
+			continue
+		}
+		out = append(out, cloneClient(c))
+	}
+	slices.SortFunc(out, newest)
+	return out[:min(len(out), f.Limit)], nil
 }
 
 // PutRequest implements [Store.PutRequest].
@@ -428,6 +496,24 @@ func (m *MemoryStore[S]) MarkClientUsedTx(ctx context.Context, _ Querier, id str
 	return m.MarkClientUsed(ctx, id, at)
 }
 
+// InsertClientTx implements [ManagedClientStore]; it ignores q, which may be
+// nil.
+func (m *MemoryStore[S]) InsertClientTx(ctx context.Context, _ Querier, c Client) error {
+	return m.InsertClient(ctx, c)
+}
+
+// UpdateClientTx implements [ManagedClientStore]; it ignores q, which may be
+// nil.
+func (m *MemoryStore[S]) UpdateClientTx(ctx context.Context, _ Querier, c Client) error {
+	return m.UpdateClient(ctx, c)
+}
+
+// DeleteClientTx implements [ManagedClientStore]; it ignores q, which may be
+// nil.
+func (m *MemoryStore[S]) DeleteClientTx(ctx context.Context, _ Querier, id string) error {
+	return m.DeleteClient(ctx, id)
+}
+
 // RequestTx implements [TxStore]; it ignores q, which may be nil.
 func (m *MemoryStore[S]) RequestTx(ctx context.Context, _ Querier, digest []byte) (PendingRequest, error) {
 	return m.Request(ctx, digest)
@@ -557,4 +643,5 @@ func (m *MemoryStore[S]) TouchGrantTx(ctx context.Context, _ Querier, id string,
 var (
 	_ TxStore[struct{}]    = (*MemoryStore[struct{}])(nil)
 	_ GrantStore[struct{}] = (*MemoryStore[struct{}])(nil)
+	_ ManagedClientStore   = (*MemoryStore[struct{}])(nil)
 )

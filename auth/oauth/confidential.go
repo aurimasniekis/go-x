@@ -16,8 +16,8 @@ const (
 	authSecretPost  = "client_secret_post"
 )
 
-// RotateClientSecret issues a new secret for a confidential client that was
-// registered at run time and returns it; this is the only time it exists in
+// RotateClientSecret issues a new secret for a stored confidential client,
+// self-registered or managed, and returns it; this is the only time it exists in
 // clear text. With a positive grace the previous secret stays valid for that
 // long, so that the client can be reconfigured without an outage. With a zero
 // grace, the choice after a leak, it stops working at once. At most two

@@ -37,6 +37,9 @@
 //     [Server.RotateClientSecret]. Client ID metadata documents are fetched
 //     through netpolicy (no private networks, no redirects, bounded size).
 //     Static confidential clients exist but are off unless configured.
+//   - Clients the application manages ([WithManagedClients],
+//     [Server.CreateClient]) are off unless enabled, need no dynamic
+//     registration and are never evicted.
 //   - Rate limits per client address (IPv6 per /64) and persistent
 //     exponential backoff for client secrets.
 //
@@ -56,7 +59,9 @@
 // [Server.Handler], with [WithAuditTx] writing the audit entry in it, and
 // [Server.DecideTx], [Server.TokenTx], [Server.RevokeTx],
 // [Server.RevokeGrantTx], [Server.RevokeGrantsTx] and
-// [Server.RotateClientSecretTx] write in the caller's. Without either, the server writes step by step.
+// [Server.RotateClientSecretTx], [Server.CreateClientTx],
+// [Server.UpdateClientTx] and [Server.DeleteClientTx] write in the caller's.
+// Without either, the server writes step by step.
 //
 // # Tokens and storage
 //

@@ -35,8 +35,8 @@ const (
 
 // Limits of [GrantFilter.Limit].
 const (
-	defaultGrantLimit = 100
-	maxGrantLimit     = 1000
+	defaultListLimit = 100
+	maxListLimit     = 1000
 )
 
 // ErrScopeChoice means a [Decision] chose scopes that were not requested, or
@@ -123,9 +123,9 @@ type GrantFilter struct {
 // normalized applies the default and the maximum of Limit.
 func (f GrantFilter) normalized() GrantFilter {
 	if f.Limit <= 0 {
-		f.Limit = defaultGrantLimit
+		f.Limit = defaultListLimit
 	}
-	f.Limit = min(f.Limit, maxGrantLimit)
+	f.Limit = min(f.Limit, maxListLimit)
 	return f
 }
 

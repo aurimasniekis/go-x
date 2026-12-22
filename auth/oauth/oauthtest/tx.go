@@ -75,6 +75,7 @@ func RunTx[S any](t *testing.T, newStore func(t *testing.T) oauth.Store[S], newQ
 		fn   func(t *testing.T)
 	}{
 		{"ClientsTx", s.clientsTx},
+		{"ManagedClientsTx", s.managedClientsTx},
 		{"RequestsTx", s.requestsTx},
 		{"CodesTx", s.codesTx},
 		{"GrantsTx", s.grantsTx},
@@ -144,6 +145,33 @@ func (s txSuite[S]) clientsTx(t *testing.T) {
 	notFound(t, "evicted client", err)
 	_, err = st.ClientTx(ctx, q, first.ID)
 	must(t, "ClientTx of a used client", err)
+}
+
+func (s txSuite[S]) managedClientsTx(t *testing.T) {
+	t.Helper()
+	st, ok := s.txStore(t).(interface {
+		oauth.TxStore[S]
+		oauth.ManagedClientStore
+	})
+	if !ok {
+		t.Skip("store does not implement oauth.ManagedClientStore")
+	}
+	ctx, q := t.Context(), s.newQuerier(t)
+	c := managedClient(0, base)
+	must(t, "InsertClientTx", st.InsertClientTx(ctx, q, c))
+	if err := st.InsertClientTx(ctx, q, c); !errors.Is(err, oauth.ErrClientExists) {
+		t.Fatalf("InsertClientTx twice: err = %v, want ErrClientExists", err)
+	}
+	c.Name = "Renamed"
+	must(t, "UpdateClientTx", st.UpdateClientTx(ctx, q, c))
+	got, err := st.ClientTx(ctx, q, c.ID)
+	must(t, "ClientTx", err)
+	equal(t, "updated client", got, c)
+	must(t, "DeleteClientTx", st.DeleteClientTx(ctx, q, c.ID))
+	_, err = st.ClientTx(ctx, q, c.ID)
+	notFound(t, "ClientTx after delete", err)
+	notFound(t, "DeleteClientTx twice", st.DeleteClientTx(ctx, q, c.ID))
+	notFound(t, "UpdateClientTx of a deleted client", st.UpdateClientTx(ctx, q, c))
 }
 
 func (s txSuite[S]) requestsTx(t *testing.T) {

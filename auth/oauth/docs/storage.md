@@ -64,6 +64,32 @@ UPDATE oauth_codes SET used_at = $2 WHERE digest = $1 AND used_at IS NULL;
 UPDATE oauth_tokens SET used_at = $2 WHERE id = $1 AND used_at IS NULL;
 ```
 
+### Managed clients
+
+For `WithManagedClients` implement the optional `ManagedClientStore`, together
+with `GrantStore` (below) and, for confidential clients, `ClientSecretStore`.
+Persist `Client.Managed`, and make `CountUnusedClients` and
+`EvictOldestUnused` skip managed clients.
+
+| Method | Notes |
+| ------ | ----- |
+| `InsertClient(c)` | **Atomic.** Never replaces: a taken ID is `ErrClientExists`. |
+| `UpdateClient(c)` | Writes only `Name`, `URI`, `RedirectURIs`, `Scopes` and `NoRefresh`, never secrets or `LastUsedAt`, so it cannot restore a rotated secret. |
+| `DeleteClient(id)` | `ErrNotFound` when nothing was deleted. Leave grants to the server. |
+| `FindClients(filter)` | Newest first by `(CreatedAt, ID)`, strictly after the cursor; `Limit` defaults to 100, at most 1000. |
+
+```sql
+ALTER TABLE oauth_clients ADD COLUMN managed INTEGER NOT NULL DEFAULT 0 CHECK (managed IN (0, 1));
+
+UPDATE oauth_clients SET name = $1, uri = $2, redirect_uris = $3, scopes = $4, no_refresh = $5
+WHERE id = $6;
+```
+
+`InsertClient`, `UpdateClient` and `DeleteClient` have `Tx` forms. If your
+database runs write transactions side by side (read committed, say), have
+`ClientTx` lock the row (`SELECT ... FOR SHARE`), so that `DeleteClient` waits
+for a consent being decided and then revokes its grant.
+
 ### Grant administration
 
 The optional [`GrantStore`](../grants.go) adds listing and revoking grants
@@ -101,7 +127,8 @@ wrapping `errors.ErrUnsupported`.
 ```sql
 CREATE TABLE oauth_clients  (id TEXT PRIMARY KEY, name TEXT, uri TEXT, redirect_uris TEXT, no_refresh INTEGER,
                              auth_method TEXT, secret_digest BLOB, old_secret_digest BLOB, old_secret_expires_at BIGINT,
-                             scopes TEXT, created_at BIGINT, last_used_at BIGINT);
+                             scopes TEXT, created_at BIGINT, last_used_at BIGINT,
+                             managed INTEGER NOT NULL DEFAULT 0 CHECK (managed IN (0, 1)));
 CREATE TABLE oauth_requests (digest BLOB PRIMARY KEY, data TEXT, expires_at BIGINT);
 CREATE TABLE oauth_codes    (digest BLOB PRIMARY KEY, grant_id TEXT, client_id TEXT, redirect_uri TEXT, code_challenge TEXT,
                              created_at BIGINT, expires_at BIGINT, used_at BIGINT);
@@ -111,7 +138,7 @@ CREATE TABLE oauth_grants   (id TEXT PRIMARY KEY, user_id TEXT, client_id TEXT, 
 CREATE TABLE oauth_tokens   (digest BLOB PRIMARY KEY, id TEXT UNIQUE, kind TEXT, grant_id TEXT, created_at BIGINT,
                              expires_at BIGINT, used_at BIGINT, scope TEXT);
 CREATE INDEX oauth_grants_user ON oauth_grants (user_id, created_at DESC);
-CREATE INDEX oauth_clients_unused ON oauth_clients (created_at) WHERE last_used_at IS NULL;
+CREATE INDEX oauth_clients_unused ON oauth_clients (created_at) WHERE last_used_at IS NULL AND managed = 0;
 ```
 
 Add foreign keys with `ON DELETE CASCADE` from codes and tokens to grants if
@@ -132,19 +159,21 @@ func TestStore(t *testing.T) {
 them), the three atomic operations under
 concurrency, the replay marker, ordering, idempotent revocation, purge rules
 and context cancellation. For a `ClientSecretStore` it also checks hashed
-secrets and rotation.
+secrets and rotation, and for a `ManagedClientStore` managed clients,
+including that an update never restores a secret.
 
 Racing two rotations finds a store that is not atomic only when they happen to
 overlap. To have it found every time, give `Run` a store that also implements
 `oauthtest.ClientUpdateHooker`, a test-only wrapper or method: it calls the
 hook between reading and writing the client, inside the lock or transaction
-that protects the two.
+that protects the two. Do the same in `UpdateClient` if it reads before it
+writes.
 
 ```go
 // In a _test.go file of the store's package.
 func (s *Store) SetClientUpdateHook(hook func()) { s.hook = hook }
 
-// In RotateClientSecret and MarkClientUsed, after the read:
+// In RotateClientSecret, MarkClientUsed and UpdateClient, after the read:
 if s.hook != nil {
     s.hook()
 }

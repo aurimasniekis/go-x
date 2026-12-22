@@ -45,7 +45,8 @@ Show the user:
   thing that identifies the client;
 - the client name and URL, labeled as *claimed by the client*, and for
   `SourceDynamic` and `SourceMetadata` clients a plain warning that nobody
-  vetted them. Names are free text from the client: display them escaped, never
+  vetted them (`SourceStatic` and `SourceManaged` clients were set up by the
+  operator). Names are free text from the client: display them escaped, never
   as markup;
 - each scope with its description, and the resource;
 - your own choices that become the grant payload (which projects, which role).

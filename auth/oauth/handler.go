@@ -69,7 +69,7 @@ func (s *Server[S]) Metadata() Metadata {
 		AuthorizationResponseIssParameter: true,
 		ClientIDMetadataDocumentSupported: s.cimd != nil,
 	}
-	secrets := s.cfg.confidential
+	secrets := s.cfg.confidential || s.cfg.managed
 	for _, c := range s.static {
 		secrets = secrets || c.secret
 	}

@@ -32,6 +32,9 @@ var (
 	// ErrNotFound is returned by a [Store] for a record that does not
 	// exist, and by [Server.RevokeGrant] for a grant the user does not own.
 	ErrNotFound = errors.New("oauth: not found")
+	// ErrClientExists is returned by [ManagedClientStore.InsertClient] for
+	// an ID that is taken.
+	ErrClientExists = errors.New("oauth: client already exists")
 
 	// ErrStoreFull is returned by [Store.PutRequest] when the store holds too
 	// many live pending requests. The server answers with a retryable 429.

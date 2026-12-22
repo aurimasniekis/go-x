@@ -100,6 +100,11 @@ type EventType string
 const (
 	EventClientRegistered EventType = "client_registered"
 	EventClientEvicted    EventType = "client_evicted"
+	// EventClientCreated, EventClientUpdated and EventClientDeleted report
+	// the management of clients, see [WithManagedClients].
+	EventClientCreated EventType = "client_created"
+	EventClientUpdated EventType = "client_updated"
+	EventClientDeleted EventType = "client_deleted"
 	// EventClientSecretRotated reports [Server.RotateClientSecret].
 	EventClientSecretRotated EventType = "client_secret_rotated"
 	EventAuthorize           EventType = "authorize"
@@ -140,6 +145,7 @@ type config struct {
 	dcr           bool
 	maxUnused     int
 	confidential  bool
+	managed       bool
 	localhost     bool
 	cimd          bool
 	cimdPolicy    netpolicy.Policy
@@ -242,6 +248,15 @@ func WithDCR(maxUnused int) Option {
 // authenticate.
 func WithConfidentialClients() Option { return func(c *config) { c.confidential = true } }
 
+// WithManagedClients turns on clients the application manages with
+// [Server.CreateClient], [Server.UpdateClient] and [Server.DeleteClient]:
+// vetted by the operator, never evicted, public or confidential. It does not
+// need [WithDCR]; without it /oauth/register stays off and clients that
+// registered earlier stay unknown. It needs a store that implements
+// [ManagedClientStore] and [GrantStore], or [New] fails; confidential managed
+// clients also need [ClientSecretStore]. Off by default.
+func WithManagedClients() Option { return func(c *config) { c.managed = true } }
+
 // WithLocalhostRedirects also accepts redirect URIs of the form
 // "http://localhost[:port]/path", for clients that cannot use a loopback IP
 // literal. A registered localhost URI matches a request with any port (with
@@ -294,8 +309,9 @@ func WithClock(now func() time.Time) Option { return func(c *config) { c.now = n
 
 // WithTransactor makes the server open the transaction itself: [Server.Decide],
 // [Server.DecideWith], [Server.Token], [Server.Revoke], [Server.RevokeGrant],
-// [Server.RevokeGrants], [Server.RotateClientSecret] and [Server.Register], and so also
-// [Server.Handler], each run their writes in one call of run. It needs a store
+// [Server.RevokeGrants], [Server.RotateClientSecret], [Server.CreateClient],
+// [Server.UpdateClient], [Server.DeleteClient] and [Server.Register], and so
+// also [Server.Handler], each run their writes in one call of run. It needs a store
 // that implements [TxStore], or [New] fails. Without it those methods write
 // step by step, as separate store calls.
 //
@@ -310,8 +326,8 @@ func WithTransactor(run TxFunc) Option { return func(c *config) { c.transactor =
 
 // WithAuditTx sets a hook that writes the audit entry of a change in the
 // change's own transaction, through q; its error rolls the change back. It
-// receives the events of stored changes: client registered and evicted,
-// client secret rotated, approved, denied, token issued and refreshed, reuse
+// receives the events of stored changes: client registered, evicted,
+// created, updated and deleted, client secret rotated, approved, denied, token issued and refreshed, reuse
 // detected and revoked. Those are then not given to [WithAudit], which still
 // receives the events without a change (authorize, rejected).
 //

@@ -370,7 +370,7 @@ func (s *Server[S]) resolveClient(ctx context.Context, ip, id string) (*resolved
 		}
 		return c, nil
 	}
-	if s.cfg.dcr && s.issuedID(id) {
+	if (s.cfg.dcr || s.cfg.managed) && s.issuedID(id) {
 		c, err := s.st.Client(ctx, id)
 		if errors.Is(err, ErrNotFound) {
 			return nil, badRequest(CodeInvalidRequest, "unknown client")
@@ -378,7 +378,14 @@ func (s *Server[S]) resolveClient(ctx context.Context, ip, id string) (*resolved
 		if err != nil {
 			return nil, internalError("get client", err)
 		}
-		return &resolved{id: c.ID, name: c.Name, uri: c.URI, source: SourceDynamic, uris: c.RedirectURIs, noRefresh: c.NoRefresh, scopes: c.Scopes}, nil
+		// Each kind is known only while its option is on.
+		source, on := SourceDynamic, s.cfg.dcr
+		if c.Managed {
+			source, on = SourceManaged, s.cfg.managed
+		}
+		if on {
+			return &resolved{id: c.ID, name: c.Name, uri: c.URI, source: source, uris: c.RedirectURIs, noRefresh: c.NoRefresh, scopes: c.Scopes}, nil
+		}
 	}
 	return nil, badRequest(CodeInvalidRequest, "unknown client")
 }

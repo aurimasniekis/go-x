@@ -124,6 +124,57 @@ func TestInterruptFailingUpdate(t *testing.T) {
 	}
 }
 
+// managedHookStore adds the managed client methods the interleave check uses.
+// With writeBack, UpdateClient reads the client and writes the whole record.
+type managedHookStore struct {
+	*hookStore
+	oauth.ManagedClientStore
+
+	writeBack bool
+}
+
+func (s managedHookStore) InsertClient(ctx context.Context, c oauth.Client) error {
+	return s.PutClient(ctx, c)
+}
+
+func (s managedHookStore) UpdateClient(ctx context.Context, in oauth.Client) error {
+	if s.writeBack {
+		return s.change(ctx, in.ID, func(c *oauth.Client) { c.Name = in.Name })
+	}
+	// One step, with no point to call the hook at.
+	if s.atomic {
+		s.update.Lock()
+		defer s.update.Unlock()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.clients[in.ID]
+	c.Name = in.Name
+	s.clients[in.ID] = c
+	s.version++
+	return nil
+}
+
+func TestCheckManagedInterleaved(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		store managedHookStore
+		want  error
+	}{
+		"atomic read and write": {managedHookStore{hookStore: &hookStore{atomic: true}, writeBack: true}, nil},
+		"one statement":         {managedHookStore{hookStore: &hookStore{atomic: true}}, nil},
+		"writes a stale record": {managedHookStore{hookStore: &hookStore{}, writeBack: true}, errLostUpdate},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := checkManagedInterleaved(t.Context(), tc.store)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("checkManagedInterleaved = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 // failingStore loses every client before it can be updated.
 type failingStore struct{ *hookStore }
 

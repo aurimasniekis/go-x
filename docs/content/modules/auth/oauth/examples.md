@@ -166,6 +166,73 @@ Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-re
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/oauth#example-Server.Challenge)
 
+## Server.CreateClient
+
+An application creates, changes and deletes the clients it vetted, without opening dynamic registration.
+
+```go
+ctx := context.Background()
+srv, err := oauth.New(oauth.NewMemoryStore[struct{}](),
+    oauth.WithIssuer("https://auth.example.com"),
+    oauth.WithScopes([]oauth.ScopeInfo{{Name: "read", Description: "Read data"}}),
+    oauth.WithManagedClients(),
+)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+
+in := oauth.ManagedClient{
+    Name:         "Reports",
+    RedirectURIs: []string{"https://reports.example.com/callback"},
+    Scopes:       []string{"read"},
+}
+// Show the secret to the operator now: it cannot be read back.
+client, secret, err := srv.CreateClient(ctx, in, true)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(client.Name, client.Managed, client.Confidential(), secret != "")
+
+in.Name = "Reports (staging)"
+client, err = srv.UpdateClient(ctx, client.ID, in)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(client.Name)
+
+managed := true
+clients, err := srv.FindClients(ctx, oauth.ClientFilter{Managed: &managed})
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(len(clients))
+
+// Its grants are revoked with it.
+if err := srv.DeleteClient(ctx, client.ID); err != nil {
+    fmt.Println(err)
+    return
+}
+_, err = srv.FindClient(ctx, client.ID)
+fmt.Println(err != nil)
+fmt.Println(srv.Metadata().RegistrationEndpoint == "")
+```
+
+Output:
+
+```text
+Reports true true true
+Reports (staging)
+1
+true
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/oauth#example-Server.CreateClient)
+
 ## Server.FindGrants
 
 An administration page pages through grants, newest first.
