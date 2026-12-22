@@ -91,6 +91,44 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.List)
 
+## Store.List (actionPrefixAndVia)
+
+ActionPrefix selects a family of actions and Via the channel they arrived through (Meta.Via).
+
+```go
+s, _, cleanup := exampleStore()
+defer cleanup()
+ctx := context.Background()
+for _, e := range []struct{ action, via string }{
+    {"user.login", "http"},
+    {"user.login", "cli"},
+    {"project.rename", "http"},
+    {"user.logout", "http"},
+} {
+    if err := s.Write(ctx, audit.Event{Action: e.action, Meta: audit.Meta{Via: e.via}}); err != nil {
+        fmt.Println(err)
+        return
+    }
+}
+page, err := s.List(ctx, auditchain.ListOptions{ActionPrefix: "user.", Via: "http"})
+if err != nil {
+    fmt.Println(err)
+    return
+}
+for i := range page.Records {
+    fmt.Println(page.Records[i].Seq, page.Records[i].Event.Action)
+}
+```
+
+Output:
+
+```text
+4 user.logout
+1 user.login
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.List-actionPrefixAndVia)
+
 ## Store.Prune
 
 Prune deletes old events but keeps the hash of the last one as an anchor, so the rest of the chain still verifies. It also appends an audit.pruned event that records what was deleted.

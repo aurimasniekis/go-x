@@ -36,6 +36,13 @@ type ListOptions struct {
 	Until time.Time
 	// Action selects one action, such as "user.login".
 	Action string
+	// ActionPrefix selects the actions that start with this text, such as
+	// "user.". It is compared byte for byte: case matters, and "%" and "_"
+	// are ordinary characters. When Action is set too, both must match.
+	ActionPrefix string
+	// Via selects events that arrived through this channel: the exact value
+	// of the event's Meta.Via, such as "http". Actor.Via is not considered.
+	Via string
 	// Outcome selects one outcome.
 	Outcome audit.Outcome
 	// ActorID selects events by this actor's ID.
@@ -92,6 +99,15 @@ func (s *Store) List(ctx context.Context, o ListOptions) (Page, error) {
 	}
 	if o.Action != "" {
 		add("action = ?", o.Action)
+	}
+	if o.ActionPrefix != "" {
+		add("action >= ?", o.ActionPrefix)
+		if end, ok := prefixEnd(o.ActionPrefix); ok {
+			add("action < ?", end)
+		}
+	}
+	if o.Via != "" {
+		add("via = ?", o.Via)
 	}
 	if o.Outcome != "" {
 		add("outcome = ?", string(o.Outcome))

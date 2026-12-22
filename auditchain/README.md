@@ -46,12 +46,14 @@ before the Store sees the event; `Store.Append` stores what it is given
 to `Limit` records (default `DefaultListLimit`, at most `MaxListLimit`),
 newest first (`Oldest: true` reverses), ordered by time and then sequence
 number, and a `NextCursor` that is empty on the last page. Filters: `Since`
-(inclusive) and `Until` (exclusive), `Action`, `Outcome`, `ActorID`,
-`TargetKind` and `TargetID`. Pass the cursor back with the same filters and
+(inclusive) and `Until` (exclusive), `Action`, `ActionPrefix`, `Via`,
+`Outcome`, `ActorID`, `TargetKind` and `TargetID` (`Filter`, for `Query`, has
+the same ones). Pass the cursor back with the same filters and
 ordering; a cursor that is garbled or from the other ordering returns an error
 wrapping `auditchain.ErrInvalidCursor`. It needs no schema change: the
 ordering uses the existing `at` index. `Query` stays for walking the chain by
-sequence number.
+sequence number. See [Listing and filtering](docs/listing.md) for the action
+prefix, the channel and indexes.
 
 ## Tables, time and verification
 
@@ -114,6 +116,7 @@ means re-appending the events.
 ## Guides
 
 - [Recording events](docs/recording.md): transactions, the Recorder, atomicity and concurrency.
+- [Listing and filtering](docs/listing.md): pages, the action prefix, the channel and indexes.
 - [Verifying and pruning](docs/verify-and-prune.md): what Verify proves, anchoring the head, retention.
 - [Format and sealing](docs/format.md): the tables, the hashed fields, sealed details and the go-spaceman difference.
 - [Testing](docs/testing.md): conformance, tamper tests and offline databases.
