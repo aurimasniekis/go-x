@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.3.1...auth/sqlstore/v0.4.0) (2026-12-22)
+
+
+### Features
+
+* **auth/sqlstore:** add a SQLite oauth.Store for auth/oauth ([#461](https://github.com/aurimasniekis/go-x/issues/461)) ([ccb614a](https://github.com/aurimasniekis/go-x/commit/ccb614a01d468b4082a047a305cc5ae41d8f9eea))
+
 ## [0.3.1](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.3.0...auth/sqlstore/v0.3.1) (2026-12-21)
 
 
