@@ -54,7 +54,7 @@ func FuzzCheckURL(f *testing.F) {
 }
 
 func FuzzCheckAddr(f *testing.F) {
-	for _, s := range []string{"127.0.0.1", "::ffff:10.0.0.1", "64:ff9b::a9fe:a9fe", "2002:a00:1::1", "2606:4700::1111", "fe80::1"} {
+	for _, s := range []string{"127.0.0.1", "::ffff:10.0.0.1", "64:ff9b::a9fe:a9fe", "2002:a00:1::1", "2001::5601:5601", "2606:4700::1111", "fe80::1"} {
 		a := netip.MustParseAddr(s).As16()
 		f.Add(a[:])
 	}

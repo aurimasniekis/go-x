@@ -70,8 +70,8 @@ type Policy struct {
 	//
 	// An entry matches the address as given (without its zone) and the
 	// IPv4 address it is judged by: the one inside an IPv4-mapped, NAT64
-	// (64:ff9b::/96) or 6to4 (2002::/16) address, so 10.0.0.0/8 also allows
-	// 64:ff9b::a00:1. A prefix matches only its own address family:
+	// (64:ff9b::/96), 6to4 (2002::/16) or Teredo (2001::/32, the client
+	// address) address, so 10.0.0.0/8 also allows 64:ff9b::a00:1. A prefix matches only its own address family:
 	// 0.0.0.0/0 allows no IPv6 address such as ::1.
 	//
 	// It only adds to AllowPrivate: with AllowPrivate set, every private
@@ -105,7 +105,9 @@ type Policy struct {
 //
 // IPv4-mapped IPv6 addresses (::ffff:a.b.c.d) are checked as the IPv4
 // address they carry, and NAT64 (64:ff9b::/96) and 6to4 (2002::/16)
-// addresses as their embedded IPv4 address. Zones are ignored: fe80::1%eth0
+// addresses as their embedded IPv4 address. A Teredo (2001::/32) address is
+// never public, and is refused like its embedded client IPv4 address when
+// that is one AllowPrivate keeps blocked. Zones are ignored: fe80::1%eth0
 // is checked as fe80::1.
 func (p Policy) CheckAddr(addr netip.Addr) error {
 	if !addr.IsValid() {

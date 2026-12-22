@@ -103,7 +103,13 @@ func classify6(b [16]byte) (class, string) {
 		return classPrivate, "not global unicast (outside 2000::/3)"
 	case b[0] == 0x20 && b[1] == 0x02:
 		return embedded(b[2:6], "6to4")
-	case b[0] == 0x20 && b[1] == 0x01 && b[2] == 0 && b[3] == 0:
+	case isTeredo(b):
+		// Teredo is never public. The server field (b[4:8]) is not judged:
+		// request traffic goes to the client address, not to the server.
+		client := teredoClient(b)
+		if c, reason := embedded(client[:], "Teredo"); c == classNever {
+			return c, reason
+		}
 		return classPrivate, "Teredo (2001::/32)"
 	case b[0] == 0x20 && b[1] == 0x01 && b[2] == 0 && b[3] == 0x02 && b[4] == 0 && b[5] == 0:
 		return classPrivate, "benchmarking (2001:2::/48)"
@@ -144,8 +150,19 @@ func localUse(b [16]byte) (class, string) {
 	return worst, why
 }
 
-// carried returns the IPv4 address by which a NAT64 (64:ff9b::/96) or 6to4
-// (2002::/16) address is judged.
+// isTeredo reports whether b is in the Teredo prefix 2001::/32.
+func isTeredo(b [16]byte) bool {
+	return b[0] == 0x20 && b[1] == 0x01 && b[2] == 0 && b[3] == 0
+}
+
+// teredoClient returns the client's IPv4 address of a Teredo address, stored
+// with its bits inverted in the last 32 bits (RFC 4380, section 4).
+func teredoClient(b [16]byte) [4]byte {
+	return [4]byte{^b[12], ^b[13], ^b[14], ^b[15]}
+}
+
+// carried returns the IPv4 address by which a NAT64 (64:ff9b::/96), 6to4
+// (2002::/16) or Teredo (2001::/32) address is judged.
 func carried(a netip.Addr) (netip.Addr, bool) {
 	if !a.Is6() {
 		return netip.Addr{}, false
@@ -156,6 +173,8 @@ func carried(a netip.Addr) (netip.Addr, bool) {
 		return netip.AddrFrom4([4]byte(b[12:16])), true
 	case b[0] == 0x20 && b[1] == 0x02:
 		return netip.AddrFrom4([4]byte(b[2:6])), true
+	case isTeredo(b):
+		return netip.AddrFrom4(teredoClient(b)), true
 	}
 	return netip.Addr{}, false
 }

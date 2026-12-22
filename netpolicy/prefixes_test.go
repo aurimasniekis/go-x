@@ -78,6 +78,11 @@ func TestPolicyPrivatePrefixes(t *testing.T) {
 		{"6to4 private", "2002:a01:203::1", true, true},
 		{"6to4 other private", "2002:a02:1::1", true, false},
 		{"6to4 metadata", "2002:a9fe:a9fe::1", false, false},
+		{"Teredo private", "2001:0:4136:e378:8000:63bf:f5fe:fdfc", true, true},
+		{"Teredo other private", "2001:0:4136:e378:8000:63bf:f5fd:fffe", true, false},
+		{"Teredo loopback", "2001:0:4136:e378:8000:63bf:80ff:fffe", true, true},
+		{"Teredo public", "2001:0:4136:e378:8000:63bf:a247:28f1", true, false},
+		{"Teredo metadata", "2001:0:4136:e378:8000:63bf:5601:5601", false, false},
 		{"IPv4-compatible metadata", "::169.254.169.254", false, false},
 	}
 	for _, tc := range tests {
