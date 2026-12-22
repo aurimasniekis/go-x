@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.8.0...auth/sqlstore/v0.9.0) (2026-12-22)
+
+
+### Features
+
+* **auth/sqlstore:** implement session and token revoke reports ([#501](https://github.com/aurimasniekis/go-x/issues/501)) ([f7792df](https://github.com/aurimasniekis/go-x/commit/f7792df6870f13644c2dbfbe416b7491ab6966b2))
+
 ## [0.8.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.7.0...auth/sqlstore/v0.8.0) (2026-12-22)
 
 
