@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/humakit/v0.2.1...humakit/v0.3.0) (2026-12-22)
+
+
+### Features
+
+* **humakit:** add problem extension members to ProblemError and its OpenAPI schema ([#464](https://github.com/aurimasniekis/go-x/issues/464)) ([a9b44ee](https://github.com/aurimasniekis/go-x/commit/a9b44ee31d82124544918bf3f0a97b329e8a4c27))
+
 ## [0.2.1](https://github.com/aurimasniekis/go-x/compare/humakit/v0.2.0...humakit/v0.2.1) (2026-12-21)
 
 
