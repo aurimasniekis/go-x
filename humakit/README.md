@@ -45,6 +45,26 @@ A handler returns `humakit.Problem(err)`: an [apperr](../apperr) error keeps
 its code, message and fields, any other error becomes an opaque 500.
 `reauth_required` and `mfa_required` are 401, a stale If-Match is 412.
 
+Add extension members, such as a request ID, to a problem and declare them
+in the OpenAPI schema:
+
+```go
+// once, at start-up
+type problemExtensions struct {
+    RequestID string `json:"request_id" doc:"Identifier to quote in a report"`
+}
+if err := humakit.DocumentExtensions[problemExtensions](api); err != nil {
+    return err
+}
+
+// in a handler
+p := humakit.Problem(err)
+if err := p.SetExtension("request_id", requestID); err != nil {
+    log.Error("extension member", "error", err)
+}
+return nil, p
+```
+
 ## Guides
 
 - [Errors](docs/errors.md): problems, codes and the Install caveat.
