@@ -34,6 +34,14 @@
       "description": "OAuth 2.1 authorization server for MCP clients: authorization code with PKCE, dynamic registration, client ID metadata documents, rotating refresh tokens, revocation and RFC 8414 and 9728 metadata."
     },
     {
+      "name": "auth/oauthclient",
+      "tier": "feature",
+      "description": "Token manager for connected third-party OAuth 2.0 accounts: authorization code with PKCE, single-flight refresh, refresh token rotation, reauth state and sealed SQLite or memory storage.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "auth/oidc",
       "tier": "feature",
       "description": "Hardened OpenID Connect relying party: discovery and key sets through netpolicy, Authorization Code with PKCE and single-use state, ID token verification, claim extraction and an in-process test IdP."
