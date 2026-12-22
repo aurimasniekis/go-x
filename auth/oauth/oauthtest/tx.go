@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"net/url"
 	"slices"
 	"sync"
 	"testing"
@@ -53,8 +54,8 @@ var _ oauth.Querier = (*FakeQuerier)(nil)
 
 // RunTx checks the transactional path of the store returned by newStore, in
 // subtests: every [oauth.TxStore] method (skipped when the store does not
-// implement it), the server's DecideTx, RevokeGrantTx and
-// RotateClientSecretTx on top of them, and that a store without
+// implement it), the server's DecideTx, TokenTx, RevokeTx,
+// RevokeGrantTx and RotateClientSecretTx on top of them, and that a store without
 // [oauth.TxStore] gets [oauth.ErrTxUnsupported]. [Run] does not call it.
 //
 // newQuerier returns the querier to pass; nil means a [FakeQuerier]. An SQL
@@ -79,6 +80,7 @@ func RunTx[S any](t *testing.T, newStore func(t *testing.T) oauth.Store[S], newQ
 		{"GrantsTx", s.grantsTx},
 		{"TokensTx", s.tokensTx},
 		{"ServerTx", s.serverTx},
+		{"EndpointsTx", s.endpointsTx},
 		{"Unsupported", s.unsupported},
 	}
 	for _, c := range checks {
@@ -305,6 +307,80 @@ func (s txSuite[S]) serverTx(t *testing.T) {
 	if secret == "" || string(got.SecretDigest) == "old" {
 		t.Fatal("RotateClientSecretTx did not replace the secret")
 	}
+}
+
+// endpointsTx checks TokenTx and RevokeTx. The requests are prepared before
+// the querier is asked for, since PrepareToken and PrepareRevoke read through
+// the plain methods.
+func (s txSuite[S]) endpointsTx(t *testing.T) {
+	t.Helper()
+	st, ctx := s.txStore(t), t.Context()
+	srv := server[S](t, st)
+	const ip, verifier = "192.0.2.1", "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+	code := func() url.Values {
+		t.Helper()
+		handle := authorize(t, srv) //nolint:contextcheck // it uses t.Context(), which ctx is
+		loc, err := srv.Decide(ctx, handle, "u", true, s.scope(1))
+		must(t, "Decide", err)
+		u, err := url.Parse(loc)
+		must(t, "parse redirect", err)
+		return url.Values{
+			"grant_type": {"authorization_code"}, "client_id": {txClient}, "redirect_uri": {txRedirect},
+			"code": {u.Query().Get("code")}, "code_verifier": {verifier},
+		}
+	}
+	tokens := func() *oauth.TokenResponse {
+		t.Helper()
+		resp, oerr := srv.Token(ctx, ip, code(), nil)
+		if oerr != nil {
+			t.Fatalf("Token: %v", oerr)
+		}
+		return resp
+	}
+	prepare := func(form url.Values) *oauth.TokenRequest {
+		t.Helper()
+		r, oerr := srv.PrepareToken(ctx, ip, form, nil)
+		if oerr != nil {
+			t.Fatalf("PrepareToken: %v", oerr)
+		}
+		return r
+	}
+	exchange := prepare(code())
+	refresh := prepare(url.Values{"grant_type": {"refresh_token"}, "client_id": {txClient}, "refresh_token": {tokens().RefreshToken}})
+	revoke, oerr := srv.PrepareRevoke(ctx, ip, url.Values{"client_id": {txClient}, "token": {tokens().AccessToken}}, nil)
+	if oerr != nil {
+		t.Fatalf("PrepareRevoke: %v", oerr)
+	}
+
+	querier := s.newQuerier(t)
+	q := oauth.NewTxQuerier(querier, nil)
+	for _, c := range []struct {
+		name string
+		req  *oauth.TokenRequest
+	}{{"code", exchange}, {"refresh token", refresh}} {
+		res, err := srv.TokenTx(ctx, q, c.req)
+		must(t, "TokenTx "+c.name, err)
+		if res.Response == nil || res.Refused != nil {
+			t.Fatalf("TokenTx %s = %+v", c.name, res)
+		}
+		grantID := res.GrantID
+		// The same request again is a replay: refused, and the grant is
+		// revoked in the same transaction.
+		res, err = srv.TokenTx(ctx, q, c.req)
+		must(t, "TokenTx replayed "+c.name, err)
+		if res.Response != nil || res.Refused == nil || res.Refused.Code != oauth.CodeInvalidGrant {
+			t.Fatalf("TokenTx replayed %s = %+v", c.name, res)
+		}
+		g, err := st.GrantTx(ctx, querier, grantID)
+		must(t, "GrantTx", err)
+		equal(t, "revoked at after a replayed "+c.name, g.RevokedAt, base)
+	}
+	res, err := srv.RevokeTx(ctx, q, revoke)
+	must(t, "RevokeTx", err)
+	equal(t, "revoked", res.Revoked, true)
+	g, err := st.GrantTx(ctx, querier, res.GrantID)
+	must(t, "GrantTx", err)
+	equal(t, "revoked at", g.RevokedAt, base)
 }
 
 // plainStore hides the TxStore methods of a store.

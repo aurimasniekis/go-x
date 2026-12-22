@@ -33,6 +33,8 @@ type txDB struct {
 	begun  int
 	busy   int    // roll back this many commits and run again
 	fail   string // Tx method that fails
+	failed int    // fail this many commits
+	call   func(method string)
 	audits []oauth.Event
 }
 
@@ -45,12 +47,18 @@ type fakeTx struct {
 
 func (f *fakeTx) AfterCommit(fn func()) { f.after = append(f.after, fn) }
 
-func (d *txDB) run(_ context.Context, name string, fn func(q oauth.TxQuerier) error) error {
+func (d *txDB) run(ctx context.Context, name string, fn func(q oauth.TxQuerier) error) error {
 	if !strings.HasPrefix(name, "oauth.") {
 		d.t.Errorf("transaction name %q", name)
 	}
 	for {
-		err := d.once(fn)
+		// As with database/sql, a canceled context does not commit.
+		err := d.once(func(q oauth.TxQuerier) error {
+			if err := fn(q); err != nil {
+				return err
+			}
+			return ctx.Err()
+		})
 		if errors.Is(err, errBusy) {
 			continue
 		}
@@ -72,6 +80,10 @@ func (d *txDB) once(fn func(q oauth.TxQuerier) error) error {
 	if err == nil && d.busy > 0 {
 		d.busy--
 		err = errBusy
+	}
+	if err == nil && d.failed > 0 {
+		d.failed--
+		err = errStore
 	}
 	if err == nil {
 		d.audits = append(d.audits, tx.audit...)
@@ -115,6 +127,12 @@ func (d *txDB) outside(method string) {
 // through checks a Tx call and returns the injected failure.
 func (d *txDB) through(method string, q oauth.Querier) error {
 	d.mu.Lock()
+	call := d.call
+	d.mu.Unlock()
+	if call != nil {
+		call(method)
+	}
+	d.mu.Lock()
 	defer d.mu.Unlock()
 	if tx, ok := q.(*fakeTx); !ok || tx != d.open {
 		d.t.Errorf("%s: not the querier of the open transaction", method)
@@ -133,7 +151,7 @@ func (d *txDB) auditTx(_ context.Context, q oauth.TxQuerier, e oauth.Event) erro
 		d.t.Errorf("audit hook for %s: not the querier of the open transaction", e.Type)
 		return nil
 	}
-	if d.fail == "audit" {
+	if d.fail == "audit" || (d.fail == "audit reuse" && e.Type == oauth.EventReuseDetected) {
 		return errStore
 	}
 	tx.audit = append(tx.audit, e)
@@ -596,6 +614,155 @@ func TestReusedCodeTx(t *testing.T) {
 	}
 	if _, err := e.srv.Authenticate(t.Context(), resp.AccessToken); !errors.Is(err, oauth.ErrInvalidToken) {
 		t.Fatalf("access token after replay: %v", err)
+	}
+}
+
+// reuse sets up a code or refresh token that was used once and returns the
+// form that replays it, with an access token of its grant.
+func reuse(t *testing.T, e *txEnv, grantType string) (url.Values, string) {
+	t.Helper()
+	clientID := e.register(t)
+	form := codeForm(clientID, e.approve(t, clientID, testRedirect).Get("code"), testRedirect, testVerifier)
+	resp, oerr := e.srv.Token(t.Context(), testIP, form, nil)
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	if grantType == "authorization_code" {
+		return form, resp.AccessToken
+	}
+	form = refreshForm(clientID, resp.RefreshToken)
+	next, oerr := e.srv.Token(t.Context(), testIP, form, nil)
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	return form, next.AccessToken
+}
+
+// A reused code or refresh token ends the grant whatever goes wrong around
+// the revocation.
+func TestReuseRevocationSurvives(t *testing.T) {
+	t.Parallel()
+	for _, grantType := range []string{"authorization_code", "refresh_token"} {
+		for _, broken := range []string{"audit hook", "commit", "hang up"} {
+			t.Run(grantType+" "+broken, func(t *testing.T) {
+				t.Parallel()
+				e := newTxEnv(t, true)
+				form, access := reuse(t, e, grantType)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				e.db.set(func() {
+					switch broken {
+					case "audit hook":
+						e.db.fail = "audit reuse"
+					case "commit":
+						e.db.failed = 1
+					default:
+						e.db.call = func(method string) {
+							if method == "RevokeGrantTx" {
+								cancel()
+							}
+						}
+					}
+				})
+				_, oerr := e.srv.Token(ctx, testIP, form, nil)
+				if oerr == nil {
+					t.Fatal("the replay succeeded")
+				}
+				switch broken {
+				case "audit hook":
+					if oerr.Code != oauth.CodeServerError || !errors.Is(oerr, errStore) {
+						t.Fatalf("err = %v (%v), want server_error with the hook's error", oerr, errors.Unwrap(oerr))
+					}
+				case "commit":
+					if oerr.Code != oauth.CodeServerError {
+						t.Fatalf("err = %v, want server_error", oerr)
+					}
+					// The entry was rolled back: WithAudit reports it.
+					if h, a := e.count(oauth.EventReuseDetected); h != 1 || a != 0 {
+						t.Errorf("reuse: hook %d, audit %d", h, a)
+					}
+				}
+				if _, err := e.srv.Authenticate(t.Context(), access); !errors.Is(err, oauth.ErrInvalidToken) {
+					t.Fatalf("access token after reuse: %v", err)
+				}
+			})
+		}
+		t.Run(grantType+" audit hook in the caller's transaction", func(t *testing.T) {
+			t.Parallel()
+			e := newTxEnv(t, true)
+			form, access := reuse(t, e, grantType)
+			req, oerr := e.srv.PrepareToken(t.Context(), testIP, form, nil)
+			if oerr != nil {
+				t.Fatal(oerr)
+			}
+			e.db.set(func() { e.db.fail = "audit reuse" })
+			var res oauth.TokenResult
+			if err := inTx(t.Context(), e, func(q oauth.TxQuerier) (err error) {
+				res, err = e.srv.TokenTx(t.Context(), q, req)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if res.Refused == nil || res.Refused.Code != oauth.CodeServerError || !errors.Is(res.Refused, errStore) || res.GrantID == "" {
+				t.Fatalf("result = %+v", res)
+			}
+			if _, err := e.srv.Authenticate(t.Context(), access); !errors.Is(err, oauth.ErrInvalidToken) {
+				t.Fatalf("access token after reuse: %v", err)
+			}
+		})
+	}
+}
+
+// A revocation that fails is reported, also when the second attempt fails.
+func TestReuseRevocationFails(t *testing.T) {
+	t.Parallel()
+	e := newTxEnv(t, true)
+	form, _ := reuse(t, e, "refresh_token")
+	e.db.set(func() { e.db.fail = "RevokeGrantTx" })
+	_, oerr := e.srv.Token(t.Context(), testIP, form, nil)
+	if oerr == nil || oerr.Code != oauth.CodeServerError || !strings.Contains(errors.Unwrap(oerr).Error(), "revoke reused grant") {
+		t.Fatalf("err = %v", oerr)
+	}
+}
+
+// hangUp cancels the request just as the grant is revoked, and refuses to
+// revoke on a canceled context.
+type hangUp struct {
+	oauth.Store[grantPayload]
+
+	cancel *context.CancelFunc
+}
+
+func (h hangUp) RevokeGrant(ctx context.Context, id string, at time.Time) error {
+	(*h.cancel)()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return h.Store.RevokeGrant(ctx, id, at)
+}
+
+func TestReuseRevocationHangUpWithoutTransactor(t *testing.T) {
+	t.Parallel()
+	cancel := context.CancelFunc(func() {})
+	srv, err := oauth.New[grantPayload](hangUp{oauth.NewMemoryStore[grantPayload](), &cancel},
+		oauth.WithIssuer(testIssuer), oauth.WithResource(testResource),
+		oauth.WithScopes([]oauth.ScopeInfo{{Name: "read"}, {Name: "write"}}), oauth.WithDCR(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &txEnv{env: &env{srv: srv}}
+	form, access := reuse(t, e, "refresh_token")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	cancel = stop
+	if _, oerr := srv.Token(ctx, testIP, form, nil); oerr == nil || oerr.Code != oauth.CodeInvalidGrant {
+		t.Fatalf("err = %v", oerr)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("the request was not canceled")
+	}
+	if _, err := srv.Authenticate(t.Context(), access); !errors.Is(err, oauth.ErrInvalidToken) {
+		t.Fatalf("access token after reuse: %v", err)
 	}
 }
 

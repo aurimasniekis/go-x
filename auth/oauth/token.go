@@ -55,6 +55,12 @@ type TokenResponse struct {
 //
 // With [WithTransactor] the exchange runs in one transaction, which also
 // commits the revocation that follows a reused code or refresh token.
+//
+// That revocation is kept whatever happens around it. It is not canceled when
+// ctx is. A failing [WithAuditTx] hook does not roll it back: it commits and
+// the answer is server_error, with the hook's error in [Error.Unwrap]. If the
+// transaction fails all the same, the grant is revoked in a second one, named
+// "oauth.revoke_reused", and the event goes to [WithAudit].
 func (s *Server[S]) Token(ctx context.Context, ip string, form url.Values, basic *ClientAuth) (*TokenResponse, *Error) {
 	// The early lookup only serves to not open a transaction.
 	r, e := s.prepareToken(ctx, ip, form, basic, s.cfg.transactor != nil)
@@ -62,11 +68,16 @@ func (s *Server[S]) Token(ctx context.Context, ip string, form url.Values, basic
 		return nil, e
 	}
 	var res TokenResult
+	var reused *Event
 	err := s.atomically(ctx, "oauth.token", func(c change[S]) (err error) {
+		c.reused = &reused
 		res, err = c.token(ctx, r)
 		return err
 	})
 	if err != nil {
+		if reused != nil {
+			err = s.revokeReused(ctx, *reused, err)
+		}
 		e := asError(err)
 		s.emit(ctx, Event{Type: EventRejected, ClientID: r.clientID, IP: ip, Reason: string(e.Code)})
 		return nil, e
@@ -81,6 +92,12 @@ func (s *Server[S]) Token(ctx context.Context, ip string, form url.Values, basic
 // [Server.PrepareToken], for [Server.TokenTx]. It holds digests, not the
 // code, token or client secret, is not changed by TokenTx and is safe for
 // concurrent use.
+//
+// It carries the result of client authentication, which TokenTx does not
+// repeat: a secret rotated or a client removed after PrepareToken is not
+// noticed. Use it at once, only to answer the HTTP request it was prepared
+// from (transaction retries included), and never store it. Codes, tokens and
+// grants are checked again inside the transaction.
 type TokenRequest struct {
 	ip       string
 	clientID string
@@ -98,7 +115,9 @@ type TokenRequest struct {
 
 // TokenResult is the outcome of [Server.TokenTx]. Exactly one of Response
 // and Refused is set. Commit the transaction in both cases: a refusal may
-// carry a revocation that must not be lost.
+// carry a revocation that must not be lost. This includes a server_error
+// refusal, which means the [WithAuditTx] hook failed to record a reuse; its
+// error is in [Error.Unwrap].
 type TokenResult struct {
 	// Response is the success response.
 	Response *TokenResponse
@@ -129,7 +148,10 @@ func (s *Server[S]) PrepareToken(ctx context.Context, ip string, form url.Values
 // [ErrTxUnsupported] when the store does not implement [TxStore].
 //
 // A protocol refusal is not an error: it is [TokenResult.Refused], with a nil
-// error, and the transaction must be committed. An error means a failure
+// error, and the transaction must be committed. The revocation after a reused
+// code or refresh token is made through q even if ctx is canceled and even if
+// the [WithAuditTx] hook fails (see [TokenResult]); it is lost if q's
+// transaction does not commit. An error means a failure
 // (answer 500, server_error): roll back. It may be called again with the same
 // request when the transaction is retried; that uses no rate limit and, as
 // events wait for the commit, reports each event once. Send the response only
@@ -251,7 +273,9 @@ func (c change[S]) token(ctx context.Context, r *TokenRequest) (TokenResult, err
 	if e == nil {
 		return res, nil
 	}
-	if e.Code == CodeServerError {
+	// A server_error rolls back, except the one that reports an unaudited
+	// reuse: its revocation must commit.
+	if e.Code == CodeServerError && !errors.Is(e, errReuseAudit) {
 		return TokenResult{}, e.cause
 	}
 	res.Response, res.Refused = nil, e
@@ -372,13 +396,10 @@ func (c change[S]) exchangeCode(ctx context.Context, r *TokenRequest, res *Token
 	if !rec.UsedAt.IsZero() {
 		// A replayed code: whoever holds the grant's tokens may be the
 		// attacker, so end the grant.
-		if err := c.st.RevokeGrant(ctx, rec.GrantID, now); err != nil && !errors.Is(err, ErrNotFound) {
-			return internalError("revoke grant", err)
-		}
-		if err := c.changed(ctx, Event{Type: EventReuseDetected, ClientID: rec.ClientID, GrantID: rec.GrantID, IP: r.ip, Reason: "code"}); err != nil {
-			return internalError("code reuse", err)
-		}
 		res.GrantID = rec.GrantID
+		if e := c.endReused(ctx, Event{Type: EventReuseDetected, ClientID: rec.ClientID, GrantID: rec.GrantID, IP: r.ip, Reason: "code"}); e != nil {
+			return e
+		}
 		return invalidCode()
 	}
 	if !now.Before(rec.ExpiresAt) {
@@ -438,13 +459,10 @@ func (c change[S]) refresh(ctx context.Context, r *TokenRequest, res *TokenResul
 	if !first {
 		// Reuse of a rotated refresh token: the legitimate client and a
 		// thief both hold tokens of this grant. End it.
-		if err := c.st.RevokeGrant(ctx, g.ID, now); err != nil && !errors.Is(err, ErrNotFound) {
-			return internalError("revoke grant", err)
-		}
-		if err := c.changed(ctx, Event{Type: EventReuseDetected, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip, Reason: "refresh"}); err != nil {
-			return internalError("refresh reuse", err)
-		}
 		res.UserID, res.GrantID = g.UserID, g.ID
+		if e := c.endReused(ctx, Event{Type: EventReuseDetected, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip, Reason: "refresh"}); e != nil {
+			return e
+		}
 		return invalidRefresh()
 	}
 	resp, e := c.issue(ctx, g)
@@ -456,6 +474,52 @@ func (c change[S]) refresh(ctx context.Context, r *TokenRequest, res *TokenResul
 	}
 	res.Response, res.UserID, res.GrantID = resp, g.UserID, g.ID
 	return nil
+}
+
+// revokeTimeout bounds the revocation of a reused code or refresh token,
+// which does not end with the request's context.
+const revokeTimeout = 5 * time.Second
+
+// errReuseAudit marks the error of the [WithAuditTx] hook on a reuse event.
+var errReuseAudit = reasonError("oauth: the reuse was not audited")
+
+// endReused ends the grant of a replayed code or refresh token, named by the
+// reuse event e. Neither a client that hangs up nor a failing audit hook may
+// undo that: the context is detached, and the hook's error is returned as a
+// server_error that does not roll back.
+func (c change[S]) endReused(ctx context.Context, e Event) *Error {
+	if c.reused != nil {
+		*c.reused = &e
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	defer cancel()
+	if err := c.st.RevokeGrant(ctx, e.GrantID, c.s.now()); err != nil && !errors.Is(err, ErrNotFound) {
+		return internalError("revoke grant", err)
+	}
+	if err := c.changed(ctx, e); err != nil {
+		return internalError("reuse", errors.Join(errReuseAudit, err))
+	}
+	return nil
+}
+
+// revokeReused revokes the grant of the reuse event e again, after the
+// transaction that did so failed with cause, and returns the error to report.
+// The event goes to [WithAudit], since no transaction recorded it.
+func (s *Server[S]) revokeReused(ctx context.Context, e Event, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	defer cancel()
+	err := s.atomically(ctx, "oauth.revoke_reused", func(c change[S]) error {
+		err := c.st.RevokeGrant(ctx, e.GrantID, s.now())
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return errors.Join(cause, wrapOp("revoke reused grant", err))
+	}
+	s.emit(ctx, e)
+	return cause
 }
 
 // parseRefreshScope checks the optional scope of a refresh request: it must

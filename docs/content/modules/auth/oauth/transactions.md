@@ -99,10 +99,37 @@ limit is taken twice and events wait for the commit.
 | Authorize, rejected | `WithAudit` |
 
 Each event is delivered once, and `WithAudit` gets nothing for a change that
-rolled back. An error of the `WithAuditTx` hook rolls the change back. This
-includes the revocation after a reused token: the request fails with
-`server_error`, nothing is issued, and the grant is revoked at the next reuse
-that can be audited.
+rolled back. An error of the `WithAuditTx` hook rolls the change back, with
+one exception.
+
+## A reused code or refresh token
+
+The revocation that follows a reuse is never given up for the audit entry:
+
+- A failing `WithAuditTx` hook does not roll it back. The revocation commits
+  without the entry and the answer is `server_error`; the hook's error is in
+  `errors.Unwrap` of it. `Handler` does not log it, so log it in the hook.
+  What the hook wrote before failing commits too.
+- A client that hangs up does not cancel it. The revocation runs on a context
+  detached from the request, limited to 5 seconds.
+- When the server's own transaction fails anyway (a failed commit, say), it
+  revokes the grant in a second transaction, `oauth.revoke_reused`, and the
+  event goes to `WithAudit` instead.
+
+With `TokenTx` the transaction is yours, so the last step is too:
+
+- Commit when the error is nil, whatever `Refused` says.
+- Begin the transaction with `context.WithoutCancel(ctx)` and a timeout of your
+  own, or a client that hangs up rolls it back.
+- On a database where a failed statement aborts the transaction, run the
+  hook's statements under a savepoint, or a failing hook still loses the
+  revocation.
+
+## Using a prepared request
+
+A `TokenRequest` or `RevokeRequest` carries the result of client
+authentication, which the Tx method does not repeat. Use it at once, only for
+the HTTP request it was prepared from, retries included, and never store it.
 
 ## Implementing TxStore
 

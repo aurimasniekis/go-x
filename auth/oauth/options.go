@@ -299,8 +299,14 @@ func WithTransactor(run TxFunc) Option { return func(c *config) { c.transactor =
 // It needs [WithTransactor], or [New] fails: otherwise the plain methods
 // would go unaudited.
 //
-// A failing hook also rolls back the revocation that follows a reused code or
-// refresh token; the request then fails with server_error and issues nothing.
+// The one exception is [EventReuseDetected]: a failing hook does not roll back
+// the revocation that follows a reused code or refresh token. The revocation
+// commits without the entry and the request answers server_error (see
+// [Server.Token]), so log the hook's own errors. Anything the hook wrote
+// before failing commits too. On a database where a failed statement aborts
+// the transaction, a hook used with [Server.TokenTx] must isolate its
+// statements with a savepoint, or the caller's commit fails and the
+// revocation is lost.
 func WithAuditTx(hook func(ctx context.Context, q TxQuerier, e Event) error) Option {
 	return func(c *config) { c.auditTx = hook }
 }

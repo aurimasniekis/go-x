@@ -255,6 +255,9 @@ type change[S any] struct {
 	// q is the caller's or the transactor's querier; nil outside a
 	// transaction, and for a memory store called with a nil querier.
 	q TxQuerier
+	// reused, when set, receives the event of a detected reuse, so that the
+	// revocation can be repeated if the transaction fails.
+	reused **Event
 }
 
 // direct returns the change of a call outside any transaction.
