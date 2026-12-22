@@ -55,8 +55,9 @@ type Result struct {
 // removes the newest events: compare HeadSeq and HeadHash with a copy kept
 // elsewhere.
 func (s *Store) Verify(ctx context.Context) (Result, error) {
-	res := Result{OK: true}
+	var res Result
 	err := s.db.ReadTx(ctx, "auditchain.verify", func(tx *sqlitedb.Tx) error {
+		res = Result{OK: true} // ReadTx runs fn again on SQLITE_BUSY
 		prev, expect := genesis(), int64(1)
 		a, found, err := s.anchor(ctx, tx)
 		if err != nil {

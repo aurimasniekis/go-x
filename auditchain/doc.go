@@ -31,6 +31,8 @@
 //   - [Store.List] returns one page at a time, newest first, with an opaque
 //     cursor and the same filters, for listings such as an audit page.
 //     Both filter by action or action prefix and by channel (Meta.Via).
+//   - [WithUseNumber] makes Query and List return the numbers in Details as
+//     [encoding/json.Number], so that large integers are exact.
 //
 // The chain format is this module's own (see the format guide); it is not
 // the format of go-spaceman's audit table. A chain proves that stored events
