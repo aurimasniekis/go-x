@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
 )
 
@@ -112,9 +113,16 @@ func WithPathPrefix(prefix string) DispatchOption {
 // The request carries the tool call's context, so context values set
 // around the MCP endpoint reach h. Its RemoteAddr is that of the MCP HTTP
 // request when the call came through [Server.Handler] or [NewHandler], and
-// empty otherwise; its Host is "mcp.invalid". A panic in h, including
-// [http.ErrAbortHandler], is recovered and returned as an error. The returned Dispatcher
-// is safe for concurrent use if h is.
+// empty otherwise; its Host is "mcp.invalid".
+//
+// A panic in h or in the [WithRequestHook] function, including
+// [http.ErrAbortHandler], is recovered: Do returns a zero [Response] and an
+// error, also when h had already written part of its answer, which is
+// dropped. If the call's context was canceled or had expired, errors.Is
+// matches the context's error too. A [Server] turns the error into an
+// "unavailable" tool result and logs the panic with its stack
+// ([WithLogger]). A panic in a goroutine that h starts cannot be recovered
+// here. The returned Dispatcher is safe for concurrent use if h is.
 func InProcess(h http.Handler, opts ...DispatchOption) Dispatcher {
 	return &inProcess{h: h, c: newDispatchConfig(opts)}
 }
@@ -139,15 +147,17 @@ func (d *inProcess) Do(ctx context.Context, r Request) (resp Response, err error
 	}
 	req.RemoteAddr = remoteAddr(ctx)
 	req.RequestURI = req.URL.RequestURI()
+	// Do runs on a goroutine of the MCP SDK, where nothing above recovers:
+	// a panic that leaves this function ends the process.
+	defer func() {
+		if p := recover(); p != nil {
+			resp, err = Response{}, &panicError{value: p, stack: debug.Stack(), ctxErr: ctx.Err()}
+		}
+	}()
 	if d.c.hook != nil {
 		d.c.hook(req, r)
 	}
 	w := &capture{header: http.Header{}, max: d.c.maxBytes}
-	defer func() {
-		if p := recover(); p != nil {
-			resp, err = Response{}, fmt.Errorf("%w: %v", errPanic, p)
-		}
-	}()
 	d.h.ServeHTTP(w, req)
 	if w.status == 0 {
 		w.status = http.StatusOK
@@ -157,6 +167,24 @@ func (d *inProcess) Do(ctx context.Context, r Request) (resp Response, err error
 		resp.Body = w.buf.Bytes()
 	}
 	return resp, nil
+}
+
+// panicError is a recovered panic of the handler or the request hook.
+type panicError struct {
+	value  any
+	stack  []byte // of the panicking goroutine, for the server's log
+	ctxErr error  // the call context's error at the time of the panic
+}
+
+func (e *panicError) Error() string { return fmt.Sprintf("%v: %v", errPanic, e.value) }
+
+// Unwrap keeps a canceled or expired call recognizable: a handler such as
+// httputil.ReverseProxy panics when its client goes away.
+func (e *panicError) Unwrap() []error {
+	if e.ctxErr != nil {
+		return []error{errPanic, e.ctxErr}
+	}
+	return []error{errPanic}
 }
 
 // newRequest builds the HTTP request of r for url u.

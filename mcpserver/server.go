@@ -218,9 +218,11 @@ func WithResource(r Resource) Option {
 	return func(c *config) { c.resources = append(c.resources, r) }
 }
 
-// WithLogger logs, at warning level, tool calls whose request did not
-// complete, and passes the logger to the SDK server. Arguments, results and
-// credentials are never logged. The default is silent.
+// WithLogger logs tool calls and resource reads whose request did not
+// complete, at warning level, or at error level with the stack trace when
+// [InProcess] recovered a panic, and passes the logger to the SDK server.
+// Arguments, results and credentials are never logged; a panic value is
+// logged as the handler raised it. The default is silent.
 func WithLogger(l *slog.Logger) Option {
 	return func(c *config) { c.logger = l }
 }
@@ -606,6 +608,19 @@ func (s *Server) call(ctx context.Context, b *boundTool, req *mcp.CallToolReques
 	return ErrorResult(CodeInvalidArguments, err.Error(), nil)
 }
 
+// logIncomplete logs a request that did not complete; key and name say
+// which tool or resource it was for.
+func (s *Server) logIncomplete(ctx context.Context, err error, key, name string) {
+	if s.c.logger == nil {
+		return
+	}
+	if pe, ok := errors.AsType[*panicError](err); ok {
+		s.c.logger.ErrorContext(ctx, "mcpserver: API handler panicked", key, name, "error", err.Error(), "stack", string(pe.stack))
+		return
+	}
+	s.c.logger.WarnContext(ctx, "mcpserver: API request did not complete", key, name, "error", err.Error())
+}
+
 func (s *Server) dispatch(ctx context.Context, b *boundTool, req *mcp.CallToolRequest, r Request, info *CallInfo) *mcp.CallToolResult {
 	for k, v := range s.c.credentials(ctx, req) {
 		// Caller credentials always win over tool header arguments.
@@ -614,9 +629,7 @@ func (s *Server) dispatch(ctx context.Context, b *boundTool, req *mcp.CallToolRe
 	resp, err := s.d.Do(ctx, r)
 	if err != nil {
 		info.Outcome, info.Err = OutcomeUnavailable, err
-		if s.c.logger != nil {
-			s.c.logger.WarnContext(ctx, "mcpserver: API request did not complete", "tool", b.Name, "error", err.Error())
-		}
+		s.logIncomplete(ctx, err, "tool", b.Name)
 		return ErrorResult(CodeUnavailable, "the API request did not complete; try again later", nil)
 	}
 	info.Status = resp.Status
@@ -646,9 +659,7 @@ func (s *Server) resourceHandler(r Resource) mcp.ResourceHandler {
 		}
 		resp, err := s.d.Do(ctx, Request{Method: http.MethodGet, Path: r.Path, Query: r.Query, Header: h})
 		if err != nil {
-			if s.c.logger != nil {
-				s.c.logger.WarnContext(ctx, "mcpserver: API request did not complete", "resource", r.URI, "error", err.Error())
-			}
+			s.logIncomplete(ctx, err, "resource", r.URI)
 			return nil, fmt.Errorf("%w: reading %s: the API request did not complete", errRead, r.URI)
 		}
 		if resp.Status < 200 || resp.Status > 299 {
