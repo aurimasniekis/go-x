@@ -81,6 +81,7 @@ Import the ones you need and pin each independently.
 | [sealstream](sealstream/_index.md) | feature | Streaming authenticated encryption for large files such as backups: framed ChaCha20-Poly1305 (SMBAK1) with per-stream HKDF keys, a wrapped data key and truncation, append and reorder detection. |
 | [spa](spa/_index.md) | foundation | Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces. |
 | [speech](speech/_index.md) | foundation | Provider-neutral streaming speech recognition and synthesis: stream interfaces, resilient fallback, takes, pacing, text helpers and test fakes. |
+| [sqlbackup](sqlbackup/_index.md) | feature | Backup and restore for SQLite apps: online backups with a manifest, verification, offline restore bundles, pre-migration backups and pruning. |
 | [sqlidempotency](sqlidempotency/_index.md) | feature | SQLite store for humakit's Idempotency-Key replay: records survive restarts, with expiry and purge, through sqlitedb. |
 | [sqlitedb](sqlitedb/_index.md) | feature | Open SQLite the same way everywhere: WAL, pragmas, a single writer and a read-only pool, busy-retrying transactions, snapshots and a test helper. |
 | [sqlkeystore](sqlkeystore/_index.md) | feature | SQLite KeyStore for keyring, plus a resumable column resealer that rewraps sealed columns after a key rotation and reports key versions in use. |
