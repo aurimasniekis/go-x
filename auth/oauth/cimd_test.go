@@ -121,7 +121,7 @@ func TestMetadataDocumentRejections(t *testing.T) { //nolint:paralleltest // sub
 			return jsonDoc(`{"client_id":"` + id + `","client_secret":"s","redirect_uris":["` + testRedirect + `"]}`)
 		}},
 		{"jwks", "/jwks.json", func(id string) doc {
-			return jsonDoc(`{"client_id":"` + id + `","jwks_uri":"https://x.example/k","redirect_uris":["` + testRedirect + `"]}`)
+			return jsonDoc(`{"client_id":"` + id + `","jwks":{"keys":[]},"redirect_uris":["` + testRedirect + `"]}`)
 		}},
 		{"confidential method", "/auth.json", func(id string) doc {
 			return jsonDoc(`{"client_id":"` + id + `","token_endpoint_auth_method":"client_secret_basic","redirect_uris":["` + testRedirect + `"]}`)

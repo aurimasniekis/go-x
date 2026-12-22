@@ -88,6 +88,9 @@ your application: check the token prefix, then pick the verifier.
 | Digests | unkeyed SHA-256 | `WithHasher` |
 | Dynamic registration | off; cap of 500 unused clients | `WithDCR` |
 | Metadata documents | on, zero `netpolicy.Policy` | `WithMetadataDocuments`, `WithoutMetadataDocuments` |
+| Client ID format | `<app>_cl_...`, `<app>_cc_...` | `WithClientIDs` ([clients](clients.md#your-own-client-id-format)) |
+| Grant and token record IDs | random | `WithGrantIDs`, `WithTokenIDs` |
+| Client secret backoff keys | client, address | `WithClientAuthPerAddress` |
 | Static clients | none | `WithStaticClients` |
 | Confidential dynamic clients | off | `WithConfidentialClients` |
 | Managed clients | off | `WithManagedClients` |

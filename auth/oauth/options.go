@@ -58,7 +58,8 @@ const MinStaticSecretLen = 32
 // dynamically. Static clients are off unless [WithStaticClients] is used.
 type StaticClient struct {
 	// ID is the client_id. It must not look like a URL or like a
-	// dynamically issued ID.
+	// dynamically issued ID. It takes precedence over a stored client with
+	// the same ID, see [WithClientIDs].
 	ID string
 	// Name is shown on the consent page.
 	Name string
@@ -89,7 +90,8 @@ type Limits struct {
 	// Revoke limits revocation requests.
 	Revoke *ratelimit.Bucket
 	// ClientAuth throttles failed client secrets (static and registered
-	// confidential clients), per client and per address, with persistent exponential backoff.
+	// confidential clients) with persistent exponential backoff, under a key
+	// for the client and one for the address; see [WithClientAuthPerAddress].
 	ClientAuth *ratelimit.Backoff
 }
 
@@ -151,6 +153,11 @@ type config struct {
 	cimdPolicy    netpolicy.Policy
 	static        []StaticClient
 	redirectHosts []string
+	acceptID      func(string) bool
+	newClientID   func() (string, error)
+	newGrantID    func() (string, error)
+	newTokenID    func() (string, error)
+	authByAddress bool
 	limits        Limits
 	now           func() time.Time
 	audit         func(context.Context, Event)
@@ -233,6 +240,72 @@ func WithDCR(maxUnused int) Option {
 		c.maxUnused = maxUnused
 	}
 }
+
+// WithClientIDs admits client IDs in the application's own format, for
+// example those of clients moved over from another server.
+//
+// accept reports whether a client_id may belong to a stored client, and so
+// is looked up with [Store.Client]; IDs in the server's own formats are reserved
+// and never depend on it. It gets untrusted input of 1 to 1024 bytes, must be
+// safe for concurrent use and must keep accepting an ID for as long as the
+// client has grants: the token endpoint treats an ID that is not looked up as a
+// public client. An accepted ID without a record gets no tokens. Whether a
+// stored client is confidential comes from its record, see
+// [Client.Confidential].
+//
+// Static clients take precedence. accept must not admit URL IDs that are meant
+// to be metadata document clients (unless [WithoutMetadataDocuments]): those
+// have no record, so their token requests would be refused, and a confidential
+// record under such an ID is asked for its secret although authorization uses
+// the document.
+//
+// newID, when not nil, makes the IDs of the clients [Server.CreateClient]
+// creates (self-registered clients keep the server's format). It must be safe
+// for concurrent use and never repeat an ID. An ID that is empty, longer than
+// 1024 bytes, not printable, not accepted by accept, in one of the server's
+// formats, that of a static client, or a URL while metadata documents are on makes CreateClient fail with
+// [ErrInvalidOption].
+//
+// [New] fails when newID is given without accept. By default only the
+// server's own formats are looked up and used.
+func WithClientIDs(accept func(id string) bool, newID func() (string, error)) Option {
+	return func(c *config) {
+		c.acceptID = accept
+		c.newClientID = newID
+	}
+}
+
+// WithGrantIDs sets the generator of [Grant.ID]. It must be safe for
+// concurrent use and never repeat an ID. A decision looks the ID up first and
+// fails if a grant has it, but two decisions running at once with the same ID
+// can both pass that check: one grant then replaces the other, and the first
+// user's code and tokens act as the second user. (A transactor that serializes
+// write transactions, as SQLite does, closes that race.) An error or an empty
+// ID fails the decision. Default: 22 random base64url characters.
+func WithGrantIDs(newID func() (string, error)) Option {
+	return func(c *config) { c.newGrantID = newID }
+}
+
+// WithTokenIDs sets the generator of [TokenRecord.ID], the record's name in
+// the store, not the token itself. It must be safe for concurrent use and
+// never repeat an ID. A repeat is not detected. Refresh rotation marks tokens
+// used by this ID, so a used refresh token may be accepted again before the
+// reuse is noticed; a store that keeps IDs unique may instead replace the
+// earlier token's record, which then stops working. An error or an empty ID
+// fails the token request.
+// Default: 22 random base64url characters.
+func WithTokenIDs(newID func() (string, error)) Option {
+	return func(c *config) { c.newTokenID = newID }
+}
+
+// WithClientAuthPerAddress counts failed client secrets per client and
+// address together instead of per client, so that someone who knows a client
+// ID cannot lock the real client out from another address. Failures still
+// count per address too, across clients. The trade-off: guesses at one client
+// spread over many addresses are no longer slowed down as a whole, which is
+// safe for the 256-bit secrets the server generates but not for guessable
+// static or imported ones. Off by default.
+func WithClientAuthPerAddress() Option { return func(c *config) { c.authByAddress = true } }
 
 // WithConfidentialClients lets clients registered at run time ask for a
 // secret, with token_endpoint_auth_method client_secret_basic or

@@ -21,8 +21,9 @@ fetches the document at that URL during the authorization request, through a
 destinations (checked at dial time, so DNS rebinding does not help), no
 proxy, no redirects, 32 KiB at most, a JSON content type when the response names one (a missing
 `Content-Type` is accepted, any other type is refused). The document must
-repeat its own URL as `client_id`, list `redirect_uris`, use no
-authentication method but `none` and carry no `client_secret` or keys. Nothing
+repeat its own URL as `client_id`, list `redirect_uris`, be usable as a public
+client (see [below](#what-a-metadata-document-may-say)) and carry no
+`client_secret` or inline `jwks`. Nothing
 is stored in the database, but the outcome is cached in memory: a valid
 document for its `Cache-Control: max-age` (default 1 minute, at most 5; none
 for `no-store`, `no-cache` or `max-age=0`) and a refusal or fetch failure for
@@ -44,6 +45,63 @@ not from source code. A secret must be at least 32 bytes
 **Managed clients** are created, changed and deleted by your application at
 run time, see [below](#managed-clients). They are off unless you use
 `WithManagedClients`.
+
+## What a metadata document may say
+
+A document is written for every authorization server, so this one takes what
+applies to it:
+
+- The client is public. `token_endpoint_auth_method` must be `none` or
+  absent, or `private_key_jwt` with `none` also listed in
+  `token_endpoint_auth_methods_supported`. A document that supports only
+  `private_key_jwt`, or names a shared secret method, is refused.
+- `grant_types` other than `authorization_code` and `refresh_token` (such as
+  `urn:ietf:params:oauth:grant-type:jwt-bearer`) are ignored;
+  `authorization_code` must be listed when the field is given.
+- `jwks_uri` is ignored and never fetched.
+
+## Your own client ID format
+
+By default only IDs in the server's formats are looked up in the store.
+An application that moves clients over from another server admits theirs with
+`WithClientIDs`, and can have new managed clients follow the same scheme:
+
+```go
+srv, err := oauth.New(store, oauth.WithIssuer(issuer), oauth.WithManagedClients(),
+    oauth.WithClientIDs(
+        func(id string) bool { return strings.HasPrefix(id, "app_") },
+        func() (string, error) { return "app_" + ulid.Make().String(), nil },
+    ))
+```
+
+- The first function says which IDs are looked up with `Store.Client`. It gets
+  untrusted input of 1 to 1024 bytes. The server's own formats are reserved and
+  do not depend on it.
+- Keep accepting an ID as long as its client has grants: an ID that is not
+  looked up is a public client at the token endpoint. An accepted ID without a
+  record gets no tokens.
+- The second function, which may be nil, names the clients `CreateClient`
+  makes. Self-registered clients keep the server's format.
+- Whether a client is confidential comes from its record: an `AuthMethod`
+  other than `""` or `"none"`, a `SecretDigest` or an `OldSecretDigest`. A
+  confidential record must authenticate; a public one must send no secret. A
+  record that lost both its method and its digests is a public client, so
+  restore it or delete it; only the server's `_cc_` IDs still ask for a secret
+  then.
+- `FindClient`, `FindClients` and `UpdateClient` strip the digests; a record
+  that has one is returned with an `AuthMethod`, `client_secret_basic` if it
+  had none.
+- An imported secret may have any form. Its stored digest must be what the
+  server's hasher makes of it: pass a `token.Hasher` with `WithHasher` if the
+  old server digested differently. Imported secrets may be weak, see
+  [the threat model](threat-model.md).
+- A stored client is known to the authorization endpoint only while its kind
+  is on: `WithManagedClients` for a record with `Managed`, else `WithDCR`.
+- Static clients take precedence over stored ones.
+- Do not accept URL IDs that are meant to be metadata document clients, unless
+  you use `WithoutMetadataDocuments`. Document clients have no record, so the
+  token endpoint would refuse them, and a confidential record under such an ID
+  is asked for its secret although authorization uses the document.
 
 ## Managed clients
 
@@ -72,9 +130,9 @@ then advertises `client_secret_basic` and `client_secret_post`.
 - The consent page sees `SourceManaged`: the operator vetted the client.
 - A client is public or confidential for good. The secret is returned only by
   `CreateClient`; replace it with [`RotateClientSecret`](#rotating-a-secret).
-  `client_id` has the same form as for registered clients (`oauth_cl_...`,
-  `oauth_cc_...`), so a confidential client fails closed if its record is
-  damaged.
+  By default `client_id` has the same form as for registered clients
+  (`oauth_cl_...`, `oauth_cc_...`), so a confidential client fails closed if its
+  record is damaged; see [your own format](#your-own-client-id-format).
 - Redirect URIs follow [the same rules](#redirect-uris) as for every other
   client, `WithRedirectHosts` and `WithLocalhostRedirects` included.
 - They are never evicted and do not count towards the cap on unused clients.
@@ -116,14 +174,21 @@ It needs `WithDCR` and a store that implements
 - The `client_id` has the form `oauth_cc_...`. A stored client with such an ID
   must authenticate at the token and revocation endpoints, even if its record
   has lost the secret. Either method is accepted, whichever was registered.
-- An ID of that form without a record is an unknown client: it gets no tokens,
-  also not for codes and refresh tokens issued before the record was deleted,
-  and leaves no backoff state.
+- An `oauth_cc_...` ID, or one [`WithClientIDs`](#your-own-client-id-format)
+  accepts, that has no record is an unknown client: it gets no tokens, also not
+  for codes and refresh tokens issued before the record was deleted. Public
+  `oauth_cl_...` clients are not looked up at the token endpoint.
+- A secret for an unknown or a public client (static ones included) is checked
+  against a dummy, under the same number of throttle steps as a wrong secret.
+  Its failures count under two keys of the address only, never one made from
+  the ID, which confidential clients do not check: made-up IDs do not lock a
+  real client out.
 - A request that names no method registers a public client, although RFC 7591
   would default to `client_secret_basic`.
 - Failed secrets back off exponentially per client and per address
   (`Limits.ClientAuth`). Anyone who knows a `client_id` can trigger that
-  client's backoff. The default store is per process: with several processes
+  client's backoff and so lock the real client out;
+  [count per client and address](#lockout-by-client-id) to prevent it. The default store is per process: with several processes
   pass a `ratelimit.Backoff` over a shared one.
 - Metadata document clients stay public. Never used confidential clients are
   evicted under the same cap as public ones.
@@ -145,13 +210,26 @@ secrets are valid, so rotating again during a grace period drops the oldest.
 Rotation does not revoke grants; after a leak also revoke the ones you doubt
 with `RevokeGrant`.
 
+### Lockout by client ID
+
+By default failures count under two keys, the client and the address, and
+either one blocks. With `WithClientAuthPerAddress` the first key is the client
+*and* address together: someone guessing from one address blocks only that
+address, and the real client gets in from its own. The price is that guesses at
+one client spread over many addresses are no longer slowed down as a whole.
+That is safe for the server's 256-bit secrets, not for guessable static or
+imported ones.
+
 ## Grant types
 
-A client's `grant_types` (in a registration or a metadata document) may list
+A client's `grant_types` in a registration may list
 only `authorization_code` and `refresh_token`, and must include
 `authorization_code` when it is given. Anything else, such as `implicit`,
 `password` or `client_credentials`, is refused with
 `invalid_client_metadata`. Leaving `grant_types` out gives both grants.
+
+A metadata document may list other grant types too, which are
+[ignored](#what-a-metadata-document-may-say).
 
 A client that lists `authorization_code` without `refresh_token` gets access
 tokens only: the server issues no refresh token for it, and its grants refuse
@@ -183,9 +261,9 @@ A client may register up to ten.
 
 At the authorization endpoint the requested URI must **equal** a registered
 one, byte for byte. The one exception is RFC 8252 section 7.3: a registered
-loopback http URI *without* a port (`http://127.0.0.1/cb`) matches any port
-on the same host literal, path and query. `127.0.0.1` and `[::1]` are
-different literals, and a registered port is part of the identity.
+loopback http URI (`http://127.0.0.1/cb`, with or without a port) matches any
+port on the same host literal, path and query. `127.0.0.1` and `[::1]` are
+different literals.
 
 ### Localhost redirects
 

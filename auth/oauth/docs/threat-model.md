@@ -29,7 +29,9 @@ summary: "What the OAuth server defends against, what it leaves to the applicati
 | Weak or leaked tokens | 256 random bits, only digests stored, optional keyed HMAC | Keep keys outside the database |
 | Database leak | Digests only; secrets never stored | Encrypt backups |
 | Learning why a token failed | `Authenticate` returns one `ErrInvalidToken`; token errors are generic | Answer 401 uniformly |
-| Guessing client secrets | Digest compare in constant time; persistent exponential backoff per client and address; registered secrets are 256 random bits | Generate static secrets randomly (at least 32 bytes are required) |
+| Guessing client secrets | Digest compare in constant time; persistent exponential backoff per client and per address; registered secrets are 256 random bits | Generate static secrets randomly (at least 32 bytes are required); keep the per-client key if imported secrets are guessable |
+| Locking a client out by its ID | `WithClientAuthPerAddress` counts per client and address together (see [the clients guide](clients.md#lockout-by-client-id)) | Turn it on when client IDs are public |
+| Learning which client IDs exist | A secret for an unknown or public client costs the steps of a wrong one | Not fully hidden: confidential clients and all other IDs are throttled under separate keys, so a blocked address can tell them apart by 429 and 401. An ID that `WithClientIDs` does not accept, an `oauth_cl_` one and a static confidential client skip the store read, and static secrets skip the configured hasher, so timing can show the ID format or that a client is static |
 | A deleted or changed managed client still getting access | `DeleteClient` revokes its grants; `Decide` checks the client and redirect URI again | Authorize management yourself |
 | Leaked registered client secret | Rotation with no grace period ends it at once; only digests are stored | Authorize rotation yourself; revoke doubtful grants |
 | Secrets in logs | Errors, descriptions and audit events never contain tokens, codes, handles or verifiers | Do not log request bodies or `Authorization` headers |
@@ -88,8 +90,9 @@ ones when it is full.
 - **Public clients by default for registered clients.** A secret handed to an
   unvetted client does not identify it. `WithConfidentialClients` is for
   applications whose clients keep a secret and want codes and refresh tokens
-  bound to it as well. Confidential client IDs have their own format, so that
-  a lost record fails closed instead of becoming a public client.
+  bound to it as well. A lost record of a confidential (`_cc_`) client, or of an
+  ID that `WithClientIDs` accepts, fails closed: it gets no tokens, instead of
+  becoming a public client.
 
 ## Timing and comparisons
 

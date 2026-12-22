@@ -59,7 +59,7 @@ if errors.Is(err, oauth.ErrInvalidToken) {
 
 - **PKCE**: required, S256 only; the verifier is compared in constant time.
 - **Redirect URIs**: exact match; only the port of a registered
-  `127.0.0.1` or `[::1]` http URI is ignored (`localhost` is refused unless
+  `127.0.0.1` or `[::1]` http URI is ignored, registered with one or not (`localhost` is refused unless
   `WithLocalhostRedirects`).
   Schemes like `javascript`, `data` and `file` are denied; other
   private-use schemes must be reverse domain names (contain a dot); http is
@@ -85,8 +85,12 @@ if errors.Is(err, oauth.ErrInvalidToken) {
   no dynamic registration needed). Dynamic clients with a secret
   (`WithConfidentialClients`, off; stored as a digest, rotated with
   `RotateClientSecret`).
+- **IDs**: `WithClientIDs` admits your own client ID format, also for clients
+  moved over from another server; `WithGrantIDs` and `WithTokenIDs` name
+  grants and token records.
 - **Limits**: per-address token buckets (IPv6 per /64) and persistent
-  exponential backoff for client secrets.
+  exponential backoff for client secrets, per client or
+  (`WithClientAuthPerAddress`) per client and address.
 - **Audit**: `WithAudit` receives events without secrets.
 - **Transactions**: with a store that implements `TxStore`,
   `WithTransactor` runs each change in one transaction and `WithAuditTx`

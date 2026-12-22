@@ -1,0 +1,13 @@
+{
+  "client_id": "__ID__",
+  "client_name": "Fixture Assistant",
+  "client_uri": "https://assistant.example",
+  "redirect_uris": ["https://assistant.example/api/mcp/auth_callback"],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token",
+    "urn:ietf:params:oauth:grant-type:jwt-bearer"
+  ],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}

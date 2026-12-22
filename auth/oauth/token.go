@@ -102,7 +102,7 @@ func (s *Server[S]) Token(ctx context.Context, ip string, form url.Values, basic
 type TokenRequest struct {
 	ip       string
 	clientID string
-	// unknown is authenticateClient's unknownConfidential.
+	// unknown is authenticateClient's unknownClient.
 	unknown   bool
 	grantType string
 	// digests are those the code or refresh token may be stored under.
@@ -298,15 +298,22 @@ func clientKey(id string) string { return "oauth-client:" + id }
 
 // authenticateClient establishes the client ID of a token or revocation
 // request, and authenticates it when it is a confidential client: a static
-// one with a secret, or one registered for a secret. Other clients are
+// one with a secret, or a stored one whose record says so. Other clients are
 // public: their requests are bound to them by the code or token they present,
 // not by a secret.
 //
-// unknownConfidential is set for an ID with the form of a confidential client
-// that has no record and came without a secret. It is let through like any
-// unknown ID, but must not be given tokens: the record may have been deleted
-// while codes or refresh tokens of the client live on.
-func (s *Server[S]) authenticateClient(ctx context.Context, ip string, form url.Values, basic *ClientAuth) (clientID string, unknownConfidential bool, e *Error) {
+// A secret sent for anything but a confidential client, an unknown ID
+// included, is checked against a dummy under the same number of throttle
+// steps, so that it costs what a wrong secret costs.
+//
+// A public ID the server issued (_cl_) is not looked up: its format says it
+// has no secret. The other IDs that may be stored are: confidential ones the
+// server issued (_cc_) and those [WithClientIDs] accepts. unknownClient is set
+// for one of them that has no record and came without a secret. It is let
+// through like a public client, but must not be given tokens: the record may
+// have been that of a confidential client, deleted while codes or refresh
+// tokens of it live on.
+func (s *Server[S]) authenticateClient(ctx context.Context, ip string, form url.Values, basic *ClientAuth) (clientID string, unknownClient bool, e *Error) {
 	id, secret := form.Get("client_id"), form.Get("client_secret")
 	if basic != nil {
 		if secret != "" {
@@ -323,40 +330,55 @@ func (s *Server[S]) authenticateClient(ctx context.Context, ip string, form url.
 	if len(id) > maxClientIDURLLen {
 		return "", false, invalidClient()
 	}
+	// throttled is the client the failures count against; "" for none.
+	throttled := id
 	var check func() (bool, error)
-	switch sc, isStatic := s.static[id]; {
+	sc, isStatic := s.static[id]
+	switch {
 	case isStatic && sc.secret:
 		check = func() (bool, error) {
 			got := sha256.Sum256([]byte(secret))
 			return subtle.ConstantTimeCompare(got[:], sc.digest[:]) == 1, nil
 		}
-	case !isStatic && s.fmtConfidential.Check(id) == nil:
-		// Look the client up before the throttle: only a client that
-		// exists gets backoff state, or anyone could fill the backoff store
-		// with made-up IDs.
-		c, err := s.st.Client(ctx, id)
-		if errors.Is(err, ErrNotFound) {
-			if secret != "" {
-				return "", false, invalidClient()
-			}
-			return id, true, nil
-		}
-		if err != nil {
-			return "", false, internalError("get client", err)
-		}
-		// The ID format says a secret is required, so that an incomplete
-		// record never turns the client into a public one.
-		check = func() (bool, error) { return s.checkRegisteredSecret(c, secret), nil }
-	default:
-		if secret != "" {
-			return "", false, invalidClient()
-		}
+	case isStatic && secret == "":
 		return id, false, nil
+	default:
+		// Look the client up before the throttle: only a client that
+		// exists gets its own backoff state, or anyone could fill the
+		// backoff store with made-up IDs.
+		lookup := s.fmtClient.Check(id) != nil && s.stored(id)
+		var c Client
+		found := false
+		if lookup {
+			var err error
+			c, err = s.st.Client(ctx, id)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return "", false, internalError("get client", err)
+			}
+			found = err == nil
+		}
+		switch {
+		case found && !isStatic && s.needsSecret(id, c):
+			check = func() (bool, error) { return s.checkRegisteredSecret(c, secret), nil }
+		case secret != "":
+			throttled = ""
+			check = func() (bool, error) {
+				s.checkRegisteredSecret(dummyClient(), secret)
+				return false, nil
+			}
+		default:
+			return id, lookup && !found, nil
+		}
 	}
-	if e := s.throttle(ctx, ip, id, check); e != nil {
+	if e := s.throttle(ctx, ip, throttled, check); e != nil {
 		return "", false, e
 	}
 	return id, false, nil
+}
+
+// dummyClient stands in for a client that has no secret to compare with.
+func dummyClient() Client {
+	return Client{SecretDigest: make([]byte, sha256.Size)}
 }
 
 func invalidClient() *Error {
@@ -587,7 +609,7 @@ func (c change[S]) issue(ctx context.Context, g Grant[S], narrow string) (*Token
 	if err != nil {
 		return nil, internalError("access token", err)
 	}
-	aid, err := newID()
+	aid, err := generateID(s.cfg.newTokenID)
 	if err != nil {
 		return nil, internalError("token id", err)
 	}
@@ -606,7 +628,7 @@ func (c change[S]) issue(ctx context.Context, g Grant[S], narrow string) (*Token
 	if err != nil {
 		return nil, internalError("refresh token", err)
 	}
-	rid, err := newID()
+	rid, err := generateID(s.cfg.newTokenID)
 	if err != nil {
 		return nil, internalError("token id", err)
 	}

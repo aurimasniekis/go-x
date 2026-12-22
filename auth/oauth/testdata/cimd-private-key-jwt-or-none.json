@@ -1,0 +1,15 @@
+{
+  "client_id": "__ID__",
+  "client_name": "Fixture Chat",
+  "client_uri": "https://chat.example/",
+  "redirect_uris": ["https://chat.example/connector_platform_oauth_redirect"],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token",
+    "urn:ietf:params:oauth:grant-type:jwt-bearer"
+  ],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "private_key_jwt",
+  "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+  "jwks_uri": "https://chat.example/oauth/jwks.json"
+}
