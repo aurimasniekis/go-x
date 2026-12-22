@@ -128,6 +128,7 @@ const (
 	// ReasonLogout is the default reason of [Manager.Revoke].
 	ReasonLogout = "logout"
 	// ReasonRotated marks a session replaced by [Manager.Rotate].
+	// [Manager.Middleware] does not clear the cookie of such a session.
 	ReasonRotated = "rotated"
 )
 
@@ -239,6 +240,31 @@ type ScopeStore interface {
 	// store given an empty scope must return an error wrapping
 	// [ErrInvalidInput] rather than revoke every unscoped session.
 	RevokeScope(ctx context.Context, scope, reason string, at time.Time) (int64, error)
+}
+
+// ReportStore is a [Store] that can say whether revoking by ID revoked
+// anything. It is optional: without it [Manager.RevokeIDReport] returns
+// [ErrReportUnsupported]. [MemoryStore] implements it.
+type ReportStore interface {
+	Store
+	// RevokeIDReport is [Store.RevokeID] that also reports whether this
+	// call revoked the session, as one atomic conditional update (SQL:
+	// WHERE revoked_at IS NULL, then the number of rows changed). It
+	// returns false and nil when the session was already revoked, and an
+	// error wrapping [ErrNotFound] when userID has no session with that
+	// ID. Exactly one of several concurrent calls gets true.
+	RevokeIDReport(ctx context.Context, userID, id, reason string, at time.Time) (bool, error)
+}
+
+// ReportTxStore is a [ReportStore] that can also write inside the
+// caller's SQL transaction, for [Manager.RevokeIDReportTx]. It is
+// optional. [MemoryStore] implements it and ignores q.
+type ReportTxStore interface {
+	ReportStore
+	TxStore
+	// RevokeIDReportTx is [ReportStore.RevokeIDReport] in the caller's
+	// transaction, under the rules of [TxStore].
+	RevokeIDReportTx(ctx context.Context, q Querier, userID, id, reason string, at time.Time) (bool, error)
 }
 
 // ctxKey is the context key of the session put there by the middleware.

@@ -24,7 +24,7 @@ every time; this module is that code, checked by each module's own conformance s
 | `Tokens[S](db)` | `token.Store[S]`, `token.TxStore[S]`, `token.TxUpdater[S]`, `token.PublicIDStore[S]` (scope stored as JSON) | `auth_api_tokens` |
 | `OIDCStates(db)` | `oidc.StateStore` (single-use `Take`) | `auth_oidc_states` |
 | `Backoff(db)` | `ratelimit.BackoffStore`, `ratelimit.TxStore` (atomic `Update`) | `auth_login_throttle` |
-| `OAuth[S](db)` | `oauth.Store[S]`, `oauth.ClientSecretStore`, `oauth.RequestPurger` (grant payload stored as JSON) | `auth_oauth_*` (five, see [OAuth](#oauth-authorization-server)) |
+| `OAuth[S](db)` | `oauth.Store[S]`, `oauth.ClientSecretStore`, `oauth.TxStore[S]`, `oauth.GrantStore[S]`, `oauth.ManagedClientStore`, `oauth.RequestPurger` (grant payload stored as JSON) | `auth_oauth_*` (five, see [OAuth](#oauth-authorization-server)) |
 
 User accounts, recovery codes, identities and role grants are not here: they are
 shaped by the application (see [below](#application-tables)).
@@ -271,8 +271,8 @@ short-lived session, flow and throttle tables, drop the old ones and let
 ## OAuth authorization server
 
 `OAuth[S](db)` keeps everything an [`auth/oauth`](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlstore/../oauth) server records:
-dynamically registered clients (confidential ones too), pending authorization
-requests, codes, grants, and access and refresh tokens. Only digests of
+dynamically registered and managed clients (confidential ones too), pending
+authorization requests, codes, grants, and access and refresh tokens. Only digests of
 handles, codes, tokens and client secrets are stored.
 
 Its tables are installed separately, so a service without an authorization
@@ -286,7 +286,7 @@ srv, err := oauth.New[Access](store, oauth.WithIssuer("https://app.example.com")
 
 | Table | Rows |
 | ----- | ---- |
-| `auth_oauth_clients` | Registered clients |
+| `auth_oauth_clients` | Registered and managed clients |
 | `auth_oauth_requests` | Authorization requests waiting for a decision |
 | `auth_oauth_codes` | Authorization codes, kept after use so a replay is recognized |
 | `auth_oauth_grants` | What users approved; `payload` is your grant type as JSON |
@@ -314,7 +314,8 @@ srv, err := oauth.New[Access](store,
 ```
 
 Or pass a `*sqlitedb.Tx` to the server's Tx methods (`DecideTx`, `TokenTx`,
-`RevokeTx`, `RevokeGrantTx`, `RotateClientSecretTx`); see
+`RevokeTx`, `RevokeGrantTx`, `RevokeGrantsTx`, `RotateClientSecretTx`,
+`CreateClientTx`, `UpdateClientTx`, `DeleteClientTx`); see
 [transactions](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlstore/../oauth/docs/transactions.md). Client authentication and its
 backoff (`sqlstore.Backoff` on the same database works) stay outside the
 transaction.
@@ -323,7 +324,39 @@ It behaves like `oauth.MemoryStore` and passes `oauthtest`. Code exchange
 and refresh token use stay single use across processes sharing the database.
 `MaxRequests` caps the pending requests (default 10000), since anyone can
 create them. Clean up with `oauth.Server.Purge` from a periodic job;
-`sqlstore.Purge` does not touch these tables.
+`sqlstore.Purge` does not touch these tables. A grant without an end date
+(`oauth.NoExpiry`) is kept until it is revoked, and managed clients are never
+counted or evicted as unused.
+
+### Migrating the OAuth tables (managed clients and grants)
+
+The OAuth tables of v0.7 and earlier lack the columns for managed clients,
+client scopes and grant details, so `InstallOAuth` and `VerifyOAuth` fail on
+them with `sqlitedb.ErrSchemaMismatch`, naming the columns. The old version in
+turn rejects the migrated tables, so **stop** every process that uses the
+database, **migrate**, then **start** the new version. Run once (with [other
+table names](#other-table-names), use yours, and name the indexes
+`<clients table>_created`, `<grants table>_client` and
+`<grants table>_created`):
+
+```sql
+BEGIN;
+ALTER TABLE auth_oauth_clients ADD COLUMN managed INTEGER NOT NULL DEFAULT 0 CHECK (managed IN (0, 1));
+ALTER TABLE auth_oauth_clients ADD COLUMN scopes TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE auth_oauth_grants ADD COLUMN last_used_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE auth_oauth_grants ADD COLUMN revoke_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE auth_oauth_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS auth_oauth_clients_created ON auth_oauth_clients (created_at, id);
+CREATE INDEX IF NOT EXISTS auth_oauth_grants_client ON auth_oauth_grants (client_id, created_at, id);
+CREATE INDEX IF NOT EXISTS auth_oauth_grants_created ON auth_oauth_grants (created_at, id);
+COMMIT;
+```
+
+No table is rebuilt and no row changes: existing clients, grants and tokens
+keep working. Going back means stopping again and dropping the five
+columns. The old version treats managed clients as self-registered ones, which
+it may evict, and purges grants without an end date as expired: delete or
+revoke those first.
 
 ## Sensitive columns
 

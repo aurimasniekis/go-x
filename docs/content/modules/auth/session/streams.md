@@ -18,7 +18,8 @@ revs := session.NewRevocations()
 m, _ := session.NewManager(store, session.WithRevocations(revs))
 ```
 
-The manager notifies after `Revoke`, `RevokeID`, `RevokeUser`,
+The manager notifies after `Revoke`, `RevokeID`, `RevokeIDReport`
+(when it revoked something), `RevokeUser`,
 `RevokeScope` and `Rotate` succeeded; the `Tx` variants notify only after
 the caller's transaction commits. For other events (a grants change, a
 disabled account) call `revs.Notify(session.Revocation{All: true})` or

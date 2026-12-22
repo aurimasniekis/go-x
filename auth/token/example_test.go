@@ -172,6 +172,64 @@ func ExampleManager_Revoke() {
 	// token: invalid token
 }
 
+// RevokeReport tells whether the call ended anything, for example to answer
+// "already revoked" or to notify only once.
+func ExampleManager_RevokeReport() {
+	ctx := context.Background()
+	m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	_, rec, err := m.Issue(ctx, token.IssueInput[Scope]{OwnerID: "user-1"})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	for range 2 {
+		ended, err := m.RevokeReport(ctx, rec.ID)
+		if err != nil {
+			fmt.Println("error:", err)
+			return
+		}
+		fmt.Println(ended)
+	}
+	// Output:
+	// true
+	// false
+}
+
+// IssueInput.ExpiresAt sets the expiry itself instead of a lifetime, such as
+// the date a user picked. It is held to the same bounds as a TTL.
+func ExampleManager_Issue_expiresAt() {
+	ctx := context.Background()
+	m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()),
+		// A fixed clock keeps the example's output stable.
+		token.WithClock(func() time.Time { return time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC) }))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	_, rec, err := m.Issue(ctx, token.IssueInput[Scope]{
+		OwnerID:   "user-1",
+		ExpiresAt: time.Date(2030, 6, 30, 0, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(rec.ExpiresAt.Format(time.DateOnly))
+
+	_, _, err = m.Issue(ctx, token.IssueInput[Scope]{
+		OwnerID:   "user-1",
+		ExpiresAt: time.Date(2029, 1, 1, 0, 0, 0, 0, time.UTC), // in the past
+	})
+	fmt.Println(errors.Is(err, token.ErrInvalidTTL))
+	// Output:
+	// 2030-06-30
+	// true
+}
+
 // A token can be renamed and its expiry changed without re-issuing it.
 func ExampleManager_SetExpiry() {
 	ctx := context.Background()

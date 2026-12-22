@@ -126,14 +126,21 @@ func (s *MemoryStore[S]) Touch(ctx context.Context, id string, at time.Time, ip 
 
 // Revoke implements [Store.Revoke].
 func (s *MemoryStore[S]) Revoke(ctx context.Context, id string, at time.Time) error {
+	_, err := s.RevokeReport(ctx, id, at)
+	return err
+}
+
+// RevokeReport implements [RevokeReporter.RevokeReport].
+func (s *MemoryStore[S]) RevokeReport(ctx context.Context, id string, at time.Time) (bool, error) {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("token: memory store: %w", err)
+		return false, fmt.Errorf("token: memory store: %w", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.byID[id]; !ok {
-		return fmt.Errorf("%w: id %q", ErrNotFound, id)
+		return false, fmt.Errorf("%w: id %q", ErrNotFound, id)
 	}
+	ended := false
 	// Walk the tree breadth first; seen guards against cycles in
 	// hand-made data.
 	queue, seen := []string{id}, map[string]bool{id: true}
@@ -142,6 +149,7 @@ func (s *MemoryStore[S]) Revoke(ctx context.Context, id string, at time.Time) er
 		queue = queue[1:]
 		if e := s.byID[cur]; e.rec.RevokedAt.IsZero() {
 			e.rec.RevokedAt = at
+			ended = true
 		}
 		for cid, c := range s.byID {
 			if c.rec.ParentID == cur && !seen[cid] {
@@ -150,7 +158,7 @@ func (s *MemoryStore[S]) Revoke(ctx context.Context, id string, at time.Time) er
 			}
 		}
 	}
-	return nil
+	return ended, nil
 }
 
 // List implements [Store.List].
@@ -214,6 +222,11 @@ func (s *MemoryStore[S]) RevokeTx(ctx context.Context, _ Querier, id string, at 
 	return s.Revoke(ctx, id, at)
 }
 
+// RevokeReportTx implements [TxRevokeReporter.RevokeReportTx].
+func (s *MemoryStore[S]) RevokeReportTx(ctx context.Context, _ Querier, id string, at time.Time) (bool, error) {
+	return s.RevokeReport(ctx, id, at)
+}
+
 // UpdateTx implements [TxUpdater.UpdateTx].
 func (s *MemoryStore[S]) UpdateTx(ctx context.Context, _ Querier, id string, fn func(*Record[S]) error) error {
 	return s.Update(ctx, id, fn)
@@ -225,6 +238,9 @@ var (
 	_ TxStore[struct{}]   = (*MemoryStore[struct{}])(nil)
 	_ Updater[struct{}]   = (*MemoryStore[struct{}])(nil)
 	_ TxUpdater[struct{}] = (*MemoryStore[struct{}])(nil)
+
+	_ RevokeReporter[struct{}]   = (*MemoryStore[struct{}])(nil)
+	_ TxRevokeReporter[struct{}] = (*MemoryStore[struct{}])(nil)
 )
 
 // clone copies a record so callers cannot change stored slices.

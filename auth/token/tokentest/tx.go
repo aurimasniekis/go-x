@@ -57,8 +57,9 @@ var _ token.Querier = (*FakeQuerier)(nil)
 // RunTx checks the transactional path of the store returned by newStore,
 // in subtests: the [token.TxStore] methods (skipped when the store does
 // not implement it), the [token.TxUpdater] method UpdateTx (skipped
+// likewise), the [token.TxRevokeReporter] method RevokeReportTx (skipped
 // likewise), and the manager's IssueTx, IssuePurposeTx, FindPurposeTx,
-// RevokeTx, RenameTx and SetExpiryTx on top of them, plus that a store without
+// RevokeTx, RevokeReportTx, RenameTx and SetExpiryTx on top of them, plus that a store without
 // [token.TxStore] gets [token.ErrTxUnsupported]. newQuerier returns the
 // querier to pass; nil means a [FakeQuerier]. An SQL store passes its
 // transaction here and proves rollback in its own tests. newStore and
@@ -76,6 +77,7 @@ func RunTx[S any](t *testing.T, newStore func(t *testing.T) token.Store[S], newQ
 	}{
 		{"StoreTx", s.storeTx},
 		{"ManagerIssueRevokeTx", s.managerTx},
+		{"ManagerRevokeReportTx", s.managerRevokeReportTx},
 		{"ManagerPurposeTx", s.managerPurposeTx},
 		{"UpdateStoreTx", s.updateStoreTx},
 		{"ManagerUpdateTx", s.managerUpdateTx},
@@ -136,6 +138,27 @@ func (s suite[S]) storeTx(t *testing.T, q token.Querier) {
 		}
 	}
 	wantErr(t, "RevokeTx(unknown)", ts.RevokeTx(ctx, q, "nope", at), token.ErrNotFound)
+}
+
+func (s suite[S]) managerRevokeReportTx(t *testing.T, q token.Querier) {
+	t.Helper()
+	st := s.newStore(t)
+	_, tx := st.(token.TxStore[S])
+	if _, rep := st.(token.TxRevokeReporter[S]); !tx || !rep {
+		t.Skip("store does not implement token.TxStore and token.TxRevokeReporter")
+	}
+	ctx, m := t.Context(), s.manager(t, st)
+	_, rec, err := m.IssueTx(ctx, q, token.IssueInput[S]{OwnerID: "o", Scope: s.scope(1)})
+	must(t, "IssueTx", err)
+	for _, want := range []bool{true, false} {
+		got, err := m.RevokeReportTx(ctx, q, rec.ID)
+		must(t, "RevokeReportTx", err)
+		if got != want {
+			t.Errorf("RevokeReportTx = %t, want %t", got, want)
+		}
+	}
+	_, err = m.RevokeReportTx(ctx, q, "nope")
+	wantErr(t, "RevokeReportTx(unknown)", err, token.ErrNotFound)
 }
 
 func (s suite[S]) updateStoreTx(t *testing.T, q token.Querier) {
@@ -271,6 +294,8 @@ func (s suite[S]) unsupported(t *testing.T, q token.Querier) {
 	_, err = m.FindPurposeTx(ctx, q, "o", "p")
 	wantErr(t, "FindPurposeTx on a plain store", err, token.ErrTxUnsupported)
 	wantErr(t, "RevokeTx on a plain store", m.RevokeTx(ctx, q, "x"), token.ErrTxUnsupported)
+	_, err = m.RevokeReportTx(ctx, q, "x")
+	wantErr(t, "RevokeReportTx on a plain store", err, token.ErrTxUnsupported)
 	wantErr(t, "RenameTx on a plain store", m.RenameTx(ctx, q, "x", "n"), token.ErrTxUnsupported)
 	wantErr(t, "SetExpiryTx on a plain store", m.SetExpiryTx(ctx, q, "x", base.Add(time.Hour)), token.ErrTxUnsupported)
 	recs, err := m.List(ctx, token.Filter{})

@@ -115,6 +115,14 @@ rule to other maskers, such as the `redact` module's `WithPatterns`.
 - **Transactions**: `IssueTx`, `RevokeTx` and the purpose methods take the
   caller's `Querier` (a `*sql.Tx`) when the store implements
   `token.TxStore`; otherwise they return `ErrTxUnsupported`.
+- **Revoking**: `Revoke` is not an error for a revoked token.
+  `RevokeReport` (and `RevokeReportTx`) also returns whether the call ended
+  the token or a descendant. It needs a store that implements the optional
+  `token.RevokeReporter` (`token.TxRevokeReporter` in a transaction);
+  otherwise it returns `ErrRevokeReportUnsupported`.
+- **Expiry at a time**: `IssueInput.ExpiresAt` sets the expiry instead of a
+  `TTL`, within the same bounds; it cannot be combined with `TTL` or
+  `NeverExpires`.
 - **Rename and expiry**: `Rename` and `SetExpiry` (and `RenameTx`,
   `SetExpiryTx`) change a token's name or lifetime without re-issuing it,
   with the same TTL bounds, never-expires and parent rules as `Issue`.

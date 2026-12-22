@@ -18,7 +18,8 @@ import (
 // Run checks the store returned by newStore against the [session.Store]
 // contract, in subtests. When the store also implements
 // [session.TxStore], [session.ScopeStore], [session.ReauthStore],
-// [session.ReauthTxStore], [session.IDStore] or
+// [session.ReauthTxStore], [session.IDStore],
+// [session.ReportStore], [session.ReportTxStore] or
 // [session.RetentionStore], their contracts are checked too (see below);
 // otherwise those subtests are skipped.
 //
@@ -55,6 +56,8 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 		{"Reauthenticate", reauthenticate},
 		{"TxReauthenticate", txReauthenticate},
 		{"ByID", byID},
+		{"RevokeIDReport", revokeIDReport},
+		{"TxRevokeIDReport", txRevokeIDReport},
 		{"PurgeRetained", purgeRetained},
 	}
 	for _, c := range checks {
@@ -293,6 +296,83 @@ func revokeID(t *testing.T, st session.Store) {
 	}
 	if got := get(t, st, 1); !got.RevokedAt.Equal(at) || got.RevokeReason != "remote" {
 		t.Errorf("RevokedAt %v, RevokeReason %q; want %v, %q", got.RevokedAt, got.RevokeReason, at, "remote")
+	}
+}
+
+// revokeIDReport checks [session.ReportStore], including that exactly one
+// of concurrent calls reports the revocation.
+func revokeIDReport(t *testing.T, st session.Store) {
+	t.Helper()
+	rs, ok := st.(session.ReportStore)
+	if !ok {
+		t.Skip("store does not implement session.ReportStore")
+	}
+	ctx := t.Context()
+	create(t, st, 1, "alice")
+	at := base().Add(time.Hour)
+	if got, err := rs.RevokeIDReport(ctx, "bob", "ses001", "logout", at); got || !errors.Is(err, session.ErrNotFound) {
+		t.Errorf("RevokeIDReport by another user = %v, %v, want false, ErrNotFound", got, err)
+	}
+	if got := get(t, st, 1); !got.RevokedAt.IsZero() {
+		t.Fatal("RevokeIDReport by another user revoked the session")
+	}
+	const n = 8
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		wins int
+	)
+	for range n {
+		wg.Go(func() {
+			revoked, err := rs.RevokeIDReport(ctx, "alice", "ses001", "remote", at)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				t.Errorf("concurrent RevokeIDReport: %v", err)
+			}
+			if revoked {
+				wins++
+			}
+		})
+	}
+	wg.Wait()
+	if wins != 1 {
+		t.Errorf("%d concurrent RevokeIDReport calls reported true, want exactly 1", wins)
+	}
+	if got, err := rs.RevokeIDReport(ctx, "alice", "ses001", "again", at.Add(time.Minute)); got || err != nil {
+		t.Errorf("RevokeIDReport(revoked) = %v, %v, want false, nil", got, err)
+	}
+	if got := get(t, st, 1); !got.RevokedAt.Equal(at) || got.RevokeReason != "remote" {
+		t.Errorf("RevokedAt %v, RevokeReason %q; want %v, %q", got.RevokedAt, got.RevokeReason, at, "remote")
+	}
+}
+
+// txRevokeIDReport checks [session.ReportTxStore].
+func txRevokeIDReport(t *testing.T, st session.Store) {
+	t.Helper()
+	rs, ok := st.(session.ReportTxStore)
+	if !ok {
+		t.Skip("store does not implement session.ReportTxStore")
+	}
+	ctx := t.Context()
+	create(t, st, 1, "alice")
+	q := newFakeQuerier(t)
+	at := base().Add(time.Minute)
+	got, err := rs.RevokeIDReportTx(ctx, q, "alice", "ses001", "logout", at)
+	if viaQuerier(t, "RevokeIDReportTx", err) {
+		if got || !get(t, st, 1).RevokedAt.IsZero() {
+			t.Error("RevokeIDReportTx failed but reported or made a revocation")
+		}
+		return
+	}
+	if !got || get(t, st, 1).RevokedAt.IsZero() {
+		t.Errorf("RevokeIDReportTx = %v, want true and a revoked session", got)
+	}
+	if got, err := rs.RevokeIDReportTx(ctx, q, "alice", "ses001", "again", at); got || err != nil {
+		t.Errorf("second RevokeIDReportTx = %v, %v, want false, nil", got, err)
+	}
+	if _, err := rs.RevokeIDReportTx(ctx, q, "bob", "ses001", "logout", at); !errors.Is(err, session.ErrNotFound) {
+		t.Errorf("RevokeIDReportTx(other user's session) = %v, want ErrNotFound", err)
 	}
 }
 

@@ -18,8 +18,11 @@ const schemaOAuthClients = `CREATE TABLE IF NOT EXISTS auth_oauth_clients (
     old_secret_digest     BLOB,
     old_secret_expires_at INTEGER NOT NULL,
     created_at            INTEGER NOT NULL,
-    last_used_at          INTEGER NOT NULL
+    last_used_at          INTEGER NOT NULL,
+    managed               INTEGER NOT NULL DEFAULT 0 CHECK (managed IN (0, 1)),
+    scopes                TEXT    NOT NULL DEFAULT '[]'
 ) STRICT;
+CREATE INDEX IF NOT EXISTS auth_oauth_clients_created ON auth_oauth_clients (created_at, id);
 CREATE INDEX IF NOT EXISTS auth_oauth_clients_unused ON auth_oauth_clients (created_at, id) WHERE last_used_at = 0;
 `
 
@@ -55,18 +58,22 @@ CREATE INDEX IF NOT EXISTS auth_oauth_codes_expires ON auth_oauth_codes (expires
 `
 
 const schemaOAuthGrants = `CREATE TABLE IF NOT EXISTS auth_oauth_grants (
-    id          TEXT    NOT NULL PRIMARY KEY,
-    client_id   TEXT    NOT NULL,
-    client_name TEXT    NOT NULL,
-    user_id     TEXT    NOT NULL,
-    resource    TEXT    NOT NULL,
-    scopes      TEXT    NOT NULL,
-    no_refresh  INTEGER NOT NULL CHECK (no_refresh IN (0, 1)),
-    payload     TEXT    NOT NULL,
-    created_at  INTEGER NOT NULL,
-    expires_at  INTEGER NOT NULL,
-    revoked_at  INTEGER NOT NULL
+    id            TEXT    NOT NULL PRIMARY KEY,
+    client_id     TEXT    NOT NULL,
+    client_name   TEXT    NOT NULL,
+    user_id       TEXT    NOT NULL,
+    resource      TEXT    NOT NULL,
+    scopes        TEXT    NOT NULL,
+    no_refresh    INTEGER NOT NULL CHECK (no_refresh IN (0, 1)),
+    payload       TEXT    NOT NULL,
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    revoked_at    INTEGER NOT NULL,
+    last_used_at  INTEGER NOT NULL DEFAULT 0,
+    revoke_reason TEXT    NOT NULL DEFAULT ''
 ) STRICT;
+CREATE INDEX IF NOT EXISTS auth_oauth_grants_client ON auth_oauth_grants (client_id, created_at, id);
+CREATE INDEX IF NOT EXISTS auth_oauth_grants_created ON auth_oauth_grants (created_at, id);
 CREATE INDEX IF NOT EXISTS auth_oauth_grants_user ON auth_oauth_grants (user_id, created_at, id) WHERE revoked_at = 0;
 CREATE INDEX IF NOT EXISTS auth_oauth_grants_expires ON auth_oauth_grants (expires_at);
 CREATE INDEX IF NOT EXISTS auth_oauth_grants_revoked ON auth_oauth_grants (revoked_at) WHERE revoked_at <> 0;
@@ -79,7 +86,8 @@ const schemaOAuthTokens = `CREATE TABLE IF NOT EXISTS auth_oauth_tokens (
     grant_id   TEXT    NOT NULL,
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
-    used_at    INTEGER NOT NULL
+    used_at    INTEGER NOT NULL,
+    scope      TEXT    NOT NULL DEFAULT ''
 ) STRICT;
 CREATE INDEX IF NOT EXISTS auth_oauth_tokens_expires ON auth_oauth_tokens (expires_at);
 `
@@ -92,8 +100,8 @@ CREATE INDEX IF NOT EXISTS auth_oauth_tokens_expires ON auth_oauth_tokens (expir
 // [VerifyOAuth]. For other table names use [OAuthSchemaFor] or [WithTables].
 // The tables are:
 //
-//   - auth_oauth_clients: dynamically registered clients, with the digests of
-//     the secrets of confidential ones;
+//   - auth_oauth_clients: dynamically registered and managed clients, with
+//     the digests of the secrets of confidential ones;
 //   - auth_oauth_requests: authorization requests waiting for a decision,
 //     keyed by the digest of their handle;
 //   - auth_oauth_codes: authorization codes, keyed by their digest;
@@ -123,6 +131,7 @@ func oauthSpecs(t Tables) []tableSpec {
 			col("no_refresh", "INTEGER", true), col("auth_method", "TEXT", true), col("secret_digest", "BLOB", false),
 			col("old_secret_digest", "BLOB", false), col("old_secret_expires_at", "INTEGER", true),
 			col("created_at", "INTEGER", true), col("last_used_at", "INTEGER", true),
+			col("managed", "INTEGER", true), col("scopes", "TEXT", true),
 		}},
 		{t.OAuthRequests, renameSchema(schemaOAuthRequests, t), []sqlitedb.Column{
 			pk("digest", "BLOB"), col("client_id", "TEXT", true), col("client_name", "TEXT", true),
@@ -141,10 +150,12 @@ func oauthSpecs(t Tables) []tableSpec {
 			col("user_id", "TEXT", true), col("resource", "TEXT", true), col("scopes", "TEXT", true),
 			col("no_refresh", "INTEGER", true), col("payload", "TEXT", true), col("created_at", "INTEGER", true),
 			col("expires_at", "INTEGER", true), col("revoked_at", "INTEGER", true),
+			col("last_used_at", "INTEGER", true), col("revoke_reason", "TEXT", true),
 		}},
 		{t.OAuthTokens, renameSchema(schemaOAuthTokens, t), []sqlitedb.Column{
 			pk("digest", "BLOB"), col("id", "TEXT", true), col("kind", "TEXT", true), col("grant_id", "TEXT", true),
 			col("created_at", "INTEGER", true), col("expires_at", "INTEGER", true), col("used_at", "INTEGER", true),
+			col("scope", "TEXT", true),
 		}},
 	}
 }

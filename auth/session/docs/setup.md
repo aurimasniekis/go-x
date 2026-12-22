@@ -166,6 +166,29 @@ the user's other sessions with `m.RevokeUser(ctx, userID, current.ID, reason)`
 (an empty `current.ID` ends all of them). A "where you are signed in" page
 uses `m.List` and `m.RevokeID`.
 
+`RevokeID` returns nil for a session that was already revoked. When the
+difference matters, such as to answer 404 or to record the sign-out once,
+use `RevokeIDReport`:
+
+```go
+ended, err := m.RevokeIDReport(ctx, current.UserID, id, "revoked_by_user")
+switch {
+case errors.Is(err, session.ErrNotFound) || err == nil && !ended:
+    http.NotFound(w, r)
+case err != nil:
+    return err
+}
+```
+
+It returns true for the one call that revoked the session, including one
+that had expired but was not yet purged. The store must implement
+`session.ReportStore`, otherwise the call returns
+`ErrReportUnsupported`; `RevokeID` works with every store.
+
+The middleware clears the cookie of a refused session, except after a
+rotation: see
+[requests in flight during a rotation](step-up.md#requests-in-flight-during-a-rotation).
+
 ## Long-lived responses
 
 `Authenticate` records use; `Validate` does not. An open server-sent

@@ -227,14 +227,15 @@ func (m *Manager) store(ctx context.Context, s Session, o ops) (string, Session,
 // server error rather than signing the user out. A failed touch does
 // not fail the call; it goes to the audit hook as [EventTouchFailed].
 func (m *Manager) Authenticate(ctx context.Context, token string) (Session, error) {
-	return m.authenticate(ctx, token, nil)
+	return m.authenticate(ctx, token, m.st.ByDigest, nil)
 }
 
-// authenticate is [Manager.Authenticate] with an optional extra check
-// that runs after the session is validated and before it is touched, so
-// that a refused request does not extend the session.
-func (m *Manager) authenticate(ctx context.Context, token string, verify func(Session) error) (Session, error) {
-	s, digest, err := m.check(ctx, token, m.st.ByDigest)
+// authenticate is [Manager.Authenticate] looking the session up with
+// byDigest, with an optional extra check that runs after the session is
+// validated and before it is touched, so that a refused request does not
+// extend the session.
+func (m *Manager) authenticate(ctx context.Context, token string, byDigest func(context.Context, []byte) (Session, []byte, error), verify func(Session) error) (Session, error) {
+	s, digest, err := m.check(ctx, token, byDigest)
 	if err != nil {
 		return Session{}, err
 	}
@@ -483,24 +484,65 @@ func (m *Manager) revokeToken(ctx context.Context, token, reason string, o ops) 
 // means [ReasonLogout]. It returns an error wrapping [ErrNotFound] when
 // userID has no session with that ID, and other store errors wrapped.
 // Streams watching the session are signaled.
+//
+// A session already revoked is not an error, and RevokeID signals and
+// audits it again. Use [Manager.RevokeIDReport] to learn whether the
+// call ended anything.
 func (m *Manager) RevokeID(ctx context.Context, userID, id, reason string) error {
 	return m.revokeID(ctx, userID, id, reason, m.direct())
 }
 
 // revokeID is [Manager.RevokeID] over o.
 func (m *Manager) revokeID(ctx context.Context, userID, id, reason string, o ops) error {
+	_, err := m.endID(ctx, userID, id, reason, o.after,
+		func(ctx context.Context, userID, id, reason string, at time.Time) (bool, error) {
+			// The store does not say, so signal and audit every time.
+			return true, o.revokeID(ctx, userID, id, reason, at)
+		})
+	return err
+}
+
+// RevokeIDReport is [Manager.RevokeID] that also reports whether this
+// call revoked the session, for answering 404 or recording a sign-out
+// once. It returns false and nil for a session that was already revoked,
+// which includes one replaced by [Manager.Rotate]; streams are not
+// signaled and the audit hook does not run then. Of several concurrent
+// calls exactly one gets true.
+//
+// True means that no earlier call had revoked the session, not that it
+// was still usable: a session past its idle timeout or absolute lifetime
+// that nothing has revoked or purged yet is revoked now and reports true.
+//
+// It returns an error wrapping [ErrNotFound] when userID has no session
+// with that ID, [ErrReportUnsupported] when the store does not implement
+// [ReportStore], and other store errors wrapped.
+func (m *Manager) RevokeIDReport(ctx context.Context, userID, id, reason string) (bool, error) {
+	rs, ok := m.st.(ReportStore)
+	if !ok {
+		return false, ErrReportUnsupported
+	}
+	return m.endID(ctx, userID, id, reason, m.direct().after, rs.RevokeIDReport)
+}
+
+// endID revokes a session by ID with revoke and, when that reports it
+// revoked one, signals and audits through after.
+func (m *Manager) endID(ctx context.Context, userID, id, reason string, after func(func()), revoke func(context.Context, string, string, string, time.Time) (bool, error)) (bool, error) {
 	if reason == "" {
 		reason = ReasonLogout
 	}
 	now := m.clock()
-	if err := o.revokeID(ctx, userID, id, reason, now); err != nil {
-		return fmt.Errorf("session: revoke %s: %w", id, err)
+	revoked, err := revoke(ctx, userID, id, reason, now)
+	if err != nil {
+		return false, fmt.Errorf("session: revoke %s: %w", id, err)
 	}
-	o.after(func() {
+	if !revoked {
+		return false, nil
+	}
+	after(func() {
 		m.notify(Revocation{SessionID: id})
 		m.emit(context.WithoutCancel(ctx), Event{Type: EventRevoked, At: now, SessionID: id, UserID: userID, Detail: reason})
 	})
-	return nil
+	return true, nil
 }
 
 // RevokeUser ends every session of userID except the one with ID
