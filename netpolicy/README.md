@@ -80,7 +80,8 @@ if !netpolicy.SameSite(issuerURL, jwksURL, publicsuffix.List) { // or nil for th
   [address rules](docs/addresses.md) guide. IPv4-mapped, NAT64 and 6to4
   addresses are judged by the IPv4 address they carry. Teredo addresses are
   never public, and are refused outright when the embedded client IPv4
-  address is never allowed. Zones are ignored.
+  address is never allowed. NAT64 local-use (`64:ff9b:1::/48`) addresses
+  are never public and are read in every RFC 6052 layout. Zones are ignored.
 - **Checked at dial time**: `Client` checks the resolved address of every
   connection attempt, immediately before connecting. `CheckURL` checks only
   IP-literal hosts; names are left to the dialer.

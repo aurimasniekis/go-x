@@ -2,6 +2,7 @@ package netpolicy_test
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
@@ -73,7 +74,7 @@ func TestPolicyPrivatePrefixes(t *testing.T) {
 		{"NAT64 private", "64:ff9b::10.1.2.3", true, true},
 		{"NAT64 other private", "64:ff9b::10.2.0.1", true, false},
 		{"NAT64 metadata", "64:ff9b::a9fe:a9fe", false, false},
-		{"NAT64 local use private", "64:ff9b:1::a01:203", true, false},
+		{"NAT64 local use private", "64:ff9b:1::a01:203", true, true},
 		{"NAT64 local use metadata", "64:ff9b:1::a9fe:a9fe", false, false},
 		{"6to4 private", "2002:a01:203::1", true, true},
 		{"6to4 other private", "2002:a02:1::1", true, false},
@@ -113,6 +114,108 @@ func TestPolicyPrivatePrefixes(t *testing.T) {
 						t.Errorf("%s: %s(%s) = %v, want ErrBlockedAddress", p.name, check, tc.addr, err)
 					}
 				}
+			}
+		})
+	}
+}
+
+// rfc6052 puts v4 into 64:ff9b:1::/48 in the given layout with a zero
+// suffix. The positions skip byte 8, the u octet.
+func rfc6052(layout int, v4 string) netip.Addr {
+	at := map[int][4]int{
+		48: {6, 7, 9, 10},
+		56: {7, 9, 10, 11},
+		64: {9, 10, 11, 12},
+		96: {12, 13, 14, 15},
+	}[layout]
+	b := [16]byte{1: 0x64, 2: 0xff, 3: 0x9b, 5: 0x01}
+	for i, octet := range netip.MustParseAddr(v4).As4() {
+		b[at[i]] = octet
+	}
+	return netip.AddrFrom16(b)
+}
+
+// TestPolicyNAT64LocalUseLayouts encodes each IPv4 address in every layout.
+// With a zero suffix, the /48 and /56 layouts read as 0.0.0.0 at /96, so
+// they are never allowed; a /64 address also reads as its last octet
+// followed by zeros at /96.
+func TestPolicyNAT64LocalUseLayouts(t *testing.T) {
+	t.Parallel()
+
+	wide := netpolicy.Policy{PrivatePrefixes: prefixes("0.0.0.0/0", "::/0")}
+	relaxed := netpolicy.Policy{AllowPrivate: true}
+	tests := []struct {
+		name  string
+		v4    string
+		never bool
+	}{
+		{"metadata", "169.254.169.254", true},
+		{"metadata Alibaba", "100.100.100.200", true},
+		{"loopback", "127.0.0.1", false},
+		{"private", "10.0.0.1", false},
+		{"public", "8.8.8.8", false},
+	}
+	for _, tc := range tests {
+		for _, layout := range []int{48, 56, 64, 96} {
+			t.Run(fmt.Sprintf("%s /%d", tc.name, layout), func(t *testing.T) {
+				t.Parallel()
+				addr := rfc6052(layout, tc.v4)
+				reachable := !tc.never && layout >= 64
+				own := netpolicy.Policy{PrivatePrefixes: prefixes(tc.v4 + "/32")}
+				for _, p := range []struct {
+					name   string
+					policy netpolicy.Policy
+					ok     bool
+				}{
+					{"zero", netpolicy.Policy{}, false},
+					{"AllowPrivate", relaxed, reachable},
+					{"wide", wide, reachable},
+					// A /64 address has a second candidate at /96.
+					{"own address", own, !tc.never && layout == 96},
+				} {
+					err := p.policy.CheckAddr(addr)
+					if (err == nil) != p.ok {
+						t.Errorf("%s: CheckAddr(%s) = %v, want allowed %v", p.name, addr, err, p.ok)
+					}
+					if err != nil && !errors.Is(err, netpolicy.ErrBlockedAddress) {
+						t.Errorf("%s: CheckAddr(%s) = %v, want ErrBlockedAddress", p.name, addr, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestPolicyNAT64LocalUseCandidates covers addresses that read as different
+// IPv4 addresses in different layouts.
+func TestPolicyNAT64LocalUseCandidates(t *testing.T) {
+	t.Parallel()
+
+	const private48 = "64:ff9b:1:a00:0:100:808:808" // /48 10.0.0.1, /96 8.8.8.8
+	tests := []struct {
+		name     string
+		addr     string
+		prefixes []netip.Prefix
+		ok       bool
+	}{
+		{"IPv6 everything", private48, prefixes("::/0"), false},
+		{"the local-use prefix", private48, prefixes("64:ff9b:1::/48"), false},
+		{"the address itself", private48, prefixes(private48 + "/128"), false},
+		{"only the /48 candidate", private48, prefixes("10.0.0.0/8"), false},
+		{"only the /96 candidate", private48, prefixes("8.8.8.8/32"), false},
+		{"every candidate", private48, prefixes("10.0.0.0/8", "8.8.8.8/32"), true},
+		{"metadata at /48", "64:ff9b:1:a9fe:a9:fe00:808:808", prefixes("0.0.0.0/0", "::/0"), false},
+		{"metadata at /56", "64:ff9b:1:a9:fe:a9fe:808:808", prefixes("0.0.0.0/0", "::/0"), false},
+		{"metadata at /64", "64:ff9b:1:0:a9:fea9:fe08:808", prefixes("0.0.0.0/0", "::/0"), false},
+		{"metadata at /96", "64:ff9b:1:808:8:800:a9fe:a9fe", prefixes("0.0.0.0/0", "::/0"), false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			addr := netip.MustParseAddr(tc.addr)
+			err := netpolicy.Policy{PrivatePrefixes: tc.prefixes}.CheckAddr(addr)
+			if (err == nil) != tc.ok {
+				t.Errorf("CheckAddr(%s) = %v, want allowed %v", addr, err, tc.ok)
 			}
 		})
 	}

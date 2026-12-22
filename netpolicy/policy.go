@@ -71,8 +71,14 @@ type Policy struct {
 	// An entry matches the address as given (without its zone) and the
 	// IPv4 address it is judged by: the one inside an IPv4-mapped, NAT64
 	// (64:ff9b::/96), 6to4 (2002::/16) or Teredo (2001::/32, the client
-	// address) address, so 10.0.0.0/8 also allows 64:ff9b::a00:1. A prefix matches only its own address family:
-	// 0.0.0.0/0 allows no IPv6 address such as ::1.
+	// address) address, so 10.0.0.0/8 also allows 64:ff9b::a00:1. A prefix
+	// matches only its own address family: 0.0.0.0/0 allows no IPv6 address
+	// such as ::1.
+	//
+	// A NAT64 local-use address (64:ff9b:1::/48) is the exception: it may
+	// carry IPv4 in any RFC 6052 layout, so it is allowed only when the
+	// entries contain every candidate IPv4 address (see [Policy.CheckAddr]).
+	// IPv6 entries, even ::/0, do not apply to it.
 	//
 	// It only adds to AllowPrivate: with AllowPrivate set, every private
 	// address is allowed already. Default: none.
@@ -107,7 +113,14 @@ type Policy struct {
 // address they carry, and NAT64 (64:ff9b::/96) and 6to4 (2002::/16)
 // addresses as their embedded IPv4 address. A Teredo (2001::/32) address is
 // never public, and is refused like its embedded client IPv4 address when
-// that is one AllowPrivate keeps blocked. Zones are ignored: fe80::1%eth0
+// that is one AllowPrivate keeps blocked.
+//
+// A NAT64 local-use (64:ff9b:1::/48, RFC 8215) address is never public
+// either, and does not say where its IPv4 address is. It is read in every
+// RFC 6052 layout that fits (/48, /56, /64 and /96, skipping bits 64-71);
+// the candidates are the /96 reading and each other reading whose first
+// octet is neither 0 nor 240 and above. One candidate that AllowPrivate
+// keeps blocked refuses the address. Zones are ignored: fe80::1%eth0
 // is checked as fe80::1.
 func (p Policy) CheckAddr(addr netip.Addr) error {
 	if !addr.IsValid() {
@@ -123,15 +136,32 @@ func (p Policy) CheckAddr(addr netip.Addr) error {
 	case classPublic:
 		return nil
 	case classPrivate:
-		if p.AllowPrivate || containsAny(p.PrivatePrefixes, plain, unmapped) {
-			return nil
-		}
-		if v4, ok := carried(unmapped); ok && containsAny(p.PrivatePrefixes, v4) {
+		if p.AllowPrivate || p.inPrivatePrefixes(plain, unmapped) {
 			return nil
 		}
 	case classNever:
 	}
 	return fmt.Errorf("%w: %s is %s", ErrBlockedAddress, plain, reason)
+}
+
+// inPrivatePrefixes reports whether PrivatePrefixes covers an address, given
+// without its zone and also unmapped.
+func (p Policy) inPrivatePrefixes(plain, unmapped netip.Addr) bool {
+	// A NAT64 local-use address may mean any of its candidates, so each one
+	// must be listed. An IPv6 entry says nothing about where it leads.
+	if b := unmapped.As16(); unmapped.Is6() && isLocalUse(b) {
+		for _, v4 := range localUseCandidates(b) {
+			if !containsAny(p.PrivatePrefixes, netip.AddrFrom4(v4)) {
+				return false
+			}
+		}
+		return true
+	}
+	if containsAny(p.PrivatePrefixes, plain, unmapped) {
+		return true
+	}
+	v4, ok := carried(unmapped)
+	return ok && containsAny(p.PrivatePrefixes, v4)
 }
 
 // containsAny reports whether one of prefixes contains one of addrs.

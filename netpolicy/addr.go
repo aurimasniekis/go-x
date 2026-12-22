@@ -74,7 +74,7 @@ func classify6(b [16]byte) (class, string) {
 		return classPrivate, "loopback"
 	case b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && allZero(b[4:12]):
 		return embedded(b[12:16], "NAT64")
-	case b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0 && b[5] == 1:
+	case isLocalUse(b):
 		return localUse(b)
 	case allZero(b[0:12]):
 		// Deprecated IPv4-compatible form: judged by the carried
@@ -123,26 +123,39 @@ func classify6(b [16]byte) (class, string) {
 	}
 }
 
-// localUse classifies the RFC 8215 local-use prefix 64:ff9b:1::/48. An
-// operator may map IPv4 into it with any RFC 6052 layout that fits (/48,
-// /56, /64 or /96), and the address does not say which. So it is never
-// public: it is private, raised to the most restrictive class among the IPv4
-// candidates at all four positions.
-func localUse(b [16]byte) (class, string) {
-	candidates := [][4]byte{
-		{b[6], b[7], b[9], b[10]},    // /48
-		{b[7], b[9], b[10], b[11]},   // /56
-		{b[9], b[10], b[11], b[12]},  // /64
-		{b[12], b[13], b[14], b[15]}, // /96
-	}
-	worst, why := classPrivate, "NAT64 local use (64:ff9b:1::/48), IPv4 position unknown"
-	for i, v4 := range candidates {
-		// Layouts other than /96 leave noise in the other positions, which
-		// often decodes to 0.x.x.x or 240+; those are not evidence of a
-		// dangerous target. Link-local, metadata and multicast still are.
-		if i < len(candidates)-1 && (v4[0] == 0 || v4[0] >= 240) {
-			continue
+// isLocalUse reports whether b is in the RFC 8215 local-use prefix
+// 64:ff9b:1::/48.
+func isLocalUse(b [16]byte) bool {
+	return b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0 && b[5] == 1
+}
+
+// localUseCandidates returns the IPv4 addresses a local-use address may
+// carry. An operator may map IPv4 into the prefix with any RFC 6052 layout
+// that fits (/48, /56, /64 or /96), and the address does not say which, so
+// every layout is decoded, skipping the u octet b[8] (RFC 6052, section
+// 2.2). The /96 reading is always a candidate and comes last. The other
+// layouts leave noise in positions they do not use, which often decodes to
+// 0.x.x.x or 240+; such readings are not evidence of a target and are left
+// out.
+func localUseCandidates(b [16]byte) [][4]byte {
+	out := make([][4]byte, 0, 4)
+	for _, v4 := range [][4]byte{
+		{b[6], b[7], b[9], b[10]},   // /48
+		{b[7], b[9], b[10], b[11]},  // /56
+		{b[9], b[10], b[11], b[12]}, // /64
+	} {
+		if v4[0] != 0 && v4[0] < 240 {
+			out = append(out, v4)
 		}
+	}
+	return append(out, [4]byte(b[12:16]))
+}
+
+// localUse classifies a local-use address. It is never public: it is
+// private, raised to the most restrictive class among its IPv4 candidates.
+func localUse(b [16]byte) (class, string) {
+	worst, why := classPrivate, "NAT64 local use (64:ff9b:1::/48), IPv4 position unknown"
+	for _, v4 := range localUseCandidates(b) {
 		if c, reason := embedded(v4[:], "NAT64 local use"); c > worst {
 			worst, why = c, reason
 		}
@@ -162,7 +175,8 @@ func teredoClient(b [16]byte) [4]byte {
 }
 
 // carried returns the IPv4 address by which a NAT64 (64:ff9b::/96), 6to4
-// (2002::/16) or Teredo (2001::/32) address is judged.
+// (2002::/16) or Teredo (2001::/32) address is judged. A NAT64 local-use
+// address has no single one; see localUseCandidates.
 func carried(a netip.Addr) (netip.Addr, bool) {
 	if !a.Is6() {
 		return netip.Addr{}, false
