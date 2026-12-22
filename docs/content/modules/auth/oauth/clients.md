@@ -186,3 +186,8 @@ server's names). `WithIgnoreUnknownScopes` drops them, and those outside the
 client's list, instead of refusing the request. If nothing is left, a limited
 client asks for its list and any other request is as if it sent no `scope`. A
 refresh drops the unknown ones too.
+
+Changing a client's limit does not affect grants it already has: they keep
+their scopes, also across refreshes. To end them, revoke them with
+`RevokeGrants(ctx, oauth.GrantSelector{ClientID: id}, reason)` (needs a
+`GrantStore`); the client then has to be authorized again.

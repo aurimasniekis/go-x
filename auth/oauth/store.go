@@ -40,7 +40,9 @@ type Client struct {
 	// value means the default, both grants. A store must persist it.
 	NoRefresh bool
 	// Scopes are the scopes the client may request; empty means every
-	// scope of the server. A [GrantStore] must persist them.
+	// scope of the server. A [GrantStore] must persist them. Changing them
+	// does not affect existing grants; revoke those with
+	// [Server.RevokeGrants] and [GrantSelector.ClientID].
 	Scopes []string
 	// LastUsedAt is when a user last approved a grant for the client. The
 	// zero time means the client is unused, which is what the cap on

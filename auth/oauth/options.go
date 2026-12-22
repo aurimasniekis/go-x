@@ -71,7 +71,8 @@ type StaticClient struct {
 	// generate it from a CSPRNG, not by hand.
 	Secret string
 	// Scopes are the scopes the client may request, each known to the
-	// server; empty means every scope. See [Client.Scopes].
+	// server; empty means every scope. Changing them does not affect
+	// existing grants. See [Client.Scopes].
 	Scopes []string
 }
 
