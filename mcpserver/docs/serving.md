@@ -101,13 +101,39 @@ What the handler does:
   request would otherwise carry many tool calls past a per-call limit.
 - **No cross-origin browsers.** Requests with `Sec-Fetch-Site: cross-site`
   or a foreign `Origin` are refused with 403, unless listed in
-  `TrustedOrigins`. Agents are not browsers and send neither.
+  `TrustedOrigins`. Agents are not browsers and send neither. A
+  bearer-only endpoint can [turn the check off](#turning-the-cross-origin-check-off).
 - **Body limit.** `MaxRequestBytes` (default 4 MiB) answers 413 beyond it.
 - **No DNS-rebinding check.** The SDK's check refuses a loopback connection
   with another Host, which is every request through a reverse proxy. The
-  credential check and the cross-origin refusal cover what it protects.
+  credential check and the cross-origin refusal cover what it protects (the
+  credential check alone when the latter is off).
 
 Refusals are RFC 9457 problem details (`application/problem+json`).
+
+### Turning the cross-origin check off
+
+Some valid clients send an `Origin` that differs from the `Host`: web
+applications on other origins, such as hosted assistants, or any browser
+client behind a proxy that rewrites `Host`. They get 403. List their origins
+in `TrustedOrigins`, or, when you cannot know them, turn the check off:
+
+```go
+mux.Handle("/mcp", srv.Handler(mcpserver.HandlerOptions{
+    Authenticate:                 hasValidToken, // bearer tokens only
+    DisableCrossOriginProtection: true,
+}))
+```
+
+**Do this only when the endpoint never accepts cookies or other ambient
+credentials**: HTTP Basic or Digest authentication, TLS client certificates,
+or trust in the client's address or network, whether in `Authenticate` or in
+middleware in front of the handler. A browser supplies those by itself on
+requests that any web page makes, so without the check a hostile page could
+call tools as the user. A bearer token in the `Authorization` header is sent
+only by code that holds it, so an endpoint that accepts nothing else loses
+nothing. An endpoint open to anyone who reaches it is not safe either: the
+page reaches it from the user's network.
 
 ## Credentials
 

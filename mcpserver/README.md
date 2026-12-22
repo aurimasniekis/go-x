@@ -91,8 +91,9 @@ What you get:
   returns `{status, etag, location, request_id, body, truncated}`
   instead.
 - **A hardened endpoint**: stateless JSON streamable HTTP, JSON-RPC batches
-  refused, cross-origin browser requests refused, a request body limit,
-  and the SDK's DNS-rebinding check off so it works behind a reverse proxy.
+  refused, cross-origin browser requests refused (bearer-only endpoints can
+  [turn that off](docs/serving.md)), a request body limit, and the SDK's
+  DNS-rebinding check off so it works behind a reverse proxy.
 - **stdio**: `srv.ServeStdio(ctx)` with a `Remote` dispatcher that calls
   the running API.
 - **Governance**: open tool classes (`ClassSensitiveRead`, `ClassExcluded`,

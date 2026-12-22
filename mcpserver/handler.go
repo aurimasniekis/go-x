@@ -16,7 +16,8 @@ import (
 
 // HandlerOptions configures [Server.Handler] and [NewHandler]. The zero
 // value fails closed: with no Authenticate, every request is refused with
-// 401 unless AllowUnauthenticated is set. Every protection is on.
+// 401 unless AllowUnauthenticated is set. Every protection is on; only
+// DisableCrossOriginProtection turns one off.
 type HandlerOptions struct {
 	// Authenticate checks the request's credentials, usually its bearer
 	// token, before any MCP processing. When it returns false the answer is
@@ -50,6 +51,25 @@ type HandlerOptions struct {
 	// TrustedOrigins are origins (such as "https://app.example.com") whose
 	// browser requests are allowed although they are cross-origin.
 	TrustedOrigins []string
+	// DisableCrossOriginProtection turns the cross-origin check off, so a
+	// request is not refused for its Origin or Sec-Fetch-Site header, and
+	// TrustedOrigins has no effect. False, the default, keeps the check.
+	//
+	// It is safe only for an endpoint that never accepts cookies or other
+	// ambient credentials (HTTP Basic or Digest authentication, TLS client
+	// certificates, trust in the client's address or network), neither in
+	// Authenticate nor in middleware in front of the handler. A browser
+	// supplies those by itself on requests that any web page makes, so
+	// without the check a hostile page could call tools as the user. A
+	// bearer token in the Authorization header is sent only by code that
+	// holds it, so an endpoint that accepts nothing else loses nothing. An
+	// endpoint that anyone who reaches it may call is not safe either: the
+	// page reaches it from the user's network.
+	//
+	// Set it when valid clients are refused with 403 because their Origin
+	// differs from the Host, such as web applications on other origins, or
+	// any browser client behind a proxy that rewrites Host.
+	DisableCrossOriginProtection bool
 }
 
 // Handler serves the server over streamable HTTP. See [NewHandler].
@@ -66,13 +86,14 @@ func (s *Server) Handler(o HandlerOptions) http.Handler { return NewHandler(s.mc
 //     "WWW-Authenticate: Bearer realm=..., resource_metadata=..., scope=...".
 //   - Cross-origin browser requests are refused with 403
 //     ([http.CrossOriginProtection], by Sec-Fetch-Site and Origin), except
-//     from TrustedOrigins.
+//     from TrustedOrigins. DisableCrossOriginProtection turns this off.
 //   - JSON-RPC batches (a body starting with '[') are refused with 400: one
 //     request would carry many tool calls past a per-call rate limit.
 //   - The SDK's DNS-rebinding check is off. It refuses a loopback
 //     connection with another Host, which is every request through a
 //     reverse proxy; the credential check and the cross-origin refusal
-//     cover what it protects against.
+//     cover what it protects against (the credential check alone under
+//     DisableCrossOriginProtection).
 //
 // Refusals are RFC 9457 problem details (application/problem+json). The
 // client address of the request reaches [InProcess] dispatches. The
@@ -124,6 +145,9 @@ func NewHandler(srv *mcp.Server, o HandlerOptions) http.Handler {
 		}
 		sdk.ServeHTTP(w, r.WithContext(withRemoteAddr(r.Context(), r.RemoteAddr)))
 	})
+	if o.DisableCrossOriginProtection {
+		return inner
+	}
 	cop := http.NewCrossOriginProtection()
 	for _, origin := range o.TrustedOrigins {
 		_ = cop.AddTrustedOrigin(origin) // documented: an invalid origin is ignored

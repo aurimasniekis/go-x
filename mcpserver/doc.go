@@ -53,7 +53,9 @@
 // # Hardening
 //
 // [Server.Handler] is stateless with plain JSON answers, refuses JSON-RPC
-// batches and cross-origin browser requests, limits the request body, and
+// batches and cross-origin browser requests (unless
+// [HandlerOptions].DisableCrossOriginProtection is set, for bearer-only
+// endpoints), limits the request body, and
 // leaves the SDK's DNS-rebinding check off so it works behind reverse
 // proxies. Arguments are validated before dispatch; a path argument is
 // always one escaped path segment and never "." or "..", and a header
