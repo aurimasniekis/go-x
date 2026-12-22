@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.7.0...auth/token/v0.8.0) (2026-12-22)
+
+
+### Features
+
+* **auth/token:** add IssueInput.ExpiresAt and Manager.RevokeReport ([#497](https://github.com/aurimasniekis/go-x/issues/497)) ([fded59a](https://github.com/aurimasniekis/go-x/commit/fded59a5530f7320c4afa0725e2cf2becaec6e7c))
+
 ## [0.7.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.6.0...auth/token/v0.7.0) (2026-12-22)
 
 
