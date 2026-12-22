@@ -74,6 +74,11 @@ To keep the SQL in your own migrations, copy `sqlstore.Schema` (the version
 below belongs to this release) and call `sqlstore.Verify(ctx, db)` at start
 or in a test: it checks the column names, types, NOT NULL flags and primary
 keys of all four tables (or of the [selected ones](#only-some-stores)).
+It does not check CHECK constraints, foreign keys (`REFERENCES ... ON DELETE ...`),
+indexes or STRICT, so you can add those to the copied SQL. For example,
+`user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE` on `auth_sessions` and
+`owner_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE` on `auth_api_tokens`
+still pass `Verify`.
 
 ### Only some stores
 
