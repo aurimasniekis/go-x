@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.7.0...auth/oauth/v0.7.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **auth/oauth:** refuse an expired unused code as expired, not as reuse ([#511](https://github.com/aurimasniekis/go-x/issues/511)) ([ea136ea](https://github.com/aurimasniekis/go-x/commit/ea136eaa3aedf56a4db86ad119dcace5ce18b127))
+
 ## [0.7.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.6.0...auth/oauth/v0.7.0) (2026-12-22)
 
 
