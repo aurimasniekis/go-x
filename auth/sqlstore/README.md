@@ -447,13 +447,19 @@ under the race detector.
 
 Writes run in `sqlitedb`'s `Tx`, which retries a busy database (5 attempts by
 default, each waiting up to the busy timeout). The last-use time is a
-convenience field written on the request path, so `SessionStore.Touch` and
-`TokenStore.Touch` are best effort and tried **once**: while another process
-holds SQLite's write lock, they wait at most one busy timeout.
+convenience field written on the request path, so `SessionStore.Touch`,
+`TokenStore.Touch`, `OAuthStore.TouchGrant` and `OAuthStore.MarkClientUsed`
+are best effort and tried **once**: while another process holds SQLite's write
+lock, they wait at most one busy timeout.
 
 - A failed `Touch` does not fail the request: `session.Manager` and
   `token.Manager` report it to their audit hook as `EventTouchFailed`, and a
   later request writes the time.
+- `auth/oauth` ignores a failed `TouchGrant` or `MarkClientUsed`: a later
+  use of the grant or approval of the client writes the time. Until then a new
+  dynamic or managed client still counts as unused.
+- `TouchGrantTx` and `MarkClientUsedTx` are unchanged: they are part of the
+  caller's transaction, and `auth/oauth` returns their failure there.
 - Waiting for this process's single writer connection, which other writes may
   hold, comes on top of the busy timeout; it ends with the request's context.
 - Each is a single statement, not a `Tx`, so `sqlitedb.WithObserver` does not

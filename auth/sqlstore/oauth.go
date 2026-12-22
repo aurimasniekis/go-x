@@ -33,9 +33,11 @@ const DefaultMaxRequests = 10000
 //
 // The atomic operations of the contract are atomic across processes sharing
 // the database: each is a single statement or one write transaction on the
-// single writer. The Tx methods run in the caller's transaction, such as a
-// [sqlitedb.Tx], which they never begin, commit or roll back: a change commits
-// or rolls back with the rest of it. Pass a write transaction. Times are stored in milliseconds, so finer precision is
+// single writer. [OAuthStore.TouchGrant] and [OAuthStore.MarkClientUsed] are
+// best effort and not retried. The Tx methods run in the caller's
+// transaction, such as a [sqlitedb.Tx], which they never begin, commit or roll
+// back: a change commits or rolls back with the rest of it. Pass a write
+// transaction. Times are stored in milliseconds, so finer precision is
 // dropped. [oauth.Server.Purge] removes old records. An OAuthStore is safe
 // for concurrent use.
 type OAuthStore[S any] struct {
@@ -253,8 +255,19 @@ func (st *OAuthStore[S]) rotateClientSecret(ctx context.Context, q querier, id s
 
 // MarkClientUsed implements [oauth.ClientSecretStore]: it changes only
 // LastUsedAt. An unknown ID returns an error wrapping [oauth.ErrNotFound].
+//
+// The write is best effort and is tried once, unlike the store's other
+// writes: while another process holds SQLite's write lock it waits at most
+// one busy timeout and then returns an error for which [sqlitedb.IsBusy] is
+// true. It is not a [sqlitedb.DB.Tx], so sqlitedb.WithObserver does not see
+// it. Waiting for this process's writer connection, which other writes may
+// hold, comes on top and ends with ctx.
 func (st *OAuthStore[S]) MarkClientUsed(ctx context.Context, id string, at time.Time) error {
-	return write(ctx, st.db, "oauth.mark_client_used", func(q querier) error { return st.markClientUsed(ctx, q, id, at) })
+	n, err := touchExec(ctx, st.db, st.markClientUsedQuery(), millis(at), id)
+	if err == nil && n == 0 {
+		err = oauth.ErrNotFound
+	}
+	return wrap("oauth.mark_client_used", err)
 }
 
 // MarkClientUsedTx implements [oauth.TxStore]: it is [OAuthStore.MarkClientUsed] in the
@@ -264,8 +277,12 @@ func (st *OAuthStore[S]) MarkClientUsedTx(ctx context.Context, q oauth.Querier, 
 }
 
 func (st *OAuthStore[S]) markClientUsed(ctx context.Context, q querier, id string, at time.Time) error {
-	res, err := q.ExecContext(ctx, `UPDATE `+st.t.OAuthClients+` SET last_used_at = ? WHERE id = ?`, millis(at), id)
+	res, err := q.ExecContext(ctx, st.markClientUsedQuery(), millis(at), id)
 	return requireRow(res, err, oauth.ErrNotFound)
+}
+
+func (st *OAuthStore[S]) markClientUsedQuery() string {
+	return `UPDATE ` + st.t.OAuthClients + ` SET last_used_at = ? WHERE id = ?`
 }
 
 // InsertClient implements [oauth.ManagedClientStore]: it never replaces a
@@ -828,8 +845,18 @@ func (st *OAuthStore[S]) revokeGrants(ctx context.Context, q querier, sel oauth.
 
 // TouchGrant implements [oauth.GrantStore]: it changes only LastUsedAt. An
 // unknown ID returns an error wrapping [oauth.ErrNotFound].
+//
+// Like [OAuthStore.MarkClientUsed], the write is best effort and is tried
+// once: it waits for SQLite's write lock for at most one busy timeout (then
+// [sqlitedb.IsBusy] is true of the error), and it is not a [sqlitedb.DB.Tx].
+// Waiting for this process's writer connection comes on top and ends with
+// ctx.
 func (st *OAuthStore[S]) TouchGrant(ctx context.Context, id string, at time.Time) error {
-	return write(ctx, st.db, "oauth.touch_grant", func(q querier) error { return st.touchGrant(ctx, q, id, at) })
+	n, err := touchExec(ctx, st.db, st.touchGrantQuery(), millis(at), id)
+	if err == nil && n == 0 {
+		err = oauth.ErrNotFound
+	}
+	return wrap("oauth.touch_grant", err)
 }
 
 // TouchGrantTx implements [oauth.GrantStore]: it is [OAuthStore.TouchGrant]
@@ -839,8 +866,12 @@ func (st *OAuthStore[S]) TouchGrantTx(ctx context.Context, q oauth.Querier, id s
 }
 
 func (st *OAuthStore[S]) touchGrant(ctx context.Context, q querier, id string, at time.Time) error {
-	res, err := q.ExecContext(ctx, `UPDATE `+st.t.OAuthGrants+` SET last_used_at = ? WHERE id = ?`, millis(at), id)
+	res, err := q.ExecContext(ctx, st.touchGrantQuery(), millis(at), id)
 	return requireRow(res, err, oauth.ErrNotFound)
+}
+
+func (st *OAuthStore[S]) touchGrantQuery() string {
+	return `UPDATE ` + st.t.OAuthGrants + ` SET last_used_at = ? WHERE id = ?`
 }
 
 // PutToken implements [oauth.Store].
