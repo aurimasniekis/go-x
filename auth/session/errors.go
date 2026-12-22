@@ -68,4 +68,8 @@ var (
 	// ErrIDUnsupported means [Manager.ValidateID] was called but the
 	// configured [Store] does not implement [IDStore].
 	ErrIDUnsupported = errors.New("session: store does not support lookup by ID")
+	// ErrReportUnsupported means [Manager.RevokeIDReport] was called but
+	// the configured [Store] does not implement [ReportStore] (or, for
+	// [Manager.RevokeIDReportTx], [ReportTxStore]).
+	ErrReportUnsupported = errors.New("session: store does not report revocations")
 )

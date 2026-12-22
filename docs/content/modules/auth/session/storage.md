@@ -59,6 +59,15 @@ session.
 - **RevokeID** keeps the first revocation the same way but returns nil
   when the session is already revoked; it returns `ErrNotFound` only
   when no session with that ID belongs to that user.
+- **RevokeIDReport** (optional, `session.ReportStore`) is the same update
+  and also returns whether it changed a row:
+  `UPDATE ... SET revoked_at = $4, revoke_reason = $3 WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL`.
+  Zero rows means false if the session exists and `ErrNotFound` if it
+  does not. Exactly one of several concurrent calls may return true.
+  `RevokeIDReportTx` (`session.ReportTxStore`) is the form in the
+  caller's transaction.
+- Keep `revoke_reason` as given: the middleware reads it to leave the
+  cookie of a rotated session alone.
 - **RevokeUser** revokes the user's unrevoked sessions except one ID and
   returns how many rows changed.
 - **List** returns the user's unrevoked sessions, expired ones included,

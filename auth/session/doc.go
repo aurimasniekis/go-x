@@ -14,7 +14,8 @@
 //   - [Manager.Create] after sign-in, [Manager.Authenticate] per
 //     request, [Manager.Validate] to re-check without counting as use.
 //   - [Manager.Rotate] whenever privilege changes (such as the second
-//     factor of a limited session), [Manager.Revoke], [Manager.RevokeID],
+//     factor of a limited session), [Manager.Revoke], [Manager.RevokeID]
+//     ([Manager.RevokeIDReport] says whether it ended anything),
 //     [Manager.RevokeUser], [Manager.List] and [Manager.Purge]
 //     ([WithRetention] keeps ended sessions for a while).
 //   - [Manager.Reauthenticate] records a password or second factor

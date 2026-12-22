@@ -33,6 +33,7 @@ summary: "What the session module defends against, what it leaves to the applica
 | Second factor skipped | Limited sessions never pass `RequireRecent` | Keep limited sessions to the second-factor pages |
 | Learning why a session failed | One unwrapped `ErrUnauthorized` for every refusal; reasons only in the audit hook | Return one response for all of them |
 | Database outage signing everyone out | Store errors are not refusals; the middleware answers 500 and keeps the cookie | Monitor store errors |
+| Late response signing the user out after a rotation | The middleware does not clear the cookie of a rotated session | Do not clear the cookie just because a request has no session |
 | Secrets in logs | Errors and audit events never contain tokens, digests, CSRF tokens or secrets | Never log cookies or the CSRF header |
 | Garbage or huge input | Token shape checked before hashing; CSRF length checked before comparing; User-Agent cut to 256 bytes | Limit header sizes |
 

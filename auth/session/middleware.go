@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"net/http"
 )
@@ -30,6 +31,13 @@ type MiddlewareConfig struct {
 	// form); multipart forms must use the header. Default: none, only
 	// the header counts.
 	CSRFFormField string
+	// KeepRefusedCookie leaves the cookie of a refused session alone
+	// instead of clearing it, whatever the refusal. The browser then
+	// keeps sending the dead token, each request costing a store lookup,
+	// until the cookie is replaced, cleared (at sign-out) or expires.
+	// Default: false, which clears it except for a session revoked with
+	// [ReasonRotated].
+	KeepRefusedCookie bool
 	// OnError answers a request the middleware refuses or cannot check.
 	// err wraps [ErrCrossOrigin] or [ErrCSRF] for refused requests, and
 	// is a store error otherwise. Default: 403 Forbidden for refusals and
@@ -45,13 +53,21 @@ type MiddlewareConfig struct {
 //     [ErrCrossOrigin], whether or not it has a session, which also
 //     stops cross-site sign-in forms;
 //  2. without a session cookie, calls the next handler with no session;
-//  3. with a cookie whose session is refused, clears the cookie and
-//     calls the next handler with no session;
+//  3. with a cookie whose session is refused, clears the cookie (unless
+//     the session was rotated, see below) and calls the next handler with
+//     no session;
 //  4. with a valid session, refuses an unsafe request whose CSRF header
 //     (or, without the header, form field) does not hold
 //     [Manager.CSRFToken] with [ErrCSRF];
 //  5. otherwise calls the next handler with the session in the request
 //     context ([FromContext]), its use recorded ([Manager.Authenticate]).
+//
+// A request that was sent with the old cookie just before
+// [Manager.Rotate] is refused, and its response can reach the browser
+// after the one that set the new cookie. Clearing then would delete the
+// new cookie, so the cookie of a session revoked with [ReasonRotated] is
+// never cleared. See [MiddlewareConfig.KeepRefusedCookie] for the other
+// refusals.
 //
 // Safe methods must not change state; the middleware does not guard
 // them. The middleware authenticates but does not authorize: handlers
@@ -85,7 +101,13 @@ func (m *Manager) Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handl
 				next.ServeHTTP(w, r)
 				return
 			}
-			s, err := m.authenticate(r.Context(), token, func(s Session) error {
+			rotated := false
+			byDigest := func(ctx context.Context, d []byte) (Session, []byte, error) {
+				s, secret, err := m.st.ByDigest(ctx, d)
+				rotated = err == nil && !s.RevokedAt.IsZero() && s.RevokeReason == ReasonRotated
+				return s, secret, err
+			}
+			s, err := m.authenticate(r.Context(), token, byDigest, func(s Session) error {
 				if unsafe && !m.VerifyCSRF(s, csrfValue(r, &cfg)) {
 					return ErrCSRF
 				}
@@ -96,7 +118,9 @@ func (m *Manager) Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handl
 				cfg.OnError(w, r, ErrCSRF)
 				return
 			case errors.Is(err, ErrUnauthorized):
-				http.SetCookie(w, cfg.Cookie.Clear())
+				if !rotated && !cfg.KeepRefusedCookie {
+					http.SetCookie(w, cfg.Cookie.Clear())
+				}
 				next.ServeHTTP(w, r)
 				return
 			case err != nil:

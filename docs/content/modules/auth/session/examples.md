@@ -262,6 +262,44 @@ with second factor: session: recent second factor required
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-Manager.RequireRecent)
 
+## Manager.RevokeIDReport
+
+Answer 404 and write an audit record only when the call ended a session.
+
+```go
+ctx := context.Background()
+m, err := session.NewManager(session.NewMemoryStore())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+_, s, err := m.Create(ctx, session.CreateInput{UserID: "alice"})
+if err != nil {
+    fmt.Println(err)
+    return
+}
+for range 2 {
+    ended, err := m.RevokeIDReport(ctx, "alice", s.ID, "revoked_by_user")
+    switch {
+    case errors.Is(err, session.ErrNotFound) || err == nil && !ended:
+        fmt.Println("404")
+    case err != nil:
+        fmt.Println(err)
+    default:
+        fmt.Println("signed out")
+    }
+}
+```
+
+Output:
+
+```text
+signed out
+404
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-Manager.RevokeIDReport)
+
 ## Manager.RevokeScope
 
 ```go

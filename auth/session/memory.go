@@ -11,8 +11,8 @@ import (
 )
 
 // MemoryStore is a [Store] in memory that also implements [TxStore],
-// [ScopeStore], [ReauthStore], [ReauthTxStore], [IDStore] and
-// [RetentionStore], for tests, examples and single-process applications that accept losing every session on
+// [ScopeStore], [ReauthStore], [ReauthTxStore], [IDStore],
+// [ReportStore], [ReportTxStore] and [RetentionStore], for tests, examples and single-process applications that accept losing every session on
 // restart. Its zero value is empty and ready to use; it is safe for
 // concurrent use. It copies sessions in and out, so callers cannot
 // change stored data through a returned value.
@@ -129,17 +129,22 @@ func (st *MemoryStore) Revoke(ctx context.Context, digest []byte, reason string,
 
 // RevokeID implements [Store.RevokeID].
 func (st *MemoryStore) RevokeID(ctx context.Context, userID, id, reason string, at time.Time) error {
+	_, err := st.RevokeIDReport(ctx, userID, id, reason, at)
+	return err
+}
+
+// RevokeIDReport implements [ReportStore].
+func (st *MemoryStore) RevokeIDReport(ctx context.Context, userID, id, reason string, at time.Time) (bool, error) {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("session: %w", err)
+		return false, fmt.Errorf("session: %w", err)
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	row, ok := st.ids[id]
 	if !ok || row.s.UserID != userID {
-		return ErrNotFound
+		return false, ErrNotFound
 	}
-	st.revoke(row, reason, at)
-	return nil
+	return st.revoke(row, reason, at), nil
 }
 
 // RevokeUser implements [Store.RevokeUser].
@@ -294,6 +299,11 @@ func (st *MemoryStore) RevokeTx(ctx context.Context, _ Querier, digest []byte, r
 // RevokeIDTx implements [TxStore]; it ignores q, which may be nil.
 func (st *MemoryStore) RevokeIDTx(ctx context.Context, _ Querier, userID, id, reason string, at time.Time) error {
 	return st.RevokeID(ctx, userID, id, reason, at)
+}
+
+// RevokeIDReportTx implements [ReportTxStore]; it ignores q, which may be nil.
+func (st *MemoryStore) RevokeIDReportTx(ctx context.Context, _ Querier, userID, id, reason string, at time.Time) (bool, error) {
+	return st.RevokeIDReport(ctx, userID, id, reason, at)
 }
 
 // RevokeUserTx implements [TxStore]; it ignores q, which may be nil.

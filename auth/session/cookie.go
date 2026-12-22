@@ -59,7 +59,8 @@ func (c Cookie) New(token string) *http.Cookie {
 
 // Clear returns a cookie that makes the browser delete the session
 // cookie. Set it when signing out and when the cookie's session is
-// refused.
+// refused, but not when the session was rotated: a late response would
+// delete the new cookie (see [Manager.Middleware]).
 func (c Cookie) Clear() *http.Cookie {
 	hc := c.base() //nolint:gosec // as in New
 	hc.MaxAge = -1

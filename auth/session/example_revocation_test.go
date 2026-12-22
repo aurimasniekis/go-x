@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -124,6 +125,36 @@ func ExampleManager_RevokeScope() {
 	n, err := m.RevokeScope(ctx, "link-7", "link revoked")
 	fmt.Println(n, err)
 	// Output: 2 <nil>
+}
+
+// Answer 404 and write an audit record only when the call ended a
+// session.
+func ExampleManager_RevokeIDReport() {
+	ctx := context.Background()
+	m, err := session.NewManager(session.NewMemoryStore())
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	_, s, err := m.Create(ctx, session.CreateInput{UserID: "alice"})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for range 2 {
+		ended, err := m.RevokeIDReport(ctx, "alice", s.ID, "revoked_by_user")
+		switch {
+		case errors.Is(err, session.ErrNotFound) || err == nil && !ended:
+			fmt.Println("404")
+		case err != nil:
+			fmt.Println(err)
+		default:
+			fmt.Println("signed out")
+		}
+	}
+	// Output:
+	// signed out
+	// 404
 }
 
 func ExampleNewTxQuerier() {

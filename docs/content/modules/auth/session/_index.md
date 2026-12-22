@@ -20,7 +20,9 @@ Server-side browser sessions: tokens, idle and absolute expiry, rotation, revoca
   use written at most once a minute. All configurable.
 - **Rotation** on every privilege change, revocation of one session, all
   sessions of a user, or all but the current one, and a purge that can keep
-  ended sessions for a while (`WithRetention`).
+  ended sessions for a while (`WithRetention`). `RevokeIDReport` says
+  whether a revoke ended anything, and a late request with a rotated token
+  never clears the new cookie.
 - **Step-up**: "limited" sessions while a second factor is pending, and
   `RequireRecent` for actions that need a fresh password or second factor
   (5-minute window). A confirmation is recorded in place
