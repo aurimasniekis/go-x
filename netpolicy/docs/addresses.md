@@ -52,7 +52,7 @@ special-purpose ranges below are blocked too.
 | `::ffff:0:0/96` | IPv4-mapped | the IPv4 address's group |
 | `64:ff9b::/96` | NAT64 well-known prefix | the embedded IPv4 address's group |
 | `2002::/16` | 6to4 | the embedded IPv4 address's group |
-| `64:ff9b:1::/48` | NAT64 local use (RFC 8215) | never public: non-public, and never if the IPv4 address at any RFC 6052 position (/48, /56, /64, /96) is link-local, metadata, multicast or similar |
+| `64:ff9b:1::/48` | NAT64 local use (RFC 8215) | never public: non-public, and never if any candidate IPv4 address (read in the /48, /56, /64 and /96 layouts) is in the never group; `PrivatePrefixes` must contain every candidate |
 | `::/96` | IPv4-compatible (deprecated) | non-public, or never when the embedded IPv4 address is |
 | `fec0::/10` | site-local (deprecated) | non-public |
 | `fc00::/7` | unique local | non-public |
@@ -68,13 +68,9 @@ special-purpose ranges below are blocked too.
 
 - **IPv4-mapped** `::ffff:127.0.0.1` is checked as `127.0.0.1`.
 - **NAT64** `64:ff9b::a9fe:a9fe` is checked as `169.254.169.254`: on a
-  network with a NAT64 gateway it reaches exactly that address. The
-  local-use prefix `64:ff9b:1::/48` (RFC 8215) can carry IPv4 in any RFC
-  6052 layout that fits (/48, /56, /64 or /96) and the address does not say
-  which, so it is never public: it needs AllowPrivate, and it is blocked
-  outright if the IPv4 address at any of those four positions is
-  link-local, metadata or multicast (positions that decode to `0.x.x.x` or `240.0.0.0/4` are ignored, except at /96) (`64:ff9b:1::a9fe:a9fe`
-  and `64:ff9b:1:a9fe:a9:fe00:5db8:d70e` are both metadata).
+  network with a NAT64 gateway it reaches exactly that address.
+- **NAT64 local use** `64:ff9b:1::/48` (RFC 8215) is read in every RFC 6052
+  layout: see [below](#nat64-local-use).
 - **6to4** `2002:0a00:0001::1` is checked as `10.0.0.1`.
 - **Teredo** `2001:0:4136:e378:8000:63bf:5601:5601` carries the client
   address `169.254.169.254`, stored bit-inverted in the last 32 bits, so it
@@ -86,6 +82,37 @@ special-purpose ranges below are blocked too.
 `AllowPrefixes` matches both the address as given and its IPv4 form, so
 `10.0.5.20/32` also allows `::ffff:10.0.5.20`.
 
+## NAT64 local use
+
+An operator may map IPv4 into `64:ff9b:1::/48` with any RFC 6052 layout
+that fits, and the address does not say which. So every layout is decoded,
+skipping bits 64 to 71 (the "u" octet, RFC 6052 section 2.2):
+
+| Layout | IPv4 address in bits |
+| ------ | -------------------- |
+| /48 | 48-63 and 72-87 |
+| /56 | 56-63 and 72-95 |
+| /64 | 72-103 |
+| /96 | 96-127 |
+
+The **candidates** are the /96 reading and each other reading whose first
+octet is neither `0` nor `240` and above (those are what unused positions
+usually hold). Then:
+
+- the address is never public;
+- one candidate in the never group refuses it;
+- otherwise `AllowPrivate` allows it, and `PrivatePrefixes` allows it only
+  when its entries contain **every** candidate, public ones included.
+
+For example, `64:ff9b:1:a00:0:100:808:808` is `10.0.0.1` in the /48 layout
+and `8.8.8.8` in the /96 layout. `PrivatePrefixes` allows it only with
+entries for both, such as `10.0.0.0/8` and `8.8.8.8/32`. IPv6 entries, even
+`::/0`, do not apply to local-use addresses.
+
+A layout shorter than /96 usually ends in zeros, which the /96 reading
+takes as `0.0.0.0`, in the never group. Such an address (every /48 and /56
+address with a zero suffix) is reached only through `AllowPrefixes`.
+
 ## Allowing internal ranges
 
 `PrivatePrefixes` is the scoped form of `AllowPrivate`: it allows non-public
@@ -96,9 +123,9 @@ whatever it lists, metadata addresses included.
 A `PrivatePrefixes` entry matches the address as given (without its zone)
 and the IPv4 address it is judged by, so `10.0.0.0/8` allows
 `::ffff:10.0.0.1`, `64:ff9b::a00:1`, `2002:a00:1::1` and the Teredo address
-`2001::f5ff:fffe`. The NAT64 local-use
-and IPv4-compatible forms match only as given. A prefix matches its own
-address family only: `0.0.0.0/0` allows no `::1`, so list
+`2001::f5ff:fffe`. The IPv4-compatible form
+matches only as given, and [NAT64 local use](#nat64-local-use) only through
+its candidates. A prefix matches its own address family only: `0.0.0.0/0` allows no `::1`, so list
 `127.0.0.0/8` and `::1/128` to allow loopback for `localhost`.
 
 ## Error messages
