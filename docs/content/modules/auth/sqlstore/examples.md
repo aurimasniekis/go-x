@@ -154,6 +154,71 @@ purge: <nil>
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlstore#example-OAuth)
 
+## OAuth (transaction)
+
+Let the server write each change in one transaction, with an audit entry that commits or rolls back together with it.
+
+```go
+ctx := context.Background()
+dir, err := os.MkdirTemp("", "sqlstore-example")
+if err != nil {
+    fmt.Println(err)
+    return
+}
+defer func() { _ = os.RemoveAll(dir) }()
+db, err := sqlitedb.Open(ctx, filepath.Join(dir, "app.db"))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+defer func() { _ = db.Close() }()
+if err := sqlstore.InstallOAuth(ctx, db); err != nil {
+    fmt.Println(err)
+    return
+}
+if _, err := db.Write().ExecContext(ctx, `CREATE TABLE audit_events (type TEXT NOT NULL, user_id TEXT NOT NULL)`); err != nil {
+    fmt.Println(err)
+    return
+}
+
+type Access struct{ Project string }
+store := sqlstore.OAuth[Access](db)
+srv, err := oauth.New[Access](store,
+    oauth.WithIssuer("https://app.example.com"), oauth.WithDCR(0),
+    oauth.WithTransactor(func(ctx context.Context, name string, fn func(oauth.TxQuerier) error) error {
+        return db.Tx(ctx, name, func(tx *sqlitedb.Tx) error { return fn(tx) })
+    }),
+    oauth.WithAuditTx(func(ctx context.Context, q oauth.TxQuerier, e oauth.Event) error {
+        _, err := q.ExecContext(ctx, `INSERT INTO audit_events (type, user_id) VALUES (?, ?)`, string(e.Type), e.UserID)
+        return err
+    }))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+if _, oerr := srv.Register(ctx, "192.0.2.1", oauth.Registration{
+    RedirectURIs: []string{"https://client.example/cb"},
+}); oerr != nil {
+    fmt.Println(oerr)
+    return
+}
+
+var entries int
+if err := db.Read().QueryRowContext(ctx, `SELECT count(*) FROM audit_events`).Scan(&entries); err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println("audit entries:", entries)
+```
+
+Output:
+
+```text
+audit entries: 1
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlstore#example-OAuth-transaction)
+
 ## Purge
 
 A manager that retains ended sessions needs the same duration in Purge, which otherwise deletes revoked sessions at once.

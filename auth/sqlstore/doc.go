@@ -17,9 +17,9 @@
 //     (suite: oidctest);
 //   - [Backoff] is a [ratelimit.BackoffStore] and [ratelimit.TxStore] whose
 //     updates are atomic (suite: ratelimittest);
-//   - [OAuth] is an [oauth.Store], [oauth.ClientSecretStore] and
-//     [oauth.RequestPurger] (suite: oauthtest). Only digests of codes, tokens
-//     and client secrets are stored.
+//   - [OAuth] is an [oauth.Store], [oauth.ClientSecretStore], [oauth.TxStore]
+//     and [oauth.RequestPurger] (suite: oauthtest). Only digests of codes,
+//     tokens and client secrets are stored.
 //
 // The Tx methods write through the caller's [sqlitedb.Tx] (or any value
 // with the three Querier methods), so a change commits or rolls back with
