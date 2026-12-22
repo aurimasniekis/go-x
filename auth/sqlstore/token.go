@@ -15,8 +15,9 @@ import (
 )
 
 // TokenStore keeps [token.Record] values in the auth_api_tokens table (or the table set with [WithTables]). It
-// implements [token.Store], [token.TxStore], [token.TxUpdater] and
-// [token.PublicIDStore] for any scope type S that encoding/json can
+// implements [token.Store], [token.TxStore], [token.TxUpdater],
+// [token.PublicIDStore] and [token.TxRevokeReporter] (and so
+// [token.RevokeReporter]) for any scope type S that encoding/json can
 // round-trip; the scope is stored as JSON. Create it with [Tokens].
 //
 // Only the lookup digest of a token is stored, NULL for a secretless record
@@ -31,9 +32,10 @@ type TokenStore[S any] struct {
 }
 
 var (
-	_ token.TxStore[struct{}]       = TokenStore[struct{}]{}
-	_ token.TxUpdater[struct{}]     = TokenStore[struct{}]{}
-	_ token.PublicIDStore[struct{}] = TokenStore[struct{}]{}
+	_ token.TxStore[struct{}]          = TokenStore[struct{}]{}
+	_ token.TxUpdater[struct{}]        = TokenStore[struct{}]{}
+	_ token.PublicIDStore[struct{}]    = TokenStore[struct{}]{}
+	_ token.TxRevokeReporter[struct{}] = TokenStore[struct{}]{}
 )
 
 // Tokens returns the token store over db for scope type S, whose tables must exist (see [Install] and [Schema]). Pass the
@@ -226,29 +228,56 @@ func (st TokenStore[S]) Touch(ctx context.Context, id string, at time.Time, ip n
 // Revoke implements [token.Store]: it revokes the token and all of its
 // descendants in one statement.
 func (st TokenStore[S]) Revoke(ctx context.Context, id string, at time.Time) error {
-	return write(ctx, st.db, "token.revoke", func(q querier) error { return revokeToken(ctx, q, st.t.APITokens, id, at) })
+	_, err := st.RevokeReport(ctx, id, at)
+	return err
 }
 
 // RevokeTx implements [token.TxStore] in the transaction q.
 func (st TokenStore[S]) RevokeTx(ctx context.Context, q token.Querier, id string, at time.Time) error {
-	return wrap("token.revoke", revokeToken(ctx, q, st.t.APITokens, id, at))
+	_, err := st.RevokeReportTx(ctx, q, id, at)
+	return err
 }
 
-func revokeToken(ctx context.Context, q querier, tbl string, id string, at time.Time) error {
+// RevokeReport implements [token.RevokeReporter]: it is
+// [TokenStore.Revoke] that also reports whether this call revoked the token
+// or any of its descendants. The revocation is one conditional UPDATE, so of
+// several concurrent calls over the same records exactly one gets true. It
+// returns false with every error, including one wrapping [token.ErrNotFound]
+// for an unknown ID.
+func (st TokenStore[S]) RevokeReport(ctx context.Context, id string, at time.Time) (bool, error) {
+	var ended bool
+	err := write(ctx, st.db, "token.revoke", func(q querier) error {
+		var err error
+		ended, err = revokeToken(ctx, q, st.t.APITokens, id, at)
+		return err
+	})
+	return ended && err == nil, err
+}
+
+// RevokeReportTx implements [token.TxRevokeReporter]: it is
+// [TokenStore.RevokeReport] in the transaction q. A true result holds only
+// once that transaction commits.
+func (st TokenStore[S]) RevokeReportTx(ctx context.Context, q token.Querier, id string, at time.Time) (bool, error) {
+	ended, err := revokeToken(ctx, q, st.t.APITokens, id, at)
+	return ended, wrap("token.revoke", err)
+}
+
+// revokeToken reports whether it revoked the token or a descendant.
+func revokeToken(ctx context.Context, q querier, tbl string, id string, at time.Time) (bool, error) {
 	found, err := exists(ctx, q, `SELECT 1 FROM `+tbl+` WHERE id = ?`, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found {
-		return token.ErrNotFound
+		return false, token.ErrNotFound
 	}
-	_, err = q.ExecContext(ctx, `WITH RECURSIVE tree(id) AS (
+	n, err := execCount(ctx, q, `WITH RECURSIVE tree(id) AS (
 			SELECT id FROM `+tbl+` WHERE id = ?
 			UNION
 			SELECT t.id FROM `+tbl+` t JOIN tree ON t.parent_id = tree.id
 		)
 		UPDATE `+tbl+` SET revoked_at = ? WHERE revoked_at = 0 AND id IN (SELECT id FROM tree)`, id, millis(at))
-	return err
+	return n > 0, err
 }
 
 // List implements [token.Store]: the records f selects, by creation time and

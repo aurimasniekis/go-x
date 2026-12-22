@@ -14,10 +14,12 @@ import (
 
 // SessionStore keeps [session.Session] values in the auth_sessions table (or the table set with [WithTables]). It
 // implements [session.Store], [session.ScopeStore], [session.TxStore],
-// [session.ReauthTxStore] (and so [session.ReauthStore]), [session.IDStore]
-// and [session.RetentionStore], so [session.NewManager] accepts it, with
+// [session.ReauthTxStore] (and so [session.ReauthStore]), [session.IDStore],
+// [session.RetentionStore] and [session.ReportTxStore] (and so
+// [session.ReportStore]), so [session.NewManager] accepts it, with
 // session.WithRetention too, and the manager's transactional methods,
-// Reauthenticate and ValidateID work. Create it with [Sessions].
+// Reauthenticate, ValidateID and RevokeIDReport work. Create it with
+// [Sessions].
 //
 // Only the digest of the session token and the CSRF secret are stored.
 // Every plain method is one transaction on the database's single writer
@@ -35,6 +37,7 @@ var (
 	_ session.ReauthTxStore  = SessionStore{}
 	_ session.IDStore        = SessionStore{}
 	_ session.RetentionStore = SessionStore{}
+	_ session.ReportTxStore  = SessionStore{}
 )
 
 // Sessions returns the session store over db, whose tables must exist (see [Install] and [Schema]). Pass the
@@ -215,28 +218,55 @@ func revokeSession(ctx context.Context, q querier, tbl string, digest []byte, re
 // RevokeID implements [session.Store]; an already revoked session keeps its
 // first revocation and is not an error.
 func (st SessionStore) RevokeID(ctx context.Context, userID, id, reason string, at time.Time) error {
-	return write(ctx, st.db, "session.revoke_id", func(q querier) error { return revokeSessionID(ctx, q, st.t.Sessions, userID, id, reason, at) })
+	_, err := st.RevokeIDReport(ctx, userID, id, reason, at)
+	return err
 }
 
 // RevokeIDTx implements [session.TxStore] in the transaction q.
 func (st SessionStore) RevokeIDTx(ctx context.Context, q session.Querier, userID, id, reason string, at time.Time) error {
-	return wrap("session.revoke_id", revokeSessionID(ctx, q, st.t.Sessions, userID, id, reason, at))
+	_, err := st.RevokeIDReportTx(ctx, q, userID, id, reason, at)
+	return err
 }
 
-func revokeSessionID(ctx context.Context, q querier, tbl string, userID, id, reason string, at time.Time) error {
+// RevokeIDReport implements [session.ReportStore]: it is
+// [SessionStore.RevokeID] that also reports whether this call revoked the
+// session. It is one conditional UPDATE, so of several concurrent calls
+// exactly one gets true. It returns false and no error when the session was
+// already revoked, and false with every error, including one wrapping
+// [session.ErrNotFound] when userID has no session with that ID.
+func (st SessionStore) RevokeIDReport(ctx context.Context, userID, id, reason string, at time.Time) (bool, error) {
+	var revoked bool
+	err := write(ctx, st.db, "session.revoke_id", func(q querier) error {
+		var err error
+		revoked, err = revokeSessionID(ctx, q, st.t.Sessions, userID, id, reason, at)
+		return err
+	})
+	return revoked && err == nil, err
+}
+
+// RevokeIDReportTx implements [session.ReportTxStore]: it is
+// [SessionStore.RevokeIDReport] in the transaction q. A true result holds
+// only once that transaction commits.
+func (st SessionStore) RevokeIDReportTx(ctx context.Context, q session.Querier, userID, id, reason string, at time.Time) (bool, error) {
+	revoked, err := revokeSessionID(ctx, q, st.t.Sessions, userID, id, reason, at)
+	return revoked, wrap("session.revoke_id", err)
+}
+
+// revokeSessionID reports whether it revoked the session.
+func revokeSessionID(ctx context.Context, q querier, tbl string, userID, id, reason string, at time.Time) (bool, error) {
 	n, err := execCount(ctx, q, `UPDATE `+tbl+` SET revoked_at = ?, revoke_reason = ?
 		WHERE id = ? AND user_id = ? AND revoked_at = 0`, millis(at), reason, id, userID)
 	if err != nil || n > 0 {
-		return err
+		return n > 0, err
 	}
 	found, err := exists(ctx, q, `SELECT 1 FROM `+tbl+` WHERE id = ? AND user_id = ?`, id, userID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found {
-		return session.ErrNotFound
+		return false, session.ErrNotFound
 	}
-	return nil
+	return false, nil
 }
 
 // RevokeUser implements [session.Store].

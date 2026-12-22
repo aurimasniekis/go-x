@@ -11,8 +11,8 @@ every time; this module is that code, checked by each module's own conformance s
 
 | Constructor | Implements | Table |
 | ----------- | ---------- | ----- |
-| `Sessions(db)` | `session.Store`, `session.ScopeStore`, `session.TxStore`, `session.ReauthTxStore`, `session.IDStore`, `session.RetentionStore` | `auth_sessions` |
-| `Tokens[S](db)` | `token.Store[S]`, `token.TxStore[S]`, `token.TxUpdater[S]`, `token.PublicIDStore[S]` (scope stored as JSON) | `auth_api_tokens` |
+| `Sessions(db)` | `session.Store`, `session.ScopeStore`, `session.TxStore`, `session.ReauthTxStore`, `session.IDStore`, `session.RetentionStore`, `session.ReportStore`, `session.ReportTxStore` | `auth_sessions` |
+| `Tokens[S](db)` | `token.Store[S]`, `token.TxStore[S]`, `token.TxUpdater[S]`, `token.PublicIDStore[S]`, `token.RevokeReporter[S]`, `token.TxRevokeReporter[S]` (scope stored as JSON) | `auth_api_tokens` |
 | `OIDCStates(db)` | `oidc.StateStore` (single-use `Take`) | `auth_oidc_states` |
 | `Backoff(db)` | `ratelimit.BackoffStore`, `ratelimit.TxStore` (atomic `Update`) | `auth_login_throttle` |
 | `OAuth[S](db)` | `oauth.Store[S]`, `oauth.ClientSecretStore`, `oauth.TxStore[S]`, `oauth.GrantStore[S]`, `oauth.ManagedClientStore`, `oauth.RequestPurger` (grant payload stored as JSON) | `auth_oauth_*` (five, see [OAuth](#oauth-authorization-server)) |
@@ -52,10 +52,13 @@ caller's `*sqlitedb.Tx`, so the manager's `...Tx` methods commit or roll back
 with the rest of the transaction.
 
 The session store supports the manager's optional features:
-`Reauthenticate` (and `ReauthenticateTx`), `ValidateID` and
-`session.WithRetention` (see [Purging](#purging)). The token store keeps
-`Record.PublicID`, so a format from `token.NewPublicIDFormat` and
-`FindByPublicID` work.
+`Reauthenticate` (and `ReauthenticateTx`), `ValidateID`, `RevokeIDReport`
+(and `RevokeIDReportTx`) and `session.WithRetention` (see
+[Purging](#purging)). The token store keeps `Record.PublicID`, so a format
+from `token.NewPublicIDFormat` and `FindByPublicID` work, and it backs
+`RevokeReport` (and `RevokeReportTx`). Both revoke reports come from one
+conditional `UPDATE`, so of concurrent calls exactly one is told that it
+ended the session or token.
 
 ## Schema
 
