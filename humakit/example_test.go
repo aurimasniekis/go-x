@@ -41,6 +41,45 @@ func ExampleInstall() {
 	// Output: validation_failed body.name
 }
 
+// SetExtension adds RFC 9457 extension members, such as a request ID or a
+// retry hint, at the top level of the body. Standard member names are
+// refused.
+func ExampleProblemError_SetExtension() {
+	p := humakit.Problem(&apperr.Error{Code: apperr.CodeRateLimited, Message: "slow down"})
+	if err := p.SetExtension("request_id", "req-42"); err != nil {
+		fmt.Println(err)
+	}
+	b, _ := json.Marshal(p)
+	fmt.Println(string(b))
+
+	fmt.Println(p.SetExtension("status", 200))
+	// Output:
+	// {"type":"about:blank","title":"Too Many Requests","status":429,"code":"rate_limited","detail":"slow down","request_id":"req-42"}
+	// humakit: invalid extension member name: "status"
+}
+
+// DocumentExtensions describes extension members in the OpenAPI schema of the
+// problem type, from the fields of a struct.
+func ExampleDocumentExtensions() {
+	humakit.Install()
+	api := humago.New(http.NewServeMux(), huma.DefaultConfig("demo", "1.0.0"))
+
+	type problemExtensions struct {
+		RequestID         string `json:"request_id" doc:"Identifier to quote in a bug report"`
+		RetryAfterSeconds int    `json:"retry_after_seconds" doc:"Wait this long before retrying"`
+	}
+	if err := humakit.DocumentExtensions[problemExtensions](api); err != nil {
+		fmt.Println(err)
+	}
+
+	props := api.OpenAPI().Components.Schemas.Map()["ProblemError"].Properties
+	fmt.Println(props["request_id"].Type, props["request_id"].Description)
+	fmt.Println(props["retry_after_seconds"].Type)
+	// Output:
+	// string Identifier to quote in a bug report
+	// integer
+}
+
 // IfMatch compares the request's If-Match header with the resource's current
 // ETag: missing is 428, stale is 412.
 func ExampleIfMatch() {

@@ -8,6 +8,36 @@ summary: "Runnable examples of humakit, taken from its Example functions."
 These examples are the module's `Example` functions: they compile and run
 with the tests, and those with an output section check it.
 
+## DocumentExtensions
+
+DocumentExtensions describes extension members in the OpenAPI schema of the problem type, from the fields of a struct.
+
+```go
+humakit.Install()
+api := humago.New(http.NewServeMux(), huma.DefaultConfig("demo", "1.0.0"))
+
+type problemExtensions struct {
+    RequestID         string `json:"request_id" doc:"Identifier to quote in a bug report"`
+    RetryAfterSeconds int    `json:"retry_after_seconds" doc:"Wait this long before retrying"`
+}
+if err := humakit.DocumentExtensions[problemExtensions](api); err != nil {
+    fmt.Println(err)
+}
+
+props := api.OpenAPI().Components.Schemas.Map()["ProblemError"].Properties
+fmt.Println(props["request_id"].Type, props["request_id"].Description)
+fmt.Println(props["retry_after_seconds"].Type)
+```
+
+Output:
+
+```text
+string Identifier to quote in a bug report
+integer
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-DocumentExtensions)
+
 ## Idempotent
 
 Idempotent runs the function once per key and replays its result for a repeat of the same request.
@@ -136,6 +166,30 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-Problem)
+
+## ProblemError.SetExtension
+
+SetExtension adds RFC 9457 extension members, such as a request ID or a retry hint, at the top level of the body. Standard member names are refused.
+
+```go
+p := humakit.Problem(&apperr.Error{Code: apperr.CodeRateLimited, Message: "slow down"})
+if err := p.SetExtension("request_id", "req-42"); err != nil {
+    fmt.Println(err)
+}
+b, _ := json.Marshal(p)
+fmt.Println(string(b))
+
+fmt.Println(p.SetExtension("status", 200))
+```
+
+Output:
+
+```text
+{"type":"about:blank","title":"Too Many Requests","status":429,"code":"rate_limited","detail":"slow down","request_id":"req-42"}
+humakit: invalid extension member name: "status"
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-ProblemError.SetExtension)
 
 ## RequireRules
 

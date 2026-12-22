@@ -13,6 +13,9 @@
 // package-level NewError, which huma has no per-API hook for: call it once
 // at start-up, before serving.
 //
+// [ProblemError.SetExtension] adds extension members such as a request ID to
+// one problem, and [DocumentExtensions] declares them in the OpenAPI schema.
+//
 // # Preconditions
 //
 // [IfMatch] checks an If-Match header against the current version of a
@@ -40,7 +43,8 @@
 //
 // # Concurrency
 //
-// Every function except [Install] is safe for concurrent use. [Idempotency] and
+// Every function except [Install] and [DocumentExtensions], which are for
+// start-up, is safe for concurrent use. [Idempotency] and
 // [MemoryIdempotencyStore] are safe for concurrent use and must not be copied
 // after first use.
 package humakit

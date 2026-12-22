@@ -14,8 +14,9 @@ import (
 // ProblemError is an RFC 9457 problem document that is also a huma
 // StatusError, so a handler can return it and huma writes it with its status
 // and headers. Make one with [Problem]. Its JSON shape is the one
-// [apperr.Problem] encodes, without extension members. A ProblemError must not
-// be modified once it is shared between goroutines.
+// [apperr.Problem] encodes, with the members added by
+// [ProblemError.SetExtension]. A ProblemError must not be modified once it is
+// shared between goroutines.
 type ProblemError struct {
 	// Type is a URI reference that identifies the problem type.
 	Type string `json:"type" doc:"URI identifying the problem type"`
@@ -31,6 +32,12 @@ type ProblemError struct {
 	Instance string `json:"instance,omitempty"`
 	// Errors lists per-field problems.
 	Errors []apperr.FieldError `json:"errors,omitempty"`
+	// Extensions holds further members, written at the top level of the body;
+	// add them with [ProblemError.SetExtension].
+	//
+	// The embed tag option needs Go's default encoding/json implementation
+	// (not GOEXPERIMENT=nojsonv2).
+	Extensions Extensions `json:",embed" cbor:"-" hidden:"true"`
 
 	headers http.Header
 }
