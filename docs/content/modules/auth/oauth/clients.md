@@ -76,22 +76,33 @@ srv, err := oauth.New(store, oauth.WithIssuer(issuer), oauth.WithManagedClients(
 ```
 
 - The first function says which IDs are looked up with `Store.Client`. It gets
-  untrusted input. The server's own formats are always looked up.
+  untrusted input of 1 to 1024 bytes. The server's own formats are reserved and
+  do not depend on it.
 - Keep accepting an ID as long as its client has grants: an ID that is not
-  looked up is a public client at the token endpoint.
+  looked up is a public client at the token endpoint. An accepted ID without a
+  record gets no tokens.
 - The second function, which may be nil, names the clients `CreateClient`
   makes. Self-registered clients keep the server's format.
 - Whether a client is confidential comes from its record: an `AuthMethod`
-  other than `""` or `"none"`, or a `SecretDigest`. A confidential record must
-  authenticate; a public one must send no secret.
+  other than `""` or `"none"`, a `SecretDigest` or an `OldSecretDigest`. A
+  confidential record must authenticate; a public one must send no secret. A
+  record that lost both its method and its digests is a public client, so
+  restore it or delete it; only the server's `_cc_` IDs still ask for a secret
+  then.
+- `FindClient`, `FindClients` and `UpdateClient` strip the digests; a record
+  that has one is returned with an `AuthMethod`, `client_secret_basic` if it
+  had none.
 - An imported secret may have any form. Its stored digest must be what the
   server's hasher makes of it: pass a `token.Hasher` with `WithHasher` if the
   old server digested differently. Imported secrets may be weak, see
   [the threat model](threat-model.md).
 - A stored client is known to the authorization endpoint only while its kind
   is on: `WithManagedClients` for a record with `Managed`, else `WithDCR`.
-- Static clients take precedence over stored ones, and metadata documents over
-  stored clients with a URL ID, unless `WithoutMetadataDocuments`.
+- Static clients take precedence over stored ones.
+- Do not accept URL IDs that are meant to be metadata document clients, unless
+  you use `WithoutMetadataDocuments`. Document clients have no record, so the
+  token endpoint would refuse them, and a confidential record under such an ID
+  is asked for its secret although authorization uses the document.
 
 ## Managed clients
 
@@ -164,13 +175,15 @@ It needs `WithDCR` and a store that implements
 - The `client_id` has the form `oauth_cc_...`. A stored client with such an ID
   must authenticate at the token and revocation endpoints, even if its record
   has lost the secret. Either method is accepted, whichever was registered.
-- An ID that would be looked up but has no record is an unknown client: it
-  gets no tokens, also not for codes and refresh tokens issued before the
-  record was deleted.
-- A secret for an unknown or a public client is checked against a dummy, under
-  the same throttle steps as a wrong secret, so that the answer's timing does
-  not tell which IDs exist. Its failures count under the address only, never
-  under a key made from the ID.
+- An `oauth_cc_...` ID, or one [`WithClientIDs`](#your-own-client-id-format)
+  accepts, that has no record is an unknown client: it gets no tokens, also not
+  for codes and refresh tokens issued before the record was deleted. Public
+  `oauth_cl_...` clients are not looked up at the token endpoint.
+- A secret for an unknown or a public client (static ones included) is checked
+  against a dummy, under the same number of throttle steps as a wrong secret.
+  Its failures count under two keys of the address only, never one made from
+  the ID, which confidential clients do not check: made-up IDs do not lock a
+  real client out.
 - A request that names no method registers a public client, although RFC 7591
   would default to `client_secret_basic`.
 - Failed secrets back off exponentially per client and per address

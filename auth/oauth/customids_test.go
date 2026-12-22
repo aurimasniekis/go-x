@@ -12,6 +12,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/auth/oauth"
 	"github.com/aurimasniekis/go-x/auth/token"
+	"github.com/aurimasniekis/go-x/netpolicy"
 	"github.com/aurimasniekis/go-x/ratelimit"
 )
 
@@ -177,6 +178,7 @@ func TestClientIDGeneratorErrors(t *testing.T) {
 		{"not printable", []oauth.Option{gen("app\n", nil)}, oauth.ErrInvalidOption},
 		{"not accepted", []oauth.Option{gen("other", nil)}, oauth.ErrInvalidOption},
 		{"static", []oauth.Option{gen("fixed", nil), oauth.WithStaticClients(oauth.StaticClient{ID: "fixed", RedirectURIs: []string{managedRedirect}})}, oauth.ErrInvalidOption},
+		{"server format", []oauth.Option{gen("oauth_cl_"+strings.Repeat("A", 43), nil)}, oauth.ErrInvalidOption},
 		{"taken", []oauth.Option{gen("app_1", nil)}, oauth.ErrClientExists},
 	}
 	for _, tc := range tests {
@@ -245,6 +247,7 @@ func TestUnknownClientCostsAWrongSecret(t *testing.T) {
 	var steps []string
 	st := tracingClients{oauth.NewMemoryStore[grantPayload](), &steps}
 	srv, _ := newManagedEnv(t, st, appIDs(),
+		oauth.WithStaticClients(oauth.StaticClient{ID: "app_static", RedirectURIs: []string{managedRedirect}}),
 		oauth.WithHasher(tracingHasher{token.NewSHA256("oauth"), &steps}),
 		oauth.WithLimits(oauth.Limits{ClientAuth: ratelimit.NewBackoff(
 			tracingStore{&ratelimit.MemoryStore{}, &steps}, ratelimit.WithFree(100))}))
@@ -261,7 +264,7 @@ func TestUnknownClientCostsAWrongSecret(t *testing.T) {
 		return steps
 	}
 	want := run(confidential.ID)
-	for _, id := range []string{"app_missing", public.ID} {
+	for _, id := range []string{"app_missing", public.ID, "app_static"} {
 		if got := run(id); !slices.Equal(got, want) {
 			t.Errorf("%s: steps %v, a wrong secret takes %v", id, got, want)
 		}
@@ -338,5 +341,171 @@ func TestIDGeneratorErrors(t *testing.T) {
 				t.Fatalf("Token = %v", oerr)
 			}
 		})
+	}
+}
+
+// Junk IDs from an address do not lock a confidential client out from it.
+func TestUnknownIDsDoNotLockOutClients(t *testing.T) {
+	t.Parallel()
+	now := newClock()
+	srv, _ := newManagedEnv(t, oauth.NewMemoryStore[grantPayload](), appIDs(), oauth.WithClock(now.Now),
+		oauth.WithStaticClients(oauth.StaticClient{ID: "fixed", RedirectURIs: []string{managedRedirect}}))
+	c, secret := create(t, srv, managedInput(), true)
+	public, _ := create(t, srv, managedInput(), false)
+	try := func(id, secret string) *oauth.Error {
+		return srv.Revoke(t.Context(), testIP, revokeForm(id, "x"), &oauth.ClientAuth{ID: id, Secret: secret})
+	}
+	ids := []string{"app_missing", "oauth_cl_" + strings.Repeat("A", 43), public.ID, "fixed", "nothing"}
+	var last *oauth.Error
+	for i := range 20 {
+		last = try(ids[i%len(ids)], "wrong")
+	}
+	if last == nil || last.Code != oauth.CodeTemporarilyUnavailable {
+		t.Fatalf("junk is not throttled: %v", last)
+	}
+	if oerr := try(c.ID, secret); oerr != nil {
+		t.Fatalf("the right secret: %v", oerr)
+	}
+}
+
+// A public self-registered client evicted during consent still exchanges its
+// code: its ID says it has no secret, so no record is needed.
+func TestEvictedPublicClientExchangesItsCode(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, oauth.WithDCR(1))
+	id := e.register(t)
+	handle, oerr := e.srv.Authorize(t.Context(), testIP, e.params(id, testRedirect))
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	e.register(t) // evicts id
+	loc, err := e.srv.Decide(t.Context(), handle, "user-1", true, grantPayload{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, oerr := e.srv.Token(t.Context(), testIP, codeForm(id, codeFrom(t, loc), testRedirect, testVerifier), nil); oerr != nil {
+		t.Fatalf("exchange: %v", oerr)
+	}
+}
+
+// An accepted URL ID without a record gets no tokens, also with metadata
+// documents on.
+func TestAcceptedURLIDWithoutRecordFailsClosed(t *testing.T) {
+	t.Parallel()
+	const id, secret = "https://app.example/client", "an-imported-secret" //nolint:gosec // a test value
+	digest, err := token.NewSHA256("oauth").Digest(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := oauth.NewMemoryStore[grantPayload]()
+	err = st.InsertClient(t.Context(), oauth.Client{ID: id, Managed: true, SecretDigest: digest, RedirectURIs: []string{managedRedirect}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept := oauth.WithClientIDs(func(s string) bool { return s == id }, nil)
+	off, _ := newManagedEnv(t, st, accept)
+	_, code := approve(t, off, id, managedRedirect)
+	form := tokenForm(id, code, managedRedirect)
+	form.Set("client_secret", secret)
+	resp, oerr := off.Token(t.Context(), testIP, form, nil)
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	// Removed from the store without revoking its grants.
+	if err := st.DeleteClient(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	on, _ := newManagedEnv(t, st, accept, oauth.WithMetadataDocuments(netpolicy.Policy{}))
+	_, oerr = on.Token(t.Context(), testIP, refreshForm(id, resp.RefreshToken), nil)
+	if oerr == nil || oerr.Code != oauth.CodeInvalidGrant {
+		t.Fatalf("refresh without a secret: %v", oerr)
+	}
+}
+
+// accept must not admit the URL of a document client: a confidential record
+// under it asks for its secret, although authorization uses the document.
+func TestAcceptedDocumentURLWithRecord(t *testing.T) {
+	t.Parallel()
+	ms := newMetadataServer(t)
+	id := ms.URL + "/client.json"
+	ms.set("/client.json", jsonDoc(`{"client_id":"`+id+`","redirect_uris":["`+managedRedirect+`"]}`))
+	st := oauth.NewMemoryStore[grantPayload]()
+	err := st.InsertClient(t.Context(), oauth.Client{ID: id, Managed: true, SecretDigest: make([]byte, 32), RedirectURIs: []string{managedRedirect}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, _ := newManagedEnv(t, st, oauth.WithMetadataDocuments(ms.policy()),
+		oauth.WithClientIDs(func(s string) bool { return s == id }, nil))
+	_, code := approve(t, srv, id, managedRedirect)
+	_, oerr := srv.Token(t.Context(), testIP, tokenForm(id, code, managedRedirect), nil)
+	if oerr == nil || oerr.Code != oauth.CodeInvalidClient {
+		t.Fatalf("exchange: %v", oerr)
+	}
+}
+
+func TestRepeatedGrantID(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, oauth.WithGrantIDs(func() (string, error) { return "grt_1", nil }))
+	id := e.register(t)
+	_, resp := func() (string, *oauth.TokenResponse) {
+		code := e.approve(t, id, testRedirect).Get("code")
+		resp, oerr := e.srv.Token(t.Context(), testIP, codeForm(id, code, testRedirect, testVerifier), nil)
+		if oerr != nil {
+			t.Fatal(oerr)
+		}
+		return code, resp
+	}()
+	handle, oerr := e.srv.Authorize(t.Context(), testIP, e.params(id, testRedirect))
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	if _, err := e.srv.Decide(t.Context(), handle, "user-2", true, grantPayload{}); err == nil {
+		t.Fatal("a grant was replaced")
+	}
+	g, err := e.srv.Authenticate(t.Context(), resp.AccessToken)
+	if err != nil || g.UserID != "user-1" {
+		t.Fatalf("grant = %+v, %v", g, err)
+	}
+}
+
+// A record with a digest is confidential, and says so without it.
+func TestDigestOnlyClients(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]oauth.Client{
+		"current": {ID: "app_1", SecretDigest: make([]byte, 32)},
+		"old":     {ID: "app_1", AuthMethod: "none", OldSecretDigest: make([]byte, 32)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := oauth.NewMemoryStore[grantPayload]()
+			if err := st.InsertClient(t.Context(), c); err != nil {
+				t.Fatal(err)
+			}
+			srv, _ := newManagedEnv(t, st, appIDs())
+			got, err := srv.FindClient(t.Context(), c.ID)
+			if err != nil || !got.Confidential() {
+				t.Fatalf("FindClient = %+v, %v", got, err)
+			}
+			oerr := srv.Revoke(t.Context(), testIP, revokeForm(c.ID, "x"), nil)
+			if oerr == nil || oerr.Code != oauth.CodeInvalidClient {
+				t.Fatalf("without a secret: %v", oerr)
+			}
+		})
+	}
+}
+
+// accept only gets IDs of 1 to 1024 bytes.
+func TestClientIDLengthBeforeAccept(t *testing.T) {
+	t.Parallel()
+	srv, _ := newManagedEnv(t, oauth.NewMemoryStore[grantPayload](), oauth.WithClientIDs(func(id string) bool {
+		if len(id) < 1 || len(id) > 1024 {
+			t.Errorf("accept got %d bytes", len(id))
+		}
+		return true
+	}, nil))
+	for _, id := range []string{"", strings.Repeat("a", 1025)} {
+		_, _ = srv.RotateClientSecret(t.Context(), id, 0)
+		_, _ = srv.UpdateClient(t.Context(), id, managedInput())
+		_ = srv.DeleteClient(t.Context(), id)
 	}
 }

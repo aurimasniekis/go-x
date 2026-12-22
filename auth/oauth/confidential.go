@@ -130,21 +130,23 @@ func (s *Server[S]) checkRegisteredSecret(c Client, secret string) bool {
 }
 
 // throttle runs a client secret check under the persistent backoff of the
-// client and the address. An id of "" means there is no such client: the
-// failure counts under a key of the address instead, so that made-up IDs cost
-// the same store steps without adding keys.
+// client and the address. An id of "" means there is no confidential client to
+// check: the failure counts under two keys of the address only, neither of
+// which a confidential client checks. So made-up IDs cost the same store steps
+// without adding a key per ID or locking real clients out.
 func (s *Server[S]) throttle(ctx context.Context, ip, id string, check func() (bool, error)) *Error {
 	addr := ratelimit.IPKey(ip)
 	var own string
+	shared := "oauth-ip:" + addr
 	switch {
 	case id == "":
-		own = "oauth-unknown:" + addr
+		own, shared = "oauth-unknown:"+addr, "oauth-ip-unknown:"+addr
 	case s.cfg.authByAddress:
 		own = "oauth-client-ip:" + addr + " " + id
 	default:
 		own = clientKey(id)
 	}
-	att, err := s.cfg.limits.ClientAuth.Attempt(ctx, own, "oauth-ip:"+addr)
+	att, err := s.cfg.limits.ClientAuth.Attempt(ctx, own, shared)
 	if err != nil && !att.Allowed {
 		if att.RetryAfter > 0 {
 			return rateLimited(att.RetryAfter)

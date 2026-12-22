@@ -218,15 +218,20 @@ func (s *Server[S]) issuedID(id string) bool {
 // stored reports whether id is looked up in the store: one in the server's
 // formats, or one [WithClientIDs] accepts.
 func (s *Server[S]) stored(id string) bool {
-	return s.issuedID(id) || s.cfg.acceptID != nil && s.cfg.acceptID(id)
+	if s.issuedID(id) {
+		return true
+	}
+	return s.cfg.acceptID != nil && id != "" && len(id) <= maxClientIDURLLen && s.cfg.acceptID(id)
 }
 
 // needsSecret reports whether the stored client c, known as id, is
 // confidential. The record decides; an ID in the confidential format requires
 // a secret too, so that an incomplete record never makes a client public.
 func (s *Server[S]) needsSecret(id string, c Client) bool {
-	return c.Confidential() || len(c.SecretDigest) > 0 || s.fmtConfidential.Check(id) == nil
+	return c.Confidential() || hasDigest(c) || s.fmtConfidential.Check(id) == nil
 }
+
+func hasDigest(c Client) bool { return len(c.SecretDigest) > 0 || len(c.OldSecretDigest) > 0 }
 
 // fillLimits installs the default rate limiters for the nil ones.
 func (s *Server[S]) fillLimits() {

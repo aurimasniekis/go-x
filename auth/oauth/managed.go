@@ -45,6 +45,10 @@ func errNoManagedClients(op string) error {
 func redacted(c Client) Client {
 	c.RedirectURIs = slices.Clone(c.RedirectURIs)
 	c.Scopes = slices.Clone(c.Scopes)
+	// Without the digests only the method says that a secret is required.
+	if hasDigest(c) && !c.Confidential() {
+		c.AuthMethod = authSecretBasic
+	}
 	c.SecretDigest, c.OldSecretDigest = nil, nil
 	return c
 }
@@ -145,7 +149,8 @@ func (s *Server[S]) managedClientID(confidential bool) (string, error) {
 	}
 	_, static := s.static[id]
 	metadata := s.cimd != nil && looksLikeURL(id)
-	if id == "" || len(id) > maxClientIDURLLen || !printable(id) || static || metadata || !s.stored(id) {
+	// The server's own formats are reserved: they say how a client is treated.
+	if id == "" || len(id) > maxClientIDURLLen || !printable(id) || static || metadata || s.issuedID(id) || !s.stored(id) {
 		return "", fmt.Errorf("%w: the client ID generator returned an unusable ID", ErrInvalidOption)
 	}
 	return id, nil

@@ -245,19 +245,25 @@ func WithDCR(maxUnused int) Option {
 // example those of clients moved over from another server.
 //
 // accept reports whether a client_id may belong to a stored client, and so
-// is looked up with [Store.Client]; IDs in the server's own formats are always
-// looked up. It gets untrusted input of 1 to 1024 bytes, must be safe for
-// concurrent use and must keep accepting an ID for as long as the client has
-// grants: the token endpoint treats an ID that is not looked up as a public
-// client. Static clients take precedence, and so do metadata documents for
-// URL IDs unless they are off ([WithoutMetadataDocuments]). Whether a stored
-// client is confidential comes from its record, see [Client.Confidential].
+// is looked up with [Store.Client]; IDs in the server's own formats are reserved
+// and never depend on it. It gets untrusted input of 1 to 1024 bytes, must be
+// safe for concurrent use and must keep accepting an ID for as long as the
+// client has grants: the token endpoint treats an ID that is not looked up as a
+// public client. An accepted ID without a record gets no tokens. Whether a
+// stored client is confidential comes from its record, see
+// [Client.Confidential].
+//
+// Static clients take precedence. accept must not admit URL IDs that are meant
+// to be metadata document clients (unless [WithoutMetadataDocuments]): those
+// have no record, so their token requests would be refused, and a confidential
+// record under such an ID is asked for its secret although authorization uses
+// the document.
 //
 // newID, when not nil, makes the IDs of the clients [Server.CreateClient]
 // creates (self-registered clients keep the server's format). It must be safe
 // for concurrent use and never repeat an ID. An ID that is empty, longer than
-// 1024 bytes, not printable, not accepted by accept, that of a static client,
-// or a URL while metadata documents are on makes CreateClient fail with
+// 1024 bytes, not printable, not accepted by accept, in one of the server's
+// formats, that of a static client, or a URL while metadata documents are on makes CreateClient fail with
 // [ErrInvalidOption].
 //
 // [New] fails when newID is given without accept. By default only the
@@ -270,16 +276,23 @@ func WithClientIDs(accept func(id string) bool, newID func() (string, error)) Op
 }
 
 // WithGrantIDs sets the generator of [Grant.ID]. It must be safe for
-// concurrent use and never repeat an ID: a repeated one could replace another
-// grant. An error or an empty ID fails the decision. Default: 22 random
-// base64url characters.
+// concurrent use and never repeat an ID. A decision looks the ID up first and
+// fails if a grant has it, but two decisions running at once with the same ID
+// can both pass that check: one grant then replaces the other, and the first
+// user's code and tokens act as the second user. (A transactor that serializes
+// write transactions, as SQLite does, closes that race.) An error or an empty
+// ID fails the decision. Default: 22 random base64url characters.
 func WithGrantIDs(newID func() (string, error)) Option {
 	return func(c *config) { c.newGrantID = newID }
 }
 
 // WithTokenIDs sets the generator of [TokenRecord.ID], the record's name in
 // the store, not the token itself. It must be safe for concurrent use and
-// never repeat an ID. An error or an empty ID fails the token request.
+// never repeat an ID. A repeat is not detected. Refresh rotation marks tokens
+// used by this ID, so a used refresh token may be accepted again before the
+// reuse is noticed; a store that keeps IDs unique may instead replace the
+// earlier token's record, which then stops working. An error or an empty ID
+// fails the token request.
 // Default: 22 random base64url characters.
 func WithTokenIDs(newID func() (string, error)) Option {
 	return func(c *config) { c.newTokenID = newID }

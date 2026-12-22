@@ -239,7 +239,7 @@ func TestUnknownConfidentialIDWritesNoBackoffPerID(t *testing.T) {
 		t.Fatal("no backoff steps: an unknown ID is cheaper than a wrong secret")
 	}
 	for _, k := range keys {
-		if k != "oauth-unknown:"+testIP && k != "oauth-ip:"+testIP {
+		if k != "oauth-unknown:"+testIP && k != "oauth-ip-unknown:"+testIP {
 			t.Fatalf("backoff key: %q", k)
 		}
 	}

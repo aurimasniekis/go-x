@@ -370,6 +370,16 @@ func (c change[S]) decide(ctx context.Context, handle string, d Decision[S]) (De
 	if err != nil {
 		return none, wrapOp("grant id", err)
 	}
+	// PutGrant replaces a grant with the same ID, which would hand the tokens
+	// of one user's grant to another's. Random IDs need no check.
+	if s.cfg.newGrantID != nil {
+		switch _, err := c.st.Grant(ctx, grantID); {
+		case err == nil:
+			return none, wrapOp("grant id", reasonError("the ID generator returned an ID in use"))
+		case !errors.Is(err, ErrNotFound):
+			return none, wrapOp("get grant", err)
+		}
+	}
 	g := Grant[S]{
 		ID: grantID, ClientID: pr.ClientID, ClientName: pr.ClientName, UserID: d.UserID,
 		Resource: pr.Resource, Scopes: scopes, Scope: d.Payload, NoRefresh: pr.NoRefresh,
