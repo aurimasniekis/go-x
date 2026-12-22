@@ -118,7 +118,9 @@ n, err := a.oauth.RevokeGrants(ctx, oauth.GrantSelector{UserID: userID}, "accoun
 ```
 
 The set fields of a `GrantSelector` are ANDed, and an empty one is refused. A
-grant keeps the first `RevokeReason`; the server sets `user`, `client`,
+grant keeps the first `RevokeReason`, and counts and `EventRevoked` cover only
+the grants a call revoked (with a `GrantStore`; a plain `Store` cannot tell two
+concurrent revocations apart). The server sets `user`, `client`,
 `code_reuse` and `refresh_reuse` (the `Revoked...` constants).
 
 `LastUsedAt` is recorded on code exchange and refresh, so it is about as fresh

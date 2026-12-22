@@ -230,8 +230,9 @@ func (s *Server[S]) FindGrants(ctx context.Context, f GrantFilter) ([]Grant[S], 
 }
 
 // RevokeGrants revokes every grant sel selects, with its tokens, records
-// reason on each and returns how many this call revoked. Each gets one
-// [EventRevoked] with the reason. For all grants of a user:
+// reason on each and returns how many this call revoked. Each of those gets
+// one [EventRevoked] with the reason; grants that were already revoked keep
+// their reason and are neither counted nor reported. For all grants of a user:
 //
 //	n, err := srv.RevokeGrants(ctx, oauth.GrantSelector{UserID: id}, "account_closed")
 //
@@ -292,13 +293,16 @@ func (c change[S]) revokeGrants(ctx context.Context, sel GrantSelector, reason s
 }
 
 // revokeOne revokes one grant, recording reason when the store keeps it. A
-// grant that is gone is reported as the store reports it.
-func (c change[S]) revokeOne(ctx context.Context, id, reason string) error {
+// grant that is gone is reported as the store reports it. With a [GrantStore]
+// the result is false when this call revoked nothing; a plain [Store] cannot
+// tell, so it is true and the caller checks the grant it read.
+func (c change[S]) revokeOne(ctx context.Context, id, reason string) (bool, error) {
 	if c.grants == nil || id == "" {
-		return c.st.RevokeGrant(ctx, id, c.s.now())
+		err := c.st.RevokeGrant(ctx, id, c.s.now())
+		return err == nil, err
 	}
-	_, err := c.grants.RevokeGrants(ctx, GrantSelector{GrantID: id}, reason, c.s.now())
-	return err
+	refs, err := c.grants.RevokeGrants(ctx, GrantSelector{GrantID: id}, reason, c.s.now())
+	return len(refs) > 0, err
 }
 
 // touch records the use of a grant at code exchange and refresh. As in

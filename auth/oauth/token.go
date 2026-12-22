@@ -501,7 +501,7 @@ func (c change[S]) endReused(ctx context.Context, e Event) *Error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
-	if err := c.revokeOne(ctx, e.GrantID, reuseReason(e)); err != nil && !errors.Is(err, ErrNotFound) {
+	if _, err := c.revokeOne(ctx, e.GrantID, reuseReason(e)); err != nil && !errors.Is(err, ErrNotFound) {
 		return internalError("revoke grant", err)
 	}
 	if err := c.changed(ctx, e); err != nil {
@@ -517,7 +517,7 @@ func (s *Server[S]) revokeReused(ctx context.Context, e Event, cause error) erro
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
 	err := s.atomically(ctx, "oauth.revoke_reused", func(c change[S]) error {
-		err := c.revokeOne(ctx, e.GrantID, reuseReason(e))
+		_, err := c.revokeOne(ctx, e.GrantID, reuseReason(e))
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
@@ -656,8 +656,9 @@ type RevokeRequest struct {
 
 // RevokeResult is the outcome of [Server.RevokeTx].
 type RevokeResult struct {
-	// Revoked is false for an unknown or foreign token. Answer 200 either
-	// way (RFC 7009).
+	// Revoked is true when this request revoked the grant: it is false for
+	// an unknown or foreign token and for an already revoked grant. Answer
+	// 200 either way (RFC 7009).
 	Revoked bool
 	// ClientID is the client of the request. UserID and GrantID are set
 	// when Revoked is true.
@@ -767,8 +768,12 @@ func (c change[S]) revoke(ctx context.Context, r *RevokeRequest) (RevokeResult, 
 	if !ok {
 		return res, nil
 	}
-	if err := c.revokeOne(ctx, g.ID, RevokedByClient); err != nil && !errors.Is(err, ErrNotFound) {
+	revoked, err := c.revokeOne(ctx, g.ID, RevokedByClient)
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		return RevokeResult{}, internalError("revoke grant", err)
+	}
+	if !revoked || !g.RevokedAt.IsZero() {
+		return res, nil
 	}
 	if err := c.changed(ctx, Event{Type: EventRevoked, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip, Reason: RevokedByClient}); err != nil {
 		return RevokeResult{}, internalError("revoke", err)

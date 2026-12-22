@@ -340,7 +340,9 @@ func (s *Server[S]) Grants(ctx context.Context, userID string) ([]Grant[S], erro
 
 // RevokeGrant revokes a grant of the user, and with it all its tokens. It
 // returns an error wrapping [ErrNotFound] when the grant does not exist or
-// belongs to another user. With [WithTransactor] it runs in one transaction.
+// belongs to another user. A grant that is already revoked is not an error
+// and records no [EventRevoked]. With [WithTransactor] it runs in one
+// transaction.
 func (s *Server[S]) RevokeGrant(ctx context.Context, userID, grantID string) error {
 	return s.atomically(ctx, "oauth.revoke_grant", func(c change[S]) error {
 		return c.revokeGrant(ctx, userID, grantID)
@@ -368,8 +370,12 @@ func (c change[S]) revokeGrant(ctx context.Context, userID, grantID string) erro
 	if userID == "" || g.UserID != userID {
 		return fmt.Errorf("oauth: revoke grant: %w", ErrNotFound)
 	}
-	if err := c.revokeOne(ctx, grantID, RevokedByUser); err != nil {
+	revoked, err := c.revokeOne(ctx, grantID, RevokedByUser)
+	if err != nil {
 		return fmt.Errorf("oauth: revoke grant: %w", err)
+	}
+	if !revoked || !g.RevokedAt.IsZero() {
+		return nil
 	}
 	if err := c.changed(ctx, Event{Type: EventRevoked, ClientID: g.ClientID, UserID: userID, GrantID: g.ID, Reason: RevokedByUser}); err != nil {
 		return fmt.Errorf("oauth: revoke grant: %w", err)
