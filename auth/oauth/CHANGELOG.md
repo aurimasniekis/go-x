@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.5.0...auth/oauth/v0.6.0) (2026-12-22)
+
+
+### Features
+
+* **auth/oauth:** managed clients ([#493](https://github.com/aurimasniekis/go-x/issues/493)) ([c58b08d](https://github.com/aurimasniekis/go-x/commit/c58b08dfca61cc850ed0a1fcac9cf952a7a90ba1))
+
 ## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.4.0...auth/oauth/v0.5.0) (2026-12-22)
 
 
