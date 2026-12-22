@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-x/auth/session"
+	"github.com/aurimasniekis/go-x/auth/session/sessiontest"
 )
 
 func TestPurgeRetention(t *testing.T) {
@@ -54,6 +55,13 @@ func TestPurgeRetention(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The memory store keeps the contract of every optional interface; run
+// the suite here too so that its coverage counts for this package.
+func TestMemoryStoreContract(t *testing.T) {
+	t.Parallel()
+	sessiontest.Run(t, func(*testing.T) session.Store { return session.NewMemoryStore() })
 }
 
 func TestRetentionOption(t *testing.T) {
