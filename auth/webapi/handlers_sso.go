@@ -349,7 +349,7 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 	// asks for: the local TOTP applies to password sign-ins only, unless
 	// WithSSOSecondFactor asks for it here too.
 	limited := a.set.ssoMFA && u.TOTPEnabled
-	if _, err := a.startSession(w, r, u, "oidc", p.ID, limited); err != nil {
+	if _, err := a.startSession(w, r, u, "oidc", p.ID, limited, map[string]string{sessionIssuerKey: res.Claims.Issuer}); err != nil {
 		return err
 	}
 	a.audit(r, &u, "login", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer, "second_factor_pending": limited})

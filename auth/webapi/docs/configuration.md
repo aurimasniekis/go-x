@@ -91,8 +91,15 @@ counting and deleting, or by running the transaction as `SERIALIZABLE` with a
 retry; a single conditional `DELETE` under `READ COMMITTED` is not enough
 (shown on PostgreSQL). `webapitest.RunIdentities` covers the race. After a
 successful unlink the API ends the user's other sessions that signed in
-through the same issuer (a session records the provider, not the subject; the
-current session stays). Identity IDs in responses and audit
+through the same issuer (a session records the issuer, not the subject; the
+current session stays). An SSO sign-in records the issuer in the session's
+`Data` under `webapi.oidc_issuer`, so renaming or removing a provider changes
+nothing. Sessions from versions that did not record it hold a provider ID or
+an issuer URL: unlinking also ends those whose provider ID is not configured
+any more, whichever identity they came from, because the issuer behind it
+cannot be known. One case cannot be detected: such a session whose provider ID
+now points at another issuer is judged by the new one, so give a different
+issuer a new ID. A session store must keep `Data`. Identity IDs in responses and audit
 targets are an HMAC under `Config.RecoveryKey`, so they do not reveal the
 subject.
 

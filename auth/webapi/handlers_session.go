@@ -182,13 +182,13 @@ func (a *API) me(w http.ResponseWriter, r *http.Request) error {
 
 // startSession signs the user in with a new session and cookie. A session the
 // browser still presents is revoked first, so a planted cookie cannot
-// survive the sign-in.
-func (a *API) startSession(w http.ResponseWriter, r *http.Request, u User, method, provider string, limited bool) (*identity, error) {
+// survive the sign-in. data is stored with the session.
+func (a *API) startSession(w http.ResponseWriter, r *http.Request, u User, method, provider string, limited bool, data map[string]string) (*identity, error) {
 	if old, ok := a.cookie.Value(r); ok {
 		_ = a.cfg.Sessions.Revoke(r.Context(), old, session.ReasonRotated)
 	}
 	tok, s, err := a.cfg.Sessions.Create(r.Context(), session.CreateInput{
-		UserID: u.ID, Method: method, Provider: provider, Limited: limited,
+		UserID: u.ID, Method: method, Provider: provider, Limited: limited, Data: data,
 		IP: a.ip(r).String(), UserAgent: r.UserAgent(),
 	})
 	if err != nil {
@@ -286,7 +286,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) error {
 	_ = at.Succeed(context.WithoutCancel(r.Context()), acct) // forgive the account's failures; the network's stay
 	// With TOTP on, the session starts limited: it proves the password and
 	// opens nothing but the second-factor step.
-	id, err := a.startSession(w, r, u, "password", "", u.TOTPEnabled)
+	id, err := a.startSession(w, r, u, "password", "", u.TOTPEnabled, nil)
 	if err != nil {
 		return err
 	}
