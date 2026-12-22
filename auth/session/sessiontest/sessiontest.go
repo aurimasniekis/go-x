@@ -17,8 +17,10 @@ import (
 
 // Run checks the store returned by newStore against the [session.Store]
 // contract, in subtests. When the store also implements
-// [session.TxStore] or [session.ScopeStore], their contracts are checked
-// too (see below); otherwise those subtests are skipped.
+// [session.TxStore], [session.ScopeStore], [session.ReauthStore],
+// [session.ReauthTxStore], [session.IDStore] or
+// [session.RetentionStore], their contracts are checked too (see below);
+// otherwise those subtests are skipped.
 //
 // The transactional checks need no database: they pass a Querier whose
 // every statement fails. A store that writes through it must therefore
@@ -50,6 +52,10 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 		{"TxRevoke", txRevoke},
 		{"TxRevokeIDUser", txRevokeIDUser},
 		{"Scope", scope},
+		{"Reauthenticate", reauthenticate},
+		{"TxReauthenticate", txReauthenticate},
+		{"ByID", byID},
+		{"PurgeRetained", purgeRetained},
 	}
 	for _, c := range checks {
 		t.Run(c.name, func(t *testing.T) {

@@ -34,8 +34,9 @@ type Session struct {
 	// keep it and may index it. Empty means none.
 	Scope string
 	// AuthAt is when the user last proved a primary credential in this
-	// session: at creation, or at a rotation with
-	// [RotateInput.Reauthenticated].
+	// session: at creation, at a rotation with
+	// [RotateInput.Reauthenticated] or at a
+	// [Manager.Reauthenticate].
 	AuthAt time.Time
 	// MFAAt is when the user last passed a second factor in this session,
 	// or zero if never.

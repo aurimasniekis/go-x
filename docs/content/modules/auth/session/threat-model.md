@@ -28,6 +28,8 @@ summary: "What the session module defends against, what it leaves to the applica
 | Open redirect after sign-in | `SafeRedirect`: same-site paths only, strict and test-vector pinned | Pass every user-supplied target through it |
 | Stolen session used for long | Idle timeout 30 min, absolute lifetime 12 h, revocation, list of sessions per user | Show sessions to users; end them on password change |
 | Sensitive action from an unattended session | `RequireRecent` with a 5-minute window, separately for a second factor | Decide which actions need it |
+| Token kept valid by confirming the password | `Reauthenticate` keeps the token but never extends the absolute lifetime or finishes a limited session | Rotate on every privilege change |
+| Session ID used as a credential | IDs are not secret; only `ValidateID` accepts one, and it signs nobody in | Pass only IDs the server stored itself |
 | Second factor skipped | Limited sessions never pass `RequireRecent` | Keep limited sessions to the second-factor pages |
 | Learning why a session failed | One unwrapped `ErrUnauthorized` for every refusal; reasons only in the audit hook | Return one response for all of them |
 | Database outage signing everyone out | Store errors are not refusals; the middleware answers 500 and keeps the cookie | Monitor store errors |

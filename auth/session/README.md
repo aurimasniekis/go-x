@@ -10,10 +10,14 @@ Server-side browser sessions: tokens, idle and absolute expiry, rotation, revoca
 - **Lifetimes**: idle timeout 30 minutes, absolute lifetime 12 hours, last
   use written at most once a minute. All configurable.
 - **Rotation** on every privilege change, revocation of one session, all
-  sessions of a user, or all but the current one, and a purge.
+  sessions of a user, or all but the current one, and a purge that can keep
+  ended sessions for a while (`WithRetention`).
 - **Step-up**: "limited" sessions while a second factor is pending, and
   `RequireRecent` for actions that need a fresh password or second factor
-  (5-minute window).
+  (5-minute window). A confirmation is recorded in place
+  (`Reauthenticate`): the token and CSRF token of other tabs keep working.
+- **Lookup by ID** (`ValidateID`) for upload links or OAuth connections that
+  store the session ID, with the same rules as a token.
 - **CSRF**: tokens derived with HMAC from a per-session secret, sent in
   `X-CSRF-Token`, plus an Origin / Sec-Fetch-Site check on every unsafe
   request.

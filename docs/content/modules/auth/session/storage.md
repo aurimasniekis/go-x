@@ -66,6 +66,7 @@ session.
   expired ones.
 - **Purge** deletes rows that are revoked, have
   `expires_at <= expiredBefore`, or have `last_seen_at <= idleBefore`.
+  It ignores retention: that is `PurgeRetained` below.
 
 Return times as stored; rounding to microseconds is fine. Store the zero
 `time.Time` of `MFAAt` and `RevokedAt` as `NULL` and turn `NULL` back into
@@ -103,6 +104,23 @@ checks each one the store implements.
 
 - `session.TxStore`: the same writes inside the caller's SQL transaction,
   see [sessions in your transaction](transactions.md).
+- `session.ReauthStore`: `Reauthenticate`, for
+  `Manager.Reauthenticate`. One conditional update that only moves the
+  times forward, where a `NULL` argument stands for the zero time:
+  `UPDATE sessions SET auth_at = greatest(auth_at, $2), mfa_at =
+  greatest(mfa_at, $3) WHERE digest = $1 AND revoked_at IS NULL`
+  (PostgreSQL's `greatest` skips `NULL`; SQLite's `max` does not, so keep
+  zero times as `0` there). When no row changed, return `ErrRevoked` if the
+  session exists and `ErrNotFound` if it does not.
+- `session.ReauthTxStore`: the same as `ReauthenticateTx`, in the caller's
+  transaction.
+- `session.IDStore`: `ByID`, for `Manager.ValidateID`. Return the row with
+  that `id`, revoked or not, or `ErrNotFound`.
+- `session.RetentionStore`: `PurgeRetained`, required by `WithRetention`.
+  Delete rows with `revoked_at <= revokedBefore`, `expires_at <=
+  expiredBefore` or `last_seen_at <= idleBefore`. A row that was never
+  revoked (`NULL`, or your stored zero time) must not match the first
+  condition.
 - `session.ScopeStore`: `RevokeScope`. Add a `scope text NOT NULL DEFAULT ''`
   column (indexed) holding `Session.Scope`, and revoke with
   `UPDATE sessions SET revoked_at = $2, revoke_reason = $3 WHERE scope = $1

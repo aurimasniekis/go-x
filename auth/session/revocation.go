@@ -163,7 +163,8 @@ func inertWatch() *StreamWatch {
 }
 
 // Watch registers a stream that depends on s, which must come from
-// [Manager.Authenticate], [Manager.Validate] or [Manager.Rotate]. The
+// [Manager.Authenticate], [Manager.Validate], [Manager.ValidateID],
+// [Manager.Reauthenticate] or [Manager.Rotate]. The
 // watch fires when s, its user's sessions or its scope are revoked
 // through this manager, or when anything was notified since s was
 // authenticated. Without [WithRevocations] it returns a watch that

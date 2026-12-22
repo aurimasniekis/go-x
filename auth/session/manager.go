@@ -46,6 +46,7 @@ type Manager struct {
 	csrfDomain string
 	revs       *Revocations
 	verify     func(context.Context, Session) error
+	retention  time.Duration
 }
 
 // NewManager returns a manager for the sessions in st. Without options
@@ -55,8 +56,9 @@ type Manager struct {
 //
 // It returns an error wrapping [ErrInvalidOption] when st is nil, a
 // lifetime is not positive, the idle timeout is longer than the
-// absolute lifetime, or the touch interval is not shorter than the idle
-// timeout.
+// absolute lifetime, the touch interval is not shorter than the idle
+// timeout, or the retention is negative or positive with a store that
+// does not implement [RetentionStore].
 func NewManager(st Store, opts ...Option) (*Manager, error) {
 	c := config{
 		idle:       DefaultIdle,
@@ -78,11 +80,17 @@ func NewManager(st Store, opts ...Option) (*Manager, error) {
 		return nil, fmt.Errorf("%w: idle timeout %v longer than absolute lifetime %v", ErrInvalidOption, c.idle, c.absolute)
 	case c.touchEvery >= c.idle:
 		return nil, fmt.Errorf("%w: touch interval %v not shorter than idle timeout %v", ErrInvalidOption, c.touchEvery, c.idle)
+	case c.retention < 0:
+		return nil, fmt.Errorf("%w: negative retention %v", ErrInvalidOption, c.retention)
+	}
+	if _, ok := st.(RetentionStore); !ok && c.retention > 0 {
+		return nil, fmt.Errorf("%w: retention needs a store that implements RetentionStore", ErrInvalidOption)
 	}
 	m := &Manager{
 		st: st, hasher: c.hasher, now: c.now, rand: c.rand, ids: c.ids, audit: c.audit, revs: c.revs, verify: c.verify,
 		idle: c.idle, absolute: c.absolute, reauth: c.reauth, touchEvery: c.touchEvery,
 		csrfDomain: c.namespace + "/csrf/v1",
+		retention:  c.retention,
 	}
 	if m.hasher == nil {
 		m.hasher = NewSHA256(c.namespace + "/session/v1")
@@ -275,24 +283,33 @@ func (m *Manager) check(ctx context.Context, token string, byDigest func(context
 		if err != nil {
 			return Session{}, nil, fmt.Errorf("session: lookup: %w", err)
 		}
-		if r := m.refusal(&s); r != "" {
-			m.reject(ctx, r, &s)
-			return Session{}, nil, ErrUnauthorized
-		}
-		if m.verify != nil {
-			if err := m.verify(ctx, s.Clone()); err != nil {
-				if errors.Is(err, ErrUnauthorized) {
-					m.reject(ctx, ReasonCheck, &s)
-					return Session{}, nil, ErrUnauthorized
-				}
-				return Session{}, nil, fmt.Errorf("session: check: %w", err)
-			}
+		if err := m.accept(ctx, &s); err != nil {
+			return Session{}, nil, err
 		}
 		s.csrf, s.gen = secret, gen
 		return s, d, nil
 	}
 	m.reject(ctx, ReasonUnknown, nil)
 	return Session{}, nil, ErrUnauthorized
+}
+
+// accept applies the built-in rules and the function of [WithCheck] to
+// s. It returns [ErrUnauthorized] for a refused session.
+func (m *Manager) accept(ctx context.Context, s *Session) error {
+	if r := m.refusal(s); r != "" {
+		m.reject(ctx, r, s)
+		return ErrUnauthorized
+	}
+	if m.verify != nil {
+		if err := m.verify(ctx, s.Clone()); err != nil {
+			if errors.Is(err, ErrUnauthorized) {
+				m.reject(ctx, ReasonCheck, s)
+				return ErrUnauthorized
+			}
+			return fmt.Errorf("session: check: %w", err)
+		}
+	}
+	return nil
 }
 
 // refusal returns why s must be refused now, or "".
@@ -330,10 +347,12 @@ func (m *Manager) Deadline(s Session) time.Time {
 
 // Rotate replaces the session of token with a new one and revokes the
 // old one with [ReasonRotated]. Rotate whenever the session's privilege
-// changes (a second factor passed, a reauthentication, a role change),
+// changes (a limited session's second factor passed, a role change),
 // so that a token an attacker planted or saw before the change is
 // worthless after it. The new session has a new token, ID and CSRF
-// secret; send the new token in a new cookie.
+// secret; send the new token in a new cookie. To only confirm the
+// password or second factor of a session that stays what it was, see
+// [Manager.Reauthenticate].
 //
 // The new session keeps the old one's values except where in changes
 // them, and keeps its absolute lifetime unless in.Reauthenticated.
@@ -557,11 +576,22 @@ func (m *Manager) List(ctx context.Context, userID string) ([]Session, error) {
 }
 
 // Purge deletes sessions that can no longer be used: revoked, idle or
-// past their absolute lifetime. Run it periodically. It returns how
-// many it deleted, and store errors wrapped.
+// past their absolute lifetime. With [WithRetention] it deletes them
+// only once they have been so for the retention period. Run it
+// periodically. It returns how many it deleted, and store errors
+// wrapped.
 func (m *Manager) Purge(ctx context.Context) (int64, error) {
 	now := m.clock()
-	n, err := m.st.Purge(ctx, now, now.Add(-m.idle))
+	var (
+		n   int64
+		err error
+	)
+	if rs, ok := m.st.(RetentionStore); ok && m.retention > 0 {
+		kept := now.Add(-m.retention)
+		n, err = rs.PurgeRetained(ctx, kept, kept, kept.Add(-m.idle))
+	} else {
+		n, err = m.st.Purge(ctx, now, now.Add(-m.idle))
+	}
 	if err != nil {
 		return 0, fmt.Errorf("session: purge: %w", err)
 	}
@@ -577,8 +607,9 @@ func (m *Manager) Purge(ctx context.Context) (int64, error) {
 // [ErrMFARequired], otherwise as [ErrReauthRequired].
 //
 // On failure, ask the user to authenticate again and call
-// [Manager.Rotate] with [RotateInput.Reauthenticated] or
-// [RotateInput.MFA].
+// [Manager.Reauthenticate], which keeps the token, or [Manager.Rotate]
+// when the session's privilege changes too, as for a limited session
+// whose second factor was just passed.
 func (m *Manager) RequireRecent(s Session, needMFA bool) error {
 	now := m.clock()
 	recent := func(t time.Time) bool { return !t.IsZero() && !t.After(now) && now.Sub(t) <= m.reauth }

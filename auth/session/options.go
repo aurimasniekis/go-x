@@ -38,6 +38,7 @@ type config struct {
 	audit      func(context.Context, Event)
 	revs       *Revocations
 	verify     func(context.Context, Session) error
+	retention  time.Duration
 }
 
 // WithIdle sets how long a session may go unused before it is refused.
@@ -127,13 +128,14 @@ func WithIDFunc(ids func() string) Option {
 func WithRevocations(r *Revocations) Option { return func(c *config) { c.revs = r } }
 
 // WithCheck sets an extra validity check that [Manager.Authenticate],
-// [Manager.Validate] and [Manager.Rotate] (and so both middlewares)
+// [Manager.Validate], [Manager.ValidateID], [Manager.Rotate] and
+// [Manager.Reauthenticate] (and so both middlewares)
 // run after the built-in ones and before the use is recorded. Use it
 // for rules the store cannot express, such as "the signing key
 // generation kept in [Session.Data] is still the current one" or "the
 // link in [Session.Scope] is still active". The function gets a copy of
 // the session. Returning [ErrUnauthorized] (or an error wrapping it)
-// refuses the token with [ReasonCheck]; any other error is returned
+// refuses the session with [ReasonCheck]; any other error is returned
 // wrapped, as "could not check". It runs on every request: keep it
 // fast, and make it safe for concurrent use. A nil function keeps no
 // check, the default.
@@ -142,7 +144,7 @@ func WithCheck(check func(ctx context.Context, s Session) error) Option {
 }
 
 // WithAudit sets a hook called synchronously after a session is
-// created, rotated, revoked or refused, after a failed touch and after
+// created, rotated, reauthenticated, revoked or refused, after a failed touch and after
 // a purge. It never receives tokens, digests or CSRF secrets. Keep it
 // fast; it runs on the request path. Default: none.
 func WithAudit(hook func(ctx context.Context, e Event)) Option {
@@ -175,6 +177,9 @@ const (
 	// EventRevokedScope: the sessions of a scope were revoked;
 	// [Event.Scope] is the scope and [Event.Count] says how many.
 	EventRevokedScope
+	// EventReauthenticated: a confirmation was recorded on a session
+	// ([Manager.Reauthenticate]).
+	EventReauthenticated
 )
 
 // String returns the event type in lowercase, such as "rejected".
@@ -196,6 +201,8 @@ func (t EventType) String() string {
 		return "purged"
 	case EventRevokedScope:
 		return "revoked_scope"
+	case EventReauthenticated:
+		return "reauthenticated"
 	default:
 		return "unknown"
 	}

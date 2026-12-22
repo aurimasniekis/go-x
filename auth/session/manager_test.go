@@ -670,7 +670,7 @@ func TestEventTypeString(t *testing.T) {
 	want := map[session.EventType]string{
 		session.EventCreated: "created", session.EventRejected: "rejected", session.EventRotated: "rotated",
 		session.EventRevoked: "revoked", session.EventRevokedUser: "revoked_user",
-		session.EventTouchFailed: "touch_failed", session.EventPurged: "purged", 0: "unknown",
+		session.EventTouchFailed: "touch_failed", session.EventPurged: "purged", session.EventReauthenticated: "reauthenticated", 0: "unknown",
 	}
 	for typ, s := range want {
 		if typ.String() != s {

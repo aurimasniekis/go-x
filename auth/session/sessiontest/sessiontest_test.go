@@ -62,6 +62,13 @@ func TestQueryingStore(t *testing.T) {
 	sessiontest.Run(t, func(*testing.T) session.Store { return queryingStore{session.NewMemoryStore()} })
 }
 
+func (s queryingStore) ReauthenticateTx(ctx context.Context, q session.Querier, d []byte, authAt, mfaAt time.Time) error {
+	if _, err := q.ExecContext(ctx, "UPDATE"); err != nil {
+		return err
+	}
+	return s.MemoryStore.ReauthenticateTx(ctx, q, d, authAt, mfaAt)
+}
+
 // plainStore hides every optional interface of the memory store.
 type plainStore struct{ session.Store }
 

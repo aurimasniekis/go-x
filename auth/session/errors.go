@@ -7,7 +7,8 @@ import "errors"
 var (
 	// ErrUnauthorized is the only error [Manager.Authenticate],
 	// [Manager.Validate] and [Manager.Rotate] return for a token that must
-	// be refused: malformed, unknown, revoked, idle too long or past its
+	// be refused (and [Manager.Reauthenticate] and [Manager.ValidateID] for
+	// a session that must be): malformed, unknown, revoked, idle too long or past its
 	// absolute lifetime. It is returned unwrapped and is the same value for
 	// every cause, so a caller cannot leak which check failed. The cause
 	// goes to the audit hook (see [WithAudit]).
@@ -40,8 +41,9 @@ var (
 	// ErrDuplicate means [Store.Create] was given a session whose ID or
 	// digest is already stored.
 	ErrDuplicate = errors.New("session: duplicate session")
-	// ErrInvalidInput means [Manager.Create] was given input it cannot
-	// store, such as an empty user ID.
+	// ErrInvalidInput means a method was given input it cannot act on,
+	// such as [Manager.Create] with an empty user ID or
+	// [Manager.Reauthenticate] with nothing to record.
 	ErrInvalidInput = errors.New("session: invalid input")
 	// ErrInvalidKey means an [HMACKey] is too short, has version 0 or
 	// repeats a version.
@@ -51,8 +53,19 @@ var (
 	// but the configured [Store] does not implement [ScopeStore]: it
 	// would drop the scope, and rules keyed on it would see none.
 	ErrScopeUnsupported = errors.New("session: store does not support scopes")
-	// ErrInvalidOption means [NewManager] was given a nil store or
+	// ErrInvalidOption means [NewManager] was given a nil store,
 	// inconsistent lifetimes, such as an idle timeout longer than the
-	// absolute lifetime.
+	// absolute lifetime, or a retention its store cannot honor.
 	ErrInvalidOption = errors.New("session: invalid option")
+	// ErrRotateRequired means [Manager.Reauthenticate] was asked to
+	// record the second factor of a limited session, which is a change of
+	// privilege: call [Manager.Rotate] with [RotateInput.MFA] instead.
+	ErrRotateRequired = errors.New("session: rotation required")
+	// ErrReauthUnsupported means [Manager.Reauthenticate] was called but
+	// the configured [Store] does not implement [ReauthStore] (or, for
+	// [Manager.ReauthenticateTx], [ReauthTxStore]).
+	ErrReauthUnsupported = errors.New("session: store does not support reauthentication")
+	// ErrIDUnsupported means [Manager.ValidateID] was called but the
+	// configured [Store] does not implement [IDStore].
+	ErrIDUnsupported = errors.New("session: store does not support lookup by ID")
 )

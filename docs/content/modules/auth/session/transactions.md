@@ -15,6 +15,7 @@ manager's `Tx` methods write through a `session.Querier` you pass in.
 A store opts in by implementing `session.TxStore` next to `session.Store`.
 Each method mirrors the plain one and takes the `Querier` right after `ctx`:
 `CreateTx`, `ByDigestTx`, `RevokeTx`, `RevokeIDTx` and `RevokeUserTx`.
+`ReauthenticateTx` on the manager also needs `session.ReauthTxStore`.
 `*sql.DB`, `*sql.Tx`, `*sql.Conn` and the sqlitedb transaction satisfy
 `Querier`. The store never begins, commits or rolls back, and never keeps
 the `Querier`. `MemoryStore` implements `TxStore` and ignores it.
@@ -61,6 +62,9 @@ for _, f := range done {
     f()
 }
 ```
+
+`ReauthenticateTx` takes a `TxQuerier` too: its audit event runs after the
+commit, and the session it returns is only true once you committed.
 
 `CreateTx` takes a plain `Querier` and emits its audit event when the write
 is done, before the commit.
