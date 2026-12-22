@@ -10,7 +10,7 @@
 // and IPv6 unique local), link-local (including cloud metadata at
 // 169.254.169.254), shared (CGNAT), unspecified, multicast, reserved,
 // documentation and benchmarking addresses, also when they arrive
-// disguised as IPv4-mapped, NAT64 or 6to4 IPv6 addresses. Its fields relax
+// disguised as IPv4-mapped, NAT64, 6to4 or Teredo IPv6 addresses. Its fields relax
 // one rule each: [Policy.AllowPrivate] for development and tests,
 // [Policy.PrivatePrefixes] for only some internal ranges (never link-local
 // or cloud metadata), [Policy.AllowPrefixes] for an explicit exception per
