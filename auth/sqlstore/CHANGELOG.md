@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.9.0...auth/sqlstore/v0.9.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **auth/sqlstore:** try last-use writes once ([#505](https://github.com/aurimasniekis/go-x/issues/505)) ([52e55ac](https://github.com/aurimasniekis/go-x/commit/52e55ac1ce51fb344efa9db5bb0ae0028bcbd770))
+
 ## [0.9.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.8.0...auth/sqlstore/v0.9.0) (2026-12-22)
 
 
