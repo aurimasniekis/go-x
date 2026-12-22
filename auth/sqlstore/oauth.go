@@ -399,7 +399,10 @@ func queryAll[T any](ctx context.Context, q querier, scan func(rowScanner) (T, e
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read rows: %w", err)
+	}
+	return out, nil
 }
 
 const requestColumns = `client_id, client_name, client_uri, client_source, no_refresh, redirect_uri, state,
@@ -817,7 +820,7 @@ func (st *OAuthStore[S]) revokeGrants(ctx context.Context, q querier, sel oauth.
 	w.add(`revoked_at = 0`)
 	scan := func(row rowScanner) (r oauth.GrantRef, err error) {
 		err = row.Scan(&r.ID, &r.UserID, &r.ClientID)
-		return r, err //nolint:wrapcheck // wrapped by the caller
+		return r, err
 	}
 	return queryAll(ctx, q, scan, `UPDATE `+st.t.OAuthGrants+` SET revoked_at = ?, revoke_reason = ?`+w.where()+
 		` RETURNING id, user_id, client_id`, append([]any{millis(at), reason}, w.args...)...)
