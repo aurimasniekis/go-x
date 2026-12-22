@@ -45,6 +45,32 @@ func WithLegacyFormat(f LegacyFormat) Option {
 	}
 }
 
+// previousFormat is a Format the manager still accepts.
+type previousFormat struct {
+	format Format
+	hasher Hasher
+}
+
+// WithPreviousFormat makes [Manager.Authenticate] also accept tokens of f,
+// a [Format] the application issued before the manager's one, for example
+// after moving from [NewFormat] to [NewPublicIDFormat]. New tokens are
+// always of the manager's Format. h is the hasher those tokens were digested
+// with; nil means the default for f, [NewSHA256] with f's prefix. Give the
+// option once for each old format. None is accepted by default.
+// [NewManager] fails with [ErrInvalidOption] for the zero Format.
+//
+// Records of old tokens have no [Record.PublicID]. For tokens that this
+// module did not issue, use [WithLegacyFormat].
+func WithPreviousFormat(f Format, h Hasher) Option {
+	return func(c *config) {
+		p := previousFormat{format: f, hasher: h}
+		if p.hasher == nil {
+			p.hasher = NewSHA256(f.prefix)
+		}
+		c.previous = append(c.previous, p)
+	}
+}
+
 // digests returns the digests to look raw up under, in order. known is
 // false when raw is a token of no accepted format.
 func (m *Manager[S]) digests(raw string) (out [][]byte, known bool, err error) {
@@ -55,6 +81,17 @@ func (m *Manager[S]) digests(raw string) (out [][]byte, known bool, err error) {
 			return nil, known, err
 		}
 		out = slices.Clip(d) // never append into the hasher's array
+	}
+	for _, p := range m.previous {
+		if p.format.Check(raw) != nil {
+			continue
+		}
+		d, err := p.hasher.Digests(raw)
+		if err != nil {
+			return nil, true, err
+		}
+		known = true
+		out = append(out, d...)
 	}
 	for _, f := range m.legacy {
 		if f.Check(raw) != nil {

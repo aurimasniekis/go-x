@@ -110,6 +110,28 @@ with `reflect.DeepEqual`, so make the sample function return values your
 store reproduces exactly (for example no nil-versus-empty slice
 differences).
 
+## Public identifiers (optional)
+
+A manager whose format comes from `NewPublicIDFormat` needs
+`token.PublicIDStore`: `ByPublicID(ctx, publicID)`, returning the record,
+revoked or not, or `ErrNotFound`. Implementing it also means:
+
+- `Insert` and `InsertTx` save `Record.PublicID`, and every method that
+  returns records returns it;
+- `Insert` returns `ErrDuplicate` when a non-empty identifier is taken;
+- any number of records may have an empty one.
+
+With the schema above, add a nullable column and store NULL for an empty
+identifier:
+
+```sql
+ALTER TABLE api_tokens ADD COLUMN public_id TEXT;
+CREATE UNIQUE INDEX api_tokens_public_id ON api_tokens (public_id);
+```
+
+`tokentest.Run` checks this for stores that implement the interface and
+skips it for the others.
+
 ## Updates (optional)
 
 `Manager.Rename` and `Manager.SetExpiry` need `token.Updater`:

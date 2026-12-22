@@ -31,6 +31,10 @@ type Record[S any] struct {
 	// is empty for ordinary tokens. A record with a purpose and no digest
 	// is a secretless token (see [Manager.IssuePurpose]).
 	Purpose string
+	// PublicID is the public identifier inside the token, for a manager
+	// whose format comes from [NewPublicIDFormat]. It is not a secret.
+	// Empty for other formats and for secretless tokens.
+	PublicID string
 	// Hint is the last characters of the raw token (see [Hint]). Empty
 	// for secretless tokens.
 	Hint string
@@ -113,7 +117,8 @@ func matches(f Filter, owner, parent, purpose string, revoked bool) bool {
 // example NULL).
 type Store[S any] interface {
 	// Insert stores r with its lookup digest. It returns an error wrapping
-	// [ErrDuplicate] when r.ID or a non-empty digest is already stored.
+	// [ErrDuplicate] when r.ID or a non-empty digest is already stored
+	// (see [PublicIDStore] for public identifiers).
 	// An empty digest stores a secretless record: nothing is indexed, so
 	// [Store.ByDigest] never returns it and any number may be stored.
 	Insert(ctx context.Context, r Record[S], digest []byte) error
@@ -140,6 +145,24 @@ type Store[S any] interface {
 	// List returns the records f selects, ordered by CreatedAt and then
 	// ID, oldest first.
 	List(ctx context.Context, f Filter) ([]Record[S], error)
+}
+
+// PublicIDStore is a [Store] that keeps [Record.PublicID] and can look a
+// record up by it. It is optional, and required by a [Manager] whose format
+// comes from [NewPublicIDFormat] and by [Manager.FindByPublicID].
+// [MemoryStore] implements it.
+//
+// A store that implements it must save PublicID in Insert (and InsertTx),
+// return it from every method that returns records, and make Insert return
+// an error wrapping [ErrDuplicate] when a non-empty PublicID is already
+// stored (in SQL a unique index that ignores NULL). Any number of records
+// may have an empty PublicID.
+type PublicIDStore[S any] interface {
+	Store[S]
+	// ByPublicID returns the record with this public identifier, revoked
+	// or not, or an error wrapping [ErrNotFound]. An empty identifier is
+	// never found.
+	ByPublicID(ctx context.Context, publicID string) (Record[S], error)
 }
 
 // Updater is a [Store] that can change a record's name and expiry in

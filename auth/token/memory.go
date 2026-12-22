@@ -23,6 +23,7 @@ type MemoryStore[S any] struct {
 	mu       sync.Mutex
 	byID     map[string]*memoryEntry[S]
 	byDigest map[string]string
+	byPublic map[string]string
 }
 
 // memoryEntry is one stored record.
@@ -43,6 +44,7 @@ func (s *MemoryStore[S]) Insert(ctx context.Context, r Record[S], digest []byte)
 	if s.byID == nil {
 		s.byID = make(map[string]*memoryEntry[S])
 		s.byDigest = make(map[string]string)
+		s.byPublic = make(map[string]string)
 	}
 	if _, ok := s.byID[r.ID]; ok {
 		return fmt.Errorf("%w: id %q", ErrDuplicate, r.ID)
@@ -50,9 +52,15 @@ func (s *MemoryStore[S]) Insert(ctx context.Context, r Record[S], digest []byte)
 	if _, ok := s.byDigest[string(digest)]; ok && len(digest) > 0 {
 		return fmt.Errorf("%w: digest", ErrDuplicate)
 	}
+	if _, ok := s.byPublic[r.PublicID]; ok && r.PublicID != "" {
+		return fmt.Errorf("%w: public id %q", ErrDuplicate, r.PublicID)
+	}
 	s.byID[r.ID] = &memoryEntry[S]{rec: clone(r)}
 	if len(digest) > 0 {
 		s.byDigest[string(digest)] = r.ID
+	}
+	if r.PublicID != "" {
+		s.byPublic[r.PublicID] = r.ID
 	}
 	return nil
 }
@@ -79,6 +87,20 @@ func (s *MemoryStore[S]) ByDigest(ctx context.Context, digest []byte) (Record[S]
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id, ok := s.byDigest[string(digest)]
+	if !ok {
+		return Record[S]{}, ErrNotFound
+	}
+	return clone(s.byID[id].rec), nil
+}
+
+// ByPublicID implements [PublicIDStore.ByPublicID].
+func (s *MemoryStore[S]) ByPublicID(ctx context.Context, publicID string) (Record[S], error) {
+	if err := ctx.Err(); err != nil {
+		return Record[S]{}, fmt.Errorf("token: memory store: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, ok := s.byPublic[publicID]
 	if !ok {
 		return Record[S]{}, ErrNotFound
 	}
@@ -198,6 +220,8 @@ func (s *MemoryStore[S]) UpdateTx(ctx context.Context, _ Querier, id string, fn 
 }
 
 var (
+	_ PublicIDStore[struct{}] = (*MemoryStore[struct{}])(nil)
+
 	_ TxStore[struct{}]   = (*MemoryStore[struct{}])(nil)
 	_ Updater[struct{}]   = (*MemoryStore[struct{}])(nil)
 	_ TxUpdater[struct{}] = (*MemoryStore[struct{}])(nil)

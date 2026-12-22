@@ -43,6 +43,7 @@ type config struct {
 	// anyChildScope is set by WithAnyChildScope.
 	anyChildScope bool
 	legacy        []LegacyFormat
+	previous      []previousFormat
 }
 
 // WithHasher sets how tokens are digested for lookup. The default is

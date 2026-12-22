@@ -25,6 +25,52 @@ issued with it. A distinctive app prefix lets secret scanners (yours or a
 code host's) recognize leaked tokens with a simple pattern such as
 `acme_at_[A-Za-z0-9_-]{43}`.
 
+### Public identifiers
+
+`NewPublicIDFormat` (or `MustPublicIDFormat`) makes tokens that carry a
+random identifier before the secret:
+
+| Call | Token |
+| ---- | ----- |
+| `MustPublicIDFormat("acme", "at")` | `acme_at_k3j7qz2a_<43 base64url>` |
+| `MustPublicIDFormat("acme", "")` | `acme_k3j7qz2a_<43 base64url>` |
+
+The identifier is 8 lowercase base32 characters. It is not a secret: it is
+stored in `Record.PublicID`, so `Issue` and `List` return it, and
+`Manager.FindByPublicID` finds the record from it alone. Use it in support
+requests, logs and revocation tools. Finding a record proves nothing about
+the caller: check that they may see or revoke it. The token is still
+authenticated by the digest of the whole string.
+
+The manager needs a `token.PublicIDStore`; with any other store
+`NewManager` returns `ErrPublicIDUnsupported`, so an identifier is never
+dropped silently. Identifiers are unique in the store. In the very unlikely
+case that a new one is taken, `Issue` returns `ErrDuplicate`; call it again.
+
+`Format.Redact` masks the secret of every token of the format in a text and
+keeps the prefix and identifier (`acme_at_k3j7qz2a_[REDACTED]`). With the
+`redact` module, add the format's pattern:
+
+```go
+r := redact.New(redact.WithPatterns(apiTokens.Pattern()))
+```
+
+A built-in rule of `redact` that runs first, such as the one for
+`Bearer ...`, masks the whole token, identifier included.
+
+#### Changing the format of issued tokens
+
+Tokens issued before stay valid when the manager is told about their format:
+
+```go
+m, err := token.NewManager(token.MustPublicIDFormat("acme", "at"), store,
+    token.WithPreviousFormat(token.MustFormat("acme", "at"), oldHasher))
+```
+
+Pass the hasher the old manager used, or nil if it used the default. Old
+records have no `PublicID`; show their `Hint` instead. For tokens that
+this module did not issue, see [Keeping existing tokens](legacy-tokens.md).
+
 ## Issuing
 
 ```go
@@ -43,7 +89,7 @@ raw, rec, err := m.Issue(ctx, token.IssueInput[Scope]{
 ```
 
 Return `raw` to the user once, with a warning that it cannot be shown
-again. Keep `rec` for the response (ID, name, hint, expiry). Before
+again. Keep `rec` for the response (ID, public ID, name, hint, expiry). Before
 calling `Issue`, check that the user may grant `requested`: the manager
 does not know your permission model.
 

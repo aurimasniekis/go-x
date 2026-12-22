@@ -46,6 +46,7 @@ func Run[S any](t *testing.T, newStore func(t *testing.T) token.Store[S], scope 
 		{"Concurrent", s.concurrent},
 		{"Canceled", s.canceled},
 		{"Update", s.update},
+		{"PublicID", s.publicID},
 	}
 	for _, c := range checks {
 		t.Run(c.name, c.fn)
@@ -56,6 +57,53 @@ func Run[S any](t *testing.T, newStore func(t *testing.T) token.Store[S], scope 
 type suite[S any] struct {
 	newStore func(t *testing.T) token.Store[S]
 	scope    func(i int) S
+}
+
+// publicID checks [token.PublicIDStore]; it skips stores without it.
+func (s suite[S]) publicID(t *testing.T) {
+	t.Helper()
+	st, ok := s.newStore(t).(token.PublicIDStore[S])
+	if !ok {
+		t.Skip("store does not implement token.PublicIDStore")
+	}
+	r := s.record(1, "o", "")
+	r.PublicID = "abcd2345"
+	// Two records without an identifier must not collide.
+	s.insert(t, st, r, s.record(2, "o", ""), s.record(3, "o", ""))
+
+	got, err := st.ByPublicID(t.Context(), r.PublicID)
+	if err != nil {
+		t.Fatalf("ByPublicID: %v", err)
+	}
+	equal(t, "ByPublicID", got, r)
+	equal(t, "Get", get[S](t, st, r.ID), r)
+	all, err := st.List(t.Context(), token.Filter{OwnerID: "o"})
+	if err != nil || len(all) != 3 {
+		t.Fatalf("List = %d records, %v; want 3", len(all), err)
+	}
+	equal(t, "List", all[0], r)
+	for _, id := range []string{"", "zzzz2345", "ABCD2345"} {
+		if _, err := st.ByPublicID(t.Context(), id); !errors.Is(err, token.ErrNotFound) {
+			t.Errorf("ByPublicID(%q) = %v, want ErrNotFound", id, err)
+		}
+	}
+
+	again := s.record(4, "o", "")
+	again.PublicID = r.PublicID
+	if err := st.Insert(t.Context(), again, digest(4)); !errors.Is(err, token.ErrDuplicate) {
+		t.Errorf("Insert with a stored public ID = %v, want ErrDuplicate", err)
+	}
+	if _, err := st.Get(t.Context(), again.ID); !errors.Is(err, token.ErrNotFound) {
+		t.Errorf("a refused Insert stored the record: Get = %v", err)
+	}
+
+	if err := st.Revoke(t.Context(), r.ID, base); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	got, err = st.ByPublicID(t.Context(), r.PublicID)
+	if err != nil || !got.Revoked() {
+		t.Errorf("ByPublicID of a revoked record = %+v, %v; want the revoked record", got, err)
+	}
 }
 
 // record returns a sample record number i.
@@ -558,6 +606,7 @@ func equal[S any](t *testing.T, what string, got, want token.Record[S]) {
 	check("OwnerID", got.OwnerID == want.OwnerID, got.OwnerID, want.OwnerID)
 	check("ParentID", got.ParentID == want.ParentID, got.ParentID, want.ParentID)
 	check("Purpose", got.Purpose == want.Purpose, got.Purpose, want.Purpose)
+	check("PublicID", got.PublicID == want.PublicID, got.PublicID, want.PublicID)
 	check("Hint", got.Hint == want.Hint, got.Hint, want.Hint)
 	check("Scope", reflect.DeepEqual(got.Scope, want.Scope), got.Scope, want.Scope)
 	check("CIDRs", slices.Equal(got.CIDRs, want.CIDRs), got.CIDRs, want.CIDRs)

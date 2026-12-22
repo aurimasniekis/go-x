@@ -2,9 +2,11 @@ package token
 
 import (
 	"crypto/rand"
+	"encoding/base32"
 	"encoding/base64"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 )
 
@@ -18,6 +20,15 @@ const (
 	HintLen = 4
 	// MaxPartLen is the longest app or kind part of a [Format].
 	MaxPartLen = 32
+	// PublicIDLen is the length of the public identifier in a token of a
+	// format made with [NewPublicIDFormat]: 40 random bits as lowercase
+	// base32 (a-z, 2-7).
+	PublicIDLen = 8
+
+	// publicIDBytes is the number of random bytes PublicIDLen encodes.
+	publicIDBytes = 5
+	// redacted replaces a secret, as the redact module writes it.
+	redacted = "[REDACTED]"
 )
 
 // Format is the wire format of one kind of token:
@@ -25,16 +36,21 @@ const (
 // carry 32 random bytes, for example
 // "acme_at_q3Jf0xg1lT9z8mV4nR2bKcWuY7pXeHsA5dGiLoNtB6E".
 //
+// [NewPublicIDFormat] makes the other shape, which also carries a public
+// identifier: "<app>_<kind>_<id>_<secret>" or "<app>_<id>_<secret>".
+//
 // The fixed prefix lets secret scanners recognize leaked tokens and lets
 // a server route a token to the right store by its kind before any
-// lookup. There is no public ID part and no checksum: the token is only
-// ever looked up by its digest (see [Hasher]).
+// lookup. There is no checksum, and a token is only ever authenticated by
+// its digest (see [Hasher]), public identifier or not.
 //
-// Create a Format with [NewFormat] or [MustFormat]. The zero Format is
+// Create a Format with [NewFormat], [NewPublicIDFormat] or their Must
+// variants. The zero Format is
 // invalid: [Format.New] and [Format.Check] return [ErrInvalidFormat].
 // A Format is a small immutable value, safe for concurrent use.
 type Format struct {
-	prefix string
+	prefix   string
+	publicID bool
 }
 
 // NewFormat returns the Format "<app>_<kind>_". app and kind are each 1
@@ -58,6 +74,40 @@ func NewFormat(app, kind string) (Format, error) {
 // Use it for package-level constants.
 func MustFormat(app, kind string) Format {
 	f, err := NewFormat(app, kind)
+	if err != nil {
+		panic(err)
+	}
+	return f
+}
+
+// NewPublicIDFormat returns a Format whose tokens carry a random public
+// identifier of [PublicIDLen] characters before the secret:
+// "<app>_<kind>_<id>_<secret>", or "<app>_<id>_<secret>" when kind is "".
+// The identifier is not a secret. The manager stores it in
+// [Record.PublicID], [Manager.FindByPublicID] looks a token up by it and
+// [Format.Redact] keeps it, so people and logs can name a token without
+// holding it. A [Manager] with such a format needs a [PublicIDStore].
+//
+// app and kind follow the rules of [NewFormat], except that kind may be
+// empty. It returns an error wrapping [ErrInvalidFormat] otherwise.
+func NewPublicIDFormat(app, kind string) (Format, error) {
+	if err := checkPart(app); err != nil {
+		return Format{}, fmt.Errorf("%w: app %q: %w", ErrInvalidFormat, app, err)
+	}
+	prefix := app + "_"
+	if kind != "" {
+		if err := checkPart(kind); err != nil {
+			return Format{}, fmt.Errorf("%w: kind %q: %w", ErrInvalidFormat, kind, err)
+		}
+		prefix += kind + "_"
+	}
+	return Format{prefix: prefix, publicID: true}, nil
+}
+
+// MustPublicIDFormat is like [NewPublicIDFormat] but panics on an invalid
+// app or kind. Use it for package-level constants.
+func MustPublicIDFormat(app, kind string) Format {
+	f, err := NewPublicIDFormat(app, kind)
 	if err != nil {
 		panic(err)
 	}
@@ -88,13 +138,22 @@ func checkPart(s string) error {
 func (f Format) Prefix() string { return f.prefix }
 
 // Len returns the length of a token of this format.
-func (f Format) Len() int { return len(f.prefix) + EncodedSecretLen }
+func (f Format) Len() int { return f.secretStart() + EncodedSecretLen }
+
+// secretStart returns where the secret begins in a token.
+func (f Format) secretStart() int {
+	if f.publicID {
+		return len(f.prefix) + PublicIDLen + 1
+	}
+	return len(f.prefix)
+}
 
 // String returns the prefix followed by "...", for logs and errors.
 func (f Format) String() string { return f.prefix + "..." }
 
 // New returns a fresh raw token: the prefix and [SecretLen] bytes read
-// from r, encoded as base64url. A nil r reads from [crypto/rand.Reader];
+// from r, encoded as base64url, with a random public identifier and "_"
+// between them for a format from [NewPublicIDFormat]. A nil r reads from [crypto/rand.Reader];
 // inject a fixed reader only in tests. It returns an error wrapping
 // [ErrInvalidFormat] for the zero Format, or the read error from r.
 //
@@ -107,15 +166,24 @@ func (f Format) New(r io.Reader) (string, error) {
 	if r == nil {
 		r = rand.Reader
 	}
-	var b [SecretLen]byte
-	if _, err := io.ReadFull(r, b[:]); err != nil {
+	var b [publicIDBytes + SecretLen]byte
+	n := SecretLen
+	if f.publicID {
+		n += publicIDBytes
+	}
+	if _, err := io.ReadFull(r, b[:n]); err != nil {
 		return "", fmt.Errorf("token: read random bytes: %w", err)
 	}
-	return f.prefix + base64.RawURLEncoding.EncodeToString(b[:]), nil
+	head := f.prefix
+	if f.publicID {
+		head += strings.ToLower(base32.StdEncoding.EncodeToString(b[:publicIDBytes])) + "_"
+	}
+	return head + base64.RawURLEncoding.EncodeToString(b[n-SecretLen:n]), nil
 }
 
 // Check reports whether raw has the shape of a token of this format: the
-// prefix, then exactly [EncodedSecretLen] characters of canonical
+// prefix, then the public identifier and "_" if the format has one, then
+// exactly [EncodedSecretLen] characters of canonical
 // unpadded base64url. It does no lookup, so call it first to reject
 // garbage cheaply. It returns an error wrapping [ErrMalformed] (or
 // [ErrInvalidFormat] for the zero Format); the error never contains raw.
@@ -129,10 +197,21 @@ func (f Format) Check(raw string) error {
 	if !strings.HasPrefix(raw, f.prefix) {
 		return fmt.Errorf("%w: want prefix %q", ErrMalformed, f.prefix)
 	}
-	body := raw[len(f.prefix):]
+	start := f.secretStart()
+	if f.publicID {
+		for i := len(f.prefix); i < start-1; i++ {
+			if !isBase32Lower(raw[i]) {
+				return fmt.Errorf("%w: character %d is not lowercase base32", ErrMalformed, i)
+			}
+		}
+		if raw[start-1] != '_' {
+			return fmt.Errorf("%w: want %q after the public identifier", ErrMalformed, "_")
+		}
+	}
+	body := raw[start:]
 	for i := range len(body) {
 		if !isBase64URL(body[i]) {
-			return fmt.Errorf("%w: character %d is not base64url", ErrMalformed, len(f.prefix)+i)
+			return fmt.Errorf("%w: character %d is not base64url", ErrMalformed, start+i)
 		}
 	}
 	// 43 characters carry 258 bits; the last 2 must be zero in the
@@ -141,6 +220,37 @@ func (f Format) Check(raw string) error {
 		return fmt.Errorf("%w: non-canonical encoding", ErrMalformed)
 	}
 	return nil
+}
+
+// Pattern returns a regular expression that finds tokens of this format
+// inside other text. Its group named "secret" covers only the secret part,
+// so a masker that replaces that group keeps the prefix and the public
+// identifier; the redact module's WithPatterns does exactly that. It
+// matches a secret of any length, so that a truncated token is found too.
+// It returns nil for the zero Format.
+func (f Format) Pattern() *regexp.Regexp {
+	if f.prefix == "" {
+		return nil
+	}
+	head := regexp.QuoteMeta(f.prefix)
+	if f.publicID {
+		// Looser than Check, so that a mistyped identifier does not leave
+		// the secret unmasked.
+		head += fmt.Sprintf("[A-Za-z0-9]{%d}_", PublicIDLen)
+	}
+	return regexp.MustCompile("(?P<head>" + head + ")(?P<secret>[A-Za-z0-9_-]+)")
+}
+
+// Redact returns s with the secret of every token of this format replaced
+// by "[REDACTED]", keeping the prefix and the public identifier, such as
+// "acme_at_k3j7qz2a_[REDACTED]". The rest of s is unchanged. It only knows
+// this format: use it (or [Format.Pattern]) for each format a program
+// accepts. The zero Format returns s as it is.
+func (f Format) Redact(s string) string {
+	if f.prefix == "" || !strings.Contains(s, f.prefix) {
+		return s
+	}
+	return f.Pattern().ReplaceAllString(s, "${head}"+redacted)
 }
 
 // Hint returns the last [HintLen] characters of raw, which records keep
@@ -157,6 +267,11 @@ func Hint(raw string) string {
 // isBase64URL reports whether c is in the base64url alphabet.
 func isBase64URL(c byte) bool {
 	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+}
+
+// isBase32Lower reports whether c is in the lowercase base32 alphabet.
+func isBase32Lower(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= '2' && c <= '7'
 }
 
 // base64URLValue returns the 6-bit value of a base64url character.

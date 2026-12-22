@@ -8,9 +8,20 @@
 // characters of base64url carrying 256 random bits, for example
 // "acme_at_q3Jf0xg1lT9z8mV4nR2bKcWuY7pXeHsA5dGiLoNtB6E". The prefix makes
 // leaked tokens easy to recognize for secret scanners and people. There is
-// no public ID and no checksum in the token. [Format.New] creates a token,
+// no checksum in the token. [Format.New] creates a token,
 // [Format.Check] rejects text of the wrong shape before any lookup, and
-// [Hint] gives the last characters to show in lists.
+// [Hint] gives the last characters to show in lists, and [Format.Redact]
+// masks the secrets in a text.
+//
+// # Public identifiers
+//
+// A format from [NewPublicIDFormat] puts a random public identifier before
+// the secret: "acme_at_k3j7qz2a_..." or, without a kind,
+// "acme_k3j7qz2a_...". The identifier is kept in [Record.PublicID], survives
+// redaction and finds the record with [Manager.FindByPublicID]. It needs a
+// store that implements [PublicIDStore], or [NewManager] returns
+// [ErrPublicIDUnsupported]. Tokens issued in an earlier format stay valid
+// with [WithPreviousFormat].
 //
 // # Digests
 //
@@ -37,7 +48,8 @@
 // An application that already issued tokens of its own format keeps
 // accepting them with [WithLegacyFormat]: a [LegacyFormat] recognizes an old
 // token and computes the digest its record is stored under. New tokens are
-// always of the manager's Format.
+// always of the manager's Format. For an earlier [Format] of this module
+// use [WithPreviousFormat] instead.
 //
 // # Storage
 //
