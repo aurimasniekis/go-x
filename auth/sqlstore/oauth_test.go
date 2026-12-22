@@ -163,11 +163,13 @@ func (a authorization) clientAuth() *oauth.ClientAuth {
 	return &oauth.ClientAuth{ID: a.reg.ClientID, Secret: a.reg.ClientSecret}
 }
 
-func authorize(t *testing.T, srv *oauth.Server[scope]) authorization {
+// authorize registers a client that authenticates with method ("" for a
+// public one) and approves a request of it.
+func authorize(t *testing.T, srv *oauth.Server[scope], method string) authorization {
 	t.Helper()
 	ctx := t.Context()
 	reg, oerr := srv.Register(ctx, oauthIP, oauth.Registration{
-		RedirectURIs: []string{oauthRedirect}, TokenEndpointAuthMethod: "client_secret_basic",
+		RedirectURIs: []string{oauthRedirect}, TokenEndpointAuthMethod: method,
 	})
 	if oerr != nil {
 		t.Fatal(oerr)
@@ -238,7 +240,7 @@ func TestOAuthStoresNoSecrets(t *testing.T) {
 	ctx := t.Context()
 	db := openOAuthDB(t)
 	srv := oauthServer(t, sqlstore.OAuth[scope](db))
-	a := authorize(t, srv)
+	a := authorize(t, srv, "client_secret_basic")
 	first, oerr := srv.Token(ctx, oauthIP, a.exchange(), a.clientAuth())
 	if oerr != nil {
 		t.Fatal(oerr)
@@ -254,7 +256,7 @@ func TestOAuthStoresNoSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	// One request is left pending so that its table has a row.
-	pending := authorize(t, srv)
+	pending := authorize(t, srv, "client_secret_basic")
 	sum := sha256.Sum256([]byte(oauthVerifier))
 	handle, oerr := srv.Authorize(ctx, oauthIP, oauth.AuthorizeParams{
 		ResponseType: "code", ClientID: pending.reg.ClientID, RedirectURI: oauthRedirect,
@@ -295,14 +297,17 @@ func TestOAuthSingleUseUnderConcurrency(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			srv := oauthServer(t, newStore(t))
-			race := func(form url.Values, auth *oauth.ClientAuth) (won []oauth.TokenResponse) {
+			// Public clients: concurrent secret checks of one client are
+			// throttled, which would refuse calls before they reach the store.
+			race := func(a authorization, form url.Values) (won []oauth.TokenResponse) {
+				form.Set("client_id", a.reg.ClientID)
 				var (
 					mu sync.Mutex
 					wg sync.WaitGroup
 				)
 				for range 8 {
 					wg.Go(func() {
-						res, oerr := srv.Token(ctx, oauthIP, form, auth)
+						res, oerr := srv.Token(ctx, oauthIP, form, nil)
 						if oerr != nil {
 							if oerr.Code != oauth.CodeInvalidGrant {
 								t.Errorf("Token: %v", oerr)
@@ -318,17 +323,27 @@ func TestOAuthSingleUseUnderConcurrency(t *testing.T) {
 				return won
 			}
 
-			a := authorize(t, srv)
-			if won := race(a.exchange(), a.clientAuth()); len(won) != 1 {
-				t.Fatalf("%d concurrent code exchanges succeeded, want 1", len(won))
+			// The losers are replays, which revoke the grant: that can happen
+			// before the winner has read it, so none may succeed at all.
+			a := authorize(t, srv, "")
+			exchanged := race(a, a.exchange())
+			if len(exchanged) > 1 {
+				t.Fatalf("%d concurrent code exchanges succeeded, want at most 1", len(exchanged))
 			}
-			b := authorize(t, srv)
-			first, oerr := srv.Token(ctx, oauthIP, b.exchange(), b.clientAuth())
+			for _, res := range exchanged {
+				if _, err := srv.Authenticate(ctx, res.AccessToken); err == nil {
+					t.Error("the access token still verifies after a code replay")
+				}
+			}
+			b := authorize(t, srv, "")
+			form := b.exchange()
+			form.Set("client_id", b.reg.ClientID)
+			first, oerr := srv.Token(ctx, oauthIP, form, nil)
 			if oerr != nil {
 				t.Fatal(oerr)
 			}
 			refresh := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {first.RefreshToken}}
-			won := race(refresh, b.clientAuth())
+			won := race(b, refresh)
 			if len(won) != 1 {
 				t.Fatalf("%d concurrent refreshes succeeded, want 1", len(won))
 			}
