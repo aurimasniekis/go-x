@@ -17,6 +17,11 @@ type PurgeOptions struct {
 	// long. Set it to the manager's idle timeout (session.WithIdleTimeout).
 	// Zero deletes no session for idleness alone.
 	SessionIdle time.Duration
+	// SessionRetention, when positive, keeps a session for this long after
+	// it was revoked, reached its expiry or (with SessionIdle) went idle. Set
+	// it to the manager's session.WithRetention, or Purge deletes the history
+	// that option is meant to keep. Zero deletes ended sessions at once.
+	SessionRetention time.Duration
 	// BackoffDecay is how long a backoff state is kept after its last
 	// failure or attempt. Zero means [ratelimit.DefaultDecay]; set it to the
 	// decay the [ratelimit.Backoff] uses.
@@ -62,13 +67,9 @@ func Purge(ctx context.Context, db *sqlitedb.DB, now time.Time, opts PurgeOption
 	if err := opts.Stores.check(); err != nil {
 		return rep, fmt.Errorf("sqlstore: purge: %w", err)
 	}
-	var idleBefore time.Time // the zero time never matches a session that was seen
-	if opts.SessionIdle > 0 {
-		idleBefore = now.Add(-opts.SessionIdle)
-	}
 	var err error
 	if opts.Stores.has(StoreSessions) {
-		if rep.Sessions, err = Sessions(db, WithTables(opts.Tables)).Purge(ctx, now, idleBefore); err != nil {
+		if rep.Sessions, err = purgeSessions(ctx, Sessions(db, WithTables(opts.Tables)), now, opts); err != nil {
 			return rep, err
 		}
 	}
@@ -91,4 +92,18 @@ func Purge(ctx context.Context, db *sqlitedb.DB, now time.Time, opts PurgeOption
 	}
 	rep.Backoff, err = Backoff(db, WithTables(opts.Tables)).Prune(ctx, now.Add(-decay))
 	return rep, err
+}
+
+// purgeSessions deletes the sessions that ended more than the retention
+// period before now.
+func purgeSessions(ctx context.Context, st SessionStore, now time.Time, opts PurgeOptions) (int64, error) {
+	kept := now.Add(-max(opts.SessionRetention, 0))
+	var idleBefore time.Time // the zero time never matches a session that was seen
+	if opts.SessionIdle > 0 {
+		idleBefore = kept.Add(-opts.SessionIdle)
+	}
+	if opts.SessionRetention > 0 {
+		return st.PurgeRetained(ctx, kept, kept, idleBefore)
+	}
+	return st.Purge(ctx, kept, idleBefore)
 }

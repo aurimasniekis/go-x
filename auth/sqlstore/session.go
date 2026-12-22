@@ -13,9 +13,11 @@ import (
 )
 
 // SessionStore keeps [session.Session] values in the auth_sessions table (or the table set with [WithTables]). It
-// implements [session.Store], [session.ScopeStore] and [session.TxStore], so
-// [session.NewManager] accepts it and the manager's transactional methods
-// work. Create it with [Sessions].
+// implements [session.Store], [session.ScopeStore], [session.TxStore],
+// [session.ReauthTxStore] (and so [session.ReauthStore]), [session.IDStore]
+// and [session.RetentionStore], so [session.NewManager] accepts it, with
+// session.WithRetention too, and the manager's transactional methods,
+// Reauthenticate and ValidateID work. Create it with [Sessions].
 //
 // Only the digest of the session token and the CSRF secret are stored.
 // Every plain method is one transaction on the database's single writer
@@ -27,9 +29,12 @@ type SessionStore struct {
 }
 
 var (
-	_ session.Store      = SessionStore{}
-	_ session.ScopeStore = SessionStore{}
-	_ session.TxStore    = SessionStore{}
+	_ session.Store          = SessionStore{}
+	_ session.ScopeStore     = SessionStore{}
+	_ session.TxStore        = SessionStore{}
+	_ session.ReauthTxStore  = SessionStore{}
+	_ session.IDStore        = SessionStore{}
+	_ session.RetentionStore = SessionStore{}
 )
 
 // Sessions returns the session store over db, whose tables must exist (see [Install] and [Schema]). Pass the
@@ -126,6 +131,61 @@ func sessionByDigest(ctx context.Context, q querier, tbl string, digest []byte) 
 	return s, csrf, err
 }
 
+// ByID implements [session.IDStore]: it returns the session with this ID,
+// revoked or not. An unknown ID returns an error wrapping
+// [session.ErrNotFound].
+func (st SessionStore) ByID(ctx context.Context, id string) (session.Session, error) {
+	var s session.Session
+	err := read(ctx, st.db, "session.by_id", func(q querier) error {
+		var err error
+		s, err = scanSession(q.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM `+st.t.Sessions+` WHERE id = ?`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: id", session.ErrNotFound)
+		}
+		return err
+	})
+	return s, err
+}
+
+// Reauthenticate implements [session.ReauthStore]: it moves AuthAt and MFAAt
+// forward to authAt and mfaAt in one conditional UPDATE; a zero or earlier
+// time leaves that field as it is. It returns an error wrapping
+// [session.ErrRevoked] for a revoked session and [session.ErrNotFound] for an
+// unknown digest.
+func (st SessionStore) Reauthenticate(ctx context.Context, digest []byte, authAt, mfaAt time.Time) error {
+	return write(ctx, st.db, "session.reauthenticate", func(q querier) error {
+		return reauthenticateSession(ctx, q, st.t.Sessions, digest, authAt, mfaAt)
+	})
+}
+
+// ReauthenticateTx implements [session.ReauthTxStore] in the transaction q.
+func (st SessionStore) ReauthenticateTx(ctx context.Context, q session.Querier, digest []byte, authAt, mfaAt time.Time) error {
+	return wrap("session.reauthenticate", reauthenticateSession(ctx, q, st.t.Sessions, digest, authAt, mfaAt))
+}
+
+func reauthenticateSession(ctx context.Context, q querier, tbl string, digest []byte, authAt, mfaAt time.Time) error {
+	return updateLive(ctx, q, tbl, digest, `UPDATE `+tbl+` SET auth_at = max(auth_at, ?), mfa_at = max(mfa_at, ?)
+		WHERE digest = ? AND revoked_at = 0`, millis(authAt), millis(mfaAt), digest)
+}
+
+// updateLive runs query, an UPDATE of the unrevoked session with digest. When
+// it changes no row it returns [session.ErrRevoked] if the session exists and
+// [session.ErrNotFound] otherwise.
+func updateLive(ctx context.Context, q querier, tbl string, digest []byte, query string, args ...any) error {
+	n, err := execCount(ctx, q, query, args...)
+	if err != nil || n > 0 {
+		return err
+	}
+	found, err := exists(ctx, q, `SELECT 1 FROM `+tbl+` WHERE digest = ?`, digest)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return session.ErrNotFound
+	}
+	return session.ErrRevoked
+}
+
 // Touch implements [session.Store]: it only ever moves LastSeenAt forward.
 func (st SessionStore) Touch(ctx context.Context, digest []byte, at time.Time) error {
 	return write(ctx, st.db, "session.touch", func(q querier) error {
@@ -148,22 +208,8 @@ func (st SessionStore) RevokeTx(ctx context.Context, q session.Querier, digest [
 }
 
 func revokeSession(ctx context.Context, q querier, tbl string, digest []byte, reason string, at time.Time) error {
-	n, err := execCount(ctx, q, `UPDATE `+tbl+` SET revoked_at = ?, revoke_reason = ?
+	return updateLive(ctx, q, tbl, digest, `UPDATE `+tbl+` SET revoked_at = ?, revoke_reason = ?
 		WHERE digest = ? AND revoked_at = 0`, millis(at), reason, digest)
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		return nil
-	}
-	found, err := exists(ctx, q, `SELECT 1 FROM `+tbl+` WHERE digest = ?`, digest)
-	if err != nil {
-		return err
-	}
-	if !found {
-		return session.ErrNotFound
-	}
-	return session.ErrRevoked
 }
 
 // RevokeID implements [session.Store]; an already revoked session keeps its
@@ -261,4 +307,13 @@ func (st SessionStore) List(ctx context.Context, userID string) ([]session.Sessi
 func (st SessionStore) Purge(ctx context.Context, expiredBefore, idleBefore time.Time) (int64, error) {
 	return deleteBatched(ctx, st.db, "session.purge", st.t.Sessions,
 		`revoked_at <> 0 OR expires_at <= ? OR last_seen_at <= ?`, millis(expiredBefore), millis(idleBefore))
+}
+
+// PurgeRetained implements [session.RetentionStore]: like
+// [SessionStore.Purge], but of the revoked sessions it deletes only those
+// revoked at or before revokedBefore. It returns how many it deleted.
+func (st SessionStore) PurgeRetained(ctx context.Context, revokedBefore, expiredBefore, idleBefore time.Time) (int64, error) {
+	return deleteBatched(ctx, st.db, "session.purge_retained", st.t.Sessions,
+		`(revoked_at <> 0 AND revoked_at <= ?) OR expires_at <= ? OR last_seen_at <= ?`,
+		millis(revokedBefore), millis(expiredBefore), millis(idleBefore))
 }

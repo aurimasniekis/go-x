@@ -15,12 +15,13 @@ import (
 )
 
 // TokenStore keeps [token.Record] values in the auth_api_tokens table (or the table set with [WithTables]). It
-// implements [token.Store] and [token.TxStore] for any scope type S that
-// encoding/json can round-trip; the scope is stored as JSON. Create it with
-// [Tokens].
+// implements [token.Store], [token.TxStore], [token.TxUpdater] and
+// [token.PublicIDStore] for any scope type S that encoding/json can
+// round-trip; the scope is stored as JSON. Create it with [Tokens].
 //
 // Only the lookup digest of a token is stored, NULL for a secretless record
-// (the UNIQUE index allows any number of those). Every plain method is one
+// (the UNIQUE index allows any number of those), and Record.PublicID is stored
+// with its own unique index, NULL when empty. Every plain method is one
 // transaction on the database's single writer (reads use the read pool);
 // the Tx methods run in the caller's transaction. A TokenStore is safe for
 // concurrent use.
@@ -30,8 +31,9 @@ type TokenStore[S any] struct {
 }
 
 var (
-	_ token.TxStore[struct{}]   = TokenStore[struct{}]{}
-	_ token.TxUpdater[struct{}] = TokenStore[struct{}]{}
+	_ token.TxStore[struct{}]       = TokenStore[struct{}]{}
+	_ token.TxUpdater[struct{}]     = TokenStore[struct{}]{}
+	_ token.PublicIDStore[struct{}] = TokenStore[struct{}]{}
 )
 
 // Tokens returns the token store over db for scope type S, whose tables must exist (see [Install] and [Schema]). Pass the
@@ -45,10 +47,10 @@ func Tokens[S any](db *sqlitedb.DB, opts ...Option) TokenStore[S] {
 }
 
 const recordColumns = `id, name, owner_id, parent_id, purpose, hint, scope, cidrs, created_at, expires_at,
-	last_used_at, last_used_ip, revoked_at`
+	last_used_at, last_used_ip, revoked_at, public_id`
 
-// Insert implements [token.Store]. A duplicate ID or digest returns an error
-// wrapping [token.ErrDuplicate].
+// Insert implements [token.Store]. A duplicate ID, digest or non-empty public
+// identifier returns an error wrapping [token.ErrDuplicate].
 func (st TokenStore[S]) Insert(ctx context.Context, r token.Record[S], digest []byte) error {
 	return write(ctx, st.db, "token.insert", func(q querier) error { return insertToken(ctx, q, st.t.APITokens, r, digest) })
 }
@@ -76,9 +78,10 @@ func insertToken[S any](ctx context.Context, q querier, tbl string, r token.Reco
 		ip = r.LastUsedIP.String()
 	}
 	_, err = q.ExecContext(ctx, `INSERT INTO `+tbl+` (digest, `+recordColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		dig, r.ID, r.Name, r.OwnerID, r.ParentID, r.Purpose, r.Hint, string(scope), strings.Join(cidrs, ","),
-		millis(r.CreatedAt), millis(r.ExpiresAt), millis(r.LastUsedAt), ip, millis(r.RevokedAt))
+		millis(r.CreatedAt), millis(r.ExpiresAt), millis(r.LastUsedAt), ip, millis(r.RevokedAt),
+		sql.NullString{String: r.PublicID, Valid: r.PublicID != ""}) // NULLs do not collide
 	if isDuplicate(err) {
 		return fmt.Errorf("%w: %w", token.ErrDuplicate, err)
 	}
@@ -90,9 +93,10 @@ func scanToken[S any](row rowScanner) (token.Record[S], error) {
 		r                                   token.Record[S]
 		scope, cidrs, ip                    string
 		created, expires, lastUsed, revoked int64
+		publicID                            sql.NullString
 	)
 	err := row.Scan(&r.ID, &r.Name, &r.OwnerID, &r.ParentID, &r.Purpose, &r.Hint, &scope, &cidrs, &created,
-		&expires, &lastUsed, &ip, &revoked)
+		&expires, &lastUsed, &ip, &revoked, &publicID)
 	if err != nil {
 		return r, err
 	}
@@ -111,6 +115,7 @@ func scanToken[S any](row rowScanner) (token.Record[S], error) {
 			return r, fmt.Errorf("decode last used ip: %w", err)
 		}
 	}
+	r.PublicID = publicID.String
 	r.CreatedAt, r.ExpiresAt, r.LastUsedAt, r.RevokedAt = fromMillis(created), fromMillis(expires), fromMillis(lastUsed), fromMillis(revoked)
 	return r, nil
 }
@@ -148,6 +153,22 @@ func (st TokenStore[S]) ByDigest(ctx context.Context, digest []byte) (token.Reco
 	err := read(ctx, st.db, "token.by_digest", func(q querier) error {
 		var err error
 		r, err = oneToken[S](ctx, q, st.t.APITokens, "digest = ?", digest)
+		return err
+	})
+	return r, err
+}
+
+// ByPublicID implements [token.PublicIDStore]: it returns the record with
+// this public identifier, revoked or not. An empty or unknown identifier
+// returns an error wrapping [token.ErrNotFound].
+func (st TokenStore[S]) ByPublicID(ctx context.Context, publicID string) (token.Record[S], error) {
+	var r token.Record[S]
+	err := read(ctx, st.db, "token.by_public_id", func(q querier) error {
+		if publicID == "" {
+			return token.ErrNotFound
+		}
+		var err error
+		r, err = oneToken[S](ctx, q, st.t.APITokens, "public_id = ?", publicID)
 		return err
 	})
 	return r, err

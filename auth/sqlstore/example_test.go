@@ -13,6 +13,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/auth/session"
 	"github.com/aurimasniekis/go-x/auth/sqlstore"
+	"github.com/aurimasniekis/go-x/auth/token"
 	"github.com/aurimasniekis/go-x/ratelimit"
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
@@ -65,6 +66,91 @@ func Example() {
 	// user: alice true <nil>
 	// blocked: false <nil>
 	// purged sessions: 0 <nil>
+}
+
+// A manager that retains ended sessions needs the same duration in Purge,
+// which otherwise deletes revoked sessions at once.
+func ExamplePurge() {
+	ctx := context.Background()
+	dir, err := os.MkdirTemp("", "sqlstore-example")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	db, err := sqlitedb.Open(ctx, filepath.Join(dir, "app.db"))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = db.Close() }()
+	if err := sqlstore.Install(ctx, db); err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	const retention = 30 * 24 * time.Hour
+	m, err := session.NewManager(sqlstore.Sessions(db), session.WithRetention(retention))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	tok, _, err := m.Create(ctx, session.CreateInput{UserID: "alice", Method: "password"})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	if err := m.Revoke(ctx, tok, "logout"); err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	opts := sqlstore.PurgeOptions{SessionIdle: session.DefaultIdle, SessionRetention: retention}
+	rep, err := sqlstore.Purge(ctx, db, time.Now(), opts)
+	fmt.Println("today:", rep.Sessions, err)
+	rep, err = sqlstore.Purge(ctx, db, time.Now().Add(retention+time.Hour), opts)
+	fmt.Println("after the retention:", rep.Sessions, err)
+	// Output:
+	// today: 0 <nil>
+	// after the retention: 1 <nil>
+}
+
+// Tokens with a public identifier can be looked up without the token.
+func ExampleTokenStore_ByPublicID() {
+	ctx := context.Background()
+	dir, err := os.MkdirTemp("", "sqlstore-example")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	db, err := sqlitedb.Open(ctx, filepath.Join(dir, "app.db"))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = db.Close() }()
+	if err := sqlstore.Install(ctx, db); err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	store := sqlstore.Tokens[struct{}](db)
+	m, err := token.NewManager[struct{}](token.MustPublicIDFormat("acme", "at"), store,
+		token.WithIDFunc(sqlstore.NewTokenID))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	_, rec, err := m.Issue(ctx, token.IssueInput[struct{}]{OwnerID: "alice", Name: "ci"})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	found, err := store.ByPublicID(ctx, rec.PublicID)
+	fmt.Println(found.Name, found.ID == rec.ID, err)
+	// Output:
+	// ci true <nil>
 }
 
 // Install under other table names, and check a schema that the application
