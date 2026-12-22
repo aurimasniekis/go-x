@@ -188,7 +188,8 @@ func printable(s string) bool {
 // Errors: invalid_redirect_uri and invalid_client_metadata (status 400) for
 // bad metadata, temporarily_unavailable (429) when rate limited,
 // server_error (500) when the store fails. When the number of unused clients
-// reaches the cap, the oldest unused ones are evicted to make room.
+// reaches the cap, the oldest unused ones are evicted to make room. With
+// [WithTransactor] the eviction and the new client are one transaction.
 func (s *Server[S]) Register(ctx context.Context, ip string, in Registration) (*Registration, *Error) {
 	if !s.cfg.dcr {
 		return nil, newError(CodeInvalidRequest, 404, "dynamic client registration is not enabled")
@@ -204,15 +205,35 @@ func (s *Server[S]) Register(ctx context.Context, ip string, in Registration) (*
 	if e != nil {
 		return nil, badRequest(CodeInvalidClientMetadata, e.Description)
 	}
-	n, err := s.st.CountUnusedClients(ctx)
+	var out *Registration
+	err := s.atomically(ctx, "oauth.register", func(c change[S]) error {
+		var e *Error
+		if out, e = c.register(ctx, ip, in, name, uris, scope); e != nil {
+			return e
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, asError(err)
+	}
+	return out, nil
+}
+
+// register stores a new client from validated metadata, evicting unused ones
+// first when at the cap.
+func (c change[S]) register(ctx context.Context, ip string, in Registration, name string, uris []string, scope string) (*Registration, *Error) {
+	s := c.s
+	n, err := c.st.CountUnusedClients(ctx)
 	if err != nil {
 		return nil, internalError("count unused clients", err)
 	}
 	if n >= s.cfg.maxUnused {
-		if err := s.st.EvictOldestUnused(ctx, n-s.cfg.maxUnused+1); err != nil {
+		if err := c.st.EvictOldestUnused(ctx, n-s.cfg.maxUnused+1); err != nil {
 			return nil, internalError("evict unused clients", err)
 		}
-		s.emit(ctx, Event{Type: EventClientEvicted, IP: ip, Reason: "unused cap"})
+		if err := c.changed(ctx, Event{Type: EventClientEvicted, IP: ip, Reason: "unused cap"}); err != nil {
+			return nil, internalError("register", err)
+		}
 	}
 	method, idFormat := authNone, s.fmtClient
 	if in.TokenEndpointAuthMethod == authSecretBasic || in.TokenEndpointAuthMethod == authSecretPost {
@@ -223,21 +244,23 @@ func (s *Server[S]) Register(ctx context.Context, ip string, in Registration) (*
 		return nil, internalError("client id", err)
 	}
 	now := s.now()
-	c := Client{ID: id, Name: name, URI: in.ClientURI, RedirectURIs: uris, CreatedAt: now, NoRefresh: noRefresh(in.GrantTypes)}
+	cl := Client{ID: id, Name: name, URI: in.ClientURI, RedirectURIs: uris, CreatedAt: now, NoRefresh: noRefresh(in.GrantTypes)}
 	var secret string
 	var secretExpiresAt *int64
 	if method != authNone {
-		c.AuthMethod = method
-		secret, c.SecretDigest, err = s.newSecret(s.fmtSecret)
+		cl.AuthMethod = method
+		secret, cl.SecretDigest, err = s.newSecret(s.fmtSecret)
 		if err != nil {
 			return nil, internalError("client secret", err)
 		}
 		secretExpiresAt = new(int64) // 0: it does not expire
 	}
-	if err := s.st.PutClient(ctx, c); err != nil {
+	if err := c.st.PutClient(ctx, cl); err != nil {
 		return nil, internalError("put client", err)
 	}
-	s.emit(ctx, Event{Type: EventClientRegistered, ClientID: id, IP: ip})
+	if err := c.changed(ctx, Event{Type: EventClientRegistered, ClientID: id, IP: ip}); err != nil {
+		return nil, internalError("register", err)
+	}
 	grants := in.GrantTypes
 	if len(grants) == 0 {
 		grants = []string{"authorization_code", "refresh_token"}

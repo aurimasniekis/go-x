@@ -76,6 +76,10 @@ if errors.Is(err, oauth.ErrInvalidToken) {
 - **Limits**: per-address token buckets (IPv6 per /64) and persistent
   exponential backoff for client secrets.
 - **Audit**: `WithAudit` receives events without secrets.
+- **Transactions**: with a store that implements `TxStore`,
+  `WithTransactor` runs each change in one transaction and `WithAuditTx`
+  writes the audit entry in it; `DecideTx`, `TokenTx`, `RevokeTx`,
+  `RevokeGrantTx` and `RotateClientSecretTx` write in yours.
 
 ## Guides
 
@@ -83,6 +87,7 @@ if errors.Is(err, oauth.ErrInvalidToken) {
 - [The consent page](docs/consent.md)
 - [Clients and redirect URIs](docs/clients.md)
 - [Implementing a store](docs/storage.md)
+- [Transactions and audit](docs/transactions.md)
 - [Threat model](docs/threat-model.md)
 
 ## Stability

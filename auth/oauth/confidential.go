@@ -31,31 +31,73 @@ const (
 // secret to rotate), one wrapping [ErrInvalidOption] for a negative grace or
 // a store that does not implement [ClientSecretStore], and store errors
 // wrapped. It does not need [WithConfidentialClients], which only controls
-// registration.
+// registration. With [WithTransactor] it runs in one transaction.
 func (s *Server[S]) RotateClientSecret(ctx context.Context, clientID string, grace time.Duration) (string, error) {
-	fail := func(err error) (string, error) { return "", fmt.Errorf("oauth: rotate client secret: %w", err) }
-	st, ok := s.st.(ClientSecretStore)
-	if !ok {
-		return fail(fmt.Errorf("%w: the store does not implement ClientSecretStore", ErrInvalidOption))
+	if _, ok := s.st.(ClientSecretStore); !ok {
+		return "", rotateError(fmt.Errorf("%w: the store does not implement ClientSecretStore", ErrInvalidOption))
 	}
+	if err := s.checkRotation(clientID, grace); err != nil {
+		return "", rotateError(err)
+	}
+	var secret string
+	err := s.atomically(ctx, "oauth.rotate_client_secret", func(c change[S]) (err error) {
+		secret, err = c.rotateClientSecret(ctx, clientID, grace)
+		return err
+	})
+	if err != nil {
+		return "", rotateError(err)
+	}
+	return secret, nil
+}
+
+// RotateClientSecretTx is [Server.RotateClientSecret] in the caller's
+// transaction. It returns [ErrTxUnsupported] when the store does not
+// implement [TxStore], and the errors of RotateClientSecret; on an error roll
+// the transaction back. Give the secret to the client only after the commit:
+// after a rollback it does not work.
+func (s *Server[S]) RotateClientSecretTx(ctx context.Context, q TxQuerier, clientID string, grace time.Duration) (string, error) {
+	c, err := s.within(q)
+	if err != nil {
+		return "", err
+	}
+	if err := s.checkRotation(clientID, grace); err != nil {
+		return "", rotateError(err)
+	}
+	secret, err := c.rotateClientSecret(ctx, clientID, grace)
+	if err != nil {
+		return "", rotateError(err)
+	}
+	return secret, nil
+}
+
+func rotateError(err error) error { return fmt.Errorf("oauth: rotate client secret: %w", err) }
+
+func (s *Server[S]) checkRotation(clientID string, grace time.Duration) error {
 	if grace < 0 {
-		return fail(fmt.Errorf("%w: negative grace period", ErrInvalidOption))
+		return fmt.Errorf("%w: negative grace period", ErrInvalidOption)
 	}
 	if s.fmtConfidential.Check(clientID) != nil {
-		return fail(notFound("confidential client"))
+		return notFound("confidential client")
 	}
+	return nil
+}
+
+func (c change[S]) rotateClientSecret(ctx context.Context, clientID string, grace time.Duration) (string, error) {
+	s := c.s
 	secret, digest, err := s.newSecret(s.fmtSecret)
 	if err != nil {
-		return fail(err)
+		return "", err
 	}
 	var oldExpiresAt time.Time
 	if grace > 0 {
 		oldExpiresAt = s.now().Add(grace)
 	}
-	if err := st.RotateClientSecret(ctx, clientID, digest, oldExpiresAt); err != nil {
-		return fail(err)
+	if err := c.secrets.RotateClientSecret(ctx, clientID, digest, oldExpiresAt); err != nil {
+		return "", err
 	}
-	s.emit(ctx, Event{Type: EventClientSecretRotated, ClientID: clientID})
+	if err := c.changed(ctx, Event{Type: EventClientSecretRotated, ClientID: clientID}); err != nil {
+		return "", err
+	}
 	return secret, nil
 }
 

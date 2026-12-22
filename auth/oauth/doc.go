@@ -40,6 +40,15 @@
 //   - Rate limits per client address (IPv6 per /64) and persistent
 //     exponential backoff for client secrets.
 //
+// # Transactions
+//
+// A store that implements [TxStore] can write a change in one SQL
+// transaction: [WithTransactor] lets the server open it, also for
+// [Server.Handler], with [WithAuditTx] writing the audit entry in it, and
+// [Server.DecideTx], [Server.TokenTx], [Server.RevokeTx],
+// [Server.RevokeGrantTx] and [Server.RotateClientSecretTx] write in the
+// caller's. Without either, the server writes step by step.
+//
 // # Tokens and storage
 //
 // Codes, access tokens, refresh tokens and consent handles have the format

@@ -20,6 +20,9 @@
 // store that is not atomic. It uses whole-second times in UTC, so stores may
 // truncate finer precision.
 //
+// [RunTx] checks the transactional path of a store that implements
+// [oauth.TxStore]; call it next to Run.
+//
 // The package has no state; Run may be called from parallel tests whose
 // stores are independent.
 package oauthtest

@@ -181,7 +181,7 @@ func (s *Server[S]) resourceMatches(resources []string) bool {
 // Request returns the pending request for the consent page. It returns
 // [ErrUnknownRequest] when the handle is unknown, expired or already decided.
 func (s *Server[S]) Request(ctx context.Context, handle string) (*Request, error) {
-	pr, _, err := s.pending(ctx, handle, false)
+	pr, err := s.pending(ctx, s.st, handle, false)
 	if err != nil {
 		return nil, err
 	}
@@ -197,27 +197,52 @@ func (s *Server[S]) Request(ctx context.Context, handle string) (*Request, error
 }
 
 // pending loads (and optionally takes) a pending request by handle.
-func (s *Server[S]) pending(ctx context.Context, handle string, take bool) (PendingRequest, [][]byte, error) {
+func (s *Server[S]) pending(ctx context.Context, st records[S], handle string, take bool) (PendingRequest, error) {
 	digests := s.lookupDigests(s.fmtHandle, handle)
 	if digests == nil {
-		return PendingRequest{}, nil, ErrUnknownRequest
+		return PendingRequest{}, ErrUnknownRequest
 	}
-	get := func(d []byte) (PendingRequest, error) { return s.st.Request(ctx, d) }
+	get := func(d []byte) (PendingRequest, error) { return st.Request(ctx, d) }
 	if take {
-		get = func(d []byte) (PendingRequest, error) { return s.st.TakeRequest(ctx, d) }
+		get = func(d []byte) (PendingRequest, error) { return st.TakeRequest(ctx, d) }
 	}
 	pr, err := find(digests, get)
 	if errors.Is(err, ErrNotFound) {
-		return PendingRequest{}, nil, ErrUnknownRequest
+		return PendingRequest{}, ErrUnknownRequest
 	}
 	if err != nil {
-		return PendingRequest{}, nil, wrapOp("get request", err)
+		return PendingRequest{}, wrapOp("get request", err)
 	}
 	if !s.now().Before(pr.ExpiresAt) {
-		return PendingRequest{}, nil, ErrUnknownRequest
+		return PendingRequest{}, ErrUnknownRequest
 	}
-	return pr, digests, nil
+	return pr, nil
 }
+
+// Decision is the signed-in user's answer to a pending request.
+type Decision[S any] struct {
+	// UserID is the authenticated user. It is required.
+	UserID string
+	// Approve is true to grant access, false to deny it.
+	Approve bool
+	// Payload is the application's payload for the grant, see
+	// [Grant.Scope]. It is ignored for a denial.
+	Payload S
+}
+
+// DecisionResult is the outcome of a recorded [Decision].
+type DecisionResult struct {
+	// RedirectURL is where to send the user agent: the client's redirect
+	// URI with an authorization code or access_denied, plus state and the
+	// issuer (RFC 9207). It holds the code: do not log it.
+	RedirectURL string
+	// ClientID is the client the request was from.
+	ClientID string
+	// GrantID is the new grant, or "" for a denial.
+	GrantID string
+}
+
+var errEmptyUserID = reasonError("oauth: decide: empty user ID")
 
 // Decide records the signed-in user's decision on a pending request and
 // returns the URL to send the user agent to: the client's redirect URI with
@@ -225,50 +250,104 @@ func (s *Server[S]) pending(ctx context.Context, handle string, take bool) (Pend
 // issuer (RFC 9207). userID must be the authenticated user; scope is the
 // application's payload for the grant, stored with it. The request is
 // consumed: a second Decide with the same handle returns
-// [ErrUnknownRequest].
+// [ErrUnknownRequest]. It is [Server.DecideWith] returning only the URL.
 func (s *Server[S]) Decide(ctx context.Context, handle, userID string, approve bool, scope S) (string, error) {
-	if userID == "" {
-		return "", reasonError("oauth: decide: empty user ID")
+	r, err := s.DecideWith(ctx, handle, Decision[S]{UserID: userID, Approve: approve, Payload: scope})
+	return r.RedirectURL, err
+}
+
+// DecideWith records a decision on a pending request, as [Server.Decide]
+// describes, and also reports the client and the new grant. It returns
+// [ErrUnknownRequest] when the handle is unknown, expired or already decided,
+// an error for an empty user ID, and store errors wrapped. With
+// [WithTransactor] it runs in one transaction: on an error nothing is stored
+// and the request can be decided again.
+func (s *Server[S]) DecideWith(ctx context.Context, handle string, d Decision[S]) (DecisionResult, error) {
+	if d.UserID == "" {
+		return DecisionResult{}, errEmptyUserID
 	}
-	pr, _, err := s.pending(ctx, handle, true)
+	if s.cfg.transactor != nil {
+		// Do not open a write transaction for a handle that is not there.
+		if _, err := s.pending(ctx, s.st, handle, false); err != nil {
+			return DecisionResult{}, err
+		}
+	}
+	var out DecisionResult
+	err := s.atomically(ctx, "oauth.decide", func(c change[S]) (err error) {
+		out, err = c.decide(ctx, handle, d)
+		return err
+	})
 	if err != nil {
-		return "", err
+		return DecisionResult{}, err
 	}
-	if !approve {
-		s.emit(ctx, Event{Type: EventDenied, ClientID: pr.ClientID, UserID: userID})
+	return out, nil
+}
+
+// DecideTx is [Server.DecideWith] in the caller's transaction: the request is
+// taken and the grant and the code are written through q. It returns
+// [ErrTxUnsupported] when the store does not implement [TxStore], and the
+// errors of DecideWith. On any error, a failing [WithAuditTx] hook included,
+// roll the transaction back: the request can then be decided again. Send the
+// user to the result's URL only after the commit.
+func (s *Server[S]) DecideTx(ctx context.Context, q TxQuerier, handle string, d Decision[S]) (DecisionResult, error) {
+	c, err := s.within(q)
+	if err != nil {
+		return DecisionResult{}, err
+	}
+	if d.UserID == "" {
+		return DecisionResult{}, errEmptyUserID
+	}
+	return c.decide(ctx, handle, d)
+}
+
+func (c change[S]) decide(ctx context.Context, handle string, d Decision[S]) (DecisionResult, error) {
+	s := c.s
+	none := DecisionResult{}
+	pr, err := s.pending(ctx, c.st, handle, true)
+	if err != nil {
+		return none, err
+	}
+	if !d.Approve {
+		if err := c.changed(ctx, Event{Type: EventDenied, ClientID: pr.ClientID, UserID: d.UserID}); err != nil {
+			return none, wrapOp("decide", err)
+		}
 		e := newError(CodeAccessDenied, 400, "the user denied the request")
 		e.redirect, e.state, e.issuer = pr.RedirectURI, pr.State, s.cfg.issuer
-		return e.RedirectURL(), nil
+		return DecisionResult{RedirectURL: e.RedirectURL(), ClientID: pr.ClientID}, nil
 	}
 	now := s.now()
 	grantID, err := newID()
 	if err != nil {
-		return "", wrapOp("grant id", err)
+		return none, wrapOp("grant id", err)
 	}
 	g := Grant[S]{
-		ID: grantID, ClientID: pr.ClientID, ClientName: pr.ClientName, UserID: userID,
-		Resource: pr.Resource, Scopes: pr.Scopes, Scope: scope, NoRefresh: pr.NoRefresh,
+		ID: grantID, ClientID: pr.ClientID, ClientName: pr.ClientName, UserID: d.UserID,
+		Resource: pr.Resource, Scopes: pr.Scopes, Scope: d.Payload, NoRefresh: pr.NoRefresh,
 		CreatedAt: now, ExpiresAt: now.Add(s.cfg.ttls.Grant),
 	}
-	if err := s.st.PutGrant(ctx, g); err != nil {
-		return "", wrapOp("put grant", err)
+	if err := c.st.PutGrant(ctx, g); err != nil {
+		return none, wrapOp("put grant", err)
 	}
 	code, digest, err := s.newSecret(s.fmtCode)
 	if err != nil {
-		return "", wrapOp("code", err)
+		return none, wrapOp("code", err)
 	}
 	rec := CodeRecord{
 		GrantID: g.ID, ClientID: pr.ClientID, RedirectURI: pr.RedirectURI, CodeChallenge: pr.CodeChallenge,
 		CreatedAt: now, ExpiresAt: now.Add(s.cfg.ttls.Code),
 	}
-	if err := s.st.PutCode(ctx, digest, rec); err != nil {
-		return "", wrapOp("put code", err)
+	if err := c.st.PutCode(ctx, digest, rec); err != nil {
+		return none, wrapOp("put code", err)
 	}
-	s.markClientUsed(ctx, pr)
-	s.emit(ctx, Event{Type: EventApproved, ClientID: pr.ClientID, UserID: userID, GrantID: g.ID})
+	if err := c.markClientUsed(ctx, pr); err != nil {
+		return none, wrapOp("mark client used", err)
+	}
+	if err := c.changed(ctx, Event{Type: EventApproved, ClientID: pr.ClientID, UserID: d.UserID, GrantID: g.ID}); err != nil {
+		return none, wrapOp("decide", err)
+	}
 	u, err := url.Parse(pr.RedirectURI)
 	if err != nil {
-		return "", wrapOp("redirect uri", err)
+		return none, wrapOp("redirect uri", err)
 	}
 	q := u.Query()
 	q.Set("code", code)
@@ -277,26 +356,33 @@ func (s *Server[S]) Decide(ctx context.Context, handle, userID string, approve b
 	}
 	q.Set("iss", s.cfg.issuer)
 	u.RawQuery = q.Encode()
-	return u.String(), nil
+	return DecisionResult{RedirectURL: u.String(), ClientID: pr.ClientID, GrantID: g.ID}, nil
 }
 
 // markClientUsed stamps a dynamic client as used so that the cap on unused
-// clients no longer counts it. Failures are ignored: the grant is already
-// valid, and the worst outcome is that the client stays evictable.
-func (s *Server[S]) markClientUsed(ctx context.Context, pr PendingRequest) {
+// clients no longer counts it. Outside a transaction failures are ignored:
+// the grant is already valid, and the worst outcome is that the client stays
+// evictable. In a transaction they are returned, except a client that is
+// gone, because on some databases a failed statement breaks the whole
+// transaction.
+func (c change[S]) markClientUsed(ctx context.Context, pr PendingRequest) error {
 	if pr.ClientSource != SourceDynamic || strings.TrimSpace(pr.ClientID) == "" {
-		return
+		return nil
 	}
-	if st, ok := s.st.(ClientSecretStore); ok {
+	if c.secrets != nil {
 		// Touch only LastUsedAt, so that a concurrent secret rotation is
 		// not overwritten.
-		_ = st.MarkClientUsed(ctx, pr.ClientID, s.now())
-		return
+		err := c.secrets.MarkClientUsed(ctx, pr.ClientID, c.s.now())
+		if c.inTx && err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		return nil
 	}
-	c, err := s.st.Client(ctx, pr.ClientID)
+	cl, err := c.st.Client(ctx, pr.ClientID)
 	if err != nil {
-		return
+		return nil //nolint:nilerr // best effort outside a transaction
 	}
-	c.LastUsedAt = s.now()
-	_ = s.st.PutClient(ctx, c)
+	cl.LastUsedAt = c.s.now()
+	_ = c.st.PutClient(ctx, cl)
+	return nil
 }

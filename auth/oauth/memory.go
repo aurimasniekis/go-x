@@ -14,6 +14,10 @@ import (
 // exits. The zero MemoryStore is ready to use; it is safe for concurrent
 // use and must not be copied after first use. Grant payloads are stored as
 // given (a shallow copy).
+//
+// MemoryStore implements [TxStore] so that the transactional methods of a
+// [Server] can be used in tests. It ignores the querier and has no rollback:
+// a write stays even when the caller's transaction does not commit.
 type MemoryStore[S any] struct {
 	// MaxRequests caps live pending requests; PutRequest returns
 	// [ErrStoreFull] beyond it. Zero means 10000. Set it before first use.
@@ -391,3 +395,90 @@ func (m *MemoryStore[S]) Purge(ctx context.Context, before time.Time) error {
 	}
 	return nil
 }
+
+// PutClientTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) PutClientTx(ctx context.Context, _ Querier, c Client) error {
+	return m.PutClient(ctx, c)
+}
+
+// ClientTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) ClientTx(ctx context.Context, _ Querier, id string) (Client, error) {
+	return m.Client(ctx, id)
+}
+
+// CountUnusedClientsTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) CountUnusedClientsTx(ctx context.Context, _ Querier) (int, error) {
+	return m.CountUnusedClients(ctx)
+}
+
+// EvictOldestUnusedTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) EvictOldestUnusedTx(ctx context.Context, _ Querier, n int) error {
+	return m.EvictOldestUnused(ctx, n)
+}
+
+// RotateClientSecretTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) RotateClientSecretTx(ctx context.Context, _ Querier, id string, digest []byte, oldExpiresAt time.Time) error {
+	return m.RotateClientSecret(ctx, id, digest, oldExpiresAt)
+}
+
+// MarkClientUsedTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) MarkClientUsedTx(ctx context.Context, _ Querier, id string, at time.Time) error {
+	return m.MarkClientUsed(ctx, id, at)
+}
+
+// RequestTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) RequestTx(ctx context.Context, _ Querier, digest []byte) (PendingRequest, error) {
+	return m.Request(ctx, digest)
+}
+
+// TakeRequestTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) TakeRequestTx(ctx context.Context, _ Querier, digest []byte) (PendingRequest, error) {
+	return m.TakeRequest(ctx, digest)
+}
+
+// PutCodeTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) PutCodeTx(ctx context.Context, _ Querier, digest []byte, c CodeRecord) error {
+	return m.PutCode(ctx, digest, c)
+}
+
+// CodeTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) CodeTx(ctx context.Context, _ Querier, digest []byte) (CodeRecord, error) {
+	return m.Code(ctx, digest)
+}
+
+// TakeCodeTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) TakeCodeTx(ctx context.Context, _ Querier, digest []byte, at time.Time) (CodeRecord, error) {
+	return m.TakeCode(ctx, digest, at)
+}
+
+// PutGrantTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) PutGrantTx(ctx context.Context, _ Querier, g Grant[S]) error {
+	return m.PutGrant(ctx, g)
+}
+
+// GrantTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) GrantTx(ctx context.Context, _ Querier, id string) (Grant[S], error) {
+	return m.Grant(ctx, id)
+}
+
+// RevokeGrantTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) RevokeGrantTx(ctx context.Context, _ Querier, id string, at time.Time) error {
+	return m.RevokeGrant(ctx, id, at)
+}
+
+// PutTokenTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) PutTokenTx(ctx context.Context, _ Querier, digest []byte, t TokenRecord) error {
+	return m.PutToken(ctx, digest, t)
+}
+
+// TokenByDigestTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) TokenByDigestTx(ctx context.Context, _ Querier, digest []byte) (TokenRecord, error) {
+	return m.TokenByDigest(ctx, digest)
+}
+
+// MarkRefreshUsedTx implements [TxStore]; it ignores q, which may be nil.
+func (m *MemoryStore[S]) MarkRefreshUsedTx(ctx context.Context, _ Querier, id string, at time.Time) (bool, error) {
+	return m.MarkRefreshUsed(ctx, id, at)
+}
+
+var _ TxStore[struct{}] = (*MemoryStore[struct{}])(nil)

@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/aurimasniekis/go-x/auth/token"
 )
 
 // verifierRE matches a PKCE code verifier (RFC 7636 section 4.1).
@@ -50,7 +52,100 @@ type TokenResponse struct {
 // invalid_grant, unsupported_grant_type, invalid_scope, invalid_target,
 // temporarily_unavailable (429) and server_error (500). The messages never
 // reveal which check of a code or token failed.
+//
+// With [WithTransactor] the exchange runs in one transaction, which also
+// commits the revocation that follows a reused code or refresh token.
 func (s *Server[S]) Token(ctx context.Context, ip string, form url.Values, basic *ClientAuth) (*TokenResponse, *Error) {
+	// The early lookup only serves to not open a transaction.
+	r, e := s.prepareToken(ctx, ip, form, basic, s.cfg.transactor != nil)
+	if e != nil {
+		return nil, e
+	}
+	var res TokenResult
+	err := s.atomically(ctx, "oauth.token", func(c change[S]) (err error) {
+		res, err = c.token(ctx, r)
+		return err
+	})
+	if err != nil {
+		e := asError(err)
+		s.emit(ctx, Event{Type: EventRejected, ClientID: r.clientID, IP: ip, Reason: string(e.Code)})
+		return nil, e
+	}
+	if res.Refused != nil {
+		return nil, res.Refused
+	}
+	return res.Response, nil
+}
+
+// TokenRequest is a token request that passed the checks of
+// [Server.PrepareToken], for [Server.TokenTx]. It holds digests, not the
+// code, token or client secret, is not changed by TokenTx and is safe for
+// concurrent use.
+type TokenRequest struct {
+	ip       string
+	clientID string
+	// unknown is authenticateClient's unknownConfidential.
+	unknown   bool
+	grantType string
+	// digests are those the code or refresh token may be stored under.
+	digests [][]byte
+	// redirectURI and challenge are what a code must be bound to.
+	redirectURI string
+	challenge   string
+	// scope is the optional scope of a refresh.
+	scope string
+}
+
+// TokenResult is the outcome of [Server.TokenTx]. Exactly one of Response
+// and Refused is set. Commit the transaction in both cases: a refusal may
+// carry a revocation that must not be lost.
+type TokenResult struct {
+	// Response is the success response.
+	Response *TokenResponse
+	// Refused is the protocol error to answer with.
+	Refused *Error
+	// ClientID is the client of the request. UserID and GrantID are set
+	// for a success; a refusal for a reused code sets GrantID and one for
+	// a reused refresh token sets both.
+	ClientID string
+	UserID   string
+	GrantID  string
+}
+
+// PrepareToken does the part of [Server.Token] that must stay outside a
+// transaction: the rate limit, the form checks, client authentication with
+// its backoff, and a lookup that refuses an unknown code or refresh token.
+// Call it before opening the transaction and pass the request to
+// [Server.TokenTx]; the arguments are those of Token. The error is the one to
+// answer with.
+//
+// It must not be called inside a write transaction: the backoff store and the
+// reads use their own connections.
+func (s *Server[S]) PrepareToken(ctx context.Context, ip string, form url.Values, basic *ClientAuth) (*TokenRequest, *Error) {
+	return s.prepareToken(ctx, ip, form, basic, true)
+}
+
+// TokenTx exchanges a prepared code or refresh token through q. It returns
+// [ErrTxUnsupported] when the store does not implement [TxStore].
+//
+// A protocol refusal is not an error: it is [TokenResult.Refused], with a nil
+// error, and the transaction must be committed. An error means a failure
+// (answer 500, server_error): roll back. It may be called again with the same
+// request when the transaction is retried; that uses no rate limit and, as
+// events wait for the commit, reports each event once. Send the response only
+// after the commit.
+func (s *Server[S]) TokenTx(ctx context.Context, q TxQuerier, r *TokenRequest) (TokenResult, error) {
+	c, err := s.within(q)
+	if err != nil {
+		return TokenResult{}, err
+	}
+	if r == nil {
+		return TokenResult{}, reasonError("oauth: token: nil request")
+	}
+	return c.token(ctx, r)
+}
+
+func (s *Server[S]) prepareToken(ctx context.Context, ip string, form url.Values, basic *ClientAuth, lookup bool) (*TokenRequest, *Error) {
 	if e := s.allow(s.cfg.limits.Token, ip); e != nil {
 		return nil, e
 	}
@@ -62,12 +157,12 @@ func (s *Server[S]) Token(ctx context.Context, ip string, form url.Values, basic
 		s.emit(ctx, Event{Type: EventRejected, IP: ip, Reason: string(e.Code)})
 		return nil, e
 	}
-	var resp *TokenResponse
-	switch gt := form.Get("grant_type"); gt {
+	r := &TokenRequest{ip: ip, clientID: clientID, unknown: unknown, grantType: form.Get("grant_type")}
+	switch r.grantType {
 	case "authorization_code":
-		resp, e = s.exchangeCode(ctx, ip, clientID, unknown, form)
+		e = s.prepareCode(ctx, r, form, lookup)
 	case "refresh_token":
-		resp, e = s.refresh(ctx, ip, clientID, unknown, form)
+		e = s.prepareRefresh(ctx, r, form, lookup)
 	case "":
 		e = badRequest(CodeInvalidRequest, "grant_type is required")
 	default:
@@ -77,7 +172,91 @@ func (s *Server[S]) Token(ctx context.Context, ip string, form url.Values, basic
 		s.emit(ctx, Event{Type: EventRejected, ClientID: clientID, IP: ip, Reason: string(e.Code)})
 		return nil, e
 	}
-	return resp, nil
+	return r, nil
+}
+
+func invalidCode() *Error {
+	return badRequest(CodeInvalidGrant, "the authorization code is invalid, expired or already used")
+}
+
+func invalidRefresh() *Error {
+	return badRequest(CodeInvalidGrant, "the refresh token is invalid, expired or already used")
+}
+
+func (s *Server[S]) prepareCode(ctx context.Context, r *TokenRequest, form url.Values, lookup bool) *Error {
+	code, verifier, redirect := form.Get("code"), form.Get("code_verifier"), form.Get("redirect_uri")
+	if code == "" || verifier == "" || redirect == "" {
+		return badRequest(CodeInvalidRequest, "code, redirect_uri and code_verifier are required")
+	}
+	if !verifierRE.MatchString(verifier) {
+		return badRequest(CodeInvalidRequest, "code_verifier is malformed")
+	}
+	if !s.resourceMatches(form["resource"]) {
+		return badRequest(CodeInvalidTarget, "resource is not served by this server")
+	}
+	r.redirectURI, r.challenge = redirect, pkceChallenge(verifier)
+	r.digests = s.lookupDigests(s.fmtCode, code)
+	if r.digests == nil || r.unknown {
+		return invalidCode()
+	}
+	if !lookup {
+		return nil
+	}
+	_, err := find(r.digests, func(d []byte) (CodeRecord, error) { return s.st.Code(ctx, d) })
+	if errors.Is(err, ErrNotFound) {
+		return invalidCode()
+	}
+	if err != nil {
+		return internalError("get code", err)
+	}
+	return nil
+}
+
+func (s *Server[S]) prepareRefresh(ctx context.Context, r *TokenRequest, form url.Values, lookup bool) *Error {
+	raw := form.Get("refresh_token")
+	if raw == "" {
+		return badRequest(CodeInvalidRequest, "refresh_token is required")
+	}
+	if !s.resourceMatches(form["resource"]) {
+		return badRequest(CodeInvalidTarget, "resource is not served by this server")
+	}
+	r.scope = form.Get("scope")
+	r.digests = s.lookupDigests(s.fmtRefresh, raw)
+	if r.digests == nil || r.unknown {
+		return invalidRefresh()
+	}
+	if !lookup {
+		return nil
+	}
+	rec, err := find(r.digests, func(d []byte) (TokenRecord, error) { return s.st.TokenByDigest(ctx, d) })
+	if errors.Is(err, ErrNotFound) || (err == nil && rec.Kind != KindRefresh) {
+		return invalidRefresh()
+	}
+	if err != nil {
+		return internalError("get token", err)
+	}
+	return nil
+}
+
+// token is the part of the token endpoint that writes. A failure is returned
+// as the error, a refusal in the result.
+func (c change[S]) token(ctx context.Context, r *TokenRequest) (TokenResult, error) {
+	res := TokenResult{ClientID: r.clientID}
+	var e *Error
+	if r.grantType == "authorization_code" {
+		e = c.exchangeCode(ctx, r, &res)
+	} else {
+		e = c.refresh(ctx, r, &res)
+	}
+	if e == nil {
+		return res, nil
+	}
+	if e.Code == CodeServerError {
+		return TokenResult{}, e.cause
+	}
+	res.Response, res.Refused = nil, e
+	c.notify(ctx, Event{Type: EventRejected, ClientID: r.clientID, IP: r.ip, Reason: string(e.Code)})
+	return res, nil
 }
 
 // onceOnly refuses a form that repeats a parameter (RFC 6749 section 3.2).
@@ -165,131 +344,118 @@ func pkceChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func (s *Server[S]) exchangeCode(ctx context.Context, ip, clientID string, unknown bool, form url.Values) (*TokenResponse, *Error) {
-	code, verifier, redirect := form.Get("code"), form.Get("code_verifier"), form.Get("redirect_uri")
-	if code == "" || verifier == "" || redirect == "" {
-		return nil, badRequest(CodeInvalidRequest, "code, redirect_uri and code_verifier are required")
-	}
-	if !verifierRE.MatchString(verifier) {
-		return nil, badRequest(CodeInvalidRequest, "code_verifier is malformed")
-	}
-	if !s.resourceMatches(form["resource"]) {
-		return nil, badRequest(CodeInvalidTarget, "resource is not served by this server")
-	}
-	invalid := badRequest(CodeInvalidGrant, "the authorization code is invalid, expired or already used")
-	digests := s.lookupDigests(s.fmtCode, code)
-	if digests == nil || unknown {
-		return nil, invalid
-	}
+func (c change[S]) exchangeCode(ctx context.Context, r *TokenRequest, res *TokenResult) *Error {
+	s := c.s
 	// Check the bindings with a read that does not consume the code: a
 	// party that merely saw the code (logs, referrer) but lacks the
 	// verifier or the client must not be able to spend it, nor make the
 	// legitimate exchange look like a replay.
-	peek, err := find(digests, func(d []byte) (CodeRecord, error) { return s.st.Code(ctx, d) })
+	peek, err := find(r.digests, func(d []byte) (CodeRecord, error) { return c.st.Code(ctx, d) })
 	if errors.Is(err, ErrNotFound) {
-		return nil, invalid
+		return invalidCode()
 	}
 	if err != nil {
-		return nil, internalError("get code", err)
+		return internalError("get code", err)
 	}
-	if peek.ClientID != clientID || peek.RedirectURI != redirect ||
-		subtle.ConstantTimeCompare([]byte(pkceChallenge(verifier)), []byte(peek.CodeChallenge)) != 1 {
-		return nil, invalid
+	if peek.ClientID != r.clientID || peek.RedirectURI != r.redirectURI ||
+		subtle.ConstantTimeCompare([]byte(r.challenge), []byte(peek.CodeChallenge)) != 1 {
+		return invalidCode()
 	}
 	now := s.now()
-	rec, err := find(digests, func(d []byte) (CodeRecord, error) { return s.st.TakeCode(ctx, d, now) })
+	rec, err := find(r.digests, func(d []byte) (CodeRecord, error) { return c.st.TakeCode(ctx, d, now) })
 	if errors.Is(err, ErrNotFound) {
-		return nil, invalid
+		return invalidCode()
 	}
 	if err != nil {
-		return nil, internalError("take code", err)
+		return internalError("take code", err)
 	}
 	if !rec.UsedAt.IsZero() {
 		// A replayed code: whoever holds the grant's tokens may be the
 		// attacker, so end the grant.
-		if err := s.st.RevokeGrant(ctx, rec.GrantID, now); err != nil && !errors.Is(err, ErrNotFound) {
-			return nil, internalError("revoke grant", err)
+		if err := c.st.RevokeGrant(ctx, rec.GrantID, now); err != nil && !errors.Is(err, ErrNotFound) {
+			return internalError("revoke grant", err)
 		}
-		s.emit(ctx, Event{Type: EventReuseDetected, ClientID: rec.ClientID, GrantID: rec.GrantID, IP: ip, Reason: "code"})
-		return nil, invalid
+		if err := c.changed(ctx, Event{Type: EventReuseDetected, ClientID: rec.ClientID, GrantID: rec.GrantID, IP: r.ip, Reason: "code"}); err != nil {
+			return internalError("code reuse", err)
+		}
+		res.GrantID = rec.GrantID
+		return invalidCode()
 	}
 	if !now.Before(rec.ExpiresAt) {
-		return nil, invalid
+		return invalidCode()
 	}
-	g, err := s.st.Grant(ctx, rec.GrantID)
+	g, err := c.st.Grant(ctx, rec.GrantID)
 	if errors.Is(err, ErrNotFound) || (err == nil && (!g.Active(now) || g.Resource != s.resource)) {
-		return nil, invalid
+		return invalidCode()
 	}
 	if err != nil {
-		return nil, internalError("get grant", err)
+		return internalError("get grant", err)
 	}
-	resp, e := s.issue(ctx, g)
+	resp, e := c.issue(ctx, g)
 	if e != nil {
-		return nil, e
+		return e
 	}
-	s.emit(ctx, Event{Type: EventTokenIssued, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: ip})
-	return resp, nil
+	if err := c.changed(ctx, Event{Type: EventTokenIssued, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip}); err != nil {
+		return internalError("issue tokens", err)
+	}
+	res.Response, res.UserID, res.GrantID = resp, g.UserID, g.ID
+	return nil
 }
 
-func (s *Server[S]) refresh(ctx context.Context, ip, clientID string, unknown bool, form url.Values) (*TokenResponse, *Error) {
-	raw := form.Get("refresh_token")
-	if raw == "" {
-		return nil, badRequest(CodeInvalidRequest, "refresh_token is required")
-	}
-	if !s.resourceMatches(form["resource"]) {
-		return nil, badRequest(CodeInvalidTarget, "resource is not served by this server")
-	}
-	invalid := badRequest(CodeInvalidGrant, "the refresh token is invalid, expired or already used")
-	digests := s.lookupDigests(s.fmtRefresh, raw)
-	if digests == nil || unknown {
-		return nil, invalid
-	}
-	rec, err := find(digests, func(d []byte) (TokenRecord, error) { return s.st.TokenByDigest(ctx, d) })
+func (c change[S]) refresh(ctx context.Context, r *TokenRequest, res *TokenResult) *Error {
+	s := c.s
+	rec, err := find(r.digests, func(d []byte) (TokenRecord, error) { return c.st.TokenByDigest(ctx, d) })
 	if errors.Is(err, ErrNotFound) || (err == nil && rec.Kind != KindRefresh) {
-		return nil, invalid
+		return invalidRefresh()
 	}
 	if err != nil {
-		return nil, internalError("get token", err)
+		return internalError("get token", err)
 	}
 	now := s.now()
-	g, err := s.st.Grant(ctx, rec.GrantID)
+	g, err := c.st.Grant(ctx, rec.GrantID)
 	if errors.Is(err, ErrNotFound) {
-		return nil, invalid
+		return invalidRefresh()
 	}
 	if err != nil {
-		return nil, internalError("get grant", err)
+		return internalError("get grant", err)
 	}
-	if g.ClientID != clientID || !now.Before(rec.ExpiresAt) || !g.Active(now) || g.Resource != s.resource {
-		return nil, invalid
+	if g.ClientID != r.clientID || !now.Before(rec.ExpiresAt) || !g.Active(now) || g.Resource != s.resource {
+		return invalidRefresh()
 	}
 	if g.NoRefresh {
-		return nil, badRequest(CodeUnauthorizedClient, "the client did not register the refresh_token grant")
+		return badRequest(CodeUnauthorizedClient, "the client did not register the refresh_token grant")
 	}
-	if se := checkRefreshScope(form.Get("scope"), g.Scopes); se != nil {
-		return nil, se
+	if se := checkRefreshScope(r.scope, g.Scopes); se != nil {
+		return se
 	}
 	first := rec.UsedAt.IsZero()
 	if first {
-		first, err = s.st.MarkRefreshUsed(ctx, rec.ID, now)
+		first, err = c.st.MarkRefreshUsed(ctx, rec.ID, now)
 		if err != nil {
-			return nil, internalError("mark refresh used", err)
+			return internalError("mark refresh used", err)
 		}
 	}
 	if !first {
 		// Reuse of a rotated refresh token: the legitimate client and a
 		// thief both hold tokens of this grant. End it.
-		if err := s.st.RevokeGrant(ctx, g.ID, now); err != nil && !errors.Is(err, ErrNotFound) {
-			return nil, internalError("revoke grant", err)
+		if err := c.st.RevokeGrant(ctx, g.ID, now); err != nil && !errors.Is(err, ErrNotFound) {
+			return internalError("revoke grant", err)
 		}
-		s.emit(ctx, Event{Type: EventReuseDetected, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: ip, Reason: "refresh"})
-		return nil, invalid
+		if err := c.changed(ctx, Event{Type: EventReuseDetected, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip, Reason: "refresh"}); err != nil {
+			return internalError("refresh reuse", err)
+		}
+		res.UserID, res.GrantID = g.UserID, g.ID
+		return invalidRefresh()
 	}
-	resp, e := s.issue(ctx, g)
+	resp, e := c.issue(ctx, g)
 	if e != nil {
-		return nil, e
+		return e
 	}
-	s.emit(ctx, Event{Type: EventTokenRefreshed, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: ip})
-	return resp, nil
+	if err := c.changed(ctx, Event{Type: EventTokenRefreshed, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip}); err != nil {
+		return internalError("refresh tokens", err)
+	}
+	res.Response, res.UserID, res.GrantID = resp, g.UserID, g.ID
+	return nil
 }
 
 // parseRefreshScope checks the optional scope of a refresh request: it must
@@ -313,7 +479,8 @@ func checkRefreshScope(raw string, granted []string) *Error {
 }
 
 // issue creates and stores an access token and a refresh token for g.
-func (s *Server[S]) issue(ctx context.Context, g Grant[S]) (*TokenResponse, *Error) {
+func (c change[S]) issue(ctx context.Context, g Grant[S]) (*TokenResponse, *Error) {
+	s := c.s
 	now := s.now()
 	capped := func(d time.Duration) time.Time {
 		t := now.Add(d)
@@ -331,7 +498,7 @@ func (s *Server[S]) issue(ctx context.Context, g Grant[S]) (*TokenResponse, *Err
 		return nil, internalError("token id", err)
 	}
 	at := TokenRecord{ID: aid, Kind: KindAccess, GrantID: g.ID, CreatedAt: now, ExpiresAt: capped(s.cfg.ttls.Access)}
-	if err := s.st.PutToken(ctx, accessDigest, at); err != nil {
+	if err := c.st.PutToken(ctx, accessDigest, at); err != nil {
 		return nil, internalError("put token", err)
 	}
 	resp := &TokenResponse{
@@ -350,7 +517,7 @@ func (s *Server[S]) issue(ctx context.Context, g Grant[S]) (*TokenResponse, *Err
 		return nil, internalError("token id", err)
 	}
 	rt := TokenRecord{ID: rid, Kind: KindRefresh, GrantID: g.ID, CreatedAt: now, ExpiresAt: capped(s.cfg.ttls.Refresh)}
-	if err := s.st.PutToken(ctx, refreshDigest, rt); err != nil {
+	if err := c.st.PutToken(ctx, refreshDigest, rt); err != nil {
 		return nil, internalError("put token", err)
 	}
 	resp.RefreshToken = refresh
@@ -362,54 +529,159 @@ func (s *Server[S]) issue(ctx context.Context, g Grant[S]) (*TokenResponse, *Err
 // the token was issued to the authenticated client. Unknown, expired and
 // foreign tokens are accepted silently, so a nil result does not say whether
 // anything was revoked. form holds token (required) and client_id; basic and
-// ip are as in [Server.Token].
+// ip are as in [Server.Token]. With [WithTransactor] the revocation runs in
+// one transaction, opened only when the token is one of the client's.
 func (s *Server[S]) Revoke(ctx context.Context, ip string, form url.Values, basic *ClientAuth) *Error {
-	if e := s.allow(s.cfg.limits.Revoke, ip); e != nil {
-		return e
-	}
-	if e := onceOnly(form, "token", "client_id", "client_secret", "token_type_hint"); e != nil {
-		return e
-	}
-	clientID, _, e := s.authenticateClient(ctx, ip, form, basic)
+	r, e := s.prepareRevoke(ctx, ip, form, basic, s.cfg.transactor != nil)
 	if e != nil {
 		return e
 	}
-	raw := form.Get("token")
-	if raw == "" {
-		return badRequest(CodeInvalidRequest, "token is required")
-	}
-	for _, f := range [...]struct {
-		kind TokenKind
-		fn   func(string) [][]byte
-	}{
-		{KindAccess, func(r string) [][]byte { return s.lookupDigests(s.fmtAccess, r) }},
-		{KindRefresh, func(r string) [][]byte { return s.lookupDigests(s.fmtRefresh, r) }},
-	} {
-		digests := f.fn(raw)
-		if digests == nil {
-			continue
-		}
-		rec, err := find(digests, func(d []byte) (TokenRecord, error) { return s.st.TokenByDigest(ctx, d) })
-		if errors.Is(err, ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return internalError("get token", err)
-		}
-		g, err := s.st.Grant(ctx, rec.GrantID)
-		if errors.Is(err, ErrNotFound) || (err == nil && g.ClientID != clientID) {
-			return nil
-		}
-		if err != nil {
-			return internalError("get grant", err)
-		}
-		if err := s.st.RevokeGrant(ctx, g.ID, s.now()); err != nil && !errors.Is(err, ErrNotFound) {
-			return internalError("revoke grant", err)
-		}
-		s.emit(ctx, Event{Type: EventRevoked, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: ip, Reason: "client"})
+	if r.digests == nil {
 		return nil
 	}
+	err := s.atomically(ctx, "oauth.revoke", func(c change[S]) error {
+		_, err := c.revoke(ctx, r)
+		return err
+	})
+	if err != nil {
+		return asError(err)
+	}
 	return nil
+}
+
+// RevokeRequest is a revocation request that passed the checks of
+// [Server.PrepareRevoke], for [Server.RevokeTx]. It holds digests, not the
+// token or client secret, is not changed by RevokeTx and is safe for
+// concurrent use.
+type RevokeRequest struct {
+	ip       string
+	clientID string
+	// digests are those the token may be stored under; nil when there is
+	// nothing to revoke.
+	digests [][]byte
+}
+
+// RevokeResult is the outcome of [Server.RevokeTx].
+type RevokeResult struct {
+	// Revoked is false for an unknown or foreign token. Answer 200 either
+	// way (RFC 7009).
+	Revoked bool
+	// ClientID is the client of the request. UserID and GrantID are set
+	// when Revoked is true.
+	ClientID string
+	UserID   string
+	GrantID  string
+}
+
+// PrepareRevoke does the part of [Server.Revoke] that must stay outside a
+// transaction: the rate limit, the form checks, client authentication with
+// its backoff, and a lookup of the token, so that RevokeTx has nothing to do
+// for an unknown or foreign one. The arguments are those of Revoke; the error
+// is the one to answer with. It must not be called inside a write
+// transaction.
+func (s *Server[S]) PrepareRevoke(ctx context.Context, ip string, form url.Values, basic *ClientAuth) (*RevokeRequest, *Error) {
+	return s.prepareRevoke(ctx, ip, form, basic, true)
+}
+
+// RevokeTx revokes the grant of a prepared token through q. It returns
+// [ErrTxUnsupported] when the store does not implement [TxStore]; on an
+// error roll the transaction back and answer 500. It may be called again with
+// the same request when the transaction is retried.
+func (s *Server[S]) RevokeTx(ctx context.Context, q TxQuerier, r *RevokeRequest) (RevokeResult, error) {
+	c, err := s.within(q)
+	if err != nil {
+		return RevokeResult{}, err
+	}
+	if r == nil {
+		return RevokeResult{}, reasonError("oauth: revoke: nil request")
+	}
+	res, err := c.revoke(ctx, r)
+	if err != nil {
+		if e, ok := errors.AsType[*Error](err); ok {
+			return RevokeResult{}, e.cause
+		}
+		return RevokeResult{}, err
+	}
+	return res, nil
+}
+
+func (s *Server[S]) prepareRevoke(ctx context.Context, ip string, form url.Values, basic *ClientAuth, lookup bool) (*RevokeRequest, *Error) {
+	if e := s.allow(s.cfg.limits.Revoke, ip); e != nil {
+		return nil, e
+	}
+	if e := onceOnly(form, "token", "client_id", "client_secret", "token_type_hint"); e != nil {
+		return nil, e
+	}
+	clientID, _, e := s.authenticateClient(ctx, ip, form, basic)
+	if e != nil {
+		return nil, e
+	}
+	raw := form.Get("token")
+	if raw == "" {
+		return nil, badRequest(CodeInvalidRequest, "token is required")
+	}
+	r := &RevokeRequest{ip: ip, clientID: clientID}
+	for _, f := range [...]token.Format{s.fmtAccess, s.fmtRefresh} {
+		if r.digests = s.lookupDigests(f, raw); r.digests != nil {
+			break
+		}
+	}
+	if r.digests == nil || !lookup {
+		return r, nil
+	}
+	_, ok, e := s.direct().revocable(ctx, r)
+	if e != nil {
+		return nil, e
+	}
+	if !ok {
+		r.digests = nil
+	}
+	return r, nil
+}
+
+// revocable returns the grant of the request's token, and false when the
+// token is unknown or was issued to another client.
+func (c change[S]) revocable(ctx context.Context, r *RevokeRequest) (Grant[S], bool, *Error) {
+	var none Grant[S]
+	rec, err := find(r.digests, func(d []byte) (TokenRecord, error) { return c.st.TokenByDigest(ctx, d) })
+	if errors.Is(err, ErrNotFound) {
+		return none, false, nil
+	}
+	if err != nil {
+		return none, false, internalError("get token", err)
+	}
+	g, err := c.st.Grant(ctx, rec.GrantID)
+	if errors.Is(err, ErrNotFound) || (err == nil && g.ClientID != r.clientID) {
+		return none, false, nil
+	}
+	if err != nil {
+		return none, false, internalError("get grant", err)
+	}
+	return g, true, nil
+}
+
+// revoke is the part of the revocation endpoint that writes. Its errors are
+// *Error.
+func (c change[S]) revoke(ctx context.Context, r *RevokeRequest) (RevokeResult, error) {
+	res := RevokeResult{ClientID: r.clientID}
+	if r.digests == nil {
+		return res, nil
+	}
+	g, ok, e := c.revocable(ctx, r)
+	if e != nil {
+		return RevokeResult{}, e
+	}
+	if !ok {
+		return res, nil
+	}
+	if err := c.st.RevokeGrant(ctx, g.ID, c.s.now()); err != nil && !errors.Is(err, ErrNotFound) {
+		return RevokeResult{}, internalError("revoke grant", err)
+	}
+	if err := c.changed(ctx, Event{Type: EventRevoked, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip, Reason: "client"}); err != nil {
+		return RevokeResult{}, internalError("revoke", err)
+	}
+	res.Revoked, res.UserID, res.GrantID = true, g.UserID, g.ID
+	return res, nil
 }
 
 // Authenticate checks a bearer access token and returns the grant it

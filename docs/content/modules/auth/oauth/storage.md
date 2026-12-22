@@ -121,6 +121,28 @@ A store that does each update in one statement, as above, has no such point
 and need not implement it. An atomic store makes the suite wait one second per
 scenario.
 
+`Run` does not check transactions. For a `TxStore` also call `RunTx`, with a
+querier in a transaction of your database (nil is a fake one, enough only for
+a store that ignores it):
+
+```go
+oauthtest.RunTx(t, newTestStore, newTestTx, newAccess)
+```
+
+Rollback itself is for your own tests: run `DecideTx`, roll back, and check
+that nothing stayed and the request can be decided again.
+
+### Transactions
+
+The optional [`TxStore`](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/tx.go) lets the server write in one SQL
+transaction, see [Transactions and audit](transactions.md). It embeds
+`Store` and `ClientSecretStore` and adds a `...Tx(ctx, q, ...)` form of their
+client, code, grant and token methods, `RequestTx` and `TakeRequestTx`.
+`PutRequest`, `ListGrants` and the purges have none. Writing each query once
+against `Querier`, and calling it with the database or with `q`, keeps the two
+forms the same. A method that is atomic because it opens a transaction of its
+own must, in its Tx form, do the same statements in `q`'s.
+
 ## Digests and key rotation
 
 Codes, tokens and handles are stored as digests from a `token.Hasher`. The
