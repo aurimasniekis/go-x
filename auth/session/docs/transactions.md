@@ -14,7 +14,8 @@ manager's `Tx` methods write through a `session.Querier` you pass in.
 A store opts in by implementing `session.TxStore` next to `session.Store`.
 Each method mirrors the plain one and takes the `Querier` right after `ctx`:
 `CreateTx`, `ByDigestTx`, `RevokeTx`, `RevokeIDTx` and `RevokeUserTx`.
-`ReauthenticateTx` on the manager also needs `session.ReauthTxStore`.
+`ReauthenticateTx` on the manager also needs `session.ReauthTxStore`, and
+`RevokeIDReportTx` needs `session.ReportTxStore`.
 `*sql.DB`, `*sql.Tx`, `*sql.Conn` and the sqlitedb transaction satisfy
 `Querier`. The store never begins, commits or rolls back, and never keeps
 the `Querier`. `MemoryStore` implements `TxStore` and ignores it.
@@ -42,7 +43,7 @@ if err := tx.Commit(); err != nil {
 ```
 
 Rotation revokes the old session, so `RotateTx` (and `RevokeTx`,
-`RevokeIDTx`, `RevokeUserTx`) take a `session.TxQuerier`: a `Querier` with
+`RevokeIDTx`, `RevokeIDReportTx`, `RevokeUserTx`) take a `session.TxQuerier`: a `Querier` with
 `AfterCommit(func())`. The revocation signal ([streams](streams.md)) and
 the audit event run there, so a rolled-back transaction signals nothing
 and reports nothing. The sqlitedb transaction already has `AfterCommit`;

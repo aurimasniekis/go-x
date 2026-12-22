@@ -56,6 +56,36 @@ session with `MFA: true` instead.
 Rotate on every other privilege change too: a role change, switching to
 an administrator mode, linking an identity.
 
+## Requests in flight during a rotation
+
+A browser can have several requests running when the session rotates:
+another tab, a background fetch, an image. A request that left with the
+old cookie just before `Rotate` is refused afterwards, because the old
+session is revoked. Its response can also arrive **after** the response
+that set the new cookie. If it cleared the cookie, the browser would drop
+the new one and the user would be signed out.
+
+So `Manager.Middleware` does not clear the cookie of a session revoked
+with `ReasonRotated`. That request is still refused: it reaches the
+handler without a session, and the next one carries the new cookie. In
+your own code:
+
+- Do not send `cookie.Clear()` just because a request has no session, or
+  because `Rotate` or `Authenticate` returned `ErrUnauthorized`: a
+  concurrent request may have rotated the token. Clear it when the user
+  signs out.
+- If you replace a session yourself, such as revoking the old one at
+  sign-in, revoke it with `session.ReasonRotated`.
+- A script that gets a "not signed in" answer around a step-up should
+  retry once before it sends the user to the sign-in page.
+
+The reason is read from the revoked row. Once `Purge` has deleted that
+row, the old token is merely unknown and the middleware clears the cookie
+again. `WithRetention` keeps rows longer. To never clear the cookie of a
+refused session, set `KeepRefusedCookie` in the middleware
+configuration; dead tokens are then sent until the cookie is replaced,
+cleared at sign-out or expires.
+
 ## Recent authentication
 
 Some actions need proof that the person at the keyboard is the account

@@ -121,8 +121,8 @@ func WithIDFunc(ids func() string) Option {
 
 // WithRevocations sets the [Revocations] the manager notifies after it
 // revokes sessions ([Manager.Revoke], [Manager.RevokeID],
-// [Manager.RevokeUser], [Manager.RevokeScope] and the rotation of
-// [Manager.Rotate]), and the one [Manager.Watch] registers streams with.
+// [Manager.RevokeIDReport], [Manager.RevokeUser], [Manager.RevokeScope]
+// and the rotation of [Manager.Rotate]), and the one [Manager.Watch] registers streams with.
 // The transactional methods notify only after the caller's transaction
 // commits. A signal means "check again", not "revoked". Default: none.
 func WithRevocations(r *Revocations) Option { return func(c *config) { c.revs = r } }

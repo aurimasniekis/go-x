@@ -205,6 +205,28 @@ func (m *Manager) RevokeIDTx(ctx context.Context, q TxQuerier, userID, id, reaso
 	return m.revokeID(ctx, userID, id, reason, o)
 }
 
+// RevokeIDReportTx is [Manager.RevokeIDReport] in the caller's
+// transaction, with signal and audit event after the commit. The result
+// holds only if the transaction commits.
+//
+// It returns [ErrTxUnsupported] when the store does not implement
+// [TxStore], [ErrReportUnsupported] when it does not implement
+// [ReportTxStore], and the errors of [Manager.RevokeIDReport].
+func (m *Manager) RevokeIDReportTx(ctx context.Context, q TxQuerier, userID, id, reason string) (bool, error) {
+	o, err := m.inTxCommit(q)
+	if err != nil {
+		return false, err
+	}
+	rs, ok := m.st.(ReportTxStore)
+	if !ok {
+		return false, ErrReportUnsupported
+	}
+	return m.endID(ctx, userID, id, reason, o.after,
+		func(ctx context.Context, userID, id, reason string, at time.Time) (bool, error) {
+			return rs.RevokeIDReportTx(ctx, q, userID, id, reason, at)
+		})
+}
+
 // RevokeUserTx is [Manager.RevokeUser] in the caller's transaction,
 // with signal and audit event after the commit. It returns
 // [ErrTxUnsupported] when the store does not implement [TxStore].
