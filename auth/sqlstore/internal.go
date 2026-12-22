@@ -58,6 +58,16 @@ func read(ctx context.Context, db *sqlitedb.DB, name string, fn func(q querier) 
 	return wrap(name, db.ReadTx(ctx, name, func(tx *sqlitedb.Tx) error { return fn(tx) }))
 }
 
+// touchExec runs a last-use write: one autocommit UPDATE on the writer
+// connection, not a [sqlitedb.DB.Tx], so that a busy database is not retried
+// and the call waits for the write lock for at most one busy timeout. It
+// returns the number of rows changed; the error is not yet wrapped.
+func touchExec(ctx context.Context, db *sqlitedb.DB, query string, args ...any) (int64, error) {
+	n, err := execCount(ctx, db.Write(), query, args...)
+	db.Health().Observe(err) // as DB.Tx does for its writes
+	return n, err
+}
+
 // requireRow turns "no row changed" into missing.
 func requireRow(res sql.Result, err error, missing error) error {
 	if err != nil {

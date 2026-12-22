@@ -84,4 +84,14 @@
 //
 // Every store is safe for concurrent use. Writes go through the single
 // writer connection of [sqlitedb.DB]; reads use its read pool.
+//
+// # Last-use writes
+//
+// Writes run in [sqlitedb.DB.Tx], which retries a busy database (up to
+// sqlitedb.WithMaxAttempts times, each waiting up to the busy timeout). The
+// last-use time is a convenience field written on the request path, so
+// [SessionStore.Touch] and [TokenStore.Touch] are tried once instead and wait
+// for the write lock for at most one busy timeout. The session and token
+// managers report a failed Touch to their audit hook and do not fail the
+// request.
 package sqlstore
