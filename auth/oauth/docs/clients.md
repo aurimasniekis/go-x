@@ -165,8 +165,8 @@ Only scopes from `WithScopes` exist. Clients may omit `scope`; the grant
 then has none and the application decides what that means. A `resource`
 parameter (RFC 8707) must name the server's resource, compared with the
 scheme and host lowercased and default ports dropped; absent means the
-server's resource. Refresh requests may repeat the grant's scope but cannot
-widen or narrow it.
+server's resource. A refresh may name a subset
+of the grant's scopes (with a `GrantStore`), never more.
 
 ## Scopes a client may request
 
