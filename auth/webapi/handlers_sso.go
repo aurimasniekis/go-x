@@ -341,7 +341,14 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 	// asks for: the local TOTP applies to password sign-ins only, unless
 	// WithSSOSecondFactor asks for it here too.
 	limited := a.set.ssoMFA && u.TOTPEnabled
-	if _, err := a.startSession(w, r, u, "oidc", p.ID, limited, map[string]string{sessionIssuerKey: res.Claims.Issuer}); err != nil {
+	was := relied{user: u, anyPassword: true, anyTOTP: !a.set.ssoMFA, issuer: res.Claims.Issuer, subject: res.Claims.Subject}
+	_, err = a.startSession(w, r, was, "oidc", p.ID, limited, map[string]string{sessionIssuerKey: res.Claims.Issuer})
+	if errors.Is(err, errAccountChanged) {
+		a.audit(r, nil, "login", audit.OutcomeFailure, reasonAccountChanged, audit.Target{Kind: "user", ID: u.ID}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer})
+		a.ssoFailed(w, r, flowLogin, "failed")
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	a.audit(r, &u, "login", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer, "second_factor_pending": limited})
@@ -364,7 +371,13 @@ func (a *API) ssoReauth(w http.ResponseWriter, r *http.Request, res *oidc.Result
 		a.ssoFailed(w, r, flowReauth, "failed")
 		return nil //nolint:nilerr // a store error and a mismatch both end in the same flag; the audit event records it
 	}
-	if _, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}); err != nil {
+	was := relied{issuer: res.Claims.Issuer, subject: res.Claims.Subject}
+	_, err = a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}, was, "session.reauth")
+	if errors.Is(err, errAccountChanged) || errors.Is(err, session.ErrUnauthorized) {
+		a.ssoFailed(w, r, flowReauth, "failed")
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	a.audit(r, &id.user, "session.reauth", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"method": "oidc"})

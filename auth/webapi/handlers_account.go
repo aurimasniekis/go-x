@@ -16,6 +16,10 @@ import (
 	"github.com/aurimasniekis/go-x/auth/token"
 )
 
+// reasonPasswordChanged is the revoke reason of the sessions a password change
+// ends.
+const reasonPasswordChanged = "password_changed"
+
 // totpAAD binds a sealed secret to its user.
 func totpAAD(userID string) []byte { return []byte("webapi/totp/" + userID) }
 
@@ -58,7 +62,8 @@ func (a *API) newRecoveryCodes(userID string) (codes []string, digests [][]byte,
 
 // changePassword needs a recent sign-in (and second factor, when on) and,
 // when the account has a password, the current one. It ends every other
-// session and rotates this one.
+// session and rotates this one. Once the new password is stored, a failure to
+// do either ends all the user's sessions.
 func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identity) error {
 	var in ChangePasswordRequest
 	if err := decode(w, r, &in); err != nil {
@@ -69,7 +74,7 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 		return err
 	}
 	if u.PasswordHash != "" {
-		if err := a.checkPassword(r, u, in.CurrentPassword); err != nil {
+		if err := a.checkPassword(r, &u, in.CurrentPassword); err != nil {
 			return err
 		}
 	}
@@ -91,19 +96,34 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 	if !won {
 		return apperr.New(apperr.CodeConflict, "the password changed meanwhile, try again")
 	}
-	n, err := a.cfg.Sessions.RevokeUser(r.Context(), u.ID, id.sess.ID, "password_changed")
+	// The new password is stored: what follows runs, or ends every session,
+	// also when the client has left.
+	n, err := a.cfg.Sessions.RevokeUser(context.WithoutCancel(r.Context()), u.ID, id.sess.ID, reasonPasswordChanged)
 	if err != nil {
+		a.endSessions(r.Context(), u.ID)
 		return a.internal("revoke other sessions", err)
 	}
 	u.PasswordHash = hash
 	id.user = u
-	fresh, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: true})
+	fresh, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}, relied{}, "password.change")
 	if err != nil {
+		// The old token, or what someone else who holds it rotated it into,
+		// must not stay signed in across the password change.
+		a.endSessions(r.Context(), u.ID)
 		return err
 	}
 	a.audit(r, &u, "password.change", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"sessions_revoked": n})
 	writeJSON(w, http.StatusOK, a.meDoc(r.Context(), fresh))
 	return nil
+}
+
+// endSessions ends every session of a user whose password was replaced by a
+// request that then failed. It runs even when the request is canceled. A
+// failure is only logged: the request fails already.
+func (a *API) endSessions(ctx context.Context, userID string) {
+	if _, err := a.cfg.Sessions.RevokeUser(context.WithoutCancel(ctx), userID, "", reasonPasswordChanged); err != nil {
+		a.set.log.ErrorContext(ctx, "webapi: end sessions after a password change", "err", err)
+	}
 }
 
 // Enrollment is the response of POST /2fa/enroll. The secret exists in this
@@ -203,12 +223,13 @@ func (a *API) confirmTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 	}
 	u.TOTPEnabled, u.TOTPLastStep = true, step
 	id.user = u
+	// Audited here: two-factor is on even when the session below is refused.
+	a.audit(r, &u, "mfa.enable", audit.OutcomeSuccess, "", audit.Target{}, nil)
 	// A second factor was just proven: rotate into a session that says so.
-	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true})
+	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true}, relied{}, "mfa.enable_session")
 	if err != nil {
 		return err
 	}
-	a.audit(r, &u, "mfa.enable", audit.OutcomeSuccess, "", audit.Target{}, nil)
 	me := a.meDoc(r.Context(), fresh)
 	writeJSON(w, http.StatusOK, Confirmation{RecoveryCodes: codes, Me: &me})
 	return nil
@@ -333,9 +354,35 @@ func (a *API) issueToken(w http.ResponseWriter, r *http.Request, id *identity) e
 	case err != nil:
 		return a.internal("issue token", err)
 	}
+	if err := a.confirmIssued(r, u); err != nil {
+		// Nobody has seen the token, so a failure here is only logged.
+		if rerr := a.cfg.Tokens.Revoke(context.WithoutCancel(r.Context()), rec.ID); rerr != nil {
+			a.set.log.WarnContext(r.Context(), "webapi: revoke refused token", "err", rerr)
+		}
+		if !errors.Is(err, errAccountChanged) {
+			return a.internal("confirm account", err)
+		}
+		a.audit(r, &u, "token.issue", audit.OutcomeFailure, reasonAccountChanged, audit.Target{Kind: "api_token", ID: rec.ID}, nil)
+		return apperr.New(apperr.CodeUnauthenticated, "sign in required")
+	}
 	a.audit(r, &u, "token.issue", audit.OutcomeSuccess, "", audit.Target{Kind: "api_token", ID: rec.ID}, nil)
 	writeJSON(w, http.StatusCreated, IssuedToken{Token: raw, TokenInfo: tokenInfo(rec)})
 	return nil
+}
+
+// confirmIssued checks, after a token was stored, that the session that
+// asked for it is still live and the account u still as it was read.
+func (a *API) confirmIssued(r *http.Request, u User) error {
+	raw, _ := a.cookie.Value(r)
+	_, err := a.cfg.Sessions.Validate(r.Context(), raw)
+	if errors.Is(err, session.ErrUnauthorized) {
+		return errAccountChanged
+	}
+	if err != nil {
+		return fmt.Errorf("validate session: %w", err)
+	}
+	_, err = a.confirm(r.Context(), relied{user: u})
+	return err
 }
 
 func (a *API) listTokens(w http.ResponseWriter, r *http.Request, id *identity) error {
