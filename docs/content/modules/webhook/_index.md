@@ -13,8 +13,9 @@ go get github.com/aurimasniekis/go-x/webhook@latest
 
 Signed outgoing webhooks on SQLite: endpoints, one delivery per receiver, HMAC signatures with secret rotation, retries and SSRF-safe sending.
 
-Every receiver has its own delivery with its own retry schedule, so a dead
-receiver does not hold up the others.
+Every receiver has its own delivery with its own retry schedule, and slow or
+dead receivers share at most half of the concurrent sends, so they do not hold
+up the others.
 
 ## Usage
 
@@ -53,7 +54,9 @@ err = db.Tx(ctx, "create user", func(tx *sqlitedb.Tx) error {
 - [Receive and verify](https://github.com/aurimasniekis/go-x/blob/main/webhook/docs/receiving.md): the request, its signature and what
   a receiver must do.
 - [Run and operate](https://github.com/aurimasniekis/go-x/blob/main/webhook/docs/operating.md): retries, rotation, failed deliveries,
-  retention and migrations.
+  retention, key rotation and migrations.
+- [Move from your own webhook code](https://github.com/aurimasniekis/go-x/blob/main/webhook/docs/moving.md): keep the secrets, body and
+  headers that receivers already know.
 
 ## Stability
 
@@ -66,4 +69,5 @@ receivers, and are not meant to change.
 
 - [Receive and verify](receiving.md)
 - [Run and operate](operating.md)
+- [Move from your own webhook code](moving.md)
 - [Examples](examples.md): every runnable example, with its output

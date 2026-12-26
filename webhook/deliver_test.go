@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aurimasniekis/go-x/backoff"
+	"github.com/aurimasniekis/go-x/clock"
 	"github.com/aurimasniekis/go-x/sqlitedb"
+	"github.com/aurimasniekis/go-x/sqlitedb/sqlitetest"
 	"github.com/aurimasniekis/go-x/webhook"
 )
 
@@ -23,8 +26,8 @@ func TestDeliver(t *testing.T) {
 	got := <-r.got
 	d := f.delivery(t)
 	for name, want := range map[string]string{
-		"Content-Type": "application/json", "X-Webhook-Id": id, "X-Webhook-Event": "user.created",
-		"X-Webhook-Delivery": d.ID, "X-Webhook-Attempt": "1",
+		"Content-Type": "application/json", "X-Webhook-Event-Id": id, "X-Webhook-Event-Type": "user.created",
+		"X-Webhook-Delivery-Id": d.ID, "X-Webhook-Attempt": "1",
 	} {
 		if got.header.Get(name) != want {
 			t.Errorf("%s = %q, want %q", name, got.header.Get(name), want)
@@ -54,7 +57,7 @@ func TestHeaderOptions(t *testing.T) {
 	f.enqueue(t, webhook.Event{ID: "my-id", Type: "a"})
 	f.drain(t, 1)
 	got := <-r.got
-	if got.header.Get("X-Acme-Id") != "my-id" || got.header.Get("Acme-Signature") == "" {
+	if got.header.Get("X-Acme-Event-Id") != "my-id" || got.header.Get("Acme-Signature") == "" {
 		t.Errorf("headers = %v", got.header)
 	}
 	var body struct{ Data any }
@@ -212,6 +215,9 @@ func TestEnqueue(t *testing.T) {
 		{"no type", webhook.Event{}, webhook.ErrInvalidEvent},
 		{"bad id", webhook.Event{ID: "a b", Type: "user.x"}, webhook.ErrInvalidEvent},
 		{"bad data", webhook.Event{Type: "user.x", Data: func() {}}, webhook.ErrInvalidEvent},
+		{"data and body", webhook.Event{Type: "user.x", Data: 1, Body: []byte("{}")}, webhook.ErrInvalidEvent},
+		{"bad body", webhook.Event{Type: "user.x", Body: []byte("{")}, webhook.ErrInvalidEvent},
+		{"empty body", webhook.Event{Type: "user.x", Body: []byte{}}, webhook.ErrInvalidEvent},
 	}
 	for _, tt := range tests {
 		err := f.db.Tx(t.Context(), "enqueue", func(tx *sqlitedb.Tx) error {
@@ -301,24 +307,31 @@ func TestRotation(t *testing.T) {
 	verify := func(secret string, got request) error {
 		return webhook.Verify([]byte(secret), got.header.Get("X-Webhook-Signature"), got.body, f.clock.Now(), 0)
 	}
+	signature := func(got request) string { return got.header.Get("X-Webhook-Signature") }
 	during := send()
+	// The old secret signs last, for receivers that read only the last v1.
+	if want := webhook.Sign(start, during.body, []byte(next), []byte(old)); signature(during) != want {
+		t.Fatalf("signature = %s, want %s", signature(during), want)
+	}
 	if err := errors.Join(verify(old, during), verify(next, during)); err != nil {
 		t.Fatal("during overlap:", err)
 	}
 	f.clock.Advance(2 * time.Hour)
 	after := send()
-	if err := verify(next, after); err != nil {
-		t.Fatal(err)
+	if want := webhook.Sign(f.clock.Now(), after.body, []byte(next)); signature(after) != want {
+		t.Fatalf("signature after the overlap = %s, want %s", signature(after), want)
 	}
 	if err := verify(old, after); !errors.Is(err, webhook.ErrSignature) {
 		t.Fatalf("old secret after overlap: %v", err)
 	}
 
-	if _, err := f.hooks.RotateSecret(t.Context(), f.db.Write(), e.ID, 0); err != nil {
+	last, err := f.hooks.RotateSecret(t.Context(), f.db.Write(), e.ID, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := verify(next, send()); !errors.Is(err, webhook.ErrSignature) {
-		t.Fatalf("old secret without overlap: %v", err)
+	replaced := send()
+	if want := webhook.Sign(f.clock.Now(), replaced.body, []byte(last.Reveal())); signature(replaced) != want {
+		t.Fatalf("signature without overlap = %s, want %s", signature(replaced), want)
 	}
 	list, err := f.hooks.Endpoints(t.Context(), f.db.Read())
 	if err != nil || list[0].Version != 3 || !list[0].PreviousSecretExpiresAt.IsZero() {
@@ -326,6 +339,103 @@ func TestRotation(t *testing.T) {
 	}
 	if _, err := f.hooks.RotateSecret(t.Context(), f.db.Write(), "whe_unknown", 0); !errors.Is(err, webhook.ErrNotFound) {
 		t.Errorf("unknown: %v", err)
+	}
+}
+
+// A previous secret that cannot be opened does not stop deliveries.
+func TestUnreadablePreviousSecret(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	r := newReceiver(t)
+	e, _ := f.endpoint(t, r.URL)
+	next, err := f.hooks.RotateSecret(t.Context(), f.db.Write(), e.ID, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Write().ExecContext(t.Context(), "UPDATE webhook_endpoints SET previous_secret = x'00'"); err != nil {
+		t.Fatal(err)
+	}
+	f.enqueue(t, webhook.Event{Type: "a"})
+	f.drain(t, 1)
+	if d := f.delivery(t); d.State != webhook.StateSucceeded {
+		t.Fatalf("delivery = %+v", d)
+	}
+	got := <-r.got
+	if want := webhook.Sign(start, got.body, []byte(next.Reveal())); got.header.Get("X-Webhook-Signature") != want {
+		t.Errorf("signature = %s, want %s", got.header.Get("X-Webhook-Signature"), want)
+	}
+	if !strings.Contains(f.logs.String(), "previous secret cannot be opened") {
+		t.Errorf("logs = %s", f.logs)
+	}
+}
+
+func TestRawBody(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	r := newReceiver(t)
+	_, secret := f.endpoint(t, r.URL)
+	// Spaces, key order, escapes and number forms all stay.
+	raw := "\n{ \"specversion\":\"1.0\", \"id\":\"evt-1\",\"type\":\"user.created\", \"data\":{\"b\":1.00,\"a\":\"<&>\"} }\n"
+	f.enqueue(t, webhook.Event{ID: "evt-1", Type: "user.created", Body: []byte(raw)})
+	f.drain(t, 1)
+	got := <-r.got
+	if string(got.body) != raw || got.header.Get("X-Webhook-Event-Id") != "evt-1" {
+		t.Errorf("body = %q, headers %v", got.body, got.header)
+	}
+	if err := webhook.Verify([]byte(secret), got.header.Get("X-Webhook-Signature"), []byte(raw), start, 0); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestBodySizeLimit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	r := newReceiver(t)
+	f.endpoint(t, r.URL)
+	send := func(e webhook.Event) error {
+		return f.db.Tx(t.Context(), "enqueue", func(tx *sqlitedb.Tx) error {
+			_, err := f.hooks.Enqueue(t.Context(), tx, e)
+			return err
+		})
+	}
+	text := func(n int) string { return strings.Repeat("a", n) }
+	const id = "x"
+	envelope := len(`{"id":"x","type":"a","created_at":"2026-01-02T03:04:05.000Z","data":""}`)
+	for name, e := range map[string]webhook.Event{
+		"body": {Type: "a", Body: []byte(`"` + text(webhook.MaxBodySize-1) + `"`)},
+		"data": {ID: id, Type: "a", Data: text(webhook.MaxBodySize - envelope + 1)},
+	} {
+		if err := send(e); !errors.Is(err, webhook.ErrInvalidEvent) {
+			t.Errorf("%s over the limit: %v", name, err)
+		}
+	}
+	for name, e := range map[string]webhook.Event{
+		"body": {Type: "a", Body: []byte(`"` + text(webhook.MaxBodySize-2) + `"`)},
+		"data": {ID: id, Type: "a", Data: text(webhook.MaxBodySize - envelope)},
+	} {
+		if err := send(e); err != nil {
+			t.Errorf("%s at the limit: %v", name, err)
+		}
+	}
+}
+
+// Every send of a delivery has the same delivery ID.
+func TestDeliveryIDStays(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, webhook.WithBackoff(backoff.Policy{Base: time.Minute}))
+	r := newReceiver(t)
+	r.status.Store(http.StatusInternalServerError)
+	f.endpoint(t, r.URL)
+	f.enqueue(t, webhook.Event{Type: "a"})
+	f.drain(t, 1)
+	f.clock.Advance(time.Minute)
+	f.drain(t, 1)
+	first, second := (<-r.got).header, (<-r.got).header
+	if id := first.Get("X-Webhook-Delivery-Id"); id == "" || id != second.Get("X-Webhook-Delivery-Id") {
+		t.Errorf("delivery ids %q and %q", id, second.Get("X-Webhook-Delivery-Id"))
+	}
+	if first.Get("X-Webhook-Attempt") != "1" || second.Get("X-Webhook-Attempt") != "2" {
+		t.Error("attempts are not counted")
 	}
 }
 
@@ -353,6 +463,40 @@ func TestPurge(t *testing.T) {
 		"SELECT (SELECT count(*) FROM webhook_events), (SELECT count(*) FROM webhook_attempts)").Scan(&events, &attempts)
 	if err != nil || events != 1 || attempts != 0 {
 		t.Fatal(events, attempts, err)
+	}
+}
+
+// More than one batch: every batch takes its own events along.
+func TestPurgeInBatches(t *testing.T) {
+	t.Parallel()
+	db := sqlitetest.Open(t, sqlitetest.Exempt("webhook.purge"))
+	if err := webhook.Install(t.Context(), db.Write()); err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{db: db, clock: clock.NewFake(start), logs: &logBuffer{}}
+	f.hooks = f.open(t, local())
+	e, _ := f.endpoint(t, "http://127.0.0.1:1")
+	const n = 1200
+	const series = "WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < ?) "
+	for _, q := range []string{
+		series + "INSERT INTO webhook_events SELECT 'v' || n, 'a', x'00', 1 FROM s",
+		series + "INSERT INTO webhook_deliveries (id, event_id, endpoint_id, state, attempts, next_at, created_at, finished_at) " +
+			"SELECT 'd' || n, 'v' || n, (SELECT id FROM webhook_endpoints), 'succeeded', 1, 1, 1, n FROM s",
+	} {
+		if _, err := db.Write().ExecContext(t.Context(), q, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := f.hooks.Purge(t.Context(), time.UnixMilli(n)) // all but the last
+	if err != nil || got != n-1 {
+		t.Fatal(got, err)
+	}
+	var events int
+	if err := db.Read().QueryRowContext(t.Context(), "SELECT count(*) FROM webhook_events").Scan(&events); err != nil || events != 1 {
+		t.Fatalf("%d events left, %v", events, err)
+	}
+	if d := f.delivery(t); d.EndpointID != e.ID || d.ID != "d1200" {
+		t.Errorf("left %+v", d)
 	}
 }
 

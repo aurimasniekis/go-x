@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -102,7 +103,7 @@ func (h *Hooks) Deliveries(ctx context.Context, q Querier, f DeliveryFilter) ([]
 	}
 	args = append(args, min(limit, MaxDeliveryLimit))
 	query := `SELECT d.id, d.event_id, v.type, d.endpoint_id, d.state, d.attempts, d.next_at, d.last_status, d.last_error, d.created_at, d.finished_at
-FROM {d} AS d JOIN {v} AS v ON v.id = d.event_id`
+FROM {d} AS d CROSS JOIN {v} AS v ON v.id = d.event_id` // CROSS keeps d the outer loop, for its indexes
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -176,51 +177,59 @@ state = 'pending', next_at = ?, finished_at = 0 WHERE id = ?`), h.now(), deliver
 	return nil
 }
 
-const purgeBatch = 500
+const (
+	purgeBatch = 500
+
+	finishedSQL = "SELECT id, event_id FROM {d} WHERE finished_at > 0 AND finished_at < ? ORDER BY finished_at LIMIT ?"
+	// The arguments of these are JSON arrays of IDs.
+	purgeDeliveriesSQL = "DELETE FROM {d} WHERE id IN (SELECT value FROM json_each(?))"
+	purgeEventsSQL     = `DELETE FROM {v} WHERE id IN (SELECT value FROM json_each(?))
+AND NOT EXISTS (SELECT 1 FROM {d} AS d WHERE d.event_id = {v}.id)`
+)
 
 // Purge deletes deliveries that finished, successfully or not, before the
-// given time, with their attempts, and then events that have no delivery
-// left. It returns how many deliveries it deleted. It works in batches of its
+// given time, with their attempts and the events that have no delivery left
+// then. It returns how many deliveries it deleted. It works in batches of its
 // own transactions, so it keeps what was deleted when it fails part way.
 // [Hooks.Run] calls it with [WithRetention].
 func (h *Hooks) Purge(ctx context.Context, before time.Time) (int64, error) {
 	var total int64
-	for _, q := range []struct {
-		query string
-		args  []any
-		count bool
-	}{
-		{
-			`DELETE FROM {d} WHERE id IN (SELECT id FROM {d} WHERE state IN ('succeeded','failed') AND finished_at < ? LIMIT ?)`,
-			[]any{sqlitedb.Millis(before), purgeBatch},
-			true,
-		},
-		{
-			`DELETE FROM {v} WHERE id IN (SELECT v.id FROM {v} AS v WHERE NOT EXISTS (SELECT 1 FROM {d} AS d WHERE d.event_id = v.id) LIMIT ?)`,
-			[]any{purgeBatch},
-			false,
-		},
-	} {
-		for {
-			var n int64
-			err := h.db.Tx(ctx, "webhook.purge", func(tx *sqlitedb.Tx) error {
-				res, err := tx.ExecContext(ctx, h.sql(q.query), q.args...)
-				if err != nil {
-					return fmt.Errorf("delete: %w", err)
-				}
-				n, err = res.RowsAffected()
+	for {
+		var ids, events []string
+		err := h.db.Tx(ctx, "webhook.purge", func(tx *sqlitedb.Tx) error {
+			ids, events = nil, nil
+			err := each(ctx, tx, func(rows *sql.Rows) error {
+				var id, event string
+				err := rows.Scan(&id, &event)
+				ids, events = append(ids, id), append(events, event)
 				return err //nolint:wrapcheck // wrapped below
-			})
-			if err != nil {
-				return total, fmt.Errorf("webhook: purge: %w", err)
+			}, h.sql(finishedSQL), sqlitedb.Millis(before), purgeBatch)
+			if err != nil || len(ids) == 0 {
+				return err
 			}
-			if q.count {
-				total += n
+			if _, err := tx.ExecContext(ctx, h.sql(purgeDeliveriesSQL), jsonList(ids)); err != nil {
+				return fmt.Errorf("delete deliveries: %w", err)
 			}
-			if n < purgeBatch {
-				break
+			if _, err := tx.ExecContext(ctx, h.sql(purgeEventsSQL), jsonList(events)); err != nil {
+				return fmt.Errorf("delete events: %w", err)
 			}
+			return nil
+		})
+		if err != nil {
+			return total, fmt.Errorf("webhook: purge: %w", err)
+		}
+		total += int64(len(ids))
+		if len(ids) < purgeBatch {
+			return total, nil
 		}
 	}
-	return total, nil
+}
+
+// jsonList encodes IDs for json_each.
+func jsonList(ids []string) string {
+	if len(ids) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(ids) // strings always encode
+	return string(b)
 }

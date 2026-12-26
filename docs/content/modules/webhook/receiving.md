@@ -16,21 +16,30 @@ A delivery is a `POST` with a JSON body:
 | Header | Value |
 | ------ | ----- |
 | `X-Webhook-Signature` | `t=<unix seconds>,v1=<hex>` |
-| `X-Webhook-Id` | The event ID, the same as `id` in the body |
-| `X-Webhook-Event` | The event type |
-| `X-Webhook-Delivery` | The delivery ID |
+| `X-Webhook-Event-Id` | The event ID, the same as `id` in the body |
+| `X-Webhook-Event-Type` | The event type |
+| `X-Webhook-Delivery-Id` | The delivery ID, the same on every retry |
 | `X-Webhook-Attempt` | 1 for the first send |
 
-The sender can rename them with `WithSignatureHeader` and
+The body is at most 1 MiB. A sender can use a body of its own instead of this
+one, any JSON value; ask it where the event ID is.
+
+The sender can rename the headers with `WithSignatureHeader` and
 `WithHeaderPrefix`. Only the body is signed, so act on the body, not on the
 other headers.
 
 ## The signature
 
 `v1` is the hex HMAC-SHA256 of the value of `t`, a dot and the raw body. The
-key is the secret string exactly as it was given to you (64 hex characters; do
-not decode it). While a secret is being rotated there are two `v1` values, one
-per secret; accept the request when either matches.
+key is the secret string exactly as it was given to you, with its `whsec_`
+prefix if it has one. Do not strip the prefix or decode the rest.
+
+There is normally one `v1`. While a secret is being rotated with an overlap
+there are two: the new secret's first and the old one's last. **Accept the
+request when any `v1` matches.** A common mistake is to parse the header into
+a map, which keeps only the last `v1`. Such a receiver works in every test and
+through the overlap with its old secret, but refuses every request once it has
+switched to the new secret, until the overlap ends.
 
 Receivers written in Go call [`Verify`](https://github.com/aurimasniekis/go-x/blob/main/webhook/sign.go) on the raw body, before
 parsing it:

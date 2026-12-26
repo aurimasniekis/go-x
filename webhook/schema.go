@@ -27,6 +27,8 @@ const schemaEndpoints = `CREATE TABLE IF NOT EXISTS webhook_endpoints (
     previous_secret     BLOB,
     previous_expires_at INTEGER NOT NULL DEFAULT 0,
     disabled_at         INTEGER NOT NULL DEFAULT 0,
+    pace                TEXT    NOT NULL DEFAULT 'new' CHECK (pace IN ('new','prompt','slow')),
+    claim_seq           INTEGER NOT NULL DEFAULT 0,
     version             INTEGER NOT NULL,
     created_at          INTEGER NOT NULL,
     updated_at          INTEGER NOT NULL
@@ -56,8 +58,10 @@ const schemaDeliveries = `CREATE TABLE IF NOT EXISTS webhook_deliveries (
     finished_at      INTEGER NOT NULL DEFAULT 0,
     UNIQUE (event_id, endpoint_id)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS webhook_deliveries_due ON webhook_deliveries (state, next_at);
-CREATE INDEX IF NOT EXISTS webhook_deliveries_endpoint ON webhook_deliveries (endpoint_id);
+CREATE INDEX IF NOT EXISTS webhook_deliveries_pending ON webhook_deliveries (endpoint_id, next_at) WHERE state = 'pending';
+CREATE INDEX IF NOT EXISTS webhook_deliveries_finished ON webhook_deliveries (finished_at) WHERE finished_at > 0;
+CREATE INDEX IF NOT EXISTS webhook_deliveries_endpoint ON webhook_deliveries (endpoint_id, id);
+CREATE INDEX IF NOT EXISTS webhook_deliveries_state ON webhook_deliveries (state, id);
 `
 
 const schemaAttempts = `CREATE TABLE IF NOT EXISTS webhook_attempts (
@@ -164,7 +168,7 @@ func (t Tables) specs() []tableSpec {
 		{t.Endpoints, t.rename(schemaEndpoints), []sqlitedb.Column{
 			id, text("url"), text("description"), text("events"), blob("secret"),
 			{Name: "previous_secret", Type: "BLOB"},
-			num("previous_expires_at"), num("disabled_at"),
+			num("previous_expires_at"), num("disabled_at"), text("pace"), num("claim_seq"),
 			num("version"), num("created_at"), num("updated_at"),
 		}},
 		{t.Events, t.rename(schemaEvents), []sqlitedb.Column{id, text("type"), blob("body"), num("created_at")}},

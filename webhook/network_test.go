@@ -3,6 +3,7 @@ package webhook_test
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -79,6 +80,43 @@ func TestPrivateAddressAfterSavingIsRefused(t *testing.T) {
 	}
 	if len(r.got) != 0 {
 		t.Fatal("the private receiver was reached")
+	}
+}
+
+// The client that New makes refuses the address by itself, without the check of
+// the URL before a send.
+func TestClientRefusesPrivateAddress(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	r := newReceiver(t)
+	client := f.open(t, netpolicy.Policy{}).Client()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, r.URL, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, netpolicy.ErrBlockedAddress) || len(r.got) != 0 {
+		t.Fatalf("Do = %v", err)
+	}
+}
+
+// Go never sends loopback addresses to a proxy, so the receiver has a name.
+func TestProxyEnvironmentIsIgnored(t *testing.T) {
+	proxy := newReceiver(t)
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+	f := newFixture(t)
+	r := newReceiver(t)
+	f.hooks.UseResolver(fakeResolver(netip.MustParseAddr("127.0.0.1")))
+	f.endpoint(t, "http://hooks.example.test"+r.URL[strings.LastIndex(r.URL, ":"):])
+	f.enqueue(t, webhook.Event{Type: "a"})
+	f.drain(t, 1)
+	if len(proxy.got) != 0 || len(r.got) != 1 {
+		t.Errorf("proxy got %d, receiver %d", len(proxy.got), len(r.got))
 	}
 }
 

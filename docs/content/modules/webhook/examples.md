@@ -67,6 +67,44 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/webhook#example-package)
 
+## Hooks.CreateEndpoint
+
+An application that moves its own webhooks to this module keeps each receiver's secret and sends the body it always sent.
+
+```go
+ctx := context.Background()
+db, hooks, closeAll := open(ctx)
+defer closeAll()
+
+_, secret, err := hooks.CreateEndpoint(ctx, db.Write(), webhook.EndpointInput{
+    URL:    "http://127.0.0.1:9/hook",
+    Events: []string{"user.*"},
+    Secret: redact.NewSecret("the-receivers-existing-secret"),
+})
+must(err)
+fmt.Println(secret, secret.Reveal() == "the-receivers-existing-secret")
+
+err = db.Tx(ctx, "create user", func(tx *sqlitedb.Tx) error {
+    id, err := hooks.Enqueue(ctx, tx, webhook.Event{
+        ID:   "evt-1", // also in the body, where it is signed
+        Type: "user.created",
+        Body: []byte(`{"specversion":"1.0","id":"evt-1","type":"user.created","source":"/users","data":{"name":"alice"}}`),
+    })
+    fmt.Println(id)
+    return err
+})
+must(err)
+```
+
+Output:
+
+```text
+[REDACTED] true
+evt-1
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/webhook#example-Hooks.CreateEndpoint)
+
 ## Hooks.Retry
 
 Failed deliveries can be listed with their attempts and sent again.
@@ -128,7 +166,7 @@ fmt.Println(endpoint.Version, endpoint.DisabledAt.IsZero())
 
 secret, err := hooks.RotateSecret(ctx, db.Write(), endpoint.ID, 24*time.Hour)
 must(err)
-fmt.Println(secret, len(secret.Reveal()))
+fmt.Println(secret, secret.Reveal()[:6])
 
 list, err := hooks.Endpoints(ctx, db.Read())
 must(err)
@@ -140,7 +178,7 @@ Output:
 
 ```text
 2 false
-[REDACTED] 64
+[REDACTED] whsec_
 1 [order.paid]
 ```
 

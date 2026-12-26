@@ -11,14 +11,14 @@ import (
 
 // Defaults of the options of [New].
 const (
-	// DefaultHeaderPrefix starts the Id, Event, Delivery and Attempt request
-	// headers.
+	// DefaultHeaderPrefix starts the Event-Id, Event-Type, Delivery-Id and
+	// Attempt request headers.
 	DefaultHeaderPrefix = "X-Webhook-"
 	// DefaultSignatureHeader carries the signature made by [Sign].
 	DefaultSignatureHeader = "X-Webhook-Signature"
 	// DefaultMaxAttempts is how many times a delivery is sent before it
-	// fails.
-	DefaultMaxAttempts = 10
+	// fails. With the default backoff that takes about a day.
+	DefaultMaxAttempts = 14
 	// DefaultTimeout bounds one send.
 	DefaultTimeout = 10 * time.Second
 	// DefaultConcurrency is how many sends [Hooks.Run] makes at once.
@@ -47,8 +47,8 @@ type config struct {
 	log                     *slog.Logger
 }
 
-// WithHeaderPrefix sets the prefix of the Id, Event, Delivery and Attempt
-// request headers. The default is [DefaultHeaderPrefix].
+// WithHeaderPrefix sets the prefix of the Event-Id, Event-Type, Delivery-Id
+// and Attempt request headers. The default is [DefaultHeaderPrefix].
 func WithHeaderPrefix(prefix string) Option { return func(c *config) { c.prefix = prefix } }
 
 // WithSignatureHeader sets the name of the signature header. The default is
@@ -73,10 +73,10 @@ func WithMaxAttempts(n int) Option { return func(c *config) { c.maxAttempts = n 
 func WithTimeout(d time.Duration) Option { return func(c *config) { c.timeout = d } }
 
 // WithConcurrency sets how many sends [Hooks.Run] makes at once; at least 1.
-// The default is [DefaultConcurrency]. One endpoint gets at most half of them
-// (at least one), so with a concurrency of 2 or more one slow receiver cannot
-// hold up the others. Several slow receivers together can delay them by up to
-// the send timeout.
+// The default is [DefaultConcurrency]. See [Hooks.Run] for how endpoints share
+// them. With 1 there is nothing to share, and a slow receiver delays the
+// others. The limits hold for each Run, not for all Runs on a database
+// together.
 func WithConcurrency(n int) Option { return func(c *config) { c.concurrency = n } }
 
 // WithRetention sets how long [Hooks.Run] keeps finished deliveries before it

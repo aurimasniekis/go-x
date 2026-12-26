@@ -49,27 +49,6 @@ func TestRunRetries(t *testing.T) {
 	stop()
 }
 
-func TestRunSlowReceiverDoesNotDelayAnother(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, webhook.WithConcurrency(4))
-	slow, arrived := blocking(t)
-	f.endpoint(t, slow, "slow")
-	fast := newReceiver(t)
-	f.endpoint(t, fast.URL, "fast")
-	for range 10 {
-		f.enqueue(t, webhook.Event{Type: "slow"})
-	}
-	stop := run(t, f.hooks)
-	<-arrived
-	<-arrived // the slow endpoint holds its two slots
-	f.enqueue(t, webhook.Event{Type: "fast"})
-	<-fast.got
-	if len(arrived) != 0 {
-		t.Error("the slow endpoint got more than half of the slots")
-	}
-	stop()
-}
-
 func TestRunShutdownKeepsTheAttempt(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

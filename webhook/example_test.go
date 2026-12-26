@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-x/netpolicy"
+	"github.com/aurimasniekis/go-x/redact"
 	"github.com/aurimasniekis/go-x/sqlitedb"
 	"github.com/aurimasniekis/go-x/webhook"
 )
@@ -108,6 +109,36 @@ func ExampleVerify() {
 	// signature mismatch: webhook: signature mismatch
 }
 
+// An application that moves its own webhooks to this module keeps each
+// receiver's secret and sends the body it always sent.
+func ExampleHooks_CreateEndpoint() {
+	ctx := context.Background()
+	db, hooks, closeAll := open(ctx)
+	defer closeAll()
+
+	_, secret, err := hooks.CreateEndpoint(ctx, db.Write(), webhook.EndpointInput{
+		URL:    "http://127.0.0.1:9/hook",
+		Events: []string{"user.*"},
+		Secret: redact.NewSecret("the-receivers-existing-secret"),
+	})
+	must(err)
+	fmt.Println(secret, secret.Reveal() == "the-receivers-existing-secret")
+
+	err = db.Tx(ctx, "create user", func(tx *sqlitedb.Tx) error {
+		id, err := hooks.Enqueue(ctx, tx, webhook.Event{
+			ID:   "evt-1", // also in the body, where it is signed
+			Type: "user.created",
+			Body: []byte(`{"specversion":"1.0","id":"evt-1","type":"user.created","source":"/users","data":{"name":"alice"}}`),
+		})
+		fmt.Println(id)
+		return err
+	})
+	must(err)
+	// Output:
+	// [REDACTED] true
+	// evt-1
+}
+
 func ExampleSign() {
 	// Two secrets, as during a rotation.
 	header := webhook.Sign(time.Unix(1700000000, 0), []byte("{}"), []byte("new"), []byte("old"))
@@ -139,7 +170,7 @@ func ExampleHooks_UpdateEndpoint() {
 
 	secret, err := hooks.RotateSecret(ctx, db.Write(), endpoint.ID, 24*time.Hour)
 	must(err)
-	fmt.Println(secret, len(secret.Reveal()))
+	fmt.Println(secret, secret.Reveal()[:6])
 
 	list, err := hooks.Endpoints(ctx, db.Read())
 	must(err)
@@ -147,7 +178,7 @@ func ExampleHooks_UpdateEndpoint() {
 	must(hooks.DeleteEndpoint(ctx, db.Write(), endpoint.ID))
 	// Output:
 	// 2 false
-	// [REDACTED] 64
+	// [REDACTED] whsec_
 	// 1 [order.paid]
 }
 

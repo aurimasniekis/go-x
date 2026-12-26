@@ -2,6 +2,7 @@ package webhook_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"github.com/aurimasniekis/go-x/apperr"
 	"github.com/aurimasniekis/go-x/backoff"
 	"github.com/aurimasniekis/go-x/netpolicy"
+	"github.com/aurimasniekis/go-x/redact"
 	"github.com/aurimasniekis/go-x/sqlitedb"
 	"github.com/aurimasniekis/go-x/sqlitedb/sqlitetest"
 	"github.com/aurimasniekis/go-x/webhook"
@@ -82,6 +84,86 @@ func TestEndpoints(t *testing.T) {
 	}
 	if err := f.hooks.DeleteEndpoint(t.Context(), f.db.Write(), e.ID); !errors.Is(err, webhook.ErrNotFound) {
 		t.Errorf("delete again: %v", err)
+	}
+}
+
+// Deleting an endpoint leaves no event behind that nobody else gets.
+func TestDeleteEndpointEvents(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	gone, _ := f.endpoint(t, "http://127.0.0.1:1", "both", "one")
+	f.endpoint(t, "http://127.0.0.1:1", "both")
+	f.enqueue(t, webhook.Event{ID: "1", Type: "one"})
+	f.enqueue(t, webhook.Event{ID: "2", Type: "both"})
+	if err := f.hooks.DeleteEndpoint(t.Context(), f.db.Write(), gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	var left string
+	if err := f.db.Read().QueryRowContext(t.Context(), "SELECT group_concat(id) FROM webhook_events").Scan(&left); err != nil || left != "2" {
+		t.Fatalf("events %q left, %v", left, err)
+	}
+	if d := f.delivery(t); d.EventID != "2" {
+		t.Errorf("delivery = %+v", d)
+	}
+}
+
+func TestGeneratedSecret(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	e, first := f.endpoint(t, "http://127.0.0.1:1")
+	second, err := f.hooks.RotateSecret(t.Context(), f.db.Write(), e.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{first, second.Reveal()} {
+		rest, ok := strings.CutPrefix(s, "whsec_")
+		raw, err := base64.RawURLEncoding.DecodeString(rest)
+		if !ok || err != nil || len(raw) != 32 {
+			t.Errorf("a secret of %d bytes, prefix %v, %v", len(raw), ok, err)
+		}
+	}
+	if first == second.Reveal() {
+		t.Error("the same secret twice")
+	}
+}
+
+func TestImportedSecret(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	r := newReceiver(t)
+	create := func(secret string) (webhook.EndpointInput, string, error) {
+		in := webhook.EndpointInput{URL: r.URL, Events: []string{"*"}, Secret: redact.NewSecret(secret)}
+		_, got, err := f.hooks.CreateEndpoint(t.Context(), f.db.Write(), in)
+		return in, got.Reveal(), err
+	}
+	// Bytes that decoding, trimming or a text column would change.
+	const secret = " whsec_c2VjcmV0\x00\xff= \n" //nolint:gosec // made up for the test
+	in, got, err := create(secret)
+	if err != nil || got != secret {
+		t.Fatalf("returned another secret, %v", err)
+	}
+	f.enqueue(t, webhook.Event{Type: "a"})
+	f.drain(t, 1)
+	sent := <-r.got
+	if want := webhook.Sign(start, sent.body, []byte(secret)); sent.header.Get("X-Webhook-Signature") != want {
+		t.Errorf("signature = %s, want %s", sent.header.Get("X-Webhook-Signature"), want)
+	}
+	if s := fmt.Sprintf("%v %+v %#v", in, in, in) + f.logs.String(); strings.Contains(s, "whsec_c2V") {
+		t.Error("the secret is formatted")
+	}
+
+	for _, n := range []int{webhook.MinSecretLen, webhook.MaxSecretLen} {
+		if _, _, err := create(strings.Repeat("k", n)); err != nil {
+			t.Errorf("%d bytes: %v", n, err)
+		}
+	}
+	for _, n := range []int{1, webhook.MinSecretLen - 1, webhook.MaxSecretLen + 1} {
+		_, _, err := create(strings.Repeat("k", n))
+		if !errors.Is(err, webhook.ErrInvalidEndpoint) {
+			t.Errorf("%d bytes: %v", n, err)
+		} else if n > 1 && strings.Contains(err.Error(), "kkkk") {
+			t.Error("the error quotes the secret")
+		}
 	}
 }
 
@@ -221,7 +303,7 @@ func TestNewOptions(t *testing.T) {
 		"backoff":          webhook.WithBackoff(backoff.Policy{Factor: 0.5}),
 		"prefix":           webhook.WithHeaderPrefix("a b"),
 		"signature header": webhook.WithSignatureHeader(""),
-		"header clash":     webhook.WithSignatureHeader("x-webhook-id"),
+		"header clash":     webhook.WithSignatureHeader("x-webhook-event-id"),
 		"table":            webhook.WithTables(webhook.Tables{Events: "a;b"}),
 		"same table":       webhook.WithTables(webhook.Tables{Events: "WEBHOOK_ENDPOINTS"}),
 	}

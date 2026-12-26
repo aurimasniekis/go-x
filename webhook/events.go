@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/aurimasniekis/go-x/apperr"
 	"github.com/aurimasniekis/go-x/sqlitedb"
@@ -19,9 +20,19 @@ type Event struct {
 	// Type is what endpoint patterns match: dot-separated parts of letters,
 	// digits, "_" and "-", at most 255 bytes, such as "user.created".
 	Type string
-	// Data is encoded with encoding/json as the body's "data".
+	// Data is encoded with encoding/json as the "data" of the module's body,
+	// {"id","type","created_at","data"}.
 	Data any
+	// Body, when not nil, is the complete request body instead: any JSON
+	// value, sent and signed byte for byte. Data must then be nil. The module
+	// adds nothing to it, so put the event ID into it yourself, the same as
+	// ID: receivers can rely only on what is signed.
+	Body []byte
 }
+
+// MaxBodySize is the largest request body [Hooks.Enqueue] accepts, in bytes:
+// 1 MiB, counted after encoding.
+const MaxBodySize = 1 << 20
 
 // bodyTime is the format of "created_at" in a body: RFC 3339, UTC,
 // milliseconds.
@@ -47,17 +58,43 @@ func invalidEvent(err error, msg string) error {
 	return fail(apperr.CodeInvalid, err, msg)
 }
 
+// encodeBody returns the request body of e.
+func encodeBody(e *Event, now time.Time) ([]byte, error) {
+	body := e.Body
+	switch {
+	case body == nil:
+		data, err := json.Marshal(e.Data)
+		if err != nil {
+			return nil, invalidEvent(err, "event data cannot be encoded")
+		}
+		body, err = json.Marshal(payload{ID: e.ID, Type: e.Type, CreatedAt: now.UTC().Format(bodyTime), Data: data})
+		if err != nil {
+			return nil, invalidEvent(err, "event data cannot be encoded")
+		}
+	case e.Data != nil:
+		return nil, invalidEvent(nil, "an event has data or a body, not both")
+	}
+	if len(body) > MaxBodySize {
+		return nil, invalidEvent(nil, "event body is over 1 MiB")
+	}
+	if e.Body != nil && !json.Valid(body) {
+		return nil, invalidEvent(nil, "event body is not valid JSON")
+	}
+	return body, nil
+}
+
 // Enqueue records e, through the caller's transaction q, for every enabled
 // endpoint with a matching pattern, and returns the event ID. The deliveries
 // exist only if q commits; [Hooks.Run] is woken then, which is why q is a
 // [TxQuerier]. It does no network I/O.
 //
-// The body, {"id","type","created_at","data"}, is encoded once and stored
-// once. When no endpoint matches nothing is stored, and a repeated ID is then
-// not noticed.
+// The body, {"id","type","created_at","data"} or e.Body as it is, is encoded
+// once and stored once. When no endpoint matches nothing is stored, and a
+// repeated ID is then not noticed. Every call reads the patterns of all enabled
+// endpoints.
 //
-// It returns an error wrapping [ErrInvalidEvent] for an unusable ID, type or
-// data, [ErrDuplicate] when an event with e.ID is stored, and the database
+// It returns an error wrapping [ErrInvalidEvent] for an unusable ID, type,
+// data or body and for a body over [MaxBodySize], [ErrDuplicate] when an event with e.ID is stored, and the database
 // error otherwise.
 func (h *Hooks) Enqueue(ctx context.Context, q TxQuerier, e Event) (string, error) {
 	if q == nil {
@@ -69,12 +106,13 @@ func (h *Hooks) Enqueue(ctx context.Context, q TxQuerier, e Event) (string, erro
 	if !validEventID(e.ID) {
 		return "", invalidEvent(nil, "invalid event id")
 	}
-	data, err := json.Marshal(e.Data)
-	if err != nil {
-		return "", invalidEvent(err, "event data cannot be encoded")
-	}
 	if e.ID == "" {
 		e.ID = h.newID(eventPrefix)
+	}
+	now := h.cfg.clk.Now()
+	body, err := encodeBody(&e, now)
+	if err != nil {
+		return "", err
 	}
 	endpoints, err := h.matching(ctx, q, e.Type)
 	if err != nil {
@@ -82,11 +120,6 @@ func (h *Hooks) Enqueue(ctx context.Context, q TxQuerier, e Event) (string, erro
 	}
 	if len(endpoints) == 0 {
 		return e.ID, nil
-	}
-	now := h.cfg.clk.Now()
-	body, err := json.Marshal(payload{ID: e.ID, Type: e.Type, CreatedAt: now.UTC().Format(bodyTime), Data: data})
-	if err != nil {
-		return "", invalidEvent(err, "event data cannot be encoded")
 	}
 	ms := sqlitedb.Millis(now)
 	_, err = q.ExecContext(ctx, h.sql("INSERT INTO {v} (id, type, body, created_at) VALUES (?, ?, ?, ?)"), e.ID, e.Type, body, ms)

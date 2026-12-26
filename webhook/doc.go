@@ -3,9 +3,9 @@
 // [Install] the tables, make a [Hooks] with [New], register receivers with
 // [Hooks.CreateEndpoint] and record events in the transaction of the change
 // that caused them with [Hooks.Enqueue]. [Hooks.Run] sends them: every
-// receiver has its own delivery, retried on its own schedule, and gets at most
-// half of the concurrent sends, so one dead receiver does not hold up the rest. Receivers check a request with
-// [Verify].
+// receiver has its own delivery, retried on its own schedule, and receivers
+// that are slow or dead share at most half of the concurrent sends, so they do
+// not hold up the rest. Receivers check a request with [Verify].
 //
 // Delivery is at least once and unordered. A receiver can get the same event
 // again and drops repeats by the "id" of the body, which is signed.

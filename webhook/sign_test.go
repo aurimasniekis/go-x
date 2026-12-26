@@ -12,11 +12,19 @@ import (
 
 func TestSignFormat(t *testing.T) {
 	t.Parallel()
-	// printf '1700000000.{}' | openssl dgst -sha256 -hmac secret
-	const want = "t=1700000000,v1="
-	got := webhook.Sign(time.Unix(1700000000, 999), []byte("{}"), []byte("secret"), nil, []byte("other"))
-	if !strings.HasPrefix(got, want) || strings.Count(got, ",v1=") != 2 {
+	// Computed with another implementation:
+	// printf '1700000000.{}' | openssl dgst -sha256 -hmac secret (and other)
+	const want = "t=1700000000" +
+		",v1=b8569b78799ff9e3cbff0fc2d63a33a2b57f3282abd07c37ae5e8e7d79a5f163" +
+		",v1=54598408bfdfd701df92e01e226bf761591acc3aa090edc2be8cb9a78cf5bac3"
+	at := time.Unix(1700000000, 999)
+	if got := webhook.Sign(at, []byte("{}"), []byte("secret"), nil, []byte("other")); got != want {
 		t.Fatalf("Sign = %q", got)
+	}
+	for _, secret := range []string{"secret", "other"} {
+		if err := webhook.Verify([]byte(secret), want, []byte("{}"), at, 0); err != nil {
+			t.Errorf("Verify with %q: %v", secret, err)
+		}
 	}
 }
 

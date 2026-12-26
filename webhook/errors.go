@@ -28,12 +28,13 @@ var (
 	// [Hooks.UpdateEndpoint] was read (apperr.CodePrecondition), or no
 	// version was given (apperr.CodePreconditionRequired).
 	ErrVersion = errors.New("webhook: version mismatch")
-	// ErrInvalidEndpoint means an endpoint's URL, description or event
-	// patterns are not acceptable (apperr.CodeInvalid). When the network
+	// ErrInvalidEndpoint means an endpoint's URL, description, event patterns
+	// or given secret are not acceptable (apperr.CodeInvalid). When the network
 	// policy refused the URL, the netpolicy error is wrapped too.
 	ErrInvalidEndpoint = errors.New("webhook: invalid endpoint")
-	// ErrInvalidEvent means an event has an unusable ID or type, or data
-	// that cannot be encoded as JSON (apperr.CodeInvalid).
+	// ErrInvalidEvent means an event has an unusable ID or type, both Data
+	// and Body, data that cannot be encoded as JSON, a Body that is not JSON,
+	// or a body over [MaxBodySize] (apperr.CodeInvalid).
 	ErrInvalidEvent = errors.New("webhook: invalid event")
 	// ErrDuplicate means an event with the same ID is already stored
 	// (apperr.CodeAlreadyExists).
@@ -43,7 +44,7 @@ var (
 	ErrInvalidOption = errors.New("webhook: invalid option")
 )
 
-// Errors returned (wrapped) by [Install] and [Verify]. They are the sqlitedb
+// Errors returned (wrapped) by [Install] and [VerifySchema]. They are the sqlitedb
 // errors, so a check against either package works.
 var (
 	// ErrTableMissing means a table does not exist.

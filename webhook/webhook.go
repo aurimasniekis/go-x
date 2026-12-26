@@ -106,7 +106,7 @@ func (c *config) check() error {
 		return fmt.Errorf("%w: %w", ErrInvalidOption, err)
 	}
 	used := map[string]bool{"content-type": true, "content-length": true, "host": true, "user-agent": true}
-	for _, name := range []string{c.prefix + "Id", c.prefix + "Event", c.prefix + "Delivery", c.prefix + "Attempt", c.signatureHeader} {
+	for _, name := range []string{c.prefix + "Event-Id", c.prefix + "Event-Type", c.prefix + "Delivery-Id", c.prefix + "Attempt", c.signatureHeader} {
 		low := strings.ToLower(name)
 		if !validHeaderName(name) || used[low] {
 			return fmt.Errorf("%w: header name %q", ErrInvalidOption, name)
