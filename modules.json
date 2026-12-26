@@ -456,6 +456,15 @@
       "description": "SSH key material for git automation: Ed25519 key generation, known_hosts parsing, a signing-only ephemeral ssh-agent and a git-over-SSH test server."
     },
     {
+      "name": "storage",
+      "tier": "feature",
+      "description": "Storage usage and cleanup by category: SQLite tables, files and audit events, with a preview before anything is removed.",
+      "allow": [
+        "auditchain",
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "telegram/bot",
       "tier": "foundation",
       "description": "Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification."

@@ -304,6 +304,9 @@
     "sshkey": {
       "component": "sshkey"
     },
+    "storage": {
+      "component": "storage"
+    },
     "telegram/bot": {
       "component": "telegram/bot"
     },
