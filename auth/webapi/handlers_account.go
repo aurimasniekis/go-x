@@ -16,6 +16,10 @@ import (
 	"github.com/aurimasniekis/go-x/auth/token"
 )
 
+// reasonPasswordChanged is the revoke reason of the sessions a password change
+// ends.
+const reasonPasswordChanged = "password_changed"
+
 // totpAAD binds a sealed secret to its user.
 func totpAAD(userID string) []byte { return []byte("webapi/totp/" + userID) }
 
@@ -58,7 +62,8 @@ func (a *API) newRecoveryCodes(userID string) (codes []string, digests [][]byte,
 
 // changePassword needs a recent sign-in (and second factor, when on) and,
 // when the account has a password, the current one. It ends every other
-// session and rotates this one.
+// session and rotates this one. Once the new password is stored, a failure to
+// do either ends all the user's sessions.
 func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identity) error {
 	var in ChangePasswordRequest
 	if err := decode(w, r, &in); err != nil {
@@ -91,19 +96,34 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 	if !won {
 		return apperr.New(apperr.CodeConflict, "the password changed meanwhile, try again")
 	}
-	n, err := a.cfg.Sessions.RevokeUser(r.Context(), u.ID, id.sess.ID, "password_changed")
+	// The new password is stored: what follows runs, or ends every session,
+	// also when the client has left.
+	n, err := a.cfg.Sessions.RevokeUser(context.WithoutCancel(r.Context()), u.ID, id.sess.ID, reasonPasswordChanged)
 	if err != nil {
+		a.endSessions(r.Context(), u.ID)
 		return a.internal("revoke other sessions", err)
 	}
 	u.PasswordHash = hash
 	id.user = u
 	fresh, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}, relied{}, "password.change")
 	if err != nil {
+		// The old token, or what someone else who holds it rotated it into,
+		// must not stay signed in across the password change.
+		a.endSessions(r.Context(), u.ID)
 		return err
 	}
 	a.audit(r, &u, "password.change", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"sessions_revoked": n})
 	writeJSON(w, http.StatusOK, a.meDoc(r.Context(), fresh))
 	return nil
+}
+
+// endSessions ends every session of a user whose password was replaced by a
+// request that then failed. It runs even when the request is canceled. A
+// failure is only logged: the request fails already.
+func (a *API) endSessions(ctx context.Context, userID string) {
+	if _, err := a.cfg.Sessions.RevokeUser(context.WithoutCancel(ctx), userID, "", reasonPasswordChanged); err != nil {
+		a.set.log.ErrorContext(ctx, "webapi: end sessions after a password change", "err", err)
+	}
 }
 
 // Enrollment is the response of POST /2fa/enroll. The secret exists in this

@@ -44,9 +44,24 @@ If the store cannot unlink it (for example `ErrLastSignInMethod`), the
 failure is logged and the audit event carries `link_kept`.
 
 A refusal is audited with the reason `account_changed`. A refused sign-in
-leaves a session the browser already had alone. A change of a session revokes
-the old session before it stores the new one, so a refusal there signs the
-browser out.
+leaves a session the browser already had alone. A change of a session replaces
+it with a new one, so a refusal there signs the browser out.
+
+`session.Manager.Rotate` can refuse too, when the session ended or was rotated
+by another request in the meantime. The API answers the same way (401
+`unauthenticated`, or the SSO redirect) and audits the failure with the reason
+`session_ended`.
+
+## When a password change cannot finish
+
+`POST /password` writes the new hash, ends the other sessions and rotates the
+requester's. If ending or rotating fails once the hash is written, for whatever
+reason, the API ends **all** sessions of the user, the requester's included,
+also when the request was canceled: neither the old token nor one that someone
+else who holds it rotated it into may stay signed in across the change. The
+request still fails with its own error, although the new password is in place,
+so the user signs in again with it. If ending the sessions fails as well, only
+the log says so; end them yourself. API tokens are not touched.
 
 `POST /2fa/confirm` turns two-factor on before it rotates the session. A
 refusal there leaves it on, with the requester's secret and with recovery codes
@@ -92,21 +107,29 @@ No exported API changes, but the API now relies on the rules above:
   through SSO, `/2fa/confirm`, `/tokens`, linking an identity) compare with
   the account as it was read when the request arrived.
 - A change of a session (`/login/2fa`, `/reauth`, SSO reauthentication,
-  `/2fa/confirm`, `/password`) removes the old session and then stores the new
-  one. Ending the user's sessions exactly in between misses the new one. That
-  matters when the account change itself is not seen by the check:
-  - your change is committed before the request arrives, and your
-    `RevokeUser` runs in that gap. The new session survives, unless the
-    account is disabled or deleted;
-  - `POST /password` of this API writes the new hash and then ends the other
-    sessions. A `/reauth` with a code or through SSO from another session that
-    arrives between the two reads the new hash, and if the other sessions are
-    ended in its gap, its new session survives.
+  `/2fa/confirm`, `/password`) revokes the old session and stores the new one
+  in two steps, in the order your version of
+  [auth/session](../../session)'s `Rotate` does them:
+  - **New session stored first.** Ending all the user's sessions in between
+    ends the old one, `Rotate` notices and the request is refused. What is left
+    is the narrow gap that auth/session documents for databases whose revocation
+    can miss a session inserted while it runs.
+  - **Old session revoked first.** Ending the user's sessions in between misses
+    the new one. That matters when the account change itself is not seen by the
+    check:
+    - your change is committed before the request arrives, and your
+      `RevokeUser` runs in that gap. The new session survives, unless the
+      account is disabled or deleted;
+    - `POST /password` of this API writes the new hash and then ends sessions.
+      A `/reauth` with a code or through SSO from another session, or from
+      another holder of the same token, that arrives after the write reads the
+      new hash, and if the sessions are ended in its gap, its new session
+      survives.
 
-  To close this for your own change, call `RevokeUser` a second time after
-  requests that were in flight have finished. After a password change that
-  should remove an intruder, end the other sessions again
-  (`POST /logout/others`).
+    To close this for your own change, call `RevokeUser` a second time after
+    requests that were in flight have finished. After a password change that
+    should remove an intruder, end the other sessions again
+    (`POST /logout/others`).
 - A hash replaced by another sign-in's rehash, in the middle of a request that
   did not carry the password, refuses that request. Trying again works.
 - Ending sessions and tokens is still the service's job: the API takes back

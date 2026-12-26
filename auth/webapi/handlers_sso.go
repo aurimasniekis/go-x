@@ -373,7 +373,7 @@ func (a *API) ssoReauth(w http.ResponseWriter, r *http.Request, res *oidc.Result
 	}
 	was := relied{issuer: res.Claims.Issuer, subject: res.Claims.Subject}
 	_, err = a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}, was, "session.reauth")
-	if errors.Is(err, errAccountChanged) {
+	if errors.Is(err, errAccountChanged) || errors.Is(err, session.ErrUnauthorized) {
 		a.ssoFailed(w, r, flowReauth, "failed")
 		return nil
 	}

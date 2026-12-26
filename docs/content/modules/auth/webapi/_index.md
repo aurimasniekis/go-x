@@ -71,7 +71,7 @@ without a session.
 | `POST /logout` | CSRF | 204; revokes the session and clears the cookie. |
 | `POST /logout/others` | session, CSRF | Revokes every other session of the user: `{revoked: n}`. |
 | `POST /reauth` `{password}` and/or `{code}` / `{recovery_code}` | session (limited too), CSRF | Step-up: the password refreshes the sign-in time, a code the second factor. Rotates the session; returns the session document. |
-| `POST /password` `{current_password, new_password}` | step-up, CSRF | Changes the password, ends all other sessions, rotates this one. SSO-only accounts omit `current_password`. |
+| `POST /password` `{current_password, new_password}` | step-up, CSRF | Changes the password, ends all other sessions, rotates this one; if that fails once the password is stored, ends all sessions. SSO-only accounts omit `current_password`. |
 | `POST /2fa/enroll` | step-up, CSRF | New pending secret: `{secret, otpauth_uri}`, shown once. Calling it again replaces the pending secret. |
 | `POST /2fa/confirm` `{code}` | step-up, CSRF | Turns TOTP on; `{recovery_codes: [...], me}`, codes shown once. |
 | `POST /2fa/disable` | step-up with second factor, CSRF | 204; removes the secret and the recovery codes. |

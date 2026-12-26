@@ -55,9 +55,17 @@ type raceStore struct {
 	afterByName, afterByID, beforeLink, afterLink once
 	// omitSecret leaves TOTPSecret out of the username lookup.
 	omitSecret bool
-	links      int
+	// afterReplace runs after the next replacement of a password hash.
+	afterReplace once
+	links        int
 	// errLink is returned by a link that took effect.
 	errLink, errList, errUnlink error
+}
+
+func (s *raceStore) ReplacePasswordHash(ctx context.Context, userID, old, fresh string) (bool, error) {
+	won, err := s.MemoryStore.ReplacePasswordHash(ctx, userID, old, fresh)
+	s.afterReplace.fire()
+	return won, err
 }
 
 func (s *raceStore) LinkIdentity(ctx context.Context, userID, issuer, subject string) error {
@@ -156,15 +164,19 @@ func (s *raceStore) UserByIdentity(ctx context.Context, issuer, subject string) 
 	return s.MemoryStore.UserByIdentity(ctx, issuer, subject)
 }
 
-// raceSessions runs a hook before a session is stored: after whatever allowed
-// it, and, for a rotation, after the old session was revoked.
+// raceSessions runs a hook before a session is stored, after whatever allowed
+// it, and before a rotation revokes the old session. Both hold for either order
+// in which auth/session does the two.
 type raceSessions struct {
 	session.Store
-	beforeCreate once
-	afterCreate  once
-	mu           sync.Mutex
-	failRevoke   error
-	failList     error
+	beforeCreate, beforeRotateRevoke once
+	afterCreate                      once
+	mu                               sync.Mutex
+	// errRevokeUser fails the next ending of a user's sessions, errCreate the
+	// next session that is stored.
+	errRevokeUser, errCreate error
+	failRevoke               error
+	failList                 error
 }
 
 func (s *raceSessions) List(ctx context.Context, userID string) ([]session.Session, error) {
@@ -177,14 +189,38 @@ func (s *raceSessions) List(ctx context.Context, userID string) ([]session.Sessi
 	return s.Store.List(ctx, userID)
 }
 
+func (s *raceSessions) RevokeUser(ctx context.Context, userID, exceptID, reason string, at time.Time) (int64, error) {
+	s.mu.Lock()
+	fail := s.errRevokeUser
+	s.errRevokeUser = nil
+	s.mu.Unlock()
+	if fail != nil {
+		return 0, fail
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	return s.Store.RevokeUser(ctx, userID, exceptID, reason, at)
+}
+
 func (s *raceSessions) Create(ctx context.Context, v session.Session, digest, csrf []byte) error {
 	s.beforeCreate.fire()
+	s.mu.Lock()
+	fail := s.errCreate
+	s.errCreate = nil
+	s.mu.Unlock()
+	if fail != nil {
+		return fail
+	}
 	err := s.Store.Create(ctx, v, digest, csrf)
 	s.afterCreate.fire()
 	return err
 }
 
 func (s *raceSessions) Revoke(ctx context.Context, digest []byte, reason string, at time.Time) error {
+	if reason == session.ReasonRotated {
+		s.beforeRotateRevoke.fire()
+	}
 	s.mu.Lock()
 	fail := s.failRevoke
 	s.mu.Unlock()

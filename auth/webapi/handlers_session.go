@@ -178,14 +178,17 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, m
 
 // rotate replaces the request's session after a privilege change and returns
 // the identity of the new one. id.user is the account the change relied on:
-// it is checked again once the new session exists. A refusal revokes that
-// session, is audited as action and answers like a session that has ended,
-// with an error that is [errAccountChanged].
+// it is checked again once the new session exists. A refusal is audited as
+// action and answers like a session that has ended. Its error is
+// [session.ErrUnauthorized] when Rotate refused, because the session is no
+// longer there, and [errAccountChanged] when the check of the account did,
+// which revokes the new session.
 func (a *API) rotate(w http.ResponseWriter, r *http.Request, id *identity, in session.RotateInput, was relied, action string) (*identity, error) {
 	old, _ := a.cookie.Value(r)
 	tok, s, err := a.cfg.Sessions.Rotate(r.Context(), old, in)
 	if errors.Is(err, session.ErrUnauthorized) {
-		return nil, apperr.New(apperr.CodeUnauthenticated, "sign in required")
+		a.audit(r, &id.user, action, audit.OutcomeFailure, reasonSessionEnded, audit.Target{}, nil)
+		return nil, apperr.Wrap(apperr.CodeUnauthenticated, err, "sign in required")
 	}
 	if err != nil {
 		return nil, a.internal("rotate session", err)

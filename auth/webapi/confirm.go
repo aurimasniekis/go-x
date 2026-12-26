@@ -13,6 +13,10 @@ import (
 // that is taken back because the account changed while it was being made.
 const reasonAccountChanged = "account_changed"
 
+// reasonSessionEnded is the audit reason of a change of a session that ended
+// while the change was being made.
+const reasonSessionEnded = "session_ended"
+
 // errAccountChanged says that what a request relied on stopped holding
 // before its session or token was handed out.
 var errAccountChanged = errors.New("webapi: the account changed during the request")
