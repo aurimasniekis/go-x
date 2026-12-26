@@ -2,11 +2,15 @@ package webapi_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"time"
 
+	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/auth/password"
 	"github.com/aurimasniekis/go-x/auth/rbac"
 	"github.com/aurimasniekis/go-x/auth/session"
@@ -119,4 +123,84 @@ func ExampleWithSSOLinkPaths() {
 func ExampleStatus() {
 	fmt.Println(webapi.Status(webapi.CodeInvalidCredentials), webapi.Status(webapi.CodeCSRFFailed), webapi.Status("not_found"))
 	// Output: 401 403 0
+}
+
+// Authenticate serves one route to both the app's pages (session cookie) and
+// API clients (bearer token). The service's audit events recorded under the
+// request's context then name the caller and how they signed in.
+func ExampleAPI_Authenticate() {
+	api, _, tokens := exampleAPI()
+	notes := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a, _ := audit.ActorFrom(r.Context())
+		_, _ = fmt.Fprintln(w, a.ID, a.Via)
+	})
+	handler := api.Authenticate()(api.RequireAuth(notes))
+
+	raw, _, _ := tokens.Issue(context.Background(), token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: "u1"})
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/notes", http.NoBody)
+	req.Header.Set("Authorization", "Bearer "+raw)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	fmt.Print(rec.Code, " ", rec.Body.String())
+	// Output: 200 u1 token
+}
+
+// EndWithSession ends a server-sent event stream when the sign-in behind it
+// does. The handler only has to return when its context ends.
+func ExampleAPI_EndWithSession() {
+	api, _, tokens := exampleAPI()
+	open := make(chan struct{})
+	events := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_ = http.NewResponseController(w).Flush()
+		close(open)
+		<-r.Context().Done()
+		fmt.Println(errors.Is(context.Cause(r.Context()), webapi.ErrSessionEnded))
+	})
+	stream := api.Authenticate()(api.RequireAuth(api.EndWithSession(webapi.WithRecheck(10 * time.Millisecond))(events)))
+
+	ctx := context.Background()
+	raw, rec, _ := tokens.Issue(ctx, token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: "u1"})
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/events", http.NoBody)
+	req.Header.Set("Authorization", "Bearer "+raw)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		stream.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	<-open
+	_ = tokens.Revoke(ctx, rec.ID)
+	<-done
+	// Output: true
+}
+
+// WithRecheck sets how often open streams check their session.
+//
+//nolint:testableexamples // the interval shows only on a long-lived stream
+func ExampleWithRecheck() {
+	api, _, _ := exampleAPI()
+	mux := http.NewServeMux()
+	mux.Handle("GET /events", api.Browser()(api.RequireAuth(api.EndWithSession(webapi.WithRecheck(time.Minute))(http.NotFoundHandler()))))
+}
+
+// Serve the description of the mounted endpoints at a URL of its own.
+func ExampleAPI_OpenAPI() {
+	api, _, _ := exampleAPI()
+	doc, err := api.OpenAPI()
+	if err != nil {
+		panic(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /auth-openapi.json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(doc)
+	})
+
+	var d struct {
+		OpenAPI string
+		Paths   map[string]map[string]struct{ OperationID string }
+	}
+	_ = json.Unmarshal(doc, &d)
+	fmt.Println(d.OpenAPI, d.Paths["/auth/login"]["post"].OperationID)
+	// Output: 3.1.0 authLogin
 }

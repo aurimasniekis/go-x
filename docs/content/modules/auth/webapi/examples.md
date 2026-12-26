@@ -37,6 +37,34 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-package)
 
+### API.Authenticate
+
+Authenticate serves one route to both the app's pages (session cookie) and API clients (bearer token). The service's audit events recorded under the request's context then name the caller and how they signed in.
+
+```go
+api, _, tokens := exampleAPI()
+notes := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    a, _ := audit.ActorFrom(r.Context())
+    _, _ = fmt.Fprintln(w, a.ID, a.Via)
+})
+handler := api.Authenticate()(api.RequireAuth(notes))
+
+raw, _, _ := tokens.Issue(context.Background(), token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: "u1"})
+req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/notes", http.NoBody)
+req.Header.Set("Authorization", "Bearer "+raw)
+rec := httptest.NewRecorder()
+handler.ServeHTTP(rec, req)
+fmt.Print(rec.Code, " ", rec.Body.String())
+```
+
+Output:
+
+```text
+200 u1 token
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-API.Authenticate)
+
 ### API.Bearer
 
 Routes of the service itself use one of the two chains: Browser for the SPA (session cookie, same-origin check, CSRF) and Bearer for API clients (API token, no cookies, no CSRF). Both yield the same Principal.
@@ -77,6 +105,76 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-API.Bearer)
 
+### API.EndWithSession
+
+EndWithSession ends a server-sent event stream when the sign-in behind it does. The handler only has to return when its context ends.
+
+```go
+api, _, tokens := exampleAPI()
+open := make(chan struct{})
+events := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    w.Header().Set("Content-Type", "text/event-stream")
+    _ = http.NewResponseController(w).Flush()
+    close(open)
+    <-r.Context().Done()
+    fmt.Println(errors.Is(context.Cause(r.Context()), webapi.ErrSessionEnded))
+})
+stream := api.Authenticate()(api.RequireAuth(api.EndWithSession(webapi.WithRecheck(10 * time.Millisecond))(events)))
+
+ctx := context.Background()
+raw, rec, _ := tokens.Issue(ctx, token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: "u1"})
+req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/events", http.NoBody)
+req.Header.Set("Authorization", "Bearer "+raw)
+done := make(chan struct{})
+go func() {
+    defer close(done)
+    stream.ServeHTTP(httptest.NewRecorder(), req)
+}()
+<-open
+_ = tokens.Revoke(ctx, rec.ID)
+<-done
+```
+
+Output:
+
+```text
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-API.EndWithSession)
+
+### API.OpenAPI
+
+Serve the description of the mounted endpoints at a URL of its own.
+
+```go
+api, _, _ := exampleAPI()
+doc, err := api.OpenAPI()
+if err != nil {
+    panic(err)
+}
+mux := http.NewServeMux()
+mux.HandleFunc("GET /auth-openapi.json", func(w http.ResponseWriter, _ *http.Request) {
+    w.Header().Set("Content-Type", "application/json")
+    _, _ = w.Write(doc)
+})
+
+var d struct {
+    OpenAPI string
+    Paths   map[string]map[string]struct{ OperationID string }
+}
+_ = json.Unmarshal(doc, &d)
+fmt.Println(d.OpenAPI, d.Paths["/auth/login"]["post"].OperationID)
+```
+
+Output:
+
+```text
+3.1.0 authLogin
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-API.OpenAPI)
+
 ### Status
 
 Status maps the codes this package adds to apperr's. Use it when you bring your own apperr.ProblemWriter.
@@ -92,6 +190,18 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-Status)
+
+### WithRecheck
+
+WithRecheck sets how often open streams check their session.
+
+```go
+api, _, _ := exampleAPI()
+mux := http.NewServeMux()
+mux.Handle("GET /events", api.Browser()(api.RequireAuth(api.EndWithSession(webapi.WithRecheck(time.Minute))(http.NotFoundHandler()))))
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-WithRecheck)
 
 ### WithSSOLinkPaths
 

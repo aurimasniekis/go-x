@@ -60,18 +60,13 @@ func (a *API) identityInfo(i Identity) IdentityInfo {
 	return info
 }
 
-// identitiesDoc is the response of GET /identities.
-type identitiesDoc struct {
-	Identities []IdentityInfo `json:"identities"`
-}
-
 func (a *API) listIdentities(w http.ResponseWriter, r *http.Request, id *identity) error {
 	l, _ := a.linker()
 	list, err := l.Identities(r.Context(), id.user.ID)
 	if err != nil {
 		return a.internal("list identities", err)
 	}
-	doc := identitiesDoc{Identities: make([]IdentityInfo, 0, len(list))}
+	doc := IdentityList{Identities: make([]IdentityInfo, 0, len(list))}
 	for _, i := range list {
 		doc.Identities = append(doc.Identities, a.identityInfo(i))
 	}
