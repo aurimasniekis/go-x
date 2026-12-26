@@ -3,7 +3,8 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/natsoutbox.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/natsoutbox)
 
 NATS JetStream publisher for the outbox relay: subject mapping, message-ID
-deduplication, checked publish acks, error classification and a test fake.
+deduplication, checked publish acks, error classification, a publisher that
+follows its settings and a test fake.
 
 It implements the `Publisher` of the
 [outbox](https://pkg.go.dev/github.com/aurimasniekis/go-x/outbox) module, so
@@ -49,6 +50,25 @@ yourself, use `natsoutbox.NewFromConn(nc)`, or `natsoutbox.New(js)` with a
 | `Headers` | headers |
 | `Payload` | body |
 
+## Following settings
+
+A `Switch` is a publisher that follows settings which change at run time. It
+connects before it swaps, loses no publish on the way, and reports its state
+and last error without secrets:
+
+```go
+sw, err := natsoutbox.NewSwitch(dial) // dial(ctx, settings) returns a Conn
+defer sw.Close()
+
+err = sw.Apply(ctx, settings) // after the settings are saved
+status := sw.Status()         // disabled, connecting, connected, disconnected
+sw.Disable()
+```
+
+Do not run the relay while the switch is disabled: the relay gives up on a
+message after its attempt or age limit. See
+[Following settings](docs/settings.md).
+
 ## Errors
 
 `IsPermanent(err)` is true for an invalid subject or header and for a payload
@@ -72,6 +92,8 @@ publisher, err := natsoutbox.New(js)
 
 - [Publishing](docs/publishing.md): connections, subjects, streams and
   deduplication.
+- [Following settings](docs/settings.md): swap connections at run time, turn
+  the bus off and show its status.
 - [Errors and retries](docs/errors.md): what is permanent, what the relay does
   and how to test it.
 
