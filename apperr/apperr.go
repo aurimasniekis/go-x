@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -141,6 +142,26 @@ func New(code Code, format string, args ...any) *Error {
 // [CodeInternal] and other 5xx codes: leave the detail to err.
 func Wrap(code Code, err error, format string, args ...any) *Error {
 	return &Error{Code: code, Message: fmt.Sprintf(format, args...), Err: err}
+}
+
+// WithRetryAfter returns a copy of e with RetryAfter set to d and leaves e
+// unchanged, so it is safe on a shared error such as a package-level
+// variable:
+//
+//	return apperr.New(apperr.CodeRateLimited, "slow down").WithRetryAfter(30 * time.Second)
+//
+// The copy has its own Fields slice and wraps the same cause, so it matches
+// the same errors as e by code. A d of zero or less gives a copy that asks
+// for no delay of its own; a [ProblemWriter] then applies its default. A nil
+// *Error gives nil.
+func (e *Error) WithRetryAfter(d time.Duration) *Error {
+	if e == nil {
+		return nil
+	}
+	c := *e
+	c.Fields = slices.Clone(e.Fields)
+	c.RetryAfter = d
+	return &c
 }
 
 // Error returns the message followed by the cause, "message: cause". With

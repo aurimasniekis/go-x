@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.3.2...auth/webapi/v0.4.0) (2026-12-26)
+
+
+### Features
+
+* **auth/webapi:** describe the API, add Authenticate and end streams with the session ([#521](https://github.com/aurimasniekis/go-x/issues/521)) ([f33cf08](https://github.com/aurimasniekis/go-x/commit/f33cf08e3dc9d33be66a11ac3cb159ec22b41e78))
+
 ## [0.3.2](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.3.1...auth/webapi/v0.3.2) (2026-12-22)
 
 

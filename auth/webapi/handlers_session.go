@@ -50,40 +50,6 @@ func (a *API) anySession(h identHandler) http.HandlerFunc {
 	})
 }
 
-func (a *API) buildHandler() http.Handler {
-	m := http.NewServeMux()
-	p := a.set.prefix
-	m.HandleFunc("GET "+p+"/me", a.plain(a.me))
-	m.HandleFunc("POST "+p+"/login", a.plain(a.login))
-	m.HandleFunc("POST "+p+"/login/2fa", a.anySession(a.login2FA))
-	m.HandleFunc("POST "+p+"/logout", a.plain(a.logout))
-	m.HandleFunc("POST "+p+"/logout/others", a.full(a.logoutOthers))
-	m.HandleFunc("POST "+p+"/reauth", a.anySession(a.reauth))
-	m.HandleFunc("POST "+p+"/password", a.full(a.changePassword))
-	m.HandleFunc("POST "+p+"/2fa/enroll", a.full(a.enrollTOTP))
-	m.HandleFunc("POST "+p+"/2fa/confirm", a.full(a.confirmTOTP))
-	m.HandleFunc("POST "+p+"/2fa/disable", a.full(a.disableTOTP))
-	m.HandleFunc("POST "+p+"/2fa/recovery-codes", a.full(a.regenRecovery))
-	m.HandleFunc("GET "+p+"/sessions", a.full(a.listSessions))
-	m.HandleFunc("DELETE "+p+"/sessions/{id}", a.full(a.revokeSession))
-	if a.cfg.Tokens != nil {
-		m.HandleFunc("POST "+p+"/tokens", a.full(a.issueToken))
-		m.HandleFunc("GET "+p+"/tokens", a.full(a.listTokens))
-		m.HandleFunc("DELETE "+p+"/tokens/{id}", a.full(a.revokeToken))
-	}
-	m.HandleFunc("GET "+p+"/sso/{provider}/start", a.plain(a.ssoStart))
-	m.HandleFunc("GET "+p+"/sso/{provider}/callback", a.plain(a.ssoCallback))
-	if _, ok := a.linker(); ok {
-		m.HandleFunc("POST "+p+"/sso/{provider}/link", a.plain(func(w http.ResponseWriter, r *http.Request) error { return a.ssoBegin(w, r, true) }))
-		m.HandleFunc("GET "+p+"/identities", a.full(a.listIdentities))
-		m.HandleFunc("DELETE "+p+"/identities/{id}", a.full(a.unlinkIdentity))
-	}
-	m.HandleFunc(p+"/", a.plain(func(http.ResponseWriter, *http.Request) error {
-		return apperr.New(apperr.CodeNotFound, "no such endpoint")
-	}))
-	return a.Browser()(m)
-}
-
 // ---- documents ----------------------------------------------------------------
 
 // UserInfo is the signed-in user in API responses.
@@ -247,13 +213,8 @@ func (a *API) verifyPassword(r *http.Request, u *User, pw string) bool {
 	return true
 }
 
-type loginRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
-
 func (a *API) login(w http.ResponseWriter, r *http.Request) error {
-	var in loginRequest
+	var in LoginRequest
 	if err := decode(w, r, &in); err != nil {
 		return err
 	}
@@ -295,17 +256,11 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// secondFactorRequest carries a TOTP code or a recovery code.
-type secondFactorRequest struct {
-	Code         string `json:"code"`
-	RecoveryCode string `json:"recovery_code"`
-}
-
 func (a *API) login2FA(w http.ResponseWriter, r *http.Request, id *identity) error {
 	if !id.p.Limited {
 		return apperr.New(apperr.CodeConflict, "no second factor is pending")
 	}
-	var in secondFactorRequest
+	var in SecondFactorRequest
 	if err := decode(w, r, &in); err != nil {
 		return err
 	}
@@ -328,7 +283,7 @@ func (a *API) login2FA(w http.ResponseWriter, r *http.Request, id *identity) err
 // recovery code is marked used the same way. It returns "totp" or
 // "recovery" on success and an invalid_code, invalid, rate_limited or
 // internal error otherwise.
-func (a *API) checkSecondFactor(r *http.Request, u User, in secondFactorRequest) (string, error) {
+func (a *API) checkSecondFactor(r *http.Request, u User, in SecondFactorRequest) (string, error) {
 	ctx := r.Context()
 	code, rec := strings.TrimSpace(in.Code), strings.TrimSpace(in.RecoveryCode)
 	if (code == "") == (rec == "") {
@@ -416,21 +371,15 @@ func (a *API) logoutOthers(w http.ResponseWriter, r *http.Request, id *identity)
 		return a.internal("revoke other sessions", err)
 	}
 	a.audit(r, &id.user, "session.revoke_others", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"count": n})
-	writeJSON(w, http.StatusOK, map[string]any{"revoked": n})
+	writeJSON(w, http.StatusOK, RevokedSessions{Revoked: n})
 	return nil
-}
-
-type reauthRequest struct {
-	Password     string `json:"password"`
-	Code         string `json:"code"`
-	RecoveryCode string `json:"recovery_code"`
 }
 
 // reauth answers a reauth_required or mfa_required problem: a password
 // refreshes the primary authentication, a code the second factor, both may
 // be sent. A limited session that passes a code becomes a full one.
 func (a *API) reauth(w http.ResponseWriter, r *http.Request, id *identity) error {
-	var in reauthRequest
+	var in ReauthRequest
 	if err := decode(w, r, &in); err != nil {
 		return err
 	}
@@ -445,7 +394,7 @@ func (a *API) reauth(w http.ResponseWriter, r *http.Request, id *identity) error
 		}
 	}
 	if useMFA {
-		if _, err := a.checkSecondFactor(r, id.user, secondFactorRequest{Code: in.Code, RecoveryCode: in.RecoveryCode}); err != nil {
+		if _, err := a.checkSecondFactor(r, id.user, SecondFactorRequest{Code: in.Code, RecoveryCode: in.RecoveryCode}); err != nil {
 			return err
 		}
 	}

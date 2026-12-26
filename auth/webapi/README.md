@@ -112,6 +112,10 @@ mux.Handle("GET /api/notes", api.Browser()(api.RequirePermission(readNotes)(note
 mux.Handle("POST /api/export", api.Browser()(api.RequireRecent(false)(export)))
 // Clients with an API token: no cookies, no CSRF.
 mux.Handle("GET /v1/notes", api.Bearer()(api.RequirePermission(readNotes)(notes)))
+// Both: a Bearer token, else the session cookie.
+mux.Handle("GET /v2/notes", api.Authenticate()(api.RequirePermission(readNotes)(notes)))
+// An event stream that closes when the sign-in ends.
+mux.Handle("GET /events", api.Browser()(api.RequireAuth(api.EndWithSession()(events))))
 
 func notes(w http.ResponseWriter, r *http.Request) {
     p, _ := webapi.PrincipalFrom(r.Context()) // same type on both chains
@@ -120,15 +124,15 @@ func notes(w http.ResponseWriter, r *http.Request) {
 ```
 
 A token principal holds the token's scope capped by what its owner holds *now*,
-so demoting a user demotes their tokens. Do not stack both chains on one
-route, and do not wrap [`Handler`](api.go) in `Browser`: it already has it.
+so demoting a user demotes their tokens. Use one chain per route (`Authenticate`
+where both kinds of caller come), and do not wrap [`Handler`](api.go) in `Browser`: it already has it.
 
 ## The UserStore contract
 
 ```go
 type UserStore interface {
     UserByUsername(ctx, username) (User, error)  // username trimmed and lower-cased; ErrNotFound
-    UserByID(ctx, id) (User, error)               // ErrNotFound
+    UserByID(ctx, id) (User, error)               // ErrNotFound, for a disabled user too
     UserByIdentity(ctx, issuer, subject) (User, error) // never by e-mail; ErrNotFound
     CreateFederated(ctx, oidc.Claims) (User, error)    // first SSO sign-in; only after WithJIT rules allow
     ReplacePasswordHash(ctx, userID, oldHash, newHash) (bool, error) // CAS
@@ -150,6 +154,9 @@ requests race. `User.TOTPSecret` is stored exactly as given (sealed when you
 configure a `Sealer`). Grants are not part of the store: the service's
 `rbac.Engine` has its own loader, and after `CreateFederated` the API calls
 `RBAC.Reload`, so give the new user a role in the same transaction.
+
+A disabled user must give `ErrNotFound` from `UserByID`: that is how their
+sessions, API tokens and open event streams stop working.
 
 Check your implementation with `webapitest.Run`; `webapitest.MemoryStore` is a
 complete in-memory one for tests.
@@ -208,13 +215,12 @@ HTTPS.
 
 ## OpenAPI
 
-The module has no huma dependency. To list these endpoints in a service's
-OpenAPI document, register the paths with the service's own huma API and let
-them delegate to `api.Handler()`; write errors with
-[humakit](../../humakit/README.md) in the service's own operations. The
-endpoint table above is the contract.
+`api.OpenAPI()` returns an OpenAPI 3.1 document of the endpoints this
+configuration mounts, with schema names starting with `Auth`. Serve it at a
+URL of its own; see [API clients and event streams](docs/clients-and-streams.md).
 
 ## Guides
 
+- [API clients and event streams](docs/clients-and-streams.md): `Authenticate`, audit attribution, `EndWithSession` and `OpenAPI`.
 - [Configuration](docs/configuration.md): every option, defaults and what to set in production.
 - [Threat model](docs/threat-model.md): what each protection stops and what is out of scope.

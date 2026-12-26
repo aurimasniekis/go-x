@@ -8,6 +8,47 @@ summary: "Runnable examples of humakit, taken from its Example functions."
 These examples are the module's `Example` functions: they compile and run
 with the tests, and those with an output section check it.
 
+## Add
+
+Add registers an operation with its rule. The authorizer sees the permission of the rule, "" for signed in only, and is not asked for public operations.
+
+```go
+mux := http.NewServeMux()
+api := humago.New(mux, huma.DefaultConfig("demo", "1.0.0"))
+ops, err := humakit.NewOperations(api, func(_ context.Context, perm string) error {
+    fmt.Printf("authorize %q\n", perm)
+    return apperr.New(apperr.CodeForbidden, "not allowed")
+})
+if err != nil {
+    fmt.Println(err)
+    return
+}
+humakit.Add(ops, huma.Operation{OperationID: "health", Method: http.MethodGet, Path: "/health"},
+    humakit.Public(), ping)
+humakit.Add(ops, huma.Operation{OperationID: "me", Method: http.MethodGet, Path: "/me"},
+    humakit.SignedIn(), ping)
+humakit.Add(ops, huma.Operation{OperationID: "list-users", Method: http.MethodGet, Path: "/users"},
+    humakit.Can(permission("user:read")), ping)
+
+for _, path := range []string{"/health", "/me", "/users"} {
+    w := httptest.NewRecorder()
+    mux.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil))
+    fmt.Println(path, w.Code)
+}
+```
+
+Output:
+
+```text
+/health 204
+authorize ""
+/me 403
+authorize "user:read"
+/users 403
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-Add)
+
 ## DocumentExtensions
 
 DocumentExtensions describes extension members in the OpenAPI schema of the problem type, from the fields of a struct.
@@ -106,6 +147,23 @@ validation_failed body.name
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-Install)
 
+## NewOperations
+
+NewOperations needs the API and the function that authorizes callers.
+
+```go
+_, err := humakit.NewOperations(exampleAPI(), nil)
+fmt.Println(err)
+```
+
+Output:
+
+```text
+humakit: invalid option: authorizer must not be nil
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-NewOperations)
+
 ## NewSchemaNamer
 
 NewSchemaNamer prefixes schema names with their package so equal type names from different packages do not collide.
@@ -122,6 +180,51 @@ HumaErrorDetail
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-NewSchemaNamer)
+
+## Operations.Check
+
+Check finds operations that bypassed the registry. Fail start-up, or a test, on its error.
+
+```go
+api := exampleAPI()
+ops, _ := humakit.NewOperations(api, nobody)
+huma.Register(api, huma.Operation{OperationID: "forgotten", Method: http.MethodGet, Path: "/forgotten"}, ping)
+
+fmt.Println(ops.Check())
+```
+
+Output:
+
+```text
+humakit: operations registered without a rule: GET /forgotten (forgotten)
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-Operations.Check)
+
+## Operations.List
+
+List describes the registered operations, sorted by ID.
+
+```go
+ops, _ := humakit.NewOperations(exampleAPI(), nobody)
+humakit.Add(ops, huma.Operation{OperationID: "me", Method: http.MethodGet, Path: "/me"},
+    humakit.SignedIn(), ping)
+humakit.Add(ops, huma.Operation{OperationID: "health", Method: http.MethodGet, Path: "/health"},
+    humakit.Public(), ping)
+
+for _, o := range ops.List() {
+    fmt.Println(o.ID, o.Method, o.Path, o.Public)
+}
+```
+
+Output:
+
+```text
+health GET /health true
+me GET /me false
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-Operations.List)
 
 ## Paginate
 
@@ -225,6 +328,28 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-RequireRules)
+
+## Rule.MCP
+
+MCP also makes an operation an MCP tool. The tool name defaults to the operation ID, and the rule reaches the OpenAPI document, where mcpserver.FromOpenAPI reads it.
+
+```go
+api := exampleAPI()
+ops, _ := humakit.NewOperations(api, nobody)
+humakit.Add(ops, huma.Operation{OperationID: "delete-user", Method: http.MethodDelete, Path: "/users"},
+    humakit.Can(permission("user:delete")).MCP("destructive", ""), ping)
+
+ext := api.OpenAPI().Paths["/users"].Delete.Extensions
+fmt.Println(ext["x-mcp-permission"], ext["x-mcp-class"], ext["x-mcp-tool"])
+```
+
+Output:
+
+```text
+user:delete destructive delete-user
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/humakit#example-Rule.MCP)
 
 ## TagItems
 

@@ -39,7 +39,9 @@
 // parent tokens (a child cannot outlive or exceed its parent and is
 // revoked with it), and writes the last use at most once a minute.
 // Authenticate returns the single error [ErrInvalid] for every refused
-// token and reports the reason to an audit hook ([WithAudit]). Scope
+// token and reports the reason to an audit hook ([WithAudit]).
+// [Manager.ValidateID] makes the same checks on a token ID without
+// recording a use, to recheck a long-lived connection. Scope
 // rules ([WithScopeCheck]) and owner status ([WithOwnerCheck]) are
 // application callbacks.
 //
@@ -60,7 +62,7 @@
 // # Transactions and purpose tokens
 //
 // [Manager.IssueTx], [Manager.IssuePurposeTx], [Manager.FindPurposeTx] and
-// [Manager.RevokeTx] (and [Manager.RevokeReportTx]) run in the caller's SQL transaction: they take a
+// [Manager.RevokeTx] (and [Manager.RevokeReportTx] and [Manager.RevokeOwnerTx]) run in the caller's SQL transaction: they take a
 // [Querier] and need a store that implements [TxStore], or return
 // [ErrTxUnsupported]. [Manager.IssuePurpose] creates a secretless token: a
 // record with a [Record.Purpose], no raw value and no digest, which
@@ -73,6 +75,10 @@
 // report whether the call ended anything. They need a store that implements
 // the optional [RevokeReporter] ([TxRevokeReporter] for the Tx variant), or
 // return [ErrRevokeReportUnsupported].
+//
+// [Manager.RevokeOwner] and [Manager.RevokeOwnerTx] revoke every token of one
+// owner and return how many they newly revoked. They work with any [Store]
+// (the Tx variant with any [TxStore]).
 //
 // # Rename and expiry
 //

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.5.0...mcpserver/v0.6.0) (2026-12-26)
+
+
+### Features
+
+* **mcpserver:** add a permission filter and end listen requests on drain ([#522](https://github.com/aurimasniekis/go-x/issues/522)) ([c2dfa7c](https://github.com/aurimasniekis/go-x/commit/c2dfa7c30fcbe499a9edfc05677d3c9dd4a1a858))
+
 ## [0.5.0](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.4.1...mcpserver/v0.5.0) (2026-12-22)
 
 

@@ -54,6 +54,13 @@ default:
 }
 ```
 
+Recheck a token that was authenticated earlier, for example while a stream stays
+open. It records no use and writes nothing:
+
+```go
+_, err := m.ValidateID(ctx, rec.ID) // token.ErrInvalid once revoked, expired or owner refused
+```
+
 Keep the tokens an application issued before it used this module: describe
 how to recognize one and how its stored digest is computed, and copy the old
 records into the store. New tokens are still issued in the format above:
@@ -112,7 +119,7 @@ rule to other maskers, such as the `redact` module's `WithPatterns`.
 - **Storage**: implement `token.Store[S]`; check it with
   `tokentest.Run`. `MemoryStore` is included for tests.
 
-- **Transactions**: `IssueTx`, `RevokeTx` and the purpose methods take the
+- **Transactions**: `IssueTx`, `RevokeTx`, `RevokeOwnerTx` and the purpose methods take the
   caller's `Querier` (a `*sql.Tx`) when the store implements
   `token.TxStore`; otherwise they return `ErrTxUnsupported`.
 - **Revoking**: `Revoke` is not an error for a revoked token.
@@ -120,6 +127,10 @@ rule to other maskers, such as the `redact` module's `WithPatterns`.
   the token or a descendant. It needs a store that implements the optional
   `token.RevokeReporter` (`token.TxRevokeReporter` in a transaction);
   otherwise it returns `ErrRevokeReportUnsupported`.
+- **Revoking an owner**: `RevokeOwner` (and `RevokeOwnerTx`) revokes every
+  token of one owner, child tokens included, and returns how many it newly
+  revoked. It needs nothing new from the store; an empty owner returns
+  `ErrInvalidOwner`.
 - **Expiry at a time**: `IssueInput.ExpiresAt` sets the expiry instead of a
   `TTL`, within the same bounds; it cannot be combined with `TTL` or
   `NeverExpires`.

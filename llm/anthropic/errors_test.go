@@ -1,13 +1,16 @@
 package anthropic_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aurimasniekis/go-x/clock"
@@ -125,24 +128,35 @@ func TestTransportErrors(t *testing.T) {
 	})
 	t.Run("deadline", func(t *testing.T) {
 		t.Parallel()
-		release := make(chan struct{})
-		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
-		t.Cleanup(func() { close(release); srv.Close() })
-		ctx, cancel := contextWithDeadline(t)
-		defer cancel()
-		_, err := anthropic.New(anthropic.WithBaseURL(srv.URL)).Generate(ctx, userReq("x"))
-		var ce *core.Error
-		if !errors.As(err, &ce) || ce.Kind != core.ErrorKindTimeout || !ce.Executed {
-			t.Errorf("error = %+v, want an ambiguous timeout", ce)
-		}
+		// The bubble's clock only moves once every goroutine is blocked, so the
+		// deadline passes after the server holds the request, never before.
+		synctest.Test(t, func(t *testing.T) {
+			var arrived atomic.Bool
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				arrived.Store(true)
+				<-r.Context().Done()
+			}))
+			hc := srv.Client() // sets srv.URL
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(hc)).Generate(ctx, userReq("x"))
+			var ce *core.Error
+			if !errors.As(err, &ce) || ce.Kind != core.ErrorKindTimeout || !ce.Executed {
+				t.Errorf("error = %+v, want an ambiguous timeout", ce)
+			}
+			if !arrived.Load() {
+				t.Error("the request did not reach the server")
+			}
+		})
 	})
 	t.Run("canceled_before_send", func(t *testing.T) {
 		t.Parallel()
-		ctx, cancel := contextWithDeadline(t)
+		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		_, err := anthropic.New().Generate(ctx, userReq("x"))
 		var ce *core.Error
-		if !errors.As(err, &ce) || ce.Executed || (ce.Kind != core.ErrorKindCanceled && ce.Kind != core.ErrorKindTimeout) {
+		if !errors.As(err, &ce) || ce.Executed || ce.Kind != core.ErrorKindCanceled {
 			t.Errorf("error = %+v, want canceled and not executed", ce)
 		}
 	})

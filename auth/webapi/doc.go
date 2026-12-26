@@ -12,7 +12,7 @@
 // and [Option]s the rest. [New] checks them; [API.Mount] or [API.Handler]
 // serves the endpoints (see the README for the table).
 //
-// # Two middleware chains
+// # Middleware chains
 //
 // [API.Browser] guards routes the SPA calls with the session cookie: it
 // refuses unsafe requests that are not provably same-origin, refuses unsafe
@@ -24,6 +24,17 @@
 // [API.RequireRecent] are the guards to put behind them; the last is the
 // step-up guard that answers 401 reauth_required or mfa_required so the SPA
 // can show a modal, call POST /reauth and retry.
+//
+// [API.Authenticate] is both chains in one, for routes that pages and API
+// clients share. All three set the audit actor and request metadata on the
+// context. [API.EndWithSession] ends a long-lived response when its session
+// or token stops being valid.
+//
+// # Description
+//
+// [API.OpenAPI] returns an OpenAPI 3.1 document of the mounted endpoints,
+// from the same table as the handler. The request and response bodies are
+// exported types.
 //
 // # Security properties
 //

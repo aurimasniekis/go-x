@@ -224,3 +224,73 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/httpserver#example-New)
+
+## StreamContext
+
+A handler passes StreamContext to whatever feeds its stream. The feed ends when the group shuts down, without the handler selecting on Draining.
+
+```go
+// feed stands for a subscription or a watch that takes a context.
+feed := func(ctx context.Context) <-chan string {
+    ch := make(chan string)
+    go func() {
+        defer close(ch)
+        select {
+        case ch <- "first":
+        case <-ctx.Done():
+            return
+        }
+        <-ctx.Done() // nothing more until the context ends
+    }()
+    return ch
+}
+
+streaming := make(chan struct{})
+events := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    ctx, cancel := httpserver.StreamContext(r.Context())
+    defer cancel()
+    rc := http.NewResponseController(w)
+    _ = rc.SetWriteDeadline(time.Time{})
+    w.Header().Set("Content-Type", "text/event-stream")
+    for msg := range feed(ctx) {
+        _, _ = fmt.Fprintf(w, "data: %s\n\n", msg)
+        _ = rc.Flush()
+        close(streaming)
+    }
+    if errors.Is(context.Cause(ctx), httpserver.ErrDraining) {
+        _, _ = io.WriteString(w, "event: shutdown\ndata: reconnect\n\n")
+    }
+})
+
+var g httpserver.Group
+g.Add("events", httpserver.New(events, httpserver.Config{Addr: "127.0.0.1:0"}))
+ctx, cancel := context.WithCancel(context.Background())
+defer cancel()
+if err := g.Listen(ctx); err != nil {
+    fmt.Println(err)
+    return
+}
+done := make(chan error, 1)
+go func() { done <- g.Run(ctx) }()
+
+body := make(chan string, 1)
+go func() { body <- fetch(context.Background(), "http://"+g.Addr("events").String()+"/") }()
+<-streaming
+cancel()
+
+fmt.Print(<-body)
+fmt.Println("run:", <-done)
+```
+
+Output:
+
+```text
+data: first
+
+event: shutdown
+data: reconnect
+
+run: <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/httpserver#example-StreamContext)

@@ -499,7 +499,9 @@ func (a *API) attempt(r *http.Request, keys ...string) (*ratelimit.BackoffAttemp
 func (a *API) audit(r *http.Request, u *User, action string, outcome audit.Outcome, reason string, target audit.Target, details map[string]any) {
 	// A client that disconnects must not drop the security event.
 	ctx := audit.WithMeta(context.WithoutCancel(r.Context()), audit.Meta{IP: a.ip(r), UserAgent: r.UserAgent(), Via: "http"})
-	if u != nil {
+	// The middleware's actor, when it is this user, says more (how and in
+	// which session they acted).
+	if cur, ok := audit.ActorFrom(ctx); u != nil && (!ok || cur.Kind != audit.KindUser || cur.ID != u.ID) {
 		ctx = audit.WithActor(ctx, audit.Actor{Kind: audit.KindUser, ID: u.ID, Name: u.Username})
 	}
 	err := a.set.rec.Record(ctx, audit.Event{Action: action, Outcome: outcome, Reason: reason, Target: target, Details: details})

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/humakit/v0.3.0...humakit/v0.4.0) (2026-12-26)
+
+
+### Features
+
+* **humakit:** add an operation registry and make Install safe to repeat ([#520](https://github.com/aurimasniekis/go-x/issues/520)) ([6d67038](https://github.com/aurimasniekis/go-x/commit/6d67038b0f082ea75d1e78fb1ab191650c277e9e))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/humakit/v0.2.1...humakit/v0.3.0) (2026-12-22)
 
 

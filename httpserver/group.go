@@ -19,6 +19,9 @@ var (
 	// ErrNoServers is returned by [Group.Listen] and [Group.Run] for a group
 	// with no servers.
 	ErrNoServers = errors.New("httpserver: group has no servers")
+	// ErrDraining is the [context.Cause] of a [StreamContext] that was
+	// canceled because its group started to shut down.
+	ErrDraining = errors.New("httpserver: group is draining")
 )
 
 // Operations reported in [ServerError.Op].
@@ -58,7 +61,8 @@ func (e *ServerError) Unwrap() error { return e.Err }
 // taken port), then call [Group.Run] once.
 //
 // A Group is safe for concurrent use; it must not be copied after first
-// use. Run wraps the BaseContext of every server it runs (see [Group.Run]).
+// use. Run wraps the BaseContext and ConnState of every server it
+// runs (see [Group.Run]).
 type Group struct {
 	// ShutdownTimeout bounds graceful shutdown: how long Run waits for
 	// in-flight requests to finish before it cancels their contexts and
@@ -200,20 +204,28 @@ func (g *Group) Addr(name string) net.Addr {
 // ctx ends or any server stops serving (it fails, or someone calls its
 // Shutdown or Close). Then it shuts all servers down:
 //
-//  1. The channel returned by [Draining] for request contexts closes, so
-//     long-lived handlers (streams, long polls) can finish early.
-//  2. Every server's Shutdown runs at once: listeners close and Run waits
+//  1. The channel returned by [Draining] for request contexts closes and
+//     every [StreamContext] is canceled, so long-lived handlers (streams,
+//     long polls) can finish early.
+//  2. Connections that have not yet sent a whole request header (a browser's
+//     spare connection, for example) are closed.
+//  3. Every server's Shutdown runs at once: listeners close and Run waits
 //     for in-flight requests, for up to [Group.ShutdownTimeout].
-//  3. If that time runs out, the request contexts are canceled and the
+//  4. If that time runs out, the request contexts are canceled and the
 //     remaining connections closed.
 //
+// Step 2 also closes a connection that is partway through sending its first
+// request header. net/http does not serve a request whose header completes
+// after Shutdown begins, so no response is lost by closing it early. A
+// ConnState hook set on a server before Run is still called.
+//
 // Request contexts derive from the server's BaseContext. Run sets it to a
-// context that keeps ctx's values but is canceled only in step 3 or when
+// context that keeps ctx's values but is canceled only in step 4 or when
 // Run returns, so a canceled ctx does not abort requests that are still
 // draining. If a server already has a BaseContext, Run composes with it
 // instead of replacing it: request contexts derive from the context it
 // returns, additionally see ctx's values (its own values win) and the
-// [Draining] channel, and are canceled in step 3 or when Run returns, as
+// [Draining] channel, and are canceled in step 4 or when Run returns, as
 // well as whenever the server's own context ends.
 //
 // Run returns nil after a clean shutdown triggered by ctx or by a server's
@@ -251,14 +263,18 @@ func (g *Group) closeListenersLocked() {
 }
 
 func (g *Group) run(ctx context.Context, members []*member) error {
-	drain := make(chan struct{})
+	drain, startDrain := context.WithCancel(context.WithoutCancel(ctx))
+	defer startDrain()
 	base, cancelBase := context.WithCancel(
-		context.WithValue(context.WithoutCancel(ctx), drainKey{}, (<-chan struct{})(drain)))
+		context.WithValue(context.WithoutCancel(ctx), drainKey{}, drain))
 	defer cancelBase()
 
 	errc := make(chan stopped, len(members))
-	for _, m := range members {
+	trackers := make([]*connTracker, len(members))
+	for i, m := range members {
 		m.srv.BaseContext = composeBase(base, m.srv.BaseContext)
+		trackers[i] = &connTracker{}
+		trackers[i].install(m.srv)
 		if g.Logger != nil {
 			g.Logger.InfoContext(ctx, "http server serving",
 				slog.String("server", m.name), slog.String("addr", m.ln.Addr().String()),
@@ -284,9 +300,12 @@ func (g *Group) run(ctx context.Context, members []*member) error {
 		record(s)
 	}
 
-	close(drain)
+	startDrain()
 	if g.Logger != nil {
 		g.Logger.InfoContext(ctx, "http servers shutting down", slog.Int("servers", len(members)))
+	}
+	for _, t := range trackers {
+		t.drain()
 	}
 	shutdownErrs := g.shutdown(ctx, members, cancelBase)
 	for ; pending > 0; pending-- {
@@ -436,6 +455,38 @@ type drainKey struct{}
 // For a context that does not come from a server run by a Group, Draining
 // returns nil, a channel that never closes.
 func Draining(ctx context.Context) <-chan struct{} {
-	ch, _ := ctx.Value(drainKey{}).(<-chan struct{})
-	return ch
+	if drain, ok := ctx.Value(drainKey{}).(context.Context); ok {
+		return drain.Done()
+	}
+	return nil
+}
+
+// StreamContext returns a copy of ctx, normally a request's context, that is
+// also canceled when the [Group] serving the request starts to shut down,
+// with [ErrDraining] as its [context.Cause]. A long-lived handler passes it to
+// whatever feeds its stream (a subscription, a query, a watch), which then
+// ends without the handler selecting on [Draining]. The request's own
+// context is unchanged.
+//
+// Call the returned function when the stream is over, usually with defer, to
+// release the context's resources. A context derived from a request that
+// arrives while the group is draining is already canceled. For a context
+// that does not come from a server run by a Group, the result is canceled
+// only with ctx or by the returned function. StreamContext is safe for
+// concurrent use.
+func StreamContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	stream, cancel := context.WithCancelCause(ctx)
+	drain, ok := ctx.Value(drainKey{}).(context.Context)
+	switch {
+	case !ok:
+		return stream, func() { cancel(nil) }
+	case drain.Err() != nil:
+		cancel(ErrDraining)
+		return stream, func() {}
+	}
+	stop := context.AfterFunc(drain, func() { cancel(ErrDraining) })
+	return stream, func() {
+		stop()
+		cancel(nil)
+	}
 }

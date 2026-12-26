@@ -10,23 +10,30 @@ import (
 // errors.Is and errors.As still reach the driver's error.
 var (
 	// ErrInvalidOption is returned by NewRunner, Install and Register for a
-	// missing database or handler, an empty kind or a value out of range.
+	// missing database or handler, an empty kind or a value out of range, and
+	// by NewScheduler for an empty or duplicate task name.
 	ErrInvalidOption = errors.New("jobs: invalid option")
 	// ErrNoHandlers is returned by Run when no kind is registered.
 	ErrNoHandlers = errors.New("jobs: no handlers registered")
-	// ErrRunning is returned by Register when Run has started, and by Run
-	// when it is already running.
-	ErrRunning = errors.New("jobs: runner is running")
+	// ErrRunning is returned by Runner.Register when Run has started, by
+	// Runner.Run and Scheduler.Run when already running, and by
+	// Scheduler.Start for a task whose run is in progress.
+	ErrRunning = errors.New("jobs: already running")
+	// ErrNotRunning is returned by Scheduler.Start while Run is not active or
+	// is shutting down.
+	ErrNotRunning = errors.New("jobs: scheduler is not running")
 	// ErrDuplicateKind is returned by Register for a kind that is already
 	// registered.
 	ErrDuplicateKind = errors.New("jobs: kind already registered")
-	// ErrNotFound is returned by Get for an unknown job id.
+	// ErrNotFound is returned by Get for an unknown job id, and by
+	// Scheduler.Start for an unknown task name.
 	ErrNotFound = errors.New("jobs: job not found")
-	// ErrPanic wraps the value of a panic recovered from a handler or a
-	// Periodic function; the handler's attempt counts as failed.
+	// ErrPanic wraps the value of a panic recovered from a handler, a
+	// Periodic function or a Scheduler task; the attempt or run counts as
+	// failed.
 	ErrPanic = errors.New("jobs: panic")
-	// ErrInvalidInterval is returned by Periodic for an interval of zero or
-	// less, and for a nil function.
+	// ErrInvalidInterval is returned by Periodic and NewScheduler for an
+	// interval of zero or less, and for a nil function.
 	ErrInvalidInterval = errors.New("jobs: invalid interval")
 )
 

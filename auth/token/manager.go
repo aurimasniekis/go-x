@@ -540,28 +540,9 @@ func (m *Manager[S]) Authenticate(ctx context.Context, raw string, ip netip.Addr
 		return m.reject(ctx, Event{Reason: ReasonUnknown, At: now, IP: ip})
 	}
 	ev := Event{At: now, TokenID: rec.ID, OwnerID: rec.OwnerID, IP: ip}
-	switch {
-	case rec.Revoked():
-		ev.Reason = ReasonRevoked
-	case rec.Expired(now):
-		ev.Reason = ReasonExpired
-	case !rec.AllowsAddr(ip):
-		ev.Reason = ReasonAddress
-	}
-	if ev.Reason == "" && rec.ParentID != "" {
-		// Defense in depth: a child stored during a race with its
-		// parent's revocation must not keep working.
-		switch err := m.ancestorsActive(ctx, m.plainOps(), rec.ParentID); {
-		case errors.Is(err, ErrInvalidParent):
-			ev.Reason = ReasonRevoked
-		case err != nil:
-			return Record[S]{}, err
-		}
-	}
-	if ev.Reason == "" && m.ownerCheck != nil && rec.OwnerID != "" {
-		if err := m.ownerCheck(ctx, rec.OwnerID); err != nil {
-			ev.Reason, ev.Err = ReasonOwner, err
-		}
+	ev.Reason, ev.Err, err = m.refusal(ctx, rec, now, rec.AllowsAddr(ip))
+	if err != nil {
+		return Record[S]{}, err
 	}
 	if ev.Reason != "" {
 		return m.reject(ctx, ev)
@@ -570,6 +551,78 @@ func (m *Manager[S]) Authenticate(ctx context.Context, raw string, ip netip.Addr
 	ev.Type = EventAuthenticated
 	m.emit(ctx, ev)
 	return rec, nil
+}
+
+// ValidateID reports whether the token with this ID would still be
+// accepted, for code that checked a token once and keeps acting on it, such
+// as a long-lived stream rechecking its token. It returns the record when
+// the token is not revoked, not expired, has no revoked or missing ancestor
+// and its owner passes [WithOwnerCheck]: the checks [Manager.Authenticate]
+// makes once it has found the record.
+//
+// It does not check [Record.CIDRs], having no address; use
+// [Record.AllowsAddr] for that. Knowing an ID proves nothing about who
+// asks, so pass only IDs the application got from a record it trusts. It
+// also accepts records that [Manager.Authenticate] never can, such as the
+// secretless ones of [Manager.IssuePurpose].
+//
+// It writes nothing to the store: no use is recorded and nothing is
+// extended. Errors are those of [Manager.Authenticate]: every refusal,
+// an unknown ID included, returns exactly [ErrInvalid] and reports an
+// [EventRejected] with the cause to the audit hook; a store failure is
+// returned wrapped instead. Success reports no event.
+func (m *Manager[S]) ValidateID(ctx context.Context, id string) (Record[S], error) {
+	now := m.clock()
+	rec, err := m.store.Get(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		// No TokenID: id is unverified and could be a raw token passed by
+		// mistake.
+		return m.reject(ctx, Event{Reason: ReasonUnknown, At: now})
+	}
+	if err != nil {
+		return Record[S]{}, fmt.Errorf("token: look up: %w", err)
+	}
+	ev := Event{At: now, TokenID: rec.ID, OwnerID: rec.OwnerID}
+	ev.Reason, ev.Err, err = m.refusal(ctx, rec, now, true)
+	if err != nil {
+		return Record[S]{}, err
+	}
+	if ev.Reason != "" {
+		return m.reject(ctx, ev)
+	}
+	return rec, nil
+}
+
+// refusal is the check of a found record that [Manager.Authenticate] and
+// [Manager.ValidateID] share. A non-empty reason refuses the token, with
+// cause holding the owner check's error; err is a failure to decide.
+// addrAllowed is false when the caller's address is outside the record's
+// CIDRs.
+func (m *Manager[S]) refusal(ctx context.Context, rec Record[S], now time.Time, addrAllowed bool) (reason Reason, cause, err error) {
+	switch {
+	case rec.Revoked():
+		return ReasonRevoked, nil, nil
+	case rec.Expired(now):
+		return ReasonExpired, nil, nil
+	case !addrAllowed:
+		return ReasonAddress, nil, nil
+	}
+	if rec.ParentID != "" {
+		// Defense in depth: a child stored during a race with its
+		// parent's revocation must not keep working.
+		switch err := m.ancestorsActive(ctx, m.plainOps(), rec.ParentID); {
+		case errors.Is(err, ErrInvalidParent):
+			return ReasonRevoked, nil, nil
+		case err != nil:
+			return "", nil, err
+		}
+	}
+	if m.ownerCheck != nil && rec.OwnerID != "" {
+		if err := m.ownerCheck(ctx, rec.OwnerID); err != nil {
+			return ReasonOwner, err, nil
+		}
+	}
+	return "", nil, nil
 }
 
 // reject reports a refused token and returns ErrInvalid.
@@ -719,6 +772,73 @@ func (m *Manager[S]) revokeReport(ctx context.Context, id string,
 	}
 	m.emit(ctx, Event{Type: EventRevoked, At: now, TokenID: id})
 	return ended, nil
+}
+
+// RevokeOwner revokes every token of the owner ownerID, child tokens
+// included, and returns how many it newly revoked: tokens revoked before
+// are not counted, so a second call returns 0. Expired and secretless
+// tokens count like any other. Other owners' tokens are left alone. It
+// emits one [EventRevoked] per counted token. The manager does not check
+// who asks: do that first.
+//
+// It is made of one [Store.List] and one [Store.Revoke] per listed token,
+// so it is not atomic: a token issued for the owner while it runs may
+// survive, and concurrent calls can each count the same token. Use
+// [Manager.RevokeOwnerTx] where that matters, or stop issuance for the
+// owner first (see [WithOwnerCheck]).
+//
+// It returns an error wrapping [ErrInvalidOwner] for an empty ownerID, or a
+// wrapped store error. After a store error the count holds the tokens
+// handled before it, which stay revoked; call again to finish.
+func (m *Manager[S]) RevokeOwner(ctx context.Context, ownerID string) (int64, error) {
+	return m.revokeOwner(ctx, m.plainOps(), ownerID)
+}
+
+// RevokeOwnerTx is [Manager.RevokeOwner] running in the caller's
+// transaction: the revocations commit or roll back with it, and the count
+// and the audit events, emitted before the caller commits, hold only if it
+// commits. Whether a token issued or revoked by a concurrent transaction is
+// seen depends on the isolation level; use a serializable one where that
+// matters. After an error, roll the transaction back.
+//
+// It returns [ErrTxUnsupported] when the store does not implement
+// [TxStore], and otherwise the errors of [Manager.RevokeOwner].
+func (m *Manager[S]) RevokeOwnerTx(ctx context.Context, q Querier, ownerID string) (int64, error) {
+	o, err := m.txOps(q)
+	if err != nil {
+		return 0, err
+	}
+	return m.revokeOwner(ctx, o, ownerID)
+}
+
+func (m *Manager[S]) revokeOwner(ctx context.Context, o storeOps[S], ownerID string) (int64, error) {
+	// An empty Filter.OwnerID selects every owner.
+	if ownerID == "" {
+		return 0, fmt.Errorf("%w: empty owner", ErrInvalidOwner)
+	}
+	recs, err := o.list(ctx, Filter{OwnerID: ownerID})
+	if err != nil {
+		return 0, fmt.Errorf("token: revoke owner: %w", err)
+	}
+	// A child has its parent's owner, so the list holds the whole trees.
+	// Each token is revoked by its own call, oldest first, which ends
+	// parents before children.
+	now := m.clock()
+	var n int64
+	for _, r := range recs {
+		if r.OwnerID != ownerID || r.Revoked() {
+			continue // a store that ignores the filter must not widen the call
+		}
+		switch err := o.revoke(ctx, r.ID, now); {
+		case errors.Is(err, ErrNotFound):
+			continue // removed since the list
+		case err != nil:
+			return n, fmt.Errorf("token: revoke owner: revoke %q: %w", r.ID, err)
+		}
+		n++
+		m.emit(ctx, Event{Type: EventRevoked, At: now, TokenID: r.ID, OwnerID: ownerID})
+	}
+	return n, nil
 }
 
 // Rename changes the name of the token with this ID. The name is checked

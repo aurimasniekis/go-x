@@ -6,16 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/aurimasniekis/go-x/llm/anthropic"
 	"github.com/aurimasniekis/go-x/llm/core"
 )
-
-func contextWithDeadline(t *testing.T) (context.Context, context.CancelFunc) {
-	t.Helper()
-	return context.WithTimeout(t.Context(), 100*time.Millisecond)
-}
 
 func TestInvalidOptions(t *testing.T) {
 	t.Parallel()

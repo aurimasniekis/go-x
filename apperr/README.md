@@ -35,6 +35,13 @@ if err := v.Err(); err != nil {
 }
 ```
 
+Tell the client when to retry; `WithRetryAfter` returns a copy, sent as the
+`Retry-After` header:
+
+```go
+return apperr.New(apperr.CodeRateLimited, "slow down").WithRetryAfter(30 * time.Second)
+```
+
 Classify any error with `CodeOf` and answer HTTP requests with a problem
 document:
 

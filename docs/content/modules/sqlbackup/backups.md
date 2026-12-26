@@ -25,7 +25,7 @@ Next to the copy goes `<copy>.manifest.json`:
 ```
 
 `created_at` is in Unix milliseconds. `schema_version` is the highest version
-in the [sqlmigrate](https://github.com/aurimasniekis/go-x/blob/main/sqlbackup/sqlmigrate) table `schema_migrations`
+in the [sqlmigrate](https://github.com/aurimasniekis/go-x/blob/main/sqlbackup/../sqlmigrate) table `schema_migrations`
 (`WithMigrationsTable` names another), or 0 without one.
 
 The copy appears under its name only once it is complete, and the manifest is

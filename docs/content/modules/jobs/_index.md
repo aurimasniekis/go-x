@@ -71,6 +71,19 @@ go jobs.Periodic(ctx, "purge", time.Hour, func(ctx context.Context) error {
 })
 ```
 
+Recurring jobs that must be listed or run on demand go in a `Scheduler`:
+
+```go
+s, err := jobs.NewScheduler([]jobs.Task{
+    {Name: "rollup", Description: "Aggregate usage", Every: time.Minute, Run: rollup},
+})
+if err != nil { ... }
+go s.Run(ctx)
+
+err = s.Start("rollup") // now; jobs.ErrRunning while a run is in progress
+status := s.Status()    // last and next run, last error, runs, failures
+```
+
 The SQL is SQLite-flavoured and designed for the single-writer pool of
 [sqlitedb](https://github.com/aurimasniekis/go-x/blob/main/jobs/../sqlitedb/); pass `DB.Write()` to `NewRunner`. The module
 imports no SQL driver. Its time source is the small `jobs.Clock` interface,
@@ -82,6 +95,7 @@ which the `clock` module's clocks satisfy.
   deduplication and shutdown.
 - [Leases and crashes](https://github.com/aurimasniekis/go-x/blob/main/jobs/docs/leases.md): what happens when a worker dies.
 - [Periodic work](https://github.com/aurimasniekis/go-x/blob/main/jobs/docs/periodic.md): recurring functions with panic recovery.
+- [Scheduler](https://github.com/aurimasniekis/go-x/blob/main/jobs/docs/scheduler.md): periodic jobs that can be listed and started.
 - [Testing](https://github.com/aurimasniekis/go-x/blob/main/jobs/docs/testing.md): a fake clock and event-driven tests.
 
 ## Stability
@@ -94,5 +108,6 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/job
 - [Running jobs](running.md)
 - [Leases and crashes](leases.md)
 - [Periodic work](periodic.md)
+- [Scheduler](scheduler.md)
 - [Testing](testing.md)
 - [Examples](examples.md): every runnable example, with its output

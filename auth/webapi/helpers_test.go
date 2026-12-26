@@ -171,6 +171,9 @@ func newEnv(t *testing.T, mutate func(*env, *[]webapi.Option)) *env {
 	mux.Handle("POST /api/write", e.api.Bearer()(e.api.RequirePermission(permWrite)(http.HandlerFunc(whoami))))
 	// A service route behind the browser chain and a step-up guard.
 	mux.Handle("POST /app/sensitive", e.api.Browser()(e.api.RequireRecent(false)(http.HandlerFunc(whoami))))
+	// Routes both browsers and API clients call.
+	both := e.api.Authenticate()(e.api.RequireAuth(http.HandlerFunc(whoami)))
+	mux.Handle("/api/both", both)
 	mux.Handle("GET /app/plain", e.api.Browser()(e.api.RequireAuth(http.HandlerFunc(whoami))))
 	mux.Handle("GET /app/users", e.api.Browser()(e.api.RequirePermission(permUsers)(http.HandlerFunc(whoami))))
 	e.srv.Config.Handler = mux

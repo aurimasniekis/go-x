@@ -64,6 +64,19 @@ The cut is decided against the chain as it was when `Prune` started and covers
 the whole range even if event times are out of order; the events `Prune` appends
 are not deleted by the same call.
 
+`store.PrunePreview(ctx, before)` tells what that call would delete, without
+writing anything: the number of events `Prune` would return and the summed
+length of their stored column values. Use it to ask for confirmation or to
+report what a retention setting would remove. The byte count is an estimate of
+the data, not of the file space freed: it leaves out row and index overhead.
+Both come from one read transaction, so events written afterwards can change
+what `Prune` does. The table shrinks by less than the count, because `Prune`
+appends an `audit.pruned` event per batch.
+
+```go
+events, bytes, err := store.PrunePreview(ctx, cutoff)
+```
+
 Pruning works in batches of 5000 events, one transaction each, so the writer is
 never held for long. If it fails midway the finished batches stay done; call it
 again. Pruning is irreversible: take a snapshot first (`sqlitedb.DB.Snapshot`) if

@@ -136,6 +136,22 @@ only by code that holds it, so an endpoint that accepts nothing else loses
 nothing. An endpoint open to anyone who reaches it is not safe either: the
 page reaches it from the user's network.
 
+## Graceful shutdown
+
+A `subscriptions/listen` request stays open until the client cancels it, so on
+its own it would hold up a shutdown until the timeout runs out. Run the server
+with a go-x `httpserver.Group`:
+
+```go
+var g httpserver.Group
+g.Add("app", httpserver.New(mux, httpserver.Config{Addr: ":8080"}))
+err := g.Run(ctx)
+```
+
+When the group starts to drain, the handler from `Server.Handler` or
+`NewHandler` ends open listen requests as completed subscriptions, and leaves
+running tool calls to finish. Without a group, nothing changes.
+
 ## Credentials
 
 By default each API request carries the `Authorization` header of the MCP
