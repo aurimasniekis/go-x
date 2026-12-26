@@ -18,6 +18,7 @@
 /auth/session/ @aurimasniekis
 /auth/setup/ @aurimasniekis
 /auth/sqlstore/ @aurimasniekis
+/auth/sqlusers/ @aurimasniekis
 /auth/token/ @aurimasniekis
 /auth/webapi/ @aurimasniekis
 /backoff/ @aurimasniekis
@@ -85,6 +86,7 @@
 /sqlmigrate/ @aurimasniekis
 /sse/ @aurimasniekis
 /sshkey/ @aurimasniekis
+/storage/ @aurimasniekis
 /telegram/bot/ @aurimasniekis
 /telegram/markdown/ @aurimasniekis
 /term/recording/ @aurimasniekis

@@ -51,7 +51,7 @@ func TestKeyFuncError(t *testing.T) {
 	sentinel := errors.New("vault down")
 	rec := &recorder{}
 	_, opts := serve(t, jsonReply(rec, okMessage))
-	c := anthropic.New(opts[0], anthropic.WithKeyFunc(func(context.Context) (string, error) { return "", sentinel }))
+	c := anthropic.New(append(opts, anthropic.WithKeyFunc(func(context.Context) (string, error) { return "", sentinel }))...)
 	_, err := c.Generate(t.Context(), userReq("x"))
 	if !errors.Is(err, core.ErrAuthentication) || !errors.Is(err, sentinel) || len(rec.bodies) != 0 {
 		t.Errorf("error = %v, want authentication wrapping the cause, nothing sent", err)
@@ -62,7 +62,7 @@ func TestNameAndNoKey(t *testing.T) {
 	t.Parallel()
 	rec := &recorder{}
 	_, opts := serve(t, jsonReply(rec, okMessage))
-	c := anthropic.New(opts[0], anthropic.WithName("deepseek"))
+	c := anthropic.New(append(opts[:2], anthropic.WithName("deepseek"))...) // no API key
 	if c.Name() != "deepseek" || anthropic.New().Name() != "anthropic" {
 		t.Errorf("names = %q, %q", c.Name(), anthropic.New().Name())
 	}

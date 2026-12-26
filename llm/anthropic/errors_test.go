@@ -85,7 +85,7 @@ func TestKeyNeverInErrors(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"bad key `+key+` from me"}}`)
 	})
-	c := anthropic.New(opts[0], anthropic.WithAPIKey(key))
+	c := anthropic.New(append(opts, anthropic.WithAPIKey(key))...)
 	_, err := c.Generate(t.Context(), userReq("x"))
 	if err == nil || strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), "[redacted]") {
 		t.Errorf("error = %v, want the key scrubbed", err)
@@ -102,9 +102,9 @@ func TestTransportErrors(t *testing.T) {
 	t.Run("refused_before_send", func(t *testing.T) {
 		t.Parallel()
 		srv := httptest.NewServer(http.NotFoundHandler())
-		url := srv.URL
+		url, hc := srv.URL, srv.Client()
 		srv.Close()
-		_, err := anthropic.New(anthropic.WithBaseURL(url)).Generate(t.Context(), userReq("x"))
+		_, err := anthropic.New(anthropic.WithBaseURL(url), anthropic.WithHTTPClient(hc)).Generate(t.Context(), userReq("x"))
 		var ce *core.Error
 		if !errors.As(err, &ce) || ce.Kind != core.ErrorKindNetwork || ce.Executed || !ce.Retryable() {
 			t.Errorf("error = %+v, want a retryable network error that was not executed", ce)
@@ -120,7 +120,7 @@ func TestTransportErrors(t *testing.T) {
 			}
 		}))
 		t.Cleanup(srv.Close)
-		_, err := anthropic.New(anthropic.WithBaseURL(srv.URL)).Generate(t.Context(), userReq("x"))
+		_, err := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client())).Generate(t.Context(), userReq("x"))
 		var ce *core.Error
 		if !errors.As(err, &ce) || ce.Kind != core.ErrorKindNetwork || !ce.Executed || ce.Retryable() {
 			t.Errorf("error = %+v, want an ambiguous network error (Executed)", ce)
@@ -162,21 +162,24 @@ func TestTransportErrors(t *testing.T) {
 	})
 }
 
+// Not parallel: the default client uses [http.DefaultTransport], whose idle
+// connections every closing test server closes. A sequential test runs while
+// the parallel ones are paused, so nothing else closes a server meanwhile.
+//
+//nolint:paralleltest // see above
 func TestRedirectsNotFollowed(t *testing.T) {
-	t.Parallel()
-	for name, extra := range map[string][]anthropic.Option{
-		"default_client": nil,
-		"own_client":     {anthropic.WithHTTPClient(&http.Client{})},
-	} {
+	for _, name := range []string{"default_client", "own_client"} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			hit := make(chan string, 1)
 			other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { hit <- r.Header.Get("x-api-key") }))
 			t.Cleanup(other.Close)
 			_, opts := serve(t, func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
 			})
-			_, err := anthropic.New(append(opts, extra...)...).Generate(t.Context(), userReq("x"))
+			if name == "default_client" {
+				opts = []anthropic.Option{opts[0], opts[2]} // without WithHTTPClient
+			}
+			_, err := anthropic.New(opts...).Generate(t.Context(), userReq("x"))
 			if err == nil {
 				t.Error("a redirect response was accepted")
 			}

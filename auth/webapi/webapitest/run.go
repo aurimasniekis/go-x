@@ -108,6 +108,11 @@ func Run(t *testing.T, newStore func(t *testing.T) Seeder) {
 		if !got.TOTPEnabled || got.TOTPLastStep != 7 || !bytes.Equal(got.TOTPSecret, []byte("secret-2")) {
 			t.Errorf("after enable: %+v", got)
 		}
+		// A sign-in compares the two lookups: they must agree.
+		named, err := s.UserByUsername(ctx, "alice")
+		if err != nil || named.TOTPEnabled != got.TOTPEnabled {
+			t.Errorf("UserByUsername after enable: %+v, %v, want the two-factor state of UserByID", named, err)
+		}
 		if err := s.BeginTOTP(ctx, "u1", []byte("x")); !errors.Is(err, webapi.ErrTOTPEnabled) {
 			t.Errorf("BeginTOTP while enabled: %v, want ErrTOTPEnabled", err)
 		}

@@ -147,12 +147,12 @@ func (a *API) me(w http.ResponseWriter, r *http.Request) error {
 // ---- sessions -------------------------------------------------------------------
 
 // startSession signs the user in with a new session and cookie. A session the
-// browser still presents is revoked first, so a planted cookie cannot
-// survive the sign-in. data is stored with the session.
-func (a *API) startSession(w http.ResponseWriter, r *http.Request, u User, method, provider string, limited bool, data map[string]string) (*identity, error) {
-	if old, ok := a.cookie.Value(r); ok {
-		_ = a.cfg.Sessions.Revoke(r.Context(), old, session.ReasonRotated)
-	}
+// browser still presents is revoked once the sign-in stands, so a planted
+// cookie cannot survive it and a refused sign-in leaves it alone. data is stored with the session. was says what the
+// sign-in relied on: it is checked again once the session exists, and
+// [errAccountChanged] then means that no session and no cookie are left.
+func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, method, provider string, limited bool, data map[string]string) (*identity, error) {
+	u := was.user
 	tok, s, err := a.cfg.Sessions.Create(r.Context(), session.CreateInput{
 		UserID: u.ID, Method: method, Provider: provider, Limited: limited, Data: data,
 		IP: a.ip(r).String(), UserAgent: r.UserAgent(),
@@ -160,23 +160,51 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, u User, metho
 	if err != nil {
 		return nil, a.internal("create session", err)
 	}
+	was.newSession = true
+	now, err := a.confirm(r.Context(), was)
+	if err != nil {
+		a.discardSession(r.Context(), tok)
+		if errors.Is(err, errAccountChanged) {
+			return nil, errAccountChanged
+		}
+		return nil, a.internal("confirm account", err)
+	}
+	if old, ok := a.cookie.Value(r); ok {
+		_ = a.cfg.Sessions.Revoke(context.WithoutCancel(r.Context()), old, session.ReasonRotated)
+	}
 	http.SetCookie(w, a.cookie.New(tok))
-	return a.sessionIdentity(u, s), nil
+	return a.sessionIdentity(now, s), nil
 }
 
 // rotate replaces the request's session after a privilege change and returns
-// the identity of the new one.
-func (a *API) rotate(w http.ResponseWriter, r *http.Request, id *identity, in session.RotateInput) (*identity, error) {
+// the identity of the new one. id.user is the account the change relied on:
+// it is checked again once the new session exists. A refusal is audited as
+// action and answers like a session that has ended. Its error is
+// [session.ErrUnauthorized] when Rotate refused, because the session is no
+// longer there, and [errAccountChanged] when the check of the account did,
+// which revokes the new session.
+func (a *API) rotate(w http.ResponseWriter, r *http.Request, id *identity, in session.RotateInput, was relied, action string) (*identity, error) {
 	old, _ := a.cookie.Value(r)
 	tok, s, err := a.cfg.Sessions.Rotate(r.Context(), old, in)
 	if errors.Is(err, session.ErrUnauthorized) {
-		return nil, apperr.New(apperr.CodeUnauthenticated, "sign in required")
+		a.audit(r, &id.user, action, audit.OutcomeFailure, reasonSessionEnded, audit.Target{}, nil)
+		return nil, apperr.Wrap(apperr.CodeUnauthenticated, err, "sign in required")
 	}
 	if err != nil {
 		return nil, a.internal("rotate session", err)
 	}
+	was.user = id.user
+	now, err := a.confirm(r.Context(), was)
+	if err != nil {
+		a.discardSession(r.Context(), tok)
+		if !errors.Is(err, errAccountChanged) {
+			return nil, a.internal("confirm account", err)
+		}
+		a.audit(r, &id.user, action, audit.OutcomeFailure, reasonAccountChanged, audit.Target{}, nil)
+		return nil, apperr.Wrap(apperr.CodeUnauthenticated, errAccountChanged, "sign in required")
+	}
 	http.SetCookie(w, a.cookie.New(tok))
-	return a.sessionIdentity(id.user, s), nil
+	return a.sessionIdentity(now, s), nil
 }
 
 // auditName shortens a typed username for the audit trail: people paste
@@ -192,7 +220,8 @@ func normUsername(s string) string { return strings.ToLower(strings.TrimSpace(s)
 
 // verifyPassword checks pw against the user's hash in constant work: an
 // unknown or password-less account costs a dummy verification. It rehashes
-// the stored hash when its parameters are out of date.
+// the stored hash when its parameters are out of date, and then puts the new
+// hash in u.
 func (a *API) verifyPassword(r *http.Request, u *User, pw string) bool {
 	ctx := r.Context()
 	if u == nil || u.PasswordHash == "" {
@@ -205,8 +234,12 @@ func (a *API) verifyPassword(r *http.Request, u *User, pw string) bool {
 	}
 	if rehash {
 		if fresh, err := a.hasher.Hash(ctx, pw); err == nil {
-			if _, err := a.cfg.Users.ReplacePasswordHash(context.WithoutCancel(ctx), u.ID, u.PasswordHash, fresh); err != nil {
+			won, err := a.cfg.Users.ReplacePasswordHash(context.WithoutCancel(ctx), u.ID, u.PasswordHash, fresh)
+			switch {
+			case err != nil:
 				a.set.log.WarnContext(ctx, "webapi: rehash password", "err", err)
+			case won:
+				u.PasswordHash = fresh
 			}
 		}
 	}
@@ -239,15 +272,23 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) error {
 	if lookupErr == nil {
 		up = &u
 	}
-	if !a.verifyPassword(r, up, in.Password) {
-		_ = at.Fail(context.WithoutCancel(r.Context()))
-		a.audit(r, nil, "login", audit.OutcomeFailure, "bad_credentials", audit.Target{Kind: "user", Name: auditName(username)}, nil)
+	// refuse is the one answer of a failed sign-in.
+	done := context.WithoutCancel(r.Context()) // the attempt is settled even if the client leaves
+	refuse := func(reason string) error {
+		_ = at.Fail(done)
+		a.audit(r, nil, "login", audit.OutcomeFailure, reason, audit.Target{Kind: "user", Name: auditName(username)}, nil)
 		return apperr.New(CodeInvalidCredentials, "wrong username or password")
 	}
-	_ = at.Succeed(context.WithoutCancel(r.Context()), acct) // forgive the account's failures; the network's stay
+	if !a.verifyPassword(r, up, in.Password) {
+		return refuse("bad_credentials")
+	}
 	// With TOTP on, the session starts limited: it proves the password and
 	// opens nothing but the second-factor step.
-	id, err := a.startSession(w, r, u, "password", "", u.TOTPEnabled, nil)
+	id, err := a.startSession(w, r, relied{user: u, password: in.Password}, "password", "", u.TOTPEnabled, nil)
+	if errors.Is(err, errAccountChanged) {
+		return refuse(reasonAccountChanged)
+	}
+	_ = at.Succeed(done, acct) // forgive the account's failures; the network's stay
 	if err != nil {
 		return err
 	}
@@ -268,7 +309,7 @@ func (a *API) login2FA(w http.ResponseWriter, r *http.Request, id *identity) err
 	if err != nil {
 		return err
 	}
-	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true})
+	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true}, relied{}, "mfa.verify")
 	if err != nil {
 		return err
 	}
@@ -389,7 +430,7 @@ func (a *API) reauth(w http.ResponseWriter, r *http.Request, id *identity) error
 		return apperr.New(apperr.CodeInvalid, "send password and/or code")
 	}
 	if usePW {
-		if err := a.checkPassword(r, id.user, in.Password); err != nil {
+		if err := a.checkPassword(r, &id.user, in.Password); err != nil {
 			return err
 		}
 	}
@@ -398,7 +439,7 @@ func (a *API) reauth(w http.ResponseWriter, r *http.Request, id *identity) error
 			return err
 		}
 	}
-	fresh, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: usePW, MFA: useMFA})
+	fresh, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: usePW, MFA: useMFA}, relied{password: in.Password}, "session.reauth")
 	if err != nil {
 		return err
 	}
@@ -408,17 +449,18 @@ func (a *API) reauth(w http.ResponseWriter, r *http.Request, id *identity) error
 }
 
 // checkPassword verifies the signed-in user's password, throttled with the
-// same keys as login so that reauthentication is no way around them.
-func (a *API) checkPassword(r *http.Request, u User, pw string) error {
+// same keys as login so that reauthentication is no way around them. A rehash
+// updates u.PasswordHash.
+func (a *API) checkPassword(r *http.Request, u *User, pw string) error {
 	acct := "acct:" + u.Username
 	at, err := a.attempt(r, acct, a.ipKey(r))
 	if err != nil {
-		a.audit(r, &u, "password.verify", audit.OutcomeDenied, "throttled", audit.Target{}, nil)
+		a.audit(r, u, "password.verify", audit.OutcomeDenied, "throttled", audit.Target{}, nil)
 		return err
 	}
-	if !a.verifyPassword(r, &u, pw) {
+	if !a.verifyPassword(r, u, pw) {
 		_ = at.Fail(context.WithoutCancel(r.Context()))
-		a.audit(r, &u, "password.verify", audit.OutcomeFailure, "bad_credentials", audit.Target{}, nil)
+		a.audit(r, u, "password.verify", audit.OutcomeFailure, "bad_credentials", audit.Target{}, nil)
 		return apperr.New(CodeInvalidCredentials, "wrong password")
 	}
 	_ = at.Succeed(context.WithoutCancel(r.Context()), acct)

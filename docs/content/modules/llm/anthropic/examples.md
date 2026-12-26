@@ -18,7 +18,8 @@ srv := fakeAPI("application/json", `{"id":"msg_1","model":"claude-opus-5-5",
 "usage":{"input_tokens":9,"output_tokens":3}}`)
 defer srv.Close()
 
-c := anthropic.New(anthropic.WithAPIKey("sk-ant-example"), anthropic.WithBaseURL(srv.URL))
+c := anthropic.New(anthropic.WithAPIKey("sk-ant-example"), anthropic.WithBaseURL(srv.URL),
+    anthropic.WithHTTPClient(srv.Client()))
 resp, err := c.Generate(context.Background(), &core.Request{
     Model:    "claude-opus-5-5",
     System:   []core.Part{core.Text("You are terse.")},
@@ -51,7 +52,7 @@ srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.R
 }))
 defer srv.Close()
 
-c := anthropic.New(anthropic.WithBaseURL(srv.URL))
+c := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client()))
 _, err := c.Generate(context.Background(), &core.Request{Model: "m", Messages: []core.Message{core.User("Hi")}})
 var ce *core.Error
 if errors.Is(err, core.ErrRateLimited) && errors.As(err, &ce) {
@@ -77,7 +78,7 @@ srv := fakeAPI("application/json", `{"id":"msg_2","model":"claude-opus-5-5",
 "stop_reason":"tool_use"}`)
 defer srv.Close()
 
-c := anthropic.New(anthropic.WithBaseURL(srv.URL))
+c := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client()))
 req := &core.Request{
     Model:    "claude-opus-5-5",
     Messages: []core.Message{core.User("Weather in Paris?")},
@@ -119,7 +120,7 @@ srv := fakeAPI("application/json", `{"data":[{"id":"claude-opus-5-5","display_na
 "max_input_tokens":1000000,"max_tokens":128000,"capabilities":{"image_input":{"supported":true}}}],"has_more":false}`)
 defer srv.Close()
 
-models, err := anthropic.New(anthropic.WithBaseURL(srv.URL)).Models(context.Background())
+models, err := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client())).Models(context.Background())
 if err != nil {
     fmt.Println("error:", err)
     return
@@ -165,7 +166,7 @@ data: {"type":"message_stop"}
 `)
 defer srv.Close()
 
-c := anthropic.New(anthropic.WithBaseURL(srv.URL))
+c := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client()))
 req := &core.Request{Model: "claude-opus-5-5", Messages: []core.Message{core.User("Hi")}}
 for ev, err := range c.Stream(context.Background(), req) {
     if err != nil {

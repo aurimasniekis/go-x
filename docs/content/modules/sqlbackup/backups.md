@@ -29,8 +29,38 @@ in the [sqlmigrate](https://github.com/aurimasniekis/go-x/blob/main/sqlbackup/..
 (`WithMigrationsTable` names another), or 0 without one.
 
 The copy appears under its name only once it is complete, and the manifest is
-written last, so treat a copy without a manifest as unfinished. A killed
-process can leave a `.partial-*` directory, which you may delete.
+written last, so treat a copy without a manifest as unfinished.
+
+## Leftovers of crashed runs
+
+A backup or bundle is written in a `.partial-<number>` directory, and a restore
+works in `.restore-<number>`. A process that is killed leaves it behind, with
+up to a whole copy of the database in it. These calls remove old ones:
+
+| Call | Removes | From |
+| ---- | ------- | ---- |
+| `CreateIn` (also through `BeforeMigrate`), `Prune` | `.partial-*` | the backup directory |
+| `Bundle` | `.partial-*` | the directory of the bundle |
+| `RestoreBundle`, `RestoreBackup` | `.restore-*` | the data directory |
+
+`Create` removes nothing, as you choose its path: call `Prune` on that
+directory, with a zero `Retention` if every backup should stay.
+
+A directory is removed only when both are true:
+
+- nothing in it, the files included, was written for 24 hours;
+- its lock is free. Whoever is writing holds an `flock` on the directory, which
+  the kernel drops when the process dies. So a backup that takes longer than 24
+  hours stays, also when another process is writing it.
+
+Only real directories named like that are touched, never a symbolic link. A
+leftover that cannot be removed does not fail the call: it is logged as a
+warning (`WithLogger`) and tried again later.
+
+Delete leftovers by hand where the lock is missing: on platforms without
+`flock` (Windows) and file systems that refuse it on a directory (NFS) nothing
+is removed. Versions of this module before this cleanup take no lock, so only
+the 24 hours protect a backup that one of them is still writing.
 
 To use the package without sqlitedb, implement `Source`, for example with
 `VACUUM INTO`.

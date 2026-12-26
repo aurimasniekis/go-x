@@ -23,6 +23,11 @@
 // caller registers (by default the "sqlite" name of modernc.org/sqlite; see
 // [WithDriver]). The driver must accept "file:" URIs.
 //
+// A crash can leave a staging directory behind. [Manager.CreateIn],
+// [Manager.Prune], [Manager.Bundle] and the restores remove old ones from the
+// directory they work in; a lock keeps those still in use (see
+// [Manager.CreateIn]).
+//
 // Checksums detect damage, not tampering: a manifest is not signed, so
 // restore only backups and bundles from a place you trust. Bundles are not
 // encrypted.

@@ -71,7 +71,7 @@ without a session.
 | `POST /logout` | CSRF | 204; revokes the session and clears the cookie. |
 | `POST /logout/others` | session, CSRF | Revokes every other session of the user: `{revoked: n}`. |
 | `POST /reauth` `{password}` and/or `{code}` / `{recovery_code}` | session (limited too), CSRF | Step-up: the password refreshes the sign-in time, a code the second factor. Rotates the session; returns the session document. |
-| `POST /password` `{current_password, new_password}` | step-up, CSRF | Changes the password, ends all other sessions, rotates this one. SSO-only accounts omit `current_password`. |
+| `POST /password` `{current_password, new_password}` | step-up, CSRF | Changes the password, ends all other sessions, rotates this one; if that fails once the password is stored, ends all sessions. SSO-only accounts omit `current_password`. |
 | `POST /2fa/enroll` | step-up, CSRF | New pending secret: `{secret, otpauth_uri}`, shown once. Calling it again replaces the pending secret. |
 | `POST /2fa/confirm` `{code}` | step-up, CSRF | Turns TOTP on; `{recovery_codes: [...], me}`, codes shown once. |
 | `POST /2fa/disable` | step-up with second factor, CSRF | 204; removes the secret and the recovery codes. |
@@ -161,7 +161,18 @@ configure a `Sealer`). Grants are not part of the store: the service's
 `RBAC.Reload`, so give the new user a role in the same transaction.
 
 A disabled user must give `ErrNotFound` from `UserByID`: that is how their
-sessions, API tokens and open event streams stop working.
+sessions, API tokens and open event streams stop working, and how a sign-in
+that is in progress is refused.
+
+After storing a session or token the API reads the account again, so a password
+reset that races with a password sign-in, and a disable or delete that races
+with any sign-in, leaves nothing behind. Your
+lookups must show a committed change at once, and a reset, disable or delete
+must commit the account change first, end the user's sessions second and revoke
+their tokens third. One transaction for both is enough only with sessions in the
+same serialized database; otherwise end the sessions again after the commit.
+The exact guarantee and its limits are in
+[changes during a sign-in](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/account-changes.md).
 
 Check your implementation with `webapitest.Run`; `webapitest.MemoryStore` is a
 complete in-memory one for tests.
@@ -235,4 +246,5 @@ URL of its own; see [API clients and event streams](https://github.com/aurimasni
 - [Configuration](configuration.md)
 - [API clients and event streams](clients-and-streams.md)
 - [Threat model](threat-model.md)
+- [Changes during a sign-in](account-changes.md)
 - [Examples](examples.md): every runnable example, with its output

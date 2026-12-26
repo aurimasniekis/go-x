@@ -23,6 +23,7 @@ Import the ones you need and pin each independently.
 | [auth/session](auth/session/_index.md) | foundation | Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware. |
 | [auth/setup](auth/setup/_index.md) | foundation | Create the first administrator of an installation through a one-time setup token, with throttling and parallel-request safety. |
 | [auth/sqlstore](auth/sqlstore/_index.md) | feature | SQLite stores for auth/session, auth/token, auth/oidc flow state, auth/oauth and ratelimit backoff: schema, Install and purge, through sqlitedb. |
+| [auth/sqlusers](auth/sqlusers/_index.md) | feature | SQLite accounts with roles, groups and administration for auth/webapi and auth/rbac: user store, grant loader, last-administrator protection and access revocation. |
 | [auth/token](auth/token/_index.md) | foundation | Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens. |
 | [auth/webapi](auth/webapi/_index.md) | feature | JSON sign-in API for single-page apps: password, TOTP, recovery codes, OIDC, sessions and API tokens on net/http, with step-up, throttling, audit and problem+json errors. |
 | [backoff](backoff/_index.md) | foundation | Exponential retry backoff with jitter and a cap: a delay policy for stored retry schedules and a context-aware Retry loop with permanent errors and server-requested delays. |
@@ -90,6 +91,7 @@ Import the ones you need and pin each independently.
 | [sqlmigrate](sqlmigrate/_index.md) | feature | Forward-only SQL schema migrations for any database/sql driver: embedded files or Go functions, one transaction each, checksums, and refusal of unknown, out-of-order or too-new versions. |
 | [sse](sse/_index.md) | foundation | Server-Sent Events for net/http: framed events with ids, comments, heartbeats, Last-Event-ID resume parsing and an authorization guard. |
 | [sshkey](sshkey/_index.md) | feature | SSH key material for git automation: Ed25519 key generation, known_hosts parsing, a signing-only ephemeral ssh-agent and a git-over-SSH test server. |
+| [storage](storage/_index.md) | feature | Storage usage and cleanup by category: SQLite tables, files and audit events, with a preview before anything is removed. |
 | [telegram/bot](telegram/bot/_index.md) | foundation | Minimal Telegram Bot API client: messages, callback answers, long polling, webhooks and file downloads, with errors that never contain the bot token and retry classification. |
 | [telegram/markdown](telegram/markdown/_index.md) | feature | Safe Markdown to Telegram message entities: GFM parsed into a small AST, UTF-16 entity offsets, block-aware splitting, a link allowlist, hostile-input caps and entities back to Markdown. |
 | [term/recording](term/recording/_index.md) | feature | Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast. |

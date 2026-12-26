@@ -29,6 +29,8 @@ const schemaEndpoints = `CREATE TABLE IF NOT EXISTS webhook_endpoints (
     disabled_at         INTEGER NOT NULL DEFAULT 0,
     pace                TEXT    NOT NULL DEFAULT 'new',
     claim_seq           INTEGER NOT NULL DEFAULT 0,
+    timeout_ms          INTEGER NOT NULL DEFAULT 0,
+    max_attempts        INTEGER NOT NULL DEFAULT 0,
     version             INTEGER NOT NULL,
     created_at          INTEGER NOT NULL,
     updated_at          INTEGER NOT NULL
@@ -168,7 +170,7 @@ func (t Tables) specs() []tableSpec {
 		{t.Endpoints, t.rename(schemaEndpoints), []sqlitedb.Column{
 			id, text("url"), text("description"), text("events"), blob("secret"),
 			{Name: "previous_secret", Type: "BLOB"},
-			num("previous_expires_at"), num("disabled_at"), text("pace"), num("claim_seq"),
+			num("previous_expires_at"), num("disabled_at"), text("pace"), num("claim_seq"), num("timeout_ms"), num("max_attempts"),
 			num("version"), num("created_at"), num("updated_at"),
 		}},
 		{t.Events, t.rename(schemaEvents), []sqlitedb.Column{id, text("type"), blob("body"), num("created_at")}},
