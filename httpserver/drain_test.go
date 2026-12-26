@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -89,11 +90,14 @@ func TestGroupDrainClosesSilentAndEndsStreams(t *testing.T) {
 			}
 			cause <- context.Cause(ctx)
 		})
+		var mu sync.Mutex
 		var states []http.ConnState
 		srv := httpserver.New(h, httpserver.Config{})
 		srv.ConnState = func(_ net.Conn, s http.ConnState) {
 			if s == http.StateNew || s == http.StateClosed {
+				mu.Lock()
 				states = append(states, s)
+				mu.Unlock()
 			}
 		}
 		ln := newPipeListener()
@@ -131,8 +135,11 @@ func TestGroupDrainClosesSilentAndEndsStreams(t *testing.T) {
 			t.Fatalf("Run = %v, want nil", err)
 		}
 		synctest.Wait()
-		if len(states) != 4 { // new and closed, for both connections
-			t.Errorf("own ConnState saw %v", states)
+		mu.Lock()
+		got := states
+		mu.Unlock()
+		if len(got) != 4 { // new and closed, for both connections
+			t.Errorf("own ConnState saw %v", got)
 		}
 	})
 }
