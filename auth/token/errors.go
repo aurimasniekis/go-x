@@ -57,6 +57,9 @@ var (
 	// or missing where it is required. Returned by [Manager.Issue],
 	// [Manager.IssuePurpose] and [Manager.FindPurpose].
 	ErrInvalidPurpose = errors.New("token: invalid purpose")
+	// ErrInvalidOwner means an owner ID is empty where one is required.
+	// Returned by [Manager.RevokeOwner] and [Manager.RevokeOwnerTx].
+	ErrInvalidOwner = errors.New("token: invalid owner")
 	// ErrTxUnsupported means a Tx method of the [Manager] was called but
 	// its store does not implement [TxStore]. Nothing was written.
 	ErrTxUnsupported = errors.New("token: store does not support transactions")
