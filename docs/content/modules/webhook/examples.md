@@ -171,7 +171,10 @@ fmt.Println(secret, secret.Reveal()[:6])
 list, err := hooks.Endpoints(ctx, db.Read())
 must(err)
 fmt.Println(len(list), list[0].Events)
-must(hooks.DeleteEndpoint(ctx, db.Write(), endpoint.ID))
+err = db.Tx(ctx, "delete endpoint", func(tx *sqlitedb.Tx) error {
+    return hooks.DeleteEndpoint(ctx, tx, endpoint.ID)
+})
+must(err)
 ```
 
 Output:

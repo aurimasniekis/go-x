@@ -50,6 +50,16 @@ const (
 	paceSlow   pace = "slow"   // it timed out or took a good part of the timeout
 )
 
+// known reads a stored pace. The column has no CHECK, so that a later value
+// needs no table rebuild; an unknown one counts as slow, here and in
+// mayServeSQL.
+func (p pace) known() pace {
+	if p == paceNew || p == pacePrompt {
+		return p
+	}
+	return paceSlow
+}
+
 // claim is a leased delivery and what is needed to send it.
 type claim struct {
 	id, eventID, eventType, endpointID, token string
@@ -149,9 +159,14 @@ func (s *slots) room() room {
 // slow endpoints together at most half of the slots, so any number of dead
 // receivers leaves the other half free. Other endpoints can have several sends
 // at once, a new one after its first has finished; these additional sends
-// together take less than half of the slots. That a receiver died is known only
-// when a send to it ends, so many that die at the same moment can hold up the
-// others once, for at most the send timeout.
+// together take less than half of the slots.
+//
+// That a receiver is slow is known only when a send to it ends. Until then it
+// takes a slot like any other, for up to the send timeout, and a healthy
+// endpoint can wait behind every such endpoint served before it: roughly their
+// number divided by the concurrency, times the send timeout. An endpoint that
+// answers quickly now and then counts as normal again each time, so with such
+// receivers the delay comes back.
 //
 // A delivery due later than the backoff allows, written while the clock was
 // ahead, counts as due.
@@ -244,7 +259,7 @@ WHERE ` + expiredSQL
 
 	// mayServeSQL is the condition of the endpoints that room lets have a slot.
 	mayServeSQL = `e.disabled_at = 0 AND CASE WHEN e.id IN (SELECT value FROM json_each(?))
-THEN e.pace = 'prompt' AND ? ELSE e.pace <> 'slow' OR ? END`
+THEN e.pace = 'prompt' AND ? ELSE e.pace IN ('new','prompt') OR ? END`
 	// pendingSQL is served by the partial index on (endpoint_id, next_at), so
 	// neither finished rows nor those of other endpoints are read.
 	pendingSQL = "SELECT 1 FROM {d} AS d WHERE d.endpoint_id = e.id AND d.state = 'pending' AND d.next_at "
@@ -296,6 +311,7 @@ func (h *Hooks) claim(ctx context.Context, r room) (claim, bool, error) {
 		if err != nil {
 			return fmt.Errorf("select endpoint: %w", err)
 		}
+		c.pace = c.pace.known()
 		next := func(cond string, at int64) error {
 			return tx.QueryRowContext(ctx, h.sql(nextDeliverySQL+cond), c.endpointID, at).
 				Scan(&c.id, &c.eventID, &c.attempt, &c.eventType, &c.body)
@@ -511,7 +527,9 @@ lease_expires_at = 0, lease_token = '' WHERE id = ? AND lease_token = ? AND stat
 		if err != nil {
 			return fmt.Errorf("insert attempt: %w", err)
 		}
-		_, err = tx.ExecContext(ctx, h.sql("UPDATE {e} SET pace = ? WHERE id = ? AND pace <> ?"), string(p), c.endpointID, string(p))
+		// A send to a URL that was replaced meanwhile says nothing about the new one.
+		_, err = tx.ExecContext(ctx, h.sql("UPDATE {e} SET pace = ? WHERE id = ? AND url = ? AND pace <> ?"),
+			string(p), c.endpointID, c.url, string(p))
 		if err != nil {
 			return fmt.Errorf("update endpoint: %w", err)
 		}

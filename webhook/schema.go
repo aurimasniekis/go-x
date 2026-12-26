@@ -27,7 +27,7 @@ const schemaEndpoints = `CREATE TABLE IF NOT EXISTS webhook_endpoints (
     previous_secret     BLOB,
     previous_expires_at INTEGER NOT NULL DEFAULT 0,
     disabled_at         INTEGER NOT NULL DEFAULT 0,
-    pace                TEXT    NOT NULL DEFAULT 'new' CHECK (pace IN ('new','prompt','slow')),
+    pace                TEXT    NOT NULL DEFAULT 'new',
     claim_seq           INTEGER NOT NULL DEFAULT 0,
     version             INTEGER NOT NULL,
     created_at          INTEGER NOT NULL,

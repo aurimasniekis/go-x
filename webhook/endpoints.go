@@ -239,7 +239,8 @@ func (h *Hooks) Endpoints(ctx context.Context, q Querier) ([]Endpoint, error) {
 // UpdateEndpoint changes the endpoint id if its version is still ifVersion and
 // returns it. Disabling pauses its pending deliveries, which continue when it
 // is enabled again; events enqueued while it is disabled are not delivered to
-// it. When q is not a transaction of sqlitedb, a re-enabled endpoint may be
+// it. A new URL also forgets that the endpoint was slow (see [Hooks.Run]).
+// When q is not a transaction of sqlitedb, a re-enabled endpoint may be
 // picked up by [Hooks.Run] only at its next poll, within a minute.
 //
 // It returns an error wrapping [ErrNotFound] for an unknown id, [ErrVersion]
@@ -291,8 +292,10 @@ func (h *Hooks) UpdateEndpoint(ctx context.Context, q Querier, id string, in End
 		disabled = e.DisabledAt.UnixMilli()
 	}
 	events, _ := json.Marshal(e.Events) // strings always encode
-	res, err := q.ExecContext(ctx, h.sql(`UPDATE {e} SET url = ?, description = ?, events = ?, disabled_at = ?, version = version + 1, updated_at = ?
-WHERE id = ? AND version = ?`), e.URL, e.Description, string(events), disabled, now, id, ifVersion)
+	// The right-hand sides see the old row, so pace is reset only for a new URL.
+	res, err := q.ExecContext(ctx, h.sql(`UPDATE {e} SET pace = CASE WHEN url = ? THEN pace ELSE ? END,
+url = ?, description = ?, events = ?, disabled_at = ?, version = version + 1, updated_at = ?
+WHERE id = ? AND version = ?`), e.URL, string(paceNew), e.URL, e.Description, string(events), disabled, now, id, ifVersion)
 	if err := affected(res, err, stale); err != nil {
 		return Endpoint{}, err
 	}
@@ -322,11 +325,19 @@ func affected(res sql.Result, err, none error) error {
 
 // DeleteEndpoint removes the endpoint with its deliveries and their attempts,
 // and the events no other endpoint has a delivery of. It returns an error
-// wrapping [ErrNotFound] for an unknown id. It takes several statements: when
-// q is not a transaction and one fails, the endpoint is left disabled and the
-// call can be repeated.
-func (h *Hooks) DeleteEndpoint(ctx context.Context, q Querier, id string) error {
-	// Disabled first, so that no event is enqueued for it in between.
+// wrapping [ErrNotFound] for an unknown id and one wrapping [ErrInvalidOption]
+// for a nil q.
+//
+// q is a transaction because this takes several statements: run one by one,
+// two calls for endpoints that share an event could each keep it for the other,
+// and the event would stay for good. The transaction holds the write lock
+// until it ends, for longer the more deliveries the endpoint has.
+func (h *Hooks) DeleteEndpoint(ctx context.Context, q TxQuerier, id string) error {
+	if q == nil {
+		return fmt.Errorf("%w: nil querier", ErrInvalidOption)
+	}
+	// A write first takes the write lock and finds an unknown id. It disables
+	// the endpoint, should the caller commit after a later statement failed.
 	res, err := q.ExecContext(ctx, h.sql("UPDATE {e} SET disabled_at = max(disabled_at, ?) WHERE id = ?"), h.now(), id)
 	if err := affected(res, err, notFound("endpoint")); err != nil {
 		return err

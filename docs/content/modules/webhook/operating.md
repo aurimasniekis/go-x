@@ -36,9 +36,19 @@ among the slow ones and is normal again after one quick answer.
 
 What this does not cover:
 
-- A receiver is known to be dead only when a send to it ends. When many die at
-  the same moment, they can hold up the others once, for at most the send
-  timeout.
+- A receiver is known to be slow or dead only when a send to it ends. Until then
+  it takes a slot like any other, for up to the send timeout, and a healthy
+  endpoint can wait behind every such endpoint served before it: roughly their
+  number divided by the concurrency, times the send timeout. With 60 receivers
+  that just died, 8 slots and a 10 second timeout, that is up to about a minute.
+  A receiver that answers quickly now and then counts as normal again each time,
+  so with such receivers the delay comes back.
+- A receiver that works, but takes a quarter of the send timeout or more (2.5
+  seconds by default), is slow too. It gets one send at a time and shares the
+  slow half of the slots with the dead ones, so its backlog can grow while others
+  are dead. [Ask receivers](receiving.md) to answer faster. A longer
+  `WithTimeout` raises the limit, but dead receivers then hold their slots
+  longer.
 - With `WithConcurrency(1)` there is nothing to share, and a slow receiver
   delays the others.
 - The limits hold for each `Run`. Two processes on one database make up to
@@ -47,6 +57,8 @@ What this does not cover:
 Every `Enqueue` reads the patterns of all enabled endpoints, and every send
 looks for the next endpoint among all of them. The number of endpoints is not
 limited; limit it yourself if your users create them.
+
+Giving an endpoint a new URL forgets that it was slow.
 
 ## Failed deliveries
 
@@ -78,7 +90,8 @@ secret; those deliveries are retried as usual.
 The endpoint secrets are sealed by the `Sealer` given to `New`. Before you
 retire an old version of its key, reseal **both** secret columns, or every
 secret still sealed with it is lost and every receiver needs a new one. With
-`keyring` and `sqlkeystore`:
+`keyring` and `sqlkeystore`, describe the columns, in this order (a rotation of
+an endpoint secret moves a value from the first to the second):
 
 ```go
 aad := webhook.SecretAAD // not the default of sqlkeystore.Column
@@ -86,32 +99,89 @@ cols := []sqlkeystore.Column{
     {Table: webhook.DefaultEndpointsTable, IDColumn: "id", BlobColumn: "secret", Purpose: "webhook", AAD: aad},
     {Table: webhook.DefaultEndpointsTable, IDColumn: "id", BlobColumn: "previous_secret", Purpose: "webhook", AAD: aad},
 }
-if _, err := kr.Rotate(ctx, "webhook"); err != nil {
-    return err
-}
+```
+
+`Purpose` is the one of the sealer, here `kr.Sealer("webhook")`. Add every other
+column sealed for the same purpose. Then take these steps in order.
+[Rotate keys](https://github.com/aurimasniekis/go-x/blob/main/webhook/../keyring/docs/rotation.md) in the keyring module explains the
+rules behind them.
+
+**1. Rotate**, in one process:
+
+```go
+version, err := kr.Rotate(ctx, "webhook")
+```
+
+**2. Reload every process** that uses the database, before you reseal anything:
+
+```go
+err := kr.Reload(ctx)
+```
+
+A process that has not reloaded cannot open a resealed secret, so its sends fail
+with `secret cannot be opened` and use up attempts. It also still seals the
+secrets of new and rotated endpoints with the old version. Do this right after
+the rotation: until then it cannot open what the rotating process seals either.
+
+**3. Wait** until every transaction, and every `CreateEndpoint` and
+`RotateSecret` call, that began before its process reloaded has ended. One of
+them may have sealed with the old version and not committed yet.
+
+**4. Reseal** both columns until `Done`:
+
+```go
 for {
     report, err := sqlkeystore.ResealColumns(ctx, db, kr, cols, 100)
     if err != nil {
         return err
     }
     if report.Done {
-        break // now the old version can be retired
+        break
     }
 }
 ```
 
-`Purpose` is the one of the sealer, here `kr.Sealer("webhook")`. Add the
-other columns sealed for the same purpose before you retire a version. A secret
-that cannot be opened fails the send with `secret cannot be opened`; when only
-the previous secret of a rotation cannot be opened, the send is signed with the
-current one and a warning is logged.
+**5. Check once more** that no value needs an old version:
+
+```go
+usage, err := sqlkeystore.VersionsInUse(ctx, db, cols)
+if err != nil {
+    return err
+}
+for _, u := range usage {
+    if u.Version < version {
+        return fmt.Errorf("%d values still use version %d", u.Count, u.Version)
+    }
+}
+```
+
+**6. Retire** the old version:
+
+```go
+err = kr.Retire(ctx, "webhook", version-1)
+```
+
+A secret that cannot be opened fails the send with `secret cannot be opened`;
+when only the previous secret of a rotation cannot be opened, the send is signed
+with the current one and a warning is logged.
 
 ## Disabling and deleting
 
 A disabled endpoint keeps its pending deliveries and gets them when it is
 enabled again. Events enqueued while it is disabled are not for it. Deleting
 an endpoint deletes its deliveries, and the events that no other endpoint gets.
-Give `DeleteEndpoint` a transaction, so that it happens as a whole.
+
+`DeleteEndpoint` takes a transaction, so that it happens as a whole:
+
+```go
+err := db.Tx(ctx, "delete endpoint", func(tx *sqlitedb.Tx) error {
+    return hooks.DeleteEndpoint(ctx, tx, endpoint.ID)
+})
+```
+
+It holds the write lock while it runs, and every other write waits. That grows
+with the number of deliveries of the endpoint: expect seconds for hundreds of
+thousands.
 
 ## Network rules
 

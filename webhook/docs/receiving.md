@@ -72,8 +72,13 @@ a `t` more than a few minutes from now.
 | Anything else, redirects included | Sent again later |
 
 A `Retry-After` header, in seconds or as a date, delays the next send, up to
-the sender's longest pause. Answer within the sender's timeout (10 seconds by
-default): queue slow work and answer first.
+the sender's longest pause.
+
+Answer within a quarter of the sender's send timeout: 2.5 seconds with the
+default of 10. Queue slow work and answer first. A slower answer still counts,
+but the sender then treats you as a slow receiver: one request at a time, in line
+with the receivers that are down, so your events can fall behind. After the whole
+timeout the send has failed and is repeated.
 
 ## Repeats and order
 

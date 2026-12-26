@@ -114,6 +114,29 @@ func (f *fixture) endpoint(t *testing.T, url string, events ...string) (webhook.
 	return e, secret.Reveal()
 }
 
+// remove deletes an endpoint in a transaction.
+func (f *fixture) remove(t *testing.T, id string) error {
+	t.Helper()
+	return f.db.Tx(t.Context(), "delete", func(tx *sqlitedb.Tx) error {
+		return f.hooks.DeleteEndpoint(t.Context(), tx, id)
+	})
+}
+
+func (f *fixture) pace(t *testing.T) (p string) {
+	t.Helper()
+	if err := f.db.Read().QueryRowContext(t.Context(), "SELECT pace FROM webhook_endpoints").Scan(&p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func (f *fixture) setPace(t *testing.T, p string) {
+	t.Helper()
+	if _, err := f.db.Write().ExecContext(t.Context(), "UPDATE webhook_endpoints SET pace = ?", p); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f *fixture) enqueue(t *testing.T, e webhook.Event) string {
 	t.Helper()
 	return enqueue(t, f.db, f.hooks, e)

@@ -76,16 +76,19 @@ func TestEndpoints(t *testing.T) {
 	}
 
 	f.enqueue(t, webhook.Event{Type: "a"})
-	if err := f.hooks.DeleteEndpoint(t.Context(), f.db.Write(), e.ID); err != nil {
+	if err := f.remove(t, e.ID); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(f.deliveries(t)); n != 0 {
 		t.Errorf("%d deliveries left", n)
 	}
-	if err := f.hooks.DeleteEndpoint(t.Context(), f.db.Write(), e.ID); !errors.Is(err, webhook.ErrNotFound) {
+	if err := f.remove(t, e.ID); !errors.Is(err, webhook.ErrNotFound) {
 		t.Errorf("delete again: %v", err)
 	}
 }
+
+// DeleteEndpoint runs in a transaction.
+var _ func(context.Context, webhook.TxQuerier, string) error = (&webhook.Hooks{}).DeleteEndpoint
 
 // Deleting an endpoint leaves no event behind that nobody else gets.
 func TestDeleteEndpointEvents(t *testing.T) {
@@ -95,7 +98,21 @@ func TestDeleteEndpointEvents(t *testing.T) {
 	f.endpoint(t, "http://127.0.0.1:1", "both")
 	f.enqueue(t, webhook.Event{ID: "1", Type: "one"})
 	f.enqueue(t, webhook.Event{ID: "2", Type: "both"})
-	if err := f.hooks.DeleteEndpoint(t.Context(), f.db.Write(), gone.ID); err != nil {
+	// A rollback takes the whole deletion back.
+	undo := errors.New("undo")
+	err := f.db.Tx(t.Context(), "delete", func(tx *sqlitedb.Tx) error {
+		if err := f.hooks.DeleteEndpoint(t.Context(), tx, gone.ID); err != nil {
+			return err
+		}
+		return undo
+	})
+	if !errors.Is(err, undo) || len(f.deliveries(t)) != 3 {
+		t.Fatalf("after a rollback: %d deliveries, %v", len(f.deliveries(t)), err)
+	}
+	if err := f.hooks.DeleteEndpoint(t.Context(), nil, gone.ID); !errors.Is(err, webhook.ErrInvalidOption) {
+		t.Errorf("nil querier: %v", err)
+	}
+	if err := f.remove(t, gone.ID); err != nil {
 		t.Fatal(err)
 	}
 	var left string
@@ -399,12 +416,11 @@ func TestDatabaseErrors(t *testing.T) {
 	_, _, errCreate := f.hooks.CreateEndpoint(ctx, q, webhook.EndpointInput{URL: "http://127.0.0.1:1", Events: []string{"*"}})
 	_, errList := f.hooks.Endpoints(ctx, q)
 	_, errUpdate := f.hooks.UpdateEndpoint(ctx, q, "x", webhook.EndpointUpdate{}, 1)
-	errDelete := f.hooks.DeleteEndpoint(ctx, q, "x")
 	_, errDeliveries := f.hooks.Deliveries(ctx, q, webhook.DeliveryFilter{})
 	_, errAttempts := f.hooks.Attempts(ctx, q, "x")
 	_, errPurge := f.hooks.Purge(ctx, start)
 	_, errRotate := f.hooks.RotateSecret(ctx, q, "x", 0)
-	for i, err := range []error{errCreate, errList, errUpdate, errDelete, errDeliveries, errAttempts, errPurge, errRotate} {
+	for i, err := range []error{errCreate, errList, errUpdate, errDeliveries, errAttempts, errPurge, errRotate} {
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("%d: %v", i, err)
 		}
@@ -412,6 +428,9 @@ func TestDatabaseErrors(t *testing.T) {
 	err := f.db.Tx(t.Context(), "canceled", func(tx *sqlitedb.Tx) error {
 		if _, err := f.hooks.Enqueue(ctx, tx, webhook.Event{Type: "a"}); !errors.Is(err, context.Canceled) {
 			t.Errorf("enqueue: %v", err)
+		}
+		if err := f.hooks.DeleteEndpoint(ctx, tx, "x"); !errors.Is(err, context.Canceled) {
+			t.Errorf("delete: %v", err)
 		}
 		if err := f.hooks.Retry(ctx, tx, "x"); !errors.Is(err, context.Canceled) {
 			t.Errorf("retry: %v", err)

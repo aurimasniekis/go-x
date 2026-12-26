@@ -4,8 +4,8 @@
 // [Hooks.CreateEndpoint] and record events in the transaction of the change
 // that caused them with [Hooks.Enqueue]. [Hooks.Run] sends them: every
 // receiver has its own delivery, retried on its own schedule, and receivers
-// that are slow or dead share at most half of the concurrent sends, so they do
-// not hold up the rest. Receivers check a request with [Verify].
+// known to be slow or dead share at most half of the concurrent sends, so they
+// do not hold up the rest for long. Receivers check a request with [Verify].
 //
 // Delivery is at least once and unordered. A receiver can get the same event
 // again and drops repeats by the "id" of the body, which is signed.

@@ -15,6 +15,11 @@ A receiver that expects another signature format has to change first.
 Create each endpoint with the secret its receiver already has:
 
 ```go
+// An empty Secret makes CreateEndpoint generate one, which the receiver does not
+// know: it would refuse every request.
+if old.Secret == "" {
+    return fmt.Errorf("webhook %s has no secret", old.ID)
+}
 endpoint, _, err := hooks.CreateEndpoint(ctx, q, webhook.EndpointInput{
     URL:    old.URL,
     Events: old.Events,
@@ -24,8 +29,11 @@ endpoint, _, err := hooks.CreateEndpoint(ctx, q, webhook.EndpointInput{
 
 It is an opaque string of 16 to 512 bytes, used byte for byte as the HMAC key.
 If your code decoded the secret first, from hex or base64, then the key was the
-decoded bytes: pass those, `redact.NewSecret(string(key))`. Without `Secret` a
-new one is made.
+decoded bytes: pass those, `redact.NewSecret(string(key))`. Without `Secret`, or
+with an empty one, a new one is made.
+
+Nothing is trimmed: a trailing newline, for example from a secret file, becomes
+part of the key. Remove it first if your old code did not sign with it.
 
 ## Body
 

@@ -94,8 +94,8 @@ func encodeBody(e *Event, now time.Time) ([]byte, error) {
 // endpoints.
 //
 // It returns an error wrapping [ErrInvalidEvent] for an unusable ID, type,
-// data or body and for a body over [MaxBodySize], [ErrDuplicate] when an event with e.ID is stored, and the database
-// error otherwise.
+// data or body and for a body over [MaxBodySize], [ErrDuplicate] when an event
+// with e.ID is stored, and the database error otherwise.
 func (h *Hooks) Enqueue(ctx context.Context, q TxQuerier, e Event) (string, error) {
 	if q == nil {
 		return "", fmt.Errorf("%w: nil querier", ErrInvalidOption)

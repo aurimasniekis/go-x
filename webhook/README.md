@@ -4,9 +4,9 @@
 
 Signed outgoing webhooks on SQLite: endpoints, one delivery per receiver, HMAC signatures with secret rotation, retries and SSRF-safe sending.
 
-Every receiver has its own delivery with its own retry schedule, and slow or
-dead receivers share at most half of the concurrent sends, so they do not hold
-up the others.
+Every receiver has its own delivery with its own retry schedule, and receivers
+known to be slow or dead share at most half of the concurrent sends, so they do
+not hold up the others for long.
 
 ## Install
 
