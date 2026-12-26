@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/audit"
@@ -67,6 +66,8 @@ func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
 // removed, not of the space the database file gives back: it leaves out row
 // and index overhead, and the file does not shrink by itself.
 //
+// [Store.Size] measures the whole log in the same way.
+//
 // The table shrinks by less than events rows, and by less than bytes,
 // because Prune appends one [ActionPruned] event per batch.
 //
@@ -75,8 +76,6 @@ func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
 // Both are 0 when nothing would be deleted. It returns the database's error
 // wrapped.
 func (s *Store) PrunePreview(ctx context.Context, before time.Time) (events, bytes int64, err error) {
-	// The stored columns hold no NULLs, so their lengths can be added up.
-	size := "octet_length(" + strings.ReplaceAll(columns, ", ", ") + octet_length(") + ")"
 	err = s.db.ReadTx(ctx, "auditchain.prune_preview", func(tx *sqlitedb.Tx) error {
 		events, bytes = 0, 0 // ReadTx runs fn again on SQLITE_BUSY
 		head, err := s.head(ctx, tx)
@@ -91,11 +90,8 @@ func (s *Store) PrunePreview(ctx context.Context, before time.Time) (events, byt
 		if err != nil || !found {
 			return err
 		}
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*), SUM("+size+") FROM "+s.tables.Events+
-			" WHERE seq <= ?", newest).Scan(&events, &bytes); err != nil {
-			return fmt.Errorf("auditchain: measure prunable events: %w", err)
-		}
-		return nil
+		events, bytes, err = s.measure(ctx, tx, " WHERE seq <= ?", newest)
+		return err
 	})
 	if err != nil {
 		return 0, 0, err

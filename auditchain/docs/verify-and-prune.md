@@ -77,6 +77,16 @@ appends an `audit.pruned` event per batch.
 events, bytes, err := store.PrunePreview(ctx, cutoff)
 ```
 
+`store.Size(ctx)` measures the whole log in exactly the same way, to show the
+total next to the preview. It counts every stored event, including the
+`audit.pruned` ones and the newest event that `Prune` always keeps; pruned events
+are not counted. An empty log gives 0, 0. It reads the whole table, so its cost
+grows with the log.
+
+```go
+total, totalBytes, err := store.Size(ctx)
+```
+
 Pruning works in batches of 5000 events, one transaction each, so the writer is
 never held for long. If it fails midway the finished batches stay done; call it
 again. Pruning is irreversible: take a snapshot first (`sqlitedb.DB.Snapshot`) if
