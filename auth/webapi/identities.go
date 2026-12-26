@@ -1,11 +1,13 @@
 package webapi
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -173,9 +175,31 @@ func (a *API) lastSignIn(r *http.Request, id *identity, t audit.Target) error {
 	return apperr.New(apperr.CodeConflict, "this is the only way to sign in to the account: set a password or link another identity first")
 }
 
+// holdsIdentity reports whether the user has the identity linked.
+func holdsIdentity(ctx context.Context, l IdentityLinker, userID, issuer, subject string) (bool, error) {
+	list, err := l.Identities(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(list, func(i Identity) bool { return i.Issuer == issuer && i.Subject == subject }), nil
+}
+
+// unlinkRefused removes a link that must not stay and reports whether it did.
+// It runs also when the client has left.
+func (a *API) unlinkRefused(r *http.Request, l IdentityLinker, userID, issuer, subject string) bool {
+	if err := l.UnlinkIdentity(context.WithoutCancel(r.Context()), userID, issuer, subject); err != nil {
+		a.set.log.ErrorContext(r.Context(), "webapi: unlink refused identity: it stays linked", "user_id", userID, "err", err)
+		return false
+	}
+	return true
+}
+
 // ssoLinked completes a link flow: the flow must belong to the signed-in
 // user and this very session. The identity is linked by (issuer, subject)
-// only, never by e-mail address.
+// only, never by e-mail address. The session and the account are checked
+// before the link and again after it: a link outlives the sessions that a
+// password reset ends, so one this request made is taken back when the second
+// check fails.
 func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result, dest string) error {
 	l, ok := a.linker()
 	id := identityFrom(r.Context())
@@ -185,14 +209,51 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 		return nil
 	}
 	t := audit.Target{Kind: "identity", ID: a.identityID(res.Claims.Issuer, res.Claims.Subject)}
-	err := l.LinkIdentity(r.Context(), id.user.ID, res.Claims.Issuer, res.Claims.Subject)
+	refused := func(detail map[string]any) error {
+		a.audit(r, &id.user, "identity.link", audit.OutcomeFailure, reasonAccountChanged, t, detail)
+		a.ssoFailed(w, r, flowLink, "failed")
+		return nil
+	}
+	if err := a.confirmIssued(r, id.user); errors.Is(err, errAccountChanged) {
+		return refused(map[string]any{"provider": res.ProviderID})
+	} else if err != nil {
+		return a.internal("confirm account", err)
+	}
+	// Only a link that this request makes may be taken back.
+	held, err := holdsIdentity(r.Context(), l, id.user.ID, res.Claims.Issuer, res.Claims.Subject)
+	if err != nil {
+		return a.internal("list identities", err)
+	}
+	err = l.LinkIdentity(r.Context(), id.user.ID, res.Claims.Issuer, res.Claims.Subject)
 	switch {
 	case errors.Is(err, ErrIdentityLinked):
 		a.audit(r, &id.user, "identity.link", audit.OutcomeDenied, "linked_elsewhere", t, map[string]any{"provider": res.ProviderID})
 		a.ssoFailed(w, r, flowLink, "linked_elsewhere")
 		return nil
 	case err != nil:
+		// The link may have been written all the same.
+		if !held {
+			a.unlinkRefused(r, l, id.user.ID, res.Claims.Issuer, res.Claims.Subject)
+		}
 		return a.internal("link identity", err)
+	}
+	if err := a.confirmIssued(r, id.user); err != nil {
+		detail := map[string]any{"provider": res.ProviderID}
+		if !held {
+			if a.unlinkRefused(r, l, id.user.ID, res.Claims.Issuer, res.Claims.Subject) {
+				// A sign-in through the new link may have come in meanwhile.
+				done := r.WithContext(context.WithoutCancel(r.Context()))
+				if _, serr := a.endIssuerSessions(done, id, res.Claims.Issuer); serr != nil {
+					a.set.log.WarnContext(r.Context(), "webapi: end sessions of refused identity", "err", serr)
+				}
+			} else {
+				detail["link_kept"] = true
+			}
+		}
+		if !errors.Is(err, errAccountChanged) {
+			return a.internal("confirm account", err)
+		}
+		return refused(detail)
 	}
 	a.audit(r, &id.user, "identity.link", audit.OutcomeSuccess, "", t, map[string]any{"provider": res.ProviderID, "issuer": res.Claims.Issuer})
 	http.Redirect(w, r, dest, http.StatusSeeOther)
