@@ -1,6 +1,7 @@
 package sqlusers
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -28,6 +29,8 @@ type config struct {
 	tables Tables
 	domain string
 	role   rbac.Role
+	// records is a pointer to keep Store comparable.
+	records *[]recordFunc
 }
 
 func applyOptions(opts []Option) config {
@@ -176,12 +179,21 @@ func (r renamed) has(ctx context.Context, query string, args ...any) (bool, erro
 	return err == nil, err //nolint:wrapcheck // wrapped by the caller
 }
 
-// write runs fn in a write transaction named name.
-func (s *Store) write(ctx context.Context, name string, fn func(tx *sqlitedb.Tx, q renamed) error) error {
+// write runs fn in a write transaction named name. It is the one place this
+// package writes accounts and groups: what fn reports it did is recorded (see
+// [WithRecord]) last, in the same transaction.
+func (s *Store) write(ctx context.Context, name string, fn func(tx *sqlitedb.Tx, q renamed) (entry, error)) error {
 	if s.optErr != nil {
 		return s.optErr
 	}
-	err := s.db.Tx(ctx, "sqlusers."+name, func(tx *sqlitedb.Tx) error { return fn(tx, renamed{tx, s.repl}) })
+	err := s.db.Tx(ctx, "sqlusers."+name, func(tx *sqlitedb.Tx) error {
+		q := renamed{tx, s.repl}
+		e, err := fn(tx, q)
+		if err != nil {
+			return err
+		}
+		return s.record(ctx, tx, q, e)
+	})
 	if err != nil {
 		return fmt.Errorf("sqlusers: %s: %w", name, err)
 	}
@@ -278,7 +290,7 @@ func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User
 		}
 	}
 	var u webapi.User
-	err := s.write(ctx, "create_federated", func(tx *sqlitedb.Tx, q renamed) error {
+	err := s.write(ctx, "create_federated", func(tx *sqlitedb.Tx, q renamed) (entry, error) {
 		var id string
 		err := q.row(ctx, "SELECT user_id FROM auth_user_identities WHERE issuer = ? AND subject = ?",
 			c.Issuer, c.Subject).Scan(&id)
@@ -286,23 +298,23 @@ func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User
 		case err == nil:
 			u, err = scanUser(q.row(ctx, "SELECT "+userColumns+" FROM auth_users WHERE disabled_at = 0 AND id = ?", id))
 			if errors.Is(err, webapi.ErrNotFound) {
-				return fmt.Errorf("account is disabled: %w", webapi.ErrNotAllowed)
+				return entry{}, fmt.Errorf("account is disabled: %w", webapi.ErrNotAllowed)
 			}
-			return err
+			return entry{}, err // nothing was written
 		case !errors.Is(err, sql.ErrNoRows):
-			return err
+			return entry{}, err
 		}
 		if found, err := q.has(ctx, "SELECT 1 FROM auth_users LIMIT 1"); err != nil {
-			return err
+			return entry{}, err
 		} else if !found {
-			return fmt.Errorf("no account exists yet: %w", webapi.ErrNotAllowed)
+			return entry{}, fmt.Errorf("no account exists yet: %w", webapi.ErrNotAllowed)
 		}
 		username, err := freeUsername(ctx, q, c.PreferredUsername)
 		if err != nil {
-			return err
+			return entry{}, err
 		}
 		if id, err = newID("usr"); err != nil {
-			return err
+			return entry{}, err
 		}
 		display := cutDisplayName(c.Name)
 		if display == "" {
@@ -316,19 +328,19 @@ func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User
 		if _, err := q.exec(ctx, `INSERT INTO auth_users
 			(id, username, display_name, email, email_verified_at, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)`, id, username, display, email, verified, now, now); err != nil {
-			return err
+			return entry{}, err
 		}
 		if _, err := q.exec(ctx, "INSERT INTO auth_user_identities (issuer, subject, user_id, created_at) VALUES (?, ?, ?, ?)",
 			c.Issuer, c.Subject, id, now); err != nil {
-			return err
+			return entry{}, err
 		}
 		if s.cfg.role != "" {
 			if _, err := q.exec(ctx, "INSERT INTO auth_user_roles (user_id, role) VALUES (?, ?)", id, string(s.cfg.role)); err != nil {
-				return err
+				return entry{}, err
 			}
 		}
 		u = webapi.User{ID: id, Username: username, DisplayName: display}
-		return nil
+		return entry{action: ActionAccountCreated, userID: id, identity: &IdentityRef{Issuer: c.Issuer, Subject: c.Subject}}, nil
 	})
 	if err != nil {
 		return webapi.User{}, err
@@ -336,13 +348,16 @@ func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User
 	return u, nil
 }
 
-// update runs one statement and reports whether it changed a row.
-func (s *Store) update(ctx context.Context, name, query string, args ...any) (bool, error) {
+// update runs one statement and reports whether it changed a row. It records e
+// if it did.
+func (s *Store) update(ctx context.Context, name string, e entry, query string, args ...any) (bool, error) {
 	var n int64
-	err := s.write(ctx, name, func(_ *sqlitedb.Tx, q renamed) error {
+	err := s.write(ctx, name, func(_ *sqlitedb.Tx, q renamed) (entry, error) {
 		var err error
-		n, err = q.exec(ctx, query, args...)
-		return err
+		if n, err = q.exec(ctx, query, args...); err != nil || n != 1 {
+			return entry{}, err
+		}
+		return e, nil
 	})
 	return err == nil && n == 1, err
 }
@@ -354,41 +369,57 @@ func (s *Store) ReplacePasswordHash(ctx context.Context, userID, oldHash, newHas
 	if newHash == "" {
 		return false, fail(apperr.CodeInvalid, ErrPasswordRequired, "a password is required")
 	}
-	return s.update(ctx, "replace_password_hash",
+	e := entry{action: ActionPasswordChanged, userID: userID, password: true}
+	switch {
+	case newHash == oldHash:
+		e = entry{}
+	case isRehash(oldHash, newHash):
+		e = entry{action: ActionPasswordRehashed, userID: userID}
+	}
+	return s.update(ctx, "replace_password_hash", e,
 		"UPDATE auth_users SET password_hash = ? WHERE id = ? AND password_hash = ? AND disabled_at = 0", newHash, userID, oldHash)
 }
 
 // BeginTOTP implements [webapi.UserStore].
 func (s *Store) BeginTOTP(ctx context.Context, userID string, secret []byte) error {
-	return s.write(ctx, "begin_totp", func(_ *sqlitedb.Tx, q renamed) error {
+	return s.write(ctx, "begin_totp", func(_ *sqlitedb.Tx, q renamed) (entry, error) {
 		var enabled bool
-		err := q.row(ctx, "SELECT totp_enabled FROM auth_users WHERE id = ? AND disabled_at = 0", userID).Scan(&enabled)
+		var pending []byte
+		err := q.row(ctx, "SELECT totp_enabled, totp_secret FROM auth_users WHERE id = ? AND disabled_at = 0", userID).Scan(&enabled, &pending)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			return errUnknownUser()
+			return entry{}, errUnknownUser()
 		case err != nil:
-			return fmt.Errorf("read: %w", err)
+			return entry{}, fmt.Errorf("read: %w", err)
 		case enabled:
-			return webapi.ErrTOTPEnabled
+			return entry{}, webapi.ErrTOTPEnabled
+		case pending != nil && bytes.Equal(pending, secret):
+			return entry{}, nil
 		}
 		_, err = q.exec(ctx, "UPDATE auth_users SET totp_secret = ? WHERE id = ?", secret, userID)
-		return err
+		return entry{action: ActionTwoFactorStarted, userID: userID}, err
 	})
 }
 
 // EnableTOTP implements [webapi.UserStore].
 func (s *Store) EnableTOTP(ctx context.Context, userID string, secret []byte, step int64, recovery [][]byte) (bool, error) {
 	var ok bool
-	err := s.write(ctx, "enable_totp", func(_ *sqlitedb.Tx, q renamed) error {
+	err := s.write(ctx, "enable_totp", func(_ *sqlitedb.Tx, q renamed) (entry, error) {
 		n, err := q.exec(ctx, `UPDATE auth_users SET totp_enabled = 1, totp_last_step = ?
 			WHERE id = ? AND totp_enabled = 0 AND totp_secret = ? AND disabled_at = 0`, step, userID, secret)
 		ok = n == 1
 		if err != nil || !ok {
-			return err
+			return entry{}, err
 		}
-		return replaceCodes(ctx, q, userID, recovery)
+		return entry{action: ActionTwoFactorEnabled, userID: userID}, replaceCodes(ctx, q, userID, recovery)
 	})
 	return ok && err == nil, err
+}
+
+// hasTOTP reports whether the account has anything [clearTOTP] would remove.
+func hasTOTP(ctx context.Context, q renamed, userID string) (bool, error) {
+	return q.has(ctx, `SELECT 1 FROM auth_users u WHERE u.id = ?1 AND (u.totp_enabled = 1 OR u.totp_secret IS NOT NULL
+		OR EXISTS (SELECT 1 FROM auth_user_recovery_codes r WHERE r.user_id = ?1))`, userID)
 }
 
 // clearTOTP turns two-factor off and deletes the secret, the step and the
@@ -427,36 +458,44 @@ func (s *Store) MarkEmailVerified(ctx context.Context, userID, email string) err
 	if email == "" {
 		return fail(apperr.CodeInvalid, ErrInvalidEmail, "an e-mail address is required")
 	}
-	return s.write(ctx, "mark_email_verified", func(tx *sqlitedb.Tx, q renamed) error {
+	return s.write(ctx, "mark_email_verified", func(tx *sqlitedb.Tx, q renamed) (entry, error) {
 		var current string
 		err := q.row(ctx, "SELECT email FROM auth_users WHERE id = ? AND disabled_at = 0", userID).Scan(&current)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			return errNoAccount()
+			return entry{}, errNoAccount()
 		case err != nil:
-			return fmt.Errorf("read: %w", err)
+			return entry{}, fmt.Errorf("read: %w", err)
 		case current != email:
-			return fail(apperr.CodeConflict, ErrEmailChanged, "the e-mail address has changed")
+			return entry{}, fail(apperr.CodeConflict, ErrEmailChanged, "the e-mail address has changed")
 		}
-		_, err = q.exec(ctx, "UPDATE auth_users SET email_verified_at = ? WHERE id = ? AND email_verified_at = 0",
+		n, err := q.exec(ctx, "UPDATE auth_users SET email_verified_at = ? WHERE id = ? AND email_verified_at = 0",
 			tx.NowMillis(), userID)
-		return err
+		if err != nil || n == 0 {
+			return entry{}, err
+		}
+		return entry{action: ActionEmailVerified, userID: userID}, nil
 	})
 }
 
 // DisableTOTP implements [webapi.UserStore].
 func (s *Store) DisableTOTP(ctx context.Context, userID string) error {
-	return s.write(ctx, "disable_totp", func(_ *sqlitedb.Tx, q renamed) error {
+	return s.write(ctx, "disable_totp", func(_ *sqlitedb.Tx, q renamed) (entry, error) {
 		if err := requireUser(ctx, q, userID); err != nil {
-			return err
+			return entry{}, err
 		}
-		return clearTOTP(ctx, q, userID)
+		has, err := hasTOTP(ctx, q, userID)
+		if err != nil || !has {
+			return entry{}, err
+		}
+		return entry{action: ActionTwoFactorDisabled, userID: userID}, clearTOTP(ctx, q, userID)
 	})
 }
 
 // AdvanceTOTPStep implements [webapi.UserStore].
 func (s *Store) AdvanceTOTPStep(ctx context.Context, userID string, prev, next int64) (bool, error) {
-	return s.update(ctx, "advance_totp_step",
+	// Not recorded: it only remembers the last code used.
+	return s.update(ctx, "advance_totp_step", entry{},
 		"UPDATE auth_users SET totp_last_step = ? WHERE id = ? AND totp_last_step = ?", next, userID, prev)
 }
 
@@ -481,11 +520,14 @@ func (s *Store) UnusedRecoveryCodes(ctx context.Context, userID string) ([]webap
 // UseRecoveryCode implements [webapi.UserStore].
 func (s *Store) UseRecoveryCode(ctx context.Context, userID, codeID string, digest []byte) (bool, error) {
 	var n int64
-	err := s.write(ctx, "use_recovery_code", func(tx *sqlitedb.Tx, q renamed) error {
+	err := s.write(ctx, "use_recovery_code", func(tx *sqlitedb.Tx, q renamed) (entry, error) {
 		var err error
 		n, err = q.exec(ctx, `UPDATE auth_user_recovery_codes SET used_at = ?
 			WHERE id = ? AND user_id = ? AND digest = ? AND used_at = 0`, tx.NowMillis(), codeID, userID, digest)
-		return err
+		if err != nil || n != 1 {
+			return entry{}, err
+		}
+		return entry{action: ActionRecoveryCodeUsed, userID: userID}, nil
 	})
 	return err == nil && n == 1, err
 }
@@ -509,11 +551,17 @@ func replaceCodes(ctx context.Context, q renamed, userID string, digests [][]byt
 
 // ReplaceRecoveryCodes implements [webapi.UserStore].
 func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID string, digests [][]byte) error {
-	return s.write(ctx, "replace_recovery_codes", func(_ *sqlitedb.Tx, q renamed) error {
+	return s.write(ctx, "replace_recovery_codes", func(_ *sqlitedb.Tx, q renamed) (entry, error) {
 		if err := requireUser(ctx, q, userID); err != nil {
-			return err
+			return entry{}, err
 		}
-		return replaceCodes(ctx, q, userID, digests)
+		if len(digests) == 0 {
+			has, err := q.has(ctx, "SELECT 1 FROM auth_user_recovery_codes WHERE user_id = ?", userID)
+			if err != nil || !has {
+				return entry{}, err
+			}
+		}
+		return entry{action: ActionRecoveryCodesReplaced, userID: userID}, replaceCodes(ctx, q, userID, digests)
 	})
 }
 
@@ -532,47 +580,47 @@ func (s *Store) LinkIdentity(ctx context.Context, userID, issuer, subject string
 	if issuer == "" || subject == "" {
 		return fmt.Errorf("sqlusers: empty issuer or subject: %w", ErrInvalidOption)
 	}
-	return s.write(ctx, "link_identity", func(tx *sqlitedb.Tx, q renamed) error {
+	return s.write(ctx, "link_identity", func(tx *sqlitedb.Tx, q renamed) (entry, error) {
 		ok, err := q.has(ctx, "SELECT 1 FROM auth_users WHERE id = ? AND disabled_at = 0", userID)
 		if err != nil {
-			return err
+			return entry{}, err
 		}
 		if !ok {
-			return errUnknownUser()
+			return entry{}, errUnknownUser()
 		}
 		owner, err := identityOwner(ctx, q, issuer, subject)
 		switch {
 		case err != nil:
-			return err
+			return entry{}, err
 		case owner == userID:
-			return nil
+			return entry{}, nil // already linked
 		case owner != "":
-			return webapi.ErrIdentityLinked
+			return entry{}, webapi.ErrIdentityLinked
 		}
 		_, err = q.exec(ctx, "INSERT INTO auth_user_identities (issuer, subject, user_id, created_at) VALUES (?, ?, ?, ?)",
 			issuer, subject, userID, tx.NowMillis())
-		return err
+		return entry{action: ActionIdentityLinked, userID: userID, identity: &IdentityRef{Issuer: issuer, Subject: subject}}, err
 	})
 }
 
 // UnlinkIdentity implements [webapi.IdentityLinker]. The last identity of an
 // account without a password stays ([webapi.ErrLastSignInMethod]).
 func (s *Store) UnlinkIdentity(ctx context.Context, userID, issuer, subject string) error {
-	return s.write(ctx, "unlink_identity", func(_ *sqlitedb.Tx, q renamed) error {
+	return s.write(ctx, "unlink_identity", func(_ *sqlitedb.Tx, q renamed) (entry, error) {
 		owner, err := identityOwner(ctx, q, issuer, subject)
 		if err != nil || owner == "" || owner != userID {
-			return err
+			return entry{}, err
 		}
 		last, err := q.has(ctx, `SELECT 1 FROM auth_users u WHERE u.id = ?1 AND u.password_hash = ''
 			AND (SELECT COUNT(*) FROM auth_user_identities i WHERE i.user_id = ?1) < 2`, userID)
 		if err != nil {
-			return err
+			return entry{}, err
 		}
 		if last {
-			return webapi.ErrLastSignInMethod
+			return entry{}, webapi.ErrLastSignInMethod
 		}
 		_, err = q.exec(ctx, "DELETE FROM auth_user_identities WHERE issuer = ? AND subject = ?", issuer, subject)
-		return err
+		return entry{action: ActionIdentityUnlinked, userID: userID, identity: &IdentityRef{Issuer: issuer, Subject: subject}}, err
 	})
 }
 

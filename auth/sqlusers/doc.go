@@ -7,6 +7,8 @@
 //     migrations;
 //   - [New], whose [Store] is the [webapi.UserStore], [webapi.IdentityLinker]
 //     and [rbac.GrantLoader] of the service;
+//   - [WithRecord], which saves an audit entry, a change feed or an event in
+//     the transaction of every change;
 //   - [NewService], whose [Service] administers accounts and groups: it checks
 //     the caller, keeps at least one usable administrator, ends access when an
 //     account is disabled or deleted and reloads the RBAC engine.

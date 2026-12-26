@@ -1,0 +1,109 @@
+---
+title: Recording changes
+weight: 25
+summary: Save an audit entry, a change feed or an outgoing event in the transaction of every account change.
+---
+
+An audit entry written after a change is lost when the process stops between
+the two. `WithRecord` calls your function inside the transaction of the change,
+so both are saved or neither is.
+
+```go
+store := sqlusers.New(db, sqlusers.WithRecord(
+    func(ctx context.Context, tx *sqlitedb.Tx, c sqlusers.Recorded) error {
+        if err := insertAudit(ctx, tx, actorFrom(ctx), c); err != nil {
+            return err // the change is rolled back
+        }
+        tx.AfterCommit(wakePublisher)
+        return nil
+    }))
+```
+
+`insertAudit`, `actorFrom` and `wakePublisher` are yours. It is an option of
+the **store**, and so covers the sign-in API and every `Service` on that store.
+A second `Store` on the same tables needs it too. The package
+[example](../example_test.go) has a complete program.
+
+## What is recorded
+
+| Method | Called by | Action |
+| ------ | --------- | ------ |
+| `Service.CreateFirst` | you, or a setup route | `account.created` |
+| `Service.Create` | you | `account.created` |
+| `Service.Update` | you | `account.updated`, `account.disabled` or `account.enabled` |
+| `Service.Delete` | you | `account.deleted` |
+| `Service.ResetTwoFactor` | you | `two_factor.reset` |
+| `Service.CreateGroup` | you | `group.created` |
+| `Service.UpdateGroup` | you | `group.updated` |
+| `Service.ChangeMembers` | you | `group.members_changed` |
+| `Service.DeleteGroup` | you | `group.deleted` |
+| `Store.CreateFederated` | auth/webapi, first SSO sign-in | `account.created`, with the identity |
+| `Store.ReplacePasswordHash` | auth/webapi, own password change | `account.password_changed` |
+| `Store.ReplacePasswordHash` | auth/webapi, rehash at sign-in | `account.password_rehashed` |
+| `Store.BeginTOTP` | auth/webapi, two-factor enrolment | `two_factor.started` |
+| `Store.EnableTOTP` | auth/webapi | `two_factor.enabled` |
+| `Store.DisableTOTP` | auth/webapi, or you | `two_factor.disabled` |
+| `Store.ReplaceRecoveryCodes` | auth/webapi | `recovery_codes.replaced` |
+| `Store.UseRecoveryCode` | auth/webapi, second factor | `recovery_codes.used` |
+| `Store.LinkIdentity` | auth/webapi | `identity.linked` |
+| `Store.UnlinkIdentity` | auth/webapi, or you | `identity.unlinked` |
+| `Store.MarkEmailVerified` | you | `account.email_verified` |
+| `Store.AdvanceTOTPStep` | auth/webapi, every TOTP code | **not recorded**: it only remembers the last code used |
+
+One call of a method records once. Creating an account in groups, or changing
+its groups through `Service.Update`, is one account record; its `Groups` field
+shows the result. A call that changes nothing, such as linking a linked
+identity or an update with the stored values, records nothing, and neither does
+a refused call.
+
+Sessions, API tokens and OAuth grants belong to their own modules. Ending them
+is part of the account change above and is not recorded separately. Changes
+made to the tables by hand, or through your own SQL, are not seen.
+
+## Who made the change
+
+The function gets the context the caller gave the method. Read the actor from
+whatever your application put there:
+
+- in a request behind `api.Browser()` or `api.Bearer()`,
+  `webapi.PrincipalFrom(ctx)`, or `audit.ActorFrom(ctx)` for a full session or a
+  token;
+- your own value, for command line tools and jobs.
+
+A sign-in has no principal yet: for an SSO sign-up, and for a rehash at
+sign-in, the person acting is the account in `c.Account`. A limited session,
+with the second factor still missing, has a principal and no audit actor.
+
+## What the record holds
+
+`Recorded` has the action, the `Account` or `Group` after the change (before it
+for a delete), `PasswordChanged`, the linked or unlinked identity, and the
+account IDs a group gained or lost. It never holds a password, a password hash,
+a TOTP secret or a recovery code, so it can be logged or marshaled. It holds
+personal data: names, the e-mail address and the SSO subject.
+
+## Rules for the function
+
+- It runs last: after the change, the rules of the `Service`, the revocation of
+  sessions and tokens and the functions of `WithRevoke`.
+- An error rolls everything back and reaches the caller, wrapped. In
+  auth/webapi routes the request fails. A rehash at sign-in is the exception:
+  the old hash stays, a warning is logged and the sign-in goes on.
+- Use `tx` for your own tables, and `tx.AfterCommit` for anything outside the
+  database, such as sending an event. To deliver events reliably, insert them
+  with `tx` and publish them from there, for example with
+  [outbox](../../../outbox/README.md).
+- Do not write the module's tables, and do not call the `Store`, the `Service`
+  or `db.Tx`: they wait for the transaction you are in.
+- It can run again when the database is busy.
+
+## Rehash or password change
+
+auth/webapi replaces a hash with old Argon2id parameters when the user signs
+in, through the same method as a password change. The store does not see the
+password, so it compares the two hashes: other parameters or lengths mean
+`account.password_rehashed` with `PasswordChanged` false, the same ones
+`account.password_changed`. auth/webapi rehashes before it lets a user change
+the password, so its changes keep the parameters. If you call
+`Store.ReplacePasswordHash` yourself to set a new password over a hash with old
+parameters, it is recorded as a rehash; set passwords with `Service.Update`.
