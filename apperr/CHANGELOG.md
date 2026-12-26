@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/apperr/v0.3.0...apperr/v0.4.0) (2026-12-26)
+
+
+### Features
+
+* **apperr:** add Error.WithRetryAfter ([#515](https://github.com/aurimasniekis/go-x/issues/515)) ([c5f6104](https://github.com/aurimasniekis/go-x/commit/c5f61049458a85b229f99077f4a1df3b283b9b6d))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/apperr/v0.2.1...apperr/v0.3.0) (2026-12-17)
 
 

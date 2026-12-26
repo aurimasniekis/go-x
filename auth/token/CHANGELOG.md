@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.8.0...auth/token/v0.9.0) (2026-12-26)
+
+
+### Features
+
+* **auth/token:** revoke all tokens of an owner ([#518](https://github.com/aurimasniekis/go-x/issues/518)) ([57dcf46](https://github.com/aurimasniekis/go-x/commit/57dcf463244ae0c98691af8cf860bd17803168f8))
+
 ## [0.8.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.7.0...auth/token/v0.8.0) (2026-12-22)
 
 
