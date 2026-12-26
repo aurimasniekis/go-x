@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.1.0...auth/sqlusers/v0.1.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **auth/sqlusers:** require auth/session v0.6.1 and auth/webapi v0.4.1 ([#547](https://github.com/aurimasniekis/go-x/issues/547)) ([b77a1fa](https://github.com/aurimasniekis/go-x/commit/b77a1fa53bbca782db3b22dac8678b4de248cdf9))
+
 ## 0.1.0 (2026-12-26)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.4.1...auth/webapi/v0.4.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **auth/webapi:** require auth/session v0.6.1 so a rotation keeps RevokeUser ([#546](https://github.com/aurimasniekis/go-x/issues/546)) ([cf9a16e](https://github.com/aurimasniekis/go-x/commit/cf9a16ed90393fc80838e6afa9303183e39ef240))
+
 ## [0.4.1](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.4.0...auth/webapi/v0.4.1) (2026-12-26)
 
 
