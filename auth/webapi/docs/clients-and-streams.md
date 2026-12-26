@@ -24,8 +24,7 @@ Use one chain per route, and none around `api.Handler()`.
 ## Who did it
 
 All three chains put the request on the context for [audit](../../../audit/README.md):
-`audit.WithMeta` (client address from `WithClientIP`, user agent, via
-`http`) and, for a signed-in caller, `audit.WithActor`:
+`audit.WithMeta` and, for a signed-in caller, `audit.WithActor`:
 
 | Field | Session | API token |
 | ----- | ------- | --------- |
@@ -35,6 +34,34 @@ All three chains put the request on the context for [audit](../../../audit/READM
 
 So an event the service records with the request's context needs no actor of
 its own. A session still waiting for its second factor sets no actor.
+
+### Request metadata
+
+Middleware of your own may set `audit.WithMeta` before these chains, for
+example a request ID, or `Via: "mcp"` for requests that arrive through MCP.
+The chains keep every field that is already set and fill only the empty ones.
+The events the API records itself (sign-ins, token changes and so on) carry
+the same metadata.
+
+| Field | Set earlier | Otherwise |
+| ----- | ----------- | --------- |
+| `RequestID`, `CorrelationID` | kept | left empty |
+| `Via` | kept | `http` |
+| `UserAgent` | kept | the `User-Agent` header |
+| `IP` | kept | `WithClientIP` (default: `RemoteAddr`) |
+
+A request cannot put values on its own context, so only your code decides
+what counts as set earlier. Do not copy into it anything the client controls,
+such as an untrusted `X-Forwarded-For`. An earlier `IP` changes the audit
+record only: throttling, sessions and token checks always use
+`WithClientIP`, so configure that one to resolve the address behind a proxy.
+
+### Upgrading from v0.4.0
+
+The v0.4.0 chains replaced `IP`, `UserAgent` and `Via` that were already on
+the context, and so did the events the API records itself (also in earlier
+versions). Now those values stay. No code change is needed. Check any
+middleware that sets them before the API: its values now reach the audit log.
 
 ## Streams that end with the sign-in
 

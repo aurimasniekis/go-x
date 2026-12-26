@@ -179,7 +179,8 @@ func WithIssuer(name string) Option { return func(s *settings) { s.issuer = name
 func WithSealer(sl Sealer) Option { return func(s *settings) { s.sealer = sl } }
 
 // WithClientIP sets how the client's network address is found, for
-// throttling, sessions and audit. Default: the request's RemoteAddr. When the
+// throttling, sessions and audit (an address already in the context's audit
+// metadata wins for audit, see [API.Browser]). Default: the request's RemoteAddr. When the
 // function returns no valid address (the zero netip.Addr), throttled
 // endpoints fail closed with 503 rather than put every such client in one
 // shared bucket, so make sure it always yields an address. Behind a
@@ -498,7 +499,7 @@ func (a *API) attempt(r *http.Request, keys ...string) (*ratelimit.BackoffAttemp
 
 func (a *API) audit(r *http.Request, u *User, action string, outcome audit.Outcome, reason string, target audit.Target, details map[string]any) {
 	// A client that disconnects must not drop the security event.
-	ctx := audit.WithMeta(context.WithoutCancel(r.Context()), audit.Meta{IP: a.ip(r), UserAgent: r.UserAgent(), Via: "http"})
+	ctx := a.metaContext(context.WithoutCancel(r.Context()), r)
 	// The middleware's actor, when it is this user, says more (how and in
 	// which session they acted).
 	if cur, ok := audit.ActorFrom(ctx); u != nil && (!ok || cur.Kind != audit.KindUser || cur.ID != u.ID) {

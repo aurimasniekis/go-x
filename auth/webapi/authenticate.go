@@ -46,7 +46,26 @@ func usesBearer(r *http.Request) bool {
 
 // withMeta puts the request's audit metadata on its context.
 func (a *API) withMeta(r *http.Request) *http.Request {
-	return r.WithContext(audit.WithMeta(r.Context(), audit.Meta{IP: a.ip(r), UserAgent: r.UserAgent(), Via: "http"}))
+	return r.WithContext(a.metaContext(r.Context(), r))
+}
+
+// metaContext adds what the API knows about r to the audit metadata on ctx.
+// audit.WithMeta lets the new fields replace those already there, so only the
+// missing ones are passed: what code earlier in the chain set always wins.
+// Context values come from the application, never from the request itself.
+func (a *API) metaContext(ctx context.Context, r *http.Request) context.Context {
+	have := audit.MetaFrom(ctx)
+	var add audit.Meta
+	if !have.IP.IsValid() {
+		add.IP = a.ip(r)
+	}
+	if have.UserAgent == "" {
+		add.UserAgent = r.UserAgent()
+	}
+	if have.Via == "" {
+		add.Via = "http"
+	}
+	return audit.WithMeta(ctx, add)
 }
 
 // withIdentity puts id on the request's context and, unless it is a session
