@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/aurimasniekis/go-x/compare/auth/session/v0.6.0...auth/session/v0.6.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **auth/session:** rotate must not lose a RevokeUser that runs at the same time ([#538](https://github.com/aurimasniekis/go-x/issues/538)) ([e649846](https://github.com/aurimasniekis/go-x/commit/e6498465c8f0fe1fb331b7ec2c5ffbc6a3172819))
+
 ## [0.6.0](https://github.com/aurimasniekis/go-x/compare/auth/session/v0.5.0...auth/session/v0.6.0) (2026-12-22)
 
 

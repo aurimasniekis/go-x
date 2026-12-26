@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/aurimasniekis/go-x/compare/sqlbackup/v0.1.0...sqlbackup/v0.1.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **sqlbackup:** remove directories left behind by a backup that crashed ([#542](https://github.com/aurimasniekis/go-x/issues/542)) ([91e2a65](https://github.com/aurimasniekis/go-x/commit/91e2a65bcc50dc0de7bcbeb79e63cec4b6c8826b))
+
 ## 0.1.0 (2026-12-22)
 
 
