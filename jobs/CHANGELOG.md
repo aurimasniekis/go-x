@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/jobs/v0.2.1...jobs/v0.3.0) (2026-12-26)
+
+
+### Features
+
+* **jobs:** add Scheduler for periodic tasks that can be listed and started ([#514](https://github.com/aurimasniekis/go-x/issues/514)) ([ebea54f](https://github.com/aurimasniekis/go-x/commit/ebea54fd2450753caa7013b4016fdcab9c31cfd6))
+
 ## [0.2.1](https://github.com/aurimasniekis/go-x/compare/jobs/v0.2.0...jobs/v0.2.1) (2026-12-21)
 
 

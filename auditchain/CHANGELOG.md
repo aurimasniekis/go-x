@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.5.0...auditchain/v0.6.0) (2026-12-26)
+
+
+### Features
+
+* **auditchain:** add Store.PrunePreview ([#519](https://github.com/aurimasniekis/go-x/issues/519)) ([23b4cb8](https://github.com/aurimasniekis/go-x/commit/23b4cb83dd00629bb2712289d5eb83a6675ef0ed))
+
 ## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.4.0...auditchain/v0.5.0) (2026-12-22)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/natsoutbox/v0.1.1...natsoutbox/v0.2.0) (2026-12-26)
+
+
+### Features
+
+* **natsoutbox:** add Switch, a publisher that follows its settings, with status ([#526](https://github.com/aurimasniekis/go-x/issues/526)) ([c975259](https://github.com/aurimasniekis/go-x/commit/c97525927dcadffde486c85167568722e3cff6c9))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/natsoutbox/v0.1.0...natsoutbox/v0.1.1) (2026-12-22)
 
 
