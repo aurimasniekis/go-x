@@ -159,7 +159,7 @@ two methods return `ErrRevokeReportUnsupported`. `tokentest.Run` and
 
 ## Transactions
 
-To let `Manager.IssueTx`, `RevokeTx`, `IssuePurposeTx` and `FindPurposeTx` run
+To let `Manager.IssueTx`, `RevokeTx`, `IssuePurposeTx`, `RevokeOwnerTx` and `FindPurposeTx` run
 in the caller's transaction, also implement `token.TxStore`: `InsertTx`,
 `GetTx`, `ListTx` and `RevokeTx`, each the same as the plain method but with a
 `token.Querier` (`*sql.DB`, `*sql.Tx`, `*sql.Conn` or `sqlitedb.Tx`) right after

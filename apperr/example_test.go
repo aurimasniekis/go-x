@@ -66,6 +66,22 @@ func ExampleWrap() {
 	// database unavailable
 }
 
+// WithRetryAfter returns a copy that asks the client to wait, sent as the
+// Retry-After header. The original is unchanged, so it can be shared.
+func ExampleError_WithRetryAfter() {
+	throttled := apperr.New(apperr.CodeRateLimited, "too many sign-in attempts")
+
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/sessions", nil)
+	_ = apperr.WriteProblem(rec, r, throttled.WithRetryAfter(30*time.Second))
+
+	fmt.Println(rec.Code, rec.Header().Get("Retry-After"))
+	fmt.Println(throttled.RetryAfter)
+	// Output:
+	// 429 30
+	// 0s
+}
+
 // CodeOf classifies any error: the outermost code wins, context errors
 // get their own codes and anything else is internal.
 func ExampleCodeOf() {

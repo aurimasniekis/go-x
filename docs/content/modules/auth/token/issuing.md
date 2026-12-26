@@ -239,6 +239,23 @@ it needs the optional `token.RevokeReporter`; without it the method revokes
 nothing and returns `ErrRevokeReportUnsupported`. `RevokeReportTx` needs
 `token.TxStore` and `token.TxRevokeReporter`.
 
+### Revoke everything an owner holds
+
+After a password reset or when an account is closed:
+
+```go
+n, err := m.RevokeOwner(ctx, user.ID) // child tokens included
+```
+
+`n` counts the tokens this call revoked, so a second call returns 0. Tokens of
+other owners stay. An empty owner returns `ErrInvalidOwner` and revokes nothing.
+
+It lists the owner's tokens and revokes them one by one, with any store. It is
+therefore not atomic: after an error some tokens stay active (call again), and a
+token issued at the same moment may survive. `RevokeOwnerTx` does the same in
+your transaction, so it commits or rolls back with, say, the password change; it
+needs `token.TxStore`. See [storage](storage.md#transactions).
+
 ### Rename and change the expiry
 
 ```go

@@ -28,6 +28,37 @@ Do not copy the database file with `cp` while it is open: the newest
 transactions live in the `-wal` file, and a copy taken mid-write can be
 torn.
 
+## Keep several backups
+
+`Snapshot` writes one file under the name you give it. For timestamped
+names and retention use [sqlbackup](../../sqlbackup), a separate module that
+is built on `Snapshot`:
+
+```sh
+go get github.com/aurimasniekis/go-x/sqlbackup@latest
+```
+
+```go
+m, err := sqlbackup.New()
+if err != nil {
+    return err
+}
+// db is a *sqlitedb.DB. The file is backups/app-<UTC time>.db.
+if _, err := m.CreateIn(ctx, db, "backups", "app", nil); err != nil {
+    return err // nothing is pruned
+}
+if _, err := m.Prune(ctx, "backups", sqlbackup.Retention{Prefix: "app", KeepLast: 7}); err != nil {
+    return err
+}
+```
+
+The copy appears under its name only once it is complete, with a
+`.manifest.json` file next to it. `Prune` removes only backups that have a
+manifest and the given prefix, so give each database that shares a
+directory its own prefix. See the sqlbackup
+[backups guide](../../sqlbackup/docs/backups.md) for verification and backups
+before migrations.
+
 ## Verify a snapshot
 
 Open the copy and run an integrity check before you rely on it:

@@ -26,7 +26,9 @@ publisher, err := natsoutbox.Connect(ctx, url,
 ```
 
 The creds file is read again on every reconnect, so replacing it rotates the
-credentials.
+credentials. For credentials that are not in a file use `WithCreds`, and to
+change the server or the credentials at run time see
+[Following settings](settings.md).
 
 ## Subjects
 
@@ -73,7 +75,7 @@ Use IDs that are unique in the stream, not only in one database: the generated
 
 ## Integration tests
 
-The module's own tests need no server. To check against a disposable one:
+The module's own tests run their servers in process. To check against a disposable one:
 
 ```sh
 docker run --rm -p 127.0.0.1:4222:4222 nats -js

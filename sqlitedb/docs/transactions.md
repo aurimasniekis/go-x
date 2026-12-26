@@ -76,6 +76,7 @@ retries.
 | `fn` returns an error | that error, unchanged (`==` works), after rolling back |
 | busy attempts exhausted | the last busy error (`IsBusy` is true) |
 | `ctx` done before the commit | an error wrapping `context.Cause(ctx)`, after rolling back |
+| `ctx` done once the commit has started | the commit's own result: it is no longer canceled |
 | getting the connection, `BEGIN` or `COMMIT` fails | `sqlitedb: tx "name": begin: ...` wrapping the driver error |
 | `fn` panics | the panic continues, after rolling back |
 
@@ -129,6 +130,14 @@ Errors, retries, observers and hooks work as for `Tx`. For a single query,
 
 A long read transaction keeps the WAL from being checkpointed past its
 snapshot, so keep read transactions short too.
+
+## Transactions outside Tx
+
+If you need a transaction on `db.Write()` or `db.Read()` directly, start it
+with `BeginTx`. Do not run `BEGIN` as a statement with a context that can be
+canceled: modernc.org/sqlite can return the context's error although the
+statement took effect, and the connection then goes back to the pool inside
+an open transaction. `Tx`, `ReadTx` and `BeginTx` are not affected.
 
 ## Observe transactions
 

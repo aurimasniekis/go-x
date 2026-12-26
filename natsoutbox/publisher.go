@@ -1,6 +1,7 @@
 package natsoutbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
 
 	"github.com/aurimasniekis/go-x/outbox"
 )
@@ -36,7 +38,10 @@ type Publisher struct {
 	onAck   func(context.Context, outbox.Message, jetstream.PubAck)
 }
 
-var _ outbox.Publisher = (*Publisher)(nil)
+var (
+	_ outbox.Publisher = (*Publisher)(nil)
+	_ Conn             = (*Publisher)(nil)
+)
 
 // Option configures a [Publisher].
 type Option func(*config)
@@ -44,8 +49,9 @@ type Option func(*config)
 type config struct {
 	Publisher
 
-	creds    string
-	natsOpts []nats.Option
+	creds      string
+	credsBytes []byte
+	natsOpts   []nats.Option
 }
 
 // WithSubject sets how a message becomes a subject (default: the message's
@@ -83,8 +89,22 @@ func WithAckHook(f func(context.Context, outbox.Message, jetstream.PubAck)) Opti
 
 // WithCredsFile makes [Connect] authenticate with a NATS credentials file
 // (user JWT and NKey seed). The file is read on every connect and reconnect,
-// so it can be rotated in place. Only Connect accepts this option.
+// so it can be rotated in place. Only Connect accepts this option, and not
+// together with [WithCreds].
 func WithCredsFile(path string) Option { return func(c *config) { c.creds = path } }
+
+// WithCreds makes [Connect] authenticate with the contents of a NATS
+// credentials file (user JWT and NKey seed), for credentials kept elsewhere
+// than in a file, such as in a database. The bytes are copied and stay the
+// same for the life of the connection: to rotate them, connect again (see
+// [Switch]). Empty creds mean none. Connect returns an error wrapping
+// [ErrInvalidOption], which does not quote them, when they hold no JWT and
+// seed. Only Connect accepts this option, and not together with
+// [WithCredsFile].
+func WithCreds(creds []byte) Option {
+	creds = bytes.Clone(creds)
+	return func(c *config) { c.credsBytes = creds }
+}
 
 // WithNATSOptions passes options to nats.Connect, after the publisher's own,
 // so they override them (TLS, name, reconnect behavior and so on). Only
@@ -110,8 +130,8 @@ func newConfig(opts []Option) (*config, error) {
 
 // New returns a publisher that sends through js, which the application
 // created and closes. It returns an error wrapping [ErrInvalidOption] when js
-// is nil, an option is out of range, or [WithCredsFile] or [WithNATSOptions]
-// is given.
+// is nil, an option is out of range, or [WithCredsFile], [WithCreds] or
+// [WithNATSOptions] is given.
 func New(js JetStream, opts ...Option) (*Publisher, error) {
 	c, err := newConfig(opts)
 	if err != nil {
@@ -120,7 +140,7 @@ func New(js JetStream, opts ...Option) (*Publisher, error) {
 	if js == nil {
 		return nil, fmt.Errorf("%w: nil JetStream", ErrInvalidOption)
 	}
-	if c.creds != "" || len(c.natsOpts) > 0 {
+	if c.creds != "" || len(c.credsBytes) > 0 || len(c.natsOpts) > 0 {
 		return nil, fmt.Errorf("%w: connection options apply to Connect only", ErrInvalidOption)
 	}
 	c.js = js
@@ -161,6 +181,15 @@ func Connect(ctx context.Context, url string, opts ...Option) (*Publisher, error
 	natsOpts := []nats.Option{nats.MaxReconnects(-1)}
 	if c.creds != "" {
 		natsOpts = append(natsOpts, nats.UserCredentials(c.creds))
+	}
+	if len(c.credsBytes) > 0 {
+		if c.creds != "" {
+			return nil, fmt.Errorf("%w: both a credentials file and credentials", ErrInvalidOption)
+		}
+		if err := checkCreds(c.credsBytes); err != nil {
+			return nil, err
+		}
+		natsOpts = append(natsOpts, nats.UserCredentialBytes(c.credsBytes))
 	}
 	nc, err := dial(ctx, url, append(natsOpts, c.natsOpts...))
 	if err != nil {
@@ -212,6 +241,19 @@ func (p *Publisher) Close() {
 	if p.conn != nil {
 		p.conn.Close()
 	}
+}
+
+// Connected reports whether the connection to the server is up now. It is
+// false while the client reconnects and after [Publisher.Close]. A publisher
+// from [New] whose JetStream has no connection to ask (a Conn method
+// returning *nats.Conn, as jetstream.JetStream has), such as the fake of
+// package natsoutboxtest, always reports true.
+func (p *Publisher) Connected() bool {
+	nc := p.conn
+	if js, ok := p.js.(interface{ Conn() *nats.Conn }); ok && nc == nil {
+		nc = js.Conn()
+	}
+	return nc == nil || nc.IsConnected()
 }
 
 // Publish sends m and returns nil once the stream has stored it, or already
@@ -281,6 +323,20 @@ func (p *Publisher) header(m outbox.Message) (nats.Header, error) {
 		h[jetstream.ExpectedStreamHeader] = []string{p.stream}
 	}
 	return h, nil
+}
+
+// checkCreds rejects credentials nats.go could not use, without quoting them.
+func checkCreds(creds []byte) error {
+	token, err := nkeys.ParseDecoratedJWT(creds)
+	if err != nil || !strings.HasPrefix(token, "eyJ") {
+		return fmt.Errorf("%w: credentials hold no user JWT", ErrInvalidOption)
+	}
+	kp, err := nkeys.ParseDecoratedNKey(creds)
+	if err != nil {
+		return fmt.Errorf("%w: credentials hold no NKey seed", ErrInvalidOption)
+	}
+	kp.Wipe()
+	return nil
 }
 
 // validName reports whether s is an HTTP header field name (RFC 9110 token),

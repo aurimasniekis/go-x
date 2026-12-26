@@ -90,6 +90,14 @@ A response whose error sets `RetryAfter` carries a `Retry-After` header
 in whole seconds, rounded up. `ProblemWriter.RetryAfter` is the default for
 429 and 503 responses whose error sets none; zero sends no header.
 
+Set the delay on one error with [`Error.WithRetryAfter`](../apperr.go),
+which returns a copy:
+
+```go
+err := apperr.New(apperr.CodeRateLimited, "slow down").WithRetryAfter(30 * time.Second)
+_ = apperr.WriteProblem(w, r, err) // 429 with Retry-After: 30
+```
+
 ## Logging
 
 With a `Logger`, `Write` logs one "request failed" record for every 5xx

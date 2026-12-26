@@ -721,6 +721,73 @@ func (m *Manager[S]) revokeReport(ctx context.Context, id string,
 	return ended, nil
 }
 
+// RevokeOwner revokes every token of the owner ownerID, child tokens
+// included, and returns how many it newly revoked: tokens revoked before
+// are not counted, so a second call returns 0. Expired and secretless
+// tokens count like any other. Other owners' tokens are left alone. It
+// emits one [EventRevoked] per counted token. The manager does not check
+// who asks: do that first.
+//
+// It is made of one [Store.List] and one [Store.Revoke] per listed token,
+// so it is not atomic: a token issued for the owner while it runs may
+// survive, and concurrent calls can each count the same token. Use
+// [Manager.RevokeOwnerTx] where that matters, or stop issuance for the
+// owner first (see [WithOwnerCheck]).
+//
+// It returns an error wrapping [ErrInvalidOwner] for an empty ownerID, or a
+// wrapped store error. After a store error the count holds the tokens
+// handled before it, which stay revoked; call again to finish.
+func (m *Manager[S]) RevokeOwner(ctx context.Context, ownerID string) (int64, error) {
+	return m.revokeOwner(ctx, m.plainOps(), ownerID)
+}
+
+// RevokeOwnerTx is [Manager.RevokeOwner] running in the caller's
+// transaction: the revocations commit or roll back with it, and the count
+// and the audit events, emitted before the caller commits, hold only if it
+// commits. Whether a token issued or revoked by a concurrent transaction is
+// seen depends on the isolation level; use a serializable one where that
+// matters. After an error, roll the transaction back.
+//
+// It returns [ErrTxUnsupported] when the store does not implement
+// [TxStore], and otherwise the errors of [Manager.RevokeOwner].
+func (m *Manager[S]) RevokeOwnerTx(ctx context.Context, q Querier, ownerID string) (int64, error) {
+	o, err := m.txOps(q)
+	if err != nil {
+		return 0, err
+	}
+	return m.revokeOwner(ctx, o, ownerID)
+}
+
+func (m *Manager[S]) revokeOwner(ctx context.Context, o storeOps[S], ownerID string) (int64, error) {
+	// An empty Filter.OwnerID selects every owner.
+	if ownerID == "" {
+		return 0, fmt.Errorf("%w: empty owner", ErrInvalidOwner)
+	}
+	recs, err := o.list(ctx, Filter{OwnerID: ownerID})
+	if err != nil {
+		return 0, fmt.Errorf("token: revoke owner: %w", err)
+	}
+	// A child has its parent's owner, so the list holds the whole trees.
+	// Each token is revoked by its own call, oldest first, which ends
+	// parents before children.
+	now := m.clock()
+	var n int64
+	for _, r := range recs {
+		if r.OwnerID != ownerID || r.Revoked() {
+			continue // a store that ignores the filter must not widen the call
+		}
+		switch err := o.revoke(ctx, r.ID, now); {
+		case errors.Is(err, ErrNotFound):
+			continue // removed since the list
+		case err != nil:
+			return n, fmt.Errorf("token: revoke owner: revoke %q: %w", r.ID, err)
+		}
+		n++
+		m.emit(ctx, Event{Type: EventRevoked, At: now, TokenID: r.ID, OwnerID: ownerID})
+	}
+	return n, nil
+}
+
 // Rename changes the name of the token with this ID. The name is checked
 // like [IssueInput.Name]; an empty name clears it. Revoked tokens cannot
 // be renamed.

@@ -55,6 +55,27 @@ starts shutting down. Select on it next to `r.Context().Done()`, send a
 last event (clients that support it reconnect elsewhere), and return. The
 group then finishes shutting down without waiting for the timeout.
 
+## Pass a context instead
+
+When the stream is fed by something that takes a context (a subscription, a
+query, a watch), derive one with `StreamContext`. It is canceled when
+shutdown starts, so the feed ends without a `select` on `Draining`:
+
+```go
+ctx, cancel := httpserver.StreamContext(r.Context())
+defer cancel()
+
+for msg := range subscribe(ctx) { // closes its channel when ctx ends
+    // write and flush msg
+}
+if errors.Is(context.Cause(ctx), httpserver.ErrDraining) {
+    // the server is shutting down: send a last event
+}
+```
+
+`r.Context()` itself stays alive during the drain, so ordinary handlers and
+the work they do are not interrupted.
+
 ## Hijacked connections and WebSockets
 
 `http.Server.Shutdown` does not track hijacked connections, which includes
@@ -67,5 +88,6 @@ shutdown begins, to close hijacked connections you track. The hook runs
 for each server of the group, also when only one of them is shut down.
 
 Outside a `Group` (a server run directly, or a handler under
-`httptest`), `Draining` returns a nil channel, which never fires, so the
-same handler works unchanged.
+`httptest`), `Draining` returns a nil channel, which never fires, and
+`StreamContext` ends only with the request, so the same handler works
+unchanged.

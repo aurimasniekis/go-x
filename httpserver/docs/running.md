@@ -42,17 +42,30 @@ until nothing references the group anymore.
 `Run` serves until its context ends or any server stops (it fails, or
 some code calls its `Shutdown` or `Close`). Then:
 
-1. The channel from `Draining(r.Context())` closes for every request, so
-   streams and long polls can finish (see [streaming](streaming.md)).
-2. Every server's `Shutdown` runs at the same time: listeners close, idle
+1. The channel from `Draining(r.Context())` closes for every request and
+   every `StreamContext` is canceled, so streams and long polls can finish
+   (see [streaming](streaming.md)).
+2. Connections that have not sent a whole request header are closed.
+3. Every server's `Shutdown` runs at the same time: listeners close, idle
    connections close, and `Run` waits for in-flight requests.
-3. If `ShutdownTimeout` (default 15s) runs out first, the remaining
+4. If `ShutdownTimeout` (default 15s) runs out first, the remaining
    requests' contexts are canceled and their connections closed.
 
 `Run` returns only after every server has stopped serving. Set
 `ShutdownTimeout` a little below your supervisor's kill timeout (for
 example 20s under a 30s `TimeoutStopSec` or
 `terminationGracePeriodSeconds`); a negative value waits without limit.
+
+## Connections without a request
+
+Browsers open spare connections and may never use them.
+`http.Server.Shutdown` alone waits for such a connection until it is about
+5 seconds old, so a group closes it when shutdown starts.
+
+This includes a connection partway through sending its first request header.
+`net/http` does not serve a request whose header completes after `Shutdown`
+begins, so no response is lost by closing it early. A `ConnState` hook set on
+a server before `Run` keeps running.
 
 ## Request contexts
 
@@ -63,7 +76,8 @@ example 20s under a 30s `TimeoutStopSec` or
 - is **not** canceled when that context ends, so a SIGTERM does not abort
   requests that could still finish;
 - is canceled when the shutdown timeout runs out, when the client goes
-  away, or when `Run` returns.
+  away, or when `Run` returns. For a context that ends when the drain
+  starts, use `StreamContext`.
 
 A `BaseContext` already set on the server is kept: `Run` composes with it
 rather than replacing it. A request's context sees the values of the

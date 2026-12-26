@@ -1,0 +1,64 @@
+package webapi
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/aurimasniekis/go-x/audit"
+)
+
+// Authenticate is one middleware chain for routes that both the app's pages
+// and API clients call. A request with an Authorization header that uses the
+// Bearer scheme takes the token path of [API.Bearer] only: a bad or empty
+// token is 401 with WWW-Authenticate, and the cookie is never read. That
+// holds for any of several Authorization headers, though the token is read
+// from the first one only, so a Bearer value in a later one is 401. Every other
+// request takes the [API.Browser] chain, with its origin and CSRF checks.
+// Guard the routes with [API.RequireAuth] and friends, which work after
+// either path; [Principal.FromToken] tells them apart. Do not stack it with
+// [API.Browser] or [API.Bearer], and do not wrap [API.Handler] in it.
+func (a *API) Authenticate() func(http.Handler) http.Handler {
+	browser := a.Browser()
+	return func(next http.Handler) http.Handler {
+		cookie, bearer := browser(next), a.bearer(next, true)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if usesBearer(r) {
+				bearer.ServeHTTP(w, r)
+				return
+			}
+			cookie.ServeHTTP(w, r)
+		})
+	}
+}
+
+// usesBearer reports whether any Authorization header names the Bearer
+// scheme, with or without a token.
+func usesBearer(r *http.Request) bool {
+	return slices.ContainsFunc(r.Header.Values("Authorization"), func(v string) bool {
+		if i := strings.IndexAny(v, " \t"); i >= 0 {
+			v = v[:i]
+		}
+		return strings.EqualFold(v, "Bearer")
+	})
+}
+
+// withMeta puts the request's audit metadata on its context.
+func (a *API) withMeta(r *http.Request) *http.Request {
+	return r.WithContext(audit.WithMeta(r.Context(), audit.Meta{IP: a.ip(r), UserAgent: r.UserAgent(), Via: "http"}))
+}
+
+// withIdentity puts id on the request's context and, unless it is a session
+// still waiting for its second factor, the caller as the audit actor.
+func withIdentity(r *http.Request, id *identity) *http.Request {
+	ctx := context.WithValue(r.Context(), ctxKey{}, id)
+	if !id.p.Limited {
+		actor := audit.Actor{Kind: audit.KindUser, ID: id.p.UserID, Name: id.p.Username, Via: "session", Run: id.p.SessionID}
+		if id.p.FromToken() {
+			actor.Via, actor.Run = "token", id.p.TokenID
+		}
+		ctx = audit.WithActor(ctx, actor)
+	}
+	return r.WithContext(ctx)
+}

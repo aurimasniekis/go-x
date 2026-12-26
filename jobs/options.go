@@ -26,7 +26,7 @@ const (
 	DefaultTimeout = 5 * time.Minute
 )
 
-// Clock is the time source of a Runner and of Periodic: the current time and a
+// Clock is the time source of a Runner, of Periodic and of a Scheduler: the current time and a
 // one-shot timer. The Clock interface of github.com/aurimasniekis/go-x/clock
 // satisfies it; the system clock is the default. Times a Clock returns are
 // stored as UTC.

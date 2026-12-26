@@ -10,8 +10,8 @@
 // [apperr.HTTPStatus] (reauth_required and mfa_required are 401, an If-Match
 // mismatch is 412). [Install] makes huma's own errors (validation, unknown
 // fields, body too large) use the same shape. Install changes huma's
-// package-level NewError, which huma has no per-API hook for: call it once
-// at start-up, before serving.
+// package-level NewError, which huma has no per-API hook for: call it at
+// start-up, before serving.
 //
 // [ProblemError.SetExtension] adds extension members such as a request ID to
 // one problem, and [DocumentExtensions] declares them in the OpenAPI schema.
@@ -34,17 +34,27 @@
 // the stored result for a repeated request. [Idempotency] holds the
 // [IdempotencyStore]; [MemoryIdempotencyStore] is an in-memory one.
 //
+// # Operation registry
+//
+// [NewOperations] and [Add] register each operation together with its [Rule]:
+// [Can], [SignedIn] or [Public], optionally with [Rule.MCP]. The rule is
+// enforced before the input is read and written to the OpenAPI document,
+// where mcpserver.FromOpenAPI reads it. [Operations.List] describes the
+// operations and [Operations.Check] finds those registered without the
+// registry.
+//
 // # Operation rules
 //
-// [RequireRules] adds a middleware that looks up the rule of each operation
+// For rules kept in a table, [RequireRules] adds a middleware that looks up the rule of each operation
 // by its operation ID and refuses operations that have none; [MissingRules]
 // finds them at start-up. [NewSchemaNamer] gives OpenAPI schemas
 // package-prefixed names so equal type names never collide.
 //
 // # Concurrency
 //
-// Every function except [Install] and [DocumentExtensions], which are for
-// start-up, is safe for concurrent use. [Idempotency] and
+// Every function except [Add] and [DocumentExtensions], which are for
+// start-up, is safe for concurrent use; see [Install] about its first call.
+// An [Operations] is safe for concurrent use after the last Add. [Idempotency] and
 // [MemoryIdempotencyStore] are safe for concurrent use and must not be copied
 // after first use.
 package humakit

@@ -55,6 +55,27 @@ page, so a pagination cursor never names a tool the caller cannot see. A call
 the filter rejects never reaches the `CallInfo` observer, so audit rejected
 calls in the filter itself if you need them.
 
+## Filter by permission
+
+When the tools carry a `Permission` (from `x-mcp-permission`, or set by
+hand) and your application can check one, `WithPermissionFilter` is the
+whole filter:
+
+```go
+mcpserver.WithPermissionFilter(func(ctx context.Context, permission string) bool {
+    p, _ := principal.From(ctx)
+    return p.Can(permission)
+})
+```
+
+It works like `WithToolFilter`, on `tools/list`, `tools/call` and
+`ToolsFor`, and a panic hides the tool. With both options a tool must pass
+both, in whichever order they are given.
+
+A tool without a permission is checked with `""`, as go-x humakit's
+`Authorizer` is. A role-based check knows no `""` permission, so such tools
+are hidden unless the function returns true for it.
+
 ## Approval for dangerous tools
 
 Set `Tool.ApprovalRequired` and give the server a `WithApprover`. After the
