@@ -164,13 +164,13 @@ func (s *raceStore) UserByIdentity(ctx context.Context, issuer, subject string) 
 	return s.MemoryStore.UserByIdentity(ctx, issuer, subject)
 }
 
-// raceSessions runs a hook before a session is stored, after whatever allowed
-// it, and before a rotation revokes the old session. Both hold for either order
-// in which auth/session does the two.
+// raceSessions runs a hook before and after a session is stored, after
+// whatever allowed it, and before and after a rotation revokes the old session,
+// which auth/session does once the new one is stored.
 type raceSessions struct {
 	session.Store
 	beforeCreate, beforeRotateRevoke once
-	afterCreate                      once
+	afterCreate, afterRotateRevoke   once
 	mu                               sync.Mutex
 	// errRevokeUser fails the next ending of a user's sessions, errCreate the
 	// next session that is stored.
@@ -230,7 +230,11 @@ func (s *raceSessions) Revoke(ctx context.Context, digest []byte, reason string,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.Store.Revoke(ctx, digest, reason, at)
+	err := s.Store.Revoke(ctx, digest, reason, at)
+	if reason == session.ReasonRotated {
+		s.afterRotateRevoke.fire()
+	}
+	return err
 }
 
 // raceTokens runs a hook before a token is stored.
