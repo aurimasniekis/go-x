@@ -1,0 +1,74 @@
+# auth/sqlusers
+
+[![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/auth/sqlusers.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers)
+
+Accounts, roles and groups in SQLite, for services that sign users in with
+[auth/webapi](../webapi/README.md) and authorize them with
+[auth/rbac](../rbac/README.md). It gives you:
+
+- a `Store` that is the `webapi.UserStore`, `webapi.IdentityLinker` and
+  `rbac.GrantLoader` of the service;
+- a `Service` that administers accounts and groups: it checks the caller,
+  never removes the last usable administrator, ends sessions, tokens and
+  grants when an account is disabled or deleted, and reloads RBAC.
+
+[auth/sqlstore](../sqlstore/README.md) keeps the sessions and tokens;
+accounts are this module's job. Both must share one database file.
+
+## Install
+
+```sh
+go get github.com/aurimasniekis/go-x/auth/sqlusers
+```
+
+## Usage
+
+```go
+if err := sqlusers.Install(ctx, db); err != nil { // db is a *sqlitedb.DB
+    return err
+}
+store := sqlusers.New(db, sqlusers.WithDefaultRole("viewer"))
+engine, err := rbac.New(ctx, policy, store)
+// ... sessions, tokens and hasher as usual
+users, err := sqlusers.NewService(store,
+    sqlusers.Policy{Admin: "admin", Roles: []rbac.Role{"admin", "viewer"}, Default: "viewer"},
+    sqlusers.WithSessions(sessions), // required
+    sqlusers.WithRBAC(engine),       // required
+    sqlusers.WithTokens(tokens),     // if the app issues API tokens
+    sqlusers.WithHasher(hasher),     // for passwords
+)
+// The first account, while there is none.
+admin, err := users.CreateFirst(ctx, sqlusers.NewAccount{Username: "alice", Password: pw})
+```
+
+Pass `store` as `webapi.Config.Users`. A context that carries a signed-in
+principal is checked as that caller; a context without one is a system call,
+so **guard the routes** that reach the `Service`. Routes with another kind of
+sign-in, such as auth/oauth access tokens, also need
+[`WithCaller`](docs/wiring.md).
+
+## Errors
+
+Test with `errors.Is`; each error carries an
+[apperr](../../apperr/README.md) code, so the HTTP status follows.
+
+| Error | Code | HTTP |
+| ----- | ---- | ---- |
+| `ErrNotFound` | `not_found` | 404 |
+| `ErrUsernameTaken`, `ErrGroupNameTaken` | `already_exists` | 409 |
+| `ErrInvalidUsername`, `ErrInvalidDisplayName`, `ErrInvalidGroupName`, `ErrInvalidDescription`, `ErrInvalidEmail`, `ErrUnknownRole`, `ErrPasswordRequired` | `validation_failed` | 422 |
+| `ErrNotAdmin`, `ErrOwnRole` | `forbidden` | 403 |
+| `ErrLastAdmin`, `ErrUsersExist`, `ErrEmailChanged` | `conflict` | 409 |
+| `ErrVersion` | `precondition_failed`, or `precondition_required` without a version | 412, 428 |
+| `ErrReload` (the change is saved) | `internal_error` | 500 |
+
+## Guides
+
+- [Wiring](docs/wiring.md): the collaborators, routes, SSO and OAuth.
+- [Roles and groups](docs/roles-and-groups.md): the rules every change follows.
+- [Moving from your own tables](docs/migrating.md).
+
+## Stability
+
+This module is pre-1.0: minor releases may change the API, and every change
+is listed in the [changelog](CHANGELOG.md). The tables are part of the API.

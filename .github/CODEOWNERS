@@ -18,6 +18,7 @@
 /auth/session/ @aurimasniekis
 /auth/setup/ @aurimasniekis
 /auth/sqlstore/ @aurimasniekis
+/auth/sqlusers/ @aurimasniekis
 /auth/token/ @aurimasniekis
 /auth/webapi/ @aurimasniekis
 /backoff/ @aurimasniekis

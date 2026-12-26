@@ -103,6 +103,9 @@
     "auth/sqlstore": {
       "component": "auth/sqlstore"
     },
+    "auth/sqlusers": {
+      "component": "auth/sqlusers"
+    },
     "auth/token": {
       "component": "auth/token"
     },

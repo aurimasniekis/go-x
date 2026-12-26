@@ -23,6 +23,7 @@ Import the ones you need and pin each independently.
 | [auth/session](auth/session/_index.md) | foundation | Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware. |
 | [auth/setup](auth/setup/_index.md) | foundation | Create the first administrator of an installation through a one-time setup token, with throttling and parallel-request safety. |
 | [auth/sqlstore](auth/sqlstore/_index.md) | feature | SQLite stores for auth/session, auth/token, auth/oidc flow state, auth/oauth and ratelimit backoff: schema, Install and purge, through sqlitedb. |
+| [auth/sqlusers](auth/sqlusers/_index.md) | feature | SQLite accounts with roles, groups and administration for auth/webapi and auth/rbac: user store, grant loader, last-administrator protection and access revocation. |
 | [auth/token](auth/token/_index.md) | foundation | Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens. |
 | [auth/webapi](auth/webapi/_index.md) | feature | JSON sign-in API for single-page apps: password, TOTP, recovery codes, OIDC, sessions and API tokens on net/http, with step-up, throttling, audit and problem+json errors. |
 | [backoff](backoff/_index.md) | foundation | Exponential retry backoff with jitter and a cap: a delay policy for stored retry schedules and a context-aware Retry loop with permanent errors and server-requested delays. |
