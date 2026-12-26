@@ -97,11 +97,20 @@ func displayName(u User) string {
 // [API.RequireAuth]. A limited session carries a principal without
 // permissions. A user that no longer exists has no principal.
 //
-// It also sets the request's audit metadata (audit.WithMeta: client address,
-// user agent, Via "http") and, for a fully signed-in session, the actor
-// (audit.WithActor: user ID and username, Via "session", Run the session ID),
-// so events the service records under the request's context are attributed.
-// [API.Handler] already includes it; do not stack it twice.
+// It also completes the request's audit metadata (audit.WithMeta) and, for a
+// fully signed-in session, sets the actor (audit.WithActor: user ID and
+// username, Via "session", Run the session ID), so events the service records
+// under the request's context are attributed. [API.Handler] already includes
+// it; do not stack it twice.
+//
+// Metadata that code earlier in the chain put on the context wins, field by
+// field; the chain only fills what is empty: IP from [WithClientIP],
+// UserAgent from the User-Agent header and Via "http". It never sets or
+// changes RequestID and CorrelationID. The events the API records itself
+// carry the same metadata. An earlier IP is used for audit only: throttling,
+// sessions and token checks always take the address from [WithClientIP].
+// So code that sets metadata must not copy it from values the client
+// controls, such as an untrusted X-Forwarded-For.
 func (a *API) Browser() func(http.Handler) http.Handler {
 	mw := a.cfg.Sessions.Middleware(session.MiddlewareConfig{
 		Cookie: a.cookie, Origin: a.cfg.PublicURL, LoopbackAlias: a.set.loopback,
@@ -143,7 +152,7 @@ func (a *API) Browser() func(http.Handler) http.Handler {
 // token, loads the owner and puts a [Principal] with the token's scope capped
 // by the owner's current permissions on the context. A request without the
 // header continues without a principal; a bad token gets 401 with
-// WWW-Authenticate. It sets the same audit metadata as [API.Browser], and the
+// WWW-Authenticate. It treats audit metadata as [API.Browser] does, and sets the
 // actor with Via "token" and Run the token's record ID, never the token
 // itself. Do not mount it on routes that also take [API.Browser]; use
 // [API.Authenticate] there.
