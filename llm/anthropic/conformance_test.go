@@ -135,6 +135,6 @@ func TestConformance(t *testing.T) {
 		t.Helper()
 		srv := httptest.NewServer(scenarioHandler(s))
 		t.Cleanup(srv.Close)
-		return anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithAPIKey(s.APIKey))
+		return anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client()), anthropic.WithAPIKey(s.APIKey))
 	})
 }

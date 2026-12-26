@@ -50,13 +50,20 @@ func (r *recorder) last(t *testing.T) ([]byte, http.Header) {
 }
 
 // serve starts a server answering every request with h and returns the
-// client options pointing at it.
+// client options pointing at it: base URL, HTTP client and API key, in
+// that order. The client is the server's own, with a transport of its own:
+// closing any test server closes the idle connections of
+// [http.DefaultTransport], which can break a request of a parallel test.
 func serve(t *testing.T, h http.HandlerFunc) (*recorder, []anthropic.Option) {
 	t.Helper()
 	rec := &recorder{}
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return rec, []anthropic.Option{anthropic.WithBaseURL(srv.URL), anthropic.WithAPIKey("sk-test-key")}
+	return rec, []anthropic.Option{
+		anthropic.WithBaseURL(srv.URL),
+		anthropic.WithHTTPClient(srv.Client()),
+		anthropic.WithAPIKey("sk-test-key"),
+	}
 }
 
 // jsonReply answers with a JSON body and records the request.

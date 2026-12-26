@@ -29,7 +29,7 @@ func FuzzGenerate(f *testing.F) {
 			_, _ = io.WriteString(w, data)
 		}))
 		defer srv.Close()
-		c := anthropic.New(anthropic.WithBaseURL(srv.URL))
+		c := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client()))
 		_, _ = c.Generate(t.Context(), &core.Request{Model: "m", Messages: []core.Message{core.User("x")}})
 	})
 }
@@ -48,7 +48,7 @@ func FuzzBuild(f *testing.F) {
 			_, _ = io.WriteString(w, okMessage)
 		}))
 		defer srv.Close()
-		c := anthropic.New(anthropic.WithBaseURL(srv.URL))
+		c := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client()))
 		req := &core.Request{
 			Model: "m",
 			Messages: []core.Message{
@@ -83,7 +83,8 @@ func FuzzStream(f *testing.F) {
 			_, _ = io.WriteString(w, data)
 		}))
 		defer srv.Close()
-		c := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithMaxEventSize(1<<16))
+		c := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client()),
+			anthropic.WithMaxEventSize(1<<16))
 		req := &core.Request{Model: "m", Messages: []core.Message{core.User(strings.Repeat("x", 3))}}
 		resp, err := core.Collect(c.Stream(t.Context(), req))
 		if err == nil && resp.Stop == "" {

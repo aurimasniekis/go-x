@@ -15,7 +15,8 @@ import (
 
 // fakeAPI starts a local server that answers every request with body, so
 // the examples run without network access. Real code uses the default base
-// URL and a real key.
+// URL and a real key and need no WithHTTPClient; the examples pass the
+// local server's client to keep the fake apart from http.DefaultTransport.
 func fakeAPI(contentType, body string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", contentType)
@@ -30,7 +31,8 @@ func Example() {
     "usage":{"input_tokens":9,"output_tokens":3}}`)
 	defer srv.Close()
 
-	c := anthropic.New(anthropic.WithAPIKey("sk-ant-example"), anthropic.WithBaseURL(srv.URL))
+	c := anthropic.New(anthropic.WithAPIKey("sk-ant-example"), anthropic.WithBaseURL(srv.URL),
+		anthropic.WithHTTPClient(srv.Client()))
 	resp, err := c.Generate(context.Background(), &core.Request{
 		Model:    "claude-opus-5-5",
 		System:   []core.Part{core.Text("You are terse.")},
@@ -71,7 +73,7 @@ data: {"type":"message_stop"}
 `)
 	defer srv.Close()
 
-	c := anthropic.New(anthropic.WithBaseURL(srv.URL))
+	c := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client()))
 	req := &core.Request{Model: "claude-opus-5-5", Messages: []core.Message{core.User("Hi")}}
 	for ev, err := range c.Stream(context.Background(), req) {
 		if err != nil {
@@ -95,7 +97,7 @@ func ExampleClient_Generate_tools() {
     "stop_reason":"tool_use"}`)
 	defer srv.Close()
 
-	c := anthropic.New(anthropic.WithBaseURL(srv.URL))
+	c := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client()))
 	req := &core.Request{
 		Model:    "claude-opus-5-5",
 		Messages: []core.Message{core.User("Weather in Paris?")},
@@ -131,7 +133,7 @@ func ExampleClient_Generate_errors() {
 	}))
 	defer srv.Close()
 
-	c := anthropic.New(anthropic.WithBaseURL(srv.URL))
+	c := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client()))
 	_, err := c.Generate(context.Background(), &core.Request{Model: "m", Messages: []core.Message{core.User("Hi")}})
 	var ce *core.Error
 	if errors.Is(err, core.ErrRateLimited) && errors.As(err, &ce) {
@@ -161,7 +163,7 @@ func ExampleClient_Models() {
     "max_input_tokens":1000000,"max_tokens":128000,"capabilities":{"image_input":{"supported":true}}}],"has_more":false}`)
 	defer srv.Close()
 
-	models, err := anthropic.New(anthropic.WithBaseURL(srv.URL)).Models(context.Background())
+	models, err := anthropic.New(anthropic.WithBaseURL(srv.URL), anthropic.WithHTTPClient(srv.Client())).Models(context.Background())
 	if err != nil {
 		fmt.Println("error:", err)
 		return
