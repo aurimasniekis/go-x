@@ -6,8 +6,8 @@ import "errors"
 // wrapped with details, except [ErrInvalid], which is always returned
 // as is.
 var (
-	// ErrInvalid is the only error [Manager.Authenticate] returns for a
-	// token that must be refused: malformed, unknown, revoked, expired,
+	// ErrInvalid is the only error [Manager.Authenticate] and
+	// [Manager.ValidateID] return for a token that must be refused: malformed, unknown, revoked, expired,
 	// used from an address outside its CIDRs, or refused by the owner
 	// check. It is returned unwrapped and is the same value for every
 	// cause, so the caller cannot leak which check failed. The cause goes

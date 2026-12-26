@@ -39,7 +39,9 @@
 // parent tokens (a child cannot outlive or exceed its parent and is
 // revoked with it), and writes the last use at most once a minute.
 // Authenticate returns the single error [ErrInvalid] for every refused
-// token and reports the reason to an audit hook ([WithAudit]). Scope
+// token and reports the reason to an audit hook ([WithAudit]).
+// [Manager.ValidateID] makes the same checks on a token ID without
+// recording a use, to recheck a long-lived connection. Scope
 // rules ([WithScopeCheck]) and owner status ([WithOwnerCheck]) are
 // application callbacks.
 //

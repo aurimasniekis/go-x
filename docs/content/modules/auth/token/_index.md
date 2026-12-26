@@ -54,6 +54,13 @@ default:
 }
 ```
 
+Recheck a token that was authenticated earlier, for example while a stream stays
+open. It records no use and writes nothing:
+
+```go
+_, err := m.ValidateID(ctx, rec.ID) // token.ErrInvalid once revoked, expired or owner refused
+```
+
 Keep the tokens an application issued before it used this module: describe
 how to recognize one and how its stored digest is computed, and copy the old
 records into the store. New tokens are still issued in the format above:

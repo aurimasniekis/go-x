@@ -206,6 +206,28 @@ The scope in the returned record is what was granted at issue time. If
 your permissions can shrink after that (a user loses a role), intersect
 the token's scope with the owner's current permissions when you use it.
 
+### Rechecking a token
+
+A request that outlives the moment it was authenticated, such as an event
+stream, can recheck its token by ID without the raw value:
+
+```go
+if _, err := m.ValidateID(ctx, rec.ID); err != nil {
+    return err // close the stream
+}
+```
+
+`ValidateID` refuses a revoked or expired token, one with a revoked ancestor
+and one whose owner the owner check refuses, with the same `ErrInvalid` (and
+audit event) as `Authenticate`; a store failure is returned wrapped. It
+records no use, extends nothing and writes nothing. `Get` with
+`Record.Active` is not enough for this: it skips the ancestor and owner
+checks.
+
+It does not check source CIDRs (use `rec.AllowsAddr`), and it accepts purpose
+tokens, which have no secret. An ID is not a credential, so pass only IDs
+taken from a record your server trusts.
+
 ### Last use
 
 On success the manager writes `LastUsedAt` and `LastUsedIP` when more
