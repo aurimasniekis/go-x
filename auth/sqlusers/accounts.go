@@ -19,12 +19,14 @@ type Account struct {
 	ID          string `json:"id"`
 	Username    string `json:"username"`
 	DisplayName string `json:"display_name"`
-	// Email is empty when there is none. It is not verified and not unique.
+	// Email is empty when there is none. It is not unique. Whether it is
+	// verified is in EmailVerifiedAt.
 	Email string `json:"email"`
 	// EmailVerifiedAt is when the address was verified, the zero time when it
 	// is not. Every change of the address resets it. See
-	// [Store.MarkEmailVerified].
-	EmailVerifiedAt time.Time `json:"email_verified_at"`
+	// [Store.MarkEmailVerified]. JSON leaves it out while the address is not
+	// verified.
+	EmailVerifiedAt time.Time `json:"email_verified_at,omitzero"`
 	// Roles are the direct roles, sorted.
 	Roles []rbac.Role `json:"roles"`
 	// Groups are the groups the account is in, sorted by name.
