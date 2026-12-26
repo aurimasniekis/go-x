@@ -189,6 +189,7 @@ func TestInvalidOptions(t *testing.T) {
 	_, err := sqlusers.NewService(e.store, policy(), good...)
 	must(t, err)
 	for name, change := range map[string]func(*sqlusers.Policy){
+		"default is admin":    func(p *sqlusers.Policy) { p.Default = "admin" },
 		"no admin":            func(p *sqlusers.Policy) { p.Admin = "" },
 		"empty role":          func(p *sqlusers.Policy) { p.Roles = append(p.Roles, "") },
 		"admin not listed":    func(p *sqlusers.Policy) { p.Admin = "root" },
@@ -212,6 +213,19 @@ func TestInvalidOptions(t *testing.T) {
 		if !errors.Is(err, sqlusers.ErrInvalidOption) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// Every SSO visitor would become an administrator, even when the Store and the
+// Policy agree on it.
+func TestDefaultRoleCannotBeAdmin(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	store := sqlusers.New(e.db, sqlusers.WithDefaultRole("admin"))
+	_, err := sqlusers.NewService(store, sqlusers.Policy{Admin: "admin", Default: "admin", Roles: []rbac.Role{"admin"}},
+		sqlusers.WithSessions(e.sessions), sqlusers.WithRBAC(e.engine))
+	if !errors.Is(err, sqlusers.ErrInvalidOption) {
+		t.Errorf("error = %v", err)
 	}
 }
 

@@ -30,8 +30,8 @@ const (
 
 // Tables names the tables. An empty field means the default (see the
 // Default...Table constants). Names must be plain identifiers (letters, digits
-// and underscores, not starting with a digit), at most 64 bytes, and must
-// differ from each other.
+// and underscores, not starting with a digit), at most 64 bytes, no SQL
+// keyword of SQLite (such as "groups"), and must differ from each other.
 type Tables struct {
 	// Users defaults to [DefaultUsersTable].
 	Users string
@@ -66,6 +66,7 @@ const schemaUsers = `CREATE TABLE IF NOT EXISTS auth_users (
     username       TEXT    NOT NULL UNIQUE COLLATE NOCASE,
     display_name   TEXT    NOT NULL,
     email          TEXT    NOT NULL DEFAULT '',
+    email_verified_at INTEGER NOT NULL DEFAULT 0,
     password_hash  TEXT    NOT NULL DEFAULT '',
     disabled_at    INTEGER NOT NULL DEFAULT 0,
     totp_secret    BLOB,
@@ -82,6 +83,7 @@ const schemaUserRoles = `CREATE TABLE IF NOT EXISTS auth_user_roles (
     role    TEXT NOT NULL CHECK (role <> ''),
     PRIMARY KEY (user_id, role)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS auth_user_roles_role ON auth_user_roles (role, user_id);
 `
 
 const schemaGroups = `CREATE TABLE IF NOT EXISTS auth_groups (
@@ -99,6 +101,7 @@ const schemaGroupRoles = `CREATE TABLE IF NOT EXISTS auth_group_roles (
     role     TEXT NOT NULL CHECK (role <> ''),
     PRIMARY KEY (group_id, role)
 ) STRICT;
+CREATE INDEX IF NOT EXISTS auth_group_roles_role ON auth_group_roles (role, group_id);
 `
 
 const schemaGroupMembers = `CREATE TABLE IF NOT EXISTS auth_group_members (
@@ -142,6 +145,19 @@ const Schema = schemaUsers + schemaUserRoles + schemaGroups + schemaGroupRoles +
 
 var identRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
+// sqlKeywords are the keywords of SQLite (https://www.sqlite.org/lang_keywords.html),
+// each between spaces. The names are not quoted, so none can name a table.
+const sqlKeywords = " abort action add after all alter always analyze and as asc attach autoincrement before begin " +
+	"between by cascade case cast check collate column commit conflict constraint create cross current current_date " +
+	"current_time current_timestamp database default deferrable deferred delete desc detach distinct do drop each " +
+	"else end escape except exclude exclusive exists explain fail filter first following for foreign from full " +
+	"generated glob group groups having if ignore immediate in index indexed initially inner insert instead " +
+	"intersect into is isnull join key last left like limit match materialized natural no not nothing notnull null " +
+	"nulls of offset on or order others outer over partition plan pragma preceding primary query raise range " +
+	"recursive references regexp reindex release rename replace restrict returning right rollback row rows " +
+	"savepoint select set table temp temporary then ties to transaction trigger unbounded union unique update " +
+	"using vacuum values view virtual when where window with without "
+
 // renamer returns a replacer from the default table names to t's, applied in
 // one pass so that a custom name equal to another default is not renamed
 // again. Index names are the table name plus a suffix, so they follow.
@@ -163,6 +179,9 @@ func renamer(t Tables) (*strings.Replacer, error) {
 			return nil, fmt.Errorf("sqlusers: table name %s %q is not a plain identifier: %w", field, name, ErrInvalidOption)
 		}
 		key := strings.ToLower(name)
+		if strings.Contains(sqlKeywords, " "+key+" ") {
+			return nil, fmt.Errorf("sqlusers: table name %s %q is an SQL keyword: %w", field, name, ErrInvalidOption)
+		}
 		if seen[key] {
 			return nil, fmt.Errorf("sqlusers: two tables are named %q: %w", name, ErrInvalidOption)
 		}
@@ -199,7 +218,8 @@ func specs(t Tables, r *strings.Replacer) []tableSpec {
 	integer := func(name string) sqlitedb.Column { return col(name, "INTEGER") }
 	return []tableSpec{
 		{t.Users, r.Replace(schemaUsers), []sqlitedb.Column{
-			pk("id", 1), text("username"), text("display_name"), text("email"), text("password_hash"),
+			pk("id", 1), text("username"), text("display_name"), text("email"),
+			integer("email_verified_at"), text("password_hash"),
 			integer("disabled_at"),
 			{Name: "totp_secret", Type: "BLOB"},
 			integer("totp_enabled"),

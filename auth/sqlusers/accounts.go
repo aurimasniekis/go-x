@@ -21,6 +21,10 @@ type Account struct {
 	DisplayName string `json:"display_name"`
 	// Email is empty when there is none. It is not verified and not unique.
 	Email string `json:"email"`
+	// EmailVerifiedAt is when the address was verified, the zero time when it
+	// is not. Every change of the address resets it. See
+	// [Store.MarkEmailVerified].
+	EmailVerifiedAt time.Time `json:"email_verified_at"`
 	// Roles are the direct roles, sorted.
 	Roles []rbac.Role `json:"roles"`
 	// Groups are the groups the account is in, sorted by name.
@@ -51,9 +55,10 @@ type GroupRef struct {
 // NewAccount describes the account [Service.Create] and [Service.CreateFirst]
 // make.
 type NewAccount struct {
-	Username    string
+	Username string
+	// DisplayName is at most 200 characters, trimmed.
 	DisplayName string
-	// Email is empty for none.
+	// Email is empty for none. A new address starts unverified.
 	Email string
 	// Password is empty for an account that signs in through SSO only.
 	Password string
@@ -67,7 +72,8 @@ type NewAccount struct {
 type Change struct {
 	Username    *string
 	DisplayName *string
-	// Email "" removes the address.
+	// Email "" removes the address. A change resets
+	// [Account.EmailVerifiedAt].
 	Email *string
 	// Password cannot be empty: a password is never removed.
 	Password *string
@@ -102,15 +108,15 @@ const (
 // userRow is the stored account.
 type userRow struct {
 	id, username, display, email, hash string
-	disabledAt, version                int64
+	verifiedAt, disabledAt, version    int64
 	totp                               bool
 	created, updated                   int64
 }
 
-const accountColumns = `id, username, display_name, email, password_hash, disabled_at, version, totp_enabled, created_at, updated_at`
+const accountColumns = `id, username, display_name, email, email_verified_at, password_hash, disabled_at, version, totp_enabled, created_at, updated_at`
 
 func (u *userRow) scan(row interface{ Scan(...any) error }) error {
-	return row.Scan(&u.id, &u.username, &u.display, &u.email, &u.hash,
+	return row.Scan(&u.id, &u.username, &u.display, &u.email, &u.verifiedAt, &u.hash,
 		&u.disabledAt, &u.version, &u.totp, &u.created, &u.updated)
 }
 
@@ -136,6 +142,9 @@ func accounts(ctx context.Context, q renamed, rows []userRow) ([]Account, error)
 			Roles: []rbac.Role{}, Groups: []GroupRef{}, EffectiveRoles: []rbac.Role{},
 			Disabled: u.disabledAt != 0, HasPassword: u.hash != "", TwoFactor: u.totp,
 			Version: u.version, CreatedAt: sqlitedb.FromMillis(u.created), UpdatedAt: sqlitedb.FromMillis(u.updated),
+		}
+		if u.verifiedAt != 0 {
+			out[i].EmailVerifiedAt = sqlitedb.FromMillis(u.verifiedAt)
 		}
 		index[u.id] = &out[i]
 		ids[i] = u.id
@@ -261,6 +270,10 @@ func (c *change) insert(in NewAccount, hash string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	display, err := normalizeDisplayName(in.DisplayName)
+	if err != nil {
+		return "", err
+	}
 	roles, err := c.s.roles(in.Roles, nil)
 	if err != nil {
 		return "", err
@@ -277,7 +290,7 @@ func (c *change) insert(in NewAccount, hash string) (string, error) {
 		return "", err
 	}
 	if _, err := c.q.exec(c.ctx, `INSERT INTO auth_users (id, username, display_name, email, password_hash, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, id, username, strings.TrimSpace(in.DisplayName), email, hash, c.now, c.now); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, id, username, display, email, hash, c.now, c.now); err != nil {
 		return "", err
 	}
 	if err := c.setUserRoles(id, roles); err != nil {
@@ -295,12 +308,16 @@ func (c *change) insert(in NewAccount, hash string) (string, error) {
 // Create makes an account with exactly the listed roles and groups. An
 // account without roles can sign in but has no permissions.
 //
-// It returns [ErrNotAdmin], [ErrInvalidUsername], [ErrInvalidEmail],
-// [ErrUnknownRole], [ErrNotFound] for an unknown group, [ErrUsernameTaken],
+// It returns [ErrNotAdmin], [ErrInvalidUsername], [ErrInvalidDisplayName],
+// [ErrInvalidEmail], [ErrUnknownRole], [ErrNotFound] for an unknown group, [ErrUsernameTaken],
 // the password errors of the [Hasher], or [ErrReload] with the saved account.
 func (s *Service) Create(ctx context.Context, in NewAccount) (Account, error) {
 	var hash string
 	if in.Password != "" {
+		// Spare the hash for a caller who will be refused.
+		if err := s.checkCaller(ctx); err != nil {
+			return Account{}, err
+		}
 		var err error
 		if hash, err = s.hash(ctx, in.Password); err != nil {
 			return Account{}, err
@@ -333,6 +350,12 @@ func (s *Service) CreateFirst(ctx context.Context, in NewAccount) (Account, erro
 	if in.Password == "" {
 		return Account{}, fail(apperr.CodeInvalid, ErrPasswordRequired, "a password is required")
 	}
+	// Spare the hash once setup is done. The check in the transaction decides.
+	if has, err := s.HasUsers(ctx); err != nil {
+		return Account{}, err
+	} else if has {
+		return Account{}, errUsersExist()
+	}
 	hash, err := s.hash(ctx, in.Password)
 	if err != nil {
 		return Account{}, err
@@ -346,7 +369,7 @@ func (s *Service) CreateFirst(ctx context.Context, in NewAccount) (Account, erro
 			return err
 		}
 		if exists {
-			return fail(apperr.CodeConflict, ErrUsersExist, "accounts already exist")
+			return errUsersExist()
 		}
 		id, err := c.insert(in, hash)
 		if err != nil {
@@ -437,16 +460,24 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Account, error) {
 // changes nothing checks the version and leaves it.
 //
 // Disabling an account ends its sessions, revokes its tokens and runs
-// [WithRevoke]; enabling it brings none of them back. A new password ends its
-// sessions.
+// [WithRevoke]. Enabling it does all of that again, so that nothing created by
+// a request that was in flight during the disable comes back. A new password
+// ends its sessions.
+//
+// A username, display name or address equal to the stored one is kept as it
+// is, even when it would not be accepted as a new value.
 //
 // It returns [ErrNotAdmin], [ErrNotFound] for the account or a group in in,
-// [ErrVersion], [ErrInvalidUsername], [ErrInvalidEmail], [ErrUnknownRole],
+// [ErrVersion], [ErrInvalidUsername], [ErrInvalidDisplayName],
+// [ErrInvalidEmail], [ErrUnknownRole],
 // [ErrPasswordRequired], [ErrUsernameTaken], [ErrOwnRole], [ErrLastAdmin],
 // the password errors of the [Hasher], or [ErrReload] with the saved account.
 func (s *Service) Update(ctx context.Context, id string, in Change, ifVersion int64) (Account, error) {
 	var hash string
 	if in.Password != nil && *in.Password != "" {
+		if err := s.checkCaller(ctx); err != nil {
+			return Account{}, err
+		}
 		var err error
 		if hash, err = s.hash(ctx, *in.Password); err != nil {
 			return Account{}, err
@@ -481,7 +512,7 @@ func (s *Service) Update(ctx context.Context, id string, in Change, ifVersion in
 // update applies in to the account u.
 func (c *change) update(u userRow, in Change, hash string) error {
 	next := u
-	if in.Username != nil {
+	if in.Username != nil && !unchanged(*in.Username, u.username) {
 		name, err := normalizeUsername(*in.Username)
 		if err != nil {
 			return err
@@ -493,15 +524,22 @@ func (c *change) update(u userRow, in Change, hash string) error {
 			next.username = name
 		}
 	}
-	if in.DisplayName != nil {
-		next.display = strings.TrimSpace(*in.DisplayName)
+	if in.DisplayName != nil && !unchanged(*in.DisplayName, u.display) {
+		display, err := normalizeDisplayName(*in.DisplayName)
+		if err != nil {
+			return err
+		}
+		next.display = display
 	}
-	if in.Email != nil {
+	if in.Email != nil && !unchanged(*in.Email, u.email) {
 		email, err := normalizeEmail(*in.Email)
 		if err != nil {
 			return err
 		}
 		next.email = email
+		if email != u.email {
+			next.verifiedAt = 0
+		}
 	}
 	if in.Password != nil {
 		if *in.Password == "" {
@@ -509,9 +547,9 @@ func (c *change) update(u userRow, in Change, hash string) error {
 		}
 		next.hash = hash
 	}
-	disabling := false
+	disabling, enabling := false, false
 	if in.Disabled != nil && *in.Disabled != (u.disabledAt != 0) {
-		disabling = *in.Disabled
+		disabling, enabling = *in.Disabled, !*in.Disabled
 		next.disabledAt = 0
 		if disabling {
 			next.disabledAt = c.now
@@ -536,17 +574,25 @@ func (c *change) update(u userRow, in Change, hash string) error {
 		return nil
 	}
 	c.users[u.id] = true
-	if _, err := c.q.exec(c.ctx, `UPDATE auth_users SET username = ?, display_name = ?, email = ?, password_hash = ?,
-		disabled_at = ? WHERE id = ?`, next.username, next.display, next.email, next.hash, next.disabledAt, u.id); err != nil {
+	if _, err := c.q.exec(c.ctx, `UPDATE auth_users SET username = ?, display_name = ?, email = ?, email_verified_at = ?,
+		password_hash = ?, disabled_at = ? WHERE id = ?`, next.username, next.display, next.email, next.verifiedAt, next.hash, next.disabledAt, u.id); err != nil {
 		return err
 	}
 	switch {
 	case disabling:
 		return c.endAccess(u.id, reasonDisabled)
+	case enabling:
+		return c.endAccess(u.id, reasonEnabled)
 	case in.Password != nil:
 		return c.endSessions(u.id, reasonPassword)
 	}
 	return nil
+}
+
+// unchanged reports whether the input is the stored value, as it is or with
+// spaces around it.
+func unchanged(in, stored string) bool {
+	return in == stored || strings.TrimSpace(in) == stored
 }
 
 func (c *change) replaceRoles(userID string, in []rbac.Role) (bool, error) {

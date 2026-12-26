@@ -55,6 +55,63 @@ func TestEmail(t *testing.T) {
 	}
 }
 
+func TestEmailVerified(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	a, err := e.svc.Create(ctx, sqlusers.NewAccount{Username: "alice", Email: "a@example.com"})
+	must(t, err)
+	verified := func() bool { return !e.get(a.ID).EmailVerifiedAt.IsZero() }
+	mark := func(email string) error { return e.store.MarkEmailVerified(ctx, a.ID, email) }
+	if verified() {
+		t.Fatal("a new account is verified")
+	}
+	must(t, mark("a@example.com"))
+	first := e.get(a.ID)
+	if !verified() || first.Version != a.Version {
+		t.Fatalf("after mark: %+v", first)
+	}
+	must(t, mark("a@example.com"))
+	if !e.get(a.ID).EmailVerifiedAt.Equal(first.EmailVerifiedAt) {
+		t.Error("marking again moved the time")
+	}
+
+	// Saving the same address keeps it.
+	for _, in := range []string{"a@example.com", " a@EXAMPLE.com "} {
+		must(t, e.update(ctx, a.ID, sqlusers.Change{Email: new(in), DisplayName: new("Alice " + in)}))
+		if !verified() {
+			t.Errorf("saving %q reset it", in)
+		}
+	}
+
+	// A change resets it, and a link to the old address verifies nothing.
+	must(t, e.update(ctx, a.ID, sqlusers.Change{Email: new("b@example.com")}))
+	if verified() {
+		t.Error("verified after a change")
+	}
+	wantErr(t, mark("a@example.com"), sqlusers.ErrEmailChanged, apperr.CodeConflict)
+	wantErr(t, mark("B@example.com"), sqlusers.ErrEmailChanged, apperr.CodeConflict)
+	if verified() {
+		t.Error("a stale address verified the new one")
+	}
+
+	must(t, mark("b@example.com"))
+	must(t, e.update(ctx, a.ID, sqlusers.Change{Email: new("")}))
+	if verified() {
+		t.Error("verified without an address")
+	}
+	wantErr(t, mark("b@example.com"), sqlusers.ErrEmailChanged, apperr.CodeConflict)
+	wantErr(t, mark(""), sqlusers.ErrInvalidEmail, apperr.CodeInvalid)
+
+	must(t, e.update(ctx, a.ID, sqlusers.Change{Email: new("a@example.com")}))
+	must(t, e.update(ctx, a.ID, sqlusers.Change{Disabled: new(true)}))
+	wantErr(t, mark("a@example.com"), sqlusers.ErrNotFound, apperr.CodeNotFound)
+	if verified() {
+		t.Error("a disabled account was verified")
+	}
+	wantErr(t, e.store.MarkEmailVerified(ctx, "usr_x", "a@example.com"), sqlusers.ErrNotFound, apperr.CodeNotFound)
+}
+
 func TestEmailIsNoIdentity(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -85,6 +142,9 @@ func TestEmailIsNoIdentity(t *testing.T) {
 		}
 		if got := e.get(u.ID).Email; got != c.want {
 			t.Errorf("%s: email = %q, want %q", name, got, c.want)
+		}
+		if got := !e.get(u.ID).EmailVerifiedAt.IsZero(); got != (c.want != "") {
+			t.Errorf("%s: verified = %v", name, got)
 		}
 		// A later sign-in does not update it.
 		c.claims.Email, c.claims.EmailVerified = "new@example.com", true

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/apperr"
@@ -40,8 +41,102 @@ func TestDisableEndsAccess(t *testing.T) {
 	if s, tok := alive(); s || tok {
 		t.Errorf("after enable: session %v, token %v", s, tok)
 	}
-	if !slices.Equal(e.revoked, []string{a.ID + " account_disabled"}) {
+	if !slices.Equal(e.revoked, []string{a.ID + " account_disabled", a.ID + " account_enabled"}) {
 		t.Errorf("WithRevoke calls = %v", e.revoked)
+	}
+}
+
+// A request that passed its checks before a disable can store its session or
+// token after the revocation. Enabling revokes again.
+func TestEnableEndsAccessCreatedWhileDisabled(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]sqlusers.Change{
+		"enable":                 {Disabled: new(false)},
+		"enable with a password": {Disabled: new(false), Password: new("another")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			ctx := t.Context()
+			a := e.user("alice", "member")
+			must(t, e.update(ctx, a.ID, sqlusers.Change{Disabled: new(true)}))
+			alive := e.signIn(a.ID)
+			must(t, e.update(ctx, a.ID, change))
+			if s, tok := alive(); s || tok {
+				t.Errorf("after enable: session %v, token %v", s, tok)
+			}
+		})
+	}
+}
+
+func TestEnableRollsBack(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	a := e.user("alice")
+	must(t, e.update(ctx, a.ID, sqlusers.Change{Disabled: new(true)}))
+	e.failTokens.Store(true)
+	if err := e.update(ctx, a.ID, sqlusers.Change{Disabled: new(false)}); !errors.Is(err, errBoom) {
+		t.Fatalf("error = %v", err)
+	}
+	if !e.get(a.ID).Disabled {
+		t.Error("the account was enabled")
+	}
+}
+
+type countingHasher struct{ n atomic.Int64 }
+
+func (h *countingHasher) Hash(context.Context, string) (string, error) {
+	h.n.Add(1)
+	return "hash", nil
+}
+
+func TestRefusedBeforeHashing(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	e.user("root", "admin")
+	a := e.user("alice", "member")
+	h := &countingHasher{}
+	svc, err := sqlusers.NewService(e.store, policy(), sqlusers.WithSessions(e.sessions),
+		sqlusers.WithRBAC(e.engine), sqlusers.WithHasher(h), sqlusers.WithCaller(callerFrom))
+	must(t, err)
+	_, err = svc.CreateFirst(ctx, sqlusers.NewAccount{Username: "eve", Password: "secret"})
+	wantErr(t, err, sqlusers.ErrUsersExist, apperr.CodeConflict)
+	_, err = svc.Create(as(ctx, a.ID), sqlusers.NewAccount{Username: "eve", Password: "secret"})
+	wantErr(t, err, sqlusers.ErrNotAdmin, apperr.CodeForbidden)
+	_, err = svc.Update(as(ctx, a.ID), a.ID, sqlusers.Change{Password: new("secret")}, a.Version)
+	wantErr(t, err, sqlusers.ErrNotAdmin, apperr.CodeForbidden)
+	if n := h.n.Load(); n != 0 {
+		t.Errorf("hashed %d times", n)
+	}
+}
+
+func TestDisabledAccountTakesNoSignInWrites(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	ctx := t.Context()
+	a := e.user("alice")
+	before := e.get(a.ID)
+	must(t, e.store.BeginTOTP(ctx, a.ID, []byte("s")))
+	must(t, e.update(ctx, a.ID, sqlusers.Change{Disabled: new(true)}))
+	if ok, err := e.store.ReplacePasswordHash(ctx, a.ID, "hashed:pw-alice", "other"); ok || err != nil {
+		t.Errorf("ReplacePasswordHash = %v, %v", ok, err)
+	}
+	if ok, err := e.store.EnableTOTP(ctx, a.ID, []byte("s"), 1, [][]byte{{1}}); ok || err != nil {
+		t.Errorf("EnableTOTP = %v, %v", ok, err)
+	}
+	for name, err := range map[string]error{
+		"BeginTOTP":            e.store.BeginTOTP(ctx, a.ID, []byte("t")),
+		"DisableTOTP":          e.store.DisableTOTP(ctx, a.ID),
+		"ReplaceRecoveryCodes": e.store.ReplaceRecoveryCodes(ctx, a.ID, [][]byte{{2}}),
+	} {
+		if !errors.Is(err, webapi.ErrNotFound) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if got := e.get(a.ID); got.TwoFactor || got.HasPassword != before.HasPassword {
+		t.Errorf("account changed: %+v", got)
 	}
 }
 
@@ -115,6 +210,7 @@ func TestRevokerFailureRollsBack(t *testing.T) {
 		},
 		"delete": func(e *env, id string) error { return e.deleteUser(e.tb.Context(), id) },
 	}
+
 	for who, set := range fail {
 		for name, act := range acts {
 			t.Run(who+"/"+name, func(t *testing.T) {
@@ -346,9 +442,12 @@ func TestPasswordErrors(t *testing.T) {
 			svc, err := sqlusers.NewService(e.store, policy(), opts...)
 			must(t, err)
 			ctx := t.Context()
+			// CreateFirst hashes only while no account exists.
+			empty, err := sqlusers.NewService(newEnv(t).store, policy(), opts...)
+			must(t, err)
 			for what, err := range map[string]error{
 				"Create":      second(svc.Create(ctx, sqlusers.NewAccount{Username: "eve", Password: "x"})),
-				"CreateFirst": second(svc.CreateFirst(ctx, sqlusers.NewAccount{Username: "eve", Password: "x"})),
+				"CreateFirst": second(empty.CreateFirst(ctx, sqlusers.NewAccount{Username: "eve", Password: "x"})),
 				"Update":      second(svc.Update(ctx, a.ID, sqlusers.Change{Password: new("x")}, a.Version)),
 			} {
 				if !errors.Is(err, c.want) || apperr.CodeOf(err) != c.code {

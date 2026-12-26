@@ -14,10 +14,12 @@ import (
 )
 
 const (
-	maxUsername  = 64
-	maxGroupName = 64
-	maxEmail     = 254
-	maxLocalPart = 64
+	maxUsername    = 64
+	maxDisplayName = 200
+	maxGroupName   = 64
+	maxDescription = 1000
+	maxEmail       = 254
+	maxLocalPart   = 64
 )
 
 // The pattern is matched before lower-casing, so that no non-ASCII character
@@ -106,9 +108,40 @@ func normalizeEmail(s string) (string, error) {
 func normalizeGroupName(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if n := utf8.RuneCountInString(s); n < 1 || n > maxGroupName || !utf8.ValidString(s) ||
-		strings.ContainsFunc(s, unicode.IsControl) {
+		strings.ContainsFunc(s, invisible) {
 		return "", fail(apperr.CodeInvalid, ErrInvalidGroupName,
-			"a group name is 1 to 64 characters without control characters")
+			"a group name is 1 to 64 characters without control or format characters")
+	}
+	return s, nil
+}
+
+// invisible reports control, format (zero-width, direction overrides) and line
+// separator characters, with which two names could look the same.
+func invisible(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+}
+
+func normalizeDisplayName(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) > maxDisplayName {
+		return "", fail(apperr.CodeInvalid, ErrInvalidDisplayName, "a display name is at most 200 characters")
+	}
+	return s, nil
+}
+
+// cutDisplayName cuts a name that comes from an SSO provider to the limit.
+func cutDisplayName(s string) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > maxDisplayName {
+		s = strings.TrimSpace(string(r[:maxDisplayName]))
+	}
+	return s
+}
+
+func normalizeDescription(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) > maxDescription {
+		return "", fail(apperr.CodeInvalid, ErrInvalidDescription, "a description is at most 1000 characters")
 	}
 	return s, nil
 }

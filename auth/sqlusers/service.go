@@ -25,7 +25,7 @@ type Policy struct {
 	// must contain Admin and, when set, Default.
 	Roles []rbac.Role
 	// Default is the direct role of accounts made by an SSO sign-up, empty
-	// for none. It must equal the Store's [WithDefaultRole].
+	// for none. It cannot be Admin. It must equal the Store's [WithDefaultRole].
 	Default rbac.Role
 	// Domain is the RBAC domain of the grants, empty for [rbac.Global]. It
 	// must equal the Store's [WithDomain].
@@ -57,22 +57,24 @@ type Hasher interface {
 // ServiceOption configures [NewService].
 type ServiceOption func(*Service)
 
-// WithSessions sets what ends sessions when an account is disabled or
-// deleted, its password changes or its two-factor authentication is reset.
+// WithSessions sets what ends sessions when an account is disabled, enabled
+// again or deleted, its password changes or its two-factor authentication is reset.
 // Required.
 func WithSessions(r SessionRevoker) ServiceOption {
 	return func(s *Service) { s.sessions = r }
 }
 
-// WithTokens sets what revokes the API tokens of a disabled or deleted
-// account. Needed if the application issues API tokens; by default none are
+// WithTokens sets what revokes the API tokens of an account that is disabled,
+// enabled again or deleted. Needed if the application issues API tokens; by default none are
 // revoked.
 func WithTokens(r TokenRevoker) ServiceOption {
 	return func(s *Service) { s.tokens = r }
 }
 
-// WithRevoke adds a step that ends other access of a disabled or deleted
-// account, such as OAuth grants, in the same transaction. An error rolls the
+// WithRevoke adds a step that ends other access of an account that is
+// disabled, enabled again or deleted, such as OAuth grants, in the same
+// transaction. The reason is "account_disabled", "account_enabled" or
+// "account_deleted". An error rolls the
 // whole change back. f can run more than once when the database is busy.
 // Needed with auth/oauth; by default there is none. Several add up.
 func WithRevoke(f func(ctx context.Context, tx *sqlitedb.Tx, userID, reason string) error) ServiceOption {
@@ -99,7 +101,9 @@ func WithHasher(h Hasher) ServiceOption {
 // result means a system call; true with an empty or unknown ID is a caller
 // who is not an administrator. The default reads [webapi.PrincipalFrom] and
 // treats a limited session (second factor still missing) as not an
-// administrator.
+// administrator. Routes that authenticate in another way, such as with
+// auth/oauth access tokens, have no principal and need this option, or the
+// Service takes them for system calls.
 func WithCaller(f func(context.Context) (userID string, ok bool)) ServiceOption {
 	return func(s *Service) {
 		if f != nil {
@@ -119,6 +123,7 @@ func principalCaller(ctx context.Context) (string, bool) {
 // Reasons given to the revokers.
 const (
 	reasonDisabled       = "account_disabled"
+	reasonEnabled        = "account_enabled"
 	reasonDeleted        = "account_deleted"
 	reasonPassword       = "password_changed"
 	reasonTwoFactorReset = "two_factor_reset"
@@ -167,7 +172,7 @@ type Service struct {
 
 // NewService returns a Service on s. It returns an error wrapping
 // [ErrInvalidOption] when s is unusable, when p has no Admin role or does not
-// list it and Default in Roles, when p.Default or p.Domain differ from the
+// list it and Default in Roles, when p.Default is p.Admin, when p.Default or p.Domain differ from the
 // Store's, or when [WithSessions] or [WithRBAC] is missing.
 func NewService(s *Store, p Policy, opts ...ServiceOption) (*Service, error) {
 	invalid := func(why string) (*Service, error) {
@@ -192,6 +197,8 @@ func NewService(s *Store, p Policy, opts ...ServiceOption) (*Service, error) {
 		return invalid("Policy.Roles must contain Policy.Admin")
 	case p.Default != "" && !slices.Contains(p.Roles, p.Default):
 		return invalid("Policy.Roles must contain Policy.Default")
+	case p.Default == p.Admin:
+		return invalid("Policy.Default cannot be Policy.Admin")
 	case p.Default != s.cfg.role:
 		return invalid("Policy.Default differs from the Store's WithDefaultRole")
 	case p.Domain != s.cfg.domain:
@@ -210,6 +217,18 @@ func NewService(s *Store, p Policy, opts ...ServiceOption) (*Service, error) {
 		return invalid("WithRBAC is required")
 	}
 	return svc, nil
+}
+
+// checkCaller refuses a caller who is not an administrator before expensive
+// work. The check in the write's transaction decides.
+func (s *Service) checkCaller(ctx context.Context) error {
+	id, called := s.caller(ctx)
+	if !called {
+		return nil
+	}
+	return s.store.read(ctx, "check_caller", func(q renamed) error {
+		return (&change{ctx: ctx, s: s, q: q}).requireAdmin(id)
+	})
 }
 
 // hash hashes a password, before any transaction.
@@ -359,14 +378,18 @@ func (c *change) effectiveRoles(userID string) ([]string, error) {
 		ORDER BY 1`, userID)
 }
 
+// usableAdminQuery starts from the holders of the role ?1, found by the role
+// indexes, so that it does not scan the accounts.
+const usableAdminQuery = `SELECT EXISTS (SELECT 1 FROM auth_users u
+	WHERE u.id IN (SELECT r.user_id FROM auth_user_roles r WHERE r.role = ?1
+		UNION ALL
+		SELECT m.user_id FROM auth_group_roles g JOIN auth_group_members m ON m.group_id = g.group_id WHERE g.role = ?1)
+	  AND u.disabled_at = 0
+	  AND (u.password_hash <> '' OR EXISTS (SELECT 1 FROM auth_user_identities i WHERE i.user_id = u.id)))`
+
 func (c *change) hasUsableAdmin() (bool, error) {
 	var has bool
-	err := c.q.row(c.ctx, `SELECT EXISTS (SELECT 1 FROM auth_users u
-		WHERE u.disabled_at = 0
-		  AND (u.password_hash <> '' OR EXISTS (SELECT 1 FROM auth_user_identities i WHERE i.user_id = u.id))
-		  AND (EXISTS (SELECT 1 FROM auth_user_roles r WHERE r.user_id = u.id AND r.role = ?1)
-		    OR EXISTS (SELECT 1 FROM auth_group_members m JOIN auth_group_roles g ON g.group_id = m.group_id
-		               WHERE m.user_id = u.id AND g.role = ?1)))`, string(c.s.policy.Admin)).Scan(&has)
+	err := c.q.row(c.ctx, usableAdminQuery, string(c.s.policy.Admin)).Scan(&has)
 	return has, err //nolint:wrapcheck // wrapped by the caller
 }
 

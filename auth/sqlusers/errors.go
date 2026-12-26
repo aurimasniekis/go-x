@@ -28,8 +28,17 @@ var (
 	// a-z, 0-9, dot, dash and underscore (apperr.CodeInvalid).
 	ErrInvalidUsername = errors.New("sqlusers: invalid username")
 	// ErrInvalidGroupName means a group name that is empty, longer than 64
-	// characters or holds a control character (apperr.CodeInvalid).
+	// characters or holds a control or format character (apperr.CodeInvalid).
 	ErrInvalidGroupName = errors.New("sqlusers: invalid group name")
+	// ErrInvalidDisplayName means a display name longer than 200 characters
+	// (apperr.CodeInvalid).
+	ErrInvalidDisplayName = errors.New("sqlusers: invalid display name")
+	// ErrInvalidDescription means a group description longer than 1000
+	// characters (apperr.CodeInvalid).
+	ErrInvalidDescription = errors.New("sqlusers: invalid group description")
+	// ErrEmailChanged means [Store.MarkEmailVerified] was given an address the
+	// account no longer has (apperr.CodeConflict).
+	ErrEmailChanged = errors.New("sqlusers: the e-mail address has changed")
 	// ErrInvalidEmail means an e-mail address that is not a bare address
 	// (apperr.CodeInvalid).
 	ErrInvalidEmail = errors.New("sqlusers: invalid e-mail address")
@@ -74,5 +83,7 @@ func fail(code apperr.Code, sentinel error, message string) error {
 }
 
 func errNoAccount() error { return fail(apperr.CodeNotFound, ErrNotFound, "no such account") }
+
+func errUsersExist() error { return fail(apperr.CodeConflict, ErrUsersExist, "accounts already exist") }
 
 func errNoGroup() error { return fail(apperr.CodeNotFound, ErrNotFound, "no such group") }

@@ -20,7 +20,9 @@ is refused, unless the account or group already has it directly, so a form can
 still be saved after a role left the code.
 
 Groups contain accounts, not groups. Names are trimmed, 1 to 64 characters
-without control characters, and unique ignoring ASCII case. Adding a member
+without control or format characters (zero-width and direction overrides, which
+also rules out joined emoji), and unique ignoring ASCII case. Group
+descriptions are at most 1000 characters and display names at most 200. Adding a member
 twice or removing a non-member changes nothing. Deleting a group keeps its
 accounts.
 
@@ -64,7 +66,8 @@ names. A call that changes nothing checks it and keeps it.
 | Sign-in: rehash, TOTP step, recovery code | same | same |
 
 The user's own changes through auth/webapi (password, two-factor, linked
-identities) do not raise the version either.
+identities) do not raise the version either, and neither does
+`MarkEmailVerified`.
 
 An account's version does not cover the roles its groups give: do not use it
 as an HTTP cache validator for `EffectiveRoles`.

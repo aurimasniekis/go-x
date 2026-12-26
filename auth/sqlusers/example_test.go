@@ -28,6 +28,7 @@ func check(err error) {
 // the sessions and the tokens.
 type service struct {
 	api   *webapi.API
+	store *sqlusers.Store
 	users *sqlusers.Service
 	close func()
 }
@@ -75,7 +76,7 @@ func newService(ctx context.Context) service {
 		RecoveryKey: []byte("0123456789abcdef0123456789abcdef"), // from your secret store
 	})
 	check(err)
-	return service{api: api, users: users, close: func() {
+	return service{api: api, store: store, users: users, close: func() {
 		_ = db.Close()
 		_ = os.RemoveAll(dir)
 	}}
@@ -140,6 +141,32 @@ func ExampleService_Update() {
 	fmt.Println(errors.Is(err, sqlusers.ErrVersion))
 	// Output:
 	// Bob@example.com 2 <nil>
+	// true
+}
+
+// An app marks an address as verified after the person proved it is theirs,
+// for example with a link sent to it. A link for an address the account no
+// longer has verifies nothing.
+func ExampleStore_MarkEmailVerified() {
+	ctx := context.Background()
+	s := newService(ctx)
+	defer s.close()
+
+	bob, err := s.users.Create(ctx, sqlusers.NewAccount{Username: "bob", Email: "bob@example.com"})
+	check(err)
+	sentTo := bob.Email // the link carries the user ID and this address
+	check(s.store.MarkEmailVerified(ctx, bob.ID, sentTo))
+	bob, err = s.users.Get(ctx, bob.ID)
+	fmt.Println(!bob.EmailVerifiedAt.IsZero(), err)
+
+	email := "new@example.com"
+	bob, err = s.users.Update(ctx, bob.ID, sqlusers.Change{Email: &email}, bob.Version)
+	fmt.Println(!bob.EmailVerifiedAt.IsZero(), err)
+	err = s.store.MarkEmailVerified(ctx, bob.ID, sentTo)
+	fmt.Println(errors.Is(err, sqlusers.ErrEmailChanged))
+	// Output:
+	// true <nil>
+	// false <nil>
 	// true
 }
 

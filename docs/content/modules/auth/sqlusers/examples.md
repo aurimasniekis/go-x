@@ -114,3 +114,36 @@ true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers#example-Service.Update)
+
+## Store.MarkEmailVerified
+
+An app marks an address as verified after the person proved it is theirs, for example with a link sent to it. A link for an address the account no longer has verifies nothing.
+
+```go
+ctx := context.Background()
+s := newService(ctx)
+defer s.close()
+
+bob, err := s.users.Create(ctx, sqlusers.NewAccount{Username: "bob", Email: "bob@example.com"})
+check(err)
+sentTo := bob.Email // the link carries the user ID and this address
+check(s.store.MarkEmailVerified(ctx, bob.ID, sentTo))
+bob, err = s.users.Get(ctx, bob.ID)
+fmt.Println(!bob.EmailVerifiedAt.IsZero(), err)
+
+email := "new@example.com"
+bob, err = s.users.Update(ctx, bob.ID, sqlusers.Change{Email: &email}, bob.Version)
+fmt.Println(!bob.EmailVerifiedAt.IsZero(), err)
+err = s.store.MarkEmailVerified(ctx, bob.ID, sentTo)
+fmt.Println(errors.Is(err, sqlusers.ErrEmailChanged))
+```
+
+Output:
+
+```text
+true <nil>
+false <nil>
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers#example-Store.MarkEmailVerified)

@@ -37,6 +37,18 @@ SELECT 'urc_' || id, user_id, digest, used_at FROM recovery_codes;
 
 Then:
 
+- The grants above are those of the domain `app`, and the module gives its
+  grants in [one domain](wiring.md). Pass `sqlusers.WithDomain("app")` to the
+  store and `Domain: "app"` in the `Policy`, with your domain's name. Without
+  them the grants are global, so an administrator of `app` becomes one of every
+  domain.
+- **Disabled accounts:** if your table has such a flag, fill `disabled_at`
+  (Unix milliseconds, 0 = enabled), or the copy enables every one of them. For
+  a column `users.disabled` that is 0 or 1, run in the same transaction:
+  `UPDATE auth_users SET disabled_at = created_at WHERE id IN (SELECT id FROM users WHERE disabled = 1);`
+- E-mail addresses start unverified. If you keep addresses and know which are
+  verified, copy them to `email` and the time to `email_verified_at`, trimmed
+  and with a lower-case domain.
 - Check that there is a usable administrator: an enabled account with the
   admin role and a password or an identity.
 - Usernames are compared ignoring ASCII case and new ones are limited to a-z,

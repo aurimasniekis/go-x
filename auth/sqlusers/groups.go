@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/apperr"
@@ -29,9 +28,10 @@ type Group struct {
 
 // NewGroup describes the group [Service.CreateGroup] makes.
 type NewGroup struct {
-	// Name is 1 to 64 characters without control characters, trimmed, and
-	// unique ignoring ASCII case.
-	Name        string
+	// Name is 1 to 64 characters without control or format characters,
+	// trimmed, and unique ignoring ASCII case.
+	Name string
+	// Description is at most 1000 characters, trimmed.
 	Description string
 	Roles       []rbac.Role
 }
@@ -132,8 +132,8 @@ func (c *change) targetGroup(id string, ifVersion int64) error {
 }
 
 // CreateGroup makes a group with exactly the listed roles and no members. It
-// returns [ErrNotAdmin], [ErrInvalidGroupName], [ErrUnknownRole] or
-// [ErrGroupNameTaken].
+// returns [ErrNotAdmin], [ErrInvalidGroupName], [ErrInvalidDescription],
+// [ErrUnknownRole] or [ErrGroupNameTaken].
 func (s *Service) CreateGroup(ctx context.Context, in NewGroup) (Group, error) {
 	var id string
 	var out Group
@@ -141,6 +141,10 @@ func (s *Service) CreateGroup(ctx context.Context, in NewGroup) (Group, error) {
 		name: "create_group",
 		apply: func(c *change) error {
 			name, err := normalizeGroupName(in.Name)
+			if err != nil {
+				return err
+			}
+			description, err := normalizeDescription(in.Description)
 			if err != nil {
 				return err
 			}
@@ -155,7 +159,7 @@ func (s *Service) CreateGroup(ctx context.Context, in NewGroup) (Group, error) {
 				return err
 			}
 			if _, err := c.q.exec(c.ctx, "INSERT INTO auth_groups (id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-				id, name, strings.TrimSpace(in.Description), c.now, c.now); err != nil {
+				id, name, description, c.now, c.now); err != nil {
 				return err
 			}
 			return c.setGroupRoles(id, roles)
@@ -201,7 +205,8 @@ func (s *Service) Groups(ctx context.Context) ([]Group, error) {
 // changes nothing checks the version and leaves it.
 //
 // It returns [ErrNotAdmin], [ErrNotFound], [ErrVersion],
-// [ErrInvalidGroupName], [ErrUnknownRole], [ErrGroupNameTaken], [ErrOwnRole],
+// [ErrInvalidGroupName], [ErrInvalidDescription], [ErrUnknownRole],
+// [ErrGroupNameTaken], [ErrOwnRole],
 // [ErrLastAdmin], or [ErrReload] with the saved group.
 func (s *Service) UpdateGroup(ctx context.Context, id string, in GroupChange, ifVersion int64) (Group, error) {
 	var out Group
@@ -229,7 +234,7 @@ func (c *change) updateGroup(id string, in GroupChange) error {
 		return err
 	}
 	name, description, changed := g.Name, g.Description, false
-	if in.Name != nil {
+	if in.Name != nil && !unchanged(*in.Name, g.Name) {
 		if name, err = normalizeGroupName(*in.Name); err != nil {
 			return err
 		}
@@ -237,8 +242,10 @@ func (c *change) updateGroup(id string, in GroupChange) error {
 			return err
 		}
 	}
-	if in.Description != nil {
-		description = strings.TrimSpace(*in.Description)
+	if in.Description != nil && !unchanged(*in.Description, g.Description) {
+		if description, err = normalizeDescription(*in.Description); err != nil {
+			return err
+		}
 	}
 	if in.Roles != nil {
 		held := make([]string, len(g.Roles))

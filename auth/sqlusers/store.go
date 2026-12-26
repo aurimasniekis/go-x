@@ -75,6 +75,10 @@ func WithDomain(domain string) Option {
 // WithDefaultRole sets the role [Store.CreateFederated] gives the account of a
 // first SSO sign-in. The default is none: such an account can sign in but has
 // no permissions. [Policy].Default must match.
+//
+// Never pass the administrator role: every SSO visitor who may sign up would
+// become an administrator. [NewService] refuses that, but a Store used without
+// a Service cannot check it.
 func WithDefaultRole(role rbac.Role) Option {
 	return func(c *config) { c.role = role }
 }
@@ -83,7 +87,8 @@ func WithDefaultRole(role rbac.Role) Option {
 // [webapi.UserStore], [webapi.IdentityLinker] and [rbac.GrantLoader].
 //
 // A disabled account does not exist for the user lookups, so its sessions and
-// tokens fail on the next request. The methods change nothing when their
+// tokens fail on the next request. Its password and two-factor settings cannot
+// be written either. The methods change nothing when their
 // context is done. Store is safe for concurrent use. Make one with [New].
 type Store struct {
 	db     *sqlitedb.DB
@@ -257,8 +262,9 @@ func (s *Store) UserByIdentity(ctx context.Context, issuer, subject string) (web
 // CreateFederated implements [webapi.UserStore]. The username is derived from
 // the preferred_username claim, with a suffix when taken, and the account gets
 // the role of [WithDefaultRole]. The email claim is stored only when the
-// provider verified it and it is a valid address; it never finds an existing
-// account. It returns [webapi.ErrNotAllowed] when the identity belongs to a
+// provider verified it and it is a valid address, and the account's address
+// then counts as verified; it never finds an existing account. A name longer
+// than 200 characters is cut. It returns [webapi.ErrNotAllowed] when the identity belongs to a
 // disabled account, and while no account exists, so that an SSO visitor cannot
 // take the place of the first administrator.
 func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User, error) {
@@ -298,13 +304,18 @@ func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User
 		if id, err = newID("usr"); err != nil {
 			return err
 		}
-		display := strings.TrimSpace(c.Name)
+		display := cutDisplayName(c.Name)
 		if display == "" {
 			display = username
 		}
 		now := tx.NowMillis()
-		if _, err := q.exec(ctx, `INSERT INTO auth_users (id, username, display_name, email, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?)`, id, username, display, email, now, now); err != nil {
+		var verified int64
+		if email != "" {
+			verified = now
+		}
+		if _, err := q.exec(ctx, `INSERT INTO auth_users
+			(id, username, display_name, email, email_verified_at, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`, id, username, display, email, verified, now, now); err != nil {
 			return err
 		}
 		if _, err := q.exec(ctx, "INSERT INTO auth_user_identities (issuer, subject, user_id, created_at) VALUES (?, ?, ?, ?)",
@@ -344,14 +355,14 @@ func (s *Store) ReplacePasswordHash(ctx context.Context, userID, oldHash, newHas
 		return false, fail(apperr.CodeInvalid, ErrPasswordRequired, "a password is required")
 	}
 	return s.update(ctx, "replace_password_hash",
-		"UPDATE auth_users SET password_hash = ? WHERE id = ? AND password_hash = ?", newHash, userID, oldHash)
+		"UPDATE auth_users SET password_hash = ? WHERE id = ? AND password_hash = ? AND disabled_at = 0", newHash, userID, oldHash)
 }
 
 // BeginTOTP implements [webapi.UserStore].
 func (s *Store) BeginTOTP(ctx context.Context, userID string, secret []byte) error {
 	return s.write(ctx, "begin_totp", func(_ *sqlitedb.Tx, q renamed) error {
 		var enabled bool
-		err := q.row(ctx, "SELECT totp_enabled FROM auth_users WHERE id = ?", userID).Scan(&enabled)
+		err := q.row(ctx, "SELECT totp_enabled FROM auth_users WHERE id = ? AND disabled_at = 0", userID).Scan(&enabled)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			return errUnknownUser()
@@ -370,7 +381,7 @@ func (s *Store) EnableTOTP(ctx context.Context, userID string, secret []byte, st
 	var ok bool
 	err := s.write(ctx, "enable_totp", func(_ *sqlitedb.Tx, q renamed) error {
 		n, err := q.exec(ctx, `UPDATE auth_users SET totp_enabled = 1, totp_last_step = ?
-			WHERE id = ? AND totp_enabled = 0 AND totp_secret = ?`, step, userID, secret)
+			WHERE id = ? AND totp_enabled = 0 AND totp_secret = ? AND disabled_at = 0`, step, userID, secret)
 		ok = n == 1
 		if err != nil || !ok {
 			return err
@@ -391,13 +402,46 @@ func clearTOTP(ctx context.Context, q renamed, userID string) error {
 	return err
 }
 
-// requireUser returns [webapi.ErrNotFound] when there is no such account.
+// requireUser returns [webapi.ErrNotFound] when there is no such enabled
+// account.
 func requireUser(ctx context.Context, q renamed, userID string) error {
-	ok, err := q.has(ctx, "SELECT 1 FROM auth_users WHERE id = ?", userID)
+	ok, err := q.has(ctx, "SELECT 1 FROM auth_users WHERE id = ? AND disabled_at = 0", userID)
 	if err == nil && !ok {
 		return errUnknownUser()
 	}
 	return err
+}
+
+// MarkEmailVerified records that the account's address is verified. Call it
+// only after the person proved that the address is theirs, for example by
+// following a link sent to it: it checks no administrator and trusts its
+// caller. email is the address that was proved; it must be exactly the current
+// one, so that a link sent to an old address cannot verify a new one. Marking
+// a verified address again keeps the first time. It does not raise the
+// account's version.
+//
+// It returns [ErrNotFound] for a missing or disabled account, [ErrInvalidEmail]
+// for an empty email, and [ErrEmailChanged] when the account has another
+// address or none.
+func (s *Store) MarkEmailVerified(ctx context.Context, userID, email string) error {
+	if email == "" {
+		return fail(apperr.CodeInvalid, ErrInvalidEmail, "an e-mail address is required")
+	}
+	return s.write(ctx, "mark_email_verified", func(tx *sqlitedb.Tx, q renamed) error {
+		var current string
+		err := q.row(ctx, "SELECT email FROM auth_users WHERE id = ? AND disabled_at = 0", userID).Scan(&current)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return errNoAccount()
+		case err != nil:
+			return fmt.Errorf("read: %w", err)
+		case current != email:
+			return fail(apperr.CodeConflict, ErrEmailChanged, "the e-mail address has changed")
+		}
+		_, err = q.exec(ctx, "UPDATE auth_users SET email_verified_at = ? WHERE id = ? AND email_verified_at = 0",
+			tx.NowMillis(), userID)
+		return err
+	})
 }
 
 // DisableTOTP implements [webapi.UserStore].

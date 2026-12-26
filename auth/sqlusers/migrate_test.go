@@ -34,14 +34,14 @@ func TestMigrationGuide(t *testing.T) {
 			INSERT INTO grants VALUES ('u1', 'admin', 'app'), ('tok_1', 'admin', 'app');`+script)
 		return err
 	}))
-	store := sqlusers.New(db)
+	store := sqlusers.New(db, sqlusers.WithDomain("app"))
 	u, err := store.UserByUsername(ctx, "alice")
 	must(t, err)
 	codes, err := store.UnusedRecoveryCodes(ctx, "u1")
 	must(t, err)
 	grants, err := store.LoadGrants(ctx)
 	must(t, err)
-	if u.ID != "u1" || !u.TOTPEnabled || len(codes) != 1 || codes[0].ID != "urc_7" || len(grants) != 1 {
+	if u.ID != "u1" || !u.TOTPEnabled || len(codes) != 1 || codes[0].ID != "urc_7" || len(grants) != 1 || grants[0].Domain != "app" {
 		t.Errorf("migrated: %v, codes %v, grants %v", u, codes, grants)
 	}
 }

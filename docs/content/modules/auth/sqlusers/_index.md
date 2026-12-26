@@ -46,7 +46,9 @@ admin, err := users.CreateFirst(ctx, sqlusers.NewAccount{Username: "alice", Pass
 
 Pass `store` as `webapi.Config.Users`. A context that carries a signed-in
 principal is checked as that caller; a context without one is a system call,
-so **guard the routes** that reach the `Service`.
+so **guard the routes** that reach the `Service`. Routes with another kind of
+sign-in, such as auth/oauth access tokens, also need
+[`WithCaller`](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md).
 
 ## Errors
 
@@ -57,9 +59,9 @@ Test with `errors.Is`; each error carries an
 | ----- | ---- | ---- |
 | `ErrNotFound` | `not_found` | 404 |
 | `ErrUsernameTaken`, `ErrGroupNameTaken` | `already_exists` | 409 |
-| `ErrInvalidUsername`, `ErrInvalidGroupName`, `ErrInvalidEmail`, `ErrUnknownRole`, `ErrPasswordRequired` | `validation_failed` | 422 |
+| `ErrInvalidUsername`, `ErrInvalidDisplayName`, `ErrInvalidGroupName`, `ErrInvalidDescription`, `ErrInvalidEmail`, `ErrUnknownRole`, `ErrPasswordRequired` | `validation_failed` | 422 |
 | `ErrNotAdmin`, `ErrOwnRole` | `forbidden` | 403 |
-| `ErrLastAdmin`, `ErrUsersExist` | `conflict` | 409 |
+| `ErrLastAdmin`, `ErrUsersExist`, `ErrEmailChanged` | `conflict` | 409 |
 | `ErrVersion` | `precondition_failed`, or `precondition_required` without a version | 412, 428 |
 | `ErrReload` (the change is saved) | `internal_error` | 500 |
 
