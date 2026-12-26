@@ -2,7 +2,9 @@ package ical_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -361,23 +363,32 @@ func FuzzExpand(f *testing.F) {
 
 func TestExpandIsBounded(t *testing.T) {
 	t.Parallel()
-	for _, freq := range []string{"SECONDLY", "MINUTELY"} {
-		t.Run(freq, func(t *testing.T) {
-			t.Parallel()
-			master := ical.Event{Start: ical.NewInstant(utc(2000, 1, 1, 0, 0)), RRule: "FREQ=" + freq}
-			start := time.Now()
-			_, err := ical.Expand(master, nil, utc(2026, 1, 1, 0, 0), utc(2026, 1, 1, 0, 5), time.UTC)
-			if !errors.Is(err, ical.ErrTooManyInstances) {
-				t.Errorf("err = %v, want ErrTooManyInstances", err)
-			}
-			if d := time.Since(start); d > 10*time.Second {
-				t.Errorf("took %v", d)
-			}
-			if _, _, err := ical.SplitRecurrence(master, ical.NewInstant(utc(2026, 1, 1, 0, 0)), time.UTC); !errors.Is(err, ical.ErrTooManyInstances) {
-				t.Errorf("split err = %v, want ErrTooManyInstances", err)
-			}
-		})
+	// Reaching the limit means generating MaxIterations instances, which is
+	// slow under the race detector. The limit does not depend on the frequency
+	// or the caller, so each caller runs it once, with one of the two.
+	//
+	// The message is checked as well as the sentinel: without the instance
+	// limit, the cap on periods returns the same sentinel, four times later.
+	instanceLimit := fmt.Sprintf("more than %d instances", ical.MaxIterations)
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, ical.ErrTooManyInstances) || !strings.Contains(err.Error(), instanceLimit) {
+			t.Errorf("err = %v, want ErrTooManyInstances: %s", err, instanceLimit)
+		}
 	}
+	start := ical.NewInstant(utc(2000, 1, 1, 0, 0))
+	t.Run("Expand", func(t *testing.T) {
+		t.Parallel()
+		master := ical.Event{Start: start, RRule: "FREQ=MINUTELY"}
+		_, err := ical.Expand(master, nil, utc(2026, 1, 1, 0, 0), utc(2026, 1, 1, 0, 5), time.UTC)
+		check(t, err)
+	})
+	t.Run("SplitRecurrence", func(t *testing.T) {
+		t.Parallel()
+		master := ical.Event{Start: start, RRule: "FREQ=SECONDLY"}
+		_, _, err := ical.SplitRecurrence(master, ical.NewInstant(utc(2026, 1, 1, 0, 0)), time.UTC)
+		check(t, err)
+	})
 	t.Run("reasonable rules are fine", func(t *testing.T) {
 		t.Parallel()
 		master := ical.Event{Start: ical.NewInstant(utc(2000, 1, 1, 0, 0)), RRule: "FREQ=HOURLY"}
@@ -407,13 +418,22 @@ func TestExpandHourlyAcrossSpringForward(t *testing.T) {
 func TestExpandSparseSubDailyRuleIsBounded(t *testing.T) {
 	t.Parallel()
 	master := ical.Event{Start: ical.NewInstant(utc(1800, 1, 1, 0, 0)), RRule: "FREQ=SECONDLY;BYHOUR=3;BYMINUTE=0;BYSECOND=0"}
-	start := time.Now()
 	_, err := ical.Expand(master, nil, utc(2026, 1, 1, 0, 0), utc(2026, 1, 2, 0, 0), time.UTC)
 	if !errors.Is(err, ical.ErrTooManyInstances) {
 		t.Errorf("err = %v, want ErrTooManyInstances", err)
 	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("took %v", d)
+	// The rule matches once a day, far too rarely to reach the instance
+	// limit before the window: the work is bounded by the periods stepped
+	// through, at most 4*MaxIterations seconds from DTSTART.
+	end := utc(1800, 1, 1, 0, 0).Add(4 * ical.MaxIterations * time.Second)
+	days := int(end.Sub(utc(1800, 1, 1, 3, 0)) / (24 * time.Hour))
+	n, last, err := ical.CountInstances(master)
+	if !errors.Is(err, ical.ErrTooManyInstances) {
+		t.Errorf("count err = %v, want ErrTooManyInstances", err)
+	}
+	// DTSTART, then 03:00 of its day and of each of the following days.
+	if want := days + 2; n != want || last.After(end) {
+		t.Errorf("instances = %d up to %v, want %d up to %v", n, last, want, end)
 	}
 	if _, _, err := ical.SplitRecurrence(master, ical.NewInstant(utc(2026, 1, 1, 3, 0)), time.UTC); !errors.Is(err, ical.ErrTooManyInstances) {
 		t.Errorf("split err = %v, want ErrTooManyInstances", err)
