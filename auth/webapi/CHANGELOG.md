@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.1](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.4.0...auth/webapi/v0.4.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **auth/webapi:** keep audit metadata that is already on the request ([#541](https://github.com/aurimasniekis/go-x/issues/541)) ([f0c7952](https://github.com/aurimasniekis/go-x/commit/f0c7952be7c9a72d08cdd5c196a70a72ec374f13))
+* **auth/webapi:** refuse a sign-in that races with a password reset or a disable ([#537](https://github.com/aurimasniekis/go-x/issues/537)) ([1f1dda0](https://github.com/aurimasniekis/go-x/commit/1f1dda039bb60e051bd2d206558d8a31ad0dba1d))
+
 ## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.3.2...auth/webapi/v0.4.0) (2026-12-26)
 
 

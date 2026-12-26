@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.6.0...auditchain/v0.7.0) (2026-12-26)
+
+
+### Features
+
+* **auditchain:** add Store.Size, the whole log measured like PrunePreview ([#544](https://github.com/aurimasniekis/go-x/issues/544)) ([0d36e19](https://github.com/aurimasniekis/go-x/commit/0d36e19617686807528a4da61be78068e60b1291))
+
 ## [0.6.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.5.0...auditchain/v0.6.0) (2026-12-26)
 
 
