@@ -16,6 +16,7 @@
 /auth/password/ @aurimasniekis
 /auth/rbac/ @aurimasniekis
 /auth/session/ @aurimasniekis
+/auth/setup/ @aurimasniekis
 /auth/sqlstore/ @aurimasniekis
 /auth/token/ @aurimasniekis
 /auth/webapi/ @aurimasniekis

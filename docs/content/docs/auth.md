@@ -12,6 +12,7 @@ a time, and the audit action names they use (a convention of this guide).
 
 | Module | Owns | Stays yours |
 | ------ | ---- | ----------- |
+| [auth/setup](../modules/auth/setup/_index.md) | the first administrator of a new installation, through a one-time token | the user table, the setup form and its routes |
 | [auth/password](../modules/auth/password/_index.md) | Argon2id hashing, password policy, timing-equal dummy verify | the user table, the login form |
 | [auth/otp](../modules/auth/otp/_index.md) | TOTP codes with replay guard, recovery codes | sealing and storing secrets, enrollment pages |
 | [auth/session](../modules/auth/session/_index.md) | browser sessions, rotation, step-up checks, CSRF, origin checks, cookies | routes and who may reach them |

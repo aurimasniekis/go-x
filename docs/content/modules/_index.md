@@ -21,6 +21,7 @@ Import the ones you need and pin each independently.
 | [auth/password](auth/password/_index.md) | feature | Argon2id password hashing in PHC format: normalization, length bounds, rehash detection, timing-equalizing dummy verification and a concurrency cap. |
 | [auth/rbac](auth/rbac/_index.md) | feature | Role-based access control with domains on top of Casbin: roles defined in code, grants loaded from a store, atomic reload, permission scope helpers. |
 | [auth/session](auth/session/_index.md) | foundation | Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware. |
+| [auth/setup](auth/setup/_index.md) | foundation | Create the first administrator of an installation through a one-time setup token, with throttling and parallel-request safety. |
 | [auth/sqlstore](auth/sqlstore/_index.md) | feature | SQLite stores for auth/session, auth/token, auth/oidc flow state, auth/oauth and ratelimit backoff: schema, Install and purge, through sqlitedb. |
 | [auth/token](auth/token/_index.md) | foundation | Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens. |
 | [auth/webapi](auth/webapi/_index.md) | feature | JSON sign-in API for single-page apps: password, TOTP, recovery codes, OIDC, sessions and API tokens on net/http, with step-up, throttling, audit and problem+json errors. |
