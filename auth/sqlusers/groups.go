@@ -162,6 +162,7 @@ func (s *Service) CreateGroup(ctx context.Context, in NewGroup) (Group, error) {
 				id, name, description, c.now, c.now); err != nil {
 				return err
 			}
+			c.done = entry{action: ActionGroupCreated, groupID: id}
 			return c.setGroupRoles(id, roles)
 		},
 		result: func(c *change) (err error) {
@@ -267,6 +268,7 @@ func (c *change) updateGroup(id string, in GroupChange) error {
 		return nil
 	}
 	c.groups[id] = true
+	c.done = entry{action: ActionGroupUpdated, groupID: id}
 	_, err = c.q.exec(c.ctx, "UPDATE auth_groups SET name = ?, description = ? WHERE id = ?", name, description, id)
 	return err
 }
@@ -300,7 +302,7 @@ func (c *change) changeMembers(id string, in MemberChange) error {
 			return apperr.New(apperr.CodeInvalid, "an account cannot be both added and removed")
 		}
 	}
-	apply := func(ids []string, f func(groupID, userID string) (bool, error)) error {
+	apply := func(ids []string, f func(groupID, userID string) (bool, error), done *[]string) error {
 		for _, u := range ids {
 			if _, err := c.version("SELECT version FROM auth_users WHERE id = ?", u, errNoAccount); err != nil {
 				return err
@@ -311,14 +313,24 @@ func (c *change) changeMembers(id string, in MemberChange) error {
 			}
 			if changed {
 				c.users[u], c.groups[id] = true, true
+				*done = append(*done, u)
 			}
 		}
 		return nil
 	}
-	if err := apply(in.Add, c.addMember); err != nil {
+	var added, removed []string
+	if err := apply(in.Add, c.addMember, &added); err != nil {
 		return err
 	}
-	return apply(in.Remove, c.removeMember)
+	if err := apply(in.Remove, c.removeMember, &removed); err != nil {
+		return err
+	}
+	if len(added)+len(removed) > 0 {
+		slices.Sort(added)
+		slices.Sort(removed)
+		c.done = entry{action: ActionGroupMembersChanged, groupID: id, added: added, removed: removed}
+	}
+	return nil
 }
 
 // DeleteGroup removes the group that has the version ifVersion. Its members
@@ -331,12 +343,20 @@ func (s *Service) DeleteGroup(ctx context.Context, id string, ifVersion int64) e
 		name:   "delete_group",
 		target: func(c *change) error { return c.targetGroup(id, ifVersion) },
 		apply: func(c *change) error {
-			members, err := c.q.strings(c.ctx, "SELECT user_id FROM auth_group_members WHERE group_id = ?", id)
+			members, err := c.q.strings(c.ctx, "SELECT user_id FROM auth_group_members WHERE group_id = ? ORDER BY user_id", id)
 			if err != nil {
 				return err
 			}
 			for _, u := range members {
 				c.users[u] = true
+			}
+			c.done = entry{action: ActionGroupDeleted, removed: members}
+			if c.s.store.recording() {
+				before, err := group(c.ctx, c.q, id)
+				if err != nil {
+					return err
+				}
+				c.done.group = &before
 			}
 			_, err = c.q.exec(c.ctx, "DELETE FROM auth_groups WHERE id = ?", id)
 			return err

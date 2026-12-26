@@ -27,13 +27,14 @@ func check(err error) {
 // service is what a program builds at start: one database for the accounts,
 // the sessions and the tokens.
 type service struct {
+	db    *sqlitedb.DB
 	api   *webapi.API
 	store *sqlusers.Store
 	users *sqlusers.Service
 	close func()
 }
 
-func newService(ctx context.Context) service {
+func newService(ctx context.Context, opts ...sqlusers.Option) service {
 	dir, err := os.MkdirTemp("", "sqlusers-example")
 	check(err)
 	db, err := sqlitedb.Open(ctx, filepath.Join(dir, "app.db"))
@@ -41,7 +42,7 @@ func newService(ctx context.Context) service {
 	check(sqlstore.Install(ctx, db))
 	check(sqlusers.Install(ctx, db))
 
-	store := sqlusers.New(db, sqlusers.WithDefaultRole("viewer"))
+	store := sqlusers.New(db, append(opts, sqlusers.WithDefaultRole("viewer"))...)
 	engine, err := rbac.New(ctx, rbac.Policy{Roles: map[rbac.Role][]rbac.Permission{
 		"admin":  {{Object: rbac.Wildcard, Action: rbac.Wildcard}},
 		"editor": {{Object: "notes", Action: "write"}},
@@ -76,7 +77,7 @@ func newService(ctx context.Context) service {
 		RecoveryKey: []byte("0123456789abcdef0123456789abcdef"), // from your secret store
 	})
 	check(err)
-	return service{api: api, store: store, users: users, close: func() {
+	return service{db: db, api: api, store: store, users: users, close: func() {
 		_ = db.Close()
 		_ = os.RemoveAll(dir)
 	}}
@@ -101,6 +102,53 @@ func Example() {
 	// Output:
 	// alice [admin] <nil>
 	// true
+}
+
+type actorKey struct{}
+
+// An audit entry is written in the transaction of the change it describes, so
+// it is saved if and only if the change is. The actor comes from the context
+// the caller gave the method.
+func ExampleWithRecord() {
+	record := func(ctx context.Context, tx *sqlitedb.Tx, c sqlusers.Recorded) error {
+		actor, ok := ctx.Value(actorKey{}).(string)
+		if !ok {
+			return errors.New("no actor: refuse the change")
+		}
+		name := ""
+		if c.Account != nil {
+			name = c.Account.Username
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO audit_log (actor, action, username) VALUES (?, ?, ?)",
+			actor, string(c.Action), name); err != nil {
+			return err
+		}
+		// Effects outside the database wait for the commit.
+		tx.AfterCommit(func() { fmt.Println(actor, c.Action, name, c.PasswordChanged) })
+		return nil
+	}
+
+	ctx := context.Background()
+	s := newService(ctx, sqlusers.WithRecord(record))
+	defer s.close()
+	check(s.db.Tx(ctx, "app.schema", func(tx *sqlitedb.Tx) error {
+		_, err := tx.ExecContext(ctx, "CREATE TABLE audit_log (actor TEXT, action TEXT, username TEXT)")
+		return err
+	}))
+
+	as := context.WithValue(ctx, actorKey{}, "setup")
+	_, err := s.users.Create(as, sqlusers.NewAccount{Username: "bob", Password: "correct horse battery staple"})
+	check(err)
+
+	// An error rolls the change back.
+	_, err = s.users.Create(ctx, sqlusers.NewAccount{Username: "carol"})
+	fmt.Println(err != nil)
+	list, err := s.users.List(ctx, sqlusers.Filter{})
+	fmt.Println(len(list), err)
+	// Output:
+	// setup account.created bob true
+	// true
+	// 1 <nil>
 }
 
 // Groups give their roles to their members.
