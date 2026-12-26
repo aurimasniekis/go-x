@@ -46,6 +46,20 @@ content bytes, an estimate: SQLite reuses freed space instead of shrinking the
 file (see [sqlitedb](https://github.com/aurimasniekis/go-x/blob/main/storage/../sqlitedb)'s `IncrementalVacuum`). The module has no
 tables of its own.
 
+## Keep the newest files
+
+A cleanup by age can remove every file of a directory: when no backup was made
+for a month, removing backups older than a week leaves none. Keeping is off by
+default, so turn it on wherever the newest files matter:
+
+```go
+{ID: "backups", Title: "Backups", Source: storage.Files("backups", ".db").KeepNewest(3)},
+```
+
+The three newest files stay, however old they are, in the preview too. Table,
+audit log and custom sources have no such option. See
+[keeping the newest files](https://github.com/aurimasniekis/go-x/blob/main/storage/docs/cleanup.md).
+
 ## Guides
 
 - [Sources](https://github.com/aurimasniekis/go-x/blob/main/storage/docs/sources.md): tables, files, the audit log and your own.

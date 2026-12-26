@@ -43,7 +43,8 @@ modification time, and a directory that does not exist holds nothing.
 Access goes through `os.Root`, so a `logs` that links outside the directory is
 an error. The files of the database given to `New` are left alone, whatever
 the suffix; other databases in the directory are not, so choose the suffix and
-directory with care.
+directory with care. An age cleanup can remove every file; to always keep the
+newest, use `KeepNewest` (see [cleaning up](cleanup.md)).
 
 ## The audit log
 

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/sqlitedb/sqlitetest"
 	"github.com/aurimasniekis/go-x/storage"
@@ -180,6 +181,121 @@ func TestFilesRemovedWhileWalking(t *testing.T) {
 	res, err := s.Cleanup(t.Context(), "c", day, false)
 	if err != nil || res.Count != 1 {
 		t.Fatalf("Cleanup = %+v, %v", res, err)
+	}
+}
+
+func TestFilesKeepNewest(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		keep  int
+		files map[string]time.Duration // name to age
+		left  []string
+	}{
+		{
+			name:  "off by default",
+			files: map[string]time.Duration{"a.bak": 30 * day, "b.bak": 20 * day},
+		},
+		{
+			name:  "all old, newest one stays",
+			keep:  1,
+			files: map[string]time.Duration{"a.bak": 20 * day, "b.bak": 30 * day, "c.bak": 40 * day},
+			left:  []string{"a.bak"},
+		},
+		{
+			name:  "all old, newest two stay",
+			keep:  2,
+			files: map[string]time.Duration{"a.bak": 40 * day, "b.bak": 20 * day, "c.bak": 30 * day},
+			left:  []string{"b.bak", "c.bak"},
+		},
+		{
+			name:  "equal times, last names stay",
+			keep:  2,
+			files: map[string]time.Duration{"b.bak": 30 * day, "d.bak": 30 * day, "a.bak": 30 * day, "c.bak": 30 * day},
+			left:  []string{"c.bak", "d.bak"},
+		},
+		{
+			name:  "recent files count",
+			keep:  2,
+			files: map[string]time.Duration{"a.bak": 30 * day, "b.bak": 20 * day, "c.bak": day},
+			left:  []string{"b.bak", "c.bak"},
+		},
+		{
+			name:  "fewer files than kept",
+			keep:  5,
+			files: map[string]time.Duration{"a.bak": 30 * day, "b.bak": 20 * day},
+			left:  []string{"a.bak", "b.bak"},
+		},
+		{
+			name:  "other files do not count",
+			keep:  1,
+			files: map[string]time.Duration{"a.bak": 30 * day, "b.bak": 20 * day, "z.txt": day},
+			left:  []string{"b.bak", "z.txt"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			for name, age := range tt.files {
+				writeFile(t, filepath.Join(dir, name), "xy", age)
+			}
+			s := newStorage(t, nil, dir, storage.Files(".", ".bak").KeepNewest(tt.keep))
+			preview, err := s.Cleanup(t.Context(), "c", 7*day, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(files(t, dir)); got != len(tt.files) {
+				t.Fatalf("the preview left %d files of %d", got, len(tt.files))
+			}
+			res, err := s.CleanupBefore(t.Context(), "c", preview.Before, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := files(t, dir); !slices.Equal(got, tt.left) {
+				t.Errorf("files left = %v, want %v", got, tt.left)
+			}
+			removed := int64(len(tt.files) - len(tt.left))
+			if res.Count != removed || res.Bytes != 2*removed || preview.Count != removed || preview.Bytes != res.Bytes {
+				t.Errorf("preview %+v, cleanup %+v, want %d removed", preview, res, removed)
+			}
+		})
+	}
+}
+
+// Links and the database are not files of the source, so they take none of
+// the kept places.
+func TestFilesKeepNewestSkips(t *testing.T) {
+	t.Parallel()
+	db := sqlitetest.Open(t, sqlitetest.Name("app.db"))
+	dir := filepath.Dir(db.Path())
+	writeFile(t, filepath.Join(dir, "a.db"), "a", 30*day)
+	writeFile(t, filepath.Join(dir, "b.db"), "b", 20*day)
+	if err := os.Symlink(filepath.Join(dir, "a.db"), filepath.Join(dir, "z.db")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(db.Path(), now, now); err != nil {
+		t.Fatal(err)
+	}
+	s := newStorage(t, db, dir, storage.Files(".", ".db").KeepNewest(1))
+	res, err := s.Cleanup(t.Context(), "c", day, false)
+	if err != nil || res.Count != 1 {
+		t.Fatalf("Cleanup = %+v, %v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "b.db")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestFilesKeepNewestCanceled(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a.log"), "a", 2*day)
+	s := newStorage(t, nil, dir, storage.Files(".", ".log").KeepNewest(1))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.Cleanup(ctx, "c", day, false); !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v", err)
 	}
 }
 

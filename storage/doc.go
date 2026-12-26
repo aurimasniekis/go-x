@@ -6,7 +6,7 @@
 //
 //   - [Table]: the rows of a SQLite table, aged by a time column.
 //   - [Files]: the files with a suffix in one directory, aged by
-//     modification time.
+//     modification time, optionally keeping the newest ones.
 //   - [Pruned]: a table that only its owner may delete from, such as the
 //     tamper-evident log of the auditchain module.
 //
@@ -20,6 +20,10 @@
 // A cleanup removes what is older than a cutoff. An age of zero or less, or
 // below the category's MinAge, is refused with [ErrTooRecent], so data newer
 // than MinAge cannot be removed. There is no "remove everything" call.
+//
+// An age cleanup can still remove everything a category holds, such as every
+// backup when no new one was made for a while. For files,
+// [FileSource.KeepNewest] always keeps the newest ones; it is off by default.
 //
 // # Bytes are estimates
 //
