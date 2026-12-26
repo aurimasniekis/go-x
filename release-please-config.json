@@ -97,6 +97,9 @@
     "auth/session": {
       "component": "auth/session"
     },
+    "auth/setup": {
+      "component": "auth/setup"
+    },
     "auth/sqlstore": {
       "component": "auth/sqlstore"
     },

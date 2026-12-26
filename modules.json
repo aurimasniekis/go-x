@@ -67,6 +67,11 @@
       "description": "Server-side browser sessions: tokens, idle and absolute expiry, rotation, revocation, CSRF, cookies, origin checks, safe redirects and HTTP middleware."
     },
     {
+      "name": "auth/setup",
+      "tier": "foundation",
+      "description": "Create the first administrator of an installation through a one-time setup token, with throttling and parallel-request safety."
+    },
+    {
       "name": "auth/sqlstore",
       "tier": "feature",
       "description": "SQLite stores for auth/session, auth/token, auth/oidc flow state, auth/oauth and ratelimit backoff: schema, Install and purge, through sqlitedb.",
