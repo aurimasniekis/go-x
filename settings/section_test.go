@@ -15,6 +15,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/apperr"
 	"github.com/aurimasniekis/go-x/keyring"
+	"github.com/aurimasniekis/go-x/redact"
 	"github.com/aurimasniekis/go-x/settings"
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
@@ -83,7 +84,7 @@ func TestNewFieldGetsDefault(t *testing.T) {
 	got.Ptr = nil
 	res, err := put(t, db, next, got, nil, version)
 	must(t, err)
-	if !slices.Equal(res.Changed, []string{"ptr"}) {
+	if !slices.Equal(res.Changed, []string{"gone", "ptr"}) {
 		t.Fatalf("Changed = %v", res.Changed)
 	}
 	got, _, err = next.Get(t.Context(), db.Read())
@@ -390,12 +391,187 @@ func TestStoredValueNoLongerDecodes(t *testing.T) {
 		_, err = put(t, db, s, mailDefaults(), nil, version)
 		must(t, err)
 	}
-	// A value that is not an object reads as the defaults.
-	_, err := db.Write().ExecContext(t.Context(), "UPDATE settings_sections SET value = 'nonsense'")
+}
+
+// A corrupt value must not read as the defaults: an application would fail
+// open.
+func TestCorruptStoredValue(t *testing.T) {
+	t.Parallel()
+	db := newDB(t)
+	s := mailSection(t, newKeyring(t))
+	for _, stored := range []string{`{"port":`, "null", "[1]", "nonsense", ""} {
+		_, err := db.Write().ExecContext(t.Context(), "INSERT OR REPLACE INTO settings_sections VALUES ('mail', ?, 4, 0)", stored)
+		must(t, err)
+		got, version, err := s.Get(t.Context(), db.Read())
+		wantErr(t, err, settings.ErrInvalid)
+		if version != 4 || got.Host != "" || apperr.CodeOf(err) != apperr.CodeInternal {
+			t.Fatalf("%q: %+v, %d, %v", stored, got, version, err)
+		}
+		res, err := put(t, db, s, mailDefaults(), nil, version)
+		must(t, err)
+		if !slices.Equal(res.Changed, []string{"aliases", "host", "port", "tls"}) {
+			t.Fatalf("%q: Changed = %v", stored, res.Changed)
+		}
+		got, _, err = s.Get(t.Context(), db.Read())
+		must(t, err)
+		if !reflect.DeepEqual(got, mailDefaults()) {
+			t.Fatalf("%q: repaired = %+v", stored, got)
+		}
+	}
+}
+
+// An older version of an application reports the newer fields it drops.
+func TestDroppedMembersAreReported(t *testing.T) {
+	t.Parallel()
+	db := newDB(t)
+	type v1 struct {
+		Host string `json:"host"`
+	}
+	type v2 struct {
+		Host  string `json:"host"`
+		Limit int    `json:"limit"`
+	}
+	next := settings.MustDefine("app", v2{Limit: 10}, nil)
+	_, err := put(t, db, next, v2{Host: "h", Limit: 99}, nil, 0)
+	must(t, err)
+	res, err := put(t, db, settings.MustDefine("app", v1{}, nil), v1{Host: "h"}, nil, 1)
+	must(t, err)
+	if !slices.Equal(res.Changed, []string{"limit"}) {
+		t.Fatalf("Changed = %v", res.Changed)
+	}
+}
+
+// The recipe of the guide for turning a plain field into a secret.
+func TestPlainFieldBecomesSecret(t *testing.T) {
+	t.Parallel()
+	db := newDB(t)
+	type plain struct {
+		Password string `json:"password"`
+	}
+	old := settings.MustDefine("app", plain{}, nil)
+	_, err := put(t, db, old, plain{Password: "p"}, nil, 0)
+	must(t, err)
+	next := settings.MustDefine("app", struct{}{}, nil, settings.Secrets(newKeyring(t).Sealer("settings"), "password"))
+	err = db.Tx(t.Context(), "test.migrate", func(tx *sqlitedb.Tx) error {
+		values, version, err := old.Get(t.Context(), tx)
+		if err != nil {
+			return err
+		}
+		res, err := next.Put(t.Context(), tx, struct{}{},
+			map[string]settings.SecretChange{"password": settings.Replace(values.Password)}, version)
+		if !slices.Equal(res.Changed, []string{"password"}) {
+			t.Errorf("Changed = %v", res.Changed)
+		}
+		return err
+	})
+	must(t, err)
+	var value string
+	must(t, db.Read().QueryRowContext(t.Context(), "SELECT value FROM settings_sections").Scan(&value))
+	got, err := next.Secret(t.Context(), db.Read(), "password")
+	must(t, err)
+	if value != "{}" || got.Reveal() != "p" {
+		t.Fatalf("value = %s", value)
+	}
+}
+
+func TestPutRefusesPlaceholder(t *testing.T) {
+	t.Parallel()
+	db := newDB(t)
+	s := mailSection(t, newKeyring(t))
+	_, err := put(t, db, s, mailDefaults(), map[string]settings.SecretChange{"password": settings.Replace("real")}, 0)
+	must(t, err)
+	stored, err := s.Secret(t.Context(), db.Read(), "password")
+	must(t, err)
+	_, err = put(t, db, s, mailDefaults(), map[string]settings.SecretChange{"password": settings.Replace(stored.String())}, 1)
+	wantErr(t, err, settings.ErrInvalid)
+	if apperr.CodeOf(err) != apperr.CodeInvalid {
+		t.Fatal(apperr.CodeOf(err))
+	}
+	got, err := s.Secret(t.Context(), db.Read(), "password")
+	must(t, err)
+	if got.Reveal() != "real" {
+		t.Fatal("the secret was overwritten")
+	}
+}
+
+type unexportedBase struct{ A string }
+
+type wrappedSecret struct{ Key redact.Secret[string] }
+
+// Each of these would be stored and then read back as something else.
+func TestDefineRefusesLossyShapes(t *testing.T) {
+	t.Parallel()
+	refused := func(name string, err error) {
+		if !errors.Is(err, settings.ErrInvalidOption) {
+			t.Errorf("%s: error = %v", name, err)
+		}
+	}
+
+	type namedEmbed struct {
+		unexportedBase `json:"base"`
+	}
+	type namedEmbedOmitted struct {
+		unexportedBase `json:"base,omitzero"`
+	}
+	type namedEmbedPointer struct {
+		*unexportedBase `json:"base"`
+	}
+	type quote struct {
+		A string `json:"it's"` //nolint:staticcheck // the malformed name is the case under test
+	}
+	type doubleQuote struct {
+		A string `json:"a\"b,omitempty"` //nolint:staticcheck // the malformed name is the case under test
+	}
+	type backslash struct {
+		A string `json:"a\\b,omitempty"` //nolint:staticcheck // the malformed name is the case under test
+	}
+	type secret struct{ K redact.Secret[string] }
+	type deep struct {
+		M map[string][]*wrappedSecret `json:",omitempty"`
+	}
+	type derived redact.Secret[string]
+	type derivedField struct{ K derived }
+	type change struct{ C *settings.SecretChange }
+	type derivedChange settings.SecretChange
+	type derivedChangeField struct{ C derivedChange }
+
+	define := refused
+	_, err := settings.Define("s", namedEmbed{}, nil)
+	define("unexported embed with a name", err)
+	_, err = settings.Define("s", namedEmbedOmitted{}, nil)
+	define("omitted unexported embed", err)
+	_, err = settings.Define("s", namedEmbedPointer{}, nil)
+	define("unexported embedded pointer", err)
+	_, err = settings.Define("s", quote{}, nil)
+	define("quote", err)
+	_, err = settings.Define("s", doubleQuote{}, nil)
+	define("double quote", err)
+	_, err = settings.Define("s", backslash{}, nil)
+	define("backslash", err)
+	_, err = settings.Define("s", secret{}, nil)
+	define("redact secret", err)
+	_, err = settings.Define("s", deep{}, nil)
+	define("nested redact secret", err)
+	_, err = settings.Define("s", derivedField{}, nil)
+	define("derived redact type", err)
+	_, err = settings.Define("s", change{}, nil)
+	define("secret change", err)
+	_, err = settings.Define("s", derivedChangeField{}, nil)
+	define("derived secret change", err)
+
+	// What encoding/json ignores is not refused.
+	type ignored struct {
+		K      redact.Secret[string] `json:"-"`
+		hidden redact.Secret[string]
+		A      string `json:"a b.c-d"`
+	}
+	db := newDB(t)
+	s := settings.MustDefine("s", ignored{}, nil)
+	_, err = put(t, db, s, ignored{hidden: redact.NewSecret("x"), A: "v"}, nil, 0)
 	must(t, err)
 	got, _, err := s.Get(t.Context(), db.Read())
 	must(t, err)
-	if !reflect.DeepEqual(got, mailDefaults()) {
+	if got.A != "v" {
 		t.Fatalf("Get = %+v", got)
 	}
 }

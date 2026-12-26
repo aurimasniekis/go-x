@@ -40,6 +40,13 @@ var identRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 // given once per section. A nil s, no names, a repeated or invalid name, or a
 // second Secrets option make [Define] return an error wrapping
 // [ErrInvalidOption].
+//
+// Use one keyring purpose per table set (the tables of one [WithTables]): the
+// same for every section stored in it, and a different one for every other
+// table set. Resealing after a key rotation reads a whole table under one
+// purpose, and the separate purpose stops a sealed value moved between table
+// sets from opening, which the additional data alone does not (it does not
+// name the table).
 func Secrets(s Sealer, names ...string) Option {
 	return func(c *config) error {
 		if s == nil || len(names) == 0 {

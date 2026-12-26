@@ -7,6 +7,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode"
+
+	"github.com/aurimasniekis/go-x/redact"
 )
 
 // field is one top-level JSON field of a section's type.
@@ -56,8 +59,19 @@ func typeFields(t reflect.Type) ([]field, error) {
 				continue
 			}
 		}
+		// encoding/json writes an unexported embedded struct that has a tag
+		// name, but this function could not tell it from an unexported field.
+		if sf.Anonymous && !sf.IsExported() && name != "" && indirect(sf.Type).Kind() == reflect.Struct {
+			return nil, fmt.Errorf("%w: field %s: an unexported embedded struct with a JSON name is not supported",
+				ErrInvalidOption, sf.Name)
+		}
 		if !sf.IsExported() {
 			continue
+		}
+		// encoding/json uses another name than the tag says for these.
+		if !validTagName(name) {
+			return nil, fmt.Errorf("%w: field %s: the JSON name has characters that are not supported",
+				ErrInvalidOption, sf.Name)
 		}
 		if name == "" {
 			name = sf.Name
@@ -65,6 +79,56 @@ func typeFields(t reflect.Type) ([]field, error) {
 		out = append(out, field{name: name, omittable: slices.Contains(opts, "omitempty") || slices.Contains(opts, "omitzero")})
 	}
 	return out, nil
+}
+
+func indirect(t reflect.Type) reflect.Type {
+	if t.Kind() == reflect.Pointer {
+		return t.Elem()
+	}
+	return t
+}
+
+// validTagName reports whether name, which may be empty, holds only the
+// characters encoding/json has always accepted in a tag name.
+func validTagName(name string) bool {
+	return !strings.ContainsFunc(name, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", r)
+	})
+}
+
+// lossy reports whether t, at any depth, holds a type that does not survive
+// encoding: a type of the redact package, which encodes as a placeholder, or a
+// SecretChange.
+func lossy(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	redactPath := reflect.TypeFor[redact.Secret[string]]().PkgPath()
+	change := reflect.TypeFor[SecretChange]()
+	if t == change || t.PkgPath() == redactPath {
+		return true
+	}
+	switch t.Kind() { //nolint:exhaustive // other kinds hold no other type
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+		// Neither type is comparable, so a map key cannot hold one.
+		return lossy(t.Elem(), seen)
+	case reflect.Struct:
+		for sf := range t.Fields() {
+			// A type defined from a redact type or SecretChange keeps only
+			// their unexported fields.
+			if sf.PkgPath == redactPath || sf.PkgPath == change.PkgPath() {
+				return true
+			}
+			if sf.Tag.Get("json") == "-" || (!sf.IsExported() && !sf.Anonymous) {
+				continue
+			}
+			if lossy(sf.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // secretField returns the name of a JSON field, at any depth of t, that

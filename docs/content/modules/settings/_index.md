@@ -59,11 +59,25 @@ Any [`Sealer`](https://github.com/aurimasniekis/go-x/blob/main/settings/options.
 
 ## Rules to know
 
-- `T` must be a struct that encodes field by field. No JSON field, at any depth,
-  may have the name of a secret.
+- `T` must be a struct that encodes field by field, and every value in it must
+  survive `encoding/json`. `redact` types and `SecretChange` are refused at any
+  depth (declare a secret with `Secrets`); other types with a lossy encoding
+  are not supported and not detected. No JSON field, at any depth, may have the
+  name of a secret.
 - Defaults apply per top-level field. A stored nested struct or map replaces its
   default as a whole, so a field added inside a nested struct reads as zero.
-- Renaming a JSON field loses its stored value.
+- Renaming a JSON field loses its stored value. Renaming a section or secret
+  needs its secrets sealed again.
+- `Put` drops stored fields that `T` does not have, so an older version of an
+  application (a rollback, a rolling deploy) erases newer ones. Top-level ones
+  are listed in `Result.Changed`; fields inside nested structs are lost without
+  a trace.
+- Turning a plain field into a secret leaves the plaintext stored until you
+  [migrate it](https://github.com/aurimasniekis/go-x/blob/main/settings/docs/secrets.md).
+- Use one keyring purpose per table set, and a different one for every other
+  table set.
+- A stored value that is not a JSON object is an error (`ErrInvalid`), never the
+  defaults; `Put` repairs it.
 - `Put` needs a transaction and refuses a `*sql.DB`.
 - The validator runs on writes only. To require a secret, check `SecretsSet`.
 

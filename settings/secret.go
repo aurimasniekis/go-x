@@ -31,6 +31,10 @@ type SecretChange struct {
 // Replace returns a change that stores value as the secret. An empty value
 // keeps the stored one, so a form submitted with an untouched secret field
 // does not erase it.
+//
+// [Section.Put] refuses redact.Redacted as a value with [ErrInvalid]: it is
+// what printing a redact.Secret gives, so a form filled that way and saved
+// would otherwise overwrite the secret with the placeholder.
 func Replace(value string) SecretChange {
 	if value == "" {
 		return SecretChange{}

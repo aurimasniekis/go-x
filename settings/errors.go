@@ -17,7 +17,8 @@ var (
 	// version or one that cannot match.
 	ErrVersion = errors.New("settings: version mismatch")
 	// ErrInvalid means values the validator refused or that cannot be
-	// encoded, a malformed [SecretChange], or a stored value that no longer
+	// encoded, a malformed [SecretChange], a secret replaced with the redaction
+	// placeholder, or a stored value that is not a JSON object or no longer
 	// decodes into the section's type.
 	ErrInvalid = errors.New("settings: invalid value")
 	// ErrUnknownSecret means a secret name the section does not declare.

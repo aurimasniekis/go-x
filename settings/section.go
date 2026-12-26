@@ -34,7 +34,9 @@ type Result struct {
 	// Version is the new version of the section.
 	Version Version
 	// Changed are the sorted names of the top-level JSON fields and secrets
-	// that this write changed. A replaced secret is listed even when the new
+	// that this write changed, including stored fields that T does not have and
+	// that the write therefore dropped (top-level fields only). A write over a
+	// stored value that is not a JSON object lists every field. A replaced secret is listed even when the new
 	// value equals the old one, a cleared one only when it was set. It is
 	// empty when nothing changed, although the version still rose.
 	Changed []string
@@ -62,12 +64,19 @@ type Section[T any] struct {
 // message must not quote values that are confidential. It must be safe for
 // concurrent use.
 //
+// Every value in T must survive being encoded and decoded by encoding/json.
+// Types with a lossy encoding are not supported; Define detects only those
+// listed below.
+//
 // Define returns an error wrapping [ErrInvalidOption] for an invalid name (the
 // rules of [Secrets]) or option, and for a T that is not a struct, encodes
 // itself (MarshalJSON, MarshalText or their counterparts), uses the embed,
-// inline or unknown JSON options or an embedded struct pointer, has a JSON
-// field at any depth named like a secret (ignoring case; map keys and the
-// contents of interface values cannot be checked), or whose defaults cannot be
+// inline or unknown JSON options, an embedded struct pointer, an unexported
+// embedded struct with a JSON name or a JSON name with characters such as
+// quotes and backslashes, holds at any depth a type of the redact package or a
+// [SecretChange] (declare the secret with [Secrets] instead), has a JSON field
+// at any depth named like a secret (ignoring case; map keys and the contents
+// of interface values cannot be checked), or whose defaults cannot be
 // encoded.
 func Define[T any](name string, defaults T, validate func(T) error, opts ...Option) (*Section[T], error) {
 	if !nameRE.MatchString(name) {
@@ -83,6 +92,10 @@ func Define[T any](name string, defaults T, validate func(T) error, opts ...Opti
 	t := reflect.TypeFor[T]()
 	if t.Kind() != reflect.Struct || customCodec(t) {
 		return fail(fmt.Errorf("%w: the type must be a struct without its own JSON or text encoding", ErrInvalidOption))
+	}
+	if lossy(t, map[reflect.Type]bool{}) {
+		return fail(fmt.Errorf("%w: redact types and SecretChange do not survive encoding; declare a secret with Secrets",
+			ErrInvalidOption))
 	}
 	fields, err := typeFields(t)
 	if err != nil {
@@ -116,14 +129,18 @@ func MustDefine[T any](name string, defaults T, validate func(T) error, opts ...
 // a stored map or nested struct replaces its default as a whole. When nothing
 // is stored it returns the defaults and version 0.
 //
-// A stored value that no longer decodes into T returns an error wrapping
-// [ErrInvalid] together with the stored version, with which [Section.Put] can
-// overwrite it. Database errors are wrapped.
+// A stored value that is not a JSON object, or no longer decodes into T,
+// returns an error wrapping [ErrInvalid] together with the stored version,
+// with which [Section.Put] can overwrite it. Database errors are wrapped.
 func (s *Section[T]) Get(ctx context.Context, q Querier) (T, Version, error) {
 	var zero T
-	stored, version, err := s.load(ctx, q)
+	stored, version, corrupt, err := s.load(ctx, q)
 	if err != nil {
 		return zero, 0, err
+	}
+	if corrupt {
+		return zero, version, apperr.Wrap(apperr.CodeInternal, ErrInvalid,
+			"settings: section %q: the stored value is not a JSON object", s.name)
 	}
 	v, err := s.decode(s.overlay(stored))
 	if err != nil {
@@ -134,7 +151,9 @@ func (s *Section[T]) Get(ctx context.Context, q Querier) (T, Version, error) {
 
 // Put stores values and applies the secret changes, if ifVersion is the stored
 // version (0 while nothing is stored). Secrets absent from the map are kept.
-// values replace the stored ones as a whole. Every successful Put raises the
+// values replace the stored ones as a whole: a stored field that T does not
+// have, for example one written by a newer version of the application, is
+// dropped and listed in [Result.Changed]. Every successful Put raises the
 // version by one, also when only secrets or nothing changed.
 //
 // q must be a transaction (a sqlitedb.Tx or *sql.Tx), so that values and
@@ -143,7 +162,8 @@ func (s *Section[T]) Get(ctx context.Context, q Querier) (T, Version, error) {
 //
 // It returns errors wrapping [ErrInvalidOption] for a *sql.DB,
 // [ErrUnknownSecret] for a change of an undeclared secret, [ErrInvalid] when
-// values cannot be encoded or the validator refuses them (the validator's
+// a secret is replaced with redact.Redacted or values cannot be encoded or the
+// validator refuses them (the validator's
 // error is wrapped too, and the Fields of an apperr error are kept), and
 // [ErrVersion] when the version does not match. Errors of the [Sealer] and the
 // database are wrapped.
@@ -156,6 +176,10 @@ func (s *Section[T]) Put(ctx context.Context, q Querier, values T, secrets map[s
 		if !slices.Contains(s.cfg.secrets, n) {
 			// The name is not echoed: it comes from the client and could be anything.
 			return Result{}, apperr.Wrap(apperr.CodeInvalid, ErrUnknownSecret, "settings: section %q", s.name)
+		}
+		if c := secrets[n]; c.op == replaceSecret && c.value.Reveal() == redact.Redacted {
+			return Result{}, apperr.Wrap(apperr.CodeInvalid, ErrInvalid,
+				"settings: section %q: secret %q: the redaction placeholder is not a value", s.name, n)
 		}
 	}
 	next, err := s.check(values)
@@ -171,7 +195,7 @@ func (s *Section[T]) Put(ctx context.Context, q Querier, values T, secrets map[s
 		return Result{}, err
 	}
 
-	stored, version, err := s.load(ctx, q)
+	stored, version, corrupt, err := s.load(ctx, q)
 	if err != nil {
 		return Result{}, err
 	}
@@ -185,8 +209,14 @@ func (s *Section[T]) Put(ctx context.Context, q Querier, values T, secrets map[s
 	old := s.overlay(stored)
 	var changed []string
 	for _, f := range s.fields {
-		if !bytes.Equal(old[f.name], next[f.name]) {
+		// Nothing is known about a corrupt value, so every field counts.
+		if corrupt || !bytes.Equal(old[f.name], next[f.name]) {
 			changed = append(changed, f.name)
+		}
+	}
+	for name := range stored {
+		if !s.hasField(name) {
+			changed = append(changed, name)
 		}
 	}
 	for _, n := range names {
@@ -262,8 +292,14 @@ func (s *Section[T]) SecretsSet(ctx context.Context, q Querier) (map[string]bool
 
 func (s *Section[T]) secretID(name string) string { return s.name + "/" + name }
 
+func (s *Section[T]) hasField(name string) bool {
+	return slices.ContainsFunc(s.fields, func(f field) bool { return f.name == name })
+}
+
 // encode returns values as their top-level JSON members. Omitted members are
 // filled with null, so that a value set to zero still overrides its default.
+// A member that is not one of s.fields is an error: it would be stored and
+// never read back.
 func (s *Section[T]) encode(values T) (map[string]json.RawMessage, error) {
 	b, err := json.Marshal(&values)
 	if err != nil {
@@ -272,6 +308,11 @@ func (s *Section[T]) encode(values T) (map[string]json.RawMessage, error) {
 	m := map[string]json.RawMessage{}
 	if err := json.Unmarshal(b, &m); err != nil {
 		return nil, err //nolint:wrapcheck // replaced by a message without values
+	}
+	for name := range m {
+		if !s.hasField(name) {
+			return nil, fmt.Errorf("%w: unexpected member %q", ErrInvalid, name)
+		}
 	}
 	for _, f := range s.fields {
 		if _, ok := m[f.name]; !ok && f.omittable {
@@ -346,25 +387,25 @@ func (s *Section[T]) versionError() error {
 	return apperr.Wrap(apperr.CodePrecondition, ErrVersion, "settings: section %q changed since it was read", s.name)
 }
 
-// load returns the stored members and version, both zero without a row. A
-// value that is not a JSON object yields no members: decoding it reports the
-// defaults, and a Put repairs it.
-func (s *Section[T]) load(ctx context.Context, q Querier) (map[string]json.RawMessage, Version, error) {
+// load returns the stored members and version, both zero without a row.
+// corrupt reports a stored value that is not a JSON object; it has no members.
+func (s *Section[T]) load(ctx context.Context, q Querier) (map[string]json.RawMessage, Version, bool, error) {
 	var value string
 	var version Version
 	err := q.QueryRowContext(ctx, "SELECT value, version FROM "+s.cfg.tables.Sections+" WHERE name = ?", s.name).
 		Scan(&value, &version)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, 0, nil
+		return nil, 0, false, nil
 	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("settings: section %q: read: %w", s.name, err)
+		return nil, 0, false, fmt.Errorf("settings: section %q: read: %w", s.name, err)
 	}
 	var m map[string]json.RawMessage
-	if json.Unmarshal([]byte(value), &m) != nil {
+	corrupt := json.Unmarshal([]byte(value), &m) != nil || m == nil
+	if corrupt {
 		m = nil
 	}
-	return m, version, nil
+	return m, version, corrupt, nil
 }
 
 // write stores value as version ifVersion+1, only if the row is still at

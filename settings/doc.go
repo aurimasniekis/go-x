@@ -25,7 +25,9 @@
 // settings_sections and settings_secrets; [WithTables] sets others and
 // [SchemaFor] returns the SQL for them. updated_at columns are INTEGER Unix
 // milliseconds. A secret's ID is its section and name joined by "/", and its
-// sealed value is bound to that ID with keyring.AAD("settings", id).
+// sealed value is bound to that ID with keyring.AAD("settings", id). Renaming
+// a section or secret therefore means sealing its value again, and each table
+// set needs a keyring purpose of its own (see [Secrets]).
 //
 // # Errors
 //
