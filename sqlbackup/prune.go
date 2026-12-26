@@ -16,8 +16,8 @@ import (
 // Retention says which backups [Manager.Prune] keeps. A backup is removed
 // only when every limit that is set allows it: with both, the newest KeepLast
 // backups stay whatever their age, and younger backups stay however many
-// there are. The newest backup is never removed. The zero value removes
-// nothing.
+// there are. The newest backup is never removed. The zero value removes no
+// backup.
 type Retention struct {
 	// Prefix limits the policy to the names [Manager.CreateIn] makes with
 	// this prefix. Empty means every backup in the directory.
@@ -93,6 +93,10 @@ func (m *Manager) List(ctx context.Context, dir string) ([]Backup, error) {
 // manifest or the wrong size, and safety copies of restores stay, and do not
 // count towards KeepLast.
 //
+// With any valid r, also the zero value, Prune removes what crashed backups
+// and bundles left in dir, as [Manager.CreateIn] does. Those directories are
+// not in the returned paths, and failing to remove one is only logged.
+//
 // It returns an error wrapping [ErrInvalidOption] for negative limits, and
 // the file system errors of the backups it could not remove after trying all
 // of them.
@@ -104,6 +108,7 @@ func (m *Manager) prune(ctx context.Context, dir string, r Retention, protect st
 	if err := r.validate(); err != nil {
 		return nil, err
 	}
+	m.removeLeftovers(ctx, dir, partialPrefix)
 	if r.KeepLast == 0 && r.MaxAge == 0 {
 		return nil, nil
 	}

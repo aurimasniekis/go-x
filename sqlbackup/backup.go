@@ -69,11 +69,11 @@ func (m *Manager) Create(ctx context.Context, src Source, dst string, metadata m
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return Manifest{}, fmt.Errorf("sqlbackup: %w", err)
 	}
-	staging, err := os.MkdirTemp(dir, ".partial-*")
+	staging, done, err := m.newStaging(ctx, dir, partialPrefix)
 	if err != nil {
-		return Manifest{}, fmt.Errorf("sqlbackup: %w", err)
+		return Manifest{}, err
 	}
-	defer func() { _ = os.RemoveAll(staging) }()
+	defer done()
 
 	tmp := filepath.Join(staging, "database")
 	if err := src.Snapshot(ctx, tmp); err != nil {
@@ -113,6 +113,13 @@ func (m *Manager) Create(ctx context.Context, src Source, dst string, metadata m
 // taken. An empty prefix is [DefaultPrefix]. It returns an error wrapping
 // [ErrInvalidOption] for a prefix with a path separator, and the errors of
 // Create.
+//
+// It first removes what crashed backups and bundles left in dir: directories
+// named ".partial-" and a number, never a symbolic link, in which nothing was
+// written for 24 hours and whose lock is free. A backup that is still being
+// written holds that lock, in whichever process, so it stays however long it
+// takes. Platforms without flock remove nothing. A leftover that cannot be
+// removed is only logged ([WithLogger]).
 func (m *Manager) CreateIn(ctx context.Context, src Source, dir, prefix string, metadata map[string]string) (Backup, error) {
 	if prefix == "" {
 		prefix = DefaultPrefix
@@ -120,6 +127,12 @@ func (m *Manager) CreateIn(ctx context.Context, src Source, dir, prefix string, 
 	if strings.ContainsAny(prefix, "/\\") {
 		return Backup{}, fmt.Errorf("%w: prefix %q", ErrInvalidOption, prefix)
 	}
+	// An empty dir is the working directory, as in the join below.
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return Backup{}, fmt.Errorf("sqlbackup: %w", err)
+	}
+	m.removeLeftovers(ctx, abs, partialPrefix)
 	base := prefix + "-" + m.time().Format(stampLayout)
 	name := base + backupSuffix
 	for i := 2; ; i++ {
