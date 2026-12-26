@@ -4,7 +4,9 @@
 //
 // The application implements [Users] on its user store and builds a [Setup]
 // with [New]. At startup it calls [Setup.NewToken] and shows the token to
-// the operator, usually by logging it: this package logs nothing. The
+// the operator, for example by printing it on standard error: this package
+// logs nothing. Keep it out of structured logs, where a redacting logger may
+// hide it and log shipping may copy it. The
 // operator sends the token back with the administrator's details, and
 // [Setup.Complete] checks it and creates the account. [Setup.Required] says
 // whether setup is still open.

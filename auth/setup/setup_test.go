@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -297,6 +299,57 @@ func TestRandomError(t *testing.T) {
 	}
 }
 
+func TestRandomErrorKeepsToken(t *testing.T) {
+	t.Parallel()
+	random := bytes.NewReader(bytes.Repeat([]byte{7}, 32)) // enough for one token
+	st, token := newSetup(t, &users{}, &ratelimit.MemoryStore{}, setup.WithRand(random))
+	if _, err := st.NewToken(t.Context()); err == nil {
+		t.Fatal("no error from an exhausted random source")
+	}
+	if err := st.Complete(t.Context(), "a", token, good()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The handlers of the package example are what applications copy.
+func TestExampleRoutes(t *testing.T) {
+	t.Parallel()
+	st, err := setup.New[account](&directory{}, throttle(&ratelimit.MemoryStore{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := routes(st)
+
+	get := httptest.NewRecorder()
+	h.ServeHTTP(get, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/setup", nil))
+	if got := get.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q; want no-store", got)
+	}
+
+	for range 4 {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/setup",
+			strings.NewReader(`{"token":"a guess"}`))
+		r.Header.Set("Content-Type", "text/plain")
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("cross-site POST = %d; want 403", w.Code)
+		}
+	}
+	// The refused requests did not count against the client.
+	token, err := st.NewToken(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"token":"` + token + `","name":"alice","password":"correct horse battery"}`
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/setup", strings.NewReader(body)))
+	if w.Code != http.StatusCreated {
+		t.Errorf("POST = %d; want 201", w.Code)
+	}
+}
+
 func TestInvalid(t *testing.T) {
 	t.Parallel()
 	b := throttle(&ratelimit.MemoryStore{})
@@ -306,6 +359,7 @@ func TestInvalid(t *testing.T) {
 		b     *ratelimit.Backoff
 		opts  []setup.Option
 	}{
+		{name: "nil option", users: &users{}, b: b, opts: []setup.Option{nil}},
 		{name: "nil users", b: b},
 		{name: "nil throttle", users: &users{}},
 		{name: "nil random source", users: &users{}, b: b, opts: []setup.Option{setup.WithRand(nil)}},

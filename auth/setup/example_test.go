@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 
@@ -53,6 +54,8 @@ func routes(s *setup.Setup[account]) http.Handler {
 	var problems apperr.ProblemWriter
 
 	mux.HandleFunc("GET /setup", func(w http.ResponseWriter, r *http.Request) {
+		// A cached answer could say that setup is open when it no longer is.
+		w.Header().Set("Cache-Control", "no-store")
 		required, err := s.Required(r.Context())
 		if err != nil {
 			_ = problems.Write(w, r, err)
@@ -82,7 +85,9 @@ func routes(s *setup.Setup[account]) http.Handler {
 		}
 		w.WriteHeader(http.StatusCreated)
 	})
-	return mux
+	// Without this, any website the operator visits could post wrong tokens
+	// from their browser and get their address throttled.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 // A server with GET and POST /setup: the token is made at startup and given
@@ -90,7 +95,10 @@ func routes(s *setup.Setup[account]) http.Handler {
 // administrator.
 func Example() {
 	ctx := context.Background()
-	s, err := setup.New[account](&directory{}, ratelimit.NewBackoff(&ratelimit.MemoryStore{}))
+	// A long-running server calls store.Prune now and then: it keeps an entry
+	// for every client that sent a wrong token.
+	store := &ratelimit.MemoryStore{}
+	s, err := setup.New[account](&directory{}, ratelimit.NewBackoff(store))
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -103,7 +111,9 @@ func Example() {
 		fmt.Println(err)
 		return
 	default:
-		// Log the token here, for the operator: this package logs nothing.
+		// This package logs nothing: show the token to the operator, outside
+		// structured logs, which may redact or ship it.
+		fmt.Fprintln(os.Stderr, "no users yet; finish setup with this token:", token)
 	}
 	h := routes(s)
 

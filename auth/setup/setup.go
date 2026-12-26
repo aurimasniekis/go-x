@@ -47,10 +47,12 @@ type Users[I any] interface {
 	// HasUsers reports whether any user exists, disabled ones included.
 	HasUsers(ctx context.Context) (bool, error)
 	// CreateFirst creates the first user, an administrator, from in. It must
-	// check that no user exists and create the user in one atomic step, such
-	// as one transaction, and return an error wrapping [ErrDone] when a user
-	// exists: that is what decides between parallel requests. It validates
-	// in, and its errors reach the caller of [Setup.Complete].
+	// check that no user exists and create the user as one atomic step, and
+	// return an error wrapping [ErrDone] when a user exists: that is what
+	// decides between parallel requests. A transaction alone may not be
+	// enough: the database must also serialize the check and the insert, as
+	// PostgreSQL does not by default. It validates in, and its errors reach
+	// the caller of [Setup.Complete].
 	CreateFirst(ctx context.Context, in I) error
 }
 
@@ -95,6 +97,9 @@ type Setup[I any] struct {
 func New[I any](users Users[I], throttle *ratelimit.Backoff, opts ...Option) (*Setup[I], error) {
 	c := config{rand: rand.Reader}
 	for _, o := range opts {
+		if o == nil {
+			return nil, fmt.Errorf("%w: nil option", ErrInvalidOption)
+		}
 		o(&c)
 	}
 	switch {
@@ -113,7 +118,9 @@ func New[I any](users Users[I], throttle *ratelimit.Backoff, opts ...Option) (*S
 // kept, so the token cannot be read again: show it to the operator now.
 //
 // It returns an error wrapping [ErrDone] once a user exists, and wraps the
-// errors of [Users.HasUsers] and of the random source.
+// errors of [Users.HasUsers] and of the random source. On such an error no
+// token is made, and after a failure of the store or the random source the
+// previous token, if any, stays valid.
 func (s *Setup[I]) NewToken(ctx context.Context) (string, error) {
 	required, err := s.Required(ctx)
 	if err != nil {

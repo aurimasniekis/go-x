@@ -23,8 +23,8 @@ user exists and inserts in one atomic step, and wraps `setup.ErrDone` when
 one does.
 
 ```go
-throttle := ratelimit.NewBackoff(&ratelimit.MemoryStore{})
-first, err := setup.New[NewAdmin](users, throttle)
+store := &ratelimit.MemoryStore{}
+first, err := setup.New[NewAdmin](users, ratelimit.NewBackoff(store))
 
 // At startup. This package logs nothing: show the token to the operator.
 token, err := first.NewToken(ctx)
@@ -33,7 +33,8 @@ case errors.Is(err, setup.ErrDone): // a user exists, nothing to do
 case err != nil:
     return err
 default:
-    log.Info("no users yet; finish setup with this token", "token", token)
+    // Not a structured log: a redacting logger would hide the token.
+    fmt.Fprintln(os.Stderr, "no users yet; finish setup with this token:", token)
 }
 
 // GET /setup
@@ -41,6 +42,9 @@ required, err := first.Required(ctx)
 
 // POST /setup
 err = first.Complete(ctx, ratelimit.IPKey(r.RemoteAddr), body.Token, body.Admin)
+
+// Now and then: a MemoryStore keeps an entry per client until pruned.
+store.Prune(time.Now().Add(-ratelimit.DefaultDecay))
 ```
 
 The [package example](https://github.com/aurimasniekis/go-x/blob/main/auth/setup/example_test.go) has both handlers.
