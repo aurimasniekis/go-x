@@ -95,6 +95,12 @@ func (s *Server) Handler(o HandlerOptions) http.Handler { return NewHandler(s.mc
 //     cover what it protects against (the credential check alone under
 //     DisableCrossOriginProtection).
 //
+// When an [httpserver.Group] serves the handler, an open subscriptions/listen
+// request ends as soon as the group starts to shut down ([httpserver.Draining]),
+// so subscribers do not hold up the drain; a running tools/call is never
+// canceled by it. Outside a group nothing changes. For this, NewHandler adds
+// a receiving middleware to srv.
+//
 // Refusals are RFC 9457 problem details (application/problem+json). The
 // client address of the request reaches [InProcess] dispatches. The
 // handler is safe for concurrent use. It panics when MinProtocolVersion is
@@ -110,6 +116,7 @@ func NewHandler(srv *mcp.Server, o HandlerOptions) http.Handler {
 		DisableLocalhostProtection: true,
 		MaxRequestBodyBytes:        o.MaxRequestBytes,
 	})
+	srv.AddReceivingMiddleware(endListenOnDrain)
 	challenge := challengeOf(o)
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (o.Authenticate == nil && !o.AllowUnauthenticated) || (o.Authenticate != nil && !o.Authenticate(r)) {

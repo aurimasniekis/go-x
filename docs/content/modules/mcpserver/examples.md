@@ -500,6 +500,47 @@ list_todos todos:read
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-WithPermissionExtension)
 
+## WithPermissionFilter
+
+WithPermissionFilter offers each caller the tools whose Permission the caller holds. A tool without one is asked about as "", which this check grants to nobody.
+
+```go
+tools := []mcpserver.Tool{
+    {Name: "list_todos", Class: mcpserver.ClassRead, Method: http.MethodGet, Path: "/todos", Permission: "todos:read"},
+    {Name: "drop_todos", Class: mcpserver.ClassDestructive, Method: http.MethodDelete, Path: "/todos", Permission: "todos:delete"},
+    {Name: "ping", Class: mcpserver.ClassRead, Method: http.MethodGet, Path: "/ping"},
+}
+granted := map[string][]string{
+    "viewer": {"todos:read"},
+    "admin":  {"todos:read", "todos:delete"},
+}
+srv, err := mcpserver.New(nil, tools, mcpserver.InProcess(newTodoAPI()),
+    mcpserver.WithPermissionFilter(func(ctx context.Context, permission string) bool {
+        role, _ := ctx.Value(roleKey{}).(string)
+        return slices.Contains(granted[role], permission)
+    }))
+if err != nil {
+    log.Fatal(err)
+}
+for _, role := range []string{"viewer", "admin"} {
+    ctx := context.WithValue(context.Background(), roleKey{}, role)
+    var names []string
+    for _, t := range srv.ToolsFor(ctx) { //nolint:gocritic // rangeValCopy: an example, clarity first
+        names = append(names, t.Name)
+    }
+    fmt.Printf("%s: %v\n", role, names)
+}
+```
+
+Output:
+
+```text
+viewer: [list_todos]
+admin: [drop_todos list_todos]
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#example-WithPermissionFilter)
+
 ## WithToolFilter
 
 WithToolFilter offers each caller the tools its context allows: put the principal in the request context with middleware in front of [Server.Handler](https://pkg.go.dev/github.com/aurimasniekis/go-x/mcpserver#Server.Handler), read it in the filter. A rejected tool is neither listed nor callable. Here ToolsFor shows what each role is offered.

@@ -157,6 +157,7 @@ type config struct {
 	now          func() time.Time
 	approver     Approver
 	filter       ToolFilter
+	can          func(ctx context.Context, permission string) bool
 	traits       map[Class]ClassTraits
 	ifMatch      string
 	optErr       error
@@ -242,9 +243,30 @@ func WithApprover(a Approver) Option {
 // WithToolFilter sets the filter that decides which tools a caller sees:
 // it applies to tools/list, which leaves out the tools it rejects, and to
 // tools/call, which answers a rejected tool as an unknown tool (a protocol
-// error). The default offers every tool. See [ToolFilter].
+// error). The default offers every tool. See [ToolFilter]. With
+// [WithPermissionFilter] as well, a tool must pass both.
 func WithToolFilter(f ToolFilter) Option {
 	return func(c *config) { c.filter = f }
+}
+
+// WithPermissionFilter offers each caller only the tools whose
+// [Tool].Permission can grants to the caller behind ctx, such as an RBAC
+// check of the principal in the request context. It applies where
+// [WithToolFilter] does: tools/list leaves a refused tool out, tools/call
+// answers it as an unknown tool, and [Server.ToolsFor] omits it. With both
+// options a tool must pass both, in whichever order they are given.
+//
+// can is called for every tool, with an empty permission for a tool that has
+// none, the convention of go-x humakit's Authorizer. An RBAC check that knows
+// no "" permission therefore hides such tools; return true for "" to offer
+// them.
+//
+// Like a [ToolFilter], can narrows what the model is offered and is not
+// authorization (the API still checks every call). It must be safe for
+// concurrent use and fast. A panic is recovered and logged, and hides the
+// tool. The default, also for a nil can, offers every tool.
+func WithPermissionFilter(can func(ctx context.Context, permission string) bool) Option {
+	return func(c *config) { c.can = can }
 }
 
 // WithClassTraits declares how a custom [Class] shows up in MCP, so tools
@@ -372,7 +394,7 @@ func New(impl *mcp.Implementation, tools []Tool, d Dispatcher, opts ...Option) (
 	}
 
 	so := &mcp.ServerOptions{Instructions: c.instructions, Logger: c.logger}
-	if c.filter != nil {
+	if c.filtered() {
 		// One page: a next-page cursor encodes the last tool name of the
 		// page, which would leak the name of a tool the filter hides.
 		so.PageSize = math.MaxInt32 // not MaxInt: the SDK adds to it
@@ -384,7 +406,7 @@ func New(impl *mcp.Implementation, tools []Tool, d Dispatcher, opts ...Option) (
 		s.byName[b.Name] = b
 		s.mcp.AddTool(mcpTool(b), s.handler(b))
 	}
-	if c.filter != nil {
+	if c.filtered() {
 		s.mcp.AddReceivingMiddleware(s.filterMiddleware())
 	}
 	for _, r := range c.resources {

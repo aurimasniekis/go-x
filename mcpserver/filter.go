@@ -50,18 +50,21 @@ func AnyOf(fs ...ToolFilter) ToolFilter {
 	}
 }
 
-// ToolsFor returns the tools the [WithToolFilter] filter offers to the
-// caller behind ctx, sorted by name, as [Server.Tools] does (all the
-// tools, without a filter).
+// ToolsFor returns the tools that [WithToolFilter] and
+// [WithPermissionFilter] offer to the caller behind ctx, sorted by name, as
+// [Server.Tools] does (all the tools, without a filter).
 func (s *Server) ToolsFor(ctx context.Context) []Tool {
 	all := s.Tools()
-	if s.c.filter == nil {
+	if !s.c.filtered() {
 		return all
 	}
 	return slices.DeleteFunc(all, func(t Tool) bool { return !s.allow(ctx, t) })
 }
 
-// allow applies the filter to t, and hides t when the filter panics (the
+// filtered reports whether any filter limits the tools.
+func (c *config) filtered() bool { return c.filter != nil || c.can != nil }
+
+// allow applies the filters to t, and hides t when one of them panics (the
 // panic is logged), so a faulty filter fails closed instead of taking the
 // process down.
 func (s *Server) allow(ctx context.Context, t Tool) (ok bool) {
@@ -73,16 +76,16 @@ func (s *Server) allow(ctx context.Context, t Tool) (ok bool) {
 			ok = false
 		}
 	}()
-	return s.c.filter(ctx, t)
+	return (s.c.filter == nil || s.c.filter(ctx, t)) && (s.c.can == nil || s.c.can(ctx, t.Permission))
 }
 
-// visible reports whether the filter lets the caller see the tool name.
+// visible reports whether the filters let the caller see the tool name.
 func (s *Server) visible(ctx context.Context, name string) bool {
 	b, ok := s.byName[name]
 	return ok && s.allow(ctx, b.Tool)
 }
 
-// filterMiddleware applies the filter to tools/list and tools/call.
+// filterMiddleware applies the filters to tools/list and tools/call.
 func (s *Server) filterMiddleware() mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
