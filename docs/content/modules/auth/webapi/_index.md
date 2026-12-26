@@ -161,7 +161,16 @@ configure a `Sealer`). Grants are not part of the store: the service's
 `RBAC.Reload`, so give the new user a role in the same transaction.
 
 A disabled user must give `ErrNotFound` from `UserByID`: that is how their
-sessions, API tokens and open event streams stop working.
+sessions, API tokens and open event streams stop working, and how a sign-in
+that is in progress is refused.
+
+After storing a session or token the API reads the account again, so a password
+reset that races with a password sign-in, and a disable or delete that races
+with any sign-in, leaves nothing behind. Your
+lookups must show a committed change at once, and a reset, disable or delete
+must change the account first, end the user's sessions second and revoke
+their tokens third. The exact guarantee and its limits are in
+[changes during a sign-in](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/account-changes.md).
 
 Check your implementation with `webapitest.Run`; `webapitest.MemoryStore` is a
 complete in-memory one for tests.
@@ -235,4 +244,5 @@ URL of its own; see [API clients and event streams](https://github.com/aurimasni
 - [Configuration](configuration.md)
 - [API clients and event streams](clients-and-streams.md)
 - [Threat model](threat-model.md)
+- [Changes during a sign-in](account-changes.md)
 - [Examples](examples.md): every runnable example, with its output

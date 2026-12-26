@@ -88,6 +88,15 @@ type RecoveryCode struct {
 // statement: that is what makes a recovery code single-use and a TOTP step
 // non-replayable, even across processes. The webapitest package checks an
 // implementation against this contract.
+//
+// After it stores a session or an API token, the API reads the account again
+// and takes the session or token back when the account changed meanwhile.
+// For that the lookups must show a committed change at once (no cache that
+// outlives it, no lagging replica) and agree with each other on
+// PasswordHash, TOTPEnabled and TOTPSecret. A service that resets a
+// password or two-factor, disables or deletes a user changes the account
+// first, ends the user's sessions (session.Manager.RevokeUser) second and
+// revokes their API tokens third.
 type UserStore interface {
 	// UserByUsername returns the user with this username (already trimmed
 	// and lower-cased), or an error wrapping [ErrNotFound].

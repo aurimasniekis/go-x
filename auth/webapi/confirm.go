@@ -1,0 +1,103 @@
+package webapi
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/aurimasniekis/go-x/auth/password"
+)
+
+// reasonAccountChanged is the revoke and audit reason of a session or token
+// that is taken back because the account changed while it was being made.
+const reasonAccountChanged = "account_changed"
+
+// errAccountChanged says that what a request relied on stopped holding
+// before its session or token was handed out.
+var errAccountChanged = errors.New("webapi: the account changed during the request")
+
+// relied is what a request relied on when it was allowed a session or a
+// token. [API.confirm] checks it again once that exists.
+type relied struct {
+	// user is the account as read, or verified, when the request was allowed.
+	user User
+	// password is what this request verified, empty when it checked none. A
+	// hash that changed is checked against it, so that a rehash by a
+	// concurrent sign-in is not taken for a password change.
+	password string
+	// anyPassword and anyTOTP say that the password, or the second factor,
+	// played no part: an SSO sign-in.
+	anyPassword, anyTOTP bool
+	// newSession is set for a sign-in, as opposed to a change of a session.
+	newSession bool
+	// issuer and subject are the SSO identity the request proved, if any.
+	issuer, subject string
+}
+
+// confirm reads the account again. It must run after the session or token
+// was stored: a service changes the account first and ends its sessions
+// second, so either this read sees the change or the ending sees the session.
+// It returns the account as it is now, [errAccountChanged] when the request
+// would not be allowed any more, and any other error when that cannot be told.
+func (a *API) confirm(ctx context.Context, was relied) (User, error) {
+	now, err := a.cfg.Users.UserByID(ctx, was.user.ID)
+	if errors.Is(err, ErrNotFound) {
+		return User{}, errAccountChanged
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("load user: %w", err)
+	}
+	if !was.anyTOTP {
+		switch {
+		// Reset, or enrolled again with another secret.
+		case was.user.TOTPEnabled && (!now.TOTPEnabled || !bytes.Equal(now.TOTPSecret, was.user.TOTPSecret)):
+			return User{}, errAccountChanged
+		// Turned on: the new session would skip it.
+		case was.newSession && !was.user.TOTPEnabled && now.TOTPEnabled:
+			return User{}, errAccountChanged
+		}
+	}
+	if !was.anyPassword && now.PasswordHash != was.user.PasswordHash {
+		if err := a.samePassword(ctx, now.PasswordHash, was.password); err != nil {
+			return User{}, err
+		}
+	}
+	if was.issuer != "" {
+		linked, err := a.cfg.Users.UserByIdentity(ctx, was.issuer, was.subject)
+		if errors.Is(err, ErrNotFound) || (err == nil && linked.ID != now.ID) {
+			return User{}, errAccountChanged
+		}
+		if err != nil {
+			return User{}, fmt.Errorf("load identity: %w", err)
+		}
+	}
+	return now, nil
+}
+
+// samePassword returns nil when pw, verified against an earlier hash of the
+// account, is also the password of hash.
+func (a *API) samePassword(ctx context.Context, hash, pw string) error {
+	if hash == "" || pw == "" {
+		return errAccountChanged
+	}
+	ok, _, err := a.hasher.Verify(ctx, hash, pw)
+	switch {
+	// A hash written to lock the account is a change, not a failure.
+	case errors.Is(err, password.ErrMalformedHash), errors.Is(err, password.ErrUnsupportedHash):
+		return errAccountChanged
+	case err != nil:
+		return fmt.Errorf("verify password: %w", err)
+	case !ok:
+		return errAccountChanged
+	}
+	return nil
+}
+
+// discardSession revokes a session that was never handed to the client. A
+// failure is only logged: nobody has the token.
+func (a *API) discardSession(ctx context.Context, tok string) {
+	if err := a.cfg.Sessions.Revoke(context.WithoutCancel(ctx), tok, reasonAccountChanged); err != nil {
+		a.set.log.WarnContext(ctx, "webapi: revoke refused session", "err", err)
+	}
+}

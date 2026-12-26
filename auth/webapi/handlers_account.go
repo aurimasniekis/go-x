@@ -69,7 +69,7 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 		return err
 	}
 	if u.PasswordHash != "" {
-		if err := a.checkPassword(r, u, in.CurrentPassword); err != nil {
+		if err := a.checkPassword(r, &u, in.CurrentPassword); err != nil {
 			return err
 		}
 	}
@@ -97,7 +97,7 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 	}
 	u.PasswordHash = hash
 	id.user = u
-	fresh, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: true})
+	fresh, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}, relied{}, "password.change")
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func (a *API) confirmTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 	u.TOTPEnabled, u.TOTPLastStep = true, step
 	id.user = u
 	// A second factor was just proven: rotate into a session that says so.
-	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true})
+	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true}, relied{}, "mfa.enable")
 	if err != nil {
 		return err
 	}
@@ -333,9 +333,35 @@ func (a *API) issueToken(w http.ResponseWriter, r *http.Request, id *identity) e
 	case err != nil:
 		return a.internal("issue token", err)
 	}
+	if err := a.confirmIssued(r, u); err != nil {
+		// Nobody has seen the token, so a failure here is only logged.
+		if rerr := a.cfg.Tokens.Revoke(context.WithoutCancel(r.Context()), rec.ID); rerr != nil {
+			a.set.log.WarnContext(r.Context(), "webapi: revoke refused token", "err", rerr)
+		}
+		if !errors.Is(err, errAccountChanged) {
+			return a.internal("confirm account", err)
+		}
+		a.audit(r, &u, "token.issue", audit.OutcomeFailure, reasonAccountChanged, audit.Target{Kind: "api_token", ID: rec.ID}, nil)
+		return apperr.New(apperr.CodeUnauthenticated, "sign in required")
+	}
 	a.audit(r, &u, "token.issue", audit.OutcomeSuccess, "", audit.Target{Kind: "api_token", ID: rec.ID}, nil)
 	writeJSON(w, http.StatusCreated, IssuedToken{Token: raw, TokenInfo: tokenInfo(rec)})
 	return nil
+}
+
+// confirmIssued checks, after a token was stored, that the session that
+// asked for it is still live and the account u still as it was read.
+func (a *API) confirmIssued(r *http.Request, u User) error {
+	raw, _ := a.cookie.Value(r)
+	_, err := a.cfg.Sessions.Validate(r.Context(), raw)
+	if errors.Is(err, session.ErrUnauthorized) {
+		return errAccountChanged
+	}
+	if err != nil {
+		return fmt.Errorf("validate session: %w", err)
+	}
+	_, err = a.confirm(r.Context(), relied{user: u})
+	return err
 }
 
 func (a *API) listTokens(w http.ResponseWriter, r *http.Request, id *identity) error {
