@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	// leaseGrace is added to the send timeout to get a claim's lease.
+	// leaseGrace is added to a delivery's send timeout to get its claim's lease.
 	leaseGrace = 30 * time.Second
 	// recordTimeout bounds the writes made after Run's context ended.
 	recordTimeout = 10 * time.Second
@@ -64,6 +64,8 @@ func (p pace) known() pace {
 type claim struct {
 	id, eventID, eventType, endpointID, token string
 	attempt                                   int
+	createdAt                                 int64
+	timeout                                   time.Duration // the endpoint's, or the module's
 	url                                       string
 	pace                                      pace
 	body, secret, previous                    []byte
@@ -155,18 +157,26 @@ func (s *slots) room() room {
 // Endpoints take turns: a free slot goes to the endpoint with something due
 // that was served longest ago, and there to its longest-due delivery. An
 // endpoint whose last send timed out, or took a quarter of the send timeout or
-// more, is slow until a send ends sooner. It gets one send at a time, and all
+// more, is slow until a send ends sooner; this goes by [WithTimeout] also for
+// an endpoint with a timeout of its own. It gets one send at a time, and all
 // slow endpoints together at most half of the slots, so any number of dead
 // receivers leaves the other half free. Other endpoints can have several sends
 // at once, a new one after its first has finished; these additional sends
 // together take less than half of the slots.
 //
 // That a receiver is slow is known only when a send to it ends. Until then it
-// takes a slot like any other, for up to the send timeout, and a healthy
+// takes a slot like any other, for up to its send timeout, and a healthy
 // endpoint can wait behind every such endpoint served before it: roughly their
 // number divided by the concurrency, times the send timeout. An endpoint that
 // answers quickly now and then counts as normal again each time, so with such
 // receivers the delay comes back.
+//
+// An endpoint can have its own send timeout and number of attempts
+// ([Endpoint.Timeout], [Endpoint.MaxAttempts]). The timeout is read when a
+// delivery is claimed and the number when a failed send is recorded, so a
+// change reaches deliveries that are already waiting from their next attempt.
+// A delivery that has already been sent that often or more, after the number
+// was lowered, gets that one next attempt and then fails.
 //
 // A delivery due later than the backoff allows, written while the clock was
 // ahead, counts as due.
@@ -253,7 +263,7 @@ const (
 	// failExpiredSQL ends the deliveries whose last attempt's sender died and
 	// freeExpiredSQL returns the others, due since their lease ended.
 	failExpiredSQL = `UPDATE {d} SET state = 'failed', finished_at = ?, lease_expires_at = 0, lease_token = '',
-last_status = 0, last_error = 'lease expired' WHERE ` + expiredSQL + " AND attempts >= ?"
+last_status = 0, last_error = 'lease expired' WHERE ` + expiredSQL + " AND attempts >= coalesce(nullif((SELECT max_attempts FROM {e} AS e WHERE e.id = {d}.endpoint_id), 0), ?)"
 	freeExpiredSQL = `UPDATE {d} SET state = 'pending', next_at = min(lease_expires_at, ?), lease_expires_at = 0, lease_token = ''
 WHERE ` + expiredSQL
 
@@ -266,11 +276,11 @@ THEN e.pace = 'prompt' AND ? ELSE e.pace IN ('new','prompt') OR ? END`
 	// nextEndpointSQL picks the endpoint served longest ago that has something
 	// due. Of those never served the newest goes first: it is the one that
 	// somebody is trying out.
-	nextEndpointSQL = `SELECT e.id, e.url, e.pace, e.secret, CASE WHEN e.previous_expires_at > ? THEN e.previous_secret END FROM {e} AS e
+	nextEndpointSQL = `SELECT e.id, e.url, e.pace, e.timeout_ms, e.secret, CASE WHEN e.previous_expires_at > ? THEN e.previous_secret END FROM {e} AS e
 WHERE ` + mayServeSQL + " AND (EXISTS (" + pendingSQL + "<= ?) OR EXISTS (" + pendingSQL + `> ?))
 ORDER BY e.claim_seq, e.id DESC LIMIT 1`
 	// nextDeliverySQL is completed by dueSQL or aheadSQL.
-	nextDeliverySQL = `SELECT d.id, d.event_id, d.attempts + 1, v.type, v.body FROM {d} AS d CROSS JOIN {v} AS v ON v.id = d.event_id
+	nextDeliverySQL = `SELECT d.id, d.event_id, d.attempts + 1, d.created_at, v.type, v.body FROM {d} AS d CROSS JOIN {v} AS v ON v.id = d.event_id
 WHERE d.endpoint_id = ? AND d.state = 'pending' AND d.next_at `
 	dueSQL   = "<= ? ORDER BY d.next_at LIMIT 1"
 	aheadSQL = "> ? ORDER BY d.next_at LIMIT 1"
@@ -279,8 +289,8 @@ WHERE d.endpoint_id = ? AND d.state = 'pending' AND d.next_at `
 FROM {e} AS e WHERE ` + mayServeSQL + "), (SELECT min(lease_expires_at) FROM {d} WHERE state = 'sending')"
 )
 
-// lease is how long a claimed delivery is reserved for its sender.
-func (h *Hooks) lease() time.Duration { return h.cfg.timeout + leaseGrace }
+// maxLease is the longest a claimed delivery is reserved for its sender.
+func (h *Hooks) maxLease() time.Duration { return max(h.cfg.timeout, MaxEndpointTimeout) + leaseGrace }
 
 // claim leases the next delivery that r has room for and commits. It first
 // frees or fails the deliveries whose sender died.
@@ -296,15 +306,16 @@ func (h *Hooks) claim(ctx context.Context, r room) (claim, bool, error) {
 		now := h.cfg.clk.Now()
 		ms := sqlitedb.Millis(now)
 		ahead := now.Add(h.maxPause() + clockSlack)
-		aheadMS, leaseAheadMS := sqlitedb.Millis(ahead), sqlitedb.Millis(ahead.Add(h.lease()))
+		aheadMS, leaseAheadMS := sqlitedb.Millis(ahead), sqlitedb.Millis(ahead.Add(h.maxLease()))
 		if _, err := tx.ExecContext(ctx, h.sql(failExpiredSQL), ms, ms, leaseAheadMS, h.cfg.maxAttempts); err != nil {
 			return fmt.Errorf("fail expired: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, h.sql(freeExpiredSQL), ms, ms, leaseAheadMS); err != nil {
 			return fmt.Errorf("free expired: %w", err)
 		}
+		var timeout int64
 		err := tx.QueryRowContext(ctx, h.sql(nextEndpointSQL), ms, busy, r.extra, r.slow, ms, aheadMS).
-			Scan(&c.endpointID, &c.url, &c.pace, &c.secret, &c.previous)
+			Scan(&c.endpointID, &c.url, &c.pace, &timeout, &c.secret, &c.previous)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -312,9 +323,14 @@ func (h *Hooks) claim(ctx context.Context, r room) (claim, bool, error) {
 			return fmt.Errorf("select endpoint: %w", err)
 		}
 		c.pace = c.pace.known()
+		c.timeout = h.cfg.timeout
+		if timeout > 0 {
+			// maxLease counts on the limit, whatever was written to the column.
+			c.timeout = min(time.Duration(timeout)*time.Millisecond, MaxEndpointTimeout)
+		}
 		next := func(cond string, at int64) error {
 			return tx.QueryRowContext(ctx, h.sql(nextDeliverySQL+cond), c.endpointID, at).
-				Scan(&c.id, &c.eventID, &c.attempt, &c.eventType, &c.body)
+				Scan(&c.id, &c.eventID, &c.attempt, &c.createdAt, &c.eventType, &c.body)
 		}
 		if err = next(dueSQL, ms); errors.Is(err, sql.ErrNoRows) {
 			err = next(aheadSQL, aheadMS)
@@ -323,7 +339,7 @@ func (h *Hooks) claim(ctx context.Context, r room) (claim, bool, error) {
 			return fmt.Errorf("select delivery: %w", err)
 		}
 		_, err = tx.ExecContext(ctx, h.sql("UPDATE {d} SET state = 'sending', attempts = ?, lease_expires_at = ?, lease_token = ? WHERE id = ?"),
-			c.attempt, sqlitedb.Millis(now.Add(h.lease())), c.token, c.id)
+			c.attempt, sqlitedb.Millis(now.Add(c.timeout+leaseGrace)), c.token, c.id)
 		if err != nil {
 			return fmt.Errorf("lease: %w", err)
 		}
@@ -420,6 +436,8 @@ func (h *Hooks) send(ctx context.Context, c *claim, log *slog.Logger) (o outcome
 			secrets = append(secrets, previous)
 		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(c.body))
 	if err != nil {
 		o.err = "invalid request"
@@ -500,15 +518,43 @@ func (h *Hooks) maxPause() time.Duration {
 	return backoff.DefaultMax
 }
 
-// record stores the outcome, unless the claim was lost to another sender.
+// record stores the outcome, unless the claim was lost to another sender. The
+// attempt hook runs in the same transaction; when that fails after the hook was
+// called, the outcome is stored again without it.
 func (h *Hooks) record(ctx context.Context, c *claim, o outcome, p pace) error {
-	err := h.db.Tx(ctx, "webhook.record", func(tx *sqlitedb.Tx) error {
+	hooked, err := h.recordTx(ctx, c, o, p, h.cfg.attemptHook)
+	if err != nil && hooked {
+		h.cfg.log.Error("webhook: attempt hook failed, recording without it",
+			slog.String("delivery_id", c.id), slog.String("endpoint_id", c.endpointID), slog.Any("error", err))
+		// The hook may have used up ctx.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+		defer cancel()
+		_, err = h.recordTx(ctx, c, o, p, nil)
+	}
+	return err
+}
+
+// recordTx is one transaction of record. hooked says that hook was called.
+func (h *Hooks) recordTx(ctx context.Context, c *claim, o outcome, p pace, hook AttemptHook) (hooked bool, err error) {
+	err = h.db.Tx(ctx, "webhook.record", func(tx *sqlitedb.Tx) error {
+		limit := h.cfg.maxAttempts
+		var own int
+		err := tx.QueryRowContext(ctx, h.sql("SELECT max_attempts FROM {e} WHERE id = ?"), c.endpointID).Scan(&own)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // deleted with its deliveries
+		}
+		if err != nil {
+			return fmt.Errorf("endpoint: %w", err)
+		}
+		if own > 0 {
+			limit = own
+		}
 		now := h.cfg.clk.Now()
 		state, next, finished := StatePending, sqlitedb.Millis(now), int64(0)
 		switch {
 		case o.err == "":
 			state, finished = StateSucceeded, next
-		case o.status == http.StatusGone || c.attempt >= h.cfg.maxAttempts:
+		case o.status == http.StatusGone || c.attempt >= limit:
 			state, finished = StateFailed, next
 		default:
 			next = sqlitedb.Millis(now.Add(h.pause(c.attempt, o)))
@@ -522,8 +568,12 @@ lease_expires_at = 0, lease_token = '' WHERE id = ? AND lease_token = ? AND stat
 		if n, err := res.RowsAffected(); err != nil || n == 0 {
 			return err //nolint:wrapcheck // wrapped below
 		}
+		a := Attempt{
+			ID: h.newID(attemptPrefix), DeliveryID: c.id, StartedAt: timeOf(sqlitedb.Millis(o.started)),
+			Duration: o.duration.Truncate(time.Millisecond), Status: o.status, Error: o.err,
+		}
 		_, err = tx.ExecContext(ctx, h.sql("INSERT INTO {a} (id, delivery_id, started_at, duration_ms, status, error) VALUES (?, ?, ?, ?, ?, ?)"),
-			h.newID(attemptPrefix), c.id, sqlitedb.Millis(o.started), o.duration.Milliseconds(), o.status, o.err)
+			a.ID, a.DeliveryID, sqlitedb.Millis(o.started), o.duration.Milliseconds(), a.Status, a.Error)
 		if err != nil {
 			return fmt.Errorf("insert attempt: %w", err)
 		}
@@ -533,12 +583,33 @@ lease_expires_at = 0, lease_token = '' WHERE id = ? AND lease_token = ? AND stat
 		if err != nil {
 			return fmt.Errorf("update endpoint: %w", err)
 		}
-		return nil
+		if hook == nil {
+			return nil
+		}
+		hooked = true
+		return callHook(ctx, hook, tx, Delivery{
+			ID: c.id, EventID: c.eventID, EventType: c.eventType, EndpointID: c.endpointID, State: state,
+			Attempts: c.attempt, NextAt: timeOf(next), LastStatus: o.status, LastError: o.err,
+			CreatedAt: timeOf(c.createdAt), FinishedAt: timeOf(finished),
+		}, a)
 	})
 	if err != nil {
-		return fmt.Errorf("webhook: record: %w", err)
+		return hooked, fmt.Errorf("webhook: record: %w", err)
 	}
-	return nil
+	return hooked, nil
+}
+
+var errHookPanic = errors.New("attempt hook panicked")
+
+// callHook turns a panic of the application's function into an error: the
+// request has been sent and must be recorded.
+func callHook(ctx context.Context, hook AttemptHook, q TxQuerier, d Delivery, a Attempt) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("%w: %v", errHookPanic, v)
+		}
+	}()
+	return hook(ctx, q, d, a)
 }
 
 // release returns a claimed delivery to pending without spending the attempt.
