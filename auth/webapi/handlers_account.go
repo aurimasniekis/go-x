@@ -203,12 +203,13 @@ func (a *API) confirmTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 	}
 	u.TOTPEnabled, u.TOTPLastStep = true, step
 	id.user = u
+	// Audited here: two-factor is on even when the session below is refused.
+	a.audit(r, &u, "mfa.enable", audit.OutcomeSuccess, "", audit.Target{}, nil)
 	// A second factor was just proven: rotate into a session that says so.
-	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true}, relied{}, "mfa.enable")
+	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true}, relied{}, "mfa.enable_session")
 	if err != nil {
 		return err
 	}
-	a.audit(r, &u, "mfa.enable", audit.OutcomeSuccess, "", audit.Target{}, nil)
 	me := a.meDoc(r.Context(), fresh)
 	writeJSON(w, http.StatusOK, Confirmation{RecoveryCodes: codes, Me: &me})
 	return nil

@@ -14,8 +14,8 @@ summary: What each protection of the JSON sign-in API stops, and what stays the 
 | TOTP and recovery code guessing | Separate throttle keys (`mfa:<user>`, network). |
 | TOTP replay | The last redeemed step is advanced by compare-and-swap; a code of an earlier or equal step fails, even from two racing requests. |
 | Recovery code reuse | Marked used by compare-and-swap; codes are stored as keyed digests; compared in constant time. |
-| Sign-in racing a password reset, disable or delete | The account is read again after a session or token is stored; on a change it is revoked and the request refused. See [changes during a sign-in](account-changes.md) for the paths, what the service must do and the limits. |
-| Session fixation | A sign-in revokes any session the browser presents and always creates a new one; the second factor, reauthentication, password change and TOTP confirmation rotate the session. |
+| Sign-in racing a password reset, disable or delete | The account is read again after a session or token is stored, and before and after an identity link; on a change what was stored or linked is taken back and the request refused. The service commits the change before it ends sessions. See [changes during a sign-in](account-changes.md) for the paths, what the service must do and the limits. |
+| Session fixation | A successful sign-in revokes any session the browser presents and always creates a new one; the second factor, reauthentication, password change and TOTP confirmation rotate the session. |
 | Stolen session, sensitive actions | Step-up: password change, 2FA enrollment, token issue, linking and unlinking an SSO identity need a recent sign-in; token issue, disabling 2FA and regenerating recovery codes also need a recent second factor when it is on. Changing the password ends all other sessions. |
 | Open redirect | `next` and the OIDC return path pass `session.SafeRedirect` (local paths only, not under the API prefix); failure and success paths are validated at start-up. |
 | SSO login CSRF, code injection | State, nonce, PKCE and a per-browser binding cookie (from auth/oidc); the callback consumes the state once. |

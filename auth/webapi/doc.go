@@ -46,9 +46,11 @@
 // [Sealer] when one is configured; recovery codes are stored as keyed
 // digests. A password reset, two-factor reset, disable or delete that happens
 // while a sign-in, a session change or a token issue is in progress takes the
-// new session or token back (see [UserStore] and the guide on changes during a sign-in).
+// new session or token back, and an identity link back, provided the service
+// commits the change before it ends the sessions (see [UserStore] and the guide
+// on changes during a sign-in).
 // Sessions are rotated when privilege changes and any session the browser
-// presents at sign-in is revoked. SSO identities are matched by
+// presents at sign-in is revoked once the sign-in succeeds. SSO identities are matched by
 // (issuer, subject), never by e-mail; accounts are created on first SSO
 // sign-in only with [WithJIT]. Redirect targets are checked local paths.
 // Raw API tokens, recovery codes and TOTP secrets appear in one response

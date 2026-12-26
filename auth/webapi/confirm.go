@@ -36,8 +36,8 @@ type relied struct {
 }
 
 // confirm reads the account again. It must run after the session or token
-// was stored: a service changes the account first and ends its sessions
-// second, so either this read sees the change or the ending sees the session.
+// was stored: a service commits the change of the account before it ends the
+// sessions, so either this read sees the change or the ending sees the session.
 // It returns the account as it is now, [errAccountChanged] when the request
 // would not be allowed any more, and any other error when that cannot be told.
 func (a *API) confirm(ctx context.Context, was relied) (User, error) {
@@ -50,8 +50,13 @@ func (a *API) confirm(ctx context.Context, was relied) (User, error) {
 	}
 	if !was.anyTOTP {
 		switch {
-		// Reset, or enrolled again with another secret.
-		case was.user.TOTPEnabled && (!now.TOTPEnabled || !bytes.Equal(now.TOTPSecret, was.user.TOTPSecret)):
+		// Reset.
+		case was.user.TOTPEnabled && !now.TOTPEnabled:
+			return User{}, errAccountChanged
+		// Enrolled again with another secret. A new session is not compared:
+		// it is limited until the current second factor, and the lookup of a
+		// sign-in need not return the secret.
+		case was.user.TOTPEnabled && !was.newSession && !bytes.Equal(now.TOTPSecret, was.user.TOTPSecret):
 			return User{}, errAccountChanged
 		// Turned on: the new session would skip it.
 		case was.newSession && !was.user.TOTPEnabled && now.TOTPEnabled:

@@ -9,13 +9,15 @@ administrator can reset the password in between and end every session before
 the new one exists. The API therefore reads the account again after it stores a
 session or an API token, and before the client gets it. When the account no
 longer matches, the session or token is revoked and the request is refused. A
-read that fails revokes too, and the request fails with the error.
+read that fails revokes too, and the request fails with the error. This holds
+when the service commits the account change before it ends the sessions: see
+[what the service must do](#what-the-service-must-do).
 
 ## What is checked again
 
 | Path | Checked after storing | Refusal |
 | ---- | --------------------- | ------- |
-| `POST /login` | user exists and is enabled; password hash; two-factor not reset, enrolled again or turned on | 401 `invalid_credentials`, counted by the throttle like a wrong password |
+| `POST /login` | user exists and is enabled; password hash; two-factor not reset or turned on | 401 `invalid_credentials`, counted by the throttle like a wrong password |
 | SSO sign-in | user exists and is enabled; identity still linked to that user; with `WithSSOSecondFactor`, two-factor as above | redirect with `sso_error=failed` |
 | `POST /login/2fa` | user; password hash; two-factor not reset or enrolled again | 401 `unauthenticated` |
 | `POST /reauth` | user; password hash; two-factor not reset or enrolled again | 401 `unauthenticated` |
@@ -23,6 +25,7 @@ read that fails revokes too, and the request fails with the error.
 | `POST /password` | user; the hash is the one this request wrote; two-factor not reset or enrolled again | 401 `unauthenticated` |
 | `POST /2fa/confirm` | user; password hash; two-factor still on with the confirmed secret | 401 `unauthenticated`, no recovery codes shown |
 | `POST /tokens` | the session that asked is still live; user; password hash; two-factor not reset or enrolled again | 401 `unauthenticated` |
+| Linking an SSO identity | before the link and again after it: the session that asked is still live; user; password hash; two-factor not reset or enrolled again | redirect with `sso_error=failed`; the link this request made is removed |
 
 An SSO sign-in does not compare the password hash: it did not use the password.
 
@@ -30,35 +33,81 @@ A hash that differs is not always a new password: a sign-in replaces a hash
 whose parameters are out of date. When the request carried the password, it is
 verified against the new hash, so two sign-ins at once both work.
 
-A refusal is audited with the reason `account_changed`. A change of a session
-revokes the old session before it stores the new one, so a refusal there signs
-the browser out.
+A password sign-in does not compare the two-factor secret: with two-factor on,
+its session opens nothing before the current second factor. So
+`UserByUsername` need not return `TOTPSecret`.
+
+A link outlives the sessions that a password reset ends, so it is checked
+twice. When the second check fails, the API unlinks the identity, unless the
+user already had it, and ends the sessions that signed in through its issuer.
+If the store cannot unlink it (for example `ErrLastSignInMethod`), the
+failure is logged and the audit event carries `link_kept`.
+
+A refusal is audited with the reason `account_changed`. A refused sign-in
+leaves a session the browser already had alone. A change of a session revokes
+the old session before it stores the new one, so a refusal there signs the
+browser out.
+
+`POST /2fa/confirm` turns two-factor on before it rotates the session. A
+refusal there leaves it on, with the requester's secret and with recovery codes
+nobody has seen: the audit trail has `mfa.enable` (success) and
+`mfa.enable_session` (failure). When you reset the password of an account
+that may be in someone else's hands, reset its two-factor too, and check its linked
+identities: a password reset does not remove them.
 
 ## What the service must do
 
-- Change the account first (password hash, two-factor, disabled or deleted),
-  then end the user's sessions with `session.Manager.RevokeUser`, then revoke
-  their API tokens. A request that reads the account before the change is then
-  either refused or has its session ended by your call.
+- **Commit** the account change (password hash, two-factor, disabled or
+  deleted) first, then end the user's sessions with
+  `session.Manager.RevokeUser`, then revoke their API tokens. A request that
+  reads the account before the change is then either refused or has its session
+  ended by your call.
+- One transaction for both is enough only when the sessions are in the same
+  database as the accounts and its writers are serialized (SQLite with
+  `BEGIN IMMEDIATE`): the new session then cannot be stored until the change
+  is committed. Otherwise, for example with PostgreSQL at `READ COMMITTED` or
+  with sessions in another store, a sign-in can store its session, still read
+  the old account and survive the commit. Call `RevokeUser` again after the
+  commit, and revoke API tokens after that.
 - Make [`UserStore`](../user.go) lookups show a committed change at once: no
   cache that outlives it and no lagging replica.
-- Return the same `PasswordHash`, `TOTPEnabled` and `TOTPSecret` from
-  `UserByUsername`, `UserByIdentity` and `UserByID`.
+- Return the same `PasswordHash` and `TOTPEnabled` from `UserByUsername`,
+  `UserByIdentity` and `UserByID`, and `TOTPSecret` from `UserByID`.
 - Give `ErrNotFound` from `UserByID` for a disabled user.
+
+## Upgrading
+
+No exported API changes, but the API now relies on the rules above:
+
+- Run `webapitest.Run` against your store again: it checks that the lookups
+  agree on the two-factor state.
+- A disabled user who still has a password now gets 401 `invalid_credentials`
+  at sign-in: `UserByID` answers `ErrNotFound` for them.
+- A store whose `UserByID` leaves out `PasswordHash` or `TOTPEnabled`, or
+  disagrees with the other lookups, refuses sign-ins.
 
 ## Limits
 
 - Requests without the password (`/login/2fa`, `/reauth` with only a code or
-  through SSO, `/2fa/confirm`, `/tokens`) compare with the account as it was
-  read when the request arrived.
-- For a change of a session by one of those, `/tokens` excepted, one order is
-  not seen: your account change is
-  committed before the request arrives, and your `RevokeUser` runs exactly
-  between the removal of the old session and the storing of the new one. The
-  new session then survives, unless the account is disabled or deleted. To
-  close this, call `RevokeUser` a second time after requests that were in
-  flight have finished.
+  through SSO, `/2fa/confirm`, `/tokens`, linking an identity) compare with
+  the account as it was read when the request arrived.
+- A change of a session (`/login/2fa`, `/reauth`, SSO reauthentication,
+  `/2fa/confirm`, `/password`) removes the old session and then stores the new
+  one. Ending the user's sessions exactly in between misses the new one. That
+  matters when the account change itself is not seen by the check:
+  - your change is committed before the request arrives, and your
+    `RevokeUser` runs in that gap. The new session survives, unless the
+    account is disabled or deleted;
+  - `POST /password` of this API writes the new hash and then ends the other
+    sessions. A `/reauth` with a code or through SSO from another session that
+    arrives between the two reads the new hash, and if the other sessions are
+    ended in its gap, its new session survives.
+
+  To close this for your own change, call `RevokeUser` a second time after
+  requests that were in flight have finished. After a password change that
+  should remove an intruder, end the other sessions again
+  (`POST /logout/others`).
 - A hash replaced by another sign-in's rehash, in the middle of a request that
-  did not carry the password, refuses that request. Signing in again works.
+  did not carry the password, refuses that request. Trying again works.
 - Ending sessions and tokens is still the service's job: the API takes back
-  only what was stored while the change happened.
+  only what was stored or linked while the change happened.

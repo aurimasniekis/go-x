@@ -163,8 +163,10 @@ After storing a session or token the API reads the account again, so a password
 reset that races with a password sign-in, and a disable or delete that races
 with any sign-in, leaves nothing behind. Your
 lookups must show a committed change at once, and a reset, disable or delete
-must change the account first, end the user's sessions second and revoke
-their tokens third. The exact guarantee and its limits are in
+must commit the account change first, end the user's sessions second and revoke
+their tokens third. One transaction for both is enough only with sessions in the
+same serialized database; otherwise end the sessions again after the commit.
+The exact guarantee and its limits are in
 [changes during a sign-in](docs/account-changes.md).
 
 Check your implementation with `webapitest.Run`; `webapitest.MemoryStore` is a

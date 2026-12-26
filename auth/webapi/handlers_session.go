@@ -147,15 +147,12 @@ func (a *API) me(w http.ResponseWriter, r *http.Request) error {
 // ---- sessions -------------------------------------------------------------------
 
 // startSession signs the user in with a new session and cookie. A session the
-// browser still presents is revoked first, so a planted cookie cannot
-// survive the sign-in. data is stored with the session. was says what the
+// browser still presents is revoked once the sign-in stands, so a planted
+// cookie cannot survive it and a refused sign-in leaves it alone. data is stored with the session. was says what the
 // sign-in relied on: it is checked again once the session exists, and
 // [errAccountChanged] then means that no session and no cookie are left.
 func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, method, provider string, limited bool, data map[string]string) (*identity, error) {
 	u := was.user
-	if old, ok := a.cookie.Value(r); ok {
-		_ = a.cfg.Sessions.Revoke(r.Context(), old, session.ReasonRotated)
-	}
 	tok, s, err := a.cfg.Sessions.Create(r.Context(), session.CreateInput{
 		UserID: u.ID, Method: method, Provider: provider, Limited: limited, Data: data,
 		IP: a.ip(r).String(), UserAgent: r.UserAgent(),
@@ -171,6 +168,9 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, m
 			return nil, errAccountChanged
 		}
 		return nil, a.internal("confirm account", err)
+	}
+	if old, ok := a.cookie.Value(r); ok {
+		_ = a.cfg.Sessions.Revoke(context.WithoutCancel(r.Context()), old, session.ReasonRotated)
 	}
 	http.SetCookie(w, a.cookie.New(tok))
 	return a.sessionIdentity(now, s), nil

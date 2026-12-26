@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -49,8 +50,49 @@ type raceStore struct {
 	disabled, deleted map[string]bool
 	failByID          error
 	failByIdentity    error
-	// afterByName runs after the next username lookup has read the account.
-	afterByName once
+	// afterByName and afterByID run after the next such lookup has read the
+	// account; beforeLink and afterLink around the next identity link.
+	afterByName, afterByID, beforeLink, afterLink once
+	// omitSecret leaves TOTPSecret out of the username lookup.
+	omitSecret bool
+	links      int
+	// errLink is returned by a link that took effect.
+	errLink, errList, errUnlink error
+}
+
+func (s *raceStore) LinkIdentity(ctx context.Context, userID, issuer, subject string) error {
+	s.beforeLink.fire()
+	s.mu.Lock()
+	s.links++
+	s.mu.Unlock()
+	err := s.MemoryStore.LinkIdentity(ctx, userID, issuer, subject)
+	s.afterLink.fire()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.errLink != nil {
+		return s.errLink
+	}
+	return err
+}
+
+func (s *raceStore) Identities(ctx context.Context, userID string) ([]webapi.Identity, error) {
+	s.mu.Lock()
+	fail := s.errList
+	s.mu.Unlock()
+	if fail != nil {
+		return nil, fail
+	}
+	return s.MemoryStore.Identities(ctx, userID)
+}
+
+func (s *raceStore) UnlinkIdentity(ctx context.Context, userID, issuer, subject string) error {
+	s.mu.Lock()
+	fail := s.errUnlink
+	s.mu.Unlock()
+	if fail != nil {
+		return fail
+	}
+	return s.MemoryStore.UnlinkIdentity(ctx, userID, issuer, subject)
 }
 
 func (s *raceStore) disable(id string) {
@@ -79,6 +121,9 @@ func (s *raceStore) UserByUsername(ctx context.Context, name string) (webapi.Use
 	if gone {
 		return webapi.User{}, webapi.ErrNotFound
 	}
+	if s.omitSecret {
+		u.TOTPSecret = nil
+	}
 	s.afterByName.fire()
 	return u, err
 }
@@ -90,10 +135,15 @@ func (s *raceStore) UserByID(ctx context.Context, id string) (webapi.User, error
 	if fail != nil {
 		return webapi.User{}, fail
 	}
+	if err := ctx.Err(); err != nil {
+		return webapi.User{}, err
+	}
 	if gone {
 		return webapi.User{}, webapi.ErrNotFound
 	}
-	return s.MemoryStore.UserByID(ctx, id)
+	u, err := s.MemoryStore.UserByID(ctx, id)
+	s.afterByID.fire()
+	return u, err
 }
 
 func (s *raceStore) UserByIdentity(ctx context.Context, issuer, subject string) (webapi.User, error) {
@@ -111,13 +161,27 @@ func (s *raceStore) UserByIdentity(ctx context.Context, issuer, subject string) 
 type raceSessions struct {
 	session.Store
 	beforeCreate once
+	afterCreate  once
 	mu           sync.Mutex
 	failRevoke   error
+	failList     error
+}
+
+func (s *raceSessions) List(ctx context.Context, userID string) ([]session.Session, error) {
+	s.mu.Lock()
+	fail := s.failList
+	s.mu.Unlock()
+	if fail != nil {
+		return nil, fail
+	}
+	return s.Store.List(ctx, userID)
 }
 
 func (s *raceSessions) Create(ctx context.Context, v session.Session, digest, csrf []byte) error {
 	s.beforeCreate.fire()
-	return s.Store.Create(ctx, v, digest, csrf)
+	err := s.Store.Create(ctx, v, digest, csrf)
+	s.afterCreate.fire()
+	return err
 }
 
 func (s *raceSessions) Revoke(ctx context.Context, digest []byte, reason string, at time.Time) error {
@@ -127,6 +191,9 @@ func (s *raceSessions) Revoke(ctx context.Context, digest []byte, reason string,
 	if fail != nil {
 		return fail
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return s.Store.Revoke(ctx, digest, reason, at)
 }
 
@@ -134,17 +201,23 @@ func (s *raceSessions) Revoke(ctx context.Context, digest []byte, reason string,
 type raceTokens struct {
 	token.Store[webapi.TokenScope]
 	beforeInsert once
+	afterInsert  once
 	failRevoke   error
 }
 
 func (s *raceTokens) Insert(ctx context.Context, r token.Record[webapi.TokenScope], digest []byte) error {
 	s.beforeInsert.fire()
-	return s.Store.Insert(ctx, r, digest)
+	err := s.Store.Insert(ctx, r, digest)
+	s.afterInsert.fire()
+	return err
 }
 
 func (s *raceTokens) Revoke(ctx context.Context, id string, at time.Time) error {
 	if s.failRevoke != nil {
 		return s.failRevoke
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return s.Store.Revoke(ctx, id, at)
 }
@@ -401,6 +474,20 @@ func TestSessionChangeRefusedWhenAccountChanges(t *testing.T) {
 	changePassword := func(_ *raceEnv, c *client, _ []byte) resp {
 		return c.post("/auth/password", map[string]string{"current_password": goodPassword, "new_password": "a brand new passphrase"})
 	}
+	enrollAgain := func(re *raceEnv, id string) {
+		ctx := context.Background()
+		if err := re.users.DisableTOTP(ctx, id); err != nil {
+			re.t.Error(err)
+		}
+		secret := []byte("another secret entirely")
+		if err := re.users.BeginTOTP(ctx, id, secret); err != nil {
+			re.t.Error(err)
+		}
+		if ok, err := re.users.EnableTOTP(ctx, id, secret, 0, nil); !ok || err != nil {
+			re.t.Error(ok, err)
+		}
+		re.endSessions(id)
+	}
 	cases := []struct {
 		name string
 		// totp turns two-factor on first; limited then signs in again, up to
@@ -413,6 +500,7 @@ func TestSessionChangeRefusedWhenAccountChanges(t *testing.T) {
 		{"second factor, password reset", true, true, secondFactor, reset, "mfa.verify"},
 		{"second factor, disabled", true, true, secondFactor, disable, "mfa.verify"},
 		{"second factor, two-factor reset", true, true, secondFactor, drop2FA, "mfa.verify"},
+		{"second factor, two-factor enrolled again", true, true, secondFactor, enrollAgain, "mfa.verify"},
 		{"reauth by password, password reset", false, false, reauthPassword, reset, "session.reauth"},
 		{"reauth by code, password reset", true, false, reauthCode, reset, "session.reauth"},
 		{"password change, password reset", false, false, changePassword, reset, "password.change"},
@@ -483,6 +571,12 @@ func TestConfirmTOTPRefusedWhenTwoFactorIsReset(t *testing.T) {
 	re.refused(c, r, u.ID, http.StatusUnauthorized, "unauthenticated")
 	if len(r.list("recovery_codes")) != 0 {
 		t.Error("recovery codes were shown")
+	}
+	// Two-factor was turned on all the same, and the audit trail says so.
+	got := re.actions()
+	if !slices.Contains(got, "mfa.enable:success") || !slices.Contains(got, "mfa.enable_session:failure") ||
+		slices.Contains(got, "mfa.enable:failure") {
+		t.Errorf("audit: %v", got)
 	}
 }
 
@@ -622,4 +716,298 @@ func signedInID(c *client) string {
 		c.t.Fatal("not signed in")
 	}
 	return id
+}
+
+// A password sign-in does not need the two-factor secret from the username
+// lookup: the session is limited until the current second factor.
+func TestSignInWithoutTheSecretInTheUsernameLookup(t *testing.T) {
+	t.Parallel()
+	re := newRaceEnv(t)
+	re.addUser("alice", "member")
+	c := re.newClient()
+	c.login("alice")
+	secret, _ := c.enableTOTP()
+	re.store.omitSecret = true
+
+	c = re.newClient()
+	r := c.login("alice")
+	if r.json()["mfa_required"] != true {
+		t.Errorf("body: %s", r.Raw)
+	}
+	c.wantStatus(c.post("/auth/login/2fa", map[string]string{"code": re.totpCode(secret, 1)}), http.StatusOK, "")
+}
+
+func TestRefusedSignInKeepsTheBrowsersSession(t *testing.T) {
+	t.Parallel()
+	re := newRaceEnv(t)
+	alice, bob := re.addUser("alice", "member"), re.addUser("bob", "member")
+	c := re.newClient()
+	c.login("alice")
+	re.store.disable(bob.ID)
+	c.wantStatus(c.post("/auth/login", loginBody("bob", goodPassword)), http.StatusUnauthorized, "invalid_credentials")
+	if got := userID(c.get("/auth/me").json()); got != alice.ID {
+		t.Errorf("signed in as %v, want %s", got, alice.ID)
+	}
+	if n := re.live(bob.ID); n != 0 {
+		t.Errorf("%d sessions of the refused account", n)
+	}
+}
+
+// post runs a POST straight through the handler with a context that the test
+// cancels, as a client that leaves does.
+func (re *raceEnv) post(ctx context.Context, path, body string, header http.Header) int {
+	re.t.Helper()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, re.srv.URL+path, strings.NewReader(body))
+	req.Header = header
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", re.srv.URL)
+	w := httptest.NewRecorder()
+	re.srv.Config.Handler.ServeHTTP(w, req)
+	return w.Code
+}
+
+func TestRefusedSessionIsRevokedAfterTheClientLeft(t *testing.T) {
+	t.Parallel()
+	re := newRaceEnv(t)
+	u := re.addUser("alice", "member")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	re.ss.afterCreate.set(cancel)
+	body := `{"username":"alice","password":"` + goodPassword + `"}`
+	if code := re.post(ctx, "/auth/login", body, http.Header{}); code == http.StatusOK {
+		t.Errorf("status %d", code)
+	}
+	if n := re.live(u.ID); n != 0 {
+		t.Errorf("%d sessions left", n)
+	}
+}
+
+func TestRefusedTokenIsRevokedAfterTheClientLeft(t *testing.T) {
+	t.Parallel()
+	re := newRaceEnv(t)
+	u := re.addUser("alice", "member")
+	c := re.newClient()
+	c.login("alice")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stored := false
+	re.ts.afterInsert.set(func() { stored = true; cancel() })
+	header := http.Header{}
+	header.Set("Cookie", "session="+c.cookieValue("session"))
+	header.Set("X-CSRF-Token", c.csrf)
+	if code := re.post(ctx, "/auth/tokens", `{"name":"ci"}`, header); code == http.StatusCreated {
+		t.Errorf("status %d", code)
+	}
+	recs, err := re.tokens.List(context.Background(), token.Filter{OwnerID: u.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// List leaves revoked tokens out.
+	if !stored || len(recs) != 0 {
+		t.Errorf("stored=%v, live tokens: %+v", stored, recs)
+	}
+}
+
+func TestSSOSignInRefusedWhenTwoFactorIsTurnedOn(t *testing.T) {
+	t.Parallel()
+	re, se := newSSORaceEnv(t, webapi.WithSSOSecondFactor(true))
+	first := re.newClient()
+	se.flow(first, "/auth/sso/idp/start")
+	id := signedInID(first)
+	re.endSessions(id)
+	re.ss.beforeCreate.set(func() {
+		ctx := context.Background()
+		secret := []byte("12345678901234567890")
+		if err := re.users.BeginTOTP(ctx, id, secret); err != nil {
+			t.Error(err)
+		}
+		if ok, err := re.users.EnableTOTP(ctx, id, secret, 0, nil); !ok || err != nil {
+			t.Error(ok, err)
+		}
+	})
+	c := re.newClient()
+	r := se.flow(c, "/auth/sso/idp/start")
+	re.refused(c, r, id, http.StatusSeeOther, "")
+}
+
+func TestSSOReauthRefusedWhenTheIdentityIsUnlinked(t *testing.T) {
+	t.Parallel()
+	re, se := newSSORaceEnv(t)
+	c := re.newClient()
+	se.flow(c, "/auth/sso/idp/start")
+	id := signedInID(c)
+	// A password, so that the only identity may be unlinked.
+	if ok, err := re.users.ReplacePasswordHash(context.Background(), id, "", re.newHash(goodPassword)); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	re.ss.beforeCreate.set(func() {
+		if err := re.users.UnlinkIdentity(context.Background(), id, se.idp.Issuer(), "user-1"); err != nil {
+			t.Error(err)
+		}
+	})
+	r := se.flow(c, "/auth/sso/idp/start?reauth=1")
+	re.refused(c, r, id, http.StatusSeeOther, "")
+}
+
+// linkEnv is a signed-in password user about to link an identity.
+type linkEnv struct {
+	*raceEnv
+	se *ssoEnv
+	c  *client
+	id string
+}
+
+func newLinkEnv(t *testing.T) *linkEnv {
+	t.Helper()
+	re, se := newSSORaceEnv(t)
+	u := re.addUser("alice", "member")
+	c := re.newClient()
+	c.login("alice")
+	return &linkEnv{raceEnv: re, se: se, c: c, id: u.ID}
+}
+
+// link runs the link flow; atCallback runs once the callback request has been
+// authenticated.
+func (le *linkEnv) link(atCallback func()) resp {
+	le.t.Helper()
+	r := le.c.postEmpty("/auth/sso/idp/link")
+	le.c.wantStatus(r, http.StatusOK, "")
+	cb := le.se.idp.Authorize(le.t.Context(), r.str("url"))
+	le.store.afterByID.set(atCallback)
+	return le.c.get(cb.RequestURI())
+}
+
+func (le *linkEnv) linked() int {
+	le.t.Helper()
+	list, err := le.users.Identities(context.Background(), le.id)
+	if err != nil {
+		le.t.Fatal(err)
+	}
+	return len(list)
+}
+
+func (le *linkEnv) resetNow() { le.reset(le.id, le.newHash("an entirely different one")) }
+
+func TestLinkRefusedWhenTheAccountChanges(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// arm sets the change up; atCallback is the hook of the callback.
+		arm   func(le *linkEnv) (atCallback func())
+		links int
+	}{
+		{"reset before the link", func(le *linkEnv) func() { return le.resetNow }, 0},
+		{"reset as the link is written", func(le *linkEnv) func() { le.store.beforeLink.set(le.resetNow); return nil }, 1},
+		{"reset after the link", func(le *linkEnv) func() { le.store.afterLink.set(le.resetNow); return nil }, 1},
+		{"sessions ended after the link", func(le *linkEnv) func() {
+			le.store.afterLink.set(func() { le.endSessions(le.id) })
+			return nil
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			le := newLinkEnv(t)
+			r := le.link(tc.arm(le))
+			le.c.wantStatus(r, http.StatusSeeOther, "")
+			if got := r.Header.Get("Location"); got != "/login?sso_error=failed" {
+				t.Errorf("location = %q", got)
+			}
+			if n := le.linked(); n != 0 {
+				t.Errorf("%d identities linked", n)
+			}
+			if le.store.links != tc.links {
+				t.Errorf("%d links written, want %d", le.store.links, tc.links)
+			}
+			if got := le.actions(); !slices.Contains(got, "identity.link:failure") || slices.Contains(got, "identity.link:success") {
+				t.Errorf("audit: %v", got)
+			}
+		})
+	}
+}
+
+// A sign-in through the new link, before it is taken back, does not survive.
+func TestRefusedLinkEndsTheSessionsItOpened(t *testing.T) {
+	t.Parallel()
+	le := newLinkEnv(t)
+	intruder := le.newClient()
+	le.store.afterLink.set(func() {
+		le.resetNow()
+		le.se.flow(intruder, "/auth/sso/idp/start")
+		if signedInID(intruder) != le.id {
+			t.Error("the new link did not sign in")
+		}
+	})
+	le.link(nil)
+	if n := le.live(le.id); n != 0 {
+		t.Errorf("%d sessions left", n)
+	}
+}
+
+func TestRefusedLinkKeepsAnIdentityLinkedBefore(t *testing.T) {
+	t.Parallel()
+	le := newLinkEnv(t)
+	le.c.wantStatus(le.link(nil), http.StatusSeeOther, "")
+	le.store.afterLink.set(le.resetNow)
+	r := le.link(nil)
+	if got := r.Header.Get("Location"); got != "/login?sso_error=failed" {
+		t.Errorf("location = %q", got)
+	}
+	if n := le.linked(); n != 1 {
+		t.Errorf("%d identities linked, want 1", n)
+	}
+}
+
+func TestLinkFailsClosed(t *testing.T) {
+	t.Parallel()
+	down := errors.New("db down")
+	for _, tc := range []struct {
+		name       string
+		arm        func(le *linkEnv) (atCallback func())
+		linked     int
+		sessionEnd bool
+	}{
+		{"account read fails before the link", func(le *linkEnv) func() {
+			return func() { le.store.fail(down, nil) }
+		}, 0, false},
+		{"account read fails after the link", func(le *linkEnv) func() {
+			le.store.afterLink.set(func() { le.store.fail(down, nil) })
+			return nil
+		}, 0, false},
+		{"identity list fails", func(le *linkEnv) func() { return func() { le.store.errList = down } }, 0, false},
+		{"link fails after it took effect", func(le *linkEnv) func() { le.store.errLink = down; return nil }, 0, false},
+		{"unlink fails", func(le *linkEnv) func() {
+			le.store.errUnlink = down
+			le.store.afterLink.set(le.resetNow)
+			return nil
+		}, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			le := newLinkEnv(t)
+			r := le.link(tc.arm(le))
+			if tc.sessionEnd {
+				le.c.wantStatus(r, http.StatusSeeOther, "")
+			} else {
+				le.c.wantStatus(r, http.StatusInternalServerError, "internal_error")
+			}
+			if n := le.linked(); n != tc.linked {
+				t.Errorf("%d identities linked, want %d", n, tc.linked)
+			}
+		})
+	}
+}
+
+func TestRefusedLinkWhenItsSessionsCannotBeEnded(t *testing.T) {
+	t.Parallel()
+	le := newLinkEnv(t)
+	le.store.afterLink.set(func() {
+		le.resetNow()
+		le.ss.mu.Lock()
+		defer le.ss.mu.Unlock()
+		le.ss.failList = errors.New("db down")
+	})
+	le.c.wantStatus(le.link(nil), http.StatusSeeOther, "")
+	if n := le.linked(); n != 0 {
+		t.Errorf("%d identities linked", n)
+	}
 }
