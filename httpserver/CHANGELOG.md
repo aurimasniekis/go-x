@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/httpserver/v0.2.0...httpserver/v0.3.0) (2026-12-26)
+
+
+### Features
+
+* **httpserver:** end streams when draining starts and close silent connections ([#516](https://github.com/aurimasniekis/go-x/issues/516)) ([811c93f](https://github.com/aurimasniekis/go-x/commit/811c93f20d04a10347e8b1384aaa76198a34ce9b))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/httpserver/v0.1.0...httpserver/v0.2.0) (2026-12-13)
 
 

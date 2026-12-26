@@ -58,6 +58,9 @@ err = db.ReadTx(ctx, "notes.list", func(tx *sqlitedb.Tx) error { /* ... */ })
 err = db.Snapshot(ctx, "backups/app-2026-12-13.db")
 ```
 
+For timestamped backups with retention, verification and restore, use
+[sqlbackup](../sqlbackup), which takes a `*sqlitedb.DB`.
+
 Storage health and maintenance for readiness checks and metrics:
 
 ```go
@@ -122,7 +125,8 @@ err = sqlitedb.VerifyTable(ctx, db.Read(), "jobs", cols) // for apps that copied
   `AfterCommit`, timestamps and observers.
 - [Table checks](docs/schema.md): `VerifyTable` and `EnsureTable` for modules
   that own tables.
-- [Backups](docs/backups.md): `Snapshot` and restoring from it.
+- [Backups](docs/backups.md): `Snapshot`, keeping several backups with
+  [sqlbackup](../sqlbackup), and restoring.
 - [Testing stores](docs/testing.md): `sqlitetest`, the slow-transaction
   guard, template databases and fault injection.
 

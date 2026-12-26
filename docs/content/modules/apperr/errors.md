@@ -68,14 +68,22 @@ message. The message reaches clients, so never put the cause in it
 (`Wrap(CodeInternal, err, "query failed: %v", err)` leaks it); `CodeOf`
 follows `Unwrap` methods only, not a custom `As` method.
 
-Set `RetryAfter` when the caller should wait before retrying:
+Set `RetryAfter` when the caller should wait before retrying, with
+`WithRetryAfter`:
 
 ```go
-return &apperr.Error{
-    Code:       apperr.CodeRateLimited,
-    Message:    "too many sign-in attempts",
-    RetryAfter: 30 * time.Second,
-}
+return apperr.New(apperr.CodeRateLimited, "too many sign-in attempts").
+    WithRetryAfter(30 * time.Second)
+```
+
+`WithRetryAfter` returns a copy and never changes the error it is called
+on, so you can declare an error once and set the delay per request:
+
+```go
+var errSignInThrottled = apperr.New(apperr.CodeRateLimited, "too many sign-in attempts")
+
+// in the handler
+return errSignInThrottled.WithRetryAfter(wait)
 ```
 
 ## Classify with CodeOf

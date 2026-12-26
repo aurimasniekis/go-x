@@ -85,6 +85,30 @@ false
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/apperr#example-ErrNotFound)
 
+## Error.WithRetryAfter
+
+WithRetryAfter returns a copy that asks the client to wait, sent as the Retry-After header. The original is unchanged, so it can be shared.
+
+```go
+throttled := apperr.New(apperr.CodeRateLimited, "too many sign-in attempts")
+
+rec := httptest.NewRecorder()
+r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/sessions", nil)
+_ = apperr.WriteProblem(rec, r, throttled.WithRetryAfter(30*time.Second))
+
+fmt.Println(rec.Code, rec.Header().Get("Retry-After"))
+fmt.Println(throttled.RetryAfter)
+```
+
+Output:
+
+```text
+429 30
+0s
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/apperr#example-Error.WithRetryAfter)
+
 ## HTTPStatus
 
 HTTPStatus maps codes to statuses; CodeForStatus goes the other way, for example for a response from another service.

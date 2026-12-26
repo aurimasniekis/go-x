@@ -167,6 +167,45 @@ deleted: 3 ok: true pruned through: 3 events left: 3
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.Prune)
 
+## Store.PrunePreview
+
+PrunePreview reports what Prune would delete and changes nothing, for a confirmation before pruning. The byte count is an estimate.
+
+```go
+s, _, cleanup := exampleStore()
+defer cleanup()
+ctx := context.Background()
+start := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+for i := range 5 {
+    e := audit.Event{Action: "job.run", Time: start.AddDate(0, 0, i)}
+    if err := s.Write(ctx, e); err != nil {
+        fmt.Println(err)
+        return
+    }
+}
+
+cutoff := start.AddDate(0, 0, 3)
+events, size, err := s.PrunePreview(ctx, cutoff)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+deleted, err := s.Prune(ctx, cutoff)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println("would delete:", events, "has data:", size > 0, "deleted:", deleted)
+```
+
+Output:
+
+```text
+would delete: 3 has data: true deleted: 3
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.PrunePreview)
+
 ## Store.Query
 
 Query lists events by action, actor or target, with their sequence numbers.

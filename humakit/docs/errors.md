@@ -83,7 +83,10 @@ entries (`field` is the huma location such as `body.name`), and 5xx messages
 are replaced by a generic one.
 
 `Install` sets huma's package-level `NewError`: huma has no per-API hook,
-so it affects every huma API in the process. Call it once at start-up, before
-creating the API, and never while serving. To use a problem type base URI or
+so it affects every huma API in the process. Call it at start-up, before
+creating the API and serving: the first call writes a variable that huma reads
+without synchronization. Later calls, also concurrent ones, only replace the
+configuration, and the last one wins. `Install` does not reassert itself if
+the application replaces `huma.NewError` afterwards. To use a problem type base URI or
 a custom status mapping, pass `humakit.WithProblemWriter(&apperr.ProblemWriter{...})`
 (only its type, status and retry settings apply).

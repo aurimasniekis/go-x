@@ -3,6 +3,7 @@ module github.com/aurimasniekis/go-x/mcpserver
 go 1.27.5
 
 require (
+	github.com/aurimasniekis/go-x/httpserver v0.2.0
 	github.com/google/go-cmp v0.7.0
 	github.com/google/jsonschema-go v0.4.4
 	github.com/modelcontextprotocol/go-sdk v1.9.1

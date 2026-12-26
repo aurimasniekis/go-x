@@ -94,10 +94,14 @@ What you get:
   refused, cross-origin browser requests refused (bearer-only endpoints can
   [turn that off](docs/serving.md)), a request body limit, and the SDK's
   DNS-rebinding check off so it works behind a reverse proxy.
+- **Clean shutdown** under a go-x `httpserver.Group`: open
+  `subscriptions/listen` requests end when it drains, running tool calls
+  finish.
 - **stdio**: `srv.ServeStdio(ctx)` with a `Remote` dispatcher that calls
   the running API.
 - **Governance**: open tool classes (`ClassSensitiveRead`, `ClassExcluded`,
-  custom ones), a per-principal `WithToolFilter` for list and call, an
+  custom ones), a per-principal `WithToolFilter` and
+  `WithPermissionFilter` for list and call, an
   `Approver` hook for tools marked `ApprovalRequired`, and a
   `MinProtocolVersion` floor on the endpoint.
 - **A tool reference**: `srv.Markdown()`, to commit and test against.

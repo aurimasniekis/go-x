@@ -56,16 +56,11 @@ func (a *API) newRecoveryCodes(userID string) (codes []string, digests [][]byte,
 	return codes, digests, nil
 }
 
-type changePasswordRequest struct {
-	CurrentPassword string `json:"current_password"`
-	NewPassword     string `json:"new_password"`
-}
-
 // changePassword needs a recent sign-in (and second factor, when on) and,
 // when the account has a password, the current one. It ends every other
 // session and rotates this one.
 func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identity) error {
-	var in changePasswordRequest
+	var in ChangePasswordRequest
 	if err := decode(w, r, &in); err != nil {
 		return err
 	}
@@ -161,14 +156,10 @@ type Confirmation struct {
 	Me *Me `json:"me,omitempty"`
 }
 
-type codeRequest struct {
-	Code string `json:"code"`
-}
-
 // confirmTOTP turns two-factor on after the first valid code and shows the
 // recovery codes once.
 func (a *API) confirmTOTP(w http.ResponseWriter, r *http.Request, id *identity) error {
-	var in codeRequest
+	var in CodeRequest
 	if err := decode(w, r, &in); err != nil {
 		return err
 	}
@@ -296,18 +287,10 @@ func tokenInfo(rec token.Record[TokenScope]) TokenInfo {
 	return ti
 }
 
-type issueTokenRequest struct {
-	Name string `json:"name"`
-	// Permissions requested; empty asks for everything the user holds.
-	Permissions []rbac.Permission `json:"permissions"`
-	// ExpiresIn is the lifetime in seconds; zero is the default.
-	ExpiresIn int64 `json:"expires_in"`
-}
-
 // issueToken makes an API token whose scope is capped by what the owner
 // holds (rbac.Cap). It needs a recent sign-in, and second factor when on.
 func (a *API) issueToken(w http.ResponseWriter, r *http.Request, id *identity) error {
-	var in issueTokenRequest
+	var in IssueTokenRequest
 	if err := decode(w, r, &in); err != nil {
 		return err
 	}

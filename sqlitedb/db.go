@@ -167,6 +167,11 @@ func (db *DB) open(ctx context.Context, drv driver.Driver) error {
 // Prefer [DB.Tx], which always starts with BEGIN IMMEDIATE and retries on
 // SQLITE_BUSY. Use Write directly for statements outside a transaction, such
 // as schema migrations or "PRAGMA incremental_vacuum". Do not close it.
+//
+// Start a transaction with BeginTx, not by running BEGIN as a statement:
+// modernc.org/sqlite can return ctx's error for a statement that took effect,
+// which would leave the only connection inside a transaction. The same
+// applies to [DB.Read].
 func (db *DB) Write() *sql.DB { return db.write }
 
 // Read returns the read-only reader pool. Statements that write fail with

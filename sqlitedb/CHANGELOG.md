@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/aurimasniekis/go-x/compare/sqlitedb/v0.3.0...sqlitedb/v0.3.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **sqlitedb:** roll back when the context ends during BEGIN ([#527](https://github.com/aurimasniekis/go-x/issues/527)) ([d435d50](https://github.com/aurimasniekis/go-x/commit/d435d506ba12ac81a4f64f1fa1cc9bb702dbb8f3))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/sqlitedb/v0.2.0...sqlitedb/v0.3.0) (2026-12-15)
 
 

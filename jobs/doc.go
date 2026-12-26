@@ -1,6 +1,7 @@
 // Package jobs is a durable background job queue on top of database/sql, with
 // leases, deduplication, retries with backoff and panic recovery, plus
-// Periodic, a panic-safe loop for recurring work.
+// Periodic, a panic-safe loop for recurring work, and Scheduler, a set of
+// periodic tasks that can be listed and started.
 //
 // # Storing jobs
 //
@@ -44,7 +45,16 @@
 // way is queued again without using up an attempt. Run returns only after
 // every handler has returned: a handler that ignores its context blocks it.
 //
+// # Periodic work
+//
+// Periodic calls one function every interval. NewScheduler takes several named
+// Tasks instead: Scheduler.Run runs them, Scheduler.Status lists them and
+// Scheduler.Start runs one now, never twice at once. Both keep their schedule
+// in memory only.
+//
 // # Concurrency
+//
+// A Scheduler is safe for concurrent use, and its zero value has no tasks.
 //
 // A Runner is safe for concurrent use. Register must be called before Run;
 // Enqueue, Wake, Get, Purge and ReleaseOrphanedLeases may be called at any

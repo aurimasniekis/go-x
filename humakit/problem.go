@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -112,23 +114,34 @@ func WithProblemWriter(pw *apperr.ProblemWriter) InstallOption {
 // Errors, and the message of a 5xx status is replaced by a generic one.
 //
 // Install sets huma's package-level NewError, because huma offers no per-API
-// hook for it. That changes every huma API in the process and is not safe to
-// call while requests are being served: call it once at start-up, before
-// creating the API or serving, and never concurrently with itself. The last
-// call wins.
+// hook for it, so it changes every huma API in the process. The first call
+// sets that variable, which huma reads without synchronization: make it at
+// start-up, before serving. Later calls only replace the configuration.
+// Install is safe to call concurrently, and the last call wins. It does not
+// reassert itself: when the application replaces huma.NewError after the
+// first Install, calling Install again does not undo that.
 func Install(opts ...InstallOption) {
 	var cfg installConfig
 	for _, o := range opts {
 		o(&cfg)
 	}
-	pw := cfg.pw
-	if pw == nil {
-		pw = &apperr.ProblemWriter{}
+	if cfg.pw == nil {
+		cfg.pw = &apperr.ProblemWriter{}
 	}
-	huma.NewError = func(status int, msg string, errs ...error) huma.StatusError {
-		return problemWith(pw, humaError(status, msg, errs))
-	}
+	installed.Store(&cfg)
+	installOnce.Do(func() {
+		huma.NewError = func(status int, msg string, errs ...error) huma.StatusError {
+			return problemWith(installed.Load().pw, humaError(status, msg, errs))
+		}
+	})
 }
+
+// huma.NewError is a process-wide variable, so what Install keeps for it is
+// process-wide too.
+var (
+	installOnce sync.Once                     //nolint:gochecknoglobals // guards the one write of huma.NewError
+	installed   atomic.Pointer[installConfig] //nolint:gochecknoglobals // configuration read by huma.NewError
+)
 
 // humaError converts a huma error into an apperr error.
 func humaError(status int, msg string, errs []error) error {

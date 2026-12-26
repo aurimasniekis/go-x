@@ -96,6 +96,11 @@ func displayName(u User) string {
 // valid session continues without a principal: guard routes with
 // [API.RequireAuth]. A limited session carries a principal without
 // permissions. A user that no longer exists has no principal.
+//
+// It also sets the request's audit metadata (audit.WithMeta: client address,
+// user agent, Via "http") and, for a fully signed-in session, the actor
+// (audit.WithActor: user ID and username, Via "session", Run the session ID),
+// so events the service records under the request's context are attributed.
 // [API.Handler] already includes it; do not stack it twice.
 func (a *API) Browser() func(http.Handler) http.Handler {
 	mw := a.cfg.Sessions.Middleware(session.MiddlewareConfig{
@@ -114,13 +119,13 @@ func (a *API) Browser() func(http.Handler) http.Handler {
 		},
 	})
 	return func(next http.Handler) http.Handler {
-		return mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			if s, ok := session.FromContext(r.Context()); ok {
 				u, err := a.cfg.Users.UserByID(r.Context(), s.UserID)
 				switch {
 				case err == nil:
-					r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, a.sessionIdentity(u, s)))
+					r = withIdentity(r, a.sessionIdentity(u, s))
 				case !errors.Is(err, ErrNotFound):
 					a.fail(w, r, a.internal("load user", err))
 					return
@@ -128,6 +133,7 @@ func (a *API) Browser() func(http.Handler) http.Handler {
 			}
 			next.ServeHTTP(w, r)
 		}))
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, a.withMeta(r)) })
 	}
 }
 
@@ -137,28 +143,36 @@ func (a *API) Browser() func(http.Handler) http.Handler {
 // token, loads the owner and puts a [Principal] with the token's scope capped
 // by the owner's current permissions on the context. A request without the
 // header continues without a principal; a bad token gets 401 with
-// WWW-Authenticate. Do not mount it on routes that also take [API.Browser].
+// WWW-Authenticate. It sets the same audit metadata as [API.Browser], and the
+// actor with Via "token" and Run the token's record ID, never the token
+// itself. Do not mount it on routes that also take [API.Browser]; use
+// [API.Authenticate] there.
 func (a *API) Bearer() func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
-			raw, present := bearerToken(r)
-			if !present {
-				next.ServeHTTP(w, r)
-				return
+	return func(next http.Handler) http.Handler { return a.bearer(next, false) }
+}
+
+// bearer is the token path. With required, a request without a token is
+// refused like one with a bad token.
+func (a *API) bearer(next http.Handler, required bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		r = a.withMeta(r)
+		raw, present := bearerToken(r)
+		if !present && !required {
+			next.ServeHTTP(w, r)
+			return
+		}
+		id, err := a.tokenIdentity(r, raw)
+		if err != nil {
+			if errors.Is(err, token.ErrInvalid) || apperr.CodeOf(err) == apperr.CodeUnauthenticated {
+				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+				err = apperr.New(apperr.CodeUnauthenticated, "invalid or expired token")
 			}
-			id, err := a.tokenIdentity(r, raw)
-			if err != nil {
-				if errors.Is(err, token.ErrInvalid) || apperr.CodeOf(err) == apperr.CodeUnauthenticated {
-					w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-					err = apperr.New(apperr.CodeUnauthenticated, "invalid or expired token")
-				}
-				a.fail(w, r, err)
-				return
-			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
-		})
-	}
+			a.fail(w, r, err)
+			return
+		}
+		next.ServeHTTP(w, withIdentity(r, id))
+	})
 }
 
 func bearerToken(r *http.Request) (string, bool) {
@@ -171,7 +185,7 @@ func bearerToken(r *http.Request) (string, bool) {
 }
 
 func (a *API) tokenIdentity(r *http.Request, raw string) (*identity, error) {
-	if a.cfg.Tokens == nil {
+	if a.cfg.Tokens == nil || raw == "" {
 		return nil, token.ErrInvalid
 	}
 	rec, err := a.cfg.Tokens.Authenticate(r.Context(), raw, a.ip(r))

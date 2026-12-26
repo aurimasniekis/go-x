@@ -8,6 +8,15 @@
 // [JetStream] (a jetstream.JetStream, or the fake of package
 // natsoutboxtest). Hand the publisher to outbox.NewRelay.
 //
+// # Following settings
+//
+// A [Switch] is a publisher whose connection follows settings that change
+// while the application runs: [Switch.Apply] connects with new ones and swaps
+// without losing a publish, [Switch.Disable] turns it off and [Switch.Status]
+// reports the [State] and the last error, without secrets. Do not run the
+// relay while the switch is disabled: the relay gives up on a message after
+// its attempt or age limit.
+//
 // # What a publish does
 //
 // The subject comes from a [SubjectFunc] ([WithSubject]; by default the
@@ -33,7 +42,8 @@
 // # Zero values and concurrency
 //
 // The zero Publisher is not usable; make one with [Connect], [NewFromConn]
-// or [New]. A Publisher is safe for concurrent use. A [SubjectFunc] and an
+// or [New], and a [Switch] with [NewSwitch]. Both are safe for concurrent
+// use. A [SubjectFunc] and an
 // ack hook must be safe for concurrent use if the publisher is used
 // concurrently.
 package natsoutbox

@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -372,6 +373,40 @@ func ExampleWithToolFilter() {
 	// viewer: [get_todo]
 	// admin: [drop_todos get_todo get_token]
 	// stranger: []
+}
+
+// WithPermissionFilter offers each caller the tools whose Permission the
+// caller holds. A tool without one is asked about as "", which this check
+// grants to nobody.
+func ExampleWithPermissionFilter() {
+	tools := []mcpserver.Tool{
+		{Name: "list_todos", Class: mcpserver.ClassRead, Method: http.MethodGet, Path: "/todos", Permission: "todos:read"},
+		{Name: "drop_todos", Class: mcpserver.ClassDestructive, Method: http.MethodDelete, Path: "/todos", Permission: "todos:delete"},
+		{Name: "ping", Class: mcpserver.ClassRead, Method: http.MethodGet, Path: "/ping"},
+	}
+	granted := map[string][]string{
+		"viewer": {"todos:read"},
+		"admin":  {"todos:read", "todos:delete"},
+	}
+	srv, err := mcpserver.New(nil, tools, mcpserver.InProcess(newTodoAPI()),
+		mcpserver.WithPermissionFilter(func(ctx context.Context, permission string) bool {
+			role, _ := ctx.Value(roleKey{}).(string)
+			return slices.Contains(granted[role], permission)
+		}))
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, role := range []string{"viewer", "admin"} {
+		ctx := context.WithValue(context.Background(), roleKey{}, role)
+		var names []string
+		for _, t := range srv.ToolsFor(ctx) { //nolint:gocritic // rangeValCopy: an example, clarity first
+			names = append(names, t.Name)
+		}
+		fmt.Printf("%s: %v\n", role, names)
+	}
+	// Output:
+	// viewer: [list_todos]
+	// admin: [drop_todos list_todos]
 }
 
 // WithApprover decides, per call, whether a tool marked ApprovalRequired

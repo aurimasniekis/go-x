@@ -206,6 +206,28 @@ The scope in the returned record is what was granted at issue time. If
 your permissions can shrink after that (a user loses a role), intersect
 the token's scope with the owner's current permissions when you use it.
 
+### Rechecking a token
+
+A request that outlives the moment it was authenticated, such as an event
+stream, can recheck its token by ID without the raw value:
+
+```go
+if _, err := m.ValidateID(ctx, rec.ID); err != nil {
+    return err // close the stream
+}
+```
+
+`ValidateID` refuses a revoked or expired token, one with a revoked ancestor
+and one whose owner the owner check refuses, with the same `ErrInvalid` (and
+audit event) as `Authenticate`; a store failure is returned wrapped. It
+records no use, extends nothing and writes nothing. `Get` with
+`Record.Active` is not enough for this: it skips the ancestor and owner
+checks.
+
+It does not check source CIDRs (use `rec.AllowsAddr`), and it accepts purpose
+tokens, which have no secret. An ID is not a credential, so pass only IDs
+taken from a record your server trusts.
+
 ### Last use
 
 On success the manager writes `LastUsedAt` and `LastUsedIP` when more
@@ -238,6 +260,23 @@ never revoked counts as ended. The store decides this in the write itself, so
 it needs the optional `token.RevokeReporter`; without it the method revokes
 nothing and returns `ErrRevokeReportUnsupported`. `RevokeReportTx` needs
 `token.TxStore` and `token.TxRevokeReporter`.
+
+### Revoke everything an owner holds
+
+After a password reset or when an account is closed:
+
+```go
+n, err := m.RevokeOwner(ctx, user.ID) // child tokens included
+```
+
+`n` counts the tokens this call revoked, so a second call returns 0. Tokens of
+other owners stay. An empty owner returns `ErrInvalidOwner` and revokes nothing.
+
+It lists the owner's tokens and revokes them one by one, with any store. It is
+therefore not atomic: after an error some tokens stay active (call again), and a
+token issued at the same moment may survive. `RevokeOwnerTx` does the same in
+your transaction, so it commits or rolls back with, say, the password change; it
+needs `token.TxStore`. See [storage](storage.md#transactions).
 
 ### Rename and change the expiry
 

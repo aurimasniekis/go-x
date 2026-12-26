@@ -22,7 +22,10 @@
 // Run always sets each server's BaseContext: request contexts keep the
 // values of Run's context but are not canceled the moment it ends, so
 // in-flight requests can finish while the group drains. [Draining] gives
-// long-lived handlers a channel that closes when shutdown starts.
+// long-lived handlers a channel that closes when shutdown starts, and
+// [StreamContext] a request context that is canceled then. Shutdown also
+// closes connections that have not sent a request (see [Group.Run] for what
+// the server can and cannot tell).
 //
 // # TLS from files
 //

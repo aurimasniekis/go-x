@@ -73,4 +73,4 @@ Safety copies are never pruned; delete them once the restored app works.
 
 A bundle from a newer release restores fine but holds a newer schema.
 `Restored.Manifest.SchemaVersion` says which one, and
-[sqlmigrate](../sqlmigrate) refuses to run an older binary against it.
+[sqlmigrate](../../sqlmigrate) refuses to run an older binary against it.

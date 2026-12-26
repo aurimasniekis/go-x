@@ -30,6 +30,7 @@ each, and what remains the application's job.
 | Long-lived credentials | Max 366 days, default 30; "never expires" off by default | Remind owners before expiry |
 | Child token escalating | Children cannot change owner, outlive or widen the parent's CIDRs; revoked with it; children keep the parent's scope unless `WithScopeCheck` (narrowing rule) or `WithAnyChildScope` (explicit opt-out) is set | Write the narrowing rule for your scope model |
 | Disabled user's tokens | `WithOwnerCheck` refuses them at every use | Implement the check |
+| Long-lived connection outliving its token | `ValidateID` repeats the revocation, expiry, ancestor and owner checks by ID | Recheck at an interval; pass only IDs from trusted records |
 | Secrets in errors and events | Errors and audit events never contain tokens, digests or keys | Treat `Event.Err` (your callbacks' errors) with care |
 
 ## Timing
