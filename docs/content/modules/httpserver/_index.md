@@ -45,12 +45,17 @@ if err := g.Run(ctx); err != nil { // binds, serves, drains, shuts down
 - **Group lifecycle**: `Listen` binds every address up front (a taken port
   fails before anything serves; `Addr` reports ports chosen for `:0`).
   `Run` serves until its context ends or any server stops, then shuts all
-  servers down at once within `ShutdownTimeout`, cancels the requests still
-  running and closes their connections.
+  servers down at once within `ShutdownTimeout`, then cancels the requests
+  still running and closes their connections.
+- **Silent connections**: when shutdown starts, connections that have not
+  sent a whole request header (a browser's spare connection) are closed
+  instead of holding it up. `net/http` would not serve them after that point
+  anyway. Your `ConnState` hook still runs.
 - **Request contexts**: `Run` sets every server's `BaseContext`. Requests
   keep the values of `Run`'s context but are not canceled when it ends, so
   in-flight requests finish during the drain. `Draining(r.Context())`
-  closes when shutdown starts, for streams and long polls.
+  closes when shutdown starts, for streams and long polls, and
+  `StreamContext(r.Context())` is a context canceled then.
 - **Errors**: failures are `*ServerError` values (server name, `listen`,
   `serve` or `shutdown`, cause) joined with `errors.Join`; a shutdown
   that ran out of time wraps `context.DeadlineExceeded`. `ErrNoServers`
