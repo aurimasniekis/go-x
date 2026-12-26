@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.1.1...auth/sqlusers/v0.2.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth/sqlusers:** (*sqlusers.Service).ResetTwoFactor is now variadic (opts ...ResetOption). Calls compile and behave as before. Code that uses the method as a value or in an interface with the old signature func(context.Context, string) (Account, error) must add ...sqlusers.ResetOption or wrap the call in a function.
+
+### Features
+
+* **auth/sqlusers:** end all access with a password or two-factor reset ([#549](https://github.com/aurimasniekis/go-x/issues/549)) ([37c6357](https://github.com/aurimasniekis/go-x/commit/37c6357a60d270b92a35c06d988fba997101b7bc))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.1.0...auth/sqlusers/v0.1.1) (2026-12-26)
 
 
