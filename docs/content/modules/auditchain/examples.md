@@ -243,6 +243,44 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.Query)
 
+## Store.Size
+
+Size measures the whole log like PrunePreview measures the part Prune would delete, to show the two side by side. Here all but the newest event is old enough to go.
+
+```go
+s, _, cleanup := exampleStore()
+defer cleanup()
+ctx := context.Background()
+start := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+for i := range 5 {
+    e := audit.Event{Action: "job.run", Time: start.AddDate(0, 0, i)}
+    if err := s.Write(ctx, e); err != nil {
+        fmt.Println(err)
+        return
+    }
+}
+
+total, totalBytes, err := s.Size(ctx)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+old, oldBytes, err := s.PrunePreview(ctx, start.AddDate(0, 0, 30))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println("events:", total, "would delete:", old, "of the data:", oldBytes < totalBytes)
+```
+
+Output:
+
+```text
+events: 5 would delete: 4 of the data: true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.Size)
+
 ## Store.Verify
 
 Verify reports the first event that was edited, deleted or reordered. Here someone with write access to the database changes who did something.

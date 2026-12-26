@@ -87,6 +87,14 @@ func TestBusyRetryStartsAfresh(t *testing.T) {
 			}
 			return events
 		}, n - 1},
+		{"size", "auditchain.size", func(t *testing.T, s *auditchain.Store) int64 {
+			t.Helper()
+			events, _, err := s.Size(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return events
+		}, n},
 		{"prune", "auditchain.prune", func(t *testing.T, s *auditchain.Store) int64 {
 			t.Helper()
 			deleted, err := s.Prune(t.Context(), epoch.Add(24*time.Hour))
