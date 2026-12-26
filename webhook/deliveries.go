@@ -185,13 +185,26 @@ const (
 	purgeDeliveriesSQL = "DELETE FROM {d} WHERE id IN (SELECT value FROM json_each(?))"
 	purgeEventsSQL     = `DELETE FROM {v} WHERE id IN (SELECT value FROM json_each(?))
 AND NOT EXISTS (SELECT 1 FROM {d} AS d WHERE d.event_id = {v}.id)`
+	// previewSQL counts what Purge removes and adds up the bytes of the text
+	// and blob columns of those rows. One statement sees one state of the
+	// database. An event goes when none of its deliveries stays.
+	previewSQL = `WITH p AS (SELECT id, event_id FROM {d} WHERE finished_at > 0 AND finished_at < ?)
+SELECT (SELECT count(*) FROM p),
+(SELECT ifnull(sum(octet_length(id) + octet_length(event_id) + octet_length(endpoint_id) + octet_length(state)
+  + octet_length(lease_token) + octet_length(last_error)), 0) FROM {d} WHERE id IN (SELECT id FROM p))
++ (SELECT ifnull(sum(octet_length(id) + octet_length(delivery_id) + octet_length(error)), 0)
+  FROM {a} WHERE delivery_id IN (SELECT id FROM p))
++ (SELECT ifnull(sum(octet_length(v.id) + octet_length(v.type) + octet_length(v.body)), 0) FROM {v} AS v
+  WHERE v.id IN (SELECT event_id FROM p)
+  AND NOT EXISTS (SELECT 1 FROM {d} AS d WHERE d.event_id = v.id AND NOT (d.finished_at > 0 AND d.finished_at < ?)))`
 )
 
 // Purge deletes deliveries that finished, successfully or not, before the
 // given time, with their attempts and the events that have no delivery left
 // then. It returns how many deliveries it deleted. It works in batches of its
 // own transactions, so it keeps what was deleted when it fails part way.
-// [Hooks.Run] calls it with [WithRetention].
+// [Hooks.Run] calls it with [WithRetention]. [Hooks.PurgePreview] shows what
+// it would remove.
 func (h *Hooks) Purge(ctx context.Context, before time.Time) (int64, error) {
 	var total int64
 	for {
@@ -223,6 +236,24 @@ func (h *Hooks) Purge(ctx context.Context, before time.Time) (int64, error) {
 			return total, nil
 		}
 	}
+}
+
+// PurgePreview reports what [Hooks.Purge] with the same before would remove,
+// without removing it: the number of deliveries, which Purge returns, and an
+// estimate of the bytes of the deliveries, their attempts and the events that
+// go with them. The bytes count the text and blob columns only, not integers,
+// indexes or free space. It reads and takes no write lock.
+//
+// The two agree for the same before unless a delivery is retried, or an
+// endpoint deleted, between them; with a before in the past, nothing that
+// finishes meanwhile is added.
+func (h *Hooks) PurgePreview(ctx context.Context, before time.Time) (deliveries, bytes int64, err error) {
+	ms := sqlitedb.Millis(before)
+	err = h.db.Read().QueryRowContext(ctx, h.sql(previewSQL), ms, ms).Scan(&deliveries, &bytes)
+	if err != nil {
+		return 0, 0, fmt.Errorf("webhook: preview purge: %w", err)
+	}
+	return deliveries, bytes, nil
 }
 
 // jsonList encodes IDs for json_each.

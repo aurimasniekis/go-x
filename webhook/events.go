@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -28,6 +29,17 @@ type Event struct {
 	// adds nothing to it, so put the event ID into it yourself, the same as
 	// ID: receivers can rely only on what is signed.
 	Body []byte
+	// EndpointID, when set, sends the event to that endpoint only, whatever
+	// its patterns: for a "send a test event" button, for example. The
+	// request is the same as for any event, so Type is still required and is
+	// all a receiver can tell it by.
+	//
+	// It does not widen what [Event.ID] means: an ID is stored once, whether
+	// its event went to one endpoint or to all that matched, and cannot be
+	// enqueued again for another endpoint. Leave ID empty to send a test more
+	// than once. [Hooks.Retry] sends the delivery again, to the same
+	// endpoint.
+	EndpointID string
 }
 
 // MaxBodySize is the largest request body [Hooks.Enqueue] accepts, in bytes:
@@ -84,18 +96,20 @@ func encodeBody(e *Event, now time.Time) ([]byte, error) {
 }
 
 // Enqueue records e, through the caller's transaction q, for every enabled
-// endpoint with a matching pattern, and returns the event ID. The deliveries
+// endpoint with a matching pattern, and returns the event ID. With
+// e.EndpointID it is for that endpoint only, matching or not. The deliveries
 // exist only if q commits; [Hooks.Run] is woken then, which is why q is a
 // [TxQuerier]. It does no network I/O.
 //
 // The body, {"id","type","created_at","data"} or e.Body as it is, is encoded
 // once and stored once. When no endpoint matches nothing is stored, and a
-// repeated ID is then not noticed. Every call reads the patterns of all enabled
-// endpoints.
+// repeated ID is then not noticed. Without e.EndpointID, every call reads the
+// patterns of all enabled endpoints.
 //
 // It returns an error wrapping [ErrInvalidEvent] for an unusable ID, type,
-// data or body and for a body over [MaxBodySize], [ErrDuplicate] when an event
-// with e.ID is stored, and the database error otherwise.
+// data or body and for a body over [MaxBodySize], [ErrNotFound] for an unknown
+// e.EndpointID, [ErrEndpointDisabled] for a disabled one (a disabled endpoint
+// gets no test events either), [ErrDuplicate] when an event with e.ID is stored, and the database error otherwise.
 func (h *Hooks) Enqueue(ctx context.Context, q TxQuerier, e Event) (string, error) {
 	if q == nil {
 		return "", fmt.Errorf("%w: nil querier", ErrInvalidOption)
@@ -114,9 +128,9 @@ func (h *Hooks) Enqueue(ctx context.Context, q TxQuerier, e Event) (string, erro
 	if err != nil {
 		return "", err
 	}
-	endpoints, err := h.matching(ctx, q, e.Type)
+	endpoints, err := h.targets(ctx, q, &e)
 	if err != nil {
-		return "", fmt.Errorf("webhook: enqueue: %w", err)
+		return "", err
 	}
 	if len(endpoints) == 0 {
 		return e.ID, nil
@@ -138,6 +152,28 @@ VALUES (?, ?, ?, 'pending', 0, ?, ?)`), h.newID(deliveryPrefix), e.ID, ep, ms, m
 	}
 	q.AfterCommit(h.kick)
 	return e.ID, nil
+}
+
+// targets returns the endpoints that e is for.
+func (h *Hooks) targets(ctx context.Context, q Querier, e *Event) ([]string, error) {
+	if e.EndpointID == "" {
+		out, err := h.matching(ctx, q, e.Type)
+		if err != nil {
+			return nil, fmt.Errorf("webhook: enqueue: %w", err)
+		}
+		return out, nil
+	}
+	var disabled int64
+	err := q.QueryRowContext(ctx, h.sql("SELECT disabled_at FROM {e} WHERE id = ?"), e.EndpointID).Scan(&disabled)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, notFound("endpoint")
+	case err != nil:
+		return nil, fmt.Errorf("webhook: enqueue: %w", err)
+	case disabled != 0:
+		return nil, fail(apperr.CodeConflict, ErrEndpointDisabled, "the endpoint is disabled")
+	}
+	return []string{e.EndpointID}, nil
 }
 
 // matching returns the enabled endpoints that want events of type t.

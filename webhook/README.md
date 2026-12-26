@@ -2,7 +2,9 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/webhook.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/webhook)
 
-Signed outgoing webhooks on SQLite: endpoints, one delivery per receiver, HMAC signatures with secret rotation, retries and SSRF-safe sending.
+Signed outgoing webhooks on SQLite: endpoints, one delivery per receiver, HMAC signatures with secret rotation, retries and SSRF-safe sending. An event can be sent to one endpoint for a test,
+endpoints can have their own timeout and number of attempts, a hook records
+your own change with every attempt, and a purge can be previewed.
 
 Every receiver has its own delivery with its own retry schedule, and receivers
 known to be slow or dead share at most half of the concurrent sends, so they do
@@ -42,6 +44,30 @@ err = db.Tx(ctx, "create user", func(tx *sqlitedb.Tx) error {
     return err
 })
 ```
+
+## One endpoint, limits, hook and preview
+
+```go
+// A test event for one endpoint, whatever it subscribes to.
+_, err = hooks.Enqueue(ctx, tx, webhook.Event{Type: "webhook.test", EndpointID: endpoint.ID})
+
+// Limits of its own; without them WithTimeout and WithMaxAttempts apply.
+timeout, attempts := 30*time.Second, 5
+endpoint, err = hooks.UpdateEndpoint(ctx, db.Write(), endpoint.ID,
+    webhook.EndpointUpdate{Timeout: &timeout, MaxAttempts: &attempts}, endpoint.Version)
+
+// Your change feed, written in the transaction that records an attempt.
+hooks, err = webhook.New(db, sealer, netpolicy.Policy{}, webhook.WithAttemptHook(
+    func(ctx context.Context, q webhook.TxQuerier, d webhook.Delivery, a webhook.Attempt) error {
+        return feed.Add(ctx, q, "webhook_delivery", d.ID)
+    }))
+
+// What Purge would remove, then remove it.
+deliveries, bytes, err := hooks.PurgePreview(ctx, before)
+removed, err := hooks.Purge(ctx, before)
+```
+
+`feed` stands for your own code.
 
 `sqlitedb` needs a SQLite driver, for example
 `import _ "modernc.org/sqlite"`.

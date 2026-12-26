@@ -85,7 +85,9 @@ func New(db *sqlitedb.DB, s Sealer, p netpolicy.Policy, opts ...Option) (*Hooks,
 		policy: p,
 		cfg:    cfg,
 		names:  strings.NewReplacer("{e}", t.Endpoints, "{v}", t.Events, "{d}", t.Deliveries, "{a}", t.Attempts),
-		client: p.Client(cfg.timeout),
+		// Each send has its own deadline; the client's only has to allow the
+		// longest one.
+		client: p.Client(max(cfg.timeout, MaxEndpointTimeout)),
 		ids:    ulid.NewGenerator(ulid.WithClock(cfg.clk.Now)),
 		wake:   make(chan struct{}, 1),
 	}, nil
