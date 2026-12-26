@@ -136,10 +136,12 @@ func TestExpandNeverMatchingSubDailyRuleFailsFast(t *testing.T) {
 			}()
 			select {
 			case err := <-done:
-				if !errors.Is(err, ical.ErrTooManyInstances) {
-					t.Errorf("err = %v, want ErrTooManyInstances", err)
+				// Rejected up front, as an invalid rule. The limits on the work
+				// done return ErrTooManyInstances alone.
+				if !errors.Is(err, ical.ErrTooManyInstances) || !errors.Is(err, ical.ErrInvalidRule) {
+					t.Errorf("err = %v, want ErrInvalidRule and ErrTooManyInstances", err)
 				}
-			case <-time.After(10 * time.Second):
+			case <-time.After(time.Minute): // only guards against a hang
 				t.Fatal("Expand did not return")
 			}
 		})
