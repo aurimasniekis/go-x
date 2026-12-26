@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -228,7 +229,12 @@ func TestNoSecretInRowsLogsOrErrors(t *testing.T) {
 	}
 	f.enqueue(t, webhook.Event{Type: "a"})
 	f.drain(t, 1)
-	r.Close() // a transport error too
+	// A transport error too. It comes from a fake: what a closed server gives
+	// depends on whether the client still holds a connection to it. The client
+	// wraps it with the URL.
+	f.hooks.UseTransport(roundTripper(func(*http.Request) (*http.Response, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("transport-error-marker")}
+	}))
 	f.clock.Advance(time.Minute)
 	f.drain(t, 1)
 
@@ -255,7 +261,7 @@ func TestNoSecretInRowsLogsOrErrors(t *testing.T) {
 		}
 	}
 	all := stored.String() + f.logs.String() + fmt.Sprintf("%v %+v", next, next) + slog.AnyValue(next).Resolve().String()
-	for _, marker := range []string{old, next.Reveal(), "query-marker", "response-body-marker"} {
+	for _, marker := range []string{old, next.Reveal(), "query-marker", "response-body-marker", "transport-error-marker"} {
 		if strings.Contains(all, marker) {
 			t.Errorf("%q leaked", marker[:6])
 		}
@@ -264,6 +270,10 @@ func TestNoSecretInRowsLogsOrErrors(t *testing.T) {
 		t.Errorf("logs = %s", f.logs.String())
 	}
 }
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 type brokenSealer struct {
 	sealer

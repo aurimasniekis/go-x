@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"time"
 )
 
 // free is the room of a Run that sends nothing yet.
@@ -42,7 +41,7 @@ func (h *Hooks) Client() *http.Client { return h.client }
 // UseResolver makes the client made by New resolve names with r. Only the
 // dialer is replaced, by one with the same address check.
 func (h *Hooks) UseResolver(r *net.Resolver) {
-	d := &net.Dialer{Timeout: time.Second, Resolver: r, Control: h.policy.DialControl()}
+	d := &net.Dialer{Resolver: r, Control: h.policy.DialControl()}
 	h.client.Transport.(*http.Transport).DialContext = d.DialContext //nolint:errcheck // a panic fails the test
 }
 
