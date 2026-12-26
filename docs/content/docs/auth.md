@@ -1231,6 +1231,9 @@ func sessionAudit(rec *audit.Recorder) func(context.Context, session.Event) {
             ev.Action = ActionSessionCreate
         case session.EventRejected:
             ev.Action, ev.Outcome, ev.Reason = ActionSessionReject, audit.OutcomeDenied, string(e.Reason)
+            if e.Err != nil { // a refused rotation left its new session stored
+                ev.Details = map[string]any{"cleanup_failed": true}
+            }
         case session.EventRotated:
             ev.Action = ActionSessionRotate
             ev.Details = map[string]any{"previous_id": e.PreviousID}
@@ -1240,6 +1243,9 @@ func sessionAudit(rec *audit.Recorder) func(context.Context, session.Event) {
         case session.EventRevokedUser:
             ev.Action = ActionSessionRevokeUser
             ev.Details = map[string]any{"count": e.Count, "reason": e.Detail}
+            if e.Err != nil { // half done: count may be short, revoke again
+                ev.Outcome, ev.Reason = audit.OutcomeFailure, "store_error"
+            }
         case session.EventTouchFailed:
             ev.Action, ev.Outcome, ev.Reason = ActionSessionTouch, audit.OutcomeFailure, "store_error"
         case session.EventPurged:

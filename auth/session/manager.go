@@ -28,6 +28,16 @@ const (
 	secretLen = 32
 )
 
+const (
+	// reasonAbandoned marks the replacement session that a failed or
+	// refused [Manager.Rotate] revokes again. Its token was never
+	// returned to anyone.
+	reasonAbandoned = "rotate_abandoned"
+	// discardTimeout bounds that revocation, which runs even when the
+	// request is canceled.
+	discardTimeout = 5 * time.Second
+)
+
 // Manager creates, checks, rotates and revokes sessions kept in a
 // [Store]. Create it with [NewManager]; the zero value is not usable.
 // A Manager is safe for concurrent use if its store, hasher, ID function
@@ -168,7 +178,7 @@ func (m *Manager) create(ctx context.Context, in CreateInput, o ops) (string, Se
 	if in.MFA {
 		s.MFAAt = now
 	}
-	token, s, err := m.store(ctx, s, o)
+	token, s, _, err := m.store(ctx, s, o)
 	if err != nil {
 		return "", Session{}, err
 	}
@@ -189,31 +199,73 @@ func (m *Manager) checkScope(scope string) error {
 	return nil
 }
 
+// stored is what [Manager.store] asked the store to write. Its digest is
+// nil until then, and set also when the write failed: it may have taken
+// effect all the same.
+type stored struct {
+	digest, secret []byte
+}
+
 // store makes a token and CSRF secret for s and stores it.
-func (m *Manager) store(ctx context.Context, s Session, o ops) (string, Session, error) {
+func (m *Manager) store(ctx context.Context, s Session, o ops) (token string, _ Session, w stored, _ error) {
 	raw, err := m.random()
 	if err != nil {
-		return "", Session{}, err
+		return "", Session{}, w, err
 	}
 	secret, err := m.random()
 	if err != nil {
-		return "", Session{}, err
+		return "", Session{}, w, err
 	}
-	token := base64.RawURLEncoding.EncodeToString(raw)
+	token = base64.RawURLEncoding.EncodeToString(raw)
 	digest, err := m.hasher.Digest(token)
 	if err != nil {
-		return "", Session{}, fmt.Errorf("session: digest: %w", err)
+		return "", Session{}, w, fmt.Errorf("session: digest: %w", err)
 	}
+	w = stored{digest: digest, secret: secret}
 	// The generation is read before the write, as check does before a
 	// lookup: a revocation that lands during the write must make
 	// [Manager.Watch] signal, not be hidden by a later snapshot.
 	gen := m.revs.Generation()
 	if err := o.create(ctx, s.Clone(), digest, secret); err != nil {
-		return "", Session{}, fmt.Errorf("session: create: %w", err)
+		return "", Session{}, w, fmt.Errorf("session: create: %w", err)
 	}
 	s.csrf = secret
 	s.gen = gen
-	return token, s, nil
+	return token, s, w, nil
+}
+
+// discard revokes the replacement session of a rotation that did not go
+// through. It runs even when ctx is canceled, which may be why the
+// rotation failed. A session that is not stored or already revoked is
+// not an error.
+func (m *Manager) discard(ctx context.Context, digest []byte, at time.Time, o ops) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
+	defer cancel()
+	err := o.revoke(ctx, digest, reasonAbandoned, at)
+	if err == nil || errors.Is(err, ErrRevoked) || errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return fmt.Errorf("session: discard new session: %w", err)
+}
+
+// discardDuplicate is discard after Create reported [ErrDuplicate]. A
+// store that retries a write whose reply was lost reports that for this
+// call's own session. The session under the digest is revoked only when
+// it has the CSRF secret made for this write, so that nobody else's is.
+func (m *Manager) discardDuplicate(ctx context.Context, w stored, at time.Time, o ops) error {
+	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
+	defer cancel()
+	_, secret, err := o.byDigest(lookup, w.digest)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("session: discard new session: %w", err)
+	}
+	if !hmac.Equal(secret, w.secret) {
+		return nil
+	}
+	return m.discard(ctx, w.digest, at, o)
 }
 
 // Authenticate returns the session of token and records its use (at
@@ -358,14 +410,41 @@ func (m *Manager) Deadline(s Session) time.Time {
 // The new session keeps the old one's values except where in changes
 // them, and keeps its absolute lifetime unless in.Reauthenticated.
 //
-// The old session is revoked before the new one is stored, so a failure
-// in between signs the user out rather than leaving two sessions. When
-// several calls rotate the same token at once exactly one wins; the
-// others get [ErrUnauthorized] and create no session. It returns
-// [ErrUnauthorized] like [Manager.Validate], [ErrScopeUnsupported] for a
-// non-empty in.Scope when the store does not implement [ScopeStore]
-// (checked before the old session is revoked), and store errors wrapped.
-// To rotate in a SQL transaction of your own, use [Manager.RotateTx].
+// The new session is stored first and the old one revoked after it, so
+// that a [Manager.RevokeUser] (of all sessions) or [Manager.RevokeScope]
+// running at the same time ends one or both: it either finds the new
+// session, or ends the old one first, which Rotate notices and then
+// revokes the new one too. See [Manager.RevokeUser] for the limits of
+// that with a kept session, and with a database that can miss rows
+// inserted while it revokes. When several calls rotate the same token at
+// once at most one wins; the others get [ErrUnauthorized].
+//
+// [Manager.Revoke] and [Manager.RevokeID] of the old session stop a
+// rotation only when they revoke it before Rotate does. After that they
+// change nothing and return no error ([Manager.RevokeIDReport] returns
+// false), and the new session stays live: end it by its own ID, or with
+// [Manager.RevokeUser].
+//
+// The returned token is only ever that of a stored session whose
+// predecessor this call revoked; on error there is none. A refused or
+// failed call revokes the session it stored, also when ctx is canceled
+// (bounded to 5 seconds). After a store error the old session stays as it
+// was: the user is still signed in and can try again. If what made you
+// rotate is stored on the account and not in the session, such as a new
+// password or role, the old token now carries that change, and so does a
+// stolen copy of it: end the user's sessions with [Manager.RevokeUser]
+// when Rotate fails, with a context that is not canceled. If revoking the old session failed after the database had
+// applied it (a lost reply), both are revoked and the user has to sign in
+// again. If the new session cannot be revoked either, or the process
+// stops in between, it stays stored until [Manager.Purge] removes it as
+// idle: [Manager.List] may show it, but nobody has its token. For the
+// same moment List may show both sessions during a successful rotation.
+//
+// It returns [ErrUnauthorized] like [Manager.Validate],
+// [ErrScopeUnsupported] for a non-empty in.Scope when the store does not
+// implement [ScopeStore] (checked before anything is written), and store
+// errors wrapped. To rotate in a SQL transaction of your own, use
+// [Manager.RotateTx].
 func (m *Manager) Rotate(ctx context.Context, token string, in RotateInput) (string, Session, error) {
 	return m.rotate(ctx, token, in, m.direct())
 }
@@ -410,17 +489,26 @@ func (m *Manager) rotate(ctx context.Context, token string, in RotateInput, o op
 	if err := m.checkScope(in.Scope); err != nil {
 		return "", Session{}, err
 	}
+	// Store first, then revoke: a revocation of all the user's sessions
+	// between the two ends the old one, which the revoke below reports.
+	newToken, s, written, err := m.store(ctx, s, o)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrDuplicate):
+			err = errors.Join(err, m.discardDuplicate(ctx, written, now, o))
+		case written.digest != nil:
+			err = errors.Join(err, m.discard(ctx, written.digest, now, o))
+		}
+		return "", Session{}, err
+	}
 	if err := o.revoke(ctx, digest, ReasonRotated, now); err != nil {
+		discardErr := m.discard(ctx, written.digest, now, o)
 		if errors.Is(err, ErrRevoked) || errors.Is(err, ErrNotFound) {
 			// A concurrent call revoked or rotated the token first.
-			m.reject(ctx, ReasonRevoked, &old)
+			m.emit(ctx, Event{Type: EventRejected, Reason: ReasonRevoked, At: m.clock(), SessionID: old.ID, UserID: old.UserID, Err: discardErr})
 			return "", Session{}, ErrUnauthorized
 		}
-		return "", Session{}, fmt.Errorf("session: revoke: %w", err)
-	}
-	newToken, s, err := m.store(ctx, s, o)
-	if err != nil {
-		return "", Session{}, err
+		return "", Session{}, errors.Join(fmt.Errorf("session: revoke: %w", err), discardErr)
 	}
 	o.after(func() {
 		m.notify(Revocation{SessionID: old.ID})
@@ -551,6 +639,20 @@ func (m *Manager) endID(ctx context.Context, userID, id, reason string, after fu
 // exceptID set to the current session to keep the user signed in where
 // they made the change. It returns store errors wrapped. Streams of the
 // user are signaled, the kept session's too: it re-checks and stays.
+//
+// The store is asked twice. A store that revokes with one statement can
+// miss a session inserted while the statement runs, by a
+// [Manager.Rotate] that revoked the old session before the statement
+// reached it; the second call finds it. The count is the total, so it
+// can include such a replacement. If only the second call fails, the
+// error comes with the count of the first: call again. A session rotated
+// once while each of the two statements runs is still missed; the storage
+// guide says which databases that concerns.
+//
+// A rotation of the kept session at the same time can leave the user with
+// no session: the replacement has another ID, so it is ended, and Rotate
+// may still return its token without an error. The next request with it
+// gets [ErrUnauthorized] and the user signs in again.
 func (m *Manager) RevokeUser(ctx context.Context, userID, exceptID, reason string) (int64, error) {
 	return m.revokeUser(ctx, userID, exceptID, reason, m.direct())
 }
@@ -561,15 +663,34 @@ func (m *Manager) revokeUser(ctx context.Context, userID, exceptID, reason strin
 		reason = ReasonLogout
 	}
 	now := m.clock()
-	n, err := o.revokeUser(ctx, userID, exceptID, reason, now)
-	if err != nil {
-		return 0, fmt.Errorf("session: revoke user: %w", err)
-	}
-	o.after(func() {
-		m.notify(Revocation{UserID: userID})
-		m.emit(context.WithoutCancel(ctx), Event{Type: EventRevokedUser, At: now, SessionID: exceptID, UserID: userID, Detail: reason, Count: n})
+	n, ran, err := revokeTwice(func() (int64, error) {
+		return o.revokeUser(ctx, userID, exceptID, reason, now)
 	})
-	return n, nil
+	if err != nil {
+		err = fmt.Errorf("session: revoke user: %w", err)
+	}
+	if ran {
+		o.after(func() {
+			m.notify(Revocation{UserID: userID})
+			m.emit(context.WithoutCancel(ctx), Event{Type: EventRevokedUser, At: now, SessionID: exceptID, UserID: userID, Detail: reason, Count: n, Err: err})
+		})
+	}
+	return n, err
+}
+
+// revokeTwice runs a revocation of many sessions two times, the second
+// for sessions inserted while the first ran (see [Manager.RevokeUser]).
+// It returns the total, and whether the first call succeeded.
+func revokeTwice(revoke func() (int64, error)) (n int64, ran bool, _ error) {
+	n, err := revoke()
+	if err != nil {
+		return 0, false, err
+	}
+	more, err := revoke()
+	if err != nil {
+		return n, true, err
+	}
+	return n + more, true, nil
 }
 
 // RevokeScope ends every session whose [Session.Scope] is scope, such
@@ -578,7 +699,7 @@ func (m *Manager) revokeUser(ctx context.Context, userID, exceptID, reason strin
 // whose session has that scope are signaled. It returns
 // [ErrScopeUnsupported] when the store does not implement [ScopeStore],
 // an error wrapping [ErrInvalidInput] for an empty scope, and store
-// errors wrapped.
+// errors wrapped. Like [Manager.RevokeUser] it asks the store twice.
 func (m *Manager) RevokeScope(ctx context.Context, scope, reason string) (int64, error) {
 	ss, ok := m.st.(ScopeStore)
 	if !ok {
@@ -591,13 +712,17 @@ func (m *Manager) RevokeScope(ctx context.Context, scope, reason string) (int64,
 		reason = ReasonLogout
 	}
 	now := m.clock()
-	n, err := ss.RevokeScope(ctx, scope, reason, now)
+	n, ran, err := revokeTwice(func() (int64, error) {
+		return ss.RevokeScope(ctx, scope, reason, now)
+	})
 	if err != nil {
-		return 0, fmt.Errorf("session: revoke scope: %w", err)
+		err = fmt.Errorf("session: revoke scope: %w", err)
 	}
-	m.notify(Revocation{Scope: scope})
-	m.emit(ctx, Event{Type: EventRevokedScope, At: now, Scope: scope, Detail: reason, Count: n})
-	return n, nil
+	if ran {
+		m.notify(Revocation{Scope: scope})
+		m.emit(context.WithoutCancel(ctx), Event{Type: EventRevokedScope, At: now, Scope: scope, Detail: reason, Count: n, Err: err})
+	}
+	return n, err
 }
 
 // List returns the active sessions of userID (not revoked, idle or

@@ -42,9 +42,11 @@ if err := tx.Commit(); err != nil {
 }
 ```
 
-Rotation revokes the old session, so `RotateTx` (and `RevokeTx`,
-`RevokeIDTx`, `RevokeIDReportTx`, `RevokeUserTx`) take a `session.TxQuerier`: a `Querier` with
-`AfterCommit(func())`. The revocation signal ([streams](streams.md)) and
+`RotateTx` stores the new session and then revokes the old one in your
+transaction. Roll back when it returns an error. Rotation revokes a
+session, so `RotateTx` (and `RevokeTx`, `RevokeIDTx`,
+`RevokeIDReportTx`, `RevokeUserTx`) take a `session.TxQuerier`: a
+`Querier` with `AfterCommit(func())`. The revocation signal ([streams](streams.md)) and
 the audit event run there, so a rolled-back transaction signals nothing
 and reports nothing. The sqlitedb transaction already has `AfterCommit`;
 for a `*sql.Tx` wrap it with `session.NewTxQuerier` and run the callbacks

@@ -189,6 +189,11 @@ type RotateInput struct {
 // session; index them. CSRF secrets are 32 random bytes; store them as
 // they are, next to the session. Every method must be safe for
 // concurrent use and must honor ctx.
+//
+// A call must see what calls that returned before it began have written,
+// on every instance of the application: never read or revoke on a
+// lagging replica. [Manager.Rotate] and [Manager.RevokeUser] rely on it
+// and on the atomic update of Revoke.
 type Store interface {
 	// Create stores a new session with its token digest and CSRF secret.
 	// It returns an error wrapping [ErrDuplicate] when the digest or the

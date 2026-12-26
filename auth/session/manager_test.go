@@ -619,11 +619,11 @@ func TestStoreErrors(t *testing.T) {
 	}
 	st.failRevoke = false
 	st.failCreate = true
-	if _, _, err := m.Rotate(ctx, tok, session.RotateInput{}); !errors.Is(err, errStore) {
+	if newTok, _, err := m.Rotate(ctx, tok, session.RotateInput{}); !errors.Is(err, errStore) || newTok != "" {
 		t.Errorf("Rotate with failing create = %v", err)
 	}
-	if _, err := m.Validate(ctx, tok); !errors.Is(err, session.ErrUnauthorized) {
-		t.Errorf("after a failed rotation the old session = %v, want revoked", err)
+	if _, err := m.Validate(ctx, tok); err != nil {
+		t.Errorf("after a failed rotation the old session = %v, want still live", err)
 	}
 	if _, _, err := m.Create(ctx, session.CreateInput{UserID: "alice"}); !errors.Is(err, errStore) {
 		t.Errorf("Create = %v", err)
