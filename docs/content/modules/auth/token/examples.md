@@ -392,6 +392,49 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/token#example-Manager.SetExpiry)
 
+## Manager.ValidateID
+
+ValidateID rechecks, by ID, a token that was authenticated earlier, for example while a long-lived stream stays open. It records no use.
+
+```go
+ctx := context.Background()
+disabled := map[string]bool{}
+m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()),
+    token.WithOwnerCheck(func(_ context.Context, ownerID string) error {
+        if disabled[ownerID] {
+            return errors.New("account disabled")
+        }
+        return nil
+    }))
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+raw, _, _ := m.Issue(ctx, token.IssueInput[Scope]{OwnerID: "user-1"})
+
+// Opening the stream: authenticate once and keep the record's ID.
+rec, err := m.Authenticate(ctx, raw, netip.Addr{})
+if err != nil {
+    fmt.Println("error:", err)
+    return
+}
+// Later, before sending more.
+_, err = m.ValidateID(ctx, rec.ID)
+fmt.Println(err)
+disabled["user-1"] = true
+_, err = m.ValidateID(ctx, rec.ID)
+fmt.Println(errors.Is(err, token.ErrInvalid))
+```
+
+Output:
+
+```text
+<nil>
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/token#example-Manager.ValidateID)
+
 ## NewFormat
 
 NewFormat builds the "\<app>\_\<kind>\_" prefix. Use one kind per kind of token (API tokens, refresh tokens, ...) so that a leaked token says what it is and secret scanners can match it.

@@ -132,8 +132,8 @@ func WithAudit(hook func(ctx context.Context, e Event)) Option {
 // WithOwnerCheck sets a function that decides whether an owner may hold
 // working tokens, for example that the user still exists and is not
 // disabled. [Manager.Issue] returns its error wrapped; [Manager.Authenticate]
-// refuses the token with [ErrInvalid] and passes the error to the audit
-// hook. It is not called for tokens with an empty OwnerID. Default: none.
+// and [Manager.ValidateID] refuse the token with [ErrInvalid] and pass the
+// error to the audit hook. It is not called for tokens with an empty OwnerID. Default: none.
 func WithOwnerCheck(check func(ctx context.Context, ownerID string) error) Option {
 	return func(c *config) { c.ownerCheck = check }
 }

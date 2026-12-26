@@ -317,6 +317,41 @@ func ExampleManager_IssuePurpose() {
 	// true
 }
 
+// ValidateID rechecks, by ID, a token that was authenticated earlier, for
+// example while a long-lived stream stays open. It records no use.
+func ExampleManager_ValidateID() {
+	ctx := context.Background()
+	disabled := map[string]bool{}
+	m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()),
+		token.WithOwnerCheck(func(_ context.Context, ownerID string) error {
+			if disabled[ownerID] {
+				return errors.New("account disabled")
+			}
+			return nil
+		}))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	raw, _, _ := m.Issue(ctx, token.IssueInput[Scope]{OwnerID: "user-1"})
+
+	// Opening the stream: authenticate once and keep the record's ID.
+	rec, err := m.Authenticate(ctx, raw, netip.Addr{})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	// Later, before sending more.
+	_, err = m.ValidateID(ctx, rec.ID)
+	fmt.Println(err)
+	disabled["user-1"] = true
+	_, err = m.ValidateID(ctx, rec.ID)
+	fmt.Println(errors.Is(err, token.ErrInvalid))
+	// Output:
+	// <nil>
+	// true
+}
+
 // RevokeOwner ends every token of one owner, child tokens included, for
 // example after a password reset.
 func ExampleManager_RevokeOwner() {
