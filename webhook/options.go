@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 	"time"
@@ -23,6 +24,12 @@ const (
 	DefaultTimeout = 10 * time.Second
 	// DefaultConcurrency is how many sends [Hooks.Run] makes at once.
 	DefaultConcurrency = 8
+	// MinEndpointTimeout and MaxEndpointTimeout bound [Endpoint.Timeout].
+	MinEndpointTimeout = time.Second
+	MaxEndpointTimeout = 5 * time.Minute
+	// MaxEndpointAttempts is the largest [Endpoint.MaxAttempts]; the smallest
+	// is 1.
+	MaxEndpointAttempts = 100
 	// DefaultRetention is how long [Hooks.Run] keeps finished deliveries.
 	DefaultRetention = 30 * 24 * time.Hour
 )
@@ -45,6 +52,7 @@ type config struct {
 	tables                  Tables
 	clk                     clock.Clock
 	log                     *slog.Logger
+	attemptHook             AttemptHook
 }
 
 // WithHeaderPrefix sets the prefix of the Event-Id, Event-Type, Delivery-Id
@@ -64,12 +72,15 @@ func WithSignatureHeader(name string) Option {
 func WithBackoff(p backoff.Policy) Option { return func(c *config) { c.policy = p } }
 
 // WithMaxAttempts sets how many times a delivery is sent before it fails; at
-// least 1. The default is [DefaultMaxAttempts].
+// least 1. The default is [DefaultMaxAttempts]. [Endpoint.MaxAttempts]
+// overrides it for one endpoint.
 func WithMaxAttempts(n int) Option { return func(c *config) { c.maxAttempts = n } }
 
 // WithTimeout bounds one send, from DNS lookup to the response; it must be
-// positive. The default is [DefaultTimeout]. A claimed delivery is leased for
-// this long plus 30 seconds.
+// positive. The default is [DefaultTimeout]. [Endpoint.Timeout] overrides it
+// for one endpoint. A claimed delivery is leased for its send timeout plus 30
+// seconds. A quarter of this value, not of an endpoint's own, is what makes a
+// send slow (see [Hooks.Run]).
 func WithTimeout(d time.Duration) Option { return func(c *config) { c.timeout = d } }
 
 // WithConcurrency sets how many sends [Hooks.Run] makes at once; at least 1.
@@ -82,6 +93,42 @@ func WithConcurrency(n int) Option { return func(c *config) { c.concurrency = n 
 // WithRetention sets how long [Hooks.Run] keeps finished deliveries before it
 // purges them; it must be positive. The default is [DefaultRetention].
 func WithRetention(d time.Duration) Option { return func(c *config) { c.retention = d } }
+
+// AttemptHook is called in the transaction that records an attempt; see
+// [WithAttemptHook]. d is the delivery as the attempt left it and a is the
+// attempt, both as [Hooks.Deliveries] and [Hooks.Attempts] will return them.
+// Neither holds a URL, a secret, the body or anything the receiver sent but
+// the status code.
+type AttemptHook func(ctx context.Context, q TxQuerier, d Delivery, a Attempt) error
+
+// WithAttemptHook sets a function that runs in the transaction that records an
+// attempt, so that an application can write to its change feed, or its own
+// tables, together with the record; a nil f is ignored. Write through q only:
+// another write on the same database waits for the lock that q holds. Defer
+// anything outside the database with q.AfterCommit.
+//
+// The record does not depend on f. When f returns an error or panics, or the
+// transaction with its writes cannot commit, everything f wrote is rolled
+// back, the error is logged, and the attempt is recorded in a new transaction
+// without calling f again. So an error never makes a delivery be sent again,
+// and f is not told about that attempt again. f can run more than once for one
+// attempt when the database is busy, with only the last run's writes kept.
+//
+// f runs on the goroutines of [Hooks.Run], several at a time for several
+// attempts. It holds the database's write lock, so it must be quick, and ctx
+// ends after 10 seconds: a function that ignores that for longer than 30
+// seconds can let another process send the delivery again.
+//
+// It is called for recorded attempts only: not for a send cut off by a
+// shutdown, not when the lease of a dead sender runs out, and not for
+// [Hooks.Enqueue], [Hooks.Retry] or [Hooks.Purge].
+func WithAttemptHook(f AttemptHook) Option {
+	return func(c *config) {
+		if f != nil {
+			c.attemptHook = f
+		}
+	}
+}
 
 // WithTables sets the table names; see [Tables]. Create them with
 // [Tables.Install] or [SchemaFor] for the same value.
@@ -98,7 +145,8 @@ func WithClock(clk clock.Clock) Option {
 }
 
 // WithLogger sets the logger. It gets failed sends and database errors, with
-// IDs, statuses and error classes only: no URL, secret or body. Without it,
+// IDs, statuses and error classes, and the errors of the [AttemptHook]: no URL,
+// secret or body. Without it,
 // and for nil, nothing is logged.
 func WithLogger(l *slog.Logger) Option { return func(c *config) { c.log = l } }
 

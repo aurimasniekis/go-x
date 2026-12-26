@@ -36,6 +36,9 @@ var (
 	// and Body, data that cannot be encoded as JSON, a Body that is not JSON,
 	// or a body over [MaxBodySize] (apperr.CodeInvalid).
 	ErrInvalidEvent = errors.New("webhook: invalid event")
+	// ErrEndpointDisabled means the endpoint named by [Event.EndpointID] is
+	// disabled, so nothing was enqueued (apperr.CodeConflict).
+	ErrEndpointDisabled = errors.New("webhook: endpoint disabled")
 	// ErrDuplicate means an event with the same ID is already stored
 	// (apperr.CodeAlreadyExists).
 	ErrDuplicate = errors.New("webhook: duplicate event id")

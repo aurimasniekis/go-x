@@ -67,6 +67,37 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/webhook#example-package)
 
+## Endpoint (limits)
+
+An endpoint can have its own send timeout and number of attempts. A pointer to zero in an update clears a value.
+
+```go
+ctx := context.Background()
+db, hooks, closeAll := open(ctx)
+defer closeAll()
+
+endpoint, _, err := hooks.CreateEndpoint(ctx, db.Write(), webhook.EndpointInput{
+    URL: "http://127.0.0.1:9/hook", Events: []string{"*"},
+    Timeout: 30 * time.Second, MaxAttempts: 3,
+})
+must(err)
+fmt.Println(endpoint.Timeout, endpoint.MaxAttempts)
+
+var moduleSetting time.Duration
+endpoint, err = hooks.UpdateEndpoint(ctx, db.Write(), endpoint.ID, webhook.EndpointUpdate{Timeout: &moduleSetting}, endpoint.Version)
+must(err)
+fmt.Println(endpoint.Timeout, endpoint.MaxAttempts)
+```
+
+Output:
+
+```text
+30s 3
+0s 3
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/webhook#example-Endpoint-limits)
+
 ## Hooks.CreateEndpoint
 
 An application that moves its own webhooks to this module keeps each receiver's secret and sends the body it always sent.
@@ -104,6 +135,77 @@ evt-1
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/webhook#example-Hooks.CreateEndpoint)
+
+## Hooks.Enqueue (oneEndpoint)
+
+A "send a test event" button reaches one endpoint, whatever it subscribes to. An unknown or disabled endpoint is refused.
+
+```go
+ctx := context.Background()
+db, hooks, closeAll := open(ctx)
+defer closeAll()
+
+endpoint, _, err := hooks.CreateEndpoint(ctx, db.Write(), webhook.EndpointInput{
+    URL: "http://127.0.0.1:9/hook", Events: []string{"order.paid"},
+})
+must(err)
+test := func(id string) error {
+    return db.Tx(ctx, "test webhook", func(tx *sqlitedb.Tx) error {
+        _, err := hooks.Enqueue(ctx, tx, webhook.Event{Type: "webhook.test", EndpointID: id})
+        return err
+    })
+}
+must(test(endpoint.ID))
+fmt.Println(errors.Is(test("whe_unknown"), webhook.ErrNotFound))
+
+disabled := true
+_, err = hooks.UpdateEndpoint(ctx, db.Write(), endpoint.ID, webhook.EndpointUpdate{Disabled: &disabled}, endpoint.Version)
+must(err)
+fmt.Println(errors.Is(test(endpoint.ID), webhook.ErrEndpointDisabled))
+
+queued, err := hooks.Deliveries(ctx, db.Read(), webhook.DeliveryFilter{EndpointID: endpoint.ID})
+must(err)
+fmt.Println(len(queued), queued[0].EventType)
+```
+
+Output:
+
+```text
+true
+true
+1 webhook.test
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/webhook#example-Hooks.Enqueue-oneEndpoint)
+
+## Hooks.PurgePreview
+
+PurgePreview shows what Purge with the same cutoff removes.
+
+```go
+ctx := context.Background()
+_, hooks, closeAll := open(ctx)
+defer closeAll()
+
+before := time.Now().Add(-30 * 24 * time.Hour)
+deliveries, bytes, err := hooks.PurgePreview(ctx, before)
+must(err)
+fmt.Println(deliveries, bytes)
+
+// ... show the numbers, and on confirmation, with the same cutoff:
+removed, err := hooks.Purge(ctx, before)
+must(err)
+fmt.Println(removed == deliveries)
+```
+
+Output:
+
+```text
+0 0
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/webhook#example-Hooks.PurgePreview)
 
 ## Hooks.Retry
 
@@ -247,3 +349,51 @@ signature mismatch: webhook: signature mismatch
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/webhook#example-Verify)
+
+## WithAttemptHook
+
+The hook writes to the application's change feed in the transaction that records the attempt, and wakes the readers of the feed after it commits.
+
+```go
+ctx, cancel := context.WithCancel(context.Background())
+db, _, closeAll := open(ctx)
+defer closeAll()
+_, err := db.Write().ExecContext(ctx, "CREATE TABLE changes (delivery_id TEXT NOT NULL, state TEXT NOT NULL)")
+must(err)
+
+changed := make(chan webhook.Delivery, 1)
+policy := netpolicy.Policy{AllowPrivate: true, AllowHTTP: func(string) bool { return true }}
+hooks, err := webhook.New(db, newSealer(), policy, webhook.WithAttemptHook(
+    func(ctx context.Context, q webhook.TxQuerier, d webhook.Delivery, _ webhook.Attempt) error {
+        q.AfterCommit(func() { changed <- d })
+        _, err := q.ExecContext(ctx, "INSERT INTO changes (delivery_id, state) VALUES (?, ?)", d.ID, d.State)
+        return err
+    }))
+must(err)
+receiver := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+defer receiver.Close()
+_, _, err = hooks.CreateEndpoint(ctx, db.Write(), webhook.EndpointInput{URL: receiver.URL, Events: []string{"*"}})
+must(err)
+
+done := make(chan error, 1)
+go func() { done <- hooks.Run(ctx) }()
+err = db.Tx(ctx, "enqueue", func(tx *sqlitedb.Tx) error {
+    _, err := hooks.Enqueue(ctx, tx, webhook.Event{Type: "order.paid"})
+    return err
+})
+must(err)
+
+d := <-changed
+fmt.Println(d.EventType, d.State, d.LastStatus)
+cancel()
+fmt.Println(errors.Is(<-done, context.Canceled))
+```
+
+Output:
+
+```text
+order.paid succeeded 200
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/webhook#example-WithAttemptHook)

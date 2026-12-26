@@ -53,6 +53,13 @@ type Endpoint struct {
 	Events []string
 	// DisabledAt is when the endpoint was disabled, zero when it is enabled.
 	DisabledAt time.Time
+	// Timeout bounds one send to this endpoint instead of [WithTimeout], zero
+	// when the module's setting applies.
+	Timeout time.Duration
+	// MaxAttempts is how many times a delivery to this endpoint is sent before
+	// it fails instead of [WithMaxAttempts], zero when the module's setting
+	// applies.
+	MaxAttempts int
 	// PreviousSecretExpiresAt is when a rotated-out secret stops signing,
 	// zero when there is none or it has stopped.
 	PreviousSecretExpiresAt time.Time
@@ -80,6 +87,12 @@ type EndpointInput struct {
 	// from other webhook code: [MinSecretLen] to [MaxSecretLen] bytes, used
 	// byte for byte as the HMAC key and never decoded. Empty generates one.
 	Secret redact.Secret[string]
+	// Timeout is optional: [MinEndpointTimeout] to [MaxEndpointTimeout], kept
+	// to the millisecond. Zero leaves [WithTimeout] in effect.
+	Timeout time.Duration
+	// MaxAttempts is optional: 1 to [MaxEndpointAttempts]. Zero leaves
+	// [WithMaxAttempts] in effect.
+	MaxAttempts int
 }
 
 // EndpointUpdate changes an endpoint. A nil field is left as it is.
@@ -89,6 +102,12 @@ type EndpointUpdate struct {
 	// Events replaces the patterns when not nil.
 	Events   []string
 	Disabled *bool
+	// Timeout sets [Endpoint.Timeout]; a pointer to 0 clears it, so that
+	// [WithTimeout] applies again.
+	Timeout *time.Duration
+	// MaxAttempts sets [Endpoint.MaxAttempts]; a pointer to 0 clears it, so
+	// that [WithMaxAttempts] applies again.
+	MaxAttempts *int
 }
 
 func invalidEndpoint(err error, msg string) error {
@@ -142,6 +161,16 @@ func validateFields(description string, events []string) error {
 	return nil
 }
 
+func validateLimits(timeout time.Duration, attempts int) error {
+	if timeout != 0 && (timeout < MinEndpointTimeout || timeout > MaxEndpointTimeout) {
+		return invalidEndpoint(nil, "timeout must be 1 second to 5 minutes")
+	}
+	if attempts < 0 || attempts > MaxEndpointAttempts {
+		return invalidEndpoint(nil, "max attempts must be 1 to 100")
+	}
+	return nil
+}
+
 func newSecret() redact.Secret[string] {
 	raw := make([]byte, secretBytes)
 	_, _ = rand.Read(raw) // never fails
@@ -171,6 +200,9 @@ func (h *Hooks) CreateEndpoint(ctx context.Context, q Querier, in EndpointInput)
 	if err := validateFields(in.Description, in.Events); err != nil {
 		return Endpoint{}, none, err
 	}
+	if err := validateLimits(in.Timeout, in.MaxAttempts); err != nil {
+		return Endpoint{}, none, err
+	}
 	secret := in.Secret
 	switch n := len(secret.Reveal()); {
 	case n == 0:
@@ -181,7 +213,7 @@ func (h *Hooks) CreateEndpoint(ctx context.Context, q Querier, in EndpointInput)
 	now := h.now()
 	e := Endpoint{
 		ID: h.newID(endpointPrefix), URL: in.URL, Description: in.Description,
-		Events: slices.Clone(in.Events), Version: 1, CreatedAt: timeOf(now), UpdatedAt: timeOf(now),
+		Events: slices.Clone(in.Events), Timeout: in.Timeout.Truncate(time.Millisecond), MaxAttempts: in.MaxAttempts, Version: 1, CreatedAt: timeOf(now), UpdatedAt: timeOf(now),
 	}
 	var disabled int64
 	if in.Disabled {
@@ -192,23 +224,25 @@ func (h *Hooks) CreateEndpoint(ctx context.Context, q Querier, in EndpointInput)
 		return Endpoint{}, none, err
 	}
 	events, _ := json.Marshal(e.Events) // strings always encode
-	_, err = q.ExecContext(ctx, h.sql(`INSERT INTO {e} (id, url, description, events, secret, disabled_at, version, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`), e.ID, e.URL, e.Description, string(events), sealed, disabled, now, now)
+	_, err = q.ExecContext(ctx, h.sql(`INSERT INTO {e} (id, url, description, events, secret, disabled_at, timeout_ms, max_attempts, version, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`), e.ID, e.URL, e.Description, string(events), sealed, disabled,
+		e.Timeout.Milliseconds(), e.MaxAttempts, now, now)
 	if err != nil {
 		return Endpoint{}, none, fmt.Errorf("webhook: create endpoint: %w", err)
 	}
 	return e, secret, nil
 }
 
-const endpointColumns = "id, url, description, events, disabled_at, previous_expires_at, version, created_at, updated_at"
+const endpointColumns = "id, url, description, events, disabled_at, timeout_ms, max_attempts, previous_expires_at, version, created_at, updated_at"
 
 func (h *Hooks) scanEndpoint(scan func(...any) error) (Endpoint, error) {
 	var (
 		e                                  Endpoint
 		events                             string
 		disabled, previous, created, moved int64
+		timeout                            int64
 	)
-	if err := scan(&e.ID, &e.URL, &e.Description, &events, &disabled, &previous, &e.Version, &created, &moved); err != nil {
+	if err := scan(&e.ID, &e.URL, &e.Description, &events, &disabled, &timeout, &e.MaxAttempts, &previous, &e.Version, &created, &moved); err != nil {
 		return Endpoint{}, err
 	}
 	if err := json.Unmarshal([]byte(events), &e.Events); err != nil {
@@ -218,6 +252,7 @@ func (h *Hooks) scanEndpoint(scan func(...any) error) (Endpoint, error) {
 		previous = 0 // over; Run clears the row later
 	}
 	e.DisabledAt, e.PreviousSecretExpiresAt = timeOf(disabled), timeOf(previous)
+	e.Timeout = time.Duration(timeout) * time.Millisecond
 	e.CreatedAt, e.UpdatedAt = timeOf(created), timeOf(moved)
 	return e, nil
 }
@@ -278,6 +313,16 @@ func (h *Hooks) UpdateEndpoint(ctx context.Context, q Querier, id string, in End
 	if err := validateFields(e.Description, e.Events); err != nil {
 		return Endpoint{}, err
 	}
+	if in.Timeout != nil {
+		e.Timeout = *in.Timeout
+	}
+	if in.MaxAttempts != nil {
+		e.MaxAttempts = *in.MaxAttempts
+	}
+	if err := validateLimits(e.Timeout, e.MaxAttempts); err != nil {
+		return Endpoint{}, err
+	}
+	e.Timeout = e.Timeout.Truncate(time.Millisecond)
 	now := h.now()
 	if in.Disabled != nil {
 		switch {
@@ -294,8 +339,9 @@ func (h *Hooks) UpdateEndpoint(ctx context.Context, q Querier, id string, in End
 	events, _ := json.Marshal(e.Events) // strings always encode
 	// The right-hand sides see the old row, so pace is reset only for a new URL.
 	res, err := q.ExecContext(ctx, h.sql(`UPDATE {e} SET pace = CASE WHEN url = ? THEN pace ELSE ? END,
-url = ?, description = ?, events = ?, disabled_at = ?, version = version + 1, updated_at = ?
-WHERE id = ? AND version = ?`), e.URL, string(paceNew), e.URL, e.Description, string(events), disabled, now, id, ifVersion)
+url = ?, description = ?, events = ?, disabled_at = ?, timeout_ms = ?, max_attempts = ?, version = version + 1, updated_at = ?
+WHERE id = ? AND version = ?`), e.URL, string(paceNew), e.URL, e.Description, string(events), disabled,
+		e.Timeout.Milliseconds(), e.MaxAttempts, now, id, ifVersion)
 	if err := affected(res, err, stale); err != nil {
 		return Endpoint{}, err
 	}

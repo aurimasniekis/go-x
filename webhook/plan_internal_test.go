@@ -52,6 +52,7 @@ func TestQueryPlans(t *testing.T) {
 		{"finished", finishedSQL, "webhook_deliveries_finished"},
 		{"purge deliveries", purgeDeliveriesSQL, "(id=?)"},
 		{"purge events", purgeEventsSQL, "(event_id=?)"},
+		{"purge preview", previewSQL, "webhook_deliveries_finished"},
 		{"events of an endpoint", deleteEventsOfSQL, "webhook_deliveries_endpoint (endpoint_id=?)"},
 		{"deliveries of an endpoint", list(DeliveryFilter{EndpointID: "x"}), "webhook_deliveries_endpoint (endpoint_id=?)"},
 		{"failed deliveries", list(DeliveryFilter{State: StateFailed}), "webhook_deliveries_state (state=?)"},
