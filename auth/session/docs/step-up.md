@@ -45,8 +45,8 @@ if err != nil {
 http.SetCookie(w, cookie.New(token))
 ```
 
-`Rotate` revokes the old session and creates a new one with a new token,
-ID and CSRF secret, so a token that leaked or was planted before the
+`Rotate` creates a new session with a new token, ID and CSRF secret and
+revokes the old one, so a token that leaked or was planted before the
 second factor is worthless after it. With `MFA: true` the new session
 has `MFAAt` set and `Limited` cleared. If the user passed both factors in
 one step (for example a federated sign-in that asserts MFA), create the
@@ -54,6 +54,50 @@ session with `MFA: true` instead.
 
 Rotate on every other privilege change too: a role change, switching to
 an administrator mode, linking an identity.
+
+The new session is stored before the old one is revoked. A
+`RevokeUser` of all sessions that runs at the same time, for a password
+reset in another request, therefore ends the rotating session too:
+`Rotate` returns `ErrUnauthorized`, or the token it returns is already
+revoked. (Some databases have a narrow gap, see
+[rotation and revocation](storage.md#rotation-and-revocation).) Of two
+rotations of one token at once, at most one succeeds.
+
+Two calls are weaker against a rotation:
+
+- `Revoke` or `RevokeID` of the old session, such as "sign out this
+  device", ends the rotation only if it gets there before `Rotate`
+  revokes the old session. After that it returns no error
+  (`RevokeIDReport` returns false) and the new session stays live. End it
+  by its own ID, or use `RevokeUser`.
+- `RevokeUser` with an `exceptID`, "sign out my other devices", while
+  the kept session rotates can leave the user with no session, and
+  `Rotate` may still return a token without an error. The next request
+  is refused and the user signs in again.
+
+On any error other than `ErrUnauthorized` there is no new token and the
+old session normally stays as it was. After a second factor that is fine:
+the session is still limited. Answer with a server error, keep the cookie
+and let the user retry. A request whose old session turns out to be gone
+gets `ErrUnauthorized` the next time.
+
+### When the change is on the account
+
+A new password or role is stored with the account, not in the session. If
+`Rotate` then fails, the old token, and any stolen copy of it, stays
+valid *with* the change. End the user's sessions, also when the request
+was canceled, and have the user sign in again:
+
+```go
+token, s, err = m.Rotate(ctx, token, session.RotateInput{Reauthenticated: true})
+if err != nil {
+    _, revokeErr := m.RevokeUser(context.WithoutCancel(ctx), userID, "", "rotate_failed")
+    return errors.Join(err, revokeErr)
+}
+```
+
+Do this after `ErrUnauthorized` too: someone else holding the token may
+have rotated it first, and only `RevokeUser` ends what they got.
 
 ## Requests in flight during a rotation
 

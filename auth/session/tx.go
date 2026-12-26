@@ -166,12 +166,12 @@ func (m *Manager) CreateTx(ctx context.Context, q Querier, in CreateInput) (stri
 	return m.create(ctx, in, o)
 }
 
-// RotateTx is [Manager.Rotate] in the caller's transaction: the old
-// session is revoked and the new one written through q, so a rolled
-// back transaction keeps the old session. Revocation signal and audit
-// event wait for the commit (see [TxQuerier]). Move whatever else must
-// follow the rotation (such as one-time codes bound to the session) in
-// the same transaction.
+// RotateTx is [Manager.Rotate] in the caller's transaction: the new
+// session is written and the old one revoked through q, so a rolled
+// back transaction keeps the old session. Roll back on any error.
+// Revocation signal and audit event wait for the commit (see
+// [TxQuerier]). Move whatever else must follow the rotation (such as
+// one-time codes bound to the session) in the same transaction.
 //
 // It returns [ErrTxUnsupported] when the store does not implement
 // [TxStore], and the errors of [Manager.Rotate].

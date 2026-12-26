@@ -244,6 +244,11 @@ type Event struct {
 	// Count is the number of sessions for [EventRevokedUser] and
 	// [EventPurged] and [EventRevokedScope].
 	Count int64
-	// Err is the store's error for [EventTouchFailed].
+	// Err is a store's error that the event carries: the failed write for
+	// [EventTouchFailed]; for [EventRejected] from a refused
+	// [Manager.Rotate], that the new session could not be revoked and
+	// stays stored; for [EventRevokedUser] and [EventRevokedScope], that
+	// the second call to the store failed, so Count may be short and the
+	// revocation should be run again. It is nil otherwise.
 	Err error
 }

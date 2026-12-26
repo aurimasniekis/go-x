@@ -25,6 +25,7 @@ summary: "What the session module defends against, what it leaves to the applica
 | Cross-site request forgery | Origin / Sec-Fetch-Site check on every unsafe request, plus a per-session HMAC CSRF token in a header; `SameSite=Lax` | Keep safe methods (GET, HEAD) free of side effects |
 | Login CSRF | The origin check also applies to anonymous unsafe requests | — |
 | Open redirect after sign-in | `SafeRedirect`: same-site paths only, strict and test-vector pinned | Pass every user-supplied target through it |
+| Session renewed while all sessions are being ended | `Rotate` stores the new session before revoking the old one and refuses if that was already revoked; `RevokeUser` asks the store twice | Never read or revoke on a lagging replica |
 | Stolen session used for long | Idle timeout 30 min, absolute lifetime 12 h, revocation, list of sessions per user | Show sessions to users; end them on password change |
 | Sensitive action from an unattended session | `RequireRecent` with a 5-minute window, separately for a second factor | Decide which actions need it |
 | Token kept valid by confirming the password | `Reauthenticate` keeps the token but never extends the absolute lifetime or finishes a limited session | Rotate on every privilege change |

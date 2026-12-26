@@ -54,7 +54,8 @@ session.
   When no row changed, return an error wrapping `session.ErrRevoked` if
   the session exists and `ErrNotFound` if it does not. Of several
   concurrent calls exactly one may succeed: `Manager.Rotate` relies on
-  it so that a token yields one new session, not two.
+  it so that a token yields one new session, not two, and so that a
+  rotation notices a session revoked under it.
 - **RevokeID** keeps the first revocation the same way but returns nil
   when the session is already revoked; it returns `ErrNotFound` only
   when no session with that ID belongs to that user.
@@ -68,7 +69,8 @@ session.
 - Keep `revoke_reason` as given: the middleware reads it to leave the
   cookie of a rotated session alone.
 - **RevokeUser** revokes the user's unrevoked sessions except one ID and
-  returns how many rows changed.
+  returns how many rows changed. One `UPDATE` is enough, see
+  [rotation and revocation](#rotation-and-revocation).
 - **List** returns the user's unrevoked sessions, expired ones included,
   ordered by `created_at`, then `id`. The manager filters out the
   expired ones.
@@ -97,13 +99,47 @@ func TestSessionStore(t *testing.T) {
 Each check gets a fresh store. The checks use times at whole seconds and
 treat a `nil` and an empty `Data` map as equal.
 
-## Rotation and transactions
+Every call must see what calls that returned before it began have
+written, on every instance of your application: do not read or revoke on
+a lagging replica.
 
-`Manager.Rotate` revokes the old session and then creates the new one,
-in two calls. If the second fails, the user is signed out, which is the
-safe outcome; no transaction is needed. If your store can do both in one
-transaction, nothing in the manager prevents it, but the interface keeps
-them apart so that simple stores stay simple.
+## Rotation and revocation
+
+`Manager.Rotate` is two writes: it creates the new session, then revokes
+the old one; no transaction is needed. A `RevokeUser` (or `RevokeScope`)
+at the same time cannot be slipped past:
+
+- If it reaches the old session first, `Revoke` returns `ErrRevoked` and
+  the manager revokes the new session and refuses the rotation.
+- If `Revoke` got there first, the new session was already stored. Under
+  PostgreSQL's READ COMMITTED a running `UPDATE` does not see rows
+  inserted after it started, so the manager runs `RevokeUser` and
+  `RevokeScope` twice; the second statement finds the new row.
+
+Two rotations in a row during the first statement are covered too: the
+second statement finds the last session. What is still missed is a session
+rotated once while the first statement runs and again while the second
+runs: the newest session stays live.
+
+To close that for `RevokeUser`, have `Create` and `RevokeUser` take the
+same per-user lock in their transaction (in PostgreSQL, for example,
+`pg_advisory_xact_lock`). Take it in a statement of its own, before the
+`UPDATE`: a statement's snapshot is older than a lock it waits for
+itself. A per-user lock does nothing for `RevokeScope`, which needs a lock
+on the scope that `Create` takes too. SQLite, with its single writer, and
+`MemoryStore` have no such gap.
+
+`Revoke` and `RevokeID` of the old session do not reach the new one once
+the rotation has revoked the old: see
+[second factors and step-up](step-up.md).
+
+When a write fails, the manager never returns a token. The old session
+stays usable unless the revocation had in fact been applied, and the
+manager revokes the session it just created, even if the request was
+canceled. That includes a `Create` that reports `ErrDuplicate` for its
+own write, as after a retry: the manager looks the digest up and revokes
+the row only if it holds the CSRF secret of this call. Should that fail too, or the process stop in between, the row
+stays until `Purge` removes it as idle. Nobody holds its token.
 
 ## Optional interfaces
 
