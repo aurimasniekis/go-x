@@ -19,6 +19,10 @@ import (
 // [ErrInvalidPath] for a dst [Open] would refuse, and a wrapped driver error
 // otherwise; a partly written dst is removed. Cancel ctx to stop it, if the
 // driver supports interrupting statements.
+//
+// Snapshot writes one file under the given name. For timestamped backups with
+// retention, verification and restore, see
+// [github.com/aurimasniekis/go-x/sqlbackup].
 func (db *DB) Snapshot(ctx context.Context, dst string) error {
 	if db.closed.Load() {
 		return fmt.Errorf("sqlitedb: snapshot: %w", ErrClosed)
