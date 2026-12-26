@@ -110,6 +110,22 @@ func ExampleFiles() {
 	// Output: 1 file, 5 bytes
 }
 
+// KeepNewest protects the newest files from an age cleanup, so it cannot
+// empty the directory: both logs are old enough here, and one stays.
+func ExampleFileSource_KeepNewest() {
+	db, dir, cleanup := exampleData()
+	defer cleanup()
+	s, err := storage.New(db, dir, []storage.Category{
+		{ID: "logs", Source: storage.Files("logs", ".log").KeepNewest(1)},
+	}, clock())
+	check(err)
+
+	res, err := s.Cleanup(context.Background(), "logs", time.Hour, false)
+	check(err)
+	fmt.Println("removed:", res.Count)
+	// Output: removed: 1
+}
+
 // An age below the category's MinAge is refused.
 func ExampleStorage_Cleanup() {
 	db, dir, cleanup := exampleData()

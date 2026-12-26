@@ -105,6 +105,7 @@ func TestNewInvalid(t *testing.T) {
 		{name: "empty directory", dir: dir, cats: one(storage.Files("", ".log"))},
 		{name: "empty suffix", dir: dir, cats: one(storage.Files(".", ""))},
 		{name: "suffix with separator", dir: dir, cats: one(storage.Files(".", "a/b"))},
+		{name: "negative keep", dir: dir, cats: one(storage.Files(".", ".log").KeepNewest(-1))},
 		{name: "nil pruner", db: db, cats: one(storage.Pruned(ok, nil))},
 		{name: "nil pruned", db: db, cats: one((*storage.PrunedSource)(nil))},
 		{name: "pruned with where", db: db, cats: one(storage.Pruned(
