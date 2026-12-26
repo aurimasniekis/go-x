@@ -466,6 +466,14 @@
       "name": "ulid",
       "tier": "foundation",
       "description": "Sortable unique identifiers (ULID) and typed, prefixed IDs."
+    },
+    {
+      "name": "webhook",
+      "tier": "feature",
+      "description": "Signed outgoing webhooks on SQLite: endpoints, one delivery per receiver, HMAC signatures with secret rotation, retries and SSRF-safe sending.",
+      "allow": [
+        "sqlitedb"
+      ]
     }
   ],
   "tooling": [
