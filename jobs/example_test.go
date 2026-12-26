@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite" // the SQLite driver sqlitedb opens by default
@@ -192,6 +193,48 @@ func ExamplePeriodic() {
 	// cleanup panicked: disk hiccup
 	// second call ran
 	// stopped: <nil>
+}
+
+// A Scheduler runs named periodic tasks that can be listed and started by
+// hand. Here a frequent task starts the hourly report ahead of its schedule.
+func ExampleScheduler() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var s *jobs.Scheduler
+	var once sync.Once
+	s, err := jobs.NewScheduler([]jobs.Task{
+		{Name: "report", Description: "Send the usage report", Every: time.Hour, Run: func(context.Context) error {
+			fmt.Println("report: running")
+			cancel()
+			return nil
+		}},
+		{Name: "trigger", Every: time.Millisecond, Run: func(context.Context) error {
+			once.Do(func() {
+				fmt.Println("start itself:", errors.Is(s.Start("trigger"), jobs.ErrRunning))
+				if err := s.Start("report"); err != nil {
+					fmt.Println(err)
+				}
+			})
+			return nil
+		}},
+	})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("before Run:", s.Start("report"))
+
+	// Run blocks until ctx ends and the running tasks have returned.
+	if err := s.Run(ctx); err != nil {
+		panic(err)
+	}
+	st := s.Status()[0]
+	fmt.Printf("%s: %s, every %v, runs %d, failures %d\n", st.Name, st.Description, st.Every, st.Runs, st.Failures)
+	// Output:
+	// before Run: jobs: scheduler is not running
+	// start itself: true
+	// report: running
+	// report: Send the usage report, every 1h0m0s, runs 1, failures 0
 }
 
 // Purge old finished jobs from a Periodic loop to keep the table small.
