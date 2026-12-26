@@ -79,6 +79,14 @@ func TestBusyRetryStartsAfresh(t *testing.T) {
 			}
 			return verify(t, s).Events
 		}, n + 1},
+		{"prune preview", "auditchain.prune_preview", func(t *testing.T, s *auditchain.Store) int64 {
+			t.Helper()
+			events, _, err := s.PrunePreview(t.Context(), epoch.Add(24*time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return events
+		}, n - 1},
 		{"prune", "auditchain.prune", func(t *testing.T, s *auditchain.Store) int64 {
 			t.Helper()
 			deleted, err := s.Prune(t.Context(), epoch.Add(24*time.Hour))

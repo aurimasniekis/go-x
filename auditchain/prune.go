@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/audit"
@@ -38,6 +39,8 @@ const ActionPruned = "audit.pruned"
 //
 // The cut is decided once, against the chain as it was when Prune started:
 // the events that Prune itself appends are never deleted by the same call.
+// Because of those events the table shrinks by less than the returned count.
+// [Store.PrunePreview] reports the count beforehand.
 func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
 	var total, top int64
 	for {
@@ -55,6 +58,65 @@ func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
 		}
 		total += n
 	}
+}
+
+// PrunePreview reports what [Store.Prune] with the same before would delete,
+// without changing anything: events is the number Prune would return, and
+// bytes is the summed length of the values stored in those events' columns
+// (integers count as their decimal digits). bytes is an estimate of the data
+// removed, not of the space the database file gives back: it leaves out row
+// and index overhead, and the file does not shrink by itself.
+//
+// The table shrinks by less than events rows, and by less than bytes,
+// because Prune appends one [ActionPruned] event per batch.
+//
+// Both numbers come from one read transaction, so they describe the chain at
+// that moment; a later Prune can differ when events were written in between.
+// Both are 0 when nothing would be deleted. It returns the database's error
+// wrapped.
+func (s *Store) PrunePreview(ctx context.Context, before time.Time) (events, bytes int64, err error) {
+	// The stored columns hold no NULLs, so their lengths can be added up.
+	size := "octet_length(" + strings.ReplaceAll(columns, ", ", ") + octet_length(") + ")"
+	err = s.db.ReadTx(ctx, "auditchain.prune_preview", func(tx *sqlitedb.Tx) error {
+		events, bytes = 0, 0 // ReadTx runs fn again on SQLITE_BUSY
+		head, err := s.head(ctx, tx)
+		if err != nil {
+			return err
+		}
+		a, _, err := s.anchor(ctx, tx)
+		if err != nil {
+			return err
+		}
+		newest, found, err := s.pruneBoundary(ctx, tx, sqlitedb.Millis(before), a.seq, head.seq)
+		if err != nil || !found {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*), SUM("+size+") FROM "+s.tables.Events+
+			" WHERE seq <= ?", newest).Scan(&events, &bytes); err != nil {
+			return fmt.Errorf("auditchain: measure prunable events: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return events, bytes, nil
+}
+
+// pruneBoundary returns the sequence number of the newest event a prune
+// removes: the newest one older than cutoff, after the anchor from and before
+// the head top. found is false when there is none. Every event up to it goes,
+// whatever its time.
+func (s *Store) pruneBoundary(ctx context.Context, q audit.Querier, cutoff, from, top int64) (newest int64, found bool, err error) {
+	err = q.QueryRowContext(ctx, "SELECT seq FROM "+s.tables.Events+
+		" WHERE at < ? AND seq > ? AND seq < ? ORDER BY seq DESC LIMIT 1", cutoff, from, top).Scan(&newest)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, false, nil
+	case err != nil:
+		return 0, false, fmt.Errorf("auditchain: find prune boundary: %w", err)
+	}
+	return newest, true, nil
 }
 
 // pruneOnce deletes one batch. top is the head sequence number when Prune
@@ -78,14 +140,9 @@ func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, to
 	}
 	// newest is the newest old event; the batch ends at it or after
 	// pruneBatch events, whichever comes first.
-	var newest int64
-	err = q.QueryRowContext(ctx, "SELECT seq FROM "+s.tables.Events+
-		" WHERE at < ? AND seq > ? AND seq < ? ORDER BY seq DESC LIMIT 1", cutoff, from, *top).Scan(&newest)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return 0, nil
-	case err != nil:
-		return 0, fmt.Errorf("auditchain: find prune boundary: %w", err)
+	newest, found, err := s.pruneBoundary(ctx, q, cutoff, from, *top)
+	if err != nil || !found {
+		return 0, err
 	}
 	var b pruned
 	err = q.QueryRowContext(ctx, "SELECT seq, hash, at FROM (SELECT seq, hash, at FROM "+s.tables.Events+
