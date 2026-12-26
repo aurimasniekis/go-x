@@ -47,6 +47,10 @@ const (
 	ActionTwoFactorDisabled Action = "two_factor.disabled"
 	// ActionTwoFactorReset: [Service.ResetTwoFactor]. Account.
 	ActionTwoFactorReset Action = "two_factor.reset"
+	// ActionAccessEnded: a [Service.ResetTwoFactor] with [WithEndAccess] on an
+	// account that had no second factor, so that only its access ended.
+	// Account.
+	ActionAccessEnded Action = "account.access_ended"
 	// ActionRecoveryCodesReplaced: [Store.ReplaceRecoveryCodes]. Account.
 	ActionRecoveryCodesReplaced Action = "recovery_codes.replaced"
 	// ActionRecoveryCodeUsed: [Store.UseRecoveryCode]. Account.
@@ -82,6 +86,12 @@ type Recorded struct {
 	// PasswordChanged is true when the write set a new password: an account
 	// created with one, a [Change].Password or [ActionPasswordChanged].
 	PasswordChanged bool `json:"password_changed"`
+	// AccessEnded is true when the write ended all access of the account: its
+	// sessions, its API tokens (with [WithTokens]) and what the [WithRevoke]
+	// functions end. That is a disable, an enable, a delete, and a call with
+	// [Change].EndAccess or [WithEndAccess]. It is false when only the
+	// sessions ended.
+	AccessEnded bool `json:"access_ended"`
 	// Identity is the SSO identity linked or unlinked, else nil. The identity
 	// that [Store.CreateFederated] links to its new account is here too.
 	Identity *IdentityRef `json:"identity,omitempty"`
@@ -151,9 +161,11 @@ type entry struct {
 	account  *Account
 	group    *Group
 	password bool
-	identity *IdentityRef
-	added    []string
-	removed  []string
+	// accessEnded is set by change.endAccess.
+	accessEnded bool
+	identity    *IdentityRef
+	added       []string
+	removed     []string
 }
 
 // recording reports whether there is anyone to tell, to spare the reads.
@@ -166,7 +178,7 @@ func (s *Store) record(ctx context.Context, tx *sqlitedb.Tx, q renamed, e entry)
 	}
 	for _, f := range *s.cfg.records {
 		// Each function gets values of its own.
-		c := Recorded{Action: e.action, PasswordChanged: e.password, Added: slices.Clone(e.added), Removed: slices.Clone(e.removed)}
+		c := Recorded{Action: e.action, PasswordChanged: e.password, AccessEnded: e.accessEnded, Added: slices.Clone(e.added), Removed: slices.Clone(e.removed)}
 		if e.identity != nil {
 			c.Identity = new(*e.identity)
 		}

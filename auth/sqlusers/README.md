@@ -10,7 +10,8 @@ Accounts, roles and groups in SQLite, for services that sign users in with
   `rbac.GrantLoader` of the service;
 - a `Service` that administers accounts and groups: it checks the caller,
   never removes the last usable administrator, ends sessions, tokens and
-  grants when an account is disabled or deleted, and reloads RBAC;
+  grants when an account is disabled or deleted (and, on request, with a
+  password or two-factor reset), and reloads RBAC;
 - `WithRecord`, which calls your function in the transaction of every change,
   for audit entries, change feeds and outgoing events.
 
@@ -48,6 +49,19 @@ principal is checked as that caller; a context without one is a system call,
 so **guard the routes** that reach the `Service`. Routes with another kind of
 sign-in, such as auth/oauth access tokens, also need
 [`WithCaller`](docs/wiring.md).
+
+## Ending all access
+
+A new password and a two-factor reset end the sessions only. When an account
+may be in someone else's hands, end its API tokens and OAuth grants with it:
+
+```go
+_, err = users.Update(ctx, id, sqlusers.Change{Password: &pw, EndAccess: true}, version)
+_, err = users.ResetTwoFactor(ctx, id, sqlusers.WithEndAccess())
+```
+
+OAuth grants need a [`WithRevoke`](docs/wiring.md) function. See
+[recovering a compromised account](docs/wiring.md) for the other steps.
 
 ## Recording changes
 

@@ -11,7 +11,9 @@
 //     the transaction of every change;
 //   - [NewService], whose [Service] administers accounts and groups: it checks
 //     the caller, keeps at least one usable administrator, ends access when an
-//     account is disabled or deleted and reloads the RBAC engine.
+//     account is disabled or deleted, or on request with a password reset
+//     ([Change].EndAccess) or a two-factor reset ([WithEndAccess]), and
+//     reloads the RBAC engine.
 //
 // An account's direct roles are the ones given to it. Its effective roles are
 // the direct roles plus the roles of every group it is in, each once. A usable

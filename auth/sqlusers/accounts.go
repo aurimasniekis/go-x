@@ -79,6 +79,13 @@ type Change struct {
 	Email *string
 	// Password cannot be empty: a password is never removed.
 	Password *string
+	// EndAccess, with Password, also revokes the API tokens (see
+	// [WithTokens]) and runs the [WithRevoke] functions, in the same
+	// transaction. Without it a new password ends the sessions only. Use it
+	// when the account may be in someone else's hands. It is refused with
+	// [ErrPasswordRequired] when Password is nil; [Service.ResetTwoFactor]
+	// takes [WithEndAccess] instead.
+	EndAccess bool
 	// Roles replaces the direct roles.
 	Roles *[]rbac.Role
 	// Groups replaces the memberships. Only the account's version is checked.
@@ -89,7 +96,7 @@ type Change struct {
 // guarded reports whether c changes the profile fields only.
 func (c Change) guarded() bool {
 	return (c.DisplayName != nil || c.Email != nil) && c.Username == nil && c.Password == nil &&
-		c.Roles == nil && c.Groups == nil && c.Disabled == nil
+		c.Roles == nil && c.Groups == nil && c.Disabled == nil && !c.EndAccess
 }
 
 // Filter selects a page of [Service.List].
@@ -467,7 +474,9 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Account, error) {
 // Disabling an account ends its sessions, revokes its tokens and runs
 // [WithRevoke]. Enabling it does all of that again, so that nothing created by
 // a request that was in flight during the disable comes back. A new password
-// ends its sessions.
+// ends its sessions; with [Change].EndAccess it also revokes the tokens and
+// runs [WithRevoke], with the reason "password_changed". In an update that
+// disables or enables too, the reason is the one of that.
 //
 // A username, display name or address equal to the stored one is kept as it
 // is, even when it would not be accepted as a new value.
@@ -475,8 +484,9 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Account, error) {
 // It returns [ErrNotAdmin], [ErrNotFound] for the account or a group in in,
 // [ErrVersion], [ErrInvalidUsername], [ErrInvalidDisplayName],
 // [ErrInvalidEmail], [ErrUnknownRole],
-// [ErrPasswordRequired], [ErrUsernameTaken], [ErrOwnRole], [ErrLastAdmin],
-// the password errors of the [Hasher], or [ErrReload] with the saved account.
+// [ErrPasswordRequired] (an empty password, or [Change].EndAccess without a
+// password), [ErrUsernameTaken], [ErrOwnRole], [ErrLastAdmin], the password
+// errors of the [Hasher], or [ErrReload] with the saved account.
 func (s *Service) Update(ctx context.Context, id string, in Change, ifVersion int64) (Account, error) {
 	var hash string
 	if in.Password != nil && *in.Password != "" {
@@ -516,6 +526,10 @@ func (s *Service) Update(ctx context.Context, id string, in Change, ifVersion in
 
 // update applies in to the account u.
 func (c *change) update(u userRow, in Change, hash string) error {
+	// Ignoring the flag would leave access that the caller believes is gone.
+	if in.EndAccess && in.Password == nil {
+		return fail(apperr.CodeInvalid, ErrPasswordRequired, "ending access needs a new password")
+	}
 	next := u
 	if in.Username != nil && !unchanged(*in.Username, u.username) {
 		name, err := normalizeUsername(*in.Username)
@@ -575,7 +589,8 @@ func (c *change) update(u userRow, in Change, hash string) error {
 		}
 		changed = changed || ch
 	}
-	if !changed {
+	// A hasher can return the stored hash again; access still has to end.
+	if !changed && !in.EndAccess {
 		return nil
 	}
 	c.users[u.id] = true
@@ -595,6 +610,8 @@ func (c *change) update(u userRow, in Change, hash string) error {
 		return c.endAccess(u.id, reasonDisabled)
 	case enabling:
 		return c.endAccess(u.id, reasonEnabled)
+	case in.EndAccess:
+		return c.endAccess(u.id, reasonPassword)
 	case in.Password != nil:
 		return c.endSessions(u.id, reasonPassword)
 	}
@@ -694,11 +711,36 @@ func (s *Service) Delete(ctx context.Context, id string, ifVersion int64) error 
 	return s.reload(ctx)
 }
 
+// ResetOption configures one call of [Service.ResetTwoFactor].
+type ResetOption func(*resetConfig)
+
+type resetConfig struct{ endAccess bool }
+
+// WithEndAccess makes [Service.ResetTwoFactor] end all access of the account:
+// besides the sessions it revokes the API tokens (see [WithTokens]) and runs
+// the [WithRevoke] functions with the reason "two_factor_reset", in the same
+// transaction. It does so also when the account has no second factor to reset.
+// By default only a reset ends access, and only the sessions.
+func WithEndAccess() ResetOption {
+	return func(c *resetConfig) { c.endAccess = true }
+}
+
 // ResetTwoFactor turns two-factor authentication off for an account that lost
-// it: the secret and the recovery codes are deleted and the sessions end. It
-// changes nothing when there is nothing to reset. It returns [ErrNotAdmin] or
-// [ErrNotFound].
-func (s *Service) ResetTwoFactor(ctx context.Context, id string) (Account, error) {
+// it: the secret and the recovery codes are deleted and the sessions end. API
+// tokens and OAuth grants stay, unless [WithEndAccess] is given.
+//
+// When there is nothing to reset it changes nothing. With [WithEndAccess] it
+// still ends all access then, and [WithRecord] records [ActionAccessEnded];
+// the account and its version stay as they were.
+//
+// It returns [ErrNotAdmin] or [ErrNotFound].
+func (s *Service) ResetTwoFactor(ctx context.Context, id string, opts ...ResetOption) (Account, error) {
+	var cfg resetConfig
+	for _, o := range opts {
+		if o != nil {
+			o(&cfg)
+		}
+	}
 	var out Account
 	err := s.write(ctx, writeOp{
 		name: "reset_two_factor",
@@ -708,14 +750,24 @@ func (s *Service) ResetTwoFactor(ctx context.Context, id string) (Account, error
 		},
 		apply: func(c *change) error {
 			has, err := hasTOTP(c.ctx, c.q, id)
-			if err != nil || !has {
+			if err != nil {
 				return err
 			}
-			if err := clearTOTP(c.ctx, c.q, id); err != nil {
-				return fmt.Errorf("clear: %w", err)
+			switch {
+			case has:
+				if err := clearTOTP(c.ctx, c.q, id); err != nil {
+					return fmt.Errorf("clear: %w", err)
+				}
+				c.users[id] = true
+				c.done = entry{action: ActionTwoFactorReset, userID: id}
+			case cfg.endAccess:
+				c.done = entry{action: ActionAccessEnded, userID: id}
+			default:
+				return nil
 			}
-			c.users[id] = true
-			c.done = entry{action: ActionTwoFactorReset, userID: id}
+			if cfg.endAccess {
+				return c.endAccess(id, reasonTwoFactorReset)
+			}
 			return c.endSessions(id, reasonTwoFactorReset)
 		},
 		result: func(c *change) (err error) {

@@ -58,25 +58,29 @@ type Hasher interface {
 type ServiceOption func(*Service)
 
 // WithSessions sets what ends sessions when an account is disabled, enabled
-// again or deleted, its password changes or its two-factor authentication is reset.
-// Required.
+// again or deleted, its password changes, its two-factor authentication is
+// reset or [WithEndAccess] is used. Required.
 func WithSessions(r SessionRevoker) ServiceOption {
 	return func(s *Service) { s.sessions = r }
 }
 
 // WithTokens sets what revokes the API tokens of an account that is disabled,
-// enabled again or deleted. Needed if the application issues API tokens; by default none are
-// revoked.
+// enabled again or deleted, and of one whose access is ended with
+// [Change].EndAccess or [WithEndAccess]. A new password or a two-factor reset
+// alone leaves them. Needed if the application issues API tokens; by default
+// none are revoked.
 func WithTokens(r TokenRevoker) ServiceOption {
 	return func(s *Service) { s.tokens = r }
 }
 
-// WithRevoke adds a step that ends other access of an account that is
-// disabled, enabled again or deleted, such as OAuth grants, in the same
-// transaction. The reason is "account_disabled", "account_enabled" or
-// "account_deleted". An error rolls the
-// whole change back. f can run more than once when the database is busy. It
-// runs before the functions of [WithRecord].
+// WithRevoke adds a step that ends other access of an account, such as OAuth
+// grants, in the transaction of the change. It runs when an account is
+// disabled, enabled again or deleted, with the reason "account_disabled",
+// "account_enabled" or "account_deleted", and when [Change].EndAccess or
+// [WithEndAccess] ends access, with the reason "password_changed" or
+// "two_factor_reset". A new password or a two-factor reset without them does
+// not run it. An error rolls the whole change back. f can run more than once
+// when the database is busy. It runs before the functions of [WithRecord].
 // Needed with auth/oauth; by default there is none. Several add up.
 func WithRevoke(f func(ctx context.Context, tx *sqlitedb.Tx, userID, reason string) error) ServiceOption {
 	return func(s *Service) {
@@ -427,8 +431,10 @@ func (c *change) endSessions(userID, reason string) error {
 	return nil
 }
 
-// endAccess ends everything a disabled or deleted account can act with.
+// endAccess ends everything the account can act with. The write sets c.done
+// before it calls this.
 func (c *change) endAccess(userID, reason string) error {
+	c.done.accessEnded = true
 	if err := c.endSessions(userID, reason); err != nil {
 		return err
 	}
