@@ -131,15 +131,49 @@ send a password link, and restrict who may change the address.
 ## Disabling
 
 A disabled account does not exist for the sign-in lookups, and its sessions,
-tokens and OAuth grants are revoked. A request that was already in flight can
-still store a session or a token after that; it does not work while the
-account is disabled, and enabling the account revokes everything again, in the
-same transaction. So `WithRevoke` runs on disable, on enable and on delete.
+tokens and OAuth grants are revoked, in the transaction that disables it.
+Enabling the account revokes everything again, in the same way, so
+`WithRevoke` runs on disable, on enable and on delete.
 
-A new password ends the sessions, but the same race exists: a sign-in that
-checked the old password just before the change can create a session just
-after it, and that session works. After resetting the password of an account
-you believe is in someone else's hands, disable and enable it.
+A new password and `ResetTwoFactor` end the sessions only. API tokens and
+OAuth grants stay. To end them too, disable and enable the account.
+
+## Changes during a sign-in
+
+A sign-in checks the account and stores a session in two steps, and an
+administrator can change the account in between. This module requires
+[auth/webapi](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../webapi/README.md) v0.4.1 and
+[auth/session](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../session/README.md) v0.6.1, or later. That auth/webapi
+reads the account again after it stores a session or an API token, and
+revokes it and refuses the request when the account no longer matches: see
+[what is checked on each path](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../webapi/docs/account-changes.md). So a
+sign-in with the old password that races with a password reset leaves no
+working session, and you do not have to disable and enable the account for
+that. An SSO sign-in does not use the password, so a reset does not refuse
+it.
+
+The `Service` does what auth/webapi asks of a service. It changes the account
+and revokes in one `BEGIN IMMEDIATE` transaction, in the database that holds
+the sessions, so a session is stored either before the transaction, which
+ends it, or after it, and then it is checked against the changed account. The
+`Store` lookups read the database, so they show a committed change at once.
+The one difference is the API tokens: auth/webapi says to revoke them after
+every such change, and the `Service` does so on disable, enable and delete
+(with `WithTokens`), not on a new password or a two-factor reset. A racing
+`POST /tokens` is still refused; tokens made earlier keep working.
+
+This does **not** cover:
+
+- **Your own sign-in code**, or an application that still builds with
+  auth/webapi older than v0.4.1 (possible with auth/sqlusers v0.1.0). A
+  sign-in that checked the old password just before the change can store a
+  session just after it, and that session works. Read the account again after
+  storing, as auth/webapi does, or disable and enable the account after you
+  reset the password of one you believe is in someone else's hands.
+- **Anything else in flight while you disable**, such as an OAuth consent: it
+  can still store a grant. A session or an API token stored that way does not
+  work while the account is disabled, and enabling the account revokes
+  everything again.
 
 ## Recovering a compromised account
 
@@ -150,7 +184,7 @@ you believe is in someone else's hands, disable and enable it.
    account without a password can only be removed after setting one.
 3. Set a new password, check the e-mail address, and call `ResetTwoFactor`,
    because the second factor may be the intruder's.
-4. Enable it.
+4. Enable it. This revokes its sessions, tokens and grants once more.
 
 ## More than one process
 
