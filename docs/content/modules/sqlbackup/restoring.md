@@ -32,7 +32,8 @@ res, err := m.RestoreBundle(ctx, "app.bundle", "data/app.db")
 taken before a failed upgrade. The restore:
 
 1. takes the lock `data/app.db.lock`;
-2. unpacks into a temporary directory inside `data` and verifies everything;
+2. unpacks into a temporary directory inside `data` and verifies everything,
+   after removing [what a crashed restore left](backups.md#leftovers-of-crashed-runs);
 3. checks that no connection holds the database, and lets SQLite fold its WAL
    into the file;
 4. replaces the extra files, then the database, each with an atomic rename,

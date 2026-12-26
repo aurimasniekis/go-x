@@ -21,8 +21,8 @@ Backup and restore for SQLite apps: online backups with a manifest, verification
   (or `quick_check`).
 - **Restore:** one archive with the backup and extra files, restored into a
   stopped app's data directory with atomic renames, keeping what it replaces.
-- **Upkeep:** a hook that backs up before migrations run, and retention by
-  count and age.
+- **Upkeep:** a hook that backs up before migrations run, retention by count
+  and age, and removal of the staging directories that crashed runs left.
 
 ## Usage
 

@@ -56,6 +56,10 @@ type RestoredFile struct {
 // their names; remove them when you no longer need them. The -wal, -shm and
 // -journal files of the old database never stay next to the new one.
 //
+// What a crashed restore left in the data directory, directories named
+// ".restore-" and a number, is removed first, under the rules of
+// [Manager.CreateIn].
+//
 // The application must be stopped. A running one is detected, with an error
 // wrapping [ErrLive], when it holds the lock of sqlitedb.WithLock (Unix) or
 // has the database open in WAL mode or in a transaction; an idle connection
@@ -131,11 +135,12 @@ func (m *Manager) restore(ctx context.Context, dbPath string, stage func(staging
 		defer func() { _ = lock.Close() }()
 	}
 
-	staging, err := os.MkdirTemp(dir, stagingPrefix+"*")
+	m.removeLeftovers(ctx, dir, stagingPrefix)
+	staging, done, err := m.newStaging(ctx, dir, stagingPrefix)
 	if err != nil {
-		return Restored{}, fmt.Errorf("sqlbackup: %w", err)
+		return Restored{}, err
 	}
-	defer func() { _ = os.RemoveAll(staging) }()
+	defer done()
 	index, err := stage(staging)
 	if err != nil {
 		return Restored{}, err
