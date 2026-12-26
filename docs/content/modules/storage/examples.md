@@ -55,6 +55,31 @@ removed: 1
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/storage#example-package)
 
+## FileSource.KeepNewest
+
+KeepNewest protects the newest files from an age cleanup, so it cannot empty the directory: both logs are old enough here, and one stays.
+
+```go
+db, dir, cleanup := exampleData()
+defer cleanup()
+s, err := storage.New(db, dir, []storage.Category{
+    {ID: "logs", Source: storage.Files("logs", ".log").KeepNewest(1)},
+}, clock())
+check(err)
+
+res, err := s.Cleanup(context.Background(), "logs", time.Hour, false)
+check(err)
+fmt.Println("removed:", res.Count)
+```
+
+Output:
+
+```text
+removed: 1
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/storage#example-FileSource.KeepNewest)
+
 ## Files
 
 Files covers the files with a suffix in one directory below the one given to New.
