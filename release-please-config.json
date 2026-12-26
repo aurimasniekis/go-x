@@ -271,6 +271,9 @@
     "sealstream": {
       "component": "sealstream"
     },
+    "settings": {
+      "component": "settings"
+    },
     "spa": {
       "component": "spa"
     },

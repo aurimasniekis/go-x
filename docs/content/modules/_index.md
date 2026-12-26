@@ -79,6 +79,7 @@ Import the ones you need and pin each independently.
 | [redact](redact/_index.md) | foundation | Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text. |
 | [s3](s3/_index.md) | foundation | S3-compatible object client (AWS S3, R2, MinIO) on the standard library: SigV4, path-style and virtual-hosted URLs, streaming put and get, ranges, paginated listing, no redirects and private-network refusal. |
 | [sealstream](sealstream/_index.md) | feature | Streaming authenticated encryption for large files such as backups: framed ChaCha20-Poly1305 (SMBAK1) with per-stream HKDF keys, a wrapped data key and truncation, append and reorder detection. |
+| [settings](settings/_index.md) | feature | Typed settings sections in SQLite: validated values with versions for optimistic concurrency and sealed, write-only secrets. |
 | [spa](spa/_index.md) | foundation | Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces. |
 | [speech](speech/_index.md) | foundation | Provider-neutral streaming speech recognition and synthesis: stream interfaces, resilient fallback, takes, pacing, text helpers and test fakes. |
 | [sqlbackup](sqlbackup/_index.md) | feature | Backup and restore for SQLite apps: online backups with a manifest, verification, offline restore bundles, pre-migration backups and pruning. |

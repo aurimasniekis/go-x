@@ -387,6 +387,14 @@
       "description": "Streaming authenticated encryption for large files such as backups: framed ChaCha20-Poly1305 (SMBAK1) with per-stream HKDF keys, a wrapped data key and truncation, append and reorder detection."
     },
     {
+      "name": "settings",
+      "tier": "feature",
+      "description": "Typed settings sections in SQLite: validated values with versions for optimistic concurrency and sealed, write-only secrets.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "spa",
       "tier": "foundation",
       "description": "Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces."
