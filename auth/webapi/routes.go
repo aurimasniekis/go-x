@@ -34,6 +34,8 @@ type route struct {
 	query        []string // optional query parameters
 	status       int      // success status
 	response     reflect.Type
+	// retryAfter marks a redirect that may carry Retry-After.
+	retryAfter bool
 	// errors are the problem codes of the route beyond those that follow
 	// from its access, method and body.
 	errors []apperr.Code
@@ -69,8 +71,8 @@ func (a *API) routes() []route {
 		{method: post, path: "/2fa/recovery-codes", id: "authRegenerateRecoveryCodes", summary: "Replace the recovery codes", access: accessFull, serveAs: a.regenRecovery, status: ok, response: confirmation, errors: codes(stepUp, apperr.CodeConflict)},
 		{method: get, path: "/sessions", id: "authListSessions", summary: "List the user's sessions", access: accessFull, serveAs: a.listSessions, status: ok, response: reflect.TypeFor[[]SessionInfo]()},
 		{method: del, path: "/sessions/{id}", id: "authRevokeSession", summary: "End one of the user's sessions", access: accessFull, serveAs: a.revokeSession, status: noContent, errors: codes(nil, apperr.CodeNotFound)},
-		{method: get, path: "/sso/{provider}/start", id: "authSSOStart", summary: "Redirect to an identity provider", access: accessOptional, serve: a.ssoStart, query: []string{"next", "reauth"}, status: redirect, errors: codes(stepUp[1:], apperr.CodeNotFound, apperr.CodeUnauthenticated)},
-		{method: get, path: "/sso/{provider}/callback", id: "authSSOCallback", summary: "Finish an SSO flow and redirect into the app", access: accessOptional, serve: a.ssoCallback, query: []string{"state", "code", "iss", "error", "error_description"}, status: redirect, errors: codes(nil, apperr.CodeNotFound)},
+		{method: get, path: "/sso/{provider}/start", id: "authSSOStart", summary: "Redirect to an identity provider", access: accessOptional, serve: a.ssoStart, query: []string{"next", "reauth"}, status: redirect, retryAfter: true, errors: codes(stepUp[1:], apperr.CodeNotFound, apperr.CodeUnauthenticated)},
+		{method: get, path: "/sso/{provider}/callback", id: "authSSOCallback", summary: "Finish an SSO flow and redirect into the app", access: accessOptional, serve: a.ssoCallback, query: []string{"state", "code", "iss", "error", "error_description"}, status: redirect, errors: codes(nil, apperr.CodeNotFound, apperr.CodeUnauthenticated)},
 	}
 	if a.cfg.Tokens != nil {
 		rs = append(rs,

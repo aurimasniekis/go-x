@@ -100,7 +100,11 @@ func (a *API) operation(s schemas, rt *route) (object, error) {
 	}
 	success := object{"description": http.StatusText(rt.status)}
 	if rt.status == http.StatusSeeOther {
-		success["headers"] = object{"Location": object{"schema": object{"type": "string"}}}
+		headers := object{"Location": object{"schema": object{"type": "string"}}}
+		if rt.retryAfter {
+			headers["Retry-After"] = retryAfterHeader()
+		}
+		success["headers"] = headers
 	}
 	if rt.response != nil {
 		schema, err := s.of(rt.response)
@@ -125,7 +129,7 @@ func (a *API) operation(s schemas, rt *route) (object, error) {
 			"content":     content(apperr.ProblemMediaType, ref("Problem")),
 		}
 		if status == http.StatusTooManyRequests {
-			res["headers"] = object{"Retry-After": object{"schema": object{"type": "integer"}}}
+			res["headers"] = object{"Retry-After": retryAfterHeader()}
 		}
 		responses[strconv.Itoa(status)] = res
 	}
@@ -155,7 +159,8 @@ func (a *API) parameters(rt *route) []object {
 
 // problemCodes are all the codes the route answers with.
 func (rt *route) problemCodes() []apperr.Code {
-	codes := append([]apperr.Code{apperr.CodeInternal}, rt.errors...)
+	// Any route may meet a request that was canceled or ran out of time.
+	codes := append([]apperr.Code{apperr.CodeInternal, apperr.CodeCanceled, apperr.CodeDeadlineExceeded}, rt.errors...)
 	if rt.access >= accessSession {
 		codes = append(codes, apperr.CodeUnauthenticated)
 	}
@@ -170,6 +175,8 @@ func (rt *route) problemCodes() []apperr.Code {
 	}
 	return codes
 }
+
+func retryAfterHeader() object { return object{"schema": object{"type": "integer"}} }
 
 func content(mediaType string, schema object) object {
 	return object{mediaType: object{"schema": schema}}

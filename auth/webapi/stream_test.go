@@ -46,6 +46,8 @@ type streamEnv struct {
 	sessions *session.Manager
 	tokens   *token.Manager[webapi.TokenScope]
 	revs     *session.Revocations
+	// handling, when set, is run by the stream's handler before it waits.
+	handling func(*http.Request)
 }
 
 func newStreamEnv(t *testing.T, signals bool) *streamEnv {
@@ -106,6 +108,9 @@ func (e *streamEnv) open(h http.Header, opts ...webapi.StreamOption) *stream {
 	handler := e.api.Authenticate()(e.api.RequireAuth(e.api.EndWithSession(opts...)(http.HandlerFunc(
 		func(_ http.ResponseWriter, r *http.Request) {
 			s.started.Store(true)
+			if e.handling != nil {
+				e.handling(r)
+			}
 			<-r.Context().Done()
 			s.cause = context.Cause(r.Context())
 		}))))
@@ -189,9 +194,30 @@ func TestEndWithSessionExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newStreamEnv(t, true)
 		_, h := e.signIn()
-		s := e.open(h, webapi.WithRecheck(time.Hour))
-		// Checks record no use, so the idle timeout runs out.
-		time.Sleep(60 * 24 * time.Hour)
+		s := e.open(h, webapi.WithRecheck(time.Minute))
+		// Checks record no use, so the 30 minute idle timeout runs out, long
+		// before the 12 hour absolute lifetime.
+		time.Sleep(29 * time.Minute)
+		e.wantOpen(s)
+		time.Sleep(2 * time.Minute)
+		e.wantEnded(s)
+	})
+}
+
+// The handler owns the request headers: checks do not read them again.
+func TestEndWithSessionHandlerChangesHeaders(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newStreamEnv(t, false)
+		sess, h := e.signIn()
+		e.handling = func(r *http.Request) { r.Header.Del("Cookie") }
+		s := e.open(h, webapi.WithRecheck(time.Minute))
+		time.Sleep(3 * time.Minute)
+		e.wantOpen(s)
+		if err := e.sessions.RevokeID(t.Context(), "u1", sess.ID, session.ReasonLogout); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
 		e.wantEnded(s)
 	})
 }

@@ -35,6 +35,7 @@ func TestAuthenticate(t *testing.T) {
 	bare := func() *client { c := e.newClient(); c.noOrigin = true; return c }
 	auth := func(v string) reqOpt { return withHeader("Authorization", v) }
 	noCSRF := func(r *http.Request) { r.Header.Del("X-CSRF-Token") }
+	addAuth := func(v string) reqOpt { return func(r *http.Request) { r.Header.Add("Authorization", v) } }
 	tests := []struct {
 		name   string
 		c      *client
@@ -54,6 +55,9 @@ func TestAuthenticate(t *testing.T) {
 		{"cookie and bad bearer", browser, http.MethodGet, []reqOpt{auth("Bearer nonsense")}, http.StatusUnauthorized, "unauthenticated", false},
 		{"cookie and empty bearer", browser, http.MethodGet, []reqOpt{auth("Bearer")}, http.StatusUnauthorized, "unauthenticated", false},
 		{"cookie and tab bearer", browser, http.MethodGet, []reqOpt{auth("Bearer\t" + raw)}, http.StatusUnauthorized, "unauthenticated", false},
+		{"cookie, other scheme, then bad bearer", browser, http.MethodGet, []reqOpt{auth("Basic Zm9vOmJhcg=="), addAuth("Bearer nonsense")}, http.StatusUnauthorized, "unauthenticated", false},
+		{"cookie, other scheme, then good bearer", browser, http.MethodGet, []reqOpt{auth("Basic Zm9vOmJhcg=="), addAuth("Bearer " + raw)}, http.StatusUnauthorized, "unauthenticated", false},
+		{"bearer then other scheme", bare(), http.MethodGet, []reqOpt{auth("Bearer " + raw), addAuth("Basic Zm9vOmJhcg==")}, http.StatusOK, "", true},
 		{"anonymous", bare(), http.MethodGet, nil, http.StatusUnauthorized, "unauthenticated", false},
 	}
 	for _, tt := range tests {

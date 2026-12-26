@@ -92,7 +92,10 @@ type UserStore interface {
 	// UserByUsername returns the user with this username (already trimmed
 	// and lower-cased), or an error wrapping [ErrNotFound].
 	UserByUsername(ctx context.Context, username string) (User, error)
-	// UserByID returns the user, or an error wrapping [ErrNotFound].
+	// UserByID returns the user, or an error wrapping [ErrNotFound]. A user
+	// the service has disabled must give [ErrNotFound] too: this lookup is
+	// how sessions, API tokens and open streams ([API.EndWithSession]) learn
+	// of it.
 	UserByID(ctx context.Context, id string) (User, error)
 	// UserByIdentity returns the user linked to the OIDC identity
 	// (issuer, subject), or an error wrapping [ErrNotFound]. Identities are

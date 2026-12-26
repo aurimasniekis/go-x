@@ -3,15 +3,18 @@ package webapi
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/aurimasniekis/go-x/audit"
 )
 
 // Authenticate is one middleware chain for routes that both the app's pages
-// and API clients call. A request whose Authorization header uses the Bearer
-// scheme takes the token path of [API.Bearer] only: a bad or empty token is
-// 401 with WWW-Authenticate, and the cookie is never read. Every other
+// and API clients call. A request with an Authorization header that uses the
+// Bearer scheme takes the token path of [API.Bearer] only: a bad or empty
+// token is 401 with WWW-Authenticate, and the cookie is never read. That
+// holds for any of several Authorization headers, though the token is read
+// from the first one only, so a Bearer value in a later one is 401. Every other
 // request takes the [API.Browser] chain, with its origin and CSRF checks.
 // Guard the routes with [API.RequireAuth] and friends, which work after
 // either path; [Principal.FromToken] tells them apart. Do not stack it with
@@ -30,14 +33,15 @@ func (a *API) Authenticate() func(http.Handler) http.Handler {
 	}
 }
 
-// usesBearer reports whether the Authorization header names the Bearer
+// usesBearer reports whether any Authorization header names the Bearer
 // scheme, with or without a token.
 func usesBearer(r *http.Request) bool {
-	scheme := r.Header.Get("Authorization")
-	if i := strings.IndexAny(scheme, " \t"); i >= 0 {
-		scheme = scheme[:i]
-	}
-	return strings.EqualFold(scheme, "Bearer")
+	return slices.ContainsFunc(r.Header.Values("Authorization"), func(v string) bool {
+		if i := strings.IndexAny(v, " \t"); i >= 0 {
+			v = v[:i]
+		}
+		return strings.EqualFold(v, "Bearer")
+	})
 }
 
 // withMeta puts the request's audit metadata on its context.

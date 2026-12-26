@@ -188,13 +188,21 @@ func TestOpenAPIDocument(t *testing.T) {
 		if csrf == strings.HasPrefix(route, "GET ") {
 			t.Errorf("%s: CSRF header = %v", route, csrf)
 		}
-		if get(op, "responses", "500") == nil {
-			t.Errorf("%s: no 500", route)
+		for _, status := range []string{"499", "500", "504"} {
+			if get(op, "responses", status) == nil {
+				t.Errorf("%s: no %s", route, status)
+			}
 		}
 	}
 	ops := operations(d, "/auth")
 	if get(ops["POST /login"], "responses", "401") == nil || get(ops["POST /login"], "responses", "429", "headers", "Retry-After") == nil {
 		t.Errorf("login errors: %v", get(ops["POST /login"], "responses"))
+	}
+	if get(ops["GET /sso/{provider}/callback"], "responses", "401") == nil {
+		t.Error("callback: no 401")
+	}
+	if get(ops["GET /sso/{provider}/start"], "responses", "303", "headers", "Retry-After") == nil {
+		t.Error("start: no Retry-After on the redirect")
 	}
 }
 
@@ -288,9 +296,6 @@ func TestOpenAPIRoundTrip(t *testing.T) {
 			var v any
 			if err := json.Unmarshal(raw, &v); err != nil {
 				t.Fatal(err)
-			}
-			if m, ok := v.(map[string]any); ok && m["permissions"] == nil {
-				delete(m, "permissions") // optional; the client may leave it out
 			}
 			validate(t, d, route+" request", get(ops[route], "requestBody", "content", "application/json", "schema"), v)
 		}

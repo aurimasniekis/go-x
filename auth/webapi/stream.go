@@ -60,8 +60,11 @@ func WithRecheck(every time.Duration) StreamOption {
 // rotated session (reauthentication, password change) ends the stream too:
 // the browser reconnects with its new cookie. The owner check of a token
 // manager is not run again. A request already refused by the first check
-// never reaches the handler: it gets 401, or 500 when the check itself
-// failed.
+// never reaches the handler: it gets 401. When the check itself failed it
+// gets 500, or 504 when it timed out (499 when the client had left).
+//
+// The session cookie is read once, before the handler runs, so the handler
+// may change the request's headers.
 func (a *API) EndWithSession(opts ...StreamOption) func(http.Handler) http.Handler {
 	set := streamSettings{recheck: defaultRecheck}
 	for _, o := range opts {
@@ -88,9 +91,12 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request, next http.Handler, 
 		defer watch.Close()
 		revoked = watch.C
 	}
+	// Read the cookie now: the handler owns r.Header once it runs, and the
+	// checks below run beside it.
+	raw, _ := a.cookie.Value(r)
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	if err := a.recheck(ctx, r, id); err != nil {
+	if err := a.recheck(ctx, raw, id); err != nil {
 		if errors.Is(err, ErrSessionEnded) {
 			a.fail(w, r, apperr.New(apperr.CodeUnauthenticated, "sign in required"))
 			return
@@ -111,7 +117,7 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request, next http.Handler, 
 			case <-revoked:
 			case <-tick.C:
 			}
-			if err := a.recheck(ctx, r, id); err != nil {
+			if err := a.recheck(ctx, raw, id); err != nil {
 				if ctx.Err() == nil && !errors.Is(err, ErrSessionEnded) {
 					a.set.log.WarnContext(ctx, "webapi: ending stream: cannot check its session", "err", err)
 				}
@@ -130,8 +136,8 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request, next http.Handler, 
 
 // recheck returns nil while the request's credential and user are good,
 // [ErrSessionEnded] when they are refused and another error when that cannot
-// be told.
-func (a *API) recheck(ctx context.Context, r *http.Request, id *identity) error {
+// be told. raw is the session cookie's value, unused for a token.
+func (a *API) recheck(ctx context.Context, raw string, id *identity) error {
 	ctx, cancel := context.WithTimeout(ctx, recheckTimeout)
 	defer cancel()
 	if id.p.FromToken() {
@@ -145,7 +151,6 @@ func (a *API) recheck(ctx context.Context, r *http.Request, id *identity) error 
 			return ErrSessionEnded
 		}
 	} else {
-		raw, _ := a.cookie.Value(r)
 		_, err := a.cfg.Sessions.Validate(ctx, raw)
 		if errors.Is(err, session.ErrUnauthorized) {
 			return ErrSessionEnded

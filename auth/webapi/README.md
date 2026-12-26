@@ -132,7 +132,7 @@ where both kinds of caller come), and do not wrap [`Handler`](api.go) in `Browse
 ```go
 type UserStore interface {
     UserByUsername(ctx, username) (User, error)  // username trimmed and lower-cased; ErrNotFound
-    UserByID(ctx, id) (User, error)               // ErrNotFound
+    UserByID(ctx, id) (User, error)               // ErrNotFound, for a disabled user too
     UserByIdentity(ctx, issuer, subject) (User, error) // never by e-mail; ErrNotFound
     CreateFederated(ctx, oidc.Claims) (User, error)    // first SSO sign-in; only after WithJIT rules allow
     ReplacePasswordHash(ctx, userID, oldHash, newHash) (bool, error) // CAS
@@ -154,6 +154,9 @@ requests race. `User.TOTPSecret` is stored exactly as given (sealed when you
 configure a `Sealer`). Grants are not part of the store: the service's
 `rbac.Engine` has its own loader, and after `CreateFederated` the API calls
 `RBAC.Reload`, so give the new user a role in the same transaction.
+
+A disabled user must give `ErrNotFound` from `UserByID`: that is how their
+sessions, API tokens and open event streams stop working.
 
 Check your implementation with `webapitest.Run`; `webapitest.MemoryStore` is a
 complete in-memory one for tests.
