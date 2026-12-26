@@ -107,29 +107,16 @@ No exported API changes, but the API now relies on the rules above:
   through SSO, `/2fa/confirm`, `/tokens`, linking an identity) compare with
   the account as it was read when the request arrived.
 - A change of a session (`/login/2fa`, `/reauth`, SSO reauthentication,
-  `/2fa/confirm`, `/password`) revokes the old session and stores the new one
-  in two steps, in the order your version of
-  [auth/session](../../session)'s `Rotate` does them:
-  - **New session stored first.** Ending all the user's sessions in between
-    ends the old one, `Rotate` notices and the request is refused. What is left
-    is the narrow gap that auth/session documents for databases whose revocation
-    can miss a session inserted while it runs.
-  - **Old session revoked first.** Ending the user's sessions in between misses
-    the new one. That matters when the account change itself is not seen by the
-    check:
-    - your change is committed before the request arrives, and your
-      `RevokeUser` runs in that gap. The new session survives, unless the
-      account is disabled or deleted;
-    - `POST /password` of this API writes the new hash and then ends sessions.
-      A `/reauth` with a code or through SSO from another session, or from
-      another holder of the same token, that arrives after the write reads the
-      new hash, and if the sessions are ended in its gap, its new session
-      survives.
-
-    To close this for your own change, call `RevokeUser` a second time after
-    requests that were in flight have finished. After a password change that
-    should remove an intruder, end the other sessions again
-    (`POST /logout/others`).
+  `/2fa/confirm`, `/password`) stores the new session and then revokes the old
+  one, as [auth/session](../../session)'s `Rotate` does it. Ending all the
+  user's sessions with `session.Manager.RevokeUser` at the same time ends the
+  new session too: the request is refused, or the session in the cookie it gets
+  is already revoked. What is left is the narrow gap that auth/session documents
+  for databases whose revocation can miss a session inserted while it runs, such
+  as PostgreSQL at `READ COMMITTED` (SQLite and `MemoryStore` do not have it).
+  `RevokeUser` asks the store twice, so only a session rotated once during the
+  first statement and again during the second stays live. The auth/session
+  storage guide shows how to close that with a per-user lock.
 - A hash replaced by another sign-in's rehash, in the middle of a request that
   did not carry the password, refuses that request. Trying again works.
 - Ending sessions and tokens is still the service's job: the API takes back

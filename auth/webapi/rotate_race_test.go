@@ -65,6 +65,25 @@ func TestRefusedRotationIsAudited(t *testing.T) {
 	}
 }
 
+// All sessions are ended just after a rotation revoked the old one: the new
+// one is already stored, so it is ended with them.
+func TestSessionsEndedDuringARotationStayEnded(t *testing.T) {
+	t.Parallel()
+	re := newRaceEnv(t)
+	u := re.addUser("alice", "member")
+	c := re.newClient()
+	c.login("alice")
+	ended := false
+	re.ss.afterRotateRevoke.set(func() { ended = true; re.endSessions(u.ID) })
+	c.post("/auth/reauth", map[string]string{"password": goodPassword})
+	if !ended {
+		t.Fatal("the session was not rotated")
+	}
+	if n := re.live(u.ID); n != 0 {
+		t.Errorf("%d sessions left, want 0", n)
+	}
+}
+
 func TestRefusedSSOReauthRotationRedirects(t *testing.T) {
 	t.Parallel()
 	re, se := newSSORaceEnv(t)
