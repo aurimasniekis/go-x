@@ -1,0 +1,19 @@
+// Package webhook sends signed outgoing webhooks, with its state in SQLite.
+//
+// [Install] the tables, make a [Hooks] with [New], register receivers with
+// [Hooks.CreateEndpoint] and record events in the transaction of the change
+// that caused them with [Hooks.Enqueue]. [Hooks.Run] sends them: every
+// receiver has its own delivery, retried on its own schedule, and gets at most
+// half of the concurrent sends, so one dead receiver does not hold up the rest. Receivers check a request with
+// [Verify].
+//
+// Delivery is at least once and unordered. A receiver can get the same event
+// again and drops repeats by the "id" of the body, which is signed.
+//
+// Endpoint URLs are checked against a netpolicy.Policy when saved and before
+// every send, and the address a name resolves to is checked when the
+// connection is made. Secrets are stored sealed by a [Sealer] and returned
+// only when made. Response bodies and headers are never stored or logged.
+//
+// A [Hooks] is safe for concurrent use. Its zero value is not usable.
+package webhook
