@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.9.0...auth/token/v0.10.0) (2026-12-26)
+
+
+### Features
+
+* **auth/token:** add ValidateID, a token check by ID that records no use ([#531](https://github.com/aurimasniekis/go-x/issues/531)) ([7a4549b](https://github.com/aurimasniekis/go-x/commit/7a4549b63993656d17cb687759ac7f1de6b5cee7))
+
 ## [0.9.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.8.0...auth/token/v0.9.0) (2026-12-26)
 
 
