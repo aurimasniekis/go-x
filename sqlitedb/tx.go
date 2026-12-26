@@ -148,8 +148,10 @@ func (t *Tx) AfterCommit(fn func()) {
 // If fn returns an error, Tx rolls back and returns that error unchanged (a
 // busy error is returned once the attempts run out). Other failures are
 // wrapped: getting the connection, BEGIN and COMMIT. If ctx is done before
-// the commit, Tx rolls back and returns an error wrapping ctx's cause. If fn panics, Tx rolls back
-// and re-panics. On success the [Tx.AfterCommit] hooks run before Tx returns.
+// the commit, Tx rolls back and returns an error wrapping ctx's cause. Once
+// the commit has started, ctx no longer stops it: Tx reports the commit's own
+// result. If fn panics, Tx rolls back and re-panics. On success the
+// [Tx.AfterCommit] hooks run before Tx returns.
 //
 // Tx panics if fn is nil.
 func (db *DB) Tx(ctx context.Context, name string, fn func(*Tx) error) error {
@@ -247,6 +249,9 @@ func (db *DB) attempt(ctx context.Context, name string, readOnly bool, fn func(*
 	_, err = conn.ExecContext(ctx, begin)
 	dequeue()
 	if err != nil {
+		// The driver can report ctx's error although BEGIN took effect, so
+		// the connection must not go back to the pool without a rollback.
+		rollback(ctx, conn)
 		res.wait = time.Since(t0)
 		return res, fmt.Errorf("sqlitedb: tx %q: begin: %w", name, err)
 	}
@@ -282,7 +287,9 @@ func (db *DB) attempt(ctx context.Context, name string, readOnly bool, fn func(*
 	if readOnly {
 		end = "ROLLBACK"
 	}
-	if _, cerr := conn.ExecContext(ctx, end); cerr != nil {
+	// Not cancelable: the driver can report ctx's error although the
+	// statement took effect, which would report a committed write as failed.
+	if _, cerr := conn.ExecContext(context.WithoutCancel(ctx), end); cerr != nil {
 		rollback(ctx, conn)
 		res.held = time.Since(locked)
 		return res, fmt.Errorf("sqlitedb: tx %q: %s: %w", name, end, cerr)
