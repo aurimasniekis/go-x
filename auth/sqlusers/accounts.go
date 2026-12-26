@@ -330,8 +330,11 @@ func (s *Service) Create(ctx context.Context, in NewAccount) (Account, error) {
 	err := s.write(ctx, writeOp{
 		name: "create",
 		apply: func(c *change) (err error) {
-			id, err = c.insert(in, hash)
-			return err
+			if id, err = c.insert(in, hash); err != nil {
+				return err
+			}
+			c.done = entry{action: ActionAccountCreated, userID: id, password: hash != ""}
+			return nil
 		},
 		result: func(c *change) (err error) {
 			out, err = account(c.ctx, c.q, id)
@@ -364,24 +367,24 @@ func (s *Service) CreateFirst(ctx context.Context, in NewAccount) (Account, erro
 	}
 	in.Roles = append(slices.Clone(in.Roles), s.policy.Admin)
 	var out Account
-	err = s.store.write(ctx, "create_first", func(tx *sqlitedb.Tx, q renamed) error {
+	err = s.store.write(ctx, "create_first", func(tx *sqlitedb.Tx, q renamed) (entry, error) {
 		c := s.begin(ctx, tx, q)
 		exists, err := q.has(ctx, "SELECT 1 FROM auth_users LIMIT 1")
 		if err != nil {
-			return err
+			return entry{}, err
 		}
 		if exists {
-			return errUsersExist()
+			return entry{}, errUsersExist()
 		}
 		id, err := c.insert(in, hash)
 		if err != nil {
-			return err
+			return entry{}, err
 		}
 		if err := c.raiseVersions(); err != nil {
-			return err
+			return entry{}, err
 		}
 		out, err = account(ctx, q, id)
-		return err
+		return entry{action: ActionAccountCreated, userID: id, password: true}, err
 	})
 	if err != nil {
 		return Account{}, err
@@ -576,6 +579,13 @@ func (c *change) update(u userRow, in Change, hash string) error {
 		return nil
 	}
 	c.users[u.id] = true
+	c.done = entry{action: ActionAccountUpdated, userID: u.id, password: in.Password != nil}
+	switch {
+	case disabling:
+		c.done.action = ActionAccountDisabled
+	case enabling:
+		c.done.action = ActionAccountEnabled
+	}
 	if _, err := c.q.exec(c.ctx, `UPDATE auth_users SET username = ?, display_name = ?, email = ?, email_verified_at = ?,
 		password_hash = ?, disabled_at = ? WHERE id = ?`, next.username, next.display, next.email, next.verifiedAt, next.hash, next.disabledAt, u.id); err != nil {
 		return err
@@ -662,6 +672,14 @@ func (s *Service) Delete(ctx context.Context, id string, ifVersion int64) error 
 			for _, g := range groups {
 				c.groups[g] = true
 			}
+			c.done = entry{action: ActionAccountDeleted}
+			if c.s.store.recording() {
+				before, err := account(c.ctx, c.q, id)
+				if err != nil {
+					return err
+				}
+				c.done.account = &before
+			}
 			if err := c.endAccess(id, reasonDeleted); err != nil {
 				return err
 			}
@@ -689,8 +707,7 @@ func (s *Service) ResetTwoFactor(ctx context.Context, id string) (Account, error
 			return err
 		},
 		apply: func(c *change) error {
-			has, err := c.q.has(c.ctx, `SELECT 1 FROM auth_users u WHERE u.id = ?1 AND (u.totp_enabled = 1 OR u.totp_secret IS NOT NULL
-				OR EXISTS (SELECT 1 FROM auth_user_recovery_codes r WHERE r.user_id = ?1))`, id)
+			has, err := hasTOTP(c.ctx, c.q, id)
 			if err != nil || !has {
 				return err
 			}
@@ -698,6 +715,7 @@ func (s *Service) ResetTwoFactor(ctx context.Context, id string) (Account, error
 				return fmt.Errorf("clear: %w", err)
 			}
 			c.users[id] = true
+			c.done = entry{action: ActionTwoFactorReset, userID: id}
 			return c.endSessions(id, reasonTwoFactorReset)
 		},
 		result: func(c *change) (err error) {

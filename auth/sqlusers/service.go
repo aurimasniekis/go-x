@@ -75,7 +75,8 @@ func WithTokens(r TokenRevoker) ServiceOption {
 // disabled, enabled again or deleted, such as OAuth grants, in the same
 // transaction. The reason is "account_disabled", "account_enabled" or
 // "account_deleted". An error rolls the
-// whole change back. f can run more than once when the database is busy.
+// whole change back. f can run more than once when the database is busy. It
+// runs before the functions of [WithRecord].
 // Needed with auth/oauth; by default there is none. Several add up.
 func WithRevoke(f func(ctx context.Context, tx *sqlitedb.Tx, userID, reason string) error) ServiceOption {
 	return func(s *Service) {
@@ -144,6 +145,9 @@ const (
 //     Deleting or disabling oneself is not a role change.
 //  4. A change that would leave no usable administrator, where there was one,
 //     is refused ([ErrLastAdmin]).
+//
+// [WithRecord] on the [Store] records each of these writes, last in its
+// transaction.
 //
 // An error rolls back everything, revocations included. A context without a
 // caller is a system call (setup, command line): rules 1 and 3 do not apply,
@@ -282,70 +286,78 @@ type change struct {
 	users, groups map[string]bool
 	// deleted is the account the write deletes.
 	deleted string
+	// done is what is recorded, left zero when the write changes nothing.
+	done entry
 }
 
 // write is the one path of every write method except CreateFirst. The order of
 // its steps decides which error a caller sees.
 func (s *Service) write(ctx context.Context, op writeOp) error {
 	callerID, called := s.caller(ctx)
-	return s.store.write(ctx, op.name, func(tx *sqlitedb.Tx, q renamed) error {
+	return s.store.write(ctx, op.name, func(tx *sqlitedb.Tx, q renamed) (entry, error) {
 		c := s.begin(ctx, tx, q)
-		// 1. Caller.
-		if called && !op.guarded {
-			if err := c.requireAdmin(callerID); err != nil {
-				return err
-			}
+		err := c.run(op, callerID, called)
+		return c.done, err
+	})
+}
+
+// run applies the rules of [Service] around op.
+func (c *change) run(op writeOp, callerID string, called bool) error {
+	// 1. Caller.
+	if called && !op.guarded {
+		if err := c.requireAdmin(callerID); err != nil {
+			return err
 		}
-		// 2. Target and version.
-		if op.target != nil {
-			if err := op.target(c); err != nil {
-				return err
-			}
+	}
+	// 2. Target and version.
+	if op.target != nil {
+		if err := op.target(c); err != nil {
+			return err
 		}
-		// 3. Remember.
-		var before []string
-		var err error
-		if called {
-			if before, err = c.effectiveRoles(callerID); err != nil {
-				return err
-			}
+	}
+	// 3. Remember.
+	var before []string
+	var err error
+	if called {
+		if before, err = c.effectiveRoles(callerID); err != nil {
+			return err
 		}
-		hadAdmin, err := c.hasUsableAdmin()
+	}
+	hadAdmin, err := c.hasUsableAdmin()
+	if err != nil {
+		return err
+	}
+	// 4. Apply.
+	if err := op.apply(c); err != nil {
+		return err
+	}
+	if err := c.raiseVersions(); err != nil {
+		return err
+	}
+	// 5. Own roles.
+	if called && c.deleted != callerID {
+		after, err := c.effectiveRoles(callerID)
 		if err != nil {
 			return err
 		}
-		// 4. Apply.
-		if err := op.apply(c); err != nil {
+		if !slices.Equal(before, after) {
+			return fail(apperr.CodeForbidden, ErrOwnRole, "you cannot change your own roles")
+		}
+	}
+	// 6. Last administrator.
+	if hadAdmin {
+		has, err := c.hasUsableAdmin()
+		if err != nil {
 			return err
 		}
-		if err := c.raiseVersions(); err != nil {
-			return err
+		if !has {
+			return fail(apperr.CodeConflict, ErrLastAdmin, "the last administrator cannot be removed")
 		}
-		// 5. Own roles.
-		if called && c.deleted != callerID {
-			after, err := c.effectiveRoles(callerID)
-			if err != nil {
-				return err
-			}
-			if !slices.Equal(before, after) {
-				return fail(apperr.CodeForbidden, ErrOwnRole, "you cannot change your own roles")
-			}
-		}
-		// 6. Last administrator.
-		if hadAdmin {
-			has, err := c.hasUsableAdmin()
-			if err != nil {
-				return err
-			}
-			if !has {
-				return fail(apperr.CodeConflict, ErrLastAdmin, "the last administrator cannot be removed")
-			}
-		}
-		if op.result != nil {
-			return op.result(c)
-		}
-		return nil
-	})
+	}
+	if op.result != nil {
+		return op.result(c)
+	}
+	return nil
 }
 
 func (s *Service) begin(ctx context.Context, tx *sqlitedb.Tx, q renamed) *change {

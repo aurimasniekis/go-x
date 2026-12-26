@@ -147,3 +147,55 @@ true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers#example-Store.MarkEmailVerified)
+
+## WithRecord
+
+An audit entry is written in the transaction of the change it describes, so it is saved if and only if the change is. The actor comes from the context the caller gave the method.
+
+```go
+record := func(ctx context.Context, tx *sqlitedb.Tx, c sqlusers.Recorded) error {
+    actor, ok := ctx.Value(actorKey{}).(string)
+    if !ok {
+        return errors.New("no actor: refuse the change")
+    }
+    name := ""
+    if c.Account != nil {
+        name = c.Account.Username
+    }
+    if _, err := tx.ExecContext(ctx, "INSERT INTO audit_log (actor, action, username) VALUES (?, ?, ?)",
+        actor, string(c.Action), name); err != nil {
+        return err
+    }
+    // Effects outside the database wait for the commit.
+    tx.AfterCommit(func() { fmt.Println(actor, c.Action, name, c.PasswordChanged) })
+    return nil
+}
+
+ctx := context.Background()
+s := newService(ctx, sqlusers.WithRecord(record))
+defer s.close()
+check(s.db.Tx(ctx, "app.schema", func(tx *sqlitedb.Tx) error {
+    _, err := tx.ExecContext(ctx, "CREATE TABLE audit_log (actor TEXT, action TEXT, username TEXT)")
+    return err
+}))
+
+as := context.WithValue(ctx, actorKey{}, "setup")
+_, err := s.users.Create(as, sqlusers.NewAccount{Username: "bob", Password: "correct horse battery staple"})
+check(err)
+
+// An error rolls the change back.
+_, err = s.users.Create(ctx, sqlusers.NewAccount{Username: "carol"})
+fmt.Println(err != nil)
+list, err := s.users.List(ctx, sqlusers.Filter{})
+fmt.Println(len(list), err)
+```
+
+Output:
+
+```text
+setup account.created bob true
+true
+1 <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers#example-WithRecord)

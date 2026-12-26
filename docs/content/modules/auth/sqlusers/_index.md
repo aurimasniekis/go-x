@@ -19,7 +19,9 @@ Accounts, roles and groups in SQLite, for services that sign users in with
   `rbac.GrantLoader` of the service;
 - a `Service` that administers accounts and groups: it checks the caller,
   never removes the last usable administrator, ends sessions, tokens and
-  grants when an account is disabled or deleted, and reloads RBAC.
+  grants when an account is disabled or deleted, and reloads RBAC;
+- `WithRecord`, which calls your function in the transaction of every change,
+  for audit entries, change feeds and outgoing events.
 
 [auth/sqlstore](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../sqlstore/README.md) keeps the sessions and tokens;
 accounts are this module's job. Both must share one database file.
@@ -50,6 +52,22 @@ so **guard the routes** that reach the `Service`. Routes with another kind of
 sign-in, such as auth/oauth access tokens, also need
 [`WithCaller`](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md).
 
+## Recording changes
+
+`WithRecord` on the store calls a function for every write of an account,
+group, membership, role or identity link, last and in the same transaction, so
+the entry is saved if and only if the change is.
+
+```go
+store := sqlusers.New(db, sqlusers.WithRecord(
+    func(ctx context.Context, tx *sqlitedb.Tx, c sqlusers.Recorded) error {
+        who, _ := webapi.PrincipalFrom(ctx) // the caller's context
+        return insertAudit(ctx, tx, who.UserID, c) // your table
+    }))
+```
+
+See [Recording changes](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/recording.md) for the list of writes and rules.
+
 ## Errors
 
 Test with `errors.Is`; each error carries an
@@ -69,6 +87,8 @@ Test with `errors.Is`; each error carries an
 
 - [Wiring](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md): the collaborators, routes, SSO and OAuth.
 - [Roles and groups](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/roles-and-groups.md): the rules every change follows.
+- [Recording changes](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/recording.md): audit entries and events that cannot
+  get lost.
 - [Moving from your own tables](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/migrating.md).
 
 ## Stability
@@ -80,5 +100,6 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/aut
 
 - [Wiring](wiring.md)
 - [Roles and groups](roles-and-groups.md)
+- [Recording changes](recording.md)
 - [Moving from your own tables](migrating.md)
 - [Examples](examples.md): every runnable example, with its output

@@ -54,6 +54,9 @@ sqlusers.WithRevoke(func(ctx context.Context, tx *sqlitedb.Tx, userID, reason st
 })
 ```
 
+To save an audit entry or an event with every change, give the **store**
+`WithRecord`: see [Recording changes](recording.md).
+
 ### OAuth routes need WithCaller
 
 A request authenticated with an auth/oauth access token has no
