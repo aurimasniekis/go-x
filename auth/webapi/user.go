@@ -25,6 +25,11 @@ var (
 	// removing the identity would leave the user with no password and no
 	// identity. Nothing changes.
 	ErrLastSignInMethod = errors.New("webapi: the last way to sign in cannot be removed")
+	// ErrNotAllowed is what [UserStore.CreateFederated] may return (wrapped
+	// or not) to refuse an account for an identity the JIT rules allowed:
+	// the browser is sent back with sso_error=not_allowed instead of getting
+	// a server error.
+	ErrNotAllowed = errors.New("webapi: not allowed")
 	// ErrInvalidOption means [New] was given an unusable [Config] or option.
 	ErrInvalidOption = errors.New("webapi: invalid option")
 )
@@ -99,7 +104,8 @@ type UserStore interface {
 	// chooses the username and the grants; the API reloads the RBAC engine
 	// afterwards. When the identity is already linked (two first sign-ins
 	// raced), it creates nothing and returns the linked user with a nil
-	// error, so one identity never gets two users.
+	// error, so one identity never gets two users. It returns [ErrNotAllowed]
+	// to refuse the account.
 	CreateFederated(ctx context.Context, c oidc.Claims) (User, error)
 	// ReplacePasswordHash sets the hash to newHash only if it is still
 	// oldHash (oldHash may be empty for an SSO-only account) and reports

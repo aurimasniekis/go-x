@@ -126,13 +126,6 @@ func (a *API) ssoStart(w http.ResponseWriter, r *http.Request) error {
 	return a.ssoBegin(w, r, false)
 }
 
-// linkBody is the optional JSON body of POST /sso/{provider}/link.
-type linkBody struct {
-	// Next is the SPA path to return to; the next query parameter wins when
-	// both are given.
-	Next string `json:"next"`
-}
-
 // linkNext reads next for a link start: the query parameter when present,
 // else the JSON body's next. A request without a Content-Type has no body to
 // read.
@@ -143,7 +136,7 @@ func linkNext(w http.ResponseWriter, r *http.Request) (string, error) {
 	if r.Header.Get("Content-Type") == "" {
 		return "", nil
 	}
-	var b linkBody
+	var b LinkRequest
 	if err := decode(w, r, &b); err != nil {
 		return "", err
 	}
@@ -240,17 +233,11 @@ func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error 
 	if link {
 		// The SPA navigates to the URL itself: a link start is a POST with
 		// the CSRF token, so another site cannot start one for the user.
-		writeJSON(w, http.StatusOK, linkStartDoc{URL: start.RedirectURL})
+		writeJSON(w, http.StatusOK, LinkStart{URL: start.RedirectURL})
 		return nil
 	}
 	http.Redirect(w, r, start.RedirectURL, http.StatusSeeOther)
 	return nil
-}
-
-// linkStartDoc is the response of POST /sso/{provider}/link.
-type linkStartDoc struct {
-	// URL is the provider's authorization URL; the browser navigates to it.
-	URL string `json:"url"`
 }
 
 // ssoCallback finishes the flow and redirects back into the SPA. Errors are
@@ -337,6 +324,11 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		}
 		u, err = a.cfg.Users.CreateFederated(r.Context(), res.Claims)
+		if errors.Is(err, ErrNotAllowed) {
+			a.audit(r, nil, "login", audit.OutcomeDenied, "sso_not_allowed", audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer})
+			a.ssoFailed(w, r, flowLogin, "not_allowed")
+			return nil
+		}
 		if err == nil {
 			err = a.cfg.RBAC.Reload(r.Context())
 			a.audit(r, &u, "user.signup", audit.OutcomeSuccess, "", audit.Target{Kind: "user", ID: u.ID}, map[string]any{"method": "oidc"})
