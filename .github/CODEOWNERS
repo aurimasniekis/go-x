@@ -17,6 +17,7 @@
 /auth/rbac/ @aurimasniekis
 /auth/session/ @aurimasniekis
 /auth/sqlstore/ @aurimasniekis
+/auth/sqlusers/ @aurimasniekis
 /auth/token/ @aurimasniekis
 /auth/webapi/ @aurimasniekis
 /backoff/ @aurimasniekis

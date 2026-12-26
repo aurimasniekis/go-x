@@ -76,6 +76,19 @@
       ]
     },
     {
+      "name": "auth/sqlusers",
+      "tier": "feature",
+      "description": "SQLite accounts with roles, groups and administration for auth/webapi and auth/rbac: user store, grant loader, last-administrator protection and access revocation.",
+      "allow": [
+        "auth/oidc",
+        "auth/password",
+        "auth/rbac",
+        "auth/sqlstore",
+        "auth/webapi",
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "auth/token",
       "tier": "foundation",
       "description": "Opaque, prefixed bearer tokens (API tokens, PATs): format, lookup digests with key rotation, and a storage-backed manager with expiry, revocation, source CIDRs and parent tokens."

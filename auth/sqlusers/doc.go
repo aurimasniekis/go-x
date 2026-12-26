@@ -1,0 +1,25 @@
+// Package sqlusers keeps accounts, roles and groups in SQLite, for services
+// that sign users in with auth/webapi and authorize them with auth/rbac.
+//
+// The main entry points are:
+//
+//   - [Install] and [Verify] for the seven tables, or [Schema] for your own
+//     migrations;
+//   - [New], whose [Store] is the [webapi.UserStore], [webapi.IdentityLinker]
+//     and [rbac.GrantLoader] of the service;
+//   - [NewService], whose [Service] administers accounts and groups: it checks
+//     the caller, keeps at least one usable administrator, ends access when an
+//     account is disabled or deleted and reloads the RBAC engine.
+//
+// An account's direct roles are the ones given to it. Its effective roles are
+// the direct roles plus the roles of every group it is in, each once. A usable
+// administrator is an enabled account whose effective roles include
+// [Policy].Admin and that has a password or a linked SSO identity. No
+// [Service] or [Store] method can remove the last one; editing the tables by
+// hand is outside this package's control.
+//
+// The zero values of [Store] and [Service] are not usable: make them with
+// [New] and [NewService]. Both are safe for concurrent use. Sessions, API
+// tokens and OAuth grants must live in the same database file as the
+// accounts, so that revoking them is part of the same transaction.
+package sqlusers

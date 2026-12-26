@@ -1,0 +1,156 @@
+package sqlusers_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/aurimasniekis/go-x/auth/password"
+	"github.com/aurimasniekis/go-x/auth/rbac"
+	"github.com/aurimasniekis/go-x/auth/session"
+	"github.com/aurimasniekis/go-x/auth/sqlstore"
+	"github.com/aurimasniekis/go-x/auth/sqlusers"
+	"github.com/aurimasniekis/go-x/auth/token"
+	"github.com/aurimasniekis/go-x/auth/webapi"
+	"github.com/aurimasniekis/go-x/sqlitedb"
+)
+
+// check stops the example on an unexpected error.
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+// service is what a program builds at start: one database for the accounts,
+// the sessions and the tokens.
+type service struct {
+	api   *webapi.API
+	users *sqlusers.Service
+	close func()
+}
+
+func newService(ctx context.Context) service {
+	dir, err := os.MkdirTemp("", "sqlusers-example")
+	check(err)
+	db, err := sqlitedb.Open(ctx, filepath.Join(dir, "app.db"))
+	check(err)
+	check(sqlstore.Install(ctx, db))
+	check(sqlusers.Install(ctx, db))
+
+	store := sqlusers.New(db, sqlusers.WithDefaultRole("viewer"))
+	engine, err := rbac.New(ctx, rbac.Policy{Roles: map[rbac.Role][]rbac.Permission{
+		"admin":  {{Object: rbac.Wildcard, Action: rbac.Wildcard}},
+		"editor": {{Object: "notes", Action: "write"}},
+		"viewer": {{Object: "notes", Action: "read"}},
+	}}, store)
+	check(err)
+	sessions, err := session.NewManager(sqlstore.Sessions(db), session.WithIDFunc(sqlstore.NewSessionID))
+	check(err)
+	tokens, err := token.NewManager(token.MustFormat("acme", "at"), sqlstore.Tokens[webapi.TokenScope](db),
+		token.WithIDFunc(sqlstore.NewTokenID))
+	check(err)
+	// Small parameters keep the example quick; use password.New() as it is.
+	hasher, err := password.New(password.WithParams(password.Params{Memory: 64, Time: 1, Threads: 1, KeyLen: 16, SaltLen: 16}))
+	check(err)
+
+	users, err := sqlusers.NewService(store,
+		sqlusers.Policy{Admin: "admin", Roles: []rbac.Role{"admin", "editor", "viewer"}, Default: "viewer"},
+		sqlusers.WithSessions(sessions),
+		sqlusers.WithTokens(tokens),
+		sqlusers.WithRBAC(engine),
+		sqlusers.WithHasher(hasher),
+	)
+	check(err)
+	api, err := webapi.New(webapi.Config{
+		PublicURL:   "https://app.example.com",
+		Users:       store,
+		Sessions:    sessions,
+		Tokens:      tokens,
+		RBAC:        engine,
+		Domain:      "app",
+		Hasher:      hasher,
+		RecoveryKey: []byte("0123456789abcdef0123456789abcdef"), // from your secret store
+	})
+	check(err)
+	return service{api: api, users: users, close: func() {
+		_ = db.Close()
+		_ = os.RemoveAll(dir)
+	}}
+}
+
+// Wire the store into auth/webapi and auth/rbac, and make the first
+// administrator.
+func Example() {
+	ctx := context.Background()
+	s := newService(ctx)
+	defer s.close()
+
+	admin, err := s.users.CreateFirst(ctx, sqlusers.NewAccount{
+		Username: "Alice", DisplayName: "Alice", Password: "correct horse battery staple",
+	})
+	fmt.Println(admin.Username, admin.Roles, err)
+
+	// Without a principal in ctx this is a system call, and even that cannot
+	// remove the last administrator.
+	err = s.users.Delete(ctx, admin.ID, admin.Version)
+	fmt.Println(errors.Is(err, sqlusers.ErrLastAdmin))
+	// Output:
+	// alice [admin] <nil>
+	// true
+}
+
+// Groups give their roles to their members.
+func ExampleService_ChangeMembers() {
+	ctx := context.Background()
+	s := newService(ctx)
+	defer s.close()
+
+	bob, err := s.users.Create(ctx, sqlusers.NewAccount{Username: "bob", Roles: []rbac.Role{"viewer"}})
+	check(err)
+	writers, err := s.users.CreateGroup(ctx, sqlusers.NewGroup{Name: "Writers", Roles: []rbac.Role{"editor"}})
+	check(err)
+	writers, err = s.users.ChangeMembers(ctx, writers.ID, sqlusers.MemberChange{Add: []string{bob.ID}}, writers.Version)
+	fmt.Println(writers.Name, writers.Members, err)
+
+	bob, err = s.users.Get(ctx, bob.ID)
+	fmt.Println(bob.Roles, bob.EffectiveRoles, err)
+	// Output:
+	// Writers 1 <nil>
+	// [viewer] [editor viewer] <nil>
+}
+
+// An update names the version it was made from, so two administrators cannot
+// overwrite each other.
+func ExampleService_Update() {
+	ctx := context.Background()
+	s := newService(ctx)
+	defer s.close()
+
+	bob, err := s.users.Create(ctx, sqlusers.NewAccount{Username: "bob"})
+	check(err)
+	email := "Bob@EXAMPLE.com"
+	saved, err := s.users.Update(ctx, bob.ID, sqlusers.Change{Email: &email}, bob.Version)
+	fmt.Println(saved.Email, saved.Version, err)
+
+	disabled := true
+	_, err = s.users.Update(ctx, bob.ID, sqlusers.Change{Disabled: &disabled}, bob.Version)
+	fmt.Println(errors.Is(err, sqlusers.ErrVersion))
+	// Output:
+	// Bob@example.com 2 <nil>
+	// true
+}
+
+// Apps that keep their own migrations copy the SQL and check the result with
+// Verify.
+func ExampleSchemaFor() {
+	script, err := sqlusers.SchemaFor(sqlusers.WithTables(sqlusers.Tables{Groups: "teams"}))
+	fmt.Println(len(script) > 0, err)
+	_, err = sqlusers.SchemaFor(sqlusers.WithTables(sqlusers.Tables{Groups: "my teams"}))
+	fmt.Println(errors.Is(err, sqlusers.ErrInvalidOption))
+	// Output:
+	// true <nil>
+	// true
+}
