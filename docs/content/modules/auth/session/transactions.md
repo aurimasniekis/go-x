@@ -43,7 +43,8 @@ if err := tx.Commit(); err != nil {
 }
 ```
 
-Rotation revokes the old session, so `RotateTx` (and `RevokeTx`,
+`RotateTx` stores the new session and then revokes the old one in your
+transaction. Roll back when it returns an error. Rotation revokes a session, so `RotateTx` (and `RevokeTx`,
 `RevokeIDTx`, `RevokeIDReportTx`, `RevokeUserTx`) take a `session.TxQuerier`: a `Querier` with
 `AfterCommit(func())`. The revocation signal ([streams](streams.md)) and
 the audit event run there, so a rolled-back transaction signals nothing

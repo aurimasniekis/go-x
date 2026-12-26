@@ -46,8 +46,8 @@ if err != nil {
 http.SetCookie(w, cookie.New(token))
 ```
 
-`Rotate` revokes the old session and creates a new one with a new token,
-ID and CSRF secret, so a token that leaked or was planted before the
+`Rotate` creates a new session with a new token,
+ID and CSRF secret and revokes the old one, so a token that leaked or was planted before the
 second factor is worthless after it. With `MFA: true` the new session
 has `MFAAt` set and `Limited` cleared. If the user passed both factors in
 one step (for example a federated sign-in that asserts MFA), create the
@@ -55,6 +55,18 @@ session with `MFA: true` instead.
 
 Rotate on every other privilege change too: a role change, switching to
 an administrator mode, linking an identity.
+
+The new session is stored before the old one is revoked. A
+`RevokeUser` that runs at the same time, for a password change in another
+request, therefore ends the rotating session too: `Rotate` returns
+`ErrUnauthorized`, or the token it returns is already revoked. Of two
+rotations of one token at once, at most one succeeds.
+
+On any other error there is no new token and the old session normally
+stays as it was, without the new privilege: answer with a server error,
+keep the cookie and let the user retry. Do not treat such an error as a
+sign-out. A request whose old session turns out to be gone gets
+`ErrUnauthorized` the next time.
 
 ## Requests in flight during a rotation
 
