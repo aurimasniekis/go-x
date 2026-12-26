@@ -115,6 +115,43 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers#example-Service.Update)
 
+## Service.Update (endAccess)
+
+When an account may be in someone else's hands, a password reset can end all of its access at once: sessions, API tokens and, through WithRevoke, whatever else the application gives out.
+
+```go
+ctx := context.Background()
+s := newService(ctx)
+defer s.close()
+
+bob, err := s.users.Create(ctx, sqlusers.NewAccount{Username: "bob", Password: "correct horse battery staple"})
+check(err)
+secret, _, err := s.tokens.Issue(ctx, token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: bob.ID})
+check(err)
+
+// A plain reset leaves the user's scripts working.
+next := "a new and long password"
+bob, err = s.users.Update(ctx, bob.ID, sqlusers.Change{Password: &next}, bob.Version)
+check(err)
+_, err = s.tokens.Authenticate(ctx, secret, netip.Addr{})
+fmt.Println(err == nil)
+
+next = "another long password"
+_, err = s.users.Update(ctx, bob.ID, sqlusers.Change{Password: &next, EndAccess: true}, bob.Version)
+check(err)
+_, err = s.tokens.Authenticate(ctx, secret, netip.Addr{})
+fmt.Println(err == nil)
+```
+
+Output:
+
+```text
+true
+false
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers#example-Service.Update-endAccess)
+
 ## Store.MarkEmailVerified
 
 An app marks an address as verified after the person proved it is theirs, for example with a link sent to it. A link for an address the account no longer has verifies nothing.
@@ -147,6 +184,34 @@ true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers#example-Store.MarkEmailVerified)
+
+## WithEndAccess
+
+A two-factor reset takes the same step as an option. It ends all access even when the account had no second factor.
+
+```go
+ctx := context.Background()
+s := newService(ctx)
+defer s.close()
+
+bob, err := s.users.Create(ctx, sqlusers.NewAccount{Username: "bob"})
+check(err)
+secret, _, err := s.tokens.Issue(ctx, token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: bob.ID})
+check(err)
+
+_, err = s.users.ResetTwoFactor(ctx, bob.ID, sqlusers.WithEndAccess())
+check(err)
+_, err = s.tokens.Authenticate(ctx, secret, netip.Addr{})
+fmt.Println(err == nil)
+```
+
+Output:
+
+```text
+false
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers#example-WithEndAccess)
 
 ## WithRecord
 

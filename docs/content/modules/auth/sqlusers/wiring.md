@@ -35,7 +35,7 @@ global, so they apply in whatever `webapi.Config.Domain` you use.
 | ------ | ------ | ------------ |
 | `WithSessions(sessions)` | always | ends sessions |
 | `WithRBAC(engine)` | always | reloads grants after a change |
-| `WithTokens(tokens)` | with API tokens | revokes the tokens of a disabled, enabled or deleted account |
+| `WithTokens(tokens)` | with API tokens | revokes the tokens of a disabled, enabled or deleted account, and on request |
 | `WithHasher(hasher)` | with passwords | hashes new passwords; use the one webapi verifies with |
 | `WithRevoke(f)` | with auth/oauth | ends anything else |
 | `WithCaller(f)` | with auth/oauth routes, or any other sign-in than auth/webapi | finds the caller when it is not a `webapi.Principal` |
@@ -136,7 +136,29 @@ Enabling the account revokes everything again, in the same way, so
 `WithRevoke` runs on disable, on enable and on delete.
 
 A new password and `ResetTwoFactor` end the sessions only. API tokens and
-OAuth grants stay. To end them too, disable and enable the account.
+OAuth grants stay, so that an ordinary reset does not break the user's
+scripts. To end them too, ask for it in the call:
+
+```go
+users.Update(ctx, id, sqlusers.Change{Password: &pw, EndAccess: true}, version)
+users.ResetTwoFactor(ctx, id, sqlusers.WithEndAccess())
+```
+
+Either revokes the sessions and the API tokens and runs `WithRevoke`, in the
+transaction of the change. The reason your function gets is the one the
+sessions get:
+
+| Call | Reason |
+| ---- | ------ |
+| disable, enable, delete | `account_disabled`, `account_enabled`, `account_deleted` |
+| `Change.EndAccess` | `password_changed` |
+| `WithEndAccess()` | `two_factor_reset` |
+
+The last two are new for `WithRevoke`: a function that switches on the reason
+has to accept them. An update that also disables or enables the account
+gives the reason of that. `Change.EndAccess` without a password is refused with
+`ErrPasswordRequired` and nothing is written. `WithEndAccess()` ends access
+also when the account has no second factor to reset.
 
 ## Changes during a sign-in
 
@@ -159,8 +181,9 @@ ends it, or after it, and then it is checked against the changed account. The
 `Store` lookups read the database, so they show a committed change at once.
 The one difference is the API tokens: auth/webapi says to revoke them after
 every such change, and the `Service` does so on disable, enable and delete
-(with `WithTokens`), not on a new password or a two-factor reset. A racing
-`POST /tokens` is still refused; tokens made earlier keep working.
+(with `WithTokens`), but on a new password or a two-factor reset only with
+`Change.EndAccess` or `WithEndAccess()`. A racing `POST /tokens` is refused
+either way; without them, tokens made earlier keep working.
 
 This does **not** cover:
 
@@ -170,10 +193,14 @@ This does **not** cover:
   session just after it, and that session works. Read the account again after
   storing, as auth/webapi does, or disable and enable the account after you
   reset the password of one you believe is in someone else's hands.
-- **Anything else in flight while you disable**, such as an OAuth consent: it
-  can still store a grant. A session or an API token stored that way does not
-  work while the account is disabled, and enabling the account revokes
-  everything again.
+- **Anything else in flight while you disable or end access**, such as an
+  OAuth consent: it can still store a grant. A session or an API token stored
+  that way does not work while the account is disabled, and enabling the
+  account revokes everything again. `EndAccess` and `WithEndAccess()` revoke
+  once.
+- **A two-factor reset that had nothing to reset.** It does not change the
+  account, so a sign-in in flight with the current password is not refused.
+  Set a new password if the password may be known.
 
 ## Recovering a compromised account
 
@@ -185,6 +212,12 @@ This does **not** cover:
 3. Set a new password, check the e-mail address, and call `ResetTwoFactor`,
    because the second factor may be the intruder's.
 4. Enable it. This revokes its sessions, tokens and grants once more.
+
+When the account has to stay usable, remove foreign identities first (step 2),
+because a linked one signs in again after any revocation. Then set a new
+password with `Change.EndAccess`, check the e-mail address and call
+`ResetTwoFactor` with `WithEndAccess()`. Nothing is revoked a second time, so
+a consent in flight can leave a grant: disable the account when in doubt.
 
 ## More than one process
 

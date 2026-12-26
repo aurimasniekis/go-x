@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 
@@ -27,11 +28,12 @@ func check(err error) {
 // service is what a program builds at start: one database for the accounts,
 // the sessions and the tokens.
 type service struct {
-	db    *sqlitedb.DB
-	api   *webapi.API
-	store *sqlusers.Store
-	users *sqlusers.Service
-	close func()
+	db     *sqlitedb.DB
+	tokens *token.Manager[webapi.TokenScope]
+	api    *webapi.API
+	store  *sqlusers.Store
+	users  *sqlusers.Service
+	close  func()
 }
 
 func newService(ctx context.Context, opts ...sqlusers.Option) service {
@@ -77,7 +79,7 @@ func newService(ctx context.Context, opts ...sqlusers.Option) service {
 		RecoveryKey: []byte("0123456789abcdef0123456789abcdef"), // from your secret store
 	})
 	check(err)
-	return service{db: db, api: api, store: store, users: users, close: func() {
+	return service{db: db, tokens: tokens, api: api, store: store, users: users, close: func() {
 		_ = db.Close()
 		_ = os.RemoveAll(dir)
 	}}
@@ -190,6 +192,55 @@ func ExampleService_Update() {
 	// Output:
 	// Bob@example.com 2 <nil>
 	// true
+}
+
+// When an account may be in someone else's hands, a password reset can end
+// all of its access at once: sessions, API tokens and, through WithRevoke,
+// whatever else the application gives out.
+func ExampleService_Update_endAccess() {
+	ctx := context.Background()
+	s := newService(ctx)
+	defer s.close()
+
+	bob, err := s.users.Create(ctx, sqlusers.NewAccount{Username: "bob", Password: "correct horse battery staple"})
+	check(err)
+	secret, _, err := s.tokens.Issue(ctx, token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: bob.ID})
+	check(err)
+
+	// A plain reset leaves the user's scripts working.
+	next := "a new and long password"
+	bob, err = s.users.Update(ctx, bob.ID, sqlusers.Change{Password: &next}, bob.Version)
+	check(err)
+	_, err = s.tokens.Authenticate(ctx, secret, netip.Addr{})
+	fmt.Println(err == nil)
+
+	next = "another long password"
+	_, err = s.users.Update(ctx, bob.ID, sqlusers.Change{Password: &next, EndAccess: true}, bob.Version)
+	check(err)
+	_, err = s.tokens.Authenticate(ctx, secret, netip.Addr{})
+	fmt.Println(err == nil)
+	// Output:
+	// true
+	// false
+}
+
+// A two-factor reset takes the same step as an option. It ends all access even
+// when the account had no second factor.
+func ExampleWithEndAccess() {
+	ctx := context.Background()
+	s := newService(ctx)
+	defer s.close()
+
+	bob, err := s.users.Create(ctx, sqlusers.NewAccount{Username: "bob"})
+	check(err)
+	secret, _, err := s.tokens.Issue(ctx, token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: bob.ID})
+	check(err)
+
+	_, err = s.users.ResetTwoFactor(ctx, bob.ID, sqlusers.WithEndAccess())
+	check(err)
+	_, err = s.tokens.Authenticate(ctx, secret, netip.Addr{})
+	fmt.Println(err == nil)
+	// Output: false
 }
 
 // An app marks an address as verified after the person proved it is theirs,

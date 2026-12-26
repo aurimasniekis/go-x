@@ -46,8 +46,8 @@ var (
 	// account or group does not already hold directly (apperr.CodeInvalid).
 	ErrUnknownRole = errors.New("sqlusers: unknown role")
 	// ErrPasswordRequired means an empty password where one is needed: in
-	// [Service.CreateFirst], in [Change].Password, or as the new hash of
-	// [Store.ReplacePasswordHash] (apperr.CodeInvalid).
+	// [Service.CreateFirst], in [Change].Password, with [Change].EndAccess, or
+	// as the new hash of [Store.ReplacePasswordHash] (apperr.CodeInvalid).
 	ErrPasswordRequired = errors.New("sqlusers: a password is required")
 	// ErrNotAdmin means the caller is not an enabled administrator
 	// (apperr.CodeForbidden).
