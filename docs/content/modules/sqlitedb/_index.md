@@ -60,6 +60,9 @@ err = db.ReadTx(ctx, "notes.list", func(tx *sqlitedb.Tx) error { /* ... */ })
 err = db.Snapshot(ctx, "backups/app-2026-12-13.db")
 ```
 
+For timestamped backups with retention, verification and restore, use
+[sqlbackup](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/../sqlbackup), which takes a `*sqlitedb.DB`.
+
 Storage health and maintenance for readiness checks and metrics:
 
 ```go
@@ -124,7 +127,8 @@ err = sqlitedb.VerifyTable(ctx, db.Read(), "jobs", cols) // for apps that copied
   `AfterCommit`, timestamps and observers.
 - [Table checks](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/schema.md): `VerifyTable` and `EnsureTable` for modules
   that own tables.
-- [Backups](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/backups.md): `Snapshot` and restoring from it.
+- [Backups](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/backups.md): `Snapshot`, keeping several backups with
+  [sqlbackup](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/../sqlbackup), and restoring.
 - [Testing stores](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/testing.md): `sqlitetest`, the slow-transaction
   guard, template databases and fault injection.
 
