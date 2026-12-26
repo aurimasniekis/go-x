@@ -36,7 +36,8 @@
 //     endpoint and observation to servers with typed SDK tools.
 //   - Docs: [Server.Markdown] renders the tool reference.
 //   - Governance: [Class] is open ([ClassSensitiveRead], [ClassExcluded],
-//     [WithClassTraits]); [WithToolFilter] offers each caller its own tools;
+//     [WithClassTraits]); [WithToolFilter] and
+//     [WithPermissionFilter] offer each caller its own tools;
 //     [WithApprover] gates tools with [Tool].ApprovalRequired; and
 //     [HandlerOptions].MinProtocolVersion sets a protocol floor.
 //
@@ -60,6 +61,12 @@
 // proxies. Arguments are validated before dispatch; a path argument is
 // always one escaped path segment and never "." or "..", and a header
 // argument cannot carry control characters.
+//
+// # Shutdown
+//
+// Under an [httpserver.Group], [Server.Handler] and [NewHandler] end open
+// subscriptions/listen requests when the group starts to drain, and leave
+// running tool calls to finish.
 //
 // # Concurrency and zero values
 //
