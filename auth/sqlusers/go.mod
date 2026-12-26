@@ -7,10 +7,10 @@ require (
 	github.com/aurimasniekis/go-x/auth/oidc v0.2.1
 	github.com/aurimasniekis/go-x/auth/password v0.1.2
 	github.com/aurimasniekis/go-x/auth/rbac v0.1.0
-	github.com/aurimasniekis/go-x/auth/session v0.6.0
+	github.com/aurimasniekis/go-x/auth/session v0.6.1
 	github.com/aurimasniekis/go-x/auth/sqlstore v0.9.2
 	github.com/aurimasniekis/go-x/auth/token v0.9.0
-	github.com/aurimasniekis/go-x/auth/webapi v0.4.0
+	github.com/aurimasniekis/go-x/auth/webapi v0.4.1
 	github.com/aurimasniekis/go-x/sqlitedb v0.3.1
 	github.com/aurimasniekis/go-x/ulid v0.3.0
 	modernc.org/sqlite v1.64.0
