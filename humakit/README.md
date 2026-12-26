@@ -4,8 +4,9 @@
 
 Helpers for [huma](https://github.com/danielgtaylor/huma) v2 APIs: apperr
 problems as huma errors, If-Match and ETag, opaque cursor pagination,
-Idempotency-Key replay over a store interface, package-prefixed schema names
-and a middleware that refuses operations that have no rule.
+Idempotency-Key replay over a store interface, package-prefixed schema names,
+an operation registry with a rule per operation and a middleware that refuses
+operations that have no rule.
 
 ## Install
 
@@ -65,9 +66,28 @@ if err := p.SetExtension("request_id", requestID); err != nil {
 return nil, p
 ```
 
+## Operation registry
+
+Register each operation with who may call it:
+
+```go
+ops, err := humakit.NewOperations(api, authorize) // func(ctx, permission string) error
+if err != nil {
+    return err
+}
+humakit.Add(ops, op, humakit.Can(itemRead).MCP("read", ""), getItem) // or SignedIn(), Public()
+if err := ops.Check(); err != nil {                                  // nothing bypassed Add
+    return err
+}
+```
+
+The rule is enforced before the input is read and published as `x-mcp-*`
+extensions, so permission names are public with the OpenAPI document.
+
 ## Guides
 
 - [Errors](docs/errors.md): problems, codes and the Install caveat.
+- [Operation registry](docs/operations.md): rules, MCP extensions and Check.
 - [Preconditions and pagination](docs/preconditions-and-pagination.md):
   If-Match, ETags and opaque cursors.
 - [Idempotency](docs/idempotency.md): Idempotency-Key replay and stores.

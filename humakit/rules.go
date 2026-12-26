@@ -44,14 +44,9 @@ func RequireRules[R any](api huma.API, rules map[string]R, check func(ctx huma.C
 // non-empty result means [RequireRules] would refuse them.
 func MissingRules[R any](api huma.API, rules map[string]R) []string {
 	var missing []string
-	for _, item := range api.OpenAPI().Paths {
-		for _, op := range []*huma.Operation{item.Get, item.Put, item.Post, item.Delete, item.Options, item.Head, item.Patch, item.Trace} {
-			if op == nil {
-				continue
-			}
-			if _, ok := rules[op.OperationID]; !ok {
-				missing = append(missing, op.OperationID)
-			}
+	for _, op := range documentedOperations(api) {
+		if _, ok := rules[op.OperationID]; !ok {
+			missing = append(missing, op.OperationID)
 		}
 	}
 	slices.Sort(missing)
