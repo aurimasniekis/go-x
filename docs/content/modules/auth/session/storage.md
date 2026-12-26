@@ -117,16 +117,29 @@ at the same time cannot be slipped past:
   inserted after it started, so the manager runs `RevokeUser` and
   `RevokeScope` twice; the second statement finds the new row.
 
-That covers one rotation of a session while a statement runs. A database
-like this can still miss a session that is rotated twice within one
-statement. To rule that out, have `Create` and `RevokeUser` take the same
-per-user lock. SQLite, with its single writer, and `MemoryStore` have no
-such gap.
+Two rotations in a row during the first statement are covered too: the
+second statement finds the last session. What is still missed is a session
+rotated once while the first statement runs and again while the second
+runs: the newest session stays live.
+
+To close that for `RevokeUser`, have `Create` and `RevokeUser` take the
+same per-user lock in their transaction (in PostgreSQL, for example,
+`pg_advisory_xact_lock`). Take it in a statement of its own, before the
+`UPDATE`: a statement's snapshot is older than a lock it waits for
+itself. A per-user lock does nothing for `RevokeScope`, which needs a lock
+on the scope that `Create` takes too. SQLite, with its single writer, and
+`MemoryStore` have no such gap.
+
+`Revoke` and `RevokeID` of the old session do not reach the new one once
+the rotation has revoked the old: see
+[second factors and step-up](step-up.md).
 
 When a write fails, the manager never returns a token. The old session
 stays usable unless the revocation had in fact been applied, and the
 manager revokes the session it just created, even if the request was
-canceled. Should that fail too, or the process stop in between, the row
+canceled. That includes a `Create` that reports `ErrDuplicate` for its
+own write, as after a retry: the manager looks the digest up and revokes
+the row only if it holds the CSRF secret of this call. Should that fail too, or the process stop in between, the row
 stays until `Purge` removes it as idle. Nobody holds its token.
 
 ## Optional interfaces

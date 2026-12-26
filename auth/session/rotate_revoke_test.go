@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aurimasniekis/go-x/auth/session"
@@ -21,6 +22,9 @@ type stepStore struct {
 	// revokeErrs are returned by the next Revoke calls, nil meaning
 	// that the call goes through.
 	revokeErrs []error
+	// hang makes Revoke calls after the first block until ctx ends.
+	hang    bool
+	revokes int
 }
 
 func (st *stepStore) step(name string) {
@@ -47,6 +51,11 @@ func (st *stepStore) Create(ctx context.Context, s session.Session, d, secret []
 
 func (st *stepStore) Revoke(ctx context.Context, d []byte, reason string, at time.Time) error {
 	st.step("before revoke")
+	st.revokes++
+	if st.hang && st.revokes > 1 {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if len(st.revokeErrs) > 0 {
 		err := st.revokeErrs[0]
 		st.revokeErrs = st.revokeErrs[1:]
@@ -272,18 +281,179 @@ func TestRotateRefusedDiscardFailureIsAudited(t *testing.T) {
 	}
 }
 
-func TestRotateDuplicateKeepsStoredSession(t *testing.T) {
+// A store that retries a write whose reply was lost reports a duplicate
+// for this call's own session.
+func TestRotateDuplicateOfOwnWrite(t *testing.T) {
 	t.Parallel()
 	e := newStepEnv(t)
-	// A Create that reports a duplicate wrote nothing of this call's: the
-	// session under that digest belongs to someone else.
 	e.st.createErr = session.ErrDuplicate
 	if _, _, err := e.m.Rotate(t.Context(), e.tok, session.RotateInput{}); !errors.Is(err, session.ErrDuplicate) {
 		t.Errorf("Rotate = %v, want ErrDuplicate", err)
 	}
-	if got := e.live(t); len(got) != 2 {
-		t.Errorf("live sessions = %v, want both untouched", got)
+	if got := e.live(t); !slices.Equal(got, []string{e.old.ID}) {
+		t.Errorf("live sessions = %v, want only %s", got, e.old.ID)
 	}
+}
+
+// otherStore reports a duplicate without writing: what it then returns
+// under the digest is another session.
+type otherStore struct {
+	*session.MemoryStore
+	lookupErr error
+	created   bool
+	revokes   int
+}
+
+func (st *otherStore) Create(ctx context.Context, s session.Session, d, secret []byte) error {
+	if !st.created {
+		st.created = true
+		return st.MemoryStore.Create(ctx, s, d, secret)
+	}
+	other := s.Clone()
+	other.ID = "other"
+	if err := st.MemoryStore.Create(ctx, other, d, []byte("another secret")); err != nil {
+		return err
+	}
+	return session.ErrDuplicate
+}
+
+func (st *otherStore) ByDigest(ctx context.Context, d []byte) (session.Session, []byte, error) {
+	s, secret, err := st.MemoryStore.ByDigest(ctx, d)
+	if s.ID == "other" && st.lookupErr != nil {
+		return session.Session{}, nil, st.lookupErr
+	}
+	return s, secret, err
+}
+
+func (st *otherStore) Revoke(ctx context.Context, d []byte, reason string, at time.Time) error {
+	st.revokes++
+	return st.MemoryStore.Revoke(ctx, d, reason, at)
+}
+
+func TestRotateDuplicateLeavesOtherSession(t *testing.T) {
+	t.Parallel()
+	for name, lookupErr := range map[string]error{"another secret": nil, "lookup fails": errStore, "not stored": session.ErrNotFound} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := &otherStore{MemoryStore: session.NewMemoryStore(), lookupErr: lookupErr}
+			m, err := session.NewManager(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tok, _, err := m.Create(t.Context(), session.CreateInput{UserID: "alice"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = m.Rotate(t.Context(), tok, session.RotateInput{})
+			if !errors.Is(err, session.ErrDuplicate) || errors.Is(err, errStore) != errors.Is(lookupErr, errStore) {
+				t.Errorf("Rotate = %v", err)
+			}
+			if st.revokes != 0 {
+				t.Errorf("revokes = %d, want none", st.revokes)
+			}
+		})
+	}
+}
+
+// A new session that is already revoked, or not stored, needs no cleanup.
+func TestRotateNothingToDiscard(t *testing.T) {
+	t.Parallel()
+	for name, gone := range map[string]error{"revoked": session.ErrRevoked, "not found": session.ErrNotFound} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newStepEnv(t)
+			e.st.revokeErrs = []error{errStore, gone}
+			_, _, err := e.m.Rotate(t.Context(), e.tok, session.RotateInput{})
+			if !errors.Is(err, errStore) || errors.Is(err, gone) {
+				t.Errorf("Rotate = %v, want only the revoke error", err)
+			}
+		})
+	}
+}
+
+func TestRotateDiscardIsBounded(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newStepEnv(t)
+		e.st.revokeErrs, e.st.hang = []error{errStore}, true
+		start := time.Now()
+		_, _, err := e.m.Rotate(t.Context(), e.tok, session.RotateInput{})
+		if !errors.Is(err, errStore) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Rotate = %v, want the revoke error and a deadline", err)
+		}
+		if got := time.Since(start); got != 5*time.Second {
+			t.Errorf("Rotate took %v, want 5s", got)
+		}
+	})
+}
+
+// betweenStore runs a hook after its first RevokeUser.
+type betweenStore struct {
+	*session.MemoryStore
+	between func()
+}
+
+func (st *betweenStore) RevokeUser(ctx context.Context, userID, exceptID, reason string, at time.Time) (int64, error) {
+	n, err := st.MemoryStore.RevokeUser(ctx, userID, exceptID, reason, at)
+	if f := st.between; f != nil {
+		st.between = nil
+		f()
+	}
+	return n, err
+}
+
+// Keeping a session while it rotates keeps nothing: the replacement has
+// another ID. Rotate reports success all the same.
+func TestRevokeUserExceptRotating(t *testing.T) {
+	t.Parallel()
+	check := func(t *testing.T, m *session.Manager, tok string, err error) {
+		t.Helper()
+		if err != nil || tok == "" {
+			t.Fatalf("Rotate = %q, %v; want a token", tok, err)
+		}
+		if _, err := m.Validate(t.Context(), tok); !errors.Is(err, session.ErrUnauthorized) {
+			t.Errorf("new token = %v, want ErrUnauthorized", err)
+		}
+		if list, err := m.List(t.Context(), "alice"); err != nil || len(list) != 0 {
+			t.Errorf("live sessions = %v, %v; want none", list, err)
+		}
+	}
+	for _, step := range []string{"after create", "before revoke"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			e := newStepEnv(t)
+			e.once(t, step, func() {
+				if _, err := e.m.RevokeUser(context.Background(), "alice", e.old.ID, ""); err != nil {
+					t.Errorf("RevokeUser: %v", err)
+				}
+			})
+			tok, _, err := e.m.Rotate(t.Context(), e.tok, session.RotateInput{})
+			check(t, e.m, tok, err)
+		})
+	}
+	t.Run("rotation between the two store calls", func(t *testing.T) {
+		t.Parallel()
+		st := &betweenStore{MemoryStore: session.NewMemoryStore()}
+		m, err := session.NewManager(st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, s, err := m.Create(t.Context(), session.CreateInput{UserID: "alice"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var (
+			tok       string
+			rotateErr error
+		)
+		st.between = func() {
+			tok, _, rotateErr = m.Rotate(context.Background(), old, session.RotateInput{})
+		}
+		if _, err := m.RevokeUser(t.Context(), "alice", s.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		check(t, m, tok, rotateErr)
+	})
 }
 
 func TestRotateCanceled(t *testing.T) {
