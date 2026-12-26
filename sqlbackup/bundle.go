@@ -72,7 +72,8 @@ func (s nameSet) add(name string) bool {
 // Bundle verifies the backup at backup and packs it, its manifest and the
 // extra files into the new gzip-compressed tar archive dst, and returns the
 // manifest. The archive appears under dst only when it is complete. The extra
-// files must not change while Bundle runs.
+// files must not change while Bundle runs. What crashed backups and bundles
+// left in dst's directory is removed first, as [Manager.CreateIn] does.
 //
 // It returns the errors of [Manager.Verify], an error wrapping
 // [ErrInvalidOption] for a File name that is not a clean relative path, is
@@ -111,11 +112,12 @@ func (m *Manager) Bundle(ctx context.Context, backup, dst string, extra ...File)
 	}
 
 	dir := filepath.Dir(dst)
-	staging, err := os.MkdirTemp(dir, ".partial-*")
+	m.removeLeftovers(ctx, dir, partialPrefix)
+	staging, done, err := m.newStaging(ctx, dir, partialPrefix)
 	if err != nil {
-		return Manifest{}, fmt.Errorf("sqlbackup: %w", err)
+		return Manifest{}, err
 	}
-	defer func() { _ = os.RemoveAll(staging) }()
+	defer done()
 	tmp := filepath.Join(staging, "bundle")
 
 	at := time.UnixMilli(man.CreatedAt).UTC()
