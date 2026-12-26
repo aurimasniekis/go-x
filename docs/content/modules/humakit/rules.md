@@ -6,6 +6,8 @@ summary: Refuse operations that have no rule, and give schemas package-prefixed 
 ---
 
 
+To keep each rule next to its operation, use the
+[operation registry](operations.md). For rules kept in a table,
 `RequireRules` fails closed: every operation must have a rule, keyed by its
 operation ID.
 

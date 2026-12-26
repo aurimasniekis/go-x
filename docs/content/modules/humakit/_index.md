@@ -13,8 +13,9 @@ go get github.com/aurimasniekis/go-x/humakit@latest
 
 Helpers for [huma](https://github.com/danielgtaylor/huma) v2 APIs: apperr
 problems as huma errors, If-Match and ETag, opaque cursor pagination,
-Idempotency-Key replay over a store interface, package-prefixed schema names
-and a middleware that refuses operations that have no rule.
+Idempotency-Key replay over a store interface, package-prefixed schema names,
+an operation registry with a rule per operation and a middleware that refuses
+operations that have no rule.
 
 ## Usage
 
@@ -68,9 +69,28 @@ if err := p.SetExtension("request_id", requestID); err != nil {
 return nil, p
 ```
 
+## Operation registry
+
+Register each operation with who may call it:
+
+```go
+ops, err := humakit.NewOperations(api, authorize) // func(ctx, permission string) error
+if err != nil {
+    return err
+}
+humakit.Add(ops, op, humakit.Can(itemRead).MCP("read", ""), getItem) // or SignedIn(), Public()
+if err := ops.Check(); err != nil {                                  // nothing bypassed Add
+    return err
+}
+```
+
+The rule is enforced before the input is read and published as `x-mcp-*`
+extensions, so permission names are public with the OpenAPI document.
+
 ## Guides
 
 - [Errors](https://github.com/aurimasniekis/go-x/blob/main/humakit/docs/errors.md): problems, codes and the Install caveat.
+- [Operation registry](https://github.com/aurimasniekis/go-x/blob/main/humakit/docs/operations.md): rules, MCP extensions and Check.
 - [Preconditions and pagination](https://github.com/aurimasniekis/go-x/blob/main/humakit/docs/preconditions-and-pagination.md):
   If-Match, ETags and opaque cursors.
 - [Idempotency](https://github.com/aurimasniekis/go-x/blob/main/humakit/docs/idempotency.md): Idempotency-Key replay and stores.
@@ -87,5 +107,6 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/hum
 - [Errors](errors.md)
 - [Preconditions and pagination](preconditions-and-pagination.md)
 - [Idempotency](idempotency.md)
+- [Operation registry](operations.md)
 - [Operation rules](rules.md)
 - [Examples](examples.md): every runnable example, with its output
