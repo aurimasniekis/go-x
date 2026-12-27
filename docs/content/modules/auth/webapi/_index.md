@@ -74,7 +74,7 @@ without a session.
 | `POST /password` `{current_password, new_password}` | step-up, CSRF | Changes the password, ends all other sessions, rotates this one; if that fails once the password is stored, ends all sessions. SSO-only accounts omit `current_password`. |
 | `POST /2fa/enroll` | step-up, CSRF | New pending secret: `{secret, otpauth_uri}`, shown once. Calling it again replaces the pending secret. |
 | `POST /2fa/confirm` `{code}` | step-up, CSRF | Turns TOTP on; `{recovery_codes: [...], me}`, codes shown once. |
-| `POST /2fa/disable` | step-up with second factor, CSRF | 204; removes the secret and the recovery codes. |
+| `POST /2fa/disable` | step-up with second factor, CSRF | 204; removes the secret and the recovery codes. The user's other sessions stay, on purpose: the request needs a recent second factor and locks the user out of nothing. `POST /logout/others` ends them. |
 | `POST /2fa/recovery-codes` | step-up with second factor, CSRF | Replaces all recovery codes: `{recovery_codes: [...]}`, shown once. |
 | `GET /sessions` | session | The user's sessions (`id`, `current`, `method`, `provider`, `provider_label`, `created_at`, `last_seen_at`, `ip`, `user_agent`, ...). For SSO sessions `provider` is the provider ID (as in `GET /me`) and `provider_label` its button text; sessions created by earlier versions stored the issuer URL, which is mapped to the configured provider with that issuer. |
 | `DELETE /sessions/{id}` | session, CSRF | Revokes one of the user's own sessions; 404 for anyone else's. |

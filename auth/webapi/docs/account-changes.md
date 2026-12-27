@@ -52,6 +52,32 @@ by another request in the meantime. The API answers the same way (401
 `unauthenticated`, or the SSO redirect) and audits the failure with the reason
 `session_ended`.
 
+## Before a change is stored
+
+A request may take a while, for example to send its body. These requests
+therefore check the session and the account again directly before they write:
+the session that asked is still live, the user exists and is enabled, and
+two-factor was not reset or enrolled again. A password hash that changed
+meanwhile refuses them too.
+
+| Path | Refusal is audited as |
+| ---- | --------------------- |
+| `POST /password` | `password.change` |
+| `POST /2fa/enroll` | `mfa.enroll_begin` |
+| `POST /2fa/confirm` | `mfa.enroll_confirm` |
+| `POST /2fa/disable` | `mfa.disable` |
+| `POST /2fa/recovery-codes` | `mfa.recovery_codes_regenerate` |
+| `DELETE /identities/{id}` | `identity.unlink` |
+| `DELETE /tokens/{id}` | `token.revoke` |
+| `DELETE /sessions/{id}` | `session.revoke` |
+| `POST /logout/others` | `session.revoke_others` |
+
+The refusal is 401 `unauthenticated` with the reason `account_changed`, also
+when only the session ended, and nothing is stored. A read that fails refuses
+the request with the error. `POST /password` leaves the comparison of the hash
+to `ReplacePasswordHash`: a hash that changed meanwhile answers 409
+`conflict`.
+
 ## When a password change cannot finish
 
 `POST /password` writes the new hash, ends the other sessions and rotates the
@@ -119,5 +145,10 @@ No exported API changes, but the API now relies on the rules above:
   storage guide shows how to close that with a per-user lock.
 - A hash replaced by another sign-in's rehash, in the middle of a request that
   did not carry the password, refuses that request. Trying again works.
+- The check [before a change is stored](#before-a-change-is-stored) and the
+  write are separate steps, and `UserStore` cannot make them one transaction. A
+  session that ends, or an account that changes, in the short moment between
+  them does not stop that write. `ReplacePasswordHash` and `EnableTOTP` still
+  refuse when the value they compare (the hash, the secret) has changed.
 - Ending sessions and tokens is still the service's job: the API takes back
   only what was stored or linked while the change happened.

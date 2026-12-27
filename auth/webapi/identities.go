@@ -105,6 +105,9 @@ func (a *API) unlinkIdentity(w http.ResponseWriter, r *http.Request, id *identit
 	if id.user.PasswordHash == "" && len(list) < 2 {
 		return a.lastSignIn(r, id, t)
 	}
+	if err := a.confirmChange(r, relied{user: id.user}, "identity.unlink", t); err != nil {
+		return err
+	}
 	if err := l.UnlinkIdentity(r.Context(), id.user.ID, target.Issuer, target.Subject); err != nil {
 		if errors.Is(err, ErrLastSignInMethod) {
 			return a.lastSignIn(r, id, t)
@@ -214,7 +217,7 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 		a.ssoFailed(w, r, flowLink, "failed")
 		return nil
 	}
-	if err := a.confirmIssued(r, id.user); errors.Is(err, errAccountChanged) {
+	if err := a.confirmSession(r, relied{user: id.user}); errors.Is(err, errAccountChanged) {
 		return refused(map[string]any{"provider": res.ProviderID})
 	} else if err != nil {
 		return a.internal("confirm account", err)
@@ -237,7 +240,7 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 		}
 		return a.internal("link identity", err)
 	}
-	if err := a.confirmIssued(r, id.user); err != nil {
+	if err := a.confirmSession(r, relied{user: id.user}); err != nil {
 		detail := map[string]any{"provider": res.ProviderID}
 		if !held {
 			if a.unlinkRefused(r, l, id.user.ID, res.Claims.Issuer, res.Claims.Subject) {

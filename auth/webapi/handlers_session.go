@@ -407,6 +407,9 @@ func (a *API) logout(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *API) logoutOthers(w http.ResponseWriter, r *http.Request, id *identity) error {
+	if err := a.confirmChange(r, relied{user: id.user}, "session.revoke_others", audit.Target{}); err != nil {
+		return err
+	}
 	n, err := a.cfg.Sessions.RevokeUser(r.Context(), id.user.ID, id.sess.ID, "revoked_by_user")
 	if err != nil {
 		return a.internal("revoke other sessions", err)
@@ -529,6 +532,9 @@ func (a *API) sessionProvider(v string) *provider {
 
 func (a *API) revokeSession(w http.ResponseWriter, r *http.Request, id *identity) error {
 	target := r.PathValue("id")
+	if err := a.confirmChange(r, relied{user: id.user}, "session.revoke", audit.Target{Kind: "session", ID: target}); err != nil {
+		return err
+	}
 	err := a.cfg.Sessions.RevokeID(r.Context(), id.user.ID, target, "revoked_by_user")
 	switch {
 	case errors.Is(err, session.ErrNotFound), errors.Is(err, session.ErrRevoked):

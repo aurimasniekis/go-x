@@ -177,6 +177,17 @@ type raceSessions struct {
 	errRevokeUser, errCreate error
 	failRevoke               error
 	failList                 error
+	failLookup               error
+}
+
+func (s *raceSessions) ByDigest(ctx context.Context, digest []byte) (session.Session, []byte, error) {
+	s.mu.Lock()
+	fail := s.failLookup
+	s.mu.Unlock()
+	if fail != nil {
+		return session.Session{}, nil, fail
+	}
+	return s.Store.ByDigest(ctx, digest)
 }
 
 func (s *raceSessions) List(ctx context.Context, userID string) ([]session.Session, error) {
