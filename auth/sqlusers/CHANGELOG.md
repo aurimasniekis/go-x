@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.2.1...auth/sqlusers/v0.3.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth/sqlusers:** ResetTwoFactor now ends the account's sessions also when there is no second factor to reset, and records account.sessions_ended. When one request makes two writes and the first ends the caller's own session, the second is refused: make both changes in one Update, or do the other write first. Sessions and API tokens must be in the same database as the accounts, or writes of a signed-in caller fail.
+
+### Features
+
+* **auth/sqlusers:** confirm the caller in every Service write ([#578](https://github.com/aurimasniekis/go-x/issues/578)) ([3e29f19](https://github.com/aurimasniekis/go-x/commit/3e29f19471d3cddb106a19b60b7b8fcc3f73acd5))
+
 ## [0.2.1](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.2.0...auth/sqlusers/v0.2.1) (2026-12-27)
 
 
