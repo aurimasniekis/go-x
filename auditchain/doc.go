@@ -28,6 +28,8 @@
 //     [ActionPruned] event that records the deletion. [Store.PrunePreview]
 //     reports how many events and about how many bytes it would delete,
 //     without writing; [Store.Size] measures the whole log the same way.
+//     [Store.PruneChecked] is Prune with a function that runs first in each
+//     batch's transaction and can stop the cleanup.
 //   - [Store.Query] lists events by time, action, channel, actor, target and
 //     outcome, opening sealed details when the Store has the sealer.
 //   - [Store.List] returns one page at a time, newest first, with an opaque

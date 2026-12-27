@@ -92,3 +92,43 @@ Pruning works in batches of 5000 events, one transaction each, so the writer is
 never held for long. If it fails midway the finished batches stay done; call it
 again. Pruning is irreversible: take a snapshot first (`sqlitedb.DB.Snapshot`) if
 you may need the old events.
+
+### Checking before each batch
+
+`store.PruneChecked(ctx, before, check)` is `Prune` with a function that runs
+first in each batch's transaction, before anything is read or changed there.
+Use it when whether the cleanup may go on depends on something in the database,
+such as a retention hold that can be set while the cleanup runs:
+
+```go
+errHold := errors.New("retention hold is set")
+
+deleted, err := store.PruneChecked(ctx, cutoff, func(ctx context.Context, tx *sqlitedb.Tx) error {
+    var holds int
+    if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM retention_hold").Scan(&holds); err != nil {
+        return err
+    }
+    if holds > 0 {
+        return errHold
+    }
+    return nil
+})
+if errors.Is(err, errHold) {
+    // deleted counts the batches committed before the hold was seen
+}
+```
+
+An error from the check rolls back its batch and stops the cleanup. The batches
+already committed stay deleted, and their count is returned with the error,
+which `errors.Is` and `errors.As` see. A nil function behaves like `Prune`.
+
+The check runs while the write lock is held:
+
+- Use `tx` for this database. A nested `db.Tx` or a write through another
+  handle waits for the lock that `tx` holds.
+- Be quick: every other writer waits.
+- Do not append to this chain or change its tables.
+- Expect more than one call for one batch: a busy database retries the
+  transaction. An error that satisfies `sqlitedb.IsBusy` is retried too.
+- It also runs in the last transaction, which finds nothing left to delete, so
+  an error there can come after everything was deleted.
