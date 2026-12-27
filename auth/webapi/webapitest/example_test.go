@@ -32,6 +32,19 @@ func ExampleRunIdentities() {
 	// Output: identity conformance suite
 }
 
+// RunChangeCheck checks that a store calls the webapi.ChangeCheck inside the
+// transaction of each account write. It is for stores, and wrappers around
+// them, that support the check.
+func ExampleRunChangeCheck() {
+	// In a _test.go file of the service:
+	//
+	//     func TestChangeCheck(t *testing.T) {
+	//         webapitest.RunChangeCheck(t, func(t *testing.T) webapitest.Seeder { return newMyStore(t) })
+	//     }
+	fmt.Println("change check suite")
+	// Output: change check suite
+}
+
 // MemoryStore holds users for tests of a service that mounts webapi.
 func ExampleMemoryStore() {
 	store := &webapitest.MemoryStore{}

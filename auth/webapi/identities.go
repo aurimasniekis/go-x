@@ -108,7 +108,10 @@ func (a *API) unlinkIdentity(w http.ResponseWriter, r *http.Request, id *identit
 	if err := a.confirmChange(r, relied{user: id.user}, "identity.unlink", t); err != nil {
 		return err
 	}
-	if err := l.UnlinkIdentity(r.Context(), id.user.ID, target.Issuer, target.Subject); err != nil {
+	if err := l.UnlinkIdentity(a.changeContext(r.Context(), r, relied{user: id.user}), id.user.ID, target.Issuer, target.Subject); err != nil {
+		if errors.Is(err, ErrAccountChanged) {
+			return a.refuseChange(r, &id.user, "identity.unlink", t)
+		}
 		if errors.Is(err, ErrLastSignInMethod) {
 			return a.lastSignIn(r, id, t)
 		}
@@ -217,7 +220,7 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 		a.ssoFailed(w, r, flowLink, "failed")
 		return nil
 	}
-	if err := a.confirmSession(r, relied{user: id.user}); errors.Is(err, errAccountChanged) {
+	if err := a.confirmSession(r, relied{user: id.user}); errors.Is(err, ErrAccountChanged) {
 		return refused(map[string]any{"provider": res.ProviderID})
 	} else if err != nil {
 		return a.internal("confirm account", err)
@@ -227,8 +230,11 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 	if err != nil {
 		return a.internal("list identities", err)
 	}
-	err = l.LinkIdentity(r.Context(), id.user.ID, res.Claims.Issuer, res.Claims.Subject)
+	err = l.LinkIdentity(a.changeContext(r.Context(), r, relied{user: id.user}), id.user.ID, res.Claims.Issuer, res.Claims.Subject)
 	switch {
+	case errors.Is(err, ErrAccountChanged):
+		// Refused by the store: nothing was written, nothing to take back.
+		return refused(map[string]any{"provider": res.ProviderID})
 	case errors.Is(err, ErrIdentityLinked):
 		a.audit(r, &id.user, "identity.link", audit.OutcomeDenied, "linked_elsewhere", t, map[string]any{"provider": res.ProviderID})
 		a.ssoFailed(w, r, flowLink, "linked_elsewhere")
@@ -253,7 +259,7 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 				detail["link_kept"] = true
 			}
 		}
-		if !errors.Is(err, errAccountChanged) {
+		if !errors.Is(err, ErrAccountChanged) {
 			return a.internal("confirm account", err)
 		}
 		return refused(detail)

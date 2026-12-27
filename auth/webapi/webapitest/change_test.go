@@ -1,0 +1,87 @@
+package webapitest_test
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/aurimasniekis/go-x/auth/webapi"
+	"github.com/aurimasniekis/go-x/auth/webapi/webapitest"
+)
+
+func TestMemoryStoreChangeCheck(t *testing.T) {
+	t.Parallel()
+	webapitest.RunChangeCheck(t, func(*testing.T) webapitest.Seeder { return &webapitest.MemoryStore{} })
+}
+
+// A store without identity linking is checked for the other writes only.
+func TestChangeCheckWithoutIdentities(t *testing.T) {
+	t.Parallel()
+	webapitest.RunChangeCheck(t, func(*testing.T) webapitest.Seeder {
+		return struct{ webapitest.Seeder }{&webapitest.MemoryStore{}}
+	})
+}
+
+// ignoring is a store that drops the check of every write.
+type ignoring struct{ *webapitest.MemoryStore }
+
+func drop(ctx context.Context) context.Context { return webapi.ContextWithChangeCheck(ctx, nil) }
+
+func (s ignoring) ReplacePasswordHash(ctx context.Context, id, old, fresh string) (bool, error) {
+	return s.MemoryStore.ReplacePasswordHash(drop(ctx), id, old, fresh)
+}
+
+func (s ignoring) BeginTOTP(ctx context.Context, id string, secret []byte) error {
+	return s.MemoryStore.BeginTOTP(drop(ctx), id, secret)
+}
+
+func (s ignoring) EnableTOTP(ctx context.Context, id string, secret []byte, step int64, codes [][]byte) (bool, error) {
+	return s.MemoryStore.EnableTOTP(drop(ctx), id, secret, step, codes)
+}
+
+func (s ignoring) DisableTOTP(ctx context.Context, id string) error {
+	return s.MemoryStore.DisableTOTP(drop(ctx), id)
+}
+
+func (s ignoring) ReplaceRecoveryCodes(ctx context.Context, id string, codes [][]byte) error {
+	return s.MemoryStore.ReplaceRecoveryCodes(drop(ctx), id, codes)
+}
+
+func (s ignoring) LinkIdentity(ctx context.Context, id, iss, sub string) error {
+	return s.MemoryStore.LinkIdentity(drop(ctx), id, iss, sub)
+}
+
+func (s ignoring) UnlinkIdentity(ctx context.Context, id, iss, sub string) error {
+	return s.MemoryStore.UnlinkIdentity(drop(ctx), id, iss, sub)
+}
+
+// The suite must fail such a store. A failing subtest fails its parent, so it
+// runs in a test process of its own.
+func TestChangeCheckFailsAStoreThatIgnoresIt(t *testing.T) {
+	t.Parallel()
+	const env = "WEBAPITEST_IGNORING_STORE"
+	if os.Getenv(env) != "" {
+		webapitest.RunChangeCheck(t, func(*testing.T) webapitest.Seeder { return ignoring{&webapitest.MemoryStore{}} })
+		return
+	}
+	//nolint:gosec // this test binary, with fixed arguments
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestChangeCheckFailsAStoreThatIgnoresIt$", "-test.v")
+	cmd.Env = append(os.Environ(), env+"=1")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("the suite passed:\n%s", out)
+	}
+	for _, write := range []string{
+		"ReplacePasswordHash", "BeginTOTP", "EnableTOTP", "DisableTOTP",
+		"ReplaceRecoveryCodes", "LinkIdentity", "UnlinkIdentity",
+	} {
+		for _, sub := range []string{"refused", "inside_the_transaction"} {
+			want := "--- FAIL: TestChangeCheckFailsAStoreThatIgnoresIt/" + write + "/" + sub
+			if !strings.Contains(string(out), want) {
+				t.Errorf("no %q in the output", want)
+			}
+		}
+	}
+}

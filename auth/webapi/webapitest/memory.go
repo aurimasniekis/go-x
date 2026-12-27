@@ -17,6 +17,11 @@ import (
 // MemoryStore is an in-memory [webapi.UserStore]. Create users with Add or
 // let first SSO sign-ins create them. The zero value is ready to use and safe
 // for concurrent use.
+//
+// Its account writes call the [webapi.ChangeCheck] in their context under the
+// store's lock, with a nil Querier. A function of session.WithCheck or a
+// session audit hook runs during that call, so it must not call the
+// MemoryStore: it would block on the lock.
 type MemoryStore struct {
 	mu         sync.Mutex
 	users      map[string]*webapi.User
@@ -98,6 +103,24 @@ func (s *MemoryStore) UnusedCodes(id string) int {
 	return n
 }
 
+// check runs the [webapi.ChangeCheck] of ctx, if any, on the account of
+// userID as it is. The caller holds s.mu, so the account cannot change before
+// the write.
+func (s *MemoryStore) check(ctx context.Context, userID string) error {
+	check, ok := webapi.ChangeCheckFrom(ctx)
+	if !ok {
+		return nil
+	}
+	var now webapi.User // zero for a missing account
+	if u, ok := s.users[userID]; ok {
+		now = clone(*u)
+	}
+	if err := check(ctx, nil, now); err != nil {
+		return fmt.Errorf("webapitest: %w", err)
+	}
+	return nil
+}
+
 func notFound(what string) error { return fmt.Errorf("%s: %w", what, webapi.ErrNotFound) }
 
 // UserByUsername implements [webapi.UserStore].
@@ -160,6 +183,9 @@ func (s *MemoryStore) ReplacePasswordHash(ctx context.Context, userID, oldHash, 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.check(ctx, userID); err != nil {
+		return false, err
+	}
 	u, ok := s.users[userID]
 	if !ok || u.PasswordHash != oldHash {
 		return false, nil
@@ -169,9 +195,12 @@ func (s *MemoryStore) ReplacePasswordHash(ctx context.Context, userID, oldHash, 
 }
 
 // BeginTOTP implements [webapi.UserStore].
-func (s *MemoryStore) BeginTOTP(_ context.Context, userID string, secret []byte) error {
+func (s *MemoryStore) BeginTOTP(ctx context.Context, userID string, secret []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.check(ctx, userID); err != nil {
+		return err
+	}
 	u, ok := s.users[userID]
 	switch {
 	case !ok:
@@ -184,9 +213,12 @@ func (s *MemoryStore) BeginTOTP(_ context.Context, userID string, secret []byte)
 }
 
 // EnableTOTP implements [webapi.UserStore].
-func (s *MemoryStore) EnableTOTP(_ context.Context, userID string, secret []byte, step int64, recovery [][]byte) (bool, error) {
+func (s *MemoryStore) EnableTOTP(ctx context.Context, userID string, secret []byte, step int64, recovery [][]byte) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.check(ctx, userID); err != nil {
+		return false, err
+	}
 	u, ok := s.users[userID]
 	if !ok || u.TOTPEnabled || len(u.TOTPSecret) == 0 || !bytes.Equal(u.TOTPSecret, secret) {
 		return false, nil
@@ -197,9 +229,12 @@ func (s *MemoryStore) EnableTOTP(_ context.Context, userID string, secret []byte
 }
 
 // DisableTOTP implements [webapi.UserStore].
-func (s *MemoryStore) DisableTOTP(_ context.Context, userID string) error {
+func (s *MemoryStore) DisableTOTP(ctx context.Context, userID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.check(ctx, userID); err != nil {
+		return err
+	}
 	u, ok := s.users[userID]
 	if !ok {
 		return notFound("user")
@@ -257,9 +292,12 @@ func (s *MemoryStore) UseRecoveryCode(ctx context.Context, userID, codeID string
 }
 
 // ReplaceRecoveryCodes implements [webapi.UserStore].
-func (s *MemoryStore) ReplaceRecoveryCodes(_ context.Context, userID string, digests [][]byte) error {
+func (s *MemoryStore) ReplaceRecoveryCodes(ctx context.Context, userID string, digests [][]byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.check(ctx, userID); err != nil {
+		return err
+	}
 	if _, ok := s.users[userID]; !ok {
 		return notFound("user")
 	}
@@ -283,6 +321,9 @@ func (s *MemoryStore) LinkIdentity(ctx context.Context, userID, issuer, subject 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.check(ctx, userID); err != nil {
+		return err
+	}
 	if _, ok := s.users[userID]; !ok {
 		return notFound("user")
 	}
@@ -306,6 +347,9 @@ func (s *MemoryStore) UnlinkIdentity(ctx context.Context, userID, issuer, subjec
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.check(ctx, userID); err != nil {
+		return err
+	}
 	key := [2]string{issuer, subject}
 	if s.identities[key] == userID {
 		if u := s.users[userID]; u != nil && u.PasswordHash == "" {

@@ -78,6 +78,81 @@ the request with the error. `POST /password` leaves the comparison of the hash
 to `ReplacePasswordHash`: a hash that changed meanwhile answers 409
 `conflict`.
 
+## A check inside the write
+
+The check above and the write are two steps. A [`UserStore`](../user.go) that
+calls the check the API gives it makes them one. The API puts a
+[`ChangeCheck`](../change.go) in the context of each of these writes:
+
+| Request | Write |
+| ------- | ----- |
+| `POST /password` | `ReplacePasswordHash` |
+| `POST /2fa/enroll` | `BeginTOTP` |
+| `POST /2fa/confirm` | `EnableTOTP` |
+| `POST /2fa/disable` | `DisableTOTP` |
+| `POST /2fa/recovery-codes` | `ReplaceRecoveryCodes` |
+| `DELETE /identities/{id}` | `UnlinkIdentity` |
+| Linking an SSO identity | `LinkIdentity` |
+
+The store gets it with `ChangeCheckFrom(ctx)` and calls it in the transaction
+of the write, before it compares or writes anything, with the transaction and
+the account as read in it:
+
+```go
+// In the write's transaction, with the account locked and read as now
+// (the zero User when it is missing or disabled).
+if check, ok := webapi.ChangeCheckFrom(ctx); ok {
+    if err := check(ctx, tx, now); err != nil {
+        return fmt.Errorf("change account: %w", err) // roll back
+    }
+}
+```
+
+The check confirms that the session that asks is still live and that the
+account still allows the change. A refusal
+([`ErrAccountChanged`](../change.go)) is answered 401 `unauthenticated` and
+audited with the reason `account_changed`; a refused link redirects with
+`sso_error=failed`. Any other error of the check is answered 500.
+
+Writes no signed-in user asks for carry no check: the rehash at sign-in, the
+sign-in steps (`AdvanceTOTPStep`, `UseRecoveryCode`, `CreateFederated`), the
+removal of a link the API takes back, and your own calls.
+
+Support is optional, and the API cannot tell whether a store has it: the check
+before the write stays for every store. Prove it with
+`webapitest.RunChangeCheck`, on the store and on every wrapper around it. A
+wrapper that replaces the context, or writes with SQL of its own, loses the
+check.
+
+### The store and its database
+
+- The sessions are read through the transaction, so they must be in the same
+  database as the accounts, and their store must implement `session.TxStore`.
+  Otherwise every change the check covers fails with an error.
+- A store without a database transaction passes a nil Querier, while it holds
+  whatever serializes its writes. Never pass nil while holding a database
+  transaction: reading the session can wait for the connection the transaction
+  holds, and a second connection per request can exhaust the pool.
+- A function of `session.WithCheck` runs during the check, and must not write
+  to the database or wait for the transaction's connection. With a nil Querier
+  the audit hook of `session.WithAudit` runs too, for a refused session.
+- SQLite: begin the transaction with `BEGIN IMMEDIATE`, so that the write lock
+  is taken before anything is read. A deferred transaction is not enough.
+- PostgreSQL and similar: read the account with `SELECT ... FOR UPDATE` first,
+  then call the check, then write. A reset must lock the user row first and
+  then change the sessions, in one transaction; the opposite order can
+  deadlock. At `READ COMMITTED` the change then waits for the row, and reads the
+  revoked session afterwards.
+- A revocation that does not touch the user row ("sign out everywhere", or
+  `RevokeUser` alone) is not ordered by that lock. Either lock the user row
+  there too, or let `ByDigestTx` of the session store read with `FOR SHARE`.
+- At `REPEATABLE READ` or `SERIALIZABLE`, retry the whole transaction on a
+  serialization failure; the check may run again.
+
+A reset leaves no gap when it changes the account and ends the sessions in one
+transaction. When it ends the sessions in a second one, a change can still be
+stored between the two, unless the check sees the account differ.
+
 ## When a password change cannot finish
 
 `POST /password` writes the new hash, ends the other sessions and rotates the
@@ -146,9 +221,13 @@ No exported API changes, but the API now relies on the rules above:
 - A hash replaced by another sign-in's rehash, in the middle of a request that
   did not carry the password, refuses that request. Trying again works.
 - The check [before a change is stored](#before-a-change-is-stored) and the
-  write are separate steps, and `UserStore` cannot make them one transaction. A
-  session that ends, or an account that changes, in the short moment between
-  them does not stop that write. `ReplacePasswordHash` and `EnableTOTP` still
-  refuse when the value they compare (the hash, the secret) has changed.
+  write are separate steps. A store that does not call the
+  [check inside the write](#a-check-inside-the-write) does not stop a write
+  when the session ends, or the account changes, between them.
+  `ReplacePasswordHash` and `EnableTOTP` still refuse when the value they
+  compare (the hash, the secret) has changed.
+- Token issue, and the revocation of tokens and sessions, do not go through the
+  `UserStore`: a token is checked again after it is stored, and a revocation
+  only removes access.
 - Ending sessions and tokens is still the service's job: the API takes back
   only what was stored or linked while the change happened.

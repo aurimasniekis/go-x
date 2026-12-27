@@ -94,7 +94,10 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 	if err := a.confirmChange(r, relied{user: u, anyPassword: true}, "password.change", audit.Target{}); err != nil {
 		return err
 	}
-	won, err := a.cfg.Users.ReplacePasswordHash(r.Context(), u.ID, u.PasswordHash, hash)
+	won, err := a.cfg.Users.ReplacePasswordHash(a.changeContext(r.Context(), r, relied{user: u, anyPassword: true}), u.ID, u.PasswordHash, hash)
+	if errors.Is(err, ErrAccountChanged) {
+		return a.refuseChange(r, &u, "password.change", audit.Target{})
+	}
 	if err != nil {
 		return a.internal("replace password hash", err)
 	}
@@ -161,7 +164,10 @@ func (a *API) enrollTOTP(w http.ResponseWriter, r *http.Request, id *identity) e
 	if err := a.confirmChange(r, relied{user: u}, "mfa.enroll_begin", audit.Target{}); err != nil {
 		return err
 	}
-	if err := a.cfg.Users.BeginTOTP(r.Context(), u.ID, sealed); err != nil {
+	if err := a.cfg.Users.BeginTOTP(a.changeContext(r.Context(), r, relied{user: u}), u.ID, sealed); err != nil {
+		if errors.Is(err, ErrAccountChanged) {
+			return a.refuseChange(r, &u, "mfa.enroll_begin", audit.Target{})
+		}
 		if errors.Is(err, ErrTOTPEnabled) {
 			return apperr.New(apperr.CodeConflict, "two-factor authentication is already enabled")
 		}
@@ -225,7 +231,10 @@ func (a *API) confirmTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 	if err := a.confirmChange(r, relied{user: u}, "mfa.enroll_confirm", audit.Target{}); err != nil {
 		return err
 	}
-	won, err := a.cfg.Users.EnableTOTP(r.Context(), u.ID, u.TOTPSecret, step, digests)
+	won, err := a.cfg.Users.EnableTOTP(a.changeContext(r.Context(), r, relied{user: u}), u.ID, u.TOTPSecret, step, digests)
+	if errors.Is(err, ErrAccountChanged) {
+		return a.refuseChange(r, &u, "mfa.enroll_confirm", audit.Target{})
+	}
 	if err != nil {
 		return a.internal("enable totp", err)
 	}
@@ -258,7 +267,10 @@ func (a *API) disableTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 	if err := a.confirmChange(r, relied{user: u}, "mfa.disable", audit.Target{}); err != nil {
 		return err
 	}
-	if err := a.cfg.Users.DisableTOTP(r.Context(), u.ID); err != nil {
+	if err := a.cfg.Users.DisableTOTP(a.changeContext(r.Context(), r, relied{user: u}), u.ID); err != nil {
+		if errors.Is(err, ErrAccountChanged) {
+			return a.refuseChange(r, &u, "mfa.disable", audit.Target{})
+		}
 		return a.internal("disable totp", err)
 	}
 	a.audit(r, &u, "mfa.disable", audit.OutcomeSuccess, "", audit.Target{}, nil)
@@ -283,7 +295,10 @@ func (a *API) regenRecovery(w http.ResponseWriter, r *http.Request, id *identity
 	if err := a.confirmChange(r, relied{user: u}, "mfa.recovery_codes_regenerate", audit.Target{}); err != nil {
 		return err
 	}
-	if err := a.cfg.Users.ReplaceRecoveryCodes(r.Context(), u.ID, digests); err != nil {
+	if err := a.cfg.Users.ReplaceRecoveryCodes(a.changeContext(r.Context(), r, relied{user: u}), u.ID, digests); err != nil {
+		if errors.Is(err, ErrAccountChanged) {
+			return a.refuseChange(r, &u, "mfa.recovery_codes_regenerate", audit.Target{})
+		}
 		return a.internal("replace recovery codes", err)
 	}
 	a.audit(r, &u, "mfa.recovery_codes_regenerate", audit.OutcomeSuccess, "", audit.Target{}, nil)
@@ -376,7 +391,7 @@ func (a *API) issueToken(w http.ResponseWriter, r *http.Request, id *identity) e
 		if rerr := a.cfg.Tokens.Revoke(context.WithoutCancel(r.Context()), rec.ID); rerr != nil {
 			a.set.log.WarnContext(r.Context(), "webapi: revoke refused token", "err", rerr)
 		}
-		if !errors.Is(err, errAccountChanged) {
+		if !errors.Is(err, ErrAccountChanged) {
 			return a.internal("confirm account", err)
 		}
 		a.audit(r, &u, "token.issue", audit.OutcomeFailure, reasonAccountChanged, audit.Target{Kind: "api_token", ID: rec.ID}, nil)
@@ -393,9 +408,8 @@ func (a *API) issueToken(w http.ResponseWriter, r *http.Request, id *identity) e
 // is refused with an internal error.
 func (a *API) confirmChange(r *http.Request, was relied, action string, t audit.Target) error {
 	err := a.confirmSession(r, was)
-	if errors.Is(err, errAccountChanged) {
-		a.audit(r, &was.user, action, audit.OutcomeFailure, reasonAccountChanged, t, nil)
-		return apperr.New(apperr.CodeUnauthenticated, "sign in required")
+	if errors.Is(err, ErrAccountChanged) {
+		return a.refuseChange(r, &was.user, action, t)
 	}
 	if err != nil {
 		return a.internal("confirm account", err)
@@ -403,14 +417,21 @@ func (a *API) confirmChange(r *http.Request, was relied, action string, t audit.
 	return nil
 }
 
+// refuseChange audits a change of u's account that is refused because the
+// session ended or the account changed, and returns the 401 to answer with.
+func (a *API) refuseChange(r *http.Request, u *User, action string, t audit.Target) error {
+	a.audit(r, u, action, audit.OutcomeFailure, reasonAccountChanged, t, nil)
+	return apperr.New(apperr.CodeUnauthenticated, "sign in required")
+}
+
 // confirmSession checks that the request's session is still live and the
 // account still as in was. It returns what [API.confirm] does, with
-// [errAccountChanged] for a session that has ended too.
+// [ErrAccountChanged] for a session that has ended too.
 func (a *API) confirmSession(r *http.Request, was relied) error {
 	raw, _ := a.cookie.Value(r)
 	_, err := a.cfg.Sessions.Validate(r.Context(), raw)
 	if errors.Is(err, session.ErrUnauthorized) {
-		return errAccountChanged
+		return ErrAccountChanged
 	}
 	if err != nil {
 		return fmt.Errorf("validate session: %w", err)

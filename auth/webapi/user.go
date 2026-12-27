@@ -89,6 +89,12 @@ type RecoveryCode struct {
 // non-replayable, even across processes. The webapitest package checks an
 // implementation against this contract.
 //
+// The context of a write that a signed-in user asks for carries a
+// [ChangeCheck] ([ChangeCheckFrom]). Calling it is optional: a store that
+// does so calls it inside the transaction of the write, before it compares or
+// writes anything, and returns its error. A compare-and-swap is then such a
+// transaction rather than one statement. webapitest.RunChangeCheck checks it.
+//
 // After it stores a session or an API token, the API reads the account again
 // and takes the session or token back when the account changed meanwhile.
 // For that the lookups must show a committed change at once (no cache that
@@ -175,6 +181,9 @@ type Identity struct {
 // the configured store implements it (and SSO is enabled). The identities
 // stay in the service's own tables: a store that creates federated users
 // already has them. webapitest.RunIdentities checks an implementation.
+//
+// The context of LinkIdentity and UnlinkIdentity may carry a [ChangeCheck],
+// as described for [UserStore].
 type IdentityLinker interface {
 	// LinkIdentity links (issuer, subject) to the user. It is idempotent for
 	// the same user (nil error, nothing changes) and returns
