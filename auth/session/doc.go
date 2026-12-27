@@ -32,7 +32,8 @@
 //   - [Manager.Middleware], which ties these together for an
 //     [net/http.Handler], and [FromContext] for handlers.
 //   - [Manager.CreateTx], [Manager.RotateTx] and the other Tx methods
-//     write in the caller's SQL transaction ([TxStore], [Querier]).
+//     work in the caller's SQL transaction ([TxStore], [Querier]);
+//     [Manager.ValidateTx] checks a session in it.
 //   - [Revocations], [WithRevocations] and [Manager.Watch] tell open
 //     streams to check again when a session is revoked.
 //   - [Manager.BearerMiddleware] for clients without cookies,

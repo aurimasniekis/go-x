@@ -24,8 +24,8 @@ Server-side browser sessions: tokens, idle and absolute expiry, rotation, revoca
   `X-CSRF-Token`, plus an Origin / Sec-Fetch-Site check on every unsafe
   request.
 - **Safe redirects** after sign-in, with shared test vectors.
-- **Transactions**: create, rotate and revoke inside your SQL transaction
-  (`CreateTx`, `RotateTx`, an optional `TxStore`).
+- **Transactions**: create, validate, rotate and revoke inside your SQL
+  transaction (`CreateTx`, `ValidateTx`, `RotateTx`, an optional `TxStore`).
 - **Revocation signal**: open streams (SSE, WebSocket) end when their
   session is revoked (`Revocations`, `Manager.Watch`).
 - **Bearer sessions** for clients without cookies, with caller-defined

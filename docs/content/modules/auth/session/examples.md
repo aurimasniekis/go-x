@@ -480,6 +480,42 @@ session: unauthorized
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-Manager.ValidateID)
 
+## Manager.ValidateTx
+
+ValidateTx checks the session inside the caller's transaction, so that a change is made only while the session that asks for it is live.
+
+```go
+ctx := context.Background()
+m, err := session.NewManager(session.NewMemoryStore())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+token, _, _ := m.Create(ctx, session.CreateInput{UserID: "alice"})
+
+change := func() {
+    var q session.Querier // your *sql.Tx; the memory store ignores it
+    s, err := m.ValidateTx(ctx, q, token)
+    if err != nil {
+        fmt.Println("roll back:", err)
+        return
+    }
+    fmt.Println("change and commit for", s.UserID)
+}
+change()
+_ = m.Revoke(ctx, token, "")
+change()
+```
+
+Output:
+
+```text
+change and commit for alice
+roll back: session: unauthorized
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/session#example-Manager.ValidateTx)
+
 ## Manager.Watch
 
 An open stream (server-sent events, a WebSocket) watches its session. When the session is revoked the watch fires and the stream validates the session again, which now fails, and ends.

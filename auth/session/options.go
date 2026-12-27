@@ -128,8 +128,8 @@ func WithIDFunc(ids func() string) Option {
 func WithRevocations(r *Revocations) Option { return func(c *config) { c.revs = r } }
 
 // WithCheck sets an extra validity check that [Manager.Authenticate],
-// [Manager.Validate], [Manager.ValidateID], [Manager.Rotate] and
-// [Manager.Reauthenticate] (and so both middlewares)
+// [Manager.Validate], [Manager.ValidateTx], [Manager.ValidateID],
+// [Manager.Rotate] and [Manager.Reauthenticate] (and so both middlewares)
 // run after the built-in ones and before the use is recorded. Use it
 // for rules the store cannot express, such as "the signing key
 // generation kept in [Session.Data] is still the current one" or "the
@@ -145,8 +145,9 @@ func WithCheck(check func(ctx context.Context, s Session) error) Option {
 
 // WithAudit sets a hook called synchronously after a session is
 // created, rotated, reauthenticated, revoked or refused, after a failed touch and after
-// a purge. It never receives tokens, digests or CSRF secrets. Keep it
-// fast; it runs on the request path. Default: none.
+// a purge. A refusal by [Manager.ValidateTx] is not reported. It never
+// receives tokens, digests or CSRF secrets. Keep it fast; it runs on the
+// request path. Default: none.
 func WithAudit(hook func(ctx context.Context, e Event)) Option {
 	return func(c *config) { c.audit = hook }
 }
