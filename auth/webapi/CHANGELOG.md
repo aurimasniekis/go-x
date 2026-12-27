@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.4.3...auth/webapi/v0.5.0) (2026-12-27)
+
+
+### Features
+
+* **auth/webapi:** let a user store confirm a change in its transaction ([#562](https://github.com/aurimasniekis/go-x/issues/562)) ([60acde5](https://github.com/aurimasniekis/go-x/commit/60acde5a1b75fa0d94219e071962fed17b962567))
+
 ## [0.4.3](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.4.2...auth/webapi/v0.4.3) (2026-12-27)
 
 
