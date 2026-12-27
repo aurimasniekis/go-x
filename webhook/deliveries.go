@@ -204,38 +204,63 @@ SELECT (SELECT count(*) FROM p),
 // then. It returns how many deliveries it deleted. It works in batches of its
 // own transactions, so it keeps what was deleted when it fails part way.
 // [Hooks.Run] calls it with [WithRetention]. [Hooks.PurgePreview] shows what
-// it would remove.
+// it would remove, and [Hooks.PurgeTx] purges in the caller's transaction.
 func (h *Hooks) Purge(ctx context.Context, before time.Time) (int64, error) {
 	var total int64
 	for {
-		var ids, events []string
+		var n int
 		err := h.db.Tx(ctx, "webhook.purge", func(tx *sqlitedb.Tx) error {
-			ids, events = nil, nil
-			err := each(ctx, tx, func(rows *sql.Rows) error {
-				var id, event string
-				err := rows.Scan(&id, &event)
-				ids, events = append(ids, id), append(events, event)
-				return err //nolint:wrapcheck // wrapped below
-			}, h.sql(finishedSQL), sqlitedb.Millis(before), purgeBatch)
-			if err != nil || len(ids) == 0 {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, h.sql(purgeDeliveriesSQL), jsonList(ids)); err != nil {
-				return fmt.Errorf("delete deliveries: %w", err)
-			}
-			if _, err := tx.ExecContext(ctx, h.sql(purgeEventsSQL), jsonList(events)); err != nil {
-				return fmt.Errorf("delete events: %w", err)
-			}
-			return nil
+			var err error
+			n, err = h.purgeOnce(ctx, tx, before)
+			return err
 		})
 		if err != nil {
 			return total, fmt.Errorf("webhook: purge: %w", err)
 		}
-		total += int64(len(ids))
-		if len(ids) < purgeBatch {
+		total += int64(n)
+		if n < purgeBatch {
 			return total, nil
 		}
 	}
+}
+
+// PurgeTx is [Hooks.Purge] in the caller's transaction q, for one batch of at
+// most 500 deliveries, the longest finished first. It returns how many it
+// deleted and whether there may be more: call it again, best in a new
+// transaction each time, until more is false. It returns an error wrapping
+// [ErrInvalidOption] for a nil q. On any other error roll the transaction
+// back: committing it could keep events that no delivery refers to.
+func (h *Hooks) PurgeTx(ctx context.Context, q TxQuerier, before time.Time) (deleted int64, more bool, err error) {
+	if q == nil {
+		return 0, false, fmt.Errorf("%w: nil querier", ErrInvalidOption)
+	}
+	n, err := h.purgeOnce(ctx, q, before)
+	if err != nil {
+		return 0, false, fmt.Errorf("webhook: purge: %w", err)
+	}
+	return int64(n), n == purgeBatch, nil
+}
+
+// purgeOnce deletes one batch through q, which must be a transaction, and
+// returns the number of deliveries deleted.
+func (h *Hooks) purgeOnce(ctx context.Context, q Querier, before time.Time) (int, error) {
+	var ids, events []string
+	err := each(ctx, q, func(rows *sql.Rows) error {
+		var id, event string
+		err := rows.Scan(&id, &event)
+		ids, events = append(ids, id), append(events, event)
+		return err //nolint:wrapcheck // each wraps it
+	}, h.sql(finishedSQL), sqlitedb.Millis(before), purgeBatch)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	if _, err := q.ExecContext(ctx, h.sql(purgeDeliveriesSQL), jsonList(ids)); err != nil {
+		return 0, fmt.Errorf("delete deliveries: %w", err)
+	}
+	if _, err := q.ExecContext(ctx, h.sql(purgeEventsSQL), jsonList(events)); err != nil {
+		return 0, fmt.Errorf("delete events: %w", err)
+	}
+	return len(ids), nil
 }
 
 // PurgePreview reports what [Hooks.Purge] with the same before would remove,

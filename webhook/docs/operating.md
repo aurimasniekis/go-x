@@ -270,6 +270,38 @@ and the resolved address when the connection is made, so a name that later
 points inwards is refused. Redirects are not followed and proxy environment
 variables are ignored.
 
+## Rules that change while running
+
+The policy given to `New` is fixed. To keep the rules in your settings, give
+`WithNetworkPolicy` a function that returns the policy in force:
+
+```go
+hooks, err := webhook.New(db, sealer, netpolicy.Policy{}, webhook.WithNetworkPolicy(
+    func(ctx context.Context) (netpolicy.Policy, error) {
+        return settings.NetworkPolicy(ctx, db.Read()) // your own code
+    }))
+```
+
+It replaces the policy of `New`. It is called when an endpoint URL is saved and
+at every attempt, so a change applies to deliveries that are already waiting and
+to retries. All checks of one attempt use the policy of one call. A send that is
+in progress keeps the policy it started with.
+
+- Read the settings through a read connection. Do not write to the same database
+  or wait for its write connection: you can save endpoints inside your own
+  transaction, which holds it. The function sees the settings as committed, so
+  rules changed in that transaction do not apply to endpoints saved in it.
+- It runs on several goroutines at once.
+- An error or a panic at an attempt sends nothing. The attempt fails with
+  `network policy unavailable`, is retried like any other and counts towards the
+  maximum, so a long outage of your settings can fail deliveries;
+  `Retry` sends them again. The error is logged.
+- When an endpoint is saved, an error stores nothing and returns `ErrPolicy`.
+- The call and the request share the send timeout.
+- Every attempt opens a new connection and closes it afterwards, so no
+  connection opened under earlier rules is used again. This costs a TCP and TLS
+  handshake per send; without the option, connections are reused.
+
 ## Retention
 
 `Run` deletes deliveries that finished more than 30 days ago
@@ -286,6 +318,23 @@ before := time.Now().Add(-90 * 24 * time.Hour)
 deliveries, bytes, err := hooks.PurgePreview(ctx, before)
 // ... show them, and on confirmation:
 removed, err := hooks.Purge(ctx, before)
+```
+
+`PurgeTx` removes one batch of up to 500 deliveries inside your transaction,
+for a change of your own that has to commit with it. It reports whether there
+may be more. On an error, roll the transaction back.
+
+```go
+for more := true; more; {
+    err := db.Tx(ctx, "purge webhooks", func(tx *sqlitedb.Tx) error {
+        var err error
+        _, more, err = hooks.PurgeTx(ctx, tx, before)
+        return err
+    })
+    if err != nil {
+        return err
+    }
+}
 ```
 
 A preview older than the retention of `Run` shows nothing to remove: `Run` has

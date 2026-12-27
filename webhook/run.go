@@ -390,7 +390,11 @@ func (h *Hooks) deliver(ctx context.Context, c *claim) pace {
 	if released {
 		err = h.release(wctx, c)
 	} else {
-		p = h.paceOf(o)
+		if o.err == policyFailed {
+			p = c.pace // nothing was sent: it says nothing about the receiver
+		} else {
+			p = h.paceOf(o)
+		}
 		err = h.record(wctx, c, o, p)
 	}
 	if err != nil {
@@ -416,7 +420,19 @@ func (h *Hooks) paceOf(o outcome) pace {
 func (h *Hooks) send(ctx context.Context, c *claim, log *slog.Logger) (o outcome) {
 	o.started = h.cfg.clk.Now()
 	defer func() { o.duration = h.cfg.clk.Now().Sub(o.started) }()
-	if err := h.checkURL(c.url); err != nil {
+	// The send timeout covers the lookup of the policy and the request.
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	policy, err := h.sendPolicy(ctx)
+	if err != nil {
+		log.Error("webhook: cannot get the network policy", slog.Any("error", err))
+		o.err = policyFailed
+		return o
+	}
+	// The send starts now: the lookup counts neither as the receiver's time
+	// nor against the age of the signature.
+	o.started = h.cfg.clk.Now()
+	if err := checkURL(policy, c.url); err != nil {
 		o.err = "url not allowed"
 		return o
 	}
@@ -436,8 +452,6 @@ func (h *Hooks) send(ctx context.Context, c *claim, log *slog.Logger) (o outcome
 			secrets = append(secrets, previous)
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(c.body))
 	if err != nil {
 		o.err = "invalid request"
@@ -450,7 +464,9 @@ func (h *Hooks) send(ctx context.Context, c *claim, log *slog.Logger) (o outcome
 	req.Header.Set(h.cfg.prefix+"Delivery-Id", c.id)
 	req.Header.Set(h.cfg.prefix+"Attempt", strconv.Itoa(c.attempt))
 	req.Header.Set(h.cfg.signatureHeader, Sign(o.started, c.body, secrets...))
-	resp, err := h.client.Do(req)
+	client, done := h.clientFor(policy, max(h.cfg.timeout, MaxEndpointTimeout))
+	defer done() // runs after the body is closed
+	resp, err := client.Do(req)
 	if err != nil {
 		o.err = errorClass(err)
 		return o
