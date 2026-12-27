@@ -49,7 +49,8 @@ an allowed link is not a trusted one. A custom link policy is not offered yet.
 
 `Split(text, limit)` returns parts of at most `limit` characters (code
 points); 0 means `MessageLimit` (4000) and anything under `MinLimit` (16)
-is raised to it.
+is raised to it. A Block Kit text object holds at most 3000 characters: pass
+3000 when the parts go into blocks.
 
 - A `<…>` sequence and an `&amp;`, `&lt;` or `&gt;` escape are never cut.
 - A code block that fits a part moves to it whole. A longer one is cut at
@@ -58,14 +59,16 @@ is raised to it.
   code block) becomes plain text: `<` and `>` are escaped and it is cut like
   other text. A mention of your own that is longer than that is defused the
   same way, which only happens with limits of a few dozen characters.
-- Only spaces and line breaks at a cut are dropped. Styles and quotes that
-  cross a cut are not reopened.
+- Only spaces and line breaks at a cut are dropped, not the indentation of a
+  line. Styles and quotes that cross a cut are not reopened.
 
 ## Hostile input
 
 `FromMarkdown` and `ToMarkdown` convert at most `MaxSource` (128 KiB)
-and end a longer body with `…`. `FromMarkdown` also caps indentation,
-stacked block markers, emphasis delimiters, brackets, footnotes, table cells,
+and end a longer body with `…`. `FromMarkdown` also bounds the work inside the
+parser ([bounds.go](https://github.com/aurimasniekis/go-x/blob/main/slack/mrkdwn/bounds.go)): where a list, quote or footnote can start,
+how many open on one line, emphasis delimiters and brackets in one block,
+footnote definitions and the empty cells that fill short table rows. It caps
 the bytes of link targets (a reference definition can repeat a long URL) and
-nesting depth; beyond a cap, text is shown flatter or literally
-([limits.go](https://github.com/aurimasniekis/go-x/blob/main/slack/mrkdwn/limits.go)). `Split` reads its whole input in linear time.
+the nesting depth it shows. Beyond a cap, text is shown flatter or literally.
+`Split` reads its whole input in linear time.

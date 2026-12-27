@@ -53,8 +53,8 @@ const zeroWidthSpace = string(rune(0x200b))
 // flatter or as ordinary text.
 func FromMarkdown(md string) string {
 	src, cut := clean(md)
-	b := []byte(limitNesting(src))
-	r := renderer{src: b}
+	b := []byte(src)
+	r := renderer{src: b, dests: map[string]destination{}}
 	lines := r.blocks(parse(b), 0, true)
 	if cut {
 		if len(lines) > 0 {
@@ -90,17 +90,41 @@ type renderer struct {
 	src []byte
 	// targets is the number of bytes of link targets written so far.
 	targets int
+	dests   map[string]destination
 }
 
-// target returns the URL to link dest to, or false when the link is shown as text.
-func (r *renderer) target(dest string) (string, bool) {
-	u, ok := allowedURL(dest)
-	if !ok || r.targets+len(u) > maxTargets {
-		return "", false
-	}
-	r.targets += len(u)
-	return u, true
+// destination is a link destination as written in the source, resolved once: a reference definition gives every link
+// that names it the same one.
+type destination struct {
+	// text is the destination, "" when it is longer than maxURL.
+	text string
+	// url is what to link to, "" when it is not allowed.
+	url string
 }
+
+func (r *renderer) dest(raw []byte) destination {
+	d, ok := r.dests[string(raw)]
+	if !ok {
+		if s := unescape(raw); len(s) <= maxURL {
+			d.text = s
+		}
+		d.url, _ = allowedURL(d.text)
+		r.dests[string(raw)] = d
+	}
+	return d
+}
+
+// spend takes n bytes from the budget of link targets, and reports whether they were there.
+func (r *renderer) spend(n int) bool {
+	if r.targets+n > maxTargets {
+		return false
+	}
+	r.targets += n
+	return true
+}
+
+// link reports whether u, a result of allowedURL, may be linked to.
+func (r *renderer) link(u string) bool { return u != "" && r.spend(len(u)) }
 
 // style is the inline context: the styles already open, and whether links or markers may be written.
 type style struct {
@@ -367,7 +391,6 @@ func (r *renderer) inline(b *strings.Builder, n gast.Node, st style) {
 	case *east.Strikethrough:
 		r.styled(b, n, st, "~", st.strike, func(s *style) { s.strike = true })
 	case *gast.Link:
-		dest := unescape(n.Destination)
 		inner := st
 		inner.depth++
 		inner.link = true
@@ -376,12 +399,13 @@ func (r *renderer) inline(b *strings.Builder, n gast.Node, st style) {
 			return
 		}
 		label := r.inlines(n, inner)
-		if u, ok := r.target(dest); ok {
-			writeLink(b, u, label, st.plain)
+		d := r.dest(n.Destination)
+		if r.link(d.url) {
+			writeLink(b, d.url, label, st.plain)
 			return
 		}
-		if label == "" {
-			label = escape(dest)
+		if label == "" && r.spend(len(d.text)) {
+			label = escape(d.text)
 		}
 		b.WriteString(label)
 	case *gast.AutoLink:
@@ -390,7 +414,7 @@ func (r *renderer) inline(b *strings.Builder, n gast.Node, st style) {
 		if n.AutoLinkType == gast.AutoLinkEmail && !strings.HasPrefix(strings.ToLower(dest), "mailto:") {
 			dest = "mailto:" + dest
 		}
-		if u, ok := r.target(dest); ok && !st.link && st.depth < maxInlineDepth {
+		if u, ok := allowedURL(dest); ok && !st.link && st.depth < maxInlineDepth && r.link(u) {
 			writeLink(b, u, escape(label), st.plain)
 			return
 		}
@@ -403,9 +427,8 @@ func (r *renderer) inline(b *strings.Builder, n gast.Node, st style) {
 		if alt := r.inlines(n, inner); alt != "" {
 			label += " " + alt
 		}
-		dest := unescape(n.Destination)
-		if u, ok := r.target(dest); ok && !st.link && st.depth < maxInlineDepth {
-			writeLink(b, u, label, st.plain)
+		if d := r.dest(n.Destination); !st.link && st.depth < maxInlineDepth && r.link(d.url) {
+			writeLink(b, d.url, label, st.plain)
 			return
 		}
 		b.WriteString(label)

@@ -43,7 +43,8 @@ name in it can notify people:
 
 - Do not set `parse=full` or `link_names`.
 - With `chat.update`, set `parse=none`: it defaults to `client`.
-- In Block Kit, set `verbatim: true` on `mrkdwn` text objects.
+- In Block Kit, set `verbatim: true` on `mrkdwn` text objects. Such an object
+  holds at most 3000 characters, so split with `mrkdwn.Split(text, 3000)`.
 
 ## Guides
 

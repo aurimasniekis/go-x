@@ -83,9 +83,11 @@ func Split(text string, limit int) []string {
 		if part := render(ps, pos, cut); part != "" {
 			parts = append(parts, part)
 		}
-		pos = cut
-		for pos < len(ps) && !ps[pos].inCode && ps[pos].kind == kindNewline {
-			pos++
+		// Line breaks at a cut are dropped, and so are spaces, but not the indentation of a line.
+		for pos = cut; pos < len(ps) && !ps[pos].inCode; pos++ {
+			if k := ps[pos].kind; k != kindNewline && (k != kindSpace || ps[pos-1].kind == kindNewline) {
+				break
+			}
 		}
 	}
 	return parts

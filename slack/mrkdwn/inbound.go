@@ -1,6 +1,7 @@
 package mrkdwn
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -16,8 +17,16 @@ const (
 	KindUserGroup = "usergroup"
 )
 
-// maxName is the longest name of a mention that is used, in characters.
-const maxName = 200
+const (
+	// maxName is the longest name of a mention that is used, in characters.
+	maxName = 200
+	// maxNames is the number of bytes of names, returned by the name function, that one result holds: a name is
+	// longer than the mention it replaces.
+	maxNames = MaxSource
+)
+
+// wwwRE matches the start of a bare "www." address.
+var wwwRE = regexp.MustCompile(`(?i)(www)\.`)
 
 // ToMarkdown converts the text of a received Slack message to Markdown.
 //
@@ -32,12 +41,15 @@ const maxName = 200
 // *bold*, _italic_, ~strikethrough~, code, code blocks, quotes (">" and ">>>")
 // and lists keep their meaning, and line breaks stay line breaks. Other
 // Markdown metacharacters of the text, of labels and of the names are
-// escaped. In code blocks and inline code, mentions and links are written as
-// their names and URLs.
+// escaped, also where they would start a heading, a list, a rule or a code
+// block. In code blocks and inline code, mentions and links are written as
+// their names and URLs, and backticks in a name become "'". A zero-width space
+// is put into a name where it would read as a URL or an e-mail address.
 //
 // The input and what name returns are untrusted. ToMarkdown never panics, and
 // text longer than [MaxSource] bytes is cut and ends with "…". name is called
-// on the caller's goroutine, once for every mention.
+// on the caller's goroutine, once for every mention until the names it
+// returned hold 128 KiB; later mentions are written with their label or ID.
 func ToMarkdown(text string, name func(kind, id string) string) string {
 	text, cut := clean(text)
 	c := inbound{name: name}
@@ -76,8 +88,10 @@ const (
 
 type inbound struct {
 	name func(kind, id string) string
-	out  strings.Builder
-	last lineKind
+	// names is the number of bytes of names used so far.
+	names int
+	out   strings.Builder
+	last  lineKind
 	// quoteAll is set after ">>>", which quotes the rest of the message.
 	quoteAll bool
 }
@@ -179,6 +193,11 @@ func (c *inbound) line(l string) {
 	}
 	mark, rest, list := listMarker(body)
 	if list {
+		// An item of which nothing is left, such as a date without a fallback, is dropped.
+		md := escapeBlockStart(c.inline(rest, 0))
+		if md == "" {
+			return
+		}
 		// A first item indented by four columns would be a code block.
 		if c.last != listLine {
 			indent = ""
@@ -186,7 +205,7 @@ func (c *inbound) line(l string) {
 		if c.last == textLine {
 			c.put("", blankLine, false)
 		}
-		c.put(indent+mark+c.inline(rest, 0), listLine, quoted)
+		c.put(indent+mark+md, listLine, quoted)
 		return
 	}
 	var lead strings.Builder
@@ -197,18 +216,33 @@ func (c *inbound) line(l string) {
 			lead.WriteString("&#32;")
 		}
 	}
-	md := c.inline(body, 0)
-	// What would start a heading, a list, a rule or a setext underline is escaped.
-	switch first := body[0]; {
-	case first == '#' && strings.HasPrefix(md, "#"), first == '-', first == '+', first == '=':
-		md = "\\" + md
+	// A line of which nothing is left, such as a date without a fallback, is dropped.
+	if md := escapeBlockStart(c.inline(body, 0)); md != "" {
+		c.put(lead.String()+md, textLine, quoted)
+	}
+}
+
+// escapeBlockStart escapes what at the start of md, the Markdown of a line or of a list item, would start a heading,
+// a list, a rule, a setext underline or a table. Other blocks start with characters that are escaped everywhere.
+func escapeBlockStart(md string) string {
+	md = strings.TrimLeft(md, " \t")
+	if md == "" {
+		return ""
+	}
+	switch first := md[0]; {
+	case first == '#':
+		if rest := strings.TrimLeft(md, "#"); rest == "" || rest[0] == ' ' || rest[0] == '\t' {
+			return "\\" + md
+		}
+	case first == '-', first == '+', first == '=', first == ':' && strings.Trim(md, ":- \t") == "":
+		return "\\" + md
 	case first >= '0' && first <= '9':
 		n := len(md) - len(strings.TrimLeft(md, "0123456789"))
 		if n < len(md) && (md[n] == '.' || md[n] == ')') {
-			md = md[:n] + "\\" + md[n:]
+			return md[:n] + "\\" + md[n:]
 		}
 	}
-	c.put(lead.String()+md, textLine, quoted)
+	return md
 }
 
 // listMarker splits a list line into its Markdown marker and its text.
@@ -225,10 +259,11 @@ func listMarker(s string) (mark, rest string, ok bool) {
 	return "", "", false
 }
 
-// token is a piece of a line: a character, or a finished piece of Markdown.
+// token is a piece of a line: a character, the content of inline code, or a finished piece of Markdown.
 type token struct {
-	r  rune
-	md string
+	r    rune
+	md   string
+	code string
 	// mark is the Markdown of a paired style delimiter.
 	mark string
 }
@@ -242,7 +277,10 @@ func (c *inbound) inline(s string, depth int) string {
 		switch s[i] {
 		case '<':
 			if n := strings.IndexAny(s[i+1:], "<>"); n >= 0 && s[i+1+n] == '>' {
-				toks = append(toks, token{md: c.sequence(s[i+1:i+1+n], depth)})
+				// An empty piece would let what is around it run together.
+				if md := c.sequence(s[i+1:i+1+n], depth); md != "" {
+					toks = append(toks, token{md: md})
+				}
 				i += n + 2
 				continue
 			}
@@ -250,7 +288,14 @@ func (c *inbound) inline(s string, depth int) string {
 			if !noTick {
 				n := strings.IndexByte(s[i+1:], '`')
 				if n > 0 {
-					toks = append(toks, token{md: codeSpan(c.plain(s[i+1 : i+1+n]))})
+					// Two code spans side by side would share their backticks, so they become one.
+					switch code := c.plain(s[i+1 : i+1+n]); {
+					case code == "":
+					case len(toks) > 0 && toks[len(toks)-1].code != "":
+						toks[len(toks)-1].code += code
+					default:
+						toks = append(toks, token{code: code})
+					}
 					i += n + 2
 					continue
 				}
@@ -275,6 +320,8 @@ func (c *inbound) inline(s string, depth int) string {
 			b.WriteString(t.mark)
 		case t.md != "":
 			b.WriteString(t.md)
+		case t.code != "":
+			b.WriteString(codeSpan(t.code))
 		case t.r != 0:
 			writeEscaped(&b, t.r)
 		}
@@ -282,22 +329,24 @@ func (c *inbound) inline(s string, depth int) string {
 	return b.String()
 }
 
+func (t token) finished() bool { return t.md != "" || t.code != "" }
+
 // pair marks the "*", "_" and "~" tokens that open and close a style, as Slack reads them: an opener follows a
 // space or punctuation and precedes text, a closer the other way round.
 func pair(toks []token) {
 	boundary := func(i int) bool {
-		if i < 0 || i >= len(toks) || toks[i].md != "" {
+		if i < 0 || i >= len(toks) || toks[i].finished() {
 			return true
 		}
 		return unicode.IsSpace(toks[i].r) || unicode.IsPunct(toks[i].r) || unicode.IsSymbol(toks[i].r)
 	}
 	space := func(i int) bool {
-		return i < 0 || i >= len(toks) || (toks[i].md == "" && unicode.IsSpace(toks[i].r))
+		return i < 0 || i >= len(toks) || (!toks[i].finished() && unicode.IsSpace(toks[i].r))
 	}
 	// open holds the positions of the open delimiters, at most one of each kind.
 	var open []int
 	for i, t := range toks {
-		if t.md != "" || (t.r != '*' && t.r != '_' && t.r != '~') {
+		if t.finished() || (t.r != '*' && t.r != '_' && t.r != '~') {
 			continue
 		}
 		at := -1
@@ -338,8 +387,8 @@ func (c *inbound) sequence(s string, depth int) string {
 		return markdownLink(c.inline(label, depth+1), u)
 	case ok && depth == 0:
 		return "<" + u + ">"
-	case label != "":
-		return escapeMarkdown(decode(label))
+	case oneLine(decode(label)) != "":
+		return escapeMarkdown(oneLine(decode(label)))
 	}
 	return escapeMarkdown("<" + decode(target) + ">")
 }
@@ -367,17 +416,34 @@ func (c *inbound) mention(target, label string) string {
 			return "!" + oneLine(decode(target[1:]))
 		}
 	}
-	v := ""
-	if c.name != nil {
-		v = oneLine(c.name(kind, id))
+	if v := c.lookup(kind, id); v != "" {
+		return prefix + unlink(strings.TrimPrefix(v, prefix))
 	}
-	if v == "" {
-		v = label
-	}
+	v := label
 	if v == "" {
 		v = oneLine(id)
 	}
 	return prefix + strings.TrimPrefix(v, prefix)
+}
+
+// lookup returns the name of an ID from the name function, or "".
+func (c *inbound) lookup(kind, id string) string {
+	if c.name == nil || c.names >= maxNames {
+		return ""
+	}
+	v := c.name(kind, id)
+	// Only the start of an outsized name is read: maxName characters need no more, unless it is mostly spaces.
+	v = oneLine(v[:min(len(v), 8*maxName)])
+	c.names += len(v)
+	return v
+}
+
+// unlink puts a zero-width space where a renderer of GitHub flavored Markdown would read a bare URL or an e-mail
+// address in a name.
+func unlink(s string) string {
+	s = strings.ReplaceAll(s, "://", ":"+zeroWidthSpace+"//")
+	s = strings.ReplaceAll(s, "@", "@"+zeroWidthSpace)
+	return wwwRE.ReplaceAllString(s, "${1}"+zeroWidthSpace+".")
 }
 
 // plain converts the content of code: escapes are decoded and control sequences become their text.
@@ -398,7 +464,8 @@ func (c *inbound) plain(s string) string {
 		target, label, _ := strings.Cut(s[i+1:i+1+n], "|")
 		switch {
 		case strings.HasPrefix(target, "@"), strings.HasPrefix(target, "#"), strings.HasPrefix(target, "!"):
-			b.WriteString(c.mention(target, label))
+			// A backtick in a name would end the code around it.
+			b.WriteString(strings.ReplaceAll(c.mention(target, label), "`", "'"))
 		case label != "":
 			// Slack writes a link typed in code as <url|text>: the text is what was typed.
 			b.WriteString(decode(label))
@@ -467,15 +534,13 @@ func markdownLink(label, u string) string {
 	return "[" + label + "](" + u + ")"
 }
 
-// codeSpan wraps s in a backtick run longer than any inside it, padding with spaces where CommonMark would otherwise
-// strip or join them.
+// codeSpan wraps s, which holds no backtick, in backticks, padding with spaces where CommonMark would otherwise strip
+// one on each side.
 func codeSpan(s string) string {
-	mark := strings.Repeat("`", longestRun(s)+1)
-	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") ||
-		(strings.HasPrefix(s, " ") && strings.HasSuffix(s, " ") && strings.Trim(s, " ") != "") {
+	if strings.HasPrefix(s, " ") && strings.HasSuffix(s, " ") && strings.Trim(s, " ") != "" {
 		s = " " + s + " "
 	}
-	return mark + s + mark
+	return "`" + s + "`"
 }
 
 // longestRun returns the length of the longest run of backticks in s.

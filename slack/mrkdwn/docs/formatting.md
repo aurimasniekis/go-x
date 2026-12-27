@@ -56,9 +56,16 @@ on their own lines.
 | `•`, `◦`, `-`, `1.` lines | lists |
 | line breaks | hard line breaks |
 
+Text, labels and names that would start a heading, a list, a rule or a code
+block at the start of a line or of a list item are escaped. A line or item of
+which nothing is left, such as a date without a fallback, is dropped.
+
 The name function gets a kind (`KindUser`, `KindChannel` or
 `KindUserGroup`) and an ID. What it returns is treated as untrusted: it is
-put on one line, cut at 200 characters and escaped. When it returns `""`, or
-is nil, the mention's own label is used, else the ID.
+put on one line, cut at 200 characters and escaped. A zero-width space is put
+into it where it would read as a bare URL or an e-mail address, and in code
+its backticks become `'`. Once the returned names hold 128 KiB, the function is
+not called again. When it returns `""`, is not called or is nil, the mention's
+own label is used, else the ID.
 
 A link keeps its URL and label through `ToMarkdown` and `FromMarkdown`.
