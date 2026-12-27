@@ -125,7 +125,11 @@ The check confirms that the session that asks is still live and that the
 account still allows the change. A refusal
 ([`ErrAccountChanged`](../change.go)) is answered 401 `unauthenticated` and
 audited with the reason `account_changed`; a refused link redirects with
-`sso_error=failed`. Any other error of the check is answered 500.
+`sso_error=failed`. Any other error of the check is answered 500, except for a
+link, which is finished by a browser navigation: it redirects with
+`sso_error=failed` and is audited as `identity.link` with the reason
+`internal_error` (see
+[failed callbacks](configuration.md#failed-callbacks)).
 
 Writes no signed-in user asks for carry no check: the rehash at sign-in, the
 sign-in steps (`AdvanceTOTPStep`, `UseRecoveryCode`, `CreateFederated`), the

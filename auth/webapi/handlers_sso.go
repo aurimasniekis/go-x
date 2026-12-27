@@ -3,6 +3,7 @@ package webapi
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -118,6 +119,55 @@ func (a *API) ssoFailed(w http.ResponseWriter, r *http.Request, flow, flag strin
 	}
 	u.RawQuery = q.Encode()
 	http.Redirect(w, r, u.String(), http.StatusSeeOther)
+}
+
+// Audit reasons of a callback that did not get as far as a refusal of its own.
+const (
+	// reasonInternalError marks a callback that failed on an error of this
+	// server, such as a store that could not be reached.
+	reasonInternalError = "internal_error"
+	// reasonUnknownProvider marks a callback for a provider that is not
+	// configured.
+	reasonUnknownProvider = "sso_unknown_provider"
+)
+
+// ssoAction is the audit action of a flow.
+func ssoAction(flow string) string {
+	switch flow {
+	case flowLink:
+		return "identity.link"
+	case flowReauth:
+		return "session.reauth"
+	}
+	return "login"
+}
+
+// ssoBroken ends a callback that failed on err, an error of [API.internal]:
+// it logs err, audits one failure of the flow without any of the error's
+// text, and sends the browser to the flow's failure path. The log record goes
+// where the problem writer logs, at its levels: a canceled request is not an
+// error of this server.
+func (a *API) ssoBroken(w http.ResponseWriter, r *http.Request, flow string, u *User, target audit.Target, details map[string]any, err error) {
+	log := a.pw.Logger
+	if log == nil {
+		log = a.set.log
+	}
+	level := slog.LevelError
+	if code := apperr.CodeOf(err); code == apperr.CodeCanceled {
+		level = slog.LevelDebug
+	} else if code == apperr.CodeDeadlineExceeded {
+		level = slog.LevelWarn
+	}
+	log.LogAttrs(r.Context(), level, "webapi: sso callback failed", slog.String("flow", flow), slog.String("error", err.Error()))
+	a.audit(r, u, ssoAction(flow), audit.OutcomeFailure, reasonInternalError, target, details)
+	a.ssoFailed(w, r, flow, "failed")
+}
+
+// signInDetail is the audit detail of a sign-in that was refused or failed
+// after the provider's claims were verified. The subject lets an
+// administrator find the account of somebody who was refused.
+func signInDetail(c oidc.Claims) map[string]any {
+	return map[string]any{"method": "oidc", "issuer": c.Issuer, "subject": c.Subject}
 }
 
 // ssoStart sends the browser to the provider. With reauth=1 and a signed-in
@@ -243,20 +293,12 @@ func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error 
 
 // ssoCallback finishes the flow and redirects back into the SPA. Errors are
 // a query flag on the failure path, never a body: the reason stays in the log
-// and the audit trail.
+// and the audit trail. Only without single sign-on is there no SPA path to
+// speak of, and the answer is 404.
 func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
-	p, ok := a.findProvider(r.PathValue("provider"))
-	if !ok || a.set.oidc == nil {
+	if a.set.oidc == nil {
 		return apperr.New(apperr.CodeNotFound, "no such provider")
 	}
-	var binding string
-	if c, err := r.Cookie(bindingCookie); err == nil {
-		binding = c.Value
-	}
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // as above: Secure follows the public URL scheme
-		Name: bindingCookie, Path: a.callbackPath(p.ID), Expires: time.Unix(0, 0), MaxAge: -1,
-		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
-	})
 	// The marker names the flow of a refused callback; "1" is what earlier
 	// versions set for a link.
 	flow := flowLogin
@@ -266,6 +308,22 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 			flow = flowReauth
 		}
 	}
+	p, ok := a.findProvider(r.PathValue("provider"))
+	if !ok {
+		// For example one removed from the settings during a sign-in. The
+		// value in the URL is anyone's to choose: it is not recorded.
+		a.audit(r, nil, ssoAction(flow), audit.OutcomeFailure, reasonUnknownProvider, audit.Target{}, map[string]any{"method": "oidc"})
+		a.ssoFailed(w, r, flow, "failed")
+		return nil
+	}
+	var binding string
+	if c, err := r.Cookie(bindingCookie); err == nil {
+		binding = c.Value
+	}
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // as above: Secure follows the public URL scheme
+		Name: bindingCookie, Path: a.callbackPath(p.ID), Expires: time.Unix(0, 0), MaxAge: -1,
+		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
+	})
 	http.SetCookie(w, &http.Cookie{ //nolint:gosec // as above: Secure follows the public URL scheme
 		Name: linkMarkerCookie, Path: a.callbackPath(p.ID), Expires: time.Unix(0, 0), MaxAge: -1,
 		HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode,
@@ -277,14 +335,7 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 	})
 	if err != nil {
 		a.set.log.WarnContext(r.Context(), "webapi: oidc callback refused", "provider", p.ID, "err", err)
-		action := "login"
-		switch flow {
-		case flowLink:
-			action = "identity.link"
-		case flowReauth:
-			action = "session.reauth"
-		}
-		a.audit(r, nil, action, audit.OutcomeFailure, "sso_refused", audit.Target{}, map[string]any{"method": "oidc", "provider": p.ID})
+		a.audit(r, nil, ssoAction(flow), audit.OutcomeFailure, "sso_refused", audit.Target{}, map[string]any{"method": "oidc", "provider": p.ID})
 		flag := "failed"
 		switch {
 		case errors.Is(err, oidc.ErrAuthorizationFailed):
@@ -306,27 +357,29 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 	dest := a.safeNext(res.ReturnTo, success)
 	switch flow {
 	case flowReauth:
-		return a.ssoReauth(w, r, res, dest)
+		a.ssoReauth(w, r, res, dest)
+		return nil
 	case flowLink:
-		return a.ssoLinked(w, r, res, dest)
+		a.ssoLinked(w, r, res, dest)
+		return nil
 	}
 	u, err := a.cfg.Users.UserByIdentity(r.Context(), res.Claims.Issuer, res.Claims.Subject)
 	if errors.Is(err, ErrNotFound) {
 		// (issuer, subject) is the identity. An e-mail address never finds
 		// an account: providers differ on whether they verify it.
 		if a.set.jit == nil {
-			a.audit(r, nil, "login", audit.OutcomeDenied, "sso_unknown_identity", audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer})
+			a.audit(r, nil, "login", audit.OutcomeDenied, "sso_unknown_identity", audit.Target{}, signInDetail(res.Claims))
 			a.ssoFailed(w, r, flowLogin, "not_allowed")
 			return nil
 		}
 		if allowed, reason := a.set.jit.Allow(res.Claims); !allowed {
-			a.audit(r, nil, "login", audit.OutcomeDenied, "sso_jit_"+reason, audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer})
+			a.audit(r, nil, "login", audit.OutcomeDenied, "sso_jit_"+reason, audit.Target{}, signInDetail(res.Claims))
 			a.ssoFailed(w, r, flowLogin, "not_allowed")
 			return nil
 		}
 		u, err = a.cfg.Users.CreateFederated(r.Context(), res.Claims)
 		if errors.Is(err, ErrNotAllowed) {
-			a.audit(r, nil, "login", audit.OutcomeDenied, "sso_not_allowed", audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer})
+			a.audit(r, nil, "login", audit.OutcomeDenied, "sso_not_allowed", audit.Target{}, signInDetail(res.Claims))
 			a.ssoFailed(w, r, flowLogin, "not_allowed")
 			return nil
 		}
@@ -337,8 +390,16 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 			a.audit(r, &u, "user.signup", audit.OutcomeSuccess, "", audit.Target{Kind: "user", ID: u.ID}, map[string]any{"method": "oidc"})
 		}
 	}
+	// userTarget names the account, once there is one.
+	userTarget := func() audit.Target {
+		if u.ID == "" {
+			return audit.Target{}
+		}
+		return audit.Target{Kind: "user", ID: u.ID}
+	}
 	if err != nil {
-		return a.internal("sso sign-in", err)
+		a.ssoBroken(w, r, flowLogin, nil, userTarget(), signInDetail(res.Claims), a.internal("sso sign-in", err))
+		return nil
 	}
 	// The provider vouched for the user, including any second factor it
 	// asks for: the local TOTP applies to password sign-ins only, unless
@@ -347,12 +408,13 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 	was := relied{user: u, anyPassword: true, anyTOTP: !a.set.ssoMFA, issuer: res.Claims.Issuer, subject: res.Claims.Subject}
 	_, err = a.startSession(w, r, was, "oidc", p.ID, limited, map[string]string{sessionIssuerKey: res.Claims.Issuer})
 	if errors.Is(err, ErrAccountChanged) {
-		a.audit(r, nil, "login", audit.OutcomeFailure, reasonAccountChanged, audit.Target{Kind: "user", ID: u.ID}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer})
+		a.audit(r, nil, "login", audit.OutcomeFailure, reasonAccountChanged, audit.Target{Kind: "user", ID: u.ID}, signInDetail(res.Claims))
 		a.ssoFailed(w, r, flowLogin, "failed")
 		return nil
 	}
 	if err != nil {
-		return err
+		a.ssoBroken(w, r, flowLogin, nil, userTarget(), signInDetail(res.Claims), err)
+		return nil
 	}
 	a.audit(r, &u, "login", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer, "second_factor_pending": limited})
 	http.Redirect(w, r, dest, http.StatusSeeOther)
@@ -361,29 +423,34 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 
 // ssoReauth completes a reauthentication flow: the identity must belong to
 // the signed-in user and the flow to this very session.
-func (a *API) ssoReauth(w http.ResponseWriter, r *http.Request, res *oidc.Result, dest string) error {
+func (a *API) ssoReauth(w http.ResponseWriter, r *http.Request, res *oidc.Result, dest string) {
 	id := identityFrom(r.Context())
 	if id == nil || id.p.Limited || res.SessionID != id.sess.ID || res.UserID != id.user.ID || !res.Reauth {
 		a.audit(r, nil, "session.reauth", audit.OutcomeFailure, "sso_session_mismatch", audit.Target{}, nil)
 		a.ssoFailed(w, r, flowReauth, "failed")
-		return nil
+		return
 	}
 	u, err := a.cfg.Users.UserByIdentity(r.Context(), res.Claims.Issuer, res.Claims.Subject)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		a.ssoBroken(w, r, flowReauth, &id.user, audit.Target{}, map[string]any{"method": "oidc"}, a.internal("load identity", err))
+		return
+	}
 	if err != nil || u.ID != id.user.ID {
 		a.audit(r, &id.user, "session.reauth", audit.OutcomeFailure, "sso_identity_mismatch", audit.Target{}, nil)
 		a.ssoFailed(w, r, flowReauth, "failed")
-		return nil //nolint:nilerr // a store error and a mismatch both end in the same flag; the audit event records it
+		return
 	}
 	was := relied{issuer: res.Claims.Issuer, subject: res.Claims.Subject}
 	_, err = a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}, was, "session.reauth")
 	if errors.Is(err, ErrAccountChanged) || errors.Is(err, session.ErrUnauthorized) {
+		// rotate has audited this one.
 		a.ssoFailed(w, r, flowReauth, "failed")
-		return nil
+		return
 	}
 	if err != nil {
-		return err
+		a.ssoBroken(w, r, flowReauth, &id.user, audit.Target{}, map[string]any{"method": "oidc"}, err)
+		return
 	}
 	a.audit(r, &id.user, "session.reauth", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"method": "oidc"})
 	http.Redirect(w, r, dest, http.StatusSeeOther)
-	return nil
 }

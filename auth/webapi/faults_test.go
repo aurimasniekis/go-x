@@ -389,7 +389,9 @@ func TestSSOStoreFailures(t *testing.T) {
 			f.set(method, errInjected)
 			c := e.newClient()
 			r := e.flow(c, "/auth/sso/idp/start")
-			wantInternal(t, r)
+			if r.Status != http.StatusSeeOther || r.Header.Get("Location") != "/login?sso_error=failed" {
+				t.Fatalf("callback: %d %q %s", r.Status, r.Header.Get("Location"), r.Raw)
+			}
 			if c.cookieValue("session") != "" {
 				t.Error("a session was created")
 			}

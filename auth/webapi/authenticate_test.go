@@ -195,7 +195,7 @@ func TestCreateFederatedNotAllowed(t *testing.T) {
 		to     string
 	}{
 		{"not allowed", func(s webapi.UserStore) webapi.UserStore { return refusingStore{s} }, http.StatusSeeOther, "/login?sso_error=not_allowed"},
-		{"other error", func(s webapi.UserStore) webapi.UserStore { return failingStore{s} }, http.StatusInternalServerError, ""},
+		{"other error", func(s webapi.UserStore) webapi.UserStore { return failingStore{s} }, http.StatusSeeOther, "/login?sso_error=failed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -209,7 +209,7 @@ func TestCreateFederatedNotAllowed(t *testing.T) {
 			if c.cookieValue("session") != "" {
 				t.Error("a session was created")
 			}
-			if tt.to != "" && !slices.Contains(se.actions(), "login:denied") {
+			if tt.name == "not allowed" && !slices.Contains(se.actions(), "login:denied") {
 				t.Errorf("audit: %v", se.actions())
 			}
 		})

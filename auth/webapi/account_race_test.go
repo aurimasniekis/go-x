@@ -693,9 +693,8 @@ func TestSSOSignInRefusedWhenAccountChanges(t *testing.T) {
 	cases := []struct {
 		name   string
 		change func(re *raceEnv, id, issuer string)
-		status int // 303 is the redirect of a failed sign-in
 	}{
-		{"disabled", func(re *raceEnv, id, _ string) { re.store.disable(id) }, http.StatusSeeOther},
+		{"disabled", func(re *raceEnv, id, _ string) { re.store.disable(id) }},
 		{"identity unlinked", func(re *raceEnv, id, issuer string) {
 			// The account keeps a password, so the last identity may go.
 			u, _ := re.users.User(id)
@@ -705,9 +704,9 @@ func TestSSOSignInRefusedWhenAccountChanges(t *testing.T) {
 			if err := re.users.UnlinkIdentity(context.Background(), id, issuer, "user-1"); err != nil {
 				re.t.Error(err)
 			}
-		}, http.StatusSeeOther},
-		{"account read fails", func(re *raceEnv, _, _ string) { re.store.fail(errors.New("db down"), nil) }, http.StatusInternalServerError},
-		{"identity read fails", func(re *raceEnv, _, _ string) { re.store.fail(nil, errors.New("db down")) }, http.StatusInternalServerError},
+		}},
+		{"account read fails", func(re *raceEnv, _, _ string) { re.store.fail(errors.New("db down"), nil) }},
+		{"identity read fails", func(re *raceEnv, _, _ string) { re.store.fail(nil, errors.New("db down")) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -721,8 +720,8 @@ func TestSSOSignInRefusedWhenAccountChanges(t *testing.T) {
 			c := re.newClient()
 			re.ss.beforeCreate.set(func() { tc.change(re, id, se.idp.Issuer()) })
 			r := se.flow(c, "/auth/sso/idp/start")
-			re.refused(c, r, id, tc.status, "")
-			if tc.status == http.StatusSeeOther && r.Header.Get("Location") != "/login?sso_error=failed" {
+			re.refused(c, r, id, http.StatusSeeOther, "")
+			if r.Header.Get("Location") != "/login?sso_error=failed" {
 				t.Errorf("location = %q", r.Header.Get("Location"))
 			}
 		})
@@ -1012,34 +1011,32 @@ func TestLinkFailsClosed(t *testing.T) {
 	t.Parallel()
 	down := errors.New("db down")
 	for _, tc := range []struct {
-		name       string
-		arm        func(le *linkEnv) (atCallback func())
-		linked     int
-		sessionEnd bool
+		name   string
+		arm    func(le *linkEnv) (atCallback func())
+		linked int
 	}{
 		{"account read fails before the link", func(le *linkEnv) func() {
 			return func() { le.store.fail(down, nil) }
-		}, 0, false},
+		}, 0},
 		{"account read fails after the link", func(le *linkEnv) func() {
 			le.store.afterLink.set(func() { le.store.fail(down, nil) })
 			return nil
-		}, 0, false},
-		{"identity list fails", func(le *linkEnv) func() { return func() { le.store.errList = down } }, 0, false},
-		{"link fails after it took effect", func(le *linkEnv) func() { le.store.errLink = down; return nil }, 0, false},
+		}, 0},
+		{"identity list fails", func(le *linkEnv) func() { return func() { le.store.errList = down } }, 0},
+		{"link fails after it took effect", func(le *linkEnv) func() { le.store.errLink = down; return nil }, 0},
 		{"unlink fails", func(le *linkEnv) func() {
 			le.store.errUnlink = down
 			le.store.afterLink.set(le.resetNow)
 			return nil
-		}, 1, true},
+		}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			le := newLinkEnv(t)
 			r := le.link(tc.arm(le))
-			if tc.sessionEnd {
-				le.c.wantStatus(r, http.StatusSeeOther, "")
-			} else {
-				le.c.wantStatus(r, http.StatusInternalServerError, "internal_error")
+			le.c.wantStatus(r, http.StatusSeeOther, "")
+			if got := r.Header.Get("Location"); got != "/login?sso_error=failed" {
+				t.Errorf("location = %q", got)
 			}
 			if n := le.linked(); n != tc.linked {
 				t.Errorf("%d identities linked, want %d", n, tc.linked)

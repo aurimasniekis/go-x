@@ -66,7 +66,9 @@ func TestSSOProvidersListed(t *testing.T) {
 		t.Errorf("providers: %v", ps)
 	}
 	c.wantStatus(c.get("/auth/sso/nope/start"), http.StatusNotFound, "not_found")
-	c.wantStatus(c.get("/auth/sso/nope/callback"), http.StatusNotFound, "not_found")
+	if r := c.get("/auth/sso/nope/callback"); r.Status != http.StatusSeeOther || r.Header.Get("Location") != "/login?sso_error=failed" {
+		t.Errorf("callback of an unknown provider: %d %q", r.Status, r.Header.Get("Location"))
+	}
 }
 
 func TestSSOUnknownIdentityIsRefusedWithoutJIT(t *testing.T) {
