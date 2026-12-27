@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.5.0...auth/webapi/v0.5.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **auth/webapi:** apply one two-factor rule to account changes ([#564](https://github.com/aurimasniekis/go-x/issues/564)) ([0df7113](https://github.com/aurimasniekis/go-x/commit/0df711381424063b46aa54e701bf5fb4dc62edc8))
+
 ## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.4.3...auth/webapi/v0.5.0) (2026-12-27)
 
 
