@@ -25,5 +25,7 @@
 // The zero values of [Store] and [Service] are not usable: make them with
 // [New] and [NewService]. Both are safe for concurrent use. Sessions, API
 // tokens and OAuth grants must live in the same database file as the
-// accounts, so that revoking them is part of the same transaction.
+// accounts, so that revoking them is part of the same transaction, and so that
+// the [Store] can read the session in the transaction of an account change that
+// a signed-in user asks auth/webapi for ([webapi.ChangeCheck]).
 package sqlusers

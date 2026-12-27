@@ -16,6 +16,17 @@ account, so either both happen or neither does. Install
 [auth/sqlstore](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../sqlstore/README.md) and this module on the same
 `*sqlitedb.DB`, and give the managers the sqlstore stores.
 
+This also holds for a `Store` used with auth/webapi but without a `Service`:
+the `Store` reads the session in the transaction of an account change (see
+[changes a signed-in user asks for](#changes-a-signed-in-user-asks-for)).
+
+**Upgrading from 0.2.0 or older:** if you use the `Store` without a `Service`
+and keep the sessions in another database, move them into the database of the
+accounts, in a session store that implements `session.TxStore`, before you
+upgrade. Otherwise every change in that list fails and stores nothing, with a
+500 (or with a 401 when the database of the accounts has a sessions table of
+its own, which the sessions are not in).
+
 ## The store
 
 ```go
@@ -160,12 +171,33 @@ gives the reason of that. `Change.EndAccess` without a password is refused with
 `ErrPasswordRequired` and nothing is written. `WithEndAccess()` ends access
 also when the account has no second factor to reset.
 
+## Changes a signed-in user asks for
+
+auth/webapi puts a `webapi.ChangeCheck` in the context of these writes, and the
+`Store` calls it first, inside the transaction of the write:
+
+- a password change (`ReplacePasswordHash`);
+- two-factor enrolment, confirmation, removal and new recovery codes
+  (`BeginTOTP`, `EnableTOTP`, `DisableTOTP`, `ReplaceRecoveryCodes`);
+- linking and unlinking an SSO identity (`LinkIdentity`,
+  `UnlinkIdentity`).
+
+The check reads the session through that transaction and compares the account
+with the one the request relied on. When the session has ended or the account
+has changed, for example by `ResetTwoFactor`, a new password, a disable or a
+delete, nothing is stored or [recorded](recording.md) and the answer is 401.
+There is nothing to configure.
+
+A store of your own that wraps this one keeps the check as long as it passes
+the context on. Run `webapitest.RunChangeCheck` on the wrapper to verify it. A
+call of your own, whose context has no check, writes as before.
+
 ## Changes during a sign-in
 
 A sign-in checks the account and stores a session in two steps, and an
 administrator can change the account in between. This module requires
-[auth/webapi](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../webapi/README.md) v0.4.1 and
-[auth/session](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../session/README.md) v0.6.1, or later. That auth/webapi
+[auth/webapi](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../webapi/README.md) v0.5.0 and
+[auth/session](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../session/README.md) v0.7.0, or later. That auth/webapi
 reads the account again after it stores a session or an API token, and
 revokes it and refuses the request when the account no longer matches: see
 [what is checked on each path](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../webapi/docs/account-changes.md). So a
