@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.5.1...auth/webapi/v0.5.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **auth/webapi:** require the second factor to finish a link ([#568](https://github.com/aurimasniekis/go-x/issues/568)) ([2db0dec](https://github.com/aurimasniekis/go-x/commit/2db0dec01cae0d45447fb3faaab8cd5f2da060b9))
+
 ## [0.5.1](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.5.0...auth/webapi/v0.5.1) (2026-12-27)
 
 
