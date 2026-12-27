@@ -30,12 +30,12 @@ func (a *API) linker() (IdentityLinker, bool) {
 // IdentityInfo is a linked SSO identity in API responses. The subject is not
 // part of it: the ID names the link in DELETE /identities/{id}.
 type IdentityInfo struct {
-	ID       string `json:"id"`
-	Issuer   string `json:"issuer"`
-	Provider string `json:"provider"`
+	ID       string `json:"id" doc:"Names the link in authUnlinkIdentity. It is not the subject by which the provider knows the user."`
+	Issuer   string `json:"issuer" doc:"The OIDC issuer URL of the identity provider."`
+	Provider string `json:"provider" doc:"The provider ID. It can name a provider that is not configured any more, or be empty."`
 	// Label is the provider's button text, empty when no configured provider
 	// matches the identity.
-	Label    string    `json:"label"`
+	Label    string    `json:"label" doc:"The button text of the provider, empty when no configured provider matches."`
 	LinkedAt time.Time `json:"linked_at"`
 }
 

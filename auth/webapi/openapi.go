@@ -32,11 +32,18 @@ type object = map[string]any
 
 // OpenAPI returns an OpenAPI 3.1 document, as JSON, of the endpoints this
 // configuration mounts under the prefix: the token endpoints only with
-// [Config.Tokens], linking only with SSO and an [IdentityLinker]. It has
-// operation IDs starting with "auth", schema names starting with "Auth", the
-// session cookie security scheme and the X-CSRF-Token header. It holds no
-// examples and no MCP (x-mcp) extensions, so these routes are never turned
-// into tools. Error statuses are those of the default problem writer.
+// [Config.Tokens], linking only with SSO and an [IdentityLinker]. The token
+// and linking operations list 404 not_found all the same: one document may
+// describe several instances, and one without the feature answers that.
+//
+// Operations and fields carry descriptions. Those of token lifetimes state
+// the values of [WithTokenTTL], and the SSO ones name the sso_flow parameter
+// only with [WithSSOFlowParam].
+//
+// The document has operation IDs starting with "auth", schema names starting
+// with "Auth", the session cookie security scheme and the X-CSRF-Token
+// header. It holds no examples and no MCP (x-mcp) extensions, so these routes
+// are never turned into tools. Error statuses are those of the default problem writer.
 //
 // The document is built on each call. Serve it at a URL of its own; the API
 // mounts none for it. The returned error is non-nil only if a document type
@@ -58,6 +65,7 @@ func (a *API) OpenAPI() ([]byte, error) {
 		}
 		paths[p][strings.ToLower(rt.method)] = op
 	}
+	a.fillTokenTTL(s)
 	doc, err := json.Marshal(object{
 		"openapi": "3.1.0",
 		"info":    object{"title": "Sign-in API", "version": "1"},
@@ -76,9 +84,27 @@ func (a *API) OpenAPI() ([]byte, error) {
 	return doc, nil
 }
 
+// fillTokenTTL puts the configured token lifetimes, in seconds, into the
+// description of the field that asks for one.
+func (a *API) fillTokenTTL(s schemas) {
+	props, _ := s[schemePrefix+"IssueTokenRequest"]["properties"].(object)
+	field, _ := props["expires_in"].(object)
+	text, ok := field["description"].(string)
+	if !ok {
+		return // no token endpoints
+	}
+	seconds := func(d time.Duration) string { return strconv.FormatInt(int64(d/time.Second), 10) }
+	field["description"] = strings.NewReplacer(
+		"{default_ttl}", seconds(a.set.tokenTTL), "{max_ttl}", seconds(a.set.tokenMaxTTL),
+	).Replace(text)
+}
+
 // operation describes one route.
 func (a *API) operation(s schemas, rt *route) (object, error) {
 	op := object{"operationId": rt.id, "summary": rt.summary, "tags": []string{"auth"}}
+	if rt.description != "" {
+		op["description"] = rt.description
+	}
 	signedIn := []object{{sessionAuth: []string{}}}
 	switch rt.access {
 	case accessPublic:
@@ -139,20 +165,25 @@ func (a *API) operation(s schemas, rt *route) (object, error) {
 
 func (a *API) parameters(rt *route) []object {
 	var out []object
-	param := func(name, in string, required bool) {
-		out = append(out, object{"name": name, "in": in, "required": required, "schema": object{"type": "string"}})
+	param := func(name, in string, required bool, description string) {
+		p := object{"name": name, "in": in, "required": required, "schema": object{"type": "string"}}
+		if description != "" {
+			p["description"] = description
+		}
+		out = append(out, p)
 	}
 	for seg := range strings.SplitSeq(rt.path, "/") {
 		if name, ok := strings.CutPrefix(seg, "{"); ok {
-			param(strings.TrimSuffix(name, "}"), "path", true)
+			param(strings.TrimSuffix(name, "}"), "path", true, "")
 		}
 	}
 	for _, q := range rt.query {
-		param(q, "query", false)
+		param(q.name, "query", false, q.description)
 	}
 	if rt.method != http.MethodGet {
 		// Needed whenever a session cookie is sent.
-		param(session.DefaultCSRFHeader, "header", rt.access >= accessSession)
+		param(session.DefaultCSRFHeader, "header", rt.access >= accessSession,
+			"The csrf_token of the latest session response. Needed whenever the session cookie is sent.")
 	}
 	return out
 }
@@ -265,6 +296,11 @@ func (s schemas) fields(t reflect.Type) (props object, required []string, err er
 		if err != nil {
 			return nil, nil, err
 		}
+		// OpenAPI 3.0 ignores what stands next to a $ref, and a nullable
+		// one becomes that when the document is downgraded.
+		if doc := f.Tag.Get("doc"); doc != "" && schema["$ref"] == nil && schema["anyOf"] == nil {
+			schema["description"] = doc
+		}
 		props[name] = schema
 		if !omit {
 			required = append(required, name)
@@ -280,6 +316,7 @@ func (s schemas) problem() {
 	fieldErr, _ := s.of(reflect.TypeFor[apperr.FieldError]())
 	s[schemePrefix+"Problem"] = object{"type": "object", "properties": object{
 		"type": str, "title": str, "status": object{"type": "integer"}, "detail": str, "instance": str,
-		"code": str, "errors": object{"type": "array", "items": fieldErr},
+		"code":   object{"type": "string", "description": "The problem code, one of those that the error response lists."},
+		"errors": object{"type": "array", "items": fieldErr, "description": "The input fields that were refused, when the problem is about fields."},
 	}}
 }
