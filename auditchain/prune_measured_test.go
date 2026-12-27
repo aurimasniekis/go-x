@@ -185,3 +185,29 @@ func TestPruneMeasuredCommitFails(t *testing.T) {
 		t.Fatalf("PruneMeasured = %+v, %v; want zero and the commit error", got, err)
 	}
 }
+
+// A database error at any step of a batch removes and reports nothing.
+func TestPruneMeasuredDatabaseErrors(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		query string
+	}{
+		{"head", "DROP TABLE audit_events"},
+		{"anchor", "DROP TABLE audit_prune"},
+		{"measure", "ALTER TABLE audit_events DROP COLUMN details"},
+		{"record anchor", "CREATE TRIGGER fail BEFORE INSERT ON audit_prune BEGIN SELECT RAISE(ABORT, 'fail'); END"},
+		{"record event", "CREATE TRIGGER fail BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'fail'); END"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s, db := mixed(t)
+			exec(t, db, tt.query)
+			got, err := s.PruneMeasured(t.Context(), mixedCutoff, nil)
+			if err == nil || got != (auditchain.PruneResult{}) {
+				t.Errorf("PruneMeasured = %+v, %v; want zero and an error", got, err)
+			}
+		})
+	}
+}
