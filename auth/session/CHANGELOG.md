@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/aurimasniekis/go-x/compare/auth/session/v0.6.1...auth/session/v0.7.0) (2026-12-27)
+
+
+### Features
+
+* **auth/session:** validate a session in the caller's transaction ([#558](https://github.com/aurimasniekis/go-x/issues/558)) ([4ed54cf](https://github.com/aurimasniekis/go-x/commit/4ed54cfeaf2f2a7dc1d0eb909983874f9818f6ed))
+
 ## [0.6.1](https://github.com/aurimasniekis/go-x/compare/auth/session/v0.6.0...auth/session/v0.6.1) (2026-12-26)
 
 
