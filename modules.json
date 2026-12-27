@@ -413,6 +413,11 @@
       ]
     },
     {
+      "name": "slack/mrkdwn",
+      "tier": "feature",
+      "description": "Safe Markdown to and from Slack mrkdwn: nothing in untrusted text can notify anybody, a link allowlist, hostile-input caps and block-aware splitting."
+    },
+    {
       "name": "spa",
       "tier": "foundation",
       "description": "Serve an embedded single-page web UI: client-side route fallback, cache rules, ETags and CSP nonces."
