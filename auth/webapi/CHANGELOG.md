@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.3](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.4.2...auth/webapi/v0.4.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **auth/webapi:** check the session again before an account change is stored ([#552](https://github.com/aurimasniekis/go-x/issues/552)) ([399e014](https://github.com/aurimasniekis/go-x/commit/399e01476e864feff1e90bb2349444f18f5dd21a))
+
 ## [0.4.2](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.4.1...auth/webapi/v0.4.2) (2026-12-26)
 
 
