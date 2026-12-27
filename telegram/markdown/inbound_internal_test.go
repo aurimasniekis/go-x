@@ -95,6 +95,46 @@ func TestFromEntitiesFromEntities(t *testing.T) {
 		{"style in itself", "x\ny", []bot.MessageEntity{ent("strikethrough", 0, 1), ent("strikethrough", 0, 1)}, "~~x~~\\\ny"},
 		{"pre after spaces", " *x*\n\n*y*", []bot.MessageEntity{ent("pre", 1, 8)}, "&#32;\n```\n*x*\n\n*y*\n```"},
 		{"quote after a space", " x", []bot.MessageEntity{ent("blockquote", 1, 1)}, "&#32;\n> x"},
+		{
+			"exclamation mark before a link", "hi!x",
+			[]bot.MessageEntity{{Type: "text_link", Offset: 3, Length: 1, URL: "https://example.com"}},
+			"hi\\![x](<https://example.com>)",
+		},
+		{
+			"exclamation mark ending an entity before a link", "hi!x",
+			[]bot.MessageEntity{ent("spoiler", 0, 3), {Type: "text_link", Offset: 3, Length: 1, URL: "https://example.com"}},
+			"hi\\![x](<https://example.com>)",
+		},
+		{
+			"exclamation mark ending a name before a mention", "Bob!@some_bot",
+			[]bot.MessageEntity{ent("text_mention", 0, 4), ent("mention", 4, 9)},
+			"Bob\\![@some\\_bot](<https://t.me/some_bot>)",
+		},
+		{
+			"exclamation mark ending a refused link before a url", "a!https://example.com",
+			[]bot.MessageEntity{{Type: "text_link", Offset: 0, Length: 2, URL: "tg://user?id=1"}, ent("url", 2, 19)},
+			"a\\![https://example.com](<https://example.com>)",
+		},
+		{
+			"backslash and exclamation mark before an e-mail address", `\!a@example.com`,
+			[]bot.MessageEntity{ent("email", 2, 13)},
+			`\\\![a@example.com](<mailto:a@example.com>)`,
+		},
+		{
+			"exclamation mark in bold before a link", "a!x",
+			[]bot.MessageEntity{ent("bold", 0, 2), {Type: "text_link", Offset: 2, Length: 1, URL: "https://example.com"}},
+			"**a!**[x](<https://example.com>)",
+		},
+		{
+			"exclamation marks elsewhere", "!a! b!\nx!",
+			[]bot.MessageEntity{{Type: "text_link", Offset: 7, Length: 2, URL: "https://example.com"}},
+			"!a! b!\\\n[x!](<https://example.com>)",
+		},
+		{
+			"mention after text", "x@some_bot",
+			[]bot.MessageEntity{ent("mention", 1, 9)},
+			"x[@some\\_bot](<https://t.me/some_bot>)",
+		},
 		{"list number in two runs", "1. # x", []bot.MessageEntity{ent("mention", 1, 5)}, "1\\. # x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

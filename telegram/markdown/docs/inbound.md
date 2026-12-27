@@ -22,6 +22,8 @@ md := markdown.FromEntities(msg.Text, msg.Entities)
   style is dropped.
 - Plain runs have their Markdown metacharacters escaped, so the text reads
   back as it was typed, including list-like line starts and indentation.
+- A `!` directly before a link is written as `\!`, so the link stays a link and
+  doesn't read as an image.
 
 Entities are untrusted. Out-of-range, empty, overlapping and illegally nested
 entities are ignored, offsets inside a surrogate pair are widened to whole

@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"bytes"
 	"cmp"
 	"slices"
 	"strings"
@@ -153,7 +154,7 @@ func canContain(stack []*inode, t string) bool {
 // mdWriter writes Markdown, tracking line starts (for escaping) and block quote prefixes.
 type mdWriter struct {
 	u   []uint16
-	out strings.Builder
+	out bytes.Buffer
 	// lineStart is set at the start of a line, after any quote prefix.
 	lineStart bool
 	// quote is set inside a block quote: every new line starts with "> ".
@@ -270,7 +271,7 @@ func (w *mdWriter) plain(a, b int) {
 			}
 		}
 		// The number of a list item can come from an earlier run than its delimiter, so look at what the line holds.
-		if (r == '.' || r == ')') && isNumber(w.out.String()[w.content:]) {
+		if (r == '.' || r == ')') && isNumber(w.out.Bytes()[w.content:]) {
 			w.out.WriteByte('\\')
 		}
 		if strings.ContainsRune("\\`*_[]<>~|&", r) {
@@ -281,8 +282,8 @@ func (w *mdWriter) plain(a, b int) {
 }
 
 // isNumber reports whether s can be the number of an ordered list item.
-func isNumber(s string) bool {
-	return len(s) >= 1 && len(s) <= 9 && strings.Trim(s, "0123456789") == ""
+func isNumber(s []byte) bool {
+	return len(s) >= 1 && len(s) <= 9 && len(bytes.Trim(s, "0123456789")) == 0
 }
 
 func (w *mdWriter) entity(nd *inode) {
@@ -371,6 +372,11 @@ func (w *mdWriter) span(delim string, nd *inode) {
 func (w *mdWriter) link(nd *inode, u string) {
 	w.flush(false)
 	w.lineStart = false
+	// "![" starts an image. A "!" written here is always a plain one without a backslash of its own.
+	if b := w.out.Bytes(); bytes.HasSuffix(b, []byte("!")) {
+		w.out.Truncate(len(b) - 1)
+		w.out.WriteString(`\!`)
+	}
 	w.out.WriteByte('[')
 	w.inline++
 	w.node(nd)
