@@ -23,9 +23,15 @@ const maxInboundEntities = 1000
 func FromEntities(text string, entities []bot.MessageEntity) string {
 	text = strings.ToValidUTF8(text, "�")
 	u := utf16.Encode([]rune(text))
+	// Parse drops control characters and reads the Unicode separators as line breaks. Left in, they could empty a code
+	// span or start a line whose first character was not escaped.
 	for i, c := range u {
-		if (c < 0x20 && c != '\n' && c != '\t') || c == 0x7f {
+		switch {
+		case c == '\n' || c == '\t':
+		case c < 0x20 || (c >= 0x7f && c < 0xa0):
 			u[i] = ' '
+		case c == 0x2028 || c == 0x2029:
+			u[i] = '\n'
 		}
 	}
 	w := &mdWriter{u: u, lineStart: true}
@@ -124,6 +130,10 @@ func canContain(stack []*inode, t string) bool {
 	_, _, block := entityClass(t)
 	for _, p := range stack[1:] {
 		pt := p.e.Type
+		if t == pt && rank(t) == 3 {
+			// A style in itself changes nothing, and its delimiters would run together: "~~~~" can open a fence.
+			return false
+		}
 		if _, leaf, _ := entityClass(pt); leaf {
 			return false
 		}
@@ -154,6 +164,15 @@ type mdWriter struct {
 	afterBlock bool
 	// inline counts open inline spans, inside which line breaks are hard breaks.
 	inline int
+	// line is the length of out where the current line starts, after any quote prefix; content is the same after leading
+	// spaces.
+	line, content int
+}
+
+func (w *mdWriter) startLine() {
+	w.lineStart = true
+	w.line = w.out.Len()
+	w.content = w.line
 }
 
 func (w *mdWriter) newline() {
@@ -161,7 +180,7 @@ func (w *mdWriter) newline() {
 	if w.quote {
 		w.out.WriteString("> ")
 	}
-	w.lineStart = true
+	w.startLine()
 }
 
 // flush writes the pending line breaks before content; block says the content starts a block.
@@ -172,7 +191,8 @@ func (w *mdWriter) flush(block bool) {
 		w.afterBlock = false
 		return
 	}
-	if (w.afterBlock || block) && n == 0 && !w.lineStart {
+	// Leading spaces are written as character references, so a line can have content while lineStart is still set.
+	if n == 0 && (w.afterBlock && !w.lineStart || block && w.out.Len() > w.line) {
 		n = 1
 	}
 	switch {
@@ -191,7 +211,17 @@ func (w *mdWriter) flush(block bool) {
 
 func (w *mdWriter) node(nd *inode) {
 	pos := nd.start
-	for _, k := range nd.kids {
+	for i := 0; i < len(nd.kids); i++ {
+		k := nd.kids[i]
+		if k.e.Type == entCode {
+			// Code spans side by side would join their backticks into runs that delimit something else: write one span.
+			start := k.start
+			for i+1 < len(nd.kids) && nd.kids[i+1].e.Type == entCode && nd.kids[i+1].start == k.end {
+				i++
+				k = nd.kids[i]
+			}
+			k = &inode{e: k.e, start: start, end: k.end}
+		}
 		w.plain(pos, k.start)
 		w.entity(k)
 		pos = k.end
@@ -230,32 +260,29 @@ func (w *mdWriter) plain(a, b int) {
 						}
 					}
 				}
+				w.content = w.out.Len()
 				i = j - 1
 				continue
 			}
 			w.lineStart = false
-			switch {
-			case strings.ContainsRune("#-+=", r):
+			if strings.ContainsRune("#-+=", r) {
 				w.out.WriteByte('\\')
-			case r >= '0' && r <= '9':
-				k := i
-				for k < len(rs) && k-i < 10 && rs[k] >= '0' && rs[k] <= '9' {
-					k++
-				}
-				if k < len(rs) && (rs[k] == '.' || rs[k] == ')') {
-					w.out.WriteString(string(rs[i:k]))
-					w.out.WriteByte('\\')
-					w.out.WriteRune(rs[k])
-					i = k
-					continue
-				}
 			}
+		}
+		// The number of a list item can come from an earlier run than its delimiter, so look at what the line holds.
+		if (r == '.' || r == ')') && isNumber(w.out.String()[w.content:]) {
+			w.out.WriteByte('\\')
 		}
 		if strings.ContainsRune("\\`*_[]<>~|&", r) {
 			w.out.WriteByte('\\')
 		}
 		w.out.WriteRune(r)
 	}
+}
+
+// isNumber reports whether s can be the number of an ordered list item.
+func isNumber(s string) bool {
+	return len(s) >= 1 && len(s) <= 9 && strings.Trim(s, "0123456789") == ""
 }
 
 func (w *mdWriter) entity(nd *inode) {
@@ -319,7 +346,7 @@ func (w *mdWriter) span(delim string, nd *inode) {
 		e--
 	}
 	if s == e {
-		w.node(nd)
+		w.plain(nd.start, nd.end)
 		return
 	}
 	inner := &inode{start: s, end: e}
@@ -379,7 +406,7 @@ func (w *mdWriter) blockquote(nd *inode) {
 	}
 	w.quote = true
 	w.out.WriteString("> ")
-	w.lineStart = true
+	w.startLine()
 	s, e := nd.start, nd.end
 	for s < e && w.u[s] == '\n' {
 		s++

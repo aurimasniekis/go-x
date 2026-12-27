@@ -7,18 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/yuin/goldmark"
 	gast "github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
 	east "github.com/yuin/goldmark/extension/ast"
-	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 )
-
-// gm is immutable after construction and safe for concurrent use.
-//
-//nolint:gochecknoglobals // immutable after construction and safe for concurrent use
-var gm = goldmark.New(goldmark.WithExtensions(extension.GFM, extension.Footnote))
 
 var (
 	// entityRE matches an HTML character reference as CommonMark resolves them.
@@ -39,9 +31,9 @@ func Parse(source string, opts ...Option) *Document {
 	}
 	lim := cfg.limits.withDefaults()
 	src, cut := sanitize(source, lim)
-	b := []byte(limitNesting(src, lim))
-	root := gm.Parser().Parse(text.NewReader(b))
-	c := &converter{lim: lim, src: b, doc: &Document{Truncated: cut}, notes: map[int][]Block{}}
+	b := []byte(src)
+	root := parse(b, lim)
+	c := &converter{lim: lim, src: b, doc: &Document{Truncated: cut}, notes: map[int][]Block{}, dests: map[string]string{}}
 	c.doc.Blocks = c.blocks(children(root), 0)
 	if len(c.notes) > 0 {
 		keys := make([]int, 0, len(c.notes))
@@ -66,6 +58,8 @@ type converter struct {
 	notes map[int][]Block
 	// refs are the footnote references created, renumbered once every definition is known.
 	refs []*FootnoteRef
+	// dests are the link destinations seen, see dest.
+	dests map[string]string
 }
 
 func children(n gast.Node) []gast.Node {
@@ -272,7 +266,7 @@ func (c *converter) inlines(n gast.Node, depth int) []Inline {
 	var text strings.Builder
 	flush := func() {
 		if text.Len() > 0 {
-			out = appendInlines(out, Text(text.String()))
+			out = append(out, Text(text.String()))
 			text.Reset()
 		}
 	}
@@ -292,8 +286,14 @@ func (c *converter) inlines(n gast.Node, depth int) []Inline {
 				text.WriteByte(' ')
 			}
 		default:
-			flush()
-			out = c.inline(out, ch, depth)
+			for _, in := range c.inline(nil, ch, depth) {
+				if t, ok := in.(Text); ok {
+					text.WriteString(string(t))
+					continue
+				}
+				flush()
+				out = append(out, in)
+			}
 		}
 	}
 	flush()
@@ -343,8 +343,8 @@ func (c *converter) inline(out []Inline, n gast.Node, depth int) []Inline {
 		return styled(out, Strike, c.inlines(n, depth+1), depth, c.lim.InlineDepth)
 	case *gast.Link:
 		kids := c.inlines(n, depth+1)
-		u := unescape(n.Destination)
-		if u == "" || len(u) > maxURL || depth >= c.lim.InlineDepth {
+		u := c.dest(n.Destination)
+		if u == "" || depth >= c.lim.InlineDepth {
 			return appendInlines(out, kids...)
 		}
 		if len(kids) == 0 {
@@ -363,11 +363,7 @@ func (c *converter) inline(out []Inline, n gast.Node, depth int) []Inline {
 		return appendInlines(out, Text(label))
 	case *gast.Image:
 		alt := plain(c.inlines(n, depth+1))
-		dest := unescape(n.Destination)
-		if len(dest) > maxURL {
-			dest = ""
-		}
-		return append(out, Image{URL: dest, Alt: alt})
+		return append(out, Image{URL: c.dest(n.Destination), Alt: alt})
 	case *gast.RawHTML:
 		var b strings.Builder
 		for i := range n.Segments.Len() {
@@ -387,6 +383,19 @@ func (c *converter) inline(out []Inline, n gast.Node, depth int) []Inline {
 		return appendInlines(out, c.inlines(n, depth)...)
 	}
 	return out
+}
+
+// dest returns a link destination without its escapes, or "" when it is longer than maxURL. Reference links to one
+// definition share the string: a copy for each would let a short body repeat a long destination many times.
+func (c *converter) dest(raw []byte) string {
+	u, ok := c.dests[string(raw)]
+	if !ok {
+		if u = unescape(raw); len(u) > maxURL {
+			u = ""
+		}
+		c.dests[string(raw)] = u
+	}
+	return u
 }
 
 // renumber points the footnote references at the footnotes' order in Document.Footnotes; a reference to a missing

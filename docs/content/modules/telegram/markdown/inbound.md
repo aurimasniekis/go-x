@@ -19,6 +19,8 @@ md := markdown.FromEntities(msg.Text, msg.Entities)
   to t.me.
 - Spoilers, underline, custom emoji, hashtags, commands and every unknown
   type become plain text.
+- Code entities side by side become one code span, and a style inside the same
+  style is dropped.
 - Plain runs have their Markdown metacharacters escaped, so the text reads
   back as it was typed, including list-like line starts and indentation.
 

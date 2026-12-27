@@ -46,13 +46,18 @@ the defaults):
 | Field | Default | Effect |
 | ----- | ------- | ------ |
 | Source | 128 KiB | longer bodies are cut (on a line end where possible) and marked truncated |
-| Indent | 64 | columns of leading indentation kept outside fenced code |
-| Markers | 16 | stacked quote and list markers kept per line |
-| Delimiters | 256 | emphasis delimiters per paragraph before they are escaped |
-| Brackets | 256 | link brackets per paragraph before they are escaped |
-| Footnotes | 256 | footnote definitions kept; later ones are escaped and show as text |
+| Indent | 64 | the last column at which a quote, list or footnote can start; one further right is text |
+| Markers | 16 | quotes, lists and footnotes opened on one line; further markers are text |
+| Delimiters | 256 | emphasis delimiters in a paragraph, heading or table cell; with more, all of them are text |
+| Brackets | 256 | link brackets in a paragraph, heading or table cell; with more, all of them are text |
+| Footnotes | 256 | footnote definitions kept; later ones show as text |
+| Cells | 4096 | empty cells added to table rows shorter than their header, per body; a table that needs more shows as text |
 | Depth | 8 | nesting of quotes, lists and details; deeper content is lifted |
 | InlineDepth | 6 | nesting of styles; deeper styles are dropped, their text stays |
+
+The caps apply inside the parser, to the blocks it finds
+([bounds.go](https://github.com/aurimasniekis/go-x/blob/main/telegram/markdown/bounds.go)), so they hold after any fence, quote or list, and
+code is never changed by them.
 
 Control characters are removed, invalid UTF-8 becomes U+FFFD and line ends
 are normalised. Rendering is bounded by the document: at most `MaxParts` parts,

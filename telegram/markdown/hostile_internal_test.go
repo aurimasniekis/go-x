@@ -136,6 +136,24 @@ func TestHostileAllocations(t *testing.T) { //nolint:paralleltest // counts the 
 			t.Fatalf("rendering %d lines allocated %d MiB (limit %d MiB)", lines, got>>20, limit>>20)
 		}
 	})
+	for _, tc := range []struct {
+		name, body string
+		limit      uint64 // about five times what linear work allocates
+	}{
+		{"wide table with short rows", table(600, 600, "x"), 16 << 20},
+		{"text between tags", strings.Repeat("x<b> ", 20000), 64 << 20},
+		{"long destination of many links", "[a]: http://" + strings.Repeat("x", 60000) + "\n\n" + strings.Repeat("[a]\n\n", 12000), 96 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m Message
+			got := allocatedBytes(func() { m = Parse(tc.body).Render(Options{}) })
+			checkHostile(t, m, Options{})
+			if got > tc.limit {
+				t.Fatalf("rendering %d bytes allocated %d MiB (limit %d MiB)", len(tc.body), got>>20, tc.limit>>20)
+			}
+			t.Logf("%d KiB", got>>10)
+		})
+	}
 	t.Run("many footnotes", func(t *testing.T) {
 		// goldmark is quadratic in footnote definitions, so Parse keeps Limits.Footnotes of them and escapes the rest.
 		const defs = 4000

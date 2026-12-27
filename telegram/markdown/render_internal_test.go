@@ -230,37 +230,6 @@ func TestSanitize(t *testing.T) {
 	}
 }
 
-func TestLimitNesting(t *testing.T) {
-	t.Parallel()
-	deep := strings.Repeat("> ", 40) + "x"
-	got := limitNesting(deep, defLimits)
-	if strings.Count(got, ">") != defLimits.Markers {
-		t.Fatalf("markers kept: %d", strings.Count(got, ">"))
-	}
-	indented := strings.Repeat(" ", 200) + "- x"
-	if got := limitNesting(indented, defLimits); len(got)-len(strings.TrimLeft(got, " ")) != defLimits.Indent {
-		t.Fatalf("indent kept: %q", got[:80])
-	}
-	// Fenced code is left alone, however it looks.
-	fenced := "```\n" + deep + "\n" + strings.Repeat("*", 1000) + "\n```"
-	if got := limitNesting(fenced, defLimits); got != fenced {
-		t.Fatal("fenced code changed")
-	}
-	stars := strings.Repeat("*a ", defLimits.Delimiters) + "`*code*` \\*"
-	got = limitNesting(stars, defLimits)
-	if !strings.Contains(got, `\*a`) || !strings.Contains(got, "`*code*`") || !strings.Contains(got, `\*`) ||
-		strings.Contains(got, `\\*`) {
-		t.Fatalf("delimiters: %q", got[len(got)-40:])
-	}
-	if got := limitNesting(strings.Repeat("*a ", 10), defLimits); got != strings.Repeat("*a ", 10) {
-		t.Fatal("few delimiters escaped")
-	}
-	brackets := strings.Repeat("[a](", defLimits.Brackets+1)
-	if got := limitNesting(brackets, defLimits); !strings.HasPrefix(got, `\[a\](`) {
-		t.Fatalf("brackets: %q", got[:20])
-	}
-}
-
 func TestDepthCaps(t *testing.T) {
 	t.Parallel()
 	doc := Parse(strings.Repeat("> ", defLimits.Markers) + "deep")
