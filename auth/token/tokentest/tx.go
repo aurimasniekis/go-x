@@ -59,7 +59,7 @@ var _ token.Querier = (*FakeQuerier)(nil)
 // not implement it), the [token.TxUpdater] method UpdateTx (skipped
 // likewise), the [token.TxRevokeReporter] method RevokeReportTx (skipped
 // likewise), and the manager's IssueTx, IssuePurposeTx, FindPurposeTx,
-// RevokeTx, RevokeReportTx, RenameTx and SetExpiryTx on top of them, plus that a store without
+// RevokeTx, RevokeReportTx, RenameTx, SetExpiryTx and ValidateIDTx on top of them, plus that a store without
 // [token.TxStore] gets [token.ErrTxUnsupported]. newQuerier returns the
 // querier to pass; nil means a [FakeQuerier]. An SQL store passes its
 // transaction here and proves rollback in its own tests. newStore and
@@ -243,6 +243,15 @@ func (s suite[S]) managerTx(t *testing.T, q token.Querier) {
 	}
 	_, _, err = m.IssueTx(ctx, q, token.IssueInput[S]{ParentID: "nope", Scope: s.scope(1)})
 	wantErr(t, "IssueTx(unknown parent)", err, token.ErrInvalidParent)
+	for _, id := range []string{parent.ID, child.ID} {
+		r, err := m.ValidateIDTx(ctx, q, id)
+		must(t, "ValidateIDTx", err)
+		if r.ID != id {
+			t.Errorf("ValidateIDTx(%s) = %s", id, r.ID)
+		}
+	}
+	_, err = m.ValidateIDTx(ctx, q, "nope")
+	wantErr(t, "ValidateIDTx(unknown)", err, token.ErrInvalid)
 	must(t, "RevokeTx", m.RevokeTx(ctx, q, parent.ID))
 	for _, id := range []string{parent.ID, child.ID} {
 		r, err := m.Get(ctx, id)
@@ -250,6 +259,8 @@ func (s suite[S]) managerTx(t *testing.T, q token.Querier) {
 		if !r.Revoked() {
 			t.Errorf("after RevokeTx, %s is not revoked", id)
 		}
+		_, err = m.ValidateIDTx(ctx, q, id)
+		wantErr(t, "ValidateIDTx after RevokeTx", err, token.ErrInvalid)
 	}
 	wantErr(t, "RevokeTx(unknown)", m.RevokeTx(ctx, q, "nope"), token.ErrNotFound)
 }
@@ -296,6 +307,8 @@ func (s suite[S]) unsupported(t *testing.T, q token.Querier) {
 	wantErr(t, "RevokeTx on a plain store", m.RevokeTx(ctx, q, "x"), token.ErrTxUnsupported)
 	_, err = m.RevokeReportTx(ctx, q, "x")
 	wantErr(t, "RevokeReportTx on a plain store", err, token.ErrTxUnsupported)
+	_, err = m.ValidateIDTx(ctx, q, "x")
+	wantErr(t, "ValidateIDTx on a plain store", err, token.ErrTxUnsupported)
 	wantErr(t, "RenameTx on a plain store", m.RenameTx(ctx, q, "x", "n"), token.ErrTxUnsupported)
 	wantErr(t, "SetExpiryTx on a plain store", m.SetExpiryTx(ctx, q, "x", base.Add(time.Hour)), token.ErrTxUnsupported)
 	recs, err := m.List(ctx, token.Filter{})
