@@ -1,7 +1,7 @@
 ---
 title: Sessions in your transaction
 weight: 40
-summary: "Create, rotate and revoke sessions in the caller's SQL transaction with TxStore, CreateTx and RotateTx, and signal streams only after commit."
+summary: "Create, validate, rotate and revoke sessions in the caller's SQL transaction with TxStore, and signal streams only after commit."
 ---
 
 A sign-in often changes more than the session: a login record, a
@@ -70,6 +70,46 @@ commit, and the session it returns is only true once you committed.
 
 `CreateTx` takes a plain `Querier` and emits its audit event when the write
 is done, before the commit.
+
+## Checking a session
+
+`ValidateTx` is `Validate` with the session read through your transaction.
+Use it to make a change only while the session that asks for it is live.
+Take your transaction's locks first, then validate, then write, so that a
+revocation that committed before the locks is seen. With SQLite that means
+`BEGIN IMMEDIATE`.
+
+```go
+// tx already holds its locks.
+s, err := m.ValidateTx(ctx, tx, token)
+if err != nil {
+    return err // roll back; record a refusal after that
+}
+// ... make the change for s.UserID in tx ...
+```
+
+Like `Validate`, it applies every rule, the function of `WithCheck`
+included, and does not count as use. Unlike `Validate`:
+
+- The audit hook is not called for a refused session. A hook that writes
+  to the same database could wait for the connection your transaction
+  holds. Record the refusal after the transaction.
+- The function of `WithCheck` runs while your transaction is open, so it
+  must not write to the database or wait for that connection.
+
+It does not lock the session. That is enough where writers run one after
+another, as in SQLite. On a database with concurrent writers, such as
+PostgreSQL:
+
+- Make every revocation that must be ordered with your change lock a row
+  that your transaction locks first (such as the user's row, with
+  `SELECT ... FOR UPDATE`), or let your store's `ByDigestTx` read the
+  session with `FOR SHARE`. Otherwise the change can commit just after a
+  revocation it did not see.
+- Lock that row before the sessions everywhere, to avoid deadlocks.
+- At `REPEATABLE READ` or `SERIALIZABLE`, a plain read sees the
+  transaction's snapshot: retry the whole transaction on a serialization
+  failure.
 
 ## Testing a store
 

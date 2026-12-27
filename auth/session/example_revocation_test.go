@@ -70,6 +70,34 @@ func ExampleManager_RotateTx() {
 	// event: rotated
 }
 
+// ValidateTx checks the session inside the caller's transaction, so that
+// a change is made only while the session that asks for it is live.
+func ExampleManager_ValidateTx() {
+	ctx := context.Background()
+	m, err := session.NewManager(session.NewMemoryStore())
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	token, _, _ := m.Create(ctx, session.CreateInput{UserID: "alice"})
+
+	change := func() {
+		var q session.Querier // your *sql.Tx; the memory store ignores it
+		s, err := m.ValidateTx(ctx, q, token)
+		if err != nil {
+			fmt.Println("roll back:", err)
+			return
+		}
+		fmt.Println("change and commit for", s.UserID)
+	}
+	change()
+	_ = m.Revoke(ctx, token, "")
+	change()
+	// Output:
+	// change and commit for alice
+	// roll back: session: unauthorized
+}
+
 // Bearer sessions for clients that cannot use cookies. A session scope
 // (here a link) lets one call end all sessions of that link, and WithCheck
 // refuses sessions from an older key generation.

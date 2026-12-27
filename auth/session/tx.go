@@ -166,6 +166,32 @@ func (m *Manager) CreateTx(ctx context.Context, q Querier, in CreateInput) (stri
 	return m.create(ctx, in, o)
 }
 
+// ValidateTx is [Manager.Validate] in the caller's transaction: the
+// session is read through q, so a revocation that committed before the
+// transaction took its locks is seen. Use it to make a change only
+// while the session that asks for it is live. It does not lock the
+// session: see the guide on transactions for databases with concurrent
+// writers.
+//
+// Unlike Validate it does not call the hook of [WithAudit] for a refused
+// session: the hook could wait for the connection the transaction holds.
+// Record the refusal after the transaction. The function of [WithCheck]
+// does run, and must not write to the database or wait for that
+// connection.
+//
+// It returns [ErrTxUnsupported] when the store does not implement
+// [TxStore], and the errors of [Manager.Validate].
+func (m *Manager) ValidateTx(ctx context.Context, q Querier, token string) (Session, error) {
+	o, err := m.inTx(q, nil)
+	if err != nil {
+		return Session{}, err
+	}
+	quiet := *m // the same rules, without the audit hook
+	quiet.audit = nil
+	s, _, err := quiet.check(ctx, token, o.byDigest)
+	return s, err
+}
+
 // RotateTx is [Manager.Rotate] in the caller's transaction: the new
 // session is written and the old one revoked through q, so a rolled
 // back transaction keeps the old session. Roll back on any error.
