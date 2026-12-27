@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.8.0...auditchain/v0.9.0) (2026-12-27)
+
+
+### Features
+
+* **auditchain:** report how many bytes a prune removed ([#580](https://github.com/aurimasniekis/go-x/issues/580)) ([62b4f20](https://github.com/aurimasniekis/go-x/commit/62b4f20da5141680c11a9936d599b31b958e4b8e))
+
 ## [0.8.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.7.0...auditchain/v0.8.0) (2026-12-27)
 
 
