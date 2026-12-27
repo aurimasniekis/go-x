@@ -181,10 +181,10 @@ same serialized database; otherwise end the sessions again after the commit.
 The exact guarantee and its limits are in
 [changes during a sign-in](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/account-changes.md).
 
-A store can also confirm, inside the transaction of an account write, that the
-session which asks for it is still live: call the check that
-`ChangeCheckFrom(ctx)` returns, and prove it with
-`webapitest.RunChangeCheck`. See
+A store can also confirm, inside the transaction of an account or API token
+write, that the session which asks for it is still live: call the check that
+`ChangeCheckFrom(ctx)` returns. `webapitest.RunChangeCheck` proves it for a
+user store. See
 "A check inside the write" in
 [changes during a sign-in](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/account-changes.md).
 

@@ -379,17 +379,20 @@ func (a *API) issueToken(w http.ResponseWriter, r *http.Request, id *identity) e
 		a.audit(r, &u, "token.issue", audit.OutcomeDenied, "scope_not_held", audit.Target{}, nil)
 		return apperr.New(apperr.CodeForbidden, "you do not hold any of the requested permissions")
 	}
-	raw, rec, err := a.cfg.Tokens.Issue(r.Context(), token.IssueInput[TokenScope]{
+	raw, rec, err := a.cfg.Tokens.Issue(a.changeContext(r.Context(), r, relied{user: u}), token.IssueInput[TokenScope]{
 		Name: in.Name, OwnerID: u.ID, Scope: TokenScope{Permissions: granted}, TTL: ttl,
 	})
 	switch {
+	case errors.Is(err, ErrAccountChanged):
+		return a.refuseChange(r, &u, "token.issue", audit.Target{})
 	case errors.Is(err, token.ErrInvalidName), errors.Is(err, token.ErrInvalidTTL):
 		return apperr.New(apperr.CodeInvalid, "the token name or lifetime is not acceptable")
 	case err != nil:
 		return a.internal("issue token", err)
 	}
 	if err := a.confirmSession(r, relied{user: u}); err != nil {
-		// Nobody has seen the token, so a failure here is only logged.
+		// Nobody has seen the token, so a failure here is only logged. The
+		// context carries no ChangeCheck: it must pass whatever the session is.
 		if rerr := a.cfg.Tokens.Revoke(context.WithoutCancel(r.Context()), rec.ID); rerr != nil {
 			a.set.log.WarnContext(r.Context(), "webapi: revoke refused token", "err", rerr)
 		}
@@ -468,7 +471,11 @@ func (a *API) revokeToken(w http.ResponseWriter, r *http.Request, id *identity) 
 	if err := a.confirmChange(r, relied{user: id.user}, "token.revoke", audit.Target{Kind: "api_token", ID: tid}); err != nil {
 		return err
 	}
-	if err := a.cfg.Tokens.Revoke(r.Context(), tid); err != nil {
+	err = a.cfg.Tokens.Revoke(a.changeContext(r.Context(), r, relied{user: id.user}), tid)
+	if errors.Is(err, ErrAccountChanged) {
+		return a.refuseChange(r, &id.user, "token.revoke", audit.Target{Kind: "api_token", ID: tid})
+	}
+	if err != nil {
 		return a.internal("revoke token", err)
 	}
 	a.audit(r, &id.user, "token.revoke", audit.OutcomeSuccess, "", audit.Target{Kind: "api_token", ID: tid}, nil)

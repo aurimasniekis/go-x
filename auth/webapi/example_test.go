@@ -62,6 +62,90 @@ func ExampleChangeCheckFrom() {
 	// true <nil> new-hash
 }
 
+// tokenStore wraps the store of the token manager, so that the check of a
+// write runs in its transaction. Embed the concrete store type to keep its
+// optional interfaces.
+type tokenStore struct {
+	*token.MemoryStore[webapi.TokenScope]
+	// inTx begins a transaction (SQLite: BEGIN IMMEDIATE), calls fn with it,
+	// and commits, or rolls back when fn fails.
+	inTx func(ctx context.Context, fn func(tx session.Querier) error) error
+	// account reads a user in tx, locked; the zero User when it is missing or
+	// disabled.
+	account func(ctx context.Context, tx session.Querier, id string) (webapi.User, error)
+}
+
+func (s tokenStore) Insert(ctx context.Context, r token.Record[webapi.TokenScope], digest []byte) error {
+	check, ok := webapi.ChangeCheckFrom(ctx)
+	if !ok { // no session asked for this write
+		return s.MemoryStore.Insert(ctx, r, digest)
+	}
+	return s.inTx(ctx, func(tx session.Querier) error {
+		now, err := s.account(ctx, tx, r.OwnerID)
+		if err != nil {
+			return err
+		}
+		if err := check(ctx, tx, now); err != nil {
+			return err
+		}
+		return s.InsertTx(ctx, tx, r, digest)
+	})
+}
+
+func (s tokenStore) Revoke(ctx context.Context, id string, at time.Time) error {
+	check, ok := webapi.ChangeCheckFrom(ctx)
+	if !ok {
+		return s.MemoryStore.Revoke(ctx, id, at)
+	}
+	return s.inTx(ctx, func(tx session.Querier) error {
+		r, err := s.GetTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		now, err := s.account(ctx, tx, r.OwnerID)
+		if err != nil {
+			return err
+		}
+		if err := check(ctx, tx, now); err != nil {
+			return err
+		}
+		return s.RevokeTx(ctx, tx, id, at)
+	})
+}
+
+// The store of the token manager calls the check in Insert and Revoke.
+func ExampleChangeCheckFrom_tokenStore() {
+	store := tokenStore{
+		MemoryStore: token.NewMemoryStore[webapi.TokenScope](),
+		// The memory store has no transactions and ignores tx.
+		inTx: func(_ context.Context, fn func(session.Querier) error) error { return fn(noTx{}) },
+		account: func(context.Context, session.Querier, string) (webapi.User, error) {
+			return webapi.User{ID: "u1"}, nil
+		},
+	}
+	tokens, _ := token.NewManager[webapi.TokenScope](token.MustFormat("acme", "at"), store)
+	in := token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: "u1"}
+
+	// The API puts the check in the context; a test of a store does it too.
+	ctx := context.Background()
+	ended := webapi.ContextWithChangeCheck(ctx, func(context.Context, session.Querier, webapi.User) error {
+		return webapi.ErrAccountChanged // the session has ended
+	})
+	_, _, err := tokens.Issue(ended, in)
+	fmt.Println(errors.Is(err, webapi.ErrAccountChanged))
+
+	// The service's own calls have no check.
+	_, rec, err := tokens.Issue(ctx, in)
+	fmt.Println(err)
+	fmt.Println(errors.Is(tokens.Revoke(ended, rec.ID), webapi.ErrAccountChanged))
+	fmt.Println(tokens.Revoke(ctx, rec.ID))
+	// Output:
+	// true
+	// <nil>
+	// true
+	// <nil>
+}
+
 // noTx stands in for the transaction of a write: the memory stores of this
 // example ignore it. A service passes its *sql.Tx.
 type noTx struct{ session.Querier }

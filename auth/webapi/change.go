@@ -16,9 +16,16 @@ import (
 var ErrAccountChanged = errors.New("webapi: the account changed during the request")
 
 // ChangeCheck checks that a change of an account may still be stored. The API
-// puts one in the context of the [UserStore] and [IdentityLinker] writes a
-// signed-in user asks for; a store gets it with [ChangeCheckFrom] and calls it
-// inside the transaction of the write, before it compares or writes anything.
+// puts one in the context of the writes a signed-in user asks for: those of
+// [UserStore] and [IdentityLinker], and Issue and Revoke of Config.Tokens. A
+// store gets it with [ChangeCheckFrom] and calls it inside the transaction of
+// the write, before it compares or writes anything. The store of the token
+// manager does so in Insert and Revoke, with the account of the token's owner.
+//
+// The token manager hands the same context to the functions of
+// token.WithOwnerCheck and token.WithAudit. One of them that writes to a store
+// which calls the check removes it first, with
+// [ContextWithChangeCheck](ctx, nil).
 //
 // q is that transaction. The sessions are read through it, so they must be in
 // the same database and their store must implement session.TxStore; otherwise
@@ -43,15 +50,18 @@ type changeCheckKey struct{}
 
 // ChangeCheckFrom returns the [ChangeCheck] of the write that ctx belongs to.
 // There is none, and nothing to check, for a write no session asked for, such
-// as the rehash at sign-in or a call by the service itself.
+// as the rehash at sign-in, the revocation of a token the API refuses after
+// storing it, or a call by an administrator or the service itself. A store
+// must let these pass.
 func ChangeCheckFrom(ctx context.Context) (ChangeCheck, bool) {
 	check, _ := ctx.Value(changeCheckKey{}).(ChangeCheck)
 	return check, check != nil
 }
 
 // ContextWithChangeCheck returns a copy of ctx that carries check. The API
-// calls it before each account write; services need it only in tests of their
-// store. A nil check removes the one ctx has.
+// calls it before each account and API token write a signed-in user asks for;
+// services need it in tests of their store, and to remove the check for writes
+// of their own. A nil check removes the one ctx has.
 func ContextWithChangeCheck(ctx context.Context, check ChangeCheck) context.Context {
 	return context.WithValue(ctx, changeCheckKey{}, check)
 }
