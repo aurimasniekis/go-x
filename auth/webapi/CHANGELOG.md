@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.6.1...auth/webapi/v0.7.0) (2026-12-27)
+
+
+### Features
+
+* **auth/webapi:** run the change check in a user's own API token writes ([#584](https://github.com/aurimasniekis/go-x/issues/584)) ([f344722](https://github.com/aurimasniekis/go-x/commit/f34472279aabca24f7881763de63781a5f8b7894))
+
 ## [0.6.1](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.6.0...auth/webapi/v0.6.1) (2026-12-27)
 
 
