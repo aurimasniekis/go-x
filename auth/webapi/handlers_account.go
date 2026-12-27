@@ -161,10 +161,11 @@ func (a *API) enrollTOTP(w http.ResponseWriter, r *http.Request, id *identity) e
 	if err != nil {
 		return a.internal("seal totp secret", err)
 	}
-	if err := a.confirmChange(r, relied{user: u}, "mfa.enroll_begin", audit.Target{}); err != nil {
+	was := relied{user: u, allowTOTPOn: true}
+	if err := a.confirmChange(r, was, "mfa.enroll_begin", audit.Target{}); err != nil {
 		return err
 	}
-	if err := a.cfg.Users.BeginTOTP(a.changeContext(r.Context(), r, relied{user: u}), u.ID, sealed); err != nil {
+	if err := a.cfg.Users.BeginTOTP(a.changeContext(r.Context(), r, was), u.ID, sealed); err != nil {
 		if errors.Is(err, ErrAccountChanged) {
 			return a.refuseChange(r, &u, "mfa.enroll_begin", audit.Target{})
 		}
@@ -228,10 +229,11 @@ func (a *API) confirmTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 	if err != nil {
 		return a.internal("recovery codes", err)
 	}
-	if err := a.confirmChange(r, relied{user: u}, "mfa.enroll_confirm", audit.Target{}); err != nil {
+	was := relied{user: u, allowTOTPOn: true}
+	if err := a.confirmChange(r, was, "mfa.enroll_confirm", audit.Target{}); err != nil {
 		return err
 	}
-	won, err := a.cfg.Users.EnableTOTP(a.changeContext(r.Context(), r, relied{user: u}), u.ID, u.TOTPSecret, step, digests)
+	won, err := a.cfg.Users.EnableTOTP(a.changeContext(r.Context(), r, was), u.ID, u.TOTPSecret, step, digests)
 	if errors.Is(err, ErrAccountChanged) {
 		return a.refuseChange(r, &u, "mfa.enroll_confirm", audit.Target{})
 	}

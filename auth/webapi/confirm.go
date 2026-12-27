@@ -29,6 +29,9 @@ type relied struct {
 	// anyPassword and anyTOTP say that the password, or the second factor,
 	// played no part: an SSO sign-in.
 	anyPassword, anyTOTP bool
+	// allowTOTPOn says that two-factor turned on since is no refusal: the
+	// request enrolls it, and its write compares that itself.
+	allowTOTPOn bool
 	// newSession is set for a sign-in, as opposed to a change of a session.
 	newSession bool
 	// issuer and subject are the SSO identity the request proved, if any.
@@ -77,8 +80,8 @@ func (a *API) unchanged(ctx context.Context, was relied, now User) error {
 		// sign-in need not return the secret.
 		case was.user.TOTPEnabled && !was.newSession && !bytes.Equal(now.TOTPSecret, was.user.TOTPSecret):
 			return ErrAccountChanged
-		// Turned on: the new session would skip it.
-		case was.newSession && !was.user.TOTPEnabled && now.TOTPEnabled:
+		// Turned on: the request was allowed without it.
+		case !was.allowTOTPOn && !was.user.TOTPEnabled && now.TOTPEnabled:
 			return ErrAccountChanged
 		}
 	}
