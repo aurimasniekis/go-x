@@ -241,8 +241,8 @@ HTTPS.
 ## OpenAPI
 
 `api.OpenAPI()` returns an OpenAPI 3.1 document of the endpoints this
-configuration mounts, with schema names starting with `Auth`. Serve it at a
-URL of its own; see [API clients and event streams](docs/clients-and-streams.md).
+configuration mounts, with schema names starting with `Auth` and descriptions
+of its operations and fields. Serve it at a URL of its own; see [API clients and event streams](docs/clients-and-streams.md).
 
 ## Guides
 

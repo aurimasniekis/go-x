@@ -16,7 +16,7 @@ import (
 
 // LoginRequest is the body of POST /login. Both fields are required.
 type LoginRequest struct {
-	Username string `json:"username"`
+	Username string `json:"username" doc:"The sign-in name. Surrounding spaces and letter case are ignored."`
 	Password string `json:"password"`
 }
 
@@ -33,8 +33,8 @@ func (q LoginRequest) Format(f fmt.State, _ rune) {
 // SecondFactorRequest is the body of POST /login/2fa: exactly one of a TOTP
 // code and a recovery code.
 type SecondFactorRequest struct {
-	Code         string `json:"code"`
-	RecoveryCode string `json:"recovery_code"`
+	Code         string `json:"code" doc:"A TOTP code from the authenticator app. Send either code or recovery_code, not both."`
+	RecoveryCode string `json:"recovery_code" doc:"A recovery code, in place of code. Each works once."`
 }
 
 // LogValue implements slog.LogValuer: the codes are redacted.
@@ -50,9 +50,9 @@ func (q SecondFactorRequest) Format(f fmt.State, _ rune) {
 // ReauthRequest is the body of POST /reauth: the password, a TOTP or
 // recovery code, or a password and a code.
 type ReauthRequest struct {
-	Password     string `json:"password"`
-	Code         string `json:"code"`
-	RecoveryCode string `json:"recovery_code"`
+	Password     string `json:"password" doc:"The password of the user. It renews the recent sign-in. An account without a password cannot use it."`
+	Code         string `json:"code" doc:"A TOTP code. It renews the second factor. Send code or recovery_code, not both."`
+	RecoveryCode string `json:"recovery_code" doc:"A recovery code, in place of code. Each works once."`
 }
 
 // LogValue implements slog.LogValuer: the password and codes are redacted.
@@ -70,8 +70,8 @@ func (q ReauthRequest) Format(f fmt.State, _ rune) {
 // ChangePasswordRequest is the body of POST /password. CurrentPassword is
 // needed when the account has a password.
 type ChangePasswordRequest struct {
-	CurrentPassword string `json:"current_password"`
-	NewPassword     string `json:"new_password"`
+	CurrentPassword string `json:"current_password" doc:"Required when the account has a password (has_password). An account without one leaves it out: the recent sign-in that this operation needs stands in for it."`
+	NewPassword     string `json:"new_password" doc:"It must meet the password rules of the server, such as its length limits; otherwise the answer is invalid with an error for this field."`
 }
 
 // LogValue implements slog.LogValuer: both passwords are redacted.
@@ -88,7 +88,7 @@ func (q ChangePasswordRequest) Format(f fmt.State, _ rune) {
 
 // CodeRequest is the body of POST /2fa/confirm: the first TOTP code.
 type CodeRequest struct {
-	Code string `json:"code"`
+	Code string `json:"code" doc:"The code that the authenticator app shows for the secret from authEnrollTOTP."`
 }
 
 // LogValue implements slog.LogValuer: the code is redacted.
@@ -104,24 +104,24 @@ func (q CodeRequest) Format(f fmt.State, _ rune) {
 // IssueTokenRequest is the body of POST /tokens.
 type IssueTokenRequest struct {
 	// Name labels the token. Required.
-	Name string `json:"name"`
+	Name string `json:"name" doc:"A label to tell tokens apart, at most 256 bytes."`
 	// Permissions requested; empty asks for everything the user holds.
-	Permissions []rbac.Permission `json:"permissions,omitempty"`
+	Permissions []rbac.Permission `json:"permissions,omitempty" doc:"The permissions the token may use; * as object or action matches any. Left out or empty: all the caller holds when the token is issued. Otherwise the request is capped by what the caller holds then."`
 	// ExpiresIn is the lifetime in seconds; zero is the default.
-	ExpiresIn int64 `json:"expires_in"`
+	ExpiresIn int64 `json:"expires_in" doc:"Lifetime in seconds. Left out or 0 means {default_ttl}. At most {max_ttl}. The token settings of the server may set narrower limits, such as a shortest lifetime; a value outside the limits answers invalid."`
 }
 
 // LinkRequest is the optional body of POST /sso/{provider}/link.
 type LinkRequest struct {
 	// Next is the SPA path to return to; the next query parameter wins when
 	// both are given.
-	Next string `json:"next"`
+	Next string `json:"next" doc:"The path in the app to return to after linking. The next query parameter wins when both are given. A value that is not a local path of the app is ignored."`
 }
 
 // LinkStart is the response of POST /sso/{provider}/link.
 type LinkStart struct {
 	// URL is the provider's authorization URL; the browser navigates to it.
-	URL string `json:"url"`
+	URL string `json:"url" doc:"The authorization URL of the identity provider. Navigate the browser to it; do not fetch it."`
 }
 
 // IdentityList is the response of GET /identities.
@@ -132,7 +132,7 @@ type IdentityList struct {
 // RevokedSessions is the response of POST /logout/others.
 type RevokedSessions struct {
 	// Revoked is how many sessions the request ended.
-	Revoked int64 `json:"revoked"`
+	Revoked int64 `json:"revoked" doc:"How many other sessions were ended."`
 }
 
 // redacted stands in logs for a secret: empty when it is not set.

@@ -108,6 +108,15 @@ cookie and the `X-CSRF-Token` header, and it has no `x-mcp` extensions, so
 MCP tool generators leave these routes alone. The request and response types
 are exported (`webapi.LoginRequest`, …) for Go clients and tests.
 
+Operations and fields carry descriptions where a name or summary leaves out
+something a caller must know. Where they depend on the configuration, they
+state it: the token lifetimes of `WithTokenTTL`, in seconds, and the
+`sso_flow` parameter only with `WithSSOFlowParam`.
+
+The token and linking operations list 404 `not_found`, also on an instance
+that mounts them. One document can so describe several instances: one without
+API tokens or identity linking answers those endpoints with that problem.
+
 The API mounts no URL for it: serve it yourself, apart from the service's own
 document.
 

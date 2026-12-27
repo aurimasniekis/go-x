@@ -56,13 +56,13 @@ func (a *API) anySession(h identHandler) http.HandlerFunc {
 type UserInfo struct {
 	ID       string `json:"id"`
 	Username string `json:"username"`
-	Name     string `json:"name"`
+	Name     string `json:"name" doc:"The display name, or the username when the account has none."`
 }
 
 // ProviderInfo is a configured SSO provider on the sign-in page.
 type ProviderInfo struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
+	ID    string `json:"id" doc:"The provider ID, as used in the single sign-on URLs."`
+	Label string `json:"label" doc:"The text for the sign-in button."`
 }
 
 // Me is the document of GET /me and of the responses that change the
@@ -70,28 +70,28 @@ type ProviderInfo struct {
 type Me struct {
 	// Authenticated is false when there is no valid session; User is then
 	// nil and the rest is what a sign-in page needs (Providers).
-	Authenticated bool      `json:"authenticated"`
+	Authenticated bool      `json:"authenticated" doc:"false without a valid session: user is then null, and roles, permissions and csrf_token are empty."`
 	User          *UserInfo `json:"user"`
 	// Roles and Permissions are empty for a limited session.
-	Roles       []rbac.Role       `json:"roles"`
-	Permissions []rbac.Permission `json:"permissions"`
+	Roles       []rbac.Role       `json:"roles" doc:"Empty while the second factor is pending."`
+	Permissions []rbac.Permission `json:"permissions" doc:"Empty while the second factor is pending."`
 	// TwoFactorEnabled says whether the user has TOTP on; HasPassword
 	// whether a password can be used to reauthenticate.
 	TwoFactorEnabled bool `json:"two_factor_enabled"`
-	HasPassword      bool `json:"has_password"`
+	HasPassword      bool `json:"has_password" doc:"Whether the account has a password. Without one, leave current_password out of authChangePassword, and renew the sign-in through authSSOStart with reauth=1."`
 	// Limited is true while the second factor is pending; MFARequired is the
 	// same value, named for what the sign-in form should do next.
-	Limited     bool `json:"limited"`
-	MFARequired bool `json:"mfa_required"`
+	Limited     bool `json:"limited" doc:"true while the second factor is pending. Operations that need a full sign-in answer mfa_required until then."`
+	MFARequired bool `json:"mfa_required" doc:"The same value as limited: true means that the sign-in form has to ask for the second factor."`
 	// CSRFToken goes in the X-CSRF-Token header of every unsafe request.
 	// It changes whenever the session is rotated: take the one of the last
 	// response.
-	CSRFToken string         `json:"csrf_token"`
-	Providers []ProviderInfo `json:"providers"`
+	CSRFToken string         `json:"csrf_token" doc:"Send it in the X-CSRF-Token header of unsafe requests. It changes whenever the session is replaced, so use the one of the latest response. Empty without a session."`
+	Providers []ProviderInfo `json:"providers" doc:"The single sign-on providers to offer on the sign-in page."`
 	// Identities is how many SSO identities are linked to the user: 0 when
 	// the store does not implement [IdentityLinker]. GET /identities lists
 	// them.
-	Identities int `json:"identities"`
+	Identities int `json:"identities" doc:"How many single sign-on identities are linked to the user. 0 on a server without identity linking, and while the second factor is pending."`
 }
 
 // providerLabel is the button text of p: its label, else its ID.
@@ -473,21 +473,21 @@ func (a *API) checkPassword(r *http.Request, u *User, pw string) error {
 // SessionInfo describes one of the user's sessions.
 type SessionInfo struct {
 	ID      string `json:"id"`
-	Current bool   `json:"current"`
-	Method  string `json:"method"`
+	Current bool   `json:"current" doc:"true for the session that made this request."`
+	Method  string `json:"method" doc:"How the user signed in: password, or oidc for single sign-on."`
 	// Provider is the ID of the SSO provider that signed the user in, as in
 	// GET /me. Sessions created before this API stored the provider ID hold
 	// the issuer URL: it is mapped to the configured provider with that issuer,
 	// and kept as stored when none matches.
-	Provider string `json:"provider,omitempty"`
+	Provider string `json:"provider,omitempty" doc:"The ID of the single sign-on provider, left out for a password sign-in. Older sessions may hold the issuer URL of the provider."`
 	// ProviderLabel is that provider's button text; empty when the provider
 	// is not configured any more.
-	ProviderLabel string    `json:"provider_label,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
+	ProviderLabel string    `json:"provider_label,omitempty" doc:"The button text of the provider, left out when the provider is not configured any more."`
+	CreatedAt     time.Time `json:"created_at" doc:"When the session was started or last replaced, as a reauthentication does."`
 	LastSeenAt    time.Time `json:"last_seen_at"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	IP            string    `json:"ip,omitempty"`
-	UserAgent     string    `json:"user_agent,omitempty"`
+	ExpiresAt     time.Time `json:"expires_at" doc:"When the session ends at the latest. It ends sooner after a long time without use."`
+	IP            string    `json:"ip,omitempty" doc:"The client address recorded at sign-in."`
+	UserAgent     string    `json:"user_agent,omitempty" doc:"The User-Agent header recorded at sign-in."`
 }
 
 func (a *API) listSessions(w http.ResponseWriter, r *http.Request, id *identity) error {

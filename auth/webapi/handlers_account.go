@@ -138,9 +138,9 @@ func (a *API) endSessions(ctx context.Context, userID string) {
 // response only.
 type Enrollment struct {
 	// Secret is the base32 secret for manual entry.
-	Secret string `json:"secret"`
+	Secret string `json:"secret" doc:"The base32 secret to type into an authenticator app. It is in this response only."`
 	// OTPAuthURI is the otpauth:// URI to show as a QR code.
-	OTPAuthURI string `json:"otpauth_uri"`
+	OTPAuthURI string `json:"otpauth_uri" doc:"The otpauth URI to show as a QR code. It holds the secret."`
 }
 
 // enrollTOTP starts enrollment with a new pending secret each time it is
@@ -186,7 +186,7 @@ func (a *API) enrollTOTP(w http.ResponseWriter, r *http.Request, id *identity) e
 // Confirmation is the response of the calls that mint recovery codes. The
 // codes exist in this response only.
 type Confirmation struct {
-	RecoveryCodes []string `json:"recovery_codes"`
+	RecoveryCodes []string `json:"recovery_codes" doc:"Codes that each work once in place of a TOTP code. They are shown in this response only."`
 	// Me is the session document (the session is rotated by a confirm).
 	Me *Me `json:"me,omitempty"`
 }
@@ -314,17 +314,17 @@ func (a *API) regenRecovery(w http.ResponseWriter, r *http.Request, id *identity
 type TokenInfo struct {
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
-	Hint        string            `json:"hint"`
-	Permissions []rbac.Permission `json:"permissions"`
+	Hint        string            `json:"hint" doc:"The last characters of the raw token, to tell tokens apart."`
+	Permissions []rbac.Permission `json:"permissions" doc:"The permissions granted at issue. The token never does more than its owner can at the time it is used."`
 	CreatedAt   time.Time         `json:"created_at"`
-	ExpiresAt   *time.Time        `json:"expires_at"`
-	LastUsedAt  *time.Time        `json:"last_used_at"`
+	ExpiresAt   *time.Time        `json:"expires_at" doc:"null for a token that never expires."`
+	LastUsedAt  *time.Time        `json:"last_used_at" doc:"null for a token not used yet. It is not written on every use, so it can lag behind."`
 }
 
 // IssuedToken is the response of POST /tokens: the raw value is shown once.
 type IssuedToken struct {
 	// Token is the raw API token. It is not stored and cannot be shown again.
-	Token string `json:"token"`
+	Token string `json:"token" doc:"The raw token, to send as a Bearer token in the Authorization header. It is in this response only and cannot be read again."`
 	TokenInfo
 }
 
