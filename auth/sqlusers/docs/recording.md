@@ -54,7 +54,8 @@ One call of a method records once. Creating an account in groups, or changing
 its groups through `Service.Update`, is one account record; its `Groups` field
 shows the result. A call that changes nothing, such as linking a linked
 identity or an update with the stored values, records nothing, and neither does
-a refused call.
+a refused call, including an account change that auth/webapi's
+[check](wiring.md) refuses.
 
 Sessions, API tokens and OAuth grants belong to their own modules. Ending them
 is part of the account change above and is not recorded separately:

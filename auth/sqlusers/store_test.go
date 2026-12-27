@@ -55,6 +55,25 @@ func TestIdentityLinkerConformance(t *testing.T) {
 	})
 }
 
+// wrappedSeeder embeds the store, as a service's own store does.
+type wrappedSeeder struct{ seeder }
+
+func TestChangeCheckConformance(t *testing.T) {
+	t.Parallel()
+	for name, wrap := range map[string]func(seeder) webapitest.Seeder{
+		"store":   func(s seeder) webapitest.Seeder { return s },
+		"wrapper": func(s seeder) webapitest.Seeder { return wrappedSeeder{s} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			webapitest.RunChangeCheck(t, func(t *testing.T) webapitest.Seeder {
+				t.Helper()
+				return wrap(newSeeder(t))
+			})
+		})
+	}
+}
+
 func customTables() sqlusers.Tables {
 	return sqlusers.Tables{
 		Users: "people", UserRoles: "people_roles", Groups: "teams", GroupRoles: "team_roles",
