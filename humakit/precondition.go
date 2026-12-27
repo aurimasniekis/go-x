@@ -64,10 +64,29 @@ func TagItems[T any, P interface {
 //
 // It returns an error matching [apperr.ErrPreconditionRequired] (428) when the
 // header is empty, and one matching [apperr.ErrPrecondition] (412) when no
-// listed tag equals current. The header is a comma-separated list of tags, or
+// listed tag matches current. The header is a comma-separated list of tags, or
 // "*", which matches any existing resource, that is when current is not
-// empty. Comparison is strong, as RFC 9110 requires for If-Match: a weak
-// tag (W/"...") never matches.
+// empty.
+//
+// A listed tag matches when it equals current, also after a compressing proxy
+// changed it in one of these ways:
+//
+//   - made it weak: W/"abc" matches "abc". The W/ is case-sensitive.
+//   - added the content coding inside the quotes: "<hash>-gzip", or the same
+//     with -br, -zstd or -deflate, matches "<hash>". This applies only to tags
+//     in the format of [ETag] (32 lowercase hex digits), and one suffix is
+//     removed. Other tags keep such an ending as part of their value.
+//
+// Both can be combined: W/"<hash>-gzip".
+//
+// Accepting a weak tag deliberately departs from RFC 9110, which requires the
+// strong comparison for If-Match. It is safe for tags made by [ETag], which
+// identify a version of the resource and not the transferred bytes. A caller
+// that passes byte-exact tags of its own as current gets this weaker
+// comparison too. A current that is itself weak is matched by "*" only.
+//
+// To keep a proxy that honors it from changing the response and its tag, send
+// Cache-Control: no-transform, at the cost of compression.
 func IfMatch(header, current string) error {
 	header = strings.TrimSpace(header)
 	if header == "" {
@@ -76,10 +95,39 @@ func IfMatch(header, current string) error {
 	if current != "" {
 		for tag := range strings.SplitSeq(header, ",") {
 			tag = strings.TrimSpace(tag)
-			if tag == "*" || tag == current && !strings.HasPrefix(tag, "W/") {
+			if tag == "*" || tagMatches(tag, current) {
 				return nil
 			}
 		}
 	}
 	return apperr.New(apperr.CodePrecondition, "the resource changed: its ETag no longer matches If-Match")
+}
+
+// tagMatches compares one tag of an If-Match header with current, undoing the
+// changes of a compressing proxy described at [IfMatch].
+func tagMatches(tag, current string) bool {
+	if strings.HasPrefix(current, "W/") {
+		return false
+	}
+	if strong, ok := strings.CutPrefix(tag, "W/"); ok && strings.HasPrefix(strong, `"`) {
+		tag = strong
+	}
+	return tag == current || withoutCodingSuffix(tag) == current
+}
+
+// withoutCodingSuffix removes one content-coding suffix from inside the quotes
+// of tag when what remains has the format of [ETag], and otherwise returns tag
+// unchanged.
+func withoutCodingSuffix(tag string) string {
+	opaque, opened := strings.CutPrefix(tag, `"`)
+	opaque, closed := strings.CutSuffix(opaque, `"`)
+	hash, coding, found := strings.Cut(opaque, "-")
+	if !opened || !closed || !found || len(hash) != 32 || strings.Trim(hash, "0123456789abcdef") != "" {
+		return tag
+	}
+	switch coding {
+	case "gzip", "br", "zstd", "deflate":
+		return `"` + hash + `"`
+	}
+	return tag
 }

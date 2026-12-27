@@ -107,12 +107,13 @@ order-1 true
 
 ## IfMatch
 
-IfMatch compares the request's If-Match header with the resource's current ETag: missing is 428, stale is 412.
+IfMatch compares the request's If-Match header with the resource's current ETag: missing is 428, stale is 412. A tag that a compressing proxy made weak or gave a coding suffix still matches.
 
 ```go
 current := humakit.ETag(map[string]string{"name": "demo", "rev": "2"})
 
 fmt.Println(humakit.IfMatch(current, current))
+fmt.Println(humakit.IfMatch("W/"+current, current)) // weakened by a proxy
 fmt.Println(humakit.Problem(humakit.IfMatch(`"old"`, current)).Status)
 fmt.Println(humakit.Problem(humakit.IfMatch("", current)).Status)
 ```
@@ -120,6 +121,7 @@ fmt.Println(humakit.Problem(humakit.IfMatch("", current)).Status)
 Output:
 
 ```text
+<nil>
 <nil>
 412
 428

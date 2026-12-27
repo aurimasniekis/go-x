@@ -20,7 +20,8 @@
 //
 // [IfMatch] checks an If-Match header against the current version of a
 // resource, [ETag] makes a strong entity tag from any JSON value, and
-// [IfMatchInput] is the header as an embeddable huma input.
+// [IfMatchInput] is the header as an embeddable huma input. IfMatch also
+// accepts a tag that a compressing proxy made weak or gave a coding suffix.
 //
 // # Pagination
 //

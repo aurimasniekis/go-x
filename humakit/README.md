@@ -42,6 +42,13 @@ huma.Register(api, op, func(ctx context.Context, in *UpdateInput) (*Output, erro
 `ETag` has a stable, documented format, and `ETagField` with `TagItems` gives
 list items an `etag` field that clients echo as `If-Match`.
 
+`IfMatch` also accepts the current tag as a compressing proxy may return it:
+weak (`W/"..."`), and for tags made by `ETag` with a `-gzip`, `-br`, `-zstd` or
+`-deflate` suffix. This departs from the strong comparison of RFC 9110, also for
+tags of your own (`W/` is ignored); see
+[Preconditions and pagination](docs/preconditions-and-pagination.md). Hash only
+what a user can edit, or background writes cause 412 too.
+
 A handler returns `humakit.Problem(err)`: an [apperr](../apperr) error keeps
 its code, message and fields, any other error becomes an opaque 500.
 `reauth_required` and `mfa_required` are 401, a stale If-Match is 412.

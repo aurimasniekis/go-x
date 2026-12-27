@@ -20,8 +20,40 @@ if err := humakit.IfMatch(in.IfMatch, humakit.ETag(current)); err != nil {
 
 A missing header is 428 `precondition_required`; no matching tag is 412
 `precondition_failed`. The header may list several tags, or be `*` for "any
-existing resource". Comparison is strong, so weak tags (`W/"..."`) never
-match.
+existing resource".
+
+### Tags changed by a compressing proxy
+
+A proxy or CDN that compresses a response often changes its `ETag`, and the
+client echoes the changed tag in `If-Match`. `IfMatch` accepts these forms of
+the current tag `"<hash>"`:
+
+| Header tag | Accepted when |
+| ---------- | ------------- |
+| `"<hash>"` | always |
+| `W/"<hash>"` | always (`W/` is case-sensitive) |
+| `"<hash>-gzip"`, `-br`, `-zstd`, `-deflate` | the tag was made by `ETag` |
+| `W/"<hash>-gzip"` and the other suffixes | the tag was made by `ETag` |
+
+A suffix is removed only when exactly 32 lowercase hex digits remain, the
+format of `ETag`, and only one. Your own tag such as `"v1-gzip"` keeps its
+meaning. A stale tag is still 412, however it was changed. A current tag that is
+itself weak is matched by `*` only.
+
+This deliberately departs from RFC 9110, which requires the strong comparison
+for `If-Match`. It is safe for tags made by `ETag`: they identify a version of
+the resource, not the transferred bytes. If you pass byte-exact tags of your
+own, you get the weaker comparison (`W/` ignored) too.
+
+To keep a proxy that honors it from changing the response and its tag, send
+`Cache-Control: no-transform`. The cost is that the response is not compressed.
+
+### What to hash
+
+Compute the tag only from what a user can edit, or from a version that only such
+edits raise. If a background write changes the tag (a last-seen time, a
+counter), a user's save fails with the same 412 although nothing they edit
+changed.
 
 ### Stable tag format
 
