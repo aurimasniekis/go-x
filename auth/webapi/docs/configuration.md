@@ -70,6 +70,38 @@ its flow through a short-lived marker cookie set at the start. The session of
 an SSO sign-in stores the provider ID (`provider`), and `GET /sessions` adds
 its label (`provider_label`).
 
+## Failed callbacks
+
+The callback is a browser navigation. While single sign-on is configured, what
+goes wrong in it sends the browser to the failure path of the flow with
+`sso_error`, not to a problem document. The one exception comes before the
+callback: the middleware that authenticates a session the browser presents
+answers problem JSON when it cannot read the session or the user, as on every
+route. The audit event is a
+`login`, `session.reauth` or `identity.link` that did not succeed. Its
+reason is one of these:
+
+| Reason | What happened | `sso_error` |
+| ------ | ------------- | ----------- |
+| `sso_refused` | the callback or the provider's answer was refused before there were claims | `failed`, `denied` or `unavailable` (the provider can't be reached) |
+| `sso_unknown_provider` | the provider in the path is not configured, for example it was removed during a sign-in; the value from the URL is not recorded | `failed` |
+| `sso_unknown_identity`, `sso_jit_…`, `sso_not_allowed` | no account for the identity, and none may be created | `not_allowed` |
+| `sso_session_mismatch`, `session_mismatch` | a reauthentication or link flow of another session | `failed` |
+| `sso_identity_mismatch` | a reauthentication with an identity that is not the user's | `failed` |
+| `account_changed`, `session_ended` | see [changes during a sign-in](account-changes.md) | `failed` |
+| `linked_elsewhere` | the identity belongs to another user | `linked_elsewhere` |
+| `internal_error` | an error of the service, such as a store that can't be reached | `failed` |
+
+The error behind `internal_error` is in neither the audit event nor the URL.
+It is logged by the logger of `WithProblemWriter`, or of `WithLogger`: at
+`ERROR`, a canceled request at `DEBUG` and a deadline at `WARN`.
+
+A sign-in (`login`) refused or failed after the provider's claims were
+verified has the `issuer` and the `subject` in its audit details, so that an
+administrator can find the account of somebody who was refused. The audit
+trail therefore stores the subject: give it the protection and retention that
+identifiers of people need.
+
 ## Linking SSO identities to existing accounts
 
 A user store that also implements `IdentityLinker` (`LinkIdentity`,

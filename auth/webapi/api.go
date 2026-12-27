@@ -246,8 +246,10 @@ func WithJIT(r oidc.JITRules) Option { return func(s *settings) { s.jit = &r } }
 // WithSSOPaths sets the SPA paths the browser is sent to after an SSO flow:
 // success is where to go when the flow carried no (safe) next path, failure
 // is where errors land, with the query flag sso_error=<failed|denied|
-// unavailable|not_allowed>. Defaults: "/" and "/login". Link and reauth flows
-// use these too, unless [WithSSOLinkPaths] or [WithSSOReauthPaths] say
+// unavailable|not_allowed|linked_elsewhere|rate_limited>. "failed" also
+// covers errors of the service itself, such as a store that can't be reached:
+// the callback redirects for these too. Defaults: "/" and "/login". Link and
+// reauth flows use these too, unless [WithSSOLinkPaths] or [WithSSOReauthPaths] say
 // otherwise; [WithSSOFlowParam] tells the flows apart in the redirect.
 func WithSSOPaths(success, failure string) Option {
 	return func(s *settings) {

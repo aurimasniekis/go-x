@@ -79,7 +79,7 @@ func TestIdentityStoreFailures(t *testing.T) {
 	f.link.Store(true)
 	start := c.postEmpty("/auth/sso/idp/link")
 	cb := se.idp.Authorize(t.Context(), start.str("url"))
-	if r := c.get(cb.RequestURI()); r.Status != http.StatusInternalServerError {
+	if r := c.get(cb.RequestURI()); r.Status != http.StatusSeeOther || r.Header.Get("Location") != "/login?sso_error=failed" {
 		t.Errorf("link with a failing store: %d %s", r.Status, r.Raw)
 	}
 	if len(se.identityIDs(c)) != 1 {

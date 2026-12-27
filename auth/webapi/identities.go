@@ -210,50 +210,58 @@ func (a *API) unlinkRefused(r *http.Request, l IdentityLinker, userID, issuer, s
 // before the link and again after it: a link outlives the sessions that a
 // password reset ends, so one this request made is taken back when the second
 // check fails.
-func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result, dest string) error {
+func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result, dest string) {
 	l, ok := a.linker()
 	id := identityFrom(r.Context())
 	if !ok || id == nil || id.p.Limited || id.p.FromToken() || res.SessionID != id.sess.ID || res.UserID != id.user.ID || !res.Reauth {
 		a.audit(r, nil, "identity.link", audit.OutcomeFailure, "session_mismatch", audit.Target{}, nil)
 		a.ssoFailed(w, r, flowLink, "failed")
-		return nil
+		return
 	}
 	t := audit.Target{Kind: "identity", ID: a.identityID(res.Claims.Issuer, res.Claims.Subject)}
-	refused := func(detail map[string]any) error {
+	refused := func(detail map[string]any) {
 		a.audit(r, &id.user, "identity.link", audit.OutcomeFailure, reasonAccountChanged, t, detail)
 		a.ssoFailed(w, r, flowLink, "failed")
-		return nil
+	}
+	broken := func(detail map[string]any, what string, err error) {
+		a.ssoBroken(w, r, flowLink, &id.user, t, detail, a.internal(what, err))
 	}
 	// The start needed a second factor if two-factor was on then. A session
 	// that has never passed one cannot finish once it is on.
 	if id.user.TOTPEnabled && id.sess.MFAAt.IsZero() {
-		return refused(map[string]any{"provider": res.ProviderID})
+		refused(map[string]any{"provider": res.ProviderID})
+		return
 	}
 	if err := a.confirmSession(r, relied{user: id.user}); errors.Is(err, ErrAccountChanged) {
-		return refused(map[string]any{"provider": res.ProviderID})
+		refused(map[string]any{"provider": res.ProviderID})
+		return
 	} else if err != nil {
-		return a.internal("confirm account", err)
+		broken(map[string]any{"provider": res.ProviderID}, "confirm account", err)
+		return
 	}
 	// Only a link that this request makes may be taken back.
 	held, err := holdsIdentity(r.Context(), l, id.user.ID, res.Claims.Issuer, res.Claims.Subject)
 	if err != nil {
-		return a.internal("list identities", err)
+		broken(map[string]any{"provider": res.ProviderID}, "list identities", err)
+		return
 	}
 	err = l.LinkIdentity(a.changeContext(r.Context(), r, relied{user: id.user}), id.user.ID, res.Claims.Issuer, res.Claims.Subject)
 	switch {
 	case errors.Is(err, ErrAccountChanged):
 		// Refused by the store: nothing was written, nothing to take back.
-		return refused(map[string]any{"provider": res.ProviderID})
+		refused(map[string]any{"provider": res.ProviderID})
+		return
 	case errors.Is(err, ErrIdentityLinked):
 		a.audit(r, &id.user, "identity.link", audit.OutcomeDenied, "linked_elsewhere", t, map[string]any{"provider": res.ProviderID})
 		a.ssoFailed(w, r, flowLink, "linked_elsewhere")
-		return nil
+		return
 	case err != nil:
 		// The link may have been written all the same.
 		if !held {
 			a.unlinkRefused(r, l, id.user.ID, res.Claims.Issuer, res.Claims.Subject)
 		}
-		return a.internal("link identity", err)
+		broken(map[string]any{"provider": res.ProviderID}, "link identity", err)
+		return
 	}
 	if err := a.confirmSession(r, relied{user: id.user}); err != nil {
 		detail := map[string]any{"provider": res.ProviderID}
@@ -269,11 +277,12 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 			}
 		}
 		if !errors.Is(err, ErrAccountChanged) {
-			return a.internal("confirm account", err)
+			broken(detail, "confirm account", err)
+			return
 		}
-		return refused(detail)
+		refused(detail)
+		return
 	}
 	a.audit(r, &id.user, "identity.link", audit.OutcomeSuccess, "", t, map[string]any{"provider": res.ProviderID, "issuer": res.Claims.Issuer})
 	http.Redirect(w, r, dest, http.StatusSeeOther)
-	return nil
 }
