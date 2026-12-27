@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/telegram/markdown/v0.1.1...telegram/markdown/v0.2.0) (2026-12-27)
+
+
+### Bug Fixes
+
+* **telegram/markdown:** bound the work of a body in the parser ([#555](https://github.com/aurimasniekis/go-x/issues/555)) ([c437eb7](https://github.com/aurimasniekis/go-x/commit/c437eb72178c085640d3efaaa72f2ba7367395de))
+
+
+### Documentation
+
+* **telegram/markdown:** describe how short table rows are counted ([#557](https://github.com/aurimasniekis/go-x/issues/557)) ([4d420dd](https://github.com/aurimasniekis/go-x/commit/4d420dd16b475bcd6dd6b94812088cefe4e2a54f))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/telegram/markdown/v0.1.0...telegram/markdown/v0.1.1) (2026-12-21)
 
 
