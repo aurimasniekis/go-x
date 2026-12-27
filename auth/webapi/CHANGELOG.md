@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.1](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.7.0...auth/webapi/v0.7.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **auth/webapi:** audit the subject of a refused SSO sign-in ([a19287f](https://github.com/aurimasniekis/go-x/commit/a19287f917900ae320716528789544508092c7f9))
+* **auth/webapi:** send single sign-on errors back to the sign-in page ([#586](https://github.com/aurimasniekis/go-x/issues/586)) ([a19287f](https://github.com/aurimasniekis/go-x/commit/a19287f917900ae320716528789544508092c7f9))
+
 ## [0.7.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.6.1...auth/webapi/v0.7.0) (2026-12-27)
 
 
