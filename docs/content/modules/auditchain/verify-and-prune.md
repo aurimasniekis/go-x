@@ -93,6 +93,35 @@ never held for long. If it fails midway the finished batches stay done; call it
 again. Pruning is irreversible: take a snapshot first (`sqlitedb.DB.Snapshot`) if
 you may need the old events.
 
+### Measuring what was removed
+
+`store.PruneMeasured(ctx, before, check)` is `PruneChecked` (the check may be
+nil) that returns a `PruneResult` with the `Events` and `Bytes` this call
+removed:
+
+```go
+removed, err := store.PruneMeasured(ctx, cutoff, nil)
+// removed is valid when err is not nil too.
+log.Printf("removed %d events, %d bytes", removed.Events, removed.Bytes)
+```
+
+Which to use:
+
+- `PrunePreview` before pruning, to say what would go. It writes nothing.
+- `Prune` or `PruneChecked` when the count of events is enough.
+- `PruneMeasured` when you need the size of what did go, for a report or a
+  metric. A preview taken beforehand cannot tell you that: the cleanup may stop
+  partway, or another one may remove some of the events first.
+
+`Bytes` is measured like `PrunePreview` and `Size`, with the same limits, and the
+`audit.pruned` events that the call appends are not subtracted. Each batch is
+measured in its own transaction and counted only after it commits, so an error
+returns exactly what the committed batches removed, and overlapping calls never
+count an event twice. The cost: each deleted row is read once more inside the
+write transaction, so each batch holds the write lock for longer. The log as a
+whole is not read for it. The stored `audit.pruned` events are the same as with
+`Prune`.
+
 ### Checking before each batch
 
 `store.PruneChecked(ctx, before, check)` is `Prune` with a function that runs

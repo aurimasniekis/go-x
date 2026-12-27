@@ -40,7 +40,8 @@ const ActionPruned = "audit.pruned"
 // the events that Prune itself appends are never deleted by the same call.
 // Because of those events the table shrinks by less than the returned count.
 // [Store.PrunePreview] reports the count beforehand. [Store.PruneChecked] is
-// Prune with a function that can stop it before each batch.
+// Prune with a function that can stop it before each batch, and
+// [Store.PruneMeasured] also reports how many bytes were removed.
 func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
 	return s.PruneChecked(ctx, before, nil)
 }
@@ -63,9 +64,45 @@ func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
 // transaction, which finds nothing left to delete, so an error there can come
 // after everything was deleted.
 func (s *Store) PruneChecked(ctx context.Context, before time.Time, check func(ctx context.Context, tx *sqlitedb.Tx) error) (int64, error) {
-	var total, top int64
+	res, err := s.prune(ctx, before, check, false)
+	return res.Events, err
+}
+
+// PruneResult is what one call of [Store.PruneMeasured] removed.
+type PruneResult struct {
+	// Events is the number of events deleted.
+	Events int64
+	// Bytes is the summed length of the values stored in the columns of the
+	// deleted events, measured as [Store.PrunePreview] and [Store.Size] do.
+	Bytes int64
+}
+
+// PruneMeasured is [Store.PruneChecked] that reports how many events and how
+// many bytes this call removed. check may be nil. Like [Store.PrunePreview],
+// Bytes is an estimate of the data removed, not of the space the database file
+// gives back, and the [ActionPruned] events the call appends are not
+// subtracted from either number.
+//
+// Each batch is measured in its own transaction, just before it is deleted,
+// and counted only once that transaction has committed. So on an error (from
+// check, ctx or the database, wrapped as PruneChecked does) the result is what
+// the batches already committed removed, which stays removed. Calls that
+// overlap on one chain each report only their own deletions.
+//
+// Measuring reads each deleted row once more while the write lock is held. Use
+// Prune or PruneChecked when the byte count is not needed.
+func (s *Store) PruneMeasured(ctx context.Context, before time.Time, check func(ctx context.Context, tx *sqlitedb.Tx) error) (PruneResult, error) {
+	return s.prune(ctx, before, check, true)
+}
+
+// prune deletes batch after batch for [Store.PruneChecked] and
+// [Store.PruneMeasured]. Bytes stays 0 unless measured.
+func (s *Store) prune(ctx context.Context, before time.Time, check func(ctx context.Context, tx *sqlitedb.Tx) error, measured bool) (PruneResult, error) {
+	var total PruneResult
+	var top int64
 	for {
-		var n int64
+		// Every attempt that commits assigns batch anew.
+		var batch PruneResult
 		err := s.db.Tx(ctx, "auditchain.prune", func(tx *sqlitedb.Tx) error {
 			if check != nil {
 				if err := check(ctx, tx); err != nil {
@@ -73,16 +110,17 @@ func (s *Store) PruneChecked(ctx context.Context, before time.Time, check func(c
 				}
 			}
 			var err error
-			n, err = s.pruneOnce(ctx, tx, sqlitedb.Millis(before), &top)
+			batch, err = s.pruneOnce(ctx, tx, sqlitedb.Millis(before), &top, measured)
 			return err
 		})
 		if err != nil {
 			return total, err
 		}
-		if n == 0 {
+		if batch.Events == 0 {
 			return total, nil
 		}
-		total += n
+		total.Events += batch.Events
+		total.Bytes += batch.Bytes
 	}
 }
 
@@ -144,18 +182,20 @@ func (s *Store) pruneBoundary(ctx context.Context, q audit.Querier, cutoff, from
 
 // pruneOnce deletes one batch. top is the head sequence number when Prune
 // started (0 until the first batch reads it); the newest event of that
-// chain and everything after it are kept.
-func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, top *int64) (int64, error) {
+// chain and everything after it are kept. The batch is measured only when
+// measured is set.
+func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, top *int64, measured bool) (PruneResult, error) {
+	var none PruneResult
 	if *top == 0 {
 		head, err := s.head(ctx, q)
 		if err != nil {
-			return 0, err
+			return none, err
 		}
 		*top = head.seq
 	}
 	a, found, err := s.anchor(ctx, q)
 	if err != nil {
-		return 0, err
+		return none, err
 	}
 	var from, already int64
 	if found {
@@ -165,7 +205,7 @@ func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, to
 	// pruneBatch events, whichever comes first.
 	newest, found, err := s.pruneBoundary(ctx, q, cutoff, from, *top)
 	if err != nil || !found {
-		return 0, err
+		return none, err
 	}
 	var b pruned
 	err = q.QueryRowContext(ctx, "SELECT seq, hash, at FROM (SELECT seq, hash, at FROM "+s.tables.Events+
@@ -173,26 +213,33 @@ func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, to
 		Scan(&b.seq, &b.hash, &b.at)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return 0, nil
+		return none, nil
 	case err != nil:
-		return 0, fmt.Errorf("auditchain: find prune boundary: %w", err)
+		return none, fmt.Errorf("auditchain: find prune boundary: %w", err)
+	}
+	var size int64
+	if measured {
+		// The same rows the DELETE below removes.
+		if _, size, err = s.measure(ctx, q, " WHERE seq <= ?", b.seq); err != nil {
+			return none, err
+		}
 	}
 	res, err := q.ExecContext(ctx, "DELETE FROM "+s.tables.Events+" WHERE seq <= ?", b.seq)
 	if err != nil {
-		return 0, fmt.Errorf("auditchain: delete events: %w", err)
+		return none, fmt.Errorf("auditchain: delete events: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return 0, fmt.Errorf("auditchain: delete events: %w", err)
+		return none, fmt.Errorf("auditchain: delete events: %w", err)
 	}
 	if n == 0 {
-		return 0, nil
+		return none, nil
 	}
 	if _, err := q.ExecContext(ctx, "INSERT INTO "+s.tables.Prune+` (id, through_seq, through_hash, through_at, pruned)
 		VALUES (1, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET through_seq = excluded.through_seq,
 		through_hash = excluded.through_hash, through_at = excluded.through_at, pruned = excluded.pruned`,
 		b.seq, b.hash, b.at, already+n); err != nil {
-		return 0, fmt.Errorf("auditchain: record prune anchor: %w", err)
+		return none, fmt.Errorf("auditchain: record prune anchor: %w", err)
 	}
 	actor, ok := audit.ActorFrom(ctx)
 	if !ok {
@@ -206,7 +253,7 @@ func (s *Store) pruneOnce(ctx context.Context, q audit.Querier, cutoff int64, to
 		Details: map[string]any{"through_seq": b.seq, "through_hash": hex.EncodeToString(b.hash), "deleted": n, "reason": "retention"},
 	}
 	if _, err := s.append(ctx, q, ev); err != nil {
-		return 0, err
+		return none, err
 	}
-	return n, nil
+	return PruneResult{Events: n, Bytes: size}, nil
 }

@@ -38,6 +38,7 @@ n, size, err := store.PrunePreview(ctx, cutoff) // what Prune would delete; size
 total, totalSize, err := store.Size(ctx)  // the whole log, measured the same way
 deleted, err := store.Prune(ctx, cutoff)  // keeps an anchor; chain still verifies
 deleted, err = store.PruneChecked(ctx, cutoff, check) // check runs first in each batch and can stop it
+removed, err := store.PruneMeasured(ctx, cutoff, nil) // removed.Events, removed.Bytes
 recs, err := store.Query(ctx, auditchain.Filter{Action: "project.rename"})
 page, err := store.List(ctx, auditchain.ListOptions{ActorID: "u1", Limit: 50}) // page.NextCursor for the next page
 ```
