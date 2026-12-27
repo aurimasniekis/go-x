@@ -167,6 +167,59 @@ deleted: 3 ok: true pruned through: 3 events left: 3
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.Prune)
 
+## Store.PruneChecked
+
+PruneChecked runs a check first in each batch's transaction. Here a row in the application's own table puts the log on hold: nothing is deleted while it is there.
+
+```go
+s, db, cleanup := exampleStore()
+defer cleanup()
+ctx := context.Background()
+start := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+for i := range 5 {
+    e := audit.Event{Action: "job.run", Time: start.AddDate(0, 0, i)}
+    if err := s.Write(ctx, e); err != nil {
+        fmt.Println(err)
+        return
+    }
+}
+if _, err := db.Write().ExecContext(ctx, "CREATE TABLE retention_hold (reason TEXT); INSERT INTO retention_hold VALUES ('review')"); err != nil {
+    fmt.Println(err)
+    return
+}
+
+errHold := errors.New("retention hold is set")
+check := func(ctx context.Context, tx *sqlitedb.Tx) error {
+    var holds int
+    if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM retention_hold").Scan(&holds); err != nil {
+        return err
+    }
+    if holds > 0 {
+        return errHold
+    }
+    return nil
+}
+cutoff := start.AddDate(0, 0, 3)
+deleted, err := s.PruneChecked(ctx, cutoff, check)
+fmt.Println("deleted:", deleted, "held:", errors.Is(err, errHold))
+
+if _, err := db.Write().ExecContext(ctx, "DELETE FROM retention_hold"); err != nil {
+    fmt.Println(err)
+    return
+}
+deleted, err = s.PruneChecked(ctx, cutoff, check)
+fmt.Println("deleted:", deleted, "error:", err)
+```
+
+Output:
+
+```text
+deleted: 0 held: true
+deleted: 3 error: <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.PruneChecked)
+
 ## Store.PrunePreview
 
 PrunePreview reports what Prune would delete and changes nothing, for a confirmation before pruning. The byte count is an estimate.

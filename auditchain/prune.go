@@ -39,12 +39,39 @@ const ActionPruned = "audit.pruned"
 // The cut is decided once, against the chain as it was when Prune started:
 // the events that Prune itself appends are never deleted by the same call.
 // Because of those events the table shrinks by less than the returned count.
-// [Store.PrunePreview] reports the count beforehand.
+// [Store.PrunePreview] reports the count beforehand. [Store.PruneChecked] is
+// Prune with a function that can stop it before each batch.
 func (s *Store) Prune(ctx context.Context, before time.Time) (int64, error) {
+	return s.PruneChecked(ctx, before, nil)
+}
+
+// PruneChecked is [Store.Prune] with a check that runs first in each batch's
+// transaction, before anything is read or changed there. An error from check
+// rolls back that batch and stops the cleanup: PruneChecked returns the number
+// of events deleted by the batches already committed, which stay deleted,
+// together with that error, so [errors.Is] and [errors.As] see it. A nil check
+// behaves like Prune.
+//
+// check runs in the write transaction of the Store's database and must use tx
+// to reach it: another handle, such as a nested [sqlitedb.DB.Tx], waits for
+// the lock that tx holds. It must be quick, because the writer waits for it,
+// and it must not append to this chain or change its tables.
+//
+// check can run more than once for one batch, when the database is busy and
+// the transaction is retried; an error of its own that satisfies
+// [sqlitedb.IsBusy] is retried in the same way. It also runs in the last
+// transaction, which finds nothing left to delete, so an error there can come
+// after everything was deleted.
+func (s *Store) PruneChecked(ctx context.Context, before time.Time, check func(ctx context.Context, tx *sqlitedb.Tx) error) (int64, error) {
 	var total, top int64
 	for {
 		var n int64
 		err := s.db.Tx(ctx, "auditchain.prune", func(tx *sqlitedb.Tx) error {
+			if check != nil {
+				if err := check(ctx, tx); err != nil {
+					return err
+				}
+			}
 			var err error
 			n, err = s.pruneOnce(ctx, tx, sqlitedb.Millis(before), &top)
 			return err
