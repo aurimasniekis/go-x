@@ -129,6 +129,11 @@ and the error is `webapi.ErrSessionEnded` with the code `unauthenticated`
 (401). There is nothing to configure. See
 [`webapi.CallerCheck`](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../webapi/docs/account-changes.md).
 
+Some refusals come before the transaction, and so before this check and before
+`WithConfirm`: `ErrNotAdmin` for `Create`, or for `Update` with a password; a
+password the hasher refuses; and `ErrUsersExist` of `CreateFirst`. Nothing is
+stored then either.
+
 A refusal is not passed to `WithRecord` or to the audit hooks of the sessions
 and tokens. A route that wants an audit entry writes it after the call, when
 `errors.Is(err, webapi.ErrSessionEnded)`.

@@ -102,11 +102,21 @@ func (c *change) protect(op writeOp, callerID string, called bool) (protection, 
 }
 
 // unchanged returns ErrNotAdmin when the write changed which accounts and
-// groups hold [Policy].Admin.
+// groups hold [Policy].Admin, or deleted the last account.
 func (p protection) unchanged(c *change) error {
 	// The list of a protected write is never nil.
 	if p.holders == nil {
 		return nil
+	}
+	// With no account left, CreateFirst makes an administrator.
+	if c.deleted != "" {
+		left, err := c.q.has(c.ctx, "SELECT 1 FROM auth_users LIMIT 1")
+		if err != nil {
+			return err
+		}
+		if !left {
+			return fail(apperr.CodeForbidden, ErrNotAdmin, "only an administrator can delete the last account")
+		}
 	}
 	holders, err := c.adminHolders()
 	if err != nil {

@@ -36,7 +36,8 @@ type Policy struct {
 	//
 	// A manager who does not hold Admin cannot change an account or group that
 	// holds it, nor change who holds it ([ErrNotAdmin]). Managers can change
-	// each other, and give out every other role.
+	// each other, and give out every other role. Default cannot be one of
+	// them, and such a caller cannot delete the last account.
 	Managers []rbac.Role
 }
 
@@ -152,7 +153,10 @@ const (
 //     (see [webapi.CallerCheck]) must still work, or the result is
 //     [webapi.ErrSessionEnded] with the code apperr.CodeUnauthenticated. A
 //     check that cannot be made is an ordinary error. Then the functions of
-//     [WithConfirm] run.
+//     [WithConfirm] run. Some refusals come before the transaction, and so
+//     before both: [ErrNotAdmin] for [Service.Create], or for
+//     [Service.Update] with a password; a password the hasher refuses; and
+//     [ErrUsersExist] of [Service.CreateFirst]. Nothing is stored then either.
 //  2. A caller in the context (see [WithCaller]) must be an enabled account
 //     that holds [Policy].Admin or one of [Policy].Managers effectively, read
 //     from the database, or the result is [ErrNotAdmin]. An [Service.Update]
@@ -167,7 +171,7 @@ const (
 //     [Service.Update], [Service.Delete], [Service.ResetTwoFactor],
 //     [Service.UpdateGroup], [Service.ChangeMembers] or
 //     [Service.DeleteGroup]. A profile-only update of one's own account is
-//     not refused.
+//     not refused. Nor can such a caller delete the last account.
 //  5. A caller cannot change their own effective roles ([ErrOwnRole]).
 //     Deleting or disabling oneself is not a role change.
 //  6. A change that would leave no usable administrator, where there was one,
@@ -205,7 +209,7 @@ type Service struct {
 // NewService returns a Service on s. It returns an error wrapping
 // [ErrInvalidOption] when s is unusable, when p has no Admin role or does not
 // list it, Default and every one of Managers in Roles, when p.Default is
-// p.Admin, when p.Default or p.Domain differ from the Store's, or when
+// p.Admin or one of p.Managers, when p.Default or p.Domain differ from the Store's, or when
 // [WithSessions] or [WithRBAC] is missing.
 func NewService(s *Store, p Policy, opts ...ServiceOption) (*Service, error) {
 	invalid := func(why string) (*Service, error) {
@@ -235,6 +239,8 @@ func NewService(s *Store, p Policy, opts ...ServiceOption) (*Service, error) {
 		return invalid("Policy.Roles must contain every role of Policy.Managers")
 	case p.Default == p.Admin:
 		return invalid("Policy.Default cannot be Policy.Admin")
+	case slices.Contains(p.Managers, p.Default):
+		return invalid("Policy.Default cannot be in Policy.Managers")
 	case p.Default != s.cfg.role:
 		return invalid("Policy.Default differs from the Store's WithDefaultRole")
 	case p.Domain != s.cfg.domain:

@@ -32,7 +32,10 @@ revocations included. `CreateFirst` applies only the first rule.
 
 1. **Credential.** The session or API token of the request must still work
    (`webapi.ErrSessionEnded`, 401), then the
-   [`WithConfirm`](wiring.md) functions run.
+   [`WithConfirm`](wiring.md) functions run. Some refusals come before the
+   transaction, and so before both: `ErrNotAdmin` for `Create`, or for
+   `Update` with a password; a password the hasher refuses; and `ErrUsersExist`
+   of `CreateFirst`. Nothing is stored then either.
 2. **Caller.** A caller must be an enabled administrator or manager
    (`ErrNotAdmin`). A profile-only `Update` is left to the route guard.
 3. **Target and version.** `ErrNotFound`, then `ErrVersion`.
@@ -78,7 +81,8 @@ gets `ErrNotAdmin` when they:
 - name a group that holds `Admin` in `UpdateGroup`, `ChangeMembers` or
   `DeleteGroup`;
 - would change which accounts and groups hold `Admin`, for example by giving
-  the role to a new account, a group or themselves.
+  the role to a new account, a group or themselves;
+- would delete the last account.
 
 This also covers an `Update` of only the profile of another account that is an
 administrator, because an e-mail address can lead to a password reset.
@@ -91,8 +95,15 @@ A manager still can:
 - change and delete groups that do not hold `Admin`, also when an
   administrator is a member, which changes that administrator's other roles.
 
-Do not make `Policy.Default` a manager role: every SSO sign-up would be a
-manager. A permission that is not about roles goes into
+`NewService` refuses a `Policy.Default` that is one of `Policy.Managers`, which
+would make every SSO sign-up a manager.
+
+Before you give `Admin` to an account that managers could change, set a new
+password with `Change.EndAccess`: otherwise a password or session prepared
+earlier belongs to an administrator. Before you give a group `Admin`, check its
+members.
+
+A permission that is not about roles goes into
 [`WithConfirm`](wiring.md): list every role that could qualify as a manager
 and decide there.
 

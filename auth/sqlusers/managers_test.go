@@ -192,6 +192,23 @@ func TestManagersCannotChangeWhoIsAdministrator(t *testing.T) {
 }
 
 // A manager through a group administers everything else.
+func TestManagersCannotDeleteTheLastAccount(t *testing.T) {
+	t.Parallel()
+	e := newEnvOn(t, newDB(t), managerPolicy(), storeOptions()...)
+	manager := e.user("mia", "editor")
+	other := e.user("noa", "member")
+	ctx := as(t.Context(), manager.ID)
+	must(t, e.deleteUser(ctx, other.ID))
+
+	before := e.dump()
+	wantErr(t, e.deleteUser(ctx, manager.ID), sqlusers.ErrNotAdmin, apperr.CodeForbidden)
+	if after := e.dump(); after != before {
+		t.Errorf("database changed:\n%s\nwas:\n%s", after, before)
+	}
+	// A system call may.
+	must(t, e.deleteUser(t.Context(), manager.ID))
+}
+
 func TestManagers(t *testing.T) {
 	t.Parallel()
 	m := newManaged(t)

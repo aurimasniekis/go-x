@@ -51,7 +51,7 @@ var (
 	ErrPasswordRequired = errors.New("sqlusers: a password is required")
 	// ErrNotAdmin means the caller is not an enabled administrator or
 	// manager (see [Policy].Managers), or is a manager and the change concerns
-	// an administrator (apperr.CodeForbidden).
+	// an administrator or would delete the last account (apperr.CodeForbidden).
 	ErrNotAdmin = errors.New("sqlusers: caller is not an administrator")
 	// ErrOwnRole means the change would alter the caller's own effective
 	// roles (apperr.CodeForbidden).
