@@ -378,6 +378,27 @@ func ExampleStore_PrunePreview() {
 	// Output: would delete: 3 has data: true deleted: 3
 }
 
+// PruneMeasured deletes like Prune and reports the events and bytes that this
+// call removed, also when it returns an error after some batches.
+func ExampleStore_PruneMeasured() {
+	s, _, cleanup := exampleStore()
+	defer cleanup()
+	ctx := context.Background()
+	start := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 5 {
+		e := audit.Event{Action: "job.run", Time: start.AddDate(0, 0, i)}
+		if err := s.Write(ctx, e); err != nil {
+			fmt.Println(err)
+			return
+		}
+	}
+
+	removed, err := s.PruneMeasured(ctx, start.AddDate(0, 0, 3), nil)
+	// removed holds what is gone even when err is not nil.
+	fmt.Println("removed:", removed.Events, "has data:", removed.Bytes > 0, "error:", err)
+	// Output: removed: 3 has data: true error: <nil>
+}
+
 // Size measures the whole log like PrunePreview measures the part Prune would
 // delete, to show the two side by side. Here all but the newest event is old
 // enough to go.

@@ -36,8 +36,8 @@ func (s *Store) Size(ctx context.Context) (events, bytes int64, err error) {
 
 // measure counts the events matched by where (a WHERE clause with its leading
 // space, or "" for all) and adds up the lengths of their stored values. It is
-// the one definition of the size that [Store.Size] and [Store.PrunePreview]
-// report. It returns the database's error wrapped.
+// the one definition of the size that [Store.Size], [Store.PrunePreview]
+// and [Store.PruneMeasured] report. It returns the database's error wrapped.
 func (s *Store) measure(ctx context.Context, q audit.Querier, where string, args ...any) (events, bytes int64, err error) {
 	// The stored columns hold no NULLs, so their lengths can be added up.
 	size := "octet_length(" + strings.ReplaceAll(columns, ", ", ") + octet_length(") + ")"
