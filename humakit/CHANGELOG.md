@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/aurimasniekis/go-x/compare/humakit/v0.4.0...humakit/v0.4.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **humakit:** accept If-Match tags that a compressing proxy changed ([#551](https://github.com/aurimasniekis/go-x/issues/551)) ([1e98987](https://github.com/aurimasniekis/go-x/commit/1e989873b1d8acb251be1145a36a35bfefca1197))
+
 ## [0.4.0](https://github.com/aurimasniekis/go-x/compare/humakit/v0.3.0...humakit/v0.4.0) (2026-12-26)
 
 
