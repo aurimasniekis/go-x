@@ -79,7 +79,9 @@ A user store that also implements `IdentityLinker` (`LinkIdentity`,
 redirect URI as sign-in (the provider's own callback), so identity providers need no new registration. The
 identities stay in the service's own tables. The start is a POST with the CSRF
 token that returns `{"url"}` for the SPA to navigate to, and it asks the
-provider to authenticate the user again. Check the store with
+provider to authenticate the user again. Finishing a link needs the second
+factor when the account has it on (see
+[changes during a sign-in](account-changes.md)). Check the store with
 `webapitest.RunIdentities`. The browser lands on `next` (a local path) or the
 success path of `WithSSOLinkPaths` (`WithSSOPaths` without it); a failure goes to the failure path with
 `sso_error=failed` or `sso_error=linked_elsewhere`. `next` comes from the query or the optional JSON body `{"next": ...}` (the query wins). A start that fails (rate limited, provider unavailable) is a JSON answer, `429`/`503` problem+json, because the SPA calls it with `fetch`. Unlinking is refused when it
