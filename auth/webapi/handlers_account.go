@@ -89,6 +89,11 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 	case err != nil:
 		return a.internal("hash password", err)
 	}
+	// The hash is left to the compare-and-swap below, which checks it
+	// atomically and answers a change of it with a conflict.
+	if err := a.confirmChange(r, relied{user: u, anyPassword: true}, "password.change", audit.Target{}); err != nil {
+		return err
+	}
 	won, err := a.cfg.Users.ReplacePasswordHash(r.Context(), u.ID, u.PasswordHash, hash)
 	if err != nil {
 		return a.internal("replace password hash", err)
@@ -153,6 +158,9 @@ func (a *API) enrollTOTP(w http.ResponseWriter, r *http.Request, id *identity) e
 	if err != nil {
 		return a.internal("seal totp secret", err)
 	}
+	if err := a.confirmChange(r, relied{user: u}, "mfa.enroll_begin", audit.Target{}); err != nil {
+		return err
+	}
 	if err := a.cfg.Users.BeginTOTP(r.Context(), u.ID, sealed); err != nil {
 		if errors.Is(err, ErrTOTPEnabled) {
 			return apperr.New(apperr.CodeConflict, "two-factor authentication is already enabled")
@@ -214,6 +222,9 @@ func (a *API) confirmTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 	if err != nil {
 		return a.internal("recovery codes", err)
 	}
+	if err := a.confirmChange(r, relied{user: u}, "mfa.enroll_confirm", audit.Target{}); err != nil {
+		return err
+	}
 	won, err := a.cfg.Users.EnableTOTP(r.Context(), u.ID, u.TOTPSecret, step, digests)
 	if err != nil {
 		return a.internal("enable totp", err)
@@ -244,6 +255,9 @@ func (a *API) disableTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 	if err := a.stepUp(id, true); err != nil {
 		return err
 	}
+	if err := a.confirmChange(r, relied{user: u}, "mfa.disable", audit.Target{}); err != nil {
+		return err
+	}
 	if err := a.cfg.Users.DisableTOTP(r.Context(), u.ID); err != nil {
 		return a.internal("disable totp", err)
 	}
@@ -265,6 +279,9 @@ func (a *API) regenRecovery(w http.ResponseWriter, r *http.Request, id *identity
 	codes, digests, err := a.newRecoveryCodes(u.ID)
 	if err != nil {
 		return a.internal("recovery codes", err)
+	}
+	if err := a.confirmChange(r, relied{user: u}, "mfa.recovery_codes_regenerate", audit.Target{}); err != nil {
+		return err
 	}
 	if err := a.cfg.Users.ReplaceRecoveryCodes(r.Context(), u.ID, digests); err != nil {
 		return a.internal("replace recovery codes", err)
@@ -354,7 +371,7 @@ func (a *API) issueToken(w http.ResponseWriter, r *http.Request, id *identity) e
 	case err != nil:
 		return a.internal("issue token", err)
 	}
-	if err := a.confirmIssued(r, u); err != nil {
+	if err := a.confirmSession(r, relied{user: u}); err != nil {
 		// Nobody has seen the token, so a failure here is only logged.
 		if rerr := a.cfg.Tokens.Revoke(context.WithoutCancel(r.Context()), rec.ID); rerr != nil {
 			a.set.log.WarnContext(r.Context(), "webapi: revoke refused token", "err", rerr)
@@ -370,9 +387,26 @@ func (a *API) issueToken(w http.ResponseWriter, r *http.Request, id *identity) e
 	return nil
 }
 
-// confirmIssued checks, after a token was stored, that the session that
-// asked for it is still live and the account u still as it was read.
-func (a *API) confirmIssued(r *http.Request, u User) error {
+// confirmChange checks, directly before a change is stored, that the session
+// that asks for it is still live and the account still as in was. A refusal is
+// audited as action on t and answers 401. When neither can be told, the change
+// is refused with an internal error.
+func (a *API) confirmChange(r *http.Request, was relied, action string, t audit.Target) error {
+	err := a.confirmSession(r, was)
+	if errors.Is(err, errAccountChanged) {
+		a.audit(r, &was.user, action, audit.OutcomeFailure, reasonAccountChanged, t, nil)
+		return apperr.New(apperr.CodeUnauthenticated, "sign in required")
+	}
+	if err != nil {
+		return a.internal("confirm account", err)
+	}
+	return nil
+}
+
+// confirmSession checks that the request's session is still live and the
+// account still as in was. It returns what [API.confirm] does, with
+// [errAccountChanged] for a session that has ended too.
+func (a *API) confirmSession(r *http.Request, was relied) error {
 	raw, _ := a.cookie.Value(r)
 	_, err := a.cfg.Sessions.Validate(r.Context(), raw)
 	if errors.Is(err, session.ErrUnauthorized) {
@@ -381,7 +415,7 @@ func (a *API) confirmIssued(r *http.Request, u User) error {
 	if err != nil {
 		return fmt.Errorf("validate session: %w", err)
 	}
-	_, err = a.confirm(r.Context(), relied{user: u})
+	_, err = a.confirm(r.Context(), was)
 	return err
 }
 
@@ -407,6 +441,9 @@ func (a *API) revokeToken(w http.ResponseWriter, r *http.Request, id *identity) 
 	}
 	if err != nil {
 		return a.internal("get token", err)
+	}
+	if err := a.confirmChange(r, relied{user: id.user}, "token.revoke", audit.Target{Kind: "api_token", ID: tid}); err != nil {
+		return err
 	}
 	if err := a.cfg.Tokens.Revoke(r.Context(), tid); err != nil {
 		return a.internal("revoke token", err)

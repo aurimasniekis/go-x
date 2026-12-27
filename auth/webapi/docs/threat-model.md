@@ -14,7 +14,7 @@ summary: What each protection of the JSON sign-in API stops, and what stays the 
 | TOTP and recovery code guessing | Separate throttle keys (`mfa:<user>`, network). |
 | TOTP replay | The last redeemed step is advanced by compare-and-swap; a code of an earlier or equal step fails, even from two racing requests. |
 | Recovery code reuse | Marked used by compare-and-swap; codes are stored as keyed digests; compared in constant time. |
-| Sign-in racing a password reset, disable or delete | The account is read again after a session or token is stored, and before and after an identity link; on a change what was stored or linked is taken back and the request refused. The service commits the change before it ends sessions. See [changes during a sign-in](account-changes.md) for the paths, what the service must do and the limits. |
+| Sign-in racing a password reset, disable or delete | The account is read again after a session or token is stored, before and after an identity link, and before a change of the account is stored; on a change what was stored or linked is taken back and the request refused. The service commits the change before it ends sessions. See [changes during a sign-in](account-changes.md) for the paths, what the service must do and the limits. |
 | Session fixation | A successful sign-in revokes any session the browser presents and always creates a new one; the second factor, reauthentication, password change and TOTP confirmation rotate the session. |
 | Stolen session, sensitive actions | Step-up: password change, 2FA enrollment, token issue, linking and unlinking an SSO identity need a recent sign-in; token issue, disabling 2FA and regenerating recovery codes also need a recent second factor when it is on. Changing the password ends all other sessions. |
 | Open redirect | `next` and the OIDC return path pass `session.SafeRedirect` (local paths only, not under the API prefix); failure and success paths are validated at start-up. |
@@ -29,7 +29,7 @@ summary: What each protection of the JSON sign-in API stops, and what stays the 
 | Cookie used behind a rejected token | `Authenticate` never falls back to the cookie when the request uses the Bearer scheme, in any of its `Authorization` headers. |
 | Token abuse | Scope capped by the owner at issue and at use; revoked and expired tokens fail with one error; raw values appear only in the issue response. |
 
-Not done, on purpose: a password change ends other sessions but not API tokens (revoke tokens separately), enabling 2FA ends no session, and a limited (2FA-pending) session lives as long as a normal one (throttling, not lifetime, limits guessing).
+Not done, on purpose: a password change ends other sessions but not API tokens (revoke tokens separately), enabling 2FA ends no session, turning off one's own second factor keeps the other sessions too (it needs a recent second factor and locks the user out of nothing; `POST /logout/others` ends them), and a limited (2FA-pending) session lives as long as a normal one (throttling, not lifetime, limits guessing).
 
 Out of scope: TLS and security headers (use httpmw), proxy trust (supply
 `WithClientIP`), password breach lists, device or location risk scoring, and
