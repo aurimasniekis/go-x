@@ -50,7 +50,8 @@
 // commits the change before it ends the sessions (see [UserStore] and the guide
 // on changes during a sign-in). A [UserStore] that calls the [ChangeCheck] in
 // the context of its writes confirms the session and the account inside the
-// transaction that stores a change. Writes of the service's own can confirm
+// transaction that stores a change, and so does the store of the API tokens
+// for the ones a user issues and revokes. Writes of the service's own can confirm
 // the session or token of a request the same way, with the [CallerCheck] in its
 // context.
 // Sessions are rotated when privilege changes and any session the browser

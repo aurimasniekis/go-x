@@ -90,9 +90,10 @@ to `ReplacePasswordHash`: a hash that changed meanwhile answers 409
 
 ## A check inside the write
 
-The check above and the write are two steps. A [`UserStore`](../user.go) that
-calls the check the API gives it makes them one. The API puts a
-[`ChangeCheck`](../change.go) in the context of each of these writes:
+The check above and the write are two steps. A store that calls the check the
+API gives it makes them one. The API puts a
+[`ChangeCheck`](../change.go) in the context of each of these writes, of the
+[`UserStore`](../user.go), its identity linker or the token manager:
 
 | Request | Write |
 | ------- | ----- |
@@ -103,6 +104,8 @@ calls the check the API gives it makes them one. The API puts a
 | `POST /2fa/recovery-codes` | `ReplaceRecoveryCodes` |
 | `DELETE /identities/{id}` | `UnlinkIdentity` |
 | Linking an SSO identity | `LinkIdentity` |
+| `POST /tokens` | `token.Manager.Issue`: `Insert` of its store |
+| `DELETE /tokens/{id}` | `token.Manager.Revoke`: `Revoke` of its store |
 
 The store gets it with `ChangeCheckFrom(ctx)` and calls it in the transaction
 of the write, before it compares or writes anything, with the transaction and
@@ -126,11 +129,15 @@ audited with the reason `account_changed`; a refused link redirects with
 
 Writes no signed-in user asks for carry no check: the rehash at sign-in, the
 sign-in steps (`AdvanceTOTPStep`, `UseRecoveryCode`, `CreateFederated`), the
-removal of a link the API takes back, and your own calls.
+removal of a link the API takes back, the revocation of a token the API refuses
+after storing it, and the calls of administrators and the service itself. A
+store must let all of these pass.
 
 Support is optional, and the API cannot tell whether a store has it: the check
-before the write stays for every store. Prove it with
-`webapitest.RunChangeCheck`, on the store and on every wrapper around it. A
+before the write stays for every store, and so does the check of a token after
+it is stored. Prove a user store with
+`webapitest.RunChangeCheck`, on the store and on every wrapper around it; it
+does not cover a token store, so test that one yourself. A
 wrapper that replaces the context, or writes with SQL of its own, loses the
 check.
 
@@ -139,6 +146,36 @@ check and the write share one transaction: a store that only holds a lock while
 the check runs passes too. Add a test with a real `session.Manager` on your
 database and the store's own transaction: end the session, and require that the
 write is refused and nothing is stored.
+
+### API tokens
+
+The token manager takes a [`token.Store`](../../token/store.go), so wrap the one
+you use. In `Insert` and `Revoke`, when the context has a check:
+
+1. begin a transaction;
+2. read the account of the token's owner in it, locked (`Revoke` reads the
+   token first, with `GetTx`, to learn the owner);
+3. call the check with the transaction and that account;
+4. write with `InsertTx` or `RevokeTx`, and commit.
+
+Without a check, call `Insert` or `Revoke` of the wrapped store as before: the
+API's own revocation of a refused token, administrators and the service must
+still pass. The token store must be in the same database as the sessions, and
+implement `token.TxStore`. Embed the concrete store type, so that the wrapper
+keeps its optional interfaces (`token.Updater`, `token.RevokeReporter` and the
+others). The package's `ChangeCheckFrom` example for a token store shows such a
+wrapper.
+
+`token.Manager` passes the context of `Issue` and `Revoke` on to more than the
+store:
+
+- The function of `token.WithOwnerCheck` runs in `Issue`, before `Insert`.
+- The hook of `token.WithAudit` runs after `Insert` and `Revoke`.
+
+Reading there is harmless. A function that writes through a store which calls
+the check, this token store or the `UserStore`, would run the check for its own
+write, and be refused for another account. Give such a write a context without
+it: `webapi.ContextWithChangeCheck(ctx, nil)`.
 
 ### The store and its database
 
@@ -297,8 +334,8 @@ No exported API changes, but the API now relies on the rules above:
   when the session ends, or the account changes, between them.
   `ReplacePasswordHash` and `EnableTOTP` still refuse when the value they
   compare (the hash, the secret) has changed.
-- Token issue, and the revocation of tokens and sessions, do not go through the
-  `UserStore`: a token is checked again after it is stored, and a revocation
-  only removes access.
+- API tokens are written through the store of the token manager, which is where
+  their check inside the write belongs. The revocation of sessions carries no
+  check: it only removes access.
 - Ending sessions and tokens is still the service's job: the API takes back
   only what was stored or linked while the change happened.

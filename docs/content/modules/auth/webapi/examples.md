@@ -260,6 +260,48 @@ true <nil> new-hash
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-ChangeCheckFrom)
 
+### ChangeCheckFrom (tokenStore)
+
+The store of the token manager calls the check in Insert and Revoke.
+
+```go
+store := tokenStore{
+    MemoryStore: token.NewMemoryStore[webapi.TokenScope](),
+    // The memory store has no transactions and ignores tx.
+    inTx: func(_ context.Context, fn func(session.Querier) error) error { return fn(noTx{}) },
+    account: func(context.Context, session.Querier, string) (webapi.User, error) {
+        return webapi.User{ID: "u1"}, nil
+    },
+}
+tokens, _ := token.NewManager[webapi.TokenScope](token.MustFormat("acme", "at"), store)
+in := token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: "u1"}
+
+// The API puts the check in the context; a test of a store does it too.
+ctx := context.Background()
+ended := webapi.ContextWithChangeCheck(ctx, func(context.Context, session.Querier, webapi.User) error {
+    return webapi.ErrAccountChanged // the session has ended
+})
+_, _, err := tokens.Issue(ended, in)
+fmt.Println(errors.Is(err, webapi.ErrAccountChanged))
+
+// The service's own calls have no check.
+_, rec, err := tokens.Issue(ctx, in)
+fmt.Println(err)
+fmt.Println(errors.Is(tokens.Revoke(ended, rec.ID), webapi.ErrAccountChanged))
+fmt.Println(tokens.Revoke(ctx, rec.ID))
+```
+
+Output:
+
+```text
+true
+<nil>
+true
+<nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-ChangeCheckFrom-tokenStore)
+
 ### Status
 
 Status maps the codes this package adds to apperr's. Use it when you bring your own apperr.ProblemWriter.
