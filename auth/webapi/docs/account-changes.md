@@ -25,7 +25,7 @@ when the service commits the account change before it ends the sessions: see
 | `POST /password` | user; the hash is the one this request wrote; two-factor unchanged | 401 `unauthenticated` |
 | `POST /2fa/confirm` | user; password hash; two-factor still on with the confirmed secret | 401 `unauthenticated`, no recovery codes shown |
 | `POST /tokens` | the session that asked is still live; user; password hash; two-factor unchanged | 401 `unauthenticated` |
-| Linking an SSO identity | before the link and again after it: the session that asked is still live; user; password hash; two-factor unchanged | redirect with `sso_error=failed`; the link this request made is removed |
+| Linking an SSO identity | before the link and again after it: the session that asked is still live; user; password hash; two-factor unchanged; before the link, with two-factor on, the session has passed a second factor | redirect with `sso_error=failed`; the link this request made is removed |
 
 An SSO sign-in does not compare the password hash: it did not use the password.
 
@@ -39,6 +39,12 @@ verified against the new hash, so two sign-ins at once both work.
 A password sign-in does not compare the two-factor secret: with two-factor on,
 its session opens nothing before the current second factor. So
 `UserByUsername` need not return `TOTPSecret`.
+
+Starting and finishing a link are separate requests. Finishing a link needs the
+second factor when the account has it on: a session that has never passed one
+is refused before anything is written, also when two-factor was turned on after
+the start. It need not be recent, since the start asked for that and signing in
+at the provider takes time.
 
 A link outlives the sessions that a password reset ends, so it is checked
 twice. When the second check fails, the API unlinks the identity, unless the

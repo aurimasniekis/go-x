@@ -202,7 +202,9 @@ func (a *API) unlinkRefused(r *http.Request, l IdentityLinker, userID, issuer, s
 
 // ssoLinked completes a link flow: the flow must belong to the signed-in
 // user and this very session. The identity is linked by (issuer, subject)
-// only, never by e-mail address. The session and the account are checked
+// only, never by e-mail address. Finishing needs the second factor when the
+// account has it on: the session must have passed one, however long ago (the
+// start asked for a recent one). The session and the account are checked
 // before the link and again after it: a link outlives the sessions that a
 // password reset ends, so one this request made is taken back when the second
 // check fails.
@@ -219,6 +221,11 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 		a.audit(r, &id.user, "identity.link", audit.OutcomeFailure, reasonAccountChanged, t, detail)
 		a.ssoFailed(w, r, flowLink, "failed")
 		return nil
+	}
+	// The start needed a second factor if two-factor was on then. A session
+	// that has never passed one cannot finish once it is on.
+	if id.user.TOTPEnabled && id.sess.MFAAt.IsZero() {
+		return refused(map[string]any{"provider": res.ProviderID})
 	}
 	if err := a.confirmSession(r, relied{user: id.user}); errors.Is(err, ErrAccountChanged) {
 		return refused(map[string]any{"provider": res.ProviderID})
