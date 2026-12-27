@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.10.0...auth/token/v0.11.0) (2026-12-27)
+
+
+### Features
+
+* **auth/token:** validate a token by ID in the caller's transaction ([#573](https://github.com/aurimasniekis/go-x/issues/573)) ([2285c78](https://github.com/aurimasniekis/go-x/commit/2285c785bf6af06d3a700917e02aaab569c0d4e6))
+
 ## [0.10.0](https://github.com/aurimasniekis/go-x/compare/auth/token/v0.9.0...auth/token/v0.10.0) (2026-12-26)
 
 
