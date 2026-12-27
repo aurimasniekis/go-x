@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.5.2...auth/webapi/v0.6.0) (2026-12-27)
+
+
+### Features
+
+* **auth/webapi:** check a request's session or token inside a transaction ([#576](https://github.com/aurimasniekis/go-x/issues/576)) ([e8b1e67](https://github.com/aurimasniekis/go-x/commit/e8b1e672830b2b9ae7d09e06ef2c734065bf8df1))
+
 ## [0.5.2](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.5.1...auth/webapi/v0.5.2) (2026-12-27)
 
 
