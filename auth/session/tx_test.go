@@ -303,6 +303,7 @@ func TestTxUnsupported(t *testing.T) {
 	ctx := t.Context()
 	var tx *fakeTx
 	calls := map[string]error{
+		"ValidateTx":   func() error { _, err := m.ValidateTx(ctx, nil, "t"); return err }(),
 		"CreateTx":     func() error { _, _, err := m.CreateTx(ctx, nil, session.CreateInput{UserID: "a"}); return err }(),
 		"RotateTx":     func() error { _, _, err := m.RotateTx(ctx, tx, "t", session.RotateInput{}); return err }(),
 		"RevokeTx":     m.RevokeTx(ctx, tx, "t", ""),
