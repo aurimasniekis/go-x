@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/webhook/v0.1.0...webhook/v0.2.0) (2026-12-27)
+
+
+### Features
+
+* **webhook:** look up the network policy at each send ([#571](https://github.com/aurimasniekis/go-x/issues/571)) ([95ec32b](https://github.com/aurimasniekis/go-x/commit/95ec32b3ab05af7a5719089a2f194fdd3b1c0f50))
+
 ## 0.1.0 (2026-12-26)
 
 
