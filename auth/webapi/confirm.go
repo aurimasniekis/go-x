@@ -17,10 +17,6 @@ const reasonAccountChanged = "account_changed"
 // while the change was being made.
 const reasonSessionEnded = "session_ended"
 
-// errAccountChanged says that what a request relied on stopped holding
-// before its session or token was handed out.
-var errAccountChanged = errors.New("webapi: the account changed during the request")
-
 // relied is what a request relied on when it was allowed a session or a
 // token. [API.confirm] checks it again once that exists.
 type relied struct {
@@ -42,40 +38,23 @@ type relied struct {
 // confirm reads the account again. It must run after the session or token
 // was stored: a service commits the change of the account before it ends the
 // sessions, so either this read sees the change or the ending sees the session.
-// It returns the account as it is now, [errAccountChanged] when the request
+// It returns the account as it is now, [ErrAccountChanged] when the request
 // would not be allowed any more, and any other error when that cannot be told.
 func (a *API) confirm(ctx context.Context, was relied) (User, error) {
 	now, err := a.cfg.Users.UserByID(ctx, was.user.ID)
 	if errors.Is(err, ErrNotFound) {
-		return User{}, errAccountChanged
+		return User{}, ErrAccountChanged
 	}
 	if err != nil {
 		return User{}, fmt.Errorf("load user: %w", err)
 	}
-	if !was.anyTOTP {
-		switch {
-		// Reset.
-		case was.user.TOTPEnabled && !now.TOTPEnabled:
-			return User{}, errAccountChanged
-		// Enrolled again with another secret. A new session is not compared:
-		// it is limited until the current second factor, and the lookup of a
-		// sign-in need not return the secret.
-		case was.user.TOTPEnabled && !was.newSession && !bytes.Equal(now.TOTPSecret, was.user.TOTPSecret):
-			return User{}, errAccountChanged
-		// Turned on: the new session would skip it.
-		case was.newSession && !was.user.TOTPEnabled && now.TOTPEnabled:
-			return User{}, errAccountChanged
-		}
-	}
-	if !was.anyPassword && now.PasswordHash != was.user.PasswordHash {
-		if err := a.samePassword(ctx, now.PasswordHash, was.password); err != nil {
-			return User{}, err
-		}
+	if err := a.unchanged(ctx, was, now); err != nil {
+		return User{}, err
 	}
 	if was.issuer != "" {
 		linked, err := a.cfg.Users.UserByIdentity(ctx, was.issuer, was.subject)
 		if errors.Is(err, ErrNotFound) || (err == nil && linked.ID != now.ID) {
-			return User{}, errAccountChanged
+			return User{}, ErrAccountChanged
 		}
 		if err != nil {
 			return User{}, fmt.Errorf("load identity: %w", err)
@@ -84,21 +63,46 @@ func (a *API) confirm(ctx context.Context, was relied) (User, error) {
 	return now, nil
 }
 
+// unchanged returns nil when the password and the second factor of now still
+// allow what was relied on, [ErrAccountChanged] when not, and any other error
+// when that cannot be told.
+func (a *API) unchanged(ctx context.Context, was relied, now User) error {
+	if !was.anyTOTP {
+		switch {
+		// Reset.
+		case was.user.TOTPEnabled && !now.TOTPEnabled:
+			return ErrAccountChanged
+		// Enrolled again with another secret. A new session is not compared:
+		// it is limited until the current second factor, and the lookup of a
+		// sign-in need not return the secret.
+		case was.user.TOTPEnabled && !was.newSession && !bytes.Equal(now.TOTPSecret, was.user.TOTPSecret):
+			return ErrAccountChanged
+		// Turned on: the new session would skip it.
+		case was.newSession && !was.user.TOTPEnabled && now.TOTPEnabled:
+			return ErrAccountChanged
+		}
+	}
+	if !was.anyPassword && now.PasswordHash != was.user.PasswordHash {
+		return a.samePassword(ctx, now.PasswordHash, was.password)
+	}
+	return nil
+}
+
 // samePassword returns nil when pw, verified against an earlier hash of the
 // account, is also the password of hash.
 func (a *API) samePassword(ctx context.Context, hash, pw string) error {
 	if hash == "" || pw == "" {
-		return errAccountChanged
+		return ErrAccountChanged
 	}
 	ok, _, err := a.hasher.Verify(ctx, hash, pw)
 	switch {
 	// A hash written to lock the account is a change, not a failure.
 	case errors.Is(err, password.ErrMalformedHash), errors.Is(err, password.ErrUnsupportedHash):
-		return errAccountChanged
+		return ErrAccountChanged
 	case err != nil:
 		return fmt.Errorf("verify password: %w", err)
 	case !ok:
-		return errAccountChanged
+		return ErrAccountChanged
 	}
 	return nil
 }

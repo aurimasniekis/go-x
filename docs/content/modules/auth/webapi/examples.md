@@ -175,6 +175,52 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-API.OpenAPI)
 
+### ChangeCheckFrom
+
+A user store calls the check of a write inside its transaction, before it compares or writes anything.
+
+```go
+var mu sync.Mutex
+account := webapi.User{ID: "u1", PasswordHash: "old-hash"}
+replace := func(ctx context.Context, oldHash, newHash string) (bool, error) {
+    // An SQL store begins its transaction here, reads the account with
+    // the write lock held and passes the transaction to the check.
+    mu.Lock()
+    defer mu.Unlock()
+    if check, ok := webapi.ChangeCheckFrom(ctx); ok {
+        if err := check(ctx, nil, account); err != nil {
+            return false, fmt.Errorf("replace password hash: %w", err)
+        }
+    }
+    if account.PasswordHash != oldHash {
+        return false, nil
+    }
+    account.PasswordHash = newHash
+    return true, nil
+}
+
+// The API puts the check in the context; a test of a store does it too.
+ctx := context.Background()
+ended := webapi.ContextWithChangeCheck(ctx, func(context.Context, session.Querier, webapi.User) error {
+    return webapi.ErrAccountChanged // the session has ended
+})
+_, err := replace(ended, "old-hash", "new-hash")
+fmt.Println(errors.Is(err, webapi.ErrAccountChanged), account.PasswordHash)
+
+// A write no session asked for has no check.
+won, err := replace(ctx, "old-hash", "new-hash")
+fmt.Println(won, err, account.PasswordHash)
+```
+
+Output:
+
+```text
+true old-hash
+true <nil> new-hash
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-ChangeCheckFrom)
+
 ### Status
 
 Status maps the codes this package adds to apperr's. Use it when you bring your own apperr.ProblemWriter.
@@ -268,6 +314,27 @@ conformance suite
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi/webapitest#example-Run)
+
+### RunChangeCheck
+
+RunChangeCheck checks that a store calls the webapi.ChangeCheck inside the transaction of each account write. It is for stores, and wrappers around them, that support the check.
+
+```go
+// In a _test.go file of the service:
+//
+//     func TestChangeCheck(t *testing.T) {
+//         webapitest.RunChangeCheck(t, func(t *testing.T) webapitest.Seeder { return newMyStore(t) })
+//     }
+fmt.Println("change check suite")
+```
+
+Output:
+
+```text
+change check suite
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi/webapitest#example-RunChangeCheck)
 
 ### RunIdentities
 

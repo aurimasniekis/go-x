@@ -9,7 +9,7 @@ require (
 	github.com/aurimasniekis/go-x/auth/otp v0.2.0
 	github.com/aurimasniekis/go-x/auth/password v0.1.1
 	github.com/aurimasniekis/go-x/auth/rbac v0.1.0
-	github.com/aurimasniekis/go-x/auth/session v0.6.1
+	github.com/aurimasniekis/go-x/auth/session v0.7.0
 	github.com/aurimasniekis/go-x/auth/token v0.8.0
 	github.com/aurimasniekis/go-x/ratelimit v0.3.0
 )

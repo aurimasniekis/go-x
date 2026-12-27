@@ -150,7 +150,7 @@ func (a *API) me(w http.ResponseWriter, r *http.Request) error {
 // browser still presents is revoked once the sign-in stands, so a planted
 // cookie cannot survive it and a refused sign-in leaves it alone. data is stored with the session. was says what the
 // sign-in relied on: it is checked again once the session exists, and
-// [errAccountChanged] then means that no session and no cookie are left.
+// [ErrAccountChanged] then means that no session and no cookie are left.
 func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, method, provider string, limited bool, data map[string]string) (*identity, error) {
 	u := was.user
 	tok, s, err := a.cfg.Sessions.Create(r.Context(), session.CreateInput{
@@ -164,8 +164,8 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, m
 	now, err := a.confirm(r.Context(), was)
 	if err != nil {
 		a.discardSession(r.Context(), tok)
-		if errors.Is(err, errAccountChanged) {
-			return nil, errAccountChanged
+		if errors.Is(err, ErrAccountChanged) {
+			return nil, ErrAccountChanged
 		}
 		return nil, a.internal("confirm account", err)
 	}
@@ -181,7 +181,7 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, m
 // it is checked again once the new session exists. A refusal is audited as
 // action and answers like a session that has ended. Its error is
 // [session.ErrUnauthorized] when Rotate refused, because the session is no
-// longer there, and [errAccountChanged] when the check of the account did,
+// longer there, and [ErrAccountChanged] when the check of the account did,
 // which revokes the new session.
 func (a *API) rotate(w http.ResponseWriter, r *http.Request, id *identity, in session.RotateInput, was relied, action string) (*identity, error) {
 	old, _ := a.cookie.Value(r)
@@ -197,11 +197,11 @@ func (a *API) rotate(w http.ResponseWriter, r *http.Request, id *identity, in se
 	now, err := a.confirm(r.Context(), was)
 	if err != nil {
 		a.discardSession(r.Context(), tok)
-		if !errors.Is(err, errAccountChanged) {
+		if !errors.Is(err, ErrAccountChanged) {
 			return nil, a.internal("confirm account", err)
 		}
 		a.audit(r, &id.user, action, audit.OutcomeFailure, reasonAccountChanged, audit.Target{}, nil)
-		return nil, apperr.Wrap(apperr.CodeUnauthenticated, errAccountChanged, "sign in required")
+		return nil, apperr.Wrap(apperr.CodeUnauthenticated, ErrAccountChanged, "sign in required")
 	}
 	http.SetCookie(w, a.cookie.New(tok))
 	return a.sessionIdentity(now, s), nil
@@ -285,7 +285,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) error {
 	// With TOTP on, the session starts limited: it proves the password and
 	// opens nothing but the second-factor step.
 	id, err := a.startSession(w, r, relied{user: u, password: in.Password}, "password", "", u.TOTPEnabled, nil)
-	if errors.Is(err, errAccountChanged) {
+	if errors.Is(err, ErrAccountChanged) {
 		return refuse(reasonAccountChanged)
 	}
 	_ = at.Succeed(done, acct) // forgive the account's failures; the network's stay

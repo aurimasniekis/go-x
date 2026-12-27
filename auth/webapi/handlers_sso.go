@@ -343,7 +343,7 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 	limited := a.set.ssoMFA && u.TOTPEnabled
 	was := relied{user: u, anyPassword: true, anyTOTP: !a.set.ssoMFA, issuer: res.Claims.Issuer, subject: res.Claims.Subject}
 	_, err = a.startSession(w, r, was, "oidc", p.ID, limited, map[string]string{sessionIssuerKey: res.Claims.Issuer})
-	if errors.Is(err, errAccountChanged) {
+	if errors.Is(err, ErrAccountChanged) {
 		a.audit(r, nil, "login", audit.OutcomeFailure, reasonAccountChanged, audit.Target{Kind: "user", ID: u.ID}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer})
 		a.ssoFailed(w, r, flowLogin, "failed")
 		return nil
@@ -373,7 +373,7 @@ func (a *API) ssoReauth(w http.ResponseWriter, r *http.Request, res *oidc.Result
 	}
 	was := relied{issuer: res.Claims.Issuer, subject: res.Claims.Subject}
 	_, err = a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}, was, "session.reauth")
-	if errors.Is(err, errAccountChanged) || errors.Is(err, session.ErrUnauthorized) {
+	if errors.Is(err, ErrAccountChanged) || errors.Is(err, session.ErrUnauthorized) {
 		a.ssoFailed(w, r, flowReauth, "failed")
 		return nil
 	}

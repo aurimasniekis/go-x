@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/aurimasniekis/go-x/audit"
@@ -22,6 +23,44 @@ import (
 type staticGrants []rbac.Grant
 
 func (g staticGrants) LoadGrants(context.Context) ([]rbac.Grant, error) { return g, nil }
+
+// A user store calls the check of a write inside its transaction, before it
+// compares or writes anything.
+func ExampleChangeCheckFrom() {
+	var mu sync.Mutex
+	account := webapi.User{ID: "u1", PasswordHash: "old-hash"}
+	replace := func(ctx context.Context, oldHash, newHash string) (bool, error) {
+		// An SQL store begins its transaction here, reads the account with
+		// the write lock held and passes the transaction to the check.
+		mu.Lock()
+		defer mu.Unlock()
+		if check, ok := webapi.ChangeCheckFrom(ctx); ok {
+			if err := check(ctx, nil, account); err != nil {
+				return false, fmt.Errorf("replace password hash: %w", err)
+			}
+		}
+		if account.PasswordHash != oldHash {
+			return false, nil
+		}
+		account.PasswordHash = newHash
+		return true, nil
+	}
+
+	// The API puts the check in the context; a test of a store does it too.
+	ctx := context.Background()
+	ended := webapi.ContextWithChangeCheck(ctx, func(context.Context, session.Querier, webapi.User) error {
+		return webapi.ErrAccountChanged // the session has ended
+	})
+	_, err := replace(ended, "old-hash", "new-hash")
+	fmt.Println(errors.Is(err, webapi.ErrAccountChanged), account.PasswordHash)
+
+	// A write no session asked for has no check.
+	won, err := replace(ctx, "old-hash", "new-hash")
+	fmt.Println(won, err, account.PasswordHash)
+	// Output:
+	// true old-hash
+	// true <nil> new-hash
+}
 
 // exampleAPI wires the collaborators a service already has: a user store,
 // the session manager, RBAC and the API token manager.
