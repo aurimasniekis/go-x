@@ -161,8 +161,8 @@ func TestEndAccessNeedsAdmin(t *testing.T) {
 	}
 }
 
-// Without the option the records say that not all access ended, and a reset
-// with nothing to reset records nothing. A nil option is ignored.
+// Without the option the records say that not all access ended. A nil option is
+// ignored.
 func TestRecordWithoutEndAccess(t *testing.T) {
 	t.Parallel()
 	e, r := newRecordEnv(t)
@@ -171,9 +171,10 @@ func TestRecordWithoutEndAccess(t *testing.T) {
 	r.reset(false)
 
 	must(t, errOnly(e.svc.ResetTwoFactor(ctx, a.ID, nil)))
-	if len(r.got) != 0 {
-		t.Errorf("recorded %+v", r.got)
+	if len(r.got) != 1 || r.got[0].Action != sqlusers.ActionSessionsEnded || r.got[0].AccessEnded {
+		t.Errorf("reset: recorded %+v", r.got)
 	}
+	r.reset(false)
 	must(t, e.update(ctx, a.ID, sqlusers.Change{Password: new("another")}))
 	if len(r.got) != 1 || r.got[0].AccessEnded {
 		t.Errorf("password: recorded %+v", r.got)

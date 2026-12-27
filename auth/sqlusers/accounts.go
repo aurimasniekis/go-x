@@ -335,7 +335,7 @@ func (s *Service) Create(ctx context.Context, in NewAccount) (Account, error) {
 	var id string
 	var out Account
 	err := s.write(ctx, writeOp{
-		name: "create",
+		op: OpCreate,
 		apply: func(c *change) (err error) {
 			if id, err = c.insert(in, hash); err != nil {
 				return err
@@ -356,8 +356,10 @@ func (s *Service) Create(ctx context.Context, in NewAccount) (Account, error) {
 
 // CreateFirst makes the first account, an administrator: [Policy].Admin is
 // added to in.Roles and a password is required. It works only while no
-// account exists ([ErrUsersExist]) and does not look at the caller, so
-// guard the route that leads here, for example with auth/webapi's setup.
+// account exists ([ErrUsersExist]) and asks no role of the caller, so
+// guard the route that leads here, for example with auth/webapi's setup. A
+// session or token check in ctx and [WithConfirm] apply to it as to every
+// write.
 func (s *Service) CreateFirst(ctx context.Context, in NewAccount) (Account, error) {
 	if in.Password == "" {
 		return Account{}, fail(apperr.CodeInvalid, ErrPasswordRequired, "a password is required")
@@ -374,8 +376,15 @@ func (s *Service) CreateFirst(ctx context.Context, in NewAccount) (Account, erro
 	}
 	in.Roles = append(slices.Clone(in.Roles), s.policy.Admin)
 	var out Account
-	err = s.store.write(ctx, "create_first", func(tx *sqlitedb.Tx, q renamed) (entry, error) {
+	err = s.store.write(ctx, string(OpCreateFirst), func(tx *sqlitedb.Tx, q renamed) (entry, error) {
 		c := s.begin(ctx, tx, q)
+		w := Write{Op: OpCreateFirst}
+		if callerID, called := s.caller(ctx); called {
+			w.HasCaller, w.CallerID = true, callerID
+		}
+		if err := c.confirm(w); err != nil {
+			return entry{}, err
+		}
 		exists, err := q.has(ctx, "SELECT 1 FROM auth_users LIMIT 1")
 		if err != nil {
 			return entry{}, err
@@ -501,7 +510,8 @@ func (s *Service) Update(ctx context.Context, id string, in Change, ifVersion in
 	var u userRow
 	var out Account
 	err := s.write(ctx, writeOp{
-		name:    "update",
+		op:      OpUpdate,
+		id:      id,
 		guarded: in.guarded(),
 		target: func(c *change) (err error) {
 			if u, err = userByID(c.ctx, c.q, id); err != nil {
@@ -673,7 +683,8 @@ func (c *change) replaceGroups(userID string, in []string) (bool, error) {
 // [ErrLastAdmin] or [ErrReload]; with ErrReload the account is gone.
 func (s *Service) Delete(ctx context.Context, id string, ifVersion int64) error {
 	err := s.write(ctx, writeOp{
-		name: "delete",
+		op: OpDelete,
+		id: id,
 		target: func(c *change) error {
 			v, err := c.version("SELECT version FROM auth_users WHERE id = ?", id, errNoAccount)
 			if err != nil {
@@ -720,18 +731,19 @@ type resetConfig struct{ endAccess bool }
 // besides the sessions it revokes the API tokens (see [WithTokens]) and runs
 // the [WithRevoke] functions with the reason "two_factor_reset", in the same
 // transaction. It does so also when the account has no second factor to reset.
-// By default only a reset ends access, and only the sessions.
+// By default only the sessions end.
 func WithEndAccess() ResetOption {
 	return func(c *resetConfig) { c.endAccess = true }
 }
 
 // ResetTwoFactor turns two-factor authentication off for an account that lost
-// it: the secret and the recovery codes are deleted and the sessions end. API
-// tokens and OAuth grants stay, unless [WithEndAccess] is given.
+// it: the secret and the recovery codes are deleted. It always ends the
+// account's sessions. API tokens and OAuth grants stay, unless
+// [WithEndAccess] is given.
 //
-// When there is nothing to reset it changes nothing. With [WithEndAccess] it
-// still ends all access then, and [WithRecord] records [ActionAccessEnded];
-// the account and its version stay as they were.
+// When there is nothing to reset, the account and its version stay as they
+// were, and [WithRecord] records [ActionSessionsEnded], or
+// [ActionAccessEnded] with [WithEndAccess].
 //
 // It returns [ErrNotAdmin] or [ErrNotFound].
 func (s *Service) ResetTwoFactor(ctx context.Context, id string, opts ...ResetOption) (Account, error) {
@@ -743,7 +755,8 @@ func (s *Service) ResetTwoFactor(ctx context.Context, id string, opts ...ResetOp
 	}
 	var out Account
 	err := s.write(ctx, writeOp{
-		name: "reset_two_factor",
+		op: OpResetTwoFactor,
+		id: id,
 		target: func(c *change) error {
 			_, err := c.version("SELECT version FROM auth_users WHERE id = ?", id, errNoAccount)
 			return err
@@ -763,7 +776,7 @@ func (s *Service) ResetTwoFactor(ctx context.Context, id string, opts ...ResetOp
 			case cfg.endAccess:
 				c.done = entry{action: ActionAccessEnded, userID: id}
 			default:
-				return nil
+				c.done = entry{action: ActionSessionsEnded, userID: id}
 			}
 			if cfg.endAccess {
 				return c.endAccess(id, reasonTwoFactorReset)

@@ -45,10 +45,12 @@ global, so they apply in whatever `webapi.Config.Domain` you use.
 | Option | Needed | What it does |
 | ------ | ------ | ------------ |
 | `WithSessions(sessions)` | always | ends sessions |
+| `WithConfirm(f)` | with auth/oauth, or rules of your own | can refuse any write, inside its transaction |
 | `WithRBAC(engine)` | always | reloads grants after a change |
 | `WithTokens(tokens)` | with API tokens | revokes the tokens of a disabled, enabled or deleted account, and on request |
 | `WithHasher(hasher)` | with passwords | hashes new passwords; use the one webapi verifies with |
 | `WithRevoke(f)` | with auth/oauth | ends anything else |
+| `Policy.Managers` | not an option | roles that may write besides `Admin`, see [Roles and groups](roles-and-groups.md) |
 | `WithCaller(f)` | with auth/oauth routes, or any other sign-in than auth/webapi | finds the caller when it is not a `webapi.Principal` |
 
 `Policy.Default` and `Policy.Domain` must equal the store's
@@ -94,6 +96,89 @@ sqlusers.WithCaller(func(ctx context.Context) (string, bool) {
 `Scope` is the type argument of your `oauth.Server`. Check the scopes of the
 grant in your middleware, as for any other route.
 
+The `Service` cannot confirm an access token of auth/oauth by itself. Read the
+grant in the transaction of the write, so that nothing is stored for a grant
+that was revoked while the request ran:
+
+```go
+grants := sqlstore.OAuth[Scope](db)
+
+sqlusers.WithConfirm(func(ctx context.Context, tx *sqlitedb.Tx, _ sqlusers.Write) error {
+    g, ok := ctx.Value(grantKey{}).(*oauth.Grant[Scope])
+    if !ok {
+        return nil
+    }
+    now, err := grants.GrantTx(ctx, tx, g.ID)
+    if errors.Is(err, oauth.ErrNotFound) || (err == nil && !now.Active(time.Now())) {
+        return apperr.New(apperr.CodeUnauthenticated, "invalid or expired token")
+    }
+    return err
+})
+```
+
+This sees every revocation, because each way to revoke an OAuth token ends its
+grant. It does not see an access token that only expired during the request.
+
+## The request's session or token
+
+For a request that auth/webapi authenticated (`Browser`, `Bearer` or
+`Authenticate`), every write of the `Service`, `CreateFirst` included, first
+reads the session or API token again, in the transaction of the write. When it
+has ended (sign-out, revocation, expiry, a rotated session) nothing is stored
+and the error is `webapi.ErrSessionEnded` with the code `unauthenticated`
+(401). There is nothing to configure. See
+[`webapi.CallerCheck`](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../webapi/docs/account-changes.md).
+
+A refusal is not passed to `WithRecord` or to the audit hooks of the sessions
+and tokens. A route that wants an audit entry writes it after the call, when
+`errors.Is(err, webapi.ErrSessionEnded)`.
+
+## Rules of your own
+
+`WithConfirm` adds a function that runs right after that check, in every write,
+before anything is read or changed. It can only refuse.
+
+The `Service` does not look at the scope of an API token. Guard the route with
+`api.RequirePermission`; for a second line of defence, ask again in the write:
+
+```go
+sqlusers.WithConfirm(func(ctx context.Context, _ *sqlitedb.Tx, w sqlusers.Write) error {
+    if p, ok := webapi.PrincipalFrom(ctx); ok && !w.ProfileOnly && !p.Can(manageUsers) {
+        return apperr.New(apperr.CodeForbidden, "you do not have permission for this")
+    }
+    return nil
+})
+```
+
+A function that refuses system calls (`!w.HasCaller`) must let
+`sqlusers.OpCreateFirst` through, or there is no way to make the first
+account.
+
+## Upgrading from 0.2.1 or older
+
+No exported API is removed, but behaviour changes:
+
+1. A write whose session or API token ended during the request is refused with
+   401.
+2. **Two writes in one request:** when the first ends the caller's own session
+   (their own password or two-factor reset), the second is refused. Make both
+   changes in one `Update`, or do the other write first.
+3. A session rotated by another request, for example a reauthentication in a
+   second tab, refuses the write too. Trying again works.
+4. Work that goes on with the request's context after the session ends is
+   refused. Give it a context without the request's values, or
+   `webapi.ContextWithCallerCheck(ctx, nil)`.
+5. **Sessions or API tokens in another database** than the accounts: every
+   write of such a caller now fails, with a 500, or with a 401 when the
+   database of the accounts has a table of its own that they are not in. See
+   [one database](#one-database).
+6. The functions of `session.WithCheck` and `token.WithOwnerCheck` now also
+   run inside the write. They must not write to that database.
+7. `ResetTwoFactor` ends the sessions also when there is no second factor to
+   reset, and records `account.sessions_ended`. A `WithRecord` function that
+   refuses unknown actions has to accept it, and a script that calls it for
+   every account now signs everyone out.
+
 ## Routes
 
 The module has no HTTP handlers: write yours and guard them.
@@ -102,18 +187,22 @@ The module has no HTTP handlers: write yours and guard them.
   A request that skipped your authentication middleware looks the same, so
   put `api.Browser()` or `api.Authenticate()` and `api.RequirePermission`
   in front of every route that reaches the `Service`.
-- Every write checks in the database that the caller is still an enabled
-  administrator. It does not look at the scope of an API token: a token of an
-  administrator passes, so guard with `RequirePermission`, which does.
-- An `Update` that sets only `DisplayName` or `Email` is not checked, so
-  that users can edit their profile. Check there that the account is their
-  own, or that they are an administrator.
+- Every write confirms the [session or token](#the-requests-session-or-token)
+  of the request and checks in the database that the caller is still an
+  enabled administrator or manager. It does not look at the scope of an API
+  token: a token of an administrator passes, so guard with
+  `RequirePermission`, which does.
+- An `Update` that sets only `DisplayName` or `Email` is left to you, so that
+  users can edit their profile. Check there that the account is their own, or
+  that they may manage users. With `Policy.Managers`, the `Service` itself
+  refuses such an update of another account that is an administrator unless the
+  caller is one.
 - Reads (`Get`, `List`, `Group`, `Groups`, `HasUsers`) are not checked.
 - Send `Account.Version` as the version of the form, and pass it back.
 
 ## The first account
 
-`CreateFirst` works only while no account exists and does not look at the
+`CreateFirst` works only while no account exists and asks no role of the
 caller. Whoever reaches it first becomes the administrator, so protect the
 setup route, for example with a setup code or by creating the account from
 the command line. Until it exists, SSO sign-ups are refused.
@@ -196,7 +285,7 @@ call of your own, whose context has no check, writes as before.
 
 A sign-in checks the account and stores a session in two steps, and an
 administrator can change the account in between. This module requires
-[auth/webapi](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../webapi/README.md) v0.5.0 and
+[auth/webapi](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../webapi/README.md) v0.6.0 and
 [auth/session](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../session/README.md) v0.7.0, or later. That auth/webapi
 reads the account again after it stores a session or an API token, and
 revokes it and refuses the request when the account no longer matches: see
@@ -230,8 +319,8 @@ This does **not** cover:
   that way does not work while the account is disabled, and enabling the
   account revokes everything again. `EndAccess` and `WithEndAccess()` revoke
   once.
-- **A two-factor reset that had nothing to reset.** It does not change the
-  account, so a sign-in in flight with the current password is not refused.
+- **A two-factor reset that had nothing to reset.** It ends the sessions but
+  does not change the account, so a sign-in in flight with the current password is not refused.
   Set a new password if the password may be known.
 
 ## Recovering a compromised account
