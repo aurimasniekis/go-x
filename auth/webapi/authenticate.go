@@ -68,10 +68,12 @@ func (a *API) metaContext(ctx context.Context, r *http.Request) context.Context 
 	return audit.WithMeta(ctx, add)
 }
 
-// withIdentity puts id on the request's context and, unless it is a session
-// still waiting for its second factor, the caller as the audit actor.
-func withIdentity(r *http.Request, id *identity) *http.Request {
+// withIdentity puts id and the check of its credential on the request's
+// context and, unless it is a session still waiting for its second factor, the
+// caller as the audit actor.
+func withIdentity(r *http.Request, id *identity, check CallerCheck) *http.Request {
 	ctx := context.WithValue(r.Context(), ctxKey{}, id)
+	ctx = ContextWithCallerCheck(ctx, check)
 	if !id.p.Limited {
 		actor := audit.Actor{Kind: audit.KindUser, ID: id.p.UserID, Name: id.p.Username, Via: "session", Run: id.p.SessionID}
 		if id.p.FromToken() {

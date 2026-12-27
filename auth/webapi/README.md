@@ -127,6 +127,13 @@ A token principal holds the token's scope capped by what its owner holds *now*,
 so demoting a user demotes their tokens. Use one chain per route (`Authenticate`
 where both kinds of caller come), and do not wrap [`Handler`](api.go) in `Browser`: it already has it.
 
+A write of your own can confirm, inside its transaction, that the session or
+token of the request still works: call the check that
+`CallerCheckFrom(ctx)` returns. It does not look at the account, its
+permissions or the scope of a token. See
+"A check inside your own writes" in
+[changes during a sign-in](docs/account-changes.md).
+
 ## The UserStore contract
 
 ```go

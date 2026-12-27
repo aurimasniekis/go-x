@@ -169,6 +169,61 @@ A reset leaves no gap when it changes the account and ends the sessions in one
 transaction. When it ends the sessions in a second one, a change can still be
 stored between the two, unless the check sees the account differ.
 
+## A check inside your own writes
+
+The writes of your own routes can confirm, inside their transaction, that the
+session or API token of the request still works.
+[`API.Browser`](../principal.go),
+[`API.Bearer`](../principal.go) and
+[`API.Authenticate`](../authenticate.go) put a
+[`CallerCheck`](../caller.go) in the context of every request they find a
+principal for, limited sessions included. Call it first in the transaction of
+a write:
+
+```go
+// In the write's transaction, before anything else.
+if check, ok := webapi.CallerCheckFrom(ctx); ok {
+    if err := check(ctx, tx); err != nil {
+        return fmt.Errorf("save note: %w", err) // roll back
+    }
+}
+```
+
+It returns [`ErrSessionEnded`](../stream.go) when the session or token no
+longer works: signed out, revoked, rotated, idle or expired, or for a token
+also with a revoked parent. It is not an apperr error, so answer 401
+yourself:
+
+```go
+if errors.Is(err, webapi.ErrSessionEnded) {
+    return apperr.Wrap(apperr.CodeUnauthenticated, err, "sign in required")
+}
+```
+
+Any other error means that it could not be told; answer 500.
+
+The check looks at the credential only. It does not look at the account
+(disabled or deleted), its permissions or the scope of a token: guard the
+route with [`API.RequirePermission`](../principal.go), and read in the same
+transaction what else the write depends on.
+
+- `ctx` comes from the request. A call of the service itself has no check.
+- `q` is the transaction of the write and must not be nil. Sessions and tokens
+  are read through it, so they must be in the same database, and their stores
+  must implement `session.TxStore` and `token.TxStore`. Otherwise the check
+  fails with an error that is not `ErrSessionEnded`.
+- A function of `session.WithCheck` or `token.WithOwnerCheck` runs during the
+  check, and must not write to that database or wait for the transaction's
+  connection.
+- SQLite: begin the transaction with `BEGIN IMMEDIATE`. The check does not
+  lock the session or token, so with a database that has concurrent writers a
+  revocation can commit before the write does.
+- A write that ends or rotates the caller's own session makes every later
+  check of the same request refuse. A session rotated by another request, for
+  example a reauthentication in another tab, refuses too; trying again works.
+- For work that goes on after the request's session may end, remove the check
+  with `ContextWithCallerCheck(ctx, nil)`.
+
 ## When a password change cannot finish
 
 `POST /password` writes the new hash, ends the other sessions and rotates the

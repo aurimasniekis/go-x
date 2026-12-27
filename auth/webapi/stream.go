@@ -13,7 +13,8 @@ import (
 )
 
 // ErrSessionEnded is the [context.Cause] of a request context that
-// [API.EndWithSession] canceled.
+// [API.EndWithSession] canceled, and what a [CallerCheck] returns when the
+// session or API token has ended.
 var ErrSessionEnded = errors.New("webapi: session ended")
 
 const (
