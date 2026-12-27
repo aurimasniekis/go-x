@@ -216,7 +216,8 @@ func (tables) Transform(node *gast.Paragraph, reader text.Reader, pc parser.Cont
 	}
 }
 
-// emptyCells returns at least the number of cells that goldmark adds to fill the short rows of a table in the lines.
+// emptyCells returns the number of cells that goldmark adds to fill the short rows of a table in the lines. The result
+// can be too low: rowCells counts escaped pipes as cells, so each two bytes of the body can lower it by one cell.
 // It does not work out which line is the delimiter row: it starts at the first that could be one and takes the widest.
 func emptyCells(lines *text.Segments, src []byte) int {
 	cols, first := 0, 0
