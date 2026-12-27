@@ -62,7 +62,8 @@
 // # Transactions and purpose tokens
 //
 // [Manager.IssueTx], [Manager.IssuePurposeTx], [Manager.FindPurposeTx] and
-// [Manager.RevokeTx] (and [Manager.RevokeReportTx] and [Manager.RevokeOwnerTx]) run in the caller's SQL transaction: they take a
+// [Manager.RevokeTx] (and [Manager.RevokeReportTx], [Manager.RevokeOwnerTx]
+// and [Manager.ValidateIDTx]) run in the caller's SQL transaction: they take a
 // [Querier] and need a store that implements [TxStore], or return
 // [ErrTxUnsupported]. [Manager.IssuePurpose] creates a secretless token: a
 // record with a [Record.Purpose], no raw value and no digest, which

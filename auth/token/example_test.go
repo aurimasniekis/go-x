@@ -352,6 +352,36 @@ func ExampleManager_ValidateID() {
 	// true
 }
 
+// ValidateIDTx makes a change only while the token that asks for it works:
+// the check reads through the transaction that stores the change.
+func ExampleManager_ValidateIDTx() {
+	ctx := context.Background()
+	m, err := token.NewManager(token.MustFormat("acme", "at"), token.Store[Scope](token.NewMemoryStore[Scope]()))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	_, rec, _ := m.Issue(ctx, token.IssueInput[Scope]{OwnerID: "user-1"})
+
+	change := func(tx token.Querier) error {
+		if _, err := m.ValidateIDTx(ctx, tx, rec.ID); err != nil {
+			return err // roll back
+		}
+		// Write the change through tx and commit.
+		return nil
+	}
+	// tx is the application's *sql.Tx; MemoryStore ignores it, so nil does here.
+	fmt.Println(change(nil))
+	if err := m.Revoke(ctx, rec.ID); err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(errors.Is(change(nil), token.ErrInvalid))
+	// Output:
+	// <nil>
+	// true
+}
+
 // RevokeOwner ends every token of one owner, child tokens included, for
 // example after a password reset.
 func ExampleManager_RevokeOwner() {

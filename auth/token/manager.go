@@ -540,7 +540,7 @@ func (m *Manager[S]) Authenticate(ctx context.Context, raw string, ip netip.Addr
 		return m.reject(ctx, Event{Reason: ReasonUnknown, At: now, IP: ip})
 	}
 	ev := Event{At: now, TokenID: rec.ID, OwnerID: rec.OwnerID, IP: ip}
-	ev.Reason, ev.Err, err = m.refusal(ctx, rec, now, rec.AllowsAddr(ip))
+	ev.Reason, ev.Err, err = m.refusal(ctx, m.plainOps(), rec, now, rec.AllowsAddr(ip))
 	if err != nil {
 		return Record[S]{}, err
 	}
@@ -572,18 +572,7 @@ func (m *Manager[S]) Authenticate(ctx context.Context, raw string, ip netip.Addr
 // [EventRejected] with the cause to the audit hook; a store failure is
 // returned wrapped instead. Success reports no event.
 func (m *Manager[S]) ValidateID(ctx context.Context, id string) (Record[S], error) {
-	now := m.clock()
-	rec, err := m.store.Get(ctx, id)
-	if errors.Is(err, ErrNotFound) {
-		// No TokenID: id is unverified and could be a raw token passed by
-		// mistake.
-		return m.reject(ctx, Event{Reason: ReasonUnknown, At: now})
-	}
-	if err != nil {
-		return Record[S]{}, fmt.Errorf("token: look up: %w", err)
-	}
-	ev := Event{At: now, TokenID: rec.ID, OwnerID: rec.OwnerID}
-	ev.Reason, ev.Err, err = m.refusal(ctx, rec, now, true)
+	rec, ev, err := m.validateID(ctx, m.plainOps(), id)
 	if err != nil {
 		return Record[S]{}, err
 	}
@@ -593,12 +582,64 @@ func (m *Manager[S]) ValidateID(ctx context.Context, id string) (Record[S], erro
 	return rec, nil
 }
 
-// refusal is the check of a found record that [Manager.Authenticate] and
-// [Manager.ValidateID] share. A non-empty reason refuses the token, with
+// ValidateIDTx is [Manager.ValidateID] in the caller's transaction: the
+// record and its ancestors are read through q, so a revocation that committed
+// before the transaction took its locks is seen. Use it to make a change only
+// while the token that asks for it works. It does not lock the record: with a
+// database that has concurrent writers, a revocation can commit before the
+// change does.
+//
+// Unlike ValidateID it does not call the hook of [WithAudit] for a refused
+// token: the hook could wait for the connection the transaction holds. Record
+// the refusal after the transaction. The function of [WithOwnerCheck] does
+// run, and must not write to the database or wait for that connection.
+//
+// It returns [ErrTxUnsupported] when the store does not implement [TxStore],
+// and the errors of [Manager.ValidateID].
+func (m *Manager[S]) ValidateIDTx(ctx context.Context, q Querier, id string) (Record[S], error) {
+	o, err := m.txOps(q)
+	if err != nil {
+		return Record[S]{}, err
+	}
+	rec, ev, err := m.validateID(ctx, o, id)
+	if err != nil {
+		return Record[S]{}, err
+	}
+	if ev.Reason != "" {
+		return Record[S]{}, ErrInvalid
+	}
+	return rec, nil
+}
+
+// validateID is the check of [Manager.ValidateID] and [Manager.ValidateIDTx].
+// It reads through o and reports nothing: a refused token is an event with a
+// non-empty Reason, for the caller to report or drop.
+func (m *Manager[S]) validateID(ctx context.Context, o storeOps[S], id string) (Record[S], Event, error) {
+	now := m.clock()
+	rec, err := o.get(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		// No TokenID: id is unverified and could be a raw token passed by
+		// mistake.
+		return Record[S]{}, Event{Reason: ReasonUnknown, At: now}, nil
+	}
+	if err != nil {
+		return Record[S]{}, Event{}, fmt.Errorf("token: look up: %w", err)
+	}
+	ev := Event{At: now, TokenID: rec.ID, OwnerID: rec.OwnerID}
+	ev.Reason, ev.Err, err = m.refusal(ctx, o, rec, now, true)
+	if err != nil {
+		return Record[S]{}, Event{}, err
+	}
+	return rec, ev, nil
+}
+
+// refusal is the check of a found record that [Manager.Authenticate],
+// [Manager.ValidateID] and [Manager.ValidateIDTx] share; ancestors are read
+// through o. A non-empty reason refuses the token, with
 // cause holding the owner check's error; err is a failure to decide.
 // addrAllowed is false when the caller's address is outside the record's
 // CIDRs.
-func (m *Manager[S]) refusal(ctx context.Context, rec Record[S], now time.Time, addrAllowed bool) (reason Reason, cause, err error) {
+func (m *Manager[S]) refusal(ctx context.Context, o storeOps[S], rec Record[S], now time.Time, addrAllowed bool) (reason Reason, cause, err error) {
 	switch {
 	case rec.Revoked():
 		return ReasonRevoked, nil, nil
@@ -610,7 +651,7 @@ func (m *Manager[S]) refusal(ctx context.Context, rec Record[S], now time.Time, 
 	if rec.ParentID != "" {
 		// Defense in depth: a child stored during a race with its
 		// parent's revocation must not keep working.
-		switch err := m.ancestorsActive(ctx, m.plainOps(), rec.ParentID); {
+		switch err := m.ancestorsActive(ctx, o, rec.ParentID); {
 		case errors.Is(err, ErrInvalidParent):
 			return ReasonRevoked, nil, nil
 		case err != nil:

@@ -61,6 +61,14 @@ open. It records no use and writes nothing:
 _, err := m.ValidateID(ctx, rec.ID) // token.ErrInvalid once revoked, expired or owner refused
 ```
 
+To make a change only while the token works, check it in the transaction that
+stores the change (the store must implement `token.TxStore`). A refusal here
+calls no audit hook:
+
+```go
+_, err := m.ValidateIDTx(ctx, tx, rec.ID)
+```
+
 Keep the tokens an application issued before it used this module: describe
 how to recognize one and how its stored digest is computed, and copy the old
 records into the store. New tokens are still issued in the format above:

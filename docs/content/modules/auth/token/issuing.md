@@ -228,6 +228,23 @@ It does not check source CIDRs (use `rec.AllowsAddr`), and it accepts purpose
 tokens, which have no secret. An ID is not a credential, so pass only IDs
 taken from a record your server trusts.
 
+To make a change only while the token that asks for it works, check it in the
+transaction that stores the change:
+
+```go
+if _, err := m.ValidateIDTx(ctx, tx, rec.ID); err != nil {
+    return err // roll back
+}
+```
+
+`ValidateIDTx` reads the record and its ancestors through `tx` and needs a store
+that implements `token.TxStore`, or returns `ErrTxUnsupported`. It does not lock
+the record: with a database that has concurrent writers, a revocation can commit
+before your change does. A refusal is not reported to the audit hook, which could
+wait for the connection the transaction holds; record it after the transaction.
+The owner check does run, and must not write to the database or wait for that
+connection.
+
 ### Last use
 
 On success the manager writes `LastUsedAt` and `LastUsedIP` when more
