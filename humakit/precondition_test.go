@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -72,7 +73,17 @@ func TestIfMatch(t *testing.T) {
 		{"star", "*", cur, nil},
 		{"star on missing resource", "*", "", apperr.ErrPrecondition},
 		{"mismatch", `"zzz"`, cur, apperr.ErrPrecondition},
-		{"weak never matches", `W/"abc"`, cur, apperr.ErrPrecondition},
+		{"weakened", `W/"abc"`, cur, nil},
+		{"weakened in list", `"x", W/"abc"`, cur, nil},
+		{"weakened stale", `W/"old"`, cur, apperr.ErrPrecondition},
+		{"lowercase weak prefix", `w/"abc"`, cur, apperr.ErrPrecondition},
+		{"weak star", "W/*", cur, apperr.ErrPrecondition},
+		{"weak unquoted", "W/abc", "abc", apperr.ErrPrecondition},
+		{"two weak prefixes", `W/W/"abc"`, cur, apperr.ErrPrecondition},
+		{"weak current, same tag", `W/"abc"`, `W/"abc"`, apperr.ErrPrecondition},
+		{"weak current, strong tag", cur, `W/"abc"`, apperr.ErrPrecondition},
+		{"weak current, doubled prefix", `W/W/"abc"`, `W/"abc"`, apperr.ErrPrecondition},
+		{"weak current, star", "*", `W/"abc"`, nil},
 		{"missing header", "", cur, apperr.ErrPreconditionRequired},
 		{"blank header", "  ", cur, apperr.ErrPreconditionRequired},
 	}
@@ -85,6 +96,63 @@ func TestIfMatch(t *testing.T) {
 			}
 			if tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want match for %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestIfMatchCodingSuffix(t *testing.T) {
+	t.Parallel()
+	current := humakit.ETag("v2")
+	hash := strings.Trim(current, `"`)
+	stale := strings.Trim(humakit.ETag("v1"), `"`)
+	quoted := func(s string) string { return `"` + s + `"` }
+	cases := []struct {
+		name    string
+		header  string
+		current string
+		ok      bool
+	}{
+		{"unknown suffix", quoted(hash + "-lz4"), current, false},
+		{"two suffixes", quoted(hash + "-gzip-br"), current, false},
+		{"same suffix twice", quoted(hash + "-gzip-gzip"), current, false},
+		{"suffix outside quotes", current + "-gzip", current, false},
+		{"unquoted", hash + "-gzip", current, false},
+		{"uppercase hex", quoted(strings.ToUpper(hash) + "-gzip"), quoted(strings.ToUpper(hash)), false},
+		{"31 digits", quoted(hash[:31] + "-gzip"), quoted(hash[:31]), false},
+		{"33 digits", quoted(hash + "0-gzip"), quoted(hash + "0"), false},
+		{"not hex", quoted(hash[:31] + "g-gzip"), quoted(hash[:31] + "g"), false},
+		{"other format", `"v1-gzip"`, `"v1"`, false},
+		{"other format, exact", `"v1-gzip"`, `"v1-gzip"`, true},
+		{"suffixed current, exact", quoted(hash + "-gzip"), quoted(hash + "-gzip"), true},
+		{"weak current", quoted(hash + "-gzip"), "W/" + current, false},
+	}
+	for _, coding := range []string{"gzip", "br", "zstd", "deflate"} {
+		suffixed := quoted(hash + "-" + coding)
+		add := func(name, header string, ok bool) {
+			cases = append(cases, struct {
+				name    string
+				header  string
+				current string
+				ok      bool
+			}{coding + " " + name, header, current, ok})
+		}
+		add("alone", suffixed, true)
+		add("weak", "W/"+suffixed, true)
+		add("in list", `"x", `+suffixed, true)
+		add("weak in list", `"x", W/`+suffixed, true)
+		add("stale", quoted(stale+"-"+coding), false)
+		add("stale weak", "W/"+quoted(stale+"-"+coding), false)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := humakit.IfMatch(tc.header, tc.current)
+			if tc.ok && err != nil {
+				t.Fatalf("IfMatch(%s, %s) = %v", tc.header, tc.current, err)
+			}
+			if !tc.ok && !errors.Is(err, apperr.ErrPrecondition) {
+				t.Fatalf("IfMatch(%s, %s) = %v, want precondition failed", tc.header, tc.current, err)
 			}
 		})
 	}
@@ -115,7 +183,10 @@ func TestIfMatchThroughHuma(t *testing.T) {
 		status int
 	}{
 		{"ok", current, 204},
+		{"weakened by a proxy", "W/" + current, 204},
+		{"suffixed by a proxy", strings.TrimSuffix(current, `"`) + `-gzip"`, 204},
 		{"stale", `"old"`, 412},
+		{"weakened stale", `W/"old"`, 412},
 		{"missing", "", 428},
 	}
 	for _, tc := range cases {
