@@ -121,7 +121,9 @@ func (a *API) unlinkIdentity(w http.ResponseWriter, r *http.Request, id *identit
 	// a session records the issuer, not the subject, so a second identity of
 	// the same issuer loses its sessions too. The current session stays: the
 	// user just proved themselves in it.
-	ended, err := a.endIssuerSessions(r, id, target.Issuer)
+	// The identity is gone, so asking again cannot end them: it runs also
+	// when the client has left.
+	ended, err := a.endIssuerSessions(r.WithContext(context.WithoutCancel(r.Context())), id, target.Issuer)
 	if err != nil {
 		return a.internal("end sessions of unlinked identity", err)
 	}

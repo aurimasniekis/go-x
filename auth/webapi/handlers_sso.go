@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -330,7 +331,9 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		}
 		if err == nil {
-			err = a.cfg.RBAC.Reload(r.Context())
+			// The account is stored: its grants are loaded also when the client
+			// has left, or it would have no permissions until another reload.
+			err = a.cfg.RBAC.Reload(context.WithoutCancel(r.Context()))
 			a.audit(r, &u, "user.signup", audit.OutcomeSuccess, "", audit.Target{Kind: "user", ID: u.ID}, map[string]any{"method": "oidc"})
 		}
 	}
