@@ -83,6 +83,19 @@ func TestFromEntitiesFromEntities(t *testing.T) {
 		{"hard break in bold", "a\nb", []bot.MessageEntity{ent("bold", 0, 3)}, "**a\\\nb**"},
 		{"paragraph in bold", "a\n\nb", []bot.MessageEntity{ent("bold", 0, 4)}, "**a\\\nb**"},
 		{"control characters", "a\x00b\x1bc", nil, "a b c"},
+		{"C1 control characters", "a\xc2\x85b", nil, "a b"},
+		{"line separators", "a\xe2\x80\xa8# b\xe2\x80\xa9- c", nil, "a\\\n\\# b\\\n\\- c"},
+		{"adjacent code", "ab*c*", []bot.MessageEntity{ent("code", 0, 1), ent("code", 1, 1), ent("code", 2, 3)}, "`ab*c*`"},
+		{"adjacent code with backticks", "a`b", []bot.MessageEntity{ent("code", 0, 2), ent("code", 2, 1)}, "``a`b``"},
+		{"code of a control character", "\xc2\x85 *x*", []bot.MessageEntity{ent("code", 0, 1)}, "` ` \\*x\\*"},
+		{"backtick around a control character", "`\xc2\x85`*x*", []bot.MessageEntity{ent("code", 0, 6)}, "`` ` `*x* ``"},
+		{"code of a space in bold beside code", " b", []bot.MessageEntity{ent("bold", 0, 1), ent("code", 0, 1), ent("code", 1, 1)}, "` b`"},
+		{"backtick beside code", "`a`", []bot.MessageEntity{ent("code", 1, 1)}, "\\``a`\\`"},
+		{"backtick in a name", "a`b", []bot.MessageEntity{ent("text_mention", 0, 3)}, "a\\`b"},
+		{"style in itself", "x\ny", []bot.MessageEntity{ent("strikethrough", 0, 1), ent("strikethrough", 0, 1)}, "~~x~~\\\ny"},
+		{"pre after spaces", " *x*\n\n*y*", []bot.MessageEntity{ent("pre", 1, 8)}, "&#32;\n```\n*x*\n\n*y*\n```"},
+		{"quote after a space", " x", []bot.MessageEntity{ent("blockquote", 1, 1)}, "&#32;\n> x"},
+		{"list number in two runs", "1. # x", []bot.MessageEntity{ent("mention", 1, 5)}, "1\\. # x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

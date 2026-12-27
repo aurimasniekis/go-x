@@ -237,7 +237,7 @@ func (b *builder) code(s string) {
 // modify the document and is safe for concurrent use.
 func (d *Document) Render(o Options) Message {
 	b := &builder{}
-	r := &entityRenderer{b: b, o: o}
+	r := &entityRenderer{b: b, o: o, allowed: map[string]string{}}
 	r.blocks(d.Blocks, 0, true)
 	if len(d.Footnotes) > 0 {
 		r.sep(prioBlock)
@@ -258,6 +258,21 @@ func (d *Document) Render(o Options) Message {
 type entityRenderer struct {
 	b *builder
 	o Options
+	// allowed are the results of AllowedURL, "" for a refused URL. Many links can share one long destination.
+	allowed map[string]string
+}
+
+// link applies the link policy. A custom policy is asked for every link, as documented.
+func (r *entityRenderer) link(raw string) (string, bool) {
+	if r.o.Links != nil {
+		return r.o.link(raw)
+	}
+	u, ok := r.allowed[raw]
+	if !ok {
+		u, _ = r.o.link(raw)
+		r.allowed[raw] = u
+	}
+	return u, u != ""
 }
 
 // sep separates the next block from the previous one: a blank line between top-level blocks, a line break inside
@@ -503,7 +518,7 @@ func (r *entityRenderer) inlines(in []Inline) {
 			r.inlines(n.Children)
 			b.pop()
 		case Link:
-			u, ok := r.o.link(n.URL)
+			u, ok := r.link(n.URL)
 			if !ok || b.has(entTextLink) {
 				r.inlines(n.Children)
 				continue
@@ -516,7 +531,7 @@ func (r *entityRenderer) inlines(in []Inline) {
 			if alt == "" {
 				alt = "image"
 			}
-			u, ok := r.o.link(n.URL)
+			u, ok := r.link(n.URL)
 			if !ok || b.has(entTextLink) {
 				b.write(imageMark + " " + alt)
 				continue
