@@ -8,8 +8,10 @@ Accounts, roles and groups in SQLite, for services that sign users in with
 
 - a `Store` that is the `webapi.UserStore`, `webapi.IdentityLinker` and
   `rbac.GrantLoader` of the service;
-- a `Service` that administers accounts and groups: it checks the caller,
-  never removes the last usable administrator, ends sessions, tokens and
+- a `Service` that administers accounts and groups: it confirms in the
+  transaction of every write that the request's session or API token still
+  works, checks the caller (administrators, and optionally managers who cannot
+  touch administrators), never removes the last usable administrator, ends sessions, tokens and
   grants when an account is disabled or deleted (and, on request, with a
   password or two-factor reset), and reloads RBAC;
 - `WithRecord`, which calls your function in the transaction of every change,
@@ -49,7 +51,10 @@ users, err := sqlusers.NewService(store,
 admin, err := users.CreateFirst(ctx, sqlusers.NewAccount{Username: "alice", Password: pw})
 ```
 
-Pass `store` as `webapi.Config.Users`. A context that carries a signed-in
+Pass `store` as `webapi.Config.Users`.
+A write for a request whose session or API token has ended stores nothing.
+Upgrading from 0.2.1 or older? Read
+[what changes](docs/wiring.md). A context that carries a signed-in
 principal is checked as that caller; a context without one is a system call,
 so **guard the routes** that reach the `Service`. Routes with another kind of
 sign-in, such as auth/oauth access tokens, also need
@@ -91,6 +96,7 @@ Test with `errors.Is`; each error carries an
 
 | Error | Code | HTTP |
 | ----- | ---- | ---- |
+| `webapi.ErrSessionEnded` (the request's session or token ended) | `unauthenticated` | 401 |
 | `ErrNotFound` | `not_found` | 404 |
 | `ErrUsernameTaken`, `ErrGroupNameTaken` | `already_exists` | 409 |
 | `ErrInvalidUsername`, `ErrInvalidDisplayName`, `ErrInvalidGroupName`, `ErrInvalidDescription`, `ErrInvalidEmail`, `ErrUnknownRole`, `ErrPasswordRequired` | `validation_failed` | 422 |
@@ -102,7 +108,8 @@ Test with `errors.Is`; each error carries an
 ## Guides
 
 - [Wiring](docs/wiring.md): the collaborators, routes, SSO and OAuth.
-- [Roles and groups](docs/roles-and-groups.md): the rules every change follows.
+- [Roles and groups](docs/roles-and-groups.md): the rules every change follows,
+  and managers.
 - [Recording changes](docs/recording.md): audit entries and events that cannot
   get lost.
 - [Moving from your own tables](docs/migrating.md).

@@ -45,12 +45,17 @@ const (
 	ActionTwoFactorEnabled Action = "two_factor.enabled"
 	// ActionTwoFactorDisabled: [Store.DisableTOTP]. Account.
 	ActionTwoFactorDisabled Action = "two_factor.disabled"
-	// ActionTwoFactorReset: [Service.ResetTwoFactor]. Account.
+	// ActionTwoFactorReset: a [Service.ResetTwoFactor] on an account that had
+	// a second factor. Account.
 	ActionTwoFactorReset Action = "two_factor.reset"
 	// ActionAccessEnded: a [Service.ResetTwoFactor] with [WithEndAccess] on an
 	// account that had no second factor, so that only its access ended.
 	// Account.
 	ActionAccessEnded Action = "account.access_ended"
+	// ActionSessionsEnded: a [Service.ResetTwoFactor] without [WithEndAccess]
+	// on an account that had no second factor, so that only its sessions
+	// ended. Account.
+	ActionSessionsEnded Action = "account.sessions_ended"
 	// ActionRecoveryCodesReplaced: [Store.ReplaceRecoveryCodes]. Account.
 	ActionRecoveryCodesReplaced Action = "recovery_codes.replaced"
 	// ActionRecoveryCodeUsed: [Store.UseRecoveryCode]. Account.

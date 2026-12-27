@@ -9,8 +9,10 @@
 //     and [rbac.GrantLoader] of the service;
 //   - [WithRecord], which saves an audit entry, a change feed or an event in
 //     the transaction of every change;
-//   - [NewService], whose [Service] administers accounts and groups: it checks
-//     the caller, keeps at least one usable administrator, ends access when an
+//   - [NewService], whose [Service] administers accounts and groups: it
+//     confirms in the transaction of every write that the request's session or
+//     API token still works ([WithConfirm] adds checks), checks that the caller
+//     is an administrator or one of [Policy].Managers, keeps at least one usable administrator, ends access when an
 //     account is disabled or deleted, or on request with a password reset
 //     ([Change].EndAccess) or a two-factor reset ([WithEndAccess]), and
 //     reloads the RBAC engine.

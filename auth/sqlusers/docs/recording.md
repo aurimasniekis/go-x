@@ -32,7 +32,7 @@ A second `Store` on the same tables needs it too. The package
 | `Service.Create` | you | `account.created` |
 | `Service.Update` | you | `account.updated`, `account.disabled` or `account.enabled` |
 | `Service.Delete` | you | `account.deleted` |
-| `Service.ResetTwoFactor` | you | `two_factor.reset`, or `account.access_ended` with `WithEndAccess()` and no second factor |
+| `Service.ResetTwoFactor` | you | `two_factor.reset`; with no second factor `account.sessions_ended`, or `account.access_ended` with `WithEndAccess()` |
 | `Service.CreateGroup` | you | `group.created` |
 | `Service.UpdateGroup` | you | `group.updated` |
 | `Service.ChangeMembers` | you | `group.members_changed` |
@@ -61,10 +61,10 @@ Sessions, API tokens and OAuth grants belong to their own modules. Ending them
 is part of the account change above and is not recorded separately:
 `Recorded.AccessEnded` is true when all of them were ended (a disable, an
 enable, a delete, `Change.EndAccess` or `WithEndAccess()`), and false when at
-most the sessions were. A `ResetTwoFactor` with `WithEndAccess()` on an account
-without a second factor is a write too: it records `account.access_ended`, and
-the account keeps its version. Changes
-made to the tables by hand, or through your own SQL, are not seen.
+most the sessions were. A `ResetTwoFactor` on an account without a second
+factor is a write too: it records `account.sessions_ended`, or
+`account.access_ended` with `WithEndAccess()`, and the account keeps its
+version. Changes made to the tables by hand, or through your own SQL, are not seen.
 
 ## Who made the change
 

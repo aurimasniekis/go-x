@@ -37,6 +37,54 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers#example-package)
 
+## Policy (managers)
+
+Managers may administer users like administrators, but cannot touch an administrator or make one.
+
+```go
+ctx := context.Background()
+s := newService(ctx)
+defer s.close()
+
+users, err := sqlusers.NewService(s.store,
+    sqlusers.Policy{
+        Admin: "admin", Roles: []rbac.Role{"admin", "editor", "viewer"}, Default: "viewer",
+        Managers: []rbac.Role{"editor"},
+    },
+    sqlusers.WithSessions(s.sessions),
+    sqlusers.WithRBAC(s.engine),
+    // Here the signed-in account comes from the application.
+    sqlusers.WithCaller(func(ctx context.Context) (string, bool) {
+        id, ok := ctx.Value(actorKey{}).(string)
+        return id, ok
+    }),
+)
+check(err)
+
+admin, err := users.Create(ctx, sqlusers.NewAccount{Username: "alice", Roles: []rbac.Role{"admin"}})
+check(err)
+lead, err := users.Create(ctx, sqlusers.NewAccount{Username: "lea", Roles: []rbac.Role{"editor"}})
+check(err)
+
+as := context.WithValue(ctx, actorKey{}, lead.ID)
+_, err = users.Create(as, sqlusers.NewAccount{Username: "bob", Roles: []rbac.Role{"editor"}})
+fmt.Println(err)
+_, err = users.Create(as, sqlusers.NewAccount{Username: "eve", Roles: []rbac.Role{"admin"}})
+fmt.Println(errors.Is(err, sqlusers.ErrNotAdmin))
+err = users.Delete(as, admin.ID, admin.Version)
+fmt.Println(errors.Is(err, sqlusers.ErrNotAdmin))
+```
+
+Output:
+
+```text
+<nil>
+true
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers#example-Policy-managers)
+
 ## SchemaFor
 
 Apps that keep their own migrations copy the SQL and check the result with Verify.
@@ -184,6 +232,44 @@ true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers#example-Store.MarkEmailVerified)
+
+## WithConfirm
+
+WithConfirm adds a rule of the application to every write, inside its transaction. This one refuses system calls, except the one that makes the first account.
+
+```go
+ctx := context.Background()
+s := newService(ctx)
+defer s.close()
+
+users, err := sqlusers.NewService(s.store,
+    sqlusers.Policy{Admin: "admin", Roles: []rbac.Role{"admin", "viewer"}, Default: "viewer"},
+    sqlusers.WithSessions(s.sessions),
+    sqlusers.WithRBAC(s.engine),
+    sqlusers.WithHasher(s.hasher),
+    sqlusers.WithConfirm(func(_ context.Context, _ *sqlitedb.Tx, w sqlusers.Write) error {
+        if !w.HasCaller && w.Op != sqlusers.OpCreateFirst {
+            return apperr.New(apperr.CodeForbidden, "sign in first")
+        }
+        return nil
+    }),
+)
+check(err)
+
+admin, err := users.CreateFirst(ctx, sqlusers.NewAccount{Username: "alice", Password: "correct horse battery staple"})
+fmt.Println(admin.Username, err)
+_, err = users.Create(ctx, sqlusers.NewAccount{Username: "bob"})
+fmt.Println(apperr.CodeOf(err))
+```
+
+Output:
+
+```text
+alice <nil>
+forbidden
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/sqlusers#example-WithConfirm)
 
 ## WithEndAccess
 

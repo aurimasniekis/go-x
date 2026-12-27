@@ -166,7 +166,7 @@ func writeCases() []writeCase {
 			a := e.enrolled()
 			return func(ctx context.Context) error { return errOnly(e.svc.ResetTwoFactor(ctx, a.ID)) }
 		}},
-		{method: "Service.ResetTwoFactor", name: "nothing", prepare: func(e *env) func(context.Context) error {
+		{method: "Service.ResetTwoFactor", name: "nothing", action: sqlusers.ActionSessionsEnded, prepare: func(e *env) func(context.Context) error {
 			a := e.user("bob")
 			return func(ctx context.Context) error { return errOnly(e.svc.ResetTwoFactor(ctx, a.ID)) }
 		}},

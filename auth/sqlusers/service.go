@@ -30,6 +30,15 @@ type Policy struct {
 	// Domain is the RBAC domain of the grants, empty for [rbac.Global]. It
 	// must equal the Store's [WithDomain].
 	Domain string
+	// Managers are roles whose holders may use the [Service] like
+	// administrators, for an application with a permission of its own for
+	// managing users. Default: none, only Admin. Each must be in Roles.
+	//
+	// A manager who does not hold Admin cannot change an account or group that
+	// holds it, nor change who holds it ([ErrNotAdmin]). Managers can change
+	// each other, and give out every other role. Default cannot be one of
+	// them, and such a caller cannot delete the last account.
+	Managers []rbac.Role
 }
 
 // SessionRevoker ends sessions in the caller's transaction.
@@ -58,8 +67,8 @@ type Hasher interface {
 type ServiceOption func(*Service)
 
 // WithSessions sets what ends sessions when an account is disabled, enabled
-// again or deleted, its password changes, its two-factor authentication is
-// reset or [WithEndAccess] is used. Required.
+// again or deleted, its password changes or [Service.ResetTwoFactor] is
+// called for it. Required.
 func WithSessions(r SessionRevoker) ServiceOption {
 	return func(s *Service) { s.sessions = r }
 }
@@ -104,7 +113,9 @@ func WithHasher(h Hasher) ServiceOption {
 
 // WithCaller sets how the signed-in account is found in a context. A false
 // result means a system call; true with an empty or unknown ID is a caller
-// who is not an administrator. The default reads [webapi.PrincipalFrom] and
+// who is not an administrator or manager. The check of the request's session
+// or token (see [webapi.CallerCheck]) does not depend on it: it runs whenever
+// the context carries one. The default reads [webapi.PrincipalFrom] and
 // treats a limited session (second factor still missing) as not an
 // administrator. Routes that authenticate in another way, such as with
 // auth/oauth access tokens, have no principal and need this option, or the
@@ -136,28 +147,44 @@ const (
 
 // Service administers the accounts and groups of a [Store].
 //
-// Every write, except [Service.CreateFirst], runs in one transaction and
-// applies these rules in this order:
+// Every write runs in one transaction and applies these rules in this order:
 //
-//  1. A caller in the context (see [WithCaller]) must be an enabled account
-//     that holds [Policy].Admin effectively, read from the database, or the
-//     result is [ErrNotAdmin]. An [Service.Update] that sets only DisplayName
-//     or Email is left to the route guard, so that a profile page is possible.
-//  2. The target must exist ([ErrNotFound]) and have the given version
+//  1. The session or API token of a request that auth/webapi authenticated
+//     (see [webapi.CallerCheck]) must still work, or the result is
+//     [webapi.ErrSessionEnded] with the code apperr.CodeUnauthenticated. A
+//     check that cannot be made is an ordinary error. Then the functions of
+//     [WithConfirm] run. Some refusals come before the transaction, and so
+//     before both: [ErrNotAdmin] for [Service.Create], or for
+//     [Service.Update] with a password; a password the hasher refuses; and
+//     [ErrUsersExist] of [Service.CreateFirst]. Nothing is stored then either.
+//  2. A caller in the context (see [WithCaller]) must be an enabled account
+//     that holds [Policy].Admin or one of [Policy].Managers effectively, read
+//     from the database, or the result is [ErrNotAdmin]. An [Service.Update]
+//     that sets only DisplayName or Email is left to the route guard, so that
+//     a profile page is possible.
+//  3. The target must exist ([ErrNotFound]) and have the given version
 //     ([ErrVersion]).
-//  3. A caller cannot change their own effective roles ([ErrOwnRole]).
+//  4. With [Policy].Managers, a caller who does not hold Admin cannot change
+//     an account or group that holds it, nor change who holds it
+//     ([ErrNotAdmin]). A group that holds Admin, and an account that holds it
+//     directly or through a group, disabled or not, cannot be named in
+//     [Service.Update], [Service.Delete], [Service.ResetTwoFactor],
+//     [Service.UpdateGroup], [Service.ChangeMembers] or
+//     [Service.DeleteGroup]. A profile-only update of one's own account is
+//     not refused. Nor can such a caller delete the last account.
+//  5. A caller cannot change their own effective roles ([ErrOwnRole]).
 //     Deleting or disabling oneself is not a role change.
-//  4. A change that would leave no usable administrator, where there was one,
+//  6. A change that would leave no usable administrator, where there was one,
 //     is refused ([ErrLastAdmin]).
 //
-// [WithRecord] on the [Store] records each of these writes, last in its
-// transaction.
+// [Service.CreateFirst] applies only rule 1. [WithRecord] on the [Store]
+// records each of these writes, last in its transaction.
 //
 // An error rolls back everything, revocations included. A context without a
-// caller is a system call (setup, command line): rules 1 and 3 do not apply,
-// rule 4 does. Routes must still be guarded, because a request without a
-// principal looks like a system call. Reads are always left to the route
-// guard.
+// caller is a system call (setup, command line): rules 2, 4 and 5 do not
+// apply, rules 3 and 6 do. Routes must still be guarded, because a request
+// without a principal looks like a system call. Reads are always left to the
+// route guard.
 //
 // After a change that can affect effective roles the RBAC engine is reloaded,
 // without the request's cancellation. If that fails the change stays saved
@@ -173,6 +200,7 @@ type Service struct {
 	sessions SessionRevoker
 	tokens   TokenRevoker
 	revoke   []func(ctx context.Context, tx *sqlitedb.Tx, userID, reason string) error
+	confirms []func(ctx context.Context, tx *sqlitedb.Tx, w Write) error
 	rbac     Reloader
 	hasher   Hasher
 	caller   func(context.Context) (string, bool)
@@ -180,8 +208,9 @@ type Service struct {
 
 // NewService returns a Service on s. It returns an error wrapping
 // [ErrInvalidOption] when s is unusable, when p has no Admin role or does not
-// list it and Default in Roles, when p.Default is p.Admin, when p.Default or p.Domain differ from the
-// Store's, or when [WithSessions] or [WithRBAC] is missing.
+// list it, Default and every one of Managers in Roles, when p.Default is
+// p.Admin or one of p.Managers, when p.Default or p.Domain differ from the Store's, or when
+// [WithSessions] or [WithRBAC] is missing.
 func NewService(s *Store, p Policy, opts ...ServiceOption) (*Service, error) {
 	invalid := func(why string) (*Service, error) {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidOption, why)
@@ -196,6 +225,7 @@ func NewService(s *Store, p Policy, opts ...ServiceOption) (*Service, error) {
 		p.Domain = rbac.Global
 	}
 	p.Roles = slices.Clone(p.Roles)
+	p.Managers = slices.Clone(p.Managers)
 	switch {
 	case p.Admin == "":
 		return invalid("Policy.Admin is required")
@@ -205,8 +235,12 @@ func NewService(s *Store, p Policy, opts ...ServiceOption) (*Service, error) {
 		return invalid("Policy.Roles must contain Policy.Admin")
 	case p.Default != "" && !slices.Contains(p.Roles, p.Default):
 		return invalid("Policy.Roles must contain Policy.Default")
+	case slices.ContainsFunc(p.Managers, func(r rbac.Role) bool { return !slices.Contains(p.Roles, r) }):
+		return invalid("Policy.Roles must contain every role of Policy.Managers")
 	case p.Default == p.Admin:
 		return invalid("Policy.Default cannot be Policy.Admin")
+	case slices.Contains(p.Managers, p.Default):
+		return invalid("Policy.Default cannot be in Policy.Managers")
 	case p.Default != s.cfg.role:
 		return invalid("Policy.Default differs from the Store's WithDefaultRole")
 	case p.Domain != s.cfg.domain:
@@ -227,15 +261,15 @@ func NewService(s *Store, p Policy, opts ...ServiceOption) (*Service, error) {
 	return svc, nil
 }
 
-// checkCaller refuses a caller who is not an administrator before expensive
-// work. The check in the write's transaction decides.
+// checkCaller refuses a caller who is not an administrator or manager before
+// expensive work. The checks in the write's transaction decide.
 func (s *Service) checkCaller(ctx context.Context) error {
 	id, called := s.caller(ctx)
 	if !called {
 		return nil
 	}
 	return s.store.read(ctx, "check_caller", func(q renamed) error {
-		return (&change{ctx: ctx, s: s, q: q}).requireAdmin(id)
+		return (&change{ctx: ctx, s: s, q: q}).requireManager(id)
 	})
 }
 
@@ -267,9 +301,13 @@ func (s *Service) reload(ctx context.Context) error {
 // writeOp is one Service write. Its functions can run more than once, when the
 // database is busy.
 type writeOp struct {
-	name string
+	op Op
+	// id is the account or group the write was asked for, empty for one that
+	// creates. accounts are the other accounts it names.
+	id       string
+	accounts []string
 	// guarded marks a write left to the application's route guard: it skips
-	// the check that the caller is an administrator.
+	// the check that the caller is an administrator or manager.
 	guarded bool
 	// target looks up what the write changes and checks its version.
 	target func(*change) error
@@ -298,7 +336,7 @@ type change struct {
 // its steps decides which error a caller sees.
 func (s *Service) write(ctx context.Context, op writeOp) error {
 	callerID, called := s.caller(ctx)
-	return s.store.write(ctx, op.name, func(tx *sqlitedb.Tx, q renamed) (entry, error) {
+	return s.store.write(ctx, string(op.op), func(tx *sqlitedb.Tx, q renamed) (entry, error) {
 		c := s.begin(ctx, tx, q)
 		err := c.run(op, callerID, called)
 		return c.done, err
@@ -307,21 +345,33 @@ func (s *Service) write(ctx context.Context, op writeOp) error {
 
 // run applies the rules of [Service] around op.
 func (c *change) run(op writeOp, callerID string, called bool) error {
-	// 1. Caller.
+	// 1. Credential of the request and WithConfirm.
+	w := Write{Op: op.op, TargetID: op.id, ProfileOnly: op.guarded, HasCaller: called}
+	if called {
+		w.CallerID = callerID
+	}
+	if err := c.confirm(w); err != nil {
+		return err
+	}
+	// 2. Caller.
 	if called && !op.guarded {
-		if err := c.requireAdmin(callerID); err != nil {
+		if err := c.requireManager(callerID); err != nil {
 			return err
 		}
 	}
-	// 2. Target and version.
+	// 3. Target and version.
 	if op.target != nil {
 		if err := op.target(c); err != nil {
 			return err
 		}
 	}
-	// 3. Remember.
+	// 4. Administrators, as far as the write names them.
+	admins, err := c.protect(op, callerID, called)
+	if err != nil {
+		return err
+	}
+	// Remember.
 	var before []string
-	var err error
 	if called {
 		if before, err = c.effectiveRoles(callerID); err != nil {
 			return err
@@ -331,11 +381,15 @@ func (c *change) run(op writeOp, callerID string, called bool) error {
 	if err != nil {
 		return err
 	}
-	// 4. Apply.
+	// Apply.
 	if err := op.apply(c); err != nil {
 		return err
 	}
 	if err := c.raiseVersions(); err != nil {
+		return err
+	}
+	// 4. Administrators, as far as the write changed who is one.
+	if err := admins.unchanged(c); err != nil {
 		return err
 	}
 	// 5. Own roles.
@@ -366,24 +420,6 @@ func (c *change) run(op writeOp, callerID string, called bool) error {
 
 func (s *Service) begin(ctx context.Context, tx *sqlitedb.Tx, q renamed) *change {
 	return &change{ctx: ctx, s: s, tx: tx, q: q, now: tx.NowMillis(), users: map[string]bool{}, groups: map[string]bool{}}
-}
-
-// requireAdmin checks in the database that id is an enabled administrator.
-func (c *change) requireAdmin(id string) error {
-	enabled, err := c.q.has(c.ctx, "SELECT 1 FROM auth_users WHERE id = ? AND disabled_at = 0", id)
-	if err != nil {
-		return err
-	}
-	if enabled {
-		roles, err := c.effectiveRoles(id)
-		if err != nil {
-			return err
-		}
-		if slices.Contains(roles, string(c.s.policy.Admin)) {
-			return nil
-		}
-	}
-	return fail(apperr.CodeForbidden, ErrNotAdmin, "only an administrator can do this")
 }
 
 // effectiveRoles returns the sorted effective roles of an account.

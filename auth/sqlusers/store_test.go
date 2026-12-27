@@ -209,6 +209,7 @@ func TestInvalidOptions(t *testing.T) {
 	must(t, err)
 	for name, change := range map[string]func(*sqlusers.Policy){
 		"default is admin":    func(p *sqlusers.Policy) { p.Default = "admin" },
+		"default is manager":  func(p *sqlusers.Policy) { p.Managers = []rbac.Role{"editor", "member"} },
 		"no admin":            func(p *sqlusers.Policy) { p.Admin = "" },
 		"empty role":          func(p *sqlusers.Policy) { p.Roles = append(p.Roles, "") },
 		"admin not listed":    func(p *sqlusers.Policy) { p.Admin = "root" },

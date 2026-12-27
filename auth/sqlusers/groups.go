@@ -138,7 +138,7 @@ func (s *Service) CreateGroup(ctx context.Context, in NewGroup) (Group, error) {
 	var id string
 	var out Group
 	err := s.write(ctx, writeOp{
-		name: "create_group",
+		op: OpCreateGroup,
 		apply: func(c *change) error {
 			name, err := normalizeGroupName(in.Name)
 			if err != nil {
@@ -212,7 +212,8 @@ func (s *Service) Groups(ctx context.Context) ([]Group, error) {
 func (s *Service) UpdateGroup(ctx context.Context, id string, in GroupChange, ifVersion int64) (Group, error) {
 	var out Group
 	err := s.write(ctx, writeOp{
-		name:   "update_group",
+		op:     OpUpdateGroup,
+		id:     id,
 		target: func(c *change) error { return c.targetGroup(id, ifVersion) },
 		apply:  func(c *change) error { return c.updateGroup(id, in) },
 		result: func(c *change) (err error) {
@@ -282,9 +283,11 @@ func (c *change) updateGroup(id string, in GroupChange) error {
 func (s *Service) ChangeMembers(ctx context.Context, id string, in MemberChange, ifVersion int64) (Group, error) {
 	var out Group
 	err := s.write(ctx, writeOp{
-		name:   "change_members",
-		target: func(c *change) error { return c.targetGroup(id, ifVersion) },
-		apply:  func(c *change) error { return c.changeMembers(id, in) },
+		op:       OpChangeMembers,
+		id:       id,
+		accounts: slices.Concat(in.Add, in.Remove),
+		target:   func(c *change) error { return c.targetGroup(id, ifVersion) },
+		apply:    func(c *change) error { return c.changeMembers(id, in) },
 		result: func(c *change) (err error) {
 			out, err = group(c.ctx, c.q, id)
 			return err
@@ -340,7 +343,8 @@ func (c *change) changeMembers(id string, in MemberChange) error {
 // [ErrLastAdmin] or [ErrReload]; with ErrReload the group is gone.
 func (s *Service) DeleteGroup(ctx context.Context, id string, ifVersion int64) error {
 	err := s.write(ctx, writeOp{
-		name:   "delete_group",
+		op:     OpDeleteGroup,
+		id:     id,
 		target: func(c *change) error { return c.targetGroup(id, ifVersion) },
 		apply: func(c *change) error {
 			members, err := c.q.strings(c.ctx, "SELECT user_id FROM auth_group_members WHERE group_id = ? ORDER BY user_id", id)

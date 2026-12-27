@@ -10,8 +10,8 @@ require (
 	github.com/aurimasniekis/go-x/auth/rbac v0.1.0
 	github.com/aurimasniekis/go-x/auth/session v0.7.0
 	github.com/aurimasniekis/go-x/auth/sqlstore v0.9.2
-	github.com/aurimasniekis/go-x/auth/token v0.9.0
-	github.com/aurimasniekis/go-x/auth/webapi v0.5.0
+	github.com/aurimasniekis/go-x/auth/token v0.11.0
+	github.com/aurimasniekis/go-x/auth/webapi v0.6.0
 	github.com/aurimasniekis/go-x/sqlitedb v0.3.1
 	github.com/aurimasniekis/go-x/ulid v0.3.0
 	modernc.org/sqlite v1.64.0

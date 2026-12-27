@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/aurimasniekis/go-x/apperr"
 	"github.com/aurimasniekis/go-x/auth/password"
 	"github.com/aurimasniekis/go-x/auth/rbac"
 	"github.com/aurimasniekis/go-x/auth/session"
@@ -33,7 +34,11 @@ type service struct {
 	api    *webapi.API
 	store  *sqlusers.Store
 	users  *sqlusers.Service
-	close  func()
+	// What another Service on the same store needs.
+	sessions *session.Manager
+	engine   *rbac.Engine
+	hasher   *password.Hasher
+	close    func()
 }
 
 func newService(ctx context.Context, opts ...sqlusers.Option) service {
@@ -79,7 +84,7 @@ func newService(ctx context.Context, opts ...sqlusers.Option) service {
 		RecoveryKey: []byte("0123456789abcdef0123456789abcdef"), // from your secret store
 	})
 	check(err)
-	return service{db: db, tokens: tokens, api: api, store: store, users: users, close: func() {
+	return service{db: db, tokens: tokens, api: api, store: store, users: users, sessions: sessions, engine: engine, hasher: hasher, close: func() {
 		_ = db.Close()
 		_ = os.RemoveAll(dir)
 	}}
@@ -241,6 +246,77 @@ func ExampleWithEndAccess() {
 	_, err = s.tokens.Authenticate(ctx, secret, netip.Addr{})
 	fmt.Println(err == nil)
 	// Output: false
+}
+
+// WithConfirm adds a rule of the application to every write, inside its
+// transaction. This one refuses system calls, except the one that makes the
+// first account.
+func ExampleWithConfirm() {
+	ctx := context.Background()
+	s := newService(ctx)
+	defer s.close()
+
+	users, err := sqlusers.NewService(s.store,
+		sqlusers.Policy{Admin: "admin", Roles: []rbac.Role{"admin", "viewer"}, Default: "viewer"},
+		sqlusers.WithSessions(s.sessions),
+		sqlusers.WithRBAC(s.engine),
+		sqlusers.WithHasher(s.hasher),
+		sqlusers.WithConfirm(func(_ context.Context, _ *sqlitedb.Tx, w sqlusers.Write) error {
+			if !w.HasCaller && w.Op != sqlusers.OpCreateFirst {
+				return apperr.New(apperr.CodeForbidden, "sign in first")
+			}
+			return nil
+		}),
+	)
+	check(err)
+
+	admin, err := users.CreateFirst(ctx, sqlusers.NewAccount{Username: "alice", Password: "correct horse battery staple"})
+	fmt.Println(admin.Username, err)
+	_, err = users.Create(ctx, sqlusers.NewAccount{Username: "bob"})
+	fmt.Println(apperr.CodeOf(err))
+	// Output:
+	// alice <nil>
+	// forbidden
+}
+
+// Managers may administer users like administrators, but cannot touch an
+// administrator or make one.
+func ExamplePolicy_managers() {
+	ctx := context.Background()
+	s := newService(ctx)
+	defer s.close()
+
+	users, err := sqlusers.NewService(s.store,
+		sqlusers.Policy{
+			Admin: "admin", Roles: []rbac.Role{"admin", "editor", "viewer"}, Default: "viewer",
+			Managers: []rbac.Role{"editor"},
+		},
+		sqlusers.WithSessions(s.sessions),
+		sqlusers.WithRBAC(s.engine),
+		// Here the signed-in account comes from the application.
+		sqlusers.WithCaller(func(ctx context.Context) (string, bool) {
+			id, ok := ctx.Value(actorKey{}).(string)
+			return id, ok
+		}),
+	)
+	check(err)
+
+	admin, err := users.Create(ctx, sqlusers.NewAccount{Username: "alice", Roles: []rbac.Role{"admin"}})
+	check(err)
+	lead, err := users.Create(ctx, sqlusers.NewAccount{Username: "lea", Roles: []rbac.Role{"editor"}})
+	check(err)
+
+	as := context.WithValue(ctx, actorKey{}, lead.ID)
+	_, err = users.Create(as, sqlusers.NewAccount{Username: "bob", Roles: []rbac.Role{"editor"}})
+	fmt.Println(err)
+	_, err = users.Create(as, sqlusers.NewAccount{Username: "eve", Roles: []rbac.Role{"admin"}})
+	fmt.Println(errors.Is(err, sqlusers.ErrNotAdmin))
+	err = users.Delete(as, admin.ID, admin.Version)
+	fmt.Println(errors.Is(err, sqlusers.ErrNotAdmin))
+	// Output:
+	// <nil>
+	// true
+	// true
 }
 
 // An app marks an address as verified after the person proved it is theirs,
