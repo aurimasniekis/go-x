@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.2.0...auth/sqlusers/v0.2.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **auth/sqlusers:** confirm the session in the transaction of an account change ([#566](https://github.com/aurimasniekis/go-x/issues/566)) ([4a9f279](https://github.com/aurimasniekis/go-x/commit/4a9f279ef448317dd9515a8a201e025f7b5e47fc))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.1.1...auth/sqlusers/v0.2.0) (2026-12-26)
 
 
