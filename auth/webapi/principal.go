@@ -134,7 +134,9 @@ func (a *API) Browser() func(http.Handler) http.Handler {
 				u, err := a.cfg.Users.UserByID(r.Context(), s.UserID)
 				switch {
 				case err == nil:
-					r = withIdentity(r, a.sessionIdentity(u, s))
+					// Read the cookie before the handler can change r.Header.
+					raw, _ := a.cookie.Value(r)
+					r = withIdentity(r, a.sessionIdentity(u, s), a.sessionCheck(raw))
 				case !errors.Is(err, ErrNotFound):
 					a.fail(w, r, a.internal("load user", err))
 					return
@@ -180,7 +182,7 @@ func (a *API) bearer(next http.Handler, required bool) http.Handler {
 			a.fail(w, r, err)
 			return
 		}
-		next.ServeHTTP(w, withIdentity(r, id))
+		next.ServeHTTP(w, withIdentity(r, id, a.tokenCheck(id.p.TokenID)))
 	})
 }
 

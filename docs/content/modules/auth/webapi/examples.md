@@ -175,6 +175,45 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-API.OpenAPI)
 
+### CallerCheckFrom
+
+A write of the service confirms, inside its transaction, that the session or API token of the request still works.
+
+```go
+api, _, tokens := exampleAPI()
+save := func(ctx context.Context) error {
+    // The service begins its transaction here.
+    var tx session.Querier = noTx{}
+    if check, ok := webapi.CallerCheckFrom(ctx); ok {
+        if err := check(ctx, tx); err != nil {
+            return fmt.Errorf("save note: %w", err) // roll back
+        }
+    }
+    return nil // write and commit
+}
+
+raw, rec, _ := tokens.Issue(context.Background(), token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: "u1"})
+handler := api.Authenticate()(api.RequireAuth(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+    fmt.Println(save(r.Context()))
+    // The token is revoked while the request runs.
+    _ = tokens.Revoke(context.WithoutCancel(r.Context()), rec.ID)
+    // A service answers 401 to this error.
+    fmt.Println(errors.Is(save(r.Context()), webapi.ErrSessionEnded))
+})))
+req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/notes", http.NoBody)
+req.Header.Set("Authorization", "Bearer "+raw)
+handler.ServeHTTP(httptest.NewRecorder(), req)
+```
+
+Output:
+
+```text
+<nil>
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auth/webapi#example-CallerCheckFrom)
+
 ### ChangeCheckFrom
 
 A user store calls the check of a write inside its transaction, before it compares or writes anything.

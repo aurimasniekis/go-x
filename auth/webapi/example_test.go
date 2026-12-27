@@ -62,6 +62,41 @@ func ExampleChangeCheckFrom() {
 	// true <nil> new-hash
 }
 
+// noTx stands in for the transaction of a write: the memory stores of this
+// example ignore it. A service passes its *sql.Tx.
+type noTx struct{ session.Querier }
+
+// A write of the service confirms, inside its transaction, that the session
+// or API token of the request still works.
+func ExampleCallerCheckFrom() {
+	api, _, tokens := exampleAPI()
+	save := func(ctx context.Context) error {
+		// The service begins its transaction here.
+		var tx session.Querier = noTx{}
+		if check, ok := webapi.CallerCheckFrom(ctx); ok {
+			if err := check(ctx, tx); err != nil {
+				return fmt.Errorf("save note: %w", err) // roll back
+			}
+		}
+		return nil // write and commit
+	}
+
+	raw, rec, _ := tokens.Issue(context.Background(), token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: "u1"})
+	handler := api.Authenticate()(api.RequireAuth(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		fmt.Println(save(r.Context()))
+		// The token is revoked while the request runs.
+		_ = tokens.Revoke(context.WithoutCancel(r.Context()), rec.ID)
+		// A service answers 401 to this error.
+		fmt.Println(errors.Is(save(r.Context()), webapi.ErrSessionEnded))
+	})))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/notes", http.NoBody)
+	req.Header.Set("Authorization", "Bearer "+raw)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	// Output:
+	// <nil>
+	// true
+}
+
 // exampleAPI wires the collaborators a service already has: a user store,
 // the session manager, RBAC and the API token manager.
 func exampleAPI() (*webapi.API, *webapitest.MemoryStore, *token.Manager[webapi.TokenScope]) {
