@@ -21,14 +21,17 @@ when the service commits the account change before it ends the sessions: see
 | `POST /login` | user exists and is enabled; password hash; two-factor not reset or turned on | 401 `invalid_credentials`, counted by the throttle like a wrong password |
 | SSO sign-in | user exists and is enabled; identity still linked to that user; with `WithSSOSecondFactor`, two-factor as above | redirect with `sso_error=failed` |
 | `POST /login/2fa` | user; password hash; two-factor not reset or enrolled again | 401 `unauthenticated` |
-| `POST /reauth` | user; password hash; two-factor not reset or enrolled again | 401 `unauthenticated` |
+| `POST /reauth` | user; password hash; two-factor unchanged | 401 `unauthenticated` |
 | SSO reauthentication | as `/reauth`, and the identity still linked to that user | redirect with `sso_error=failed` |
-| `POST /password` | user; the hash is the one this request wrote; two-factor not reset or enrolled again | 401 `unauthenticated` |
+| `POST /password` | user; the hash is the one this request wrote; two-factor unchanged | 401 `unauthenticated` |
 | `POST /2fa/confirm` | user; password hash; two-factor still on with the confirmed secret | 401 `unauthenticated`, no recovery codes shown |
-| `POST /tokens` | the session that asked is still live; user; password hash; two-factor not reset or enrolled again | 401 `unauthenticated` |
-| Linking an SSO identity | before the link and again after it: the session that asked is still live; user; password hash; two-factor not reset or enrolled again | redirect with `sso_error=failed`; the link this request made is removed |
+| `POST /tokens` | the session that asked is still live; user; password hash; two-factor unchanged | 401 `unauthenticated` |
+| Linking an SSO identity | before the link and again after it: the session that asked is still live; user; password hash; two-factor unchanged | redirect with `sso_error=failed`; the link this request made is removed |
 
 An SSO sign-in does not compare the password hash: it did not use the password.
+
+"Two-factor unchanged" means that it is as it was when the request was
+allowed: off, or on with the same secret.
 
 A hash that differs is not always a new password: a sign-in replaces a hash
 whose parameters are out of date. When the request carried the password, it is
@@ -58,8 +61,9 @@ by another request in the meantime. The API answers the same way (401
 A request may take a while, for example to send its body. These requests
 therefore check the session and the account again directly before they write:
 the session that asked is still live, the user exists and is enabled, and
-two-factor was not reset or enrolled again. A password hash that changed
-meanwhile refuses them too.
+two-factor is unchanged. A password hash that changed meanwhile refuses them
+too. `POST /2fa/enroll` and `POST /2fa/confirm` turn two-factor on, so their own
+writes compare that: when it is on already, they answer 409 `conflict`.
 
 | Path | Refusal is audited as |
 | ---- | --------------------- |
@@ -124,6 +128,12 @@ before the write stays for every store. Prove it with
 `webapitest.RunChangeCheck`, on the store and on every wrapper around it. A
 wrapper that replaces the context, or writes with SQL of its own, loses the
 check.
+
+`RunChangeCheck` cannot see which Querier the store passes, nor whether the
+check and the write share one transaction: a store that only holds a lock while
+the check runs passes too. Add a test with a real `session.Manager` on your
+database and the store's own transaction: end the session, and require that the
+write is refused and nothing is stored.
 
 ### The store and its database
 

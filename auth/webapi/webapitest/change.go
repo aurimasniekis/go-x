@@ -36,6 +36,12 @@ type accountWrite struct {
 // not include it, because the support is optional. LinkIdentity and
 // UnlinkIdentity are checked when the store implements [webapi.IdentityLinker].
 // The function makes a fresh, empty store for each subtest.
+//
+// It cannot see which Querier the store passes to the check, nor whether the
+// check and the write share one transaction: a store that only holds a lock
+// while the check runs passes too. Test that as well, with a real
+// session.Manager on your database and the store's own transaction: end the
+// session, and require that the write is refused and nothing is stored.
 func RunChangeCheck(t *testing.T, newStore func(t *testing.T) Seeder) {
 	t.Helper()
 	writes := accountWrites()
@@ -147,21 +153,24 @@ func runAccountWrite(t *testing.T, newStore func(t *testing.T) Seeder, w account
 }
 
 // checkHoldsWriters starts another write of the account from inside the check:
-// it must wait until the checked write is over.
+// it must not take effect before the checked write is over. It may wait for
+// the lock or fail.
 func checkHoldsWriters(t *testing.T, s Seeder, w accountWrite) {
 	t.Helper()
 	ctx := t.Context()
 	var once sync.Once
 	other := make(chan struct{})
-	early, called := false, false
+	early, tookEffect, called := false, false, false
 	checked := webapi.ContextWithChangeCheck(ctx, func(context.Context, session.Querier, webapi.User) error {
 		called = true
 		once.Do(func() {
 			go func() {
 				defer close(other)
-				// Its result does not matter, only when it returns.
-				_, _ = s.ReplacePasswordHash(ctx, "u1", "hash-1", "hash-other")
+				ok, err := s.ReplacePasswordHash(ctx, "u1", "hash-1", "hash-other")
+				tookEffect = ok && err == nil
 			}()
+			// A write that is still waiting is held back. One that returned
+			// is judged by its result, below.
 			select {
 			case <-other:
 				early = true
@@ -177,8 +186,8 @@ func checkHoldsWriters(t *testing.T, s Seeder, w accountWrite) {
 		t.Fatalf("the check was not called: %v", err)
 	}
 	<-other
-	if early {
-		t.Error("another write of the account finished while the check ran: call the check inside the transaction, after locking the account")
+	if early && tookEffect {
+		t.Error("another write of the account took effect while the check ran: call the check inside the transaction, after locking the account")
 	}
 }
 
