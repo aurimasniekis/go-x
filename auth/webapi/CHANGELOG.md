@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.7.1...auth/webapi/v0.8.0) (2026-12-27)
+
+
+### Features
+
+* **auth/webapi:** describe operations and fields in OpenAPI() ([#588](https://github.com/aurimasniekis/go-x/issues/588)) ([20edb5c](https://github.com/aurimasniekis/go-x/commit/20edb5c879057a0f74f6162f9b78c298dc3f8c36))
+
 ## [0.7.1](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.7.0...auth/webapi/v0.7.1) (2026-12-27)
 
 
