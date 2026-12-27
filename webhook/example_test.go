@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aurimasniekis/go-x/netpolicy"
@@ -93,6 +94,36 @@ func Example() {
 	// Output:
 	// user.created alice
 	// true
+}
+
+// The network rules live in the application's settings and can change while
+// deliveries wait.
+func ExampleWithNetworkPolicy() {
+	ctx := context.Background()
+	db, _, closeAll := open(ctx)
+	defer closeAll()
+
+	// A real application reads its settings through a read connection.
+	var allowLocal atomic.Bool
+	rules := func(context.Context) (netpolicy.Policy, error) {
+		if !allowLocal.Load() {
+			return netpolicy.Policy{}, nil // https to public addresses only
+		}
+		return netpolicy.Policy{AllowPrivate: true, AllowHTTP: func(string) bool { return true }}, nil
+	}
+	hooks, err := webhook.New(db, newSealer(), netpolicy.Policy{}, webhook.WithNetworkPolicy(rules))
+	must(err)
+
+	in := webhook.EndpointInput{URL: "http://127.0.0.1:9/hook", Events: []string{"*"}}
+	_, _, err = hooks.CreateEndpoint(ctx, db.Write(), in)
+	fmt.Println(errors.Is(err, webhook.ErrInvalidEndpoint))
+
+	allowLocal.Store(true) // the setting changed
+	_, _, err = hooks.CreateEndpoint(ctx, db.Write(), in)
+	fmt.Println(err)
+	// Output:
+	// true
+	// <nil>
 }
 
 func ExampleVerify() {

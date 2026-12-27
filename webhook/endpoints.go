@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/apperr"
+	"github.com/aurimasniekis/go-x/netpolicy"
 	"github.com/aurimasniekis/go-x/redact"
 )
 
@@ -128,9 +129,9 @@ var (
 	errURLFragment   = errors.New("url has a fragment")
 )
 
-// checkURL applies the network policy to a stored or given URL. Its errors
+// checkURL applies a network policy to a stored or given URL. Its errors
 // hold no path or query.
-func (h *Hooks) checkURL(raw string) error {
+func checkURL(p netpolicy.Policy, raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return errUnparsableURL
@@ -138,14 +139,18 @@ func (h *Hooks) checkURL(raw string) error {
 	if u.Fragment != "" {
 		return errURLFragment
 	}
-	return h.policy.CheckURL(u)
+	return p.CheckURL(u)
 }
 
-func (h *Hooks) validateURL(rawURL string) error {
+func (h *Hooks) validateURL(ctx context.Context, rawURL string) error {
 	if len(rawURL) > maxURLLen {
 		return invalidEndpoint(nil, "url is too long")
 	}
-	if err := h.checkURL(rawURL); err != nil {
+	p, err := h.lookupPolicy(ctx)
+	if err != nil {
+		return fail(apperr.CodeUnavailable, fmt.Errorf("%w: %w", ErrPolicy, err), "the network policy is not available")
+	}
+	if err := checkURL(p, rawURL); err != nil {
 		return invalidEndpoint(err, "url is not allowed")
 	}
 	return nil
@@ -191,10 +196,11 @@ func (h *Hooks) seal(id string, secret redact.Secret[string]) ([]byte, error) {
 // unpadded base64url. The whole string, prefix included, is the HMAC key. A
 // new secret is returned only here and by [Hooks.RotateSecret]; the database
 // holds it sealed. It returns an error wrapping [ErrInvalidEndpoint] for
-// unusable input.
+// unusable input, and one wrapping [ErrPolicy] when the function of
+// [WithNetworkPolicy] fails.
 func (h *Hooks) CreateEndpoint(ctx context.Context, q Querier, in EndpointInput) (Endpoint, redact.Secret[string], error) {
 	var none redact.Secret[string]
-	if err := h.validateURL(in.URL); err != nil {
+	if err := h.validateURL(ctx, in.URL); err != nil {
 		return Endpoint{}, none, err
 	}
 	if err := validateFields(in.Description, in.Events); err != nil {
@@ -279,7 +285,8 @@ func (h *Hooks) Endpoints(ctx context.Context, q Querier) ([]Endpoint, error) {
 // picked up by [Hooks.Run] only at its next poll, within a minute.
 //
 // It returns an error wrapping [ErrNotFound] for an unknown id, [ErrVersion]
-// for a stale or zero ifVersion, and [ErrInvalidEndpoint] for unusable input.
+// for a stale or zero ifVersion, [ErrInvalidEndpoint] for unusable input, and
+// [ErrPolicy] when a URL is given and the function of [WithNetworkPolicy] fails.
 // An unchanged URL is not checked against the policy again.
 func (h *Hooks) UpdateEndpoint(ctx context.Context, q Querier, id string, in EndpointUpdate, ifVersion int64) (Endpoint, error) {
 	if ifVersion == 0 {
@@ -299,7 +306,7 @@ func (h *Hooks) UpdateEndpoint(ctx context.Context, q Querier, id string, in End
 	// Only a new URL is checked, so that an endpoint the policy no longer
 	// allows can still be disabled.
 	if in.URL != nil {
-		if err := h.validateURL(*in.URL); err != nil {
+		if err := h.validateURL(ctx, *in.URL); err != nil {
 			return Endpoint{}, err
 		}
 		e.URL = *in.URL

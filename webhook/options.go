@@ -8,6 +8,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/backoff"
 	"github.com/aurimasniekis/go-x/clock"
+	"github.com/aurimasniekis/go-x/netpolicy"
 )
 
 // Defaults of the options of [New].
@@ -53,6 +54,7 @@ type config struct {
 	clk                     clock.Clock
 	log                     *slog.Logger
 	attemptHook             AttemptHook
+	netPolicy               func(context.Context) (netpolicy.Policy, error)
 }
 
 // WithHeaderPrefix sets the prefix of the Event-Id, Event-Type, Delivery-Id
@@ -130,6 +132,43 @@ func WithAttemptHook(f AttemptHook) Option {
 	}
 }
 
+// WithNetworkPolicy makes f decide which URLs and addresses may be sent to,
+// for rules that change while the Hooks is in use, such as rules kept in the
+// application's settings. f replaces the policy given to [New] everywhere; a
+// nil f is ignored.
+//
+// f is called at each attempt, after the delivery is claimed, so waiting
+// deliveries and retries follow the rules of that moment. The check of the URL,
+// the check of the address when connecting and the request of one attempt all
+// use the policy of that one call. [Hooks.CreateEndpoint], and
+// [Hooks.UpdateEndpoint] given a URL, call it too, with their ctx.
+//
+// When f returns an error or panics at an attempt, nothing is sent and the
+// attempt fails with the class "network policy unavailable": it is recorded,
+// counts and is retried like any other failure, and the error is logged. When
+// an endpoint is saved, nothing is stored and the returned error wraps
+// [ErrPolicy] and, for an error of f, that error.
+//
+// Each attempt makes a connection of its own, closed afterwards, so no
+// connection opened under an earlier policy carries a later request.
+//
+// f runs on several goroutines at once. It must not write to the database of
+// the Hooks or wait for its write connection: endpoints can be saved inside the
+// caller's transaction, which holds it. So read the settings through a read
+// connection; f then sees them as committed, without what that transaction
+// has changed. At an attempt the ctx of f ends with the send timeout, which
+// covers the call and the request together. The attempt then fails even if f
+// has not returned, and f is left running until it does, so honor ctx.
+//
+// The returned value is used after f returns: do not change its slices later.
+func WithNetworkPolicy(f func(context.Context) (netpolicy.Policy, error)) Option {
+	return func(c *config) {
+		if f != nil {
+			c.netPolicy = f
+		}
+	}
+}
+
 // WithTables sets the table names; see [Tables]. Create them with
 // [Tables.Install] or [SchemaFor] for the same value.
 func WithTables(t Tables) Option { return func(c *config) { c.tables = t } }
@@ -145,9 +184,9 @@ func WithClock(clk clock.Clock) Option {
 }
 
 // WithLogger sets the logger. It gets failed sends and database errors, with
-// IDs, statuses and error classes, and the errors of the [AttemptHook]: no URL,
-// secret or body. Without it,
-// and for nil, nothing is logged.
+// IDs, statuses and error classes, and the errors of the [AttemptHook] and of
+// the function given to [WithNetworkPolicy]: no URL, secret or body of its own.
+// Without it, and for nil, nothing is logged.
 func WithLogger(l *slog.Logger) Option { return func(c *config) { c.log = l } }
 
 // validHeaderName reports whether s is an HTTP field name.

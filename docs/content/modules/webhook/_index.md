@@ -65,12 +65,19 @@ hooks, err = webhook.New(db, sealer, netpolicy.Policy{}, webhook.WithAttemptHook
         return feed.Add(ctx, q, "webhook_delivery", d.ID)
     }))
 
+// Network rules from your settings, looked up at each attempt and when an
+// endpoint URL is saved, instead of the policy given to New.
+hooks, err = webhook.New(db, sealer, netpolicy.Policy{}, webhook.WithNetworkPolicy(
+    func(ctx context.Context) (netpolicy.Policy, error) {
+        return settings.NetworkPolicy(ctx, db.Read())
+    }))
+
 // What Purge would remove, then remove it.
 deliveries, bytes, err := hooks.PurgePreview(ctx, before)
 removed, err := hooks.Purge(ctx, before)
 ```
 
-`feed` stands for your own code.
+`feed` and `settings` stand for your own code.
 
 `sqlitedb` needs a SQLite driver, for example
 `import _ "modernc.org/sqlite"`.

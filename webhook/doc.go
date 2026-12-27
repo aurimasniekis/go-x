@@ -17,7 +17,8 @@
 //
 // Endpoint URLs are checked against a netpolicy.Policy when saved and before
 // every send, and the address a name resolves to is checked when the
-// connection is made. Secrets are stored sealed by a [Sealer] and returned
+// connection is made. [WithNetworkPolicy] looks the policy up at each send,
+// for rules that change while the Hooks is in use. Secrets are stored sealed by a [Sealer] and returned
 // only when made. Response bodies and headers are never stored or logged.
 //
 // A [Hooks] is safe for concurrent use. Its zero value is not usable.

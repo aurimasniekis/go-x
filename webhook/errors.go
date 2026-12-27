@@ -32,6 +32,10 @@ var (
 	// or given secret are not acceptable (apperr.CodeInvalid). When the network
 	// policy refused the URL, the netpolicy error is wrapped too.
 	ErrInvalidEndpoint = errors.New("webhook: invalid endpoint")
+	// ErrPolicy means the function of [WithNetworkPolicy] returned an error or
+	// panicked while an endpoint was saved, so its URL could not be checked and
+	// nothing was stored (apperr.CodeUnavailable). It is not the input's fault.
+	ErrPolicy = errors.New("webhook: network policy not available")
 	// ErrInvalidEvent means an event has an unusable ID or type, both Data
 	// and Body, data that cannot be encoded as JSON, a Body that is not JSON,
 	// or a body over [MaxBodySize] (apperr.CodeInvalid).

@@ -47,7 +47,8 @@ type Hooks struct {
 
 // New returns a Hooks over db, whose tables must exist (see [Install]). s
 // seals endpoint secrets and p decides which URLs and addresses may be sent
-// to; the zero netpolicy.Policy allows https to public addresses only. It
+// to; the zero netpolicy.Policy allows https to public addresses only.
+// [WithNetworkPolicy] replaces p with rules that can change. It
 // returns an error wrapping [ErrInvalidOption] for a nil db or sealer or an
 // option out of range.
 func New(db *sqlitedb.DB, s Sealer, p netpolicy.Policy, opts ...Option) (*Hooks, error) {
