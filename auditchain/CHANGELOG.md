@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.7.0...auditchain/v0.8.0) (2026-12-27)
+
+
+### Features
+
+* **auditchain:** add Store.PruneChecked, a check in each batch of Prune ([#570](https://github.com/aurimasniekis/go-x/issues/570)) ([8f549e9](https://github.com/aurimasniekis/go-x/commit/8f549e99f279e03a2ac371b28575421a47793969))
+
 ## [0.7.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.6.0...auditchain/v0.7.0) (2026-12-26)
 
 
