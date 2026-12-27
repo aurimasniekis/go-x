@@ -22,6 +22,7 @@ func TestToMarkdown(t *testing.T) {
 		{"special mentions", "<!here> <!channel> <!everyone|everyone>", "@here @channel @everyone"},
 		{"date", "<!date^1700000000^{date}|Nov 14>", "Nov 14"},
 		{"date with link", "<!date^1700000000^{date}^https://example.com|Nov 14>", "[Nov 14](https://example.com)"},
+		{"date with link and no fallback", "<!date^1^{date}^https://example.com>", "<https://example.com>"},
 		{"date with refused link", "<!date^1^{date}^javascript:x|Nov 14>", "Nov 14"},
 		{"other command", "<!foo|bar> <!baz>", "bar !baz"},
 		{"link", "<https://example.com/a|text>", "[text](https://example.com/a)"},

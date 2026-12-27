@@ -59,7 +59,14 @@ on their own lines.
 
 Text, labels and names that would start a heading, a list, a rule or a code
 block at the start of a line or of a list item are escaped. A line or item of
-which nothing is left, such as a date without a fallback, is dropped.
+which nothing is left, such as a date without a fallback, is dropped. A date
+link without a fallback is written as `<url>`.
+
+A `!` directly before a link is escaped, so that the link is not an image. A
+zero-width space follows the `@` of a mention that directly follows text, so
+that the two do not read as an e-mail address. A link label of `x`, `X` or a
+space at the start of a list item is written as a character reference, so that
+it is not a task box.
 
 The name function gets a kind (`KindUser`, `KindChannel` or
 `KindUserGroup`) and an ID. What it returns is treated as untrusted: it is

@@ -39,9 +39,9 @@ const zeroWidthSpace = string(rune(0x200b))
 // Only absolute http and https URLs with a host and no user info, and mailto
 // URLs, up to 2048 bytes, become links; anything else is shown as the link's
 // text, as are links beyond 512 KiB of targets in one result. "<", ">", "|",
-// spaces and control characters in a URL are percent-encoded. Every "<", ">" and "&" of the input is escaped, so the only
-// "<" in the result starts a link and no mention, special mention or date can
-// come from the input.
+// spaces and control characters in a URL are percent-encoded. Every "<", ">"
+// and "&" of the input is escaped, so the only "<" in the result starts a link
+// and no mention, special mention or date can come from the input.
 //
 // Slack has no escape for its formatting characters, so literal "*", "_" and
 // "~" can still format text, and Slack shows a style only when its delimiters

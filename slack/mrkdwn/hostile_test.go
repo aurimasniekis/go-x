@@ -50,6 +50,8 @@ func hostileBodies() map[string]string {
 		"delimiters":               r("*_~ ", 30000),
 		"quote lines":              r("&gt; a\n", 20000),
 		"code spans":               r("`a ", 40000),
+		"adjacent code spans":      r("`a`", 43000),
+		"adjacent code mentions":   r("`<@U>`", 18000),
 	}
 }
 

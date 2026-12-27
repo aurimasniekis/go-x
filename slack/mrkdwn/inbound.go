@@ -2,6 +2,7 @@ package mrkdwn
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -44,7 +45,8 @@ var wwwRE = regexp.MustCompile(`(?i)(www)\.`)
 // escaped, also where they would start a heading, a list, a rule or a code
 // block. In code blocks and inline code, mentions and links are written as
 // their names and URLs, and backticks in a name become "'". A zero-width space
-// is put into a name where it would read as a URL or an e-mail address.
+// is put into a name where it would read as a URL or an e-mail address, and
+// after the "@" of a mention that directly follows text.
 //
 // The input and what name returns are untrusted. ToMarkdown never panics, and
 // text longer than [MaxSource] bytes is cut and ends with "…". name is called
@@ -194,7 +196,7 @@ func (c *inbound) line(l string) {
 	mark, rest, list := listMarker(body)
 	if list {
 		// An item of which nothing is left, such as a date without a fallback, is dropped.
-		md := escapeBlockStart(c.inline(rest, 0))
+		md := escapeTaskBox(escapeBlockStart(c.inline(rest, 0)))
 		if md == "" {
 			return
 		}
@@ -245,6 +247,15 @@ func escapeBlockStart(md string) string {
 	return md
 }
 
+// escapeTaskBox writes the label of a link that starts a list item as a character reference where it would be read
+// as a task box: "x", "X" or a space.
+func escapeTaskBox(md string) string {
+	if len(md) > 2 && md[0] == '[' && md[2] == ']' && strings.IndexByte("xX \t\r\n\f", md[1]) >= 0 {
+		return "[&#" + strconv.Itoa(int(md[1])) + ";" + md[2:]
+	}
+	return md
+}
+
 // listMarker splits a list line into its Markdown marker and its text.
 func listMarker(s string) (mark, rest string, ok bool) {
 	for _, p := range []string{"• ", "◦ ", "- "} {
@@ -273,6 +284,8 @@ func (c *inbound) inline(s string, depth int) string {
 	var toks []token
 	// noTick is set when no further backtick closes a code span.
 	noTick := false
+	// run holds the content of the last code token: appending to a string for every span would be quadratic.
+	var run strings.Builder
 	for i := 0; i < len(s); {
 		switch s[i] {
 		case '<':
@@ -289,12 +302,13 @@ func (c *inbound) inline(s string, depth int) string {
 				n := strings.IndexByte(s[i+1:], '`')
 				if n > 0 {
 					// Two code spans side by side would share their backticks, so they become one.
-					switch code := c.plain(s[i+1 : i+1+n]); {
-					case code == "":
-					case len(toks) > 0 && toks[len(toks)-1].code != "":
-						toks[len(toks)-1].code += code
-					default:
-						toks = append(toks, token{code: code})
+					if code := c.plain(s[i+1 : i+1+n]); code != "" {
+						if len(toks) == 0 || toks[len(toks)-1].code == "" {
+							toks = append(toks, token{})
+							run.Reset()
+						}
+						run.WriteString(code)
+						toks[len(toks)-1].code = run.String()
 					}
 					i += n + 2
 					continue
@@ -313,6 +327,7 @@ func (c *inbound) inline(s string, depth int) string {
 		i += n
 	}
 	pair(toks)
+	separate(toks)
 	var b strings.Builder
 	for _, t := range toks {
 		switch {
@@ -330,6 +345,29 @@ func (c *inbound) inline(s string, depth int) string {
 }
 
 func (t token) finished() bool { return t.md != "" || t.code != "" }
+
+// separate keeps neighboring tokens from reading as something else in Markdown: a "!" before a link would make an
+// image, and text before the "@" of a mention could make an e-mail address with the name.
+func separate(toks []token) {
+	// text is set when something other than a space is before the token; style marks do not count.
+	text := false
+	for i := range toks {
+		t := &toks[i]
+		if i+1 < len(toks) && strings.HasPrefix(toks[i+1].md, "[") {
+			if t.r == '!' && t.mark == "" {
+				t.md = `\!`
+			} else if rest, ok := strings.CutSuffix(t.md, "!"); ok {
+				t.md = rest + `\!`
+			}
+		}
+		if text && strings.HasPrefix(t.md, "@") {
+			t.md = "@" + zeroWidthSpace + strings.TrimPrefix(t.md[1:], zeroWidthSpace)
+		}
+		if t.mark == "" {
+			text = t.finished() || !unicode.IsSpace(t.r)
+		}
+	}
+}
 
 // pair marks the "*", "_" and "~" tokens that open and close a style, as Slack reads them: an opener follows a
 // space or punctuation and precedes text, a closer the other way round.
@@ -375,7 +413,11 @@ func (c *inbound) sequence(s string, depth int) string {
 			// <!date^timestamp^format^link|fallback>
 			if f := strings.SplitN(rest, "^", 3); len(f) == 3 {
 				if u, ok := allowedURL(decode(f[2])); ok {
-					return markdownLink(c.inline(label, depth+1), u)
+					// A date without a fallback would be a link with no text.
+					if md := c.inline(label, depth+1); strings.TrimSpace(md) != "" {
+						return markdownLink(md, u)
+					}
+					return "<" + u + ">"
 				}
 			}
 		}
