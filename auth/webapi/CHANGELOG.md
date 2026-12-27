@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.1](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.6.0...auth/webapi/v0.6.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **auth/webapi:** end the sessions of an unlinked identity when the ([6a4aad8](https://github.com/aurimasniekis/go-x/commit/6a4aad8b19021169d820b1376042782a1e96fa7d))
+* **auth/webapi:** finish the grants reload after a first SSO sign-in ([#582](https://github.com/aurimasniekis/go-x/issues/582)) ([6a4aad8](https://github.com/aurimasniekis/go-x/commit/6a4aad8b19021169d820b1376042782a1e96fa7d))
+
 ## [0.6.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.5.2...auth/webapi/v0.6.0) (2026-12-27)
 
 
