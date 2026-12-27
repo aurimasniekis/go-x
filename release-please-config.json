@@ -280,6 +280,9 @@
     "settings": {
       "component": "settings"
     },
+    "slack/mrkdwn": {
+      "component": "slack/mrkdwn"
+    },
     "spa": {
       "component": "spa"
     },
