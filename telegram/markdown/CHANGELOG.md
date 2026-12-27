@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/telegram/markdown/v0.2.0...telegram/markdown/v0.2.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **telegram/markdown:** keep a link after an exclamation mark a link ([#559](https://github.com/aurimasniekis/go-x/issues/559)) ([9d49088](https://github.com/aurimasniekis/go-x/commit/9d4908896c5bce263a18290620a7c7981e25e76e))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/telegram/markdown/v0.1.1...telegram/markdown/v0.2.0) (2026-12-27)
 
 
