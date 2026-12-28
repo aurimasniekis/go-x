@@ -69,7 +69,7 @@ version. Changes made to the tables by hand, or through your own SQL, are not se
 ## WithRecord or auth/webapi's strict audit
 
 auth/webapi records audit events of its own requests. With
-[`webapi.WithStrictAudit`](../../../webapi/docs/account-changes.md) the `Store`
+[`webapi.WithStrictAudit`](../../webapi/docs/account-changes.md) the `Store`
 stores such an event in the transaction of the change, after the `WithRecord`
 functions, so a failure of either rolls everything back. There is nothing to
 configure on the store.
@@ -88,7 +88,7 @@ When first SSO sign-ins of one person race, one of them creates the account and
 the others get it. There is one account, one `account.created` for your
 function and one `user.signup` in the audit log, with or without strict audit:
 for the others the `Store` calls
-[`webapi.ReportExisting`](../../../webapi/docs/account-changes.md). A wrapper
+[`webapi.ReportExisting`](../../webapi/docs/account-changes.md). A wrapper
 around the `Store` must pass the context on for this too; check it with
 `webapitest.RunExistingReport`.
 
