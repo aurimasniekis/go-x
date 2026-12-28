@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/aurimasniekis/go-x/compare/outbox/v0.4.0...outbox/v0.5.0) (2026-12-28)
+
+
+### Features
+
+* **outbox:** give up the first waiting message by hand ([#592](https://github.com/aurimasniekis/go-x/issues/592)) ([e6a5f34](https://github.com/aurimasniekis/go-x/commit/e6a5f344844084c7bf64bcd20cb64732e4c6016e))
+
 ## [0.4.0](https://github.com/aurimasniekis/go-x/compare/outbox/v0.3.0...outbox/v0.4.0) (2026-12-22)
 
 
