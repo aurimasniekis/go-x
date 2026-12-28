@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.3.1...auth/sqlusers/v0.4.0) (2026-12-28)
+
+
+### Features
+
+* **auth/sqlusers:** store the audit event of auth/webapi with the change ([#611](https://github.com/aurimasniekis/go-x/issues/611)) ([9ca6a70](https://github.com/aurimasniekis/go-x/commit/9ca6a70b626354a34f3e63986050b1502e2980ed))
+
 ## [0.3.1](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.3.0...auth/sqlusers/v0.3.1) (2026-12-28)
 
 
