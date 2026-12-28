@@ -382,6 +382,22 @@ reauthentication has replaced its session by then, so the user has to sign in
 again.
 
 Ending sessions only removes access, so it never waits for the audit log.
+`session.revoke` is recorded when the request ended a session: a repeat for an
+ended one answers 204 and records nothing. That needs a session store that
+implements `session.ReportStore`; with another, every success is recorded.
+
+A sink's own context error inside a store-written event answers 500, unless the
+request's context is done.
+
+### One sign-up event per account
+
+Two first SSO sign-ins can race, and `CreateFederated` then returns the
+existing user to one of them. That path calls `webapi.ReportExisting(ctx)`, and
+the API records no second `user.signup`. It works with and without
+`WithStrictAudit`. A store that does not call it keeps recording one per
+request, unless it wrote the event itself. Call it only once the outcome is
+certain, not in an attempt that may be retried, and check the store with
+`webapitest.RunExistingReport`.
 
 ## When a password change cannot finish
 
@@ -400,6 +416,19 @@ nobody has seen: the audit trail has `mfa.enable` (success) and
 `mfa.enable_session` (failure). When you reset the password of an account
 that may be in someone else's hands, reset its two-factor too, and check its linked
 identities: a password reset does not remove them.
+
+### When the reply to the write is lost
+
+If `ReplacePasswordHash` returns an error other than `ErrAccountChanged`, the
+API reads the user again, also when the request was canceled:
+
+- the new hash is stored: the change is done. The request goes on, records it
+  and succeeds;
+- the old hash is stored: the request fails and no session is ended;
+- the user cannot be read, or has another hash: the user's other sessions are
+  ended, the failure is recorded (`password.change`, or
+  `password.change_sessions` when the store wrote the change event, with the
+  reason `internal_error`) and the request fails.
 
 ## What the service must do
 

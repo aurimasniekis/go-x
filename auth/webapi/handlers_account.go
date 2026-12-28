@@ -101,7 +101,12 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 		return a.refuseChange(r, &u, "password.change", audit.Target{})
 	}
 	if err != nil {
-		return a.internal("replace password hash", err)
+		if err := a.settlePassword(r, id, u, hash, changed, err); err != nil {
+			return err
+		}
+		// The client leaving is one way to lose the reply: go on without its
+		// cancellation, so that the change is finished and recorded.
+		r, won = r.WithContext(context.WithoutCancel(r.Context())), true
 	}
 	if !won {
 		return apperr.New(apperr.CodeConflict, "the password changed meanwhile, try again")
@@ -142,6 +147,39 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 	a.audit(r, &u, action, audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"sessions_revoked": n})
 	writeJSON(w, http.StatusOK, a.meDoc(r.Context(), fresh))
 	return nil
+}
+
+// settlePassword handles a failed ReplacePasswordHash that was no refusal: the
+// store may have committed and only its reply been lost. It reads the account
+// again and returns nil when hash is stored, so that the change goes on as
+// done. Otherwise it returns the error to answer: with the old hash still
+// there nothing changed, and when the outcome cannot be told the user's other
+// sessions are ended.
+func (a *API) settlePassword(r *http.Request, id *identity, u User, hash string, changed *recording, cause error) error {
+	failed := a.internal("replace password hash", cause)
+	// The client leaving is one way to lose the reply.
+	ctx := context.WithoutCancel(r.Context())
+	now, err := a.cfg.Users.UserByID(ctx, u.ID)
+	switch {
+	case err == nil && now.PasswordHash == hash:
+		a.set.log.WarnContext(ctx, "webapi: the new password is stored despite an error", "err", cause)
+		changed.committed()
+		return nil
+	case err == nil && now.PasswordHash == u.PasswordHash:
+		return failed
+	case err != nil:
+		a.set.log.ErrorContext(ctx, "webapi: cannot tell whether the password changed", "err", err)
+	}
+	n, err := a.cfg.Sessions.RevokeUser(ctx, u.ID, id.sess.ID, reasonPasswordChanged)
+	if err != nil {
+		a.set.log.ErrorContext(ctx, "webapi: revoke other sessions", "err", err)
+	}
+	action := "password.change"
+	if changed.done() {
+		action = "password.change_sessions"
+	}
+	a.audit(r, &u, action, audit.OutcomeFailure, reasonInternalError, audit.Target{}, map[string]any{"sessions_revoked": n})
+	return failed
 }
 
 // endSessions ends every session of a user whose password was replaced by a
@@ -396,7 +434,8 @@ func (a *API) issueToken(w http.ResponseWriter, r *http.Request, id *identity) e
 	ttl := a.set.tokenTTL
 	if in.ExpiresIn != 0 {
 		ok := in.ExpiresIn > 0 && in.ExpiresIn <= int64(a.set.tokenMaxTTL/time.Second)
-		v.Check(ok, "expires_in", "must be between 1 second and %s", a.set.tokenMaxTTL)
+		// The token manager has bounds of its own, which it does not tell.
+		v.Check(ok, "expires_in", "must be positive and at most %s; the token settings of the server may set narrower limits", a.set.tokenMaxTTL)
 		if ok {
 			ttl = time.Duration(in.ExpiresIn) * time.Second
 		}

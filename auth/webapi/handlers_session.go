@@ -561,7 +561,11 @@ func (a *API) revokeSession(w http.ResponseWriter, r *http.Request, id *identity
 	if err := a.confirmChange(r, relied{user: id.user}, "session.revoke", audit.Target{Kind: "session", ID: target}); err != nil {
 		return err
 	}
-	err := a.cfg.Sessions.RevokeID(r.Context(), id.user.ID, target, "revoked_by_user")
+	ended, err := a.cfg.Sessions.RevokeIDReport(r.Context(), id.user.ID, target, "revoked_by_user")
+	if errors.Is(err, session.ErrReportUnsupported) {
+		// The store cannot tell: every success counts as an ended session.
+		ended, err = true, a.cfg.Sessions.RevokeID(r.Context(), id.user.ID, target, "revoked_by_user")
+	}
 	switch {
 	case errors.Is(err, session.ErrNotFound), errors.Is(err, session.ErrRevoked):
 		return apperr.New(apperr.CodeNotFound, "no such session")
@@ -571,7 +575,10 @@ func (a *API) revokeSession(w http.ResponseWriter, r *http.Request, id *identity
 	if target == id.sess.ID {
 		http.SetCookie(w, a.cookie.Clear())
 	}
-	a.audit(r, &id.user, "session.revoke", audit.OutcomeSuccess, "", audit.Target{Kind: "session", ID: target}, nil)
+	// A session already ended has been recorded, or ended without this user.
+	if ended {
+		a.audit(r, &id.user, "session.revoke", audit.OutcomeSuccess, "", audit.Target{Kind: "session", ID: target}, nil)
+	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

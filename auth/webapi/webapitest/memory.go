@@ -174,11 +174,13 @@ func (s *MemoryStore) UserByIdentity(_ context.Context, issuer, subject string) 
 }
 
 // CreateFederated implements [webapi.UserStore]: the username is the
-// preferred_username claim or "sso-<n>".
+// preferred_username claim or "sso-<n>". For an identity that is already
+// linked it calls [webapi.ReportExisting].
 func (s *MemoryStore) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id, ok := s.identities[[2]string{c.Issuer, c.Subject}]; ok {
+		webapi.ReportExisting(ctx)
 		return clone(*s.users[id]), nil
 	}
 	s.seq++

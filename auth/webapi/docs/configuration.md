@@ -113,6 +113,10 @@ administrator can find the account of somebody who was refused. The audit
 trail therefore stores the subject: give it the protection and retention that
 identifiers of people need.
 
+A start (`GET /sso/{provider}/start`) that redirects with
+`sso_error=unavailable` records a failed `login` or `session.reauth` with the
+reason `sso_unavailable`.
+
 ## Linking SSO identities to existing accounts
 
 A user store that also implements `IdentityLinker` (`LinkIdentity`,
