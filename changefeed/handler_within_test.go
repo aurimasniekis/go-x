@@ -31,14 +31,19 @@ func (e *timedEnv) live(q changefeed.Querier, opts ...changefeed.HandlerOption) 
 	return changefeed.Handler(q, e.bus, opts...)
 }
 
-// recordN records n changes in one transaction.
+// recordN records n changes at the clock's current time, in transactions short
+// enough for sqlitetest's write-lock limit under the race detector.
 func (e *timedEnv) recordN(t *testing.T, n int) {
 	t.Helper()
-	changes := make([]changefeed.Change, n)
-	for i := range changes {
-		changes[i] = ch("x")
+	const batch = 100
+	for n > 0 {
+		changes := make([]changefeed.Change, min(n, batch))
+		for i := range changes {
+			changes[i] = ch("x")
+		}
+		e.record(t, changes...)
+		n -= len(changes)
 	}
-	e.record(t, changes...)
 }
 
 func (e *timedEnv) prune(t *testing.T, before int64) {
