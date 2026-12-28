@@ -287,7 +287,10 @@ func (st SessionStore) RevokeUser(ctx context.Context, userID, exceptID, reason 
 		n, err = revokeSessionUser(ctx, q, st.t.Sessions, userID, exceptID, reason, at)
 		return err
 	})
-	return n, err
+	if err != nil {
+		return 0, err // n may count rows that were rolled back
+	}
+	return n, nil
 }
 
 // RevokeUserTx implements [session.TxStore] in the transaction q.
@@ -314,7 +317,10 @@ func (st SessionStore) RevokeScope(ctx context.Context, scope, reason string, at
 			WHERE scope = ? AND scope <> '' AND revoked_at = 0`, millis(at), reason, scope)
 		return err
 	})
-	return n, err
+	if err != nil {
+		return 0, err // n may count rows that were rolled back
+	}
+	return n, nil
 }
 
 // List implements [session.Store]: the user's sessions that are not revoked,
@@ -322,6 +328,7 @@ func (st SessionStore) RevokeScope(ctx context.Context, scope, reason string, at
 func (st SessionStore) List(ctx context.Context, userID string) ([]session.Session, error) {
 	var out []session.Session
 	err := read(ctx, st.db, "session.list", func(q querier) error {
+		out = nil // a busy attempt runs this function again
 		rows, err := q.QueryContext(ctx, `SELECT `+sessionColumns+` FROM `+st.t.Sessions+`
 			WHERE user_id = ? AND revoked_at = 0 ORDER BY created_at, id`, userID)
 		if err != nil {
