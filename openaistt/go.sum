@@ -4,5 +4,5 @@ github.com/aurimasniekis/go-x/backoff v0.2.0 h1:yXrxMitNe1Lm8tPmDYpLQiqJZIkCzcKJ
 github.com/aurimasniekis/go-x/backoff v0.2.0/go.mod h1:pN8cPaAjmcUgV96HxFhB/tXgDGfi00NQ2KQbvHKs18c=
 github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=
 github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
-github.com/aurimasniekis/go-x/speech v0.1.0 h1:856jhYh+3Ucey31PxY8LzCS0l1meaiJA7xq4yOdIQSs=
-github.com/aurimasniekis/go-x/speech v0.1.0/go.mod h1:Nl7kQL3IFDmxg8DtaX2u9yWQQ0MA6/5PWaeKX8Q30Xc=
+github.com/aurimasniekis/go-x/speech v0.1.1 h1:FLxRttewLkFwgwh8AtCmv+1ZM+STPxMC+e4XRYI+roY=
+github.com/aurimasniekis/go-x/speech v0.1.1/go.mod h1:mrHDRECzRBwv74MdGBGdse9ObWvg01MuW6UJVQ8DA6o=

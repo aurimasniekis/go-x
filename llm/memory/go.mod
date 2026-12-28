@@ -6,15 +6,15 @@ require (
 	github.com/aurimasniekis/go-x/apperr v0.3.0
 	github.com/aurimasniekis/go-x/clock v0.1.1
 	github.com/aurimasniekis/go-x/fsguard v0.1.0
-	github.com/aurimasniekis/go-x/objstore v0.1.1
+	github.com/aurimasniekis/go-x/objstore v0.1.2
 	github.com/aurimasniekis/go-x/redact v0.1.2
 	github.com/aurimasniekis/go-x/sqlitedb v0.3.0
 	modernc.org/sqlite v1.64.0
 )
 
 require (
-	github.com/aurimasniekis/go-x/netpolicy v0.2.0 // indirect
-	github.com/aurimasniekis/go-x/s3 v0.1.0 // indirect
+	github.com/aurimasniekis/go-x/netpolicy v0.3.2 // indirect
+	github.com/aurimasniekis/go-x/s3 v0.1.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect

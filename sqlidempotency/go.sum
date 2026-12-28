@@ -1,7 +1,7 @@
 github.com/aurimasniekis/go-x/apperr v0.3.0 h1:4TxMR4J+m9sTyP6jW7nLDD3BwHkovv+NDP03WvUlbZg=
 github.com/aurimasniekis/go-x/apperr v0.3.0/go.mod h1:sCJNYjzZwRQ9MhwDK3oJ8qkn+dE+dsFcGIMZPR78MMQ=
-github.com/aurimasniekis/go-x/humakit v0.2.0 h1:nAnINXsOIhPvheVOE5gSPqIjpvkc5UWRJwHBVITn7eU=
-github.com/aurimasniekis/go-x/humakit v0.2.0/go.mod h1:VjeoI+T1LgVXddQbb6n0gu22kfJ/sOfBpx6vHzsfEqY=
+github.com/aurimasniekis/go-x/humakit v0.3.0 h1:8slZVj9dqoao6qlgiJmLMSjKE3PfySb5QtbMdehEYHk=
+github.com/aurimasniekis/go-x/humakit v0.3.0/go.mod h1:sGwkjnLQ+HEPBLYg2rFXefJIaJTN//YXNhk0HJRd7gk=
 github.com/aurimasniekis/go-x/sqlitedb v0.3.0 h1:9RHXHxBVXprbGqMFaCXQS2AmF0UX3FJ0de1Ihhrq6Bc=
 github.com/aurimasniekis/go-x/sqlitedb v0.3.0/go.mod h1:PgVTqOVMP/r/XjSmjbXGYtYCepMtXrqnt8WIKr+rOzU=
 github.com/danielgtaylor/huma/v2 v2.41.0 h1:LqEFny+YOmAsLMxXa5mfT9sHAjhOd65pihHU49NOgYU=

@@ -4,10 +4,10 @@ go 1.27.5
 
 require (
 	github.com/aurimasniekis/go-x/apperr v0.3.0
-	github.com/aurimasniekis/go-x/audit v0.3.0
-	github.com/aurimasniekis/go-x/auth/oidc v0.2.0
+	github.com/aurimasniekis/go-x/audit v0.3.1
+	github.com/aurimasniekis/go-x/auth/oidc v0.2.1
 	github.com/aurimasniekis/go-x/auth/otp v0.2.0
-	github.com/aurimasniekis/go-x/auth/password v0.1.1
+	github.com/aurimasniekis/go-x/auth/password v0.1.2
 	github.com/aurimasniekis/go-x/auth/rbac v0.1.0
 	github.com/aurimasniekis/go-x/auth/session v0.7.0
 	github.com/aurimasniekis/go-x/auth/token v0.11.0
@@ -15,7 +15,7 @@ require (
 )
 
 require (
-	github.com/aurimasniekis/go-x/netpolicy v0.2.0 // indirect
+	github.com/aurimasniekis/go-x/netpolicy v0.3.2 // indirect
 	github.com/aurimasniekis/go-x/ulid v0.3.0 // indirect
 	github.com/bmatcuk/doublestar/v4 v4.6.1 // indirect
 	github.com/casbin/casbin/v2 v2.135.0 // indirect

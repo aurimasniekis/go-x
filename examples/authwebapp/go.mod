@@ -3,18 +3,18 @@ module github.com/aurimasniekis/go-x/examples/authwebapp
 go 1.27.5
 
 require (
-	github.com/aurimasniekis/go-x/audit v0.3.0
-	github.com/aurimasniekis/go-x/auth/oidc v0.2.0
+	github.com/aurimasniekis/go-x/audit v0.3.1
+	github.com/aurimasniekis/go-x/auth/oidc v0.2.1
 	github.com/aurimasniekis/go-x/auth/otp v0.2.0
-	github.com/aurimasniekis/go-x/auth/password v0.1.1
+	github.com/aurimasniekis/go-x/auth/password v0.1.2
 	github.com/aurimasniekis/go-x/auth/rbac v0.1.0
-	github.com/aurimasniekis/go-x/auth/session v0.4.0
-	github.com/aurimasniekis/go-x/auth/sqlstore v0.3.0
-	github.com/aurimasniekis/go-x/auth/token v0.5.0
+	github.com/aurimasniekis/go-x/auth/session v0.6.0
+	github.com/aurimasniekis/go-x/auth/sqlstore v0.9.2
+	github.com/aurimasniekis/go-x/auth/token v0.8.0
 	github.com/aurimasniekis/go-x/config v0.2.0
-	github.com/aurimasniekis/go-x/httpmw v0.2.0
+	github.com/aurimasniekis/go-x/httpmw v0.3.0
 	github.com/aurimasniekis/go-x/httpserver v0.2.0
-	github.com/aurimasniekis/go-x/netpolicy v0.2.0
+	github.com/aurimasniekis/go-x/netpolicy v0.3.2
 	github.com/aurimasniekis/go-x/ratelimit v0.3.0
 	github.com/aurimasniekis/go-x/sqlitedb v0.3.0
 	github.com/aurimasniekis/go-x/sqlmigrate v0.3.0
@@ -23,6 +23,7 @@ require (
 )
 
 require (
+	github.com/aurimasniekis/go-x/auth/oauth v0.6.0 // indirect
 	github.com/bmatcuk/doublestar/v4 v4.6.1 // indirect
 	github.com/casbin/casbin/v2 v2.135.0 // indirect
 	github.com/casbin/govaluate v1.3.0 // indirect

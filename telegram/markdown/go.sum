@@ -1,4 +1,4 @@
-github.com/aurimasniekis/go-x/telegram/bot v0.1.0 h1:Zg4Zm5oBpHOttra5+6657wD6ZR1S6mkSyIHznMMbHnU=
-github.com/aurimasniekis/go-x/telegram/bot v0.1.0/go.mod h1:5up1c0FzuJCPDiBfHhEe10T/YOe5Y0CnfGGIKFefoWw=
+github.com/aurimasniekis/go-x/telegram/bot v0.1.1 h1:QRXKmQjAiWH0M9lVoci5fZKhmTGvQJPs3p9kTlegoe0=
+github.com/aurimasniekis/go-x/telegram/bot v0.1.1/go.mod h1:M+US9s2VKifO5b0trGbwvo9dOq03I68MhrUKwji3qGs=
 github.com/yuin/goldmark v1.8.8 h1:3d904NfCeRD2QNSLf6VB0NRJlQTiYQZG5rBdaiaA5CI=
 github.com/yuin/goldmark v1.8.8/go.mod h1:ip/1k0VRfGynBgxOz0yCqHrbZXhcjxyuS66Brc7iBKg=

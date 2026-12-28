@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/aurimasniekis/go-x/apperr v0.3.0
-	github.com/aurimasniekis/go-x/humakit v0.2.0
+	github.com/aurimasniekis/go-x/humakit v0.3.0
 	github.com/aurimasniekis/go-x/sqlitedb v0.3.0
 	modernc.org/sqlite v1.64.0
 )
