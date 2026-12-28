@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/changefeed/v0.3.1...changefeed/v0.4.0) (2026-12-28)
+
+
+### Features
+
+* **changefeed:** name the newest change in a position with within ([#600](https://github.com/aurimasniekis/go-x/issues/600)) ([bc86617](https://github.com/aurimasniekis/go-x/commit/bc86617873c5f067e6f8e22d0c84935d52595105))
+
 ## [0.3.1](https://github.com/aurimasniekis/go-x/compare/changefeed/v0.3.0...changefeed/v0.3.1) (2026-12-28)
 
 
