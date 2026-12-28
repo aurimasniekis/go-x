@@ -393,14 +393,20 @@ func (a *API) redeem(r *http.Request, u User, code, rec string) (kind string, ok
 }
 
 func (a *API) logout(w http.ResponseWriter, r *http.Request) error {
-	if id := identityFrom(r.Context()); id != nil {
-		a.audit(r, &id.user, "logout", audit.OutcomeSuccess, "", audit.Target{}, nil)
-	}
+	id := identityFrom(r.Context())
 	if tok, ok := a.cookie.Value(r); ok {
-		// The session ends even if the client leaves.
-		if err := a.cfg.Sessions.Revoke(context.WithoutCancel(r.Context()), tok, session.ReasonLogout); err != nil && !errors.Is(err, session.ErrNotFound) && !errors.Is(err, session.ErrRevoked) {
-			a.set.log.WarnContext(r.Context(), "webapi: revoke session", "err", err)
+		// The session ends even if the client leaves. Revoke returns nil for
+		// an unknown or ended session, so an error means it may still be live:
+		// keep the cookie, so that the client can try again.
+		if err := a.cfg.Sessions.Revoke(context.WithoutCancel(r.Context()), tok, session.ReasonLogout); err != nil {
+			if id != nil {
+				a.audit(r, &id.user, "logout", audit.OutcomeFailure, reasonInternalError, audit.Target{}, nil)
+			}
+			return a.internal("revoke session", err)
 		}
+	}
+	if id != nil {
+		a.audit(r, &id.user, "logout", audit.OutcomeSuccess, "", audit.Target{}, nil)
 	}
 	http.SetCookie(w, a.cookie.Clear())
 	w.WriteHeader(http.StatusNoContent)
