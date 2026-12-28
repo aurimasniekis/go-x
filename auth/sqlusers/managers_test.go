@@ -191,7 +191,6 @@ func TestManagersCannotChangeWhoIsAdministrator(t *testing.T) {
 	}
 }
 
-// A manager through a group administers everything else.
 func TestManagersCannotDeleteTheLastAccount(t *testing.T) {
 	t.Parallel()
 	e := newEnvOn(t, newDB(t), managerPolicy(), storeOptions()...)
@@ -209,6 +208,7 @@ func TestManagersCannotDeleteTheLastAccount(t *testing.T) {
 	must(t, e.deleteUser(t.Context(), manager.ID))
 }
 
+// A manager through a group administers everything else.
 func TestManagers(t *testing.T) {
 	t.Parallel()
 	m := newManaged(t)

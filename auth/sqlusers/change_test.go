@@ -34,6 +34,15 @@ type watched struct {
 	*sqlusers.Store
 	before func()
 	given  []session.Querier
+	// signingUp runs ahead of CreateFederated.
+	signingUp func(context.Context)
+}
+
+func (w *watched) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User, error) {
+	if w.signingUp != nil {
+		w.signingUp(ctx)
+	}
+	return w.Store.CreateFederated(ctx, c)
 }
 
 func (w *watched) watch(ctx context.Context) context.Context {
