@@ -61,7 +61,7 @@ func (a *API) ssoFlowNote(values string) string {
 	if !a.set.ssoFlowParam {
 		return ""
 	}
-	return " The redirect also carries sso_flow=" + values + "."
+	return " The failure redirect also carries sso_flow=" + values + "."
 }
 
 // routes lists the endpoints this configuration mounts.
@@ -97,8 +97,8 @@ func (a *API) routes() []route {
 		{method: del, path: "/sessions/{id}", id: "authRevokeSession", summary: "End one of the user's sessions", description: "Ending the current session signs this browser out.", access: accessFull, serveAs: a.revokeSession, status: noContent, errors: codes(nil, apperr.CodeNotFound)},
 		{method: get, path: "/sso/{provider}/start", id: "authSSOStart", summary: "Redirect to an identity provider", description: "A browser navigation, not a call for fetch: it redirects to the identity provider. With reauth=1 a signed-in user authenticates there again, which renews the recent sign-in. A start over the rate limit, or one that cannot reach the provider, redirects to the failure path of the app with sso_error=rate_limited or sso_error=unavailable." + a.ssoFlowNote("login or reauth") +
 			" Some errors still answer problem JSON: not_found for an unknown provider or without single sign-on, with reauth=1 also unauthenticated without a session and mfa_required for a limited one, and server errors in reading the session or its user.", access: accessOptional, serve: a.ssoStart, query: []queryParam{next, {"reauth", "Set to 1 to have the signed-in user authenticate again."}}, status: redirect, retryAfter: true, errors: codes(stepUp[1:], apperr.CodeNotFound, apperr.CodeUnauthenticated)},
-		{method: get, path: "/sso/{provider}/callback", id: "authSSOCallback", summary: "Finish an SSO flow and redirect into the app", description: "The identity provider sends the browser here, with query parameters that it sets: a navigation, not a call for fetch. It redirects into the app, on success to the next path of the start or the success path, and on an error to the failure path of the flow with sso_error: failed (also for errors of the server itself), denied (the provider reported an error), unavailable (the provider could not be reached or did not accept the sign-in code), not_allowed (there is no account for the identity) or linked_elsewhere (the identity belongs to another user)." + a.ssoFlowNote("login, link or reauth") +
-			" Problem JSON answers only on a server without single sign-on (not_found) or when the session or its user cannot be read.", access: accessOptional, serve: a.ssoCallback, query: []queryParam{{name: "state"}, {name: "code"}, {name: "iss"}, {name: "error"}, {name: "error_description"}}, status: redirect, errors: codes(nil, apperr.CodeNotFound, apperr.CodeUnauthenticated)},
+		{method: get, path: "/sso/{provider}/callback", id: "authSSOCallback", summary: "Finish an SSO flow and redirect into the app", description: "The identity provider sends the browser here, with query parameters that it sets: a navigation, not a call for fetch. It redirects into the app, on success to the next path of the start or the success path, and on an error to the failure path of the flow with sso_error: failed (also for errors of the server itself), denied (the provider reported an error), unavailable (the provider could not be reached or did not accept the sign-in code), not_allowed (there is no account that may sign in with the identity) or linked_elsewhere (the identity belongs to another user)." + a.ssoFlowNote("login, link or reauth") +
+			" Problem JSON answers only on a server without single sign-on (not_found) or when the session or its user cannot be read.", access: accessOptional, serve: a.ssoCallback, query: []queryParam{{name: "state"}, {name: "code"}, {name: "iss"}, {name: "error"}, {name: "error_description"}}, status: redirect, errors: codes(nil, apperr.CodeNotFound)},
 	}
 	if a.cfg.Tokens != nil {
 		rs = append(rs,

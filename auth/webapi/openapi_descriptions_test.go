@@ -135,6 +135,7 @@ func TestOpenAPIDescriptionFacts(t *testing.T) {
 		"GET /sso/{provider}/start": {"not a call for fetch", "sso_error=rate_limited", "sso_error=unavailable", "problem JSON: not_found"},
 		"GET /sso/{provider}/callback": {
 			"not a call for fetch", "failure path", "failed", "denied", "unavailable", "not_allowed", "linked_elsewhere",
+			"there is no account that may sign in with the identity",
 		},
 	}
 	for route, parts := range operationTexts {
@@ -175,9 +176,9 @@ func TestOpenAPISSOFlowParam(t *testing.T) {
 			}
 			ops := operations(openAPI(t, api), "/auth")
 			for route, values := range map[string]string{
-				"GET /sso/{provider}/start":    "sso_flow=login or reauth.",
-				"GET /sso/{provider}/callback": "sso_flow=login, link or reauth.",
-				"POST /sso/{provider}/link":    "sso_flow=link.",
+				"GET /sso/{provider}/start":    "The failure redirect also carries sso_flow=login or reauth.",
+				"GET /sso/{provider}/callback": "The failure redirect also carries sso_flow=login, link or reauth.",
+				"POST /sso/{provider}/link":    "The failure redirect also carries sso_flow=link.",
 			} {
 				if got := text(ops[route], "description"); !strings.Contains(got, values) {
 					t.Errorf("%s: %q does not say %q", route, got, values)

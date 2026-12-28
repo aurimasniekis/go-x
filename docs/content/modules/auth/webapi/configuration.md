@@ -86,7 +86,7 @@ reason is one of these:
 | ------ | ------------- | ----------- |
 | `sso_refused` | the callback or the provider's answer was refused before there were claims | `failed`, `denied` or `unavailable` (the provider can't be reached) |
 | `sso_unknown_provider` | the provider in the path is not configured, for example it was removed during a sign-in; the value from the URL is not recorded | `failed` |
-| `sso_unknown_identity`, `sso_jit_…`, `sso_not_allowed` | no account for the identity, and none may be created | `not_allowed` |
+| `sso_unknown_identity`, `sso_jit_…`, `sso_not_allowed` | no account that may sign in with the identity, and none may be created | `not_allowed` |
 | `sso_session_mismatch`, `session_mismatch` | a reauthentication or link flow of another session | `failed` |
 | `sso_identity_mismatch` | a reauthentication with an identity that is not the user's | `failed` |
 | `account_changed`, `session_ended` | see [changes during a sign-in](account-changes.md) | `failed` |
