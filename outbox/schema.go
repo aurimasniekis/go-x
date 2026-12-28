@@ -34,6 +34,9 @@ const DefaultTable Table = "event_outbox"
 // partial index of its own, so none scans the table of settled rows. Columns
 // other than these two are managed by [Enqueue] and [Relay]; do not update
 // them by hand. Index names are the table name plus a suffix.
+//
+// next_attempt_at has no meaning for a dead row, so 0 there marks one given up
+// with [Relay.GiveUp]; [Relay.Requeue] sets the time again.
 const Schema = `CREATE TABLE IF NOT EXISTS event_outbox (
     id              TEXT    PRIMARY KEY,
     subject         TEXT    NOT NULL,

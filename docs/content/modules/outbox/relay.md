@@ -88,8 +88,10 @@ tried, because the destination is probably down. Until the failed row's
 backoff has elapsed it holds back every row behind it, even when a kick wakes
 the relay; `Run` sleeps until the retry is due, so an outage costs one
 attempt per backoff. A message that keeps failing therefore delays everything
-behind it until it publishes or dies (at once for a permanent error). Once a message is dead-lettered it no
-longer blocks anything. A row whose stored headers cannot be decoded (a hand
+behind it until it publishes or dies (at once for a permanent error). An
+administrator can also give up that first message with `relay.GiveUp`; see
+"Give up a message by hand" in [Operations](operations.md). Once a message is
+dead-lettered it no longer blocks anything. A row whose stored headers cannot be decoded (a hand
 edit) is dead-lettered without being published.
 
 The `Publisher` must honor its context: the per-call timeout

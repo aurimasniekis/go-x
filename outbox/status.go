@@ -23,6 +23,9 @@ type Failure struct {
 	// DeadAt is when the message was dead-lettered; zero while it still
 	// retries.
 	DeadAt time.Time
+	// GivenUp is true for a dead message that was given up with
+	// [Relay.GiveUp]; LastError then holds the reason.
+	GivenUp bool
 }
 
 // Status is a snapshot of the outbox for health checks and dashboards. Time
@@ -34,6 +37,9 @@ type Status struct {
 	Retrying int64
 	// Dead counts dead-lettered messages; [Relay.ListDead] lists them.
 	Dead int64
+	// GivenUp counts the dead messages given up with [Relay.GiveUp]. They are
+	// part of Dead.
+	GivenUp int64
 	// Published counts published messages not yet purged.
 	Published int64
 	// Lag is the age of the oldest pending message on the relay's clock;
@@ -51,7 +57,7 @@ type Status struct {
 	LastError   string
 	LastErrorAt time.Time
 	// RecentFailures lists up to ten unpublished messages that have an
-	// error, newest first.
+	// error, newest first. Messages given up with [Relay.GiveUp] are left out.
 	RecentFailures []Failure
 }
 
@@ -70,6 +76,7 @@ func (r *Relay) Status(ctx context.Context) (Status, error) {
 		{&st.Pending, r.table.sql(`SELECT COUNT(*) FROM {t} WHERE published_at IS NULL AND dead_at IS NULL`)},
 		{&st.Retrying, r.table.sql(`SELECT COUNT(*) FROM {t} WHERE published_at IS NULL AND dead_at IS NULL AND attempts > 0`)},
 		{&st.Dead, r.table.sql(`SELECT COUNT(*) FROM {t} WHERE dead_at IS NOT NULL`)},
+		{&st.GivenUp, r.table.sql(`SELECT COUNT(*) FROM {t} WHERE dead_at IS NOT NULL AND next_attempt_at = 0`)},
 		{&st.Published, r.table.sql(`SELECT COUNT(*) FROM {t} WHERE published_at IS NOT NULL`)},
 	} {
 		if err := r.db.QueryRowContext(ctx, q.sql).Scan(q.dst); err != nil {
@@ -90,8 +97,8 @@ func (r *Relay) Status(ctx context.Context) (Status, error) {
 	if lastPub.Valid {
 		st.LastPublishedAt = sqlitedb.FromMillis(lastPub.Int64)
 	}
-	rs, err := r.db.QueryContext(ctx, r.table.sql(`SELECT id, subject, type, attempts, last_error, created_at, dead_at FROM {t}
-WHERE published_at IS NULL AND last_error <> '' ORDER BY created_at DESC, rowid DESC LIMIT ?`), recentFailures)
+	rs, err := r.db.QueryContext(ctx, r.table.sql(`SELECT id, subject, type, attempts, last_error, created_at, dead_at, next_attempt_at FROM {t}
+WHERE published_at IS NULL AND last_error <> '' AND (dead_at IS NULL OR next_attempt_at <> 0) ORDER BY created_at DESC, rowid DESC LIMIT ?`), recentFailures)
 	if err != nil {
 		return Status{}, fmt.Errorf("outbox: read failures: %w", err)
 	}
@@ -109,8 +116,10 @@ WHERE published_at IS NULL AND last_error <> '' ORDER BY created_at DESC, rowid 
 var ErrNotFound = errors.New("outbox: dead message not found")
 
 // Requeue gives the dead-lettered message id a fresh start: it becomes
-// pending again with zero attempts, due now, and the next round publishes it.
-// Its age limit counts from enqueue, so a message already older than
+// pending again with zero attempts and due now, and is no longer marked as
+// given up. Its place in the order comes from its creation time, so it is
+// normally the first again: the next round publishes it, and it holds back
+// the messages behind it until it publishes or dies. Its age limit counts from enqueue, so a message already older than
 // [WithMaxAge] is dead-lettered again by its next failure. It returns an
 // error wrapping [ErrNotFound] when id is not dead-lettered, and the
 // database error otherwise. The message keeps its last error, so it stays in
@@ -129,7 +138,9 @@ WHERE id = ? AND dead_at IS NOT NULL`), sqlitedb.Millis(r.clk.Now()), id)
 }
 
 // RequeueDead requeues every dead-lettered message as [Relay.Requeue] does
-// and returns how many there were. It returns the database error.
+// and returns how many there were, those given up with [Relay.GiveUp]
+// included. They go back to their places by creation time, ahead of newer
+// messages. It returns the database error.
 func (r *Relay) RequeueDead(ctx context.Context) (int64, error) {
 	res, err := r.db.ExecContext(ctx, r.table.sql(`UPDATE {t} SET dead_at = NULL, attempts = 0, next_attempt_at = ?
 WHERE dead_at IS NOT NULL`), sqlitedb.Millis(r.clk.Now()))

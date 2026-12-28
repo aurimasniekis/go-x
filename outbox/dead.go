@@ -61,7 +61,7 @@ func (r *Relay) ListDead(ctx context.Context, o ListDeadOptions) (DeadPage, erro
 	}
 	limit = min(limit, MaxDeadLimit)
 
-	query := `SELECT id, subject, type, attempts, last_error, created_at, dead_at FROM {t}
+	query := `SELECT id, subject, type, attempts, last_error, created_at, dead_at, next_attempt_at FROM {t}
 WHERE dead_at IS NOT NULL`
 	var args []any
 	if o.Cursor != "" {
@@ -93,7 +93,7 @@ WHERE dead_at IS NOT NULL`
 }
 
 // scanFailures reads rows of id, subject, type, attempts, last_error,
-// created_at and dead_at, and closes rs.
+// created_at, dead_at and next_attempt_at, and closes rs.
 func scanFailures(rs *sql.Rows) ([]Failure, error) {
 	defer func() { _ = rs.Close() }() // a read-only result set; Err below reports failures
 	var out []Failure
@@ -102,13 +102,15 @@ func scanFailures(rs *sql.Rows) ([]Failure, error) {
 			f       Failure
 			created int64
 			dead    sql.NullInt64
+			next    int64
 		)
-		if err := rs.Scan(&f.ID, &f.Subject, &f.Type, &f.Attempts, &f.LastError, &created, &dead); err != nil {
+		if err := rs.Scan(&f.ID, &f.Subject, &f.Type, &f.Attempts, &f.LastError, &created, &dead, &next); err != nil {
 			return nil, fmt.Errorf("scan row: %w", err)
 		}
 		f.CreatedAt = sqlitedb.FromMillis(created)
 		if dead.Valid {
 			f.DeadAt = sqlitedb.FromMillis(dead.Int64)
+			f.GivenUp = next == 0
 		}
 		out = append(out, f)
 	}

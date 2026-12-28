@@ -60,7 +60,8 @@ type Publisher interface {
 // retry after a backoff, or dead-lettered once it failed MaxAttempts times,
 // is older than MaxAge or failed with a [backoff.Permanent] error. Delivery is strictly in order: a failed row is
 // retried after its backoff, and until then it holds back every row created
-// after it (it stops holding them back once it is dead-lettered).
+// after it (it stops holding them back once it is dead-lettered, by the relay
+// or by hand with [Relay.GiveUp]).
 //
 // [Relay.Run] never polls: it sleeps until [Relay.Kick] or until the earliest
 // retry falls due.
@@ -71,8 +72,8 @@ type Publisher interface {
 // (another Relay value, or another process) reads the same pending rows and
 // publishes them twice. Outcomes are only recorded on rows that are still
 // pending, so such a duplicate never leaves a row both published and dead.
-// [Relay.Kick], [Relay.Status], [Relay.ListDead], [Relay.Purge] and the requeue methods may be
-// called at any time.
+// [Relay.Kick], [Relay.Status], [Relay.ListDead], [Relay.Purge], [Relay.GiveUp]
+// and the requeue methods may be called at any time.
 type Relay struct {
 	db        *sql.DB
 	table     Table
@@ -92,6 +93,15 @@ type Relay struct {
 	failed    int64
 	lastErr   string
 	lastErrAt time.Time
+
+	// See giveup.go. All guarded by mu, except fenced, guarded by round.
+	sending     *string        // the ID being sent
+	giving      map[string]int // GiveUp calls running, by ID
+	gaveUp      chan struct{}  // closed and replaced when one returns
+	giveUpCalls uint64
+	fenced      uint64 // calls settled before the last fence
+
+	beforeClaim func(id string) // test seam
 }
 
 // RelayOption configures a [Relay]. See [NewRelay] for the defaults.
@@ -154,6 +164,8 @@ func NewRelay(db *sql.DB, pub Publisher, opts ...RelayOption) (*Relay, error) {
 		batch:    DefaultBatch,
 		timeout:  DefaultTimeout,
 		kick:     make(chan struct{}, 1),
+		giving:   map[string]int{},
+		gaveUp:   make(chan struct{}),
 	}
 	for _, o := range opts {
 		if o != nil {
@@ -242,7 +254,7 @@ func (r *Relay) drain(ctx context.Context, errs *int) time.Duration {
 			// The head of the queue is backing off; nothing behind it is due.
 			return min(max(res.retryAt.Sub(r.clk.Now()), 0), idle)
 		}
-		if res.failed == 0 && res.published < r.batch {
+		if res.failed == 0 && res.published+res.skipped < r.batch {
 			break
 		}
 	}
@@ -288,6 +300,8 @@ type badRow struct {
 // roundResult is the outcome of one round.
 type roundResult struct {
 	published, failed int
+	// skipped counts rows of the batch that were no longer pending.
+	skipped int
 	// retryAt is when the row that failed is tried again; zero when no row
 	// failed or the failed row was dead-lettered.
 	retryAt time.Time
@@ -302,7 +316,9 @@ type roundResult struct {
 // limit or the age limit, or at once when the error is permanent
 // ([backoff.IsPermanent]); a dead-lettered row no longer holds anything back.
 // A row whose stored headers cannot be decoded is dead-lettered without
-// being published and counts as failed.
+// being published and counts as failed. A row that stopped being pending
+// after the batch was read, as one given up with [Relay.GiveUp], is skipped
+// and counts as neither.
 //
 // Once returns the database error, or an error wrapping ctx's if ctx ends
 // during a publish (the row is then left untouched). A message that was
@@ -317,24 +333,47 @@ func (r *Relay) Once(ctx context.Context) (published, failed int, err error) {
 func (r *Relay) once(ctx context.Context) (res roundResult, err error) {
 	r.round.Lock()
 	defer r.round.Unlock()
+	gave, err := r.fence(ctx)
+	if err != nil {
+		return res, err
+	}
 	rows, bad, err := r.due(ctx, r.clk.Now())
 	if err != nil {
 		return res, err
 	}
 	for _, b := range bad {
-		res.failed++
-		if err := r.markDead(ctx, b.id, fmt.Sprintf("undecodable headers: %v", b.err)); err != nil {
+		marked, err := r.markDead(ctx, b.id, fmt.Sprintf("undecodable headers: %v", b.err))
+		if err != nil {
+			res.failed++
 			return res, err
+		}
+		if marked {
+			res.failed++
+		} else {
+			res.skipped++
 		}
 	}
 	for _, rw := range rows {
+		if r.beforeClaim != nil {
+			r.beforeClaim(rw.msg.ID)
+		}
+		pending, err := r.claim(ctx, rw.msg.ID, gave)
+		if err != nil {
+			return res, err
+		}
+		if !pending {
+			res.skipped++
+			continue
+		}
 		pctx, cancel := context.WithTimeout(ctx, r.timeout)
 		perr := r.publish(pctx, rw.msg)
 		cancel()
 		if perr == nil {
+			// The mark of claim stays until the outcome is recorded.
 			if err := r.markPublished(ctx, rw.msg.ID); err != nil {
 				return res, err
 			}
+			r.sent()
 			res.published++
 			r.note(nil)
 			if ctx.Err() != nil {
@@ -343,6 +382,7 @@ func (r *Relay) once(ctx context.Context) (res roundResult, err error) {
 			continue
 		}
 		if ctx.Err() != nil {
+			r.sent()
 			return res, fmt.Errorf("outbox: publish interrupted: %w", ctx.Err())
 		}
 		res.failed++
@@ -350,6 +390,7 @@ func (r *Relay) once(ctx context.Context) (res roundResult, err error) {
 		if err != nil {
 			return res, err
 		}
+		r.sent()
 		res.retryAt = retryAt
 		r.note(perr)
 		break
@@ -417,11 +458,17 @@ func (r *Relay) markPublished(ctx context.Context, id string) error {
 	return nil
 }
 
-func (r *Relay) markDead(ctx context.Context, id, msg string) error {
+// markDead reports whether it dead-lettered the row, which it does not when
+// the row is no longer pending.
+func (r *Relay) markDead(ctx context.Context, id, msg string) (bool, error) {
 	r.log.Error("outbox: message dead-lettered", slog.String("id", id), slog.String("error", msg))
-	_, err := r.db.ExecContext(context.WithoutCancel(ctx), r.table.sql(`UPDATE {t} SET last_error = ?, dead_at = ? WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`),
+	res, err := r.db.ExecContext(context.WithoutCancel(ctx), r.table.sql(`UPDATE {t} SET last_error = ?, dead_at = ? WHERE id = ? AND published_at IS NULL AND dead_at IS NULL`),
 		msg, sqlitedb.Millis(r.clk.Now()), id)
-	return wrapMark(id, err)
+	if err != nil {
+		return false, wrapMark(id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, wrapMark(id, err)
 }
 
 // markFailed records a failed attempt using the time it failed at, and
