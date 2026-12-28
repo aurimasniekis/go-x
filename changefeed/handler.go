@@ -39,10 +39,12 @@ const (
 	EventGap = "gap"
 	// EventPosition reports where a live=1 start begins: its id is N and its
 	// data {"seq":N}, N being the newest sequence number. When the request's
-	// within=S is covered, the data is {"seq":N,"within":S} instead and N is
-	// the position before the first replayed change, not the newest one: the
-	// changes after N follow. A client that sent within and finds none in the
-	// data must fetch its data again. See [Handler].
+	// within=S is covered, the data is {"seq":N,"within":S,"latest":M}
+	// instead and N is the position before the first replayed change, not the
+	// newest one: the changes after N follow. M is the newest sequence number
+	// at that moment: changes up to M are replayed, later ones are live. A
+	// client that sent within and finds none in the data must fetch its data
+	// again. See [Handler].
 	EventPosition = "position"
 )
 
@@ -150,15 +152,22 @@ type handler struct {
 // margin. It counts only with live=1 and no position (a position wins, so a
 // reconnect resumes normally), and then a malformed or negative value gets
 // 400. When the request is covered, the "position" event is
-// {"seq":N,"within":S} with id N, the position before the first change of the
-// last S seconds, followed by the changes after N and then live ones. It is
-// not covered when S is above 300, when more than 1000 changes were recorded
-// in that time, or when the log does not reach back that far (it was pruned,
+// {"seq":N,"within":S,"latest":M} with id N, the position before the first
+// change of the last S seconds, followed by the changes after N and then live
+// ones. M is the newest sequence number at that moment: changes up to M are
+// replayed, later ones are live, and N equals M when there is nothing to
+// replay. It is not covered when S is above 300, when more than 1000 changes
+// were recorded in that time, or when the log does not reach back that far (it was pruned,
 // or is empty); then the event is {"seq":N} with the newest N, the stream goes
 // on live, and the client must fetch again. No "gap" is sent for this.
 //
 // The client's side of it:
 //
+//   - To tell a replayed change from a new one, compare its sequence number
+//     with M. Do not wait for M itself to arrive, because [WithFilter] may
+//     hide it.
+//   - A reconnect sends no "position", so keep the first M: a change after it
+//     that was missed while disconnected is new to the page.
 //   - Replayed changes may already be in the fetched data. That is harmless
 //     when the client re-reads the resource a change names.
 //   - [Change.At] is when [Recorder.Record] ran, before the commit. The margin
@@ -283,13 +292,13 @@ func (h *handler) start(ctx context.Context, sw *sse.Writer, r *http.Request, af
 		after = latest
 		data := map[string]int64{"seq": after}
 		if within >= 0 {
-			n, covered, err := h.lookBack(ctx, within)
+			n, newest, covered, err := h.lookBack(ctx, within)
 			if err != nil {
 				return after, err
 			}
 			if covered {
-				after = n
-				data = map[string]int64{"seq": n, "within": within}
+				return n, sw.Event(EventPosition, strconv.FormatInt(n, 10),
+					replayPosition{Seq: n, Within: within, Latest: newest})
 			}
 		}
 		return after, sw.Event(EventPosition, strconv.FormatInt(after, 10), data)
@@ -297,37 +306,48 @@ func (h *handler) start(ctx context.Context, sw *sse.Writer, r *http.Request, af
 	return after, nil
 }
 
+// replayPosition is the data of a "position" event whose within=S is covered.
+type replayPosition struct {
+	Seq    int64 `json:"seq"`
+	Within int64 `json:"within"`
+	Latest int64 `json:"latest"`
+}
+
 // lookBack finds the position before the first change of the last seconds, so
-// that the changes after it are those to replay. covered is false when that is
-// above a limit or the log does not reach back that far.
-func (h *handler) lookBack(ctx context.Context, seconds int64) (after int64, covered bool, err error) {
+// that the changes after it are those to replay. newest is the newest sequence
+// number the same query saw. covered is false when that replay is above a limit
+// or the log does not reach back that far.
+func (h *handler) lookBack(ctx context.Context, seconds int64) (after, newest int64, covered bool, err error) {
 	if seconds > maxWithin {
-		return 0, false, nil
+		return 0, 0, false, nil
 	}
 	cutoff := sqlitedb.Millis(h.clk.Now()) - seconds*1000
 	rows, err := h.q.QueryContext(ctx,
 		"SELECT seq, at FROM "+string(h.table)+" ORDER BY seq DESC LIMIT ?", maxReplay+1)
 	if err != nil {
-		return 0, false, fmt.Errorf("changefeed: look back: %w", err)
+		return 0, 0, false, fmt.Errorf("changefeed: look back: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var read, oldest int64
 	for rows.Next() {
 		var seq, at int64
 		if err := rows.Scan(&seq, &at); err != nil {
-			return 0, false, fmt.Errorf("changefeed: look back: %w", err)
+			return 0, 0, false, fmt.Errorf("changefeed: look back: %w", err)
+		}
+		if read == 0 {
+			newest = seq // the first row
 		}
 		if at < cutoff {
-			return seq, true, nil
+			return seq, newest, true, nil
 		}
 		read, oldest = read+1, seq
 	}
 	if err := rows.Err(); err != nil {
-		return 0, false, fmt.Errorf("changefeed: look back: %w", err)
+		return 0, 0, false, fmt.Errorf("changefeed: look back: %w", err)
 	}
 	// Every row is that new. From 0 only if the query saw them all and nothing
 	// was ever pruned.
-	return 0, read <= maxReplay && oldest == 1, nil
+	return 0, newest, read <= maxReplay && oldest == 1, nil
 }
 
 // lookBackParam parses the within parameter of a live=1 start without a
