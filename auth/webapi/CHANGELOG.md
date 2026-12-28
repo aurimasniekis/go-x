@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.8.0...auth/webapi/v0.8.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **auth/webapi:** correct the SSO texts in OpenAPI() ([#590](https://github.com/aurimasniekis/go-x/issues/590)) ([fc300c6](https://github.com/aurimasniekis/go-x/commit/fc300c6bc28c0056d729f75697b84505f47d109a))
+
 ## [0.8.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.7.1...auth/webapi/v0.8.0) (2026-12-27)
 
 
