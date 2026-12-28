@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.4](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.8.3...auth/webapi/v0.8.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* **auth/webapi:** do not report a logout that failed ([#607](https://github.com/aurimasniekis/go-x/issues/607)) ([b9c29f2](https://github.com/aurimasniekis/go-x/commit/b9c29f2baae7d11bd2da9d5a63e7fb572ada4df4))
+
 ## [0.8.3](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.8.2...auth/webapi/v0.8.3) (2026-12-28)
 
 
