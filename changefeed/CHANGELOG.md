@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/changefeed/v0.2.1...changefeed/v0.3.0) (2026-12-28)
+
+
+### Features
+
+* **changefeed:** start live with the changes of the last seconds ([#594](https://github.com/aurimasniekis/go-x/issues/594)) ([037c440](https://github.com/aurimasniekis/go-x/commit/037c44079e8ad217836072c1f544660b281896d3))
+
 ## [0.2.1](https://github.com/aurimasniekis/go-x/compare/changefeed/v0.2.0...changefeed/v0.2.1) (2026-12-21)
 
 
