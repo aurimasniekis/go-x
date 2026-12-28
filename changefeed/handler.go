@@ -77,11 +77,12 @@ func WithBatch(n int) HandlerOption {
 	}
 }
 
-// WithStreamClock sets the clock used for heartbeats, the poll interval and
-// "now" of a within=S start, for tests with a fake clock. A nil clock is
-// ignored. The default is the system clock. (The recorder's [WithClock] is a
-// different option: it sets the time of recorded changes. within=S compares
-// that time with this clock, so both must follow the same time.)
+// WithStreamClock sets the clock used for heartbeats, the guard's interval,
+// the poll interval of [WithPollEvery] and "now" of a within=S start, for
+// tests with a fake clock. A nil clock is ignored. The default is the system
+// clock. (The recorder's [WithClock] is a different option: it sets the time
+// of recorded changes. within=S compares that time with this clock, so both
+// must follow the same time.)
 func WithStreamClock(c clock.Clock) HandlerOption {
 	return func(h *handler) {
 		if c != nil {
