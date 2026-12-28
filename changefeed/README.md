@@ -106,7 +106,31 @@ For a custom table name, replace `changes` and `changes_new` accordingly.
 - `change`: the change as JSON, with its sequence number as the SSE id.
 - `gap`: `{"after":N,"oldest":M}`. Pruning outran the client; it must re-list.
 - `position`: `{"seq":N}`. With `live=1` and no position: start at the newest change.
+  With `within=S` covered: `{"seq":N,"within":S}`, and the changes after N follow.
 - `end`: `{"reason":"..."}`. The optional guard found the stream no longer authorized.
+
+### Changes made while the page loaded
+
+A page that fetches its data and then opens the stream with `live=1` misses a
+change committed in between. Add `within=<seconds>` (how long ago the first
+request began, plus a margin) to have the changes of those seconds replayed:
+
+```js
+const started = performance.now();
+const data = await load();
+const within = Math.ceil((performance.now() - started) / 1000) + 10;
+const es = new EventSource(`/watch?live=1&within=${within}`);
+es.addEventListener("position", (e) => {
+  // No "within": the server could not replay that far, so fetch again.
+  // (A reconnect sends the last id, resumes and gets no "position".)
+  if (JSON.parse(e.data).within === undefined) reload();
+});
+```
+
+The server covers at most 300 seconds and 1000 changes, and only as far back
+as the log reaches. The
+[watching guide](https://aurimasniekis.github.io/go-x/modules/changefeed/watching/)
+has the rules for clients, and the exact way without a clock (`after=`).
 
 The module needs SQLite-flavored SQL and is tested with
 [sqlitedb](../sqlitedb/). Read the guides for the details, and the

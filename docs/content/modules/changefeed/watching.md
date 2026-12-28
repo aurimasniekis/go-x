@@ -28,7 +28,69 @@ means "replay everything retained". A malformed or negative position is a
 A client that has just loaded its data does not want the history. With
 `?live=1` and no position the stream sends one `position` event whose id and
 `{"seq":N}` data are the newest sequence number, then only newer changes. The
-client resumes from that number if the connection drops.
+client resumes from that number if the connection drops. With `within` too
+(below), the stream replays the last seconds first.
+
+## Changes made while the page loaded
+
+A page that fetches its data and then opens the stream with `live=1` misses a
+change committed between the two, because the stream starts at the newest one.
+The page can ask for the changes of the last seconds too:
+
+```text
+GET /watch?live=1&within=15
+```
+
+`within` is a whole number of seconds: how long ago the page's first request
+began, plus a margin. It counts only with `live=1` and no position; a position
+(`after` or `Last-Event-ID`) wins, so a reconnecting `EventSource` resumes
+normally. When it counts, a malformed or negative value is a `400`.
+
+When the request is covered, the stream sends
+
+```text
+event: position
+id: 41
+data: {"seq":41,"within":15}
+```
+
+then the changes after 41, then live ones. The number is the position **before**
+the first replayed change, not the newest one, so a client that loses the
+connection right after it still gets every replayed change on reconnect.
+
+It is not covered when:
+
+- `within` is above 300 seconds;
+- more than 1000 changes were recorded in that time (fetching again is cheaper
+  than that replay);
+- the log does not reach back that far: it was pruned inside that time, or it
+  is empty (which may also mean pruned).
+
+Then the event is `{"seq":N}` with the newest number and no `within`, and the
+stream goes on live. No `gap` is sent. A server with an older version of this
+module answers the same way, so a client needs one rule: **no `within` in
+`position`, fetch again**.
+
+### Rules for clients
+
+- Replayed changes may already be in the fetched data. That is harmless, since
+  clients re-read the resource a change names.
+- A change's `at` is when `Record` ran, before the commit. The margin has to
+  cover the longest write transaction, and a clock that jumps on the server can
+  hide a change. `WithStreamClock` supplies "now" for `within`, so it must
+  follow the same time as the recorder's `WithClock`.
+- `EventSource` repeats the same URL when it reconnects. If the connection
+  failed before the first `position`, the old `within` is too short by then:
+  open a new `EventSource` with a new value.
+- A filtered change is not replayed, as it is not sent live.
+
+### The exact way
+
+No clock is needed when the server that renders the page reads `Latest`
+**before** it reads the page's data and sends that number along. The page then
+opens the stream with `after=<number>`. A change committed during the read may
+arrive although the data already has it, but none is missed. Note that
+`after=0` (an empty log at that moment) replays the whole retained log.
 
 ## Gaps
 
