@@ -68,7 +68,11 @@ sqlusers.WithRevoke(func(ctx context.Context, tx *sqlitedb.Tx, userID, reason st
 ```
 
 To save an audit entry or an event with every change, give the **store**
-`WithRecord`: see [Recording changes](recording.md).
+`WithRecord`: see [Recording changes](recording.md). For the sign-in API's own
+audit events to be stored with the change, pass `webapi.WithRecorder` and
+`webapi.WithStrictAudit` to `webapi.New`. The `Store` needs no setting, but
+that audit log must be in the same database, with a sink that implements
+`audit.TxSink`.
 
 ### OAuth routes need WithCaller
 
