@@ -94,34 +94,35 @@ func TestWithin(t *testing.T) {
 				after(time.Minute)(t, e)
 				after(time.Millisecond)(t, e)
 			},
-			"live=1&within=10", 1, `{"seq":1,"within":10}`, 2,
+			"live=1&within=10", 1, `{"seq":1,"within":10,"latest":2}`, 2,
 		},
 		{"exactly at the edge", func(t *testing.T, e *timedEnv) {
 			t.Helper()
 			after(time.Minute)(t, e)
 			after(10*time.Second)(t, e)
-		}, "live=1&within=10", 1, `{"seq":1,"within":10}`, 2},
+		}, "live=1&within=10", 1, `{"seq":1,"within":10,"latest":2}`, 2},
 		{"just outside the edge", func(t *testing.T, e *timedEnv) {
 			t.Helper()
 			after(time.Minute)(t, e)
 			after(10*time.Second+time.Millisecond)(t, e)
-		}, "live=1&within=10", 2, `{"seq":2,"within":10}`, 2},
+		}, "live=1&within=10", 2, `{"seq":2,"within":10,"latest":2}`, 2},
+		{"nothing in the time", after(time.Minute), "live=1&within=10", 1, `{"seq":1,"within":10,"latest":1}`, 1},
 		{"never pruned, all inside", func(t *testing.T, e *timedEnv) {
 			t.Helper()
 			e.recordN(t, 3)
-		}, "live=1&within=10", 0, `{"seq":0,"within":10}`, 3},
-		{"zero seconds", after(time.Millisecond), "live=1&within=0", 1, `{"seq":1,"within":0}`, 1},
-		{"at the time limit", after(300 * time.Second), "live=1&within=300", 0, `{"seq":0,"within":300}`, 1},
+		}, "live=1&within=10", 0, `{"seq":0,"within":10,"latest":3}`, 3},
+		{"zero seconds", after(time.Millisecond), "live=1&within=0", 1, `{"seq":1,"within":0,"latest":1}`, 1},
+		{"at the time limit", after(300 * time.Second), "live=1&within=300", 0, `{"seq":0,"within":300,"latest":1}`, 1},
 		{"above the time limit", after(time.Second), "live=1&within=301", 1, `{"seq":1}`, 1},
 		{"at the change limit", func(t *testing.T, e *timedEnv) {
 			t.Helper()
 			after(time.Minute)(t, e)
 			e.recordN(t, 1000)
-		}, "live=1&within=10", 1, `{"seq":1,"within":10}`, 1001},
+		}, "live=1&within=10", 1, `{"seq":1,"within":10,"latest":1001}`, 1001},
 		{"at the change limit, from 0", func(t *testing.T, e *timedEnv) {
 			t.Helper()
 			e.recordN(t, 1000)
-		}, "live=1&within=10", 0, `{"seq":0,"within":10}`, 1000},
+		}, "live=1&within=10", 0, `{"seq":0,"within":10,"latest":1000}`, 1000},
 		{"above the change limit", func(t *testing.T, e *timedEnv) {
 			t.Helper()
 			after(time.Minute)(t, e)
@@ -199,10 +200,48 @@ func TestWithinChangeWhileStarting(t *testing.T) {
 	e.recordN(t, 1)
 	q := newPause(e.db.Read())
 	s := connect(t, e.live(q), "live=1&within=10", nil)
-	wantPosition(t, s, 1, `{"seq":1,"within":10}`)
+	wantPosition(t, s, 1, `{"seq":1,"within":10,"latest":2}`)
+	// Change 2 is up to latest, so replayed; 3 is above it, so live.
 	q.while(t, func() { e.recordN(t, 1) })
 	wantChanges(t, s, 2, 3)
 	// A repeat of 2 or 3 would arrive before 4.
+	e.recordN(t, 1)
+	wantChanges(t, s, 4, 4)
+}
+
+// pauseLookBack blocks the window query of a within=S start, which the stream
+// makes after it read the newest change.
+type pauseLookBack struct{ *pause }
+
+func (p pauseLookBack) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if strings.Contains(query, "ORDER BY seq DESC") {
+		p.once.Do(func() {
+			close(p.reached)
+			select {
+			case <-p.release:
+			case <-ctx.Done():
+			}
+		})
+	}
+	return p.Querier.QueryContext(ctx, query, args...)
+}
+
+func (p pauseLookBack) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return p.Querier.QueryRowContext(ctx, query, args...)
+}
+
+func TestWithinChangeBeforeLookBack(t *testing.T) {
+	t.Parallel()
+	e := newTimedEnv(t)
+	e.recordN(t, 1)
+	e.clk.Advance(time.Minute)
+	e.recordN(t, 1)
+	q := pauseLookBack{newPause(e.db.Read())}
+	s := connect(t, e.live(q), "live=1&within=10", nil)
+	// The newest change was already read as 2: latest must count 3 too.
+	q.while(t, func() { e.recordN(t, 1) })
+	wantPosition(t, s, 1, `{"seq":1,"within":10,"latest":3}`)
+	wantChanges(t, s, 2, 3)
 	e.recordN(t, 1)
 	wantChanges(t, s, 4, 4)
 }
@@ -215,7 +254,7 @@ func TestWithinPruneWhileStarting(t *testing.T) {
 	e.recordN(t, 3)
 	q := newPause(e.db.Read())
 	s := connect(t, e.live(q), "live=1&within=10", nil)
-	wantPosition(t, s, 1, `{"seq":1,"within":10}`)
+	wantPosition(t, s, 1, `{"seq":1,"within":10,"latest":4}`)
 	q.while(t, func() { e.prune(t, 4) })
 	if f := s.nextEvent(); f.Event != "gap" || f.Data != `{"after":1,"oldest":4}` {
 		t.Fatalf("got %+v, want gap", f)
@@ -232,7 +271,7 @@ func TestWithinResume(t *testing.T) {
 	q := newPause(e.db.Read())
 	h := e.live(q)
 	s := connect(t, h, "live=1&within=10", nil)
-	wantPosition(t, s, 1, `{"seq":1,"within":10}`)
+	wantPosition(t, s, 1, `{"seq":1,"within":10,"latest":4}`)
 	// The connection is lost before any replayed change was sent.
 	if err := s.resp.Body.Close(); err != nil {
 		t.Fatal(err)
@@ -251,9 +290,23 @@ func TestWithinFilter(t *testing.T) {
 	s := connect(t, e.live(e.db.Read(), changefeed.WithFilter(func(_ context.Context, c changefeed.Change) bool {
 		return c.ID != "hidden"
 	})), "live=1&within=10", nil)
-	wantPosition(t, s, 0, `{"seq":0,"within":10}`)
+	wantPosition(t, s, 0, `{"seq":0,"within":10,"latest":4}`)
 	wantChanges(t, s, 2, 2)
 	wantChanges(t, s, 4, 4)
+}
+
+// The newest change counts in latest although the client never gets it.
+func TestWithinNewestHidden(t *testing.T) {
+	t.Parallel()
+	e := newTimedEnv(t)
+	e.record(t, ch("shown"), ch("hidden"))
+	s := connect(t, e.live(e.db.Read(), changefeed.WithFilter(func(_ context.Context, c changefeed.Change) bool {
+		return c.ID != "hidden"
+	})), "live=1&within=10", nil)
+	wantPosition(t, s, 0, `{"seq":0,"within":10,"latest":2}`)
+	wantChanges(t, s, 1, 1)
+	e.recordN(t, 1)
+	wantChanges(t, s, 3, 3)
 }
 
 func TestWithinParameter(t *testing.T) {

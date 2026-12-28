@@ -109,7 +109,8 @@ For a custom table name, replace `changes` and `changes_new` accordingly.
 - `change`: the change as JSON, with its sequence number as the SSE id.
 - `gap`: `{"after":N,"oldest":M}`. Pruning outran the client; it must re-list.
 - `position`: `{"seq":N}`. With `live=1` and no position: start at the newest change.
-  With `within=S` covered: `{"seq":N,"within":S}`, and the changes after N follow.
+  With `within=S` covered: `{"seq":N,"within":S,"latest":M}`, and the changes after
+  N follow: up to M replayed, later ones live.
 - `end`: `{"reason":"..."}`. The optional guard found the stream no longer authorized.
 
 ### Changes made while the page loaded
@@ -123,10 +124,13 @@ const started = performance.now();
 const data = await load();
 const within = Math.ceil((performance.now() - started) / 1000) + 10;
 const es = new EventSource(`/watch?live=1&within=${within}`);
+let latest; // a change with a higher seq is new, not a replayed one
 es.addEventListener("position", (e) => {
   // No "within": the server could not replay that far, so fetch again.
   // (A reconnect sends the last id, resumes and gets no "position".)
-  if (JSON.parse(e.data).within === undefined) reload();
+  const at = JSON.parse(e.data);
+  if (at.within === undefined) reload();
+  latest = at.latest ?? at.seq;
 });
 ```
 

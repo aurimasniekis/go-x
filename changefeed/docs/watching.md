@@ -50,10 +50,12 @@ When the request is covered, the stream sends
 ```text
 event: position
 id: 41
-data: {"seq":41,"within":15}
+data: {"seq":41,"within":15,"latest":44}
 ```
 
-then the changes after 41, then live ones. The number is the position **before**
+then the changes after 41, then live ones. `latest` is the newest sequence
+number at that moment: changes up to it are replayed, later ones are live. It
+equals `seq` when there is nothing to replay. `seq` is the position **before**
 the first replayed change, not the newest one, so a client that loses the
 connection right after it still gets every replayed change on reconnect.
 
@@ -72,6 +74,11 @@ module answers the same way, so a client needs one rule: **no `within` in
 
 ### Rules for clients
 
+- To show a message for a live change only, compare the change's `seq` with
+  `latest`: above it is new. Do not wait for `latest` itself to arrive,
+  because the filter may hide it.
+- A reconnect sends no `position`, so keep the first `latest`: a change after
+  it that was missed while disconnected is new to the page.
 - Replayed changes may already be in the fetched data. That is harmless, since
   clients re-read the resource a change names.
 - A change's `at` is when `Record` ran, before the commit. The margin has to
