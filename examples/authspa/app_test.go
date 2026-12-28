@@ -209,7 +209,9 @@ func TestSignInFlows(t *testing.T) {
 			if uri, _ := enroll["otpauth_uri"].(string); !strings.HasPrefix(uri, "otpauth://totp/") {
 				t.Fatalf("enroll = %v", enroll)
 			}
-			confirmed := b.do(http.MethodPost, "/auth/2fa/confirm", map[string]string{"code": code(t, secret, 0)}, http.StatusOK)
+			// Keep the code the confirmation used: the replay below sends exactly this one.
+			spent := code(t, secret, 0)
+			confirmed := b.do(http.MethodPost, "/auth/2fa/confirm", map[string]string{"code": spent}, http.StatusOK)
 			recovery, _ := confirmed["recovery_codes"].([]any)
 			if len(recovery) < 2 {
 				t.Fatalf("recovery codes = %v", recovery)
@@ -222,8 +224,9 @@ func TestSignInFlows(t *testing.T) {
 				t.Fatalf("login with 2FA on = %v", me)
 			}
 			b.wantProblem(http.MethodGet, "/api/notes", nil, true, http.StatusUnauthorized, "mfa_required")
-			// The step the confirmation used is spent: replaying its code fails.
-			b.wantProblem(http.MethodPost, "/auth/login/2fa", map[string]string{"code": code(t, secret, 0)}, true, http.StatusUnauthorized, "invalid_code")
+			// The step the confirmation used is spent: replaying that same code fails, whatever the clock says now.
+			b.wantProblem(http.MethodPost, "/auth/login/2fa", map[string]string{"code": spent}, true, http.StatusUnauthorized, "invalid_code")
+			// The code of the next step is valid: it is past the spent one and within skew of the server's clock.
 			if me := b.do(http.MethodPost, "/auth/login/2fa", map[string]string{"code": code(t, secret, 1)}, http.StatusOK); me["limited"] != false {
 				t.Fatalf("2fa = %v", me)
 			}
