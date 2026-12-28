@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.8.4...auth/webapi/v0.9.0) (2026-12-28)
+
+
+### Features
+
+* **auth/webapi:** record audit events together with the change (WithStrictAudit) ([#609](https://github.com/aurimasniekis/go-x/issues/609)) ([496bf87](https://github.com/aurimasniekis/go-x/commit/496bf87f7a73b45f21b87f78d44eb4dc861c6d18))
+
 ## [0.8.4](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.8.3...auth/webapi/v0.8.4) (2026-12-28)
 
 
