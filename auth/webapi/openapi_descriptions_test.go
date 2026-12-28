@@ -58,7 +58,7 @@ func TestOpenAPIDescriptionsAreComplete(t *testing.T) {
 		}
 	}
 	want := []string{
-		"authListSessions", "authLogout", "authLogoutOthers",
+		"authListSessions", "authLogoutOthers",
 		"AuthFieldError.field", "AuthFieldError.message",
 		"AuthIdentityInfo.linked_at", "AuthIdentityList.identities",
 		"AuthIssuedToken.created_at", "AuthIssuedToken.id", "AuthIssuedToken.name",
