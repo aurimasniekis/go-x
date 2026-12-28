@@ -397,7 +397,8 @@ func (a *API) logout(w http.ResponseWriter, r *http.Request) error {
 		a.audit(r, &id.user, "logout", audit.OutcomeSuccess, "", audit.Target{}, nil)
 	}
 	if tok, ok := a.cookie.Value(r); ok {
-		if err := a.cfg.Sessions.Revoke(r.Context(), tok, session.ReasonLogout); err != nil && !errors.Is(err, session.ErrNotFound) && !errors.Is(err, session.ErrRevoked) {
+		// The session ends even if the client leaves.
+		if err := a.cfg.Sessions.Revoke(context.WithoutCancel(r.Context()), tok, session.ReasonLogout); err != nil && !errors.Is(err, session.ErrNotFound) && !errors.Is(err, session.ErrRevoked) {
 			a.set.log.WarnContext(r.Context(), "webapi: revoke session", "err", err)
 		}
 	}
