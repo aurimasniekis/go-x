@@ -208,6 +208,9 @@ func (st sqlUsers) BeginTOTP(ctx context.Context, userID string, secret []byte) 
 func (st sqlUsers) EnableTOTP(ctx context.Context, userID string, secret []byte, step int64, recovery [][]byte) (bool, error) {
 	var enabled bool
 	err := st.db.Tx(ctx, "totp.enable", func(tx *sqlitedb.Tx) error {
+		// sqlitedb reruns this function when an attempt fails with SQLITE_BUSY, so
+		// start from "not enabled": a flag set by a failed attempt would stay set.
+		enabled = false
 		res, err := tx.ExecContext(ctx, `UPDATE users SET totp_enabled = 1, totp_last_step = ?
 			WHERE id = ? AND totp_enabled = 0 AND totp_secret = ?`, step, userID, secret)
 		if err != nil {
@@ -236,6 +239,9 @@ func (st sqlUsers) DisableTOTP(ctx context.Context, userID string) error {
 func (st sqlUsers) UnusedRecoveryCodes(ctx context.Context, userID string) ([]webapi.RecoveryCode, error) {
 	var out []webapi.RecoveryCode
 	err := st.db.ReadTx(ctx, "recovery.list", func(tx *sqlitedb.Tx) error {
+		// sqlitedb reruns this function when an attempt fails with SQLITE_BUSY, so
+		// start from an empty result: rows from the failed attempt would stay in it.
+		out = nil
 		rows, err := tx.QueryContext(ctx, `SELECT id, digest FROM recovery_codes
 			WHERE user_id = ? AND used_at = 0 ORDER BY id`, userID)
 		if err != nil {
@@ -280,6 +286,9 @@ func replaceCodes(ctx context.Context, tx *sqlitedb.Tx, userID string, digests [
 func (st sqlUsers) LoadGrants(ctx context.Context) ([]rbac.Grant, error) {
 	var out []rbac.Grant
 	err := st.db.ReadTx(ctx, "grants.load", func(tx *sqlitedb.Tx) error {
+		// sqlitedb reruns this function when an attempt fails with SQLITE_BUSY, so
+		// start from an empty result: rows from the failed attempt would stay in it.
+		out = nil
 		rows, err := tx.QueryContext(ctx, `SELECT subject, role, domain FROM grants`)
 		if err != nil {
 			return err
