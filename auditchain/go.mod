@@ -3,7 +3,7 @@ module github.com/aurimasniekis/go-x/auditchain
 go 1.27.5
 
 require (
-	github.com/aurimasniekis/go-x/audit v0.3.0
+	github.com/aurimasniekis/go-x/audit v0.3.1
 	github.com/aurimasniekis/go-x/keyring v0.2.0
 	github.com/aurimasniekis/go-x/sqlitedb v0.3.0
 	github.com/aurimasniekis/go-x/ulid v0.3.0

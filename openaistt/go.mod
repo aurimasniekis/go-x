@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/aurimasniekis/go-x/audio v0.1.0
-	github.com/aurimasniekis/go-x/speech v0.1.0
+	github.com/aurimasniekis/go-x/speech v0.1.1
 )
 
 require (

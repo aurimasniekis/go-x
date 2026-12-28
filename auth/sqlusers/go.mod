@@ -18,9 +18,9 @@ require (
 )
 
 require (
-	github.com/aurimasniekis/go-x/audit v0.3.0 // indirect
-	github.com/aurimasniekis/go-x/auth/oauth v0.6.0 // indirect
-	github.com/aurimasniekis/go-x/netpolicy v0.2.0 // indirect
+	github.com/aurimasniekis/go-x/audit v0.3.1 // indirect
+	github.com/aurimasniekis/go-x/auth/oauth v0.7.1 // indirect
+	github.com/aurimasniekis/go-x/netpolicy v0.3.2 // indirect
 	github.com/aurimasniekis/go-x/ratelimit v0.3.0 // indirect
 	github.com/bmatcuk/doublestar/v4 v4.6.1 // indirect
 	github.com/casbin/casbin/v2 v2.135.0 // indirect
