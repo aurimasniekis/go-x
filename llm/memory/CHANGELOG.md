@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/aurimasniekis/go-x/compare/llm/memory/v0.4.1...llm/memory/v0.4.2) (2026-12-28)
+
+
+### Dependencies
+
+* **deps:** bump the go-x group across 23 directories with 27 updates ([#597](https://github.com/aurimasniekis/go-x/issues/597)) ([62d9466](https://github.com/aurimasniekis/go-x/commit/62d94663f27a424966ad0042be49fe16e6731835))
+
 ## [0.4.1](https://github.com/aurimasniekis/go-x/compare/llm/memory/v0.4.0...llm/memory/v0.4.1) (2026-12-21)
 
 
