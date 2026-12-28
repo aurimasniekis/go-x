@@ -385,6 +385,11 @@ Ending sessions only removes access, so it never waits for the audit log.
 ended one answers 204 and records nothing. That needs a session store that
 implements `session.ReportStore`; with another, every success is recorded.
 
+`DELETE /sessions/{id}` ends the session with `RevokeIDReport` when the store
+has it. A store wrapper that embeds a concrete store and overrides `RevokeID`,
+for example to add a check or a log, must override `RevokeIDReport` as well, or
+the route goes past the override.
+
 A sink's own context error inside a store-written event answers 500, unless the
 request's context is done.
 
@@ -395,8 +400,9 @@ existing user to one of them. That path calls `webapi.ReportExisting(ctx)`, and
 the API records no second `user.signup`. It works with and without
 `WithStrictAudit`. A store that does not call it keeps recording one per
 request, unless it wrote the event itself. Call it only once the outcome is
-certain, not in an attempt that may be retried, and check the store with
-`webapitest.RunExistingReport`.
+certain: a SQL store calls it after its transaction function has returned
+without an error, not inside that function, which may be retried. Check the
+store with `webapitest.RunExistingReport`.
 
 ## When a password change cannot finish
 
@@ -425,9 +431,24 @@ API reads the user again, also when the request was canceled:
   and succeeds;
 - the old hash is stored: the request fails and no session is ended;
 - the user cannot be read, or has another hash: the user's other sessions are
-  ended, the failure is recorded (`password.change`, or
-  `password.change_sessions` when the store wrote the change event, with the
-  reason `internal_error`) and the request fails.
+  ended (all of them, the requester's too, if that fails), the failure is
+  recorded with the reason `internal_error` and the request fails.
+
+The failure is recorded as `password.change_sessions` when the store confirmed
+the change event (the function given to `AfterCommit` ran, or the event was
+recorded without a transaction), otherwise as `password.change`. When the reply
+of the commit itself was lost it is `password.change`, although the event may be
+stored with the change, so the log can show that action both as a success and
+as a failure.
+
+The read decides only what is visible to it. It cannot see a commit that lands
+after it, for example one still running when the store gave up, or one that a
+lagging replica does not show yet: then the old hash is read, the request fails
+and no session is ended.
+
+The read and the ending of sessions have 10 seconds each, and so has what
+follows a change that was found stored, so a store that waits on its context
+does not hold the request for good.
 
 ## What the service must do
 

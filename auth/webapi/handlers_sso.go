@@ -219,8 +219,6 @@ func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error 
 		if link {
 			return apperr.New(code, "%s", msg)
 		}
-		// As for a callback, the redirect leaves the reason to the audit trail.
-		a.audit(r, nil, ssoAction(flow), audit.OutcomeFailure, reasonStartUnavailable, audit.Target{}, map[string]any{"method": "oidc", "provider": p.ID})
 		a.ssoFailed(w, r, flow, flag)
 		return nil
 	}
@@ -275,6 +273,12 @@ func (a *API) ssoBegin(w http.ResponseWriter, r *http.Request, link bool) error 
 	start, err := a.set.oidc.Start(r.Context(), p.Provider, in)
 	if err != nil {
 		a.set.log.WarnContext(r.Context(), "webapi: oidc start", "provider", p.ID, "err", err)
+		// As for a callback, the redirect leaves the reason to the audit
+		// trail. A refused client address is only logged: that refusal comes
+		// before the rate limit, so anyone could add an entry per request.
+		if !link {
+			a.audit(r, nil, ssoAction(flow), audit.OutcomeFailure, reasonStartUnavailable, audit.Target{}, map[string]any{"method": "oidc", "provider": p.ID})
+		}
 		return failStart(apperr.CodeUnavailable, "the identity provider is unavailable, try again later", "unavailable")
 	}
 	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure follows the public URL scheme: plain HTTP is for local development only

@@ -20,6 +20,16 @@ import (
 // ends.
 const reasonPasswordChanged = "password_changed"
 
+// detachedTimeout bounds what runs without the request's cancellation: without
+// it a store that waits on its context would hold the request for good.
+const detachedTimeout = 10 * time.Second
+
+// detached returns a context for what must run also when the client has left:
+// ctx without its cancellation and deadline, with [detachedTimeout] instead.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), detachedTimeout)
+}
+
 // totpAAD binds a sealed secret to its user.
 func totpAAD(userID string) []byte { return []byte("webapi/totp/" + userID) }
 
@@ -106,7 +116,9 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 		}
 		// The client leaving is one way to lose the reply: go on without its
 		// cancellation, so that the change is finished and recorded.
-		r, won = r.WithContext(context.WithoutCancel(r.Context())), true
+		ctx, cancel := detached(r.Context())
+		defer cancel()
+		r, won = r.WithContext(ctx), true
 	}
 	if !won {
 		return apperr.New(apperr.CodeConflict, "the password changed meanwhile, try again")
@@ -125,7 +137,7 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 	}
 	// The new password is stored: what follows runs, or ends every session,
 	// also when the client has left.
-	n, err := a.cfg.Sessions.RevokeUser(context.WithoutCancel(r.Context()), u.ID, id.sess.ID, reasonPasswordChanged)
+	n, err := a.revokeOthers(r.Context(), u.ID, id.sess.ID)
 	if err != nil {
 		a.endSessions(r.Context(), u.ID)
 		sessionsFailed()
@@ -154,12 +166,16 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 // again and returns nil when hash is stored, so that the change goes on as
 // done. Otherwise it returns the error to answer: with the old hash still
 // there nothing changed, and when the outcome cannot be told the user's other
-// sessions are ended.
+// sessions are ended, or all of them when that fails. The read and the ending
+// of sessions have a timeout each, so a read that times out leaves time to end
+// them.
 func (a *API) settlePassword(r *http.Request, id *identity, u User, hash string, changed *recording, cause error) error {
 	failed := a.internal("replace password hash", cause)
 	// The client leaving is one way to lose the reply.
 	ctx := context.WithoutCancel(r.Context())
-	now, err := a.cfg.Users.UserByID(ctx, u.ID)
+	readCtx, cancel := detached(ctx)
+	now, err := a.cfg.Users.UserByID(readCtx, u.ID)
+	cancel()
 	switch {
 	case err == nil && now.PasswordHash == hash:
 		a.set.log.WarnContext(ctx, "webapi: the new password is stored despite an error", "err", cause)
@@ -170,9 +186,10 @@ func (a *API) settlePassword(r *http.Request, id *identity, u User, hash string,
 	case err != nil:
 		a.set.log.ErrorContext(ctx, "webapi: cannot tell whether the password changed", "err", err)
 	}
-	n, err := a.cfg.Sessions.RevokeUser(ctx, u.ID, id.sess.ID, reasonPasswordChanged)
+	n, err := a.revokeOthers(ctx, u.ID, id.sess.ID)
 	if err != nil {
 		a.set.log.ErrorContext(ctx, "webapi: revoke other sessions", "err", err)
+		a.endSessions(ctx, u.ID)
 	}
 	action := "password.change"
 	if changed.done() {
@@ -182,11 +199,21 @@ func (a *API) settlePassword(r *http.Request, id *identity, u User, hash string,
 	return failed
 }
 
+// revokeOthers ends the sessions of a user whose password changed, except the
+// one that asked. It runs also when the request is canceled.
+func (a *API) revokeOthers(ctx context.Context, userID, exceptID string) (int64, error) {
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	return a.cfg.Sessions.RevokeUser(ctx, userID, exceptID, reasonPasswordChanged)
+}
+
 // endSessions ends every session of a user whose password was replaced by a
 // request that then failed. It runs even when the request is canceled. A
 // failure is only logged: the request fails already.
 func (a *API) endSessions(ctx context.Context, userID string) {
-	if _, err := a.cfg.Sessions.RevokeUser(context.WithoutCancel(ctx), userID, "", reasonPasswordChanged); err != nil {
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	if _, err := a.cfg.Sessions.RevokeUser(ctx, userID, "", reasonPasswordChanged); err != nil {
 		a.set.log.ErrorContext(ctx, "webapi: end sessions after a password change", "err", err)
 	}
 }

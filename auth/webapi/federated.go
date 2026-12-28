@@ -21,9 +21,10 @@ func ContextWithExistingReport(ctx context.Context, report func()) context.Conte
 // account, so two racing first sign-ins record user.signup twice unless the
 // store wrote the event itself ([ChangeRecord]).
 //
-// Call it only when that outcome is certain: the call cannot be taken back, so
-// do not call it in a transaction attempt that may be retried and then create
-// the account. webapitest.RunExistingReport checks a store.
+// Call it only when that outcome is certain: the call cannot be taken back, and
+// a transaction attempt that is retried may then create the account. A SQL
+// store calls it after its transaction function has returned without an error,
+// not inside that function. webapitest.RunExistingReport checks a store.
 func ReportExisting(ctx context.Context) {
 	if report, _ := ctx.Value(existingReportKey{}).(func()); report != nil {
 		report()

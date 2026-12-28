@@ -16,8 +16,14 @@ import (
 // transaction is when it runs what the record asks to run after the commit.
 type signup struct{ existed, recorded atomic.Bool }
 
+// reporting is the context of a call without a ChangeRecord.
+func (s *signup) reporting(ctx context.Context) context.Context {
+	return webapi.ContextWithExistingReport(ctx, func() { s.existed.Store(true) })
+}
+
+// context is that of a call with one.
 func (s *signup) context(ctx context.Context) context.Context {
-	ctx = webapi.ContextWithExistingReport(ctx, func() { s.existed.Store(true) })
+	ctx = s.reporting(ctx)
 	return webapi.ContextWithChangeRecord(ctx, func(_ context.Context, q session.TxQuerier, _ webapi.Stored) error {
 		if q == nil {
 			s.recorded.Store(true)
@@ -40,38 +46,58 @@ func (s *signup) events() int {
 // RunExistingReport checks that a [webapi.UserStore] calls
 // [webapi.ReportExisting] when CreateFederated returns a user it did not
 // create, so that racing first SSO sign-ins give one account and one
-// user.signup. Support is optional: [Run] does not require it. newStore returns
-// a new, empty store.
+// user.signup, with a [webapi.ChangeRecord] and without one. Support is
+// optional: [Run] does not require it. newStore returns a new, empty store.
 func RunExistingReport(t *testing.T, newStore func(t *testing.T) Seeder) {
 	t.Helper()
 
-	t.Run("a linked identity is reported", func(t *testing.T) {
-		t.Parallel()
+	// A store may refuse to create the first account of all.
+	seed := func(t *testing.T) Seeder {
+		t.Helper()
 		s := newStore(t)
+		s.Add(webapi.User{ID: "u1", Username: "alice", PasswordHash: "hash-1"})
+		return s
+	}
+
+	linked := func(t *testing.T, contextOf func(*signup, context.Context) context.Context) (second *signup) {
+		t.Helper()
+		s := seed(t)
 		c := oidc.Claims{Issuer: "https://idp.example", Subject: "sub-1", PreferredUsername: "bob"}
-		var first, second signup
-		a, err := s.CreateFederated(first.context(t.Context()), c)
+		first := &signup{}
+		second = &signup{}
+		a, err := s.CreateFederated(contextOf(first, t.Context()), c)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if first.existed.Load() {
 			t.Error("CreateFederated reported an existing user for the account it created")
 		}
-		b, err := s.CreateFederated(second.context(t.Context()), c)
+		b, err := s.CreateFederated(contextOf(second, t.Context()), c)
 		if err != nil || b.ID != a.ID {
 			t.Fatalf("second CreateFederated: %v, %v, want the linked user %q", b, err, a.ID)
 		}
 		if !second.existed.Load() {
 			t.Error("CreateFederated returned the linked user without webapi.ReportExisting")
 		}
-		if second.recorded.Load() {
+		return second
+	}
+
+	t.Run("a linked identity is reported", func(t *testing.T) {
+		t.Parallel()
+		if linked(t, (*signup).context).recorded.Load() {
 			t.Error("CreateFederated called the ChangeRecord and created nothing")
 		}
 	})
 
+	// The default of the API: no WithStrictAudit.
+	t.Run("a linked identity is reported without a ChangeRecord", func(t *testing.T) {
+		t.Parallel()
+		linked(t, (*signup).reporting)
+	})
+
 	t.Run("racing first sign-ins sign up once", func(t *testing.T) {
 		t.Parallel()
-		s := newStore(t)
+		s := seed(t)
 		c := oidc.Claims{Issuer: "https://idp.example", Subject: "sub-2", PreferredUsername: "carol"}
 		calls := make([]signup, 8)
 		ids := make([]string, len(calls))

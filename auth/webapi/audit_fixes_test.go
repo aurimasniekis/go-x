@@ -7,9 +7,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aurimasniekis/go-x/audit"
@@ -185,17 +187,26 @@ func TestPasswordChangeWithALostReply(t *testing.T) {
 		status           int
 		othersLive       bool
 		success, failure int
+		// sessions counts the password.change_sessions events that failed.
+		strict   bool
+		sessions int
 	}{
 		{name: "stored", store: lossy{write: stored}, status: http.StatusOK, success: 1},
 		{name: "stored and the client left", store: lossy{write: stored}, leave: true, status: http.StatusOK, success: 1},
 		{name: "not stored", status: http.StatusInternalServerError, othersLive: true},
 		{name: "unreadable", store: lossy{write: stored, read: errReply}, status: http.StatusInternalServerError, failure: 1},
 		{name: "neither hash", store: lossy{write: func(string) string { return "another" }}, status: http.StatusInternalServerError, failure: 1},
+		// The store wrote the event with the hash: the failure is of the
+		// sessions.
+		{name: "unreadable after a stored event", store: lossy{write: stored, read: errReply}, strict: true, status: http.StatusInternalServerError, success: 1, sessions: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			store := tc.store
-			e := newEnv(t, func(e *env, _ *[]webapi.Option) {
+			e := newEnv(t, func(e *env, opts *[]webapi.Option) {
+				if tc.strict {
+					*opts = append(*opts, webapi.WithStrictAudit())
+				}
 				e.wrapUsers = func(u webapi.UserStore) webapi.UserStore {
 					store.UserStore = u
 					return &store
@@ -227,11 +238,215 @@ func TestPasswordChangeWithALostReply(t *testing.T) {
 			if r := other.get("/auth/sessions"); r.Status != want {
 				t.Errorf("other session of %s: %d, want %d", u.ID, r.Status, want)
 			}
+			// The session that asked stays signed in: rotated on success,
+			// left alone otherwise. A client that left never got its new one.
+			if !tc.leave {
+				if r := c.get("/auth/sessions"); r.Status != http.StatusOK {
+					t.Errorf("own session: %d, want 200", r.Status)
+				}
+			}
+			if _, failed := outcomes(e, "password.change_sessions"); failed != tc.sessions {
+				t.Errorf("password.change_sessions failures: %d, want %d", failed, tc.sessions)
+			}
 			ok, failed := outcomes(e, "password.change")
 			if ok != tc.success || failed != tc.failure {
 				t.Errorf("password.change: %d successes and %d failures, want %d and %d", ok, failed, tc.success, tc.failure)
 			}
 		})
+	}
+}
+
+// stalled is a user store whose password write is stored but reports errReply,
+// and one of whose reads after it waits for its context.
+type stalled struct {
+	webapi.UserStore
+	// read is which read after the write waits, from 1; 0 is none.
+	read    int32
+	written atomic.Bool
+	reads   atomic.Int32
+	// onStall is run when that read starts to wait.
+	onStall func()
+}
+
+func (s *stalled) ReplacePasswordHash(ctx context.Context, id, old, fresh string) (bool, error) {
+	if _, err := s.UserStore.ReplacePasswordHash(ctx, id, old, fresh); err != nil {
+		return false, err
+	}
+	s.written.Store(true)
+	return false, errReply
+}
+
+func (s *stalled) UserByID(ctx context.Context, id string) (webapi.User, error) {
+	if s.written.Load() && s.reads.Add(1) == s.read {
+		if s.onStall != nil {
+			s.onStall()
+		}
+		<-ctx.Done()
+		return webapi.User{}, ctx.Err()
+	}
+	return s.UserStore.UserByID(ctx, id)
+}
+
+// faultySessions is a session store whose RevokeUser waits for its context, or
+// fails once.
+type faultySessions struct {
+	session.Store
+	stall    atomic.Bool
+	failOnce atomic.Bool
+	// stallRevoke makes Revoke wait too.
+	stallRevoke atomic.Bool
+}
+
+func (s *faultySessions) Revoke(ctx context.Context, digest []byte, reason string, at time.Time) error {
+	if s.stallRevoke.Load() {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.Store.Revoke(ctx, digest, reason, at)
+}
+
+func (s *faultySessions) RevokeUser(ctx context.Context, userID, exceptID, reason string, at time.Time) (int64, error) {
+	if s.stall.Load() {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	if s.failOnce.Swap(false) {
+		return 0, errReply
+	}
+	return s.Store.RevokeUser(ctx, userID, exceptID, reason, at)
+}
+
+// passwordChange is an account with two sessions whose password change goes to
+// stores that misbehave.
+type passwordChange struct {
+	*env
+	sessions   *faultySessions
+	own, other *client
+}
+
+func newPasswordChange(t *testing.T, users func(webapi.UserStore) webapi.UserStore) passwordChange {
+	t.Helper()
+	p := passwordChange{sessions: &faultySessions{Store: session.NewMemoryStore()}}
+	p.env = newEnv(t, func(e *env, _ *[]webapi.Option) {
+		var err error
+		if e.sessions, err = session.NewManager(p.sessions, session.WithClock(e.now)); err != nil {
+			t.Fatal(err)
+		}
+		e.wrapUsers = users
+	})
+	p.addUser("alice", "member")
+	p.other, p.own = p.newClient(), p.newClient()
+	p.other.login("alice")
+	p.own.login("alice")
+	return p
+}
+
+var passwordBody = map[string]string{"current_password": goodPassword, "new_password": newPassword}
+
+// A store that waits on its context must not hold the request for good: the
+// reads and writes that run without its cancellation have timeouts.
+func TestPasswordChangeWithAStoreThatStalls(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// read is the read after the write that stalls.
+		read       int32
+		revocation bool
+		status     int
+		othersLive bool
+	}{
+		// The read has a timeout of its own: there is time left to end the
+		// other sessions.
+		{name: "the read back", read: 1, status: http.StatusInternalServerError},
+		{name: "the read back and the revocation", read: 1, revocation: true, status: http.StatusInternalServerError, othersLive: true},
+		{name: "the revocation of a stored change", revocation: true, status: http.StatusGatewayTimeout, othersLive: true},
+		{name: "the check of the new session", read: 2, status: http.StatusGatewayTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := &stalled{read: tc.read}
+			p := newPasswordChange(t, func(u webapi.UserStore) webapi.UserStore {
+				store.UserStore = u
+				return store
+			})
+			p.sessions.stall.Store(tc.revocation)
+			// Also the discarding of the session that the check refuses.
+			store.onStall = func() { p.sessions.stallRevoke.Store(tc.read == 2) }
+			// The sessions were made on the real clock, not on the bubble's.
+			now := time.Now()
+			synctest.Test(t, func(t *testing.T) {
+				p.advance(time.Until(now))
+				if got := p.own.serveJSON(t.Context(), "/auth/password", passwordBody); got != tc.status {
+					t.Errorf("status %d, want %d", got, tc.status)
+				}
+			})
+			p.skew.Store(0)
+			want := http.StatusUnauthorized
+			if tc.othersLive {
+				want = http.StatusOK
+			}
+			if r := p.other.get("/auth/sessions"); r.Status != want {
+				t.Errorf("other session: %d, want %d", r.Status, want)
+			}
+		})
+	}
+}
+
+// The outcome is unknown and ending the other sessions fails: every session is
+// ended instead, as after a change that cannot finish.
+func TestPasswordChangeWithAnUnknownOutcomeTriesAgain(t *testing.T) {
+	t.Parallel()
+	store := &lossy{write: func(fresh string) string { return fresh }, read: errReply}
+	p := newPasswordChange(t, func(u webapi.UserStore) webapi.UserStore {
+		store.UserStore = u
+		return store
+	})
+	p.sessions.failOnce.Store(true)
+	p.own.wantStatus(p.own.post("/auth/password", passwordBody), http.StatusInternalServerError, "internal_error")
+	store.broken = false
+	for name, c := range map[string]*client{"other": p.other, "own": p.own} {
+		if r := c.get("/auth/sessions"); r.Status != http.StatusUnauthorized {
+			t.Errorf("%s session: %d, want 401", name, r.Status)
+		}
+	}
+}
+
+// A sink's context error is the request's own when the request is over.
+func TestStrictAuditStoredSinkContextErrorOfACanceledRequest(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	leave := func() {}
+	s := newStrict(t, strictSetup{via: func(*strict) via {
+		return func(ctx context.Context, next func(context.Context) error) error {
+			leave()
+			// Past the store's own look at the request, so that the event is
+			// still written.
+			return next(context.WithoutCancel(ctx))
+		}
+	}})
+	s.addUser("alice", "member")
+	c := s.newClient()
+	c.login("alice")
+	s.sink.cause = context.Canceled
+	s.sink.breakOn("mfa.enroll_begin")
+	leave = cancel
+	if got := c.serve(ctx, http.MethodPost, "/auth/2fa/enroll").Code; got != 499 {
+		t.Errorf("status %d, want 499", got)
+	}
+}
+
+// The refusal of a client without an address comes before the rate limit, so
+// it must not add to the audit trail.
+func TestSSOStartWithoutClientAddressIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	se := newSSOEnvWith(t, newIDP(t), nil, nil, webapi.WithClientIP(func(*http.Request) netip.Addr { return netip.Addr{} }))
+	r := se.newClient().get("/auth/sso/idp/start")
+	if !strings.Contains(r.Header.Get("Location"), "sso_error=unavailable") {
+		t.Fatalf("%d %q", r.Status, r.Header.Get("Location"))
+	}
+	if n := len(se.sink.Events()); n != 0 {
+		t.Errorf("%d audit events, want none", n)
 	}
 }
 

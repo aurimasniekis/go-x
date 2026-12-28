@@ -117,7 +117,9 @@ func (a *API) samePassword(ctx context.Context, hash, pw string) error {
 // discardSession revokes a session that was never handed to the client. A
 // failure is only logged: nobody has the token.
 func (a *API) discardSession(ctx context.Context, tok, reason string) {
-	if err := a.cfg.Sessions.Revoke(context.WithoutCancel(ctx), tok, reason); err != nil {
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	if err := a.cfg.Sessions.Revoke(ctx, tok, reason); err != nil {
 		a.set.log.WarnContext(ctx, "webapi: revoke refused session", "err", err)
 	}
 }
