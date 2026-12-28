@@ -248,6 +248,9 @@ type recoveryCode struct {
 func (st userStore) unusedRecovery(ctx context.Context, id string) ([]recoveryCode, error) {
 	var out []recoveryCode
 	err := st.db.ReadTx(ctx, "recovery.list", func(tx *sqlitedb.Tx) error {
+		// sqlitedb reruns this function when an attempt fails with SQLITE_BUSY, so
+		// start from an empty result: rows from the failed attempt would stay in it.
+		out = nil
 		rows, err := tx.QueryContext(ctx, `SELECT id, digest FROM recovery_codes WHERE user_id = ? AND used_at = 0 ORDER BY id`, id)
 		if err != nil {
 			return err
@@ -284,6 +287,9 @@ func (st userStore) useRecovery(ctx context.Context, codeID int64) (bool, error)
 func (st userStore) listUsers(ctx context.Context) ([]User, error) {
 	var out []User
 	err := st.db.ReadTx(ctx, "user.list", func(tx *sqlitedb.Tx) error {
+		// sqlitedb reruns this function when an attempt fails with SQLITE_BUSY, so
+		// start from an empty result: rows from the failed attempt would stay in it.
+		out = nil
 		rows, err := tx.QueryContext(ctx, `SELECT u.id, u.username, u.totp_enabled, coalesce(g.role, '')
 			FROM users u LEFT JOIN grants g ON g.subject = u.id AND g.domain = ? ORDER BY u.created_at, u.id`, domain)
 		if err != nil {
@@ -327,6 +333,9 @@ func (st userStore) setRole(ctx context.Context, id string, role rbac.Role) erro
 func (st userStore) LoadGrants(ctx context.Context) ([]rbac.Grant, error) {
 	var out []rbac.Grant
 	err := st.db.ReadTx(ctx, "grants.load", func(tx *sqlitedb.Tx) error {
+		// sqlitedb reruns this function when an attempt fails with SQLITE_BUSY, so
+		// start from an empty result: rows from the failed attempt would stay in it.
+		out = nil
 		rows, err := tx.QueryContext(ctx, `SELECT subject, role, domain FROM grants`)
 		if err != nil {
 			return err
