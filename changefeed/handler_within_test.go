@@ -246,6 +246,44 @@ func TestWithinChangeBeforeLookBack(t *testing.T) {
 	wantChanges(t, s, 4, 4)
 }
 
+// windowQuery answers the window query of a within=S start with another one.
+type windowQuery struct {
+	changefeed.Querier
+	query string
+}
+
+func (w windowQuery) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if strings.Contains(query, "ORDER BY seq DESC") {
+		query = w.query
+	}
+	return w.Querier.QueryContext(ctx, query, args...)
+}
+
+func TestWithinLookBackError(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, query string }{
+		{"query", "SELECT missing, ?"},
+		{"scan", "SELECT 'x', ?"},
+		// The second row overflows, after the first one was read.
+		{"rows", "SELECT 2, 9000000000000000000 UNION ALL SELECT abs(-9223372036854775808), ?"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newTimedEnv(t)
+			e.recordN(t, 1)
+			s := connect(t, e.live(windowQuery{e.db.Read(), tt.query}), "live=1&within=10", nil)
+			// No position: the stream ends.
+			if s.sc.Scan() {
+				t.Fatalf("got %q, want the end of the stream", s.sc.Text())
+			}
+			if err := s.sc.Err(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestWithinPruneWhileStarting(t *testing.T) {
 	t.Parallel()
 	e := newTimedEnv(t)
