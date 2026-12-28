@@ -2,9 +2,11 @@ package webapitest_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/auth/oidc"
@@ -106,6 +108,61 @@ func (s noop) ReplacePasswordHash(ctx context.Context, id, old, fresh string) (b
 	return won, err
 }
 
+// rowStore writes the identities and the recovery codes under a lock of their
+// own table, without locking the account: what a store with row locks does.
+// The record runs under that lock, before the MemoryStore writes, so another
+// write of the account is not held back by it. It does not support the
+// ChangeCheck.
+type rowStore struct {
+	*webapitest.MemoryStore
+	identities, codes *sync.Mutex
+}
+
+// tx records and then writes under the lock of one table. A write that changes
+// nothing has no record.
+func (s rowStore) tx(ctx context.Context, table *sync.Mutex, changes func() bool, write func(context.Context) error) error {
+	table.Lock()
+	defer table.Unlock()
+	if record, ok := webapi.ChangeRecordFrom(ctx); ok && changes() {
+		var committed []func()
+		q := session.NewTxQuerier(nil, func(f func()) { committed = append(committed, f) })
+		if err := record(ctx, q, webapi.Stored{}); err != nil {
+			return err
+		}
+		defer func() {
+			for _, f := range committed {
+				f()
+			}
+		}()
+	}
+	return write(webapi.ContextWithChangeRecord(webapi.ContextWithChangeCheck(ctx, nil), nil))
+}
+
+func (s rowStore) ReplaceRecoveryCodes(ctx context.Context, id string, codes [][]byte) error {
+	return s.tx(ctx, s.codes, func() bool { return true }, func(ctx context.Context) error {
+		return s.MemoryStore.ReplaceRecoveryCodes(ctx, id, codes)
+	})
+}
+
+func (s rowStore) LinkIdentity(ctx context.Context, id, iss, sub string) error {
+	free := func() bool {
+		_, err := s.UserByIdentity(ctx, iss, sub)
+		return errors.Is(err, webapi.ErrNotFound)
+	}
+	return s.tx(ctx, s.identities, free, func(ctx context.Context) error {
+		return s.MemoryStore.LinkIdentity(ctx, id, iss, sub)
+	})
+}
+
+// A store that does not lock the account for the writes of other tables
+// passes.
+func TestChangeRecordWithRowLocks(t *testing.T) {
+	t.Parallel()
+	webapitest.RunChangeRecord(t, func(*testing.T) webapitest.Seeder {
+		return rowStore{&webapitest.MemoryStore{}, &sync.Mutex{}, &sync.Mutex{}}
+	})
+}
+
 // Each broken store must fail the suite. A failing subtest fails its parent,
 // so it runs in a test process of its own.
 func TestChangeRecordFailsBrokenStores(t *testing.T) {
@@ -143,6 +200,10 @@ func TestChangeRecordFailsBrokenStores(t *testing.T) {
 			"ReplacePasswordHash", "BeginTOTP", "EnableTOTP", "DisableTOTP", "ReplaceRecoveryCodes",
 			"LinkIdentity", "UnlinkIdentity",
 		}, "refused_by_the_check"},
+		{"records outside the transaction", wrap(eager), []string{
+			"ReplacePasswordHash", "BeginTOTP", "EnableTOTP", "DisableTOTP", "ReplaceRecoveryCodes",
+			"LinkIdentity", "UnlinkIdentity", "UseRecoveryCode", "CreateFederated",
+		}, "inside_the_transaction"},
 		{"never runs the callbacks", wrap(changed(func(record webapi.ChangeRecord) webapi.ChangeRecord {
 			return func(ctx context.Context, _ session.TxQuerier, s webapi.Stored) error {
 				return record(ctx, session.NewTxQuerier(nil, func(func()) {}), s)

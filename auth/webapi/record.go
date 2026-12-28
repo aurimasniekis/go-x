@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
+	"github.com/aurimasniekis/go-x/apperr"
 	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/auth/session"
 )
@@ -151,13 +152,16 @@ func (a *API) auditSuccess(r *http.Request, s successEvent) {
 // auditHandOut records s, the success of a request that is about to give the
 // client a session or a token. With [WithStrictAudit] a failure is returned,
 // and the caller takes the session or token back; without, it is only logged.
+// The error is always an internal one: the sink does not see the request's
+// cancellation or deadline (see [API.record]), so a context error from it is a
+// failure of this server.
 func (a *API) auditHandOut(r *http.Request, s successEvent) error {
 	if !a.set.strict {
 		a.auditSuccess(r, s)
 		return nil
 	}
 	if err := a.record(r, &s.user, s.action, audit.OutcomeSuccess, "", s.target, s.details); err != nil {
-		return a.internal("webapi: record "+s.action, err)
+		return apperr.Wrap(apperr.CodeInternal, fmt.Errorf("webapi: record %s: %w", s.action, err), "something went wrong")
 	}
 	return nil
 }

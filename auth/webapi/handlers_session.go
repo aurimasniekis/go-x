@@ -165,7 +165,7 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, m
 	was.newSession = true
 	now, err := a.confirm(r.Context(), was)
 	if err != nil {
-		a.discardSession(r.Context(), tok)
+		a.discardSession(r.Context(), tok, reasonAccountChanged)
 		if errors.Is(err, ErrAccountChanged) {
 			return nil, ErrAccountChanged
 		}
@@ -174,7 +174,7 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, m
 	// After the last check, so that a refused sign-in has no success event,
 	// and before the old session ends and the cookie is set.
 	if err := a.auditHandOut(r, successEvent{user: u, action: "login", details: details}); err != nil {
-		a.discardSession(r.Context(), tok)
+		a.discardSession(r.Context(), tok, reasonAuditFailed)
 		return nil, err
 	}
 	if old, ok := a.cookie.Value(r); ok {
@@ -206,7 +206,7 @@ func (a *API) rotate(w http.ResponseWriter, r *http.Request, id *identity, in se
 	was.user = id.user
 	now, err := a.confirm(r.Context(), was)
 	if err != nil {
-		a.discardSession(r.Context(), tok)
+		a.discardSession(r.Context(), tok, reasonAccountChanged)
 		if !errors.Is(err, ErrAccountChanged) {
 			return nil, a.internal("confirm account", err)
 		}
@@ -215,7 +215,7 @@ func (a *API) rotate(w http.ResponseWriter, r *http.Request, id *identity, in se
 	}
 	if done != nil {
 		if err := a.auditHandOut(r, *done); err != nil {
-			a.discardSession(r.Context(), tok)
+			a.discardSession(r.Context(), tok, reasonAuditFailed)
 			return nil, err
 		}
 	}

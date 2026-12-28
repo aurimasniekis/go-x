@@ -50,7 +50,8 @@ type recordWrite struct {
 	// state is what the write can change.
 	state func(ctx context.Context, t *testing.T, s Seeder) string
 	// other is the second write of the "inside the transaction" subtest. It
-	// reports whether it took effect. Default: another password hash of u1.
+	// reports whether it took effect, and must conflict with the write on the
+	// same rows in any correct store. Default: another password hash of u1.
 	other func(ctx context.Context, s Seeder) bool
 	// created returns what the write is to report as [webapi.Stored].
 	created func(ctx context.Context, s Seeder) (webapi.Stored, error)
@@ -237,7 +238,14 @@ func recordWrites(linker bool) []recordWrite {
 			w.nothing = []unchanged{{name: "refused by the comparison", userID: a.losingUser, do: a.losing}}
 		}
 		switch a.name {
+		case "ReplaceRecoveryCodes":
+			// A store need not lock the account for its recovery codes.
+			w.other = func(ctx context.Context, s Seeder) bool {
+				return s.ReplaceRecoveryCodes(ctx, "u1", [][]byte{{8}}) == nil
+			}
 		case "LinkIdentity":
+			// Nor for its identities: another account takes the same one.
+			w.other = func(ctx context.Context, s Seeder) bool { return link(ctx, s, "u2", "new") == nil }
 			w.nothing = append(w.nothing, unchanged{name: "a link the user has", userID: "u2", do: func(ctx context.Context, s Seeder, id string) error {
 				return link(ctx, s, id, "taken")
 			}})

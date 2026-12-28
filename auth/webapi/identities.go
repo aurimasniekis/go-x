@@ -282,8 +282,8 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 	case err != nil:
 		// The link may have been written all the same.
 		detail := map[string]any{"provider": res.ProviderID}
-		if !held {
-			takeBack(detail)
+		if !held && !takeBack(detail) && linked.done() {
+			detail["link_kept"] = true
 		}
 		broken(detail, "link identity", err)
 		return

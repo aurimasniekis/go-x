@@ -358,6 +358,10 @@ Two events are stored before a count exists, and a second event carries it:
 - `identity.unlink` is stored with `issuer`. `identity.unlink_sessions` follows
   with `issuer` and `sessions_ended`, or as a failure with `internal_error`.
 
+A failed `password.change_sessions` can mean that every session of the user
+was ended, the one that asked included: see
+[when a password change cannot finish](#when-a-password-change-cannot-finish).
+
 The second events appear only when the first was stored with the change;
 otherwise the single event carries the count, as without the option. A failure
 to store a second event is logged and the request succeeds.
@@ -370,8 +374,9 @@ the unlink failed.
 ### A secret handed out, and access that ends
 
 A session or API token leaves the server only in the response, so it is enough
-to record before that. When it fails, the API revokes the session or token and
-answers 500, or redirects with `sso_error=failed`. A failed sign-in leaves a
+to record before that. When it fails, the API revokes the session (with the
+reason `audit_failed`) or token and answers 500, or redirects with
+`sso_error=failed`. A failed sign-in leaves a
 session the browser already had alone. A second-factor step or a
 reauthentication has replaced its session by then, so the user has to sign in
 again.

@@ -16,6 +16,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/auth/oidc"
+	"github.com/aurimasniekis/go-x/auth/password"
 	"github.com/aurimasniekis/go-x/auth/session"
 	"github.com/aurimasniekis/go-x/auth/token"
 	"github.com/aurimasniekis/go-x/auth/webapi"
@@ -267,6 +268,23 @@ type sessionFaults struct {
 	// RevokeID.
 	create, revokeUser, revokeID error
 	endAll                       bool
+	// reasons are those Revoke was given.
+	reasons []string
+}
+
+func (s *sessionFaults) Revoke(ctx context.Context, digest []byte, reason string, at time.Time) error {
+	s.set(func(s *sessionFaults) { s.reasons = append(s.reasons, reason) })
+	return s.MemoryStore.Revoke(ctx, digest, reason, at)
+}
+
+// takenBack fails t unless a session was revoked because of the audit log.
+func (s *sessionFaults) takenBack(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.Contains(s.reasons, "audit_failed") || slices.Contains(s.reasons, "account_changed") {
+		t.Errorf("revoke reasons: %v", s.reasons)
+	}
 }
 
 func (s *sessionFaults) set(f func(*sessionFaults)) {
@@ -779,6 +797,9 @@ func TestStrictAuditLinkTakenBack(t *testing.T) {
 			s := newStrict(t, strictSetup{off: tc.off, via: func(s *strict) via {
 				return func(ctx context.Context, next func(context.Context) error) error {
 					writes++
+					if _, ok := webapi.ChangeRecordFrom(ctx); ok && writes == 2 {
+						t.Error("the unlink that takes the link back carries a record")
+					}
 					if writes == 2 && tc.keep {
 						return errInjected // the unlink
 					}
@@ -817,6 +838,143 @@ func TestStrictAuditLinkTakenBack(t *testing.T) {
 	}
 }
 
+// The store reports an error although the link and its event are committed.
+// The handler unlinks, and the log says whether that worked.
+func TestStrictAuditLinkCommittedThenError(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, detail string
+		keep         bool
+	}{
+		{name: "taken back", detail: "taken_back"},
+		{name: "kept", keep: true, detail: "link_kept"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var writes int
+			s := newStrict(t, strictSetup{via: func(*strict) via {
+				return func(ctx context.Context, next func(context.Context) error) error {
+					writes++
+					if writes == 2 && tc.keep {
+						return errInjected // the unlink
+					}
+					if err := next(ctx); err != nil || writes != 1 {
+						return err
+					}
+					return errInjected
+				}
+			}})
+			s.addUser("alice", "member")
+			c := s.newClient()
+			c.login("alice")
+			if r := s.linkFlow(c, ""); r.Header.Get("Location") != "/login?sso_error=failed" {
+				t.Fatalf("%d %q", r.Status, r.Header.Get("Location"))
+			}
+			evs := s.events("identity.link")
+			if len(evs) != 2 || evs[0].Outcome != audit.OutcomeSuccess || evs[1].Reason != "internal_error" || evs[1].Details[tc.detail] != true {
+				t.Fatalf("events: %+v", evs)
+			}
+		})
+	}
+}
+
+// A context error of the sink is a failure of the server, not of the request:
+// 500, logged once as an error.
+func TestStrictAuditHandOutSinkContextErrors(t *testing.T) {
+	t.Parallel()
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			t.Parallel()
+			s := newStrict(t, strictSetup{extra: []webapi.Option{webapi.WithRecorder(audit.New(audit.SinkFunc(
+				func(_ context.Context, e audit.Event) error {
+					if e.Action == "login" {
+						return cause
+					}
+					return nil
+				})))}})
+			s.addUser("alice", "member")
+			r := s.newClient().post("/auth/login", map[string]string{"username": "alice", "password": goodPassword})
+			s.newClient().wantStatus(r, http.StatusInternalServerError, "internal_error")
+			log := s.text.String()
+			if strings.Count(log, cause.Error()) != 1 || strings.Count(log, "webapi:") != 1 ||
+				!strings.Contains(log, "level=ERROR") || !strings.Contains(log, "webapi: record login: ") {
+				t.Errorf("log: %s", log)
+			}
+		})
+	}
+}
+
+// The rehash of an old password hash at sign-in carries no record.
+func TestStrictAuditRehashCarriesNoRecord(t *testing.T) {
+	t.Parallel()
+	var writes, records int
+	s := newStrict(t, strictSetup{via: func(*strict) via {
+		return func(ctx context.Context, next func(context.Context) error) error {
+			writes++
+			if _, ok := webapi.ChangeRecordFrom(ctx); ok {
+				records++
+			}
+			return next(ctx)
+		}
+	}})
+	old := testParams
+	old.Time++
+	h, err := password.New(password.WithParams(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := h.Hash(t.Context(), goodPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.users.Add(webapi.User{ID: "id-alice", Username: "alice", PasswordHash: hash})
+	s.newClient().login("alice")
+	if u, _ := s.users.User("id-alice"); u.PasswordHash == hash {
+		t.Fatal("the password was not rehashed")
+	}
+	if writes != 1 || records != 0 {
+		t.Errorf("%d of %d writes carried a record", records, writes)
+	}
+}
+
+// The event the store writes names the actor and client of the request,
+// whatever the context of the store says.
+func TestStrictAuditIgnoresTheStoreContext(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		via  func(*strict) via
+	}{
+		{"without a transaction", func(*strict) via { return supports }},
+		{"in a transaction", func(s *strict) via { return s.inTx }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStrict(t, strictSetup{via: func(s *strict) via {
+				write := tc.via(s)
+				return func(ctx context.Context, next func(context.Context) error) error {
+					if record, ok := webapi.ChangeRecordFrom(ctx); ok {
+						ctx = webapi.ContextWithChangeRecord(ctx, func(ctx context.Context, q session.TxQuerier, st webapi.Stored) error {
+							// The user of the request, as the store knows them.
+							own := audit.WithActor(ctx, audit.Actor{Kind: audit.KindUser, ID: "id-alice", Via: "the store"})
+							return record(audit.WithMeta(own, audit.Meta{UserAgent: "the store", Via: "job"}), q, st)
+						})
+					}
+					return write(ctx, next)
+				}
+			}})
+			s.addUser("alice", "member")
+			c := s.newClient()
+			c.login("alice")
+			c.wantStatus(c.postEmpty("/auth/2fa/enroll"), http.StatusOK, "")
+			e := s.one("mfa.enroll_begin")
+			if e.Actor.ID != "id-alice" || e.Actor.Via != "session" || e.Meta.Via != "http" || !strings.HasPrefix(e.Meta.UserAgent, "Go-http-client") || !e.Meta.IP.IsValid() {
+				t.Errorf("actor %+v, meta %+v", e.Actor, e.Meta)
+			}
+		})
+	}
+}
+
 func TestStrictAuditHandOut(t *testing.T) {
 	t.Parallel()
 	password := map[string]string{"username": "alice", "password": goodPassword}
@@ -839,6 +997,7 @@ func TestStrictAuditHandOut(t *testing.T) {
 		r := c.post("/auth/login", password)
 		wantInternal(t, r)
 		noCookie(t, r)
+		s.sessions.takenBack(t)
 		if s.live("id-alice") != 1 || c.cookieValue("session") != old || c.get("/auth/me").json()["authenticated"] != true {
 			t.Error("the earlier session is not the only live one")
 		}
@@ -880,6 +1039,7 @@ func TestStrictAuditHandOut(t *testing.T) {
 			r := c.post(tc.path, map[string]string{"code": s.totpCode(secret, 1)})
 			wantInternal(t, r)
 			noCookie(t, r)
+			s.sessions.takenBack(t)
 			if s.live("id-alice") != 0 {
 				t.Error("a session is left")
 			}
