@@ -119,9 +119,12 @@ func deleteBatched(ctx context.Context, db *sqlitedb.DB, name, table, where stri
 			n, err = execCount(ctx, q, query, append(slices.Clip(args), purgeBatch)...)
 			return err
 		})
+		if err != nil {
+			return total, err // n may count rows that were rolled back
+		}
 		total += n
-		if err != nil || n < purgeBatch {
-			return total, err
+		if n < purgeBatch {
+			return total, nil
 		}
 	}
 }
