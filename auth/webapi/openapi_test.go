@@ -198,8 +198,11 @@ func TestOpenAPIDocument(t *testing.T) {
 	if get(ops["POST /login"], "responses", "401") == nil || get(ops["POST /login"], "responses", "429", "headers", "Retry-After") == nil {
 		t.Errorf("login errors: %v", get(ops["POST /login"], "responses"))
 	}
-	if get(ops["GET /sso/{provider}/callback"], "responses", "401") == nil {
-		t.Error("callback: no 401")
+	if get(ops["GET /sso/{provider}/callback"], "responses", "401") != nil {
+		t.Error("callback: 401")
+	}
+	if get(ops["GET /sso/{provider}/start"], "responses", "401") == nil {
+		t.Error("start: no 401")
 	}
 	if get(ops["GET /sso/{provider}/start"], "responses", "303", "headers", "Retry-After") == nil {
 		t.Error("start: no Retry-After on the redirect")
