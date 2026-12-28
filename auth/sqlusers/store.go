@@ -334,6 +334,10 @@ func (s *Store) UserByIdentity(ctx context.Context, issuer, subject string) (web
 // than 200 characters is cut. It returns [webapi.ErrNotAllowed] when the identity belongs to a
 // disabled account, and while no account exists, so that an SSO visitor cannot
 // take the place of the first administrator.
+//
+// For an identity that is already linked it returns that account, writes
+// nothing and calls [webapi.ReportExisting], so that racing first sign-ins
+// sign up once.
 func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User, error) {
 	if c.Issuer == "" || c.Subject == "" {
 		return webapi.User{}, fmt.Errorf("sqlusers: empty issuer or subject: %w", ErrInvalidOption)
@@ -345,7 +349,9 @@ func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User
 		}
 	}
 	var u webapi.User
+	var existed bool
 	err := s.apiWrite(ctx, "create_federated", func(tx *sqlitedb.Tx, q renamed) (entry, error) {
+		existed = false // the transaction can run again, and create the account then
 		var id string
 		err := q.row(ctx, "SELECT user_id FROM auth_user_identities WHERE issuer = ? AND subject = ?",
 			c.Issuer, c.Subject).Scan(&id)
@@ -355,6 +361,7 @@ func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User
 			if errors.Is(err, webapi.ErrNotFound) {
 				return entry{}, fmt.Errorf("account is disabled: %w", webapi.ErrNotAllowed)
 			}
+			existed = true
 			return entry{}, err // nothing was written
 		case !errors.Is(err, sql.ErrNoRows):
 			return entry{}, err
@@ -402,6 +409,9 @@ func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User
 	})
 	if err != nil {
 		return webapi.User{}, err
+	}
+	if existed {
+		webapi.ReportExisting(ctx)
 	}
 	return u, nil
 }

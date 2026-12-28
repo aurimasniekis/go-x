@@ -18,8 +18,8 @@ github.com/aurimasniekis/go-x/auth/sqlstore v0.9.2 h1:Y2ZKugO69kuLh93FZj38nUdLT9
 github.com/aurimasniekis/go-x/auth/sqlstore v0.9.2/go.mod h1:fezWZ4OGKwFPwWxPizgmB2LxG9e6rYmYrEbAIJV0fVY=
 github.com/aurimasniekis/go-x/auth/token v0.11.0 h1:N9/QqoRWQnAR5nM7Q8yC6/ETY5UQaTJIEJQv4R9iOhc=
 github.com/aurimasniekis/go-x/auth/token v0.11.0/go.mod h1:4UCKoezkUOmjd7E2BAn7p88db5+br/xCD1zxpRhuxNM=
-github.com/aurimasniekis/go-x/auth/webapi v0.9.0 h1:sOpu8QlBRdHFFbzBmsgpmjgotDStbrOa6HosI7YEFxU=
-github.com/aurimasniekis/go-x/auth/webapi v0.9.0/go.mod h1:cGqBOlhompYzbKpwt2Z/ya/tR830YPtVraCE/G1Xn/Q=
+github.com/aurimasniekis/go-x/auth/webapi v0.10.0 h1:+UiG+BkTiLdrYLw2SzIfebgJ0aZ2/QSdQaq/cT8AFh8=
+github.com/aurimasniekis/go-x/auth/webapi v0.10.0/go.mod h1:cGqBOlhompYzbKpwt2Z/ya/tR830YPtVraCE/G1Xn/Q=
 github.com/aurimasniekis/go-x/netpolicy v0.3.2 h1:zylQ+nZ65USdnKx39jCNPZm2cQpF34XUM8mRmdaNxhQ=
 github.com/aurimasniekis/go-x/netpolicy v0.3.2/go.mod h1:f/ocE4rRGdmg6OxsrIHOAuC883PJt46qpDqPT63hRVo=
 github.com/aurimasniekis/go-x/ratelimit v0.3.0 h1:fak/OCbh7EwCtMWRGPR0TqDlIo131fOOKsMDLZQVMsA=
