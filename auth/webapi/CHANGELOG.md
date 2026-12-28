@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.3](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.8.2...auth/webapi/v0.8.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* **auth/webapi:** finish a logout when the client disconnects ([#605](https://github.com/aurimasniekis/go-x/issues/605)) ([4eb2b14](https://github.com/aurimasniekis/go-x/commit/4eb2b147dfab8300a8e44112f56af18aa2d83059))
+
 ## [0.8.2](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.8.1...auth/webapi/v0.8.2) (2026-12-28)
 
 
