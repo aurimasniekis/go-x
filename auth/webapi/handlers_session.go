@@ -151,7 +151,9 @@ func (a *API) me(w http.ResponseWriter, r *http.Request) error {
 // cookie cannot survive it and a refused sign-in leaves it alone. data is stored with the session. was says what the
 // sign-in relied on: it is checked again once the session exists, and
 // [ErrAccountChanged] then means that no session and no cookie are left.
-func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, method, provider string, limited bool, data map[string]string) (*identity, error) {
+// details are those of the login event, recorded once the sign-in stands and
+// before the client is told (see [API.auditHandOut]).
+func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, method, provider string, limited bool, data map[string]string, details map[string]any) (*identity, error) {
 	u := was.user
 	tok, s, err := a.cfg.Sessions.Create(r.Context(), session.CreateInput{
 		UserID: u.ID, Method: method, Provider: provider, Limited: limited, Data: data,
@@ -163,11 +165,17 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, m
 	was.newSession = true
 	now, err := a.confirm(r.Context(), was)
 	if err != nil {
-		a.discardSession(r.Context(), tok)
+		a.discardSession(r.Context(), tok, reasonAccountChanged)
 		if errors.Is(err, ErrAccountChanged) {
 			return nil, ErrAccountChanged
 		}
 		return nil, a.internal("confirm account", err)
+	}
+	// After the last check, so that a refused sign-in has no success event,
+	// and before the old session ends and the cookie is set.
+	if err := a.auditHandOut(r, successEvent{user: u, action: "login", details: details}); err != nil {
+		a.discardSession(r.Context(), tok, reasonAuditFailed)
+		return nil, err
 	}
 	if old, ok := a.cookie.Value(r); ok {
 		_ = a.cfg.Sessions.Revoke(context.WithoutCancel(r.Context()), old, session.ReasonRotated)
@@ -182,8 +190,10 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, was relied, m
 // action and answers like a session that has ended. Its error is
 // [session.ErrUnauthorized] when Rotate refused, because the session is no
 // longer there, and [ErrAccountChanged] when the check of the account did,
-// which revokes the new session.
-func (a *API) rotate(w http.ResponseWriter, r *http.Request, id *identity, in session.RotateInput, was relied, action string) (*identity, error) {
+// which revokes the new session. done, when given, is the event of the request
+// that asked for the rotation: it is recorded once the new session stands and
+// before the client gets it (see [API.auditHandOut]).
+func (a *API) rotate(w http.ResponseWriter, r *http.Request, id *identity, in session.RotateInput, was relied, action string, done *successEvent) (*identity, error) {
 	old, _ := a.cookie.Value(r)
 	tok, s, err := a.cfg.Sessions.Rotate(r.Context(), old, in)
 	if errors.Is(err, session.ErrUnauthorized) {
@@ -196,12 +206,18 @@ func (a *API) rotate(w http.ResponseWriter, r *http.Request, id *identity, in se
 	was.user = id.user
 	now, err := a.confirm(r.Context(), was)
 	if err != nil {
-		a.discardSession(r.Context(), tok)
+		a.discardSession(r.Context(), tok, reasonAccountChanged)
 		if !errors.Is(err, ErrAccountChanged) {
 			return nil, a.internal("confirm account", err)
 		}
 		a.audit(r, &id.user, action, audit.OutcomeFailure, reasonAccountChanged, audit.Target{}, nil)
 		return nil, apperr.Wrap(apperr.CodeUnauthenticated, ErrAccountChanged, "sign in required")
+	}
+	if done != nil {
+		if err := a.auditHandOut(r, *done); err != nil {
+			a.discardSession(r.Context(), tok, reasonAuditFailed)
+			return nil, err
+		}
 	}
 	http.SetCookie(w, a.cookie.New(tok))
 	return a.sessionIdentity(now, s), nil
@@ -284,7 +300,8 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) error {
 	}
 	// With TOTP on, the session starts limited: it proves the password and
 	// opens nothing but the second-factor step.
-	id, err := a.startSession(w, r, relied{user: u, password: in.Password}, "password", "", u.TOTPEnabled, nil)
+	id, err := a.startSession(w, r, relied{user: u, password: in.Password}, "password", "", u.TOTPEnabled, nil,
+		map[string]any{"method": "password", "second_factor_pending": u.TOTPEnabled})
 	if errors.Is(err, ErrAccountChanged) {
 		return refuse(reasonAccountChanged)
 	}
@@ -292,7 +309,6 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	a.audit(r, &u, "login", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"method": "password", "second_factor_pending": u.TOTPEnabled})
 	writeJSON(w, http.StatusOK, a.meDoc(r.Context(), id))
 	return nil
 }
@@ -309,11 +325,11 @@ func (a *API) login2FA(w http.ResponseWriter, r *http.Request, id *identity) err
 	if err != nil {
 		return err
 	}
-	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true}, relied{}, "mfa.verify")
+	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true}, relied{}, "mfa.verify",
+		&successEvent{user: id.user, action: "mfa.verify", details: map[string]any{"factor": kind}})
 	if err != nil {
 		return err
 	}
-	a.audit(r, &id.user, "mfa.verify", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"factor": kind})
 	writeJSON(w, http.StatusOK, a.meDoc(r.Context(), fresh))
 	return nil
 }
@@ -339,7 +355,7 @@ func (a *API) checkSecondFactor(r *http.Request, u User, in SecondFactorRequest)
 		a.audit(r, &u, "mfa.verify", audit.OutcomeDenied, "throttled", audit.Target{}, nil)
 		return "", err
 	}
-	kind, ok, err := a.redeem(r, u, code, rec)
+	kind, ok, used, err := a.redeem(r, u, code, rec)
 	if err != nil {
 		_ = at.Fail(context.WithoutCancel(ctx))
 		return "", err
@@ -350,32 +366,34 @@ func (a *API) checkSecondFactor(r *http.Request, u User, in SecondFactorRequest)
 		return "", apperr.New(CodeInvalidCode, "that code did not work")
 	}
 	_ = at.Succeed(context.WithoutCancel(ctx), mfa)
-	if kind == "recovery" {
+	if kind == "recovery" && !used.done() {
 		a.audit(r, &u, "mfa.recovery_code_used", audit.OutcomeSuccess, "", audit.Target{}, nil)
 	}
 	return kind, nil
 }
 
-func (a *API) redeem(r *http.Request, u User, code, rec string) (kind string, ok bool, err error) {
+// redeem spends a TOTP code or a recovery code. For a recovery code, used says
+// whether the store wrote its event together with it.
+func (a *API) redeem(r *http.Request, u User, code, rec string) (kind string, ok bool, used *recording, err error) {
 	ctx := r.Context()
 	if code != "" {
 		secret, err := a.openSecret(u)
 		if err != nil {
-			return "totp", false, a.internal("open totp secret", err)
+			return "totp", false, nil, a.internal("open totp secret", err)
 		}
 		step, valid := a.set.totp.Verify(secret, code, a.now(), u.TOTPLastStep)
 		if !valid {
-			return "totp", false, nil
+			return "totp", false, nil, nil
 		}
 		won, err := a.cfg.Users.AdvanceTOTPStep(ctx, u.ID, u.TOTPLastStep, step)
 		if err != nil {
-			return "totp", false, a.internal("advance totp step", err)
+			return "totp", false, nil, a.internal("advance totp step", err)
 		}
-		return "totp", won, nil
+		return "totp", won, nil, nil
 	}
 	stored, err := a.cfg.Users.UnusedRecoveryCodes(ctx, u.ID)
 	if err != nil {
-		return "recovery", false, a.internal("load recovery codes", err)
+		return "recovery", false, nil, a.internal("load recovery codes", err)
 	}
 	digests := make([][]byte, len(stored))
 	for i, c := range stored {
@@ -383,13 +401,14 @@ func (a *API) redeem(r *http.Request, u User, code, rec string) (kind string, ok
 	}
 	i, valid := otp.MatchRecovery(otp.RecoveryHMAC(a.cfg.RecoveryKey, u.ID), rec, digests)
 	if !valid {
-		return "recovery", false, nil
+		return "recovery", false, nil, nil
 	}
-	won, err := a.cfg.Users.UseRecoveryCode(ctx, u.ID, stored[i].ID, stored[i].Digest)
+	useCtx, used := a.recordContext(ctx, r, successEvent{user: u, action: "mfa.recovery_code_used"})
+	won, err := a.cfg.Users.UseRecoveryCode(useCtx, u.ID, stored[i].ID, stored[i].Digest)
 	if err != nil {
-		return "recovery", false, a.internal("use recovery code", err)
+		return "recovery", false, nil, a.internal("use recovery code", err)
 	}
-	return "recovery", won, nil
+	return "recovery", won, used, nil
 }
 
 func (a *API) logout(w http.ResponseWriter, r *http.Request) error {
@@ -449,11 +468,11 @@ func (a *API) reauth(w http.ResponseWriter, r *http.Request, id *identity) error
 			return err
 		}
 	}
-	fresh, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: usePW, MFA: useMFA}, relied{password: in.Password}, "session.reauth")
+	fresh, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: usePW, MFA: useMFA}, relied{password: in.Password}, "session.reauth",
+		&successEvent{user: id.user, action: "session.reauth", details: map[string]any{"password": usePW, "mfa": useMFA}})
 	if err != nil {
 		return err
 	}
-	a.audit(r, &id.user, "session.reauth", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"password": usePW, "mfa": useMFA})
 	writeJSON(w, http.StatusOK, a.meDoc(r.Context(), fresh))
 	return nil
 }

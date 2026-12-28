@@ -377,7 +377,9 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 			a.ssoFailed(w, r, flowLogin, "not_allowed")
 			return nil
 		}
-		u, err = a.cfg.Users.CreateFederated(r.Context(), res.Claims)
+		signup := successEvent{action: "user.signup", details: map[string]any{"method": "oidc"}, created: true}
+		ctx, rec := a.recordContext(r.Context(), r, signup)
+		u, err = a.cfg.Users.CreateFederated(ctx, res.Claims)
 		if errors.Is(err, ErrNotAllowed) {
 			a.audit(r, nil, "login", audit.OutcomeDenied, "sso_not_allowed", audit.Target{}, signInDetail(res.Claims))
 			a.ssoFailed(w, r, flowLogin, "not_allowed")
@@ -387,7 +389,10 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 			// The account is stored: its grants are loaded also when the client
 			// has left, or it would have no permissions until another reload.
 			err = a.cfg.RBAC.Reload(context.WithoutCancel(r.Context()))
-			a.audit(r, &u, "user.signup", audit.OutcomeSuccess, "", audit.Target{Kind: "user", ID: u.ID}, map[string]any{"method": "oidc"})
+			if !rec.done() {
+				signup.user, signup.target = u, audit.Target{Kind: "user", ID: u.ID}
+				a.auditSuccess(r, signup)
+			}
 		}
 	}
 	// userTarget names the account, once there is one.
@@ -406,7 +411,8 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 	// WithSSOSecondFactor asks for it here too.
 	limited := a.set.ssoMFA && u.TOTPEnabled
 	was := relied{user: u, anyPassword: true, anyTOTP: !a.set.ssoMFA, issuer: res.Claims.Issuer, subject: res.Claims.Subject}
-	_, err = a.startSession(w, r, was, "oidc", p.ID, limited, map[string]string{sessionIssuerKey: res.Claims.Issuer})
+	_, err = a.startSession(w, r, was, "oidc", p.ID, limited, map[string]string{sessionIssuerKey: res.Claims.Issuer},
+		map[string]any{"method": "oidc", "issuer": res.Claims.Issuer, "second_factor_pending": limited})
 	if errors.Is(err, ErrAccountChanged) {
 		a.audit(r, nil, "login", audit.OutcomeFailure, reasonAccountChanged, audit.Target{Kind: "user", ID: u.ID}, signInDetail(res.Claims))
 		a.ssoFailed(w, r, flowLogin, "failed")
@@ -416,7 +422,6 @@ func (a *API) ssoCallback(w http.ResponseWriter, r *http.Request) error {
 		a.ssoBroken(w, r, flowLogin, nil, userTarget(), signInDetail(res.Claims), err)
 		return nil
 	}
-	a.audit(r, &u, "login", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"method": "oidc", "issuer": res.Claims.Issuer, "second_factor_pending": limited})
 	http.Redirect(w, r, dest, http.StatusSeeOther)
 	return nil
 }
@@ -441,7 +446,8 @@ func (a *API) ssoReauth(w http.ResponseWriter, r *http.Request, res *oidc.Result
 		return
 	}
 	was := relied{issuer: res.Claims.Issuer, subject: res.Claims.Subject}
-	_, err = a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}, was, "session.reauth")
+	_, err = a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}, was, "session.reauth",
+		&successEvent{user: id.user, action: "session.reauth", details: map[string]any{"method": "oidc"}})
 	if errors.Is(err, ErrAccountChanged) || errors.Is(err, session.ErrUnauthorized) {
 		// rotate has audited this one.
 		a.ssoFailed(w, r, flowReauth, "failed")
@@ -451,6 +457,5 @@ func (a *API) ssoReauth(w http.ResponseWriter, r *http.Request, res *oidc.Result
 		a.ssoBroken(w, r, flowReauth, &id.user, audit.Target{}, map[string]any{"method": "oidc"}, err)
 		return
 	}
-	a.audit(r, &id.user, "session.reauth", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"method": "oidc"})
 	http.Redirect(w, r, dest, http.StatusSeeOther)
 }

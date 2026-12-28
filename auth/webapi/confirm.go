@@ -17,6 +17,10 @@ const reasonAccountChanged = "account_changed"
 // while the change was being made.
 const reasonSessionEnded = "session_ended"
 
+// reasonAuditFailed is the revoke reason of a session taken back because its
+// event could not be stored (see [WithStrictAudit]).
+const reasonAuditFailed = "audit_failed"
+
 // relied is what a request relied on when it was allowed a session or a
 // token. [API.confirm] checks it again once that exists.
 type relied struct {
@@ -112,8 +116,8 @@ func (a *API) samePassword(ctx context.Context, hash, pw string) error {
 
 // discardSession revokes a session that was never handed to the client. A
 // failure is only logged: nobody has the token.
-func (a *API) discardSession(ctx context.Context, tok string) {
-	if err := a.cfg.Sessions.Revoke(context.WithoutCancel(ctx), tok, reasonAccountChanged); err != nil {
+func (a *API) discardSession(ctx context.Context, tok, reason string) {
+	if err := a.cfg.Sessions.Revoke(context.WithoutCancel(ctx), tok, reason); err != nil {
 		a.set.log.WarnContext(ctx, "webapi: revoke refused session", "err", err)
 	}
 }

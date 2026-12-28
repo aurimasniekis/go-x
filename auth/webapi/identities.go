@@ -108,7 +108,9 @@ func (a *API) unlinkIdentity(w http.ResponseWriter, r *http.Request, id *identit
 	if err := a.confirmChange(r, relied{user: id.user}, "identity.unlink", t); err != nil {
 		return err
 	}
-	if err := l.UnlinkIdentity(a.changeContext(r.Context(), r, relied{user: id.user}), id.user.ID, target.Issuer, target.Subject); err != nil {
+	ctx, unlinked := a.recordContext(a.changeContext(r.Context(), r, relied{user: id.user}), r,
+		successEvent{user: id.user, action: "identity.unlink", target: t, details: map[string]any{"issuer": target.Issuer}})
+	if err := l.UnlinkIdentity(ctx, id.user.ID, target.Issuer, target.Subject); err != nil {
 		if errors.Is(err, ErrAccountChanged) {
 			return a.refuseChange(r, &id.user, "identity.unlink", t)
 		}
@@ -124,10 +126,19 @@ func (a *API) unlinkIdentity(w http.ResponseWriter, r *http.Request, id *identit
 	// The identity is gone, so asking again cannot end them: it runs also
 	// when the client has left.
 	ended, err := a.endIssuerSessions(r.WithContext(context.WithoutCancel(r.Context())), id, target.Issuer)
+	// When the store wrote the event with the unlink, the sessions have one of
+	// their own.
+	action, detail := "identity.unlink", map[string]any{"issuer": target.Issuer, "sessions_ended": ended}
+	if unlinked.done() {
+		action = "identity.unlink_sessions"
+	}
 	if err != nil {
+		if unlinked.done() {
+			a.audit(r, &id.user, action, audit.OutcomeFailure, reasonInternalError, t, detail)
+		}
 		return a.internal("end sessions of unlinked identity", err)
 	}
-	a.audit(r, &id.user, "identity.unlink", audit.OutcomeSuccess, "", t, map[string]any{"issuer": target.Issuer, "sessions_ended": ended})
+	a.audit(r, &id.user, action, audit.OutcomeSuccess, "", t, detail)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -245,7 +256,20 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 		broken(map[string]any{"provider": res.ProviderID}, "list identities", err)
 		return
 	}
-	err = l.LinkIdentity(a.changeContext(r.Context(), r, relied{user: id.user}), id.user.ID, res.Claims.Issuer, res.Claims.Subject)
+	linkedEvent := successEvent{user: id.user, action: "identity.link", target: t, details: map[string]any{"provider": res.ProviderID, "issuer": res.Claims.Issuer}}
+	ctx, linked := a.recordContext(a.changeContext(r.Context(), r, relied{user: id.user}), r, linkedEvent)
+	// takeBack removes the link this request made. When its success is already
+	// stored, detail says that it was taken back.
+	takeBack := func(detail map[string]any) bool {
+		if !a.unlinkRefused(r, l, id.user.ID, res.Claims.Issuer, res.Claims.Subject) {
+			return false
+		}
+		if linked.done() {
+			detail["taken_back"] = true
+		}
+		return true
+	}
+	err = l.LinkIdentity(ctx, id.user.ID, res.Claims.Issuer, res.Claims.Subject)
 	switch {
 	case errors.Is(err, ErrAccountChanged):
 		// Refused by the store: nothing was written, nothing to take back.
@@ -257,16 +281,17 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 		return
 	case err != nil:
 		// The link may have been written all the same.
-		if !held {
-			a.unlinkRefused(r, l, id.user.ID, res.Claims.Issuer, res.Claims.Subject)
+		detail := map[string]any{"provider": res.ProviderID}
+		if !held && !takeBack(detail) && linked.done() {
+			detail["link_kept"] = true
 		}
-		broken(map[string]any{"provider": res.ProviderID}, "link identity", err)
+		broken(detail, "link identity", err)
 		return
 	}
 	if err := a.confirmSession(r, relied{user: id.user}); err != nil {
 		detail := map[string]any{"provider": res.ProviderID}
 		if !held {
-			if a.unlinkRefused(r, l, id.user.ID, res.Claims.Issuer, res.Claims.Subject) {
+			if takeBack(detail) {
 				// A sign-in through the new link may have come in meanwhile.
 				done := r.WithContext(context.WithoutCancel(r.Context()))
 				if _, serr := a.endIssuerSessions(done, id, res.Claims.Issuer); serr != nil {
@@ -283,6 +308,8 @@ func (a *API) ssoLinked(w http.ResponseWriter, r *http.Request, res *oidc.Result
 		refused(detail)
 		return
 	}
-	a.audit(r, &id.user, "identity.link", audit.OutcomeSuccess, "", t, map[string]any{"provider": res.ProviderID, "issuer": res.Claims.Issuer})
+	if !linked.done() {
+		a.auditSuccess(r, linkedEvent)
+	}
 	http.Redirect(w, r, dest, http.StatusSeeOther)
 }
