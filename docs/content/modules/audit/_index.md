@@ -78,15 +78,15 @@ empty), the actor and metadata from the context, and writes:
 - **slog**: one record per event, at its time, written whatever the
   handler's minimum level. `WithECS` switches to ECS field names.
 - **Not yet**: hash-chained, tamper-evident storage is planned; see
-  [Tamper evidence](https://github.com/aurimasniekis/go-x/blob/main/audit/docs/tamper-evidence.md).
+  [Tamper evidence](tamper-evidence.md).
 
 ## Guides
 
-- [Recording events](https://github.com/aurimasniekis/go-x/blob/main/audit/docs/recording.md): the event model, context,
+- [Recording events](recording.md): the event model, context,
   outcomes, details and errors.
-- [Sinks](https://github.com/aurimasniekis/go-x/blob/main/audit/docs/sinks.md): slog and ECS output, tests, your own storage and
+- [Sinks](sinks.md): slog and ECS output, tests, your own storage and
   the conformance suite.
-- [Tamper evidence](https://github.com/aurimasniekis/go-x/blob/main/audit/docs/tamper-evidence.md): what is planned and how to
+- [Tamper evidence](tamper-evidence.md): what is planned and how to
   prepare for it.
 
 ## Stability

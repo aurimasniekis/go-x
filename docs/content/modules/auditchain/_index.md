@@ -59,7 +59,7 @@ the same ones). Pass the cursor back with the same filters and
 ordering; a cursor that is garbled or from the other ordering returns an error
 wrapping `auditchain.ErrInvalidCursor`. It needs no schema change: the
 ordering uses the existing `at` index. `Query` stays for walking the chain by
-sequence number. See [Listing and filtering](https://github.com/aurimasniekis/go-x/blob/main/auditchain/docs/listing.md) for the action
+sequence number. See [Listing and filtering](listing.md) for the action
 prefix, the channel and indexes.
 
 ## Exact numbers in Details
@@ -139,11 +139,11 @@ means re-appending the events.
 
 ## Guides
 
-- [Recording events](https://github.com/aurimasniekis/go-x/blob/main/auditchain/docs/recording.md): transactions, the Recorder, atomicity and concurrency.
-- [Listing and filtering](https://github.com/aurimasniekis/go-x/blob/main/auditchain/docs/listing.md): pages, the action prefix, the channel and indexes.
-- [Verifying and pruning](https://github.com/aurimasniekis/go-x/blob/main/auditchain/docs/verify-and-prune.md): what Verify proves, anchoring the head, retention.
-- [Format and sealing](https://github.com/aurimasniekis/go-x/blob/main/auditchain/docs/format.md): the tables, the hashed fields, sealed details and the go-spaceman difference.
-- [Testing](https://github.com/aurimasniekis/go-x/blob/main/auditchain/docs/testing.md): conformance, tamper tests and offline databases.
+- [Recording events](recording.md): transactions, the Recorder, atomicity and concurrency.
+- [Listing and filtering](listing.md): pages, the action prefix, the channel and indexes.
+- [Verifying and pruning](verify-and-prune.md): what Verify proves, anchoring the head, retention.
+- [Format and sealing](format.md): the tables, the hashed fields, sealed details and the go-spaceman difference.
+- [Testing](testing.md): conformance, tamper tests and offline databases.
 
 ## Stability
 

@@ -69,11 +69,11 @@ the current machine.
 
 ## Guides
 
-- [Hash and verify passwords](https://github.com/aurimasniekis/go-x/blob/main/auth/password/docs/login.md): sign-up, login, unknown
+- [Hash and verify passwords](login.md): sign-up, login, unknown
   users, rehashing with compare-and-swap, password changes and errors.
-- [Choose parameters](https://github.com/aurimasniekis/go-x/blob/main/auth/password/docs/parameters.md): the defaults, the low-memory
+- [Choose parameters](parameters.md): the defaults, the low-memory
   preset, memory budgets, calibration and changing parameters safely.
-- [Threat model](https://github.com/aurimasniekis/go-x/blob/main/auth/password/docs/threat-model.md): what the module protects against
+- [Threat model](threat-model.md): what the module protects against
   and what the application must still do.
 
 ## Stability

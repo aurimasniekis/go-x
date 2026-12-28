@@ -58,12 +58,12 @@ default, so turn it on wherever the newest files matter:
 
 The three newest files stay, however old they are, in the preview too. Table,
 audit log and custom sources have no such option. See
-[keeping the newest files](https://github.com/aurimasniekis/go-x/blob/main/storage/docs/cleanup.md).
+[keeping the newest files](cleanup.md).
 
 ## Guides
 
-- [Sources](https://github.com/aurimasniekis/go-x/blob/main/storage/docs/sources.md): tables, files, the audit log and your own.
-- [Previewing and cleaning up](https://github.com/aurimasniekis/go-x/blob/main/storage/docs/cleanup.md): confirmation, errors, failures and disk space.
+- [Sources](sources.md): tables, files, the audit log and your own.
+- [Previewing and cleaning up](cleanup.md): confirmation, errors, failures and disk space.
 
 ## Stability
 

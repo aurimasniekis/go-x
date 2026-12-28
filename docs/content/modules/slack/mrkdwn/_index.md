@@ -48,8 +48,8 @@ name in it can notify people:
 
 ## Guides
 
-- [Formatting](https://github.com/aurimasniekis/go-x/blob/main/slack/mrkdwn/docs/formatting.md): what each construct becomes in both directions, and what mrkdwn cannot show.
-- [Sending safely](https://github.com/aurimasniekis/go-x/blob/main/slack/mrkdwn/docs/sending.md): the guarantee, send options, links, splitting and hostile input.
+- [Formatting](formatting.md): what each construct becomes in both directions, and what mrkdwn cannot show.
+- [Sending safely](sending.md): the guarantee, send options, links, splitting and hostile input.
 
 ## Stability
 

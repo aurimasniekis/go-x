@@ -55,10 +55,10 @@ Cost is exact: `core.Pricing{Input: "3", Output: "15"}.Cost(resp.Usage)` returns
 
 ## Guides
 
-- [Data model](https://github.com/aurimasniekis/go-x/blob/main/llm/core/docs/data-model.md)
-- [Errors and streaming](https://github.com/aurimasniekis/go-x/blob/main/llm/core/docs/errors-and-streaming.md)
-- [Cost and capabilities](https://github.com/aurimasniekis/go-x/blob/main/llm/core/docs/cost-and-capabilities.md)
-- [Writing an adapter](https://github.com/aurimasniekis/go-x/blob/main/llm/core/docs/writing-an-adapter.md)
+- [Data model](data-model.md)
+- [Errors and streaming](errors-and-streaming.md)
+- [Cost and capabilities](cost-and-capabilities.md)
+- [Writing an adapter](writing-an-adapter.md)
 
 ## Stability
 

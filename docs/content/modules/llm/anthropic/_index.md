@@ -52,11 +52,11 @@ System prompts and mid-conversation system messages are merged into `system`. Co
 
 ## Guides
 
-- [Request mapping](https://github.com/aurimasniekis/go-x/blob/main/llm/anthropic/request-mapping.md): how every `core.Request` field is sent, and which features become losses.
-- [Thinking and sealed state](https://github.com/aurimasniekis/go-x/blob/main/llm/anthropic/thinking-and-sealed-state.md): reasoning settings, signatures, redacted thinking and server tool blocks.
-- [Prompt caching](https://github.com/aurimasniekis/go-x/blob/main/llm/anthropic/prompt-caching.md): cache breakpoints, TTLs and what is normalized.
-- [Errors and retries](https://github.com/aurimasniekis/go-x/blob/main/llm/anthropic/errors-and-retries.md): error kinds, Retry-After, ambiguous failures and idle timeouts.
-- [Compatible endpoints and credentials](https://github.com/aurimasniekis/go-x/blob/main/llm/anthropic/compatible-endpoints.md): base URL, name, headers, betas, key functions and the HTTP client.
+- [Request mapping](request-mapping.md): how every `core.Request` field is sent, and which features become losses.
+- [Thinking and sealed state](thinking-and-sealed-state.md): reasoning settings, signatures, redacted thinking and server tool blocks.
+- [Prompt caching](prompt-caching.md): cache breakpoints, TTLs and what is normalized.
+- [Errors and retries](errors-and-retries.md): error kinds, Retry-After, ambiguous failures and idle timeouts.
+- [Compatible endpoints and credentials](compatible-endpoints.md): base URL, name, headers, betas, key functions and the HTTP client.
 
 ## Stability
 

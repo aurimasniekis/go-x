@@ -41,10 +41,10 @@ network: use `sqlitetest.Open` for a throwaway database.
 
 ## Guides
 
-- [Key store and schema](https://github.com/aurimasniekis/go-x/blob/main/sqlkeystore/docs/store.md): the tables, table names, `Verify`, upgrading from v0.1, concurrency and testing.
-- [Reseal after a rotation](https://github.com/aurimasniekis/go-x/blob/main/sqlkeystore/docs/reseal.md): batches, resuming, conflicts and
+- [Key store and schema](store.md): the tables, table names, `Verify`, upgrading from v0.1, concurrency and testing.
+- [Reseal after a rotation](reseal.md): batches, resuming, conflicts and
   retiring old versions.
-- [Coming from go-spaceman](https://github.com/aurimasniekis/go-x/blob/main/sqlkeystore/docs/migration.md): why its key table cannot be
+- [Coming from go-spaceman](migration.md): why its key table cannot be
   read directly and how to move.
 
 ## Stability

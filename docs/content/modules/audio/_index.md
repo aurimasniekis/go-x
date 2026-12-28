@@ -44,9 +44,9 @@ for _, e := range d.Push(samples) {
 
 ## Guides
 
-- [PCM, WAV and resampling](https://github.com/aurimasniekis/go-x/blob/main/audio/docs/pcm-and-wav.md)
-- [Streaming chunks and metering](https://github.com/aurimasniekis/go-x/blob/main/audio/docs/streaming.md)
-- [Voice activity detection](https://github.com/aurimasniekis/go-x/blob/main/audio/docs/vad.md)
+- [PCM, WAV and resampling](pcm-and-wav.md)
+- [Streaming chunks and metering](streaming.md)
+- [Voice activity detection](vad.md)
 
 ## Stability
 

@@ -49,7 +49,7 @@ list items an `etag` field that clients echo as `If-Match`.
 weak (`W/"..."`), and for tags made by `ETag` with a `-gzip`, `-br`, `-zstd` or
 `-deflate` suffix. This departs from the strong comparison of RFC 9110, also for
 tags of your own (`W/` is ignored); see
-[Preconditions and pagination](https://github.com/aurimasniekis/go-x/blob/main/humakit/docs/preconditions-and-pagination.md). Hash only
+[Preconditions and pagination](preconditions-and-pagination.md). Hash only
 what a user can edit, or background writes cause 412 too.
 
 A handler returns `humakit.Problem(err)`: an [apperr](https://github.com/aurimasniekis/go-x/blob/main/humakit/../apperr) error keeps
@@ -96,12 +96,12 @@ extensions, so permission names are public with the OpenAPI document.
 
 ## Guides
 
-- [Errors](https://github.com/aurimasniekis/go-x/blob/main/humakit/docs/errors.md): problems, codes and the Install caveat.
-- [Operation registry](https://github.com/aurimasniekis/go-x/blob/main/humakit/docs/operations.md): rules, MCP extensions and Check.
-- [Preconditions and pagination](https://github.com/aurimasniekis/go-x/blob/main/humakit/docs/preconditions-and-pagination.md):
+- [Errors](errors.md): problems, codes and the Install caveat.
+- [Operation registry](operations.md): rules, MCP extensions and Check.
+- [Preconditions and pagination](preconditions-and-pagination.md):
   If-Match, ETags and opaque cursors.
-- [Idempotency](https://github.com/aurimasniekis/go-x/blob/main/humakit/docs/idempotency.md): Idempotency-Key replay and stores.
-- [Operation rules](https://github.com/aurimasniekis/go-x/blob/main/humakit/docs/rules.md): refusing operations without a rule and
+- [Idempotency](idempotency.md): Idempotency-Key replay and stores.
+- [Operation rules](rules.md): refusing operations without a rule and
   naming schemas.
 
 ## Stability

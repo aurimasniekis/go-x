@@ -48,10 +48,10 @@ Images and Box questions (a beta feature of the service) are not supported yet.
 
 ## Guides
 
-- [Questions and answers](https://github.com/aurimasniekis/go-x/blob/main/llm/jev/docs/questions.md): writing narrow questions, reading probabilities and confidence, routing on thresholds.
-- [Errors and retries](https://github.com/aurimasniekis/go-x/blob/main/llm/jev/docs/errors-and-retries.md): error kinds, validation details, what is retried and why.
-- [Testing with jevtest](https://github.com/aurimasniekis/go-x/blob/main/llm/jev/docs/testing.md): a fake server, scripted replies and the conformance suite.
-- [Consulting Jev from a router decision](https://github.com/aurimasniekis/go-x/blob/main/llm/jev/docs/router-decision.md): using Jev as the decision step of a model router, with no coupling between the modules.
+- [Questions and answers](questions.md): writing narrow questions, reading probabilities and confidence, routing on thresholds.
+- [Errors and retries](errors-and-retries.md): error kinds, validation details, what is retried and why.
+- [Testing with jevtest](testing.md): a fake server, scripted replies and the conformance suite.
+- [Consulting Jev from a router decision](router-decision.md): using Jev as the decision step of a model router, with no coupling between the modules.
 
 ## Stability
 

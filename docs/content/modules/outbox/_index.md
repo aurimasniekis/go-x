@@ -125,8 +125,8 @@ times by 1000.
 
 ## Guides
 
-- [Relay](https://github.com/aurimasniekis/go-x/blob/main/outbox/docs/relay.md): running, retries, dead letters and ordering.
-- [Operations](https://github.com/aurimasniekis/go-x/blob/main/outbox/docs/operations.md): status, lag, dead letters, requeue, giving up, purge and testing.
+- [Relay](relay.md): running, retries, dead letters and ordering.
+- [Operations](operations.md): status, lag, dead letters, requeue, giving up, purge and testing.
 
 ## Stability
 

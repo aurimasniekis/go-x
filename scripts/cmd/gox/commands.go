@@ -171,11 +171,15 @@ func runGen(_ context.Context, e *env, args []string) error {
 		if err != nil {
 			return err
 		}
-		problems := make([]string, len(stale))
-		for i, p := range stale {
-			problems[i] = p + " is out of date (run `make gen`)"
+		broken, err := gen.CheckLinks(e.root, m)
+		if err != nil {
+			return err
 		}
-		return printProblems(e.stdout, "gen", problems)
+		problems := make([]string, 0, len(stale)+len(broken))
+		for _, p := range stale {
+			problems = append(problems, p+" is out of date (run `make gen`)")
+		}
+		return printProblems(e.stdout, "gen", append(problems, broken...))
 	}
 	written, err := gen.Write(e.root, m)
 	if err != nil {

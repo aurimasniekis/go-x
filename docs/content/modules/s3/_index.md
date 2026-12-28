@@ -56,9 +56,9 @@ for o, err := range c.List(ctx, "db/") {
 
 ## Guides
 
-- [Getting started](https://github.com/aurimasniekis/go-x/blob/main/s3/docs/getting-started.md): configure, upload, download, list and handle errors.
-- [Addressing and network policy](https://github.com/aurimasniekis/go-x/blob/main/s3/docs/network.md): path-style versus virtual-hosted, R2 and MinIO, private networks, custom CAs.
-- [Testing with s3test](https://github.com/aurimasniekis/go-x/blob/main/s3/docs/testing.md): the fake service, fault injection and the conformance suite.
+- [Getting started](getting-started.md): configure, upload, download, list and handle errors.
+- [Addressing and network policy](network.md): path-style versus virtual-hosted, R2 and MinIO, private networks, custom CAs.
+- [Testing with s3test](testing.md): the fake service, fault injection and the conformance suite.
 
 ## Stability
 

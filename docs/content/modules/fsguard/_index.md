@@ -46,9 +46,9 @@ filesystems covers Linux and macOS.
 
 ## Guides
 
-- [Guarding a data directory](https://github.com/aurimasniekis/go-x/blob/main/fsguard/docs/data-directory.md): start-up order, lock
+- [Guarding a data directory](data-directory.md): start-up order, lock
   files, handling each error.
-- [Durable writes](https://github.com/aurimasniekis/go-x/blob/main/fsguard/docs/durable-writes.md): what `WriteFileSync` guarantees
+- [Durable writes](durable-writes.md): what `WriteFileSync` guarantees
   and when to call `FsyncDir`.
 
 ## Stability

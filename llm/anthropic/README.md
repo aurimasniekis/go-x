@@ -49,11 +49,11 @@ System prompts and mid-conversation system messages are merged into `system`. Co
 
 ## Guides
 
-- [Request mapping](request-mapping.md): how every `core.Request` field is sent, and which features become losses.
-- [Thinking and sealed state](thinking-and-sealed-state.md): reasoning settings, signatures, redacted thinking and server tool blocks.
-- [Prompt caching](prompt-caching.md): cache breakpoints, TTLs and what is normalized.
-- [Errors and retries](errors-and-retries.md): error kinds, Retry-After, ambiguous failures and idle timeouts.
-- [Compatible endpoints and credentials](compatible-endpoints.md): base URL, name, headers, betas, key functions and the HTTP client.
+- [Request mapping](docs/request-mapping.md): how every `core.Request` field is sent, and which features become losses.
+- [Thinking and sealed state](docs/thinking-and-sealed-state.md): reasoning settings, signatures, redacted thinking and server tool blocks.
+- [Prompt caching](docs/prompt-caching.md): cache breakpoints, TTLs and what is normalized.
+- [Errors and retries](docs/errors-and-retries.md): error kinds, Retry-After, ambiguous failures and idle timeouts.
+- [Compatible endpoints and credentials](docs/compatible-endpoints.md): base URL, name, headers, betas, key functions and the HTTP client.
 
 ## Stability
 

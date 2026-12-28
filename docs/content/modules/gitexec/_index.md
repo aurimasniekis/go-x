@@ -52,9 +52,9 @@ depth; the forced options and the environment carry the protection.
 
 ## Guides
 
-- [Running git safely](https://github.com/aurimasniekis/go-x/blob/main/gitexec/docs/running.md): what is guarded, how, and what is not.
-- [Worktrees, bundles and locks](https://github.com/aurimasniekis/go-x/blob/main/gitexec/docs/worktrees.md): add and remove worktrees without losing work, move commits offline, clear stale locks.
-- [Repository addresses and names](https://github.com/aurimasniekis/go-x/blob/main/gitexec/docs/remotes.md): validate clone URLs, branches and paths; redact credentials.
+- [Running git safely](running.md): what is guarded, how, and what is not.
+- [Worktrees, bundles and locks](worktrees.md): add and remove worktrees without losing work, move commits offline, clear stale locks.
+- [Repository addresses and names](remotes.md): validate clone URLs, branches and paths; redact credentials.
 
 ## Stability
 

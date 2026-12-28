@@ -36,8 +36,8 @@ duration without decoding, and `Waveform` builds Telegram's 5-bit waveform.
 
 ## Guides
 
-- [Telegram voice notes](https://github.com/aurimasniekis/go-x/blob/main/oggopus/docs/telegram-voice-notes.md): sending, receiving, the waveform format and how the output was checked.
-- [Ogg Opus layout](https://github.com/aurimasniekis/go-x/blob/main/oggopus/docs/ogg-opus-format.md): what the encoder writes and the decoder accepts.
+- [Telegram voice notes](telegram-voice-notes.md): sending, receiving, the waveform format and how the output was checked.
+- [Ogg Opus layout](ogg-opus-format.md): what the encoder writes and the decoder accepts.
 
 ## Stability
 

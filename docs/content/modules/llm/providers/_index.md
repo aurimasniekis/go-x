@@ -51,9 +51,9 @@ No price or capability data is shipped.
 
 ## Guides
 
-- [Presets and configuration](https://github.com/aurimasniekis/go-x/blob/main/llm/providers/docs/configuration.md): load providers from a
+- [Presets and configuration](configuration.md): load providers from a
   config file, override URLs and headers, and add your own compatible endpoint.
-- [Keys and secrets](https://github.com/aurimasniekis/go-x/blob/main/llm/providers/docs/keys.md): static keys, environment variables and
+- [Keys and secrets](keys.md): static keys, environment variables and
   key functions.
 
 ## Stability

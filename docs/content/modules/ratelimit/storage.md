@@ -161,7 +161,7 @@ return tx.Commit()
 `MemoryStore` implements `TxStore` and ignores `q` (a nil `q` is fine), but
 cannot roll back. Note that a rolled-back transaction also rolls back the
 failure, so record failures in a transaction that commits on the failure
-path. See [transaction-scoped stores](https://github.com/aurimasniekis/go-x/blob/main/ratelimit/../docs/transactions/) for the
+path. See [transaction-scoped stores](https://github.com/aurimasniekis/go-x/blob/main/ratelimit/../docs/content/docs/transactions.md) for the
 convention.
 
 ## Several instances

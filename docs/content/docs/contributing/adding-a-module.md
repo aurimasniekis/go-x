@@ -56,6 +56,10 @@ Before writing much code, check the API against the
   `summary`. `make gen` turns the README, the guides and the `Example`
   functions into the module's section of this site
   ([ADR 0008](../../adr/0008-module-docs-sections.md)).
+- In the README, link a guide as `docs/<topic>.md`: it opens the file on
+  GitHub and the guide's page on this site. In a guide, link module code as
+  `../file.go` and another module as `../../<module>`. `make gen-check`
+  fails on a link to a file that is not in the repository.
 - Write table-driven tests, fuzz tests for parsers and benchmarks for hot
   paths. See the [testing guide](../testing.md).
 - Run `make check MODULE=retry` until it passes.

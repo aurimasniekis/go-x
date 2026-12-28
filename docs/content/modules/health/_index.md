@@ -92,9 +92,9 @@ A readiness answer (details only from `Details` or `WithDetails`):
 - **Concurrency**: a `Checker` is safe for concurrent use; the zero
   `Prober` is ready to use.
 
-Guides: [readiness checks and shutdown](https://github.com/aurimasniekis/go-x/blob/main/health/docs/readiness.md),
-[healthcheck command](https://github.com/aurimasniekis/go-x/blob/main/health/docs/probe.md) and
-[disk and directory checks](https://github.com/aurimasniekis/go-x/blob/main/health/docs/disk.md).
+Guides: [readiness checks and shutdown](readiness.md),
+[healthcheck command](probe.md) and
+[disk and directory checks](disk.md).
 
 ## Stability
 

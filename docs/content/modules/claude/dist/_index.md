@@ -46,9 +46,9 @@ Tests use [disttest](https://github.com/aurimasniekis/go-x/blob/main/claude/dist
 
 ## Guides
 
-- [Install and verify](https://github.com/aurimasniekis/go-x/blob/main/claude/dist/docs/install.md): how a version is downloaded, verified and stored, and what is refused.
-- [Launching and garbage collection](https://github.com/aurimasniekis/go-x/blob/main/claude/dist/docs/launch.md): channels, Acquire, fallbacks, holds, GC and the tamper policy.
-- [Testing with disttest](https://github.com/aurimasniekis/go-x/blob/main/claude/dist/docs/testing.md): the fake release host.
+- [Install and verify](install.md): how a version is downloaded, verified and stored, and what is refused.
+- [Launching and garbage collection](launch.md): channels, Acquire, fallbacks, holds, GC and the tamper policy.
+- [Testing with disttest](testing.md): the fake release host.
 
 ## Stability
 

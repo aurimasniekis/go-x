@@ -9,7 +9,7 @@ summary: "Create the table, register handlers, enqueue in a transaction, dedupli
 `jobs.Schema` is the SQL for the `jobs` table and its two indexes. The table
 is `STRICT`, `state` has a `CHECK`, and every statement is `IF NOT EXISTS`.
 Call `jobs.Install(ctx, db)` at startup, or paste `Schema` into a migration
-(for example with [sqlmigrate](../sqlmigrate/)) and call `jobs.Verify(ctx, db)`
+(for example with [sqlmigrate](../../sqlmigrate)) and call `jobs.Verify(ctx, db)`
 afterwards. `Install` and `Verify` fail with `jobs.ErrSchemaMismatch` when a
 table of that name exists with other columns or without `STRICT`, and with
 `jobs.ErrTableMissing` (`Verify`) when it does not exist. Times are INTEGER

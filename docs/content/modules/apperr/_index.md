@@ -94,8 +94,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 - **Zero values**: the zero `Validation` and `ProblemWriter` are ready to
   use. A `ProblemWriter` is safe for concurrent use; a `Validation` is not.
 
-Guides: [defining and classifying errors](https://github.com/aurimasniekis/go-x/blob/main/apperr/docs/errors.md) and
-[HTTP problem responses](https://github.com/aurimasniekis/go-x/blob/main/apperr/docs/http.md).
+Guides: [defining and classifying errors](errors.md) and
+[HTTP problem responses](http.md).
 
 ## Stability
 

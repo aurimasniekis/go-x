@@ -81,9 +81,9 @@ linked into the binary, following `replace` directives.
 
 ## Guides
 
-- [Wiring a binary](https://github.com/aurimasniekis/go-x/blob/main/buildinfo/docs/wiring.md): variables in `main`, ldflags,
+- [Wiring a binary](wiring.md): variables in `main`, ldflags,
   GoReleaser, a version command and flag, User-Agent.
-- [Where the values come from](https://github.com/aurimasniekis/go-x/blob/main/buildinfo/docs/fallbacks.md): what the Go build info
+- [Where the values come from](fallbacks.md): what the Go build info
   holds for each way of building, and how to make it complete.
 
 ## Stability

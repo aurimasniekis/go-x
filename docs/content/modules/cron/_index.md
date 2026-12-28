@@ -39,9 +39,9 @@ occurrence. Intervals count elapsed time and ignore DST.
 
 ## Guides
 
-- [Cron syntax](https://github.com/aurimasniekis/go-x/blob/main/cron/docs/syntax.md): fields, steps, names, macros, what is rejected.
-- [Daylight saving time](https://github.com/aurimasniekis/go-x/blob/main/cron/docs/dst.md): skipped and repeated hours.
-- [Missed runs and policies](https://github.com/aurimasniekis/go-x/blob/main/cron/docs/missed-runs.md): `Skip`, `Once`, `CatchUp(n)`.
+- [Cron syntax](syntax.md): fields, steps, names, macros, what is rejected.
+- [Daylight saving time](dst.md): skipped and repeated hours.
+- [Missed runs and policies](missed-runs.md): `Skip`, `Once`, `CatchUp(n)`.
 
 ## Stability
 

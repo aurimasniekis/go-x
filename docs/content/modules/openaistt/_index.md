@@ -45,7 +45,7 @@ The client never follows HTTP redirects (the API key would go to the other host)
 
 ## Guides
 
-- [Providers, errors and testing](https://github.com/aurimasniekis/go-x/blob/main/openaistt/docs/providers.md): base URLs for OpenAI, Groq and whisper.cpp, how failures map onto the speech errors, and how to test against a fake server.
+- [Providers, errors and testing](providers.md): base URLs for OpenAI, Groq and whisper.cpp, how failures map onto the speech errors, and how to test against a fake server.
 
 ## Stability
 

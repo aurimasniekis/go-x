@@ -72,8 +72,8 @@ row.NextAttemptAt = now.Add(p.Delay(row.Attempts, nil))
 - **Concurrency**: a `Policy` is a plain value; `Retry` keeps no state and
   is safe for concurrent use when the functions passed to it are.
 
-Guides: [retrying a call](https://github.com/aurimasniekis/go-x/blob/main/backoff/docs/retry.md) and
-[stored retry schedules](https://github.com/aurimasniekis/go-x/blob/main/backoff/docs/schedules.md).
+Guides: [retrying a call](retry.md) and
+[stored retry schedules](schedules.md).
 
 ## Stability
 

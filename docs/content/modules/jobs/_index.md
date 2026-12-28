@@ -91,12 +91,12 @@ which the `clock` module's clocks satisfy.
 
 ## Guides
 
-- [Running jobs](https://github.com/aurimasniekis/go-x/blob/main/jobs/docs/running.md): schema, handlers, enqueueing, retries,
+- [Running jobs](running.md): schema, handlers, enqueueing, retries,
   deduplication and shutdown.
-- [Leases and crashes](https://github.com/aurimasniekis/go-x/blob/main/jobs/docs/leases.md): what happens when a worker dies.
-- [Periodic work](https://github.com/aurimasniekis/go-x/blob/main/jobs/docs/periodic.md): recurring functions with panic recovery.
-- [Scheduler](https://github.com/aurimasniekis/go-x/blob/main/jobs/docs/scheduler.md): periodic jobs that can be listed and started.
-- [Testing](https://github.com/aurimasniekis/go-x/blob/main/jobs/docs/testing.md): a fake clock and event-driven tests.
+- [Leases and crashes](leases.md): what happens when a worker dies.
+- [Periodic work](periodic.md): recurring functions with panic recovery.
+- [Scheduler](scheduler.md): periodic jobs that can be listed and started.
+- [Testing](testing.md): a fake clock and event-driven tests.
 
 ## Stability
 

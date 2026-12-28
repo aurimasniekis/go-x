@@ -36,7 +36,7 @@ Records expire after the TTL (24 hours by default) and are deleted by
 
 ## Guides
 
-- [Idempotency in SQLite](https://github.com/aurimasniekis/go-x/blob/main/sqlidempotency/docs/sqlite-idempotency.md): schema, custom table
+- [Idempotency in SQLite](sqlite-idempotency.md): schema, custom table
   names, migrations, expiry and purging, and running several processes.
 
 ## Stability
