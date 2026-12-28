@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/aurimasniekis/go-x/compare/llm/providers/v0.1.1...llm/providers/v0.1.2) (2026-12-28)
+
+
+### Dependencies
+
+* **deps:** bump the go-x group across 23 directories with 27 updates ([#597](https://github.com/aurimasniekis/go-x/issues/597)) ([62d9466](https://github.com/aurimasniekis/go-x/commit/62d94663f27a424966ad0042be49fe16e6731835))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/llm/providers/v0.1.0...llm/providers/v0.1.1) (2026-12-21)
 
 
