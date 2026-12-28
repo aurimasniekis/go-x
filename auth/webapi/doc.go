@@ -54,6 +54,13 @@
 // for the ones a user issues and revokes. Writes of the service's own can confirm
 // the session or token of a request the same way, with the [CallerCheck] in its
 // context.
+//
+// With [WithStrictAudit] a request fails when the audit event of its success
+// cannot be stored: a store that calls the [ChangeRecord] in the context of its
+// writes stores the event with the change, and a session or API token is
+// recorded before the client gets it. Ending sessions never waits for the audit
+// log.
+//
 // Sessions are rotated when privilege changes and any session the browser
 // presents at sign-in is revoked once the sign-in succeeds. SSO identities are matched by
 // (issuer, subject), never by e-mail; accounts are created on first SSO

@@ -28,6 +28,7 @@ summary: Every Config field and option, its default, and what to set in producti
 | `WithCookie` | name `session`, `Secure` and `__Host-` when `PublicURL` is https |
 | `WithLogger` | silent |
 | `WithRecorder` | no audit events |
+| `WithStrictAudit` | off: a failure to store an audit event is only logged |
 | `WithThrottle` | in-memory `ratelimit.Backoff` (forgets on restart, per process): give a persistent one |
 | `WithClock` | `time.Now` |
 | `WithTOTP` | 6 digits, 30 s, one step of drift |
@@ -44,6 +45,16 @@ summary: Every Config field and option, its default, and what to set in producti
 | `WithSSOStartLimit` | 1 start per 2 s per network, burst 10 |
 | `WithSSOSecondFactor` | off: SSO skips the local TOTP |
 | `WithTokenTTL` | 30 days default, 365 days longest |
+
+## Strict audit
+
+`WithStrictAudit` makes a request fail when the audit event of its success
+cannot be stored, instead of logging that. It needs `WithRecorder`. Changes of
+accounts need a user store that supports `ChangeRecord`, and a sink that
+implements `audit.TxSink` in the same database; without such a store they are
+recorded afterwards as before. Read
+[audit events stored with the change](account-changes.md) before you turn it
+on: a broken audit log then stops sign-ins and account changes.
 
 ## SSO setup
 

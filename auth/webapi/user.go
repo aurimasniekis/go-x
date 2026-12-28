@@ -95,6 +95,12 @@ type RecoveryCode struct {
 // writes anything, and returns its error. A compare-and-swap is then such a
 // transaction rather than one statement. webapitest.RunChangeCheck checks it.
 //
+// With [WithStrictAudit] the context of an audited write also carries a
+// [ChangeRecord] ([ChangeRecordFrom]). Calling it is optional too: a store that
+// does so calls it last in the transaction of the write, when the write has
+// changed something, and rolls back on its error. webapitest.RunChangeRecord
+// checks it.
+//
 // After it stores a session or an API token, the API reads the account again
 // and takes the session or token back when the account changed meanwhile.
 // For that the lookups must show a committed change at once (no cache that
@@ -182,8 +188,8 @@ type Identity struct {
 // stay in the service's own tables: a store that creates federated users
 // already has them. webapitest.RunIdentities checks an implementation.
 //
-// The context of LinkIdentity and UnlinkIdentity may carry a [ChangeCheck],
-// as described for [UserStore].
+// The context of LinkIdentity and UnlinkIdentity may carry a [ChangeCheck]
+// and a [ChangeRecord], as described for [UserStore].
 type IdentityLinker interface {
 	// LinkIdentity links (issuer, subject) to the user. It is idempotent for
 	// the same user (nil error, nothing changes) and returns

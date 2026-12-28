@@ -22,6 +22,12 @@ import (
 // store's lock, with a nil Querier. A function of session.WithCheck or a
 // session audit hook runs during that call, so it must not call the
 // MemoryStore: it would block on the lock.
+//
+// The same writes, CreateFederated and UseRecoveryCode call the
+// [webapi.ChangeRecord] in their context the same way: under the lock, with a
+// nil Querier, after everything that can refuse the write, and they change
+// nothing when it fails. The sink of the audit recorder runs during that call,
+// so it must not call the MemoryStore.
 type MemoryStore struct {
 	mu         sync.Mutex
 	users      map[string]*webapi.User
@@ -121,6 +127,20 @@ func (s *MemoryStore) check(ctx context.Context, userID string) error {
 	return nil
 }
 
+// record runs the [webapi.ChangeRecord] of ctx, if any. The caller holds s.mu,
+// has established that the write changes something, and writes nothing when
+// this fails.
+func (s *MemoryStore) record(ctx context.Context, stored webapi.Stored) error {
+	record, ok := webapi.ChangeRecordFrom(ctx)
+	if !ok {
+		return nil
+	}
+	if err := record(ctx, nil, stored); err != nil {
+		return fmt.Errorf("webapitest: %w", err)
+	}
+	return nil
+}
+
 func notFound(what string) error { return fmt.Errorf("%s: %w", what, webapi.ErrNotFound) }
 
 // UserByUsername implements [webapi.UserStore].
@@ -155,7 +175,7 @@ func (s *MemoryStore) UserByIdentity(_ context.Context, issuer, subject string) 
 
 // CreateFederated implements [webapi.UserStore]: the username is the
 // preferred_username claim or "sso-<n>".
-func (s *MemoryStore) CreateFederated(_ context.Context, c oidc.Claims) (webapi.User, error) {
+func (s *MemoryStore) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id, ok := s.identities[[2]string{c.Issuer, c.Subject}]; ok {
@@ -167,6 +187,9 @@ func (s *MemoryStore) CreateFederated(_ context.Context, c oidc.Claims) (webapi.
 		name = "sso-" + strconv.Itoa(s.seq)
 	}
 	u := webapi.User{ID: "sso-user-" + strconv.Itoa(s.seq), Username: name, DisplayName: c.Name}
+	if err := s.record(ctx, webapi.Stored{ID: u.ID, Name: u.Username}); err != nil {
+		return webapi.User{}, err
+	}
 	s.add(u)
 	s.identities[[2]string{c.Issuer, c.Subject}] = u.ID
 	s.linked[[2]string{c.Issuer, c.Subject}] = linkInfo{n: s.seq, at: time.Now().UTC().Truncate(time.Microsecond)}
@@ -190,6 +213,9 @@ func (s *MemoryStore) ReplacePasswordHash(ctx context.Context, userID, oldHash, 
 	if !ok || u.PasswordHash != oldHash {
 		return false, nil
 	}
+	if err := s.record(ctx, webapi.Stored{}); err != nil {
+		return false, err
+	}
 	u.PasswordHash = newHash
 	return true, nil
 }
@@ -208,6 +234,9 @@ func (s *MemoryStore) BeginTOTP(ctx context.Context, userID string, secret []byt
 	case u.TOTPEnabled:
 		return webapi.ErrTOTPEnabled
 	}
+	if err := s.record(ctx, webapi.Stored{}); err != nil {
+		return err
+	}
 	u.TOTPSecret = bytes.Clone(secret)
 	return nil
 }
@@ -222,6 +251,9 @@ func (s *MemoryStore) EnableTOTP(ctx context.Context, userID string, secret []by
 	u, ok := s.users[userID]
 	if !ok || u.TOTPEnabled || len(u.TOTPSecret) == 0 || !bytes.Equal(u.TOTPSecret, secret) {
 		return false, nil
+	}
+	if err := s.record(ctx, webapi.Stored{}); err != nil {
+		return false, err
 	}
 	u.TOTPEnabled, u.TOTPLastStep = true, step
 	s.replaceCodes(userID, recovery)
@@ -238,6 +270,11 @@ func (s *MemoryStore) DisableTOTP(ctx context.Context, userID string) error {
 	u, ok := s.users[userID]
 	if !ok {
 		return notFound("user")
+	}
+	if u.TOTPEnabled || u.TOTPSecret != nil || u.TOTPLastStep != 0 || len(s.codes[userID]) > 0 {
+		if err := s.record(ctx, webapi.Stored{}); err != nil {
+			return err
+		}
 	}
 	u.TOTPEnabled, u.TOTPSecret, u.TOTPLastStep = false, nil, 0
 	delete(s.codes, userID)
@@ -284,6 +321,9 @@ func (s *MemoryStore) UseRecoveryCode(ctx context.Context, userID, codeID string
 			if c.used {
 				return false, nil
 			}
+			if err := s.record(ctx, webapi.Stored{}); err != nil {
+				return false, err
+			}
 			c.used = true
 			return true, nil
 		}
@@ -300,6 +340,9 @@ func (s *MemoryStore) ReplaceRecoveryCodes(ctx context.Context, userID string, d
 	}
 	if _, ok := s.users[userID]; !ok {
 		return notFound("user")
+	}
+	if err := s.record(ctx, webapi.Stored{}); err != nil {
+		return err
 	}
 	s.replaceCodes(userID, digests)
 	return nil
@@ -334,6 +377,9 @@ func (s *MemoryStore) LinkIdentity(ctx context.Context, userID, issuer, subject 
 		}
 		return webapi.ErrIdentityLinked
 	}
+	if err := s.record(ctx, webapi.Stored{}); err != nil {
+		return err
+	}
 	s.seq++
 	s.identities[key] = userID
 	s.linked[key] = linkInfo{n: s.seq, at: time.Now().UTC().Truncate(time.Microsecond)}
@@ -362,6 +408,9 @@ func (s *MemoryStore) UnlinkIdentity(ctx context.Context, userID, issuer, subjec
 			if held < 2 {
 				return webapi.ErrLastSignInMethod
 			}
+		}
+		if err := s.record(ctx, webapi.Stored{}); err != nil {
+			return err
 		}
 		delete(s.identities, key)
 		delete(s.linked, key)

@@ -94,7 +94,9 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 	if err := a.confirmChange(r, relied{user: u, anyPassword: true}, "password.change", audit.Target{}); err != nil {
 		return err
 	}
-	won, err := a.cfg.Users.ReplacePasswordHash(a.changeContext(r.Context(), r, relied{user: u, anyPassword: true}), u.ID, u.PasswordHash, hash)
+	ctx, changed := a.recordContext(a.changeContext(r.Context(), r, relied{user: u, anyPassword: true}), r,
+		successEvent{user: u, action: "password.change"})
+	won, err := a.cfg.Users.ReplacePasswordHash(ctx, u.ID, u.PasswordHash, hash)
 	if errors.Is(err, ErrAccountChanged) {
 		return a.refuseChange(r, &u, "password.change", audit.Target{})
 	}
@@ -104,23 +106,40 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request, id *identit
 	if !won {
 		return apperr.New(apperr.CodeConflict, "the password changed meanwhile, try again")
 	}
+	// When the store wrote the event with the hash, what follows has events
+	// of its own.
+	action := "password.change"
+	if changed.done() {
+		action = "password.change_sessions"
+	}
+	// sessionsFailed reports a failure that nothing else audits.
+	sessionsFailed := func() {
+		if changed.done() {
+			a.audit(r, &u, action, audit.OutcomeFailure, reasonInternalError, audit.Target{}, nil)
+		}
+	}
 	// The new password is stored: what follows runs, or ends every session,
 	// also when the client has left.
 	n, err := a.cfg.Sessions.RevokeUser(context.WithoutCancel(r.Context()), u.ID, id.sess.ID, reasonPasswordChanged)
 	if err != nil {
 		a.endSessions(r.Context(), u.ID)
+		sessionsFailed()
 		return a.internal("revoke other sessions", err)
 	}
 	u.PasswordHash = hash
 	id.user = u
-	fresh, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}, relied{}, "password.change")
+	fresh, err := a.rotate(w, r, id, session.RotateInput{Reauthenticated: true}, relied{}, action, nil)
 	if err != nil {
 		// The old token, or what someone else who holds it rotated it into,
 		// must not stay signed in across the password change.
 		a.endSessions(r.Context(), u.ID)
+		// rotate has audited a refusal.
+		if !errors.Is(err, session.ErrUnauthorized) && !errors.Is(err, ErrAccountChanged) {
+			sessionsFailed()
+		}
 		return err
 	}
-	a.audit(r, &u, "password.change", audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"sessions_revoked": n})
+	a.audit(r, &u, action, audit.OutcomeSuccess, "", audit.Target{}, map[string]any{"sessions_revoked": n})
 	writeJSON(w, http.StatusOK, a.meDoc(r.Context(), fresh))
 	return nil
 }
@@ -165,7 +184,9 @@ func (a *API) enrollTOTP(w http.ResponseWriter, r *http.Request, id *identity) e
 	if err := a.confirmChange(r, was, "mfa.enroll_begin", audit.Target{}); err != nil {
 		return err
 	}
-	if err := a.cfg.Users.BeginTOTP(a.changeContext(r.Context(), r, was), u.ID, sealed); err != nil {
+	begun := successEvent{user: u, action: "mfa.enroll_begin"}
+	ctx, rec := a.recordContext(a.changeContext(r.Context(), r, was), r, begun)
+	if err := a.cfg.Users.BeginTOTP(ctx, u.ID, sealed); err != nil {
 		if errors.Is(err, ErrAccountChanged) {
 			return a.refuseChange(r, &u, "mfa.enroll_begin", audit.Target{})
 		}
@@ -178,7 +199,9 @@ func (a *API) enrollTOTP(w http.ResponseWriter, r *http.Request, id *identity) e
 	if err != nil {
 		return a.internal("totp uri", err)
 	}
-	a.audit(r, &u, "mfa.enroll_begin", audit.OutcomeSuccess, "", audit.Target{}, nil)
+	if !rec.done() {
+		a.auditSuccess(r, begun)
+	}
 	writeJSON(w, http.StatusOK, Enrollment{Secret: otp.EncodeSecret(secret), OTPAuthURI: uri})
 	return nil
 }
@@ -233,7 +256,9 @@ func (a *API) confirmTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 	if err := a.confirmChange(r, was, "mfa.enroll_confirm", audit.Target{}); err != nil {
 		return err
 	}
-	won, err := a.cfg.Users.EnableTOTP(a.changeContext(r.Context(), r, was), u.ID, u.TOTPSecret, step, digests)
+	enabled := successEvent{user: u, action: "mfa.enable"}
+	ctx, rec := a.recordContext(a.changeContext(r.Context(), r, was), r, enabled)
+	won, err := a.cfg.Users.EnableTOTP(ctx, u.ID, u.TOTPSecret, step, digests)
 	if errors.Is(err, ErrAccountChanged) {
 		return a.refuseChange(r, &u, "mfa.enroll_confirm", audit.Target{})
 	}
@@ -246,9 +271,11 @@ func (a *API) confirmTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 	u.TOTPEnabled, u.TOTPLastStep = true, step
 	id.user = u
 	// Audited here: two-factor is on even when the session below is refused.
-	a.audit(r, &u, "mfa.enable", audit.OutcomeSuccess, "", audit.Target{}, nil)
+	if !rec.done() {
+		a.auditSuccess(r, enabled)
+	}
 	// A second factor was just proven: rotate into a session that says so.
-	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true}, relied{}, "mfa.enable_session")
+	fresh, err := a.rotate(w, r, id, session.RotateInput{MFA: true}, relied{}, "mfa.enable_session", nil)
 	if err != nil {
 		return err
 	}
@@ -269,13 +296,17 @@ func (a *API) disableTOTP(w http.ResponseWriter, r *http.Request, id *identity) 
 	if err := a.confirmChange(r, relied{user: u}, "mfa.disable", audit.Target{}); err != nil {
 		return err
 	}
-	if err := a.cfg.Users.DisableTOTP(a.changeContext(r.Context(), r, relied{user: u}), u.ID); err != nil {
+	disabled := successEvent{user: u, action: "mfa.disable"}
+	ctx, rec := a.recordContext(a.changeContext(r.Context(), r, relied{user: u}), r, disabled)
+	if err := a.cfg.Users.DisableTOTP(ctx, u.ID); err != nil {
 		if errors.Is(err, ErrAccountChanged) {
 			return a.refuseChange(r, &u, "mfa.disable", audit.Target{})
 		}
 		return a.internal("disable totp", err)
 	}
-	a.audit(r, &u, "mfa.disable", audit.OutcomeSuccess, "", audit.Target{}, nil)
+	if !rec.done() {
+		a.auditSuccess(r, disabled)
+	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -297,13 +328,17 @@ func (a *API) regenRecovery(w http.ResponseWriter, r *http.Request, id *identity
 	if err := a.confirmChange(r, relied{user: u}, "mfa.recovery_codes_regenerate", audit.Target{}); err != nil {
 		return err
 	}
-	if err := a.cfg.Users.ReplaceRecoveryCodes(a.changeContext(r.Context(), r, relied{user: u}), u.ID, digests); err != nil {
+	replaced := successEvent{user: u, action: "mfa.recovery_codes_regenerate"}
+	ctx, rec := a.recordContext(a.changeContext(r.Context(), r, relied{user: u}), r, replaced)
+	if err := a.cfg.Users.ReplaceRecoveryCodes(ctx, u.ID, digests); err != nil {
 		if errors.Is(err, ErrAccountChanged) {
 			return a.refuseChange(r, &u, "mfa.recovery_codes_regenerate", audit.Target{})
 		}
 		return a.internal("replace recovery codes", err)
 	}
-	a.audit(r, &u, "mfa.recovery_codes_regenerate", audit.OutcomeSuccess, "", audit.Target{}, nil)
+	if !rec.done() {
+		a.auditSuccess(r, replaced)
+	}
 	writeJSON(w, http.StatusOK, Confirmation{RecoveryCodes: codes})
 	return nil
 }
@@ -391,20 +426,28 @@ func (a *API) issueToken(w http.ResponseWriter, r *http.Request, id *identity) e
 		return a.internal("issue token", err)
 	}
 	if err := a.confirmSession(r, relied{user: u}); err != nil {
-		// Nobody has seen the token, so a failure here is only logged. The
-		// context carries no ChangeCheck: it must pass whatever the session is.
-		if rerr := a.cfg.Tokens.Revoke(context.WithoutCancel(r.Context()), rec.ID); rerr != nil {
-			a.set.log.WarnContext(r.Context(), "webapi: revoke refused token", "err", rerr)
-		}
+		a.revokeUnseen(r, rec.ID)
 		if !errors.Is(err, ErrAccountChanged) {
 			return a.internal("confirm account", err)
 		}
 		a.audit(r, &u, "token.issue", audit.OutcomeFailure, reasonAccountChanged, audit.Target{Kind: "api_token", ID: rec.ID}, nil)
 		return apperr.New(apperr.CodeUnauthenticated, "sign in required")
 	}
-	a.audit(r, &u, "token.issue", audit.OutcomeSuccess, "", audit.Target{Kind: "api_token", ID: rec.ID}, nil)
+	if err := a.auditHandOut(r, successEvent{user: u, action: "token.issue", target: audit.Target{Kind: "api_token", ID: rec.ID}}); err != nil {
+		a.revokeUnseen(r, rec.ID)
+		return err
+	}
 	writeJSON(w, http.StatusCreated, IssuedToken{Token: raw, TokenInfo: tokenInfo(rec)})
 	return nil
+}
+
+// revokeUnseen revokes a new token the client is not going to get. Nobody has
+// seen it, so a failure is only logged. The context carries no ChangeCheck: the
+// revocation must pass whatever the session is.
+func (a *API) revokeUnseen(r *http.Request, tokenID string) {
+	if err := a.cfg.Tokens.Revoke(context.WithoutCancel(r.Context()), tokenID); err != nil {
+		a.set.log.WarnContext(r.Context(), "webapi: revoke refused token", "err", err)
+	}
 }
 
 // confirmChange checks, directly before a change is stored, that the session
@@ -471,14 +514,18 @@ func (a *API) revokeToken(w http.ResponseWriter, r *http.Request, id *identity) 
 	if err := a.confirmChange(r, relied{user: id.user}, "token.revoke", audit.Target{Kind: "api_token", ID: tid}); err != nil {
 		return err
 	}
-	err = a.cfg.Tokens.Revoke(a.changeContext(r.Context(), r, relied{user: id.user}), tid)
+	revoked := successEvent{user: id.user, action: "token.revoke", target: audit.Target{Kind: "api_token", ID: tid}}
+	ctx, done := a.recordContext(a.changeContext(r.Context(), r, relied{user: id.user}), r, revoked)
+	err = a.cfg.Tokens.Revoke(ctx, tid)
 	if errors.Is(err, ErrAccountChanged) {
 		return a.refuseChange(r, &id.user, "token.revoke", audit.Target{Kind: "api_token", ID: tid})
 	}
 	if err != nil {
 		return a.internal("revoke token", err)
 	}
-	a.audit(r, &id.user, "token.revoke", audit.OutcomeSuccess, "", audit.Target{Kind: "api_token", ID: tid}, nil)
+	if !done.done() {
+		a.auditSuccess(r, revoked)
+	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

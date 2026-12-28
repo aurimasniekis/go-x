@@ -124,6 +124,7 @@ type settings struct {
 	startRate     float64
 	startBurst    int
 	ssoMFA        bool
+	strict        bool
 	optionErrors  []error
 }
 
@@ -384,6 +385,8 @@ func New(cfg Config, opts ...Option) (*API, error) {
 		return nil, fmt.Errorf("%w: Users, Sessions, RBAC and Domain are required", ErrInvalidOption)
 	case len(cfg.RecoveryKey) < 32:
 		return nil, fmt.Errorf("%w: RecoveryKey must be at least 32 bytes", ErrInvalidOption)
+	case set.strict && set.rec == nil:
+		return nil, fmt.Errorf("%w: WithStrictAudit needs WithRecorder", ErrInvalidOption)
 	}
 	a := &API{cfg: cfg, set: set, secure: pub.Scheme == "https", hasher: cfg.Hasher}
 	if a.hasher == nil {
@@ -499,18 +502,27 @@ func (a *API) attempt(r *http.Request, keys ...string) (*ratelimit.BackoffAttemp
 	return at, nil
 }
 
+// audit records an event of r. A failure is only logged.
 func (a *API) audit(r *http.Request, u *User, action string, outcome audit.Outcome, reason string, target audit.Target, details map[string]any) {
+	if err := a.record(r, u, action, outcome, reason, target, details); err != nil {
+		a.set.log.ErrorContext(r.Context(), "webapi: audit record failed", "action", action, "err", err)
+	}
+}
+
+// record records an event of r, with u as the actor when it is given.
+func (a *API) record(r *http.Request, u *User, action string, outcome audit.Outcome, reason string, target audit.Target, details map[string]any) error {
 	// A client that disconnects must not drop the security event.
-	ctx := a.metaContext(context.WithoutCancel(r.Context()), r)
-	// The middleware's actor, when it is this user, says more (how and in
-	// which session they acted).
+	ctx := actorContext(a.metaContext(context.WithoutCancel(r.Context()), r), u)
+	return a.set.rec.Record(ctx, audit.Event{Action: action, Outcome: outcome, Reason: reason, Target: target, Details: details})
+}
+
+// actorContext makes u the audit actor of ctx. The middleware's actor, when it
+// is this user, says more (how and in which session they acted) and stays.
+func actorContext(ctx context.Context, u *User) context.Context {
 	if cur, ok := audit.ActorFrom(ctx); u != nil && (!ok || cur.Kind != audit.KindUser || cur.ID != u.ID) {
-		ctx = audit.WithActor(ctx, audit.Actor{Kind: audit.KindUser, ID: u.ID, Name: u.Username})
+		return audit.WithActor(ctx, audit.Actor{Kind: audit.KindUser, ID: u.ID, Name: u.Username})
 	}
-	err := a.set.rec.Record(ctx, audit.Event{Action: action, Outcome: outcome, Reason: reason, Target: target, Details: details})
-	if err != nil {
-		a.set.log.ErrorContext(ctx, "webapi: audit record failed", "action", action, "err", err)
-	}
+	return ctx
 }
 
 // internal wraps err as the generic internal error: clients see a fixed

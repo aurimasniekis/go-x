@@ -183,6 +183,14 @@ user store. See
 "A check inside the write" in
 [changes during a sign-in](docs/account-changes.md).
 
+With `webapi.WithStrictAudit()` a request fails when its audit event cannot be
+stored. A store can then write the event of a change in the transaction of the
+change: call the record that `ChangeRecordFrom(ctx)` returns, last.
+`webapitest.RunChangeRecord` proves it. Sign-ins and new tokens are recorded
+before the client gets them, and ending sessions never waits for the log. See
+"Audit events stored with the change" in
+[changes during a sign-in](docs/account-changes.md).
+
 Check your implementation with `webapitest.Run`; `webapitest.MemoryStore` is a
 complete in-memory one for tests.
 
