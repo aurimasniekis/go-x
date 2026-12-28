@@ -31,6 +31,15 @@ type flakySink struct {
 	inner *audit.MemorySink
 	mu    sync.Mutex
 	fail  map[string]bool
+	// cause is what a failing write returns. Default: errAuditDown.
+	cause error
+}
+
+func (s *flakySink) down() error {
+	if s.cause != nil {
+		return s.cause
+	}
+	return errAuditDown
 }
 
 func (s *flakySink) breakOn(actions ...string) {
@@ -50,14 +59,14 @@ func (s *flakySink) failing(e audit.Event) bool {
 
 func (s *flakySink) Write(ctx context.Context, e audit.Event) error {
 	if s.failing(e) {
-		return errAuditDown
+		return s.down()
 	}
 	return s.inner.Write(ctx, e)
 }
 
 func (s *flakySink) WriteTx(ctx context.Context, q audit.Querier, e audit.Event) error {
 	if s.failing(e) {
-		return errAuditDown
+		return s.down()
 	}
 	if tx, ok := q.(*eventTx); ok {
 		tx.events = append(tx.events, e)

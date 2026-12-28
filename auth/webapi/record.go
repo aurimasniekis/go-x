@@ -2,6 +2,7 @@ package webapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync/atomic"
@@ -102,7 +103,19 @@ type successEvent struct {
 }
 
 // recording tells whether the event of one write was stored with it.
-type recording struct{ stored atomic.Bool }
+type recording struct {
+	stored atomic.Bool
+	// written is set once the event went into a transaction.
+	written atomic.Bool
+}
+
+// committed is for a caller that found the change stored although the write
+// failed: an event written into its transaction was committed with it.
+func (c *recording) committed() {
+	if c.written.Load() {
+		c.stored.Store(true)
+	}
+}
 
 // done reports whether the event is stored, so that the API must not record it
 // again.
@@ -131,17 +144,30 @@ func (a *API) recordContext(ctx context.Context, r *http.Request, s successEvent
 		ev := audit.Event{Action: e.action, Outcome: audit.OutcomeSuccess, Target: e.target, Details: e.details}
 		if q == nil {
 			if err := a.set.rec.Record(actx, ev); err != nil {
-				return fmt.Errorf("webapi: record %s: %w", e.action, err)
+				return recordError(r, e.action, err)
 			}
 			c.stored.Store(true)
 			return nil
 		}
 		if err := a.set.rec.RecordTx(actx, q, ev); err != nil {
-			return fmt.Errorf("webapi: record %s: %w", e.action, err)
+			return recordError(r, e.action, err)
 		}
+		c.written.Store(true)
 		q.AfterCommit(func() { c.stored.Store(true) })
 		return nil
 	}), c
+}
+
+// recordError is the error a [ChangeRecord] returns for the event of action.
+// The sink does not see the request's cancellation or deadline, so a context
+// error from it is a failure of this server: unless the request's own context
+// is done, the error no longer matches it, and [API.internal] answers 500.
+func recordError(r *http.Request, action string, err error) error {
+	if r.Context().Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		//nolint:err113,errorlint // hides the context error on purpose
+		return fmt.Errorf("webapi: record %s: %v", action, err)
+	}
+	return fmt.Errorf("webapi: record %s: %w", action, err)
 }
 
 // auditSuccess records s. A failure is only logged.

@@ -132,8 +132,9 @@ type UserStore interface {
 	// chooses the username and the grants; the API reloads the RBAC engine
 	// afterwards. When the identity is already linked (two first sign-ins
 	// raced), it creates nothing and returns the linked user with a nil
-	// error, so one identity never gets two users. It returns [ErrNotAllowed]
-	// to refuse the account.
+	// error, so one identity never gets two users; it should then also call
+	// [ReportExisting], so that the API records one user.signup for the
+	// account. It returns [ErrNotAllowed] to refuse the account.
 	CreateFederated(ctx context.Context, c oidc.Claims) (User, error)
 	// ReplacePasswordHash sets the hash to newHash only if it is still
 	// oldHash (oldHash may be empty for an SSO-only account) and reports
