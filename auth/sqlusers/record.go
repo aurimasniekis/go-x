@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aurimasniekis/go-x/auth/webapi"
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
@@ -123,9 +124,9 @@ type recordFunc = func(ctx context.Context, tx *sqlitedb.Tx, c Recorded) error
 // [Service] on it. [Install], [Verify] and [SchemaFor] ignore it. Several add
 // up and run in the order given; by default there is none.
 //
-// f is called once per write, after everything else in it: the change, the
-// rules of the [Service], the revocation of sessions and tokens and the
-// functions of [WithRevoke]. An error rolls all of that back and reaches the
+// f is called once per write, after the change, the rules of the [Service], the
+// revocation of sessions and tokens and the functions of [WithRevoke]. Only the
+// [webapi.ChangeRecord] of a write of the [Store] runs later. An error rolls all of that back and reaches the
 // caller, wrapped. A call that changes nothing, or that is refused, does not
 // call f. [Store.AdvanceTOTPStep], which only remembers the last one-time code
 // used, never does.
@@ -171,6 +172,9 @@ type entry struct {
 	identity    *IdentityRef
 	added       []string
 	removed     []string
+	// stored names the account that the write created, for
+	// [webapi.ChangeRecord].
+	stored webapi.Stored
 }
 
 // recording reports whether there is anyone to tell, to spare the reads.

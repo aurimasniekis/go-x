@@ -32,7 +32,9 @@ accounts are this module's job. Both must share one database file.
 An account change a signed-in user asks auth/webapi for, such as a new
 password, is stored only if the session is still live and the account
 unchanged when it is written: see
-[changes a signed-in user asks for](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md).
+[changes a signed-in user asks for](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md). With
+`webapi.WithStrictAudit` it is stored together with auth/webapi's audit event
+(see [Recording changes](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/recording.md)).
 
 ## Usage
 
