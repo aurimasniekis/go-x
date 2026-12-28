@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.4](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.9.3...auth/sqlstore/v0.9.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* **auth/sqlstore:** do not repeat the session list after a retried read ([#614](https://github.com/aurimasniekis/go-x/issues/614)) ([64800ef](https://github.com/aurimasniekis/go-x/commit/64800ef49cfad75da537b64a902524201043bb1a))
+
 ## [0.9.3](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.9.2...auth/sqlstore/v0.9.3) (2026-12-28)
 
 
