@@ -121,6 +121,54 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/outbox#example-KeepDead)
 
+## Relay.GiveUp
+
+GiveUp lets an administrator drop the one message that holds the queue back, in the same transaction as the audit row that says who did it.
+
+```go
+ctx := context.Background()
+db, _ := sql.Open("sqlite", "file:outbox-giveup?mode=memory&cache=shared")
+defer func() { _ = db.Close() }()
+db.SetMaxOpenConns(1)
+_ = outbox.Install(ctx, db)
+_, _ = db.ExecContext(ctx, "CREATE TABLE audit (who TEXT, what TEXT)")
+relay, _ := outbox.NewRelay(db, failing{})
+_, _ = outbox.Enqueue(ctx, db, outbox.Message{ID: "m1", Subject: "orders.created"})
+_, _, _ = relay.Once(ctx) // the destination refuses m1, which now backs off
+
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+    panic(err)
+}
+defer func() { _ = tx.Rollback() }() // does nothing after Commit
+// ErrBeingSent: roll back and try again in a new transaction.
+if err := relay.GiveUp(ctx, tx, "m1", "unknown subject"); err != nil {
+    fmt.Println(err)
+    return
+}
+if _, err := tx.ExecContext(ctx, "INSERT INTO audit VALUES (?, ?)", "alice", "gave up m1"); err != nil {
+    panic(err)
+}
+if err := tx.Commit(); err != nil {
+    panic(err)
+}
+relay.Kick() // a sqlitedb transaction does this itself
+
+st, _ := relay.Status(ctx)
+page, _ := relay.ListDead(ctx, outbox.ListDeadOptions{})
+fmt.Println(st.Pending, st.Dead, st.GivenUp)
+fmt.Println(page.Messages[0].GivenUp, page.Messages[0].LastError)
+```
+
+Output:
+
+```text
+0 1 1
+true given up: unknown subject; last publish error: broker down
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/outbox#example-Relay.GiveUp)
+
 ## Relay.ListDead
 
 ListDead pages through the messages that ran out of publish attempts, the most recently dead-lettered first.
@@ -142,7 +190,8 @@ for {
         fmt.Println(err)
         return
     }
-    for _, m := range page.Messages {
+    for i := range page.Messages {
+        m := &page.Messages[i]
         fmt.Println(m.ID, m.Subject, m.Attempts, m.LastError)
     }
     if page.NextCursor == "" {

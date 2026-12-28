@@ -110,6 +110,9 @@ times by 1000.
   `backoff.Permanent` error from the publisher. List them with
   `Relay.ListDead` (paged), count them with `Relay.Status`, and requeue with
   `Relay.Requeue` or `RequeueDead`. `Purge` with `KeepDead()` keeps them.
+- **Giving up by hand:** `Relay.GiveUp` dead-letters the first pending message
+  inside your transaction, never one that is being sent. A requeued message
+  keeps its place by creation time, so it is normally first again.
 - **Timestamps:** `Enqueue` uses `q.Now()` when the querier has one
   (`sqlitedb.Tx` does) and the system clock otherwise. Every time column is
   **Unix milliseconds**.
@@ -120,7 +123,7 @@ times by 1000.
 ## Guides
 
 - [Relay](docs/relay.md): running, retries, dead letters and ordering.
-- [Operations](docs/operations.md): status, lag, dead letters, requeue, purge and testing.
+- [Operations](docs/operations.md): status, lag, dead letters, requeue, giving up, purge and testing.
 
 ## Stability
 

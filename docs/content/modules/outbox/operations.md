@@ -10,7 +10,9 @@ summary: "Read status and lag, list and requeue dead letters, purge old rows and
 `relay.Status(ctx)` returns the counts (`Pending`, `Retrying`, `Dead`,
 `Published`), `Lag` (age of the oldest pending message), `LastPublishedAt`,
 the relay's since-start counters and up to ten `RecentFailures`. Alert on a
-growing `Lag` or a non-zero `Dead`.
+growing `Lag`, and on dead rows nobody decided on: `Dead` includes the messages
+given up by hand, counted in `GivenUp`, so alert on a non-zero
+`Dead - GivenUp`.
 
 ## Dead letters
 
@@ -48,11 +50,61 @@ n, err := relay.RequeueDead(ctx)      // every dead message
 relay.Kick()
 ```
 
-A requeued row starts again with zero attempts. Its age still counts from
+A requeued row starts again with zero attempts. Its place in the order comes
+from its creation time, so it is normally the first again and holds back every
+newer message until it publishes or dies. Its age still counts from
 enqueue, so one the publisher rejects as permanent is dead-lettered again
 unless the cause is fixed, and one older than `WithMaxAge` is dead-lettered again by its next
 failure. A requeued row keeps its last error, so it stays in
 `Status.RecentFailures` (with zero attempts) until it publishes.
+
+## Give up a message by hand
+
+Delivery is in order, so a message the destination refuses again and again
+holds back everything behind it until it reaches its limits.
+`relay.GiveUp` dead-letters that one message now, and the relay goes on with
+the next. It takes your transaction, so the change and your audit row commit or
+roll back together:
+
+```go
+err := db.Tx(ctx, "give-up", func(tx *sqlitedb.Tx) error {
+    if err := relay.GiveUp(ctx, tx, id, reason); err != nil {
+        return err
+    }
+    _, err := tx.ExecContext(ctx,
+        "INSERT INTO audit (who, what, at) VALUES (?, ?, ?)",
+        user, "gave up "+id, tx.NowMillis())
+    return err
+})
+```
+
+A `sqlitedb.Tx` wakes the relay after the commit. With a `*sql.Tx`, or with the
+writer `*sql.DB`, call `relay.Kick()` once the change is committed.
+
+Only the first pending message (by creation time) can be given up, whether it
+is backing off or not. Test the error with `errors.Is`:
+
+| Error | Meaning |
+| ----- | ------- |
+| `ErrNotPending` | Published, already dead, or no such ID. |
+| `ErrNotFirst` | Pending, but another message is ahead of it. |
+| `ErrBeingSent` | The relay is sending it now. Try again in a new transaction. |
+| `ErrInvalid` | The querier is nil. |
+
+After any error nothing was written. `GiveUp` never waits for a publish: your
+transaction holds the write lock the relay needs to record the outcome.
+
+Call `GiveUp` on the relay that sends. Only that value knows what it is
+sending, so another `Relay` or process could give up a message during its
+publish. An earlier attempt that failed, timed out or was interrupted may still
+have reached the destination, so a given-up message may have been delivered.
+
+The reason may be empty, and is cut to 500 bytes. It is kept in the last error
+with the latest publish error, for example
+`given up: unknown subject; last publish error: broker down`. `ListDead` sets
+`Failure.GivenUp`, `Status.GivenUp` counts these rows, and
+`Status.RecentFailures` leaves them out. `Requeue` and `RequeueDead` take them
+back like any dead row; `Purge` deletes them like any dead row.
 
 ## Purge
 
