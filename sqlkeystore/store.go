@@ -68,6 +68,7 @@ func (s *Store) Keys(ctx context.Context) ([]keyring.Key, error) {
 	}
 	var keys []keyring.Key
 	err := s.db.ReadTx(ctx, "sqlkeystore.keys", func(tx *sqlitedb.Tx) error {
+		keys = keys[:0] // the function may run again after a busy retry
 		rows, err := tx.QueryContext(ctx, `SELECT purpose, version, wrapper_id, wrapped, created_at, retired_at
 FROM `+s.tables.Keys+` ORDER BY purpose, version`)
 		if err != nil {
