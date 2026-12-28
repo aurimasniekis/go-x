@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/sqlkeystore/v0.2.0...sqlkeystore/v0.2.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **sqlkeystore:** key load failing on keys listed twice after a busy retry ([#613](https://github.com/aurimasniekis/go-x/issues/613)) ([161d15c](https://github.com/aurimasniekis/go-x/commit/161d15c50b3ed678d5cfd88f825445b722127104))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/sqlkeystore/v0.1.0...sqlkeystore/v0.2.0) (2026-12-15)
 
 
