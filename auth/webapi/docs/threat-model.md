@@ -32,6 +32,8 @@ summary: What each protection of the JSON sign-in API stops, and what stays the 
 
 Not done, on purpose: a password change ends other sessions but not API tokens (revoke tokens separately), enabling 2FA ends no session, turning off one's own second factor keeps the other sessions too (it needs a recent second factor and locks the user out of nothing; `POST /logout/others` ends them), and a limited (2FA-pending) session lives as long as a normal one (throttling, not lifetime, limits guessing).
 
+On the service's own routes a session or token is checked once, when the request's headers arrive, before the handler reads the body, so a revocation that comes while a slow body is still arriving does not stop that request; the server's `ReadTimeout` bounds how long the body may take. A write that must not outlive the caller's credential calls the `CallerCheck` first in its transaction, as [a check inside your own writes](account-changes.md#a-check-inside-your-own-writes) explains. A handler whose answer is sensitive can call it in the transaction it reads in, after it has read the body; the check writes nothing, so a read-only transaction can carry it.
+
 Out of scope: TLS and security headers (use httpmw), proxy trust (supply
 `WithClientIP`), password breach lists, device or location risk scoring, and
 brute force that spreads over many networks and many accounts.
