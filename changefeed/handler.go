@@ -2,6 +2,7 @@ package changefeed
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/clock"
 	"github.com/aurimasniekis/go-x/pubsub"
+	"github.com/aurimasniekis/go-x/sqlitedb"
 	"github.com/aurimasniekis/go-x/sse"
 )
 
@@ -19,13 +21,28 @@ const (
 	wakeQueue        = 64
 )
 
+// Limits of the live=1&within=S start of [Handler]. Above either one the
+// position event has no "within" and the client fetches again.
+const (
+	// maxWithin is the longest time, in seconds, a stream looks back.
+	maxWithin = 300
+	// maxReplay is the most changes such a start replays: beyond it, fetching
+	// the data again is cheaper.
+	maxReplay = 1000
+)
+
 // Event names sent by [Handler].
 const (
 	// EventChange carries one [Change]; its id is the sequence number.
 	EventChange = "change"
 	// EventGap says changes were pruned after the client's position.
 	EventGap = "gap"
-	// EventPosition reports the newest sequence number for a live=1 start.
+	// EventPosition reports where a live=1 start begins: its id is N and its
+	// data {"seq":N}, N being the newest sequence number. When the request's
+	// within=S is covered, the data is {"seq":N,"within":S} instead and N is
+	// the position before the first replayed change, not the newest one: the
+	// changes after N follow. A client that sent within and finds none in the
+	// data must fetch its data again. See [Handler].
 	EventPosition = "position"
 )
 
@@ -60,10 +77,12 @@ func WithBatch(n int) HandlerOption {
 	}
 }
 
-// WithStreamClock sets the clock used for heartbeats and the guard's
-// interval, for tests with a fake clock. A nil clock is ignored. The default
-// is the system clock. (The recorder's [WithClock] is a different option: it
-// sets the time of recorded changes.)
+// WithStreamClock sets the clock used for heartbeats, the guard's interval,
+// the poll interval of [WithPollEvery] and "now" of a within=S start, for
+// tests with a fake clock. A nil clock is ignored. The default is the system
+// clock. (The recorder's [WithClock] is a different option: it sets the time
+// of recorded changes. within=S compares that time with this clock, so both
+// must follow the same time.)
 func WithStreamClock(c clock.Clock) HandlerOption {
 	return func(h *handler) {
 		if c != nil {
@@ -120,7 +139,38 @@ type handler struct {
 // (header, or the lastEventId query parameter): the stream replays every
 // retained change after it. With live=1 and no position it replays nothing,
 // sends a "position" event with the newest sequence number and then follows
-// live. A malformed or negative position gets 400 before any stream starts.
+// live; within=S changes that, see below. A malformed or negative position
+// gets 400 before any stream starts.
+//
+// # Changes of the last seconds
+//
+// A change committed after the client fetched its data and before it opened
+// a live=1 stream does not arrive. To get it, the client adds within=S, a
+// whole number of seconds: how long ago its first request began, plus a
+// margin. It counts only with live=1 and no position (a position wins, so a
+// reconnect resumes normally), and then a malformed or negative value gets
+// 400. When the request is covered, the "position" event is
+// {"seq":N,"within":S} with id N, the position before the first change of the
+// last S seconds, followed by the changes after N and then live ones. It is
+// not covered when S is above 300, when more than 1000 changes were recorded
+// in that time, or when the log does not reach back that far (it was pruned,
+// or is empty); then the event is {"seq":N} with the newest N, the stream goes
+// on live, and the client must fetch again. No "gap" is sent for this.
+//
+// The client's side of it:
+//
+//   - Replayed changes may already be in the fetched data. That is harmless
+//     when the client re-reads the resource a change names.
+//   - [Change.At] is when [Recorder.Record] ran, before the commit. The margin
+//     must cover the longest write transaction, and a clock that jumps on the
+//     server can hide a change.
+//   - EventSource repeats the same URL on reconnect. If the connection failed
+//     before the first "position", within is too short by then: open a new
+//     EventSource with a new value.
+//
+// The exact way needs no clock: the server reads [Latest] before it reads the
+// page's data and sends that number along, and the client opens the stream
+// with after=<number>. Note that after=0 replays the whole retained log.
 //
 // When the position is older than the oldest retained change, or beyond the
 // newest one (the log was rewound by a restore), the stream sends "gap" with
@@ -156,6 +206,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "changefeed: after must be a non-negative integer", http.StatusBadRequest)
 		return
 	}
+	within, ok := lookBackParam(r, hasPos)
+	if !ok {
+		http.Error(w, "changefeed: within must be a non-negative integer", http.StatusBadRequest)
+		return
+	}
 	var wake <-chan Change
 	if h.bus != nil {
 		sub := h.bus.Subscribe(wakeQueue, Topic)
@@ -182,7 +237,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if after, err = h.start(ctx, sw, r, after, hasPos); err != nil {
+	if after, err = h.start(ctx, sw, r, after, hasPos, within); err != nil {
 		return
 	}
 	if after, err = h.catchUp(ctx, sw, after); err != nil {
@@ -213,7 +268,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // start handles the rewound-log gap and the live=1 position event.
-func (h *handler) start(ctx context.Context, sw *sse.Writer, r *http.Request, after int64, hasPos bool) (int64, error) {
+func (h *handler) start(ctx context.Context, sw *sse.Writer, r *http.Request, after int64, hasPos bool, within int64) (int64, error) {
 	latest, err := h.table.Latest(ctx, h.q)
 	if err != nil {
 		return after, err
@@ -226,9 +281,69 @@ func (h *handler) start(ctx context.Context, sw *sse.Writer, r *http.Request, af
 	}
 	if !hasPos && r.URL.Query().Get("live") == "1" {
 		after = latest
-		return after, sw.Event(EventPosition, strconv.FormatInt(latest, 10), map[string]int64{"seq": latest})
+		data := map[string]int64{"seq": after}
+		if within >= 0 {
+			n, covered, err := h.lookBack(ctx, within)
+			if err != nil {
+				return after, err
+			}
+			if covered {
+				after = n
+				data = map[string]int64{"seq": n, "within": within}
+			}
+		}
+		return after, sw.Event(EventPosition, strconv.FormatInt(after, 10), data)
 	}
 	return after, nil
+}
+
+// lookBack finds the position before the first change of the last seconds, so
+// that the changes after it are those to replay. covered is false when that is
+// above a limit or the log does not reach back that far.
+func (h *handler) lookBack(ctx context.Context, seconds int64) (after int64, covered bool, err error) {
+	if seconds > maxWithin {
+		return 0, false, nil
+	}
+	cutoff := sqlitedb.Millis(h.clk.Now()) - seconds*1000
+	rows, err := h.q.QueryContext(ctx,
+		"SELECT seq, at FROM "+string(h.table)+" ORDER BY seq DESC LIMIT ?", maxReplay+1)
+	if err != nil {
+		return 0, false, fmt.Errorf("changefeed: look back: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var read, oldest int64
+	for rows.Next() {
+		var seq, at int64
+		if err := rows.Scan(&seq, &at); err != nil {
+			return 0, false, fmt.Errorf("changefeed: look back: %w", err)
+		}
+		if at < cutoff {
+			return seq, true, nil
+		}
+		read, oldest = read+1, seq
+	}
+	if err := rows.Err(); err != nil {
+		return 0, false, fmt.Errorf("changefeed: look back: %w", err)
+	}
+	// Every row is that new. From 0 only if the query saw them all and nothing
+	// was ever pruned.
+	return 0, read <= maxReplay && oldest == 1, nil
+}
+
+// lookBackParam parses the within parameter of a live=1 start without a
+// position. It returns -1 when the request has none or it does not count, and
+// ok false when it is malformed.
+func lookBackParam(r *http.Request, hasPos bool) (seconds int64, ok bool) {
+	q := r.URL.Query()
+	v := q.Get("within")
+	if v == "" || hasPos || q.Get("live") != "1" {
+		return -1, true
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 // catchUp sends every retained change after the position that the filter

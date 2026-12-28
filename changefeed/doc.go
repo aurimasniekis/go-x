@@ -31,7 +31,11 @@
 //     before a restore); data is {"after":N,"oldest":M}. The client must
 //     re-list instead of trusting its cache.
 //   - position: with live=1 and no position, the newest sequence number
-//     (id, and {"seq":N} as data), so the client can resume from it.
+//     (id, and {"seq":N} as data), so the client can resume from it. With
+//     within=S too, the stream also replays the changes of the last S seconds:
+//     the data is then {"seq":N,"within":S} and N is the position before the
+//     first of them. No within in the data means it could not, and the client
+//     fetches again. [Handler] has the limits and the rules for clients.
 //   - end: sent by the optional [WithGuard] when the stream's authorization
 //     stops being valid.
 //
