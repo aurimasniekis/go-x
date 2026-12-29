@@ -124,8 +124,10 @@ func New(db *sqlitedb.DB, opts ...Option) *Store {
 	return s
 }
 
-// querier is what the queries need of a transaction.
-type querier interface {
+// Querier is the caller's transaction, as [Service.GetTx] takes it.
+// [*sqlitedb.Tx], [*sql.Tx], [*sql.Conn] and [*sql.DB] implement it; only a
+// transaction gives a consistent view.
+type Querier interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
@@ -134,7 +136,7 @@ type querier interface {
 // renamed runs queries written with the default table names against the
 // configured ones.
 type renamed struct {
-	q    querier
+	q    Querier
 	repl *strings.Replacer
 }
 

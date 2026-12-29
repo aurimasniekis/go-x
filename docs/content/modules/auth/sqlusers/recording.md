@@ -53,7 +53,9 @@ A second `Store` on the same tables needs it too. The package
 
 One call of a method records once. Creating an account in groups, or changing
 its groups through `Service.Update`, is one account record; its `Groups` field
-shows the result. A call that changes nothing, such as linking a linked
+shows the result. An account created with `NewAccount.Disabled` is one
+`account.created` record with `Account.Disabled` true: there is no
+`account.disabled` record and `AccessEnded` is false, since it never had access. A call that changes nothing, such as linking a linked
 identity or an update with the stored values, records nothing, and neither does
 a refused call, including an account change that auth/webapi's
 [check](wiring.md) refuses.
@@ -121,10 +123,17 @@ with the second factor still missing, has a principal and no audit actor.
 ## What the record holds
 
 `Recorded` has the action, the `Account` or `Group` after the change (before it
-for a delete), `PasswordChanged`, `AccessEnded`, the linked or unlinked identity, and the
-account IDs a group gained or lost. It never holds a password, a password hash,
+for a delete), `PasswordChanged`, `AccessEnded`, `RevokedTokens`, the linked
+or unlinked identity, and the account IDs a group gained or lost. It never holds a password, a password hash,
 a TOTP secret or a recovery code, so it can be logged or marshaled. It holds
 personal data: names, the e-mail address and the SSO subject.
+
+`RevokedTokens` is the number of API tokens the write revoked through
+`WithTokens`, as `TokenRevoker.RevokeOwnerTx` reports it. It is 0 without
+that option, when there was nothing to revoke and for a write that did not end
+access. auth/token counts every token not revoked before, expired ones
+included. When the transaction runs again, it is the count of the last run.
+Tokens that a `WithRevoke` function ends are not counted.
 
 ## Rules for the function
 
@@ -140,8 +149,37 @@ personal data: names, the e-mail address and the SSO subject.
   with `tx` and publish them from there, for example with
   [outbox](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/../../outbox/README.md).
 - Do not write the module's tables, and do not call the `Store`, the `Service`
-  or `db.Tx`: they wait for the transaction you are in.
+  or `db.Tx`: they wait for the transaction you are in. The one exception is
+  [`Service.GetTx`](#reading-an-account-in-the-transaction) with `tx`.
 - It can run again when the database is busy.
+
+## Reading an account in the transaction
+
+`Service.GetTx(ctx, tx, id)` is `Get` inside a transaction: it sees what the
+transaction has written and not yet committed, and it never begins or ends one.
+Use it in the functions of `WithRecord`, `WithConfirm` and `WithRevoke`, or
+in a transaction of your own on the same database, to read an account next to
+your own tables.
+
+```go
+var users *sqlusers.Service // set by NewService, after the store
+store := sqlusers.New(db, sqlusers.WithRecord(
+    func(ctx context.Context, tx *sqlitedb.Tx, c sqlusers.Recorded) error {
+        p, ok := webapi.PrincipalFrom(ctx)
+        if !ok {
+            return insertAudit(ctx, tx, "system", c)
+        }
+        actor, err := users.GetTx(ctx, tx, p.UserID)
+        if err != nil {
+            return err
+        }
+        return insertAudit(ctx, tx, actor.Username, c)
+    }))
+```
+
+A disabled account is returned with its roles, in `Roles` and
+`EffectiveRoles`, although they grant nothing: a permission check must look at
+`Disabled` first. Like `Get`, `GetTx` asks nothing of the caller.
 
 ## Rehash or password change
 

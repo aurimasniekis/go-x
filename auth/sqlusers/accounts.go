@@ -68,6 +68,11 @@ type NewAccount struct {
 	Roles []rbac.Role
 	// Groups are group IDs.
 	Groups []string
+	// Disabled stores the account disabled from the start, so there is no
+	// moment in which it can sign in. Enable it later with [Service.Update].
+	// Creating it this way ends no access: it is recorded as
+	// [ActionAccountCreated] only. [Service.CreateFirst] refuses it.
+	Disabled bool
 }
 
 // Change is what [Service.Update] changes. A nil field keeps the value.
@@ -298,8 +303,12 @@ func (c *change) insert(in NewAccount, hash string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := c.q.exec(c.ctx, `INSERT INTO auth_users (id, username, display_name, email, password_hash, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, id, username, display, email, hash, c.now, c.now); err != nil {
+	var disabledAt int64
+	if in.Disabled {
+		disabledAt = c.now
+	}
+	if _, err := c.q.exec(c.ctx, `INSERT INTO auth_users (id, username, display_name, email, password_hash, disabled_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, username, display, email, hash, disabledAt, c.now, c.now); err != nil {
 		return "", err
 	}
 	if err := c.setUserRoles(id, roles); err != nil {
@@ -315,7 +324,9 @@ func (c *change) insert(in NewAccount, hash string) (string, error) {
 }
 
 // Create makes an account with exactly the listed roles and groups. An
-// account without roles can sign in but has no permissions.
+// account without roles can sign in but has no permissions. With
+// [NewAccount].Disabled it cannot sign in and its roles grant nothing until it
+// is enabled.
 //
 // It returns [ErrNotAdmin], [ErrInvalidUsername], [ErrInvalidDisplayName],
 // [ErrInvalidEmail], [ErrUnknownRole], [ErrNotFound] for an unknown group, [ErrUsernameTaken],
@@ -360,9 +371,16 @@ func (s *Service) Create(ctx context.Context, in NewAccount) (Account, error) {
 // guard the route that leads here, for example with auth/webapi's setup. A
 // session or token check in ctx and [WithConfirm] apply to it as to every
 // write.
+//
+// [NewAccount].Disabled is refused with [ErrInvalidOption] and the code
+// apperr.CodeInvalid: a disabled first administrator would lock everybody
+// out.
 func (s *Service) CreateFirst(ctx context.Context, in NewAccount) (Account, error) {
 	if in.Password == "" {
 		return Account{}, fail(apperr.CodeInvalid, ErrPasswordRequired, "a password is required")
+	}
+	if in.Disabled {
+		return Account{}, fail(apperr.CodeInvalid, ErrInvalidOption, "the first account cannot be disabled")
 	}
 	// Spare the hash once setup is done. The check in the transaction decides.
 	if has, err := s.HasUsers(ctx); err != nil {
@@ -427,6 +445,26 @@ func (s *Service) Get(ctx context.Context, id string) (Account, error) {
 	})
 	if err != nil {
 		return Account{}, err
+	}
+	return out, nil
+}
+
+// GetTx is [Service.Get] in the caller's transaction q: it sees the writes of
+// that transaction that are not committed yet, and it never begins, commits
+// or rolls back one. q is used for the duration of the call only, and must
+// reach the database of the [Store].
+//
+// The roles of a disabled account are returned too, in Roles and
+// EffectiveRoles, although they grant nothing: a permission check must look
+// at [Account].Disabled.
+//
+// It may be called with tx from the functions of [WithRecord], [WithConfirm]
+// and [WithRevoke]. Like Get it asks nothing of the caller. It returns
+// [ErrNotFound], or a wrapped error of q.
+func (s *Service) GetTx(ctx context.Context, q Querier, id string) (Account, error) {
+	out, err := account(ctx, renamed{q, s.store.repl}, id)
+	if err != nil {
+		return Account{}, fmt.Errorf("sqlusers: get: %w", err)
 	}
 	return out, nil
 }

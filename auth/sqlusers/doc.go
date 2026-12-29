@@ -12,10 +12,12 @@
 //   - [NewService], whose [Service] administers accounts and groups: it
 //     confirms in the transaction of every write that the request's session or
 //     API token still works ([WithConfirm] adds checks), checks that the caller
-//     is an administrator or one of [Policy].Managers, keeps at least one usable administrator, ends access when an
-//     account is disabled or deleted, or on request with a password reset
-//     ([Change].EndAccess) or a two-factor reset ([WithEndAccess]), and
-//     reloads the RBAC engine.
+//     is an administrator or one of [Policy].Managers, keeps at least one
+//     usable administrator, ends access when an account is disabled or
+//     deleted, or on request with a password reset ([Change].EndAccess) or a
+//     two-factor reset ([WithEndAccess]), and reloads the RBAC engine. It can
+//     create an account disabled ([NewAccount].Disabled) and reads one in your
+//     transaction ([Service.GetTx]).
 //
 // An account's direct roles are the ones given to it. Its effective roles are
 // the direct roles plus the roles of every group it is in, each once. A usable
