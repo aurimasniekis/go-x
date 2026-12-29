@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.4.1...auth/sqlusers/v0.5.0) (2026-12-29)
+
+
+### Features
+
+* **auth/sqlusers:** create accounts disabled, count revoked tokens and read an account in a transaction ([#624](https://github.com/aurimasniekis/go-x/issues/624)) ([ca1ca0e](https://github.com/aurimasniekis/go-x/commit/ca1ca0eeb11294349ada45b83b944fece25a58bc))
+
 ## [0.4.1](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.4.0...auth/sqlusers/v0.4.1) (2026-12-28)
 
 
