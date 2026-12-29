@@ -111,9 +111,9 @@ func (r reloader) Reload(ctx context.Context) error {
 
 // openDB turns the write-lock guard off: it is a time limit, which a slow
 // disk under many parallel tests can pass.
-func openDB(tb testing.TB) *sqlitedb.DB {
+func openDB(tb testing.TB, opts ...sqlitetest.Option) *sqlitedb.DB {
 	tb.Helper()
-	return sqlitetest.Open(tb, sqlitetest.TxMax(0))
+	return sqlitetest.Open(tb, append([]sqlitetest.Option{sqlitetest.TxMax(0)}, opts...)...)
 }
 
 func newDB(tb testing.TB, opts ...sqlusers.Option) *sqlitedb.DB {

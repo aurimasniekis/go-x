@@ -59,9 +59,9 @@ The server speaks after about 40 characters or 8 words of text on the v3 and v4 
 
 ## Guides
 
-- [Streaming synthesis](https://github.com/aurimasniekis/go-x/blob/main/elevenlabs/docs/synthesis.md): models, alignment, tags and keep-alive.
-- [Recognition](https://github.com/aurimasniekis/go-x/blob/main/elevenlabs/docs/recognition.md): Scribe realtime, commit strategies and normal session ends.
-- [Errors, secrets and testing](https://github.com/aurimasniekis/go-x/blob/main/elevenlabs/docs/errors.md): the error mapping, key hygiene and testing against a fake server.
+- [Streaming synthesis](synthesis.md): models, alignment, tags and keep-alive.
+- [Recognition](recognition.md): Scribe realtime, commit strategies and normal session ends.
+- [Errors, secrets and testing](errors.md): the error mapping, key hygiene and testing against a fake server.
 
 ## Stability
 

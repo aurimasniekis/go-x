@@ -56,8 +56,8 @@ The client never follows HTTP redirects (the API key would go to the other host)
 
 ## Guides
 
-- [Recognition](https://github.com/aurimasniekis/go-x/blob/main/deepgram/docs/recognition.md): live messages, utterances, the end of a stream and batch transcription.
-- [Errors, secrets and testing](https://github.com/aurimasniekis/go-x/blob/main/deepgram/docs/errors.md): the error mapping, key hygiene and testing against a fake server.
+- [Recognition](recognition.md): live messages, utterances, the end of a stream and batch transcription.
+- [Errors, secrets and testing](errors.md): the error mapping, key hygiene and testing against a fake server.
 
 ## Stability
 

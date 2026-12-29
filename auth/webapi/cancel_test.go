@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/auth/oidc"
 	"github.com/aurimasniekis/go-x/auth/rbac"
+	"github.com/aurimasniekis/go-x/auth/session"
 	"github.com/aurimasniekis/go-x/auth/webapi"
 	"github.com/aurimasniekis/go-x/auth/webapi/webapitest"
 )
@@ -29,6 +31,18 @@ func (s cancelAfterStore) UnlinkIdentity(ctx context.Context, userID, issuer, su
 	err := s.MemoryStore.UnlinkIdentity(ctx, userID, issuer, subject)
 	s.cancel()
 	return err
+}
+
+// cancelOnRevoke cancels the request as a session is about to be revoked, as a
+// client that disconnects then would.
+type cancelOnRevoke struct {
+	*session.MemoryStore
+	cancel context.CancelFunc
+}
+
+func (s cancelOnRevoke) Revoke(ctx context.Context, digest []byte, reason string, at time.Time) error {
+	s.cancel()
+	return s.MemoryStore.Revoke(ctx, digest, reason, at)
 }
 
 // ctxGrants loads grants as a database would: not for a canceled context.
@@ -56,6 +70,35 @@ func (c *client) serve(ctx context.Context, method, path string) *httptest.Respo
 	rec := httptest.NewRecorder()
 	c.e.srv.Config.Handler.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestLogoutEndsTheSessionWhenTheClientLeaves(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	e := newEnv(t, func(e *env, _ *[]webapi.Option) {
+		var err error
+		store := cancelOnRevoke{session.NewMemoryStore(), cancel}
+		if e.sessions, err = session.NewManager(store, session.WithClock(e.now)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	alice := e.addUser("alice", "member")
+	c := e.newClient()
+	c.login("alice")
+
+	c.serve(ctx, http.MethodPost, "/auth/logout")
+
+	if ctx.Err() == nil {
+		t.Fatal("no session was revoked")
+	}
+	list, err := e.sessions.List(t.Context(), alice.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 0 {
+		t.Errorf("sessions after the logout: %d, want none", len(list))
+	}
 }
 
 func TestSSOSignUpReloadsGrantsWhenTheClientLeaves(t *testing.T) {

@@ -56,10 +56,10 @@ report, err := objstore.Migrate(ctx, s3Store, localStore, "attachments/", objsto
 
 ## Guides
 
-- [Stores](https://github.com/aurimasniekis/go-x/blob/main/objstore/docs/stores.md): the `Store` contract, `Local`, `S3`, errors and the optional interfaces.
-- [Content-addressed storage](https://github.com/aurimasniekis/go-x/blob/main/objstore/docs/cas.md): `CAS`, deduplication, verified reads and garbage collection.
-- [Copy and migrate](https://github.com/aurimasniekis/go-x/blob/main/objstore/docs/migrate.md): moving objects between backends, dry runs and moving a store to S3.
-- [Testing](https://github.com/aurimasniekis/go-x/blob/main/objstore/docs/testing.md): the `storetest` conformance suite and testing code that uses a store.
+- [Stores](stores.md): the `Store` contract, `Local`, `S3`, errors and the optional interfaces.
+- [Content-addressed storage](cas.md): `CAS`, deduplication, verified reads and garbage collection.
+- [Copy and migrate](migrate.md): moving objects between backends, dry runs and moving a store to S3.
+- [Testing](testing.md): the `storetest` conformance suite and testing code that uses a store.
 
 ## Stability
 

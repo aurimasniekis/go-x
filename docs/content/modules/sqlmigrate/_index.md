@@ -87,9 +87,9 @@ func migrate(ctx context.Context, db *sql.DB, log *slog.Logger) error {
 - **Defaults**: table `schema_migrations`, `?` placeholders, checksums
   checked, `time.Now`, no logging, no hooks.
 
-Guides: [writing and running migrations](https://github.com/aurimasniekis/go-x/blob/main/sqlmigrate/docs/running.md),
-[refusals, checksums and repairs](https://github.com/aurimasniekis/go-x/blob/main/sqlmigrate/docs/refusals.md) and
-[moving from another runner](https://github.com/aurimasniekis/go-x/blob/main/sqlmigrate/docs/adopting.md).
+Guides: [writing and running migrations](running.md),
+[refusals, checksums and repairs](refusals.md) and
+[moving from another runner](adopting.md).
 
 ## Stability
 

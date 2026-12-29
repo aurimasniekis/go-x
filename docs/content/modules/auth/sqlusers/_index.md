@@ -32,7 +32,9 @@ accounts are this module's job. Both must share one database file.
 An account change a signed-in user asks auth/webapi for, such as a new
 password, is stored only if the session is still live and the account
 unchanged when it is written: see
-[changes a signed-in user asks for](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md).
+[changes a signed-in user asks for](wiring.md). With
+`webapi.WithStrictAudit` it is stored together with auth/webapi's audit event
+(see [Recording changes](recording.md)).
 
 ## Usage
 
@@ -52,16 +54,18 @@ users, err := sqlusers.NewService(store,
 )
 // The first account, while there is none.
 admin, err := users.CreateFirst(ctx, sqlusers.NewAccount{Username: "alice", Password: pw})
+// Later accounts; Disabled keeps one from signing in until Update enables it.
+bob, err := users.Create(ctx, sqlusers.NewAccount{Username: "bob", Password: pw2, Disabled: true})
 ```
 
 Pass `store` as `webapi.Config.Users`.
 A write for a request whose session or API token has ended stores nothing.
 Upgrading from 0.2.1 or older? Read
-[what changes](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md). A context that carries a signed-in
+[what changes](wiring.md). A context that carries a signed-in
 principal is checked as that caller; a context without one is a system call,
 so **guard the routes** that reach the `Service`. Routes with another kind of
 sign-in, such as auth/oauth access tokens, also need
-[`WithCaller`](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md).
+[`WithCaller`](wiring.md).
 
 ## Ending all access
 
@@ -73,8 +77,8 @@ _, err = users.Update(ctx, id, sqlusers.Change{Password: &pw, EndAccess: true}, 
 _, err = users.ResetTwoFactor(ctx, id, sqlusers.WithEndAccess())
 ```
 
-OAuth grants need a [`WithRevoke`](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md) function. See
-[recovering a compromised account](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md) for the other steps.
+OAuth grants need a [`WithRevoke`](wiring.md) function. See
+[recovering a compromised account](wiring.md) for the other steps.
 
 ## Recording changes
 
@@ -90,7 +94,15 @@ store := sqlusers.New(db, sqlusers.WithRecord(
     }))
 ```
 
-See [Recording changes](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/recording.md) for the list of writes and rules.
+`Recorded.RevokedTokens` says how many API tokens the write revoked.
+
+See [Recording changes](recording.md) for the list of writes and rules.
+
+## Reading in a transaction
+
+`users.GetTx(ctx, tx, id)` is `Get` inside your transaction, also from a
+`WithRecord`, `WithConfirm` or `WithRevoke` function. A disabled account
+comes with its roles, so check `Disabled` before granting anything.
 
 ## Errors
 
@@ -105,17 +117,18 @@ Test with `errors.Is`; each error carries an
 | `ErrInvalidUsername`, `ErrInvalidDisplayName`, `ErrInvalidGroupName`, `ErrInvalidDescription`, `ErrInvalidEmail`, `ErrUnknownRole`, `ErrPasswordRequired` | `validation_failed` | 422 |
 | `ErrNotAdmin`, `ErrOwnRole` | `forbidden` | 403 |
 | `ErrLastAdmin`, `ErrUsersExist`, `ErrEmailChanged` | `conflict` | 409 |
+| `ErrInvalidOption` (`CreateFirst` of a disabled account) | `validation_failed` | 422 |
 | `ErrVersion` | `precondition_failed`, or `precondition_required` without a version | 412, 428 |
 | `ErrReload` (the change is saved) | `internal_error` | 500 |
 
 ## Guides
 
-- [Wiring](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md): the collaborators, routes, SSO and OAuth.
-- [Roles and groups](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/roles-and-groups.md): the rules every change follows,
+- [Wiring](wiring.md): the collaborators, routes, SSO and OAuth.
+- [Roles and groups](roles-and-groups.md): the rules every change follows,
   and managers.
-- [Recording changes](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/recording.md): audit entries and events that cannot
+- [Recording changes](recording.md): audit entries and events that cannot
   get lost.
-- [Moving from your own tables](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/migrating.md).
+- [Moving from your own tables](migrating.md).
 
 ## Stability
 

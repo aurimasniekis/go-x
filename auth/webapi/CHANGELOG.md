@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.10.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.9.0...auth/webapi/v0.10.0) (2026-12-28)
+
+
+### Features
+
+* **auth/webapi:** record one sign-up per account and correct audit entries and errors ([#616](https://github.com/aurimasniekis/go-x/issues/616)) ([68a7688](https://github.com/aurimasniekis/go-x/commit/68a7688c2e9dee6fb0d894d4d843cb98a9a17287))
+
+## [0.9.0](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.8.4...auth/webapi/v0.9.0) (2026-12-28)
+
+
+### Features
+
+* **auth/webapi:** record audit events together with the change (WithStrictAudit) ([#609](https://github.com/aurimasniekis/go-x/issues/609)) ([496bf87](https://github.com/aurimasniekis/go-x/commit/496bf87f7a73b45f21b87f78d44eb4dc861c6d18))
+
+## [0.8.4](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.8.3...auth/webapi/v0.8.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* **auth/webapi:** do not report a logout that failed ([#607](https://github.com/aurimasniekis/go-x/issues/607)) ([b9c29f2](https://github.com/aurimasniekis/go-x/commit/b9c29f2baae7d11bd2da9d5a63e7fb572ada4df4))
+
+## [0.8.3](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.8.2...auth/webapi/v0.8.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* **auth/webapi:** finish a logout when the client disconnects ([#605](https://github.com/aurimasniekis/go-x/issues/605)) ([4eb2b14](https://github.com/aurimasniekis/go-x/commit/4eb2b147dfab8300a8e44112f56af18aa2d83059))
+
 ## [0.8.2](https://github.com/aurimasniekis/go-x/compare/auth/webapi/v0.8.1...auth/webapi/v0.8.2) (2026-12-28)
 
 

@@ -265,6 +265,145 @@ transaction what else the write depends on.
 - For work that goes on after the request's session may end, remove the check
   with `ContextWithCallerCheck(ctx, nil)`.
 
+## Audit events stored with the change
+
+By default the API records an event after what it did, and only logs a failure
+to store it: a process that stops in between, or an audit log that fails alone,
+leaves a change without an event.
+[`WithStrictAudit`](../record.go) closes that gap. It needs `WithRecorder`.
+There are three groups of events.
+
+| Group | Events | With `WithStrictAudit` |
+| ----- | ------ | ---------------------- |
+| State that stays | `password.change`, `mfa.enroll_begin`, `mfa.enable`, `mfa.disable`, `mfa.recovery_codes_regenerate`, `mfa.recovery_code_used`, `identity.link`, `identity.unlink`, `user.signup`, `token.revoke` | The store writes the event in the transaction of the change |
+| A secret handed out | `login`, `mfa.verify`, `session.reauth`, `token.issue` | The API records before the client gets the session or token. No store support needed |
+| Access that ends | `logout`, `session.revoke`, `session.revoke_others` | Recorded after the write, as without the option |
+
+### Who calls what
+
+For the first group the API puts a
+[`ChangeRecord`](../record.go) in the context of the write:
+
+| Request | Write that carries the record |
+| ------- | ----------------------------- |
+| `POST /password` | `ReplacePasswordHash` |
+| `POST /2fa/enroll` | `BeginTOTP` |
+| `POST /2fa/confirm` | `EnableTOTP` |
+| `POST /2fa/disable` | `DisableTOTP` |
+| `POST /2fa/recovery-codes` | `ReplaceRecoveryCodes` |
+| A recovery code at `POST /login/2fa` or `POST /reauth` | `UseRecoveryCode` |
+| Linking an SSO identity | `LinkIdentity` |
+| `DELETE /identities/{id}` | `UnlinkIdentity` |
+| First SSO sign-in | `CreateFederated` |
+| `DELETE /tokens/{id}` | `token.Manager.Revoke`: `Revoke` of its store |
+
+The store gets it with `ChangeRecordFrom(ctx)` and calls it last in the
+transaction, when the write has changed something and only the commit can
+still fail:
+
+```go
+// In the write's transaction, after the check and the change.
+if record, ok := webapi.ChangeRecordFrom(ctx); ok && changed {
+    // tx has AfterCommit: *sqlitedb.Tx, or session.NewTxQuerier.
+    if err := record(ctx, tx, webapi.Stored{}); err != nil {
+        return fmt.Errorf("change account: %w", err) // roll back
+    }
+}
+```
+
+Only `CreateFederated` fills [`Stored`](../record.go), with the ID and username
+of the account it made. The API learns that the event is stored from
+`AfterCommit`, not from the call, so retries, rollbacks and failed commits are
+safe. A store that runs the functions given to it after a rollback, or never,
+breaks that: the event is lost or written twice.
+
+Support is optional. With a store that does not call the record, the event of a
+change is recorded after it, and a failure is only logged, as without the
+option. `webapitest.MemoryStore` supports it. Prove a user store with
+`webapitest.RunChangeRecord`, on the store and on every wrapper around it, and
+add a test with your database and your sink: fail one commit as busy and
+require one event, then fail the sink and require that nothing is stored. A
+wrapper of a token store calls the record in `Revoke`, next to the check: see
+the `ChangeRecordFrom` example for a token store.
+
+`token.Manager` passes the context on to the hook of `token.WithAudit`. A hook
+that writes to a store which calls the record removes it first, with
+`webapi.ContextWithChangeRecord(ctx, nil)`.
+
+### One database
+
+The event is written through the transaction of the change, so:
+
+- the audit log must be in the same database as what changes, and the
+  recorder's sink must implement `audit.TxSink`. Otherwise every change of a
+  store that calls the record fails; this cannot be checked at start-up. The
+  log names `audit.ErrTxUnsupported` for a sink without it;
+- the sink must write through the Querier it is given. One that opens a
+  transaction of its own on the same database waits for the one the change
+  holds, and the recorder detaches the context from cancellation, so it can
+  wait forever.
+
+Hooks that record on their own, such as `session.WithAudit`, `token.WithAudit`
+or those of a user store, write under their own names next to these events. An
+application with `WithStrictAudit` does not need them for the same changes.
+
+### What is only known afterwards
+
+Two events are stored before a count exists, and a second event carries it:
+
+- `password.change` is stored with the new hash. `password.change_sessions`
+  follows with `sessions_revoked`, or as a failure with the reason
+  `session_ended`, `account_changed` or `internal_error`;
+- `identity.unlink` is stored with `issuer`. `identity.unlink_sessions` follows
+  with `issuer` and `sessions_ended`, or as a failure with `internal_error`.
+
+A failed `password.change_sessions` can mean that every session of the user
+was ended, the one that asked included: see
+[when a password change cannot finish](#when-a-password-change-cannot-finish).
+
+The second events appear only when the first was stored with the change;
+otherwise the single event carries the count, as without the option. A failure
+to store a second event is logged and the request succeeds.
+
+A link can be stored and then taken back, because the second check of the
+session and the account fails. The log then has `identity.link` as a success,
+and after it as a failure with `taken_back: true`, or `link_kept: true` when
+the unlink failed.
+
+### A secret handed out, and access that ends
+
+A session or API token leaves the server only in the response, so it is enough
+to record before that. When it fails, the API revokes the session (with the
+reason `audit_failed`) or token and answers 500, or redirects with
+`sso_error=failed`. A failed sign-in leaves a
+session the browser already had alone. A second-factor step or a
+reauthentication has replaced its session by then, so the user has to sign in
+again.
+
+Ending sessions only removes access, so it never waits for the audit log.
+`session.revoke` is recorded when the request ended a session: a repeat for an
+ended one answers 204 and records nothing. That needs a session store that
+implements `session.ReportStore`; with another, every success is recorded.
+
+`DELETE /sessions/{id}` ends the session with `RevokeIDReport` when the store
+has it. A store wrapper that embeds a concrete store and overrides `RevokeID`,
+for example to add a check or a log, must override `RevokeIDReport` as well, or
+the route goes past the override.
+
+A sink's own context error inside a store-written event answers 500, unless the
+request's context is done.
+
+### One sign-up event per account
+
+Two first SSO sign-ins can race, and `CreateFederated` then returns the
+existing user to one of them. That path calls `webapi.ReportExisting(ctx)`, and
+the API records no second `user.signup`. It works with and without
+`WithStrictAudit`. A store that does not call it keeps recording one per
+request, unless it wrote the event itself. Call it only once the outcome is
+certain: a SQL store calls it after its transaction function has returned
+without an error, not inside that function, which may be retried. Check the
+store with `webapitest.RunExistingReport`.
+
 ## When a password change cannot finish
 
 `POST /password` writes the new hash, ends the other sessions and rotates the
@@ -282,6 +421,34 @@ nobody has seen: the audit trail has `mfa.enable` (success) and
 `mfa.enable_session` (failure). When you reset the password of an account
 that may be in someone else's hands, reset its two-factor too, and check its linked
 identities: a password reset does not remove them.
+
+### When the reply to the write is lost
+
+If `ReplacePasswordHash` returns an error other than `ErrAccountChanged`, the
+API reads the user again, also when the request was canceled:
+
+- the new hash is stored: the change is done. The request goes on, records it
+  and succeeds;
+- the old hash is stored: the request fails and no session is ended;
+- the user cannot be read, or has another hash: the user's other sessions are
+  ended (all of them, the requester's too, if that fails), the failure is
+  recorded with the reason `internal_error` and the request fails.
+
+The failure is recorded as `password.change_sessions` when the store confirmed
+the change event (the function given to `AfterCommit` ran, or the event was
+recorded without a transaction), otherwise as `password.change`. When the reply
+of the commit itself was lost it is `password.change`, although the event may be
+stored with the change, so the log can show that action both as a success and
+as a failure.
+
+The read decides only what is visible to it. It cannot see a commit that lands
+after it, for example one still running when the store gave up, or one that a
+lagging replica does not show yet: then the old hash is read, the request fails
+and no session is ended.
+
+The read and the ending of sessions have 10 seconds each, and so has what
+follows a change that was found stored, so a store that waits on its context
+does not hold the request for good.
 
 ## What the service must do
 

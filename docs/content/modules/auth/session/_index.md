@@ -79,13 +79,13 @@ works for tests. The examples on pkg.go.dev cover the whole API.
 
 ## Guides
 
-- [Setting up sessions in a web application](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/setup.md)
-- [Second factors and step-up](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/step-up.md)
-- [Implementing a store](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/storage.md)
-- [Sessions in your transaction](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/transactions.md)
-- [Ending open streams on revocation](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/streams.md)
-- [Bearer sessions and scopes](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/bearer.md)
-- [Threat model](https://github.com/aurimasniekis/go-x/blob/main/auth/session/docs/threat-model.md)
+- [Setting up sessions in a web application](setup.md)
+- [Second factors and step-up](step-up.md)
+- [Implementing a store](storage.md)
+- [Sessions in your transaction](transactions.md)
+- [Ending open streams on revocation](streams.md)
+- [Bearer sessions and scopes](bearer.md)
+- [Threat model](threat-model.md)
 
 ## Stability
 

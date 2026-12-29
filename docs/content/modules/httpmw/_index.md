@@ -55,7 +55,7 @@ nonce := httpmw.Nonce(r.Context())        // for <script nonce="...">
   `Resolver.Trusted`; the walk goes right to left over every header line
   and stops at the first untrusted hop, so addresses a client puts in the
   header are ignored. `Resolver.Cloudflare` lists edge networks whose
-  `CF-Connecting-IP` is believed. See [client addresses](https://github.com/aurimasniekis/go-x/blob/main/httpmw/docs/client-ip.md).
+  `CF-Connecting-IP` is believed. See [client addresses](client-ip.md).
 - **Request IDs**: incoming `X-Request-ID` values are ignored unless
   `TrustIncoming` is set, and even then only short, log-safe values are
   kept.
@@ -72,14 +72,14 @@ nonce := httpmw.Nonce(r.Context())        // for <script nonce="...">
   }, nil)
   ```
 
-  See [the middleware stack](https://github.com/aurimasniekis/go-x/blob/main/httpmw/docs/stack.md).
+  See [the middleware stack](stack.md).
 - **Errors**: `Recover` and `LimitBody` answer with an RFC 9457 problem
   document by default; pass an `ErrorFunc` to use your own envelope. Panic
   values and stacks go to the log only.
 - **Security headers**: a strict default CSP with a fresh 128-bit nonce per
   request, plus `nosniff`, `X-Frame-Options: DENY`, `no-referrer`,
   cross-origin and permissions policies; HSTS on request. See
-  [security headers](https://github.com/aurimasniekis/go-x/blob/main/httpmw/docs/security-headers.md).
+  [security headers](security-headers.md).
 - **Slow clients**: `WriteProgress` puts an idle deadline on every write of
   up to 32 KiB, so a client that stops reading is cut off while a slow one
   that keeps reading is not (it replaces the server's `WriteTimeout`, and
@@ -88,11 +88,11 @@ nonce := httpmw.Nonce(r.Context())        // for <script nonce="...">
   `ReadProgress` does the same for request body reads, honours read
   deadlines the handler sets itself and marks a response `Connection:
   close` when the handler left the body unread. Idle times, chunk size
-  and clock are options. See [slow clients](https://github.com/aurimasniekis/go-x/blob/main/httpmw/docs/slow-clients.md).
+  and clock are options. See [slow clients](slow-clients.md).
 - **Access log**: one `http request` record per request (also when the
   handler panics) with method, path (never the query), `ServeMux` pattern,
   status, bytes, duration, request ID and client IP; a hook gets the same
-  `Record` for metrics. See [the middleware stack](https://github.com/aurimasniekis/go-x/blob/main/httpmw/docs/stack.md) for the
+  `Record` for metrics. See [the middleware stack](stack.md) for the
   order that makes all of this work.
 
 Related: same-origin checks and safe redirects are in

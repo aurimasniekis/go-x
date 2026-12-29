@@ -60,8 +60,8 @@ back := clock.FromMicros(n)               // back, in UTC
 - **Zero values**: the zero `Real`, `Frozen` and `Fake` are ready to use. All
   are safe for concurrent use.
 
-Guides: [testing with a fake clock](https://github.com/aurimasniekis/go-x/blob/main/clock/docs/testing.md) and
-[storing times](https://github.com/aurimasniekis/go-x/blob/main/clock/docs/storage.md).
+Guides: [testing with a fake clock](testing.md) and
+[storing times](storage.md).
 
 ## Stability
 

@@ -19,6 +19,7 @@ import (
 	"github.com/aurimasniekis/go-x/auth/sqlusers"
 	"github.com/aurimasniekis/go-x/auth/webapi"
 	"github.com/aurimasniekis/go-x/sqlitedb"
+	"github.com/aurimasniekis/go-x/sqlitedb/sqlitetest"
 )
 
 const (
@@ -33,6 +34,15 @@ type watched struct {
 	*sqlusers.Store
 	before func()
 	given  []session.Querier
+	// signingUp runs ahead of CreateFederated.
+	signingUp func(context.Context)
+}
+
+func (w *watched) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User, error) {
+	if w.signingUp != nil {
+		w.signingUp(ctx)
+	}
+	return w.Store.CreateFederated(ctx, c)
 }
 
 func (w *watched) watch(ctx context.Context) context.Context {
@@ -85,6 +95,10 @@ type apiSetup struct {
 	// elsewhere keeps the sessions in a database of their own, without their
 	// tables next to the accounts.
 	elsewhere bool
+	// api are further options of the sign-in API.
+	api []webapi.Option
+	// db are further options of the database of the accounts.
+	db []sqlitetest.Option
 }
 
 // apiEnv is the sign-in API on the Store, with a real session manager and an
@@ -108,7 +122,7 @@ type apiEnv struct {
 
 func newAPIEnv(t *testing.T, setup apiSetup) *apiEnv {
 	t.Helper()
-	a := &apiEnv{t: t, db: openDB(t), idp: oidctest.New(t), now: time.Now(), cookies: map[string]*http.Cookie{}}
+	a := &apiEnv{t: t, db: openDB(t, setup.db...), idp: oidctest.New(t), now: time.Now(), cookies: map[string]*http.Cookie{}}
 	clock := func() time.Time { return a.now }
 	sessionDB := a.db
 	if setup.elsewhere {
@@ -150,7 +164,10 @@ func newAPIEnv(t *testing.T, setup apiSetup) *apiEnv {
 	api, err := webapi.New(webapi.Config{
 		PublicURL: apiOrigin, Users: a.store, Sessions: a.sessions, RBAC: engine, Domain: domain,
 		RecoveryKey: []byte("0123456789abcdef0123456789abcdef"), Hasher: a.hasher,
-	}, webapi.WithClock(clock), webapi.WithOIDC(client, webapi.SSOProvider{Provider: a.idp.Provider("idp"), Label: "SSO"}))
+	}, append([]webapi.Option{
+		webapi.WithClock(clock),
+		webapi.WithOIDC(client, webapi.SSOProvider{Provider: a.idp.Provider("idp"), Label: "SSO"}),
+	}, setup.api...)...)
 	must(t, err)
 	a.mux = http.NewServeMux()
 	api.Mount(a.mux)

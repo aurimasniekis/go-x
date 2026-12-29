@@ -66,9 +66,9 @@ p := core.Wrap(provider, router.Retry(router.RetryPolicy{MaxAttempts: 4}))
 
 ## Guides
 
-- [Retry and failover](retry-and-failover.md): the rules, the defaults and how to change them.
-- [Selection, health and limits](selection-health-and-limits.md): capabilities, strategies, cooldowns, health sources and the limiter.
-- [Decisions and testing](decisions-and-testing.md): reading a `Decision`, and testing code that uses a router.
+- [Retry and failover](docs/retry-and-failover.md): the rules, the defaults and how to change them.
+- [Selection, health and limits](docs/selection-health-and-limits.md): capabilities, strategies, cooldowns, health sources and the limiter.
+- [Decisions and testing](docs/decisions-and-testing.md): reading a `Decision`, and testing code that uses a router.
 
 Runnable examples are in [example_test.go](example_test.go) and on the docs
 site's Examples page.

@@ -95,6 +95,12 @@ type RecoveryCode struct {
 // writes anything, and returns its error. A compare-and-swap is then such a
 // transaction rather than one statement. webapitest.RunChangeCheck checks it.
 //
+// With [WithStrictAudit] the context of an audited write also carries a
+// [ChangeRecord] ([ChangeRecordFrom]). Calling it is optional too: a store that
+// does so calls it last in the transaction of the write, when the write has
+// changed something, and rolls back on its error. webapitest.RunChangeRecord
+// checks it.
+//
 // After it stores a session or an API token, the API reads the account again
 // and takes the session or token back when the account changed meanwhile.
 // For that the lookups must show a committed change at once (no cache that
@@ -126,8 +132,9 @@ type UserStore interface {
 	// chooses the username and the grants; the API reloads the RBAC engine
 	// afterwards. When the identity is already linked (two first sign-ins
 	// raced), it creates nothing and returns the linked user with a nil
-	// error, so one identity never gets two users. It returns [ErrNotAllowed]
-	// to refuse the account.
+	// error, so one identity never gets two users; it should then also call
+	// [ReportExisting], so that the API records one user.signup for the
+	// account. It returns [ErrNotAllowed] to refuse the account.
 	CreateFederated(ctx context.Context, c oidc.Claims) (User, error)
 	// ReplacePasswordHash sets the hash to newHash only if it is still
 	// oldHash (oldHash may be empty for an SSO-only account) and reports
@@ -182,8 +189,8 @@ type Identity struct {
 // stay in the service's own tables: a store that creates federated users
 // already has them. webapitest.RunIdentities checks an implementation.
 //
-// The context of LinkIdentity and UnlinkIdentity may carry a [ChangeCheck],
-// as described for [UserStore].
+// The context of LinkIdentity and UnlinkIdentity may carry a [ChangeCheck]
+// and a [ChangeRecord], as described for [UserStore].
 type IdentityLinker interface {
 	// LinkIdentity links (issuer, subject) to the user. It is idempotent for
 	// the same user (nil error, nothing changes) and returns

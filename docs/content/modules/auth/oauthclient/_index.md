@@ -63,11 +63,11 @@ there is one account per owner and provider.
 
 ## Guides
 
-- [Connecting and disconnecting](https://github.com/aurimasniekis/go-x/blob/main/auth/oauthclient/docs/connecting.md): the two HTTP handlers,
+- [Connecting and disconnecting](connecting.md): the two HTTP handlers,
   callback errors and revocation.
-- [Tokens, refresh and reauthorization](https://github.com/aurimasniekis/go-x/blob/main/auth/oauthclient/docs/tokens.md): refresh timing,
+- [Tokens, refresh and reauthorization](tokens.md): refresh timing,
   rotation, failures and options.
-- [Storage and sealing](https://github.com/aurimasniekis/go-x/blob/main/auth/oauthclient/docs/storage.md): SQLite tables, migrations, key
+- [Storage and sealing](storage.md): SQLite tables, migrations, key
   handling, several processes and custom stores.
 
 ## Stability

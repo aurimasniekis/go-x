@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -240,7 +241,7 @@ func DocsPage(m *repo.Manifest, mod repo.Module, readme []byte, guides []Guide, 
 	body := readmeBody(readme)
 	if len(body) > 0 {
 		b.WriteString("\n")
-		b.Write(rewriteRelativeLinks(body, m.GitHubURL()+"/blob/main/"+mod.Name+"/"))
+		b.Write(rewriteReadmeLinks(body, guides, m.GitHubURL()+"/blob/main/"+mod.Name+"/"))
 	}
 	if len(guides) > 0 || hasExamples {
 		b.WriteString("\n## Guides and examples\n\n")
@@ -280,15 +281,44 @@ var relativeLink = regexp.MustCompile(`\]\(([^)#:\s]+)\)`)
 // rewriteRelativeLinks points relative Markdown links at the module's files
 // on GitHub, since the docs page lives elsewhere.
 func rewriteRelativeLinks(body []byte, base string) []byte {
-	return replaceOutsideCode(body, func(match []byte) []byte {
-		return []byte("](" + base + string(match[2:len(match)-1]) + ")")
+	return replaceLinks(body, func(target string) string { return base + target })
+}
+
+// rewriteReadmeLinks is [rewriteRelativeLinks] for a module README, except
+// that a link to one of the module's guides (docs/ssh.md) leads to the
+// guide's page in the same docs section.
+func rewriteReadmeLinks(body []byte, guides []Guide, base string) []byte {
+	return replaceLinks(body, func(target string) string {
+		if page, ok := guidePageLink(target, guides); ok {
+			return page
+		}
+		return base + target
 	})
 }
 
-// replaceOutsideCode applies fn to every relative link target in body
-// ("](target)"), except inside fenced code blocks and inline code spans,
-// where text such as ParseID[User](s) is Go code, not a link.
-func replaceOutsideCode(body []byte, fn func(match []byte) []byte) []byte {
+// guidePageLink returns the docs page for a README link to one of guides.
+func guidePageLink(target string, guides []Guide) (string, bool) {
+	dir, name := path.Split(path.Clean(target))
+	if dir != GuidesDir+"/" || !slices.ContainsFunc(guides, func(g Guide) bool { return g.File == name }) {
+		return "", false
+	}
+	return name, true
+}
+
+// replaceLinks replaces the target of every relative Markdown link in body
+// outside code with what fn returns for it.
+func replaceLinks(body []byte, fn func(target string) string) []byte {
+	return replaceOutsideCode(body, func(_ int, text []byte) []byte {
+		return relativeLink.ReplaceAllFunc(text, func(match []byte) []byte {
+			return []byte("](" + fn(string(match[2:len(match)-1])) + ")")
+		})
+	})
+}
+
+// replaceOutsideCode applies fn to every stretch of body that is not code,
+// with its line number, leaving fenced code blocks and inline code spans
+// alone, where text such as ParseID[User](s) is Go code, not a link.
+func replaceOutsideCode(body []byte, fn func(line int, text []byte) []byte) []byte {
 	lines := strings.SplitAfter(string(body), "\n")
 	fence := ""
 	for i, line := range lines {
@@ -305,7 +335,7 @@ func replaceOutsideCode(body []byte, fn func(match []byte) []byte) []byte {
 		}
 		spans := strings.Split(line, "`")
 		for j := 0; j < len(spans); j += 2 { // even spans are outside inline code
-			spans[j] = string(relativeLink.ReplaceAllFunc([]byte(spans[j]), fn))
+			spans[j] = string(fn(i+1, []byte(spans[j])))
 		}
 		lines[i] = strings.Join(spans, "`")
 	}

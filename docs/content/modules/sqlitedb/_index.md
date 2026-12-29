@@ -121,15 +121,15 @@ err = sqlitedb.VerifyTable(ctx, db.Read(), "jobs", cols) // for apps that copied
 
 ## Guides
 
-- [Open a database](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/opening.md): options, pragmas, drivers, file modes,
+- [Open a database](opening.md): options, pragmas, drivers, file modes,
   the lock file, storage health and maintenance.
-- [Transactions](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/transactions.md): `Tx`, `ReadTx`, busy retries,
+- [Transactions](transactions.md): `Tx`, `ReadTx`, busy retries,
   `AfterCommit`, timestamps and observers.
-- [Table checks](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/schema.md): `VerifyTable` and `EnsureTable` for modules
+- [Table checks](schema.md): `VerifyTable` and `EnsureTable` for modules
   that own tables.
-- [Backups](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/backups.md): `Snapshot`, keeping several backups with
+- [Backups](backups.md): `Snapshot`, keeping several backups with
   [sqlbackup](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/../sqlbackup), and restoring.
-- [Testing stores](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/testing.md): `sqlitetest`, the slow-transaction
+- [Testing stores](testing.md): `sqlitetest`, the slow-transaction
   guard, template databases and fault injection.
 
 ## Stability

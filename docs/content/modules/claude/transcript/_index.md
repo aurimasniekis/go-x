@@ -68,9 +68,9 @@ transcripts; missing fields are tolerated.
 
 ## Guides
 
-- [Finding and scanning transcripts](https://github.com/aurimasniekis/go-x/blob/main/claude/transcript/docs/scanning.md): locate files, resume
+- [Finding and scanning transcripts](scanning.md): locate files, resume
   from an offset, caps, remote files.
-- [Usage and limits](https://github.com/aurimasniekis/go-x/blob/main/claude/transcript/docs/usage-and-limits.md): fold token usage, track
+- [Usage and limits](usage-and-limits.md): fold token usage, track
   limits, resume after a restart and plug in your own classifier.
 
 ## Stability

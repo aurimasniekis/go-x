@@ -70,7 +70,7 @@ sw.Disable()
 
 Do not run the relay while the switch is disabled: the relay gives up on a
 message after its attempt or age limit. See
-[Following settings](https://github.com/aurimasniekis/go-x/blob/main/natsoutbox/docs/settings.md).
+[Following settings](settings.md).
 
 ## Errors
 
@@ -79,7 +79,7 @@ above the server's or stream's limit. Everything else (ack timeout, no stream,
 no responders, lost connection, authorization) is temporary. The outbox relay
 dead-letters a message at once when its error is permanent, and retries every
 other error with backoff until its attempt or age limit. See
-[Errors and retries](https://github.com/aurimasniekis/go-x/blob/main/natsoutbox/docs/errors.md).
+[Errors and retries](errors.md).
 
 ## Testing
 
@@ -93,11 +93,11 @@ publisher, err := natsoutbox.New(js)
 
 ## Guides
 
-- [Publishing](https://github.com/aurimasniekis/go-x/blob/main/natsoutbox/docs/publishing.md): connections, subjects, streams and
+- [Publishing](publishing.md): connections, subjects, streams and
   deduplication.
-- [Following settings](https://github.com/aurimasniekis/go-x/blob/main/natsoutbox/docs/settings.md): swap connections at run time, turn
+- [Following settings](settings.md): swap connections at run time, turn
   the bus off and show its status.
-- [Errors and retries](https://github.com/aurimasniekis/go-x/blob/main/natsoutbox/docs/errors.md): what is permanent, what the relay does
+- [Errors and retries](errors.md): what is permanent, what the relay does
   and how to test it.
 
 ## Stability

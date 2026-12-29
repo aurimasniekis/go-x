@@ -70,9 +70,9 @@ req.Header.Set("X-Api-Key", cfg.APIKey.Reveal())
   A `Redactor` is safe for concurrent use, including `Add` while logging.
 
 Redaction is a safety net: rules catch common shapes of secrets, not all of
-them. Guides: [logging with slog](https://github.com/aurimasniekis/go-x/blob/main/redact/docs/logging.md),
-[free text and errors](https://github.com/aurimasniekis/go-x/blob/main/redact/docs/text.md) and
-[rules and defaults](https://github.com/aurimasniekis/go-x/blob/main/redact/docs/rules.md).
+them. Guides: [logging with slog](logging.md),
+[free text and errors](text.md) and
+[rules and defaults](rules.md).
 
 ## Stability
 

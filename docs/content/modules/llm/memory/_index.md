@@ -69,20 +69,20 @@ Sub-packages:
 
 ## Guides
 
-- [Sessions](https://github.com/aurimasniekis/go-x/blob/main/llm/memory/docs/sessions.md): folders for agents, API-only sessions,
+- [Sessions](sessions.md): folders for agents, API-only sessions,
   commit, refresh, close and crash recovery.
-- [Conflicts and retries](https://github.com/aurimasniekis/go-x/blob/main/llm/memory/docs/conflicts.md): rejected stale writes with
+- [Conflicts and retries](conflicts.md): rejected stale writes with
   `ErrConflict`, versions, retrying, idempotent commits and migrating from
   merging.
-- [Notes and the index](https://github.com/aurimasniekis/go-x/blob/main/llm/memory/docs/notes.md): the note format, the frontmatter
+- [Notes and the index](notes.md): the note format, the frontmatter
   subset, `MEMORY.md` and `Render`.
-- [Limits and validation](https://github.com/aurimasniekis/go-x/blob/main/llm/memory/docs/limits.md): size limits, forbidden paths and
+- [Limits and validation](limits.md): size limits, forbidden paths and
   the secret scan.
-- [Backends](https://github.com/aurimasniekis/go-x/blob/main/llm/memory/docs/backends.md): Memory, Dir, objstore and SQL, and testing a
+- [Backends](backends.md): Memory, Dir, objstore and SQL, and testing a
   backend of your own.
-- [History and retention](https://github.com/aurimasniekis/go-x/blob/main/llm/memory/docs/history.md): log, diff, revert, retention and
+- [History and retention](history.md): log, diff, revert, retention and
   garbage collection.
-- [Remote sessions](https://github.com/aurimasniekis/go-x/blob/main/llm/memory/docs/remote.md): serving a store over HTTP.
+- [Remote sessions](remote.md): serving a store over HTTP.
 
 ## Stability
 

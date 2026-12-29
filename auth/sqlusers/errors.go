@@ -12,8 +12,9 @@ import (
 // follows. No error contains a password or an e-mail address.
 var (
 	// ErrInvalidOption means an unusable argument or option: a nil database,
-	// a bad table name, a [Policy] that does not fit the [Store], or a missing
-	// required [ServiceOption].
+	// a bad table name, a [Policy] that does not fit the [Store], a missing
+	// required [ServiceOption], or a disabled account for
+	// [Service.CreateFirst] (that one with apperr.CodeInvalid).
 	ErrInvalidOption = errors.New("sqlusers: invalid option")
 	// ErrNotFound means there is no such account or group, or none with an ID
 	// named in the input (apperr.CodeNotFound).

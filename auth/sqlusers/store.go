@@ -98,6 +98,13 @@ func WithDefaultRole(role rbac.Role) Option {
 // [webapi.ChangeCheck] of their context first, in their own transaction, and
 // store nothing when it fails. The sessions must therefore be in the same
 // database, in a store that implements session.TxStore.
+//
+// The methods of [webapi.UserStore] and [webapi.IdentityLinker] that
+// [webapi.ChangeRecord] names call the one in their context last in their
+// transaction, after the functions of [WithRecord] and only when they change
+// something. When it fails, nothing is stored. With [webapi.WithStrictAudit] the
+// audit log must therefore be in the same database, with a sink that implements
+// audit.TxSink.
 type Store struct {
 	db     *sqlitedb.DB
 	cfg    config
@@ -117,8 +124,10 @@ func New(db *sqlitedb.DB, opts ...Option) *Store {
 	return s
 }
 
-// querier is what the queries need of a transaction.
-type querier interface {
+// Querier is the caller's transaction, as [Service.GetTx] takes it.
+// [*sqlitedb.Tx], [*sql.Tx], [*sql.Conn] and [*sql.DB] implement it; only a
+// transaction gives a consistent view.
+type Querier interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
@@ -127,7 +136,7 @@ type querier interface {
 // renamed runs queries written with the default table names against the
 // configured ones.
 type renamed struct {
-	q    querier
+	q    Querier
 	repl *strings.Replacer
 }
 
@@ -184,10 +193,26 @@ func (r renamed) has(ctx context.Context, query string, args ...any) (bool, erro
 	return err == nil, err //nolint:wrapcheck // wrapped by the caller
 }
 
-// write runs fn in a write transaction named name. It is the one place this
-// package writes accounts and groups: what fn reports it did is recorded (see
-// [WithRecord]) last, in the same transaction.
-func (s *Store) write(ctx context.Context, name string, fn func(tx *sqlitedb.Tx, q renamed) (entry, error)) error {
+// writeFunc makes one write and reports what it did.
+type writeFunc = func(tx *sqlitedb.Tx, q renamed) (entry, error)
+
+// write runs fn in a write transaction named name. What fn reports it did is
+// recorded (see [WithRecord]) in the same transaction.
+func (s *Store) write(ctx context.Context, name string, fn writeFunc) error {
+	return s.transact(ctx, name, nil, fn)
+}
+
+// apiWrite is [Store.write] for a write that auth/webapi asks for. The
+// [webapi.ChangeRecord] of ctx, if any, is called last in the transaction, when
+// fn reports that it did something.
+func (s *Store) apiWrite(ctx context.Context, name string, fn writeFunc) error {
+	record, _ := webapi.ChangeRecordFrom(ctx)
+	return s.transact(ctx, name, record, fn)
+}
+
+// transact is the one place this package writes accounts and groups. record is
+// nil for a write that has no audit event of auth/webapi.
+func (s *Store) transact(ctx context.Context, name string, record webapi.ChangeRecord, fn writeFunc) error {
 	if s.optErr != nil {
 		return s.optErr
 	}
@@ -197,7 +222,13 @@ func (s *Store) write(ctx context.Context, name string, fn func(tx *sqlitedb.Tx,
 		if err != nil {
 			return err
 		}
-		return s.record(ctx, tx, q, e)
+		if err := s.record(ctx, tx, q, e); err != nil {
+			return err
+		}
+		if record == nil || e.action == "" {
+			return nil
+		}
+		return record(ctx, tx, e.stored)
 	})
 	if err != nil {
 		return fmt.Errorf("sqlusers: %s: %w", name, err)
@@ -205,15 +236,16 @@ func (s *Store) write(ctx context.Context, name string, fn func(tx *sqlitedb.Tx,
 	return nil
 }
 
-// change is [Store.write] for a change of userID that a signed-in user can ask
-// auth/webapi for. The [webapi.ChangeCheck] of ctx, if any, runs first in the
-// transaction, on the account as read there; its error rolls everything back.
-func (s *Store) change(ctx context.Context, name, userID string, fn func(tx *sqlitedb.Tx, q renamed) (entry, error)) error {
+// change is [Store.apiWrite] for a change of userID that a signed-in user can
+// ask auth/webapi for. The [webapi.ChangeCheck] of ctx, if any, runs first in
+// the transaction, on the account as read there; its error rolls everything
+// back.
+func (s *Store) change(ctx context.Context, name, userID string, fn writeFunc) error {
 	check, ok := webapi.ChangeCheckFrom(ctx)
 	if !ok {
-		return s.write(ctx, name, fn)
+		return s.apiWrite(ctx, name, fn)
 	}
-	return s.write(ctx, name, func(tx *sqlitedb.Tx, q renamed) (entry, error) {
+	return s.apiWrite(ctx, name, func(tx *sqlitedb.Tx, q renamed) (entry, error) {
 		now, err := scanUser(q.row(ctx, "SELECT "+userColumns+" FROM auth_users WHERE disabled_at = 0 AND id = ?", userID))
 		if err != nil && !errors.Is(err, webapi.ErrNotFound) { // a missing account is the zero User
 			return entry{}, fmt.Errorf("read: %w", err)
@@ -304,6 +336,10 @@ func (s *Store) UserByIdentity(ctx context.Context, issuer, subject string) (web
 // than 200 characters is cut. It returns [webapi.ErrNotAllowed] when the identity belongs to a
 // disabled account, and while no account exists, so that an SSO visitor cannot
 // take the place of the first administrator.
+//
+// For an identity that is already linked it returns that account, writes
+// nothing and calls [webapi.ReportExisting], so that racing first sign-ins
+// sign up once.
 func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User, error) {
 	if c.Issuer == "" || c.Subject == "" {
 		return webapi.User{}, fmt.Errorf("sqlusers: empty issuer or subject: %w", ErrInvalidOption)
@@ -315,7 +351,9 @@ func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User
 		}
 	}
 	var u webapi.User
-	err := s.write(ctx, "create_federated", func(tx *sqlitedb.Tx, q renamed) (entry, error) {
+	var existed bool
+	err := s.apiWrite(ctx, "create_federated", func(tx *sqlitedb.Tx, q renamed) (entry, error) {
+		existed = false // the transaction can run again, and create the account then
 		var id string
 		err := q.row(ctx, "SELECT user_id FROM auth_user_identities WHERE issuer = ? AND subject = ?",
 			c.Issuer, c.Subject).Scan(&id)
@@ -325,6 +363,7 @@ func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User
 			if errors.Is(err, webapi.ErrNotFound) {
 				return entry{}, fmt.Errorf("account is disabled: %w", webapi.ErrNotAllowed)
 			}
+			existed = true
 			return entry{}, err // nothing was written
 		case !errors.Is(err, sql.ErrNoRows):
 			return entry{}, err
@@ -365,10 +404,16 @@ func (s *Store) CreateFederated(ctx context.Context, c oidc.Claims) (webapi.User
 			}
 		}
 		u = webapi.User{ID: id, Username: username, DisplayName: display}
-		return entry{action: ActionAccountCreated, userID: id, identity: &IdentityRef{Issuer: c.Issuer, Subject: c.Subject}}, nil
+		return entry{
+			action: ActionAccountCreated, userID: id, identity: &IdentityRef{Issuer: c.Issuer, Subject: c.Subject},
+			stored: webapi.Stored{ID: id, Name: username},
+		}, nil
 	})
 	if err != nil {
 		return webapi.User{}, err
+	}
+	if existed {
+		webapi.ReportExisting(ctx)
 	}
 	return u, nil
 }
@@ -547,7 +592,7 @@ func (s *Store) UnusedRecoveryCodes(ctx context.Context, userID string) ([]webap
 // UseRecoveryCode implements [webapi.UserStore].
 func (s *Store) UseRecoveryCode(ctx context.Context, userID, codeID string, digest []byte) (bool, error) {
 	var n int64
-	err := s.write(ctx, "use_recovery_code", func(tx *sqlitedb.Tx, q renamed) (entry, error) {
+	err := s.apiWrite(ctx, "use_recovery_code", func(tx *sqlitedb.Tx, q renamed) (entry, error) {
 		var err error
 		n, err = q.exec(ctx, `UPDATE auth_user_recovery_codes SET used_at = ?
 			WHERE id = ? AND user_id = ? AND digest = ? AND used_at = 0`, tx.NowMillis(), codeID, userID, digest)

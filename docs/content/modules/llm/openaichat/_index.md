@@ -68,9 +68,9 @@ Any other OpenAI-compatible server works with the zero `Dialect` and `WithBaseUR
 
 ## Guides
 
-- [Dialects](https://github.com/aurimasniekis/go-x/blob/main/llm/openaichat/docs/dialects.md): choosing, customizing and extending a dialect.
-- [Reasoning](https://github.com/aurimasniekis/go-x/blob/main/llm/openaichat/docs/reasoning.md): how reasoning settings and reasoning text map for each dialect.
-- [Errors, losses and streaming](https://github.com/aurimasniekis/go-x/blob/main/llm/openaichat/docs/errors-and-streaming.md): error kinds, retry hints, losses and stream details.
+- [Dialects](dialects.md): choosing, customizing and extending a dialect.
+- [Reasoning](reasoning.md): how reasoning settings and reasoning text map for each dialect.
+- [Errors, losses and streaming](errors-and-streaming.md): error kinds, retry hints, losses and stream details.
 
 ## Stability
 

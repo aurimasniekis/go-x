@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aurimasniekis/go-x/auth/webapi"
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
@@ -97,6 +98,13 @@ type Recorded struct {
 	// [Change].EndAccess or [WithEndAccess]. It is false when only the
 	// sessions ended.
 	AccessEnded bool `json:"access_ended"`
+	// RevokedTokens is how many API tokens the write revoked through
+	// [WithTokens], as [TokenRevoker].RevokeOwnerTx reports it. It is 0
+	// without that option, when there was nothing to revoke and for a write
+	// that did not end access. A [*token.Manager] counts every token that was
+	// not revoked before, expired ones included. Tokens that a [WithRevoke]
+	// function ends are not counted.
+	RevokedTokens int64 `json:"revoked_tokens"`
 	// Identity is the SSO identity linked or unlinked, else nil. The identity
 	// that [Store.CreateFederated] links to its new account is here too.
 	Identity *IdentityRef `json:"identity,omitempty"`
@@ -123,9 +131,9 @@ type recordFunc = func(ctx context.Context, tx *sqlitedb.Tx, c Recorded) error
 // [Service] on it. [Install], [Verify] and [SchemaFor] ignore it. Several add
 // up and run in the order given; by default there is none.
 //
-// f is called once per write, after everything else in it: the change, the
-// rules of the [Service], the revocation of sessions and tokens and the
-// functions of [WithRevoke]. An error rolls all of that back and reaches the
+// f is called once per write, after the change, the rules of the [Service], the
+// revocation of sessions and tokens and the functions of [WithRevoke]. Only the
+// [webapi.ChangeRecord] of a write of the [Store] runs later. An error rolls all of that back and reaches the
 // caller, wrapped. A call that changes nothing, or that is refused, does not
 // call f. [Store.AdvanceTOTPStep], which only remembers the last one-time code
 // used, never does.
@@ -140,7 +148,8 @@ type recordFunc = func(ctx context.Context, tx *sqlitedb.Tx, c Recorded) error
 // [sqlitedb.Tx.AfterCommit] to act once the change is durable. It must not
 // write this module's tables, and it must not call the [Store], the [Service]
 // or anything else that opens a transaction on the same database: that waits
-// for the transaction f is in. f can run more than once when the database is
+// for the transaction f is in. [Service.GetTx] with tx is the exception: it
+// reads in that transaction. f can run more than once when the database is
 // busy, so effects outside tx belong in AfterCommit.
 func WithRecord(f func(ctx context.Context, tx *sqlitedb.Tx, c Recorded) error) Option {
 	return func(c *config) {
@@ -168,9 +177,14 @@ type entry struct {
 	password bool
 	// accessEnded is set by change.endAccess.
 	accessEnded bool
-	identity    *IdentityRef
-	added       []string
-	removed     []string
+	// revokedTokens is set by change.endAccess too.
+	revokedTokens int64
+	identity      *IdentityRef
+	added         []string
+	removed       []string
+	// stored names the account that the write created, for
+	// [webapi.ChangeRecord].
+	stored webapi.Stored
 }
 
 // recording reports whether there is anyone to tell, to spare the reads.
@@ -183,7 +197,7 @@ func (s *Store) record(ctx context.Context, tx *sqlitedb.Tx, q renamed, e entry)
 	}
 	for _, f := range *s.cfg.records {
 		// Each function gets values of its own.
-		c := Recorded{Action: e.action, PasswordChanged: e.password, AccessEnded: e.accessEnded, Added: slices.Clone(e.added), Removed: slices.Clone(e.removed)}
+		c := Recorded{Action: e.action, PasswordChanged: e.password, AccessEnded: e.accessEnded, RevokedTokens: e.revokedTokens, Added: slices.Clone(e.added), Removed: slices.Clone(e.removed)}
 		if e.identity != nil {
 			c.Identity = new(*e.identity)
 		}

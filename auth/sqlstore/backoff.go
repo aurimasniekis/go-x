@@ -85,7 +85,10 @@ func (st BackoffStore) Update(ctx context.Context, key string, u ratelimit.Backo
 		bs, err = updateBackoff(ctx, q, st.t.LoginThrottle, key, u)
 		return err
 	})
-	return bs, err
+	if err != nil {
+		return ratelimit.BackoffState{}, err // bs may not have been stored
+	}
+	return bs, nil
 }
 
 // UpdateTx implements [ratelimit.TxStore] in the transaction q. The change is

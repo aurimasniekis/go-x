@@ -170,7 +170,7 @@ func TestLogsDropURLQueries(t *testing.T) {
 		t.Fatal("want an error")
 	}
 	got := buf.String()
-	if strings.Contains(got, "hunter2") || !strings.Contains(got, "https://mcp.example.com/rpc?…") {
+	if strings.Contains(got, "hunter2") || !strings.Contains(got, "https://mcp.example.com/…") {
 		t.Fatalf("log = %s", got)
 	}
 }

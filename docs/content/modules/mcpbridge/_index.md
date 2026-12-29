@@ -78,9 +78,9 @@ client.
 
 ## Guides
 
-- [Expose Go tools to Claude](https://github.com/aurimasniekis/go-x/blob/main/mcpbridge/docs/exposing-tools.md)
-- [What the in-process channel carries](https://github.com/aurimasniekis/go-x/blob/main/mcpbridge/docs/channel.md)
-- [Test tools](https://github.com/aurimasniekis/go-x/blob/main/mcpbridge/docs/testing.md)
+- [Expose Go tools to Claude](exposing-tools.md)
+- [What the in-process channel carries](channel.md)
+- [Test tools](testing.md)
 
 ## Stability
 

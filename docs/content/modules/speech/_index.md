@@ -68,10 +68,10 @@ frame; `pacer.Stop()` cuts everything off for barge-in.
 
 ## Guides
 
-- [Recognize speech](https://github.com/aurimasniekis/go-x/blob/main/speech/docs/recognition.md): streams, events, backpressure, Resilient, Segmented
-- [Synthesize speech](https://github.com/aurimasniekis/go-x/blob/main/speech/docs/synthesis.md): streaming synthesis, Splitter, Take and Pacer
-- [Errors](https://github.com/aurimasniekis/go-x/blob/main/speech/docs/errors.md): the error vocabulary and how retries use it
-- [Write a provider and test without a network](https://github.com/aurimasniekis/go-x/blob/main/speech/docs/providers.md): implementing the interfaces, speechtest, the conformance suites
+- [Recognize speech](recognition.md): streams, events, backpressure, Resilient, Segmented
+- [Synthesize speech](synthesis.md): streaming synthesis, Splitter, Take and Pacer
+- [Errors](errors.md): the error vocabulary and how retries use it
+- [Write a provider and test without a network](providers.md): implementing the interfaces, speechtest, the conformance suites
 
 ## Stability
 

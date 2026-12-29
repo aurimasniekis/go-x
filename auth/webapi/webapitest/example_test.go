@@ -45,6 +45,19 @@ func ExampleRunChangeCheck() {
 	// Output: change check suite
 }
 
+// RunChangeRecord checks that a store calls the webapi.ChangeRecord as the
+// API expects. It is for stores, and wrappers around them, that write the
+// audit event of a change in its transaction.
+func ExampleRunChangeRecord() {
+	// In a _test.go file of the service:
+	//
+	//     func TestChangeRecord(t *testing.T) {
+	//         webapitest.RunChangeRecord(t, func(t *testing.T) webapitest.Seeder { return newMyStore(t) })
+	//     }
+	fmt.Println("change record suite")
+	// Output: change record suite
+}
+
 // MemoryStore holds users for tests of a service that mounts webapi.
 func ExampleMemoryStore() {
 	store := &webapitest.MemoryStore{}

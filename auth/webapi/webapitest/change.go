@@ -158,37 +158,54 @@ func runAccountWrite(t *testing.T, newStore func(t *testing.T) Seeder, w account
 func checkHoldsWriters(t *testing.T, s Seeder, w accountWrite) {
 	t.Helper()
 	ctx := t.Context()
+	called, early, err := holdsWriters(func(inside func()) error {
+		checked := webapi.ContextWithChangeCheck(ctx, func(context.Context, session.Querier, webapi.User) error {
+			inside()
+			return nil
+		})
+		return w.do(checked, s, "u1")
+	}, func() bool {
+		ok, err := s.ReplacePasswordHash(ctx, "u1", "hash-1", "hash-other")
+		return ok && err == nil
+	})
+	if !called {
+		t.Fatalf("the check was not called: %v", err)
+	}
+	if early {
+		t.Error("another write of the account took effect while the check ran: call the check inside the transaction, after locking the account")
+	}
+}
+
+// holdsWriters runs write, which calls inside from within its transaction.
+// The first call starts other, a second write that reports whether it took
+// effect: it must not do so before write is over. It may wait for the lock or
+// fail. called says whether inside ran, early whether other took effect too
+// soon, and err is write's: other may win once write is over, so the caller
+// need not expect it to be nil.
+func holdsWriters(write func(inside func()) error, other func() bool) (called, early bool, err error) {
 	var once sync.Once
-	other := make(chan struct{})
-	early, tookEffect, called := false, false, false
-	checked := webapi.ContextWithChangeCheck(ctx, func(context.Context, session.Querier, webapi.User) error {
+	done := make(chan struct{})
+	returned, tookEffect := false, false
+	err = write(func() {
 		called = true
 		once.Do(func() {
 			go func() {
-				defer close(other)
-				ok, err := s.ReplacePasswordHash(ctx, "u1", "hash-1", "hash-other")
-				tookEffect = ok && err == nil
+				defer close(done)
+				tookEffect = other()
 			}()
 			// A write that is still waiting is held back. One that returned
 			// is judged by its result, below.
 			select {
-			case <-other:
-				early = true
+			case <-done:
+				returned = true
 			case <-time.After(50 * time.Millisecond):
 			}
 		})
-		return nil
 	})
-	// The other write may win once this one is over, so no error is expected
-	// of either.
-	err := w.do(checked, s, "u1")
-	if !called {
-		t.Fatalf("the check was not called: %v", err)
+	if called {
+		<-done
 	}
-	<-other
-	if early && tookEffect {
-		t.Error("another write of the account took effect while the check ran: call the check inside the transaction, after locking the account")
-	}
+	return called, returned && tookEffect, err
 }
 
 var (

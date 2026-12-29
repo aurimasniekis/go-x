@@ -72,9 +72,9 @@ res, err := client.Callback(ctx, provider, oidc.CallbackInput{
 // res.Claims.Issuer + res.Claims.Subject identify the user; res.ReturnTo is safe to redirect to.
 ```
 
-Guides: [setup](https://github.com/aurimasniekis/go-x/blob/main/auth/oidc/docs/setup.md), [storage and sealing](https://github.com/aurimasniekis/go-x/blob/main/auth/oidc/docs/storage.md),
-[testing with oidctest](https://github.com/aurimasniekis/go-x/blob/main/auth/oidc/docs/testing.md) and the
-[threat model](https://github.com/aurimasniekis/go-x/blob/main/auth/oidc/docs/threat-model.md). The API reference is on pkg.go.dev.
+Guides: [setup](setup.md), [storage and sealing](storage.md),
+[testing with oidctest](testing.md) and the
+[threat model](threat-model.md). The API reference is on pkg.go.dev.
 
 ## Stability
 

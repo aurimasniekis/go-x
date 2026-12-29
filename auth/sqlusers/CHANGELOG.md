@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.5.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.4.1...auth/sqlusers/v0.5.0) (2026-12-29)
+
+
+### Features
+
+* **auth/sqlusers:** create accounts disabled, count revoked tokens and read an account in a transaction ([#624](https://github.com/aurimasniekis/go-x/issues/624)) ([ca1ca0e](https://github.com/aurimasniekis/go-x/commit/ca1ca0eeb11294349ada45b83b944fece25a58bc))
+
+## [0.4.1](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.4.0...auth/sqlusers/v0.4.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **auth/sqlusers:** record one sign-up when first SSO sign-ins race ([#619](https://github.com/aurimasniekis/go-x/issues/619)) ([7962174](https://github.com/aurimasniekis/go-x/commit/7962174aeb53f50c43e2d603fe2083e5d44831c8))
+
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.3.1...auth/sqlusers/v0.4.0) (2026-12-28)
+
+
+### Features
+
+* **auth/sqlusers:** store the audit event of auth/webapi with the change ([#611](https://github.com/aurimasniekis/go-x/issues/611)) ([9ca6a70](https://github.com/aurimasniekis/go-x/commit/9ca6a70b626354a34f3e63986050b1502e2980ed))
+
 ## [0.3.1](https://github.com/aurimasniekis/go-x/compare/auth/sqlusers/v0.3.0...auth/sqlusers/v0.3.1) (2026-12-28)
 
 

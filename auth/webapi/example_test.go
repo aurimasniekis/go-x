@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -149,6 +150,163 @@ func ExampleChangeCheckFrom_tokenStore() {
 // noTx stands in for the transaction of a write: the memory stores of this
 // example ignore it. A service passes its *sql.Tx.
 type noTx struct{ session.Querier }
+
+// A user store calls the record of a write last in its transaction, when the
+// write has changed something and only the commit can still fail.
+func ExampleChangeRecordFrom() {
+	hash := "old-hash"
+	replace := func(ctx context.Context, oldHash, newHash string) (bool, error) {
+		// An SQL store begins its transaction here. It runs the functions
+		// given to AfterCommit after a commit, and only then.
+		var committed []func()
+		tx := session.NewTxQuerier(noTx{}, func(f func()) { committed = append(committed, f) })
+
+		if hash != oldHash {
+			return false, nil // nothing changed: no record
+		}
+		before := hash
+		hash = newHash // UPDATE ... through tx
+		if record, ok := webapi.ChangeRecordFrom(ctx); ok {
+			if err := record(ctx, tx, webapi.Stored{}); err != nil {
+				hash = before // roll back
+				return false, fmt.Errorf("replace password hash: %w", err)
+			}
+		}
+		// Commit, then report it.
+		for _, f := range committed {
+			f()
+		}
+		return true, nil
+	}
+
+	// The API puts the record in the context; a test of a store does it too.
+	unwritable := errors.New("the audit table is missing")
+	ctx := webapi.ContextWithChangeRecord(context.Background(), func(context.Context, session.TxQuerier, webapi.Stored) error {
+		return unwritable
+	})
+	won, err := replace(ctx, "old-hash", "new-hash")
+	fmt.Println(won, errors.Is(err, unwritable), hash)
+
+	// The service's own writes, and every write without WithStrictAudit, have
+	// none.
+	won, err = replace(context.Background(), "old-hash", "new-hash")
+	fmt.Println(won, err, hash)
+	// Output:
+	// false true old-hash
+	// true <nil> new-hash
+}
+
+// auditedTokenStore wraps the store of the token manager, so that the check of
+// a revocation and the record of its audit event run in its transaction. Embed
+// the concrete store type to keep its optional interfaces.
+type auditedTokenStore struct {
+	tokenStore
+}
+
+func (s auditedTokenStore) Revoke(ctx context.Context, id string, at time.Time) error {
+	check, checked := webapi.ChangeCheckFrom(ctx)
+	record, recorded := webapi.ChangeRecordFrom(ctx)
+	if !checked && !recorded { // the service's own call
+		return s.MemoryStore.Revoke(ctx, id, at)
+	}
+	// An SQL store begins its transaction here and runs committed after a
+	// commit.
+	var committed []func()
+	err := s.inTx(ctx, func(q session.Querier) error {
+		tx := session.NewTxQuerier(q, func(f func()) { committed = append(committed, f) })
+		r, err := s.GetTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if checked {
+			now, err := s.account(ctx, tx, r.OwnerID)
+			if err != nil {
+				return err
+			}
+			if err := check(ctx, tx, now); err != nil {
+				return err
+			}
+		}
+		if err := s.RevokeTx(ctx, tx, id, at); err != nil {
+			return err
+		}
+		if recorded && !r.Revoked() { // something changed
+			return record(ctx, tx, webapi.Stored{}) // last: on an error, roll back
+		}
+		return nil
+	})
+	if err == nil {
+		for _, f := range committed {
+			f()
+		}
+	}
+	return err
+}
+
+// The store of the token manager checks and records a revocation. This memory
+// store cannot roll back; an SQL store does, when the record fails.
+func ExampleChangeRecordFrom_tokenStore() {
+	store := auditedTokenStore{tokenStore{
+		MemoryStore: token.NewMemoryStore[webapi.TokenScope](),
+		inTx:        func(_ context.Context, fn func(session.Querier) error) error { return fn(noTx{}) },
+		account: func(context.Context, session.Querier, string) (webapi.User, error) {
+			return webapi.User{ID: "u1"}, nil
+		},
+	}}
+	tokens, _ := token.NewManager[webapi.TokenScope](token.MustFormat("acme", "at"), store)
+	ctx := context.Background()
+	_, rec, _ := tokens.Issue(ctx, token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: "u1"})
+
+	// The API puts both in the context of a revocation a user asks for.
+	asked := webapi.ContextWithChangeCheck(ctx, func(context.Context, session.Querier, webapi.User) error {
+		return nil // the session is live
+	})
+	asked = webapi.ContextWithChangeRecord(asked, func(context.Context, session.TxQuerier, webapi.Stored) error {
+		fmt.Println("event written in the transaction")
+		return nil
+	})
+	fmt.Println(tokens.Revoke(asked, rec.ID))
+	// Revoked already: nothing changes, so nothing is recorded.
+	fmt.Println(tokens.Revoke(asked, rec.ID))
+	// Output:
+	// event written in the transaction
+	// <nil>
+	// <nil>
+}
+
+// With WithStrictAudit a sign-in whose audit event cannot be stored fails, and
+// no session is left.
+func ExampleWithStrictAudit() {
+	ctx := context.Background()
+	users := &webapitest.MemoryStore{}
+	hasher := &password.Hasher{}
+	hash, _ := hasher.Hash(ctx, "correct horse battery staple")
+	users.Add(webapi.User{ID: "u1", Username: "alice", PasswordHash: hash})
+	engine, _ := rbac.New(ctx, rbac.Policy{}, staticGrants{})
+	sessions, _ := session.NewManager(session.NewMemoryStore())
+
+	// A real service gives a sink in the database of its accounts that
+	// implements audit.TxSink, such as auditchain.
+	down := audit.SinkFunc(func(context.Context, audit.Event) error { return errors.New("disk full") })
+	api, err := webapi.New(webapi.Config{
+		PublicURL: "https://app.example.com", Users: users, Sessions: sessions, RBAC: engine, Domain: "app",
+		RecoveryKey: []byte("0123456789abcdef0123456789abcdef"), // from your secret store
+		Hasher:      hasher,
+	}, webapi.WithRecorder(audit.New(down)), webapi.WithStrictAudit())
+	if err != nil {
+		panic(err)
+	}
+
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/auth/login",
+		strings.NewReader(`{"username":"alice","password":"correct horse battery staple"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://app.example.com")
+	rec := httptest.NewRecorder()
+	api.Handler().ServeHTTP(rec, req)
+	live, _ := sessions.List(ctx, "u1")
+	fmt.Println(rec.Code, rec.Header().Get("Set-Cookie") == "", len(live))
+	// Output: 500 true 0
+}
 
 // A write of the service confirms, inside its transaction, that the session
 // or API token of the request still works.

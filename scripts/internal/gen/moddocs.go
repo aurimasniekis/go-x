@@ -186,14 +186,18 @@ func GuidePage(m *repo.Manifest, mod repo.Module, g Guide) []byte {
 // (../client.go) at the module's files on GitHub; links to other guides
 // stay relative.
 func rewriteModuleLinks(body []byte, base string) []byte {
-	return replaceOutsideCode(body, func(match []byte) []byte {
-		target := string(match[2 : len(match)-1])
-		rel, ok := strings.CutPrefix(target, "../")
-		if !ok {
-			return match
+	return replaceLinks(body, func(target string) string {
+		if rel, ok := guideFileLink(target); ok {
+			return base + rel
 		}
-		return []byte("](" + base + rel + ")")
+		return target
 	})
+}
+
+// guideFileLink reports whether a relative link in a guide leaves the guides
+// directory, and returns its target relative to the module.
+func guideFileLink(target string) (string, bool) {
+	return strings.CutPrefix(target, "../")
 }
 
 // ReadExamples returns the examples of the packages in the module at dir,

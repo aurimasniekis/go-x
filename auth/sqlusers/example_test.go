@@ -158,6 +158,62 @@ func ExampleWithRecord() {
 	// 1 <nil>
 }
 
+// An account can be prepared before its owner may use it: it is stored
+// disabled, so it cannot sign in until it is enabled.
+func ExampleService_Create_disabled() {
+	ctx := context.Background()
+	s := newService(ctx)
+	defer s.close()
+
+	bob, err := s.users.Create(ctx, sqlusers.NewAccount{
+		Username: "bob", Password: "correct horse battery staple", Disabled: true,
+	})
+	fmt.Println(bob.Disabled, err)
+	_, err = s.store.UserByUsername(ctx, "bob") // what a sign-in looks up
+	fmt.Println(errors.Is(err, webapi.ErrNotFound))
+
+	enable := false
+	bob, err = s.users.Update(ctx, bob.ID, sqlusers.Change{Disabled: &enable}, bob.Version)
+	fmt.Println(bob.Disabled, err)
+	// Output:
+	// true <nil>
+	// true
+	// false <nil>
+}
+
+// GetTx reads an account inside a transaction, here from a WithRecord
+// function, next to the count of revoked tokens.
+func ExampleService_GetTx() {
+	var users *sqlusers.Service
+	record := func(ctx context.Context, tx *sqlitedb.Tx, c sqlusers.Recorded) error {
+		if c.Action != sqlusers.ActionAccountDisabled {
+			return nil
+		}
+		// The change is not committed yet, and GetTx already sees it.
+		a, err := users.GetTx(ctx, tx, c.Account.ID)
+		if err != nil {
+			return err
+		}
+		fmt.Println(a.Username, a.Disabled, a.EffectiveRoles, c.RevokedTokens)
+		return nil
+	}
+
+	ctx := context.Background()
+	s := newService(ctx, sqlusers.WithRecord(record))
+	defer s.close()
+	users = s.users
+
+	bob, err := users.Create(ctx, sqlusers.NewAccount{Username: "bob", Roles: []rbac.Role{"editor"}})
+	check(err)
+	_, _, err = s.tokens.Issue(ctx, token.IssueInput[webapi.TokenScope]{Name: "ci", OwnerID: bob.ID})
+	check(err)
+	disabled := true
+	_, err = users.Update(ctx, bob.ID, sqlusers.Change{Disabled: &disabled}, bob.Version)
+	check(err)
+	// Output:
+	// bob true [editor] 1
+}
+
 // Groups give their roles to their members.
 func ExampleService_ChangeMembers() {
 	ctx := context.Background()
