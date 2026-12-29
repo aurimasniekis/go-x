@@ -393,7 +393,7 @@ func TestRecordEveryWrite(t *testing.T) {
 func TestRecordCoversEveryMethod(t *testing.T) {
 	t.Parallel()
 	reads := []string{
-		"Service.Get", "Service.List", "Service.HasUsers", "Service.Group", "Service.Groups",
+		"Service.Get", "Service.GetTx", "Service.List", "Service.HasUsers", "Service.Group", "Service.Groups",
 		"Store.Identities", "Store.LoadGrants", "Store.UnusedRecoveryCodes",
 		"Store.UserByID", "Store.UserByIdentity", "Store.UserByUsername",
 	}

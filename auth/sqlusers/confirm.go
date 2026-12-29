@@ -58,7 +58,8 @@ type Write struct {
 //
 // f must read through tx. It must not write this module's tables, and it must
 // not call the [Store], the [Service] or anything else that opens a
-// transaction on the same database: that waits for the transaction f is in. f
+// transaction on the same database: that waits for the transaction f is in.
+// [Service.GetTx] with tx is the exception: it reads in that transaction. f
 // can run more than once when the database is busy. By default there is none.
 func WithConfirm(f func(ctx context.Context, tx *sqlitedb.Tx, w Write) error) ServiceOption {
 	return func(s *Service) {

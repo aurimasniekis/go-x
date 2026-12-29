@@ -135,8 +135,8 @@ and the error is `webapi.ErrSessionEnded` with the code `unauthenticated`
 
 Some refusals come before the transaction, and so before this check and before
 `WithConfirm`: `ErrNotAdmin` for `Create`, or for `Update` with a password; a
-password the hasher refuses; and `ErrUsersExist` of `CreateFirst`. Nothing is
-stored then either.
+password the hasher refuses; and, for `CreateFirst`, `ErrUsersExist` and a
+disabled account (`ErrInvalidOption`). Nothing is stored then either.
 
 A refusal is not passed to `WithRecord` or to the audit hooks of the sessions
 and tokens. A route that wants an audit entry writes it after the call, when
@@ -206,7 +206,7 @@ The module has no HTTP handlers: write yours and guard them.
   that they may manage users. With `Policy.Managers`, the `Service` itself
   refuses such an update of another account that is an administrator unless the
   caller is one.
-- Reads (`Get`, `List`, `Group`, `Groups`, `HasUsers`) are not checked.
+- Reads (`Get`, `GetTx`, `List`, `Group`, `Groups`, `HasUsers`) are not checked.
 - Send `Account.Version` as the version of the form, and pass it back.
 
 ## The first account
@@ -214,7 +214,23 @@ The module has no HTTP handlers: write yours and guard them.
 `CreateFirst` works only while no account exists and asks no role of the
 caller. Whoever reaches it first becomes the administrator, so protect the
 setup route, for example with a setup code or by creating the account from
-the command line. Until it exists, SSO sign-ups are refused.
+the command line. Until it exists, SSO sign-ups are refused. The first account
+cannot be created disabled.
+
+## Accounts that start disabled
+
+To prepare an account before its owner may use it, set `NewAccount.Disabled`
+in `Create`. It is stored disabled in the same statement, so it can never sign
+in in between, and its roles grant nothing. Enable it with `Update`:
+
+```go
+a, err := users.Create(ctx, sqlusers.NewAccount{Username: "bob", Password: pw, Disabled: true})
+// ... later
+enable := false
+a, err = users.Update(ctx, a.ID, sqlusers.Change{Disabled: &enable}, a.Version)
+```
+
+The rules of `Create` apply as for an enabled account.
 
 ## SSO and e-mail
 

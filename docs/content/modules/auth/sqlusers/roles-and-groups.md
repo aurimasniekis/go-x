@@ -15,6 +15,9 @@ summary: Direct and effective roles, the rules every change follows, versions an
 
 `Create` and `CreateGroup` give exactly the listed roles. No roles is valid:
 the user can sign in but may do nothing. `CreateFirst` adds `Policy.Admin`.
+An account created with `NewAccount.Disabled` keeps its roles and groups, but
+cannot sign in and gets no permission from them until it is enabled. The rules
+below apply to it as to any new account; `CreateFirst` refuses it.
 Role lists are sorted, without repeats. A role that is not in `Policy.Roles`
 is refused, unless the account or group already has it directly, so a form can
 still be saved after a role left the code.
@@ -35,8 +38,9 @@ revocations included. `CreateFirst` applies only the first rule.
    (`webapi.ErrSessionEnded`, 401), then the
    [`WithConfirm`](wiring.md) functions run. Some refusals come before the
    transaction, and so before both: `ErrNotAdmin` for `Create`, or for
-   `Update` with a password; a password the hasher refuses; and `ErrUsersExist`
-   of `CreateFirst`. Nothing is stored then either.
+   `Update` with a password; a password the hasher refuses; and, for
+   `CreateFirst`, `ErrUsersExist` and a disabled account (`ErrInvalidOption`).
+   Nothing is stored then either.
 2. **Caller.** A caller must be an enabled administrator or manager
    (`ErrNotAdmin`). A profile-only `Update` is left to the route guard.
 3. **Target and version.** `ErrNotFound`, then `ErrVersion`.

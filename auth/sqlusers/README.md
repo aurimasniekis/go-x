@@ -51,6 +51,8 @@ users, err := sqlusers.NewService(store,
 )
 // The first account, while there is none.
 admin, err := users.CreateFirst(ctx, sqlusers.NewAccount{Username: "alice", Password: pw})
+// Later accounts; Disabled keeps one from signing in until Update enables it.
+bob, err := users.Create(ctx, sqlusers.NewAccount{Username: "bob", Password: pw2, Disabled: true})
 ```
 
 Pass `store` as `webapi.Config.Users`.
@@ -89,7 +91,15 @@ store := sqlusers.New(db, sqlusers.WithRecord(
     }))
 ```
 
+`Recorded.RevokedTokens` says how many API tokens the write revoked.
+
 See [Recording changes](docs/recording.md) for the list of writes and rules.
+
+## Reading in a transaction
+
+`users.GetTx(ctx, tx, id)` is `Get` inside your transaction, also from a
+`WithRecord`, `WithConfirm` or `WithRevoke` function. A disabled account
+comes with its roles, so check `Disabled` before granting anything.
 
 ## Errors
 
@@ -104,6 +114,7 @@ Test with `errors.Is`; each error carries an
 | `ErrInvalidUsername`, `ErrInvalidDisplayName`, `ErrInvalidGroupName`, `ErrInvalidDescription`, `ErrInvalidEmail`, `ErrUnknownRole`, `ErrPasswordRequired` | `validation_failed` | 422 |
 | `ErrNotAdmin`, `ErrOwnRole` | `forbidden` | 403 |
 | `ErrLastAdmin`, `ErrUsersExist`, `ErrEmailChanged` | `conflict` | 409 |
+| `ErrInvalidOption` (`CreateFirst` of a disabled account) | `validation_failed` | 422 |
 | `ErrVersion` | `precondition_failed`, or `precondition_required` without a version | 412, 428 |
 | `ErrReload` (the change is saved) | `internal_error` | 500 |
 

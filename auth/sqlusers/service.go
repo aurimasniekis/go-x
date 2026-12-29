@@ -90,6 +90,8 @@ func WithTokens(r TokenRevoker) ServiceOption {
 // "two_factor_reset". A new password or a two-factor reset without them does
 // not run it. An error rolls the whole change back. f can run more than once
 // when the database is busy. It runs before the functions of [WithRecord].
+// f may read an account with [Service.GetTx] and tx; it must not call anything
+// else of the [Service] or the [Store].
 // Needed with auth/oauth; by default there is none. Several add up.
 func WithRevoke(f func(ctx context.Context, tx *sqlitedb.Tx, userID, reason string) error) ServiceOption {
 	return func(s *Service) {
@@ -156,7 +158,8 @@ const (
 //     [WithConfirm] run. Some refusals come before the transaction, and so
 //     before both: [ErrNotAdmin] for [Service.Create], or for
 //     [Service.Update] with a password; a password the hasher refuses; and
-//     [ErrUsersExist] of [Service.CreateFirst]. Nothing is stored then either.
+//     [ErrUsersExist] and a disabled account of [Service.CreateFirst]. Nothing
+//     is stored then either.
 //  2. A caller in the context (see [WithCaller]) must be an enabled account
 //     that holds [Policy].Admin or one of [Policy].Managers effectively, read
 //     from the database, or the result is [ErrNotAdmin]. An [Service.Update]
@@ -475,9 +478,11 @@ func (c *change) endAccess(userID, reason string) error {
 		return err
 	}
 	if c.s.tokens != nil {
-		if _, err := c.s.tokens.RevokeOwnerTx(c.ctx, c.tx, userID); err != nil {
+		n, err := c.s.tokens.RevokeOwnerTx(c.ctx, c.tx, userID)
+		if err != nil {
 			return fmt.Errorf("revoke tokens: %w", err)
 		}
+		c.done.revokedTokens = n
 	}
 	for _, f := range c.s.revoke {
 		if err := f(c.ctx, c.tx, userID, reason); err != nil {
