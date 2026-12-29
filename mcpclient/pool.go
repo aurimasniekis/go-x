@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -25,12 +24,6 @@ import (
 // usual result. An
 // error it returns is sanitized like any other upstream failure.
 type Dial func(ctx context.Context, srv Server) (mcp.Transport, error)
-
-var urlQuery = regexp.MustCompile(`(https?://[^\s"'?#]*)\?[^\s"']*`)
-
-// scrubURLs replaces the query strings of URLs in a log text, which often
-// carry credentials, by "?…".
-func scrubURLs(s string) string { return urlQuery.ReplaceAllString(s, "$1?…") }
 
 // Defaults of a [Pool].
 const (
@@ -102,10 +95,12 @@ func WithConnectTimeout(d time.Duration) PoolOption {
 // [clock.System]. c must not be nil.
 func WithClock(c clock.Clock) PoolOption { return func(p *poolConfig) { p.clock = c } }
 
-// WithLogger sets the logger that receives raw upstream errors and session
-// events. Query strings of URLs in the logged errors are replaced by "?…",
-// but errors from a custom [Dial] function are otherwise logged as they are.
-// Default: none; the pool logs nothing.
+// WithLogger sets the logger that receives upstream errors and session
+// events. In a logged error every address (scheme://...) keeps only its
+// scheme, host and port: user information, path, query and fragment are
+// replaced, as in "https://example.com/…". The rest of the text, including
+// what an upstream server or a custom [Dial] function put there, is logged as
+// it is. Default: none; the pool logs nothing.
 func WithLogger(l *slog.Logger) PoolOption { return func(c *poolConfig) { c.log = l } }
 
 // WithClientInfo sets the name and version the pool announces to upstream

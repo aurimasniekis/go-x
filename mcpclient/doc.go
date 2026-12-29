@@ -27,7 +27,9 @@
 //
 // Failures are an [*Error] whose text names the server and the kind and
 // contains no addresses, URLs or header values; branch on the Err sentinels
-// with [errors.Is]. Raw errors go to the optional [log/slog] logger only.
+// with [errors.Is]. The underlying errors go to
+// the optional [log/slog] logger only, with addresses cut down to scheme,
+// host and port.
 //
 // Who may use which server and tool (grants, approvals, auditing) is the
 // caller's job: the pool has no notion of it.

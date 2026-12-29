@@ -33,9 +33,17 @@ netpolicy error), the address again when connecting.
 Every failure is an `*Error`: `Server` (the slug), `Kind` (an `Err` sentinel)
 and a short `Detail`. Details never include addresses, URLs, headers or the
 SDK's error text; only an upstream's own JSON-RPC message is passed on, cut to
-500 bytes (`ErrRejected`). `WithLogger` receives the raw error, which holds no
-header values: put credentials only in `Server.Headers`, never in URLs, and
-configure logging as you would for any upstream failure.
+500 bytes (`ErrRejected`).
+
+`WithLogger` receives the underlying error text, which does not include the
+`Server.Headers` values. Every address (`scheme://...`) in it keeps only
+scheme, host and port; user information, path, query and fragment are cut, as
+in `https://example.com/…`. After `failed to parse Location header` (a
+broken redirect) the rest of the text is dropped. Everything else is logged as
+it is, so a path written without scheme and host, for example in a message of
+the upstream server or of a custom `Dial` function, stays. Put credentials
+only in `Server.Headers`, never in URLs, and configure logging as you would
+for any upstream failure.
 
 | Sentinel | Meaning |
 | -------- | ------- |

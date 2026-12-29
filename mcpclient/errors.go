@@ -65,7 +65,8 @@ var (
 // Error is what a [Pool] returns for an upstream failure. Its text names the
 // server and the kind of failure and never contains addresses, URLs, header
 // values or the transport's own error text, so it is safe to show to an
-// agent. The raw error goes to the pool's logger only.
+// agent. The underlying error goes to the pool's logger only (see
+// [WithLogger]).
 //
 // Use [errors.As] to read the fields and [errors.Is] with the Err sentinels
 // (which Error unwraps to) to branch.
