@@ -78,7 +78,7 @@ whose property names clash with a parameter, keep `body`.
 In process, your handler receives the tool call's context, so it can tell
 who is calling and that the call came through MCP:
 see "Mark and identify MCP calls" in
-[Serve over HTTP and stdio](https://github.com/aurimasniekis/go-x/blob/main/mcpserver/docs/serving.md).
+[Serve over HTTP and stdio](serving.md).
 If your API wants `If-Match` on changes, `WithDefaultIfMatch("*")` sends it
 for write tools when the model leaves it out.
 
@@ -95,7 +95,7 @@ What you get:
   instead.
 - **A hardened endpoint**: stateless JSON streamable HTTP, JSON-RPC batches
   refused, cross-origin browser requests refused (bearer-only endpoints can
-  [turn that off](https://github.com/aurimasniekis/go-x/blob/main/mcpserver/docs/serving.md)), a request body limit, and the SDK's
+  [turn that off](serving.md)), a request body limit, and the SDK's
   DNS-rebinding check off so it works behind a reverse proxy.
 - **Clean shutdown** under a go-x `httpserver.Group`: open
   `subscriptions/listen` requests end when it drains, running tool calls
@@ -120,10 +120,10 @@ To give the same tools to an in-process Claude Code session, hand
 
 ## Guides
 
-- [Offer an API as MCP tools](https://github.com/aurimasniekis/go-x/blob/main/mcpserver/docs/api-tools.md)
-- [Serve over HTTP and stdio](https://github.com/aurimasniekis/go-x/blob/main/mcpserver/docs/serving.md)
-- [Results, errors and observation](https://github.com/aurimasniekis/go-x/blob/main/mcpserver/docs/results.md)
-- [Control who sees and calls which tool](https://github.com/aurimasniekis/go-x/blob/main/mcpserver/docs/governance.md)
+- [Offer an API as MCP tools](api-tools.md)
+- [Serve over HTTP and stdio](serving.md)
+- [Results, errors and observation](results.md)
+- [Control who sees and calls which tool](governance.md)
 
 ## Stability
 

@@ -71,10 +71,10 @@ if err := g.Run(ctx); err != nil { // binds, serves, drains, shuts down
 - **Concurrency**: the zero `Group` is ready to use, safe for concurrent
   use, and runs once.
 
-Guides: [timeouts and limits](https://github.com/aurimasniekis/go-x/blob/main/httpserver/docs/timeouts.md),
-[running servers](https://github.com/aurimasniekis/go-x/blob/main/httpserver/docs/running.md) and
-[streaming and long-lived requests](https://github.com/aurimasniekis/go-x/blob/main/httpserver/docs/streaming.md) and
-[TLS certificates from files](https://github.com/aurimasniekis/go-x/blob/main/httpserver/docs/tls.md).
+Guides: [timeouts and limits](timeouts.md),
+[running servers](running.md) and
+[streaming and long-lived requests](streaming.md) and
+[TLS certificates from files](tls.md).
 
 ## Stability
 

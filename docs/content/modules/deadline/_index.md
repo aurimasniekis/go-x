@@ -40,8 +40,8 @@ optional keys.
 
 ## Guides
 
-- [Running a deadline loop](https://github.com/aurimasniekis/go-x/blob/main/deadline/docs/loop.md): tasks, kicks, failures and backoff.
-- [Testing with a fake clock](https://github.com/aurimasniekis/go-x/blob/main/deadline/docs/testing.md): drive a loop without sleeping.
+- [Running a deadline loop](loop.md): tasks, kicks, failures and backoff.
+- [Testing with a fake clock](testing.md): drive a loop without sleeping.
 
 ## Stability
 

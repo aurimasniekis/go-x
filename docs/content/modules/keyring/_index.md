@@ -53,7 +53,7 @@ digest, err := hasher.Digest(rawToken)
 Create the key file once with `keyring.WriteKEKFile(path, keyring.GenerateKEK())`.
 `LoadKEK` refuses a file that group or others can read or that has the wrong
 length. `keyring.DevKEKFile` creates a KEK on first use for local development
-only; see [Load the key-encryption key](https://github.com/aurimasniekis/go-x/blob/main/keyring/docs/kek.md).
+only; see [Load the key-encryption key](kek.md).
 
 Rotate a purpose with `kr.Rotate(ctx, "field")`, reseal stored values
 with `NeedsReseal` and `Reseal`, and `Retire` the old version once
@@ -61,15 +61,15 @@ nothing uses it. `keyring.RotateWrapper` moves every key to a new KEK.
 
 ## Guides
 
-- [Seal secrets and digest tokens](https://github.com/aurimasniekis/go-x/blob/main/keyring/docs/sealing.md): purposes, additional
+- [Seal secrets and digest tokens](sealing.md): purposes, additional
   data, MAC lookups and plugging the keyring into other modules.
-- [Rotate keys](https://github.com/aurimasniekis/go-x/blob/main/keyring/docs/rotation.md): rotating a purpose, resealing,
+- [Rotate keys](rotation.md): rotating a purpose, resealing,
   retiring, several processes, and replacing the KEK.
-- [Load the key-encryption key](https://github.com/aurimasniekis/go-x/blob/main/keyring/docs/kek.md): key files, environment
+- [Load the key-encryption key](kek.md): key files, environment
   variables, the development key and coming from go-spaceman.
-- [Store the keys](https://github.com/aurimasniekis/go-x/blob/main/keyring/docs/storage.md): the `KeyStore` contract, a SQL
+- [Store the keys](storage.md): the `KeyStore` contract, a SQL
   schema and the conformance tests.
-- [Threat model](https://github.com/aurimasniekis/go-x/blob/main/keyring/docs/threat-model.md): what the keyring protects against
+- [Threat model](threat-model.md): what the keyring protects against
   and what remains the application's job.
 
 ## Stability

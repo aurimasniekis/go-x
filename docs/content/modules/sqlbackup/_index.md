@@ -66,9 +66,9 @@ secrets.
 
 ## Guides
 
-- [Backups](https://github.com/aurimasniekis/go-x/blob/main/sqlbackup/docs/backups.md): take, verify and prune backups, also before
+- [Backups](backups.md): take, verify and prune backups, also before
   migrations.
-- [Restoring](https://github.com/aurimasniekis/go-x/blob/main/sqlbackup/docs/restoring.md): bundles, what a restore does to the data
+- [Restoring](restoring.md): bundles, what a restore does to the data
   directory and how to undo one.
 
 ## Stability

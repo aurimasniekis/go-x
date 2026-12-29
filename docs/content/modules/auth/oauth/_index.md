@@ -102,12 +102,12 @@ if errors.Is(err, oauth.ErrInvalidToken) {
 
 ## Guides
 
-- [Setting up the server](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/docs/setup.md)
-- [The consent page](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/docs/consent.md)
-- [Clients and redirect URIs](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/docs/clients.md)
-- [Implementing a store](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/docs/storage.md)
-- [Transactions and audit](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/docs/transactions.md)
-- [Threat model](https://github.com/aurimasniekis/go-x/blob/main/auth/oauth/docs/threat-model.md)
+- [Setting up the server](setup.md)
+- [The consent page](consent.md)
+- [Clients and redirect URIs](clients.md)
+- [Implementing a store](storage.md)
+- [Transactions and audit](transactions.md)
+- [Threat model](threat-model.md)
 
 ## Stability
 

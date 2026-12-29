@@ -84,11 +84,11 @@ removed, err := hooks.Purge(ctx, before)
 
 ## Guides
 
-- [Receive and verify](https://github.com/aurimasniekis/go-x/blob/main/webhook/docs/receiving.md): the request, its signature and what
+- [Receive and verify](receiving.md): the request, its signature and what
   a receiver must do.
-- [Run and operate](https://github.com/aurimasniekis/go-x/blob/main/webhook/docs/operating.md): retries, rotation, failed deliveries,
+- [Run and operate](operating.md): retries, rotation, failed deliveries,
   retention, key rotation and migrations.
-- [Move from your own webhook code](https://github.com/aurimasniekis/go-x/blob/main/webhook/docs/moving.md): keep the secrets, body and
+- [Move from your own webhook code](moving.md): keep the secrets, body and
   headers that receivers already know.
 
 ## Stability

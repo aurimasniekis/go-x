@@ -73,7 +73,7 @@ Any [`Sealer`](https://github.com/aurimasniekis/go-x/blob/main/settings/options.
   are listed in `Result.Changed`; fields inside nested structs are lost without
   a trace.
 - Turning a plain field into a secret leaves the plaintext stored until you
-  [migrate it](https://github.com/aurimasniekis/go-x/blob/main/settings/docs/secrets.md).
+  [migrate it](secrets.md).
 - Use one keyring purpose per table set, and a different one for every other
   table set.
 - A stored value that is not a JSON object is an error (`ErrInvalid`), never the
@@ -83,9 +83,9 @@ Any [`Sealer`](https://github.com/aurimasniekis/go-x/blob/main/settings/options.
 
 ## Guides
 
-- [Serve settings over HTTP](https://github.com/aurimasniekis/go-x/blob/main/settings/docs/http.md): versions as ETags, secret changes in
+- [Serve settings over HTTP](http.md): versions as ETags, secret changes in
   request bodies, errors and audit events.
-- [Secrets and key rotation](https://github.com/aurimasniekis/go-x/blob/main/settings/docs/secrets.md): the tables, sealing and resealing
+- [Secrets and key rotation](secrets.md): the tables, sealing and resealing
   with sqlkeystore.
 
 ## Stability

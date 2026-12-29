@@ -35,7 +35,7 @@ func handler(rw http.ResponseWriter, r *http.Request) {
 
 ## Guides
 
-- [Streaming and guarding](https://github.com/aurimasniekis/go-x/blob/main/sse/docs/streaming.md): heartbeats, resuming after a reconnect and ending a stream when authorization is lost.
+- [Streaming and guarding](streaming.md): heartbeats, resuming after a reconnect and ending a stream when authorization is lost.
 
 ## Stability
 

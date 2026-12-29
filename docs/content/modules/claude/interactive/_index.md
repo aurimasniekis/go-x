@@ -62,8 +62,8 @@ if err != nil {
 st, err := s.WaitTurn(ctx, sent.Turn, interactive.PhaseIdle, interactive.PhaseBlocked)
 ```
 
-Guides: [running and secrets](https://github.com/aurimasniekis/go-x/blob/main/claude/interactive/docs/running.md), [state, input and
-stopping](https://github.com/aurimasniekis/go-x/blob/main/claude/interactive/docs/driving.md), [dialogs, recording and takeover](https://github.com/aurimasniekis/go-x/blob/main/claude/interactive/docs/watching.md).
+Guides: [running and secrets](running.md), [state, input and
+stopping](driving.md), [dialogs, recording and takeover](watching.md).
 Tests use the in-memory core of `herdr/core/coretest`.
 
 ## Stability

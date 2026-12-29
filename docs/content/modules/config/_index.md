@@ -115,9 +115,9 @@ db:
 - **Concurrency**: `Load` keeps no state and is safe for concurrent use.
   Configuration is read once; there is no reloading.
 
-Guides: [loading configuration](https://github.com/aurimasniekis/go-x/blob/main/config/docs/loading.md),
-[secrets](https://github.com/aurimasniekis/go-x/blob/main/config/docs/secrets.md) and
-[documentation and flags](https://github.com/aurimasniekis/go-x/blob/main/config/docs/documenting.md).
+Guides: [loading configuration](loading.md),
+[secrets](secrets.md) and
+[documentation and flags](documenting.md).
 
 ## Stability
 

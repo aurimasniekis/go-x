@@ -49,11 +49,11 @@ Failures are `*mcpclient.Error` values: `errors.Is(err, mcpclient.ErrBusy)`,
 
 ## Guides
 
-- [Sessions and limits](https://github.com/aurimasniekis/go-x/blob/main/mcpclient/docs/sessions.md): keys, shared connects, idle close,
+- [Sessions and limits](sessions.md): keys, shared connects, idle close,
   revisions, slots and caps.
-- [Reaching servers safely](https://github.com/aurimasniekis/go-x/blob/main/mcpclient/docs/transport.md): egress policy, headers,
+- [Reaching servers safely](transport.md): egress policy, headers,
   body caps, errors and what never leaves the pool.
-- [Serving a subset of a server](https://github.com/aurimasniekis/go-x/blob/main/mcpclient/docs/serve.md): an allowlisted in-process
+- [Serving a subset of a server](serve.md): an allowlisted in-process
   `mcp.Server` for sandboxed agents.
 
 ## Stability

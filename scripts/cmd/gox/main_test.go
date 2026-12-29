@@ -126,6 +126,12 @@ func TestCheckStructureAndGenCommands(t *testing.T) { //nolint:paralleltest // u
 		t.Errorf("gen --check after gen: %d, %q", code, out)
 	}
 
+	f.Write("ulid/README.md", "# ulid\n\n[gone](gone.go)\n")
+	gox(t, f, "gen")
+	if code, out, _ := gox(t, f, "gen", "--check"); code != 1 || !strings.Contains(out, "ulid/README.md:3: link \"gone.go\"") {
+		t.Errorf("gen --check with a broken link: %d, %q", code, out)
+	}
+
 	if code, out, errOut := gox(t, f, "check-structure"); code != 0 || out != "structure: ok\n" {
 		t.Errorf("check-structure: %d, %q, %q", code, out, errOut)
 	}

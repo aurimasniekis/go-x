@@ -87,9 +87,9 @@ if v := metricstest.Value(t, m.Registry(), "shop_http_requests_total", "route", 
 
 ## Guides
 
-- [Instrument HTTP handlers](https://github.com/aurimasniekis/go-x/blob/main/metrics/docs/http.md)
-- [Service metrics: stores, jobs, backups, health and your own](https://github.com/aurimasniekis/go-x/blob/main/metrics/docs/service-metrics.md)
-- [Test metrics](https://github.com/aurimasniekis/go-x/blob/main/metrics/docs/testing.md)
+- [Instrument HTTP handlers](http.md)
+- [Service metrics: stores, jobs, backups, health and your own](service-metrics.md)
+- [Test metrics](testing.md)
 
 ## Stability
 

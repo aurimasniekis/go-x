@@ -46,8 +46,8 @@ for ev, err := range client.Stream(ctx, req) { // streaming
 
 ## Guides
 
-- [Using the Gemini adapter](https://github.com/aurimasniekis/go-x/blob/main/llm/gemini/docs/using-gemini.md): authentication, streaming, tools, structured output, thinking, models and testing.
-- [How requests and replies are mapped](https://github.com/aurimasniekis/go-x/blob/main/llm/gemini/docs/mapping.md): the exact translation, losses, errors and what is out of scope.
+- [Using the Gemini adapter](using-gemini.md): authentication, streaming, tools, structured output, thinking, models and testing.
+- [How requests and replies are mapped](mapping.md): the exact translation, losses, errors and what is out of scope.
 
 ## Stability
 

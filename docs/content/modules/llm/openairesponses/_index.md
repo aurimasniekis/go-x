@@ -49,9 +49,9 @@ What this adapter does, in short:
 
 ## Guides
 
-- [Reasoning and conversation state](https://github.com/aurimasniekis/go-x/blob/main/llm/openairesponses/docs/reasoning-and-state.md): stateless and stateful modes, sealed items, summaries.
-- [Requests, losses and Extra](https://github.com/aurimasniekis/go-x/blob/main/llm/openairesponses/docs/requests-and-losses.md): what maps to what, what is lost, and how to send fields the package does not model.
-- [Errors, streaming and compatible servers](https://github.com/aurimasniekis/go-x/blob/main/llm/openairesponses/docs/errors-and-servers.md): error kinds, ambiguous failures, stream failures, local and gateway servers.
+- [Reasoning and conversation state](reasoning-and-state.md): stateless and stateful modes, sealed items, summaries.
+- [Requests, losses and Extra](requests-and-losses.md): what maps to what, what is lost, and how to send fields the package does not model.
+- [Errors, streaming and compatible servers](errors-and-servers.md): error kinds, ambiguous failures, stream failures, local and gateway servers.
 
 ## Testing
 

@@ -79,7 +79,7 @@ m, err := token.NewManager(apiTokens, store,
 )
 ```
 
-See [Keeping existing tokens](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/legacy-tokens.md).
+See [Keeping existing tokens](legacy-tokens.md).
 
 Child tokens (`IssueInput.ParentID`) inherit the owner and source
 restrictions, cannot outlive their parent and are revoked with it.
@@ -103,7 +103,7 @@ safe := apiKeys.Redact(logLine)                   // acme_<id>_[REDACTED]
 ```
 
 The store must implement `token.PublicIDStore` (`MemoryStore` does; see
-[Implementing a store](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/storage.md)). `Format.Pattern` gives the same
+[Implementing a store](storage.md)). `Format.Pattern` gives the same
 rule to other maskers, such as the `redact` module's `WithPatterns`.
 
 ## Behaviour
@@ -153,11 +153,11 @@ rule to other maskers, such as the `redact` module's `WithPatterns`.
 
 ## Guides
 
-- [Issuing and authenticating tokens](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/issuing.md)
-- [Keeping existing tokens](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/legacy-tokens.md)
-- [Implementing a store](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/storage.md)
-- [Digests and key rotation](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/hashing.md)
-- [Threat model](https://github.com/aurimasniekis/go-x/blob/main/auth/token/docs/threat-model.md)
+- [Issuing and authenticating tokens](issuing.md)
+- [Keeping existing tokens](legacy-tokens.md)
+- [Implementing a store](storage.md)
+- [Digests and key rotation](hashing.md)
+- [Threat model](threat-model.md)
 
 ## Stability
 

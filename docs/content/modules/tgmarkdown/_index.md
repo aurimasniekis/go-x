@@ -53,9 +53,9 @@ for _, part := range msg.Parts {
 
 ## Guides
 
-- [Rendering and splitting](https://github.com/aurimasniekis/go-x/blob/main/tgmarkdown/docs/rendering.md): what each Markdown construct becomes, limits, parts and code-block hooks.
-- [Links and safety](https://github.com/aurimasniekis/go-x/blob/main/tgmarkdown/docs/safety.md): the link policy, rewriting links, hostile-input caps.
-- [Inbound messages](https://github.com/aurimasniekis/go-x/blob/main/tgmarkdown/docs/inbound.md): converting received text and entities back to Markdown.
+- [Rendering and splitting](rendering.md): what each Markdown construct becomes, limits, parts and code-block hooks.
+- [Links and safety](safety.md): the link policy, rewriting links, hostile-input caps.
+- [Inbound messages](inbound.md): converting received text and entities back to Markdown.
 
 ## Stability
 

@@ -46,9 +46,9 @@ of a timed instance is the master's exact duration.
 
 ## Guides
 
-- [Recurrence expansion](https://github.com/aurimasniekis/go-x/blob/main/ical/docs/recurrence.md): windows, DST, overrides, EXDATE, this-and-future splits.
-- [VTIMEZONE](https://github.com/aurimasniekis/go-x/blob/main/ical/docs/vtimezone.md): what is generated and how to embed it.
-- [Server interoperability](https://github.com/aurimasniekis/go-x/blob/main/ical/docs/interop.md): the `VALUE=TEXT` workaround for Radicale and the unquoted `getetag` of go-webdav.
+- [Recurrence expansion](recurrence.md): windows, DST, overrides, EXDATE, this-and-future splits.
+- [VTIMEZONE](vtimezone.md): what is generated and how to embed it.
+- [Server interoperability](interop.md): the `VALUE=TEXT` workaround for Radicale and the unquoted `getetag` of go-webdav.
 
 ## Stability
 

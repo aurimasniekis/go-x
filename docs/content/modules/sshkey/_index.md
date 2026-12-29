@@ -45,9 +45,9 @@ over SSH to the keys you allow; see the guides.
 
 ## Guides
 
-- [Keys and known_hosts](https://github.com/aurimasniekis/go-x/blob/main/sshkey/docs/keys.md): generating keys, fingerprints, validating pinned host keys.
-- [Git over SSH with an ephemeral agent](https://github.com/aurimasniekis/go-x/blob/main/sshkey/docs/agent.md): what `agentsock` guarantees and how to run git with it.
-- [Testing git over SSH](https://github.com/aurimasniekis/go-x/blob/main/sshkey/docs/testing.md): `sshtest.GitServer`, pushes, confining paths.
+- [Keys and known_hosts](keys.md): generating keys, fingerprints, validating pinned host keys.
+- [Git over SSH with an ephemeral agent](agent.md): what `agentsock` guarantees and how to run git with it.
+- [Testing git over SSH](testing.md): `sshtest.GitServer`, pushes, confining paths.
 
 ## Stability
 

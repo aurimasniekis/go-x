@@ -42,7 +42,7 @@ without `os.Exit` and signals, so tests run commands with buffers.
 
 ## Docs
 
-- [Guides](https://github.com/aurimasniekis/go-x/blob/main/cli/docs/) in this module: [commands and exit codes](https://github.com/aurimasniekis/go-x/blob/main/cli/docs/commands.md).
+- [Guides](https://github.com/aurimasniekis/go-x/blob/main/cli/docs/) in this module: [commands and exit codes](commands.md).
 - API reference: <https://pkg.go.dev/github.com/aurimasniekis/go-x/cli>
 
 ## Guides and examples

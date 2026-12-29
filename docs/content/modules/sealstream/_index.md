@@ -22,7 +22,7 @@ another kind or ID fails to open. Memory use stays at a few frames for
 streams of any size.
 
 The wire format is SMBAK1 as written by go-spaceman, documented byte by
-byte in [the format guide](https://github.com/aurimasniekis/go-x/blob/main/sealstream/docs/format.md), and the tests include streams
+byte in [the format guide](format.md), and the tests include streams
 written by go-spaceman.
 
 > **Security notice.** The SMBAK1 format has had no external
@@ -66,9 +66,9 @@ write it somewhere you can discard if the final read returns an error.
 
 ## Guides
 
-- [Seal and open streams](https://github.com/aurimasniekis/go-x/blob/main/sealstream/docs/usage.md): headers, kinds and IDs, errors,
+- [Seal and open streams](usage.md): headers, kinds and IDs, errors,
   atomic output, key rotation and what the reader guarantees.
-- [The SMBAK1 format](https://github.com/aurimasniekis/go-x/blob/main/sealstream/docs/format.md): every byte of the wire format, the
+- [The SMBAK1 format](format.md): every byte of the wire format, the
   key derivation, and how to read go-spaceman backups.
 
 ## Stability

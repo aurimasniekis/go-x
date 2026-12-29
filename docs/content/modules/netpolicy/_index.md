@@ -80,7 +80,7 @@ if !netpolicy.SameSite(issuerURL, jwksURL, publicsuffix.List) { // or nil for th
 ## Behaviour
 
 - **Addresses**: the full table of what is blocked, and why, is in the
-  [address rules](https://github.com/aurimasniekis/go-x/blob/main/netpolicy/docs/addresses.md) guide. IPv4-mapped, NAT64 and 6to4
+  [address rules](addresses.md) guide. IPv4-mapped, NAT64 and 6to4
   addresses are judged by the IPv4 address they carry. Teredo addresses are
   never public, and are refused outright when the embedded client IPv4
   address is never allowed. NAT64 local-use (`64:ff9b:1::/48`) addresses
@@ -96,15 +96,15 @@ if !netpolicy.SameSite(issuerURL, jwksURL, publicsuffix.List) { // or nil for th
   the guarded transport or dial check for a client or dialer of your own.
 - **Trusted endpoint**: `TrustedEndpoint(baseURL)` returns a policy that
   allows plain http and a loopback or private address for that one host,
-  nothing else. See [Streaming and trusted endpoints](https://github.com/aurimasniekis/go-x/blob/main/netpolicy/docs/streaming.md).
+  nothing else. See [Streaming and trusted endpoints](streaming.md).
 - **Bounded**: `Fetch` reads at most `maxBytes` (default 1 MiB), response
   headers are limited to 64 KiB, and the client has a total timeout
   (default 30 s).
 - **Errors**: never contain a URL's path, query or user information, which
   often carry tokens.
 
-The [threat model](https://github.com/aurimasniekis/go-x/blob/main/netpolicy/docs/threat-model.md) says what the module defends
-against and what it leaves to you; [fetching](https://github.com/aurimasniekis/go-x/blob/main/netpolicy/docs/fetching.md) covers
+The [threat model](threat-model.md) says what the module defends
+against and what it leaves to you; [fetching](fetching.md) covers
 clients, errors and common integrations.
 
 ## Stability

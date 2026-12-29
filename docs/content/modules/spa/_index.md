@@ -72,11 +72,11 @@ application's own format. A `Handler` is safe for concurrent use.
 
 ## Guides
 
-- [Embedding and mounting](https://github.com/aurimasniekis/go-x/blob/main/spa/docs/embedding.md): go:embed, `Sub`, the API
+- [Embedding and mounting](embedding.md): go:embed, `Sub`, the API
   prefix, a UI that is not built, error envelopes and development servers.
-- [Caching](https://github.com/aurimasniekis/go-x/blob/main/spa/docs/caching.md): what each file gets, service workers, ETags and
+- [Caching](caching.md): what each file gets, service workers, ETags and
   deploys.
-- [Content Security Policy and nonces](https://github.com/aurimasniekis/go-x/blob/main/spa/docs/csp.md): `StrictCSP`, nonces from
+- [Content Security Policy and nonces](csp.md): `StrictCSP`, nonces from
   middleware or the handler, the meta tag and what is rewritten.
 
 ## Stability

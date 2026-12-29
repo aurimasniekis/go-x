@@ -30,7 +30,7 @@ mechanism. `Bus` and `Sub` are safe for concurrent use.
 
 ## Guides
 
-- [Lossy delivery](https://github.com/aurimasniekis/go-x/blob/main/pubsub/docs/lossy-delivery.md): drops, queue sizing, pairing with a durable store.
+- [Lossy delivery](lossy-delivery.md): drops, queue sizing, pairing with a durable store.
 
 ## Stability
 

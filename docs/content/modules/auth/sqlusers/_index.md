@@ -32,9 +32,9 @@ accounts are this module's job. Both must share one database file.
 An account change a signed-in user asks auth/webapi for, such as a new
 password, is stored only if the session is still live and the account
 unchanged when it is written: see
-[changes a signed-in user asks for](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md). With
+[changes a signed-in user asks for](wiring.md). With
 `webapi.WithStrictAudit` it is stored together with auth/webapi's audit event
-(see [Recording changes](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/recording.md)).
+(see [Recording changes](recording.md)).
 
 ## Usage
 
@@ -59,11 +59,11 @@ admin, err := users.CreateFirst(ctx, sqlusers.NewAccount{Username: "alice", Pass
 Pass `store` as `webapi.Config.Users`.
 A write for a request whose session or API token has ended stores nothing.
 Upgrading from 0.2.1 or older? Read
-[what changes](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md). A context that carries a signed-in
+[what changes](wiring.md). A context that carries a signed-in
 principal is checked as that caller; a context without one is a system call,
 so **guard the routes** that reach the `Service`. Routes with another kind of
 sign-in, such as auth/oauth access tokens, also need
-[`WithCaller`](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md).
+[`WithCaller`](wiring.md).
 
 ## Ending all access
 
@@ -75,8 +75,8 @@ _, err = users.Update(ctx, id, sqlusers.Change{Password: &pw, EndAccess: true}, 
 _, err = users.ResetTwoFactor(ctx, id, sqlusers.WithEndAccess())
 ```
 
-OAuth grants need a [`WithRevoke`](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md) function. See
-[recovering a compromised account](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md) for the other steps.
+OAuth grants need a [`WithRevoke`](wiring.md) function. See
+[recovering a compromised account](wiring.md) for the other steps.
 
 ## Recording changes
 
@@ -92,7 +92,7 @@ store := sqlusers.New(db, sqlusers.WithRecord(
     }))
 ```
 
-See [Recording changes](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/recording.md) for the list of writes and rules.
+See [Recording changes](recording.md) for the list of writes and rules.
 
 ## Errors
 
@@ -112,12 +112,12 @@ Test with `errors.Is`; each error carries an
 
 ## Guides
 
-- [Wiring](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/wiring.md): the collaborators, routes, SSO and OAuth.
-- [Roles and groups](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/roles-and-groups.md): the rules every change follows,
+- [Wiring](wiring.md): the collaborators, routes, SSO and OAuth.
+- [Roles and groups](roles-and-groups.md): the rules every change follows,
   and managers.
-- [Recording changes](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/recording.md): audit entries and events that cannot
+- [Recording changes](recording.md): audit entries and events that cannot
   get lost.
-- [Moving from your own tables](https://github.com/aurimasniekis/go-x/blob/main/auth/sqlusers/docs/migrating.md).
+- [Moving from your own tables](migrating.md).
 
 ## Stability
 

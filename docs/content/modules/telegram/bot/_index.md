@@ -74,10 +74,10 @@ API method without a typed wrapper.
 - **Not included**: inline mode, payments, games, and the hundreds of other
   methods; use `Call` with your own types.
 
-The guides cover [updates and webhooks](https://github.com/aurimasniekis/go-x/blob/main/telegram/bot/docs/updates.md),
-[errors and retries](https://github.com/aurimasniekis/go-x/blob/main/telegram/bot/docs/errors.md), [files](https://github.com/aurimasniekis/go-x/blob/main/telegram/bot/docs/files.md),
-[uploads, topics and chat management](https://github.com/aurimasniekis/go-x/blob/main/telegram/bot/docs/uploads.md) and
-[testing](https://github.com/aurimasniekis/go-x/blob/main/telegram/bot/docs/testing.md).
+The guides cover [updates and webhooks](updates.md),
+[errors and retries](errors.md), [files](files.md),
+[uploads, topics and chat management](uploads.md) and
+[testing](testing.md).
 
 ## Sending without hitting flood control
 
@@ -85,7 +85,7 @@ The guides cover [updates and webhooks](https://github.com/aurimasniekis/go-x/bl
 rate limits: a global bucket and one per chat or group, priorities, one call
 in flight per chat, coalescing by key, pauses on 429, blocked-chat handling
 and bounded queues with an overflow notice. It needs the `clock` and
-`backoff` modules; see the [send queue guide](https://github.com/aurimasniekis/go-x/blob/main/telegram/bot/docs/sendqueue.md).
+`backoff` modules; see the [send queue guide](sendqueue.md).
 
 ```go
 q, _ := sendqueue.New(api)

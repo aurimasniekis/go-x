@@ -43,10 +43,10 @@ s, err := settings.FindSession(os.DirFS("/srv/codex"), startedAt)
 
 ## Guides
 
-- [Launching Codex](https://github.com/aurimasniekis/go-x/blob/main/codex/settings/docs/launch.md): the flags and TOML overrides a profile
+- [Launching Codex](launch.md): the flags and TOML overrides a profile
   renders, providers, MCP servers and what stays out of argv.
-- [Writing CODEX_HOME](https://github.com/aurimasniekis/go-x/blob/main/codex/settings/docs/apply.md): what `Apply` writes, owns and removes.
-- [Finding sessions](https://github.com/aurimasniekis/go-x/blob/main/codex/settings/docs/sessions.md): discover the session ID to resume.
+- [Writing CODEX_HOME](apply.md): what `Apply` writes, owns and removes.
+- [Finding sessions](sessions.md): discover the session ID to resume.
 
 ## Stability
 

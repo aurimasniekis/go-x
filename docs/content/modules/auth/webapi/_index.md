@@ -53,7 +53,7 @@ api.Mount(mux) // /auth/...
 Without options the API is already safe by default: an in-memory throttle,
 no SSO, no account creation from SSO, no audit sink. TOTP secrets are stored
 as given unless you set a `Sealer`: always do in production. See the
-[configuration guide](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/configuration.md).
+[configuration guide](configuration.md).
 
 ## Endpoints
 
@@ -82,10 +82,10 @@ without a session.
 | `GET /tokens` | session | The user's tokens, without raw values. |
 | `DELETE /tokens/{id}` | session, CSRF | Revokes a token; 404 for anyone else's. |
 | `GET /sso/{provider}/start?next=&reauth=1` | nothing (`reauth`: session) | 303 to the provider. `next` is a local path; anything else is ignored. Rate limited per network: over the limit it redirects with `sso_error=rate_limited`. A start that cannot reach the provider redirects with `sso_error=unavailable` and is audited. A failed `reauth=1` flow goes to the reauth failure path (`WithSSOReauthPaths`). `reauth=1` reauthenticates an account that has no password. |
-| `GET /sso/{provider}/callback` | binding cookie | 303 back into the SPA: to `next` or the success path; on error to the failure path with `?sso_error=failed\|denied\|unavailable\|not_allowed\|linked_elsewhere`, also for errors of the service itself (`failed`, audited with the reason `internal_error`) and for a provider that is not configured; 404 only without single sign-on. Refused and failed sign-ins store the provider's subject in the audit trail (see [failed callbacks](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/configuration.md)). It also completes link flows. This is the redirect URI to register at each identity provider: `<PublicURL><prefix>/sso/<id>/callback`, one per provider. The API sends it with every flow, so the `oidc.Client` needs no `oidc.WithRedirectURI`. |
+| `GET /sso/{provider}/callback` | binding cookie | 303 back into the SPA: to `next` or the success path; on error to the failure path with `?sso_error=failed\|denied\|unavailable\|not_allowed\|linked_elsewhere`, also for errors of the service itself (`failed`, audited with the reason `internal_error`) and for a provider that is not configured; 404 only without single sign-on. Refused and failed sign-ins store the provider's subject in the audit trail (see [failed callbacks](configuration.md)). It also completes link flows. This is the redirect URI to register at each identity provider: `<PublicURL><prefix>/sso/<id>/callback`, one per provider. The API sends it with every flow, so the `oidc.Client` needs no `oidc.WithRedirectURI`. |
 | `POST /sso/{provider}/link?next=` | step-up, CSRF | Optional JSON body `{"next": "/path"}`; `next` in the query wins when both are given, and either is validated as a local path. A start that cannot happen (rate limited, provider down) answers `application/problem+json`, not a redirect: 429 `rate_limited` with `Retry-After`, 503 `unavailable`. Starts linking a provider identity to the signed-in user and answers `{url}`, the provider's authorization URL, which the SPA navigates to. It is a POST with the CSRF token so another site cannot start a flow for the user, and the flow makes the provider authenticate the user again (`prompt=login`, `max_age=0`). The callback (the same redirect URI) links it, then goes to `next` or the success path (`WithSSOLinkPaths`; a failure goes to its failure path). The flow is bound to the user and the session. Finishing a link needs the second factor when the account has it on. Linking is by (issuer, subject) only, never by e-mail; an identity owned by another user ends in `sso_error=linked_elsewhere`, changing nothing. Needs a store that implements `IdentityLinker`. |
 | `GET /identities` | session | The user's linked identities: `{identities: [{id, issuer, provider, label, linked_at}]}`. Needs `IdentityLinker`. |
-| `DELETE /identities/{id}` | step-up, CSRF | 204; unlinks the identity and ends the user's other sessions that signed in through its issuer, also after the provider was renamed or removed ([details](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/configuration.md)). 409 `conflict` when it is the last way to sign in (no password and no other identity); 404 for anyone else's. Needs `IdentityLinker`. |
+| `DELETE /identities/{id}` | step-up, CSRF | 204; unlinks the identity and ends the user's other sessions that signed in through its issuer, also after the provider was renamed or removed ([details](configuration.md)). 409 `conflict` when it is the last way to sign in (no password and no other identity); 404 for anyone else's. Needs `IdentityLinker`. |
 
 "Step-up" endpoints answer 401 `reauth_required` when the last password
 sign-in is older than the session manager's reauthentication window (5 minutes
@@ -137,7 +137,7 @@ token of the request still works: call the check that
 `CallerCheckFrom(ctx)` returns. It does not look at the account, its
 permissions or the scope of a token. See
 "A check inside your own writes" in
-[changes during a sign-in](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/account-changes.md).
+[changes during a sign-in](account-changes.md).
 
 ## The UserStore contract
 
@@ -179,14 +179,14 @@ must commit the account change first, end the user's sessions second and revoke
 their tokens third. One transaction for both is enough only with sessions in the
 same serialized database; otherwise end the sessions again after the commit.
 The exact guarantee and its limits are in
-[changes during a sign-in](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/account-changes.md).
+[changes during a sign-in](account-changes.md).
 
 A store can also confirm, inside the transaction of an account or API token
 write, that the session which asks for it is still live: call the check that
 `ChangeCheckFrom(ctx)` returns. `webapitest.RunChangeCheck` proves it for a
 user store. See
 "A check inside the write" in
-[changes during a sign-in](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/account-changes.md).
+[changes during a sign-in](account-changes.md).
 
 With `webapi.WithStrictAudit()` a request fails when its audit event cannot be
 stored. A store can then write the event of a change in the transaction of the
@@ -194,7 +194,7 @@ change: call the record that `ChangeRecordFrom(ctx)` returns, last.
 `webapitest.RunChangeRecord` proves it. Sign-ins and new tokens are recorded
 before the client gets them, and ending sessions never waits for the log. See
 "Audit events stored with the change" in
-[changes during a sign-in](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/account-changes.md).
+[changes during a sign-in](account-changes.md).
 
 Check your implementation with `webapitest.Run`; `webapitest.MemoryStore` is a
 complete in-memory one for tests.
@@ -255,13 +255,13 @@ HTTPS.
 
 `api.OpenAPI()` returns an OpenAPI 3.1 document of the endpoints this
 configuration mounts, with schema names starting with `Auth` and descriptions
-of its operations and fields. Serve it at a URL of its own; see [API clients and event streams](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/clients-and-streams.md).
+of its operations and fields. Serve it at a URL of its own; see [API clients and event streams](clients-and-streams.md).
 
 ## Guides
 
-- [API clients and event streams](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/clients-and-streams.md): `Authenticate`, audit attribution, `EndWithSession` and `OpenAPI`.
-- [Configuration](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/configuration.md): every option, defaults and what to set in production.
-- [Threat model](https://github.com/aurimasniekis/go-x/blob/main/auth/webapi/docs/threat-model.md): what each protection stops and what is out of scope.
+- [API clients and event streams](clients-and-streams.md): `Authenticate`, audit attribution, `EndWithSession` and `OpenAPI`.
+- [Configuration](configuration.md): every option, defaults and what to set in production.
+- [Threat model](threat-model.md): what each protection stops and what is out of scope.
 
 ## Guides and examples
 

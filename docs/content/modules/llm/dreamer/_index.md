@@ -74,15 +74,15 @@ conformance suite for evidence sources.
 
 ## Guides
 
-- [Backends](https://github.com/aurimasniekis/go-x/blob/main/llm/dreamer/docs/backends.md): model mode, workspace mode, budgets and
+- [Backends](backends.md): model mode, workspace mode, budgets and
   writing a backend.
-- [Evidence](https://github.com/aurimasniekis/go-x/blob/main/llm/dreamer/docs/evidence.md): transcripts, logs and custom sources;
+- [Evidence](evidence.md): transcripts, logs and custom sources;
   cursors and budgets.
-- [Guardrails](https://github.com/aurimasniekis/go-x/blob/main/llm/dreamer/docs/guardrails.md): every check, its defaults and how to
+- [Guardrails](guardrails.md): every check, its defaults and how to
   tune it.
-- [Review and feedback](https://github.com/aurimasniekis/go-x/blob/main/llm/dreamer/docs/review.md): proposals, accept, reject,
+- [Review and feedback](review.md): proposals, accept, reject,
   comment, partial accepts and auto-merge.
-- [Scheduling](https://github.com/aurimasniekis/go-x/blob/main/llm/dreamer/docs/scheduling.md): when to dream, one proposal at a time,
+- [Scheduling](scheduling.md): when to dream, one proposal at a time,
   and running dreams from a job queue.
 
 ## Stability
