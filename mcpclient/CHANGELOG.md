@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/aurimasniekis/go-x/compare/mcpclient/v0.2.2...mcpclient/v0.2.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **mcpclient:** log only the scheme and host of server addresses ([#622](https://github.com/aurimasniekis/go-x/issues/622)) ([8041b7c](https://github.com/aurimasniekis/go-x/commit/8041b7c3254123d76111f11a05a108167ec95caf))
+
 ## [0.2.2](https://github.com/aurimasniekis/go-x/compare/mcpclient/v0.2.1...mcpclient/v0.2.2) (2026-12-28)
 
 
