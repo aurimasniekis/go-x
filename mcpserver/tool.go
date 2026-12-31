@@ -41,7 +41,8 @@ const (
 	// ClassExcluded marks an operation that must never be offered. [New]
 	// checks the tool and then drops it: it is not listed, not callable and
 	// not in [Server.Tools] or [Server.Markdown]. Use it to keep a
-	// deny-list next to the tools it denies.
+	// deny-list next to the tools it denies. [FromOpenAPI] builds no input
+	// schema for such an operation.
 	ClassExcluded Class = "excluded"
 )
 

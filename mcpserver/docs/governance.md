@@ -28,6 +28,8 @@ predefined classes; set a custom class from a `Classifier`.
   filter (below).
 - `ClassExcluded` is a deny-list entry: `New` checks the tool and drops it.
   It is not listed, not callable, and absent from `Tools` and `Markdown`.
+  `FromOpenAPI` does not read the parameters or request body of an excluded
+  operation (see [Offer an API as MCP tools](api-tools.md)).
 
 ## Per-principal filters and presets
 

@@ -16,7 +16,7 @@ Mark each operation agents may call:
 
 | Extension | Value | Meaning |
 | --------- | ----- | ------- |
-| `x-mcp-class` | `read`, `write` or `destructive` | Required: the operation becomes a tool |
+| `x-mcp-class` | `read`, `write`, `destructive`, `sensitive_read` or `excluded` | Required: the operation becomes a tool (`excluded`: [never offered](#excluded-operations)) |
 | `x-mcp-tool` | a tool name | Optional: the default is the operationId in snake_case (`listItems` becomes `list_items`) |
 | `x-mcp-permission` | a permission name | Optional: named in the description and `_meta` |
 
@@ -103,6 +103,21 @@ keeps the `body` argument when:
 `Tool.FlatBody` tells which tools were flattened. In a hand-written
 registry set `Body` and `FlatBody` yourself and describe the properties in
 `InputSchema`; without a schema, any argument is a body property.
+
+### Excluded operations
+
+`x-mcp-class: excluded` records that an operation must never be offered, for
+example an upload that takes a multipart or binary body and so could not be a
+tool at all. `FromOpenAPI` returns it, so you can list what is excluded, and
+`New` leaves it out. Its parameters and request body are not read: they never
+make the document fail. The returned tool has no `InputSchema` and no body, and
+its `Params` are only the placeholders of its path. It still needs a unique
+name (`x-mcp-tool` or an operationId), as every tool does.
+
+The same holds when a classifier sets `ClassExcluded`. To offer such an
+operation after all, change its class in the classifier, not on the returned
+tool, which describes no arguments beyond the path. If the classifier gives an
+excluded operation an `InputSchema`, the tool stays as the classifier made it.
 
 ## A classifier
 
