@@ -233,6 +233,19 @@ func TestPrepareConn(t *testing.T) {
 	}
 }
 
+func TestDefaultSendBuffer(t *testing.T) {
+	t.Parallel()
+	cfg, err := newConnConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &bufferedConn{}
+	prepareConn(conn, cfg.sendBuffer)
+	if conn.size != 64<<10 {
+		t.Errorf("send buffer = %d", conn.size)
+	}
+}
+
 func BenchmarkQueue(b *testing.B) {
 	q := roomy()
 	data := make([]byte, 64)

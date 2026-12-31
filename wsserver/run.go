@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/aurimasniekis/go-x/httpserver"
 )
 
 // reader reads all the time, so that pongs and close frames are handled
@@ -116,10 +118,13 @@ func (c *Conn) closeHandshake() {
 // supervisor owns the timers and the teardown of a connection.
 type supervisor struct {
 	c *Conn
-	// drain is set to nil once seen.
-	drain <-chan struct{}
-	guard Guard
-	log   []any
+	// drain, reqDone and signal are set to nil once seen or closed.
+	drain   <-chan struct{}
+	reqDone <-chan struct{}
+	// reqCause returns why the request's context ended.
+	reqCause func() error
+	signal   <-chan struct{}
+	guard    Guard
 
 	// startPing and startCheck send their result to pingResult and
 	// checkResult; they hold the contexts, which cancelPings and
@@ -165,30 +170,23 @@ func (s *supervisor) run(reqCtx, base context.Context, readerDone, writerDone <-
 	check := s.guard.Check
 	s.startCheck = func() context.CancelFunc {
 		ctx, cancel := context.WithCancel(checkCtx)
-		go func() { s.checkResult <- check(ctx) }()
+		go s.runCheck(ctx, check)
 		return cancel
 	}
-	reqDone := reqCtx.Done()
-	signal := s.guard.Signal
+	s.reqDone, s.reqCause = reqCtx.Done(), func() error { return context.Cause(reqCtx) }
+	s.signal = s.guard.Signal
 	s.pingNext = c.clock.After(c.cfg.pingEvery)
 	s.writeCheck = c.clock.After(c.cfg.writeTimeout)
 	if s.guard.Check != nil {
 		s.checkNext = c.clock.After(s.guard.every())
-	} else {
-		signal = nil
 	}
 
 	for running := true; running; {
 		select {
 		case <-c.done:
 			running = false
-		case <-reqDone:
-			reqDone = nil
-			if s.guard.signedOut(context.Cause(reqCtx)) {
-				c.end(ErrSessionEnded)
-			} else {
-				c.end(ErrClosed)
-			}
+		case <-s.reqDone:
+			s.requestEnded()
 		case <-s.drain:
 			s.drain = nil
 			c.end(ErrDraining)
@@ -213,23 +211,63 @@ func (s *supervisor) run(reqCtx, base context.Context, readerDone, writerDone <-
 			}
 			s.lastWrite = seq
 			s.writeCheck = c.clock.After(c.cfg.writeTimeout)
-		case _, ok := <-signal:
-			if !ok {
-				signal = nil
-				continue
-			}
-			s.check()
+		case _, ok := <-s.signal:
+			s.signaled(ok)
 		case <-s.checkNext:
 			s.check()
-		case err := <-s.checkResult:
-			s.checked(err)
+		case cause := <-s.checkResult:
+			s.checked(cause)
 		case <-s.checkBy:
-			s.checkBy = nil
-			s.warnCheck()
-			c.end(ErrGuardFailed)
+			s.checkExpired()
 		}
 	}
 	s.teardown(readerDone, writerDone)
+}
+
+func (s *supervisor) requestEnded() {
+	s.reqDone = nil
+	switch cause := s.reqCause(); {
+	case errors.Is(cause, httpserver.ErrDraining):
+		s.c.end(ErrDraining)
+	case s.guard.signedOut(cause):
+		s.revoke(ErrSessionEnded)
+	default:
+		s.c.end(ErrClosed)
+	}
+}
+
+// revoke ends the connection for what the guard found. A connection that is
+// already flushing keeps its cause and loses what is still queued.
+func (s *supervisor) revoke(cause error) {
+	s.c.end(cause)
+	s.c.queue.stop(true)
+}
+
+func (s *supervisor) signaled(open bool) {
+	if !open {
+		s.signal = nil
+		return
+	}
+	s.check()
+}
+
+// runCheck runs one check and sends the cause of the end it asks for, nil for
+// none. The default stands when the check panics or never returns.
+func (s *supervisor) runCheck(ctx context.Context, check func(context.Context) error) {
+	cause := ErrGuardFailed
+	defer func() {
+		if v := recover(); v != nil {
+			s.c.logPanic("websocket session check panicked", v)
+		}
+		s.checkResult <- cause
+	}()
+	cause = classify(check(ctx))
+}
+
+func (s *supervisor) checkExpired() {
+	s.checkBy = nil
+	s.warnCheck()
+	s.revoke(ErrGuardFailed)
 }
 
 func (s *supervisor) ping() {
@@ -280,14 +318,14 @@ func (s *supervisor) check() {
 	s.cancelOne = s.startCheck()
 }
 
-func (s *supervisor) checked(err error) {
+func (s *supervisor) checked(cause error) {
 	s.checking, s.checkBy = false, nil
 	s.cancelOne()
-	if cause := classify(err); cause != nil {
+	if cause != nil {
 		if errors.Is(cause, ErrGuardFailed) {
 			s.warnCheck()
 		}
-		s.c.end(cause)
+		s.revoke(cause)
 		return
 	}
 	if s.checkPending {
@@ -298,7 +336,31 @@ func (s *supervisor) checked(err error) {
 }
 
 func (s *supervisor) warnCheck() {
-	s.c.logger.Warn("websocket session check failed", s.log...)
+	s.c.logger.Warn("websocket session check failed", s.c.log...)
+}
+
+// flush waits for the writer, at most the close timeout. The sign-in can end
+// while the queue is being sent, so the guard is still watched.
+func (s *supervisor) flush(writerDone <-chan struct{}) {
+	late := s.c.clock.After(s.c.cfg.closeTimeout)
+	for {
+		select {
+		case <-writerDone:
+			return
+		case <-late:
+			return
+		case <-s.reqDone:
+			s.requestEnded()
+		case _, ok := <-s.signal:
+			s.signaled(ok)
+		case <-s.checkNext:
+			s.check()
+		case cause := <-s.checkResult:
+			s.checked(cause)
+		case <-s.checkBy:
+			s.checkExpired()
+		}
+	}
 }
 
 // teardown lets the writer finish within the close timeout, closes the
@@ -308,12 +370,18 @@ func (s *supervisor) teardown(readerDone, writerDone <-chan struct{}) {
 	c.mu.Lock()
 	mode := c.mode
 	c.mu.Unlock()
-	s.cancelChecks()
-	if mode != endCut {
+	switch mode {
+	case endFlush:
+		s.flush(writerDone)
+		s.cancelChecks()
+	case endDrop:
+		s.cancelChecks()
 		select {
 		case <-writerDone:
 		case <-c.clock.After(c.cfg.closeTimeout):
 		}
+	case endCut:
+		s.cancelChecks()
 	}
 	// Closing fails only for a connection that is already closed.
 	_ = c.raw.Close()

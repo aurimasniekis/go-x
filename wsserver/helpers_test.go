@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -28,6 +29,8 @@ type pipeListener struct {
 	conns chan net.Conn
 	done  chan struct{}
 	once  sync.Once
+	// wrap, when set, wraps the server's end of each connection.
+	wrap func(net.Conn) net.Conn
 }
 
 func newPipeListener() *pipeListener {
@@ -52,6 +55,9 @@ func (l *pipeListener) Addr() net.Addr { return &net.UnixAddr{Name: "pipe", Net:
 
 func (l *pipeListener) dial(context.Context, string, string) (net.Conn, error) {
 	client, server := net.Pipe()
+	if l.wrap != nil {
+		server = l.wrap(server)
+	}
 	select {
 	case l.conns <- server:
 		return client, nil
@@ -124,7 +130,8 @@ func newEnv(t *testing.T, opts ...wsserver.ServerOption) *env {
 		e.accepted <- c
 		e.handle(c, r)
 	})
-	e.http = &http.Server{Handler: mux, ReadHeaderTimeout: time.Hour}
+	// net/http reports recovered panics here.
+	e.http = &http.Server{Handler: mux, ReadHeaderTimeout: time.Hour, ErrorLog: log.New(e.logs, "", 0)}
 	return e
 }
 
@@ -231,6 +238,16 @@ func (c *client) wantClose(code int, reason string) {
 	c.t.Helper()
 	if got, text := c.closeStatus(); got != code || text != reason {
 		c.t.Errorf("close %d %q, want %d %q", got, text, code, reason)
+	}
+}
+
+// wantNextClose is wantClose with no message before the close frame.
+func (c *client) wantNextClose(code int, reason string) {
+	c.t.Helper()
+	got, err := c.read()
+	ce, ok := errors.AsType[websocket.CloseError](err)
+	if !ok || int(ce.Code) != code || ce.Reason != reason {
+		c.t.Errorf("read %q, %v; want close %d %q", got, err, code, reason)
 	}
 }
 

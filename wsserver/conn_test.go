@@ -389,20 +389,31 @@ func TestPing(t *testing.T) {
 
 func TestWriteTimeout(t *testing.T) {
 	t.Parallel()
-	run(t, func(t *testing.T, e *env) {
-		t.Helper()
-		e.opts = []wsserver.ConnOption{wsserver.WithWriteTimeout(2 * time.Second)}
-		c := e.connect()
-		defer c.drop()
-		start := time.Now()
-		if err := c.conn.TrySend(wsserver.Bulk, wsserver.Text, []byte("never read")); err != nil {
-			t.Fatal(err)
-		}
-		wantCause(t, c.conn, wsserver.ErrWriteTimeout)
-		if got := time.Since(start); got < 2*time.Second || got > 4*time.Second {
-			t.Errorf("ended after %v of fake time", got)
-		}
-	})
+	for name, tc := range map[string]struct {
+		opts    []wsserver.ConnOption
+		timeout time.Duration
+	}{
+		"default": {nil, 30 * time.Second},
+		"set":     {[]wsserver.ConnOption{wsserver.WithWriteTimeout(2 * time.Second)}, 2 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run(t, func(t *testing.T, e *env) {
+				t.Helper()
+				e.opts = tc.opts
+				c := e.connect()
+				defer c.drop()
+				start := time.Now()
+				if err := c.conn.TrySend(wsserver.Bulk, wsserver.Text, []byte("never read")); err != nil {
+					t.Fatal(err)
+				}
+				wantCause(t, c.conn, wsserver.ErrWriteTimeout)
+				if got := time.Since(start); got < tc.timeout || got > 2*tc.timeout {
+					t.Errorf("ended after %v of fake time", got)
+				}
+			})
+		})
+	}
 }
 
 // A full queue makes Send wait; room, its context and the end wake it.

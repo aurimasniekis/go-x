@@ -66,6 +66,10 @@ mux.Handle("GET /terminal/{id}/socket",
 `EndWithSession` also ends the request when its check fails, so such a socket
 reports "session ended" for a failing store too.
 
+`ContextGuard` alone relies on such middleware: if nothing cancels the
+request's context at sign-out, nothing ends the socket. `Signal` and `Every`
+only say when to run `Check`, so setting one without `Check` is refused.
+
 ## Permissions
 
 A session check says nothing about what the user may still do. If access to
@@ -103,6 +107,14 @@ guard.Check = func(ctx context.Context) error {
 `WithCloseStatus` replaces the code and reason for the first five causes
 after `Close`, for example 4401 for `ErrSessionEnded`.
 
+`Close` and draining send the queue first. The guard is still watched while
+they do: a sign-out or a failed check drops what is left, and the close code
+and `Err` stay those of `Close` or the drain.
+
 A check that takes longer than 10 seconds counts as failed. Make it return
 when its context ends: a connection keeps its place in the limits until it
 does.
+
+A check that panics after the upgrade ends its socket as "check failed"; the
+panic is logged with its stack and the type of its value. A panic in the
+first check, inside `Accept`, reaches the HTTP server as any handler's does.

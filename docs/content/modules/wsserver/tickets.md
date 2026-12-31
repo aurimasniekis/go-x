@@ -44,5 +44,10 @@ func TestStore(t *testing.T) {
 }
 ```
 
+A store must also delete the expired tickets that nobody redeemed, for example
+on each `Put` or from a periodic job, or they pile up. And it must limit the
+tickets of one session, as the in-memory store does, so that one signed-in
+user cannot fill it; return `ErrTooManyTickets` or drop the oldest.
+
 A store's errors turn into a 503 response. Do not put digests or session IDs
 into them.

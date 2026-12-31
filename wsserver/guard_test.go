@@ -83,7 +83,7 @@ func TestGuard(t *testing.T) {
 				t.Errorf("Read = %q %v", b, err)
 			}
 			c.mustRead("in flight")
-			c.wantClose(1008, "session ended")
+			c.wantNextClose(1008, "session ended")
 		})
 	})
 

@@ -49,6 +49,11 @@ type Upgrade struct {
 // Accept removes the ticket from r.Header before anything else, so later code
 // cannot log it.
 //
+// A panic in code that Accept calls, such as the guard's first check, the
+// ticket store or the error writer, is not recovered: the reserved place is
+// freed, a connection that was already hijacked is closed and the panic
+// continues.
+//
 // The handler must stay until the connection has ended: when it returns, the
 // request's context ends and so does the connection.
 func (s *Server) Accept(w http.ResponseWriter, r *http.Request, u Upgrade, opts ...ConnOption) (*Conn, error) {
@@ -85,12 +90,7 @@ func (s *Server) Accept(w http.ResponseWriter, r *http.Request, u Upgrade, opts 
 		return nil, s.refuse(w, r, u, f)
 	}
 
-	c, err := s.admit(w, r, u, cfg, hj, tickets[0])
-	if err != nil {
-		s.release(u.Subject.UserID, nil)
-		return nil, err
-	}
-	return c, nil
+	return s.admit(w, r, u, cfg, hj, tickets[0])
 }
 
 // Codes of refusals that apperr has no constant for.
@@ -142,17 +142,34 @@ func (s *Server) checkRequest(w http.ResponseWriter, r *http.Request, u Upgrade)
 }
 
 // admit runs the steps that need the reserved place: the first check of the
-// guard, the ticket and the upgrade.
+// guard, the ticket and the upgrade. It frees the place unless the
+// connection has started, also when something it calls panics.
 func (s *Server) admit(w http.ResponseWriter, r *http.Request, u Upgrade, cfg connConfig,
 	hj http.Hijacker, ticket string,
 ) (*Conn, error) {
-	if cause := s.firstCheck(r.Context(), u.Guard); cause != nil {
-		code := apperr.CodeUnauthenticated
-		reason := "session ended"
-		if errors.Is(cause, ErrGuardFailed) {
-			code, reason = apperr.CodeUnavailable, "session check failed"
+	hw := &hijackWriter{ResponseWriter: w, hijacker: hj}
+	started := false
+	defer func() {
+		if started {
+			return
 		}
-		return nil, s.refuse(w, r, u, &refusal{code, reason, cause})
+		// After a panic past the hijack nobody else closes it. Closing fails
+		// only for a connection that is already closed.
+		if hw.conn != nil {
+			_ = hw.conn.Close()
+		}
+		s.release(u.Subject.UserID, nil)
+	}()
+
+	if cause := s.firstCheck(r.Context(), u.Guard); cause != nil {
+		f := &refusal{apperr.CodeUnauthenticated, "session ended", cause}
+		switch {
+		case errors.Is(cause, ErrDraining):
+			f = drainingRefusal()
+		case errors.Is(cause, ErrGuardFailed):
+			f = &refusal{apperr.CodeUnavailable, "session check failed", cause}
+		}
+		return nil, s.refuse(w, r, u, f)
 	}
 	if err := s.tickets.Redeem(r.Context(), ticket, u.Subject); err != nil {
 		f := &refusal{apperr.CodeForbidden, "ticket refused", ErrTicketRefused}
@@ -162,7 +179,6 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, u Upgrade, cfg co
 		return nil, s.refuse(w, r, u, f)
 	}
 
-	hw := &hijackWriter{ResponseWriter: w, hijacker: hj}
 	ws, err := websocket.Accept(hw, r, &websocket.AcceptOptions{
 		Subprotocols: u.Protocols,
 		// The origin was checked above, more strictly than the library does.
@@ -176,11 +192,15 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, u Upgrade, cfg co
 		return nil, apperr.Wrap(f.code, fmt.Errorf("%w: %w", f.err, err), "websocket refused: %s", f.reason)
 	}
 	ws.SetReadLimit(cfg.readLimit)
-	return s.start(r, u, cfg, ws, hw.conn), nil
+	c := s.start(r, u, cfg, ws, hw.conn)
+	started = true
+	return c, nil
 }
 
 // start creates the connection and its goroutines.
 func (s *Server) start(r *http.Request, u Upgrade, cfg connConfig, ws *websocket.Conn, nc net.Conn) *Conn {
+	// Nothing after register may panic, so the clock is read first.
+	started := s.cfg.clock.Now()
 	c := &Conn{
 		ws:       ws,
 		raw:      prepareConn(nc, cfg.sendBuffer),
@@ -193,6 +213,11 @@ func (s *Server) start(r *http.Request, u Upgrade, cfg connConfig, ws *websocket
 		done:     make(chan struct{}),
 		closed:   make(chan struct{}),
 	}
+	c.log = []any{
+		slog.String("pattern", r.Pattern),
+		slog.String("user_id", u.Subject.UserID),
+		slog.String("protocol", c.protocol),
+	}
 	// The connection's goroutines end through the connection, not through
 	// the request's context, which only the supervisor watches.
 	base := context.WithoutCancel(r.Context())
@@ -202,11 +227,6 @@ func (s *Server) start(r *http.Request, u Upgrade, cfg connConfig, ws *websocket
 		guard:       u.Guard,
 		pingResult:  make(chan error, 1),
 		checkResult: make(chan error, 1),
-		log: []any{
-			slog.String("pattern", r.Pattern),
-			slog.String("user_id", u.Subject.UserID),
-			slog.String("protocol", c.protocol),
-		},
 	}
 
 	if s.register(c) {
@@ -221,8 +241,8 @@ func (s *Server) start(r *http.Request, u Upgrade, cfg connConfig, ws *websocket
 		defer close(writerDone)
 		c.writer(base)
 	}()
-	reqCtx, started := r.Context(), s.cfg.clock.Now()
-	user, logger, attrs := u.Subject.UserID, s.cfg.logger, sup.log
+	reqCtx := r.Context()
+	user, logger, attrs := u.Subject.UserID, s.cfg.logger, c.log
 	go func() {
 		defer s.release(user, c)
 		sup.run(reqCtx, base, readerDone, writerDone)
@@ -236,6 +256,11 @@ func (s *Server) start(r *http.Request, u Upgrade, cfg connConfig, ws *websocket
 // firstCheck returns nil when the sign-in is good, else ErrSessionEnded or
 // ErrGuardFailed.
 func (s *Server) firstCheck(ctx context.Context, g Guard) error {
+	// A context that a drain canceled says nothing about the sign-in.
+	draining := func() bool { return errors.Is(context.Cause(ctx), httpserver.ErrDraining) }
+	if draining() {
+		return ErrDraining
+	}
 	if cause := context.Cause(ctx); g.context && cause != nil {
 		if g.signedOut(cause) {
 			return ErrSessionEnded
@@ -261,17 +286,26 @@ func (s *Server) firstCheck(ctx context.Context, g Guard) error {
 			expired <- false
 		}
 	}()
-	err := g.Check(checkCtx)
-	close(checked)
-	if <-expired {
+	err := func() error {
+		// Also on a panic, so that the timer's goroutine ends.
+		defer close(checked)
+		return g.Check(checkCtx)
+	}()
+	timedOut := <-expired
+	switch cause := classify(err); {
+	case draining():
+		return ErrDraining
+	case timedOut:
 		return ErrGuardFailed
+	default:
+		return cause
 	}
-	return classify(err)
 }
 
 func (u Upgrade) validate() error {
 	if !u.Guard.valid() {
-		return fmt.Errorf("%w: the guard needs a check or the request context, and a non-negative interval", ErrInvalidOption)
+		return fmt.Errorf("%w: the guard needs a check, or is an unchanged ContextGuard; "+
+			"the interval must not be negative", ErrInvalidOption)
 	}
 	if len(u.Protocols) == 0 {
 		return fmt.Errorf("%w: no protocols", ErrInvalidOption)

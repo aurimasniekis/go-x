@@ -19,9 +19,20 @@ be `Bulk`.
 
 A control message still waits for the bulk message being written and for the
 bytes already in the socket or a proxy. Keep bulk messages at 16 to 32 KiB.
-The module sets a send buffer of 256 KiB for the same reason; a larger one
+The module sets a send buffer of 64 KiB for the same reason; a larger one
 (`WithSendBuffer`) buys throughput over long round trips at the price of
 latency for control.
+
+## Slow links
+
+A message is written only when the socket takes it, behind what is already
+buffered, and a pong waits behind the same bytes. So the send buffer size
+divided by the speed of the slowest link you serve must stay well below both
+the write timeout (30 seconds, `WithWriteTimeout`) and the ping timeout
+(10 seconds, `WithPing`). Otherwise a healthy peer that reads steadily but
+slowly is cut. The system may allocate more than the size asked for (Linux
+doubles it), and a proxy adds its own buffers. When you raise the buffer,
+check this again.
 
 ## Bounds
 
@@ -34,7 +45,8 @@ The message being written counts until its write returns. A message larger
 than its whole queue is refused with `ErrMessageTooLarge`.
 
 When a queue is full, `Send` waits and `TrySend` returns `ErrQueueFull`. A
-peer that accepts nothing is cut by the write timeout.
+peer that does not take a message within the write timeout is cut, whether
+it reads nothing or only too slowly; see [slow links](#slow-links).
 
 ## A terminal and a log view
 

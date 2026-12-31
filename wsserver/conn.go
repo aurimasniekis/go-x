@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
@@ -81,10 +83,12 @@ type Conn struct {
 	ws *websocket.Conn
 	// raw is the network connection under any TLS layer, so that closing
 	// it never blocks.
-	raw      net.Conn
-	cfg      connConfig
-	clock    clock.Clock
-	logger   *slog.Logger
+	raw    net.Conn
+	cfg    connConfig
+	clock  clock.Clock
+	logger *slog.Logger
+	// log names the connection in log records.
+	log      []any
 	protocol string
 	queue    *sendQueue
 
@@ -157,7 +161,7 @@ func (c *Conn) end(cause error) {
 		return
 	}
 	if custom && c.cfg.closeStatus != nil {
-		if cc, cr, ok := c.cfg.closeStatus(cause); ok {
+		if cc, cr, ok := c.askCloseStatus(cause); ok {
 			if validClose(cc, cr) {
 				code, reason = cc, cr
 			} else {
@@ -166,6 +170,25 @@ func (c *Conn) end(cause error) {
 		}
 	}
 	c.finish(cause, mode, code, reason)
+}
+
+// askCloseStatus calls the application's function. A panic means no choice.
+func (c *Conn) askCloseStatus(cause error) (code StatusCode, reason string, ok bool) {
+	defer func() {
+		if v := recover(); v != nil {
+			c.logPanic("websocket close status panicked", v)
+			code, reason, ok = 0, "", false
+		}
+	}()
+	return c.cfg.closeStatus(cause)
+}
+
+// logPanic logs a recovered panic of the application's code. The value may
+// hold anything, so only its type is logged.
+func (c *Conn) logPanic(msg string, v any) {
+	c.logger.Error(msg, append(slices.Clip(c.log),
+		slog.String("panic_type", fmt.Sprintf("%T", v)),
+		slog.String("stack", string(debug.Stack())))...)
 }
 
 // lost ends the connection for a peer that closed or vanished.
@@ -245,7 +268,8 @@ func (c *Conn) sendError(err error) error {
 }
 
 // Close sends what is queued, then the close frame, and waits until the
-// connection is closed, at most the close timeout. Codes other than 1000,
+// connection is closed, at most the close timeout. The guard is still watched
+// while it sends: a sign-out or a failed check drops what is left. Codes other than 1000,
 // 1001, 1008, 1011 and 3000 to 4999, and reasons over 123 bytes or not valid
 // UTF-8, are refused with ErrInvalidOption and leave the connection open. On
 // a connection that has already started to end it waits and returns nil.

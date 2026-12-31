@@ -32,13 +32,18 @@ it still sees the original header: do not log request headers there.
 let delay = 1000;
 
 async function connect() {
-  const res = await fetch("/terminal/42/ticket", {
-    method: "POST",
-    headers: { "X-CSRF-Token": csrfToken },
-  });
-  if (res.status === 401) return signIn();
-  if (!res.ok) return retry();
-  const { ticket } = await res.json();
+  let ticket;
+  try {
+    const res = await fetch("/terminal/42/ticket", {
+      method: "POST",
+      headers: { "X-CSRF-Token": csrfToken },
+    });
+    if (res.status === 401) return signIn();
+    if (!res.ok) return retry();
+    ({ ticket } = await res.json());
+  } catch {
+    return retry(); // offline, or the server is restarting
+  }
 
   const socket = new WebSocket(
     "wss://" + location.host + "/terminal/42/socket",
@@ -59,6 +64,9 @@ function retry() {
   delay = Math.min(delay * 2, 30000);
 }
 ```
+
+`retry` doubles the delay up to 30 seconds, and a successful connection
+resets it.
 
 A page cannot read why a handshake was refused: it sees close code 1006.
 Fetch a new ticket, and let that request's 401 decide about signing in. A

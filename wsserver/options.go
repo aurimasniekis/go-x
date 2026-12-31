@@ -16,9 +16,9 @@ const (
 	defaultReadLimit    = 32 << 10
 	defaultPingEvery    = 30 * time.Second
 	defaultPingTimeout  = 10 * time.Second
-	defaultWriteTimeout = 10 * time.Second
+	defaultWriteTimeout = 30 * time.Second
 	defaultCloseTimeout = 5 * time.Second
-	defaultSendBuffer   = 256 << 10
+	defaultSendBuffer   = 64 << 10
 )
 
 type serverConfig struct {
@@ -173,9 +173,18 @@ func WithPing(every, timeout time.Duration) ConnOption {
 	}
 }
 
-// WithWriteTimeout sets how long the peer may take to accept a message. A
+// WithWriteTimeout sets how long one message may take to be written. A
 // blocked write ends the connection after between one and two timeouts.
-// Default 10 seconds.
+// Default 30 seconds.
+//
+// The time includes sending what is already in the socket's send buffer, so
+// the size of that buffer (WithSendBuffer) divided by the speed of the
+// slowest link you serve must stay well below both this timeout and the ping
+// timeout. Otherwise a peer that reads steadily but slowly is cut.
+//
+// A ping sent by the peer during a write that lasts more than 5 seconds ends
+// the connection too: that is a limit of the WebSocket library. Browser pages
+// cannot send pings.
 func WithWriteTimeout(d time.Duration) ConnOption {
 	return func(c *connConfig) error {
 		if d <= 0 {
@@ -225,7 +234,12 @@ func WithBulkQueue(messages, bytes int) ConnOption {
 
 // WithSendBuffer sets the socket's send buffer. A small one lets Control
 // messages overtake more of the bulk data, at the cost of throughput over
-// long round trips. Default 256 KiB; 0 keeps the system's default.
+// long round trips. Default 64 KiB; 0 keeps the system's default. The system
+// may allocate more than asked for.
+//
+// The buffer's size divided by the speed of the slowest link must stay well
+// below both the write timeout and the ping timeout (WithWriteTimeout,
+// WithPing).
 func WithSendBuffer(bytes int) ConnOption {
 	return func(c *connConfig) error {
 		if bytes < 0 {
@@ -238,9 +252,12 @@ func WithSendBuffer(bytes int) ConnOption {
 
 // WithCloseStatus chooses the close code and reason for connections the
 // module ends: the handler returned, ErrDraining, ErrSessionEnded or
-// ErrGuardFailed. ok false keeps the default. cause is what Conn.Err
-// returns. A code Conn.Close would refuse keeps the default and logs a
-// warning. f must be safe for concurrent use and should return quickly.
+// ErrGuardFailed. ok false keeps the default. cause is what Conn.Err will
+// return. A code Conn.Close would refuse keeps the default and logs a
+// warning. f must be safe for concurrent use and should return quickly. It
+// runs on the module's goroutines and must not call Conn.Close, which would
+// wait for them. A panic in it is recovered: the default is used and the
+// panic is logged at Error with its stack and the type of its value.
 func WithCloseStatus(f func(cause error) (code StatusCode, reason string, ok bool)) ConnOption {
 	return func(c *connConfig) error {
 		if f == nil {
