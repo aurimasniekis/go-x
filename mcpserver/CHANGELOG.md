@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.6.0...mcpserver/v0.6.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **mcpserver:** do not build an input schema for excluded operations ([#628](https://github.com/aurimasniekis/go-x/issues/628)) ([af084ab](https://github.com/aurimasniekis/go-x/commit/af084abdcce6201551c90d5f9cfd10b651e97071))
+
 ## [0.6.0](https://github.com/aurimasniekis/go-x/compare/mcpserver/v0.5.0...mcpserver/v0.6.0) (2026-12-26)
 
 
