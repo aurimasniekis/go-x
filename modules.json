@@ -509,6 +509,11 @@
       "allow": [
         "sqlitedb"
       ]
+    },
+    {
+      "name": "wsserver",
+      "tier": "feature",
+      "description": "Guarded WebSocket endpoints for signed-in browsers: strict origin, single-use tickets, connections that end with the session, keepalive, a bounded priority send queue and draining."
     }
   ],
   "tooling": [

@@ -327,6 +327,9 @@
     },
     "webhook": {
       "component": "webhook"
+    },
+    "wsserver": {
+      "component": "wsserver"
     }
   },
   "pull-request-header": "This release was prepared by release-please. It releases every module listed below at once; merge it after its `release-check` jobs pass. Modules that depend on a released module are bumped in a follow-up PR.",
