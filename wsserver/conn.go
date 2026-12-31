@@ -172,15 +172,28 @@ func (c *Conn) end(cause error) {
 	c.finish(cause, mode, code, reason)
 }
 
-// askCloseStatus calls the application's function. A panic means no choice.
-func (c *Conn) askCloseStatus(cause error) (code StatusCode, reason string, ok bool) {
-	defer func() {
-		if v := recover(); v != nil {
-			c.logPanic("websocket close status panicked", v)
-			code, reason, ok = 0, "", false
-		}
+// askCloseStatus calls the application's function. It runs on a goroutine of
+// its own, so that a panic or runtime.Goexit in it, which both mean no choice,
+// does not end the one that has to finish the connection.
+func (c *Conn) askCloseStatus(cause error) (StatusCode, string, bool) {
+	type answer struct {
+		code   StatusCode
+		reason string
+		ok     bool
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		var a answer
+		defer func() {
+			if v := recover(); v != nil {
+				c.logPanic("websocket close status panicked", v)
+			}
+			answered <- a
+		}()
+		a.code, a.reason, a.ok = c.cfg.closeStatus(cause)
 	}()
-	return c.cfg.closeStatus(cause)
+	a := <-answered
+	return a.code, a.reason, a.ok
 }
 
 // logPanic logs a recovered panic of the application's code. The value may
@@ -268,12 +281,19 @@ func (c *Conn) sendError(err error) error {
 }
 
 // Close sends what is queued, then the close frame, and waits until the
-// connection is closed, at most the close timeout. The guard is still watched
-// while it sends: a sign-out or a failed check drops what is left. Codes other than 1000,
-// 1001, 1008, 1011 and 3000 to 4999, and reasons over 123 bytes or not valid
-// UTF-8, are refused with ErrInvalidOption and leave the connection open. On
-// a connection that has already started to end it waits and returns nil.
-// Safe to defer. It takes no context: the close timeout bounds it.
+// connection is closed, at most the close timeout.
+//
+// The guard is still watched while it sends: a sign-out or a failed check
+// drops what is left. That holds only while the handler stays, because its
+// return ends the request's context and runs its deferred calls, such as the
+// one that closes a session watch. A handler should therefore call Close
+// before it returns, also on a connection that is draining.
+//
+// Codes other than 1000, 1001, 1008, 1011 and 3000 to 4999, and reasons over
+// 123 bytes or not valid UTF-8, are refused with ErrInvalidOption and leave
+// the connection open. On a connection that has already started to end it
+// waits and returns nil. Safe to defer. It takes no context: the close timeout
+// bounds it.
 func (c *Conn) Close(code StatusCode, reason string) error {
 	if !validClose(code, reason) {
 		return fmt.Errorf("%w: close code %d with a reason of %d bytes", ErrInvalidOption, code, len(reason))

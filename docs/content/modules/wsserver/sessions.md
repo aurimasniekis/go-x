@@ -27,6 +27,11 @@ conn, err := ws.Accept(w, r, wsserver.Upgrade{
         },
     },
 })
+if err != nil {
+    return // Accept has answered
+}
+defer conn.Close(wsserver.StatusNormal, "") // runs before watch.Close
+serve(r.Context(), conn)
 ```
 
 - Use `Validate`, not `Authenticate`: an open socket must not keep its session
@@ -59,6 +64,7 @@ mux.Handle("GET /terminal/{id}/socket",
             if err != nil {
                 return
             }
+            defer conn.Close(wsserver.StatusNormal, "")
             serve(r.Context(), conn)
         })))))
 ```
@@ -110,6 +116,12 @@ after `Close`, for example 4401 for `ErrSessionEnded`.
 `Close` and draining send the queue first. The guard is still watched while
 they do: a sign-out or a failed check drops what is left, and the close code
 and `Err` stay those of `Close` or the drain.
+
+That holds only while the handler stays. When it returns, its deferred
+`watch.Close` runs and the request's context ends, so neither can report a
+sign-out any more. Call `conn.Close` before the handler returns, also when the
+connection is draining: it waits until the connection is closed. With
+`defer`, register it after `watch.Close`, so that it runs first.
 
 A check that takes longer than 10 seconds counts as failed. Make it return
 when its context ends: a connection keeps its place in the limits until it

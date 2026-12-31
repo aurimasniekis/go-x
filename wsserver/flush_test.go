@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -89,6 +90,63 @@ func TestSignOutDuringFlush(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// The guard's check during a flush: one already running is not cut short by
+// the flush, and one that hangs past its limit drops the queue.
+func TestCheckDuringFlush(t *testing.T) {
+	t.Parallel()
+	for name, hangs := range map[string]bool{"running when Close starts": false, "hangs": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run(t, func(t *testing.T, e *env) {
+				t.Helper()
+				e.opts = []wsserver.ConnOption{wsserver.WithCloseTimeout(time.Minute)}
+				var calls atomic.Int64
+				gate := make(chan struct{})
+				signal := make(chan struct{}, 1)
+				guarded(e, wsserver.Guard{Signal: signal, Every: time.Hour, Check: func(ctx context.Context) error {
+					if calls.Add(1) == 1 {
+						return nil
+					}
+					select {
+					case <-gate:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}})
+				c := e.connect()
+				defer c.drop()
+				for _, m := range []string{"in flight", "queued"} {
+					if err := c.conn.TrySend(wsserver.Bulk, wsserver.Text, []byte(m)); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+				}
+				signal <- struct{}{}
+				synctest.Wait()
+				closed := make(chan error, 1)
+				go func() { closed <- c.conn.Close(wsserver.StatusNormal, "") }()
+				synctest.Wait()
+				if hangs {
+					time.Sleep(11 * time.Second) // past the check's limit
+				} else {
+					close(gate)
+				}
+				synctest.Wait()
+				c.mustRead("in flight")
+				if !hangs {
+					c.mustRead("queued")
+				}
+				c.wantNextClose(1000, "")
+				if err := <-closed; err != nil {
+					t.Error(err)
+				}
+				wantCause(t, c.conn, wsserver.ErrClosed)
+			})
+		})
 	}
 }
 

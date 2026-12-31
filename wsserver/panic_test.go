@@ -3,6 +3,8 @@ package wsserver_test
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"runtime"
@@ -148,6 +150,68 @@ func TestAcceptPanic(t *testing.T) {
 	}
 }
 
+// panickingHandler panics on the first record with the message msg.
+type panickingHandler struct {
+	slog.Handler
+	msg  string
+	once *once
+}
+
+func (h panickingHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == h.msg {
+		h.once.panicFirst()
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+// A panic after the connection is registered leaves nothing that Shutdown
+// would still find.
+func TestAcceptPanicWhileShuttingDown(t *testing.T) {
+	t.Parallel()
+	logger := slog.New(panickingHandler{
+		// Enabled, which slog.DiscardHandler never is.
+		Handler: slog.NewJSONHandler(io.Discard, nil), //nolint:sloglint // see above
+		msg:     "websocket close status refused, using the default",
+		once:    &once{},
+	})
+	run(t, func(t *testing.T, e *env) {
+		t.Helper()
+		var asked atomic.Int64
+		e.opts = []wsserver.ConnOption{wsserver.WithCloseStatus(func(error) (wsserver.StatusCode, string, bool) {
+			asked.Add(1)
+			return 1, "", true // refused, which is logged
+		})}
+		shut := make(chan error, 1)
+		guarded(e, wsserver.Guard{Check: func(context.Context) error {
+			go func() { shut <- e.ws.Shutdown(context.WithoutCancel(t.Context())) }() //nolint:contextcheck // outlives the check
+			synctest.Wait()
+			return nil
+		}})
+		panics := catchPanics(e)
+		ws, _, err := websocket.Dial(t.Context(), "ws://app.example.com/socket/42", &websocket.DialOptions{ //nolint:bodyclose // the library leaves no body to close
+			HTTPClient:   e.ln.client(),
+			HTTPHeader:   http.Header{"Origin": {origin}},
+			Subprotocols: []string{protocol, e.ticket(subject())},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ws.Read(t.Context()); err == nil {
+			t.Error("the connection is open")
+		}
+		<-panics
+		if err := <-shut; err != nil {
+			t.Error(err)
+		}
+		if err := e.ws.Shutdown(t.Context()); err != nil {
+			t.Error(err)
+		}
+		if got := asked.Load(); got != 1 {
+			t.Errorf("close status asked %d times", got)
+		}
+	}, wsserver.WithLogger(logger))
+}
+
 // A later check that panics or never returns ends its connection only.
 func TestCheckPanic(t *testing.T) {
 	t.Parallel()
@@ -202,12 +266,27 @@ func TestCheckPanic(t *testing.T) {
 	}
 }
 
+// A close status function that panics or never returns means the default.
 func TestCloseStatusPanic(t *testing.T) {
 	t.Parallel()
+	for name, fail := range map[string]func(){
+		"panic":  func() { panic(secretValue) },
+		"Goexit": runtime.Goexit,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testCloseStatusFails(t, fail, name == "panic")
+		})
+	}
+}
+
+func testCloseStatusFails(t *testing.T, fail func(), panics bool) {
+	t.Helper()
 	run(t, func(t *testing.T, e *env) {
 		t.Helper()
 		e.opts = []wsserver.ConnOption{wsserver.WithCloseStatus(func(error) (wsserver.StatusCode, string, bool) {
-			panic(secretValue)
+			fail()
+			return 4000, "unreachable", true
 		})}
 		signal := make(chan struct{}, 1)
 		var revoked atomic.Bool
@@ -224,8 +303,8 @@ func TestCloseStatusPanic(t *testing.T) {
 		c.wantClose(1008, "session ended")
 		wantCause(t, c.conn, wsserver.ErrSessionEnded)
 		logs := e.logs.String()
-		if !strings.Contains(logs, `"msg":"websocket close status panicked"`) ||
-			!strings.Contains(logs, `"panic_type":"string"`) || strings.Contains(logs, secretValue) {
+		if strings.Contains(logs, `"msg":"websocket close status panicked"`) != panics ||
+			panics && !strings.Contains(logs, `"panic_type":"string"`) || strings.Contains(logs, secretValue) {
 			t.Errorf("log = %s", logs)
 		}
 	})

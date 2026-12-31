@@ -119,6 +119,14 @@ func (s *Server) register(c *Conn) bool {
 	return s.shutting
 }
 
+// unregister forgets a connection that did not start. Its place stays taken
+// until release.
+func (s *Server) unregister(c *Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.conns, c)
+}
+
 func (s *Server) open() []*Conn {
 	s.mu.Lock()
 	defer s.mu.Unlock()

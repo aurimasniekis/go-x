@@ -199,7 +199,7 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, u Upgrade, cfg co
 
 // start creates the connection and its goroutines.
 func (s *Server) start(r *http.Request, u Upgrade, cfg connConfig, ws *websocket.Conn, nc net.Conn) *Conn {
-	// Nothing after register may panic, so the clock is read first.
+	// Read before anything exists that a panic of the clock would leave.
 	started := s.cfg.clock.Now()
 	c := &Conn{
 		ws:       ws,
@@ -229,7 +229,15 @@ func (s *Server) start(r *http.Request, u Upgrade, cfg connConfig, ws *websocket
 		checkResult: make(chan error, 1),
 	}
 
-	if s.register(c) {
+	shutting := s.register(c)
+	running := false
+	defer func() {
+		// Ending a draining connection calls the application's logger.
+		if !running {
+			s.unregister(c)
+		}
+	}()
+	if shutting {
 		c.end(ErrDraining)
 	}
 	readerDone, writerDone := make(chan struct{}), make(chan struct{})
@@ -250,6 +258,7 @@ func (s *Server) start(r *http.Request, u Upgrade, cfg connConfig, ws *websocket
 			slog.String("reason", endReason(c.Err())),
 			slog.Duration("duration", s.cfg.clock.Now().Sub(started)))...)
 	}()
+	running = true
 	return c
 }
 
