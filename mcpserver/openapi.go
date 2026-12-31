@@ -19,7 +19,9 @@ var ErrInvalidDocument = errors.New("mcpserver: invalid OpenAPI document")
 // The OpenAPI extensions [FromOpenAPI] reads on an operation.
 const (
 	// ExtClass marks an operation as a tool: "read", "write",
-	// "destructive", "sensitive_read" or "excluded".
+	// "destructive", "sensitive_read" or "excluded". The parameters and
+	// request body of an excluded operation are not read (see
+	// [FromOpenAPI]).
 	ExtClass = "x-mcp-class"
 	// ExtTool is the tool name; the default is the operationId in
 	// snake_case.
@@ -133,6 +135,15 @@ func operationKeys() []string {
 // OpenAPI 3.0 "nullable" and boolean exclusiveMinimum/exclusiveMaximum are
 // rewritten to JSON Schema 2020-12. Unknown properties are refused.
 //
+// An operation of class [ClassExcluded], from x-mcp-class or the classifier,
+// is returned too, so that it can be listed; [New] leaves it out. Its
+// parameters and request body are not read, so they cannot make the document
+// fail, whether it is a multipart upload or has a $ref that does not resolve.
+// Its tool has no InputSchema and no body, and its Params are only the
+// placeholders of its path (unless the classifier set an InputSchema, which
+// leaves the tool as the classifier made it). It still needs a unique name
+// and a valid method and path.
+//
 // It returns an error wrapping [ErrInvalidDocument] when doc is not an
 // OpenAPI 3.x JSON object, an extension has the wrong type, a $ref points
 // outside the document's components, two arguments or two tools share a
@@ -244,7 +255,13 @@ func (b *builder) tool(path, method string, item, op map[string]any) (Tool, bool
 	if t.Class == "" || t.Name == "" {
 		return Tool{}, false, fmt.Errorf("%w: a tool needs a class and a name (x-mcp-tool or operationId)", ErrInvalidDocument)
 	}
-	if t.InputSchema == nil {
+	switch {
+	case t.InputSchema != nil: // the classifier's own
+	case t.Class == ClassExcluded:
+		// Never offered, so parameters and body are not read: what cannot
+		// be a tool argument must not fail the document.
+		t.Params, t.Body, t.BodyType, t.FlatBody = pathOnlyParams(t.Path), false, "", false
+	default:
 		schema, params, body, err := b.input(item, op)
 		if err != nil {
 			return Tool{}, false, err
@@ -255,6 +272,20 @@ func (b *builder) tool(path, method string, item, op map[string]any) (Tool, bool
 		return Tool{}, false, fmt.Errorf("%w: %w", ErrInvalidDocument, err)
 	}
 	return t, true, nil
+}
+
+// pathOnlyParams maps the placeholders of path, which is all a tool needs to
+// pass [Tool.check]. A malformed path gives none; check reports it.
+func pathOnlyParams(path string) []Param {
+	names, err := pathPlaceholders(path)
+	if err != nil {
+		return nil
+	}
+	var params []Param
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		params = append(params, Param{Name: name, In: InPath})
+	}
+	return params
 }
 
 // bodyInfo is what an operation's request body turned into.
