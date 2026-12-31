@@ -1,0 +1,14 @@
+github.com/aurimasniekis/go-x/apperr v0.4.0 h1:VSujP7VFbaTIHQALET2eJ0fZUcwFl5LJ/rWfwnPaaZ0=
+github.com/aurimasniekis/go-x/apperr v0.4.0/go.mod h1:sCJNYjzZwRQ9MhwDK3oJ8qkn+dE+dsFcGIMZPR78MMQ=
+github.com/aurimasniekis/go-x/auth/session v0.7.0 h1:7oLk3ItOt6zFujxUwHyElCGAd1csXUSrobLnMpYszS8=
+github.com/aurimasniekis/go-x/auth/session v0.7.0/go.mod h1:A6suvC3ECU4CnHOPT9R+S+fzScrY8smCuFk8LkBgbLo=
+github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=
+github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
+github.com/aurimasniekis/go-x/httpserver v0.3.0 h1:qXSz9+JSq6XCjW+pDmPTZUSMC9xXPPsbQb78U9rrIzs=
+github.com/aurimasniekis/go-x/httpserver v0.3.0/go.mod h1:APgPqOmjIYctiGmmEl4XD/3qPTnFoIToSTw7zZ1RXqM=
+github.com/aurimasniekis/go-x/redact v0.1.2 h1:RnD/zMG/UAydZsklKtpmPMtygoQGC4uwlxteYc8WuPc=
+github.com/aurimasniekis/go-x/redact v0.1.2/go.mod h1:UaQLXUvq9VxHb1XLLJoeP30UuUb/PVs+s/rrIaRz+yM=
+github.com/aurimasniekis/go-x/ulid v0.3.0 h1:hSEjGXZudPB0/HEwufEMtfFFecrnSivKnp/f3HF79MU=
+github.com/aurimasniekis/go-x/ulid v0.3.0/go.mod h1:H4cYmZBfLasMW2SiXcs8coroj5xrpennzc1MJ+sKqGg=
+github.com/coder/websocket v1.8.17 h1:nA5x7JVYEZI8GU0EG97skw9fhLA7pmsODOSM8En1JdU=
+github.com/coder/websocket v1.8.17/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=

@@ -20,6 +20,7 @@ a time, and the audit action names they use (a convention of this guide).
 | [auth/oidc](../modules/auth/oidc/_index.md) | the OpenID Connect relying-party protocol | linking identities to users |
 | [auth/oauth](../modules/auth/oauth/_index.md) | OAuth 2.1 authorization server for MCP clients | login, the consent page, the MCP endpoint |
 | [auth/oauthclient](../modules/auth/oauthclient/_index.md) | your users' connected accounts at external APIs: connect, refresh, reauthorize, disconnect (not sign-in) | the provider's settings, the connect button, the API calls |
+| [wsserver](../modules/wsserver/sessions.md) | WebSockets that end with the session, admitted by single-use tickets | what travels over the socket, permission checks |
 | [ratelimit](../modules/ratelimit/_index.md) | persistent login backoff, token buckets | which keys to throttle |
 | [netpolicy](../modules/netpolicy/_index.md) | blocking requests to private networks | the policy exceptions |
 | [keyring](../modules/keyring/_index.md) | versioned keys: sealing, keyed digests | where the master key lives |
