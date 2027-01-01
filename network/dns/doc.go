@@ -1,4 +1,5 @@
-// Package dns is a small DNS server whose answers are decided by a function.
+// Package dns is a small DNS server whose answers are decided by a function,
+// and a caching [Forwarder] for the program's own lookups.
 //
 // A [Server] serves UDP with [Server.ServePacket] and TCP with [Server.Serve]
 // and asks its [Handler] about every acceptable question. The handler says
@@ -8,9 +9,22 @@
 // names it is told to accept with the address the query arrived at, and [Zone],
 // a fixed table of names with one-label wildcards.
 //
-// The server is not a resolver and not a general authoritative server: it never
-// looks anything up, it has no records other than A and AAAA, and its negative
-// answers carry no SOA record, so resolvers have nothing to cache them by.
+// The server is not a resolver and not a general authoritative server: by
+// itself it never looks anything up, it has no records other than A and AAAA,
+// and its negative answers carry no SOA record, so resolvers have nothing to
+// cache them by.
+//
+// # Looking names up
+//
+// A [Forwarder], made with [NewForwarder], asks configured recursive resolvers
+// and caches what they say within TTL bounds. [Forwarder.LookupNetIP] is its way
+// in for a gateway or any other program that connects somewhere itself. It is
+// also a Handler, but one that refuses every name unless [WithServedNames] says
+// otherwise, so that giving it to a server by mistake lets no client have names
+// looked up.
+//
+// A Forwarder returns private and loopback addresses as it got them. Check the
+// address when connecting to it, for example with the netpolicy module.
 //
 // # What is refused
 //
@@ -35,5 +49,6 @@
 // A Server is safe for concurrent use: it may serve any number of sockets and
 // listeners at once. Its zero value has no handler and serves nothing
 // ([ErrNoHandler]); create one with [NewServer]. Handlers and observers are
-// called from several goroutines at once.
+// called from several goroutines at once. A Forwarder is safe for concurrent
+// use too; its zero value has no resolver ([ErrNoResolver]).
 package dns

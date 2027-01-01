@@ -57,6 +57,11 @@ comes after that is not given out: it is `SERVFAIL` too. The server does not
 abandon a handler that ignores its context: the query keeps its place in the
 concurrency limit until the handler returns.
 
+## Looking names up
+
+No handler looks names up unless you make it. A `Forwarder` is a `Handler` that
+refuses every name by default; see [forwarding](forwarding.md).
+
 ## Arrival
 
 `Arrival(allow)` answers each allowed name with `Query.Local`, so a client

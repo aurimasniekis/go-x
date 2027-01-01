@@ -18,7 +18,8 @@ type Binding struct {
 	Ref      string   // such as "github/readonly"; safe to log
 	Hosts    []string // exact lowercase names, or "*.example.com" for one label; required
 	Scheme   Scheme
-	Provider Provider
+	Provider Provider // exactly one of Provider and Pool is required
+	Pool     *Pool    // several credentials with cooldown, see [Pool]
 }
 
 // Material is a secret and what is needed to use it. It formats as redacted:
@@ -56,6 +57,15 @@ func (Material) LogValue() slog.Value { return slog.StringValue(redact.Redacted)
 // return when that context ends: until it does, its binding stays busy. The
 // broker calls it again for every request that is not already waiting for a
 // call, so a provider that fetches from a server must keep what it fetched.
+//
+// Keep Version the same until the secret is replaced. A 401 for a Version that
+// a later call has already replaced does not mark it refused, and in a [Pool]
+// one such 401 does not cool the member: it takes two with no success (a status
+// below 400) between them. So a provider that returns a new Version on every
+// call, such as a signer, cools more slowly when requests overlap, and is never
+// passed a refused Version then. The same rule means that two or more late
+// answers for a secret that really was replaced, with no success between, cool
+// its member too.
 type Provider interface {
 	Material(ctx context.Context, stale string) (Material, error)
 }

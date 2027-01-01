@@ -17,9 +17,11 @@ const DefaultMaxContentSize = 1 << 20
 type Option func(*config) error
 
 type config struct {
-	tables  Tables
-	maxSize int
-	now     func() time.Time
+	tables       Tables
+	maxSize      int
+	maxFollowers int
+	maxFollowed  int
+	now          func() time.Time
 }
 
 var identRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
@@ -36,6 +38,9 @@ func WithTables(t Tables) Option {
 		}
 		if t.Heads != "" {
 			c.tables.Heads = t.Heads
+		}
+		if t.Followers != "" {
+			c.tables.Followers = t.Followers
 		}
 		return nil
 	}
@@ -67,8 +72,38 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
+// WithMaxFollowers sets how many followers of one name [Store.Report] keeps;
+// the default is [DefaultMaxFollowers]. Followers already stored stay. A
+// number that is not positive is an error wrapping [ErrInvalidOption].
+func WithMaxFollowers(n int) Option {
+	return func(c *config) error {
+		if n <= 0 {
+			return fmt.Errorf("%w: max followers must be positive", ErrInvalidOption)
+		}
+		c.maxFollowers = n
+		return nil
+	}
+}
+
+// WithMaxFollowedNames sets how many names one follower ID can report for; the
+// default is [DefaultMaxFollowedNames]. Rows already stored stay. A number that
+// is not positive is an error wrapping [ErrInvalidOption].
+func WithMaxFollowedNames(n int) Option {
+	return func(c *config) error {
+		if n <= 0 {
+			return fmt.Errorf("%w: max followed names must be positive", ErrInvalidOption)
+		}
+		c.maxFollowed = n
+		return nil
+	}
+}
+
 func newConfig(opts []Option) (config, error) {
-	c := config{tables: Tables{Revisions: DefaultRevisionsTable, Heads: DefaultHeadsTable}, maxSize: DefaultMaxContentSize, now: time.Now}
+	c := config{
+		tables:  Tables{Revisions: DefaultRevisionsTable, Heads: DefaultHeadsTable, Followers: DefaultFollowersTable},
+		maxSize: DefaultMaxContentSize, maxFollowers: DefaultMaxFollowers, maxFollowed: DefaultMaxFollowedNames,
+		now: time.Now,
+	}
 	for _, o := range opts {
 		if o == nil {
 			continue
@@ -77,13 +112,18 @@ func newConfig(opts []Option) (config, error) {
 			return c, err
 		}
 	}
-	for _, n := range []string{c.tables.Revisions, c.tables.Heads} {
+	for _, n := range []string{c.tables.Revisions, c.tables.Heads, c.tables.Followers} {
 		if !identRE.MatchString(n) {
 			return c, fmt.Errorf("%w: table name %q is not a plain identifier", ErrInvalidOption, n)
 		}
 	}
 	if strings.EqualFold(c.tables.Revisions, c.tables.Heads) {
 		return c, fmt.Errorf("%w: both tables are named %q", ErrInvalidOption, c.tables.Heads)
+	}
+	for _, n := range []string{c.tables.Revisions, c.tables.Heads} {
+		if strings.EqualFold(n, c.tables.Followers) {
+			return c, fmt.Errorf("%w: both tables are named %q", ErrInvalidOption, n)
+		}
 	}
 	return c, nil
 }

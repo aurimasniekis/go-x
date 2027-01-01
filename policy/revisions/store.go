@@ -76,11 +76,13 @@ type ListOptions struct {
 	Limit int
 }
 
-// Store keeps revisions in the two tables of [Schema]. Make one with [New]; the
-// zero value is not usable. It is safe for concurrent use.
+// Store keeps revisions in the two tables of [Schema], and follower reports in
+// that of [FollowersSchema]. Make one with [New]; the zero value is not usable.
+// It is safe for concurrent use.
 type Store struct {
-	db  *sqlitedb.DB
-	cfg config
+	db      *sqlitedb.DB
+	cfg     config
+	waiters hub
 }
 
 // New returns the store over db, whose tables must exist (see [Install] and

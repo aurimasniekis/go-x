@@ -109,6 +109,14 @@ func (b *Broker) start(e *entry, stale string) *flight {
 	return f
 }
 
+// isCurrent reports whether version is the one the provider returned last, or
+// is unknown.
+func (e *entry) isCurrent(version string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return version == "" || version == e.current
+}
+
 // refuse marks version as refused, unless a newer one has replaced it.
 func (e *entry) refuse(version string) {
 	e.mu.Lock()

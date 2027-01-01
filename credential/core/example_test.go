@@ -112,6 +112,44 @@ func ExampleFunc() {
 	// [REDACTED]
 }
 
+// A pool puts several credentials behind one reference. One the upstream limits
+// rests, and later requests take another.
+func ExamplePool() {
+	pool, err := credential.NewPool([]credential.Member{
+		{Name: "first", Provider: credential.Static("example-token-1")},
+		{Name: "second", Provider: credential.Static("example-token-2")},
+	}, credential.WithStrategy(credential.Ordered))
+	if err != nil {
+		panic(err)
+	}
+	broker, err := credential.New([]credential.Binding{{
+		Ref: "api", Hosts: []string{"api.example.com"}, Scheme: credential.Bearer, Pool: pool,
+	}})
+	if err != nil {
+		panic(err)
+	}
+	ctx := context.Background()
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusUnauthorized, http.StatusOK} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.example.com/", nil)
+		if err != nil {
+			panic(err)
+		}
+		done, err := broker.Attach(ctx, "", "api", req)
+		if err != nil {
+			fmt.Println(errors.Is(err, credential.ErrPoolExhausted))
+			continue
+		}
+		done(status) // what the upstream answered
+	}
+	for _, member := range pool.Stats() {
+		fmt.Println(member.Name, member.Chosen, member.Cooled)
+	}
+	// Output:
+	// true
+	// first 1 1
+	// second 1 1
+}
+
 // Replace swaps the whole set of bindings at once.
 func ExampleBroker_Replace() {
 	binding := credential.Binding{

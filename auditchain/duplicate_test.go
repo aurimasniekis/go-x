@@ -22,12 +22,20 @@ func wantDuplicate(t *testing.T, err error) {
 	}
 }
 
-// wantOtherConstraint fails unless err is a constraint error that is not
-// about a stored ID.
+// wantReused fails unless err says that another event has the ID.
+func wantReused(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, auditchain.ErrIDReused) || errors.Is(err, auditchain.ErrDuplicate) || !sqlitedb.IsConstraint(err) {
+		t.Fatalf("err = %v, want ErrIDReused, not ErrDuplicate, that satisfies IsConstraint", err)
+	}
+}
+
+// wantOtherConstraint fails unless err is a constraint error that says
+// nothing about the event with this ID.
 func wantOtherConstraint(t *testing.T, err error) {
 	t.Helper()
-	if errors.Is(err, auditchain.ErrDuplicate) || !sqlitedb.IsConstraint(err) {
-		t.Fatalf("err = %v, want a constraint error without ErrDuplicate", err)
+	if errors.Is(err, auditchain.ErrDuplicate) || errors.Is(err, auditchain.ErrIDReused) || !sqlitedb.IsConstraint(err) {
+		t.Fatalf("err = %v, want a constraint error without ErrDuplicate or ErrIDReused", err)
 	}
 }
 
@@ -93,10 +101,9 @@ func TestDuplicateID(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantDuplicate(t, tt.write(t, s, db, event(0)))
-			// Other content under the same ID is a duplicate too.
 			other := event(1)
 			other.ID = event(0).ID
-			wantDuplicate(t, tt.write(t, s, db, other))
+			wantReused(t, tt.write(t, s, db, other))
 			if res := verify(t, s); !res.OK || res.Events != 1 {
 				t.Fatalf("Verify = %+v", res)
 			}
@@ -181,9 +188,14 @@ func TestPrunedIDIsAcceptedAgain(t *testing.T) {
 	if n, err := s.Prune(t.Context(), epoch.Add(time.Hour)); err != nil || n != 1 {
 		t.Fatalf("Prune = %d, %v; want 1", n, err)
 	}
-	if err := s.Write(t.Context(), event(0)); err != nil {
+	// Nothing of the pruned event is left to compare with: another event
+	// under its ID is accepted, and the same event then differs from that one.
+	other := event(1)
+	other.ID = event(0).ID
+	if err := s.Write(t.Context(), other); err != nil {
 		t.Fatalf("Write of a pruned ID: %v", err)
 	}
+	wantReused(t, s.Write(t.Context(), event(0)))
 }
 
 func FuzzDuplicateID(f *testing.F) {
@@ -201,6 +213,8 @@ func FuzzDuplicateID(f *testing.F) {
 			t.Fatal(err)
 		}
 		wantDuplicate(t, s.Write(t.Context(), e))
+		e.Reason = "other"
+		wantReused(t, s.Write(t.Context(), e))
 		e.ID = id + "x"
 		if err := s.Write(t.Context(), e); err != nil {
 			t.Fatalf("another ID: %v", err)

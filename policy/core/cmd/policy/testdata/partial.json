@@ -1,0 +1,1 @@
+{"apiVersion":"policy/test/v1","cases":[{"name":"alice only","input":{"who":"alice"},"expect":{"effect":"allow"}}]}

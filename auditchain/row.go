@@ -75,15 +75,22 @@ func (r *row) compute(prev []byte) []byte {
 	field([]byte(hashDomain))
 	num(r.seq)
 	num(r.at)
-	for _, s := range []string{
-		r.id, r.action, r.outcome, r.reason, r.actorKind, r.actorID, r.actorName,
-		r.actorVia, r.actorRun, r.actorChannel, r.targetKind, r.targetID, r.targetName, r.requestID,
-		r.correlationID, r.ip, r.userAgent, r.via, r.details,
-	} {
+	for _, s := range r.text() {
 		field([]byte(s))
 	}
+	field([]byte(r.details))
 	field(r.sealed)
 	return h.Sum(nil)
+}
+
+// text returns the event's text columns other than the details, in the order
+// they are hashed.
+func (r *row) text() []string {
+	return []string{
+		r.id, r.action, r.outcome, r.reason, r.actorKind, r.actorID, r.actorName,
+		r.actorVia, r.actorRun, r.actorChannel, r.targetKind, r.targetID, r.targetName, r.requestID,
+		r.correlationID, r.ip, r.userAgent, r.via,
+	}
 }
 
 // newRow converts e, whose ID and Time are already set, to a row without
