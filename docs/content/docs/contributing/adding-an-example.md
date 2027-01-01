@@ -33,7 +33,7 @@ at `examples/<name>`:
 
 The CI plan selects an example when a file in it changed or when a module it
 requires changed (directly or through other modules), or when shared tooling
-changed. It then builds, vets, lints and tests it twice: in the workspace,
+changed ([which modules a pull request checks](../testing.md#which-modules-a-pull-request-checks)). It then builds, vets, lints and tests it twice: in the workspace,
 where the required modules resolve to the code at HEAD, and with `GOWORK=off`,
 against the released versions in its `go.mod`, which is what a reader who
 copies it gets. Patch coverage and API diffs do not apply to examples.

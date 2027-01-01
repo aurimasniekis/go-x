@@ -52,8 +52,12 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
           # An example reruns when it or any module it requires changed.
-          modules=$(.bin/gox changed --base "$BASE" --json)
-          libraries=$(.bin/gox changed --base "$BASE" --json --libraries)
+          # Only a pull request narrows a modules.json change to the modules
+          # it adds or edits; anywhere else it selects everything.
+          flags=()
+          [[ "$GITHUB_EVENT_NAME" == pull_request ]] || flags+=(--manifest-shared)
+          modules=$(.bin/gox changed --base "$BASE" --json "${flags[@]}")
+          libraries=$(.bin/gox changed --base "$BASE" --json --libraries "${flags[@]}")
           {
             echo "modules=$modules"
             echo "csv=$(jq -r 'join(",")' <<<"$modules")"

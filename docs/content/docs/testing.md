@@ -21,6 +21,26 @@ all modules are tested together at HEAD. **Isolated mode** sets `GOWORK=off`,
 so each module builds against the versions its `go.mod` requires, which is
 what consumers get. Both must pass.
 
+## Which modules a pull request checks
+
+The CI plan (`gox changed`) selects the modules and examples whose files
+changed and everything that depends on them. It selects everything when
+shared configuration changed: `scripts/`, `Makefile`, `.golangci.yml`,
+`.github/workflows/ci.yml` or `.github/actions/`.
+
+`modules.json` is compared entry by entry between the merge base and the
+pull request. Added entries select their modules and edited entries select
+theirs with their dependents, so a pull request that adds a module runs that
+module's jobs only. Everything is selected when a module was removed, renamed
+or reordered, when a top-level field such as `go` changed, or when either
+version of the file cannot be read.
+
+The selection covers the per-module jobs (build, vet, test, lint,
+vulnerability scan, coverage and API diff). The structure, generated-file,
+formatting, `scripts/`, Markdown, YAML and docs site checks always run. A push
+to `main` does not narrow a `modules.json` change
+(`gox changed --manifest-shared`): it checks everything.
+
 ## Style
 
 - **Table-driven tests** with named cases and `t.Run`.
