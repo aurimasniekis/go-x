@@ -16,7 +16,6 @@ import (
 
 	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/auditbuffer"
-	"github.com/aurimasniekis/go-x/auditchain"
 	"github.com/aurimasniekis/go-x/backoff"
 	"github.com/aurimasniekis/go-x/clock"
 	"github.com/aurimasniekis/go-x/outbox"
@@ -55,13 +54,10 @@ func TestInvalidUTF8ID(t *testing.T) {
 
 // The limit of what Delivered can tell with a destination that compares IDs
 // only, as documented at Write.
-func TestReusedIDIsDroppedByTheChain(t *testing.T) {
+func TestReusedIDAtADestinationThatComparesIDs(t *testing.T) {
 	t.Parallel()
-	chain, err := auditchain.New(t.Context(), tempDB(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := newBuffer(t, tempDB(t), auditbuffer.To(chain),
+	dst := &destination{} // drops an ID it has
+	b := newBuffer(t, tempDB(t), auditbuffer.To(dst),
 		auditbuffer.WithLevel(delivered), auditbuffer.WithDeliveryWait(time.Minute))
 	run(t, b)
 	write(t, b, "a")
@@ -71,12 +67,8 @@ func TestReusedIDIsDroppedByTheChain(t *testing.T) {
 	if err := b.Write(t.Context(), other); err != nil {
 		t.Fatalf("Write = %v", err)
 	}
-	page, err := chain.List(t.Context(), auditchain.ListOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(page.Records) != 1 || page.Records[0].Event.Reason != "" {
-		t.Errorf("the chain holds %+v", page.Records)
+	if got := dst.stored(); len(got) != 1 || got[0].Reason != "" {
+		t.Errorf("the destination holds %+v", got)
 	}
 }
 

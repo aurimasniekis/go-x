@@ -69,9 +69,9 @@ type gap struct {
 // while it is still buffered stores nothing and returns as for the first
 // write. Once an event is delivered the buffer forgets it: another event
 // written under its ID is stored and sent, and a destination that compares
-// IDs only, such as auditchain behind [To], drops it as a duplicate. Write
-// returns nil for it at either level although the destination does not hold
-// its content.
+// IDs only, such as auditchain up to 0.10 behind [To], drops it as a
+// duplicate. Write returns nil for it at either level although the
+// destination does not hold its content.
 //
 // It returns an error wrapping:
 //   - [ErrNotStored] when the event was not stored: it could not be encoded,

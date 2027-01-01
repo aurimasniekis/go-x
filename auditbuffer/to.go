@@ -20,9 +20,11 @@ import (
 // refuses.
 //
 // Counting a duplicate as delivered trusts that the sink's event with that ID
-// is this one. auditchain compares IDs only, so another event written under
-// the ID of a delivered one is dropped there and reported as delivered here:
-// never take IDs from untrusted input.
+// is this one. auditchain up to 0.10 compares IDs only, so another event
+// written under the ID of a delivered one is dropped there and reported as
+// delivered here: never take IDs from untrusted input. A later auditchain
+// answers such an event with an error of its own, which To retries like any
+// other, so it holds back the events behind it until given up.
 func To(s audit.Sink) outbox.Publisher {
 	if s == nil {
 		return nil

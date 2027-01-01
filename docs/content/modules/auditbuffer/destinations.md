@@ -29,12 +29,18 @@ sent again. The sink must recognise the event ID and either return nil or
 
 ## Event IDs
 
-`auditchain` compares IDs only, so to it a duplicate is "an event with this ID",
-whatever the content. The buffer tells two contents apart only while the first
-is still buffered (`ErrDuplicate`). Once it is delivered and removed, another
-event under its ID is stored, sent, dropped by the chain and counted as
-delivered: `Write` returns nil, at level `Delivered` too, and the chain never
-holds that event.
+The buffer tells two contents apart only while the first is still buffered
+(`ErrDuplicate`). Once it is delivered and removed, another event under its ID
+is stored and sent. What happens then is up to the destination.
+
+`auditchain` up to 0.10 compares IDs only, so to it a duplicate is "an event
+with this ID", whatever the content. The other event is dropped by the chain and
+counted as delivered: `Write` returns nil, at level `Delivered` too, and the
+chain never holds it.
+
+A later `auditchain` compares the content and answers the other event with an
+error that does not wrap `ErrDuplicate`. `To` retries it like any other error,
+so it holds back the events behind it until you give it up with `GiveUp`.
 
 Never take an event ID from untrusted input, such as a request header: whoever
 chooses it could repeat an old one and keep their own event out of the chain.
