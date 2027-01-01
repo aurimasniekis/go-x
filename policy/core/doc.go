@@ -9,7 +9,11 @@
 // layered [Policy] values against a [Schema] of the input and returns a
 // [Program]. [Program.Evaluate] decides one input and [Program.Explain] also
 // says how. [ParseJSON], [ParseYAML] and [ParseFS] load policies; [SchemaOf]
-// and [ParseSchema] give schemas.
+// and [ParseSchema] give schemas. [Program.Rules] lists what can run.
+//
+// The package policytest runs test files, reports rule coverage and compares
+// two programs; playground is an HTTP handler for trying policies; the command
+// cmd/policy does both on files.
 //
 // # Enforcing a decision
 //

@@ -9,17 +9,12 @@ import (
 	"io"
 	"io/fs"
 	"path"
-	"regexp"
 	"slices"
-	"strconv"
 
-	"go.yaml.in/yaml/v3"
+	"github.com/aurimasniekis/go-x/policy/core/internal/document"
 )
 
-const (
-	maxDocumentBytes = 1 << 20
-	maxYAMLDepth     = 64
-)
+const maxDocumentBytes = document.MaxBytes
 
 // ParseJSON decodes one policy. Unknown fields, duplicate keys, a second value
 // and documents over 1 MiB are refused, and apiVersion and id are required. So
@@ -50,7 +45,7 @@ func ParseJSON(data []byte) (Policy, error) {
 // values JSON would read differently, such as dates, octal numbers and
 // infinities.
 func ParseYAML(data []byte) (Policy, error) {
-	b, err := yamlToJSON(data)
+	b, err := document.ToJSON(data)
 	if err != nil {
 		return Policy{}, fmt.Errorf("%w: %w", ErrInvalidPolicy, err)
 	}
@@ -148,110 +143,4 @@ func parseFile(fsys fs.FS, name string) (p Policy, err error) {
 		return Policy{}, fmt.Errorf("%w: %w", ErrInvalidPolicy, err)
 	}
 	return parse(data)
-}
-
-func yamlToJSON(data []byte) ([]byte, error) {
-	if len(data) > maxDocumentBytes {
-		return nil, problem("document is over %d bytes", maxDocumentBytes)
-	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	var doc, extra yaml.Node
-	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("read YAML: %w", err)
-	}
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, problem("only one YAML document is allowed")
-	}
-	if len(doc.Content) != 1 {
-		return nil, problem("empty YAML document")
-	}
-	v, err := yamlValue(doc.Content[0], 0)
-	if err != nil {
-		return nil, err
-	}
-	b, err := json.Marshal(v)
-	if err != nil {
-		return nil, fmt.Errorf("convert YAML: %w", err)
-	}
-	return b, nil
-}
-
-var (
-	jsonInt   = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
-	jsonFloat = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
-)
-
-func yamlValue(n *yaml.Node, depth int) (any, error) {
-	fail := func(format string, args ...any) (any, error) {
-		return nil, problem("line %d: %s", n.Line, fmt.Sprintf(format, args...))
-	}
-	switch {
-	case depth > maxYAMLDepth:
-		return fail("nested too deeply")
-	case n.Kind == yaml.AliasNode || n.Anchor != "":
-		return fail("anchors and aliases are not allowed")
-	case n.Style&yaml.TaggedStyle != 0:
-		return fail("explicit tags are not allowed")
-	}
-	switch n.Kind {
-	case yaml.MappingNode:
-		m := make(map[string]any, len(n.Content)/2)
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			k := n.Content[i]
-			if k.Tag == "!!merge" {
-				return fail("merge keys are not allowed")
-			}
-			if k.Kind != yaml.ScalarNode || k.Tag != "!!str" || k.Anchor != "" || k.Style&yaml.TaggedStyle != 0 {
-				return nil, problem("line %d: keys must be strings", k.Line)
-			}
-			if _, dup := m[k.Value]; dup {
-				return nil, problem("line %d: duplicate key %q", k.Line, k.Value)
-			}
-			v, err := yamlValue(n.Content[i+1], depth+1)
-			if err != nil {
-				return nil, err
-			}
-			m[k.Value] = v
-		}
-		return m, nil
-	case yaml.SequenceNode:
-		list := make([]any, len(n.Content))
-		for i, c := range n.Content {
-			v, err := yamlValue(c, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			list[i] = v
-		}
-		return list, nil
-	case yaml.ScalarNode:
-		switch n.Tag {
-		case "!!str":
-			return n.Value, nil
-		case "!!null":
-			var null any
-			return null, nil
-		case "!!bool":
-			b, err := strconv.ParseBool(n.Value)
-			if err != nil {
-				return fail("write true or false, or quote the value")
-			}
-			return b, nil
-		case "!!int":
-			i, err := strconv.ParseInt(n.Value, 10, 64)
-			if err != nil || !jsonInt.MatchString(n.Value) {
-				return fail("number %s is not a plain decimal integer in range; quote it if it is text", n.Value)
-			}
-			return i, nil
-		case "!!float":
-			f, err := strconv.ParseFloat(n.Value, 64)
-			if err != nil || !jsonFloat.MatchString(n.Value) {
-				return fail("%s is not a plain finite number; quote it if it is text", n.Value)
-			}
-			return f, nil
-		}
-		return fail("%s would be read as %s; quote it", n.Value, n.Tag)
-	default:
-		return fail("unsupported YAML")
-	}
 }

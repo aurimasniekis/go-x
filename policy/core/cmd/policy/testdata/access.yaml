@@ -1,0 +1,10 @@
+apiVersion: policy/v1
+id: access
+default: {effect: deny, reason: Nobody else}
+rules:
+  - id: alice
+    when: who == "alice"
+    result: {effect: allow}
+  - id: bob
+    when: who == "bob"
+    result: {effect: allow, obligations: [{type: log}]}
