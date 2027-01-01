@@ -11,7 +11,9 @@ Open a "New module proposal" issue first. Settle these points:
 - **Name:** a short lowercase word that says what the module provides
   (`ulid`, `retry`), optionally under a parent directory that groups
   related modules (`claude/headless`, `herdr/core`). The last segment is
-  the package name. `common`, `util`, `utils`, `helpers`, `shared`, `misc`,
+  the package name, except that a `<parent>/core` module may take its
+  parent's name (`policy/core` is package `policy`; see
+  [ADR 0009](../../adr/0009-core-package-name.md)). `common`, `util`, `utils`, `helpers`, `shared`, `misc`,
   `base` and `vN` segments are rejected.
 - **Tier:** `foundation` if it needs only the standard library and is
   broadly reusable; otherwise `feature`. See
