@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/policy/core/v0.1.0...policy/core/v0.2.0) (2027-01-01)
+
+
+### Features
+
+* **policy/core:** add test runner, coverage, comparison, playground and command ([#659](https://github.com/aurimasniekis/go-x/issues/659)) ([52a59dc](https://github.com/aurimasniekis/go-x/commit/52a59dc5415b1b53757865bd577d80917c95babc))
+
 ## 0.1.0 (2027-01-01)
 
 

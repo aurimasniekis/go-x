@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.10.0...auditchain/v0.11.0) (2027-01-01)
+
+
+### Features
+
+* **auditchain:** tell a repeated event from a reused event ID ([#658](https://github.com/aurimasniekis/go-x/issues/658)) ([478cb31](https://github.com/aurimasniekis/go-x/commit/478cb31be59796c95c338a7bc9a4e34e9473a356))
+
 ## [0.10.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.9.1...auditchain/v0.10.0) (2027-01-01)
 
 
