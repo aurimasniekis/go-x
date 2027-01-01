@@ -69,6 +69,20 @@ rules:
 - A static cost bound on every compiled set.
 - `Explain` with attribute values, sensitive ones redacted.
 
+## Testing, comparing and trying
+
+- [policytest](https://github.com/aurimasniekis/go-x/blob/main/policy/core/policytest/suite.go): test files with expected decisions, rule
+  coverage, and a comparison of two sets that lists what is newly allowed or
+  denied, which obligations changed and what starts or stops failing.
+- [playground](https://github.com/aurimasniekis/go-x/blob/main/policy/core/playground/handler.go): an HTTP handler with its own engine,
+  tight limits and no functions of the application, for an authoring page.
+- [cmd/policy](https://github.com/aurimasniekis/go-x/blob/main/policy/core/cmd/policy/run.go): validate, evaluate, explain, test and
+  compare policy files, with documented exit codes.
+
+```sh
+go run github.com/aurimasniekis/go-x/policy/core/cmd/policy@latest help
+```
+
 ## Guides
 
 - [Writing policies](writing-policies.md): the file format, layers,
@@ -76,6 +90,10 @@ rules:
 - [Enforcing decisions](enforcing-decisions.md): schemas, obligations,
   errors, Explain and the security checklist.
 - [Limits](limits.md): the bounds, the cost model and what is not
+  promised.
+- [Testing and comparing policies](testing-policies.md): test files,
+  coverage, comparison and the `policy` command.
+- [Playground handler](playground.md): routes, bounds and what is not
   promised.
 
 ## Stability
@@ -88,4 +106,6 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/pol
 - [Writing policies](writing-policies.md)
 - [Enforcing decisions](enforcing-decisions.md)
 - [Limits](limits.md)
+- [Testing and comparing policies](testing-policies.md)
+- [Playground handler](playground.md)
 - [Examples](examples.md): every runnable example, with its output

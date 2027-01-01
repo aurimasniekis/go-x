@@ -66,6 +66,20 @@ rules:
 - A static cost bound on every compiled set.
 - `Explain` with attribute values, sensitive ones redacted.
 
+## Testing, comparing and trying
+
+- [policytest](policytest/suite.go): test files with expected decisions, rule
+  coverage, and a comparison of two sets that lists what is newly allowed or
+  denied, which obligations changed and what starts or stops failing.
+- [playground](playground/handler.go): an HTTP handler with its own engine,
+  tight limits and no functions of the application, for an authoring page.
+- [cmd/policy](cmd/policy/run.go): validate, evaluate, explain, test and
+  compare policy files, with documented exit codes.
+
+```sh
+go run github.com/aurimasniekis/go-x/policy/core/cmd/policy@latest help
+```
+
 ## Guides
 
 - [Writing policies](docs/writing-policies.md): the file format, layers,
@@ -73,6 +87,10 @@ rules:
 - [Enforcing decisions](docs/enforcing-decisions.md): schemas, obligations,
   errors, Explain and the security checklist.
 - [Limits](docs/limits.md): the bounds, the cost model and what is not
+  promised.
+- [Testing and comparing policies](docs/testing-policies.md): test files,
+  coverage, comparison and the `policy` command.
+- [Playground handler](docs/playground.md): routes, bounds and what is not
   promised.
 
 ## Stability
