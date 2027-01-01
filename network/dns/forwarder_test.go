@@ -483,18 +483,21 @@ func TestForwarderOneLookupPerName(t *testing.T) {
 
 	const callers = 50
 
-	var waiting, done sync.WaitGroup
+	var starting, waiting, done sync.WaitGroup
 
 	leaving, leave := context.WithCancel(t.Context())
 	first := make(chan error, 1)
 
-	waiting.Add(callers + 1)
-
 	// The caller that starts the lookup leaves; the others still get it.
+	starting.Add(1)
+
 	go func() {
-		_, err := f.LookupNetIP(&joined{Context: leaving, waiting: &waiting}, "ip4", host) //nolint:contextcheck // wraps leaving
+		_, err := f.LookupNetIP(&joined{Context: leaving, waiting: &starting}, "ip4", host) //nolint:contextcheck // wraps leaving
 		first <- err
 	}()
+
+	starting.Wait()
+	waiting.Add(callers)
 
 	for range callers {
 		done.Go(func() {
