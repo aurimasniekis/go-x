@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // the driver of the example databases
 
 	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/auditbuffer"
+	"github.com/aurimasniekis/go-x/outbox"
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
@@ -159,12 +161,11 @@ func ExampleBuffer_Requeue() {
 	db, closeDB := exampleDB()
 	defer closeDB()
 	ctx := context.Background()
-	broken := true
+	var fixed atomic.Bool
 	sink := audit.SinkFunc(func(_ context.Context, e audit.Event) error {
-		if broken {
+		if !fixed.Load() {
 			return fmt.Errorf("%w: unknown action", audit.ErrInvalidEvent)
 		}
-		fmt.Println("destination got", e.Action)
 		return nil
 	})
 	buf, err := auditbuffer.New(ctx, db, auditbuffer.To(sink),
@@ -178,7 +179,7 @@ func ExampleBuffer_Requeue() {
 	e := audit.Event{ID: "evt_1", Action: "project.create"}
 	fmt.Println("refused:", errors.Is(buf.Write(ctx, e), auditbuffer.ErrRefused))
 
-	broken = false // the destination was fixed
+	fixed.Store(true) // the destination was fixed
 	n, err := buf.Requeue(ctx)
 	fmt.Println(n, err)
 	// Writing the same event again waits for its delivery.
@@ -186,7 +187,60 @@ func ExampleBuffer_Requeue() {
 	// Output:
 	// refused: true
 	// 1 <nil>
-	// destination got project.create
+	// <nil>
+}
+
+// An event the destination never accepts holds back the ones behind it until
+// it is given up. It is kept as dead until it is discarded or requeued.
+func ExampleBuffer_GiveUp() {
+	db, closeDB := exampleDB()
+	defer closeDB()
+	ctx := context.Background()
+	sink := audit.SinkFunc(func(_ context.Context, e audit.Event) error {
+		if e.ID == "evt_bad" {
+			return errors.New("internal server error")
+		}
+		fmt.Println("destination got", e.ID)
+		return nil
+	})
+	stuck := make(chan struct{})
+	empty := make(chan struct{})
+	var stuckOnce, emptyOnce sync.Once
+	buf, err := auditbuffer.New(ctx, db, auditbuffer.To(sink),
+		auditbuffer.WithObserver(func(st auditbuffer.Status) {
+			if st.HeadID == "evt_bad" && st.HeadAttempts > 0 {
+				stuckOnce.Do(func() { close(stuck) })
+			}
+			if st.Pending == 0 {
+				emptyOnce.Do(func() { close(empty) })
+			}
+		}))
+	if err != nil {
+		panic(err)
+	}
+	for _, id := range []string{"evt_bad", "evt_good"} {
+		if err := buf.Write(ctx, audit.Event{ID: id, Action: "project.create"}); err != nil {
+			panic(err)
+		}
+	}
+	defer runInBackground(buf)()
+
+	<-stuck // an alert on Status.HeadAttempts
+	if err := buf.GiveUp(ctx, "evt_bad", "the store fails on it, see the incident"); err != nil {
+		panic(err)
+	}
+	<-empty
+
+	page, err := buf.ListDead(ctx, outbox.ListDeadOptions{})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("dead:", page.Messages[0].ID)
+	// After the event was copied elsewhere:
+	fmt.Println(buf.Discard(ctx, "evt_bad", "copied to the incident report"))
+	// Output:
+	// destination got evt_good
+	// dead: evt_bad
 	// <nil>
 }
 

@@ -36,7 +36,8 @@ if err != nil {
 go func() { _ = buf.Run(ctx) }() // delivers until ctx ends
 
 rec := audit.New(buf)
-if err := rec.Record(ctx, audit.Event{Action: "project.create"}); err != nil {
+// A caller that has gone must not be able to drop its own audit event.
+if err := rec.Record(context.WithoutCancel(ctx), audit.Event{Action: "project.create"}); err != nil {
     return err // not recorded: refuse an operation that must be audited
 }
 ```
@@ -54,11 +55,19 @@ An application chooses per operation:
 - **Stored** means committed and synced. Writers that arrive together share
   one commit.
 - **Delivery** is in order and at least once, retried without an end. The
-  destination drops duplicates by event ID. An event it refuses for good is
-  kept as dead until `Requeue`.
+  destination drops duplicates by event ID.
+- **Dead events**: one the destination refuses for good is kept as dead. One it
+  never accepts holds back the rest until `GiveUp` makes it dead too.
+  `ListDead` shows them, `Requeue` sends them again, `Discard` deletes one.
 - **Full**: `Write` returns `ErrFull`. Stored events are never overwritten. A
   reserve keeps room for chosen events. Once there is room again an
-  `audit.buffer.gap` event records how many were refused.
+  `audit.buffer.gap` event records how many were not stored.
+
+> **Event IDs must not come from untrusted input.** A destination such as
+> `auditchain` recognises an event by its ID only. The buffer forgets an event
+> once it is delivered, so another event written under the same ID is sent,
+> dropped there as a duplicate, and reported as delivered, also by a
+> `Delivered` write. Leave the ID empty to have one generated.
 
 ## Guides
 

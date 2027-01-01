@@ -31,8 +31,10 @@ const (
 const (
 	// DefaultMaxEvents is the most undelivered events the buffer holds.
 	DefaultMaxEvents int64 = 100_000
-	// DefaultMaxBytes is the most encoded event bytes the buffer holds.
+	// DefaultMaxBytes is the most event bytes the buffer holds.
 	DefaultMaxBytes int64 = 256 << 20
+	// DefaultMaxEventBytes is the largest event the buffer takes.
+	DefaultMaxEventBytes int64 = 256 << 10
 	// DefaultReservePercent is the share of both limits kept for the events
 	// [WithReserved] selects.
 	DefaultReservePercent = 10
@@ -41,13 +43,13 @@ const (
 	// DefaultSubject is the outbox subject of every buffered event.
 	DefaultSubject = "audit.events"
 	// DefaultTable is the name of the table of buffered events.
-	DefaultTable = string(outbox.DefaultTable)
+	DefaultTable = "audit_outbox"
 )
 
 // ActionGap is the action of the event the buffer writes after it lost
 // events. Its actor is the system "auditbuffer", its outcome is failure and
-// its details are "count" (events refused), "from" and "until" (RFC 3339
-// times of the first and the last refusal).
+// its details are "count" (events not stored), "from" and "until" (RFC 3339
+// times of the first and the last of them).
 const ActionGap = "audit.buffer.gap"
 
 // DefaultPolicy returns the delay schedule between failed deliveries used
@@ -74,6 +76,7 @@ type Buffer struct {
 	table string
 
 	maxEvents, maxBytes int64
+	maxEventBytes       int64
 	reserve             int
 	reserved            func(audit.Event) bool
 	level               func(audit.Event) Level
@@ -90,7 +93,7 @@ type Buffer struct {
 	mu            sync.Mutex
 	queue         []*request // writes waiting for the next commit
 	leading       bool
-	waiters       map[string][]chan error // Delivered writes, by event ID
+	waiters       map[waitKey][]chan error // Delivered writes
 	lost          uint64
 	gap           gap // losses no gap event records yet
 	refusing      bool
@@ -114,9 +117,11 @@ func WithMaxEvents(n int64) Option {
 	}
 }
 
-// WithMaxBytes sets the most encoded bytes of undelivered events, dead ones
-// included (default [DefaultMaxBytes]). The database file is larger: it also
-// holds rows' other columns and indexes. It must be positive.
+// WithMaxBytes sets the most bytes of undelivered events, dead ones included
+// (default [DefaultMaxBytes]). An event counts its JSON form, its ID twice
+// more (its row and the index of IDs), its action once more and the subject.
+// The database file is larger: it also holds rows' other columns and other
+// indexes. It must be positive.
 func WithMaxBytes(n int64) Option {
 	return func(b *Buffer) error {
 		if n <= 0 {
@@ -127,9 +132,25 @@ func WithMaxBytes(n int64) Option {
 	}
 }
 
+// WithMaxEventBytes sets the largest event the buffer takes, counted as for
+// [WithMaxBytes] (default [DefaultMaxEventBytes]). [Buffer.Write] returns
+// [ErrTooLarge] for a larger one. A delivery round holds up to
+// [outbox.DefaultBatch] events in memory. It must be positive.
+func WithMaxEventBytes(n int64) Option {
+	return func(b *Buffer) error {
+		if n <= 0 {
+			return fmt.Errorf("%w: max event bytes %d", ErrInvalidOption, n)
+		}
+		b.maxEventBytes = n
+		return nil
+	}
+}
+
 // WithReserve sets the share of both limits, in percent from 0 to 100, that
 // only events selected by [WithReserved] may use (default
 // [DefaultReservePercent]). Without WithReserved that share stays unused.
+// [New] returns [ErrInvalidOption] when what is left of [WithMaxEvents] or
+// [WithMaxBytes] for the other events is less than one event or byte.
 func WithReserve(percent int) Option {
 	return func(b *Buffer) error {
 		if percent < 0 || percent > 100 {
@@ -189,6 +210,8 @@ func WithObserver(fn func(Status)) Option {
 
 // WithSubject sets the outbox subject of the events (default
 // [DefaultSubject]), for a publisher that routes by it. It must not be empty.
+// [New] refuses a table that holds undelivered rows of another subject, so
+// change it only once the buffer is empty.
 func WithSubject(subject string) Option {
 	return func(b *Buffer) error {
 		if subject == "" {
@@ -213,7 +236,8 @@ func WithTable(name string) Option {
 }
 
 // WithPolicy sets the delay schedule between failed deliveries (default
-// [DefaultPolicy]). Delivery is retried without an end whatever the policy.
+// [DefaultPolicy]). Delivery is retried without an end whatever the policy; see
+// [Buffer.GiveUp].
 func WithPolicy(p backoff.Policy) Option {
 	return func(b *Buffer) error {
 		if err := p.Validate(); err != nil {
@@ -252,14 +276,18 @@ func WithLogger(l *slog.Logger) Option {
 // which is [To] of a sink or any other [outbox.Publisher]. The publisher gets
 // the event ID as the message ID, the action as its type and the event's
 // JSON form as payload; it must treat an ID it already has as accepted, and
-// mark an error that retrying cannot fix with [backoff.Permanent].
+// mark an error that retrying cannot fix with [backoff.Permanent]. The buffer
+// forgets an event once it is delivered, so whether another event under the
+// same ID is noticed is the destination's doing: see [Buffer.Write].
 //
 // db needs to be a database of the buffer's own, opened with
 // sqlitedb.WithSynchronous(sqlitedb.SynchronousFull): New returns an error
-// wrapping [ErrNotDurable] for a weaker setting. New creates the tables (see
+// wrapping [ErrNotDurable] for a weaker setting, and so does every later
+// write that finds one. New creates the tables (see
 // [Schema]), checks the whole database with PRAGMA quick_check and makes
 // every pending event due. It returns an error wrapping [ErrInvalidOption]
-// for a nil db or publisher or a bad option,
+// for a nil db or publisher, a bad option or a table that holds undelivered
+// rows of another subject,
 // [sqlitedb.ErrSchemaMismatch] when a table of that name has other columns,
 // and the database error, such as one wrapping [sqlitedb.ErrCorrupt],
 // otherwise. It never deletes or replaces a database it cannot read.
@@ -270,14 +298,16 @@ func New(ctx context.Context, db *sqlitedb.DB, to outbox.Publisher, opts ...Opti
 		table:     DefaultTable,
 		maxEvents: DefaultMaxEvents,
 		maxBytes:  DefaultMaxBytes,
-		reserve:   DefaultReservePercent,
-		wait:      DefaultDeliveryWait,
-		subject:   DefaultSubject,
-		policy:    DefaultPolicy(),
-		clk:       clock.System(),
-		log:       slog.New(slog.DiscardHandler),
-		kick:      make(chan struct{}, 1),
-		waiters:   map[string][]chan error{},
+
+		maxEventBytes: DefaultMaxEventBytes,
+		reserve:       DefaultReservePercent,
+		wait:          DefaultDeliveryWait,
+		subject:       DefaultSubject,
+		policy:        DefaultPolicy(),
+		clk:           clock.System(),
+		log:           slog.New(slog.DiscardHandler),
+		kick:          make(chan struct{}, 1),
+		waiters:       map[waitKey][]chan error{},
 	}
 	for _, o := range opts {
 		if o != nil {
@@ -285,6 +315,9 @@ func New(ctx context.Context, db *sqlitedb.DB, to outbox.Publisher, opts ...Opti
 				return nil, err
 			}
 		}
+	}
+	if l := b.limits(false); l.events < 1 || l.bytes < 1 {
+		return nil, fmt.Errorf("%w: a reserve of %d percent leaves no room for ordinary events", ErrInvalidOption, b.reserve)
 	}
 	if db == nil {
 		return nil, fmt.Errorf("%w: nil database", ErrInvalidOption)

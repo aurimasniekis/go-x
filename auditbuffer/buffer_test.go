@@ -75,6 +75,10 @@ func TestNewInvalidOptions(t *testing.T) {
 		"max bytes":     auditbuffer.WithMaxBytes(-1),
 		"reserve low":   auditbuffer.WithReserve(-1),
 		"reserve high":  auditbuffer.WithReserve(101),
+		"all reserved":  auditbuffer.WithReserve(100),
+		"no room":       auditbuffer.WithMaxEvents(1), // with the default reserve
+		"no bytes":      auditbuffer.WithMaxBytes(1),
+		"event bytes":   auditbuffer.WithMaxEventBytes(0),
 		"delivery wait": auditbuffer.WithDeliveryWait(0),
 		"subject":       auditbuffer.WithSubject(""),
 		"table":         auditbuffer.WithTable("a b"),
@@ -282,8 +286,8 @@ func TestNotStorable(t *testing.T) {
 	if err := b.Write(ctx, event("b")); !errors.Is(err, context.Canceled) {
 		t.Errorf("Write with ended context = %v", err)
 	}
-	if st := status(t, b); st.Lost != 1 {
-		t.Errorf("an ended context counts as lost: %+v", st)
+	if st := status(t, b); st.Lost != 2 {
+		t.Errorf("an ended context does not count as lost: %+v", st)
 	}
 }
 
@@ -319,8 +323,8 @@ func TestDuplicateAtDestinationCountsAsDelivered(t *testing.T) {
 		auditbuffer.WithLevel(delivered), auditbuffer.WithDeliveryWait(time.Minute))
 	run(t, b)
 	write(t, b, "a", "b")
-	until(t, nil, func() bool { return status(t, b).Pending == 0 })
-	if st := status(t, b); st.Dead != 0 || st.Delivered != 2 || st.LastError != "" {
+	until(t, nil, func() bool { return status(t, b).Delivered == 2 })
+	if st := status(t, b); st.Dead != 0 || st.Pending != 0 || st.LastError != "" {
 		t.Errorf("status: %+v", st)
 	}
 }
@@ -520,7 +524,7 @@ func TestTables(t *testing.T) {
 	if err := auditbuffer.Verify(ctx, db); err != nil {
 		t.Errorf("Verify = %v", err)
 	}
-	if _, err := db.Write().ExecContext(ctx, "DROP TRIGGER event_outbox_usage_insert"); err != nil {
+	if _, err := db.Write().ExecContext(ctx, "DROP TRIGGER audit_outbox_usage_insert"); err != nil {
 		t.Fatal(err)
 	}
 	if err := auditbuffer.Verify(ctx, db); !errors.Is(err, sqlitedb.ErrSchemaMismatch) {
@@ -530,7 +534,7 @@ func TestTables(t *testing.T) {
 
 func TestNewRefusesOtherColumns(t *testing.T) {
 	t.Parallel()
-	for _, table := range []string{"event_outbox", "event_outbox_usage"} {
+	for _, table := range []string{"audit_outbox", "audit_outbox_usage"} {
 		t.Run(table, func(t *testing.T) {
 			t.Parallel()
 			db := tempDB(t)

@@ -11,7 +11,7 @@ import (
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
-// usageSchema counts the undelivered rows and their bytes in the same
+// usageSchema counts the undelivered rows and their size (see [Buffer.size]) in the same
 // transaction that changes them, so the limits survive a restart without a
 // scan. {t} is the table of events.
 const usageSchema = `CREATE TABLE IF NOT EXISTS {t}_usage (
@@ -22,18 +22,21 @@ const usageSchema = `CREATE TABLE IF NOT EXISTS {t}_usage (
 CREATE TRIGGER IF NOT EXISTS {t}_usage_insert AFTER INSERT ON {t}
 WHEN NEW.published_at IS NULL
 BEGIN
-    UPDATE {t}_usage SET events = events + 1, bytes = bytes + length(NEW.payload);
+    UPDATE {t}_usage SET events = events + 1, bytes = bytes + 2*length(CAST(NEW.id AS BLOB)) + length(CAST(NEW.subject AS BLOB)) + length(CAST(NEW.type AS BLOB)) + length(NEW.payload);
 END;
 CREATE TRIGGER IF NOT EXISTS {t}_usage_published AFTER UPDATE OF published_at ON {t}
 WHEN OLD.published_at IS NULL AND NEW.published_at IS NOT NULL
 BEGIN
-    UPDATE {t}_usage SET events = events - 1, bytes = bytes - length(OLD.payload);
+    UPDATE {t}_usage SET events = events - 1, bytes = bytes - (2*length(CAST(OLD.id AS BLOB)) + length(CAST(OLD.subject AS BLOB)) + length(CAST(OLD.type AS BLOB)) + length(OLD.payload));
 END;
 CREATE TRIGGER IF NOT EXISTS {t}_usage_delete AFTER DELETE ON {t}
 WHEN OLD.published_at IS NULL
 BEGIN
-    UPDATE {t}_usage SET events = events - 1, bytes = bytes - length(OLD.payload);
+    UPDATE {t}_usage SET events = events - 1, bytes = bytes - (2*length(CAST(OLD.id AS BLOB)) + length(CAST(OLD.subject AS BLOB)) + length(CAST(OLD.type AS BLOB)) + length(OLD.payload));
 END;`
+
+// rowSize is the size of a row, as [Buffer.size] counts it.
+const rowSize = "2*length(CAST(id AS BLOB)) + length(CAST(subject AS BLOB)) + length(CAST(type AS BLOB)) + length(payload)"
 
 // triggers are the suffixes of the triggers of usageSchema.
 var triggers = []string{"_usage_insert", "_usage_published", "_usage_delete"} //nolint:gochecknoglobals // read-only table description
@@ -48,28 +51,48 @@ var usageColumns = []sqlitedb.Column{ //nolint:gochecknoglobals // read-only tab
 // Schema creates the tables of a buffer with the default table name: the
 // outbox table of events, the one-row table of counts and its triggers. [New]
 // runs it. For another name use [SchemaFor].
-const Schema = outbox.Schema + "\n" + schemaTail
-
-// schemaTail is usageSchema for the default table, as a constant.
-const schemaTail = `CREATE TABLE IF NOT EXISTS event_outbox_usage (
+const Schema = `CREATE TABLE IF NOT EXISTS audit_outbox (
+    id              TEXT    PRIMARY KEY,
+    subject         TEXT    NOT NULL,
+    type            TEXT    NOT NULL DEFAULT '',
+    headers         TEXT    NOT NULL DEFAULT '{}',
+    payload         BLOB    NOT NULL,
+    created_at      INTEGER NOT NULL,
+    next_attempt_at INTEGER NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    last_error      TEXT    NOT NULL DEFAULT '',
+    published_at    INTEGER,
+    dead_at         INTEGER
+) STRICT;
+CREATE INDEX IF NOT EXISTS audit_outbox_pending ON audit_outbox (created_at)
+    WHERE published_at IS NULL AND dead_at IS NULL;
+CREATE INDEX IF NOT EXISTS audit_outbox_failing ON audit_outbox (created_at)
+    WHERE published_at IS NULL AND last_error <> '';
+CREATE INDEX IF NOT EXISTS audit_outbox_published ON audit_outbox (published_at)
+    WHERE published_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS audit_outbox_dead ON audit_outbox (dead_at)
+    WHERE dead_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS audit_outbox_settled ON audit_outbox (COALESCE(published_at, dead_at))
+    WHERE published_at IS NOT NULL OR dead_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS audit_outbox_usage (
     id     INTEGER PRIMARY KEY CHECK (id = 1),
     events INTEGER NOT NULL,
     bytes  INTEGER NOT NULL
 ) STRICT;
-CREATE TRIGGER IF NOT EXISTS event_outbox_usage_insert AFTER INSERT ON event_outbox
+CREATE TRIGGER IF NOT EXISTS audit_outbox_usage_insert AFTER INSERT ON audit_outbox
 WHEN NEW.published_at IS NULL
 BEGIN
-    UPDATE event_outbox_usage SET events = events + 1, bytes = bytes + length(NEW.payload);
+    UPDATE audit_outbox_usage SET events = events + 1, bytes = bytes + 2*length(CAST(NEW.id AS BLOB)) + length(CAST(NEW.subject AS BLOB)) + length(CAST(NEW.type AS BLOB)) + length(NEW.payload);
 END;
-CREATE TRIGGER IF NOT EXISTS event_outbox_usage_published AFTER UPDATE OF published_at ON event_outbox
+CREATE TRIGGER IF NOT EXISTS audit_outbox_usage_published AFTER UPDATE OF published_at ON audit_outbox
 WHEN OLD.published_at IS NULL AND NEW.published_at IS NOT NULL
 BEGIN
-    UPDATE event_outbox_usage SET events = events - 1, bytes = bytes - length(OLD.payload);
+    UPDATE audit_outbox_usage SET events = events - 1, bytes = bytes - (2*length(CAST(OLD.id AS BLOB)) + length(CAST(OLD.subject AS BLOB)) + length(CAST(OLD.type AS BLOB)) + length(OLD.payload));
 END;
-CREATE TRIGGER IF NOT EXISTS event_outbox_usage_delete AFTER DELETE ON event_outbox
+CREATE TRIGGER IF NOT EXISTS audit_outbox_usage_delete AFTER DELETE ON audit_outbox
 WHEN OLD.published_at IS NULL
 BEGIN
-    UPDATE event_outbox_usage SET events = events - 1, bytes = bytes - length(OLD.payload);
+    UPDATE audit_outbox_usage SET events = events - 1, bytes = bytes - (2*length(CAST(OLD.id AS BLOB)) + length(CAST(OLD.subject AS BLOB)) + length(CAST(OLD.type AS BLOB)) + length(OLD.payload));
 END;`
 
 // SchemaFor returns [Schema] for the table of events named name. It returns
@@ -130,12 +153,8 @@ const synchronousFull = 2
 // open checks the database, installs the tables and recovers what an earlier
 // process left.
 func (b *Buffer) open(ctx context.Context) error {
-	var mode int
-	if err := b.db.Write().QueryRowContext(ctx, "PRAGMA synchronous").Scan(&mode); err != nil {
-		return fmt.Errorf("auditbuffer: read synchronous: %w", err)
-	}
-	if mode < synchronousFull {
-		return fmt.Errorf("%w: synchronous is %d, want FULL (%d)", ErrNotDurable, mode, synchronousFull)
+	if err := checkDurable(ctx, b.db.Write()); err != nil {
+		return err
 	}
 	if err := b.db.QuickCheck(ctx); err != nil {
 		return fmt.Errorf("auditbuffer: %w", err)
@@ -163,10 +182,13 @@ func (b *Buffer) open(ctx context.Context) error {
 		if err := verify(ctx, tx, b.table); err != nil {
 			return err
 		}
+		if err := b.checkSubject(ctx, tx); err != nil {
+			return err
+		}
 		for _, q := range []string{
 			"DELETE FROM {t} WHERE published_at IS NOT NULL",
 			// Recount, in case rows were changed without the triggers.
-			"INSERT OR REPLACE INTO {t}_usage (id, events, bytes) SELECT 1, COUNT(*), COALESCE(SUM(length(payload)), 0) FROM {t}",
+			"INSERT OR REPLACE INTO {t}_usage (id, events, bytes) SELECT 1, COUNT(*), COALESCE(SUM(" + rowSize + "), 0) FROM {t}",
 		} {
 			if _, err := tx.ExecContext(ctx, b.sql(q)); err != nil {
 				return fmt.Errorf("auditbuffer: recover: %w", err)
@@ -181,6 +203,32 @@ func (b *Buffer) open(ctx context.Context) error {
 	})
 	if err != nil {
 		return fmt.Errorf("auditbuffer: open: %w", err)
+	}
+	return nil
+}
+
+// checkDurable fails when the connection of q does not sync every commit.
+func checkDurable(ctx context.Context, q outbox.Querier) error {
+	var mode int
+	if err := q.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&mode); err != nil {
+		return fmt.Errorf("auditbuffer: read synchronous: %w", err)
+	}
+	if mode < synchronousFull {
+		return fmt.Errorf("%w: synchronous is %d, want FULL (%d)", ErrNotDurable, mode, synchronousFull)
+	}
+	return nil
+}
+
+// checkSubject refuses a table that holds undelivered rows of another use,
+// which would be sent to the audit destination and removed.
+func (b *Buffer) checkSubject(ctx context.Context, q outbox.Querier) error {
+	var other int64
+	err := q.QueryRowContext(ctx, b.sql("SELECT COUNT(*) FROM {t} WHERE published_at IS NULL AND subject <> ?"), b.subject).Scan(&other)
+	if err != nil {
+		return fmt.Errorf("auditbuffer: read subjects: %w", err)
+	}
+	if other > 0 {
+		return fmt.Errorf("%w: table %s holds %d undelivered rows of another subject", ErrInvalidOption, b.table, other)
 	}
 	return nil
 }

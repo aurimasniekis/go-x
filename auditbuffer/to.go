@@ -15,8 +15,14 @@ import (
 // already and counts as delivered. An error wrapping [audit.ErrInvalidEvent]
 // or [auditchain.ErrReservedAction], and one marked with
 // [backoff.Permanent], refuses the event for good; so does a payload that is
-// not an event. Every other error is retried. To returns nil for a nil s,
-// which [New] refuses.
+// not an event. Every other error is retried, until it succeeds or the event
+// is given up with [Buffer.GiveUp]. To returns nil for a nil s, which [New]
+// refuses.
+//
+// Counting a duplicate as delivered trusts that the sink's event with that ID
+// is this one. auditchain compares IDs only, so another event written under
+// the ID of a delivered one is dropped there and reported as delivered here:
+// never take IDs from untrusted input.
 func To(s audit.Sink) outbox.Publisher {
 	if s == nil {
 		return nil
@@ -34,10 +40,12 @@ func (p sinkPublisher) Publish(ctx context.Context, m outbox.Message) error {
 	}
 	err := p.sink.Write(ctx, e)
 	switch {
+	// The refusals come first: one may wrap auditchain.ErrDuplicate too.
+	case errors.Is(err, audit.ErrInvalidEvent),
+		errors.Is(err, auditchain.ErrReservedAction):
+		return backoff.Permanent(err)
 	case err == nil, errors.Is(err, auditchain.ErrDuplicate):
 		return nil
-	case errors.Is(err, audit.ErrInvalidEvent), errors.Is(err, auditchain.ErrReservedAction):
-		return backoff.Permanent(err)
 	}
 	return err
 }

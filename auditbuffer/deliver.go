@@ -3,6 +3,7 @@ package auditbuffer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -26,13 +27,17 @@ const maxErrorBytes = 500
 // Run delivers pending events to the destination, oldest first, until ctx
 // ends, and returns an error wrapping ctx's. A failed delivery is retried
 // without an end after the delay of [WithPolicy], and holds back the events
-// behind it; an event the destination refuses for good becomes dead and does
-// not. Delivery is at least once: an event whose outcome was not recorded is
-// sent again. Call Run once for a Buffer.
+// behind it until it is accepted or given up with [Buffer.GiveUp]; an event
+// the destination refuses for good becomes dead and does not. Delivery is at
+// least once: an event whose outcome was not recorded is sent again, after the
+// same delay. Should the clock go back, an event that is due further ahead
+// than the policy's longest delay is sent at once. Call Run once for a Buffer.
 func (b *Buffer) Run(ctx context.Context) error {
 	failures := 0
 	for {
 		published, failed, err := b.relay.Once(ctx)
+		// The relay counts what it recorded, so a repeat counts once.
+		b.countDelivered(published)
 		if ctx.Err() == nil && published > 0 {
 			if _, perr := b.db.Write().ExecContext(ctx, b.sql("DELETE FROM {t} WHERE published_at IS NOT NULL")); perr != nil {
 				err = errors.Join(err, fmt.Errorf("delete delivered events: %w", perr))
@@ -48,7 +53,11 @@ func (b *Buffer) Run(ctx context.Context) error {
 		if err == nil && (published == 0 || failed > 0) {
 			wait, err = b.untilNext(ctx)
 		}
+		// A write does not cut short the delay after an error: the event whose
+		// outcome could not be recorded would be sent again with every write.
+		kick := b.kick
 		if err != nil {
+			kick = nil
 			failures++
 			b.log.Warn("auditbuffer: delivery round failed", "error", err)
 			wait = b.policy.Delay(failures, nil)
@@ -61,7 +70,7 @@ func (b *Buffer) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("auditbuffer: stopped: %w", ctx.Err())
-		case <-b.kick:
+		case <-kick:
 		case <-b.clk.After(wait):
 		}
 	}
@@ -69,16 +78,44 @@ func (b *Buffer) Run(ctx context.Context) error {
 
 // untilNext returns how long until the oldest pending event is due.
 func (b *Buffer) untilNext(ctx context.Context) (time.Duration, error) {
-	var next int64
-	err := b.db.Read().QueryRowContext(ctx, b.sql(`SELECT next_attempt_at FROM {t}
-WHERE published_at IS NULL AND dead_at IS NULL ORDER BY created_at, rowid LIMIT 1`)).Scan(&next)
+	var (
+		id   string
+		next int64
+	)
+	err := b.db.Read().QueryRowContext(ctx, b.sql(`SELECT id, next_attempt_at FROM {t}
+WHERE published_at IS NULL AND dead_at IS NULL ORDER BY created_at, rowid LIMIT 1`)).Scan(&id, &next)
 	if errors.Is(err, sql.ErrNoRows) {
 		return idle, nil
 	}
 	if err != nil {
 		return 0, fmt.Errorf("read next attempt: %w", err)
 	}
-	return min(max(sqlitedb.FromMillis(next).Sub(b.clk.Now()), 0), idle), nil
+	now := b.clk.Now()
+	wait := sqlitedb.FromMillis(next).Sub(now)
+	if wait <= b.longestDelay() {
+		return min(max(wait, 0), idle), nil
+	}
+	// No delay is that long: the clock went back.
+	_, err = b.db.Write().ExecContext(ctx, b.sql("UPDATE {t} SET next_attempt_at = ? WHERE id = ? AND dead_at IS NULL"),
+		sqlitedb.Millis(now), id)
+	if err != nil {
+		return 0, fmt.Errorf("reschedule event: %w", err)
+	}
+	return 0, nil
+}
+
+// longestDelay is the most a failed delivery is put off.
+func (b *Buffer) longestDelay() time.Duration {
+	if b.policy.Max > 0 {
+		return b.policy.Max
+	}
+	return backoff.DefaultMax
+}
+
+func (b *Buffer) countDelivered(n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.delivered += uint64(max(n, 0))
 }
 
 // wake makes Run look again.
@@ -107,51 +144,80 @@ type publisher struct{ b *Buffer }
 
 // Publish passes m to the destination and records the outcome.
 func (p publisher) Publish(ctx context.Context, m outbox.Message) error {
-	err := p.b.to.Publish(ctx, m)
 	b := p.b
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	defer func() {
+		if v := recover(); v != nil {
+			b.failed(fmt.Sprintf("destination panicked: %v", v))
+			panic(v) // the relay recovers it and counts the attempt
+		}
+	}()
+	err := b.to.Publish(ctx, m)
 	switch {
 	case err == nil:
-		b.delivered++
-		b.lastDelivered = b.clk.Now().UTC()
-		b.resolveLocked(m.ID, nil)
+		now := b.clk.Now().UTC()
+		key := keyOf(m.ID, m.Payload)
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.lastDelivered = now
+		b.resolveLocked(key, nil)
 	case errors.Is(ctx.Err(), context.Canceled):
 		// Run is stopping; this says nothing about the destination.
 	default:
-		b.lastError = strings.ToValidUTF8(err.Error()[:min(len(err.Error()), maxErrorBytes)], "")
+		b.failed(err.Error())
 		if backoff.IsPermanent(err) {
-			b.resolveLocked(m.ID, ErrRefused)
+			key := keyOf(m.ID, m.Payload)
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			b.resolveLocked(key, ErrRefused)
 		}
 	}
 	return err
 }
 
-// await registers a wait for the delivery of the event id.
-func (b *Buffer) await(id string) chan error {
+// failed keeps the text of the latest failed delivery.
+func (b *Buffer) failed(text string) {
+	text = strings.ToValidUTF8(text[:min(len(text), maxErrorBytes)], "")
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.lastError = text
+}
+
+// waitKey is what a Delivered write waits for: the content too, because an
+// older event under the same ID may still be on its way.
+type waitKey struct {
+	id  string
+	sum [sha256.Size]byte
+}
+
+func keyOf(id string, payload []byte) waitKey {
+	return waitKey{id, sha256.Sum256(payload)}
+}
+
+// await registers a wait for the delivery of an event.
+func (b *Buffer) await(key waitKey) chan error {
 	ch := make(chan error, 1)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.waiters[id] = append(b.waiters[id], ch)
+	b.waiters[key] = append(b.waiters[key], ch)
 	return ch
 }
 
-func (b *Buffer) forget(id string, ch chan error) {
+func (b *Buffer) forget(key waitKey, ch chan error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if i := slices.Index(b.waiters[id], ch); i >= 0 {
-		b.waiters[id] = slices.Delete(b.waiters[id], i, i+1)
+	if i := slices.Index(b.waiters[key], ch); i >= 0 {
+		b.waiters[key] = slices.Delete(b.waiters[key], i, i+1)
 	}
-	if len(b.waiters[id]) == 0 {
-		delete(b.waiters, id)
+	if len(b.waiters[key]) == 0 {
+		delete(b.waiters, key)
 	}
 }
 
-func (b *Buffer) resolveLocked(id string, err error) {
-	for _, ch := range b.waiters[id] {
+func (b *Buffer) resolveLocked(key waitKey, err error) {
+	for _, ch := range b.waiters[key] {
 		ch <- err // buffered, and each channel is removed below
 	}
-	delete(b.waiters, id)
+	delete(b.waiters, key)
 }
 
 // decode reads the event back from a message payload, keeping numbers exact.

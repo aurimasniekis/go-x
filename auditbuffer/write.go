@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/outbox"
@@ -38,6 +39,7 @@ type request struct {
 	done chan struct{} // closed when err and delivered are set
 
 	leader    bool // guarded by Buffer.mu
+	settled   bool // the committing writer set err and delivered
 	err       error
 	delivered bool // an earlier copy of the event was already delivered
 }
@@ -46,7 +48,7 @@ func newRequest() *request {
 	return &request{lead: make(chan struct{}), done: make(chan struct{})}
 }
 
-// gap counts refused events.
+// gap counts events that were not stored.
 type gap struct {
 	count       uint64
 	from, until time.Time
@@ -60,23 +62,48 @@ type gap struct {
 // it waits behind every older pending event.
 //
 // The event is kept as its JSON form: numbers in Details reach the
-// destination as [json.Number], and invalid UTF-8 as U+FFFD.
+// destination as [json.Number], and invalid UTF-8 outside the ID as U+FFFD.
 //
-// Writing an event again with the same ID and content while it is still
-// buffered stores nothing and returns as for the first write.
+// The ID identifies the event, here and at the destination, so never take it
+// from untrusted input. Writing an event again with the same ID and content
+// while it is still buffered stores nothing and returns as for the first
+// write. Once an event is delivered the buffer forgets it: another event
+// written under its ID is stored and sent, and a destination that compares
+// IDs only, such as auditchain behind [To], drops it as a duplicate. Write
+// returns nil for it at either level although the destination does not hold
+// its content.
 //
-// It returns an error wrapping [ErrFull] or [ErrNotStored] when the event was
-// not stored, which the buffer counts as lost; [ErrDuplicate] for another
-// event under a stored ID; ctx's error when ctx ended before the event
-// joined a commit (afterwards ctx does not interrupt the commit); and, only
-// at level Delivered, [ErrNotDelivered] for an event that is stored, together
-// with [ErrRefused] or ctx's error when that is why.
+// It returns an error wrapping:
+//   - [ErrNotStored] when the event was not stored: it could not be encoded,
+//     its ID is not valid UTF-8 (also [audit.ErrInvalidEvent]), it is over
+//     the limit of [WithMaxEventBytes] (also [ErrTooLarge]), the database no
+//     longer syncs every commit (also [ErrNotDurable]) or did not commit it.
+//     If the commit did not return at all, because of a panic or
+//     [runtime.Goexit] in it, the writers that shared it get this error too
+//     and their outcome is unknown: the event may be stored;
+//   - [ErrFull] when it does not fit;
+//   - ctx's error when ctx ended before the event joined a commit, so that it
+//     is not stored (afterwards ctx does not interrupt the commit). Pass
+//     [context.WithoutCancel] to record an event also when the caller has
+//     gone;
+//   - [ErrDuplicate] for another event under a stored ID;
+//   - only at level Delivered, [ErrNotDelivered] for an event that is stored,
+//     together with [ErrRefused] or ctx's error when that is why.
+//
+// All but ErrDuplicate and ErrNotDelivered count in [Status.Lost] and in the
+// next gap event.
 func (b *Buffer) Write(ctx context.Context, e audit.Event) error {
 	if err := ctx.Err(); err != nil {
+		b.lose()
 		return fmt.Errorf("auditbuffer: write: %w", err)
 	}
 	if e.ID == "" {
 		e.ID, _ = idGen.NewPrefixed(outbox.IDPrefix) // the prefix is a valid constant
+	}
+	// Encoding would make different such IDs one.
+	if !utf8.ValidString(e.ID) {
+		b.lose()
+		return fmt.Errorf("%w: %w: ID is not valid UTF-8", ErrNotStored, audit.ErrInvalidEvent)
 	}
 	req := newRequest()
 	req.id, req.action = e.ID, e.Action
@@ -87,18 +114,20 @@ func (b *Buffer) Write(ctx context.Context, e audit.Event) error {
 	}
 	var err error
 	if req.payload, err = json.Marshal(e); err != nil {
-		b.mu.Lock()
-		b.loseLocked(b.clk.Now())
-		b.mu.Unlock()
-		b.wake()
+		b.lose()
 		return fmt.Errorf("%w: encode: %w", ErrNotStored, err)
+	}
+	if size := b.size(req); size > b.maxEventBytes {
+		b.lose()
+		return fmt.Errorf("%w: %w: %d bytes, limit %d", ErrNotStored, ErrTooLarge, size, b.maxEventBytes)
 	}
 
 	var accepted chan error
 	if level != Stored {
 		// Registered before the commit, so no delivery can be missed.
-		accepted = b.await(req.id)
-		defer b.forget(req.id, accepted)
+		key := keyOf(req.id, req.payload)
+		accepted = b.await(key)
+		defer b.forget(key, accepted)
 	}
 	if err := b.submit(ctx, req); err != nil {
 		return err
@@ -126,6 +155,12 @@ func (b *Buffer) Write(ctx context.Context, e audit.Event) error {
 	}
 }
 
+// size is what the event of req counts against the limits: what its row and
+// the index of IDs hold of it. The usage triggers count the same.
+func (b *Buffer) size(req *request) int64 {
+	return int64(2*len(req.id) + len(b.subject) + len(req.action) + len(req.payload))
+}
+
 // submit queues req and waits for its commit, committing itself when no
 // other write is doing so. It returns nil when the event is stored.
 func (b *Buffer) submit(ctx context.Context, req *request) error {
@@ -142,15 +177,13 @@ func (b *Buffer) submit(ctx context.Context, req *request) error {
 		b.commit(ctx)
 	case <-req.done:
 	case <-ctx.Done():
-		b.mu.Lock()
-		i := slices.Index(b.queue, req)
-		leader := req.leader
-		if !leader && i >= 0 {
-			b.queue = slices.Delete(b.queue, i, i+1)
-			b.mu.Unlock()
+		leader, left := b.leave(req)
+		if left {
+			if req.payload != nil {
+				b.lose()
+			}
 			return fmt.Errorf("auditbuffer: write: %w", ctx.Err())
 		}
-		b.mu.Unlock()
 		if leader {
 			b.commit(ctx)
 		}
@@ -162,74 +195,132 @@ func (b *Buffer) submit(ctx context.Context, req *request) error {
 	return req.err
 }
 
-// commit writes the queued requests, the caller's first, in one transaction,
-// then hands the lead to the first request that arrived since.
+// leave takes req out of the queue, unless it has the lead or a commit took
+// it already.
+func (b *Buffer) leave(req *request) (leader, left bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if req.leader {
+		return true, false
+	}
+	i := slices.Index(b.queue, req)
+	if i < 0 {
+		return false, false
+	}
+	b.queue = slices.Delete(b.queue, i, i+1)
+	return false, true
+}
+
+// round is the work of the writer that has the lead.
+type round struct {
+	batch           []*request
+	now             time.Time // read once, outside every lock
+	stored, refused bool
+}
+
+// commit writes the queued requests, the caller's first, then hands the lead
+// to the first request that arrived since. However it ends, by a panic or
+// [runtime.Goexit] too, every request of its batch is answered and the lead
+// is handed on.
 func (b *Buffer) commit(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
 	defer cancel()
-	var (
-		batch    []*request
-		recorded gap // the losses the gap event of this commit records
-	)
-	take := func() {
-		if batch != nil {
-			return
-		}
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		n := min(len(b.queue), maxCommit)
-		batch = slices.Clone(b.queue[:n])
-		b.queue = slices.Delete(b.queue, 0, n)
+	r := &round{}
+	defer b.finish(r)
+	r.now = b.clk.Now()
+
+	recorded, err := b.transact(ctx, r, func() []*request { return b.take(r) }, true)
+	batch := b.take(r)
+	// A failure may be one event's doing, so each gets a commit of its own.
+	if err == nil || len(batch) == 1 || sqlitedb.IsBusy(err) || errors.Is(err, ErrNotDurable) || ctx.Err() != nil {
+		b.settle(r, batch, recorded, err)
+		return
 	}
+	for i := range batch {
+		one := batch[i : i+1]
+		// Without the gap event, which the next commit writes.
+		recorded, err := b.transact(ctx, r, func() []*request { return one }, false)
+		b.settle(r, one, recorded, err)
+	}
+}
+
+// take moves the next batch from the queue to r, once.
+func (b *Buffer) take(r *round) []*request {
+	if r.batch != nil {
+		return r.batch
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := min(len(b.queue), maxCommit)
+	r.batch = slices.Clone(b.queue[:n])
+	b.queue = slices.Delete(b.queue, 0, n)
+	return r.batch
+}
+
+// transact runs one write transaction. It returns the losses that the gap
+// event it committed records.
+func (b *Buffer) transact(ctx context.Context, r *round, batch func() []*request, withGap bool) (gap, error) {
+	var recorded gap
 	err := b.db.Tx(ctx, "auditbuffer.write", func(tx *sqlitedb.Tx) error {
-		take() // after the wait for the writer, so that more writes share it
+		reqs := batch() // after the wait for the writer, so that more writes share it
 		recorded = gap{}
-		return b.store(ctx, tx, batch, &recorded)
+		return b.store(ctx, tx, r.now, reqs, withGap, &recorded)
 	})
-	take()
 	if err != nil {
 		cause := ErrNotStored
 		if sqlitedb.IsFull(err) {
 			cause = ErrFull
 		}
-		err = fmt.Errorf("%w: %w", cause, err)
+		return gap{}, fmt.Errorf("%w: %w", cause, err)
 	}
+	return recorded, nil
+}
 
+// settle records how the transaction of reqs ended.
+func (b *Buffer) settle(r *round, reqs []*request, recorded gap, err error) {
 	b.mu.Lock()
-	now, refused, stored := b.clk.Now(), false, false
-	if err == nil && recorded.count > 0 {
+	defer b.mu.Unlock()
+	if recorded.count > 0 {
 		b.gap.count -= recorded.count
 		b.gap.from = recorded.until // for the losses counted since
 		b.refusing = false
 	}
-	for _, r := range batch {
-		if err != nil {
-			r.err, r.delivered = err, false
+	for _, q := range reqs {
+		if q.settled {
+			continue
 		}
-		if r.payload == nil {
+		q.settled = true
+		if err != nil {
+			q.err, q.delivered = err, false
+		}
+		if q.payload == nil {
 			continue
 		}
 		switch {
-		case errors.Is(r.err, ErrFull), errors.Is(r.err, ErrNotStored):
-			b.loseLocked(now)
-			b.refusing = b.refusing || errors.Is(r.err, ErrFull)
-			refused = true
-		case r.err == nil:
-			stored = true
-			if !r.reserved {
+		case errors.Is(q.err, ErrFull), errors.Is(q.err, ErrNotStored):
+			b.loseLocked(r.now)
+			b.refusing = b.refusing || errors.Is(q.err, ErrFull)
+			r.refused = true
+		case q.err == nil:
+			r.stored = true
+			if !q.reserved {
 				b.refusing = false
 			}
 		}
 	}
-	b.mu.Unlock()
-	if stored || refused {
+}
+
+// finish answers what is left of the batch and hands the lead on. It is
+// deferred, so it runs also when the commit did not return.
+func (b *Buffer) finish(r *round) {
+	batch := b.take(r)
+	b.settle(r, batch, gap{}, fmt.Errorf("%w: outcome unknown: the commit did not return", ErrNotStored))
+	if r.stored || r.refused {
 		b.wake()
 	}
-
-	for _, r := range batch {
-		close(r.done)
+	for _, q := range batch {
+		close(q.done)
 	}
-
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(b.queue) == 0 {
@@ -255,20 +346,26 @@ type usage struct{ events, bytes int64 }
 
 // store admits and inserts the events of batch, setting each request's
 // outcome. It runs again when the transaction is retried.
-func (b *Buffer) store(ctx context.Context, tx *sqlitedb.Tx, batch []*request, recorded *gap) error {
+func (b *Buffer) store(ctx context.Context, tx *sqlitedb.Tx, now time.Time, batch []*request, withGap bool, recorded *gap) error {
+	// The setting belongs to the connection, which the application can reach.
+	if err := checkDurable(ctx, tx); err != nil {
+		return err
+	}
 	if err := setPageLimit(ctx, tx, b.maxPages); err != nil {
 		return err
 	}
 	// The connection is shared with delivery, whose updates free space and
 	// must not hit the limit.
-	defer func() { _ = setPageLimit(ctx, tx, maxPageCount) }()
+	defer func() { _ = setPageLimit(context.WithoutCancel(ctx), tx, maxPageCount) }()
 	var used usage
 	err := tx.QueryRowContext(ctx, b.sql("SELECT events, bytes FROM {t}_usage")).Scan(&used.events, &used.bytes)
 	if err != nil {
 		return fmt.Errorf("read usage: %w", err)
 	}
-	if err := b.storeGap(ctx, tx, &used, recorded); err != nil {
-		return err
+	if withGap {
+		if err := b.storeGap(ctx, tx, now, &used, recorded); err != nil {
+			return err
+		}
 	}
 	for _, r := range batch {
 		r.err, r.delivered = nil, false
@@ -295,22 +392,23 @@ func (b *Buffer) store(ctx context.Context, tx *sqlitedb.Tx, batch []*request, r
 			}
 			continue
 		}
-		if !b.fits(used, int64(len(r.payload)), r.reserved) {
+		size := b.size(r)
+		if !b.fits(used, size, r.reserved) {
 			r.err = fmt.Errorf("%w: %d events and %d bytes held", ErrFull, used.events, used.bytes)
 			continue
 		}
-		if err := b.insert(ctx, tx, r.id, r.action, r.payload); err != nil {
+		if err := b.insert(ctx, tx, now, r); err != nil {
 			return err
 		}
 		used.events++
-		used.bytes += int64(len(r.payload))
+		used.bytes += size
 	}
 	return nil
 }
 
-func (b *Buffer) insert(ctx context.Context, tx *sqlitedb.Tx, id, action string, payload []byte) error {
-	_, err := outbox.Enqueue(ctx, timed{tx, b.clk.Now()},
-		outbox.Message{ID: id, Subject: b.subject, Type: action, Payload: payload},
+func (b *Buffer) insert(ctx context.Context, tx *sqlitedb.Tx, now time.Time, r *request) error {
+	_, err := outbox.Enqueue(ctx, timed{tx, now},
+		outbox.Message{ID: r.id, Subject: b.subject, Type: r.action, Payload: r.payload},
 		outbox.WithTable(b.table))
 	if err != nil {
 		return fmt.Errorf("insert event: %w", err)
@@ -347,44 +445,63 @@ func (b *Buffer) fits(used usage, size int64, reserved bool) bool {
 
 // storeGap writes the gap event once there is space again: the buffer is
 // empty, or it leaves room for at least one ordinary event.
-func (b *Buffer) storeGap(ctx context.Context, tx *sqlitedb.Tx, used *usage, recorded *gap) error {
-	b.mu.Lock()
-	lost := b.gap
-	b.mu.Unlock()
+func (b *Buffer) storeGap(ctx context.Context, tx *sqlitedb.Tx, now time.Time, used *usage, recorded *gap) error {
+	lost := b.pendingGap()
 	if lost.count == 0 {
 		return nil
 	}
+	details := map[string]any{"count": lost.count}
+	for name, at := range map[string]time.Time{"from": lost.from, "until": lost.until} {
+		if !at.IsZero() { // zero when the clock did not answer
+			details[name] = at.UTC().Format(time.RFC3339Nano)
+		}
+	}
 	e := audit.Event{
-		Time:    b.clk.Now().UTC(),
+		Time:    now.UTC(),
 		Action:  ActionGap,
 		Outcome: audit.OutcomeFailure,
 		Reason:  "events_lost",
 		Actor:   audit.Actor{Kind: audit.KindSystem, ID: "auditbuffer"},
-		Details: map[string]any{
-			"count": lost.count,
-			"from":  lost.from.UTC().Format(time.RFC3339Nano),
-			"until": lost.until.UTC().Format(time.RFC3339Nano),
-		},
+		Details: details,
 	}
 	e.ID, _ = idGen.NewPrefixed(outbox.IDPrefix)
 	payload, err := json.Marshal(e)
 	if err != nil {
 		return fmt.Errorf("encode gap event: %w", err)
 	}
+	req := &request{id: e.ID, action: e.Action, payload: payload}
+	size := b.size(req)
 	l := b.limits(false)
-	if used.events > 0 && (used.events+1 >= l.events || int64(len(payload)) >= l.bytes-used.bytes) {
+	if used.events > 0 && (used.events+1 >= l.events || size >= l.bytes-used.bytes) {
 		return nil
 	}
-	if err := b.insert(ctx, tx, e.ID, e.Action, payload); err != nil {
+	if err := b.insert(ctx, tx, now, req); err != nil {
 		return err
 	}
 	used.events++
-	used.bytes += int64(len(payload))
+	used.bytes += size
 	*recorded = lost
 	return nil
 }
 
-// loseLocked counts one refused event. b.mu is held.
+func (b *Buffer) pendingGap() gap {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.gap
+}
+
+// lose counts one event that was refused before it was queued.
+func (b *Buffer) lose() {
+	now := b.clk.Now() // before the lock: it is the caller's code
+	func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.loseLocked(now)
+	}()
+	b.wake()
+}
+
+// loseLocked counts one event that was not stored. b.mu is held.
 func (b *Buffer) loseLocked(now time.Time) {
 	b.lost++
 	if b.gap.count == 0 {
@@ -397,10 +514,7 @@ func (b *Buffer) loseLocked(now time.Time) {
 // flushGap writes a pending gap event if it fits, without waiting for the
 // next write.
 func (b *Buffer) flushGap(ctx context.Context) {
-	b.mu.Lock()
-	pending := b.gap.count > 0
-	b.mu.Unlock()
-	if !pending {
+	if b.pendingGap().count == 0 {
 		return
 	}
 	if err := b.submit(ctx, newRequest()); err != nil {

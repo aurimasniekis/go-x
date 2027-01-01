@@ -153,8 +153,9 @@ func TestEndedContextLeavesTheQueue(t *testing.T) {
 	if err := <-first; err != nil {
 		t.Errorf("first = %v", err)
 	}
+	// The write that gave up counts as lost, and this commit records it.
 	st, err := b.Status(t.Context())
-	if err != nil || st.Pending != 1 {
+	if err != nil || st.Lost != 1 || st.Pending != 2 {
 		t.Errorf("Status = %+v, %v", st, err)
 	}
 }
