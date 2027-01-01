@@ -110,7 +110,18 @@ func TestRepositoryList(t *testing.T) {
 		t.Error("no hostexec Docker suite")
 	}
 	for _, s := range suites {
-		_, src := read(t, s.Module+"/integration_test.go")
+		files, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(s.Module), "*integration_test.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var src string
+		for _, name := range files {
+			data, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src += string(data)
+		}
 		for _, name := range s.Require {
 			top, _, _ := strings.Cut(name, "/")
 			if !strings.Contains(src, "func "+top+"(t *testing.T)") {
