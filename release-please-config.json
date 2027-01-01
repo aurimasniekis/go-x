@@ -370,6 +370,9 @@
     "workload/bootstrap": {
       "component": "workload/bootstrap"
     },
+    "workload/docker": {
+      "component": "workload/docker"
+    },
     "workload/identity": {
       "component": "workload/identity"
     },
