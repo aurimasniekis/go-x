@@ -234,9 +234,11 @@ func (goexitCertificates) Certificate(context.Context, string, string) (*tls.Cer
 	return nil, errors.New("unreachable")
 }
 
-type goexitResolver struct{}
+// goexitResolver exits once after is closed.
+type goexitResolver struct{ after <-chan struct{} }
 
-func (goexitResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+func (r goexitResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	<-r.after
 	runtime.Goexit()
 	return nil, errors.New("unreachable")
 }
@@ -287,10 +289,15 @@ func TestAFailedConnectionIsRecorded(t *testing.T) {
 // The same after the operation was recorded as allowed: its end is recorded.
 func TestAFailureAfterTheStartIsRecorded(t *testing.T) {
 	t.Parallel()
-	e, up := transparentEnv(t, gateway.WithTLSMode(gateway.TLSSelective), gateway.WithResolver(goexitResolver{})), greeter(t)
+	// The reset must not overtake the client's own connect.
+	connected := make(chan struct{})
+	e := transparentEnv(t, gateway.WithTLSMode(gateway.TLSSelective), gateway.WithResolver(goexitResolver{connected}))
+	up := greeter(t)
 	e.decider.Set(allowTunnels)
 	s := serve(t, e.gateway, 5432, gateway.Transparent{Forwards: map[uint16]string{5432: up.target()}})
-	brokenOff(t, s.dial(t))
+	c := s.dial(t)
+	close(connected)
+	brokenOff(t, c)
 	if got := e.next(); got.Code != "internal_error" {
 		t.Errorf("summary %+v", got)
 	}
