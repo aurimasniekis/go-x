@@ -15,6 +15,7 @@ In every case below the result is a failed connection, never an open one.
 | Java programs with their own trust store or `SSLContext` | the client refuses | the application's own setting, or exception |
 | Chromium, Firefox, Electron | they have their own stores; not checked here | check before relying on it |
 | Mutual TLS to the upstream | the client certificate ends at the gateway | exception |
+| A container started inside the workload | it has its own files and trust store | not supported |
 | Programs started with a cleared environment | variables that point at a CA file are gone; a system trust file still works | |
 | QUIC and HTTP/3 | the gateway has no UDP; clients should fall back to TCP, HTTP/3-only clients fail | |
 | WebSocket over HTTP/2 | not offered | HTTP/1.1 |
