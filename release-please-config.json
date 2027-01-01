@@ -349,6 +349,9 @@
     "webhook": {
       "component": "webhook"
     },
+    "workload/isolation": {
+      "component": "workload/isolation"
+    },
     "wsserver": {
       "component": "wsserver"
     }
