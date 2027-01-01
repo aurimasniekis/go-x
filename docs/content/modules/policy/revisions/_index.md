@@ -80,7 +80,8 @@ just before writing: that is what catches an edit made in between.
 - `Author` is what the caller says. The package does no authentication, no
   authorization and no audit.
 - To restore a backup, first stop every process that has the database open; a
-  replaced file is not noticed. Read [restoring a backup](versions.md).
+  replaced file is not noticed. Activate the right version before followers
+  start. Read [restoring a backup](versions.md).
 
 ## Guides
 

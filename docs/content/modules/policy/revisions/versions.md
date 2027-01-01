@@ -70,16 +70,20 @@ writers for seconds. Run it regularly.
 ## Restoring a backup
 
 **Stop every process that has the database open first.** Replace the file as the
-[sqlitedb backup guide](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/backups.md) describes, then start the
-processes again. A process that still has the old file open goes on reading and
+[sqlitedb backup guide](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/backups.md) describes. A process that still has the old file open goes on reading and
 writing it: its reads succeed, so followers believe they are current, and its
 activations are lost.
+
+**Activate what you want before any follower starts**, for example from a
+one-off command. A follower that starts first remembers nothing, so it takes
+the version that was active in the backup and counts it as current: rules you
+tightened after the backup are loose again until the activation.
 
 A restored database holds lower sequences than followers may have seen, and it
 will reach the same numbers again with other content. `Load` compares the
 digest too and returns the new document, but a follower that orders by
-sequence, as `policy/live` does, refuses it. So after the start, activate what
-you want with a sequence above every one used before:
+sequence, as `policy/live` does, refuses it if it kept running. So activate with
+a sequence above every one used before:
 
 ```go
 _, err := store.Activate(ctx, revisions.Activation{
@@ -92,8 +96,10 @@ _, err := store.Activate(ctx, revisions.Activation{
 }, validate)
 ```
 
-Do this for every name that followers read. The store cannot detect a restore
-by itself.
+Do this for every name that followers read, and for names that are read as one
+set in one transaction (`ActivateTx`): otherwise a follower that kept running can
+take a set with one new and one restored document. Then start the processes. The
+store cannot detect a restore by itself.
 
 ## Power loss
 

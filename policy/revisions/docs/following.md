@@ -100,10 +100,12 @@ func loader(store *revisions.Store, name string) live.Loader[Rules] {
 }
 ```
 
-After a restored backup the loader hands over what the database now says, and
-the `Value` refuses it (`live.ErrSequenceRegressed` or
+After a restored backup the loader hands over what the database now says. A
+`Value` that kept running, for example because it follows through another
+process, refuses it (`live.ErrSequenceRegressed` or
 `live.ErrRevisionConflict`) and goes stale, until an activation with a higher
-sequence.
+sequence. A new `Value` has nothing to compare with and takes it: activate the
+right version [before followers start](versions.md#restoring-a-backup).
 
 Then build the value and run it; after an activation in the same process,
 `Kick` it:
@@ -144,4 +146,5 @@ func loadSet(ctx context.Context, db *sqlitedb.DB, store *revisions.Store, names
 
 This reads every document on every poll. If that is too much, keep the set in
 one document. Changing which names are in the set breaks the order of the sum:
-restart the followers then.
+restart the followers then. After a restored backup, activate all names of the
+set in one transaction.
