@@ -44,6 +44,10 @@ func TestLoadRefuses(t *testing.T) {
 		{"dataplane twice", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["ebpf","ebpf"]}}]}`, "listed twice"},
 		{"cluster image tag", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["ebpf"],"images":{"I":"alpine:3"}}}]}`, "not pinned by digest"},
 		{"cluster image env", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["ebpf"],"images":{"a=b":"alpine` + digest + `"}}}]}`, "not an environment variable"},
+		{"cluster with images", `{"suites":[{` + ok + `,"images":{"I":"a` + digest + `"},"cluster":{"dataplanes":["ebpf"]}}]}`, "under cluster, not images"},
+		{"cluster with containers", `{"suites":[{` + ok + `,"containers":{"I":"a` + digest + `"},"cluster":{"dataplanes":["ebpf"]}}]}`, "under cluster, not images"},
+		{"long timeout", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["ebpf"],"timeout":"19m"}}]}`, "cluster timeout"},
+		{"bad timeout", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["ebpf"],"timeout":"18"}}]}`, "cluster timeout"},
 		{"reserved env", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["ebpf"],"images":{"KIND_CLUSTER":"alpine` + digest + `"}}}]}`, "is set by gox"},
 	}
 	for _, tt := range tests {

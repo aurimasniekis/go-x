@@ -35,6 +35,17 @@ type Cluster struct {
 	// Images maps an environment variable to an image pinned by digest; every
 	// node pulls it and the variable holds its reference.
 	Images map[string]string `json:"images,omitempty"`
+	// Timeout is the limit of go test, such as "18m"; the default is 15m and
+	// the most 18m.
+	Timeout string `json:"timeout,omitempty"`
+}
+
+// testTimeout is the limit of go test.
+func (c *Cluster) testTimeout() string {
+	if c == nil || c.Timeout == "" {
+		return testTimeout
+	}
+	return c.Timeout
 }
 
 // Pins are the versions a cluster is built from.
@@ -71,10 +82,23 @@ const (
 	podSubnetV4 = "192.168.0.0/16"
 	podSubnetV6 = "fd00:10:244::/56"
 
-	// clusterTimeout bounds setting up, testing and collecting logs, so that
-	// removing the cluster still fits in the job.
-	clusterTimeout        = 22 * time.Minute
+	// clusterTimeout bounds setting up and testing, diagnoseTimeout printing
+	// what explains a failure and clusterCleanupTimeout removing the cluster.
+	// Together they stay below the job's 30 minutes.
+	clusterTimeout        = 21 * time.Minute
+	diagnoseTimeout       = 90 * time.Second
 	clusterCleanupTimeout = 4 * time.Minute
+	// maxTestTimeout is the most a suite may give go test within
+	// clusterTimeout.
+	maxTestTimeout = 18 * time.Minute
+	// requestTimeout bounds one request while collecting diagnostics.
+	requestTimeout = "--request-timeout=15s"
+
+	// After a run was cut short the engine may still finish what it had
+	// accepted: cleanup repeats until nothing has appeared for this many
+	// rounds, settleInterval apart.
+	settleRounds   = 10
+	settleInterval = time.Second
 
 	// Bounds of what is printed after a failure.
 	logLines      = 150
@@ -86,7 +110,9 @@ var (
 	versionPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 	shaPattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	digestPattern  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	imagePattern   = regexp.MustCompile(`(?m)^([ \t]*image:[ \t]*)(\S+)[ \t]*$`)
+	imagePattern   = regexp.MustCompile(`^([ \t]*(?:-[ \t]+)?image:[ \t]+)(\S+)[ \t]*$`)
+	// imageKey finds every line that names an image, however it is written.
+	imageKey = regexp.MustCompile(`(^|[ \t{,\[-])["']?image["']?[ \t]*:`)
 )
 
 // check returns what is wrong with the pins.
@@ -132,6 +158,9 @@ func (c *Cluster) check() []string {
 			add("dataplane %q listed twice", d)
 		}
 	}
+	if d, err := time.ParseDuration(c.testTimeout()); err != nil || d < time.Minute || d > maxTestTimeout {
+		add("cluster timeout must be a duration from 1m to %s", maxTestTimeout)
+	}
 	for env, image := range c.Images {
 		if !envPattern.MatchString(env) {
 			add("%q is not an environment variable name", env)
@@ -156,10 +185,45 @@ type cluster struct {
 	name      string
 	dir       string // kubeconfig, downloads and generated files
 	// What has been created or may have been, for cleanup.
-	created, canary bool
-	up              bool     // kind made the cluster; there is something to ask
-	pulled          []string // host images that were not there before
-	namespaces      []string // the ones of a fresh cluster
+	created    bool
+	up         bool     // kind made the cluster; there is something to ask
+	abandoned  bool     // the run was cut short; the engine may still create
+	present    []image  // the host's images before the run
+	pulled     []string // the ones the run pulls that were not there
+	namespaces []string // the ones of a fresh cluster
+}
+
+// image is a row of the engine's image list.
+type image struct{ repository, tag, digest string }
+
+// familiar drops what the engine does not show of Docker Hub names.
+func familiar(repository string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(repository, "docker.io/"), "library/")
+}
+
+// has reports whether the list has the image of a reference pinned by digest.
+func has(images []image, ref string) bool {
+	name, digest, _ := strings.Cut(ref, "@")
+	if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") {
+		name = name[:i]
+	}
+	return slices.ContainsFunc(images, func(i image) bool {
+		return familiar(i.repository) == familiar(name) && i.digest == digest
+	})
+}
+
+func (r Runner) listImages(ctx context.Context) ([]image, error) {
+	out, err := r.output(ctx, "docker", "image", "ls", "--all", "--digests", "--format", "{{.Repository}} {{.Tag}} {{.Digest}}")
+	if err != nil {
+		return nil, fmt.Errorf("list images: %w", err)
+	}
+	var images []image
+	for line := range strings.Lines(out) {
+		if f := strings.Fields(line); len(f) == 3 {
+			images = append(images, image{f[0], f[1], f[2]})
+		}
+	}
+	return images, nil
 }
 
 // env is set for kind and kubectl: a kubeconfig and a Docker network that
@@ -214,12 +278,16 @@ func (r Runner) newCluster(ctx context.Context, s Suite, dataplane string) (*clu
 	if _, err := r.output(ctx, "kubectl", "version", "--client"); err != nil {
 		return nil, fmt.Errorf("a cluster suite needs kubectl: %w", err)
 	}
+	present, err := r.listImages(ctx)
+	if err != nil {
+		return nil, err
+	}
 	dir, err := os.MkdirTemp("", "gox-kind-")
 	if err != nil {
 		return nil, fmt.Errorf("temporary directory: %w", err)
 	}
 	return &cluster{
-		r: r, pins: s.Pins, spec: s.Cluster, dataplane: dataplane, dir: dir,
+		r: r, pins: s.Pins, spec: s.Cluster, dataplane: dataplane, dir: dir, present: present,
 		name: "gox-it-" + strings.ToLower(rand.Text()[:10]),
 	}, nil
 }
@@ -247,12 +315,12 @@ var (
 )
 
 // pull pulls an image to the host and remembers it if it is new.
-func (c *cluster) pull(ctx context.Context, image string) error {
-	if _, err := c.r.output(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image); err != nil {
-		c.pulled = append(c.pulled, image) // also when the pull fails halfway
+func (c *cluster) pull(ctx context.Context, ref string) error {
+	if !has(c.present, ref) {
+		c.pulled = append(c.pulled, ref) // also when the pull fails halfway
 	}
-	if _, err := c.r.output(ctx, "docker", "pull", "--quiet", image); err != nil {
-		return fmt.Errorf("pull %s: %w", image, err)
+	if _, err := c.r.output(ctx, "docker", "pull", "--quiet", ref); err != nil {
+		return fmt.Errorf("pull %s: %w", ref, err)
 	}
 	return nil
 }
@@ -307,8 +375,16 @@ func calicoManifest(manifest, dataplane string, images map[string]string) (strin
 	}
 	var unpinned []string
 	used := map[string]bool{}
-	manifest = imagePattern.ReplaceAllStringFunc(manifest, func(line string) string {
+	lines := strings.Split(manifest, "\n")
+	for i, line := range lines {
+		if !imageKey.MatchString(line) {
+			continue
+		}
 		m := imagePattern.FindStringSubmatch(line)
+		if m == nil {
+			unpinned = append(unpinned, strings.TrimSpace(line))
+			continue
+		}
 		repository := m[2]
 		if i := strings.LastIndex(repository, ":"); i > strings.LastIndex(repository, "/") {
 			repository = repository[:i]
@@ -316,11 +392,12 @@ func calicoManifest(manifest, dataplane string, images map[string]string) (strin
 		digest, ok := images[repository]
 		if !ok {
 			unpinned = append(unpinned, m[2])
-			return line
+			continue
 		}
 		used[repository] = true
-		return m[1] + repository + "@" + digest
-	})
+		lines[i] = m[1] + repository + "@" + digest
+	}
+	manifest = strings.Join(lines, "\n")
 	if len(unpinned) > 0 {
 		return "", fmt.Errorf("%w: no digest for %s", errManifest, strings.Join(unpinned, ", "))
 	}
@@ -416,7 +493,6 @@ func (c *cluster) start(ctx context.Context) ([]string, error) {
 // startCanary starts the container outside the cluster, on its network.
 func (c *cluster) startCanary(ctx context.Context) ([]string, error) {
 	name := c.name + "-canary"
-	c.canary = true
 	_, err := c.r.output(ctx, "docker", "run", "--detach", "--name", name, "--network", c.name, c.pins.CanaryImage,
 		"netexec", "--http-port="+canaryTCPPort, "--udp-port="+canaryUDPPort)
 	if err != nil {
@@ -472,7 +548,7 @@ func (c *cluster) diagnose(ctx context.Context, w io.Writer) {
 		return
 	}
 	section := func(title string, args ...string) {
-		out, err := c.kubectl(ctx, args...)
+		out, err := c.kubectl(ctx, append(args, requestTimeout)...)
 		if err != nil {
 			out += err.Error()
 		}
@@ -480,7 +556,7 @@ func (c *cluster) diagnose(ctx context.Context, w io.Writer) {
 	}
 	section("pods", "get", "pods", "--all-namespaces", "-o", "wide")
 	pods, err := c.kubectl(ctx, "-n", "kube-system", "get", "pods", "-l", "k8s-app in (calico-node, calico-kube-controllers)",
-		"-o", "jsonpath={.items[*].metadata.name}")
+		"-o", "jsonpath={.items[*].metadata.name}", requestTimeout)
 	if err != nil {
 		fmt.Fprintf(w, "list Calico's pods: %v\n", err)
 	}
@@ -501,36 +577,85 @@ func (c *cluster) diagnose(ctx context.Context, w io.Writer) {
 func (c *cluster) remove(ctx context.Context) []string {
 	var problems []string
 	fail := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
-	if c.canary {
-		if _, err := c.r.output(ctx, "docker", "rm", "--force", "--volumes", c.name+"-canary"); err != nil {
-			fail("remove the canary: %v", err)
-		}
-	}
 	if c.created {
 		if _, err := c.run(ctx, c.kind(), "delete", "cluster", "--name", c.name, "--kubeconfig", c.kubeconfig()); err != nil {
 			fail("delete the cluster: %v", err)
 		}
-		// kind leaves the network behind.
-		out, err := c.r.output(ctx, "docker", "network", "ls", "--quiet", "--filter", "name=^"+c.name+"$")
-		if err == nil && strings.TrimSpace(out) != "" {
-			_, err = c.r.output(ctx, "docker", "network", "rm", c.name)
-		}
-		if err != nil {
-			fail("remove network %s: %v", c.name, err)
-		}
 	}
-	for _, image := range c.pulled {
-		if _, err := c.r.output(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image); err != nil {
-			continue // the pull never got it
-		}
-		if _, err := c.r.output(ctx, "docker", "image", "rm", image); err != nil {
-			fail("remove image %s: %v", image, err)
+	// The canary, the network kind leaves behind and the images.
+	if _, err := c.sweep(ctx); err != nil {
+		fail("%v", err)
+	}
+	if c.abandoned {
+		if err := c.settle(ctx); err != nil {
+			fail("remove what appeared late: %v", err)
 		}
 	}
 	if err := os.RemoveAll(c.dir); err != nil {
 		fail("remove %s: %v", c.dir, err)
 	}
 	return problems
+}
+
+// settle sweeps until nothing of the run has appeared for a while: the engine
+// finishes a request it has accepted also when the client was killed.
+func (c *cluster) settle(ctx context.Context) error {
+	for quiet := 0; quiet < settleRounds; quiet++ {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("still appearing: %w", ctx.Err())
+		case <-time.After(settleInterval):
+		}
+		found, err := c.sweep(ctx)
+		if err != nil {
+			return err
+		}
+		if found {
+			quiet = -1
+		}
+	}
+	return nil
+}
+
+// sweep removes the containers and the network that carry the run's name, the
+// images the run pulled and those tagged with its name. found reports whether
+// there was anything.
+func (c *cluster) sweep(ctx context.Context) (found bool, err error) {
+	var errs []error
+	remove := func(args ...string) {
+		found = true
+		if _, err := c.r.output(ctx, args...); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", strings.Join(args, " "), err))
+		}
+	}
+	list := func(args ...string) []string {
+		out, err := c.r.output(ctx, args...)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", strings.Join(args, " "), err))
+		}
+		return strings.Fields(out)
+	}
+	if ids := list("docker", "ps", "--all", "--quiet", "--no-trunc", "--filter", "name=^"+c.name+"-"); len(ids) > 0 {
+		remove(append([]string{"docker", "rm", "--force", "--volumes"}, ids...)...)
+	}
+	if len(list("docker", "network", "ls", "--quiet", "--filter", "name=^"+c.name+"$")) > 0 {
+		remove("docker", "network", "rm", c.name)
+	}
+	images, err := c.r.listImages(ctx)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, ref := range c.pulled {
+		if has(images, ref) {
+			remove("docker", "image", "rm", ref)
+		}
+	}
+	for _, i := range images {
+		if i.tag == c.name {
+			remove("docker", "image", "rm", i.repository+":"+i.tag)
+		}
+	}
+	return found, errors.Join(errs...)
 }
 
 func (c *cluster) progress(format string, args ...any) {

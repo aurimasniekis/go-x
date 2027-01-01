@@ -55,9 +55,14 @@
       "min_engine": "28.0",
       "require": [
         "TestIntegrationKindReady",
+        "TestIntegrationKindDataplane",
         "TestIntegrationKindDefaultDeny",
         "TestIntegrationKindDefaultDeny/IPv4",
-        "TestIntegrationKindDefaultDeny/IPv6"
+        "TestIntegrationKindDefaultDeny/IPv6",
+        "TestIntegrationKindOwnNode",
+        "TestIntegrationKindOwnNode/IPv4",
+        "TestIntegrationKindOwnNode/IPv6",
+        "TestIntegrationKindLoad"
       ],
       "cluster": {
         "dataplanes": ["iptables", "nftables", "ebpf"],

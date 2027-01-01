@@ -199,7 +199,7 @@ func (r Runner) Run(ctx context.Context, s Suite) Report {
 	}
 	ctx, parent := setup, ctx
 	if prepare() {
-		args := []string{"go", "test", "-json", "-count=1", "-tags=integration", "-timeout=" + testTimeout, "-run=" + s.Run}
+		args := []string{"go", "test", "-json", "-count=1", "-tags=integration", "-timeout=" + s.Cluster.testTimeout(), "-run=" + s.Run}
 		if r.Race {
 			args = append(args, "-race")
 		}
@@ -217,6 +217,17 @@ func (r Runner) Run(ctx context.Context, s Suite) Report {
 		fail("the suite did not finish within %s", clusterTimeout)
 	}
 
+	// Collecting logs and removing have their own time each, so that neither a
+	// hanging kubectl nor an interrupted run leaves the cleanup without any.
+	if kc != nil {
+		kc.abandoned = ctx.Err() != nil
+		if len(problems) > 0 || !report.OK() {
+			diagnose, cancel := context.WithTimeout(context.WithoutCancel(ctx), diagnoseTimeout)
+			kc.diagnose(diagnose, out)
+			cancel()
+		}
+	}
+
 	// Clean up even when ctx was canceled.
 	limit := cleanupTimeout
 	if kc != nil {
@@ -225,9 +236,6 @@ func (r Runner) Run(ctx context.Context, s Suite) Report {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
 	if kc != nil {
-		if len(problems) > 0 || !report.OK() {
-			kc.diagnose(cleanup, out)
-		}
 		problems = append(problems, kc.remove(cleanup)...)
 	}
 	for _, name := range started {

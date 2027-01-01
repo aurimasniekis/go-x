@@ -148,7 +148,10 @@ Felix's `defaultEndpointToHostAction` set to `Drop`.
 - `dataplanes`: each one is a job of its own. The first runs on pull requests.
 - `images`: every node pulls them; the variable holds the reference. Start
   Pods from them with `imagePullPolicy: Never`.
-- `require`, `run` and `min_engine` are as for other suites.
+- `timeout`: the limit of `go test`, `15m` unless set and at most `18m`. It is
+  part of the 21 minutes that setting up the cluster and testing have together.
+- `require`, `run` and `min_engine` are as for other suites. A suite with a
+  `cluster` has no top-level `images` or `containers`.
 
 The tests get this environment. Without it they skip, which fails the suite.
 
@@ -163,14 +166,21 @@ The tests get this environment. Without it they skip, which fails the suite.
 `kubectl` comes from the machine. Tests need not remove what they create in
 the cluster, and should not after a failure: `gox` then prints the Pods, the
 logs of Calico and the events of `default` and of the namespaces the tests
-added, before it deletes the cluster. Anything a test creates on the Docker
-engine, such as an image it builds, it must remove itself.
+added (of every namespace when setting up failed after the cluster was made),
+before it deletes the cluster. This has 90 seconds of its own.
+
+To test something built from the repository, build an image, load it with
+`"$KIND" load docker-image <image> --name "$KIND_CLUSTER"` and start the Pod
+with `imagePullPolicy: Never`. Tag the image `:$KIND_CLUSTER`: `gox` removes
+images with that tag, also when the test did not get to it. Anything else a
+test creates on the Docker engine it must remove itself.
 
 After the run, failed, timed out or interrupted, `gox` deletes the cluster,
 the canary, their network and the images it pulled, and fails the suite if a
-container, network, volume or image differs from before. It does not touch
-clusters or kubeconfigs that were there before. Setting up and testing are
-bounded to 22 minutes.
+container, network, volume or image differs from before. After a run that was
+cut short it repeats the removal until nothing new has appeared for ten
+seconds, because the engine finishes what it had accepted. It does not touch
+images, clusters or kubeconfigs that were there before.
 
 The versions are pinned under `kind` in `.github/integration.json`: the kind
 binary and `calico.yaml` by checksum, the node, canary and Calico images by

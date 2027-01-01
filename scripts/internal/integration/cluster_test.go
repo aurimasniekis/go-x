@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/aurimasniekis/go-x/scripts/internal/integration"
 )
@@ -19,7 +21,7 @@ const releasedManifest = `data:
   cni: |
               "type": "calico-ipam"
 spec:
-          image: quay.io/calico/node:v1.0.0
+          - image: quay.io/calico/node:v1.0.0
             - name: FELIX_DEFAULTENDPOINTTOHOSTACTION
               value: "ACCEPT"
             - name: FELIX_IPV6SUPPORT
@@ -39,6 +41,13 @@ type host struct {
 	manifest string // released calico.yaml; releasedManifest when empty
 	// during runs while the tests run.
 	during func()
+	hang   string // a command containing this returns only when canceled
+	// cut cancels the run at a command containing it; what that command
+	// creates appears two seconds later.
+	cut      string
+	cancel   context.CancelFunc
+	late     func()
+	lateFrom time.Time
 
 	objects map[string][]string // by kind: container, network, volume, image
 	calls   []string
@@ -53,6 +62,10 @@ func (h *host) drop(kind, prefix string) {
 }
 
 func (h *host) exec(ctx context.Context, c integration.Command) error {
+	if h.late != nil && !time.Now().Before(h.lateFrom) {
+		h.late()
+		h.late = nil
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -60,13 +73,30 @@ func (h *host) exec(ctx context.Context, c integration.Command) error {
 	args[0] = args[0][strings.LastIndex(args[0], "/")+1:] // kind is run by path
 	line := strings.Join(args, " ")
 	h.calls = append(h.calls, line)
-	if h.fail != "" && strings.Contains(line, h.fail) {
+	has := func(prefix string) bool { return strings.HasPrefix(line, prefix) }
+	if h.fail != "" && strings.Contains(line, h.fail) && !has("docker ps --all --quiet --no-trunc --filter") {
 		_, _ = io.WriteString(c.Stderr, "boom\n")
 		return errors.New("exit status 1")
 	}
+	if h.hang != "" && strings.Contains(line, h.hang) {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if h.cut != "" && strings.Contains(line, h.cut) {
+		name := args[4]
+		h.late = func() {
+			if args[0] == "kind" {
+				h.add("network", name)
+				name += "-control-plane"
+			}
+			h.add("container", name)
+		}
+		h.lateFrom = time.Now().Add(2 * time.Second)
+		h.cancel()
+		return ctx.Err()
+	}
 	say := func(s ...string) { _, _ = io.WriteString(c.Stdout, strings.Join(s, "\n")+"\n") }
 	last := args[len(args)-1]
-	has := func(prefix string) bool { return strings.HasPrefix(line, prefix) }
 	switch {
 	case has("docker version"):
 		say("28.0.4")
@@ -76,30 +106,49 @@ func (h *host) exec(ctx context.Context, c integration.Command) error {
 		} else {
 			say(`{"SecurityOptions":["name=seccomp"],"CgroupVersion":"2"}`)
 		}
+	case has("docker image ls") && strings.Contains(line, "--digests"):
+		for _, ref := range h.objects["image"] {
+			name, digest, pinned := strings.Cut(ref, "@")
+			repository, tag, tagged := strings.Cut(name, ":")
+			if pinned {
+				tag = "<none>" // pulled by digest
+			} else {
+				digest = "<none>"
+				if !tagged {
+					tag = "latest"
+				}
+			}
+			say(repository + " " + tag + " " + digest)
+		}
 	case has("docker image ls"):
 		say(h.objects["image"]...)
+	case has("docker ps") && strings.Contains(line, "--filter"):
+		prefix := strings.TrimPrefix(last, "name=^")
+		say(slices.DeleteFunc(slices.Clone(h.objects["container"]), func(n string) bool { return !strings.HasPrefix(n, prefix) })...)
 	case has("docker ps"):
 		say(h.objects["container"]...)
 	case has("docker volume ls"):
 		say(h.objects["volume"]...)
 	case has("docker network ls") && strings.Contains(line, "--filter"):
-		say(slices.DeleteFunc(slices.Clone(h.objects["network"]), func(n string) bool { return !strings.Contains(last, n) })...)
+		say(slices.DeleteFunc(slices.Clone(h.objects["network"]), func(n string) bool { return last != "name=^"+n+"$" })...)
 	case has("docker network ls"):
 		say(h.objects["network"]...)
-	case has("docker image inspect"):
-		if !slices.Contains(h.objects["image"], last) {
-			return errors.New("no such image")
-		}
 	case has("docker pull"):
-		if !slices.Contains(h.objects["image"], last) {
-			h.add("image", last)
+		if !slices.Contains(h.objects["image"], repoDigest(last)) {
+			h.add("image", repoDigest(last))
 		}
 	case has("docker image rm"):
-		h.drop("image", last)
+		h.objects["image"] = slices.DeleteFunc(h.objects["image"], func(ref string) bool {
+			name, _, _ := strings.Cut(ref, "@")
+			return ref == repoDigest(last) || name == last
+		})
 	case has("docker run"):
 		h.add("container", args[4])
 	case has("docker rm"):
-		h.drop("container", last)
+		for _, id := range args[4:] {
+			h.objects["container"] = slices.DeleteFunc(h.objects["container"], func(c string) bool { return c == id })
+			h.drop("volume", strings.TrimSuffix(id, "control-plane")) // its anonymous volume
+		}
 	case has("docker network rm"):
 		h.drop("network", last)
 	case has("docker inspect"):
@@ -155,6 +204,16 @@ func (h *host) exec(ctx context.Context, c integration.Command) error {
 	return nil
 }
 
+// repoDigest is how the engine records a pulled reference: without its tag.
+func repoDigest(ref string) string {
+	name, digest, pinned := strings.Cut(ref, "@")
+	if !pinned {
+		return ref
+	}
+	repository, _, _ := strings.Cut(name, ":")
+	return repository + "@" + digest
+}
+
 func sum(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])
@@ -178,7 +237,9 @@ func clusterSuite(manifest string) integration.Suite {
 // runCluster runs the cluster suite on h and returns the verdict and output.
 func runCluster(ctx context.Context, t *testing.T, h *host, dataplane string) (integration.Report, string) {
 	t.Helper()
-	h.objects = map[string][]string{"container": {"other"}, "network": {"bridge", "kind"}, "volume": nil, "image": {"old"}}
+	if h.objects == nil {
+		h.objects = map[string][]string{"container": {"other"}, "network": {"bridge", "kind"}, "volume": nil, "image": {"old"}}
+	}
 	manifest := h.manifest
 	if manifest == "" {
 		manifest = releasedManifest
@@ -237,9 +298,9 @@ func TestRunCluster(t *testing.T) {
 		{name: "canary", host: host{fail: "docker run"}, want: "start the canary", diagnosed: true},
 		{name: "canary address", host: host{fail: "docker inspect"}, want: "inspect the canary", diagnosed: true},
 		{name: "load", host: host{fail: "crictl pull"}, want: "on node-a", diagnosed: true},
-		{name: "delete", host: host{fail: "kind delete"}, want: "delete the cluster", dirty: true},
+		{name: "delete", host: host{fail: "kind delete"}, want: "delete the cluster"},
 		{name: "remove network", host: host{fail: "network rm"}, want: "network left behind: gox-it-", dirty: true},
-		{name: "remove image", host: host{fail: "image rm"}, want: "image left behind: " + nodeImage, dirty: true},
+		{name: "remove image", host: host{fail: "image rm"}, want: "image left behind: kindest/node@sha256:", dirty: true},
 		{name: "image of the tests", host: host{leak: "built"}, want: "image left behind: built", diagnosed: true, dirty: true},
 	}
 	for _, tt := range tests {
@@ -297,7 +358,7 @@ func TestRunClusterEnvironment(t *testing.T) {
 			t.Errorf("applied manifest lacks %q:\n%s", want, h.applied)
 		}
 	}
-	if !h.ran("create configmap") {
+	if !h.ran("create configmap") || !h.ran("-timeout=15m") {
 		t.Errorf("calls = %q", h.calls)
 	}
 }
@@ -314,16 +375,66 @@ func TestRunClusterDiagnostics(t *testing.T) {
 	}
 }
 
-// TestRunClusterInterrupted cancels the run while the tests run.
+// TestRunClusterInterrupted cancels the run while the tests run, and while a
+// command creates something that the engine finishes after the client is gone.
 func TestRunClusterInterrupted(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(t.Context())
-	h := host{during: cancel}
-	report, _ := runCluster(ctx, t, &h, "")
-	if report.OK() {
-		t.Error("an interrupted run is verified")
+	for name, cut := range map[string]string{"tests": "", "create": "kind create", "canary": "docker run"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				h := host{cut: cut, cancel: cancel}
+				if cut == "" {
+					h.during = cancel
+				}
+				report, _ := runCluster(ctx, t, &h, "")
+				if report.OK() {
+					t.Error("an interrupted run is verified")
+				}
+				if h.late != nil {
+					t.Error("cleanup ended before the late object appeared")
+				}
+				h.clean(t)
+			})
+		})
 	}
-	h.clean(t)
+}
+
+// TestRunClusterHangingDiagnostics checks that collecting logs cannot use up
+// the time of the cleanup.
+func TestRunClusterHangingDiagnostics(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		h := host{failing: true, hang: " logs calico-node"}
+		report, _ := runCluster(t.Context(), t, &h, "")
+		if report.OK() || !h.ran("kind delete cluster") || !h.ran("--request-timeout=") {
+			t.Errorf("calls = %q\n%s", h.calls, report.Markdown("t"))
+		}
+		h.clean(t)
+	})
+}
+
+// TestRunClusterImagesThatWereThere checks that cleanup removes only what the
+// run pulled, also when the engine fails or the run is cut short.
+func TestRunClusterImagesThatWereThere(t *testing.T) {
+	t.Parallel()
+	there := "kindest/node" + digest // as the engine lists it
+	for name, h := range map[string]host{
+		"pass":       {},
+		"pull fails": {fail: "docker pull"},
+		"list fails": {fail: "image ls --all --digests"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h.objects = map[string][]string{"image": {there}}
+			report, _ := runCluster(t.Context(), t, &h, "")
+			if !slices.Equal(h.objects["image"], []string{there}) || h.ran("image rm kindest") {
+				t.Errorf("images = %q, calls = %q\n%s", h.objects["image"], h.calls, report.Markdown("t"))
+			}
+		})
+	}
 }
 
 func TestRunClusterBadManifest(t *testing.T) {
@@ -332,6 +443,8 @@ func TestRunClusterBadManifest(t *testing.T) {
 		"no action":     {`"ACCEPT"`, `"RETURN"`},
 		"unpinned":      {"calico/node:v1.0.0", "calico/other:v1.0.0"},
 		"missing image": {"image: quay.io/calico/node:v1.0.0", ""},
+		"comment":       {"node:v1.0.0", "node:v1.0.0 # x"},
+		"flow style":    {"image: quay.io/calico/node:v1.0.0", "- {name: a, image: quay.io/calico/node:v1.0.0}"},
 	} {
 		manifest := strings.Replace(releasedManifest, change[0], change[1], 1)
 		t.Run(name, func(t *testing.T) {

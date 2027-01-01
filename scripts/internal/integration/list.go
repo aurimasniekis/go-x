@@ -102,6 +102,10 @@ func Load(root string, m *repo.Manifest) ([]Suite, error) {
 			problems = append(problems, id+": "+fmt.Sprintf(format, args...))
 		}
 		if s.Cluster != nil {
+			// Images pulled for these would be left on the host.
+			if len(s.Images) > 0 || len(s.Containers) > 0 {
+				add("a suite with a cluster lists its images under cluster, not images or containers")
+			}
 			s.Pins = list.Kind
 			for _, p := range s.Cluster.check() {
 				add("%s", p)
