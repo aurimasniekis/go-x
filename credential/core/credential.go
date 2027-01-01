@@ -1,0 +1,67 @@
+package credential
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/aurimasniekis/go-x/redact"
+)
+
+// Binding ties a symbolic reference to a provider and to the only hosts that may
+// ever receive the secret. The broker enforces Hosts even if a policy would not.
+type Binding struct {
+	Tenant   string   // "" in single-tenant use; a lookup never crosses tenants
+	Ref      string   // such as "github/readonly"; safe to log
+	Hosts    []string // exact lowercase names, or "*.example.com" for one label; required
+	Scheme   Scheme
+	Provider Provider
+}
+
+// Material is a secret and what is needed to use it. It formats as redacted:
+// every fmt verb, slog and encoding/json write [redact.Redacted] for the whole
+// value, Username included. In an unexported field of your own struct fmt
+// cannot call these methods: %v, %+v and %#v then show the other fields but not
+// the secret, and a verb that does not fit a field next to it, such as %s, %q
+// or %t on a struct with numbers, prints the secret. Do not print such a struct
+// with those verbs.
+type Material struct {
+	Secret    redact.Secret[string]
+	Username  string    // for Basic
+	ExpiresAt time.Time // zero: unknown
+	Version   string    // not secret; changes when the secret changes
+}
+
+// Format implements [fmt.Formatter] and writes [redact.Redacted].
+func (Material) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, redact.Redacted) }
+
+// MarshalJSON implements json.Marshaler and encodes the JSON string
+// "[REDACTED]".
+func (Material) MarshalJSON() ([]byte, error) { return []byte(`"` + redact.Redacted + `"`), nil }
+
+// LogValue implements [slog.LogValuer] and logs [redact.Redacted].
+func (Material) LogValue() slog.Value { return slog.StringValue(redact.Redacted) }
+
+// Provider returns current material. stale is the Version an upstream has just
+// refused, or "": a refreshable provider must then return a newer one or an error
+// wrapping ErrUnavailable. Implementations must be safe for concurrent use.
+//
+// The broker calls Material with a context that ends after [WithTimeout] and
+// is not canceled when the request that caused the call is. Material must
+// return when that context ends: until it does, its binding stays busy. The
+// broker calls it again for every request that is not already waiting for a
+// call, so a provider that fetches from a server must keep what it fetched.
+type Provider interface {
+	Material(ctx context.Context, stale string) (Material, error)
+}
+
+// Scheme puts material on a request. [Bearer], [Basic] and [Header] are
+// provided; a request-signing scheme implements the same function. A Scheme
+// may change headers, the query and the body, but not the scheme or host of
+// the request. It is called with the request of the caller of
+// [Broker.Attach]; if it fails, the broker restores the headers and the URL,
+// but not a body the Scheme has read.
+type Scheme func(out *http.Request, m Material) error
