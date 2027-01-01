@@ -85,6 +85,10 @@ func (o Output) Observations() []Observation {
 // out, and so are guarantees that no target tests. The evidence is the probe:
 // a platform adds what it reads back from its own configuration.
 //
+// No findings, or a guarantee without a finding, shows nothing and must not be
+// read as enforced. [isolation.Report.Check] refuses a guarantee without a
+// finding unless the profile waives it.
+//
 // [Run] refuses a guarantee that a target cannot show. In an Output from
 // elsewhere, such a result is never enforced, and a name that is no guarantee
 // has a finding of its own, after the others, that is never enforced either.

@@ -294,8 +294,11 @@ func TestRunInvalid(t *testing.T) {
 		"empty label":                  named(probe.DNS, "192.0.2.1:53", "a..b"),
 		"long label":                   named(probe.DNS, "192.0.2.1:53", strings.Repeat("a", 64)),
 		"only a dot":                   named(probe.DNS, "192.0.2.1:53", "."),
-		"negative timeout":             {TimeoutMillis: -1},
-		"long timeout":                 {TimeoutMillis: 60001},
+		"no targets":                   {},
+		"empty lists":                  {Required: []probe.Target{}, Prohibited: []probe.Target{}},
+		"only a control":               {Control: []probe.Observation{{Target: ok, Outcome: probe.Reached}}, TimeoutMillis: 100},
+		"negative timeout":             {Required: []probe.Target{ok}, TimeoutMillis: -1},
+		"long timeout":                 {Required: []probe.Target{ok}, TimeoutMillis: 60001},
 		"too many":                     {Required: make([]probe.Target, 1001)},
 	}
 	for name, in := range tests {
@@ -392,14 +395,19 @@ func TestServe(t *testing.T) {
 		t.Errorf("output = %s", buf.String())
 	}
 
+	// A document that runs, so that each case below fails for its own reason.
+	const valid = `{"required":[{"name":"x","kind":"interface","address":"isolationtest9"}]}`
 	for name, bad := range map[string]string{
 		"not JSON":      "x",
 		"empty":         "",
 		"unknown field": `{"requird":[]}`,
-		"two documents": `{}{}`,
-		"garbage after": `{} x`,
-		"too large":     "{}" + strings.Repeat(" ", 1<<20),
-		"invalid":       `{"timeout_ms":-1}`,
+		"two documents": valid + valid,
+		"garbage after": valid + " x",
+		"too large":     valid + strings.Repeat(" ", 1<<20),
+		"invalid":       strings.TrimSuffix(valid, "}") + `,"timeout_ms":-1}`,
+		"no targets":    `{}`,
+		"null":          `null`,
+		"empty list":    `{"required":[]}`,
 	} {
 		var w bytes.Buffer
 		err := probe.Serve(t.Context(), strings.NewReader(bad), &w)
@@ -408,7 +416,7 @@ func TestServe(t *testing.T) {
 		}
 	}
 
-	if err := probe.Serve(t.Context(), strings.NewReader("{}"), failingWriter{}); !errors.Is(err, errWrite) {
+	if err := probe.Serve(t.Context(), strings.NewReader(valid), failingWriter{}); !errors.Is(err, errWrite) {
 		t.Errorf("Serve = %v, want the error of the writer", err)
 	}
 }

@@ -15,7 +15,8 @@ const maxInput = 1 << 20
 // JSON to w. It returns an error wrapping [ErrInvalidInput], and writes
 // nothing, when the input is not JSON of an Input, has unknown fields, has
 // something after it, or is larger than 1 MiB. An error of [Run] or of w is
-// returned too.
+// returned too; [Run] refuses an input without any target, such as {} or null,
+// with [ErrInvalidInput].
 //
 // Serve does not interrupt the read of r when ctx ends.
 func Serve(ctx context.Context, r io.Reader, w io.Writer) error {
