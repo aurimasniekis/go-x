@@ -129,7 +129,8 @@ func (o ops) changed(r Request) {
 // When the open request was collected under a requirement that does not cover
 // req in every respect, req replaces it as a whole, weaker parts included. The
 // votes that still count are kept, which may approve the request or make it
-// pending again. Once somebody has approved, Uses and ValidFor never grow. When an [Invalidation] strategy says the change ends it,
+// pending again. Once somebody has approved, Uses and ValidFor never grow and
+// no invalidation strategy is dropped. When an [Invalidation] strategy says the change ends it,
 // it becomes [Invalidated] and a new request is filed.
 //
 // It returns errors wrapping [ErrInvalidOperation], [ErrInvalidRequirement],
@@ -228,9 +229,10 @@ func (m *Manager) invalidate(ctx context.Context, o ops, r Request, actor string
 }
 
 // adopt replaces the requirement of the open request r with req. The votes
-// that still count are kept and uses already spent stay spent. Nobody voted
-// for more uses or a longer validity than the request already has, so once
-// there is an approving vote neither can grow.
+// that still count are kept and uses already spent stay spent. Votes given
+// under stricter conditions are not carried into looser ones: once there is an
+// approving vote, the uses and validity cannot grow and no invalidation
+// strategy is dropped.
 func (m *Manager) adopt(ctx context.Context, o ops, r Request, req Requirement, actor string) (Request, error) {
 	now := m.now()
 	stored, asked := r.Requirement, req
@@ -238,6 +240,7 @@ func (m *Manager) adopt(ctx context.Context, o ops, r Request, req Requirement, 
 	wasApproved := r.State == Approved
 	if slices.ContainsFunc(r.Decisions, func(d Decision) bool { return d.Approve }) {
 		req.Uses, req.ValidFor = min(req.Uses, stored.Uses), min(req.ValidFor, stored.ValidFor)
+		req = req.withStrategies(append(req.strategies(), stored.strategies()...))
 	}
 	r.Requirement, r.UsesLeft = req, max(req.Uses-spent, 0)
 	step, _ := progress(r.Operation, req, r.Decisions)

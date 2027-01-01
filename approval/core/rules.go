@@ -65,18 +65,39 @@ func material(a, b Requirement) bool {
 		a.MinGroups != b.MinGroups || a.Permission != b.Permission
 }
 
+// strategies returns every strategy of r.
+func (r Requirement) strategies() []Invalidation {
+	return append([]Invalidation{r.Invalidation}, r.AlsoInvalidate...)
+}
+
+// withStrategies returns r with the strategies in all, each once, the strictest
+// in Invalidation.
+func (r Requirement) withStrategies(all []Invalidation) Requirement {
+	r.Invalidation, r.AlsoInvalidate = Revalidate, nil
+	for _, s := range []Invalidation{InvalidateOnAnyChange, InvalidateOnChange, InvalidateOnMaterialChange} {
+		switch {
+		case !slices.Contains(all, s):
+		case r.Invalidation == Revalidate:
+			r.Invalidation = s
+		default:
+			r.AlsoInvalidate = append(r.AlsoInvalidate, s)
+		}
+	}
+	return r
+}
+
 // invalidates reports whether moving from the requirement an approval was
-// collected under to the current one ends it. Both strategies apply. It
+// collected under to the current one ends it. The strategies of both apply. It
 // returns an error wrapping ErrInvalidRequirement when the current requirement
-// lacks what the stored strategy compares, so that a forgotten field does not
+// lacks what a stored strategy compares, so that a forgotten field does not
 // end an approval.
 func invalidates(stored, current Requirement) (bool, error) {
-	switch {
-	case stored.Invalidation == InvalidateOnChange && current.PolicyDigest == "",
-		stored.Invalidation == InvalidateOnAnyChange && current.Revision == "":
+	kept := stored.strategies()
+	if slices.Contains(kept, InvalidateOnChange) && current.PolicyDigest == "" ||
+		slices.Contains(kept, InvalidateOnAnyChange) && current.Revision == "" {
 		return false, ErrInvalidRequirement
 	}
-	for _, s := range []Invalidation{stored.Invalidation, current.Invalidation} {
+	for _, s := range append(kept, current.strategies()...) {
 		switch s {
 		case InvalidateOnChange:
 			if stored.PolicyDigest != current.PolicyDigest {

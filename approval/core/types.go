@@ -81,9 +81,14 @@ type Requirement struct {
 	MinGroups int
 
 	Invalidation Invalidation // default Revalidate
-	Revision     string       // revision of the policy set that asks
-	PolicyDigest string       // digest of the policies that matter for this operation
-	Permission   string       // digest of what the policy permits besides the approval
+	// AlsoInvalidate are further strategies that apply too; none of them
+	// includes another. The Manager puts the strictest of all in Invalidation,
+	// in the order any change, change, material change, revalidate, and the
+	// rest here.
+	AlsoInvalidate []Invalidation
+	Revision       string // revision of the policy set that asks
+	PolicyDigest   string // digest of the policies that matter for this operation
+	Permission     string // digest of what the policy permits besides the approval
 
 	// AuditBestEffort lets a request, vote or use go ahead when its audit
 	// event cannot be recorded. By default it is refused.
@@ -139,21 +144,22 @@ func (r Requirement) normalize() (Requirement, error) {
 	if r.MinGroups < 0 || r.MinGroups > len(groups) {
 		return bad("the steps have fewer approver groups than MinGroups")
 	}
-	switch r.Invalidation {
-	case "":
-		r.Invalidation = Revalidate
-	case Revalidate, InvalidateOnMaterialChange:
-	case InvalidateOnChange:
-		if r.PolicyDigest == "" {
-			return bad("invalidate_on_change needs a PolicyDigest")
+	for _, s := range r.strategies() {
+		switch s {
+		case "", Revalidate, InvalidateOnMaterialChange:
+		case InvalidateOnChange:
+			if r.PolicyDigest == "" {
+				return bad("invalidate_on_change needs a PolicyDigest")
+			}
+		case InvalidateOnAnyChange:
+			if r.Revision == "" {
+				return bad("invalidate_on_any_change needs a Revision")
+			}
+		default:
+			return bad("unknown invalidation strategy")
 		}
-	case InvalidateOnAnyChange:
-		if r.Revision == "" {
-			return bad("invalidate_on_any_change needs a Revision")
-		}
-	default:
-		return bad("unknown invalidation strategy")
 	}
+	r = r.withStrategies(r.strategies())
 	return r, nil
 }
 

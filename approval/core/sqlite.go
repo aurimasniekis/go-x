@@ -65,25 +65,26 @@ func NewSQLiteStore(db *sqlitedb.DB, opts ...StoreOption) (*SQLiteStore, error) 
 // storedRequirement is the JSON form of a [Requirement] in the requirement
 // column. Uses and the scope have columns of their own.
 type storedRequirement struct {
-	Steps             []Step       `json:"steps"`
-	DecideIn          int64        `json:"decide_in"`
-	ValidFor          int64        `json:"valid_for"`
-	AllowSelfApproval bool         `json:"allow_self_approval,omitempty"`
-	ExcludeOriginator bool         `json:"exclude_originator,omitempty"`
-	ExcludeOwner      bool         `json:"exclude_owner,omitempty"`
-	DistinctApprovers bool         `json:"distinct_approvers,omitempty"`
-	MinGroups         int          `json:"min_groups,omitempty"`
-	Invalidation      Invalidation `json:"invalidation"`
-	Revision          string       `json:"revision,omitempty"`
-	PolicyDigest      string       `json:"policy_digest,omitempty"`
-	Permission        string       `json:"permission,omitempty"`
-	AuditBestEffort   bool         `json:"audit_best_effort,omitempty"`
+	Steps             []Step         `json:"steps"`
+	DecideIn          int64          `json:"decide_in"`
+	ValidFor          int64          `json:"valid_for"`
+	AllowSelfApproval bool           `json:"allow_self_approval,omitempty"`
+	ExcludeOriginator bool           `json:"exclude_originator,omitempty"`
+	ExcludeOwner      bool           `json:"exclude_owner,omitempty"`
+	DistinctApprovers bool           `json:"distinct_approvers,omitempty"`
+	MinGroups         int            `json:"min_groups,omitempty"`
+	Invalidation      Invalidation   `json:"invalidation"`
+	AlsoInvalidate    []Invalidation `json:"also_invalidate,omitempty"`
+	Revision          string         `json:"revision,omitempty"`
+	PolicyDigest      string         `json:"policy_digest,omitempty"`
+	Permission        string         `json:"permission,omitempty"`
+	AuditBestEffort   bool           `json:"audit_best_effort,omitempty"`
 }
 
 func encodeRequirement(r Requirement) (string, error) {
 	b, err := json.Marshal(storedRequirement{
 		r.Steps, r.DecideIn.Milliseconds(), r.ValidFor.Milliseconds(), r.AllowSelfApproval,
-		r.ExcludeOriginator, r.ExcludeOwner, r.DistinctApprovers, r.MinGroups, r.Invalidation,
+		r.ExcludeOriginator, r.ExcludeOwner, r.DistinctApprovers, r.MinGroups, r.Invalidation, r.AlsoInvalidate,
 		r.Revision, r.PolicyDigest, r.Permission, r.AuditBestEffort,
 	})
 	if err != nil {
@@ -104,7 +105,7 @@ func decodeRequirement(text string) (Requirement, error) {
 		Steps: s.Steps, DecideIn: time.Duration(s.DecideIn) * time.Millisecond,
 		ValidFor: time.Duration(s.ValidFor) * time.Millisecond, AllowSelfApproval: s.AllowSelfApproval,
 		ExcludeOriginator: s.ExcludeOriginator, ExcludeOwner: s.ExcludeOwner,
-		DistinctApprovers: s.DistinctApprovers, MinGroups: s.MinGroups, Invalidation: s.Invalidation,
+		DistinctApprovers: s.DistinctApprovers, MinGroups: s.MinGroups, Invalidation: s.Invalidation, AlsoInvalidate: s.AlsoInvalidate,
 		Revision: s.Revision, PolicyDigest: s.PolicyDigest, Permission: s.Permission,
 		AuditBestEffort: s.AuditBestEffort,
 	}, nil

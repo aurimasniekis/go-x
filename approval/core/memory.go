@@ -199,6 +199,7 @@ func cloneRequest(r Request) Request {
 		r.Operation.Parameters, _ = cloneValue(r.Operation.Parameters).(map[string]any)
 	}
 	r.Requirement.Steps = slices.Clone(r.Requirement.Steps)
+	r.Requirement.AlsoInvalidate = slices.Clone(r.Requirement.AlsoInvalidate)
 	r.Decisions = slices.Clone(r.Decisions)
 	return r
 }

@@ -83,6 +83,7 @@ func TestSQLiteReopen(t *testing.T) {
 		DecideIn: time.Minute, ValidFor: 2 * time.Minute, Uses: 2, Scope: "s",
 		AllowSelfApproval: true, ExcludeOriginator: true, ExcludeOwner: true, DistinctApprovers: true, MinGroups: 2,
 		Invalidation: approval.InvalidateOnAnyChange, Revision: "r", PolicyDigest: "p", Permission: "x",
+		AlsoInvalidate:  []approval.Invalidation{approval.InvalidateOnChange},
 		AuditBestEffort: true,
 	}
 	r := must[approval.Request](t)(m.Request(ctx, op, req))

@@ -97,7 +97,11 @@ func TestInvalidArguments(t *testing.T) {
 		"negative group": with(func(r *approval.Requirement) { r.MinGroups = -1 }),
 		"strategy":       with(func(r *approval.Requirement) { r.Invalidation = "never" }),
 		"no digest":      with(func(r *approval.Requirement) { r.Invalidation = approval.InvalidateOnChange }),
-		"no revision":    with(func(r *approval.Requirement) { r.Invalidation = approval.InvalidateOnAnyChange }),
+		"bad further":    with(func(r *approval.Requirement) { r.AlsoInvalidate = []approval.Invalidation{"never"} }),
+		"further without digest": with(func(r *approval.Requirement) {
+			r.AlsoInvalidate = []approval.Invalidation{approval.InvalidateOnChange}
+		}),
+		"no revision": with(func(r *approval.Requirement) { r.Invalidation = approval.InvalidateOnAnyChange }),
 	} {
 		if _, err := m.Request(ctx, testOp(), req); !errors.Is(err, approval.ErrInvalidRequirement) {
 			t.Errorf("%s: error = %v", name, err)

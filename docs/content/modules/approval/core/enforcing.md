@@ -76,6 +76,8 @@ Pass the requirement your policy returns **now** to `Consume` and `Request`.
   weaker parts included, and votes already given can then approve a pending
   request. Once somebody has approved, `Uses` and `ValidFor` never grow. A
   replacement that asks for less in any respect needs its audit record.
+  Nor is an invalidation strategy dropped then: the strictest stays in
+  `Invalidation` and the others in `AlsoInvalidate`, and all of them apply.
 
 `Requirement.Invalidation` can end approvals instead:
 

@@ -952,6 +952,88 @@ func takeoverFields(t *testing.T, newStore func(t *testing.T) approval.Store) {
 		noErr(t, err)
 		equal(t, name, tc.has(stored.Requirement), true)
 	}
+	takeoverStrategies(t, e)
+}
+
+// takeoverStrategies checks that votes given under an invalidation strategy
+// keep it through a takeover, and that a request nobody approved does not.
+func takeoverStrategies(t *testing.T, e env) {
+	t.Helper()
+	ctx := t.Context()
+	const (
+		keep     = approval.Revalidate
+		onChange = approval.InvalidateOnChange
+		onAny    = approval.InvalidateOnAnyChange
+	)
+	type strategies struct {
+		stored, current, first approval.Invalidation
+		also                   []approval.Invalidation
+		voted                  bool
+	}
+	for name, tc := range map[string]strategies{
+		"change kept":      {stored: onChange, current: keep, first: onChange, voted: true},
+		"any change kept":  {stored: onAny, current: keep, first: onAny, voted: true},
+		"stricter arrives": {stored: onChange, current: onAny, first: onAny, also: []approval.Invalidation{onChange}, voted: true},
+		"weaker arrives":   {stored: onAny, current: onChange, first: onAny, also: []approval.Invalidation{onChange}, voted: true},
+		"without votes":    {stored: onChange, current: keep, first: keep},
+	} {
+		o := op()
+		o.Resource = "strategy/" + name
+		req := oneStep()
+		req.Steps[0].Count = 2
+		req.Invalidation, req.Revision, req.PolicyDigest = tc.stored, "r1", "p1"
+		r := e.request(t, o, req)
+		if tc.voted {
+			_, err := e.m.Decide(ctx, r.ID, yes("lena"))
+			noErr(t, err)
+		}
+		// One more approver is needed, which takes the requirement over.
+		current := req
+		current.Steps = []approval.Step{{Approvers: "leads", Count: 3}}
+		current.Invalidation = tc.current
+		got := e.request(t, o, current)
+		equal(t, name+" joined", got.ID, r.ID)
+		stored, err := e.m.Get(ctx, r.ID)
+		noErr(t, err)
+		equal(t, name+" count", stored.Requirement.Steps[0].Count, 3)
+		equal(t, name+" strategy", stored.Requirement.Invalidation, tc.first)
+		equal(t, name+" also", fmt.Sprint(stored.Requirement.AlsoInvalidate), fmt.Sprint(tc.also))
+	}
+
+	// Material change ranks below change.
+	ranked := oneStep()
+	ranked.PolicyDigest = "p1"
+	ranked.Invalidation, ranked.AlsoInvalidate = approval.InvalidateOnMaterialChange, []approval.Invalidation{onChange}
+	o := op()
+	o.Resource = "ranked"
+	r := e.request(t, o, ranked)
+	equal(t, "first", r.Requirement.Invalidation, onChange)
+	equal(t, "then", fmt.Sprint(r.Requirement.AlsoInvalidate), fmt.Sprint([]approval.Invalidation{approval.InvalidateOnMaterialChange}))
+
+	// A kept strategy still ends the request and still needs its field.
+	for name, tc := range map[string]struct {
+		change func(*approval.Requirement)
+		want   error
+	}{
+		"policies changed":  {func(q *approval.Requirement) { q.PolicyDigest = "p2" }, approval.ErrInvalidated},
+		"revision changed":  {func(q *approval.Requirement) { q.Revision = "r2" }, approval.ErrInvalidated},
+		"digest forgotten":  {func(q *approval.Requirement) { q.PolicyDigest = "" }, approval.ErrInvalidRequirement},
+		"revision unstated": {func(q *approval.Requirement) { q.Revision = "" }, approval.ErrInvalidRequirement},
+	} {
+		o := op()
+		o.Resource = "kept/" + name
+		req := oneStep()
+		req.Revision, req.PolicyDigest = "r1", "p1"
+		req.Invalidation, req.AlsoInvalidate = onChange, []approval.Invalidation{onAny, keep, onChange}
+		r := e.approved(t, o, req)
+		equal(t, name+" strategy", r.Requirement.Invalidation, onAny)
+		equal(t, name+" also", fmt.Sprint(r.Requirement.AlsoInvalidate), fmt.Sprint([]approval.Invalidation{onChange}))
+		current := oneStep()
+		current.Revision, current.PolicyDigest = "r1", "p1"
+		tc.change(&current)
+		_, err := e.m.Consume(ctx, r.ID, o, current)
+		wantErr(t, err, tc.want)
+	}
 }
 
 // parallel calls fn n times at once and returns the errors.
