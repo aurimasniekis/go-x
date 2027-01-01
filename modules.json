@@ -413,6 +413,11 @@
       "description": "Certificate authorities per trust domain: create or adopt, issue and cache leaves, rotate with overlap and revoke"
     },
     {
+      "name": "pki/trust",
+      "tier": "foundation",
+      "description": "Turn public CA roots into the trust files and environment variables that operating systems and language runtimes read."
+    },
+    {
       "name": "policy/core",
       "tier": "feature",
       "description": "Policy engine: compile rules written in Go, JSON or YAML and evaluate them to structured decisions with obligations and an explanation."
@@ -421,6 +426,14 @@
       "name": "policy/live",
       "tier": "foundation",
       "description": "Hold the current version of a loaded value: atomic swap, periodic and hinted refresh, and refusal to serve it when too old."
+    },
+    {
+      "name": "policy/revisions",
+      "tier": "feature",
+      "description": "Immutable numbered versions of named documents in SQLite, with validated activation, rollback and pruning.",
+      "allow": [
+        "sqlitedb"
+      ]
     },
     {
       "name": "pubsub",

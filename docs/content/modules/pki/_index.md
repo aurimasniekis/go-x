@@ -7,3 +7,4 @@ summary: "Modules under pki/."
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
 | [pki/ca](ca/_index.md) | foundation | Certificate authorities per trust domain: create or adopt, issue and cache leaves, rotate with overlap and revoke |
+| [pki/trust](trust/_index.md) | foundation | Turn public CA roots into the trust files and environment variables that operating systems and language runtimes read. |
