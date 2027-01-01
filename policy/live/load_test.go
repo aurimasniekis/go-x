@@ -46,6 +46,8 @@ func TestLoadTimeout(t *testing.T) {
 			}
 		}
 
+		synctest.Wait() // orders the loader's write of calls before the read
+
 		if s := v.Status(); !errors.Is(s.LastError, live.ErrLoadTimeout) || s.Failures != 1 || calls != 1 {
 			t.Errorf("Status() = %+v, loads = %d; want one timeout", s, calls)
 		}
