@@ -78,8 +78,10 @@
 /openaistt/ @aurimasniekis
 /outbox/ @aurimasniekis
 /pki/ca/ @aurimasniekis
+/pki/trust/ @aurimasniekis
 /policy/core/ @aurimasniekis
 /policy/live/ @aurimasniekis
+/policy/revisions/ @aurimasniekis
 /pubsub/ @aurimasniekis
 /ratelimit/ @aurimasniekis
 /redact/ @aurimasniekis

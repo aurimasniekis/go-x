@@ -83,8 +83,10 @@ Import the ones you need and pin each independently.
 | [openaistt](openaistt/_index.md) | foundation | OpenAI-compatible speech to text over POST /v1/audio/transcriptions (OpenAI, Groq, whisper.cpp servers) as a speech.Transcriber, with usage and speech error mapping. |
 | [outbox](outbox/_index.md) | feature | Transactional outbox: enqueue messages inside the caller's SQL transaction and relay them through a Publisher with backoff, dead-lettering, kick wake-ups and lag status. |
 | [pki/ca](pki/ca/_index.md) | foundation | Certificate authorities per trust domain: create or adopt, issue and cache leaves, rotate with overlap and revoke |
+| [pki/trust](pki/trust/_index.md) | foundation | Turn public CA roots into the trust files and environment variables that operating systems and language runtimes read. |
 | [policy/core](policy/core/_index.md) | feature | Policy engine: compile rules written in Go, JSON or YAML and evaluate them to structured decisions with obligations and an explanation. |
 | [policy/live](policy/live/_index.md) | foundation | Hold the current version of a loaded value: atomic swap, periodic and hinted refresh, and refusal to serve it when too old. |
+| [policy/revisions](policy/revisions/_index.md) | feature | Immutable numbered versions of named documents in SQLite, with validated activation, rollback and pruning. |
 | [pubsub](pubsub/_index.md) | foundation | In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking. |
 | [ratelimit](ratelimit/_index.md) | foundation | Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks. |
 | [redact](redact/_index.md) | foundation | Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text. |
