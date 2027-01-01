@@ -277,6 +277,9 @@
     "outbox": {
       "component": "outbox"
     },
+    "pki/ca": {
+      "component": "pki/ca"
+    },
     "policy/core": {
       "component": "policy/core"
     },

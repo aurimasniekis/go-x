@@ -81,6 +81,7 @@ Import the ones you need and pin each independently.
 | [oggopus](oggopus/_index.md) | feature | Pure-Go (no cgo) Ogg/Opus encode and decode of mono PCM, with Telegram voice-note helpers (duration and waveform). |
 | [openaistt](openaistt/_index.md) | foundation | OpenAI-compatible speech to text over POST /v1/audio/transcriptions (OpenAI, Groq, whisper.cpp servers) as a speech.Transcriber, with usage and speech error mapping. |
 | [outbox](outbox/_index.md) | feature | Transactional outbox: enqueue messages inside the caller's SQL transaction and relay them through a Publisher with backoff, dead-lettering, kick wake-ups and lag status. |
+| [pki/ca](pki/ca/_index.md) | foundation | Certificate authorities per trust domain: create or adopt, issue and cache leaves, rotate with overlap and revoke |
 | [policy/core](policy/core/_index.md) | feature | Policy engine: compile rules written in Go, JSON or YAML and evaluate them to structured decisions with obligations and an explanation. |
 | [pubsub](pubsub/_index.md) | foundation | In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking. |
 | [ratelimit](ratelimit/_index.md) | foundation | Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks. |

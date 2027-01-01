@@ -1,0 +1,6 @@
+github.com/aurimasniekis/go-x/audit v0.3.1 h1:gCsBIXN4ZMSqlMEMuf+TmBJ2QidME5+wM3bk6nn3UBc=
+github.com/aurimasniekis/go-x/audit v0.3.1/go.mod h1:D2llcj0Est6OBnoWr8/XuBCS7sC+37n99NrXll9uu94=
+github.com/aurimasniekis/go-x/fsguard v0.1.0 h1:NDneYICDNjlip3Q6PdL0VcvjssXZnhyhrUOdgBXWCC4=
+github.com/aurimasniekis/go-x/fsguard v0.1.0/go.mod h1:1GDMZ2pI9EnB1LUMt7PeGG3CgBZVbugH0FnoH8mwMyQ=
+github.com/aurimasniekis/go-x/ulid v0.3.0 h1:hSEjGXZudPB0/HEwufEMtfFFecrnSivKnp/f3HF79MU=
+github.com/aurimasniekis/go-x/ulid v0.3.0/go.mod h1:H4cYmZBfLasMW2SiXcs8coroj5xrpennzc1MJ+sKqGg=

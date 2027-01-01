@@ -408,6 +408,11 @@
       ]
     },
     {
+      "name": "pki/ca",
+      "tier": "foundation",
+      "description": "Certificate authorities per trust domain: create or adopt, issue and cache leaves, rotate with overlap and revoke"
+    },
+    {
       "name": "policy/core",
       "tier": "feature",
       "description": "Policy engine: compile rules written in Go, JSON or YAML and evaluate them to structured decisions with obligations and an explanation."
