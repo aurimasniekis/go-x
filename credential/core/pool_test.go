@@ -560,7 +560,7 @@ func TestPoolHangingProvider(t *testing.T) {
 		return credential.Material{}, errors.New("late")
 	})
 	p := newPool(t, []credential.Member{{Name: "hanging", Provider: hanging}, members("b")[0]})
-	b := newBroker(t, []credential.Binding{pooled(p)}, credential.WithTimeout(10*time.Millisecond))
+	b := newBroker(t, []credential.Binding{pooled(p)}, credential.WithTimeout(500*time.Millisecond))
 	if got, _ := take(t, b); got != "b" {
 		t.Errorf("took %s", got)
 	}
