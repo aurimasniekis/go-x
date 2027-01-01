@@ -55,8 +55,7 @@ func (n *Node) accessSet(content []byte) (policy.Set, error) {
 	}}, nil
 }
 
-// emergencyPolicies parses the emergency document. One without rules
-// restricts nothing; empty content is an error.
+// emergencyPolicies parses the emergency document. Empty content is an error.
 func emergencyPolicies(content []byte) ([]policy.Policy, error) {
 	if strings.TrimSpace(string(content)) == "" {
 		return nil, fmt.Errorf("%w: the emergency document is empty", errRules)
@@ -66,6 +65,30 @@ func emergencyPolicies(content []byte) ([]policy.Policy, error) {
 		return nil, err
 	}
 	return []policy.Policy{p}, nil
+}
+
+// restrictsNothing reports whether nothing in force in the policies restricts:
+// every policy is disabled, or has neither an enabled rule nor a default that
+// does more than allow. It reads what is written, not when a condition matches.
+func restrictsNothing(policies []policy.Policy) bool {
+	restricts := func(r policy.RuleResult) bool {
+		return r.Effect != policy.EffectAllow || len(r.Obligations) > 0
+	}
+	for i := range policies {
+		p := &policies[i]
+		if p.Disabled {
+			continue
+		}
+		if p.Default != nil && restricts(*p.Default) {
+			return false
+		}
+		for j := range p.Rules {
+			if r := &p.Rules[j]; !r.Disabled && restricts(r.Result) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // compile turns a document into rules. It is the check before activation and
@@ -199,7 +222,7 @@ func (n *Node) seed(ctx context.Context, name string, content []byte) error {
 // Publish adds content as the next revision of a document and activates it.
 // expect is the number of the active revision the author saw, so that two
 // editors do not overwrite each other. Empty content is refused, and so is an
-// emergency document without rules: that is Lift.
+// emergency document that restricts nothing: that is Lift.
 func (n *Node) Publish(ctx context.Context, name string, content []byte, expect int64) (revisions.Head, error) {
 	if strings.TrimSpace(string(content)) == "" {
 		return revisions.Head{}, fmt.Errorf("%w: the content is empty", errRules)
@@ -209,8 +232,8 @@ func (n *Node) Publish(ctx context.Context, name string, content []byte, expect 
 		if err != nil {
 			return revisions.Head{}, err
 		}
-		if len(p[0].Rules) == 0 {
-			return revisions.Head{}, fmt.Errorf("%w: a document without rules lifts the emergency; use Lift", errRules)
+		if restrictsNothing(p) {
+			return revisions.Head{}, fmt.Errorf("%w: a document that restricts nothing lifts the emergency; use Lift", errRules)
 		}
 	}
 	return n.activate(ctx, name, content, expect)
@@ -249,7 +272,7 @@ func (n *Node) activate(ctx context.Context, name string, content []byte, expect
 		return none, err
 	}
 	event := audit.Event{
-		Action: "policy.publish", Target: audit.Target{Kind: "document", ID: name},
+		Action: "policy.publish.attempt", Target: audit.Target{Kind: "document", ID: name},
 		Details: map[string]any{"number": r.Number, "digest": r.Digest},
 	}
 	// Record the attempt first: a change that cannot be recorded does not
@@ -326,7 +349,7 @@ func (n *Node) Explain(ctx context.Context, q Question) (policy.Decision, string
 	if err != nil {
 		return none, "", err
 	}
-	if len(emergency[0].Rules) > 0 {
+	if !restrictsNothing(emergency) {
 		set.Layers = append(set.Layers, policy.Layer{Name: docEmergency, Mode: policy.Guard, Policies: emergency})
 	}
 	engine, err := policy.New(append(egress.ObligationTypes(), policy.WithStandardFunctions())...)

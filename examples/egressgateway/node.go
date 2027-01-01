@@ -484,16 +484,17 @@ func (n *Node) Close() {
 			f()
 		}
 		n.running.Wait()
+		// Before the drain: a second interrupt during it ends the program.
+		for _, name := range n.envFiles {
+			if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
+				n.log.Warn("a file with a token stays", "error", err.Error())
+			}
+		}
 		// Delivery started only if serving did.
 		if n.stopDelivery != nil {
 			n.drain()
 			n.stopDelivery()
 			n.delivering.Wait()
-		}
-		for _, name := range n.envFiles {
-			if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
-				n.log.Warn("a file with a token stays", "error", err.Error())
-			}
 		}
 		for _, f := range slices.Backward(n.closers) {
 			f()

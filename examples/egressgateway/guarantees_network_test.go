@@ -192,7 +192,6 @@ func TestWorkloadCannotReachThePageByName(t *testing.T) {
 	if resp.StatusCode == http.StatusMisdirectedRequest || strings.Contains(string(body), "loopback names") {
 		t.Fatalf("reached the page: %d %s", resp.StatusCode, body)
 	}
-	t.Logf("PROBE %d %s", resp.StatusCode, body)
 	if resp.StatusCode < http.StatusBadRequest || refused(t, string(body)).Code == "" {
 		t.Fatalf("%d %q", resp.StatusCode, body)
 	}

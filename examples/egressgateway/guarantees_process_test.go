@@ -245,16 +245,41 @@ func TestWorkloadFiles(t *testing.T) {
 func TestOutputDirectoryOfOthersIsRefused(t *testing.T) {
 	t.Parallel()
 	needIPv6(t)
-	dir := filepath.Join(t.TempDir(), "out")
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	for name, mode := range map[string]os.FileMode{"anyone": 0o777, "group only": 0o770} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), "out")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, mode); err != nil {
+				t.Fatal(err)
+			}
+			n, err := Start(timeout(t), Config{PageAddr: "127.0.0.1:0", ProxyAddr: "127.0.0.1:0", Out: dir})
+			if err == nil {
+				n.Close()
+				t.Fatal("accepted")
+			}
+		})
+	}
+}
+
+// What appears at a path after it was cleared is not written through.
+func TestCreateFileRefusesWhatIsThere(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	victim, link := filepath.Join(dir, "victim"), filepath.Join(dir, "planted.env")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // the point of the test
+	if err := os.Symlink(victim, link); err != nil {
 		t.Fatal(err)
 	}
-	n, err := Start(timeout(t), Config{PageAddr: "127.0.0.1:0", ProxyAddr: "127.0.0.1:0", Out: dir})
-	if err == nil {
-		n.Close()
-		t.Fatal("accepted")
+	if err := createFile(link, []byte("token")); err == nil {
+		t.Error("written through a link")
+	}
+	got, err := os.ReadFile(victim)
+	if err != nil || string(got) != "keep" {
+		t.Errorf("the target: %q %v", got, err)
 	}
 }

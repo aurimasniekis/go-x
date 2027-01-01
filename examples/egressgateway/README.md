@@ -161,8 +161,10 @@ rules:
 
 Both streams are cut and the table returns to *Done*. The emergency document
 only restricts and wins over the access document. *Lift the emergency* ends it;
-publishing empty content, or a document without rules, is refused, so that a
-field left out of a request cannot lift it.
+publishing empty content, or a document that restricts nothing (no enabled rule
+or default beyond a plain allow), is refused, so that a field left out of a
+request cannot lift it. `rules: []` with `default: {effect: deny}` is accepted
+and blocks everything.
 
 **A gateway that is cut off.** Stop the first gateway and keep the second. It
 goes on with the rules it has until it has not confirmed them for their maximum
@@ -181,7 +183,8 @@ their records are on disk in the buffer, and *Waiting in the buffer* counts
 them. Switch it on: they arrive in the table shortly after. Stopping the
 program while the store is off loses what waits: it gives the store 5 seconds,
 logs how many events are left and deletes the buffer with the rest of the
-state.
+state. A second interrupt ends the program at once; the state directory in the
+system's temporary directory then stays.
 
 ## What to copy
 

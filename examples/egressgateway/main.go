@@ -39,6 +39,9 @@ func realMain(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// From the first signal on, signals do what they do by default again: a
+	// second one ends the program without waiting for the drain.
+	context.AfterFunc(ctx, stop)
 
 	cfg.FollowerToken = redact.NewSecret(os.Getenv(tokenVariable))
 	cfg.Logger = slog.New(slog.NewTextHandler(os.Stderr, nil))

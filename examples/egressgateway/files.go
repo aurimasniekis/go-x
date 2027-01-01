@@ -80,7 +80,13 @@ func writeFile(path string, data []byte) error {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("replace %s: %w", path, err)
 	}
-	// O_EXCL: never write through something that appeared at the path since.
+	return createFile(path, data)
+}
+
+// createFile writes a new file that only its owner can read.
+func createFile(path string, data []byte) error {
+	// O_EXCL: never write through something that appeared at the path since
+	// writeFile removed what was there.
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("create: %w", err)

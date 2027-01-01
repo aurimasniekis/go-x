@@ -91,6 +91,8 @@ func TestOnlyLiftLiftsTheEmergency(t *testing.T) {
 		"blank":           {"content": {" \r\n"}},
 		"no rules":        {"content": {liftedEmergency}},
 		"only a document": {"content": {"apiVersion: policy/v1\nid: incident\n"}},
+		"disabled policy": {"content": {strings.Replace(incident, "rules:", "disabled: true\nrules:", 1)}},
+		"disabled rule":   {"content": {strings.Replace(incident, "    when:", "    disabled: true\n    when:", 1)}},
 	} {
 		form.Set("name", docEmergency)
 		form.Set("expect", "2")
@@ -100,6 +102,10 @@ func TestOnlyLiftLiftsTheEmergency(t *testing.T) {
 	}
 	if status, _ := onPage(t, n, "/lift", url.Values{}); status != http.StatusBadRequest {
 		t.Errorf("lift without the revision: %d", status)
+	}
+	// A lift by someone who saw another revision does not end this incident.
+	if status, _ := onPage(t, n, "/lift", url.Values{"expect": {"1"}}); status < http.StatusBadRequest {
+		t.Errorf("lift of a stale revision: %d", status)
 	}
 	if _, head, err := n.store.Active(t.Context(), docEmergency); err != nil || head.Number != 2 {
 		t.Fatalf("active %d, %v", head.Number, err)
@@ -118,6 +124,61 @@ func TestOnlyLiftLiftsTheEmergency(t *testing.T) {
 	}
 	_, body := openStream(t, c, w)
 	_ = body.Close()
+}
+
+func TestRestrictsNothing(t *testing.T) {
+	t.Parallel()
+	const head = "apiVersion: policy/v1\nid: incident\n"
+	for name, c := range map[string]struct {
+		document string
+		want     bool
+	}{
+		"lifted":                   {liftedEmergency, true},
+		"no rules key":             {head, true},
+		"disabled policy":          {head + "disabled: true\ndefault: {effect: deny}\nrules: [{id: a, result: {effect: deny}}]\n", true},
+		"only disabled rules":      {head + "rules: [{id: a, disabled: true, result: {effect: deny}}]\n", true},
+		"allow default":            {head + "rules: []\ndefault: {effect: allow}\n", true},
+		"allow rule":               {head + "rules: [{id: a, result: {effect: allow}}]\n", true},
+		"deny rule":                {incident, false},
+		"deny default, no rules":   {head + "rules: []\ndefault: {effect: deny}\n", false},
+		"deny default, rules off":  {head + "rules: [{id: a, disabled: true, result: {effect: allow}}]\ndefault: {effect: deny}\n", false},
+		"one enabled rule of two":  {head + "rules: [{id: a, disabled: true, result: {effect: deny}}, {id: b, result: {effect: deny}}]\n", false},
+		"allow with an obligation": {head + "rules: [{id: a, result: {effect: allow, obligations: [{type: t}]}}]\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, err := emergencyPolicies([]byte(c.document))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := restrictsNothing(p); got != c.want {
+				t.Errorf("got %v", got)
+			}
+		})
+	}
+}
+
+// The strictest emergency document has no rule at all.
+func TestEmergencyCanBlockEverything(t *testing.T) {
+	t.Parallel()
+	n, _ := start(t, nil)
+	w := n.work(t, "build-agent")
+	c := proxyClient(t, n, w, trusting(t, n, w.tenant))
+	publish(t, n, docEmergency, "apiVersion: policy/v1\nid: incident\nrules: []\ndefault: {effect: deny, reason: all stop}\n")
+	for _, host := range []string{hostAPI, hostEvents} {
+		// Refused already at the CONNECT, which a client reports as an error.
+		status, got, err := try(timeout(t), c, http.MethodGet, serviceURL(w, host, "/items"), "")
+		if err == nil && status < http.StatusBadRequest {
+			t.Errorf("%s let through: %d %q", host, status, got)
+		}
+	}
+	d, _, err := n.Explain(t.Context(), Question{
+		Workload: w.id(), Action: egress.ActionRequest, Method: "GET", Scheme: "https",
+		Host: hostAPI, Port: int(w.network.tlsPort), Path: "/items",
+	})
+	if err != nil || d.Effect != policy.EffectDeny {
+		t.Errorf("explained as %s, %v", d.Effect, err)
+	}
 }
 
 // Two workloads of different tenants never have one identity.
@@ -169,11 +230,12 @@ func TestCredentialAndRulesAreBound(t *testing.T) {
 	n, _ := start(t, nil)
 	w := n.work(t, "build-agent")
 	c := proxyClient(t, n, w, trusting(t, n, w.tenant))
-	// The same port without TLS is not what the rules name.
-	for _, host := range []string{hostAPI, hostEvents} {
-		plain := "http" + strings.TrimPrefix(serviceURL(w, host, "/items"), "https")
-		if code := refusedBy(t, c, http.MethodGet, plain, ""); code != egress.CodeDenied {
-			t.Errorf("%s: %q", plain, code)
+	// The same port without TLS is not what the rules name, for a read or for
+	// a write.
+	for _, q := range [][2]string{{http.MethodGet, hostAPI}, {http.MethodGet, hostEvents}, {http.MethodPost, hostAPI}} {
+		plain := "http" + strings.TrimPrefix(serviceURL(w, q[1], "/items"), "https")
+		if code := refusedBy(t, c, q[0], plain, "x"); code != egress.CodeDenied {
+			t.Errorf("%s %s: %q", q[0], plain, code)
 		}
 	}
 	publish(t, n, docAccess, strings.Replace(string(firstAccess), "result: {effect: allow}\n  - id: pinned",
