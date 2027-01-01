@@ -57,7 +57,15 @@ for _, p := range policy.Problems(err, source) {
 ```
 
 - `Path` is a JSON Pointer within the document, such as `/rules/1/when`.
-- `Line` and `Column` start at 1 and count characters; 0 is unknown. An error in
+- `Line` and `Column` start at 1; 0 is unknown. A column counts Unicode code
+  points, not bytes or UTF-16 code units, and a tab is one: an editor that counts
+  UTF-16 units adds one for every character before the column outside the Basic
+  Multilingual Plane. For something that is missing, such as a rule without a
+  `result`, they are those of the nearest value around it.
+- Give the sources in the order of the policies in the set: of equal policies,
+  the nth one is placed in the nth equal source. Without exactly one source for
+  each, such a problem has no position in a document.
+- An error in
   an expression points at its place in the document, also inside a block or a
   quoted string. Without a source, for a policy built in Go or changed after it
   was parsed, they are within the expression and `InExpression` is true.
@@ -73,7 +81,7 @@ For completion, three exports describe what may be written:
 | --- | --- |
 | `policy.DocumentSchema()` | the JSON Schema (2020-12) of a policy document |
 | `schema.JSONSchema()` | the JSON Schema of an input |
-| `engine.Vocabulary(schema, policies...)` | attributes, parameters, functions with signature and description, obligation and result types |
+| `engine.Vocabulary(ctx, schema, maxBytes, policies...)` | attributes, parameters, functions with signature and description, obligation and result types |
 
 The document schema is derived from the Go types. It cannot express that rule
 ids are unique, which results go with which strategy, which types are
@@ -82,9 +90,17 @@ the limits. The input schema keeps required fields, closed objects,
 `max_items`, `max_length`, descriptions (`Schema.Description`, or the tag
 `policydoc:"..."` for `SchemaOf`) and marks sensitive values with
 `x-sensitive`; it writes no examples or defaults. It is an aid, not the check
-`Evaluate` makes: `maxLength` counts characters where the library counts bytes,
-a `null` member counts as absent for the library and is refused by the schema,
-`format: date-time` may only annotate, and the engine limits are not in it.
+`Evaluate` makes: `maxLength` counts characters where the library counts bytes;
+a `null` member counts as absent for the library, while the schema refuses it
+where the member has a type and accepts it where it may be of any type, even if
+required; a `null` item of a list of any type and an integer too large to be
+exact, such as 2^53+1, pass the schema and not the library; `format: date-time`
+may only annotate; and the engine limits are not in it.
+
+A vocabulary name repeats the names of everything around its value, so
+`Vocabulary` takes a context and a bound on the bytes of its texts (0 means
+`DefaultMaxVocabularyBytes`, 1 MiB) and returns `ErrVocabularyTooLarge` beyond
+it. Names and descriptions are as declared: escape them before showing them.
 
 ## Results
 

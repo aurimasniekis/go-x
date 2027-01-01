@@ -4,11 +4,34 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/policy/core"
 	"github.com/aurimasniekis/go-x/policy/core/policytest"
 )
+
+// A file with many faults lists only the first MaxProblems.
+func TestSuiteProblemsAreLimited(t *testing.T) {
+	t.Parallel()
+	members := strings.Repeat("{\"nope\":1},", 2*policy.MaxProblems)
+	_, err := policytest.ParseJSON([]byte(`{"apiVersion":"policy/test/v1","cases":[` + members + `{"name":"a"}]}`))
+	if got := policy.Problems(err); len(got) != policy.MaxProblems {
+		t.Errorf("%d problems", len(got))
+	}
+}
+
+// An empty error expects no failure, and the document schema accepts it.
+func TestEmptyExpectedError(t *testing.T) {
+	t.Parallel()
+	doc := []byte(`{"apiVersion":"policy/test/v1","cases":[{"name":"a","expect":{"effect":"deny","error":""}}]}`)
+	if _, err := policytest.ParseJSON(doc); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(policytest.DocumentSchema()), `"enum":["indeterminate","invalid_input",""]`) {
+		t.Error("the document schema refuses an empty error")
+	}
+}
 
 func TestSuiteProblems(t *testing.T) {
 	t.Parallel()

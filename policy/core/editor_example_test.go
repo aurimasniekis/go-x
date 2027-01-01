@@ -101,7 +101,7 @@ func ExampleEngine_Vocabulary() {
 			"groups": {Type: policy.TypeList, Items: &policy.Schema{Type: policy.TypeString}},
 		}},
 	}}
-	v, err := engine.Vocabulary(schema, policy.Policy{ID: "access", Params: map[string]any{"limit": 3}})
+	v, err := engine.Vocabulary(context.Background(), schema, 0, policy.Policy{ID: "access", Params: map[string]any{"limit": 3}})
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -110,7 +110,7 @@ func ExampleEngine_Vocabulary() {
 		fmt.Println(a.Name, a.Type)
 	}
 	for _, p := range v.Parameters {
-		fmt.Println(p.Policy, p.Parameters[0].Name, p.Parameters[0].Type)
+		fmt.Println(p.Policy, p.Attributes[0].Name, p.Attributes[0].Type)
 	}
 	for _, f := range v.Functions {
 		if !f.Builtin {

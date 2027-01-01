@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -31,8 +32,13 @@ type Problem struct {
 	// or test file, such as /rules/1/when. Problems of a set as a whole have
 	// paths under /layers.
 	Path string `json:"path,omitempty"`
-	// Line and Column start at 1 and count characters; 0 means unknown. They
-	// are positions in the document that was parsed, unless InExpression.
+	// Line and Column start at 1; 0 means unknown. Column counts Unicode code
+	// points, not bytes or UTF-16 code units, and a tab is one: an editor that
+	// counts UTF-16 units, as JavaScript does, adds one for every character
+	// before the column that is outside the Basic Multilingual Plane, such as
+	// an emoji. They are positions in the document that was parsed, unless
+	// InExpression. For something that is missing, such as a rule without a
+	// result, they are those of the nearest value around it.
 	Line   int `json:"line,omitzero"`
 	Column int `json:"column,omitzero"`
 	// InExpression says that Line and Column are positions within the
@@ -94,9 +100,12 @@ func ParseFSSources(fsys fs.FS, patterns ...string) ([]Policy, []*Source, error)
 
 // Problems lists what is wrong according to err: an error of the parsers of
 // this package and of policytest, or of Compile. Compile errors get line and
-// column from those sources that the policies were parsed from; a policy
-// changed after parsing has none. It returns nil for other errors, such as the
-// ones of Evaluate, and at most MaxProblems.
+// column from those sources that the policies were parsed from, given in the
+// order of the policies in the set: of equal policies, the nth one of the set
+// is in the nth equal source. A policy changed after parsing has no position,
+// and neither has one of several equal policies unless there is exactly one
+// source for each. It returns nil for other errors, such as the ones of
+// Evaluate and of a context that ended, and at most MaxProblems.
 func Problems(err error, sources ...*Source) []Problem {
 	if e, ok := errors.AsType[*document.Error](err); ok {
 		out := make([]Problem, 0, len(e.Problems))
@@ -110,8 +119,11 @@ func Problems(err error, sources ...*Source) []Problem {
 		if e.info != nil {
 			all = append(all, e.info.rest...)
 		}
-		out := make([]Problem, 0, len(all))
+		var out []Problem
 		for _, one := range all {
+			if ended(one.Err) {
+				continue
+			}
 			out = append(out, Problem(document.Clean(document.Problem(one.problem(sources)))))
 		}
 		return out
@@ -122,10 +134,18 @@ func Problems(err error, sources ...*Source) []Problem {
 	return nil
 }
 
+// ended says that err is that of a context, which is not wrong with a policy.
+func ended(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 // compileInfo is what a CompileError knows about its place.
 type compileInfo struct {
 	path   string // JSON Pointer
 	digest string // of the policy as given to Compile
+	index  int    // of the policy among those of the set
+	nth    int    // which of the policies with this digest it is, from 0
+	of     int    // how many policies of the set have this digest
 	rest   []*CompileError
 }
 
@@ -141,12 +161,7 @@ func (e *CompileError) problem(sources []*Source) Problem {
 	var found *Source
 	if e.info != nil {
 		p.Path = e.info.path
-		// The last one: of two equal policies, the second is the duplicate.
-		for _, s := range sources {
-			if s != nil && e.info.digest != "" && s.digest == e.info.digest {
-				found = s
-			}
-		}
+		found = e.info.source(sources)
 	}
 	if found != nil {
 		p.Document = found.name
@@ -163,6 +178,20 @@ func (e *CompileError) problem(sources []*Source) Problem {
 		p.Line, p.Column, p.InExpression = line, column, true
 	}
 	return p
+}
+
+// source is the source of the policy, or nil if that is not certain.
+func (i *compileInfo) source(sources []*Source) *Source {
+	var equal []*Source
+	for _, s := range sources {
+		if s != nil && i.digest != "" && s.digest == i.digest {
+			equal = append(equal, s)
+		}
+	}
+	if len(equal) == 0 || len(equal) != i.of {
+		return nil
+	}
+	return equal[i.nth]
 }
 
 // DocumentSchema returns the JSON Schema (2020-12) of one policy document,
@@ -205,7 +234,8 @@ func policyShape() *document.Shape {
 			s.Required = []string{"apiVersion", "id"}
 			s.Fields["apiVersion"].Const = APIVersion
 			s.Fields["id"].Pattern, s.Fields["id"].NonEmpty = typeName.String(), true
-			for _, v := range []Strategy{DenyOverrides, AllowOverrides, FirstApplicable, HighestPriority, CollectAll} {
+			// "" is the default, as an absent strategy is.
+			for _, v := range []Strategy{DenyOverrides, AllowOverrides, FirstApplicable, HighestPriority, CollectAll, ""} {
 				s.Fields["strategy"].Enum = append(s.Fields["strategy"].Enum, string(v))
 			}
 			describe(map[string]string{
@@ -281,35 +311,42 @@ func invalidSchema(err error, tree *document.Tree, found []document.Problem, dat
 	if len(found) == 0 && len(tree.Check(schemaShape(), false)) == 0 {
 		var s Schema
 		if data != nil && json.Unmarshal(data, &s) == nil {
-			s.each("", 0, func(path, message string) {
-				p := document.Problem{Path: path, Message: message}
-				p.Line, p.Column, _ = tree.Find(path)
+			s.each(nil, 0, func(at *document.Place, message string) bool {
+				p := document.Problem{Path: at.Pointer(), Message: message}
+				p.Line, p.Column, _ = tree.Find(p.Path)
 				found = append(found, p)
+				return len(found) < MaxProblems
 			})
 		}
 	}
 	return document.Locate(err, tree, found, schemaShape(), false)
 }
 
-// each reports every schema that clone would refuse.
-func (s *Schema) each(path string, depth int, report func(path, message string)) {
-	if message := s.wrong(depth); message != "" {
-		report(path, message)
+// each reports the schemas clone would refuse, until report returns false.
+func (s *Schema) each(at *document.Place, depth int, report func(*document.Place, string) bool) bool {
+	if message := s.wrong(depth); message != "" && !report(at, message) {
+		return false
 	}
 	if s == nil || depth > maxSchemaDepth {
-		return
+		return true
 	}
 	names := make([]string, 0, len(s.Fields))
 	for name := range s.Fields {
 		names = append(names, name)
 	}
 	slices.Sort(names)
+	fields := at.Member("fields")
 	for _, name := range names {
-		s.Fields[name].each(document.Pointer(path+"/fields", name), depth+1, report)
+		field := fields.Member(name)
+		if !s.Fields[name].each(&field, depth+1, report) {
+			return false
+		}
 	}
-	if s.Items != nil {
-		s.Items.each(path+"/items", depth+1, report)
+	if s.Items == nil {
+		return true
 	}
+	items := at.Member("items")
+	return s.Items.each(&items, depth+1, report)
 }
 
 // pointerIndex appends an index to a JSON Pointer.

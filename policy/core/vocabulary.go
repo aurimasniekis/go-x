@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"fmt"
 	"maps"
@@ -50,7 +51,7 @@ type VocabularyAttribute struct {
 // Parameters are the params of one policy, visible to it only.
 type Parameters struct {
 	Policy     string                `json:"policy"`
-	Parameters []VocabularyAttribute `json:"parameters"`
+	Attributes []VocabularyAttribute `json:"attributes"`
 }
 
 // Function is a function expressions may call. The operators of the language
@@ -73,13 +74,52 @@ type DeclaredType struct {
 
 const maxParameterDepth = 32
 
+// DefaultMaxVocabularyBytes is the bound of [Engine.Vocabulary] when its
+// maxBytes is 0.
+const DefaultMaxVocabularyBytes = 1 << 20
+
+// vocabularyBudget stops a listing that grows too large or takes too long.
+type vocabularyBudget struct {
+	ctx       context.Context //nolint:containedctx // lives for one call only
+	max, used int
+}
+
+// take counts the texts of one entry.
+func (b *vocabularyBudget) take(texts ...string) error {
+	if err := b.ctx.Err(); err != nil {
+		return fmt.Errorf("policy: %w", err)
+	}
+	for _, t := range texts {
+		if len(t) > b.max-b.used {
+			return fmt.Errorf("%w: over %d bytes", ErrVocabularyTooLarge, b.max)
+		}
+		b.used += len(t)
+	}
+	return nil
+}
+
 // Vocabulary lists what an expression may use with this schema: its attributes,
 // the functions of the engine, the registered types and the parameters the
-// policies declare. The policies need not compile. Errors wrap
-// ErrInvalidSchema, and ErrInvalidPolicy for parameters JSON cannot hold or
-// that nest deeper than 32.
-func (e *Engine) Vocabulary(schema *Schema, policies ...Policy) (Vocabulary, error) {
+// policies declare. The policies need not compile.
+//
+// A name repeats the names of everything around its value, so the listing can
+// be far larger than the schema. maxBytes bounds the bytes of all its names,
+// types, descriptions, signatures and parameter schemas together; 0 means
+// DefaultMaxVocabularyBytes. Errors wrap ErrVocabularyTooLarge beyond it,
+// ErrInvalidOption if it is negative, ErrInvalidSchema, ErrInvalidPolicy for
+// parameters JSON cannot hold or that nest deeper than 32, or the error of ctx.
+func (e *Engine) Vocabulary(ctx context.Context, schema *Schema, maxBytes int, policies ...Policy) (Vocabulary, error) {
 	var out Vocabulary
+	switch {
+	case maxBytes < 0:
+		return out, fmt.Errorf("%w: maxBytes is negative", ErrInvalidOption)
+	case maxBytes == 0:
+		maxBytes = DefaultMaxVocabularyBytes
+	}
+	budget := &vocabularyBudget{ctx: ctx, max: maxBytes}
+	if err := budget.take(); err != nil {
+		return out, err
+	}
 	root, err := schema.clone("schema", 0)
 	if err != nil {
 		return out, err
@@ -88,37 +128,48 @@ func (e *Engine) Vocabulary(schema *Schema, policies ...Policy) (Vocabulary, err
 		return out, err
 	}
 	out.Open = root.Open
-	out.Attributes = []VocabularyAttribute{{
+	now := VocabularyAttribute{
 		Name: exprvm.NowName, Type: TypeTime, Required: true, Description: "the time of the evaluation",
-	}}
+	}
+	if err := budget.take(now.Name, string(now.Type), now.Description); err != nil {
+		return Vocabulary{}, err
+	}
+	out.Attributes = []VocabularyAttribute{now}
 	for _, name := range slices.Sorted(maps.Keys(root.Fields)) {
-		out.Attributes = attributes(out.Attributes, name, root.Fields[name], false)
+		out.Attributes, err = attributes(budget, out.Attributes, name, root.Fields[name], false)
+		if err != nil {
+			return Vocabulary{}, err
+		}
 	}
 	for i := range policies {
-		params, err := parameters(policies[i])
+		params, err := parameters(budget, policies[i])
 		if err != nil {
 			return Vocabulary{}, err
 		}
 		if params != nil {
-			out.Parameters = append(out.Parameters, Parameters{Policy: policies[i].ID, Parameters: params})
+			out.Parameters = append(out.Parameters, Parameters{Policy: policies[i].ID, Attributes: params})
 		}
 	}
 	out.Functions = e.functions()
+	for _, f := range out.Functions {
+		if err := budget.take(f.Name, f.Signature, f.Description); err != nil {
+			return Vocabulary{}, err
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(e.obligations)) {
 		t := e.obligations[name]
 		merge := "repeat"
 		if t.merge == Single {
 			merge = "single"
 		}
-		d, err := declared(name, t.schema)
+		d, err := declared(budget, name, merge, t.schema)
 		if err != nil {
 			return Vocabulary{}, err
 		}
-		d.Merge = merge
 		out.Obligations = append(out.Obligations, d)
 	}
 	for _, name := range slices.Sorted(maps.Keys(e.results)) {
-		d, err := declared(name, e.results[name])
+		d, err := declared(budget, name, "", e.results[name])
 		if err != nil {
 			return Vocabulary{}, err
 		}
@@ -127,9 +178,12 @@ func (e *Engine) Vocabulary(schema *Schema, policies ...Policy) (Vocabulary, err
 	return out, nil
 }
 
-func declared(name string, s *Schema) (DeclaredType, error) {
+func declared(budget *vocabularyBudget, name, merge string, s *Schema) (DeclaredType, error) {
 	b, err := s.JSONSchema()
-	return DeclaredType{Type: name, Parameters: b}, err
+	if err == nil {
+		err = budget.take(name, merge, string(b))
+	}
+	return DeclaredType{Type: name, Merge: merge, Parameters: b}, err
 }
 
 // member is how the member name of base is written.
@@ -142,29 +196,40 @@ func member(base, name string) string {
 
 // attributes appends s, named name, and what it declares. s is cloned, so its
 // depth is bounded.
-func attributes(out []VocabularyAttribute, name string, s *Schema, sensitive bool) []VocabularyAttribute {
+func attributes(
+	budget *vocabularyBudget, out []VocabularyAttribute, name string, s *Schema, sensitive bool,
+) ([]VocabularyAttribute, error) {
 	sensitive = sensitive || s.Sensitive
+	if err := budget.take(name, string(s.Type), s.Description); err != nil {
+		return nil, err
+	}
 	out = append(out, VocabularyAttribute{
 		Name: name, Type: s.Type, Required: s.Required, Sensitive: sensitive, Open: s.Open,
 		MaxLength: s.MaxLength, MaxItems: s.MaxItems, Description: s.Description,
 	})
 	for _, n := range slices.Sorted(maps.Keys(s.Fields)) {
-		out = attributes(out, member(name, n), s.Fields[n], sensitive)
-	}
-	if s.Items != nil {
-		suffix := "[]"
-		if s.Type == TypeObject {
-			suffix = ".*"
+		var err error
+		if out, err = attributes(budget, out, member(name, n), s.Fields[n], sensitive); err != nil {
+			return nil, err
 		}
-		out = attributes(out, name+suffix, s.Items, sensitive)
 	}
-	return out
+	if s.Items == nil {
+		return out, nil
+	}
+	suffix := "[]"
+	if s.Type == TypeObject {
+		suffix = ".*"
+	}
+	return attributes(budget, out, name+suffix, s.Items, sensitive)
 }
 
 // parameters lists the params of p with their types.
-func parameters(p Policy) ([]VocabularyAttribute, error) {
+func parameters(budget *vocabularyBudget, p Policy) ([]VocabularyAttribute, error) {
 	if len(p.Params) == 0 {
 		return nil, nil
+	}
+	if err := budget.take(p.ID); err != nil {
+		return nil, err
 	}
 	// The copy holds what JSON holds, as the compiled policy would.
 	c, _, err := copyPolicy(Policy{Params: p.Params})
@@ -193,6 +258,9 @@ func parameters(p Policy) ([]VocabularyAttribute, error) {
 			a.Type = TypeList
 		case map[string]any:
 			a.Type, object = TypeObject, x
+		}
+		if err := budget.take(a.Name, string(a.Type)); err != nil {
+			return err
 		}
 		out = append(out, a)
 		for _, n := range slices.Sorted(maps.Keys(object)) {

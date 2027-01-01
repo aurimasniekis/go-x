@@ -103,25 +103,57 @@ type compiler struct {
 	override map[string]map[string]any
 	errs     []*CompileError
 	stop     bool // further errors would only repeat the last one
+	index    int  // of the policy being compiled among those of the set
 }
 
 // report keeps e, found at the JSON Pointer path.
 func (c *compiler) report(e CompileError, path, digest string) {
+	// A context that ended is the error of the call if there is no other, and
+	// is never one of the problems.
+	if ended(e.Err) {
+		c.stop = true
+		if len(c.errs) > 0 {
+			return
+		}
+	}
 	if len(c.errs) >= MaxProblems {
 		return
 	}
-	e.info = &compileInfo{path: path, digest: digest}
+	e.info = &compileInfo{path: path, digest: digest, index: c.index}
 	c.errs = append(c.errs, &e)
 	c.stop = c.stop || len(c.errs) >= MaxProblems
 }
 
 // failed returns the first error with the others attached, or nil.
-func (c *compiler) failed() error {
+func (c *compiler) failed(set Set) error {
 	if len(c.errs) == 0 {
 		return nil
 	}
+	c.count(set)
 	c.errs[0].info.rest = c.errs[1:]
 	return c.errs[0]
+}
+
+// count says of each error which of the equal policies of the set it is about,
+// so that [Problems] can tell their sources apart. Only a refused set pays.
+func (c *compiler) count(set Set) {
+	if !slices.ContainsFunc(c.errs, func(e *CompileError) bool { return e.info.digest != "" }) {
+		return
+	}
+	total := map[string]int{}
+	nth := map[int]int{} // by the index of a policy
+	index := 0
+	for _, l := range set.Layers {
+		for j := range l.Policies {
+			d := digestOf(l.Policies[j])
+			nth[index] = total[d]
+			total[d]++
+			index++
+		}
+	}
+	for _, e := range c.errs {
+		e.info.nth, e.info.of = nth[e.info.index], total[e.info.digest]
+	}
 }
 
 // Compile checks every policy of the set against the schema, disabled ones
@@ -166,7 +198,7 @@ func (e *Engine) Compile(ctx context.Context, set Set, schema *Schema, opts ...C
 	}
 	effective, err := c.set(ctx, set)
 	if err == nil {
-		err = c.failed()
+		err = c.failed(set)
 	}
 	if err != nil {
 		return nil, err
@@ -177,7 +209,7 @@ func (e *Engine) Compile(ctx context.Context, set Set, schema *Schema, opts ...C
 	c.program.typed = c.typed != nil && *c.typed
 	if c.program.typed && len(c.program.layers) != 1 {
 		c.report(CompileError{Err: problem("a set with typed results has exactly one layer")}, "/layers", "")
-		return nil, c.failed()
+		return nil, c.failed(set)
 	}
 	c.program.revision, err = effective.Digest()
 	if err != nil {
@@ -224,6 +256,7 @@ func (c *compiler) set(ctx context.Context, set Set) (Set, error) {
 	c.program.layers = make([]compiledLayer, 0, total)
 	layers := map[string]bool{}
 	policies := map[string]bool{}
+	next := 0 // the index of the policy that follows
 	for i, l := range set.Layers {
 		if c.stop {
 			break
@@ -254,6 +287,8 @@ func (c *compiler) set(ctx context.Context, set Set) (Set, error) {
 				}
 				return Set{}, fmt.Errorf("policy: %w", err)
 			}
+			c.index = next
+			next++
 			switch {
 			case !typeName.MatchString(p.ID):
 				c.report(CompileError{Layer: l.Name, Policy: p.ID, Err: problem("invalid policy id")}, "/id", digestOf(p))

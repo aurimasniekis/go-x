@@ -216,7 +216,7 @@ func TestVocabulary(t *testing.T) {
 			"tags":   {Type: policy.TypeObject, Open: true, Items: &policy.Schema{Type: policy.TypeInt}},
 		}},
 	}}
-	v, err := e.Vocabulary(schema,
+	v, err := e.Vocabulary(t.Context(), schema, 0,
 		policy.Policy{ID: "none"},
 		policy.Policy{ID: "a", Params: map[string]any{
 			"s": "x", "i": 1, "f": 1.5, "b": true, "l": []string{"a"}, "o": map[string]any{"in": 2},
@@ -240,7 +240,7 @@ func TestVocabulary(t *testing.T) {
 		t.Errorf("%q", names)
 	}
 	names = nil
-	for _, a := range v.Parameters[0].Parameters {
+	for _, a := range v.Parameters[0].Attributes {
 		names = append(names, a.Name+":"+string(a.Type))
 	}
 	want = []string{
@@ -272,7 +272,7 @@ func TestVocabularyRefuses(t *testing.T) {
 	t.Parallel()
 	var e policy.Engine
 	for _, s := range []*policy.Schema{nil, {Type: policy.TypeString}, {Type: policy.TypeObject, Fields: map[string]*policy.Schema{"now": {}}}} {
-		if _, err := e.Vocabulary(s); !errors.Is(err, policy.ErrInvalidSchema) {
+		if _, err := e.Vocabulary(t.Context(), s, 0); !errors.Is(err, policy.ErrInvalidSchema) {
 			t.Errorf("%v", err)
 		}
 	}
@@ -281,7 +281,7 @@ func TestVocabularyRefuses(t *testing.T) {
 		deep = map[string]any{"a": deep}
 	}
 	for _, params := range []map[string]any{{"x": deep}, {"x": func() {}}} {
-		_, err := e.Vocabulary(policy.Dynamic(), policy.Policy{ID: "a", Params: params})
+		_, err := e.Vocabulary(t.Context(), policy.Dynamic(), 0, policy.Policy{ID: "a", Params: params})
 		if !errors.Is(err, policy.ErrInvalidPolicy) {
 			t.Errorf("%v", err)
 		}
@@ -292,7 +292,7 @@ func TestVocabularyRefuses(t *testing.T) {
 func TestVocabularyListsEveryBuiltin(t *testing.T) {
 	t.Parallel()
 	var e policy.Engine
-	v, err := e.Vocabulary(policy.Dynamic())
+	v, err := e.Vocabulary(t.Context(), policy.Dynamic(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

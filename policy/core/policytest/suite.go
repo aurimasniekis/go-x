@@ -163,7 +163,8 @@ func suiteShape() *document.Shape {
 			})
 		case reflect.TypeFor[Expect]():
 			s.Fields["effect"].Enum, s.Fields["effect"].NonEmpty = effects, true
-			s.Fields["error"].Enum = []string{string(OutcomeIndeterminate), string(OutcomeInvalidInput)}
+			// "" expects no failure, as an absent error does.
+			s.Fields["error"].Enum = []string{string(OutcomeIndeterminate), string(OutcomeInvalidInput), ""}
 			describe(map[string]string{
 				"effect": "the expected effect", "error": "the expected failure, instead of an effect",
 				"obligations": "all obligations of the decision", "results": "all typed results, in order",

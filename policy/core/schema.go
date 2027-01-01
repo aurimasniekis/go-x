@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -104,8 +105,28 @@ func (s *Schema) wrong(depth int) string {
 	return ""
 }
 
+// schemaPath names a schema below another one. The name is written only for
+// an error: writing it for every schema costs the square of the input.
+type schemaPath struct {
+	up   *schemaPath
+	name string
+}
+
+func (p *schemaPath) String() string {
+	var parts []string
+	for ; p != nil; p = p.up {
+		parts = append(parts, p.name)
+	}
+	slices.Reverse(parts)
+	return strings.Join(parts, ".")
+}
+
 // clone validates and copies a schema.
 func (s *Schema) clone(at string, depth int) (*Schema, error) {
+	return s.copyAt(&schemaPath{name: at}, depth)
+}
+
+func (s *Schema) copyAt(at *schemaPath, depth int) (*Schema, error) {
 	if message := s.wrong(depth); message != "" {
 		return nil, fmt.Errorf("%w: %s: %s", ErrInvalidSchema, at, message)
 	}
@@ -116,7 +137,7 @@ func (s *Schema) clone(at string, depth int) (*Schema, error) {
 	if s.Fields != nil {
 		out.Fields = make(map[string]*Schema, len(s.Fields))
 		for name, f := range s.Fields {
-			c, err := f.clone(at+"."+name, depth+1)
+			c, err := f.copyAt(&schemaPath{up: at, name: name}, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -124,7 +145,7 @@ func (s *Schema) clone(at string, depth int) (*Schema, error) {
 		}
 	}
 	if s.Items != nil {
-		c, err := s.Items.clone(at+".items", depth+1)
+		c, err := s.Items.copyAt(&schemaPath{up: at, name: "items"}, depth+1)
 		if err != nil {
 			return nil, err
 		}

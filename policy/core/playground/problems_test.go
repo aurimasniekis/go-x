@@ -59,7 +59,7 @@ func TestProblemAnswers(t *testing.T) {
 			200,
 			`{"vocabulary":{"attributes":[{"name":"now","type":"time","required":true,"description":"the time of the evaluation"},` +
 				`{"name":"role","type":"string","required":true,"description":"The role"}],` +
-				`"parameters":[{"policy":"a","parameters":[{"name":"params.n","type":"int","required":true}]}],` +
+				`"parameters":[{"policy":"a","attributes":[{"name":"params.n","type":"int","required":true}]}],` +
 				`"functions":[{"name":"abs","signature":"abs(int | float) int | float","description":"the absolute value","builtin":true},`,
 		},
 	} {
@@ -119,6 +119,36 @@ func TestEveryUnprocessableAnswerHasProblems(t *testing.T) {
 		if p.Document != tt.document || p.Path != tt.path || p.Line != tt.line || p.Message == "" {
 			t.Errorf("%s: %+v", tt.name, p)
 		}
+	}
+}
+
+// Each policy of a set is named by its layer and place, and a vocabulary over
+// the response limit is refused before it is built.
+func TestProblemDocumentsAndLargeVocabulary(t *testing.T) { //nolint:paralleltest // it measures allocations
+	h := handler(t)
+	const good = `{"apiVersion":"policy/v1","id":"a"}`
+	const bad = `{"apiVersion":"policy/v1","id":"b","rules":[{"id":"r","when":"nope()","result":{"effect":"allow"}}]}`
+	status, res := post(t, h, "/validate", `{"dynamic":true,"set":{"layers":[`+
+		`{"name":"one","mode":"grant","policies":[`+good+`]},{"name":"two","mode":"guard","policies":[`+
+		strings.Replace(good, `"a"`, `"c"`, 1)+","+bad+"]}]}}")
+	if status != 422 || res.Problems == nil || (*res.Problems)[0].Document != "/set/layers/1/policies/1" ||
+		(*res.Problems)[0].Line != 1 {
+		t.Errorf("%d %+v", status, res.Problems)
+	}
+
+	var fields strings.Builder
+	for i := range 3000 {
+		fields.WriteString(`"f` + strconv.Itoa(i) + `":{},`)
+	}
+	body := `{"schema":{"type":"object","fields":{"` + strings.Repeat("k", 30000) +
+		`":{"type":"object","fields":{` + fields.String() + `"z":{}}}}}}`
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	status, res = post(t, h, "/vocabulary", body)
+	runtime.ReadMemStats(&after)
+	used := after.TotalAlloc - before.TotalAlloc
+	if status != 422 || res.Error == nil || res.Error.Code != playground.CodeResponseTooLarge || used > 32<<20 {
+		t.Errorf("%d %+v, %d bytes allocated", status, res.Error, used)
 	}
 }
 

@@ -54,7 +54,7 @@ if report.Coverage.Percent() < 80 {
 ## Problems and editors
 
 A test file that cannot be used gives every problem it can find, with the line
-and column, through `policy.Problems(err)`:
+and column (in Unicode code points), through `policy.Problems(err)`:
 
 ```go
 _, err := policytest.ParseYAML(data)

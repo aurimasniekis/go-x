@@ -71,8 +71,9 @@ rules:
 
 ## Editors
 
-- `Problems(err)` lists every problem with a path, line and column; parse with
-  `ParseYAMLSource` to place compile errors, also inside block strings.
+- `Problems(err)` lists every problem with a path, line and column (in Unicode
+  code points); parse with `ParseYAMLSource` to place compile errors, also
+  inside block strings.
 - `DocumentSchema()`, `Schema.JSONSchema()` and `Engine.Vocabulary` describe what
   may be written, for completion.
 

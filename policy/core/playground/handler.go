@@ -225,11 +225,16 @@ func (h *Handler) work(ctx context.Context, run action, body []byte) (int, []byt
 	out := &limited{max: h.cfg.maxResponse}
 	if err := json.MarshalWrite(out, res, json.Deterministic(true)); err != nil {
 		if out.full {
-			return 0, nil, unprocessable(CodeResponseTooLarge, fmt.Sprintf("the answer is over %d bytes", h.cfg.maxResponse))
+			return 0, nil, h.tooLarge()
 		}
 		return 0, nil, fmt.Errorf("playground: encode: %w", err)
 	}
 	return http.StatusOK, out.buf.Bytes(), nil
+}
+
+// tooLarge is the answer for one over the response limit.
+func (h *Handler) tooLarge() error {
+	return unprocessable(CodeResponseTooLarge, fmt.Sprintf("the answer is over %d bytes", h.cfg.maxResponse))
 }
 
 // limited is a buffer that stops at max bytes.
@@ -439,8 +444,11 @@ func (h *Handler) vocabulary(ctx context.Context, req *Request) (Response, error
 			policies = append(policies, l.Policies...)
 		}
 	}
-	v, err := h.engine.Vocabulary(schema, policies...)
+	// An answer holds at least these bytes, so nothing that would fit is refused.
+	v, err := h.engine.Vocabulary(ctx, schema, h.cfg.maxResponse, policies...)
 	switch {
+	case errors.Is(err, policy.ErrVocabularyTooLarge):
+		return Response{}, h.tooLarge()
 	case errors.Is(err, policy.ErrInvalidSchema):
 		return Response{}, refused(CodeInvalidSchema, "/schema", err)
 	case err != nil:

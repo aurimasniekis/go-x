@@ -23,6 +23,10 @@ func (t *Tree) InString(n *Node, line, column int) (docLine, docColumn int, ok b
 		return 0, 0, false
 	}
 	i := 0
+	// The first escape or character after c that is not space, kept while c
+	// stays: a long run of spaces is passed over once, not once per space.
+	var probe cursor
+	probed := false
 	for _, want := range n.Text {
 		// Every character that is not space is matched, so its position is
 		// exact. Spaces and breaks may be folded or indented: they only move
@@ -30,17 +34,18 @@ func (t *Tree) InString(n *Node, line, column int) (docLine, docColumn int, ok b
 		at := c
 		if want == ' ' || want == '\t' || want == '\n' {
 			if n.style == doubleQuoted {
-				probe := c
-				probe.skipSpace(true)
+				if !probed {
+					probe, probed = c, true
+					probe.skipSpace(true)
+				}
 				if got, size, ok := probe.escape(); ok && got == want {
-					at = probe
-					probe.advance(size)
-					c = probe
+					at, c, probed = probe, probe, false
+					c.advance(size)
 				}
 			}
 		} else {
 			c.skipSpace(n.style == doubleQuoted)
-			at = c
+			at, probed = c, false
 			if !c.match(want, n.style) {
 				return 0, 0, false
 			}
@@ -160,7 +165,10 @@ func hexRune(s string, digits int) (rune, bool) {
 		return 0, false
 	}
 	v, err := strconv.ParseUint(s[:digits], 16, 32)
-	return rune(v), err == nil && v <= utf8.MaxRune
+	if err != nil || v > utf8.MaxRune {
+		return 0, false
+	}
+	return rune(v), true
 }
 
 // escape reads the escape of a double quoted string at the cursor.

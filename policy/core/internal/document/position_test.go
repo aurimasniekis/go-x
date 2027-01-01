@@ -24,6 +24,9 @@ var positionDocuments = []string{
 	"w: |\r\n  alpha\r\n  beta\r\n",
 	"\xef\xbb\xbfw: alpha",
 	`{"é":"日本","w":"a\"b\\c \ud83d\ude00é e"}`,
+	"w: |\r  alpha\r  beta\r",
+	"w: alpha\r\n  beta\r\n",
+	"w: \"alpha          \n\n          beta \\x20  \\x20   gamma\"",
 	"w:\n  - ü\n",
 	"? w\n: |\n  alpha\n",
 }
@@ -121,6 +124,31 @@ func TestInStringEnds(t *testing.T) {
 	var none *document.Tree
 	if _, _, ok := none.InString(node, 1, 1); ok {
 		t.Error("a nil tree has positions")
+	}
+}
+
+// InString says so when the document does not write the value it was given.
+func TestInStringMismatch(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"w: abc", "w: 'abc'", "w: \"a\\x62c\"", "w: |\n  abc\n"} {
+		tree, _ := document.YAMLTree([]byte(source))
+		_, _, node := tree.Find("/w")
+		changed := *node
+		changed.Text = "axc"
+		if line, column, ok := tree.InString(&changed, 1, 3); ok {
+			t.Errorf("%q: %d:%d", source, line, column)
+		}
+	}
+}
+
+// A long run of spaces is passed over once, however many the value has.
+func TestInStringManySpaces(t *testing.T) {
+	t.Parallel()
+	spaces := strings.Repeat(" ", 100000)
+	tree, _ := document.YAMLTree([]byte("w: \"" + strings.Repeat("a"+spaces+"\n", 4) + "b\""))
+	_, _, node := tree.Find("/w")
+	if line, column, ok := tree.InString(node, 1, len(node.Text)); !ok || line != 5 || column != 1 {
+		t.Errorf("%d:%d %t", line, column, ok)
 	}
 }
 

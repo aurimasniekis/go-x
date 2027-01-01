@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -41,7 +42,8 @@ const (
 type Node struct {
 	Kind         Kind
 	Line, Column int
-	// Text is the value of a string.
+	// Text is the value of a string, and of a number in a JSON tree the number
+	// as written.
 	Text     string
 	Integer  bool // a Number without fraction or exponent
 	Members  []Member
@@ -75,6 +77,41 @@ type Tree struct {
 // Pointer appends one reference token to a JSON Pointer.
 func Pointer(base, token string) string {
 	return base + "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(token)
+}
+
+// Place is where a value is in a document, as the tokens that lead to it; nil
+// is the whole document. Its JSON Pointer is written only when there is
+// something to report: writing one for every value costs the square of the
+// document, as when a long key holds a long list.
+type Place struct {
+	up    *Place
+	name  string
+	index int // of an item; -1 for a member
+}
+
+// Member is the place of that member of p.
+func (p *Place) Member(name string) Place { return Place{up: p, name: name, index: -1} }
+
+// Item is the place of that item of p.
+func (p *Place) Item(i int) Place { return Place{up: p, index: i} }
+
+// Pointer returns the JSON Pointer of p.
+func (p *Place) Pointer() string {
+	var chain []*Place
+	for ; p != nil; p = p.up {
+		chain = append(chain, p)
+	}
+	escape := strings.NewReplacer("~", "~0", "/", "~1")
+	var b strings.Builder
+	for _, at := range slices.Backward(chain) {
+		b.WriteByte('/')
+		if at.index < 0 {
+			_, _ = escape.WriteString(&b, at.name)
+		} else {
+			b.WriteString(strconv.Itoa(at.index))
+		}
+	}
+	return b.String()
 }
 
 // Find returns where the value at the JSON Pointer is, and its node. Where the
@@ -114,10 +151,19 @@ func (t *Tree) Find(pointer string) (line, column int, node *Node) {
 type list []Problem
 
 func (l *list) add(line, column int, path, message string) {
-	if len(*l) < MaxProblems {
+	if !l.full() {
 		*l = append(*l, Problem{Path: path, Line: line, Column: column, Message: message})
 	}
 }
+
+// addAt is add for a place, whose pointer is written only if it is kept.
+func (l *list) addAt(line, column int, at *Place, message string) {
+	if !l.full() {
+		l.add(line, column, at.Pointer(), message)
+	}
+}
+
+func (l *list) full() bool { return len(*l) >= MaxProblems }
 
 const bom = "\xef\xbb\xbf"
 
@@ -205,7 +251,7 @@ func (r *jsonReader) value(depth int) (*Node, error) {
 		if err != nil {
 			return nil, err //nolint:wrapcheck // only its position is used
 		}
-		n.Kind, n.Integer = Number, !bytes.ContainsAny(b, ".eE")
+		n.Kind, n.Integer, n.Text = Number, !bytes.ContainsAny(b, ".eE"), string(b)
 		return n, nil
 	}
 	token, err := r.dec.ReadToken()
@@ -317,15 +363,15 @@ func YAMLTree(data []byte) (*Tree, []Problem) {
 		problems.add(0, 0, "", "empty YAML document")
 		return nil, problems
 	}
-	root := yamlNode(doc.Content[0], "", 0, &problems)
+	root := yamlNode(doc.Content[0], nil, 0, &problems)
 	return &Tree{Root: root, lines: breaks.Split(strings.TrimPrefix(string(data), bom), -1)}, problems
 }
 
-// yamlNode converts n, whose path is path, and reports what yamlValue refuses
+// yamlNode converts n, which is at path, and reports what yamlValue refuses
 // without repeating any value.
-func yamlNode(n *yaml.Node, path string, depth int, problems *list) *Node {
+func yamlNode(n *yaml.Node, path *Place, depth int, problems *list) *Node {
 	out := &Node{Line: n.Line, Column: n.Column}
-	fail := func(message string) { problems.add(n.Line, n.Column, path, message) }
+	fail := func(message string) { problems.addAt(n.Line, n.Column, path, message) }
 	switch {
 	case depth > maxYAMLDepth:
 		fail("nested too deeply")
@@ -345,23 +391,26 @@ func yamlNode(n *yaml.Node, path string, depth int, problems *list) *Node {
 			k := n.Content[i]
 			switch {
 			case k.Tag == "!!merge":
-				problems.add(k.Line, k.Column, path, "merge keys are not allowed")
+				problems.addAt(k.Line, k.Column, path, "merge keys are not allowed")
 				continue
 			case k.Kind != yaml.ScalarNode || k.Tag != "!!str" || k.Anchor != "" || k.Style&yaml.TaggedStyle != 0:
-				problems.add(k.Line, k.Column, path, "keys must be strings")
+				problems.addAt(k.Line, k.Column, path, "keys must be strings")
 				continue
 			case seen[k.Value]:
-				problems.add(k.Line, k.Column, Pointer(path, k.Value), "duplicate key")
+				at := path.Member(k.Value)
+				problems.addAt(k.Line, k.Column, &at, "duplicate key")
 				continue
 			}
 			seen[k.Value] = true
-			value := yamlNode(n.Content[i+1], Pointer(path, k.Value), depth+1, problems)
+			at := path.Member(k.Value)
+			value := yamlNode(n.Content[i+1], &at, depth+1, problems)
 			out.Members = append(out.Members, Member{Name: k.Value, Line: k.Line, Column: k.Column, Value: value})
 		}
 	case yaml.SequenceNode:
 		out.Kind = Array
 		for i, c := range n.Content {
-			out.Elements = append(out.Elements, yamlNode(c, Pointer(path, strconv.Itoa(i)), depth+1, problems))
+			at := path.Item(i)
+			out.Elements = append(out.Elements, yamlNode(c, &at, depth+1, problems))
 		}
 	case yaml.ScalarNode:
 		yamlScalar(n, out, fail)

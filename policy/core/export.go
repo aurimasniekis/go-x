@@ -12,9 +12,13 @@ import (
 // ErrInvalidSchema.
 //
 // It is an aid, not the check Evaluate makes. maxLength counts characters
-// where the library counts bytes; a member that is null counts as absent for
-// the library and is refused here; a time is "format": "date-time", which a
-// validator may only annotate; and the limits of an engine are not in it.
+// where the library counts bytes. A member that is null counts as absent for
+// the library; the schema refuses it where the member has a type, and accepts
+// it where the member is of any type, although the library then refuses a
+// required one. A null item of a list of any type passes the schema and not
+// the library, and so does an integer too large to be exact, such as 2^53+1.
+// A time is "format": "date-time", which a validator may only annotate. The
+// limits of an engine are not in it.
 func (s *Schema) JSONSchema() ([]byte, error) {
 	c, err := s.clone("schema", 0)
 	if err != nil {

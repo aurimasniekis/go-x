@@ -4,8 +4,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +34,38 @@ func docShape() *document.Shape {
 		s.Fields["name"].NonEmpty = true
 		s.Fields["kind"].Enum = []string{"a", "b"}
 	})
+}
+
+// Check writes the path of a value only when something is wrong with it.
+func TestCheckCostGrowsWithTheDocument(t *testing.T) { //nolint:paralleltest // it measures allocations
+	list := "[" + strings.Repeat("0,", 20000) + "0]"
+	deep := list
+	for range 30 {
+		deep = `{"` + strings.Repeat("k", 2000) + `":` + deep + "}"
+	}
+	for _, source := range []string{`{"` + strings.Repeat("k", 1<<16) + `":` + list + "}", deep} {
+		tree, problems := document.JSONTree([]byte(source))
+		if len(problems) > 0 {
+			t.Fatal(problems)
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		found := tree.Check(&document.Shape{}, true)
+		runtime.ReadMemStats(&after)
+		if used := after.TotalAlloc - before.TotalAlloc; len(found) > 0 || used > 20*uint64(len(source)) {
+			t.Errorf("%d bytes allocated, %+v", used, found)
+		}
+	}
+}
+
+func TestPlace(t *testing.T) {
+	t.Parallel()
+	var root *document.Place
+	member := root.Member("a/b~")
+	item := member.Item(2)
+	if root.Pointer() != "" || item.Pointer() != "/a~1b~0/2" {
+		t.Errorf("%q %q", root.Pointer(), item.Pointer())
+	}
 }
 
 func TestCheck(t *testing.T) {
@@ -76,7 +110,7 @@ func TestLocate(t *testing.T) {
 		path   string
 		column int
 	}{
-		{cause, "", 0},
+		{cause, "/count", 24},
 		{decodeErr, "/count", 24},
 		{&document.Error{Err: cause, Problems: []document.Problem{{Path: "/name"}}}, "/name", 10},
 	} {

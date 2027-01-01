@@ -87,14 +87,15 @@ func kindName(k Kind) string {
 	}[k]
 }
 
-// Check lists where the tree differs from the shape. nulls says whether the
-// decoder of this kind of document accepts null.
+// Check lists where the tree differs from the shape. nulls says that the
+// document is one Unmarshal reads, which accepts null and keeps every number
+// as written.
 func (t *Tree) Check(s *Shape, nulls bool) []Problem {
 	if t == nil || t.Root == nil {
 		return nil
 	}
 	c := &checker{nulls: nulls}
-	c.check(s, t.Root, "", t.Root.Line, t.Root.Column)
+	c.check(s, t.Root, nil, t.Root.Line, t.Root.Column)
 	return c.problems
 }
 
@@ -109,18 +110,18 @@ type checker struct {
 }
 
 // check compares n with s. line and column are of the name of n.
-func (c *checker) check(s *Shape, n *Node, path string, line, column int) {
-	if len(c.problems) >= MaxProblems || n.Kind == 0 {
+func (c *checker) check(s *Shape, n *Node, path *Place, line, column int) {
+	if c.problems.full() || n.Kind == 0 {
 		return
 	}
 	if n.Kind == Null {
 		if !c.nulls {
-			c.problems.add(line, column, path, "null is not a value; leave the key out")
+			c.problems.addAt(line, column, path, "null is not a value; leave the key out")
 		}
 		return
 	}
 	if s.Kind != 0 && s.Kind != n.Kind {
-		c.problems.add(n.Line, n.Column, path, "this is "+kindName(n.Kind)+", not "+kindName(s.Kind))
+		c.problems.addAt(n.Line, n.Column, path, "this is "+kindName(n.Kind)+", not "+kindName(s.Kind))
 		return
 	}
 	switch n.Kind { //nolint:exhaustive // the others have nothing more to check
@@ -132,44 +133,66 @@ func (c *checker) check(s *Shape, n *Node, path string, line, column int) {
 			items = &Shape{}
 		}
 		for i, e := range n.Elements {
-			c.check(items, e, Pointer(path, strconv.Itoa(i)), e.Line, e.Column)
+			at := path.Item(i)
+			c.check(items, e, &at, e.Line, e.Column)
 		}
 	case String:
 		switch {
 		case s.Const != "" && n.Text != s.Const:
-			c.problems.add(n.Line, n.Column, path, "this must be "+strconv.Quote(s.Const))
+			c.problems.addAt(n.Line, n.Column, path, "this must be "+strconv.Quote(s.Const))
 		case s.Enum != nil && !slices.Contains(s.Enum, n.Text):
-			c.problems.add(n.Line, n.Column, path, "this must be one of "+strings.Join(s.Enum, ", "))
+			named := slices.DeleteFunc(slices.Clone(s.Enum), func(v string) bool { return v == "" })
+			c.problems.addAt(n.Line, n.Column, path, "this must be one of "+strings.Join(named, ", "))
 		case s.Format == "date-time" && !isTime(n.Text):
-			c.problems.add(n.Line, n.Column, path, "this is not an RFC 3339 time")
+			c.problems.addAt(n.Line, n.Column, path, "this is not an RFC 3339 time")
 		case s.NonEmpty && n.Text == "":
-			c.problems.add(line, column, path, "this must not be empty")
+			c.problems.addAt(line, column, path, "this must not be empty")
 		}
 	case Number:
-		if s.Integer && !n.Integer {
-			c.problems.add(n.Line, n.Column, path, "this must be an integer")
+		switch {
+		case s.Integer && !n.Integer:
+			c.problems.addAt(n.Line, n.Column, path, "this must be an integer")
+		case !c.nulls && outOfRange(n):
+			c.problems.addAt(n.Line, n.Column, path, "this number is out of range")
 		}
 	}
 }
 
-func (c *checker) object(s *Shape, n *Node, path string) {
+// outOfRange says that a number has no value of the type that holds it. A
+// YAML tree keeps no numbers: its reader refuses these itself.
+func outOfRange(n *Node) bool {
+	if n.Text == "" {
+		return false
+	}
+	var err error
+	if n.Integer {
+		_, err = strconv.ParseInt(n.Text, 10, 64)
+	} else {
+		_, err = strconv.ParseFloat(n.Text, 64)
+	}
+	return err != nil
+}
+
+func (c *checker) object(s *Shape, n *Node, path *Place) {
 	for _, m := range n.Members {
-		at := Pointer(path, m.Name)
+		at := path.Member(m.Name)
 		child := s.Items
 		if s.Fields != nil {
 			if child = s.Fields[m.Name]; child == nil {
-				c.problems.add(m.Line, m.Column, at, "unknown member "+strconv.Quote(m.Name))
+				if !c.problems.full() {
+					c.problems.addAt(m.Line, m.Column, &at, "unknown member "+strconv.Quote(m.Name))
+				}
 				continue
 			}
 		}
 		if child == nil {
 			child = &Shape{}
 		}
-		c.check(child, m.Value, at, m.Line, m.Column)
+		c.check(child, m.Value, &at, m.Line, m.Column)
 	}
 	for _, required := range s.Required {
 		if n.Member(required) == nil {
-			c.problems.add(n.Line, n.Column, path, strconv.Quote(required)+" is required")
+			c.problems.addAt(n.Line, n.Column, path, strconv.Quote(required)+" is required")
 		}
 	}
 }

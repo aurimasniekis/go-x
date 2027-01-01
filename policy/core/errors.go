@@ -31,6 +31,9 @@ var (
 	// ErrInvalidOption is returned by New for a bad option, and by Compile for
 	// a bad compile option.
 	ErrInvalidOption = errors.New("policy: invalid option")
+	// ErrVocabularyTooLarge is returned by Engine.Vocabulary when what it
+	// would list is over its bound.
+	ErrVocabularyTooLarge = errors.New("policy: vocabulary too large")
 	// ErrMissingAttribute is wrapped by an *EvalError when an expression read
 	// an attribute the input does not have.
 	ErrMissingAttribute = errors.New("policy: missing attribute")
