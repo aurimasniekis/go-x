@@ -1,0 +1,5 @@
+apiVersion: policy/test/v1
+cases:
+  - name: eve may
+    input: {who: eve}
+    expect: {effect: allow}

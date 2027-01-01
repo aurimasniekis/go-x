@@ -17,9 +17,9 @@
 //     [Store.Write] make a Store an [audit.TxSink] and [audit.Sink]: give
 //     it to [audit.New] and call Recorder.RecordTx (in the caller's
 //     transaction) or Recorder.Record (in one of its own).
-//     An event whose ID is already stored is refused with [ErrDuplicate],
-//     which a caller that may deliver an event twice can tell from other
-//     constraint errors.
+//     An event whose ID is already stored is refused with [ErrDuplicate] when
+//     it is the same event, which a caller that may deliver an event twice
+//     takes as recorded, and with [ErrIDReused] when it is not.
 //   - [WithSealer] seals every event's Details with a keyring purpose
 //     (kr.Sealer("audit")): the database holds ciphertext, the chain covers
 //     the ciphertext and [Store.Verify] needs no key.
