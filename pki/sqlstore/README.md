@@ -25,11 +25,12 @@ if err != nil {
 if err := sqlstore.Install(ctx, db); err != nil { // table pki_ca_domains
     return err
 }
-store, err := sqlstore.New(db)
+store, err := sqlstore.New(ctx, db) // ErrNotDurable without SynchronousFull
 if err != nil {
     return err
 }
-m, err := ca.New(store, kr.Sealer("pki-ca"), ca.WithRecorder(rec))
+opts := []ca.Option{ca.WithRecorder(rec)} // for every Manager of the service
+m, err := ca.New(store, kr.Sealer("pki-ca"), opts...)
 ```
 
 In the caller's transaction, with a Manager that lives as long as it does:
@@ -39,7 +40,9 @@ err := db.Tx(ctx, "tenant.create", func(tx *sqlitedb.Tx) error {
     if err := insertTenant(ctx, tx, name); err != nil {
         return err
     }
-    inTx, err := ca.New(store.InTx(tx), sealer)
+    // The same options, and a state age that makes a kept Manager fail.
+    inTx, err := ca.New(store.InTx(tx), kr.Sealer("pki-ca"),
+        append(slices.Clone(opts), ca.WithMaxStateAge(time.Nanosecond))...)
     if err != nil {
         return err
     }
@@ -51,17 +54,25 @@ err := db.Tx(ctx, "tenant.create", func(tx *sqlitedb.Tx) error {
 ## Limits
 
 - **Open the database with `SynchronousFull`.** With the sqlitedb default a
-  power loss can undo the last commits, a revocation among them.
+  power loss can undo the last commits, a revocation among them, so `New`
+  returns `ErrNotDurable`. `WithWeakDurability` accepts that loss. The check
+  runs once and does not cover a `Querier` from another handle.
 - **The file is trusted for integrity.** Private keys are sealed by the
   Manager; certificates, states and names are not, and whoever can write the
   file can change what is trusted or put an old document back.
 - **`ca.Manager` has no `Tx` methods.** To join a transaction, build a Manager
-  over `store.InTx(tx)` inside it and drop it there. See the guide for what
-  that Manager must not do.
+  over `store.InTx(tx)` inside it and drop it there. See the guide for its
+  options and for what it must not do.
 - **A conflict is not retried.** A change made with an old document returns
   `ca.ErrConflict`: `Reload` and call again.
 - **Restoring a backup** needs a restart of the processes that use it, as with
   every `ca.Store`, and can bring back a revoked generation.
+- **Versions rest on the clock.** They are milliseconds since the epoch, or one
+  more than the version before. After the clock went back, or with a
+  `WithClock` that stands still, a deleted or restored row can repeat a version,
+  and a writer with an old document is then not refused.
+- **No size limit.** A document grows with every generation, and neither
+  `Save` nor `Load` limits it.
 - A deleted or replaced key, sealed, can remain in free pages, the
   write-ahead log and backups.
 

@@ -15,6 +15,10 @@ import (
 // database or Querier, or an invalid table name or clock.
 var ErrInvalidOption = errors.New("sqlstore: invalid option")
 
+// ErrNotDurable is returned by [New] for a database whose writer does not run
+// with synchronous FULL or EXTRA.
+var ErrNotDurable = errors.New("sqlstore: database does not sync every commit")
+
 // DefaultTable is the default name of the table.
 const DefaultTable = "pki_ca_domains"
 
@@ -27,7 +31,7 @@ const maxTableName = 64
 // name use [SchemaFor].
 //
 // The table is STRICT (SQLite 3.37 or newer). domain is the trust domain's
-// name, version grows by one with every save, doc is the opaque document of
+// name, version grows with every save (see [Store.SaveTx]), doc is the opaque document of
 // ca.Manager and updated_at the time of the last save, in Unix milliseconds.
 const Schema = `CREATE TABLE IF NOT EXISTS pki_ca_domains (
     domain     TEXT    NOT NULL PRIMARY KEY,
@@ -56,6 +60,7 @@ type Option func(*config) error
 type config struct {
 	table string
 	now   func() time.Time
+	weak  bool
 }
 
 func newConfig(opts []Option) (config, error) {
@@ -75,7 +80,8 @@ func newConfig(opts []Option) (config, error) {
 // option to [Install], [Verify] and [New]. The name must be a plain
 // identifier (letters, digits and underscores, not starting with a digit) of
 // at most 64 bytes, or the function returns an error wrapping
-// [ErrInvalidOption].
+// [ErrInvalidOption]. An SQL keyword, or a name starting with "sqlite_",
+// passes this check, and [Install] then fails with SQLite's error.
 func WithTable(name string) Option {
 	return func(c *config) error {
 		if !identRE.MatchString(name) || len(name) > maxTableName {
@@ -86,14 +92,24 @@ func WithTable(name string) Option {
 	}
 }
 
-// WithClock sets the clock of the updated_at column; the default is
-// [time.Now]. A nil now is refused with an error wrapping [ErrInvalidOption].
+// WithClock sets the clock of the updated_at column and of the versions (see
+// [Store.SaveTx]); the default is [time.Now]. A nil now is refused with an error wrapping [ErrInvalidOption].
 func WithClock(now func() time.Time) Option {
 	return func(c *config) error {
 		if now == nil {
 			return fmt.Errorf("%w: clock must not be nil", ErrInvalidOption)
 		}
 		c.now = now
+		return nil
+	}
+}
+
+// WithWeakDurability makes [New] accept a database with synchronous NORMAL or
+// OFF, for tests or where the loss is acceptable: a power loss can then undo
+// the last saves, a revocation among them.
+func WithWeakDurability() Option {
+	return func(c *config) error {
+		c.weak = true
 		return nil
 	}
 }

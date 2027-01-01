@@ -30,11 +30,23 @@ var (
 	_ ca.Store = (*TxView)(nil)
 )
 
+// synchronousFull is the value of PRAGMA synchronous for FULL; EXTRA is
+// higher.
+const synchronousFull = 2
+
 // New returns the store over db, whose table must exist (see [Install] and
-// [Schema]). Pass the same [WithTable] option as to [Install]. It does no
-// I/O. It returns an error wrapping [ErrInvalidOption] for a nil db or an
-// invalid option.
-func New(db *sqlitedb.DB, opts ...Option) (*Store, error) {
+// [Schema]). Pass the same [WithTable] option as to [Install].
+//
+// It reads PRAGMA synchronous on db.Write() and returns an error wrapping
+// [ErrNotDurable] below FULL, unless [WithWeakDurability] is given: a power
+// loss could undo a revocation that was reported as saved. It does not see a
+// pragma that is changed afterwards, nor the level of a [Querier] from
+// another handle. The read waits for the writer connection, so do not call
+// New inside a write transaction.
+//
+// It also returns an error wrapping [ErrInvalidOption] for a nil db or an
+// invalid option, and the database's error if the pragma cannot be read.
+func New(ctx context.Context, db *sqlitedb.DB, opts ...Option) (*Store, error) {
 	if db == nil {
 		return nil, fmt.Errorf("%w: nil database", ErrInvalidOption)
 	}
@@ -42,11 +54,21 @@ func New(db *sqlitedb.DB, opts ...Option) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !c.weak {
+		var level int
+		if err := db.Write().QueryRowContext(ctx, "PRAGMA synchronous").Scan(&level); err != nil {
+			return nil, fmt.Errorf("sqlstore: read synchronous: %w", err)
+		}
+		if level < synchronousFull {
+			return nil, fmt.Errorf("%w: synchronous is %d, want FULL (%d) or EXTRA", ErrNotDurable, level, synchronousFull)
+		}
+	}
 	return &Store{db: db, cfg: c}, nil
 }
 
 // Load implements [ca.Store]. It returns a nil document and version 0, without
-// an error, for a domain that has none.
+// an error, for a domain that has none, and an error wrapping [ca.ErrCorrupt]
+// for a row with a version below 1.
 func (s *Store) Load(ctx context.Context, domain string) ([]byte, int64, error) {
 	return s.LoadTx(ctx, s.db.Read(), domain)
 }
@@ -80,6 +102,11 @@ func (s *Store) LoadTx(ctx context.Context, q Querier, domain string) ([]byte, i
 	if err != nil {
 		return nil, 0, fmt.Errorf("sqlstore: load %q: %w", domain, err)
 	}
+	// Only a table made without the CHECK of Schema can hold one, and to
+	// ca.Manager version 0 means that there is no document.
+	if version < 1 {
+		return nil, 0, fmt.Errorf("sqlstore: load %q: %w: version %d", domain, ca.ErrCorrupt, version)
+	}
 	return doc, version, nil
 }
 
@@ -91,6 +118,12 @@ func (s *Store) LoadTx(ctx context.Context, q Querier, domain string) ([]byte, i
 // It returns an error wrapping [ca.ErrConflict] when the stored version is not
 // have, without changing anything, and one wrapping [ErrInvalidOption] for a
 // nil q.
+//
+// The new version is the clock's time in Unix milliseconds, or have+1 if that
+// is not higher (1 or more for a new row). So a row that was deleted and
+// created again, or restored to an older version, does not repeat a version
+// that an older writer holds, as long as the clock has passed that version.
+// With a clock that went back or stands still, versions can repeat.
 func (s *Store) SaveTx(ctx context.Context, q Querier, domain string, doc []byte, have int64) error {
 	if q == nil {
 		return fmt.Errorf("%w: nil querier", ErrInvalidOption)
@@ -103,12 +136,12 @@ func (s *Store) SaveTx(ctx context.Context, q Querier, domain string, doc []byte
 	var err error
 	if have == 0 {
 		res, err = q.ExecContext(ctx, "INSERT INTO "+s.cfg.table+
-			" (domain, version, doc, updated_at) VALUES (?, 1, ?, ?) ON CONFLICT (domain) DO NOTHING",
-			domain, doc, now)
+			" (domain, version, doc, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (domain) DO NOTHING",
+			domain, max(1, now), doc, now)
 	} else {
 		res, err = q.ExecContext(ctx, "UPDATE "+s.cfg.table+
-			" SET doc = ?, version = version + 1, updated_at = ? WHERE domain = ? AND version = ?",
-			doc, now, domain, have)
+			" SET doc = ?, version = max(version + 1, ?), updated_at = ? WHERE domain = ? AND version = ?",
+			doc, now, now, domain, have)
 	}
 	if err != nil {
 		return fmt.Errorf("sqlstore: save %q: %w", domain, err)
@@ -152,6 +185,11 @@ func (s *Store) DomainsTx(ctx context.Context, q Querier) ([]string, error) {
 // ca.Manager to change a CA in the same transaction as the application's own
 // rows, and drop both when the transaction ends: a Manager keeps what it
 // saved, also when the save is rolled back afterwards.
+//
+// q must be a transaction, not a pool. Give that Manager the options of the
+// service's other Manager and ca.WithMaxStateAge(time.Nanosecond): it then
+// reads the store again at every use, and once a *sqlitedb.Tx or *sql.Tx has
+// ended that fails, so that a Manager kept too long returns [ca.ErrStale].
 func (s *Store) InTx(q Querier) *TxView { return &TxView{store: s, q: q} }
 
 // TxView is a [Store] bound to one transaction. Create it with [Store.InTx].

@@ -21,10 +21,20 @@
 // # Concurrency
 //
 // A [Store] is safe for concurrent use, and several handles on one database
-// file, such as those of several processes, may share the table. A save is one statement that only replaces the version the
-// caller read, so a writer with an older document gets [ca.ErrConflict]
-// instead of undoing a newer change, such as a revocation. A [TxView] belongs
-// to its transaction: do not use it after the transaction has ended.
+// file, such as those of several processes, may share the table. A save is one
+// statement that only replaces the version the caller read, so a writer with an
+// older document gets [ca.ErrConflict] instead of undoing a newer change, such
+// as a revocation. A [TxView] belongs to its transaction: do not use it after
+// the transaction has ended.
+//
+// # Versions
+//
+// A version is the time of its save in Unix milliseconds, or one more than the
+// version before if that is higher. A row that is deleted and created again, or
+// restored to an older version, therefore gets versions that older writers do
+// not hold. This rests on the clock: after it went back, or with a clock that
+// stands still, a version can repeat, and a writer with an old document is then
+// not refused. Restart the processes after restoring a backup.
 //
 // # Schema
 //
@@ -40,5 +50,6 @@
 // The synchronous level belongs to the database handle. The sqlitedb default,
 // NORMAL, can lose the last commits on power loss, and the last commit may be
 // a revocation: open the database with
-// sqlitedb.WithSynchronous(sqlitedb.SynchronousFull).
+// sqlitedb.WithSynchronous(sqlitedb.SynchronousFull). [New] returns
+// [ErrNotDurable] otherwise, unless [WithWeakDurability] is given.
 package sqlstore

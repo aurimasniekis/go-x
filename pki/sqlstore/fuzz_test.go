@@ -18,7 +18,7 @@ func FuzzStore(f *testing.F) {
 		must(t, s.Save(ctx, domain, doc, 0))
 		got, version, err := s.Load(ctx, domain)
 		must(t, err)
-		if version != 1 || !bytes.Equal(got, doc) {
+		if version < 1 || !bytes.Equal(got, doc) {
 			t.Fatalf("Load(%q) = %q, %d, want %q", domain, got, version, doc)
 		}
 		domains, err := s.Domains(ctx)

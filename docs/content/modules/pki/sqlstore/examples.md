@@ -21,7 +21,7 @@ if err := sqlstore.Install(ctx, db); err != nil {
     fmt.Println(err)
     return
 }
-store, err := sqlstore.New(db)
+store, err := sqlstore.New(ctx, db)
 if err != nil {
     fmt.Println(err)
     return
@@ -75,15 +75,17 @@ true
 
 ## Store.InTx
 
-Create a tenant and its CA in one transaction, with a Manager that lives only as long as the transaction.
+Create a tenant and its CA in one transaction, with a Manager that lives only as long as the transaction. It has the options of the service's other Manager, and a maximum state age that makes it fail if it is kept.
 
 ```go
 ctx := context.Background()
 db, done := exampleDB(ctx)
 defer done()
 _ = sqlstore.Install(ctx, db)
-store, _ := sqlstore.New(db)
+store, _ := sqlstore.New(ctx, db)
 sealer := catest.NewSealer()
+// The options of every Manager of the service.
+shared := []ca.Option{ca.WithMinAnnounce(time.Hour)}
 _, _ = db.Write().ExecContext(ctx, "CREATE TABLE tenants (name TEXT PRIMARY KEY) STRICT")
 
 create := func(name string, then error) error {
@@ -91,7 +93,8 @@ create := func(name string, then error) error {
         if _, err := tx.ExecContext(ctx, "INSERT INTO tenants (name) VALUES (?)", name); err != nil {
             return err
         }
-        inTx, err := ca.New(store.InTx(tx), sealer)
+        inTx, err := ca.New(store.InTx(tx), sealer,
+            append(slices.Clone(shared), ca.WithMaxStateAge(time.Nanosecond))...)
         if err != nil {
             return err
         }
@@ -125,7 +128,7 @@ ctx := context.Background()
 db, done := exampleDB(ctx)
 defer done()
 _ = sqlstore.Install(ctx, db)
-store, _ := sqlstore.New(db)
+store, _ := sqlstore.New(ctx, db)
 
 fmt.Println(store.Save(ctx, "d", []byte("first"), 0))
 err := store.Save(ctx, "d", []byte("late"), 0)

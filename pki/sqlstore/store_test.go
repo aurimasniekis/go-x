@@ -30,18 +30,21 @@ func newStore(tb testing.TB, db *sqlitedb.DB, opts ...sqlstore.Option) *sqlstore
 	if err := sqlstore.Install(tb.Context(), db, opts...); err != nil {
 		tb.Fatalf("Install: %v", err)
 	}
-	s, err := sqlstore.New(db, opts...)
+	s, err := sqlstore.New(tb.Context(), db, opts...)
 	if err != nil {
 		tb.Fatalf("New: %v", err)
 	}
 	return s
 }
 
-func openDB(tb testing.TB) *sqlitedb.DB {
+func openDB(tb testing.TB, opts ...sqlitetest.Option) *sqlitedb.DB {
 	tb.Helper()
 	// Transactions that create a CA make keys, and a loaded machine is slow:
 	// the time limit of sqlitetest does not fit these tests.
-	return sqlitetest.Open(tb, sqlitetest.TxMax(0))
+	return sqlitetest.Open(tb, append([]sqlitetest.Option{
+		sqlitetest.TxMax(0),
+		sqlitetest.With(sqlitedb.WithSynchronous(sqlitedb.SynchronousFull)),
+	}, opts...)...)
 }
 
 // openFile opens path as one more process would.
@@ -127,7 +130,7 @@ func TestTransaction(t *testing.T) {
 				return err
 			}
 			doc, version, err := s.LoadTx(ctx, tx, "d")
-			if err != nil || string(doc) != "one" || version != 1 {
+			if err != nil || string(doc) != "one" || version < 1 {
 				return fmt.Errorf("the transaction does not see its save: %q, %d, %w", doc, version, err)
 			}
 			domains, err := s.DomainsTx(ctx, tx)
@@ -148,7 +151,7 @@ func TestTransaction(t *testing.T) {
 		t.Fatalf("after the rollback: version %d, %v", version, err)
 	}
 	must(t, save(nil))
-	if doc, version, err := s.Load(ctx, "d"); err != nil || string(doc) != "one" || version != 1 {
+	if doc, version, err := s.Load(ctx, "d"); err != nil || string(doc) != "one" || version < 1 {
 		t.Fatalf("after the commit: %q, %d, %v", doc, version, err)
 	}
 }
@@ -324,10 +327,10 @@ func TestConcurrentRevocation(t *testing.T) {
 	}
 	wg.Wait()
 	must(t, errors.Join(errs...))
-	doc, version, err := stores[0].Load(ctx, "lines")
+	doc, _, err := stores[0].Load(ctx, "lines")
 	must(t, err)
-	if n := len(strings.Fields(string(doc))); n != len(errs) || version != int64(len(errs)) {
-		t.Fatalf("%d lines at version %d, want %d", n, version, len(errs))
+	if n := len(strings.Fields(string(doc))); n != len(errs) {
+		t.Fatalf("%d lines, want %d", n, len(errs))
 	}
 }
 
@@ -471,11 +474,11 @@ func TestInvalidArguments(t *testing.T) {
 	db := openDB(t)
 	s := newStore(t, db)
 	for name, f := range map[string]func() error{
-		"nil db New":     func() error { _, err := sqlstore.New(nil); return err },
+		"nil db New":     func() error { _, err := sqlstore.New(ctx, nil); return err },
 		"nil db Install": func() error { return sqlstore.Install(ctx, nil) },
 		"nil db Verify":  func() error { return sqlstore.Verify(ctx, nil) },
-		"nil clock":      func() error { _, err := sqlstore.New(db, sqlstore.WithClock(nil)); return err },
-		"table name":     func() error { _, err := sqlstore.New(db, sqlstore.WithTable("a b")); return err },
+		"nil clock":      func() error { _, err := sqlstore.New(ctx, db, sqlstore.WithClock(nil)); return err },
+		"table name":     func() error { _, err := sqlstore.New(ctx, db, sqlstore.WithTable("a b")); return err },
 		"long table name": func() error {
 			_, err := sqlstore.SchemaFor(sqlstore.WithTable(strings.Repeat("a", 65)))
 			return err
@@ -490,7 +493,7 @@ func TestInvalidArguments(t *testing.T) {
 			t.Errorf("%s: %v, want ErrInvalidOption", name, err)
 		}
 	}
-	if _, err := sqlstore.New(db, nil); err != nil {
+	if _, err := sqlstore.New(ctx, db, nil); err != nil {
 		t.Errorf("a nil Option: %v", err)
 	}
 }
@@ -499,10 +502,19 @@ func TestDatabaseErrors(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db := openDB(t)
-	s, err := sqlstore.New(db) // no table
+	s, err := sqlstore.New(ctx, db) // no table
 	must(t, err)
-	if _, _, err := s.Load(ctx, "d"); err == nil {
-		t.Error("Load without a table succeeded")
+	if _, _, err := s.Load(ctx, "d"); err == nil || errors.Unwrap(err) == nil ||
+		!strings.HasPrefix(err.Error(), `sqlstore: load "d": `) {
+		t.Errorf("Load without a table = %v", err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := s.Load(canceled, "d"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Load with a canceled context = %v", err)
+	}
+	if _, err := sqlstore.New(canceled, db); !errors.Is(err, context.Canceled) {
+		t.Errorf("New with a canceled context = %v", err)
 	}
 	if err := s.Save(ctx, "d", nil, 0); err == nil || errors.Is(err, ca.ErrConflict) {
 		t.Errorf("Save without a table = %v", err)
