@@ -192,7 +192,8 @@ func TestListenerBoundsPending(t *testing.T) {
 				t.Errorf("held for %s", d)
 			}
 		}
-		// The places are free again.
+		// The places are free again, once the listener is done with them.
+		synctest.Wait()
 		again := connect(t, inner)
 		if d := closedAfter(again); d != time.Minute {
 			t.Errorf("closed after %s, want a minute", d)

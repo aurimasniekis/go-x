@@ -10,8 +10,30 @@ See [client.go](../client.go) for every field.
 ## Addresses
 
 `Listen` is the relay's address on the workload's network. Run refuses an
-unspecified address (`0.0.0.0` or `::`), so that the relay does not also accept
-from the network that leads to the gateway.
+unspecified address (`0.0.0.0` or `::`).
+
+An address alone does not keep other networks out: Linux accepts a packet for
+any of its addresses on any interface, and answers a forged source wherever the
+routes lead. So Run confines itself to the interface that holds `Listen`:
+
+- The default sockets are bound to it (`SO_BINDTODEVICE`). Linux 5.7 and later
+  allow that to an unprivileged process; older kernels need `CAP_NET_RAW`.
+- Connections and datagrams whose source is outside the network of `Listen` on
+  that interface are dropped. For workloads behind a router, list their
+  networks in `Sources`. A `/32` address on the interface needs that too.
+
+Run does not start if no interface, or more than one, holds the address, or if
+a socket cannot be bound. For a link-local address, give the interface as the
+zone (`fe80::1%eth0`).
+
+### Your own listeners
+
+`ListenStream` and `ListenPacket` replace the default sockets, and with them the
+binding. A replacement has to accept only what arrived on the workload's
+interface and send nothing by another one; the relay cannot check that. The
+source check still applies, so `Listen` must be on an interface and the
+connections must report IP addresses. On systems other than Linux both are
+required (`ListenPacket` only with `DNS`).
 
 `Ports` are the TCP ports the workload can connect to; there is no "any port".
 With `DNS`, port 53 is added over TCP and UDP. Listening on ports below 1024
@@ -34,6 +56,16 @@ A token proves who the relay is, and with it the gateway believes the relay
 about the address of each connection. Give the relay the token, never the
 workload.
 
+## Opening streams
+
+At most `MaxOpening` streams are being opened at once; further connections wait,
+within `HandshakeTimeout`. Raise it if one workload opens many connections in
+bursts and the gateway has room.
+
+The stream for DNS over UDP is replaced after `DNSStreamAge`, so that it gets a
+new token. Answers still due on the old one are delivered, or become SERVFAIL
+after `HandshakeTimeout`. If the gateway refuses the new stream, answers stop.
+
 ## TLS
 
 `TLS` needs what verifies the gateway, usually `RootCAs`. The name to verify is
@@ -49,6 +81,20 @@ the host of `Gateway` unless `ServerName` is set. TLS 1.3 is enforced and
 | Gateway restarts | new connections work once it is back |
 | Gateway cut off in the middle of an answer | a reset, not an end |
 | Stream idle for `IdleTimeout` | the connection is broken off |
+| Gateway calls `Abort` | a reset |
+| Connection from outside the workload's network | a reset; datagrams get no answer |
+
+Warnings that repeat, which a workload can cause at will, are written once a
+minute with a count.
+
+## Testing the isolation
+
+An opt-in test runs the relay on two Docker networks and tries a forged source
+and a connection from outside, each first against unprotected sockets:
+
+```sh
+go test -tags integration -run TestIntegration ./...
+```
 
 The relay keeps no connection for TCP between workload connections, so there is
 nothing to reconnect. The stream for DNS over UDP is opened with the next query.

@@ -24,10 +24,7 @@ func (c *client) pipe(ctx context.Context, w net.Conn, g *stream) {
 	abort := func() {
 		once.Do(func() {
 			g.abort()
-			if t, ok := w.(interface{ SetLinger(sec int) error }); ok {
-				_ = t.SetLinger(0)
-			}
-			_ = w.Close()
+			reset(w)
 		})
 	}
 	stop := context.AfterFunc(ctx, abort)

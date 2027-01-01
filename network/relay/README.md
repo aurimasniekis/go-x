@@ -54,9 +54,13 @@ workload connected to, and `Token` says which relay it came through.
   workload bytes only after the gateway accepted the stream, and only to a
   gateway whose certificate it verified over TLS 1.3.
 - **The relay goes nowhere else.** It dials only `Gateway`, and looks up no name
-  a workload asks for.
+  a workload asks for. On the workload's side it serves one interface: on Linux
+  its sockets are bound to the interface that holds `Listen`, and connections
+  and datagrams from outside that network are dropped, so a forged source does
+  not make it send elsewhere and the other networks of the relay cannot use it.
 - **A cut stream is not a finished one.** `Read` returns `io.EOF` only after the
-  other side ended the stream in order.
+  other side ended the stream in order. `Close` is such an end: a gateway whose
+  upstream broke calls `Abort`, and the workload sees a reset.
 
 ## Limits
 
@@ -66,20 +70,28 @@ workload connected to, and `Token` says which relay it came through.
 | Listener | time to reach `Accept` (`WithHandshakeTimeout`) | 10 s |
 | Relay | time to get a stream accepted (`HandshakeTimeout`) | 10 s |
 | Relay | TCP streams at once (`MaxStreams`) | 1024 |
+| Relay | streams being opened at once (`MaxOpening`) | 32 |
+| Relay | use of one stream for DNS over UDP (`DNSStreamAge`) | 5 min |
 | Relay | TCP stream without a byte either way (`IdleTimeout`) | 1 h |
-| Relay | DNS queries waiting for an answer | 512 |
+| Relay | DNS queries waiting for an answer, more get SERVFAIL | 512 |
 | Both | frame with the token | 4 KiB |
 
 What the module does not do:
 
-- A token is checked when a stream is opened. An open stream stays when its
-  token expires or is revoked, and that includes the long-lived stream for DNS
-  over UDP. Close the connections to cut them.
+- A token is checked when a stream is opened. An open TCP stream stays when its
+  token expires or is revoked: close the connections to cut them. DNS over UDP
+  moves to a new stream, and a new token, after `DNSStreamAge`.
+- Without a way to bind sockets to an interface (any system but Linux) `Run`
+  has no default listeners: you supply them, and they have to confine
+  themselves. Linux before 5.7 needs `CAP_NET_RAW` to bind.
 - After `Accept` the listener applies no limit: deadlines and the number of
   connections are up to the server that accepts them.
-- The places for pending connections are shared: a peer that fills them makes
-  the listener turn away others for up to the handshake timeout. Let only
-  relays reach it.
+- The places for pending connections are shared by all relays. A relay opens at
+  most `MaxOpening` streams at a time (and one for DNS), so with the default
+  timeouts a busy workload does not take all places through its relay; 8 such
+  relays can still fill them.
+  Anyone else who reaches the listener can fill them too, without a token, and
+  turn relays away for up to the handshake timeout: let only relays reach it.
 - Without `WithAuthorizer` every stream with a well-formed frame reaches
   `Accept`. Check `Token` there, before the first `Read` or `Write`, for DNS
   streams too.

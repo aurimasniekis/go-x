@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -17,6 +18,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -251,6 +253,22 @@ func expectCut(tb testing.TB, r io.Reader) {
 	}
 }
 
+// refused connects, sends and asserts that the connection is cut without
+// answer. The reset of a refusal can already arrive while connecting.
+func refused(tb testing.TB, address, send string) {
+	tb.Helper()
+	c, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", address)
+	if err != nil {
+		if !errors.Is(err, syscall.ECONNRESET) {
+			tb.Fatal(err)
+		}
+		return
+	}
+	defer func() { _ = c.Close() }()
+	_, _ = io.WriteString(c, send)
+	expectCut(tb, c)
+}
+
 // logBuffer is a logger that keeps everything it is given.
 type logBuffer struct {
 	mu sync.Mutex
@@ -305,17 +323,22 @@ func writeMessage(w io.Writer, b []byte) error {
 
 // --- in-memory transport, for tests under synctest ---
 
-// addrConn gives a pipe end the local address of a TCP connection.
+// addrConn gives a pipe end the addresses of a TCP connection.
 type addrConn struct {
 	net.Conn
 
-	local net.Addr
+	local, remote net.Addr
 }
 
-func (c addrConn) LocalAddr() net.Addr { return c.local }
+func (c addrConn) LocalAddr() net.Addr  { return c.local }
+func (c addrConn) RemoteAddr() net.Addr { return c.remote }
+
+// peer is an address in the network of the loopback listen address.
+func peer() *net.TCPAddr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 40000} }
 
 type pipeListener struct {
 	addr   *net.TCPAddr
+	remote *net.TCPAddr // of the connections made with dial
 	conns  chan net.Conn
 	closed chan struct{}
 	once   sync.Once
@@ -324,6 +347,7 @@ type pipeListener struct {
 func newPipeListener() *pipeListener {
 	return &pipeListener{
 		addr:   &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 443},
+		remote: peer(),
 		conns:  make(chan net.Conn),
 		closed: make(chan struct{}),
 	}
@@ -344,7 +368,7 @@ func (l *pipeListener) Addr() net.Addr { return l.addr }
 func (l *pipeListener) dial(ctx context.Context) (net.Conn, error) {
 	client, server := net.Pipe()
 	select {
-	case l.conns <- addrConn{Conn: server, local: l.addr}:
+	case l.conns <- addrConn{Conn: server, local: l.addr, remote: l.remote}:
 		return client, nil
 	case <-l.closed:
 		return nil, net.ErrClosed

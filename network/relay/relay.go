@@ -53,8 +53,13 @@ const (
 	defaultHandshakeTimeout = 10 * time.Second
 	defaultIdleTimeout      = time.Hour
 	defaultMaxStreams       = 1024
+	defaultMaxOpening       = 32
+	defaultDNSStreamAge     = 5 * time.Minute
 	defaultMaxPending       = 256
 )
+
+// Timers use the time package, not clock.Clock: what is timed here are network
+// deadlines, which need real time, and testing/synctest covers them in tests.
 
 // acceptRetry paces an accept loop after an error that did not close the
 // listener, such as running out of file descriptors.

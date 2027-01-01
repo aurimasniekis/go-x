@@ -16,6 +16,9 @@
 // so whoever holds a token can claim any address. Keep the token in the relay,
 // away from the workload.
 //
+// Run serves one interface, the one that holds the listen address; see
+// ClientConfig.ListenStream for what that rests on.
+//
 // # Wire format
 //
 // After the TLS 1.3 handshake the relay sends one frame of at most 4096 bytes,

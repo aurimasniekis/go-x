@@ -26,6 +26,11 @@ type ClientConfig struct {
 	Gateway string      // host:port of the gateway's relay listener
 	TLS     *tls.Config // verifies the gateway; TLS 1.3 is enforced
 
+	// Sources adds networks whose addresses may use the relay, beside the
+	// network of Listen on its interface: for workloads behind a router. A
+	// prefix of length 0 is refused.
+	Sources []netip.Prefix
+
 	// Token returns the token for one new stream. It is called for every
 	// stream, so it can hand out renewed tokens, and should return when ctx
 	// ends. It must be safe for concurrent use.
@@ -45,19 +50,39 @@ type ClientConfig struct {
 	// Connections beyond it are closed at once. Default 1024.
 	MaxStreams int
 
-	// Logger receives failures. Default: none. Tokens are never logged, and
-	// neither is the error a failing Token returns.
+	// MaxOpening bounds the streams that are being opened at once: dialed and
+	// not yet accepted by the gateway. Further connections wait their turn,
+	// within HandshakeTimeout. It keeps one busy workload from taking all the
+	// places of a gateway that other relays use too. The stream for DNS over
+	// UDP does not count. Default 32.
+	MaxOpening int
+
+	// DNSStreamAge is how long the stream for DNS over UDP is used before a new
+	// one, with a new token, takes its place. Default 5 minutes.
+	DNSStreamAge time.Duration
+
+	// Logger receives failures. A warning that repeats is written once a
+	// minute, with a count. Default: none. Tokens are never logged, and neither
+	// is the error a failing Token returns.
 	Logger *slog.Logger
 
 	// Dial connects to Gateway and is used for nothing else. Default: a
 	// net.Dialer.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
-	// ListenStream opens the TCP listeners. Default: net.ListenConfig.Listen.
+	// ListenStream opens the TCP listeners. The default, on Linux, binds each
+	// socket to the interface that holds Listen, so that a packet arriving on
+	// another interface is not accepted and no answer leaves by another one. A
+	// replacement has to guarantee the same; the relay cannot check it. It must
+	// also report an IP address as RemoteAddr of its connections. On other
+	// systems Run has no default and requires ListenStream, and ListenPacket if
+	// DNS is set.
 	ListenStream func(ctx context.Context, network, address string) (net.Listener, error)
 
-	// ListenPacket opens the UDP socket for DNS. Default:
-	// net.ListenConfig.ListenPacket.
+	// ListenPacket opens the UDP socket for DNS. The default and what a
+	// replacement has to guarantee are those of ListenStream: only datagrams
+	// that arrived on the workload's interface, and nothing sent by another.
+	// This matters most here, since the source of a datagram can be forged.
 	ListenPacket func(ctx context.Context, network, address string) (net.PacketConn, error)
 }
 
@@ -111,6 +136,30 @@ func (c ClientConfig) withDefaults() (ClientConfig, error) {
 		return invalid("negative handshake timeout")
 	case c.MaxStreams < 0:
 		return invalid("negative stream limit")
+	case c.MaxOpening < 0:
+		return invalid("negative opening limit")
+	case c.DNSStreamAge < 0:
+		return invalid("negative DNS stream age")
+	}
+	// A relay that is its own gateway would connect to itself.
+	if ip, err := netip.ParseAddr(host); err == nil && ip.Unmap().WithZone("") == c.Listen.WithZone("") {
+		n, _ := strconv.ParseUint(port, 10, 16)
+		if slices.Contains(c.Ports, uint16(n)) || (c.DNS && n == dnsPort) {
+			return invalid("gateway %q is the relay itself", c.Gateway)
+		}
+	}
+	c.Sources = slices.Clone(c.Sources)
+	for i, p := range c.Sources {
+		if !p.IsValid() || p.Bits() == 0 {
+			return invalid("source prefix %s", p)
+		}
+		c.Sources[i] = p.Masked()
+	}
+	if c.MaxOpening == 0 {
+		c.MaxOpening = defaultMaxOpening
+	}
+	if c.DNSStreamAge == 0 {
+		c.DNSStreamAge = defaultDNSStreamAge
 	}
 	c.TLS = c.TLS.Clone()
 	c.TLS.MinVersion = tls.VersionTLS13
@@ -131,22 +180,60 @@ func (c ClientConfig) withDefaults() (ClientConfig, error) {
 	if c.Dial == nil {
 		c.Dial = (&net.Dialer{}).DialContext
 	}
-	if c.ListenStream == nil {
-		c.ListenStream = (&net.ListenConfig{}).Listen
+	return c, nil
+}
+
+// confine restricts c to the interface that holds Listen: it returns the
+// networks that may use the relay and makes the default sockets listen on that
+// interface only. supported says whether this system can do the latter.
+func (c *ClientConfig) confine(all []netInterface, supported bool) ([]netip.Prefix, error) {
+	device, network, err := findInterface(all, c.Listen)
+	if err != nil {
+		return nil, err
+	}
+	needStream, needPacket := c.ListenStream == nil, c.DNS && c.ListenPacket == nil
+	if !supported && (needStream || needPacket) {
+		return nil, fmt.Errorf("%w: sockets cannot be bound to an interface on this system, set ListenStream and ListenPacket", ErrInvalidConfig)
+	}
+	lc := &net.ListenConfig{Control: bindToDevice(device)}
+	// A multipath TCP socket need not pass the binding on to its subflows.
+	lc.SetMultipathTCP(false)
+	if needStream {
+		c.ListenStream = lc.Listen
 	}
 	if c.ListenPacket == nil {
-		c.ListenPacket = (&net.ListenConfig{}).ListenPacket
+		c.ListenPacket = lc.ListenPacket
 	}
-	return c, nil
+	return append([]netip.Prefix{network}, c.Sources...), nil
+}
+
+// from reports whether a peer is in one of the networks that may use the relay.
+func from(allowed []netip.Prefix, a net.Addr) bool {
+	if a == nil {
+		return false
+	}
+	peer, err := netip.ParseAddrPort(a.String())
+	if err != nil {
+		return false
+	}
+	addr := peer.Addr().Unmap().WithZone("")
+	return slices.ContainsFunc(allowed, func(p netip.Prefix) bool { return p.Contains(addr) })
 }
 
 type client struct {
 	ClientConfig
 
-	slots chan struct{}
+	slots   chan struct{}
+	opening chan struct{}
+	allowed []netip.Prefix
+	warn    *summary
 }
 
-// Run relays until ctx ends. It opens no connection but those to c.Gateway,
+// Run relays until ctx ends. It serves the interface that holds c.Listen and
+// no other: its sockets are bound to it (see ListenStream), and connections and
+// datagrams from outside the network of c.Listen on it, and outside Sources,
+// are dropped. If there is not exactly one such interface, or a socket cannot
+// be bound, Run does not start. It opens no connection but those to c.Gateway,
 // resolves no name for the workload, and refuses a workload connection (closes
 // it without reading from it) when the gateway cannot be reached or refuses the
 // stream. It keeps no connection to the gateway for TCP, so it recovers by
@@ -155,14 +242,29 @@ type client struct {
 //
 // When ctx ends every stream is cut and Run returns an error wrapping
 // ctx.Err(). It returns an error wrapping [ErrInvalidConfig] for a
-// configuration it refuses, and the error of a listener that cannot be opened
-// or that closed by itself.
+// configuration it refuses or a listen address it cannot confine itself to, and
+// the error of a listener that cannot be opened or that closed by itself.
 func Run(ctx context.Context, c ClientConfig) error {
 	c, err := c.withDefaults()
 	if err != nil {
 		return err
 	}
-	cl := &client{ClientConfig: c, slots: make(chan struct{}, c.MaxStreams)}
+	interfaces, err := systemInterfaces()
+	if err != nil {
+		return err
+	}
+	allowed, err := c.confine(interfaces, canBindDevice)
+	if err != nil {
+		return err
+	}
+	cl := &client{
+		ClientConfig: c,
+		slots:        make(chan struct{}, c.MaxStreams),
+		opening:      make(chan struct{}, c.MaxOpening),
+		allowed:      allowed,
+		warn:         newSummary(c.Logger),
+	}
+	defer cl.warn.close()
 
 	type port struct {
 		service Service
@@ -233,7 +335,7 @@ func (c *client) accept(ctx context.Context, wg *sync.WaitGroup, l net.Listener,
 				return fmt.Errorf("relay: accept: %w", err)
 			}
 			failures++
-			c.Logger.WarnContext(ctx, "relay: accept failed", "error", err)
+			c.warn.warn("relay: accept failed", "error", err)
 			select {
 			case <-ctx.Done():
 			case <-time.After(acceptRetry(failures)):
@@ -241,10 +343,15 @@ func (c *client) accept(ctx context.Context, wg *sync.WaitGroup, l net.Listener,
 			continue
 		}
 		failures = 0
+		if !from(c.allowed, conn.RemoteAddr()) {
+			c.warn.warn("relay: connection from outside the listen network reset", "remote", conn.RemoteAddr())
+			reset(conn)
+			continue
+		}
 		select {
 		case c.slots <- struct{}{}:
 		default:
-			c.Logger.WarnContext(ctx, "relay: too many streams, connection closed", "limit", c.MaxStreams)
+			c.warn.warn("relay: too many streams, connection closed", "limit", c.MaxStreams)
 			_ = conn.Close()
 			continue
 		}
@@ -264,13 +371,23 @@ func (c *client) handle(ctx context.Context, conn net.Conn, s Service) {
 		c.Logger.WarnContext(ctx, "relay: connection without a local address", "error", err)
 		return
 	}
-	g, err := c.open(ctx, s, local)
+	g, err := c.open(ctx, s, local, c.opening)
 	if err != nil {
-		c.Logger.WarnContext(ctx, "relay: stream not opened", "service", s.String(), "local", local, "error", err)
+		c.warn.warn("relay: stream not opened", "service", s.String(), "local", local, "error", err)
+		// A refusal must not look like an empty answer.
+		reset(conn)
 		return
 	}
 	defer g.close()
 	c.pipe(ctx, conn, g)
+}
+
+// reset closes a workload connection so that it sees an error, not an end.
+func reset(c net.Conn) {
+	if t, ok := c.(interface{ SetLinger(sec int) error }); ok {
+		_ = t.SetLinger(0)
+	}
+	_ = c.Close()
 }
 
 // stream is an accepted connection to the gateway.
@@ -316,10 +433,18 @@ func (c *client) token(ctx context.Context) (token string, err error) {
 }
 
 // open dials the gateway and gets one stream accepted, within the handshake
-// timeout.
-func (c *client) open(ctx context.Context, s Service, local netip.AddrPort) (*stream, error) {
+// timeout. A gate that is not nil bounds how many do so at once.
+func (c *client) open(ctx context.Context, s Service, local netip.AddrPort, gate chan struct{}) (*stream, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.HandshakeTimeout)
 	defer cancel()
+	if gate != nil {
+		select {
+		case gate <- struct{}{}:
+			defer func() { <-gate }()
+		case <-ctx.Done():
+			return nil, fmt.Errorf("relay: waiting to open a stream: %w", ctx.Err())
+		}
+	}
 
 	token, err := c.token(ctx)
 	if err != nil {

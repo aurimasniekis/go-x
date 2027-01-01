@@ -256,10 +256,8 @@ func TestNoWorkloadByteBeforeAcceptance(t *testing.T) {
 			t.Parallel()
 			rec := startRecorder(t, tt.server, tt.reply)
 			r := startRelay(t, relay.ClientConfig{Ports: []uint16{80}, Gateway: rec.addr, TLS: tt.client})
-			w := dial(t, r.tcp[80])
 			// Sent before the gateway has answered.
-			_, _ = w.Write([]byte("secret request"))
-			expectCut(t, w)
+			refused(t, r.tcp[80], "secret request")
 			got := <-rec.received
 			if tt.handshake != (got != nil) {
 				t.Errorf("frame arrived: %t, want %t", got != nil, tt.handshake)
@@ -289,13 +287,11 @@ func TestListenerRefuses(t *testing.T) {
 	r := startRelay(t, relay.ClientConfig{Ports: []uint16{80}, Gateway: gw.addr, TLS: client})
 
 	// The authorizer refuses: nothing reaches Accept.
-	w := dial(t, r.tcp[80])
-	_, _ = w.Write([]byte("refused request"))
-	expectCut(t, w)
+	refused(t, r.tcp[80], "refused request")
 
 	// The next accepted stream is the one made after the token became valid.
 	expired.Store(false)
-	w = dial(t, r.tcp[80])
+	w := dial(t, r.tcp[80])
 	write(t, w, "allowed request")
 	expect(t, accept(t, gw.l.Service(relay.TCP)), "allowed request")
 }
@@ -349,9 +345,7 @@ func TestUnreachableGatewayAndRestart(t *testing.T) {
 	use(gw, 1)
 
 	gw.stop()
-	w := dial(t, r.tcp[80])
-	_, _ = w.Write([]byte("ping"))
-	expectCut(t, w)
+	refused(t, r.tcp[80], "ping")
 	u := dialUDP(t, r.udp)
 	// The old stream may not be known to be gone yet; ask until the answer.
 	var got []byte
@@ -420,9 +414,9 @@ func TestTokenIsNowhere(t *testing.T) {
 	printed := fmt.Sprintf("%v %+v %#v %s", c, *c, c, c.Conn)
 
 	refuse.Store(true)
-	expectCut(t, dial(t, r.tcp[80]))
+	refused(t, r.tcp[80], "")
 	fail.Store(true)
-	expectCut(t, dial(t, r.tcp[80]))
+	refused(t, r.tcp[80], "")
 
 	r.stop()
 	gw.stop()
@@ -459,9 +453,9 @@ func TestPanickingCallbacksRefuse(t *testing.T) {
 			return testToken, nil
 		},
 	})
-	expectCut(t, dial(t, r.tcp[80]))
+	refused(t, r.tcp[80], "")
 	tokenPanics.Store(false)
-	expectCut(t, dial(t, r.tcp[80]))
+	refused(t, r.tcp[80], "")
 	panics.Store(false)
 	w := dial(t, r.tcp[80])
 	write(t, w, "ok")
@@ -498,6 +492,12 @@ func TestRunRefusesConfiguration(t *testing.T) {
 		{"no token", func(c *relay.ClientConfig) { c.Token = nil }},
 		{"negative timeout", func(c *relay.ClientConfig) { c.HandshakeTimeout = -1 }},
 		{"negative streams", func(c *relay.ClientConfig) { c.MaxStreams = -1 }},
+		{"negative opening", func(c *relay.ClientConfig) { c.MaxOpening = -1 }},
+		{"negative DNS stream age", func(c *relay.ClientConfig) { c.DNSStreamAge = -1 }},
+		{"every source", func(c *relay.ClientConfig) { c.Sources = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")} }},
+		{"no source prefix", func(c *relay.ClientConfig) { c.Sources = []netip.Prefix{{}} }},
+		{"gateway is the relay", func(c *relay.ClientConfig) { c.Gateway = "127.0.0.1:80" }},
+		{"gateway is the relay's DNS", func(c *relay.ClientConfig) { c.Gateway, c.DNS = "127.0.0.1:53", true }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -147,6 +147,17 @@ func TestDNSMessage(t *testing.T) {
 			t.Errorf("%s: udpLimit = %d", name, got)
 		}
 	}
+	// A name longer than DNS allows is no question, so that SERVFAIL cannot be
+	// larger than a UDP answer may be.
+	long := append([]byte(nil), q[:dnsHeader]...)
+	for range 60 {
+		long = append(long, 63)
+		long = append(long, make([]byte, 63)...)
+	}
+	long = append(long, 0, 0, 1, 0, 1)
+	if got := serverFailure(long); len(got) != dnsHeader {
+		t.Errorf("SERVFAIL of %d bytes for a name of %d", len(got), len(long)-dnsHeader-4)
+	}
 	fail := serverFailure(q)
 	if len(fail) != 24 || fail[2] != 0x81 || fail[3] != 0x82 || binary.BigEndian.Uint16(fail[10:]) != 0 {
 		t.Errorf("serverFailure = %x", fail)

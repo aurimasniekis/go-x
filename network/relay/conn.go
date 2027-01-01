@@ -64,6 +64,18 @@ func (c *Conn) Service() Service {
 	return 0
 }
 
+// Abort ends the stream as a failure: the relay resets the workload's
+// connection, which therefore does not take what it got for a complete answer.
+// Use it when what feeds the stream broke; [Conn.Close] gives the workload a
+// clean end. Before the stream is accepted it refuses it. After CloseWrite the
+// workload has already seen the end.
+func (c *Conn) Abort() error {
+	if s := c.session(); s != nil {
+		return s.abort()
+	}
+	return net.ErrClosed
+}
+
 // CloseWrite ends the sending direction. The workload sees the end of its input
 // and can go on sending.
 func (c *Conn) CloseWrite() error {
@@ -107,6 +119,19 @@ func (s *session) CloseWrite() error {
 	}
 	if err := s.Conn.CloseWrite(); err != nil {
 		return fmt.Errorf("relay: close write: %w", err)
+	}
+	return nil
+}
+
+// abort cuts the connection without close_notify. Nothing is sent on an
+// undecided stream either, so the relay takes it for a failure.
+func (s *session) abort() error {
+	s.decided.Store(true)
+	// Closed first, so that a reply being sent cannot hold this up.
+	err := s.raw.Close()
+	s.once.Do(func() { s.err = net.ErrClosed })
+	if err != nil {
+		return fmt.Errorf("relay: abort: %w", err)
 	}
 	return nil
 }

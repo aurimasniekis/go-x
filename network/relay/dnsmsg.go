@@ -22,11 +22,13 @@ const (
 	flagAvailable  = 0x80 // recursion available, in byte 3
 	rcodeSERVFAIL  = 2
 	maxLabelLength = 63
+	maxNameLength  = 255 // on the wire, RFC 1035, 2.3.4
 )
 
 // skipName returns the offset after the name at off.
 func skipName(m []byte, off int) (int, bool) {
-	for off < len(m) {
+	start := off
+	for off < len(m) && off-start < maxNameLength {
 		switch n := int(m[off]); {
 		case n == 0:
 			return off + 1, true

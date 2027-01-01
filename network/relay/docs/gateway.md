@@ -53,6 +53,11 @@ that dial inside the limit.
 A server that wraps the listener, as `tls.NewListener` does, returns its own
 connection type. Check the token below the wrapper.
 
+## Ending a stream
+
+`Close` ends the answer: the workload sees a clean end of what it got. When what
+feeds the stream broke, call `Abort` instead, and the workload sees a reset.
+
 ## Addresses
 
 `LocalAddr` is what the workload connected to, as the relay reports it, and is

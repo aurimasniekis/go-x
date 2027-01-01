@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,7 +20,8 @@ type ListenerOption func(*Listener) error
 // service and the address the relay says the workload connected to. An error
 // (or a panic) refuses the stream before the relay has sent a byte of the
 // workload. fn runs under the handshake timeout, concurrently for several
-// streams. Its error is not logged, since it may quote the token.
+// streams, and should return when ctx ends: Serve waits for it. Its error is
+// not logged, since it may quote the token.
 //
 // Without it every stream with a well-formed frame reaches Accept, whatever its
 // token, and the caller of Accept has to check [Conn.Token] before the first
@@ -84,13 +86,12 @@ type Listener struct {
 	log        *slog.Logger
 
 	tcp, dns *serviceListener
-	served   chan struct{} // closed when Serve starts
 	done     chan struct{} // closed when Serve ends
-	once     sync.Once
+	serving  atomic.Bool
 }
 
-// NewListener serves relays on l, which it takes over, with c as the TLS server
-// configuration. c needs a certificate; TLS 1.3 is enforced. It returns an
+// NewListener serves relays on l, with c as the TLS server configuration. It
+// takes l over: Serve closes it. When NewListener fails, l is left open. c needs a certificate; TLS 1.3 is enforced. It returns an
 // error wrapping [ErrInvalidOption] for a missing argument or a bad option.
 // Nothing is accepted before [Listener.Serve].
 func NewListener(l net.Listener, c *tls.Config, opts ...ListenerOption) (*Listener, error) {
@@ -109,7 +110,6 @@ func NewListener(l net.Listener, c *tls.Config, opts ...ListenerOption) (*Listen
 		maxPending: defaultMaxPending,
 		timeout:    defaultHandshakeTimeout,
 		log:        orDiscard(nil),
-		served:     make(chan struct{}),
 		done:       make(chan struct{}),
 	}
 	for _, o := range opts {
@@ -149,11 +149,11 @@ func (l *Listener) Service(s Service) net.Listener {
 // them. It returns an error wrapping ctx.Err() or net.ErrClosed, and
 // [ErrAlreadyServing] when called a second time.
 func (l *Listener) Serve(ctx context.Context) error {
-	first := false
-	l.once.Do(func() { first = true; close(l.served) })
-	if !first {
+	if !l.serving.CompareAndSwap(false, true) {
 		return ErrAlreadyServing
 	}
+	warn := newSummary(l.log)
+	defer warn.close()
 	defer close(l.done)
 	defer func() { _ = l.inner.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = l.inner.Close() })
@@ -176,7 +176,7 @@ func (l *Listener) Serve(ctx context.Context) error {
 				return fmt.Errorf("relay: accept: %w", err)
 			}
 			failures++
-			l.log.WarnContext(ctx, "relay: accept failed", "error", err)
+			warn.warn("relay: accept failed", "error", err)
 			select {
 			case <-ctx.Done():
 			case <-time.After(acceptRetry(failures)):
