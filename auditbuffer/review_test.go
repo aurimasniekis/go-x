@@ -323,11 +323,20 @@ func (c *offsetClock) set(d time.Duration) {
 func TestClockGoesBack(t *testing.T) {
 	t.Parallel()
 	dst := &destination{err: errDown}
-	clk := &offsetClock{Clock: clock.NewFake(start)}
+	fake := clock.NewFake(start)
+	clk := &offsetClock{Clock: fake}
 	b := newBuffer(t, tempDB(t), auditbuffer.To(dst), auditbuffer.WithClock(clk))
 	write(t, b, "a")
 	run(t, b)
-	until(t, nil, func() bool { return status(t, b).HeadAttempts == 1 })
+	// The write left a wake, so Run goes round twice before it sleeps: two
+	// timers, the first of them abandoned. Only then has it read the clock for
+	// the last time.
+	if err := fake.AwaitWaiters(t.Context(), 2); err != nil {
+		t.Fatal(err)
+	}
+	if st := status(t, b); st.HeadAttempts != 1 {
+		t.Fatalf("status: %+v", st)
+	}
 	dst.fail(nil)
 	clk.set(-time.Hour)
 	if st := status(t, b); st.Oldest != time.Hour {
