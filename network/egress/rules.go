@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/expr-lang/expr/ast"
 	"github.com/expr-lang/expr/parser"
@@ -28,6 +29,8 @@ type Rules struct {
 	revision  string
 	emergency bool
 	rules     map[ruleKey]ruleInfo
+	grants    []*policy.Program // each enabled grant policy on its own
+	warnings  []string
 }
 
 type ruleKey struct{ layer, policy, rule string } // rule "" is the default
@@ -43,13 +46,22 @@ type ruleInfo struct {
 // Revision returns the digest of the set.
 func (r *Rules) Revision() string { return r.revision }
 
+// Warnings returns what compiled but is probably not meant: a rule that names
+// the action [ActionConnect] and asks for an approval, a credential or a body
+// limit. On a connection that is inspected only a deny and
+// [ObligationAudit] count, so put those on [ActionRequest].
+func (r *Rules) Warnings() []string { return slices.Clone(r.warnings) }
+
 // Compile checks set against the schema of [Input] and returns the rules of a
 // gateway. The obligation types of this package and the standard functions
 // (hostMatches, glob, cidrContains, semverCompare) are registered; opts are
 // further options of the engine.
 //
 // A rule may use only the obligation types of this package, with parameters it
-// can carry out: a type that opts register does not compile.
+// can carry out: a type that opts register does not compile. Those types cannot
+// be advice, which nothing carries out. A literal compared with
+// destination.host has to be in the form the host is given in: lower case, no
+// trailing dot, no port. See [Rules.Warnings] too.
 //
 // Errors wrap [ErrInvalidRules] and, from the engine, policy.ErrInvalidPolicy
 // or policy.ErrInvalidOption.
@@ -102,6 +114,16 @@ func compile(ctx context.Context, set policy.Set, emergency bool, opts []policy.
 			if err := r.index(l, &l.Policies[i]); err != nil {
 				return nil, err
 			}
+			if l.Mode != policy.Grant || l.Policies[i].Disabled {
+				continue
+			}
+			alone, err := engine.Compile(ctx, policy.Set{Layers: []policy.Layer{{
+				Name: l.Name, Mode: policy.Grant, Policies: l.Policies[i : i+1],
+			}}}, schema)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrInvalidRules, err)
+			}
+			r.grants = append(r.grants, alone)
 		}
 	}
 	return r, nil
@@ -123,12 +145,30 @@ func (r *Rules) index(l policy.Layer, p *policy.Policy) error {
 			}
 		}
 		info := ruleInfo{mode: l.Mode, effect: result.Effect}
+		for _, o := range result.Advice {
+			if ownType(o.Type) {
+				return fail(fmt.Errorf("%w: %s", errAdvice, o.Type))
+			}
+		}
+		var dropped []string
+		if result.Effect == policy.EffectRequireApproval {
+			dropped = append(dropped, "require_approval")
+		}
 		for _, o := range result.Obligations {
 			var t terms
 			if err := t.add(o); err != nil {
 				return fail(err)
 			}
 			info.needsContent = info.needsContent || o.Type != ObligationTLS || t.demand != demandPassthrough
+			switch o.Type {
+			case ObligationApproval, ObligationCredential, ObligationBodyLimit:
+				dropped = append(dropped, o.Type)
+			}
+		}
+		if len(dropped) > 0 && namesConnect(when) {
+			r.warnings = append(r.warnings, fmt.Sprintf(
+				"layer %q, policy %q, rule %q: %s has no effect on an inspected connection (and refuses a tunnel): put it on %s",
+				l.Name, p.ID, id, strings.Join(dropped, ", "), ActionRequest))
 		}
 		r.rules[ruleKey{l.Name, p.ID, id}] = info
 		return nil
@@ -145,10 +185,20 @@ func (r *Rules) index(l policy.Layer, p *policy.Policy) error {
 	return nil
 }
 
+var errAdvice = errors.New("cannot be advice: nothing would carry it out")
+
 var errHiddenRead = errors.New("?. and ?? must not be used on request: a rule has to fail when it cannot see the request")
 
+func ownType(t string) bool {
+	switch t {
+	case ObligationApproval, ObligationCredential, ObligationBodyLimit, ObligationTLS, ObligationAudit:
+		return true
+	}
+	return false
+}
+
 // checkExpression refuses an expression that would read an absent request
-// without failing.
+// without failing, or compares the host with what it can never be.
 func checkExpression(source string) error {
 	if source == "" {
 		return nil
@@ -162,7 +212,9 @@ func checkExpression(source string) error {
 	if v.found {
 		return errHiddenRead
 	}
-	return nil
+	h := hostLiterals{}
+	ast.Walk(&tree.Node, &h)
+	return h.err
 }
 
 type hiddenReads struct{ found bool }

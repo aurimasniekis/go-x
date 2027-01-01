@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	approval "github.com/aurimasniekis/go-x/approval/core"
 	gateway "github.com/aurimasniekis/go-x/gateway/core"
 )
 
@@ -19,6 +20,8 @@ func flowKey(op gateway.Operation) flowID {
 type approvedFlow struct {
 	approval string // "" while the approval is being spent
 	request  string
+	under    approval.Requirement // what it was spent under
+	use      int                  // which of its uses this was
 	seen     time.Time
 }
 
@@ -26,23 +29,38 @@ type approvedFlow struct {
 // when a flow ends, so an entry goes when it has not been asked about for
 // flowTTL.
 type flowMemory struct {
-	mu    sync.Mutex
-	limit int
-	flows map[flowID]approvedFlow
+	mu          sync.Mutex
+	limit       int
+	tenantLimit int
+	flows       map[flowID]approvedFlow
+}
+
+// full reports whether there is no place for a flow of the tenant.
+func (m *flowMemory) full(tenant string) bool {
+	if len(m.flows) >= m.limit {
+		return true
+	}
+	held := 0
+	for k := range m.flows {
+		if k.tenant == tenant {
+			held++
+		}
+	}
+	return held >= m.tenantLimit
 }
 
 // reserve takes a place for a flow, and fails when there is none.
 func (m *flowMemory) reserve(key flowID, now time.Time) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.flows) >= m.limit {
-		for k, f := range m.flows {
-			if now.Sub(f.seen) >= flowTTL {
+	if m.full(key.tenant) {
+		for k := range m.flows {
+			if now.Sub(m.flows[k].seen) >= flowTTL {
 				delete(m.flows, k)
 			}
 		}
 	}
-	if _, ok := m.flows[key]; ok || len(m.flows) >= m.limit {
+	if _, ok := m.flows[key]; ok || m.full(key.tenant) {
 		return false
 	}
 	if m.flows == nil {
@@ -58,25 +76,25 @@ func (m *flowMemory) release(key flowID) {
 	delete(m.flows, key)
 }
 
-func (m *flowMemory) commit(key flowID, approval, request string, now time.Time) {
+func (m *flowMemory) commit(key flowID, f approvedFlow) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.flows[key] = approvedFlow{approval: approval, request: request, seen: now}
+	m.flows[key] = f
 }
 
-// get returns the approval a flow spent on this request.
-func (m *flowMemory) get(key flowID, request string, now time.Time) (string, bool) {
+// get returns what a flow spent on this request.
+func (m *flowMemory) get(key flowID, request string, now time.Time) (approvedFlow, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	f, ok := m.flows[key]
 	if !ok || f.approval == "" || f.request != request {
-		return "", false
+		return approvedFlow{}, false
 	}
 	if now.Sub(f.seen) >= flowTTL {
 		delete(m.flows, key)
-		return "", false
+		return approvedFlow{}, false
 	}
 	f.seen = now
 	m.flows[key] = f
-	return f.approval, true
+	return f, true
 }

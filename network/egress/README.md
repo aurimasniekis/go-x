@@ -72,6 +72,9 @@ rules:
           parameters: {approvers: maintainers, valid_for: 10m}
 ```
 
+Check `Rules.Warnings()` after `Compile`: it names rules that compile but
+probably do not do what was meant.
+
 ## Guides
 
 - [Writing rules](docs/rules.md): attributes, actions, obligations and

@@ -10,14 +10,53 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"time"
 
 	approval "github.com/aurimasniekis/go-x/approval/core"
 	gateway "github.com/aurimasniekis/go-x/gateway/core"
 	policy "github.com/aurimasniekis/go-x/policy/core"
 )
 
-// request decides one HTTP request.
-func (d *Decider) request(ctx context.Context, rules current, op gateway.Operation, first bool) (gateway.Verdict, error) {
+// request decides one HTTP request. It leaves in rules the ones its verdict
+// was made with.
+func (d *Decider) request(ctx context.Context, rules *current, op gateway.Operation, first bool) (gateway.Verdict, error) {
+	r, verdict, err := d.weigh(ctx, *rules, op)
+	if err != nil || !verdict.Allow || len(r.approvals) == 0 {
+		return verdict, err
+	}
+	if d.approvals == nil {
+		return refuse(CodeApprovalUnavailable, "an approval is required and none can be given here"), nil
+	}
+	if !first {
+		return d.stillApproved(ctx, *rules, op, r, verdict)
+	}
+	if op.BodyDigest == nil {
+		return gateway.Verdict{}, fmt.Errorf("%w: no body digest for an approval", ErrUnsupported)
+	}
+	limit := d.bodyLimit(r)
+	body, err := op.BodyDigest(ctx, limit)
+	if err != nil {
+		return bodyRefused(err)
+	}
+	// The body can take long to arrive: judge again by the rules of now.
+	if *rules, err = d.rules(op.Identity); err != nil {
+		return gateway.Verdict{}, err
+	}
+	r, verdict, err = d.weigh(ctx, *rules, op)
+	if err != nil || !verdict.Allow || len(r.approvals) == 0 {
+		return verdict, err
+	}
+	if lower := d.bodyLimit(r); lower < limit {
+		if _, err := op.BodyDigest(ctx, lower); err != nil {
+			return bodyRefused(err)
+		}
+	}
+	return d.approve(ctx, *rules, op, r, body, verdict)
+}
+
+// weigh is what the rules say about a request, before any approval is looked
+// at.
+func (d *Decider) weigh(ctx context.Context, rules current, op gateway.Operation) (ruling, gateway.Verdict, error) {
 	in := d.input(ActionRequest, op.Identity, op.Host, op.Port)
 	in.Request = &Request{
 		Method: op.Method, Scheme: op.Scheme, Path: op.Path, Query: op.Query,
@@ -25,16 +64,16 @@ func (d *Decider) request(ctx context.Context, rules current, op gateway.Operati
 	}
 	r, err := d.judge(ctx, rules, in, false)
 	if err != nil {
-		return gateway.Verdict{}, err
+		return r, gateway.Verdict{}, err
 	}
 	switch {
 	case r.effect == policy.EffectDeny:
-		return denied(r), nil
+		return r, denied(r), nil
 	case r.demand == demandPassthrough:
-		return refuse(CodeTLSMode, "this host must not be inspected"), nil
+		return r, refuse(CodeTLSMode, "this host must not be inspected"), nil
 	case r.effect == policy.EffectRequireApproval && len(r.approvals) == 0:
 		// Nobody is named to approve it.
-		return refuse(CodeDenied, "denied by policy"), nil
+		return r, refuse(CodeDenied, "denied by policy"), nil
 	}
 	verdict := gateway.Verdict{Allow: true, Credential: r.credential, AuditRequired: r.audit || r.credential != ""}
 	if r.maxBody != nil {
@@ -43,41 +82,42 @@ func (d *Decider) request(ctx context.Context, rules current, op gateway.Operati
 			verdict.MaxBody = -1 // the gateway reads 0 as its default
 		}
 	}
-	if len(r.approvals) == 0 {
-		return verdict, nil
+	if len(r.approvals) > 0 {
+		verdict.AuditRequired = true
+		verdict.Revalidate = revalidateApproved
 	}
-	if d.approvals == nil {
-		return refuse(CodeApprovalUnavailable, "an approval is required and none can be given here"), nil
+	return r, verdict, nil
+}
+
+// bodyLimit is the longest body an approval of r covers.
+func (d *Decider) bodyLimit(r ruling) int64 {
+	if r.maxBody != nil {
+		return min(d.maxBody, *r.maxBody)
 	}
-	verdict.AuditRequired = true
-	verdict.Revalidate = revalidateApproved
-	if !first {
-		return d.stillApproved(ctx, op, verdict)
+	return d.maxBody
+}
+
+// bodyRefused answers a body that has no digest.
+func bodyRefused(err error) (gateway.Verdict, error) {
+	if errors.Is(err, gateway.ErrBodyTooLarge) {
+		return refuse(CodeBodyTooLarge, "the request body is too large to approve"), nil
 	}
-	return d.approve(ctx, rules, op, r, verdict)
+	return gateway.Verdict{}, fmt.Errorf("egress: body digest: %w", err)
+}
+
+// asked is the requirement the rules make of a request that needs an approval.
+func asked(rules current, r ruling) approval.Requirement {
+	req := requirement(r.approvals)
+	req.Revision = rules.revision()
+	req.PolicyDigest = digestOf(slices.Compact(slices.Sorted(slices.Values(r.digests))))
+	req.Permission = digestOf([]any{r.credential, r.maxBody, r.audit})
+	return req
 }
 
 // approve files the request for an approval, or spends the approved one.
-func (d *Decider) approve(ctx context.Context, rules current, op gateway.Operation, r ruling, verdict gateway.Verdict) (gateway.Verdict, error) {
-	if op.BodyDigest == nil {
-		return gateway.Verdict{}, fmt.Errorf("%w: no body digest for an approval", ErrUnsupported)
-	}
-	limit := d.maxBody
-	if r.maxBody != nil {
-		limit = min(limit, *r.maxBody)
-	}
-	body, err := op.BodyDigest(ctx, limit)
-	switch {
-	case errors.Is(err, gateway.ErrBodyTooLarge):
-		return refuse(CodeBodyTooLarge, "the request body is too large to approve"), nil
-	case err != nil:
-		return gateway.Verdict{}, fmt.Errorf("egress: body digest: %w", err)
-	}
+func (d *Decider) approve(ctx context.Context, rules current, op gateway.Operation, r ruling, body [32]byte, verdict gateway.Verdict) (gateway.Verdict, error) {
 	operation := d.operation(op, r, body)
-	req := requirement(r.approvals)
-	req.Revision = rules.main.revision + "+" + rules.emergency.revision
-	req.PolicyDigest = digestOf(slices.Compact(slices.Sorted(slices.Values(r.digests))))
-	req.Permission = digestOf([]any{r.credential, r.maxBody, r.audit})
+	req := asked(rules, r)
 
 	filed, err := d.approvals.Request(ctx, operation, req)
 	switch {
@@ -104,7 +144,7 @@ func (d *Decider) approve(ctx context.Context, rules current, op gateway.Operati
 			d.flows.release(key)
 		}
 	}()
-	_, err = d.approvals.Consume(ctx, filed.ID, operation, req)
+	used, err := d.approvals.Consume(ctx, filed.ID, operation, req)
 	switch {
 	case errors.Is(err, approval.ErrNotApproved), errors.Is(err, approval.ErrUsed), errors.Is(err, approval.ErrExpired),
 		errors.Is(err, approval.ErrInvalidated), errors.Is(err, approval.ErrMismatch):
@@ -113,28 +153,85 @@ func (d *Decider) approve(ctx context.Context, rules current, op gateway.Operati
 		return gateway.Verdict{}, fmt.Errorf("%w: consume: %w", ErrApprovals, err)
 	}
 	spent = true
-	d.flows.commit(key, filed.ID, requestDigest(op), d.clock.Now())
+	d.flows.commit(key, approvedFlow{
+		approval: filed.ID, request: requestDigest(op, r.credential),
+		under: req, use: used.Requirement.Uses - used.UsesLeft, seen: d.clock.Now(),
+	})
 	return verdict, nil
 }
 
 // stillApproved answers a re-decision of a request that needs an approval: it
-// goes on only if this flow spent one that has not been withdrawn since.
-func (d *Decider) stillApproved(ctx context.Context, op gateway.Operation, verdict gateway.Verdict) (gateway.Verdict, error) {
+// goes on only if this flow spent one for the same request and credential, the
+// current rules ask for nothing that one does not meet, and it has not been
+// withdrawn since. A re-decision may be of a request that has not been sent, so
+// this holds for every one.
+func (d *Decider) stillApproved(ctx context.Context, rules current, op gateway.Operation, r ruling, verdict gateway.Verdict) (gateway.Verdict, error) {
 	unapproved := refuse(CodeApprovalRequired, "this operation needs an approval")
-	id, ok := d.flows.get(flowKey(op), requestDigest(op), d.clock.Now())
+	now := d.clock.Now()
+	flow, ok := d.flows.get(flowKey(op), requestDigest(op, r.credential), now)
 	if !ok {
 		return unapproved, nil
 	}
-	request, err := d.approvals.Get(ctx, id)
+	request, err := d.approvals.Get(ctx, flow.approval)
 	if err != nil {
 		return gateway.Verdict{}, fmt.Errorf("%w: get: %w", ErrApprovals, err)
 	}
 	switch request.State {
 	case approval.Approved, approval.Used, approval.Expired:
-		return verdict, nil
 	default:
 		return unapproved, nil
 	}
+	if !satisfies(flow, asked(rules, r), request.ApprovedAt, now) {
+		return unapproved, nil
+	}
+	return verdict, nil
+}
+
+// satisfies reports whether what a flow spent still meets what the rules ask
+// now: no approver, count or restriction is added, its use and age are still
+// within bounds, and no invalidation strategy of either says the change ends
+// it. The Manager does the same when an approval is used, but only then.
+func satisfies(flow approvedFlow, now approval.Requirement, approvedAt, at time.Time) bool {
+	had := flow.under
+	for _, want := range now.Steps {
+		if !slices.ContainsFunc(had.Steps, func(s approval.Step) bool {
+			return s.Approvers == want.Approvers && s.Count >= want.Count
+		}) {
+			return false
+		}
+	}
+	switch {
+	case had.AllowSelfApproval && !now.AllowSelfApproval,
+		now.ExcludeOriginator && !had.ExcludeOriginator,
+		now.ExcludeOwner && !had.ExcludeOwner,
+		now.DistinctApprovers && !had.DistinctApprovers,
+		now.MinGroups > had.MinGroups && now.MinGroups > len(had.Steps),
+		flow.use > now.Uses,
+		now.ValidFor < had.ValidFor && !at.Before(approvedAt.Add(now.ValidFor)):
+		return false
+	}
+	strategies := slices.Concat([]approval.Invalidation{had.Invalidation, now.Invalidation}, had.AlsoInvalidate, now.AlsoInvalidate)
+	for _, s := range strategies {
+		switch s {
+		case approval.InvalidateOnAnyChange:
+			if had.Revision != now.Revision {
+				return false
+			}
+		case approval.InvalidateOnChange:
+			if had.PolicyDigest != now.PolicyDigest {
+				return false
+			}
+		case approval.InvalidateOnMaterialChange:
+			if had.Permission != now.Permission || had.ValidFor != now.ValidFor || had.Uses != now.Uses ||
+				had.AllowSelfApproval != now.AllowSelfApproval || had.ExcludeOriginator != now.ExcludeOriginator ||
+				had.ExcludeOwner != now.ExcludeOwner || had.DistinctApprovers != now.DistinctApprovers ||
+				had.MinGroups != now.MinGroups || !slices.Equal(had.Steps, now.Steps) {
+				return false
+			}
+		case approval.Revalidate:
+		}
+	}
+	return true
 }
 
 // operation is what an approver agrees to: everything the Decider knows that
@@ -172,7 +269,8 @@ func digestOf(v any) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// requestDigest tells the requests of a flow apart, without the body.
-func requestDigest(op gateway.Operation) string {
-	return digestOf([]any{op.Host, op.Port, op.Scheme, op.Method, op.Path, op.Query})
+// requestDigest tells the requests of a flow apart, without the body, together
+// with the credential they were approved for.
+func requestDigest(op gateway.Operation, credential string) string {
+	return digestOf([]any{op.Host, op.Port, op.Scheme, op.Method, op.Path, op.Query, credential})
 }

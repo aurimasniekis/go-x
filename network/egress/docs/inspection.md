@@ -14,6 +14,10 @@ Give `WithTLSMode` the same value as `gateway.WithTLSMode`. The gateway's mode
 is the floor; the Decider needs to know it to answer for rules that demand
 nothing.
 
+Nothing checks that the two agree. With `passthrough` on the Decider and
+`selective` on the gateway, destinations that no rule asks about are tunneled.
+The opposite mismatch refuses them.
+
 ## Levels
 
 Any rule can carry `tls.mode`. For the settings of a level, such as a tenant or
@@ -52,11 +56,21 @@ By the gateway's mode, and what the layers demand together:
 | `passthrough` | tunnel | refuse | tunnel | refuse |
 | `disabled` | refuse | refuse | tunnel | refuse |
 
+One case of "both" is not refused: where the gateway will inspect anyway
+(`required`, no exception), a passthrough demand of a grant layer against an
+inspect demand of the emergency document is inspected.
+
 ## When a connection is decided
 
 A connection that will be inspected asks the guard layers, before a certificate
 is issued: a deny stops it there. Grants are judged on each request, since they
 may need a method or a path.
+
+Of what a rule says about `network.connect` on an inspected connection, only a
+deny and `audit.require` count. An approval, a credential or a body limit on it
+does nothing there: put those on `http.request`.
+[Rules.Warnings](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#Rules.Warnings)
+names the rules that do so.
 
 A tunnel is decided once, on the host and port, so it needs more:
 
@@ -66,7 +80,9 @@ A tunnel is decided once, on the host and port, so it needs more:
   once more as `http.request` without `request`. The tunnel is refused if a rule
   fails, which is what reading the method or path does; or if a rule that
   applies denies, needs an approval or carries any obligation other than
-  `tls.mode: passthrough`.
+  `tls.mode: passthrough`. Each enabled grant policy is evaluated on its own
+  here, so the order of policies and layers does not matter, and a denial in
+  one does not hide what another asks.
 
 Write the host test before the request test. A rule that reads the request
 before it tests the host refuses every tunnel, not only those of its host.

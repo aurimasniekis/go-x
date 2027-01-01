@@ -48,6 +48,9 @@ const DetailApprovalID = "approval_id"
 const (
 	defaultMaxApprovedBody  = 1 << 20
 	defaultMaxApprovedFlows = 4096
+
+	// defaultMaxTenantFlows keeps one tenant from taking every place.
+	defaultMaxTenantFlows = 1024
 )
 
 // Source serves the current rules, refusing when it cannot vouch for them.
@@ -102,7 +105,7 @@ type Option func(*Decider) error
 func New(policies, emergency Source, opts ...Option) (*Decider, error) {
 	d := &Decider{
 		policies: policies, emergency: emergency, clock: clock.System(), maxBody: defaultMaxApprovedBody,
-		flows: flowMemory{limit: defaultMaxApprovedFlows},
+		flows: flowMemory{limit: defaultMaxApprovedFlows, tenantLimit: defaultMaxTenantFlows},
 	}
 	if policies == nil || emergency == nil {
 		return nil, fmt.Errorf("%w: both rule sources are required", ErrInvalidOption)
@@ -219,13 +222,31 @@ func WithMaxApprovedFlows(n int) Option {
 	}
 }
 
+// WithMaxApprovedFlowsPerTenant bounds how many of those flows one tenant may
+// hold, so that it cannot keep the others from spending approvals. Identities
+// without a tenant count as one tenant. Default: 1024.
+func WithMaxApprovedFlowsPerTenant(n int) Option {
+	return func(d *Decider) error {
+		if n <= 0 {
+			return fmt.Errorf("%w: WithMaxApprovedFlowsPerTenant needs a positive number", ErrInvalidOption)
+		}
+		d.flows.tenantLimit = n
+		return nil
+	}
+}
+
 // Decide implements gateway.Decider. A refusal by the rules is a Verdict that
 // does not allow, with one of the codes of this package. An error refuses too,
 // and wraps [ErrPolicyUnavailable], [ErrIndeterminate], [ErrUnsupported],
 // [ErrApprovals] or the error of ctx.
 //
 // With first true, an operation that needs an approval files a request or
-// spends an approved one. With first false nothing is filed or spent.
+// spends an approved one; the rules are read again once the body has arrived.
+// With first false nothing is filed or spent, and the operation goes on only if
+// what its flow spent still satisfies the current rules.
+//
+// Verdict.Revision names both rule sets that were used, as the revision of the
+// rules, "+" and the revision of the emergency document.
 func (d *Decider) Decide(ctx context.Context, op gateway.Operation, first bool) (gateway.Verdict, error) {
 	if err := ctx.Err(); err != nil {
 		return gateway.Verdict{}, fmt.Errorf("egress: decide: %w", err)
@@ -241,12 +262,12 @@ func (d *Decider) Decide(ctx context.Context, op gateway.Operation, first bool) 
 	if op.Protocol == gateway.ProtocolConnect {
 		verdict, err = d.connect(ctx, rules, op)
 	} else {
-		verdict, err = d.request(ctx, rules, op, first)
+		verdict, err = d.request(ctx, &rules, op, first)
 	}
 	if err != nil {
 		return gateway.Verdict{}, err
 	}
-	verdict.Revision = rules.main.revision
+	verdict.Revision = rules.revision()
 	return verdict, nil
 }
 

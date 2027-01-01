@@ -28,12 +28,20 @@ everything, so give it a short maximum age and a source that is rarely down.
 Its rules are asked about every action. One that reads `request` without
 testing the action refuses every connection.
 
+To stop something during an incident, use a deny. On a connection that is
+inspected, an approval or a body limit on `network.connect` does nothing; on
+`http.request` it works. Write hosts as [Writing rules](rules.md) says, and
+check `Rules.Warnings` before publishing.
+
 ## Audit
 
 The gateway records. The Decider says with `Verdict.AuditRequired` that an
 operation must not run without its record: every operation that uses a
 credential or an approval, and those a rule marks with `audit.require`. Rules
 can only make this stricter.
+
+`Verdict.Revision`, which the gateway records, is the revision of the rules,
+`+` and the revision of the emergency document.
 
 Other operations are best effort: they run, and the gateway counts what was
 lost. For buffered auditing, give the gateway a recorder that succeeds once the
@@ -65,11 +73,19 @@ gateway's revalidation interval later.
   or the process stops, that use is lost.
 - An approval with no uses left cannot be revoked. End what it started with the
   rules, the emergency document or `Disconnect`.
-- A re-decision refuses what the rules now deny. It does not collect further
-  votes, or apply an invalidation strategy, for an approval already spent.
+- A re-decision goes on only if the approval the flow spent still meets what
+  the rules ask: the same credential, no added approver, count or exclusion, no
+  shortened validity already passed, and no invalidation strategy that the
+  change triggers. It collects no further votes: the client sends the request
+  again. This holds for a request not sent yet and for one already running,
+  which the Decider cannot tell apart, so a change of approval rules cuts
+  running flows too.
+- The rules are read again after the body of a request to be approved has
+  arrived. A change after that reaches the request through `Invalidate`.
 - Which flows spent an approval is kept in memory. After a restart, or in
   another process, such a flow is refused at its next re-decision. At most
-  `WithMaxApprovedFlows` are kept; each for five minutes after its last
+  `WithMaxApprovedFlows` are kept, and of one tenant at most
+  `WithMaxApprovedFlowsPerTenant` (1024); each for five minutes after its last
   decision.
 - A retry after a rejection files a new request. The approval manager's limit
   of pending requests is the only bound.

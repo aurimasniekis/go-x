@@ -11,6 +11,9 @@ import (
 // current is the rules one decision is made with.
 type current struct{ main, emergency *Rules }
 
+// revision names both sets.
+func (c current) revision() string { return c.main.revision + "+" + c.emergency.revision }
+
 // ruling is what the rules say about one input. The effect is allow,
 // require_approval or deny, and the terms are empty for a denial.
 type ruling struct {
@@ -73,25 +76,21 @@ func tlsConflict(err error) bool {
 // a tunnel cannot carry out.
 func (d *Decider) looksInside(ctx context.Context, rules current, in Input) (bool, error) {
 	in.Action, in.Request = ActionRequest, nil
-	for _, set := range []struct {
-		rules *Rules
-		prog  *policy.Program
-	}{
-		{rules.main, rules.main.full},
-		// The guards again on their own: a denial of the grants can end the
-		// evaluation of the full set before a guard was asked.
-		{rules.main, rules.main.guards},
-		{rules.emergency, rules.emergency.guards},
-	} {
-		_, trace, err := set.prog.Explain(ctx, in, policy.At(d.clock.Now()))
-		if err != nil {
-			if ctx.Err() != nil {
-				return true, fmt.Errorf("%w: %w", ErrIndeterminate, err)
+	// The guards, and each grant policy on its own: in one evaluation a denial
+	// ends the asking, and which policies are then left out depends on their
+	// order.
+	for _, set := range []*Rules{rules.main, rules.emergency} {
+		for _, prog := range append([]*policy.Program{set.guards}, set.grants...) {
+			_, trace, err := prog.Explain(ctx, in, policy.At(d.clock.Now()))
+			if err != nil {
+				if ctx.Err() != nil {
+					return true, fmt.Errorf("%w: %w", ErrIndeterminate, err)
+				}
+				return true, nil
 			}
-			return true, nil
-		}
-		if needsContent(set.rules, trace) {
-			return true, nil
+			if needsContent(set, trace) {
+				return true, nil
+			}
 		}
 	}
 	return false, nil

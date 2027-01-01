@@ -69,7 +69,7 @@ func TestRequestVerdicts(t *testing.T) {
 			t.Parallel()
 			v := decide(t, d, tt.op, true)
 			got := want{v.Allow, v.Code, v.Credential, v.MaxBody, v.AuditRequired}
-			if got != tt.want || v.Revision != rules.Revision() || (!v.Allow && v.Reason == "") {
+			if got != tt.want || v.Revision != rules.Revision()+"+"+emergency(t).Revision() || (!v.Allow && v.Reason == "") {
 				t.Errorf("got %+v (%+v), want %+v", got, v, tt.want)
 			}
 		})
