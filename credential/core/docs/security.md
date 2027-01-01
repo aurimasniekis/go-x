@@ -14,6 +14,8 @@ summary: "What the broker guarantees, what it cannot, and how audit works."
 - The `Host` field, if set, names the same host and port as the URL.
 - A scheme that changes the scheme or host of the request is refused.
 - A reference of one tenant is not found under another.
+- A [pool](pools.md) serves one tenant and one host list, and the broker does
+  not send a request again with another of its members.
 - A refused request's headers and URL are left as they were, also when a
   scheme, audit sink or observer panics.
 - The URL of the request is copied before the credential goes on it, so another
@@ -40,6 +42,11 @@ summary: "What the broker guarantees, what it cannot, and how audit works."
   nor is a header the broker does not know: add those with
   `WithCredentialHeaders`, including the headers of your other `Header`
   bindings.
+- **One request, once.** The base transport may [send an idempotent request
+  again](pools.md#resends-by-the-base-transport) with the same credential.
+- **A [pool](pools.md#lockout-by-a-caller) can be locked out** by a caller who
+  makes the upstream answer 401 or 429: its members rest for everyone who uses
+  the binding.
 - **Your own code** can observe the secret: a provider, a scheme, a base
   transport, or an `httptrace` hook on a request's context.
 - **Memory is not wiped.** Go strings cannot be reliably erased.
@@ -76,7 +83,7 @@ recorded too; a lost record of those is only counted.
 A refusal has one of these reasons: `unknown_ref`, `insecure`,
 `host_not_bound`, `invalid_request`, `unavailable` (also a request canceled
 while it waited), `scheme_failed` or `redirect`. An upstream 401 has
-`upstream_refused`. A method that is not a token of at most 32 bytes is
+`upstream_refused`, and an exhausted [pool](pools.md) `pool_exhausted`. A method that is not a token of at most 32 bytes is
 refused and left out of the record, and a tenant is cut to 256 bytes, so that a
 caller cannot push the host out of an event.
 

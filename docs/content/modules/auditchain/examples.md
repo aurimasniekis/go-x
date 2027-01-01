@@ -401,23 +401,28 @@ ok: false, broken at 2: hash mismatch (event modified)
 
 ## Store.Write (duplicate)
 
-A sender that may deliver an event twice sets the ID itself. The second Write is refused with ErrDuplicate, which means the event is recorded.
+A sender that may deliver an event twice sets ID and Time once. The second Write is refused with ErrDuplicate, which means the event is recorded. A different event under the same ID is refused with ErrIDReused and is not recorded.
 
 ```go
 s, _, cleanup := exampleStore()
 defer cleanup()
 ctx := context.Background()
-e := audit.Event{ID: "evt_from_sender", Action: "project.rename"}
+e := audit.Event{ID: "evt_from_sender", Time: time.Date(2030, 1, 2, 3, 0, 0, 0, time.UTC), Action: "project.rename"}
+other := e
+other.Action = "project.delete"
 
-for range 2 {
-    err := s.Write(ctx, e)
+events := []audit.Event{e, e, other}
+for i := range events {
+    err := s.Write(ctx, events[i])
     switch {
+    case err == nil:
+        fmt.Println("recorded")
     case errors.Is(err, auditchain.ErrDuplicate):
         fmt.Println("already recorded")
-    case err != nil:
-        fmt.Println(err)
+    case errors.Is(err, auditchain.ErrIDReused):
+        fmt.Println("ID reused: keep the event and alert")
     default:
-        fmt.Println("recorded")
+        fmt.Println(err) // not known to be recorded: send it again later
     }
 }
 ```
@@ -427,6 +432,7 @@ Output:
 ```text
 recorded
 already recorded
+ID reused: keep the event and alert
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.Write-duplicate)

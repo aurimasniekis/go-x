@@ -29,7 +29,10 @@ A database file that is replaced or deleted while the program has it open is
 not noticed: the program goes on reading the old file and confirming what is in
 it. See [restoring a backup](versions.md).
 
-The store does not tell anyone about a change. Poll, and if you want it sooner,
+A program without the database follows over HTTP: see
+[distributing versions](distribution.md).
+
+The store does not push changes. Poll, and if you want it sooner,
 publish a hint after `Activate` returns (or after your transaction commits) with
 whatever you use: a channel, server-sent events, a message bus. A lost hint must
 cost only the delay until the next poll.

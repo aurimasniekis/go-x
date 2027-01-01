@@ -30,6 +30,10 @@ import (
 //
 // Methods that change a domain work on the state the Manager has loaded and
 // return [ErrConflict] when the store has moved on.
+//
+// If a save does not finish, by an error other than ErrConflict, a panic or a
+// runtime.Goexit, the Manager forgets the domain: the next use reads the store
+// or fails. A read that was on its way then returns ErrConflict.
 type Manager struct {
 	store  Store
 	sealer Sealer
@@ -61,6 +65,9 @@ type Manager struct {
 	flights map[flightKey]*flight
 	// replaced is the newest version this Manager replaced, by domain.
 	replaced map[string]int64
+	// distrusted counts, by domain, the saves that may or may not have written:
+	// a read that one of them overtook must not become the loaded state.
+	distrusted map[string]uint64
 }
 
 // New returns a Manager over store that protects private keys with sealer.
@@ -91,6 +98,7 @@ func New(store Store, sealer Sealer, opts ...Option) (*Manager, error) {
 		recent:       list.New(),
 		flights:      map[flightKey]*flight{},
 		replaced:     map[string]int64{},
+		distrusted:   map[string]uint64{},
 	}
 	m.limit(DefaultIssueLimit)
 	for _, o := range opts {
@@ -140,12 +148,7 @@ func (m *Manager) state(ctx context.Context, domain string) (*domainState, error
 	if err := checkDomain(domain); err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	st := m.domains[domain]
-	// A clock that went far back says as little about the age as one that
-	// went forward.
-	old := st != nil && m.maxAge > 0 && m.now().Sub(st.loadedAt).Abs() > m.maxAge
-	m.mu.Unlock()
+	st, old := m.lookup(domain)
 	if st != nil && !old {
 		return st, nil
 	}
@@ -156,10 +159,25 @@ func (m *Manager) state(ctx context.Context, domain string) (*domainState, error
 	return st, err
 }
 
+// lookup returns the loaded state of a domain, if any, and whether it is too
+// old.
+func (m *Manager) lookup(domain string) (st *domainState, old bool) {
+	m.mu.Lock()
+	// The clock is the caller's: it may panic.
+	defer m.mu.Unlock()
+	st = m.domains[domain]
+	// A clock that went far back says as little about the age as one that
+	// went forward.
+	return st, st != nil && m.maxAge > 0 && m.now().Sub(st.loadedAt).Abs() > m.maxAge
+}
+
 // load reads a domain from the store and makes it the loaded state, unless a
 // newer one is there already.
 func (m *Manager) load(ctx context.Context, domain string) (*domainState, error) {
 	asked := m.now()
+	m.mu.Lock()
+	distrusted := m.distrusted[domain]
+	m.mu.Unlock()
 	raw, version, err := m.store.Load(ctx, domain)
 	if err != nil {
 		return nil, fmt.Errorf("ca: load %q: %w", domain, err)
@@ -175,10 +193,8 @@ func (m *Manager) load(ctx context.Context, domain string) (*domainState, error)
 		return old, nil
 	}
 	m.mu.Unlock()
-	st, err := m.parse(domain, raw, version)
+	st, err := m.parseOrEvict(domain, raw, version)
 	if err != nil {
-		// What is stored cannot be used, so what was loaded before must not be.
-		m.evict(domain)
 		return nil, err
 	}
 	st.loadedAt = asked
@@ -193,9 +209,37 @@ func (m *Manager) load(ctx context.Context, domain string) (*domainState, error)
 	if replaced, ok := m.replaced[domain]; ok && version <= replaced {
 		return nil, fmt.Errorf("%w: %q: the store returned a replaced document", ErrConflict, domain)
 	}
+	if m.distrusted[domain] != distrusted {
+		return nil, fmt.Errorf("%w: %q: a save of unknown outcome overtook the read", ErrConflict, domain)
+	}
 	m.domains[domain] = st
 	m.purgeLocked(domain)
 	return st, nil
+}
+
+// parseOrEvict is parse that forgets the domain unless it succeeds: what is
+// stored cannot be used, so what was loaded before must not be. The Sealer may
+// also panic or end the goroutine.
+func (m *Manager) parseOrEvict(domain string, raw []byte, version int64) (st *domainState, err error) {
+	parsed := false
+	defer func() {
+		if !parsed {
+			m.evict(domain)
+		}
+	}()
+	st, err = m.parse(domain, raw, version)
+	parsed = err == nil
+	return st, err
+}
+
+// distrust forgets a domain after a save that may or may not have written,
+// along with every read of it that is on its way.
+func (m *Manager) distrust(domain string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.distrusted[domain]++
+	delete(m.domains, domain)
+	m.purgeLocked(domain)
 }
 
 func (m *Manager) evict(domain string) {
@@ -213,9 +257,11 @@ func (m *Manager) loaded() []string {
 }
 
 // Reload reads the domain from the store again, to pick up what another
-// process changed. It returns [ErrUnknownDomain], [ErrSeal], [ErrCorrupt] or
-// the store's error; after the first three the Manager no longer holds the
-// domain, so it issues nothing for it.
+// process changed. It returns [ErrUnknownDomain], [ErrSeal], [ErrCorrupt],
+// [ErrConflict] if the read was overtaken by a change of this Manager, or the
+// store's error; after the first three the Manager no longer holds the domain,
+// so it issues nothing for it. Neither does it after a Sealer that panicked or
+// ended the goroutine while the domain was read.
 func (m *Manager) Reload(ctx context.Context, domain string) error {
 	if err := checkDomain(domain); err != nil {
 		return err

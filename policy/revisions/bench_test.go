@@ -2,6 +2,7 @@ package revisions_test
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -49,4 +50,25 @@ func BenchmarkLoad(b *testing.B) {
 			}
 		}
 	})
+}
+
+func BenchmarkReport(b *testing.B) {
+	s, _, _ := newFollowed(b)
+	f := serving("a", publish(b, s, "a", "v1"))
+	for b.Loop() {
+		report(b, s, f)
+	}
+}
+
+func BenchmarkConverged(b *testing.B) {
+	s, _, _ := newFollowed(b)
+	head := publish(b, s, "a", "v1")
+	for i := range 100 {
+		report(b, s, serving("f"+strconv.Itoa(i), head))
+	}
+	for b.Loop() {
+		if _, err := s.Converged(b.Context(), "a", head.Sequence); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

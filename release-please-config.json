@@ -262,6 +262,9 @@
     "network/dns": {
       "component": "network/dns"
     },
+    "network/egress": {
+      "component": "network/egress"
+    },
     "network/relay": {
       "component": "network/relay"
     },
@@ -279,6 +282,9 @@
     },
     "pki/ca": {
       "component": "pki/ca"
+    },
+    "pki/sqlstore": {
+      "component": "pki/sqlstore"
     },
     "pki/trust": {
       "component": "pki/trust"

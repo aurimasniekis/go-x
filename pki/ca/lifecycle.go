@@ -47,7 +47,8 @@ func (m *Manager) begin(ctx context.Context, domain string, create bool) (*chang
 }
 
 // commit records the event and saves the document: the one write that makes
-// the change happen.
+// the change happen. Unless it finishes, by a panic or a runtime.Goexit too, the
+// Manager forgets a domain it may have saved.
 func (m *Manager) commit(ctx context.Context, c *change, action, reason string, details map[string]any) error {
 	c.doc.Sequence++
 	c.doc.MaxLeaf = max(c.doc.MaxLeaf, m.leafLife)
@@ -64,12 +65,7 @@ func (m *Manager) commit(ctx context.Context, c *change, action, reason string, 
 	if err := m.rec.Record(ctx, ev); err != nil {
 		return fmt.Errorf("ca: %s %q not recorded, nothing changed: %w", action, c.domain, err)
 	}
-	if err := m.store.Save(ctx, c.domain, raw, c.version); err != nil {
-		// A failed save may still have written, such as when only the sync
-		// after it failed: read the store again before issuing anything.
-		if !errors.Is(err, ErrConflict) {
-			m.evict(c.domain)
-		}
+	if err := m.save(ctx, c, raw); err != nil {
 		ev.Outcome = audit.OutcomeFailure
 		ev.Reason = "save failed"
 		if recErr := m.rec.Record(ctx, ev); recErr != nil {
@@ -77,15 +73,32 @@ func (m *Manager) commit(ctx context.Context, c *change, action, reason string, 
 		}
 		return fmt.Errorf("ca: save %q: %w", c.domain, err)
 	}
+	return nil
+}
+
+// save writes the document and reads it back. It returns the store's error.
+//
+// A save that fails, panics or ends the goroutine may still have written, such
+// as when only the sync after it failed: the domain is forgotten, so that the
+// next use reads the store or fails. So is one that cannot be read back.
+func (m *Manager) save(ctx context.Context, c *change, raw []byte) error {
+	forget := true
+	defer func() {
+		if forget {
+			m.distrust(c.domain)
+		}
+	}()
+	if err := m.store.Save(ctx, c.domain, raw, c.version); err != nil {
+		forget = !errors.Is(err, ErrConflict)
+		return err
+	}
 	// The change is made: what it replaced must not come back, not even from a
-	// read that was already on its way. If it cannot be read back, forget the
-	// domain so that the next use reads it.
+	// read that was already on its way.
 	m.mu.Lock()
 	m.replaced[c.domain] = max(m.replaced[c.domain], c.version)
 	m.mu.Unlock()
-	if _, err := m.load(context.WithoutCancel(ctx), c.domain); err != nil {
-		m.evict(c.domain)
-	}
+	_, err := m.load(context.WithoutCancel(ctx), c.domain)
+	forget = err != nil
 	return nil
 }
 
@@ -710,8 +723,9 @@ func (m *Manager) Adopt(ctx context.Context, domain string, e External) (Generat
 }
 
 // addWithKey adds an adopted generation whose key stays in this process. The
-// key is there before the generation can be used, and goes again if the
-// generation is not saved.
+// key is there before the generation can be used, and goes again if add
+// returns an error. After a panic or a runtime.Goexit it stays: the generation
+// may be saved, and would be of no use without it.
 func (m *Manager) addWithKey(ctx context.Context, c *change, g genRecord, k adoptedKey, key *signingKey) (Generation, error) {
 	m.mu.Lock()
 	before := m.adopted[k]

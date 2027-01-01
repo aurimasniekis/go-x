@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/aurimasniekis/go-x/policy/core/internal/printable"
 )
 
 // The states of a rule in a trace.
@@ -89,20 +91,24 @@ func (p *Program) Explain(ctx context.Context, input any, opts ...EvalOption) (D
 	return d, &tr.out, err
 }
 
-// Text renders the trace for people.
+// Text renders the trace for people. Line breaks, control characters and
+// invisible characters in names and values are written as escapes such as \n
+// or \u202e, so a value cannot change what the other lines show.
 func (t *Trace) Text() string {
 	var b strings.Builder
+	// Everything that is not a constant of this function goes through esc.
+	esc := func(v any) string { return printable.Text(fmt.Sprint(v)) }
 	fmt.Fprintf(&b, "effect: %s\n", t.Effect)
 	if t.Error != "" {
-		fmt.Fprintf(&b, "error: %s\n", t.Error)
+		fmt.Fprintf(&b, "error: %s\n", esc(t.Error))
 	}
 	for _, c := range t.Conflicts {
-		fmt.Fprintf(&b, "conflict: %s\n", c)
+		fmt.Fprintf(&b, "conflict: %s\n", esc(c))
 	}
 	for _, l := range t.Layers {
-		fmt.Fprintf(&b, "layer %s (%s): %s\n", l.Name, l.Mode, l.Outcome)
+		fmt.Fprintf(&b, "layer %s (%s): %s\n", esc(l.Name), esc(l.Mode), esc(l.Outcome))
 		for _, p := range l.Policies {
-			fmt.Fprintf(&b, "  policy %s: %s", p.ID, p.Outcome)
+			fmt.Fprintf(&b, "  policy %s: %s", esc(p.ID), esc(p.Outcome))
 			if p.Disabled {
 				b.WriteString(" (disabled)")
 			}
@@ -115,19 +121,19 @@ func (t *Trace) Text() string {
 				if id == "" {
 					id = "(default)"
 				}
-				fmt.Fprintf(&b, "    %s: %s", id, r.State)
+				fmt.Fprintf(&b, "    %s: %s", esc(id), esc(r.State))
 				if r.Skip != "" {
-					fmt.Fprintf(&b, " (%s)", r.Skip)
+					fmt.Fprintf(&b, " (%s)", esc(r.Skip))
 				}
 				if r.Error != "" {
-					fmt.Fprintf(&b, ": %s", r.Error)
+					fmt.Fprintf(&b, ": %s", esc(r.Error))
 				}
 				b.WriteByte('\n')
 				for _, a := range r.Attributes {
 					if a.Missing {
-						fmt.Fprintf(&b, "      %s is missing\n", a.Path)
+						fmt.Fprintf(&b, "      %s is missing\n", esc(a.Path))
 					} else {
-						fmt.Fprintf(&b, "      %s = %v\n", a.Path, a.Value)
+						fmt.Fprintf(&b, "      %s = %s\n", esc(a.Path), esc(a.Value))
 					}
 				}
 			}

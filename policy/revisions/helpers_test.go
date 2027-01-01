@@ -34,18 +34,13 @@ func newStore(tb testing.TB, opts ...sqlitetest.Option) (*revisions.Store, *sqli
 	return s, db
 }
 
-// openDB is sqlitetest.Open with its own limit for Install: creating tables
-// once is a migration, and on a loaded machine it can pass the default limit of
-// the guard. Every other transaction keeps that limit.
+// openDB is sqlitetest.Open without its guard on how long a write transaction
+// may take. The guard goes by the wall clock, which a loaded machine with the
+// race detector passes at times, and no test here is about speed. An option of
+// the caller can still set it.
 func openDB(tb testing.TB, opts ...sqlitetest.Option) *sqlitedb.DB {
 	tb.Helper()
-	const install = "revisions.install"
-	slow := func(i sqlitedb.TxInfo) {
-		if i.Name == install && i.Err == nil && i.Held > 2*time.Second {
-			tb.Errorf("%s held the write lock for %s", i.Name, i.Held)
-		}
-	}
-	return sqlitetest.Open(tb, append(opts, sqlitetest.Exempt(install), sqlitetest.With(sqlitedb.WithObserver(slow)))...)
+	return sqlitetest.Open(tb, append([]sqlitetest.Option{sqlitetest.TxMax(0)}, opts...)...)
 }
 
 // add appends content as the next revision of name.

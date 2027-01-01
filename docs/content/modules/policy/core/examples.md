@@ -8,7 +8,11 @@ summary: "Runnable examples of policy/core, taken from its Example functions."
 These examples are the module's `Example` functions: they compile and run
 with the tests, and those with an output section check it.
 
-## Package
+## Package policy
+
+`github.com/aurimasniekis/go-x/policy/core`
+
+### Package
 
 Authorization: a YAML policy grants, a guard limits, and the enforcer asks Permit, naming the obligations it can carry out.
 
@@ -94,7 +98,7 @@ refused
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-package)
 
-## ParseFS
+### ParseFS
 
 ParseFS loads every policy of a directory, for example an embed.FS.
 
@@ -121,7 +125,7 @@ b
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-ParseFS)
 
-## Program.Explain
+### Program.Explain
 
 Explain says how a decision was reached and keeps sensitive values out.
 
@@ -167,7 +171,7 @@ layer base (grant): allow
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-Program.Explain)
 
-## WithFunction
+### WithFunction
 
 Functions extend the language with deterministic, bounded Go code.
 
@@ -203,7 +207,7 @@ allow <nil>
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-WithFunction)
 
-## WithParams
+### WithParams
 
 A policy may declare constants that the application overrides.
 
@@ -233,7 +237,7 @@ allow <nil>
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-WithParams)
 
-## Package (eventRouting)
+### Package (eventRouting)
 
 Event routing: collect every matching destination.
 
@@ -286,7 +290,7 @@ oncall
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example--eventRouting)
 
-## Package (placement)
+### Package (placement)
 
 Placement: typed results carry application data, computed from the input.
 
@@ -356,3 +360,120 @@ schedule general 8
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example--placement)
+
+## Package playground
+
+`github.com/aurimasniekis/go-x/policy/core/playground`
+
+### New
+
+Mount the handler behind the application's own authentication and declare the obligation types its policies use.
+
+```go
+handler, err := playground.New(playground.WithObligationType("log", nil, policy.Repeat))
+if err != nil {
+    log.Fatal(err)
+}
+mux := http.NewServeMux()
+mux.Handle("/playground/", http.StripPrefix("/playground", handler))
+
+body := `{"dynamic": true, "input": {"role": "admin"},
+ "set": {"layers": [{"name": "main", "mode": "grant", "policies": [
+  "apiVersion: policy/v1\nid: access\nrules: [{id: admins, when: role == 'admin', result: {effect: allow}}]"
+ ]}]}}`
+r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/playground/evaluate", strings.NewReader(body))
+r.Header.Set("Content-Type", "application/json")
+w := httptest.NewRecorder()
+mux.ServeHTTP(w, r)
+fmt.Println(w.Code, strings.Contains(w.Body.String(), `"effect":"allow"`))
+```
+
+Output:
+
+```text
+200 true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core/playground#example-New)
+
+## Package policytest
+
+`github.com/aurimasniekis/go-x/policy/core/policytest`
+
+### Compare
+
+Compare shows what a change of policies does to known inputs before it is activated.
+
+```go
+proposed := `
+id: access
+default: {effect: deny}
+rules:
+  - id: staff
+when: role in ["admin", "developer"]
+result: {effect: allow}
+`
+var cases []policytest.Case
+for _, role := range []string{"admin", "developer", "guest"} {
+    cases = append(cases, policytest.Case{Name: role, Input: map[string]any{"role": role}})
+}
+diff, err := policytest.Compare(context.Background(), compile(current), compile(proposed), cases)
+if err != nil {
+    log.Fatal(err)
+}
+for i := range diff.NewlyAllowed {
+    d := &diff.NewlyAllowed[i]
+    fmt.Println("newly allowed:", d.Case, d.Before, "->", d.After)
+}
+fmt.Println(diff.Different, "of", diff.Total, "differ")
+```
+
+Output:
+
+```text
+newly allowed: developer deny -> allow
+1 of 3 differ
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core/policytest#example-Compare)
+
+### Run
+
+A test file holds inputs and what the policies should say about them. Run also says which rules no case reached.
+
+```go
+suite, err := policytest.ParseYAML([]byte(`
+apiVersion: policy/test/v1
+cases:
+  - name: an admin may
+input: {role: admin}
+expect: {effect: allow}
+  - name: a guest may not
+input: {role: guest}
+expect: {effect: allow}
+`))
+if err != nil {
+    log.Fatal(err)
+}
+report, err := policytest.Run(context.Background(), compile(current), suite)
+if err != nil {
+    log.Fatal(err)
+}
+for _, f := range report.Failures {
+    fmt.Println(f.Case, "-", f.Problems[0])
+}
+for _, r := range report.Coverage.Uncovered() {
+    fmt.Println("not covered:", r.Policy, r.Rule)
+}
+fmt.Println(report.Passed(), report.Coverage.Percent())
+```
+
+Output:
+
+```text
+a guest may not - outcome: got deny, want allow
+not covered: access interns
+false 66
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core/policytest#example-Run)
