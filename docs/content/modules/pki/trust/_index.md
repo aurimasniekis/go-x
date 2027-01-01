@@ -95,6 +95,10 @@ not that the tool reads it or whether it replaces or adds.
   read it.
 - The `Path` and `Anchor` of an overlay are paths in an image you do not trust.
   Copy to them through `os.Root` or inside the container.
+- An overlay has no `Anchor`, with a warning, if the layout is unknown, the
+  anchor's path is not plain or is a system bundle itself, or the `fs.FS` has no
+  `fs.ReadLinkFS` (`os.DirFS` and `os.Root.FS` have it). An update of the system
+  bundle then drops your CA.
 - `Plan.Write` replaces each file atomically, not the set of files as a whole.
   It does not change the mode of a directory that exists, and refuses one that
   others cannot read.

@@ -261,10 +261,10 @@ func TestPrepareRefuses(t *testing.T) {
 		{name: "dir with quote", change: func(in *trust.Input) { in.Dir = "/a\"b" }, err: trust.ErrInvalidInput},
 		{name: "dir with backslash", change: func(in *trust.Input) { in.Dir = "/a\\b" }, err: trust.ErrInvalidInput},
 		{name: "dir with control character", change: func(in *trust.Input) { in.Dir = "/a\x01b" }, err: trust.ErrInvalidInput},
-		{name: "relative overlay path", adapters: result(trust.Result{Overlays: []trust.Overlay{{Path: "p", File: "a"}}}), err: trust.ErrInvalidInput},
-		{name: "odd overlay path", adapters: result(trust.Result{Overlays: []trust.Overlay{{Path: "/a:b", File: "a"}}}), err: trust.ErrInvalidInput},
-		{name: "unclean overlay path", adapters: result(trust.Result{Overlays: []trust.Overlay{{Path: "/a/../b", File: "a"}}}), err: trust.ErrInvalidInput},
-		{name: "odd overlay anchor", adapters: result(trust.Result{Overlays: []trust.Overlay{{Path: "/p", Anchor: "x", File: "a"}}}), err: trust.ErrInvalidInput},
+		{name: "relative overlay path", adapters: result(trust.Result{Files: []trust.File{f}, Overlays: []trust.Overlay{{Path: "p", File: "a"}}}), err: trust.ErrInvalidInput},
+		{name: "odd overlay path", adapters: result(trust.Result{Files: []trust.File{f}, Overlays: []trust.Overlay{{Path: "/a:b", File: "a"}}}), err: trust.ErrInvalidInput},
+		{name: "unclean overlay path", adapters: result(trust.Result{Files: []trust.File{f}, Overlays: []trust.Overlay{{Path: "/a/../b", File: "a"}}}), err: trust.ErrInvalidInput},
+		{name: "odd overlay anchor", adapters: result(trust.Result{Files: []trust.File{f}, Overlays: []trust.Overlay{{Path: "/p", Anchor: "x", File: "a"}}}), err: trust.ErrInvalidInput},
 		{name: "odd overlay of the input", change: func(in *trust.Input) {
 			in.Overlays = []trust.Overlay{{Path: "/a,b"}}
 		}, adapters: trust.Defaults(), err: trust.ErrInvalidInput},

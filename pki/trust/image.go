@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -107,7 +109,9 @@ func FromImage(fsys fs.FS) (Bundle, string, error) {
 // a warning, if the layout is unknown, if a part of the anchor's path that
 // exists is not a plain directory, or if the file exists and is not a regular
 // file. Directories that do not exist yet are left for whoever copies to create.
-// Links of an fsys without [fs.ReadLinkFS] cannot be seen.
+// It is also empty, with a warning, if the anchor is one of the system bundles
+// itself, and for every overlay if fsys does not implement [fs.ReadLinkFS]: links
+// cannot be seen then, so no anchor can be judged, and a Path may be a link.
 //
 // The image chooses where its links lead: Path can be any of its files with a
 // plain name, so check it against files you put into the image yourself.
@@ -115,7 +119,7 @@ func FromImage(fsys fs.FS) (Bundle, string, error) {
 // The second result says what was found but cannot be used, and that nothing was
 // found.
 func SystemOverlays(fsys fs.FS) ([]Overlay, []string) {
-	var overlays []Overlay
+	var bundles []systemBundle
 	var warnings []string
 	seen := map[string]bool{}
 	for _, known := range []string{debianBundle, fedoraBundle} {
@@ -131,12 +135,17 @@ func SystemOverlays(fsys fs.FS) ([]Overlay, []string) {
 			warnings = append(warnings, fmt.Sprintf("system bundle /%s cannot be used: it links to a file with unusual characters in its name", known))
 		case !seen[resolved]:
 			seen[resolved] = true
-			anchor, why := anchorFor(fsys, resolved)
-			if why != "" {
-				warnings = append(warnings, fmt.Sprintf("no anchor for system bundle /%s: %s; an update of the system bundle would drop the managed CA", resolved, why))
-			}
-			overlays = append(overlays, Overlay{Path: "/" + resolved, Anchor: anchor, File: FullFile})
+			bundles = append(bundles, systemBundle{path: resolved, info: info})
 		}
+	}
+	var overlays []Overlay
+	// All bundles are known first: no anchor may be any of them.
+	for _, b := range bundles {
+		anchor, why := anchorFor(fsys, b.path, bundles)
+		if why != "" {
+			warnings = append(warnings, fmt.Sprintf("no anchor for system bundle /%s: %s; an update of the system bundle would drop the managed CA", b.path, why))
+		}
+		overlays = append(overlays, Overlay{Path: "/" + b.path, Anchor: anchor, File: FullFile})
 	}
 	if len(overlays) == 0 {
 		warnings = append(warnings, "the image has no usable system bundle: programs that use the system store are not covered")
@@ -144,9 +153,15 @@ func SystemOverlays(fsys fs.FS) ([]Overlay, []string) {
 	return overlays, warnings
 }
 
+// systemBundle is a system bundle that an overlay can replace.
+type systemBundle struct {
+	path string // relative to the image, as resolved
+	info fs.FileInfo
+}
+
 // anchorFor returns the anchor that belongs to the resolved path of a bundle,
-// or "" and the reason.
-func anchorFor(fsys fs.FS, bundle string) (string, string) {
+// or "" and the reason. bundles holds every system bundle of the image.
+func anchorFor(fsys fs.FS, bundle string, bundles []systemBundle) (string, string) {
 	var anchor string
 	switch {
 	case bundle == debianBundle:
@@ -156,35 +171,32 @@ func anchorFor(fsys fs.FS, bundle string) (string, string) {
 	default:
 		return "", "its layout is not known"
 	}
-	name := anchor[1:]
-	if links, ok := fsys.(fs.ReadLinkFS); ok {
-		// Every part that exists is what it seems: nothing leads elsewhere.
-		for i := range len(name) + 1 {
-			if i < len(name) && name[i] != '/' {
-				continue
-			}
-			info, err := links.Lstat(name[:i])
-			switch {
-			case errors.Is(err, fs.ErrNotExist):
-				return anchor, ""
-			case err != nil:
-				return "", "/" + name[:i] + " cannot be checked"
-			case i < len(name) && !info.IsDir():
-				return "", "/" + name[:i] + " is not a plain directory"
-			case i == len(name) && !info.Mode().IsRegular():
-				return "", anchor + " is not a regular file"
-			}
-		}
-		return anchor, ""
+	links, ok := fsys.(fs.ReadLinkFS)
+	if !ok {
+		return "", "the file system does not show links, so the anchor cannot be checked"
 	}
-	info, err := fs.Stat(fsys, name)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return anchor, ""
-	case err != nil:
-		return "", anchor + " cannot be checked"
-	case !info.Mode().IsRegular():
-		return "", anchor + " is not a regular file"
+	// Every part that exists is what it seems: nothing leads elsewhere.
+	name := anchor[1:]
+	for i := range len(name) + 1 {
+		if i < len(name) && name[i] != '/' {
+			continue
+		}
+		info, err := links.Lstat(name[:i])
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return anchor, ""
+		case err != nil:
+			return "", "/" + name[:i] + " cannot be checked"
+		case i < len(name) && !info.IsDir():
+			return "", "/" + name[:i] + " is not a plain directory"
+		case i == len(name) && !info.Mode().IsRegular():
+			return "", anchor + " is not a regular file"
+		case i == len(name) && slices.ContainsFunc(bundles, func(b systemBundle) bool {
+			// By name, or as a hard link where the file system can tell.
+			return b.path == name || os.SameFile(b.info, info)
+		}):
+			return "", anchor + " is a system bundle itself"
+		}
 	}
 	return anchor, ""
 }

@@ -92,7 +92,8 @@ func New(roots ...*x509.Certificate) (Bundle, error) {
 }
 
 // ParsePEM reads a bundle of CERTIFICATE blocks. Text between the blocks, such
-// as the comments of a system bundle, is ignored.
+// as the comments of a system bundle, is ignored, unless it contains
+// "-----BEGIN ": that counts as a block that cannot be read.
 //
 // It returns [ErrPrivateKey] if b holds a private key block of any kind,
 // [ErrInvalidCertificate] for a broken block, another kind of block, a

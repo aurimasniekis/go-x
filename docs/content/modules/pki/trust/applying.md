@@ -30,7 +30,8 @@ if errors.Is(err, trust.ErrNoBundle) {
 
 An `fs.FS` of your own, over a layer or an archive, should implement
 `fs.ReadLinkFS`. Without it the file system resolves its links itself, and this
-module cannot keep them inside the image.
+module cannot keep them inside the image. Nor can it see them: `SystemOverlays`
+then gives no `Anchor`, warns, and a `Path` may be a link.
 
 ## Put the files in place
 
@@ -52,9 +53,11 @@ local CAs (`Anchor`).
 host: a link of the image can lead outside it. The image also chooses where its
 bundle is, so check `Path` against files you put into the image yourself.
 
-`Anchor` is empty, and `SystemOverlays` warns, when the layout is unknown or
-something other than plain directories and a file is in the way. Then an update
-of the system bundle drops the managed CA.
+`Anchor` is empty, and `SystemOverlays` warns, when the layout is unknown, when
+something other than plain directories and a file is in the way, when the anchor
+is one of the system bundles itself, or when the file system has no
+`fs.ReadLinkFS`.
+Then an update of the system bundle drops the managed CA.
 
 - **Read-only root**: mount `File` over `Path`.
 - **Writable root**: before the start, copy `File` to `Path` and `extra.pem` to

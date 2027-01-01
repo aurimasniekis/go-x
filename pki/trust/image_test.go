@@ -72,7 +72,7 @@ func TestFromImage(t *testing.T) {
 		{name: "link to a directory", fsys: fstest.MapFS{debian: link("/etc")}, err: trust.ErrNoBundle},
 		{name: "link to the root", fsys: fstest.MapFS{debian: link("/")}, err: trust.ErrNoBundle},
 		{name: "link upwards", fsys: fstest.MapFS{debian: link("..")}, err: trust.ErrNoBundle},
-		{name: "link target too long", fsys: fstest.MapFS{debian: link(strings.Repeat("./", 3000) + "/b"), "b": file(root)}, err: trust.ErrNoBundle},
+		{name: "link target too long", fsys: fstest.MapFS{debian: link("/" + strings.Repeat("./", 3000) + "b"), "b": file(root)}, err: trust.ErrNoBundle},
 		{name: "order: debian before fedora", fsys: fstest.MapFS{debian: file(root), fedora: file(root)}, path: "/" + debian},
 		{name: "ca-bundle.crt", fsys: fstest.MapFS{"etc/pki/tls/certs/ca-bundle.crt": file(root)}, path: "/etc/pki/tls/certs/ca-bundle.crt"},
 		{name: "ca-bundle.pem", fsys: fstest.MapFS{"etc/ssl/ca-bundle.pem": file(root)}, path: "/etc/ssl/ca-bundle.pem"},
@@ -143,16 +143,20 @@ func TestFromImageOtherFileSystems(t *testing.T) {
 	}
 }
 
-// changed is what Open finds after the check said regular file.
+// changed is what Open finds after the check said regular file: a named pipe
+// with a good bundle in it.
 type changed struct{ fstest.MapFS }
 
-func (c changed) Open(string) (fs.File, error) { return c.MapFS.Open("etc") }
+func (c changed) Open(name string) (fs.File, error) {
+	pipe := &fstest.MapFile{Data: c.MapFS[name].Data, Mode: fs.ModeNamedPipe | 0o644}
+	return fstest.MapFS{name: pipe}.Open(name)
+}
 
 func TestFromImageChecksTheOpenedFile(t *testing.T) {
 	t.Parallel()
 	image := fstest.MapFS{debian: file(newBundle(t, newCA(t, "a", far).cert).PEM())}
-	if _, _, err := trust.FromImage(changed{image}); err == nil || errors.Is(err, trust.ErrNoCertificates) {
-		t.Fatalf("a directory was read: %v", err)
+	if _, _, err := trust.FromImage(changed{image}); err == nil {
+		t.Fatal("a named pipe was read")
 	}
 }
 
@@ -256,6 +260,95 @@ func TestSystemOverlays(t *testing.T) {
 				t.Fatalf("SystemOverlays = %+v, %q", got, warnings)
 			}
 		})
+	}
+}
+
+// Without ReadLinkFS a link cannot be told from a file, so no anchor is given.
+func TestSystemOverlaysWithoutReadLinkFS(t *testing.T) {
+	t.Parallel()
+	data := []byte("x")
+	tests := []struct {
+		name string
+		fsys fstest.MapFS
+	}{
+		{name: "anchor free", fsys: fstest.MapFS{debian: file(data)}},
+		{name: "anchor exists", fsys: fstest.MapFS{debian: file(data), "usr/local/share/ca-certificates/managed-ca.crt": file(data)}},
+		{name: "anchor directory is a link", fsys: fstest.MapFS{debian: file(data), "usr/local": link("/tmp")}},
+		{name: "unseen link to another layout", fsys: fstest.MapFS{debian: link("../../../usr/share/b"), "usr/share/b": file(data)}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, warnings := trust.SystemOverlays(plainFS{tc.fsys})
+			want := []trust.Overlay{{Path: "/" + debian, File: trust.FullFile}}
+			if !slices.Equal(got, want) || len(warnings) != 1 || !strings.Contains(warnings[0], "does not show links") {
+				t.Fatalf("SystemOverlays = %+v, %q", got, warnings)
+			}
+		})
+	}
+}
+
+// A copy to an anchor that is a bundle would leave that bundle with the managed
+// CA alone.
+func TestSystemOverlaysAnchorIsABundle(t *testing.T) {
+	t.Parallel()
+	const anchor = "etc/pki/ca-trust/source/anchors/managed-ca.crt"
+	data := []byte("x")
+	tests := []struct {
+		name string
+		fsys fstest.MapFS
+		want []string // paths of the overlays
+	}{
+		{name: "bundle is its own anchor", fsys: fstest.MapFS{debian: link("/" + anchor), anchor: file(data)}, want: []string{"/" + anchor}},
+		{
+			name: "bundle is the anchor of the other",
+			fsys: fstest.MapFS{debian: link("/" + anchor), anchor: file(data), fedora: file(data)},
+			want: []string{"/" + anchor, "/" + fedora},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, warnings := trust.SystemOverlays(tc.fsys)
+			var paths []string
+			for _, o := range got {
+				if o.Anchor != "" {
+					t.Errorf("anchor of %s = %s", o.Path, o.Anchor)
+				}
+				paths = append(paths, o.Path)
+			}
+			if !slices.Equal(paths, tc.want) || len(warnings) != len(tc.want) {
+				t.Fatalf("SystemOverlays = %+v, %q", got, warnings)
+			}
+		})
+	}
+}
+
+// The anchor can also be the bundle under a second name.
+func TestSystemOverlaysAnchorHardLink(t *testing.T) {
+	t.Parallel()
+	image := t.TempDir()
+	bundle := filepath.Join(image, fedora)
+	anchor := filepath.Join(image, filepath.FromSlash("etc/pki/ca-trust/source/anchors/managed-ca.crt"))
+	for _, dir := range []string{filepath.Dir(bundle), filepath.Dir(anchor)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, bundle, []byte("x"))
+	if err := os.Link(bundle, anchor); err != nil {
+		t.Skipf("no hard links: %v", err)
+	}
+	root, err := os.OpenRoot(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	for kind, fsys := range map[string]fs.FS{"DirFS": os.DirFS(image), "Root": root.FS()} {
+		got, warnings := trust.SystemOverlays(fsys)
+		if len(got) != 1 || got[0].Anchor != "" || len(warnings) != 1 {
+			t.Fatalf("%s: SystemOverlays = %+v, %q", kind, got, warnings)
+		}
 	}
 }
 
