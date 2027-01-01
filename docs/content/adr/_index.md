@@ -16,8 +16,9 @@ they are accepted; a later record supersedes an earlier one.
 | [0004](0004-tool-pinning.md) | Pin developer tools with `tool` directives, one module per tool | Accepted |
 | [0005](0005-docs-generator.md) | Hugo with the Hextra theme for the documentation site | Accepted |
 | [0006](0006-go-version-policy.md) | Support only the latest Go release | Accepted |
-| [0007](0007-nested-module-paths.md) | Related modules may share a parent directory | Accepted |
+| [0007](0007-nested-module-paths.md) | Related modules may share a parent directory | Accepted, amended by 0009 |
 | [0008](0008-module-docs-sections.md) | Each module gets a docs section with guides and generated examples | Accepted |
+| [0009](0009-core-package-name.md) | A `<parent>/core` module may take its parent's package name | Accepted |
 
 To add a record, copy the structure of an existing one, use the next number
 and link it from this table.

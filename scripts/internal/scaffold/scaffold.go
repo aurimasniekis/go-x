@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"text/template"
@@ -43,7 +44,7 @@ func (o Options) Validate(m *repo.Manifest) error {
 	var problems []string
 	switch {
 	case !repo.ValidName(o.Name):
-		problems = append(problems, fmt.Sprintf("name %q must be lowercase path segments matching [a-z][a-z0-9]* (e.g. ulid, claude/headless; the last segment is the package name)", o.Name))
+		problems = append(problems, fmt.Sprintf("name %q must be lowercase path segments matching [a-z][a-z0-9]* (e.g. ulid, claude/headless; the package name is the last segment, or the parent's for a core segment)", o.Name))
 	case repo.IsForbiddenName(o.Name):
 		problems = append(problems, fmt.Sprintf("name %q is forbidden: name the module after what it provides", o.Name))
 	}
@@ -69,6 +70,17 @@ func (o Options) Validate(m *repo.Manifest) error {
 	return nil
 }
 
+// packageName returns the Go package name of a new module: its last
+// segment, except that a <parent>/core module takes its parent's name, so
+// callers write policy.Engine rather than core.Engine (ADR 0009). Existing
+// core modules keep theirs.
+func packageName(name string) string {
+	if pkg := repo.PackageName(name); pkg != "core" || path.Dir(name) == "." {
+		return pkg
+	}
+	return repo.PackageName(path.Dir(name))
+}
+
 // Create writes the module directory, adds it to the manifest and
 // regenerates the derived files. It returns the files it created or
 // changed, relative to root.
@@ -83,7 +95,7 @@ func Create(root string, m *repo.Manifest, o Options) ([]string, error) {
 	}
 	d := data{
 		Name:        o.Name,
-		Package:     repo.PackageName(o.Name),
+		Package:     packageName(o.Name),
 		ImportPath:  m.ImportPath(o.Name),
 		Go:          m.Go,
 		Description: sentence(o.Description),
