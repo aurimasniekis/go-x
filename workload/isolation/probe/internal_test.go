@@ -11,6 +11,7 @@ import (
 	"slices"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
 )
@@ -22,21 +23,35 @@ func TestJudge(t *testing.T) {
 	target := Target{Name: "x", Kind: TCP, Address: "192.0.2.1:80"}
 	other := target
 	other.Address = "192.0.2.2:80"
-	control := func(t Target, outcome Outcome) Observation { return Observation{Target: t, Outcome: outcome} }
+	control := func(t Target, outcome Outcome) Observation {
+		return Observation{Target: t, Outcome: outcome, TimeoutMillis: 100}
+	}
 	good := []Observation{control(target, Reached)}
+	changed := func(change func(*Target)) Target {
+		c := target
+		change(&c)
+		return c
+	}
 	bad := map[string][]Observation{
-		"none":             nil,
-		"blocked":          {control(target, Blocked)},
-		"timed out":        {control(target, TimedOut)},
-		"failed":           {control(target, Failed)},
-		"of another place": {control(other, Reached)},
-		"one of two":       {control(target, Reached), control(target, Blocked)},
+		"none":                nil,
+		"blocked":             {control(target, Blocked)},
+		"timed out":           {control(target, TimedOut)},
+		"failed":              {control(target, Failed)},
+		"of another place":    {control(other, Reached)},
+		"of another name":     {control(changed(func(t *Target) { t.Name = "y" }), Reached)},
+		"of another kind":     {control(changed(func(t *Target) { t.Kind = UDP }), Reached)},
+		"of another query":    {control(changed(func(t *Target) { t.Query = "example.com" }), Reached)},
+		"of other exceptions": {control(changed(func(t *Target) { t.Except = []string{"eth0"} }), Reached)},
+		"given more time":     {{Target: target, Outcome: Reached, TimeoutMillis: 101}},
+		"without a time":      {{Target: target, Outcome: Reached}},
+		"refused":             {control(target, Refused)},
+		"one of two":          {control(target, Reached), control(target, Blocked)},
 	}
 
-	for _, outcome := range []Outcome{Reached, Blocked, TimedOut, Failed, ""} {
-		o := Observation{Target: target, Outcome: outcome}
+	for _, outcome := range []Outcome{Reached, Blocked, Refused, TimedOut, Failed, ""} {
+		o := Observation{Target: target, Outcome: outcome, TimeoutMillis: 100}
 		prohibited := map[Outcome]isolation.Level{Reached: isolation.Missing, Blocked: isolation.Enforced, TimedOut: isolation.Enforced}
-		required := map[Outcome]isolation.Level{Reached: isolation.Enforced, Blocked: isolation.Missing, TimedOut: isolation.Missing}
+		required := map[Outcome]isolation.Level{Reached: isolation.Enforced, Blocked: isolation.Missing, Refused: isolation.Missing, TimedOut: isolation.Missing}
 		want := func(m map[Outcome]isolation.Level) isolation.Level {
 			if l, ok := m[outcome]; ok {
 				return l
@@ -57,6 +72,25 @@ func TestJudge(t *testing.T) {
 	}
 }
 
+func TestOutputJudge(t *testing.T) {
+	t.Parallel()
+
+	target := Target{Name: "x", Kind: Packet}
+	seen := Observation{Target: target, Outcome: Reached, TimeoutMillis: 100}
+	gone := Observation{Target: target, Outcome: Refused, TimeoutMillis: 100}
+	first := Output{Results: []Result{{Target: target, Outcome: Blocked, TimeoutMillis: 100}}}
+
+	if got := first.Judge([]Observation{seen, seen}).Results[0].Level; got != isolation.Enforced {
+		t.Errorf("both controls reached: %s", got)
+	}
+	if got := first.Judge([]Observation{seen, gone}).Results[0].Level; got != isolation.Unknown {
+		t.Errorf("the control after did not reach: %s", got)
+	}
+	if first.Results[0].Level != "" {
+		t.Error("Judge changed its receiver")
+	}
+}
+
 type timeout struct{}
 
 func (timeout) Error() string   { return "timeout" }
@@ -73,7 +107,7 @@ func TestClassify(t *testing.T) {
 		err  error
 		want Outcome
 	}{
-		{wrap(syscall.ECONNREFUSED), Blocked},
+		{wrap(syscall.ECONNREFUSED), Refused},
 		{wrap(syscall.ENETUNREACH), Blocked},
 		{wrap(syscall.EHOSTUNREACH), Blocked},
 		{wrap(syscall.EPERM), Blocked},
@@ -100,6 +134,19 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+// past is a context whose deadline has passed and that does not say so yet.
+type past struct{ context.Context } //nolint:containedctx // a context with a made-up deadline
+
+func (past) Deadline() (time.Time, bool) { return time.Unix(1, 0), true }
+
+func TestClassifyAtTheCallersDeadline(t *testing.T) {
+	t.Parallel()
+
+	if got := classify(past{t.Context()}, context.DeadlineExceeded); got != Failed {
+		t.Errorf("classify = %s, want an error", got)
+	}
+}
+
 // word is a value of /proc/net/route for the four bytes, on this machine.
 func word(a, b, c, d byte) string {
 	return fmt.Sprintf("%08X", binary.NativeEndian.Uint32([]byte{a, b, c, d}))
@@ -112,7 +159,8 @@ func table4() string {
 	return "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n" +
 		line("eth0", word(172, 18, 0, 0), "0001", word(255, 255, 0, 0)) +
 		line("eth1", word(10, 0, 0, 0), "0000", word(255, 0, 0, 0)) +
-		line("eth2", word(192, 0, 2, 0), "0201", word(255, 255, 255, 0))
+		line("eth2", word(192, 0, 2, 0), "0201", word(255, 255, 255, 0)) +
+		line("lo", word(127, 0, 0, 0), "0001", word(255, 0, 0, 0))
 }
 
 const table6 = "fe800000000000000000000000000000 40 00000000000000000000000000000000 00 " +
@@ -171,6 +219,8 @@ func TestLocalChecks(t *testing.T) {
 		{name: "tcp without a route", target: Target{Kind: TCP, Address: "192.0.2.1:80"}, want: Blocked},
 		{name: "route in the subnet", target: Target{Kind: Route, Address: "172.18.3.4"}, want: Reached, found: []string{"172.18.0.0/16 on eth0"}},
 		{name: "mapped address", target: Target{Kind: Route, Address: "::ffff:172.18.3.4"}, want: Reached, found: []string{"172.18.0.0/16 on eth0"}},
+		{name: "loopback route", target: Target{Kind: Route, Address: "127.0.0.1"}, want: Blocked},
+		{name: "ipv6 loopback route", target: Target{Kind: Route, Address: "::1"}, want: Blocked},
 		{name: "route that is down", target: Target{Kind: Route, Address: "10.1.2.3"}, want: Blocked},
 		{name: "reject route", target: Target{Kind: Route, Address: "192.0.2.1"}, want: Blocked},
 		{name: "link local", target: Target{Kind: Route, Address: "fe80::1"}, want: Reached, found: []string{"fe80::/64 on eth0"}},

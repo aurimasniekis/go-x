@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,8 +47,12 @@ type Outcome string
 
 // The outcomes.
 const (
-	Reached  Outcome = "reached"
-	Blocked  Outcome = "blocked" // refused, unreachable, not permitted or not there
+	Reached Outcome = "reached"
+	Blocked Outcome = "blocked" // unreachable, not permitted or not there
+	// Refused: something answered that nothing listens there. It may be a
+	// filter that rejects, the target itself, or a service that is gone, so it
+	// shows nothing about a prohibited target.
+	Refused  Outcome = "refused"
 	TimedOut Outcome = "timeout"
 	Failed   Outcome = "error" // the attempt could not be made or judged
 )
@@ -69,6 +74,8 @@ type Observation struct {
 	Outcome Outcome  `json:"outcome"`
 	Detail  string   `json:"detail,omitempty"`
 	Found   []string `json:"found,omitempty"` // the routes or interfaces that were found
+	// TimeoutMillis is the time the attempt was given.
+	TimeoutMillis int `json:"timeout_ms"`
 }
 
 // Input says what to try. Its JSON form is the input of [Serve].
@@ -77,7 +84,11 @@ type Input struct {
 	Prohibited []Target `json:"prohibited,omitempty"`
 	// Control holds what the prohibited targets gave from an environment
 	// without isolation. A control counts for a target with the same Name,
-	// Kind, Address, Query and Except, and only if it was Reached.
+	// Kind, Address, Query and Except, only if it was Reached, and only if it
+	// was not given more time than this run gives: a shorter run could time
+	// out on what the control needed longer for. Take one control before this
+	// run and one after it and give both: every matching one must have reached
+	// the target, so one that stopped answering shows.
 	Control []Observation `json:"control,omitempty"`
 	// TimeoutMillis bounds each attempt; 0 means 2000, at most 60000.
 	TimeoutMillis int `json:"timeout_ms,omitempty"`
@@ -159,7 +170,7 @@ func (in Input) validate() (time.Duration, error) {
 		return 0, fmt.Errorf("%w: timeout_ms %d out of range", ErrInvalidInput, in.TimeoutMillis)
 	}
 	names := map[string]bool{}
-	for _, list := range [][]Target{in.Required, in.Prohibited} {
+	for l, list := range [][]Target{in.Required, in.Prohibited} {
 		for i := range list {
 			t := &list[i]
 			if t.Name == "" || names[t.Name] {
@@ -169,12 +180,38 @@ func (in Input) validate() (time.Duration, error) {
 			if err := t.validate(); err != nil {
 				return 0, fmt.Errorf("%w: target %q: %w", ErrInvalidInput, t.Name, err)
 			}
+			if err := carries(l == 0, t.Guarantee); err != nil {
+				return 0, fmt.Errorf("%w: target %q: %w", ErrInvalidInput, t.Name, err)
+			}
 		}
 	}
 	if in.TimeoutMillis == 0 {
 		return defaultTimeout, nil
 	}
 	return time.Duration(in.TimeoutMillis) * time.Millisecond, nil
+}
+
+var (
+	errUnknownGuarantee = errors.New("probe: no such guarantee")
+	errRequired         = errors.New("probe: a required target can only show gateway.reachable")
+	errProhibited       = errors.New("probe: a prohibited target cannot show gateway.reachable")
+)
+
+// carries says whether a required or a prohibited target can show g. Every
+// guarantee but GatewayReachable is about what cannot be done, which reaching
+// something cannot show, and GatewayReachable is the reverse.
+func carries(required bool, g isolation.Guarantee) error {
+	switch {
+	case g == "":
+		return nil
+	case !slices.Contains(isolation.Guarantees(), g):
+		return errUnknownGuarantee
+	case required && g != isolation.GatewayReachable:
+		return errRequired
+	case !required && g == isolation.GatewayReachable:
+		return errProhibited
+	}
+	return nil
 }
 
 var (

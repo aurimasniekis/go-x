@@ -32,7 +32,8 @@ if refused, ok := errors.AsType[*isolation.RefusedError](err); ok {
 ```
 
 A guarantee counts only when it is `enforced` and was read back from the
-platform's configuration or tried by a probe with a positive control. A version
+platform's configuration or tried by a probe with a positive control taken before and
+after. A version
 number alone never counts, and neither does silence. To do without one, say
 why; the reason shows in every report:
 
@@ -65,6 +66,8 @@ profile := isolation.Profile{Waive: map[isolation.Guarantee]string{
 - A probe shows what it tried: those addresses, ports and socket calls, at that
   moment.
 - A UDP target that gets no answer does not show that no datagram left.
+- A refused connection shows nothing, so a platform whose filter rejects
+  instead of dropping needs other evidence than the probe.
 - The raw, packet, vsock and route checks need Linux; elsewhere they are
   unknown, which refuses.
 - The conformance suite tests how a platform behaves, not that its isolation

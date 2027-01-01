@@ -34,7 +34,9 @@
 //
 // The suite sees a platform only through the Platform interface and the hooks.
 // It cannot show that the isolation itself holds: that is what the platform's
-// probes and its own tests against a real system are for.
+// probes and its own tests against a real system are for. It also does not
+// crash a Validate, so that Sweep removes the remains of one is for the
+// platform's own tests.
 //
 // # Fake
 //

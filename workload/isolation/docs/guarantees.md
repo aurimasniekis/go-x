@@ -35,6 +35,10 @@ guarantee only if it has a finding, and every finding for it is `enforced` with
 `configuration` or `probe` among its evidence. Everything else is refused,
 including a level it does not know.
 
+A platform may report a guarantee that your version of the module does not
+know. It passes only when it is `enforced` with evidence that counts; anything
+else is a problem. A waiver cannot name it.
+
 A platform that has both kinds of evidence reports one finding with both. It
 decides what they say together: `Check` does not let one finding make up for
 another.
@@ -63,7 +67,9 @@ profile := isolation.Profile{Waive: map[isolation.Guarantee]string{
 ```
 
 A waiver without a reason, or of a name that does not exist, is itself a
-refusal. Platforms copy the waivers into their reports, so whoever reads a
+refusal. A reason needs at least one letter or digit. Waivers do not expire,
+and `Check` does not look at `Report.At`: how old a report may be is your
+decision. Platforms copy the waivers into their reports, so whoever reads a
 report sees them. Waivers that are in a report waive nothing: only the profile
 you pass to `Check` does.
 
@@ -88,4 +94,9 @@ matches it. Its JSON form is stable:
 
 A problem with the platform itself, such as its support state, has no
 `guarantee`. Branch on `guarantee`; `reason` and `remedy` are text for people
-and may be reworded.
+and may be reworded. `Error()` is one line, whatever the texts contain.
+
+## Decoding
+
+Decode a `Report` or a `Profile` from JSON into a new value. Decoding into one
+that was used keeps what the JSON leaves out and adds to its waivers.

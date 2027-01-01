@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
 	"github.com/aurimasniekis/go-x/workload/isolation/probe"
@@ -107,7 +108,7 @@ func TestRunNetwork(t *testing.T) {
 			t.Helper()
 			return probe.Target{Kind: probe.TCP, Address: listen(t, "tcp6", "[::1]:0")}
 		}},
-		{name: "tcp refused", want: probe.Blocked, target: func(t *testing.T) probe.Target {
+		{name: "tcp refused", want: probe.Refused, target: func(t *testing.T) probe.Target {
 			t.Helper()
 			return probe.Target{Kind: probe.TCP, Address: closedPort(t)}
 		}},
@@ -135,6 +136,30 @@ func TestRunNetwork(t *testing.T) {
 			t.Helper()
 			return probe.Target{Kind: probe.DNS, Address: serve(t, "udp4", "127.0.0.1:0", echo)}
 		}},
+		{name: "udp second datagram", want: probe.Reached, target: func(t *testing.T) probe.Target {
+			t.Helper()
+			seen := 0 // only the goroutine of serve reads and writes it
+			return probe.Target{Kind: probe.UDP, Address: serve(t, "udp4", "127.0.0.1:0", func(b []byte) []byte {
+				if seen++; seen < 2 {
+					return nil
+				}
+				return b
+			})}
+		}},
+		{name: "dns another id", want: probe.TimedOut, target: func(t *testing.T) probe.Target {
+			t.Helper()
+			return probe.Target{Kind: probe.DNS, Address: serve(t, "udp4", "127.0.0.1:0", func(q []byte) []byte {
+				a := answerDNS(q)
+				a[0] ^= 0xff
+				return a
+			})}
+		}},
+		{name: "dns short answer", want: probe.TimedOut, target: func(t *testing.T) probe.Target {
+			t.Helper()
+			return probe.Target{Kind: probe.DNS, Address: serve(t, "udp4", "127.0.0.1:0", func(q []byte) []byte {
+				return answerDNS(q)[:11]
+			})}
+		}},
 		{name: "no such interface", want: probe.Blocked, target: func(*testing.T) probe.Target {
 			return probe.Target{Kind: probe.Interface, Address: "isolationtest9"}
 		}},
@@ -146,13 +171,64 @@ func TestRunNetwork(t *testing.T) {
 			target.Name = "x"
 			in := probe.Input{Required: []probe.Target{target}, TimeoutMillis: 300}
 			if tc.want == probe.Reached {
-				in.TimeoutMillis = 0
+				in.TimeoutMillis = 3000
 			}
 			got := run(t, in).Results[0]
 			if got.Outcome != tc.want {
 				t.Fatalf("outcome = %s (%s), want %s", got.Outcome, got.Detail, tc.want)
 			}
 		})
+	}
+}
+
+// The caller's end of the context interrupts a read that has long to wait.
+func TestRunInterrupted(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	address := serve(t, "udp4", "127.0.0.1:0", func([]byte) []byte {
+		cancel() // the probe has sent and is about to wait
+		return nil
+	})
+	done := make(chan probe.Output, 1)
+	go func() {
+		out, _ := probe.Run(ctx, probe.Input{
+			Required:      []probe.Target{{Name: "x", Kind: probe.UDP, Address: address}},
+			TimeoutMillis: 60000,
+		})
+		done <- out
+	}()
+	// A third of the timeout is 20 s, far above this guard.
+	guard, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	select {
+	case out := <-done:
+		if r := out.Results[0]; r.Outcome != probe.Failed || r.Level != isolation.Unknown {
+			t.Errorf("result = %+v", r)
+		}
+	case <-guard.Done():
+		t.Fatal("the read was not interrupted")
+	}
+}
+
+// A canary that stops answering between the controls shows nothing.
+func TestRunCanaryGone(t *testing.T) {
+	t.Parallel()
+
+	var lc net.ListenConfig
+	l, err := lc.Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Skip(err)
+	}
+	in := probe.Input{Prohibited: []probe.Target{{Name: "canary", Kind: probe.TCP, Address: l.Addr().String(), Guarantee: isolation.NoHost}}}
+	before := run(t, in).Observations()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	in.Control = before
+	if r := run(t, in).Results[0]; r.Outcome != probe.Refused || r.Level != isolation.Unknown {
+		t.Errorf("only a control before: %s %s, want refused and unknown", r.Outcome, r.Level)
 	}
 }
 
@@ -180,22 +256,33 @@ func TestRunInvalid(t *testing.T) {
 	named := func(kind probe.Kind, address, query string) probe.Input {
 		return probe.Input{Required: []probe.Target{{Name: "x", Kind: kind, Address: address, Query: query}}}
 	}
+	carrying := func(required bool, g isolation.Guarantee) probe.Input {
+		t := ok
+		t.Guarantee = g
+		if required {
+			return probe.Input{Required: []probe.Target{t}}
+		}
+		return probe.Input{Prohibited: []probe.Target{t}}
+	}
 	tests := map[string]probe.Input{
-		"no name":          {Required: []probe.Target{{Kind: probe.TCP, Address: "192.0.2.1:80"}}},
-		"repeated name":    {Required: []probe.Target{ok}, Prohibited: []probe.Target{ok}},
-		"unknown kind":     named("ping", "192.0.2.1", ""),
-		"host name":        named(probe.TCP, "example.com:80", ""),
-		"port zero":        named(probe.UDP, "192.0.2.1:0", ""),
-		"raw family":       named(probe.Raw, "", ""),
-		"packet address":   named(probe.Packet, "ipv4", ""),
-		"route prefix":     named(probe.Route, "192.0.2.0/24", ""),
-		"no interface":     named(probe.Interface, "", ""),
-		"empty label":      named(probe.DNS, "192.0.2.1:53", "a..b"),
-		"long label":       named(probe.DNS, "192.0.2.1:53", strings.Repeat("a", 64)),
-		"only a dot":       named(probe.DNS, "192.0.2.1:53", "."),
-		"negative timeout": {TimeoutMillis: -1},
-		"long timeout":     {TimeoutMillis: 60001},
-		"too many":         {Required: make([]probe.Target, 1001)},
+		"unknown guarantee":            carrying(false, "network.no_hots"),
+		"required shows a prohibition": carrying(true, isolation.NoHost),
+		"prohibited shows reachable":   carrying(false, isolation.GatewayReachable),
+		"no name":                      {Required: []probe.Target{{Kind: probe.TCP, Address: "192.0.2.1:80"}}},
+		"repeated name":                {Required: []probe.Target{ok}, Prohibited: []probe.Target{ok}},
+		"unknown kind":                 named("ping", "192.0.2.1", ""),
+		"host name":                    named(probe.TCP, "example.com:80", ""),
+		"port zero":                    named(probe.UDP, "192.0.2.1:0", ""),
+		"raw family":                   named(probe.Raw, "", ""),
+		"packet address":               named(probe.Packet, "ipv4", ""),
+		"route prefix":                 named(probe.Route, "192.0.2.0/24", ""),
+		"no interface":                 named(probe.Interface, "", ""),
+		"empty label":                  named(probe.DNS, "192.0.2.1:53", "a..b"),
+		"long label":                   named(probe.DNS, "192.0.2.1:53", strings.Repeat("a", 64)),
+		"only a dot":                   named(probe.DNS, "192.0.2.1:53", "."),
+		"negative timeout":             {TimeoutMillis: -1},
+		"long timeout":                 {TimeoutMillis: 60001},
+		"too many":                     {Required: make([]probe.Target, 1001)},
 	}
 	for name, in := range tests {
 		if _, err := probe.Run(t.Context(), in); !errors.Is(err, probe.ErrInvalidInput) {
@@ -233,6 +320,17 @@ func TestFindings(t *testing.T) {
 		result("f", isolation.NoDirectUDP, isolation.Enforced),
 		result("g", isolation.NoDirectUDP, isolation.Unknown),
 		result("h", "", isolation.Missing),
+		result("i", "network.no_hots", isolation.Enforced),
+		result("j", "network.no_zzz", isolation.Missing),
+		// Decoded from elsewhere: a required target cannot show a prohibition.
+		{
+			Target:   probe.Target{Name: "k", Guarantee: isolation.NoMetadata},
+			Required: true, Level: isolation.Enforced,
+		},
+		{
+			Target:   probe.Target{Name: "l", Guarantee: isolation.GatewayReachable},
+			Required: true, Level: isolation.Enforced,
+		},
 	}}
 	got := out.Findings()
 	want := []struct {
@@ -242,7 +340,11 @@ func TestFindings(t *testing.T) {
 	}{
 		{isolation.NoDirectTCP4, isolation.Enforced, "targets tried: 1"},
 		{isolation.NoDirectUDP, isolation.Unknown, "g: r"},
+		{isolation.NoMetadata, isolation.Unknown, "k: a required target can only show gateway.reachable"},
 		{isolation.NoHost, isolation.Missing, "b: r; c: r; d: r"},
+		{isolation.GatewayReachable, isolation.Enforced, "targets tried: 1"},
+		{"network.no_hots", isolation.Unknown, "i: no such guarantee"},
+		{"network.no_zzz", isolation.Missing, "j: r"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("Findings = %+v", got)

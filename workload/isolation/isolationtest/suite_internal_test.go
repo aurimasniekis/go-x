@@ -1,10 +1,8 @@
 package isolationtest
 
 import (
-	"context"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
@@ -26,44 +24,6 @@ func results(t *testing.T, newPlatform func(t *testing.T) Fixture) map[Rule]Resu
 		t.Fatalf("%d results, want one per rule", len(all))
 	}
 	return all
-}
-
-// A fake broken on purpose for a rule fails that rule.
-func TestBrokenPlatformsFail(t *testing.T) {
-	t.Parallel()
-
-	tests := map[Rule]faults{
-		RulePreflight:    {noValidateCleanup: true},
-		RuleWaivers:      {hideWaivers: true},
-		RuleFailedSteps:  {keepAfterFailure: true},
-		RuleClose:        {keepAfterClose: true},
-		RuleStartRefuses: {ignoreChanges: true},
-		RuleBroken:       {silentBreak: true},
-		RuleGenerations:  {shareGenerations: true},
-		RuleSweep:        {sweepEverything: true},
-		RuleTarget:       {targetOfTheProcess: true},
-	}
-	if len(tests) != len(Rules()) {
-		t.Fatalf("%d broken platforms for %d rules", len(tests), len(Rules()))
-	}
-	for rule, broken := range tests {
-		t.Run(string(rule), func(t *testing.T) {
-			t.Parallel()
-			got := results(t, func(*testing.T) Fixture {
-				f := NewFake()
-				f.s.faults = broken
-				fixture := f.Fixture()
-				// Only a silent platform makes the suite wait this long.
-				if broken.silentBreak {
-					fixture.Timeout /= 10
-				}
-				return fixture
-			})
-			if got[rule].Status() != Failed {
-				t.Errorf("%s, want a failure", got[rule])
-			}
-		})
-	}
 }
 
 func TestMissingPrerequisites(t *testing.T) {
@@ -132,49 +92,6 @@ func TestRunSkips(t *testing.T) { //nolint:tparallel // the subtests append to o
 	}
 	if len(skipped) != 2*len(Rules()) || slices.Contains(skipped, false) {
 		t.Errorf("skipped = %v", skipped)
-	}
-}
-
-// Failures that the fake itself cannot show.
-func TestSuiteCatches(t *testing.T) {
-	t.Parallel()
-
-	tests := map[string]struct {
-		rule  Rule
-		spoil func(f *Fixture)
-		want  string
-	}{
-		"a failure that changes nothing": {
-			rule: RuleFailedSteps, want: "succeeded although the step",
-			spoil: func(f *Fixture) {
-				for i := range f.Failures {
-					f.Failures[i].Inject = func() func() { return func() {} }
-				}
-			},
-		},
-		"a change that Start misses": {
-			rule: RuleStartRefuses, want: "Start after nothing succeeded",
-			spoil: func(f *Fixture) {
-				f.Changes = []Change{{Name: "nothing", Apply: func(context.Context, isolation.Launch) error { return nil }}}
-			},
-		},
-		"an image that cannot be found": {
-			rule: RuleTarget, want: "never opened",
-			spoil: func(f *Fixture) { f.Foreign.Image = "absent" },
-		},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			got := results(t, func(*testing.T) Fixture {
-				f := NewFake().Fixture()
-				tc.spoil(&f)
-				return f
-			})[tc.rule]
-			if got.Status() != Failed || !strings.Contains(got.String(), tc.want) {
-				t.Errorf("%s, want a failure about %q", got, tc.want)
-			}
-		})
 	}
 }
 

@@ -21,14 +21,20 @@ pass the profile, so checking the error is enough.
 
 ## The contract
 
-- Every method that fails leaves nothing behind.
+- A method that fails leaves nothing behind. When you cannot remove something,
+  say so in the error and let `Sweep` remove it later.
+- Cleanup never depends on the caller's context: clean up with a timeout of
+  your own when that context has ended.
 - `Prepare` creates everything but the workload's process, reads back what it
   created and probes it, and refuses when the report does not pass
   `Launch.Profile`.
 - `Start` repeats the checks that can have changed. When one fails it returns a
-  `*RefusedError`, runs nothing and removes the instance.
-- When a guarantee stops holding, stop the workload first, then close
-  `Broken`.
+  `*RefusedError`, runs nothing and removes the instance. A second `Start`
+  returns an error and leaves the running workload alone.
+- Close `Broken` when the isolation is lost **or can no longer be confirmed**,
+  for example when the engine cannot be reached. Stop the workload first; what
+  you cannot remove waits for `Sweep`. `Wait` then returns an error that says
+  why and matches `isolation.ErrBroken`.
 - Put the workload ID and the generation into the names and labels of every
   object. Two generations share none, and preparing a generation that exists
   fails.
@@ -36,6 +42,10 @@ pass the profile, so checking the error is enough.
   others and returns how many those were.
 - Open injections with the platform of the **image**, not of your process, and
   move the content with `Blob.Transfer`, which checks size and checksum.
+- `Launch.GatewayToken` gives the token with which **your** relay authenticates
+  the workload to the gateway; call it again to renew. It must never reach the
+  workload (environment, files, labels, command) nor logs, errors or reports. If
+  you need it, refuse a nil value in `Prepare`; if not, ignore it.
 
 ## Running the suite
 
@@ -57,6 +67,8 @@ func TestConformance(t *testing.T) {
             Breaks:   []isolationtest.Change{{Name: "the gateway gone", Apply: engine.stopGateway}},
             Restart:  func() isolation.Platform { return newPlatform(t, engine) },
             Foreign:  &isolationtest.Foreign{Image: armImage, Target: arm64},
+            Visible:  engine.visible,
+            NeedsToken: true,
         }
     })
 }
@@ -77,6 +89,19 @@ how the suite learns that something was left, or that a process ran.
 | `generations` | `Objects` |
 | `sweep` | `Objects`, `Workload`, `Restart` |
 | `target` | `Foreign` |
+| `gateway-token` | `Objects`, `Visible` |
+
+Set `NeedsToken` if the platform needs `Launch.GatewayToken`. Do not call
+`t.Parallel` in the function that returns the fixture.
+
+## What the suite cannot show
+
+- That the isolation holds: that is what probes against a real system are for.
+- That `Sweep` removes the remains of a `Validate` that crashed. There is no
+  hook that crashes one, so test it against your system.
+- That cleanup reports what it could not remove.
+- A gateway token in a place that no hook and no method shows, such as the
+  platform's own logs.
 
 ## Not verified
 

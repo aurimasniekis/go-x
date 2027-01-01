@@ -14,8 +14,14 @@
 //     mean enforced, and reached means missing.
 //   - An attempt that could not be made gives unknown.
 //
-// To get the control, run the same Input without Control from an ordinary
-// container and put [Output.Observations] into the Control of the second run.
+// To get the control, run the same Input from an ordinary container before the
+// sandbox run and again after it, and judge the sandbox's output against the
+// [Output.Observations] of both with [Output.Judge]. A target that stopped
+// answering in between then shows.
+//
+// A target that refuses is judged unknown: a filter that rejects and a service
+// that is gone look the same. A platform whose filter rejects instead of
+// dropping needs other evidence, such as its configuration.
 //
 // [Serve] does the same with JSON, for a probe that is a program of its own.
 //

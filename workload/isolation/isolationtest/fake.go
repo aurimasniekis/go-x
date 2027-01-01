@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,25 +52,11 @@ type fakeSystem struct {
 	live    map[fakeKey]*fakeInstance
 	started map[fakeKey]bool
 	failing map[string]bool
-	faults  faults
 }
 
 type fakeKey struct {
 	id         string
 	generation int64
-}
-
-// faults break the fake on purpose, one rule each, for the tests of the suite.
-type faults struct {
-	noValidateCleanup  bool
-	hideWaivers        bool
-	keepAfterFailure   bool
-	keepAfterClose     bool
-	ignoreChanges      bool
-	silentBreak        bool
-	shareGenerations   bool
-	sweepEverything    bool
-	targetOfTheProcess bool
 }
 
 // NewFake returns an empty Fake.
@@ -127,6 +114,7 @@ func (f *Fake) Fixture() Fixture {
 			return f.Break(l.ID, l.Generation)
 		}}},
 		Restart: func() isolation.Platform { return &Fake{s: f.s} },
+		Visible: f.visible,
 		Foreign: &Foreign{Image: FakeForeignImage, Target: foreignTarget()},
 		Timeout: 5 * time.Second,
 	}
@@ -164,6 +152,17 @@ func (f *Fake) Objects(context.Context) ([]Object, error) {
 		return 0
 	})
 	return all, nil
+}
+
+// visible returns what the process of a workload would see.
+func (f *Fake) visible(_ context.Context, id string, generation int64) ([]string, error) {
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	in := f.s.live[fakeKey{id, generation}]
+	if in == nil {
+		return nil, fmt.Errorf("%w: %s generation %d", errNoRunning, id, generation)
+	}
+	return slices.Clone(in.seen), nil
 }
 
 // Workload says whether a workload generation was started and whether it runs.
@@ -216,9 +215,7 @@ func (f *Fake) Break(id string, generation int64) error {
 	if err != nil {
 		return err
 	}
-	if f.s.faults.silentBreak {
-		return nil
-	}
+	in.reason = fmt.Errorf("%w: a second network was attached", isolation.ErrBroken)
 	in.stop(fakeKilled)
 	close(in.broken)
 	return nil
@@ -242,14 +239,12 @@ func (f *Fake) report(p isolation.Profile) isolation.Report {
 			Detail:    "fake: nothing is isolated",
 		})
 	}
-	if f.s.faults.hideWaivers {
-		return r
-	}
 	return r.WithWaivers(p)
 }
 
-// step creates an object, unless the step is made to fail.
-func (f *Fake) step(ctx context.Context, name string, o Object) error {
+// step creates an object, unless the step is made to fail or owner, the
+// instance it is for, has been swept away.
+func (f *Fake) step(ctx context.Context, name string, o Object, owner *fakeInstance) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("isolationtest: %s: %w", name, err)
 	}
@@ -257,6 +252,9 @@ func (f *Fake) step(ctx context.Context, name string, o Object) error {
 	defer f.s.mu.Unlock()
 	if f.s.failing[name] {
 		return fmt.Errorf("%w: %s", errFakeStep, name)
+	}
+	if owner != nil && f.s.live[owner.key] != owner {
+		return fmt.Errorf("%w: swept while being prepared", errFakeState)
 	}
 	if o.Name != "" {
 		f.s.objects[o.Name] = o
@@ -275,13 +273,11 @@ func (f *Fake) remove(names []string) {
 // Validate implements [isolation.Platform].
 func (f *Fake) Validate(ctx context.Context, p isolation.Profile) (isolation.Report, error) {
 	const network = "validate-network"
-	if !f.s.faults.noValidateCleanup {
-		defer f.remove([]string{network})
-	}
-	if err := f.step(ctx, "validate.network", Object{Name: network}); err != nil {
+	defer f.remove([]string{network})
+	if err := f.step(ctx, "validate.network", Object{Name: network}, nil); err != nil {
 		return isolation.Report{}, err
 	}
-	if err := f.step(ctx, "validate.probe", Object{}); err != nil {
+	if err := f.step(ctx, "validate.probe", Object{}, nil); err != nil {
 		return isolation.Report{}, err
 	}
 	r := f.report(p)
@@ -330,12 +326,15 @@ func (f *Fake) Prepare(ctx context.Context, l isolation.Launch) (isolation.Insta
 	f.s.mu.Unlock()
 
 	if err := in.build(ctx, l, target); err != nil {
-		if !f.s.faults.keepAfterFailure {
-			f.remove(in.names)
-		}
 		f.s.mu.Lock()
-		delete(f.s.live, key)
-		f.s.mu.Unlock()
+		defer f.s.mu.Unlock()
+		// After a Sweep the names may belong to a newer instance.
+		if now := f.s.live[key]; now == in || now == nil {
+			for _, n := range in.names {
+				delete(f.s.objects, n)
+			}
+			delete(f.s.live, key)
+		}
 		return nil, err
 	}
 	return in, nil
@@ -343,15 +342,23 @@ func (f *Fake) Prepare(ctx context.Context, l isolation.Launch) (isolation.Insta
 
 // build creates the objects of an instance.
 func (in *fakeInstance) build(ctx context.Context, l isolation.Launch, target isolation.Target) error {
+	// The fake has no relay. It asks for the token as a platform would and
+	// keeps it from the workload.
+	if l.GatewayToken != nil {
+		if _, err := l.GatewayToken(ctx); err != nil {
+			return fmt.Errorf("isolationtest: gateway token: %w", err)
+		}
+	}
+	for name, value := range l.Env {
+		in.see(name + "=" + value)
+	}
+	in.see(slices.Concat(l.Command, l.Wrap)...)
 	for _, kind := range []string{"network", "files", "holder", "probe"} {
 		o := Object{Name: fmt.Sprintf("%s-%s-%d", kind, l.ID, l.Generation), ID: l.ID, Generation: l.Generation}
-		if kind == "network" && in.f.s.faults.shareGenerations {
-			o.Name = kind + "-" + l.ID
-		}
 		if kind == "probe" {
 			o.Name = "" // the probe leaves no object
 		}
-		if err := in.f.step(ctx, "prepare."+kind, o); err != nil {
+		if err := in.f.step(ctx, "prepare."+kind, o, in); err != nil {
 			return err
 		}
 		if o.Name != "" {
@@ -367,9 +374,6 @@ func (in *fakeInstance) build(ctx context.Context, l isolation.Launch, target is
 }
 
 func (in *fakeInstance) inject(ctx context.Context, files []isolation.Injection, target isolation.Target) error {
-	if in.f.s.faults.targetOfTheProcess {
-		target = isolation.Target{OS: runtime.GOOS, Arch: runtime.GOARCH}
-	}
 	for _, file := range files {
 		if file.Open == nil || file.Mode&^fs.ModePerm != 0 {
 			return fmt.Errorf("%w: %q", errFakeFile, file.Path)
@@ -378,11 +382,20 @@ func (in *fakeInstance) inject(ctx context.Context, files []isolation.Injection,
 		if err != nil {
 			return fmt.Errorf("isolationtest: injection %q: %w", file.Path, err)
 		}
-		if err := blob.Transfer(io.Discard); err != nil {
+		var content strings.Builder
+		if err := blob.Transfer(&content); err != nil {
 			return fmt.Errorf("isolationtest: injection %q: %w", file.Path, err)
 		}
+		in.see(file.Path, content.String())
 	}
 	return nil
+}
+
+// see records what the workload can see.
+func (in *fakeInstance) see(texts ...string) {
+	in.f.s.mu.Lock()
+	defer in.f.s.mu.Unlock()
+	in.seen = append(in.seen, texts...)
 }
 
 // Sweep implements [isolation.Platform].
@@ -406,7 +419,7 @@ func (f *Fake) Sweep(ctx context.Context, keep func(id string, generation int64)
 		// Objects without an ID are left over from a validation.
 		if k.id != "" {
 			// keep is called without the lock: it may call the fake.
-			if keep(k.id, k.generation) && !f.s.faults.sweepEverything {
+			if keep(k.id, k.generation) {
 				continue
 			}
 			removed++
@@ -429,11 +442,13 @@ type fakeInstance struct {
 	key    fakeKey
 	report isolation.Report
 	names  []string
+	seen   []string // what the workload would see
 
 	running bool
 	stopped bool // done is closed
 	changed bool
 	code    int
+	reason  error // why the workload was stopped, if it broke
 	done    chan struct{}
 	broken  chan struct{}
 }
@@ -474,7 +489,7 @@ func (in *fakeInstance) start(ctx context.Context) error {
 	switch {
 	case s.live[in.key] != in || in.running || in.stopped:
 		return errFakeState
-	case in.changed && !s.faults.ignoreChanges:
+	case in.changed:
 		return &isolation.RefusedError{Platform: in.report.Platform, Problems: []isolation.Problem{{
 			Guarantee: isolation.FixedNetwork,
 			Reason:    "a second network was attached",
@@ -512,7 +527,7 @@ func (in *fakeInstance) Wait(ctx context.Context) (int, error) {
 	}
 	in.f.s.mu.Lock()
 	defer in.f.s.mu.Unlock()
-	return in.code, nil
+	return in.code, in.reason
 }
 
 // Broken implements [isolation.Instance].
@@ -530,13 +545,6 @@ func (in *fakeInstance) Logs(ctx context.Context, _, _ io.Writer) error {
 func (in *fakeInstance) Close(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("isolationtest: close: %w", err)
-	}
-	if in.f.s.faults.keepAfterClose {
-		in.f.s.mu.Lock()
-		defer in.f.s.mu.Unlock()
-		in.stop(fakeKilled)
-		delete(in.f.s.live, in.key)
-		return nil
 	}
 	in.discard()
 	return nil

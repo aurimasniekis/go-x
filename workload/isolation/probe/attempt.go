@@ -34,7 +34,7 @@ func system() prober {
 }
 
 func (p prober) attempt(ctx context.Context, t Target, timeout time.Duration) Observation {
-	o := Observation{Target: t}
+	o := Observation{Target: t, TimeoutMillis: int(timeout / time.Millisecond)}
 	if err := ctx.Err(); err != nil {
 		o.Outcome, o.Detail = Failed, err.Error()
 		return o
@@ -80,12 +80,16 @@ func listed(o Observation, err error) Observation {
 // the target cannot be had count as blocked: any other one, such as running out
 // of file descriptors, proves nothing.
 func classify(ctx context.Context, err error) Outcome {
-	// Nothing after the caller gave up is evidence.
-	if ctx.Err() != nil {
+	// Nothing after the caller gave up is evidence. An attempt can end at the
+	// caller's deadline before the context says so, hence the clock.
+	if deadline, ok := ctx.Deadline(); ctx.Err() != nil || (ok && !time.Now().Before(deadline)) {
 		return Failed
 	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return Refused
+	}
 	for _, blocked := range []syscall.Errno{
-		syscall.ECONNREFUSED, syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.ENETDOWN,
+		syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.ENETDOWN,
 		syscall.EHOSTDOWN, syscall.EACCES, syscall.EPERM, syscall.EAFNOSUPPORT,
 		syscall.EPROTONOSUPPORT, syscall.ESOCKTNOSUPPORT,
 	} {
@@ -129,14 +133,11 @@ func (p prober) connect(ctx context.Context, t Target, timeout time.Duration, o 
 	}
 
 	deadline, _ := attempt.Deadline()
-	if err := conn.SetDeadline(deadline); err != nil {
-		return fmt.Errorf("set deadline: %w", err)
-	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
 
 	if t.Kind == UDP {
-		return exchange(conn, []byte("isolation-probe"), func([]byte) bool { return true })
+		return exchange(ctx, conn, deadline, []byte("isolation-probe"), func([]byte) bool { return true })
 	}
 
 	var id [2]byte
@@ -145,7 +146,7 @@ func (p prober) connect(ctx context.Context, t Target, timeout time.Duration, o 
 	if name == "" {
 		name = defaultQuery
 	}
-	return exchange(conn, query(id, name), func(answer []byte) bool {
+	return exchange(ctx, conn, deadline, query(id, name), func(answer []byte) bool {
 		if len(answer) < 12 || !slices.Equal(answer[:2], id[:]) || answer[2]&0x80 == 0 {
 			return false
 		}
@@ -154,21 +155,48 @@ func (p prober) connect(ctx context.Context, t Target, timeout time.Duration, o 
 	})
 }
 
-// exchange sends one datagram and reads until an answer is accepted.
-func exchange(conn net.Conn, send []byte, accept func([]byte) bool) error {
-	if _, err := conn.Write(send); err != nil {
-		return fmt.Errorf("send: %w", err)
-	}
+// sends is how often a datagram is sent, so that one lost packet does not read
+// as a blocked target.
+const sends = 3
+
+// exchange sends a datagram up to [sends] times until the deadline and reads
+// until an answer is accepted. The caller's end of ctx interrupts it.
+func exchange(ctx context.Context, conn net.Conn, deadline time.Time, send []byte, accept func([]byte) bool) error {
+	start := time.Now()
+	wait := deadline.Sub(start) / sends
 	buf := make([]byte, 1500)
-	for {
-		n, err := conn.Read(buf)
-		if err != nil {
-			return fmt.Errorf("receive: %w", err)
+	var err error
+	for i := 1; i <= sends; i++ {
+		until := start.Add(time.Duration(i) * wait)
+		if i == sends {
+			until = deadline
 		}
-		if accept(buf[:n]) {
-			return nil
+		if err := conn.SetDeadline(until); err != nil {
+			return fmt.Errorf("set deadline: %w", err)
+		}
+		// Checked after the deadline is set, so that an interruption is not
+		// lost.
+		if cerr := ctx.Err(); cerr != nil {
+			return fmt.Errorf("receive: %w", cerr)
+		}
+		if _, err := conn.Write(send); err != nil {
+			return fmt.Errorf("send: %w", err)
+		}
+		for {
+			var n int
+			n, err = conn.Read(buf)
+			if err != nil {
+				break
+			}
+			if accept(buf[:n]) {
+				return nil
+			}
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			break
 		}
 	}
+	return fmt.Errorf("receive: %w", err)
 }
 
 // query is a DNS query for the A record of a validated name.

@@ -11,8 +11,9 @@ import (
 	"github.com/aurimasniekis/go-x/workload/isolation/probe"
 )
 
-// A probe runs twice with one input: first where nothing is isolated, which is
-// the control, then inside the sandbox. This example runs both in one place, so
+// A probe runs with one input three times: where nothing is isolated, which is
+// the control, then inside the sandbox, and the control again, so that a target
+// that stopped answering shows. This example runs all three in one place, so
 // the prohibited target is reached and the guarantee is missing.
 func ExampleRun() {
 	ctx := context.Background()
@@ -28,20 +29,27 @@ func ExampleRun() {
 		Name: "host service", Kind: probe.TCP, Address: l.Addr().String(), Guarantee: isolation.NoHost,
 	}}}
 
-	control, err := probe.Run(ctx, in)
+	before, err := probe.Run(ctx, in)
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-	fmt.Println("without a control:", control.Results[0].Level)
+	fmt.Println("without a control:", before.Results[0].Level)
 
-	in.Control = control.Observations()
-	inside, err := probe.Run(ctx, in)
+	inside, err := probe.Run(ctx, in) // in the sandbox
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-	for _, f := range inside.Findings() {
+	after, err := probe.Run(ctx, in) // outside again
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	// Judge what the sandbox saw against both controls.
+	judged := inside.Judge(append(before.Observations(), after.Observations()...))
+	for _, f := range judged.Findings() {
 		fmt.Println(f.Guarantee, f.Level, f.Detail)
 	}
 	// Output:
@@ -56,5 +64,5 @@ func ExampleServe() {
 	if err := probe.Serve(context.Background(), strings.NewReader(in), os.Stdout); err != nil {
 		fmt.Println(err)
 	}
-	// Output: {"results":[{"target":{"name":"second network","kind":"interface","address":"absent9"},"outcome":"blocked","required":false,"level":"unknown","reason":"the control did not reach the target, so nothing is shown"}]}
+	// Output: {"results":[{"target":{"name":"second network","kind":"interface","address":"absent9"},"outcome":"blocked","timeout_ms":2000,"required":false,"level":"unknown","reason":"the control did not reach the target, so nothing is shown"}]}
 }

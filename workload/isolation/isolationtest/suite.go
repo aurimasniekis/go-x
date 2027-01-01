@@ -46,6 +46,16 @@ type Fixture struct {
 	// Foreign is an image for another architecture than this process has.
 	Foreign *Foreign
 
+	// NeedsToken says that the platform needs Launch.GatewayToken, so the
+	// suite expects Prepare to ask for it and to refuse without it. When
+	// Launch has no GatewayToken the suite gives every launch a made-up one.
+	NeedsToken bool
+	// Visible returns everything that the process of a prepared or running
+	// workload generation can see of what the platform made: environment,
+	// command, labels and the content of files. The suite looks for the
+	// gateway token in it.
+	Visible func(ctx context.Context, id string, generation int64) ([]string, error)
+
 	// Timeout bounds each call and the wait for Broken; default one minute.
 	Timeout time.Duration
 }
@@ -100,21 +110,25 @@ type Rule string
 // The rules of the suite.
 const (
 	// RulePreflight: Capabilities creates nothing; Validate passes and removes
-	// what it created; Prepare passes, and its report satisfies the profile.
+	// what it created; Prepare passes, and its report satisfies the profile. A
+	// profile that excludes the platform's support state is refused.
 	RulePreflight Rule = "preflight"
 	// RuleWaivers: a waiver shows in the reports, and one without a reason
 	// refuses and leaves nothing.
 	RuleWaivers Rule = "waivers"
-	// RuleFailedSteps: nothing is left after a failed step, a canceled context,
-	// an injection that cannot be opened or one whose content does not match.
+	// RuleFailedSteps: nothing is left after a failed step, a context that is
+	// canceled before or during a call, an injection that cannot be opened or
+	// one whose content does not match. A good injection is accepted.
 	RuleFailedSteps Rule = "failed-steps"
-	// RuleClose: Close leaves nothing and can be repeated.
+	// RuleClose: Close leaves nothing and can be repeated. Before that, a
+	// second Start fails and changes nothing, Wait blocks while the workload
+	// runs and Logs works.
 	RuleClose Rule = "close"
 	// RuleStartRefuses: Start refuses when a check changed, runs nothing and
 	// leaves nothing.
 	RuleStartRefuses Rule = "start-refuses"
 	// RuleBroken: Broken closes when a guarantee stops holding, with the
-	// workload stopped.
+	// workload stopped, and Wait then returns an error matching ErrBroken.
 	RuleBroken Rule = "broken"
 	// RuleGenerations: two generations of a workload share no object, and a
 	// generation cannot be prepared twice.
@@ -123,13 +137,16 @@ const (
 	RuleSweep Rule = "sweep"
 	// RuleTarget: injections are opened for the platform of the image.
 	RuleTarget Rule = "target"
+	// RuleToken: the gateway token reaches nothing that the workload or a
+	// reader of reports, logs and errors can see.
+	RuleToken Rule = "gateway-token"
 )
 
 // Rules returns every rule, in the order the suite runs them.
 func Rules() []Rule {
 	return []Rule{
 		RulePreflight, RuleWaivers, RuleFailedSteps, RuleClose, RuleStartRefuses,
-		RuleBroken, RuleGenerations, RuleSweep, RuleTarget,
+		RuleBroken, RuleGenerations, RuleSweep, RuleTarget, RuleToken,
 	}
 }
 
@@ -177,6 +194,7 @@ func (r Result) String() string {
 
 // Run tests a platform against every rule, as one subtest each. newPlatform is
 // called once per rule, with that subtest, and should register its own cleanup.
+// It must not call t.Parallel: the rules of a platform run one after another.
 // A subtest fails on a violation and is skipped when its rule is not verified.
 //
 // newPlatform should set Fixture.Unavailable rather than skip the test itself;

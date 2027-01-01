@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
 )
@@ -35,6 +39,8 @@ func (r *run) check(rule Rule) {
 		r.sweep()
 	case RuleTarget:
 		r.target()
+	case RuleToken:
+		r.token()
 	}
 }
 
@@ -44,6 +50,10 @@ func (r *run) launch(name string, generation int64) isolation.Launch {
 	l.ID = strings.TrimPrefix(l.ID+"-"+string(r.res.Rule)+"-"+name, "-")
 	l.Generation = generation
 	l.Inject = slices.Clone(l.Inject)
+	l.Env = maps.Clone(l.Env)
+	if l.GatewayToken == nil {
+		l.GatewayToken = func(context.Context) (string, error) { return suiteToken, nil }
+	}
 	return l
 }
 
@@ -205,6 +215,37 @@ func (r *run) preflight() {
 	}
 	left("Capabilities")
 	r.preflighted(r.f.Launch.Profile)
+	r.excludedState()
+}
+
+// excludedState requires that a profile which does not allow the platform's
+// support state is refused.
+func (r *run) excludedState() {
+	ctx, cancel := r.context()
+	defer cancel()
+	// A failure of Validate is a violation of its own, reported above.
+	report, err := r.f.Platform.Validate(ctx, r.f.Launch.Profile)
+	if err != nil {
+		return
+	}
+	other := isolation.Incompatible
+	if report.Support == other {
+		other = isolation.Verified
+	}
+	p := r.f.Launch.Profile
+	p.AllowStates = []isolation.Support{other}
+
+	left := r.leftovers()
+	_, err = r.f.Platform.Validate(ctx, p)
+	r.refused("Validate with a profile that excludes the platform's state", err)
+	l := r.launch("state", 1)
+	l.Profile = p
+	in, err := r.f.Platform.Prepare(ctx, l)
+	if err == nil && in != nil {
+		r.cleanup(in)
+	}
+	r.refused("Prepare with a profile that excludes the platform's state", err)
+	left("a Prepare refused for the platform's state")
 }
 
 // withWaiver returns p with one more waiver.
@@ -255,6 +296,9 @@ func (r *run) refused(what string, err error) {
 
 func (r *run) failedSteps() {
 	r.canceled()
+	r.canceledMidway()
+	r.canceledStart()
+	r.goodInjection()
 	r.badInjections()
 
 	if len(r.f.Failures) == 0 {
@@ -282,6 +326,72 @@ func (r *run) canceled() {
 		}
 	}
 	left("a canceled Prepare")
+}
+
+// canceledMidway ends the context while Prepare runs, from an injection.
+func (r *run) canceledMidway() {
+	left := r.leftovers()
+	ctx, cancel := r.context()
+	defer cancel()
+	l := r.launch("midway", 1)
+	l.Inject = append(l.Inject, isolation.Injection{
+		Path: "/isolationtest", Mode: 0o444,
+		Open: func(context.Context, isolation.Target) (isolation.Blob, error) {
+			cancel()
+			return isolation.Blob{}, context.Canceled
+		},
+	})
+	in, err := r.f.Platform.Prepare(ctx, l)
+	if err == nil {
+		r.violate("Prepare succeeded although its context was canceled halfway")
+		if in != nil {
+			r.cleanup(in)
+			r.close(in)
+		}
+	}
+	left("a Prepare canceled halfway")
+}
+
+// canceledStart starts with a context that has ended.
+func (r *run) canceledStart() {
+	left := r.leftovers()
+	l := r.launch("start", 1)
+	in, ok := r.prepare(r.f.Platform, l)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithCancel(r.t.Context())
+	cancel()
+	if err := in.Start(ctx); err == nil {
+		r.violate("Start succeeded with a canceled context")
+	} else {
+		// Before Close: a failed Start removes everything itself.
+		left("a canceled Start")
+	}
+	r.close(in)
+}
+
+// goodInjection is the control of the bad ones: a platform that accepts no
+// injection at all would pass those.
+func (r *run) goodInjection() {
+	content := []byte("content")
+	file := injection(content, content)
+	open := file.Open
+	var opened atomic.Bool
+	file.Open = func(ctx context.Context, t isolation.Target) (isolation.Blob, error) {
+		opened.Store(true)
+		return open(ctx, t)
+	}
+	l := r.launch("good", 1)
+	l.Inject = append(l.Inject, file)
+	in, ok := r.prepare(r.f.Platform, l)
+	if !ok {
+		return
+	}
+	if !opened.Load() {
+		r.violate("a good injection was never opened")
+	}
+	r.close(in)
 }
 
 var errInjection = errors.New("isolationtest: this injection cannot be opened")
@@ -396,12 +506,49 @@ func (r *run) closing() {
 		if !ok || (started && !r.start(in)) {
 			return
 		}
+		if started {
+			r.startAgain(in, l)
+			r.whileRunning(in)
+		}
 		r.close(in)
 		left("Close")
 		r.close(in)
 		if s, ok := r.state(l); ok && s.Running {
 			r.violate("the workload runs after Close")
 		}
+	}
+}
+
+// startAgain requires that a second Start fails and changes nothing.
+func (r *run) startAgain(in isolation.Instance, l isolation.Launch) {
+	before, listed := r.objects()
+	ctx, cancel := r.context()
+	defer cancel()
+	if err := in.Start(ctx); err == nil {
+		r.violate("a second Start succeeded")
+	}
+	if listed {
+		r.kept(before, "a second Start")
+	}
+	if s, ok := r.state(l); ok && !s.Running {
+		r.violate("a second Start stopped the workload")
+	}
+}
+
+// waitProbe is how long Wait is given to show that it blocks.
+const waitProbe = 100 * time.Millisecond
+
+// whileRunning requires that Wait blocks and Logs works.
+func (r *run) whileRunning(in isolation.Instance) {
+	ctx, cancel := context.WithTimeout(r.t.Context(), min(r.f.Timeout, waitProbe))
+	defer cancel()
+	if _, err := in.Wait(ctx); err == nil || ctx.Err() == nil {
+		r.violate("Wait returned while the workload runs")
+	}
+	logs, done := r.context()
+	defer done()
+	if err := in.Logs(logs, io.Discard, io.Discard); err != nil {
+		r.violate("Logs of a running workload failed: %v", err)
 	}
 }
 
@@ -486,10 +633,12 @@ func (r *run) breakOne(in isolation.Instance, l isolation.Launch, change Change)
 	if s, ok := r.state(l); ok && s.Running {
 		r.violate("the workload still runs when Broken is closed after %s", change.Name)
 	}
-	// The exit code of a stopped workload is the platform's; only the return
-	// matters.
-	if _, err := in.Wait(ctx); err != nil && ctx.Err() != nil {
+	// The exit code of a stopped workload is the platform's.
+	switch _, err := in.Wait(ctx); {
+	case ctx.Err() != nil:
 		r.violate("Wait did not return after %s", change.Name)
+	case !errors.Is(err, isolation.ErrBroken):
+		r.violate("Wait after %s returned %v, which does not match ErrBroken", change.Name, err)
 	}
 }
 
@@ -593,21 +742,33 @@ func (r *run) generations() {
 	}
 }
 
+// key is one workload generation.
+type key struct {
+	id         string
+	generation int64
+}
+
 func (r *run) sweep() {
-	running, stale := r.launch("running", 1), r.launch("stale", 1)
+	// Two generations of one workload, of which only the newer one runs, and
+	// another workload: a Sweep that goes by the ID or by the generation
+	// alone takes too much.
+	stale, running, other := r.launch("same", 1), r.launch("same", 2), r.launch("other", 1)
+	if _, ok := r.prepare(r.f.Platform, stale); !ok {
+		return
+	}
 	keepRunning, ok := r.prepare(r.f.Platform, running)
 	if !ok || !r.start(keepRunning) {
 		return
 	}
-	if _, ok := r.prepare(r.f.Platform, stale); !ok {
+	if _, ok := r.prepare(r.f.Platform, other); !ok {
 		return
 	}
 	all, ok := r.objects()
 	if !ok {
 		return
 	}
-	spared, doomed := owned(all, running), owned(all, stale)
-	if len(spared) == 0 || len(doomed) == 0 {
+	spared, doomed := slices.Concat(owned(all, running), owned(all, other)), owned(all, stale)
+	if len(owned(all, running)) == 0 || len(owned(all, other)) == 0 || len(doomed) == 0 {
 		r.violate("the objects of a workload are not labeled with its ID and generation")
 		return
 	}
@@ -620,7 +781,7 @@ func (r *run) sweep() {
 	}
 
 	var mu sync.Mutex
-	asked := map[string]bool{}
+	asked := map[key]bool{}
 	ctx, cancel := r.context()
 	defer cancel()
 	// Everything but the stale generation counts as running, so that the suite
@@ -628,15 +789,18 @@ func (r *run) sweep() {
 	n, err := p.Sweep(ctx, func(id string, generation int64) bool {
 		mu.Lock()
 		defer mu.Unlock()
-		asked[id] = true
+		asked[key{id, generation}] = true
 		return id != stale.ID || generation != stale.Generation
 	})
 	if err != nil {
 		r.violate("Sweep failed: %v", err)
 		return
 	}
-	if !asked[stale.ID] || !asked[running.ID] {
-		r.violate("Sweep did not ask about every workload it found")
+	for _, l := range []*isolation.Launch{&stale, &running, &other} {
+		if !asked[key{l.ID, l.Generation}] {
+			r.violate("Sweep did not ask about every workload generation it found")
+			break
+		}
 	}
 	if n != 1 {
 		r.violate("Sweep says it removed %d workload generations, want 1", n)
@@ -694,5 +858,191 @@ func (r *run) target() {
 		if t != foreign.Target {
 			r.violate("the injection was opened for %s, and the image is %s", t, foreign.Target)
 		}
+	}
+}
+
+// suiteToken is the gateway token of launches that bring none. It is long and
+// unlikely, so that finding it anywhere is a leak.
+const suiteToken = "isolationtest-gateway-token-7f3c9a1e5b"
+
+// tokens records the gateway tokens that a platform was given.
+type tokens struct {
+	mu    sync.Mutex
+	given []string
+}
+
+func (k *tokens) source(next func(context.Context) (string, error)) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		token, err := next(ctx)
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if token != "" {
+			k.given = append(k.given, token)
+		}
+		return token, err
+	}
+}
+
+func (k *tokens) in(text string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.ContainsFunc(k.given, func(token string) bool { return strings.Contains(text, token) })
+}
+
+func (k *tokens) asked() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return len(k.given) > 0
+}
+
+// leak requires that no text holds a token. The message names the place and
+// never the token.
+func (r *run) leak(k *tokens, where string, texts ...string) {
+	if slices.ContainsFunc(texts, k.in) {
+		r.violate("the gateway token is in %s", where)
+	}
+}
+
+// leakJSON looks for a token in the JSON of a value.
+func (r *run) leakJSON(k *tokens, where string, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		r.violate("%s does not encode: %v", where, err)
+		return
+	}
+	r.leak(k, where, string(data))
+}
+
+func (r *run) leakError(k *tokens, where string, err error) {
+	if err != nil {
+		r.leak(k, where, err.Error())
+	}
+}
+
+// visible looks for a token in what the workload can see.
+func (r *run) visible(k *tokens, l isolation.Launch) {
+	if r.f.Visible == nil {
+		r.missing("no Visible hook")
+		return
+	}
+	ctx, cancel := r.context()
+	defer cancel()
+	texts, err := r.f.Visible(ctx, l.ID, l.Generation)
+	if err != nil {
+		r.missing("Visible hook failed: " + err.Error())
+		return
+	}
+	r.leak(k, "what the workload can see", texts...)
+}
+
+func (r *run) token() {
+	k := &tokens{}
+	launch := func(name string) isolation.Launch {
+		l := r.launch(name, 1)
+		l.GatewayToken = k.source(l.GatewayToken)
+		return l
+	}
+	r.tokenOfARun(k, launch("token"))
+	r.tokenInErrors(k, launch)
+	if r.f.NeedsToken {
+		if !k.asked() {
+			r.violate("Prepare never asked for the gateway token")
+		}
+		r.tokenRequired()
+	}
+}
+
+// tokenOfARun follows one workload and looks everywhere on the way.
+func (r *run) tokenOfARun(k *tokens, l isolation.Launch) {
+	ctx, cancel := r.context()
+	defer cancel()
+	in, ok := r.prepare(r.f.Platform, l)
+	if !ok {
+		return
+	}
+	r.leakJSON(k, "the report of the instance", in.Report())
+	// The platform got the map and the slices themselves.
+	for name, value := range l.Env {
+		r.leak(k, "the environment of the launch", name, value)
+	}
+	r.leak(k, "the command of the launch", slices.Concat(l.Command, l.Wrap)...)
+	if all, ok := r.objects(); ok {
+		for _, o := range all {
+			r.leak(k, "the name or label of an object", o.Name, o.ID)
+		}
+	}
+	r.visible(k, l)
+	if !r.start(in) {
+		return
+	}
+	r.visible(k, l)
+	var stdout, stderr bytes.Buffer
+	r.leakError(k, "the error of Logs", in.Logs(ctx, &stdout, &stderr))
+	r.leak(k, "the logs", stdout.String(), stderr.String())
+	r.close(in)
+
+	// Validate gets no launch: by now the platform has had the token.
+	report, err := r.f.Platform.Validate(ctx, l.Profile)
+	r.leakError(k, "the error of Validate", err)
+	r.leakJSON(k, "the report of Validate", report)
+}
+
+// tokenInErrors looks at the errors that the platform can be made to return.
+func (r *run) tokenInErrors(k *tokens, launch func(string) isolation.Launch) {
+	ctx, cancel := r.context()
+	defer cancel()
+
+	l := launch("error")
+	l.Inject = append(l.Inject, injection([]byte("content"), []byte("another")))
+	in, err := r.f.Platform.Prepare(ctx, l)
+	if err == nil && in != nil {
+		r.cleanup(in)
+	}
+	r.leakError(k, "the error of Prepare", err)
+
+	// One change and one break are enough to see these errors.
+	if len(r.f.Changes) > 0 {
+		l := launch("refused")
+		if in, ok := r.prepare(r.f.Platform, l); ok && r.f.Changes[0].Apply(ctx, l) == nil {
+			r.leakError(k, "the error of Start", in.Start(ctx))
+			r.close(in)
+		}
+	}
+	if len(r.f.Breaks) > 0 {
+		l := launch("broken")
+		in, ok := r.prepare(r.f.Platform, l)
+		if ok && r.start(in) && r.f.Breaks[0].Apply(ctx, l) == nil {
+			_, err := in.Wait(ctx)
+			r.leakError(k, "the error of Wait", err)
+			r.close(in)
+		}
+	}
+}
+
+var errNoToken = errors.New("isolationtest: no token")
+
+// tokenRequired requires a platform that needs a token to refuse without one.
+func (r *run) tokenRequired() {
+	for _, c := range []struct {
+		name  string
+		token func(context.Context) (string, error)
+	}{
+		{"without a GatewayToken", nil},
+		{"with a GatewayToken that fails", func(context.Context) (string, error) { return "", errNoToken }},
+	} {
+		left := r.leftovers()
+		l := r.launch("required", 1)
+		l.GatewayToken = c.token
+		ctx, cancel := r.context()
+		in, err := r.f.Platform.Prepare(ctx, l)
+		cancel()
+		if err == nil {
+			r.violate("Prepare succeeded %s", c.name)
+			if in != nil {
+				r.cleanup(in)
+				r.close(in)
+			}
+		}
+		left("Prepare " + c.name)
 	}
 }

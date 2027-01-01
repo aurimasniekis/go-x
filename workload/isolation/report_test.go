@@ -147,6 +147,48 @@ func TestCheckAbsentAndRepeated(t *testing.T) {
 	})
 }
 
+// A newer platform may report a guarantee that this version does not know: it
+// passes only when it is enforced with evidence that counts.
+func TestCheckUnknownGuarantee(t *testing.T) {
+	t.Parallel()
+
+	const added isolation.Guarantee = "network.added_later"
+	tests := []struct {
+		name     string
+		findings []isolation.Finding
+		reason   string
+	}{
+		{name: "enforced", findings: []isolation.Finding{{Level: isolation.Enforced, Evidence: []isolation.Evidence{isolation.ByProbe}}}},
+		{name: "missing", findings: []isolation.Finding{{Level: isolation.Missing}}, reason: "does not hold"},
+		{name: "unknown", findings: []isolation.Finding{{Level: isolation.Unknown}}, reason: "is unknown"},
+		{
+			name:     "version alone",
+			findings: []isolation.Finding{{Level: isolation.Enforced, Evidence: []isolation.Evidence{isolation.ByVersion}}},
+			reason:   "rests on a version number alone",
+		},
+		{
+			name: "one bad of two",
+			findings: []isolation.Finding{
+				{Level: isolation.Enforced, Evidence: []isolation.Evidence{isolation.ByProbe}},
+				{Level: isolation.Partial},
+			},
+			reason: "holds only partially",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := problems(t, with(added, tc.findings...).Check(isolation.Profile{}))
+			switch {
+			case tc.reason == "" && len(got) != 0:
+				t.Errorf("problems = %+v, want none", got)
+			case tc.reason != "" && (len(got) != 1 || got[0].Guarantee != added || got[0].Reason != tc.reason):
+				t.Errorf("problems = %+v, want %q", got, tc.reason)
+			}
+		})
+	}
+}
+
 func TestCheckSupport(t *testing.T) {
 	t.Parallel()
 
@@ -164,6 +206,7 @@ func TestCheckSupport(t *testing.T) {
 		{support: isolation.Experimental, allow: []isolation.Support{isolation.Experimental}},
 		{support: isolation.Verified, allow: []isolation.Support{isolation.Experimental}, refused: true},
 		{support: isolation.Verified, allow: []isolation.Support{}},
+		{support: "", allow: []isolation.Support{""}, refused: true},
 	}
 	for _, tc := range tests {
 		r := full()
@@ -186,7 +229,7 @@ func TestWaivers(t *testing.T) {
 	if err := r.Check(waive("no hypervisor here")); err != nil {
 		t.Errorf("Check with a waiver = %v", err)
 	}
-	for _, reason := range []string{"", " \t"} {
+	for _, reason := range []string{"", " \t", string(rune(0x200b)), "-"} {
 		got := problems(t, r.Check(waive(reason)))
 		if len(got) != 1 || got[0].Guarantee != isolation.NoVsock || got[0].Reason != "waived without a reason" {
 			t.Errorf("reason %q: problems = %+v", reason, got)
@@ -248,6 +291,34 @@ func TestRefusedErrorJSON(t *testing.T) {
 		if !strings.Contains(err.Error(), part) {
 			t.Errorf("Error() = %q, want %q in it", err, part)
 		}
+	}
+}
+
+func TestRefusedErrorText(t *testing.T) {
+	t.Parallel()
+
+	breaks := "a\nb\rc\td" + string(rune(0x2028)) + "e" + string(rune(0x2029)) + "f"
+	err := &isolation.RefusedError{Platform: breaks, Problems: []isolation.Problem{{Reason: breaks, Remedy: breaks}}}
+	const line = "a b c d e f"
+	if want := "isolation: refused on " + line + ": platform " + line + " (" + line + ")"; err.Error() != want {
+		t.Errorf("Error() = %q, want %q", err.Error(), want)
+	}
+
+	for _, v := range []any{isolation.RefusedError{}, &isolation.RefusedError{}} {
+		data, jerr := json.Marshal(v)
+		if jerr != nil || string(data) != `{"platform":"","problems":[]}` {
+			t.Errorf("JSON = %s, %v", data, jerr)
+		}
+	}
+}
+
+// A report without evidence must not pick up that of an earlier one.
+func TestReportDecodeReused(t *testing.T) {
+	t.Parallel()
+
+	data, err := json.Marshal(isolation.Report{Findings: []isolation.Finding{{Guarantee: isolation.NoHost}}})
+	if err != nil || !strings.Contains(string(data), `"evidence":null`) {
+		t.Errorf("JSON = %s, %v", data, err)
 	}
 }
 

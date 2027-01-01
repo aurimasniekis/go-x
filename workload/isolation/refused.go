@@ -1,8 +1,11 @@
 package isolation
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"unicode"
 )
 
 // ErrRefused matches every [*RefusedError] with errors.Is.
@@ -26,7 +29,31 @@ type RefusedError struct {
 	Problems []Problem `json:"problems"`
 }
 
-// Error lists every problem on one line.
+// MarshalJSON encodes Problems as an array, also when there is none.
+func (e RefusedError) MarshalJSON() ([]byte, error) {
+	type plain RefusedError
+	if e.Problems == nil {
+		e.Problems = []Problem{}
+	}
+	data, err := json.Marshal(plain(e))
+	if err != nil {
+		return nil, fmt.Errorf("isolation: encode refusal: %w", err)
+	}
+	return data, nil
+}
+
+// oneLine replaces what could start a new line in a log.
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == 0x2028 || r == 0x2029 {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// Error lists every problem on one line: control characters and line
+// separators in the texts become spaces.
 func (e *RefusedError) Error() string {
 	var b strings.Builder
 	b.WriteString("isolation: refused")
@@ -45,7 +72,7 @@ func (e *RefusedError) Error() string {
 		}
 		b.WriteString(name + " " + p.Reason + " (" + p.Remedy + ")")
 	}
-	return b.String()
+	return oneLine(b.String())
 }
 
 // Is reports whether target is [ErrRefused].
