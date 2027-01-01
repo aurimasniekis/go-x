@@ -18,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/audit"
-	"github.com/aurimasniekis/go-x/redact"
 )
 
 // The audit actions of the broker.
@@ -123,6 +122,10 @@ func New(bindings []Binding, opts ...Option) (*Broker, error) {
 // record, which takes its actor from it; canceling ctx does not stop the
 // record. [New] records nothing about the first set: the caller has no request
 // to attribute it to yet.
+//
+// Calls of Replace run one at a time, so that their records are in the order
+// of their swaps: a call waits for the record of an earlier one whatever ctx
+// says. The audit sink must not call Replace, which would deadlock.
 //
 // An invalid binding is an error as for [New]. On any error the old set stays.
 func (b *Broker) Replace(ctx context.Context, bindings []Binding) error {
@@ -237,9 +240,9 @@ func (b *Broker) Attach(ctx context.Context, tenant, ref string, out *http.Reque
 
 // use is one successful attach.
 type use struct {
-	done   func(status int)
-	entry  *entry
-	secret redact.Secret[string]
+	done     func(status int)
+	entry    *entry
+	material Material
 }
 
 // attach is Attach that also returns what it used.
@@ -296,7 +299,7 @@ func (b *Broker) attach(ctx context.Context, tenant, ref string, out *http.Reque
 			b.observer(ctx, seen)
 		}
 	}
-	return use{done: done, entry: e, secret: a.material.Secret}, nil
+	return use{done: done, entry: e, material: a.material}, nil
 }
 
 // refuseRedirect records and reports a redirect that will not be followed.

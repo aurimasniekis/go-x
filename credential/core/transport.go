@@ -16,8 +16,9 @@ const maxDrain = 4 << 10
 // response refers to it, not to the copy that carried the secret.
 //
 // When the upstream answers 401, the transport attaches again and sends once
-// more, but only if there is then another secret and the body can be sent
-// again (no body, or Request.GetBody is set). Otherwise the 401 is returned.
+// more, but only if there is then another secret or [Material.Username] and
+// the body can be sent again (no body, or Request.GetBody is set). Otherwise,
+// also when the provider fails, the 401 is returned.
 // If [Broker.Replace] ran meanwhile, the new binding is asked, and told of the
 // refusal when it still holds the refused secret.
 //
@@ -64,7 +65,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	// Look before attaching again, so that a use that will not be sent is not
 	// recorded.
-	if !t.newSecret(req.Context(), first) {
+	if !t.newMaterial(req.Context(), first) {
 		return res, nil
 	}
 	again := req.Clone(req.Context())
@@ -90,27 +91,32 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.send(again, second.done, req)
 }
 
-// newSecret reports whether another attach would put a secret on the request
-// that differs from the one the upstream refused in first.
-func (t *transport) newSecret(ctx context.Context, first use) bool {
+// newMaterial reports whether another attach would put a secret or user name
+// on the request that differs from what the upstream refused in first.
+func (t *transport) newMaterial(ctx context.Context, first use) bool {
 	e := t.broker.lookup(t.tenant, t.ref)
 	if e == nil {
 		return false
 	}
-	differs := func() (string, bool) {
+	differs := func() (string, bool, error) {
 		m, err := t.broker.material(ctx, e, t.ref)
 		if err != nil {
-			return "", false
+			return "", false, err
 		}
-		return m.Version, m.Secret.Reveal() != first.secret.Reveal()
+		used := first.material
+		other := m.Secret.Reveal() != used.Secret.Reveal() || m.Username != used.Username
+		return m.Version, other, nil
 	}
-	version, ok := differs()
+	version, ok, err := differs()
+	if err != nil {
+		return false
+	}
 	if !ok && e != first.entry {
 		// Replace swapped the binding and it has the refused secret: tell it.
 		e.refuse(version)
-		_, ok = differs()
+		_, ok, err = differs()
 	}
-	return ok
+	return ok && err == nil
 }
 
 // send sends out, reports the status and hides out from the caller.

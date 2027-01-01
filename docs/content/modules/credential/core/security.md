@@ -87,7 +87,8 @@ fails, the old set stays (with `WithBestEffortAudit` the swap happens and the
 loss is counted). Bindings that do not fit the recorder's default detail limit
 are counted in `omitted`; a recorder with a lower limit replaces the details
 with its truncation marker. The actor comes from the context. `New` records
-nothing about the first set.
+nothing about the first set. Calls of `Replace` wait for each other's record
+whatever their contexts say, and the audit sink must not call `Replace`.
 
 The record of a use says that the credential was put on a request, not that
 the request was sent or what it did. Without `WithAudit` nothing is recorded.

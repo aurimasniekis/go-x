@@ -37,7 +37,8 @@ func WithTimeout(d time.Duration) Option {
 	return func(c *config) { c.timeout = d }
 }
 
-// WithAudit records credential use. Before [Broker.Attach] returns
+// WithAudit records credential use and [Broker.Replace], which records the new
+// set before the swap and refuses with [ErrAudit] when that fails. Before [Broker.Attach] returns
 // successfully it records a "credential.use" event, and refuses the request
 // with [ErrAudit] when that fails (see [WithBestEffortAudit]). Refusals and an
 // upstream 401 are recorded too; a failed write of those is counted (see
@@ -49,16 +50,18 @@ func WithAudit(r *audit.Recorder) Option {
 	return func(c *config) { c.audit = r }
 }
 
-// WithBestEffortAudit lets a credential be used when its use cannot be
-// recorded. The loss is counted (see [Broker.AuditLost]) and reported in
-// [Observation.AuditLost]. The default is that a record is required.
+// WithBestEffortAudit lets a credential be used, and [Broker.Replace] swap the
+// bindings, when that cannot be recorded. The loss is counted (see
+// [Broker.AuditLost]) and, for a use, reported in [Observation.AuditLost]. The
+// default is that a record is required.
 func WithBestEffortAudit() Option {
 	return func(c *config) { c.bestEffort = true }
 }
 
 // WithObserver sets a function for metrics and logs. It is called once for
-// every [Broker.Attach] and once for its done call, on the caller's
-// goroutine, and must be safe for concurrent use.
+// every [Broker.Attach], once for its done call and once for a redirect that
+// [Broker.Transport] refuses, on the caller's goroutine, and must be safe for
+// concurrent use.
 func WithObserver(fn func(context.Context, Observation)) Option {
 	return func(c *config) { c.observer = fn }
 }

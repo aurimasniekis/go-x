@@ -20,14 +20,16 @@ var (
 	// ErrInvalidRequest means the request does not name one destination: it
 	// is nil or has no URL, its host is malformed, its Host field names
 	// something else than its URL, it uses URL.Opaque or CONNECT, or the
-	// scheme changed the destination.
+	// scheme changed the destination. It also means a method that is not a
+	// token of at most 32 bytes.
 	ErrInvalidRequest = errors.New("credential: invalid request")
 	// ErrUnavailable means no usable material: the provider failed, timed
 	// out, or returned material that has expired.
 	ErrUnavailable = errors.New("credential: credential is unavailable")
 	// ErrScheme means the scheme could not put the material on the request.
 	ErrScheme = errors.New("credential: scheme failed")
-	// ErrAudit means the use could not be recorded, so it was refused.
+	// ErrAudit means a use or a [Broker.Replace] could not be recorded, so it
+	// was refused.
 	ErrAudit = errors.New("credential: audit record failed")
 	// ErrRedirect means [Broker.Transport] was asked to follow a redirect.
 	ErrRedirect = errors.New("credential: will not follow a redirect")

@@ -67,13 +67,14 @@ func TestMethodAndTenantAreBounded(t *testing.T) {
 		}
 	}
 	events.Reset()
-	long := strings.Repeat("\xc3\xa9", 5000)
+	// The first byte puts a two-byte character across the limit.
+	long := "x" + strings.Repeat("\xc3\xa9", 5000)
 	_, err := b.Attach(t.Context(), long, "api", newRequest(t, "https://api.example.com/"))
 	if !errors.Is(err, credential.ErrUnknownRef) {
 		t.Fatal(err)
 	}
 	e := events.Events()[0]
-	if got, ok := e.Details["tenant"].(string); !ok || got != long[:256] || e.Details["host"] != "api.example.com" {
+	if got, ok := e.Details["tenant"].(string); !ok || got != long[:255] || e.Details["host"] != "api.example.com" {
 		t.Errorf("details = %.100v", e.Details)
 	}
 	for _, change := range []func(*credential.Binding){
@@ -401,5 +402,60 @@ func TestReplaceStartsRefreshStateAnew(t *testing.T) {
 	}
 	if !slices.Equal(stale, []string{"", "1", ""}) {
 		t.Errorf("stale = %q", stale)
+	}
+}
+
+func TestTransportAsksAFailingProviderOnce(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	failing := credential.Func(func(context.Context, string) (credential.Material, error) {
+		calls++
+		return credential.Material{}, errors.New("down")
+	})
+	b := newBroker(t, []credential.Binding{binding(credential.Static("v1"))})
+	var sent []string
+	base := echo(&sent, "v2", func() {
+		if err := b.Replace(t.Context(), []credential.Binding{binding(failing)}); err != nil {
+			t.Error(err)
+		}
+	})
+	res, err := b.Transport("acme", "api", base).RoundTrip(newRequest(t, "https://api.example.com/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized || len(sent) != 1 || calls != 1 {
+		t.Errorf("status %d, sends %d, provider calls %d", res.StatusCode, len(sent), calls)
+	}
+}
+
+func TestTransportRetriesACorrectedUsername(t *testing.T) {
+	t.Parallel()
+	basic := func(user string) []credential.Binding {
+		bd := binding(credential.Static(secret, credential.WithUsername(user)))
+		bd.Scheme = credential.Basic
+		return []credential.Binding{bd}
+	}
+	b := newBroker(t, basic("wrong"))
+	var users []string
+	base := roundTripper(func(r *http.Request) (*http.Response, error) {
+		user, _, _ := r.BasicAuth()
+		users = append(users, user)
+		status := http.StatusOK
+		if user != "right" {
+			status = http.StatusUnauthorized
+			if err := b.Replace(t.Context(), basic("right")); err != nil {
+				t.Error(err)
+			}
+		}
+		return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+	})
+	res, err := b.Transport("acme", "api", base).RoundTrip(newRequest(t, "https://api.example.com/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK || !slices.Equal(users, []string{"wrong", "right"}) {
+		t.Errorf("status %d, users %q", res.StatusCode, users)
 	}
 }
