@@ -95,6 +95,8 @@ do not weaken the check, skip it, or add `//nolint` without a reason.
   (`ulid`, `claude/headless`); related modules share a parent directory
   that is not itself a module. The package name is the last segment
   (`claude/headless` is package `headless`): short, lowercase, one word.
+  Exception: a `<parent>/core` module may take its parent's name (`policy/core`
+  is package `policy`; ADR 0009). `llm/core` and `herdr/core` keep `core`.
   Never `common`, `util`, `utils`, `helpers`, `shared`, `misc` or `base`,
   and no `vN` segments. No stutter (`ulid.Parse`, not `ulid.ParseULID`).
 - **Go version:** latest stable only. Library `go.mod` files say `go 1.N.P`,

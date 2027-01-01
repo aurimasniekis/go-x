@@ -118,7 +118,7 @@ func TestCreateNested(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"claude/headless", "claude/settings"} {
+	for _, name := range []string{"claude/headless", "claude/settings", "policy/core"} {
 		if _, err := scaffold.Create(f.Root, m, scaffold.Options{Name: name, Tier: repo.Feature, Description: "Nested " + name}); err != nil {
 			t.Fatalf("Create(%s): %v", name, err)
 		}
@@ -126,6 +126,19 @@ func TestCreateNested(t *testing.T) {
 	doc, _ := os.ReadFile(filepath.Join(f.Root, "claude", "headless", "doc.go"))
 	if !strings.Contains(string(doc), "\npackage headless\n") || !strings.HasPrefix(string(doc), "// Package headless is the claude/headless module. ") {
 		t.Errorf("claude/headless/doc.go:\n%s", doc)
+	}
+	// A core module takes its parent's package name; its module path keeps
+	// the core segment (ADR 0009).
+	core, _ := os.ReadFile(filepath.Join(f.Root, "policy", "core", "doc.go"))
+	if !strings.HasPrefix(string(core), "// Package policy is the policy/core module. ") || !strings.Contains(string(core), "\npackage policy\n") {
+		t.Errorf("policy/core/doc.go:\n%s", core)
+	}
+	example, _ := os.ReadFile(filepath.Join(f.Root, "policy", "core", "example_test.go"))
+	if !strings.HasPrefix(string(example), "package policy_test\n") {
+		t.Errorf("policy/core/example_test.go:\n%s", example)
+	}
+	if problems, err := structure.Check(t.Context(), f.Root); err != nil || len(problems) > 0 {
+		t.Errorf("structure.Check after nested Create = %v, %v", problems, err)
 	}
 	gomod, _ := os.ReadFile(filepath.Join(f.Root, "claude", "settings", "go.mod"))
 	if !strings.HasPrefix(string(gomod), "module example.com/x/claude/settings\n") {

@@ -6,6 +6,8 @@ summary: "Related modules may share a parent directory (claude/headless, claude/
 
 **Status:** Accepted, 2026-12-12
 
+**Amended by:** [ADR 0009](0009-core-package-name.md): a `<parent>/core` module may take its parent's name as its package name.
+
 ## Context
 
 ADR 0001 put every module in a top-level directory with a one-word name.
