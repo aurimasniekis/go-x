@@ -115,7 +115,9 @@ func TestRelayRole(t *testing.T) {
 		Listen: netip.MustParseAddr("127.0.0.1"), Ports: []uint16{port}, Gateway: inner.Addr().String(),
 	}, roots, "first-token\n")
 
-	ctx, cancel := context.WithCancel(t.Context())
+	// A stream that never arrives ends the test here, not at its timeout: the
+	// gateway stops serving, which ends Accept.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	served := make(chan error, 1)
 	go func() { served <- gateway.Serve(ctx) }()
@@ -125,7 +127,9 @@ func TestRelayRole(t *testing.T) {
 	run := func(ctx context.Context, c relay.ClientConfig) error {
 		c.ListenStream = func(ctx context.Context, network, address string) (net.Listener, error) {
 			l, err := (&net.ListenConfig{}).Listen(ctx, network, address)
-			close(listening)
+			if err == nil {
+				close(listening)
+			}
 			return l, err
 		}
 		return relay.Run(ctx, c)
@@ -149,11 +153,15 @@ func TestRelayRole(t *testing.T) {
 		}
 		accepted, err := gateway.Service(relay.TCP).Accept()
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("no stream: %v: %s", err, log.String())
 		}
 		conn, ok := accepted.(*relay.Conn)
 		if !ok || conn.Token() != token {
 			t.Fatalf("token of the stream is not %q", token)
+		}
+		deadline, _ := ctx.Deadline()
+		if err := errors.Join(workload.SetDeadline(deadline), conn.SetDeadline(deadline)); err != nil {
+			t.Fatal(err)
 		}
 		if _, err := workload.Write([]byte("ping")); err != nil {
 			t.Fatal(err)

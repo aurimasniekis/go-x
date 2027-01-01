@@ -7,16 +7,19 @@ package bootstrap_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/workload/bootstrap"
 )
@@ -46,10 +49,15 @@ func wrapped(t *testing.T, dir string, command ...string) []string {
 	return append([]string{hostBinary(t), "exec", "--config", dir, "--"}, command...)
 }
 
-// command is argv as a process of the test.
+// command is argv as a process of the test. It is killed if it hangs, so that
+// the test fails and says where.
 func command(t *testing.T, argv []string) *exec.Cmd {
 	t.Helper()
-	return exec.CommandContext(t.Context(), argv[0], argv[1:]...) //nolint:gosec // G204: the tests' own command lines
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute*2)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: the tests' own command lines
+	cmd.WaitDelay = 10 * time.Second                      // a child of the command may hold its output open
+	return cmd
 }
 
 // run starts argv and returns its output and how it ended.
@@ -261,20 +269,35 @@ func start(t *testing.T, argv []string, fromStderr bool) *exec.Cmd {
 	return cmd
 }
 
+// catchIgnored makes processes of this test start with SIGHUP and SIGINT at
+// their defaults, also when the test itself was started with them ignored, as
+// by nohup: a shell cannot trap a signal that was ignored when it started.
+func catchIgnored(t *testing.T) {
+	t.Helper()
+	for _, s := range []os.Signal{syscall.SIGHUP, syscall.SIGINT} {
+		if signal.Ignored(s) {
+			caught := make(chan os.Signal, 1)
+			signal.Notify(caught, s)
+			t.Cleanup(func() { signal.Stop(caught) })
+		}
+	}
+}
+
 // A signal sent to the process reaches the command.
 func TestExecPassesSignals(t *testing.T) {
 	t.Parallel()
+	catchIgnored(t)
 	dir := configured(t, bootstrap.Config{})
 	signals := map[string]syscall.Signal{
 		"TERM": syscall.SIGTERM, "INT": syscall.SIGINT, "HUP": syscall.SIGHUP,
 		"QUIT": syscall.SIGQUIT, "USR1": syscall.SIGUSR1, "USR2": syscall.SIGUSR2,
 	}
-	for name, signal := range signals {
+	for name, sig := range signals {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			script := "trap 'kill $!; exit 42' " + name + "; sleep 60 >/dev/null & echo ready; wait"
 			cmd := start(t, wrapped(t, dir, "sh", "-c", script), false)
-			if err := cmd.Process.Signal(signal); err != nil {
+			if err := cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
 			}
 			_ = cmd.Wait()
