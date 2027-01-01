@@ -25,16 +25,13 @@ type portListener struct {
 }
 
 type portConn struct {
-	net.Conn
-	port    uint16
-	aborted *atomic.Bool
+	*net.TCPConn
+	port uint16
 }
 
 func (c *portConn) LocalAddr() net.Addr {
 	return net.TCPAddrFromAddrPort(netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 9, 9, 9}), c.port))
 }
-
-func (c *portConn) CloseWrite() error { return c.Conn.(*net.TCPConn).CloseWrite() }
 
 func (l *portListener) Accept() (net.Conn, error) {
 	c, err := l.Listener.Accept()
@@ -42,11 +39,12 @@ func (l *portListener) Accept() (net.Conn, error) {
 		return nil, err
 	}
 	l.accepted.Add(1)
-	return &portConn{Conn: c, port: l.port}, nil
+	tcp, ok := c.(*net.TCPConn)
+	if !ok {
+		return nil, errors.New("not a TCP connection")
+	}
+	return &portConn{TCPConn: tcp, port: l.port}, nil
 }
-
-// SetLinger lets a relay reset the connection, as it does a *net.TCPConn.
-func (c *portConn) SetLinger(seconds int) error { return c.Conn.(*net.TCPConn).SetLinger(seconds) }
 
 func listen(t *testing.T) net.Listener {
 	t.Helper()
@@ -157,7 +155,8 @@ func (s *transparent) dial(t *testing.T) net.Conn {
 func (s *transparent) tlsTo(t *testing.T, config *tls.Config) (*tls.Conn, error) {
 	t.Helper()
 	c := tls.Client(s.dial(t), config)
-	return c, c.HandshakeContext(t.Context())
+	err := c.HandshakeContext(t.Context())
+	return c, err
 }
 
 // transparentEnv is a gateway that identifies connections as alice.
@@ -226,7 +225,10 @@ func newCounter(t *testing.T) *counter {
 	return c
 }
 
-func (c *counter) port(t *testing.T) uint16 { return portOf(t, c.l.Addr().String()) }
+func (c *counter) port(t *testing.T) uint16 {
+	t.Helper()
+	return portOf(t, c.l.Addr().String())
+}
 
 // connections returns how many connections others have opened. Connections are
 // accepted in the order they were made, so once a probe of its own is in, all

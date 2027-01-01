@@ -99,7 +99,9 @@ fmt.Println("ended", err)
 
 _ = conn.Close()
 cancel()
-<-served
+if err := <-served; !errors.Is(err, context.Canceled) {
+    panic(err)
+}
 _ = database.Close()
 ```
 
@@ -202,7 +204,9 @@ fetch(&http.Client{Transport: transport}, http.MethodGet, fmt.Sprintf("http://ap
 
 transport.CloseIdleConnections()
 cancel()
-<-served
+if err := <-served; !errors.Is(err, context.Canceled) {
+    panic(err)
+}
 ```
 
 Output:

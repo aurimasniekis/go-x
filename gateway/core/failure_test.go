@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -31,8 +32,8 @@ import (
 )
 
 // captureHello returns the records a client of this configuration starts with.
-func captureHello(t testing.TB, config *tls.Config) []byte {
-	t.Helper()
+func captureHello(tb testing.TB, config *tls.Config) []byte {
+	tb.Helper()
 	client, server := net.Pipe()
 	done := make(chan struct{})
 	go func() {
@@ -41,24 +42,26 @@ func captureHello(t testing.TB, config *tls.Config) []byte {
 	}()
 	header := make([]byte, 5)
 	if _, err := io.ReadFull(server, header); err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	hello := make([]byte, binary.BigEndian.Uint16(header[3:]))
 	if _, err := io.ReadFull(server, hello); err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	_ = server.Close()
 	<-done
-	return append(header, hello...)
+	return slices.Concat(header, hello)
 }
 
-func helloFor(t testing.TB, name string) []byte {
-	return captureHello(t, &tls.Config{ServerName: name, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}) //nolint:gosec // only the hello is used
+func helloFor(tb testing.TB, name string) []byte {
+	tb.Helper()
+	return captureHello(tb, &tls.Config{ServerName: name, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}) //nolint:gosec // only the hello is used
 }
 
 // captureECHHello is a hello that has an encrypted_client_hello extension and
 // names public in the clear.
 func captureECHHello(t *testing.T, public string) []byte {
+	t.Helper()
 	return captureHello(t, &tls.Config{
 		ServerName: "hidden.example.com", InsecureSkipVerify: true, MinVersion: tls.VersionTLS13, //nolint:gosec // only the hello is used
 		EncryptedClientHelloConfigList: echList(t, public),
@@ -73,8 +76,8 @@ func echList(t *testing.T, public string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vector := func(b []byte) []byte { return append(binary.BigEndian.AppendUint16(nil, uint16(len(b))), b...) } //nolint:gosec // short
-	contents := []byte{1, 0x00, 0x20}                                                                           // config id, DHKEM(X25519)
+	vector := func(b []byte) []byte { return append(binary.BigEndian.AppendUint16(nil, uint16(len(b))), b...) }
+	contents := []byte{1, 0x00, 0x20} // config id, DHKEM(X25519)
 	contents = append(contents, vector(key.PublicKey().Bytes())...)
 	contents = append(contents, vector([]byte{0, 1, 0, 1})...) // HKDF-SHA256, AES-128-GCM
 	contents = append(contents, 64, byte(len(public)))
@@ -119,6 +122,7 @@ func TestFailureNeverOpensPassthrough(t *testing.T) {
 	ends := func(c net.Conn) { _, _ = io.Copy(io.Discard, c) }
 	handshake := func(config func(*env) *tls.Config) func(*testing.T, *env, *transparent) {
 		return func(t *testing.T, e *env, s *transparent) {
+			t.Helper()
 			if _, err := s.tlsTo(t, config(e)); err == nil {
 				t.Error("the handshake succeeded")
 			}
@@ -158,6 +162,7 @@ func TestFailureNeverOpensPassthrough(t *testing.T) {
 		{
 			row: "client aborts in the handshake", decide: passthrough, code: "bad_client_hello",
 			connect: func(t *testing.T, _ *env, s *transparent) {
+				t.Helper()
 				c := s.dial(t)
 				write(t, c, helloFor(t, name)[:40])
 				_ = c.Close()
@@ -166,6 +171,7 @@ func TestFailureNeverOpensPassthrough(t *testing.T) {
 		{
 			row: "client aborts after the hello", code: "",
 			connect: func(t *testing.T, _ *env, s *transparent) {
+				t.Helper()
 				c := s.dial(t)
 				write(t, c, helloFor(t, name))
 				_ = c.Close()
@@ -175,6 +181,7 @@ func TestFailureNeverOpensPassthrough(t *testing.T) {
 			row: "ClientHello too slow", decide: passthrough, code: "bad_client_hello",
 			opts: []gateway.Option{gateway.WithReadHeaderTimeout(100 * time.Millisecond)},
 			connect: func(t *testing.T, _ *env, s *transparent) {
+				t.Helper()
 				c := s.dial(t)
 				write(t, c, helloFor(t, name)[:40])
 				ends(c)
@@ -183,6 +190,7 @@ func TestFailureNeverOpensPassthrough(t *testing.T) {
 		{
 			row: "ClientHello too large", decide: passthrough, code: "bad_client_hello",
 			connect: func(t *testing.T, _ *env, s *transparent) {
+				t.Helper()
 				c := s.dial(t)
 				// A handshake message that says it has more than 64 KiB.
 				record := append([]byte{22, 3, 1, 0x40, 0x00, 1, 0x01, 0x10, 0x00}, make([]byte, 1<<14-4)...)
@@ -196,18 +204,24 @@ func TestFailureNeverOpensPassthrough(t *testing.T) {
 		{
 			row: "ClientHello cut into single bytes and left unfinished", decide: passthrough, code: "bad_client_hello",
 			connect: func(t *testing.T, _ *env, s *transparent) {
+				t.Helper()
 				c := s.dial(t)
 				hello := helloFor(t, name)
 				for i := range len(hello) - 1 {
 					write(t, c, hello[i:i+1])
 				}
-				_ = c.(*net.TCPConn).CloseWrite()
+				tcp, ok := c.(*net.TCPConn)
+				if !ok {
+					t.Fatalf("a %T", c)
+				}
+				_ = tcp.CloseWrite()
 				ends(c)
 			},
 		},
 		{
 			row: "not TLS on a TLS port", decide: passthrough, code: "bad_client_hello",
 			connect: func(t *testing.T, _ *env, s *transparent) {
+				t.Helper()
 				c := s.dial(t)
 				write(t, c, []byte("SSH-2.0-client\r\n"))
 				ends(c)
@@ -227,6 +241,7 @@ func TestFailureNeverOpensPassthrough(t *testing.T) {
 		{
 			row: "passthrough without an exception", code: "", decide: passthrough,
 			connect: func(t *testing.T, e *env, s *transparent) {
+				t.Helper()
 				// It is inspected instead, and the client sends nothing.
 				c, err := s.tlsTo(t, e.caConfig(name))
 				if err != nil {
@@ -351,8 +366,7 @@ func TestTransparentPassthrough(t *testing.T) {
 				// as being told so by the upstream's own answer.
 				config.EncryptedClientHelloConfigList = echList(t, gatewaytest.Host)
 				_, err := s.tlsTo(t, config)
-				var rejected *tls.ECHRejectionError
-				if !errors.As(err, &rejected) {
+				if _, ok := errors.AsType[*tls.ECHRejectionError](err); !ok {
 					t.Fatalf("handshake: %v", err)
 				}
 				return
@@ -472,7 +486,9 @@ func TestNeverDialsItsOwnListeners(t *testing.T) {
 			go func() { served <- e.gateway.ServeTransparent(ctx, l, plan(l.port)) }()
 			t.Cleanup(func() {
 				cancel()
-				<-served
+				if err := <-served; !errors.Is(err, context.Canceled) {
+					t.Error(err)
+				}
 			})
 			s := &transparent{l: l, addr: l.Addr().String()}
 			url := "://" + net.JoinHostPort(gatewaytest.Host, portText(l.port)) + "/x"

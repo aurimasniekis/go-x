@@ -16,7 +16,7 @@ type bytesConn struct {
 	written int
 }
 
-func (c *bytesConn) Read(p []byte) (int, error)  { return c.r.Read(p) } //nolint:wrapcheck // a Reader
+func (c *bytesConn) Read(p []byte) (int, error)  { return c.r.Read(p) }
 func (c *bytesConn) Write(p []byte) (int, error) { c.written += len(p); return len(p), nil }
 func (c *bytesConn) Close() error                { return nil }
 func (c *bytesConn) SetDeadline(time.Time) error { return nil }

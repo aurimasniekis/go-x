@@ -2,6 +2,7 @@ package gateway_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -97,7 +98,9 @@ func BenchmarkTransparentForward(b *testing.B) {
 	}()
 	b.Cleanup(func() {
 		cancel()
-		<-served
+		if err := <-served; !errors.Is(err, context.Canceled) {
+			b.Error(err)
+		}
 	})
 	request := []byte("GET / HTTP/1.0\r\n\r\n")
 	for b.Loop() {

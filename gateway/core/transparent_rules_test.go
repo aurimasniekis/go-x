@@ -1,4 +1,3 @@
-//nolint:bodyclose // the helpers close the bodies they return
 package gateway_test
 
 import (

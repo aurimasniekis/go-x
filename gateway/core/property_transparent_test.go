@@ -1,4 +1,3 @@
-//nolint:bodyclose // the helpers close the bodies they return
 package gateway_test
 
 import (
@@ -126,14 +125,20 @@ func sendThrough(t *testing.T, g *gateway.Gateway, port uint16, plan gateway.Tra
 	go func() { served <- g.ServeTransparent(ctx, l, plan) }()
 	defer func() {
 		cancel()
-		<-served
+		if err := <-served; !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
 	}()
 	s := &transparent{addr: l.Addr().String()}
 	conn := s.dial(t)
 	defer func() { _ = conn.Close() }()
 	// The gateway may refuse before all of it is written.
 	_, _ = conn.Write(sent)
-	_ = conn.(*net.TCPConn).CloseWrite()
+	tcp, ok := conn.(*net.TCPConn)
+	if !ok {
+		t.Fatalf("a %T", conn)
+	}
+	_ = tcp.CloseWrite()
 	back, _ := io.ReadAll(conn)
 	return string(back)
 }

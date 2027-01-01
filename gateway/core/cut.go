@@ -39,8 +39,8 @@ func (g *Gateway) CutWhere(match func(Flow) bool) int {
 	}
 	g.mu.Unlock()
 	var selected []*flow
-	for f, seen := range open {
-		if match(seen) {
+	for f := range open {
+		if match(open[f]) {
 			selected = append(selected, f)
 		}
 	}

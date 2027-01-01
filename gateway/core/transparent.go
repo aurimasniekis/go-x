@@ -242,7 +242,7 @@ func (g *Gateway) serveConn(parent context.Context, c net.Conn, plan listenerPla
 	case forwarded:
 		g.connectFlow(client, info, opened, forward)
 	case service == ServiceTLS:
-		g.serveHello(client, info, opened, port)
+		g.serveHello(client, info, opened, port) //nolint:contextcheck // it uses the context of the flow
 	default:
 		g.serveHTTP(c, info, opened, port)
 	}

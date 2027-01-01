@@ -275,7 +275,9 @@ func ExampleGateway_ServeTransparent() {
 
 	transport.CloseIdleConnections()
 	cancel()
-	<-served
+	if err := <-served; !errors.Is(err, context.Canceled) {
+		panic(err)
+	}
 	// Output:
 	// transparent GET api.example.com /v1
 	// 403 {"code":"denied","message":"not allowed"}
@@ -341,7 +343,9 @@ func ExampleGateway_CutWhere() {
 
 	_ = conn.Close()
 	cancel()
-	<-served
+	if err := <-served; !errors.Is(err, context.Canceled) {
+		panic(err)
+	}
 	_ = database.Close()
 	// Output:
 	// ready
