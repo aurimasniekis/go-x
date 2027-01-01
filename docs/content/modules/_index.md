@@ -72,6 +72,7 @@ Import the ones you need and pin each independently.
 | [metrics](metrics/_index.md) | feature | Prometheus metrics for HTTP services: a private registry with runtime, build and readiness metrics, HTTP middleware with bounded labels, store, job, backup and health metrics, and test helpers. |
 | [natsoutbox](natsoutbox/_index.md) | feature | NATS JetStream publisher for the outbox relay: subject mapping, message-ID deduplication, checked publish acks, error classification and a test fake. |
 | [netpolicy](netpolicy/_index.md) | foundation | SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies. |
+| [network/dns](network/dns/_index.md) | feature | Small DNS server for answers decided by a function: UDP and TCP, per-listener limits, static zones and an observer. |
 | [objstore](objstore/_index.md) | foundation | Blob store interface with local-disk and S3 backends: checksum-verified puts, seekable objects, copy and migrate between backends, and content-addressed storage with deduplication and GC. |
 | [oggopus](oggopus/_index.md) | feature | Pure-Go (no cgo) Ogg/Opus encode and decode of mono PCM, with Telegram voice-note helpers (duration and waveform). |
 | [openaistt](openaistt/_index.md) | foundation | OpenAI-compatible speech to text over POST /v1/audio/transcriptions (OpenAI, Groq, whisper.cpp servers) as a speech.Transcriber, with usage and speech error mapping. |
