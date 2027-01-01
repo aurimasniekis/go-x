@@ -91,25 +91,42 @@ func (g *Gateway) connect(parent context.Context, client front, info *flowInfo, 
 		return
 	}
 	defer g.close(f)
+	g.connectFlow(client, info, f, to)
+}
+
+// connectFlow decides an open connection flow and runs it. It is the one place
+// a tunnel starts.
+func (g *Gateway) connectFlow(client front, info *flowInfo, f *flow, to authority) {
+	info.op.Host, info.op.Port = to.host, to.port
 	info.op.FlowID = f.id
+	if to.ip && !g.ipLiterals {
+		g.deny(client, info, refuseIPLiteral())
+		return
+	}
+	// A forwarded connection is never inspected, so it is a tunnel or
+	// nothing, and needs what every tunnel needs.
+	forwarded := info.op.Entry == EntryForward
+	info.op.WillInspect = !forwarded && g.alwaysInspects(info.op)
 
 	// The connection is decided before a certificate is asked for or an
 	// upstream is contacted.
-	info.op.WillInspect = g.alwaysInspects(info.op)
 	d, ref := g.authorize(f, info.op)
 	info.verdict = d.verdict
 	switch {
 	case ref != nil:
 		g.deny(client, info, ref)
-	case g.tunnels(info.op, d.verdict):
-		if !tunnelCarries(d.verdict) {
+	case g.tunnels(info.op, d.verdict) && (!forwarded || !g.alwaysInspects(info.op)):
+		switch {
+		case !tunnelCarries(d.verdict):
 			g.deny(client, info, refuseTunnelRules())
-			return
+		case info.hidden && !g.opaqueHello:
+			g.deny(client, info, refuseHiddenName())
+		default:
+			d.tunnel = true
+			f.run(d)
+			g.serveTunnel(client, info, f, to, d)
 		}
-		d.tunnel = true
-		f.run(d)
-		g.serveTunnel(client, info, f, to, d)
-	case g.mode == TLSDisabled || g.mode == TLSPassthrough:
+	case forwarded || g.mode == TLSDisabled || g.mode == TLSPassthrough:
 		g.deny(client, info, refuseTunnel())
 	default:
 		// The connection itself uses no credential.
@@ -152,13 +169,20 @@ type bufferedConn struct {
 	r *bufio.Reader
 }
 
-// Read reads the buffered bytes first. A net.Conn returns io.EOF as it is.
-func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) } //nolint:wrapcheck // see above
+// Read reads the buffered bytes first and then the connection itself: through
+// the server's reader, the end of the client's input would end the context of
+// its request. A net.Conn returns io.EOF as it is.
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	if c.r.Buffered() > 0 {
+		return c.r.Read(p) //nolint:wrapcheck // see above
+	}
+	return c.Conn.Read(p) //nolint:wrapcheck // see above
+}
 
 // CloseWrite half closes the connection.
 func (c *bufferedConn) CloseWrite() error { return closeWrite(c.Conn) }
 
-func closeWrite(c net.Conn) error {
+func closeWrite(c io.Closer) error {
 	var err error
 	if hc, ok := c.(interface{ CloseWrite() error }); ok {
 		err = hc.CloseWrite()
@@ -209,71 +233,8 @@ func (g *Gateway) serveTunnel(front front, info *flowInfo, f *flow, to authority
 	}
 	defer func() { _ = client.Close() }()
 
-	var closed sync.WaitGroup
-	closed.Add(1)
-	release := context.AfterFunc(f.ctx, func() {
-		defer closed.Done()
-		_ = client.Close()
-		_ = upstream.Close()
-	})
-
-	var sent, received, last atomic.Int64
-	last.Store(g.clock.Now().UnixNano())
-	var copies sync.WaitGroup
-	pipe := func(dst, src net.Conn, n *atomic.Int64) {
-		buf := make([]byte, 32<<10)
-		for {
-			read, err := src.Read(buf)
-			if read > 0 {
-				last.Store(g.clock.Now().UnixNano())
-				wrote, werr := dst.Write(buf[:read])
-				n.Add(int64(wrote))
-				if werr != nil {
-					err = werr
-				}
-			}
-			if err != nil {
-				if errors.Is(err, io.EOF) {
-					_ = closeWrite(dst) // half close: the other way goes on
-				} else {
-					_ = client.Close()
-					_ = upstream.Close()
-				}
-				return
-			}
-		}
-	}
-	copies.Go(func() { pipe(upstream, client, &sent) })
-	copies.Go(func() { pipe(client, upstream, &received) })
-	finished := make(chan struct{})
-	go func() {
-		copies.Wait()
-		close(finished)
-	}()
-
-	idle := g.clock.After(g.idleTimeout)
-	for waiting := true; waiting; {
-		select {
-		case <-finished:
-			waiting = false
-		case <-idle:
-			quiet := g.clock.Now().Sub(time.Unix(0, last.Load()))
-			if quiet >= g.idleTimeout {
-				f.cancel(errIdle)
-				idle = nil
-				continue
-			}
-			idle = g.clock.After(g.idleTimeout - quiet)
-		}
-	}
-	code := ""
-	if f.ctx.Err() != nil {
-		code = causeCode(context.Cause(f.ctx))
-	}
-	if !release() {
-		closed.Wait()
-	}
-	end(Summary{Status: http.StatusOK, Code: code, Sent: sent.Load(), Received: received.Load()})
+	sent, received, code := g.splice(f, client, upstream, nil)
+	end(Summary{Status: http.StatusOK, Code: code, Sent: sent, Received: received})
 }
 
 // serveInspected terminates TLS on the connection and serves the requests in
@@ -302,13 +263,10 @@ func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to author
 	protocols := &http.Protocols{}
 	protocols.SetHTTP1(true)
 	protocols.SetHTTP2(true)
-	gone := make(chan struct{})
-	var once sync.Once
-	listener := &oneListener{closed: make(chan struct{})}
-	identity := info.identity
+	identity, entry := info.identity, info.op.Entry
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			g.serveInner(w, r, identity, to)
+			g.serveInner(w, r, identity, entry, to)
 		}),
 		TLSConfig:         config,
 		Protocols:         protocols,
@@ -318,14 +276,6 @@ func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to author
 		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(g.log.Handler(), slog.LevelDebug),
 		BaseContext:       func(net.Listener) context.Context { return f.ctx },
-		ConnState: func(_ net.Conn, s http.ConnState) {
-			if s == http.StateClosed || s == http.StateHijacked {
-				once.Do(func() {
-					close(gone)
-					_ = listener.Close()
-				})
-			}
-		},
 	}
 	if !g.addServer(server) {
 		g.deny(front, info, refuseShutdown())
@@ -339,34 +289,74 @@ func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to author
 		g.recordEnd(f.ctx, info, Summary{Code: "client_gone"})
 		return
 	}
-	listener.conn, listener.addr = tls.Server(client, config), client.LocalAddr()
+	code := g.serveOn(f, server, client, tls.Server(client, config))
+	_ = client.Close()
+	g.recordEnd(f.ctx, info, Summary{Status: http.StatusOK, Code: code})
+}
+
+// serveOn runs server on one connection until the connection ends, also one
+// that a handler took over, or f is cut. client is the connection under served.
+// The code is not empty when the flow was cut.
+func (g *Gateway) serveOn(f *flow, server *http.Server, client, served net.Conn) (code string) {
+	gone, finished := make(chan struct{}), make(chan struct{})
+	var (
+		once     sync.Once
+		hijacked atomic.Bool
+	)
+	listener := &oneListener{closed: make(chan struct{}), conn: served, addr: client.LocalAddr()}
+	handler := server.Handler
+	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A connection that was taken over carries no further request.
+		defer func() {
+			if hijacked.Load() {
+				close(finished)
+			}
+		}()
+		handler.ServeHTTP(w, r)
+	})
+	server.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateHijacked {
+			hijacked.Store(true)
+		}
+		if s == http.StateClosed || s == http.StateHijacked {
+			once.Do(func() {
+				close(gone)
+				_ = listener.Close()
+			})
+		}
+	}
 	var closed sync.WaitGroup
 	closed.Add(1)
 	release := context.AfterFunc(f.ctx, func() {
 		defer closed.Done()
+		// A connection that was taken over belongs to its handler's flow,
+		// which is cut with this one.
+		if !hijacked.Load() {
+			abort(client)
+		}
 		_ = server.Close()
-		_ = client.Close()
 	})
 	// The connection's end closes the listener, which ends Serve.
-	served := server.Serve(listener)
+	ended := server.Serve(listener)
 	if listener.taken.Load() {
 		<-gone
+		if hijacked.Load() {
+			<-finished
+		}
 	} else {
 		// Shut down before the connection was accepted.
 		_ = client.Close()
 	}
-	if !errors.Is(served, net.ErrClosed) && !errors.Is(served, http.ErrServerClosed) {
-		g.log.Debug("gateway: inspect", slog.String("flow", f.id), slog.Any("error", served))
+	if !errors.Is(ended, net.ErrClosed) && !errors.Is(ended, http.ErrServerClosed) {
+		g.log.Debug("gateway: serve connection", slog.String("flow", f.id), slog.Any("error", ended))
 	}
-	code := ""
 	if f.ctx.Err() != nil {
 		code = causeCode(context.Cause(f.ctx))
 	}
 	if !release() {
 		closed.Wait()
 	}
-	_ = client.Close()
-	g.recordEnd(f.ctx, info, Summary{Status: http.StatusOK, Code: code})
+	return code
 }
 
 // certificate asks for the certificate of a host, within the decide timeout.
@@ -387,9 +377,9 @@ func (g *Gateway) certificate(ctx context.Context, tenant, host string) (*tls.Ce
 }
 
 // serveInner handles one request of an inspected connection.
-func (g *Gateway) serveInner(w http.ResponseWriter, r *http.Request, id Identity, to authority) {
+func (g *Gateway) serveInner(w http.ResponseWriter, r *http.Request, id Identity, entry Entry, to authority) {
 	info := &flowInfo{started: g.now(), request: r, identity: id}
-	info.op = Operation{Identity: id, Protocol: ProtocolHTTP, Entry: EntryProxy, Scheme: "https", Host: to.host, Port: to.port, Inspected: true}
+	info.op = Operation{Identity: id, Protocol: ProtocolHTTP, Entry: entry, Scheme: "https", Host: to.host, Port: to.port, Inspected: true}
 	if !g.begin() {
 		g.refuse(w, info, refuseShutdown())
 		return

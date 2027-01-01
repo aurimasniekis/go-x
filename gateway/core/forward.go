@@ -71,16 +71,28 @@ func (g *Gateway) forward(parent context.Context, w http.ResponseWriter, r *http
 	if scheme == "https" {
 		def = 443
 	}
+	entry := info.op.Entry
+	if entry == "" {
+		entry = EntryProxy
+	}
 	info.op = Operation{
-		Identity: info.identity, Protocol: ProtocolHTTP, Entry: EntryProxy, Scheme: scheme,
+		Identity: info.identity, Protocol: ProtocolHTTP, Entry: entry, Scheme: scheme,
 		Host: to.host, Port: to.port, Inspected: true,
+	}
+	if upgrades(r) {
+		if !webSocket(r) {
+			g.refuse(w, info, refuseUpgrade())
+			return
+		}
+		info.op.Protocol = ProtocolWebSocket
+		if r.ContentLength != 0 {
+			g.refuse(w, info, refuseRequest())
+			return
+		}
 	}
 	switch {
 	case to.ip && !g.ipLiterals:
 		g.refuse(w, info, refuseIPLiteral())
-		return
-	case upgrades(r):
-		g.refuse(w, info, refuseUpgrade())
 		return
 	case !validMethod(r.Method), r.Method == http.MethodConnect, r.Method == http.MethodTrace, r.Method == "TRACK":
 		// TRACE echoes the request, credential included.
@@ -110,8 +122,8 @@ func (g *Gateway) forward(parent context.Context, w http.ResponseWriter, r *http
 
 	// Cutting the flow also unblocks reads from and writes to a slow client.
 	conn := &clientConn{rc: http.NewResponseController(w)}
-	stop := conn.cutWith(f.ctx) //nolint:contextcheck // f.ctx is the request's context, made cancelable
-	defer stop()
+	conn.stop = sync.OnceFunc(conn.cutWith(f.ctx)) //nolint:contextcheck // f.ctx is the request's context, made cancelable
+	defer conn.stop()
 
 	body := &requestBody{source: r.Body, length: r.ContentLength, rc: conn.rc, returned: make(chan struct{})}
 	op := info.op
@@ -144,6 +156,13 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 	case limit < 0:
 		limit = 0
 	}
+	websocket := info.op.Protocol == ProtocolWebSocket
+	// A body limit cannot be carried out on the messages that follow an
+	// upgrade.
+	if websocket && v.MaxBody != 0 {
+		g.refuse(w, info, refuseUpgradeRules())
+		return
+	}
 	if r.ContentLength > limit || int64(len(body.buffered)) > limit {
 		g.refuse(w, info, refuseBodySize())
 		return
@@ -162,6 +181,12 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 		Host:   to.string(def),
 		Header: g.requestHeader(r.Header, v),
 	}).WithContext(f.ctx)
+	if websocket {
+		// The gateway's own words: the client's were removed with the
+		// other headers of one connection.
+		out.Header.Set("Connection", "Upgrade")
+		out.Header.Set("Upgrade", "websocket")
+	}
 	sent := body.attach(out, limit)
 	judged := judgedOf(out)
 
@@ -207,7 +232,8 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 	_ = conn.rc.EnableFullDuplex()
 
 	resp, err := transport.RoundTrip(out)
-	if err == nil && (resp.StatusCode < 200 || resp.StatusCode > 999) {
+	switched := err == nil && websocket && resp.StatusCode == http.StatusSwitchingProtocols
+	if err == nil && !switched && (resp.StatusCode < 200 || resp.StatusCode > 999) {
 		// A switch of protocols, or a status net/http panics on.
 		_ = resp.Body.Close()
 		err = fmt.Errorf("%w: %d", errStatus, resp.StatusCode)
@@ -230,6 +256,10 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 		return
 	}
 	status = resp.StatusCode
+	if switched {
+		g.upgrade(w, resp, info, f, conn)
+		return
+	}
 	received, code := g.respond(w, resp, f, conn)
 	_ = resp.Body.Close()
 	g.recordEnd(f.ctx, info, Summary{Status: status, Code: code, Sent: sent.Load(), Received: received})
@@ -292,6 +322,7 @@ func (g *Gateway) respond(w http.ResponseWriter, resp *http.Response, f *flow, c
 // clientConn cuts the client side of one request or stream.
 type clientConn struct {
 	rc      *http.ResponseController
+	stop    func() // ends the cutting; safe to call twice
 	mu      sync.Mutex
 	started bool // the response has started
 	cut     bool

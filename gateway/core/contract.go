@@ -41,8 +41,18 @@ func (f AuthenticatorFunc) Authenticate(ctx context.Context, r *http.Request) (I
 // Entry is how a client reached the gateway.
 type Entry string
 
-// EntryProxy is the explicit proxy: a client that was told to use the gateway.
-const EntryProxy Entry = "proxy"
+// The values of [Entry].
+const (
+	// EntryProxy is the explicit proxy: a client that was told to use the
+	// gateway.
+	EntryProxy Entry = "proxy"
+	// EntryTransparent is a client that believes it talks to the host (see
+	// [Gateway.ServeTransparent]).
+	EntryTransparent Entry = "transparent"
+	// EntryForward is a port with one fixed destination (see
+	// [Transparent.Forwards]).
+	EntryForward Entry = "forward"
+)
 
 // The values of [Operation.Protocol].
 const (
@@ -53,8 +63,9 @@ const (
 	// anything else happens with it, whether it is then inspected or becomes
 	// an opaque tunnel; see [Operation.WillInspect] and [TLSMode].
 	ProtocolConnect = "connect"
-	// ProtocolWebSocket is reserved. The gateway refuses upgrade requests and
-	// never produces it.
+	// ProtocolWebSocket is a request to upgrade to WebSocket. It is decided
+	// once, with the fields of a request; the messages that follow are copied
+	// and not inspected. Other upgrades are refused.
 	ProtocolWebSocket = "websocket"
 )
 

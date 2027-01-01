@@ -55,12 +55,32 @@ func refuseUpgrade() *refusal {
 	return &refusal{status: http.StatusNotImplemented, code: "upgrade_unsupported", message: "the gateway does not support protocol upgrades"}
 }
 
+func refuseUpgradeRules() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "upgrade_rules", message: "an upgraded connection cannot carry a body limit"}
+}
+
+func refuseService() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "no_service", message: "nothing is served on this port"}
+}
+
+func refuseHello() *refusal {
+	return &refusal{status: http.StatusBadRequest, code: "bad_client_hello", message: "not a TLS ClientHello the gateway accepts"}
+}
+
+func refuseNoServerName() *refusal {
+	return &refusal{status: http.StatusBadRequest, code: "no_server_name", message: "the ClientHello names no server"}
+}
+
+func refuseHiddenName() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "encrypted_client_hello", message: "the ClientHello may hide the server name"}
+}
+
 func refuseConnectVersion() *refusal {
 	return &refusal{status: http.StatusHTTPVersionNotSupported, code: "connect_needs_http1", message: "CONNECT needs HTTP/1.1"}
 }
 
 func refuseMisdirected() *refusal {
-	return &refusal{status: http.StatusMisdirectedRequest, code: "misdirected", message: "the server name, the CONNECT host and the Host header differ"}
+	return &refusal{status: http.StatusMisdirectedRequest, code: "misdirected", message: "the server name or port and the Host header differ"}
 }
 
 func refuseTunnelRules() *refusal {
@@ -100,6 +120,8 @@ func causeCode(cause error) string {
 	switch {
 	case errors.Is(cause, errDisconnected):
 		return "disconnected"
+	case errors.Is(cause, errCut):
+		return "cut"
 	case errors.Is(cause, errRevoked):
 		return "revoked"
 	case errors.Is(cause, errExpired):

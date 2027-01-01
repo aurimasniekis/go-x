@@ -5,8 +5,9 @@ weight: 3
 summary: What cuts an open request, stream or tunnel, and how long it can take.
 ---
 
-Every request, stream and tunnel is a flow with an identity, an operation and a
-way to cut it.
+Every request, stream, tunnel, upgraded connection and connection of a
+transparent listener is a flow with an identity, an operation and a way to cut
+it.
 
 | Event | What to call | Effect |
 | ----- | ------------ | ------ |
@@ -14,6 +15,7 @@ way to cut it.
 | A tunnel exception was removed | `Invalidate()` | its open tunnels are cut |
 | An identity is revoked | `Disconnect(id)` | its flows are cut at once, without a decision |
 | An identity expires | nothing | its flows are cut at `Identity.ExpiresAt` |
+| A credential binding or a certificate authority was withdrawn | `CutWhere(match)` | the matching flows are cut at once, without a decision |
 | An event was lost | nothing | every flow is decided again each `Revalidate` (1 minute) |
 | The process stops | `Shutdown(ctx)` | waits, then cuts at the deadline |
 
@@ -28,6 +30,21 @@ func revoke(ctx context.Context, id string) error {
     return nil
 }
 ```
+
+[CutWhere](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Gateway.CutWhere)
+shows each open flow's identity, operation, credential reference and policy
+revision. Withdraw the thing at its source first, then cut:
+
+```go
+g.CutWhere(func(f gateway.Flow) bool { return f.Credential == "repository/write" })
+```
+
+## Knowing when it has arrived
+
+`Stats().Pending` counts the open flows that still run under a decision made
+before the latest `Invalidate`. At zero, no open flow runs on an older
+decision, so a process can report that it has caught up. A transparent
+connection that has not been decided yet is not counted.
 
 ## Timing
 
@@ -55,6 +72,7 @@ permits them.
 The client sees a broken connection or stream, never a response that looks
 complete. Disconnecting or expiring an identity closes its inspected
 connections; a refused request inside one ends only that request, while a
-refused connection closes it with everything in it. Bytes already
+refused connection closes it with everything in it. A connection that can tell
+a failure from an end, such as one from network/relay, is aborted. Bytes already
 sent upstream stay sent, so the audit event says `gateway.cancel`, not that the
 operation failed.

@@ -214,7 +214,10 @@ func TestRefusedRequests(t *testing.T) {
 		{"connect without port", "CONNECT example.com", "", 400, "invalid_host"},
 		{"lower case method", "get http://" + addr + "/x", "", 403, "method_refused"},
 		{"trace", "TRACE http://" + addr + "/x", "", 403, "method_refused"},
-		{"websocket", "GET http://" + addr + "/x", "Connection: Upgrade\r\nUpgrade: websocket\r\n", 501, "upgrade_unsupported"},
+		{"websocket without connection upgrade", "GET http://" + addr + "/x", "Upgrade: websocket\r\n", 501, "upgrade_unsupported"},
+		{"websocket as a post", "POST http://" + addr + "/x", "Connection: Upgrade\r\nUpgrade: websocket\r\nContent-Length: 0\r\n", 501, "upgrade_unsupported"},
+		{"websocket and another", "GET http://" + addr + "/x", "Connection: Upgrade\r\nUpgrade: websocket, foo\r\n", 501, "upgrade_unsupported"},
+		{"websocket with a body", "GET http://" + addr + "/x", "Connection: Upgrade\r\nUpgrade: websocket\r\nContent-Length: 2\r\n\r\nab", 400, "bad_request"},
 		{"other upgrade", "GET http://" + addr + "/x", "Upgrade: h2c, foo\r\n", 501, "upgrade_unsupported"},
 	}
 	for _, tt := range tests {

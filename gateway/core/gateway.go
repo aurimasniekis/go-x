@@ -22,10 +22,12 @@ import (
 
 // Gateway is a deciding forward proxy. Use it as the whole handler of an
 // [http.Server]: a router in front of it would rewrite or refuse proxy
-// requests. The zero Gateway refuses every request. A Gateway is safe for
+// requests. [Gateway.ServeTransparent] serves clients that know of no proxy. The zero Gateway refuses every request. A Gateway is safe for
 // concurrent use and must not be copied.
 type Gateway struct {
 	auth              Authenticator
+	connAuth          ConnAuthenticator
+	opaqueHello       bool
 	decider           Decider
 	credentials       Credentials
 	classifier        Classifier
@@ -69,7 +71,10 @@ type Gateway struct {
 	invalidated  chan struct{} // closed and replaced by Invalidate
 	sweep        chan struct{}
 	draining     bool
-	servers      map[*http.Server]struct{} // of inspected connections
+	servers      map[*http.Server]struct{}  // of inspected connections
+	listeners    map[*net.Listener]struct{} // of transparent listeners
+	closing      chan struct{}              // closed by Shutdown
+	forced       bool                       // Shutdown has cut what was open
 	disconnects  uint64
 	disconnected map[string]uint64   // identity to the last disconnects value
 	attempts     map[*attempt]uint64 // running authentications
@@ -231,26 +236,34 @@ func (g *Gateway) Disconnect(identityID string) int {
 		}
 		g.disconnected[identityID] = g.disconnects
 	}
-	n := 0
+	var theirs []*flow
 	for f := range g.flows {
-		if f.identity.ID == identityID && f.ctx.Err() == nil {
-			f.cancel(errDisconnected)
-			n++
+		if f.identity.ID == identityID {
+			theirs = append(theirs, f)
 		}
 	}
-	return n
+	return cut(theirs, errDisconnected)
 }
 
 // Shutdown refuses new requests and waits until every flow has ended, tunnels
 // and inspected connections included, which [http.Server.Shutdown] does not
-// see. Idle inspected connections are closed; tunnels end only by themselves.
+// see. It closes the listeners of [Gateway.ServeTransparent] and the
+// connections that have not named a server yet. Idle inspected and plain HTTP
+// connections are closed; tunnels and upgraded connections end only by
+// themselves.
 // When ctx ends first, Shutdown cuts what is left, waits for it to return and
 // returns an error wrapping ctx's. It relies on the Authenticator, Decider and
 // Credentials returning when their context ends. Call it together with the
 // server's own Shutdown.
 func (g *Gateway) Shutdown(ctx context.Context) error {
 	g.mu.Lock()
+	if !g.draining && g.closing != nil {
+		close(g.closing)
+	}
 	g.draining = true
+	for l := range g.listeners {
+		_ = (*l).Close()
+	}
 	servers := make([]*http.Server, 0, len(g.servers))
 	for s := range g.servers {
 		servers = append(servers, s)
@@ -277,6 +290,7 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		result = fmt.Errorf("gateway: shutdown: %w", ctx.Err())
 		g.mu.Lock()
+		g.forced = true
 		for f := range g.flows {
 			f.cancel(errShutdown)
 		}
@@ -295,6 +309,11 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 type Stats struct {
 	// Flows is the number of open flows.
 	Flows int
+	// Pending is the number of open flows that run under a decision made
+	// before the latest Invalidate and have not been decided again. When it
+	// is zero, no open flow runs on an older decision. A connection that has
+	// not been decided yet is not counted: nothing runs on it.
+	Pending int
 	// AuditLost counts audit events that could not be written.
 	AuditLost uint64
 }
@@ -303,7 +322,13 @@ type Stats struct {
 func (g *Gateway) Stats() Stats {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return Stats{Flows: len(g.flows), AuditLost: g.auditLost.Load()}
+	s := Stats{Flows: len(g.flows), AuditLost: g.auditLost.Load()}
+	for f := range g.flows {
+		if f.running && f.generation != g.generation {
+			s.Pending++
+		}
+	}
+	return s
 }
 
 // now returns the time, also on the zero Gateway.

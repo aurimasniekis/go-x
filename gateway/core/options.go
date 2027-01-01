@@ -37,6 +37,22 @@ func WithAuthenticator(a Authenticator) Option {
 	return func(g *Gateway) error { g.auth = a; return nil }
 }
 
+// WithConnAuthenticator sets who establishes the identity of the connections
+// of [Gateway.ServeTransparent]. Default: none, and every such connection is
+// closed. The proxy uses [WithAuthenticator] and never this.
+func WithConnAuthenticator(a ConnAuthenticator) Option {
+	return func(g *Gateway) error { g.connAuth = a; return nil }
+}
+
+// WithOpaqueHello lets a transparent TLS connection be tunneled although its
+// ClientHello has an encrypted_client_hello (or encrypted_server_name)
+// extension, so that the server it asks for may not be the one it names and
+// the Decider judged. Default: such a tunnel is refused. Browsers send a dummy
+// extension that looks the same, so passthrough for them needs this option.
+func WithOpaqueHello() Option {
+	return func(g *Gateway) error { g.opaqueHello = true; return nil }
+}
+
 // WithDecider sets who decides operations. Default: none, and every request is
 // refused.
 func WithDecider(d Decider) Option {
@@ -74,7 +90,8 @@ func WithTLSMode(m TLSMode) Option {
 	}
 }
 
-// WithTunnelExceptions sets which CONNECT requests may be tunneled under
+// WithTunnelExceptions sets which CONNECT requests, and which transparent and
+// forwarded connections, may be tunneled under
 // [TLSRequired], for example [HostList]. The Verdict must still have
 // Passthrough. The function gets the CONNECT operation and must be safe for
 // concurrent use. It is asked again at every re-decision of an open tunnel,
@@ -157,8 +174,9 @@ func WithSweepDeadline(d time.Duration) Option {
 	return func(g *Gateway) error { return setPositive(&g.sweepDeadline, d, "WithSweepDeadline") }
 }
 
-// WithReadHeaderTimeout bounds the TLS handshake of an inspected connection and
-// the headers of each HTTP/1.1 request inside it. Default: 30 seconds. It does
+// WithReadHeaderTimeout bounds the wait for the ClientHello of a transparent
+// connection, the TLS handshake of an inspected connection and the headers of
+// each HTTP/1.1 request on either kind or on a plain transparent one. Default: 30 seconds. It does
 // not bound HTTP/2 headers: a connection that stops in the middle of them is
 // closed by [WithIdleTimeout]. The limits in front of all that are those of the
 // [http.Server] that serves the Gateway.
@@ -203,7 +221,9 @@ func WithChallenge(challenge string) Option {
 }
 
 // WithMaxFlows limits the open flows of one identity. A CONNECT is one flow,
-// and so is each request inside an inspected connection. Default: 128.
+// and so is each request inside an inspected connection. A connection of
+// [Gateway.ServeTransparent] is one flow from the moment its client is known,
+// and each request on it another. Default: 128.
 func WithMaxFlows(n int) Option {
 	return func(g *Gateway) error { return setPositive(&g.maxFlows, n, "WithMaxFlows") }
 }

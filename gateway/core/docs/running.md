@@ -118,7 +118,9 @@ must leave them no other route: no direct network access and no DNS.
 ## Shut down
 
 `http.Server.Shutdown` does not see tunnels and inspected connections. Call
-both, and give them a deadline: a tunnel ends only when its two sides do.
+both, and give them a deadline: a tunnel or upgraded connection ends only when
+its two sides do. `Gateway.Shutdown` also closes the listeners of
+`ServeTransparent`.
 
 ```go
 ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

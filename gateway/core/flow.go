@@ -22,6 +22,11 @@ type flow struct {
 	cancel   context.CancelCauseFunc
 	decided  chan decision // at most one, for the watcher
 	watched  chan struct{} // closed when the watcher has returned
+
+	// Guarded by the gateway's mu.
+	seen       Flow   // what CutWhere is shown
+	running    bool   // a decision let it run
+	generation uint64 // of the gateway at the latest such decision
 }
 
 // decision is what an allowed flow runs under.
@@ -69,6 +74,8 @@ func (g *Gateway) open(parent context.Context, id Identity, a *attempt) (*flow, 
 	switch {
 	case a != nil && g.disconnected[id.ID] > g.attempts[a]:
 		return nil, refusalFor(errDisconnected)
+	case g.forced:
+		return nil, refusalFor(errShutdown)
 	case parent.Err() != nil:
 		return nil, refusalFor(context.Cause(parent))
 	case !id.ExpiresAt.IsZero() && !id.ExpiresAt.After(g.clock.Now()):
@@ -77,6 +84,7 @@ func (g *Gateway) open(parent context.Context, id Identity, a *attempt) (*flow, 
 		return nil, refuseFlows()
 	}
 	f := &flow{id: newFlowID(), identity: id, decided: make(chan decision, 1), watched: make(chan struct{})}
+	f.seen.Identity = id
 	f.ctx, f.cancel = context.WithCancelCause(parent)
 	if g.flows == nil {
 		g.flows, g.perIdentity = map[*flow]struct{}{}, map[string]int{}
@@ -205,6 +213,7 @@ func (g *Gateway) redecide(f *flow, current *decision) bool {
 		f.cancel(errRevoked)
 		return false
 	}
+	g.confirmed(f, generation, v)
 	current.generation = generation
 	current.verdict.Revalidate = v.Revalidate
 	return true
@@ -269,6 +278,7 @@ func (g *Gateway) decide(ctx context.Context, op Operation, first bool, deadline
 // the flow and the answer is decided again with first false, so that an answer
 // from the old policy never starts anything.
 func (g *Gateway) authorize(f *flow, op Operation) (decision, *refusal) {
+	g.describe(f, op)
 	generation, _ := g.changes()
 	v, err := g.decide(f.ctx, op, true, nil)
 	again := op
@@ -283,14 +293,13 @@ func (g *Gateway) authorize(f *flow, op Operation) (decision, *refusal) {
 		case !v.Allow:
 			return decision{op: again, verdict: v}, denied(v)
 		}
-		now, _ := g.changes()
-		if now == generation {
+		if g.decided(f, generation, v) {
 			break
 		}
 		if tries == 8 {
 			return decision{op: again, verdict: v}, refuseUndecided()
 		}
-		generation = now
+		generation, _ = g.changes()
 		v, err = g.decide(f.ctx, again, false, nil)
 	}
 	return decision{op: again, verdict: v, generation: generation}, nil

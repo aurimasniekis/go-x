@@ -1,12 +1,14 @@
 package gateway_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -234,4 +236,123 @@ func ExampleHostList() {
 	// true
 	// false
 	// true
+}
+
+// A client that knows of no proxy is identified by where it arrived and judged
+// like any other.
+func ExampleGateway_ServeTransparent() {
+	ctx, cancel := context.WithCancel(context.Background())
+	g, err := gateway.New(
+		gateway.WithConnAuthenticator(gateway.ConnAuthenticatorFunc(
+			func(context.Context, net.Conn) (gateway.Identity, error) {
+				// Who is this listener for? Nothing the client says counts.
+				return gateway.Identity{ID: "build-42"}, nil
+			})),
+		gateway.WithDecider(gateway.DeciderFunc(
+			func(_ context.Context, op gateway.Operation, _ bool) (gateway.Verdict, error) {
+				fmt.Println(op.Entry, op.Method, op.Host, op.Path)
+				return gateway.Verdict{Reason: "not allowed"}, nil
+			})),
+	)
+	if err != nil {
+		panic(err)
+	}
+	l, port := exampleListener(ctx)
+	served := make(chan error, 1)
+	go func() {
+		// Behind a relay the ports are 80 and 443; here it is the listener's.
+		served <- g.ServeTransparent(ctx, l, gateway.Transparent{
+			Services: map[uint16]gateway.Service{port: gateway.ServiceHTTP},
+		})
+	}()
+
+	// The client believes it talks to api.example.com: DNS, or here the
+	// dialer, brings it to the gateway.
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, l.Addr().String())
+	}}
+	fetch(&http.Client{Transport: transport}, http.MethodGet, fmt.Sprintf("http://api.example.com:%d/v1", port))
+
+	transport.CloseIdleConnections()
+	cancel()
+	<-served
+	// Output:
+	// transparent GET api.example.com /v1
+	// 403 {"code":"denied","message":"not allowed"}
+}
+
+// A forwarded port is a tunnel to one fixed destination, decided like a
+// CONNECT. CutWhere ends what an application selects, without asking the
+// Decider.
+func ExampleGateway_CutWhere() {
+	ctx, cancel := context.WithCancel(context.Background())
+	database, databasePort := exampleListener(ctx)
+	go func() {
+		c, err := database.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = io.WriteString(c, "ready\n")
+		_, _ = io.Copy(io.Discard, c)
+	}()
+	target := fmt.Sprintf("127.0.0.1:%d", databasePort)
+	excepted, err := gateway.HostList(target)
+	if err != nil {
+		panic(err)
+	}
+	g, err := gateway.New(
+		gateway.WithConnAuthenticator(gateway.ConnAuthenticatorFunc(
+			func(context.Context, net.Conn) (gateway.Identity, error) {
+				return gateway.Identity{ID: "build-42"}, nil
+			})),
+		gateway.WithDecider(gateway.DeciderFunc(
+			func(context.Context, gateway.Operation, bool) (gateway.Verdict, error) {
+				return gateway.Verdict{Allow: true, Passthrough: true}, nil
+			})),
+		// An opaque tunnel needs an exception unless the TLS mode says else.
+		gateway.WithTunnelExceptions(excepted),
+		// Only for this example: the database is on loopback.
+		gateway.WithIPLiterals(),
+		gateway.WithNetPolicy(netpolicy.Policy{AllowPrefixes: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}}),
+	)
+	if err != nil {
+		panic(err)
+	}
+	l, port := exampleListener(ctx)
+	served := make(chan error, 1)
+	go func() {
+		served <- g.ServeTransparent(ctx, l, gateway.Transparent{Forwards: map[uint16]string{port: target}})
+	}()
+
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp", l.Addr().String())
+	if err != nil {
+		panic(err)
+	}
+	r := bufio.NewReader(conn)
+	line, err := r.ReadString('\n')
+	if err != nil {
+		panic(err)
+	}
+	fmt.Print(line)
+	fmt.Println("cut", g.CutWhere(func(f gateway.Flow) bool { return f.Operation.Port == databasePort }))
+	_, err = io.Copy(io.Discard, r)
+	fmt.Println("ended", err)
+
+	_ = conn.Close()
+	cancel()
+	<-served
+	_ = database.Close()
+	// Output:
+	// ready
+	// cut 1
+	// ended <nil>
+}
+
+func exampleListener(ctx context.Context) (net.Listener, uint16) {
+	l, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	return l, netip.MustParseAddrPort(l.Addr().String()).Port()
 }
