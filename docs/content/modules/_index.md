@@ -11,6 +11,7 @@ Import the ones you need and pin each independently.
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
 | [apperr](apperr/_index.md) | foundation | Typed application errors with stable codes, safe messages and field errors, mapped to HTTP statuses and RFC 9457 problem+json. |
+| [approval/core](approval/core/_index.md) | feature | Ask people to approve one exact operation and let it be used once: requests bound to an operation digest, ordered approval steps, and memory and SQLite stores. |
 | [audio](audio/_index.md) | foundation | Mono 16-bit PCM audio: WAV, resampling, chunking, metering and energy voice activity detection |
 | [audit](audit/_index.md) | foundation | Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite. |
 | [auditchain](auditchain/_index.md) | feature | Tamper-evident audit log store on SQLite: audit events appended in the caller's transaction to a SHA-256 hash chain, details sealed by keyring, Verify and pruning with an anchor. |
