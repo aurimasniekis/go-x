@@ -70,11 +70,15 @@
 /metrics/ @aurimasniekis
 /natsoutbox/ @aurimasniekis
 /netpolicy/ @aurimasniekis
+/network/dns/ @aurimasniekis
+/network/relay/ @aurimasniekis
 /objstore/ @aurimasniekis
 /oggopus/ @aurimasniekis
 /openaistt/ @aurimasniekis
 /outbox/ @aurimasniekis
+/pki/ca/ @aurimasniekis
 /policy/core/ @aurimasniekis
+/policy/live/ @aurimasniekis
 /policy/revisions/ @aurimasniekis
 /pubsub/ @aurimasniekis
 /ratelimit/ @aurimasniekis
@@ -98,6 +102,7 @@
 /term/recording/ @aurimasniekis
 /ulid/ @aurimasniekis
 /webhook/ @aurimasniekis
+/workload/isolation/ @aurimasniekis
 /wsserver/ @aurimasniekis
 
 # END MODULES

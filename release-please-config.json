@@ -259,6 +259,12 @@
     "netpolicy": {
       "component": "netpolicy"
     },
+    "network/dns": {
+      "component": "network/dns"
+    },
+    "network/relay": {
+      "component": "network/relay"
+    },
     "objstore": {
       "component": "objstore"
     },
@@ -271,8 +277,14 @@
     "outbox": {
       "component": "outbox"
     },
+    "pki/ca": {
+      "component": "pki/ca"
+    },
     "policy/core": {
       "component": "policy/core"
+    },
+    "policy/live": {
+      "component": "policy/live"
     },
     "policy/revisions": {
       "component": "policy/revisions"
@@ -342,6 +354,9 @@
     },
     "webhook": {
       "component": "webhook"
+    },
+    "workload/isolation": {
+      "component": "workload/isolation"
     },
     "wsserver": {
       "component": "wsserver"

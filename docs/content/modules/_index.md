@@ -75,11 +75,15 @@ Import the ones you need and pin each independently.
 | [metrics](metrics/_index.md) | feature | Prometheus metrics for HTTP services: a private registry with runtime, build and readiness metrics, HTTP middleware with bounded labels, store, job, backup and health metrics, and test helpers. |
 | [natsoutbox](natsoutbox/_index.md) | feature | NATS JetStream publisher for the outbox relay: subject mapping, message-ID deduplication, checked publish acks, error classification and a test fake. |
 | [netpolicy](netpolicy/_index.md) | foundation | SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies. |
+| [network/dns](network/dns/_index.md) | feature | Small DNS server for answers decided by a function: UDP and TCP, per-listener limits, static zones and an observer. |
+| [network/relay](network/relay/_index.md) | foundation | Carry connections from an isolated network to a remote listener over TLS 1.3, keeping the address that was dialed, with DNS over UDP turned into a framed stream. |
 | [objstore](objstore/_index.md) | foundation | Blob store interface with local-disk and S3 backends: checksum-verified puts, seekable objects, copy and migrate between backends, and content-addressed storage with deduplication and GC. |
 | [oggopus](oggopus/_index.md) | feature | Pure-Go (no cgo) Ogg/Opus encode and decode of mono PCM, with Telegram voice-note helpers (duration and waveform). |
 | [openaistt](openaistt/_index.md) | foundation | OpenAI-compatible speech to text over POST /v1/audio/transcriptions (OpenAI, Groq, whisper.cpp servers) as a speech.Transcriber, with usage and speech error mapping. |
 | [outbox](outbox/_index.md) | feature | Transactional outbox: enqueue messages inside the caller's SQL transaction and relay them through a Publisher with backoff, dead-lettering, kick wake-ups and lag status. |
+| [pki/ca](pki/ca/_index.md) | foundation | Certificate authorities per trust domain: create or adopt, issue and cache leaves, rotate with overlap and revoke |
 | [policy/core](policy/core/_index.md) | feature | Policy engine: compile rules written in Go, JSON or YAML and evaluate them to structured decisions with obligations and an explanation. |
+| [policy/live](policy/live/_index.md) | foundation | Hold the current version of a loaded value: atomic swap, periodic and hinted refresh, and refusal to serve it when too old. |
 | [policy/revisions](policy/revisions/_index.md) | feature | Immutable numbered versions of named documents in SQLite, with validated activation, rollback and pruning. |
 | [pubsub](pubsub/_index.md) | foundation | In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking. |
 | [ratelimit](ratelimit/_index.md) | foundation | Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks. |
@@ -103,4 +107,5 @@ Import the ones you need and pin each independently.
 | [term/recording](term/recording/_index.md) | feature | Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast. |
 | [ulid](ulid/_index.md) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |
 | [webhook](webhook/_index.md) | feature | Signed outgoing webhooks on SQLite: endpoints, one delivery per receiver, HMAC signatures with secret rotation, retries and SSRF-safe sending. |
+| [workload/isolation](workload/isolation/_index.md) | foundation | Name the isolation guarantees of a workload, report them and refuse without them, with a probe and the contract and conformance suite of platforms. |
 | [wsserver](wsserver/_index.md) | feature | Guarded WebSocket endpoints for signed-in browsers: strict origin, single-use tickets, connections that end with the session, keepalive, a bounded priority send queue and draining. |

@@ -44,6 +44,12 @@ page, err := store.List(ctx, auditchain.ListOptions{ActorID: "u1", Limit: 50}) /
 before the Store sees the event; `Store.Append` stores what it is given
 (an empty ID becomes `evt_` and a lowercase ULID, see `WithIDFunc`).
 
+An event whose ID is already stored is refused with an error wrapping
+`auditchain.ErrDuplicate`, so a sender that may deliver twice can tell it from
+other constraint errors. See
+[Recording events](docs/recording.md),
+"The same event twice".
+
 ## Listing in pages
 
 `Store.List` is for screens such as an audit page. It returns a `Page` with up
