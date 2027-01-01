@@ -100,6 +100,13 @@ type Observation struct {
 	Host string
 	// Status is the upstream status of a done call; 0 means no response.
 	Status int
+	// Member is the member of the [Pool] that was used, or "".
+	Member string
+	// PassedOver counts the pool members this [Broker.Attach] passed over
+	// because their provider failed; [Pool.Stats] says which failed.
+	PassedOver int
+	// Cooldown is how long this done call told Member to rest, or 0.
+	Cooldown time.Duration
 	// Err is why Attach refused, or nil.
 	Err error
 	// AuditLost says that an audit record of this step could not be written.

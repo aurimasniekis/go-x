@@ -63,9 +63,33 @@ done(status)
 - **Refresh.** One provider call at a time per binding, which finishes even if
   the caller gives up. After a 401 the provider is asked for a newer version.
   Material depends only on the binding, never on who asked.
+- **Pools.** Several credentials per reference, with cooldown.
 - **Audit.** With `WithAudit`, a use that cannot be recorded is refused, unless
   `WithBestEffortAudit` says otherwise.
 - **Replace** swaps all bindings at once, and records the change first.
+
+## Pools
+
+Several credentials can stand behind one reference. A member the upstream
+refused (401) or limited (429) cools down and later requests take another; the
+broker does not send the refused request again, and an exhausted pool refuses.
+The base transport may resend an idempotent request by itself, and callers of
+one binding can rest its members for each other: see the
+[pools guide](docs/pools.md).
+
+```go
+pool, err := credential.NewPool([]credential.Member{
+  {Name: "account-a", Provider: credential.File("/run/secrets/a")},
+  {Name: "account-b", Provider: credential.File("/run/secrets/b")},
+}, credential.WithStrategy(credential.RoundRobin))
+if err != nil {
+  return err
+}
+binding := credential.Binding{
+  Ref: "api", Hosts: []string{"api.example.com"},
+  Scheme: credential.Bearer, Pool: pool,
+}
+```
 
 ## Limits
 
@@ -77,6 +101,7 @@ the [security guide](docs/security.md) before using it.
 
 - [Providers and refresh](docs/providers.md): files, environment variables,
   settings stores, OAuth accounts and your own sources.
+- [Pools](docs/pools.md): several credentials, cooldown and exhaustion.
 - [Security](docs/security.md): what is guaranteed, what is not, and audit.
 
 ## Testing

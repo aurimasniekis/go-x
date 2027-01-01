@@ -26,6 +26,10 @@ var (
 	// ErrUnavailable means no usable material: the provider failed, timed
 	// out, or returned material that has expired.
 	ErrUnavailable = errors.New("credential: credential is unavailable")
+	// ErrPoolExhausted means that no member of the binding's [Pool] can serve:
+	// each is cooling down or its provider failed. Such an error also matches
+	// ErrUnavailable and the providers' errors.
+	ErrPoolExhausted = errors.New("credential: no pool member is available")
 	// ErrScheme means the scheme could not put the material on the request.
 	ErrScheme = errors.New("credential: scheme failed")
 	// ErrAudit means a use or a [Broker.Replace] could not be recorded, so it
@@ -34,9 +38,9 @@ var (
 	// ErrRedirect means [Broker.Transport] was asked to follow a redirect.
 	ErrRedirect = errors.New("credential: will not follow a redirect")
 	// ErrInvalidBinding means [New] or [Broker.Replace] got a binding it
-	// cannot use.
+	// cannot use, or [NewPool] got members it cannot use.
 	ErrInvalidBinding = errors.New("credential: invalid binding")
-	// ErrInvalidOption means [New] got an option it cannot use.
+	// ErrInvalidOption means [New] or [NewPool] got an option it cannot use.
 	ErrInvalidOption = errors.New("credential: invalid option")
 )
 
