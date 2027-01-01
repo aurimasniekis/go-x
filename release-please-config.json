@@ -352,6 +352,9 @@
     "webhook": {
       "component": "webhook"
     },
+    "workload/identity": {
+      "component": "workload/identity"
+    },
     "workload/isolation": {
       "component": "workload/isolation"
     },
