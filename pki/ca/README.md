@@ -77,6 +77,12 @@ Each domain is one document in the `Store`, saved with compare-and-swap. That
 one write is what makes a change happen. Private keys in it are sealed, bound
 to domain, generation and role.
 
+A panic or `runtime.Goexit` in your code (the store, sealer, recorder or
+clock) passes through the `Manager`, and you may recover it. A change that it
+cuts short after the save started is treated like a failed save: the
+`Manager` forgets the domain, so its next use reads the saved state or fails.
+The change may be saved all the same, so check before you repeat it.
+
 ## Revoking
 
 `Revoke` takes the generation's root out of the bundle, together with every
