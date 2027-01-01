@@ -101,8 +101,40 @@ func TestAdoptedKeysAreForgotten(t *testing.T) {
 		t.Fatal(err)
 	}
 	remembered(1)
-	if err := m.Revoke(t.Context(), "d", 2, ""); err != nil {
+	// Another Manager revokes: a repeated Revoke here forgets the key too.
+	other, err := New(store, plainSealer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Revoke(t.Context(), "d", 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reload(t.Context(), "d"); err != nil {
+		t.Fatal(err)
+	}
+	remembered(1)
+	if err := m.Revoke(t.Context(), "d", 2, ""); !errors.Is(err, ErrState) {
 		t.Fatal(err)
 	}
 	remembered(0)
+}
+
+// A slot that comes together with the end of the wait is given back.
+func TestAcquireAfterCancel(t *testing.T) {
+	t.Parallel()
+	m, err := New(NewMemory(), plainSealer{}, WithIssueLimit(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// With a free slot and an ended context either may be picked: try often.
+	for range 100 {
+		if _, err := m.acquire(ctx, false); !errors.Is(err, context.Canceled) {
+			t.Fatalf("acquire = %v, want context.Canceled", err)
+		}
+		if n := len(m.slots); n != 0 {
+			t.Fatalf("%d slots taken", n)
+		}
+	}
 }

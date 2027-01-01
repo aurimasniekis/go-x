@@ -2,6 +2,8 @@ package ca_test
 
 import (
 	"context"
+	"crypto/tls"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -422,4 +424,84 @@ func TestStorePutBack(t *testing.T) {
 	if got := states(t, m, "d"); len(got) != 2 {
 		t.Errorf("states = %v: went back to the old document", got)
 	}
+}
+
+// exiting ends the calling goroutine instead of signing, as t.FailNow does,
+// until told otherwise.
+type exiting struct {
+	*catest.Signer
+
+	calm *atomic.Bool
+}
+
+func (x exiting) Sign(ctx context.Context, r ca.LeafRequest) ([][]byte, error) {
+	if !x.calm.Load() {
+		runtime.Goexit()
+	}
+	return x.Signer.Sign(ctx, r)
+}
+
+// A Signer that ends its goroutine costs neither the slot nor the host.
+func TestSignerGoexit(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, ca.WithIssueLimit(1))
+		s := newSigner(t)
+		x := exiting{s, &atomic.Bool{}}
+		adoptSigner(t, e.m, s, x)
+		_, err := e.m.Certificate(t.Context(), "d", "a.test")
+		wantErr(t, err, ca.ErrSigner)
+		x.calm.Store(true)
+		certificate(t, e.m, "d", "a.test")
+	})
+}
+
+// Revoking a generation while a caller waits to replace its ending leaf does
+// not give the caller that leaf when the issue then fails.
+func TestRevokeWhileReplacingEndingLeaf(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		h := newHanging(t)
+		adoptSigner(t, e.m, h.Signer, h)
+		certificate(t, e.m, "d", "a.test")
+		e.clock.Advance(24*time.Hour - 30*time.Second)
+		h.hang.Store(true)
+
+		var cert *tls.Certificate
+		var err error
+		var wg sync.WaitGroup
+		wg.Go(func() { cert, err = e.m.Certificate(t.Context(), "d", "a.test") })
+		synctest.Wait()
+		must(t, e.m.Revoke(t.Context(), "d", 1, ""))
+		h.Err = errSink
+		close(h.release)
+		wg.Wait()
+		wantErr(t, err, ca.ErrSigner)
+		if cert != nil {
+			t.Error("got a leaf of a revoked generation")
+		}
+	})
+}
+
+// When the reserved slot is taken, a renewal uses a general one.
+func TestRenewalUsesGeneralSlot(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, ca.WithIssueLimit(2)) // one of them is for renewals
+		h := newHanging(t)
+		adoptSigner(t, e.m, h.Signer, h)
+		certificate(t, e.m, "d", "a.test")
+		certificate(t, e.m, "d", "b.test")
+		e.clock.Advance(13 * time.Hour)
+		h.hang.Store(true)
+		certificate(t, e.m, "d", "a.test")
+		certificate(t, e.m, "d", "b.test")
+		synctest.Wait()
+		if n := h.inside.Load(); n != 2 {
+			t.Errorf("%d renewals in progress, want 2", n)
+		}
+		close(h.release)
+		synctest.Wait()
+	})
 }

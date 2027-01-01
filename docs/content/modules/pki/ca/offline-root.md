@@ -95,5 +95,10 @@ here, so a leaked issuer under an external root needs a new root, distributed
 to every client, unless the root's owner has a revocation that your clients
 check.
 
+While a generation that stays in the bundle is below the same intermediate as
+the revoked one, a new issuer below that intermediate is refused with
+`ErrRevoked`: ask the root's owner for a new intermediate before the remaining
+issuer ends.
+
 Rotating the offline root works the same way as renewing. The `Manager` cannot cross-sign
 with it, so distribute the new root to every client before you activate.

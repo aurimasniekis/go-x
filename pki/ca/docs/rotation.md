@@ -108,8 +108,8 @@ also says which ones went (`Also`).
 
 `Revoke` returns a `*StillTrustedError` when the revocation is saved but the
 keys are still accepted somewhere. It follows every certificate the `Manager`
-has been given, from the revoked issuer, intermediates and root to the roots
-in the bundle:
+has been given in this domain, from the revoked issuer, intermediates and root
+to the roots in the bundle:
 
 | Case | `SharedRoot` | What to do |
 | --- | --- | --- |
@@ -125,6 +125,9 @@ If the call failed in a way that leaves open whether it saved (anything but a
 revoked already it reports the `StillTrustedError` if that still holds, and
 `ErrState` otherwise. `Maintain` reports it on every run until it no longer
 holds.
+
+Other domains are not looked at. If several share a root or intermediate, check
+each of them: revoking in one leaves their clients accepting the leaked key.
 
 For an external root with no other generation, `Revoke` returns nil, but
 clients that still trust that root accept the leaked issuer: **it needs a new

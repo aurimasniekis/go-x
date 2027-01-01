@@ -86,7 +86,7 @@ to domain, generation and role.
 older root that cross-signed it and is not active (`RevokeReport` names
 them). It then looks whether the key of the revoked issuer, of an intermediate
 or of the root still verifies against what is left, through any certificate the
-Manager was ever given. If it does, `Revoke` says so with a
+Manager was ever given in this domain. If it does, `Revoke` says so with a
 `*StillTrustedError` after it saved the revocation:
 
 ```go
@@ -111,6 +111,10 @@ what is true now, and `Maintain` reports keys that are still accepted until
 they no longer are. Keys of a revoked generation cannot be adopted into the
 domain again. Certificates the Manager never saw, such as a cross certificate
 handed only to clients, are not considered.
+
+Domains are judged one at a time. For a root or intermediate that several of
+them share, look at each: revoking in one says nothing about the others, whose
+clients go on accepting the leaked key.
 
 ## Audit
 
@@ -138,8 +142,10 @@ between leaves a record of a change that did not happen.
   backups and old copies.
 - **The issue limit is shared.** The reserved share covers hosts that have a
   cached leaf; after a change to the domain, or once a flood of new names has
-  pushed a leaf out of the cache, the host waits like any other. With a limit
-  of one there is no share.
+  pushed a leaf out of the cache, the host waits like any other. A name still
+  in the cache counts as known after its leaf has ended, so many such names
+  asked for again at once can hold up a host whose leaf has ended too. With a
+  limit of one there is no share.
 - **A retired generation cannot be revoked.** If the issuer of a retired
   generation below a live external root leaks, `Adopt` does not know to refuse
   it.

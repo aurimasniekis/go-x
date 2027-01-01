@@ -228,3 +228,62 @@ func TestRevokeDropsRequest(t *testing.T) {
 	_, err = e.m.Install(t.Context(), "d", root, chain(issuer))
 	wantErr(t, err, ca.ErrNoRequest)
 }
+
+// A repeated Revoke reads the store again and names every generation that
+// accepts the keys now.
+func TestRevokeAgainThroughAll(t *testing.T) {
+	t.Parallel()
+	root := makeCA(t, "shared root", 2, nil, nil)
+	e := newEnv(t)
+	other := e.manager(t)
+	for _, name := range []string{"one", "two"} {
+		ext, _ := issuerUnder(t, root, name)
+		_, err := e.m.Adopt(t.Context(), "d", ext)
+		must(t, err)
+	}
+	wantStillTrusted(t, e.m.Revoke(t.Context(), "d", 1, ""), 2, true)
+
+	e.clock.Advance(time.Minute)
+	must(t, other.Activate(t.Context(), "d", 2))
+	three, _ := issuerUnder(t, root, "three")
+	_, err := other.Adopt(t.Context(), "d", three)
+	must(t, err)
+
+	err = e.m.Revoke(t.Context(), "d", 1, "")
+	still, ok := errors.AsType[*ca.StillTrustedError](err)
+	if !ok || still.Through != 2 || !slices.Equal(still.ThroughAll, []int64{2, 3}) {
+		t.Fatalf("error = %v, want still trusted through 2 and 3", err)
+	}
+}
+
+// A certificate that has ended leads nowhere.
+func TestEndedCertificateIsNoPath(t *testing.T) {
+	t.Parallel()
+	root := makeCA(t, "shared root", 2, nil, nil)
+	for _, tt := range []struct {
+		name    string
+		advance time.Duration
+		trusted bool
+	}{
+		{"valid", time.Minute, true},
+		{"ended", 2 * time.Hour, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			short := customCA(t, root, func(c *x509.Certificate) { c.NotAfter = start.Add(time.Hour) })
+			long, _ := issuerUnder(t, root, "long")
+			e := newEnv(t)
+			_, err := e.m.Adopt(t.Context(), "d", ca.External{Root: root.cert, Chain: chain(short.cert), Key: short.key})
+			must(t, err)
+			_, err = e.m.Adopt(t.Context(), "d", long)
+			must(t, err)
+			e.clock.Advance(tt.advance)
+			err = e.m.Revoke(t.Context(), "d", 1, "")
+			if tt.trusted {
+				wantStillTrusted(t, err, 2, true)
+				return
+			}
+			must(t, err)
+		})
+	}
+}

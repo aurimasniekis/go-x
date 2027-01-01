@@ -438,8 +438,9 @@ type Revocation struct {
 // generation, a root or intermediate that another generation shares, or a
 // cross certificate of somebody else in another generation's chain. Revoke
 // then returns a [*StillTrustedError] (matching [ErrStillTrusted]) after it
-// saved the revocation. Only certificates the Manager was given are seen: a
-// cross certificate that exists elsewhere is not.
+// saved the revocation. Only certificates the Manager was given in this domain
+// are seen: a cross certificate that exists elsewhere is not, and a root that
+// several domains share has to be looked at in each of them.
 //
 // Called again for a revoked generation, Revoke changes nothing and reports
 // what is true now: the StillTrustedError if the keys are still accepted, and

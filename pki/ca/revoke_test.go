@@ -320,6 +320,12 @@ func TestNothingRevokedVerifies(t *testing.T) {
 			reported := map[string]bool{} // public keys of roots reported as still trusting
 			report := func(gens []ca.Generation, err error) {
 				if still, ok := errors.AsType[*ca.StillTrustedError](err); ok {
+					// At most two generations are in the bundle at once, so
+					// none is left to accept the keys when others are revoked
+					// together with this one.
+					if len(still.Also) != 0 {
+						t.Errorf("Also = %v", still.Also)
+					}
 					for _, n := range still.ThroughAll {
 						reported[string(gens[n-1].Root.RawSubjectPublicKeyInfo)] = true
 					}

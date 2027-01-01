@@ -190,19 +190,21 @@ func (m *Manager) flyLocked(ctx context.Context, st *domainState, fk flightKey, 
 	go func() {
 		defer close(f.done)
 		defer cancel()
+		// A Signer or Recorder may end the goroutine (runtime.Goexit): the
+		// flight then lands with this error.
+		f.err = fmt.Errorf("%w: the issue did not return", ErrSigner)
+		defer m.land(fk, f)
 		if slot == nil {
 			var err error
 			if slot, err = m.acquire(flightCtx, renewal); err != nil {
 				f.err = err
-				m.land(fk, f)
 				return
 			}
 		}
+		defer func() { <-slot }()
 		issueCtx, stop := context.WithTimeout(flightCtx, m.issueTimeout)
 		defer stop()
 		f.cert, f.err = m.issueCached(issueCtx, st, fk.leafKey, isIP)
-		<-slot
-		m.land(fk, f)
 	}()
 	return f
 }
