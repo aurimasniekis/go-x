@@ -1,0 +1,8 @@
+github.com/aurimasniekis/go-x/audit v0.3.1 h1:gCsBIXN4ZMSqlMEMuf+TmBJ2QidME5+wM3bk6nn3UBc=
+github.com/aurimasniekis/go-x/audit v0.3.1/go.mod h1:D2llcj0Est6OBnoWr8/XuBCS7sC+37n99NrXll9uu94=
+github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=
+github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
+github.com/aurimasniekis/go-x/netpolicy v0.3.2 h1:zylQ+nZ65USdnKx39jCNPZm2cQpF34XUM8mRmdaNxhQ=
+github.com/aurimasniekis/go-x/netpolicy v0.3.2/go.mod h1:f/ocE4rRGdmg6OxsrIHOAuC883PJt46qpDqPT63hRVo=
+github.com/aurimasniekis/go-x/ulid v0.3.0 h1:hSEjGXZudPB0/HEwufEMtfFFecrnSivKnp/f3HF79MU=
+github.com/aurimasniekis/go-x/ulid v0.3.0/go.mod h1:H4cYmZBfLasMW2SiXcs8coroj5xrpennzc1MJ+sKqGg=

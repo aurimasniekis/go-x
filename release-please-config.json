@@ -172,6 +172,9 @@
     "fsguard": {
       "component": "fsguard"
     },
+    "gateway/core": {
+      "component": "gateway/core"
+    },
     "gitexec": {
       "component": "gitexec"
     },
