@@ -283,6 +283,9 @@
     "policy/core": {
       "component": "policy/core"
     },
+    "policy/live": {
+      "component": "policy/live"
+    },
     "pubsub": {
       "component": "pubsub"
     },

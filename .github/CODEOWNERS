@@ -78,6 +78,7 @@
 /outbox/ @aurimasniekis
 /pki/ca/ @aurimasniekis
 /policy/core/ @aurimasniekis
+/policy/live/ @aurimasniekis
 /pubsub/ @aurimasniekis
 /ratelimit/ @aurimasniekis
 /redact/ @aurimasniekis
