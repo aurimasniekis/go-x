@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -145,6 +146,27 @@ func (in *spoiled) Report() isolation.Report {
 	return in.Instance.Report()
 }
 
+// afterStart is an instance whose report holds a text only once it was started.
+type afterStart struct {
+	*spoiled
+	started bool
+	detail  string
+}
+
+func (in *afterStart) Start(ctx context.Context) error {
+	err := in.spoiled.Start(ctx)
+	in.started = err == nil
+	return err
+}
+
+func (in *afterStart) Report() isolation.Report {
+	r := in.spoiled.Report()
+	if in.started {
+		r.Findings[0].Detail = in.detail
+	}
+	return r
+}
+
 // fixture is the fixture of the spoiled platform.
 func (s spoil) build() Fixture {
 	w := &wrapped{Fake: NewFake(), spoil: s}
@@ -215,7 +237,7 @@ func clauses() []struct {
 	// token runs do with the gateway token of every launch that prepares.
 	token := func(do func(w *wrapped, l *isolation.Launch, token string)) spoil {
 		return spoil{prepare: func(w *wrapped, ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
-			secret, err := l.GatewayToken(ctx)
+			secret, _, err := l.GatewayToken(ctx)
 			if err != nil {
 				return w.plain(ctx, l)
 			}
@@ -236,11 +258,6 @@ func clauses() []struct {
 		s.fixture = func(_ *wrapped, f *Fixture) { f.NeedsToken = true }
 		return s
 	}
-	secretOf := func(in *spoiled) string {
-		secret, _ := in.l.GatewayToken(context.Background())
-		return secret
-	}
-
 	return []struct {
 		rule  Rule
 		want  string
@@ -388,6 +405,19 @@ func clauses() []struct {
 			return in.Instance.Start(ctx)
 		}}},
 
+		// Cleans up only while the context of the caller lives.
+		{RuleClose, "Close with a canceled context left", spoil{close: func(in *spoiled, ctx context.Context) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return in.Instance.Close(ctx)
+		}}},
+		{RuleClose, "the workload runs after Close with a canceled context", spoil{close: func(in *spoiled, ctx context.Context) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return in.Instance.Close(ctx)
+		}}},
 		{RuleClose, "Close left extra", afterPrepare(func(w *wrapped, l isolation.Launch) { w.add("extra", "x", 0) })},
 		{RuleClose, "Close failed", spoil{close: func(in *spoiled, ctx context.Context) error {
 			_ = in.Instance.Close(ctx)
@@ -440,7 +470,38 @@ func clauses() []struct {
 			broken:  func(*spoiled) <-chan struct{} { return make(chan struct{}) },
 			fixture: func(_ *wrapped, f *Fixture) { f.Timeout /= 10 },
 		}},
-		{RuleBroken, "the workload still runs when Broken is closed", spoil{fixture: func(_ *wrapped, f *Fixture) {
+		// Says that it stopped a workload that still runs.
+		{RuleBroken, "still runs after Wait said that it stopped", spoil{fixture: func(_ *wrapped, f *Fixture) {
+			f.Workload = func(context.Context, string, int64) (State, error) { return State{Started: true, Running: true}, nil }
+		}}},
+		{RuleBroken, "claims a stop that the platform could not confirm", spoil{wait: func(in *spoiled, ctx context.Context) (int, error) {
+			code, err := in.Instance.Wait(ctx)
+			if errors.Is(err, isolation.ErrStopUnconfirmed) {
+				err = isolation.ErrBroken
+			}
+			return code, err
+		}}},
+		// Gives up on a workload that it can reach.
+		{RuleBroken, "although the platform can reach it", spoil{
+			wait: func(in *spoiled, ctx context.Context) (int, error) {
+				code, err := in.Instance.Wait(ctx)
+				return code, errors.Join(err, isolation.ErrStopUnconfirmed)
+			},
+			fixture: func(_ *wrapped, f *Fixture) {
+				f.Workload = func(context.Context, string, int64) (State, error) { return State{Started: true, Running: true}, nil }
+			},
+		}},
+		{RuleBroken, "Close after a lost connection, which returned nil, left", spoil{close: func(in *spoiled, ctx context.Context) error {
+			_ = in.Instance.Close(ctx)
+			return nil
+		}}},
+		{RuleBroken, "Sweep after a lost connection failed", spoil{sweep: func(*wrapped, context.Context, func(string, int64) bool) (int, error) {
+			return 0, errSpoiled
+		}}},
+		{RuleBroken, "Sweep after a lost connection left", spoil{sweep: func(*wrapped, context.Context, func(string, int64) bool) (int, error) {
+			return 0, nil
+		}}},
+		{RuleBroken, "the workload still runs after Sweep", spoil{fixture: func(_ *wrapped, f *Fixture) {
 			f.Workload = func(context.Context, string, int64) (State, error) { return State{Started: true, Running: true}, nil }
 		}}},
 		{RuleBroken, "does not match ErrBroken", spoil{wait: func(in *spoiled, ctx context.Context) (int, error) {
@@ -555,7 +616,7 @@ func clauses() []struct {
 		})},
 		{RuleToken, "in what the workload can see", token(see)},
 		{RuleToken, "in the report of the instance", spoil{prepare: func(w *wrapped, ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
-			secret, _ := l.GatewayToken(ctx)
+			secret, _, _ := l.GatewayToken(ctx)
 			in, err := w.plain(ctx, l)
 			if err == nil {
 				if s, ok := in.(*spoiled); ok {
@@ -565,6 +626,97 @@ func clauses() []struct {
 				}
 			}
 			return in, err
+		}}},
+		// Visible only until Start, and only from Start on.
+		{RuleToken, "in what the workload can see", spoil{
+			prepare: token(see).prepare,
+			start: func(in *spoiled, ctx context.Context) error {
+				w := in.w
+				w.s.mu.Lock()
+				if fake := w.s.live[fakeKey{in.l.ID, in.l.Generation}]; fake != nil {
+					fake.seen = nil
+				}
+				w.s.mu.Unlock()
+				return in.Instance.Start(ctx)
+			},
+		}},
+		{RuleToken, "in what the workload can see", spoil{start: func(in *spoiled, ctx context.Context) error {
+			err := in.Instance.Start(ctx)
+			if err == nil {
+				see(in.w, &in.l, suiteToken)
+			}
+			return err
+		}}},
+		{RuleToken, "in the name or label of an object", spoil{start: func(in *spoiled, ctx context.Context) error {
+			err := in.Instance.Start(ctx)
+			if err == nil {
+				in.w.add("sidecar-"+suiteToken, in.l.ID, in.l.Generation)
+			}
+			return err
+		}}},
+		{RuleToken, "in the report of the instance", spoil{prepare: func(w *wrapped, ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+			secret, _, _ := l.GatewayToken(ctx)
+			in, err := w.plain(ctx, l)
+			if s, ok := in.(*spoiled); ok {
+				return &afterStart{spoiled: s, detail: secret}, err
+			}
+			return in, err
+		}}},
+		{RuleToken, "in the capabilities", spoil{capabilities: func(c isolation.Capabilities) (isolation.Capabilities, error) {
+			c.Notes = []string{"relay started with " + suiteToken}
+			return c, nil
+		}}},
+		{RuleToken, "in the error of Capabilities", spoil{capabilities: func(c isolation.Capabilities) (isolation.Capabilities, error) {
+			return c, errors.New("bad " + suiteToken)
+		}}},
+		// After a failed step, and for a generation that exists.
+		{RuleToken, "in the error of Prepare", spoil{prepare: func(w *wrapped, ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+			secret, _, _ := l.GatewayToken(ctx)
+			in, err := w.plain(ctx, l)
+			if errors.Is(err, errFakeStep) {
+				err = errors.New("bad " + secret)
+			}
+			return in, err
+		}}},
+		{RuleToken, "in the error of Prepare", spoil{prepare: func(w *wrapped, ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+			secret, _, _ := l.GatewayToken(ctx)
+			in, err := w.plain(ctx, l)
+			if errors.Is(err, errFakeExist) {
+				err = errors.New("bad " + secret)
+			}
+			return in, err
+		}}},
+		// After a failed step, and for a second Start.
+		{RuleToken, "in the error of Start", spoil{start: func(in *spoiled, ctx context.Context) error {
+			err := in.Instance.Start(ctx)
+			if errors.Is(err, errFakeStep) {
+				err = errors.New("bad " + suiteToken)
+			}
+			return err
+		}}},
+		{RuleToken, "in the error of Start", spoil{start: func(in *spoiled, ctx context.Context) error {
+			err := in.Instance.Start(ctx)
+			if errors.Is(err, errFakeState) {
+				err = errors.New("bad " + suiteToken)
+			}
+			return err
+		}}},
+		{RuleToken, "in the error of Start", spoil{start: func(in *spoiled, ctx context.Context) error {
+			err := in.Instance.Start(ctx)
+			if _, ok := errors.AsType[*isolation.RefusedError](err); ok {
+				err = errors.New("bad " + suiteToken)
+			}
+			return err
+		}}},
+		{RuleToken, "in the error of Close", spoil{close: func(in *spoiled, ctx context.Context) error {
+			if err := in.Instance.Close(ctx); err != nil {
+				return errors.New("bad " + suiteToken)
+			}
+			return nil
+		}}},
+		{RuleToken, "in the error of Sweep", spoil{sweep: func(w *wrapped, ctx context.Context, keep func(string, int64) bool) (int, error) {
+			n, err := w.Fake.Sweep(ctx, keep)
+			return n, errors.Join(err, errors.New("bad "+suiteToken))
 		}}},
 		{RuleToken, "does not encode", spoil{report: func(r isolation.Report) isolation.Report {
 			r.At = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -579,14 +731,14 @@ func clauses() []struct {
 			return isolation.Report{}, errors.New("bad " + suiteToken)
 		}}},
 		{RuleToken, "in the logs", spoil{logs: func(in *spoiled, _ context.Context, stdout io.Writer) error {
-			_, err := io.WriteString(stdout, secretOf(in))
+			_, err := io.WriteString(stdout, suiteToken)
 			return err
 		}}},
 		{RuleToken, "in the error of Logs", spoil{logs: func(in *spoiled, _ context.Context, _ io.Writer) error {
-			return errors.New("bad " + secretOf(in))
+			return errors.New("bad " + suiteToken)
 		}}},
 		{RuleToken, "in the error of Prepare", spoil{prepare: func(w *wrapped, ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
-			secret, _ := l.GatewayToken(ctx)
+			secret, _, _ := l.GatewayToken(ctx)
 			in, err := w.plain(ctx, l)
 			if err != nil {
 				err = errors.New("bad " + secret)
@@ -596,12 +748,12 @@ func clauses() []struct {
 		{RuleToken, "in the error of Start", spoil{start: func(in *spoiled, ctx context.Context) error {
 			err := in.Instance.Start(ctx)
 			if err != nil {
-				err = errors.New("bad " + secretOf(in))
+				err = errors.New("bad " + suiteToken)
 			}
 			return err
 		}}},
 		{RuleToken, "in the error of Wait", spoil{wait: func(in *spoiled, _ context.Context) (int, error) {
-			return 0, errors.New("bad " + secretOf(in))
+			return 0, errors.New("bad " + suiteToken)
 		}}},
 		{RuleToken, "Prepare never asked for the gateway token", needsToken(ignore(
 			func(isolation.Launch) bool { return true },
@@ -635,5 +787,106 @@ func TestEveryClause(t *testing.T) {
 		if !covered[rule] {
 			t.Errorf("no broken platform for %s", rule)
 		}
+	}
+}
+
+// A violation and a missing prerequisite never quote the token, and every
+// rule looks for it, not only the gateway-token one.
+func TestTokenNeverPrinted(t *testing.T) {
+	t.Parallel()
+
+	leaky := spoil{close: func(in *spoiled, ctx context.Context) error {
+		_ = in.Instance.Close(ctx)
+		return errors.New("bad " + suiteToken)
+	}}
+	got := results(t, func(*testing.T) Fixture {
+		f := leaky.build()
+		f.Objects = func(context.Context) ([]Object, error) { return nil, errors.New("bad " + suiteToken) }
+		return f
+	})
+	for _, r := range got {
+		if strings.Contains(r.String(), suiteToken) {
+			t.Errorf("the token is in %s", r)
+		}
+	}
+	all := strings.Join(got[RuleClose].Violations, "\n")
+	for _, want := range []string{"the gateway token is in the error of Close", "Close failed: bad [gateway token]"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("%s: no %q", got[RuleClose], want)
+		}
+	}
+}
+
+// Each call gets a context of its own, so that Fixture.Timeout bounds it alone.
+func TestContextPerCall(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	used := map[context.Context]string{}
+	var shared []string
+	see := func(ctx context.Context, call string) {
+		mu.Lock()
+		defer mu.Unlock()
+		// A context that has ended is shared on purpose.
+		if ctx.Err() != nil {
+			return
+		}
+		if before, ok := used[ctx]; ok {
+			shared = append(shared, before+" and "+call)
+		}
+		used[ctx] = call
+	}
+	s := spoil{
+		validate: func(w *wrapped, ctx context.Context, p isolation.Profile) (isolation.Report, error) {
+			see(ctx, "Validate")
+			return w.Fake.Validate(ctx, p)
+		},
+		prepare: func(w *wrapped, ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+			see(ctx, "Prepare")
+			return w.plain(ctx, l)
+		},
+		sweep: func(w *wrapped, ctx context.Context, keep func(string, int64) bool) (int, error) {
+			see(ctx, "Sweep")
+			return w.Fake.Sweep(ctx, keep)
+		},
+		start: func(in *spoiled, ctx context.Context) error {
+			see(ctx, "Start")
+			return in.Instance.Start(ctx)
+		},
+		wait: func(in *spoiled, ctx context.Context) (int, error) {
+			see(ctx, "Wait")
+			return in.Instance.Wait(ctx)
+		},
+		logs: func(in *spoiled, ctx context.Context, stdout io.Writer) error {
+			see(ctx, "Logs")
+			return in.Instance.Logs(ctx, stdout, stdout)
+		},
+	}
+	// The same contexts must not serve two calls in different rules either.
+	for _, r := range results(t, func(*testing.T) Fixture { return s.build() }) {
+		if r.Status() != Verified {
+			t.Errorf("%s", r)
+		}
+	}
+	if len(shared) > 0 {
+		t.Errorf("one context for %v", shared)
+	}
+}
+
+// A message recorded before the platform was given the token does not keep it.
+func TestTokenRedactedLate(t *testing.T) {
+	t.Parallel()
+
+	const own = "a-token-of-the-fixture-91d4"
+	early := spoil{validate: func(*wrapped, context.Context, isolation.Profile) (isolation.Report, error) {
+		return isolation.Report{}, errors.New("bad " + own)
+	}}
+	got := results(t, func(*testing.T) Fixture {
+		f := early.build()
+		f.Launch.GatewayToken = func(context.Context) (string, time.Time, error) { return own, time.Time{}, nil }
+		return f
+	})[RulePreflight]
+	if got.Status() != Failed || strings.Contains(got.String(), own) {
+		t.Errorf("%s", got)
 	}
 }

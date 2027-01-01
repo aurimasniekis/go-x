@@ -40,6 +40,10 @@ profile := isolation.Profile{Waive: map[isolation.Guarantee]string{
 }}
 ```
 
+A platform closes `Broken` when the isolation of a running workload is lost or
+cannot be confirmed. `Wait` then matches `isolation.ErrBroken`, and also
+`isolation.ErrStopUnconfirmed` when the workload may still run.
+
 ## Packages
 
 | Package | What it is |

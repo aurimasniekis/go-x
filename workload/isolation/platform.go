@@ -6,11 +6,20 @@ import (
 	"io"
 	"io/fs"
 	"net/netip"
+	"time"
 )
 
-// ErrBroken is matched by the error of [Instance.Wait] for a workload that was
-// stopped because its isolation was lost or could no longer be confirmed.
-var ErrBroken = errors.New("isolation: isolation broken")
+var (
+	// ErrBroken is matched by the error of [Instance.Wait] for a workload
+	// whose isolation was lost or could no longer be confirmed. The platform
+	// stops such a workload.
+	ErrBroken = errors.New("isolation: isolation broken")
+	// ErrStopUnconfirmed is matched, together with [ErrBroken], by the error
+	// of [Instance.Wait] when the platform could not confirm that the broken
+	// workload stopped, for example because it cannot reach it. The workload
+	// may still run.
+	ErrStopUnconfirmed = errors.New("isolation: stop not confirmed")
+)
 
 // Capabilities is what a platform can do, before anything is created.
 type Capabilities struct {
@@ -63,18 +72,26 @@ type Launch struct {
 	Subnet     netip.Prefix // address range to use; zero: the platform chooses
 	Profile    Profile
 	// GatewayToken returns the token with which the platform's own relay
-	// authenticates this workload to the gateway. The platform calls it again
-	// to renew the token. The token is for the platform alone: it must never
-	// reach the workload in its environment, files, labels or command, nor
-	// appear in logs, errors or reports. A platform that needs a token refuses
-	// a nil value in Prepare; one that does not ignores it.
-	GatewayToken func(ctx context.Context) (string, error)
+	// authenticates this workload to the gateway, and when the token expires;
+	// a zero expires means that no expiry is known. The platform calls it
+	// again before expires to renew the token. It may do so from another
+	// goroutine and after the context of Prepare has ended, with a context of
+	// its own. When renewing fails, the platform may use the token it has
+	// until it expires and try again; without a valid token the workload gets
+	// no access to the gateway, never access by other means.
+	//
+	// The token is for the platform alone: it must never reach the workload
+	// in its environment, files, labels or command, nor appear in logs,
+	// errors, reports or capabilities. A platform that needs a token refuses a
+	// nil value in Prepare; one that does not ignores it.
+	GatewayToken func(ctx context.Context) (token string, expires time.Time, err error)
 }
 
 // Platform starts isolated workloads. A method that fails leaves nothing
 // behind. When the platform cannot remove something, it says so in the error
 // and Sweep removes it later. Removing never depends on the caller's context:
-// a method whose context has ended still cleans up, with a timeout of its own.
+// a method whose context has ended still cleans up what it was removing, with
+// a timeout of its own.
 // Implementations are safe for concurrent use.
 //
 // The package isolationtest checks an implementation against this contract.
@@ -97,6 +114,9 @@ type Platform interface {
 	// is asked about each workload generation that Sweep finds, and what it
 	// returns true for stays untouched. Sweep returns the number of workload
 	// generations it removed. A nil keep is an error: it would remove all.
+	// Sweep is maintenance: with a context that has ended it may return an
+	// error without having removed everything, and what is left stays for the
+	// next Sweep.
 	Sweep(ctx context.Context, keep func(id string, generation int64) bool) (int, error)
 }
 
@@ -111,16 +131,24 @@ type Instance interface {
 	// that fails removes everything of the instance. A second Start of a
 	// workload that was started returns an error and leaves it as it is.
 	Start(ctx context.Context) error
-	// Wait blocks until the workload has stopped. After Broken was closed it
-	// returns an error that says why and matches [ErrBroken].
+	// Wait blocks until the workload has stopped, or until the platform, after
+	// closing Broken, has given up confirming that it stopped. After Broken
+	// was closed Wait returns an error that says why and matches [ErrBroken].
+	// When the error also matches [ErrStopUnconfirmed] the workload may still
+	// run, the exit code says nothing, and Close or Sweep has yet to stop it.
+	// Without that match the workload has stopped.
 	Wait(ctx context.Context) (exitCode int, err error)
-	// Broken is closed when the isolation is lost or can no longer be
-	// confirmed. The platform has stopped the workload by then; what it could
-	// not remove waits for Sweep.
+	// Broken is closed as soon as the isolation is lost or can no longer be
+	// confirmed. The platform then stops the workload, but a closed Broken
+	// does not mean that it has stopped: the error of Wait says whether that
+	// is confirmed. What the platform cannot remove waits for Sweep.
 	Broken() <-chan struct{}
 	// Logs writes the output of the workload.
 	Logs(ctx context.Context, stdout, stderr io.Writer) error
-	// Close stops the workload and removes everything of the instance. Calling
-	// it again, or after a failed Start, returns nil.
+	// Close stops the workload and removes everything of the instance, also
+	// when ctx has ended: it then works with a bounded time of its own, and may
+	// return an error although nothing is left. When it cannot remove something
+	// it returns an error. Calling it again after it succeeded, or after a
+	// failed Start, returns nil.
 	Close(ctx context.Context) error
 }

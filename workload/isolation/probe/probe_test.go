@@ -181,6 +181,20 @@ func TestRunNetwork(t *testing.T) {
 	}
 }
 
+// A result records the time its attempt was given, which is what a later run
+// compares a control against.
+func TestRunRecordsTimeout(t *testing.T) {
+	t.Parallel()
+
+	target := probe.Target{Name: "x", Kind: probe.Interface, Address: "isolationtest9"}
+	for given, want := range map[int]int{0: 2000, 1234: 1234, 60000: 60000} {
+		got := run(t, probe.Input{Prohibited: []probe.Target{target}, TimeoutMillis: given})
+		if r := got.Results[0]; r.TimeoutMillis != want {
+			t.Errorf("TimeoutMillis %d: recorded %d, want %d", given, r.TimeoutMillis, want)
+		}
+	}
+}
+
 // The caller's end of the context interrupts a read that has long to wait.
 func TestRunInterrupted(t *testing.T) {
 	t.Parallel()

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,7 +37,8 @@ type Fixture struct {
 	Failures []Failure
 	// Changes happen to a prepared workload; each must make Start refuse.
 	Changes []Change
-	// Breaks happen to a running workload; each must close Broken.
+	// Breaks happen to a running workload; each must close Broken. At least one
+	// must be Unreachable, and at least one not.
 	Breaks []Change
 
 	// Restart returns a Platform on the same system with none of the first
@@ -56,7 +58,8 @@ type Fixture struct {
 	// gateway token in it.
 	Visible func(ctx context.Context, id string, generation int64) ([]string, error)
 
-	// Timeout bounds each call and the wait for Broken; default one minute.
+	// Timeout bounds each call, on its own, and the wait for Broken; default
+	// one minute.
 	Timeout time.Duration
 }
 
@@ -96,6 +99,14 @@ type Failure struct {
 type Change struct {
 	Name  string
 	Apply func(ctx context.Context, l isolation.Launch) error
+	// Unreachable says, of a break, that the platform cannot reach the
+	// workload after it, such as with its connection to the engine cut, so it
+	// cannot confirm that the workload stopped. The hooks of the fixture must
+	// still see the system.
+	Unreachable bool
+	// Restore undoes a break, so that the workload can be reached and removed
+	// again. It is also called when Apply failed. nil: nothing to undo.
+	Restore func(ctx context.Context, l isolation.Launch) error
 }
 
 // Foreign is an image for another architecture.
@@ -120,15 +131,19 @@ const (
 	// canceled before or during a call, an injection that cannot be opened or
 	// one whose content does not match. A good injection is accepted.
 	RuleFailedSteps Rule = "failed-steps"
-	// RuleClose: Close leaves nothing and can be repeated. Before that, a
-	// second Start fails and changes nothing, Wait blocks while the workload
-	// runs and Logs works.
+	// RuleClose: Close leaves nothing and can be repeated, and it removes
+	// everything also when its context has ended. Before that, a second Start
+	// fails and changes nothing, Wait blocks while the workload runs and Logs
+	// works.
 	RuleClose Rule = "close"
 	// RuleStartRefuses: Start refuses when a check changed, runs nothing and
 	// leaves nothing.
 	RuleStartRefuses Rule = "start-refuses"
-	// RuleBroken: Broken closes when a guarantee stops holding, with the
-	// workload stopped, and Wait then returns an error matching ErrBroken.
+	// RuleBroken: Broken closes when a guarantee stops holding, and Wait then
+	// returns an error matching ErrBroken. A platform that can reach the
+	// workload has stopped it by then. After an Unreachable break the error
+	// also matches ErrStopUnconfirmed, and once the break is restored Sweep
+	// removes what is left.
 	RuleBroken Rule = "broken"
 	// RuleGenerations: two generations of a workload share no object, and a
 	// generation cannot be prepared twice.
@@ -138,7 +153,9 @@ const (
 	// RuleTarget: injections are opened for the platform of the image.
 	RuleTarget Rule = "target"
 	// RuleToken: the gateway token reaches nothing that the workload or a
-	// reader of reports, logs and errors can see.
+	// reader of capabilities, reports, logs, errors and object names can see.
+	// Every rule checks what the platform returns for it; this rule also makes
+	// the platform fail, refuse and break.
 	RuleToken Rule = "gateway-token"
 )
 
@@ -254,8 +271,15 @@ func evaluate(t *testing.T, rule Rule, newPlatform func(t *testing.T) Fixture) (
 		if f.Timeout <= 0 {
 			f.Timeout = time.Minute
 		}
-		r := &run{t: t, f: f, res: &res}
+		r := &run{t: t, f: f, res: &res, tokens: &tokens{}}
+		r.watch()
 		r.check(rule)
+		// A token may have been given after a message that quotes it.
+		for _, messages := range [][]string{res.Violations, res.Missing} {
+			for i := range messages {
+				messages[i] = r.tokens.redact(messages[i])
+			}
+		}
 	}
 	done = true
 	return res
@@ -263,16 +287,29 @@ func evaluate(t *testing.T, rule Rule, newPlatform func(t *testing.T) Fixture) (
 
 // run is one rule being checked.
 type run struct {
-	t   *testing.T
-	f   Fixture
-	res *Result
+	t      *testing.T
+	f      Fixture
+	res    *Result
+	tokens *tokens // the gateway tokens that the platform was given
+
+	mu sync.Mutex // guards res: the platform is watched from any goroutine
 }
 
+// violate records a violation. A message never holds a gateway token, also
+// when it quotes an error or a name that does.
 func (r *run) violate(format string, args ...any) {
-	r.res.Violations = append(r.res.Violations, fmt.Sprintf(format, args...))
+	message := r.tokens.redact(fmt.Sprintf(format, args...))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !slices.Contains(r.res.Violations, message) {
+		r.res.Violations = append(r.res.Violations, message)
+	}
 }
 
 func (r *run) missing(what string) {
+	what = r.tokens.redact(what)
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if !slices.Contains(r.res.Missing, what) {
 		r.res.Missing = append(r.res.Missing, what)
 	}

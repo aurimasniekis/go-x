@@ -24,17 +24,22 @@ pass the profile, so checking the error is enough.
 - A method that fails leaves nothing behind. When you cannot remove something,
   say so in the error and let `Sweep` remove it later.
 - Cleanup never depends on the caller's context: clean up with a timeout of
-  your own when that context has ended.
+  your own when that context has ended. This holds for `Close` too: it may
+  return an error then, but leaves nothing. `Sweep` is maintenance: with an
+  ended context it may return before it has removed everything.
 - `Prepare` creates everything but the workload's process, reads back what it
   created and probes it, and refuses when the report does not pass
   `Launch.Profile`.
 - `Start` repeats the checks that can have changed. When one fails it returns a
   `*RefusedError`, runs nothing and removes the instance. A second `Start`
   returns an error and leaves the running workload alone.
-- Close `Broken` when the isolation is lost **or can no longer be confirmed**,
-  for example when the engine cannot be reached. Stop the workload first; what
-  you cannot remove waits for `Sweep`. `Wait` then returns an error that says
-  why and matches `isolation.ErrBroken`.
+- Close `Broken` as soon as the isolation is lost **or can no longer be
+  confirmed**, for example when the engine cannot be reached. Then stop the
+  workload. A closed `Broken` does not say that it has stopped: `Wait` does.
+  It returns an error that matches `isolation.ErrBroken`, and also
+  `isolation.ErrStopUnconfirmed` when you could not confirm the stop. Never
+  leave that out for a workload you cannot reach. What you cannot stop or
+  remove waits for `Sweep`.
 - Put the workload ID and the generation into the names and labels of every
   object. Two generations share none, and preparing a generation that exists
   fails.
@@ -43,9 +48,25 @@ pass the profile, so checking the error is enough.
 - Open injections with the platform of the **image**, not of your process, and
   move the content with `Blob.Transfer`, which checks size and checksum.
 - `Launch.GatewayToken` gives the token with which **your** relay authenticates
-  the workload to the gateway; call it again to renew. It must never reach the
-  workload (environment, files, labels, command) nor logs, errors or reports. If
-  you need it, refuse a nil value in `Prepare`; if not, ignore it.
+  the workload to the gateway, and when it expires (zero: no expiry known).
+  Renew before that. You may call it from another goroutine and after
+  `Prepare`'s context has ended, with a context of your own. If renewing
+  fails, keep the token until it expires and try again; without a valid token
+  the workload gets no access to the gateway. The token must never reach the
+  workload (environment, files, labels, command) nor logs, errors, reports or
+  capabilities. If you need it, refuse a nil value in `Prepare`; if not,
+  ignore it.
+
+## After a broken workload
+
+```go
+<-instance.Broken()
+_, err := instance.Wait(ctx)
+if errors.Is(err, isolation.ErrStopUnconfirmed) {
+    // It may still run. Keep treating it as running, and let keep of a
+    // later Sweep return false for it.
+}
+```
 
 ## Running the suite
 
@@ -64,7 +85,10 @@ func TestConformance(t *testing.T) {
             Workload: engine.workload,
             Failures: engine.failures(),
             Changes:  []isolationtest.Change{{Name: "a second network", Apply: engine.attach}},
-            Breaks:   []isolationtest.Change{{Name: "the gateway gone", Apply: engine.stopGateway}},
+            Breaks: []isolationtest.Change{
+                {Name: "the gateway gone", Apply: engine.stopGateway},
+                {Name: "the engine gone", Unreachable: true, Apply: engine.cut, Restore: engine.mend},
+            },
             Restart:  func() isolation.Platform { return newPlatform(t, engine) },
             Foreign:  &isolationtest.Foreign{Image: armImage, Target: arm64},
             Visible:  engine.visible,
@@ -85,14 +109,25 @@ how the suite learns that something was left, or that a process ran.
 | `failed-steps` | `Objects`, `Failures` |
 | `close` | `Objects`, `Workload` |
 | `start-refuses` | `Objects`, `Workload`, `Changes` |
-| `broken` | `Objects`, `Workload`, `Breaks` |
+| `broken` | `Objects`, `Workload`, `Breaks` of both kinds |
 | `generations` | `Objects` |
 | `sweep` | `Objects`, `Workload`, `Restart` |
 | `target` | `Foreign` |
 | `gateway-token` | `Objects`, `Visible` |
 
 Set `NeedsToken` if the platform needs `Launch.GatewayToken`. Do not call
-`t.Parallel` in the function that returns the fixture.
+`t.Parallel` in the function that returns the fixture. `Timeout` bounds each
+call on its own.
+
+A break marked `Unreachable` cuts the platform off from the workload, for
+example by stopping a proxy between the platform and the engine. The hooks
+must still see the system, and `Restore` mends the connection. The suite then
+requires `ErrStopUnconfirmed` from `Wait`, and that `Sweep` removes the
+rest. After any other break it requires a stopped workload.
+
+The suite searches everything the platform returns, in every rule, for the
+gateway token: errors, reports, capabilities, logs, object names and what
+`Visible` returns. Its messages print the token as `[gateway token]`.
 
 ## What the suite cannot show
 
@@ -101,7 +136,10 @@ Set `NeedsToken` if the platform needs `Launch.GatewayToken`. Do not call
   hook that crashes one, so test it against your system.
 - That cleanup reports what it could not remove.
 - A gateway token in a place that no hook and no method shows, such as the
-  platform's own logs.
+  platform's own logs or a label that `Visible` and `Objects` leave out.
+- A gateway token in another form: encoded (such as base64 in a Basic
+  header), hashed or split.
+- That the token is renewed before it expires.
 
 ## Not verified
 
@@ -123,4 +161,5 @@ Use `isolationtest.Check` to get the results as values.
 ## Testing users of a platform
 
 `isolationtest.NewFake` is a platform in memory. It runs nothing and isolates
-nothing. `Exit`, `Change`, `Break` and `Fail` let a test decide what happens.
+nothing. `Exit`, `Change`, `Break`, `Disconnect` and `Fail` let a test decide
+what happens.

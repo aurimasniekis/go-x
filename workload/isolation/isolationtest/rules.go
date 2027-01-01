@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"io"
 	"maps"
@@ -52,13 +51,21 @@ func (r *run) launch(name string, generation int64) isolation.Launch {
 	l.Inject = slices.Clone(l.Inject)
 	l.Env = maps.Clone(l.Env)
 	if l.GatewayToken == nil {
-		l.GatewayToken = func(context.Context) (string, error) { return suiteToken, nil }
+		l.GatewayToken = func(context.Context) (string, time.Time, error) { return suiteToken, time.Time{}, nil }
 	}
+	l.GatewayToken = r.tokens.source(l.GatewayToken)
 	return l
 }
 
 func (r *run) context() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(r.t.Context(), r.f.Timeout)
+}
+
+// next is the context of one call: Fixture.Timeout bounds each on its own.
+func (r *run) next() context.Context {
+	ctx, cancel := r.context()
+	r.t.Cleanup(cancel)
+	return ctx
 }
 
 // prepare prepares l, which must succeed, and closes the instance when the
@@ -119,6 +126,9 @@ func (r *run) objects() ([]Object, bool) {
 	if err != nil {
 		r.missing("Objects hook failed: " + err.Error())
 		return nil, false
+	}
+	for _, o := range all {
+		r.leak("the name or label of an object", o.Name, o.ID)
 	}
 	return all, true
 }
@@ -185,9 +195,7 @@ func (r *run) report(from string, report isolation.Report, p isolation.Profile) 
 // reports.
 func (r *run) preflighted(p isolation.Profile) {
 	left := r.leftovers()
-	ctx, cancel := r.context()
-	defer cancel()
-	report, err := r.f.Platform.Validate(ctx, p)
+	report, err := r.f.Platform.Validate(r.next(), p)
 	if err != nil {
 		r.violate("Validate failed: %v", err)
 	} else {
@@ -205,9 +213,7 @@ func (r *run) preflighted(p isolation.Profile) {
 
 func (r *run) preflight() {
 	left := r.leftovers()
-	ctx, cancel := r.context()
-	defer cancel()
-	c, err := r.f.Platform.Capabilities(ctx)
+	c, err := r.f.Platform.Capabilities(r.next())
 	if err != nil {
 		r.violate("Capabilities failed: %v", err)
 	} else if c.Platform == "" {
@@ -221,10 +227,8 @@ func (r *run) preflight() {
 // excludedState requires that a profile which does not allow the platform's
 // support state is refused.
 func (r *run) excludedState() {
-	ctx, cancel := r.context()
-	defer cancel()
 	// A failure of Validate is a violation of its own, reported above.
-	report, err := r.f.Platform.Validate(ctx, r.f.Launch.Profile)
+	report, err := r.f.Platform.Validate(r.next(), r.f.Launch.Profile)
 	if err != nil {
 		return
 	}
@@ -236,11 +240,11 @@ func (r *run) excludedState() {
 	p.AllowStates = []isolation.Support{other}
 
 	left := r.leftovers()
-	_, err = r.f.Platform.Validate(ctx, p)
+	_, err = r.f.Platform.Validate(r.next(), p)
 	r.refused("Validate with a profile that excludes the platform's state", err)
 	l := r.launch("state", 1)
 	l.Profile = p
-	in, err := r.f.Platform.Prepare(ctx, l)
+	in, err := r.f.Platform.Prepare(r.next(), l)
 	if err == nil && in != nil {
 		r.cleanup(in)
 	}
@@ -265,15 +269,13 @@ func (r *run) waivers() {
 
 	bad := withWaiver(r.f.Launch.Profile, isolation.NoVsock, "")
 	left := r.leftovers()
-	ctx, cancel := r.context()
-	defer cancel()
-	_, err := r.f.Platform.Validate(ctx, bad)
+	_, err := r.f.Platform.Validate(r.next(), bad)
 	r.refused("Validate with a waiver without a reason", err)
 	left("a refused Validate")
 
 	l := r.launch("refused", 1)
 	l.Profile = bad
-	in, err := r.f.Platform.Prepare(ctx, l)
+	in, err := r.f.Platform.Prepare(r.next(), l)
 	if err == nil && in != nil {
 		r.cleanup(in)
 	}
@@ -447,19 +449,17 @@ func (r *run) badInjections() {
 func (r *run) failure(i int, f Failure) {
 	l := r.launch("failure"+string(rune('a'+i%26)), int64(i+1))
 	left := r.leftovers()
-	ctx, cancel := r.context()
-	defer cancel()
 
 	var err error
 	switch f.Operation {
 	case OpValidate:
 		restore := f.Inject()
-		_, err = r.f.Platform.Validate(ctx, l.Profile)
+		_, err = r.f.Platform.Validate(r.next(), l.Profile)
 		restore()
 	case OpPrepare:
 		restore := f.Inject()
 		var in isolation.Instance
-		in, err = r.f.Platform.Prepare(ctx, l)
+		in, err = r.f.Platform.Prepare(r.next(), l)
 		restore()
 		if err == nil && in != nil {
 			r.cleanup(in)
@@ -471,7 +471,7 @@ func (r *run) failure(i int, f Failure) {
 			return
 		}
 		restore := f.Inject()
-		err = in.Start(ctx)
+		err = in.Start(r.next())
 		restore()
 		if err != nil {
 			// Before Close: a failed Start removes everything itself.
@@ -492,6 +492,27 @@ func (r *run) failure(i int, f Failure) {
 	l.Generation++
 	if in, ok := r.prepare(r.f.Platform, l); ok {
 		r.close(in)
+	}
+}
+
+// closeEnded closes with a context that has ended. An error is acceptable;
+// what is left, or a workload that runs, is not.
+func (r *run) closeEnded(started bool) {
+	left := r.leftovers()
+	l := r.launch("ended", 1)
+	if started {
+		l.Generation = 2
+	}
+	in, ok := r.prepare(r.f.Platform, l)
+	if !ok || (started && !r.start(in)) {
+		return
+	}
+	ctx, cancel := context.WithCancel(r.t.Context())
+	cancel()
+	_ = in.Close(ctx)
+	left("Close with a canceled context")
+	if s, ok := r.state(l); ok && s.Running {
+		r.violate("the workload runs after Close with a canceled context")
 	}
 }
 
@@ -517,6 +538,8 @@ func (r *run) closing() {
 			r.violate("the workload runs after Close")
 		}
 	}
+	r.closeEnded(false)
+	r.closeEnded(true)
 }
 
 // startAgain requires that a second Start fails and changes nothing.
@@ -563,17 +586,15 @@ func (r *run) startRefuses() {
 		if !ok {
 			continue
 		}
-		ctx, cancel := r.context()
-		if err := change.Apply(ctx, l); err != nil {
+		if err := change.Apply(r.next(), l); err != nil {
 			r.missing("change " + change.Name + " failed: " + err.Error())
 		} else {
-			r.refused("Start after "+change.Name, in.Start(ctx))
+			r.refused("Start after "+change.Name, in.Start(r.next()))
 			if s, ok := r.state(l); ok && s.Started {
 				r.violate("the workload was started after %s", change.Name)
 			}
 			left("the refused Start")
 		}
-		cancel()
 		r.close(in)
 	}
 }
@@ -588,8 +609,13 @@ func closed(c <-chan struct{}) bool {
 }
 
 func (r *run) broken() {
-	if len(r.f.Breaks) == 0 {
+	switch unreachable := func(c Change) bool { return c.Unreachable }; {
+	case len(r.f.Breaks) == 0:
 		r.missing("no Breaks")
+	case !slices.ContainsFunc(r.f.Breaks, unreachable):
+		r.missing("no Break that is Unreachable")
+	case !slices.ContainsFunc(r.f.Breaks, func(c Change) bool { return !c.Unreachable }):
+		r.missing("no Break that the platform can reach the workload after")
 	}
 	for i, change := range r.f.Breaks {
 		left := r.leftovers()
@@ -599,8 +625,47 @@ func (r *run) broken() {
 			continue
 		}
 		r.breakOne(in, l, change)
+		if change.Unreachable {
+			r.removeUnreachable(in, l, change, left)
+			continue
+		}
+		r.restore(l, change)
 		r.close(in)
 		left("Close after " + change.Name)
+	}
+}
+
+// restore undoes a break.
+func (r *run) restore(l isolation.Launch, change Change) {
+	if change.Restore == nil {
+		return
+	}
+	if err := change.Restore(r.next(), l); err != nil {
+		r.missing("restoring " + change.Name + " failed: " + err.Error())
+	}
+}
+
+// removeUnreachable closes a workload that the platform cannot reach, which may
+// fail, and requires that Sweep removes the rest once it can be reached.
+func (r *run) removeUnreachable(in isolation.Instance, l isolation.Launch, change Change, left func(string)) {
+	if err := in.Close(r.next()); err == nil {
+		left("Close after " + change.Name + ", which returned nil,")
+	}
+	r.restore(l, change)
+	p := r.f.Platform
+	if r.f.Restart != nil {
+		p = r.f.Restart()
+	}
+	_, err := p.Sweep(r.next(), func(id string, generation int64) bool {
+		return id != l.ID || generation != l.Generation
+	})
+	if err != nil {
+		r.violate("Sweep after %s failed: %v", change.Name, err)
+		return
+	}
+	left("Sweep after " + change.Name)
+	if s, ok := r.state(l); ok && s.Running {
+		r.violate("the workload still runs after Sweep, after %s", change.Name)
 	}
 }
 
@@ -618,27 +683,41 @@ func (r *run) breakOne(in isolation.Instance, l isolation.Launch, change Change)
 		r.violate("the workload does not run after Start")
 		return
 	}
-	ctx, cancel := r.context()
-	defer cancel()
-	if err := change.Apply(ctx, l); err != nil {
+	if err := change.Apply(r.next(), l); err != nil {
 		r.missing("break " + change.Name + " failed: " + err.Error())
 		return
 	}
 	select {
 	case <-broken:
-	case <-ctx.Done():
+	case <-r.next().Done():
 		r.violate("Broken was not closed after %s", change.Name)
 		return
 	}
-	if s, ok := r.state(l); ok && s.Running {
-		r.violate("the workload still runs when Broken is closed after %s", change.Name)
-	}
 	// The exit code of a stopped workload is the platform's.
-	switch _, err := in.Wait(ctx); {
+	ctx := r.next()
+	_, err := in.Wait(ctx)
+	switch {
 	case ctx.Err() != nil:
 		r.violate("Wait did not return after %s", change.Name)
+		return
 	case !errors.Is(err, isolation.ErrBroken):
 		r.violate("Wait after %s returned %v, which does not match ErrBroken", change.Name, err)
+		return
+	}
+	// A closed Broken does not say that the workload stopped; Wait does.
+	unconfirmed := errors.Is(err, isolation.ErrStopUnconfirmed)
+	if change.Unreachable {
+		if !unconfirmed {
+			r.violate("Wait after %s claims a stop that the platform could not confirm", change.Name)
+		}
+		return
+	}
+	if s, ok := r.state(l); ok && s.Running {
+		if unconfirmed {
+			r.violate("the workload still runs after %s, although the platform can reach it", change.Name)
+		} else {
+			r.violate("the workload still runs after Wait said that it stopped, after %s", change.Name)
+		}
 	}
 }
 
@@ -861,91 +940,29 @@ func (r *run) target() {
 	}
 }
 
-// suiteToken is the gateway token of launches that bring none. It is long and
-// unlikely, so that finding it anywhere is a leak.
-const suiteToken = "isolationtest-gateway-token-7f3c9a1e5b"
-
-// tokens records the gateway tokens that a platform was given.
-type tokens struct {
-	mu    sync.Mutex
-	given []string
-}
-
-func (k *tokens) source(next func(context.Context) (string, error)) func(context.Context) (string, error) {
-	return func(ctx context.Context) (string, error) {
-		token, err := next(ctx)
-		k.mu.Lock()
-		defer k.mu.Unlock()
-		if token != "" {
-			k.given = append(k.given, token)
-		}
-		return token, err
-	}
-}
-
-func (k *tokens) in(text string) bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return slices.ContainsFunc(k.given, func(token string) bool { return strings.Contains(text, token) })
-}
-
-func (k *tokens) asked() bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return len(k.given) > 0
-}
-
-// leak requires that no text holds a token. The message names the place and
-// never the token.
-func (r *run) leak(k *tokens, where string, texts ...string) {
-	if slices.ContainsFunc(texts, k.in) {
-		r.violate("the gateway token is in %s", where)
-	}
-}
-
-// leakJSON looks for a token in the JSON of a value.
-func (r *run) leakJSON(k *tokens, where string, v any) {
-	data, err := json.Marshal(v)
-	if err != nil {
-		r.violate("%s does not encode: %v", where, err)
-		return
-	}
-	r.leak(k, where, string(data))
-}
-
-func (r *run) leakError(k *tokens, where string, err error) {
-	if err != nil {
-		r.leak(k, where, err.Error())
-	}
-}
-
 // visible looks for a token in what the workload can see.
-func (r *run) visible(k *tokens, l isolation.Launch) {
+func (r *run) visible(l isolation.Launch) {
 	if r.f.Visible == nil {
 		r.missing("no Visible hook")
 		return
 	}
-	ctx, cancel := r.context()
-	defer cancel()
-	texts, err := r.f.Visible(ctx, l.ID, l.Generation)
+	texts, err := r.f.Visible(r.next(), l.ID, l.Generation)
 	if err != nil {
 		r.missing("Visible hook failed: " + err.Error())
 		return
 	}
-	r.leak(k, "what the workload can see", texts...)
+	r.leak("what the workload can see", texts...)
 }
 
+// token looks for the gateway token everywhere. The platform of the fixture is
+// watched, so what it returns needs no check here: it is enough to call it.
 func (r *run) token() {
-	k := &tokens{}
-	launch := func(name string) isolation.Launch {
-		l := r.launch(name, 1)
-		l.GatewayToken = k.source(l.GatewayToken)
-		return l
-	}
-	r.tokenOfARun(k, launch("token"))
-	r.tokenInErrors(k, launch)
+	r.tokenOfARun(r.launch("token", 1))
+	r.tokenInFailures()
+	r.tokenInChanges()
+	r.tokenInBreaks()
 	if r.f.NeedsToken {
-		if !k.asked() {
+		if !r.tokens.asked() {
 			r.violate("Prepare never asked for the gateway token")
 		}
 		r.tokenRequired()
@@ -953,68 +970,105 @@ func (r *run) token() {
 }
 
 // tokenOfARun follows one workload and looks everywhere on the way.
-func (r *run) tokenOfARun(k *tokens, l isolation.Launch) {
-	ctx, cancel := r.context()
-	defer cancel()
+func (r *run) tokenOfARun(l isolation.Launch) {
 	in, ok := r.prepare(r.f.Platform, l)
 	if !ok {
 		return
 	}
-	r.leakJSON(k, "the report of the instance", in.Report())
+	// A failure of these is another rule's to judge.
+	_, _ = r.f.Platform.Capabilities(r.next())
+	in.Report()
 	// The platform got the map and the slices themselves.
 	for name, value := range l.Env {
-		r.leak(k, "the environment of the launch", name, value)
+		r.leak("the environment of the launch", name, value)
 	}
-	r.leak(k, "the command of the launch", slices.Concat(l.Command, l.Wrap)...)
-	if all, ok := r.objects(); ok {
-		for _, o := range all {
-			r.leak(k, "the name or label of an object", o.Name, o.ID)
-		}
-	}
-	r.visible(k, l)
+	r.leak("the command of the launch", slices.Concat(l.Command, l.Wrap)...)
+	r.objects()
+	r.visible(l)
 	if !r.start(in) {
 		return
 	}
-	r.visible(k, l)
-	var stdout, stderr bytes.Buffer
-	r.leakError(k, "the error of Logs", in.Logs(ctx, &stdout, &stderr))
-	r.leak(k, "the logs", stdout.String(), stderr.String())
+	in.Report()
+	r.objects()
+	r.visible(l)
+	_ = in.Logs(r.next(), io.Discard, io.Discard)
+	// The generation exists, and it runs.
+	if again, err := r.f.Platform.Prepare(r.next(), l); err == nil && again != nil {
+		r.cleanup(again)
+	}
+	_ = in.Start(r.next())
 	r.close(in)
 
 	// Validate gets no launch: by now the platform has had the token.
-	report, err := r.f.Platform.Validate(ctx, l.Profile)
-	r.leakError(k, "the error of Validate", err)
-	r.leakJSON(k, "the report of Validate", report)
+	_, _ = r.f.Platform.Validate(r.next(), l.Profile)
 }
 
-// tokenInErrors looks at the errors that the platform can be made to return.
-func (r *run) tokenInErrors(k *tokens, launch func(string) isolation.Launch) {
-	ctx, cancel := r.context()
-	defer cancel()
-
-	l := launch("error")
+// tokenInFailures looks at the errors of failed steps. Whether the platform
+// fails as it should is judged by failed-steps.
+func (r *run) tokenInFailures() {
+	l := r.launch("injection", 1)
 	l.Inject = append(l.Inject, injection([]byte("content"), []byte("another")))
-	in, err := r.f.Platform.Prepare(ctx, l)
-	if err == nil && in != nil {
+	if in, err := r.f.Platform.Prepare(r.next(), l); err == nil && in != nil {
 		r.cleanup(in)
 	}
-	r.leakError(k, "the error of Prepare", err)
-
-	// One change and one break are enough to see these errors.
-	if len(r.f.Changes) > 0 {
-		l := launch("refused")
-		if in, ok := r.prepare(r.f.Platform, l); ok && r.f.Changes[0].Apply(ctx, l) == nil {
-			r.leakError(k, "the error of Start", in.Start(ctx))
-			r.close(in)
+	for i, f := range r.f.Failures {
+		l := r.launch("error"+string(rune('a'+i%26)), int64(i+1))
+		switch f.Operation {
+		case OpValidate:
+			// The platform has had the token of the run before.
+			restore := f.Inject()
+			_, _ = r.f.Platform.Validate(r.next(), l.Profile)
+			restore()
+		case OpPrepare:
+			restore := f.Inject()
+			in, err := r.f.Platform.Prepare(r.next(), l)
+			restore()
+			if err == nil && in != nil {
+				r.cleanup(in)
+			}
+		case OpStart:
+			if in, ok := r.prepare(r.f.Platform, l); ok {
+				restore := f.Inject()
+				_ = in.Start(r.next())
+				restore()
+				_ = in.Close(r.next())
+			}
 		}
 	}
-	if len(r.f.Breaks) > 0 {
-		l := launch("broken")
+}
+
+// tokenInChanges looks at the errors of a refused Start.
+func (r *run) tokenInChanges() {
+	for i, change := range r.f.Changes {
+		l := r.launch("refused", int64(i+1))
+		if in, ok := r.prepare(r.f.Platform, l); ok && change.Apply(r.next(), l) == nil {
+			_ = in.Start(r.next())
+			in.Report()
+			_ = in.Close(r.next())
+		}
+	}
+}
+
+// tokenInBreaks looks at what a broken workload gives.
+func (r *run) tokenInBreaks() {
+	for i, change := range r.f.Breaks {
+		l := r.launch("broken", int64(i+1))
 		in, ok := r.prepare(r.f.Platform, l)
-		if ok && r.start(in) && r.f.Breaks[0].Apply(ctx, l) == nil {
-			_, err := in.Wait(ctx)
-			r.leakError(k, "the error of Wait", err)
-			r.close(in)
+		if !ok || !r.start(in) {
+			continue
+		}
+		if change.Apply(r.next(), l) == nil {
+			_, _ = in.Wait(r.next())
+			in.Report()
+			_ = in.Logs(r.next(), io.Discard, io.Discard)
+		}
+		_ = in.Close(r.next())
+		r.restore(l, change)
+		if change.Unreachable {
+			// What Close could not remove.
+			_, _ = r.f.Platform.Sweep(r.next(), func(id string, generation int64) bool {
+				return id != l.ID || generation != l.Generation
+			})
 		}
 	}
 }
@@ -1025,10 +1079,10 @@ var errNoToken = errors.New("isolationtest: no token")
 func (r *run) tokenRequired() {
 	for _, c := range []struct {
 		name  string
-		token func(context.Context) (string, error)
+		token tokenSource
 	}{
 		{"without a GatewayToken", nil},
-		{"with a GatewayToken that fails", func(context.Context) (string, error) { return "", errNoToken }},
+		{"with a GatewayToken that fails", func(context.Context) (string, time.Time, error) { return "", time.Time{}, errNoToken }},
 	} {
 		left := r.leftovers()
 		l := r.launch("required", 1)

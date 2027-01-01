@@ -30,13 +30,21 @@
 // A build that requires a platform to be verified fails on any status but
 // verified, and also when a rule of [Rules] has no line at all.
 //
+// # The gateway token
+//
+// In every rule, everything the platform returns is searched for the gateway
+// token: errors, reports, capabilities, logs, object names and what
+// [Fixture.Visible] returns. A message never quotes it.
+//
 // # What it cannot show
 //
 // The suite sees a platform only through the Platform interface and the hooks.
 // It cannot show that the isolation itself holds: that is what the platform's
 // probes and its own tests against a real system are for. It also does not
 // crash a Validate, so that Sweep removes the remains of one is for the
-// platform's own tests.
+// platform's own tests. It finds the token only as it is, not encoded, hashed
+// or split, and only where a method or a hook shows it; it does not check that
+// the token is renewed.
 //
 // # Fake
 //

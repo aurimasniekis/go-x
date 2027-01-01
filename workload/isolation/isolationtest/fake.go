@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"runtime"
 	"slices"
 	"strings"
@@ -33,6 +34,7 @@ var (
 	errFakeFile  = errors.New("isolationtest: injection without content or with a bad mode")
 	errFakeKeep  = errors.New("isolationtest: Sweep without keep")
 	errNoRunning = errors.New("isolationtest: no such running workload")
+	errFakeLost  = errors.New("isolationtest: the workload cannot be reached")
 )
 
 // Fake is an [isolation.Platform] in memory. It runs no process and isolates
@@ -40,7 +42,8 @@ var (
 // test code that uses a Platform. It is safe for concurrent use.
 //
 // A workload of a Fake runs from Start until [Fake.Exit], [Fake.Break], Close
-// or Sweep.
+// or Sweep. While [Fake.Disconnect] cuts it off, Close and Sweep cannot stop
+// it.
 type Fake struct{ s *fakeSystem }
 
 var _ isolation.Platform = (*Fake)(nil)
@@ -110,9 +113,21 @@ func (f *Fake) Fixture() Fixture {
 		Changes: []Change{{Name: "a second network", Apply: func(_ context.Context, l isolation.Launch) error {
 			return f.Change(l.ID, l.Generation)
 		}}},
-		Breaks: []Change{{Name: "a second network", Apply: func(_ context.Context, l isolation.Launch) error {
-			return f.Break(l.ID, l.Generation)
-		}}},
+		Breaks: []Change{
+			{Name: "a second network", Apply: func(_ context.Context, l isolation.Launch) error {
+				return f.Break(l.ID, l.Generation)
+			}},
+			{
+				Name: "a lost connection", Unreachable: true,
+				Apply: func(_ context.Context, l isolation.Launch) error {
+					return f.Disconnect(l.ID, l.Generation)
+				},
+				Restore: func(_ context.Context, l isolation.Launch) error {
+					f.Reconnect(l.ID, l.Generation)
+					return nil
+				},
+			},
+		},
 		Restart: func() isolation.Platform { return &Fake{s: f.s} },
 		Visible: f.visible,
 		Foreign: &Foreign{Image: FakeForeignImage, Target: foreignTarget()},
@@ -215,10 +230,45 @@ func (f *Fake) Break(id string, generation int64) error {
 	if err != nil {
 		return err
 	}
+	if in.reason != nil {
+		return errFakeState
+	}
 	in.reason = fmt.Errorf("%w: a second network was attached", isolation.ErrBroken)
 	in.stop(fakeKilled)
 	close(in.broken)
 	return nil
+}
+
+// Disconnect cuts the fake off from a running workload, as when an engine can
+// no longer be reached: Broken closes, Wait returns an error that matches
+// [isolation.ErrBroken] and [isolation.ErrStopUnconfirmed], and the workload
+// runs on until [Fake.Reconnect] and then Close or Sweep.
+func (f *Fake) Disconnect(id string, generation int64) error {
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	in, err := f.running(fakeKey{id, generation})
+	if err != nil {
+		return err
+	}
+	if in.reason != nil {
+		return errFakeState
+	}
+	in.lost = true
+	in.reason = fmt.Errorf("%w: %w: the connection was lost", isolation.ErrBroken, isolation.ErrStopUnconfirmed)
+	in.stopped, in.code = true, -1
+	close(in.done)
+	close(in.broken)
+	return nil
+}
+
+// Reconnect undoes [Fake.Disconnect]. For a workload that is not cut off it
+// does nothing.
+func (f *Fake) Reconnect(id string, generation int64) {
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	if in := f.s.live[fakeKey{id, generation}]; in != nil {
+		in.lost = false
+	}
 }
 
 // Capabilities implements [isolation.Platform].
@@ -328,8 +378,9 @@ func (f *Fake) Prepare(ctx context.Context, l isolation.Launch) (isolation.Insta
 	if err := in.build(ctx, l, target); err != nil {
 		f.s.mu.Lock()
 		defer f.s.mu.Unlock()
-		// After a Sweep the names may belong to a newer instance.
-		if now := f.s.live[key]; now == in || now == nil {
+		// A Sweep removes an instance with all its objects; the names may
+		// belong to a newer one by now.
+		if f.s.live[key] == in {
 			for _, n := range in.names {
 				delete(f.s.objects, n)
 			}
@@ -345,7 +396,7 @@ func (in *fakeInstance) build(ctx context.Context, l isolation.Launch, target is
 	// The fake has no relay. It asks for the token as a platform would and
 	// keeps it from the workload.
 	if l.GatewayToken != nil {
-		if _, err := l.GatewayToken(ctx); err != nil {
+		if _, _, err := l.GatewayToken(ctx); err != nil {
 			return fmt.Errorf("isolationtest: gateway token: %w", err)
 		}
 	}
@@ -406,33 +457,46 @@ func (f *Fake) Sweep(ctx context.Context, keep func(id string, generation int64)
 	if keep == nil {
 		return 0, errFakeKeep
 	}
-	found := map[fakeKey][]string{}
+	found := map[fakeKey]bool{}
 	f.s.mu.Lock()
-	for name, o := range f.s.objects {
-		k := fakeKey{o.ID, o.Generation}
-		found[k] = append(found[k], name)
+	for _, o := range f.s.objects {
+		found[fakeKey{o.ID, o.Generation}] = true
 	}
 	f.s.mu.Unlock()
 
 	removed := 0
-	for k, names := range found {
-		// Objects without an ID are left over from a validation.
-		if k.id != "" {
-			// keep is called without the lock: it may call the fake.
-			if keep(k.id, k.generation) {
-				continue
-			}
+	var failed []error
+	for k := range found {
+		// Objects without an ID are left over from a validation. keep is
+		// called without the lock: it may call the fake.
+		if k.id != "" && keep(k.id, k.generation) {
+			continue
+		}
+		if err := f.sweepOne(k); err != nil {
+			failed = append(failed, err)
+		} else if k.id != "" {
 			removed++
 		}
-		f.remove(names)
-		f.s.mu.Lock()
-		if in := f.s.live[k]; in != nil {
-			in.stop(fakeKilled)
-			delete(f.s.live, k)
-		}
-		f.s.mu.Unlock()
 	}
-	return removed, nil
+	return removed, errors.Join(failed...)
+}
+
+// sweepOne removes one workload generation. Its objects are collected and
+// removed under one lock, with those that appeared since Sweep listed them.
+func (f *Fake) sweepOne(k fakeKey) error {
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	if in := f.s.live[k]; in != nil {
+		if in.lost {
+			return fmt.Errorf("%w: %s generation %d", errFakeLost, k.id, k.generation)
+		}
+		in.stop(fakeKilled)
+		delete(f.s.live, k)
+	}
+	maps.DeleteFunc(f.s.objects, func(_ string, o Object) bool {
+		return fakeKey{o.ID, o.Generation} == k
+	})
+	return nil
 }
 
 // fakeInstance is a prepared workload of a Fake. Everything that changes is
@@ -447,6 +511,7 @@ type fakeInstance struct {
 	running bool
 	stopped bool // done is closed
 	changed bool
+	lost    bool // cut off: it cannot be stopped or removed
 	code    int
 	reason  error // why the workload was stopped, if it broke
 	done    chan struct{}
@@ -474,7 +539,8 @@ func (in *fakeInstance) Report() isolation.Report {
 func (in *fakeInstance) Start(ctx context.Context) error {
 	err := in.start(ctx)
 	if err != nil && !errors.Is(err, errFakeState) {
-		in.discard()
+		// A failed start of a prepared workload is never cut off.
+		_ = in.discard()
 	}
 	return err
 }
@@ -504,18 +570,22 @@ func (in *fakeInstance) start(ctx context.Context) error {
 }
 
 // discard removes the instance and its objects.
-func (in *fakeInstance) discard() {
+func (in *fakeInstance) discard() error {
 	s := in.f.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.live[in.key] != in {
-		return
+		return nil
+	}
+	if in.lost {
+		return fmt.Errorf("%w: %s generation %d", errFakeLost, in.key.id, in.key.generation)
 	}
 	in.stop(fakeKilled)
 	delete(s.live, in.key)
 	for _, n := range in.names {
 		delete(s.objects, n)
 	}
+	return nil
 }
 
 // Wait implements [isolation.Instance].
@@ -541,11 +611,8 @@ func (in *fakeInstance) Logs(ctx context.Context, _, _ io.Writer) error {
 	return nil
 }
 
-// Close implements [isolation.Instance].
-func (in *fakeInstance) Close(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("isolationtest: close: %w", err)
-	}
-	in.discard()
-	return nil
+// Close implements [isolation.Instance]. It removes everything also when its
+// context has ended: nothing in memory blocks.
+func (in *fakeInstance) Close(context.Context) error {
+	return in.discard()
 }

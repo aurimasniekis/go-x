@@ -1,8 +1,10 @@
 package isolationtest
 
 import (
+	"context"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
@@ -37,6 +39,31 @@ func TestMissingPrerequisites(t *testing.T) {
 		if bare[rule].Status() != NotVerified {
 			t.Errorf("without hooks: %s, want not verified", bare[rule])
 		}
+	}
+
+	// Without a break of each kind, broken is not verified.
+	for _, unreachable := range []bool{false, true} {
+		got := results(t, func(*testing.T) Fixture {
+			f := NewFake().Fixture()
+			f.Breaks = slices.DeleteFunc(f.Breaks, func(c Change) bool { return c.Unreachable != unreachable })
+			return f
+		})
+		if got[RuleBroken].Status() != NotVerified {
+			t.Errorf("unreachable=%t only: %s, want not verified", unreachable, got[RuleBroken])
+		}
+	}
+
+	noRestore := results(t, func(*testing.T) Fixture {
+		f := NewFake().Fixture()
+		for i := range f.Breaks {
+			if f.Breaks[i].Restore != nil {
+				f.Breaks[i].Restore = func(context.Context, isolation.Launch) error { return errSpoiled }
+			}
+		}
+		return f
+	})
+	if r := noRestore[RuleBroken]; !strings.Contains(strings.Join(r.Missing, "\n"), "restoring a lost connection failed") {
+		t.Errorf("%s, want a failed restore in it", r)
 	}
 
 	noRestart := results(t, func(*testing.T) Fixture {
