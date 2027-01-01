@@ -262,6 +262,9 @@
     "outbox": {
       "component": "outbox"
     },
+    "policy/live": {
+      "component": "policy/live"
+    },
     "pubsub": {
       "component": "pubsub"
     },
