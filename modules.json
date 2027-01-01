@@ -423,6 +423,11 @@
       "description": "Policy engine: compile rules written in Go, JSON or YAML and evaluate them to structured decisions with obligations and an explanation."
     },
     {
+      "name": "policy/live",
+      "tier": "foundation",
+      "description": "Hold the current version of a loaded value: atomic swap, periodic and hinted refresh, and refusal to serve it when too old."
+    },
+    {
       "name": "pubsub",
       "tier": "foundation",
       "description": "In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking."
@@ -552,6 +557,11 @@
       "allow": [
         "sqlitedb"
       ]
+    },
+    {
+      "name": "workload/identity",
+      "tier": "foundation",
+      "description": "Exchange a single-use enrollment token for a renewable, revocable workload lease with trusted claims."
     },
     {
       "name": "workload/isolation",

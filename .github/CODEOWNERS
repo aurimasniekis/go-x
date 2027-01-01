@@ -79,6 +79,7 @@
 /pki/ca/ @aurimasniekis
 /pki/trust/ @aurimasniekis
 /policy/core/ @aurimasniekis
+/policy/live/ @aurimasniekis
 /pubsub/ @aurimasniekis
 /ratelimit/ @aurimasniekis
 /redact/ @aurimasniekis
@@ -101,6 +102,7 @@
 /term/recording/ @aurimasniekis
 /ulid/ @aurimasniekis
 /webhook/ @aurimasniekis
+/workload/identity/ @aurimasniekis
 /workload/isolation/ @aurimasniekis
 /wsserver/ @aurimasniekis
 
