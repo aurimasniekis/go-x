@@ -1,0 +1,8 @@
+# Changelog
+
+## 0.1.0 (2027-01-01)
+
+
+### Features
+
+* **policy/core:** add policy engine module ([#637](https://github.com/aurimasniekis/go-x/issues/637)) ([eb65bc5](https://github.com/aurimasniekis/go-x/commit/eb65bc53b0466e7bca40f686b05175bc26c25470))
