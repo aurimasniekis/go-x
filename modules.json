@@ -380,6 +380,14 @@
       ]
     },
     {
+      "name": "policy/revisions",
+      "tier": "feature",
+      "description": "Immutable numbered versions of named documents in SQLite, with validated activation, rollback and pruning.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "pubsub",
       "tier": "foundation",
       "description": "In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking."
