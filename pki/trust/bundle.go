@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -38,6 +39,9 @@ var (
 	ErrEmptyBundle = errors.New("trust: empty bundle")
 )
 
+// errNotCA is wrapped into [ErrInvalidCertificate].
+var errNotCA = errors.New("trust: not a CA certificate")
+
 // privateKeyMarker matches the first line of every PEM private key block,
 // including blocks too broken for the PEM decoder to return.
 var privateKeyMarker = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY`)
@@ -48,8 +52,11 @@ var privateKeyMarker = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY`)
 //
 // Expired certificates are kept as they are: programs refuse chains through
 // them themselves, and dropping them would make the content depend on the
-// time. [Bundle.Expired] lists them. The package does not check that a
-// certificate is a CA certificate.
+// time. [Bundle.Expired] lists them.
+//
+// Every certificate is a CA certificate: its basic constraints say so. A server
+// certificate is not taken as a root, and neither is a certificate without
+// basic constraints, such as a version 1 one.
 //
 // The zero Bundle is empty and is refused by everything that writes files. A
 // Bundle is safe for concurrent use.
@@ -66,9 +73,9 @@ type entry struct {
 // New returns a bundle of roots. It copies the certificates, and keeps one of
 // those that are byte for byte the same. No roots give the zero Bundle.
 //
-// It returns [ErrInvalidCertificate] for a nil certificate or one without a
-// readable DER encoding in its Raw field, and [ErrTooLarge] for more than
-// [MaxCertificates].
+// It returns [ErrInvalidCertificate] for a nil certificate, one without a
+// readable DER encoding in its Raw field or one that is not a CA certificate,
+// and [ErrTooLarge] for more than [MaxCertificates].
 func New(roots ...*x509.Certificate) (Bundle, error) {
 	entries := make([]entry, 0, len(roots))
 	for i, root := range roots {
@@ -76,7 +83,7 @@ func New(roots ...*x509.Certificate) (Bundle, error) {
 			return Bundle{}, fmt.Errorf("%w: root %d is nil", ErrInvalidCertificate, i)
 		}
 		der := bytes.Clone(root.Raw)
-		if _, err := x509.ParseCertificate(der); err != nil {
+		if err := checkCA(der); err != nil {
 			return Bundle{}, fmt.Errorf("%w: root %d: %w", ErrInvalidCertificate, i, err)
 		}
 		entries = append(entries, newEntry(der))
@@ -88,8 +95,8 @@ func New(roots ...*x509.Certificate) (Bundle, error) {
 // as the comments of a system bundle, is ignored.
 //
 // It returns [ErrPrivateKey] if b holds a private key block of any kind,
-// [ErrInvalidCertificate] for a broken block, another kind of block or a
-// certificate that crypto/x509 refuses, [ErrNoCertificates] if there is none,
+// [ErrInvalidCertificate] for a broken block, another kind of block, a
+// certificate that crypto/x509 refuses or one that is not a CA certificate, [ErrNoCertificates] if there is none,
 // and [ErrTooLarge] over [MaxBundleBytes] or [MaxCertificates].
 func ParsePEM(b []byte) (Bundle, error) {
 	return parsePEM(b, false)
@@ -107,7 +114,9 @@ func parsePEM(b []byte, lenient bool) (Bundle, error) {
 	}
 	// A byte order mark would hide the first block from the decoder.
 	b = bytes.TrimPrefix(b, []byte{0xef, 0xbb, 0xbf})
-	begins := countBegins(b)
+	// Wherever it stands: a block that is indented, or that follows another
+	// without a line break, is not read by the decoder and must not go unnoticed.
+	begins := bytes.Count(b, []byte("-----BEGIN "))
 	var entries []entry
 	blocks, skipped := 0, 0
 	for rest := b; ; {
@@ -124,7 +133,7 @@ func parsePEM(b []byte, lenient bool) (Bundle, error) {
 			skipped++
 			continue
 		}
-		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		if err := checkCA(block.Bytes); err != nil {
 			if !lenient {
 				return Bundle{}, fmt.Errorf("%w: block %d: %w", ErrInvalidCertificate, blocks, err)
 			}
@@ -149,14 +158,16 @@ func parsePEM(b []byte, lenient bool) (Bundle, error) {
 	return newBundle(entries, skipped)
 }
 
-// countBegins counts the lines of b that start a PEM block.
-func countBegins(b []byte) int {
-	begin := []byte("-----BEGIN ")
-	n := bytes.Count(b, append([]byte("\n"), begin...))
-	if bytes.HasPrefix(b, begin) {
-		n++
+// checkCA reads a certificate and checks that it is one of a CA.
+func checkCA(der []byte) error {
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return err //nolint:wrapcheck // the caller wraps it
 	}
-	return n
+	if !cert.BasicConstraintsValid || !cert.IsCA {
+		return fmt.Errorf("%w: %s", errNotCA, strconv.Quote(cert.Subject.String()))
+	}
+	return nil
 }
 
 func newEntry(der []byte) entry {
@@ -190,7 +201,8 @@ func (b Bundle) With(other Bundle) Bundle {
 func (b Bundle) Len() int { return len(b.certs) }
 
 // Skipped is the number of certificates and blocks of an image's bundle that
-// [FromImage] could not read and left out. It is 0 for bundles made by [New]
+// [FromImage] left out: those it could not read and those that are not CA
+// certificates. It is 0 for bundles made by [New]
 // and [ParsePEM].
 func (b Bundle) Skipped() int { return b.skipped }
 

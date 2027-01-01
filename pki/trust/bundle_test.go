@@ -2,9 +2,11 @@ package trust_test
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
@@ -64,6 +66,9 @@ func TestParsePEM(t *testing.T) {
 		{name: "bad certificate", input: slices.Concat(one, garbage), err: trust.ErrInvalidCertificate},
 		{name: "broken block first", input: slices.Concat([]byte("-----BEGIN CERTIFICATE-----\n!!\n"), one), err: trust.ErrInvalidCertificate},
 		{name: "broken block last", input: slices.Concat(one, []byte("-----BEGIN CERTIFICATE-----\nAAAA\n")), err: trust.ErrInvalidCertificate},
+		{name: "indented block after a good one", input: slices.Concat(one, []byte("  "), two), err: trust.ErrInvalidCertificate},
+		{name: "joined blocks", input: slices.Concat(bytes.TrimSuffix(one, []byte("\n")), two), err: trust.ErrInvalidCertificate},
+		{name: "not a CA", input: slices.Concat(one, leafPEM(t)), err: trust.ErrInvalidCertificate},
 		{name: "too large", input: make([]byte, trust.MaxBundleBytes+1), err: trust.ErrTooLarge},
 		{name: "too many", input: bytes.Repeat(one, trust.MaxCertificates+1), err: trust.ErrTooLarge},
 	}
@@ -145,6 +150,43 @@ func TestNewRefuses(t *testing.T) {
 				t.Fatalf("error = %v", err)
 			}
 		})
+	}
+}
+
+func TestNotACARefusedByName(t *testing.T) {
+	t.Parallel()
+	block, _ := pem.Decode(leafPEM(t))
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, errNew := trust.New(leaf)
+	_, errParse := trust.ParsePEM(leafPEM(t))
+	for _, err := range []error{errNew, errParse} {
+		if !errors.Is(err, trust.ErrInvalidCertificate) || !strings.Contains(err.Error(), "CN=server.test") {
+			t.Fatalf("error = %v", err)
+		}
+	}
+}
+
+func TestNewTooMany(t *testing.T) {
+	t.Parallel()
+	root := newCA(t, "a", far)
+	certs := make([]*x509.Certificate, trust.MaxCertificates+1)
+	for i := range certs {
+		tmpl := *root.cert
+		tmpl.SerialNumber = big.NewInt(int64(i + 2))
+		der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &root.key.PublicKey, root.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		certs[i] = &x509.Certificate{Raw: der}
+	}
+	if _, err := trust.New(certs...); !errors.Is(err, trust.ErrTooLarge) {
+		t.Fatalf("error = %v", err)
+	}
+	if b, err := trust.New(certs[1:]...); err != nil || b.Len() != trust.MaxCertificates {
+		t.Fatalf("at the limit: %d, %v", b.Len(), err)
 	}
 }
 

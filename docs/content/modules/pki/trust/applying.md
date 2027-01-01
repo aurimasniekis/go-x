@@ -38,21 +38,35 @@ Write the files into a directory of the host and mount the **directory** at
 `Input.Dir`. A mounted single file keeps its old content when it is replaced;
 a mounted directory shows the new one.
 
+`FromImage` and `SystemOverlays` need a tree that does not change while they
+run. The roots read from an image are only for programs of that image.
+
 ## Apply the overlays
 
 Each `Overlay` names the system bundle of the image (`Path`), the file of the
 plan that replaces it (`File`) and where the system's update command looks for
 local CAs (`Anchor`).
 
+`Path` and `Anchor` are paths in an image you do not trust. Copy to them through
+`os.Root` or inside the container, never by joining them to a directory of the
+host: a link of the image can lead outside it. The image also chooses where its
+bundle is, so check `Path` against files you put into the image yourself.
+
+`Anchor` is empty, and `SystemOverlays` warns, when the layout is unknown or
+something other than plain directories and a file is in the way. Then an update
+of the system bundle drops the managed CA.
+
 - **Read-only root**: mount `File` over `Path`.
 - **Writable root**: before the start, copy `File` to `Path` and `extra.pem` to
-  `Anchor`. Do not mount over `Path` here: the update command cannot replace a
+  `Anchor`, creating its directory if the image has none. Do not mount over `Path` here: the update command cannot replace a
   mounted file, so installing the `ca-certificates` package would fail. With
   the CA at `Anchor`, the update command keeps it.
 
-The opt-in integration test runs the copy and the update command in the images
-you name; it has passed with `eclipse-temurin:21-jdk` (Ubuntu based) and
-`fedora:43`.
+The opt-in integration test takes the overlay from an image's own tree, copies
+the files and runs the distribution's update command: the managed CA and the
+public roots are still there. It has passed with `eclipse-temurin:21-jdk`
+(Ubuntu), `eclipse-temurin:21-jdk-alpine`, `buildpack-deps:bookworm-curl`
+(Debian) and `fedora:43`.
 
 When `extra.pem` holds two roots, as during a rotation, Debian's
 `update-ca-certificates` may warn that the anchor holds more than one

@@ -41,11 +41,7 @@ func mode(t *testing.T, name string) fs.FileMode {
 //
 //nolint:paralleltest // changes the umask
 func TestWriteModesWhateverTheUmask(t *testing.T) {
-	base := t.TempDir()
-	closed := filepath.Join(base, "closed")
-	if err := os.Mkdir(closed, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	base := tempDir(t)
 	old := syscall.Umask(0o077)
 	t.Cleanup(func() { syscall.Umask(old) })
 
@@ -54,7 +50,7 @@ func TestWriteModesWhateverTheUmask(t *testing.T) {
 		{Name: "private", Mode: 0o600, Data: []byte("b")},
 		{Name: "open", Mode: 0o777, Data: []byte("c")},
 	}}
-	for _, dir := range []string{filepath.Join(base, "new", "deep", "trust"), closed} {
+	for _, dir := range []string{filepath.Join(base, "new", "deep", "trust"), base} {
 		if err := p.Write(dir); err != nil {
 			t.Fatal(err)
 		}
@@ -76,7 +72,7 @@ func TestWriteModesWhateverTheUmask(t *testing.T) {
 
 func TestWriteReplacesAtomically(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := tempDir(t)
 	name := filepath.Join(dir, "full.pem")
 	if err := os.WriteFile(name, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
@@ -107,7 +103,7 @@ func TestWriteReplacesAtomically(t *testing.T) {
 
 func TestWriteReplacesALink(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := tempDir(t)
 	target := filepath.Join(t.TempDir(), "target")
 	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
@@ -125,7 +121,7 @@ func TestWriteReplacesALink(t *testing.T) {
 
 func TestWriteFailures(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := tempDir(t)
 	good := trust.File{Name: "a", Data: []byte("1")}
 	for name, p := range map[string]trust.Plan{
 		"no files": {},
@@ -163,5 +159,50 @@ func TestWriteFailures(t *testing.T) {
 	}
 	if got := entries(t, dir); !slices.Equal(got, []string{"a", "b", "file"}) {
 		t.Fatalf("left behind: %v", got)
+	}
+}
+
+// A directory the caller has is not opened up.
+func TestWriteLeavesExistingDirectories(t *testing.T) {
+	t.Parallel()
+	dir := tempDir(t)
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a test directory
+		t.Fatal(err)
+	}
+	err := (trust.Plan{Files: []trust.File{{Name: "a"}}}).Write(dir)
+	if !errors.Is(err, trust.ErrInvalidInput) {
+		t.Fatalf("error = %v", err)
+	}
+	if got := mode(t, dir); got != 0o700 {
+		t.Errorf("mode changed to %o", got)
+	}
+	if got := entries(t, dir); len(got) != 0 {
+		t.Errorf("written although refused: %v", got)
+	}
+}
+
+// Write checks a plan made by hand as Prepare checks its own.
+func TestWriteChecksFiles(t *testing.T) {
+	t.Parallel()
+	good := trust.File{Name: "a", Data: []byte("1")}
+	tests := []struct {
+		name  string
+		files []trust.File
+		err   error
+	}{
+		{name: "private key", files: []trust.File{good, {Name: "k", Mode: 0o600, Data: keyPEM(t, "PRIVATE KEY")}}, err: trust.ErrPrivateKey},
+		{name: "two contents", files: []trust.File{good, {Name: "a", Data: []byte("2")}}, err: trust.ErrConflict},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(tempDir(t), "new")
+			if err := (trust.Plan{Files: tc.files}).Write(dir); !errors.Is(err, tc.err) {
+				t.Fatalf("error = %v, want %v", err, tc.err)
+			}
+			if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("something was written: %v", err)
+			}
+		})
 	}
 }

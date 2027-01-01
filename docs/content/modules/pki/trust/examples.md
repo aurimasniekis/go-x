@@ -38,7 +38,7 @@ if err != nil {
     panic(err)
 }
 defer func() { _ = os.RemoveAll(dir) }()
-if err := plan.Write(dir); err != nil { // mount dir at /run/trust
+if err := plan.Write(filepath.Join(dir, "trust")); err != nil { // mount it at /run/trust
     panic(err)
 }
 
@@ -251,3 +251,34 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/pki/trust#example-SystemOverlays)
+
+## Variables
+
+Variables covers a program the built-in adapters leave out. Say Full if its variable replaces what the program trusts, Extra if it adds to it.
+
+```go
+managed, err := trust.ParsePEM([]byte(managedPEM))
+if err != nil {
+    panic(err)
+}
+public, err := trust.ParsePEM([]byte(publicPEM))
+if err != nil {
+    panic(err)
+}
+plan, err := trust.Prepare(
+    trust.Input{Full: public.With(managed), Extra: managed, Dir: "/run/trust"},
+    trust.Variables("nix", trust.Full, "NIX_SSL_CERT_FILE"),
+)
+if err != nil {
+    panic(err)
+}
+fmt.Println(plan.Env["NIX_SSL_CERT_FILE"])
+```
+
+Output:
+
+```text
+/run/trust/full.pem
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/pki/trust#example-Variables)

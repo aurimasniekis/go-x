@@ -51,6 +51,12 @@ func TestHandler(t *testing.T) {
 			if res.StatusCode != tc.status || string(body) != tc.body {
 				t.Fatalf("%d %q", res.StatusCode, body)
 			}
+			if tc.status == 405 && res.Header.Get("Allow") != "GET, HEAD" {
+				t.Fatalf("Allow = %q", res.Header.Get("Allow"))
+			}
+			if tc.status == 200 && res.Header.Get("Cache-Control") != "no-cache" {
+				t.Fatalf("Cache-Control = %q", res.Header.Get("Cache-Control"))
+			}
 			if tc.status == 200 && (res.Header.Get("ETag") != etag || res.Header.Get("Content-Type") != "application/x-pem-file") {
 				t.Fatalf("headers %v", res.Header)
 			}

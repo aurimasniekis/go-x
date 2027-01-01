@@ -1,12 +1,15 @@
 package trust
 
 import (
+	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 )
 
-// Roots selects which certificates a program needs in the file it is given.
+// Roots selects which certificates a program needs in the file it is given, for
+// [Variables].
 type Roots uint8
 
 // The two sets of roots.
@@ -60,6 +63,10 @@ type Adapter interface {
 // Overlay says where an image keeps its system bundle. Only a platform can use
 // it: it mounts File over Path when the root is read-only, and otherwise copies
 // File to Path and [ExtraFile], the managed CA, to Anchor before the start.
+//
+// Path and Anchor are paths in the image, which is not trusted. Copy to them
+// through [os.Root], or inside the container: never by joining them to a
+// directory of the host, where a link of the image can lead outside it.
 type Overlay struct {
 	Path   string // such as /etc/ssl/certs/ca-certificates.crt
 	Anchor string // where the system's update command looks for local CAs; "" if none
@@ -72,18 +79,18 @@ type Overlay struct {
 func Defaults() []Adapter {
 	return []Adapter{
 		system{},
-		variables{name: "openssl", roots: Full, names: []string{"SSL_CERT_FILE"}},
+		Variables("openssl", Full, "SSL_CERT_FILE"),
 		variables{
 			name: "curl", roots: Full, names: []string{"CURL_CA_BUNDLE"},
 			warnings: []string{"curl: programs that use libcurl do not read CURL_CA_BUNDLE; they need the system bundle"},
 		},
-		variables{name: "git", roots: Full, names: []string{"GIT_SSL_CAINFO"}},
-		variables{name: "node", roots: Extra, names: []string{"NODE_EXTRA_CA_CERTS"}},
-		variables{name: "python", roots: Full, names: []string{"REQUESTS_CA_BUNDLE", "PIP_CERT"}},
-		variables{name: "uv", roots: Full, names: []string{"SSL_CERT_FILE"}},
-		variables{name: "deno", roots: Full, names: []string{"DENO_CERT"}},
-		variables{name: "cargo", roots: Full, names: []string{"CARGO_HTTP_CAINFO"}},
-		variables{name: "aws", roots: Full, names: []string{"AWS_CA_BUNDLE"}},
+		Variables("git", Full, "GIT_SSL_CAINFO"),
+		Variables("node", Extra, "NODE_EXTRA_CA_CERTS"),
+		Variables("python", Full, "REQUESTS_CA_BUNDLE", "PIP_CERT"),
+		Variables("uv", Full, "SSL_CERT_FILE"),
+		Variables("deno", Extra, "DENO_CERT"),
+		Variables("cargo", Full, "CARGO_HTTP_CAINFO"),
+		Variables("aws", Full, "AWS_CA_BUNDLE"),
 		java{},
 	}
 }
@@ -96,7 +103,17 @@ func pemFile(in Input, roots Roots) File {
 	return File{Name: FullFile, Mode: fileMode, Data: in.Full.PEM()}
 }
 
-// variables is an adapter that points environment variables at one PEM file.
+// Variables returns an adapter that points the variables names at the PEM file
+// of roots: [FullFile] for [Full], when the variable replaces what the program
+// trusts, and [ExtraFile] for [Extra], when it adds to it. Most built-in
+// adapters are made with it; use it for a program they leave out.
+//
+// Its Adapt returns [ErrInvalidInput] without names or for other roots.
+func Variables(name string, roots Roots, names ...string) Adapter {
+	return variables{name: name, roots: roots, names: slices.Clone(names)}
+}
+
+// variables is the adapter of [Variables].
 type variables struct {
 	name     string
 	roots    Roots
@@ -109,6 +126,9 @@ func (v variables) Name() string { return v.name }
 
 // Adapt implements [Adapter].
 func (v variables) Adapt(in Input) (Result, error) {
+	if len(v.names) == 0 || v.roots != Full && v.roots != Extra {
+		return Result{}, fmt.Errorf("%w: variables adapter without names or with unknown roots", ErrInvalidInput)
+	}
 	f := pemFile(in, v.roots)
 	env := make(map[string]string, len(v.names))
 	for _, n := range v.names {
@@ -140,6 +160,7 @@ func (system) Adapt(in Input) (Result, error) {
 const (
 	javaOptions    = "JAVA_TOOL_OPTIONS"
 	javaTrustStore = "-Djavax.net.ssl.trustStore="
+	javaStoreType  = "-Djavax.net.ssl.trustStoreType="
 )
 
 // java adds the trust store to JAVA_TOOL_OPTIONS.
@@ -151,8 +172,8 @@ func (java) Name() string { return "java" }
 // Adapt implements [Adapter].
 func (java) Adapt(in Input) (Result, error) {
 	user := in.Env[javaOptions]
-	if strings.Contains(user, javaTrustStore) {
-		return Result{Warnings: []string{"java: JAVA_TOOL_OPTIONS already sets a trust store; left as is"}}, nil
+	if strings.Contains(user, javaTrustStore) || strings.Contains(user, javaStoreType) {
+		return Result{Warnings: []string{"java: JAVA_TOOL_OPTIONS already sets a trust store or its type; left as is, and this JVM is not covered"}}, nil
 	}
 	store, err := in.Full.PKCS12()
 	if err != nil {

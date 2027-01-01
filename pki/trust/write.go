@@ -7,15 +7,18 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"syscall"
 )
 
 // Write writes p.Files into dir. Writing is local file I/O, so it takes no
 // context.
 //
-// Missing directories are created with mode 0755, and dir is made readable and
-// searchable for everybody. Each file gets the permissions of File.Mode plus
-// read for everybody, without write for group and others, whatever the umask.
+// Missing directories are created with mode 0755, whatever the umask. The mode
+// of a directory that exists is not changed: if dir is not readable and
+// searchable for everybody, Write returns an error. Each file gets the
+// permissions of File.Mode plus read for everybody, without write for group and
+// others, whatever the umask.
 //
 // Each file is replaced atomically: it is written under a temporary name in dir,
 // synced, and renamed over the old one, so a reader sees the old content or the
@@ -24,8 +27,10 @@ import (
 // but a reader in between, or a failed rename, can leave old and new files side
 // by side. Files of earlier plans that p does not hold stay.
 //
-// It returns [ErrInvalidInput] for a plan without files or with a bad file name,
-// and errors of the file system.
+// It returns, before anything is written, [ErrInvalidInput] for a plan without
+// files, with a bad file name or a dir that others cannot read, [ErrConflict]
+// for two different files of one name and [ErrPrivateKey] for a file that holds
+// a private key in PEM form. It also returns errors of the file system.
 func (p Plan) Write(dir string) (err error) {
 	if len(p.Files) == 0 {
 		return fmt.Errorf("%w: plan has no files", ErrInvalidInput)
@@ -33,13 +38,18 @@ func (p Plan) Write(dir string) (err error) {
 	if dir == "" {
 		return fmt.Errorf("%w: no directory", ErrInvalidInput)
 	}
+	checked := map[string]File{}
 	for _, f := range p.Files {
-		if err := checkFileName(f.Name); err != nil {
+		if err := addFile(checked, f); err != nil {
 			return err
 		}
 	}
-	if err := makeDir(filepath.Clean(dir)); err != nil {
+	dir = filepath.Clean(dir)
+	if err := makeDir(dir); err != nil {
 		return fmt.Errorf("trust: create directory: %w", err)
+	}
+	if err := checkReadable(dir); err != nil {
+		return err
 	}
 
 	temps := make([]string, 0, len(p.Files))
@@ -70,9 +80,9 @@ func (p Plan) Write(dir string) (err error) {
 	return nil
 }
 
-// makeDir creates dir and what is missing above it, and makes the directories
-// it creates, and dir itself, usable by everybody. Its errors are those of the
-// os package, which name the operation and the path.
+// makeDir creates dir and what is missing above it, and sets the mode of the
+// directories it creates itself. Its errors are those of the os package, which
+// name the operation and the path.
 //
 //nolint:wrapcheck // Write wraps them
 func makeDir(dir string) error {
@@ -82,24 +92,34 @@ func makeDir(dir string) error {
 		if !info.IsDir() {
 			return &fs.PathError{Op: "mkdir", Path: dir, Err: syscall.ENOTDIR}
 		}
-		if info.Mode()&0o555 == 0o555 {
-			return nil
-		}
-		return os.Chmod(dir, info.Mode()|0o555)
+		return nil
 	case !errors.Is(err, fs.ErrNotExist):
 		return err
 	}
 	if parent := filepath.Dir(dir); parent != dir {
-		if _, err := os.Stat(parent); errors.Is(err, fs.ErrNotExist) {
-			if err := makeDir(parent); err != nil {
-				return err
-			}
+		if err := makeDir(parent); err != nil {
+			return err
 		}
 	}
-	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) { //nolint:gosec // public certificates
+	if err := os.Mkdir(dir, 0o755); err != nil { //nolint:gosec // public certificates
+		if errors.Is(err, fs.ErrExist) { // made by somebody else: theirs to set
+			return nil
+		}
 		return err
 	}
 	return os.Chmod(dir, 0o755) //nolint:gosec // public certificates
+}
+
+// checkReadable checks that everybody can read and search dir.
+func checkReadable(dir string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("trust: check directory: %w", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode()&0o555 != 0o555 {
+		return fmt.Errorf("%w: directory %s has mode %o: not readable and searchable for everybody", ErrInvalidInput, strconv.Quote(dir), info.Mode().Perm())
+	}
+	return nil
 }
 
 // writeTemp writes f under a temporary name in dir and returns that name, also

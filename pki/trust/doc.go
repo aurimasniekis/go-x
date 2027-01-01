@@ -2,8 +2,8 @@
 // that operating systems and language runtimes read, so that the programs in a
 // container or on a build machine accept a CA of your own.
 //
-// It handles certificates only, never private keys, and never sets anything
-// that turns verification off.
+// It writes certificates only: input and files that hold a private key in PEM
+// form are refused. It never sets a variable that turns verification off.
 //
 // # Entry points
 //

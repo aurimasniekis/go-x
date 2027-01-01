@@ -45,7 +45,7 @@ func TestAdaptersGetTheirRoots(t *testing.T) {
 		"node":    {"NODE_EXTRA_CA_CERTS": extra},
 		"python":  {"REQUESTS_CA_BUNDLE": full, "PIP_CERT": full},
 		"uv":      {"SSL_CERT_FILE": full},
-		"deno":    {"DENO_CERT": full},
+		"deno":    {"DENO_CERT": extra},
 		"cargo":   {"CARGO_HTTP_CAINFO": full},
 		"aws":     {"AWS_CA_BUNDLE": full},
 		"java":    {"JAVA_TOOL_OPTIONS": "-Djavax.net.ssl.trustStore=" + dir + "/trust.p12"},
@@ -173,6 +173,7 @@ func TestJavaOptions(t *testing.T) {
 	tests := []struct{ name, user, want string }{
 		{name: "empty", user: "", want: option},
 		{name: "own trust store", user: "-Djavax.net.ssl.trustStore=/mine.jks", want: ""},
+		{name: "own store type", user: "-Xmx1g -Djavax.net.ssl.trustStoreType=PKCS11", want: ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,7 +212,7 @@ var forbiddenVariables = []string{
 	"NODE_TLS_REJECT_UNAUTHORIZED", "NPM_CONFIG_STRICT_SSL", "npm_config_strict_ssl", "YARN_STRICT_SSL",
 	"YARN_ENABLE_STRICT_SSL", "GIT_SSL_NO_VERIFY", "PYTHONHTTPSVERIFY", "PIP_TRUSTED_HOST", "UV_INSECURE_HOST",
 	"CONDA_SSL_VERIFY", "CURL_INSECURE", "SSL_NO_VERIFY", "GOINSECURE", "DENO_TLS_CA_STORE",
-	"CARGO_HTTP_CHECK_REVOKE",
+	"CARGO_HTTP_CHECK_REVOKE", "PERL_LWP_SSL_VERIFY_HOSTNAME", "BUNDLE_SSL_VERIFY_MODE",
 }
 
 func TestNoForbiddenVariable(t *testing.T) {
@@ -258,6 +259,17 @@ func TestPrepareRefuses(t *testing.T) {
 		{name: "unclean dir", change: func(in *trust.Input) { in.Dir = "/run/../x" }, err: trust.ErrInvalidInput},
 		{name: "dir with space", change: func(in *trust.Input) { in.Dir = "/a b" }, err: trust.ErrInvalidInput},
 		{name: "dir with quote", change: func(in *trust.Input) { in.Dir = "/a\"b" }, err: trust.ErrInvalidInput},
+		{name: "dir with backslash", change: func(in *trust.Input) { in.Dir = "/a\\b" }, err: trust.ErrInvalidInput},
+		{name: "dir with control character", change: func(in *trust.Input) { in.Dir = "/a\x01b" }, err: trust.ErrInvalidInput},
+		{name: "relative overlay path", adapters: result(trust.Result{Overlays: []trust.Overlay{{Path: "p", File: "a"}}}), err: trust.ErrInvalidInput},
+		{name: "odd overlay path", adapters: result(trust.Result{Overlays: []trust.Overlay{{Path: "/a:b", File: "a"}}}), err: trust.ErrInvalidInput},
+		{name: "unclean overlay path", adapters: result(trust.Result{Overlays: []trust.Overlay{{Path: "/a/../b", File: "a"}}}), err: trust.ErrInvalidInput},
+		{name: "odd overlay anchor", adapters: result(trust.Result{Overlays: []trust.Overlay{{Path: "/p", Anchor: "x", File: "a"}}}), err: trust.ErrInvalidInput},
+		{name: "odd overlay of the input", change: func(in *trust.Input) {
+			in.Overlays = []trust.Overlay{{Path: "/a,b"}}
+		}, adapters: trust.Defaults(), err: trust.ErrInvalidInput},
+		{name: "variables without names", adapters: []trust.Adapter{trust.Variables("x", trust.Full)}, err: trust.ErrInvalidInput},
+		{name: "variables with unknown roots", adapters: []trust.Adapter{trust.Variables("x", trust.Roots(9), "X")}, err: trust.ErrInvalidInput},
 		{name: "nil adapter", adapters: []trust.Adapter{nil}, err: trust.ErrInvalidInput},
 		{name: "adapter error", adapters: []trust.Adapter{custom{err: boom}}, err: boom},
 		{name: "file with a path", adapters: result(trust.Result{Files: []trust.File{{Name: "a/b"}}}), err: trust.ErrInvalidInput},
@@ -320,6 +332,97 @@ func TestPrepareMergesEqualResults(t *testing.T) {
 	}
 	if !strings.Contains(p.Warnings[0], "1 certificates of the image's bundle could not be read") {
 		t.Fatalf("skipped certificates are not reported: %v", p.Warnings)
+	}
+}
+
+func warned(p trust.Plan, part string) bool {
+	return slices.ContainsFunc(p.Warnings, func(w string) bool { return strings.Contains(w, part) })
+}
+
+func TestWarnings(t *testing.T) {
+	t.Parallel()
+	in := input(t)
+	p, err := trust.Prepare(in, trust.Defaults()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warned(p, "no root beyond Extra") || warned(p, "can turn certificate verification off") || warned(p, "system: no system bundle") {
+		t.Fatalf("unexpected warnings: %v", p.Warnings)
+	}
+
+	in.Full, in.Overlays = in.Extra, nil
+	in.Env = map[string]string{"NODE_TLS_REJECT_UNAUTHORIZED": "0", "npm_config_strict_ssl": "false"}
+	p, err = trust.Prepare(in, trust.Defaults()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"no root beyond Extra", "NODE_TLS_REJECT_UNAUTHORIZED is set by the user", "npm_config_strict_ssl is set by the user",
+		"system: no system bundle",
+	} {
+		if !warned(p, want) {
+			t.Errorf("no warning %q: %v", want, p.Warnings)
+		}
+	}
+}
+
+// meddler changes everything it is given.
+type meddler struct{}
+
+func (meddler) Name() string { return "meddler" }
+
+func (meddler) Adapt(in trust.Input) (trust.Result, error) {
+	delete(in.Env, "SSL_CERT_FILE")
+	in.Env["NEW"] = "1"
+	in.Overlays[0] = trust.Overlay{Path: "/elsewhere"}
+	return trust.Result{}, nil
+}
+
+func TestPrepareCopies(t *testing.T) {
+	t.Parallel()
+	in := input(t)
+	in.Env = map[string]string{"SSL_CERT_FILE": "/mine.pem"}
+	shared := []byte("1")
+	give := custom{res: trust.Result{Files: []trust.File{{Name: "a", Data: shared}}}}
+	p, err := trust.Prepare(in, append([]trust.Adapter{meddler{}, give}, trust.Defaults()...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared[0] = '2'
+	if string(data(t, p, "a")) != "1" {
+		t.Error("the plan shares file data with the adapter")
+	}
+	if len(in.Env) != 1 || in.Overlays[0] != overlay {
+		t.Errorf("an adapter changed the input: %v %v", in.Env, in.Overlays)
+	}
+	if p.Env["SSL_CERT_FILE"] != "" || p.Overlays[0].Path != overlay.Path {
+		t.Errorf("an adapter changed what the others saw: %v %v", p.Env, p.Overlays)
+	}
+}
+
+// The digest follows the overlays and the modes of the files.
+func TestDigest(t *testing.T) {
+	t.Parallel()
+	in := input(t)
+	digest := func(mode fs.FileMode, o trust.Overlay) string {
+		p, err := trust.Prepare(in, custom{res: trust.Result{
+			Files:    []trust.File{{Name: "a", Mode: mode}},
+			Overlays: []trust.Overlay{o},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Digest
+	}
+	base := digest(0o644, trust.Overlay{Path: "/p", File: "a"})
+	for name, other := range map[string]string{
+		"mode":   digest(0o600, trust.Overlay{Path: "/p", File: "a"}),
+		"path":   digest(0o644, trust.Overlay{Path: "/q", File: "a"}),
+		"anchor": digest(0o644, trust.Overlay{Path: "/p", Anchor: "/x", File: "a"}),
+	} {
+		if other == base {
+			t.Errorf("the digest ignores the %s", name)
+		}
 	}
 }
 

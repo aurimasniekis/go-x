@@ -31,7 +31,8 @@ func forbidden(name string) bool {
 	switch strings.ToUpper(name) {
 	case "NODE_TLS_REJECT_UNAUTHORIZED", "NPM_CONFIG_STRICT_SSL", "YARN_STRICT_SSL", "YARN_ENABLE_STRICT_SSL",
 		"GIT_SSL_NO_VERIFY", "PYTHONHTTPSVERIFY", "PIP_TRUSTED_HOST", "UV_INSECURE_HOST", "CONDA_SSL_VERIFY",
-		"CURL_INSECURE", "SSL_NO_VERIFY", "GOINSECURE", "DENO_TLS_CA_STORE", "CARGO_HTTP_CHECK_REVOKE":
+		"CURL_INSECURE", "SSL_NO_VERIFY", "GOINSECURE", "DENO_TLS_CA_STORE", "CARGO_HTTP_CHECK_REVOKE",
+		"PERL_LWP_SSL_VERIFY_HOSTNAME", "BUNDLE_SSL_VERIFY_MODE":
 		return true
 	}
 	return false
@@ -50,7 +51,10 @@ type Plan struct {
 // adapters the plan is empty; pass Defaults()... for the built-in ones.
 //
 // in.Full and in.Extra must both hold certificates; the managed roots of
-// in.Extra are added to in.Full if they are missing there. in.Dir must be a
+// in.Extra are added to in.Full if they are missing there. Warnings says if
+// in.Full then holds nothing but them, and it names each variable of in.Env that
+// can turn verification off or change it. The Path of an overlay, and its Anchor
+// unless empty, must be clean absolute paths of letters, digits and "._-+/". in.Dir must be a
 // clean absolute slash path without spaces, quotes or backslashes.
 //
 // A variable that is present in in.Env, even if empty, belongs to the user: the
@@ -77,7 +81,15 @@ func Prepare(in Input, adapters ...Adapter) (Plan, error) {
 		}
 	}
 	if n := in.Full.Skipped(); n > 0 {
-		warn(fmt.Sprintf("%d certificates of the image's bundle could not be read and are left out", n))
+		warn(fmt.Sprintf("%d certificates of the image's bundle could not be read or are not CA certificates, and are left out", n))
+	}
+	if in.Full.Len() == in.Extra.Len() { // in.Full holds all of in.Extra
+		warn("Full holds no root beyond Extra: programs whose setting replaces the defaults trust only the managed CA")
+	}
+	for _, name := range slices.Sorted(maps.Keys(in.Env)) {
+		if forbidden(name) {
+			warn(name + " is set by the user: it can turn certificate verification off or change it")
+		}
 	}
 	files := map[string]File{}
 	env := map[string]string{}
@@ -113,6 +125,9 @@ func Prepare(in Input, adapters ...Adapter) (Plan, error) {
 			env[name] = value
 		}
 		for _, o := range res.Overlays {
+			if !cleanPath(o.Path) || o.Anchor != "" && !cleanPath(o.Anchor) {
+				return Plan{}, fmt.Errorf("%w: adapter %s: overlay path %s", ErrInvalidInput, a.Name(), strconv.Quote(o.Path))
+			}
 			i := slices.IndexFunc(plan.Overlays, func(p Overlay) bool { return p.Path == o.Path })
 			switch {
 			case i < 0:
@@ -138,6 +153,11 @@ func Prepare(in Input, adapters ...Adapter) (Plan, error) {
 	}
 	plan.Digest = plan.digest()
 	return plan, nil
+}
+
+// cleanPath reports whether p can go into a mount specification.
+func cleanPath(p string) bool {
+	return len(p) > 1 && p[0] == '/' && fs.ValidPath(p[1:]) && plainPath(p[1:])
 }
 
 // keeps reports whether value still holds what the user set.

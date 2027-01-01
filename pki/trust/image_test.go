@@ -1,6 +1,7 @@
 package trust_test
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"os"
@@ -27,6 +28,7 @@ func link(target string) *fstest.MapFile {
 func TestFromImage(t *testing.T) {
 	t.Parallel()
 	root := newBundle(t, newCA(t, "a", far).cert).PEM()
+	other := newBundle(t, newCA(t, "b", far).cert).PEM()
 	garbage := []byte("-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n")
 	trusted := []byte("-----BEGIN TRUSTED CERTIFICATE-----\nAQID\n-----END TRUSTED CERTIFICATE-----\n")
 	broken := []byte("-----BEGIN CERTIFICATE-----\n!!\n")
@@ -70,6 +72,12 @@ func TestFromImage(t *testing.T) {
 		{name: "link to a directory", fsys: fstest.MapFS{debian: link("/etc")}, err: trust.ErrNoBundle},
 		{name: "link to the root", fsys: fstest.MapFS{debian: link("/")}, err: trust.ErrNoBundle},
 		{name: "link upwards", fsys: fstest.MapFS{debian: link("..")}, err: trust.ErrNoBundle},
+		{name: "link target too long", fsys: fstest.MapFS{debian: link(strings.Repeat("./", 3000) + "/b"), "b": file(root)}, err: trust.ErrNoBundle},
+		{name: "order: debian before fedora", fsys: fstest.MapFS{debian: file(root), fedora: file(root)}, path: "/" + debian},
+		{name: "ca-bundle.crt", fsys: fstest.MapFS{"etc/pki/tls/certs/ca-bundle.crt": file(root)}, path: "/etc/pki/tls/certs/ca-bundle.crt"},
+		{name: "ca-bundle.pem", fsys: fstest.MapFS{"etc/ssl/ca-bundle.pem": file(root)}, path: "/etc/ssl/ca-bundle.pem"},
+		{name: "joined blocks are counted", fsys: fstest.MapFS{debian: file(slices.Concat(bytes.TrimSuffix(other, []byte("\n")), other, root))}, path: "/" + debian, skipped: 2},
+		{name: "not a CA", fsys: fstest.MapFS{debian: file(slices.Concat(root, leafPEM(t)))}, path: "/" + debian, skipped: 1},
 		{name: "dangling link", fsys: fstest.MapFS{debian: link("/missing")}, err: trust.ErrNoBundle},
 		{name: "link through a file", fsys: fstest.MapFS{debian: link("/f/x"), "f": file(root)}, err: trust.ErrNoBundle},
 		{name: "device", fsys: fstest.MapFS{debian: {Data: root, Mode: fs.ModeDevice | 0o644}}, err: trust.ErrNoBundle},
@@ -135,6 +143,19 @@ func TestFromImageOtherFileSystems(t *testing.T) {
 	}
 }
 
+// changed is what Open finds after the check said regular file.
+type changed struct{ fstest.MapFS }
+
+func (c changed) Open(string) (fs.File, error) { return c.MapFS.Open("etc") }
+
+func TestFromImageChecksTheOpenedFile(t *testing.T) {
+	t.Parallel()
+	image := fstest.MapFS{debian: file(newBundle(t, newCA(t, "a", far).cert).PEM())}
+	if _, _, err := trust.FromImage(changed{image}); err == nil || errors.Is(err, trust.ErrNoCertificates) {
+		t.Fatalf("a directory was read: %v", err)
+	}
+}
+
 // On a real directory no link reaches a file outside it.
 func TestFromImageDirectory(t *testing.T) {
 	t.Parallel()
@@ -190,6 +211,7 @@ func TestSystemOverlays(t *testing.T) {
 	data := []byte("x")
 	debianOverlay := trust.Overlay{Path: "/" + debian, Anchor: "/usr/local/share/ca-certificates/managed-ca.crt", File: trust.FullFile}
 	fedoraOverlay := trust.Overlay{Path: "/" + fedora, Anchor: "/etc/pki/ca-trust/source/anchors/managed-ca.crt", File: trust.FullFile}
+	noAnchor := []trust.Overlay{{Path: "/" + debian, File: trust.FullFile}}
 	tests := []struct {
 		name     string
 		fsys     fstest.MapFS
@@ -199,9 +221,27 @@ func TestSystemOverlays(t *testing.T) {
 		{name: "debian", fsys: fstest.MapFS{debian: file(data)}, want: []trust.Overlay{debianOverlay}},
 		{name: "fedora", fsys: fstest.MapFS{fedora: file(data)}, want: []trust.Overlay{fedoraOverlay}},
 		{name: "both", fsys: fstest.MapFS{debian: file(data), fedora: file(data)}, want: []trust.Overlay{debianOverlay, fedoraOverlay}},
-		{name: "one links to the other", fsys: fstest.MapFS{debian: link("/" + fedora), fedora: file(data)}, want: []trust.Overlay{
-			{Path: "/" + fedora, Anchor: debianOverlay.Anchor, File: trust.FullFile},
-		}},
+		// The layout of Fedora's own images.
+		{name: "fedora with the debian name", fsys: fstest.MapFS{
+			"etc/ssl/certs":                         link("/etc/pki/tls/certs"),
+			"etc/pki/tls/certs/ca-certificates.crt": link("../../ca-trust/extracted/pem/tls-ca-bundle.pem"),
+			fedora:                                  file(data),
+		}, want: []trust.Overlay{fedoraOverlay}},
+		{name: "unknown layout", fsys: fstest.MapFS{debian: link("/usr/share/b"), "usr/share/b": file(data)}, want: []trust.Overlay{
+			{Path: "/usr/share/b", File: trust.FullFile},
+		}, warnings: 1},
+		{name: "anchor directory is a link", fsys: fstest.MapFS{
+			debian:                            file(data),
+			"usr/local/share/ca-certificates": link("/../../../../etc/cron.d"),
+		}, want: noAnchor, warnings: 1},
+		{name: "directory above the anchor is a link", fsys: fstest.MapFS{debian: file(data), "usr/local": link("/tmp")}, want: noAnchor, warnings: 1},
+		{name: "anchor is a link", fsys: fstest.MapFS{
+			debian: file(data),
+			"usr/local/share/ca-certificates/managed-ca.crt": link("/etc/passwd"),
+		}, want: noAnchor, warnings: 1},
+		{name: "anchor is a directory", fsys: fstest.MapFS{debian: file(data), "usr/local/share/ca-certificates/managed-ca.crt/x": file(data)}, want: noAnchor, warnings: 1},
+		{name: "anchor directory is a file", fsys: fstest.MapFS{debian: file(data), "usr/local/share": file(data)}, want: noAnchor, warnings: 1},
+		{name: "anchor exists", fsys: fstest.MapFS{debian: file(data), "usr/local/share/ca-certificates/managed-ca.crt": file(data)}, want: []trust.Overlay{debianOverlay}},
 		{name: "none", fsys: fstest.MapFS{}, warnings: 1},
 		{name: "directory", fsys: fstest.MapFS{debian + "/x": file(data)}, warnings: 2},
 		{name: "loop", fsys: fstest.MapFS{debian: link("ca-certificates.crt")}, warnings: 2},

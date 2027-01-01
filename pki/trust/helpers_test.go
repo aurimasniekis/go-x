@@ -58,6 +58,33 @@ func newBundle(tb testing.TB, certs ...*x509.Certificate) trust.Bundle {
 	return b
 }
 
+// leafPEM is a server certificate, which is not a CA.
+func leafPEM(tb testing.TB) []byte {
+	tb.Helper()
+	root := newCA(tb, "leaf issuer", far)
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "server.test"},
+		NotBefore:             time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:              far,
+		BasicConstraintsValid: true,
+	}, root.cert, &root.key.PublicKey, root.key)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// tempDir is a directory that everybody can read, as Write wants it.
+func tempDir(tb testing.TB) string {
+	tb.Helper()
+	dir := tb.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // a test directory
+		tb.Fatal(err)
+	}
+	return dir
+}
+
 // keyPEM is a private key block of the given type around a real key.
 func keyPEM(tb testing.TB, blockType string) []byte {
 	tb.Helper()
