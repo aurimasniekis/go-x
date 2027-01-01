@@ -399,6 +399,38 @@ ok: false, broken at 2: hash mismatch (event modified)
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.Verify)
 
+## Store.Write (duplicate)
+
+A sender that may deliver an event twice sets the ID itself. The second Write is refused with ErrDuplicate, which means the event is recorded.
+
+```go
+s, _, cleanup := exampleStore()
+defer cleanup()
+ctx := context.Background()
+e := audit.Event{ID: "evt_from_sender", Action: "project.rename"}
+
+for range 2 {
+    err := s.Write(ctx, e)
+    switch {
+    case errors.Is(err, auditchain.ErrDuplicate):
+        fmt.Println("already recorded")
+    case err != nil:
+        fmt.Println(err)
+    default:
+        fmt.Println("recorded")
+    }
+}
+```
+
+Output:
+
+```text
+recorded
+already recorded
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain#example-Store.Write-duplicate)
+
 ## Verify
 
 Install and Verify create and check the tables without a Store, for apps that copy auditchain.Schema into their own migrations.
