@@ -259,6 +259,12 @@
     "netpolicy": {
       "component": "netpolicy"
     },
+    "network/dns": {
+      "component": "network/dns"
+    },
+    "network/relay": {
+      "component": "network/relay"
+    },
     "objstore": {
       "component": "objstore"
     },
@@ -270,6 +276,9 @@
     },
     "outbox": {
       "component": "outbox"
+    },
+    "pki/ca": {
+      "component": "pki/ca"
     },
     "pki/trust": {
       "component": "pki/trust"
@@ -342,6 +351,9 @@
     },
     "webhook": {
       "component": "webhook"
+    },
+    "workload/isolation": {
+      "component": "workload/isolation"
     },
     "wsserver": {
       "component": "wsserver"

@@ -1,0 +1,35 @@
+{
+  "suites": [
+    {
+      "module": "hostexec",
+      "suite": "docker",
+      "run": "^TestIntegration",
+      "min_engine": "28.0",
+      "require": [
+        "TestIntegration",
+        "TestIntegration/docker-start",
+        "TestIntegration/docker",
+        "TestIntegrationStartContainerCleanup"
+      ],
+      "images": {
+        "HOSTEXEC_DOCKER_IMAGE": "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
+      },
+      "containers": {
+        "HOSTEXEC_DOCKER_CONTAINER": "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
+      }
+    },
+    {
+      "module": "network/relay",
+      "suite": "docker",
+      "run": "^TestIntegrationIsolation$",
+      "min_engine": "28.0",
+      "docker": true,
+      "require": [
+        "TestIntegrationIsolation",
+        "TestIntegrationIsolation/control:_unprotected_sockets",
+        "TestIntegrationIsolation/the_relay",
+        "TestIntegrationIsolation/the_relay,_binding_alone"
+      ]
+    }
+  ]
+}

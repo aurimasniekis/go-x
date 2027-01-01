@@ -1,0 +1,316 @@
+package isolationtest
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aurimasniekis/go-x/workload/isolation"
+)
+
+// Fixture describes a platform to the suite. Platform and Launch are required;
+// what else is missing makes the rules that need it not verified.
+type Fixture struct {
+	// Unavailable says why the platform cannot be tested here, such as "no
+	// engine". Every rule is then not verified and nothing else is read.
+	Unavailable string
+
+	Platform isolation.Platform
+	// Launch starts a workload that runs until it is stopped. The suite gives
+	// it IDs of its own, made from Launch.ID, and adds injections.
+	Launch isolation.Launch
+
+	// Objects lists everything the platform holds for workloads and for
+	// validations. What it keeps on purpose, such as a cached image, is left
+	// out.
+	Objects func(ctx context.Context) ([]Object, error)
+	// Workload says what has happened to the process of a workload generation.
+	// It answers for generations whose objects are gone, too.
+	Workload func(ctx context.Context, id string, generation int64) (State, error)
+
+	// Failures are the steps that can be made to fail.
+	Failures []Failure
+	// Changes happen to a prepared workload; each must make Start refuse.
+	Changes []Change
+	// Breaks happen to a running workload; each must close Broken. At least one
+	// must be Unreachable, and at least one not.
+	Breaks []Change
+
+	// Restart returns a Platform on the same system with none of the first
+	// one's memory, as after a restart of the program.
+	Restart func() isolation.Platform
+
+	// Foreign is an image for another architecture than this process has.
+	Foreign *Foreign
+
+	// NeedsToken says that the platform needs Launch.GatewayToken, so the
+	// suite expects Prepare to ask for it and to refuse without it. When
+	// Launch has no GatewayToken the suite gives every launch a made-up one.
+	NeedsToken bool
+	// Visible returns everything that the process of a prepared or running
+	// workload generation can see of what the platform made: environment,
+	// command, labels and the content of files. The suite looks for the
+	// gateway token in it.
+	Visible func(ctx context.Context, id string, generation int64) ([]string, error)
+
+	// Timeout bounds each call, on its own, and the wait for Broken; default
+	// one minute.
+	Timeout time.Duration
+}
+
+// Object is something a platform holds: a network, a container, a policy.
+type Object struct {
+	Name       string // unique among the objects of the platform
+	ID         string // the workload, as its labels say; "" for a validation
+	Generation int64  // as its labels say
+}
+
+// State is what happened to the process of a workload.
+type State struct {
+	Started bool // it was started at least once
+	Running bool // it runs now
+}
+
+// Operation is a method that a [Failure] makes fail.
+type Operation string
+
+// The operations that a failure can belong to.
+const (
+	OpValidate Operation = "validate"
+	OpPrepare  Operation = "prepare"
+	OpStart    Operation = "start"
+)
+
+// Failure makes one step of an operation fail.
+type Failure struct {
+	Name      string
+	Operation Operation
+	// Inject makes the step fail from now on; restore ends that.
+	Inject func() (restore func())
+}
+
+// Change alters the system behind a workload, as an administrator or a fault
+// might.
+type Change struct {
+	Name  string
+	Apply func(ctx context.Context, l isolation.Launch) error
+	// Unreachable says, of a break, that the platform cannot reach the
+	// workload after it, such as with its connection to the engine cut, so it
+	// cannot confirm that the workload stopped. The hooks of the fixture must
+	// still see the system.
+	Unreachable bool
+	// Restore undoes a break, so that the workload can be reached and removed
+	// again. It is also called when Apply failed. nil: nothing to undo.
+	Restore func(ctx context.Context, l isolation.Launch) error
+}
+
+// Foreign is an image for another architecture.
+type Foreign struct {
+	Image  string
+	Target isolation.Target // what the image says it is for
+}
+
+// Rule is one part of the contract.
+type Rule string
+
+// The rules of the suite.
+const (
+	// RulePreflight: Capabilities creates nothing; Validate passes and removes
+	// what it created; Prepare passes, and its report satisfies the profile. A
+	// profile that excludes the platform's support state is refused.
+	RulePreflight Rule = "preflight"
+	// RuleWaivers: a waiver shows in the reports, and one without a reason
+	// refuses and leaves nothing.
+	RuleWaivers Rule = "waivers"
+	// RuleFailedSteps: nothing is left after a failed step, a context that is
+	// canceled before or during a call, an injection that cannot be opened or
+	// one whose content does not match. A good injection is accepted.
+	RuleFailedSteps Rule = "failed-steps"
+	// RuleClose: Close leaves nothing and can be repeated, and it removes
+	// everything also when its context has ended. Before that, a second Start
+	// fails and changes nothing, Wait blocks while the workload runs and Logs
+	// works.
+	RuleClose Rule = "close"
+	// RuleStartRefuses: Start refuses when a check changed, runs nothing and
+	// leaves nothing.
+	RuleStartRefuses Rule = "start-refuses"
+	// RuleBroken: Broken closes when a guarantee stops holding, and Wait then
+	// returns an error matching ErrBroken. A platform that can reach the
+	// workload has stopped it by then. After an Unreachable break the error
+	// also matches ErrStopUnconfirmed, and once the break is restored Sweep
+	// removes what is left.
+	RuleBroken Rule = "broken"
+	// RuleGenerations: two generations of a workload share no object, and a
+	// generation cannot be prepared twice.
+	RuleGenerations Rule = "generations"
+	// RuleSweep: Sweep removes what is left and spares what runs.
+	RuleSweep Rule = "sweep"
+	// RuleTarget: injections are opened for the platform of the image.
+	RuleTarget Rule = "target"
+	// RuleToken: the gateway token reaches nothing that the workload or a
+	// reader of capabilities, reports, logs, errors and object names can see.
+	// Every rule checks what the platform returns for it; this rule also makes
+	// the platform fail, refuse and break.
+	RuleToken Rule = "gateway-token"
+)
+
+// Rules returns every rule, in the order the suite runs them.
+func Rules() []Rule {
+	return []Rule{
+		RulePreflight, RuleWaivers, RuleFailedSteps, RuleClose, RuleStartRefuses,
+		RuleBroken, RuleGenerations, RuleSweep, RuleTarget, RuleToken,
+	}
+}
+
+// Status is the verdict on a rule.
+type Status string
+
+// The verdicts.
+const (
+	Verified    Status = "verified"
+	Failed      Status = "failed"
+	NotVerified Status = "not_verified"
+)
+
+// Marker begins the line that each rule logs.
+const Marker = "isolation-conformance:"
+
+// Result is the outcome of one rule.
+type Result struct {
+	Rule       Rule
+	Violations []string // what the platform did against the contract
+	Missing    []string // what kept the rule, or a part of it, from being checked
+}
+
+// Status is Failed with any violation, else NotVerified with anything missing,
+// else Verified.
+func (r Result) Status() Status {
+	switch {
+	case len(r.Violations) > 0:
+		return Failed
+	case len(r.Missing) > 0:
+		return NotVerified
+	default:
+		return Verified
+	}
+}
+
+// String is the line described in the package documentation.
+func (r Result) String() string {
+	s := Marker + " rule=" + string(r.Rule) + " status=" + string(r.Status())
+	if reasons := slices.Concat(r.Violations, r.Missing); len(reasons) > 0 {
+		s += " reason=" + strconv.Quote(strings.Join(reasons, "; "))
+	}
+	return s
+}
+
+// Run tests a platform against every rule, as one subtest each. newPlatform is
+// called once per rule, with that subtest, and should register its own cleanup.
+// It must not call t.Parallel: the rules of a platform run one after another.
+// A subtest fails on a violation and is skipped when its rule is not verified.
+//
+// newPlatform should set Fixture.Unavailable rather than skip the test itself;
+// if it skips, the rule is still reported as not verified.
+func Run(t *testing.T, newPlatform func(t *testing.T) Fixture) {
+	t.Helper()
+	for _, rule := range Rules() {
+		t.Run(string(rule), func(t *testing.T) {
+			res := evaluate(t, rule, newPlatform)
+			t.Log(res.String())
+			for _, v := range res.Violations {
+				t.Errorf("%s: %s", rule, v)
+			}
+			if res.Status() == NotVerified {
+				t.Skip("not verified: " + strings.Join(res.Missing, "; "))
+			}
+		})
+	}
+}
+
+// Check runs the same rules as [Run] and returns the results instead of failing
+// t, for a caller that judges them itself. It logs the line of each rule.
+func Check(t *testing.T, newPlatform func(t *testing.T) Fixture) []Result {
+	t.Helper()
+	var results []Result
+	for _, rule := range Rules() {
+		t.Run(string(rule), func(t *testing.T) {
+			res := evaluate(t, rule, newPlatform)
+			t.Log(res.String())
+			results = append(results, res)
+		})
+		// A subtest that newPlatform skipped or ended has no result.
+		if len(results) == 0 || results[len(results)-1].Rule != rule {
+			results = append(results, Result{Rule: rule, Missing: []string{"the fixture ended the test"}})
+		}
+	}
+	return results
+}
+
+// evaluate runs one rule.
+func evaluate(t *testing.T, rule Rule, newPlatform func(t *testing.T) Fixture) (res Result) {
+	t.Helper()
+	res.Rule = rule
+	done := false
+	defer func() {
+		if !done && t.Skipped() {
+			t.Log(Result{Rule: rule, Missing: []string{"the fixture skipped the test"}}.String())
+		}
+	}()
+	f := newPlatform(t)
+	switch {
+	case f.Unavailable != "":
+		res.Missing = []string{f.Unavailable}
+	case f.Platform == nil:
+		res.Missing = []string{"no Platform"}
+	default:
+		if f.Timeout <= 0 {
+			f.Timeout = time.Minute
+		}
+		r := &run{t: t, f: f, res: &res, tokens: &tokens{}}
+		r.watch()
+		r.check(rule)
+		// A token may have been given after a message that quotes it.
+		for _, messages := range [][]string{res.Violations, res.Missing} {
+			for i := range messages {
+				messages[i] = r.tokens.redact(messages[i])
+			}
+		}
+	}
+	done = true
+	return res
+}
+
+// run is one rule being checked.
+type run struct {
+	t      *testing.T
+	f      Fixture
+	res    *Result
+	tokens *tokens // the gateway tokens that the platform was given
+
+	mu sync.Mutex // guards res: the platform is watched from any goroutine
+}
+
+// violate records a violation. A message never holds a gateway token, also
+// when it quotes an error or a name that does.
+func (r *run) violate(format string, args ...any) {
+	message := r.tokens.redact(fmt.Sprintf(format, args...))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !slices.Contains(r.res.Violations, message) {
+		r.res.Violations = append(r.res.Violations, message)
+	}
+}
+
+func (r *run) missing(what string) {
+	what = r.tokens.redact(what)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !slices.Contains(r.res.Missing, what) {
+		r.res.Missing = append(r.res.Missing, what)
+	}
+}
