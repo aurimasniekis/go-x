@@ -377,7 +377,7 @@
     {
       "name": "network/dns",
       "tier": "feature",
-      "description": "Small DNS server for answers decided by a function: UDP and TCP, per-listener limits, static zones and an observer."
+      "description": "Small DNS server for answers decided by a function (UDP and TCP, limits, static zones) and a caching forwarder for the program's own lookups."
     },
     {
       "name": "network/relay",
