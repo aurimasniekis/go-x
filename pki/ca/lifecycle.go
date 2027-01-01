@@ -1,7 +1,6 @@
 package ca
 
 import (
-	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -128,11 +127,16 @@ func (m *Manager) Create(ctx context.Context, domain string, s Spec) (Generation
 // so that clients which only know the old root accept them. Both sets of name
 // constraints apply to those clients.
 //
-// A zero Spec means "as the active generation": name, lifetimes and name
-// constraints. Any other Spec is taken as written, but one that permits names
-// the active generation forbids is refused with [ErrWiderConstraints] unless
-// Spec.AllowWider is set. Without an active generation, the one that was
-// active last counts.
+// A Spec that states nothing (AllowWider and Unconstrained aside) means "as
+// the active generation": name, lifetimes and name constraints. Any other Spec
+// is taken as written. Without an active generation, the one that was active
+// last counts.
+//
+// [ErrWiderConstraints] refuses, and the message says which field is missing:
+// a Spec that permits names (or a key usage, such as client authentication)
+// which the active generation forbids, without Spec.AllowWider; and one that
+// would have no name constraint where the active generation has some, without
+// Spec.Unconstrained.
 //
 // It returns the errors of Create except ErrExists, [ErrUnknownDomain],
 // [ErrWiderConstraints], and [ErrState] if a generation is announced already
@@ -150,16 +154,9 @@ func (m *Manager) Announce(ctx context.Context, domain string, s Spec) (Generati
 	}
 	widened := false
 	if last := lastActive(c.doc); last != nil {
-		certs := c.st.certs[last.Number]
-		if s.isZero() {
-			if last.External {
-				s = constraintsOf(certs)
-			} else {
-				s = last.Spec.spec()
-			}
-		}
-		if widened = widens(s, certs); widened && !s.AllowWider {
-			return Generation{}, fmt.Errorf("%w: %q: set Spec.AllowWider to drop constraints", ErrWiderConstraints, domain)
+		var missing string
+		if s, widened, missing = successor(s, last, c.st.certs[last.Number]); missing != "" {
+			return Generation{}, fmt.Errorf("%w: %q: %s", ErrWiderConstraints, domain, missing)
 		}
 	}
 	now := m.clock()
@@ -174,6 +171,31 @@ func (m *Manager) Announce(ctx context.Context, domain string, s Spec) (Generati
 		}
 	}
 	return m.add(ctx, c, g, "ca.announce", map[string]any{"widened": widened})
+}
+
+// successor returns the Spec to announce after last, whether it permits more
+// than that one, and what has to be stated for it if anything is missing.
+func successor(s Spec, last *genRecord, certs *genCerts) (next Spec, widened bool, missing string) {
+	if s.isEmpty() {
+		asLast := last.Spec.spec()
+		if last.External {
+			asLast = constraintsOf(certs)
+		}
+		asLast.AllowWider, asLast.Unconstrained = s.AllowWider, s.Unconstrained
+		if s.Unconstrained {
+			asLast.PermittedDNS, asLast.ExcludedDNS = nil, nil
+		}
+		s = asLast
+	}
+	widened = widens(s, certs)
+	switch {
+	case s.Unconstrained:
+	case len(s.PermittedDNS)+len(s.ExcludedDNS) == 0 && constrained(certs):
+		missing = "set Spec.Unconstrained to remove all name constraints"
+	case widened && !s.AllowWider:
+		missing = "set Spec.AllowWider to permit what the Spec says"
+	}
+	return s, widened, missing
 }
 
 // lastActive returns the active generation, or the one that was active last.
@@ -389,90 +411,132 @@ func drop(d *document, g *genRecord, state State) {
 	}
 }
 
+// Revocation says what a call of [Manager.RevokeReport] found and did.
+type Revocation struct {
+	Generation int64
+	// Also lists the older generations that were revoked in the same write,
+	// because their roots had cross-signed this one.
+	Also []int64
+	// Already reports that the generation was revoked before the call, such as
+	// by an earlier one whose result was lost.
+	Already bool
+}
+
 // Revoke is for a compromised generation: it takes the generation's root out
-// of the bundle, deletes its keys and drops its cached leaves at once. After
-// revoking the active generation the domain issues nothing until another one
-// is activated (Announce or Adopt, then Activate).
+// of the bundle, deletes its keys, drops its cached leaves at once and drops a
+// pending [Manager.Request]. After revoking the active generation the domain
+// issues nothing until another one is activated (Announce or Adopt, then
+// Activate).
 //
 // A cross certificate lets clients of an older root accept the revoked keys,
 // and copies of it remain outside. So every older generation that signed one,
 // directly or through another, is revoked in the same write if it is still in
-// the bundle, except the active one. Two cases leave the keys trusted, and
-// Revoke then returns a [*StillTrustedError] (matching [ErrStillTrusted])
-// after it saved the revocation:
+// the bundle, except the active one. [Manager.RevokeReport] names them.
 //
-//   - the active generation cross-signed the revoked one: rotate, then retire
-//     or revoke it;
-//   - another generation has the same root, which belongs to somebody else: a
-//     leaked issuer under an external root needs a new root, or its owner's
-//     own revocation.
+// The keys of the generation's issuer, intermediates and root may still verify
+// against the bundle: through a cross certificate signed by the active
+// generation, a root or intermediate that another generation shares, or a
+// cross certificate of somebody else in another generation's chain. Revoke
+// then returns a [*StillTrustedError] (matching [ErrStillTrusted]) after it
+// saved the revocation. Only certificates the Manager was given are seen: a
+// cross certificate that exists elsewhere is not.
+//
+// Called again for a revoked generation, Revoke changes nothing and reports
+// what is true now: the StillTrustedError if the keys are still accepted, and
+// [ErrState] otherwise. [Manager.Maintain] reports them too.
 //
 // Clients that already trust a root keep trusting it until they read their
 // trust store again; there is no CRL or OCSP.
 //
 // reason is kept in the audit event; put no secret in it. Revoke also returns
 // [ErrUnknownDomain], [ErrUnknownGeneration], [ErrState] if the generation is
-// retired or revoked, [ErrConflict], or the store's or recorder's error; then
-// nothing is known to be revoked. With ErrConflict, Reload and call it again.
+// retired, [ErrConflict], or the store's or recorder's error; then it is not
+// known whether the revocation was saved. Reload and call it again.
 func (m *Manager) Revoke(ctx context.Context, domain string, number int64, reason string) error {
+	_, err := m.RevokeReport(ctx, domain, number, reason)
+	return err
+}
+
+// RevokeReport is [Manager.Revoke] that also says which generations are
+// affected. The Revocation is filled when the generation is revoked, whatever
+// the error says about trust that remains, and zero otherwise.
+func (m *Manager) RevokeReport(ctx context.Context, domain string, number int64, reason string) (Revocation, error) {
 	c, g, err := m.beginAt(ctx, domain, number)
 	if err != nil {
-		return err
+		return Revocation{}, err
+	}
+	if g.State == Revoked {
+		return m.revokedBefore(ctx, domain, number)
 	}
 	if !g.trusted() {
-		return fmt.Errorf("%w: generation %d is %s", ErrState, number, g.State)
+		return Revocation{}, fmt.Errorf("%w: generation %d is %s", ErrState, number, g.State)
 	}
 	was := g.State
 	drop(c.doc, g, Revoked)
+	g.RevokedWith = number
+	// A request made before may sit on the machine that was lost.
+	c.doc.Request = nil
 
 	revoked := []int64{number}
-	var rotate int64
 	for child := g; child.CrossFrom > 0 && child.CrossFrom < child.Number; {
 		parent := c.doc.number(child.CrossFrom)
 		if parent == nil {
 			break
 		}
-		if parent.State == Active {
-			rotate = parent.Number
-		} else if parent.trusted() {
+		if parent.State != Active && parent.trusted() {
 			drop(c.doc, parent, Revoked)
+			parent.RevokedWith = number
 			revoked = append(revoked, parent.Number)
 		}
 		child = parent
 	}
-	still := stillTrusted(c, number, rotate)
+	still := stillTrusted(domain, c.doc, c.st.certs, number, revoked, m.clock())
+	report := Revocation{Generation: number, Also: revoked[1:]}
 
 	details := map[string]any{"generation": number, "was": string(was), "revoked": revoked}
 	if still != nil {
+		still.Also = slices.Clone(report.Also)
 		details["trusted_through"] = still.Through
 		details["shared_root"] = still.SharedRoot
 	}
 	if err := m.commit(ctx, c, "ca.revoke", reason, details); err != nil {
-		return err
+		return Revocation{}, err
 	}
 	for _, n := range revoked {
 		m.forget(domain, c.st.certs[n])
 	}
 	if still != nil {
-		return still
+		return report, still
 	}
-	return nil
+	return report, nil
 }
 
-// stillTrusted says through which generation the keys of the revoked one are
-// still accepted, if any.
-func stillTrusted(c *change, number, rotate int64) *StillTrustedError {
-	key := c.st.certs[number].root.RawSubjectPublicKeyInfo
-	for i := range c.doc.Gens {
-		g := &c.doc.Gens[i]
-		if g.trusted() && bytes.Equal(c.st.certs[g.Number].root.RawSubjectPublicKeyInfo, key) {
-			return &StillTrustedError{Domain: c.domain, Generation: number, Through: g.Number, SharedRoot: true}
+// revokedBefore reports on a generation that the store already has as revoked.
+func (m *Manager) revokedBefore(ctx context.Context, domain string, number int64) (Revocation, error) {
+	if err := m.Reload(ctx, domain); err != nil {
+		return Revocation{}, err
+	}
+	st, err := m.state(ctx, domain)
+	if err != nil {
+		return Revocation{}, err
+	}
+	report := Revocation{Generation: number, Already: true}
+	revoked := []int64{number}
+	for i := range st.doc.Gens {
+		if g := &st.doc.Gens[i]; g.RevokedWith == number && g.Number != number {
+			report.Also = append(report.Also, g.Number)
 		}
 	}
-	if rotate != 0 {
-		return &StillTrustedError{Domain: c.domain, Generation: number, Through: rotate}
+	slices.Reverse(report.Also) // newest first, as when they were revoked
+	revoked = append(revoked, report.Also...)
+	for _, n := range revoked {
+		m.forget(domain, st.certs[n])
 	}
-	return nil
+	if still := stillTrusted(domain, st.doc, st.certs, number, revoked, m.clock()); still != nil {
+		still.Also = slices.Clone(report.Also)
+		return report, still
+	}
+	return report, fmt.Errorf("%w: generation %d is revoked already", ErrState, number)
 }
 
 // Maintain does what is due in every domain of the store and every loaded one:
@@ -482,6 +546,9 @@ func stillTrusted(c *change, number, rotate int64) *StillTrustedError {
 // at least every hour. One domain's failure does not stop the others; the
 // errors are joined. A retirement that is too early or not confirmed is not an
 // error.
+//
+// It reports, as a [*StillTrustedError], every revoked generation whose keys
+// still verify against the bundle.
 //
 // It also reports what it cannot mend in the active generation: [ErrExpired]
 // if a certificate is not valid now, and [ErrExpiring] if the root, or the
@@ -529,6 +596,17 @@ func (m *Manager) maintain(ctx context.Context, domain string) error {
 				errs = append(errs, err)
 			}
 		case Retired, Revoked:
+		}
+	}
+	// What was done above has changed the domain.
+	if st, err = m.state(ctx, domain); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	for i := range st.doc.Gens {
+		if g := &st.doc.Gens[i]; g.State == Revoked {
+			if still := stillTrusted(domain, st.doc, st.certs, g.Number, []int64{g.Number}, m.clock()); still != nil {
+				errs = append(errs, still)
+			}
 		}
 	}
 	if g := st.doc.find(Active); g != nil {
@@ -586,11 +664,14 @@ func (m *Manager) renewNumber(ctx context.Context, domain string, number int64) 
 // be valid now. An exportable Key is sealed into the store; another Key or a
 // Signer stays in this process (see [WithExternalKeys]).
 //
-// The issuer must verify for server authentication. A certificate or key that a
-// revoked generation of the domain had is refused, except a root that another
-// generation in the bundle still has, and so is the issuer key of a generation
-// that is in the bundle. Name constraints are whatever the certificates say:
-// they are not compared with those of the domain's other generations.
+// The issuer must verify for server authentication. A chain is refused with
+// [ErrRevoked] if any certificate of it, root included, has the key of the
+// issuer, an intermediate or the root of a revoked generation, or if it would
+// let such a key verify under a root it does not verify under now. A root that
+// a generation in the bundle still has is no such key. The issuer key of a
+// generation in the bundle is refused too. Name constraints are whatever the
+// certificates say: they are not compared with those of the domain's other
+// generations.
 //
 // It returns [ErrInvalidDomain], [ErrInvalidCA], [ErrRevoked], [ErrState] as
 // Announce does,
@@ -613,7 +694,7 @@ func (m *Manager) Adopt(ctx context.Context, domain string, e External) (Generat
 	if e.Key != nil && !samePublicKey(e.Key.Public(), e.Chain[0].PublicKey) {
 		return Generation{}, fmt.Errorf("%w: key does not match the issuer", ErrInvalidCA)
 	}
-	if err := reusable(c, e.Root, e.Chain); err != nil {
+	if err := reusable(c, e.Root, e.Chain, now); err != nil {
 		return Generation{}, err
 	}
 	g := external(c.doc, e.Root, e.Chain, now)
@@ -648,39 +729,6 @@ func (m *Manager) addWithKey(ctx context.Context, c *change, g genRecord, k adop
 		m.mu.Unlock()
 	}
 	return out, err
-}
-
-// reusable refuses certificates and keys that must not come back.
-func reusable(c *change, root *x509.Certificate, chain []*x509.Certificate) error {
-	if c.st == nil {
-		return nil
-	}
-	sameKey := func(a, b *x509.Certificate) bool {
-		return bytes.Equal(a.RawSubjectPublicKeyInfo, b.RawSubjectPublicKeyInfo)
-	}
-	all := append([]*x509.Certificate{root}, chain...)
-	sharedRoot := false
-	for i := range c.doc.Gens {
-		if g := &c.doc.Gens[i]; g.trusted() && sameKey(c.st.certs[g.Number].root, root) {
-			sharedRoot = true
-		}
-	}
-	for i := range c.doc.Gens {
-		g := &c.doc.Gens[i]
-		had := c.st.certs[g.Number]
-		switch {
-		case g.State == Revoked:
-			if slices.ContainsFunc(all, func(n *x509.Certificate) bool { return sameKey(n, had.chain[0]) }) {
-				return fmt.Errorf("%w: the issuer of generation %d", ErrRevoked, g.Number)
-			}
-			if !sharedRoot && slices.ContainsFunc(all, func(n *x509.Certificate) bool { return sameKey(n, had.root) }) {
-				return fmt.Errorf("%w: the root of generation %d", ErrRevoked, g.Number)
-			}
-		case g.trusted() && sameKey(chain[0], had.chain[0]):
-			return fmt.Errorf("%w: generation %d has this issuer key already", ErrInvalidCA, g.Number)
-		}
-	}
-	return nil
 }
 
 func exportable(key crypto.Signer) bool {
@@ -766,7 +814,7 @@ func (m *Manager) Install(ctx context.Context, domain string, root *x509.Certifi
 	if err := checkExternal(root, chain, now); err != nil {
 		return Generation{}, err
 	}
-	if err := reusable(c, root, chain); err != nil {
+	if err := reusable(c, root, chain, now); err != nil {
 		return Generation{}, err
 	}
 	key, err := m.openKey(domain, 0, roleRequest, c.doc.Request.Key)

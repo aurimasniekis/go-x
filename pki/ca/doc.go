@@ -18,7 +18,8 @@
 //     [Manager.Issue] signs one certificate from a [LeafRequest].
 //   - [Manager.Roots] is what clients have to trust.
 //   - [Manager.Announce], [Manager.Activate] and [Manager.Retire] rotate the
-//     root with overlap, [Manager.Revoke] ends a compromised one, and
+//     root with overlap, [Manager.Revoke] ends a compromised one
+//     ([Manager.RevokeReport] says what it did), and
 //     [Manager.Maintain] renews issuers and retires what is due.
 //
 // A Manager is safe for concurrent use. It keeps what it loaded until

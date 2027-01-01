@@ -97,9 +97,14 @@ type Spec struct {
 	IssuerLifetime time.Duration // default 30 days
 	PermittedDNS   []string      // name constraints; empty: any name
 	ExcludedDNS    []string
-	// AllowWider lets [Manager.Announce] take a Spec that permits names the
-	// active generation does not. It is written to the audit event.
+	// AllowWider lets [Manager.Announce] take a Spec that permits what the
+	// active generation does not. It permits only what the Spec says: one that
+	// states nothing else still means "as the active generation". That the new
+	// CA is wider is written to the audit event.
 	AllowWider bool
+	// Unconstrained lets [Manager.Announce] make a CA without name constraints
+	// after one that has some. PermittedDNS and ExcludedDNS must be empty.
+	Unconstrained bool
 }
 
 // External is a CA whose root belongs to somebody else. Exactly one of Key and

@@ -63,9 +63,12 @@ var errStale = fmt.Errorf("%w: the domain changed while issuing", ErrConflict)
 // leaf is returned at once; past half its life a renewal starts beside it,
 // and a failed one is tried again half a minute later at the earliest. Without
 // a valid leaf the caller waits, and concurrent calls for one host issue once.
-// Such an issue goes on while somebody waits for it and is canceled when the
-// last one gives up. At most the issue limit run at a time (see
-// [WithIssueLimit]). No leaf outlives its issuer or root. The certificate's
+// So does a caller whose cached leaf ends within a minute (a tenth of a leaf
+// lifetime below ten minutes); if that issue fails, the cached leaf is
+// returned. An issue goes on while somebody waits for it and is canceled when
+// the last one gives up. At most the issue limit run at a time, and hosts that
+// have a cached leaf have a share of it to themselves (see [WithIssueLimit]).
+// No leaf outlives its issuer or root. The certificate's
 // private key and byte slices are shared with other callers and must not be
 // changed.
 //
@@ -111,33 +114,45 @@ func (m *Manager) cached(ctx context.Context, st *domainState, host string, isIP
 		m.mu.Unlock()
 		return nil, errStale
 	}
-	if el, ok := m.entries[key]; ok {
+	// ending is a cached leaf too short-lived to answer with straight away.
+	var ending *tls.Certificate
+	el, known := m.entries[key]
+	if known {
 		e, _ := el.Value.(*leafEntry)
 		if validAt(e.cert.Leaf, now) {
 			m.recent.MoveToFront(el)
-			if !now.Before(e.renewAt) && m.flights[fk] == nil {
-				m.renewLocked(ctx, st, fk, isIP)
+			// After a failed renewal the leaf is all there is for a while.
+			if e.cert.Leaf.NotAfter.Sub(now) >= min(time.Minute, m.leafLife/10) || now.Before(e.renewAt) {
+				if !now.Before(e.renewAt) && m.flights[fk] == nil {
+					m.renewLocked(ctx, st, fk, isIP)
+				}
+				cert := copyCert(e.cert)
+				m.mu.Unlock()
+				return cert, nil
 			}
-			cert := copyCert(e.cert)
-			m.mu.Unlock()
-			return cert, nil
+			ending = copyCert(e.cert)
 		}
 	}
 	f := m.flights[fk]
 	if f == nil {
-		f = m.flyLocked(ctx, st, fk, isIP, false)
+		f = m.flyLocked(ctx, st, fk, isIP, nil, known)
 	}
 	f.waiters++
 	m.mu.Unlock()
 
+	var err error
 	select {
 	case <-ctx.Done():
 		m.leave(fk, f)
-		return nil, fmt.Errorf("ca: waiting for a certificate: %w", ctx.Err())
+		err = fmt.Errorf("ca: waiting for a certificate: %w", ctx.Err())
 	case <-f.done:
+		err = f.err
 	}
-	if f.err != nil {
-		return nil, f.err
+	if err != nil {
+		if ending != nil && !errors.Is(err, errStale) && m.current(st) && validAt(ending.Leaf, m.clock()) {
+			return ending, nil
+		}
+		return nil, err
 	}
 	// The wait may have been long.
 	if !validAt(f.cert.Leaf, m.clock()) {
@@ -149,25 +164,35 @@ func (m *Manager) cached(ctx context.Context, st *domainState, host string, isIP
 // renewLocked starts a renewal beside the cached leaf, if a slot is free: one
 // that had to queue would only pile up. m.mu must be held.
 func (m *Manager) renewLocked(ctx context.Context, st *domainState, fk flightKey, isIP bool) {
+	var slot chan struct{}
 	select {
-	case m.slots <- struct{}{}:
-		m.flyLocked(ctx, st, fk, isIP, true)
+	case m.reserved <- struct{}{}:
+		slot = m.reserved
 	default:
+		select {
+		case m.slots <- struct{}{}:
+			slot = m.slots
+		default:
+			return
+		}
 	}
+	m.flyLocked(ctx, st, fk, isIP, slot, true)
 }
 
-// flyLocked starts the issue for fk. A background one has its slot already.
+// flyLocked starts the issue for fk. With a slot it is a renewal nobody waits
+// for; without one it takes a slot itself, and renewal says from which share.
 // m.mu must be held.
-func (m *Manager) flyLocked(ctx context.Context, st *domainState, fk flightKey, isIP, background bool) *flight {
+func (m *Manager) flyLocked(ctx context.Context, st *domainState, fk flightKey, isIP bool, slot chan struct{}, renewal bool) *flight {
 	// The issue serves every waiter, so no single one may cancel it.
 	flightCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	f := &flight{done: make(chan struct{}), cancel: cancel, background: background}
+	f := &flight{done: make(chan struct{}), cancel: cancel, background: slot != nil}
 	m.flights[fk] = f
 	go func() {
 		defer close(f.done)
 		defer cancel()
-		if !background {
-			if err := m.acquire(flightCtx); err != nil {
+		if slot == nil {
+			var err error
+			if slot, err = m.acquire(flightCtx, renewal); err != nil {
 				f.err = err
 				m.land(fk, f)
 				return
@@ -176,7 +201,7 @@ func (m *Manager) flyLocked(ctx context.Context, st *domainState, fk flightKey, 
 		issueCtx, stop := context.WithTimeout(flightCtx, m.issueTimeout)
 		defer stop()
 		f.cert, f.err = m.issueCached(issueCtx, st, fk.leafKey, isIP)
-		<-m.slots
+		<-slot
 		m.land(fk, f)
 	}()
 	return f
@@ -209,19 +234,28 @@ func (m *Manager) leave(fk flightKey, f *flight) {
 	}
 }
 
-// acquire takes an issue slot.
-func (m *Manager) acquire(ctx context.Context) error {
-	select {
-	case m.slots <- struct{}{}:
-		// The slot may have come together with the end of the wait.
-		if err := ctx.Err(); err != nil {
-			<-m.slots
-			return fmt.Errorf("ca: waiting to issue: %w", err)
-		}
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("ca: waiting to issue: %w", ctx.Err())
+// acquire takes an issue slot and returns where it took it from, which is
+// where it goes back to. A renewal may also use the reserved share.
+func (m *Manager) acquire(ctx context.Context, renewal bool) (chan struct{}, error) {
+	var reserved chan struct{} // nil: never ready
+	if renewal {
+		reserved = m.reserved
 	}
+	var slot chan struct{}
+	select {
+	case reserved <- struct{}{}:
+		slot = reserved
+	case m.slots <- struct{}{}:
+		slot = m.slots
+	case <-ctx.Done():
+		return nil, fmt.Errorf("ca: waiting to issue: %w", ctx.Err())
+	}
+	// The slot may have come together with the end of the wait.
+	if err := ctx.Err(); err != nil {
+		<-slot
+		return nil, fmt.Errorf("ca: waiting to issue: %w", err)
+	}
+	return slot, nil
 }
 
 func (m *Manager) current(st *domainState) bool {
@@ -290,7 +324,8 @@ func (m *Manager) purgeLocked(domain string) {
 // issuer or root. DNSNames may start with a "*." label; no public suffix list
 // is consulted, so "*.co.uk" is signed like any other name.
 //
-// It returns the errors of [Manager.Certificate].
+// It runs within the issue limit and the issue timeout (see [WithIssueLimit]
+// and [WithIssueTimeout]) and returns the errors of [Manager.Certificate].
 func (m *Manager) Issue(ctx context.Context, r LeafRequest) (*tls.Certificate, error) {
 	st, err := m.state(ctx, r.Domain)
 	if err != nil {
@@ -300,11 +335,7 @@ func (m *Manager) Issue(ctx context.Context, r LeafRequest) (*tls.Certificate, e
 	if g == nil {
 		return nil, fmt.Errorf("%w: %q", ErrNoActive, r.Domain)
 	}
-	if err := m.acquire(ctx); err != nil {
-		return nil, err
-	}
-	cert, err := m.issue(ctx, st, g.Number, r)
-	<-m.slots
+	cert, err := m.issueInSlot(ctx, st, g.Number, r)
 	if err != nil {
 		return nil, err
 	}
@@ -312,6 +343,19 @@ func (m *Manager) Issue(ctx context.Context, r LeafRequest) (*tls.Certificate, e
 		return nil, errStale
 	}
 	return cert, nil
+}
+
+// issueInSlot is issue within the limit and the timeout. The slot is freed
+// even if a Signer or Recorder panics and the caller recovers.
+func (m *Manager) issueInSlot(ctx context.Context, st *domainState, number int64, r LeafRequest) (*tls.Certificate, error) {
+	slot, err := m.acquire(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { <-slot }()
+	ctx, cancel := context.WithTimeout(ctx, m.issueTimeout)
+	defer cancel()
+	return m.issue(ctx, st, number, r)
 }
 
 // issue signs, checks and records one leaf of generation number.
@@ -538,7 +582,8 @@ func asked(leaf *x509.Certificate, r LeafRequest) bool {
 	for _, attr := range leaf.Subject.Names {
 		value, ok := attr.Value.(string)
 		if !ok || !attr.Type.Equal(asn1.ObjectIdentifier{2, 5, 4, 3}) ||
-			!slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, value) }) {
+			// EqualFold alone would take the Kelvin sign for a k.
+			!isASCII(value) || !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, value) }) {
 			return false
 		}
 	}

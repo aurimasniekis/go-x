@@ -1,6 +1,7 @@
 package ca_test
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -165,6 +166,11 @@ func TestRevokeReportsTheActiveCrossSigner(t *testing.T) {
 	if got := states(t, e.m, "d"); !slices.Equal(got, []ca.State{ca.Active, ca.Revoked}) {
 		t.Errorf("states = %v", got)
 	}
+	gens, err := e.m.Generations(t.Context(), "d")
+	must(t, err)
+	if len(gens[1].Chain) != 1 {
+		t.Error("the revoked generation still hands out its cross certificate")
+	}
 	events.mu.Lock()
 	defer events.mu.Unlock()
 	d := events.events[len(events.events)-1].Details
@@ -251,8 +257,36 @@ func TestRevokedExternalIssuer(t *testing.T) {
 	})
 }
 
-// After Revoke, no certificate made with a revoked issuer or root key verifies
-// against the bundle, except through a root that Revoke reported. The thief has
+// crossed are CAs whose chains share keys: a new root that cross-certifies the
+// old one, an old root that cross-certifies the new one, and one intermediate
+// certified by two roots.
+func crossed(t *testing.T) (externals []ca.External, keys []crypto.Signer) {
+	t.Helper()
+	old := makeCA(t, "old root", 3, nil, nil)
+	next := makeCA(t, "next root", 3, nil, nil)
+	oldByNext := makeCA(t, "old root", 2, &next, old.key)
+	nextByOld := makeCA(t, "next root", 2, &old, next.key)
+	middle := makeCA(t, "shared intermediate", 1, &old, nil)
+	middleByNext := makeCA(t, "shared intermediate", 1, &next, middle.key)
+	keys = []crypto.Signer{old.key, next.key, middle.key}
+	add := func(root testCA, name string, parent testCA, above ...*x509.Certificate) {
+		issuer := makeCA(t, name, 0, &parent, nil)
+		keys = append(keys, issuer.key)
+		externals = append(externals, ca.External{
+			Root: root.cert, Chain: append(chain(issuer.cert), above...), Key: issuer.key,
+		})
+	}
+	add(old, "under old", old)
+	add(next, "under old, sent with its cross certificate", old, oldByNext.cert)
+	add(next, "under next", next)
+	add(old, "under next, sent with its cross certificate", next, nextByOld.cert)
+	add(old, "under the intermediate of old", middle, middle.cert)
+	add(next, "under the intermediate of next", middle, middleByNext.cert)
+	return externals, keys
+}
+
+// After Revoke, no certificate made with a key of a revoked generation verifies
+// against the bundle, except through a root that was reported. The thief has
 // every key and every certificate that ever existed.
 func TestNothingRevokedVerifies(t *testing.T) {
 	t.Parallel()
@@ -268,7 +302,9 @@ func TestNothingRevokedVerifies(t *testing.T) {
 		externals = append(externals, ca.External{Root: s.Root, Chain: chain(s.Issuer), Key: s.IssuerKey})
 		externalKeys = append(externalKeys, s.IssuerKey)
 	}
-	for seed := range uint64(40) {
+	more, moreKeys := crossed(t)
+	externals, externalKeys = append(externals, more...), append(externalKeys, moreKeys...)
+	for seed := range uint64(200) {
 		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
 			t.Parallel()
 			r := mrand.New(mrand.NewPCG(seed, 2)) //nolint:gosec // a repeatable sequence is the point
@@ -282,6 +318,13 @@ func TestNothingRevokedVerifies(t *testing.T) {
 			ctx := t.Context()
 			create(t, m, "d", ca.Spec{})
 			reported := map[string]bool{} // public keys of roots reported as still trusting
+			report := func(gens []ca.Generation, err error) {
+				if still, ok := errors.AsType[*ca.StillTrustedError](err); ok {
+					for _, n := range still.ThroughAll {
+						reported[string(gens[n-1].Root.RawSubjectPublicKeyInfo)] = true
+					}
+				}
+			}
 			var trace []string
 			for range 40 {
 				gens, err := m.Generations(ctx, "d")
@@ -306,11 +349,13 @@ func TestNothingRevokedVerifies(t *testing.T) {
 				case 4:
 					op = "revoke"
 					err = m.Revoke(ctx, "d", n, "")
-					if still, ok := errors.AsType[*ca.StillTrustedError](err); ok {
-						reported[string(gens[still.Through-1].Root.RawSubjectPublicKeyInfo)] = true
-					}
+					report(gens, err)
 				case 5, 6:
+					// Mostly the chains that share keys.
 					i := r.IntN(len(externals))
+					if r.IntN(3) > 0 {
+						i = len(externals) - 1 - r.IntN(len(more))
+					}
 					op = "adopt " + strconv.Itoa(i)
 					_, err = m.Adopt(ctx, "d", externals[i])
 				case 7:
@@ -331,10 +376,17 @@ func TestNothingRevokedVerifies(t *testing.T) {
 					if g.State != ca.Revoked {
 						continue
 					}
-					for _, parent := range []*x509.Certificate{g.Issuer, g.Root} {
+					for j, parent := range append(chain(g.Root), g.Chain...) {
+						// A root in the bundle is trusted in its own right,
+						// unless the revoked generation signed with its key.
+						if j != 1 && slices.ContainsFunc(roots, func(c *x509.Certificate) bool {
+							return bytes.Equal(c.RawSubjectPublicKeyInfo, parent.RawSubjectPublicKeyInfo)
+						}) {
+							continue
+						}
 						for _, root := range l.accepted(t, parent, roots, clock.Now()) {
 							if !reported[string(root.RawSubjectPublicKeyInfo)] {
-								t.Fatalf("keys of revoked generation %d verify under %s, not reported; %q", g.Number, root.Subject, trace)
+								t.Fatalf("a key of revoked generation %d (%q) verifies under %s, not reported; %q", g.Number, parent.Subject, root.Subject, trace)
 							}
 						}
 					}

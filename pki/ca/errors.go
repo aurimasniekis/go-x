@@ -5,29 +5,41 @@ import (
 	"fmt"
 )
 
-// StillTrustedError says that a revocation was saved, and that clients with
-// the current bundle still accept certificates made with the revoked keys,
-// through the root of generation Through. It matches [ErrStillTrusted].
+// StillTrustedError says that a revocation is saved, and that clients with
+// the current bundle still accept certificates made with revoked keys, through
+// the root of generation Through. It matches [ErrStillTrusted].
 type StillTrustedError struct {
 	Domain     string
 	Generation int64 // the revoked generation
 	Through    int64 // the generation whose root still accepts its keys
-	// SharedRoot reports that both hang below the same root, which belongs to
-	// somebody else: only another root (or its owner's own revocation) ends
-	// the trust. Otherwise Through is the active generation, which signed a
-	// cross certificate for the revoked one: rotate to a new generation, then
-	// retire or revoke Through.
+	// SharedRoot reports that the trust runs through a CA above the issuer
+	// that somebody else signed: a shared root or intermediate, or a cross
+	// certificate of theirs in another chain. The Manager cannot end it alone:
+	// move to certificates without it and remove Through, or have the owner
+	// make new ones. Otherwise Through's root signed a cross certificate for
+	// the revoked generation: rotate while it is active, then retire or revoke
+	// it.
 	SharedRoot bool
+	// ThroughAll lists every generation whose root accepts one of the keys,
+	// Through included.
+	ThroughAll []int64
+	// Also lists the older generations that [Manager.Revoke] revoked together
+	// with Generation.
+	Also []int64
 }
 
 // Error implements error.
 func (e *StillTrustedError) Error() string {
-	how := "which cross-signed it: rotate that root"
+	how := "whose root cross-signed it: rotate that root"
 	if e.SharedRoot {
-		how = "which has the same root: a new root is needed"
+		how = "through a certificate above the issuer that somebody else signed: new certificates from them are needed"
 	}
-	return fmt.Sprintf("ca: generation %d of %q is revoked and saved, but its keys are still trusted through generation %d, %s",
-		e.Generation, e.Domain, e.Through, how)
+	also := ""
+	if len(e.Also) > 0 {
+		also = fmt.Sprintf(" (generations revoked with it: %v)", e.Also)
+	}
+	return fmt.Sprintf("ca: generation %d of %q is revoked and saved%s, but keys are still trusted through generation %d, %s",
+		e.Generation, e.Domain, also, e.Through, how)
 }
 
 // Unwrap makes errors.Is match [ErrStillTrusted].
@@ -93,10 +105,12 @@ var (
 	// [Manager.Revoke] returns after it saved the revocation.
 	ErrStillTrusted = errors.New("ca: revoked, but still trusted")
 	// ErrRevoked is returned by Adopt and Install for a certificate or key
-	// that a revoked generation of the domain had.
+	// that a revoked generation of the domain had, and for a chain that would
+	// make such a key trusted again.
 	ErrRevoked = errors.New("ca: certificate or key was revoked")
 	// ErrWiderConstraints is returned by Announce for a Spec that permits
-	// names the active generation does not, without Spec.AllowWider.
+	// what the active generation does not, without Spec.AllowWider or
+	// Spec.Unconstrained.
 	ErrWiderConstraints = errors.New("ca: spec permits more than the active generation")
 	// ErrStale is returned when the loaded domain is older than the maximum
 	// age and cannot be read again; see WithMaxStateAge.

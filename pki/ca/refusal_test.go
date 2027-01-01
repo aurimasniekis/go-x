@@ -66,6 +66,16 @@ func TestRemoteSignerExtrasRefused(t *testing.T) {
 			wantErr(t, err, ca.ErrSigner)
 		})
 	}
+	// A Kelvin sign is not a k, though Unicode folds the two together.
+	t.Run("look-alike CN", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		s := newSigner(t)
+		cn := string(rune(0x212A)) + ".test"
+		adoptSigner(t, e.m, s, template(func(c *x509.Certificate) { c.Subject = pkix.Name{CommonName: cn} })(t, s))
+		_, err := e.m.Certificate(t.Context(), "d", "k.test")
+		wantErr(t, err, ca.ErrSigner)
+	})
 	// The requested name as common name is fine, in any case of letters.
 	t.Run("requested CN", func(t *testing.T) {
 		t.Parallel()

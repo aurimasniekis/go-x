@@ -43,7 +43,10 @@ type genRecord struct {
 	// CrossFrom is the number of the generation whose root signed a cross
 	// certificate for this one. It stays when Cross goes: copies of the
 	// certificate may exist outside.
-	CrossFrom   int64     `json:"cross_from,omitempty"`
+	CrossFrom int64 `json:"cross_from,omitempty"`
+	// RevokedWith is the number of the generation whose revocation revoked
+	// this one.
+	RevokedWith int64     `json:"revoked_with,omitempty"`
 	RootKey     []byte    `json:"root_key,omitempty"`
 	IssuerKey   []byte    `json:"issuer_key,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`

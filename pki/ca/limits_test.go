@@ -85,7 +85,7 @@ func TestHangingRenewal(t *testing.T) {
 func TestIssueLimit(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		e := newEnv(t, ca.WithIssueLimit(2))
+		e := newEnv(t, ca.WithIssueLimit(3)) // one of them is for renewals
 		h := newHanging(t)
 		adoptSigner(t, e.m, h.Signer, h)
 		h.hang.Store(true)
@@ -262,4 +262,164 @@ func TestMaintainVisitsLoadedDomains(t *testing.T) {
 	_, err = m.Certificate(t.Context(), "d", "a.test")
 	wantErr(t, err, ca.ErrUnknownDomain)
 	must(t, m.Maintain(t.Context()))
+}
+
+// slow takes a second for every signature.
+type slow struct{ *catest.Signer }
+
+func (s slow) Sign(ctx context.Context, r ca.LeafRequest) ([][]byte, error) {
+	select {
+	case <-time.After(time.Second):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return s.Signer.Sign(ctx, r)
+}
+
+// A flood of new names does not keep a known host from being renewed, before
+// its leaf ends or after.
+func TestRenewalDuringFlood(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, ca.WithIssueLimit(4))
+		s := newSigner(t)
+		adoptSigner(t, e.m, s, slow{s})
+		first := certificate(t, e.m, "d", "known.test")
+
+		flood, stop := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		for i := range 200 {
+			wg.Go(func() { _, _ = e.m.Certificate(flood, "d", "n"+strconv.Itoa(i)+".test") })
+		}
+		synctest.Wait()
+
+		e.clock.Advance(13 * time.Hour)
+		certificate(t, e.m, "d", "known.test") // starts the renewal
+		time.Sleep(1500 * time.Millisecond)
+		synctest.Wait()
+		second := certificate(t, e.m, "d", "known.test")
+		if second.Leaf.SerialNumber.Cmp(first.Leaf.SerialNumber) == 0 {
+			t.Error("not renewed during the flood")
+		}
+
+		e.clock.Advance(25 * time.Hour)
+		began := time.Now()
+		certificate(t, e.m, "d", "known.test")
+		if waited := time.Since(began); waited > 2*time.Second {
+			t.Errorf("waited %s behind new names", waited)
+		}
+		stop()
+		wg.Wait()
+	})
+}
+
+// A leaf about to end is replaced before it is handed out, if that works.
+func TestEndingLeaf(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		s := newSigner(t)
+		adoptSigner(t, e.m, s, s)
+		first := certificate(t, e.m, "d", "a.test")
+		e.clock.Advance(24*time.Hour - 30*time.Second)
+		second := certificate(t, e.m, "d", "a.test")
+		if second.Leaf.SerialNumber.Cmp(first.Leaf.SerialNumber) == 0 {
+			t.Fatal("got a leaf with 30 seconds left")
+		}
+		e.clock.Advance(24*time.Hour - 30*time.Second)
+		s.Err = errSink
+		for range 3 {
+			if got := certificate(t, e.m, "d", "a.test"); got.Leaf.SerialNumber.Cmp(second.Leaf.SerialNumber) != 0 {
+				t.Fatal("expected the cached leaf")
+			}
+		}
+		if s.Calls() != 3 {
+			t.Errorf("%d signer calls, want one failed try", s.Calls())
+		}
+	})
+}
+
+// panicking panics instead of signing, until told otherwise.
+type panicking struct {
+	*catest.Signer
+
+	calm *atomic.Bool
+}
+
+func (p panicking) Sign(ctx context.Context, r ca.LeafRequest) ([][]byte, error) {
+	if !p.calm.Load() {
+		panic("signer")
+	}
+	return p.Signer.Sign(ctx, r)
+}
+
+// Issue gives its slot back when a Signer panics or hangs.
+func TestIssueSlot(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, ca.WithIssueLimit(1), ca.WithIssueTimeout(time.Second))
+		s := newSigner(t)
+		p := panicking{s, &atomic.Bool{}}
+		adoptSigner(t, e.m, s, p)
+		r := ca.LeafRequest{Domain: "d", DNSNames: []string{"a.test"}}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("no panic")
+				}
+			}()
+			_, _ = e.m.Issue(t.Context(), r)
+		}()
+		p.calm.Store(true)
+		_, err := e.m.Issue(t.Context(), r)
+		must(t, err)
+	})
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t, ca.WithIssueTimeout(time.Second))
+		s := newSigner(t)
+		adoptSigner(t, e.m, s, gate{s, make(chan struct{})})
+		_, err := e.m.Issue(t.Context(), ca.LeafRequest{Domain: "d", DNSNames: []string{"a.test"}})
+		wantErr(t, err, context.DeadlineExceeded)
+	})
+}
+
+// counted counts the reads of a store and can answer with an old document.
+type counted struct {
+	*ca.Memory
+
+	loads   atomic.Int64
+	old     []byte
+	version int64
+}
+
+func (c *counted) Load(ctx context.Context, d string) ([]byte, int64, error) {
+	c.loads.Add(1)
+	if c.old != nil {
+		return c.old, c.version, nil
+	}
+	return c.Memory.Load(ctx, d)
+}
+
+// A store put back to an older version is not read on every call.
+func TestStorePutBack(t *testing.T) {
+	t.Parallel()
+	store, sealer, clock := &counted{Memory: ca.NewMemory()}, catest.NewSealer(), newClock()
+	m, err := ca.New(store, sealer, ca.WithClock(clock.Now))
+	must(t, err)
+	create(t, m, "d", ca.Spec{})
+	old, version, err := store.Memory.Load(t.Context(), "d")
+	must(t, err)
+	announce(t, m, "d")
+	store.old, store.version = old, version
+	clock.Advance(25 * time.Hour)
+	before := store.loads.Load()
+	for range 100 {
+		certificate(t, m, "d", "a.test")
+	}
+	if n := store.loads.Load() - before; n != 1 {
+		t.Errorf("%d reads, want 1", n)
+	}
+	if got := states(t, m, "d"); len(got) != 2 {
+		t.Errorf("states = %v: went back to the old document", got)
+	}
 }

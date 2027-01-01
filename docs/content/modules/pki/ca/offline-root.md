@@ -79,14 +79,17 @@ new domain the generation is active at once.
 
 The `Manager` cannot renew an issuer whose root it does not have. `Maintain`
 reports `ErrExpiring` in the last 30 days of the active issuer (the last third
-of a shorter life). Before it expires, repeat the three steps. The new generation is announced; `Activate` switches to it, and
+of a shorter life). Before it expires, repeat the three steps. Each renewal
+has a new key: a certificate renewed with the key of a generation that is still
+in the bundle is refused, also when you `Adopt` with a KMS or HSM key, so
+create a new one there first. The new generation is announced; `Activate` switches to it, and
 `Retire` removes the old one a leaf lifetime later. The root stays in the
 bundle throughout.
 
 ## A leaked issuer
 
-`Revoke` stops this process and those that reload from using the issuer, and
-refuses to take it back. **It does not stop clients from trusting it**: they
+`Revoke` stops this process and those that reload from using the issuer, drops
+a pending `Request` (make a new one) and refuses to take the issuer back. **It does not stop clients from trusting it**: they
 trust your root, and the root signed that issuer. There is no CRL or OCSP
 here, so a leaked issuer under an external root needs a new root, distributed
 to every client, unless the root's owner has a revocation that your clients

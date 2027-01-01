@@ -37,9 +37,11 @@ Name constraints of **both** roots apply to a client that only knows the old
 one, and it enforces them on every new leaf. Narrow them in two rotations if
 leaves outside the new set are still needed while old clients run.
 `Announce(ctx, domain, ca.Spec{})` keeps name, lifetimes and constraints of
-the active generation; any other `Spec` is taken as written, and one that
-permits more is refused with `ErrWiderConstraints` unless it sets
-`AllowWider`.
+the active generation; any other `Spec` is taken as written. One that permits
+more (names, or client certificates after an issuer limited to servers) is
+refused with `ErrWiderConstraints` unless it sets `AllowWider`.
+`Spec{AllowWider: true}` alone is still "as the active one", as far as a
+`Spec` can say it. To drop all name constraints, set `Unconstrained`.
 
 Without a cross certificate (an adopted root, or an old one that expired),
 clients that only know the old root fail from `Activate` on, and `Retire`
@@ -57,7 +59,7 @@ err = m.Retire(ctx, "internal", next.Number-1) // the old root leaves the bundle
 
 | Step | Refused |
 | --- | --- |
-| `Announce` | while a generation is announced, or one is retiring beside an active one |
+| `Announce` | while a generation is announced, or one is retiring beside an active one; and for a wider `Spec` that does not say so |
 | `Activate` | until one minute after the announcement (`WithMinAnnounce`), or when `WithActivateCheck` says no |
 | `Retire` | until the longest leaf lifetime plus an hour since activation; and, with a cross certificate, until `WithRetireCheck` confirms |
 
@@ -95,22 +97,35 @@ reload, look again, retry.
 err := m.Revoke(ctx, "internal", number, "laptop stolen")
 ```
 
-The generation leaves the bundle, its cached leaves are dropped and its keys
-are deleted. If it was active, the domain issues nothing (`ErrNoActive`)
+The generation leaves the bundle, its cached leaves are dropped, its keys are
+deleted and a pending `Request` is dropped with them. If it was active, the domain issues nothing (`ErrNoActive`)
 until you `Announce` and `Activate` another one.
 
 A cross certificate is a second way to trust a generation, and whoever stole
 the key may have kept a copy. So the older root that signed it is revoked in
 the same write if it is still retiring or announced. Revoking a new generation
-right after the switch therefore removes both.
+right after the switch therefore removes both. `RevokeReport` is `Revoke` that
+also says which ones went (`Also`).
 
 `Revoke` returns a `*StillTrustedError` when the revocation is saved but the
-keys are still accepted somewhere:
+keys are still accepted somewhere. It follows every certificate the `Manager`
+has been given, from the revoked issuer, intermediates and root to the roots
+in the bundle:
 
 | Case | `SharedRoot` | What to do |
 | --- | --- | --- |
 | the active generation `Through` cross-signed the revoked one | false | the domain keeps running; `Announce`, `Activate`, then `Revoke` or retire `Through` |
-| `Through` has the same external root | true | have a new root made; the old one keeps accepting the leaked issuer |
+| `Through` shares an external root or intermediate, or its chain has a cross certificate that leads to the revoked keys | true | adopt certificates without it and remove `Through`, or have the owner make new ones |
+
+`ThroughAll` lists every such generation. A root that is itself in the bundle
+is trusted in its own right: finding its certificate in the revoked chain is no
+reason to report it.
+
+If the call failed in a way that leaves open whether it saved (anything but a
+`*StillTrustedError`), `Reload` and call it again. For a generation that is
+revoked already it reports the `StillTrustedError` if that still holds, and
+`ErrState` otherwise. `Maintain` reports it on every run until it no longer
+holds.
 
 For an external root with no other generation, `Revoke` returns nil, but
 clients that still trust that root accept the leaked issuer: **it needs a new

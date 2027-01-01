@@ -108,13 +108,17 @@ func WithCacheSize(n int) Option {
 
 // WithIssueLimit bounds the issues in progress, of [Manager.Certificate] and
 // [Manager.Issue] together. Above it, a caller waits under its own context.
-// The default is [DefaultIssueLimit]; below one is [ErrInvalidOption].
+// A quarter of the limit, at least one, is reserved for hosts that
+// [Manager.Certificate] has a cached leaf for, so that requests for new names
+// cannot keep their renewals waiting; the rest is for everything else, and for
+// renewals when free. A limit of one cannot be split. The default is
+// [DefaultIssueLimit]; below one is [ErrInvalidOption].
 func WithIssueLimit(n int) Option {
 	return func(m *Manager) error {
 		if n < 1 {
 			return fmt.Errorf("%w: issue limit below one", ErrInvalidOption)
 		}
-		m.slots = make(chan struct{}, n)
+		m.limit(n)
 		return nil
 	}
 }
@@ -138,8 +142,8 @@ func WithMaxStateAge(d time.Duration) Option {
 	}
 }
 
-// WithIssueTimeout bounds one issue by [Manager.Certificate], from the moment
-// it may start (see [WithIssueLimit]). The default is [DefaultIssueTimeout].
+// WithIssueTimeout bounds one issue by [Manager.Certificate] or
+// [Manager.Issue], from the moment it may start (see [WithIssueLimit]). The default is [DefaultIssueTimeout].
 // A Signer has to honor its context for the bound to hold.
 func WithIssueTimeout(d time.Duration) Option {
 	return func(m *Manager) error {

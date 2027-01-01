@@ -69,6 +69,9 @@ func checkSpec(s Spec) error {
 		(s.IssuerLifetime != 0 && s.IssuerLifetime < time.Hour) {
 		return fmt.Errorf("%w: lifetimes are zero or at least an hour", ErrInvalidRequest)
 	}
+	if s.Unconstrained && len(s.PermittedDNS)+len(s.ExcludedDNS) > 0 {
+		return fmt.Errorf("%w: Unconstrained with name constraints", ErrInvalidRequest)
+	}
 	for _, list := range [][]string{s.PermittedDNS, s.ExcludedDNS} {
 		for _, d := range list {
 			if !validDNSName(strings.TrimPrefix(d, "."), false) {

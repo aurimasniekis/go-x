@@ -67,8 +67,11 @@ hours from now and backdated five minutes. They are cached (4096 at most),
 issued once for concurrent callers and never outlive their issuer or root.
 Past half its life a leaf is renewed beside the callers, who get the cached
 one at once while it is valid; a failed renewal is tried again half a minute
-later. At most 64 issues run at a time (`WithIssueLimit`), the others wait,
-and one that nobody waits for any more is canceled.
+later. With less than a minute left they wait for the new one instead, and get
+the old one only if that fails. At most 64 issues run at a time
+(`WithIssueLimit`), the others wait, and one that nobody waits for any more is
+canceled. A quarter of them is reserved for hosts with a cached leaf, so that
+requests for new names cannot hold up their renewals.
 
 Each domain is one document in the `Store`, saved with compare-and-swap. That
 one write is what makes a change happen. Private keys in it are sealed, bound
@@ -77,27 +80,34 @@ to domain, generation and role.
 ## Revoking
 
 `Revoke` takes the generation's root out of the bundle, together with every
-older root that cross-signed it and is not active. Two cases cannot be ended
-here, and `Revoke` says so with a `*StillTrustedError` after it saved the
-revocation:
+older root that cross-signed it and is not active (`RevokeReport` names
+them). It then looks whether the key of the revoked issuer, of an intermediate
+or of the root still verifies against what is left, through any certificate the
+Manager was ever given. If it does, `Revoke` says so with a
+`*StillTrustedError` after it saved the revocation:
 
 ```go
 err := m.Revoke(ctx, "internal", number, "key leaked")
 if still, ok := errors.AsType[*ca.StillTrustedError](err); ok {
     // Revoked, but still.Through's root accepts the keys.
 } else if err != nil {
-    return err // not revoked
+    return err // not known to be saved: Reload and call it again
 }
 ```
 
 - The **active** generation cross-signed the revoked one: rotate, then remove
   it.
-- The root belongs to somebody else and another generation hangs below it:
-  **a leaked issuer under an external root needs a new root** (or its owner's
+- The trust runs through somebody else's certificates: a root or intermediate
+  that another generation shares, or a cross certificate in its chain.
+  **A leaked issuer under an external root needs a new root** (or its owner's
   own revocation). The same holds when it was the only generation: clients
   that trust that root for other reasons still accept the leaked key.
 
-A revoked issuer or root cannot be adopted into the domain again.
+Calling `Revoke` again for a revoked generation changes nothing and reports
+what is true now, and `Maintain` reports keys that are still accepted until
+they no longer are. Keys of a revoked generation cannot be adopted into the
+domain again. Certificates the Manager never saw, such as a cross certificate
+handed only to clients, are not considered.
 
 ## Audit
 
@@ -123,6 +133,13 @@ between leaves a record of a change that did not happen.
   their place; it does not stop somebody who can write the store from adding
   a root of their own or putting an old document back. Deleted keys remain in
   backups and old copies.
+- **The issue limit is shared.** The reserved share covers hosts that have a
+  cached leaf; after a change to the domain, or once a flood of new names has
+  pushed a leaf out of the cache, the host waits like any other. With a limit
+  of one there is no share.
+- **A retired generation cannot be revoked.** If the issuer of a retired
+  generation below a live external root leaks, `Adopt` does not know to refuse
+  it.
 - **It signs what it is asked to.** `Certificate` issues for any valid host.
   With `GetCertificate` the client chooses the name, so unauthenticated
   clients can cause signing (with a remote `Signer`, calls to it), evict
@@ -136,7 +153,9 @@ between leaves a record of a change that did not happen.
 - **Name constraints** are opt-in (`Spec.PermittedDNS`, `ExcludedDNS`).
   DNS constraints do not restrict addresses or URIs, and not every client
   enforces constraints on a root. `Adopt` and `Install` do not compare them
-  with those of the domain's other generations.
+  with those of the domain's other generations. `Announce` does: permitting
+  more takes `Spec.AllowWider`, and having no name constraint after a CA that
+  has one takes `Spec.Unconstrained`.
 - **A Signer** is checked for what it returns, not for what else it signs; it
   has to enforce its own limits.
 - **Resealing** is not offered: a root key stays sealed with the key version

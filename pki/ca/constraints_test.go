@@ -1,7 +1,9 @@
 package ca_test
 
 import (
+	"crypto/x509"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,9 +49,30 @@ func TestAnnounceKeepsConstraints(t *testing.T) {
 			_, err := e.m.Announce(t.Context(), "d", s)
 			wantErr(t, err, ca.ErrWiderConstraints)
 		}
+		// Following the message does not drop every constraint: a Spec that
+		// states nothing else is still the active generation.
+		for _, s := range []ca.Spec{{Name: "Internal", AllowWider: true}, {Name: "Internal"}} {
+			_, err := e.m.Announce(t.Context(), "d", s)
+			wantErr(t, err, ca.ErrWiderConstraints)
+			if err == nil || !strings.Contains(err.Error(), "Spec.Unconstrained") {
+				t.Errorf("error = %v", err)
+			}
+		}
+		_, err := e.m.Announce(t.Context(), "d", ca.Spec{PermittedDNS: []string{"example.com"}})
+		if err == nil || !strings.Contains(err.Error(), "Spec.AllowWider") {
+			t.Errorf("error = %v", err)
+		}
+		_, err = e.m.Announce(t.Context(), "d", ca.Spec{Unconstrained: true, PermittedDNS: []string{"a.test"}})
+		wantErr(t, err, ca.ErrInvalidRequest)
 		g, err := e.m.Announce(t.Context(), "d", ca.Spec{AllowWider: true})
 		must(t, err)
-		if len(g.Root.PermittedDNSDomains) != 0 {
+		if !slices.Equal(g.Root.PermittedDNSDomains, spec.PermittedDNS) || !slices.Equal(g.Root.ExcludedDNSDomains, spec.ExcludedDNS) ||
+			g.Root.Subject.CommonName != "Internal" {
+			t.Errorf("AllowWider alone changed the CA: %v %q", g.Root.PermittedDNSDomains, g.Root.Subject)
+		}
+		g, err = setup(t, ca.WithRecorder(audit.New(events))).m.Announce(t.Context(), "d", ca.Spec{Unconstrained: true})
+		must(t, err)
+		if len(g.Root.PermittedDNSDomains)+len(g.Root.ExcludedDNSDomains) != 0 || g.Root.Subject.CommonName != "Internal" {
 			t.Errorf("constraints = %v", g.Root.PermittedDNSDomains)
 		}
 		events.mu.Lock()
@@ -93,4 +116,42 @@ func TestAnnounceKeepsConstraints(t *testing.T) {
 			t.Errorf("constraints = %v %v", g.Root.PermittedDNSDomains, g.Root.ExcludedDNSDomains)
 		}
 	})
+}
+
+// A managed CA limits neither names nor usage, so following an issuer that does
+// is wider.
+func TestAnnounceAfterLimitedIssuer(t *testing.T) {
+	t.Parallel()
+	root := makeCA(t, "root", 2, nil, nil)
+	for name, tt := range map[string]struct {
+		limit         func(*x509.Certificate)
+		unconstrained bool // AllowWider alone is not enough
+	}{
+		"server only": {limit: func(c *x509.Certificate) {
+			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+		}},
+		"mail constraint": {unconstrained: true, limit: func(c *x509.Certificate) {
+			c.PermittedEmailAddresses = []string{"corp.test"}
+		}},
+		"excluded everything": {limit: func(c *x509.Certificate) {
+			c.ExcludedDNSDomains = []string{""}
+			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+		}, unconstrained: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			issuer := customCA(t, root, tt.limit)
+			_, err := e.m.Adopt(t.Context(), "d", ca.External{Root: root.cert, Chain: chain(issuer.cert), Key: issuer.key})
+			must(t, err)
+			_, err = e.m.Announce(t.Context(), "d", ca.Spec{})
+			wantErr(t, err, ca.ErrWiderConstraints)
+			s := ca.Spec{AllowWider: true}
+			if tt.unconstrained {
+				s = ca.Spec{Unconstrained: true}
+			}
+			_, err = e.m.Announce(t.Context(), "d", s)
+			must(t, err)
+		})
+	}
 }

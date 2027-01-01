@@ -46,7 +46,10 @@ type Manager struct {
 	retireCheck   func(context.Context, string, int64, time.Time) error
 	externalKeys  func(context.Context, string, *x509.Certificate) (crypto.Signer, Signer, error)
 	maxAge        time.Duration
-	slots         chan struct{} // one per issue in progress
+	// An issue in progress holds a place in one of these; only renewals may
+	// use reserved.
+	slots    chan struct{}
+	reserved chan struct{}
 
 	lost atomic.Uint64
 
@@ -82,7 +85,6 @@ func New(store Store, sealer Sealer, opts ...Option) (*Manager, error) {
 		issueTimeout: DefaultIssueTimeout,
 		minAnnounce:  DefaultMinAnnounce,
 		maxAge:       DefaultMaxStateAge,
-		slots:        make(chan struct{}, DefaultIssueLimit),
 		domains:      map[string]*domainState{},
 		adopted:      map[adoptedKey]*signingKey{},
 		entries:      map[leafKey]*list.Element{},
@@ -90,6 +92,7 @@ func New(store Store, sealer Sealer, opts ...Option) (*Manager, error) {
 		flights:      map[flightKey]*flight{},
 		replaced:     map[string]int64{},
 	}
+	m.limit(DefaultIssueLimit)
 	for _, o := range opts {
 		if o == nil {
 			continue
@@ -105,6 +108,16 @@ func New(store Store, sealer Sealer, opts ...Option) (*Manager, error) {
 // did not stop anything: issued certificates without [WithStrictAudit], and
 // the failure events that follow a save that failed.
 func (m *Manager) LostAuditEvents() uint64 { return m.lost.Load() }
+
+// limit splits n issue slots: a quarter, at least one if there are two, is
+// kept for hosts that have a leaf already.
+func (m *Manager) limit(n int) {
+	reserved := n / 4
+	if n >= 2 {
+		reserved = max(reserved, 1)
+	}
+	m.slots, m.reserved = make(chan struct{}, n-reserved), make(chan struct{}, reserved)
+}
 
 // adoptedKey names an issuer in one domain: domains share no keys.
 type adoptedKey struct{ domain, issuer string }
@@ -172,6 +185,9 @@ func (m *Manager) load(ctx context.Context, domain string) (*domainState, error)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if cur := m.domains[domain]; cur != nil && cur.version >= version {
+		// A store put back to an older version: what was loaded stays, and
+		// the store is not asked again on every call.
+		cur.loadedAt = later(cur.loadedAt, asked)
 		return cur, nil
 	}
 	if replaced, ok := m.replaced[domain]; ok && version <= replaced {

@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"crypto/x509"
 	"slices"
 	"strings"
 )
@@ -9,7 +10,8 @@ import (
 // "example.com" matches the name and below, ".example.com" only below.
 func within(n, o string) bool {
 	n, o = strings.ToLower(n), strings.ToLower(o)
-	if n == o {
+	// The empty constraint matches every name.
+	if n == o || o == "" {
 		return true
 	}
 	below, dotted := strings.CutPrefix(o, ".")
@@ -25,13 +27,38 @@ func withinAny(n string, list []string) bool {
 	return slices.ContainsFunc(list, func(o string) bool { return within(n, o) })
 }
 
-// widens reports whether a managed CA with the constraints of s may sign a
-// name that the certificates of the generation c forbid.
+// hasNameConstraints reports whether cert limits any kind of name.
+func hasNameConstraints(cert *x509.Certificate) bool {
+	return len(cert.PermittedDNSDomains)+len(cert.ExcludedDNSDomains) > 0 || hasOtherConstraints(cert)
+}
+
+// A Spec cannot express constraints on addresses, mail or URIs.
+func hasOtherConstraints(cert *x509.Certificate) bool {
+	return len(cert.PermittedIPRanges)+len(cert.ExcludedIPRanges)+len(cert.PermittedEmailAddresses)+
+		len(cert.ExcludedEmailAddresses)+len(cert.PermittedURIDomains)+len(cert.ExcludedURIDomains) > 0
+}
+
+// constrained reports whether a certificate of c limits any kind of name.
+func constrained(c *genCerts) bool {
+	return hasNameConstraints(c.root) || slices.ContainsFunc(c.chain, hasNameConstraints)
+}
+
+// limitsClients reports whether cert keeps client certificates from being
+// issued below it.
+func limitsClients(cert *x509.Certificate) bool {
+	if len(cert.ExtKeyUsage)+len(cert.UnknownExtKeyUsage) == 0 {
+		return false
+	}
+	return !slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageAny) &&
+		!slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth)
+}
+
+// widens reports whether a managed CA with the constraints of s may sign what
+// the certificates of the generation c forbid.
 func widens(s Spec, c *genCerts) bool {
 	for _, cert := range append(slices.Clone(c.chain), c.root) {
-		// A Spec cannot express constraints on addresses, mail or URIs.
-		if len(cert.PermittedIPRanges)+len(cert.ExcludedIPRanges)+len(cert.PermittedEmailAddresses)+
-			len(cert.ExcludedEmailAddresses)+len(cert.PermittedURIDomains)+len(cert.ExcludedURIDomains) > 0 {
+		// A managed CA has no limit on usage.
+		if hasOtherConstraints(cert) || limitsClients(cert) {
 			return true
 		}
 		if len(cert.PermittedDNSDomains) > 0 {
@@ -69,8 +96,8 @@ func constraintsOf(c *genCerts) Spec {
 	return s
 }
 
-// isZero reports whether nothing of s is set.
-func (s Spec) isZero() bool {
+// isEmpty reports whether s states nothing about the CA itself.
+func (s Spec) isEmpty() bool {
 	return s.Name == "" && s.RootLifetime == 0 && s.IssuerLifetime == 0 &&
-		len(s.PermittedDNS) == 0 && len(s.ExcludedDNS) == 0 && !s.AllowWider
+		len(s.PermittedDNS) == 0 && len(s.ExcludedDNS) == 0
 }
