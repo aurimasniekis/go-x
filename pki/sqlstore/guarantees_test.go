@@ -258,6 +258,38 @@ func TestKeptTxManagerFailsClosed(t *testing.T) {
 	}
 }
 
+// The state age is measured with the Manager's clock: one that stands still
+// keeps a kept Manager usable, as the guide says.
+func TestKeptTxManagerFrozenClock(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openDB(t)
+	s := newStore(t, db)
+	clock := &testClock{now: time.Now()}
+	var kept *ca.Manager
+	err := db.Tx(ctx, "test", func(tx *sqlitedb.Tx) error {
+		var err error
+		kept, err = ca.New(s.InTx(tx), catest.NewSealer(), txOptions(ca.WithClock(clock.Now))...)
+		if err != nil {
+			return err
+		}
+		if _, err := kept.Create(ctx, "acme", ca.Spec{}); err != nil {
+			return err
+		}
+		return errRollback
+	})
+	if !errors.Is(err, errRollback) {
+		t.Fatal(err)
+	}
+	if _, _, err := kept.Roots(ctx, "acme"); err != nil {
+		t.Errorf("Roots with a frozen clock = %v", err)
+	}
+	clock.Set(clock.Now().Add(time.Second))
+	if _, _, err := kept.Roots(ctx, "acme"); !errors.Is(err, ca.ErrStale) {
+		t.Errorf("Roots after the clock moved = %v, want ErrStale", err)
+	}
+}
+
 // A recorder whose sink writes through the transaction commits and rolls back
 // with the change, and the shared options apply inside the transaction.
 func TestTxManagerOptions(t *testing.T) {

@@ -108,7 +108,9 @@ Rules for the Manager inside the transaction:
   Manager then reads the store again at every use, which fails once the
   transaction has ended: a Manager that was kept returns `ca.ErrStale` instead
   of using a state that was rolled back or has changed. For this `q` must be a
-  transaction (`*sqlitedb.Tx` or `*sql.Tx`), not a pool.
+  transaction (`*sqlitedb.Tx` or `*sql.Tx`), not a pool. The age is measured
+  with the Manager's clock: with a `ca.WithClock` that stands still, as in some
+  tests, a kept Manager does not go stale.
 - **Lifecycle changes only.** Issue certificates with a long-lived Manager over
   the Store itself, after the commit.
 - **Do not save through a long-lived Manager inside the transaction**: its

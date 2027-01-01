@@ -189,7 +189,9 @@ func (s *Store) DomainsTx(ctx context.Context, q Querier) ([]string, error) {
 // q must be a transaction, not a pool. Give that Manager the options of the
 // service's other Manager and ca.WithMaxStateAge(time.Nanosecond): it then
 // reads the store again at every use, and once a *sqlitedb.Tx or *sql.Tx has
-// ended that fails, so that a Manager kept too long returns [ca.ErrStale].
+// ended that fails, so that a Manager kept too long returns [ca.ErrStale]. The
+// age is measured with the Manager's clock: with a ca.WithClock that stands
+// still, a kept Manager does not go stale.
 func (s *Store) InTx(q Querier) *TxView { return &TxView{store: s, q: q} }
 
 // TxView is a [Store] bound to one transaction. Create it with [Store.InTx].
