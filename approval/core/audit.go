@@ -109,6 +109,6 @@ func (m *Manager) refused(ctx context.Context, o ops, action, actor string, r Re
 func isRefusal(err error) bool {
 	return slices.ContainsFunc([]error{
 		ErrNotPending, ErrNotApproved, ErrExpired, ErrUsed, ErrMismatch,
-		ErrInvalidated, ErrInvalidRequirement, ErrNotFound, ErrStaleVote, ErrSelfApproval, ErrExcluded, ErrNotApprover, ErrDuplicateVote, ErrWrongStep, ErrNotRequester,
+		ErrInvalidated, ErrInvalidRequirement, ErrNotFound, ErrCorrupt, ErrStaleVote, ErrSelfApproval, ErrExcluded, ErrNotApprover, ErrDuplicateVote, ErrWrongStep, ErrNotRequester,
 	}, func(target error) bool { return errors.Is(err, target) })
 }

@@ -129,8 +129,10 @@ func (o ops) changed(r Request) {
 // When the open request was collected under a requirement that does not cover
 // req in every respect, req replaces it as a whole, weaker parts included. The
 // votes that still count are kept, which may approve the request or make it
-// pending again. Once somebody has approved, Uses and ValidFor never grow and
-// no invalidation strategy is dropped. When an [Invalidation] strategy says the change ends it,
+// pending again. Once somebody has approved, Uses and ValidFor never grow, no
+// invalidation strategy is dropped, and PolicyDigest, Revision and Permission
+// stay. An approval reached this way is valid from the latest vote that counts;
+// when that is over already, Request files a new request. When an [Invalidation] strategy says the change ends it,
 // it becomes [Invalidated] and a new request is filed.
 //
 // It returns errors wrapping [ErrInvalidOperation], [ErrInvalidRequirement],
@@ -231,8 +233,9 @@ func (m *Manager) invalidate(ctx context.Context, o ops, r Request, actor string
 // adopt replaces the requirement of the open request r with req. The votes
 // that still count are kept and uses already spent stay spent. Votes given
 // under stricter conditions are not carried into looser ones: once there is an
-// approving vote, the uses and validity cannot grow and no invalidation
-// strategy is dropped.
+// approving vote, the uses and validity cannot grow, no invalidation strategy
+// is dropped, and PolicyDigest, Revision and Permission stay. A takeover that
+// approves does not start the validity anew.
 func (m *Manager) adopt(ctx context.Context, o ops, r Request, req Requirement, actor string) (Request, error) {
 	now := m.now()
 	stored, asked := r.Requirement, req
@@ -241,9 +244,11 @@ func (m *Manager) adopt(ctx context.Context, o ops, r Request, req Requirement, 
 	if slices.ContainsFunc(r.Decisions, func(d Decision) bool { return d.Approve }) {
 		req.Uses, req.ValidFor = min(req.Uses, stored.Uses), min(req.ValidFor, stored.ValidFor)
 		req = req.withStrategies(append(req.strategies(), stored.strategies()...))
+		// The strategies compare with what the votes were given under.
+		req.PolicyDigest, req.Revision, req.Permission = stored.PolicyDigest, stored.Revision, stored.Permission
 	}
 	r.Requirement, r.UsesLeft = req, max(req.Uses-spent, 0)
-	step, _ := progress(r.Operation, req, r.Decisions)
+	step, _, voted := progress(r.Operation, req, r.Decisions)
 	switch {
 	case r.UsesLeft == 0:
 		r.State, r.Step, r.ClosedAt = Used, 0, now
@@ -254,12 +259,15 @@ func (m *Manager) adopt(ctx context.Context, o ops, r Request, req Requirement, 
 	case wasApproved:
 		r.ExpiresAt = earlier(r.ExpiresAt, r.ApprovedAt.Add(req.ValidFor))
 	default:
-		r.State, r.Step, r.ApprovedAt, r.ExpiresAt = Approved, 0, now, now.Add(req.ValidFor)
+		// No new vote: the validity runs from the latest one that counts, and
+		// may be over already.
+		r.State, r.Step, r.ApprovedAt, r.ExpiresAt = Approved, 0, voted, voted.Add(req.ValidFor)
 	}
 	// A change that newly approves, or that asks for less in any respect,
 	// grants something and needs its record. One that only takes away is kept
 	// without it.
-	grants := r.State != Used && (!wasApproved && r.State == Approved || !covers(asked, stored))
+	state := r.At(now).State
+	grants := state != Used && state != Expired && (!wasApproved && state == Approved || !covers(asked, stored))
 	if err := o.save(ctx, r, nil, m.changeHook(m.event(actionRequire, actor, r), req, !grants)); err != nil {
 		return r, err
 	}
@@ -339,7 +347,7 @@ func (m *Manager) decide(ctx context.Context, o ops, id string, v Vote) (Request
 		next.Decisions = append(slices.Clone(r.Decisions), d)
 		if !v.Approve {
 			next.State, next.Step, next.ClosedAt = Rejected, 0, now
-		} else if open, _ := progress(r.Operation, r.Requirement, next.Decisions); open > 0 {
+		} else if open, _, _ := progress(r.Operation, r.Requirement, next.Decisions); open > 0 {
 			next.Step = open
 		} else {
 			next.State, next.Step, next.ApprovedAt = Approved, 0, now
@@ -358,7 +366,7 @@ func (m *Manager) decide(ctx context.Context, o ops, id string, v Vote) (Request
 // count for the open step, have voted in it, or may vote only once.
 func hasVoted(r Request, actor string) bool {
 	group := r.Requirement.Steps[r.Step-1].Approvers
-	_, counted := progress(r.Operation, r.Requirement, r.Decisions)
+	_, counted, _ := progress(r.Operation, r.Requirement, r.Decisions)
 	return slices.Contains(counted, actor) || slices.ContainsFunc(r.Decisions, func(d Decision) bool {
 		return d.Actor == actor && (r.Requirement.DistinctApprovers || d.Step == r.Step && d.Approvers == group)
 	})
@@ -617,7 +625,11 @@ func (m *Manager) consume(ctx context.Context, o ops, id string, op Operation, c
 			ID: id, Digest: digestOf(canonical), Scope: current.Scope, At: now,
 			Limit: current.Uses, ApprovedAfter: now.Add(-current.ValidFor),
 		}
-		if why := refusal(r.At(now), c); why != nil {
+		why := refusal(r.At(now), c)
+		if errors.Is(why, ErrNotApproved) && outdated(r, current, now) {
+			why = ErrExpired
+		}
+		if why != nil {
 			m.refused(ctx, o, actionConsume, norm.Requester, r, why)
 			return fail(Request{}, why)
 		}
@@ -637,7 +649,7 @@ func (m *Manager) consume(ctx context.Context, o ops, id string, op Operation, c
 			}
 			return fail(Request{}, ErrInvalidated)
 		}
-		if open, _ := progress(r.Operation, current, r.Decisions); open > 0 {
+		if open, _, _ := progress(r.Operation, current, r.Decisions); open > 0 {
 			next, err := m.adopt(ctx, o, r, current, norm.Requester)
 			switch {
 			case errors.Is(err, ErrConflict):
@@ -653,6 +665,7 @@ func (m *Manager) consume(ctx context.Context, o ops, id string, op Operation, c
 			return m.require(ctx, q, m.event(actionConsume, norm.Requester, r), current)
 		})
 		if err != nil {
+			m.refused(ctx, o, actionConsume, norm.Requester, r, err)
 			return fail(Request{}, err)
 		}
 		if ok {
@@ -662,6 +675,16 @@ func (m *Manager) consume(ctx context.Context, o ops, id string, op Operation, c
 		// Something else got there first; the next read says what.
 	}
 	return fail(Request{}, ErrConflict)
+}
+
+// outdated reports whether the pending request r has the votes current asks
+// for, but so old that a takeover would find the approval expired already.
+func outdated(r Request, current Requirement, now time.Time) bool {
+	if r.At(now).State != Pending {
+		return false
+	}
+	open, _, voted := progress(r.Operation, current, r.Decisions)
+	return open == 0 && !now.Before(voted.Add(min(current.ValidFor, r.Requirement.ValidFor)))
 }
 
 // refusal says why r cannot be used as c asks, or nil.

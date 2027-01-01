@@ -292,6 +292,17 @@ func TestSQLiteTx(t *testing.T) {
 		t.Fatalf("after commit: %v, %d hints", err, len(sub.C()))
 	}
 
+	// A refusal in a committed transaction leaves its row.
+	err = db.Tx(ctx, "refusal", func(tx *sqlitedb.Tx) error {
+		if _, err := m.ConsumeTx(ctx, tx, id, testOp(), testReq()); !errors.Is(err, approval.ErrNotApproved) {
+			t.Errorf("use of a pending request: %v", err)
+		}
+		return nil
+	})
+	if err != nil || count(t, db, "events WHERE outcome = 'denied'") != 1 {
+		t.Fatalf("refusal not written: %v", err)
+	}
+
 	// An event that cannot be written takes the change with it.
 	fail = true
 	if _, err := m.Decide(ctx, id, yes("lena")); !errors.Is(err, errBoom) {
@@ -361,6 +372,24 @@ func TestSQLiteConnWithoutTransaction(t *testing.T) {
 	}
 	if got := must[approval.Request](t)(m.Get(ctx, r.ID)); got.State != approval.Used {
 		t.Errorf("state = %s", got.State)
+	}
+}
+
+// A use of a row that cannot be decoded is recorded as refused.
+func TestSQLiteCorruptUseIsRecorded(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openDB(t)
+	sink := &audit.MemorySink{}
+	m := newManager(t, newSQLite(t, db), approval.WithRecorder(audit.New(sink)))
+	r := must[approval.Request](t)(m.Request(ctx, testOp(), testReq()))
+	exec(t, db, "UPDATE approvals SET requirement = 'x'")
+	sink.Reset()
+	if _, err := m.Consume(ctx, r.ID, testOp(), testReq()); !errors.Is(err, approval.ErrCorrupt) {
+		t.Fatal(err)
+	}
+	if events := sink.Events(); len(events) != 1 || events[0].Outcome != audit.OutcomeDenied {
+		t.Errorf("events = %q", summaries(events))
 	}
 }
 

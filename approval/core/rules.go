@@ -1,6 +1,9 @@
 package approval
 
-import "slices"
+import (
+	"slices"
+	"time"
+)
 
 // excluded reports why actor may not approve op under req, or nil.
 func excluded(actor string, op Operation, req Requirement) error {
@@ -15,9 +18,9 @@ func excluded(actor string, op Operation, req Requirement) error {
 
 // progress counts the approvals in votes towards req. It returns the first
 // step that is not met, from 1, and who already counts for it, or 0 when every
-// step is met. A vote counts for one step only, and only for a step of the
+// step is met, and then the time of the latest vote that counts. A vote counts for one step only, and only for a step of the
 // group it was given for.
-func progress(op Operation, req Requirement, votes []Decision) (open int, counted []string) {
+func progress(op Operation, req Requirement, votes []Decision) (open int, counted []string, last time.Time) {
 	taken := make([]bool, len(votes))
 	var people []string
 	for i, step := range req.Steps {
@@ -32,13 +35,16 @@ func progress(op Operation, req Requirement, votes []Decision) (open int, counte
 			}
 			taken[j] = true
 			here = append(here, v.Actor)
+			if v.At.After(last) {
+				last = v.At
+			}
 		}
 		if len(here) < step.Count {
-			return i + 1, here
+			return i + 1, here, time.Time{}
 		}
 		people = append(people, here...)
 	}
-	return 0, nil
+	return 0, nil, last
 }
 
 // covers reports whether an approval that meets have is sure to meet want.
@@ -46,6 +52,11 @@ func covers(have, want Requirement) bool {
 	for i, w := range want.Steps {
 		// Steps are compared in place: progress gives a vote to one step only.
 		if i >= len(have.Steps) || have.Steps[i].Approvers != w.Approvers || have.Steps[i].Count < w.Count {
+			return false
+		}
+	}
+	for _, s := range want.strategies() {
+		if s != Revalidate && !slices.Contains(have.strategies(), s) {
 			return false
 		}
 	}

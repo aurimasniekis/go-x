@@ -125,6 +125,7 @@ func Run(t *testing.T, newStore func(t *testing.T) approval.Store) {
 		{"Administrator", administrator},
 		{"TakeoverCaps", takeoverCaps},
 		{"TakeoverFields", takeoverFields},
+		{"TakeoverValidity", takeoverValidity},
 		{"Cancel", cancel},
 		{"Revoke", revoke},
 		{"Consume", consume},
@@ -960,6 +961,7 @@ func takeoverFields(t *testing.T, newStore func(t *testing.T) approval.Store) {
 func takeoverStrategies(t *testing.T, e env) {
 	t.Helper()
 	ctx := t.Context()
+	takeoverKeeps(t, e)
 	const (
 		keep     = approval.Revalidate
 		onChange = approval.InvalidateOnChange
@@ -1033,6 +1035,159 @@ func takeoverStrategies(t *testing.T, e env) {
 		tc.change(&current)
 		_, err := e.m.Consume(ctx, r.ID, o, current)
 		wantErr(t, err, tc.want)
+	}
+}
+
+// takeoverValidity checks that no change of requirement restarts the validity
+// of votes already cast.
+func takeoverValidity(t *testing.T, newStore func(t *testing.T) approval.Store) {
+	t.Helper()
+	e := newEnv(t, newStore)
+	ctx := t.Context()
+	a := oneStep()
+	b := oneStep()
+	b.Steps = []approval.Step{{Approvers: "owners", Count: 1}}
+	// moved approves with lena under a, is moved to b after 14 minutes, through
+	// Request or Consume, and then waits.
+	moved := func(name string, byUse bool, wait time.Duration) (approval.Operation, approval.Request) {
+		t.Helper()
+		o := op()
+		o.Resource = name
+		r := e.approved(t, o, a)
+		e.clock.Advance(14 * time.Minute)
+		if byUse {
+			_, err := e.m.Consume(t.Context(), r.ID, o, b)
+			wantErr(t, err, approval.ErrInsufficient)
+		} else {
+			equal(t, name+" moved", e.request(t, o, b).ID, r.ID)
+		}
+		equal(t, name+" state", e.state(t, r.ID), approval.Pending)
+		e.clock.Advance(wait)
+		return o, r
+	}
+	for _, byUse := range []bool{false, true} {
+		name := fmt.Sprintf("by use %t", byUse)
+
+		// Back in time: the validity runs from the vote.
+		o, r := moved(name+" in time", byUse, time.Second)
+		got := e.request(t, o, a)
+		equal(t, name+" joined", got.ID, r.ID)
+		equal(t, name+" state", got.State, approval.Approved)
+		equal(t, name+" approved at", got.ApprovedAt, r.ApprovedAt)
+		equal(t, name+" expires", got.ExpiresAt, r.ExpiresAt)
+		_, err := e.m.Consume(ctx, r.ID, o, a)
+		noErr(t, err)
+
+		// Back after the validity: neither a use nor a request revives it.
+		o, r = moved(name+" late", byUse, 59*time.Minute)
+		_, err = e.m.Consume(ctx, r.ID, o, a)
+		wantErr(t, err, approval.ErrExpired)
+		got = e.request(t, o, a)
+		equal(t, name+" new request", got.ID != r.ID, true)
+		equal(t, name+" new state", got.State, approval.Pending)
+		equal(t, name+" new votes", len(got.Decisions), 0)
+		equal(t, name+" old state", e.state(t, r.ID), approval.Expired)
+		_, err = e.m.Consume(ctx, r.ID, o, a)
+		wantErr(t, err, approval.ErrExpired)
+	}
+
+	// It runs from the latest vote that counts, not the first.
+	pair := oneStep()
+	pair.Steps[0].Count = 2
+	o := op()
+	o.Resource = "latest"
+	r := e.request(t, o, pair)
+	_, err := e.m.Decide(ctx, r.ID, yes("lena"))
+	noErr(t, err)
+	e.clock.Advance(5 * time.Minute)
+	r, err = e.m.Decide(ctx, r.ID, yes("liam"))
+	noErr(t, err)
+	e.request(t, o, b)
+	e.clock.Advance(time.Minute)
+	equal(t, "latest vote", e.request(t, o, pair).ApprovedAt, r.ApprovedAt)
+
+	// A request that has ended says so, however old its votes are.
+	o.Resource = "revoked"
+	r = e.approved(t, o, a)
+	_, err = e.m.Revoke(ctx, r.ID, "lena")
+	noErr(t, err)
+	e.clock.Advance(time.Hour)
+	_, err = e.m.Consume(ctx, r.ID, o, a)
+	wantErr(t, err, approval.ErrNotApproved)
+
+	// The first takeover of a pending request is no different.
+	two := oneStep()
+	two.Steps[0].Count = 2
+	looser := oneStep()
+	looser.ExcludeOwner = true
+	for _, wait := range []time.Duration{14 * time.Minute, approval.DefaultValidFor} {
+		o := op()
+		o.Resource = "loosened " + wait.String()
+		r := e.request(t, o, two)
+		voted := e.clock.Now()
+		_, err := e.m.Decide(ctx, r.ID, yes("lena"))
+		noErr(t, err)
+		e.clock.Advance(wait)
+		_, err = e.m.Consume(ctx, r.ID, o, looser)
+		if wait < approval.DefaultValidFor {
+			wantErr(t, err, approval.ErrNotApproved)
+			got := e.request(t, o, looser)
+			equal(t, "joined", got.ID, r.ID)
+			equal(t, "state", got.State, approval.Approved)
+			equal(t, "expires", got.ExpiresAt, voted.Add(approval.DefaultValidFor))
+			continue
+		}
+		wantErr(t, err, approval.ErrExpired)
+		got := e.request(t, o, looser)
+		equal(t, "new request", got.ID != r.ID, true)
+		equal(t, "new state", got.State, approval.Pending)
+	}
+}
+
+// takeoverKeeps checks that a stricter strategy arriving alone is taken over,
+// and that votes keep the policy values they were given under.
+func takeoverKeeps(t *testing.T, e env) {
+	t.Helper()
+	ctx := t.Context()
+	for _, voted := range []bool{true, false} {
+		o := op()
+		o.Resource = fmt.Sprintf("keeps %t", voted)
+		req := oneStep()
+		req.Steps[0].Count = 2
+		req.PolicyDigest, req.Revision, req.Permission = "p1", "r1", "read"
+		vote := func(id string) {
+			t.Helper()
+			if voted {
+				_, err := e.m.Decide(ctx, id, yes("lena"))
+				noErr(t, err)
+			}
+		}
+		r := e.request(t, o, req)
+		vote(r.ID)
+		// Only the strategy is stricter.
+		stricter := req
+		stricter.Invalidation = approval.InvalidateOnChange
+		got := e.request(t, o, stricter)
+		equal(t, "joined", got.ID, r.ID)
+		equal(t, "strategy", got.Requirement.Invalidation, approval.InvalidateOnChange)
+
+		o.Resource = fmt.Sprintf("values %t", voted)
+		r = e.request(t, o, req)
+		vote(r.ID)
+		next := req
+		next.Steps = []approval.Step{{Approvers: "leads", Count: 3}}
+		next.PolicyDigest, next.Revision, next.Permission = "p2", "r2", "write"
+		e.request(t, o, next)
+		stored, err := e.m.Get(ctx, r.ID)
+		noErr(t, err)
+		want := next
+		if voted {
+			want = req
+		}
+		equal(t, "count", stored.Requirement.Steps[0].Count, 3)
+		equal(t, "digest", stored.Requirement.PolicyDigest, want.PolicyDigest)
+		equal(t, "revision", stored.Requirement.Revision, want.Revision)
+		equal(t, "permission", stored.Requirement.Permission, want.Permission)
 	}
 }
 

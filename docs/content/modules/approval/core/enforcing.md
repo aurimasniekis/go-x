@@ -78,6 +78,12 @@ Pass the requirement your policy returns **now** to `Consume` and `Request`.
   replacement that asks for less in any respect needs its audit record.
   Nor is an invalidation strategy dropped then: the strictest stays in
   `Invalidation` and the others in `AlsoInvalidate`, and all of them apply.
+  `PolicyDigest`, `Revision` and `Permission` stay too, so a strategy always
+  compares with what was approved.
+- A takeover that approves without a new vote does not start the validity anew:
+  it runs from the latest vote that counts, including on the first takeover of
+  a pending request. When it is over already, `Request` files a new request and
+  `Consume` returns `ErrExpired`.
 
 `Requirement.Invalidation` can end approvals instead:
 

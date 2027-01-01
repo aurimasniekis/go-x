@@ -722,13 +722,16 @@ func TestRevocationEvents(t *testing.T) {
 			return actor == "root", nil
 		}))
 	r := must[approval.Request](t)(m.Request(ctx, testOp(), testReq()))
-	must[approval.Request](t)(m.Revoke(ctx, r.ID, "root"))
+	byRoot := must[approval.Request](t)(m.Revoke(ctx, r.ID, "root"))
+	revoked := must[approval.Request](t)(m.Get(ctx, r.ID))
+	for name, x := range map[string]approval.Request{"stored": revoked, "returned": byRoot} {
+		if digest, err := x.Operation.Digest(); err != nil || digest != x.Digest {
+			t.Errorf("the administrator function changed the %s operation: %v", name, err)
+		}
+	}
 	r = must[approval.Request](t)(m.Request(ctx, testOp(), testReq()))
 	must[approval.Request](t)(m.Decide(ctx, r.ID, yes("lena")))
-	got := must[approval.Request](t)(m.Revoke(ctx, r.ID, "liam"))
-	if digest, err := got.Operation.Digest(); err != nil || digest != got.Digest {
-		t.Errorf("the administrator function changed the operation: %v", err)
-	}
+	must[approval.Request](t)(m.Revoke(ctx, r.ID, "liam"))
 	events := summaries(sink.Events())
 	if !slices.Contains(events, "approval.revoke root success administrator") ||
 		!slices.Contains(events, "approval.revoke liam success") {
@@ -749,4 +752,46 @@ func TestRequestSummary(t *testing.T) {
 	if _, err := (approval.Request{}).Summary(); !errors.Is(err, approval.ErrInvalidOperation) {
 		t.Errorf("error = %v", err)
 	}
+}
+
+func TestStaleVoteIsRecorded(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	sink := &audit.MemorySink{}
+	m := newManager(t, approval.NewMemoryStore(), approval.WithRecorder(audit.New(sink)))
+	r := must[approval.Request](t)(m.Request(ctx, testOp(), testReq()))
+	sink.Reset()
+	v := yes("lena")
+	v.Version = r.Version + 1
+	if _, err := m.Decide(ctx, r.ID, v); !errors.Is(err, approval.ErrStaleVote) {
+		t.Fatal(err)
+	}
+	want := []string{"approval.decide lena denied " + approval.ErrStaleVote.Error()}
+	if got := summaries(sink.Events()); !slices.Equal(got, want) {
+		t.Errorf("events = %q, want %q", got, want)
+	}
+}
+
+// A row that the spending statement cannot read back is a refused use.
+func TestCorruptUseIsRecorded(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	sink := &audit.MemorySink{}
+	m := newManager(t, corruptStore{approval.NewMemoryStore()}, approval.WithRecorder(audit.New(sink)))
+	r := must[approval.Request](t)(m.Request(ctx, testOp(), testReq()))
+	must[approval.Request](t)(m.Decide(ctx, r.ID, yes("lena")))
+	sink.Reset()
+	if _, err := m.Consume(ctx, r.ID, testOp(), testReq()); !errors.Is(err, approval.ErrCorrupt) {
+		t.Fatal(err)
+	}
+	want := []string{"approval.consume alice denied " + approval.ErrCorrupt.Error()}
+	if got := summaries(sink.Events()); !slices.Equal(got, want) {
+		t.Errorf("events = %q, want %q", got, want)
+	}
+}
+
+type corruptStore struct{ approval.Store }
+
+func (corruptStore) Consume(context.Context, approval.Consumption, approval.Hook) (approval.Request, bool, error) {
+	return approval.Request{}, false, approval.ErrCorrupt
 }
