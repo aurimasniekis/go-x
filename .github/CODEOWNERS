@@ -106,6 +106,7 @@
 /term/recording/ @aurimasniekis
 /ulid/ @aurimasniekis
 /webhook/ @aurimasniekis
+/workload/bootstrap/ @aurimasniekis
 /workload/identity/ @aurimasniekis
 /workload/isolation/ @aurimasniekis
 /wsserver/ @aurimasniekis
