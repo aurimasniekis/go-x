@@ -280,6 +280,9 @@
     "pki/ca": {
       "component": "pki/ca"
     },
+    "pki/trust": {
+      "component": "pki/trust"
+    },
     "policy/core": {
       "component": "policy/core"
     },
