@@ -74,6 +74,7 @@ func (s *Store) Activate(ctx context.Context, a Activation, validate Validator) 
 	if err != nil {
 		return Head{}, txError("activate", err)
 	}
+	s.Wake(a.Name)
 	return h, nil
 }
 
@@ -85,7 +86,8 @@ func (s *Store) Activate(ctx context.Context, a Activation, validate Validator) 
 // *sql.Conn is accepted and cannot be checked: the caller must have begun a
 // transaction on it.
 //
-// Followers must be told about the change only after q has committed.
+// Followers must be told about the change only after q has committed: call
+// [Store.Wake] then.
 func (s *Store) ActivateTx(ctx context.Context, q Querier, a Activation, validate Validator) (Head, error) {
 	if err := checkTx(q); err != nil {
 		return Head{}, err

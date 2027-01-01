@@ -33,6 +33,18 @@ var (
 	// revision is missing or a head holds an impossible value: the rows were
 	// changed by something else. Not every such change is noticed.
 	ErrCorrupt = errors.New("revisions: corrupt revision")
+	// ErrRegressed is returned by a [Client.Loader] when the server holds an
+	// older revision than the caller, or another one under the same sequence,
+	// as after a restored backup.
+	ErrRegressed = errors.New("revisions: source went back")
+	// ErrFollowerLimit means a report would add a follower past
+	// [WithMaxFollowers] or [WithMaxFollowedNames].
+	ErrFollowerLimit = errors.New("revisions: follower limit reached")
+	// ErrForbidden means the server refused the caller of a [Client].
+	ErrForbidden = errors.New("revisions: forbidden")
+	// ErrResponse means a [Client] got an answer that a [Handler] does not
+	// give, or that reports a failure of the server.
+	ErrResponse = errors.New("revisions: unexpected response")
 )
 
 // Errors returned (wrapped) by [Install] and [Verify]. They are the sqlitedb
