@@ -186,6 +186,9 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 			}
 			return
 		}
+		// net/http would send what GetBody returns when it tries again on
+		// another connection, which is not what was decided.
+		out.GetBody = nil
 		// Whatever Attach did to the request, the flow can still cut it.
 		out = out.WithContext(f.ctx)
 	}

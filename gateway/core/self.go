@@ -47,6 +47,14 @@ func (s *selfAddresses) contains(a netip.AddrPort) (bool, error) {
 	if _, ok := s.exact[netip.AddrPortFrom(ip, a.Port())]; ok {
 		return true, nil
 	}
+	// An unspecified target reaches this machine on any of its addresses.
+	if ip.IsUnspecified() {
+		for e := range s.exact {
+			if e.Port() == a.Port() {
+				return true, nil
+			}
+		}
+	}
 	if _, ok := s.ports[a.Port()]; !ok {
 		return false, nil
 	}

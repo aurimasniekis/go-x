@@ -107,6 +107,23 @@ func TestSplitClientHello(t *testing.T) {
 	}
 }
 
+// The header timeout does not reach HTTP/2; the idle timeout ends it.
+func TestUnfinishedHTTP2Headers(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, gateway.WithIdleTimeout(300*time.Millisecond))
+	conn, _ := e.connect("alice", e.server.TLSAddr())
+	c := tls.Client(conn, &tls.Config{ServerName: gatewaytest.Host, RootCAs: e.ca.Pool(), NextProtos: []string{"h2"}, MinVersion: tls.VersionTLS12})
+	// The preface, SETTINGS, and HEADERS without END_HEADERS.
+	if _, err := io.WriteString(c, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00"+
+		"\x00\x00\x01\x01\x00\x00\x00\x00\x01\x82"); err != nil {
+		t.Fatal(err)
+	}
+	closed(t, c)
+	if e.up.count() != 0 {
+		t.Error("the upstream was reached")
+	}
+}
+
 func TestSlowHeadersInsideAConnection(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, gateway.WithReadHeaderTimeout(300*time.Millisecond))

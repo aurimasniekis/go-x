@@ -217,7 +217,7 @@ func (g *Gateway) stillAllowed(current *decision, v Verdict) bool {
 	case current.op.Protocol == ProtocolConnect:
 		// An inspected connection stays one: each request in it is decided.
 		// A tunnel cannot start to inspect.
-		return !current.tunnel || g.tunnels(current.op, v) && tunnelCarries(v)
+		return !current.tunnel || g.stillExcepted(current.op) && g.tunnels(current.op, v) && tunnelCarries(v)
 	}
 	return v.Credential == current.verdict.Credential &&
 		(current.verdict.Credential != "" || v.KeepClientCredentials || !current.verdict.KeepClientCredentials)

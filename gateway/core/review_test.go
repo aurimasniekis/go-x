@@ -2,6 +2,7 @@
 package gateway_test
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"math"
@@ -11,6 +12,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,6 +234,143 @@ func TestCredentialsMayNotChangeTheRequest(t *testing.T) {
 	}
 }
 
+// net/http retries an idempotent request whose reused connection broke, with
+// the body GetBody returns.
+func TestRetryNeverSendsAnotherBody(t *testing.T) {
+	t.Parallel()
+	l, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodies := make(chan string, 10)
+	var served sync.WaitGroup
+	served.Go(func() {
+		for first := true; ; first = false {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			served.Go(func() {
+				defer func() { _ = c.Close() }()
+				r := bufio.NewReader(c)
+				for n := 0; ; n++ {
+					req, err := http.ReadRequest(r)
+					if err != nil {
+						return
+					}
+					body, _ := io.ReadAll(req.Body)
+					bodies <- string(body)
+					if first && n == 1 {
+						return // breaks the reused connection
+					}
+					_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+				}
+			})
+		}
+	})
+	t.Cleanup(func() {
+		_ = l.Close()
+		served.Wait()
+	})
+	e := newEnv(t, gateway.WithCredentials(altering(func(r *http.Request) {
+		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("other")), nil }
+	})), gateway.WithDecider(gatewaytest.Allow(gateway.Verdict{Credential: "c"})))
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	c := e.client("alice")
+	for range 2 {
+		do(t, c, http.MethodPost, "http://"+gatewaytest.Host+":"+port+"/x", strings.NewReader("judge"),
+			http.Header{"Idempotency-Key": {"1"}})
+		e.ended(gateway.ProtocolHTTP)
+	}
+	e.gateway.Disconnect("alice")
+	for len(bodies) > 0 {
+		if b := <-bodies; b != "judge" {
+			t.Errorf("upstream got %q", b)
+		}
+	}
+}
+
+func TestAlteredRequestFinishesTheCredential(t *testing.T) {
+	t.Parallel()
+	statuses := make(chan int, 1)
+	e := newEnv(t, gateway.WithCredentials(finishing{statuses}),
+		gateway.WithDecider(gatewaytest.Allow(gateway.Verdict{Credential: "c"})))
+	resp, body := get(t, e.client("alice"), e.server.PlainURL("/x"))
+	wantRefusal(t, resp, body, http.StatusForbidden, "credential_refused")
+	if got := <-statuses; got != 0 {
+		t.Errorf("done(%d)", got)
+	}
+}
+
+// finishing alters the method and reports what done is called with.
+type finishing struct{ statuses chan int }
+
+func (f finishing) Attach(_ context.Context, _, _ string, out *http.Request) (func(int), error) {
+	out.Method = http.MethodDelete
+	return func(status int) { f.statuses <- status }, nil
+}
+
+func TestFlowCanBeCutAfterAttachReplacedTheContext(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, gateway.WithCredentials(altering(func(r *http.Request) {
+		*r = *r.WithContext(context.Background())
+	})), gateway.WithDecider(gatewaytest.Allow(gateway.Verdict{Credential: "c"})))
+	stream := openStream(t, e.client("alice"), e.server.PlainURL("/stream"))
+	e.gateway.Disconnect("alice")
+	if _, err := io.ReadAll(stream); err == nil {
+		t.Error("the stream ended cleanly")
+	}
+}
+
+// One request holds its turn with a Decider that never answers.
+func TestSweepDeadlineWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	clk := newTestClock()
+	e := newEnv(t, gateway.WithClock(clk), gateway.WithDecideTimeout(time.Hour),
+		gateway.WithSweepDeadline(20*time.Second), gateway.WithRevalidate(2*time.Hour))
+	stream := openStream(t, e.client("alice"), e.server.PlainURL("/stream"))
+	stuck, asked := make(chan struct{}), make(chan struct{}, 1)
+	t.Cleanup(func() { close(stuck) })
+	e.decider.Set(func(context.Context, gateway.Operation, bool) (gateway.Verdict, error) {
+		asked <- struct{}{}
+		<-stuck
+		return gateway.Verdict{}, nil
+	})
+	for len(clk.asked) > 0 {
+		<-clk.asked
+	}
+	e.gateway.Invalidate()
+	<-asked
+	clk.Advance(20 * time.Second)
+	if _, err := io.ReadAll(stream); err == nil {
+		t.Error("the stream ended cleanly")
+	}
+}
+
+func TestRemovedTunnelExceptionCutsTheTunnel(t *testing.T) {
+	t.Parallel()
+	for name, after := range map[string]func(){
+		"removed": func() {},
+		"panics":  func() { panic("boom") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var changed atomic.Bool
+			e := newFlowEnv(t, gateway.WithTunnelExceptions(func(gateway.Operation) bool {
+				if changed.Load() {
+					after()
+					return false
+				}
+				return true
+			}))
+			f := e.open("tunnel", "alice")
+			changed.Store(true)
+			e.gateway.Invalidate()
+			e.wantCut(f, "revoked")
+		})
+	}
+}
+
 type altering func(*http.Request)
 
 func (a altering) Attach(_ context.Context, _, _ string, out *http.Request) (func(int), error) {
@@ -240,7 +380,7 @@ func (a altering) Attach(_ context.Context, _, _ string, out *http.Request) (fun
 
 func TestUnusableUpstreamStatus(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"000", "042", "099"} {
+	for _, status := range []string{"000", "042", "099", "1000"} {
 		t.Run(status, func(t *testing.T) {
 			t.Parallel()
 			l, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")

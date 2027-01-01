@@ -77,7 +77,8 @@ func WithTLSMode(m TLSMode) Option {
 // WithTunnelExceptions sets which CONNECT requests may be tunneled under
 // [TLSRequired], for example [HostList]. The Verdict must still have
 // Passthrough. The function gets the CONNECT operation and must be safe for
-// concurrent use. Default: none. It has no effect in the other modes.
+// concurrent use. It is asked again at every re-decision of an open tunnel,
+// which is cut when it is no longer excepted. Default: none. It has no effect in the other modes.
 func WithTunnelExceptions(excepted func(Operation) bool) Option {
 	return func(g *Gateway) error { g.excepted = excepted; return nil }
 }
@@ -157,8 +158,10 @@ func WithSweepDeadline(d time.Duration) Option {
 }
 
 // WithReadHeaderTimeout bounds the TLS handshake of an inspected connection and
-// the headers of each request inside it. Default: 30 seconds. The limits in
-// front of that are those of the [http.Server] that serves the Gateway.
+// the headers of each HTTP/1.1 request inside it. Default: 30 seconds. It does
+// not bound HTTP/2 headers: a connection that stops in the middle of them is
+// closed by [WithIdleTimeout]. The limits in front of all that are those of the
+// [http.Server] that serves the Gateway.
 func WithReadHeaderTimeout(d time.Duration) Option {
 	return func(g *Gateway) error { return setPositive(&g.readHeaderTimeout, d, "WithReadHeaderTimeout") }
 }

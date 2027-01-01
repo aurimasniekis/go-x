@@ -176,10 +176,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // reach it through itself and be judged as another client. An unspecified IP,
 // as of a listener on ":3128", stands for every address of this machine.
 //
-// The gateway learns by itself the address of each request's connection, and
-// then refuses that port on every address of this machine. Call Serving for
-// every listener before it accepts, where there are several: one that has had
-// no request yet is not known. An address that is not TCP is ignored.
+// Call Serving for every listener before it accepts. As a fallback the gateway
+// also learns the local address of each request's connection, and then refuses
+// that port on every address of this machine. That does not cover a listener
+// that has had no request, nor one that reports another address than its own,
+// such as a PROXY protocol listener, which reports the load balancer's. An
+// address that is not TCP is ignored.
 func (g *Gateway) Serving(address net.Addr) {
 	tcp, ok := address.(*net.TCPAddr)
 	if !ok {

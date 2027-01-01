@@ -164,6 +164,9 @@ func (f DeciderFunc) Decide(ctx context.Context, op Operation, first bool) (Verd
 // scheme, host or path, the Host, the body or its length refuses the request,
 // so Attach must not read the body either.
 //
+// An implementation only adds or replaces query parameters of its own, and must
+// handle a client that already sent one of that name.
+//
 // The scheme of out may be "http": an implementation that must not send a
 // secret in clear text refuses that itself. Implementations must be safe for
 // concurrent use.

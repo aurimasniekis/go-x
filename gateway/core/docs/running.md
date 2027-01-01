@@ -22,8 +22,10 @@ from clients that connect and send slowly:
 `ReadTimeout` and `WriteTimeout` end long downloads and uploads, so leave them
 unset unless every request is short.
 
-Inside an inspected connection the TLS handshake and each request's headers are
-bounded by `WithReadHeaderTimeout` (30 seconds).
+Inside an inspected connection the TLS handshake and the headers of each
+HTTP/1.1 request are bounded by `WithReadHeaderTimeout` (30 seconds). It does
+not bound HTTP/2 headers: there the idle timeout (`WithIdleTimeout`, one hour)
+closes a connection that stops in the middle of them.
 
 The gateway limits open flows per identity (`WithMaxFlows`, 128) and in total
 (`WithMaxTotalFlows`, 4096). It does not limit connections or authentication
@@ -86,14 +88,7 @@ gateway.WithNetPolicy(netpolicy.Policy{
 A client that reaches the gateway through itself arrives from the gateway's
 address and could be taken for another client. So the gateway refuses to dial
 where it is served, with `address_blocked`, even where `WithNetPolicy` allows
-the address:
-
-- the port of every request's connection, on every address of this machine,
-  learned from the requests themselves;
-- each address given to `Serving`. Call it for every listener before it
-  accepts when there are several, since one without a request yet is unknown;
-- each address of `WithRefusedAddresses`: a load balancer in front, another
-  instance, a forwarded port.
+the address. Call `Serving` for **every** listener before it accepts:
 
 ```go
 listener, err := net.Listen("tcp", ":3128")
@@ -104,6 +99,14 @@ g.Serving(listener.Addr())
 return server.Serve(listener)
 ```
 
+List other ways back with `WithRefusedAddresses`: a load balancer in front,
+another instance, a forwarded port.
+
+As a fallback the gateway also learns the port of every request's connection
+and refuses it on every address of this machine. Do not rely on that: a
+listener without a request yet is unknown, and behind a PROXY protocol listener
+the local address is the load balancer's, so the gateway's own port is never
+learned.
 An address that leads here in a way the gateway cannot see, such as address
 translation, is only refused when it is listed.
 

@@ -132,7 +132,9 @@ must check the host, and the scheme if a secret must not travel in clear text.
 authenticate in. The gateway refuses the request, with `credential_refused`,
 when the method, the URL's scheme, host or path, the `Host`, the body or its
 length are not what was decided. The query that goes upstream is therefore
-only as trustworthy as the `Credentials` implementation.
+only as trustworthy as the `Credentials` implementation: it adds or replaces
+only its own parameters, and must handle a client that already sent one of that
+name.
 Redirects are not followed: the client gets them and asks again. An upstream
 that echoes request headers hands the secret to the client, so bind credentials
 only to hosts that do not.

@@ -125,6 +125,18 @@ func (g *Gateway) alwaysInspects(op Operation) bool {
 	return g.mode == TLSRequired && (g.excepted == nil || !g.excepted(op))
 }
 
+// stillExcepted asks the configuration again about an open tunnel. A panic in
+// the tunnel exceptions cuts it.
+func (g *Gateway) stillExcepted(op Operation) (excepted bool) {
+	defer func() {
+		if p := recover(); p != nil {
+			g.log.Warn("gateway: tunnel exceptions panicked", slog.String("flow", op.FlowID))
+			excepted = false
+		}
+	}()
+	return !g.alwaysInspects(op)
+}
+
 // tunnels reports whether an allowed CONNECT is tunneled: always by the
 // Verdict's word.
 func (g *Gateway) tunnels(op Operation, v Verdict) bool {

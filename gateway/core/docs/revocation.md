@@ -10,6 +10,7 @@ way to cut it.
 | Event | What to call | Effect |
 | ----- | ------------ | ------ |
 | The policy changed | `Invalidate()` | every open flow is decided again; those refused are cut |
+| A tunnel exception was removed | `Invalidate()` | its open tunnels are cut |
 | An identity is revoked | `Disconnect(id)` | its flows are cut at once, without a decision |
 | An identity expires | nothing | its flows are cut at `Identity.ExpiresAt` |
 | An event was lost | nothing | every flow is decided again each `Revalidate` (1 minute) |
