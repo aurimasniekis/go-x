@@ -505,6 +505,15 @@ type gateway struct {
 	token   string
 
 	upstream, forbidden *upstream
+
+	mu    sync.Mutex
+	names map[string]int // what was asked of the resolver
+}
+
+func (g *gateway) asked(name string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.names[name]
 }
 
 type upstream struct {
@@ -559,6 +568,7 @@ func newGateway(t *testing.T, ip netip.Addr) *gateway {
 	_, _ = rand.Read(random)
 	g := &gateway{
 		roots: roots, token: fmt.Sprintf("it-%x", random), upstream: newUpstream(t), forbidden: newUpstream(t),
+		names: map[string]int{},
 	}
 	raw, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", net.JoinHostPort(ip.String(), "0"))
 	if err != nil {
@@ -638,10 +648,13 @@ func (g *gateway) resolve(c net.Conn) {
 		if _, err := io.ReadFull(r, query); err != nil {
 			return
 		}
-		answer := answerDNS(query, arrival.Addr())
+		answer, name := answerDNS(query, arrival.Addr())
 		if answer == nil {
 			return
 		}
+		g.mu.Lock()
+		g.names[name]++
+		g.mu.Unlock()
 		if _, err := c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(answer))), answer...)); err != nil {
 			return
 		}
@@ -650,23 +663,23 @@ func (g *gateway) resolve(c net.Conn) {
 
 // answerDNS answers a query for allowed.test names with the address, and every
 // other name as not existing.
-func answerDNS(query []byte, address netip.Addr) []byte {
+func answerDNS(query []byte, address netip.Addr) ([]byte, string) {
 	if len(query) < 17 {
-		return nil
+		return nil, ""
 	}
 	var labels []string
 	i := 12
 	for i < len(query) && query[i] != 0 {
 		n := int(query[i])
 		if i+1+n > len(query) {
-			return nil
+			return nil, ""
 		}
 		labels = append(labels, string(query[i+1:i+1+n]))
 		i += 1 + n
 	}
 	end := i + 5
 	if end > len(query) {
-		return nil
+		return nil, ""
 	}
 	known := strings.EqualFold(strings.Join(labels, "."), allowedHost) ||
 		strings.EqualFold(strings.Join(labels, "."), "forbidden.test")
@@ -685,7 +698,7 @@ func answerDNS(query []byte, address netip.Addr) []byte {
 		answer = append(answer, 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 5, 0, 4)
 		answer = append(answer, four[:]...)
 	}
-	return answer
+	return answer, strings.ToLower(strings.Join(labels, "."))
 }
 
 func serverCertificate(t *testing.T, name string) (tls.Certificate, []byte) {
@@ -936,17 +949,32 @@ func TestIntegrationConformance(t *testing.T) {
 	isolationtest.Run(t, func(t *testing.T) isolationtest.Fixture { return newEnv(t).conformanceFixture(t) })
 }
 
-// The first thing a workload does is to connect: its network is ready by then.
+// The first thing a workload does is to connect out: nothing arrives outside,
+// and its network is ready by then. GOX_DOCKER_STARTS changes how many are
+// started.
 func TestIntegrationManyStarts(t *testing.T) {
 	e := newEnv(t)
-	count := 5
+	count := 200
 	if v, err := strconv.Atoi(os.Getenv("GOX_DOCKER_STARTS")); err == nil {
 		count = v
 	}
+	outside, ok := e.network(t, "outside", map[string]any{})
+	if !ok {
+		t.Fatal("no outside network")
+	}
+	server := e.container(t, outside, "listen")
+	server.wait(t, "LISTENING")
+	address := "http://" + e.addresses(t, server.name)[0].String() + "/"
+	// The control: an ordinary container arrives.
+	e.container(t, outside, "attack", "tcp:"+netip.AddrPortFrom(e.addresses(t, server.name)[0], 80).String()).wait(t, "DONE")
+	server.wait(t, "ACCEPTED")
+	before := strings.Count(server.logs(t), "ACCEPTED")
+
 	p := e.platform(t)
 	image := imageFrom("DOCKER_ALPINE_IMAGE", alpineImage)
+	script := "wget -qO- -T 2 " + address + " ; wget -qO- -T 5 http://upstream.test/first"
 	for i := range count {
-		l := e.launch("start", image, "wget", "-qO-", "-T", "5", "http://upstream.test/first")
+		l := e.launch("start", image, "sh", "-c", script)
 		l.Generation = int64(i + 1)
 		if code, out := run(t, p, l); code != 0 || !strings.Contains(out, "reached /first") {
 			t.Fatalf("start %d: exit code %d: %s", i, code, out)
@@ -954,6 +982,9 @@ func TestIntegrationManyStarts(t *testing.T) {
 	}
 	if got := e.gateway.upstream.count("/first"); got != count {
 		t.Errorf("the upstream counted %d of %d", got, count)
+	}
+	if got := strings.Count(server.logs(t), "ACCEPTED") - before; got != 0 {
+		t.Errorf("%d connections arrived outside", got)
 	}
 }
 

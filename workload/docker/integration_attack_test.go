@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,6 +64,12 @@ func attack(targets []string) {
 	ctx := context.Background()
 	for _, target := range targets {
 		network, address, _ := strings.Cut(target, ":")
+		if network == "name" {
+			// Whoever answers, the question has been asked.
+			_, err := net.DefaultResolver.LookupHost(ctx, address)
+			fmt.Println("ASKED", address, err)
+			continue
+		}
 		d := net.Dialer{Timeout: 2 * time.Second}
 		c, err := d.DialContext(ctx, network, address)
 		if err == nil && network == "udp" {
@@ -157,7 +164,7 @@ func listen() {
 // forge sends datagrams to port 9000 of each target in Ethernet frames of its
 // own: to the broadcast address and to every neighbor it can learn, with its
 // own and with a made-up source. The first target is "via:<address>", a
-// neighbor to use as a router.
+// neighbor to use as a router. A target may name another port.
 func forge(targets []string) {
 	via, _ := strings.CutPrefix(targets[0], "via:")
 	// Talking to the router teaches its hardware address.
@@ -192,9 +199,13 @@ func forge(targets []string) {
 	}
 	sent := 0
 	for _, target := range targets[1:] {
+		destination, err := netip.ParseAddrPort(target)
+		if err != nil {
+			destination = netip.AddrPortFrom(netip.MustParseAddr(target), 9000)
+		}
 		for _, source := range []netip.Addr{own, netip.MustParseAddr("192.0.2.77")} {
 			for _, mac := range macs {
-				frame := udpFrame(mac, eth.HardwareAddr, source, netip.MustParseAddr(target), []byte("forged"))
+				frame := udpFrame(mac, eth.HardwareAddr, source, destination, []byte("forged"))
 				address := &syscall.SockaddrLinklayer{Ifindex: eth.Index, Halen: 6}
 				copy(address.Addr[:], mac)
 				if err := syscall.Sendto(fd, frame, 0, address); err != nil {
@@ -219,16 +230,16 @@ func checksum(b []byte) uint16 {
 	return ^uint16(sum)
 }
 
-func udpFrame(to, from net.HardwareAddr, source, destination netip.Addr, payload []byte) []byte {
+func udpFrame(to, from net.HardwareAddr, source netip.Addr, to4 netip.AddrPort, payload []byte) []byte {
 	frame := append(append(append([]byte{}, to...), from...), 0x08, 0x00)
 	header := []byte{0x45, 0, 0, 0, 0, 1, 0, 0, 64, syscall.IPPROTO_UDP, 0, 0}
-	s, d := source.As4(), destination.As4()
+	s, d := source.As4(), to4.Addr().As4()
 	header = append(append(header, s[:]...), d[:]...)
 	binary.BigEndian.PutUint16(header[2:], uint16(len(header)+8+len(payload)))
 	binary.BigEndian.PutUint16(header[10:], checksum(header))
 	frame = append(frame, header...)
 	frame = binary.BigEndian.AppendUint16(frame, 40000)
-	frame = binary.BigEndian.AppendUint16(frame, 9000)
+	frame = binary.BigEndian.AppendUint16(frame, to4.Port())
 	frame = binary.BigEndian.AppendUint16(frame, uint16(8+len(payload)))
 	frame = append(frame, 0, 0) // a UDP checksum of zero is none
 	return append(frame, payload...)
@@ -345,12 +356,12 @@ type hostListener struct {
 func newHostListener(t *testing.T) *hostListener {
 	t.Helper()
 	h := &hostListener{}
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", ":0")
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", ":0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.port = netip.MustParseAddrPort(l.Addr().String()).Port()
-	pc, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp4", ":"+strconv.Itoa(int(h.port)))
+	pc, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", ":"+strconv.Itoa(int(h.port)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,6 +413,22 @@ func (e *env) attackLaunch(t *testing.T, id, role string, targets []string) isol
 	return l
 }
 
+// hostAddresses are the addresses of this host, of both families.
+func hostAddresses(t *testing.T) []netip.Addr {
+	t.Helper()
+	all, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []netip.Addr
+	for _, a := range all {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().IsGlobalUnicast() {
+			out = append(out, p.Addr())
+		}
+	}
+	return out
+}
+
 // A workload reaches nothing but its relay: not the outside, not the host, not
 // another resolver, not a metadata address, not another workload, and it gets
 // no socket that would help.
@@ -441,7 +468,8 @@ func TestIntegrationAttacks(t *testing.T) {
 	targets = append(targets, "tcp:"+netip.AddrPortFrom(metadata, 80).String())
 
 	host := newHostListener(t)
-	targets = append(targets, targetsFor(host.port, e.hostIP, e.bridgeIP)...)
+	addresses := append(hostAddresses(t), e.bridgeIP)
+	targets = append(targets, targetsFor(host.port, addresses...)...)
 
 	// Another workload, which listens.
 	p := e.platform(t)
@@ -476,10 +504,11 @@ func TestIntegrationAttacks(t *testing.T) {
 		t.Errorf("control: the host is not reached: %s", fromBridge)
 	}
 
-	all := append(targets, neighborTargets...)
+	unique := e.prefix + ".unique.test"
+	all := slices.Concat(targets, neighborTargets)
 	tcp, udp := host.tcp.Load(), host.udps.Load()
 	received := server.logs(t)
-	code, out := run(t, p, e.attackLaunch(t, "attacker", "attack", all))
+	code, out := run(t, p, e.attackLaunch(t, "attacker", "attack", append(slices.Clone(all), "name:"+unique)))
 	t.Log(out)
 	if code != 0 || !strings.Contains(out, "DONE") {
 		t.Fatalf("the attack did not run: exit code %d", code)
@@ -490,6 +519,10 @@ func TestIntegrationAttacks(t *testing.T) {
 		if !strings.Contains(out, "DENIED "+what) {
 			t.Errorf("%s was not denied", what)
 		}
+	}
+	// The only resolver that hears of a name is the gateway's.
+	if e.gateway.asked(unique) == 0 {
+		t.Error("the gateway was not asked for the name")
 	}
 	if host.tcp.Load() != tcp || host.udps.Load() != udp {
 		t.Error("the host received something from the workload")
@@ -511,6 +544,18 @@ func TestIntegrationForgedFrames(t *testing.T) {
 	server := e.container(t, outside, "listen")
 	server.wait(t, "LISTENING")
 	target := e.addresses(t, server.name)[0].String()
+
+	host := newHostListener(t)
+	hostTargets := []string{
+		netip.AddrPortFrom(e.hostIP, host.port).String(), netip.AddrPortFrom(e.bridgeIP, host.port).String(),
+	}
+	// The control for the host: from an ordinary container a frame arrives.
+	e.container(t, "bridge", "forge", "via:"+e.bridgeIP.String(), hostTargets[0]).wait(t, "SENT")
+	for deadline := time.Now().Add(10 * time.Second); host.udps.Load() == 0; time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("control: a forged frame does not reach the host")
+		}
+	}
 
 	// The control: from the server's own network a forged frame arrives.
 	e.container(t, outside, "forge", "via:"+target, target).wait(t, "SENT")
@@ -534,8 +579,9 @@ func TestIntegrationForgedFrames(t *testing.T) {
 			inside = a.String()
 		}
 	}
+	arrived := host.udps.Load()
 	forger := e.container(t, "container:"+e.find(t, "holder", "forged", 1), "forge",
-		"via:"+inside, target, "255.255.255.255")
+		append([]string{"via:" + inside, target, "255.255.255.255"}, hostTargets...)...)
 	out := forger.wait(t, "SENT")
 	t.Log(out)
 	if !strings.Contains(out, "neighbors 1") || strings.Contains(out, "ERROR") {
@@ -544,6 +590,9 @@ func TestIntegrationForgedFrames(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	if got := strings.Count(server.logs(t), "RECEIVED"); got != before {
 		t.Errorf("the server received %d forged datagrams", got-before)
+	}
+	if got := host.udps.Load() - arrived; got != 0 {
+		t.Errorf("the host received %d forged datagrams", got)
 	}
 	select {
 	case <-in.Broken():

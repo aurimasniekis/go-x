@@ -65,11 +65,12 @@ A relay that ends because its interface was replaced is started again.
 
 The integration suite runs the conformance suite of `workload/isolation` on an
 engine, and has a workload try: TCP and UDP to a server on another network
-(IPv4, and IPv6 where the engine has it), to it as a resolver, to the host, to
-a metadata address and to another workload; raw and packet sockets, vsock,
+(IPv4, and IPv6 where the engine has it), to it as a resolver, to every address
+of the host, to a metadata address and to another workload; raw and packet sockets, vsock,
 `io_uring`, a new network namespace and a new interface. A process with the
 engine's default capabilities in the workload's namespace sends hand-made
-frames, which do not arrive. `curl` and `git`, with no proxy settings, reach an
+frames, which arrive neither outside nor at the host. Two hundred workloads
+connect out as their first instruction, and nothing arrives outside. `curl` and `git`, with no proxy settings, reach an
 allowed upstream and not a forbidden one.
 
 ## Limits
