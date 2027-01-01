@@ -3,13 +3,13 @@ module github.com/aurimasniekis/go-x/pki/sqlstore
 go 1.27.5
 
 require (
+	github.com/aurimasniekis/go-x/audit v0.3.1
 	github.com/aurimasniekis/go-x/pki/ca v0.1.0
 	github.com/aurimasniekis/go-x/sqlitedb v0.3.1
 	modernc.org/sqlite v1.64.0
 )
 
 require (
-	github.com/aurimasniekis/go-x/audit v0.3.1 // indirect
 	github.com/aurimasniekis/go-x/fsguard v0.1.0 // indirect
 	github.com/aurimasniekis/go-x/ulid v0.3.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
