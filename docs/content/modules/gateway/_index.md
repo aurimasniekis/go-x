@@ -6,4 +6,4 @@ summary: "Modules under gateway/."
 
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
-| [gateway/core](core/_index.md) | foundation | Explicit forward proxy that identifies clients, decides each request, can inspect TLS, attaches credentials and cuts open flows. |
+| [gateway/core](core/_index.md) | foundation | Forward proxy, explicit or transparent, that identifies clients, decides each request, can inspect TLS, attaches credentials and cuts open flows. |

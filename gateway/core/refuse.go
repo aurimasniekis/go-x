@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 )
 
 // refusal is a response of the gateway itself.
@@ -13,7 +14,14 @@ type refusal struct {
 	code    string
 	message string
 	details map[string]string
+	// keepDeadline leaves the connection's read deadline as it is: what set it
+	// wants the reading to end at once.
+	keepDeadline bool
 }
+
+// refusedBodyWait is the longest a client has to finish the body of a request
+// that is refused or already answered, before the request ends regardless.
+const refusedBodyWait = 5 * time.Second
 
 func refuseUnauthenticated() *refusal {
 	return &refusal{status: http.StatusProxyAuthRequired, code: "unauthenticated", message: "the gateway does not know this client"}
@@ -55,12 +63,41 @@ func refuseUpgrade() *refusal {
 	return &refusal{status: http.StatusNotImplemented, code: "upgrade_unsupported", message: "the gateway does not support protocol upgrades"}
 }
 
+func refuseUpgradeDenied() *refusal {
+	// The status of every upgrade in 0.1.0.
+	return &refusal{status: http.StatusNotImplemented, code: "upgrade_unsupported", message: "the policy does not permit the upgrade to WebSocket"}
+}
+
+func refuseInternal() *refusal {
+	return &refusal{status: http.StatusInternalServerError, code: "internal_error", message: "the gateway failed to handle the connection"}
+}
+
+func refuseUpgradeRules() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "upgrade_rules", message: "an upgraded connection cannot carry a body limit"}
+}
+
+func refuseService() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "no_service", message: "nothing is served on this port"}
+}
+
+func refuseHello() *refusal {
+	return &refusal{status: http.StatusBadRequest, code: "bad_client_hello", message: "not a TLS ClientHello the gateway accepts"}
+}
+
+func refuseNoServerName() *refusal {
+	return &refusal{status: http.StatusBadRequest, code: "no_server_name", message: "the ClientHello names no server"}
+}
+
+func refuseHiddenName() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "encrypted_client_hello", message: "the ClientHello may hide the server name"}
+}
+
 func refuseConnectVersion() *refusal {
 	return &refusal{status: http.StatusHTTPVersionNotSupported, code: "connect_needs_http1", message: "CONNECT needs HTTP/1.1"}
 }
 
 func refuseMisdirected() *refusal {
-	return &refusal{status: http.StatusMisdirectedRequest, code: "misdirected", message: "the server name, the CONNECT host and the Host header differ"}
+	return &refusal{status: http.StatusMisdirectedRequest, code: "misdirected", message: "the server name or port and the Host header differ"}
 }
 
 func refuseTunnelRules() *refusal {
@@ -100,6 +137,8 @@ func causeCode(cause error) string {
 	switch {
 	case errors.Is(cause, errDisconnected):
 		return "disconnected"
+	case errors.Is(cause, errCut):
+		return "cut"
 	case errors.Is(cause, errRevoked):
 		return "revoked"
 	case errors.Is(cause, errExpired):
@@ -117,11 +156,19 @@ func causeCode(cause error) string {
 // refusalFor answers a flow that was cut before anything was sent to the
 // client.
 func refusalFor(cause error) *refusal {
-	r := &refusal{status: http.StatusForbidden, code: causeCode(cause), message: "the connection was cut"}
+	r := &refusal{status: http.StatusForbidden, code: causeCode(cause), message: "the connection was cut", keepDeadline: true}
 	if errors.Is(cause, errShutdown) {
 		r.status = http.StatusServiceUnavailable
 	}
 	return r
+}
+
+// bodyWait is refusedBodyWait, or the read header timeout if that is shorter.
+func (g *Gateway) bodyWait() time.Duration {
+	if g.readHeaderTimeout > 0 {
+		return min(refusedBodyWait, g.readHeaderTimeout)
+	}
+	return refusedBodyWait
 }
 
 type refusalBody struct {
@@ -131,6 +178,12 @@ type refusalBody struct {
 }
 
 func (g *Gateway) writeRefusal(w http.ResponseWriter, ref *refusal) {
+	if !ref.keepDeadline {
+		// The server reads the rest of the request body before it sends the
+		// answer: a client that never finishes it must not hold the
+		// connection. A writer without deadlines returns an error here.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(g.bodyWait()))
+	}
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("Cache-Control", "no-store")

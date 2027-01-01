@@ -235,7 +235,7 @@
     {
       "name": "gateway/core",
       "tier": "foundation",
-      "description": "Explicit forward proxy that identifies clients, decides each request, can inspect TLS, attaches credentials and cuts open flows."
+      "description": "Forward proxy, explicit or transparent, that identifies clients, decides each request, can inspect TLS, attaches credentials and cuts open flows."
     },
     {
       "name": "gitexec",

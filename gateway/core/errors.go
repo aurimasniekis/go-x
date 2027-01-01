@@ -14,15 +14,18 @@ var (
 
 // Failures that only reach the log or a caller inside the module.
 var (
-	errNoCertificates = errors.New("gateway: no certificates configured")
-	errNoCertificate  = errors.New("gateway: no certificate")
-	errNoAddresses    = errors.New("gateway: resolve: no addresses")
-	errNoAnswer       = errors.New("gateway: decider did not return")
-	errPanic          = errors.New("gateway: decider panicked")
-	errStatus         = errors.New("gateway: unusable upstream status")
-	errAltered        = errors.New("gateway: Credentials changed more than headers and query")
-	errDigestTooLate  = errors.New("gateway: BodyDigest called after Decide returned")
-	errReadBody       = errors.New("gateway: read request body")
+	errNoCertificates  = errors.New("gateway: no certificates configured")
+	errNoCertificate   = errors.New("gateway: no certificate")
+	errNoAddresses     = errors.New("gateway: resolve: no addresses")
+	errNoAnswer        = errors.New("gateway: decider did not return")
+	errPanic           = errors.New("gateway: decider panicked")
+	errStatus          = errors.New("gateway: unusable upstream status")
+	errAltered         = errors.New("gateway: Credentials changed more than headers and query")
+	errDigestTooLate   = errors.New("gateway: BodyDigest called after Decide returned")
+	errReadBody        = errors.New("gateway: read request body")
+	errHelloRead       = errors.New("gateway: ClientHello read")
+	errHelloTooLarge   = errors.New("gateway: ClientHello too large")
+	errHelloIncomplete = errors.New("gateway: ClientHello not read")
 )
 
 // The causes a flow's context is canceled with.

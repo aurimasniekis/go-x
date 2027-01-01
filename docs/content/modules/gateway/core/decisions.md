@@ -12,14 +12,14 @@ sees one
 [Operation](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Operation),
 and the gateway sends upstream what it describes.
 
-| Field | A request (`http`) | A connection (`connect`) |
+| Field | A request (`http`, `websocket`) | A connection (`connect`) |
 | ----- | ------------------ | ------------------------ |
 | `Host`, `Port` | normalized | normalized |
 | `Scheme`, `Method`, `Path`, `Query` | set | empty |
 | `Name`, `Resource` | from the Classifier | empty |
 | `Inspected` | true | false |
 | `WillInspect` | false | true when it cannot become a tunnel |
-| `Entry` | `proxy` | `proxy` |
+| `Entry` | `proxy`, `transparent` | `proxy`, `transparent`, `forward` |
 | `BodyDigest` | first decision only | nil |
 
 Compare `Path` as it is: it is the percent-encoded form that is sent.
@@ -27,6 +27,16 @@ Compare `Path` as it is: it is the percent-encoded form that is sent.
 the Decider allows it. Require `https` if that matters.
 
 Headers are not part of the operation, and the query is not interpreted.
+
+`Entry` says how the client arrived (see [transparent access](transparent.md)).
+A policy need not look at it: the same operation gets the same answer however it
+came.
+
+A WebSocket upgrade has `Protocol` "websocket" and otherwise the fields of a
+GET. It runs only with `Upgrade` besides `Allow`, since every message that
+follows is uninspected: a decider that only sets `Allow` refuses it with
+`upgrade_unsupported`. A verdict that has `Upgrade` and a `MaxBody` is refused
+with `upgrade_rules`. Both also cut an open connection at its re-decision.
 
 ## What is normalized or refused
 
@@ -40,7 +50,8 @@ Headers are not part of the operation, and the query is not interpreted.
   escape or invalid UTF-8 is refused. Some APIs put an encoded slash in a path;
   they cannot be used through an inspected connection.
 - Methods must be upper case. `TRACE`, which echoes the request, is refused.
-- An upgrade request gets `upgrade_unsupported`; an `h2c` offer is ignored.
+- A WebSocket upgrade over HTTP/1.1 is decided as "websocket"; another upgrade
+  request gets `upgrade_unsupported`; an `h2c` offer is ignored.
 - Inside an inspected connection the TLS server name, the `CONNECT` host and
   the `Host` header must agree, or the answer is 421.
 
@@ -62,6 +73,7 @@ refuses. An error refuses too.
 | ----- | ------ |
 | `Allow` | the operation runs |
 | `Passthrough` | an allowed `CONNECT` may be a tunnel |
+| `Upgrade` | an allowed WebSocket upgrade may happen |
 | `Credential` | a reference for `Credentials` to attach |
 | `KeepClientCredentials` | forward the client's own credential headers |
 | `MaxBody` | request body limit; 0 is the gateway's (32 MiB), negative allows none |
@@ -78,7 +90,8 @@ It holds the bytes in memory, up to `WithMaxBufferedBody` (1 MiB).
 
 ## TLS modes
 
-`WithTLSMode` chooses what happens to a `CONNECT`.
+`WithTLSMode` chooses what happens to a `CONNECT` and to a transparent TLS
+connection.
 
 Every `CONNECT` is decided first, as a `connect` operation for its host and
 port. A refusal ends it there: no certificate is requested and nothing is sent
@@ -114,15 +127,19 @@ only the status of a refused `CONNECT`.
 | Status | Codes |
 | ------ | ----- |
 | 400 | `bad_request`, `invalid_host`, `invalid_path` |
-| 403 | `denied` or the verdict's `Code`, `ip_literal`, `method_refused`, `address_blocked`, `tunnel_unsupported`, `tunnel_refused`, `inspection_unavailable`, `credential_refused`, `disconnected`, `revoked`, `identity_expired` |
+| 403 | `denied` or the verdict's `Code`, `ip_literal`, `method_refused`, `address_blocked`, `tunnel_unsupported`, `tunnel_refused`, `inspection_unavailable`, `credential_refused`, `upgrade_rules`, `disconnected`, `revoked`, `cut`, `identity_expired` |
 | 407 | `unauthenticated` |
 | 413 | `body_too_large` |
 | 421 | `misdirected` |
 | 429 | `too_many_flows` |
+| 500 | `internal_error` (transparent and forwarded connections; no HTTP answer) |
 | 501 | `upgrade_unsupported` |
 | 502 | `upstream_error` |
 | 503 | `decision_unavailable`, `audit_unavailable`, `shutting_down` |
 | 505 | `connect_needs_http1` |
+
+Transparent listeners have more codes, which only the audit event and the
+observer see; see [transparent access](transparent.md).
 
 ## Credentials
 

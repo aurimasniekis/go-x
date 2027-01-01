@@ -48,7 +48,7 @@ Import the ones you need and pin each independently.
 | [deepgram](deepgram/_index.md) | feature | Deepgram provider for speech: live WebSocket recognition (Nova) with interim and final transcripts, and batch transcription. |
 | [elevenlabs](elevenlabs/_index.md) | feature | ElevenLabs provider for speech: streaming v3/v4 and Flash text to speech with alignment, Scribe realtime recognition, batch synthesis and transcription. |
 | [fsguard](fsguard/_index.md) | foundation | Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes. |
-| [gateway/core](gateway/core/_index.md) | foundation | Explicit forward proxy that identifies clients, decides each request, can inspect TLS, attaches credentials and cuts open flows. |
+| [gateway/core](gateway/core/_index.md) | foundation | Forward proxy, explicit or transparent, that identifies clients, decides each request, can inspect TLS, attaches credentials and cuts open flows. |
 | [gitexec](gitexec/_index.md) | foundation | Run the git CLI safely in repositories an untrusted agent can write to: scrubbed environment, no hooks, guarded configuration, graceful kill, bundles and worktrees. |
 | [health](health/_index.md) | foundation | Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe. |
 | [herdr/core](herdr/core/_index.md) | foundation | Client for herdr-core (hc): terminals, attach streams, events, files, documents and machines over its JSON-RPC protocol. |

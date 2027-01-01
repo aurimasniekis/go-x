@@ -158,7 +158,7 @@ func newEnv(t *testing.T, opts ...gateway.Option) *env {
 	e := &env{
 		t:       t,
 		up:      &upstream{release: make(chan struct{})},
-		decider: gatewaytest.Allow(gateway.Verdict{}),
+		decider: gatewaytest.Allow(gateway.Verdict{Upgrade: true}),
 		ca:      gatewaytest.NewCA(t),
 		summary: make(chan gateway.Summary, 100),
 		audit:   &audit.MemorySink{},

@@ -22,13 +22,15 @@ type Summary struct {
 	// Operation is what was decided, without BodyDigest. It is zero, but for
 	// Identity, when the request was refused before it could be normalized.
 	Operation Operation
-	// Status is the HTTP status sent to the client: 200 for a tunnel, 0 when
-	// the connection ended before one.
+	// Status is the HTTP status sent to the client: 200 for a tunnel, 101 for
+	// an upgraded connection, 0 when the connection ended before one. A
+	// transparent or forwarded connection has no HTTP answer of its own; it
+	// carries what a proxy client would have got.
 	Status int
 	// Code is "" for a flow that ran to its end. Otherwise it is the refusal
 	// code, or why the flow was cut: "disconnected", "revoked",
-	// "identity_expired", "shutting_down", "idle", "client_gone" or
-	// "upstream_error".
+	// "cut", "identity_expired", "shutting_down", "idle", "client_gone",
+	// "upstream_error" or "internal_error".
 	Code string
 	// Sent and Received count the bytes of bodies and tunnels toward the
 	// upstream and toward the client.
@@ -39,10 +41,14 @@ type Summary struct {
 // flowInfo is what the records of one request are made of.
 type flowInfo struct {
 	started  time.Time
-	request  *http.Request
+	request  *http.Request // nil for a connection without HTTP of its own
+	remote   net.Addr      // of such a connection
+	hidden   bool          // its ClientHello may hide the server name
 	identity Identity
 	op       Operation
 	verdict  Verdict
+	allowed  bool // the start is recorded, or need not be
+	ended    bool // the end or the refusal is recorded
 }
 
 func (g *Gateway) event(info *flowInfo, action string, outcome audit.Outcome, reason string, details map[string]any) audit.Event {
@@ -55,13 +61,21 @@ func (g *Gateway) event(info *flowInfo, action string, outcome audit.Outcome, re
 		Meta:    audit.Meta{Via: "gateway"},
 		Details: map[string]any{},
 	}
-	if info.request != nil {
+	remote := ""
+	switch {
+	case info.request != nil:
 		e.Meta.UserAgent = info.request.UserAgent()
-		if host, _, err := net.SplitHostPort(info.request.RemoteAddr); err == nil {
-			if ip, err := netip.ParseAddr(host); err == nil {
-				e.Meta.IP = ip
-			}
+		remote = info.request.RemoteAddr
+	case info.remote != nil:
+		remote = info.remote.String()
+	}
+	if host, _, err := net.SplitHostPort(remote); err == nil {
+		if ip, err := netip.ParseAddr(host); err == nil {
+			e.Meta.IP = ip
 		}
+	}
+	if op.Entry != "" && op.Entry != EntryProxy {
+		e.Details["entry"] = string(op.Entry)
 	}
 	if info.identity.Tenant != "" {
 		e.Details["tenant"] = info.identity.Tenant
@@ -111,20 +125,22 @@ func (g *Gateway) record(ctx context.Context, e audit.Event) bool {
 
 // recordStart records an allowed operation before it runs. It is false when the
 // operation must not run without the record.
-func (g *Gateway) recordStart(ctx context.Context, info *flowInfo) bool {
+func (g *Gateway) recordStart(ctx context.Context, info *flowInfo) (ok bool) {
+	defer func() { info.allowed = ok }()
 	if g.audit == nil {
 		return !info.verdict.AuditRequired && (info.verdict.Credential == "" || g.unauditedCredentials)
 	}
-	ok := g.record(ctx, g.event(info, "gateway.allow", audit.OutcomeSuccess, info.verdict.Reason, nil))
+	ok = g.record(ctx, g.event(info, "gateway.allow", audit.OutcomeSuccess, info.verdict.Reason, nil))
 	return ok || info.verdict.Credential == "" && !info.verdict.AuditRequired
 }
 
 // recordEnd records how an allowed operation ended.
 func (g *Gateway) recordEnd(ctx context.Context, info *flowInfo, s Summary) {
+	info.ended = true
 	action, outcome := "gateway.end", audit.OutcomeSuccess
 	switch s.Code {
 	case "":
-	case "upstream_error", "body_too_large", "address_blocked", "credential_refused":
+	case "upstream_error", "body_too_large", "address_blocked", "credential_refused", "internal_error":
 		outcome = audit.OutcomeFailure
 	default:
 		// The gateway or the client cut it: what was already sent may have
@@ -161,9 +177,14 @@ func (g *Gateway) refuse(w http.ResponseWriter, info *flowInfo, ref *refusal) {
 //
 //nolint:contextcheck,nolintlint // contextcheck reads this, nolintlint does not see it
 func (g *Gateway) deny(client front, info *flowInfo, ref *refusal) {
+	info.ended = true
 	// A flood of requests over the limit would flood the log too.
 	if info.identity.ID != "" && ref.code != refuseFlows().code {
-		g.record(info.request.Context(), g.event(info, "gateway.deny", audit.OutcomeDenied, ref.code, nil))
+		ctx := context.Background()
+		if info.request != nil {
+			ctx = info.request.Context()
+		}
+		g.record(ctx, g.event(info, "gateway.deny", audit.OutcomeDenied, ref.code, nil))
 	}
 	client.write(ref)
 	g.summarize(info, Summary{Status: ref.status, Code: ref.code})

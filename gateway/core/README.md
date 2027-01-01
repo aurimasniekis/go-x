@@ -6,8 +6,9 @@ A forward proxy that identifies each client, decides every request, attaches
 credentials and cuts connections that are no longer allowed. The package name
 is `gateway`.
 
-Clients use it through `HTTP_PROXY` and `HTTPS_PROXY`. The application says who
-a client is and what it may do; the gateway enforces it:
+Clients use it through `HTTP_PROXY` and `HTTPS_PROXY`, or know nothing of it
+and are brought to it by DNS and routing. The application says who a client is
+and what it may do; the gateway enforces it:
 
 - **Refuses by default.** No authenticator, no decider or an empty verdict
   means no.
@@ -18,7 +19,10 @@ a client is and what it may do; the gateway enforces it:
 - **Blocks internal addresses**, and its own, at dial time, through
   [netpolicy](../../netpolicy).
 - **Revokes.** Open requests, streams and tunnels are decided again when the
-  policy changes, and cut when an identity is disconnected or expires.
+  policy changes, and cut when an identity is disconnected or expires, or when
+  the application selects them with `CutWhere`.
+- **WebSocket, on request.** An upgrade needs `Verdict.Upgrade` besides
+  `Allow`, since the messages that follow are copied, not inspected.
 
 ## Install
 
@@ -66,6 +70,24 @@ func decide(ctx context.Context, op gateway.Operation, first bool) (gateway.Verd
 
 A credential is only used when `WithAudit` can record it.
 
+Programs that know of no proxy are served from a listener. Their identity comes
+from where they arrived, never from what they say:
+
+```go
+g, err := gateway.New(
+    gateway.WithConnAuthenticator(authenticator),
+    gateway.WithDecider(decider),
+    gateway.WithCertificates(ca),
+)
+if err != nil {
+    return err
+}
+// 443 is TLS and 80 is HTTP; 5432 is a tunnel to one database.
+err = g.ServeTransparent(ctx, listener, gateway.Transparent{
+    Forwards: map[uint16]string{5432: "db.example.com:5432"},
+})
+```
+
 The module has no certificate authority and no credential store: it declares
 the [Certificates](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Certificates)
 and [Credentials](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Credentials)
@@ -76,9 +98,14 @@ interfaces. Package `gatewaytest` has fakes, including a throwaway CA.
 - An allowed destination that accepts data can receive any data.
 - A tunnel shows only the host, the port, the time and byte counts.
 - Bytes already sent stay sent: a cut request may have taken effect upstream.
-- A new policy reaches open flows one after another, not at once.
-- No WebSocket or other protocol upgrade, no transparent mode, no DNS, UDP or
-  HTTP/3.
+- A new policy reaches open flows one after another, not at once;
+  `Stats().Pending` says how many are still to be decided.
+- WebSocket messages are not inspected; without `Verdict.Upgrade` there is no
+  WebSocket. No other protocol upgrade, no
+  WebSocket over HTTP/2, no DNS, UDP or HTTP/3.
+- Programs that pin certificates or carry their own roots cannot be inspected;
+  programs that connect to fixed addresses get no transparent access. See
+  [limits of interception](docs/limits.md).
 
 ## Guides
 
@@ -87,6 +114,10 @@ interfaces. Package `gatewaytest` has fakes, including a throwaway CA.
 - [Decisions](docs/decisions.md): operations, verdicts, TLS modes, refusals,
   credentials and audit.
 - [Revocation](docs/revocation.md): what cuts an open connection, and how fast.
+- [Transparent access](docs/transparent.md): programs that know of no proxy,
+  with network/dns and network/relay, forwarded ports and WebSocket.
+- [Limits of interception](docs/limits.md): what cannot work, what a tunnel
+  hides and fixed addresses.
 
 ## Stability
 

@@ -5,8 +5,9 @@ weight: 3
 summary: What cuts an open request, stream or tunnel, and how long it can take.
 ---
 
-Every request, stream and tunnel is a flow with an identity, an operation and a
-way to cut it.
+Every request, stream, tunnel, upgraded connection and connection of a
+transparent listener is a flow with an identity, an operation and a way to cut
+it.
 
 | Event | What to call | Effect |
 | ----- | ------------ | ------ |
@@ -14,8 +15,9 @@ way to cut it.
 | A tunnel exception was removed | `Invalidate()` | its open tunnels are cut |
 | An identity is revoked | `Disconnect(id)` | its flows are cut at once, without a decision |
 | An identity expires | nothing | its flows are cut at `Identity.ExpiresAt` |
+| A credential binding or a certificate authority was withdrawn | `CutWhere(match)` | the matching flows are cut at once, without a decision |
 | An event was lost | nothing | every flow is decided again each `Revalidate` (1 minute) |
-| The process stops | `Shutdown(ctx)` | waits, then cuts at the deadline |
+| The process stops | `Shutdown(ctx)` | waits, then cuts at the deadline; connections still being authenticated are refused at once |
 
 ```go
 policy.OnChange(func() { g.Invalidate() })
@@ -28,6 +30,21 @@ func revoke(ctx context.Context, id string) error {
     return nil
 }
 ```
+
+[CutWhere](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Gateway.CutWhere)
+shows each open flow's identity, operation, credential reference and policy
+revision. Withdraw the thing at its source first, then cut:
+
+```go
+g.CutWhere(func(f gateway.Flow) bool { return f.Credential == "repository/write" })
+```
+
+## Knowing when it has arrived
+
+`Stats().Pending` counts the open flows that still run under a decision made
+before the latest `Invalidate`. At zero, no open flow runs on an older
+decision, so a process can report that it has caught up. A transparent
+connection that has not been decided yet is not counted.
 
 ## Timing
 
@@ -52,8 +69,27 @@ permits them.
 
 ## What a cut does
 
-The client sees a broken connection or stream, never a response that looks
-complete. Disconnecting or expiring an identity closes its inspected
+The client sees a broken connection or stream, not a response that looks
+complete. A tunnel or transparent connection over TCP is reset, a TLS one
+without the `close_notify` that would say the end was wanted, and a relayed one
+from network/relay is aborted.
+
+The upstream of a tunnel or forwarded port is reset too, on a cut and when
+either side of it fails, so that an unfinished upload does not end as a finished
+one does. After a normal end it gets a normal end.
+
+The upstream of an upgraded connection is only closed, on a cut and on a failure
+alike: the gateway has no way to reset it. The upstream cannot tell that from an
+end unless the protocol carried over it says when it is complete, as a WebSocket
+close message does. Two cases cannot show the difference:
+
+- A connection that is neither TCP nor TLS and has no `Abort` method, such as
+  one wrapped by a PROXY protocol listener, is only closed. In a protocol
+  without its own framing, that looks like the end.
+- An HTTP/1.0 client that gets a response of unknown length takes the end of
+  the connection for the end of the response.
+
+Disconnecting or expiring an identity closes its inspected
 connections; a refused request inside one ends only that request, while a
 refused connection closes it with everything in it. Bytes already
 sent upstream stay sent, so the audit event says `gateway.cancel`, not that the
