@@ -51,7 +51,7 @@ func (g *Gateway) forward(parent context.Context, w http.ResponseWriter, r *http
 		def = 443
 	}
 	info.op = Operation{
-		Identity: info.identity, Protocol: ProtocolHTTP, Scheme: scheme,
+		Identity: info.identity, Protocol: ProtocolHTTP, Entry: EntryProxy, Scheme: scheme,
 		Host: to.host, Port: to.port, Inspected: true,
 	}
 	switch {

@@ -11,12 +11,14 @@ sees one
 [Operation](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Operation),
 and the gateway sends upstream what it describes.
 
-| Field | A request (`http`) | A possible tunnel (`connect`) |
-| ----- | ------------------ | ----------------------------- |
+| Field | A request (`http`) | A connection (`connect`) |
+| ----- | ------------------ | ------------------------ |
 | `Host`, `Port` | normalized | normalized |
 | `Scheme`, `Method`, `Path`, `Query` | set | empty |
 | `Name`, `Resource` | from the Classifier | empty |
 | `Inspected` | true | false |
+| `WillInspect` | false | true when it cannot become a tunnel |
+| `Entry` | `proxy` | `proxy` |
 | `BodyDigest` | first decision only | nil |
 
 Compare `Path` as it is: it is the percent-encoded form that is sent.
@@ -76,22 +78,24 @@ It holds the bytes in memory, up to `WithMaxBufferedBody` (1 MiB).
 
 `WithTLSMode` chooses what happens to a `CONNECT`.
 
-| Mode | Decided at `CONNECT` | Tunnel when allowed and | Otherwise |
-| ---- | -------------------- | ----------------------- | --------- |
-| `TLSRequired` (default) | only with a tunnel exception | `Passthrough` and an exception | inspected |
-| `TLSSelective` | always | `Passthrough` | inspected |
-| `TLSPassthrough` | always | always | |
-| `TLSDisabled` | always | `Passthrough` | refused |
+Every `CONNECT` is decided first, as a `connect` operation for its host and
+port. A refusal ends it there: no certificate is requested and nothing is sent
+upstream.
 
-Under `TLSRequired`, a host without an exception is not asked about as a whole:
-the connection is inspected and each request is decided, so a client gets
-the TLS handshake even for a host it may not use. Nothing is sent upstream
-before a request is allowed. Name exceptions with `HostList` or a function of
-the operation.
+| Mode | Tunnel when allowed and | Otherwise |
+| ---- | ----------------------- | --------- |
+| `TLSRequired` (default) | `Passthrough` and a tunnel exception | inspected |
+| `TLSSelective` | `Passthrough` | inspected |
+| `TLSPassthrough` | always | |
+| `TLSDisabled` | `Passthrough` | refused |
 
-In the other modes a `connect` operation is decided first, and a refusal of it
-refuses the connection. In `TLSSelective` mode, allow it without
-`Passthrough` for hosts whose requests you want to judge one by one.
+`WillInspect` says that TLS will be terminated whatever the verdict says about
+tunnels: under `TLSRequired` without an exception. Allowing such a connection
+allows no request, since each one inside is decided on its own. So a policy that
+judges requests can allow a connection with `WillInspect` to any host it has a
+rule for. When it is false, `Passthrough` decides (except in
+`TLSPassthrough`, which always tunnels). Name exceptions with `HostList` or a
+function of the operation.
 
 A tunnel is refused when the verdict names a `Credential` or a `MaxBody`,
 because the gateway could not carry it out. A rule about methods or paths must

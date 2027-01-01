@@ -139,13 +139,16 @@ func TestForwardsWhatWasDecided(t *testing.T) {
 			}
 
 			calls := e.decider.Calls()
+			if kind == "inspected" {
+				calls = calls[1:] // the connection's own
+			}
 			if len(calls) != 1 || !calls[0].First {
 				t.Fatalf("calls: %+v", calls)
 			}
 			op := calls[0].Operation
 			if op.Protocol != gateway.ProtocolHTTP || op.Scheme != scheme || op.Host != gatewaytest.Host ||
 				op.Method != http.MethodPost || op.Path != "/api/a:b%7Cc" || op.Query != "q=%2F.." ||
-				!op.Inspected || op.FlowID == "" || op.Identity.ID != "alice" || op.Port == 0 {
+				!op.Inspected || op.WillInspect || op.Entry != gateway.EntryProxy || op.FlowID == "" || op.Identity.ID != "alice" || op.Port == 0 {
 				t.Errorf("operation: %+v", op)
 			}
 			r, sent := e.up.last(t)
@@ -401,6 +404,9 @@ func TestBodyDigest(t *testing.T) {
 			results := make(chan result, 1)
 			var later func(context.Context, int64) ([32]byte, error)
 			decider := gatewaytest.NewDecider(func(ctx context.Context, op gateway.Operation, _ bool) (gateway.Verdict, error) {
+				if op.Protocol == gateway.ProtocolConnect {
+					return gateway.Verdict{Allow: true}, nil
+				}
 				sum, err := op.BodyDigest(ctx, tt.max)
 				if err == nil {
 					// A second call gives the same answer.

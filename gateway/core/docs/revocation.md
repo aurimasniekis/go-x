@@ -47,6 +47,7 @@ permits them.
 
 The client sees a broken connection or stream, never a response that looks
 complete. Disconnecting or expiring an identity closes its inspected
-connections; a refused request inside one ends only that request. Bytes already
+connections; a refused request inside one ends only that request, while a
+refused connection closes it with everything in it. Bytes already
 sent upstream stay sent, so the audit event says `gateway.cancel`, not that the
 operation failed.

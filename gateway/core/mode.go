@@ -6,17 +6,17 @@ import (
 )
 
 // TLSMode says which CONNECT requests the gateway inspects. The zero value is
-// TLSRequired. In every mode a tunnel needs an allowing Verdict, and it is
-// refused when the Verdict names a Credential or a MaxBody.
+// TLSRequired. In every mode the CONNECT is decided first, a refusal ends it
+// there, and a tunnel is refused when the Verdict names a Credential or a
+// MaxBody.
 type TLSMode uint8
 
 const (
 	// TLSRequired inspects every host. A tunnel needs both a configured
 	// exception (see [WithTunnelExceptions]) and Verdict.Passthrough. A
-	// CONNECT without an exception is not decided as a whole: each request
-	// inside is.
+	// CONNECT without an exception has [Operation.WillInspect] set.
 	TLSRequired TLSMode = iota
-	// TLSSelective decides every CONNECT and lets the Verdict choose:
+	// TLSSelective lets the Verdict of the CONNECT choose:
 	// Passthrough tunnels, otherwise the connection is inspected.
 	TLSSelective
 	// TLSPassthrough forwards every allowed CONNECT encrypted, decided per

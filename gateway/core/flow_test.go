@@ -221,7 +221,9 @@ func TestStuckRedecisionCutsTheFlow(t *testing.T) {
 		<-stuck // ignores its context
 		return gateway.Verdict{Allow: true}, nil
 	})
-	clk.await(t, 7*time.Second) // of the first decision
+	for len(clk.asked) > 0 { // the timers of the first decisions
+		<-clk.asked
+	}
 	e.gateway.Invalidate()
 	clk.await(t, 7*time.Second)
 	clk.Advance(7 * time.Second)

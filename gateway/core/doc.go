@@ -11,8 +11,10 @@
 //
 // A CONNECT is inspected or tunneled. Inspected, the gateway terminates TLS
 // with a certificate from its [Certificates] and decides each request inside.
-// Tunneled, it is decided once for its host and port and then copied byte for
-// byte. The default, [TLSRequired], inspects every host; see [TLSMode].
+// Tunneled, it is copied byte for byte. Either way the CONNECT is decided
+// first, for its host and port: nothing is asked of Certificates and nothing is
+// sent upstream for a refused one. The default, [TLSRequired], inspects every
+// host; see [TLSMode].
 // Inspection that fails is refused and never becomes a tunnel. The package
 // holds no certificate authority of its own.
 //

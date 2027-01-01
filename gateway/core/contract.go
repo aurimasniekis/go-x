@@ -38,14 +38,20 @@ func (f AuthenticatorFunc) Authenticate(ctx context.Context, r *http.Request) (I
 	return f(ctx, r)
 }
 
+// Entry is how a client reached the gateway.
+type Entry string
+
+// EntryProxy is the explicit proxy: a client that was told to use the gateway.
+const EntryProxy Entry = "proxy"
+
 // The values of [Operation.Protocol].
 const (
 	// ProtocolHTTP is one HTTP request, plain or inside an inspected
 	// connection.
 	ProtocolHTTP = "http"
-	// ProtocolConnect is a CONNECT that may become an opaque tunnel. With
-	// Verdict.Passthrough it does, if the [TLSMode] permits; otherwise it is
-	// inspected.
+	// ProtocolConnect is the connection a CONNECT asks for, decided before
+	// anything else happens with it. It is inspected or becomes an opaque
+	// tunnel; see [Operation.WillInspect] and [TLSMode].
 	ProtocolConnect = "connect"
 	// ProtocolWebSocket is reserved. The gateway refuses upgrade requests and
 	// never produces it.
@@ -68,6 +74,14 @@ type Operation struct {
 	Resource  map[string]string // from a Classifier
 	Inspected bool              // false: method, path, body are not visible
 
+	// WillInspect is set only on a CONNECT: TLS will be terminated, whatever
+	// the Verdict says about tunnels, and each request inside is decided on
+	// its own. Allowing such a connection allows no request. When it is
+	// false the CONNECT can become a tunnel, if the Verdict says so (see
+	// [TLSMode]).
+	WillInspect bool
+	// Entry is how the client reached the gateway.
+	Entry Entry
 	// Scheme is the scheme of the upstream request, "http" or "https"; ""
 	// for a CONNECT.
 	Scheme string

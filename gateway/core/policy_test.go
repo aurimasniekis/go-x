@@ -116,22 +116,23 @@ func TestTLSModes(t *testing.T) {
 		excepted bool
 		verdict  gateway.Verdict
 		want     string // tunnel, inspected or a refusal code
-		connect  bool   // the CONNECT itself is decided
+		inspect  bool   // Operation.WillInspect of the CONNECT
 	}{
-		{"required", required, false, allow, inspected, false},
-		{"required, passthrough without exception", required, false, pass, inspected, false},
-		{"required, exception without passthrough", required, true, allow, inspected, true},
-		{"required, both", required, true, pass, tunnel, true},
-		{"required, refused exception", required, true, gateway.Verdict{}, "denied", true},
-		{"selective", selective, false, allow, inspected, true},
-		{"selective, passthrough", selective, false, pass, tunnel, true},
-		{"selective, refused", selective, false, gateway.Verdict{Passthrough: true}, "denied", true},
-		{"passthrough", passthrough, false, allow, tunnel, true},
-		{"passthrough, refused", passthrough, false, gateway.Verdict{}, "denied", true},
-		{"disabled", disabled, false, allow, "tunnel_refused", true},
-		{"disabled, passthrough", disabled, false, pass, tunnel, true},
-		{"tunnel with a credential", selective, false, gateway.Verdict{Allow: true, Passthrough: true, Credential: "c"}, "tunnel_unsupported", true},
-		{"tunnel with a body limit", passthrough, false, gateway.Verdict{Allow: true, MaxBody: 10}, "tunnel_unsupported", true},
+		{"required", required, false, allow, inspected, true},
+		{"required, passthrough without exception", required, false, pass, inspected, true},
+		{"required, refused", required, false, gateway.Verdict{}, "denied", true},
+		{"required, exception without passthrough", required, true, allow, inspected, false},
+		{"required, both", required, true, pass, tunnel, false},
+		{"required, refused exception", required, true, gateway.Verdict{}, "denied", false},
+		{"selective", selective, false, allow, inspected, false},
+		{"selective, passthrough", selective, false, pass, tunnel, false},
+		{"selective, refused", selective, false, gateway.Verdict{Passthrough: true}, "denied", false},
+		{"passthrough", passthrough, false, allow, tunnel, false},
+		{"passthrough, refused", passthrough, false, gateway.Verdict{}, "denied", false},
+		{"disabled", disabled, false, allow, "tunnel_refused", false},
+		{"disabled, passthrough", disabled, false, pass, tunnel, false},
+		{"tunnel with a credential", selective, false, gateway.Verdict{Allow: true, Passthrough: true, Credential: "c"}, "tunnel_unsupported", false},
+		{"tunnel with a body limit", passthrough, false, gateway.Verdict{Allow: true, MaxBody: 10}, "tunnel_unsupported", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -170,15 +171,13 @@ func TestTLSModes(t *testing.T) {
 				}
 			}
 			calls := e.decider.Calls()
-			decided := len(calls) > 0 && calls[0].Operation.Protocol == gateway.ProtocolConnect
-			if decided != tt.connect {
-				t.Errorf("CONNECT decided: %v, want %v (%+v)", decided, tt.connect, calls)
+			if len(calls) == 0 {
+				t.Fatal("nothing was decided")
 			}
-			if decided {
-				op := calls[0].Operation
-				if op.Method != "" || op.Path != "" || op.Scheme != "" || op.Inspected || op.BodyDigest != nil {
-					t.Errorf("CONNECT operation: %+v", op)
-				}
+			op := calls[0].Operation
+			if op.Protocol != gateway.ProtocolConnect || op.WillInspect != tt.inspect || op.Entry != gateway.EntryProxy ||
+				op.Method != "" || op.Path != "" || op.Scheme != "" || op.Inspected || op.BodyDigest != nil {
+				t.Errorf("CONNECT operation: %+v", op)
 			}
 		})
 	}
@@ -308,7 +307,12 @@ func TestAudit(t *testing.T) {
 	// An unknown client is not recorded.
 	get(t, e.client("mallory"), e.server.PlainURL("/x"))
 
-	events := e.audit.Events()
+	var events []audit.Event
+	for _, ev := range e.audit.Events() {
+		if ev.Details["protocol"] == gateway.ProtocolHTTP { // not the connection's
+			events = append(events, ev)
+		}
+	}
 	var got []string
 	for _, ev := range events {
 		got = append(got, ev.Action+" "+string(ev.Outcome)+" "+ev.Reason)
@@ -346,7 +350,14 @@ func TestLostAuditRecords(t *testing.T) {
 			t.Parallel()
 			creds := &credentials{}
 			e := newEnv(t, gateway.WithCredentials(creds), gateway.WithAudit(audit.New(&sink{broken: true})),
-				gateway.WithDecider(gatewaytest.Allow(tt.verdict)))
+				gateway.WithDecider(gatewaytest.NewDecider(
+					func(_ context.Context, op gateway.Operation, _ bool) (gateway.Verdict, error) {
+						v := tt.verdict
+						v.Allow = true
+						// A connection that requires its record is the next case.
+						v.AuditRequired = v.AuditRequired && op.Protocol == gateway.ProtocolHTTP
+						return v, nil
+					})))
 			resp, body := get(t, e.client("alice"), e.server.URL("/x"))
 			e.ended(gateway.ProtocolHTTP)
 			if resp.StatusCode != tt.status {
@@ -393,7 +404,7 @@ func TestRefusalDetails(t *testing.T) {
 	e := newEnv(t, gateway.WithDecider(gatewaytest.NewDecider(func(context.Context, gateway.Operation, bool) (gateway.Verdict, error) {
 		return gateway.Verdict{Code: "approval_required", Reason: "ask", Details: map[string]string{"approval_id": "apr_1"}}, nil
 	})))
-	resp, body := get(t, e.client("alice"), e.server.URL("/x"))
+	resp, body := get(t, e.client("alice"), e.server.PlainURL("/x"))
 	const want = `{"code":"approval_required","message":"ask","details":{"approval_id":"apr_1"}}`
 	if resp.StatusCode != http.StatusForbidden || strings.TrimSpace(body) != want {
 		t.Errorf("got %d %s", resp.StatusCode, body)

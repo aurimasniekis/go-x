@@ -64,7 +64,7 @@ func (f responseFront) accept() (net.Conn, error) {
 
 // serveConnect handles a CONNECT of the explicit proxy.
 func (g *Gateway) serveConnect(w http.ResponseWriter, r *http.Request, info *flowInfo, a *attempt) {
-	info.op = Operation{Identity: info.identity, Protocol: ProtocolConnect}
+	info.op = Operation{Identity: info.identity, Protocol: ProtocolConnect, Entry: EntryProxy}
 	client := responseFront{g, w}
 	if r.ProtoMajor != 1 {
 		g.deny(client, info, refuseConnectVersion())
@@ -94,12 +94,9 @@ func (g *Gateway) connect(parent context.Context, client front, info *flowInfo, 
 	defer g.close(f)
 	info.op.FlowID = f.id
 
-	if g.mode == TLSRequired && (g.excepted == nil || !g.excepted(info.op)) {
-		// No tunnel is possible, so nothing is decided yet: every request
-		// inside will be.
-		g.serveInspected(client, info, f, to, nil)
-		return
-	}
+	// The connection is decided before a certificate is asked for or an
+	// upstream is contacted.
+	info.op.WillInspect = g.alwaysInspects(info.op)
 	d, ref := g.authorize(f, info.op)
 	info.verdict = d.verdict
 	switch {
@@ -119,8 +116,14 @@ func (g *Gateway) connect(parent context.Context, client front, info *flowInfo, 
 		// The connection itself uses no credential.
 		info.verdict.Credential = ""
 		f.run(d)
-		g.serveInspected(client, info, f, to, &d)
+		g.serveInspected(client, info, f, to)
 	}
+}
+
+// alwaysInspects reports a CONNECT that is inspected whatever the Verdict
+// says.
+func (g *Gateway) alwaysInspects(op Operation) bool {
+	return g.mode == TLSRequired && (g.excepted == nil || !g.excepted(op))
 }
 
 // tunnels reports whether an allowed CONNECT is tunneled.
@@ -132,7 +135,7 @@ func (g *Gateway) tunnels(op Operation, v Verdict) bool {
 		return v.Passthrough
 	case TLSRequired:
 	}
-	return v.Passthrough && g.excepted != nil && g.excepted(op)
+	return v.Passthrough && !op.WillInspect
 }
 
 // tunnelCarries reports whether a tunnel can do what the Verdict asks.
@@ -269,8 +272,8 @@ func (g *Gateway) serveTunnel(front front, info *flowInfo, f *flow, to authority
 }
 
 // serveInspected terminates TLS on the connection and serves the requests in
-// it. d is nil when the configuration, not a Verdict, asked for inspection.
-func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to authority, d *decision) {
+// it. The connection has been allowed.
+func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to authority) {
 	certificate, err := g.certificate(f.ctx, info.identity.Tenant, to.host)
 	if err != nil {
 		ref := refuseNoInspection()
@@ -282,11 +285,9 @@ func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to author
 		g.deny(front, info, ref)
 		return
 	}
-	if d != nil {
-		if !g.recordStart(f.ctx, info) {
-			g.deny(front, info, refuseAudit())
-			return
-		}
+	if !g.recordStart(f.ctx, info) {
+		g.deny(front, info, refuseAudit())
+		return
 	}
 	config := &tls.Config{
 		Certificates: []tls.Certificate{*certificate},
@@ -330,9 +331,7 @@ func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to author
 	client, err := front.accept()
 	if err != nil {
 		g.log.Warn("gateway: inspect", slog.String("flow", f.id), slog.Any("error", err))
-		if d != nil {
-			g.recordEnd(f.ctx, info, Summary{Code: "client_gone"})
-		}
+		g.recordEnd(f.ctx, info, Summary{Code: "client_gone"})
 		return
 	}
 	listener.conn, listener.addr = tls.Server(client, config), client.LocalAddr()
@@ -362,11 +361,6 @@ func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to author
 		closed.Wait()
 	}
 	_ = client.Close()
-	if d == nil {
-		// Nothing was decided about the connection itself: nothing to audit.
-		g.summarize(info, Summary{Status: http.StatusOK, Code: code})
-		return
-	}
 	g.recordEnd(f.ctx, info, Summary{Status: http.StatusOK, Code: code})
 }
 
@@ -390,7 +384,7 @@ func (g *Gateway) certificate(ctx context.Context, tenant, host string) (*tls.Ce
 // serveInner handles one request of an inspected connection.
 func (g *Gateway) serveInner(w http.ResponseWriter, r *http.Request, id Identity, to authority) {
 	info := &flowInfo{started: g.now(), request: r, identity: id}
-	info.op = Operation{Identity: id, Protocol: ProtocolHTTP, Scheme: "https", Host: to.host, Port: to.port, Inspected: true}
+	info.op = Operation{Identity: id, Protocol: ProtocolHTTP, Entry: EntryProxy, Scheme: "https", Host: to.host, Port: to.port, Inspected: true}
 	if !g.begin() {
 		g.refuse(w, info, refuseShutdown())
 		return
