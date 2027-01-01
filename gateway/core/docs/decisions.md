@@ -1,0 +1,167 @@
+---
+title: Decisions
+weight: 2
+summary: What a Decider is asked, what it may answer, TLS modes, normalization, refusals, credentials and audit.
+---
+
+## The operation
+
+A [Decider](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Decider)
+sees one
+[Operation](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Operation),
+and the gateway sends upstream what it describes.
+
+| Field | A request (`http`) | A connection (`connect`) |
+| ----- | ------------------ | ------------------------ |
+| `Host`, `Port` | normalized | normalized |
+| `Scheme`, `Method`, `Path`, `Query` | set | empty |
+| `Name`, `Resource` | from the Classifier | empty |
+| `Inspected` | true | false |
+| `WillInspect` | false | true when it cannot become a tunnel |
+| `Entry` | `proxy` | `proxy` |
+| `BodyDigest` | first decision only | nil |
+
+Compare `Path` as it is: it is the percent-encoded form that is sent.
+`Scheme` is `http` for a plain proxy request, and the gateway forwards it if
+the Decider allows it. Require `https` if that matters.
+
+Headers are not part of the operation, and the query is not interpreted.
+
+## What is normalized or refused
+
+- Hosts are lower case ASCII without a trailing dot (internationalized names in
+  their `xn--` form). IPv4 is accepted only in dotted decimal. IP addresses
+  are refused unless `WithIPLiterals` is set.
+- In paths, escapes of unreserved characters are decoded, other escapes are
+  upper-cased, and characters a URL may not contain are encoded.
+- A path with a dot segment (also encoded, or followed by `;`), an empty
+  segment (`//`), an encoded slash or backslash, a control character, an invalid
+  escape or invalid UTF-8 is refused. Some APIs put an encoded slash in a path;
+  they cannot be used through an inspected connection.
+- Methods must be upper case. `TRACE`, which echoes the request, is refused.
+- An upgrade request gets `upgrade_unsupported`; an `h2c` offer is ignored.
+- Inside an inspected connection the TLS server name, the `CONNECT` host and
+  the `Host` header must agree, or the answer is 421.
+
+The gateway removes hop-by-hop headers, request trailers, headers that make a
+server run another method, path or host (`X-HTTP-Method-Override`,
+`X-Original-URL`, `X-Forwarded-Host` and the like) and the client's own
+credential headers (`Authorization`, `Cookie`, `X-Api-Key` and a few more;
+add yours with `WithCredentialHeaders`), in every spelling with `_` for `-`.
+It cannot know every header an
+upstream reacts to, or a token in a query or body.
+
+## The verdict
+
+The zero
+[Verdict](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Verdict)
+refuses. An error refuses too.
+
+| Field | Effect |
+| ----- | ------ |
+| `Allow` | the operation runs |
+| `Passthrough` | an allowed `CONNECT` may be a tunnel |
+| `Credential` | a reference for `Credentials` to attach |
+| `KeepClientCredentials` | forward the client's own credential headers |
+| `MaxBody` | request body limit; 0 is the gateway's (32 MiB), negative allows none |
+| `Revalidate` | how often the open flow is decided again |
+| `AuditRequired` | refuse if the audit record cannot be written |
+| `Code`, `Reason`, `Details` | what a refused client is told |
+| `Revision` | recorded in the audit event |
+
+A body of unknown length that passes the limit aborts the upstream request; the
+upstream has by then received the first part of it.
+
+`BodyDigest` lets a decision cover the body, for example to match an approval.
+It holds the bytes in memory, up to `WithMaxBufferedBody` (1 MiB).
+
+## TLS modes
+
+`WithTLSMode` chooses what happens to a `CONNECT`.
+
+Every `CONNECT` is decided first, as a `connect` operation for its host and
+port. A refusal ends it there: no certificate is requested and nothing is sent
+upstream.
+
+| Mode | Tunnel when allowed and | Otherwise |
+| ---- | ----------------------- | --------- |
+| `TLSRequired` (default) | `Passthrough` and a tunnel exception | inspected |
+| `TLSSelective` | `Passthrough` | inspected |
+| `TLSPassthrough` | `Passthrough` | refused |
+| `TLSDisabled` | `Passthrough` | refused |
+
+No tunnel exists without `Passthrough`, in any mode.
+
+`WillInspect` says that TLS will be terminated whatever the verdict says about
+tunnels: under `TLSRequired` without an exception. Allowing such a connection
+allows no request, since each one inside is decided on its own. So a policy that
+judges requests can allow a connection with `WillInspect` to any host it has a
+rule for. When it is false, `Passthrough` decides. Name exceptions with
+`HostList` or a function of the operation.
+
+A tunnel is refused when the verdict names a `Credential` or a `MaxBody`,
+because the gateway could not carry it out. A rule about methods or paths must
+not answer a `connect` operation with `Passthrough`. Inspection that fails
+(no certificates, an error issuing one, a client that rejects it) refuses the
+connection; it never becomes a tunnel.
+
+## Refusals
+
+A refusal is JSON, `{"code":…,"message":…,"details":{…}}`. Clients usually show
+only the status of a refused `CONNECT`.
+
+| Status | Codes |
+| ------ | ----- |
+| 400 | `bad_request`, `invalid_host`, `invalid_path` |
+| 403 | `denied` or the verdict's `Code`, `ip_literal`, `method_refused`, `address_blocked`, `tunnel_unsupported`, `tunnel_refused`, `inspection_unavailable`, `credential_refused`, `disconnected`, `revoked`, `identity_expired` |
+| 407 | `unauthenticated` |
+| 413 | `body_too_large` |
+| 421 | `misdirected` |
+| 429 | `too_many_flows` |
+| 501 | `upgrade_unsupported` |
+| 502 | `upstream_error` |
+| 503 | `decision_unavailable`, `audit_unavailable`, `shutting_down` |
+| 505 | `connect_needs_http1` |
+
+## Credentials
+
+[Credentials](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Credentials)
+adds a secret to the outgoing request after the client's side of it ends. It
+must check the host, and the scheme if a secret must not travel in clear text.
+`Attach` may change headers and the query, which some schemes sign or
+authenticate in. The gateway refuses the request, with `credential_refused`,
+when the method, the URL's scheme, host or path, the `Host`, the body or its
+length are not what was decided. The query that goes upstream is therefore
+only as trustworthy as the `Credentials` implementation: it adds or replaces
+only its own parameters, and must handle a client that already sent one of that
+name.
+Redirects are not followed: the client gets them and asks again. An upstream
+that echoes request headers hands the secret to the client, so bind credentials
+only to hosts that do not.
+
+## Classify operations
+
+[NewRouteClassifier](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#NewRouteClassifier)
+names requests from a table, which can be loaded from JSON. A request that
+matches no route has an empty `Name`: treat that as unknown, not as harmless.
+A pattern that names a key twice is rejected.
+
+## Audit and metrics
+
+`WithAudit` records `gateway.allow` before an operation runs, `gateway.end` or
+`gateway.cancel` after it, and `gateway.deny` for refusals of known clients
+(not for `too_many_flows`, which could flood the log). Events contain the path,
+which some APIs put secrets in, and never the query, headers or body.
+
+When the first record of an operation cannot be written, it is refused if it
+uses a credential or has `AuditRequired`; otherwise it runs. Lost records are
+counted in `Stats().AuditLost`.
+
+Without `WithAudit` nothing is recorded, and an operation that uses a
+credential or has `AuditRequired` is refused with `audit_unavailable`.
+`WithUnauditedCredentials` lets credentials be used all the same;
+`AuditRequired` still refuses.
+
+`WithObserver` receives a
+[Summary](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Summary)
+for every flow and refused request, for metrics.
