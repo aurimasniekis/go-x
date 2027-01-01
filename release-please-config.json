@@ -262,6 +262,9 @@
     "network/dns": {
       "component": "network/dns"
     },
+    "network/relay": {
+      "component": "network/relay"
+    },
     "objstore": {
       "component": "objstore"
     },
