@@ -13,7 +13,7 @@ import (
 // A request ends its subscription to wake-ups with it, whatever its name.
 func TestHandlerUnsubscribes(t *testing.T) {
 	t.Parallel()
-	db := sqlitetest.Open(t, sqlitetest.Exempt("revisions.install"))
+	db := sqlitetest.Open(t, sqlitetest.TxMax(0))
 	if err := Install(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}

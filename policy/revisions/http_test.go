@@ -28,12 +28,15 @@ func byHeader(r *http.Request) (string, error) {
 	return id, nil
 }
 
-type asFollower struct{ id string }
+type asFollower struct {
+	id   string
+	base http.RoundTripper
+}
 
 func (a asFollower) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("X-Follower", a.id)
-	return http.DefaultTransport.RoundTrip(r)
+	return a.base.RoundTrip(r)
 }
 
 func serve(tb testing.TB, h http.Handler) string {
@@ -45,7 +48,11 @@ func serve(tb testing.TB, h http.Handler) string {
 
 func newClient(tb testing.TB, url, id string, opts ...revisions.ClientOption) *revisions.Client {
 	tb.Helper()
-	c, err := revisions.NewClient(url, &http.Client{Transport: asFollower{id}}, opts...)
+	// Its own connections: closing any httptest server closes the idle ones
+	// of http.DefaultTransport, under the requests of parallel tests.
+	base := &http.Transport{}
+	tb.Cleanup(base.CloseIdleConnections)
+	c, err := revisions.NewClient(url, &http.Client{Transport: asFollower{id, base}}, opts...)
 	if err != nil {
 		tb.Fatal(err)
 	}
