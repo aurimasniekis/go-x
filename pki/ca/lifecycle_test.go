@@ -240,7 +240,12 @@ func TestRevoke(t *testing.T) {
 		e := newEnv(t)
 		create(t, e.m, "d", ca.Spec{})
 		announce(t, e.m, "d")
-		must(t, e.m.Revoke(t.Context(), "d", 2, ""))
+		var still *ca.StillTrustedError
+		err := e.m.Revoke(t.Context(), "d", 2, "")
+		if !errors.As(err, &still) || still.Through != 1 || still.Generation != 2 || still.SharedRoot {
+			t.Fatalf("Revoke = %v", err)
+		}
+		wantErr(t, err, ca.ErrStillTrusted)
 		certificate(t, e.m, "d", "a.test")
 		e.clock.Advance(time.Minute)
 		wantErr(t, e.m.Activate(t.Context(), "d", 2), ca.ErrState)
@@ -307,7 +312,7 @@ func TestOneActiveGeneration(t *testing.T) {
 				case 3:
 					op = "revoke"
 					was := gens[n-1].State
-					if err = e.m.Revoke(ctx, "d", n, "test"); err == nil && was == ca.Active {
+					if err = e.m.Revoke(ctx, "d", n, "test"); (err == nil || errors.Is(err, ca.ErrStillTrusted)) && was == ca.Active {
 						revoked = true
 					}
 				case 4:
@@ -382,7 +387,7 @@ func TestMaintainNearRootExpiry(t *testing.T) {
 	_, before, err := e.m.Roots(t.Context(), "d")
 	must(t, err)
 	e.clock.Advance(9 * 24 * time.Hour)
-	must(t, e.m.Maintain(t.Context()))
+	wantErr(t, e.m.Maintain(t.Context()), ca.ErrExpiring)
 	_, after, err := e.m.Roots(t.Context(), "d")
 	must(t, err)
 	if after != before {

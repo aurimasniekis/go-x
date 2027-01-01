@@ -57,8 +57,9 @@ type LeafRequest struct {
 // NotAfter, with other key usages, not signed by the generation's issuer, or
 // followed by a certificate that is not in the generation's chain. The
 // certificates it sends to clients after the leaf are the stored chain, not
-// the returned one. The subject and name forms other than DNS names,
-// addresses, URIs and email addresses are not inspected.
+// the returned one. It is also refused if its subject is more than a common
+// name that is one of the requested names, if it has another kind of
+// alternative name, or if it lacks the digitalSignature usage.
 type Signer interface {
 	Sign(ctx context.Context, r LeafRequest) (chain [][]byte, err error)
 }
@@ -96,6 +97,9 @@ type Spec struct {
 	IssuerLifetime time.Duration // default 30 days
 	PermittedDNS   []string      // name constraints; empty: any name
 	ExcludedDNS    []string
+	// AllowWider lets [Manager.Announce] take a Spec that permits names the
+	// active generation does not. It is written to the audit event.
+	AllowWider bool
 }
 
 // External is a CA whose root belongs to somebody else. Exactly one of Key and

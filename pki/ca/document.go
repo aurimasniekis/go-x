@@ -13,7 +13,8 @@ import (
 	"time"
 )
 
-// documentFormat is the format number of the stored JSON document.
+// documentFormat is the format number of the stored JSON document. A reader
+// refuses unknown fields, so any change to the stored shape raises it.
 const documentFormat = 1
 
 // The roles a sealed key is bound to.
@@ -39,14 +40,37 @@ type genRecord struct {
 	Root     []byte   `json:"root"`
 	Chain    [][]byte `json:"chain"` // issuer first, without the cross certificate
 	Cross    []byte   `json:"cross,omitempty"`
-	// CrossFrom is the number of the generation whose root signed Cross.
+	// CrossFrom is the number of the generation whose root signed a cross
+	// certificate for this one. It stays when Cross goes: copies of the
+	// certificate may exist outside.
 	CrossFrom   int64     `json:"cross_from,omitempty"`
 	RootKey     []byte    `json:"root_key,omitempty"`
 	IssuerKey   []byte    `json:"issuer_key,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	ActivatedAt time.Time `json:"activated_at,omitzero"`
 	RetiringAt  time.Time `json:"retiring_at,omitzero"`
-	Spec        Spec      `json:"spec,omitzero"`
+	Spec        specDoc   `json:"spec,omitzero"`
+}
+
+// specDoc is how a Spec is stored: the names here are the format, so that the
+// public type can change without it.
+type specDoc struct {
+	Name           string        `json:"name,omitempty"`
+	RootLifetime   time.Duration `json:"root_lifetime,omitempty"`
+	IssuerLifetime time.Duration `json:"issuer_lifetime,omitempty"`
+	PermittedDNS   []string      `json:"permitted_dns,omitempty"`
+	ExcludedDNS    []string      `json:"excluded_dns,omitempty"`
+}
+
+func storedSpec(s Spec) specDoc {
+	return specDoc{s.Name, s.RootLifetime, s.IssuerLifetime, s.PermittedDNS, s.ExcludedDNS}
+}
+
+func (d specDoc) spec() Spec {
+	return Spec{
+		Name: d.Name, RootLifetime: d.RootLifetime, IssuerLifetime: d.IssuerLifetime,
+		PermittedDNS: d.PermittedDNS, ExcludedDNS: d.ExcludedDNS,
+	}
 }
 
 type requestRecord struct {
@@ -137,6 +161,9 @@ type domainState struct {
 	doc     *document
 	version int64
 	certs   map[int64]*genCerts
+	// loadedAt is when the store last returned this version; Manager.mu
+	// guards it.
+	loadedAt time.Time
 
 	mu   sync.Mutex
 	keys map[int64]signingKey // signing keys of the issuers, by generation
@@ -252,9 +279,11 @@ func (m *Manager) signing(ctx context.Context, st *domainState, number int64) (s
 	}
 	domain, issuer := st.doc.Domain, st.certs[number].chain[0]
 	m.mu.Lock()
-	k, ok = m.adopted[adoptedKey{domain, string(issuer.Raw)}]
+	given := m.adopted[adoptedKey{domain, string(issuer.Raw)}]
 	m.mu.Unlock()
-	if !ok {
+	if given != nil {
+		k = *given
+	} else {
 		if m.externalKeys == nil {
 			return signingKey{}, fmt.Errorf("%w: generation %d of %q", ErrNoKey, number, domain)
 		}

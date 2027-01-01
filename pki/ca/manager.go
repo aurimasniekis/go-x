@@ -7,6 +7,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -23,8 +24,9 @@ import (
 //
 // A domain's document is loaded when it is first needed and then kept until
 // [Manager.Reload], [Manager.Maintain] or a change through this Manager reads
-// it again. A change another Manager made, including a revocation, is not
-// seen before that.
+// it again, or until it is older than the maximum age (see
+// [WithMaxStateAge]). A change another Manager made, including a revocation,
+// is not seen before one of these succeeds.
 //
 // Methods that change a domain work on the state the Manager has loaded and
 // return [ErrConflict] when the store has moved on.
@@ -43,12 +45,14 @@ type Manager struct {
 	activateCheck func(context.Context, string, int64) error
 	retireCheck   func(context.Context, string, int64, time.Time) error
 	externalKeys  func(context.Context, string, *x509.Certificate) (crypto.Signer, Signer, error)
+	maxAge        time.Duration
+	slots         chan struct{} // one per issue in progress
 
 	lost atomic.Uint64
 
 	mu      sync.Mutex
 	domains map[string]*domainState
-	adopted map[adoptedKey]signingKey // keys and Signers given to this process
+	adopted map[adoptedKey]*signingKey // keys and Signers given to this process
 	entries map[leafKey]*list.Element
 	recent  *list.List // of *leafEntry, most recently used first
 	flights map[flightKey]*flight
@@ -77,8 +81,10 @@ func New(store Store, sealer Sealer, opts ...Option) (*Manager, error) {
 		cacheSize:    DefaultCacheSize,
 		issueTimeout: DefaultIssueTimeout,
 		minAnnounce:  DefaultMinAnnounce,
+		maxAge:       DefaultMaxStateAge,
+		slots:        make(chan struct{}, DefaultIssueLimit),
 		domains:      map[string]*domainState{},
-		adopted:      map[adoptedKey]signingKey{},
+		adopted:      map[adoptedKey]*signingKey{},
 		entries:      map[leafKey]*list.Element{},
 		recent:       list.New(),
 		flights:      map[flightKey]*flight{},
@@ -115,24 +121,32 @@ func checkDomain(domain string) error {
 	return nil
 }
 
-// state returns the loaded state of a domain, reading it if necessary. It
-// returns ErrUnknownDomain if there is none.
+// state returns the loaded state of a domain, reading it if necessary or if it
+// is too old. It returns ErrUnknownDomain if there is none.
 func (m *Manager) state(ctx context.Context, domain string) (*domainState, error) {
 	if err := checkDomain(domain); err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
 	st := m.domains[domain]
+	// A clock that went far back says as little about the age as one that
+	// went forward.
+	old := st != nil && m.maxAge > 0 && m.now().Sub(st.loadedAt).Abs() > m.maxAge
 	m.mu.Unlock()
-	if st != nil {
+	if st != nil && !old {
 		return st, nil
 	}
-	return m.load(ctx, domain)
+	st, err := m.load(ctx, domain)
+	if err != nil && old {
+		return nil, fmt.Errorf("%w: %q: %w", ErrStale, domain, err)
+	}
+	return st, err
 }
 
 // load reads a domain from the store and makes it the loaded state, unless a
 // newer one is there already.
 func (m *Manager) load(ctx context.Context, domain string) (*domainState, error) {
+	asked := m.now()
 	raw, version, err := m.store.Load(ctx, domain)
 	if err != nil {
 		return nil, fmt.Errorf("ca: load %q: %w", domain, err)
@@ -142,17 +156,19 @@ func (m *Manager) load(ctx context.Context, domain string) (*domainState, error)
 		return nil, fmt.Errorf("%w: %q", ErrUnknownDomain, domain)
 	}
 	m.mu.Lock()
-	old := m.domains[domain]
-	m.mu.Unlock()
-	if old != nil && old.version == version {
+	if old := m.domains[domain]; old != nil && old.version == version {
+		old.loadedAt = asked
+		m.mu.Unlock()
 		return old, nil
 	}
+	m.mu.Unlock()
 	st, err := m.parse(domain, raw, version)
 	if err != nil {
 		// What is stored cannot be used, so what was loaded before must not be.
 		m.evict(domain)
 		return nil, err
 	}
+	st.loadedAt = asked
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if cur := m.domains[domain]; cur != nil && cur.version >= version {
@@ -171,6 +187,13 @@ func (m *Manager) evict(domain string) {
 	defer m.mu.Unlock()
 	delete(m.domains, domain)
 	m.purgeLocked(domain)
+}
+
+// loaded returns the domains that are in memory.
+func (m *Manager) loaded() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Collect(maps.Keys(m.domains))
 }
 
 // Reload reads the domain from the store again, to pick up what another

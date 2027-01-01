@@ -69,16 +69,27 @@ func parse(path string) (*x509.Certificate, error) {
 ```
 
 `Install` checks that the certificate is for the pending key, that it chains
-to the root, that every certificate is a CA, valid now and deep enough. In a
+to the root and verifies for server authentication, that every certificate is
+a CA, valid now and deep enough, and that no revoked generation had any of
+them (a root still shared by another generation aside). In a
 new domain the generation is active at once.
 
 ## Renewing
 
-The `Manager` cannot renew an issuer whose root it does not have, and does not
-warn about it: watch `g.Issuer.NotAfter`. Before it expires, repeat the three
-steps. The new generation is announced; `Activate` switches to it, and
+The `Manager` cannot renew an issuer whose root it does not have. `Maintain`
+reports `ErrExpiring` in the last 30 days of the active issuer (the last third
+of a shorter life). Before it expires, repeat the three steps. The new generation is announced; `Activate` switches to it, and
 `Retire` removes the old one a leaf lifetime later. The root stays in the
 bundle throughout.
 
-Rotating the offline root works the same way. The `Manager` cannot cross-sign
+## A leaked issuer
+
+`Revoke` stops this process and those that reload from using the issuer, and
+refuses to take it back. **It does not stop clients from trusting it**: they
+trust your root, and the root signed that issuer. There is no CRL or OCSP
+here, so a leaked issuer under an external root needs a new root, distributed
+to every client, unless the root's owner has a revocation that your clients
+check.
+
+Rotating the offline root works the same way as renewing. The `Manager` cannot cross-sign
 with it, so distribute the new root to every client before you activate.

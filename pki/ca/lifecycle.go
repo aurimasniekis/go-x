@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -10,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -20,6 +22,9 @@ import (
 // retireMargin is waited on top of the longest leaf lifetime before a
 // generation is retired. It covers processes that reload late.
 const retireMargin = time.Hour
+
+// expiryNotice is how long before its end Maintain reports a certificate.
+const expiryNotice = 30 * 24 * time.Hour
 
 // change is the state a lifecycle method starts from and what it will save.
 type change struct {
@@ -114,17 +119,24 @@ func (m *Manager) Create(ctx context.Context, domain string, s Spec) (Generation
 		return Generation{}, err
 	}
 	g.State, g.ActivatedAt = Active, now
-	return m.add(ctx, c, g, "ca.create")
+	return m.add(ctx, c, g, "ca.create", nil)
 }
 
 // Announce adds a new managed root to the bundle; it signs nothing until
 // [Manager.Activate]. If the active generation is managed, its root signs the
 // new one's key too, and that cross certificate is sent with the new leaves,
-// so that clients which only know the old root accept them.
+// so that clients which only know the old root accept them. Both sets of name
+// constraints apply to those clients.
 //
-// It returns the errors of Create except ErrExists, [ErrUnknownDomain], and
-// [ErrState] if a generation is announced already or one is still retiring
-// beside an active one.
+// A zero Spec means "as the active generation": name, lifetimes and name
+// constraints. Any other Spec is taken as written, but one that permits names
+// the active generation forbids is refused with [ErrWiderConstraints] unless
+// Spec.AllowWider is set. Without an active generation, the one that was
+// active last counts.
+//
+// It returns the errors of Create except ErrExists, [ErrUnknownDomain],
+// [ErrWiderConstraints], and [ErrState] if a generation is announced already
+// or one is still retiring beside an active one.
 func (m *Manager) Announce(ctx context.Context, domain string, s Spec) (Generation, error) {
 	c, err := m.begin(ctx, domain, false)
 	if err != nil {
@@ -132,6 +144,23 @@ func (m *Manager) Announce(ctx context.Context, domain string, s Spec) (Generati
 	}
 	if err := addable(c.doc); err != nil {
 		return Generation{}, err
+	}
+	if err := checkSpec(s); err != nil {
+		return Generation{}, err
+	}
+	widened := false
+	if last := lastActive(c.doc); last != nil {
+		certs := c.st.certs[last.Number]
+		if s.isZero() {
+			if last.External {
+				s = constraintsOf(certs)
+			} else {
+				s = last.Spec.spec()
+			}
+		}
+		if widened = widens(s, certs); widened && !s.AllowWider {
+			return Generation{}, fmt.Errorf("%w: %q: set Spec.AllowWider to drop constraints", ErrWiderConstraints, domain)
+		}
 	}
 	now := m.clock()
 	g, err := m.newManaged(domain, c.doc.next(), s, now)
@@ -144,7 +173,22 @@ func (m *Manager) Announce(ctx context.Context, domain string, s Spec) (Generati
 			return Generation{}, err
 		}
 	}
-	return m.add(ctx, c, g, "ca.announce")
+	return m.add(ctx, c, g, "ca.announce", map[string]any{"widened": widened})
+}
+
+// lastActive returns the active generation, or the one that was active last.
+func lastActive(d *document) *genRecord {
+	var last *genRecord
+	for i := range d.Gens {
+		g := &d.Gens[i]
+		if g.State == Active {
+			return g
+		}
+		if !g.ActivatedAt.IsZero() && (last == nil || !g.ActivatedAt.Before(last.ActivatedAt)) {
+			last = g
+		}
+	}
+	return last
 }
 
 func (m *Manager) crossSign(domain string, old *genRecord, oldRoot *x509.Certificate, g *genRecord, now time.Time) error {
@@ -159,7 +203,7 @@ func (m *Manager) crossSign(domain string, old *genRecord, oldRoot *x509.Certifi
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrCorrupt, err)
 	}
-	tmpl := caTemplate(root.Subject, root.NotBefore, earlier(root.NotAfter, oldRoot.NotAfter), 1, g.Spec)
+	tmpl := caTemplate(root.Subject, root.NotBefore, earlier(root.NotAfter, oldRoot.NotAfter), 1, g.Spec.spec())
 	tmpl.SubjectKeyId = root.SubjectKeyId
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, oldRoot, root.PublicKey, key)
 	if err != nil {
@@ -170,7 +214,7 @@ func (m *Manager) crossSign(domain string, old *genRecord, oldRoot *x509.Certifi
 }
 
 // add appends a generation to the change and commits it.
-func (m *Manager) add(ctx context.Context, c *change, g genRecord, action string) (Generation, error) {
+func (m *Manager) add(ctx context.Context, c *change, g genRecord, action string, extra map[string]any) (Generation, error) {
 	c.doc.Gens = append(c.doc.Gens, g)
 	out, err := publicGeneration(&g)
 	if err != nil {
@@ -178,6 +222,7 @@ func (m *Manager) add(ctx context.Context, c *change, g genRecord, action string
 	}
 	details := certDetails(g.Number, out.Root, out.Issuer)
 	details["state"] = string(g.State)
+	maps.Copy(details, extra)
 	if err := m.commit(ctx, c, action, "", details); err != nil {
 		return Generation{}, err
 	}
@@ -225,7 +270,7 @@ func (m *Manager) renew(ctx context.Context, c *change, g *genRecord) (Generatio
 	if err != nil {
 		return Generation{}, err
 	}
-	der, sealed, err := m.newIssuer(c.domain, g.Number, g.Spec, root, rootKey, now)
+	der, sealed, err := m.newIssuer(c.domain, g.Number, g.Spec.spec(), root, rootKey, now)
 	if err != nil {
 		return Generation{}, err
 	}
@@ -319,31 +364,56 @@ func (m *Manager) Retire(ctx context.Context, domain string, number int64) error
 		}
 	}
 	drop(c.doc, g, Retired)
-	return m.commit(ctx, c, "ca.retire", "", map[string]any{"generation": number})
+	if err := m.commit(ctx, c, "ca.retire", "", map[string]any{"generation": number}); err != nil {
+		return err
+	}
+	m.forget(domain, c.st.certs[number])
+	return nil
 }
 
-// drop takes a generation out of the bundle: its keys go, and so do the
-// cross certificates its root signed.
+// forget removes the key or Signer this process was given for an issuer.
+func (m *Manager) forget(domain string, c *genCerts) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.adopted, adoptedKey{domain, string(c.chain[0].Raw)})
+}
+
+// drop takes a generation out of the bundle: its keys go, and so do its cross
+// certificate and those its root signed.
 func drop(d *document, g *genRecord, state State) {
-	g.State, g.RootKey, g.IssuerKey = state, nil, nil
+	g.State, g.RootKey, g.IssuerKey, g.Cross = state, nil, nil, nil
 	for i := range d.Gens {
 		if d.Gens[i].CrossFrom == g.Number {
-			d.Gens[i].Cross, d.Gens[i].CrossFrom = nil, 0
+			d.Gens[i].Cross = nil
 		}
 	}
 }
 
-// Revoke is for a compromised generation: its root leaves the bundle, its
-// keys are deleted and its cached leaves are dropped at once. After revoking
-// the active generation the domain issues nothing until another one is
-// activated (Announce or Adopt, then Activate). Clients that already trust
-// the root keep trusting it until they read their trust store again; there is
-// no CRL or OCSP.
+// Revoke is for a compromised generation: it takes the generation's root out
+// of the bundle, deletes its keys and drops its cached leaves at once. After
+// revoking the active generation the domain issues nothing until another one
+// is activated (Announce or Adopt, then Activate).
 //
-// reason is kept in the audit event; put no secret in it. Revoke returns
+// A cross certificate lets clients of an older root accept the revoked keys,
+// and copies of it remain outside. So every older generation that signed one,
+// directly or through another, is revoked in the same write if it is still in
+// the bundle, except the active one. Two cases leave the keys trusted, and
+// Revoke then returns a [*StillTrustedError] (matching [ErrStillTrusted])
+// after it saved the revocation:
+//
+//   - the active generation cross-signed the revoked one: rotate, then retire
+//     or revoke it;
+//   - another generation has the same root, which belongs to somebody else: a
+//     leaked issuer under an external root needs a new root, or its owner's
+//     own revocation.
+//
+// Clients that already trust a root keep trusting it until they read their
+// trust store again; there is no CRL or OCSP.
+//
+// reason is kept in the audit event; put no secret in it. Revoke also returns
 // [ErrUnknownDomain], [ErrUnknownGeneration], [ErrState] if the generation is
-// retired or revoked, [ErrConflict], or the store's or recorder's error. With
-// ErrConflict, Reload and call it again.
+// retired or revoked, [ErrConflict], or the store's or recorder's error; then
+// nothing is known to be revoked. With ErrConflict, Reload and call it again.
 func (m *Manager) Revoke(ctx context.Context, domain string, number int64, reason string) error {
 	c, g, err := m.beginAt(ctx, domain, number)
 	if err != nil {
@@ -354,22 +424,79 @@ func (m *Manager) Revoke(ctx context.Context, domain string, number int64, reaso
 	}
 	was := g.State
 	drop(c.doc, g, Revoked)
-	return m.commit(ctx, c, "ca.revoke", reason, map[string]any{"generation": number, "was": string(was)})
+
+	revoked := []int64{number}
+	var rotate int64
+	for child := g; child.CrossFrom > 0 && child.CrossFrom < child.Number; {
+		parent := c.doc.number(child.CrossFrom)
+		if parent == nil {
+			break
+		}
+		if parent.State == Active {
+			rotate = parent.Number
+		} else if parent.trusted() {
+			drop(c.doc, parent, Revoked)
+			revoked = append(revoked, parent.Number)
+		}
+		child = parent
+	}
+	still := stillTrusted(c, number, rotate)
+
+	details := map[string]any{"generation": number, "was": string(was), "revoked": revoked}
+	if still != nil {
+		details["trusted_through"] = still.Through
+		details["shared_root"] = still.SharedRoot
+	}
+	if err := m.commit(ctx, c, "ca.revoke", reason, details); err != nil {
+		return err
+	}
+	for _, n := range revoked {
+		m.forget(domain, c.st.certs[n])
+	}
+	if still != nil {
+		return still
+	}
+	return nil
 }
 
-// Maintain does what is due in every domain of the store: it reloads the
-// domain, renews the issuer of an active or announced managed generation once
-// less than half its lifetime remains, and retires a retiring generation that
-// [Manager.Retire] would accept. Call it from a periodic job, at least every
-// hour. One domain's failure does not stop the others; the errors are joined.
-// A retirement that is too early or not confirmed is not an error.
+// stillTrusted says through which generation the keys of the revoked one are
+// still accepted, if any.
+func stillTrusted(c *change, number, rotate int64) *StillTrustedError {
+	key := c.st.certs[number].root.RawSubjectPublicKeyInfo
+	for i := range c.doc.Gens {
+		g := &c.doc.Gens[i]
+		if g.trusted() && bytes.Equal(c.st.certs[g.Number].root.RawSubjectPublicKeyInfo, key) {
+			return &StillTrustedError{Domain: c.domain, Generation: number, Through: g.Number, SharedRoot: true}
+		}
+	}
+	if rotate != 0 {
+		return &StillTrustedError{Domain: c.domain, Generation: number, Through: rotate}
+	}
+	return nil
+}
+
+// Maintain does what is due in every domain of the store and every loaded one:
+// it reloads the domain, renews the issuer of an active or announced managed
+// generation once less than half its lifetime remains, and retires a retiring
+// generation that [Manager.Retire] would accept. Call it from a periodic job,
+// at least every hour. One domain's failure does not stop the others; the
+// errors are joined. A retirement that is too early or not confirmed is not an
+// error.
+//
+// It also reports what it cannot mend in the active generation: [ErrExpired]
+// if a certificate is not valid now, and [ErrExpiring] if the root, or the
+// issuer or chain of somebody else's CA, ends within 30 days (or the last
+// third of its lifetime, if that is shorter). A loaded domain that the store
+// no longer has is reported as [ErrUnknownDomain] and forgotten.
 func (m *Manager) Maintain(ctx context.Context) error {
+	var errs []error
 	domains, err := m.store.Domains(ctx)
 	if err != nil {
-		return fmt.Errorf("ca: list domains: %w", err)
+		errs = append(errs, fmt.Errorf("ca: list domains: %w", err))
 	}
-	var errs []error
-	for _, domain := range domains {
+	domains = append(slices.Clone(domains), m.loaded()...)
+	slices.Sort(domains)
+	for _, domain := range slices.Compact(domains) {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(errs, err)...)
 		}
@@ -404,7 +531,30 @@ func (m *Manager) maintain(ctx context.Context, domain string) error {
 		case Retired, Revoked:
 		}
 	}
+	if g := st.doc.find(Active); g != nil {
+		errs = append(errs, m.expiry(st.certs[g.Number], g))
+	}
 	return errors.Join(errs...)
+}
+
+// expiry reports certificates of the active generation that Maintain cannot
+// replace.
+func (m *Manager) expiry(c *genCerts, g *genRecord) error {
+	now := m.clock()
+	fixed := []*x509.Certificate{c.root}
+	if g.External {
+		fixed = append(fixed, c.chain...)
+	}
+	for _, cert := range fixed {
+		notice := min(expiryNotice, cert.NotAfter.Sub(cert.NotBefore)/3)
+		switch {
+		case !validAt(cert, now):
+			return fmt.Errorf("%w: %q of generation %d", ErrExpired, cert.Subject, g.Number)
+		case cert.NotAfter.Sub(now) < notice:
+			return fmt.Errorf("%w: %q of generation %d at %s", ErrExpiring, cert.Subject, g.Number, cert.NotAfter.Format(time.RFC3339))
+		}
+	}
+	return nil
 }
 
 func (m *Manager) renewalDue(st *domainState, g *genRecord) bool {
@@ -413,7 +563,7 @@ func (m *Manager) renewalDue(st *domainState, g *genRecord) bool {
 	}
 	c, now := st.certs[g.Number], m.clock()
 	// Near the end of the root a new issuer would not last longer.
-	return c.chain[0].NotAfter.Sub(now) < issuerLifetime(g.Spec)/2 &&
+	return c.chain[0].NotAfter.Sub(now) < issuerLifetime(g.Spec.spec())/2 &&
 		c.chain[0].NotAfter.Before(c.root.NotAfter) && validAt(c.root, now)
 }
 
@@ -436,7 +586,14 @@ func (m *Manager) renewNumber(ctx context.Context, domain string, number int64) 
 // be valid now. An exportable Key is sealed into the store; another Key or a
 // Signer stays in this process (see [WithExternalKeys]).
 //
-// It returns [ErrInvalidDomain], [ErrInvalidCA], [ErrState] as Announce does,
+// The issuer must verify for server authentication. A certificate or key that a
+// revoked generation of the domain had is refused, except a root that another
+// generation in the bundle still has, and so is the issuer key of a generation
+// that is in the bundle. Name constraints are whatever the certificates say:
+// they are not compared with those of the domain's other generations.
+//
+// It returns [ErrInvalidDomain], [ErrInvalidCA], [ErrRevoked], [ErrState] as
+// Announce does,
 // [ErrSeal], [ErrConflict], or the store's or recorder's error.
 func (m *Manager) Adopt(ctx context.Context, domain string, e External) (Generation, error) {
 	c, err := m.begin(ctx, domain, true)
@@ -456,18 +613,74 @@ func (m *Manager) Adopt(ctx context.Context, domain string, e External) (Generat
 	if e.Key != nil && !samePublicKey(e.Key.Public(), e.Chain[0].PublicKey) {
 		return Generation{}, fmt.Errorf("%w: key does not match the issuer", ErrInvalidCA)
 	}
+	if err := reusable(c, e.Root, e.Chain); err != nil {
+		return Generation{}, err
+	}
 	g := external(c.doc, e.Root, e.Chain, now)
 	// An exportable key is stored; anything else stays with this process.
 	if e.Key != nil && exportable(e.Key) {
 		if g.IssuerKey, err = m.sealKey(domain, g.Number, roleIssuer, e.Key); err != nil {
 			return Generation{}, err
 		}
-	} else {
+		return m.add(ctx, c, g, "ca.adopt", nil)
+	}
+	return m.addWithKey(ctx, c, g, adoptedKey{domain, string(e.Chain[0].Raw)}, &signingKey{key: e.Key, signer: e.Signer})
+}
+
+// addWithKey adds an adopted generation whose key stays in this process. The
+// key is there before the generation can be used, and goes again if the
+// generation is not saved.
+func (m *Manager) addWithKey(ctx context.Context, c *change, g genRecord, k adoptedKey, key *signingKey) (Generation, error) {
+	m.mu.Lock()
+	before := m.adopted[k]
+	m.adopted[k] = key
+	m.mu.Unlock()
+	out, err := m.add(ctx, c, g, "ca.adopt", nil)
+	if err != nil {
 		m.mu.Lock()
-		m.adopted[adoptedKey{domain, string(e.Chain[0].Raw)}] = signingKey{key: e.Key, signer: e.Signer}
+		if m.adopted[k] == key {
+			if before == nil {
+				delete(m.adopted, k)
+			} else {
+				m.adopted[k] = before
+			}
+		}
 		m.mu.Unlock()
 	}
-	return m.add(ctx, c, g, "ca.adopt")
+	return out, err
+}
+
+// reusable refuses certificates and keys that must not come back.
+func reusable(c *change, root *x509.Certificate, chain []*x509.Certificate) error {
+	if c.st == nil {
+		return nil
+	}
+	sameKey := func(a, b *x509.Certificate) bool {
+		return bytes.Equal(a.RawSubjectPublicKeyInfo, b.RawSubjectPublicKeyInfo)
+	}
+	all := append([]*x509.Certificate{root}, chain...)
+	sharedRoot := false
+	for i := range c.doc.Gens {
+		if g := &c.doc.Gens[i]; g.trusted() && sameKey(c.st.certs[g.Number].root, root) {
+			sharedRoot = true
+		}
+	}
+	for i := range c.doc.Gens {
+		g := &c.doc.Gens[i]
+		had := c.st.certs[g.Number]
+		switch {
+		case g.State == Revoked:
+			if slices.ContainsFunc(all, func(n *x509.Certificate) bool { return sameKey(n, had.chain[0]) }) {
+				return fmt.Errorf("%w: the issuer of generation %d", ErrRevoked, g.Number)
+			}
+			if !sharedRoot && slices.ContainsFunc(all, func(n *x509.Certificate) bool { return sameKey(n, had.root) }) {
+				return fmt.Errorf("%w: the root of generation %d", ErrRevoked, g.Number)
+			}
+		case g.trusted() && sameKey(chain[0], had.chain[0]):
+			return fmt.Errorf("%w: generation %d has this issuer key already", ErrInvalidCA, g.Number)
+		}
+	}
+	return nil
 }
 
 func exportable(key crypto.Signer) bool {
@@ -535,7 +748,8 @@ func (m *Manager) Request(ctx context.Context, domain string, s Spec) ([]byte, e
 // The generation is active at once in a domain without generations and
 // announced otherwise. The checks are those of [Manager.Adopt].
 //
-// It returns [ErrUnknownDomain], [ErrNoRequest], [ErrInvalidCA], [ErrState],
+// It returns [ErrUnknownDomain], [ErrNoRequest], [ErrInvalidCA], [ErrRevoked],
+// [ErrState],
 // [ErrSeal], [ErrConflict], or the store's or recorder's error.
 func (m *Manager) Install(ctx context.Context, domain string, root *x509.Certificate, chain []*x509.Certificate) (Generation, error) {
 	c, err := m.begin(ctx, domain, false)
@@ -552,6 +766,9 @@ func (m *Manager) Install(ctx context.Context, domain string, root *x509.Certifi
 	if err := checkExternal(root, chain, now); err != nil {
 		return Generation{}, err
 	}
+	if err := reusable(c, root, chain); err != nil {
+		return Generation{}, err
+	}
 	key, err := m.openKey(domain, 0, roleRequest, c.doc.Request.Key)
 	if err != nil {
 		return Generation{}, err
@@ -564,5 +781,5 @@ func (m *Manager) Install(ctx context.Context, domain string, root *x509.Certifi
 		return Generation{}, err
 	}
 	c.doc.Request = nil
-	return m.add(ctx, c, g, "ca.adopt")
+	return m.add(ctx, c, g, "ca.adopt", nil)
 }

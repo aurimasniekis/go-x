@@ -1,6 +1,37 @@
 package ca
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
+
+// StillTrustedError says that a revocation was saved, and that clients with
+// the current bundle still accept certificates made with the revoked keys,
+// through the root of generation Through. It matches [ErrStillTrusted].
+type StillTrustedError struct {
+	Domain     string
+	Generation int64 // the revoked generation
+	Through    int64 // the generation whose root still accepts its keys
+	// SharedRoot reports that both hang below the same root, which belongs to
+	// somebody else: only another root (or its owner's own revocation) ends
+	// the trust. Otherwise Through is the active generation, which signed a
+	// cross certificate for the revoked one: rotate to a new generation, then
+	// retire or revoke Through.
+	SharedRoot bool
+}
+
+// Error implements error.
+func (e *StillTrustedError) Error() string {
+	how := "which cross-signed it: rotate that root"
+	if e.SharedRoot {
+		how = "which has the same root: a new root is needed"
+	}
+	return fmt.Sprintf("ca: generation %d of %q is revoked and saved, but its keys are still trusted through generation %d, %s",
+		e.Generation, e.Domain, e.Through, how)
+}
+
+// Unwrap makes errors.Is match [ErrStillTrusted].
+func (e *StillTrustedError) Unwrap() error { return ErrStillTrusted }
 
 // Errors of this package. Methods wrap them with details; match with
 // [errors.Is].
@@ -58,4 +89,19 @@ var (
 	// ErrSigner is returned when a [Signer] fails or returns a certificate
 	// that is not what was asked for.
 	ErrSigner = errors.New("ca: signer refused or returned a wrong certificate")
+	// ErrStillTrusted is matched by the [StillTrustedError] that
+	// [Manager.Revoke] returns after it saved the revocation.
+	ErrStillTrusted = errors.New("ca: revoked, but still trusted")
+	// ErrRevoked is returned by Adopt and Install for a certificate or key
+	// that a revoked generation of the domain had.
+	ErrRevoked = errors.New("ca: certificate or key was revoked")
+	// ErrWiderConstraints is returned by Announce for a Spec that permits
+	// names the active generation does not, without Spec.AllowWider.
+	ErrWiderConstraints = errors.New("ca: spec permits more than the active generation")
+	// ErrStale is returned when the loaded domain is older than the maximum
+	// age and cannot be read again; see WithMaxStateAge.
+	ErrStale = errors.New("ca: domain not read from the store for too long")
+	// ErrExpiring is reported by Maintain for a CA certificate that it cannot
+	// renew and that ends soon.
+	ErrExpiring = errors.New("ca: CA certificate ends soon")
 )

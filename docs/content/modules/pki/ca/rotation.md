@@ -33,6 +33,14 @@ The old root needs a path length of at least 2 for this. Managed roots have
 it. It is cross-signed only if the active generation is managed and its root
 has not expired.
 
+Name constraints of **both** roots apply to a client that only knows the old
+one, and it enforces them on every new leaf. Narrow them in two rotations if
+leaves outside the new set are still needed while old clients run.
+`Announce(ctx, domain, ca.Spec{})` keeps name, lifetimes and constraints of
+the active generation; any other `Spec` is taken as written, and one that
+permits more is refused with `ErrWiderConstraints` unless it sets
+`AllowWider`.
+
 Without a cross certificate (an adopted root, or an old one that expired),
 clients that only know the old root fail from `Activate` on, and `Retire`
 waits only for the time. Distribute the new root first, and let
@@ -58,12 +66,19 @@ before `announced` still run? Without a check, a cross-signed root is never
 retired.
 
 `Maintain` retires what is due, so with a retire check set the third step
-needs no call of yours.
+needs no call of yours. It also reports, as an error, a root or an external
+issuer that ends within 30 days (`ErrExpiring`) or is not valid now
+(`ErrExpired`): send its errors somewhere a person sees them.
+
+These waits are measured with the process's clock. Keep it synchronized: a
+jump forward lets `Activate` and `Retire` pass early.
 
 ## Several processes
 
-Every process loads the same document and keeps it until `Reload` or
-`Maintain`. A change made from an outdated view returns `ErrConflict`:
+Every process loads the same document and keeps it until a successful
+`Reload` or `Maintain`, and at most for the maximum age (24 hours unless
+`WithMaxStateAge` says otherwise), after which it reads again or refuses
+with `ErrStale`. A change made from an outdated view returns `ErrConflict`:
 reload, look again, retry.
 
 - Make `WithMinAnnounce` longer than the interval at which processes reload,
@@ -82,8 +97,24 @@ err := m.Revoke(ctx, "internal", number, "laptop stolen")
 
 The generation leaves the bundle, its cached leaves are dropped and its keys
 are deleted. If it was active, the domain issues nothing (`ErrNoActive`)
-until you `Announce` and `Activate` another one. A generation cross-signed by
-the revoked root loses that cross certificate.
+until you `Announce` and `Activate` another one.
+
+A cross certificate is a second way to trust a generation, and whoever stole
+the key may have kept a copy. So the older root that signed it is revoked in
+the same write if it is still retiring or announced. Revoking a new generation
+right after the switch therefore removes both.
+
+`Revoke` returns a `*StillTrustedError` when the revocation is saved but the
+keys are still accepted somewhere:
+
+| Case | `SharedRoot` | What to do |
+| --- | --- | --- |
+| the active generation `Through` cross-signed the revoked one | false | the domain keeps running; `Announce`, `Activate`, then `Revoke` or retire `Through` |
+| `Through` has the same external root | true | have a new root made; the old one keeps accepting the leaked issuer |
+
+For an external root with no other generation, `Revoke` returns nil, but
+clients that still trust that root accept the leaked issuer: **it needs a new
+root** too.
 
 Then make the other processes `Reload`, and restart the clients that trusted
 the root with a new bundle: no list reaches them, and they go on trusting it.

@@ -8,11 +8,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/audit"
@@ -26,7 +28,7 @@ type leafKey struct {
 type leafEntry struct {
 	key     leafKey
 	cert    *tls.Certificate
-	renewAt time.Time
+	renewAt time.Time // also pushed back after a failed renewal
 }
 
 type flightKey struct {
@@ -36,10 +38,19 @@ type flightKey struct {
 }
 
 type flight struct {
-	done chan struct{}
+	done   chan struct{}
+	cancel context.CancelFunc
+	// Manager.mu guards these. A renewal nobody waits for is background and
+	// runs to its end; another issue is canceled when its last waiter goes.
+	waiters    int
+	background bool
+
 	cert *tls.Certificate
 	err  error
 }
+
+// renewPause is how long a failed renewal waits before the next try.
+const renewPause = 30 * time.Second
 
 // errStale says that the domain changed while a leaf was being issued.
 var errStale = fmt.Errorf("%w: the domain changed while issuing", ErrConflict)
@@ -48,17 +59,23 @@ var errStale = fmt.Errorf("%w: the domain changed while issuing", ErrConflict)
 // the domain that [WithDomain] maps tenant to, with the chain to send. It is
 // what a TLS server's GetCertificate calls.
 //
-// Leaves are P-256, cached by domain, host and generation and renewed at half
-// their life; concurrent calls for one host issue once. The issue continues
-// when a caller's ctx ends, for the callers still waiting. If a renewal fails
-// while the cached leaf is still valid, the cached one is returned. No leaf
-// outlives its issuer or root. The certificate's private key and byte slices
-// are shared with other callers and must not be changed.
+// Leaves are P-256 and cached by domain, host and generation. A valid cached
+// leaf is returned at once; past half its life a renewal starts beside it,
+// and a failed one is tried again half a minute later at the earliest. Without
+// a valid leaf the caller waits, and concurrent calls for one host issue once.
+// Such an issue goes on while somebody waits for it and is canceled when the
+// last one gives up. At most the issue limit run at a time (see
+// [WithIssueLimit]). No leaf outlives its issuer or root. The certificate's
+// private key and byte slices are shared with other callers and must not be
+// changed.
 //
 // It returns [ErrInvalidDomain], [ErrInvalidRequest] for a bad host,
-// [ErrUnknownDomain], [ErrNoActive], [ErrExpired], [ErrNoKey],
+// [ErrUnknownDomain], [ErrNoActive], [ErrExpired], [ErrStale], [ErrNoKey],
 // [ErrNotPermitted], [ErrSigner], [ErrSeal], [ErrConflict] if the domain kept
 // changing, the store's or recorder's error, or ctx's error.
+//
+// It issues for any host it is asked about. Where clients choose the name,
+// as with SNI, they can make it sign, fill the cache and write audit events.
 func (m *Manager) Certificate(ctx context.Context, tenant, host string) (*tls.Certificate, error) {
 	name, isIP, err := normalizeHost(host)
 	if err != nil {
@@ -86,6 +103,7 @@ func (m *Manager) cached(ctx context.Context, st *domainState, host string, isIP
 		return nil, fmt.Errorf("%w: %q", ErrNoActive, st.doc.Domain)
 	}
 	key := leafKey{domain: st.doc.Domain, host: host, generation: g.Number}
+	fk := flightKey{leafKey: key, version: st.version}
 	now := m.clock()
 
 	m.mu.Lock()
@@ -93,48 +111,116 @@ func (m *Manager) cached(ctx context.Context, st *domainState, host string, isIP
 		m.mu.Unlock()
 		return nil, errStale
 	}
-	var old *tls.Certificate
 	if el, ok := m.entries[key]; ok {
 		e, _ := el.Value.(*leafEntry)
 		if validAt(e.cert.Leaf, now) {
 			m.recent.MoveToFront(el)
-			if now.Before(e.renewAt) {
-				m.mu.Unlock()
-				return copyCert(e.cert), nil
+			if !now.Before(e.renewAt) && m.flights[fk] == nil {
+				m.renewLocked(ctx, st, fk, isIP)
 			}
-			old = e.cert
+			cert := copyCert(e.cert)
+			m.mu.Unlock()
+			return cert, nil
 		}
 	}
-	fk := flightKey{leafKey: key, version: st.version}
 	f := m.flights[fk]
 	if f == nil {
-		f = &flight{done: make(chan struct{})}
-		m.flights[fk] = f
-		// The issue serves every waiter, so no single one may cancel it.
-		issueCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.issueTimeout)
-		go func() {
-			defer cancel()
-			f.cert, f.err = m.issueCached(issueCtx, st, key, isIP)
-			m.mu.Lock()
-			delete(m.flights, fk)
-			m.mu.Unlock()
-			close(f.done)
-		}()
+		f = m.flyLocked(ctx, st, fk, isIP, false)
 	}
+	f.waiters++
 	m.mu.Unlock()
 
 	select {
 	case <-ctx.Done():
+		m.leave(fk, f)
 		return nil, fmt.Errorf("ca: waiting for a certificate: %w", ctx.Err())
 	case <-f.done:
 	}
-	switch {
-	case f.err == nil:
-		return copyCert(f.cert), nil
-	case old != nil && !errors.Is(f.err, errStale) && m.current(st):
-		return copyCert(old), nil
-	default:
+	if f.err != nil {
 		return nil, f.err
+	}
+	// The wait may have been long.
+	if !validAt(f.cert.Leaf, m.clock()) {
+		return nil, fmt.Errorf("%w: the certificate ended while waiting", ErrExpired)
+	}
+	return copyCert(f.cert), nil
+}
+
+// renewLocked starts a renewal beside the cached leaf, if a slot is free: one
+// that had to queue would only pile up. m.mu must be held.
+func (m *Manager) renewLocked(ctx context.Context, st *domainState, fk flightKey, isIP bool) {
+	select {
+	case m.slots <- struct{}{}:
+		m.flyLocked(ctx, st, fk, isIP, true)
+	default:
+	}
+}
+
+// flyLocked starts the issue for fk. A background one has its slot already.
+// m.mu must be held.
+func (m *Manager) flyLocked(ctx context.Context, st *domainState, fk flightKey, isIP, background bool) *flight {
+	// The issue serves every waiter, so no single one may cancel it.
+	flightCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	f := &flight{done: make(chan struct{}), cancel: cancel, background: background}
+	m.flights[fk] = f
+	go func() {
+		defer close(f.done)
+		defer cancel()
+		if !background {
+			if err := m.acquire(flightCtx); err != nil {
+				f.err = err
+				m.land(fk, f)
+				return
+			}
+		}
+		issueCtx, stop := context.WithTimeout(flightCtx, m.issueTimeout)
+		defer stop()
+		f.cert, f.err = m.issueCached(issueCtx, st, fk.leafKey, isIP)
+		<-m.slots
+		m.land(fk, f)
+	}()
+	return f
+}
+
+// land takes a finished flight off the board and, if it failed beside a cached
+// leaf, lets the next try wait.
+func (m *Manager) land(fk flightKey, f *flight) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.flights[fk] == f {
+		delete(m.flights, fk)
+	}
+	if el, ok := m.entries[fk.leafKey]; ok && f.err != nil {
+		e, _ := el.Value.(*leafEntry)
+		e.renewAt = later(e.renewAt, m.clock().Add(renewPause))
+	}
+}
+
+// leave is a waiter giving up.
+func (m *Manager) leave(fk flightKey, f *flight) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f.waiters--
+	if f.waiters == 0 && !f.background {
+		f.cancel()
+		if m.flights[fk] == f {
+			delete(m.flights, fk)
+		}
+	}
+}
+
+// acquire takes an issue slot.
+func (m *Manager) acquire(ctx context.Context) error {
+	select {
+	case m.slots <- struct{}{}:
+		// The slot may have come together with the end of the wait.
+		if err := ctx.Err(); err != nil {
+			<-m.slots
+			return fmt.Errorf("ca: waiting to issue: %w", err)
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("ca: waiting to issue: %w", ctx.Err())
 	}
 }
 
@@ -201,7 +287,8 @@ func (m *Manager) purgeLocked(domain string) {
 // otherwise the certificate has no private key. NotBefore and NotAfter are
 // optional and only narrow the validity: it starts at most five minutes in
 // the past and ends at most the leaf lifetime from now, and never after the
-// issuer or root. DNSNames may start with a "*." label.
+// issuer or root. DNSNames may start with a "*." label; no public suffix list
+// is consulted, so "*.co.uk" is signed like any other name.
 //
 // It returns the errors of [Manager.Certificate].
 func (m *Manager) Issue(ctx context.Context, r LeafRequest) (*tls.Certificate, error) {
@@ -213,7 +300,11 @@ func (m *Manager) Issue(ctx context.Context, r LeafRequest) (*tls.Certificate, e
 	if g == nil {
 		return nil, fmt.Errorf("%w: %q", ErrNoActive, r.Domain)
 	}
+	if err := m.acquire(ctx); err != nil {
+		return nil, err
+	}
 	cert, err := m.issue(ctx, st, g.Number, r)
+	<-m.slots
 	if err != nil {
 		return nil, err
 	}
@@ -400,13 +491,16 @@ func checkLeaf(der []byte, r LeafRequest, certs *genCerts, now time.Time) (*x509
 	switch {
 	case !samePublicKey(r.PublicKey, leaf.PublicKey):
 		return nil, fmt.Errorf("%w: wrong public key", errWrongLeaf)
-	case !sameNames(leaf.DNSNames, r.DNSNames) || !sameNames(ips, r.IPs) || !sameNames(uris, r.URIs) ||
-		len(leaf.EmailAddresses) > 0:
+	case !sameNames(leaf.DNSNames, r.DNSNames) || !sameNames(ips, r.IPs) || !sameNames(uris, r.URIs):
 		return nil, fmt.Errorf("%w: wrong names", errWrongLeaf)
 	case leaf.NotBefore.Before(r.NotBefore) || leaf.NotAfter.After(r.NotAfter) || !validAt(leaf, now):
 		return nil, fmt.Errorf("%w: wrong validity", errWrongLeaf)
+	case !asked(leaf, r):
+		return nil, fmt.Errorf("%w: subject or name form that was not asked for", errWrongLeaf)
 	case leaf.IsCA || leaf.KeyUsage&(x509.KeyUsageCertSign|x509.KeyUsageCRLSign) != 0:
 		return nil, fmt.Errorf("%w: leaf may sign certificates", errWrongLeaf)
+	case leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0:
+		return nil, fmt.Errorf("%w: leaf cannot be used in a handshake", errWrongLeaf)
 	case !slices.Equal(leaf.ExtKeyUsage, []x509.ExtKeyUsage{usage}) || len(leaf.UnknownExtKeyUsage) > 0:
 		return nil, fmt.Errorf("%w: wrong key usage", errWrongLeaf)
 	case !bytes.Equal(leaf.RawIssuer, issuer.RawSubject) || leaf.CheckSignatureFrom(issuer) != nil:
@@ -423,6 +517,46 @@ func checkLeaf(der []byte, r LeafRequest, certs *genCerts, now time.Time) (*x509
 		return nil, fmt.Errorf("verify: %w", err)
 	}
 	return leaf, nil
+}
+
+// The kinds of subject alternative names a request can ask for, as their
+// ASN.1 tags.
+const (
+	sanDNS = 2
+	sanURI = 6
+	sanIP  = 7
+)
+
+// asked reports whether the leaf names nothing beyond the request: its subject
+// is empty or a common name that is one of the names, and it has no other kind
+// of alternative name, which crypto/x509 would not show.
+func asked(leaf *x509.Certificate, r LeafRequest) bool {
+	names := slices.Concat(r.DNSNames, r.IPs, r.URIs)
+	if len(leaf.Subject.Names) > 1 {
+		return false
+	}
+	for _, attr := range leaf.Subject.Names {
+		value, ok := attr.Value.(string)
+		if !ok || !attr.Type.Equal(asn1.ObjectIdentifier{2, 5, 4, 3}) ||
+			!slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, value) }) {
+			return false
+		}
+	}
+	for _, ext := range leaf.Extensions {
+		if !ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 17}) {
+			continue
+		}
+		var general []asn1.RawValue
+		if rest, err := asn1.Unmarshal(ext.Value, &general); err != nil || len(rest) > 0 {
+			return false
+		}
+		for _, n := range general {
+			if n.Class != asn1.ClassContextSpecific || (n.Tag != sanDNS && n.Tag != sanURI && n.Tag != sanIP) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // sameNames compares two lists as multisets, DNS names without case.

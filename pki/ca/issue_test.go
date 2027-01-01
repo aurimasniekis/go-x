@@ -148,34 +148,55 @@ func TestCache(t *testing.T) {
 
 func TestRenewal(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
-	s := newSigner(t)
-	adoptSigner(t, e.m, s, s)
-	first := certificate(t, e.m, "d", "a.test")
-	if got := first.Leaf.NotAfter.Sub(first.Leaf.NotBefore); got != 24*time.Hour+5*time.Minute {
-		t.Errorf("validity = %s", got)
-	}
-	e.clock.Advance(11 * time.Hour)
-	certificate(t, e.m, "d", "a.test")
-	if s.Calls() != 1 {
-		t.Fatalf("renewed before half life")
-	}
-	e.clock.Advance(2 * time.Hour)
-	second := certificate(t, e.m, "d", "a.test")
-	if s.Calls() != 2 || second.Leaf.SerialNumber.Cmp(first.Leaf.SerialNumber) == 0 {
-		t.Fatalf("not renewed after half life")
-	}
-	// A failed renewal serves the leaf while it is valid, and no longer.
-	s.Err = errSink
-	e.clock.Advance(13 * time.Hour)
-	third := certificate(t, e.m, "d", "a.test")
-	if third.Leaf.SerialNumber.Cmp(second.Leaf.SerialNumber) != 0 {
-		t.Errorf("expected the cached leaf")
-	}
-	e.clock.Advance(12 * time.Hour)
-	_, err := e.m.Certificate(t.Context(), "d", "a.test")
-	wantErr(t, err, ca.ErrSigner)
-	wantErr(t, err, errSink)
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		s := newSigner(t)
+		adoptSigner(t, e.m, s, s)
+		get := func() string {
+			t.Helper()
+			cert := certificate(t, e.m, "d", "a.test")
+			synctest.Wait() // let a renewal beside it finish
+			return cert.Leaf.SerialNumber.String()
+		}
+		first := certificate(t, e.m, "d", "a.test")
+		if got := first.Leaf.NotAfter.Sub(first.Leaf.NotBefore); got != 24*time.Hour+5*time.Minute {
+			t.Errorf("validity = %s", got)
+		}
+		serial := first.Leaf.SerialNumber.String()
+		e.clock.Advance(11 * time.Hour)
+		if get() != serial || s.Calls() != 1 {
+			t.Fatalf("renewed before half life")
+		}
+		e.clock.Advance(2 * time.Hour)
+		if got := get(); got != serial {
+			t.Errorf("the caller waited for the renewal")
+		}
+		second := get()
+		if second == serial || s.Calls() != 2 {
+			t.Fatalf("not renewed after half life, %d calls", s.Calls())
+		}
+		// A failed renewal serves the leaf while it is valid, is not retried
+		// on every call, and the error shows once nothing valid is left.
+		s.Err = errSink
+		e.clock.Advance(13 * time.Hour)
+		for range 5 {
+			if get() != second {
+				t.Fatalf("expected the cached leaf")
+			}
+		}
+		if s.Calls() != 3 {
+			t.Errorf("%d calls, want one failed renewal", s.Calls())
+		}
+		e.clock.Advance(31 * time.Second)
+		get()
+		if s.Calls() != 4 {
+			t.Errorf("%d calls, want a retry after the pause", s.Calls())
+		}
+		e.clock.Advance(12 * time.Hour)
+		_, err := e.m.Certificate(t.Context(), "d", "a.test")
+		wantErr(t, err, ca.ErrSigner)
+		wantErr(t, err, errSink)
+	})
 }
 
 func TestNoLeafOutlivesItsIssuer(t *testing.T) {
@@ -222,7 +243,7 @@ func TestHosts(t *testing.T) {
 		}
 	}
 	kelvin := string(rune(0x212A)) + ".test" // lower-cases to an ASCII letter
-	for _, host := range []string{"", ".", "a..test", "*.test", "a.test:443", "-a.test", "a b", "1.2.3", "fe80::1%eth0", kelvin, "a.test/x", strings.Repeat("a", 64) + ".test"} {
+	for _, host := range []string{"", ".", "a..test", "*.test", "a.test:443", "0x7f000001", "a.0x1", "a.0X", "-a.test", "a b", "1.2.3", "fe80::1%eth0", kelvin, "a.test/x", strings.Repeat("a", 64) + ".test"} {
 		_, err := e.m.Certificate(t.Context(), "", host)
 		wantErr(t, err, ca.ErrInvalidRequest)
 	}

@@ -22,12 +22,15 @@
 //     [Manager.Maintain] renews issuers and retires what is due.
 //
 // A Manager is safe for concurrent use. It keeps what it loaded until
-// [Manager.Reload] or [Manager.Maintain], so call Maintain periodically,
-// also to see what other processes changed. The zero Manager is not usable;
+// [Manager.Reload] or [Manager.Maintain] reads it again, or until it reaches
+// the maximum age (see [WithMaxStateAge]), so call Maintain periodically, also
+// to see what other processes changed. The zero Manager is not usable;
 // the zero [Memory] and [Spec] are.
 //
 // There is no CRL, OCSP or ACME: leaves are short-lived, and a revoked root
-// has to leave the clients' trust stores. Keys cannot be reliably erased from
+// has to leave the clients' trust stores. A leaked issuer below a root that
+// belongs to somebody else stays trusted as long as that root is: see
+// [Manager.Revoke] and [StillTrustedError]. Keys cannot be reliably erased from
 // the memory of a Go process.
 //
 // The catest package has the conformance suite for a Store and a fake

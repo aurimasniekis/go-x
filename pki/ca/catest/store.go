@@ -111,6 +111,80 @@ func Run(t *testing.T, newStore func(t *testing.T) ca.Store) {
 		}
 	})
 
+	t.Run("ConcurrentFirstSave", func(t *testing.T) {
+		t.Parallel()
+		s := newStore(t)
+		// An SQL store must turn a duplicate key into ErrConflict here.
+		for _, domain := range []string{"a", "b", "c", "d"} {
+			var wg sync.WaitGroup
+			errs := make([]error, 16)
+			for i := range errs {
+				wg.Go(func() { errs[i] = s.Save(context.WithoutCancel(t.Context()), domain, []byte("w"), 0) })
+			}
+			wg.Wait()
+			onlyOne(t, errs)
+		}
+	})
+
+	t.Run("Binary", func(t *testing.T) {
+		t.Parallel()
+		s := newStore(t)
+		// Documents are opaque: every byte value, and the size of a domain
+		// with a long history.
+		doc := make([]byte, 256<<10)
+		for i := range doc {
+			doc[i] = byte(i + i>>8)
+		}
+		save(t, s, "d", string(doc), 0)
+		got, version := load(t, s, "d")
+		if got != string(doc) {
+			t.Fatalf("Load returned %d other bytes", len(got))
+		}
+		save(t, s, "d", "short", version)
+		if got, _ := load(t, s, "d"); got != "short" {
+			t.Errorf("after a shorter document Load returned %d bytes", len(got))
+		}
+	})
+
+	t.Run("Canceled", func(t *testing.T) {
+		t.Parallel()
+		s := newStore(t)
+		save(t, s, "d", "kept", 0)
+		_, version := load(t, s, "d")
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := s.Save(canceled, "d", []byte("lost"), version); !errors.Is(err, context.Canceled) {
+			t.Errorf("Save = %v, want context.Canceled", err)
+		}
+		if err := s.Save(canceled, "new", []byte("lost"), 0); !errors.Is(err, context.Canceled) {
+			t.Errorf("first Save = %v, want context.Canceled", err)
+		}
+		if doc, now := load(t, s, "d"); doc != "kept" || now != version {
+			t.Errorf("a canceled Save changed the document to %q, %d", doc, now)
+		}
+		if doc, now := load(t, s, "new"); doc != "" || now != 0 {
+			t.Errorf("a canceled Save created a document")
+		}
+	})
+
+	t.Run("Independent", func(t *testing.T) {
+		t.Parallel()
+		s := newStore(t)
+		save(t, s, "a", "a1", 0)
+		save(t, s, "b", "b1", 0)
+		_, b := load(t, s, "b")
+		_, a := load(t, s, "a")
+		for range 3 {
+			save(t, s, "a", "more", a)
+			_, a = load(t, s, "a")
+		}
+		// Saves of one domain leave the version of another valid.
+		save(t, s, "b", "b2", b)
+		if doc, _ := load(t, s, "a"); doc != "more" {
+			t.Errorf("Load(a) = %q", doc)
+		}
+	})
+
 	t.Run("Concurrent", func(t *testing.T) {
 		t.Parallel()
 		s := newStore(t)
@@ -124,17 +198,23 @@ func Run(t *testing.T, newStore func(t *testing.T) ca.Store) {
 			})
 		}
 		wg.Wait()
-		won := 0
-		for _, err := range errs {
-			switch {
-			case err == nil:
-				won++
-			case !errors.Is(err, ca.ErrConflict):
-				t.Errorf("Save = %v, want nil or ErrConflict", err)
-			}
-		}
-		if won != 1 {
-			t.Errorf("%d concurrent saves of one version succeeded, want 1", won)
-		}
+		onlyOne(t, errs)
 	})
+}
+
+// onlyOne checks that exactly one of several saves of one version succeeded.
+func onlyOne(t *testing.T, errs []error) {
+	t.Helper()
+	won := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			won++
+		case !errors.Is(err, ca.ErrConflict):
+			t.Errorf("Save = %v, want nil or ErrConflict", err)
+		}
+	}
+	if won != 1 {
+		t.Errorf("%d concurrent saves of one version succeeded, want 1", won)
+	}
 }

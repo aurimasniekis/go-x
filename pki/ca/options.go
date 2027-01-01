@@ -19,6 +19,8 @@ const (
 	DefaultCacheSize    = 4096
 	DefaultMinAnnounce  = time.Minute
 	DefaultIssueTimeout = 30 * time.Second
+	DefaultIssueLimit   = 64
+	DefaultMaxStateAge  = 24 * time.Hour
 )
 
 // WithClock sets the source of the current time. The default is time.Now. A
@@ -104,10 +106,41 @@ func WithCacheSize(n int) Option {
 	}
 }
 
-// WithIssueTimeout bounds one issue by [Manager.Certificate], which does not
-// end when a waiting caller is canceled. The default is
-// [DefaultIssueTimeout]. A Signer has to honor its context for the bound to
-// hold.
+// WithIssueLimit bounds the issues in progress, of [Manager.Certificate] and
+// [Manager.Issue] together. Above it, a caller waits under its own context.
+// The default is [DefaultIssueLimit]; below one is [ErrInvalidOption].
+func WithIssueLimit(n int) Option {
+	return func(m *Manager) error {
+		if n < 1 {
+			return fmt.Errorf("%w: issue limit below one", ErrInvalidOption)
+		}
+		m.slots = make(chan struct{}, n)
+		return nil
+	}
+}
+
+// WithMaxStateAge sets how long a loaded domain is used without a successful
+// read of the store. After it, the Manager reads again before it answers, and
+// refuses with [ErrStale] if it cannot: a process cut off from the store does
+// not go on signing for a generation that may have been revoked. The default,
+// [DefaultMaxStateAge], rides out a store outage of a day and equals the
+// default leaf lifetime; with [Manager.Maintain] running hourly it is only
+// reached when that has failed all day. Make it shorter where a revocation
+// has to reach a cut-off process sooner. Zero removes the limit; a negative
+// value is [ErrInvalidOption].
+func WithMaxStateAge(d time.Duration) Option {
+	return func(m *Manager) error {
+		if d < 0 {
+			return fmt.Errorf("%w: negative state age", ErrInvalidOption)
+		}
+		m.maxAge = d
+		return nil
+	}
+}
+
+// WithIssueTimeout bounds one issue by [Manager.Certificate], from the moment
+// it may start (see [WithIssueLimit]). The default is [DefaultIssueTimeout].
+// A Signer has to honor its context for the bound to hold.
 func WithIssueTimeout(d time.Duration) Option {
 	return func(m *Manager) error {
 		if d <= 0 {

@@ -32,8 +32,13 @@ func validDNSName(name string, wildcard bool) bool {
 			}
 		}
 	}
-	// A numeric last label is a mistyped address, not a name.
-	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+	// A numeric last label is a mistyped address, not a name, and some clients
+	// read a hexadecimal one as an address too.
+	last := strings.ToLower(labels[len(labels)-1])
+	if hex, ok := strings.CutPrefix(last, "0x"); ok && strings.Trim(hex, "0123456789abcdef") == "" {
+		return false
+	}
+	return strings.Trim(last, "0123456789") != ""
 }
 
 // parseIP returns the canonical form of an address without a zone.

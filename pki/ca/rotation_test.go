@@ -98,6 +98,32 @@ type testCA struct {
 	key  *ecdsa.PrivateKey
 }
 
+// constrained makes an issuer with name constraints below root.
+func constrained(t *testing.T, root testCA, permitted, excluded []string) testCA {
+	t.Helper()
+	return customCA(t, root, func(c *x509.Certificate) {
+		c.PermittedDNSDomains, c.ExcludedDNSDomains = permitted, excluded
+	})
+}
+
+// customCA makes an issuer below root, changed by edit.
+func customCA(t *testing.T, root testCA, edit func(*x509.Certificate)) testCA {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(t, err)
+	tmpl := &x509.Certificate{
+		Subject:   pkix.Name{CommonName: "custom issuer"},
+		NotBefore: start.Add(-time.Hour), NotAfter: start.Add(24 * 365 * time.Hour),
+		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true, MaxPathLenZero: true,
+	}
+	edit(tmpl)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, root.cert, key.Public(), root.key)
+	must(t, err)
+	cert, err := x509.ParseCertificate(der)
+	must(t, err)
+	return testCA{cert, key}
+}
+
 func makeCA(t *testing.T, name string, pathLen int, parent *testCA, key *ecdsa.PrivateKey) testCA {
 	t.Helper()
 	if key == nil {

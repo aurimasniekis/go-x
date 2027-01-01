@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -131,7 +132,7 @@ func (m *Manager) newManaged(domain string, number int64, s Spec, now time.Time)
 	}
 	return genRecord{
 		Number: number, Root: rootDER, Chain: [][]byte{issuerDER},
-		RootKey: sealedRoot, IssuerKey: issuerKey, CreatedAt: now, Spec: s,
+		RootKey: sealedRoot, IssuerKey: issuerKey, CreatedAt: now, Spec: storedSpec(s),
 	}, nil
 }
 
@@ -177,6 +178,8 @@ func checkCA(c *x509.Certificate, below int, now time.Time) error {
 		return fmt.Errorf("%w: %q may not sign certificates", ErrInvalidCA, c.Subject)
 	case !validAt(c, now):
 		return fmt.Errorf("%w: %q is not valid now", ErrInvalidCA, c.Subject)
+	case len(c.UnhandledCriticalExtensions) > 0:
+		return fmt.Errorf("%w: %q has a critical extension that clients may refuse", ErrInvalidCA, c.Subject)
 	case !allowsDepth(c, below):
 		return fmt.Errorf("%w: path length of %q is %d, need at least %d", ErrInvalidCA, c.Subject, c.MaxPathLen, below)
 	}
@@ -210,6 +213,22 @@ func checkExternal(root *x509.Certificate, chain []*x509.Certificate, now time.T
 		if err := c.CheckSignatureFrom(parent); err != nil {
 			return fmt.Errorf("%w: %q is not signed by the next certificate: %w", ErrInvalidCA, c.Subject, err)
 		}
+		if !bytes.Equal(c.RawIssuer, parent.RawSubject) {
+			return fmt.Errorf("%w: %q does not name the next certificate as its issuer", ErrInvalidCA, c.Subject)
+		}
+	}
+	// What a client will do with it: an issuer that does not verify for
+	// servers would only show once it is active.
+	roots, inter := x509.NewCertPool(), x509.NewCertPool()
+	roots.AddCert(root)
+	for _, c := range chain[1:] {
+		inter.AddCert(c)
+	}
+	if _, err := chain[0].Verify(x509.VerifyOptions{
+		Roots: roots, Intermediates: inter, CurrentTime: now,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}); err != nil {
+		return fmt.Errorf("%w: the issuer does not verify for servers: %w", ErrInvalidCA, err)
 	}
 	return nil
 }

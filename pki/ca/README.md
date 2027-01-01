@@ -64,12 +64,40 @@ the first certificate of a `Request` is installed.
 
 Leaves are P-256, for one name or address through `Certificate`, valid 24
 hours from now and backdated five minutes. They are cached (4096 at most),
-renewed at half their life, issued once for concurrent callers and never
-outlive their issuer or root.
+issued once for concurrent callers and never outlive their issuer or root.
+Past half its life a leaf is renewed beside the callers, who get the cached
+one at once while it is valid; a failed renewal is tried again half a minute
+later. At most 64 issues run at a time (`WithIssueLimit`), the others wait,
+and one that nobody waits for any more is canceled.
 
 Each domain is one document in the `Store`, saved with compare-and-swap. That
 one write is what makes a change happen. Private keys in it are sealed, bound
 to domain, generation and role.
+
+## Revoking
+
+`Revoke` takes the generation's root out of the bundle, together with every
+older root that cross-signed it and is not active. Two cases cannot be ended
+here, and `Revoke` says so with a `*StillTrustedError` after it saved the
+revocation:
+
+```go
+err := m.Revoke(ctx, "internal", number, "key leaked")
+if still, ok := errors.AsType[*ca.StillTrustedError](err); ok {
+    // Revoked, but still.Through's root accepts the keys.
+} else if err != nil {
+    return err // not revoked
+}
+```
+
+- The **active** generation cross-signed the revoked one: rotate, then remove
+  it.
+- The root belongs to somebody else and another generation hangs below it:
+  **a leaked issuer under an external root needs a new root** (or its owner's
+  own revocation). The same holds when it was the only generation: clients
+  that trust that root for other reasons still accept the leaked key.
+
+A revoked issuer or root cannot be adopted into the domain again.
 
 ## Audit
 
@@ -86,24 +114,42 @@ between leaves a record of a change that did not happen.
 - **No CRL, OCSP or ACME.** A client that trusts a revoked root goes on
   trusting it until it reads its trust store again.
 - **Other processes** keep issuing with what they loaded, a revoked
-  generation included, until their next `Reload` or `Maintain`.
+  generation included, until their next successful `Reload` or `Maintain`.
+  One that cannot read the store refuses with `ErrStale` after 24 hours
+  (`WithMaxStateAge`). That default rides out a store outage of a day and
+  equals the leaf lifetime; shorten it if a revocation must reach a cut-off
+  process sooner.
 - **The store is trusted for integrity.** Sealing keeps keys secret and in
   their place; it does not stop somebody who can write the store from adding
   a root of their own or putting an old document back. Deleted keys remain in
   backups and old copies.
-- **It signs what it is asked to.** `Certificate` issues for any valid host,
-  so limit who can ask, for example with your own check before it or with name
-  constraints.
+- **It signs what it is asked to.** `Certificate` issues for any valid host.
+  With `GetCertificate` the client chooses the name, so unauthenticated
+  clients can cause signing (with a remote `Signer`, calls to it), evict
+  cached leaves and fill the audit log. Check the name before you call, or
+  constrain the CA. No public suffix list is consulted: `*.co.uk` is signed
+  like any other name.
+- **Clocks matter.** One that jumps forward lets `Activate` and `Retire`
+  pass early; one before a root's start gives `ErrExpired`.
 - **Restoring the store** from a backup needs a restart: a running Manager
   does not go back to a version it has replaced.
 - **Name constraints** are opt-in (`Spec.PermittedDNS`, `ExcludedDNS`).
   DNS constraints do not restrict addresses or URIs, and not every client
-  enforces constraints on a root.
+  enforces constraints on a root. `Adopt` and `Install` do not compare them
+  with those of the domain's other generations.
 - **A Signer** is checked for what it returns, not for what else it signs; it
   has to enforce its own limits.
 - **Resealing** is not offered: a root key stays sealed with the key version
   it was made with, so keep old sealing keys while documents use them.
 - Go cannot reliably erase keys from memory.
+
+## Upgrading
+
+The stored document has a format number, and a reader refuses a format or a
+field it does not know. A release that changes the stored shape raises the
+number and says so in the changelog: stop every process that writes the
+store, or upgrade all of them, before the first one makes a change. Old
+processes then fail closed; they do not overwrite what they cannot read.
 
 ## Guides
 

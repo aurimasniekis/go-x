@@ -31,6 +31,10 @@ type Signer struct {
 	// signer that answers with something else than asked.
 	Alter func(r *ca.LeafRequest)
 
+	// Template, when set, changes each certificate before it is signed, to
+	// make a signer that adds what nobody asked for.
+	Template func(t *x509.Certificate)
+
 	// Err, when set, is returned by Sign.
 	Err error
 
@@ -122,6 +126,9 @@ func (s *Signer) Sign(ctx context.Context, r ca.LeafRequest) ([][]byte, error) {
 			return nil, fmt.Errorf("catest: URI: %w", err)
 		}
 		t.URIs = append(t.URIs, u)
+	}
+	if s.Template != nil {
+		s.Template(t)
 	}
 	der, err := x509.CreateCertificate(rand.Reader, t, s.Issuer, r.PublicKey, s.IssuerKey)
 	if err != nil {
