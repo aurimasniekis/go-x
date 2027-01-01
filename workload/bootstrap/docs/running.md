@@ -1,0 +1,108 @@
+---
+title: The roles of the binary
+weight: 20
+summary: "Command lines, configuration documents, exit codes, and what exec keeps unchanged."
+---
+
+```text
+bootstrap [exec] [--config DIR] [--] COMMAND [ARGUMENT...]
+bootstrap hold
+bootstrap probe [--input FILE]
+bootstrap relay [--config DIR]
+bootstrap version
+```
+
+`DIR` is `/run/bootstrap` by default. A command that is named like a role, or
+begins with `-`, needs `exec --`; `bootstrap.Wrap` always writes it.
+
+## Exit codes
+
+| Code | Meaning |
+| ---- | ------- |
+| 125 | the bootstrap failed: usage, configuration, unknown protocol |
+| 126 | the command was found and cannot be executed |
+| 127 | the command was not found |
+| 75 | `relay` only: its interface is gone; start it again |
+
+Any other code of an `exec` workload is the command's own.
+
+## exec
+
+`exec` reads `config.json`, once, changes the environment and calls
+`execve`. The command is then the same process: as process 1 it gets the
+signals itself. Arguments, user, groups, capabilities, working directory, open
+files, resource limits and the environment stay as they were, except for what
+the document adds. See [Limits](../README.md) for ignored signals.
+
+```json
+{
+  "protocol": 1,
+  "env": {"HTTP_PROXY": "http://proxy.internal:3128"},
+  "force": {"NO_PROXY": ""},
+  "trust_dir": "/run/trust",
+  "report": "/tmp/bootstrap-report.json"
+}
+```
+
+| Field | Meaning |
+| ----- | ------- |
+| `env` | set unless the image or the user set the variable, even to nothing |
+| `force` | set always |
+| `trust_dir` | directory with `full.pem`, `extra.pem` and optionally `trust.p12`, as `pki/trust` writes them; the variables of its built-in adapters are pointed at them, except those already set |
+| `report` | file to write the names of what was set, forced and kept, and warnings |
+
+Write it with `bootstrap.Config.Marshal`. A missing document, an unknown
+protocol or field, and a `trust_dir` without readable `full.pem` and
+`extra.pem` end with 125, and the command does not run. A report that cannot
+be written is a warning: the command runs. Without `trust.p12` Java gets no
+variable, and the report says so.
+
+The command can read the document, so it holds no secret. The report is
+written where the workload can change it: do not decide anything from it.
+
+PATH is searched as `execvp` does, with the PATH that the command gets. A
+script without an interpreter line is not run through a shell.
+
+## hold
+
+Prints `bootstrap: holding` on standard error once SIGTERM and SIGINT stop it
+with exit code 0, and then waits.
+
+## probe
+
+Reads one `probe.Input` as JSON from standard input, or from `--input`, and
+writes the `probe.Output`. Exit code 0 means the probe ran, not that
+isolation holds: read the levels. As in `isolation/probe`, a refused
+connection to a prohibited target is `unknown`, never proof.
+
+## relay
+
+Reads `relay.json` from its configuration directory:
+
+```json
+{
+  "protocol": 1,
+  "listen": "10.90.0.2",
+  "ports": [80, 443],
+  "dns": true,
+  "gateway": "gateway.example.com:7443"
+}
+```
+
+Beside it lie `gateway.pem`, the CA certificates that verify the gateway, and
+`token`. Both names can be changed with `roots_file` and `token_file`;
+`server_name` and `sources` are those of `relay.ClientConfig`, whose
+defaults and checks apply.
+
+- **The directory must be out of the workload's reach.** Run the relay in its
+  own container. The token is what the gateway trusts, and the token file is
+  read for every stream.
+- **Renew the token** by replacing the file, best by renaming a new one over
+  it.
+- `relay.Run` binds to the interface of `listen` and fails when it cannot.
+  When that interface is lost it ends with exit code 75. The relay does not
+  restart itself: whatever supervises it should.
+- SIGTERM and SIGINT end it with exit code 0.
+
+For what the relay itself guarantees and does not, see the
+[network/relay documentation](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/relay).
