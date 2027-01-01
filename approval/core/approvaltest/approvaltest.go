@@ -120,6 +120,11 @@ func Run(t *testing.T, newStore func(t *testing.T) approval.Store) {
 		{"CurrentRequirement", currentRequirement},
 		{"Invalidation", invalidation},
 		{"Reject", reject},
+		{"VoterRejects", voterRejects},
+		{"StaleVote", staleVote},
+		{"Administrator", administrator},
+		{"TakeoverCaps", takeoverCaps},
+		{"TakeoverFields", takeoverFields},
 		{"Cancel", cancel},
 		{"Revoke", revoke},
 		{"Consume", consume},
@@ -243,8 +248,6 @@ func twoStepVotes(t *testing.T, newStore func(t *testing.T) approval.Store) {
 	noErr(t, err)
 	equal(t, "step after one of two", r.Step, 1)
 	_, err = e.m.Decide(ctx, r.ID, yes("lena"))
-	wantErr(t, err, approval.ErrDuplicateVote)
-	_, err = e.m.Decide(ctx, r.ID, approval.Vote{Actor: "lena"})
 	wantErr(t, err, approval.ErrDuplicateVote)
 	r, err = e.m.Decide(ctx, r.ID, yes("liam"))
 	noErr(t, err)
@@ -571,6 +574,39 @@ func currentRequirement(t *testing.T, newStore func(t *testing.T) approval.Store
 	noErr(t, err)
 	equal(t, "the lead vote still counts", got.State, approval.Approved)
 
+	// One vote does not meet two steps of one group.
+	o.Resource = "service/twice"
+	twoLeads := approval.Requirement{Steps: []approval.Step{{Approvers: "leads", Count: 1}, {Approvers: "leads", Count: 1}}}
+	r = e.request(t, o, twoLeads)
+	got, err = e.m.Decide(ctx, r.ID, yes("lena"))
+	noErr(t, err)
+	equal(t, "state", got.State, approval.Pending)
+	equal(t, "step", got.Step, 2)
+
+	// Distinct approvers asked for later discount a second vote of one person.
+	o.Resource = "service/distinct"
+	both := approval.Requirement{Steps: []approval.Step{{Approvers: "leads", Count: 1}, {Approvers: "owners", Count: 1}}}
+	r = e.request(t, o, both)
+	for range 2 {
+		_, err = e.m.Decide(ctx, r.ID, yes("lena"))
+		noErr(t, err)
+	}
+	apart := both
+	apart.DistinctApprovers = true
+	got, err = e.m.Consume(ctx, r.ID, o, apart)
+	wantErr(t, err, approval.ErrInsufficient)
+	equal(t, "open step", got.Step, 2)
+
+	// Taking a requirement over does not extend a pending deadline.
+	o.Resource = "service/deadline"
+	r = e.request(t, o, one)
+	e.clock.Advance(time.Minute)
+	later := two
+	later.DecideIn = 2 * time.Hour
+	got = e.request(t, o, later)
+	equal(t, "count", got.Requirement.Steps[0].Count, 2)
+	equal(t, "deadline", got.ExpiresAt, r.ExpiresAt)
+
 	// Shorter validity and fewer uses apply at once.
 	o.Resource = "service/limits"
 	many := one
@@ -638,7 +674,20 @@ func invalidation(t *testing.T, newStore func(t *testing.T) approval.Store) {
 		{approval.InvalidateOnAnyChange, "revision", func(q *approval.Requirement) { q.Revision = "r2" }, true},
 		{approval.InvalidateOnMaterialChange, "revision", func(q *approval.Requirement) { q.Revision = "r2" }, false},
 		{approval.InvalidateOnMaterialChange, "permission", func(q *approval.Requirement) { q.Permission = "x2" }, true},
-		{approval.InvalidateOnMaterialChange, "requirement", func(q *approval.Requirement) { q.ValidFor = time.Hour }, true},
+		{approval.InvalidateOnMaterialChange, "valid for", func(q *approval.Requirement) { q.ValidFor = time.Hour }, true},
+		{approval.InvalidateOnMaterialChange, "uses", func(q *approval.Requirement) { q.Uses = 2 }, true},
+		{approval.InvalidateOnMaterialChange, "steps", func(q *approval.Requirement) {
+			q.Steps = []approval.Step{{Approvers: "owners", Count: 1}}
+		}, true},
+		{approval.InvalidateOnMaterialChange, "self approval", func(q *approval.Requirement) { q.AllowSelfApproval = true }, true},
+		{approval.InvalidateOnMaterialChange, "originator", func(q *approval.Requirement) { q.ExcludeOriginator = true }, true},
+		{approval.InvalidateOnMaterialChange, "owner", func(q *approval.Requirement) { q.ExcludeOwner = true }, true},
+		{approval.InvalidateOnMaterialChange, "distinct", func(q *approval.Requirement) { q.DistinctApprovers = true }, true},
+		{approval.InvalidateOnMaterialChange, "min groups", func(q *approval.Requirement) { q.MinGroups = 1 }, true},
+		// The stored strategy applies when the current one is the default.
+		{approval.InvalidateOnChange, "then revalidate", func(q *approval.Requirement) {
+			q.Invalidation, q.PolicyDigest = approval.Revalidate, "p2"
+		}, true},
 	} {
 		name := fmt.Sprint(tc.strategy, " ", tc.name)
 		o := op()
@@ -692,6 +741,216 @@ func invalidation(t *testing.T, newStore func(t *testing.T) approval.Store) {
 		_, err = e.m.Request(ctx, o, oneStep())
 		wantErr(t, err, approval.ErrInvalidRequirement)
 		equal(t, "state", e.state(t, r.ID), approval.Approved)
+	}
+}
+
+func voterRejects(t *testing.T, newStore func(t *testing.T) approval.Store) {
+	t.Helper()
+	e := newEnv(t, newStore)
+	ctx := t.Context()
+	for name, tc := range map[string]struct {
+		approvals []string
+		rejecter  string
+	}{
+		"in the open step":   {[]string{"lena"}, "lena"},
+		"after their step":   {[]string{"lena", "liam"}, "liam"},
+		"also in the next":   {[]string{"liam", "lena"}, "lena"},
+		"after another step": {[]string{"lena", "liam", "omar"}, "liam"},
+	} {
+		o := op()
+		o.Resource = name
+		req := twoSteps()
+		req.Steps[1].Count = 2
+		r := e.request(t, o, req)
+		for _, actor := range tc.approvals {
+			_, err := e.m.Decide(ctx, r.ID, yes(actor))
+			noErr(t, err)
+		}
+		got, err := e.m.Decide(ctx, r.ID, approval.Vote{Actor: tc.rejecter})
+		noErr(t, err)
+		equal(t, name, got.State, approval.Rejected)
+		stored, err := e.m.Get(ctx, r.ID)
+		noErr(t, err)
+		equal(t, name+" votes", len(stored.Decisions), len(tc.approvals)+1)
+	}
+}
+
+func staleVote(t *testing.T, newStore func(t *testing.T) approval.Store) {
+	t.Helper()
+	e := newEnv(t, newStore)
+	ctx := t.Context()
+	r := e.request(t, op(), twoSteps())
+	seen := r.Version
+	_, err := e.m.Decide(ctx, r.ID, approval.Vote{Actor: "lena", Approve: true, Version: seen})
+	noErr(t, err)
+	_, err = e.m.Decide(ctx, r.ID, approval.Vote{Actor: "liam", Approve: true, Version: seen})
+	wantErr(t, err, approval.ErrStaleVote)
+	more := twoSteps()
+	more.Steps[0].Count = 3
+	now := e.request(t, op(), more)
+	_, err = e.m.Decide(ctx, r.ID, approval.Vote{Actor: "liam", Version: now.Version - 1})
+	wantErr(t, err, approval.ErrStaleVote)
+	_, err = e.m.Decide(ctx, r.ID, approval.Vote{Actor: "liam", Approve: true, Version: now.Version})
+	noErr(t, err)
+}
+
+func administrator(t *testing.T, newStore func(t *testing.T) approval.Store) {
+	t.Helper()
+	isAdmin := func(_ context.Context, actor string, _ approval.Operation) (bool, error) {
+		if actor == "broken" {
+			return true, errHook
+		}
+		return actor == "root", nil
+	}
+	e := newEnv(t, newStore, approval.WithAdministrator(isAdmin))
+	ctx := t.Context()
+
+	pending := e.request(t, op(), oneStep())
+	_, err := e.m.Revoke(ctx, pending.ID, "lena")
+	wantErr(t, err, approval.ErrNotApproved)
+	_, err = e.m.Revoke(ctx, pending.ID, "broken")
+	wantErr(t, err, errHook)
+	equal(t, "state", e.state(t, pending.ID), approval.Pending)
+	got, err := e.m.Revoke(ctx, pending.ID, "root")
+	noErr(t, err)
+	equal(t, "state", got.State, approval.Revoked)
+	equal(t, "stored state", e.state(t, pending.ID), approval.Revoked)
+	_, err = e.m.Decide(ctx, pending.ID, yes("lena"))
+	wantErr(t, err, approval.ErrNotPending)
+	_, err = e.m.Revoke(ctx, pending.ID, "root")
+	wantErr(t, err, approval.ErrNotApproved)
+
+	done := e.approved(t, op(), oneStep())
+	_, err = e.m.Revoke(ctx, done.ID, "mallory")
+	wantErr(t, err, approval.ErrNotApprover)
+	_, err = e.m.Revoke(ctx, done.ID, "broken")
+	wantErr(t, err, errHook)
+	equal(t, "state", e.state(t, done.ID), approval.Approved)
+	_, err = e.m.Revoke(ctx, done.ID, "root")
+	noErr(t, err)
+	_, err = e.m.Consume(ctx, done.ID, op(), oneStep())
+	wantErr(t, err, approval.ErrNotApproved)
+
+	// Without the option nobody is an administrator.
+	plain := newEnv(t, newStore)
+	r := plain.request(t, op(), oneStep())
+	_, err = plain.m.Revoke(ctx, r.ID, "root")
+	wantErr(t, err, approval.ErrNotApproved)
+	r = plain.approved(t, op(), oneStep())
+	_, err = plain.m.Revoke(ctx, r.ID, "root")
+	wantErr(t, err, approval.ErrNotApprover)
+}
+
+// takeoverCaps checks that no replacement requirement gives votes already cast
+// more uses or a longer validity.
+func takeoverCaps(t *testing.T, newStore func(t *testing.T) approval.Store) {
+	t.Helper()
+	e := newEnv(t, newStore)
+	ctx := t.Context()
+	more := func(req approval.Requirement) approval.Requirement {
+		req.Uses, req.ValidFor, req.ExcludeOwner = approval.MaxUses, time.Hour, true
+		return req
+	}
+	capped := func(name string, r approval.Request) {
+		t.Helper()
+		equal(t, name+" uses", r.Requirement.Uses, 1)
+		equal(t, name+" uses left", r.UsesLeft, 1)
+		equal(t, name+" validity", r.Requirement.ValidFor, approval.DefaultValidFor)
+	}
+	two := oneStep()
+	two.Steps[0].Count = 2
+
+	o := op()
+	o.Resource = "approved"
+	r := e.approved(t, o, oneStep())
+	got := e.request(t, o, more(oneStep()))
+	equal(t, "joined", got.ID, r.ID)
+	equal(t, "state", got.State, approval.Approved)
+	capped("approved", got)
+	equal(t, "expires", got.ExpiresAt, r.ExpiresAt)
+	_, err := e.m.Consume(ctx, r.ID, o, more(oneStep()))
+	noErr(t, err)
+	_, err = e.m.Consume(ctx, r.ID, o, more(oneStep()))
+	wantErr(t, err, approval.ErrUsed)
+
+	o.Resource = "reopened"
+	r = e.approved(t, o, oneStep())
+	got, err = e.m.Consume(ctx, r.ID, o, more(two))
+	wantErr(t, err, approval.ErrInsufficient)
+	capped("reopened", got)
+	got, err = e.m.Decide(ctx, r.ID, yes("liam"))
+	noErr(t, err)
+	capped("approved again", got)
+	equal(t, "expires", got.ExpiresAt, got.ApprovedAt.Add(approval.DefaultValidFor))
+
+	o.Resource = "pending"
+	r = e.request(t, o, two)
+	_, err = e.m.Decide(ctx, r.ID, yes("lena"))
+	noErr(t, err)
+	got = e.request(t, o, more(oneStep()))
+	equal(t, "state", got.State, approval.Approved)
+	capped("pending", got)
+	equal(t, "expires", got.ExpiresAt, got.ApprovedAt.Add(approval.DefaultValidFor))
+
+	// Before anybody approved there is nothing to protect.
+	o.Resource = "unvoted"
+	e.request(t, o, oneStep())
+	got = e.request(t, o, more(oneStep()))
+	equal(t, "uses left", got.UsesLeft, approval.MaxUses)
+	equal(t, "validity", got.Requirement.ValidFor, time.Hour)
+}
+
+// takeoverFields checks that a repeated request takes over every rule the
+// stored requirement lacks.
+func takeoverFields(t *testing.T, newStore func(t *testing.T) approval.Store) {
+	t.Helper()
+	e := newEnv(t, newStore)
+	lax := oneStep()
+	lax.AllowSelfApproval = true
+	type field struct {
+		stored approval.Requirement
+		change func(*approval.Requirement)
+		has    func(approval.Requirement) bool
+	}
+	fields := map[string]field{
+		"self approval": {
+			lax,
+			func(q *approval.Requirement) { q.AllowSelfApproval = false },
+			func(q approval.Requirement) bool { return !q.AllowSelfApproval },
+		},
+		"originator": {
+			oneStep(),
+			func(q *approval.Requirement) { q.ExcludeOriginator = true },
+			func(q approval.Requirement) bool { return q.ExcludeOriginator },
+		},
+		"owner": {
+			oneStep(),
+			func(q *approval.Requirement) { q.ExcludeOwner = true },
+			func(q approval.Requirement) bool { return q.ExcludeOwner },
+		},
+		"distinct": {
+			oneStep(),
+			func(q *approval.Requirement) { q.DistinctApprovers = true },
+			func(q approval.Requirement) bool { return q.DistinctApprovers },
+		},
+		"min groups": {
+			oneStep(),
+			func(q *approval.Requirement) { q.MinGroups = 1 },
+			func(q approval.Requirement) bool { return q.MinGroups == 1 },
+		},
+	}
+	for name := range fields {
+		tc := fields[name]
+		o := op()
+		o.Resource = name
+		r := e.request(t, o, tc.stored)
+		current := tc.stored
+		tc.change(&current)
+		got := e.request(t, o, current)
+		equal(t, name+" joined", got.ID, r.ID)
+		stored, err := e.m.Get(t.Context(), r.ID)
+		noErr(t, err)
+		equal(t, name, tc.has(stored.Requirement), true)
 	}
 }
 
@@ -910,6 +1169,21 @@ func storeWrites(t *testing.T, newStore func(t *testing.T) approval.Store) {
 	equal(t, "votes after a failed save", len(got.Decisions), 0)
 	noErr(t, e.store.Save(ctx, next, vote, nil))
 	wantErr(t, e.store.Save(ctx, next, nil, nil), approval.ErrConflict)
+
+	revoked := r
+	revoked.ID, revoked.Operation.Resource = "apr_revoked", "service/revoked"
+	revoked.Digest, err = revoked.Operation.Digest()
+	noErr(t, err)
+	revoked.State, revoked.Step, revoked.ApprovedAt = approval.Approved, 0, start()
+	_, _, err = e.store.Insert(ctx, revoked, 10, nil)
+	noErr(t, err)
+	revoked.State, revoked.ClosedAt = approval.Revoked, start()
+	noErr(t, e.store.Save(ctx, revoked, nil, nil))
+	_, ok, err := e.store.Consume(ctx, approval.Consumption{
+		ID: revoked.ID, Digest: revoked.Digest, At: start(), Limit: 1, ApprovedAfter: start().Add(-time.Second),
+	}, nil)
+	noErr(t, err)
+	equal(t, "a revoked request is consumed", ok, false)
 
 	c := approval.Consumption{ID: r.ID, Digest: digest, At: start(), Limit: 1, ApprovedAfter: start().Add(-time.Second)}
 	_, _, err = e.store.Consume(ctx, c, fail)

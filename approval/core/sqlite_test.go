@@ -265,7 +265,7 @@ func TestSQLiteTx(t *testing.T) {
 		if got, err := m.GetTx(ctx, tx, r.ID); err != nil || got.State != approval.Used {
 			t.Errorf("read inside the transaction: %s, %v", got.State, err)
 		}
-		// A refusal inside the transaction is returned, not recorded.
+		// A refusal inside the transaction is written in it.
 		if _, err := m.ConsumeTx(ctx, tx, r.ID, testOp(), testReq()); !errors.Is(err, approval.ErrUsed) {
 			t.Errorf("second use: %v", err)
 		}
@@ -341,6 +341,28 @@ func TestSQLiteTxNeedsTransaction(t *testing.T) {
 	}
 }
 
+// A connection without a transaction is misuse: each statement commits by
+// itself, so a failing hook undoes nothing.
+func TestSQLiteConnWithoutTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openDB(t)
+	store := newSQLite(t, db)
+	m := newManager(t, store)
+	r := must[approval.Request](t)(m.Request(ctx, testOp(), testReq()))
+	want := must[approval.Request](t)(m.Decide(ctx, r.ID, yes("lena")))
+	conn := must[*sql.Conn](t)(db.Write().Conn(ctx))
+	_, _, err := store.ConsumeTx(ctx, conn, approval.Consumption{
+		ID: r.ID, Digest: want.Digest, At: time.Now(), Limit: 1,
+	}, func(context.Context, approval.Querier, approval.Request) error { return errBoom })
+	if closeErr := conn.Close(); closeErr != nil || !errors.Is(err, errBoom) {
+		t.Fatal(err, closeErr)
+	}
+	if got := must[approval.Request](t)(m.Get(ctx, r.ID)); got.State != approval.Used {
+		t.Errorf("state = %s", got.State)
+	}
+}
+
 func TestSQLiteCommitFailure(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -391,6 +413,7 @@ func TestSQLiteCorrupt(t *testing.T) {
 		"operation":   `UPDATE approvals SET operation = replace(operation, '"replicas":3', '"replicas":9')`,
 		"not JSON":    `UPDATE approvals SET operation = 'x'`,
 		"requirement": `UPDATE approvals SET requirement = 'x'`,
+		"new field":   `UPDATE approvals SET requirement = json_set(requirement, '$.only_weekdays', json('true'))`,
 	} {
 		db := openDB(t)
 		m := newManager(t, newSQLite(t, db))

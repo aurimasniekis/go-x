@@ -23,6 +23,8 @@ const (
 	actionInvalidate = "approval.invalidate"
 
 	refusedTimeout = 5 * time.Second
+	// reasonAdministrator marks a revocation by an administrator.
+	reasonAdministrator = "administrator"
 )
 
 // event describes an action on r. Parameters and comments are left out: they
@@ -90,10 +92,10 @@ func (m *Manager) changeHook(e audit.Event, req Requirement, restrictive bool) H
 }
 
 // refused records an attempt that was turned down. It does nothing for other
-// errors, and nothing inside a caller's transaction: the caller rolls back,
-// and a sink that writes to the same database would wait for that transaction.
+// errors. Inside a caller's transaction a sink that can write in it does, so
+// that it does not wait for that transaction; the event then goes with it.
 func (m *Manager) refused(ctx context.Context, o ops, action, actor string, r Request, why error) {
-	if !o.ownAudit || !isRefusal(why) {
+	if !isRefusal(why) {
 		return
 	}
 	e := m.event(action, actor, r)
@@ -101,12 +103,12 @@ func (m *Manager) refused(ctx context.Context, o ops, action, actor string, r Re
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusedTimeout)
 	defer cancel()
 	// The refusal stands whether or not it is recorded; record reports a loss.
-	_ = m.record(ctx, nil, e)
+	_ = m.record(ctx, o.q, e)
 }
 
 func isRefusal(err error) bool {
 	return slices.ContainsFunc([]error{
 		ErrNotPending, ErrNotApproved, ErrExpired, ErrUsed, ErrMismatch,
-		ErrInvalidated, ErrSelfApproval, ErrExcluded, ErrNotApprover, ErrDuplicateVote, ErrWrongStep, ErrNotRequester,
+		ErrInvalidated, ErrInvalidRequirement, ErrNotFound, ErrStaleVote, ErrSelfApproval, ErrExcluded, ErrNotApprover, ErrDuplicateVote, ErrWrongStep, ErrNotRequester,
 	}, func(target error) bool { return errors.Is(err, target) })
 }

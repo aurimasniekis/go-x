@@ -32,7 +32,11 @@ func WithTables(t Tables) StoreOption { return func(s *SQLiteStore) { s.tables =
 // Requests are never removed. Delete old rows of the requests table to prune;
 // their votes go with them when foreign keys are on, as sqlitedb sets them.
 //
-// The Tx methods need a transaction: they refuse a *sql.DB.
+// The Tx methods need a transaction: they refuse a *sql.DB. A *sql.Conn with
+// no transaction begun on it is misuse that they cannot detect: every
+// statement then commits by itself, so a later failure undoes nothing. A
+// request, vote or use can stay stored although the call returned an error,
+// for example without its audit event.
 type SQLiteStore struct {
 	db     *sqlitedb.DB
 	tables Tables
@@ -90,7 +94,10 @@ func encodeRequirement(r Requirement) (string, error) {
 
 func decodeRequirement(text string) (Requirement, error) {
 	var s storedRequirement
-	if err := json.Unmarshal([]byte(text), &s); err != nil {
+	d := json.NewDecoder(strings.NewReader(text))
+	// A field this version does not know could be a restriction.
+	d.DisallowUnknownFields()
+	if err := d.Decode(&s); err != nil {
 		return Requirement{}, fmt.Errorf("decode: %w", err)
 	}
 	return Requirement{

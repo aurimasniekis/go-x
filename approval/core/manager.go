@@ -40,6 +40,8 @@ type Manager struct {
 	newID      func() (string, error)
 	maxPending int
 	poll       time.Duration
+
+	administrator Administrator
 }
 
 // New returns a Manager over store that asks resolver who may decide. It
@@ -79,16 +81,14 @@ type ops struct {
 	save    func(context.Context, Request, *Decision, Hook) error
 	consume func(context.Context, Consumption, Hook) (Request, bool, error)
 	publish func(Change)
-	// ownAudit is true when no transaction of the caller is open, so a
-	// refusal can be recorded on its own.
-	ownAudit bool
+	// q is the caller's transaction, nil when there is none.
+	q Querier
 }
 
 func (m *Manager) ops() ops {
 	return ops{
 		insert: m.store.Insert, get: m.store.Get, save: m.store.Save, consume: m.store.Consume,
-		publish:  func(c Change) { m.bus.Publish(c.ID, c) },
-		ownAudit: true,
+		publish: func(c Change) { m.bus.Publish(c.ID, c) },
 	}
 }
 
@@ -98,6 +98,7 @@ func (m *Manager) txOps(q Querier) (ops, error) {
 		return ops{}, ErrTxUnsupported
 	}
 	return ops{
+		q: q,
 		insert: func(ctx context.Context, r Request, n int, h Hook) (Request, bool, error) {
 			return ts.InsertTx(ctx, q, r, n, h)
 		},
@@ -126,8 +127,9 @@ func (o ops) changed(r Request) {
 // Read the State: an approved one can be consumed right away.
 //
 // When the open request was collected under a requirement that does not cover
-// req, it takes req over and keeps the votes that still count, which may make
-// it pending again. When an [Invalidation] strategy says the change ends it,
+// req in every respect, req replaces it as a whole, weaker parts included. The
+// votes that still count are kept, which may approve the request or make it
+// pending again. Once somebody has approved, Uses and ValidFor never grow. When an [Invalidation] strategy says the change ends it,
 // it becomes [Invalidated] and a new request is filed.
 //
 // It returns errors wrapping [ErrInvalidOperation], [ErrInvalidRequirement],
@@ -226,11 +228,17 @@ func (m *Manager) invalidate(ctx context.Context, o ops, r Request, actor string
 }
 
 // adopt replaces the requirement of the open request r with req. The votes
-// that still count are kept; uses already spent stay spent.
+// that still count are kept and uses already spent stay spent. Nobody voted
+// for more uses or a longer validity than the request already has, so once
+// there is an approving vote neither can grow.
 func (m *Manager) adopt(ctx context.Context, o ops, r Request, req Requirement, actor string) (Request, error) {
 	now := m.now()
-	spent := r.Requirement.Uses - r.UsesLeft
+	stored, asked := r.Requirement, req
+	spent := stored.Uses - r.UsesLeft
 	wasApproved := r.State == Approved
+	if slices.ContainsFunc(r.Decisions, func(d Decision) bool { return d.Approve }) {
+		req.Uses, req.ValidFor = min(req.Uses, stored.Uses), min(req.ValidFor, stored.ValidFor)
+	}
 	r.Requirement, r.UsesLeft = req, max(req.Uses-spent, 0)
 	step, _ := progress(r.Operation, req, r.Decisions)
 	switch {
@@ -245,8 +253,10 @@ func (m *Manager) adopt(ctx context.Context, o ops, r Request, req Requirement, 
 	default:
 		r.State, r.Step, r.ApprovedAt, r.ExpiresAt = Approved, 0, now, now.Add(req.ValidFor)
 	}
-	// Only a change that newly grants the approval needs its record.
-	grants := !wasApproved && r.State == Approved
+	// A change that newly approves, or that asks for less in any respect,
+	// grants something and needs its record. One that only takes away is kept
+	// without it.
+	grants := r.State != Used && (!wasApproved && r.State == Approved || !covers(asked, stored))
 	if err := o.save(ctx, r, nil, m.changeHook(m.event(actionRequire, actor, r), req, !grants)); err != nil {
 		return r, err
 	}
@@ -265,12 +275,13 @@ func earlier(a, b time.Time) time.Time {
 // Decide records one vote on a pending request. A rejection ends the request.
 // When the open step has its Count of approvals the next step opens, and after
 // the last one the request is approved and its validity starts. The
-// requirement says who is excluded from approving; anyone in the open step's
-// group may reject.
+// requirement says who is excluded from approving. While the request is
+// pending, anyone in the open step's group may reject it, and so may somebody
+// who approved it before and is still in that group.
 //
 // It returns errors wrapping [ErrInvalidVote], [ErrNotFound], [ErrExpired],
 // [ErrNotPending], [ErrWrongStep], [ErrSelfApproval], [ErrExcluded],
-// [ErrDuplicateVote], [ErrNotApprover], and errors of the resolver, the store and, for an
+// [ErrDuplicateVote], [ErrStaleVote], [ErrInvalidated], [ErrNotApprover], and errors of the resolver, the store and, for an
 // approval, the audit recorder.
 func (m *Manager) Decide(ctx context.Context, id string, v Vote) (Request, error) {
 	return m.decide(ctx, m.ops(), id, v)
@@ -289,7 +300,7 @@ func (m *Manager) DecideTx(ctx context.Context, q Querier, id string, v Vote) (R
 }
 
 func (m *Manager) decide(ctx context.Context, o ops, id string, v Vote) (Request, error) {
-	if v.Actor == "" || !validName(v.Actor) || len(v.Comment) > maxCommentBytes || v.Step < 0 {
+	if v.Actor == "" || !validName(v.Actor) || len(v.Comment) > maxCommentBytes || v.Step < 0 || v.Version < 0 {
 		return Request{}, fmt.Errorf("%w: an actor is required and text is limited", ErrInvalidVote)
 	}
 	step := v.Step
@@ -306,16 +317,14 @@ func (m *Manager) decide(ctx context.Context, o ops, id string, v Vote) (Request
 		if why := excluded(v.Actor, r.Operation, r.Requirement); v.Approve && why != nil {
 			return r, why
 		}
+		if v.Version != 0 && v.Version != r.Version {
+			return r, ErrStaleVote
+		}
 		current := r.Requirement.Steps[r.Step-1]
-		_, counted := progress(r.Operation, r.Requirement, r.Decisions)
-		if slices.Contains(counted, v.Actor) ||
-			slices.ContainsFunc(r.Decisions, func(d Decision) bool {
-				return d.Actor == v.Actor && (r.Requirement.DistinctApprovers && v.Approve ||
-					d.Step == r.Step && d.Approvers == current.Approvers)
-			}) {
+		if v.Approve && hasVoted(r, v.Actor) {
 			return r, ErrDuplicateVote
 		}
-		if err := m.resolve(ctx, v.Actor, r.Operation, current); err != nil {
+		if err := m.mayVote(ctx, r, v); err != nil {
 			return r, err
 		}
 		now := m.now() // the resolver may have taken a while
@@ -342,9 +351,38 @@ func (m *Manager) decide(ctx context.Context, o ops, id string, v Vote) (Request
 	})
 }
 
+// hasVoted reports whether an approval by actor would not count: they already
+// count for the open step, have voted in it, or may vote only once.
+func hasVoted(r Request, actor string) bool {
+	group := r.Requirement.Steps[r.Step-1].Approvers
+	_, counted := progress(r.Operation, r.Requirement, r.Decisions)
+	return slices.Contains(counted, actor) || slices.ContainsFunc(r.Decisions, func(d Decision) bool {
+		return d.Actor == actor && (r.Requirement.DistinctApprovers || d.Step == r.Step && d.Approvers == group)
+	})
+}
+
+// mayVote asks the resolver whether the actor may cast v: a member of the open
+// step's group may, and somebody who approved may reject as long as they are
+// still in the group they approved for.
+func (m *Manager) mayVote(ctx context.Context, r Request, v Vote) error {
+	err := m.resolve(ctx, v.Actor, r.Operation, r.Requirement.Steps[r.Step-1])
+	if v.Approve {
+		return err
+	}
+	for _, d := range r.Decisions {
+		if !errors.Is(err, ErrNotApprover) {
+			break
+		}
+		if d.Actor == v.Actor {
+			err = m.resolve(ctx, v.Actor, r.Operation, Step{Approvers: d.Approvers})
+		}
+	}
+	return err
+}
+
 // Cancel withdraws a pending request. Only its requester may. It returns errors
 // wrapping [ErrInvalidVote], [ErrNotFound], [ErrNotRequester], [ErrExpired],
-// [ErrNotPending] and errors of the store.
+// [ErrNotPending], [ErrInvalidated] and errors of the store.
 func (m *Manager) Cancel(ctx context.Context, id, actor string) (Request, error) {
 	return m.cancel(ctx, m.ops(), id, actor)
 }
@@ -379,9 +417,11 @@ func (m *Manager) cancel(ctx context.Context, o ops, id, actor string) (Request,
 }
 
 // Revoke withdraws an approval that still has uses. The actor must be in the
-// approver group of one of the steps. Uses already spent stay spent. It
-// returns errors wrapping [ErrInvalidVote], [ErrNotFound], [ErrExpired],
-// [ErrUsed], [ErrNotApproved], [ErrNotApprover] and errors of the resolver and
+// approver group of one of the steps. With [WithAdministrator], an
+// administrator may also end a request that is pending or approved. Uses
+// already spent stay spent. It returns errors wrapping [ErrInvalidVote],
+// [ErrNotFound], [ErrExpired], [ErrUsed], [ErrInvalidated], [ErrNotApproved],
+// [ErrNotApprover] and errors of the resolver, the administrator function and
 // the store.
 func (m *Manager) Revoke(ctx context.Context, id, actor string) (Request, error) {
 	return m.revoke(ctx, m.ops(), id, actor)
@@ -403,31 +443,59 @@ func (m *Manager) revoke(ctx context.Context, o ops, id, actor string) (Request,
 	}
 	return m.retry(ctx, o, actionRevoke, actor, id, func(r Request) (Request, error) {
 		now := m.now()
-		switch r.At(now).State {
-		case Approved:
+		state := r.At(now).State
+		switch state {
+		case Pending, Approved:
 		case Expired:
 			return r, ErrExpired
 		case Used:
 			return r, ErrUsed
 		case Invalidated:
 			return r, ErrInvalidated
-		case Pending, Rejected, Canceled, Revoked:
+		case Rejected, Canceled, Revoked:
 			return r, ErrNotApproved
 		}
-		var err error
-		for _, step := range r.Requirement.Steps {
-			if err = m.resolve(ctx, actor, r.Operation, step); !errors.Is(err, ErrNotApprover) {
-				break
-			}
-		}
+		administrator, err := m.mayRevoke(ctx, actor, state, r)
 		if err != nil {
 			return r, err
 		}
-		r.State, r.ClosedAt = Revoked, now
-		err = o.save(ctx, r, nil, m.changeHook(m.event(actionRevoke, actor, r), r.Requirement, true))
+		r.State, r.Step, r.ClosedAt = Revoked, 0, now
+		event := m.event(actionRevoke, actor, r)
+		if administrator {
+			event.Reason = reasonAdministrator
+		}
+		err = o.save(ctx, r, nil, m.changeHook(event, r.Requirement, true))
 		r.Version++
 		return r, err
 	})
+}
+
+// mayRevoke says whether actor may end the pending or approved request r, and
+// whether only as an administrator. Approvers may end an approval; the
+// administrator function is asked when that does not apply.
+func (m *Manager) mayRevoke(ctx context.Context, actor string, state State, r Request) (administrator bool, _ error) {
+	refused := ErrNotApproved
+	if state == Approved {
+		for _, step := range r.Requirement.Steps {
+			if refused = m.resolve(ctx, actor, r.Operation, step); !errors.Is(refused, ErrNotApprover) {
+				break
+			}
+		}
+		if refused == nil {
+			return false, nil
+		}
+	}
+	if m.administrator == nil {
+		return false, refused
+	}
+	ok, err := m.administrator(ctx, actor, cloneOperation(r.Operation))
+	if err != nil {
+		return false, fmt.Errorf("check administrator: %w", err)
+	}
+	if !ok {
+		return false, refused
+	}
+	return true, nil
 }
 
 func pendingError(r Request) error {
@@ -444,8 +512,7 @@ func pendingError(r Request) error {
 }
 
 func (m *Manager) resolve(ctx context.Context, actor string, op Operation, step Step) error {
-	op.Parameters, _ = cloneValue(op.Parameters).(map[string]any)
-	ok, err := m.resolver(ctx, actor, step.Approvers, op)
+	ok, err := m.resolver(ctx, actor, step.Approvers, cloneOperation(op))
 	if err != nil {
 		return fmt.Errorf("resolve approver: %w", err)
 	}
@@ -453,6 +520,12 @@ func (m *Manager) resolve(ctx context.Context, actor string, op Operation, step 
 		return ErrNotApprover
 	}
 	return nil
+}
+
+// cloneOperation keeps a callback from changing the stored parameters.
+func cloneOperation(op Operation) Operation {
+	op.Parameters, _ = cloneValue(op.Parameters).(map[string]any)
+	return op
 }
 
 // retry reads the request and applies change until the store takes it.
@@ -533,6 +606,7 @@ func (m *Manager) consume(ctx context.Context, o ops, id string, op Operation, c
 	for range maxAttempts {
 		r, err := o.get(ctx, id)
 		if err != nil {
+			m.refused(ctx, o, actionConsume, norm.Requester, Request{ID: id, Operation: norm, Digest: digestOf(canonical)}, err)
 			return fail(Request{}, err)
 		}
 		now := m.now()
@@ -546,14 +620,17 @@ func (m *Manager) consume(ctx context.Context, o ops, id string, op Operation, c
 		}
 		ends, err := invalidates(r.Requirement, current)
 		if err != nil {
+			m.refused(ctx, o, actionConsume, norm.Requester, r, err)
 			return fail(Request{}, err)
 		}
 		if ends {
-			switch _, err := m.invalidate(ctx, o, r, norm.Requester); {
+			switch ended, err := m.invalidate(ctx, o, r, norm.Requester); {
 			case errors.Is(err, ErrConflict):
 				continue
 			case err != nil:
 				return fail(Request{}, err)
+			default:
+				m.refused(ctx, o, actionConsume, norm.Requester, ended, ErrInvalidated)
 			}
 			return fail(Request{}, ErrInvalidated)
 		}
@@ -565,7 +642,9 @@ func (m *Manager) consume(ctx context.Context, o ops, id string, op Operation, c
 			case err != nil:
 				return fail(Request{}, err)
 			}
-			return fail(next, fmt.Errorf("%w: %w", ErrNotApproved, ErrInsufficient))
+			why := fmt.Errorf("%w: %w", ErrNotApproved, ErrInsufficient)
+			m.refused(ctx, o, actionConsume, norm.Requester, next, why)
+			return fail(next, why)
 		}
 		used, ok, err := o.consume(ctx, c, func(ctx context.Context, q Querier, r Request) error {
 			return m.require(ctx, q, m.event(actionConsume, norm.Requester, r), current)

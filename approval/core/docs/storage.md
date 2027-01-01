@@ -25,8 +25,9 @@ the backup was taken.
 
 The `Tx` methods write in your transaction (a `*sql.Tx` or `sqlitedb.Tx`; a
 `*sql.DB` is refused). Roll back when one fails. Run the approved operation
-only after the commit: rolling back gives the use back. Refused attempts are not
-audited inside your transaction.
+only after the commit: rolling back gives the use back. A `*sql.Conn` without a
+transaction is not detected and makes nothing atomic. A refusal that a
+`audit.TxSink` writes in your transaction is lost when you roll back.
 
 ## Audit
 

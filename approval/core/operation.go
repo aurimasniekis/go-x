@@ -20,6 +20,9 @@ import (
 const (
 	// MaxOperationBytes is the largest canonical form of an operation.
 	MaxOperationBytes = 64 << 10
+	// MaxIdentityBytes is the longest tenant, requester, executor,
+	// originator or owner, and the longest actor of a vote.
+	MaxIdentityBytes = 1 << 10
 	// MaxDepth is the deepest nesting of lists and maps in Parameters.
 	MaxDepth = 32
 )
@@ -130,14 +133,15 @@ func (o Operation) normalize() (Operation, []byte, error) {
 	for _, f := range []struct {
 		name, value string
 		required    bool
+		limit       int
 	}{
-		{"tenant", o.Tenant, false},
-		{"requester", o.Requester, true},
-		{"executor", o.Executor, false},
-		{"originator", o.Originator, false},
-		{"owner", o.Owner, false},
-		{"action", o.Action, true},
-		{"resource", o.Resource, false},
+		{"tenant", o.Tenant, false, MaxIdentityBytes},
+		{"requester", o.Requester, true, MaxIdentityBytes},
+		{"executor", o.Executor, false, MaxIdentityBytes},
+		{"originator", o.Originator, false, MaxIdentityBytes},
+		{"owner", o.Owner, false, MaxIdentityBytes},
+		{"action", o.Action, true, MaxOperationBytes},
+		{"resource", o.Resource, false, MaxOperationBytes},
 	} {
 		if f.required && f.value == "" {
 			return Operation{}, nil, fmt.Errorf("%w: %s is empty", ErrInvalidOperation, f.name)
@@ -145,7 +149,7 @@ func (o Operation) normalize() (Operation, []byte, error) {
 		if !utf8.ValidString(f.value) {
 			return Operation{}, nil, fmt.Errorf("%w: %s is not valid UTF-8", ErrInvalidOperation, f.name)
 		}
-		if len(f.value) > MaxOperationBytes {
+		if len(f.value) > f.limit {
 			return Operation{}, nil, fmt.Errorf("%w: %s is too large", ErrInvalidOperation, f.name)
 		}
 	}

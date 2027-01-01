@@ -49,7 +49,7 @@ const schemaDecisions = `CREATE TABLE IF NOT EXISTS approval_decisions (
     approve    INTEGER NOT NULL CHECK (approve IN (0,1)),
     comment    TEXT    NOT NULL,
     at         INTEGER NOT NULL,
-    PRIMARY KEY (request_id, step, approvers, actor)
+    PRIMARY KEY (request_id, step, approvers, actor, approve)
 ) STRICT;
 `
 
@@ -122,7 +122,7 @@ func (t Tables) specs() []tableSpec {
 			num("approved_at"), num("closed_at"),
 		}},
 		{t.Decisions, t.rename(schemaDecisions), []sqlitedb.Column{
-			key(text("request_id"), 1), key(num("step"), 2), key(text("approvers"), 3), key(text("actor"), 4), num("approve"), text("comment"), num("at"),
+			key(text("request_id"), 1), key(num("step"), 2), key(text("approvers"), 3), key(text("actor"), 4), key(num("approve"), 5), text("comment"), num("at"),
 		}},
 	}
 }

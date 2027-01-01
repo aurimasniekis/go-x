@@ -26,7 +26,7 @@ const (
 
 // Limits on the text arguments of a request or vote.
 const (
-	maxNameBytes    = 1 << 10
+	maxNameBytes    = MaxIdentityBytes
 	maxCommentBytes = 4 << 10
 )
 
@@ -166,7 +166,7 @@ const (
 	Approved State = "approved"
 	Rejected State = "rejected"
 	Canceled State = "canceled" // by the requester, while pending
-	Revoked  State = "revoked"  // by an approver, after approval
+	Revoked  State = "revoked"  // by an approver after approval, or by an administrator
 	Expired  State = "expired"
 	Used     State = "used" // no uses left
 	// Invalidated means a policy change ended it; see [Invalidation].
@@ -218,6 +218,20 @@ func (r Request) JoinKey() string {
 	return digestOf(b)
 }
 
+// Summary renders what an approver agrees to: [Operation.Summary] followed by
+// the number of uses, how long the approval stays valid and its scope. It
+// returns the errors of [Operation.Canonical].
+func (r Request) Summary() (string, error) {
+	s, err := r.Operation.Summary()
+	if err != nil {
+		return "", err
+	}
+	scope := encoder{printable: true}
+	scope.text(r.Requirement.Scope)
+	return s + fmt.Sprintf("uses: %d\nvalid for: %s\nscope: %s\n",
+		r.Requirement.Uses, r.Requirement.ValidFor, scope.buf.String()), nil
+}
+
 // At returns r as it stands at now: a pending or approved request whose
 // ExpiresAt has come is [Expired]. Stores keep the state without expiry;
 // the [Manager] applies it on every read.
@@ -237,6 +251,10 @@ type Vote struct {
 	// has moved on, Decide returns [ErrWrongStep]. Set it so that a repeated
 	// call cannot count for a later step. 0 means whatever step is open.
 	Step int
+	// Version is the [Request].Version the actor saw. When it is set and the
+	// request has changed since, Decide returns [ErrStaleVote]. Every stored
+	// change raises the version, also another person's vote. 0 means any.
+	Version int64
 }
 
 // Filter selects requests for [Manager.List]. Results are ordered by creation

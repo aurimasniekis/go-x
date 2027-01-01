@@ -117,6 +117,7 @@ func TestInvalidArguments(t *testing.T) {
 		"long actor":    {Actor: long},
 		"long comment":  {Actor: "lena", Comment: long},
 		"negative step": {Actor: "lena", Step: -1},
+		"negative seen": {Actor: "lena", Version: -1},
 	} {
 		if _, err := m.Decide(ctx, "x", v); !errors.Is(err, approval.ErrInvalidVote) {
 			t.Errorf("%s: error = %v", name, err)
@@ -490,7 +491,8 @@ func TestAuditBestEffort(t *testing.T) {
 	}
 	sink.set("approval.require", false)
 	must[approval.Request](t)(m.Request(ctx, testOp(), testReq()))
-	// One that reopens is kept without it.
+	// One that only asks for more is kept without it.
+	req.Uses = 1
 	sink.set("approval.require", true)
 	if _, err := m.Consume(ctx, r.ID, testOp(), req); !errors.Is(err, approval.ErrInsufficient) {
 		t.Fatalf("reopen: error = %v", err)
@@ -503,7 +505,10 @@ func TestAuditBestEffort(t *testing.T) {
 	if _, err := m.Consume(ctx, r.ID, testOp(), changed); !errors.Is(err, approval.ErrInvalidated) {
 		t.Fatalf("invalidate: error = %v", err)
 	}
-	want := []string{"approval.decide liam success", "approval.invalidate alice success"}
+	want := []string{
+		"approval.decide liam success", "approval.invalidate alice success",
+		"approval.consume alice denied " + approval.ErrInvalidated.Error(),
+	}
 	if got := summaries(sink.Events()); !slices.Equal(got, want) {
 		t.Errorf("events = %q, want %q", got, want)
 	}
@@ -570,5 +575,174 @@ func TestPolicyChangeConflicts(t *testing.T) {
 				t.Errorf("%s: request with %v: %s, %v", name, storeErr, got.State, err)
 			}
 		}
+	}
+}
+
+// A store conflict must not carry a vote without a Step on to the next step.
+func TestConflictKeepsStep(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	mem := approval.NewMemoryStore()
+	other := newManager(t, mem)
+	req := testReq()
+	req.Steps = append(req.Steps, approval.Step{Approvers: "owners", Count: 1})
+	r := must[approval.Request](t)(other.Request(ctx, testOp(), req))
+
+	store := &overtakenStore{Store: mem, first: func() {
+		must[approval.Request](t)(other.Decide(ctx, r.ID, yes("lena")))
+	}}
+	if _, err := newManager(t, store).Decide(ctx, r.ID, yes("liam")); !errors.Is(err, approval.ErrWrongStep) {
+		t.Errorf("error = %v", err)
+	}
+	if got := must[approval.Request](t)(other.Get(ctx, r.ID)); got.State != approval.Pending || len(got.Decisions) != 1 {
+		t.Errorf("%s with %d votes", got.State, len(got.Decisions))
+	}
+}
+
+// overtakenStore lets another writer in before the first save.
+type overtakenStore struct {
+	approval.Store
+
+	first func()
+}
+
+func (s *overtakenStore) Save(ctx context.Context, r approval.Request, d *approval.Decision, h approval.Hook) error {
+	if s.first != nil {
+		s.first()
+		s.first = nil
+		return approval.ErrConflict
+	}
+	return s.Store.Save(ctx, r, d, h)
+}
+
+// Somebody removed from the group they approved for can no longer reject.
+func TestRemovedVoterCannotReject(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	member := true
+	m, err := approval.New(approval.NewMemoryStore(), func(_ context.Context, actor, group string, _ approval.Operation) (bool, error) {
+		return group == "leads" && (actor != "lena" || member), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := testReq()
+	req.Steps[0].Count = 2
+	r := must[approval.Request](t)(m.Request(ctx, testOp(), req))
+	must[approval.Request](t)(m.Decide(ctx, r.ID, yes("lena")))
+	member = false
+	if _, err := m.Decide(ctx, r.ID, approval.Vote{Actor: "lena"}); !errors.Is(err, approval.ErrNotApprover) {
+		t.Errorf("error = %v", err)
+	}
+}
+
+// A takeover that asks for more than the stored requirement needs its record,
+// although the uses are capped.
+func TestTakeoverNeedsAudit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	more := testReq()
+	more.Uses, more.ExcludeOwner = approval.MaxUses, true
+	longer := testReq()
+	longer.ValidFor, longer.ExcludeOwner = time.Hour, true
+	fewer := testReq()
+	fewer.AllowSelfApproval = true
+	fewer.ExcludeOwner = true
+	for name, req := range map[string]approval.Requirement{"uses": more, "validity": longer, "rules": fewer} {
+		sink := &failingSink{}
+		m := newManager(t, approval.NewMemoryStore(), approval.WithRecorder(audit.New(plainSink{sink})))
+		r := must[approval.Request](t)(m.Request(ctx, testOp(), testReq()))
+		want := must[approval.Request](t)(m.Decide(ctx, r.ID, yes("lena")))
+		sink.set("approval.require", true)
+		if _, err := m.Request(ctx, testOp(), req); !errors.Is(err, errBoom) {
+			t.Errorf("%s: error = %v", name, err)
+		}
+		got := must[approval.Request](t)(m.Get(ctx, r.ID))
+		if got.Version != want.Version || got.Requirement.ExcludeOwner {
+			t.Errorf("%s: stored without its record", name)
+		}
+	}
+}
+
+func TestRefusedUsesAreRecorded(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	two := testReq()
+	two.Steps[0].Count = 2
+	changed := testReq()
+	changed.Invalidation, changed.Permission = approval.InvalidateOnMaterialChange, "other"
+	strict := testReq()
+	strict.Invalidation, strict.Revision = approval.InvalidateOnAnyChange, "r1"
+	denied := func(err error) string { return "approval.consume alice denied " + err.Error() }
+
+	for name, inTx := range map[string]bool{"plain": false, "in a transaction": true} {
+		sink := &audit.MemorySink{}
+		m := newManager(t, approval.NewMemoryStore(), approval.WithRecorder(audit.New(sink)))
+		consume := func(id string, req approval.Requirement, want error) {
+			t.Helper()
+			sink.Reset()
+			var err error
+			if inTx {
+				_, err = m.ConsumeTx(ctx, nil, id, testOp(), req)
+			} else {
+				_, err = m.Consume(ctx, id, testOp(), req)
+			}
+			events := summaries(sink.Events())
+			if !errors.Is(err, want) || len(events) == 0 || !strings.HasPrefix(events[len(events)-1], "approval.consume alice denied ") {
+				t.Errorf("%s: %v, events %q, want %q", name, err, events, denied(want))
+			}
+		}
+		approved := func(req approval.Requirement) string {
+			r := must[approval.Request](t)(m.Request(ctx, testOp(), req))
+			must[approval.Request](t)(m.Decide(ctx, r.ID, yes("lena")))
+			return r.ID
+		}
+		consume("apr_missing", testReq(), approval.ErrNotFound)
+		id := approved(testReq())
+		consume(id, two, approval.ErrInsufficient)
+		consume(id, two, approval.ErrNotApproved)
+		must[approval.Request](t)(m.Decide(ctx, id, yes("liam")))
+		consume(id, changed, approval.ErrInvalidated)
+		consume(id, changed, approval.ErrInvalidated)
+		consume(approved(strict), testReq(), approval.ErrInvalidRequirement)
+	}
+}
+
+func TestRevocationEvents(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	sink := &audit.MemorySink{}
+	m := newManager(t, approval.NewMemoryStore(), approval.WithRecorder(audit.New(sink)),
+		approval.WithAdministrator(func(_ context.Context, actor string, op approval.Operation) (bool, error) {
+			op.Parameters["replicas"] = 99 // a copy
+			return actor == "root", nil
+		}))
+	r := must[approval.Request](t)(m.Request(ctx, testOp(), testReq()))
+	must[approval.Request](t)(m.Revoke(ctx, r.ID, "root"))
+	r = must[approval.Request](t)(m.Request(ctx, testOp(), testReq()))
+	must[approval.Request](t)(m.Decide(ctx, r.ID, yes("lena")))
+	got := must[approval.Request](t)(m.Revoke(ctx, r.ID, "liam"))
+	if digest, err := got.Operation.Digest(); err != nil || digest != got.Digest {
+		t.Errorf("the administrator function changed the operation: %v", err)
+	}
+	events := summaries(sink.Events())
+	if !slices.Contains(events, "approval.revoke root success administrator") ||
+		!slices.Contains(events, "approval.revoke liam success") {
+		t.Errorf("events = %q", events)
+	}
+}
+
+func TestRequestSummary(t *testing.T) {
+	t.Parallel()
+	req := testReq()
+	req.Uses, req.ValidFor, req.Scope = 5, time.Hour, "s\n1"
+	r := must[approval.Request](t)(newManager(t, approval.NewMemoryStore()).Request(t.Context(), testOp(), req))
+	got := must[string](t)(r.Summary())
+	want := must[string](t)(testOp().Summary()) + "uses: 5\nvalid for: 1h0m0s\nscope: \"s\\n1\"\n"
+	if got != want {
+		t.Errorf("summary =\n%s\nwant\n%s", got, want)
+	}
+	if _, err := (approval.Request{}).Summary(); !errors.Is(err, approval.ErrInvalidOperation) {
+		t.Errorf("error = %v", err)
 	}
 }

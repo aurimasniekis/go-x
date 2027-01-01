@@ -134,6 +134,7 @@ func TestCanonicalRefusals(t *testing.T) {
 		wide = []any{wide, wide} // a megabyte out of little memory
 	}
 	bad := string([]byte{0xff})
+	long := strings.Repeat("x", approval.MaxIdentityBytes+1)
 	param := func(v any) approval.Operation {
 		return approval.Operation{Requester: "r", Action: "a", Parameters: map[string]any{"v": v}}
 	}
@@ -142,6 +143,11 @@ func TestCanonicalRefusals(t *testing.T) {
 		"no action":       {Requester: "r"},
 		"bad tenant":      {Requester: "r", Action: "a", Tenant: bad},
 		"bad resource":    {Requester: "r", Action: "a", Resource: bad},
+		"long tenant":     {Requester: "r", Action: "a", Tenant: long},
+		"long requester":  {Requester: long, Action: "a"},
+		"long executor":   {Requester: "r", Action: "a", Executor: long},
+		"long originator": {Requester: "r", Action: "a", Originator: long},
+		"long owner":      {Requester: "r", Action: "a", Owner: long},
 		"huge resource":   {Requester: "r", Action: "a", Resource: strings.Repeat("x", approval.MaxOperationBytes+1)},
 		"huge altogether": {Requester: "r", Action: "a", Resource: strings.Repeat("x", approval.MaxOperationBytes)},
 		"huge parameter":  param(strings.Repeat("x", approval.MaxOperationBytes)),

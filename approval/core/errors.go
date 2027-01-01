@@ -44,6 +44,8 @@ var (
 	ErrDuplicateVote = errors.New("approval: actor has already voted")
 	// ErrWrongStep means the request is at another step than the vote is for.
 	ErrWrongStep = errors.New("approval: request is at another step")
+	// ErrStaleVote means the request changed since the voter saw it.
+	ErrStaleVote = errors.New("approval: request changed since the vote's version")
 	// ErrNotRequester means someone other than the requester tried to cancel.
 	ErrNotRequester = errors.New("approval: only the requester can cancel")
 	// ErrTooManyPending means the requester is at the pending request limit.

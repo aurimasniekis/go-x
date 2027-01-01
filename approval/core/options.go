@@ -19,6 +19,11 @@ const (
 	DefaultPollInterval = time.Second
 )
 
+// Administrator says whether actor may end requests like op without being an
+// approver or the requester. An error refuses. It must be safe for concurrent
+// use.
+type Administrator func(ctx context.Context, actor string, op Operation) (bool, error)
+
 // Option configures a [Manager].
 type Option func(*Manager)
 
@@ -32,8 +37,18 @@ func WithClock(c clock.Clock) Option {
 	}
 }
 
+// WithAdministrator lets the people isAdmin names end any pending or approved
+// request with [Manager.Revoke]. Their revocations are recorded with the
+// reason "administrator". By default, and with nil, there are none.
+func WithAdministrator(isAdmin Administrator) Option {
+	return func(m *Manager) { m.administrator = isAdmin }
+}
+
 // WithRecorder records an audit event for every change and every refused vote,
-// cancel, revocation or use. By default nothing is recorded.
+// cancel, revocation or use. By default nothing is recorded. Arguments that
+// are invalid in themselves are not events. In a Tx method a sink that
+// implements audit.TxSink writes a refusal in the caller's transaction, so it
+// is lost when that is rolled back.
 //
 // A request, an approving vote and a use are refused, and nothing is stored,
 // when their event cannot be recorded, unless [Requirement].AuditBestEffort is

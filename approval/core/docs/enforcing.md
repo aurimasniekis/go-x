@@ -26,15 +26,25 @@ from the thing you will execute, not from a description the client sent.
 `Parameters` takes plain JSON data. A struct is refused, because fields could
 silently be missing from its JSON form.
 
-Show approvers `Operation.Summary`, which renders the hashed data and escapes
-characters that could disguise it. It does not detect letters that merely look
-alike, and a resource name alone may not tell an approver what is at stake.
+Show approvers `Request.Summary`: the hashed data, then how many uses the
+approval has, how long it lasts and its scope. It escapes characters that could
+disguise them. It does not detect letters that merely look alike, and a
+resource name alone may not tell an approver what is at stake. Send the
+`Version` of the request you showed as `Vote.Version`, and the vote is refused
+if the request changed in the meantime.
 
 ## Who may approve
 
 Your [Resolver](../types.go) says whether an actor is in a step's group. It is
 asked when the actor votes, not again at use, so removing somebody from a group
 does not undo a vote they gave. Use `Revoke` for that.
+
+While a request is pending, a member of the open step's group can reject it,
+and so can somebody who already approved it.
+
+`Revoke` is for approvers of an approved request. With
+`WithAdministrator`, the people your function names can also end any pending or
+approved one; the audit event says so.
 
 By default the requester and the executor cannot approve. A person can approve
 the request of their own agent. A [Requirement](../types.go) changes this:
@@ -60,9 +70,11 @@ Pass the requirement your policy returns **now** to `Consume` and `Request`.
   `Consume` returns `ErrInsufficient`, spends nothing, and the request is
   pending again with the new requirement. Votes that still count are kept.
 - A shorter `ValidFor` or fewer `Uses` apply at once.
-- `Request` makes an open request take over a requirement that the stored one
-  does not cover. It does not swap a stricter stored requirement for a weaker
-  one.
+- `Request` keeps the stored requirement when it covers the current one in
+  every respect. Otherwise the current one replaces it **as a whole**, its
+  weaker parts included, and votes already given can then approve a pending
+  request. Once somebody has approved, `Uses` and `ValidFor` never grow. A
+  replacement that asks for less in any respect needs its audit record.
 
 `Requirement.Invalidation` can end approvals instead:
 
