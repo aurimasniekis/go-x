@@ -93,6 +93,7 @@
 /term/recording/ @aurimasniekis
 /ulid/ @aurimasniekis
 /webhook/ @aurimasniekis
+/workload/identity/ @aurimasniekis
 /wsserver/ @aurimasniekis
 
 # END MODULES

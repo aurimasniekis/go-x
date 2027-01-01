@@ -511,6 +511,11 @@
       ]
     },
     {
+      "name": "workload/identity",
+      "tier": "foundation",
+      "description": "Exchange a single-use enrollment token for a renewable, revocable workload lease with trusted claims."
+    },
+    {
       "name": "wsserver",
       "tier": "feature",
       "description": "Guarded WebSocket endpoints for signed-in browsers: strict origin, single-use tickets, connections that end with the session, keepalive, a bounded priority send queue and draining."

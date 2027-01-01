@@ -328,6 +328,9 @@
     "webhook": {
       "component": "webhook"
     },
+    "workload/identity": {
+      "component": "workload/identity"
+    },
     "wsserver": {
       "component": "wsserver"
     }
