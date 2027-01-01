@@ -23,6 +23,10 @@ or e-mail template. The package does not parse it.
 - Every activation raises a per-name sequence, so followers can order what
   they see.
 - `Prune` deletes old versions, never the active one.
+- `Handler` and `Client` distribute the active version over HTTP, with long
+  polling. A client never takes an older version than it holds.
+- Followers report what they serve, and `Converged` says who applied a
+  version.
 
 ## Usage
 
@@ -57,6 +61,33 @@ head, err = store.Activate(ctx, revisions.Activation{Name: "rules", Number: r.Nu
 A real editor sends the numbers it showed to its user instead of reading them
 just before writing: that is what catches an edit made in between.
 
+## Other processes
+
+```go
+// In the process that has the database.
+if err := revisions.InstallFollowers(ctx, db); err != nil {
+    return err
+}
+mux.Handle("/revisions", revisions.Handler(store, authorize)) // authorize says who asks
+
+// In a follower.
+client, err := revisions.NewClient("https://config.example.com/revisions", httpClient)
+// ...
+load := client.Loader("rules")
+r, head, err := load(ctx, revisions.Head{}) // later: load(ctx, head)
+// ... apply r.Content, then say so
+err = client.Report(ctx, revisions.Follower{
+    Name: "rules", Sequence: head.Sequence, Digest: head.Digest, MaxAge: time.Minute,
+})
+
+// Back in the first process.
+c, err := store.Converged(ctx, "rules", head.Sequence)
+// c.Applied, c.Behind, c.Silent, c.Done()
+```
+
+`Converged` knows only those that reported. Read
+[distributing versions](distribution.md) before you rely on it.
+
 ## Rules to know
 
 - A validator is required for every activation, and sees one document. It
@@ -89,6 +120,8 @@ just before writing: that is what catches an edit made in between.
   names at once, pruning and restoring a backup.
 - [Following the active version](following.md): load it into a running
   program, with or without `policy/live`.
+- [Distributing versions and convergence](distribution.md): the HTTP
+  handler and client, long polling, follower reports and `Converged`.
 
 ## Stability
 
@@ -99,4 +132,5 @@ is listed in the [changelog](https://github.com/aurimasniekis/go-x/blob/main/pol
 
 - [Versions and activation](versions.md)
 - [Following the active version](following.md)
+- [Distributing versions and convergence](distribution.md)
 - [Examples](examples.md): every runnable example, with its output

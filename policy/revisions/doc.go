@@ -10,6 +10,12 @@
 // [ErrUnchanged] while the sequence and digest it holds are still the active
 // ones.
 //
+// Other processes follow over HTTP: [Handler] serves active revisions, with
+// long polling, and a [Client] loads them and refuses to go back to an older
+// one. Followers report what they serve, [Store.Report], and [Store.Converged]
+// says who has applied a sequence. Reports need the table of
+// [FollowersSchema], installed by [InstallFollowers].
+//
 // Writers do not overwrite each other: Append takes the latest number the
 // caller has seen and Activate the active number, and both return
 // [ErrConflict] when it is no longer true.
@@ -25,12 +31,13 @@
 // accidental damage to content, not changes to the head, author or note, so a
 // program that loads a document should check it again.
 //
-// A [Store] is made by [New]; its zero value is not usable. It is safe for
-// concurrent use, and writers that share only the database file, through
+// A [Store] is made by [New] and a [Client] by [NewClient]; their zero values
+// are not usable. Both are safe for concurrent use, and writers that share only the database file, through
 // separate handles, conflict in the same way.
-// [Install] creates the two tables; [Verify] checks tables made by the
-// application's own migrations.
+// [Install] creates the two tables of versions; [Verify] checks tables made by
+// the application's own migrations.
 //
-// The package does not parse documents, decide who may write them, record
-// audit events or tell other processes about a change.
+// The package does not parse documents, decide who may write them, authenticate
+// followers (the [Authorize] of the application does) or record audit events.
+// Nothing is pushed: a follower learns of a change when it asks.
 package revisions
