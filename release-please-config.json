@@ -259,6 +259,9 @@
     "netpolicy": {
       "component": "netpolicy"
     },
+    "network/dns": {
+      "component": "network/dns"
+    },
     "network/relay": {
       "component": "network/relay"
     },

@@ -6,4 +6,5 @@ summary: "Modules under network/."
 
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
+| [network/dns](dns/_index.md) | feature | Small DNS server for answers decided by a function: UDP and TCP, per-listener limits, static zones and an observer. |
 | [network/relay](relay/_index.md) | foundation | Carry connections from an isolated network to a remote listener over TLS 1.3, keeping the address that was dialed, with DNS over UDP turned into a framed stream. |
