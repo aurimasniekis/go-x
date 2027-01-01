@@ -380,6 +380,11 @@
       ]
     },
     {
+      "name": "pki/trust",
+      "tier": "foundation",
+      "description": "Turn public CA roots into the trust files and environment variables that operating systems and language runtimes read."
+    },
+    {
       "name": "pubsub",
       "tier": "foundation",
       "description": "In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking."

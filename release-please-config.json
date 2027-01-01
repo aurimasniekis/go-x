@@ -262,6 +262,9 @@
     "outbox": {
       "component": "outbox"
     },
+    "pki/trust": {
+      "component": "pki/trust"
+    },
     "pubsub": {
       "component": "pubsub"
     },
