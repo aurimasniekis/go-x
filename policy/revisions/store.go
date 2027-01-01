@@ -26,6 +26,9 @@ const (
 	DefaultListLimit = 100
 	// MaxListLimit is the largest limit of [Store.List].
 	MaxListLimit = 1000
+	// MaxMinSequence is the largest [Activation.MinSequence]: 2^53 - 1, which
+	// a JSON number still holds exactly. Later activations go on from there.
+	MaxMinSequence = 1<<53 - 1
 )
 
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}$`)
@@ -117,7 +120,9 @@ func (s *Store) Append(ctx context.Context, d Draft, expectLatest int64) (Revisi
 
 // AppendTx is [Store.Append] in the caller's transaction q. It runs more than
 // one statement: on any error the caller must roll q back. A *sql.DB is not a
-// transaction and is an error wrapping [ErrInvalidOption].
+// transaction and is an error wrapping [ErrInvalidOption]. A *sql.Conn is
+// accepted and cannot be checked: the caller must have begun a transaction on
+// it, or a failed append can leave the latest number raised.
 func (s *Store) AppendTx(ctx context.Context, q Querier, d Draft, expectLatest int64) (Revision, error) {
 	if err := checkTx(q); err != nil {
 		return Revision{}, err

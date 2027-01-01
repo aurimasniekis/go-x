@@ -58,7 +58,17 @@ just before writing: that is what catches an edit made in between.
 
 - A validator is required for every activation, and sees one document. It
   checks nothing across names.
-- A Tx method can run more than one statement. On any error, roll back.
+- A Tx method can run more than one statement. On any error, roll back. Give
+  it a transaction: a `*sql.Conn` must be inside `BEGIN`.
+- "Immutable" and "validated" hold for writes through this package. Anyone who
+  can write the database can activate anything. The digest finds accidental
+  damage to content, not changes to the head, author or note. Validate again
+  when you load.
+- `ExpectActive` does not see a change from 1 to 2 and back. Set
+  `ExpectSequence` for an activation prepared ahead of time.
+- With `sqlitedb`'s default `synchronous=NORMAL`, a power cut can undo an
+  activation that returned success. Use `WithSynchronous(SynchronousFull)` if
+  that matters.
 - `ActivateTx` runs the validator inside your transaction, which blocks other
   writers for as long as it runs.
 - Documents are at most 1 MiB unless `WithMaxContentSize` says otherwise.
@@ -66,8 +76,8 @@ just before writing: that is what catches an edit made in between.
 - The content is stored as it is, not encrypted: do not put secrets in it.
 - `Author` is what the caller says. The package does no authentication, no
   authorization and no audit.
-- A restored backup can repeat sequences that followers have seen. Read
-  [restoring a backup](docs/versions.md) before you rely on them.
+- To restore a backup, first stop every process that has the database open; a
+  replaced file is not noticed. Read [restoring a backup](docs/versions.md).
 
 ## Guides
 

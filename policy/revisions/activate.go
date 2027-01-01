@@ -14,8 +14,11 @@ import (
 // Head is the active revision of a name. Sequence grows with every activation,
 // rollbacks included, so followers can order what they see.
 type Head struct {
-	Name        string
-	Number      int64
+	Name   string
+	Number int64
+	// Digest is the [Revision.Digest] of the active revision. With Sequence
+	// it tells a follower whether what it holds is still active.
+	Digest      string
 	Sequence    uint64
 	ActivatedAt time.Time
 }
@@ -35,9 +38,15 @@ type Activation struct {
 	// ExpectActive is the active number as the caller knows it, 0 when the
 	// name has none yet. It is always compared.
 	ExpectActive int64
+	// ExpectSequence is the sequence of the name as the caller knows it. It is
+	// compared only when it is not 0. ExpectActive alone does not see a change
+	// that went away again, such as 1 to 2 and back to 1: set it for an
+	// activation prepared ahead of time.
+	ExpectSequence uint64
 	// MinSequence, when larger than the next sequence, is used instead. It is
 	// for a database restored from a backup, whose followers have seen higher
-	// sequences than it holds. Leave it 0 otherwise.
+	// sequences than it holds. It is at most [MaxMinSequence]. Leave it 0
+	// otherwise.
 	MinSequence uint64
 }
 
@@ -46,8 +55,9 @@ type Activation struct {
 // allowed and also raises the sequence.
 //
 // validate must not be nil; it runs before the write transaction starts. If
-// the active number is not a.ExpectActive when the transaction runs, the error
-// wraps [ErrConflict]. Other errors wrap [ErrInvalidDocument] (with the
+// the active number is not a.ExpectActive when the transaction runs, or
+// a.ExpectSequence is set and is not the sequence, the error wraps
+// [ErrConflict]. Other errors wrap [ErrInvalidDocument] (with the
 // Validator's error), [ErrNotFound], [ErrCorrupt], [ErrInvalidOption] or a
 // database error, and on any error nothing is activated.
 func (s *Store) Activate(ctx context.Context, a Activation, validate Validator) (Head, error) {
@@ -71,7 +81,9 @@ func (s *Store) Activate(ctx context.Context, a Activation, validate Validator) 
 // activate several names together or to commit an audit record with the
 // change. validate runs while q is open, so with SQLite's single writer a slow
 // one blocks every other write. On any error the caller must roll q back. A
-// *sql.DB is not a transaction and is an error wrapping [ErrInvalidOption].
+// *sql.DB is not a transaction and is an error wrapping [ErrInvalidOption]. A
+// *sql.Conn is accepted and cannot be checked: the caller must have begun a
+// transaction on it.
 //
 // Followers must be told about the change only after q has committed.
 func (s *Store) ActivateTx(ctx context.Context, q Querier, a Activation, validate Validator) (Head, error) {
@@ -92,8 +104,9 @@ func (s *Store) check(ctx context.Context, q Querier, a Activation, validate Val
 		return Revision{}, fmt.Errorf("revisions: activate: %w: nil validator", ErrInvalidOption)
 	case a.ExpectActive < 0:
 		return Revision{}, fmt.Errorf("revisions: activate: %w: expected active number is negative", ErrInvalidOption)
-	case a.MinSequence > math.MaxInt64:
-		return Revision{}, fmt.Errorf("revisions: activate: %w: minimum sequence is too large", ErrInvalidOption)
+	case a.MinSequence > MaxMinSequence:
+		return Revision{}, fmt.Errorf("revisions: activate: %w: minimum sequence %d is above the limit %d (MaxMinSequence)",
+			ErrInvalidOption, a.MinSequence, uint64(MaxMinSequence))
 	}
 	r, err := s.get(ctx, q, a.Name, a.Number)
 	if err != nil {
@@ -127,8 +140,15 @@ func (s *Store) swap(ctx context.Context, q Querier, a Activation, want string) 
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrCorrupt
 	}
+	// An active revision has a sequence of at least 1.
+	if err == nil && (sequence < 0 || (sequence == 0 && active != 0)) {
+		err = ErrCorrupt
+	}
 	if err != nil {
 		return Head{}, wrap(what, err)
+	}
+	if a.ExpectSequence != 0 && uint64(sequence) != a.ExpectSequence {
+		return Head{}, wrap(fmt.Sprintf("%s: expected sequence %d, is %d", what, a.ExpectSequence, sequence), ErrConflict)
 	}
 	if active != a.ExpectActive {
 		return Head{}, wrap(fmt.Sprintf("%s: expected active %d, is %d", what, a.ExpectActive, active), ErrConflict)
@@ -138,16 +158,17 @@ func (s *Store) swap(ctx context.Context, q Querier, a Activation, want string) 
 	}
 	next := max(sequence+1, int64(a.MinSequence))
 	now := sqlitedb.Millis(s.cfg.now())
-	// Comparing the sequence again makes the swap safe in a transaction that
-	// does not hold the write lock from its start.
+	// Comparing the sequence and the revision again makes the swap safe when q
+	// does not hold the write lock from its start, or is no transaction.
 	res, err := q.ExecContext(ctx, "UPDATE "+s.cfg.tables.Heads+
-		" SET active = ?, sequence = ?, activated_at = ? WHERE name = ? AND sequence = ?",
-		a.Number, next, now, a.Name, sequence)
+		" SET active = ?, sequence = ?, activated_at = ? WHERE name = ? AND sequence = ?"+
+		" AND EXISTS (SELECT 1 FROM "+s.cfg.tables.Revisions+" WHERE name = ? AND number = ? AND digest = ?)",
+		a.Number, next, now, a.Name, sequence, a.Name, a.Number, want)
 	if err := changedOne(res, err); err != nil {
 		return Head{}, wrap(what, err)
 	}
 	return Head{
-		Name: a.Name, Number: a.Number, Sequence: uint64(next),
+		Name: a.Name, Number: a.Number, Digest: want, Sequence: uint64(next),
 		ActivatedAt: sqlitedb.FromMillis(now),
 	}, nil
 }
@@ -168,20 +189,27 @@ func (s *Store) ActiveTx(ctx context.Context, q Querier, name string) (Revision,
 	return s.active(ctx, q, name)
 }
 
-// Load is [Store.Active] for a follower that already holds the revision with
-// sequence have (0 for none): while that is still the sequence of name, it
-// returns an error wrapping [ErrUnchanged] without reading the content. A
-// lower sequence than have is returned like any other, for the follower to
-// judge. Other errors are those of Active.
-func (s *Store) Load(ctx context.Context, name string, have uint64) (Revision, Head, error) {
-	if have > 0 {
-		var sequence uint64
-		err := s.db.Read().QueryRowContext(ctx, "SELECT sequence FROM "+s.cfg.tables.Heads+" WHERE name = ?", name).Scan(&sequence)
+// Load is [Store.Active] for a follower: have is the [Head] of the revision it
+// holds, the zero Head when it has none. While name still has both that
+// Sequence and that Digest, Load returns an error wrapping [ErrUnchanged]
+// without reading the content. Nothing else of have is compared. Anything else
+// is returned, also a lower sequence, or the same one with another document,
+// as after a restored backup, for the follower to judge. Other errors are
+// those of Active.
+func (s *Store) Load(ctx context.Context, name string, have Head) (Revision, Head, error) {
+	if have.Sequence > 0 {
+		var (
+			sequence int64
+			stored   string
+		)
+		err := s.db.Read().QueryRowContext(ctx, "SELECT h.sequence, r.digest FROM "+s.cfg.tables.Heads+" AS h JOIN "+
+			s.cfg.tables.Revisions+" AS r ON r.name = h.name AND r.number = h.active WHERE h.name = ?", name).
+			Scan(&sequence, &stored)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
 			return Revision{}, Head{}, wrap(fmt.Sprintf("load %q", name), err)
-		case sequence == have:
+		case sequence > 0 && uint64(sequence) == have.Sequence && stored == have.Digest:
 			return Revision{}, Head{}, wrap(fmt.Sprintf("load %q", name), ErrUnchanged)
 		}
 	}
@@ -208,13 +236,13 @@ func (s *Store) active(ctx context.Context, q Querier, name string) (Revision, H
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotActive
 	}
-	if err == nil && (!digestOf.Valid || digest(content) != digestOf.V) {
+	if err == nil && (sequenceRead < 1 || !digestOf.Valid || digest(content) != digestOf.V) {
 		err = ErrCorrupt
 	}
 	if err != nil {
 		return Revision{}, Head{}, wrap(fmt.Sprintf("active %q", name), err)
 	}
-	h.Number, h.Sequence = number, uint64(sequenceRead)
+	h.Number, h.Digest, h.Sequence = number, digestOf.V, uint64(sequenceRead)
 	h.ActivatedAt = sqlitedb.FromMillis(activated.V)
 	return Revision{
 		Name: name, Number: number, Digest: digestOf.V, Content: append([]byte{}, content...),

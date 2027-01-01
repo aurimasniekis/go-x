@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -150,7 +151,7 @@ func TestInvalidArguments(t *testing.T) {
 		"prune name":      second(s.Prune(ctx, "", 1)),
 		"prune keep":      second(s.Prune(ctx, "a", 0)),
 		"active name":     third(s.Active(ctx, "")),
-		"load name":       third(s.Load(ctx, "", 1)),
+		"load name":       third(s.Load(ctx, "", revisions.Head{Sequence: 1})),
 		"get nil q":       second(s.GetTx(ctx, nil, "a", 1)),
 		"latest nil q":    second(s.LatestTx(ctx, nil, "a")),
 		"active nil q":    third(s.ActiveTx(ctx, nil, "a")),
@@ -408,7 +409,7 @@ func TestCorrupt(t *testing.T) {
 			if _, _, err := s.Active(t.Context(), "a"); !errors.Is(err, revisions.ErrCorrupt) {
 				t.Errorf("Active: %v", err)
 			}
-			if _, _, err := s.Load(t.Context(), "a", 0); !errors.Is(err, revisions.ErrCorrupt) {
+			if _, _, err := s.Load(t.Context(), "a", revisions.Head{}); !errors.Is(err, revisions.ErrCorrupt) {
 				t.Errorf("Load: %v", err)
 			}
 		})
@@ -437,6 +438,53 @@ func TestCorrupt(t *testing.T) {
 	})
 }
 
+// The tables refuse numbers and sequences that cannot be.
+func TestChecks(t *testing.T) {
+	t.Parallel()
+	s, db := newStore(t)
+	add(t, s, "a", "v1")
+	activate(t, s, "a", 1, 0)
+	for _, query := range []string{
+		"UPDATE revisions SET number = 0",
+		"UPDATE revision_heads SET latest = 0, active = NULL",
+		"UPDATE revision_heads SET active = 0",
+		"UPDATE revision_heads SET active = latest + 1",
+		"UPDATE revision_heads SET sequence = -1",
+	} {
+		_, err := db.Write().ExecContext(t.Context(), query)
+		if err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
+			t.Errorf("%s: %v", query, err)
+		}
+	}
+}
+
+// Tables made without the CHECK constraints can hold an impossible sequence.
+func TestImpossibleSequence(t *testing.T) {
+	t.Parallel()
+	for _, sequence := range []int64{-5, 0} {
+		t.Run(strconv.FormatInt(sequence, 10), func(t *testing.T) {
+			t.Parallel()
+			s, db := newStore(t)
+			add(t, s, "a", "v1")
+			held := activate(t, s, "a", 1, 0)
+			exec(t, db, "PRAGMA ignore_check_constraints = ON")
+			exec(t, db, "UPDATE revision_heads SET sequence = ?", sequence)
+			ctx := t.Context()
+			// A have that converts to the stored sequence must not match it.
+			held.Sequence = uint64(sequence)
+			for name, err := range map[string]error{
+				"active":   third(s.Active(ctx, "a")),
+				"load":     third(s.Load(ctx, "a", held)),
+				"activate": second(s.Activate(ctx, revisions.Activation{Name: "a", Number: 1, ExpectActive: 1}, accept)),
+			} {
+				if !errors.Is(err, revisions.ErrCorrupt) {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
 // Every method reports a database error instead of an empty result.
 func TestClosedDatabase(t *testing.T) {
 	t.Parallel()
@@ -454,7 +502,7 @@ func TestClosedDatabase(t *testing.T) {
 		"list":     second(s.List(ctx, "a", revisions.ListOptions{})),
 		"prune":    second(s.Prune(ctx, "a", 1)),
 		"active":   third(s.Active(ctx, "a")),
-		"load":     third(s.Load(ctx, "a", 1)),
+		"load":     third(s.Load(ctx, "a", revisions.Head{Sequence: 1})),
 		"install":  revisions.Install(ctx, db),
 		"verify":   revisions.Verify(ctx, db),
 	} {

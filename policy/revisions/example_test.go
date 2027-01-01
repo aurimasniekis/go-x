@@ -154,7 +154,7 @@ func ExampleStore_Load() {
 	s, db := openStore(ctx)
 	defer func() { _ = db.Close() }()
 
-	var have uint64
+	var have revisions.Head // of the document held
 	follow := func() {
 		r, h, err := s.Load(ctx, "rules", have)
 		switch {
@@ -165,7 +165,7 @@ func ExampleStore_Load() {
 		case err != nil:
 			fmt.Println(err)
 		default:
-			have = h.Sequence
+			have = h
 			fmt.Println(string(r.Content))
 		}
 	}

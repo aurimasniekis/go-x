@@ -18,19 +18,20 @@ var (
 	// ErrNotActive means no revision of the name is active, also when the
 	// name is unknown.
 	ErrNotActive = errors.New("revisions: no active revision")
-	// ErrConflict means the expected latest or active number is no longer the
-	// stored one: someone else wrote in between.
+	// ErrConflict means the expected latest or active number, or the expected
+	// sequence, is no longer the stored one: someone else wrote in between.
 	ErrConflict = errors.New("revisions: conflicting change")
 	// ErrUnchanged is returned by [Store.Load] when the active revision has
-	// the sequence the caller already has.
+	// the sequence and digest the caller already has.
 	ErrUnchanged = errors.New("revisions: unchanged")
 	// ErrInvalidDocument means the [Validator] refused a document. The error
 	// wraps the Validator's error too.
 	ErrInvalidDocument = errors.New("revisions: invalid document")
 	// ErrTooLarge means a document is larger than [WithMaxContentSize] allows.
 	ErrTooLarge = errors.New("revisions: document too large")
-	// ErrCorrupt means a stored revision does not match its digest, or the
-	// active revision is missing: the rows were changed by something else.
+	// ErrCorrupt means a stored revision does not match its digest, the active
+	// revision is missing or a head holds an impossible value: the rows were
+	// changed by something else. Not every such change is noticed.
 	ErrCorrupt = errors.New("revisions: corrupt revision")
 )
 

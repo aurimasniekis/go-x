@@ -5,12 +5,11 @@ import (
 	"testing"
 
 	"github.com/aurimasniekis/go-x/policy/revisions"
-	"github.com/aurimasniekis/go-x/sqlitedb/sqlitetest"
 )
 
 func TestInstallAndVerify(t *testing.T) {
 	t.Parallel()
-	db := sqlitetest.Open(t)
+	db := openDB(t)
 	ctx := t.Context()
 	if err := revisions.Verify(ctx, db); !errors.Is(err, revisions.ErrTableMissing) {
 		t.Fatalf("before install: %v", err)
@@ -28,7 +27,7 @@ func TestInstallAndVerify(t *testing.T) {
 // Custom names may contain the default ones.
 func TestCustomTables(t *testing.T) {
 	t.Parallel()
-	db := sqlitetest.Open(t)
+	db := openDB(t)
 	ctx := t.Context()
 	opt := revisions.WithTables(revisions.Tables{Revisions: "app_revision_heads", Heads: "app_revisions"})
 	sql, err := revisions.SchemaFor(opt)
@@ -67,7 +66,7 @@ func TestSchemaMismatch(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			db := sqlitetest.Open(t)
+			db := openDB(t)
 			exec(t, db, c.ddl)
 			if err := revisions.Install(t.Context(), db); !errors.Is(err, revisions.ErrSchemaMismatch) {
 				t.Fatalf("Install: %v", err)

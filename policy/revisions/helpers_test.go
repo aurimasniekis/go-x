@@ -23,7 +23,7 @@ func reject(context.Context, string, []byte) error { return errBad }
 
 func newStore(tb testing.TB, opts ...sqlitetest.Option) (*revisions.Store, *sqlitedb.DB) {
 	tb.Helper()
-	db := sqlitetest.Open(tb, opts...)
+	db := openDB(tb, opts...)
 	if err := revisions.Install(tb.Context(), db); err != nil {
 		tb.Fatal(err)
 	}
@@ -32,6 +32,20 @@ func newStore(tb testing.TB, opts ...sqlitetest.Option) (*revisions.Store, *sqli
 		tb.Fatal(err)
 	}
 	return s, db
+}
+
+// openDB is sqlitetest.Open with its own limit for Install: creating tables
+// once is a migration, and on a loaded machine it can pass the default limit of
+// the guard. Every other transaction keeps that limit.
+func openDB(tb testing.TB, opts ...sqlitetest.Option) *sqlitedb.DB {
+	tb.Helper()
+	const install = "revisions.install"
+	slow := func(i sqlitedb.TxInfo) {
+		if i.Name == install && i.Err == nil && i.Held > 2*time.Second {
+			tb.Errorf("%s held the write lock for %s", i.Name, i.Held)
+		}
+	}
+	return sqlitetest.Open(tb, append(opts, sqlitetest.Exempt(install), sqlitetest.With(sqlitedb.WithObserver(slow)))...)
 }
 
 // add appends content as the next revision of name.

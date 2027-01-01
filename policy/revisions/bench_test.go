@@ -34,17 +34,17 @@ func BenchmarkActivate(b *testing.B) {
 func BenchmarkLoad(b *testing.B) {
 	s, _ := newStore(b, sqlitetest.TxMax(0))
 	add(b, s, "a", strings.Repeat("a", 4096))
-	activate(b, s, "a", 1, 0)
+	held := activate(b, s, "a", 1, 0)
 	b.Run("unchanged", func(b *testing.B) {
 		for b.Loop() {
-			if _, _, err := s.Load(b.Context(), "a", 1); !errors.Is(err, revisions.ErrUnchanged) {
+			if _, _, err := s.Load(b.Context(), "a", held); !errors.Is(err, revisions.ErrUnchanged) {
 				b.Fatal(err)
 			}
 		}
 	})
 	b.Run("changed", func(b *testing.B) {
 		for b.Loop() {
-			if _, _, err := s.Load(b.Context(), "a", 0); err != nil {
+			if _, _, err := s.Load(b.Context(), "a", revisions.Head{}); err != nil {
 				b.Fatal(err)
 			}
 		}

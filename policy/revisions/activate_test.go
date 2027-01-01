@@ -74,12 +74,11 @@ func TestContextEndsDuringValidation(t *testing.T) {
 func TestRollbackGrowsSequence(t *testing.T) {
 	t.Parallel()
 	s, _ := newStore(t)
-	add(t, s, "a", "v1")
-	add(t, s, "a", "v2")
+	digests := map[int64]string{1: add(t, s, "a", "v1").Digest, 2: add(t, s, "a", "v2").Digest}
 	var expect int64
 	for i, number := range []int64{1, 2, 1, 1} {
 		h := activate(t, s, "a", number, expect)
-		want := revisions.Head{Name: "a", Number: number, Sequence: uint64(i + 1), ActivatedAt: epoch}
+		want := revisions.Head{Name: "a", Number: number, Digest: digests[number], Sequence: uint64(i + 1), ActivatedAt: epoch}
 		if h != want {
 			t.Fatalf("head = %+v, want %+v", h, want)
 		}
@@ -101,18 +100,91 @@ func TestMinSequence(t *testing.T) {
 	s, _ := newStore(t)
 	add(t, s, "a", "v1")
 	activate(t, s, "a", 1, 0)
-	for _, c := range []struct{ min, want uint64 }{{100, 100}, {5, 101}, {math.MaxInt64, math.MaxInt64}} {
+	const top = revisions.MaxMinSequence
+	for _, c := range []struct{ min, want uint64 }{{100, 100}, {5, 101}, {top, top}, {0, top + 1}} {
 		h, err := s.Activate(t.Context(), revisions.Activation{Name: "a", Number: 1, ExpectActive: 1, MinSequence: c.min}, accept)
 		if err != nil || h.Sequence != c.want {
 			t.Fatalf("min %d: sequence = %d, %v; want %d", c.min, h.Sequence, err, c.want)
 		}
 	}
-	// The sequence cannot wrap around.
+	_, err := s.Activate(t.Context(), revisions.Activation{Name: "a", Number: 1, ExpectActive: 1, MinSequence: top + 1}, accept)
+	if !errors.Is(err, revisions.ErrInvalidOption) || !strings.Contains(err.Error(), "9007199254740991 (MaxMinSequence)") {
+		t.Fatalf("above the limit: %v", err)
+	}
+	wantActive(t, s, "a", 1, top+1)
+}
+
+// The sequence cannot wrap around.
+func TestSequenceUsedUp(t *testing.T) {
+	t.Parallel()
+	s, db := newStore(t)
+	add(t, s, "a", "v1")
+	activate(t, s, "a", 1, 0)
+	exec(t, db, "UPDATE revision_heads SET sequence = ?", int64(math.MaxInt64))
 	_, err := s.Activate(t.Context(), revisions.Activation{Name: "a", Number: 1, ExpectActive: 1}, accept)
 	if !errors.Is(err, revisions.ErrCorrupt) {
 		t.Fatalf("at the maximum: %v", err)
 	}
 	wantActive(t, s, "a", 1, math.MaxInt64)
+}
+
+// 1 to 2 and back to 1 leaves the active number as it was, not the sequence.
+func TestExpectSequence(t *testing.T) {
+	t.Parallel()
+	s, _ := newStore(t)
+	add(t, s, "a", "v1")
+	add(t, s, "a", "v2")
+	add(t, s, "a", "v3")
+	held := activate(t, s, "a", 1, 0)
+	prepared := revisions.Activation{Name: "a", Number: 3, ExpectActive: 1, ExpectSequence: held.Sequence}
+	awayAndBack := func() {
+		activate(t, s, "a", 2, 1)
+		activate(t, s, "a", 1, 2)
+	}
+	_, err := s.Activate(t.Context(), prepared, func(context.Context, string, []byte) error {
+		awayAndBack()
+		return nil
+	})
+	if !errors.Is(err, revisions.ErrConflict) {
+		t.Fatalf("err = %v", err)
+	}
+	wantActive(t, s, "a", 1, 3)
+	prepared.ExpectSequence = 3
+	if _, err := s.Activate(t.Context(), prepared, accept); err != nil {
+		t.Fatal(err)
+	}
+	wantActive(t, s, "a", 3, 4)
+}
+
+// A *sql.Conn outside a transaction is not refused: a revision pruned after it
+// was checked still does not become active.
+func TestSwapNeedsTheRevision(t *testing.T) {
+	t.Parallel()
+	for _, race := range []string{
+		"DELETE FROM revisions WHERE number = 2",
+		"UPDATE revisions SET digest = 'sha256:00' WHERE number = 2",
+	} {
+		t.Run(race, func(t *testing.T) {
+			t.Parallel()
+			s, db := newStore(t)
+			add(t, s, "a", "v1")
+			add(t, s, "a", "v2")
+			activate(t, s, "a", 1, 0)
+			conn, err := db.Write().Conn(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.ActivateTx(t.Context(), racingQ{Querier: conn, race: race},
+				revisions.Activation{Name: "a", Number: 2, ExpectActive: 1}, accept)
+			if err := conn.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !errors.Is(err, revisions.ErrConflict) {
+				t.Fatalf("err = %v", err)
+			}
+			wantActive(t, s, "a", 1, 1)
+		})
+	}
 }
 
 func TestActivateConflict(t *testing.T) {
@@ -293,37 +365,74 @@ func TestLoad(t *testing.T) {
 	t.Parallel()
 	s, _ := newStore(t)
 	ctx := t.Context()
-	for _, have := range []uint64{0, 1} {
+	for _, have := range []revisions.Head{{}, {Sequence: 1}} {
 		if _, _, err := s.Load(ctx, "a", have); !errors.Is(err, revisions.ErrNotActive) {
-			t.Fatalf("unknown name, have %d: %v", have, err)
+			t.Fatalf("unknown name, have %+v: %v", have, err)
 		}
 	}
-	add(t, s, "a", "v1")
-	if _, _, err := s.Load(ctx, "a", 1); !errors.Is(err, revisions.ErrNotActive) {
+	v1 := add(t, s, "a", "v1")
+	if _, _, err := s.Load(ctx, "a", revisions.Head{Sequence: 1}); !errors.Is(err, revisions.ErrNotActive) {
 		t.Fatalf("draft only: %v", err)
 	}
 	activate(t, s, "a", 1, 0)
-	activate(t, s, "a", 1, 1)
-	for _, have := range []uint64{0, 1, 3, math.MaxUint64} {
+	current := activate(t, s, "a", 1, 1)
+	if current.Digest != v1.Digest || current.Sequence != 2 {
+		t.Fatalf("head %+v", current)
+	}
+	if _, h, err := s.Active(ctx, "a"); err != nil || h != current {
+		t.Fatalf("Active head = %+v, %v; want %+v", h, err, current)
+	}
+	for _, have := range []revisions.Head{
+		{},
+		{Digest: v1.Digest},
+		{Sequence: 1, Digest: v1.Digest},
+		{Sequence: 3, Digest: v1.Digest},
+		{Sequence: math.MaxUint64, Digest: v1.Digest},
+		{Sequence: 2},
+		{Sequence: 2, Digest: "sha256:00"},
+	} {
 		r, h, err := s.Load(ctx, "a", have)
-		if err != nil || string(r.Content) != "v1" || h.Sequence != 2 {
-			t.Fatalf("have %d: %q, %+v, %v", have, r.Content, h, err)
+		if err != nil || string(r.Content) != "v1" || h != current {
+			t.Fatalf("have %+v: %q, %+v, %v", have, r.Content, h, err)
 		}
 	}
-	r, h, err := s.Load(ctx, "a", 2)
+	// Only Sequence and Digest are compared.
+	r, h, err := s.Load(ctx, "a", revisions.Head{Sequence: 2, Digest: v1.Digest})
 	if !errors.Is(err, revisions.ErrUnchanged) || r.Content != nil || h != (revisions.Head{}) {
 		t.Fatalf("unchanged: %q, %+v, %v", r.Content, h, err)
 	}
 }
 
-// Load does not read the content when nothing changed.
+// A database that went back reaches a sequence a follower holds again, with
+// another document.
+func TestLoadAfterRestore(t *testing.T) {
+	t.Parallel()
+	s, db := newStore(t)
+	add(t, s, "a", "v1")
+	add(t, s, "a", "everything")
+	add(t, s, "a", "strict")
+	activate(t, s, "a", 1, 0)
+	held := activate(t, s, "a", 2, 1)
+	exec(t, db, "UPDATE revision_heads SET active = 1, sequence = 1") // the backup
+	if r, h, err := s.Load(t.Context(), "a", held); err != nil || string(r.Content) != "v1" || h.Sequence != 1 {
+		t.Fatalf("a lower sequence: %q, %+v, %v", r.Content, h, err)
+	}
+	activate(t, s, "a", 3, 1)
+	r, h, err := s.Load(t.Context(), "a", held)
+	if err != nil || string(r.Content) != "strict" || h.Sequence != held.Sequence {
+		t.Fatalf("same sequence: %q, %+v, %v", r.Content, h, err)
+	}
+}
+
+// Load does not read the content when nothing changed: reading this one would
+// be ErrCorrupt.
 func TestLoadUnchangedReadsNoContent(t *testing.T) {
 	t.Parallel()
 	s, db := newStore(t)
 	add(t, s, "a", "v1")
-	activate(t, s, "a", 1, 0)
-	exec(t, db, "DROP TABLE revisions")
-	if _, _, err := s.Load(t.Context(), "a", 1); !errors.Is(err, revisions.ErrUnchanged) {
+	held := activate(t, s, "a", 1, 0)
+	exec(t, db, "UPDATE revisions SET content = x'00'")
+	if _, _, err := s.Load(t.Context(), "a", held); !errors.Is(err, revisions.ErrUnchanged) {
 		t.Fatal(err)
 	}
 }

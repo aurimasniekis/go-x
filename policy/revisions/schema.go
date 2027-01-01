@@ -19,7 +19,7 @@ const (
 
 const schemaRevisions = `CREATE TABLE IF NOT EXISTS revisions (
     name       TEXT    NOT NULL,
-    number     INTEGER NOT NULL,
+    number     INTEGER NOT NULL CHECK (number >= 1),
     digest     TEXT    NOT NULL,
     content    BLOB    NOT NULL,
     author     TEXT    NOT NULL,
@@ -31,9 +31,9 @@ const schemaRevisions = `CREATE TABLE IF NOT EXISTS revisions (
 
 const schemaHeads = `CREATE TABLE IF NOT EXISTS revision_heads (
     name         TEXT    NOT NULL PRIMARY KEY,
-    latest       INTEGER NOT NULL,
-    active       INTEGER,
-    sequence     INTEGER NOT NULL,
+    latest       INTEGER NOT NULL CHECK (latest >= 1),
+    active       INTEGER CHECK (active BETWEEN 1 AND latest),
+    sequence     INTEGER NOT NULL CHECK (sequence >= 0),
     activated_at INTEGER
 ) STRICT;
 `
@@ -44,7 +44,7 @@ const schemaHeads = `CREATE TABLE IF NOT EXISTS revision_heads (
 //
 // Both tables are STRICT. content is the document as given, digest is
 // "sha256:" and the hex SHA-256 of it, times are INTEGER Unix milliseconds in
-// UTC. latest is the highest number ever appended under the name, so numbers
+// UTC. CHECK constraints refuse numbers and sequences that cannot be. latest is the highest number ever appended under the name, so numbers
 // are not reused after pruning; active and activated_at are NULL, and sequence
 // 0, until the first activation.
 const Schema = schemaRevisions + schemaHeads
