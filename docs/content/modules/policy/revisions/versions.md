@@ -15,6 +15,12 @@ number (the version in use). Both start at none.
 | `Append(ctx, draft, expectLatest)` | the latest number you saw, 0 for a new name | `ErrConflict`, nothing written |
 | `Activate(ctx, activation, validate)` | the active number you saw in `ExpectActive`, 0 if none | `ErrConflict`, nothing changed |
 
+`ExpectActive` does not see a change that went away again: if someone
+activates 2 and rolls back to 1 while you hold "active is 1", your activation
+still succeeds. For an activation prepared ahead of time, set
+`ExpectSequence` to the sequence you saw too: every activation raises it, and
+a difference is `ErrConflict`. It is not compared when 0.
+
 There is no "whatever is there" value. On `ErrConflict`, read again, show the
 user what changed and let them decide; do not retry blindly.
 
@@ -58,33 +64,58 @@ Versions it deletes are gone: they cannot be read or rolled back to. It does not
 remember what was active before, so a much older version that you activated last
 week is pruned like any other. Numbers are never reused.
 
+Pruning is one `DELETE` under the write lock, so a large backlog blocks other
+writers for seconds. Run it regularly.
+
 ## Restoring a backup
 
-A restored database holds lower sequences than followers may have seen, and it
-will reach the same numbers again with other content. A follower that only
-compares numbers, as `Load` does, then answers "unchanged" and keeps the old
-document.
+**Stop every process that has the database open first.** Replace the file as the
+[sqlitedb backup guide](https://github.com/aurimasniekis/go-x/blob/main/sqlitedb/docs/backups.md) describes, then start the
+processes again. A process that still has the old file open goes on reading and
+writing it: its reads succeed, so followers believe they are current, and its
+activations are lost.
 
-After a restore, activate what you want with a sequence above every one used
-before:
+A restored database holds lower sequences than followers may have seen, and it
+will reach the same numbers again with other content. `Load` compares the
+digest too and returns the new document, but a follower that orders by
+sequence, as `policy/live` does, refuses it. So after the start, activate what
+you want with a sequence above every one used before:
 
 ```go
 _, err := store.Activate(ctx, revisions.Activation{
     Name:         "rules",
     Number:       n,
     ExpectActive: n,
-    MinSequence:  highestSeen + 1, // or far above it, if you do not know
+    // Or, if you do not know it, something no name has reached, such as
+    // 1_000_000_000. The limit is revisions.MaxMinSequence.
+    MinSequence: highestSeen + 1,
 }, validate)
 ```
 
 Do this for every name that followers read. The store cannot detect a restore
 by itself.
 
+## Power loss
+
+`sqlitedb` opens databases with `synchronous=NORMAL` by default. With it, an
+activation that returned success can be gone after a power cut or an operating
+system crash, which also undoes an emergency rollback, and its sequence is then
+used again, as after a restore. To keep every commit, open the database with
+`sqlitedb.WithSynchronous(sqlitedb.SynchronousFull)`, which makes writes
+slower.
+
 ## Tables
 
 `Install` creates `revisions` (one row per version) and `revision_heads` (one row
 per name). `WithTables` changes the names, `SchemaFor` returns the SQL for your
 own migrations and `Verify` checks the result. Every version's SHA-256 digest is
-stored and compared when the content is read; a mismatch is `ErrCorrupt`. This
-notices damaged or hand-edited content, not an attacker who can write the
-database, who can rewrite the digest too.
+stored and compared when the content is read; a mismatch is `ErrCorrupt`.
+
+The digest finds accidental damage to content, and nothing else. It does not
+cover the head, the author or the note: someone who writes the database by hand
+can make a draft active that was never validated, or copy another version's
+content and digest into a row, with no error. Whoever can write the database
+can activate anything, so validate a document again when you load it.
+
+`CHECK` constraints refuse impossible numbers and sequences. `Verify` does not
+compare them: keep them if you copy the SQL into your own migrations.

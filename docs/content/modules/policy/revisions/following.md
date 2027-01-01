@@ -8,15 +8,26 @@ summary: "Load the active document into a running program, check only for change
 ## Load
 
 `Load(ctx, name, have)` is for a program that keeps a parsed copy. Pass the
-sequence of the copy, 0 for none:
+`Head` that came with the copy, the zero `Head` for none:
 
-- `ErrUnchanged`: the sequence is still `have`. The content was not read.
+- `ErrUnchanged`: the sequence and the digest are still those of `have`. The
+  content was not read.
 - `ErrNotActive`: nothing has been activated.
-- otherwise: the active revision and its head. Parse it, then remember
-  `head.Sequence`.
+- otherwise: the active revision and its head. Parse it, then remember the
+  head.
 
-A sequence lower than `have` is returned like any other: it means the database
-went back, and the caller decides what to do.
+A lower sequence, or the same one with another digest, is returned like any
+other: it means the database went back, and the caller decides what to do.
+
+Only a success or `ErrUnchanged` confirms the copy. Any other error leaves it
+as old as it was: the program must stop relying on it once the last
+confirmation is too old (`policy/live` does, after 1 minute by default).
+Without that, a program that cannot reach its database keeps its old rules
+forever.
+
+A database file that is replaced or deleted while the program has it open is
+not noticed: the program goes on reading the old file and confirming what is in
+it. See [restoring a backup](versions.md).
 
 The store does not tell anyone about a change. Poll, and if you want it sooner,
 publish a hint after `Activate` returns (or after your transaction commits) with
@@ -34,22 +45,41 @@ type Rules struct {
     Allow []string `json:"allow"`
 }
 
+// parse refuses what is not plainly a set of rules: a misspelled field is an
+// error, not a rule that is silently lost.
 func parse(content []byte) (Rules, error) {
-    var r Rules
-    err := json.Unmarshal(content, &r)
-    return r, err
+    dec := json.NewDecoder(bytes.NewReader(content))
+    dec.DisallowUnknownFields()
+    var r *Rules
+    if err := dec.Decode(&r); err != nil {
+        return Rules{}, err
+    }
+    if r == nil {
+        return Rules{}, errors.New("rules: null")
+    }
+    if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+        return Rules{}, errors.New("rules: data after the document")
+    }
+    return *r, nil
 }
 
-// The same check decides what may be activated and what may be loaded.
+// The same check decides what may be activated and what may be loaded. Check
+// again when loading: whoever can write the database can skip activation.
 func validate(_ context.Context, _ string, content []byte) error {
     _, err := parse(content)
     return err
 }
 
+// loader makes the loader of one live.Value: give each Value its own.
 func loader(store *revisions.Store, name string) live.Loader[Rules] {
+    var held revisions.Head // of the snapshot the Value holds
     return func(ctx context.Context, have uint64) (live.Snapshot[Rules], error) {
         var none live.Snapshot[Rules]
-        r, head, err := store.Load(ctx, name, have)
+        var known revisions.Head
+        if held.Sequence == have {
+            known = held
+        }
+        r, head, err := store.Load(ctx, name, known)
         if errors.Is(err, revisions.ErrUnchanged) {
             return none, live.ErrUnchanged // not wrapped
         }
@@ -60,10 +90,21 @@ func loader(store *revisions.Store, name string) live.Loader[Rules] {
         if err != nil {
             return none, err // the current value is kept
         }
+        // The Value takes a higher sequence and refuses anything else that
+        // differs. Remember only what it takes, or the next poll would
+        // confirm a document it does not hold.
+        if head.Sequence > have {
+            held = head
+        }
         return live.Snapshot[Rules]{Value: rules, Revision: r.Digest, Sequence: head.Sequence}, nil
     }
 }
 ```
+
+After a restored backup the loader hands over what the database now says, and
+the `Value` refuses it (`live.ErrSequenceRegressed` or
+`live.ErrRevisionConflict`) and goes stale, until an activation with a higher
+sequence.
 
 Then build the value and run it; after an activation in the same process,
 `Kick` it:

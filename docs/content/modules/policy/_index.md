@@ -6,4 +6,5 @@ summary: "Modules under policy/."
 
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
+| [policy/core](core/_index.md) | feature | Policy engine: compile rules written in Go, JSON or YAML and evaluate them to structured decisions with obligations and an explanation. |
 | [policy/revisions](revisions/_index.md) | feature | Immutable numbered versions of named documents in SQLite, with validated activation, rollback and pruning. |
