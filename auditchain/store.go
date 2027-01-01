@@ -31,7 +31,8 @@ import (
 // [sqlitedb.IsBusy]) when the other transaction committed after this one
 // began reading, or with a constraint error (satisfies
 // [sqlitedb.IsConstraint]) on the duplicate sequence number. The chain never
-// forks; the caller retries when either is true.
+// forks; the caller retries when the error is busy, or is a constraint error
+// that does not wrap [ErrDuplicate].
 //
 // A Store is safe for concurrent use. Create it with [New]; the zero value
 // is not usable.
@@ -117,7 +118,8 @@ func (s *Store) WriteTx(ctx context.Context, q audit.Querier, e audit.Event) err
 // and sequence number; a non-empty Details that is not JSON-encodable is an
 // error. It returns an error wrapping [audit.ErrInvalidEvent] when Action is
 // empty, one wrapping [ErrReservedAction] when Action is [ActionPruned]
-// (only [Store.Prune] records that action), the sealer's or the database's
+// (only [Store.Prune] records that action), one wrapping [ErrDuplicate] when
+// an event with this ID is already stored, and the sealer's or the database's
 // error otherwise.
 func (s *Store) Append(ctx context.Context, q audit.Querier, e audit.Event) (int64, error) {
 	if e.Action == ActionPruned {
@@ -162,9 +164,26 @@ func (s *Store) append(ctx context.Context, q audit.Querier, e audit.Event) (int
 	}
 	r.hash = r.compute(r.prevHash)
 	if _, err := q.ExecContext(ctx, "INSERT INTO "+s.tables.Events+" ("+columns+") VALUES (?"+strings.Repeat(", ?", 23)+")", r.args()...); err != nil {
-		return 0, fmt.Errorf("auditchain: insert event: %w", err)
+		return 0, s.insertError(ctx, q, r.id, err)
 	}
 	return r.seq, nil
+}
+
+// insertError wraps the error of a refused insert. SQLite names the violated
+// constraint only in the message, so a constraint error is explained by
+// asking whether the event's ID is stored.
+func (s *Store) insertError(ctx context.Context, q audit.Querier, id string, err error) error {
+	if sqlitedb.IsConstraint(err) {
+		var found int
+		lookup := q.QueryRowContext(ctx, "SELECT 1 FROM "+s.tables.Events+" WHERE id = ?", id).Scan(&found)
+		switch {
+		case lookup == nil:
+			return fmt.Errorf("auditchain: insert event: %w: %w", ErrDuplicate, err)
+		case !errors.Is(lookup, sql.ErrNoRows):
+			return fmt.Errorf("auditchain: insert event: %w (look up its id: %w)", err, lookup)
+		}
+	}
+	return fmt.Errorf("auditchain: insert event: %w", err)
 }
 
 // newID returns a new event ID from the ID function, or "evt_" and a ULID.

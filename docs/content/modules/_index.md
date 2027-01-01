@@ -11,6 +11,7 @@ Import the ones you need and pin each independently.
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
 | [apperr](apperr/_index.md) | foundation | Typed application errors with stable codes, safe messages and field errors, mapped to HTTP statuses and RFC 9457 problem+json. |
+| [approval/core](approval/core/_index.md) | feature | Ask people to approve one exact operation and let it be used once: requests bound to an operation digest, ordered approval steps, and memory and SQLite stores. |
 | [audio](audio/_index.md) | foundation | Mono 16-bit PCM audio: WAV, resampling, chunking, metering and energy voice activity detection |
 | [audit](audit/_index.md) | foundation | Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite. |
 | [auditchain](auditchain/_index.md) | feature | Tamper-evident audit log store on SQLite: audit events appended in the caller's transaction to a SHA-256 hash chain, details sealed by keyring, Verify and pruning with an anchor. |
@@ -40,11 +41,13 @@ Import the ones you need and pin each independently.
 | [clock](clock/_index.md) | foundation | Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns. |
 | [codex/settings](codex/settings/_index.md) | foundation | Generate Codex CLI launch configuration (CODEX_HOME tree, config overrides, auth, skills) and discover sessions. |
 | [config](config/_index.md) | feature | Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources. |
+| [credential/core](credential/core/_index.md) | foundation | Attach a secret, chosen by reference, to an outgoing HTTP request only for the hosts it is bound to, with single-flight refresh and redacted output. |
 | [cron](cron/_index.md) | foundation | Cron and interval schedules in an IANA zone: parse five-field specs, preview upcoming runs and apply missed-run policies across DST. |
 | [deadline](deadline/_index.md) | foundation | Earliest-deadline scheduler loop: one timer for several named deadlines, woken early by a coalescing kick, with backoff after failed rounds. |
 | [deepgram](deepgram/_index.md) | feature | Deepgram provider for speech: live WebSocket recognition (Nova) with interim and final transcripts, and batch transcription. |
 | [elevenlabs](elevenlabs/_index.md) | feature | ElevenLabs provider for speech: streaming v3/v4 and Flash text to speech with alignment, Scribe realtime recognition, batch synthesis and transcription. |
 | [fsguard](fsguard/_index.md) | foundation | Filesystem safety for services that own a data directory: single-owner lock, private permissions, local-filesystem check and durable writes. |
+| [gateway/core](gateway/core/_index.md) | foundation | Explicit forward proxy that identifies clients, decides each request, can inspect TLS, attaches credentials and cuts open flows. |
 | [gitexec](gitexec/_index.md) | foundation | Run the git CLI safely in repositories an untrusted agent can write to: scrubbed environment, no hooks, guarded configuration, graceful kill, bundles and worktrees. |
 | [health](health/_index.md) | foundation | Liveness and readiness for HTTP services: named checks with timeouts, caching and a shutdown state, JSON handlers, a disk-space check and a healthcheck probe. |
 | [herdr/core](herdr/core/_index.md) | foundation | Client for herdr-core (hc): terminals, attach streams, events, files, documents and machines over its JSON-RPC protocol. |
@@ -72,10 +75,12 @@ Import the ones you need and pin each independently.
 | [metrics](metrics/_index.md) | feature | Prometheus metrics for HTTP services: a private registry with runtime, build and readiness metrics, HTTP middleware with bounded labels, store, job, backup and health metrics, and test helpers. |
 | [natsoutbox](natsoutbox/_index.md) | feature | NATS JetStream publisher for the outbox relay: subject mapping, message-ID deduplication, checked publish acks, error classification and a test fake. |
 | [netpolicy](netpolicy/_index.md) | foundation | SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies. |
+| [network/dns](network/dns/_index.md) | feature | Small DNS server for answers decided by a function: UDP and TCP, per-listener limits, static zones and an observer. |
 | [objstore](objstore/_index.md) | foundation | Blob store interface with local-disk and S3 backends: checksum-verified puts, seekable objects, copy and migrate between backends, and content-addressed storage with deduplication and GC. |
 | [oggopus](oggopus/_index.md) | feature | Pure-Go (no cgo) Ogg/Opus encode and decode of mono PCM, with Telegram voice-note helpers (duration and waveform). |
 | [openaistt](openaistt/_index.md) | foundation | OpenAI-compatible speech to text over POST /v1/audio/transcriptions (OpenAI, Groq, whisper.cpp servers) as a speech.Transcriber, with usage and speech error mapping. |
 | [outbox](outbox/_index.md) | feature | Transactional outbox: enqueue messages inside the caller's SQL transaction and relay them through a Publisher with backoff, dead-lettering, kick wake-ups and lag status. |
+| [policy/core](policy/core/_index.md) | feature | Policy engine: compile rules written in Go, JSON or YAML and evaluate them to structured decisions with obligations and an explanation. |
 | [pubsub](pubsub/_index.md) | foundation | In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking. |
 | [ratelimit](ratelimit/_index.md) | foundation | Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks. |
 | [redact](redact/_index.md) | foundation | Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text. |
