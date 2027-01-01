@@ -67,6 +67,9 @@
     "apperr": {
       "component": "apperr"
     },
+    "approval/core": {
+      "component": "approval/core"
+    },
     "audio": {
       "component": "audio"
     },
