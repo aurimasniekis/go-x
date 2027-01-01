@@ -141,6 +141,10 @@ func ExampleManager_Renew() {
 func ExampleManager_Revoke() {
 	ctx := context.Background()
 	m := newManager(identity.WithOnRevoke(func(_ context.Context, r identity.Revocation) {
+		if r.Err != nil {
+			fmt.Println("disconnect everything of", r.WorkloadID)
+			return
+		}
 		fmt.Println("disconnect", len(r.LeaseIDs), "lease of", r.WorkloadID)
 	}))
 	leaseToken, _ := enroll(ctx, m, "build-42")

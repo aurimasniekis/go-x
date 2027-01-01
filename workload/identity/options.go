@@ -25,6 +25,8 @@ const (
 	MinTTL = time.Second
 	// MaxTTL is the longest enrollment or lease lifetime.
 	MaxTTL = token.DefaultMaxTTL
+	// MaxCIDRs is the largest number of [EnrollmentInput.CIDRs].
+	MaxCIDRs = 64
 )
 
 // Action is an operation whose audit record is required unless
@@ -52,7 +54,8 @@ type Recorder interface {
 }
 
 // Revocation says what a [Manager.Revoke] or [Manager.RevokeLease] call ended,
-// for closing what is still open under those leases.
+// for closing what is still open under those leases. When Err is set the lists
+// may be empty or incomplete: close everything of the tenant and workload.
 type Revocation struct {
 	// Tenant and WorkloadID name the workload.
 	Tenant     string
@@ -63,6 +66,8 @@ type Revocation struct {
 	LeaseIDs []string
 	// EnrollmentIDs are the unused enrollments Revoke set out to revoke.
 	EnrollmentIDs []string
+	// Err is the error the call returns, nil when it did what it set out to do.
+	Err error
 }
 
 // Option configures a [Manager].
@@ -188,13 +193,18 @@ func WithBestEffortAudit(actions ...Action) Option {
 	}
 }
 
-// WithOnRevoke calls fn at the end of every [Manager.Revoke] and
-// [Manager.RevokeLease] that got as far as the stores, also one that failed or
-// found nothing, so that a server can close what is open under those leases.
+// WithOnRevoke calls fn from [Manager.Revoke] and [Manager.RevokeLease], so
+// that a server can close what is open under the revoked leases. fn is also
+// called when revoking failed, with [Revocation.Err] set, and then the server
+// must close everything of that tenant and workload. It is not called when the
+// call was refused before it began: invalid claims, a context that had ended,
+// or a lease that RevokeLease did not find or could not look up.
 //
-// fn runs synchronously and must return quickly. Its context carries the
-// values of the caller's but not its cancellation, and expires after a few
-// seconds. It only reports calls on this Manager: not expiry, and not
+// fn runs after all the store writes, so it can be as late as their time limits
+// allow. It runs synchronously and must return quickly. Its context carries the
+// values of the caller's but not its cancellation, and expires after 10
+// seconds. The audit record is written after it, also if it panics. It only
+// reports calls on this Manager: not expiry, and not
 // revocations made by another process. Recheck long-lived connections with
 // [Manager.Validate] as well. Default: none.
 func WithOnRevoke(fn func(ctx context.Context, r Revocation)) Option {

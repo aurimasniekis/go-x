@@ -46,6 +46,7 @@ type hooked struct {
 	after        map[string]func()
 	fail         map[string]error
 	ignoreFilter bool
+	revoked      []string // IDs in the order Revoke was called
 }
 
 func newStore() *hooked {
@@ -105,6 +106,7 @@ func (s *hooked) List(ctx context.Context, f token.Filter) ([]token.Record[ident
 }
 
 func (s *hooked) Revoke(ctx context.Context, id string, at time.Time) error {
+	s.revoked = append(s.revoked, id)
 	if err := s.call("revoke"); err != nil {
 		return err
 	}

@@ -45,6 +45,8 @@ _, err = workloads.Revoke(ctx, "acme", "build-42")
 | Lease lifetime | 15 minutes | `WithLeaseTTL` |
 | Renewal ends | 30 days after enrollment | `WithMaxLifetime` |
 | Audit | off | `WithAudit`; then required for enrollments and renewals |
+| Size of the claims as JSON | at most 4 KiB | none (`MaxClaimsSize`) |
+| Source address ranges | at most 64 | none (`MaxCIDRs`) |
 
 ## Limits
 
@@ -52,6 +54,21 @@ _, err = workloads.Revoke(ctx, "acme", "build-42")
   revoked or expires, and its holder can renew it until the maximum lifetime,
   unless the enrollment restricted it to source addresses.
 - No proof of possession, mutual TLS or SPIFFE.
+- A lease has no audience. Give each trust domain its own store or table: two
+  services on one store with the same token prefix accept each other's tokens,
+  and with different prefixes `Validate`, `List` and revocations still act on
+  each other's records. If services must share a store, put an audience in
+  `Claims.Attributes` and check it in the service.
+- Expiry trusts the clock of the server that checks it. A clock that steps back
+  makes expired, unrevoked tokens work again until it passes their expiry. A
+  record created more than a minute in the server's future is refused until the
+  clock reaches that time. A clock that ran ahead during a renewal can leave a
+  lease longer than its lifetime, up to the maximum lifetime; revoke it. A clock
+  that returns the zero time fails every call, revocations included.
+- `Renew` is not rate limited, and each call writes to the store and to any
+  audit log: limit it, as you limit `Enroll`.
+- `List` is not paginated, and with no workload ID it reads the lease records
+  of every tenant, expired ones included until you purge them.
 - The module does not protect its own administrative methods
   (`CreateEnrollment`, `Revoke`, `RevokeLease`, `List`, `ListEnrollments`):
   decide who may call them.

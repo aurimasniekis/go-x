@@ -26,7 +26,13 @@ workloads, err := identity.New(store, store, identity.WithTokenPrefix("acme"))
 ```
 
 The store holds digests, never the tokens. `WithHasher` takes a keyed hasher.
-Expired and revoked records stay until you purge them.
+Expired and revoked records stay until you purge them. Purge them regularly:
+`List` and `Revoke` read them, and `List` with no workload ID reads those of
+every tenant.
+
+A lease has no audience. Give each trust domain its own store or table.
+Services that share one must put an audience in `Claims.Attributes` and check
+it after `Authenticate` and `Validate`.
 
 ## Enrolling
 
@@ -45,7 +51,11 @@ Enrolling a workload ID again does not end its earlier leases. Call `Revoke`
 first if only the new one may work.
 
 Refused attempts are not audited by this module. Count or log `ErrInvalid`
-where you call it, and rate-limit the endpoint as you would any other.
+where you call it, and rate-limit the endpoint as you would any other. Rate
+limit `Renew` too: a workload may call it as often as it likes, and each call
+writes to the store and the audit log.
+
+The claims are limited to 4 KiB as JSON, and the CIDRs to 64.
 
 ## Authenticating and renewing
 
@@ -60,13 +70,24 @@ The workload should call `Renew` well before `ExpiresAt`, for example at half
 the lease lifetime. The token stays the same. After the maximum lifetime the
 workload needs a new enrollment.
 
+Expiry is judged by the server's clock, so keep it synchronized. If it steps
+back, expired tokens that were not revoked work again until it passes their
+expiry. A record created more than a minute in the future is refused.
+
 ## Revoking and closing connections
 
 `Revoke` ends every lease and unused enrollment of one workload of one tenant;
-`RevokeLease` ends one lease. Both make the next `Authenticate` and `Renew`
-fail. Connections that are already open need two things:
+`RevokeLease` ends one lease. After they succeed, the next `Authenticate` and
+`Renew` fail. After an error some tokens may still work: call it again.
 
-- `WithOnRevoke` reports revocations made through this `Manager`, at once.
+Connections that are already open need two things:
+
+- `WithOnRevoke` reports revocations made through this `Manager`. The hook
+  runs after all the store writes: `Revoke` gives enrollments and leases 10
+  seconds each, so with a slow store it can be 20 seconds late. It is also
+  called when revoking failed, with `Revocation.Err` set and lists that may be
+  empty or incomplete; then close **everything** of that tenant and workload.
+  It is not called when `RevokeLease` cannot find or look up the lease.
 - `Validate`, called on an interval, also finds expiry and revocations made by
   other processes.
 
@@ -82,7 +103,11 @@ Do not point the manager at a read replica that lags.
 
 ## Auditing
 
-`WithAudit` takes an [audit](https://github.com/aurimasniekis/go-x/blob/main/workload/identity/../../audit) recorder. Creating an enrollment,
+`WithAudit` takes an [audit](https://github.com/aurimasniekis/go-x/blob/main/workload/identity/../../audit) recorder. The record of a new
+enrollment holds what was granted: the parent, the CIDRs, the attribute keys and
+a SHA-256 digest of the claims. Attribute values are left out. The digest lets
+you check claims you already have against the record; it does not hide values
+that are easy to guess. Creating an enrollment,
 enrolling and renewing then **require** the record: if it cannot be written,
 the call returns `ErrAudit`, no token is handed out and no lease is extended.
 An enrollment token used in such a call stays used.

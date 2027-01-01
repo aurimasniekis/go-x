@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
@@ -18,6 +19,10 @@ const (
 	MaxAttributeKeyLen = 128
 	// MaxAttributeValueLen is the longest attribute value in bytes.
 	MaxAttributeValueLen = 1024
+	// MaxClaimsSize is the largest size of the claims as a whole, in bytes of
+	// the JSON that encoding/json writes for them. It bounds what is stored
+	// and decoded on every [Manager.Authenticate].
+	MaxClaimsSize = 4096
 )
 
 // Claims are the trusted facts about a workload, set by whoever creates the
@@ -64,6 +69,9 @@ func (c Claims) validate() error {
 		if !validText(v, MaxAttributeValueLen) {
 			return fmt.Errorf("%w: attribute value", ErrInvalidClaims)
 		}
+	}
+	if data, err := json.Marshal(c); err != nil || len(data) > MaxClaimsSize {
+		return fmt.Errorf("%w: more than %d bytes in all", ErrInvalidClaims, MaxClaimsSize)
 	}
 	return nil
 }

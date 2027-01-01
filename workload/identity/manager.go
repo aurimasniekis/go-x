@@ -2,9 +2,13 @@ package identity
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"slices"
 	"sync/atomic"
@@ -58,9 +62,18 @@ const (
 	purposeLease      = "workload.lease"
 )
 
-// cleanupTimeout bounds the work that must finish although the caller left:
-// revocation, undoing a refused issue and the revocation hook.
+// cleanupTimeout bounds each piece of work that must finish although the caller
+// left: revoking enrollments, revoking leases, undoing a refused issue and the
+// revocation hook.
 const cleanupTimeout = 10 * time.Second
+
+// maxClockSkew is how far in the future of this server's clock a record may say
+// it was created.
+const maxClockSkew = time.Minute
+
+// errClock stops a call when the clock returns the zero time, which a store
+// would keep as "not revoked".
+var errClock = errors.New("identity: clock returned the zero time")
 
 // errRefused stops a lease update that must not happen.
 var errRefused = errors.New("identity: lease refused")
@@ -76,8 +89,14 @@ type Manager struct {
 }
 
 // New returns a Manager that keeps enrollments in the first store and leases in
-// the second. They may be the same store, and that store may hold other tokens
-// of the same scope type.
+// the second. They may be the same store.
+//
+// A lease has no audience: give each trust domain its own store or table. Token
+// prefixes keep [Manager.Authenticate] apart, but [Manager.Validate],
+// [Manager.List] and the revocations act on every workload record in the store,
+// and with one prefix each manager accepts the other's tokens. Services that
+// share one must put an audience in [Claims.Attributes] and check it
+// themselves.
 //
 // The enrollment store must implement [token.RevokeReporter], which makes an
 // enrollment single use, and the lease store [token.Updater], which makes
@@ -149,6 +168,9 @@ func (m *Manager) tokens(kind string, st token.Store[Claims], ttl time.Duration)
 // enrolls once. Call it only for an administrator or a trusted orchestrator:
 // the caller decides the claims.
 //
+// The audit record holds the parent, the CIDRs, the attribute keys and a
+// digest of the claims, never the attribute values.
+//
 // It returns an error wrapping [ErrInvalidClaims], [ErrInvalidTTL],
 // [token.ErrInvalidCIDR] or [ErrAudit], or a wrapped store error.
 func (m *Manager) CreateEnrollment(ctx context.Context, in EnrollmentInput) (string, Enrollment, error) {
@@ -163,6 +185,12 @@ func (m *Manager) CreateEnrollment(ctx context.Context, in EnrollmentInput) (str
 	if ttl < MinTTL || ttl > m.c.enrollmentTTL {
 		return "", Enrollment{}, fmt.Errorf("%w: %s outside %s to %s", ErrInvalidTTL, ttl, MinTTL, m.c.enrollmentTTL)
 	}
+	if len(in.CIDRs) > MaxCIDRs {
+		return "", Enrollment{}, fmt.Errorf("%w: more than %d", token.ErrInvalidCIDR, MaxCIDRs)
+	}
+	if _, err := m.now(); err != nil {
+		return "", Enrollment{}, fmt.Errorf("identity: create enrollment: %w", err)
+	}
 	raw, rec, err := m.enrollments.Issue(ctx, token.IssueInput[Claims]{
 		OwnerID: ownerOf(claims.Tenant, claims.WorkloadID),
 		Purpose: purposeEnrollment,
@@ -176,6 +204,7 @@ func (m *Manager) CreateEnrollment(ctx context.Context, in EnrollmentInput) (str
 	ev := event(ActionCreateEnrollment, claims.Tenant, claims.WorkloadID)
 	ev.Details["enrollment_id"] = rec.ID
 	ev.Details["expires_at"] = rec.ExpiresAt.UTC()
+	grantDetails(ev.Details, claims, rec.CIDRs)
 	if err := m.record(ctx, ev); err != nil {
 		m.discard(ctx, m.enrollments, rec.ID)
 		return "", Enrollment{}, err
@@ -194,7 +223,7 @@ func (m *Manager) CreateEnrollment(ctx context.Context, in EnrollmentInput) (str
 // It returns [ErrInvalid], an error wrapping [ErrAudit], or a wrapped store
 // error.
 func (m *Manager) Enroll(ctx context.Context, enrollment string, ip netip.Addr) (string, Lease, error) {
-	rec, err := authenticate(ctx, m.enrollments, purposeEnrollment, enrollment, ip)
+	rec, err := m.authenticate(ctx, m.enrollments, purposeEnrollment, enrollment, ip)
 	if err != nil {
 		return "", Lease{}, err
 	}
@@ -234,10 +263,13 @@ func (m *Manager) Enroll(ctx context.Context, enrollment string, ip netip.Addr) 
 // the zero Addr when unknown; a lease with CIDRs is then refused. It records
 // the last use, and does not extend the lease.
 //
+// Expiry is judged by this server's clock. A record created more than a minute
+// in its future is refused.
+//
 // It returns [ErrInvalid], or a wrapped store error, which a server should
 // answer as its own failure and not as a bad credential.
 func (m *Manager) Authenticate(ctx context.Context, lease string, ip netip.Addr) (Lease, error) {
-	rec, err := authenticate(ctx, m.leases, purposeLease, lease, ip)
+	rec, err := m.authenticate(ctx, m.leases, purposeLease, lease, ip)
 	if err != nil {
 		return Lease{}, err
 	}
@@ -249,13 +281,20 @@ func (m *Manager) Authenticate(ctx context.Context, lease string, ip netip.Addr)
 // not check CIDRs and records nothing. An ID proves nothing about who asks:
 // pass only IDs taken from a [Lease].
 //
-// It returns [ErrInvalid] or a wrapped store error.
+// It returns [ErrInvalid], or an error that matches the store's with
+// [errors.Is] but leaves out its message, which may quote leaseID.
 func (m *Manager) Validate(ctx context.Context, leaseID string) (Lease, error) {
-	rec, err := m.leases.ValidateID(ctx, leaseID)
-	if err := refused(err, "validate"); err != nil {
-		return Lease{}, err
+	now, err := m.now()
+	if err != nil {
+		return Lease{}, fmt.Errorf("identity: validate: %w", err)
 	}
-	if !usable(rec, purposeLease) {
+	rec, err := m.leases.ValidateID(ctx, leaseID)
+	switch {
+	case errors.Is(err, token.ErrInvalid):
+		return Lease{}, ErrInvalid
+	case err != nil:
+		return Lease{}, &lookupError{op: "validate", err: err}
+	case !usable(rec, purposeLease) || ahead(rec, now):
 		return Lease{}, ErrInvalid
 	}
 	return leaseOf(rec), nil
@@ -273,7 +312,7 @@ func (m *Manager) Validate(ctx context.Context, leaseID string) (Lease, error) {
 // It returns [ErrInvalid], an error wrapping [ErrAudit], or a wrapped store
 // error.
 func (m *Manager) Renew(ctx context.Context, lease string, ip netip.Addr) (Lease, error) {
-	rec, err := authenticate(ctx, m.leases, purposeLease, lease, ip)
+	rec, err := m.authenticate(ctx, m.leases, purposeLease, lease, ip)
 	if err != nil {
 		return Lease{}, err
 	}
@@ -285,8 +324,11 @@ func (m *Manager) Renew(ctx context.Context, lease string, ip netip.Addr) (Lease
 	}
 	var renewed token.Record[Claims]
 	err = m.leaseStore.Update(ctx, rec.ID, func(r *token.Record[Claims]) error {
-		now := m.c.now().Round(0)
-		if !r.Active(now) {
+		now, err := m.now()
+		if err != nil {
+			return err
+		}
+		if !r.Active(now) || ahead(*r, now) {
 			return errRefused
 		}
 		expires := now.Add(m.c.leaseTTL)
@@ -318,11 +360,15 @@ func (m *Manager) Renew(ctx context.Context, lease string, ip netip.Addr) (Lease
 // does not block the workload from enrolling again with an enrollment created
 // later; one created while Revoke runs may survive it.
 //
-// Once started it finishes even if ctx ends, within a few seconds. After an
-// error some tokens may still work: call it again.
+// Once started it finishes even if ctx ends. Revoking the enrollments and
+// revoking the leases get 10 seconds each, one after the other, so with stores
+// that honor their context it returns within about 20 seconds plus the time of
+// the hook and the audit write. Working tokens are revoked before expired ones.
+// After an error some tokens may still work: call it again.
 //
-// It returns an error wrapping [ErrInvalidClaims], or a wrapped context or
-// store error. The [Revocation] is also given to the [WithOnRevoke] hook.
+// It returns an error wrapping [ErrInvalidClaims], or a wrapped context, clock
+// or store error. Unless ctx had ended or the claims were invalid, the
+// [Revocation] is also given to the [WithOnRevoke] hook.
 func (m *Manager) Revoke(ctx context.Context, tenant, workloadID string) (Revocation, error) {
 	if err := checkKey(tenant, workloadID); err != nil {
 		return Revocation{}, err
@@ -330,58 +376,68 @@ func (m *Manager) Revoke(ctx context.Context, tenant, workloadID string) (Revoca
 	if err := ctx.Err(); err != nil {
 		return Revocation{}, fmt.Errorf("identity: revoke: %w", err)
 	}
-	work, cancel := detached(ctx)
-	defer cancel()
 	out := Revocation{Tenant: tenant, WorkloadID: workloadID}
 	owner := ownerOf(tenant, workloadID)
-	// Enrollments first: see Enroll.
-	var errEnrollments, errLeases error
-	out.EnrollmentIDs, errEnrollments = revokeAll(work, m.enrollments, owner, purposeEnrollment)
-	out.LeaseIDs, errLeases = revokeAll(work, m.leases, owner, purposeLease)
-	err := errors.Join(errEnrollments, errLeases)
+	now, err := m.now()
+	if err == nil {
+		// Enrollments first: see Enroll. Each kind has its own time limit, so a
+		// hung enrollment store cannot keep the leases alive.
+		var errEnrollments, errLeases error
+		out.EnrollmentIDs, errEnrollments = revokeAll(ctx, m.enrollments, owner, purposeEnrollment, now)
+		out.LeaseIDs, errLeases = revokeAll(ctx, m.leases, owner, purposeLease, now)
+		err = errors.Join(errEnrollments, errLeases)
+	}
+	if err != nil {
+		out.Err = fmt.Errorf("identity: revoke: %w", err)
+	}
 	ev := event(actionRevoke, tenant, workloadID)
 	ev.Details["leases"] = len(out.LeaseIDs)
 	ev.Details["enrollments"] = len(out.EnrollmentIDs)
-	m.revoked(ctx, ev, err, out)
-	if err != nil {
-		return out, fmt.Errorf("identity: revoke: %w", err)
-	}
-	return out, nil
+	m.revoked(ctx, ev, out)
+	return out, out.Err
 }
 
 // RevokeLease ends one lease of a tenant. Revoking a revoked lease is not an
-// error. The workload's other leases and enrollments stay. Once started it
-// finishes even if ctx ends, within a few seconds.
+// error. The workload's other leases and enrollments stay. It looks the lease up
+// under ctx; once found, revoking finishes even if ctx ends, within 10 seconds
+// if the store honors its context, plus the hook and the audit write.
 //
-// It returns an error wrapping [ErrNotFound] when the tenant has no such lease,
-// or a wrapped store error.
+// It returns an error wrapping [ErrNotFound] when the tenant has no such lease.
+// When the lookup fails, nothing was revoked, the [WithOnRevoke] hook is not
+// called, and the error matches the store's with [errors.Is] but leaves out its
+// message, which may quote leaseID (a token passed by mistake). A failure after
+// the lookup is a wrapped clock or store error, also given to the hook.
 func (m *Manager) RevokeLease(ctx context.Context, tenant, leaseID string) error {
 	rec, err := m.leases.Get(ctx, leaseID)
 	switch {
 	case errors.Is(err, token.ErrNotFound):
 		return ErrNotFound
 	case err != nil:
-		return fmt.Errorf("identity: revoke lease: %w", err)
+		return &lookupError{op: "revoke lease", err: err}
 	case !usable(rec, purposeLease) || rec.Scope.Tenant != tenant:
 		return ErrNotFound
 	}
-	work, cancel := detached(ctx)
-	defer cancel()
-	err = m.leases.Revoke(work, rec.ID)
+	out := Revocation{Tenant: tenant, WorkloadID: rec.Scope.WorkloadID, LeaseIDs: []string{rec.ID}}
+	if err := m.revoke(ctx, m.leases, rec.ID); err != nil {
+		out.Err = fmt.Errorf("identity: revoke lease: %w", err)
+	}
 	ev := event(actionRevokeLease, tenant, rec.Scope.WorkloadID)
 	ev.Details["lease_id"] = rec.ID
-	m.revoked(ctx, ev, err, Revocation{Tenant: tenant, WorkloadID: rec.Scope.WorkloadID, LeaseIDs: []string{rec.ID}})
-	if err != nil {
-		return fmt.Errorf("identity: revoke lease: %w", err)
-	}
-	return nil
+	m.revoked(ctx, ev, out)
+	return out.Err
 }
 
-// List returns the working leases of a tenant, oldest first, of one workload or
-// of all when workloadID is "". A tenant of "" selects only leases without a
-// tenant, never those of every tenant. The result is not paginated.
+// List returns the leases of a tenant that are neither revoked nor expired,
+// oldest first, of one workload or of all when workloadID is "". A tenant of ""
+// selects only leases without a tenant, never those of every tenant. It also
+// returns leases that [Manager.Authenticate] refuses as created in the future,
+// so that they can be revoked.
 //
-// It returns an error wrapping [ErrInvalidClaims], or a wrapped store error.
+// The result is not paginated. With no workloadID it reads every tenant's lease
+// records, expired ones included until they are purged, and then filters them.
+//
+// It returns an error wrapping [ErrInvalidClaims], or a wrapped clock or store
+// error.
 func (m *Manager) List(ctx context.Context, tenant, workloadID string) ([]Lease, error) {
 	recs, err := m.list(ctx, m.leases, purposeLease, tenant, workloadID)
 	if err != nil {
@@ -421,11 +477,14 @@ func (m *Manager) list(ctx context.Context, tm *token.Manager[Claims], purpose, 
 	} else if !validText(tenant, MaxIDLen) {
 		return nil, fmt.Errorf("%w: tenant", ErrInvalidClaims)
 	}
+	now, err := m.now()
+	if err != nil {
+		return nil, err
+	}
 	recs, err := tm.List(ctx, f)
 	if err != nil {
 		return nil, err
 	}
-	now := m.c.now()
 	// The filter is checked again here: a store that ignores part of it must
 	// not show another tenant's records.
 	return slices.DeleteFunc(recs, func(r token.Record[Claims]) bool {
@@ -435,12 +494,26 @@ func (m *Manager) list(ctx context.Context, tm *token.Manager[Claims], purpose, 
 }
 
 // revokeAll revokes the owner's unrevoked records of one purpose and returns
-// the IDs it tried, going on after a failure.
-func revokeAll(ctx context.Context, tm *token.Manager[Claims], owner, purpose string) ([]string, error) {
+// the IDs it tried, going on after a failure. It has its own time limit.
+func revokeAll(caller context.Context, tm *token.Manager[Claims], owner, purpose string, now time.Time) ([]string, error) {
+	ctx, cancel := detached(caller)
+	defer cancel()
 	recs, err := tm.List(ctx, token.Filter{OwnerID: owner, Purpose: purpose})
 	if err != nil {
 		return nil, err
 	}
+	// Working records first: if the time runs out, what is left has expired. The
+	// expired ones are revoked too, as they would work again on a clock that
+	// stepped back.
+	slices.SortStableFunc(recs, func(a, b token.Record[Claims]) int {
+		switch ax, bx := a.Expired(now), b.Expired(now); {
+		case ax == bx:
+			return 0
+		case bx:
+			return -1
+		}
+		return 1
+	})
 	var (
 		ids  []string
 		errs []error
@@ -457,19 +530,20 @@ func revokeAll(ctx context.Context, tm *token.Manager[Claims], owner, purpose st
 	return ids, errors.Join(errs...)
 }
 
-// revoked records a revocation, best effort, and calls the hook.
-func (m *Manager) revoked(ctx context.Context, ev audit.Event, failure error, r Revocation) {
+// revoked calls the hook and records a revocation, best effort.
+func (m *Manager) revoked(ctx context.Context, ev audit.Event, r Revocation) {
+	if r.Err != nil {
+		ev.Outcome = audit.OutcomeFailure
+	}
 	// The hook goes first: a slow audit sink must not delay closing
-	// connections.
+	// connections. The record is deferred so that a hook that panics does not
+	// lose it. It is never required: a revocation cannot be refused.
+	defer func() { _ = m.record(ctx, ev) }()
 	if m.c.onRevoke != nil {
 		hook, cancel := detached(ctx)
 		defer cancel()
 		m.c.onRevoke(hook, r)
 	}
-	if failure != nil {
-		ev.Outcome = audit.OutcomeFailure
-	}
-	_ = m.record(ctx, ev) // never required: a revocation cannot be refused
 }
 
 // record writes ev. It returns an error wrapping [ErrAudit] only when the
@@ -497,37 +571,95 @@ func (m *Manager) record(ctx context.Context, ev audit.Event) error {
 // discard revokes a record whose token is not handed out. If it fails the
 // record stays until it expires; nobody holds its token.
 func (m *Manager) discard(ctx context.Context, tm *token.Manager[Claims], id string) {
-	work, cancel := detached(ctx)
-	defer cancel()
-	if err := tm.Revoke(work, id); err != nil {
+	if err := m.revoke(ctx, tm, id); err != nil {
 		m.c.logger.WarnContext(ctx, "identity: cannot revoke an unused record", "id", id, "error", err)
 	}
 }
+
+// revoke revokes one record, even if ctx has ended.
+func (m *Manager) revoke(ctx context.Context, tm *token.Manager[Claims], id string) error {
+	if _, err := m.now(); err != nil {
+		return err
+	}
+	work, cancel := detached(ctx)
+	defer cancel()
+	return tm.Revoke(work, id)
+}
+
+// now reads the clock for a decision or a revocation.
+func (m *Manager) now() (time.Time, error) {
+	t := m.c.now().Round(0)
+	if t.IsZero() {
+		return t, errClock
+	}
+	return t, nil
+}
+
+// ahead reports whether r says it was created later than the clock allows: it
+// was written while a clock ran ahead, or this one has stepped back.
+func ahead(r token.Record[Claims], now time.Time) bool {
+	return r.CreatedAt.After(now.Add(maxClockSkew))
+}
+
+// grantDetails adds what an enrollment grants to the details of its audit
+// event. Attribute values stay out: they may be private, and the recorder drops
+// details that grow too large. The digest is the SHA-256 of the claims as
+// encoding/json writes them.
+func grantDetails(d map[string]any, c Claims, cidrs []netip.Prefix) {
+	if data, err := json.Marshal(c); err == nil { // strings only: no error
+		sum := sha256.Sum256(data)
+		d["claims_digest"] = "sha256:" + hex.EncodeToString(sum[:])
+	}
+	if c.Parent != "" {
+		d["parent"] = c.Parent
+	}
+	if len(c.Attributes) > 0 {
+		d["attribute_keys"] = slices.Sorted(maps.Keys(c.Attributes))
+	}
+	if len(cidrs) > 0 {
+		s := make([]string, len(cidrs))
+		for i, p := range cidrs {
+			s[i] = p.String()
+		}
+		d["cidrs"] = s
+	}
+}
+
+// lookupError is a failed lookup by an ID the caller passed. It matches the
+// store's error with errors.Is but does not repeat its message, which may quote
+// that ID: a caller can pass a token by mistake.
+type lookupError struct {
+	op  string
+	err error
+}
+
+func (e *lookupError) Error() string {
+	return "identity: " + e.op + ": the store could not look up the lease"
+}
+
+// Is reports whether the store's error matches target.
+func (e *lookupError) Is(target error) bool { return errors.Is(e.err, target) }
 
 // detached returns a context that outlives the caller's, with its own limit.
 func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 }
 
-func authenticate(ctx context.Context, tm *token.Manager[Claims], purpose, raw string, ip netip.Addr) (token.Record[Claims], error) {
-	rec, err := tm.Authenticate(ctx, raw, ip)
-	if err := refused(err, "authenticate"); err != nil {
-		return token.Record[Claims]{}, err
+func (m *Manager) authenticate(ctx context.Context, tm *token.Manager[Claims], purpose, raw string, ip netip.Addr) (token.Record[Claims], error) {
+	now, err := m.now()
+	if err != nil {
+		return token.Record[Claims]{}, fmt.Errorf("identity: authenticate: %w", err)
 	}
-	if !usable(rec, purpose) {
+	rec, err := tm.Authenticate(ctx, raw, ip)
+	switch {
+	case errors.Is(err, token.ErrInvalid):
+		return token.Record[Claims]{}, ErrInvalid
+	case err != nil:
+		return token.Record[Claims]{}, fmt.Errorf("identity: authenticate: %w", err)
+	case !usable(rec, purpose) || ahead(rec, now):
 		return token.Record[Claims]{}, ErrInvalid
 	}
 	return rec, nil
-}
-
-func refused(err error, what string) error {
-	switch {
-	case errors.Is(err, token.ErrInvalid):
-		return ErrInvalid
-	case err != nil:
-		return fmt.Errorf("identity: %s: %w", what, err)
-	}
-	return nil
 }
 
 // usable reports whether a stored record is one this package could have

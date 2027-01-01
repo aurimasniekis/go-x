@@ -5,8 +5,9 @@ import "errors"
 // Errors returned by this package. Compare with [errors.Is].
 var (
 	// ErrInvalid means an enrollment token, lease token or lease ID is
-	// refused: malformed, unknown, used, revoked, expired, of the other kind
-	// or used from an address outside its CIDRs. It is returned unwrapped and
+	// refused: malformed, unknown, used, revoked, expired, of the other kind,
+	// created more than a minute in the future of the server's clock or used
+	// from an address outside its CIDRs. It is returned unwrapped and
 	// is the same value for every cause, so a caller cannot leak which check
 	// failed. Returned by [Manager.Enroll], [Manager.Authenticate],
 	// [Manager.Renew] and [Manager.Validate].
