@@ -34,10 +34,12 @@ const (
 
 const flagTruncated = 0x02 // in the third byte of the header
 
-// exchange asks one resolver once, over UDP and, if the answer is truncated,
-// over TCP.
-func (f *Forwarder) exchange(ctx context.Context, resolver netip.AddrPort, q question) (result, error) {
-	ctx, cancel := context.WithTimeout(ctx, f.attempt)
+// exchange asks one resolver once, for at most limit, over UDP and, if the
+// answer is truncated, over TCP.
+func (f *Forwarder) exchange(
+	ctx context.Context, limit time.Duration, resolver netip.AddrPort, q question,
+) (result, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
 	query, err := f.query(q)
@@ -60,14 +62,9 @@ func (f *Forwarder) exchange(ctx context.Context, resolver netip.AddrPort, q que
 
 // query builds the message that asks q.
 func (f *Forwarder) query(q question) ([]byte, error) {
-	var id [2]byte
-
-	f.randMu.Lock()
-	_, err := io.ReadFull(f.rand, id[:])
-	f.randMu.Unlock()
-
+	id, err := f.messageID()
 	if err != nil {
-		return nil, fmt.Errorf("dns: message ID: %w", err)
+		return nil, err
 	}
 
 	name, err := dnsmessage.NewName(q.name + ".")
@@ -81,7 +78,7 @@ func (f *Forwarder) query(q question) ([]byte, error) {
 	}
 
 	m := dnsmessage.Message{
-		ID:               binary.BigEndian.Uint16(id[:]),
+		ID:               id,
 		RecursionDesired: true,
 		Questions:        []dnsmessage.Question{{Name: name, Type: q.qtype, Class: dnsmessage.ClassINET}},
 		Additionals:      []dnsmessage.Resource{{Header: opt, Body: &dnsmessage.OPTResource{}}},
@@ -93,6 +90,19 @@ func (f *Forwarder) query(q question) ([]byte, error) {
 	}
 
 	return b, nil
+}
+
+// messageID reads the ID of a query from the random source.
+func (f *Forwarder) messageID() (uint16, error) {
+	f.randMu.Lock()
+	defer f.randMu.Unlock()
+
+	var id [2]byte
+	if _, err := io.ReadFull(f.rand, id[:]); err != nil {
+		return 0, fmt.Errorf("dns: message ID: %w", err)
+	}
+
+	return binary.BigEndian.Uint16(id[:]), nil
 }
 
 // replyTo reports whether msg is a response with the ID and the one question of

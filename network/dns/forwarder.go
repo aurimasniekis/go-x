@@ -53,6 +53,10 @@ type ForwarderOption func(*Forwarder) error
 // It is safe for concurrent use and must be created with [NewForwarder]; the
 // zero value has no resolver and fails with [ErrNoResolver]. It needs no
 // closing: a lookup ends after the lookup timeout at the latest.
+//
+// A panic of the clock or of the random source of the message IDs during a
+// lookup becomes an error of that lookup, which wraps [ErrUpstream]; later
+// lookups are not affected.
 type Forwarder struct {
 	resolvers   []netip.AddrPort
 	allow       func(ctx context.Context, q Query) (bool, error)
@@ -113,7 +117,9 @@ type flight struct {
 
 // NewForwarder returns a Forwarder that asks resolvers, one to eight addresses
 // with their ports, in the order given. The next one is asked when one does not
-// give a usable answer; each is tried twice at most.
+// give a usable answer; each is tried twice at most. The first time, an attempt
+// gets no more than an equal part of the lookup timeout that is left for the
+// resolvers not yet asked, so that each is asked before the time is up.
 //
 // The resolvers must be recursive, and the path to them trusted: the messages are
 // neither encrypted nor signed. It returns [ErrNoResolver] for an empty list,
@@ -220,8 +226,10 @@ func WithNegativeTTL(d time.Duration) ForwarderOption {
 	}
 }
 
-// WithAttemptTimeout gives one resolver d for one attempt, including the repeat
-// over TCP of a truncated answer. The default is [DefaultAttemptTimeout].
+// WithAttemptTimeout gives one resolver at most d for one attempt, including the
+// repeat over TCP of a truncated answer. The first attempt at each resolver is
+// also limited to its part of the lookup timeout, see [NewForwarder]. The default
+// is [DefaultAttemptTimeout].
 func WithAttemptTimeout(d time.Duration) ForwarderOption {
 	return func(f *Forwarder) error {
 		if d <= 0 {
@@ -343,6 +351,10 @@ func (f *Forwarder) LookupNetIP(ctx context.Context, network, host string) ([]ne
 	var wg sync.WaitGroup
 
 	for i, t := range types {
+		// Stays if the clock ends the goroutine, so that no answer is not
+		// taken for "no such host".
+		answers[i].err = errEnded()
+
 		wg.Go(func() {
 			answers[i].res, answers[i].err = f.lookup(ctx, question{name: name, qtype: t})
 		})
@@ -455,42 +467,23 @@ func lookupError(host string, err error) error {
 
 // lookup returns the cached answer to q, or waits for the one lookup of q under
 // way, starting it if there is none. The addresses are the caller's.
-func (f *Forwarder) lookup(ctx context.Context, q question) (result, error) {
+func (f *Forwarder) lookup(ctx context.Context, q question) (res result, err error) {
 	if err := f.usable(); err != nil {
 		return result{}, err
 	}
 
-	f.mu.Lock()
+	// The clock is the caller's code, and this may be a goroutine of
+	// LookupNetIP, where nothing else could recover.
+	defer func() {
+		if v := recover(); v != nil {
+			res, err = result{}, panicError(v)
+		}
+	}()
 
-	if res, ok := f.cached(q); ok {
-		f.mu.Unlock()
-
-		return res, nil
-	}
-
-	fl := f.flights[q]
+	res, fl, err := f.join(ctx, q)
 	if fl == nil {
-		if err := ctx.Err(); err != nil {
-			f.mu.Unlock()
-
-			return result{}, fmt.Errorf("dns: look up: %w", err)
-		}
-
-		if len(f.flights) >= f.maxLookups {
-			f.mu.Unlock()
-
-			return result{}, ErrBusy
-		}
-
-		fl = &flight{done: make(chan struct{})}
-		f.flights[q] = fl
-
-		// The lookup belongs to everyone who waits for it, so the end of one
-		// caller's context does not end it.
-		go f.fly(context.WithoutCancel(ctx), q, fl)
+		return res, err
 	}
-
-	f.mu.Unlock()
 
 	select {
 	case <-ctx.Done():
@@ -498,11 +491,48 @@ func (f *Forwarder) lookup(ctx context.Context, q question) (result, error) {
 	case <-fl.done:
 	}
 
-	res := fl.res
+	res = fl.res
 	res.addrs = slices.Clone(res.addrs)
 
 	return res, fl.err
 }
+
+// join returns the cached answer to q or the flight to wait for, which it
+// starts if there is none.
+func (f *Forwarder) join(ctx context.Context, q question) (result, *flight, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if res, ok := f.cached(q); ok {
+		return res, nil, nil
+	}
+
+	if fl := f.flights[q]; fl != nil {
+		return result{}, fl, nil
+	}
+
+	if err := ctx.Err(); err != nil {
+		return result{}, nil, fmt.Errorf("dns: look up: %w", err)
+	}
+
+	if len(f.flights) >= f.maxLookups {
+		return result{}, nil, ErrBusy
+	}
+
+	fl := &flight{done: make(chan struct{})}
+	f.flights[q] = fl
+
+	// The lookup belongs to everyone who waits for it, so the end of one
+	// caller's context does not end it.
+	go f.fly(context.WithoutCancel(ctx), q, fl)
+
+	return result{}, fl, nil
+}
+
+func panicError(v any) error { return fmt.Errorf("%w: panic: %v", ErrUpstream, v) }
+
+// errEnded is the outcome of a lookup whose goroutine ended without one.
+func errEnded() error { return fmt.Errorf("%w: goroutine ended", ErrUpstream) }
 
 // cached returns the answer to q if it has not expired. f.mu is held.
 func (f *Forwarder) cached(q question) (result, bool) {
@@ -548,31 +578,51 @@ func (f *Forwarder) fly(ctx context.Context, q question, fl *flight) {
 	ctx, cancel := context.WithTimeout(ctx, f.timeout)
 	defer cancel()
 
-	fl.res, fl.err = f.ask(ctx, q)
+	// Deferred, so that those waiting are released whatever the clock or the
+	// random source do.
+	fl.err = errEnded()
+	defer f.land(q, fl)
 
+	defer func() {
+		if v := recover(); v != nil {
+			fl.res, fl.err = result{}, panicError(v)
+		}
+	}()
+
+	fl.res, fl.err = f.ask(ctx, q)
+}
+
+// land ends the flight of q.
+func (f *Forwarder) land(q question, fl *flight) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	defer close(fl.done)
+
+	delete(f.flights, q)
 
 	if fl.err == nil {
 		f.store(q, fl.res)
 	}
-
-	delete(f.flights, q)
-	close(fl.done)
 }
 
 // ask asks the resolvers in turn until one gives a usable answer or the time is
-// up.
+// up. In the first round the time left is shared with the resolvers not yet
+// asked, so that silent ones do not keep the later ones from being asked.
 func (f *Forwarder) ask(ctx context.Context, q question) (result, error) {
 	var last error
 
-	for range rounds {
-		for _, resolver := range f.resolvers {
+	for round := range rounds {
+		for i, resolver := range f.resolvers {
 			if err := ctx.Err(); err != nil {
 				return result{}, fmt.Errorf("%w: %w", ErrUpstream, errors.Join(err, last))
 			}
 
-			res, err := f.exchange(ctx, resolver, q)
+			limit := f.attempt
+			if deadline, ok := ctx.Deadline(); ok && round == 0 {
+				limit = min(limit, time.Until(deadline)/time.Duration(len(f.resolvers)-i))
+			}
+
+			res, err := f.exchange(ctx, limit, resolver, q)
 			if err == nil {
 				res.at = f.now()
 				res.ttl = f.bound(res)

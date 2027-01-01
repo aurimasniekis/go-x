@@ -29,7 +29,7 @@ Errors are `*net.DNSError` values that also match a sentinel:
 | Sentinel | Meaning |
 | -------- | ------- |
 | `ErrNotFound` | no such name, or no address of the family (`IsNotFound`) |
-| `ErrUpstream` | no resolver gave a usable answer in time (`IsTemporary`) |
+| `ErrUpstream` | no resolver gave a usable answer in time, or the clock or random source panicked (`IsTemporary`) |
 | `ErrBusy` | too many lookups under way (`IsTemporary`) |
 | `ErrInvalidName` | not a name that can be asked |
 | `ErrNoResolver` | the zero `Forwarder` |
@@ -103,6 +103,13 @@ are not asked.
 
 A truncated answer is asked again from the same resolver over TCP.
 
+The first time a lookup asks a resolver, the attempt gets the attempt timeout or,
+if that is less, an equal part of the lookup timeout that is left for the
+resolvers not yet asked. So each is asked even when those before it are silent.
+With the defaults and three silent resolvers, each gets about 1.7 of the 5
+seconds; with eight, about 0.6 seconds. Time a resolver does not use goes to the
+later ones. Raise `WithLookupTimeout` if that is too short for your resolvers.
+
 ## The cache
 
 One entry per name and record type, the least recently used one making room.
@@ -113,7 +120,7 @@ One entry per name and record type, the least recently used one making room.
 | `WithTTLBounds` | 5 seconds to 1 hour | positive answers are kept this long at least and at most |
 | `WithNegativeTTL` | 30 seconds | cap for negative answers; 0 turns them off |
 | `WithMaxLookups` | 256 | lookups under way; further ones get `ErrBusy` |
-| `WithAttemptTimeout` | 2 seconds | one resolver, one attempt |
+| `WithAttemptTimeout` | 2 seconds | one resolver, one attempt, at most |
 | `WithLookupTimeout` | 5 seconds | one lookup over all attempts |
 
 - The TTL of an answer is the smallest of its records, including the `CNAME`

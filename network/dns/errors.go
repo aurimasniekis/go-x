@@ -6,8 +6,9 @@ var (
 	// ErrNoHandler is returned by [NewServer] for a nil handler and by the
 	// serving methods of the zero [Server].
 	ErrNoHandler = errors.New("dns: no handler")
-	// ErrInvalidOption is returned by [NewServer] for an option value out of
-	// range.
+	// ErrInvalidOption is returned by [NewServer] and [NewForwarder] for an
+	// option value out of range, and by NewForwarder for an unusable resolver
+	// address or more than eight of them.
 	ErrInvalidOption = errors.New("dns: invalid option")
 	// ErrInvalidName is returned by [CheckZone] for a name that a [Zone] cannot
 	// hold, and wrapped by the lookups of a [Forwarder] for a name that cannot
@@ -29,7 +30,7 @@ var (
 	// exist or has no address of the asked family.
 	ErrNotFound = errors.New("dns: no such host")
 	// ErrUpstream is wrapped by the lookups of a [Forwarder] when no resolver
-	// gave a usable answer.
+	// gave a usable answer, or its clock or random source failed.
 	ErrUpstream = errors.New("dns: lookup failed")
 	// ErrBusy is wrapped by the lookups of a [Forwarder] when too many are
 	// under way.
