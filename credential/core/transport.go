@@ -25,6 +25,14 @@ const maxDrain = 4 << 10
 // With a [Pool] the transport never sends a request again: the answer is
 // returned, and the next request takes another member.
 //
+// base may send a request again by itself, with the same credential. net/http
+// does that for an idempotent request (GET, HEAD, OPTIONS, TRACE or one with an
+// Idempotency-Key or X-Idempotency-Key header, without a body or with GetBody)
+// when a reused connection fails before an answer, which the upstream may
+// already have handled. An http.Transport with DisableKeepAlives set reuses no
+// connection. Over HTTP/2 net/http also resends what the server says it did not
+// process.
+//
 // It does not follow redirects with a credential: for a request that
 // http.Client made to follow one it returns an error wrapping [ErrRedirect].
 // Set Client.CheckRedirect to return http.ErrUseLastResponse to receive the
@@ -82,9 +90,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		again.Body = body
 	}
-	second, err := t.broker.attach(req.Context(), t.tenant, t.ref, again)
 	// Replace may have made the binding a pool in between: no replay then.
-	if err != nil || second.member != nil {
+	second, err := t.broker.attach(req.Context(), t.tenant, t.ref, again, unpooled)
+	if err != nil {
 		if again.Body != nil {
 			_ = again.Body.Close()
 		}

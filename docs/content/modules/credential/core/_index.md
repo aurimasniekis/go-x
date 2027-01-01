@@ -75,7 +75,10 @@ done(status)
 
 Several credentials can stand behind one reference. A member the upstream
 refused (401) or limited (429) cools down and later requests take another; the
-refused request is not sent again, and an exhausted pool refuses.
+broker does not send the refused request again, and an exhausted pool refuses.
+The base transport may resend an idempotent request by itself, and callers of
+one binding can rest its members for each other: see the
+[pools guide](pools.md).
 
 ```go
 pool, err := credential.NewPool([]credential.Member{

@@ -104,6 +104,9 @@ func New(bindings []Binding, opts ...Option) (*Broker, error) {
 	if err != nil {
 		return nil, err
 	}
+	if i := bindPools(bindings, true); i >= 0 {
+		return nil, errPoolBound(bindings, i)
+	}
 	b.table.Store(&table)
 	return b, nil
 }
@@ -130,7 +133,11 @@ func New(bindings []Binding, opts ...Option) (*Broker, error) {
 // of their swaps: a call waits for the record of an earlier one whatever ctx
 // says. The audit sink must not call Replace, which would deadlock.
 //
-// An invalid binding is an error as for [New]. On any error the old set stays.
+// An invalid binding is an error as for [New]. On any error the old set stays,
+// and no [Pool] of the new set is tied to its tenant and hosts. A pool that
+// another broker ties while the record is written makes Replace fail after it;
+// it then records the same event again with the outcome "failure" and the
+// reason "pool_bound".
 func (b *Broker) Replace(ctx context.Context, bindings []Binding) error {
 	table, err := b.compile(bindings)
 	if err != nil {
@@ -140,6 +147,14 @@ func (b *Broker) Replace(ctx context.Context, bindings []Binding) error {
 	defer b.replace.Unlock()
 	if err := b.record(ctx, replaceEvent(bindings)); err != nil && !b.bestEffort {
 		return newError(ErrAudit, "bindings not replaced", err)
+	}
+	// Pools are tied only now, so that a set that is not used ties none. Another
+	// broker may have tied one while the record was written.
+	if i := bindPools(bindings, true); i >= 0 {
+		event := replaceEvent(bindings)
+		event.Outcome, event.Reason = audit.OutcomeFailure, "pool_bound"
+		_ = b.record(ctx, event) // a loss is counted
+		return errPoolBound(bindings, i)
 	}
 	b.table.Store(&table)
 	return nil
@@ -156,8 +171,14 @@ func replaceEvent(bindings []Binding) audit.Event {
 		if bd.Pool != nil {
 			item["members"] = bd.Pool.names()
 		}
-		// Strings and string slices always encode.
+		// Strings, numbers and string slices always encode.
 		data, _ := json.Marshal(item)
+		if size+len(data)+1 > maxListed && bd.Pool != nil {
+			// Long member names must not drop the binding from the record.
+			delete(item, "members")
+			item["members_omitted"] = len(bd.Pool.members)
+			data, _ = json.Marshal(item)
+		}
 		if size+len(data)+1 > maxListed {
 			omitted++
 			continue
@@ -209,14 +230,16 @@ func (b *Broker) compile(bindings []Binding) (map[key]*entry, error) {
 		}
 		table[k] = e
 	}
-	// Only a valid set ties a pool to its tenant and hosts.
-	for i, bd := range bindings {
-		if bd.Pool != nil && !bd.Pool.claim(bd.Tenant, bd.Hosts) {
-			return nil, fmt.Errorf("%w: binding %d (%q): the pool is bound to another tenant or host list",
-				ErrInvalidBinding, i, bd.Ref)
-		}
+	if i := bindPools(bindings, false); i >= 0 {
+		return nil, errPoolBound(bindings, i)
 	}
 	return table, nil
+}
+
+// errPoolBound refuses binding i, whose pool belongs to another.
+func errPoolBound(bindings []Binding, i int) error {
+	return fmt.Errorf("%w: binding %d (%q): the pool is bound to another tenant or host list",
+		ErrInvalidBinding, i, bindings[i].Ref)
 }
 
 // Format implements [fmt.Formatter] so that printing a Broker shows nothing
@@ -265,11 +288,20 @@ type use struct {
 	member   *member // of a pool, or nil
 }
 
+// attachOption changes how attach works.
+type attachOption uint8
+
+// unpooled makes attach return errPooled for a pool, before it chooses,
+// records or observes anything: a request being sent again must not use one.
+const unpooled attachOption = 1
+
+var errPooled = errors.New("credential: the binding is a pool")
+
 // attach is Attach that also returns what it used.
-func (b *Broker) attach(ctx context.Context, tenant, ref string, out *http.Request) (use, error) {
+func (b *Broker) attach(ctx context.Context, tenant, ref string, out *http.Request, opts ...attachOption) (use, error) {
 	obs := Observation{Tenant: tenant, Ref: ref}
 	method := methodOf(out)
-	a, err := b.apply(ctx, tenant, ref, out, func(host, member string) error {
+	a, err := b.apply(ctx, tenant, ref, out, slices.Contains(opts, unpooled), func(host, member string) error {
 		event := b.event(tenant, ref, host, method, audit.OutcomeSuccess, "")
 		addMember(&event, member)
 		err := b.record(ctx, event)
@@ -279,6 +311,9 @@ func (b *Broker) attach(ctx context.Context, tenant, ref string, out *http.Reque
 		}
 		return err
 	})
+	if errors.Is(err, errPooled) {
+		return use{}, err
+	}
 	attached := false
 	if a.undo != nil {
 		// The sink and the observer are the caller's code and may panic.
@@ -288,7 +323,7 @@ func (b *Broker) attach(ctx context.Context, tenant, ref string, out *http.Reque
 			}
 		}()
 	}
-	obs.Host, obs.Err = a.host, err
+	obs.Host, obs.Err, obs.PassedOver = a.host, err, a.passed
 	if a.member != nil {
 		obs.Member = a.member.name
 	}
@@ -296,7 +331,9 @@ func (b *Broker) attach(ctx context.Context, tenant, ref string, out *http.Reque
 		// Only the broker's own kind: a cause may wrap any sentinel.
 		kind := kindOf(err)
 		if !errors.Is(kind, ErrAudit) {
-			lost := b.record(ctx, b.event(tenant, ref, a.host, method, outcomeOf(kind), reasonOf(kind))) != nil
+			event := b.event(tenant, ref, a.host, method, outcomeOf(kind), reasonOf(kind))
+			addMember(&event, obs.Member)
+			lost := b.record(ctx, event) != nil
 			obs.AuditLost = obs.AuditLost || lost
 		}
 	}
@@ -356,12 +393,15 @@ type applied struct {
 	host     string // also set when apply fails after finding it
 	material Material
 	member   *member // of a pool; also set when apply fails after choosing it
+	passed   int     // members passed over because their provider failed
 	undo     func()  // takes the credential off again; set on success
 }
 
 // apply does the work of Attach. record runs after the scheme, so that a use
 // that cannot be recorded is undone.
-func (b *Broker) apply(ctx context.Context, tenant, ref string, out *http.Request, record func(host, member string) error) (a applied, err error) {
+func (b *Broker) apply(ctx context.Context, tenant, ref string, out *http.Request, noPool bool,
+	record func(host, member string) error,
+) (a applied, err error) {
 	if out == nil || out.URL == nil {
 		return a, newError(ErrInvalidRequest, "no request or URL")
 	}
@@ -377,6 +417,9 @@ func (b *Broker) apply(ctx context.Context, tenant, ref string, out *http.Reques
 	if e == nil {
 		return a, newError(ErrUnknownRef, strconv.Quote(ref))
 	}
+	if noPool && e.pool != nil {
+		return a, errPooled
+	}
 	loopback := b.loopbackHTTP && out.URL.Scheme == "http" && isLoopback(host)
 	if out.URL.Scheme != "https" && !loopback {
 		return a, newError(ErrInsecure, strconv.Quote(ref))
@@ -387,7 +430,7 @@ func (b *Broker) apply(ctx context.Context, tenant, ref string, out *http.Reques
 	var m Material
 	name := ""
 	if e.pool != nil {
-		if a.member, m, err = b.fromPool(ctx, e.pool, ref); err == nil {
+		if a.member, m, a.passed, err = b.fromPool(ctx, e.pool, ref); err == nil {
 			name = a.member.name
 		}
 	} else {
