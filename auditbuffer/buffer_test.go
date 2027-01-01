@@ -181,7 +181,7 @@ func TestSameIDAgain(t *testing.T) {
 	if err := b.Write(t.Context(), other); !errors.Is(err, auditbuffer.ErrDuplicate) {
 		t.Errorf("Write = %v, want ErrDuplicate", err)
 	}
-	if st := status(t, b); st.Pending != 1 || st.Lost != 0 {
+	if st := status(t, b); st.Pending != 1 || st.Lost != 1 {
 		t.Errorf("status: %+v", st)
 	}
 }

@@ -34,6 +34,7 @@ type request struct {
 	id, action string
 	payload    []byte
 	reserved   bool
+	anyTime    bool // the buffer filled in Time, so it says nothing about the event
 
 	lead chan struct{} // closed when this request must commit the next batch
 	done chan struct{} // closed when err and delivered are set
@@ -56,7 +57,10 @@ type gap struct {
 
 // Write stores e in the database and returns once that commit is synced to
 // disk. Writers that arrive while a commit is waiting or running share the
-// next one. An event without an ID gets "evt_" and a ULID. At level
+// next one. An event without an ID gets "evt_" and a ULID, and one without a
+// Time gets the time of the buffer's clock (see [WithClock]) in UTC, so that
+// every delivery of it carries the same time: auditchain would otherwise fill
+// in its own each time and take a second delivery for another event. At level
 // [Delivered] (see [WithLevel]) Write then also waits for the destination,
 // which needs [Buffer.Run] to be running; events are delivered in order, so
 // it waits behind every older pending event.
@@ -67,10 +71,13 @@ type gap struct {
 // The ID identifies the event, here and at the destination, so never take it
 // from untrusted input. Writing an event again with the same ID and content
 // while it is still buffered stores nothing and returns as for the first
-// write. Once an event is delivered the buffer forgets it: another event
-// written under its ID is stored and sent, and a destination that compares
-// IDs only, such as auditchain up to 0.10 behind [To], drops it as a
-// duplicate. Write returns nil for it at either level although the
+// write; a repeat without a Time matches whatever time the stored event has.
+// Once an event is delivered the buffer forgets it: another event written
+// under its ID is stored and sent. auditchain behind [To] refuses it, which
+// makes it dead and gives a Delivered write [ErrRefused]. That includes a
+// repeat without a Time, which gets a new one: set Time yourself if you may
+// write an event again. A destination that compares IDs only drops it as a
+// duplicate: Write returns nil for it at either level although the
 // destination does not hold its content.
 //
 // It returns an error wrapping:
@@ -90,8 +97,7 @@ type gap struct {
 //   - only at level Delivered, [ErrNotDelivered] for an event that is stored,
 //     together with [ErrRefused] or ctx's error when that is why.
 //
-// All but ErrDuplicate and ErrNotDelivered count in [Status.Lost] and in the
-// next gap event.
+// All but ErrNotDelivered count in [Status.Lost] and in the next gap event.
 func (b *Buffer) Write(ctx context.Context, e audit.Event) error {
 	if err := ctx.Err(); err != nil {
 		b.lose()
@@ -106,6 +112,9 @@ func (b *Buffer) Write(ctx context.Context, e audit.Event) error {
 		return fmt.Errorf("%w: %w: ID is not valid UTF-8", ErrNotStored, audit.ErrInvalidEvent)
 	}
 	req := newRequest()
+	if e.Time.IsZero() {
+		e.Time, req.anyTime = b.clk.Now().UTC(), true
+	}
 	req.id, req.action = e.ID, e.Action
 	req.reserved = b.reserved != nil && b.reserved(e)
 	level := Stored
@@ -125,9 +134,10 @@ func (b *Buffer) Write(ctx context.Context, e audit.Event) error {
 	var accepted chan error
 	if level != Stored {
 		// Registered before the commit, so no delivery can be missed.
-		key := keyOf(req.id, req.payload)
-		accepted = b.await(key)
-		defer b.forget(key, accepted)
+		w := newWaiter(req.payload, req.anyTime)
+		b.await(req.id, w)
+		defer b.forget(req.id, w)
+		accepted = w.done
 	}
 	if err := b.submit(ctx, req); err != nil {
 		return err
@@ -297,7 +307,7 @@ func (b *Buffer) settle(r *round, reqs []*request, recorded gap, err error) {
 			continue
 		}
 		switch {
-		case errors.Is(q.err, ErrFull), errors.Is(q.err, ErrNotStored):
+		case errors.Is(q.err, ErrFull), errors.Is(q.err, ErrNotStored), errors.Is(q.err, ErrDuplicate):
 			b.loseLocked(r.now)
 			b.refusing = b.refusing || errors.Is(q.err, ErrFull)
 			r.refused = true
@@ -382,7 +392,7 @@ func (b *Buffer) store(ctx context.Context, tx *sqlitedb.Tx, now time.Time, batc
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
 			return fmt.Errorf("look up event: %w", err)
-		case !bytes.Equal(stored, r.payload):
+		case !sameEvent(stored, r.payload, r.anyTime):
 			r.err = fmt.Errorf("%w: %q", ErrDuplicate, r.id)
 			continue
 		default:
@@ -404,6 +414,33 @@ func (b *Buffer) store(ctx context.Context, tx *sqlitedb.Tx, now time.Time, batc
 		used.bytes += size
 	}
 	return nil
+}
+
+// sameEvent reports whether two payloads under one ID hold the same event.
+// With anyTime their times are not compared.
+func sameEvent(stored, payload []byte, anyTime bool) bool {
+	if bytes.Equal(stored, payload) {
+		return true
+	}
+	if !anyTime {
+		return false
+	}
+	return bytes.Equal(timeless(stored), timeless(payload))
+}
+
+// timeless returns an encoded event without its time. Bytes that are not a
+// JSON object are returned as they are.
+func timeless(payload []byte) []byte {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return payload
+	}
+	delete(fields, "time")
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return payload
+	}
+	return out
 }
 
 func (b *Buffer) insert(ctx context.Context, tx *sqlitedb.Tx, now time.Time, r *request) error {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/auditbuffer"
+	"github.com/aurimasniekis/go-x/auditchain"
 	"github.com/aurimasniekis/go-x/backoff"
 	"github.com/aurimasniekis/go-x/clock"
 	"github.com/aurimasniekis/go-x/outbox"
@@ -70,6 +71,26 @@ func TestReusedIDAtADestinationThatComparesIDs(t *testing.T) {
 	if got := dst.stored(); len(got) != 1 || got[0].Reason != "" {
 		t.Errorf("the destination holds %+v", got)
 	}
+}
+
+// The chain tells a reused ID from a repeated event.
+func TestReusedIDIsRefusedByTheChain(t *testing.T) {
+	t.Parallel()
+	chain, err := auditchain.New(t.Context(), tempDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newBuffer(t, tempDB(t), auditbuffer.To(chain),
+		auditbuffer.WithLevel(delivered), auditbuffer.WithDeliveryWait(time.Minute))
+	run(t, b)
+	write(t, b, "a")
+	until(t, nil, func() bool { return status(t, b).Delivered == 1 })
+	other := event("a")
+	other.Reason = "something else"
+	if err := b.Write(t.Context(), other); !errors.Is(err, auditbuffer.ErrRefused) {
+		t.Fatalf("Write = %v, want ErrRefused", err)
+	}
+	until(t, nil, func() bool { return status(t, b).Dead == 1 })
 }
 
 // An event the destination never takes is given up, stays visible and can be
@@ -151,7 +172,7 @@ func TestGiveUpAndDiscard(t *testing.T) {
 			t.Errorf("Discard(%s, %q) = %v, want %v", tc.id, tc.reason, err, tc.want)
 		}
 	}
-	if st := status(t, b); st.Dead != 0 {
+	if st := status(t, b); st.Dead != 0 || st.Discarded != 1 {
 		t.Errorf("status: %+v", st)
 	}
 	ended, cancel := context.WithCancel(ctx)

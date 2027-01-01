@@ -15,6 +15,7 @@ import (
 	"github.com/aurimasniekis/go-x/clock"
 	"github.com/aurimasniekis/go-x/outbox"
 	"github.com/aurimasniekis/go-x/sqlitedb"
+	"github.com/aurimasniekis/go-x/sqlitedb/sqlitetest"
 )
 
 // queue starts one write per ID while the writer connection is held, so that
@@ -110,10 +111,13 @@ func TestClockThatDoesNotReturn(t *testing.T) {
 			b, _ := internalBuffer(t)
 			clk := &dyingClock{Clock: clock.System(), die: die}
 			b.clk = clk
-			// The reading of a commit, and that of a refused write.
+			// The reading of a commit, that of a refused write and that of an
+			// event without a time.
+			at := time.Date(2026, time.March, 4, 5, 6, 7, 0, time.UTC)
 			for i, e := range []audit.Event{
-				{ID: "a", Action: "a.b"},
-				{ID: "\xff", Action: "a.b"},
+				{ID: "a", Action: "a.b", Time: at},
+				{ID: "\xff", Action: "a.b", Time: at},
+				{ID: "b", Action: "a.b"},
 			} {
 				clk.armed.Store(true)
 				gone := make(chan struct{})
@@ -129,6 +133,66 @@ func TestClockThatDoesNotReturn(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A Delivered write of a repeat without a Time is answered by the delivery of
+// the stored event, which has another time.
+func TestDeliveredRepeatWithoutATime(t *testing.T) {
+	t.Parallel()
+	b, db := internalBuffer(t)
+	if err := b.Write(t.Context(), audit.Event{ID: "a", Action: "a.b"}); err != nil {
+		t.Fatal(err)
+	}
+	b.level = func(audit.Event) Level { return Delivered }
+	release := holdWriter(t, db)
+	result := make(chan error, 1)
+	go func() { result <- b.Write(t.Context(), audit.Event{ID: "a", Action: "a.b"}) }()
+	waitQueued(t, b, 1)
+	var payload []byte
+	if err := db.Read().QueryRowContext(t.Context(), "SELECT payload FROM audit_outbox").Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	// Delivered while the repeat waits for its commit.
+	if err := (publisher{b}).Publish(t.Context(), outbox.Message{ID: "a", Payload: payload}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := <-result; err != nil {
+		t.Errorf("Write = %v", err)
+	}
+}
+
+// After a busy commit the writes are not tried one by one: each try would
+// wait for the writer again.
+func TestNoRetryOneByOneWhenBusy(t *testing.T) {
+	t.Parallel()
+	var (
+		c    commits
+		busy atomic.Bool
+	)
+	db := sqlitetest.Open(t, sqlitetest.TxMax(0),
+		sqlitetest.With(sqlitedb.WithSynchronous(sqlitedb.SynchronousFull),
+			sqlitedb.WithMaxAttempts(1), sqlitedb.WithObserver(c.observe)),
+		sqlitetest.CommitFault(func(name string) error {
+			if name == "auditbuffer.write" && busy.CompareAndSwap(true, false) {
+				return sqlitetest.Busy()
+			}
+			return nil
+		}))
+	b, err := New(t.Context(), db, To(&audit.MemorySink{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := queue(t, b, db, "a", "b", "c")
+	busy.Store(true)
+	for i, err := range finish() {
+		if !errors.Is(err, ErrNotStored) || !sqlitedb.IsBusy(err) {
+			t.Errorf("write %d = %v, want ErrNotStored for a busy database", i, err)
+		}
+	}
+	if n := c.count(); n != 1 {
+		t.Errorf("%d commits, want 1", n)
 	}
 }
 

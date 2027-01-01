@@ -154,24 +154,24 @@ func (p publisher) Publish(ctx context.Context, m outbox.Message) error {
 	err := b.to.Publish(ctx, m)
 	switch {
 	case err == nil:
-		now := b.clk.Now().UTC()
-		key := keyOf(m.ID, m.Payload)
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		b.lastDelivered = now
-		b.resolveLocked(key, nil)
+		b.delivery(b.clk.Now().UTC())
+		b.resolve(m, nil)
 	case errors.Is(ctx.Err(), context.Canceled):
 		// Run is stopping; this says nothing about the destination.
 	default:
 		b.failed(err.Error())
 		if backoff.IsPermanent(err) {
-			key := keyOf(m.ID, m.Payload)
-			b.mu.Lock()
-			defer b.mu.Unlock()
-			b.resolveLocked(key, ErrRefused)
+			b.resolve(m, ErrRefused)
 		}
 	}
 	return err
+}
+
+// delivery keeps the time of the latest accepted delivery.
+func (b *Buffer) delivery(at time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.lastDelivered = at
 }
 
 // failed keeps the text of the latest failed delivery.
@@ -182,42 +182,59 @@ func (b *Buffer) failed(text string) {
 	b.lastError = text
 }
 
-// waitKey is what a Delivered write waits for: the content too, because an
-// older event under the same ID may still be on its way.
-type waitKey struct {
-	id  string
-	sum [sha256.Size]byte
+// waiter is a Delivered write waiting for its event. It matches the content
+// too, because an older event under the same ID may still be on its way.
+type waiter struct {
+	done    chan error
+	sum     [sha256.Size]byte
+	anyTime bool // sum is of the event without its time
 }
 
-func keyOf(id string, payload []byte) waitKey {
-	return waitKey{id, sha256.Sum256(payload)}
+func newWaiter(payload []byte, anyTime bool) *waiter {
+	if anyTime {
+		payload = timeless(payload)
+	}
+	return &waiter{done: make(chan error, 1), sum: sha256.Sum256(payload), anyTime: anyTime}
 }
 
-// await registers a wait for the delivery of an event.
-func (b *Buffer) await(key waitKey) chan error {
-	ch := make(chan error, 1)
+// await registers a wait for the delivery of the event with this ID.
+func (b *Buffer) await(id string, w *waiter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.waiters[key] = append(b.waiters[key], ch)
-	return ch
+	b.waiters[id] = append(b.waiters[id], w)
 }
 
-func (b *Buffer) forget(key waitKey, ch chan error) {
+func (b *Buffer) forget(id string, w *waiter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if i := slices.Index(b.waiters[key], ch); i >= 0 {
-		b.waiters[key] = slices.Delete(b.waiters[key], i, i+1)
-	}
-	if len(b.waiters[key]) == 0 {
-		delete(b.waiters, key)
-	}
+	b.keepLocked(id, slices.DeleteFunc(b.waiters[id], func(o *waiter) bool { return o == w }))
 }
 
-func (b *Buffer) resolveLocked(key waitKey, err error) {
-	for _, ch := range b.waiters[key] {
-		ch <- err // buffered, and each channel is removed below
+// resolve answers the writes that wait for the event of m.
+func (b *Buffer) resolve(m outbox.Message, err error) {
+	full, bare := sha256.Sum256(m.Payload), sha256.Sum256(timeless(m.Payload))
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.keepLocked(m.ID, slices.DeleteFunc(b.waiters[m.ID], func(w *waiter) bool {
+		sum := full
+		if w.anyTime {
+			sum = bare
+		}
+		if w.sum != sum {
+			return false
+		}
+		w.done <- err // buffered, and the waiter is removed here
+		return true
+	}))
+}
+
+// keepLocked sets the waiters left for id. b.mu is held.
+func (b *Buffer) keepLocked(id string, left []*waiter) {
+	if len(left) == 0 {
+		delete(b.waiters, id)
+		return
 	}
-	delete(b.waiters, key)
+	b.waiters[id] = left
 }
 
 // decode reads the event back from a message payload, keeping numbers exact.

@@ -20,9 +20,11 @@ type Status struct {
 	Dead                  int64 // refused by the destination for good; kept
 	// Lost counts the writes that did not store their event since start: full,
 	// refused, failed or abandoned by their context. It includes writes whose
-	// outcome is unknown (see [ErrNotStored]).
+	// outcome is unknown (see [ErrNotStored]) and events refused with
+	// [ErrDuplicate].
 	Lost      uint64
 	Delivered uint64 // recorded as delivered since start
+	Discarded uint64 // dead events deleted by [Buffer.Discard] since start
 	// Oldest is the age of the oldest pending event. Should the clock have
 	// gone back past the time it was written, it is the distance between the
 	// two, so that it does not read as zero.
@@ -77,7 +79,8 @@ WHERE published_at IS NULL AND dead_at IS NULL ORDER BY created_at, rowid LIMIT 
 	l := b.limits(false)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	st.Lost, st.Delivered, st.LastDelivered, st.LastError = b.lost, b.delivered, b.lastDelivered, b.lastError
+	st.Lost, st.Delivered, st.Discarded = b.lost, b.delivered, b.discarded
+	st.LastDelivered, st.LastError = b.lastDelivered, b.lastError
 	st.Full = used.events >= l.events || used.bytes >= l.bytes || b.refusing
 	return st, nil
 }
@@ -139,9 +142,9 @@ func (b *Buffer) ListDead(ctx context.Context, o outbox.ListDeadOptions) (outbox
 
 // Discard deletes one dead event for good and frees its room. Dead events
 // count against the limits, so without it or [Buffer.Requeue] they can fill
-// the buffer. The event is gone: no gap event records it, and the only trace
-// is the log entry with reason (see [WithLogger]), so keep what you need from
-// it first.
+// the buffer. The event is gone: no gap event records it. What remains is the
+// count in [Status.Discarded], since start and in memory only, and the log
+// entry with reason (see [WithLogger]), so keep what you need from it first.
 //
 // It returns an error wrapping [ErrInvalidOption] for an empty reason,
 // [ErrNotDead] when no dead event has the ID, and the database error
@@ -166,9 +169,16 @@ func (b *Buffer) Discard(ctx context.Context, id, reason string) error {
 	if n == 0 {
 		return fmt.Errorf("%w: %q", ErrNotDead, id)
 	}
+	b.countDiscarded()
 	b.log.Warn("auditbuffer: dead event discarded", "id", id, "reason", reason)
 	b.wake()
 	return nil
+}
+
+func (b *Buffer) countDiscarded() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.discarded++
 }
 
 // uncancelled returns a context for a change that is logged: once started,

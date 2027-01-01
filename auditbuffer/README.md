@@ -45,26 +45,30 @@ An application chooses per operation:
 | ---- | --- |
 | Required | [`WithLevel`](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditbuffer#WithLevel) returns `Delivered`; refuse the operation on an error |
 | Buffered | Level `Stored`, the default; refuse the operation on an error |
-| Best effort | Ignore the error; refused events are counted in `Status.Lost` |
+| Best effort | Ignore the error; events that were not stored are counted in `Status.Lost` |
 
 ## Behaviour
 
 - **Stored** means committed and synced. Writers that arrive together share
   one commit.
+- **Time**: an event without one gets the buffer's clock's, so every delivery
+  carries the same. Set it yourself if you may write an event again after it
+  was delivered.
 - **Delivery** is in order and at least once, retried without an end. The
   destination drops duplicates by event ID.
 - **Dead events**: one the destination refuses for good is kept as dead. One it
   never accepts holds back the rest until `GiveUp` makes it dead too.
-  `ListDead` shows them, `Requeue` sends them again, `Discard` deletes one.
+  `ListDead` shows them, `Requeue` sends them again, `Discard` deletes one and
+  counts it in `Status.Discarded`.
 - **Full**: `Write` returns `ErrFull`. Stored events are never overwritten. A
   reserve keeps room for chosen events. Once there is room again an
   `audit.buffer.gap` event records how many were not stored.
 
 > **Event IDs must not come from untrusted input.** The buffer forgets an event
 > once it is delivered, so another event written under the same ID is sent
-> again. A destination that recognises an event by its ID only, such as
-> `auditchain` up to 0.10, drops it as a duplicate, and it is reported as
-> delivered, also by a `Delivered` write. Leave the ID empty to have one
+> again. `auditchain` refuses it, and it is kept as dead. A destination that
+> recognises an event by its ID only drops it as a duplicate, and it is reported
+> as delivered, also by a `Delivered` write. Leave the ID empty to have one
 > generated. [Destinations](docs/destinations.md) has the details.
 
 ## Guides

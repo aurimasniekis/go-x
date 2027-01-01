@@ -93,11 +93,12 @@ type Buffer struct {
 	mu            sync.Mutex
 	queue         []*request // writes waiting for the next commit
 	leading       bool
-	waiters       map[waitKey][]chan error // Delivered writes
+	waiters       map[string][]*waiter // Delivered writes, by event ID
 	lost          uint64
 	gap           gap // losses no gap event records yet
 	refusing      bool
 	delivered     uint64
+	discarded     uint64
 	lastDelivered time.Time
 	lastError     string
 }
@@ -307,7 +308,7 @@ func New(ctx context.Context, db *sqlitedb.DB, to outbox.Publisher, opts ...Opti
 		clk:           clock.System(),
 		log:           slog.New(slog.DiscardHandler),
 		kick:          make(chan struct{}, 1),
-		waiters:       map[waitKey][]chan error{},
+		waiters:       map[string][]*waiter{},
 	}
 	for _, o := range opts {
 		if o != nil {

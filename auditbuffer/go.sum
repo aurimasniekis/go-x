@@ -1,7 +1,7 @@
 github.com/aurimasniekis/go-x/audit v0.3.1 h1:gCsBIXN4ZMSqlMEMuf+TmBJ2QidME5+wM3bk6nn3UBc=
 github.com/aurimasniekis/go-x/audit v0.3.1/go.mod h1:D2llcj0Est6OBnoWr8/XuBCS7sC+37n99NrXll9uu94=
-github.com/aurimasniekis/go-x/auditchain v0.10.0 h1:xZjmg3yEDEckmqsWR11kYg14TXwjrKkLEmDr+2Y8PNg=
-github.com/aurimasniekis/go-x/auditchain v0.10.0/go.mod h1:YnRdtQNV8R7ppk/z3hGJaNnZc8WM5GPB/KMKGRLzMT4=
+github.com/aurimasniekis/go-x/auditchain v0.11.0 h1:mw7VUk6+UXTZcQ/Ctdd5hxMz3KkIaOgxs1296ht3tCo=
+github.com/aurimasniekis/go-x/auditchain v0.11.0/go.mod h1:YnRdtQNV8R7ppk/z3hGJaNnZc8WM5GPB/KMKGRLzMT4=
 github.com/aurimasniekis/go-x/backoff v0.2.0 h1:yXrxMitNe1Lm8tPmDYpLQiqJZIkCzcKJcxRGCDSGQNY=
 github.com/aurimasniekis/go-x/backoff v0.2.0/go.mod h1:pN8cPaAjmcUgV96HxFhB/tXgDGfi00NQ2KQbvHKs18c=
 github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=

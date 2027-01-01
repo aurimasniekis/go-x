@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/aurimasniekis/go-x/audit v0.3.1
-	github.com/aurimasniekis/go-x/auditchain v0.10.0
+	github.com/aurimasniekis/go-x/auditchain v0.11.0
 	github.com/aurimasniekis/go-x/backoff v0.2.0
 	github.com/aurimasniekis/go-x/clock v0.1.1
 	github.com/aurimasniekis/go-x/outbox v0.5.0

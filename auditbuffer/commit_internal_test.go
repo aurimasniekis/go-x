@@ -2,6 +2,7 @@ package auditbuffer
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -10,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	_ "modernc.org/sqlite" // the driver of the test databases
+	"modernc.org/sqlite" // also the driver of the test databases
 
 	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/sqlitedb"
@@ -185,6 +186,48 @@ func TestPageLimit(t *testing.T) {
 	}
 	if limit <= 1<<30 {
 		t.Errorf("max_page_count is still %d after the write", limit)
+	}
+}
+
+// cancelHooks holds what the SQL function test_cancel calls, by its argument.
+var cancelHooks sync.Map
+
+var registerCancel = sync.OnceFunc(func() {
+	sqlite.MustRegisterScalarFunction("test_cancel", 1,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			hook, _ := cancelHooks.Load(args[0])
+			if cancel, ok := hook.(context.CancelFunc); ok {
+				cancel()
+			}
+			return int64(0), nil
+		})
+})
+
+// The page limit is lifted also when the context ends in the middle.
+func TestPageLimitIsResetAfterTheContextEnds(t *testing.T) {
+	t.Parallel()
+	registerCancel() // before the database opens its connections
+	b, db := internalBuffer(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cancelHooks.Store(t.Name(), cancel)
+	_, err := db.Write().ExecContext(t.Context(), fmt.Sprintf(
+		"CREATE TEMP TRIGGER end_context AFTER INSERT ON audit_outbox BEGIN SELECT test_cancel('%s'); END", t.Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := newRequest()
+	req.id, req.action, req.payload = "a", "a.b", []byte("{}")
+	var limit int64
+	_ = db.Tx(t.Context(), "test", func(tx *sqlitedb.Tx) error {
+		_ = b.store(ctx, tx, time.Now(), []*request{req}, false, &gap{})
+		return tx.QueryRowContext(context.WithoutCancel(ctx), "PRAGMA max_page_count").Scan(&limit)
+	})
+	if ctx.Err() == nil {
+		t.Fatal("the context did not end")
+	}
+	if limit != maxPageCount && limit <= 1<<30 {
+		t.Errorf("max_page_count is still %d", limit)
 	}
 }
 

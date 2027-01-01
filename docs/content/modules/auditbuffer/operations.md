@@ -73,8 +73,8 @@ An event that `Write` did not store is gone. The buffer counts it in
 `Status.Lost` and, once the buffer is empty or has room for ordinary events
 again, stores one `audit.buffer.gap` event with the count and the times of the
 first and last of them. This covers a full buffer, an event that is too large
-or cannot be stored, a failed commit and a context that ended before the
-commit.
+or cannot be stored, a failed commit, a context that ended before the commit
+and another event under a stored ID (`ErrDuplicate`).
 
 A client that hangs up ends the context of its request. Pass
 `context.WithoutCancel(ctx)` to `Write` or `Record`, so that it cannot drop its
@@ -88,7 +88,9 @@ Writers share commits. An event that makes a commit fail does not fail the
 others: they are then committed one by one. Should a commit not return at all,
 because of a panic or `runtime.Goexit` in it (a `sqlitedb` observer, the clock),
 the writers that shared it get `ErrNotStored` with an unknown outcome: the
-event may be stored. Writing it again with the same ID and content is safe.
+event may be stored. Writing it again with the same ID and content is safe
+while it is buffered; for the case that it was delivered meanwhile, set its
+`Time` yourself (see [Destinations](destinations.md)).
 `Lost` and the gap event include such events.
 
 ## Levels
@@ -116,7 +118,8 @@ may be reachable again.
 Delivery is retried without an end. An event the destination always fails,
 times out or panics on, without refusing it for good, therefore blocks every
 event behind it. The signs are `Status.HeadAttempts` and `Status.Oldest`
-growing while `HeadID` stays the same.
+growing while `HeadID` stays the same. (A destination that ignores its
+deadline looks different; see below.)
 
 1. Read `Status.LastError`, and check that the destination accepts other
    events: when it is down, the head fails too, and there is nothing to give up.
@@ -126,6 +129,25 @@ growing while `HeadID` stays the same.
    `ListDead` with the reason. Delivery goes on with the next one. An earlier
    attempt may have reached the destination.
 
+## A destination that ignores its deadline
+
+Each call gets a context that ends after 10 seconds. A call that ignores it and
+never returns stops delivery altogether:
+
+- `Run` stays in the call, also after its own context ends;
+- `Oldest` grows and `HeadID` stays, but `HeadAttempts` does not grow, because
+  no attempt ends;
+- `GiveUp` of that event returns `outbox.ErrBeingSent` for as long as the call
+  lasts, so trying again does not help.
+
+Writes still store events until the buffer is full. To recover:
+
+1. Restart the process. Do not wait for `Run` to return.
+2. If the destination would hang on the same event again, call `GiveUp` with
+   `Status.HeadID` before you start `Run`: nothing is being sent yet.
+3. Fix the publisher so that it returns when its context ends, for instance by
+   passing the context to every request it makes.
+
 ## Dead events
 
 Dead events are those the destination refused and those given up. They count
@@ -133,9 +155,9 @@ against the limits, so enough of them fill the buffer.
 
 - `ListDead` returns them page by page.
 - `Requeue` makes all of them pending again.
-- `Discard(ctx, id, reason)` deletes one for good. No gap event records it;
-  the log entry is the only trace, so set `WithLogger` and keep what you need
-  from the event first.
+- `Discard(ctx, id, reason)` deletes one for good. No gap event records it.
+  `Status.Discarded` counts it since start; the ID and reason are only in the
+  log, so set `WithLogger` and keep what you need from the event first.
 
 `LastError`, here and in `Status`, is the destination's own text and can carry
 content of an event.
@@ -151,7 +173,8 @@ the step can be sent before older ones.
 
 A buffer has nothing to close:
 
-1. Cancel the context of `Run` and wait for it to return.
+1. Cancel the context of `Run` and wait for it to return. Put a limit on the
+   wait if the destination may ignore its context.
 2. Stop the writers and let the last `Write` return.
 3. Close the database.
 
@@ -160,7 +183,7 @@ returns `ErrNotStored`. Pending events stay in the file, and the next buffer
 sends them at once. An event that was being delivered may be sent again.
 
 The count of events not stored that no gap event records yet is in memory only: a
-restart loses it, as do `Status.Lost` and the other since-start figures.
+restart loses it, as do `Status.Lost`, `Status.Discarded` and the other since-start figures.
 Export the metrics before that happens.
 
 ## What to alert on
@@ -171,6 +194,7 @@ round.
 | Field | Alert when |
 | ----- | ---------- |
 | `Lost` grows, `Full` | always |
+| `Discarded` grows | always: an event was deleted |
 | `Dead` above 0 | always; fix the destination, then `Requeue`, or `Discard` |
 | `HeadAttempts` | keeps growing for one `HeadID` |
 | `Oldest` | above a few minutes |

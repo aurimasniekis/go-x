@@ -25,7 +25,8 @@ var (
 	// [ErrNotStored], for an event over the limit of [WithMaxEventBytes].
 	ErrTooLarge = errors.New("auditbuffer: event too large")
 	// ErrDuplicate is returned by [Buffer.Write] when the buffer already
-	// holds a different event with the same ID. The new one is not stored.
+	// holds a different event with the same ID. The new one is not stored, and
+	// counts in [Status.Lost].
 	ErrDuplicate = errors.New("auditbuffer: another event with this ID is stored")
 	// ErrNotDelivered is returned by [Buffer.Write] at level [Delivered]
 	// when the event IS stored but the destination did not accept it in
