@@ -15,7 +15,7 @@ and the URL is any HTTP URL, such as `http://docker`:
 ```go
 client := &http.Client{Transport: &http.Transport{
   DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-    return (&net.Dialer{}).DialContext(ctx, "unix", "/run/user/1000/docker.sock")
+    return (&net.Dialer{}).DialContext(ctx, "unix", "/var/run/docker.sock")
   },
 }}
 ```
