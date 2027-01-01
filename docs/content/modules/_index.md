@@ -76,15 +76,18 @@ Import the ones you need and pin each independently.
 | [metrics](metrics/_index.md) | feature | Prometheus metrics for HTTP services: a private registry with runtime, build and readiness metrics, HTTP middleware with bounded labels, store, job, backup and health metrics, and test helpers. |
 | [natsoutbox](natsoutbox/_index.md) | feature | NATS JetStream publisher for the outbox relay: subject mapping, message-ID deduplication, checked publish acks, error classification and a test fake. |
 | [netpolicy](netpolicy/_index.md) | foundation | SSRF-safe outbound HTTP: block private and internal addresses at dial time, no proxy, no redirects, bounded bodies. |
-| [network/dns](network/dns/_index.md) | feature | Small DNS server for answers decided by a function: UDP and TCP, per-listener limits, static zones and an observer. |
+| [network/dns](network/dns/_index.md) | feature | Small DNS server for answers decided by a function (UDP and TCP, limits, static zones) and a caching forwarder for the program's own lookups. |
+| [network/egress](network/egress/_index.md) | feature | Policy-driven decisions for a forward proxy: a live policy set, single-use approvals and credential references, failing closed on anything unknown. |
 | [network/relay](network/relay/_index.md) | foundation | Carry connections from an isolated network to a remote listener over TLS 1.3, keeping the address that was dialed, with DNS over UDP turned into a framed stream. |
 | [objstore](objstore/_index.md) | foundation | Blob store interface with local-disk and S3 backends: checksum-verified puts, seekable objects, copy and migrate between backends, and content-addressed storage with deduplication and GC. |
 | [oggopus](oggopus/_index.md) | feature | Pure-Go (no cgo) Ogg/Opus encode and decode of mono PCM, with Telegram voice-note helpers (duration and waveform). |
 | [openaistt](openaistt/_index.md) | foundation | OpenAI-compatible speech to text over POST /v1/audio/transcriptions (OpenAI, Groq, whisper.cpp servers) as a speech.Transcriber, with usage and speech error mapping. |
 | [outbox](outbox/_index.md) | feature | Transactional outbox: enqueue messages inside the caller's SQL transaction and relay them through a Publisher with backoff, dead-lettering, kick wake-ups and lag status. |
 | [pki/ca](pki/ca/_index.md) | foundation | Certificate authorities per trust domain: create or adopt, issue and cache leaves, rotate with overlap and revoke |
+| [pki/trust](pki/trust/_index.md) | foundation | Turn public CA roots into the trust files and environment variables that operating systems and language runtimes read. |
 | [policy/core](policy/core/_index.md) | feature | Policy engine: compile rules written in Go, JSON or YAML and evaluate them to structured decisions with obligations and an explanation. |
 | [policy/live](policy/live/_index.md) | foundation | Hold the current version of a loaded value: atomic swap, periodic and hinted refresh, and refusal to serve it when too old. |
+| [policy/revisions](policy/revisions/_index.md) | feature | Immutable numbered versions of named documents in SQLite, with validated activation, rollback and pruning. |
 | [pubsub](pubsub/_index.md) | foundation | In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking. |
 | [ratelimit](ratelimit/_index.md) | foundation | Keyed rate limiters for login, MFA, OAuth and webhook endpoints: token bucket, fixed window, persistent exponential backoff, IP keys and per-key locks. |
 | [redact](redact/_index.md) | foundation | Keep secrets out of logs and errors: a Secret wrapper, sensitive key detection, credential patterns and registered secrets, for slog and free text. |
