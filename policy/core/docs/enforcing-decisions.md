@@ -18,8 +18,9 @@ missing required field, a wrong type or an undeclared field is refused with
 `ErrInvalidInput`.
 
 In `SchemaOf` a field is required unless it is a pointer or has `omitempty` or
-`omitzero`. The tag `policy:"..."` takes `required`, `optional`, `sensitive`
-and `max=<bytes>`. A struct field is absent exactly when `encoding/json` would
+`omitzero`. The tag `policy:"..."` takes `required`, `optional`, `sensitive`,
+`max=<bytes>` for strings, also those of a list or map, and `items=<count>` for
+lists. An embedded struct takes only `sensitive`, which covers all its fields. A struct field is absent exactly when `encoding/json` would
 leave it out under `omitempty`, and also under `omitzero`; a nil slice or map
 is empty, and a nil pointer is absent.
 

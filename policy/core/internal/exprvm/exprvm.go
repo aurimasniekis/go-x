@@ -23,6 +23,7 @@ import (
 	"github.com/expr-lang/expr/patcher"
 	"github.com/expr-lang/expr/types"
 	"github.com/expr-lang/expr/vm"
+	"github.com/expr-lang/expr/vm/runtime"
 )
 
 // Kind is the static kind of a value.
@@ -70,6 +71,8 @@ type Type struct {
 	Fields map[string]*Field // Object: declared fields
 	Open   bool              // Object: undeclared keys are allowed
 	Elem   *Type             // List: items; open Object: undeclared values
+	// MaxItems, if set, bounds a List below Limits.Items.
+	MaxItems int
 }
 
 // Field is a declared member of an object.
@@ -87,9 +90,11 @@ func (t *Type) kind() Kind {
 
 // Func is a function expressions may call. Signature is a func type returning
 // exactly one value or a value and an error; Call receives the arguments.
+// Weight, if set, gives how many string scans one call costs.
 type Func struct {
 	Signature reflect.Type
 	Call      func(args ...any) (any, error)
+	Weight    func(literals []*string) int64
 }
 
 // Limits bounds one expression.
@@ -99,6 +104,10 @@ type Limits struct {
 	Depth  int // nested predicates
 	Items  int // longest list in the input
 	String int // longest string in the input, in bytes
+	Input  int // most bytes in the input
+	// Compare is how many values the comparisons of lists, objects and unknown
+	// values may visit in one evaluation.
+	Compare int
 }
 
 // Env is everything expressions of one policy can see.
@@ -116,7 +125,48 @@ const (
 	rootName   = "__root"
 	memberName = "__member"
 	guardName  = "__guard"
+	meterName  = "__meter"
+
+	presentName = "__present"
+	equalName   = "__equal"
+	measureName = "__measure"
+	inName      = "__in"
+	addName     = "__add"
+	subName     = "__sub"
+	mulName     = "__mul"
+	negName     = "__neg"
+	absName     = "__abs"
+	intName     = "__int"
+	floatName   = "__float"
 )
+
+// internals are the functions the walker puts into the tree.
+func internals() map[string]*builtin.Function {
+	unary := reflect.TypeOf((func(any) any)(nil))
+	binary := reflect.TypeOf((func(any, any) any)(nil))
+	def := func(name string, sig reflect.Type, fn func(args ...any) (any, error)) *builtin.Function {
+		return &builtin.Function{Name: name, Func: fn, Types: []reflect.Type{sig}}
+	}
+	out := map[string]*builtin.Function{}
+	for _, f := range []*builtin.Function{
+		def(memberName, reflect.TypeOf((func(any, any, string) any)(nil)), member),
+		def(guardName, unary, guard),
+		def(presentName, reflect.TypeOf((func(any, string) any)(nil)), present),
+		def(equalName, reflect.TypeOf((func(any, any, any) bool)(nil)), equalCall),
+		def(inName, reflect.TypeOf((func(any, any, any) bool)(nil)), inCall),
+		def(measureName, reflect.TypeOf((func(any, any) any)(nil)), measureCall),
+		def(addName, binary, checkedOp(runtime.Add, addInts)),
+		def(subName, binary, checkedOp(runtime.Subtract, subInts)),
+		def(mulName, binary, checkedOp(runtime.Multiply, mulInts)),
+		def(negName, unary, negate),
+		def(absName, unary, absolute),
+		def(intName, unary, toInt),
+		def(floatName, unary, toFloat),
+	} {
+		out[f.Name] = f
+	}
+	return out
+}
 
 // Result is what an expression must produce.
 type Result uint8
@@ -131,7 +181,8 @@ const (
 type Program struct {
 	program *vm.Program
 	// Cost is the static upper bound of the steps one run takes.
-	Cost int64
+	Cost    int64
+	compare int
 	// Reads lists the attribute paths the expression reads.
 	Reads [][]string
 }
@@ -180,7 +231,7 @@ func IsBuiltin(name string) bool {
 
 func config(env Env) *conf.Config {
 	c := conf.CreateNew()
-	vars := types.Map{NowName: types.TypeOf(time.Time{}), rootName: types.Any}
+	vars := types.Map{NowName: types.TypeOf(time.Time{}), rootName: types.Any, meterName: types.Any}
 	if env.Root != nil {
 		for name, f := range env.Root.Fields {
 			vars[name] = exprType(f.Type)
@@ -198,19 +249,14 @@ func config(env Env) *conf.Config {
 		}
 	}
 	c.Disabled["$env"] = true
-	c.MaxNodes = uint(env.Limits.Nodes)
+	// The walker enforces the limit on the source; the calls it adds to the
+	// tree are nodes too.
+	c.MaxNodes = uint(env.Limits.Nodes) * 8
 	c.Optimize = false
 	for name, fn := range env.Funcs {
 		c.Functions[name] = &builtin.Function{Name: name, Func: fn.Call, Types: []reflect.Type{fn.Signature}}
 	}
-	c.Functions[memberName] = &builtin.Function{
-		Name: memberName, Func: member,
-		Types: []reflect.Type{reflect.TypeOf((func(any, any, string) any)(nil))},
-	}
-	c.Functions[guardName] = &builtin.Function{
-		Name: guardName, Func: guard,
-		Types: []reflect.Type{reflect.TypeOf((func(any) any)(nil))},
-	}
+	maps.Copy(c.Functions, internals())
 	return c
 }
 
@@ -335,16 +381,19 @@ func Compile(source string, env Env, want Result) (p *Program, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w", err)
 	}
-	return &Program{program: prog, Cost: w.cost, Reads: w.paths()}, nil
+	return &Program{program: prog, Cost: w.cost, compare: env.Limits.Compare, Reads: w.paths()}, nil
 }
 
-// Variables builds the map [Program.Run] takes from the converted input.
+// Variables builds the map [Program.Run] takes from the converted input. One
+// map serves one evaluation and counts its comparisons, so it is not safe for
+// concurrent use.
 func Variables(input, params map[string]any, now time.Time) map[string]any {
-	vars := make(map[string]any, len(input)+3)
+	vars := make(map[string]any, len(input)+4)
 	maps.Copy(vars, input)
 	vars[NowName] = now
 	vars[ParamsName] = params
 	vars[rootName] = input
+	vars[meterName] = &meter{}
 	return vars
 }
 
@@ -355,6 +404,10 @@ func (p *Program) Run(vars map[string]any) (out any, err error) {
 			out, err = nil, &RunError{}
 		}
 	}()
+	// The first expression of an evaluation sets its comparison budget.
+	if m, ok := vars[meterName].(*meter); ok && !m.set {
+		m.set, m.left = true, p.compare
+	}
 	machine := vm.VM{MemoryBudget: conf.DefaultMemoryBudget}
 	out, err = machine.Run(p.program, vars)
 	if err == nil {

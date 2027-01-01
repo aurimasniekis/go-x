@@ -17,7 +17,7 @@ type Limits struct {
 	MaxExpressionNodes int // syntax nodes of one expression; 500
 	MaxRules           int // rules of one policy; 200
 	MaxSetBytes        int // canonical form of all policies of a set; 1 MiB
-	MaxSteps           int // static cost of all expressions of a set; 2,000,000
+	MaxSteps           int // static cost of a set, and values one evaluation may walk; 2,000,000
 	MaxDepth           int // nested predicates; 2
 	MaxItems           int // items of a list, members of a map; 1000
 	MaxInputDepth      int // nesting of the input; 16

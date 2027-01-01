@@ -47,7 +47,7 @@ func TestCompileLimits(t *testing.T) {
 		{name: "expression bytes", ok: whenRule(length(4096)), beyond: whenRule(length(4097))},
 		{name: "nodes", ok: whenRule(nodes(500)), beyond: whenRule(nodes(501))},
 		{name: "rules", ok: rules(200), beyond: rules(201)},
-		{name: "depth", ok: whenRule("any(list, any(list, # == s))"), beyond: whenRule("any(list, any(list, any(list, # == s)))")},
+		{name: "depth", limits: policy.Limits{MaxSteps: 10_000_000}, ok: whenRule("any(list, any(list, # == s))"), beyond: whenRule("any(list, any(list, any(list, # == s)))")},
 		{name: "steps", limits: policy.Limits{MaxSteps: 10_000}, ok: matches(5), beyond: matches(6)},
 		{name: "one scan in a loop", ok: whenRule(`any(list, # matches "x")`), beyond: whenRule(`any(list, any(list, # matches "x"))`)},
 		{name: "triple loop", limits: policy.Limits{MaxDepth: 10}, ok: whenRule("all(list, all(list, true))"), beyond: whenRule("all(list, all(list, all(list, true)))")},
@@ -151,7 +151,7 @@ func TestInputLimits(t *testing.T) {
 // Parameters and literal lists are bounded like input, so the cost bound holds.
 func TestLoopedConstantsAreBounded(t *testing.T) {
 	t.Parallel()
-	e := newEngine(t, policy.WithLimits(policy.Limits{MaxItems: 3, MaxSteps: 10}))
+	e := newEngine(t, policy.WithLimits(policy.Limits{MaxItems: 3, MaxSteps: 22}))
 	p := policy.Policy{ID: "p", Params: map[string]any{"list": []any{1, 2, 3, 4}}}
 	if _, err := e.Compile(t.Context(), grant(p), flags()); !errors.Is(err, policy.ErrInvalidPolicy) {
 		t.Errorf("long parameter list: %v", err)

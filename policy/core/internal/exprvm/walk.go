@@ -2,6 +2,8 @@ package exprvm
 
 import (
 	"fmt"
+	"regexp/syntax"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,9 +66,90 @@ func (w *walker) charge(s scope, steps int64) {
 	w.cost = min(maxCost, w.cost+mul(s.mult, steps))
 }
 
-// textSteps is the charge of an operation that scans size bytes: with the step
-// of its iteration, 2,000 for the default 4 KiB string.
-func textSteps(size int) int64 { return max(1, int64(size)*1000/2048-1) }
+// textSteps is the charge of an operation that scans size bytes, such as a
+// regular expression or a case change: just under 2,000 for the default 4 KiB
+// string, which leaves room for the nodes around it so that one such scan fits
+// in a loop over a full list.
+func textSteps(size int) int64 { return max(1, int64(size)*1000/2048-16) }
+
+// compareSteps is the extra charge of comparing strings of size bytes, which
+// costs far less per byte than a scan.
+func compareSteps(size int) int64 { return int64(size) / 1024 }
+
+// patternSteps charges a regular expression by text size times program size.
+func patternSteps(size, instructions int) int64 {
+	return mul(textSteps(size), 1+int64(instructions)/patternUnit)
+}
+
+const (
+	patternUnit = 16
+	// MaxPatternInstructions bounds the compiled size of a matches pattern.
+	MaxPatternInstructions = 1000
+)
+
+func instructions(pattern string) (int, error) {
+	re, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return 0, fmt.Errorf("%w", err)
+	}
+	prog, err := syntax.Compile(re.Simplify())
+	if err != nil {
+		return 0, fmt.Errorf("%w", err)
+	}
+	return len(prog.Inst), nil
+}
+
+// internal builds a call of one of the walker's own functions.
+func internal(name string, at ast.Node, args ...ast.Node) ast.Node {
+	callee := &ast.IdentifierNode{Value: name}
+	call := &ast.CallNode{Callee: callee, Arguments: args}
+	for _, n := range append([]ast.Node{callee, call}, args...) {
+		if n.Location() == (file.Location{}) {
+			n.SetLocation(at.Location())
+		}
+	}
+	return call
+}
+
+// need makes an operand that may be nil fail instead.
+func need(n ast.Node, v value) ast.Node {
+	switch n.(type) {
+	case *ast.StringNode, *ast.IntegerNode, *ast.FloatNode, *ast.BoolNode, *ast.ArrayNode:
+		return n
+	}
+	return internal(presentName, n, n, &ast.StringNode{Value: strings.Join(v.path, ".")})
+}
+
+// overflows reports kinds whose arithmetic is on integers, or may be.
+func overflows(k ...Kind) bool {
+	return slices.ContainsFunc(k, func(k Kind) bool { return k == Int || k == duration || k == Any })
+}
+
+// measured makes the run count what an argument holds, if it may hold more
+// than its length says.
+func measured(n ast.Node, v value) ast.Node {
+	k := v.typ.kind()
+	if !deep(k) || k == List && v.typ.Elem != nil && !deep(v.typ.Elem.Kind) {
+		return n
+	}
+	return internal(measureName, n, &ast.IdentifierNode{Value: meterName}, n)
+}
+
+// items is the longest the list v can be.
+func (w *walker) items(v value) int64 {
+	if v.typ.kind() == List && v.typ.MaxItems > 0 {
+		return int64(min(v.typ.MaxItems, w.env.Limits.Items))
+	}
+	return int64(w.env.Limits.Items)
+}
+
+func isNil(n ast.Node) bool {
+	_, ok := n.(*ast.NilNode)
+	return ok
+}
+
+// deep reports kinds whose comparison may walk a whole structure.
+func deep(k Kind) bool { return k == Any || k == Object || k == List }
 
 // child walks a node and records it as a read.
 func (w *walker) child(n *ast.Node, s scope) (value, error) {
@@ -97,6 +180,10 @@ func (w *walker) walk(n *ast.Node, s scope) (value, error) {
 	if w.nodes > w.env.Limits.Nodes {
 		return value{}, errAt(*n, "expression has more than %d nodes", w.env.Limits.Nodes)
 	}
+	// Every node costs a step each time it can run.
+	if _, wrapper := (*n).(*ast.PredicateNode); !wrapper {
+		w.charge(s, 1)
+	}
 	optional := s.optional
 	s.optional = false
 	switch node := (*n).(type) {
@@ -118,11 +205,15 @@ func (w *walker) walk(n *ast.Node, s scope) (value, error) {
 			return value{}, err
 		}
 		if node.Operator == "-" || node.Operator == "+" {
+			_, literal := node.Node.(*ast.IntegerNode)
+			if node.Operator == "-" && !literal && overflows(v.typ.kind()) {
+				ast.Patch(n, internal(negName, node, node.Node))
+			}
 			return value{typ: v.typ}, nil
 		}
 		return scalar(Bool), nil
 	case *ast.BinaryNode:
-		return w.binary(node, s)
+		return w.binary(n, node, s)
 	case *ast.ChainNode:
 		s.optional = optional
 		return w.walk(&node.Node, s)
@@ -131,7 +222,7 @@ func (w *walker) walk(n *ast.Node, s scope) (value, error) {
 	case *ast.CallNode:
 		return w.call(node, s)
 	case *ast.BuiltinNode:
-		return w.builtin(node, s)
+		return w.builtin(n, node, s)
 	case *ast.PredicateNode:
 		v, err := w.child(&node.Node, s)
 		return v, err
@@ -276,6 +367,7 @@ func (w *walker) member(n *ast.Node, node *ast.MemberNode, s scope) (value, erro
 				return value{}, errAt(node, "a computed key needs an open object, and %s is not", describe(obj))
 			}
 			w.use(obj)
+			w.charge(s, compareSteps(key.size))
 			result = w.typed(nil, nil)
 			break
 		}
@@ -331,12 +423,23 @@ func (w *walker) call(node *ast.CallNode, s scope) (value, error) {
 	if !ok {
 		return value{}, errAt(node, "function %s is not available", callee.Value)
 	}
+	literals := make([]*string, len(node.Arguments))
 	for i := range node.Arguments {
-		if _, err := w.child(&node.Arguments[i], s); err != nil {
+		if lit, ok := node.Arguments[i].(*ast.StringNode); ok {
+			text := lit.Value
+			literals[i] = &text
+		}
+		v, err := w.child(&node.Arguments[i], s)
+		if err != nil {
 			return value{}, err
 		}
+		node.Arguments[i] = measured(node.Arguments[i], v)
 	}
-	w.charge(s, textSteps(w.env.Limits.String))
+	weight := int64(1)
+	if fn.Weight != nil {
+		weight = fn.Weight(literals)
+	}
+	w.charge(s, mul(weight, textSteps(w.env.Limits.String)))
 	out := fn.Signature.Out(0)
 	switch out.Kind().String() {
 	case "bool":
@@ -353,7 +456,7 @@ func (w *walker) call(node *ast.CallNode, s scope) (value, error) {
 	return w.typed(nil, nil), nil
 }
 
-func (w *walker) builtin(node *ast.BuiltinNode, s scope) (value, error) {
+func (w *walker) builtin(n *ast.Node, node *ast.BuiltinNode, s scope) (value, error) {
 	count, ok := arity(node.Name)
 	if !ok {
 		return value{}, errAt(node, "function %s is not available", node.Name)
@@ -372,7 +475,7 @@ func (w *walker) builtin(node *ast.BuiltinNode, s scope) (value, error) {
 			if inner.depth > w.env.Limits.Depth {
 				return value{}, errAt(p, "predicates nest deeper than %d", w.env.Limits.Depth)
 			}
-			items := int64(w.env.Limits.Items)
+			items := w.items(args[0])
 			// A literal list may be longer than a small input limit.
 			if a, ok := node.Arguments[0].(*ast.ArrayNode); ok {
 				items = max(items, int64(len(a.Nodes)))
@@ -382,7 +485,6 @@ func (w *walker) builtin(node *ast.BuiltinNode, s scope) (value, error) {
 			if args[0].typ.kind() == List {
 				inner.elem = args[0].typ.Elem
 			}
-			w.charge(inner, 1)
 		}
 		v, err := w.child(&node.Arguments[i], inner)
 		if err != nil {
@@ -396,7 +498,7 @@ func (w *walker) builtin(node *ast.BuiltinNode, s scope) (value, error) {
 		return scalar(Bool), nil
 	case "count":
 		if len(args) == 1 {
-			w.charge(s, int64(w.env.Limits.Items))
+			w.charge(s, w.items(first))
 		}
 		return scalar(Int), nil
 	case "len":
@@ -409,14 +511,20 @@ func (w *walker) builtin(node *ast.BuiltinNode, s scope) (value, error) {
 		w.charge(s, textSteps(first.size))
 		return w.text(first.size), nil
 	case "hasPrefix", "hasSuffix":
+		w.charge(s, compareSteps(min(first.size, args[1].size)))
+		node.Arguments[0] = need(node.Arguments[0], first)
+		node.Arguments[1] = need(node.Arguments[1], args[1])
 		return scalar(Bool), nil
 	case "int", "float":
 		w.charge(s, textSteps(first.size))
 		if node.Name == "int" {
+			ast.Patch(n, internal(intName, node, node.Arguments[0]))
 			return scalar(Int), nil
 		}
+		ast.Patch(n, internal(floatName, node, node.Arguments[0]))
 		return scalar(Float), nil
 	case "string":
+		node.Arguments[0] = need(node.Arguments[0], first)
 		switch first.typ.kind() {
 		case String, Int, Float, Bool, Time, duration:
 			w.charge(s, textSteps(max(first.size, len(time.RFC3339Nano))))
@@ -430,10 +538,22 @@ func (w *walker) builtin(node *ast.BuiltinNode, s scope) (value, error) {
 	case "date":
 		w.charge(s, textSteps(first.size))
 		return scalar(Time), nil
-	default: // abs, min, max
-		if node.Name != "abs" {
-			w.charge(s, int64(w.env.Limits.Items))
+	case "abs":
+		k := first.typ.kind()
+		if overflows(k) {
+			ast.Patch(n, internal(absName, node, node.Arguments[0]))
 		}
+		if k == Int || k == Float {
+			return scalar(k), nil
+		}
+		return value{}, nil
+	default: // min, max
+		w.charge(s, w.items(first))
+		for i := range node.Arguments {
+			node.Arguments[i] = measured(node.Arguments[i], args[i])
+		}
+		// An empty list has neither, and the library answers nil.
+		ast.Patch(n, internal(presentName, node, node, &ast.StringNode{}))
 		if k := first.typ.kind(); len(args) == 1 && (k == Int || k == Float) {
 			return scalar(k), nil
 		}
@@ -444,7 +564,7 @@ func (w *walker) builtin(node *ast.BuiltinNode, s scope) (value, error) {
 // addable reports kinds whose sum is not a string.
 func addable(k Kind) bool { return k == Int || k == Float || k == Time || k == duration }
 
-func (w *walker) binary(node *ast.BinaryNode, s scope) (value, error) {
+func (w *walker) binary(n *ast.Node, node *ast.BinaryNode, s scope) (value, error) {
 	left := s
 	left.optional = node.Operator == "??"
 	l, err := w.child(&node.Left, left)
@@ -457,39 +577,86 @@ func (w *walker) binary(node *ast.BinaryNode, s scope) (value, error) {
 	}
 	lk, rk := l.typ.kind(), r.typ.kind()
 	items := int64(w.env.Limits.Items)
+	// text is the charge of comparing the two operands, if they can be text.
+	text := int64(0)
+	if (lk == String || lk == Any) && (rk == String || rk == Any) {
+		text = compareSteps(min(l.size, r.size))
+	}
+	checked := func(name string) {
+		if overflows(lk, rk) {
+			ast.Patch(n, internal(name, node, node.Left, node.Right))
+		}
+	}
+	meter := func(name string) ast.Node {
+		return internal(name, node, &ast.IdentifierNode{Value: meterName}, node.Left, node.Right)
+	}
 	switch node.Operator {
 	case "==", "!=":
-		cheap := func(k Kind) bool { return k != Any && k != Object && k != List }
-		if !cheap(lk) && !cheap(rk) {
+		w.charge(s, text)
+		// Comparing with the literal nil walks nothing.
+		if deep(lk) && deep(rk) && !isNil(node.Left) && !isNil(node.Right) {
+			// The run counts the values it really visits.
 			w.charge(s, items)
+			call := meter(equalName)
+			if node.Operator == "!=" {
+				not := &ast.UnaryNode{Operator: "not", Node: call}
+				not.SetLocation(node.Location())
+				call = not
+			}
+			ast.Patch(n, call)
 		}
 		return scalar(Bool), nil
-	case "and", "&&", "or", "||", "<", ">", "<=", ">=", "startsWith", "endsWith":
+	case "and", "&&", "or", "||":
+		return scalar(Bool), nil
+	case "<", ">", "<=", ">=":
+		w.charge(s, text)
+		return scalar(Bool), nil
+	case "startsWith", "endsWith":
+		w.charge(s, text)
+		node.Left, node.Right = need(node.Left, l), need(node.Right, r)
 		return scalar(Bool), nil
 	case "in":
 		switch rk {
 		case Object:
+			w.charge(s, compareSteps(l.size))
 		case List:
+			count := w.items(r)
 			if a, ok := node.Right.(*ast.ArrayNode); ok {
-				w.charge(s, int64(len(a.Nodes)))
-			} else {
-				w.charge(s, items)
+				count = int64(len(a.Nodes))
 			}
+			// A step per item, or more for long strings, of which the
+			// input holds only so many bytes.
+			w.charge(s, max(count, compareSteps(int(min(mul(count, int64(l.size)), int64(w.env.Limits.Input))))))
 		default:
 			w.charge(s, max(items, textSteps(w.env.Limits.String)))
+		}
+		node.Left, node.Right = need(node.Left, l), need(node.Right, r)
+		if deep(lk) && (rk == List || rk == Any) {
+			ast.Patch(n, meter(inName))
 		}
 		return scalar(Bool), nil
 	case "contains":
 		w.charge(s, textSteps(l.size))
+		node.Left, node.Right = need(node.Left, l), need(node.Right, r)
 		return scalar(Bool), nil
 	case "matches":
-		if _, ok := node.Right.(*ast.StringNode); !ok {
+		pattern, ok := node.Right.(*ast.StringNode)
+		if !ok {
 			return value{}, errAt(node, "the pattern of matches must be a string literal")
 		}
-		w.charge(s, textSteps(l.size))
+		size, err := instructions(pattern.Value)
+		if err != nil {
+			return value{}, errAt(node, "the pattern is not a regular expression: %v", err)
+		}
+		if size > MaxPatternInstructions {
+			return value{}, errAt(node, "the pattern compiles to more than %d instructions", MaxPatternInstructions)
+		}
+		w.charge(s, patternSteps(l.size, size))
+		node.Left = need(node.Left, l)
 		return scalar(Bool), nil
 	case "+":
 		if addable(lk) && addable(rk) {
+			checked(addName)
 			return arithmetic(lk, rk), nil
 		}
 		size := min(l.size+r.size, 1<<30)
@@ -497,13 +664,18 @@ func (w *walker) binary(node *ast.BinaryNode, s scope) (value, error) {
 		if lk == String || rk == String {
 			return w.text(size), nil
 		}
+		checked(addName)
 		return value{size: size}, nil
 	case "-":
+		checked(subName)
 		if lk == Time && rk == Time {
 			return scalar(duration), nil
 		}
 		return arithmetic(lk, rk), nil
-	case "*", "%":
+	case "*":
+		checked(mulName)
+		return arithmetic(lk, rk), nil
+	case "%":
 		return arithmetic(lk, rk), nil
 	case "/", "**", "^":
 		return scalar(Float), nil

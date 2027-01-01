@@ -69,19 +69,45 @@ func BenchmarkEvaluate(b *testing.B) {
 	}
 }
 
-// BenchmarkWorstCase is the most expensive single expression the default
-// limits accept: a regular expression over every longest string of a full list.
+// BenchmarkWorstCase runs the most expensive shapes the default limits accept.
 func BenchmarkWorstCase(b *testing.B) {
-	p := compile(b, newEngine(b), whenRule(`any(tags, # matches "(a|b)*c(d|e)+$")`), inputSchema(b))
-	tags := make([]string, 256) // MaxInputBytes allows no more strings of this length
-	for i := range tags {
-		tags[i] = strings.Repeat("a", 4000)
-	}
-	in := input{Tags: tags}
-	for b.Loop() {
-		if _, err := p.Evaluate(b.Context(), in); err != nil {
-			b.Fatal(err)
+	many := func(n, length int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = strings.Repeat("a", length)
 		}
+		return out
+	}
+	rows := make([]any, 1000)
+	for i := range rows {
+		rows[i] = []any{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	}
+	long := input{Name: strings.Repeat("a", 4096)}
+	cases := []struct {
+		name   string
+		set    policy.Set
+		schema *policy.Schema
+		input  any
+		fails  bool // the run-time count stops it
+	}{
+		// MaxInputBytes allows no more strings of this length.
+		{"regexp over a list", benchRules(1, `any(tags, # matches "(a|b)*c(d|e)+$")`), inputSchema(b), input{Tags: many(256, 4000)}, false},
+		{"large patterns", benchRules(38, `name matches "(a?){100}b$"`), inputSchema(b), long, false},
+		{"largest patterns", benchRules(16, `name matches "(a?){240}b$"`), inputSchema(b), long, false},
+		{"glob over a list", benchRules(1, `any(tags, glob("*aaaaaaaaaaaaab", #))`), inputSchema(b), input{Tags: many(1000, 1000)}, false},
+		{"nodes in a loop", benchRules(100, `any(tags, # == "x" or # == "y" or # == "z")`), inputSchema(b), input{Tags: many(1000, 8)}, false},
+		{"deep equality", benchRules(200, "a == b"), policy.Dynamic(), map[string]any{"a": rows, "b": rows}, true},
+	}
+	for i := range cases {
+		c := &cases[i]
+		b.Run(c.name, func(b *testing.B) {
+			p := compile(b, newEngine(b, policy.WithStandardFunctions()), c.set, c.schema)
+			for b.Loop() {
+				if _, err := p.Evaluate(b.Context(), c.input); (err != nil) != c.fails {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 

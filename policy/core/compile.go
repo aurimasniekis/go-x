@@ -138,6 +138,7 @@ func (e *Engine) Compile(ctx context.Context, set Set, schema *Schema, opts ...C
 			Root:  rootType,
 			Funcs: e.funcs,
 			Limits: exprvm.Limits{
+				Compare: limits.MaxSteps, Input: limits.MaxInputBytes,
 				Bytes: limits.MaxExpressionBytes, Nodes: limits.MaxExpressionNodes,
 				Depth: limits.MaxDepth, Items: limits.MaxItems, String: longest,
 			},
@@ -171,7 +172,7 @@ func exprType(s *Schema, longest *int) *exprvm.Type {
 		TypeAny: exprvm.Any, TypeObject: exprvm.Object, TypeList: exprvm.List, TypeString: exprvm.String,
 		TypeInt: exprvm.Int, TypeFloat: exprvm.Float, TypeBool: exprvm.Bool, TypeTime: exprvm.Time,
 	}
-	t := &exprvm.Type{Kind: kinds[s.Type], Open: s.Open, Elem: exprType(s.Items, longest)}
+	t := &exprvm.Type{Kind: kinds[s.Type], Open: s.Open, Elem: exprType(s.Items, longest), MaxItems: s.MaxItems}
 	if s.Type == TypeObject {
 		t.Fields = make(map[string]*exprvm.Field, len(s.Fields))
 		for name, f := range s.Fields {
@@ -478,7 +479,9 @@ func (c *compiler) expression(ctx context.Context, env exprvm.Env, source string
 	}
 	c.steps = min(c.steps+prog.Cost, math.MaxInt64/2)
 	if c.steps > int64(c.program.limits.MaxSteps) {
-		return nil, problem("the expressions of the set may take over %d steps", c.program.limits.MaxSteps)
+		return nil, problem("the set's expressions up to this one cost %d steps, over Limits.MaxSteps (%d): "+
+			"bound the lists they loop over (Schema.MaxItems or Limits.MaxItems), or raise Limits.MaxSteps",
+			c.steps, c.program.limits.MaxSteps)
 	}
 	return prog, nil
 }

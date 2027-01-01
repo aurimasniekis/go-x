@@ -18,6 +18,7 @@ type field struct {
 	omitZero  bool
 	sensitive bool
 	maxLength int
+	maxItems  int
 }
 
 // structFields lists the members of t as encoding/json names them: embedded
@@ -25,8 +26,8 @@ type field struct {
 // same depth are an error.
 func structFields(t reflect.Type) ([]field, error) {
 	var all []field
-	var walk func(t reflect.Type, index []int, depth int) error
-	walk = func(t reflect.Type, index []int, depth int) error {
+	var walk func(t reflect.Type, index []int, depth int, sensitive bool) error
+	walk = func(t reflect.Type, index []int, depth int, sensitive bool) error {
 		if depth > maxSchemaDepth {
 			return fmt.Errorf("%w: %s embeds itself", ErrInvalidSchema, t)
 		}
@@ -44,7 +45,17 @@ func structFields(t reflect.Type) ([]field, error) {
 					e = e.Elem()
 				}
 				if e.Kind() == reflect.Struct {
-					if err := walk(e, at, depth+1); err != nil {
+					secret := sensitive
+					// The members are flattened, so only a tag that applies
+					// to each of them has a meaning here.
+					switch tag := sf.Tag.Get("policy"); tag {
+					case "":
+					case "sensitive":
+						secret = true
+					default:
+						return fmt.Errorf("%w: %s.%s: an embedded struct only takes the sensitive tag", ErrInvalidSchema, t, sf.Name)
+					}
+					if err := walk(e, at, depth+1, secret); err != nil {
 						return err
 					}
 					continue
@@ -56,7 +67,7 @@ func structFields(t reflect.Type) ([]field, error) {
 			if name == "" {
 				name = sf.Name
 			}
-			f := field{name: name, index: at, typ: sf.Type}
+			f := field{name: name, index: at, typ: sf.Type, sensitive: sensitive}
 			for o := range strings.SplitSeq(opts, ",") {
 				switch o {
 				case "omitempty":
@@ -84,6 +95,12 @@ func structFields(t reflect.Type) ([]field, error) {
 						return fmt.Errorf("%w: %s.%s: max needs a positive number", ErrInvalidSchema, t, sf.Name)
 					}
 					f.maxLength = n
+				case "items":
+					n, err := strconv.Atoi(val)
+					if err != nil || n <= 0 {
+						return fmt.Errorf("%w: %s.%s: items needs a positive number", ErrInvalidSchema, t, sf.Name)
+					}
+					f.maxItems = n
 				default:
 					return fmt.Errorf("%w: %s.%s: unknown policy tag %q", ErrInvalidSchema, t, sf.Name, key)
 				}
@@ -92,7 +109,7 @@ func structFields(t reflect.Type) ([]field, error) {
 		}
 		return nil
 	}
-	if err := walk(t, nil, 0); err != nil {
+	if err := walk(t, nil, 0, false); err != nil {
 		return nil, err
 	}
 	best := map[string]int{}

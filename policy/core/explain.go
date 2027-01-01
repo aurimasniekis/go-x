@@ -143,6 +143,7 @@ type tracer struct {
 	params map[string]any
 	schema *Schema
 	now    time.Time
+	clock  func() time.Time
 }
 
 func (t *tracer) lastPolicy() *PolicyTrace {
@@ -206,9 +207,9 @@ func (t *tracer) start(r *compiledRule) func(bool, *EvalError) {
 	if t == nil {
 		return func(bool, *EvalError) {}
 	}
-	begin := time.Now()
+	begin := t.clock()
 	return func(matched bool, failure *EvalError) {
-		rt := RuleTrace{ID: r.id, State: StateNotMatched, Effect: r.effect, Type: r.typ, Nanos: time.Since(begin).Nanoseconds()}
+		rt := RuleTrace{ID: r.id, State: StateNotMatched, Effect: r.effect, Type: r.typ, Nanos: t.clock().Sub(begin).Nanoseconds()}
 		switch {
 		case failure != nil:
 			rt.State, rt.Error = StateFailed, failure.Reason

@@ -46,7 +46,7 @@ func env() exprvm.Env {
 			"when": fn((func() time.Time)(nil), constant(time.Unix(0, 0))),
 			"boom": fn((func() bool)(nil), func(...any) (any, error) { panic("boom") }),
 		},
-		Limits: exprvm.Limits{Bytes: 4096, Nodes: 500, Depth: 2, Items: 10, String: 4096},
+		Limits: exprvm.Limits{Bytes: 4096, Nodes: 500, Depth: 2, Items: 10, String: 4096, Compare: 1 << 20, Input: 1 << 20},
 	}
 }
 
@@ -160,6 +160,64 @@ func TestRunErrors(t *testing.T) {
 	}
 }
 
+// The operators the walker replaces keep their results.
+func TestChecked(t *testing.T) {
+	t.Parallel()
+	for source, want := range map[string]any{
+		"-i": -4, "-f": -1.5, "-dyn.n": -3, "i - 10": -6, "i * 0": 0, "abs(i - 10)": 6, "abs(i)": 4, "abs(-f)": 1.5,
+		"abs(dyn.n)": 3, "int(f)": 1, "int(\"-5\")": -5, "int(i)": 4, "int(t - t)": 0, "float(i)": 4.0,
+		"float(f)": 1.5, "float(\"2.5\")": 2.5, "dyn.n * dyn.n": 9, "dyn.n - 1": 2, "dyn.n + 0.5": 3.5,
+		"duration(\"1s\") * 2 == duration(\"2s\")": true, "duration(\"1s\") + duration(\"1s\") > duration(\"1s\")": true,
+		"dyn == dyn and dyn != open": true, "o == objs[0] and o != open": true, "o in objs": true, "open in objs": false,
+		"dyn.list == [\"x\"]": true, "dyn.list != [\"y\"]": true, "dyn.n in ints": false,
+		"max(dyn.n, 7)": 7, "min(dyn.list) ?? 0": nil,
+	} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			got, err := run(t, source)
+			if want == nil {
+				if err == nil {
+					t.Fatalf("got %v", got)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %#v, %v, want %#v", got, err, want)
+			}
+		})
+	}
+	for _, source := range []string{
+		"i + 9223372036854775807", "i * 9223372036854775807", "-9223372036854775807 - i", "int(\"x\")",
+		"int(f * 100000000000000000000.0)", "float(\"nan\")", "float(s)", "abs(dyn)", "max(ints, dyn)",
+		"dyn in open",
+	} {
+		if _, err := run(t, source); err == nil {
+			t.Errorf("%s ran", source)
+		}
+	}
+}
+
+func TestCompareBudget(t *testing.T) {
+	t.Parallel()
+	small := env()
+	small.Limits.Compare = 2
+	for _, source := range []string{"dyn == dyn", "dyn != dyn", "dyn in [dyn]", "max(dyn.list) == 1", "o == o"} {
+		p, err := exprvm.Compile(source, small, exprvm.AnyResult)
+		if err != nil {
+			t.Fatalf("%s: %v", source, err)
+		}
+		vars := exprvm.Variables(input(), nil, time.Unix(0, 0))
+		// The budget is for the whole evaluation and is not refilled.
+		var last error
+		for range 3 {
+			_, last = p.Run(vars)
+		}
+		if last == nil {
+			t.Errorf("%s stayed within the budget", source)
+		}
+	}
+}
+
 func TestCompileErrors(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{
@@ -180,19 +238,28 @@ func TestCompileErrors(t *testing.T) {
 
 func TestCost(t *testing.T) {
 	t.Parallel()
+	long := strings.Repeat("# == 1 and ", 9) + "true"
 	for source, want := range map[string]int64{
-		"b":                           0,
-		"all(ints, true)":             10,
-		"all(ints, any(ints, true))":  110,
-		"s matches \"a\"":             1999,
-		"any(ints, s contains \"a\")": 20000,
-		"i in [1, 2, 3]":              3,
-		"i in ints":                   10,
-		"dyn == dyn":                  10,
-		"yes()":                       1999,
-		"len(\"abcdefgh\")":           0,
-		"count(ints)":                 10,
-		"s in open":                   0,
+		"b":                           1,
+		"all(ints, true)":             12,
+		"all(ints, any(ints, true))":  122,
+		"s matches \"a\"":             1987,
+		"any(ints, s contains \"a\")": 19872,
+		"i in [1, 2, 3]":              9,
+		"i in ints":                   13,
+		"dyn == dyn":                  17,
+		"yes()":                       1985,
+		"len(\"abcdefgh\")":           2,
+		"count(ints)":                 12,
+		"s in open":                   7,
+		// Strings are charged by length, and so is every node of a loop body.
+		"s == s":                       7,
+		"s < s":                        7,
+		"s startsWith s":               7,
+		"hasSuffix(s, s)":              7,
+		"s != \"x\"":                   3,
+		"all(ints, " + long + ")":      10*(9*3+10) + 2,
+		"s matches \"^[a-z]{40,60}$\"": 3 + 1984*6,
 	} {
 		p, err := exprvm.Compile(source, env(), exprvm.AnyResult)
 		if err != nil {

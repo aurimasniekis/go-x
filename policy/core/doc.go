@@ -21,7 +21,8 @@
 // # Guarantees and limits
 //
 // Compile bounds what an expression can cost from the limits on the input, and
-// refuses method calls, ranges, variables and patterns built at run time.
+// refuses method calls, ranges, variables and patterns built at run time. What
+// a nested value holds is counted while running. Integer overflow fails.
 // Reading an attribute the input does not have is an error, unless the
 // expression uses ?. and ??. There is no deadline, CPU or memory limit: one
 // expression is never interrupted, and the context is only checked between

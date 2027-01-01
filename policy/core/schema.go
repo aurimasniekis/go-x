@@ -45,6 +45,9 @@ type Schema struct {
 	// MaxLength is the longest string in bytes; 0 means Limits.MaxString. A
 	// larger one raises the charge of every string operation of the program.
 	MaxLength int `json:"max_length,omitzero"`
+	// MaxItems bounds a list below Limits.MaxItems; 0, or anything larger,
+	// means that limit. It also lowers the cost of loops over the list.
+	MaxItems int `json:"max_items,omitzero"`
 }
 
 // Dynamic returns the schema that accepts any object. Nothing is checked
@@ -76,6 +79,10 @@ func (s *Schema) clone(at string, depth int) (*Schema, error) {
 		return fail("nested too deeply, or cyclic")
 	case s.MaxLength < 0 || s.MaxLength > 1<<30:
 		return fail("max_length is out of range")
+	case s.MaxItems < 0:
+		return fail("max_items is out of range")
+	case s.MaxItems > 0 && s.Type != TypeList:
+		return fail("only a list has max_items")
 	}
 	out := *s
 	if out.Type == "" {
@@ -132,7 +139,9 @@ func jsonMarshalerType() reflect.Type { return reflect.TypeFor[json.Marshaler]()
 // SchemaOf derives a schema from the type T, a struct or a pointer to one,
 // following its json tags. A field is required unless it is a pointer or has
 // omitempty or omitzero; the tag `policy:"..."` takes a comma separated list of
-// required, optional, sensitive and max=<bytes>. A map with string keys is an
+// required, optional, sensitive, max=<bytes> for the strings of the field and
+// items=<count> for a list. An embedded struct takes only sensitive, for all
+// its fields. A map with string keys is an
 // open object, an interface is any, a time.Time is a time and a
 // encoding.TextMarshaler is a string. Errors wrap ErrInvalidSchema.
 func SchemaOf[T any]() (*Schema, error) {
@@ -211,8 +220,15 @@ func schemaOf(t reflect.Type, seen map[reflect.Type]bool) (*Schema, error) {
 			}
 			c.Required = f.required
 			c.Sensitive = f.sensitive
+			if f.maxItems > 0 {
+				if c.Type != TypeList {
+					return nil, fmt.Errorf("%w: %s.%s: items is for lists", ErrInvalidSchema, t, f.name)
+				}
+				c.MaxItems = f.maxItems
+			}
 			c.MaxLength = f.maxLength
-			if f.maxLength > 0 && c.Type == TypeList {
+			// On a list or a map the tag bounds the strings in it.
+			if f.maxLength > 0 && c.Items != nil {
 				c.MaxLength, c.Items.MaxLength = 0, f.maxLength
 			}
 			s.Fields[f.name] = c

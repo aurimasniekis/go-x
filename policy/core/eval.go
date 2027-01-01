@@ -119,6 +119,7 @@ func (p *Program) run(ctx context.Context, input any, opts []EvalOption, tr *tra
 	ev.vars = exprvm.Variables(data, nil, now.UTC())
 	if tr != nil {
 		tr.input, tr.schema, tr.now = data, p.schema, now.UTC()
+		tr.clock = e.now
 	}
 	return ev.decide(ctx)
 }

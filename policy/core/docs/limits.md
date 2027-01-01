@@ -14,9 +14,9 @@ Change them with `WithLimits`; a zero field keeps its default.
 | syntax nodes of one expression | 500 |
 | rules of one policy | 200 |
 | canonical form of a set's policies | 1 MiB |
-| static steps of a set | 2,000,000 |
+| static steps of a set, and values walked by one evaluation | 2,000,000 |
 | nested predicates | 2 |
-| items of a list, members of a map | 1000 |
+| items of a list, members of a map | 1000 (a list field can allow fewer) |
 | nesting of the input | 16 |
 | bytes of a string | 4096 (a schema field can allow more) |
 | input bytes: strings, keys and 8 per value | 1 MiB |
@@ -28,24 +28,65 @@ Parameters are held to the same limits as input.
 Compile adds up an upper bound of the steps of every expression in the set and
 refuses a set above `MaxSteps`:
 
-- a predicate runs its body once per item, taken as the longest list allowed:
-  nested twice, 1000 × 1000;
-- an operation that scans text (`matches`, `contains`, `lower`, `upper`,
-  `trim`, `+` on strings, `int`, `float`, `date`, `duration`, `string`) and a
-  registered function cost about 2,000 for the longest string, so one fits in
-  a loop over a full list and none in a doubly nested one. A schema field that
-  allows longer strings raises this for the whole set;
-- `in` on a list and comparing two lists, objects or values of unknown type
-  cost the longest list.
+- every operation and value in an expression is a step, each time it can run: a
+  predicate runs its body once per item, taken as the longest list allowed;
+- a scan of text (`contains`, `lower`, `upper`, `trim`, `+` on strings, `int`,
+  `float`, `date`, `duration`, `string`) and a registered function cost about
+  2,000 for a 4 KiB string. A schema field that allows longer strings raises
+  this for the whole set;
+- `matches` costs that times one more for every 16 instructions of the
+  compiled pattern, and a pattern of more than 1,000 instructions is refused;
+- `glob` costs that times one more for every 16 bytes of the pattern, taken as
+  256 when the pattern is not a literal;
+- comparing strings (`==`, `<`, `startsWith`, `hasPrefix` and the like) costs
+  one step per KiB of the longest string allowed;
+- `in` on a list, `min`, `max`, `count` and comparing two lists, objects or
+  values of unknown type cost the longest list.
+
+One scan therefore fits in a loop over a full list, and two nested loops over
+full lists do not fit at all.
+
+## Nested loops
+
+With 1,000 items, `all(a, all(b, # > 0))` is over 3,000,000 steps and does not
+compile. The error names the cost and the limit. Either say that the lists are
+shorter:
+
+```go
+type Input struct {
+    A []int `json:"a" policy:"items=100"`
+    B []int `json:"b" policy:"items=100"`
+}
+```
+
+(`"max_items": 100` in a JSON schema, or `Limits.MaxItems` for every list), or
+decide that the set may cost more:
+
+```go
+engine, err := policy.New(policy.WithLimits(policy.Limits{MaxSteps: 6_000_000}))
+```
+
+## Counted while running
+
+A schema does not say how much a nested or `any` value holds. So one evaluation
+also counts the values that deep `==`, `!=` and `in`, `min`, `max` and function
+arguments walk, up to `MaxSteps` in total. Past that the rule fails like any
+other: the decision is indeterminate unless something else denies.
+
+## What it costs in practice
+
+The most expensive sets tried that the default limits accept, many large
+regular expressions over 4 KiB strings, took about 230 ms to evaluate once on a
+development machine. `BenchmarkWorstCase` has these shapes. It is a
+measurement, not a bound.
 
 ## What is not promised
 
 - **No deadline or CPU limit.** One expression is never interrupted. The
   context is checked between rules.
 - **The step bound is not a time bound.** A step is not a fixed amount of
-  work. Comparing two deeply nested values is charged as one pass over a list,
-  although it walks the whole structure. With untrusted policy authors or very
-  large inputs, lower `MaxInputBytes` and `MaxSteps`, and measure.
+  work, and hardware differs. With untrusted policy authors, lower
+  `MaxInputBytes` and `MaxSteps`, and measure.
 - **No exact memory limit.** The expression library's budget covers some
   allocations, not all.
 - **Registered functions are trusted.** Their time and memory are not bounded.

@@ -158,10 +158,12 @@ const (
 	// FuncGlob is glob(pattern, name) with the syntax of path.Match, where *
 	// does not cross a slash. Patterns over 256 bytes are an error.
 	FuncGlob = "glob"
-	// FuncCIDRContains is cidrContains(prefix, address).
+	// FuncCIDRContains is cidrContains(prefix, address). An IPv4-mapped
+	// address counts as IPv4; an IPv4-mapped prefix is an error.
 	FuncCIDRContains = "cidrContains"
 	// FuncHostMatches is hostMatches(pattern, host): an exact name, or
-	// "*.example.com" for exactly one more label, ignoring ASCII case.
+	// "*.example.com" for exactly one more label, ignoring ASCII case. A
+	// trailing dot is significant: normalize names before comparing.
 	FuncHostMatches = "hostMatches"
 	// FuncSemverCompare is semverCompare(a, b), giving -1, 0 or 1 by the
 	// precedence of Semantic Versioning 2.0.0. A leading "v" is accepted.
@@ -192,13 +194,30 @@ func WithStandardFunctions(names ...string) Option {
 			if err := WithFunction(name, fn, "standard function")(e); err != nil {
 				return err
 			}
+			if name == FuncGlob {
+				f := e.funcs[name]
+				f.Weight = globWeight
+				e.funcs[name] = f
+			}
 		}
 		return nil
 	}
 }
 
+// globWeight charges glob by pattern length: path.Match retries the pattern at
+// every position of the name.
+func globWeight(literals []*string) int64 {
+	size := maxGlobPattern
+	if len(literals) > 0 && literals[0] != nil {
+		size = min(size, len(*literals[0]))
+	}
+	return 1 + int64(size)/16
+}
+
+const maxGlobPattern = 256
+
 func globMatch(pattern, name string) (bool, error) {
-	if len(pattern) > 256 {
+	if len(pattern) > maxGlobPattern {
 		return false, errArgument
 	}
 	ok, err := path.Match(pattern, name)
@@ -210,7 +229,8 @@ func globMatch(pattern, name string) (bool, error) {
 
 func cidrContains(prefix, address string) (bool, error) {
 	p, err := netip.ParsePrefix(prefix)
-	if err != nil {
+	// An IPv4-mapped prefix would match no address, since those are unmapped.
+	if err != nil || p.Addr().Is4In6() {
 		return false, errArgument
 	}
 	a, err := netip.ParseAddr(address)

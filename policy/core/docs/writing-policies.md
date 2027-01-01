@@ -111,11 +111,18 @@ hides that function.
 
 Standard functions are off until `WithStandardFunctions` enables them:
 `glob(pattern, name)`, `cidrContains(prefix, address)`,
-`hostMatches(pattern, host)` and `semverCompare(a, b)`.
+`hostMatches(pattern, host)` and `semverCompare(a, b)`. An IPv4-mapped prefix
+such as `::ffff:10.0.0.0/104` is an error. A trailing dot matters to
+`hostMatches`: `example.com.` is not `example.com`.
 
-Values of type `any` that are of different kinds are unequal, so `!=` is true
-for them: declare the types you compare. Integer overflow wraps, and `/` by zero gives infinity or NaN, which compare
-like any float. Check a divisor in the rule when it comes from the caller.
+## Numbers
+
+Integer and duration overflow in `+`, `-`, `*`, negation and `abs` fails the
+rule, and so does `int()` of a value out of range and `float()` of text meaning
+NaN or infinity. Floating point follows IEEE 754: `/` by zero gives infinity or
+NaN, which compare like any float, so check a divisor that comes from the
+caller. Values of type `any` that are of different kinds are unequal, so `!=`
+is true for them: declare the types you compare.
 
 ## Absent values
 
@@ -127,6 +134,8 @@ never `nil`, which would make `x.missing != 1` true. Say what absence means:
 (region ?? "eu") == "eu"                      # an optional input field
 ```
 
-`?.` tolerates both the value before it being absent and the member after it.
-Take care with `!=`: `resource?.owner != subject.id` is true when the owner is
-absent.
+`?.` tolerates both the value before it being absent and the member after it,
+and then gives `nil`. Most operators fail on `nil`, including `contains`,
+`matches`, `startsWith`, `endsWith`, `in`, `string`, and `min` or `max` of an
+empty list, so that `not` cannot turn "nothing there" into true. `==` and `!=`
+do not: `resource?.owner != subject.id` is true when the owner is absent.

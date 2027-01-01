@@ -222,8 +222,12 @@ func (c *converter) list(v reflect.Value, s *Schema, at *valuePath, depth int) (
 	if v.Type().Elem().Kind() == reflect.Uint8 {
 		return nil, invalid(at, "bytes are not supported")
 	}
-	if v.Len() > c.limits.MaxItems {
-		return nil, invalid(at, "list has more than %d items", c.limits.MaxItems)
+	limit := c.limits.MaxItems
+	if s.MaxItems > 0 {
+		limit = min(limit, s.MaxItems)
+	}
+	if v.Len() > limit {
+		return nil, invalid(at, "list has more than %d items", limit)
 	}
 	items := s.Items
 	if items == nil {
