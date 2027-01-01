@@ -28,8 +28,13 @@ not bound HTTP/2 headers: there the idle timeout (`WithIdleTimeout`, one hour)
 closes a connection that stops in the middle of them.
 
 The gateway limits open flows per identity (`WithMaxFlows`, 128) and in total
-(`WithMaxTotalFlows`, 4096). It does not limit connections or authentication
-attempts.
+(`WithMaxTotalFlows`, 4096). It does not limit the connections or
+authentication attempts of the proxy: the `http.Server` and its listener do.
+Transparent connections that are not identified yet are limited by
+`WithMaxAuthenticating` (256).
+
+A refused request whose body is not finished is answered after 5 seconds (or a
+shorter `WithReadHeaderTimeout`), and its connection is closed.
 
 A client's credential crosses the network to the gateway with every
 connection. Serve the proxy on a network only the client can reach, or over TLS

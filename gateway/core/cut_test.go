@@ -37,7 +37,7 @@ func openNew(t *testing.T, kind string) (*env, live) {
 	e := transparentEnv(t, gateway.WithTLSMode(gateway.TLSSelective))
 	e.decider.Set(func(_ context.Context, op gateway.Operation, _ bool) (gateway.Verdict, error) {
 		// Tunnel what is meant to be one: its client trusts the upstream.
-		return gateway.Verdict{Allow: true, Passthrough: kind == "transparent tunnel" || kind == "forward"}, nil
+		return gateway.Verdict{Allow: true, Upgrade: true, Passthrough: kind == "transparent tunnel" || kind == "forward"}, nil
 	})
 	if strings.HasPrefix(kind, "websocket") {
 		e.up.respond = switching("websocket")

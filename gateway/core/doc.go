@@ -23,7 +23,8 @@
 // talk to the origin: TLS by the name in the ClientHello, plain HTTP by the
 // Host header, and ports with one fixed destination. Their identity comes from
 // a [ConnAuthenticator]. After the name is known they run the same code as a
-// proxy request. A WebSocket upgrade is decided once and then copied.
+// proxy request. A WebSocket upgrade is decided once, needs [Verdict].Upgrade,
+// and is then copied.
 //
 // Every request, stream, tunnel and transparent connection is a flow.
 // [Gateway.Invalidate] decides all open flows again, [Gateway.Disconnect] cuts

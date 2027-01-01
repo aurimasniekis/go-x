@@ -13,19 +13,20 @@ import (
 )
 
 const (
-	defaultMaxFlows      = 128
-	defaultMaxTotalFlows = 4096
-	defaultMaxBody       = 32 << 20
-	defaultMaxBuffered   = 1 << 20
-	defaultRevalidate    = time.Minute
-	defaultSweepDeadline = 30 * time.Second
-	defaultReadHeader    = 30 * time.Second
-	defaultDecideTimeout = 10 * time.Second
-	defaultIdleTimeout   = time.Hour
-	defaultHeaderTimeout = 2 * time.Minute
-	defaultChallenge     = `Basic realm="gateway"`
-	minRevalidate        = time.Second
-	sweepWorkers         = 16
+	defaultMaxFlows          = 128
+	defaultMaxTotalFlows     = 4096
+	defaultMaxBody           = 32 << 20
+	defaultMaxAuthenticating = 256
+	defaultMaxBuffered       = 1 << 20
+	defaultRevalidate        = time.Minute
+	defaultSweepDeadline     = 30 * time.Second
+	defaultReadHeader        = 30 * time.Second
+	defaultDecideTimeout     = 10 * time.Second
+	defaultIdleTimeout       = time.Hour
+	defaultHeaderTimeout     = 2 * time.Minute
+	defaultChallenge         = `Basic realm="gateway"`
+	minRevalidate            = time.Second
+	sweepWorkers             = 16
 )
 
 // Option configures a Gateway.
@@ -180,6 +181,9 @@ func WithSweepDeadline(d time.Duration) Option {
 // not bound HTTP/2 headers: a connection that stops in the middle of them is
 // closed by [WithIdleTimeout]. The limits in front of all that are those of the
 // [http.Server] that serves the Gateway.
+//
+// A refused request whose body is not finished is answered after 5 seconds, or
+// after d if that is shorter, and its connection is closed.
 func WithReadHeaderTimeout(d time.Duration) Option {
 	return func(g *Gateway) error { return setPositive(&g.readHeaderTimeout, d, "WithReadHeaderTimeout") }
 }
@@ -231,6 +235,15 @@ func WithMaxFlows(n int) Option {
 // WithMaxTotalFlows limits the open flows of all identities. Default: 4096.
 func WithMaxTotalFlows(n int) Option {
 	return func(g *Gateway) error { return setPositive(&g.maxTotalFlows, n, "WithMaxTotalFlows") }
+}
+
+// WithMaxAuthenticating limits the connections of [Gateway.ServeTransparent],
+// over all its listeners, that the [ConnAuthenticator] has not answered for
+// yet; they are not flows, and no other limit counts them. A connection over
+// the limit is closed, observed as "too_many_flows" and not audited. Default:
+// 256. It has no effect on the proxy, whose [http.Server] bounds it.
+func WithMaxAuthenticating(n int) Option {
+	return func(g *Gateway) error { return setPositive(&g.maxAuthenticating, n, "WithMaxAuthenticating") }
 }
 
 // WithMaxBody sets the request body limit of a Verdict whose MaxBody is zero.

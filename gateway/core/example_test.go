@@ -23,6 +23,13 @@ import (
 // its Authenticator checks something secret.
 func exampleProxy(decide gateway.DeciderFunc) (client *http.Client, upstreamURL string, g *gateway.Gateway, stop func()) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/watch" {
+			// A stream that stays open until the client's side ends.
+			_, _ = io.WriteString(w, "watching\n")
+			_ = http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+			return
+		}
 		_, _ = io.WriteString(w, "hello from "+r.URL.Path) //nolint:gosec // plain text to a test client
 	}))
 	g, err := gateway.New(
@@ -178,12 +185,29 @@ func ExampleGateway_Disconnect() {
 	})
 	defer stop()
 
-	fetch(client, http.MethodGet, upstream+"/a")
-	// Nothing is open any more, so nothing is cut.
-	fmt.Println(g.Disconnect("build-42"), "flows cut")
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, upstream+"/watch", nil)
+	if err != nil {
+		panic(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	stream := bufio.NewReader(resp.Body)
+	line, err := stream.ReadString('\n')
+	if err != nil {
+		panic(err)
+	}
+	fmt.Print(line)
+
+	fmt.Println(g.Disconnect("build-42"), "flow cut")
+	_, err = io.Copy(io.Discard, stream)
+	fmt.Println("broken off:", err != nil)
 	// Output:
-	// 200 hello from /a
-	// 0 flows cut
+	// watching
+	// 1 flow cut
+	// broken off: true
 }
 
 // Shutdown waits for every flow, tunnels included.
@@ -339,7 +363,8 @@ func ExampleGateway_CutWhere() {
 	fmt.Print(line)
 	fmt.Println("cut", g.CutWhere(func(f gateway.Flow) bool { return f.Operation.Port == databasePort }))
 	_, err = io.Copy(io.Discard, r)
-	fmt.Println("ended", err)
+	// A reset, not the end of a finished transfer.
+	fmt.Println("broken off:", err != nil)
 
 	_ = conn.Close()
 	cancel()
@@ -350,7 +375,7 @@ func ExampleGateway_CutWhere() {
 	// Output:
 	// ready
 	// cut 1
-	// ended <nil>
+	// broken off: true
 }
 
 func exampleListener(ctx context.Context) (net.Listener, uint16) {

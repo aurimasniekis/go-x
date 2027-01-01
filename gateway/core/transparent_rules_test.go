@@ -86,7 +86,7 @@ func TestWebSocketKeepsClientCredentials(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.decider.Set(func(context.Context, gateway.Operation, bool) (gateway.Verdict, error) {
-		return gateway.Verdict{Allow: true, KeepClientCredentials: true}, nil
+		return gateway.Verdict{Allow: true, Upgrade: true, KeepClientCredentials: true}, nil
 	})
 	e.up.respond = switching("websocket")
 	s := e.dialSocket("proxy inspected", "Authorization: Bearer own\r\n")

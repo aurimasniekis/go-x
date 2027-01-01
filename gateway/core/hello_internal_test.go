@@ -45,6 +45,27 @@ func TestReadHelloIsBounded(t *testing.T) {
 	}
 }
 
+// Both extensions that can hide the server name are noticed.
+func TestReadHelloSeesHiddenNames(t *testing.T) {
+	t.Parallel()
+	for name, extension := range map[string]uint16{"none": 0x0a0a, "ECH": extensionECH, "ESNI": extensionESNI} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// version, random, no session, one cipher suite, no compression
+			body := append([]byte{3, 3}, make([]byte, 32)...)
+			body = append(body, 0, 0, 2, 0x13, 0x01, 1, 0,
+				// one empty extension
+				0, 4, byte(extension>>8), byte(extension), 0, 0)
+			message := append([]byte{1, 0, 0, byte(len(body))}, body...)
+			record := append([]byte{22, 3, 1, 0, byte(len(message))}, message...)
+			hello, err := readHello(&bytesConn{r: bytes.NewReader(record)})
+			if err != nil || hello.hidden != (name != "none") {
+				t.Errorf("hidden %v, %v", hello.hidden, err)
+			}
+		})
+	}
+}
+
 func FuzzReadHello(f *testing.F) {
 	f.Add([]byte("GET / HTTP/1.1\r\n\r\n"))
 	f.Add([]byte{22, 3, 1, 0, 4, 1, 0, 0, 0})

@@ -16,7 +16,7 @@ it.
 | An identity expires | nothing | its flows are cut at `Identity.ExpiresAt` |
 | A credential binding or a certificate authority was withdrawn | `CutWhere(match)` | the matching flows are cut at once, without a decision |
 | An event was lost | nothing | every flow is decided again each `Revalidate` (1 minute) |
-| The process stops | `Shutdown(ctx)` | waits, then cuts at the deadline |
+| The process stops | `Shutdown(ctx)` | waits, then cuts at the deadline; connections still being authenticated are refused at once |
 
 ```go
 policy.OnChange(func() { g.Invalidate() })
@@ -68,10 +68,18 @@ permits them.
 
 ## What a cut does
 
-The client sees a broken connection or stream, never a response that looks
-complete. Disconnecting or expiring an identity closes its inspected
+The client sees a broken connection or stream, not a response that looks
+complete. A tunnel or transparent connection over TCP is reset, a TLS one
+without the `close_notify` that would say the end was wanted, and a relayed one
+from network/relay is aborted. Two cases cannot show the difference:
+
+- A connection that is neither TCP nor TLS and has no `Abort` method, such as
+  one wrapped by a PROXY protocol listener, is only closed. In a protocol
+  without its own framing, that looks like the end.
+- An HTTP/1.0 client that gets a response of unknown length takes the end of
+  the connection for the end of the response.
+ Disconnecting or expiring an identity closes its inspected
 connections; a refused request inside one ends only that request, while a
-refused connection closes it with everything in it. A connection that can tell
-a failure from an end, such as one from network/relay, is aborted. Bytes already
+refused connection closes it with everything in it. Bytes already
 sent upstream stay sent, so the audit event says `gateway.cancel`, not that the
 operation failed.

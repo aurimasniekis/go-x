@@ -140,27 +140,51 @@ one fixed destination in `Forwards`. It is decided like a `CONNECT`
 `TLSRequired` mode a tunnel exception. An address as destination needs
 `WithIPLiterals`.
 
+## Connections that are not identified yet
+
+A connection is not a flow until the ConnAuthenticator has answered, so no flow
+limit counts it. At most `WithMaxAuthenticating` (256) connections are being
+authenticated at once, over all transparent listeners; one more is closed. A
+call is given up on after `WithDecideTimeout`, and `Shutdown` ends its context
+as soon as it starts. An authenticator that ignores its context keeps its place,
+and holds up `Shutdown`, for as long as it runs. Whoever can reach the listener
+can take all the places, so keep others away from it.
+
 ## WebSocket
 
 A WebSocket upgrade, proxied or transparent, is decided once with
-`Protocol` "websocket" and the method, path and query of the request.
+`Protocol` "websocket" and the method, path and query of the request. It needs
+`Verdict.Upgrade` besides `Allow`; without it the upgrade is refused with
+"upgrade_unsupported" (501):
+
+```go
+case op.Protocol == gateway.ProtocolWebSocket && op.Path == "/events":
+    return gateway.Verdict{Allow: true, Upgrade: true}, nil
+```
+
 Credentials are attached to the upgrade request. After the upstream switches,
 bytes are copied: **messages are not inspected**. The flow is decided again and
 cut like any other, and closed after the idle timeout.
 
 A route table does not name WebSocket operations. A verdict with a `MaxBody`
-refuses the upgrade, since the limit could not be carried out. Only HTTP/1.1
+refuses the upgrade, since the limit could not be carried out. A re-decision
+without `Upgrade`, or with a `MaxBody`, cuts the open connection. Only HTTP/1.1
 upgrades are carried: HTTP/2 clients are not offered WebSocket.
 
 ## Refusals
 
 A TLS connection that is refused gets a TLS `access_denied` alert and is
-closed; a plain HTTP request gets the usual JSON answer. The reason is in the
-audit event and the [observer](decisions.md):
+closed; a plain HTTP request gets the usual JSON answer. The
+[observer](decisions.md) is told the code. It is also in the audit event of a
+client that was identified, except for `too_many_flows`, which could flood the
+log:
 
 | Code | Why |
 | ---- | --- |
 | `unauthenticated` | the ConnAuthenticator did not accept the connection |
+| `too_many_flows` | a flow limit, or too many connections being authenticated |
+| `shutting_down` | `Shutdown` started before the client was served |
+| `internal_error` | a panic or `runtime.Goexit` in the application's code ended the connection |
 | `no_service` | nothing is configured for the port |
 | `bad_client_hello` | not TLS, too large (64 KiB), or not complete in time |
 | `no_server_name` | the ClientHello has no SNI |

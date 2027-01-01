@@ -26,9 +26,12 @@ const (
 // what a wrapper such as a relay put on the connection. It must not read from
 // or write to c.
 //
+// At most [WithMaxAuthenticating] connections are being authenticated at once.
+//
 // Any error refuses the connection, and so does an identity with an empty ID or
 // one that has already expired. Implementations must be safe for concurrent use
-// and must return when ctx ends, which it does after [WithDecideTimeout].
+// and must return when ctx ends, which it does after [WithDecideTimeout] and
+// when [Gateway.Shutdown] starts.
 type ConnAuthenticator interface {
 	AuthenticateConn(ctx context.Context, c net.Conn) (Identity, error)
 }
@@ -135,12 +138,21 @@ func (g *Gateway) ServeTransparent(ctx context.Context, l net.Listener, t Transp
 
 	// The connections end with ctx, not with this function.
 	base, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
-	context.AfterFunc(ctx, func() {
+	stop := context.AfterFunc(ctx, func() {
 		cancel(errShutdown)
 		_ = l.Close()
 	})
 
 	var conns sync.WaitGroup
+	// Once the last connection has ended, nothing waits for ctx any more: a
+	// long-lived one must not keep something for every listener it has had.
+	defer func() {
+		go func() {
+			conns.Wait()
+			stop()
+			cancel(nil)
+		}()
+	}()
 	delay := time.Duration(0)
 	for {
 		c, err := l.Accept()
@@ -177,40 +189,65 @@ func passing(err error) bool {
 	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ECONNABORTED)
 }
 
-// serveConn handles one connection of a transparent listener. It is one flow
-// from the moment the client is known.
+// serveConn handles one connection of a transparent listener.
 func (g *Gateway) serveConn(parent context.Context, c net.Conn, plan listenerPlan) {
-	var cut bool
-	defer func() {
-		// net/http recovers a handler; here there is none to do it.
-		if p := recover(); p != nil {
-			g.log.Warn("gateway: connection panicked", slog.String("panic", fmt.Sprintf("%T", p)))
-			abort(c)
-			return
+	port := localPort(c.LocalAddr())
+	info := &flowInfo{started: g.now(), remote: c.RemoteAddr()}
+	info.op = Operation{Entry: EntryTransparent, Port: port}
+	if _, forwarded := plan.forwards[port]; forwarded {
+		info.op.Entry = EntryForward
+	}
+	client := &connFront{conn: c}
+
+	var cut, finished bool
+	defer func() { //nolint:contextcheck,nolintlint // the connection's context is over
+		// net/http recovers a handler; here there is none to do it. A
+		// runtime.Goexit leaves finished unset too.
+		p := recover()
+		if !finished {
+			g.log.Warn("gateway: connection failed", slog.String("panic", fmt.Sprintf("%T", p)))
+			g.giveUp(client, info)
 		}
-		// A cut connection must not look like a finished one.
-		if cut {
+		// A cut connection, or one that failed after it was allowed, must not
+		// look like a finished one.
+		if cut || !finished && info.allowed {
 			abort(c)
 			return
 		}
 		_ = c.Close()
 	}()
+	cut = g.runConn(parent, c, plan, client, info)
+	finished = true
+}
 
-	port := localPort(c.LocalAddr())
-	forward, forwarded := plan.forwards[port]
-	info := &flowInfo{started: g.now(), remote: c.RemoteAddr()}
-	info.op = Operation{Entry: EntryTransparent, Port: port}
-	if forwarded {
-		info.op.Entry = EntryForward
+// giveUp records the end of a connection whose handling panicked or exited.
+func (g *Gateway) giveUp(client front, info *flowInfo) {
+	defer func() {
+		if p := recover(); p != nil {
+			g.log.Warn("gateway: recording a failed connection panicked", slog.String("panic", fmt.Sprintf("%T", p)))
+		}
+	}()
+	switch {
+	case info.ended:
+	case info.allowed:
+		g.recordEnd(context.Background(), info, Summary{Code: refuseInternal().code})
+	default:
+		g.deny(client, info, refuseInternal())
 	}
-	client := &connFront{conn: c}
+}
+
+// runConn runs a connection, which is one flow from the moment the client is
+// known, and reports whether the gateway cut it.
+func (g *Gateway) runConn(parent context.Context, c net.Conn, plan listenerPlan, client *connFront, info *flowInfo) (cut bool) {
+	port := info.op.Port
+	forward, forwarded := plan.forwards[port]
 
 	a := g.beginAttempt()
 	defer g.endAttempt(a)
 	id, ref := g.authenticateConn(parent, c)
 	if ref != nil {
 		g.deny(client, info, ref)
-		return
+		return false
 	}
 	info.identity, info.op.Identity = id, id
 
@@ -224,12 +261,12 @@ func (g *Gateway) serveConn(parent context.Context, c net.Conn, plan listenerPla
 		info.op.Protocol = ProtocolHTTP
 	default:
 		g.deny(client, info, refuseService())
-		return
+		return false
 	}
 	opened, ref := g.open(parent, id, a)
 	if ref != nil {
 		g.deny(client, info, ref)
-		return
+		return false
 	}
 	defer func() {
 		// A flow that was cut has a cause; one that ran to its end has none.
@@ -246,14 +283,21 @@ func (g *Gateway) serveConn(parent context.Context, c net.Conn, plan listenerPla
 	default:
 		g.serveHTTP(c, info, opened, port)
 	}
+	return false // what the deferred function found counts
 }
 
 func (g *Gateway) authenticateConn(ctx context.Context, c net.Conn) (id Identity, ref *refusal) {
 	if g.connAuth == nil {
 		return Identity{}, refuseUnauthenticated()
 	}
+	if !g.beginAuthentication() {
+		return Identity{}, refuseFlows()
+	}
+	defer g.endAuthentication()
 	ctx, cancel := context.WithTimeout(ctx, g.decideTimeout)
 	defer cancel()
+	ctx, stop := g.untilShutdown(ctx)
+	defer stop()
 	defer func() {
 		if p := recover(); p != nil {
 			g.log.Warn("gateway: authenticator panicked", slog.String("panic", fmt.Sprintf("%T", p)))
@@ -261,6 +305,11 @@ func (g *Gateway) authenticateConn(ctx context.Context, c net.Conn) (id Identity
 		}
 	}()
 	id, err := g.connAuth.AuthenticateConn(ctx, c)
+	select {
+	case <-g.closingSignal():
+		return Identity{}, refuseShutdown()
+	default:
+	}
 	switch {
 	case err != nil:
 		g.log.Debug("gateway: authentication refused", slog.Any("error", err))
@@ -276,16 +325,8 @@ func (g *Gateway) authenticateConn(ctx context.Context, c net.Conn) (id Identity
 func (g *Gateway) serveHello(client *connFront, info *flowInfo, f *flow, port uint16) {
 	c := client.conn
 	// A cut and a shutdown end the wait for the hello.
-	ctx, cancel := context.WithCancel(f.ctx)
+	ctx, cancel := g.untilShutdown(f.ctx)
 	defer cancel()
-	closing := g.closingSignal()
-	go func() {
-		select {
-		case <-closing:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 	// Network timeouts use the wall clock.
 	_ = c.SetReadDeadline(time.Now().Add(g.readHeaderTimeout))
 	interrupted := make(chan struct{})
@@ -448,13 +489,55 @@ func (c *replayConn) Abort() error {
 }
 
 // abort ends a connection as a failure where the connection can tell the
-// difference, as a relayed one can, and closes it otherwise.
+// difference from an end: a relayed one by its Abort, a TCP one by a reset. A
+// TLS connection is ended underneath, without the close_notify that would say
+// the end was wanted. Any other connection is closed.
 func abort(c net.Conn) {
 	if a, ok := c.(interface{ Abort() error }); ok {
 		_ = a.Abort()
 		return
 	}
+	if wrapper, ok := c.(interface{ NetConn() net.Conn }); ok {
+		abort(wrapper.NetConn())
+		return
+	}
+	if tcp, ok := c.(interface{ SetLinger(seconds int) error }); ok {
+		_ = tcp.SetLinger(0) // Close then resets
+	}
 	_ = c.Close()
+}
+
+// beginAuthentication takes one of the places for connections whose client is
+// not known yet.
+func (g *Gateway) beginAuthentication() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.authenticating >= g.maxAuthenticating {
+		return false
+	}
+	g.authenticating++
+	return true
+}
+
+func (g *Gateway) endAuthentication() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.authenticating--
+}
+
+// untilShutdown returns a context that also ends when Shutdown starts. The
+// caller must call cancel.
+func (g *Gateway) untilShutdown(parent context.Context) (ctx context.Context, cancel context.CancelFunc) {
+	ctx, cancel = context.WithCancel(parent)
+	closing := g.closingSignal()
+	go func() {
+		select {
+		case <-closing:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }
 
 // addListener keeps a listener for Shutdown to close.

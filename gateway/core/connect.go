@@ -182,6 +182,12 @@ func (c *bufferedConn) Read(p []byte) (int, error) {
 // CloseWrite half closes the connection.
 func (c *bufferedConn) CloseWrite() error { return closeWrite(c.Conn) }
 
+// Abort ends the connection as a failure.
+func (c *bufferedConn) Abort() error {
+	abort(c.Conn)
+	return nil
+}
+
 func closeWrite(c io.Closer) error {
 	var err error
 	if hc, ok := c.(interface{ CloseWrite() error }); ok {

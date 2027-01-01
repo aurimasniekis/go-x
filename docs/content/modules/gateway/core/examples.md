@@ -95,7 +95,8 @@ if err != nil {
 fmt.Print(line)
 fmt.Println("cut", g.CutWhere(func(f gateway.Flow) bool { return f.Operation.Port == databasePort }))
 _, err = io.Copy(io.Discard, r)
-fmt.Println("ended", err)
+// A reset, not the end of a finished transfer.
+fmt.Println("broken off:", err != nil)
 
 _ = conn.Close()
 cancel()
@@ -110,7 +111,7 @@ Output:
 ```text
 ready
 cut 1
-ended <nil>
+broken off: true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#example-Gateway.CutWhere)
@@ -125,16 +126,33 @@ client, upstream, g, stop := exampleProxy(func(context.Context, gateway.Operatio
 })
 defer stop()
 
-fetch(client, http.MethodGet, upstream+"/a")
-// Nothing is open any more, so nothing is cut.
-fmt.Println(g.Disconnect("build-42"), "flows cut")
+req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, upstream+"/watch", nil)
+if err != nil {
+    panic(err)
+}
+resp, err := client.Do(req)
+if err != nil {
+    panic(err)
+}
+defer func() { _ = resp.Body.Close() }()
+stream := bufio.NewReader(resp.Body)
+line, err := stream.ReadString('\n')
+if err != nil {
+    panic(err)
+}
+fmt.Print(line)
+
+fmt.Println(g.Disconnect("build-42"), "flow cut")
+_, err = io.Copy(io.Discard, stream)
+fmt.Println("broken off:", err != nil)
 ```
 
 Output:
 
 ```text
-200 hello from /a
-0 flows cut
+watching
+1 flow cut
+broken off: true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#example-Gateway.Disconnect)

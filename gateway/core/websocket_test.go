@@ -159,7 +159,7 @@ func TestWebSocketRules(t *testing.T) {
 		t.Parallel()
 		e := newEnv(t)
 		e.decider.Set(func(context.Context, gateway.Operation, bool) (gateway.Verdict, error) {
-			return gateway.Verdict{Allow: true, MaxBody: 10}, nil
+			return gateway.Verdict{Allow: true, Upgrade: true, MaxBody: 10}, nil
 		})
 		s := e.dialSocket("proxy", "")
 		body, _ := io.ReadAll(s.resp.Body)
@@ -172,7 +172,7 @@ func TestWebSocketRules(t *testing.T) {
 		t.Parallel()
 		e := newEnv(t, gateway.WithCredentials(tokenCredentials{}))
 		e.decider.Set(func(context.Context, gateway.Operation, bool) (gateway.Verdict, error) {
-			return gateway.Verdict{Allow: true, Credential: "api"}, nil
+			return gateway.Verdict{Allow: true, Upgrade: true, Credential: "api"}, nil
 		})
 		e.up.respond = switching("websocket")
 		s := e.dialSocket("proxy", "Authorization: Bearer own\r\n")

@@ -21,8 +21,8 @@ and what it may do; the gateway enforces it:
 - **Revokes.** Open requests, streams and tunnels are decided again when the
   policy changes, and cut when an identity is disconnected or expires, or when
   the application selects them with `CutWhere`.
-- **WebSocket.** The upgrade is decided; the messages are copied, not
-  inspected.
+- **WebSocket, on request.** An upgrade needs `Verdict.Upgrade` besides
+  `Allow`, since the messages that follow are copied, not inspected.
 
 ## Install
 
@@ -100,7 +100,8 @@ interfaces. Package `gatewaytest` has fakes, including a throwaway CA.
 - Bytes already sent stay sent: a cut request may have taken effect upstream.
 - A new policy reaches open flows one after another, not at once;
   `Stats().Pending` says how many are still to be decided.
-- WebSocket messages are not inspected. No other protocol upgrade, no
+- WebSocket messages are not inspected; without `Verdict.Upgrade` there is no
+  WebSocket. No other protocol upgrade, no
   WebSocket over HTTP/2, no DNS, UDP or HTTP/3.
 - Programs that pin certificates or carry their own roots cannot be inspected;
   programs that connect to fixed addresses get no transparent access. See

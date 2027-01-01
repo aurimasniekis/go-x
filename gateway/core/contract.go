@@ -64,8 +64,9 @@ const (
 	// an opaque tunnel; see [Operation.WillInspect] and [TLSMode].
 	ProtocolConnect = "connect"
 	// ProtocolWebSocket is a request to upgrade to WebSocket. It is decided
-	// once, with the fields of a request; the messages that follow are copied
-	// and not inspected. Other upgrades are refused.
+	// once, with the fields of a request, and only a Verdict with Upgrade
+	// allows it; the messages that follow are copied and not inspected. Other
+	// upgrades are refused.
 	ProtocolWebSocket = "websocket"
 )
 
@@ -131,6 +132,12 @@ type Verdict struct {
 	// MaxBody and KeepClientCredentials do not count: every request names its
 	// own.
 	Passthrough bool
+	// Upgrade, on an allowed [ProtocolWebSocket] request, permits the upgrade.
+	// Allow alone does not, since the messages that follow are not decided or
+	// inspected: such an upgrade is refused with "upgrade_unsupported", and a
+	// re-decision without Upgrade cuts the open connection. It has no effect on
+	// any other operation.
+	Upgrade bool
 	// KeepClientCredentials forwards the client's own Authorization, Cookie
 	// and other credential headers, which the gateway removes otherwise. It
 	// is ignored when Credential is set.
@@ -147,8 +154,9 @@ type Verdict struct {
 //
 // A re-decision has first false, the FlowID of the flow and a nil BodyDigest.
 // It cuts the flow unless the Verdict still allows it with the same
-// Credential, and for a tunnel still permits a tunnel. A changed MaxBody is not
-// applied to a flow that is already running.
+// Credential, for a tunnel still permits a tunnel, and for an upgraded
+// connection still has Upgrade and no MaxBody, which it cannot carry out. A
+// changed MaxBody is not applied to any other flow that is already running.
 // A flow that consumed an approval when first was true must still be refused if
 // the current policy denies it.
 //

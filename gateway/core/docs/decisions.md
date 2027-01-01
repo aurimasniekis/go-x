@@ -32,9 +32,10 @@ A policy need not look at it: the same operation gets the same answer however it
 came.
 
 A WebSocket upgrade has `Protocol` "websocket" and otherwise the fields of a
-GET. Allowing it allows every message that follows, uninspected, so a decider
-that should not permit that must look at `Protocol`. The verdict is refused
-with `upgrade_rules` when it has a `MaxBody`.
+GET. It runs only with `Upgrade` besides `Allow`, since every message that
+follows is uninspected: a decider that only sets `Allow` refuses it with
+`upgrade_unsupported`. A verdict that has `Upgrade` and a `MaxBody` is refused
+with `upgrade_rules`. Both also cut an open connection at its re-decision.
 
 ## What is normalized or refused
 
@@ -71,6 +72,7 @@ refuses. An error refuses too.
 | ----- | ------ |
 | `Allow` | the operation runs |
 | `Passthrough` | an allowed `CONNECT` may be a tunnel |
+| `Upgrade` | an allowed WebSocket upgrade may happen |
 | `Credential` | a reference for `Credentials` to attach |
 | `KeepClientCredentials` | forward the client's own credential headers |
 | `MaxBody` | request body limit; 0 is the gateway's (32 MiB), negative allows none |
@@ -129,6 +131,7 @@ only the status of a refused `CONNECT`.
 | 413 | `body_too_large` |
 | 421 | `misdirected` |
 | 429 | `too_many_flows` |
+| 500 | `internal_error` (transparent and forwarded connections; no HTTP answer) |
 | 501 | `upgrade_unsupported` |
 | 502 | `upstream_error` |
 | 503 | `decision_unavailable`, `audit_unavailable`, `shutting_down` |

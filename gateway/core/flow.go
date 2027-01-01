@@ -200,6 +200,21 @@ func (g *Gateway) redecide(f *flow, current *decision) bool {
 		return false
 	}
 	defer func() { <-slots }()
+	// A runtime.Goexit, as in the tunnel exceptions, ends the watcher: the flow
+	// must not outlive it undecided.
+	finished := false
+	defer func() {
+		if !finished {
+			f.cancel(errRevoked)
+		}
+	}()
+	kept := g.askAgain(f, current, deadline)
+	finished = true
+	return kept
+}
+
+// askAgain is one re-decision of a flow that has its turn.
+func (g *Gateway) askAgain(f *flow, current *decision, deadline <-chan time.Time) bool {
 	generation, _ := g.changes()
 	v, err := g.decide(f.ctx, current.op, false, deadline)
 	if err != nil {
@@ -227,6 +242,8 @@ func (g *Gateway) stillAllowed(current *decision, v Verdict) bool {
 		// An inspected connection stays one: each request in it is decided.
 		// A tunnel cannot start to inspect.
 		return !current.tunnel || g.stillExcepted(current.op) && g.tunnels(current.op, v) && tunnelCarries(v)
+	case current.op.Protocol == ProtocolWebSocket && (!v.Upgrade || v.MaxBody != 0):
+		return false
 	}
 	return v.Credential == current.verdict.Credential &&
 		(current.verdict.Credential != "" || v.KeepClientCredentials || !current.verdict.KeepClientCredentials)

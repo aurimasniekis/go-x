@@ -135,10 +135,13 @@ func (g *Gateway) forward(parent context.Context, w http.ResponseWriter, r *http
 	d, ref := g.authorize(f, op)
 	body.seal()
 	info.verdict = d.verdict
-	if ref == nil && body.isBroken() {
+	broken := body.isBroken()
+	if ref == nil && broken {
 		ref = refuseRequest()
 	}
 	if ref != nil {
+		// The read of a broken body has been given up: no more time for it.
+		ref.keepDeadline = ref.keepDeadline || broken
 		g.refuse(w, info, ref)
 		return
 	}
@@ -157,6 +160,10 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 		limit = 0
 	}
 	websocket := info.op.Protocol == ProtocolWebSocket
+	if websocket && !v.Upgrade {
+		g.refuse(w, info, refuseUpgradeDenied())
+		return
+	}
 	// A body limit cannot be carried out on the messages that follow an
 	// upgrade.
 	if websocket && v.MaxBody != 0 {

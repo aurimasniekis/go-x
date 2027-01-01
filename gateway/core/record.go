@@ -29,8 +29,8 @@ type Summary struct {
 	Status int
 	// Code is "" for a flow that ran to its end. Otherwise it is the refusal
 	// code, or why the flow was cut: "disconnected", "revoked",
-	// "cut", "identity_expired", "shutting_down", "idle", "client_gone" or
-	// "upstream_error".
+	// "cut", "identity_expired", "shutting_down", "idle", "client_gone",
+	// "upstream_error" or "internal_error".
 	Code string
 	// Sent and Received count the bytes of bodies and tunnels toward the
 	// upstream and toward the client.
@@ -47,6 +47,8 @@ type flowInfo struct {
 	identity Identity
 	op       Operation
 	verdict  Verdict
+	allowed  bool // the start is recorded, or need not be
+	ended    bool // the end or the refusal is recorded
 }
 
 func (g *Gateway) event(info *flowInfo, action string, outcome audit.Outcome, reason string, details map[string]any) audit.Event {
@@ -123,20 +125,22 @@ func (g *Gateway) record(ctx context.Context, e audit.Event) bool {
 
 // recordStart records an allowed operation before it runs. It is false when the
 // operation must not run without the record.
-func (g *Gateway) recordStart(ctx context.Context, info *flowInfo) bool {
+func (g *Gateway) recordStart(ctx context.Context, info *flowInfo) (ok bool) {
+	defer func() { info.allowed = ok }()
 	if g.audit == nil {
 		return !info.verdict.AuditRequired && (info.verdict.Credential == "" || g.unauditedCredentials)
 	}
-	ok := g.record(ctx, g.event(info, "gateway.allow", audit.OutcomeSuccess, info.verdict.Reason, nil))
+	ok = g.record(ctx, g.event(info, "gateway.allow", audit.OutcomeSuccess, info.verdict.Reason, nil))
 	return ok || info.verdict.Credential == "" && !info.verdict.AuditRequired
 }
 
 // recordEnd records how an allowed operation ended.
 func (g *Gateway) recordEnd(ctx context.Context, info *flowInfo, s Summary) {
+	info.ended = true
 	action, outcome := "gateway.end", audit.OutcomeSuccess
 	switch s.Code {
 	case "":
-	case "upstream_error", "body_too_large", "address_blocked", "credential_refused":
+	case "upstream_error", "body_too_large", "address_blocked", "credential_refused", "internal_error":
 		outcome = audit.OutcomeFailure
 	default:
 		// The gateway or the client cut it: what was already sent may have
@@ -173,6 +177,7 @@ func (g *Gateway) refuse(w http.ResponseWriter, info *flowInfo, ref *refusal) {
 //
 //nolint:contextcheck,nolintlint // contextcheck reads this, nolintlint does not see it
 func (g *Gateway) deny(client front, info *flowInfo, ref *refusal) {
+	info.ended = true
 	// A flood of requests over the limit would flood the log too.
 	if info.identity.ID != "" && ref.code != refuseFlows().code {
 		ctx := context.Background()

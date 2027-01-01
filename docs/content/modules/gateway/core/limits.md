@@ -5,9 +5,10 @@ weight: 5
 summary: What transparent access and TLS inspection cannot do, what a tunnel hides, and programs with fixed addresses.
 ---
 
-In every case below the result is a failed connection, never an open one.
-
 ## What cannot be made to work
+
+In every case of this table the result is a failed connection, unless a
+passthrough exception opens a tunnel, with the limits of the next section.
 
 | Case | What happens | Way out |
 | ---- | ------------ | ------- |

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 )
 
 // refusal is a response of the gateway itself.
@@ -13,7 +14,14 @@ type refusal struct {
 	code    string
 	message string
 	details map[string]string
+	// keepDeadline leaves the connection's read deadline as it is: what set it
+	// wants the reading to end at once.
+	keepDeadline bool
 }
+
+// refusedBodyWait is how long a refused client has to finish the body of its
+// request before the answer goes out regardless.
+const refusedBodyWait = 5 * time.Second
 
 func refuseUnauthenticated() *refusal {
 	return &refusal{status: http.StatusProxyAuthRequired, code: "unauthenticated", message: "the gateway does not know this client"}
@@ -53,6 +61,15 @@ func refuseMethod() *refusal {
 
 func refuseUpgrade() *refusal {
 	return &refusal{status: http.StatusNotImplemented, code: "upgrade_unsupported", message: "the gateway does not support protocol upgrades"}
+}
+
+func refuseUpgradeDenied() *refusal {
+	// The status of every upgrade in 0.1.0.
+	return &refusal{status: http.StatusNotImplemented, code: "upgrade_unsupported", message: "the policy does not permit the upgrade to WebSocket"}
+}
+
+func refuseInternal() *refusal {
+	return &refusal{status: http.StatusInternalServerError, code: "internal_error", message: "the gateway failed to handle the connection"}
 }
 
 func refuseUpgradeRules() *refusal {
@@ -139,7 +156,7 @@ func causeCode(cause error) string {
 // refusalFor answers a flow that was cut before anything was sent to the
 // client.
 func refusalFor(cause error) *refusal {
-	r := &refusal{status: http.StatusForbidden, code: causeCode(cause), message: "the connection was cut"}
+	r := &refusal{status: http.StatusForbidden, code: causeCode(cause), message: "the connection was cut", keepDeadline: true}
 	if errors.Is(cause, errShutdown) {
 		r.status = http.StatusServiceUnavailable
 	}
@@ -153,6 +170,16 @@ type refusalBody struct {
 }
 
 func (g *Gateway) writeRefusal(w http.ResponseWriter, ref *refusal) {
+	if !ref.keepDeadline {
+		// The server reads the rest of the request body before it sends the
+		// answer: a client that never finishes it must not hold the
+		// connection. A writer without deadlines returns an error here.
+		wait := refusedBodyWait
+		if g.readHeaderTimeout > 0 {
+			wait = min(wait, g.readHeaderTimeout)
+		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(wait))
+	}
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("Cache-Control", "no-store")

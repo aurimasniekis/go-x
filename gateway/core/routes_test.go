@@ -97,6 +97,23 @@ func TestInvalidRoutes(t *testing.T) {
 	}
 }
 
+// A route names requests, not what an upgrade or a connection would carry.
+func TestRoutesDoNotNameWebSocket(t *testing.T) {
+	t.Parallel()
+	c, err := gateway.NewRouteClassifier([]gateway.Route{{Host: "a.test", Path: "/x", Name: "read"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := gateway.Operation{Protocol: gateway.ProtocolHTTP, Scheme: "https", Host: "a.test", Port: 443, Method: "GET", Path: "/x"}
+	if _, _, ok := c.Classify(op); !ok {
+		t.Fatal("the request is not named")
+	}
+	op.Protocol = gateway.ProtocolWebSocket
+	if name, _, ok := c.Classify(op); ok {
+		t.Errorf("the upgrade is named %q", name)
+	}
+}
+
 func TestHostListRefusesWhatCannotMatch(t *testing.T) {
 	t.Parallel()
 	for _, e := range []string{"a.test", "A.test:443", "*.10.0.0.1:443", ":443", "a.test:0"} {

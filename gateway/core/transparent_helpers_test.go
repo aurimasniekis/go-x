@@ -235,6 +235,11 @@ func (c *counter) port(t *testing.T) uint16 {
 // earlier ones are counted.
 func (c *counter) connections(t *testing.T) int {
 	t.Helper()
+	// A port can be used again, so that only what is accepted from now on can
+	// be the probe.
+	c.mu.Lock()
+	before := len(c.conns)
+	c.mu.Unlock()
 	probe, err := new(net.Dialer).DialContext(t.Context(), "tcp", c.l.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -246,7 +251,7 @@ func (c *counter) connections(t *testing.T) int {
 	for {
 		c.mu.Lock()
 		found := false
-		for _, conn := range c.conns {
+		for _, conn := range c.conns[before:] {
 			found = found || conn.RemoteAddr().String() == local
 		}
 		total := len(c.conns)

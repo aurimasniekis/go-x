@@ -53,6 +53,7 @@ type Gateway struct {
 	credentialHeaders []string
 	sweepDeadline     time.Duration
 	readHeaderTimeout time.Duration
+	maxAuthenticating int
 
 	unauditedCredentials bool
 	self                 selfAddresses
@@ -78,6 +79,8 @@ type Gateway struct {
 	disconnects  uint64
 	disconnected map[string]uint64   // identity to the last disconnects value
 	attempts     map[*attempt]uint64 // running authentications
+
+	authenticating int // connections the ConnAuthenticator has not answered for
 }
 
 // New returns a Gateway. Without [WithAuthenticator] and [WithDecider] it
@@ -94,12 +97,14 @@ func New(opts ...Option) (*Gateway, error) {
 		challenge:     defaultChallenge,
 		maxFlows:      defaultMaxFlows,
 		maxTotalFlows: defaultMaxTotalFlows,
-		maxBody:       defaultMaxBody,
-		maxBuffered:   defaultMaxBuffered,
-		revalidate:    defaultRevalidate,
-		decideTimeout: defaultDecideTimeout,
-		idleTimeout:   defaultIdleTimeout,
-		headerTimeout: defaultHeaderTimeout,
+
+		maxAuthenticating: defaultMaxAuthenticating,
+		maxBody:           defaultMaxBody,
+		maxBuffered:       defaultMaxBuffered,
+		revalidate:        defaultRevalidate,
+		decideTimeout:     defaultDecideTimeout,
+		idleTimeout:       defaultIdleTimeout,
+		headerTimeout:     defaultHeaderTimeout,
 	}
 	for _, o := range opts {
 		if o == nil {
@@ -250,10 +255,11 @@ func (g *Gateway) Disconnect(identityID string) int {
 // see. It closes the listeners of [Gateway.ServeTransparent] and the
 // connections that have not named a server yet. Idle inspected and plain HTTP
 // connections are closed; tunnels and upgraded connections end only by
-// themselves.
+// themselves. It also ends the context of the connections that the
+// [ConnAuthenticator] has not answered for yet, and refuses them.
 // When ctx ends first, Shutdown cuts what is left, waits for it to return and
-// returns an error wrapping ctx's. It relies on the Authenticator, Decider and
-// Credentials returning when their context ends. Call it together with the
+// returns an error wrapping ctx's. It relies on the Authenticator, ConnAuthenticator,
+// Decider and Credentials returning when their context ends. Call it together with the
 // server's own Shutdown.
 func (g *Gateway) Shutdown(ctx context.Context) error {
 	g.mu.Lock()
