@@ -35,7 +35,7 @@ func (g *Gateway) dial(ctx context.Context, network, address string) (net.Conn, 
 		return nil, fmt.Errorf("gateway: resolve: %w", err)
 	}
 
-	dialer := &net.Dialer{Control: g.netPolicy.DialControl()}
+	dialer := &net.Dialer{Control: g.control()}
 	var failed []error
 	for _, ip := range addrs {
 		c, err := dialer.DialContext(ctx, network, netip.AddrPortFrom(ip.Unmap(), uint16(n)).String())

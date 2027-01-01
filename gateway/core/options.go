@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -17,6 +18,8 @@ const (
 	defaultMaxBody       = 32 << 20
 	defaultMaxBuffered   = 1 << 20
 	defaultRevalidate    = time.Minute
+	defaultSweepDeadline = 30 * time.Second
+	defaultReadHeader    = 30 * time.Second
 	defaultDecideTimeout = 10 * time.Second
 	defaultIdleTimeout   = time.Hour
 	defaultHeaderTimeout = 2 * time.Minute
@@ -41,7 +44,8 @@ func WithDecider(d Decider) Option {
 }
 
 // WithCredentials sets what attaches the credential a Verdict names. Default:
-// none, and a Verdict that names one is refused.
+// none, and a Verdict that names one is refused. Using a credential also needs
+// [WithAudit], or [WithUnauditedCredentials].
 func WithCredentials(c Credentials) Option {
 	return func(g *Gateway) error { g.credentials = c; return nil }
 }
@@ -106,8 +110,9 @@ func WithResolver(r Resolver) Option {
 	}
 }
 
-// WithAudit sets the recorder for audit events. Default: none, and nothing is
-// recorded.
+// WithAudit sets the recorder for audit events. Default: none; nothing is
+// recorded, and an operation that names a Credential or has
+// [Verdict.AuditRequired] is refused with "audit_unavailable".
 //
 // An allowed operation is recorded before it runs (action "gateway.allow") and
 // after it ends ("gateway.end", or "gateway.cancel" when the gateway or the
@@ -118,6 +123,44 @@ func WithResolver(r Resolver) Option {
 // query, headers or body.
 func WithAudit(r *audit.Recorder) Option {
 	return func(g *Gateway) error { g.audit = r; return nil }
+}
+
+// WithUnauditedCredentials lets credentials be used although no recorder is
+// configured, so that nothing records their use. It does not lift
+// [Verdict.AuditRequired], and it has no effect with [WithAudit]: a record that
+// fails still refuses the use.
+func WithUnauditedCredentials() Option {
+	return func(g *Gateway) error { g.unauditedCredentials = true; return nil }
+}
+
+// WithRefusedAddresses names further addresses at which this gateway can be
+// reached, which it must never connect to: a load balancer in front of it,
+// another instance, a forwarded port. An unspecified IP stands for every
+// address of this machine. It adds to what [Gateway.Serving] describes. A
+// zero port or an invalid address is an error.
+func WithRefusedAddresses(addresses ...netip.AddrPort) Option {
+	return func(g *Gateway) error {
+		for _, a := range addresses {
+			if !a.Addr().IsValid() || a.Port() == 0 {
+				return fmt.Errorf("%w: WithRefusedAddresses %s", ErrInvalidOption, a)
+			}
+			g.self.add(a)
+		}
+		return nil
+	}
+}
+
+// WithSweepDeadline bounds how long a re-decision may take to get its turn and
+// be answered; a flow that is still undecided then is cut. Default: 30 seconds.
+func WithSweepDeadline(d time.Duration) Option {
+	return func(g *Gateway) error { return setPositive(&g.sweepDeadline, d, "WithSweepDeadline") }
+}
+
+// WithReadHeaderTimeout bounds the TLS handshake of an inspected connection and
+// the headers of each request inside it. Default: 30 seconds. The limits in
+// front of that are those of the [http.Server] that serves the Gateway.
+func WithReadHeaderTimeout(d time.Duration) Option {
+	return func(g *Gateway) error { return setPositive(&g.readHeaderTimeout, d, "WithReadHeaderTimeout") }
 }
 
 // WithObserver sets a function that is told how each flow and each refused

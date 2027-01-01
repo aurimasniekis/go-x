@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -306,22 +307,34 @@ func TestPolicyChangeDuringTheDecision(t *testing.T) {
 			decider := gatewaytest.NewDecider(func(ctx context.Context, op gateway.Operation, first bool) (gateway.Verdict, error) {
 				calls <- gatewaytest.Call{Operation: op, First: first}
 				if !first {
-					return gateway.Verdict{Allow: tt.allowsAfter}, nil
+					return gateway.Verdict{Allow: tt.allowsAfter, Credential: "new"}, nil
 				}
 				close(entered)
 				<-proceed
-				return gateway.Verdict{Allow: true}, nil // the old policy
+				return gateway.Verdict{Allow: true, Credential: "old"}, nil // the old policy
 			})
-			e := newEnv(t, gateway.WithDecider(decider))
+			creds := &credentials{}
+			e := newEnv(t, gateway.WithDecider(decider), gateway.WithCredentials(creds))
 			c := e.client("alice")
 			type answer struct {
 				status int
+				body   string
 				err    error
 			}
 			done := make(chan answer, 1)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.server.PlainURL("/x"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 			go func() {
-				code, err := status(t.Context(), c, e.server.PlainURL("/x"))
-				done <- answer{code, err}
+				resp, err := c.Do(req)
+				if err != nil {
+					done <- answer{err: err}
+					return
+				}
+				defer func() { _ = resp.Body.Close() }()
+				body, err := io.ReadAll(resp.Body)
+				done <- answer{resp.StatusCode, string(body), err}
 			}()
 			<-entered
 			e.gateway.Invalidate()
@@ -330,6 +343,15 @@ func TestPolicyChangeDuringTheDecision(t *testing.T) {
 			got := <-done
 			if got.err != nil || got.status != tt.status {
 				t.Fatalf("got %d, %v; want %d", got.status, got.err, tt.status)
+			}
+			// Only deciding again before anything is sent gives these: a
+			// later cut would say "revoked", and the old verdict names the old
+			// credential.
+			if !tt.allowsAfter && refusalCode(got.body) != "denied" {
+				t.Errorf("refused as %q", got.body)
+			}
+			if attached, _ := creds.calls(); tt.allowsAfter && (len(attached) != 1 || !strings.Contains(attached[0], " new ")) {
+				t.Errorf("attached %v", attached)
 			}
 			first, second := <-calls, <-calls
 			if !first.First || second.First || second.Operation.FlowID != first.Operation.FlowID || second.Operation.BodyDigest != nil {

@@ -19,10 +19,9 @@ import (
 )
 
 const (
-	connectReply      = "HTTP/1.1 200 Connection established\r\n\r\n"
-	readHeaderTimeout = 30 * time.Second
-	maxHeaderBytes    = 64 << 10
-	maxStreams        = 100
+	connectReply   = "HTTP/1.1 200 Connection established\r\n\r\n"
+	maxHeaderBytes = 64 << 10
+	maxStreams     = 100
 )
 
 // front is the listener side of one connection: how it is refused before it is
@@ -110,7 +109,7 @@ func (g *Gateway) connect(parent context.Context, client front, info *flowInfo, 
 		d.tunnel = true
 		f.run(d)
 		g.serveTunnel(client, info, f, to, d)
-	case g.mode == TLSDisabled:
+	case g.mode == TLSDisabled || g.mode == TLSPassthrough:
 		g.deny(client, info, refuseTunnel())
 	default:
 		// The connection itself uses no credential.
@@ -126,15 +125,9 @@ func (g *Gateway) alwaysInspects(op Operation) bool {
 	return g.mode == TLSRequired && (g.excepted == nil || !g.excepted(op))
 }
 
-// tunnels reports whether an allowed CONNECT is tunneled.
+// tunnels reports whether an allowed CONNECT is tunneled: always by the
+// Verdict's word.
 func (g *Gateway) tunnels(op Operation, v Verdict) bool {
-	switch g.mode {
-	case TLSPassthrough:
-		return true
-	case TLSSelective, TLSDisabled:
-		return v.Passthrough
-	case TLSRequired:
-	}
 	return v.Passthrough && !op.WillInspect
 }
 
@@ -308,7 +301,7 @@ func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to author
 		TLSConfig:         config,
 		Protocols:         protocols,
 		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: maxStreams},
-		ReadHeaderTimeout: readHeaderTimeout,
+		ReadHeaderTimeout: g.readHeaderTimeout,
 		IdleTimeout:       g.idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(g.log.Handler(), slog.LevelDebug),

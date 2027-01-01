@@ -127,12 +127,13 @@ func TestTLSModes(t *testing.T) {
 		{"selective", selective, false, allow, inspected, false},
 		{"selective, passthrough", selective, false, pass, tunnel, false},
 		{"selective, refused", selective, false, gateway.Verdict{Passthrough: true}, "denied", false},
-		{"passthrough", passthrough, false, allow, tunnel, false},
+		{"passthrough", passthrough, false, pass, tunnel, false},
+		{"passthrough, allowed without Passthrough", passthrough, false, allow, "tunnel_refused", false},
 		{"passthrough, refused", passthrough, false, gateway.Verdict{}, "denied", false},
 		{"disabled", disabled, false, allow, "tunnel_refused", false},
 		{"disabled, passthrough", disabled, false, pass, tunnel, false},
 		{"tunnel with a credential", selective, false, gateway.Verdict{Allow: true, Passthrough: true, Credential: "c"}, "tunnel_unsupported", false},
-		{"tunnel with a body limit", passthrough, false, gateway.Verdict{Allow: true, MaxBody: 10}, "tunnel_unsupported", false},
+		{"tunnel with a body limit", passthrough, false, gateway.Verdict{Allow: true, Passthrough: true, MaxBody: 10}, "tunnel_unsupported", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -251,7 +252,10 @@ func TestInspectedHTTP1(t *testing.T) {
 func TestIdleTunnelIsClosed(t *testing.T) {
 	t.Parallel()
 	clk := newTestClock()
-	e := newEnv(t, gateway.WithClock(clk), gateway.WithTLSMode(gateway.TLSPassthrough), gateway.WithIdleTimeout(3*time.Minute))
+	e := newEnv(t, gateway.WithClock(clk), gateway.WithTLSMode(gateway.TLSPassthrough), gateway.WithIdleTimeout(3*time.Minute),
+		// The clock jumps here, which would time out a re-decision under way.
+		gateway.WithRevalidate(24*time.Hour),
+		gateway.WithDecider(gatewaytest.Allow(gateway.Verdict{Passthrough: true})))
 	conn, reply := e.connect("alice", e.server.Addr())
 	if reply.StatusCode != http.StatusOK {
 		t.Fatal(reply.Status)
@@ -380,7 +384,7 @@ func TestLostAuditRecords(t *testing.T) {
 		t.Parallel()
 		for _, mode := range []gateway.TLSMode{gateway.TLSSelective, gateway.TLSPassthrough} {
 			e := newEnv(t, gateway.WithTLSMode(mode), gateway.WithAudit(audit.New(&sink{broken: true})),
-				gateway.WithDecider(gatewaytest.Allow(gateway.Verdict{AuditRequired: true})))
+				gateway.WithDecider(gatewaytest.Allow(gateway.Verdict{AuditRequired: true, Passthrough: true})))
 			_, reply := e.connect("alice", e.server.TLSAddr())
 			body, _ := io.ReadAll(reply.Body)
 			wantRefusal(t, reply, string(body), 503, "audit_unavailable")

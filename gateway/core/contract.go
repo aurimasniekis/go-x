@@ -50,8 +50,8 @@ const (
 	// connection.
 	ProtocolHTTP = "http"
 	// ProtocolConnect is the connection a CONNECT asks for, decided before
-	// anything else happens with it. It is inspected or becomes an opaque
-	// tunnel; see [Operation.WillInspect] and [TLSMode].
+	// anything else happens with it, whether it is then inspected or becomes
+	// an opaque tunnel; see [Operation.WillInspect] and [TLSMode].
 	ProtocolConnect = "connect"
 	// ProtocolWebSocket is reserved. The gateway refuses upgrade requests and
 	// never produces it.
@@ -64,21 +64,22 @@ const (
 // A Decider, Classifier or observer must not change the maps in it.
 type Operation struct {
 	Identity  Identity
-	Protocol  string // "http", "connect" (opaque tunnel), "websocket"
+	Protocol  string // [ProtocolHTTP], [ProtocolConnect] or [ProtocolWebSocket]
 	Host      string // lowercase ASCII, no trailing dot, or an IP literal
 	Port      uint16
-	Method    string            // "" for opaque tunnels
-	Path      string            // as sent upstream; "" for opaque tunnels
-	Query     string            // raw; "" for opaque tunnels
+	Method    string            // "" for a connection
+	Path      string            // as sent upstream; "" for a connection
+	Query     string            // raw; "" for a connection
 	Name      string            // from a Classifier, e.g. "repository.read"; "" if unknown
 	Resource  map[string]string // from a Classifier
 	Inspected bool              // false: method, path, body are not visible
 
-	// WillInspect is set only on a CONNECT: TLS will be terminated, whatever
-	// the Verdict says about tunnels, and each request inside is decided on
-	// its own. Allowing such a connection allows no request. When it is
-	// false the CONNECT can become a tunnel, if the Verdict says so (see
-	// [TLSMode]).
+	// WillInspect is set only on a CONNECT that cannot become a tunnel
+	// because of the [TLSRequired] mode: TLS will be terminated and each
+	// request inside is decided on its own, so allowing the connection allows
+	// no request. When it is false, a Verdict with Passthrough makes the
+	// connection a tunnel; one without it is inspected in [TLSRequired] and
+	// [TLSSelective] and refused in the other modes.
 	WillInspect bool
 	// Entry is how the client reached the gateway.
 	Entry Entry
@@ -113,7 +114,7 @@ type Verdict struct {
 	// are sent with a refusal.
 	Details map[string]string
 	// Passthrough, on an allowed CONNECT, permits an opaque tunnel (see
-	// [TLSMode]). A tunnel is refused when the Verdict also names a
+	// [TLSMode]); no tunnel exists without it. A tunnel is refused when the Verdict also names a
 	// Credential or a MaxBody, which only inspection can carry out. It has no
 	// effect on a request. On a CONNECT that is inspected, Credential,
 	// MaxBody and KeepClientCredentials do not count: every request names its
@@ -157,6 +158,11 @@ func (f DeciderFunc) Decide(ctx context.Context, op Operation, first bool) (Verd
 // Credentials attaches the credential named ref to an outgoing request. It must
 // refuse a request whose host the credential is not bound to. done is called
 // once with the upstream status (0 for no response).
+//
+// Attach may change the headers and the query of out, the latter because a
+// scheme may sign or authenticate in it. A change of the method, the URL's
+// scheme, host or path, the Host, the body or its length refuses the request,
+// so Attach must not read the body either.
 //
 // The scheme of out may be "http": an implementation that must not send a
 // secret in clear text refuses that itself. Implementations must be safe for

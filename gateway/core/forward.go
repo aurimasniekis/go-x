@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -19,6 +20,26 @@ import (
 
 	"github.com/aurimasniekis/go-x/netpolicy"
 )
+
+// judged is what Credentials may not change.
+type judged struct {
+	method, scheme, urlHost, host, path string
+	body                                io.ReadCloser
+	length                              int64
+}
+
+func judgedOf(r *http.Request) judged {
+	return judged{r.Method, r.URL.Scheme, r.URL.Host, r.Host, r.URL.EscapedPath(), r.Body, r.ContentLength}
+}
+
+// check refuses a request that is no longer the one that was decided. The query
+// may differ: a scheme may sign or authenticate in it.
+func (j judged) check(r *http.Request) error {
+	if r.URL == nil || r.URL.Opaque != "" || r.URL.User != nil || judgedOf(r) != j {
+		return errAltered
+	}
+	return nil
+}
 
 // serveProxy handles a plain HTTP request with an absolute URL.
 func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request, info *flowInfo, a *attempt) {
@@ -95,11 +116,16 @@ func (g *Gateway) forward(parent context.Context, w http.ResponseWriter, r *http
 	body := &requestBody{source: r.Body, length: r.ContentLength, rc: conn.rc, returned: make(chan struct{})}
 	op := info.op
 	op.BodyDigest = func(ctx context.Context, limit int64) ([32]byte, error) {
-		return body.digest(ctx, min(limit, g.maxBuffered))
+		// One below the maximum, so that the byte that tells a longer body
+		// apart can still be asked for.
+		return body.digest(ctx, min(limit, g.maxBuffered, math.MaxInt64-1))
 	}
 	d, ref := g.authorize(f, op)
 	body.seal()
 	info.verdict = d.verdict
+	if ref == nil && body.isBroken() {
+		ref = refuseRequest()
+	}
 	if ref != nil {
 		g.refuse(w, info, ref)
 		return
@@ -137,6 +163,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 		Header: g.requestHeader(r.Header, v),
 	}).WithContext(f.ctx)
 	sent := body.attach(out, limit)
+	judged := judgedOf(out)
 
 	if !g.recordStart(f.ctx, info) {
 		g.refuse(w, info, refuseAudit())
@@ -147,12 +174,20 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 	if v.Credential != "" {
 		var err error
 		done, err = g.credentials.Attach(f.ctx, info.identity.Tenant, v.Credential, out)
+		if err == nil {
+			err = judged.check(out)
+		}
 		if err != nil {
 			g.log.Warn("gateway: attach credential", slog.String("flow", f.id), slog.Any("error", err))
 			g.writeRefusal(w, refuseCredential())
 			g.recordEnd(f.ctx, info, Summary{Status: refuseCredential().status, Code: refuseCredential().code})
+			if done != nil {
+				done(0)
+			}
 			return
 		}
+		// Whatever Attach did to the request, the flow can still cut it.
+		out = out.WithContext(f.ctx)
 	}
 	defer func() {
 		if done != nil {
@@ -169,9 +204,10 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 	_ = conn.rc.EnableFullDuplex()
 
 	resp, err := transport.RoundTrip(out)
-	if err == nil && resp.StatusCode == http.StatusSwitchingProtocols {
+	if err == nil && (resp.StatusCode < 200 || resp.StatusCode > 999) {
+		// A switch of protocols, or a status net/http panics on.
 		_ = resp.Body.Close()
-		err = errSwitched
+		err = fmt.Errorf("%w: %d", errStatus, resp.StatusCode)
 	}
 	if err != nil {
 		var ref *refusal
@@ -361,6 +397,13 @@ func (b *requestBody) interrupt(ctx context.Context) (stop func()) {
 	}
 }
 
+// isBroken reports a body that could not be read for BodyDigest.
+func (b *requestBody) isBroken() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.broken != nil
+}
+
 // seal ends the use of BodyDigest.
 func (b *requestBody) seal() {
 	close(b.returned)
@@ -376,17 +419,14 @@ func (b *requestBody) attach(out *http.Request, limit int64) *atomic.Int64 {
 	defer b.mu.Unlock()
 	sent := &atomic.Int64{}
 	rest := b.source
-	switch {
-	case b.broken != nil:
-		rest = io.NopCloser(errReader{b.broken})
-	case b.complete || rest == nil:
+	if b.complete || rest == nil {
 		rest = http.NoBody
 	}
 	length := b.length
 	if b.complete {
 		length = int64(len(b.buffered))
 	}
-	if length == 0 && b.broken == nil {
+	if length == 0 {
 		out.Body, out.ContentLength = http.NoBody, 0
 		return sent
 	}
@@ -400,10 +440,6 @@ func (b *requestBody) attach(out *http.Request, limit int64) *atomic.Int64 {
 	return sent
 }
 
-type errReader struct{ err error }
-
-func (r errReader) Read([]byte) (int, error) { return 0, r.err }
-
 type limitedBody struct {
 	r        io.Reader
 	left     int64
@@ -412,7 +448,7 @@ type limitedBody struct {
 }
 
 func (l *limitedBody) Read(p []byte) (int, error) {
-	if int64(len(p)) > l.left+1 {
+	if int64(len(p))-1 > l.left { // not len(p) > left+1, which overflows
 		p = p[:l.left+1]
 	}
 	n, err := l.r.Read(p)
@@ -458,7 +494,9 @@ func isRewriteHeader(key string) bool {
 	switch key {
 	case "x-http-method-override", "x-http-method", "x-method-override",
 		"x-original-url", "x-rewrite-url", "x-forwarded-host", "x-forwarded-server",
-		"x-host", "forwarded", "host", "expect":
+		"x-host", "x-forwarded-uri", "x-forwarded-prefix", "forwarded",
+		// Framing is the gateway's to write.
+		"host", "expect", "content-length":
 		return true
 	}
 	return false
@@ -479,14 +517,17 @@ func headerKey(name string) string {
 	return strings.ReplaceAll(strings.ToLower(name), "_", "-")
 }
 
+// removeHopHeaders removes the headers of one connection, those Connection
+// names included, in every spelling.
 func removeHopHeaders(h http.Header) {
+	var named []string
 	for _, v := range h.Values("Connection") {
 		for name := range strings.SplitSeq(v, ",") {
-			h.Del(strings.TrimSpace(name))
+			named = append(named, headerKey(strings.TrimSpace(name)))
 		}
 	}
 	for name := range h {
-		if isHopHeader(headerKey(name)) {
+		if key := headerKey(name); isHopHeader(key) || slices.Contains(named, key) {
 			delete(h, name)
 		}
 	}

@@ -290,7 +290,8 @@ func TestPrivateAddressRefusedAtDial(t *testing.T) {
 				wantRefusal(t, resp, body, 403, "address_blocked")
 			}
 
-			tunnel := newEnv(t, append(opts, gateway.WithTLSMode(gateway.TLSPassthrough))...)
+			tunnel := newEnv(t, append(opts, gateway.WithTLSMode(gateway.TLSPassthrough),
+				gateway.WithDecider(gatewaytest.Allow(gateway.Verdict{Passthrough: true})))...)
 			_, reply := tunnel.connect("alice", tunnel.server.TLSAddr())
 			body, _ := io.ReadAll(reply.Body)
 			wantRefusal(t, reply, string(body), 403, "address_blocked")

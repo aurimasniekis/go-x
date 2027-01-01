@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +49,11 @@ type Gateway struct {
 	idleTimeout       time.Duration
 	headerTimeout     time.Duration
 	credentialHeaders []string
+	sweepDeadline     time.Duration
+	readHeaderTimeout time.Duration
+
+	unauditedCredentials bool
+	self                 selfAddresses
 
 	// pooled reuses upstream connections; single does not, for requests
 	// that carry the client's own credentials.
@@ -74,6 +80,9 @@ type Gateway struct {
 // bad option.
 func New(opts ...Option) (*Gateway, error) {
 	g := &Gateway{
+		sweepDeadline:     defaultSweepDeadline,
+		readHeaderTimeout: defaultReadHeader,
+
 		resolver:      net.DefaultResolver,
 		log:           slog.New(slog.DiscardHandler),
 		clock:         clock.System(),
@@ -137,6 +146,7 @@ func (g *Gateway) newTransport() (*http.Transport, error) {
 // handles, so that the client does not take it for a complete one.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := g.now()
+	g.learn(r)
 	if !g.begin() {
 		g.refuse(w, &flowInfo{started: started, request: r}, refuseShutdown())
 		return
@@ -160,6 +170,36 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.serveProxy(w, r, info, a)
+}
+
+// Serving tells the gateway an address it is served on, so that no client can
+// reach it through itself and be judged as another client. An unspecified IP,
+// as of a listener on ":3128", stands for every address of this machine.
+//
+// The gateway learns by itself the address of each request's connection, and
+// then refuses that port on every address of this machine. Call Serving for
+// every listener before it accepts, where there are several: one that has had
+// no request yet is not known. An address that is not TCP is ignored.
+func (g *Gateway) Serving(address net.Addr) {
+	tcp, ok := address.(*net.TCPAddr)
+	if !ok {
+		return
+	}
+	if g.self.add(tcp.AddrPort()) && g.pooled != nil {
+		// A connection from before is not checked again.
+		g.pooled.CloseIdleConnections()
+	}
+}
+
+// learn takes the address a request arrived on.
+func (g *Gateway) learn(r *http.Request) {
+	tcp, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	if !ok {
+		return
+	}
+	// A listener may be on every address, which the connection does not say.
+	unspecified := netip.IPv4Unspecified()
+	g.Serving(net.TCPAddrFromAddrPort(netip.AddrPortFrom(unspecified, tcp.AddrPort().Port())))
 }
 
 // Invalidate decides every open flow again and cuts those that are now

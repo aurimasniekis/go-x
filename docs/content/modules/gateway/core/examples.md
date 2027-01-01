@@ -167,6 +167,71 @@ repository.read map[owner:alice repo:demo] true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#example-NewRouteClassifier)
 
+### Package (https)
+
+An https client asks for a connection first, which the Decider must allow before any request inside it can be decided.
+
+```go
+upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    _, _ = io.WriteString(w, "hello from "+r.URL.Path) //nolint:gosec // plain text to a test client
+}))
+defer upstream.Close()
+// The certificate of the test server stands in for both authorities here.
+roots := x509.NewCertPool()
+roots.AddCert(upstream.Certificate())
+
+g, err := gateway.New(
+    gateway.WithAuthenticator(gateway.AuthenticatorFunc(
+        func(context.Context, *http.Request) (gateway.Identity, error) {
+            return gateway.Identity{ID: "build-42"}, nil
+        })),
+    gateway.WithDecider(gateway.DeciderFunc(
+        func(_ context.Context, op gateway.Operation, _ bool) (gateway.Verdict, error) {
+            if op.Protocol == gateway.ProtocolConnect {
+                // Allowing an inspected connection allows no request.
+                return gateway.Verdict{Allow: op.WillInspect}, nil
+            }
+            return gateway.Verdict{Allow: op.Method == http.MethodGet, Reason: "read only"}, nil
+        })),
+    gateway.WithCertificates(issuer{&upstream.TLS.Certificates[0]}),
+    // Only for this example: the upstream is on loopback.
+    gateway.WithIPLiterals(),
+    gateway.WithNetPolicy(netpolicy.Policy{
+        AllowPrefixes: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+        ExtraRoots:    []*x509.Certificate{upstream.Certificate()},
+    }),
+)
+if err != nil {
+    panic(err)
+}
+server := httptest.NewServer(g)
+defer server.Close()
+defer func() { _ = g.Shutdown(context.Background()) }()
+
+proxy, err := url.Parse(server.URL)
+if err != nil {
+    panic(err)
+}
+transport := &http.Transport{
+    Proxy:           http.ProxyURL(proxy),
+    TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+}
+defer transport.CloseIdleConnections()
+client := &http.Client{Transport: transport}
+
+fetch(client, http.MethodGet, upstream.URL+"/docs")
+fetch(client, http.MethodDelete, upstream.URL+"/docs")
+```
+
+Output:
+
+```text
+200 hello from /docs
+403 {"code":"denied","message":"read only"}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#example--https)
+
 ## Package gatewaytest
 
 `github.com/aurimasniekis/go-x/gateway/core/gatewaytest`

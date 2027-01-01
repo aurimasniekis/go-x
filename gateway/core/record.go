@@ -112,6 +112,9 @@ func (g *Gateway) record(ctx context.Context, e audit.Event) bool {
 // recordStart records an allowed operation before it runs. It is false when the
 // operation must not run without the record.
 func (g *Gateway) recordStart(ctx context.Context, info *flowInfo) bool {
+	if g.audit == nil {
+		return !info.verdict.AuditRequired && (info.verdict.Credential == "" || g.unauditedCredentials)
+	}
 	ok := g.record(ctx, g.event(info, "gateway.allow", audit.OutcomeSuccess, info.verdict.Reason, nil))
 	return ok || info.verdict.Credential == "" && !info.verdict.AuditRequired
 }

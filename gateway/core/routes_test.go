@@ -83,6 +83,8 @@ func TestInvalidRoutes(t *testing.T) {
 		"dot segment":      func(r *gateway.Route) { r.Path = "/a/.." },
 		"not normal":       func(r *gateway.Route) { r.Path = "/%61" },
 		"empty segment":    func(r *gateway.Route) { r.Path = "/a//b" },
+		"key twice":        func(r *gateway.Route) { r.Path = "/{a}/{a}" },
+		"key twice, rest":  func(r *gateway.Route) { r.Path = "/{a}/{a...}" },
 		"empty key":        func(r *gateway.Route) { r.Path = "/{}" },
 		"rest not last":    func(r *gateway.Route) { r.Path = "/{a...}/b" },
 		"query":            func(r *gateway.Route) { r.Path = "/a?b" },

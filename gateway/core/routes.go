@@ -66,12 +66,16 @@ func compileRoute(r Route) (compiledRoute, error) {
 		return c, fmt.Errorf("%w: path %q", ErrInvalidOption, r.Path)
 	}
 	c.segments = strings.Split(r.Path[1:], "/")
+	seen := map[string]bool{}
 	for i, s := range c.segments {
 		key, isParam, rest := param(s)
 		switch {
 		case isParam && (key == "" || rest && i != len(c.segments)-1):
 			return c, fmt.Errorf("%w: path segment %q", ErrInvalidOption, s)
+		case isParam && seen[key]:
+			return c, fmt.Errorf("%w: path key %q twice", ErrInvalidOption, key)
 		case isParam:
+			seen[key] = true
 		default:
 			t, err := parseTarget("/" + s)
 			if err != nil || t.path != "/"+s || s == "" && i != len(c.segments)-1 {

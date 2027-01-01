@@ -24,7 +24,7 @@ a client is and what it may do; the gateway enforces it:
   becomes a tunnel.
 - **Judges what it sends.** Hosts and paths are normalized; forms that a server
   could read in two ways are refused.
-- **Blocks internal addresses** at dial time, through
+- **Blocks internal addresses**, and its own, at dial time, through
   [netpolicy](https://github.com/aurimasniekis/go-x/blob/main/gateway/core/../../netpolicy).
 - **Revokes.** Open requests, streams and tunnels are decided again when the
   policy changes, and cut when an identity is disconnected or expires.
@@ -54,12 +54,20 @@ A decider judges one normalized operation:
 
 ```go
 func decide(ctx context.Context, op gateway.Operation, first bool) (gateway.Verdict, error) {
-    if op.Host == "api.example.com" && op.Method == http.MethodGet {
+    switch {
+    case op.Host != "api.example.com":
+    case op.Protocol == gateway.ProtocolConnect && op.WillInspect:
+        // The CONNECT of an https client, which has no method or path yet.
+        // Allowing it allows no request: each one is decided below.
+        return gateway.Verdict{Allow: true}, nil
+    case op.Protocol == gateway.ProtocolHTTP && op.Method == http.MethodGet:
         return gateway.Verdict{Allow: true, Credential: "api/readonly"}, nil
     }
     return gateway.Verdict{Reason: "not allowed"}, nil
 }
 ```
+
+A credential is only used when `WithAudit` can record it.
 
 The module has no certificate authority and no credential store: it declares
 the [Certificates](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Certificates)

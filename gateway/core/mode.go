@@ -7,8 +7,8 @@ import (
 
 // TLSMode says which CONNECT requests the gateway inspects. The zero value is
 // TLSRequired. In every mode the CONNECT is decided first, a refusal ends it
-// there, and a tunnel is refused when the Verdict names a Credential or a
-// MaxBody.
+// there, a tunnel needs Verdict.Passthrough, and a tunnel is refused when the
+// Verdict names a Credential or a MaxBody.
 type TLSMode uint8
 
 const (
@@ -19,11 +19,10 @@ const (
 	// TLSSelective lets the Verdict of the CONNECT choose:
 	// Passthrough tunnels, otherwise the connection is inspected.
 	TLSSelective
-	// TLSPassthrough forwards every allowed CONNECT encrypted, decided per
-	// destination.
+	// TLSPassthrough forwards encrypted and never inspects: a CONNECT is
+	// refused unless the Verdict has Passthrough.
 	TLSPassthrough
-	// TLSDisabled never inspects: a CONNECT is refused unless the Verdict
-	// has Passthrough.
+	// TLSDisabled never inspects either, and behaves as TLSPassthrough does.
 	TLSDisabled
 )
 

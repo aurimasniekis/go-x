@@ -83,11 +83,11 @@ func (g *Gateway) open(parent context.Context, id Identity, a *attempt) (*flow, 
 	}
 	g.flows[f] = struct{}{}
 	g.perIdentity[id.ID]++
-	var expiry <-chan time.Time
 	if !id.ExpiresAt.IsZero() {
-		expiry = g.clock.After(id.ExpiresAt.Sub(g.clock.Now()))
+		// Apart from the watcher, which can be waiting for its turn.
+		go expire(f, g.clock.After(id.ExpiresAt.Sub(g.clock.Now())))
 	}
-	go g.watch(f, expiry)
+	go g.watch(f)
 	return f, nil
 }
 
@@ -122,8 +122,17 @@ func (g *Gateway) sweepSlots() chan struct{} {
 	return g.sweep
 }
 
-// watch cuts a flow when its identity expires or a re-decision refuses it.
-func (g *Gateway) watch(f *flow, expiry <-chan time.Time) {
+// expire cuts a flow when its identity does.
+func expire(f *flow, expiry <-chan time.Time) {
+	select {
+	case <-expiry:
+		f.cancel(errExpired)
+	case <-f.ctx.Done():
+	}
+}
+
+// watch cuts a flow when a re-decision refuses it.
+func (g *Gateway) watch(f *flow) {
 	defer close(f.watched)
 	var (
 		current *decision
@@ -138,6 +147,7 @@ func (g *Gateway) watch(f *flow, expiry <-chan time.Time) {
 				if !g.redecide(f, current) {
 					return
 				}
+				again = nil // the interval may have changed
 				continue
 			}
 			if again == nil {
@@ -146,9 +156,6 @@ func (g *Gateway) watch(f *flow, expiry <-chan time.Time) {
 		}
 		select {
 		case <-f.ctx.Done():
-			return
-		case <-expiry:
-			f.cancel(errExpired)
 			return
 		case d := <-f.decided:
 			current = &d
@@ -170,17 +177,23 @@ func (g *Gateway) interval(v Verdict) time.Duration {
 }
 
 // redecide asks again about an open flow, and cuts it unless the answer still
-// permits what the flow is doing.
+// permits what the flow is doing. The wait for a turn and the decision together
+// are bounded by the sweep deadline.
 func (g *Gateway) redecide(f *flow, current *decision) bool {
 	slots := g.sweepSlots()
+	deadline := g.clock.After(g.sweepDeadline)
 	select {
 	case slots <- struct{}{}:
+	case <-deadline:
+		g.log.Warn("gateway: no turn for a re-decision", slog.String("flow", f.id))
+		f.cancel(errRevoked)
+		return false
 	case <-f.ctx.Done():
 		return false
 	}
 	defer func() { <-slots }()
 	generation, _ := g.changes()
-	v, err := g.decide(f.ctx, current.op, false)
+	v, err := g.decide(f.ctx, current.op, false, deadline)
 	if err != nil {
 		if f.ctx.Err() == nil {
 			g.log.Warn("gateway: re-decision failed", slog.String("flow", f.id), slog.Any("error", err))
@@ -210,9 +223,9 @@ func (g *Gateway) stillAllowed(current *decision, v Verdict) bool {
 		(current.verdict.Credential != "" || v.KeepClientCredentials || !current.verdict.KeepClientCredentials)
 }
 
-// decide calls the Decider once, and gives up after the decide timeout even if
-// the Decider ignores its context.
-func (g *Gateway) decide(ctx context.Context, op Operation, first bool) (Verdict, error) {
+// decide calls the Decider once, and gives up after the decide timeout, or at
+// deadline, even if the Decider ignores its context.
+func (g *Gateway) decide(ctx context.Context, op Operation, first bool, deadline <-chan time.Time) (Verdict, error) {
 	if g.decider == nil {
 		return Verdict{}, nil
 	}
@@ -244,6 +257,9 @@ func (g *Gateway) decide(ctx context.Context, op Operation, first bool) (Verdict
 	case <-timeout:
 		cancel(errTimeout)
 		return Verdict{}, errTimeout
+	case <-deadline:
+		cancel(errTimeout)
+		return Verdict{}, errTimeout
 	case <-ctx.Done():
 		return Verdict{}, fmt.Errorf("gateway: decide: %w", context.Cause(ctx))
 	}
@@ -254,7 +270,7 @@ func (g *Gateway) decide(ctx context.Context, op Operation, first bool) (Verdict
 // from the old policy never starts anything.
 func (g *Gateway) authorize(f *flow, op Operation) (decision, *refusal) {
 	generation, _ := g.changes()
-	v, err := g.decide(f.ctx, op, true)
+	v, err := g.decide(f.ctx, op, true, nil)
 	again := op
 	again.BodyDigest = nil
 	for tries := 0; ; tries++ {
@@ -275,7 +291,7 @@ func (g *Gateway) authorize(f *flow, op Operation) (decision, *refusal) {
 			return decision{op: again, verdict: v}, refuseUndecided()
 		}
 		generation = now
-		v, err = g.decide(f.ctx, again, false)
+		v, err = g.decide(f.ctx, again, false, nil)
 	}
 	return decision{op: again, verdict: v, generation: generation}, nil
 }

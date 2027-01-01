@@ -32,9 +32,14 @@ func revoke(ctx context.Context, id string) error {
 - A request that arrives after `Invalidate` is decided by the new policy. One
   that is being decided when it is called is decided again before anything is
   sent.
-- Open flows are reached at most 16 at a time. Until its turn a flow goes on.
+- Open flows are decided at most 16 at a time. Until its turn a flow goes on.
 - A re-decision that fails or takes longer than the decide timeout cuts the
-  flow.
+  flow. So does one that has had no turn or no answer within
+  `WithSweepDeadline` (30 seconds).
+- Worst case: a flow that the new policy refuses is cut within twice the sweep
+  deadline of `Invalidate`, since a re-decision that was already running is
+  finished first. When the event was lost, add its `Revalidate` interval. A
+  sweep that cannot keep up cuts flows that the policy still permits.
 - A policy that can go stale should make the Decider return an error: new
   operations are refused, and open flows end at their next re-decision.
 

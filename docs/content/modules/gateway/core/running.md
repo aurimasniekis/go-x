@@ -23,6 +23,9 @@ from clients that connect and send slowly:
 `ReadTimeout` and `WriteTimeout` end long downloads and uploads, so leave them
 unset unless every request is short.
 
+Inside an inspected connection the TLS handshake and each request's headers are
+bounded by `WithReadHeaderTimeout` (30 seconds).
+
 The gateway limits open flows per identity (`WithMaxFlows`, 128) and in total
 (`WithMaxTotalFlows`, 4096). It does not limit connections or authentication
 attempts.
@@ -78,6 +81,32 @@ gateway.WithNetPolicy(netpolicy.Policy{
     ExtraRoots:    []*x509.Certificate{internalCA},
 })
 ```
+
+## Keep clients from reaching the gateway through it
+
+A client that reaches the gateway through itself arrives from the gateway's
+address and could be taken for another client. So the gateway refuses to dial
+where it is served, with `address_blocked`, even where `WithNetPolicy` allows
+the address:
+
+- the port of every request's connection, on every address of this machine,
+  learned from the requests themselves;
+- each address given to `Serving`. Call it for every listener before it
+  accepts when there are several, since one without a request yet is unknown;
+- each address of `WithRefusedAddresses`: a load balancer in front, another
+  instance, a forwarded port.
+
+```go
+listener, err := net.Listen("tcp", ":3128")
+if err != nil {
+    return err
+}
+g.Serving(listener.Addr())
+return server.Serve(listener)
+```
+
+An address that leads here in a way the gateway cannot see, such as address
+translation, is only refused when it is listed.
 
 ## Keep clients from going around it
 
