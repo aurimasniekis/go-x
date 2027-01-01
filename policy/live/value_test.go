@@ -3,6 +3,7 @@ package live_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"testing"
 	"time"
@@ -127,6 +128,74 @@ func TestClockSetBackwardsIsStale(t *testing.T) {
 	wantValue(t, v, "one")
 }
 
+// Once a snapshot is found too old it stays stale until it is confirmed,
+// even if the clock moves back into range.
+func TestStaleSticks(t *testing.T) {
+	t.Parallel()
+
+	observers := []struct {
+		name    string
+		observe func(*live.Value[string])
+	}{
+		{name: "Get", observe: func(v *live.Value[string]) { _, _ = v.Get() }},
+		{name: "Status", observe: func(v *live.Value[string]) { _ = v.Status() }},
+		{name: "failed load", observe: func(v *live.Value[string]) { _, _ = v.GetFresh(context.Background(), 0) }},
+	}
+	clocks := []struct {
+		name string
+		at   time.Time
+	}{
+		{name: "set back", at: epoch.Add(-time.Hour)},
+		{name: "too old", at: epoch.Add(time.Hour)},
+	}
+
+	for _, o := range observers {
+		for _, c := range clocks {
+			t.Run(o.name+", "+c.name, func(t *testing.T) {
+				t.Parallel()
+
+				v, src, fake := fakeValue(t)
+				src.fail(errors.New("down"))
+				fake.Set(c.at)
+				o.observe(v)
+				fake.Set(epoch.Add(3 * time.Second))
+
+				if got, err := v.Get(); !errors.Is(err, live.ErrStale) {
+					t.Fatalf("Get() = %+v, %v; want ErrStale", got, err)
+				}
+
+				if v.Status().Fresh {
+					t.Error("Status().Fresh = true")
+				}
+
+				// GetFresh must ask the source, not use the snapshot.
+				if _, err := v.GetFresh(t.Context(), time.Minute); !errors.Is(err, live.ErrStale) {
+					t.Errorf("GetFresh() error = %v, want ErrStale", err)
+				}
+
+				src.set(1, "r1", "one")
+				confirm(t, v)
+				wantValue(t, v, "one")
+			})
+		}
+	}
+}
+
+// Missing a stricter age of one operation does not make the value stale.
+func TestStricterAgeDoesNotStick(t *testing.T) {
+	t.Parallel()
+
+	v, src, fake := fakeValue(t)
+	src.fail(errors.New("down"))
+	fake.Advance(2 * time.Second)
+
+	if _, err := v.GetFresh(t.Context(), time.Second); !errors.Is(err, live.ErrStale) {
+		t.Fatalf("GetFresh() error = %v, want ErrStale", err)
+	}
+
+	wantValue(t, v, "one")
+}
+
 // The configured maximum age has the same exact boundary.
 func TestConfiguredMaxAge(t *testing.T) {
 	t.Parallel()
@@ -156,6 +225,8 @@ func TestLoadsThatDoNotReplace(t *testing.T) {
 	}{
 		{name: "unchanged", answer: answer(0, "", "", live.ErrUnchanged), confirms: true},
 		{name: "duplicate", answer: answer(5, "r5", "other", nil), confirms: true},
+		{name: "wrapped unchanged", answer: answer(0, "", "", fmt.Errorf("query: %w", live.ErrUnchanged)), want: live.ErrUnchanged},
+		{name: "joined unchanged", answer: answer(0, "", "", errors.Join(live.ErrUnchanged, boom)), want: boom},
 		{name: "late", answer: answer(4, "r4", "old", nil), want: live.ErrSequenceRegressed},
 		{name: "same sequence, other revision", answer: answer(5, "x", "other", nil), want: live.ErrRevisionConflict},
 		{name: "sequence zero", answer: answer(0, "r0", "zero", nil), want: live.ErrInvalidSnapshot},

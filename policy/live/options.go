@@ -56,10 +56,12 @@ func WithBackoff(p backoff.Policy) Option {
 	return func(c *config) { c.retry, c.retrySet = p, true }
 }
 
-// WithLoadTimeout sets the longest [Value.Run] and [Value.GetFresh] wait for
-// a load, including the wait for one already in progress. The context of a
-// load that nobody waits for any more is canceled. It must be positive. The
-// default is [DefaultLoadTimeout].
+// WithLoadTimeout sets the longest a load may take, counted from its start:
+// after that its context is canceled and the load counts as failed, though a
+// late answer still applies. It is also the longest [Value.Run] and
+// [Value.GetFresh] wait, including the wait for a load already in progress; a
+// caller that gives up does not shorten the time of a load. It must be
+// positive. The default is [DefaultLoadTimeout].
 func WithLoadTimeout(d time.Duration) Option {
 	return func(c *config) { c.loadTimeout = d }
 }

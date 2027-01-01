@@ -54,6 +54,7 @@ use(snapshot.Value)
   picked up at the next interval (a quarter of the maximum age).
 - A failed load, or one that returns an older or equal sequence, never
   replaces the current value.
+- Once a snapshot is found too old it stays stale until the next confirmation.
 - `OnChange` reports swaps; `Status` reports the revision, sequence, last
   confirmation and last error.
 

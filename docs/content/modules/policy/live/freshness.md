@@ -23,6 +23,11 @@ maximum age yields nothing that can be served.
 | above the maximum age | `ErrStale` |
 | negative (the clock went backwards) | `ErrStale` |
 
+Staleness sticks. Once `Get`, `Status` or a failed load has found the age
+above the maximum or negative, the snapshot is not served again until a load
+confirms it, even if the clock is set back into range. Missing the stricter age
+of one `GetFresh` does not do this.
+
 The maximum age limits how long a value is used **without confirmation**. It
 never delays an update: a new snapshot is served as soon as it is loaded.
 
@@ -33,7 +38,7 @@ never delays an update: a new snapshot is served as soon as it is loaded.
 | `WithMaxAge` | 1 minute | how long an unconfirmed value is served |
 | `WithInterval` | maximum age / 4 | wait after a successful load, shortened by up to a fifth at random |
 | `WithBackoff` | 1s doubling up to the interval | wait after failed loads |
-| `WithLoadTimeout` | 10s | longest wait for one load |
+| `WithLoadTimeout` | 10s | longest one load may take, and longest wait for one |
 
 A shorter maximum age notices a broken source sooner and rides out shorter
 outages. Keep the interval plus the usual load time well below the maximum
@@ -50,9 +55,11 @@ snapshot, err = value.GetFresh(ctx, 0)
 ```
 
 `GetFresh` cannot loosen the configured maximum age. Its load starts after the
-call, and callers that arrive together share it. It gives up when `ctx` ends
-or after the load timeout, even if the loader ignores its context. On failure
-it returns no snapshot: the error matches `ErrStale` (or `ErrNotLoaded`) and
+call, and callers that arrive together share it. After a slow load the
+confirmation can be older than the age asked for, but it includes every change
+made before the call. `GetFresh` gives up when `ctx` ends or after the load
+timeout, even if the loader ignores its context. A caller that gives up does
+not shorten the time of the load it waited for. On failure it returns no snapshot: the error matches `ErrStale` (or `ErrNotLoaded`) and
 the cause.
 
 ## Reporting convergence
@@ -75,6 +82,8 @@ change and for the operations already running to end.
   set backwards by less than the current age makes the value look younger than
   it is, by as much. Only a negative age is detected. A clock set forwards
   makes the value stale early.
+- Staleness sticks only once something has seen it. A step back and forward
+  again with no `Get`, `Status` or failed load in between leaves no trace.
 - A snapshot returned by `Get` stays with the caller. Its age is checked when
   it is returned, not while it is used, so long-running work must ask again.
 - A confirmation is only as good as the loader: one that answers from a cache

@@ -20,6 +20,9 @@
 // used without confirmation; it never delays an update that has arrived.
 // A negative age, which means the clock went backwards, is stale too.
 //
+// A value that was found too old, by [Value.Get], [Value.Status] or a failed
+// load, stays stale until the next confirmation, whatever the clock does.
+//
 // A failed load never replaces or removes the current value. It is still
 // served until it is older than the maximum age.
 //
