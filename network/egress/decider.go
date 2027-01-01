@@ -39,6 +39,9 @@ const (
 	CodeTLSMode = "tls_mode"
 	// CodeTunnel: a tunnel was asked for and a rule has to see inside.
 	CodeTunnel = "tunnel_refused"
+	// CodeWebSocket: no rule allows the WebSocket, or a body limit applies to
+	// it, which the messages after an upgrade cannot be held to.
+	CodeWebSocket = "websocket_refused"
 )
 
 // DetailApprovalID is the key of the approval request's ID in
@@ -212,6 +215,9 @@ func WithMaxApprovedBody(n int64) Option {
 // WithMaxApprovedFlows bounds how many flows that spent an approval are
 // remembered. While it is reached, no further approval is spent. A flow is
 // forgotten five minutes after its last decision. Default: 4096.
+//
+// One tenant is also held to [WithMaxApprovedFlowsPerTenant], 1024 by default:
+// where there is only one tenant, raise both.
 func WithMaxApprovedFlows(n int) Option {
 	return func(d *Decider) error {
 		if n <= 0 {
@@ -245,6 +251,15 @@ func WithMaxApprovedFlowsPerTenant(n int) Option {
 // With first false nothing is filed or spent, and the operation goes on only if
 // what its flow spent still satisfies the current rules.
 //
+// A request to upgrade to WebSocket is judged as a request, with the action
+// [ActionRequest]: every layer, approval, credential and audit demand applies
+// to it. Verdict.Upgrade is set only when a rule also carries
+// [ObligationWebSocket] and no body limit applies; otherwise it is refused with
+// [CodeWebSocket]. A re-decision that refuses makes the gateway cut the open
+// connection.
+//
+// How the client reached the gateway, Operation.Entry, changes no answer.
+//
 // Verdict.Revision names both rule sets that were used, as the revision of the
 // rules, "+" and the revision of the emergency document.
 func (d *Decider) Decide(ctx context.Context, op gateway.Operation, first bool) (gateway.Verdict, error) {
@@ -275,15 +290,16 @@ func (d *Decider) Decide(ctx context.Context, op gateway.Operation, first bool) 
 func supported(op gateway.Operation) error {
 	var what string
 	switch {
-	case op.Entry != gateway.EntryProxy:
+	case op.Entry != gateway.EntryProxy && op.Entry != gateway.EntryTransparent &&
+		(op.Entry != gateway.EntryForward || op.Protocol != gateway.ProtocolConnect):
 		what = fmt.Sprintf("entry %q", op.Entry)
-	case op.Protocol != gateway.ProtocolHTTP && op.Protocol != gateway.ProtocolConnect:
+	case !isRequest(op) && op.Protocol != gateway.ProtocolConnect:
 		what = fmt.Sprintf("protocol %q", op.Protocol)
 	case op.Identity.ID == "":
 		what = "no identity"
 	case op.Host == "" || op.Port == 0:
 		what = "no destination"
-	case op.Protocol == gateway.ProtocolHTTP && (!op.Inspected || op.Method == "" || op.Path == "" || op.FlowID == "" ||
+	case isRequest(op) && (!op.Inspected || op.Method == "" || op.Path == "" || op.FlowID == "" ||
 		op.Scheme != "http" && op.Scheme != "https"):
 		what = "incomplete request"
 	case op.Protocol == gateway.ProtocolConnect && (op.Inspected || op.Method != "" || op.Path != "" || op.Query != ""):
@@ -292,6 +308,11 @@ func supported(op gateway.Operation) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", ErrUnsupported, what)
+}
+
+// isRequest reports an operation with the parts of a request.
+func isRequest(op gateway.Operation) bool {
+	return op.Protocol == gateway.ProtocolHTTP || op.Protocol == gateway.ProtocolWebSocket
 }
 
 // rules gets the current rules of an identity.

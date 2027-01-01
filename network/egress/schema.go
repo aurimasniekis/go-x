@@ -34,6 +34,10 @@ const (
 	// ObligationTLS demands how a connection is handled: {mode}, [TLSInspect]
 	// or [TLSPassthrough]. Two different demands give no decision.
 	ObligationTLS = "tls.mode"
+	// ObligationWebSocket allows a request to upgrade to WebSocket; it takes no
+	// parameters. Without it no rule allows an upgrade. Only a grant layer may
+	// carry it: a guard layer and the emergency document only restrict.
+	ObligationWebSocket = "websocket.allow"
 	// ObligationAudit refuses the operation when its audit record cannot be
 	// written. It has no parameters.
 	ObligationAudit = "audit.require"
@@ -126,5 +130,6 @@ func ObligationTypes() []policy.Option {
 		}), policy.Repeat),
 		policy.WithObligationType(ObligationTLS, object(map[string]*policy.Schema{"mode": required}), policy.Single),
 		policy.WithObligationType(ObligationAudit, nil, policy.Repeat),
+		policy.WithObligationType(ObligationWebSocket, nil, policy.Repeat),
 	}
 }

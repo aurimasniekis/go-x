@@ -14,6 +14,12 @@ from:
   [credential/core](https://pkg.go.dev/github.com/aurimasniekis/go-x/credential/core)
   broker attaches.
 
+A WebSocket upgrade runs only if a rule says so, with the obligation
+`websocket.allow`; an ordinary allow never permits one.
+
+Clients of the explicit proxy, of a transparent listener and of a forwarded
+port are judged the same way.
+
 Every failure refuses: rules that are missing or stale, a rule that fails, an
 approval store that does not answer, and an operation of a kind the package
 does not know.

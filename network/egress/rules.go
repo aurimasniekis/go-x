@@ -47,9 +47,13 @@ type ruleInfo struct {
 func (r *Rules) Revision() string { return r.revision }
 
 // Warnings returns what compiled but is probably not meant: a rule that names
-// the action [ActionConnect] and asks for an approval, a credential or a body
-// limit. On a connection that is inspected only a deny and
-// [ObligationAudit] count, so put those on [ActionRequest].
+// the action [ActionConnect] and asks for an approval, a credential, a body
+// limit or a WebSocket. Of what a rule says on that action about a connection
+// that is inspected, only a deny and [ObligationAudit] count; the others work
+// on [ActionRequest].
+//
+// Only a comparison of action with ActionConnect by == or in is recognized: a
+// rule that reaches the action another way is not named.
 func (r *Rules) Warnings() []string { return slices.Clone(r.warnings) }
 
 // Compile checks set against the schema of [Input] and returns the rules of a
@@ -154,6 +158,7 @@ func (r *Rules) index(l policy.Layer, p *policy.Policy) error {
 		if result.Effect == policy.EffectRequireApproval {
 			dropped = append(dropped, "require_approval")
 		}
+		socket := false
 		for _, o := range result.Obligations {
 			var t terms
 			if err := t.add(o); err != nil {
@@ -163,12 +168,24 @@ func (r *Rules) index(l policy.Layer, p *policy.Policy) error {
 			switch o.Type {
 			case ObligationApproval, ObligationCredential, ObligationBodyLimit:
 				dropped = append(dropped, o.Type)
+			case ObligationWebSocket:
+				if l.Mode != policy.Grant {
+					return fail(fmt.Errorf("%w: %s", errPermission, o.Type))
+				}
+				socket = true
 			}
 		}
-		if len(dropped) > 0 && namesConnect(when) {
-			r.warnings = append(r.warnings, fmt.Sprintf(
-				"layer %q, policy %q, rule %q: %s has no effect on an inspected connection (and refuses a tunnel): put it on %s",
-				l.Name, p.ID, id, strings.Join(dropped, ", "), ActionRequest))
+		if (len(dropped) > 0 || socket) && namesConnect(when) {
+			warn := func(what string) {
+				r.warnings = append(r.warnings, fmt.Sprintf("layer %q, policy %q, rule %q: on %s %s",
+					l.Name, p.ID, id, ActionConnect, what))
+			}
+			if len(dropped) > 0 {
+				warn(strings.Join(dropped, ", ") + " has no effect on an inspected connection (and refuses a tunnel)")
+			}
+			if socket {
+				warn(ObligationWebSocket + " has no effect")
+			}
 		}
 		r.rules[ruleKey{l.Name, p.ID, id}] = info
 		return nil
@@ -187,11 +204,13 @@ func (r *Rules) index(l policy.Layer, p *policy.Policy) error {
 
 var errAdvice = errors.New("cannot be advice: nothing would carry it out")
 
+var errPermission = errors.New("permits something: only a grant layer may carry it")
+
 var errHiddenRead = errors.New("?. and ?? must not be used on request: a rule has to fail when it cannot see the request")
 
 func ownType(t string) bool {
 	switch t {
-	case ObligationApproval, ObligationCredential, ObligationBodyLimit, ObligationTLS, ObligationAudit:
+	case ObligationApproval, ObligationCredential, ObligationBodyLimit, ObligationTLS, ObligationAudit, ObligationWebSocket:
 		return true
 	}
 	return false

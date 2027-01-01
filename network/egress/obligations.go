@@ -29,6 +29,7 @@ type terms struct {
 	approvals  []approvalTerm
 	maxBody    *int64
 	audit      bool
+	webSocket  bool
 }
 
 // approvalTerm is one approval.require obligation.
@@ -76,6 +77,8 @@ func (t *terms) add(o policy.Obligation) error {
 		}
 	case ObligationAudit:
 		t.audit = true
+	case ObligationWebSocket:
+		t.webSocket = true
 	case ObligationApproval:
 		a, err := parseApproval(o.Parameters)
 		if err != nil {

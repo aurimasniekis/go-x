@@ -17,7 +17,7 @@ var errHostForm = errors.New("destination.host cannot equal this: write a host i
 
 // hostLiterals finds literals compared with destination.host that the host can
 // never equal: it is lower case, without a trailing dot or a port. A deny with
-// one would silently deny nothing.
+// one would silently deny nothing. The host is also found behind ?. and ??.
 type hostLiterals struct{ err error }
 
 // Visit implements ast.Visitor.
@@ -34,8 +34,10 @@ func (h *hostLiterals) Visit(n *ast.Node) {
 					h.compare(x.Left, item, normalHost)
 				}
 			}
-		case "startsWith", "endsWith", "contains":
+		case "startsWith", "contains":
 			h.compare(x.Left, x.Right, lowerCase)
+		case "endsWith":
+			h.compare(x.Left, x.Right, endOfHost)
 		}
 	case *ast.CallNode:
 		if name, ok := x.Callee.(*ast.IdentifierNode); ok && len(x.Arguments) == 2 {
@@ -43,7 +45,7 @@ func (h *hostLiterals) Visit(n *ast.Node) {
 			case policy.FuncHostMatches:
 				h.compare(x.Arguments[1], x.Arguments[0], normalPattern)
 			case policy.FuncGlob:
-				h.compare(x.Arguments[1], x.Arguments[0], lowerCase)
+				h.compare(x.Arguments[1], x.Arguments[0], endOfHost)
 			}
 		}
 	}
@@ -51,7 +53,7 @@ func (h *hostLiterals) Visit(n *ast.Node) {
 
 // compare checks literal, if host is destination.host and literal is a string.
 func (h *hostLiterals) compare(host, literal ast.Node, normal func(string) bool) {
-	member, ok := host.(*ast.MemberNode)
+	member, ok := unguarded(host).(*ast.MemberNode)
 	if !ok {
 		return
 	}
@@ -65,7 +67,27 @@ func (h *hostLiterals) compare(host, literal ast.Node, normal func(string) bool)
 	}
 }
 
+// unguarded returns what destination?.host and destination.host ?? "" read.
+func unguarded(n ast.Node) ast.Node {
+	for {
+		switch x := n.(type) {
+		case *ast.ChainNode:
+			n = x.Node
+		case *ast.BinaryNode:
+			if x.Operator != "??" {
+				return n
+			}
+			n = x.Left
+		default:
+			return n
+		}
+	}
+}
+
 func lowerCase(s string) bool { return s == strings.ToLower(s) }
+
+// endOfHost reports whether a host can end in s.
+func endOfHost(s string) bool { return lowerCase(s) && !strings.HasSuffix(s, ".") }
 
 // normalHost reports whether a host can equal s. "" is allowed: comparing with
 // it is not a mistake about the form of a name.

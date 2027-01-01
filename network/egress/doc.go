@@ -7,7 +7,8 @@
 // policy/live value, serves; [New] makes the Decider over two sources.
 // [Decider.Decide] is for the gateway and [Decider.Resolve] for a DNS server in
 // front of it. [InspectionPolicy] turns the TLS settings of one level into a
-// guard policy. [Rules.Warnings] names rules that compile but have no effect
+// guard policy. A WebSocket needs a rule that says so,
+// [ObligationWebSocket]. [Rules.Warnings] names rules that compile but have no effect
 // on an inspected connection.
 //
 // Every failure refuses: rules that are missing or stale, a rule that fails, an

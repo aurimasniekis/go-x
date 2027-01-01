@@ -211,9 +211,9 @@ func TestUnknownOperationsAreRefused(t *testing.T) {
 	t.Parallel()
 	d := decider(t, allowAll(t))
 	for name, change := range map[string]func(*gateway.Operation){
-		"an unknown entry":     func(op *gateway.Operation) { op.Entry = "transparent" },
+		"an unknown entry":     func(op *gateway.Operation) { op.Entry = "other" },
 		"no entry":             func(op *gateway.Operation) { op.Entry = "" },
-		"websocket":            func(op *gateway.Operation) { op.Protocol = gateway.ProtocolWebSocket },
+		"a forwarded request":  func(op *gateway.Operation) { op.Entry = gateway.EntryForward },
 		"an unknown protocol":  func(op *gateway.Operation) { op.Protocol = "quic" },
 		"no identity":          func(op *gateway.Operation) { op.Identity.ID = "" },
 		"no host":              func(op *gateway.Operation) { op.Host = "" },
