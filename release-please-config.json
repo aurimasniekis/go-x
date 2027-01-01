@@ -76,6 +76,9 @@
     "audit": {
       "component": "audit"
     },
+    "auditbuffer": {
+      "component": "auditbuffer"
+    },
     "auditchain": {
       "component": "auditchain"
     },
