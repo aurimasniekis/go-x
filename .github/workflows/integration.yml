@@ -1,0 +1,85 @@
+# Opt-in integration tests (build tag "integration") of the suites listed in
+# .github/integration.json. A test that skips fails the job: "not verified".
+# Not part of ci-ok, and no job here gets a secret.
+name: integration
+
+on:
+  pull_request:
+    # Adding the label "integration" runs every suite.
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  # Adding another label must not cancel a running run, so it gets its own group.
+  group: >-
+    integration-${{ github.event.pull_request.number || github.ref }}-${{
+    github.event.action == 'labeled' && github.event.label.name != 'integration' && github.run_id || 'run' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Use exactly the Go version setup-go installed.
+  GOTOOLCHAIN: local
+  FORCE_COLOR: "1"
+
+jobs:
+  plan:
+    name: plan
+    if: github.event.action != 'labeled' || github.event.label.name == 'integration'
+    # Hosted runners only, never the persistent ones: these tests start
+    # containers and change networks, and need a fresh machine with a Docker
+    # engine of its own, so that anything left behind is the tests' doing.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      suites: ${{ steps.select.outputs.suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          targets: gox
+      - id: select
+        name: Select suites
+        env:
+          # Empty (nightly, by hand, or the label) selects every suite.
+          BASE: >-
+            ${{ github.event_name == 'pull_request' &&
+            !contains(github.event.pull_request.labels.*.name, 'integration') &&
+            github.event.pull_request.base.sha || '' }}
+        run: |
+          suites=$(.bin/gox integration --list --base "$BASE")
+          echo "suites=$suites" >> "$GITHUB_OUTPUT"
+          echo "Integration suites to run: \`$suites\`" >> "$GITHUB_STEP_SUMMARY"
+
+  suite:
+    name: integration (${{ matrix.module }}, ${{ matrix.suite }})
+    needs: plan
+    if: needs.plan.outputs.suites != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.suites) }}
+    env:
+      MODULE: ${{ matrix.module }}
+      SUITE: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          targets: gox
+      - name: Run the suite; anything but verified fails
+        run: make integration RACE=1 SUMMARY="$GITHUB_STEP_SUMMARY"

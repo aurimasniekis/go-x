@@ -59,7 +59,59 @@ what consumers get. Both must pass.
   output depends on them.
 - **Integration tests** that need external services go behind a build tag
   (`//go:build integration`) and read their configuration from the
-  environment. CI does not run them by default.
+  environment. `ci` does not run them; the
+  [integration workflow](#integration-tests-in-ci) runs the listed suites.
+
+## Integration tests in CI
+
+`.github/workflows/integration.yml` runs the suites listed in
+`.github/integration.json`. It is a workflow of its own and not part of the
+required check `ci-ok`, so a failure does not block a merge by itself.
+
+It runs when a pull request changes a listed module (or a module it requires,
+shared tooling, the list or the workflow), when a pull request gets or has the
+label `integration` (every suite), every night on `main` and by hand. It uses
+hosted `ubuntu-24.04` runners only, with read access to the contents and no
+secrets.
+
+**A skip fails.** The result of each suite is a table in the job summary.
+Every test and subtest is `verified`, `failed` or `not verified`, and only
+"all verified" passes. `not verified` means the test skipped, or it is named in
+`require` and did not run. A suite also fails when no test ran, when `go test`
+fails, when the Docker engine is missing or older than `min_engine`, and when
+containers, networks or volumes differ after the run. Write a test that needs
+something so that it skips or fails without it.
+
+Add a suite for a module like this:
+
+```json
+{
+  "module": "hostexec",
+  "suite": "docker",
+  "run": "^TestIntegration",
+  "min_engine": "28.0",
+  "require": ["TestIntegration/docker", "TestIntegrationStartContainerCleanup"],
+  "images": {"HOSTEXEC_DOCKER_IMAGE": "alpine:3.25@sha256:<digest>"},
+  "containers": {"HOSTEXEC_DOCKER_CONTAINER": "alpine:3.25@sha256:<digest>"}
+}
+```
+
+- `images` are pulled first; the variable holds the reference.
+- `containers` are started (`sleep 3600`) and removed by `gox`; the variable
+  holds the name.
+- `"docker": true` asks for the engine check and the comparison when a suite
+  lists no image, for tests that create containers or networks themselves.
+- Every image in the list is pinned by digest. Nothing updates the digests
+  automatically. Images that the tests name themselves are not checked.
+
+Run the suites locally with `make integration MODULE=hostexec` (add `RACE=1`
+for the race detector). Use a Docker engine that nothing else is using, or the
+comparison reports other programs' objects. The tests also see your own
+environment variables, so unset those that point at real targets.
+
+What it cannot see: a test that returns early without calling `t.Skip` counts
+as passed, and a subtest that is never started is noticed only if `require`
+names it. Images left on the engine are not compared.
 
 ## Coverage
 
