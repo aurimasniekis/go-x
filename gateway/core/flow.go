@@ -1,0 +1,296 @@
+package gateway
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/http"
+	"time"
+)
+
+// attempt is one authentication that has not registered a flow yet.
+type attempt struct {
+	done bool
+}
+
+// flow is one open request, stream or tunnel.
+type flow struct {
+	id       string
+	identity Identity
+	ctx      context.Context //nolint:containedctx // a flow is the lifetime of one request, made cancelable
+	cancel   context.CancelCauseFunc
+	decided  chan decision // at most one, for the watcher
+	watched  chan struct{} // closed when the watcher has returned
+}
+
+// decision is what an allowed flow runs under.
+type decision struct {
+	op         Operation
+	verdict    Verdict
+	generation uint64 // of the gateway when verdict was asked for
+	tunnel     bool   // an opaque tunnel, not an inspected connection
+}
+
+func (g *Gateway) beginAttempt() *attempt {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	a := &attempt{}
+	if g.attempts == nil {
+		g.attempts = map[*attempt]uint64{}
+	}
+	g.attempts[a] = g.disconnects
+	return a
+}
+
+func (g *Gateway) endAttempt(a *attempt) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.endAttemptLocked(a)
+}
+
+func (g *Gateway) endAttemptLocked(a *attempt) {
+	if a == nil || a.done {
+		return
+	}
+	a.done = true
+	delete(g.attempts, a)
+	if len(g.attempts) == 0 {
+		clear(g.disconnected)
+	}
+}
+
+// open registers a flow. a is nil for a request inside an inspected
+// connection, whose context already ends with the connection's flow.
+func (g *Gateway) open(parent context.Context, id Identity, a *attempt) (*flow, *refusal) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	defer g.endAttemptLocked(a)
+	switch {
+	case a != nil && g.disconnected[id.ID] > g.attempts[a]:
+		return nil, refusalFor(errDisconnected)
+	case parent.Err() != nil:
+		return nil, refusalFor(context.Cause(parent))
+	case !id.ExpiresAt.IsZero() && !id.ExpiresAt.After(g.clock.Now()):
+		return nil, refusalFor(errExpired)
+	case g.perIdentity[id.ID] >= g.maxFlows || len(g.flows) >= g.maxTotalFlows:
+		return nil, refuseFlows()
+	}
+	f := &flow{id: newFlowID(), identity: id, decided: make(chan decision, 1), watched: make(chan struct{})}
+	f.ctx, f.cancel = context.WithCancelCause(parent)
+	if g.flows == nil {
+		g.flows, g.perIdentity = map[*flow]struct{}{}, map[string]int{}
+	}
+	g.flows[f] = struct{}{}
+	g.perIdentity[id.ID]++
+	var expiry <-chan time.Time
+	if !id.ExpiresAt.IsZero() {
+		expiry = g.clock.After(id.ExpiresAt.Sub(g.clock.Now()))
+	}
+	go g.watch(f, expiry)
+	return f, nil
+}
+
+// close ends a flow and waits for its watcher.
+func (g *Gateway) close(f *flow) {
+	f.cancel(nil)
+	<-f.watched
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.flows, f)
+	if g.perIdentity[f.identity.ID]--; g.perIdentity[f.identity.ID] <= 0 {
+		delete(g.perIdentity, f.identity.ID)
+	}
+}
+
+// changes returns the generation and a channel closed at the next one.
+func (g *Gateway) changes() (uint64, <-chan struct{}) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.invalidated == nil {
+		g.invalidated = make(chan struct{})
+	}
+	return g.generation, g.invalidated
+}
+
+func (g *Gateway) sweepSlots() chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.sweep == nil {
+		g.sweep = make(chan struct{}, sweepWorkers)
+	}
+	return g.sweep
+}
+
+// watch cuts a flow when its identity expires or a re-decision refuses it.
+func (g *Gateway) watch(f *flow, expiry <-chan time.Time) {
+	defer close(f.watched)
+	var (
+		current *decision
+		changed <-chan struct{}
+		again   <-chan time.Time
+	)
+	for {
+		if current != nil {
+			var generation uint64
+			generation, changed = g.changes()
+			if generation != current.generation {
+				if !g.redecide(f, current) {
+					return
+				}
+				continue
+			}
+			if again == nil {
+				again = g.clock.After(g.interval(current.verdict))
+			}
+		}
+		select {
+		case <-f.ctx.Done():
+			return
+		case <-expiry:
+			f.cancel(errExpired)
+			return
+		case d := <-f.decided:
+			current = &d
+		case <-changed:
+		case <-again:
+			again = nil
+			if !g.redecide(f, current) {
+				return
+			}
+		}
+	}
+}
+
+func (g *Gateway) interval(v Verdict) time.Duration {
+	if v.Revalidate <= 0 {
+		return g.revalidate
+	}
+	return max(v.Revalidate, minRevalidate)
+}
+
+// redecide asks again about an open flow, and cuts it unless the answer still
+// permits what the flow is doing.
+func (g *Gateway) redecide(f *flow, current *decision) bool {
+	slots := g.sweepSlots()
+	select {
+	case slots <- struct{}{}:
+	case <-f.ctx.Done():
+		return false
+	}
+	defer func() { <-slots }()
+	generation, _ := g.changes()
+	v, err := g.decide(f.ctx, current.op, false)
+	if err != nil {
+		if f.ctx.Err() == nil {
+			g.log.Warn("gateway: re-decision failed", slog.String("flow", f.id), slog.Any("error", err))
+		}
+		f.cancel(errRevoked)
+		return false
+	}
+	if !g.stillAllowed(current, v) {
+		f.cancel(errRevoked)
+		return false
+	}
+	current.generation = generation
+	current.verdict.Revalidate = v.Revalidate
+	return true
+}
+
+func (g *Gateway) stillAllowed(current *decision, v Verdict) bool {
+	switch {
+	case !v.Allow:
+		return false
+	case current.op.Protocol == ProtocolConnect:
+		// An inspected connection stays one: each request in it is decided.
+		// A tunnel cannot start to inspect.
+		return !current.tunnel || g.tunnels(current.op, v) && tunnelCarries(v)
+	}
+	return v.Credential == current.verdict.Credential &&
+		(current.verdict.Credential != "" || v.KeepClientCredentials || !current.verdict.KeepClientCredentials)
+}
+
+// decide calls the Decider once, and gives up after the decide timeout even if
+// the Decider ignores its context.
+func (g *Gateway) decide(ctx context.Context, op Operation, first bool) (Verdict, error) {
+	if g.decider == nil {
+		return Verdict{}, nil
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	type answer struct {
+		verdict Verdict
+		err     error
+	}
+	answered := make(chan answer, 1)
+	timeout := g.clock.After(g.decideTimeout)
+	go func() {
+		// A panic or a runtime.Goexit in the Decider refuses.
+		result := answer{err: errNoAnswer}
+		defer func() {
+			if p := recover(); p != nil {
+				result = answer{err: fmt.Errorf("%w (%T)", errPanic, p)}
+			}
+			answered <- result
+		}()
+		v, err := g.decider.Decide(ctx, op, first)
+		v.Details = maps.Clone(v.Details)
+		result = answer{verdict: v, err: err}
+	}()
+	select {
+	case a := <-answered:
+		return a.verdict, a.err
+	case <-timeout:
+		cancel(errTimeout)
+		return Verdict{}, errTimeout
+	case <-ctx.Done():
+		return Verdict{}, fmt.Errorf("gateway: decide: %w", context.Cause(ctx))
+	}
+}
+
+// authorize decides a new flow. A change of policy between the registration of
+// the flow and the answer is decided again with first false, so that an answer
+// from the old policy never starts anything.
+func (g *Gateway) authorize(f *flow, op Operation) (decision, *refusal) {
+	generation, _ := g.changes()
+	v, err := g.decide(f.ctx, op, true)
+	again := op
+	again.BodyDigest = nil
+	for tries := 0; ; tries++ {
+		switch {
+		case f.ctx.Err() != nil:
+			return decision{}, refusalFor(context.Cause(f.ctx))
+		case err != nil:
+			g.log.Warn("gateway: decision failed", slog.String("flow", f.id), slog.Any("error", err))
+			return decision{}, refuseUndecided()
+		case !v.Allow:
+			return decision{op: again, verdict: v}, denied(v)
+		}
+		now, _ := g.changes()
+		if now == generation {
+			break
+		}
+		if tries == 8 {
+			return decision{op: again, verdict: v}, refuseUndecided()
+		}
+		generation = now
+		v, err = g.decide(f.ctx, again, false)
+	}
+	return decision{op: again, verdict: v, generation: generation}, nil
+}
+
+// run hands a decision to the flow's watcher.
+func (f *flow) run(d decision) { f.decided <- d }
+
+// denied is the refusal of a Verdict that does not allow.
+func denied(v Verdict) *refusal {
+	r := &refusal{status: http.StatusForbidden, code: v.Code, message: v.Reason, details: v.Details}
+	if r.code == "" {
+		r.code = "denied"
+	}
+	if r.message == "" {
+		r.message = "the request is not allowed"
+	}
+	return r
+}
