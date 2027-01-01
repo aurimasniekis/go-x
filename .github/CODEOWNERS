@@ -79,6 +79,7 @@
 /pki/ca/ @aurimasniekis
 /policy/core/ @aurimasniekis
 /policy/live/ @aurimasniekis
+/policy/revisions/ @aurimasniekis
 /pubsub/ @aurimasniekis
 /ratelimit/ @aurimasniekis
 /redact/ @aurimasniekis

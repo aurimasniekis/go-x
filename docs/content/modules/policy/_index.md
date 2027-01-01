@@ -8,3 +8,4 @@ summary: "Modules under policy/."
 | ------ | ---- | ----------- |
 | [policy/core](core/_index.md) | feature | Policy engine: compile rules written in Go, JSON or YAML and evaluate them to structured decisions with obligations and an explanation. |
 | [policy/live](live/_index.md) | foundation | Hold the current version of a loaded value: atomic swap, periodic and hinted refresh, and refusal to serve it when too old. |
+| [policy/revisions](revisions/_index.md) | feature | Immutable numbered versions of named documents in SQLite, with validated activation, rollback and pruning. |
