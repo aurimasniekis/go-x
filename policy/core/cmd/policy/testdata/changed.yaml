@@ -1,0 +1,6 @@
+apiVersion: policy/set/v1
+schema: schema.yaml
+obligations:
+  log: {merge: repeat}
+layers:
+  - {name: project, mode: grant, policies: ["access-changed.yaml"]}

@@ -1,0 +1,13 @@
+apiVersion: policy/test/v1
+cases:
+  - name: alice may
+    input: {who: alice}
+    expect: {effect: allow}
+  - name: bob must log
+    input: {who: bob}
+    expect:
+      effect: allow
+      obligations: [{type: log}]
+  - name: others may not
+    input: {who: eve}
+    expect: {effect: deny}
