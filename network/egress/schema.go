@@ -34,6 +34,12 @@ const (
 	// ObligationTLS demands how a connection is handled: {mode}, [TLSInspect]
 	// or [TLSPassthrough]. Two different demands give no decision.
 	ObligationTLS = "tls.mode"
+	// ObligationWebSocket allows a request to upgrade to WebSocket; it takes no
+	// parameters. Without it a request that the gateway sees does not upgrade.
+	// A tunnel is opaque: it can carry a WebSocket without this obligation.
+	// Only a grant layer may carry it: a guard layer and the emergency document
+	// only restrict.
+	ObligationWebSocket = "websocket.allow"
 	// ObligationAudit refuses the operation when its audit record cannot be
 	// written. It has no parameters.
 	ObligationAudit = "audit.require"
@@ -95,6 +101,10 @@ type Request struct {
 	// Resource empty when it does not know the request.
 	Name     string            `json:"name"`
 	Resource map[string]string `json:"resource"`
+	// WebSocket, the attribute request.websocket, is true for a request to
+	// upgrade to WebSocket. It allows nothing: an upgrade also needs
+	// [ObligationWebSocket]. It is absent in a tunnel, as all of request is.
+	WebSocket bool `json:"websocket"`
 }
 
 // Schema returns the schema of [Input], for tools that check policies. The
@@ -126,5 +136,6 @@ func ObligationTypes() []policy.Option {
 		}), policy.Repeat),
 		policy.WithObligationType(ObligationTLS, object(map[string]*policy.Schema{"mode": required}), policy.Single),
 		policy.WithObligationType(ObligationAudit, nil, policy.Repeat),
+		policy.WithObligationType(ObligationWebSocket, nil, policy.Repeat),
 	}
 }

@@ -63,9 +63,15 @@ gateway's revalidation interval later.
 
 ## Limits
 
-- Only the explicit proxy and the protocols `http` and `connect` are judged.
-  Any other entry or protocol is refused.
-- A tunnel shows the host and port only.
+- The protocols `http`, `connect` and `websocket` are judged, through the
+  explicit proxy, a transparent listener or, for `connect`, a forwarded port,
+  with the same answer. Any other entry or protocol is refused.
+- The messages of a WebSocket are not seen. A re-decision that no longer allows
+  the upgrade, or that has a body limit, cuts the connection.
+- A tunnel shows the host and port only. It is opaque and can carry a WebSocket
+  without `websocket.allow`. A rule that reads `request`, also
+  `request.websocket`, and applies to the host refuses the tunnel; see
+  [Writing rules](rules.md).
 - Rules do not see headers or bodies, and an approval does not cover headers.
 - The reason text of a denying rule is shown to the client. Put no secrets in
   it.

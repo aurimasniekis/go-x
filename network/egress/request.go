@@ -17,7 +17,7 @@ import (
 	policy "github.com/aurimasniekis/go-x/policy/core"
 )
 
-// request decides one HTTP request. It leaves in rules the ones its verdict
+// request decides one HTTP request or WebSocket upgrade. It leaves in rules the ones its verdict
 // was made with.
 func (d *Decider) request(ctx context.Context, rules *current, op gateway.Operation, first bool) (gateway.Verdict, error) {
 	r, verdict, err := d.weigh(ctx, *rules, op)
@@ -58,9 +58,10 @@ func (d *Decider) request(ctx context.Context, rules *current, op gateway.Operat
 // at.
 func (d *Decider) weigh(ctx context.Context, rules current, op gateway.Operation) (ruling, gateway.Verdict, error) {
 	in := d.input(ActionRequest, op.Identity, op.Host, op.Port)
+	upgrade := op.Protocol == gateway.ProtocolWebSocket
 	in.Request = &Request{
 		Method: op.Method, Scheme: op.Scheme, Path: op.Path, Query: op.Query,
-		Name: op.Name, Resource: op.Resource,
+		Name: op.Name, Resource: op.Resource, WebSocket: upgrade,
 	}
 	r, err := d.judge(ctx, rules, in, false)
 	if err != nil {
@@ -75,7 +76,16 @@ func (d *Decider) weigh(ctx context.Context, rules current, op gateway.Operation
 		// Nobody is named to approve it.
 		return r, refuse(CodeDenied, "denied by policy"), nil
 	}
-	verdict := gateway.Verdict{Allow: true, Credential: r.credential, AuditRequired: r.audit || r.credential != ""}
+	// Before any approval is looked at, so that none is spent on an upgrade
+	// that cannot run.
+	switch {
+	case !upgrade:
+	case !r.webSocket:
+		return r, refuse(CodeWebSocket, "no rule allows a WebSocket here"), nil
+	case r.maxBody != nil:
+		return r, refuse(CodeWebSocket, "a body limit cannot be carried out on a WebSocket"), nil
+	}
+	verdict := gateway.Verdict{Allow: true, Credential: r.credential, AuditRequired: r.audit || r.credential != "", Upgrade: upgrade}
 	if r.maxBody != nil {
 		verdict.MaxBody = *r.maxBody
 		if verdict.MaxBody == 0 {
@@ -155,9 +165,19 @@ func (d *Decider) approve(ctx context.Context, rules current, op gateway.Operati
 	spent = true
 	d.flows.commit(key, approvedFlow{
 		approval: filed.ID, request: requestDigest(op, r.credential),
-		under: req, use: used.Requirement.Uses - used.UsesLeft, seen: d.clock.Now(),
+		under: spentUnder(used.Requirement, req), use: used.Requirement.Uses - used.UsesLeft, seen: d.clock.Now(),
 	})
 	return verdict, nil
+}
+
+// spentUnder is what a flow is held to have met: the requirement the manager
+// stored with the approval, which is never looser in approvers, exclusions or
+// strategies than the one asked when it was used. The validity, the uses and
+// the permission are those asked at use, which is what a later change is
+// measured from.
+func spentUnder(stored, asked approval.Requirement) approval.Requirement {
+	stored.ValidFor, stored.Uses, stored.Permission = asked.ValidFor, asked.Uses, asked.Permission
+	return stored
 }
 
 // stillApproved answers a re-decision of a request that needs an approval: it
@@ -245,6 +265,10 @@ func (d *Decider) operation(op gateway.Operation, r ruling, body [32]byte) appro
 	if r.credential != "" {
 		parameters["credential"] = r.credential
 	}
+	// An approval of a GET is not one of a WebSocket opened by the same GET.
+	if op.Protocol == gateway.ProtocolWebSocket {
+		parameters["protocol"] = op.Protocol
+	}
 	if op.Name != "" {
 		parameters["name"] = op.Name
 		parameters["resource"] = op.Resource
@@ -272,5 +296,5 @@ func digestOf(v any) string {
 // requestDigest tells the requests of a flow apart, without the body, together
 // with the credential they were approved for.
 func requestDigest(op gateway.Operation, credential string) string {
-	return digestOf([]any{op.Host, op.Port, op.Scheme, op.Method, op.Path, op.Query, credential})
+	return digestOf([]any{op.Protocol, op.Host, op.Port, op.Scheme, op.Method, op.Path, op.Query, credential})
 }
