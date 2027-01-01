@@ -107,5 +107,6 @@ Import the ones you need and pin each independently.
 | [term/recording](term/recording/_index.md) | feature | Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast. |
 | [ulid](ulid/_index.md) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |
 | [webhook](webhook/_index.md) | feature | Signed outgoing webhooks on SQLite: endpoints, one delivery per receiver, HMAC signatures with secret rotation, retries and SSRF-safe sending. |
+| [workload/identity](workload/identity/_index.md) | foundation | Exchange a single-use enrollment token for a renewable, revocable workload lease with trusted claims. |
 | [workload/isolation](workload/isolation/_index.md) | foundation | Name the isolation guarantees of a workload, report them and refuse without them, with a probe and the contract and conformance suite of platforms. |
 | [wsserver](wsserver/_index.md) | feature | Guarded WebSocket endpoints for signed-in browsers: strict origin, single-use tickets, connections that end with the session, keepalive, a bounded priority send queue and draining. |

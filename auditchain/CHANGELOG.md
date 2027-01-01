@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.9.1...auditchain/v0.10.0) (2027-01-01)
+
+
+### Features
+
+* **auditchain:** tell a duplicate event apart from other constraint errors ([#643](https://github.com/aurimasniekis/go-x/issues/643)) ([b1ce9a6](https://github.com/aurimasniekis/go-x/commit/b1ce9a6be2c41ba894fcc3b1cde5f84145107d20))
+
 ## [0.9.1](https://github.com/aurimasniekis/go-x/compare/auditchain/v0.9.0...auditchain/v0.9.1) (2026-12-28)
 
 
