@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,7 +29,8 @@ const (
 
 const usage = `usage: policy <command> [flags] <arguments>
 
-  validate SET              check that the policies of a set file compile
+  validate SET              check that the policies of a set file compile; a
+                            problem is printed as file:line:column: message
   evaluate SET INPUT        decide one input; prints the decision as JSON
   explain  SET INPUT        decide one input and say how
   test     SET TESTS...     run test files
@@ -210,9 +212,34 @@ func (c *command) clock() time.Time {
 	return c.now
 }
 
+// problems prints one line for each problem: file:line:column, the place in the
+// file and what is wrong.
+func (c *command) problems(list []policy.Problem) {
+	for _, p := range list {
+		where := p.Document
+		if p.Line > 0 && !p.InExpression {
+			where += ":" + strconv.Itoa(p.Line)
+			if p.Column > 0 {
+				where += ":" + strconv.Itoa(p.Column)
+			}
+		}
+		if p.Path != "" {
+			where += ": " + p.Path
+		}
+		if p.InExpression {
+			where += ": line " + strconv.Itoa(p.Line) + ", column " + strconv.Itoa(p.Column) + " of the expression"
+		}
+		c.say(c.stderr, "%s: %s\n", where, p.Message)
+	}
+}
+
 func (c *command) validate(ctx context.Context, args []string) (int, error) {
 	p, err := load(ctx, args[0])
 	if err != nil {
+		if found := policy.Problems(err); len(found) > 0 && found[0].Document != "" {
+			c.problems(found)
+			return exitInvalid, nil
+		}
 		return 0, err
 	}
 	c.say(c.stdout, "valid: %s\n", p.Revision())

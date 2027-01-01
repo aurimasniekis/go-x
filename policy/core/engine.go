@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"regexp"
 	"time"
 
@@ -88,6 +89,7 @@ type Engine struct {
 	results     map[string]*Schema
 	obligations map[string]obligationType
 	funcs       map[string]exprvm.Func
+	described   map[string]functionText
 }
 
 // Option configures an Engine.
@@ -223,6 +225,7 @@ func WithFunction(name string, fn any, doc string) Option {
 			return fmt.Errorf("%w: function %q: %w", ErrInvalidOption, name, err)
 		}
 		e.funcs = with(e.funcs, name, f)
+		e.described = with(e.described, name, functionText{signature: signatureOf(name, reflect.TypeOf(fn)), doc: doc})
 		return nil
 	}
 }

@@ -3,12 +3,13 @@ package policy
 import (
 	"encoding"
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"fmt"
 	"reflect"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/aurimasniekis/go-x/policy/core/internal/document"
 )
 
 // Type is the kind of value a [Schema] describes.
@@ -48,6 +49,9 @@ type Schema struct {
 	// MaxItems bounds a list below Limits.MaxItems; 0, or anything larger,
 	// means that limit. It also lowers the cost of loops over the list.
 	MaxItems int `json:"max_items,omitzero"`
+	// Description says for policy authors what the value is. It changes nothing
+	// about what is accepted.
+	Description string `json:"description,omitempty"`
 }
 
 // Dynamic returns the schema that accepts any object. Nothing is checked
@@ -60,44 +64,54 @@ const maxSchemaDepth = 32
 // ParseSchema decodes the JSON form of a Schema. Unknown fields and duplicate
 // keys are refused. Errors wrap ErrInvalidSchema.
 func ParseSchema(data []byte) (*Schema, error) {
-	var s Schema
-	if err := jsonv2.Unmarshal(data, &s, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidSchema, err)
+	s, err := decodeSchema(data)
+	if err != nil {
+		tree, found := document.JSONTree(data)
+		return nil, invalidSchema(err, tree, found, data)
 	}
-	return s.clone("schema", 0)
+	return s, nil
+}
+
+// wrong says what is wrong with s itself, at that depth, or "".
+func (s *Schema) wrong(depth int) string {
+	switch {
+	case s == nil:
+		return "is nil"
+	case depth > maxSchemaDepth:
+		return "nested too deeply, or cyclic"
+	case s.MaxLength < 0 || s.MaxLength > 1<<30:
+		return "max_length is out of range"
+	case s.MaxItems < 0:
+		return "max_items is out of range"
+	case s.MaxItems > 0 && s.Type != TypeList:
+		return "only a list has max_items"
+	}
+	kind := s.Type
+	if kind == "" {
+		kind = TypeAny
+	}
+	switch kind {
+	case TypeAny, TypeString, TypeInt, TypeFloat, TypeBool, TypeTime, TypeObject, TypeList:
+	default:
+		return fmt.Sprintf("unknown type %q", kind)
+	}
+	if (s.Fields != nil || s.Open) && kind != TypeObject {
+		return "only an object has fields or is open"
+	}
+	if s.Items != nil && kind != TypeList && !s.Open {
+		return "only a list or an open object has items"
+	}
+	return ""
 }
 
 // clone validates and copies a schema.
 func (s *Schema) clone(at string, depth int) (*Schema, error) {
-	fail := func(msg string) (*Schema, error) {
-		return nil, fmt.Errorf("%w: %s: %s", ErrInvalidSchema, at, msg)
-	}
-	switch {
-	case s == nil:
-		return fail("is nil")
-	case depth > maxSchemaDepth:
-		return fail("nested too deeply, or cyclic")
-	case s.MaxLength < 0 || s.MaxLength > 1<<30:
-		return fail("max_length is out of range")
-	case s.MaxItems < 0:
-		return fail("max_items is out of range")
-	case s.MaxItems > 0 && s.Type != TypeList:
-		return fail("only a list has max_items")
+	if message := s.wrong(depth); message != "" {
+		return nil, fmt.Errorf("%w: %s: %s", ErrInvalidSchema, at, message)
 	}
 	out := *s
 	if out.Type == "" {
 		out.Type = TypeAny
-	}
-	switch out.Type {
-	case TypeAny, TypeString, TypeInt, TypeFloat, TypeBool, TypeTime, TypeObject, TypeList:
-	default:
-		return fail(fmt.Sprintf("unknown type %q", out.Type))
-	}
-	if (out.Fields != nil || out.Open) && out.Type != TypeObject {
-		return fail("only an object has fields or is open")
-	}
-	if out.Items != nil && out.Type != TypeList && !out.Open {
-		return fail("only a list or an open object has items")
 	}
 	if s.Fields != nil {
 		out.Fields = make(map[string]*Schema, len(s.Fields))
@@ -141,7 +155,7 @@ func jsonMarshalerType() reflect.Type { return reflect.TypeFor[json.Marshaler]()
 // omitempty or omitzero; the tag `policy:"..."` takes a comma separated list of
 // required, optional, sensitive, max=<bytes> for the strings of the field and
 // items=<count> for a list. An embedded struct takes only sensitive, for all
-// its fields. A map with string keys is an
+// its fields. The tag `policydoc:"..."` is the description of a field. A map with string keys is an
 // open object, an interface is any, a time.Time is a time and a
 // encoding.TextMarshaler is a string. Errors wrap ErrInvalidSchema.
 func SchemaOf[T any]() (*Schema, error) {
@@ -220,6 +234,7 @@ func schemaOf(t reflect.Type, seen map[reflect.Type]bool) (*Schema, error) {
 			}
 			c.Required = f.required
 			c.Sensitive = f.sensitive
+			c.Description = f.description
 			if f.maxItems > 0 {
 				if c.Type != TypeList {
 					return nil, fmt.Errorf("%w: %s.%s: items is for lists", ErrInvalidSchema, t, f.name)

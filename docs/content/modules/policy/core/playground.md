@@ -36,6 +36,7 @@ All take `POST` with `Content-Type: application/json`.
 | `/explain` | as evaluate | and `trace` |
 | `/test` | `set`, schema, `suite` | `revision`, `report` |
 | `/compare` | `before`, `after`, schema, `suite` | `comparison` |
+| `/vocabulary` | schema, `set` (optional) | `vocabulary` |
 
 "schema" is either `schema`, in the form `ParseSchema` reads, or
 `"dynamic": true`. A policy is a JSON object or a string of YAML. `suite` is a
@@ -73,6 +74,69 @@ missing list as empty; `comparison` for equal sets is just `total` and
 `different`.
 
 The router's own answers for another path (404) or method (405) are plain text.
+
+## Problems
+
+Every answer with status 422 has `problems` besides `error`, at most 20:
+
+```json
+{
+  "error": {"code": "invalid_policy", "message": "policy: invalid policy, ..."},
+  "problems": [{
+    "document": "/set/layers/0/policies/0",
+    "layer": "main", "policy": "access", "rule": "admins",
+    "path": "/rules/0/when",
+    "line": 5, "column": 9,
+    "message": "function nope is not available"
+  }]
+}
+```
+
+| Member | Meaning |
+| --- | --- |
+| `document` | JSON Pointer into the request: the part the problem is about |
+| `path` | JSON Pointer within that part |
+| `line`, `column` | from 1, in characters; absent if unknown |
+| `in_expression` | `line` and `column` are within the expression at `path` |
+| `layer`, `policy`, `rule` | names, where they apply |
+| `message` | one line, without values of inputs |
+
+Line and column are those of the text of a policy sent as a **string** of YAML.
+For a policy, schema or suite sent as a JSON value they are within that value as
+the request wrote it, so an editor that marks lines sends its text as a string
+(JSON text is YAML too). A schema and a suite are always JSON values.
+
+A bound of the handler, such as `too_many_cases`, gives one problem with only a
+message. Not every problem of a request is found at once: a document that is not
+well formed, a set that does not parse and a schema that is refused stop what
+would come after them. A YAML indentation error has no line, because the YAML
+library does not report it reliably.
+
+## Vocabulary
+
+`/vocabulary` lists what the expressions may use with the schema of the request,
+for completion. Policies in `set` are parsed, not compiled, and add their
+parameter names; a policy that does not parse gives 422.
+
+```json
+{
+  "vocabulary": {
+    "attributes": [
+      {"name": "now", "type": "time", "required": true, "description": "the time of the evaluation"},
+      {"name": "role", "type": "string", "required": true}
+    ],
+    "parameters": [{"policy": "access", "parameters": [{"name": "params.limit", "type": "int", "required": true}]}],
+    "functions": [{"name": "len", "signature": "len(string | list | object) int", "description": "the characters of a text, or the items or members", "builtin": true}],
+    "obligations": [{"type": "log", "merge": "repeat", "parameters": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false}}],
+  }
+}
+```
+
+Empty members are left out. In an attribute name, `[]` stands for an item of a
+list and `.*` for an undeclared member of an open object; `open` says that
+there may be members the schema does not declare. It shows the names and types
+of parameters, never their values, and only what the application declared:
+its types and the standard functions it enabled, besides the built-ins.
 
 ## What it cannot reach
 

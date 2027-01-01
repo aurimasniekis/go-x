@@ -76,6 +76,14 @@ type Response struct {
 	// codes "indeterminate" and "invalid_input": that is what the policies do
 	// with this input.
 	Error *Error `json:"error,omitempty"`
+	// Problems says what is wrong and where, in every answer with status 422.
+	// Document is the JSON Pointer of the part of the request it is about, such
+	// as /set/layers/0/policies/1. Line, column and path are within that part:
+	// within the text of a policy given as a string of YAML, else within the
+	// JSON value as sent.
+	Problems *[]policy.Problem `json:"problems,omitempty"`
+	// Vocabulary is the answer of vocabulary.
+	Vocabulary *policy.Vocabulary `json:"vocabulary,omitempty"`
 }
 
 // Error says what went wrong.
@@ -86,9 +94,10 @@ type Error struct {
 
 // failure is an error answer with its status.
 type failure struct {
-	status  int
-	code    string
-	message string
+	status   int
+	code     string
+	message  string
+	problems []policy.Problem
 }
 
 func (f *failure) Error() string { return f.message }
@@ -97,7 +106,23 @@ func unprocessable(code, message string) error {
 	return &failure{status: http.StatusUnprocessableEntity, code: code, message: message}
 }
 
-func refused(code string, err error) error { return unprocessable(code, err.Error()) }
+// refused is the answer for an err about the part of the request at document.
+func refused(code, document string, err error, sources ...*policy.Source) error {
+	return &failure{
+		status: http.StatusUnprocessableEntity, code: code, message: err.Error(),
+		problems: at(document, policy.Problems(err, sources...)),
+	}
+}
+
+// at fills in the document of the problems that name none.
+func at(document string, problems []policy.Problem) []policy.Problem {
+	for i := range problems {
+		if problems[i].Document == "" {
+			problems[i].Document = document
+		}
+	}
+	return problems
+}
 
 func badRequest(msg string) error {
 	return &failure{status: http.StatusBadRequest, code: CodeBadRequest, message: msg}
@@ -133,7 +158,7 @@ func New(opts ...Option) (*Handler, error) {
 	h := &Handler{engine: engine, cfg: cfg, slots: make(chan struct{}, cfg.concurrent), mux: http.NewServeMux()}
 	for name, run := range map[string]action{
 		"validate": h.validate, "evaluate": h.evaluate, "explain": h.explain,
-		"test": h.test, "compare": h.compare,
+		"test": h.test, "compare": h.compare, "vocabulary": h.vocabulary,
 	} {
 		h.mux.Handle("POST /"+name, h.route(run))
 	}
@@ -150,13 +175,16 @@ func (h *Handler) route(run action) http.Handler {
 		// Requiring this type keeps other sites' pages from posting here
 		// without a preflight, which the handler does not answer.
 		if t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || t != "application/json" {
-			h.fail(w, &failure{http.StatusUnsupportedMediaType, CodeBadRequest, "Content-Type must be application/json"})
+			h.fail(w, &failure{status: http.StatusUnsupportedMediaType, code: CodeBadRequest, message: "Content-Type must be application/json"})
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(h.cfg.maxRequest)))
 		if err != nil {
 			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-				h.fail(w, &failure{http.StatusRequestEntityTooLarge, CodeRequestTooLarge, fmt.Sprintf("the request is over %d bytes", h.cfg.maxRequest)})
+				h.fail(w, &failure{
+					status: http.StatusRequestEntityTooLarge, code: CodeRequestTooLarge,
+					message: fmt.Sprintf("the request is over %d bytes", h.cfg.maxRequest),
+				})
 				return
 			}
 			h.fail(w, badRequest("the request cannot be read"))
@@ -178,7 +206,7 @@ func (h *Handler) work(ctx context.Context, run action, body []byte) (int, []byt
 	case h.slots <- struct{}{}:
 		defer func() { <-h.slots }()
 	default:
-		return 0, nil, &failure{http.StatusTooManyRequests, CodeBusy, "too many requests at once"}
+		return 0, nil, &failure{status: http.StatusTooManyRequests, code: CodeBusy, message: "too many requests at once"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, h.cfg.timeout)
 	defer cancel()
@@ -189,7 +217,7 @@ func (h *Handler) work(ctx context.Context, run action, body []byte) (int, []byt
 	res, err := run(ctx, &req)
 	// Whatever came out of a request that ran out of time is not an answer.
 	if ctx.Err() != nil {
-		return 0, nil, &failure{http.StatusServiceUnavailable, CodeDeadline, "the request took too long"}
+		return 0, nil, &failure{status: http.StatusServiceUnavailable, code: CodeDeadline, message: "the request took too long"}
 	}
 	if err != nil {
 		return 0, nil, err
@@ -197,7 +225,7 @@ func (h *Handler) work(ctx context.Context, run action, body []byte) (int, []byt
 	out := &limited{max: h.cfg.maxResponse}
 	if err := json.MarshalWrite(out, res, json.Deterministic(true)); err != nil {
 		if out.full {
-			return 0, nil, &failure{http.StatusUnprocessableEntity, CodeResponseTooLarge, fmt.Sprintf("the answer is over %d bytes", h.cfg.maxResponse)}
+			return 0, nil, unprocessable(CodeResponseTooLarge, fmt.Sprintf("the answer is over %d bytes", h.cfg.maxResponse))
 		}
 		return 0, nil, fmt.Errorf("playground: encode: %w", err)
 	}
@@ -228,10 +256,19 @@ func (l *limited) Write(p []byte) (int, error) {
 func (h *Handler) fail(w http.ResponseWriter, err error) {
 	f, ok := errors.AsType[*failure](err)
 	if !ok {
-		f = &failure{http.StatusInternalServerError, CodeInternal, "the request failed"}
+		f = &failure{status: http.StatusInternalServerError, code: CodeInternal, message: "the request failed"}
+	}
+	res := Response{Error: &Error{Code: f.code, Message: f.message}}
+	if f.status == http.StatusUnprocessableEntity {
+		problems := f.problems
+		if len(problems) == 0 {
+			// A bound of the handler is not about one place.
+			problems = []policy.Problem{policy.Problem(document.Clean(document.Problem{Message: f.message}))}
+		}
+		res.Problems = &problems
 	}
 	// A message can quote a request in the middle of a character.
-	out, err := json.Marshal(Response{Error: &Error{Code: f.code, Message: f.message}}, jsontext.AllowInvalidUTF8(true))
+	out, err := json.Marshal(res, jsontext.AllowInvalidUTF8(true))
 	if err != nil {
 		out = nil
 	}
@@ -262,7 +299,7 @@ func (h *Handler) schema(req *Request) (*policy.Schema, error) {
 	}
 	s, err := policy.ParseSchema(req.Schema)
 	if err != nil {
-		return nil, refused(CodeInvalidSchema, err)
+		return nil, refused(CodeInvalidSchema, "/schema", err)
 	}
 	return s, nil
 }
@@ -272,36 +309,101 @@ func (h *Handler) compile(ctx context.Context, name string, set *Set, schema *po
 	if set == nil {
 		return nil, badRequest(name + " is needed")
 	}
+	out, err := h.parseSet(ctx, name, set)
+	if err != nil {
+		return nil, err
+	}
+	program, err := h.engine.Compile(ctx, out, schema)
+	switch {
+	case errors.Is(err, policy.ErrInvalidSchema):
+		return nil, refused(CodeInvalidSchema, "/schema", err)
+	case err != nil:
+		// Only a refused set pays for the positions.
+		return nil, refused(CodeInvalidPolicy, "/"+name, err, sources(name, set)...)
+	}
+	return program, nil
+}
+
+// parseSet parses the policies of a set and bounds their rules. After a policy
+// that cannot be parsed it goes on, to report the others too, until it has
+// MaxProblems or too many rules.
+func (h *Handler) parseSet(ctx context.Context, name string, set *Set) (policy.Set, error) {
+	var bad *failure
 	rules := 0
 	out := policy.Set{Layers: make([]policy.Layer, len(set.Layers))}
 	for i, l := range set.Layers {
 		out.Layers[i] = policy.Layer{Name: l.Name, Mode: l.Mode}
-		for _, raw := range l.Policies {
+		for j, raw := range l.Policies {
 			if err := ctx.Err(); err != nil {
-				return nil, fmt.Errorf("playground: %w", err)
+				return out, fmt.Errorf("playground: %w", err)
 			}
 			p, err := parse(raw)
 			if err != nil {
-				return nil, refused(CodeInvalidPolicy, err)
+				f, ok := errors.AsType[*failure](refused(CodeInvalidPolicy, place(name, i, j), err))
+				switch {
+				case !ok:
+				case bad == nil:
+					bad = f
+				default:
+					bad.problems = append(bad.problems, f.problems...)
+				}
+				if bad != nil && len(bad.problems) >= policy.MaxProblems {
+					bad.problems = bad.problems[:policy.MaxProblems]
+					return out, bad
+				}
+				continue
 			}
 			n := len(p.Rules)
 			if p.Default != nil {
 				n++
 			}
 			if rules += max(n, 1); rules > h.cfg.maxRules {
-				return nil, unprocessable(CodeTooManyRules, fmt.Sprintf("the set has more than %d rules", h.cfg.maxRules))
+				if bad != nil {
+					return out, bad
+				}
+				return out, unprocessable(CodeTooManyRules, fmt.Sprintf("the set has more than %d rules", h.cfg.maxRules))
 			}
 			out.Layers[i].Policies = append(out.Layers[i].Policies, p)
 		}
 	}
-	program, err := h.engine.Compile(ctx, out, schema)
-	switch {
-	case errors.Is(err, policy.ErrInvalidSchema):
-		return nil, refused(CodeInvalidSchema, err)
-	case err != nil:
-		return nil, refused(CodeInvalidPolicy, err)
+	if bad != nil {
+		return out, bad
 	}
-	return program, nil
+	return out, nil
+}
+
+// place is the JSON Pointer of a policy of the request.
+func place(name string, layer, index int) string {
+	return "/" + name + "/layers/" + strconv.Itoa(layer) + "/policies/" + strconv.Itoa(index)
+}
+
+// sources gives the positions of the policies of a set that has been parsed.
+func sources(name string, set *Set) []*policy.Source {
+	var out []*policy.Source
+	for i, l := range set.Layers {
+		for j, raw := range l.Policies {
+			var source *policy.Source
+			var err error
+			if text, ok := yamlText(raw); ok {
+				_, source, err = policy.ParseYAMLSource(place(name, i, j), text)
+			} else {
+				_, source, err = policy.ParseJSONSource(place(name, i, j), raw)
+			}
+			if err == nil {
+				out = append(out, source)
+			}
+		}
+	}
+	return out
+}
+
+// yamlText is the policy of a request given as a string.
+func yamlText(raw jsontext.Value) ([]byte, bool) {
+	var text string
+	if raw.Kind() != '"' || json.Unmarshal(raw, &text) != nil {
+		return nil, false
+	}
+	return []byte(text), true
 }
 
 func parse(raw jsontext.Value) (policy.Policy, error) {
@@ -309,12 +411,8 @@ func parse(raw jsontext.Value) (policy.Policy, error) {
 		p   policy.Policy
 		err error
 	)
-	if raw.Kind() == '"' {
-		var text string
-		if err := json.Unmarshal(raw, &text); err != nil {
-			return p, fmt.Errorf("playground: %w", err)
-		}
-		p, err = policy.ParseYAML([]byte(text))
+	if text, ok := yamlText(raw); ok {
+		p, err = policy.ParseYAML(text)
 	} else {
 		p, err = policy.ParseJSON(raw)
 	}
@@ -322,6 +420,33 @@ func parse(raw jsontext.Value) (policy.Policy, error) {
 		return p, fmt.Errorf("playground: %w", err)
 	}
 	return p, nil
+}
+
+// vocabulary lists what the expressions of the request may use. The policies
+// of the set, which may be left out, are parsed for their parameters only.
+func (h *Handler) vocabulary(ctx context.Context, req *Request) (Response, error) {
+	schema, err := h.schema(req)
+	if err != nil {
+		return Response{}, err
+	}
+	var policies []policy.Policy
+	if req.Set != nil {
+		set, err := h.parseSet(ctx, "set", req.Set)
+		if err != nil {
+			return Response{}, err
+		}
+		for _, l := range set.Layers {
+			policies = append(policies, l.Policies...)
+		}
+	}
+	v, err := h.engine.Vocabulary(schema, policies...)
+	switch {
+	case errors.Is(err, policy.ErrInvalidSchema):
+		return Response{}, refused(CodeInvalidSchema, "/schema", err)
+	case err != nil:
+		return Response{}, refused(CodeInvalidPolicy, "/set", err)
+	}
+	return Response{Vocabulary: &v}, nil
 }
 
 func (h *Handler) program(ctx context.Context, req *Request) (*policy.Program, error) {
@@ -394,7 +519,7 @@ func (h *Handler) suite(req *Request) (policytest.Suite, error) {
 	}
 	s, err := policytest.ParseJSON(req.Suite)
 	if err != nil {
-		return s, refused(CodeInvalidSuite, err)
+		return s, refused(CodeInvalidSuite, "/suite", err)
 	}
 	if len(s.Cases) > h.cfg.maxCases {
 		return s, unprocessable(CodeTooManyCases, fmt.Sprintf("the suite has more than %d cases", h.cfg.maxCases))
@@ -407,11 +532,17 @@ func (h *Handler) testOptions() []policytest.Option {
 	return []policytest.Option{policytest.WithClock(h.cfg.clock), policytest.WithMaxDetail(h.cfg.maxResponse)}
 }
 
-func testError(err error) error {
+// testError is the answer for an err of running or comparing the suite.
+func testError(suite jsontext.Value, err error) error {
 	if errors.Is(err, policytest.ErrTooLarge) {
-		return refused(CodeResponseTooLarge, err)
+		return refused(CodeResponseTooLarge, "/suite", err)
 	}
-	return refused(CodeInvalidSuite, err)
+	// Only a run needs expectations, so the parser did not give the place.
+	if e, ok := errors.AsType[*document.Error](err); ok {
+		tree, _ := document.JSONTree(suite)
+		err = document.Locate(e, tree, nil, nil, true)
+	}
+	return refused(CodeInvalidSuite, "/suite", err)
 }
 
 func (h *Handler) test(ctx context.Context, req *Request) (Response, error) {
@@ -425,7 +556,7 @@ func (h *Handler) test(ctx context.Context, req *Request) (Response, error) {
 	}
 	report, err := policytest.Run(ctx, p, suite, h.testOptions()...)
 	if err != nil {
-		return Response{}, testError(err)
+		return Response{}, testError(req.Suite, err)
 	}
 	return Response{Revision: p.Revision(), Report: &report}, nil
 }
@@ -449,7 +580,7 @@ func (h *Handler) compare(ctx context.Context, req *Request) (Response, error) {
 	}
 	c, err := policytest.Compare(ctx, before, after, suite.Cases, h.testOptions()...)
 	if err != nil {
-		return Response{}, testError(err)
+		return Response{}, testError(req.Suite, err)
 	}
 	return Response{Comparison: &c}, nil
 }

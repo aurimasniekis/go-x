@@ -179,19 +179,20 @@ func WithStandardFunctions(names ...string) Option {
 		}
 		for _, name := range names {
 			var fn any
+			var doc string
 			switch name {
 			case FuncGlob:
-				fn = globMatch
+				fn, doc = globMatch, "glob(pattern, name): whether name matches the pattern; * does not cross a slash"
 			case FuncCIDRContains:
-				fn = cidrContains
+				fn, doc = cidrContains, "cidrContains(prefix, address): whether the address is in the prefix"
 			case FuncHostMatches:
-				fn = hostMatches
+				fn, doc = hostMatches, "hostMatches(pattern, host): an exact name, or *.example.com for one more label"
 			case FuncSemverCompare:
-				fn = semverCompare
+				fn, doc = semverCompare, "semverCompare(a, b): -1, 0 or 1 by semantic version precedence"
 			default:
 				return fmt.Errorf("%w: unknown standard function %q", ErrInvalidOption, name)
 			}
-			if err := WithFunction(name, fn, "standard function")(e); err != nil {
+			if err := WithFunction(name, fn, doc)(e); err != nil {
 				return err
 			}
 			if name == FuncGlob {

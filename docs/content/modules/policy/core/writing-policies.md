@@ -42,6 +42,51 @@ and keys that are not strings are refused, and so are unquoted values JSON
 would read differently: dates, octal or hexadecimal numbers, `.inf`. Quote
 them to mean text.
 
+## Problems and editors
+
+An invalid policy or set gives every problem that can safely be found, at most
+20, with its place. `Compile` still returns the first as a `*CompileError`;
+`Problems` lists them all. Parse with a source to get lines and columns:
+
+```go
+access, source, err := policy.ParseYAMLSource("access.yaml", data)
+// policy.Problems(err) says where a document cannot be read
+_, err = engine.Compile(ctx, set, schema)
+for _, p := range policy.Problems(err, source) {
+    fmt.Printf("%s:%d:%d %s: %s\n", p.Document, p.Line, p.Column, p.Path, p.Message)
+}
+```
+
+- `Path` is a JSON Pointer within the document, such as `/rules/1/when`.
+- `Line` and `Column` start at 1 and count characters; 0 is unknown. An error in
+  an expression points at its place in the document, also inside a block or a
+  quoted string. Without a source, for a policy built in Go or changed after it
+  was parsed, they are within the expression and `InExpression` is true.
+- A message holds names and positions, never values of inputs, on one line.
+- The YAML library does not report the line of an indentation error reliably,
+  so there is none.
+- `ParseFSSources` is `ParseFS` with the sources, and `ParseSchemaYAML` reads a
+  schema written in YAML.
+
+For completion, three exports describe what may be written:
+
+| Call | Gives |
+| --- | --- |
+| `policy.DocumentSchema()` | the JSON Schema (2020-12) of a policy document |
+| `schema.JSONSchema()` | the JSON Schema of an input |
+| `engine.Vocabulary(schema, policies...)` | attributes, parameters, functions with signature and description, obligation and result types |
+
+The document schema is derived from the Go types. It cannot express that rule
+ids are unique, which results go with which strategy, which types are
+registered and what their parameters are, whether an expression compiles, or
+the limits. The input schema keeps required fields, closed objects,
+`max_items`, `max_length`, descriptions (`Schema.Description`, or the tag
+`policydoc:"..."` for `SchemaOf`) and marks sensitive values with
+`x-sensitive`; it writes no examples or defaults. It is an aid, not the check
+`Evaluate` makes: `maxLength` counts characters where the library counts bytes,
+a `null` member counts as absent for the library and is refused by the schema,
+`format: date-time` may only annotate, and the engine limits are not in it.
+
 ## Results
 
 A result has either an `effect` or a `type`, and one set uses only one of the
