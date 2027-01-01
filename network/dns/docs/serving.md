@@ -86,7 +86,8 @@ there.
 
 ## Not covered
 
-- Forwarding and caching: the server never looks anything up.
+- Forwarding: the server never looks anything up by itself. The
+  [forwarder](forwarding.md) is for the program's own lookups.
 - Records other than `A` and `AAAA`, zone transfers, dynamic updates, DNSSEC.
 - DNS over TLS or HTTPS. A TLS listener passed to `Serve` carries the same
   framing, but that combination is not tested.
