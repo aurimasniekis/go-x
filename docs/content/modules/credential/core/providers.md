@@ -50,7 +50,7 @@ a newer one, and otherwise the request is refused.
 
 `Broker.Attach` does not send or replay anything. `Broker.Transport` retries
 once after a 401, if there is then another secret or username and the body can
-be sent again.
+be sent again. A [pool](pools.md) is never retried.
 
 `Broker.Replace` starts refresh state anew. A 401 for a request attached before
 it is not passed on to the new binding, except by `Transport`.

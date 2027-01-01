@@ -1,10 +1,12 @@
 package credential_test
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	credential "github.com/aurimasniekis/go-x/credential/core"
 )
@@ -46,6 +48,40 @@ func FuzzAttachDestination(f *testing.F) {
 		}
 		if hostField != "" && !bound((&url.URL{Host: hostField}).Hostname()) {
 			t.Fatalf("attached with Host %q", hostField)
+		}
+	})
+}
+
+// FuzzPool answers a pool's requests with any statuses at any times and
+// checks that no member serves while it cools down.
+func FuzzPool(f *testing.F) {
+	f.Add(uint8(0), []byte{1, 0, 2, 0, 0, 7, 1, 200})
+	f.Add(uint8(2), []byte{2, 0, 2, 0, 2, 0, 2, 255})
+	f.Fuzz(func(t *testing.T, strategy uint8, steps []byte) {
+		clock := newClock()
+		p := newPool(t, members("a", "b", "c"), credential.WithStrategy(credential.Strategy(strategy%3)))
+		b := newBroker(t, []credential.Binding{pooled(p)}, credential.WithClock(clock.Now))
+		statuses := []int{200, 401, 429, 500}
+		for i := 0; i+1 < len(steps); i += 2 {
+			clock.Add(time.Duration(steps[i+1]) * time.Second)
+			before := p.Stats()
+			header, done, err := attach(t.Context(), t, b)
+			resting := 0
+			for _, s := range before {
+				if s.CoolingUntil.After(clock.Now()) {
+					resting++
+					if strings.HasSuffix(header, "-"+s.Name) {
+						t.Fatalf("%s served while cooling", s.Name)
+					}
+				}
+			}
+			if err != nil {
+				if !errors.Is(err, credential.ErrPoolExhausted) || resting != len(before) || header != "" {
+					t.Fatalf("refused with %d of %d resting: %v", resting, len(before), err)
+				}
+				continue
+			}
+			done(statuses[int(steps[i])%len(statuses)])
 		}
 	})
 }

@@ -11,6 +11,10 @@
 // http.RoundTripper for a client. [Broker.Replace] swaps all bindings at
 // once.
 //
+// A binding can hold a [Pool] of credentials in place of one provider. Each
+// request gets one member; one the upstream refused or limited cools down, and
+// no request is sent again because of that.
+//
 // The host binding is checked on the request's URL: https only (see
 // [WithLoopbackHTTP] for tests), a host in [Binding.Hosts], and a Host field
 // that names the same destination. TLS verification and dialing belong to the

@@ -14,6 +14,8 @@ summary: "What the broker guarantees, what it cannot, and how audit works."
 - The `Host` field, if set, names the same host and port as the URL.
 - A scheme that changes the scheme or host of the request is refused.
 - A reference of one tenant is not found under another.
+- A [pool](pools.md) serves one tenant and one host list, and a request is not
+  sent again with another of its members.
 - A refused request's headers and URL are left as they were, also when a
   scheme, audit sink or observer panics.
 - The URL of the request is copied before the credential goes on it, so another
@@ -76,7 +78,7 @@ recorded too; a lost record of those is only counted.
 A refusal has one of these reasons: `unknown_ref`, `insecure`,
 `host_not_bound`, `invalid_request`, `unavailable` (also a request canceled
 while it waited), `scheme_failed` or `redirect`. An upstream 401 has
-`upstream_refused`. A method that is not a token of at most 32 bytes is
+`upstream_refused`, and an exhausted [pool](pools.md) `pool_exhausted`. A method that is not a token of at most 32 bytes is
 refused and left out of the record, and a tenant is cut to 256 bytes, so that a
 caller cannot push the host out of an event.
 

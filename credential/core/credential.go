@@ -18,7 +18,8 @@ type Binding struct {
 	Ref      string   // such as "github/readonly"; safe to log
 	Hosts    []string // exact lowercase names, or "*.example.com" for one label; required
 	Scheme   Scheme
-	Provider Provider
+	Provider Provider // exactly one of Provider and Pool is required
+	Pool     *Pool    // several credentials with cooldown, see [Pool]
 }
 
 // Material is a secret and what is needed to use it. It formats as redacted:

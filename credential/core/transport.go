@@ -22,6 +22,9 @@ const maxDrain = 4 << 10
 // If [Broker.Replace] ran meanwhile, the new binding is asked, and told of the
 // refusal when it still holds the refused secret.
 //
+// With a [Pool] the transport never sends a request again: the answer is
+// returned, and the next request takes another member.
+//
 // It does not follow redirects with a credential: for a request that
 // http.Client made to follow one it returns an error wrapping [ErrRedirect].
 // Set Client.CheckRedirect to return http.ErrUseLastResponse to receive the
@@ -59,7 +62,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	res, err := t.send(out, first.done, req)
-	if err != nil || res.StatusCode != http.StatusUnauthorized {
+	if err != nil || res.StatusCode != http.StatusUnauthorized || first.member != nil {
 		return res, err
 	}
 
@@ -80,7 +83,8 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		again.Body = body
 	}
 	second, err := t.broker.attach(req.Context(), t.tenant, t.ref, again)
-	if err != nil {
+	// Replace may have made the binding a pool in between: no replay then.
+	if err != nil || second.member != nil {
 		if again.Body != nil {
 			_ = again.Body.Close()
 		}
@@ -95,7 +99,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 // on the request that differs from what the upstream refused in first.
 func (t *transport) newMaterial(ctx context.Context, first use) bool {
 	e := t.broker.lookup(t.tenant, t.ref)
-	if e == nil {
+	if e == nil || e.pool != nil {
 		return false
 	}
 	differs := func() (string, bool, error) {
