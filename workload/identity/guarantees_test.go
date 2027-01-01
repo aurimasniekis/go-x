@@ -249,19 +249,39 @@ func TestRenewRechecksTheClock(t *testing.T) {
 	wantRefused(t, err)
 }
 
-func TestZeroClock(t *testing.T) {
+func TestBadClock(t *testing.T) {
 	t.Parallel()
+	tests := []struct {
+		name string
+		bad  time.Time
+	}{
+		{"zero time", time.Time{}},
+		{"the Unix epoch", time.Unix(0, 0)},
+		{"under a millisecond after the epoch", time.Unix(0, 999_999)},
+		{"before the epoch", time.Unix(-1, 0)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			testBadClock(t, tt.bad)
+		})
+	}
+}
+
+// testBadClock checks that every call fails while the clock returns bad.
+func testBadClock(t *testing.T, bad time.Time) {
+	t.Helper()
 	var hook []identity.Revocation
 	e := newEnv(t, identity.WithOnRevoke(func(_ context.Context, r identity.Revocation) { hook = append(hook, r) }))
 	ctx := t.Context()
 	raw, l := e.lease(t, claims("", "job"))
 	enroll, _ := e.enrollment(t, claims("", "job"))
 	good := e.clock.now
-	e.clock.now = time.Time{}
+	e.clock.now = bad
 
 	failed := func(err error) {
 		t.Helper()
-		if err == nil || errors.Is(err, identity.ErrInvalid) || !strings.Contains(err.Error(), "zero time") {
+		if err == nil || errors.Is(err, identity.ErrInvalid) || !strings.Contains(err.Error(), "Unix epoch") {
 			t.Errorf("error = %v, want a clock failure", err)
 		}
 	}
@@ -285,7 +305,7 @@ func TestZeroClock(t *testing.T) {
 	failed(err)
 
 	e.clock.now = good
-	e.leases.before["update"] = func() { e.clock.now = time.Time{} }
+	e.leases.before["update"] = func() { e.clock.now = bad }
 	_, err = e.m.Renew(ctx, raw, noAddr)
 	failed(err)
 	e.clock.now = good

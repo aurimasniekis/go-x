@@ -67,13 +67,17 @@ const (
 // revocation hook.
 const cleanupTimeout = 10 * time.Second
 
+// writeTimeout bounds each write of a revocation of many records, inside
+// cleanupTimeout, so that one hung record does not keep the others alive.
+const writeTimeout = 2 * time.Second
+
 // maxClockSkew is how far in the future of this server's clock a record may say
 // it was created.
 const maxClockSkew = time.Minute
 
-// errClock stops a call when the clock returns the zero time, which a store
-// would keep as "not revoked".
-var errClock = errors.New("identity: clock returned the zero time")
+// errClock stops a call when the clock returns a time at or before the Unix
+// epoch, which a store may keep as "not revoked".
+var errClock = errors.New("identity: clock returned a time at or before the Unix epoch")
 
 // errRefused stops a lease update that must not happen.
 var errRefused = errors.New("identity: lease refused")
@@ -86,6 +90,9 @@ type Manager struct {
 	leases      *token.Manager[Claims]
 	leaseStore  token.Updater[Claims]
 	losses      atomic.Uint64
+	// badClock counts the unusable readings among those auth/token takes of
+	// the clock itself. See watchClock.
+	badClock atomic.Uint64
 }
 
 // New returns a Manager that keeps enrollments in the first store and leases in
@@ -152,7 +159,7 @@ func (m *Manager) tokens(kind string, st token.Store[Claims], ttl time.Duration)
 		return nil, fmt.Errorf("%w: token prefix: %w", ErrInvalidOption, err)
 	}
 	tm, err := token.NewManager(f, st,
-		token.WithClock(m.c.now),
+		token.WithClock(m.tokenClock),
 		token.WithHasher(m.c.hasher), // nil keeps the default
 		token.WithTTLBounds(MinTTL, MaxTTL),
 		token.WithDefaultTTL(ttl),
@@ -191,6 +198,7 @@ func (m *Manager) CreateEnrollment(ctx context.Context, in EnrollmentInput) (str
 	if _, err := m.now(); err != nil {
 		return "", Enrollment{}, fmt.Errorf("identity: create enrollment: %w", err)
 	}
+	clockErr := m.watchClock()
 	raw, rec, err := m.enrollments.Issue(ctx, token.IssueInput[Claims]{
 		OwnerID: ownerOf(claims.Tenant, claims.WorkloadID),
 		Purpose: purposeEnrollment,
@@ -199,6 +207,10 @@ func (m *Manager) CreateEnrollment(ctx context.Context, in EnrollmentInput) (str
 		TTL:     ttl,
 	})
 	if err != nil {
+		return "", Enrollment{}, fmt.Errorf("identity: create enrollment: %w", err)
+	}
+	if err := clockErr(); err != nil {
+		m.discard(ctx, m.enrollments, rec.ID)
 		return "", Enrollment{}, fmt.Errorf("identity: create enrollment: %w", err)
 	}
 	ev := event(ActionCreateEnrollment, claims.Tenant, claims.WorkloadID)
@@ -232,6 +244,7 @@ func (m *Manager) Enroll(ctx context.Context, enrollment string, ip netip.Addr) 
 	// enrollments before leases, so either this call finds its enrollment
 	// already revoked, or Revoke finds the lease. The lease is not a child of
 	// the enrollment: using the enrollment revokes it.
+	clockErr := m.watchClock()
 	raw, lease, err := m.leases.Issue(ctx, token.IssueInput[Claims]{
 		OwnerID: ownerOf(claims.Tenant, claims.WorkloadID),
 		Purpose: purposeLease,
@@ -242,7 +255,15 @@ func (m *Manager) Enroll(ctx context.Context, enrollment string, ip netip.Addr) 
 	if err != nil {
 		return "", Lease{}, fmt.Errorf("identity: enroll: issue lease: %w", err)
 	}
+	if err := clockErr(); err != nil {
+		m.discard(ctx, m.leases, lease.ID)
+		return "", Lease{}, fmt.Errorf("identity: enroll: issue lease: %w", err)
+	}
 	won, err := m.enrollments.RevokeReport(ctx, rec.ID)
+	if err == nil {
+		// The store may not have kept the use: the token would work again.
+		err = clockErr()
+	}
 	if err != nil || !won {
 		m.discard(ctx, m.leases, lease.ID)
 		if err != nil {
@@ -288,7 +309,11 @@ func (m *Manager) Validate(ctx context.Context, leaseID string) (Lease, error) {
 	if err != nil {
 		return Lease{}, fmt.Errorf("identity: validate: %w", err)
 	}
+	clockErr := m.watchClock()
 	rec, err := m.leases.ValidateID(ctx, leaseID)
+	if err := clockErr(); err != nil {
+		return Lease{}, fmt.Errorf("identity: validate: %w", err)
+	}
 	switch {
 	case errors.Is(err, token.ErrInvalid):
 		return Lease{}, ErrInvalid
@@ -364,7 +389,10 @@ func (m *Manager) Renew(ctx context.Context, lease string, ip netip.Addr) (Lease
 // revoking the leases get 10 seconds each, one after the other, so with stores
 // that honor their context it returns within about 20 seconds plus the time of
 // the hook and the audit write. Working tokens are revoked before expired ones.
-// After an error some tokens may still work: call it again.
+// Each write gets 2 seconds of those 10, so one that hangs does not stop the
+// rest; five or more that hang use them all up, and what follows them is not
+// written, on this call or, if they hang again, on the next. The error says
+// how many were left. After an error some tokens may still work: call it again.
 //
 // It returns an error wrapping [ErrInvalidClaims], or a wrapped context, clock
 // or store error. Unless ctx had ended or the claims were invalid, the
@@ -383,8 +411,8 @@ func (m *Manager) Revoke(ctx context.Context, tenant, workloadID string) (Revoca
 		// Enrollments first: see Enroll. Each kind has its own time limit, so a
 		// hung enrollment store cannot keep the leases alive.
 		var errEnrollments, errLeases error
-		out.EnrollmentIDs, errEnrollments = revokeAll(ctx, m.enrollments, owner, purposeEnrollment, now)
-		out.LeaseIDs, errLeases = revokeAll(ctx, m.leases, owner, purposeLease, now)
+		out.EnrollmentIDs, errEnrollments = m.revokeAll(ctx, m.enrollments, owner, purposeEnrollment, now)
+		out.LeaseIDs, errLeases = m.revokeAll(ctx, m.leases, owner, purposeLease, now)
 		err = errors.Join(errEnrollments, errLeases)
 	}
 	if err != nil {
@@ -450,7 +478,9 @@ func (m *Manager) List(ctx context.Context, tenant, workloadID string) ([]Lease,
 	return out, nil
 }
 
-// ListEnrollments is [Manager.List] for enrollments that can still be used.
+// ListEnrollments is [Manager.List] for enrollments that are neither used,
+// revoked nor expired. Like List, it includes records created in the future of
+// the server's clock, which [Manager.Enroll] refuses.
 func (m *Manager) ListEnrollments(ctx context.Context, tenant, workloadID string) ([]Enrollment, error) {
 	recs, err := m.list(ctx, m.enrollments, purposeEnrollment, tenant, workloadID)
 	if err != nil {
@@ -494,8 +524,9 @@ func (m *Manager) list(ctx context.Context, tm *token.Manager[Claims], purpose, 
 }
 
 // revokeAll revokes the owner's unrevoked records of one purpose and returns
-// the IDs it tried, going on after a failure. It has its own time limit.
-func revokeAll(caller context.Context, tm *token.Manager[Claims], owner, purpose string, now time.Time) ([]string, error) {
+// their IDs, going on after a failed write. It has its own time limit; once
+// that has passed, the rest are only counted, to keep the error short.
+func (m *Manager) revokeAll(caller context.Context, tm *token.Manager[Claims], owner, purpose string, now time.Time) ([]string, error) {
 	ctx, cancel := detached(caller)
 	defer cancel()
 	recs, err := tm.List(ctx, token.Filter{OwnerID: owner, Purpose: purpose})
@@ -517,17 +548,29 @@ func revokeAll(caller context.Context, tm *token.Manager[Claims], owner, purpose
 	var (
 		ids  []string
 		errs []error
+		left int
 	)
+	clockErr := m.watchClock()
 	for _, r := range recs {
 		if r.OwnerID != owner || r.Purpose != purpose || r.Revoked() {
 			continue // a store that ignores the filter must not widen the call
 		}
 		ids = append(ids, r.ID)
-		if err := tm.Revoke(ctx, r.ID); err != nil && !errors.Is(err, token.ErrNotFound) {
+		if ctx.Err() != nil {
+			left++
+			continue
+		}
+		write, done := context.WithTimeout(ctx, writeTimeout)
+		err := tm.Revoke(write, r.ID)
+		done()
+		if err != nil && !errors.Is(err, token.ErrNotFound) {
 			errs = append(errs, err)
 		}
 	}
-	return ids, errors.Join(errs...)
+	if left > 0 {
+		errs = append(errs, fmt.Errorf("%d records not revoked: %w", left, ctx.Err()))
+	}
+	return ids, errors.Join(append(errs, clockErr())...)
 }
 
 // revoked calls the hook and records a revocation, best effort.
@@ -583,13 +626,47 @@ func (m *Manager) revoke(ctx context.Context, tm *token.Manager[Claims], id stri
 	}
 	work, cancel := detached(ctx)
 	defer cancel()
-	return tm.Revoke(work, id)
+	clockErr := m.watchClock()
+	if err := tm.Revoke(work, id); err != nil {
+		return err
+	}
+	return clockErr()
+}
+
+// tokenClock is the clock of both token managers. It counts an unusable
+// reading and hands on the first millisecond after the Unix epoch instead: a
+// store keeps that as a time that was set, so a revocation still holds, and
+// auth/token can make an ID from it, which it cannot before the epoch.
+func (m *Manager) tokenClock() time.Time {
+	t := m.c.now()
+	if !usableTime(t) {
+		m.badClock.Add(1)
+		return time.UnixMilli(1)
+	}
+	return t
+}
+
+// usableTime reports whether t is after the Unix epoch, to the millisecond.
+func usableTime(t time.Time) bool { return t.UnixMilli() > 0 }
+
+// watchClock returns a function that reports whether auth/token got an unusable
+// reading since watchClock was called: it reads the clock itself, so a check
+// before calling it is not enough. A bad reading of a concurrent call is
+// reported too: that can only refuse more.
+func (m *Manager) watchClock() func() error {
+	before := m.badClock.Load()
+	return func() error {
+		if m.badClock.Load() != before {
+			return errClock
+		}
+		return nil
+	}
 }
 
 // now reads the clock for a decision or a revocation.
 func (m *Manager) now() (time.Time, error) {
 	t := m.c.now().Round(0)
-	if t.IsZero() {
+	if !usableTime(t) {
 		return t, errClock
 	}
 	return t, nil
@@ -650,7 +727,11 @@ func (m *Manager) authenticate(ctx context.Context, tm *token.Manager[Claims], p
 	if err != nil {
 		return token.Record[Claims]{}, fmt.Errorf("identity: authenticate: %w", err)
 	}
+	clockErr := m.watchClock()
 	rec, err := tm.Authenticate(ctx, raw, ip)
+	if err := clockErr(); err != nil {
+		return token.Record[Claims]{}, fmt.Errorf("identity: authenticate: %w", err)
+	}
 	switch {
 	case errors.Is(err, token.ErrInvalid):
 		return token.Record[Claims]{}, ErrInvalid

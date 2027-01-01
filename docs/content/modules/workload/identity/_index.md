@@ -66,8 +66,13 @@ _, err = workloads.Revoke(ctx, "acme", "build-42")
   makes expired, unrevoked tokens work again until it passes their expiry. A
   record created more than a minute in the server's future is refused until the
   clock reaches that time. A clock that ran ahead during a renewal can leave a
-  lease longer than its lifetime, up to the maximum lifetime; revoke it. A clock
-  that returns the zero time fails every call, revocations included.
+  lease longer than its lifetime, up to the maximum lifetime; revoke it. A call
+  fails when the clock returns a time at or before the Unix epoch, revocations
+  included, also if only one of its readings does.
+- A revocation gives each write 2 seconds of the 10 it has for the leases.
+  Five or more records whose writes hang use up the 10, and those after them
+  stay unrevoked however often you call `Revoke`: the error says how many. A
+  write that is healthy but takes longer than 2 seconds fails too.
 - `Renew` is not rate limited, and each call writes to the store and to any
   audit log: limit it, as you limit `Enroll`.
 - `List` is not paginated, and with no workload ID it reads the lease records

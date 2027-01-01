@@ -78,6 +78,9 @@ expiry. A record created more than a minute in the future is refused.
 `Revoke` ends every lease and unused enrollment of one workload of one tenant;
 `RevokeLease` ends one lease. After they succeed, the next `Authenticate` and
 `Renew` fail. After an error some tokens may still work: call it again.
+Each write of `Revoke` gets 2 seconds, so a record that hangs does not keep the
+others alive. Five or more that hang use up the 10 seconds of their step, and
+calling again meets them again: fix the store.
 
 Connections that are already open need two things:
 
