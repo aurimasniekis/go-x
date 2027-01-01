@@ -108,10 +108,15 @@ func runChanged(ctx context.Context, e *env, args []string) error {
 	head := fs.String("head", "HEAD", "head git ref or commit")
 	asJSON := fs.Bool("json", false, "print a JSON array (for CI matrices)")
 	libraries := fs.Bool("libraries", false, "list library modules only, leaving out examples")
+	manifestShared := fs.Bool("manifest-shared", false, "select every module when modules.json changed, without comparing its entries")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	names, err := changed.Modules(ctx, e.root, *base, *head)
+	var opts []changed.Option
+	if *manifestShared {
+		opts = append(opts, changed.WithSharedManifest())
+	}
+	names, err := changed.Modules(ctx, e.root, *base, *head, opts...)
 	if err != nil {
 		return err
 	}

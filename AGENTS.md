@@ -57,7 +57,7 @@ Step-by-step checklists in `.claude/skills/`. Use them for these tasks:
 | `scripts/internal/` | gox packages: structure checks, generators, release tooling, scaffold templates |
 | `scripts/tools/<tool>/` | One module per pinned tool; `make tools` installs them into `.bin/` |
 | `docs/` | Hugo + Hextra site; `content/modules/` is generated |
-| `.github/workflows/` | `ci.yml` (required check `ci-ok`), release, docs, security scans |
+| `.github/workflows/` | `ci.yml` (required check `ci-ok`), integration (opt-in tests), release, docs, security scans |
 | `release-please-config.json`, `.release-please-manifest.json` | Release automation (package list generated, versions written by release-please) |
 
 ## Commands
@@ -73,6 +73,7 @@ Step-by-step checklists in `.claude/skills/`. Use them for these tasks:
 | `make lint [MODULE=m]` | golangci-lint; without `MODULE` also actionlint, markdownlint, yamllint |
 | `make apidiff MODULE=m` | API changes since the module's last release, and the bump they require |
 | `make fuzz MODULE=m FUZZTIME=30s`, `make bench MODULE=m` | Fuzzing and benchmarks |
+| `make integration [MODULE=m]` | Opt-in suites from `.github/integration.json` (needs Docker); a skipped test fails |
 | `make structure` | Tiers, cycles, forbidden names, `replace`, registries |
 | `make new-module NAME=n TIER=t DESC="..."` | Scaffold and register a module |
 | `make bump-sibling DEP=d [MODULE=m]` | Require the latest release of sibling `d` in the modules and examples that use it |

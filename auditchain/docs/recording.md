@@ -46,7 +46,32 @@ chain never forks (the sequence number is the primary key). The error satisfies
 `sqlitedb.IsBusy` (SQLite's busy-snapshot error, `database is locked`, when the
 other transaction committed after this one began reading) or
 `sqlitedb.IsConstraint` (duplicate sequence number). Retry the transaction when
-either is true.
+it is busy, or when it is a constraint error that does not wrap
+`auditchain.ErrDuplicate` (below).
+
+## The same event twice
+
+Event IDs are unique in the table. When the database refuses an event and one
+with its ID is already stored, `Append`, `Write` and `WriteTx` (and so
+`Recorder.Record` and `RecordTx`) return an error wrapping
+`auditchain.ErrDuplicate`. A sender that may deliver an event more than once
+sets the ID itself and treats that error as "already recorded":
+
+```go
+err := store.Write(ctx, e) // e.ID is the sender's
+if errors.Is(err, auditchain.ErrDuplicate) {
+    err = nil
+}
+```
+
+- The error still satisfies `sqlitedb.IsConstraint`. A duplicate sequence
+  number does too, but does not wrap `ErrDuplicate`.
+- The refused insert changes nothing and the transaction stays usable: you
+  can go on appending in it and commit.
+- Only the ID is compared, not the content. If a reused ID could carry a
+  different event, read the stored one and compare before dropping yours.
+- The check covers stored events only. After `Prune` deletes an event, its ID
+  is accepted again.
 
 ## Details
 
