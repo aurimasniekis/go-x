@@ -27,6 +27,11 @@ above the maximum or negative, the snapshot is not served again until a load
 confirms it, even if the clock is set back into range. Missing the stricter age
 of one `GetFresh` does not do this.
 
+A load that finishes after its timeout does not end staleness either: its
+answer applies, but the snapshot stays stale until a load finishes in time. The
+first to find a snapshot stale kicks `Run`, so that does not have to wait for
+the next interval.
+
 The maximum age limits how long a value is used **without confirmation**. It
 never delays an update: a new snapshot is served as soon as it is loaded.
 

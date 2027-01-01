@@ -107,7 +107,6 @@ type flight struct {
 	cancel    context.CancelCauseFunc
 	err       error
 	waiters   int
-	deadline  time.Time
 	abandoned bool // every waiter canceled, and cancel was called
 	expired   bool // the load timeout passed, and the failure is recorded
 }
@@ -141,7 +140,10 @@ func New[T any](loader Loader[T], opts ...Option) (*Value[T], error) {
 //
 // Once Get, [Value.Status] or a failed load has found the snapshot older than
 // the maximum age, or from the future, it stays stale until a load confirms
-// it, even if the clock is set back into range.
+// it, even if the clock is set back into range. A load that finishes after its
+// timeout does not count for this: it applies its answer but leaves the
+// snapshot stale, until a load that finishes in time. The first to find a
+// snapshot stale also kicks [Value.Run].
 func (v *Value[T]) Get() (Snapshot[T], error) {
 	s := v.state.Load()
 	if s == nil {
@@ -284,8 +286,8 @@ func (v *Value[T]) Kick() {
 // callbacks but no load. A panic in fn is not recovered; runtime.Goexit ends
 // only that call. A nil fn is ignored.
 //
-// stop removes fn. A call that is already under way when stop returns may
-// still run to its end. stop may be called more than once, and from fn.
+// stop removes fn. A call already being delivered when stop returns may still
+// start and run to its end. stop may be called more than once, and from fn.
 func (v *Value[T]) OnChange(fn func(Snapshot[T])) (stop func()) {
 	if fn == nil {
 		return func() {}
@@ -340,7 +342,9 @@ func (v *Value[T]) serves(s *state[T]) bool {
 	}
 
 	if !v.within(s.at, v.cfg.maxAge) {
-		s.stale.Store(true)
+		if s.stale.CompareAndSwap(false, true) {
+			v.Kick() // confirm now rather than at the next interval
+		}
 
 		return false
 	}
@@ -355,8 +359,11 @@ func (v *Value[T]) load(ctx context.Context) error {
 
 	v.mu.Lock()
 	arrival := v.started
+	// own is the load this caller started without waiting first, so that
+	// its time and the load's run together.
+	var own *flight
 
-	for {
+	for waited := false; ; waited = true {
 		if err := ctx.Err(); err != nil {
 			v.mu.Unlock()
 
@@ -374,6 +381,9 @@ func (v *Value[T]) load(ctx context.Context) error {
 		f := v.running
 		if f == nil {
 			f = v.startLocked() //nolint:contextcheck // a shared load gets no caller's context
+			if !waited {
+				own = f
+			}
 		}
 
 		// A load that was already running may have read the source before
@@ -396,7 +406,7 @@ func (v *Value[T]) load(ctx context.Context) error {
 
 			return fmt.Errorf("live: load: %w", ctx.Err())
 		case <-timeout:
-			v.giveUp(f, join)
+			v.giveUp(f, join, f == own)
 
 			return ErrLoadTimeout
 		}
@@ -412,12 +422,7 @@ func (v *Value[T]) startLocked() *flight {
 	start := v.cfg.clock.Now()
 
 	v.started++
-	f := &flight{
-		n:        v.started,
-		done:     make(chan struct{}),
-		cancel:   cancel,
-		deadline: start.Add(v.cfg.loadTimeout),
-	}
+	f := &flight{n: v.started, done: make(chan struct{}), cancel: cancel}
 	v.running = f
 
 	var have uint64
@@ -478,8 +483,9 @@ func (v *Value[T]) leave(f *flight) {
 }
 
 // giveUp removes a waiter that ran out of time. It does not cancel f, which
-// has its own timeout and may have started long after the waiter.
-func (v *Value[T]) giveUp(f *flight, joined bool) {
+// has its own timeout and may have started long after the waiter. Only when
+// own, the two timeouts being one, does it expire f.
+func (v *Value[T]) giveUp(f *flight, joined, own bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
@@ -488,7 +494,7 @@ func (v *Value[T]) giveUp(f *flight, joined bool) {
 	}
 
 	// Both timers can be due at once: do not return before it is recorded.
-	if !v.cfg.clock.Now().Before(f.deadline) {
+	if own {
 		v.expireLocked(f)
 	}
 }
@@ -515,7 +521,7 @@ func (v *Value[T]) finish(f *flight, start time.Time, snap Snapshot[T], err erro
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	f.err = v.applyLocked(start, snap, err)
+	f.err = v.applyLocked(start, f.expired, snap, err)
 	if f.err != nil && f.expired {
 		f.err = fmt.Errorf("%w: %w", ErrLoadTimeout, f.err)
 	}
@@ -539,8 +545,9 @@ func (v *Value[T]) finish(f *flight, start time.Time, snap Snapshot[T], err erro
 	close(f.done)
 }
 
-// applyLocked swaps in or confirms a snapshot, or says why it did neither.
-func (v *Value[T]) applyLocked(start time.Time, snap Snapshot[T], err error) error {
+// applyLocked swaps in or confirms a snapshot, or says why it did neither. A
+// late answer, from a load past its timeout, does not end staleness.
+func (v *Value[T]) applyLocked(start time.Time, late bool, snap Snapshot[T], err error) error {
 	old := v.state.Load()
 
 	switch {
@@ -563,7 +570,9 @@ func (v *Value[T]) applyLocked(start time.Time, snap Snapshot[T], err error) err
 		snap = old.snap // a duplicate: keep the value readers already have
 	}
 
-	v.state.Store(&state[T]{snap: snap, at: start})
+	next := &state[T]{snap: snap, at: start}
+	next.stale.Store(late && old != nil && old.stale.Load())
+	v.state.Store(next)
 
 	return nil
 }

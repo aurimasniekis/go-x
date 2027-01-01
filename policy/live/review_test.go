@@ -5,10 +5,12 @@ import (
 	"errors"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/aurimasniekis/go-x/clock"
 	"github.com/aurimasniekis/go-x/policy/live"
 )
 
@@ -117,6 +119,238 @@ func TestLoadTimeoutWithObedientLoader(t *testing.T) {
 
 		if s := v.Status(); !errors.Is(err, live.ErrLoadTimeout) || !errors.Is(s.LastError, live.ErrLoadTimeout) || s.Failures != 1 {
 			t.Errorf("GetFresh() = %v, Status() = %+v; want one ErrLoadTimeout", err, s)
+		}
+	})
+}
+
+// jumping is a clock whose wall time can jump while its timers do not, as the
+// system clock's can.
+type jumping struct{ offset *atomic.Int64 }
+
+func (j jumping) Now() time.Time { return time.Now().Add(time.Duration(j.offset.Load())) }
+
+func (jumping) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+// queuedStart makes a caller wait 8s for a load and then start the next one,
+// which never answers, and lets the caller run out of time at 10s.
+func queuedStart(t *testing.T, jump time.Duration) (v *live.Value[string], cause func() error, release func()) {
+	t.Helper()
+
+	var (
+		calls  atomic.Int64
+		loadOf atomic.Value
+		offset atomic.Int64
+	)
+
+	block := make(chan struct{})
+	v = newValue(t, func(ctx context.Context, _ uint64) (live.Snapshot[string], error) {
+		if calls.Add(1) == 1 {
+			time.Sleep(8 * time.Second)
+
+			return live.Snapshot[string]{Sequence: 1}, nil
+		}
+
+		loadOf.Store(ctx)
+		<-block
+
+		return live.Snapshot[string]{}, live.ErrUnchanged
+	}, live.WithClock(jumping{offset: &offset}))
+
+	done := make(chan error, 2)
+	get := func() {
+		_, err := v.GetFresh(t.Context(), 0)
+		done <- err
+	}
+
+	go get()
+	synctest.Wait()
+
+	go get()
+
+	if err := <-done; err != nil {
+		t.Fatalf("first GetFresh() error = %v", err)
+	}
+
+	synctest.Wait()
+	offset.Store(int64(jump))
+
+	if err := <-done; !errors.Is(err, live.ErrLoadTimeout) {
+		t.Fatalf("queued GetFresh() error = %v, want ErrLoadTimeout", err)
+	}
+
+	synctest.Wait()
+
+	return v, func() error {
+		ctx, ok := loadOf.Load().(context.Context)
+		if !ok {
+			t.Fatal("the second load did not start")
+		}
+
+		return context.Cause(ctx)
+	}, func() { close(block) }
+}
+
+// A queued caller that gives up does not expire the load it started late, even
+// if the clock has jumped forward.
+func TestQueuedCallerAfterClockJump(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		v, cause, release := queuedStart(t, time.Hour)
+		defer release()
+
+		if s := v.Status(); s.Failures != 0 || cause() != nil {
+			t.Errorf("Status() = %+v, load canceled with %v; want neither", s, cause())
+		}
+	})
+}
+
+// A hung load that nobody waits for any more is canceled and recorded at its
+// own timeout.
+func TestHungLoadWithoutWaiters(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		v, cause, release := queuedStart(t, 0)
+		defer release()
+
+		time.Sleep(live.DefaultLoadTimeout)
+		synctest.Wait()
+
+		if s := v.Status(); !errors.Is(s.LastError, live.ErrLoadTimeout) || s.Failures != 1 ||
+			!errors.Is(cause(), live.ErrLoadTimeout) {
+			t.Errorf("Status() = %+v, cause %v; want ErrLoadTimeout", s, cause())
+		}
+	})
+}
+
+// A load that finishes after its timeout does not end staleness; the next one
+// in time does.
+func TestLateAnswerKeepsStaleness(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		v, src, fake := fakeValueWithHang(t)
+		release := src.hang()
+		done := make(chan error)
+
+		go func() {
+			_, err := v.GetFresh(t.Context(), 0)
+			done <- err
+		}()
+
+		synctest.Wait()
+		fake.Advance(2 * time.Hour)
+
+		if err := <-done; !errors.Is(err, live.ErrLoadTimeout) {
+			t.Fatalf("GetFresh() error = %v, want ErrLoadTimeout", err)
+		}
+
+		synctest.Wait()
+
+		if _, err := v.Get(); !errors.Is(err, live.ErrStale) {
+			t.Fatalf("Get() error = %v, want ErrStale", err)
+		}
+
+		fake.Set(epoch.Add(20 * time.Second))
+		release()
+		synctest.Wait()
+
+		if s := v.Status(); s.LastError != nil || s.Fresh {
+			t.Errorf("Status() = %+v, want the late answer applied and stale", s)
+		}
+
+		if _, err := v.Get(); !errors.Is(err, live.ErrStale) {
+			t.Fatalf("Get() after a late answer: error = %v, want ErrStale", err)
+		}
+
+		confirm(t, v)
+		wantValue(t, v, "one")
+	})
+}
+
+// hanging is a source that can be made to answer late with ErrUnchanged.
+type hanging struct {
+	block atomic.Pointer[chan struct{}]
+}
+
+// hang makes the next load wait until release is called.
+func (h *hanging) hang() (release func()) {
+	ch := make(chan struct{})
+	h.block.Store(&ch)
+
+	return func() { close(ch) }
+}
+
+func (h *hanging) load(_ context.Context, have uint64) (live.Snapshot[string], error) {
+	if ch := h.block.Swap(nil); ch != nil {
+		<-*ch
+	}
+
+	if have == 1 {
+		return live.Snapshot[string]{}, live.ErrUnchanged
+	}
+
+	return live.Snapshot[string]{Value: "one", Sequence: 1}, nil
+}
+
+func fakeValueWithHang(t *testing.T) (*live.Value[string], *hanging, *clock.Fake) {
+	t.Helper()
+
+	src := &hanging{}
+	fake := clock.NewFake(epoch)
+	v := newValue(t, src.load, live.WithClock(fake))
+	confirm(t, v)
+
+	return v, src, fake
+}
+
+// Finding the value stale makes Run confirm it at once.
+func TestStaleKicksRun(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		v, src, fake := fakeValue(t)
+		stop := start(t, v)
+		defer stop()
+
+		loads := src.count()
+		fake.Set(epoch.Add(-time.Second))
+
+		if _, err := v.Get(); !errors.Is(err, live.ErrStale) {
+			t.Fatalf("Get() error = %v, want ErrStale", err)
+		}
+
+		synctest.Wait()
+		wantValue(t, v, "one")
+
+		if got := src.count(); got != loads+1 {
+			t.Errorf("loads = %d, want %d", got, loads+1)
+		}
+	})
+}
+
+// A callback stopped by an earlier one is not called for the same swap.
+func TestOnChangeStopDuringDelivery(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		src := &source{}
+		src.set(1, "r", "v")
+		v := newValue(t, src.load)
+
+		var stopB func()
+
+		ran := 0
+
+		v.OnChange(func(live.Snapshot[string]) { stopB() })
+		stopB = v.OnChange(func(live.Snapshot[string]) { ran++ })
+
+		confirm(t, v)
+		synctest.Wait()
+
+		if ran != 0 {
+			t.Errorf("the stopped callback ran %d times", ran)
 		}
 	})
 }

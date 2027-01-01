@@ -58,7 +58,8 @@ func WithBackoff(p backoff.Policy) Option {
 
 // WithLoadTimeout sets the longest a load may take, counted from its start:
 // after that its context is canceled and the load counts as failed, though a
-// late answer still applies. It is also the longest [Value.Run] and
+// late answer still applies. A late answer does not end staleness (see
+// [Value.Get]). It is also the longest [Value.Run] and
 // [Value.GetFresh] wait, including the wait for a load already in progress; a
 // caller that gives up does not shorten the time of a load. It must be
 // positive. The default is [DefaultLoadTimeout].

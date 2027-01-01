@@ -59,8 +59,8 @@ stop := value.OnChange(func(s live.Snapshot[Flags]) {
 defer stop()
 ```
 
-Calls are made one at a time. A callback that is already running when `stop`
-returns may still finish.
+Calls are made one at a time. A call already being delivered when `stop`
+returns may still start and run to its end.
 
 ## A sequence that went back
 

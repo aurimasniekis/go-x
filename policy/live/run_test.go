@@ -148,6 +148,9 @@ func TestRunBackoffAndStaleness(t *testing.T) {
 		time.Sleep(time.Second)
 		synctest.Wait()
 
+		// Read before Get, which kicks Run on finding the value stale.
+		loads := src.times()
+
 		if _, err := v.Get(); !errors.Is(err, live.ErrStale) {
 			t.Errorf("Get() error = %v, want ErrStale", err)
 		}
@@ -159,7 +162,7 @@ func TestRunBackoffAndStaleness(t *testing.T) {
 			8 * time.Second, 15 * time.Second, 15 * time.Second,
 		}
 
-		if got := gaps(src.times()); !slices.Equal(got, want) {
+		if got := gaps(loads); !slices.Equal(got, want) {
 			t.Errorf("waits = %v, want %v", got, want)
 		}
 
