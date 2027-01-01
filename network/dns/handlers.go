@@ -11,8 +11,9 @@ import (
 
 // Arrival answers every name that allow accepts with the address the query
 // arrived at, [Query.Local], so that the client connects back to the same
-// gateway listener. It never looks anything up. A nil allow accepts every valid name. A name allow
-// does not accept does not exist; an error from allow becomes SERVFAIL.
+// gateway listener. It never looks anything up. A nil allow accepts every valid
+// name. A name allow does not accept does not exist; an error from allow becomes
+// SERVFAIL.
 //
 // The arrival address has one family: a query that arrived over IPv4 gets an A
 // record and no AAAA data, and the other way round.

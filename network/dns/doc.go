@@ -20,10 +20,10 @@
 // and classes other than IN are refused. Messages that are not one well-formed
 // query are dropped or answered with an error, and never reach the handler.
 //
-// # Limits
-//
 // Behind destination address translation the server does not see the address a
 // client asked; see [Arrival].
+//
+// # Limits
 //
 // Each call of ServePacket and Serve has its own query rate and concurrency
 // limit, shared by everybody who talks to that socket or listener; Serve also

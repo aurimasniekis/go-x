@@ -46,9 +46,12 @@ func WithRateLimit(perSecond float64, burst int) Option {
 	}
 }
 
-// WithConcurrency limits how many queries of one socket or listener are with the
-// handler at the same time; writing the response does not count. A UDP query over the limit is dropped, a TCP query
-// is refused; neither waits. The default is [DefaultConcurrency].
+// WithConcurrency limits how many queries of one socket or listener are handled
+// at the same time. A TCP query counts while it is with the handler. A UDP query
+// counts until its response is also written and the observer has returned, so
+// that neither can pile up queries by stalling. A UDP query over the limit is
+// dropped, a TCP query is refused; neither waits. The default is
+// [DefaultConcurrency].
 func WithConcurrency(n int) Option {
 	return func(s *Server) error {
 		if n < 1 {
@@ -120,8 +123,9 @@ func WithTimeout(d time.Duration) Option {
 }
 
 // WithClock sets the source of the current time for the rate limit. Timeouts
-// and connection deadlines always use the system clock. The default is
-// [time.Now].
+// and connection deadlines always use the system clock. The clock should not go
+// backwards: after a step back the limit does not refill until the clock has
+// caught up. The default is [time.Now].
 func WithClock(now func() time.Time) Option {
 	return func(s *Server) error {
 		if now == nil {
@@ -135,10 +139,11 @@ func WithClock(now func() time.Time) Option {
 }
 
 // WithObserver calls f once for every message the server reads and for every
-// connection it turns away, after the response was written if there is one. f
-// is called from several goroutines, including the ones that read, so it must
-// be safe for concurrent use and quick. Calls are not rate limited: messages
-// that are dropped or over a limit are reported too.
+// connection it turns away, after the response was written if there is one. A
+// query still waiting for the rate limit when serving ends is not reported. f is
+// called from several goroutines, including the ones that read, so it must be
+// safe for concurrent use and quick. Calls are not rate limited: messages that
+// are dropped or over a limit are reported too.
 //
 // A panic in f is discarded. f must not call [runtime.Goexit] (as
 // testing.T.FailNow does): on a goroutine that reads, it ends the serving

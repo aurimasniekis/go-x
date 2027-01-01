@@ -325,7 +325,11 @@ func (s *Server) dispatch(ctx context.Context, wg *sync.WaitGroup, lim *limits, 
 	}
 
 	if !s.admit(ctx, lim, stream) {
-		s.observe(Event{Query: q, Outcome: OutcomeLimited})
+		// A query still waiting when serving ends was not turned away by the
+		// limit.
+		if !stream || ctx.Err() == nil {
+			s.observe(Event{Query: q, Outcome: OutcomeLimited})
+		}
 
 		return !stream
 	}
@@ -339,7 +343,18 @@ func (s *Server) dispatch(ctx context.Context, wg *sync.WaitGroup, lim *limits, 
 		wg.Go(func() {
 			defer x.finish()
 
-			s.resolve(ctx, &req, x, q, lim.release)
+			release := lim.release
+
+			// A datagram keeps its place until its response is written and
+			// observed: nothing else bounds the goroutines if either stalls.
+			// A stream is bounded by maxPending.
+			if !stream {
+				defer lim.release()
+
+				release = func() {}
+			}
+
+			s.resolve(ctx, &req, x, q, release)
 		})
 	case stream:
 		s.reply(&req, x, q, dnsmessage.RCodeRefused, OutcomeLimited)
@@ -397,9 +412,9 @@ func (s *Server) write(req *request, x exchange, rcode dnsmessage.RCode, addrs [
 }
 
 // resolve asks the handler and sends what it says. The response is sent even if
-// the handler panics or ends its goroutine. release gives back the place in the
-// concurrency limit as soon as the handler is done, so that a client that does
-// not read its responses does not hold it.
+// the handler panics or ends its goroutine. release is called as soon as the
+// handler is done: for a stream it gives back the place in the concurrency
+// limit, so that a client that does not read its responses does not hold it.
 func (s *Server) resolve(ctx context.Context, req *request, x exchange, q Query, release func()) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()

@@ -268,6 +268,76 @@ func TestPendingResponsesOfOneConnection(t *testing.T) {
 	})
 }
 
+// A message that never reaches the handler gives its place among the pending
+// queries of the connection back.
+func TestRefusedQueriesKeepNoPlace(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		p := newPipes()
+		stop := serve(t, p, answering(dns.Answer{Kind: dns.NoData}, nil))
+
+		defer stop()
+
+		c := p.dial()
+		defer func() { _ = c.Close() }()
+
+		// One more than a connection may have pending.
+		for id := range uint16(33) {
+			if _, err := c.Write(frame(query{id: id, name: "single"}.pack(t))); err != nil {
+				t.Fatal(err)
+			}
+
+			if m := readFrame(t, c); m.RCode != dnsmessage.RCodeRefused {
+				t.Fatalf("query %d: rcode %v", id, m.RCode)
+			}
+		}
+
+		sendFrame(t, c, 40)
+
+		if m := readFrame(t, c); m.ID != 40 || m.RCode != dnsmessage.RCodeSuccess {
+			t.Errorf("response %d: rcode %v", m.ID, m.RCode)
+		}
+	})
+}
+
+func TestCancelEndsRateLimitPause(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		var limited atomic.Int32
+
+		p := newPipes()
+		stop := serve(t, p, answering(dns.Answer{Kind: dns.NoData}, nil),
+			dns.WithRateLimit(1e-6, 1),
+			dns.WithObserver(func(e dns.Event) {
+				if e.Outcome == dns.OutcomeLimited {
+					limited.Add(1)
+				}
+			}))
+
+		c := p.dial()
+		defer func() { _ = c.Close() }()
+
+		sendFrame(t, c, 1)
+		readFrame(t, c)
+		sendFrame(t, c, 2)
+		synctest.Wait()
+
+		begin := time.Now()
+
+		stop()
+
+		if got := time.Since(begin); got != 0 {
+			t.Errorf("stopping took %v", got)
+		}
+
+		if got := limited.Load(); got != 0 {
+			t.Errorf("%d limited events at shutdown", got)
+		}
+	})
+}
+
 func TestStreamOverRateLimit(t *testing.T) {
 	t.Parallel()
 

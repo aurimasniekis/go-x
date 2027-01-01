@@ -36,7 +36,7 @@ clients that must not affect each other their own sockets.
 | Option | Default | Over the limit |
 | ------ | ------- | -------------- |
 | `WithRateLimit` | 500 per second, bursts of 1000 | UDP: dropped. TCP: the connection is not read until there is room |
-| `WithConcurrency` | 128 queries with the handler | UDP: dropped. TCP: `REFUSED` |
+| `WithConcurrency` | 128 queries being handled | UDP: dropped. TCP: `REFUSED` |
 | `WithMaxConns` | 128 connections | closed at once |
 | `WithIdleTimeout` | 30 seconds | connection closed |
 | `WithWriteTimeout` | 2 seconds to take a response | connection closed |
@@ -45,8 +45,15 @@ clients that must not affect each other their own sockets.
 A connection that has waited for the rate limit as long as the idle timeout is
 closed. Each connection also has at most 32 queries whose responses are not
 written yet; it is not read until one is. A client that does not read its
-responses therefore holds up only its own connection: a query leaves the
+responses therefore holds up only its own connection: a TCP query leaves the
 concurrency limit when the handler returns, before the response is written.
+
+A UDP query stays in the concurrency limit until its response is written and
+the observer has returned. A socket or observer that stalls therefore fills the
+limit, and further UDP queries are dropped instead of piling up.
+
+A query still waiting for the rate limit when serving ends is not reported to
+the observer.
 
 The rate limit also counts messages that get an error response. Messages that
 are dropped without one (shorter than a header, over 1232 bytes, or

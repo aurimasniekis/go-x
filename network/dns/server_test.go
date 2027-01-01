@@ -385,14 +385,15 @@ func TestHandlerFailures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			// One slot: the second query shows that the first gave it back.
+			// One slot: the second query shows that the first gave it back. A TCP
+			// query gives it back before the response is written.
 			opts := []dns.Option{dns.WithConcurrency(1)}
 			if errors.Is(tt.want, context.DeadlineExceeded) {
 				opts = append(opts, dns.WithTimeout(1))
 			}
 
 			s := start(t, tt.handler, opts...)
-			c := s.dial(t, "udp")
+			c := s.dial(t, "tcp")
 
 			for id := range uint16(2) {
 				m := ask(t, c, query{id: id, name: "api.example.test"})
@@ -435,6 +436,24 @@ func TestLongestName(t *testing.T) {
 
 	if m := unpack(t, read(t, c)); m.RCode != dnsmessage.RCodeSuccess || got.Load() != 253 {
 		t.Errorf("rcode %v, name of %d bytes", m.RCode, got.Load())
+	}
+}
+
+// A name in an additional record may be a compression pointer.
+func TestAdditionalWithPointerName(t *testing.T) {
+	t.Parallel()
+
+	s := start(t, answering(dns.Answer{Kind: dns.NoData}, nil))
+	c := s.dial(t, "udp")
+
+	msg := query{id: 7, name: "api.example.test"}.pack(t)
+	msg[11] = 1 // one additional record
+	// The name of the question, then type A, class IN, TTL 0 and no data.
+	msg = append(msg, 0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0)
+	send(t, c, msg)
+
+	if m := unpack(t, read(t, c)); m.RCode != dnsmessage.RCodeSuccess {
+		t.Errorf("rcode %v", m.RCode)
 	}
 }
 

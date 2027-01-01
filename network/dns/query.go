@@ -47,9 +47,10 @@ type Answer struct {
 }
 
 // Handler answers queries. An error, a panic, a Kind the package does not
-// define or a return after the context ended becomes SERVFAIL. A Handler must be safe for concurrent use and return
-// when ctx ends: until it returns, it counts against the concurrency limit and
-// keeps [Server.ServePacket] and [Server.Serve] from returning.
+// define or a return after the context ended becomes SERVFAIL. A Handler must be
+// safe for concurrent use and return when ctx ends: until it returns, it counts
+// against the concurrency limit and keeps [Server.ServePacket] and
+// [Server.Serve] from returning.
 type Handler interface {
 	Resolve(ctx context.Context, q Query) (Answer, error)
 }
