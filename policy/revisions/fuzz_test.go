@@ -62,7 +62,7 @@ func FuzzHandler(f *testing.F) {
 		if w.Code >= 500 {
 			t.Fatalf("%q %q %q: %d", method, rawQuery, body, w.Code)
 		}
-		c, err := s.Converged(t.Context(), "rules", 0)
+		c, err := s.Converged(t.Context(), "rules", 1)
 		if err != nil {
 			t.Fatal(err)
 		}

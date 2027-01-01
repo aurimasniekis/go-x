@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -159,7 +160,9 @@ func (c *Client) load(ctx context.Context, name string, have Head) (Revision, He
 		return none(err)
 	}
 	switch {
-	case body.Name != name || body.Number < 1 || body.Sequence < 1:
+	// A store has no sequence above MaxInt64. Taking one would refuse the
+	// honest server from then on.
+	case body.Name != name || body.Number < 1 || body.Sequence < 1 || body.Sequence > math.MaxInt64:
 		return none(fmt.Errorf("%w: not a revision of the name", ErrResponse))
 	case len(body.Content) > c.maxSize:
 		return none(ErrTooLarge)

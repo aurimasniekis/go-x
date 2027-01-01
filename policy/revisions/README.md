@@ -16,8 +16,8 @@ or e-mail template. The package does not parse it.
 - `Prune` deletes old versions, never the active one.
 - `Handler` and `Client` distribute the active version over HTTP, with long
   polling. A client never takes an older version than it holds.
-- Followers report what they serve, and `Converged` says who applied a
-  version.
+- Followers report what they serve. `Converged` says who applied a version,
+  and `Done` whether every known one did.
 
 ## Install
 
@@ -79,10 +79,14 @@ err = client.Report(ctx, revisions.Follower{
 
 // Back in the first process.
 c, err := store.Converged(ctx, "rules", head.Sequence)
-// c.Applied, c.Behind, c.Silent, c.Done()
+// c.Applied, c.Behind, c.Silent
+if c.Done() && len(c.Missing("gateway-1", "gateway-2")) == 0 {
+    // Every expected follower said that it applied it.
+}
 ```
 
-`Converged` knows only those that reported. Read
+`Done` rests on what followers report, and `Expired` is a weaker statement
+about the ones that went quiet. `Converged` knows only those that reported. Read
 [distributing versions](docs/distribution.md) before you rely on it.
 
 ## Rules to know

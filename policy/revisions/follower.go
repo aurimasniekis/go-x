@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-x/sqlitedb"
@@ -48,47 +51,115 @@ type Follower struct {
 	Pending int
 	// MaxAge is how long the follower serves a revision it cannot confirm,
 	// such as the maximum age of its policy/live value. It is positive, at
-	// most [MaxFollowerAge], and kept in whole milliseconds, rounded up.
+	// most [MaxFollowerAge], and kept in whole milliseconds, rounded up. It
+	// counts from the start of the load that confirmed the revision, as
+	// policy/live does.
 	MaxAge time.Duration
 	// ConfirmedAt is when the store took the report. [Store.Report] sets it
 	// and ignores what it is given.
 	ConfirmedAt time.Time
 	// Error says why the newest revision was not applied: UTF-8 of at most
-	// [MaxFollowerErrorSize] bytes, empty when nothing failed. It is stored
-	// and shown as it is, so it must hold no secrets.
+	// [MaxFollowerErrorSize] bytes, empty when nothing failed. It must hold no
+	// secrets. [Store.Report] replaces control characters, line breaks
+	// included, with spaces. It is still the follower's text: do not trust it,
+	// and escape it for where you show it.
 	Error string
 }
 
-// Convergence says who serves at least Sequence of Name, as of one moment. The
-// followers of each list are ordered by ID.
+// Convergence says who serves at least Sequence of Name, as of one moment. Every
+// known follower is in exactly one of Applied, Behind and Silent, and each list
+// is ordered by ID. The zero Convergence is neither [Convergence.Done] nor
+// [Convergence.Expired].
 //
 // It knows only the followers that reported and were not forgotten. A process
-// that should follow and never reported is in no list: compare with your own
-// list of processes.
+// that should follow and never reported is in no list: ask
+// [Convergence.Missing].
 type Convergence struct {
 	Name     string
 	Sequence uint64
 	// Applied reported within their MaxAge, serve at least Sequence and have
 	// no pending work.
 	Applied []Follower
-	// Behind reported within their MaxAge and are not Applied: they may
-	// serve something older.
+	// Behind are neither Applied nor Silent: they may serve something older.
+	// Shortly after an activation it can also hold one that reported Sequence
+	// with nothing pending and then missed its next report.
 	Behind []Follower
-	// Silent were not heard of for longer than their MaxAge, whatever they
-	// said last. A healthy follower refuses to serve by now; work it reported
-	// as Pending may still be running.
+	// Silent are those for which both the last report and the activation of
+	// the current head are more than their MaxAge ago, whatever they said
+	// last. A healthy one refuses to serve what it held before that
+	// activation; work it reported as Pending may still be running.
 	Silent []Follower
 	// Diverged hold something the store does not: a sequence above the stored
 	// one, or the stored one with another digest, as after a database was
 	// restored from a backup. Each is also in Behind or Silent, never in
 	// Applied.
 	Diverged []Follower
+	// LimitReached reports that the name has [WithMaxFollowers] followers or
+	// more, so that the report of another one is refused and it is in no list.
+	LimitReached bool
 }
 
-// Done reports that no follower that is still heard of is Behind. It is true
-// also when no follower is known at all, and it says nothing about the Pending
-// work of Silent followers.
-func (c Convergence) Done() bool { return len(c.Behind) == 0 }
+// Done reports that no known follower still acts on anything older than
+// Sequence. It is true only with evidence: at least one follower is known,
+// every one of them, Silent ones included, last reported at least Sequence with
+// no pending work and is not Diverged, and the limit of followers is not
+// reached. Remove a process that is gone for good with [Store.Forget]; it
+// otherwise can keep Done false.
+//
+// It rests on what followers report, and knows nothing about a process that is
+// in no list: check [Convergence.Missing] too. That includes one whose report
+// was refused because its ID already reports for [WithMaxFollowedNames] names.
+func (c Convergence) Done() bool {
+	return c.evidence() && len(c.Diverged) == 0 &&
+		c.confirmed(c.Applied) && c.confirmed(c.Behind) && c.confirmed(c.Silent)
+}
+
+// Expired is the weaker statement: every follower that has not confirmed
+// Sequence, as [Convergence.Done] requires, is Silent, so that a healthy one
+// refuses by now. It is false without evidence, in the same cases as Done: no
+// known follower, or the limit of followers reached. Done implies Expired.
+//
+// It does not cover work that is still open, such as a stream that a Silent
+// follower started before it went quiet. It relies on the clocks: a step of the
+// store's clock forward makes followers Silent too early, and an activation
+// transaction ([Store.ActivateTx]) that stays open shortens the wait by as long
+// as it took to commit. It knows nothing about processes that are in no list.
+func (c Convergence) Expired() bool { return c.evidence() && c.confirmed(c.Behind) }
+
+// Missing returns those of ids that are in no list: they never reported about
+// the name, or were forgotten. The order is that of ids.
+func (c Convergence) Missing(ids ...string) []string {
+	known := map[string]bool{}
+	for _, list := range [][]Follower{c.Applied, c.Behind, c.Silent} {
+		for _, f := range list {
+			known[f.ID] = true
+		}
+	}
+	var missing []string
+	for _, id := range ids {
+		if !known[id] {
+			missing = append(missing, id)
+		}
+	}
+	return missing
+}
+
+// evidence reports that there is something to draw a conclusion from.
+func (c Convergence) evidence() bool {
+	return c.Sequence > 0 && !c.LimitReached && len(c.Applied)+len(c.Behind)+len(c.Silent) > 0
+}
+
+// confirmed reports that every follower of list last said that it serves at
+// least Sequence with nothing pending, and is not Diverged.
+func (c Convergence) confirmed(list []Follower) bool {
+	for _, f := range list {
+		diverged := slices.ContainsFunc(c.Diverged, func(d Follower) bool { return d.ID == f.ID })
+		if diverged || f.Sequence < c.Sequence || f.Pending != 0 {
+			return false
+		}
+	}
+	return true
+}
 
 // Report stores what a follower says, replacing what it said before about the
 // same name. The store's clock gives ConfirmedAt. The tables of
@@ -130,26 +201,42 @@ func (s *Store) ReportTx(ctx context.Context, q Querier, f Follower) error {
 		" (name, follower_id, sequence, digest, pending, max_age, confirmed_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"+
 		" ON CONFLICT (name, follower_id) DO UPDATE SET sequence = excluded.sequence, digest = excluded.digest,"+
 		" pending = excluded.pending, max_age = excluded.max_age, confirmed_at = excluded.confirmed_at, error = excluded.error",
-		f.Name, f.ID, int64(f.Sequence), f.Digest, f.Pending, maxAge, sqlitedb.Millis(s.cfg.now()), f.Error)
+		f.Name, f.ID, int64(f.Sequence), f.Digest, f.Pending, maxAge, sqlitedb.Millis(s.cfg.now()), printable(f.Error))
 	if err != nil {
 		return wrap(what, err)
 	}
 	return nil
 }
 
-// checkRoom refuses a row that would be new and one too many.
+// printable replaces every control character of s with a space.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// checkRoom refuses a row that would be new and one too many. It counts only
+// for a new row, so that a report of a known follower costs one lookup.
 func (s *Store) checkRoom(ctx context.Context, q Querier, name, id string) error {
 	var exists, ofName, ofID int
-	err := q.QueryRowContext(ctx, "SELECT"+
-		" EXISTS (SELECT 1 FROM "+s.cfg.tables.Followers+" WHERE name = ?1 AND follower_id = ?2),"+
+	err := q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+s.cfg.tables.Followers+
+		" WHERE name = ? AND follower_id = ?)", name, id).Scan(&exists)
+	if err != nil {
+		return fmt.Errorf("find follower: %w", err)
+	}
+	if exists != 0 {
+		return nil
+	}
+	err = q.QueryRowContext(ctx, "SELECT"+
 		" (SELECT COUNT(*) FROM "+s.cfg.tables.Followers+" WHERE name = ?1),"+
 		" (SELECT COUNT(*) FROM "+s.cfg.tables.Followers+" WHERE follower_id = ?2)", name, id).
-		Scan(&exists, &ofName, &ofID)
+		Scan(&ofName, &ofID)
 	switch {
 	case err != nil:
 		return fmt.Errorf("count followers: %w", err)
-	case exists != 0:
-		return nil
 	case ofName >= s.cfg.maxFollowers:
 		return fmt.Errorf("%w: the name has %d followers", ErrFollowerLimit, ofName)
 	case ofID >= s.cfg.maxFollowed:
@@ -197,14 +284,16 @@ func checkID(id string) error {
 // the current sequence: a follower that holds a revision from before a
 // restored backup, under a number the store has since passed, is not noticed.
 //
-// Ages are counted on the store's clock. The error wraps [ErrInvalidOption]
-// for an invalid name or sequence, [ErrCorrupt], or a database error.
+// Ages are counted on the store's clock, which also set the activation time of
+// the head. The error wraps [ErrInvalidOption] for an invalid name, a sequence
+// of 0 or one above the stored sequence of the name (which is 0 for a name that
+// has no activation), [ErrCorrupt], or a database error.
 func (s *Store) Converged(ctx context.Context, name string, sequence uint64) (Convergence, error) {
 	if err := checkName(name); err != nil {
 		return Convergence{}, err
 	}
-	if sequence > math.MaxInt64 {
-		return Convergence{}, fmt.Errorf("revisions: converged %q: %w: sequence is too large", name, ErrInvalidOption)
+	if sequence == 0 {
+		return Convergence{}, fmt.Errorf("revisions: converged %q: %w: sequence 0 is no activation", name, ErrInvalidOption)
 	}
 	var c Convergence
 	err := s.db.ReadTx(ctx, "revisions.converged", func(tx *sqlitedb.Tx) error {
@@ -221,20 +310,25 @@ func (s *Store) Converged(ctx context.Context, name string, sequence uint64) (Co
 func (s *Store) converged(ctx context.Context, tx *sqlitedb.Tx, c *Convergence) error {
 	// The head the store holds now, to find the followers that hold another.
 	var (
-		current int64
-		digest  sql.Null[string]
+		current   int64
+		digest    sql.Null[string]
+		activated sql.Null[int64]
 	)
-	err := tx.QueryRowContext(ctx, "SELECT h.sequence, r.digest FROM "+s.cfg.tables.Heads+" AS h LEFT JOIN "+
+	err := tx.QueryRowContext(ctx, "SELECT h.sequence, r.digest, h.activated_at FROM "+s.cfg.tables.Heads+" AS h LEFT JOIN "+
 		s.cfg.tables.Revisions+" AS r ON r.name = h.name AND r.number = h.active WHERE h.name = ?", c.Name).
-		Scan(&current, &digest)
+		Scan(&current, &digest, &activated)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
-	if err == nil && (current < 0 || (current > 0 && !digest.Valid)) {
+	if err == nil && (current < 0 || (current > 0 && (!digest.Valid || !activated.Valid))) {
 		err = ErrCorrupt
 	}
 	if err != nil {
 		return wrap(fmt.Sprintf("converged %q: head", c.Name), err)
+	}
+	// A current sequence is never negative.
+	if c.Sequence > uint64(current) {
+		return fmt.Errorf("revisions: converged %q: %w: sequence %d is above the stored %d", c.Name, ErrInvalidOption, c.Sequence, current)
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT follower_id, sequence, digest, pending, max_age, confirmed_at, error FROM "+
 		s.cfg.tables.Followers+" WHERE name = ? ORDER BY follower_id", c.Name)
@@ -256,9 +350,11 @@ func (s *Store) converged(ctx context.Context, tx *sqlitedb.Tx, c *Convergence) 
 			c.Diverged = append(c.Diverged, f)
 		}
 		switch {
-		case now-confirmed > maxAge:
+		// A follower can have loaded, and so confirmed the older revision,
+		// after its last report and up to the activation.
+		case now-confirmed > maxAge && now-activated.V > maxAge:
 			c.Silent = append(c.Silent, f)
-		case !diverged && f.Sequence >= c.Sequence && f.Pending == 0:
+		case !diverged && f.Sequence >= c.Sequence && f.Pending == 0 && now-confirmed <= maxAge:
 			c.Applied = append(c.Applied, f)
 		default:
 			c.Behind = append(c.Behind, f)
@@ -267,6 +363,7 @@ func (s *Store) converged(ctx context.Context, tx *sqlitedb.Tx, c *Convergence) 
 	if err := rows.Err(); err != nil {
 		return wrap(fmt.Sprintf("converged %q: followers", c.Name), err)
 	}
+	c.LimitReached = len(c.Applied)+len(c.Behind)+len(c.Silent) >= s.cfg.maxFollowers
 	return nil
 }
 

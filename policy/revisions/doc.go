@@ -13,7 +13,9 @@
 // Other processes follow over HTTP: [Handler] serves active revisions, with
 // long polling, and a [Client] loads them and refuses to go back to an older
 // one. Followers report what they serve, [Store.Report], and [Store.Converged]
-// says who has applied a sequence. Reports need the table of
+// says who has applied a sequence; [Convergence.Done] says whether every known
+// follower did, and [Convergence.Expired] whether the others have gone quiet
+// for long enough. Reports need the table of
 // [FollowersSchema], installed by [InstallFollowers].
 //
 // Writers do not overwrite each other: Append takes the latest number the

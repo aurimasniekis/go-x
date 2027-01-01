@@ -238,6 +238,8 @@ if err != nil {
     panic(err)
 }
 fmt.Println("done:", c.Done())
+// Compare with the processes that should be there.
+fmt.Println("missing:", c.Missing("new", "old", "spare"))
 for _, f := range c.Applied {
     fmt.Println("applied:", f.ID)
 }
@@ -260,6 +262,7 @@ Output:
 
 ```text
 done: false
+missing: [spare]
 applied: new
 behind: old
 done: true

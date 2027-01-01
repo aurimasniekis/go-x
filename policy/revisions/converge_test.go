@@ -79,9 +79,6 @@ func wantGroups(tb testing.TB, s *revisions.Store, name string, sequence uint64,
 	if got != want || c.Name != name || c.Sequence != sequence {
 		tb.Fatalf("Converged(%q, %d) = %+v, want %+v", name, sequence, got, want)
 	}
-	if c.Done() != (want.behind == "") {
-		tb.Fatalf("Done = %t with behind %q", c.Done(), want.behind)
-	}
 	return c
 }
 
@@ -142,15 +139,11 @@ func TestConvergedDiverged(t *testing.T) {
 	for _, f := range []revisions.Follower{ahead, other, serving("same", head)} {
 		report(t, s, f)
 	}
-	wantGroups(t, s, "rules", head.Sequence, groups{applied: "same", behind: "ahead,other", diverged: "ahead,other"})
+	c := wantGroups(t, s, "rules", head.Sequence, groups{applied: "same", behind: "ahead,other", diverged: "ahead,other"})
+	wantDone(t, c, false, false)
 	clk.Advance(time.Hour)
-	wantGroups(t, s, "rules", head.Sequence, groups{silent: "ahead,other,same", diverged: "ahead,other"})
-
-	// A name that the store does not hold at all.
-	gone := serving("gone", head)
-	gone.Name = "unknown"
-	report(t, s, gone)
-	wantGroups(t, s, "unknown", 0, groups{behind: "gone", diverged: "gone"})
+	c = wantGroups(t, s, "rules", head.Sequence, groups{silent: "ahead,other,same", diverged: "ahead,other"})
+	wantDone(t, c, false, true)
 }
 
 func TestReportReplacesAndForget(t *testing.T) {
@@ -223,14 +216,17 @@ func TestFollowerArguments(t *testing.T) {
 		"forget in a DB":      s.ForgetTx(ctx, db.Write(), "rules", "a"),
 		"forget invalid name": s.Forget(ctx, "a b", "a"),
 		"forget invalid id":   s.Forget(ctx, "rules", ""),
-		"converged name":      second(s.Converged(ctx, "a b", 0)),
+		"converged name":      second(s.Converged(ctx, "a b", 1)),
 		"converged sequence":  second(s.Converged(ctx, "rules", 1<<63)),
+		"converged zero":      second(s.Converged(ctx, "rules", 0)),
+		"converged above":     second(s.Converged(ctx, "rules", ok.Sequence+1)),
+		"converged unknown":   second(s.Converged(ctx, "rulse", ok.Sequence)),
 	} {
 		if !errors.Is(err, revisions.ErrInvalidOption) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	wantGroups(t, s, "rules", 0, groups{})
+	wantGroups(t, s, "rules", ok.Sequence, groups{})
 }
 
 func TestFollowerLimits(t *testing.T) {
@@ -313,8 +309,9 @@ func TestFollowersCustomTable(t *testing.T) {
 	t.Parallel()
 	opt := revisions.WithTables(revisions.Tables{Followers: "app_followers"})
 	s, db, _ := newFollowed(t, opt)
-	report(t, s, revisions.Follower{ID: "a", Name: "rules", MaxAge: time.Second})
-	wantGroups(t, s, "rules", 0, groups{applied: "a"})
+	head := publish(t, s, "rules", "v1")
+	report(t, s, serving("a", head))
+	wantGroups(t, s, "rules", head.Sequence, groups{applied: "a"})
 	if err := revisions.VerifyFollowers(t.Context(), db); !errors.Is(err, revisions.ErrTableMissing) {
 		t.Fatalf("default name: %v", err)
 	}
@@ -343,8 +340,14 @@ func TestFollowersCorruptAndClosed(t *testing.T) {
 	s, db, _ := newFollowed(t)
 	ctx := t.Context()
 	head := publish(t, s, "rules", "v1")
-	exec(t, db, "DELETE FROM revisions")
-	if _, err := s.Converged(ctx, "rules", head.Sequence); !errors.Is(err, revisions.ErrCorrupt) {
+	other := publish(t, s, "other", "v1")
+	exec(t, db, "UPDATE revision_heads SET activated_at = NULL WHERE name = 'other'")
+	if _, err := s.Converged(ctx, "other", other.Sequence); !errors.Is(err, revisions.ErrCorrupt) {
+		t.Fatalf("Converged without the activation time: %v", err)
+	}
+	exec(t, db, "UPDATE revision_heads SET activated_at = 1 WHERE name = 'other'")
+	exec(t, db, "DELETE FROM revisions WHERE name = 'other'")
+	if _, err := s.Converged(ctx, "other", other.Sequence); !errors.Is(err, revisions.ErrCorrupt) {
 		t.Fatalf("Converged without the active revision: %v", err)
 	}
 	exec(t, db, "DROP TABLE revision_followers")
@@ -354,7 +357,7 @@ func TestFollowersCorruptAndClosed(t *testing.T) {
 	if err := s.Forget(ctx, "rules", "a"); err == nil {
 		t.Fatal("Forget without its table")
 	}
-	if _, err := s.Converged(ctx, "other", 0); err == nil {
+	if _, err := s.Converged(ctx, "rules", head.Sequence); err == nil {
 		t.Fatal("Converged without its table")
 	}
 	if err := db.Close(); err != nil {
@@ -363,7 +366,7 @@ func TestFollowersCorruptAndClosed(t *testing.T) {
 	for name, err := range map[string]error{
 		"report":    s.Report(ctx, serving("a", head)),
 		"forget":    s.Forget(ctx, "rules", "a"),
-		"converged": second(s.Converged(ctx, "rules", 0)),
+		"converged": second(s.Converged(ctx, "rules", head.Sequence)),
 	} {
 		if err == nil || !strings.HasPrefix(err.Error(), "revisions: ") {
 			t.Errorf("%s: %s", name, strconv.Quote(errString(err)))

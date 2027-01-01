@@ -85,6 +85,24 @@ func await(tb testing.TB, clk *clock.Fake) {
 	}
 }
 
+// awaitHeld is await that fails, and does not hang, when the request is
+// answered instead of held or stops rechecking.
+func awaitHeld(tb testing.TB, clk *clock.Fake, out <-chan loaded) {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(tb.Context(), 10*time.Second)
+	defer cancel()
+	waiting := make(chan error, 1)
+	go func() { waiting <- clk.AwaitWaiters(ctx, 2) }()
+	select {
+	case err := <-waiting:
+		if err != nil {
+			tb.Fatalf("not held: %v", err)
+		}
+	case l := <-out:
+		tb.Fatalf("answered, not held: %+v", l)
+	}
+}
+
 func TestClientLoad(t *testing.T) {
 	t.Parallel()
 	s, _, _ := newFollowed(t)
@@ -203,7 +221,7 @@ func TestOneFollowerCannotReportForAnother(t *testing.T) {
 	if err := a.Report(ctx, secret); !errors.Is(err, revisions.ErrForbidden) {
 		t.Fatalf("report: %v", err)
 	}
-	wantGroups(t, s, "secret", 0, groups{})
+	wantGroups(t, s, "secret", 1, groups{})
 
 	// No identity, or an empty one without an error, is refused.
 	if err := newClient(t, url, "").Report(ctx, serving("", head)); !errors.Is(err, revisions.ErrForbidden) {
@@ -283,28 +301,134 @@ func TestLongPollWokenByActivate(t *testing.T) {
 	}
 }
 
-// The right to read is asked again before a document that was waited for.
+// The right to read is asked again before any answer to a request that was
+// held, whether or not there is something new.
 func TestLongPollRevoked(t *testing.T) {
+	t.Parallel()
+	denied := errors.New("revoked")
+	tests := []struct {
+		name  string
+		id    string
+		err   error
+		quiet bool // the wait ends with nothing new
+	}{
+		{name: "refused", err: denied},
+		{name: "error with the ID", id: "a", err: denied},
+		{name: "another ID", id: "b"},
+		{name: "nothing new", err: denied, quiet: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s, _, clk := newFollowed(t)
+			head := publish(t, s, "rules", "v1")
+			var (
+				mu    sync.Mutex
+				calls int
+			)
+			url := serve(t, revisions.Handler(s, func(*http.Request) (string, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if calls++; calls > 1 {
+					return tt.id, tt.err
+				}
+				return "a", nil
+			}, revisions.WithWaitClock(clk)))
+			out := start(t.Context(), newClient(t, url, "a", revisions.WithWait(time.Minute)).Loader("rules"), head)
+			await(t, clk)
+			if tt.quiet {
+				clk.Advance(revisions.DefaultMaxWait)
+			} else {
+				publish(t, s, "rules", "v2")
+			}
+			if l := <-out; !errors.Is(l.err, revisions.ErrForbidden) || l.r.Content != nil {
+				t.Fatalf("got %+v", l)
+			}
+		})
+	}
+}
+
+// An error of authorize refuses the request, whatever ID comes with it.
+func TestHandlerAuthorizeError(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newFollowed(t)
+	head := publish(t, s, "rules", "v1")
+	url := serve(t, revisions.Handler(s, func(*http.Request) (string, error) { return "a", errors.New("denied") }))
+	c := newClient(t, url, "a")
+	if _, _, err := c.Loader("rules")(t.Context(), revisions.Head{}); !errors.Is(err, revisions.ErrForbidden) {
+		t.Fatalf("load: %v", err)
+	}
+	if err := c.Report(t.Context(), serving("", head)); !errors.Is(err, revisions.ErrForbidden) {
+		t.Fatalf("report: %v", err)
+	}
+	wantGroups(t, s, "rules", head.Sequence, groups{})
+}
+
+// A long poll that has been answered gives its place to the next one.
+func TestLongPollGivesBackItsPlace(t *testing.T) {
 	t.Parallel()
 	s, _, clk := newFollowed(t)
 	head := publish(t, s, "rules", "v1")
-	var (
-		mu    sync.Mutex
-		calls int
-	)
-	url := serve(t, revisions.Handler(s, func(*http.Request) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if calls++; calls > 1 {
-			return "", errors.New("revoked")
+	url := serve(t, revisions.Handler(s, byHeader, revisions.WithWaitClock(clk), revisions.WithMaxWaiting(1)))
+	load := newClient(t, url, "a", revisions.WithWait(time.Minute)).Loader("rules")
+	for _, content := range []string{"v2", "v3"} {
+		out := start(t.Context(), load, head)
+		awaitHeld(t, clk, out)
+		publish(t, s, "rules", content)
+		l := <-out
+		if l.err != nil || string(l.r.Content) != content {
+			t.Fatalf("got %+v", l)
 		}
-		return "a", nil
-	}, revisions.WithWaitClock(clk)))
-	out := start(t.Context(), newClient(t, url, "a", revisions.WithWait(time.Minute)).Loader("rules"), head)
-	await(t, clk)
-	publish(t, s, "rules", "v2")
-	if l := <-out; !errors.Is(l.err, revisions.ErrForbidden) || l.r.Content != nil {
+		head = l.h
+		clk.Advance(time.Hour) // fire the timers that the answer left behind
+	}
+}
+
+// Rechecks go on for as long as a request is held.
+func TestLongPollKeepsRechecking(t *testing.T) {
+	t.Parallel()
+	s, db, clk := newFollowed(t)
+	other, err := revisions.New(db) // its wake-ups do not reach the handler of s
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := publish(t, s, "rules", "v1")
+	url := serve(t, revisions.Handler(s, byHeader, revisions.WithWaitClock(clk)))
+	load := newClient(t, url, "a", revisions.WithWait(time.Minute)).Loader("rules")
+	out := start(t.Context(), load, head)
+	for range 3 {
+		awaitHeld(t, clk, out)
+		clk.Advance(revisions.DefaultRecheckInterval)
+	}
+	awaitHeld(t, clk, out)
+	publish(t, other, "rules", "v2")
+	clk.Advance(revisions.DefaultRecheckInterval)
+	if l := <-out; l.err != nil || string(l.r.Content) != "v2" {
 		t.Fatalf("got %+v", l)
+	}
+}
+
+// A process that remembers a sequence across restarts can refuse older ones.
+func TestClientMinimumSequence(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newFollowed(t)
+	url := serve(t, revisions.Handler(s, byHeader))
+	load := newClient(t, url, "a").Loader("rules")
+	const remembered = 2
+	floor := revisions.Head{Sequence: remembered - 1}
+	// Before each load, the sequence of the server: none, 1, 2 and 3.
+	for server := range uint64(4) {
+		if server > 0 {
+			publish(t, s, "rules", "next")
+		}
+		r, h, err := load(t.Context(), floor)
+		if server < remembered {
+			if !errors.Is(err, revisions.ErrRegressed) || r.Content != nil {
+				t.Fatalf("server at %d: %+v, %v", server, r, err)
+			}
+		} else if err != nil || h.Sequence != server {
+			t.Fatalf("server at %d: %+v, %v", server, h, err)
+		}
 	}
 }
 
@@ -430,6 +554,7 @@ func TestHandlerRefuses(t *testing.T) {
 		{name: "two reports", method: http.MethodPost, query: "name=rules", contentType: "application/json", body: valid + valid, status: 400, asks: true},
 		{name: "huge", method: http.MethodPost, query: "name=rules", contentType: "application/json", body: `{"error":"` + strings.Repeat("a", 10000) + `"}`, status: 400, asks: true},
 		{name: "huge age", method: http.MethodPost, query: "name=rules", contentType: "application/json", body: `{"max_age_ms":9223372036854775807}`, status: 400, asks: true},
+		{name: "long body", method: http.MethodPost, query: "name=rules", contentType: "application/json", body: `{"max_age_ms":1000,"x":"` + strings.Repeat("a", 10000) + `"}`, status: 400, asks: true},
 		{name: "negative age", method: http.MethodPost, query: "name=rules", contentType: "application/json", body: `{"max_age_ms":-9223372036854775808}`, status: 400, asks: true},
 	}
 	for _, tt := range tests {
@@ -503,11 +628,13 @@ func TestClientReport(t *testing.T) {
 	s, _, _ := newFollowed(t, revisions.WithMaxFollowers(1))
 	url := serve(t, revisions.Handler(s, byHeader))
 	ctx := t.Context()
-	f := revisions.Follower{Name: "rules", MaxAge: time.Microsecond, Error: strings.Repeat("é", 600) + "\xff"}
+	head := publish(t, s, "rules", "v1")
+	f := serving("", head)
+	f.MaxAge, f.Error = time.Microsecond, strings.Repeat("é", 600)+"\xff"
 	if err := newClient(t, url, "a").Report(ctx, f); err != nil {
 		t.Fatal(err)
 	}
-	c := wantGroups(t, s, "rules", 0, groups{applied: "a"})
+	c := wantGroups(t, s, "rules", head.Sequence, groups{applied: "a"})
 	got := c.Applied[0]
 	if got.Error != strings.Repeat("é", 512) || got.MaxAge != time.Millisecond {
 		t.Fatalf("stored %d bytes of error, age %s", len(got.Error), got.MaxAge)
@@ -570,6 +697,7 @@ func TestClientRefusesAnswers(t *testing.T) {
 		{name: "no number", status: 200, body: snapshot("rules", 0, 4, digest), want: revisions.ErrResponse},
 		{name: "no sequence", status: 200, body: snapshot("rules", 1, 0, digest), want: revisions.ErrResponse},
 		{name: "not JSON", status: 200, body: "<html>", want: revisions.ErrResponse},
+		{name: "sequence no store has", status: 200, body: `{"name":"rules","number":1,"sequence":9223372036854775808,"digest":"` + digest + `","content":"aGVsbG8="}`, have: have, want: revisions.ErrResponse},
 		{name: "plain 404", status: 404, body: "not found", have: have, want: revisions.ErrResponse},
 		{name: "redirect", status: 302, header: map[string]string{"Location": "http://elsewhere.invalid/"}, want: revisions.ErrResponse},
 		{name: "unauthorized", status: 401, want: revisions.ErrForbidden},

@@ -68,7 +68,15 @@ r, head, err := load(ctx, held) // held: the zero Head at first
 | anything else | not confirmed: your copy is as old as it was |
 
 A follower that holds a head is never handed an older document. One that has
-just started holds the zero head and takes what it gets.
+just started holds the zero head and takes what it gets. A process that
+remembers the sequence `n` across restarts can ask for at least that: with
+`revisions.Head{Sequence: n - 1}` as `held`, a load returns a document only
+with sequence `n` or above, and `ErrRegressed` while the server has less. That
+does not tell one document at `n` from another.
+
+The client refuses a sequence that no store can have. A follower that was given
+a wrong, high one by a faulty server refuses the honest server from then on;
+restart it.
 
 To use it with `policy/live`, write the loader as in
 [following the active version](following.md), with `load(ctx, known)` where
@@ -80,6 +88,8 @@ handled the same way.
 With `WithWait`, the server holds a request that has nothing new until there
 is something, or the wait ends. It looks again when `Store.Wake` is called,
 and every `WithRecheckInterval` (1 second by default) whether or not it was.
+After a wait it asks `authorize` again before it answers, "unchanged"
+included.
 `Store.Activate` calls `Wake` itself. Call it after your transaction commits
 when you use `ActivateTx`.
 
@@ -115,6 +125,10 @@ err := client.Report(ctx, revisions.Follower{
 })
 ```
 
+`MaxAge` has to be true: it counts from the start of the load that confirmed
+the revision. `Error` is stored with control characters replaced by spaces, and
+is still the follower's text: escape it for where you show it.
+
 Before anything was applied, leave `Sequence` 0 and `Digest` empty. The store
 sets `ConfirmedAt` from its own clock, and the server sets the `ID`: a report
 that names another one is refused.
@@ -127,26 +141,88 @@ head, err := store.Activate(ctx, activation, validate)
 c, err := store.Converged(ctx, "rules", head.Sequence)
 ```
 
+The sequence is one that was activated: 0, and a sequence above the stored one,
+are errors wrapping `ErrInvalidOption`. So a misspelled name is an error, and
+so is asking a restored database about a sequence it does not have.
+
+Every known follower is in one of the first three lists:
+
 | List | Followers that |
 | --- | --- |
 | `Applied` | reported within their maximum age, serve at least that sequence and have no pending work |
-| `Behind` | reported within their maximum age and are not applied |
-| `Silent` | were not heard of for longer than their maximum age |
+| `Behind` | are neither applied nor silent |
+| `Silent` | have both their last report and the activation of the current head more than their maximum age ago |
 | `Diverged` | hold something the store does not; each is also in `Behind` or `Silent` |
 
-`c.Done()` is true when `Behind` is empty. Read what that does not say:
+A follower is not silent right after an activation, however long it has not
+reported: it may have loaded, and so confirmed the old revision, after its last
+report, and it serves that for a maximum age from there.
 
-- A follower that never reported, or was forgotten, is in no list. `Done` is
-  true for a name nobody reported about. Compare with your own list of the
-  processes that should be there.
-- A silent follower refuses by now **if it is healthy**: the age is checked by
-  its own code and clock. The work it last reported as pending may still run.
-- Reports are the follower's own word. Authentication stops one from speaking
-  for another, not from being wrong about itself, and a very small `MaxAge`
-  makes it silent soon.
+### Done
+
+`c.Done()` says that no known follower still acts on anything older. It is true
+only when
+
+- at least one follower is known,
+- every known follower, silent ones included, last reported at least the
+  sequence with no pending work, and is not diverged, and
+- the name has fewer followers than `WithMaxFollowers` (`c.LimitReached` is
+  false).
+
+A silent follower that had not applied the sequence, or had work pending, keeps
+`Done` false until it reports again or you remove it with
+`Forget(ctx, name, id)`. Forget a process only when you know that it is gone:
+one that still runs is back with its next report, and until then nothing counts
+it. Process names that change at every start leave rows behind, which count
+towards the limit until they are forgotten.
+
+What `Done` does not know:
+
+- It rests on what followers report. Authentication stops one from speaking for
+  another, not from being wrong about itself.
+- A process that never reported, or was forgotten, is in no list.
+  `c.Missing(ids...)` returns those of your expected follower IDs that are in
+  none. A report refused with `ErrFollowerLimit` because its ID already
+  reports for too many names leaves the process out too.
 - Ask about the current sequence. See below.
 
-`Forget(ctx, name, id)` removes a process that is gone for good.
+### Expired
+
+`c.Expired()` is weaker: every follower that has not confirmed the sequence is
+silent, so that a healthy one refuses by now. It is false in the cases where
+there is no evidence, as `Done` is: no known follower, or the limit reached.
+It does not cover:
+
+- work that is still open, such as a stream started before the follower went
+  quiet,
+- a follower that is not healthy: its age is checked by its own code and clock,
+- a step of the store's clock forward, which makes followers silent too early,
+- a long activation transaction. `ActivateTx` takes the activation time before
+  the commit, so a follower can confirm the old revision after it. Keep the
+  transaction short, or wait longer by as long as it may take.
+
+## Emergency revocation
+
+To take something away from running processes, and know when it is gone:
+
+1. Activate the version without it. Keep the returned head.
+2. Ask `Converged` about its sequence until both hold:
+
+   ```go
+   c, err := store.Converged(ctx, "rules", head.Sequence)
+   if err != nil {
+       return err
+   }
+   gone := c.Done() && len(c.Missing(expected...)) == 0 // expected: your list
+   ```
+
+3. While that is false, look at who it is: `c.Behind`, `c.Silent`,
+   `c.Diverged` and `c.Missing(expected...)`.
+4. A process that is dead, or that you stop for this, cannot act any more:
+   `Forget` it and take it out of `expected`.
+5. For one that you cannot reach or stop, `c.Expired()` says that, if it is
+   healthy, it refuses new work by now. Work that it had already started may
+   still run. `Expired` says nothing about a process in `Missing`.
 
 ## After a restored backup
 
@@ -169,6 +245,8 @@ tells them apart until it loads again.
 - The client takes documents up to 1 MiB unless `WithMaxDocumentSize` says
   otherwise. A longer one is `ErrTooLarge`.
 - Neither side limits the rate of requests.
+- The server answers with `Cache-Control: no-store`. A proxy that ignores it
+  could repeat an old "unchanged" and so keep confirming an old revision.
 - Long polls keep `http.Server.Shutdown` waiting for up to the maximum wait.
 - The table of reports is not part of `Schema`: install it with
   `InstallFollowers`, or put `FollowersSchema` in a migration and check it with

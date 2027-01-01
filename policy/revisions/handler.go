@@ -124,7 +124,7 @@ type handler struct {
 // ones. With a wait in the request it holds that answer back until there is
 // something new, the wait ends ([WithMaxWait]) or the request is canceled. It
 // looks again on [Store.Wake] and every [WithRecheckInterval], and asks
-// authorize again before it sends a document it has waited for. POST stores a
+// authorize again before it answers a request it has held. POST stores a
 // report under the ID that authorize returned; a report that names another ID
 // is refused with status 403.
 //
@@ -244,12 +244,11 @@ func (h *handler) load(w http.ResponseWriter, r *http.Request, q query, id strin
 			if ctx.Err() != nil {
 				return
 			}
-			// The wait can be long: the caller may have lost the right.
-			if err == nil {
-				if again, aerr := h.authorize(r); aerr != nil || again != id {
-					writeError(w, http.StatusForbidden, "forbidden")
-					return
-				}
+			// The wait can be long: the caller may have lost the right, and
+			// any answer, "unchanged" too, would tell or confirm something.
+			if again, aerr := h.authorize(r); aerr != nil || again != id {
+				writeError(w, http.StatusForbidden, "forbidden")
+				return
 			}
 		default:
 		}
