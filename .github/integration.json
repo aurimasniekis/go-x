@@ -1,4 +1,21 @@
 {
+  "kind": {
+    "kind": {
+      "version": "v0.33.0",
+      "sha256": "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d"
+    },
+    "node_image": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+    "canary_image": "registry.k8s.io/e2e-test-images/agnhost:2.60@sha256:91dd208a8c24aab8f6da6cd1e80128a0f82737fbf6746cdacc27d128962857dc",
+    "calico": {
+      "version": "v3.33.1",
+      "sha256": "3368e62807b949438842e31f46c9b6df741731b4c755d0a622dd062b2cb20495",
+      "images": {
+        "quay.io/calico/calico": "sha256:fc7c26a079896ada2bea3b0bd7732430e0b095a9af726ed2150fe0894d748d4b",
+        "quay.io/calico/node": "sha256:1820b229f4aa6192bd2fc73930fcebd724387e6b8ff944c45061e81529bbd337",
+        "quay.io/calico/third-party-cni-plugins": "sha256:3e1f07559df83c36cc3ff6db7d288e8893893ea9517434d5d9cf1e326737b6f3"
+      }
+    }
+  },
   "suites": [
     {
       "module": "hostexec",
@@ -30,6 +47,24 @@
         "TestIntegrationIsolation/the_relay",
         "TestIntegrationIsolation/the_relay,_binding_alone"
       ]
+    },
+    {
+      "module": "scripts",
+      "suite": "kind",
+      "run": "^TestIntegrationKind",
+      "min_engine": "28.0",
+      "require": [
+        "TestIntegrationKindReady",
+        "TestIntegrationKindDefaultDeny",
+        "TestIntegrationKindDefaultDeny/IPv4",
+        "TestIntegrationKindDefaultDeny/IPv6"
+      ],
+      "cluster": {
+        "dataplanes": ["iptables", "nftables", "ebpf"],
+        "images": {
+          "SMOKE_IMAGE": "registry.k8s.io/e2e-test-images/agnhost:2.60@sha256:91dd208a8c24aab8f6da6cd1e80128a0f82737fbf6746cdacc27d128962857dc"
+        }
+      }
     }
   ]
 }

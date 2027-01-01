@@ -36,6 +36,8 @@ type Report struct {
 	Problems []string
 	// Engine is the version of the Docker engine that was tested, if any.
 	Engine string
+	// Dataplane is the one of the suite's cluster, if it has one.
+	Dataplane string
 }
 
 // OK reports whether every result is verified, there is at least one and
@@ -58,6 +60,9 @@ func (r Report) Markdown(title string) string {
 	fmt.Fprintf(&b, "### %s: %s\n\n", title, verdict)
 	if r.Engine != "" {
 		fmt.Fprintf(&b, "Docker engine %s\n\n", cell(r.Engine))
+	}
+	if r.Dataplane != "" {
+		fmt.Fprintf(&b, "Dataplane %s\n\n", cell(r.Dataplane))
 	}
 	if len(r.Results) > 0 {
 		b.WriteString("| Test | Result | Note |\n| ---- | ------ | ---- |\n")

@@ -24,6 +24,10 @@ const ListFile = ".github/integration.json"
 // WorkflowFile is the workflow that runs the suites.
 const WorkflowFile = ".github/workflows/integration.yml"
 
+// ToolingModule is the module of the repository's own tooling. It is not in the
+// manifest, but may have suites.
+const ToolingModule = "scripts"
+
 // ErrList reports an invalid suite list.
 var ErrList = errors.New("integration: invalid " + ListFile)
 
@@ -50,11 +54,15 @@ type Suite struct {
 	// Containers maps an environment variable to an image pinned by digest;
 	// a container is started from it and the variable holds its name.
 	Containers map[string]string `json:"containers,omitempty"`
+	// Cluster asks for a throwaway kind cluster. It needs Docker.
+	Cluster *Cluster `json:"cluster,omitempty"`
+	// Pins are the list's pins of kind, set by Load on a suite with a cluster.
+	Pins *Pins `json:"-"`
 }
 
 // NeedsDocker reports whether the suite needs a Docker engine.
 func (s Suite) NeedsDocker() bool {
-	return s.Docker || len(s.Images) > 0 || len(s.Containers) > 0
+	return s.Docker || len(s.Images) > 0 || len(s.Containers) > 0 || s.Cluster != nil
 }
 
 var (
@@ -71,6 +79,7 @@ func Load(root string, m *repo.Manifest) ([]Suite, error) {
 		return nil, fmt.Errorf("integration: read list: %w", err)
 	}
 	var list struct {
+		Kind   *Pins   `json:"kind"`
 		Suites []Suite `json:"suites"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -83,12 +92,22 @@ func Load(root string, m *repo.Manifest) ([]Suite, error) {
 		problems = append(problems, "no suites")
 	}
 	seen := map[string]bool{}
-	for _, s := range list.Suites {
+	if list.Kind != nil || slices.ContainsFunc(list.Suites, func(s Suite) bool { return s.Cluster != nil }) {
+		problems = append(problems, list.Kind.check()...)
+	}
+	for i := range list.Suites {
+		s := &list.Suites[i]
 		id := s.Module + "/" + s.Name
 		add := func(format string, args ...any) {
 			problems = append(problems, id+": "+fmt.Sprintf(format, args...))
 		}
-		if _, ok := m.Module(s.Module); !ok {
+		if s.Cluster != nil {
+			s.Pins = list.Kind
+			for _, p := range s.Cluster.check() {
+				add("%s", p)
+			}
+		}
+		if _, ok := m.Module(s.Module); !ok && s.Module != ToolingModule {
 			add("unknown module")
 		}
 		if !namePattern.MatchString(s.Name) {
@@ -131,16 +150,20 @@ func Load(root string, m *repo.Manifest) ([]Suite, error) {
 }
 
 // Select returns the suites a change affects: those of the changed modules
-// (dependents included, as the caller computed them), or every suite when
-// the list or the workflow changed.
+// (dependents included, as the caller computed them), those of the tooling when
+// a file of it changed, or every suite when the list or the workflow changed.
 func Select(suites []Suite, modules, files []string) []Suite {
 	if slices.Contains(files, ListFile) || slices.Contains(files, WorkflowFile) {
 		return suites
 	}
 	var out []Suite
-	for _, s := range suites {
-		if slices.Contains(modules, s.Module) {
-			out = append(out, s)
+	for i := range suites {
+		s := &suites[i]
+		tooling := s.Module == ToolingModule && slices.ContainsFunc(files, func(f string) bool {
+			return strings.HasPrefix(f, ToolingModule+"/")
+		})
+		if tooling || slices.Contains(modules, s.Module) {
+			out = append(out, *s)
 		}
 	}
 	return out
