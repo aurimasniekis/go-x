@@ -7,7 +7,8 @@
 // [New] returns a [Handler]. Mount it with http.StripPrefix behind the
 // application's own authentication, and add no permissive CORS policy to it:
 // only its JSON content type keeps other sites' pages from posting to it. It serves POST /validate, /evaluate,
-// /explain, /test and /compare with JSON bodies.
+// /explain, /test, /compare and /vocabulary with JSON bodies. An answer with
+// status 422 lists what is wrong and where in [Response.Problems].
 //
 // # What it cannot do
 //

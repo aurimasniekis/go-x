@@ -51,6 +51,23 @@ if report.Coverage.Percent() < 80 {
 }
 ```
 
+## Problems and editors
+
+A test file that cannot be used gives every problem it can find, with the line
+and column (in Unicode code points), through `policy.Problems(err)`:
+
+```go
+_, err := policytest.ParseYAML(data)
+for _, p := range policy.Problems(err) {
+    fmt.Printf("%d:%d %s: %s\n", p.Line, p.Column, p.Path, p.Message)
+}
+```
+
+`policytest.DocumentSchema()` is the JSON Schema (2020-12) of a test file, for an
+editor. It cannot say that case names are unique, which members of `expect` go
+together, or whether an input fits the schema of a set; and it refuses `null`
+where the parser reads it as absent.
+
 ## Coverage
 
 A rule is covered when at least one case **matched** it; a default when it was
@@ -144,6 +161,17 @@ characters, such as bidirectional and zero width ones, as escapes like `\n` or
 | 2 | wrong usage |
 | 3 | a file cannot be read or used, or the policies do not compile |
 | 4 | no decision: indeterminate or invalid input |
+
+`validate` prints one line on standard error for each problem it finds, at most
+20, as `file:line:column: path: message`:
+
+```text
+policies/access.yaml:7:15: /rules/0/when: unknown field rol of subject
+```
+
+The column, or the line and the column, are left out where they are not known. A
+position that is only known within an expression is written
+`file: path: line L, column C of the expression: message`.
 
 `evaluate` and `explain` exit 0 only for a decision an enforcer could act on:
 effect `allow` with every obligation named by `-handle`, or typed results. A
