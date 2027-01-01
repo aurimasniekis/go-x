@@ -58,9 +58,10 @@ func (d *Decider) request(ctx context.Context, rules *current, op gateway.Operat
 // at.
 func (d *Decider) weigh(ctx context.Context, rules current, op gateway.Operation) (ruling, gateway.Verdict, error) {
 	in := d.input(ActionRequest, op.Identity, op.Host, op.Port)
+	upgrade := op.Protocol == gateway.ProtocolWebSocket
 	in.Request = &Request{
 		Method: op.Method, Scheme: op.Scheme, Path: op.Path, Query: op.Query,
-		Name: op.Name, Resource: op.Resource,
+		Name: op.Name, Resource: op.Resource, WebSocket: upgrade,
 	}
 	r, err := d.judge(ctx, rules, in, false)
 	if err != nil {
@@ -77,7 +78,6 @@ func (d *Decider) weigh(ctx context.Context, rules current, op gateway.Operation
 	}
 	// Before any approval is looked at, so that none is spent on an upgrade
 	// that cannot run.
-	upgrade := op.Protocol == gateway.ProtocolWebSocket
 	switch {
 	case !upgrade:
 	case !r.webSocket:

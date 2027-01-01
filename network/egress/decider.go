@@ -256,7 +256,10 @@ func WithMaxApprovedFlowsPerTenant(n int) Option {
 // to it. Verdict.Upgrade is set only when a rule also carries
 // [ObligationWebSocket] and no body limit applies; otherwise it is refused with
 // [CodeWebSocket]. A re-decision that refuses makes the gateway cut the open
-// connection.
+// connection. Rules read request.websocket to restrict upgrades alone.
+//
+// This is about requests the gateway sees. A tunnel is opaque and can carry a
+// WebSocket without the obligation.
 //
 // How the client reached the gateway, Operation.Entry, changes no answer.
 //

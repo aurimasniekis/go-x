@@ -15,11 +15,19 @@ Layers, strategies and expressions are the engine's. This page is about what
 
 | `action` | Asked for | `request` | `destination.port` |
 | -------- | --------- | --------- | ------------------ |
-| `network.connect` | a `CONNECT`, before anything else | absent | set |
+| `network.connect` | a connection that may be tunneled or inspected, before anything else | absent | set |
 | `http.request` | each request the gateway can see | set | set |
 | `dns.resolve` | a name lookup, by `Decider.Resolve` | absent | 0 |
 
 Nothing matching is a refusal.
+
+`network.connect` is asked for a `CONNECT`, for a transparent TLS connection
+and for a connection to a forwarded port. `destination.host` is the host of the
+`CONNECT`, the server name the client sent (with the port the client connected
+to), or the configured target of the forward. A forwarded port is a tunnel or
+nothing: it needs a grant with `tls.mode: passthrough`, and in the gateway's
+required mode also `WithTunnelExceptions`. With the passthrough
+[TLS mode](inspection.md), any allow of the connection tunnels it.
 
 ## Attributes
 
@@ -30,6 +38,7 @@ Nothing matching is a refusal.
 | `service` | what `WithService` says about the destination, or `""` |
 | `request.method`, `scheme`, `path`, `query` | the request as it goes upstream |
 | `request.name`, `request.resource` | from the gateway's classifier; `""` and empty when it does not know the request |
+| `request.websocket` | true for a request to upgrade to WebSocket |
 
 Headers and bodies are not visible to rules.
 
@@ -107,16 +116,43 @@ request. To run it also needs a rule that says so:
       - type: websocket.allow
 ```
 
-No other allow permits an upgrade, because the messages that follow are not
+For a request the gateway sees, no other allow permits an upgrade, because the messages that follow are not
 decided or inspected. Without the obligation the upgrade is refused with code
 `websocket_refused`, and so is one that a body limit applies to: the limit
 could not be carried out. Only a grant layer may carry `websocket.allow`: in a
 guard layer or the emergency document it does not compile, since those only
 restrict.
 
-The obligation does nothing to an ordinary request. A rule cannot tell an
-upgrade from a `GET` of the same path, so a deny or an approval on that path
-covers both. An approval of one does not cover the other.
+The obligation does nothing to an ordinary request. A deny or an approval on a
+path covers its upgrades and its ordinary requests alike. An approval of one
+does not cover the other.
+
+### Restricting only WebSockets
+
+`request.websocket` lets a guard layer or the emergency document deny, or ask an
+approval for, the upgrades of a host or path and nothing else:
+
+```yaml
+- id: no-events
+  when: action == "http.request" && destination.host == "api.example.com" && request.websocket
+  result:
+    effect: deny
+```
+
+Added while connections are open, it cuts the open WebSockets and leaves
+ordinary requests running. It allows nothing by itself: `websocket.allow` stays
+necessary.
+
+### Tunnels
+
+A tunnel is opaque. It can carry a WebSocket without `websocket.allow`, and
+there is no `request` in it, so `request.websocket` is missing, as
+`request.method` is. A rule that reads a missing attribute fails, and a
+failing rule refuses the tunnel: when it is asked whether a host may be
+tunneled, such a rule stops the tunnel if the conditions before `request` hold.
+So the deny above also refuses, and cuts, every tunnel to `api.example.com`, and
+one without the host test every tunnel. To stop WebSockets that run through a
+tunnel, stop the tunnel.
 
 An open WebSocket is decided again like every flow. It is cut when the rules no
 longer allow it, including when the obligation is withdrawn or a body limit
