@@ -36,6 +36,28 @@ func boundDevice(t *testing.T, s any) string {
 	return string(bytes.TrimRight(name[:size], "\x00"))
 }
 
+// protocol returns the protocol a socket was made with.
+func protocol(t *testing.T, s any) int {
+	t.Helper()
+	c, ok := s.(syscall.Conn)
+	if !ok {
+		t.Fatalf("no socket in %T", s)
+	}
+	raw, err := c.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got int
+	var optErr error
+	err = raw.Control(func(fd uintptr) {
+		got, optErr = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_PROTOCOL)
+	})
+	if err != nil || optErr != nil {
+		t.Fatal(err, optErr)
+	}
+	return got
+}
+
 // The default sockets of the loopback address are bound to the loopback
 // interface, as are the connections accepted on them.
 func TestDefaultSocketsAreBound(t *testing.T) {
@@ -45,7 +67,7 @@ func TestDefaultSocketsAreBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := ClientConfig{Listen: netip.MustParseAddr("127.0.0.1"), DNS: true}
-	if _, err := c.confine(all, canBindDevice); err != nil {
+	if _, _, err := c.confine(all, canBindDevice); err != nil {
 		t.Fatal(err)
 	}
 	l, err := c.ListenStream(t.Context(), "tcp", "127.0.0.1:0")
@@ -70,6 +92,11 @@ func TestDefaultSocketsAreBound(t *testing.T) {
 	}
 	defer func() { _ = accepted.Close() }()
 
+	// A multipath listener's subflows need not inherit the binding.
+	if got := protocol(t, l); got != syscall.IPPROTO_TCP {
+		t.Errorf("TCP listener of protocol %d, want plain TCP", got)
+	}
+
 	device, _, err := findInterface(all, c.Listen)
 	if err != nil {
 		t.Fatal(err)
@@ -84,8 +111,8 @@ func TestDefaultSocketsAreBound(t *testing.T) {
 func TestBindingFailureStopsListening(t *testing.T) {
 	t.Parallel()
 	c := ClientConfig{Listen: netip.MustParseAddr("127.0.0.1")}
-	gone := []netInterface{{"nosuchdev0", prefixes("127.0.0.1/8")}}
-	if _, err := c.confine(gone, canBindDevice); err != nil {
+	gone := []netInterface{{9, "nosuchdev0", prefixes("127.0.0.1/8")}}
+	if _, _, err := c.confine(gone, canBindDevice); err != nil {
 		t.Fatal(err)
 	}
 	l, err := c.ListenStream(t.Context(), "tcp", "127.0.0.1:0")

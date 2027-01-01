@@ -191,14 +191,14 @@ func TestMuxBoundsQueriesInFlight(t *testing.T) {
 	d := datagram{msg: []byte(testQuery)}
 	seen := map[uint16]bool{}
 	for range maxInFlight {
-		id, ok := m.register(d, s)
-		if !ok || seen[id] {
-			t.Fatalf("register = %d, %t", id, ok)
+		id, err := m.register(d, s)
+		if err != nil || seen[id] {
+			t.Fatalf("register = %d, %v", id, err)
 		}
 		seen[id] = true
 	}
-	if _, ok := m.register(d, s); ok {
-		t.Error("no bound")
+	if _, err := m.register(d, s); !errors.Is(err, errBusy) {
+		t.Errorf("past the bound: %v", err)
 	}
 	// A used identifier is skipped.
 	delete(m.pending, 5)

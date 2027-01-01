@@ -35,6 +35,11 @@ var (
 	// ErrInvalidConfig is returned by [Run] for a configuration it refuses.
 	ErrInvalidConfig = errors.New("relay: invalid configuration")
 
+	// ErrInterfaceLost is returned by [Run] when the interface that holds the
+	// listen address is gone or was recreated. Starting Run again serves the new
+	// one.
+	ErrInterfaceLost = errors.New("relay: the interface of the listen address was lost")
+
 	// ErrInvalidOption is returned by [NewListener] for a bad argument or
 	// option.
 	ErrInvalidOption = errors.New("relay: invalid option")
@@ -56,6 +61,7 @@ const (
 	defaultMaxOpening       = 32
 	defaultDNSStreamAge     = 5 * time.Minute
 	defaultMaxPending       = 256
+	defaultAuthorizeTimeout = 3 * time.Second
 )
 
 // Timers use the time package, not clock.Clock: what is timed here are network

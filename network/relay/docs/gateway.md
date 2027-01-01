@@ -23,8 +23,11 @@ the handshake timeout is refused.
 There are two places, and they can be used together.
 
 **`WithAuthorizer`** runs before `Accept` returns the stream. A stream it refuses
-never reaches the application. Use it always, if the token can be checked from
-the token, the service and the address alone:
+never reaches the application. It has 3 seconds per stream
+(`WithAuthorizeTimeout`): its context then ends, and a later yes is refused.
+Return when the context ends, or the stream keeps its place among the pending
+ones. Use an authorizer always, if the token can be checked from the token, the
+service and the address alone:
 
 ```go
 func checkToken(ctx context.Context, token string, s relay.Service, local netip.AddrPort) error {

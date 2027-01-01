@@ -207,7 +207,20 @@ func dial(tb testing.TB, address string) *net.TCPConn {
 
 func accept(tb testing.TB, l net.Listener) *relay.Conn {
 	tb.Helper()
-	c, err := l.Accept()
+	// A limit, since in a synctest bubble the interface check of a relay keeps
+	// a wait for nothing from being reported as a deadlock.
+	var c net.Conn
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c, err = l.Accept()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Hour):
+		tb.Fatal("nothing to accept")
+	}
 	if err != nil {
 		tb.Fatal(err)
 	}

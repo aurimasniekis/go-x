@@ -51,8 +51,9 @@ type ClientConfig struct {
 	MaxStreams int
 
 	// MaxOpening bounds the streams that are being opened at once: dialed and
-	// not yet accepted by the gateway. Further connections wait their turn,
-	// within HandshakeTimeout. It keeps one busy workload from taking all the
+	// not yet accepted by the gateway. Further connections wait their turn for
+	// at most half of HandshakeTimeout, so that a stream that is opened has at
+	// least the other half to be accepted in. It keeps one busy workload from taking all the
 	// places of a gateway that other relays use too. The stream for DNS over
 	// UDP does not count. Default 32.
 	MaxOpening int
@@ -183,17 +184,18 @@ func (c ClientConfig) withDefaults() (ClientConfig, error) {
 	return c, nil
 }
 
-// confine restricts c to the interface that holds Listen: it returns the
-// networks that may use the relay and makes the default sockets listen on that
-// interface only. supported says whether this system can do the latter.
-func (c *ClientConfig) confine(all []netInterface, supported bool) ([]netip.Prefix, error) {
+// confine restricts c to the interface that holds Listen: it returns that
+// interface and the networks that may use the relay, and makes the default
+// sockets listen on that interface only. supported says whether this system can
+// do the latter.
+func (c *ClientConfig) confine(all []netInterface, supported bool) (netInterface, []netip.Prefix, error) {
 	device, network, err := findInterface(all, c.Listen)
 	if err != nil {
-		return nil, err
+		return netInterface{}, nil, err
 	}
 	needStream, needPacket := c.ListenStream == nil, c.DNS && c.ListenPacket == nil
 	if !supported && (needStream || needPacket) {
-		return nil, fmt.Errorf("%w: sockets cannot be bound to an interface on this system, set ListenStream and ListenPacket", ErrInvalidConfig)
+		return netInterface{}, nil, fmt.Errorf("%w: sockets cannot be bound to an interface on this system, set ListenStream and ListenPacket", ErrInvalidConfig)
 	}
 	lc := &net.ListenConfig{Control: bindToDevice(device)}
 	// A multipath TCP socket need not pass the binding on to its subflows.
@@ -204,7 +206,8 @@ func (c *ClientConfig) confine(all []netInterface, supported bool) ([]netip.Pref
 	if c.ListenPacket == nil {
 		c.ListenPacket = lc.ListenPacket
 	}
-	return append([]netip.Prefix{network}, c.Sources...), nil
+	at := slices.IndexFunc(all, func(i netInterface) bool { return i.name == device })
+	return all[at], append([]netip.Prefix{network}, c.Sources...), nil
 }
 
 // from reports whether a peer is in one of the networks that may use the relay.
@@ -233,7 +236,9 @@ type client struct {
 // no other: its sockets are bound to it (see ListenStream), and connections and
 // datagrams from outside the network of c.Listen on it, and outside Sources,
 // are dropped. If there is not exactly one such interface, or a socket cannot
-// be bound, Run does not start. It opens no connection but those to c.Gateway,
+// be bound, Run does not start. Every 5 seconds it looks whether that interface
+// is still there: one that is gone or was recreated leaves the sockets silent,
+// so Run then returns, for a supervisor to start it again. It opens no connection but those to c.Gateway,
 // resolves no name for the workload, and refuses a workload connection (closes
 // it without reading from it) when the gateway cannot be reached or refuses the
 // stream. It keeps no connection to the gateway for TCP, so it recovers by
@@ -242,18 +247,24 @@ type client struct {
 //
 // When ctx ends every stream is cut and Run returns an error wrapping
 // ctx.Err(). It returns an error wrapping [ErrInvalidConfig] for a
-// configuration it refuses or a listen address it cannot confine itself to, and
+// configuration it refuses or a listen address it cannot confine itself to, one
+// wrapping [ErrInterfaceLost] when the interface is lost, and
 // the error of a listener that cannot be opened or that closed by itself.
 func Run(ctx context.Context, c ClientConfig) error {
+	return run(ctx, c, systemInterfaces)
+}
+
+// run is Run with the source of the interface list given.
+func run(ctx context.Context, c ClientConfig, list func() ([]netInterface, error)) error {
 	c, err := c.withDefaults()
 	if err != nil {
 		return err
 	}
-	interfaces, err := systemInterfaces()
+	interfaces, err := list()
 	if err != nil {
 		return err
 	}
-	allowed, err := c.confine(interfaces, canBindDevice)
+	device, allowed, err := c.confine(interfaces, canBindDevice)
 	if err != nil {
 		return err
 	}
@@ -311,6 +322,7 @@ func Run(ctx context.Context, c ClientConfig) error {
 	defer stop()
 
 	var wg sync.WaitGroup
+	wg.Go(func() { cancel(cl.watch(runCtx, device, list)) })
 	for _, p := range ports {
 		wg.Go(func() { cancel(cl.accept(runCtx, &wg, p.l, p.service)) })
 	}
@@ -433,16 +445,20 @@ func (c *client) token(ctx context.Context) (token string, err error) {
 }
 
 // open dials the gateway and gets one stream accepted, within the handshake
-// timeout. A gate that is not nil bounds how many do so at once.
+// timeout. A gate that is not nil bounds how many do so at once; the wait for a
+// turn takes half of the timeout at most, so that no attempt is started that
+// would be given up while the gateway is still busy with it.
 func (c *client) open(ctx context.Context, s Service, local netip.AddrPort, gate chan struct{}) (*stream, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.HandshakeTimeout)
 	defer cancel()
 	if gate != nil {
+		turn, done := context.WithTimeout(ctx, c.HandshakeTimeout/2)
+		defer done()
 		select {
 		case gate <- struct{}{}:
 			defer func() { <-gate }()
-		case <-ctx.Done():
-			return nil, fmt.Errorf("relay: waiting to open a stream: %w", ctx.Err())
+		case <-turn.Done():
+			return nil, fmt.Errorf("relay: waiting to open a stream: %w", turn.Err())
 		}
 	}
 

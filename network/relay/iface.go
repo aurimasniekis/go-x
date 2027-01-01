@@ -8,6 +8,7 @@ import (
 )
 
 type netInterface struct {
+	index    int
 	name     string
 	prefixes []netip.Prefix
 }
@@ -25,7 +26,7 @@ func systemInterfaces() ([]netInterface, error) {
 		if err != nil {
 			return nil, fmt.Errorf("relay: addresses of interface %s: %w", i.Name, err)
 		}
-		n := netInterface{name: i.Name}
+		n := netInterface{index: i.Index, name: i.Name}
 		for _, a := range addrs {
 			if p, ok := prefixOf(a); ok {
 				n.prefixes = append(n.prefixes, p)

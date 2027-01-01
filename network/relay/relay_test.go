@@ -611,6 +611,7 @@ func TestNewListenerAndService(t *testing.T) {
 		{"nil authorizer", l, server, relay.WithAuthorizer(nil)},
 		{"no pending", l, server, relay.WithMaxPending(0)},
 		{"no timeout", l, server, relay.WithHandshakeTimeout(0)},
+		{"no authorize timeout", l, server, relay.WithAuthorizeTimeout(0)},
 	}
 	for _, tt := range bad {
 		var opts []relay.ListenerOption

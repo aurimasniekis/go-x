@@ -33,6 +33,8 @@ type query struct {
 	// on is the stream the query went to, after answered answers on it.
 	on       *dnsStream
 	answered uint64
+	// writing: forward is still sending it, and sees to it if on is lost.
+	writing bool
 	// failure is the answer to give if the stream is lost.
 	failure []byte
 }
@@ -142,7 +144,12 @@ func (m *mux) send(ctx context.Context, queue <-chan datagram) {
 
 func (m *mux) fail(d datagram) { _, _ = m.pc.WriteTo(serverFailure(d.msg), d.from) }
 
-// forward sends one query. A stream that has broken since its last use is
+var (
+	errStreamGone = errors.New("the stream is no longer in use")
+	errBusy       = errors.New("too many queries in flight")
+)
+
+// forward sends one query. A stream that is lost before the query is on it is
 // replaced once.
 func (m *mux) forward(ctx context.Context, d datagram) error {
 	var err error
@@ -151,24 +158,45 @@ func (m *mux) forward(ctx context.Context, d datagram) error {
 		if s, err = m.stream(ctx); err != nil {
 			return err
 		}
-		id, ok := m.register(d, s)
-		if !ok {
-			m.fail(d) // too many in flight
+		var id uint16
+		if id, err = m.register(d, s); errors.Is(err, errBusy) {
+			m.fail(d)
 			return nil
+		} else if err != nil {
+			continue
 		}
 		msg := binary.BigEndian.AppendUint16(make([]byte, 0, 2+len(d.msg)), uint16(len(d.msg)))
 		msg = append(msg, d.msg...)
 		binary.BigEndian.PutUint16(msg[2:], id)
 		_ = s.SetWriteDeadline(time.Now().Add(m.c.HandshakeTimeout))
-		if _, err = s.Write(msg); err == nil {
+		_, err = s.Write(msg)
+		if err = m.written(s, id, err); err == nil {
 			return nil
 		}
-		m.mu.Lock()
-		delete(m.pending, id)
-		m.mu.Unlock()
 		m.drop(s)
 	}
 	return fmt.Errorf("relay: send DNS query: %w", err)
+}
+
+// written settles a query after the attempt to write it to s. An error means
+// that it is forgotten again and has to be sent anew.
+func (m *mux) written(s *dnsStream, id uint16, err error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	q, ok := m.pending[id]
+	if !ok {
+		return nil // answered already
+	}
+	if err == nil && s.dead {
+		err = errStreamGone
+	}
+	if err != nil {
+		delete(m.pending, id)
+		return err
+	}
+	q.writing = false
+	m.pending[id] = q
+	return nil
 }
 
 // stream returns the stream for new queries, opening one if there is none. A
@@ -246,15 +274,20 @@ func (m *mux) drop(s *dnsStream) {
 		s.grace.Stop()
 	}
 	var lost []query
+	unsent := false
 	for id, q := range m.pending {
-		if q.on == s {
+		switch {
+		case q.on != s:
+		case q.writing:
+			unsent = true
+		default:
 			delete(m.pending, id)
 			lost = append(lost, q)
 		}
 	}
 	m.mu.Unlock()
 	// A retired stream that has given every answer ends in order.
-	if s.retired && len(lost) == 0 {
+	if s.retired && len(lost) == 0 && !unsent {
 		s.close()
 	} else {
 		s.abort()
@@ -297,12 +330,17 @@ func (m *mux) expire() {
 	}
 }
 
-// register remembers where the answer has to go and picks the identifier.
-func (m *mux) register(d datagram, s *dnsStream) (uint16, bool) {
+// register remembers where the answer has to go and picks the identifier. It
+// returns errStreamGone for a stream that takes no more queries, which nothing
+// would answer or forget, and errBusy when too many wait.
+func (m *mux) register(d datagram, s *dnsStream) (uint16, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if s.dead || s.retired {
+		return 0, errStreamGone
+	}
 	if len(m.pending) >= maxInFlight {
-		return 0, false
+		return 0, errBusy
 	}
 	for {
 		m.next++
@@ -312,9 +350,9 @@ func (m *mux) register(d datagram, s *dnsStream) (uint16, bool) {
 	}
 	m.pending[m.next] = query{
 		from: d.from, id: binary.BigEndian.Uint16(d.msg), limit: udpLimit(d.msg), sent: time.Now(),
-		on: s, answered: s.answers, failure: serverFailure(d.msg),
+		on: s, answered: s.answers, writing: true, failure: serverFailure(d.msg),
 	}
-	return m.next, true
+	return m.next, nil
 }
 
 // read passes answers from s back to the clients until s ends.

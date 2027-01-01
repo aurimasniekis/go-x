@@ -26,6 +26,14 @@ Run does not start if no interface, or more than one, holds the address, or if
 a socket cannot be bound. For a link-local address, give the interface as the
 zone (`fe80::1%eth0`).
 
+### When the interface is recreated
+
+A socket is bound to one interface, not to its name. If that interface is
+removed and made again, as by `docker network disconnect` and `connect`, the old
+sockets receive nothing more. Run looks every 5 seconds and returns an error
+wrapping `ErrInterfaceLost`: let a supervisor start the relay again. A changed
+address, a renamed interface or a link that went down does not end Run.
+
 ### Your own listeners
 
 `ListenStream` and `ListenPacket` replace the default sockets, and with them the
@@ -58,9 +66,11 @@ workload.
 
 ## Opening streams
 
-At most `MaxOpening` streams are being opened at once; further connections wait,
-within `HandshakeTimeout`. Raise it if one workload opens many connections in
-bursts and the gateway has room.
+At most `MaxOpening` streams are being opened at once; further connections wait
+for a turn, for at most half of `HandshakeTimeout`, and are then reset. A stream
+that is started so has at least the other half to be accepted in, which is longer
+than the gateway gives its authorizer by default. Raise `MaxOpening` if one
+workload opens many connections in bursts and the gateway has room.
 
 The stream for DNS over UDP is replaced after `DNSStreamAge`, so that it gets a
 new token. Answers still due on the old one are delivered, or become SERVFAIL
@@ -79,6 +89,7 @@ the host of `Gateway` unless `ServerName` is set. TLS 1.3 is enforced and
 | Gateway unreachable, wrong certificate, token refused | the connection is closed or reset, nothing was sent on |
 | DNS query with no way to the gateway | SERVFAIL |
 | Gateway restarts | new connections work once it is back |
+| The relay's interface is recreated | Run returns within 5 seconds, for a restart |
 | Gateway cut off in the middle of an answer | a reset, not an end |
 | Stream idle for `IdleTimeout` | the connection is broken off |
 | Gateway calls `Abort` | a reset |
@@ -90,7 +101,8 @@ minute with a count.
 ## Testing the isolation
 
 An opt-in test runs the relay on two Docker networks and tries a forged source
-and a connection from outside, each first against unprotected sockets:
+and a connection from outside, each first against unprotected sockets. It also
+recreates the relay's interface and expects Run to end:
 
 ```sh
 go test -tags integration -run TestIntegration ./...

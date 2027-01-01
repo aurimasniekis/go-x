@@ -4,7 +4,8 @@
 // workload without a route anywhere and one leading outside, and try to get
 // past it: with a forged source from the workload, and with a connection from
 // outside. Each probe first runs against unprotected sockets, where it has to
-// succeed, so that a broken probe cannot pass for a working relay.
+// succeed, so that a broken probe cannot pass for a working relay. Last, the
+// relay's interface is recreated.
 //
 // They are opt-in: go test -tags integration -run TestIntegration ./...
 // They need Docker and no image: the containers hold this test binary.
@@ -265,6 +266,26 @@ func (l lab) run(t *testing.T, network, address, role string, extra ...string) s
 	return l.docker(append(args, l.image)...)
 }
 
+// recreate takes the relay off the workload's network and puts it back at the
+// same address, which makes a new interface. The sockets are bound to the old
+// one, so Run has to end and say so.
+func (l lab) recreate(t *testing.T) {
+	t.Helper()
+	relayName, network := l.prefix+"-relay", l.prefix+"-workload"
+	l.docker("network", "disconnect", network, relayName)
+	l.docker("network", "connect", "--ip", relayInside, network, relayName)
+	// Run looks every 5 seconds, and the probe ends with it.
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "docker", "wait", relayName).CombinedOutput(); err != nil {
+		t.Fatalf("the relay goes on: %v\n%s", err, out)
+	}
+	const want = "the interface of the listen address was lost"
+	if got := l.docker("logs", relayName); !strings.Contains(got, want) {
+		t.Errorf("Run did not say why it ended:\n%s", got)
+	}
+}
+
 // TestIntegrationIsolation runs the probes one after the other: they share
 // names and addresses.
 func TestIntegrationIsolation(t *testing.T) {
@@ -311,6 +332,10 @@ func TestIntegrationIsolation(t *testing.T) {
 			got = l.run(t, "outside", outsideHost, "connect "+relayInside+":80 "+relayOutside, "--cap-add", "NET_ADMIN")
 			if connected := strings.Contains(got, "CONNECT succeeded"); connected != r.open {
 				t.Errorf("the outside host connected: %t, want %t\n%s", connected, r.open, got)
+			}
+
+			if !r.open {
+				l.recreate(t)
 			}
 		})
 	}

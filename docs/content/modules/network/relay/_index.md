@@ -71,9 +71,11 @@ workload connected to, and `Token` says which relay it came through.
 | --- | --- | --- |
 | Listener | connections not yet at `Accept` (`WithMaxPending`) | 256 |
 | Listener | time to reach `Accept` (`WithHandshakeTimeout`) | 10 s |
+| Listener | time for the authorizer, within that (`WithAuthorizeTimeout`) | 3 s |
 | Relay | time to get a stream accepted (`HandshakeTimeout`) | 10 s |
 | Relay | TCP streams at once (`MaxStreams`) | 1024 |
 | Relay | streams being opened at once (`MaxOpening`) | 32 |
+| Relay | wait for one of those turns | half of `HandshakeTimeout` |
 | Relay | use of one stream for DNS over UDP (`DNSStreamAge`) | 5 min |
 | Relay | TCP stream without a byte either way (`IdleTimeout`) | 1 h |
 | Relay | DNS queries waiting for an answer, more get SERVFAIL | 512 |
@@ -90,11 +92,14 @@ What the module does not do:
 - After `Accept` the listener applies no limit: deadlines and the number of
   connections are up to the server that accepts them.
 - The places for pending connections are shared by all relays. A relay opens at
-  most `MaxOpening` streams at a time (and one for DNS), so with the default
-  timeouts a busy workload does not take all places through its relay; 8 such
-  relays can still fill them.
-  Anyone else who reaches the listener can fill them too, without a token, and
-  turn relays away for up to the handshake timeout: let only relays reach it.
+  most `MaxOpening` streams at a time (and one for DNS), and a slow authorizer
+  does not make it give one up and take another place: with the default
+  timeouts a busy workload holds no more places than that. This rests on an
+  authorizer that returns when its context ends, a quick token source, and a
+  gateway that accepts the streams it was given; 8 busy relays can still fill
+  256 places. Anyone else who reaches the listener can fill them too, without a
+  token, and turn relays away for up to the handshake timeout: let only relays
+  reach it.
 - Without `WithAuthorizer` every stream with a well-formed frame reaches
   `Accept`. Check `Token` there, before the first `Read` or `Write`, for DNS
   streams too.

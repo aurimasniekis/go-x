@@ -19,9 +19,12 @@ type ListenerOption func(*Listener) error
 // WithAuthorizer checks every stream before it reaches Accept: the token, the
 // service and the address the relay says the workload connected to. An error
 // (or a panic) refuses the stream before the relay has sent a byte of the
-// workload. fn runs under the handshake timeout, concurrently for several
-// streams, and should return when ctx ends: Serve waits for it. Its error is
-// not logged, since it may quote the token.
+// workload. fn runs concurrently for several streams. Its ctx ends after the
+// authorize timeout (see [WithAuthorizeTimeout]), or earlier with the handshake
+// timeout, and a stream it allows only after that is refused. fn has to return
+// when ctx ends: until it does the stream keeps its place among the pending
+// ones, and Serve waits for it. Its error is not logged, since it may quote the
+// token.
 //
 // Without it every stream with a well-formed frame reaches Accept, whatever its
 // token, and the caller of Accept has to check [Conn.Token] before the first
@@ -32,6 +35,21 @@ func WithAuthorizer(fn func(ctx context.Context, token string, s Service, local 
 			return fmt.Errorf("%w: nil authorizer", ErrInvalidOption)
 		}
 		l.authorize = fn
+		return nil
+	}
+}
+
+// WithAuthorizeTimeout bounds the time the authorizer of [WithAuthorizer] has
+// for one stream. Every stream it is busy with holds one of the pending places,
+// which all relays share, so keep it below half of the relays'
+// HandshakeTimeout: a relay then does not give a stream up, and open the next
+// one, while the authorizer still works on the first. Default 3 seconds.
+func WithAuthorizeTimeout(d time.Duration) ListenerOption {
+	return func(l *Listener) error {
+		if d <= 0 {
+			return fmt.Errorf("%w: authorize timeout %s", ErrInvalidOption, d)
+		}
+		l.authorizeTimeout = d
 		return nil
 	}
 }
@@ -83,7 +101,9 @@ type Listener struct {
 	authorize  func(ctx context.Context, token string, s Service, local netip.AddrPort) error
 	maxPending int
 	timeout    time.Duration
-	log        *slog.Logger
+	// authorizeTimeout bounds one call of authorize.
+	authorizeTimeout time.Duration
+	log              *slog.Logger
 
 	tcp, dns *serviceListener
 	done     chan struct{} // closed when Serve ends
@@ -91,8 +111,8 @@ type Listener struct {
 }
 
 // NewListener serves relays on l, with c as the TLS server configuration. It
-// takes l over: Serve closes it. When NewListener fails, l is left open. c needs a certificate; TLS 1.3 is enforced. It returns an
-// error wrapping [ErrInvalidOption] for a missing argument or a bad option.
+// takes l over: Serve closes it. When NewListener fails, l is left open. c needs
+// a certificate; TLS 1.3 is enforced. It returns an error wrapping [ErrInvalidOption] for a missing argument or a bad option.
 // Nothing is accepted before [Listener.Serve].
 func NewListener(l net.Listener, c *tls.Config, opts ...ListenerOption) (*Listener, error) {
 	if l == nil {
@@ -109,8 +129,10 @@ func NewListener(l net.Listener, c *tls.Config, opts ...ListenerOption) (*Listen
 		tls:        c,
 		maxPending: defaultMaxPending,
 		timeout:    defaultHandshakeTimeout,
-		log:        orDiscard(nil),
-		done:       make(chan struct{}),
+
+		authorizeTimeout: defaultAuthorizeTimeout,
+		log:              orDiscard(nil),
+		done:             make(chan struct{}),
 	}
 	for _, o := range opts {
 		if err := o(out); err != nil {
@@ -282,8 +304,13 @@ func (l *Listener) check(ctx context.Context, f frame) (err error) {
 			err = fmt.Errorf("%w: the authorizer panicked", errNotAuthorized)
 		}
 	}()
+	ctx, cancel := context.WithTimeout(ctx, l.authorizeTimeout)
+	defer cancel()
 	if l.authorize(ctx, f.token, f.service, f.local) != nil {
 		return errNotAuthorized
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: %w", errNotAuthorized, ctx.Err())
 	}
 	return nil
 }

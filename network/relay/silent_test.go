@@ -113,7 +113,12 @@ func reply(t *testing.T, c net.Conn, q []byte) {
 // and response code.
 func answerFor(t *testing.T, pc memoryPacket, id uint16, rcode byte) {
 	t.Helper()
-	got := <-pc.out
+	var got []byte
+	select {
+	case got = <-pc.out:
+	case <-time.After(time.Hour):
+		t.Fatal("no answer")
+	}
 	if binary.BigEndian.Uint16(got) != id || got[3]&0x0f != rcode {
 		t.Errorf("answer %x, want identifier %d and code %d", got, id, rcode)
 	}
@@ -217,6 +222,7 @@ func TestDNSLostStreamFreesItsQueries(t *testing.T) {
 			pc.in <- dnsQuery(uint16(i), 0)
 			nextQuery(t, first)
 		}
+		synctest.Wait() // the last write has returned
 		_ = first.Close()
 		for range inFlight {
 			if got := <-pc.out; got[3]&0x0f != 2 {

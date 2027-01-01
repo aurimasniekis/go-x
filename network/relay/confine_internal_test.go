@@ -26,10 +26,10 @@ func prefixes(s ...string) []netip.Prefix {
 func TestFindInterface(t *testing.T) {
 	t.Parallel()
 	all := []netInterface{
-		{"lo", prefixes("127.0.0.1/8", "::1/128")},
-		{"eth0", prefixes("10.88.0.2/24", "fe80::2/64")},
-		{"eth1", prefixes("10.99.0.2/24", "fe80::2/64")},
-		{"dup", prefixes("10.99.0.2/16")},
+		{1, "lo", prefixes("127.0.0.1/8", "::1/128")},
+		{2, "eth0", prefixes("10.88.0.2/24", "fe80::2/64")},
+		{3, "eth1", prefixes("10.99.0.2/24", "fe80::2/64")},
+		{4, "dup", prefixes("10.99.0.2/16")},
 	}
 	tests := []struct {
 		listen, device, network, err string
@@ -98,7 +98,7 @@ func TestFrom(t *testing.T) {
 // Without a way to bind, the caller has to bring every socket that is used.
 func TestConfine(t *testing.T) {
 	t.Parallel()
-	all := []netInterface{{"lo", prefixes("127.0.0.1/8")}}
+	all := []netInterface{{1, "lo", prefixes("127.0.0.1/8")}}
 	never := errors.New("not called")
 	stream := func(context.Context, string, string) (net.Listener, error) { return nil, never }
 	packet := func(context.Context, string, string) (net.PacketConn, error) { return nil, never }
@@ -119,7 +119,7 @@ func TestConfine(t *testing.T) {
 		c := tt.c
 		c.Listen = netip.MustParseAddr("127.0.0.1")
 		c.Sources = prefixes("10.5.0.0/16")
-		allowed, err := c.confine(all, tt.supported)
+		_, allowed, err := c.confine(all, tt.supported)
 		if (err == nil) != tt.ok {
 			t.Errorf("%s: %v", tt.name, err)
 		}
@@ -131,7 +131,7 @@ func TestConfine(t *testing.T) {
 		}
 	}
 	c := ClientConfig{Listen: netip.MustParseAddr("10.0.0.1")}
-	if _, err := c.confine(all, true); !errors.Is(err, ErrInvalidConfig) {
+	if _, _, err := c.confine(all, true); !errors.Is(err, ErrInvalidConfig) {
 		t.Errorf("an address of no interface: %v", err)
 	}
 }

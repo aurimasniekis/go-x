@@ -380,14 +380,17 @@ func TestRelayBoundsStreamsBeingOpened(t *testing.T) {
 	}
 }
 
-// Waiting for a turn is part of the handshake timeout.
+// Waiting for a turn takes half of the handshake timeout at most, and no stream
+// is started after that.
 func TestWaitingToOpenTimesOut(t *testing.T) {
 	t.Parallel()
 	_, client := pki(t)
 	synctest.Test(t, func(t *testing.T) {
+		var dials atomic.Int64
 		workload, stop := memoryRelay(t, relay.ClientConfig{
 			TLS: client, MaxOpening: 1,
 			Dial: func(context.Context, string, string) (net.Conn, error) {
+				dials.Add(1)
 				time.Sleep(time.Hour) // ignores ctx: the turn is not given back
 				return nil, errors.New("no gateway")
 			},
@@ -395,10 +398,13 @@ func TestWaitingToOpenTimesOut(t *testing.T) {
 		defer stop()
 		first := connect(t, workload)
 		synctest.Wait()
-		if d := closedAfter(connect(t, workload)); d != 10*time.Second {
-			t.Errorf("closed after %s, want 10s", d)
+		if d := closedAfter(connect(t, workload)); d != 5*time.Second {
+			t.Errorf("closed after %s, want 5s", d)
 		}
 		closedAfter(first)
+		if n := dials.Load(); n != 1 {
+			t.Errorf("%d streams started, want 1", n)
+		}
 	})
 }
 
