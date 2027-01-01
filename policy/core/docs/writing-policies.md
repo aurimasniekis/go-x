@@ -99,6 +99,10 @@ The language is a subset of [Expr](https://expr-lang.org/docs/language-definitio
 - Operators: `and or not && || !`, `== != < > <= >=`, `+ - * / % **`,
   `in`, `contains`, `startsWith`, `endsWith`, `matches` (with a literal
   pattern), `c ? a : b`, `??`, `?.`, `[i]`.
+- Comparisons chain: `0 < x < 100` means `0 < x and x < 100`, and `x` is
+  charged twice.
+- `string()` takes a single value. A list or an object does not compile, and an
+  untyped value that turns out to be one fails the rule.
 - Predicates: `all`, `any`, `none`, `one`, `count`, as in
   `any(subject.roles, # == "admin")` or `all(items, .size < 10)`.
 - Functions: `len lower upper trim hasPrefix hasSuffix abs min max int float
@@ -138,4 +142,12 @@ never `nil`, which would make `x.missing != 1` true. Say what absence means:
 and then gives `nil`. Most operators fail on `nil`, including `contains`,
 `matches`, `startsWith`, `endsWith`, `in`, `string`, and `min` or `max` of an
 empty list, so that `not` cannot turn "nothing there" into true. `==` and `!=`
-do not: `resource?.owner != subject.id` is true when the owner is absent.
+do not, where the types allow it. With `Dynamic()` or untyped values,
+`resource?.owner != subject.id` is true when the owner is absent; with both
+declared as strings it is an evaluation error. Write what you mean, which
+works with either schema:
+
+```text
+(resource?.owner ?? "") != subject.id                           # absent differs
+resource?.owner != nil and resource?.owner != subject.id        # absent does not count
+```

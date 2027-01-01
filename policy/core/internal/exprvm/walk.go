@@ -24,9 +24,10 @@ func errAt(n ast.Node, format string, args ...any) error {
 
 // value is what the walker knows about the result of a node.
 type value struct {
-	typ  *Type
-	size int      // upper bound of the length in bytes, if a string
-	path []string // set while the node is a plain attribute path
+	typ   *Type
+	size  int      // upper bound of the length in bytes, if a string
+	path  []string // set while the node is a plain attribute path
+	empty bool     // the literal [], or only ever that
 }
 
 type scope struct {
@@ -81,11 +82,13 @@ func compareSteps(size int) int64 { return int64(size) / 1024 }
 // Short text has its own floor: textSteps leaves almost nothing of it, and a
 // large program is slow however short the text is.
 func patternSteps(size, instructions int) int64 {
-	return mul(max(textSteps(size), (int64(size)+3)/4+4), 1+int64(instructions)/patternUnit)
+	return mul(max(textSteps(size), min((int64(size)+1)/2+4, shortTextSteps)), 1+int64(instructions)/patternUnit)
 }
 
 const (
 	patternUnit = 16
+	// shortTextSteps is the most the floor for short text adds up to.
+	shortTextSteps = 200
 	// MaxPatternInstructions bounds the compiled size of a matches pattern.
 	MaxPatternInstructions = 1000
 )
@@ -285,7 +288,7 @@ func (w *walker) visit(n *ast.Node, s scope) (value, error) {
 				node.Nodes[i] = need(node.Nodes[i], v)
 			}
 		}
-		return value{typ: &Type{Kind: List, Elem: elem.typ, MaxItems: len(node.Nodes)}, size: elem.size}, nil
+		return value{typ: &Type{Kind: List, Elem: elem.typ, MaxItems: len(node.Nodes)}, size: elem.size, empty: len(node.Nodes) == 0}, nil
 	case *ast.SliceNode:
 		return value{}, errAt(node, "slices are not supported")
 	case *ast.MapNode, *ast.PairNode:
@@ -304,10 +307,32 @@ func (w *walker) visit(n *ast.Node, s scope) (value, error) {
 // other side.
 func either(a, b value) value {
 	out := value{size: max(a.size, b.size)}
-	if k := a.typ.kind(); k == b.typ.kind() && !deep(k) {
+	switch k := a.typ.kind(); {
+	case k != b.typ.kind():
+	case k == List:
+		return eitherList(a, b)
+	case k != Object:
 		out.typ = a.typ
 	}
 	return out
+}
+
+// eitherList keeps a list that holds what either may: the larger bound, if
+// both have one, and an item type only if both agree. The empty literal adds
+// no items, so the other side says everything.
+func eitherList(a, b value) value {
+	size := max(a.size, b.size)
+	switch {
+	case a.empty:
+		return value{typ: b.typ, size: size, empty: b.empty}
+	case b.empty:
+		return value{typ: a.typ, size: size}
+	}
+	t := &Type{Kind: List, Elem: either(value{typ: a.typ.Elem}, value{typ: b.typ.Elem}).typ}
+	if a.typ.MaxItems > 0 && b.typ.MaxItems > 0 {
+		t.MaxItems = max(a.typ.MaxItems, b.typ.MaxItems)
+	}
+	return value{typ: t, size: size}
 }
 
 func (w *walker) identifier(n *ast.Node, node *ast.IdentifierNode, optional bool) (value, error) {
@@ -340,6 +365,114 @@ func (w *walker) identifier(n *ast.Node, node *ast.IdentifierNode, optional bool
 		ast.Patch(n, checked(&ast.IdentifierNode{Value: rootName}, &ast.StringNode{Value: name}, name, node))
 	}
 	return w.typed(t, []string{name}), nil
+}
+
+// unshare gives the second comparison of a chain such as "a < b < c" its own
+// copy of b: the parser uses one node twice, and a node is rewritten only once.
+func (w *walker) unshare(node *ast.BinaryNode) error {
+	right, ok := node.Right.(*ast.BinaryNode)
+	if !ok || node.Operator != "&&" {
+		return nil
+	}
+	left, ok := node.Left.(*ast.BinaryNode)
+	if ok && left.Operator == "&&" {
+		left, ok = left.Right.(*ast.BinaryNode)
+	}
+	if !ok || left.Right != right.Left {
+		return nil
+	}
+	budget := w.env.Limits.Nodes
+	middle := clone(right.Left, &budget)
+	if budget < 0 {
+		return errAt(node, "expression has more than %d nodes", w.env.Limits.Nodes)
+	}
+	right.Left = middle
+	return nil
+}
+
+// clone copies a tree of the nodes the walker accepts; others it refuses
+// before rewriting anything. It stops once the budget is below zero.
+func clone(n ast.Node, budget *int) ast.Node {
+	*budget--
+	if *budget < 0 {
+		return n
+	}
+	one := func(n ast.Node) ast.Node { return clone(n, budget) }
+	all := func(in []ast.Node) []ast.Node {
+		out := slices.Clone(in)
+		for i := range out {
+			out[i] = one(out[i])
+		}
+		return out
+	}
+	switch x := n.(type) {
+	case *ast.NilNode:
+		c := *x
+		return &c
+	case *ast.IdentifierNode:
+		c := *x
+		return &c
+	case *ast.IntegerNode:
+		c := *x
+		return &c
+	case *ast.FloatNode:
+		c := *x
+		return &c
+	case *ast.BoolNode:
+		c := *x
+		return &c
+	case *ast.StringNode:
+		c := *x
+		return &c
+	case *ast.PointerNode:
+		c := *x
+		return &c
+	case *ast.UnaryNode:
+		c := *x
+		c.Node = one(c.Node)
+		return &c
+	case *ast.BinaryNode:
+		c := *x
+		c.Left, c.Right = one(c.Left), one(c.Right)
+		return &c
+	case *ast.ChainNode:
+		c := *x
+		c.Node = one(c.Node)
+		return &c
+	case *ast.MemberNode:
+		c := *x
+		c.Node, c.Property = one(c.Node), one(c.Property)
+		return &c
+	case *ast.CallNode:
+		c := *x
+		c.Callee, c.Arguments = one(c.Callee), all(c.Arguments)
+		return &c
+	case *ast.BuiltinNode:
+		c := *x
+		c.Arguments = all(c.Arguments)
+		return &c
+	case *ast.PredicateNode:
+		c := *x
+		c.Node = one(c.Node)
+		return &c
+	case *ast.ConditionalNode:
+		c := *x
+		// "a ?: b" stays one node, so that it is still recognized.
+		shared := c.Cond == c.Exp1
+		c.Cond, c.Exp2 = one(c.Cond), one(c.Exp2)
+		if shared {
+			c.Exp1 = c.Cond
+		} else {
+			c.Exp1 = one(c.Exp1)
+		}
+		return &c
+	case *ast.ArrayNode:
+		c := *x
+		c.Nodes = all(c.Nodes)
+		return &c
+	default:
+		return n
+	}
 }
 
 // checked builds the call that replaces an access which may find nothing.
@@ -560,17 +693,15 @@ func (w *walker) builtin(n *ast.Node, node *ast.BuiltinNode, s scope) (value, er
 		ast.Patch(n, internal(floatName, node, node.Arguments[0]))
 		return scalar(Float), nil
 	case "string":
+		// The text of a structure has no useful bound, so there is none.
 		node.Arguments[0] = need(node.Arguments[0], first)
-		size := max(first.size, w.env.Limits.String)
-		switch first.typ.kind() {
-		case String, Int, Float, Bool, Time, duration:
-			w.charge(s, textSteps(max(first.size, len(time.RFC3339Nano))))
-		default:
-			w.charge(s, mul(int64(w.env.Limits.Items), textSteps(w.env.Limits.String)))
-			// The text of a structure is bounded by the input it came from.
-			size = max(size, w.env.Limits.Input)
+		if k := first.typ.kind(); k == List || k == Object {
+			return value{}, errAt(node, "string() takes a single value, not a list or an object")
+		} else if k == Any {
+			node.Arguments[0] = internal(scalarName, node, node.Arguments[0])
 		}
-		return w.text(size), nil
+		w.charge(s, textSteps(max(first.size, len(time.RFC3339Nano))))
+		return w.text(max(first.size, w.env.Limits.String)), nil
 	case "duration":
 		w.charge(s, textSteps(first.size))
 		return scalar(duration), nil
@@ -606,6 +737,9 @@ func (w *walker) builtin(n *ast.Node, node *ast.BuiltinNode, s scope) (value, er
 func addable(k Kind) bool { return k == Int || k == Float || k == Time || k == duration }
 
 func (w *walker) binary(n *ast.Node, node *ast.BinaryNode, s scope) (value, error) {
+	if err := w.unshare(node); err != nil {
+		return value{}, err
+	}
 	left := s
 	left.optional = node.Operator == "??"
 	l, err := w.child(&node.Left, left)

@@ -106,7 +106,8 @@ func worstCases(tb testing.TB) []worstCase {
 		{"nodes in a loop", benchRules(100, `any(tags, # == "x" or # == "y" or # == "z")`), inputSchema(tb), input{Tags: many(1000, 8)}, false},
 		{"deep equality", benchRules(200, "a == b"), policy.Dynamic(), map[string]any{"a": rows, "b": rows}, true},
 		// Short text is where a large program is cheapest to charge.
-		{"large pattern on short text", benchRules(80, strings.TrimSuffix(strings.Repeat(short+" or ", 28), " or ")), inputSchema(tb), input{}, false},
+		{"large pattern on 88 bytes", benchRules(200, strings.TrimSuffix(strings.Repeat(`"`+strings.Repeat("a", 88)+`" matches "(?:(?i:k)?){495}b$" or `, 3), " or ")), inputSchema(tb), input{}, false},
+		{"large pattern on short text", benchRules(50, strings.TrimSuffix(strings.Repeat(short+" or ", 28), " or ")), inputSchema(tb), input{}, false},
 		{"loop over either list", benchRules(4, "all(a ?? b, "+strings.TrimSuffix(strings.Repeat("# == 1 and ", 120), " and ")+")"), policy.Dynamic(), map[string]any{"a": ones, "b": ones}, false},
 		{"max over either value", benchRules(1, "all(a, max(b ?? c) == 1)"), policy.Dynamic(), map[string]any{"a": ones, "c": rows}, true},
 	}

@@ -39,8 +39,6 @@ func TestBoundsAreNotTakenFromOneOperand(t *testing.T) {
 		"loop over a literal":    "all([short, long][1], all([short, long][1], " + comparisons + "))",
 		"max of two lists":       "all(a, max(short, long) > 0 and max(short, long) > 0)",
 		"max over ??":            "all(a, max(short ?? n) == 1 and max(short ?? n) == 1)",
-		"text of a structure":    `string(n) matches "x"`,
-		"text of a list":         `string(long) contains "x"`,
 		"item of a literal":      `all(a, [s + s][0] matches "x")`,
 		"pointer to a literal":   `all(a, any([s + s], # matches "x"))`,
 		"item of two literals":   `all(a, (b ? [s + s] : [s])[0] matches "x")`,

@@ -36,7 +36,8 @@ refuses a set above `MaxSteps`:
   this for the whole set;
 - `matches` costs that times one more for every 16 instructions of the
   compiled pattern, and a pattern of more than 1,000 instructions is refused.
-  Short text has a floor, since a large program is slow on any text;
+  Short text has a floor of up to 200 steps, since a large program is slow on
+  any text;
 - `glob` costs that times one more for every 16 bytes of the pattern, taken as
   256 when the pattern is not a literal;
 - comparing strings (`==`, `<`, `startsWith`, `hasPrefix` and the like) costs
@@ -44,13 +45,17 @@ refuses a set above `MaxSteps`:
 - `in` on a list, `count` and comparing two lists, objects or values of
   unknown type cost the longest list, and `min` and `max` cost that for each
   list they are given;
-- `string()` of a list, an object or an unknown value may be as long as the
-  whole input (`MaxInputBytes`), so scanning it does not fit the default;
+- `string()` takes a single value: of a list or an object it does not
+  compile, and of an untyped value that turns out to be one it fails the rule;
 - a function is charged by its longest argument.
 
-Nothing is assumed from one side of `??` or `c ? a : b`: lists and objects
-from either are of unknown size, and a literal list may not be longer than
-`MaxItems`.
+`??` and `c ? a : b` between two lists keep the larger of their two bounds,
+and none if either list has none; `[]` counts as empty. Between anything else
+that is not the same kind of single value, nothing is assumed. A literal list
+may not be longer than `MaxItems`.
+
+Without `max_items`, `all(tags, # in allowed)` over two lists already takes
+about half of the default budget.
 
 One scan therefore fits in a loop over a full list, and two nested loops over
 full lists do not fit at all.
@@ -85,8 +90,8 @@ other: the decision is indeterminate unless something else denies.
 ## What it costs in practice
 
 The most expensive sets tried that the default limits accept, large regular
-expressions matched over and over against short text, took about 600 ms to
-evaluate once on a development machine. `BenchmarkWorstCase` has these shapes. It is a
+expressions matched over and over, took about a second to evaluate once on a
+development machine. `BenchmarkWorstCase` has these shapes. It is a
 measurement, not a bound.
 
 ## What is not promised

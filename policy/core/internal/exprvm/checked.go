@@ -15,10 +15,11 @@ import (
 // replaces those operations with the functions here.
 
 var (
-	errOverflow = errors.New("integer overflow")
-	errNoValue  = errors.New("missing value")
-	errTooLarge = errors.New("the values walked are too large")
-	errNumber   = errors.New("not a number in range")
+	errOverflow  = errors.New("integer overflow")
+	errNoValue   = errors.New("missing value")
+	errTooLarge  = errors.New("the values walked are too large")
+	errNumber    = errors.New("not a number in range")
+	errNotSingle = errors.New("not a single value")
 )
 
 // meter counts the values that comparisons, min, max and function arguments
@@ -177,6 +178,16 @@ func toFloat(args ...any) (any, error) {
 		return f, nil
 	default:
 		return nil, errNumber
+	}
+}
+
+// single fails for a list or an object.
+func single(args ...any) (any, error) {
+	switch args[0].(type) {
+	case []any, map[string]any:
+		return nil, errNotSingle
+	default:
+		return args[0], nil
 	}
 }
 

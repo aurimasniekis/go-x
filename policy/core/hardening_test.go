@@ -265,7 +265,7 @@ func TestNothingIsNotAnswered(t *testing.T) {
 		`not (r?.s contains "x")`, "not (id contains r?.s)", `not (r?.s matches "x")`, `not (r?.s startsWith "x")`,
 		"not (id endsWith r?.s)", `not hasPrefix(r?.s, "x")`, "not hasSuffix(id, r?.s)", "not (id in r?.blocked)",
 		"not (r?.s in list)", `string(r?.s) != "q"`, "max([]) != 3", "min(list) != 3", "max(r?.n) != 3",
-		`not (nil in list)`, "not (id in [r?.s])", `string([r?.s]) != "q"`, `string([[r?.s]]) != "q"`,
+		`not (nil in list)`, "not (id in [r?.s])",
 		"not (id in [r?.s, id + id])", "not (r?.s in [id])", "count([1], r?.s) == 0", "not one([1], r?.s)",
 		`string(b ? r?.s : id) != "q"`,
 	} {

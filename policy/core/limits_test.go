@@ -165,6 +165,10 @@ func TestLoopedConstantsAreBounded(t *testing.T) {
 	if _, err := e.Compile(t.Context(), whenRule("1 in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]"), flags()); !errors.Is(err, policy.ErrInvalidPolicy) {
 		t.Errorf("long literal: %v", err)
 	}
+	_, err := e.Compile(t.Context(), whenRule("1 in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]"), flags())
+	if err == nil || !strings.Contains(err.Error(), "a list literal has more than 11 items") {
+		t.Errorf("long literal: %v", err)
+	}
 }
 
 // A cyclic input ends at the depth limit.

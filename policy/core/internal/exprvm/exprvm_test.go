@@ -95,7 +95,7 @@ func TestRun(t *testing.T) {
 		"b ? s : \"no\"":                     "abc",
 		"[i, f][1]":                          1.5,
 		"lower(s) + upper(s) + trim(s)":      "abcABCabc",
-		"string(i) + string(ints)":           "4[1 2]",
+		"string(i) + string(dyn.n)":          "43",
 		"int(\"2\") + int(f)":                3,
 		"float(\"2\") + abs(f)":              3.5,
 		"max(ints) + min(i, 2)":              4,
@@ -303,6 +303,58 @@ func TestLengthIsNotForgotten(t *testing.T) {
 	} {
 		if got, want := cost(source), cost(atLeast)-1; got < want {
 			t.Errorf("%s costs %d, less than the %d of %s", source, got, want, atLeast)
+		}
+	}
+}
+
+// Values of unknown type count as the longest string, long needles make "in"
+// dearer, and a sign keeps the length.
+func TestSizeCharges(t *testing.T) {
+	t.Parallel()
+	e := env()
+	cost := func(source string) int64 {
+		t.Helper()
+		p, err := exprvm.Compile(source, e, exprvm.AnyResult)
+		if err != nil {
+			t.Fatalf("%s: %v", source, err)
+		}
+		return p.Cost
+	}
+	// max gives a value of unknown type that no operand lent a length.
+	if got := cost(`max(ints) matches "a"`); got < cost(`s matches "a"`) {
+		t.Errorf("unknown value: %d", got)
+	}
+	// Ten needles of 4 KiB are 40 KiB, more than the ten items.
+	if got, want := cost("s in [s, s, s, s, s, s, s, s, s, s]"), int64(1+1+1+10+40); got != want {
+		t.Errorf("long needles: %d, want %d", got, want)
+	}
+	for _, sign := range []string{"+", "-"} {
+		if got, want := cost(sign+`(dyn.n + dyn.n) matches "a"`), cost(`(dyn.n + dyn.n) matches "a"`); got < want {
+			t.Errorf("%s loses the length: %d, want at least %d", sign, got, want)
+		}
+	}
+}
+
+// The middle of a chain is copied whatever it is made of.
+func TestChainCopies(t *testing.T) {
+	t.Parallel()
+	for _, middle := range []string{
+		"i", "4", "f", "-i", "(i + 1)", "o.req", "o?.opt", "dyn.n", "len(s)", "one()", "len([i, 1])", "(b ? i : 4)",
+		"count(ints, # > 0)", "(nil ?? i)",
+	} {
+		source := "0 <= " + middle + " <= 100"
+		p, err := exprvm.Compile(source, env(), exprvm.BoolResult)
+		if err != nil {
+			t.Fatalf("%s: %v", source, err)
+		}
+		got, err := p.Run(exprvm.Variables(input(), nil, time.Unix(0, 0)))
+		if missing := middle == "o?.opt"; missing != (err != nil) || !missing && got != (middle != "-i") {
+			t.Errorf("%s: %v %v", source, got, err)
+		}
+	}
+	for _, source := range []string{"s < \"b\" < \"c\"", "true == b != false", "b == (b ?: b) == b"} {
+		if _, err := exprvm.Compile(source, env(), exprvm.BoolResult); (err != nil) != strings.Contains(source, "?:") {
+			t.Errorf("%s: %v", source, err)
 		}
 	}
 }

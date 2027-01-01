@@ -130,6 +130,7 @@ const (
 	presentName = "__present"
 	equalName   = "__equal"
 	measureName = "__measure"
+	scalarName  = "__scalar"
 	inName      = "__in"
 	addName     = "__add"
 	subName     = "__sub"
@@ -155,6 +156,7 @@ func internals() map[string]*builtin.Function {
 		def(equalName, reflect.TypeOf((func(any, any, any) bool)(nil)), equalCall),
 		def(inName, reflect.TypeOf((func(any, any, any) bool)(nil)), inCall),
 		def(measureName, reflect.TypeOf((func(any, any) any)(nil)), measureCall),
+		def(scalarName, unary, single),
 		def(addName, binary, checkedOp(runtime.Add, addInts)),
 		def(subName, binary, checkedOp(runtime.Subtract, subInts)),
 		def(mulName, binary, checkedOp(runtime.Multiply, mulInts)),
