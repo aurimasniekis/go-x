@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -117,20 +118,19 @@ func readDocument(name string, stdin io.Reader, v any) error {
 }
 
 // load reads a set file and compiles what it names. Paths in it are relative to
-// its directory and cannot leave it with "..".
+// its directory and cannot leave it with "..". Errors that are about the
+// contents of a file say where, for policy.Problems.
 func load(ctx context.Context, name string) (*policy.Program, error) {
 	if name == "-" {
 		return nil, fmt.Errorf("%w: a set is read from a file, not from standard input", errUsage)
 	}
-	var s setFile
-	if err := readDocument(name, nil, &s); err != nil {
+	s, tree, err := readSet(name)
+	if err != nil {
 		return nil, err
 	}
-	if s.APIVersion != setVersion {
-		return nil, fmt.Errorf("%w: %s: apiVersion must be %q", errFile, name, setVersion)
-	}
-	files := os.DirFS(filepath.Dir(name))
-	schema, err := s.schema(files)
+	dir := filepath.Dir(name)
+	files := os.DirFS(dir)
+	schema, err := s.schema(dir, files)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -142,21 +142,100 @@ func load(ctx context.Context, name string) (*policy.Program, error) {
 		return nil, fmt.Errorf("%w: %s: a set needs at least one layer", errFile, name)
 	}
 	set := policy.Set{Layers: make([]policy.Layer, len(s.Layers))}
+	var (
+		sources  []*policy.Source
+		first    error // of the first layer that cannot be read
+		problems []document.Problem
+	)
 	for i, l := range s.Layers {
-		policies, err := policy.ParseFS(files, l.Policies...)
+		policies, from, err := policy.ParseFSSources(files, l.Policies...)
 		if err != nil {
-			return nil, fmt.Errorf("%s: layer %q: %w", name, l.Name, err)
+			for _, p := range policy.Problems(err) {
+				if p.Document != "" {
+					p.Document = filepath.Join(dir, p.Document)
+				} else {
+					p.Document = name
+				}
+				if len(problems) < policy.MaxProblems {
+					problems = append(problems, document.Problem(p))
+				}
+			}
+			if first == nil {
+				first = fmt.Errorf("%s: layer %q: %w", name, l.Name, err)
+			}
+			continue
 		}
+		sources = append(sources, from...)
 		set.Layers[i] = policy.Layer{Name: l.Name, Mode: l.Mode, Policies: policies}
+	}
+	if first != nil {
+		return nil, &document.Error{Err: first, Problems: problems}
 	}
 	program, err := engine.Compile(ctx, set, schema)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
+		for _, p := range policy.Problems(err, sources...) {
+			switch {
+			case p.Document != "":
+				p.Document = filepath.Join(dir, p.Document)
+			case p.Policy == "":
+				// A problem of a layer, which the set file declares.
+				p.Document = name
+				p.Line, p.Column, _ = tree.Find(p.Path)
+			default:
+				p.Document = name
+			}
+			problems = append(problems, document.Problem(p))
+		}
+		return nil, &document.Error{Err: fmt.Errorf("%s: %w", name, err), Problems: problems}
 	}
 	return program, nil
 }
 
-func (s *setFile) schema(files fs.FS) (*policy.Schema, error) {
+// located attaches to err, about the file name holding data, where it is.
+func located(err error, name string, data []byte, shape *document.Shape) error {
+	read := document.YAMLTree
+	if path.Ext(name) == ".json" {
+		read = document.JSONTree
+	}
+	tree, found := read(data)
+	out := document.Locate(err, tree, found, shape, true)
+	if e, ok := errors.AsType[*document.Error](out); ok {
+		for i := range e.Problems {
+			e.Problems[i].Document = name
+		}
+	}
+	return out
+}
+
+// readSet reads a set file and where its parts are.
+func readSet(name string) (setFile, *document.Tree, error) {
+	var s setFile
+	data, err := readFile(name, nil)
+	if err != nil {
+		return s, nil, err
+	}
+	shape := document.ShapeOf(reflect.TypeFor[setFile](), func(reflect.Type, *document.Shape) {})
+	b, err := toJSON(name, data)
+	if err == nil {
+		if err = document.Unmarshal(b, &s); err != nil {
+			err = fmt.Errorf("%w: %s: %w", errFile, name, err)
+		} else if s.APIVersion != setVersion {
+			err = fmt.Errorf("%w: %s: apiVersion must be %q", errFile, name, setVersion)
+			shape.Fields["apiVersion"].Const = setVersion
+		}
+	}
+	if err != nil {
+		return s, nil, located(err, name, data, shape)
+	}
+	read := document.YAMLTree
+	if path.Ext(name) == ".json" {
+		read = document.JSONTree
+	}
+	tree, _ := read(data)
+	return s, tree, nil
+}
+
+func (s *setFile) schema(dir string, files fs.FS) (*policy.Schema, error) {
 	switch {
 	case s.Dynamic && s.Schema != "":
 		return nil, fmt.Errorf("%w: give a schema or dynamic, not both", errFile)
@@ -176,12 +255,19 @@ func (s *setFile) schema(files fs.FS) (*policy.Schema, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", errFile, s.Schema, err)
 	}
-	if data, err = toJSON(s.Schema, data); err != nil {
-		return nil, err
+	parse := policy.ParseSchema
+	if path.Ext(s.Schema) != ".json" {
+		parse = policy.ParseSchemaYAML
 	}
-	schema, err := policy.ParseSchema(data)
+	schema, err := parse(data)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", s.Schema, err)
+		problems := policy.Problems(err)
+		e := &document.Error{Err: fmt.Errorf("%s: %w", s.Schema, err)}
+		for _, p := range problems {
+			p.Document = filepath.Join(dir, s.Schema)
+			e.Problems = append(e.Problems, document.Problem(p))
+		}
+		return nil, e
 	}
 	return schema, nil
 }

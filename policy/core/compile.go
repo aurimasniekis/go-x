@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/aurimasniekis/go-x/policy/core/internal/document"
 	"github.com/aurimasniekis/go-x/policy/core/internal/exprvm"
 )
 
@@ -100,11 +101,66 @@ type compiler struct {
 	bytes    int
 	typed    *bool
 	override map[string]map[string]any
+	errs     []*CompileError
+	stop     bool // further errors would only repeat the last one
+	index    int  // of the policy being compiled among those of the set
+}
+
+// report keeps e, found at the JSON Pointer path.
+func (c *compiler) report(e CompileError, path, digest string) {
+	// A context that ended is the error of the call if there is no other, and
+	// is never one of the problems.
+	if ended(e.Err) {
+		c.stop = true
+		if len(c.errs) > 0 {
+			return
+		}
+	}
+	if len(c.errs) >= MaxProblems {
+		return
+	}
+	e.info = &compileInfo{path: path, digest: digest, index: c.index}
+	c.errs = append(c.errs, &e)
+	c.stop = c.stop || len(c.errs) >= MaxProblems
+}
+
+// failed returns the first error with the others attached, or nil.
+func (c *compiler) failed(set Set) error {
+	if len(c.errs) == 0 {
+		return nil
+	}
+	c.count(set)
+	c.errs[0].info.rest = c.errs[1:]
+	return c.errs[0]
+}
+
+// count says of each error which of the equal policies of the set it is about,
+// so that [Problems] can tell their sources apart. Only a refused set pays.
+func (c *compiler) count(set Set) {
+	if !slices.ContainsFunc(c.errs, func(e *CompileError) bool { return e.info.digest != "" }) {
+		return
+	}
+	total := map[string]int{}
+	nth := map[int]int{} // by the index of a policy
+	index := 0
+	for _, l := range set.Layers {
+		for j := range l.Policies {
+			d := digestOf(l.Policies[j])
+			nth[index] = total[d]
+			total[d]++
+			index++
+		}
+	}
+	for _, e := range c.errs {
+		e.info.nth, e.info.of = nth[e.info.index], total[e.info.digest]
+	}
 }
 
 // Compile checks every policy of the set against the schema, disabled ones
 // included, and returns a program. Errors wrap ErrInvalidPolicy (a
 // *CompileError), ErrInvalidSchema, ErrInvalidOption or the context's error.
+// It goes on after a policy error as far as that is safe, so that [Problems]
+// can list several.
 func (e *Engine) Compile(ctx context.Context, set Set, schema *Schema, opts ...CompileOption) (*Program, error) {
 	cfg := compileConfig{params: map[string]map[string]any{}}
 	for _, opt := range opts {
@@ -120,13 +176,8 @@ func (e *Engine) Compile(ctx context.Context, set Set, schema *Schema, opts ...C
 	if err != nil {
 		return nil, err
 	}
-	if root.Type != TypeObject {
-		return nil, fmt.Errorf("%w: the input must be an object", ErrInvalidSchema)
-	}
-	for name := range root.Fields {
-		if _, clash := e.funcs[name]; clash || !usableName(name) {
-			return nil, fmt.Errorf("%w: %q is reserved and cannot name an input field", ErrInvalidSchema, name)
-		}
+	if err := e.root(root); err != nil {
+		return nil, err
 	}
 	longest := limits.MaxString
 	rootType := exprType(root, &longest)
@@ -146,6 +197,9 @@ func (e *Engine) Compile(ctx context.Context, set Set, schema *Schema, opts ...C
 		override: cfg.params,
 	}
 	effective, err := c.set(ctx, set)
+	if err == nil {
+		err = c.failed(set)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -154,13 +208,27 @@ func (e *Engine) Compile(ctx context.Context, set Set, schema *Schema, opts ...C
 	}
 	c.program.typed = c.typed != nil && *c.typed
 	if c.program.typed && len(c.program.layers) != 1 {
-		return nil, &CompileError{Err: problem("a set with typed results has exactly one layer")}
+		c.report(CompileError{Err: problem("a set with typed results has exactly one layer")}, "/layers", "")
+		return nil, c.failed(set)
 	}
 	c.program.revision, err = effective.Digest()
 	if err != nil {
 		return nil, err
 	}
 	return c.program, nil
+}
+
+// root checks that s can describe an input of this engine.
+func (e *Engine) root(s *Schema) error {
+	if s.Type != TypeObject {
+		return fmt.Errorf("%w: the input must be an object", ErrInvalidSchema)
+	}
+	for name := range s.Fields {
+		if _, clash := e.funcs[name]; clash || !usableName(name) {
+			return fmt.Errorf("%w: %q is reserved and cannot name an input field", ErrInvalidSchema, name)
+		}
+	}
+	return nil
 }
 
 func exprType(s *Schema, longest *int) *exprvm.Type {
@@ -188,43 +256,62 @@ func (c *compiler) set(ctx context.Context, set Set) (Set, error) {
 	c.program.layers = make([]compiledLayer, 0, total)
 	layers := map[string]bool{}
 	policies := map[string]bool{}
+	next := 0 // the index of the policy that follows
 	for i, l := range set.Layers {
-		fail := func(msg string) (Set, error) {
-			return Set{}, &CompileError{Layer: l.Name, Err: detail(msg)}
+		if c.stop {
+			break
+		}
+		at := pointerIndex("/layers", i)
+		fail := func(member, msg string) {
+			c.report(CompileError{Layer: l.Name, Err: detail(msg)}, at+member, "")
 		}
 		switch {
 		case !typeName.MatchString(l.Name):
-			return fail("invalid layer name")
+			fail("/name", "invalid layer name")
 		case layers[l.Name]:
-			return fail("duplicate layer name")
+			fail("/name", "duplicate layer name")
 		case l.Mode != Guard && l.Mode != Grant:
-			return fail("mode must be guard or grant")
+			fail("/mode", "mode must be guard or grant")
 		}
 		layers[l.Name] = true
 		out := compiledLayer{name: l.Name, mode: l.Mode}
 		effective.Layers[i] = Layer{Name: l.Name, Mode: l.Mode}
 		for j := range l.Policies {
+			if c.stop {
+				return effective, nil
+			}
 			p := l.Policies[j]
 			if err := ctx.Err(); err != nil {
+				if len(c.errs) > 0 {
+					return effective, nil
+				}
 				return Set{}, fmt.Errorf("policy: %w", err)
 			}
-			if !typeName.MatchString(p.ID) {
-				return Set{}, &CompileError{Layer: l.Name, Policy: p.ID, Err: problem("invalid policy id")}
-			}
-			if policies[p.ID] {
-				return Set{}, &CompileError{Layer: l.Name, Policy: p.ID, Err: problem("duplicate policy id")}
+			c.index = next
+			next++
+			switch {
+			case !typeName.MatchString(p.ID):
+				c.report(CompileError{Layer: l.Name, Policy: p.ID, Err: problem("invalid policy id")}, "/id", digestOf(p))
+			case policies[p.ID]:
+				c.report(CompileError{Layer: l.Name, Policy: p.ID, Err: problem("duplicate policy id")}, "/id", digestOf(p))
 			}
 			policies[p.ID] = true
-			cp, used, err := c.policy(ctx, l.Name, p)
-			if err != nil {
-				return Set{}, err
-			}
+			cp, used := c.policy(ctx, l.Name, p)
 			out.policies = append(out.policies, cp)
 			effective.Layers[i].Policies = append(effective.Layers[i].Policies, used)
 		}
 		c.program.layers = append(c.program.layers, out)
 	}
 	return effective, nil
+}
+
+// digestOf is the digest of a policy, or "" for one without a canonical form.
+func digestOf(p Policy) string {
+	d, err := p.Digest()
+	if err != nil {
+		return ""
+	}
+	return d
 }
 
 // normalize makes literal values independent of the form they were written
@@ -325,76 +412,57 @@ func paramType(v any) *exprvm.Type {
 	}
 }
 
-func (c *compiler) policy(ctx context.Context, layer string, source Policy) (*compiledPolicy, Policy, error) {
-	at := CompileError{Layer: layer, Policy: source.ID}
-	fail := func(rule, field string, err error) (*compiledPolicy, Policy, error) {
-		e := at
-		e.Rule, e.Field, e.Err = rule, field, err
-		return nil, Policy{}, &e
+// policy compiles one policy. After an error it returns what it has, which is
+// never used.
+func (c *compiler) policy(ctx context.Context, layer string, source Policy) (*compiledPolicy, Policy) {
+	digested := ""
+	fail := func(rule, field, path string, err error) {
+		if digested == "" {
+			digested = digestOf(source)
+		}
+		c.report(CompileError{Layer: layer, Policy: source.ID, Rule: rule, Field: field, Err: err}, path, digested)
 	}
-	failf := func(rule, format string, args ...any) (*compiledPolicy, Policy, error) {
-		return fail(rule, "", problem(format, args...))
+	failf := func(rule, path, format string, args ...any) {
+		fail(rule, "", path, problem(format, args...))
 	}
 	p, size, err := copyPolicy(source)
 	if err != nil {
-		return fail("", "", err)
+		fail("", "", "", err)
+		return nil, Policy{}
 	}
 	c.bytes += size
 	limits := c.program.limits
 	switch {
 	case c.bytes > limits.MaxSetBytes:
-		return failf("", "the set is over %d bytes", limits.MaxSetBytes)
+		failf("", "", "the set is over %d bytes", limits.MaxSetBytes)
+		c.stop = true
+		return nil, p
 	case p.APIVersion != APIVersion:
-		return failf("", "unknown apiVersion %q", p.APIVersion)
+		failf("", "/apiVersion", "unknown apiVersion %q", p.APIVersion)
+		return nil, p
 	case len(p.Rules) > limits.MaxRules:
-		return failf("", "more than %d rules", limits.MaxRules)
+		failf("", "/rules", "more than %d rules", limits.MaxRules)
+		return nil, p
 	}
 	switch p.Strategy {
 	case DenyOverrides, AllowOverrides, FirstApplicable, HighestPriority, CollectAll:
 	default:
-		return failf("", "unknown strategy %q", p.Strategy)
+		failf("", "/strategy", "unknown strategy %q", p.Strategy)
+		return nil, p
 	}
 
-	params, err := normalizeMap(p.Params)
+	params, err := c.params(&p)
 	if err != nil {
-		return fail("", "params", err)
-	}
-	if over, ok := c.override[p.ID]; ok {
-		delete(c.override, p.ID)
-		b, err := canonicalJSON(over)
-		var values map[string]any
-		if err == nil {
-			err = json.Unmarshal(b, &values)
-		}
-		if err == nil {
-			values, err = normalizeMap(values)
-		}
-		if err != nil {
-			return fail("", "params", fmt.Errorf("%w: %w", ErrInvalidOption, err))
-		}
-		for name, v := range values {
-			if _, ok := params[name]; !ok {
-				return fail("", "params", fmt.Errorf("%w: parameter %q is not declared", ErrInvalidOption, name))
-			}
-			params[name] = v
-		}
-	}
-	p.Params = params
-	if params == nil {
-		params = map[string]any{}
-	}
-	// Expressions loop over and scan parameters like input, so the same
-	// limits apply to them.
-	conv := converter{limits: limits}
-	if _, err := conv.value(reflect.ValueOf(params), anySchema(), &valuePath{name: "params"}, 0); err != nil {
-		return fail("", "params", detail(err.Error()))
+		fail("", "params", "/params", err)
+		return nil, p
 	}
 	env := c.env
 	env.Params = paramType(params)
 
 	digest, err := p.Digest()
 	if err != nil {
-		return fail("", "", err)
+		fail("", "", "", err)
+		return nil, p
 	}
 	cp := &compiledPolicy{id: p.ID, digest: digest, disabled: p.Disabled, strategy: p.Strategy, params: params}
 	kind := func(typed bool) error {
@@ -406,53 +474,61 @@ func (c *compiler) policy(ctx context.Context, layer string, source Policy) (*co
 		}
 		return nil
 	}
+	before := len(c.errs)
 	ids := map[string]bool{}
 	for i := range p.Rules {
+		if c.stop {
+			return cp, p
+		}
 		r := &p.Rules[i]
+		at := pointerIndex("/rules", i)
 		switch {
 		case !typeName.MatchString(r.ID):
-			return failf(r.ID, "invalid rule id")
+			failf(r.ID, at+"/id", "invalid rule id")
 		case ids[r.ID]:
-			return failf(r.ID, "duplicate rule id")
+			failf(r.ID, at+"/id", "duplicate rule id")
 		case r.Priority != 0 && p.Strategy != HighestPriority:
-			return failf(r.ID, "priority needs the highest_priority strategy")
+			failf(r.ID, at+"/priority", "priority needs the highest_priority strategy")
 		}
 		ids[r.ID] = true
 		cr := &compiledRule{id: r.ID, priority: r.Priority, disabled: r.Disabled}
 		if r.When != "" {
 			prog, err := c.expression(ctx, env, r.When, exprvm.BoolResult)
 			if err != nil {
-				return fail(r.ID, "when", err)
+				fail(r.ID, "when", at+"/when", err)
+			} else {
+				cr.when, cr.reads = prog, prog.Reads
 			}
-			cr.when, cr.reads = prog, prog.Reads
 		}
-		field, err := c.result(ctx, env, cr, r.Result)
-		if err == nil {
-			err = kind(cr.typ != "")
-		}
-		if err != nil {
-			return fail(r.ID, field, err)
+		ok := c.result(ctx, env, cr, r.Result, func(field, path string, err error) {
+			fail(r.ID, field, at+"/result"+path, err)
+		})
+		if ok {
+			if err := kind(cr.typ != ""); err != nil {
+				fail(r.ID, "", at+"/result", err)
+			}
 		}
 		cp.rules = append(cp.rules, cr)
 	}
-	if p.Default != nil {
+	if p.Default != nil && !c.stop {
 		cr := &compiledRule{}
-		field, err := c.result(ctx, env, cr, *p.Default)
-		if err == nil {
-			err = kind(cr.typ != "")
-		}
-		if err != nil {
-			return fail("", "default "+field, err)
+		ok := c.result(ctx, env, cr, *p.Default, func(field, path string, err error) {
+			fail("", "default "+field, "/default"+path, err)
+		})
+		if ok {
+			if err := kind(cr.typ != ""); err != nil {
+				fail("", "default ", "/default", err)
+			}
 		}
 		cp.fallback = cr
 	}
-	if len(cp.rules) > 0 || cp.fallback != nil {
+	if len(c.errs) == before && c.typed != nil && (len(cp.rules) > 0 || cp.fallback != nil) {
 		typed := *c.typed
 		switch {
 		case typed && (p.Strategy == DenyOverrides || p.Strategy == AllowOverrides):
-			return failf("", "typed results need first_applicable, highest_priority or collect_all")
+			failf("", "/strategy", "typed results need first_applicable, highest_priority or collect_all")
 		case !typed && p.Strategy == CollectAll:
-			return failf("", "collect_all is for typed results")
+			failf("", "/strategy", "collect_all is for typed results")
 		}
 	}
 	if p.Strategy == HighestPriority {
@@ -466,7 +542,46 @@ func (c *compiler) policy(ctx context.Context, layer string, source Policy) (*co
 			return 0
 		})
 	}
-	return cp, p, nil
+	return cp, p
+}
+
+// params applies the overrides to the parameters of p and checks them.
+func (c *compiler) params(p *Policy) (map[string]any, error) {
+	params, err := normalizeMap(p.Params)
+	if err != nil {
+		return nil, err
+	}
+	if over, ok := c.override[p.ID]; ok {
+		delete(c.override, p.ID)
+		b, err := canonicalJSON(over)
+		var values map[string]any
+		if err == nil {
+			err = json.Unmarshal(b, &values)
+		}
+		if err == nil {
+			values, err = normalizeMap(values)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidOption, err)
+		}
+		for name, v := range values {
+			if _, ok := params[name]; !ok {
+				return nil, fmt.Errorf("%w: parameter %q is not declared", ErrInvalidOption, name)
+			}
+			params[name] = v
+		}
+	}
+	p.Params = params
+	if params == nil {
+		params = map[string]any{}
+	}
+	// Expressions loop over and scan parameters like input, so the same
+	// limits apply to them.
+	conv := converter{limits: c.program.limits}
+	if _, err := conv.value(reflect.ValueOf(params), anySchema(), &valuePath{name: "params"}, 0); err != nil {
+		return nil, detail(err.Error())
+	}
+	return params, nil
 }
 
 func (c *compiler) expression(ctx context.Context, env exprvm.Env, source string, want exprvm.Result) (*exprvm.Program, error) {
@@ -479,6 +594,7 @@ func (c *compiler) expression(ctx context.Context, env exprvm.Env, source string
 	}
 	c.steps = min(c.steps+prog.Cost, math.MaxInt64/2)
 	if c.steps > int64(c.program.limits.MaxSteps) {
+		c.stop = true
 		return nil, problem("the set's expressions up to this one cost %d steps, over Limits.MaxSteps (%d): "+
 			"bound the lists they loop over (Schema.MaxItems or Limits.MaxItems), or raise Limits.MaxSteps",
 			c.steps, c.program.limits.MaxSteps)
@@ -533,64 +649,80 @@ func (c *compiler) obligation(o Obligation) (compiledObligation, error) {
 	return compiledObligation{Type: o.Type, Parameters: params, key: string(key), merge: t.merge}, nil
 }
 
-// result fills cr from r and returns the field that failed.
-func (c *compiler) result(ctx context.Context, env exprvm.Env, cr *compiledRule, r RuleResult) (string, error) {
+// result fills cr from r. It reports each error with the field and the path
+// below the result, and returns whether there was none.
+func (c *compiler) result(
+	ctx context.Context, env exprvm.Env, cr *compiledRule, r RuleResult,
+	report func(field, path string, err error),
+) bool {
 	cr.effect, cr.reason, cr.typ = r.Effect, r.Reason, r.Type
+	ok := true
+	fail := func(field, path string, err error) bool {
+		ok = false
+		report(field, path, err)
+		return false
+	}
+	whole := func(format string, args ...any) bool { return fail("result", "", problem(format, args...)) }
 	switch {
 	case r.Effect > EffectDeny:
-		return "result", problem("unknown effect")
+		return fail("result", "/effect", problem("unknown effect"))
 	case r.Effect != EffectNone:
 		if r.Type != "" || len(r.Parameters) > 0 || len(r.Compute) > 0 {
-			return "result", problem("a result with an effect cannot have type, parameters or compute")
+			return whole("a result with an effect cannot have type, parameters or compute")
 		}
 		if r.Effect == EffectDeny && (len(r.Obligations) > 0 || len(r.Advice) > 0) {
-			return "result", problem("a deny carries no obligations or advice")
+			return whole("a deny carries no obligations or advice")
 		}
-		for _, o := range r.Obligations {
+		for i, o := range r.Obligations {
 			co, err := c.obligation(o)
 			if err != nil {
-				return "obligations", err
+				fail("obligations", pointerIndex("/obligations", i), err)
+				continue
 			}
 			cr.obligations = append(cr.obligations, co)
 		}
-		for _, o := range r.Advice {
+		for i, o := range r.Advice {
 			co, err := c.obligation(o)
 			if err != nil {
-				return "advice", err
+				fail("advice", pointerIndex("/advice", i), err)
+				continue
 			}
 			cr.advice = append(cr.advice, co.Obligation)
 		}
-		return "", nil
+		return ok
 	case r.Type == "":
-		return "result", problem("a result needs an effect or a type")
+		return whole("a result needs an effect or a type")
 	case len(r.Obligations) > 0 || len(r.Advice) > 0:
-		return "result", problem("a typed result cannot have obligations or advice")
+		return whole("a typed result cannot have obligations or advice")
 	}
 	cr.schema = c.engine.results[r.Type]
 	if cr.schema == nil {
-		return "result", problem("result type %q is not registered", r.Type)
+		return fail("result", "/type", problem("result type %q is not registered", r.Type))
 	}
 	params, err := c.literal(r.Parameters, cr.schema, r.Compute)
 	if err != nil {
-		return "parameters", err
+		fail("parameters", "/parameters", err)
 	}
 	cr.params = params
 	for _, name := range slices.Sorted(maps.Keys(r.Compute)) {
-		field := "compute." + name
+		field, path := "compute."+name, document.Pointer("/compute", name)
 		if _, ok := r.Parameters[name]; ok {
-			return field, problem("the parameter is also given literally")
+			fail(field, path, problem("the parameter is also given literally"))
+			continue
 		}
 		if cr.schema.Fields[name] == nil && !cr.schema.Open {
-			return field, problem("type %q has no parameter %q", r.Type, name)
+			fail(field, path, problem("type %q has no parameter %q", r.Type, name))
+			continue
 		}
 		prog, err := c.expression(ctx, env, r.Compute[name], exprvm.AnyResult)
 		if err != nil {
-			return field, err
+			fail(field, path, err)
+			continue
 		}
 		cr.compute = append(cr.compute, compiledCompute{name: name, expr: prog})
 		cr.reads = append(cr.reads, prog.Reads...)
 	}
-	return "", nil
+	return ok
 }
 
 // at is the time a program sees as now.

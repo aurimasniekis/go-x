@@ -36,6 +36,11 @@ The schema written as JSON:
 }}
 ```
 
+A schema may carry a `description` on any value; `SchemaOf` takes it from the tag
+`policydoc:"..."`. It changes nothing about what is accepted, and editors see it
+in `Schema.JSONSchema()` and `Engine.Vocabulary` (see
+[Writing policies](writing-policies.md)).
+
 A field of type `any` and an `open` object turn static checks off below them;
 a value there is only checked when a rule reads it. `policy.Dynamic()` is open
 everywhere: a misspelled name then fails only at run time, and times in it are

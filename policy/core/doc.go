@@ -11,6 +11,14 @@
 // says how. [ParseJSON], [ParseYAML] and [ParseFS] load policies; [SchemaOf]
 // and [ParseSchema] give schemas. [Program.Rules] lists what can run.
 //
+// # Editors
+//
+// [Problems] lists what is wrong with a policy, set or schema and where; parse
+// with [ParseYAMLSource] or [ParseJSONSource] for the line and column of a
+// compile error. For completion, [DocumentSchema] is the JSON Schema of a
+// policy document, [Schema.JSONSchema] that of an input, and
+// [Engine.Vocabulary] lists what an expression may use.
+//
 // The package policytest runs test files, reports rule coverage and compares
 // two programs; playground is an HTTP handler for trying policies; the command
 // cmd/policy does both on files.

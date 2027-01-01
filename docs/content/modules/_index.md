@@ -14,6 +14,7 @@ Import the ones you need and pin each independently.
 | [approval/core](approval/core/_index.md) | feature | Ask people to approve one exact operation and let it be used once: requests bound to an operation digest, ordered approval steps, and memory and SQLite stores. |
 | [audio](audio/_index.md) | foundation | Mono 16-bit PCM audio: WAV, resampling, chunking, metering and energy voice activity detection |
 | [audit](audit/_index.md) | foundation | Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite. |
+| [auditbuffer](auditbuffer/_index.md) | feature | Durable bounded local buffer for audit events: stored and synced to SQLite before Write returns, delivered to a remote audit sink later, with a reserve, gap events and an optional wait for delivery. |
 | [auditchain](auditchain/_index.md) | feature | Tamper-evident audit log store on SQLite: audit events appended in the caller's transaction to a SHA-256 hash chain, details sealed by keyring, Verify and pruning with an anchor. |
 | [auth/oauth](auth/oauth/_index.md) | foundation | OAuth 2.1 authorization server for MCP clients: authorization code with PKCE, dynamic registration, client ID metadata documents, rotating refresh tokens, revocation and RFC 8414 and 9728 metadata. |
 | [auth/oauthclient](auth/oauthclient/_index.md) | feature | Token manager for connected third-party OAuth 2.0 accounts: authorization code with PKCE, single-flight refresh, refresh token rotation, reauth state and sealed SQLite or memory storage. |
@@ -110,6 +111,7 @@ Import the ones you need and pin each independently.
 | [term/recording](term/recording/_index.md) | feature | Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast. |
 | [ulid](ulid/_index.md) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |
 | [webhook](webhook/_index.md) | feature | Signed outgoing webhooks on SQLite: endpoints, one delivery per receiver, HMAC signatures with secret rotation, retries and SSRF-safe sending. |
+| [workload/bootstrap](workload/bootstrap/_index.md) | foundation | The static helper binary inside isolated workloads: set the environment and exec the command, hold a network namespace, probe and relay; build it and pick the right one. |
 | [workload/identity](workload/identity/_index.md) | foundation | Exchange a single-use enrollment token for a renewable, revocable workload lease with trusted claims. |
 | [workload/isolation](workload/isolation/_index.md) | foundation | Name the isolation guarantees of a workload, report them and refuse without them, with a probe and the contract and conformance suite of platforms. |
 | [wsserver](wsserver/_index.md) | feature | Guarded WebSocket endpoints for signed-in browsers: strict origin, single-use tickets, connections that end with the session, keepalive, a bounded priority send queue and draining. |

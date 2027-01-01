@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/credential/core/v0.1.0...credential/core/v0.2.0) (2027-01-01)
+
+
+### Features
+
+* **credential/core:** add credential pools with cooldown ([#662](https://github.com/aurimasniekis/go-x/issues/662)) ([f82cfaa](https://github.com/aurimasniekis/go-x/commit/f82cfaa2bc461546096a78262c715e1962e850d8))
+
 ## 0.1.0 (2027-01-01)
 
 

@@ -24,6 +24,10 @@ capabilities and system call filter; anything else answers another question.
 `udp` and `dns` send their datagram up to three times within the timeout, so
 that one lost packet does not read as a blocked target.
 
+An input needs at least one target, required or prohibited. One without any,
+such as `{}` or `null`, is invalid input: a probe that lost its targets must
+not look like one whose results are all enforced.
+
 Addresses are IP addresses, never names. The address family of `tcp`, `udp` and
 `dns` targets is that of the address, so list one target per family.
 
@@ -96,7 +100,9 @@ descriptors or a route table that cannot be read, is `error`.
 
 `Output.Findings` makes one finding per guarantee, with the worst level of its
 targets. A guarantee is shown only for the targets you listed: a probe of one
-IPv4 address says nothing about IPv6.
+IPv4 address says nothing about IPv6. No results, or a guarantee without a
+finding, shows nothing and must not be read as enforced: `Report.Check`
+refuses a guarantee without a finding unless the profile waives it.
 
 ## As a program
 

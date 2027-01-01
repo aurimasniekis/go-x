@@ -69,6 +69,23 @@ rules:
 - A static cost bound on every compiled set.
 - `Explain` with attribute values, sensitive ones redacted.
 
+## Editors
+
+- `Problems(err)` lists every problem with a path, line and column (in Unicode
+  code points); parse with `ParseYAMLSource` to place compile errors, also
+  inside block strings.
+- `DocumentSchema()`, `Schema.JSONSchema()` and `Engine.Vocabulary` describe what
+  may be written, for completion.
+
+```go
+access, source, err := policy.ParseYAMLSource("access.yaml", data)
+// ...
+_, err = engine.Compile(ctx, set, schema)
+for _, p := range policy.Problems(err, source) {
+    fmt.Printf("%s:%d:%d %s\n", p.Document, p.Line, p.Column, p.Message)
+}
+```
+
 ## Testing, comparing and trying
 
 - [policytest](https://github.com/aurimasniekis/go-x/blob/main/policy/core/policytest/suite.go): test files with expected decisions, rule

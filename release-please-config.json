@@ -76,6 +76,9 @@
     "audit": {
       "component": "audit"
     },
+    "auditbuffer": {
+      "component": "auditbuffer"
+    },
     "auditchain": {
       "component": "auditchain"
     },
@@ -363,6 +366,9 @@
     },
     "webhook": {
       "component": "webhook"
+    },
+    "workload/bootstrap": {
+      "component": "workload/bootstrap"
     },
     "workload/identity": {
       "component": "workload/identity"

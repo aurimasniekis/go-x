@@ -210,6 +210,16 @@ func (e missingError) Error() string { return "missing attribute " + e.path }
 
 var errNotContainer = errors.New("value has no members")
 
+// Position returns the line and column, both from 1, that an error of Compile
+// has within its source, and its message without the quoted source.
+func Position(err error) (line, column int, message string, ok bool) {
+	fe, ok := errors.AsType[*file.Error](err)
+	if !ok {
+		return 0, 0, "", false
+	}
+	return fe.Line, fe.Column + 1, fe.Message, true
+}
+
 // arity reports whether a built-in function may be called, and its fixed
 // argument count (0: checked by the library).
 func arity(name string) (int, bool) {
@@ -222,6 +232,35 @@ func arity(name string) (int, bool) {
 		return 2, true
 	default:
 		return 0, false
+	}
+}
+
+// Builtin describes a built-in function for authors.
+type Builtin struct{ Name, Signature, Doc string }
+
+// Builtins lists the functions IsBuiltin reports, by name.
+func Builtins() []Builtin {
+	const predicate = "(list, predicate) "
+	return []Builtin{
+		{"abs", "abs(int | float) int | float", "the absolute value"},
+		{"all", "all" + predicate + "bool", "whether the predicate holds for every item; # is the item"},
+		{"any", "any" + predicate + "bool", "whether the predicate holds for some item; # is the item"},
+		{"count", "count(list, predicate?) int", "how many items the predicate holds for, or how many are true"},
+		{"date", "date(string) time", "the time a text means, in UTC unless it says otherwise"},
+		{"duration", "duration(string) duration", "a length of time such as 1h30m"},
+		{"float", "float(int | float | string) float", "the value as a float"},
+		{"hasPrefix", "hasPrefix(string, string) bool", "whether the first text starts with the second"},
+		{"hasSuffix", "hasSuffix(string, string) bool", "whether the first text ends with the second"},
+		{"int", "int(int | float | string) int", "the value as an int"},
+		{"len", "len(string | list | object) int", "the characters of a text, or the items or members"},
+		{"lower", "lower(string) string", "the text in lower case"},
+		{"max", "max(list | value, ...) int | float", "the largest value"},
+		{"min", "min(list | value, ...) int | float", "the smallest value"},
+		{"none", "none" + predicate + "bool", "whether the predicate holds for no item"},
+		{"one", "one" + predicate + "bool", "whether the predicate holds for exactly one item"},
+		{"string", "string(value) string", "a single value as text"},
+		{"trim", "trim(string) string", "the text without leading and trailing space"},
+		{"upper", "upper(string) string", "the text in upper case"},
 	}
 }
 

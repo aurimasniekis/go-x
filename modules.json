@@ -29,6 +29,16 @@
       "description": "Audit events: actor, action, target, outcome and request metadata, a Recorder hook, and slog and in-memory sinks with a conformance suite."
     },
     {
+      "name": "auditbuffer",
+      "tier": "feature",
+      "description": "Durable bounded local buffer for audit events: stored and synced to SQLite before Write returns, delivered to a remote audit sink later, with a reserve, gap events and an optional wait for delivery.",
+      "allow": [
+        "auditchain",
+        "outbox",
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "auditchain",
       "tier": "feature",
       "description": "Tamper-evident audit log store on SQLite: audit events appended in the caller's transaction to a SHA-256 hash chain, details sealed by keyring, Verify and pruning with an anchor.",
@@ -582,6 +592,11 @@
       "allow": [
         "sqlitedb"
       ]
+    },
+    {
+      "name": "workload/bootstrap",
+      "tier": "foundation",
+      "description": "The static helper binary inside isolated workloads: set the environment and exec the command, hold a network namespace, probe and relay; build it and pick the right one."
     },
     {
       "name": "workload/identity",

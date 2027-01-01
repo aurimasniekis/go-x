@@ -98,6 +98,65 @@ refused
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-package)
 
+### DocumentSchema
+
+```go
+// Serve it to an editor that validates and completes YAML or JSON.
+fmt.Println(len(policy.DocumentSchema()) > 0)
+```
+
+Output:
+
+```text
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-DocumentSchema)
+
+### Engine.Vocabulary
+
+```go
+engine, err := policy.New(policy.WithStandardFunctions(policy.FuncGlob))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+schema := &policy.Schema{Type: policy.TypeObject, Fields: map[string]*policy.Schema{
+    "user": {Type: policy.TypeObject, Required: true, Fields: map[string]*policy.Schema{
+        "groups": {Type: policy.TypeList, Items: &policy.Schema{Type: policy.TypeString}},
+    }},
+}}
+v, err := engine.Vocabulary(context.Background(), schema, 0, policy.Policy{ID: "access", Params: map[string]any{"limit": 3}})
+if err != nil {
+    fmt.Println(err)
+    return
+}
+for _, a := range v.Attributes {
+    fmt.Println(a.Name, a.Type)
+}
+for _, p := range v.Parameters {
+    fmt.Println(p.Policy, p.Attributes[0].Name, p.Attributes[0].Type)
+}
+for _, f := range v.Functions {
+    if !f.Builtin {
+        fmt.Println(f.Signature)
+    }
+}
+```
+
+Output:
+
+```text
+now time
+user object
+user.groups list
+user.groups[] string
+access params.limit int
+glob(string, string) bool
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-Engine.Vocabulary)
+
 ### ParseFS
 
 ParseFS loads every policy of a directory, for example an embed.FS.
@@ -124,6 +183,93 @@ b
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-ParseFS)
+
+### ParseSchemaYAML
+
+```go
+_, err := policy.ParseSchemaYAML([]byte("type: object\nfields:\n  name: {type: text}\n"))
+p := policy.Problems(err)[0]
+fmt.Println(p.Line, p.Column, p.Path)
+```
+
+Output:
+
+```text
+3 16 /fields/name/type
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-ParseSchemaYAML)
+
+### Problems
+
+An editor parses with a source, so that compile errors have a line and a column, and shows every problem at once.
+
+```go
+document := []byte(`apiVersion: policy/v1
+id: access
+rules:
+  - id: owner
+when: |
+  subject.project == resource.project and
+  subject.rol == "owner"
+result: {effect: allow}
+  - id: archived
+when: resource.archived
+result: {effect: forbid}
+`)
+_, _, err := policy.ParseYAMLSource("access.yaml", document)
+for _, p := range policy.Problems(err) {
+    fmt.Printf("%d:%d %s: %s\n", p.Line, p.Column, p.Path, p.Message)
+}
+
+schema := &policy.Schema{Type: policy.TypeObject, Fields: map[string]*policy.Schema{
+    "subject": {Type: policy.TypeObject, Required: true, Fields: map[string]*policy.Schema{
+        "project": {Type: policy.TypeString, Required: true},
+        "role":    {Type: policy.TypeString, Required: true},
+    }},
+    "resource": {Type: policy.TypeObject, Required: true, Fields: map[string]*policy.Schema{
+        "project":  {Type: policy.TypeString, Required: true},
+        "archived": {Type: policy.TypeBool, Required: true},
+    }},
+}}
+access, source, err := policy.ParseYAMLSource("access.yaml", []byte(`apiVersion: policy/v1
+id: access
+rules:
+  - id: owner
+when: |
+  subject.project == resource.project and
+  subject.rol == "owner"
+result: {effect: allow}
+  - id: archived
+when: resource.archive
+result: {effect: deny}
+`))
+if err != nil {
+    fmt.Println(err)
+    return
+}
+engine, err := policy.New()
+if err != nil {
+    fmt.Println(err)
+    return
+}
+_, err = engine.Compile(context.Background(), policy.Set{Layers: []policy.Layer{
+    {Name: "project", Mode: policy.Grant, Policies: []policy.Policy{access}},
+}}, schema)
+for _, p := range policy.Problems(err, source) {
+    fmt.Printf("%s:%d:%d %s/%s: %s\n", p.Document, p.Line, p.Column, p.Policy, p.Rule, p.Message)
+}
+```
+
+Output:
+
+```text
+11:22 /rules/1/result/effect: this must be one of none, allow, require_approval, deny
+access.yaml:7:15 access/owner: unknown field rol of subject
+access.yaml:10:20 access/archived: unknown field archive of resource
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-Problems)
 
 ### Program.Explain
 
@@ -170,6 +316,28 @@ layer base (grant): allow
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-Program.Explain)
+
+### Schema.JSONSchema
+
+```go
+schema := &policy.Schema{Type: policy.TypeObject, Fields: map[string]*policy.Schema{
+    "token": {Type: policy.TypeString, Required: true, Sensitive: true, MaxLength: 64, Description: "A token"},
+}}
+b, err := schema.JSONSchema()
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(string(b))
+```
+
+Output:
+
+```text
+{"$schema":"https://json-schema.org/draft/2020-12/schema","additionalProperties":false,"properties":{"token":{"description":"A token","maxLength":64,"type":"string","x-sensitive":true}},"required":["token"],"type":"object"}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core#example-Schema.JSONSchema)
 
 ### WithFunction
 
@@ -365,6 +533,34 @@ schedule general 8
 
 `github.com/aurimasniekis/go-x/policy/core/playground`
 
+### Handler (problems)
+
+A refused request says where each problem is, for an editor to mark.
+
+```go
+handler, err := playground.New()
+if err != nil {
+    log.Fatal(err)
+}
+body := `{"dynamic": true, "set": {"layers": [{"name": "main", "mode": "grant", "policies": [
+  "apiVersion: policy/v1\nid: access\nrules:\n- id: admins\n  when: nope()\n  result: {effect: allow}\n"
+ ]}]}}`
+r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/validate", strings.NewReader(body))
+r.Header.Set("Content-Type", "application/json")
+w := httptest.NewRecorder()
+handler.ServeHTTP(w, r)
+_, problems, _ := strings.Cut(w.Body.String(), `"problems":`)
+fmt.Println(w.Code, strings.TrimSuffix(problems, "}"))
+```
+
+Output:
+
+```text
+422 [{"document":"/set/layers/0/policies/0","layer":"main","policy":"access","rule":"admins","path":"/rules/0/when","line":5,"column":9,"message":"function nope is not available"}]
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core/playground#example-Handler-problems)
+
 ### New
 
 Mount the handler behind the application's own authentication and declare the obligation types its policies use.
@@ -436,6 +632,45 @@ newly allowed: developer deny -> allow
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core/policytest#example-Compare)
+
+### DocumentSchema
+
+```go
+// Serve it to an editor of test files.
+fmt.Println(len(policytest.DocumentSchema()) > 0)
+```
+
+Output:
+
+```text
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core/policytest#example-DocumentSchema)
+
+### ParseYAML (problems)
+
+A test file that cannot be used says where.
+
+```go
+_, err := policytest.ParseYAML([]byte(`apiVersion: policy/test/v1
+cases:
+  - name: owner may read
+input: {}
+expect: {effect: permit}
+`))
+for _, p := range policy.Problems(err) {
+    fmt.Printf("%d:%d %s: %s\n", p.Line, p.Column, p.Path, p.Message)
+}
+```
+
+Output:
+
+```text
+5:22 /cases/0/expect/effect: this must be one of none, allow, require_approval, deny
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/core/policytest#example-ParseYAML-problems)
 
 ### Run
 

@@ -10,15 +10,16 @@ import (
 
 // field is one JSON member of a struct type.
 type field struct {
-	name      string
-	index     []int
-	typ       reflect.Type
-	required  bool
-	omitEmpty bool
-	omitZero  bool
-	sensitive bool
-	maxLength int
-	maxItems  int
+	name        string
+	index       []int
+	typ         reflect.Type
+	required    bool
+	omitEmpty   bool
+	omitZero    bool
+	sensitive   bool
+	maxLength   int
+	maxItems    int
+	description string
 }
 
 // structFields lists the members of t as encoding/json names them: embedded
@@ -67,7 +68,7 @@ func structFields(t reflect.Type) ([]field, error) {
 			if name == "" {
 				name = sf.Name
 			}
-			f := field{name: name, index: at, typ: sf.Type, sensitive: sensitive}
+			f := field{name: name, index: at, typ: sf.Type, sensitive: sensitive, description: sf.Tag.Get("policydoc")}
 			for o := range strings.SplitSeq(opts, ",") {
 				switch o {
 				case "omitempty":

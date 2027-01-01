@@ -31,6 +31,9 @@ var (
 	// ErrInvalidOption is returned by New for a bad option, and by Compile for
 	// a bad compile option.
 	ErrInvalidOption = errors.New("policy: invalid option")
+	// ErrVocabularyTooLarge is returned by Engine.Vocabulary when what it
+	// would list is over its bound.
+	ErrVocabularyTooLarge = errors.New("policy: vocabulary too large")
 	// ErrMissingAttribute is wrapped by an *EvalError when an expression read
 	// an attribute the input does not have.
 	ErrMissingAttribute = errors.New("policy: missing attribute")
@@ -83,11 +86,14 @@ func (e *ConflictError) Error() string {
 }
 
 // CompileError says which part of a set did not compile. It matches
-// ErrInvalidPolicy.
+// ErrInvalidPolicy. It is the first problem Compile found; [Problems] lists the
+// others too.
 type CompileError struct {
 	Layer, Policy, Rule string // empty where not applicable
 	Field               string // empty, or the part of the rule or policy
 	Err                 error  // the cause
+
+	info *compileInfo // set by Compile
 }
 
 // Error implements the error interface.
