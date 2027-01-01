@@ -151,8 +151,8 @@ func TestInputLimits(t *testing.T) {
 // Parameters and literal lists are bounded like input, so the cost bound holds.
 func TestLoopedConstantsAreBounded(t *testing.T) {
 	t.Parallel()
-	e := newEngine(t, policy.WithLimits(policy.Limits{MaxItems: 3, MaxSteps: 22}))
-	p := policy.Policy{ID: "p", Params: map[string]any{"list": []any{1, 2, 3, 4}}}
+	e := newEngine(t, policy.WithLimits(policy.Limits{MaxItems: 11, MaxSteps: 22}))
+	p := policy.Policy{ID: "p", Params: map[string]any{"list": []any{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}}}
 	if _, err := e.Compile(t.Context(), grant(p), flags()); !errors.Is(err, policy.ErrInvalidPolicy) {
 		t.Errorf("long parameter list: %v", err)
 	}
@@ -161,6 +161,9 @@ func TestLoopedConstantsAreBounded(t *testing.T) {
 	}
 	if _, err := e.Compile(t.Context(), whenRule("all([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], true)"), flags()); !errors.Is(err, policy.ErrInvalidPolicy) {
 		t.Errorf("eleven steps: %v", err)
+	}
+	if _, err := e.Compile(t.Context(), whenRule("1 in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]"), flags()); !errors.Is(err, policy.ErrInvalidPolicy) {
+		t.Errorf("long literal: %v", err)
 	}
 }
 

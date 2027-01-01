@@ -223,7 +223,7 @@ func TestCompileErrors(t *testing.T) {
 	for _, source := range []string{
 		"(", "nope", "o.nope", "o[s]", "ints.x", "s.x", "s.x()", "o.req()", "nope()", "(yes)()", "filter(ints, true)",
 		"b\"x\" == s", "ints[1:]", "{}", "let a = 1; a", "1; 2", "1..2", "s matches s", "abs(1, 2)", "trim()",
-		"all(ints, all(ints, all(ints, true)))", "#", "__x", "$env", "reduce(ints, #acc)", "i + s", "nope ? 1 : 2",
+		"all(ints, all(ints, all(ints, true)))", "#", "__x", "$env", "reduce(ints, #acc)", "i + s", "nope ? 1 : 2", "b ?: b", "dyn?.x ?: b",
 		"b ? nope : 2", "b ? 1 : nope", "[nope]", "-nope", "nope == 1", "1 == nope", "open[nope]", "len(nope)",
 		"yes(nope)", "yes(1)", "count(ints, nope)", "!nil?.x", "#index", "all(ints, #index == 0)", "\"a\" in s",
 	} {
@@ -274,6 +274,36 @@ func TestCost(t *testing.T) {
 	p, err := exprvm.Compile(strings.Repeat("all(ints, ", 4)+"true"+strings.Repeat(")", 4), huge, exprvm.AnyResult)
 	if err != nil || p.Cost < 1<<60 {
 		t.Errorf("cost did not saturate: %v %v", p, err)
+	}
+}
+
+// A string keeps its length however it is passed on.
+func TestLengthIsNotForgotten(t *testing.T) {
+	t.Parallel()
+	e := env()
+	e.Funcs["size"] = exprvm.Func{
+		Signature: reflect.TypeOf((func(string) int)(nil)),
+		Call:      func(...any) (any, error) { return 0, nil },
+	}
+	cost := func(source string) int64 {
+		t.Helper()
+		p, err := exprvm.Compile(source, e, exprvm.AnyResult)
+		if err != nil {
+			t.Fatalf("%s: %v", source, err)
+		}
+		return p.Cost
+	}
+	for source, atLeast := range map[string]string{
+		"[s + s][0] matches \"a\"":             "(s + s) matches \"a\"",
+		"[[s + s]][0][0] matches \"a\"":        "(s + s) matches \"a\"",
+		"(b ? [s + s] : [s])[0] matches \"a\"": "(s + s) matches \"a\"",
+		"all([s + s], # matches \"a\")":        "(s + s) matches \"a\"",
+		"size(s + s)":                          "(s + s) matches \"a\"",
+		"lower(upper(s)) matches \"a\"":        "upper(s) matches \"a\" and s matches \"a\"",
+	} {
+		if got, want := cost(source), cost(atLeast)-1; got < want {
+			t.Errorf("%s costs %d, less than the %d of %s", source, got, want, atLeast)
+		}
 	}
 }
 

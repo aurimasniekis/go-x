@@ -69,8 +69,17 @@ func BenchmarkEvaluate(b *testing.B) {
 	}
 }
 
-// BenchmarkWorstCase runs the most expensive shapes the default limits accept.
-func BenchmarkWorstCase(b *testing.B) {
+// worstCase is one of the most expensive shapes the default limits accept.
+type worstCase struct {
+	name   string
+	set    policy.Set
+	schema *policy.Schema
+	input  any
+	fails  bool // the run-time count stops it
+}
+
+func worstCases(tb testing.TB) []worstCase {
+	tb.Helper()
 	many := func(n, length int) []string {
 		out := make([]string, n)
 		for i := range out {
@@ -83,21 +92,29 @@ func BenchmarkWorstCase(b *testing.B) {
 		rows[i] = []any{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
 	}
 	long := input{Name: strings.Repeat("a", 4096)}
-	cases := []struct {
-		name   string
-		set    policy.Set
-		schema *policy.Schema
-		input  any
-		fails  bool // the run-time count stops it
-	}{
-		// MaxInputBytes allows no more strings of this length.
-		{"regexp over a list", benchRules(1, `any(tags, # matches "(a|b)*c(d|e)+$")`), inputSchema(b), input{Tags: many(256, 4000)}, false},
-		{"large patterns", benchRules(38, `name matches "(a?){100}b$"`), inputSchema(b), long, false},
-		{"largest patterns", benchRules(16, `name matches "(a?){240}b$"`), inputSchema(b), long, false},
-		{"glob over a list", benchRules(1, `any(tags, glob("*aaaaaaaaaaaaab", #))`), inputSchema(b), input{Tags: many(1000, 1000)}, false},
-		{"nodes in a loop", benchRules(100, `any(tags, # == "x" or # == "y" or # == "z")`), inputSchema(b), input{Tags: many(1000, 8)}, false},
-		{"deep equality", benchRules(200, "a == b"), policy.Dynamic(), map[string]any{"a": rows, "b": rows}, true},
+	ones := make([]any, 1000)
+	for i := range ones {
+		ones[i] = 1
 	}
+	short := `"` + strings.Repeat("a", 33) + `" matches "(a?){245}b$"`
+	return []worstCase{
+		// MaxInputBytes allows no more strings of this length.
+		{"regexp over a list", benchRules(1, `any(tags, # matches "(a|b)*c(d|e)+$")`), inputSchema(tb), input{Tags: many(256, 4000)}, false},
+		{"large patterns", benchRules(38, `name matches "(a?){100}b$"`), inputSchema(tb), long, false},
+		{"largest patterns", benchRules(16, `name matches "(a?){240}b$"`), inputSchema(tb), long, false},
+		{"glob over a list", benchRules(1, `any(tags, glob("*aaaaaaaaaaaaab", #))`), inputSchema(tb), input{Tags: many(1000, 1000)}, false},
+		{"nodes in a loop", benchRules(100, `any(tags, # == "x" or # == "y" or # == "z")`), inputSchema(tb), input{Tags: many(1000, 8)}, false},
+		{"deep equality", benchRules(200, "a == b"), policy.Dynamic(), map[string]any{"a": rows, "b": rows}, true},
+		// Short text is where a large program is cheapest to charge.
+		{"large pattern on short text", benchRules(80, strings.TrimSuffix(strings.Repeat(short+" or ", 28), " or ")), inputSchema(tb), input{}, false},
+		{"loop over either list", benchRules(4, "all(a ?? b, "+strings.TrimSuffix(strings.Repeat("# == 1 and ", 120), " and ")+")"), policy.Dynamic(), map[string]any{"a": ones, "b": ones}, false},
+		{"max over either value", benchRules(1, "all(a, max(b ?? c) == 1)"), policy.Dynamic(), map[string]any{"a": ones, "c": rows}, true},
+	}
+}
+
+// BenchmarkWorstCase runs the shapes of worstCases.
+func BenchmarkWorstCase(b *testing.B) {
+	cases := worstCases(b)
 	for i := range cases {
 		c := &cases[i]
 		b.Run(c.name, func(b *testing.B) {

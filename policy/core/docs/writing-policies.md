@@ -98,7 +98,7 @@ The language is a subset of [Expr](https://expr-lang.org/docs/language-definitio
 - Values: `true`, `false`, `nil`, numbers, strings, lists such as `["a"]`.
 - Operators: `and or not && || !`, `== != < > <= >=`, `+ - * / % **`,
   `in`, `contains`, `startsWith`, `endsWith`, `matches` (with a literal
-  pattern), `?:`, `??`, `?.`, `[i]`.
+  pattern), `c ? a : b`, `??`, `?.`, `[i]`.
 - Predicates: `all`, `any`, `none`, `one`, `count`, as in
   `any(subject.roles, # == "admin")` or `all(items, .size < 10)`.
 - Functions: `len lower upper trim hasPrefix hasSuffix abs min max int float

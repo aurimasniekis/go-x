@@ -33,6 +33,7 @@ type scope struct {
 	depth    int
 	mult     int64 // how often the node can run
 	elem     *Type // item of the innermost predicate
+	elemSize int   // longest string an item of a literal list may be
 	optional bool  // an absent top-level variable is accepted here
 }
 
@@ -77,8 +78,10 @@ func textSteps(size int) int64 { return max(1, int64(size)*1000/2048-16) }
 func compareSteps(size int) int64 { return int64(size) / 1024 }
 
 // patternSteps charges a regular expression by text size times program size.
+// Short text has its own floor: textSteps leaves almost nothing of it, and a
+// large program is slow however short the text is.
 func patternSteps(size, instructions int) int64 {
-	return mul(textSteps(size), 1+int64(instructions)/patternUnit)
+	return mul(max(textSteps(size), (int64(size)+3)/4+4), 1+int64(instructions)/patternUnit)
 }
 
 const (
@@ -175,7 +178,17 @@ func (w *walker) typed(t *Type, path []string) value {
 	return v
 }
 
+// walk visits one node. Whatever made it, a value of unknown type may be as
+// long as the longest string, or longer if its parts were.
 func (w *walker) walk(n *ast.Node, s scope) (value, error) {
+	v, err := w.visit(n, s)
+	if _, isNil := (*n).(*ast.NilNode); !isNil && v.typ.kind() == Any {
+		v.size = max(v.size, w.env.Limits.String)
+	}
+	return v, err
+}
+
+func (w *walker) visit(n *ast.Node, s scope) (value, error) {
 	w.nodes++
 	if w.nodes > w.env.Limits.Nodes {
 		return value{}, errAt(*n, "expression has more than %d nodes", w.env.Limits.Nodes)
@@ -209,7 +222,7 @@ func (w *walker) walk(n *ast.Node, s scope) (value, error) {
 			if node.Operator == "-" && !literal && overflows(v.typ.kind()) {
 				ast.Patch(n, internal(negName, node, node.Node))
 			}
-			return value{typ: v.typ}, nil
+			return value{typ: v.typ, size: v.size}, nil
 		}
 		return scalar(Bool), nil
 	case *ast.BinaryNode:
@@ -230,8 +243,14 @@ func (w *walker) walk(n *ast.Node, s scope) (value, error) {
 		if node.Name != "" {
 			return value{}, errAt(node, "#%s is not supported", node.Name)
 		}
-		return w.typed(s.elem, nil), nil
+		v := w.typed(s.elem, nil)
+		v.size = max(v.size, s.elemSize)
+		return v, nil
 	case *ast.ConditionalNode:
+		// "a ?: b" holds one node twice, and a node is rewritten only once.
+		if node.Cond == node.Exp1 {
+			return value{}, errAt(node, "a ?: b is not supported; write the condition and both results, or use ??")
+		}
 		if _, err := w.child(&node.Cond, s); err != nil {
 			return value{}, err
 		}
@@ -245,6 +264,11 @@ func (w *walker) walk(n *ast.Node, s scope) (value, error) {
 		}
 		return either(a, b), nil
 	case *ast.ArrayNode:
+		// Loops over values of unknown type are charged by Items, so no
+		// literal may be longer.
+		if len(node.Nodes) > w.env.Limits.Items {
+			return value{}, errAt(node, "a list literal has more than %d items", w.env.Limits.Items)
+		}
 		var elem value
 		for i := range node.Nodes {
 			v, err := w.child(&node.Nodes[i], s)
@@ -256,8 +280,12 @@ func (w *walker) walk(n *ast.Node, s scope) (value, error) {
 			} else {
 				elem = either(elem, v)
 			}
+			// An absent element must not pass as one that matched nothing.
+			if !isNil(node.Nodes[i]) {
+				node.Nodes[i] = need(node.Nodes[i], v)
+			}
 		}
-		return value{typ: &Type{Kind: List, Elem: elem.typ}, size: elem.size}, nil
+		return value{typ: &Type{Kind: List, Elem: elem.typ, MaxItems: len(node.Nodes)}, size: elem.size}, nil
 	case *ast.SliceNode:
 		return value{}, errAt(node, "slices are not supported")
 	case *ast.MapNode, *ast.PairNode:
@@ -271,10 +299,12 @@ func (w *walker) walk(n *ast.Node, s scope) (value, error) {
 	}
 }
 
-// either is the value of a node that yields a or b.
+// either is the value of a node that yields a or b. Only a scalar type that
+// both have is kept: an object, a list and their bounds say nothing about the
+// other side.
 func either(a, b value) value {
 	out := value{size: max(a.size, b.size)}
-	if a.typ.kind() == b.typ.kind() && a.typ.kind() != Object && a.typ.kind() != List {
+	if k := a.typ.kind(); k == b.typ.kind() && !deep(k) {
 		out.typ = a.typ
 	}
 	return out
@@ -395,6 +425,10 @@ func (w *walker) member(n *ast.Node, node *ast.MemberNode, s scope) (value, erro
 		return value{}, errAt(node, "%s is %s and has no members", describe(obj), kind)
 	}
 
+	// The strings in a literal list, however deep, may be longer than those
+	// of the input.
+	result.size = max(result.size, obj.size)
+
 	switch {
 	case node.Optional:
 		if kind == Any {
@@ -424,6 +458,7 @@ func (w *walker) call(node *ast.CallNode, s scope) (value, error) {
 		return value{}, errAt(node, "function %s is not available", callee.Value)
 	}
 	literals := make([]*string, len(node.Arguments))
+	longest := w.env.Limits.String
 	for i := range node.Arguments {
 		if lit, ok := node.Arguments[i].(*ast.StringNode); ok {
 			text := lit.Value
@@ -434,12 +469,13 @@ func (w *walker) call(node *ast.CallNode, s scope) (value, error) {
 			return value{}, err
 		}
 		node.Arguments[i] = measured(node.Arguments[i], v)
+		longest = max(longest, v.size)
 	}
 	weight := int64(1)
 	if fn.Weight != nil {
 		weight = fn.Weight(literals)
 	}
-	w.charge(s, mul(weight, textSteps(w.env.Limits.String)))
+	w.charge(s, mul(weight, textSteps(longest)))
 	out := fn.Signature.Out(0)
 	switch out.Kind().String() {
 	case "bool":
@@ -475,13 +511,8 @@ func (w *walker) builtin(n *ast.Node, node *ast.BuiltinNode, s scope) (value, er
 			if inner.depth > w.env.Limits.Depth {
 				return value{}, errAt(p, "predicates nest deeper than %d", w.env.Limits.Depth)
 			}
-			items := w.items(args[0])
-			// A literal list may be longer than a small input limit.
-			if a, ok := node.Arguments[0].(*ast.ArrayNode); ok {
-				items = max(items, int64(len(a.Nodes)))
-			}
-			inner.mult = mul(s.mult, items)
-			inner.elem = nil
+			inner.mult = mul(s.mult, w.items(args[0]))
+			inner.elem, inner.elemSize = nil, args[0].size
 			if args[0].typ.kind() == List {
 				inner.elem = args[0].typ.Elem
 			}
@@ -509,7 +540,12 @@ func (w *walker) builtin(n *ast.Node, node *ast.BuiltinNode, s scope) (value, er
 		return scalar(Int), nil
 	case "lower", "upper", "trim":
 		w.charge(s, textSteps(first.size))
-		return w.text(first.size), nil
+		size := first.size
+		if node.Name != "trim" {
+			// A few letters take more bytes in the other case.
+			size = min(size, 1<<30) * 3 / 2
+		}
+		return w.text(size), nil
 	case "hasPrefix", "hasSuffix":
 		w.charge(s, compareSteps(min(first.size, args[1].size)))
 		node.Arguments[0] = need(node.Arguments[0], first)
@@ -525,13 +561,16 @@ func (w *walker) builtin(n *ast.Node, node *ast.BuiltinNode, s scope) (value, er
 		return scalar(Float), nil
 	case "string":
 		node.Arguments[0] = need(node.Arguments[0], first)
+		size := max(first.size, w.env.Limits.String)
 		switch first.typ.kind() {
 		case String, Int, Float, Bool, Time, duration:
 			w.charge(s, textSteps(max(first.size, len(time.RFC3339Nano))))
 		default:
 			w.charge(s, mul(int64(w.env.Limits.Items), textSteps(w.env.Limits.String)))
+			// The text of a structure is bounded by the input it came from.
+			size = max(size, w.env.Limits.Input)
 		}
-		return w.text(max(first.size, w.env.Limits.String)), nil
+		return w.text(size), nil
 	case "duration":
 		w.charge(s, textSteps(first.size))
 		return scalar(duration), nil
@@ -548,8 +587,10 @@ func (w *walker) builtin(n *ast.Node, node *ast.BuiltinNode, s scope) (value, er
 		}
 		return value{}, nil
 	default: // min, max
-		w.charge(s, w.items(first))
 		for i := range node.Arguments {
+			if k := args[i].typ.kind(); k == List || k == Any {
+				w.charge(s, w.items(args[i]))
+			}
 			node.Arguments[i] = measured(node.Arguments[i], args[i])
 		}
 		// An empty list has neither, and the library answers nil.
@@ -628,7 +669,7 @@ func (w *walker) binary(n *ast.Node, node *ast.BinaryNode, s scope) (value, erro
 			// input holds only so many bytes.
 			w.charge(s, max(count, compareSteps(int(min(mul(count, int64(l.size)), int64(w.env.Limits.Input))))))
 		default:
-			w.charge(s, max(items, textSteps(w.env.Limits.String)))
+			w.charge(s, max(items, textSteps(w.env.Limits.String), compareSteps(int(min(mul(items, int64(l.size)), int64(w.env.Limits.Input))))))
 		}
 		node.Left, node.Right = need(node.Left, l), need(node.Right, r)
 		if deep(lk) && (rk == List || rk == Any) {
@@ -680,13 +721,7 @@ func (w *walker) binary(n *ast.Node, node *ast.BinaryNode, s scope) (value, erro
 	case "/", "**", "^":
 		return scalar(Float), nil
 	case "??":
-		out := either(l, r)
-		if lk == Any {
-			out = value{size: max(l.size, r.size)}
-		} else if lk == rk || rk == Any {
-			out.typ = l.typ
-		}
-		return out, nil
+		return either(l, r), nil
 	case "..":
 		return value{}, errAt(node, "ranges are not supported")
 	default:

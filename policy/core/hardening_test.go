@@ -44,20 +44,23 @@ func TestHostileExpressionsDoNotCompile(t *testing.T) {
 	plain := map[string]bool{
 		"large pattern": true, "large alternation": true, "large pattern, no loop": true,
 		"medium pattern in a loop": true, "long glob pattern": true, "glob of unknown pattern": true,
+		"large pattern, short text": true,
 	}
+	short := `"` + strings.Repeat("a", 33) + `" matches "(a?){245}b$"`
 	tests := map[string]string{
-		"large pattern":            `none(words, # matches "(a?){1000}b$")`,
-		"large alternation":        `none(words, # matches "(a|a?){900}b")`,
-		"large pattern, no loop":   `x matches "(a?){1000}b$"`,
-		"medium pattern in a loop": `none(words, # matches "(a?){300}b$")`,
-		"comparisons in a loop":    "all(a, all(a, " + body + "))",
-		"arithmetic in a loop":     "all(a, all(a, 0" + strings.Repeat("+1", 40) + " > 0))",
-		"long strings in a loop":   "all(a, all(a, x != y))",
-		"long strings ordered":     "all(a, all(a, x < y))",
-		"long prefixes":            "all(a, all(a, x startsWith y))",
-		"long suffixes":            "all(a, all(a, hasSuffix(x, y)))",
-		"long glob pattern":        `any(words, glob("a*aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", #))`,
-		"glob of unknown pattern":  `any(words, glob(x, #))`,
+		"large pattern":             `none(words, # matches "(a?){1000}b$")`,
+		"large alternation":         `none(words, # matches "(a|a?){900}b")`,
+		"large pattern, no loop":    `x matches "(a?){1000}b$"`,
+		"medium pattern in a loop":  `none(words, # matches "(a?){300}b$")`,
+		"comparisons in a loop":     "all(a, all(a, " + body + "))",
+		"arithmetic in a loop":      "all(a, all(a, 0" + strings.Repeat("+1", 40) + " > 0))",
+		"long strings in a loop":    "all(a, all(a, x != y))",
+		"long strings ordered":      "all(a, all(a, x < y))",
+		"long prefixes":             "all(a, all(a, x startsWith y))",
+		"long suffixes":             "all(a, all(a, hasSuffix(x, y)))",
+		"long glob pattern":         `any(words, glob("a*aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", #))`,
+		"glob of unknown pattern":   `any(words, glob(x, #))`,
+		"large pattern, short text": "none(a, " + strings.TrimSuffix(strings.Repeat(short+" or ", 28), " or ") + ")",
 	}
 	for name, when := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -256,13 +259,15 @@ func TestNumbersOutOfRange(t *testing.T) {
 // true.
 func TestNothingIsNotAnswered(t *testing.T) {
 	t.Parallel()
-	in := map[string]any{"id": "x", "r": map[string]any{}, "list": []any{}}
+	in := map[string]any{"id": "x", "r": map[string]any{}, "list": []any{}, "b": true}
 	e := newEngine(t, policy.WithStandardFunctions())
 	for _, when := range []string{
 		`not (r?.s contains "x")`, "not (id contains r?.s)", `not (r?.s matches "x")`, `not (r?.s startsWith "x")`,
 		"not (id endsWith r?.s)", `not hasPrefix(r?.s, "x")`, "not hasSuffix(id, r?.s)", "not (id in r?.blocked)",
 		"not (r?.s in list)", `string(r?.s) != "q"`, "max([]) != 3", "min(list) != 3", "max(r?.n) != 3",
-		`not (nil in list)`,
+		`not (nil in list)`, "not (id in [r?.s])", `string([r?.s]) != "q"`, `string([[r?.s]]) != "q"`,
+		"not (id in [r?.s, id + id])", "not (r?.s in [id])", "count([1], r?.s) == 0", "not one([1], r?.s)",
+		`string(b ? r?.s : id) != "q"`,
 	} {
 		t.Run(when, func(t *testing.T) {
 			t.Parallel()
