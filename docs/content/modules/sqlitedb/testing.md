@@ -45,6 +45,8 @@ the limit:
 | `sqlitetest.TxMax(d)` | sets the limit exactly; `0` turns the guard off |
 | `sqlitetest.Exempt("seed", ...)` | ignores transactions with these names |
 
+CI sets `SQLITETEST_TX_MAX=2s` in its workflows because shared runners are slow; local runs keep the 100 ms default so that slow transactions still show up.
+
 Read transactions and failed transactions are not checked. Exempt only
 work that is meant to be big, such as a seed or a one-off migration, and
 keep the name stable so the exemption stays narrow.
