@@ -380,6 +380,11 @@
       ]
     },
     {
+      "name": "pki/ca",
+      "tier": "foundation",
+      "description": "Certificate authorities per trust domain: create or adopt, issue and cache leaves, rotate with overlap and revoke"
+    },
+    {
       "name": "pubsub",
       "tier": "foundation",
       "description": "In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking."

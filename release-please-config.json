@@ -262,6 +262,9 @@
     "outbox": {
       "component": "outbox"
     },
+    "pki/ca": {
+      "component": "pki/ca"
+    },
     "pubsub": {
       "component": "pubsub"
     },
