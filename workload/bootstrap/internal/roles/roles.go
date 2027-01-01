@@ -3,6 +3,7 @@
 package roles
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,7 @@ var (
 	errUsage   = errors.New("usage: bootstrap [exec|hold|probe|relay|version] [flags] [--] [command...]")
 	errNoExec  = errors.New("no command")
 	errNoToken = errors.New("no usable token in the token file")
+	errNoProbe = errors.New("the probe input has no targets")
 )
 
 // Main runs the role that the arguments name and returns the exit code. The
@@ -183,7 +185,19 @@ func (p Process) probe(ctx context.Context, args []string) (code int) {
 		}()
 		in = f
 	}
-	if err := probe.Serve(ctx, in, p.Stdout); err != nil {
+	var output bytes.Buffer
+	if err := probe.Serve(ctx, in, &output); err != nil {
+		return p.fail(bootstrap.ExitError, err)
+	}
+	// Without targets nothing was checked: that must not look like success.
+	var result probe.Output
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
+		return p.fail(bootstrap.ExitError, err)
+	}
+	if len(result.Results) == 0 {
+		return p.fail(bootstrap.ExitError, errNoProbe)
+	}
+	if _, err := p.Stdout.Write(output.Bytes()); err != nil {
 		return p.fail(bootstrap.ExitError, err)
 	}
 	return 0

@@ -15,9 +15,11 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -192,8 +194,32 @@ func TestRelayRoleExitCodes(t *testing.T) {
 	_, roots := gatewayTLS(t)
 	dir := relayDir(t, bootstrap.RelayConfig{
 		Listen: netip.MustParseAddr("127.0.0.1"), Ports: []uint16{443}, Gateway: "127.0.0.1:1",
-		ServerName: "gateway.example.com",
+		ServerName: "gateway.example.com", DNS: true,
+		Sources: []netip.Prefix{netip.MustParsePrefix("10.90.1.0/24")},
 	}, roots, "t")
+	// Files that the document names by an absolute path are read from there.
+	elsewhere := t.TempDir()
+	document, err := bootstrap.RelayConfig{
+		Listen: netip.MustParseAddr("127.0.0.1"), Ports: []uint16{443}, Gateway: "127.0.0.1:1",
+		RootsFile: writeFile(t, elsewhere, "ca", roots), TokenFile: writeFile(t, elsewhere, "secret", "other"),
+	}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	absolute := t.TempDir()
+	writeFile(t, absolute, bootstrap.RelayConfigFile, string(document))
+	t.Run("absolute paths", func(t *testing.T) {
+		t.Parallel()
+		var token string
+		run := func(ctx context.Context, c relay.ClientConfig) (err error) {
+			token, err = c.Token(ctx)
+			return err
+		}
+		code, _, errOut := process(t.Context(), roles.Process{Relay: run}, "relay", "--config", absolute)
+		if code != 0 || token != "other" {
+			t.Errorf("exit = %d, token of %d bytes: %s", code, len(token), errOut)
+		}
+	})
 	tests := map[string]struct {
 		err  error
 		code int
@@ -211,10 +237,51 @@ func TestRelayRoleExitCodes(t *testing.T) {
 			if code != tt.code {
 				t.Errorf("exit = %d, want %d: %s", code, tt.code, errOut)
 			}
-			if got.TLS.ServerName != "gateway.example.com" || got.TLS.RootCAs == nil || got.TLS.InsecureSkipVerify {
+			if got.TLS.ServerName != "gateway.example.com" || got.TLS.RootCAs == nil || got.TLS.InsecureSkipVerify ||
+				got.TLS.MinVersion != tls.VersionTLS13 {
 				t.Errorf("TLS = %+v", got.TLS)
 			}
+			if token, err := got.Token(t.Context()); err != nil || token != "t" {
+				t.Errorf("Token = %d bytes, %v", len(token), err)
+			}
+			if got.Logger == nil {
+				t.Error("no logger")
+			}
+			// The rest is compared as a whole.
+			got.TLS, got.Token, got.Logger = nil, nil, nil
+			want := relay.ClientConfig{
+				Listen: netip.MustParseAddr("127.0.0.1"), Ports: []uint16{443}, Gateway: "127.0.0.1:1", DNS: true,
+				Sources: []netip.Prefix{netip.MustParsePrefix("10.90.1.0/24")},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("config = %+v, want %+v", got, want)
+			}
 		})
+	}
+}
+
+// SIGTERM and SIGINT end a running relay in order. The test signals its own
+// process, so it is not parallel.
+func TestRelayRoleStopsOnSignal(t *testing.T) { //nolint:paralleltest // signals the process
+	_, roots := gatewayTLS(t)
+	dir := relayDir(t, bootstrap.RelayConfig{
+		Listen: netip.MustParseAddr("127.0.0.1"), Ports: []uint16{443}, Gateway: "127.0.0.1:1",
+	}, roots, "t")
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		run := func(ctx context.Context, _ relay.ClientConfig) error {
+			if err := syscall.Kill(os.Getpid(), sig); err != nil {
+				return err
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		code, _, errOut := process(ctx, roles.Process{Relay: run}, "relay", "--config", dir)
+		// The deadline of ctx would end it too.
+		if code != 0 || ctx.Err() != nil {
+			t.Errorf("%s: exit = %d, %v: %s", sig, code, ctx.Err(), errOut)
+		}
+		cancel()
 	}
 }
 

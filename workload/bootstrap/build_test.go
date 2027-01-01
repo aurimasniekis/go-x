@@ -36,6 +36,11 @@ func TestBinariesAreStatic(t *testing.T) {
 					t.Errorf("program header %s: not static", p.Type)
 				}
 			}
+			for _, s := range []string{".note.go.buildid", ".note.gnu.build-id"} {
+				if f.Section(s) != nil {
+					t.Errorf("section %s: the binary has a build ID", s)
+				}
+			}
 			info, err := buildinfo.Read(bytes.NewReader(content))
 			if err != nil {
 				t.Fatal(err)
@@ -110,12 +115,14 @@ func TestBuildsAreIdenticalFromTwoDirectories(t *testing.T) {
 		if err := os.WriteFile(workFile, []byte(work.String()), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		env := []string{"GOWORK=" + workFile, "GOPROXY=off"}
+		env := []string{"GOWORK=" + workFile}
 		if i == 1 {
-			cache := filepath.Join(t.TempDir(), "cache")
-			env = append(env, "GOCACHE="+cache)
+			// An environment that would build something else if it counted.
+			env = append(env, "GOCACHE="+filepath.Join(t.TempDir(), "cache"),
+				"GOFLAGS="+buildFlags()+" -tags=other", "GOEXPERIMENT=fieldtrack", "GOFIPS140=latest",
+				"GOAMD64=v3", "GOARM64=v9.0", "CGO_ENABLED=1")
 		}
-		err := build.Run(t.Context(), build.Options{Out: out, Dir: filepath.Join(source, "workload", "bootstrap"), Env: env})
+		err := runBuild(build.Options{Out: out, Dir: filepath.Join(source, "workload", "bootstrap"), Env: env})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -149,7 +156,7 @@ func TestBuildFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An empty directory is no module, so the go command fails.
-	err := build.Run(t.Context(), build.Options{Out: out, Dir: t.TempDir(), Env: []string{"GOWORK=off"}})
+	err := runBuild(build.Options{Out: out, Dir: t.TempDir(), Env: []string{"GOWORK=off"}})
 	if !errors.Is(err, build.ErrBuild) {
 		t.Fatalf("error = %v, want ErrBuild", err)
 	}

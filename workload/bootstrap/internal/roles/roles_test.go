@@ -131,6 +131,17 @@ func TestProbeRole(t *testing.T) {
 	}
 }
 
+// A probe that was given nothing to check does not succeed.
+func TestProbeRoleWithoutTargets(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{"{}", "null", `{"required":[]}`, `{"required":[],"prohibited":[]}`} {
+		code, out, errOut := process(t.Context(), roles.Process{Stdin: strings.NewReader(input)}, "probe")
+		if code != bootstrap.ExitError || out != "" || !strings.Contains(errOut, "no targets") {
+			t.Errorf("%s: exit = %d, output %q, errors %q", input, code, out, errOut)
+		}
+	}
+}
+
 func TestVersionRole(t *testing.T) {
 	t.Parallel()
 	code, out, errOut := process(t.Context(), roles.Process{}, "version")

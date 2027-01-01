@@ -65,9 +65,16 @@ launch.Wrap = bootstrap.Wrap(injection.Path)
   SIGTTOU stay ignored in the command. Others, SIGQUIT, SIGTERM and SIGUSR1
   among them, are back at their default. A command whose starter left the
   signals at their defaults sees no difference.
+- **Blocked signals.** The Go runtime also unblocks many signals that the
+  starter of `exec` had blocked, SIGHUP, SIGINT, SIGQUIT and SIGTERM among
+  them. SIGUSR1, SIGUSR2, SIGALRM and SIGPIPE stay blocked.
+- **Exit code 2.** A command's own exit code comes through, but the Go runtime
+  also ends the binary with 2 when it cannot start. The command did not run
+  then.
 - **Environment.** Of two variables with the same name only the first is kept,
   and an entry that is empty is dropped. A value of `GOMEMLIMIT` that the Go
-  runtime cannot read stops the binary before it starts the command.
+  runtime cannot read stops the binary, with exit code 2, before it starts the
+  command.
 - **Not signed.** The manifest and [Verify](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/bootstrap#Verify)
   find damaged and mixed-up files. They do not say who built a file.
 - The `relay` role does not report when it listens, or whether the gateway

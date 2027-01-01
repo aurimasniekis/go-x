@@ -15,6 +15,15 @@ go get -tool github.com/aurimasniekis/go-x/workload/bootstrap/cmd/bootstrapbuild
 go tool bootstrapbuild -out bin
 ```
 
+In a module with a `vendor` directory the binary itself has to be vendored
+too, or the build fails with "cannot find module providing package". Add it as
+a tool as well, and vendor again:
+
+```sh
+go get -tool github.com/aurimasniekis/go-x/workload/bootstrap/cmd/bootstrap
+go mod vendor
+```
+
 It needs the Go toolchain, and writes into `bin`:
 
 | File | What it is |
@@ -24,8 +33,9 @@ It needs the Go toolchain, and writes into `bin`:
 | `manifest.json` | module version, protocol, and size and SHA-256 of each file |
 
 The flags are fixed (`-trimpath`, no version control stamp, no build ID, the
-baseline of each architecture), and `GOFLAGS` of your environment is not
-used. The same module versions and the same Go version then give the same
+baseline of each architecture, no cgo, no FIPS module, and the default
+experiments of the toolchain). Of `GOFLAGS` in your environment only `-p` is
+used, to limit the load; `GOEXPERIMENT` is not used. The same module versions and the same Go version then give the same
 bytes in every directory. Builds from modules with other versions of the
 dependencies, or with another module path, need not be identical: compare
 builds of one module. The version in the manifest is `(devel)` for a build

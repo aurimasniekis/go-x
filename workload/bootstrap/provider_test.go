@@ -277,7 +277,10 @@ func TestInjection(t *testing.T) {
 		"no provider":        {nil, bootstrap.ErrNoBinary},
 		"no binary":          {bootstrap.First(), bootstrap.ErrNoBinary},
 		"wrong architecture": {provider{artifact: amd}, bootstrap.ErrTargetMismatch},
-		"no content":         {provider{artifact: bootstrap.Artifact{Target: linux("arm64")}}, bootstrap.ErrInvalidBinary},
+		"wrong system": {provider{artifact: bootstrap.Artifact{
+			Target: bootstrap.Target{OS: "darwin", Arch: "arm64"},
+		}}, bootstrap.ErrTargetMismatch},
+		"no content": {provider{artifact: bootstrap.Artifact{Target: linux("arm64")}}, bootstrap.ErrInvalidBinary},
 		"open fails": {provider{artifact: bootstrap.Artifact{
 			Target: linux("arm64"), Open: func() (io.ReadCloser, error) { return nil, broken },
 		}}, broken},

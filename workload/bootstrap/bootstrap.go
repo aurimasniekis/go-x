@@ -17,7 +17,9 @@ const Protocol = identity.Protocol
 
 // The exit codes of the binary. The first three mean what they mean to Docker.
 // The exec role replaces itself with the command, so that any other code of a
-// workload is the command's own.
+// workload is the command's own, with one exception: the Go runtime ends the
+// binary with 2 when it cannot start, for example on a GOMEMLIMIT that it
+// cannot read. The command did not run then, and the code looks like its own.
 const (
 	ExitError         = 125 // the bootstrap failed: usage, configuration or protocol
 	ExitCannotExec    = 126 // the command was found and cannot be executed
@@ -81,6 +83,10 @@ func (a Artifact) Blob() (isolation.Blob, error) {
 // BinaryProvider finds the binary for a target. It returns [ErrNoBinary] for a
 // target it lacks, and never another architecture instead. It must be safe for
 // concurrent use.
+//
+// An implementation must pass the content it got through [FromBytes] and
+// answer with what that provider resolves: [Injection] believes the Target of
+// an Artifact, and looks at nothing of its content.
 type BinaryProvider interface {
 	Resolve(ctx context.Context, t Target) (Artifact, error)
 }

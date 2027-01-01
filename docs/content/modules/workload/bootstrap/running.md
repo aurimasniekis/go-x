@@ -25,7 +25,10 @@ begins with `-`, needs `exec --`; `bootstrap.Wrap` always writes it.
 | 127 | the command was not found |
 | 75 | `relay` only: its interface is gone; start it again |
 
-Any other code of an `exec` workload is the command's own.
+Any other code of an `exec` workload is the command's own, except 2: the Go
+runtime ends the binary with 2 when it cannot start, for example on a
+`GOMEMLIMIT` that it cannot read. The command did not run then, but the code
+looks like its own.
 
 ## exec
 
@@ -33,7 +36,8 @@ Any other code of an `exec` workload is the command's own.
 `execve`. The command is then the same process: as process 1 it gets the
 signals itself. Arguments, user, groups, capabilities, working directory, open
 files, resource limits and the environment stay as they were, except for what
-the document adds. See [Limits](https://github.com/aurimasniekis/go-x/blob/main/workload/bootstrap/README.md) for ignored signals.
+the document adds. Ignored and blocked signals are not all kept: see
+[Limits](https://github.com/aurimasniekis/go-x/blob/main/workload/bootstrap/README.md).
 
 ```json
 {
@@ -49,7 +53,7 @@ the document adds. See [Limits](https://github.com/aurimasniekis/go-x/blob/main/
 | ----- | ------- |
 | `env` | set unless the image or the user set the variable, even to nothing |
 | `force` | set always |
-| `trust_dir` | directory with `full.pem`, `extra.pem` and optionally `trust.p12`, as `pki/trust` writes them; the variables of its built-in adapters are pointed at them, except those already set |
+| `trust_dir` | directory with `full.pem`, `extra.pem` and optionally `trust.p12`, as `pki/trust` writes them; the variables of its built-in adapters are pointed at them, except those already set; `JAVA_TOOL_OPTIONS` is instead extended with the trust store options |
 | `report` | file to write the names of what was set, forced and kept, and warnings |
 
 Write it with `bootstrap.Config.Marshal`. A missing document, an unknown
@@ -72,7 +76,8 @@ with exit code 0, and then waits.
 ## probe
 
 Reads one `probe.Input` as JSON from standard input, or from `--input`, and
-writes the `probe.Output`. Exit code 0 means the probe ran, not that
+writes the `probe.Output`. An input without targets ends with 125 and writes
+nothing: nothing was checked. Exit code 0 means the probe ran, not that
 isolation holds: read the levels. As in `isolation/probe`, a refused
 connection to a prohibited target is `unknown`, never proof.
 

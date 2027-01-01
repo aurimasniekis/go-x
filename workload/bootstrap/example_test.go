@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
 	"strings"
 	"testing/fstest"
@@ -91,45 +90,46 @@ func ExampleVerify() {
 	// Output: true
 }
 
-// downloads stands for a provider of the application's own.
-type downloads map[string]string
+// downloads stands for a provider of the application's own: it holds what it
+// would fetch.
+type downloads map[string][]byte
 
-// Resolve implements bootstrap.BinaryProvider.
-func (d downloads) Resolve(_ context.Context, t bootstrap.Target) (bootstrap.Artifact, error) {
-	version, ok := d[t.Arch]
+// Resolve implements bootstrap.BinaryProvider. The content goes through
+// FromBytes, which checks that it is a bootstrap binary for the target.
+func (d downloads) Resolve(ctx context.Context, t bootstrap.Target) (bootstrap.Artifact, error) {
+	content, ok := d[t.Arch]
 	if !ok {
 		return bootstrap.Artifact{}, bootstrap.ErrNoBinary
 	}
-	return bootstrap.Artifact{
-		Target:  t,
-		Version: version,
-		Size:    0,
-		Open:    func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("")), nil },
-	}, nil
+	provider, err := bootstrap.FromBytes(t, content)
+	if err != nil {
+		return bootstrap.Artifact{}, fmt.Errorf("download for %s: %w", t, err)
+	}
+	return provider.Resolve(ctx, t)
 }
 
-// First asks one provider after the other, and never answers with another
-// architecture.
+// First asks one provider after the other. Only ErrNoBinary goes on to the
+// next one: a file that is not a bootstrap binary stops it.
 func ExampleFirst() {
-	provider := bootstrap.First(downloads{"amd64": "local"}, downloads{"arm64": "remote"})
-	for _, arch := range []string{"amd64", "arm64", "riscv64"} {
-		a, err := provider.Resolve(context.Background(), bootstrap.Target{OS: "linux", Arch: arch})
-		if errors.Is(err, bootstrap.ErrNoBinary) {
+	provider := bootstrap.First(downloads{}, downloads{"amd64": []byte("#!/bin/sh\n")})
+	for _, arch := range []string{"amd64", "arm64"} {
+		_, err := provider.Resolve(context.Background(), bootstrap.Target{OS: "linux", Arch: arch})
+		switch {
+		case errors.Is(err, bootstrap.ErrNoBinary):
 			fmt.Println(arch, "has no binary")
-			continue
+		case errors.Is(err, bootstrap.ErrInvalidBinary):
+			fmt.Println(arch, "has an invalid binary")
 		}
-		fmt.Println(arch, a.Version)
 	}
 	// Output:
-	// amd64 local
-	// arm64 remote
-	// riscv64 has no binary
+	// amd64 has an invalid binary
+	// arm64 has no binary
 }
 
 // The file that a platform puts into the container. It asks for the platform
 // of the workload's image.
 func ExampleInjection() {
-	injection := bootstrap.Injection(downloads{"arm64": "v0.1.0"}, "/run/bootstrap/bin")
+	injection := bootstrap.Injection(downloads{}, "/run/bootstrap/bin")
 	launch := isolation.Launch{
 		Inject: []isolation.Injection{injection},
 		Wrap:   bootstrap.Wrap(injection.Path),

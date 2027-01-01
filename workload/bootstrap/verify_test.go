@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-x/workload/bootstrap"
@@ -56,6 +57,40 @@ func TestVerifyRefuses(t *testing.T) {
 			_, err := bootstrap.Verify(bytes.NewReader(tt.content), int64(len(tt.content)))
 			if !errors.Is(err, tt.want) {
 				t.Errorf("error = %v, want %v", err, tt.want)
+			}
+		})
+	}
+
+	// One file per rule, each with the reason, so that no other rule can stand
+	// in for it.
+	replaced := func(arch, old, replacement string) []byte {
+		content := contentOf(t, arch)
+		if !bytes.Contains(content, []byte(old)) || len(old) != len(replacement) {
+			t.Fatalf("cannot replace %q with %q", old, replacement)
+		}
+		return bytes.ReplaceAll(content, []byte(old), []byte(replacement))
+	}
+	const command = "path\tgithub.com/aurimasniekis/go-x/workload/bootstrap/cmd/bootstra"
+	rules := map[string]struct {
+		content []byte
+		reason  string
+	}{
+		"another command": {replaced("amd64", command+"p\n", command+"q\n"), "not the bootstrap command"},
+		"with cgo":        {replaced("amd64", "CGO_ENABLED=0", "CGO_ENABLED=1"), "without cgo"},
+		"another system":  {replaced("amd64", "GOOS=linux", "GOOS=plan9"), "not built for linux"},
+		"amd64 baseline":  {replaced("amd64", "GOAMD64=v1", "GOAMD64=v3"), "baseline of amd64"},
+		"arm64 baseline":  {replaced("arm64", "GOARM64=v8.0", "GOARM64=v9.0"), "baseline of arm64"},
+		"dynamic": {patch(t, func(b []byte) {
+			first := binary.LittleEndian.Uint64(b[headersAt:])
+			binary.LittleEndian.PutUint32(b[first:], uint32(elf.PT_DYNAMIC))
+		}), "not static"},
+	}
+	for name, tt := range rules {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := bootstrap.Verify(bytes.NewReader(tt.content), int64(len(tt.content)))
+			if !errors.Is(err, bootstrap.ErrInvalidBinary) || !strings.Contains(err.Error(), tt.reason) {
+				t.Errorf("error = %v, want ErrInvalidBinary: %s", err, tt.reason)
 			}
 		})
 	}

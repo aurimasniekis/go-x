@@ -359,6 +359,57 @@ func TestExecAndIgnoredSignals(t *testing.T) {
 	}
 }
 
+// blocked returns the blocked signals of a command that env starts with names
+// blocked.
+func blocked(t *testing.T, names string, argv []string) uint64 {
+	t.Helper()
+	status := output(t, testEnv(), append([]string{"/usr/bin/env", "--block-signal=" + names}, argv...)...)
+	_, mask, _ := strings.Cut(statusLines(t, status, "SigBlk")[0], ":")
+	bits, err := strconv.ParseUint(strings.TrimSpace(mask), 16, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bits
+}
+
+// The Go runtime also unblocks some of the signals that the starter blocked.
+// This test shows what the documentation says about it.
+func TestExecAndBlockedSignals(t *testing.T) {
+	t.Parallel()
+	if _, _, state := run(t, testEnv(), "/usr/bin/env", "--block-signal=USR1", "true"); !state.Success() {
+		t.Skip("env cannot block signals")
+	}
+	dir := configured(t, bootstrap.Config{})
+	bit := func(s syscall.Signal) uint64 { return 1 << (uint(s) - 1) }
+	command := []string{"/bin/cat", "/proc/self/status"}
+	const names = "HUP,INT,QUIT,TERM,USR1,USR2,ALRM,PIPE"
+	kept := bit(syscall.SIGUSR1) | bit(syscall.SIGUSR2) | bit(syscall.SIGALRM) | bit(syscall.SIGPIPE)
+	unblocked := bit(syscall.SIGHUP) | bit(syscall.SIGINT) | bit(syscall.SIGQUIT) | bit(syscall.SIGTERM)
+
+	direct := blocked(t, names, command)
+	if direct&(kept|unblocked) != kept|unblocked {
+		t.Skipf("the signals cannot be blocked here: %x", direct)
+	}
+	got := blocked(t, names, wrapped(t, dir, command...))
+	if got&kept != kept {
+		t.Errorf("blocked = %x, want %x kept", got, kept)
+	}
+	if got&unblocked != 0 {
+		t.Errorf("blocked = %x: the documentation says %x is unblocked", got, unblocked)
+	}
+}
+
+// The Go runtime ends the binary with 2 when it cannot start, before the
+// command: the one code that is not the bootstrap's and not the command's.
+func TestExecExitCodeOfTheRuntime(t *testing.T) {
+	t.Parallel()
+	argv := wrapped(t, configured(t, bootstrap.Config{}), "/bin/echo", "ran")
+	out, errOut, state := run(t, append(testEnv(), "GOMEMLIMIT=bad"), argv...)
+	if state.ExitCode() != 2 || out != "" {
+		t.Errorf("exit = %d, output %q: %s", state.ExitCode(), out, errOut)
+	}
+}
+
 func TestHoldStopsOnSignal(t *testing.T) {
 	t.Parallel()
 	for _, signal := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {

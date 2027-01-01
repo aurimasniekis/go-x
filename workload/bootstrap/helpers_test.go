@@ -2,15 +2,18 @@ package bootstrap_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/aurimasniekis/go-x/workload/bootstrap"
 	"github.com/aurimasniekis/go-x/workload/bootstrap/internal/build"
@@ -22,8 +25,37 @@ import (
 var buildDir string
 
 var buildOnce = sync.OnceValue(func() error {
-	return build.Run(contextForBuild(), build.Options{Out: buildDir})
+	return runBuild(build.Options{Out: buildDir})
 })
+
+// buildMu lets one build run at a time: each starts a compiler per CPU.
+var buildMu sync.Mutex
+
+// buildTimeout bounds one build, also from an empty cache.
+const buildTimeout = 3 * time.Minute
+
+// buildFlags are the GOFLAGS of a build in a test: those of the caller, with
+// a limit on parallel compilers if they have none.
+func buildFlags() string {
+	flags := os.Getenv("GOFLAGS")
+	if !strings.Contains(flags, "-p=") {
+		flags = strings.TrimSpace(flags + " -p=4")
+	}
+	return flags
+}
+
+// runBuild is build.Run with a deadline and without the network: the test
+// binary was compiled from the same module cache, so nothing is looked up or
+// downloaded. The entries of o.Env win over those set here. The context is not
+// that of a test: the build that is shared outlives the test that starts it.
+func runBuild(o build.Options) error {
+	buildMu.Lock()
+	defer buildMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
+	defer cancel()
+	o.Env = append([]string{"GOPROXY=off", "GOTOOLCHAIN=local", "GOFLAGS=" + buildFlags()}, o.Env...)
+	return build.Run(ctx, o)
+}
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "bootstrap-test-*")
