@@ -19,8 +19,8 @@ type refusal struct {
 	keepDeadline bool
 }
 
-// refusedBodyWait is how long a refused client has to finish the body of its
-// request before the answer goes out regardless.
+// refusedBodyWait is the longest a client has to finish the body of a request
+// that is refused or already answered, before the request ends regardless.
 const refusedBodyWait = 5 * time.Second
 
 func refuseUnauthenticated() *refusal {
@@ -163,6 +163,14 @@ func refusalFor(cause error) *refusal {
 	return r
 }
 
+// bodyWait is refusedBodyWait, or the read header timeout if that is shorter.
+func (g *Gateway) bodyWait() time.Duration {
+	if g.readHeaderTimeout > 0 {
+		return min(refusedBodyWait, g.readHeaderTimeout)
+	}
+	return refusedBodyWait
+}
+
 type refusalBody struct {
 	Code    string            `json:"code"`
 	Message string            `json:"message"`
@@ -174,11 +182,7 @@ func (g *Gateway) writeRefusal(w http.ResponseWriter, ref *refusal) {
 		// The server reads the rest of the request body before it sends the
 		// answer: a client that never finishes it must not hold the
 		// connection. A writer without deadlines returns an error here.
-		wait := refusedBodyWait
-		if g.readHeaderTimeout > 0 {
-			wait = min(wait, g.readHeaderTimeout)
-		}
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(wait))
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(g.bodyWait()))
 	}
 	h := w.Header()
 	h.Set("Content-Type", "application/json")

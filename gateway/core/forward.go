@@ -201,6 +201,12 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 		g.refuse(w, info, refuseAudit())
 		return
 	}
+	// A recorded start has an end, also when Credentials panics or exits.
+	defer func() {
+		if !info.ended {
+			g.recordEnd(f.ctx, info, Summary{Code: refuseInternal().code, Sent: sent.Load()})
+		}
+	}()
 	var done func(int)
 	status := 0
 	if v.Credential != "" {
@@ -239,6 +245,9 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 	_ = conn.rc.EnableFullDuplex()
 
 	resp, err := transport.RoundTrip(out)
+	// A client of HTTP/1 that is still sending when it is answered cannot use
+	// its connection again. Full duplex leaves the server to think it can.
+	unread := func() bool { return r.ProtoMajor == 1 && !body.finished(r.ContentLength, sent.Load()) }
 	switched := err == nil && websocket && resp.StatusCode == http.StatusSwitchingProtocols
 	if err == nil && !switched && (resp.StatusCode < 200 || resp.StatusCode > 999) {
 		// A switch of protocols, or a status net/http panics on.
@@ -258,8 +267,14 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 			g.log.Warn("gateway: upstream", slog.String("flow", f.id), slog.Any("error", err))
 			ref = refuseUpstream()
 		}
+		if unread() {
+			w.Header().Set("Connection", "close")
+		}
 		g.writeRefusal(w, ref)
 		g.recordEnd(f.ctx, info, Summary{Status: ref.status, Code: ref.code, Sent: sent.Load()})
+		if unread() {
+			conn.drain(body.source, g.bodyWait())
+		}
 		return
 	}
 	status = resp.StatusCode
@@ -267,12 +282,19 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 		g.upgrade(w, resp, info, f, conn)
 		return
 	}
+	closing := unread()
+	if closing {
+		w.Header().Set("Connection", "close")
+	}
 	received, code := g.respond(w, resp, f, conn)
 	_ = resp.Body.Close()
 	g.recordEnd(f.ctx, info, Summary{Status: status, Code: code, Sent: sent.Load(), Received: received})
 	if code != "" {
 		// End the response so that the client cannot take it as complete.
 		panic(http.ErrAbortHandler)
+	}
+	if closing {
+		conn.drain(body.source, g.bodyWait())
 	}
 }
 
@@ -367,6 +389,26 @@ func (c *clientConn) streaming() {
 	}
 }
 
+// drain reads what is left of the body of an answered request, for a limited
+// time, so that nothing is reading when the handler returns. net/http stops such
+// a read with a deadline of its own, clears it, and would then wait for the rest
+// without any.
+func (c *clientConn) drain(source io.Reader, wait time.Duration) {
+	if c.boundRead(wait) {
+		_, _ = io.Copy(io.Discard, source)
+	}
+}
+
+// boundRead limits how much longer the client can be read from. A connection
+// that has been cut keeps its deadline, which has passed. It reports whether
+// there is a limit: a writer without deadlines has none.
+func (c *clientConn) boundRead(wait time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Network timeouts use the wall clock.
+	return c.cut || c.rc.SetReadDeadline(time.Now().Add(wait)) == nil
+}
+
 // aLongTimeAgo is a deadline that has passed.
 func aLongTimeAgo() time.Time { return time.Unix(1, 0) }
 
@@ -387,6 +429,15 @@ type requestBody struct {
 	broken   error
 
 	exceeded atomic.Bool
+	ended    atomic.Bool // the end of the client's body has been read
+}
+
+// finished reports that nothing is left to read of a body of the length, of
+// which sent bytes have been passed on.
+func (b *requestBody) finished(length, sent int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.complete || b.ended.Load() || length >= 0 && sent >= length
 }
 
 func (b *requestBody) digest(ctx context.Context, limit int64) ([32]byte, error) {
@@ -477,6 +528,7 @@ func (b *requestBody) attach(out *http.Request, limit int64) *atomic.Int64 {
 		left:     limit,
 		sent:     sent,
 		exceeded: &b.exceeded,
+		ended:    &b.ended,
 	}
 	return sent
 }
@@ -486,6 +538,7 @@ type limitedBody struct {
 	left     int64
 	sent     *atomic.Int64
 	exceeded *atomic.Bool
+	ended    *atomic.Bool
 }
 
 func (l *limitedBody) Read(p []byte) (int, error) {
@@ -499,6 +552,9 @@ func (l *limitedBody) Read(p []byte) (int, error) {
 	}
 	l.left -= int64(n)
 	l.sent.Add(int64(n))
+	if errors.Is(err, io.EOF) {
+		l.ended.Store(true)
+	}
 	return n, err //nolint:wrapcheck // a Reader returns io.EOF as it is
 }
 

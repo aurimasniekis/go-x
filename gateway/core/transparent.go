@@ -212,7 +212,8 @@ func (g *Gateway) serveConn(parent context.Context, c net.Conn, plan listenerPla
 		// look like a finished one.
 		if cut || !finished && info.allowed {
 			abort(c)
-			return
+			// abort may go underneath a wrapper of the listener, whose Close
+			// must run too.
 		}
 		_ = c.Close()
 	}()

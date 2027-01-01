@@ -106,21 +106,24 @@ func (g *Gateway) splice(f *flow, client net.Conn, upstream io.ReadWriteCloser, 
 	closed.Add(1)
 	release := context.AfterFunc(f.ctx, func() {
 		defer closed.Done()
-		// The client must not take a cut connection for a finished one.
+		// Neither side must take a cut connection for a finished one. The
+		// upstream goes first: nothing read from the client after that can
+		// end what it has received.
 		if cutByGateway(context.Cause(f.ctx)) {
+			abortUpstream(upstream)
 			abort(client)
 		} else {
 			_ = client.Close()
+			_ = upstream.Close()
 		}
-		_ = upstream.Close()
 	})
 
 	var out, in, last atomic.Int64
 	last.Store(g.clock.Now().UnixNano())
 	var copies sync.WaitGroup
 	broken := func() {
+		abortUpstream(upstream)
 		abort(client)
-		_ = upstream.Close()
 	}
 	pipe := func(dst, src io.ReadWriteCloser, n *atomic.Int64) {
 		buf := make([]byte, 32<<10)
@@ -179,6 +182,16 @@ func (g *Gateway) splice(f *flow, client net.Conn, upstream io.ReadWriteCloser, 
 		closed.Wait()
 	}
 	return out.Load(), in.Load(), code
+}
+
+// abortUpstream ends the upstream side of a connection as a failure. That of
+// an upgraded connection is not a net.Conn, and can only be closed.
+func abortUpstream(u io.ReadWriteCloser) {
+	if c, ok := u.(net.Conn); ok {
+		abort(c)
+		return
+	}
+	_ = u.Close()
 }
 
 // cutByGateway reports a cause of a flow's end that is the gateway's doing.

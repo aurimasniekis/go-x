@@ -72,14 +72,24 @@ permits them.
 The client sees a broken connection or stream, not a response that looks
 complete. A tunnel or transparent connection over TCP is reset, a TLS one
 without the `close_notify` that would say the end was wanted, and a relayed one
-from network/relay is aborted. Two cases cannot show the difference:
+from network/relay is aborted.
+
+The upstream of a tunnel or forwarded port is reset too, on a cut and when
+either side of it fails, so that an unfinished upload does not end as a finished
+one does. After a normal end it gets a normal end.
+
+The upstream of an upgraded connection is only closed, on a cut and on a failure
+alike: the gateway has no way to reset it. The upstream cannot tell that from an
+end unless the protocol carried over it says when it is complete, as a WebSocket
+close message does. Two cases cannot show the difference:
 
 - A connection that is neither TCP nor TLS and has no `Abort` method, such as
   one wrapped by a PROXY protocol listener, is only closed. In a protocol
   without its own framing, that looks like the end.
 - An HTTP/1.0 client that gets a response of unknown length takes the end of
   the connection for the end of the response.
- Disconnecting or expiring an identity closes its inspected
+
+Disconnecting or expiring an identity closes its inspected
 connections; a refused request inside one ends only that request, while a
 refused connection closes it with everything in it. Bytes already
 sent upstream stay sent, so the audit event says `gateway.cancel`, not that the

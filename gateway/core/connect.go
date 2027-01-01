@@ -284,7 +284,11 @@ func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to author
 		BaseContext:       func(net.Listener) context.Context { return f.ctx },
 	}
 	if !g.addServer(server) {
-		g.deny(front, info, refuseShutdown())
+		// Shutdown started while the start was being recorded: this flow
+		// ends, it is not refused.
+		ref := refuseShutdown()
+		front.write(ref)
+		g.recordEnd(f.ctx, info, Summary{Status: ref.status, Code: ref.code})
 		return
 	}
 	defer g.removeServer(server)

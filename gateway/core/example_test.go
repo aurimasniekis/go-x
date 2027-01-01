@@ -172,6 +172,9 @@ func ExampleGateway_Invalidate() {
 	fetch(client, http.MethodGet, upstream+"/a")
 	allow = false // in a real program the Decider reads a snapshot safely
 	g.Invalidate()
+	// The first request may still be ending. Cutting it then also breaks the
+	// connection it came on, so the next one takes a new connection.
+	client.CloseIdleConnections()
 	fetch(client, http.MethodGet, upstream+"/a")
 	// Output:
 	// 200 hello from /a

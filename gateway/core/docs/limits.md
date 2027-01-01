@@ -55,3 +55,12 @@ also refused as a server name and as a `Host` header. In this order:
 
 Redirecting arbitrary addresses would need routing rules inside the workload's
 network namespace, which the gateway does not set.
+
+## Answers during an upload
+
+An HTTP/1.1 client that is answered while it is still sending is told to close
+the connection, and has at most five seconds, or the read header timeout if
+that is shorter, to finish. One case is not bounded this way: when the upstream
+connection fails after part of the body has been sent to it, the answer can
+wait until the client sends more, ends the body or leaves, or until the flow
+is cut.
