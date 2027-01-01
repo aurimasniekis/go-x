@@ -280,6 +280,9 @@
     "pki/ca": {
       "component": "pki/ca"
     },
+    "pki/sqlstore": {
+      "component": "pki/sqlstore"
+    },
     "pki/trust": {
       "component": "pki/trust"
     },

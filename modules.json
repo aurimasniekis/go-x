@@ -413,6 +413,14 @@
       "description": "Certificate authorities per trust domain: create or adopt, issue and cache leaves, rotate with overlap and revoke"
     },
     {
+      "name": "pki/sqlstore",
+      "tier": "feature",
+      "description": "SQLite store for pki/ca: one document per trust domain with compare-and-swap, Install and Verify, and writes in the caller's transaction, through sqlitedb.",
+      "allow": [
+        "sqlitedb"
+      ]
+    },
+    {
       "name": "pki/trust",
       "tier": "foundation",
       "description": "Turn public CA roots into the trust files and environment variables that operating systems and language runtimes read."
