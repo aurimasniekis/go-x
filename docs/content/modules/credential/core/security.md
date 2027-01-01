@@ -15,7 +15,11 @@ summary: "What the broker guarantees, what it cannot, and how audit works."
 - The `Host` field, if set, names the same host and port as the URL.
 - A scheme that changes the scheme or host of the request is refused.
 - A reference of one tenant is not found under another.
-- A refused request's headers and URL are left as they were.
+- A refused request's headers and URL are left as they were, also when a
+  scheme, audit sink or observer panics.
+- The URL of the request is copied before the credential goes on it, so another
+  request that shares it does not get the secret.
+- Nothing of a caller's context reaches a provider.
 - `Transport` refuses the requests `http.Client` makes to follow a redirect.
 - Errors of the broker, observations and audit events carry no secret.
 
@@ -70,5 +74,20 @@ credential.WithPublicSuffix(func(domain string) bool {
 (`Broker.AuditLost`, `Observation.AuditLost`). Refusals and upstream 401s are
 recorded too; a lost record of those is only counted.
 
-The record says that the credential was put on a request, not that the request
-was sent or what it did. Without `WithAudit` nothing is recorded.
+A refusal has one of these reasons: `unknown_ref`, `insecure`,
+`host_not_bound`, `invalid_request`, `unavailable` (also a request canceled
+while it waited), `scheme_failed` or `redirect`. An upstream 401 has
+`upstream_refused`. A method that is not a token of at most 32 bytes is
+refused and left out of the record, and a tenant is cut to 256 bytes, so that a
+caller cannot push the host out of an event.
+
+`Broker.Replace` records a `credential.bindings.replace` event with the
+references, tenants and hosts of the new set, **before** it swaps; if that
+fails, the old set stays (with `WithBestEffortAudit` the swap happens and the
+loss is counted). Bindings that do not fit the recorder's default detail limit
+are counted in `omitted`; a recorder with a lower limit replaces the details
+with its truncation marker. The actor comes from the context. `New` records
+nothing about the first set.
+
+The record of a use says that the credential was put on a request, not that
+the request was sent or what it did. Without `WithAudit` nothing is recorded.

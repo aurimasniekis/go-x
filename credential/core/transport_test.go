@@ -250,7 +250,7 @@ func TestTransportKeeps401WithoutAnotherSend(t *testing.T) {
 	// The binding is removed while the request is out.
 	b := refreshable()
 	gone := roundTripper(func(*http.Request) (*http.Response, error) {
-		if err := b.Replace(nil); err != nil {
+		if err := b.Replace(t.Context(), nil); err != nil {
 			t.Error(err)
 		}
 		return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}, nil

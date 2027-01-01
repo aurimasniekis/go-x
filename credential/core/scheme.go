@@ -82,8 +82,13 @@ func validHeaderName(name string) bool {
 	case "", "Host", "Content-Length", "Transfer-Encoding", "Connection", "Trailer":
 		return false
 	}
-	for i := range len(name) {
-		c := name[i]
+	return isToken(name)
+}
+
+// isToken reports whether s, which is not empty, is an HTTP token.
+func isToken(s string) bool {
+	for i := range len(s) {
+		c := s[i]
 		if !isAlnum(c) && !strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)) {
 			return false
 		}

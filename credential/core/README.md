@@ -62,9 +62,10 @@ done(status)
   `Basic`, `Header`, or your own function, for example to sign requests.
 - **Refresh.** One provider call at a time per binding, which finishes even if
   the caller gives up. After a 401 the provider is asked for a newer version.
+  Material depends only on the binding, never on who asked.
 - **Audit.** With `WithAudit`, a use that cannot be recorded is refused, unless
   `WithBestEffortAudit` says otherwise.
-- **Replace** swaps all bindings at once.
+- **Replace** swaps all bindings at once, and records the change first.
 
 ## Limits
 

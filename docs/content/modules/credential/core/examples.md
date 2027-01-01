@@ -65,7 +65,7 @@ broker, err := credential.New([]credential.Binding{binding})
 if err != nil {
     panic(err)
 }
-if err := broker.Replace(nil); err != nil {
+if err := broker.Replace(context.Background(), nil); err != nil {
     panic(err)
 }
 ctx := context.Background()
@@ -78,7 +78,7 @@ fmt.Println(errors.Is(err, credential.ErrUnknownRef))
 
 // A wildcard over a whole top-level domain is refused.
 binding.Hosts = []string{"*.com"}
-fmt.Println(errors.Is(broker.Replace([]credential.Binding{binding}), credential.ErrInvalidBinding))
+fmt.Println(errors.Is(broker.Replace(context.Background(), []credential.Binding{binding}), credential.ErrInvalidBinding))
 ```
 
 Output:

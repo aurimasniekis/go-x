@@ -378,7 +378,7 @@ func TestReplaceWhileAttaching(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for i := range 200 {
-			if err := b.Replace(set([]string{"a", "b"}[i%2])); err != nil {
+			if err := b.Replace(t.Context(), set([]string{"a", "b"}[i%2])); err != nil {
 				t.Error(err)
 			}
 		}
@@ -409,19 +409,19 @@ func TestReplace(t *testing.T) {
 	}
 	bad := binding(credential.Static("new"))
 	bad.Hosts = []string{"*.com"}
-	if err := b.Replace([]credential.Binding{bad}); !errors.Is(err, credential.ErrInvalidBinding) {
+	if err := b.Replace(t.Context(), []credential.Binding{bad}); !errors.Is(err, credential.ErrInvalidBinding) {
 		t.Fatalf("Replace: %v", err)
 	}
 	if got, _, err := attach(t.Context(), t, b); err != nil || got != "Bearer old" {
 		t.Fatalf("after a failed Replace: %q %v", got, err)
 	}
-	if err := b.Replace([]credential.Binding{binding(credential.Static("new"))}); err != nil {
+	if err := b.Replace(t.Context(), []credential.Binding{binding(credential.Static("new"))}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _, err := attach(t.Context(), t, b); err != nil || got != "Bearer new" {
 		t.Fatalf("after: %q %v", got, err)
 	}
-	if err := b.Replace(nil); err != nil {
+	if err := b.Replace(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := attach(t.Context(), t, b); !errors.Is(err, credential.ErrUnknownRef) {

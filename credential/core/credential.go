@@ -49,8 +49,10 @@ func (Material) LogValue() slog.Value { return slog.StringValue(redact.Redacted)
 // refused, or "": a refreshable provider must then return a newer one or an error
 // wrapping ErrUnavailable. Implementations must be safe for concurrent use.
 //
-// The broker calls Material with a context that ends after [WithTimeout] and
-// is not canceled when the request that caused the call is. Material must
+// The broker calls Material with a context of its own, which ends after
+// [WithTimeout]. It carries no value of any request and is not canceled with
+// one: material depends only on the binding, never on who asked, because
+// callers share one call. Use one binding for each account. Material must
 // return when that context ends: until it does, its binding stays busy. The
 // broker calls it again for every request that is not already waiting for a
 // call, so a provider that fetches from a server must keep what it fetched.

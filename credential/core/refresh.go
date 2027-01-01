@@ -42,7 +42,7 @@ func (b *Broker) material(ctx context.Context, e *entry, ref string) (Material, 
 		stale := e.refused
 		f := e.flight
 		if f == nil {
-			f = b.start(ctx, e, stale)
+			f = b.start(e, stale) //nolint:contextcheck // shared by all callers, see start
 		}
 		e.mu.Unlock()
 
@@ -81,8 +81,11 @@ func (b *Broker) material(ctx context.Context, e *entry, ref string) (Material, 
 }
 
 // start begins a flight. The caller holds e.mu.
-func (b *Broker) start(ctx context.Context, e *entry, stale string) *flight {
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.timeout)
+//
+// The call's context is deliberately not derived from a caller's: its result is
+// shared, so nothing of one request may reach it.
+func (b *Broker) start(e *entry, stale string) *flight {
+	fctx, cancel := context.WithTimeout(context.Background(), b.timeout)
 	f := &flight{done: make(chan struct{}), stale: stale, err: errNoReturn, ended: fctx.Done(), cause: fctx.Err}
 	e.flight = f
 	go func() {

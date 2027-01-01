@@ -32,7 +32,9 @@ keep what it fetched until it expires.
 
 The call has its own timeout (`WithTimeout`, 30 seconds by default) and is not
 canceled when the request that started it is, so a provider that rotates a
-refresh token can finish storing it. Honor the context: while a call has not
+refresh token can finish storing it. Its context is a new one with no value of
+any request: **material depends only on the binding**, never on who asked,
+because callers share one call. Use one binding for each account. Honor the context: while a call has not
 returned, its binding hands out nothing else.
 
 When an upstream answers 401, `done(401)` marks that version as refused. The
@@ -47,7 +49,11 @@ Material past its `ExpiresAt` is never attached: the provider is asked once for
 a newer one, and otherwise the request is refused.
 
 `Broker.Attach` does not send or replay anything. `Broker.Transport` retries
-once after a 401, if there is a newer version and the body can be sent again.
+once after a 401, if there is then another secret and the body can be sent
+again.
+
+`Broker.Replace` starts refresh state anew. A 401 for a request attached before
+it is not passed on to the new binding, except by `Transport`.
 
 ## Errors
 
@@ -66,15 +72,22 @@ type Upstream struct {
     Username string `json:"username"`
 }
 
-// fromSettings provides the secret named "token" of a settings section.
-func fromSettings(db settings.Querier, section *settings.Section[Upstream]) credential.Func {
+// fromSettings provides the secret named "token" of a settings section, with
+// the user name saved beside it. db is a pool to read from.
+func fromSettings(db *sql.DB, section *settings.Section[Upstream]) credential.Func {
     return func(ctx context.Context, _ string) (credential.Material, error) {
-        // The version is read first, so it is never newer than the secret.
-        values, version, err := section.Get(ctx, db)
+        // One transaction, so that a write cannot come between the two reads
+        // and pair an old user name with a new secret.
+        tx, err := db.BeginTx(ctx, nil)
         if err != nil {
             return credential.Material{}, fmt.Errorf("read settings: %w", err)
         }
-        secret, err := section.Secret(ctx, db, "token")
+        defer func() { _ = tx.Rollback() }()
+        values, version, err := section.Get(ctx, tx)
+        if err != nil {
+            return credential.Material{}, fmt.Errorf("read settings: %w", err)
+        }
+        secret, err := section.Secret(ctx, tx, "token")
         if err != nil {
             return credential.Material{}, fmt.Errorf("read secret: %w", err)
         }
