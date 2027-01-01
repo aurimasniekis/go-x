@@ -185,6 +185,11 @@
       "description": "Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources."
     },
     {
+      "name": "credential/core",
+      "tier": "foundation",
+      "description": "Attach a secret, chosen by reference, to an outgoing HTTP request only for the hosts it is bound to, with single-flight refresh and redacted output."
+    },
+    {
       "name": "cron",
       "tier": "foundation",
       "description": "Cron and interval schedules in an IANA zone: parse five-field specs, preview upcoming runs and apply missed-run policies across DST."

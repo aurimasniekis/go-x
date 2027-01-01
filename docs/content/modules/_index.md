@@ -40,6 +40,7 @@ Import the ones you need and pin each independently.
 | [clock](clock/_index.md) | foundation | Injectable UTC time source with frozen and fake clocks for tests, and microsecond helpers for integer columns. |
 | [codex/settings](codex/settings/_index.md) | foundation | Generate Codex CLI launch configuration (CODEX_HOME tree, config overrides, auth, skills) and discover sessions. |
 | [config](config/_index.md) | feature | Typed configuration from defaults, a strict YAML file, environment variables and flags, with secret references and per-key sources. |
+| [credential/core](credential/core/_index.md) | foundation | Attach a secret, chosen by reference, to an outgoing HTTP request only for the hosts it is bound to, with single-flight refresh and redacted output. |
 | [cron](cron/_index.md) | foundation | Cron and interval schedules in an IANA zone: parse five-field specs, preview upcoming runs and apply missed-run policies across DST. |
 | [deadline](deadline/_index.md) | foundation | Earliest-deadline scheduler loop: one timer for several named deadlines, woken early by a coalescing kick, with backoff after failed rounds. |
 | [deepgram](deepgram/_index.md) | feature | Deepgram provider for speech: live WebSocket recognition (Nova) with interim and final transcripts, and batch transcription. |

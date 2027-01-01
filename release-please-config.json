@@ -154,6 +154,9 @@
     "config": {
       "component": "config"
     },
+    "credential/core": {
+      "component": "credential/core"
+    },
     "cron": {
       "component": "cron"
     },
