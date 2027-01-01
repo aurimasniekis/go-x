@@ -22,10 +22,13 @@
 //
 // # Limits
 //
+// Behind destination address translation the server does not see the address a
+// client asked; see [Arrival].
+//
 // Each call of ServePacket and Serve has its own query rate and concurrency
 // limit, shared by everybody who talks to that socket or listener; Serve also
 // limits open connections. See [WithRateLimit], [WithConcurrency],
-// [WithMaxConns], [WithIdleTimeout] and [WithTimeout].
+// [WithMaxConns], [WithIdleTimeout], [WithWriteTimeout] and [WithTimeout].
 //
 // # Concurrency and zero values
 //

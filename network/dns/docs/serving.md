@@ -19,6 +19,8 @@ serve any number of them.
 - A TCP response has at most 65535 bytes. An answer with more addresses than
   fit is `SERVFAIL`.
 - Queries over 1232 bytes are not read.
+- Behind address translation the server does not see the address the client
+  asked; see the `Arrival` section of [answering queries](answers.md).
 
 A stream does not have to be a TCP socket: any `net.Listener` works. Something
 that carries the datagrams of a UDP client over such a stream receives complete
@@ -32,11 +34,18 @@ clients that must not affect each other their own sockets.
 
 | Option | Default | Over the limit |
 | ------ | ------- | -------------- |
-| `WithRateLimit` | 500 per second, bursts of 1000 | UDP: dropped. TCP: `REFUSED` |
+| `WithRateLimit` | 500 per second, bursts of 1000 | UDP: dropped. TCP: the connection is not read until there is room |
 | `WithConcurrency` | 128 queries with the handler | UDP: dropped. TCP: `REFUSED` |
 | `WithMaxConns` | 128 connections | closed at once |
 | `WithIdleTimeout` | 30 seconds | connection closed |
-| `WithTimeout` | 5 seconds | the handler's context ends |
+| `WithWriteTimeout` | 2 seconds to take a response | connection closed |
+| `WithTimeout` | 5 seconds | the handler's context ends, `SERVFAIL` |
+
+A connection that has waited for the rate limit as long as the idle timeout is
+closed. Each connection also has at most 32 queries whose responses are not
+written yet; it is not read until one is. A client that does not read its
+responses therefore holds up only its own connection: a query leaves the
+concurrency limit when the handler returns, before the response is written.
 
 The rate limit also counts messages that get an error response. Messages that
 are dropped without one (shorter than a header, over 1232 bytes, or
@@ -56,8 +65,17 @@ dns.WithObserver(func(e dns.Event) {
 
 The function is called for every message and for every connection turned away,
 from several goroutines, sometimes from the one that reads the socket: keep it
-quick. `Event.Query.Name` is empty when the name was not valid. Names come from
-clients, so do not use them as metric labels.
+quick, and let it return rather than call `runtime.Goexit`.
+
+Events are not rate limited: dropped and limited messages are reported too, so
+a flood of them is a flood of calls. An observer that writes an audit record or
+a log line for each lets any client fill it and slow the socket; sample or
+count those.
+
+`Event.Query.Name` is empty when the name was not valid. Otherwise it is up to
+253 bytes that the client chose. Do not use it as a metric label, and note that
+sending names to a log outside your network is a way for a client to send data
+there.
 
 ## Not covered
 

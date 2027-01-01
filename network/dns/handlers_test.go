@@ -35,7 +35,6 @@ func TestZone(t *testing.T) {
 		{name: "web.svc.internal", want: ips("10.0.0.2")},
 		{name: "api.svc.internal", want: ips("10.0.0.3")},
 		{name: "none.svc.internal", none: true},
-		{name: "svc.internal"},
 		{name: "a.b.svc.internal"},
 		{name: "x.db.internal"},
 		{name: "other.test"},
@@ -74,6 +73,55 @@ func TestZone(t *testing.T) {
 	}
 }
 
+func TestZoneNamesAbove(t *testing.T) {
+	t.Parallel()
+
+	records := map[string][]netip.Addr{"*.svc.internal": ips("10.0.0.1"), "a.b.example.test": ips("10.0.0.2")}
+	gone := answering(dns.Answer{}, nil)
+	found := answering(dns.Answer{Kind: dns.Addresses, Addrs: ips("10.0.0.9")}, nil)
+	boom := errors.New("boom")
+
+	tests := []struct {
+		name  string
+		next  dns.Handler
+		query string
+		want  dns.Kind
+		err   error
+	}{
+		{"above a wildcard", nil, "svc.internal", dns.NoData, nil},
+		{"above a name", nil, "b.example.test", dns.NoData, nil},
+		{"two above a name", gone, "example.test", dns.NoData, nil},
+		{"beside", nil, "c.example.test", dns.NameError, nil},
+		{"next has it", found, "svc.internal", dns.Addresses, nil},
+		{"next fails", answering(dns.Answer{}, boom), "svc.internal", dns.NameError, boom},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := dns.Zone(records, tt.next).Resolve(t.Context(), dns.Query{Name: tt.query, Type: typeA})
+			if got.Kind != tt.want || !errors.Is(err, tt.err) {
+				t.Errorf("got %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestZoneAnswerIsACopy(t *testing.T) {
+	t.Parallel()
+
+	zone := dns.Zone(map[string][]netip.Addr{"db.internal": ips("10.0.0.1")}, nil)
+
+	for range 2 {
+		got, err := zone.Resolve(t.Context(), dns.Query{Name: "db.internal", Type: typeA})
+		if err != nil || !slices.Equal(got.Addrs, ips("10.0.0.1")) {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+
+		got.Addrs[0] = netip.MustParseAddr("192.0.2.1")
+	}
+}
+
 func TestCheckZone(t *testing.T) {
 	t.Parallel()
 
@@ -93,6 +141,8 @@ func TestCheckZone(t *testing.T) {
 		{"not ASCII", []string{"b\xc3\xbccher.test"}, false},
 		{"two dots", []string{"a..test"}, false},
 		{"too long", []string{long}, false},
+		{"253 bytes", []string{strings.Repeat("a.", 124) + "teste"}, true},
+		{"254 bytes", []string{strings.Repeat("a.", 124) + "tester"}, false},
 		{"reverse", []string{"*.in-addr.arpa"}, false},
 		{"twice", []string{"a.test", "A.test."}, false},
 	}

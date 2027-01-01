@@ -85,6 +85,36 @@ Output:
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/dns#example-HandlerFunc)
 
+## HandlerFunc (fixedAddress)
+
+Behind a published container port or a Kubernetes Service the arrival address is not the one the client asked. Answer with the configured address instead.
+
+```go
+public := netip.MustParseAddr("192.0.2.10")
+handler := dns.HandlerFunc(func(_ context.Context, q dns.Query) (dns.Answer, error) {
+    if q.Name != "api.example.com" {
+        return dns.Answer{Kind: dns.NameError}, nil
+    }
+
+    return dns.Answer{Kind: dns.Addresses, Addrs: []netip.Addr{public}}, nil
+})
+
+answer, err := handler.Resolve(context.Background(), dns.Query{
+    Name:  "api.example.com",
+    Type:  1,
+    Local: netip.MustParseAddrPort("10.244.0.7:5353"), // after translation
+})
+fmt.Println(answer.Addrs, err)
+```
+
+Output:
+
+```text
+[192.0.2.10] <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/dns#example-HandlerFunc-fixedAddress)
+
 ## NewServer
 
 Serve a fixed table over UDP and TCP on one address, and ask it with Go's resolver.

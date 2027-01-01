@@ -15,8 +15,13 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// acceptPause is how long Serve waits when the process is out of files.
-const acceptPause = 100 * time.Millisecond
+const (
+	// acceptPause is how long Serve waits when the process is out of files.
+	acceptPause = 100 * time.Millisecond
+	// maxPending is how many queries of one connection may be without their
+	// response written before the connection is no longer read.
+	maxPending = 32
+)
 
 // Server serves DNS over UDP and TCP. It is safe for concurrent use and must be
 // created with [NewServer].
@@ -29,6 +34,7 @@ type Server struct {
 	concurrency int
 	maxConns    int
 	idle        time.Duration
+	writeWait   time.Duration
 	timeout     time.Duration
 }
 
@@ -47,6 +53,7 @@ func NewServer(h Handler, opts ...Option) (*Server, error) {
 		concurrency: DefaultConcurrency,
 		maxConns:    DefaultMaxConns,
 		idle:        DefaultIdleTimeout,
+		writeWait:   DefaultWriteTimeout,
 		timeout:     DefaultTimeout,
 	}
 
@@ -122,9 +129,10 @@ func (s *Server) ServePacket(ctx context.Context, pc net.PacketConn) error {
 //
 // A connection carries any number of queries, each preceded by its length in
 // two bytes. Queries are handled at the same time and responses are written as
-// they are ready, in any order. A message that would be dropped over UDP closes
-// the connection. [Query.Local] and [Query.Remote] are the addresses of the
-// connection.
+// they are ready, in any order. A connection with 32 queries still waiting for
+// their response to be written is not read until one is. A message that would be
+// dropped over UDP closes the connection. [Query.Local] and [Query.Remote] are
+// the addresses of the connection.
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	if s.handler == nil {
 		return errors.Join(ErrNoHandler, l.Close())
@@ -214,7 +222,7 @@ func (s *Server) serveConn(ctx context.Context, c net.Conn, lim *limits) {
 
 		defer func() { <-writing }()
 
-		err := c.SetWriteDeadline(time.Now().Add(s.idle))
+		err := c.SetWriteDeadline(time.Now().Add(s.writeWait))
 		if err == nil {
 			_, err = c.Write(frame)
 		}
@@ -229,7 +237,13 @@ func (s *Server) serveConn(ctx context.Context, c net.Conn, lim *limits) {
 
 	var length [2]byte
 
+	// A place is taken for each message and given back when its response has
+	// been written, or when it gets none.
+	pending := make(chan struct{}, maxPending)
+
 	for {
+		pending <- struct{}{}
+
 		if err := c.SetReadDeadline(time.Now().Add(s.idle)); err != nil {
 			return
 		}
@@ -252,6 +266,7 @@ func (s *Server) serveConn(ctx context.Context, c net.Conn, lim *limits) {
 
 		ok := s.dispatch(ctx, &wg, lim, exchange{
 			msg: msg, local: local, remote: remote, limit: maxTCP, send: send,
+			finished: func() { <-pending },
 		})
 		if !ok {
 			return
@@ -268,11 +283,29 @@ type exchange struct {
 	// the request announces.
 	limit int
 	send  func([]byte)
+	// finished, if not nil, is called once when nothing more is done with the
+	// message.
+	finished func()
+}
+
+func (x exchange) finish() {
+	if x.finished != nil {
+		x.finished()
+	}
 }
 
 // dispatch refuses a message itself or starts a goroutine that asks the handler.
-// It reports false if the message is not one that gets a response.
+// It reports false if nothing more should be read: the message is not one that
+// gets a response, or a stream stayed over the rate limit.
 func (s *Server) dispatch(ctx context.Context, wg *sync.WaitGroup, lim *limits, x exchange) bool {
+	asking := false
+
+	defer func() {
+		if !asking {
+			x.finish()
+		}
+	}()
+
 	req, ok := parseRequest(x.msg)
 	q := Query{Name: req.name, Local: x.local, Remote: x.remote}
 
@@ -291,30 +324,54 @@ func (s *Server) dispatch(ctx context.Context, wg *sync.WaitGroup, lim *limits, 
 		x.limit = req.size
 	}
 
-	limited := func() {
-		if stream {
-			s.reply(&req, x, q, dnsmessage.RCodeRefused, OutcomeLimited)
-		} else {
-			s.observe(Event{Query: q, Outcome: OutcomeLimited})
-		}
+	if !s.admit(ctx, lim, stream) {
+		s.observe(Event{Query: q, Outcome: OutcomeLimited})
+
+		return !stream
 	}
 
 	switch {
-	case !lim.take():
-		limited()
 	case req.rcode != dnsmessage.RCodeSuccess:
 		s.reply(&req, x, q, req.rcode, req.refusal)
-	case !lim.acquire():
-		limited()
-	default:
-		wg.Go(func() {
-			defer lim.release()
+	case lim.acquire():
+		asking = true
 
-			s.resolve(ctx, &req, x, q)
+		wg.Go(func() {
+			defer x.finish()
+
+			s.resolve(ctx, &req, x, q, lim.release)
 		})
+	case stream:
+		s.reply(&req, x, q, dnsmessage.RCodeRefused, OutcomeLimited)
+	default:
+		s.observe(Event{Query: q, Outcome: OutcomeLimited})
 	}
 
 	return true
+}
+
+// admit takes a token of the rate limit. A stream waits for one, for up to the
+// idle timeout, and so is not read meanwhile; a datagram does not wait.
+func (s *Server) admit(ctx context.Context, lim *limits, stream bool) bool {
+	end := time.Now().Add(s.idle)
+
+	for {
+		wait, ok := lim.take()
+		if ok {
+			return true
+		}
+
+		left := time.Until(end)
+		if !stream || left <= 0 {
+			return false
+		}
+
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(min(max(wait, time.Millisecond), left)):
+		}
+	}
 }
 
 // reply sends a response without records.
@@ -340,8 +397,10 @@ func (s *Server) write(req *request, x exchange, rcode dnsmessage.RCode, addrs [
 }
 
 // resolve asks the handler and sends what it says. The response is sent even if
-// the handler panics or ends its goroutine.
-func (s *Server) resolve(ctx context.Context, req *request, x exchange, q Query) {
+// the handler panics or ends its goroutine. release gives back the place in the
+// concurrency limit as soon as the handler is done, so that a client that does
+// not read its responses does not hold it.
+func (s *Server) resolve(ctx context.Context, req *request, x exchange, q Query, release func()) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
@@ -360,6 +419,12 @@ func (s *Server) resolve(ctx context.Context, req *request, x exchange, q Query)
 			}
 		}
 
+		// An answer that comes too late is not given out.
+		if err == nil && ctx.Err() != nil {
+			err = fmt.Errorf("%w: %w", ErrHandlerFailed, ctx.Err())
+		}
+
+		release()
 		s.deliver(req, x, q, answer, err)
 	}()
 

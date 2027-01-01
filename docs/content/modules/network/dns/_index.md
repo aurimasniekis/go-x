@@ -19,6 +19,8 @@ gateways, development domains and tests. Package `dns`.
   arrived at, `Zone` answers a fixed table with one-label wildcards.
 - Per-socket and per-listener query rate and concurrency limits, a connection
   limit and timeouts.
+- Behind address translation `Arrival` answers with the address after the
+  translation; [answering queries](answers.md) shows what to do.
 - An observer that reports the name, type and outcome of every message.
 
 It is not a resolver: it never looks anything up, and it does not forward.

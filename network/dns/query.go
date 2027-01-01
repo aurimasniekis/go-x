@@ -15,7 +15,8 @@ type Query struct {
 	Name string
 	// Type is the record type, such as 1 (A) or 28 (AAAA).
 	Type uint16
-	// Local is where the query arrived: the identity of the asker.
+	// Local is the local address of the socket or connection. It identifies the
+	// asker only if each client has its own and no other client can reach it.
 	Local netip.AddrPort
 	// Remote is where the query came from.
 	Remote netip.AddrPort
@@ -45,8 +46,8 @@ type Answer struct {
 	TTL time.Duration
 }
 
-// Handler answers queries. An error, a panic or a Kind the package does not
-// define becomes SERVFAIL. A Handler must be safe for concurrent use and return
+// Handler answers queries. An error, a panic, a Kind the package does not
+// define or a return after the context ended becomes SERVFAIL. A Handler must be safe for concurrent use and return
 // when ctx ends: until it returns, it counts against the concurrency limit and
 // keeps [Server.ServePacket] and [Server.Serve] from returning.
 type Handler interface {

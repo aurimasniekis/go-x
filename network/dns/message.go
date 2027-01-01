@@ -86,7 +86,7 @@ func parseRequest(msg []byte) (request, bool) {
 	}
 
 	version, ok := r.readRest(&p)
-	if !ok {
+	if !ok || !endsAt(msg, int(binary.BigEndian.Uint16(msg[10:]))) {
 		r.edns = false
 		r.reject(dnsmessage.RCodeFormatError, OutcomeInvalid)
 
@@ -145,6 +145,45 @@ func (r *request) readRest(p *dnsmessage.Parser) (version byte, ok bool) {
 			return 0, false
 		}
 	}
+}
+
+// endsAt reports whether the question and the additional records of msg, which
+// the parser has accepted, end at its last byte.
+func endsAt(msg []byte, additionals int) bool {
+	off := headerLen
+	skipName := func() {
+		for off < len(msg) {
+			switch c := int(msg[off]); {
+			case c == 0:
+				off++
+
+				return
+			case c&0xC0 == 0xC0:
+				off += 2
+
+				return
+			default:
+				off += 1 + c
+			}
+		}
+	}
+
+	skipName()
+
+	off += 4 // type and class
+
+	for range additionals {
+		skipName()
+
+		// Type, class, TTL and the length of the data come before the data.
+		if off+10 > len(msg) {
+			return false
+		}
+
+		off += 10 + int(binary.BigEndian.Uint16(msg[off+8:]))
+	}
+
+	return off == len(msg)
 }
 
 // response builds the reply to r with the given records. A reply larger than

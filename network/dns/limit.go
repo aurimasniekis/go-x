@@ -28,22 +28,27 @@ func (s *Server) newLimits() *limits {
 	}
 }
 
-// take takes one token from the bucket, if there is one.
-func (l *limits) take() bool {
+// take takes one token from the bucket. If there is none, it reports how long
+// it takes until there is one.
+func (l *limits) take() (time.Duration, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	now := l.now()
-	l.tokens = min(l.burst, l.tokens+max(0, now.Sub(l.last).Seconds())*l.rate)
-	l.last = now
+	// last only moves forward: a clock set back earns nothing twice.
+	if now := l.now(); now.After(l.last) {
+		l.tokens = min(l.burst, l.tokens+now.Sub(l.last).Seconds()*l.rate)
+		l.last = now
+	}
 
 	if l.tokens < 1 {
-		return false
+		seconds := min((1-l.tokens)/l.rate, time.Hour.Seconds())
+
+		return time.Duration(seconds * float64(time.Second)), false
 	}
 
 	l.tokens--
 
-	return true
+	return 0, true
 }
 
 func (l *limits) acquire() bool {

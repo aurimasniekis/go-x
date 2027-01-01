@@ -7,10 +7,13 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/aurimasniekis/go-x/network/dns"
 )
@@ -144,29 +147,249 @@ func TestAnswerAfterIdleTimeout(t *testing.T) {
 	})
 }
 
+// sendFrame writes a query as one frame.
+func sendFrame(t *testing.T, c net.Conn, id uint16) {
+	t.Helper()
+
+	if _, err := c.Write(frame(query{id: id, name: "api.example.test"}.pack(t))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readFrame returns the next response of c.
+func readFrame(t *testing.T, c net.Conn) dnsmessage.Message {
+	t.Helper()
+
+	return unpack(t, read(t, c))
+}
+
 func TestClientThatDoesNotRead(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
 		p := newPipes()
-		stop := serve(t, p, answering(dns.Answer{Kind: dns.NoData}, nil), dns.WithIdleTimeout(time.Minute))
+		stop := serve(t, p, answering(dns.Answer{Kind: dns.NoData}, nil))
 
 		defer stop()
 
 		c := p.dial()
-		msg := frame(query{id: 5, name: "api.example.test"}.pack(t))
-
-		for range 3 {
-			if _, err := c.Write(msg); err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		time.Sleep(2 * time.Minute)
+		sendFrame(t, c, 5)
+		time.Sleep(dns.DefaultWriteTimeout)
 		synctest.Wait()
 
 		if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 			t.Errorf("connection still open: %v", err)
+		}
+	})
+}
+
+// A client that sends and never reads holds no place in the concurrency limit.
+func TestClientThatDoesNotReadBlocksNobodyElse(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		p := newPipes()
+		stop := serve(t, p, answering(dns.Answer{Kind: dns.NoData}, nil),
+			dns.WithConcurrency(1), dns.WithWriteTimeout(time.Hour))
+
+		defer stop()
+
+		stuck := p.dial()
+		defer func() { _ = stuck.Close() }()
+
+		for id := range uint16(3) {
+			sendFrame(t, stuck, id)
+			synctest.Wait()
+		}
+
+		other := p.dial()
+		defer func() { _ = other.Close() }()
+
+		sendFrame(t, other, 9)
+
+		if m := readFrame(t, other); m.RCode != dnsmessage.RCodeSuccess {
+			t.Errorf("other client: rcode %v", m.RCode)
+		}
+	})
+}
+
+func TestPendingResponsesOfOneConnection(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+
+		p := newPipes()
+		stop := serve(t, p, dns.HandlerFunc(func(context.Context, dns.Query) (dns.Answer, error) {
+			calls.Add(1)
+
+			return dns.Answer{Kind: dns.NoData}, nil
+		}), dns.WithWriteTimeout(time.Hour))
+
+		defer stop()
+
+		c := p.dial()
+		defer func() { _ = c.Close() }()
+
+		for id := range uint16(32) {
+			sendFrame(t, c, id)
+		}
+
+		// The next query is not read until a response has been taken.
+		written := make(chan struct{})
+
+		last := frame(query{id: 32, name: "api.example.test"}.pack(t))
+
+		go func() {
+			defer close(written)
+
+			if _, err := c.Write(last); err != nil {
+				t.Error(err)
+			}
+		}()
+
+		synctest.Wait()
+
+		select {
+		case <-written:
+			t.Error("a query beyond the cap was read")
+		default:
+		}
+
+		for range 33 {
+			readFrame(t, c)
+		}
+
+		<-written
+
+		if got := calls.Load(); got != 33 {
+			t.Errorf("%d calls", got)
+		}
+	})
+}
+
+func TestStreamOverRateLimit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("waits", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			p := newPipes()
+			stop := serve(t, p, answering(dns.Answer{Kind: dns.NoData}, nil), dns.WithRateLimit(1, 1))
+
+			defer stop()
+
+			c := p.dial()
+			defer func() { _ = c.Close() }()
+
+			begin := time.Now()
+
+			for id := range uint16(3) {
+				sendFrame(t, c, id)
+
+				if m := readFrame(t, c); m.ID != id || m.RCode != dnsmessage.RCodeSuccess {
+					t.Errorf("response %d: rcode %v", m.ID, m.RCode)
+				}
+			}
+
+			if got := time.Since(begin); got != 2*time.Second {
+				t.Errorf("three queries at one a second took %v", got)
+			}
+		})
+	})
+
+	t.Run("no longer than the idle timeout", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			var limited atomic.Int32
+
+			p := newPipes()
+			stop := serve(t, p, answering(dns.Answer{Kind: dns.NoData}, nil),
+				dns.WithRateLimit(1e-6, 1), dns.WithIdleTimeout(time.Minute),
+				dns.WithObserver(func(e dns.Event) {
+					if e.Outcome == dns.OutcomeLimited {
+						limited.Add(1)
+					}
+				}))
+
+			defer stop()
+
+			c := p.dial()
+			sendFrame(t, c, 1)
+			readFrame(t, c)
+
+			begin := time.Now()
+
+			sendFrame(t, c, 2)
+
+			if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+				t.Errorf("read: %v", err)
+			}
+
+			if got := time.Since(begin); got != time.Minute || limited.Load() != 1 {
+				t.Errorf("closed after %v with %d events", got, limited.Load())
+			}
+		})
+	})
+}
+
+func TestConnectionPlaceIsReturned(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		p := newPipes()
+		stop := serve(t, p, answering(dns.Answer{Kind: dns.NoData}, nil), dns.WithMaxConns(1))
+
+		defer stop()
+
+		for id := range uint16(3) {
+			c := p.dial()
+			sendFrame(t, c, id)
+			readFrame(t, c)
+
+			_ = c.Close()
+
+			synctest.Wait()
+		}
+	})
+}
+
+// mapped is a connection as a dual-stack listener gives it: IPv4 addresses in
+// their IPv6 form.
+type mapped struct{ net.Conn }
+
+func (mapped) LocalAddr() net.Addr { return &net.TCPAddr{IP: net.ParseIP("::ffff:10.0.0.1"), Port: 53} }
+
+func (mapped) RemoteAddr() net.Addr {
+	return &net.TCPAddr{IP: net.ParseIP("::ffff:10.0.0.2"), Port: 5000}
+}
+
+func TestMappedAddresses(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		got := make(chan dns.Query, 1)
+		p := newPipes()
+		stop := serve(t, p, dns.HandlerFunc(func(_ context.Context, q dns.Query) (dns.Answer, error) {
+			got <- q
+
+			return dns.Answer{Kind: dns.NoData}, nil
+		}))
+
+		defer stop()
+
+		client, srv := net.Pipe()
+		defer func() { _ = client.Close() }()
+
+		p.conns <- mapped{srv}
+
+		sendFrame(t, client, 1)
+		readFrame(t, client)
+
+		if q := <-got; q.Local.String() != "10.0.0.1:53" || q.Remote.String() != "10.0.0.2:5000" {
+			t.Errorf("local %v, remote %v", q.Local, q.Remote)
 		}
 	})
 }

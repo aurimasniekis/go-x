@@ -60,6 +60,16 @@ func TestBadMessages(t *testing.T) {
 		{"two OPT records", func(*testing.T) []byte {
 			return header(0, 1, 0, 0, 2, slices.Concat(question, opt, opt)...)
 		}, dnsmessage.RCodeFormatError},
+		{"bytes after the query", func(t *testing.T) []byte { t.Helper(); return append(good.pack(t), 0) }, dnsmessage.RCodeFormatError},
+		{"bytes after the OPT record", func(*testing.T) []byte {
+			return header(0, 1, 0, 0, 1, slices.Concat(question, opt, []byte{0})...)
+		}, dnsmessage.RCodeFormatError},
+		{"OPT record with a name", func(*testing.T) []byte {
+			return header(0, 1, 0, 0, 1, slices.Concat(question, []byte("\x01a"), opt)...)
+		}, dnsmessage.RCodeFormatError},
+		{"254 byte name", func(*testing.T) []byte {
+			return header(0, 1, 0, 0, 0, longQuestion(62)...)
+		}, dnsmessage.RCodeFormatError},
 		{"notify", func(*testing.T) []byte { return header(4<<11, 1, 0, 0, 0, question...) }, dnsmessage.RCodeNotImplemented},
 		{"chaos class", func(t *testing.T) []byte {
 			t.Helper()
@@ -365,6 +375,11 @@ func TestHandlerFailures(t *testing.T) {
 
 			return dns.Answer{}, ctx.Err()
 		}, context.DeadlineExceeded},
+		{"late answer", func(ctx context.Context, _ dns.Query) (dns.Answer, error) {
+			<-ctx.Done()
+
+			return dns.Answer{Kind: dns.Addresses, Addrs: ips("10.0.0.1")}, nil
+		}, context.DeadlineExceeded},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -372,7 +387,7 @@ func TestHandlerFailures(t *testing.T) {
 
 			// One slot: the second query shows that the first gave it back.
 			opts := []dns.Option{dns.WithConcurrency(1)}
-			if tt.name == "timeout" {
+			if errors.Is(tt.want, context.DeadlineExceeded) {
 				opts = append(opts, dns.WithTimeout(1))
 			}
 
@@ -389,6 +404,37 @@ func TestHandlerFailures(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// longQuestion is a question for a name of three labels of 63 bytes and one of
+// last: 192+last bytes in text form.
+func longQuestion(last int) []byte {
+	var b []byte
+
+	for _, n := range []int{63, 63, 63, last} {
+		b = append(b, byte(n))
+		b = append(b, strings.Repeat("a", n)...)
+	}
+
+	return append(b, 0, 0, 1, 0, 1)
+}
+
+func TestLongestName(t *testing.T) {
+	t.Parallel()
+
+	var got atomic.Int32
+
+	s := start(t, dns.HandlerFunc(func(_ context.Context, q dns.Query) (dns.Answer, error) {
+		got.Store(int32(len(q.Name)))
+
+		return dns.Answer{Kind: dns.NoData}, nil
+	}))
+	c := s.dial(t, "udp")
+	send(t, c, append([]byte{0, 7, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0}, longQuestion(61)...))
+
+	if m := unpack(t, read(t, c)); m.RCode != dnsmessage.RCodeSuccess || got.Load() != 253 {
+		t.Errorf("rcode %v, name of %d bytes", m.RCode, got.Load())
 	}
 }
 
@@ -496,16 +542,47 @@ func TestRateLimit(t *testing.T) {
 	// The listener has its own bucket.
 	for id := range uint16(2) {
 		ask(t, tcp, query{id: id, name: "a.example.test"})
-	}
-
-	if m := ask(t, tcp, query{id: 9, name: "a.example.test"}); m.RCode != dnsmessage.RCodeRefused {
-		t.Errorf("over the TCP limit: rcode %v", m.RCode)
+		<-s.events
 	}
 
 	nanos.Add(int64(time.Second))
+	ask(t, udp, query{id: 4, name: "c.example.test"})
+	<-s.events
 
-	if m := ask(t, udp, query{id: 4, name: "c.example.test"}); m.RCode != dnsmessage.RCodeSuccess {
-		t.Errorf("after a second: rcode %v", m.RCode)
+	// dropped reports whether the next UDP query is over the limit.
+	dropped := func() bool {
+		t.Helper()
+		send(t, udp, query{id: 5, name: "d.example.test"}.pack(t))
+
+		if e := <-s.events; e.Outcome == dns.OutcomeLimited {
+			return true
+		}
+
+		read(t, udp)
+
+		return false
+	}
+
+	// A long pause saves up no more than the burst.
+	nanos.Add(int64(time.Hour))
+
+	for i, want := range []bool{false, false, true} {
+		if got := dropped(); got != want {
+			t.Errorf("after an hour, query %d: dropped %v", i+1, got)
+		}
+	}
+
+	// A clock set back and forth earns nothing twice.
+	nanos.Add(-int64(10 * time.Second))
+
+	if !dropped() {
+		t.Error("clock set back: want the limit to hold")
+	}
+
+	nanos.Add(int64(10 * time.Second))
+
+	if !dropped() {
+		t.Error("clock set forth again: want the limit to hold")
 	}
 }
 
@@ -658,6 +735,7 @@ func TestNewServerErrors(t *testing.T) {
 		"concurrency":   dns.WithConcurrency(0),
 		"connections":   dns.WithMaxConns(0),
 		"idle timeout":  dns.WithIdleTimeout(0),
+		"write timeout": dns.WithWriteTimeout(0),
 		"timeout":       dns.WithTimeout(-1),
 		"nil clock":     dns.WithClock(nil),
 	} {
