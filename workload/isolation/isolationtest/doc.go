@@ -1,0 +1,43 @@
+// Package isolationtest tests an [isolation.Platform] against its contract, and
+// has a fake platform.
+//
+// [Run] runs every [Rule] against a platform. The platform's tests describe it
+// in a [Fixture]: the platform, a launch that works, and hooks that let the
+// suite see what the platform holds and make things go wrong.
+//
+//	func TestConformance(t *testing.T) {
+//		isolationtest.Run(t, func(t *testing.T) isolationtest.Fixture {
+//			p := newPlatform(t)
+//			return isolationtest.Fixture{
+//				Platform: p,
+//				Launch:   isolation.Launch{ID: "conformance", Generation: 1, Image: image},
+//				Objects:  objects(p),
+//				// ... the other hooks
+//			}
+//		})
+//	}
+//
+// # Not verified
+//
+// A missing hook or prerequisite is not a pass. The rule that needs it is
+// reported as not verified and its test is skipped. Every rule logs one line
+// that a build can count, in the output of "go test -v" and "go test -json":
+//
+//	isolation-conformance: rule=sweep status=verified
+//	isolation-conformance: rule=broken status=not_verified reason="no Breaks"
+//	isolation-conformance: rule=close status=failed reason="..."
+//
+// A build that requires a platform to be verified fails on any status but
+// verified, and also when a rule of [Rules] has no line at all.
+//
+// # What it cannot show
+//
+// The suite sees a platform only through the Platform interface and the hooks.
+// It cannot show that the isolation itself holds: that is what the platform's
+// probes and its own tests against a real system are for.
+//
+// # Fake
+//
+// [NewFake] is a Platform that keeps everything in memory. It runs no process
+// and isolates nothing; it is for testing code that uses a Platform.
+package isolationtest

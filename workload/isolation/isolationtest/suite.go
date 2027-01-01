@@ -1,0 +1,261 @@
+package isolationtest
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aurimasniekis/go-x/workload/isolation"
+)
+
+// Fixture describes a platform to the suite. Platform and Launch are required;
+// what else is missing makes the rules that need it not verified.
+type Fixture struct {
+	// Unavailable says why the platform cannot be tested here, such as "no
+	// engine". Every rule is then not verified and nothing else is read.
+	Unavailable string
+
+	Platform isolation.Platform
+	// Launch starts a workload that runs until it is stopped. The suite gives
+	// it IDs of its own, made from Launch.ID, and adds injections.
+	Launch isolation.Launch
+
+	// Objects lists everything the platform holds for workloads and for
+	// validations. What it keeps on purpose, such as a cached image, is left
+	// out.
+	Objects func(ctx context.Context) ([]Object, error)
+	// Workload says what has happened to the process of a workload generation.
+	// It answers for generations whose objects are gone, too.
+	Workload func(ctx context.Context, id string, generation int64) (State, error)
+
+	// Failures are the steps that can be made to fail.
+	Failures []Failure
+	// Changes happen to a prepared workload; each must make Start refuse.
+	Changes []Change
+	// Breaks happen to a running workload; each must close Broken.
+	Breaks []Change
+
+	// Restart returns a Platform on the same system with none of the first
+	// one's memory, as after a restart of the program.
+	Restart func() isolation.Platform
+
+	// Foreign is an image for another architecture than this process has.
+	Foreign *Foreign
+
+	// Timeout bounds each call and the wait for Broken; default one minute.
+	Timeout time.Duration
+}
+
+// Object is something a platform holds: a network, a container, a policy.
+type Object struct {
+	Name       string // unique among the objects of the platform
+	ID         string // the workload, as its labels say; "" for a validation
+	Generation int64  // as its labels say
+}
+
+// State is what happened to the process of a workload.
+type State struct {
+	Started bool // it was started at least once
+	Running bool // it runs now
+}
+
+// Operation is a method that a [Failure] makes fail.
+type Operation string
+
+// The operations that a failure can belong to.
+const (
+	OpValidate Operation = "validate"
+	OpPrepare  Operation = "prepare"
+	OpStart    Operation = "start"
+)
+
+// Failure makes one step of an operation fail.
+type Failure struct {
+	Name      string
+	Operation Operation
+	// Inject makes the step fail from now on; restore ends that.
+	Inject func() (restore func())
+}
+
+// Change alters the system behind a workload, as an administrator or a fault
+// might.
+type Change struct {
+	Name  string
+	Apply func(ctx context.Context, l isolation.Launch) error
+}
+
+// Foreign is an image for another architecture.
+type Foreign struct {
+	Image  string
+	Target isolation.Target // what the image says it is for
+}
+
+// Rule is one part of the contract.
+type Rule string
+
+// The rules of the suite.
+const (
+	// RulePreflight: Capabilities creates nothing; Validate passes and removes
+	// what it created; Prepare passes, and its report satisfies the profile.
+	RulePreflight Rule = "preflight"
+	// RuleWaivers: a waiver shows in the reports, and one without a reason
+	// refuses and leaves nothing.
+	RuleWaivers Rule = "waivers"
+	// RuleFailedSteps: nothing is left after a failed step, a canceled context,
+	// an injection that cannot be opened or one whose content does not match.
+	RuleFailedSteps Rule = "failed-steps"
+	// RuleClose: Close leaves nothing and can be repeated.
+	RuleClose Rule = "close"
+	// RuleStartRefuses: Start refuses when a check changed, runs nothing and
+	// leaves nothing.
+	RuleStartRefuses Rule = "start-refuses"
+	// RuleBroken: Broken closes when a guarantee stops holding, with the
+	// workload stopped.
+	RuleBroken Rule = "broken"
+	// RuleGenerations: two generations of a workload share no object, and a
+	// generation cannot be prepared twice.
+	RuleGenerations Rule = "generations"
+	// RuleSweep: Sweep removes what is left and spares what runs.
+	RuleSweep Rule = "sweep"
+	// RuleTarget: injections are opened for the platform of the image.
+	RuleTarget Rule = "target"
+)
+
+// Rules returns every rule, in the order the suite runs them.
+func Rules() []Rule {
+	return []Rule{
+		RulePreflight, RuleWaivers, RuleFailedSteps, RuleClose, RuleStartRefuses,
+		RuleBroken, RuleGenerations, RuleSweep, RuleTarget,
+	}
+}
+
+// Status is the verdict on a rule.
+type Status string
+
+// The verdicts.
+const (
+	Verified    Status = "verified"
+	Failed      Status = "failed"
+	NotVerified Status = "not_verified"
+)
+
+// Marker begins the line that each rule logs.
+const Marker = "isolation-conformance:"
+
+// Result is the outcome of one rule.
+type Result struct {
+	Rule       Rule
+	Violations []string // what the platform did against the contract
+	Missing    []string // what kept the rule, or a part of it, from being checked
+}
+
+// Status is Failed with any violation, else NotVerified with anything missing,
+// else Verified.
+func (r Result) Status() Status {
+	switch {
+	case len(r.Violations) > 0:
+		return Failed
+	case len(r.Missing) > 0:
+		return NotVerified
+	default:
+		return Verified
+	}
+}
+
+// String is the line described in the package documentation.
+func (r Result) String() string {
+	s := Marker + " rule=" + string(r.Rule) + " status=" + string(r.Status())
+	if reasons := slices.Concat(r.Violations, r.Missing); len(reasons) > 0 {
+		s += " reason=" + strconv.Quote(strings.Join(reasons, "; "))
+	}
+	return s
+}
+
+// Run tests a platform against every rule, as one subtest each. newPlatform is
+// called once per rule, with that subtest, and should register its own cleanup.
+// A subtest fails on a violation and is skipped when its rule is not verified.
+//
+// newPlatform should set Fixture.Unavailable rather than skip the test itself;
+// if it skips, the rule is still reported as not verified.
+func Run(t *testing.T, newPlatform func(t *testing.T) Fixture) {
+	t.Helper()
+	for _, rule := range Rules() {
+		t.Run(string(rule), func(t *testing.T) {
+			res := evaluate(t, rule, newPlatform)
+			t.Log(res.String())
+			for _, v := range res.Violations {
+				t.Errorf("%s: %s", rule, v)
+			}
+			if res.Status() == NotVerified {
+				t.Skip("not verified: " + strings.Join(res.Missing, "; "))
+			}
+		})
+	}
+}
+
+// Check runs the same rules as [Run] and returns the results instead of failing
+// t, for a caller that judges them itself. It logs the line of each rule.
+func Check(t *testing.T, newPlatform func(t *testing.T) Fixture) []Result {
+	t.Helper()
+	var results []Result
+	for _, rule := range Rules() {
+		t.Run(string(rule), func(t *testing.T) {
+			res := evaluate(t, rule, newPlatform)
+			t.Log(res.String())
+			results = append(results, res)
+		})
+		// A subtest that newPlatform skipped or ended has no result.
+		if len(results) == 0 || results[len(results)-1].Rule != rule {
+			results = append(results, Result{Rule: rule, Missing: []string{"the fixture ended the test"}})
+		}
+	}
+	return results
+}
+
+// evaluate runs one rule.
+func evaluate(t *testing.T, rule Rule, newPlatform func(t *testing.T) Fixture) (res Result) {
+	t.Helper()
+	res.Rule = rule
+	done := false
+	defer func() {
+		if !done && t.Skipped() {
+			t.Log(Result{Rule: rule, Missing: []string{"the fixture skipped the test"}}.String())
+		}
+	}()
+	f := newPlatform(t)
+	switch {
+	case f.Unavailable != "":
+		res.Missing = []string{f.Unavailable}
+	case f.Platform == nil:
+		res.Missing = []string{"no Platform"}
+	default:
+		if f.Timeout <= 0 {
+			f.Timeout = time.Minute
+		}
+		r := &run{t: t, f: f, res: &res}
+		r.check(rule)
+	}
+	done = true
+	return res
+}
+
+// run is one rule being checked.
+type run struct {
+	t   *testing.T
+	f   Fixture
+	res *Result
+}
+
+func (r *run) violate(format string, args ...any) {
+	r.res.Violations = append(r.res.Violations, fmt.Sprintf(format, args...))
+}
+
+func (r *run) missing(what string) {
+	if !slices.Contains(r.res.Missing, what) {
+		r.res.Missing = append(r.res.Missing, what)
+	}
+}
