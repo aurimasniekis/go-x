@@ -73,11 +73,17 @@ the same time and ignores the expectations:
 | `ObligationsChanged` | the obligations differ |
 | `ResultsChanged` | the typed results differ |
 | `NewlyFailing` | the evaluation now fails and did not |
+| `NoLongerFailing` | the evaluation failed and does not now |
 
-Advice and reasons are not compared. Two different refusals, such as `deny` and
-`none`, are not a difference. The comparison knows only the cases given: no
-difference does not mean that the sets decide every input alike. Recorded real
-inputs make good cases.
+A case that starts or stops failing is always different, with effects and with
+typed results. The second direction matters for typed results: an application
+that stopped on `ErrIndeterminate` may now carry on with no results.
+
+Advice, reasons and the order of obligations are not compared. Neither is
+`indeterminate` with `invalid_input`, which both fail, nor `deny` with `none`,
+which both refuse. The comparison knows only the cases given: no difference does
+not mean that the sets decide every input alike. Recorded real inputs make good
+cases.
 
 `WithMaxDetail` stops a run or comparison once what it would report is over a
 size, with `ErrTooLarge`.
@@ -107,8 +113,8 @@ layers:
   - {name: project, mode: grant, policies: ["project/*.yaml"]}
 ```
 
-Paths are relative to the set file and cannot leave its directory with `..`.
-Functions an application registers in Go are not available: a set that uses one
+A set needs at least one layer. Paths are relative to the set file and cannot
+leave its directory with `..`; symbolic links are followed. Functions an application registers in Go are not available: a set that uses one
 does not compile here. Keep the set file in step with the application, since
 the command checks only what the file says.
 
@@ -120,7 +126,14 @@ policy test -min-coverage 100 set.yaml tests/*.yaml
 policy compare set.yaml proposed/set.yaml tests/*.yaml
 ```
 
-Flags come before the arguments.
+Flags come before the arguments. A set is read from a file: `-`, standard
+input, is only for the input and for a test file. `-min-coverage` above 0 fails
+for a set without enabled rules, which has nothing to cover.
+
+Text from files and input can hold characters that move the cursor or hide
+other text. The command prints line breaks, control characters and invisible
+characters, such as bidirectional and zero width ones, as escapes like `\n` or
+`\u202e`, also in its JSON, where they still decode to the same value.
 
 ### Exit codes
 

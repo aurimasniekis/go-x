@@ -5,7 +5,8 @@
 // # Entry points
 //
 // [New] returns a [Handler]. Mount it with http.StripPrefix behind the
-// application's own authentication. It serves POST /validate, /evaluate,
+// application's own authentication, and add no permissive CORS policy to it:
+// only its JSON content type keeps other sites' pages from posting to it. It serves POST /validate, /evaluate,
 // /explain, /test and /compare with JSON bodies.
 //
 // # What it cannot do

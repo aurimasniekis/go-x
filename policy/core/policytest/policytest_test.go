@@ -396,14 +396,82 @@ func TestCanceledWhileEvaluating(t *testing.T) {
 	t.Parallel()
 	prog := program(t, access)
 	cases := []policytest.Case{{Name: "a", Input: who("a"), Expect: &policytest.Expect{Effect: new(policy.EffectDeny)}}}
+	canceledRuns, canceledCompares := 0, 0
+	// An ended context is the context's error, never an outcome of a case.
 	for checks := range 8 {
 		run := checks
-		if _, err := policytest.Run(ended{t.Context(), &run}, prog, policytest.Suite{Cases: cases}); err != nil && !errors.Is(err, context.Canceled) {
-			t.Errorf("Run after %d checks: %v", checks, err)
+		report, err := policytest.Run(ended{t.Context(), &run}, prog, policytest.Suite{Cases: cases})
+		switch {
+		case errors.Is(err, context.Canceled):
+			canceledRuns++
+		case err != nil || !report.Passed():
+			t.Errorf("Run after %d checks: %+v, %v", checks, report, err)
 		}
 		compare := checks
-		if _, err := policytest.Compare(ended{t.Context(), &compare}, prog, prog, cases); err != nil && !errors.Is(err, context.Canceled) {
-			t.Errorf("Compare after %d checks: %v", checks, err)
+		diff, err := policytest.Compare(ended{t.Context(), &compare}, prog, prog, cases)
+		switch {
+		case errors.Is(err, context.Canceled):
+			canceledCompares++
+		case err != nil || !diff.Equal():
+			t.Errorf("Compare after %d checks: %+v, %v", checks, diff, err)
+		}
+	}
+	// Both ended while evaluating, not only before it.
+	if canceledRuns < 2 || canceledCompares < 2 {
+		t.Errorf("canceled %d runs and %d comparisons", canceledRuns, canceledCompares)
+	}
+}
+
+// A program that was not compiled is an error, not a panic.
+func TestNilProgram(t *testing.T) {
+	t.Parallel()
+	prog := program(t, access)
+	cases := []policytest.Case{{Name: "a", Input: who("a"), Expect: &policytest.Expect{Effect: new(policy.EffectDeny)}}}
+	for _, p := range []*policy.Program{nil, {}} {
+		if got := p.Rules(); len(got) != 0 {
+			t.Errorf("rules %v", got)
+		}
+		if _, err := policytest.Run(t.Context(), p, policytest.Suite{Cases: cases}); !errors.Is(err, policy.ErrInvalidPolicy) {
+			t.Errorf("Run: %v", err)
+		}
+		if _, err := policytest.Compare(t.Context(), p, prog, cases); !errors.Is(err, policy.ErrInvalidPolicy) {
+			t.Errorf("Compare before: %v", err)
+		}
+		if _, err := policytest.Compare(t.Context(), prog, p, cases); !errors.Is(err, policy.ErrInvalidPolicy) {
+			t.Errorf("Compare after: %v", err)
+		}
+	}
+}
+
+// A case that starts or stops failing differs, even when both sides refuse or
+// the typed results are the same.
+func TestCompareStopsFailing(t *testing.T) {
+	t.Parallel()
+	results := func(when string) string {
+		return "id: pools\nstrategy: collect_all\nrules: [{id: a, when: '" + when + "', result: {type: pool, parameters: {n: 1}}}]\n"
+	}
+	effects := func(when string) string {
+		return "id: access\ndefault: {effect: deny}\nrules: [{id: a, when: '" + when + "', result: {effect: allow}}]\n"
+	}
+	const fails, answers = `who == "x"`, `(who ?? "") == "x"`
+	cases := []policytest.Case{{Name: "unknown", Input: map[string]any{}}}
+	for name, policies := range map[string]func(string) string{"typed": results, "effects": effects} {
+		for _, tt := range []struct {
+			before, after      string
+			starting, stopping int
+		}{
+			{fails, answers, 0, 1},
+			{answers, fails, 1, 0},
+			{fails, fails, 0, 0},
+		} {
+			got, err := policytest.Compare(t.Context(), program(t, policies(tt.before)), program(t, policies(tt.after)), cases)
+			if err != nil {
+				t.Fatal(err)
+			}
+			differs := tt.starting + tt.stopping
+			if len(got.NewlyFailing) != tt.starting || len(got.NoLongerFailing) != tt.stopping || got.Different != differs || got.Equal() != (differs == 0) {
+				t.Errorf("%s, %s to %s: %+v", name, tt.before, tt.after, got)
+			}
 		}
 	}
 }

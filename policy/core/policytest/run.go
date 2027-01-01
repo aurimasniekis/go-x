@@ -67,7 +67,8 @@ func (c Coverage) Percent() int {
 
 // Run evaluates every case of the suite and compares the result with what the
 // case expects. A case that fails is in the report, not an error. Errors wrap
-// ErrInvalidSuite, ErrInvalidOption, ErrTooLarge or the context's error.
+// ErrInvalidSuite, ErrInvalidOption, ErrTooLarge, policy.ErrInvalidPolicy for
+// a program that was not compiled, or the context's error.
 func Run(ctx context.Context, p *policy.Program, s Suite, opts ...Option) (Report, error) {
 	cfg, err := newConfig(opts)
 	if err != nil {

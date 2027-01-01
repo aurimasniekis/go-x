@@ -21,8 +21,10 @@ type Difference struct {
 }
 
 // Comparison lists the cases two programs decide differently. A case can be in
-// several lists. Advice and reasons are not compared, and neither is one kind
-// of refusal with another, except for NewlyFailing.
+// several lists. A case whose evaluation starts or stops failing is always
+// different. Advice, reasons and the order of obligations are not compared.
+// Neither is one kind of failure with another, indeterminate with
+// invalid_input, nor deny with none, which both refuse.
 type Comparison struct {
 	Total     int `json:"total"`
 	Different int `json:"different"` // cases in at least one list
@@ -42,6 +44,9 @@ type Comparison struct {
 	ResultsChanged []Difference `json:"results_changed,omitempty"`
 	// NewlyFailing: the evaluation now fails and did not.
 	NewlyFailing []Difference `json:"newly_failing,omitempty"`
+	// NoLongerFailing: the evaluation failed and does not now. With typed
+	// results an error can turn into an empty result without one.
+	NoLongerFailing []Difference `json:"no_longer_failing,omitempty"`
 }
 
 // Equal reports whether no case differs.
@@ -49,7 +54,8 @@ func (c Comparison) Equal() bool { return c.Different == 0 }
 
 // Compare evaluates every case with both programs at the same time and lists
 // what differs. Expectations of the cases are not checked. Errors wrap
-// ErrInvalidSuite, ErrInvalidOption, ErrTooLarge or the context's error.
+// ErrInvalidSuite, ErrInvalidOption, ErrTooLarge, policy.ErrInvalidPolicy for a
+// program that was not compiled, or the context's error.
 //
 // It only knows the inputs given: no difference here does not mean that the two
 // programs decide every input alike.
@@ -109,6 +115,7 @@ func (c *Comparison) add(d *Difference, before, after []policy.Result) bool {
 		{&c.ObligationsChanged, len(d.Added) > 0 || len(d.Removed) > 0},
 		{&c.ResultsChanged, results},
 		{&c.NewlyFailing, d.After.failed() && !d.Before.failed()},
+		{&c.NoLongerFailing, d.Before.failed() && !d.After.failed()},
 	} {
 		if l.in {
 			*l.list = append(*l.list, *d)

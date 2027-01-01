@@ -69,8 +69,8 @@ rules:
 ## Testing, comparing and trying
 
 - [policytest](policytest/suite.go): test files with expected decisions, rule
-  coverage, and a comparison of two sets that lists what is newly allowed, newly
-  denied and which obligations changed.
+  coverage, and a comparison of two sets that lists what is newly allowed or
+  denied, which obligations changed and what starts or stops failing.
 - [playground](playground/handler.go): an HTTP handler with its own engine,
   tight limits and no functions of the application, for an authoring page.
 - [cmd/policy](cmd/policy/run.go): validate, evaluate, explain, test and

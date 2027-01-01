@@ -7,8 +7,8 @@
 // [ParseYAML] and [ParseJSON] read a test file. [Run] runs it and returns a
 // [Report] with the failures and the [Coverage]; [Check] is Run inside a Go
 // test. [Compare] evaluates cases with two programs and returns a [Comparison]:
-// what is newly allowed, newly denied, newly needs an approval, and which
-// obligations or typed results changed.
+// what is newly allowed, newly denied, newly needs an approval, which
+// obligations or typed results changed and which cases start or stop failing.
 //
 // # Time
 //

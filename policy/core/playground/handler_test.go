@@ -134,7 +134,7 @@ func TestEvaluationErrors(t *testing.T) {
 	for code, input := range map[string]m{"invalid_input": {"other": 1}, "indeterminate": {}} {
 		for _, route := range []string{"/evaluate", "/explain"} {
 			status, res := post(t, h, route, m{"set": set(yamlPolicy), "schema": schema, "input": input, "now": "2027-01-01T00:00:00Z"})
-			if status != http.StatusOK || res.Error == nil || res.Error.Code != code || res.Decision.Effect != policy.EffectNone {
+			if status != http.StatusOK || res.Error == nil || res.Error.Code != code || res.Decision != nil || (res.Trace != nil) != (route == "/explain") {
 				t.Errorf("%s %s: %d %+v", route, code, status, res)
 			}
 		}

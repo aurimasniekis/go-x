@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"unicode"
 )
 
 const (
@@ -49,7 +51,10 @@ func TestExitCodes(t *testing.T) {
 	nothing := made(head+layer, "apiVersion: policy/v1\nid: p\n")
 	asks := made(head+layer, rule("{effect: require_approval}"))
 	input := write(t, "in.json", `{"who":"alice"}`)
-	tooBig := write(t, "big.json", strings.Repeat(" ", 1<<20+1))
+	// Valid but for its size.
+	tooBig := write(t, "set.yaml", head+layer+"#"+strings.Repeat("a", 1<<20)+"\n", "p.yaml", rule("{effect: allow}"))
+	noRules := made(head+layer, "apiVersion: policy/v1\nid: p\n")
+	refusal := write(t, "t.yaml", "apiVersion: policy/test/v1\ncases: [{name: a, input: {}, expect: {effect: deny}}]\n")
 
 	for _, tt := range []struct {
 		name  string
@@ -67,6 +72,16 @@ func TestExitCodes(t *testing.T) {
 		{"too few", "", []string{"compare", set, changed}, exitUsage},
 		{"too many", "", []string{"validate", set, set}, exitUsage},
 		{"bad coverage", "", []string{"test", "-min-coverage", "101", set, tests}, exitUsage},
+		{"validate stdin", head, []string{"validate", "-"}, exitUsage},
+		{"evaluate set from stdin", "", []string{"evaluate", "-", input}, exitUsage},
+		{"explain set from stdin", "", []string{"explain", "-", input}, exitUsage},
+		{"test set from stdin", "", []string{"test", "-", tests}, exitUsage},
+		{"compare before from stdin", "", []string{"compare", "-", set, tests}, exitUsage},
+		{"compare after from stdin", "", []string{"compare", set, "-", tests}, exitUsage},
+		{"no layers", "", []string{"validate", write(t, "s.yaml", head)}, exitInvalid},
+		{"empty layers", "", []string{"validate", write(t, "s.yaml", head+"layers: []\n")}, exitInvalid},
+		{"no rule to cover", "", []string{"test", "-min-coverage", "1", noRules, refusal}, exitNo},
+		{"no rule, no minimum", "", []string{"test", noRules, refusal}, exitOK},
 
 		{"valid", "", []string{"validate", set}, exitOK},
 		{"no set", "", []string{"validate", "testdata/none.yaml"}, exitInvalid},
@@ -160,6 +175,60 @@ func TestOutput(t *testing.T) {
 		"s.yaml", "apiVersion: policy/set/v1\ndynamic: true\nobligations: {log: {merge: repeat}}\nlayers: [{name: project, mode: grant, policies: [p.yaml]}]\n",
 		"p.yaml", "apiVersion: policy/v1\nid: access\nrules: [{id: all, result: {effect: allow}}]\n"), tests)
 	for _, want := range []string{"obligations changed: bob must log", "- log map[]", "newly allowed: others may not"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in %q", want, out)
+		}
+	}
+}
+
+// Text from a file or an input cannot break a line, move the cursor or hide
+// what the command reports.
+func TestEscapes(t *testing.T) {
+	t.Parallel()
+	// The text, as the inside of a JSON string.
+	const quoted = `\r\u001b[2K\u001b[8m\n::error::\u009b\u202e\u200b\u007f`
+	var hostile string
+	if err := json.Unmarshal([]byte(`"`+quoted+`"`), &hostile); err != nil {
+		t.Fatal(err)
+	}
+	q := `"` + quoted + `"`
+	head := "apiVersion: policy/set/v1\ndynamic: true\nobligations: {log: {merge: repeat, parameters: {type: object, open: true}}}\n" +
+		"layers: [{name: main, mode: grant, policies: [p.json]}]\n"
+	policies := func(obligations string) string {
+		return `{"apiVersion":"policy/v1","id":"p","rules":[{"id":"r","when":"who != ''","result":{"effect":"allow"` + obligations + `}}]}`
+	}
+	before := write(t, "set.yaml", head, "p.json", policies(""))
+	after := write(t, "set.yaml", head, "p.json", policies(`,"obligations":[{"type":"log","parameters":{"x":`+q+`}}]`))
+	cases := write(t, "t.json", `{"apiVersion":"policy/test/v1","cases":[{"name":`+q+`,"input":{"who":`+q+`},"expect":{"effect":"deny"}}]}`)
+	input := write(t, "in.json", `{"who":`+q+`}`)
+	badSet := write(t, "set.yaml", head+q+": 1\n")
+	badCases := write(t, "t.json", `{"apiVersion":"policy/test/v1","cases":[{"name":`+q+`},{"name":`+q+`}]}`)
+
+	for _, args := range [][]string{
+		{"compare", before, after, cases},
+		{"compare", "-json", before, after, cases},
+		{"test", before, cases},
+		{"test", "-json", before, cases},
+		{"test", before, badCases},
+		{"evaluate", after, input},
+		{"explain", before, input},
+		{"explain", "-json", before, input},
+		{"validate", badSet},
+		{"validate", "none" + hostile},
+		{"evaluate", "-now", hostile, before, input},
+		{hostile},
+	} {
+		_, out, errs := invoke(t, "", args...)
+		all := out + errs
+		if i := strings.IndexFunc(all, func(r rune) bool { return r != '\n' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) }); i >= 0 {
+			t.Errorf("policy %.20q printed a raw character: %q", args, all[i:])
+		}
+		if strings.Contains(all, "\n::error::") {
+			t.Errorf("policy %.20q started a line with input text: %q", args, all)
+		}
+	}
+	_, out, _ := invoke(t, "", "compare", before, after, cases)
+	for _, want := range []string{`obligations changed: \r\x1b[2K\x1b[8m\n::error::\u009b\u202e\u200b\x7f (allow -> allow)`, `+ log map[x:\r\x1b`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in %q", want, out)
 		}

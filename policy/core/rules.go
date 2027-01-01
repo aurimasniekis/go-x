@@ -12,8 +12,11 @@ type RuleRef struct {
 
 // Rules lists every rule and default of the program: layer by layer, policy by
 // policy, the rules of a policy in evaluation order and then its default. It
-// returns a new slice on every call.
+// returns a new slice on every call, and none for a nil program.
 func (p *Program) Rules() []RuleRef {
+	if p == nil {
+		return nil
+	}
 	var out []RuleRef
 	for _, l := range p.layers {
 		for _, cp := range l.policies {

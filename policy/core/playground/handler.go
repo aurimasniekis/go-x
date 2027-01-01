@@ -30,6 +30,7 @@ const (
 	CodeTooManyRules     = "too_many_rules"     // 422
 	CodeTooManyCases     = "too_many_cases"     // 422
 	CodeResponseTooLarge = "response_too_large" // 422
+	CodeInternal         = "internal"           // 500
 )
 
 // Request is the body of every route. Each route reads the members it names.
@@ -63,7 +64,8 @@ type Layer struct {
 	Policies []jsontext.Value `json:"policies"`
 }
 
-// Response is the body of every answer. Only the members of the route are set.
+// Response is the body of every answer. Only the members of the route are set,
+// and empty ones are left out. With Error there is no Decision.
 type Response struct {
 	Revision   string                 `json:"revision,omitempty"` // validate, evaluate, explain, test
 	Decision   *policy.Decision       `json:"decision,omitempty"`
@@ -226,7 +228,7 @@ func (l *limited) Write(p []byte) (int, error) {
 func (h *Handler) fail(w http.ResponseWriter, err error) {
 	f, ok := errors.AsType[*failure](err)
 	if !ok {
-		f = &failure{http.StatusInternalServerError, "internal", "the request failed"}
+		f = &failure{http.StatusInternalServerError, CodeInternal, "the request failed"}
 	}
 	// A message can quote a request in the middle of a character.
 	out, err := json.Marshal(Response{Error: &Error{Code: f.code, Message: f.message}}, jsontext.AllowInvalidUTF8(true))
@@ -344,7 +346,7 @@ func (h *Handler) evaluate(ctx context.Context, req *Request) (Response, error) 
 		return Response{}, err
 	}
 	d, err := p.Evaluate(ctx, req.Input, h.at(req))
-	return Response{Revision: p.Revision(), Decision: &d, Error: evaluationError(err)}, nil
+	return decided(p, d, nil, err), nil
 }
 
 func (h *Handler) explain(ctx context.Context, req *Request) (Response, error) {
@@ -353,7 +355,17 @@ func (h *Handler) explain(ctx context.Context, req *Request) (Response, error) {
 		return Response{}, err
 	}
 	d, trace, err := p.Explain(ctx, req.Input, h.at(req))
-	return Response{Revision: p.Revision(), Decision: &d, Trace: trace, Error: evaluationError(err)}, nil
+	return decided(p, d, trace, err), nil
+}
+
+// decided is the answer of evaluate and explain. After an error there is no
+// decision to show, only why.
+func decided(p *policy.Program, d policy.Decision, trace *policy.Trace, err error) Response {
+	res := Response{Revision: p.Revision(), Trace: trace, Error: evaluationError(err)}
+	if res.Error == nil {
+		res.Decision = &d
+	}
+	return res
 }
 
 func (h *Handler) at(req *Request) policy.EvalOption {

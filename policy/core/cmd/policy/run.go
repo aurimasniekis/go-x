@@ -8,10 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/policy/core"
+	"github.com/aurimasniekis/go-x/policy/core/internal/printable"
 	"github.com/aurimasniekis/go-x/policy/core/policytest"
 )
 
@@ -40,7 +42,8 @@ Flags, before the arguments:
   -handle TYPE     evaluate, explain: an obligation type the caller carries
                    out; repeatable
   -json            explain, test, compare: print JSON
-  -min-coverage N  test: fail unless N percent of the rules matched a case
+  -min-coverage N  test: fail unless N percent of the rules matched a case; a
+                   set without enabled rules fails for any N above 0
 
 INPUT and one TESTS file may be "-" for standard input, read as YAML, which
 JSON is too. Other files are JSON if named .json and YAML otherwise.
@@ -61,8 +64,11 @@ A set file:
   layers:
     - {name: project, mode: grant, policies: ["project/*.yaml"]}
 
-Paths are relative to the set file and stay below its directory. Functions of an
-application are not available.
+A set needs at least one layer. Paths are relative to the set file and cannot
+leave its directory with "..". Functions of an application are not available.
+
+Line breaks, control characters and invisible characters in text from files and
+input are printed as escapes such as \n or \u202e.
 
 Exit codes:
   0  valid; permitted; all tests passed; no difference
@@ -92,12 +98,12 @@ var errUsage = errors.New("wrong usage")
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	c := &command{stdin: stdin, stdout: stdout, stderr: stderr}
 	if len(args) == 0 {
-		c.say(stderr, "%s", usage)
+		c.raw(stderr, usage)
 		return exitUsage
 	}
 	name := args[0]
 	if name == "help" || name == "-h" || name == "--help" {
-		c.say(stdout, "%s", usage)
+		c.raw(stdout, usage)
 		return exitOK
 	}
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -141,12 +147,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		now()
 		asJSON()
 	default:
-		c.say(stderr, "policy: unknown command %q\n%s", name, usage)
+		c.say(stderr, "policy: unknown command \"%s\"\n", name)
+		c.raw(stderr, usage)
 		return exitUsage
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			c.say(stdout, "%s", usage)
+			c.raw(stdout, usage)
 			return exitOK
 		}
 		c.say(stderr, "policy %s: %v\n", name, err)
@@ -168,9 +175,21 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return code
 }
 
-// say writes text. There is nowhere to report a failed write to.
+// say writes a message. Arguments other than numbers may hold text from files
+// or input, so each is escaped: only format can break a line.
 func (c *command) say(w io.Writer, format string, args ...any) {
-	_, _ = fmt.Fprintf(w, format, args...)
+	for i, a := range args {
+		if _, number := a.(int); !number {
+			args[i] = printable.Text(fmt.Sprint(a))
+		}
+	}
+	c.raw(w, fmt.Sprintf(format, args...))
+}
+
+// raw writes text that is already safe to show. There is nowhere to report a
+// failed write to.
+func (c *command) raw(w io.Writer, text string) {
+	_, _ = io.WriteString(w, text)
 }
 
 func (c *command) print(v any) error {
@@ -178,7 +197,7 @@ func (c *command) print(v any) error {
 	if err != nil {
 		return fmt.Errorf("encode: %w", err)
 	}
-	if _, err := fmt.Fprintf(c.stdout, "%s\n", b); err != nil {
+	if _, err := fmt.Fprintf(c.stdout, "%s\n", printable.JSON(b)); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
 	return nil
@@ -252,7 +271,7 @@ func (c *command) explain(ctx context.Context, args []string) (int, error) {
 			return 0, werr
 		}
 	} else {
-		c.say(c.stdout, "%s", trace.Text())
+		c.raw(c.stdout, trace.Text()) // Text escapes names and values itself
 	}
 	return c.verdict(d, err), nil
 }
@@ -287,6 +306,11 @@ func (c *command) test(ctx context.Context, args []string) (int, error) {
 			c.say(c.stdout, "not covered: %s/%s/%s\n", r.Layer, r.Policy, rule)
 		}
 		c.say(c.stdout, "%d cases, %d failed, %d%% of rules covered\n", report.Total, len(report.Failures), percent)
+	}
+	// Percent is 100 without an enabled rule, which is no coverage to pass on.
+	if c.minCoverage > 0 && !slices.ContainsFunc(report.Coverage, func(r policytest.RuleCoverage) bool { return !r.Disabled }) {
+		c.say(c.stderr, "-min-coverage: the set has no enabled rule or default to cover\n")
+		return exitNo, nil
 	}
 	if percent < c.minCoverage {
 		c.say(c.stderr, "coverage %d%% is below %d%%\n", percent, c.minCoverage)
@@ -339,6 +363,7 @@ func (c *command) text(diff policytest.Comparison) {
 		{"obligations changed", diff.ObligationsChanged},
 		{"results changed", diff.ResultsChanged},
 		{"newly failing", diff.NewlyFailing},
+		{"no longer failing", diff.NoLongerFailing},
 	} {
 		for i := range l.list {
 			d := &l.list[i]

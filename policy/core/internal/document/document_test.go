@@ -28,7 +28,8 @@ func TestUnmarshalRefuses(t *testing.T) {
 		"unknown member": `{"b":1}`,
 		"duplicate key":  `{"a":1,"a":2}`,
 		"second value":   `{} {}`,
-		"too large":      `"` + strings.Repeat("a", document.MaxBytes) + `"`,
+		// Valid but for its size.
+		"too large": `{"a":"` + strings.Repeat("a", document.MaxBytes) + `"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -71,7 +72,8 @@ func TestToJSONRefuses(t *testing.T) {
 		"bool":          "a: !!bool yes\n",
 		"deep":          "a: " + strings.Repeat("[", 80) + strings.Repeat("]", 80),
 		"deep in list":  "- " + strings.Repeat("[", 80) + strings.Repeat("]", 80),
-		"too large":     strings.Repeat("#", document.MaxBytes+1),
+		// Valid but for its size.
+		"too large": "a: 1\n#" + strings.Repeat("a", document.MaxBytes),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

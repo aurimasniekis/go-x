@@ -17,7 +17,12 @@ mux.Handle("/playground/", http.StripPrefix("/playground", requireLogin(handler)
 
 The handler does **not** authenticate. Put it behind the application's own
 login: anyone who reaches it can make the process do work, and the declarations
-given to it show in its error messages and answers.
+given to it show in its error messages and answers. An instance without a login
+can be used by anyone who can reach it.
+
+Pages of other sites are kept out only by the required JSON content type: a
+browser asks first (a CORS preflight), and the handler does not answer. That
+holds only while the application adds no permissive CORS policy to this route.
 
 ## Routes
 
@@ -45,7 +50,8 @@ test file in JSON.
 }
 ```
 
-An answer without a result has `error` with a `code` and a `message`:
+An answer without a result has `error` with a `code` and a `message`, and no
+`decision`:
 
 | Status | Codes |
 | --- | --- |
@@ -54,7 +60,16 @@ An answer without a result has `error` with a `code` and a `message`:
 | 413 | `request_too_large` |
 | 422 | `invalid_policy`, `invalid_schema`, `invalid_suite`, `too_many_rules`, `too_many_cases`, `response_too_large` |
 | 429 | `busy` |
+| 500 | `internal`: the message says nothing about the cause |
 | 503 | `deadline` |
+
+With `invalid_input` or `indeterminate` the answer still has `revision`, and
+explain has its `trace`, whose `error` is set.
+
+The JSON only grows: later versions add fields and codes. A client ignores
+fields it does not know. Empty lists and objects are left out, so it treats a
+missing list as empty; `comparison` for equal sets is just `total` and
+`different`.
 
 The router's own answers for another path (404) or method (405) are plain text.
 
@@ -94,6 +109,10 @@ Policies and input have the limits of `DefaultLimits`, changed by `WithLimits`:
 | nesting of the input | 8 | 16 |
 | bytes of a string | 1024 | 4096 |
 | input bytes | 16 KiB | 1 MiB |
+
+The limit on strings is a default: a `max_length` in the request's schema
+raises it for that field. Input bytes and static steps still bound what such a
+string can cost.
 
 The tests send hostile requests of several shapes, among them ranges, nested
 loops, growing concatenations, many patterns, and results or traces that repeat

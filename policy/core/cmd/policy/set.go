@@ -119,6 +119,9 @@ func readDocument(name string, stdin io.Reader, v any) error {
 // load reads a set file and compiles what it names. Paths in it are relative to
 // its directory and cannot leave it with "..".
 func load(ctx context.Context, name string) (*policy.Program, error) {
+	if name == "-" {
+		return nil, fmt.Errorf("%w: a set is read from a file, not from standard input", errUsage)
+	}
 	var s setFile
 	if err := readDocument(name, nil, &s); err != nil {
 		return nil, err
@@ -134,6 +137,9 @@ func load(ctx context.Context, name string) (*policy.Program, error) {
 	engine, err := s.engine()
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	if len(s.Layers) == 0 {
+		return nil, fmt.Errorf("%w: %s: a set needs at least one layer", errFile, name)
 	}
 	set := policy.Set{Layers: make([]policy.Layer, len(s.Layers))}
 	for i, l := range s.Layers {
