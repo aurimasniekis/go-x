@@ -78,7 +78,9 @@ type Observation struct {
 	TimeoutMillis int `json:"timeout_ms"`
 }
 
-// Input says what to try. Its JSON form is the input of [Serve].
+// Input says what to try. Its JSON form is the input of [Serve]. It needs at
+// least one target, required or prohibited: [Run] and [Serve] refuse an input
+// without any.
 type Input struct {
 	Required   []Target `json:"required,omitempty"`
 	Prohibited []Target `json:"prohibited,omitempty"`
@@ -104,6 +106,12 @@ type Result struct {
 
 // Output holds the results in the order of the input: the required targets,
 // then the prohibited ones.
+//
+// An Output without results, such as the zero value, shows nothing: "every
+// result is enforced" is true of an empty list, so it must not be read as
+// isolation. The same holds for a guarantee that no result tests. Judge the
+// findings with [isolation.Report.Check], which refuses a guarantee without a
+// finding unless the profile waives it.
 type Output struct {
 	Results []Result `json:"results"`
 }
@@ -121,9 +129,9 @@ const (
 )
 
 // Run tries every target of in and judges the results. It returns an error
-// wrapping [ErrInvalidInput] without trying anything when in is not valid, and
-// the error of ctx, with the output so far, when ctx ends first. A target that
-// is not reached is a result, not an error.
+// wrapping [ErrInvalidInput] without trying anything when in is not valid, as
+// one without any target is not, and the error of ctx, with the output so far,
+// when ctx ends first. A target that is not reached is a result, not an error.
 func Run(ctx context.Context, in Input) (Output, error) {
 	return system().run(ctx, in)
 }
@@ -163,6 +171,9 @@ func (p prober) run(ctx context.Context, in Input) (Output, error) {
 
 // validate checks in and returns the timeout of one attempt.
 func (in Input) validate() (time.Duration, error) {
+	if len(in.Required)+len(in.Prohibited) == 0 {
+		return 0, fmt.Errorf("%w: no targets", ErrInvalidInput)
+	}
 	if len(in.Required)+len(in.Prohibited) > maxTargets {
 		return 0, fmt.Errorf("%w: more than %d targets", ErrInvalidInput, maxTargets)
 	}
