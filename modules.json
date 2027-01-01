@@ -380,6 +380,11 @@
       ]
     },
     {
+      "name": "policy/core",
+      "tier": "feature",
+      "description": "Policy engine: compile rules written in Go, JSON or YAML and evaluate them to structured decisions with obligations and an explanation."
+    },
+    {
       "name": "pubsub",
       "tier": "foundation",
       "description": "In-process publish/subscribe bus with bounded subscriber queues that drop instead of blocking."
