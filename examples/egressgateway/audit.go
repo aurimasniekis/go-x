@@ -13,6 +13,7 @@ import (
 	"github.com/aurimasniekis/go-x/auditbuffer"
 	"github.com/aurimasniekis/go-x/auditchain"
 	"github.com/aurimasniekis/go-x/backoff"
+	"github.com/aurimasniekis/go-x/sqlitedb"
 )
 
 var errStoreOff = errors.New("the audit store is switched off")
@@ -20,8 +21,9 @@ var errStoreOff = errors.New("the audit store is switched off")
 // auditStore stands for an audit store on another machine: it can be switched
 // off. Everything else in the program writes to the buffer in front of it.
 type auditStore struct {
-	next audit.Sink
-	off  atomic.Bool
+	next   audit.Sink
+	off    atomic.Bool
+	stored func(audit.Event) // for tests; may be nil
 }
 
 // Write implements audit.Sink.
@@ -29,7 +31,11 @@ func (s *auditStore) Write(ctx context.Context, e audit.Event) error {
 	if s.off.Load() {
 		return errStoreOff
 	}
-	return s.next.Write(ctx, e)
+	err := s.next.Write(ctx, e)
+	if err == nil && s.stored != nil {
+		s.stored(e)
+	}
+	return err
 }
 
 // auditPipeline is recorder -> buffer (this machine) -> store ("remote").
@@ -38,6 +44,7 @@ type auditPipeline struct {
 	chain    *auditchain.Store
 	buffer   *auditbuffer.Buffer
 	recorder *audit.Recorder
+	bufferDB *sqlitedb.DB
 	// delivered fires after each delivery round of the buffer.
 	delivered notifier
 }
@@ -59,7 +66,7 @@ func (n *Node) openAudit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	p := &auditPipeline{store: &auditStore{next: chain}, chain: chain}
+	p := &auditPipeline{store: &auditStore{next: chain, stored: n.cfg.stored}, chain: chain, bufferDB: bufferDB}
 	p.buffer, err = auditbuffer.New(ctx, bufferDB, auditbuffer.To(p.store),
 		// The default delay grows to 30 seconds. The buffer has no "the store
 		// is back" call, so the delay is also how long delivery takes to

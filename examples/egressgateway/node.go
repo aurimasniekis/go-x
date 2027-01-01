@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 
 	"github.com/aurimasniekis/go-x/approval/core"
+	"github.com/aurimasniekis/go-x/audit"
 	"github.com/aurimasniekis/go-x/credential/core"
 	"github.com/aurimasniekis/go-x/gateway/core"
 	"github.com/aurimasniekis/go-x/netpolicy"
@@ -38,6 +40,9 @@ const (
 	approver      = "maria"
 )
 
+// followerName is the follower ID of the second gateway.
+const followerName = "gateway-2"
+
 // errConfig is a setting the program refuses to start with.
 var errConfig = errors.New("invalid setting")
 
@@ -55,6 +60,35 @@ type Config struct {
 	FollowerToken redact.Secret[string]
 	// Logger gets what goes wrong. Default: nothing is logged.
 	Logger *slog.Logger
+
+	// The rest is for tests; the program leaves it unset.
+	times       timing
+	wrapDecider func(gateway.Decider) gateway.Decider
+	stored      func(audit.Event) // called for every event the store takes
+}
+
+// timing holds the intervals that bound what a node does. A zero field takes
+// the default.
+type timing struct {
+	// accessAge and emergencyAge are how long a document may be used without
+	// being confirmed. The emergency document gets the shorter one: a node
+	// that cannot confirm it stops sooner. Defaults: 30s and 15s.
+	accessAge, emergencyAge time.Duration
+	// revalidate is how often open flows are decided again without a change.
+	// A document that has become too old changes nothing, so an open flow
+	// ends only here: up to accessAge or emergencyAge plus this after the
+	// last confirmation. Default: 5s.
+	revalidate time.Duration
+	// drain bounds how long Close waits for the audit store. Default: 5s.
+	drain time.Duration
+}
+
+func (t timing) withDefaults() timing {
+	t.accessAge = cmp.Or(t.accessAge, 30*time.Second)
+	t.emergencyAge = cmp.Or(t.emergencyAge, 15*time.Second)
+	t.revalidate = cmp.Or(t.revalidate, 5*time.Second)
+	t.drain = cmp.Or(t.drain, 5*time.Second)
+	return t
 }
 
 // Node is one gateway process with everything around it.
@@ -88,25 +122,34 @@ type Node struct {
 
 	stop    context.CancelFunc
 	running sync.WaitGroup
-	// Close runs stoppers, waits for what runs, then runs closers, each list
-	// in reverse.
+	// The audit buffer delivers until everything else has stopped.
+	stopDelivery context.CancelFunc
+	delivering   sync.WaitGroup
+	// Close runs stoppers, waits for what runs, drains the audit buffer, then
+	// runs closers; each list in reverse.
 	stoppers, closers []func()
+	closing           sync.Once
+	// The files with the workloads' tokens, removed by Close.
+	envFiles []string
+	// How many audit events Close left undelivered.
+	undelivered int64
 }
 
 // Start builds a node and serves it until Close. ctx bounds only the start.
 func Start(ctx context.Context, cfg Config) (*Node, error) {
+	cfg.times = cfg.times.withDefaults()
 	n := &Node{cfg: cfg, name: "gateway-1", log: cfg.Logger, documents: map[string]*document{}}
 	if n.log == nil {
 		n.log = slog.New(slog.DiscardHandler)
 	}
 	if cfg.Follow != "" {
-		n.name = "gateway-2"
+		n.name = followerName
 	}
 	// Background work outlives ctx and ends with Close.
 	background, stop := context.WithCancel(context.WithoutCancel(ctx))
 	n.stop = stop
 	if err := n.start(ctx, background); err != nil {
-		n.Close()
+		n.Close() //nolint:contextcheck // it has its own bounded timeout, and ctx may have ended
 		return nil, err
 	}
 	return n, nil
@@ -197,7 +240,7 @@ func (n *Node) openDocuments(ctx context.Context) error {
 		if err := n.seed(ctx, docAccess, firstAccess); err != nil {
 			return fmt.Errorf("first access document: %w", err)
 		}
-		if err := n.seed(ctx, docEmergency, []byte{}); err != nil {
+		if err := n.seed(ctx, docEmergency, []byte(liftedEmergency)); err != nil {
 			return fmt.Errorf("first emergency document: %w", err)
 		}
 	} else {
@@ -207,7 +250,7 @@ func (n *Node) openDocuments(ctx context.Context) error {
 		}
 		n.onClose(hc.CloseIdleConnections)
 		// A long poll: keep the wait well below the shortest maximum age.
-		client, err := revisions.NewClient(n.cfg.Follow+"/revisions", hc, revisions.WithWait(3*time.Second))
+		client, err := revisions.NewClient(n.cfg.Follow+"/revisions", hc, revisions.WithWait(n.cfg.times.emergencyAge/5))
 		if err != nil {
 			return err
 		}
@@ -216,9 +259,7 @@ func (n *Node) openDocuments(ctx context.Context) error {
 			loaders[name] = client.Loader(name)
 		}
 	}
-	// The emergency document gets the shorter maximum age: a node that cannot
-	// confirm it stops sooner.
-	for name, maxAge := range map[string]time.Duration{docAccess: 30 * time.Second, docEmergency: 15 * time.Second} {
+	for name, maxAge := range map[string]time.Duration{docAccess: n.cfg.times.accessAge, docEmergency: n.cfg.times.emergencyAge} {
 		d, err := n.newDocument(name, loaders[name], maxAge)
 		if err != nil {
 			return err
@@ -265,18 +306,26 @@ func (n *Node) openGateway(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var decider gateway.Decider = n.decider
+	if n.cfg.wrapDecider != nil {
+		decider = n.cfg.wrapDecider(decider)
+	}
 	n.gateway, err = gateway.New(
 		gateway.WithAuthenticator(gateway.AuthenticatorFunc(n.authenticateProxy)),
 		gateway.WithConnAuthenticator(gateway.ConnAuthenticatorFunc(n.authenticateConn)),
-		gateway.WithDecider(n.decider),
+		gateway.WithDecider(decider),
+		// A stale document fires no change, so this is what ends open flows
+		// when the rules cannot be confirmed any more. Default: one minute.
+		gateway.WithRevalidate(n.cfg.times.revalidate),
 		gateway.WithCertificates(n.authority),
 		gateway.WithCredentials(n.broker),
 		gateway.WithAudit(n.audit.recorder),
 		gateway.WithTunnelExceptions(tunnels),
 		gateway.WithResolver(n.upstream),
 		// The fake upstreams are on the IPv6 loopback address, and only
-		// there: the page, the proxy and the DNS servers are on 127.0.0.1,
-		// which the gateway never connects to. A real gateway allows only the
+		// there: the page, the proxy and the DNS servers are on IPv4 loopback
+		// addresses (listenLoopback refuses ::1), which the gateway never
+		// connects to. A real gateway allows only the
 		// internal addresses it has to, usually none.
 		gateway.WithNetPolicy(netpolicy.Policy{
 			AllowPrefixes: []netip.Prefix{netip.PrefixFrom(netip.IPv6Loopback(), 128)},
@@ -302,9 +351,11 @@ func (n *Node) openGateway(ctx context.Context) error {
 // serve starts everything that runs until Close.
 func (n *Node) serve(ctx context.Context, page, proxy net.Listener) {
 	for _, d := range n.documents {
-		n.running.Go(func() { _ = d.value.Run(ctx) })
+		n.runLogged(ctx, "refresh of "+d.name, d.value.Run)
 	}
-	n.running.Go(func() { _ = n.audit.buffer.Run(ctx) })
+	delivery, stopDelivery := context.WithCancel(context.WithoutCancel(ctx))
+	n.stopDelivery = stopDelivery
+	n.delivering.Go(func() { n.logStopped(delivery, "audit delivery", n.audit.buffer.Run) })
 	n.running.Go(func() { n.report(ctx) })
 	n.running.Go(func() { n.maintain(ctx) })
 	n.serveNetworks(ctx)
@@ -316,6 +367,18 @@ func (n *Node) serve(ctx context.Context, page, proxy net.Listener) {
 	// of it would rewrite proxy requests.
 	n.serveHTTP(&http.Server{Handler: n.gateway, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}, proxy)
 	n.serveHTTP(&http.Server{Handler: n.pageHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}, page)
+}
+
+// runLogged runs a part of the node until ctx ends, and says when it stops
+// before that.
+func (n *Node) runLogged(ctx context.Context, what string, run func(context.Context) error) {
+	n.running.Go(func() { n.logStopped(ctx, what, run) })
+}
+
+func (n *Node) logStopped(ctx context.Context, what string, run func(context.Context) error) {
+	if err := run(ctx); ctx.Err() == nil {
+		n.log.Error("stopped unexpectedly", "part", what, "error", fmt.Sprint(err))
+	}
 }
 
 func (n *Node) serveHTTP(s *http.Server, l net.Listener) {
@@ -332,6 +395,9 @@ func (n *Node) serveHTTP(s *http.Server, l net.Listener) {
 func (n *Node) report(ctx context.Context) {
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
+	// A source that is gone fails every report: say so once, and once when it
+	// is back.
+	failing := map[string]bool{}
 	for {
 		applied := n.applied.wait()
 		for _, d := range n.documents {
@@ -353,8 +419,14 @@ func (n *Node) report(ctx context.Context) {
 			} else {
 				err = n.client.Report(ctx, f)
 			}
-			if err != nil && ctx.Err() == nil {
+			switch {
+			case ctx.Err() != nil:
+			case err != nil && !failing[d.name]:
 				n.log.Warn("report failed", "document", d.name, "error", err.Error())
+				failing[d.name] = true
+			case err == nil && failing[d.name]:
+				n.log.Info("report works again", "document", d.name)
+				failing[d.name] = false
 			}
 		}
 		n.reported.fire()
@@ -401,15 +473,62 @@ func (n *Node) openDurableDB(ctx context.Context, path string) (*sqlitedb.DB, er
 func (n *Node) onStop(f func())  { n.stoppers = append(n.stoppers, f) }
 func (n *Node) onClose(f func()) { n.closers = append(n.closers, f) }
 
-// Close stops serving and removes the state. It may be called once.
+// Close stops serving, gives the audit store a limited time to take what
+// still waits, and removes the state and the files with tokens. What the store
+// has not taken by then is deleted with the state, and logged. Calling Close
+// again does nothing.
 func (n *Node) Close() {
-	n.stop()
-	for _, f := range slices.Backward(n.stoppers) {
-		f()
-	}
-	n.running.Wait()
-	for _, f := range slices.Backward(n.closers) {
-		f()
+	n.closing.Do(func() {
+		n.stop()
+		for _, f := range slices.Backward(n.stoppers) {
+			f()
+		}
+		n.running.Wait()
+		// Delivery started only if serving did.
+		if n.stopDelivery != nil {
+			n.drain()
+			n.stopDelivery()
+			n.delivering.Wait()
+		}
+		for _, name := range n.envFiles {
+			if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
+				n.log.Warn("a file with a token stays", "error", err.Error())
+			}
+		}
+		for _, f := range slices.Backward(n.closers) {
+			f()
+		}
+	})
+}
+
+// drain waits until the audit store has every event, at most for the drain
+// limit. It runs after the gateway has stopped, so that what the shutdown
+// itself records is delivered too.
+func (n *Node) drain() {
+	ctx, cancel := context.WithTimeout(context.Background(), n.cfg.times.drain)
+	defer cancel()
+	for {
+		delivered := n.audit.delivered.wait()
+		// Not ctx: the count is wanted when the time is up, too.
+		status, err := n.audit.buffer.Status(context.Background())
+		if err != nil {
+			n.log.Error("audit buffer status: events may be undelivered", "error", err.Error())
+			return
+		}
+		if status.Pending == 0 && status.Dead == 0 {
+			return
+		}
+		if status.Pending > 0 && ctx.Err() == nil {
+			select {
+			case <-delivered:
+			case <-ctx.Done():
+			}
+			continue
+		}
+		n.undelivered = status.Pending + status.Dead
+		n.log.Warn("audit events not delivered: they are deleted with the state",
+			"waiting", status.Pending, "refused", status.Dead)
+		return
 	}
 }
 
@@ -426,11 +545,12 @@ func (b *bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return b.base.RoundTrip(r) //nolint:wrapcheck // a transport passes errors on
 }
 
-// listenLoopback refuses every address that another machine could reach.
+// listenLoopback refuses every address that another machine could reach, and
+// ::1, where the gateway is allowed to connect to (the fake upstreams).
 func listenLoopback(ctx context.Context, address string) (net.Listener, error) {
 	ap, err := netip.ParseAddrPort(address)
-	if err != nil || !ap.Addr().IsLoopback() {
-		return nil, fmt.Errorf("%w: %q is not a loopback address and port", errConfig, address)
+	if err != nil || !ap.Addr().Is4() || !ap.Addr().IsLoopback() {
+		return nil, fmt.Errorf("%w: %q is not an IPv4 loopback address and port", errConfig, address)
 	}
 	var lc net.ListenConfig
 	l, err := lc.Listen(ctx, "tcp", address)

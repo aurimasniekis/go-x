@@ -28,6 +28,10 @@ const (
 //go:embed policies/access.yaml
 var firstAccess []byte
 
+// liftedEmergency is the emergency document that restricts nothing. Only Lift
+// publishes it: an empty or missing form field must not end an incident.
+const liftedEmergency = "apiVersion: policy/v1\nid: incident\nrules: []\n"
+
 var errRules = errors.New("rules refused")
 
 // accessSet is the policy set of the access document: its rules as the grant
@@ -51,11 +55,11 @@ func (n *Node) accessSet(content []byte) (policy.Set, error) {
 	}}, nil
 }
 
-// emergencyPolicies parses the emergency document. An empty one is valid and
-// restricts nothing; it still has to exist.
+// emergencyPolicies parses the emergency document. One without rules
+// restricts nothing; empty content is an error.
 func emergencyPolicies(content []byte) ([]policy.Policy, error) {
 	if strings.TrimSpace(string(content)) == "" {
-		return nil, nil
+		return nil, fmt.Errorf("%w: the emergency document is empty", errRules)
 	}
 	p, err := policy.ParseYAML(content)
 	if err != nil {
@@ -163,15 +167,19 @@ func (d *document) appliedHead() revisions.Head {
 // flow again, and only then counts the revision as applied, so that a report
 // never claims a revision the gateway has not heard of.
 func (n *Node) changed(d *document, s live.Snapshot[*egress.Rules]) {
-	n.gateway.Invalidate()
+	d.apply(s.Sequence, n.gateway.Invalidate)
+	n.applied.fire()
+}
+
+func (d *document) apply(loaded uint64, invalidate func()) {
+	invalidate()
 	d.mu.Lock()
-	if h, ok := d.loaded[s.Sequence]; ok {
+	defer d.mu.Unlock()
+	if h, ok := d.loaded[loaded]; ok {
 		d.applied = h
 	}
 	// A revision that was replaced before this ran is skipped for good.
-	maps.DeleteFunc(d.loaded, func(sequence uint64, _ revisions.Head) bool { return sequence <= s.Sequence })
-	d.mu.Unlock()
-	n.applied.fire()
+	maps.DeleteFunc(d.loaded, func(sequence uint64, _ revisions.Head) bool { return sequence <= loaded })
 }
 
 // seed activates the first revision of a document that has none.
@@ -190,8 +198,30 @@ func (n *Node) seed(ctx context.Context, name string, content []byte) error {
 
 // Publish adds content as the next revision of a document and activates it.
 // expect is the number of the active revision the author saw, so that two
-// editors do not overwrite each other.
+// editors do not overwrite each other. Empty content is refused, and so is an
+// emergency document without rules: that is Lift.
 func (n *Node) Publish(ctx context.Context, name string, content []byte, expect int64) (revisions.Head, error) {
+	if strings.TrimSpace(string(content)) == "" {
+		return revisions.Head{}, fmt.Errorf("%w: the content is empty", errRules)
+	}
+	if name == docEmergency {
+		p, err := emergencyPolicies(content)
+		if err != nil {
+			return revisions.Head{}, err
+		}
+		if len(p[0].Rules) == 0 {
+			return revisions.Head{}, fmt.Errorf("%w: a document without rules lifts the emergency; use Lift", errRules)
+		}
+	}
+	return n.activate(ctx, name, content, expect)
+}
+
+// Lift ends the emergency: it publishes a document that restricts nothing.
+func (n *Node) Lift(ctx context.Context, expect int64) (revisions.Head, error) {
+	return n.activate(ctx, docEmergency, []byte(liftedEmergency), expect)
+}
+
+func (n *Node) activate(ctx context.Context, name string, content []byte, expect int64) (revisions.Head, error) {
 	var none revisions.Head
 	d, ok := n.documents[name]
 	if n.store == nil || !ok {
@@ -218,14 +248,24 @@ func (n *Node) Publish(ctx context.Context, name string, content []byte, expect 
 	if err != nil {
 		return none, err
 	}
-	// Record first: a change that cannot be recorded does not happen.
-	if err := n.audit.recorder.Record(context.WithoutCancel(ctx), audit.Event{
-		Action: "policy.activate", Target: audit.Target{Kind: "document", ID: name},
+	event := audit.Event{
+		Action: "policy.publish", Target: audit.Target{Kind: "document", ID: name},
 		Details: map[string]any{"number": r.Number, "digest": r.Digest},
-	}); err != nil {
+	}
+	// Record the attempt first: a change that cannot be recorded does not
+	// happen. The outcome is an event of its own, since the audit buffer and
+	// the policy database do not commit together.
+	if err := n.audit.recorder.Record(context.WithoutCancel(ctx), event); err != nil {
 		return none, err
 	}
 	head, err := n.store.Activate(ctx, revisions.Activation{Name: name, Number: r.Number, ExpectActive: expect}, n.validate)
+	event.Action = "policy.activate"
+	if err != nil {
+		event.Outcome = audit.OutcomeFailure
+	}
+	if recordErr := n.audit.recorder.Record(context.WithoutCancel(ctx), event); recordErr != nil {
+		n.log.Error("the outcome of an activation is not recorded", "document", name, "error", recordErr.Error())
+	}
 	if err != nil {
 		return none, err
 	}
@@ -253,12 +293,22 @@ type Question struct {
 // egress.Rules cannot explain itself, so this compiles the same layers once
 // more with policy/core and builds egress.Input by hand. It is a second
 // evaluation for people to read: it does not file approvals, and the decision
-// that counts is the Decider's.
+// that counts is the Decider's. It explains the active revisions, which a
+// gateway may not have applied yet.
 func (n *Node) Explain(ctx context.Context, q Question) (policy.Decision, string, error) {
 	var none policy.Decision
 	id, ok := n.identity(q.Workload)
 	if !ok {
 		return none, "", fmt.Errorf("%w: unknown workload %q", errRules, q.Workload)
+	}
+	for _, w := range n.workloads {
+		if w.id() != q.Workload {
+			continue
+		}
+		// No rule is asked about a workload whose lease has ended.
+		if _, err := n.identities.Validate(ctx, w.lease.ID); err != nil {
+			return none, "", fmt.Errorf("%w: every request of %s is refused: %w", errRules, q.Workload, err)
+		}
 	}
 	content := map[string][]byte{}
 	for name := range n.documents {
@@ -276,7 +326,7 @@ func (n *Node) Explain(ctx context.Context, q Question) (policy.Decision, string
 	if err != nil {
 		return none, "", err
 	}
-	if len(emergency) > 0 {
+	if len(emergency[0].Rules) > 0 {
 		set.Layers = append(set.Layers, policy.Layer{Name: docEmergency, Mode: policy.Guard, Policies: emergency})
 	}
 	engine, err := policy.New(append(egress.ObligationTypes(), policy.WithStandardFunctions())...)
@@ -296,8 +346,13 @@ func (n *Node) Explain(ctx context.Context, q Question) (policy.Decision, string
 	return decision, trace.Text(), err
 }
 
-// input is the Input the Decider would judge for q.
+// input is the Input the Decider would judge for q: host names in lower case
+// without a final dot, and no port for a name to resolve.
 func input(id gateway.Identity, q Question) egress.Input {
+	q.Host = strings.ToLower(strings.TrimSuffix(q.Host, "."))
+	if q.Action == egress.ActionResolve {
+		q.Port = 0
+	}
 	in := egress.Input{
 		Action:      q.Action,
 		Subject:     egress.Subject{ID: id.ID, Tenant: id.Tenant, Attributes: id.Attributes},

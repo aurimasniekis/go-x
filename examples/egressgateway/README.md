@@ -19,16 +19,26 @@ go run .
 
 The page is <http://127.0.0.1:8080>, the proxy is `127.0.0.1:3128`. It needs
 the IPv6 loopback address `::1`, where the fake upstreams listen. State is kept
-in a temporary directory and removed on exit; the files for the workloads (next
-paragraph) stay, with lease tokens that are worth nothing after it.
+in a temporary directory and removed on exit, and so are the `.env` files
+below; a process that is killed leaves them behind. An `-out` directory that
+others can write is refused.
 
-For each workload it writes a file with what that workload is given. In a
-second terminal, in the same directory:
+For each workload it writes a file with what that workload is given, its lease
+token included. In a second terminal, in the same directory:
 
 ```sh
-. egressgateway-run/build-agent.env   # PROXY, CA, UPSTREAM_CA, PORT, DNS_PORT, PAGE
+. egressgateway-run/build-agent.env   # HTTPS_PROXY, CA, UPSTREAM_CA, PORT, DNS_PORT
 api=https://api.example.com:$PORT
 events=https://events.example.com:$PORT
+```
+
+`curl` takes the proxy from `HTTPS_PROXY`, so the token is not on a command
+line, where the process list would show it. The address of the page is not in
+the workload's file: a workload that has it could approve its own requests. It
+is in `operator.env`, for a third terminal, the operator's:
+
+```sh
+. egressgateway-run/operator.env      # PAGE
 ```
 
 The services are on `$PORT`, not on 443: nothing here needs a privileged port.
@@ -39,8 +49,8 @@ tenant `globex`.
 ## Scene 1: allow, deny, and a credential the workload never sees
 
 ```sh
-curl -x "$PROXY" --cacert "$CA" $api/items
-curl -x "$PROXY" --cacert "$CA" -X DELETE $api/items
+curl --cacert "$CA" $api/items
+curl --cacert "$CA" -X DELETE $api/items
 ```
 
 The first answers `three items (credential accepted)`: the gateway attached the
@@ -50,18 +60,21 @@ API's token, which is in no file of the workload. The second is refused with
 ## Scene 2: approval
 
 ```sh
-curl -x "$PROXY" --cacert "$CA" -d one $api/items
+curl --cacert "$CA" -d one $api/items
 ```
 
 Refused with `approval_required` and an `approval_id`. Approve it on the page,
-or with `curl -d id=apr_… $PAGE/approve`. Send the same request again: it
+or in the operator's terminal with
+`curl -d id=apr_… -d version=1 $PAGE/approve` (the page shows the version; a
+vote without the version the approver saw is refused). Send the same request
+again: it
 answers `item created`. A third time it waits for a new approval, and so does
 another body: an approval is for one operation, once.
 
 ## Scene 3: a policy change cuts an open stream
 
 ```sh
-curl -N -x "$PROXY" --cacert "$CA" $events/events
+curl -N --cacert "$CA" $events/events
 ```
 
 A line arrives every second. On the page, add `disabled: true` under `id:
@@ -110,7 +123,7 @@ done
 ```
 
 On the page press *Announce root* for `acme`: the bundle
-(`$PAGE/ca/acme.pem`) now has two roots. Press *Activate*: new certificates
+(`$PAGE/ca/acme.pem`, in the operator's terminal) now has two roots. Press *Activate*: new certificates
 come from the new root, cross-signed by the old one, so the running client goes
 on working with its old file. *Retire old* is refused until no certificate under
 the old root can still be alive (a day and an hour here); by then every client
@@ -118,7 +131,7 @@ must have the new bundle.
 
 ## Scene 7: a second gateway
 
-With the same `EGRESSGATEWAY_FOLLOWER_TOKEN` as the first, in a third terminal:
+With the same `EGRESSGATEWAY_FOLLOWER_TOKEN` as the first, in another terminal:
 
 ```sh
 go run . -follow http://127.0.0.1:8080 -page 127.0.0.1:8081 \
@@ -127,7 +140,9 @@ go run . -follow http://127.0.0.1:8080 -page 127.0.0.1:8081 \
 
 It loads the documents over HTTP with long polling and reports what it serves.
 The first page's *Convergence* table shows both gateways; *Done* is yes when
-neither runs anything under an older revision. Source
+both apply the revision and neither runs anything under an older one. A gateway
+that was expected and has not reported is under *Missing*: the first expects a
+second one whenever it was given the token. Source
 `egressgateway-run-2/build-agent.env` and repeat scene 1 against it. It has its
 own identities, certificate authorities, credentials and audit log, and no
 approvals: a write is refused there with `approval_unavailable`.
@@ -145,16 +160,28 @@ rules:
 ```
 
 Both streams are cut and the table returns to *Done*. The emergency document
-only restricts and wins over the access document. Publish an empty one to lift
-it. It has the shorter maximum age, 15 seconds against 30 (`node.go`): how long
-a gateway goes on with rules it cannot confirm. One that never loaded its
-documents refuses everything.
+only restricts and wins over the access document. *Lift the emergency* ends it;
+publishing empty content, or a document without rules, is refused, so that a
+field left out of a request cannot lift it.
+
+**A gateway that is cut off.** Stop the first gateway and keep the second. It
+goes on with the rules it has until it has not confirmed them for their maximum
+age, 15 seconds for the emergency document and 30 for access. From then on new
+requests are refused, and open streams and tunnels are cut when they are next
+decided again, which happens every 5 seconds. Either document being too old
+refuses everything, so the emergency document's age counts: open flows end at
+most 20 seconds after its last confirmation (the age plus the interval), not
+counting the time a decision takes. One that never loaded its documents refuses
+everything.
 
 ## Scene 8: the audit store goes away
 
 Press *Switch the store off*, then run scene 1 a few times. Requests still work:
 their records are on disk in the buffer, and *Waiting in the buffer* counts
-them. Switch it on: they arrive in the table shortly after, none lost.
+them. Switch it on: they arrive in the table shortly after. Stopping the
+program while the store is off loses what waits: it gives the store 5 seconds,
+logs how many events are left and deletes the buffer with the rest of the
+state.
 
 ## What to copy
 
@@ -179,13 +206,24 @@ differently:
 - **Storage.** Databases are in a temporary directory, approvals and CA state
   with them, and identities are in memory. Keep them on disk with backups, and
   store identities in a database (`auth/sqlstore`).
+- **Bounds on staleness.** A cut-off gateway goes on for the maximum age of a
+  document plus `gateway.WithRevalidate`. Choose both: the gateway's default
+  interval is a minute.
+- **Rules.** Name the port as well as the host and scheme
+  (`destination.port == 443`).
+- **Network policy.** Remove the `::1` exception and the fake upstreams' roots
+  (`netpolicy.Policy` in `node.go`); allow only the internal addresses you have
+  to.
+- **Limits.** Set the gateway's limits for your load: `gateway.WithMaxFlows`
+  per identity, `WithMaxTotalFlows` and `WithMaxBody`.
 - **TLS for the page.** The page and the policy distribution are plain HTTP on
   loopback. Serve both over TLS, and follow over `https` only: a follower
   takes what its source says.
 - **Login.** There is none: whoever reaches the page is the approver `maria`
   and may publish, rotate and revoke. Authenticate people (see the
   `authwebapp` example), take the actor from the session, authorize each
-  action, and keep the page where workloads cannot reach it.
+  action, and keep the page where workloads cannot reach it. Decide in
+  particular who may publish the emergency document and who may lift it.
 - **Workloads.** Nothing isolates them here: a local process can skip the
   gateway, read another workload's file or call the page. Isolate each one so
   the gateway is its only route, hand it its enrollment token, and let it
@@ -195,13 +233,18 @@ differently:
   `network/relay` sends a token with every connection.
 - **More than one machine.** Give every gateway its own follower credential and
   ID, and compare convergence with the list of gateways you expect
-  (`Convergence.Missing`). Approvals and which flows spent one are per process.
+  (`Convergence.Missing`). Alert on followers that are silent or missing.
+  Approvals and which flows spent one are per process.
   CA state must be shared, with `ca.WithMinAnnounce` longer than it takes every
   process and client to get the new bundle.
 - **Audit.** The buffer is for a store on another machine. With a local one,
   `auditchain` alone is the record. Watch `Lost`, `Dead` and the age of the
   oldest waiting event, and decide which operations need
-  `auditbuffer.Delivered`.
+  `auditbuffer.Delivered`. At shutdown, keep the buffer on disk so that what
+  waits is delivered at the next start, and allow the drain enough time.
+- **Retention and restore.** Decide how long audit events, approvals and
+  revisions are kept. After restoring the policy database from a backup,
+  sequences go back: see `MinSequence` in `policy/revisions`.
 - **Ports.** Listen on 80 and 443 for transparent access, and use
   `dns.Arrival` on port 53.
 
@@ -209,6 +252,10 @@ differently:
 
 - An approval covers the method, URL, body and credential, not the headers.
 - A tunnel shows the host, port and byte counts, and can carry anything.
+- The query string of a request is shown to approvers on the page, as part of
+  the URL they approve. Do not send secrets in it.
+- The explanation is of the active revisions, which a gateway may not have
+  applied yet.
 - Bytes already sent stay sent: a cut request may have taken effect upstream.
 - The explanation is a second evaluation of the same documents for people to
   read. What runs is what the `Decider` said.
@@ -217,4 +264,6 @@ differently:
 
 `go test ./...` runs every scene on loopback with random ports:
 `step1_test.go` (scenes 1 to 4 and that secrets are nowhere to be read),
-`step2_test.go` (5 and 6), `step3_test.go` (7 and 8) and `page_test.go`.
+`step2_test.go` (5 and 6), `step3_test.go` (7 and 8) and `page_test.go`. The
+`guarantees*_test.go` files hold the promises that the scenes do not show. Without `::1` they are skipped, except
+in CI (`CI` set), where they fail.

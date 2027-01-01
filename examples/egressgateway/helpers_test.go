@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,12 +48,32 @@ func timeout(t *testing.T) context.Context {
 	return ctx
 }
 
+// needIPv6 skips a test on a machine without ::1, and fails it in CI, where a
+// skip would pass unnoticed.
+func needIPv6(tb testing.TB) {
+	tb.Helper()
+	var lc net.ListenConfig
+	l, err := lc.Listen(tb.Context(), "tcp6", "[::1]:0")
+	if err == nil {
+		_ = l.Close()
+		return
+	}
+	if os.Getenv("CI") != "" {
+		tb.Fatalf("no IPv6 loopback address (::1): %v", err)
+	}
+	tb.Skipf("no IPv6 loopback address (::1), where the fake upstreams listen: %v", err)
+}
+
+// start runs a node. Open flows are decided again only when something says so
+// (revalidate is an hour), so that a test of a cut sees what cut it.
 func start(t *testing.T, change func(*Config)) (*Node, *logs) {
 	t.Helper()
+	needIPv6(t)
 	l := &logs{}
 	cfg := Config{
-		PageAddr: "127.0.0.1:0", ProxyAddr: "127.0.0.1:0", Out: t.TempDir(),
+		PageAddr: "127.0.0.1:0", ProxyAddr: "127.0.0.1:0", Out: filepath.Join(t.TempDir(), "out"),
 		Logger: slog.New(slog.NewTextHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		times:  timing{revalidate: time.Hour},
 	}
 	if change != nil {
 		change(&cfg)

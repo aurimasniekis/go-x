@@ -98,8 +98,14 @@ rules:
 		isCut()
 	}
 	converged(t, leader, follower, docEmergency)
-	// An empty document lifts it.
-	publish(t, leader, docEmergency, "")
+	// Lifting is an action of its own.
+	_, head, err := leader.store.Active(t.Context(), docEmergency)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, page := onPage(t, leader, "/lift", url.Values{"expect": {itoa(head.Number)}}); status != http.StatusOK {
+		t.Fatalf("lift: %d %s", status, page)
+	}
 	converged(t, leader, follower, docEmergency)
 	w := follower.work(t, "build-agent")
 	_, body := openStream(t, proxyClient(t, follower, w, trusting(t, follower, w.tenant)), w)

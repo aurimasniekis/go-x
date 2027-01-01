@@ -1,0 +1,260 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aurimasniekis/go-x/audit"
+	gateway "github.com/aurimasniekis/go-x/gateway/core"
+	"github.com/aurimasniekis/go-x/redact"
+)
+
+// publication is the publish form.
+func publication(name, content, expect string) url.Values {
+	return url.Values{"name": {name}, "content": {content}, "expect": {expect}}
+}
+
+// reportedUntil waits for reports until ok says so.
+func reportedUntil(t *testing.T, n *Node, what string, ok func() bool) {
+	t.Helper()
+	ctx := timeout(t)
+	for {
+		reported := n.reported.wait()
+		if ok() {
+			return
+		}
+		select {
+		case <-reported:
+		case <-ctx.Done():
+			t.Fatalf("not reported: %s", what)
+		}
+	}
+}
+
+// A revision is not done while an open flow still waits to be decided with it.
+func TestPendingFlowsAreNotDone(t *testing.T) {
+	t.Parallel()
+	var hold sync.Mutex
+	n, _ := start(t, func(c *Config) {
+		c.wrapDecider = func(next gateway.Decider) gateway.Decider {
+			return gateway.DeciderFunc(func(ctx context.Context, op gateway.Operation, first bool) (gateway.Verdict, error) {
+				if !first {
+					hold.Lock()
+					defer hold.Unlock()
+				}
+				return next.Decide(ctx, op, first)
+			})
+		}
+	})
+	w := n.work(t, "build-agent")
+	_, body := openStream(t, proxyClient(t, n, w, trusting(t, n, w.tenant)), w)
+	defer func() { _ = body.Close() }()
+
+	hold.Lock()
+	release := sync.OnceFunc(hold.Unlock)
+	defer release()
+	publish(t, n, docAccess, strings.Replace(string(firstAccess), "id: pinned", "id: pinned\n    disabled: true", 1))
+	_, head, err := n.store.Active(t.Context(), docAccess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := 0
+	reportedUntil(t, n, "the new revision", func() bool {
+		c, err := n.store.Converged(t.Context(), docAccess, head.Sequence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Done() {
+			t.Fatalf("done while a flow is not decided again: %+v", c)
+		}
+		for _, f := range c.Behind {
+			if f.Sequence == head.Sequence {
+				pending = f.Pending
+			}
+		}
+		return pending > 0
+	})
+	release()
+	reportedUntil(t, n, "done", func() bool {
+		c, err := n.store.Converged(t.Context(), docAccess, head.Sequence)
+		return err == nil && c.Done()
+	})
+}
+
+// The gateway is told about a revision before it counts as applied.
+func TestInvalidateComesBeforeApplied(t *testing.T) {
+	t.Parallel()
+	n, _ := start(t, nil)
+	d := n.documents[docAccess]
+	before := d.appliedHead()
+	next := before
+	next.Sequence += 1000
+	d.mu.Lock()
+	d.loaded[next.Sequence] = next
+	d.mu.Unlock()
+	told := false
+	d.apply(next.Sequence, func() {
+		told = true
+		if got := d.appliedHead(); got != before {
+			t.Errorf("applied %d before the gateway was told", got.Sequence)
+		}
+	})
+	if !told || d.appliedHead() != next {
+		t.Errorf("told %v, applied %d", told, d.appliedHead().Sequence)
+	}
+}
+
+// A gateway that was expected and never reported keeps a revision from being
+// done.
+func TestPageShowsMissingGateways(t *testing.T) {
+	t.Parallel()
+	for name, token := range map[string]string{"alone": "", "follower expected": testToken} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			n, _ := start(t, withToken(token))
+			reportedUntil(t, n, "itself", func() bool {
+				_, head, err := n.store.Active(t.Context(), docEmergency)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c, err := n.store.Converged(t.Context(), docEmergency, head.Sequence)
+				return err == nil && c.Done()
+			})
+			_, head, err := n.store.Active(t.Context(), docAccess)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reportedUntil(t, n, "itself", func() bool {
+				c, err := n.store.Converged(t.Context(), docAccess, head.Sequence)
+				return err == nil && c.Done()
+			})
+			page := getPage(t, n)
+			yes, missing := strings.Count(page, "<td>yes</td>"), strings.Contains(page, "<td>"+followerName+" </td>")
+			if token == "" && (yes != 2 || missing) {
+				t.Errorf("alone: %d yes, missing %v", yes, missing)
+			}
+			if token != "" && (yes != 0 || !missing) {
+				t.Errorf("without the follower: %d yes, missing %v", yes, missing)
+			}
+		})
+	}
+}
+
+// A source that is gone is logged once, not twice a second.
+func TestFailingReportsAreLoggedOnce(t *testing.T) {
+	t.Parallel()
+	leader, _ := start(t, withToken(testToken))
+	follower, logged := start(t, func(c *Config) {
+		c.Follow = leader.pageURL
+		c.FollowerToken = redact.NewSecret(testToken)
+	})
+	leader.Close()
+	for range 4 {
+		reported := follower.reported.wait()
+		select {
+		case <-reported:
+		case <-timeout(t).Done():
+			t.Fatal("no report")
+		}
+	}
+	if got := strings.Count(logged.String(), "report failed"); got != 2 {
+		t.Errorf("%d warnings for two documents", got)
+	}
+}
+
+// Close delivers what the shutdown itself records.
+func TestCloseDeliversTheLastEvents(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var stored []string
+	n, _ := start(t, func(c *Config) {
+		c.stored = func(e audit.Event) {
+			mu.Lock()
+			defer mu.Unlock()
+			stored = append(stored, e.Action)
+		}
+	})
+	w := n.work(t, "build-agent")
+	_, body := openStream(t, proxyClient(t, n, w, trusting(t, n, w.tenant)), w)
+	defer func() { _ = body.Close() }()
+	n.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	// The stream was open until Close cut it.
+	if !slices.Contains(stored, "gateway.cancel") && !slices.Contains(stored, "gateway.end") || n.undelivered != 0 {
+		t.Errorf("left %d, stored %q", n.undelivered, stored)
+	}
+}
+
+// With the store away, Close does not wait for ever, and says what is lost.
+func TestCloseSaysWhatItCouldNotDeliver(t *testing.T) {
+	t.Parallel()
+	n, logged := start(t, func(c *Config) { c.times.drain = 200 * time.Millisecond })
+	n.audit.store.off.Store(true)
+	w := n.work(t, "build-agent")
+	call(t, proxyClient(t, n, w, trusting(t, n, w.tenant)), http.MethodGet, serviceURL(w, hostAPI, "/items"), "")
+	n.Close()
+	n.Close() // again does nothing
+	if n.undelivered == 0 || !strings.Contains(logged.String(), "audit events not delivered") {
+		t.Errorf("left %d\n%s", n.undelivered, logged)
+	}
+}
+
+// The files are for their owner only, the workload's file does not say where
+// the page is, and no file with a token stays.
+func TestWorkloadFiles(t *testing.T) {
+	t.Parallel()
+	n, _ := start(t, nil)
+	w := n.work(t, "build-agent")
+	dir, err := os.Stat(n.cfg.Out)
+	if err != nil || dir.Mode().Perm() != 0o700 {
+		t.Errorf("directory: %v %v", dir.Mode(), err)
+	}
+	files, err := filepath.Glob(filepath.Join(n.cfg.Out, "*"))
+	if err != nil || len(files) != 6 {
+		t.Fatalf("files: %q %v", files, err)
+	}
+	for _, name := range files {
+		info, err := os.Stat(name)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v %v", filepath.Base(name), info.Mode(), err)
+		}
+	}
+	env, err := os.ReadFile(filepath.Join(n.cfg.Out, w.name+".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(env), "export HTTPS_PROXY=") || strings.Contains(string(env), n.pageURL) {
+		t.Errorf("the workload's file:\n%s", env)
+	}
+	n.Close()
+	left, err := filepath.Glob(filepath.Join(n.cfg.Out, "*.env"))
+	if err != nil || len(left) != 0 {
+		t.Errorf("left: %q %v", left, err)
+	}
+}
+
+func TestOutputDirectoryOfOthersIsRefused(t *testing.T) {
+	t.Parallel()
+	needIPv6(t)
+	dir := filepath.Join(t.TempDir(), "out")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // the point of the test
+		t.Fatal(err)
+	}
+	n, err := Start(timeout(t), Config{PageAddr: "127.0.0.1:0", ProxyAddr: "127.0.0.1:0", Out: dir})
+	if err == nil {
+		n.Close()
+		t.Fatal("accepted")
+	}
+}

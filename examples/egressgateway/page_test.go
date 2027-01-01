@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -59,12 +60,40 @@ func TestPageEscapes(t *testing.T) {
 
 func TestOnlyLoopback(t *testing.T) {
 	t.Parallel()
-	for _, address := range []string{"0.0.0.0:0", ":0", "192.0.2.1:0", "localhost:0"} {
-		n, err := Start(t.Context(), Config{PageAddr: address, ProxyAddr: "127.0.0.1:0"})
-		if err == nil {
-			n.Close()
-			t.Errorf("%s: accepted", address)
+	for _, address := range []string{"0.0.0.0:0", ":0", "192.0.2.1:0", "localhost:0", "[::1]:0"} {
+		for _, cfg := range []Config{{PageAddr: address, ProxyAddr: "127.0.0.1:0"}, {PageAddr: "127.0.0.1:0", ProxyAddr: address}} {
+			n, err := Start(t.Context(), cfg)
+			if err == nil {
+				n.Close()
+			}
+			if !errors.Is(err, errConfig) {
+				t.Errorf("page %s, proxy %s: %v", cfg.PageAddr, cfg.ProxyAddr, err)
+			}
 		}
+	}
+}
+
+func TestPageHeadersAndSize(t *testing.T) {
+	t.Parallel()
+	n, _ := start(t, nil)
+	req, err := http.NewRequestWithContext(timeout(t), http.MethodGet, n.pageURL+"/", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := pageClient(t).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	policy := resp.Header.Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'none'", "script-src 'self';", "form-action 'self'", "frame-ancestors 'none'"} {
+		if !strings.Contains(policy, want) {
+			t.Errorf("Content-Security-Policy %q lacks %q", policy, want)
+		}
+	}
+	status, _ := onPage(t, n, "/audit-store", url.Values{"state": {"off"}, "padding": {strings.Repeat("x", maxForm)}})
+	if status != http.StatusBadRequest || n.audit.store.off.Load() {
+		t.Errorf("a form over the limit: %d, store off %v", status, n.audit.store.off.Load())
 	}
 }
 

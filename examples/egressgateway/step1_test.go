@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -30,7 +32,7 @@ func refused(t *testing.T, body string) refusal {
 	return r
 }
 
-// publish replaces the access document through the page.
+// publish replaces a document through the page.
 func publish(t *testing.T, n *Node, name, content string) {
 	t.Helper()
 	_, head, err := n.store.Active(t.Context(), name)
@@ -91,7 +93,7 @@ func TestApprovalRunsOnce(t *testing.T) {
 	if page := getPage(t, n); !strings.Contains(page, id) {
 		t.Fatalf("the page does not list %s", id)
 	}
-	if status, page := onPage(t, n, "/approve", url.Values{"id": {id}}); status != http.StatusOK {
+	if status, page := onPage(t, n, "/approve", url.Values{"id": {id}, "version": {"1"}}); status != http.StatusOK {
 		t.Fatalf("approve: %d %s", status, page)
 	}
 	// Another body is another operation.
@@ -127,13 +129,14 @@ func openStream(t *testing.T, c *http.Client, w *workload) (*bufio.Reader, io.Cl
 }
 
 // cut reads the stream to its end, which has to be an error: a cut response
-// must not look complete.
+// must not look complete. The request of openStream has a deadline, and running
+// into it is not a cut.
 func cut(t *testing.T, lines *bufio.Reader) {
 	t.Helper()
 	ctx := timeout(t)
 	for {
 		if _, err := lines.ReadString('\n'); err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal("the stream was not cut")
 			}
 			if err == io.EOF {
@@ -242,7 +245,7 @@ func TestSecretsAreNotShown(t *testing.T) {
 	seen = append(seen, body)
 	id := refused(t, body).Details[egress.DetailApprovalID]
 	seen = append(seen, getPage(t, n))
-	onPage(t, n, "/approve", url.Values{"id": {id}})
+	onPage(t, n, "/approve", url.Values{"id": {id}, "version": {"1"}})
 	_, body = call(t, c, http.MethodPost, serviceURL(w, hostAPI, "/items"), "one")
 	seen = append(seen, body)
 	audited(t, n, "the write's end", func(r auditchain.Record) bool {

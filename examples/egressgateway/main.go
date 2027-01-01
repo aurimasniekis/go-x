@@ -58,7 +58,7 @@ func run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	defer n.Close()
+	defer n.Close() //nolint:contextcheck // it has its own bounded timeout, and ctx has ended by then
 	cfg.Logger.Info("serving", "page", n.pageURL, "proxy", n.proxyAddr, "files", cfg.Out)
 	<-ctx.Done()
 	return nil

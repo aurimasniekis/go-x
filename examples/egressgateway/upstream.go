@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aurimasniekis/go-x/pki/ca"
@@ -31,13 +32,21 @@ type upstream struct {
 	// roots sign the fake services' certificates. The gateway trusts them for
 	// upstream connections, and a tunneled client verifies them itself.
 	roots []*x509.Certificate
+	// aliases lets a test give a name to an address: string to netip.Addr.
+	aliases sync.Map
 }
 
 var errNoSuchHost = errors.New("no such host")
 
 // LookupNetIP implements gateway.Resolver.
 func (u *upstream) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
-	switch strings.TrimSuffix(host, ".") {
+	host = strings.TrimSuffix(host, ".")
+	if a, ok := u.aliases.Load(host); ok {
+		if ip, ok := a.(netip.Addr); ok {
+			return []netip.Addr{ip}, nil
+		}
+	}
+	switch host {
 	case hostAPI, hostEvents, hostPinned:
 		return []netip.Addr{netip.IPv6Loopback()}, nil
 	}

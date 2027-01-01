@@ -24,6 +24,7 @@ type network struct {
 	dnsPort    uint16
 	tlsAddress string
 	dnsAddress string
+	names      *dns.Server
 }
 
 // openNetworks listens for every workload. The gateway connects upstream on
@@ -68,6 +69,9 @@ func (n *Node) openNetworks(ctx context.Context) error {
 			return fmt.Errorf("dns listener: %w", err)
 		}
 		n.onStop(func() { _ = nw.streams.Close(); _ = nw.packets.Close() })
+		if nw.names, err = dns.NewServer(dns.Arrival(n.allowedName)); err != nil {
+			return fmt.Errorf("dns server: %w", err)
+		}
 	}
 	return nil
 }
@@ -106,21 +110,13 @@ func (n *Node) exceptions() []egress.Exception {
 func (n *Node) serveNetworks(ctx context.Context) {
 	for _, w := range n.workloads {
 		nw := &w.network
-		n.running.Go(func() {
-			err := n.gateway.ServeTransparent(ctx, nw.tls, gateway.Transparent{
+		n.runLogged(ctx, "transparent listener "+nw.tlsAddress, func(ctx context.Context) error {
+			return n.gateway.ServeTransparent(ctx, nw.tls, gateway.Transparent{
 				Services: map[uint16]gateway.Service{nw.tlsPort: gateway.ServiceTLS},
 			})
-			if ctx.Err() == nil {
-				n.log.Error("transparent listener stopped", "error", err.Error())
-			}
 		})
-		names, err := dns.NewServer(dns.Arrival(n.allowedName))
-		if err != nil {
-			n.log.Error("dns server", "error", err.Error())
-			continue
-		}
-		n.running.Go(func() { _ = names.ServePacket(ctx, nw.packets) })
-		n.running.Go(func() { _ = names.Serve(ctx, nw.streams) })
+		n.runLogged(ctx, "dns over udp "+nw.dnsAddress, func(ctx context.Context) error { return nw.names.ServePacket(ctx, nw.packets) })
+		n.runLogged(ctx, "dns over tcp "+nw.dnsAddress, func(ctx context.Context) error { return nw.names.Serve(ctx, nw.streams) })
 	}
 }
 

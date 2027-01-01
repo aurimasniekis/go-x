@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -28,9 +29,16 @@ type workload struct {
 	network network
 }
 
-// id is the identity the gateway and the rules see. It carries the tenant,
-// because a workload ID is unique only within one.
-func (w *workload) id() string { return w.tenant + "/" + w.name }
+// id is the identity the gateway and the rules see.
+func (w *workload) id() string { return identityString(w.tenant, w.name) }
+
+// identityString is the one form of a workload's identity. It carries the
+// tenant, because a workload ID is unique only within one. Both parts are
+// escaped: either may hold a "/", and workload "b/c" of tenant "a" must not be
+// the workload "c" of tenant "a/b".
+func identityString(tenant, workloadID string) string {
+	return url.QueryEscape(tenant) + "/" + url.QueryEscape(workloadID)
+}
 
 // openIdentities enrolls the demo workloads. A real application creates the
 // enrollment where it starts a workload, and the workload enrolls itself with
@@ -45,7 +53,7 @@ func (n *Node) openIdentities(ctx context.Context) error {
 		// Revoking ends what is open, not only what comes next.
 		identity.WithOnRevoke(func(_ context.Context, r identity.Revocation) {
 			if n.gateway != nil {
-				n.gateway.Disconnect(r.Tenant + "/" + r.WorkloadID)
+				n.gateway.Disconnect(identityString(r.Tenant, r.WorkloadID))
 			}
 		}),
 	)
@@ -72,7 +80,7 @@ func (n *Node) openIdentities(ctx context.Context) error {
 // client.
 func identityOf(l identity.Lease) gateway.Identity {
 	return gateway.Identity{
-		ID:         l.Claims.Tenant + "/" + l.Claims.WorkloadID,
+		ID:         identityString(l.Claims.Tenant, l.Claims.WorkloadID),
 		Tenant:     l.Claims.Tenant,
 		Attributes: l.Claims.Attributes,
 		ExpiresAt:  l.ExpiresAt,

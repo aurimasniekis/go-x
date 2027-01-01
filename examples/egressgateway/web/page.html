@@ -17,6 +17,7 @@
 {{range .Approvals}}
 <div class="card">
 <pre>{{.Summary}}</pre>
+<p>Version {{.Version}}</p>
 <form method="post" action="/approve"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="version" value="{{.Version}}"><button>Approve</button></form>
 <form method="post" action="/reject"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="version" value="{{.Version}}"><button>Reject</button></form>
 </div>
@@ -39,12 +40,13 @@
 {{if .Convergence}}
 <h2>Convergence</h2>
 <table>
-<tr><th>Document</th><th>Sequence</th><th>Done</th><th>Applied</th><th>Behind</th><th>Silent</th></tr>
+<tr><th>Document</th><th>Sequence</th><th>Done</th><th>Applied</th><th>Behind</th><th>Silent</th><th>Missing</th></tr>
 {{range .Convergence}}
 <tr><td>{{.Name}}</td><td>{{.Sequence}}</td><td>{{if .Done}}yes{{else}}no{{end}}</td>
 <td>{{range .Applied}}{{.ID}} {{end}}</td>
 <td>{{range .Behind}}{{.ID}} (at {{.Sequence}}, {{.Pending}} pending) {{.Error}} {{end}}</td>
-<td>{{range .Silent}}{{.ID}} {{end}}</td></tr>
+<td>{{range .Silent}}{{.ID}} {{end}}</td>
+<td>{{range .Missing}}{{.}} {{end}}</td></tr>
 {{end}}
 </table>
 {{end}}
@@ -59,6 +61,7 @@
 </div>
 
 <h2>Explain a decision</h2>
+<p>Of the active revisions. A gateway decides with the ones it has applied.</p>
 <form method="post" action="/explain">
 <label>Workload <select name="workload">{{range .Workloads}}<option{{if eq .ID $.Question.Workload}} selected{{end}}>{{.ID}}</option>{{end}}</select></label>
 <label>Action <select name="action">
@@ -87,6 +90,7 @@
 {{.Content}}</textarea>
 <button>Publish {{.Name}}</button>
 </form>
+{{if eq .Name "emergency"}}<form method="post" action="/lift"><input type="hidden" name="expect" value="{{.Number}}"><button>Lift the emergency</button></form>{{end}}
 {{end}}
 {{end}}
 </body>

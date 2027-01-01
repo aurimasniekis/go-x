@@ -48,6 +48,7 @@ func (n *Node) pageHandler() http.Handler {
 	n.action(mux, "POST /approve", func(ctx context.Context, r *http.Request) error { return n.decide(ctx, r, true) })
 	n.action(mux, "POST /reject", func(ctx context.Context, r *http.Request) error { return n.decide(ctx, r, false) })
 	n.action(mux, "POST /publish", n.publishForm)
+	n.action(mux, "POST /lift", n.liftForm)
 	n.action(mux, "POST /rotate", n.rotateForm)
 	n.action(mux, "POST /revoke", n.revokeForm)
 	n.action(mux, "POST /audit-store", n.auditStoreForm)
@@ -93,7 +94,7 @@ func (n *Node) authorizeFollower(r *http.Request) (string, error) {
 		return "", errBadForm
 	}
 	// One token, one follower. Give every process its own credential and ID.
-	return "gateway-2", nil
+	return followerName, nil
 }
 
 // action is a state-changing form: it runs as the approver and goes back to
@@ -118,9 +119,12 @@ func (n *Node) decide(ctx context.Context, r *http.Request, approve bool) error 
 		return fmt.Errorf("%w: this gateway has no approvals", errBadForm)
 	}
 	// The version the approver saw, so that a changed request is not approved
-	// unread. 0, as from curl without it, accepts any.
-	version, _ := strconv.ParseInt(r.PostFormValue("version"), 10, 64)
-	_, err := n.approvals.Decide(ctx, r.PostFormValue("id"), approval.Vote{Actor: approver, Approve: approve, Version: version})
+	// unread. It is required: to the manager 0 means "any".
+	version, err := strconv.ParseInt(r.PostFormValue("version"), 10, 64)
+	if err != nil || version < 1 {
+		return fmt.Errorf("%w: version is the number the page shows with the request", errBadForm)
+	}
+	_, err = n.approvals.Decide(ctx, r.PostFormValue("id"), approval.Vote{Actor: approver, Approve: approve, Version: version})
 	return err
 }
 
@@ -131,6 +135,17 @@ func (n *Node) publishForm(ctx context.Context, r *http.Request) error {
 	}
 	content := strings.ReplaceAll(r.PostFormValue("content"), "\r\n", "\n")
 	_, err = n.Publish(ctx, r.PostFormValue("name"), []byte(content), expect)
+	return err
+}
+
+// liftForm is apart from publishForm, so that nothing that is left out of a
+// request can lift the emergency.
+func (n *Node) liftForm(ctx context.Context, r *http.Request) error {
+	expect, err := strconv.ParseInt(r.PostFormValue("expect"), 10, 64)
+	if err != nil {
+		return fmt.Errorf("%w: expect is the active revision number", errBadForm)
+	}
+	_, err = n.Lift(ctx, expect)
 	return err
 }
 
@@ -155,8 +170,12 @@ func (n *Node) auditStoreForm(ctx context.Context, r *http.Request) error {
 	if state != "on" && state != "off" {
 		return fmt.Errorf("%w: state is on or off", errBadForm)
 	}
+	// Record first: a switch that cannot be recorded does not happen.
+	if err := n.record(ctx, "audit.store."+state, "audit_store", "audit-chain"); err != nil {
+		return err
+	}
 	n.audit.store.off.Store(state == "off")
-	return n.record(ctx, "audit.store."+state, "audit_store", "audit-chain")
+	return nil
 }
 
 func (n *Node) explainForm(w http.ResponseWriter, r *http.Request) {
@@ -199,11 +218,28 @@ type view struct {
 	Documents                           []documentView
 	Workloads                           []workloadView
 	Approvals                           []approvalView
-	Convergence                         []revisions.Convergence
+	Convergence                         []convergenceView
 	AuditOff                            bool
 	AuditPending, AuditDead             int64
 	AuditLost                           uint64
 	Events                              []eventView
+}
+
+// convergenceView is a report's sum with the expected gateways that it does
+// not have: one that never reported is in none of its lists.
+type convergenceView struct {
+	revisions.Convergence
+	Missing []string
+	Done    bool // every expected gateway applies it, and nothing older runs
+}
+
+// expected names the gateways that should report. A follower token says that
+// there is a second one.
+func (n *Node) expected() []string {
+	if n.cfg.FollowerToken.Reveal() == "" {
+		return []string{n.name}
+	}
+	return []string{n.name, followerName}
 }
 
 type documentView struct {
@@ -276,7 +312,8 @@ func (n *Node) fill(ctx context.Context, v *view) error {
 			if err != nil {
 				return err
 			}
-			v.Convergence = append(v.Convergence, c)
+			missing := c.Missing(n.expected()...)
+			v.Convergence = append(v.Convergence, convergenceView{Convergence: c, Missing: missing, Done: c.Done() && len(missing) == 0})
 		}
 	}
 	for _, w := range n.workloads {
