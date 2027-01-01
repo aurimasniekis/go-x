@@ -250,6 +250,9 @@
     "netpolicy": {
       "component": "netpolicy"
     },
+    "network/relay": {
+      "component": "network/relay"
+    },
     "objstore": {
       "component": "objstore"
     },
