@@ -39,6 +39,30 @@ func exampleStore(opts ...auditchain.Option) (*auditchain.Store, *sqlitedb.DB, f
 	return s, db, func() { _ = db.Close(); _ = os.RemoveAll(dir) }
 }
 
+// A sender that may deliver an event twice sets the ID itself. The second
+// Write is refused with ErrDuplicate, which means the event is recorded.
+func ExampleStore_Write_duplicate() {
+	s, _, cleanup := exampleStore()
+	defer cleanup()
+	ctx := context.Background()
+	e := audit.Event{ID: "evt_from_sender", Action: "project.rename"}
+
+	for range 2 {
+		err := s.Write(ctx, e)
+		switch {
+		case errors.Is(err, auditchain.ErrDuplicate):
+			fmt.Println("already recorded")
+		case err != nil:
+			fmt.Println(err)
+		default:
+			fmt.Println("recorded")
+		}
+	}
+	// Output:
+	// recorded
+	// already recorded
+}
+
 // Install and Verify create and check the tables without a Store, for apps
 // that copy auditchain.Schema into their own migrations.
 func ExampleVerify() {

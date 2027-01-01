@@ -1,0 +1,144 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+)
+
+// refusal is a response of the gateway itself.
+type refusal struct {
+	status  int
+	code    string
+	message string
+	details map[string]string
+}
+
+func refuseUnauthenticated() *refusal {
+	return &refusal{status: http.StatusProxyAuthRequired, code: "unauthenticated", message: "the gateway does not know this client"}
+}
+
+func refuseShutdown() *refusal {
+	return &refusal{status: http.StatusServiceUnavailable, code: "shutting_down", message: "the gateway is shutting down"}
+}
+
+func refuseFlows() *refusal {
+	return &refusal{status: http.StatusTooManyRequests, code: "too_many_flows", message: "too many open connections"}
+}
+
+func refuseUndecided() *refusal {
+	return &refusal{status: http.StatusServiceUnavailable, code: "decision_unavailable", message: "the request could not be decided"}
+}
+
+func refuseRequest() *refusal {
+	return &refusal{status: http.StatusBadRequest, code: "bad_request", message: "not a proxy request the gateway accepts"}
+}
+
+func refuseHost() *refusal {
+	return &refusal{status: http.StatusBadRequest, code: "invalid_host", message: "the host is not in a form the gateway accepts"}
+}
+
+func refusePath() *refusal {
+	return &refusal{status: http.StatusBadRequest, code: "invalid_path", message: "the path is not in a form the gateway accepts"}
+}
+
+func refuseIPLiteral() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "ip_literal", message: "IP addresses are not accepted as hosts"}
+}
+
+func refuseMethod() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "method_refused", message: "the method is not accepted"}
+}
+
+func refuseUpgrade() *refusal {
+	return &refusal{status: http.StatusNotImplemented, code: "upgrade_unsupported", message: "the gateway does not support protocol upgrades"}
+}
+
+func refuseConnectVersion() *refusal {
+	return &refusal{status: http.StatusHTTPVersionNotSupported, code: "connect_needs_http1", message: "CONNECT needs HTTP/1.1"}
+}
+
+func refuseMisdirected() *refusal {
+	return &refusal{status: http.StatusMisdirectedRequest, code: "misdirected", message: "the server name, the CONNECT host and the Host header differ"}
+}
+
+func refuseTunnelRules() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "tunnel_unsupported", message: "a tunnel cannot carry a credential or a body limit"}
+}
+
+func refuseTunnel() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "tunnel_refused", message: "opaque tunnels are not permitted"}
+}
+
+func refuseNoInspection() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "inspection_unavailable", message: "the gateway cannot inspect this connection"}
+}
+
+func refuseCredential() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "credential_refused", message: "the credential could not be attached"}
+}
+
+func refuseAudit() *refusal {
+	return &refusal{status: http.StatusServiceUnavailable, code: "audit_unavailable", message: "the operation could not be recorded"}
+}
+
+func refuseBodySize() *refusal {
+	return &refusal{status: http.StatusRequestEntityTooLarge, code: "body_too_large", message: "the request body is too large"}
+}
+
+func refuseAddress() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "address_blocked", message: "the host resolves to an address the gateway does not connect to"}
+}
+
+func refuseUpstream() *refusal {
+	return &refusal{status: http.StatusBadGateway, code: "upstream_error", message: "the upstream server could not be reached or verified"}
+}
+
+// causeCode names why a flow's context ended.
+func causeCode(cause error) string {
+	switch {
+	case errors.Is(cause, errDisconnected):
+		return "disconnected"
+	case errors.Is(cause, errRevoked):
+		return "revoked"
+	case errors.Is(cause, errExpired):
+		return "identity_expired"
+	case errors.Is(cause, errShutdown):
+		return "shutting_down"
+	case errors.Is(cause, errIdle):
+		return "idle"
+	case errors.Is(cause, context.Canceled), errors.Is(cause, context.DeadlineExceeded):
+		return "client_gone"
+	}
+	return "canceled"
+}
+
+// refusalFor answers a flow that was cut before anything was sent to the
+// client.
+func refusalFor(cause error) *refusal {
+	r := &refusal{status: http.StatusForbidden, code: causeCode(cause), message: "the connection was cut"}
+	if errors.Is(cause, errShutdown) {
+		r.status = http.StatusServiceUnavailable
+	}
+	return r
+}
+
+type refusalBody struct {
+	Code    string            `json:"code"`
+	Message string            `json:"message"`
+	Details map[string]string `json:"details,omitempty"`
+}
+
+func (g *Gateway) writeRefusal(w http.ResponseWriter, ref *refusal) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	if ref.status == http.StatusProxyAuthRequired && g.challenge != "" {
+		h.Set("Proxy-Authenticate", g.challenge)
+	}
+	w.WriteHeader(ref.status)
+	// The client is gone if this fails.
+	_ = json.NewEncoder(w).Encode(refusalBody{Code: ref.code, Message: ref.message, Details: ref.details})
+}
