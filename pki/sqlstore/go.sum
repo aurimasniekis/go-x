@@ -2,8 +2,8 @@ github.com/aurimasniekis/go-x/audit v0.3.1 h1:gCsBIXN4ZMSqlMEMuf+TmBJ2QidME5+wM3
 github.com/aurimasniekis/go-x/audit v0.3.1/go.mod h1:D2llcj0Est6OBnoWr8/XuBCS7sC+37n99NrXll9uu94=
 github.com/aurimasniekis/go-x/fsguard v0.1.0 h1:NDneYICDNjlip3Q6PdL0VcvjssXZnhyhrUOdgBXWCC4=
 github.com/aurimasniekis/go-x/fsguard v0.1.0/go.mod h1:1GDMZ2pI9EnB1LUMt7PeGG3CgBZVbugH0FnoH8mwMyQ=
-github.com/aurimasniekis/go-x/pki/ca v0.1.0 h1:u05L/nelYN0zlEBeHCmX5jspQKXC1B8CExSa9Xy74M4=
-github.com/aurimasniekis/go-x/pki/ca v0.1.0/go.mod h1:JgqdmDRc8gfIXNBl0FljbWQs0JJndF4dXKIszJu1N0E=
+github.com/aurimasniekis/go-x/pki/ca v0.1.1 h1:tMbesxsA7uvC8eyjZyNO+igv/tWqkaxhB7sRs6liASg=
+github.com/aurimasniekis/go-x/pki/ca v0.1.1/go.mod h1:JgqdmDRc8gfIXNBl0FljbWQs0JJndF4dXKIszJu1N0E=
 github.com/aurimasniekis/go-x/sqlitedb v0.3.1 h1:ssvO4qL3k4jLFpy7Cu9Y0iL6J3yj3uit6ivJMkCpgTQ=
 github.com/aurimasniekis/go-x/sqlitedb v0.3.1/go.mod h1:PgVTqOVMP/r/XjSmjbXGYtYCepMtXrqnt8WIKr+rOzU=
 github.com/aurimasniekis/go-x/ulid v0.3.0 h1:hSEjGXZudPB0/HEwufEMtfFFecrnSivKnp/f3HF79MU=
