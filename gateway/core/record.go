@@ -30,7 +30,7 @@ type Summary struct {
 	// Code is "" for a flow that ran to its end. Otherwise it is the refusal
 	// code, or why the flow was cut: "disconnected", "revoked",
 	// "cut", "identity_expired", "shutting_down", "idle", "client_gone",
-	// "upstream_error" or "internal_error".
+	// "upstream_error", "response_too_large" or "internal_error".
 	Code string
 	// Sent and Received count the bytes of bodies and tunnels toward the
 	// upstream and toward the client.
@@ -44,6 +44,7 @@ type flowInfo struct {
 	request  *http.Request // nil for a connection without HTTP of its own
 	remote   net.Addr      // of such a connection
 	hidden   bool          // its ClientHello may hide the server name
+	route    *route        // of a service endpoint
 	identity Identity
 	op       Operation
 	verdict  Verdict
@@ -76,6 +77,9 @@ func (g *Gateway) event(info *flowInfo, action string, outcome audit.Outcome, re
 	}
 	if op.Entry != "" && op.Entry != EntryProxy {
 		e.Details["entry"] = string(op.Entry)
+	}
+	if op.Endpoint != "" {
+		e.Details["endpoint"] = op.Endpoint
 	}
 	if info.identity.Tenant != "" {
 		e.Details["tenant"] = info.identity.Tenant
@@ -132,6 +136,14 @@ func (g *Gateway) recordStart(ctx context.Context, info *flowInfo) (ok bool) {
 	}
 	ok = g.record(ctx, g.event(info, "gateway.allow", audit.OutcomeSuccess, info.verdict.Reason, nil))
 	return ok || info.verdict.Credential == "" && !info.verdict.AuditRequired
+}
+
+// endUnfinished records the end of a recorded start that has none, when the
+// application's code panicked or exited. It is deferred.
+func (g *Gateway) endUnfinished(ctx context.Context, info *flowInfo) {
+	if !info.ended {
+		g.recordEnd(ctx, info, Summary{Code: refuseInternal().code})
+	}
 }
 
 // recordEnd records how an allowed operation ended.

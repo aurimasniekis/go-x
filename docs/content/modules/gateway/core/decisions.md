@@ -19,7 +19,8 @@ and the gateway sends upstream what it describes.
 | `Name`, `Resource` | from the Classifier | empty |
 | `Inspected` | true | false |
 | `WillInspect` | false | true when it cannot become a tunnel |
-| `Entry` | `proxy`, `transparent` | `proxy`, `transparent`, `forward` |
+| `Entry` | `proxy`, `transparent`, `endpoint` | `proxy`, `transparent`, `forward` |
+| `Endpoint` | the name, on an [endpoint](endpoints.md) | empty |
 | `BodyDigest` | first decision only | nil |
 
 Compare `Path` as it is: it is the percent-encoded form that is sent.
@@ -36,7 +37,7 @@ A WebSocket upgrade has `Protocol` "websocket" and otherwise the fields of a
 GET. It runs only with `Upgrade` besides `Allow`, since every message that
 follows is uninspected: a decider that only sets `Allow` refuses it with
 `upgrade_unsupported`. A verdict that has `Upgrade` and a `MaxBody` is refused
-with `upgrade_rules`. Both also cut an open connection at its re-decision.
+with `upgrade_rules`, and so is one with a `MaxResponse`. Each also cuts an open connection at its re-decision.
 
 ## What is normalized or refused
 
@@ -77,6 +78,8 @@ refuses. An error refuses too.
 | `Credential` | a reference for `Credentials` to attach |
 | `KeepClientCredentials` | forward the client's own credential headers |
 | `MaxBody` | request body limit; 0 is the gateway's (32 MiB), negative allows none |
+| `MaxResponse` | response body limit; **0 is no limit**, negative allows none |
+| `RequestHeaders`, `ResponseHeaders` | headers to set and remove |
 | `Revalidate` | how often the open flow is decided again |
 | `AuditRequired` | refuse if the audit record cannot be written |
 | `Code`, `Reason`, `Details` | what a refused client is told |
@@ -87,6 +90,43 @@ upstream has by then received the first part of it.
 
 `BodyDigest` lets a decision cover the body, for example to match an approval.
 It holds the bytes in memory, up to `WithMaxBufferedBody` (1 MiB).
+
+## Header transforms
+
+A [HeaderTransform](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#HeaderTransform)
+sets and removes headers; bodies are never changed, since that would break
+streaming and guarantee nothing. The zero value changes nothing.
+
+Hop-by-hop, framing, `Host`, credential and proxy headers, `Alt-Svc` and the
+method and path override headers cannot be named, in any spelling: such a
+Verdict refuses the request with `transform_refused` before anything is sent.
+On an endpoint, `Location`, `Content-Location` and `Refresh` cannot be named in
+a response transform either.
+
+The order for a request is: the gateway removes what it always removes, then
+applies the transform, then `Credentials` attaches. For a response: hop-by-hop
+headers are removed, the transform is applied, then an endpoint rewrites. So a
+transform never sees a credential, and nothing it sets gets past the endpoint's
+rules. `Remove` also applies to trailers, and a trailer with a name in `Set` is
+dropped. Refusals of the gateway are not changed.
+
+## Response limit
+
+`MaxResponse` counts the body bytes sent to the client. The gateway decodes no
+content encoding, so a compressed body counts as compressed; framing, headers
+and trailers do not count. **Zero, the value of a Decider that does not know the
+field, sets no limit.** A negative value allows no body.
+
+| Response | Over the limit |
+| -------- | -------------- |
+| with `Content-Length` | refused, 502 `response_too_large`, nothing of it sent |
+| without one | passed on up to the limit, then broken off |
+| without one, to an HTTP/1.0 client | refused whatever its size: that client takes the end of the connection for the end of the response |
+| to `HEAD`, or status 204 or 304 | no body: not limited, whatever length is stated |
+
+The upstream has run the request by then, and the end record has the code
+`response_too_large`. A client of Go's HTTP/2 reports an error on a 304 that
+states a length, with or without the gateway.
 
 ## TLS modes
 
@@ -113,7 +153,8 @@ judges requests can allow a connection with `WillInspect` to any host it has a
 rule for. When it is false, `Passthrough` decides. Name exceptions with
 `HostList` or a function of the operation.
 
-A tunnel is refused when the verdict names a `Credential` or a `MaxBody`,
+A tunnel is refused when the verdict names a `Credential`, a `MaxBody`, a
+`MaxResponse` or a header transform,
 because the gateway could not carry it out. A rule about methods or paths must
 not answer a `connect` operation with `Passthrough`. Inspection that fails
 (no certificates, an error issuing one, a client that rejects it) refuses the
@@ -127,14 +168,16 @@ only the status of a refused `CONNECT`.
 | Status | Codes |
 | ------ | ----- |
 | 400 | `bad_request`, `invalid_host`, `invalid_path` |
-| 403 | `denied` or the verdict's `Code`, `ip_literal`, `method_refused`, `address_blocked`, `tunnel_unsupported`, `tunnel_refused`, `inspection_unavailable`, `credential_refused`, `upgrade_rules`, `disconnected`, `revoked`, `cut`, `identity_expired` |
+| 401 | `unauthenticated` on an endpoint |
+| 404 | `unknown_endpoint` |
+| 403 | `denied` or the verdict's `Code`, `ip_literal`, `method_refused`, `address_blocked`, `tunnel_unsupported`, `tunnel_refused`, `inspection_unavailable`, `credential_refused`, `upgrade_rules`, `transform_refused`, `tls_required`, `disconnected`, `revoked`, `cut`, `identity_expired` |
 | 407 | `unauthenticated` |
 | 413 | `body_too_large` |
 | 421 | `misdirected` |
 | 429 | `too_many_flows` |
 | 500 | `internal_error` (transparent and forwarded connections; no HTTP answer) |
 | 501 | `upgrade_unsupported` |
-| 502 | `upstream_error` |
+| 502 | `upstream_error`, `response_too_large` |
 | 503 | `decision_unavailable`, `audit_unavailable`, `shutting_down` |
 | 505 | `connect_needs_http1` |
 

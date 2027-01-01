@@ -51,8 +51,9 @@ func tokens(h http.Header, name string) []string {
 }
 
 // upgrade takes over the client's connection after the upstream has switched
-// protocols, and copies between the two. resp is the 101 response.
-func (g *Gateway) upgrade(w http.ResponseWriter, resp *http.Response, info *flowInfo, f *flow, conn *clientConn) {
+// protocols, and copies between the two. resp is the 101 response, and rewrite
+// makes its headers those the client gets.
+func (g *Gateway) upgrade(w http.ResponseWriter, resp *http.Response, info *flowInfo, f *flow, conn *clientConn, rewrite func(http.Header)) {
 	fail := func(err error) {
 		g.log.Warn("gateway: upgrade", slog.String("flow", f.id), slog.Any("error", err))
 		ref := refuseUpstream()
@@ -68,8 +69,7 @@ func (g *Gateway) upgrade(w http.ResponseWriter, resp *http.Response, info *flow
 	}
 	defer func() { _ = upstream.Close() }()
 
-	removeHopHeaders(resp.Header)
-	resp.Header.Del("Alt-Svc")
+	rewrite(resp.Header)
 	resp.Header.Set("Connection", "Upgrade")
 	resp.Header.Set("Upgrade", "websocket")
 	var head bytes.Buffer

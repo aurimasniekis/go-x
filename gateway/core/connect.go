@@ -161,7 +161,10 @@ func (g *Gateway) tunnels(op Operation, v Verdict) bool {
 }
 
 // tunnelCarries reports whether a tunnel can do what the Verdict asks.
-func tunnelCarries(v Verdict) bool { return v.Credential == "" && v.MaxBody == 0 }
+func tunnelCarries(v Verdict) bool {
+	return v.Credential == "" && v.MaxBody == 0 && v.MaxResponse == 0 &&
+		v.RequestHeaders.empty() && v.ResponseHeaders.empty()
+}
 
 // bufferedConn reads what the server had already read from the client.
 type bufferedConn struct {
@@ -208,11 +211,13 @@ func (g *Gateway) serveTunnel(front front, info *flowInfo, f *flow, to authority
 		g.deny(front, info, refuseAudit())
 		return
 	}
+	defer g.endUnfinished(f.ctx, info)
 	end := func(s Summary) { g.recordEnd(f.ctx, info, s) }
 	fail := func(ref *refusal) {
 		front.write(ref)
 		end(Summary{Status: ref.status, Code: ref.code})
 	}
+	f.sent.Store(true)
 	upstream, err := g.dial(f.ctx, "tcp", net.JoinHostPort(to.host, portString(to.port)))
 	if err != nil {
 		switch {
@@ -261,6 +266,7 @@ func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to author
 		g.deny(front, info, refuseAudit())
 		return
 	}
+	defer g.endUnfinished(f.ctx, info)
 	config := &tls.Config{
 		Certificates: []tls.Certificate{*certificate},
 		NextProtos:   []string{"h2", "http/1.1"},

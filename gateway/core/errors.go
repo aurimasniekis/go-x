@@ -20,6 +20,7 @@ var (
 	errNoAnswer        = errors.New("gateway: decider did not return")
 	errPanic           = errors.New("gateway: decider panicked")
 	errStatus          = errors.New("gateway: unusable upstream status")
+	errResponseSize    = errors.New("gateway: upstream response over the limit")
 	errAltered         = errors.New("gateway: Credentials changed more than headers and query")
 	errDigestTooLate   = errors.New("gateway: BodyDigest called after Decide returned")
 	errReadBody        = errors.New("gateway: read request body")

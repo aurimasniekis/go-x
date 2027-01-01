@@ -52,6 +52,9 @@ const (
 	// EntryForward is a port with one fixed destination (see
 	// [Transparent.Forwards]).
 	EntryForward Entry = "forward"
+	// EntryEndpoint is a request to a service endpoint (see
+	// [Gateway.NewEndpointHandler]).
+	EntryEndpoint Entry = "endpoint"
 )
 
 // The values of [Operation.Protocol].
@@ -95,6 +98,18 @@ type Operation struct {
 	WillInspect bool
 	// Entry is how the client reached the gateway.
 	Entry Entry
+	// Endpoint is the [Endpoint.Name] of a request whose Entry is
+	// [EntryEndpoint], and "" otherwise.
+	Endpoint string
+	// SentUpstream says, on a re-decision, that the gateway had started to
+	// send the request, or to connect the tunnel, to the upstream: a refusal
+	// now may come too late to stop an effect there. It is information only.
+	// It changes between the decisions of one flow, so it must not be part of
+	// a digest that an approval is bound to.
+	// False does not promise that nothing will be sent by the time the answer
+	// is read, and it is always false on a first decision, on the further
+	// decisions before anything starts and on an inspected connection itself.
+	SentUpstream bool
 	// Scheme is the scheme of the upstream request, "http" or "https"; ""
 	// for a CONNECT.
 	Scheme string
@@ -126,11 +141,12 @@ type Verdict struct {
 	// are sent with a refusal.
 	Details map[string]string
 	// Passthrough, on an allowed CONNECT, permits an opaque tunnel (see
-	// [TLSMode]); no tunnel exists without it. A tunnel is refused when the Verdict also names a
-	// Credential or a MaxBody, which only inspection can carry out. It has no
-	// effect on a request. On a CONNECT that is inspected, Credential,
-	// MaxBody and KeepClientCredentials do not count: every request names its
-	// own.
+	// [TLSMode]); no tunnel exists without it. A tunnel is refused when the
+	// Verdict also names a Credential, a MaxBody, a MaxResponse or a header
+	// transform, which only inspection can carry out. It has no effect on a
+	// request. On a CONNECT that is inspected, Credential, MaxBody,
+	// KeepClientCredentials, MaxResponse and the transforms do not count:
+	// every request names its own.
 	Passthrough bool
 	// Upgrade, on an allowed [ProtocolWebSocket] request, permits the upgrade.
 	// Allow alone does not, since the messages that follow are not decided or
@@ -146,6 +162,30 @@ type Verdict struct {
 	// written. Set it for an operation that uses an approval. An operation
 	// that names a Credential is treated this way without it.
 	AuditRequired bool
+
+	// RequestHeaders changes the headers of the request that goes upstream,
+	// and ResponseHeaders those of the response that goes to the client, its
+	// 101 included. A Verdict whose transforms name a header that cannot be
+	// changed refuses the request (see [HeaderTransform]). Refusals of the
+	// gateway itself are not changed. A re-decision with other transforms cuts
+	// the flow, so they must not differ from one decision of a flow to the
+	// next.
+	RequestHeaders, ResponseHeaders HeaderTransform
+	// MaxResponse limits the body of the response, in the bytes sent to the
+	// client. The gateway decodes no content encoding, so a compressed body
+	// counts as compressed; framing, headers and trailers do not count. Zero
+	// sets no limit (not the strictest value: a Decider written without this
+	// field stays as it was) and a negative value allows no body.
+	//
+	// A response whose Content-Length is over the limit is refused with
+	// "response_too_large" before anything of it reaches the client. One
+	// without a length is passed on up to the limit and then cut off, so that
+	// the client cannot take it as complete; for an HTTP/1.0 client, which
+	// could, it is refused whatever its size. Responses to HEAD and those with
+	// status 204 or 304 have no body and are not limited, whatever length they
+	// state. A re-decision with a lower limit than the flow runs under cuts
+	// it; a higher one is not applied.
+	MaxResponse int64
 }
 
 // Decider decides one operation. An error refuses the operation. It is called
@@ -154,9 +194,10 @@ type Verdict struct {
 //
 // A re-decision has first false, the FlowID of the flow and a nil BodyDigest.
 // It cuts the flow unless the Verdict still allows it with the same
-// Credential, for a tunnel still permits a tunnel, and for an upgraded
-// connection still has Upgrade and no MaxBody, which it cannot carry out. A
-// changed MaxBody is not applied to any other flow that is already running.
+// Credential, the same header transforms and no lower MaxResponse, for a tunnel
+// still permits a tunnel, and for an upgraded connection still has Upgrade and
+// neither MaxBody nor MaxResponse, which it cannot carry out. A changed MaxBody
+// is not applied to any other flow that is already running.
 // A flow that consumed an approval when first was true must still be refused if
 // the current policy denies it.
 //

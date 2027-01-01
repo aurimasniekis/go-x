@@ -16,6 +16,10 @@ and what it may do; the gateway enforces it:
   becomes a tunnel.
 - **Judges what it sends.** Hosts and paths are normalized; forms that a server
   could read in two ways are refused.
+- **Service endpoints**: `/name/...` on the gateway for one upstream, for
+  clients that cannot use a proxy or a private CA.
+- **Header transforms and response limits** from the Verdict. Bodies are never
+  changed.
 - **Blocks internal addresses**, and its own, at dial time, through
   [netpolicy](../../netpolicy).
 - **Revokes.** Open requests, streams and tunnels are decided again when the
@@ -118,6 +122,8 @@ interfaces. Package `gatewaytest` has fakes, including a throwaway CA.
   with network/dns and network/relay, forwarded ports and WebSocket.
 - [Limits of interception](docs/limits.md): what cannot work, what a tunnel
   hides and fixed addresses.
+- [Service endpoints](docs/endpoints.md): one upstream on a path, what is
+  rewritten, plaintext and browsers.
 
 ## Stability
 
