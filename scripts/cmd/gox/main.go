@@ -52,6 +52,7 @@ func commands() []command {
 		{"release-check", "verify a module is ready to release (--module [--version])", runReleaseCheck},
 		{"release-verify", "verify a released tag resolves via the module proxy (--tag)", runReleaseVerify},
 		{"bump-sibling", "require the latest release of --dep in dependent modules", runBumpSibling},
+		{"integration", "run opt-in test suites; a skipped test fails (--list for the CI matrix)", runIntegration},
 	}
 }
 
