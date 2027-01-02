@@ -15,6 +15,9 @@ var (
 	// ErrInvalidClaims means [Claims], or a tenant or workload ID given to
 	// look something up, break the limits documented on [Claims].
 	ErrInvalidClaims = errors.New("identity: invalid claims")
+	// ErrInvalidName means a string is not one that [Name.String] writes.
+	// Returned by [ParseName].
+	ErrInvalidName = errors.New("identity: invalid identity string")
 	// ErrInvalidTTL means [EnrollmentInput.TTL] is shorter than [MinTTL] or
 	// longer than the manager's enrollment lifetime.
 	ErrInvalidTTL = errors.New("identity: invalid lifetime")

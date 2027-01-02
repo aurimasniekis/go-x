@@ -3,6 +3,7 @@ package identity_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"reflect"
 	"testing"
@@ -30,6 +31,46 @@ func FuzzToken(f *testing.F) {
 		wantRefused(t, err)
 		_, err = e.m.Renew(ctx, s, netip.Addr{})
 		wantRefused(t, err)
+	})
+}
+
+// Different names never share a string, and every string reads back.
+func FuzzName(f *testing.F) {
+	f.Add("a", "b/c", "", "a/b", "c", "")
+	f.Add("t", "w@l", "", "t", "w", "l")
+	f.Add("", "%2F", "x", "", "/", "x")
+	f.Fuzz(func(t *testing.T, tenant, id, lease, tenant2, id2, lease2 string) {
+		a := identity.Name{Tenant: tenant, WorkloadID: id, LeaseID: lease}
+		b := identity.Name{Tenant: tenant2, WorkloadID: id2, LeaseID: lease2}
+		s := a.String()
+		if s == "" {
+			return
+		}
+		if back, err := identity.ParseName(s); err != nil || back != a {
+			t.Fatalf("ParseName(%q) = %+v, %v, want %+v", s, back, err, a)
+		}
+		if a != b && s == b.String() {
+			t.Fatalf("%#v and %#v are both %q", a, b, s)
+		}
+	})
+}
+
+// A string that parses is the one spelling of its name.
+func FuzzParseName(f *testing.F) {
+	for _, s := range []string{"acme/job", "/job@tok_1", "a%2Fb/c%40d@e%25", "a%2fb/c", "a/b@", "a/b/c"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		n, err := identity.ParseName(s)
+		if err != nil {
+			if !errors.Is(err, identity.ErrInvalidName) {
+				t.Fatalf("ParseName(%q): %v", s, err)
+			}
+			return
+		}
+		if got := n.String(); got != s {
+			t.Fatalf("%q parsed to %+v, which is %q", s, n, got)
+		}
 	})
 }
 

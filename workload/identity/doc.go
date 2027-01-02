@@ -9,6 +9,9 @@
 // [Manager.Renew], [Manager.Validate], [Manager.Revoke],
 // [Manager.RevokeLease], [Manager.List] and [Manager.ListEnrollments].
 //
+// [Name] is the one string form of a tenant, workload and lease, for policies,
+// gateways and audit logs; [ParseName] reads it back.
+//
 // A lease has no audience: give each trust domain its own store or table.
 // Expiry trusts the clock of the server that checks it.
 //
