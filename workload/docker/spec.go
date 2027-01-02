@@ -2,6 +2,7 @@ package docker
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"fmt"
 	"io/fs"
@@ -32,17 +33,40 @@ type netMode uint8
 const (
 	viaRelay  netMode = iota + 1 // the gateway, through a relay on a network of its own
 	noNetwork                    // nothing: network mode none
+	viaSocket                    // the gateway, through a relay on the loopback and a pipe
 )
 
-// offlineDNS is the resolver of a workload without a network, at which nothing
-// listens. Without it the engine gives the container the resolver of its host.
-const offlineDNS = "127.0.0.1"
+// loopbackDNS is the resolver of a workload without an interface. Without a
+// network nothing listens there; with [WithSocketRelay] the relay does.
+// Without it the engine gives the container the resolver of its host.
+const loopbackDNS = "127.0.0.1"
+
+// loopback is where the relay of [WithSocketRelay] listens.
+func loopback() netip.Addr { return netip.AddrFrom4([4]byte{127, 0, 0, 1}) }
+
+// The pipe of [WithSocketRelay] and the volume that holds its socket.
+const (
+	socketDir  = "/run/pipe" // where the pipe and the relay mount the volume
+	socketPath = socketDir + "/gateway.sock"
+	// helperID is the user and the group of helperUser.
+	helperID = 65532
+	// pipeMemory bounds the memory of a pipe: about 68 MiB of buffers at its
+	// default limit of connections, and room for what the kernel holds for
+	// their sockets.
+	pipeMemory = 256 << 20
+	// pipeStopTimeout is the time in seconds that the engine gives a pipe to
+	// stop, above the 5 seconds that the pipe gives its connections.
+	pipeStopTimeout = 10
+	// pipeListening is what the pipe writes once its socket takes connections.
+	pipeListening = "bootstrap: piping"
+)
 
 // limits are what the platform bounds on one engine.
 type limits struct {
 	processes int64 // of each container; 0 is none
 	memory    int64 // of the workload; 0 is none
 	swap      bool  // the engine can bound swap too
+	pipe      int64 // memory of the pipe; 0 is none
 }
 
 // hardened is the base of every container of a workload.
@@ -77,6 +101,12 @@ func relaySysctls() map[string]string {
 	}
 }
 
+// holderSysctls let the relay of [WithSocketRelay], which shares the holder's
+// namespace, listen on low ports without a capability.
+func holderSysctls() map[string]string {
+	return map[string]string{"net.ipv4.ip_unprivileged_port_start": "0"}
+}
+
 // sandbox is the objects of one workload on the engine.
 type sandbox struct {
 	set  objectSet
@@ -88,8 +118,10 @@ type sandbox struct {
 	relayIP netip.Addr
 
 	network, filesVolume, relayVolume string // names
+	socketVolume                      string // with [WithSocketRelay]
 	networkID, filesID                string // filesID: the container that fills the volumes
 	relayID, holderID, workloadID     string
+	pipeID                            string // with [WithSocketRelay]
 
 	image  string // the ID of the workload's image
 	user   string // what the workload runs as
@@ -115,12 +147,16 @@ type plan struct {
 	subnet   netip.Prefix
 }
 
-// relayFiles are the configuration of a relay.
-func (p *Platform) relayFiles(listen netip.Addr, ports []uint16, dns bool) (map[string][]byte, error) {
-	c, err := bootstrap.RelayConfig{
-		Listen: listen, Ports: ports, DNS: dns,
+// relayFiles are the configuration of the relay of a sandbox.
+func (p *Platform) relayFiles(s *sandbox, ports []uint16, dns bool) (map[string][]byte, error) {
+	config := bootstrap.RelayConfig{
+		Listen: s.relayIP, Ports: ports, DNS: dns,
 		Gateway: p.gateway.Address.String(), ServerName: p.gateway.ServerName,
-	}.Marshal()
+	}
+	if s.mode == viaSocket {
+		config.GatewaySocket = socketPath
+	}
+	c, err := config.Marshal()
 	if err != nil {
 		return nil, fmt.Errorf("docker: relay configuration: %w", err)
 	}
@@ -142,14 +178,18 @@ func (p *Platform) putFiles(ctx context.Context, container, dir string, files ma
 }
 
 // build creates the objects of a workload of the sandbox's mode; with a relay
-// the network, the volumes, the relay, the holder and the workload's container,
-// which gets no process. The caller removes what was created when it fails.
+// on a network of its own the network, the volumes, the relay, the holder and
+// the workload's container, which gets no process. The caller removes what was created when it fails.
 func (p *Platform) build(ctx context.Context, pf *preflight, s *sandbox, w plan, token []byte) error {
 	set, helper := s.set, pf.helper
 	s.limits, s.user = pf.limits, w.runsAs
 	s.image, s.volumes = w.image, w.volumes
-	if s.mode == noNetwork {
+	switch s.mode {
+	case noNetwork:
 		return p.buildNoNetwork(ctx, helper, s, w)
+	case viaSocket:
+		return p.buildSocketRelay(ctx, helper, s, w, token)
+	case viaRelay: // below
 	}
 	s.network = set.name("net")
 	id, subnet, err := p.createNetwork(ctx, networkCreate{
@@ -174,12 +214,7 @@ func (p *Platform) build(ctx context.Context, pf *preflight, s *sandbox, w plan,
 	}
 
 	// DNS is on until the gateway has answered through the relay.
-	files, err := p.relayFiles(s.relayIP, w.ports, true)
-	if err != nil {
-		return err
-	}
-	files[bootstrap.TokenFile] = token
-	if err := p.putFiles(ctx, s.filesID, "/relay", files); err != nil {
+	if err := p.configureRelay(ctx, s, w.ports, token); err != nil {
 		return err
 	}
 	if err := p.startRelay(ctx, helper, s); err != nil {
@@ -212,10 +247,142 @@ func (p *Platform) buildNoNetwork(ctx context.Context, helper string, s *sandbox
 			return err
 		}
 	}
-	if err := p.startHolder(ctx, helper, s, "none", offlineDNS, nil); err != nil {
+	if err := p.startHolder(ctx, helper, s, "none", loopbackDNS, nil); err != nil {
 		return err
 	}
 	return p.createWorkload(ctx, s, w)
+}
+
+// buildSocketRelay creates the objects of a workload of [WithSocketRelay]: the
+// volumes, the pipe, the holder in network mode none, the relay in the holder's
+// namespace and the workload's container there too.
+func (p *Platform) buildSocketRelay(ctx context.Context, helper string, s *sandbox, w plan, token []byte) error {
+	set := s.set
+	s.relayIP = loopback()
+	var err error
+	if s.filesVolume, err = p.createVolume(ctx, set, "files"); err != nil {
+		return err
+	}
+	if s.relayVolume, err = p.createVolume(ctx, set, "relay"); err != nil {
+		return err
+	}
+	if s.socketVolume, err = p.createVolume(ctx, set, "sock"); err != nil {
+		return err
+	}
+	volumes := map[string]string{"/files": s.filesVolume, "/relay": s.relayVolume, "/sock": s.socketVolume}
+	if err := p.createFiller(ctx, helper, s, volumes); err != nil {
+		return err
+	}
+	if err := p.fill(ctx, s, w); err != nil {
+		return err
+	}
+	if err := p.configurePipe(ctx, s); err != nil {
+		return err
+	}
+	if err := p.configureRelay(ctx, s, w.ports, token); err != nil {
+		return err
+	}
+	// The relay does not wait for the socket: the pipe has to listen first.
+	if err := p.startPipe(ctx, helper, s); err != nil {
+		return err
+	}
+	if err := p.startHolder(ctx, helper, s, "none", loopbackDNS, nil); err != nil {
+		return err
+	}
+	if err := p.startRelay(ctx, helper, s); err != nil {
+		return err
+	}
+	return p.createWorkload(ctx, s, w)
+}
+
+// configureRelay writes the configuration and the token of the relay into its
+// volume. DNS is on until the gateway has answered through the relay.
+func (p *Platform) configureRelay(ctx context.Context, s *sandbox, ports []uint16, token []byte) error {
+	files, err := p.relayFiles(s, ports, true)
+	if err != nil {
+		return err
+	}
+	files[bootstrap.TokenFile] = token
+	return p.putFiles(ctx, s.filesID, "/relay", files)
+}
+
+// configurePipe gives the directory of the socket, the root of its volume, to
+// the user of the pipe and the relay, closed to everybody else, and writes the
+// configuration of the pipe into it. The pipe refuses any other directory. The
+// engine keeps the owner of an entry of the archive.
+func (p *Platform) configurePipe(ctx context.Context, s *sandbox) error {
+	config, err := bootstrap.PipeConfig{Socket: socketPath, Address: p.gateway.Address.String()}.Marshal()
+	if err != nil {
+		return fmt.Errorf("docker: pipe configuration: %w", err)
+	}
+	return p.api.upload(ctx, http.MethodPut, "/containers/"+s.filesID+"/archive", url.Values{"path": {"/"}},
+		func(w *tar.Writer) error {
+			err := w.WriteHeader(&tar.Header{
+				Typeflag: tar.TypeDir, Name: "sock/", Mode: 0o700, Uid: helperID, Gid: helperID,
+			})
+			if err != nil {
+				return fmt.Errorf("docker: write archive: %w", err)
+			}
+			return tarFile(w, "sock/"+bootstrap.PipeConfigFile, 0o444, config)
+		})
+}
+
+// startPipe creates and starts the pipe, an ordinary container on the uplink,
+// and waits until it listens.
+func (p *Platform) startPipe(ctx context.Context, helper string, s *sandbox) error {
+	pipe := p.hardened(s.limits)
+	pipe.NetworkMode = p.uplink
+	pipe.ReadonlyRootfs = true
+	if s.limits.pipe > 0 {
+		pipe.Memory = s.limits.pipe
+		if s.limits.swap {
+			pipe.MemorySwap = s.limits.pipe
+		}
+	}
+	pipe.Mounts = []mount{{
+		Type: "volume", Source: s.socketVolume, Target: socketDir,
+		VolumeOptions: &volumeOptions{NoCopy: true},
+	}}
+	stop := pipeStopTimeout
+	id, err := p.createContainer(ctx, s.set, "pipe", containerCreate{
+		Image: helper, Entrypoint: []string{binaryPath, "pipe", "--config", socketDir}, User: helperUser,
+		StopTimeout: &stop, HostConfig: pipe,
+	})
+	if err != nil {
+		return err
+	}
+	s.pipeID = id
+	if err := p.startContainer(ctx, id); err != nil {
+		return err
+	}
+	return p.awaitPipe(ctx, s)
+}
+
+// awaitPipe waits until the pipe says that it listens, at most the ready
+// timeout.
+func (p *Platform) awaitPipe(ctx context.Context, s *sandbox) error {
+	deadline := p.clock.Now().Add(p.readyTimeout)
+	for {
+		call, cancel := context.WithTimeout(ctx, p.callTimeout)
+		var out bytes.Buffer
+		err := p.logs(call, s.pipeID, &out, &out, maxProbe)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if strings.Contains(out.String(), pipeListening) {
+			return nil
+		}
+		if err := p.pipeAlive(ctx, s); err != nil {
+			return err
+		}
+		if !p.clock.Now().Before(deadline) {
+			return fmt.Errorf("%w: it does not listen after %s", errPipe, p.readyTimeout)
+		}
+		if err := p.pause(ctx); err != nil {
+			return err
+		}
+	}
 }
 
 // createFiller creates a container that never starts, through which the
@@ -246,6 +413,9 @@ func (p *Platform) startHolder(ctx context.Context, helper string, s *sandbox, n
 	holder.ReadonlyRootfs = true
 	holder.DNS = []string{dns}
 	holder.DNSSearch = []string{"."}
+	if s.mode == viaSocket {
+		holder.Sysctls = holderSysctls()
+	}
 	var err error
 	s.holderID, err = p.createContainer(ctx, s.set, "holder", containerCreate{
 		Image: helper, Entrypoint: []string{binaryPath, "hold"}, User: helperUser, HostConfig: holder,
@@ -257,31 +427,43 @@ func (p *Platform) startHolder(ctx context.Context, helper string, s *sandbox, n
 	return p.startContainer(ctx, s.holderID)
 }
 
-// startRelay creates and starts the relay, on the workload's network and on
-// the uplink.
+// startRelay creates and starts the relay: on the workload's network and on the
+// uplink, or, with [WithSocketRelay], in the holder's namespace.
 func (p *Platform) startRelay(ctx context.Context, helper string, s *sandbox) error {
 	relay := p.hardened(s.limits)
-	relay.NetworkMode = s.network
 	relay.ReadonlyRootfs = true
-	relay.Sysctls = relaySysctls()
 	relay.Mounts = []mount{{
 		Type: "volume", Source: s.relayVolume, Target: bootstrap.DefaultConfigDir, ReadOnly: true,
 		VolumeOptions: &volumeOptions{NoCopy: true},
 	}}
+	var endpoints *networkingConfig
+	if s.mode == viaSocket {
+		relay.NetworkMode = "container:" + s.holderID
+		relay.Mounts = append(relay.Mounts, mount{
+			Type: "volume", Source: s.socketVolume, Target: socketDir, ReadOnly: true,
+			VolumeOptions: &volumeOptions{NoCopy: true},
+		})
+	} else {
+		relay.NetworkMode = s.network
+		relay.Sysctls = relaySysctls()
+		endpoints = &networkingConfig{EndpointsConfig: map[string]endpointConfig{
+			s.network: {IPAMConfig: &endpointIPAM{IPv4Address: s.relayIP.String()}},
+		}}
+	}
 	id, err := p.createContainer(ctx, s.set, "relay", containerCreate{
 		Image: helper, Entrypoint: []string{binaryPath, "relay"}, User: helperUser, HostConfig: relay,
-		NetworkingConfig: &networkingConfig{EndpointsConfig: map[string]endpointConfig{
-			s.network: {IPAMConfig: &endpointIPAM{IPv4Address: s.relayIP.String()}},
-		}},
+		NetworkingConfig: endpoints,
 	})
 	if err != nil {
 		return err
 	}
 	s.relayID = id
-	err = p.api.mutate(ctx, http.MethodPost, "/networks/"+url.PathEscape(p.uplink)+"/connect", nil,
-		map[string]any{"Container": id}, nil)
-	if err != nil {
-		return err
+	if s.mode == viaRelay {
+		err = p.api.mutate(ctx, http.MethodPost, "/networks/"+url.PathEscape(p.uplink)+"/connect", nil,
+			map[string]any{"Container": id}, nil)
+		if err != nil {
+			return err
+		}
 	}
 	return p.startContainer(ctx, id)
 }

@@ -163,7 +163,12 @@ func noVsock(t *testing.T, e *env, opts ...docker.Option) {
 }
 
 func TestIntegrationVsock(t *testing.T) {
-	e := newEnv(t)
+	t.Parallel()
+	vsock(t, newEnv(t))
+}
+
+func vsock(t *testing.T, e *env) {
+	t.Helper()
 	if e.arch != "amd64" {
 		t.Skip("only on amd64")
 	}
@@ -173,6 +178,9 @@ func TestIntegrationVsock(t *testing.T) {
 	// and the report says so.
 	p := e.platform(t, docker.With32BitSockets(), docker.WithAcceptReached(isolation.NoVsock))
 	l := e.vsockLaunch(t, "vsock32")
+	if l.Profile.Waive == nil {
+		l.Profile.Waive = map[isolation.Guarantee]string{}
+	}
 	l.Profile.Waive[isolation.NoVsock] = "a 32-bit program"
 	in, err := p.Prepare(t.Context(), l)
 	if err != nil {

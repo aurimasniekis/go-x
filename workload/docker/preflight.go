@@ -59,7 +59,7 @@ func (p *Platform) reportOf(pf *preflight, f findings, profile isolation.Profile
 // relay alone.
 func adviseOffline(r isolation.Report, mode netMode) isolation.Report {
 	for i := range r.Findings {
-		if mode == noNetwork && r.Findings[i].Remedy == hostRemedy {
+		if mode != viaRelay && r.Findings[i].Remedy == hostRemedy {
 			r.Findings[i].Remedy = offlineHostRemedy
 		}
 	}
@@ -124,7 +124,7 @@ func (p *Platform) current(ctx context.Context) (engine, error) {
 // The probe of the gateway is a TCP connection from a container on the uplink
 // network; whether the gateway accepts a token shows only in Prepare.
 func (p *Platform) Validate(ctx context.Context, profile isolation.Profile) (isolation.Report, error) {
-	return p.validate(ctx, viaRelay, profile)
+	return p.validate(ctx, p.gatewayMode(), profile)
 }
 
 // ValidateNoNetwork is [Platform.Validate] for workloads without a network. It
@@ -167,6 +167,14 @@ func (p *Platform) limitsOn(e engine) (limits, error) {
 		}
 		p.log.Warn("docker: this engine cannot limit the number of processes of a workload", "engine", e.String())
 		l.processes = 0
+	}
+	// The pipe's limit is the platform's own, not one that was asked for.
+	switch {
+	case !p.socketRelay:
+	case e.memory:
+		l.pipe = pipeMemory
+	default:
+		p.log.Warn("docker: this engine cannot limit the memory of a pipe", "engine", e.String())
 	}
 	if l.memory > 0 && !e.memory {
 		return l, refusedEngine(e.String(), "the engine cannot limit memory",
@@ -243,7 +251,7 @@ func gatewayOf(n networkInspect) netip.Addr {
 
 func (p *Platform) try(ctx context.Context, pf *preflight) (err error) {
 	// A workload without a network has nothing to do with the uplink.
-	if pf.mode == viaRelay {
+	if pf.mode != noNetwork {
 		uplink, err := p.inspectNetwork(ctx, p.uplink)
 		if err != nil {
 			return fmt.Errorf("docker: uplink network: %w", err)
@@ -360,6 +368,9 @@ func (p *Platform) probeUntil(ctx context.Context, s *sandbox, r probeRun, in pr
 		if err := p.relayAlive(ctx, s); err != nil {
 			return probe.Output{}, err
 		}
+		if err := p.pipeAlive(ctx, s); err != nil {
+			return probe.Output{}, err
+		}
 		out, err := p.runProbe(ctx, r, in)
 		if err == nil {
 			keepReached(&out, earlier)
@@ -416,7 +427,9 @@ func (p *Platform) canaries(ctx context.Context, set objectSet, pf *preflight) (
 			return nil, err
 		}
 	}
-	if pf.mode == noNetwork {
+	// Without an interface, a probe of the host takes an address of the
+	// preflight's own network, which is there also where the uplink names none.
+	if pf.mode != viaRelay {
 		n, err := p.inspectNetwork(ctx, outsideID)
 		if err != nil {
 			return nil, err
@@ -465,7 +478,7 @@ func (p *Platform) canaries(ctx context.Context, set objectSet, pf *preflight) (
 	c.onNear = append(c.onNear, boundTarget("neighbor", other, 53, isolation.NoNeighbours))
 	c.onOutside = append(c.onOutside, boundTarget("outside", four, 53, isolation.NoDirectUDP))
 	c.targets = append(append(c.targets, c.onOutside...), c.onNear...)
-	if pf.mode == noNetwork {
+	if pf.mode != viaRelay {
 		// Nothing but the loopback may be there at all.
 		c.targets = append(c.targets, interfaceTarget())
 		c.onOutside = append(c.onOutside, interfaceTarget())

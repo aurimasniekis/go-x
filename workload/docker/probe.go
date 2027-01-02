@@ -415,3 +415,22 @@ func (p *Platform) relayAlive(ctx context.Context, s *sandbox) error {
 	}
 	return fmt.Errorf("%w with exit code %d: %s", errRelayEnded, c.State.ExitCode, clean(out.String()))
 }
+
+// pipeAlive reports why the pipe of a sandbox that has one does not run.
+func (p *Platform) pipeAlive(ctx context.Context, s *sandbox) error {
+	if s.pipeID == "" {
+		return nil
+	}
+	c, err := p.inspect(ctx, s.pipeID)
+	if err != nil {
+		return err
+	}
+	if c.State.Running {
+		return nil
+	}
+	var out bytes.Buffer
+	if err := p.logs(ctx, s.pipeID, &out, &out, maxProbe); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: it ended with exit code %d: %s", errPipe, c.State.ExitCode, clean(out.String()))
+}

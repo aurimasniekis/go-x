@@ -7,8 +7,8 @@ summary: "The order of a start, the evidence for each guarantee, what is refused
 
 ## The order of a start
 
-This is the order with a gateway; [without a network](#without-a-network) is
-shorter.
+This is the order with a gateway; [with a pipe](#with-a-pipe) some steps differ,
+and [without a network](#without-a-network) it is shorter.
 
 1. The preflight, cached for ten minutes per engine
    ([`WithPreflightTTL`](https://github.com/aurimasniekis/go-x/blob/main/workload/docker/options.go)): the platform creates a network, relay,
@@ -41,6 +41,45 @@ and the engine carrying out the request is run again, unnoticed.
 A `Start` that fails removes the workload. When that fails too and the engine
 had been asked to start it, the workload breaks, and is killed as a broken one
 is.
+
+## With a pipe
+
+[`WithSocketRelay`](https://github.com/aurimasniekis/go-x/blob/main/workload/docker/options.go) gives a workload with a gateway no network.
+The holder is in network mode `none`, with `127.0.0.1` as its resolver and one
+kernel setting, `net.ipv4.ip_unprivileged_port_start=0`. The workload and the
+relay are in the holder's namespace, where the relay listens on the loopback.
+The relay reaches the gateway through a Unix socket in a volume. The pipe, an
+ordinary container on the uplink, serves that socket and carries the bytes to
+the gateway and back; the TLS connection to the gateway is the relay's.
+
+The volume's directory belongs to the user of the pipe and the relay, with
+mode 0700. The pipe mounts it read-write, the relay read-only, and the workload
+not at all. The order is: volumes, pipe, holder, relay, workload. The relay is
+started only when the pipe says that it listens.
+
+The preflight and every start check what a workload
+[without a network](#without-a-network) is checked for, and also that the relay
+answers and reaches the gateway. Read back are:
+
+- the holder: exactly `none` attached, and exactly that one kernel setting,
+  which is refused everywhere else;
+- the relay: in the holder's namespace, with the configuration read-only and
+  the socket read-only;
+- the pipe: running, on the uplink and no other network, with the socket as its
+  only mount, its memory limit and its stop timeout.
+
+The workload breaks when the pipe, the holder or the relay ends, when a network
+is connected to or disconnected from the holder, and when the pipe's networks
+change. A pipe that ends cannot be reached again, so the workload stops.
+
+Because the holder has no interface, `network.no_host` is enforced and no
+waiver is needed. The engine does not prevent a later attach, exactly as
+[below](#without-a-network).
+
+The pipe keeps buffers for every connection, about 68 MiB at its default limit
+of connections. It is limited to 256 MiB, without more swap where the engine
+limits swap. Where the engine cannot limit memory, it has no limit and the
+preflight logs a warning.
 
 ## Without a network
 
@@ -93,7 +132,8 @@ Two guarantees are never enforced by configuration alone, and
 - `host.no_vsock` needs the `vsock_any` probe and a control that made the
   socket. On a kernel where not even an unfiltered container can, the finding
   is unknown, which refuses.
-- With a gateway, `network.no_host` is never enforced. A host that answers a bound socket makes
+- With a gateway and without `WithSocketRelay`, `network.no_host` is never
+  enforced. A host that answers a bound socket makes
   it missing; silence leaves it partial, since broadcast and multicast are not
   tried and the platform does not read the host's `rp_filter`. The
   [README](https://github.com/aurimasniekis/go-x/blob/main/workload/docker/README.md) says what to set.
@@ -164,8 +204,8 @@ The platform goes on trying to stop a broken workload until it succeeds or
 
 A relay that ends because its interface was replaced is started again.
 
-Without a network the workload also breaks on any connect or disconnect event of
-the holder.
+Without a network, and with a pipe, the workload also breaks on any connect or
+disconnect event of the holder.
 
 ## What the tests show
 
@@ -184,6 +224,12 @@ neighbor, which an ordinary container reaches; where that container reaches an
 address of the host not at all, the try is made without a control. A running
 workload is broken by attaching a network in two steps.
 
+The suite runs these again with `WithSocketRelay`, with the zero profile. The
+workload also tries the neighbor's pipe, what is on the uplink, the gateway and
+the socket, which are reached from where they are meant to be. A pipe and a
+relay are each killed during a transfer, which is cut, and the gateway is then
+out of reach from the workload's namespace.
+
 With a rootful engine the suite also starts an engine of its own, in a
 container, whose containers have no AppArmor profile, with `rp_filter` 0. There it kills the daemon
 under a running workload, with and without live-restore, puts a server at a
@@ -197,7 +243,11 @@ address, and nothing has to be waived.
 
 ## Limits
 
-- With a gateway, `network.no_host` is at most partial, see above. An IPv6 link-local address
+- With a pipe the relay's ports on the loopback are taken for the workload,
+  and the gateway sees the address of the pipe.
+- SELinux has not been tried with the socket that a pipe and a relay share.
+- With a gateway and without a pipe, `network.no_host` is at most partial, see
+  above. An IPv6 link-local address
   of the host is not tried: a workload has no IPv6 on its interface, which a
   probe of its routes shows.
 - A metadata address is tried with a bound socket without a control: it shows

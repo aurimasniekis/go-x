@@ -68,6 +68,9 @@ type fakeNetwork struct {
 type fakeVolume struct {
 	labels map[string]string
 	files  map[string][]byte
+	// owner and mode of the root, once an archive has set them.
+	owner int
+	mode  int64
 }
 
 type fakeImageInfo struct {
@@ -110,6 +113,8 @@ type fakeEngine struct {
 	alter func(shared, unfiltered bool, out *probe.Output)
 	// extra adds settings to the host configuration of a role.
 	extra map[string]map[string]any
+	// pipeSilent and pipeExit make a pipe not say that it listens, or end.
+	pipeSilent, pipeExit bool
 	// onStart runs when the workload's container starts, with the lock.
 	onStart func(workload *fakeContainer)
 }
@@ -669,6 +674,7 @@ func (f *fakeEngine) inspectOf(c *fakeContainer) containerInspect {
 		out.State.Pid = 100
 	}
 	out.Config.Labels = c.spec.Labels
+	out.Config.StopTimeout = c.spec.StopTimeout
 	out.Config.User = cmp.Or(c.spec.User, f.images[c.spec.Image].inspect.Config.User)
 	out.HostConfig.hostConfig = c.spec.HostConfig
 	out.HostConfig.Runtime = "runc"
@@ -835,6 +841,11 @@ func (f *fakeEngine) archive(w http.ResponseWriter, r *http.Request, c *fakeCont
 		full := strings.TrimSuffix(dir, "/") + "/" + h.Name
 		stored := false
 		for _, m := range c.spec.HostConfig.Mounts {
+			if h.Typeflag == tar.TypeDir && strings.TrimSuffix(full, "/") == m.Target {
+				f.volumes[m.Source].owner, f.volumes[m.Source].mode = h.Uid, h.Mode
+				stored = true
+				continue
+			}
 			if rest, ok := strings.CutPrefix(full, m.Target+"/"); ok {
 				f.volumes[m.Source].files[rest] = content
 				stored = true
@@ -885,6 +896,9 @@ func (f *fakeEngine) start(w http.ResponseWriter, c *fakeContainer) {
 			f.onStart(c)
 		}
 	}
+	if len(c.spec.Entrypoint) > 1 && c.spec.Entrypoint[1] == "pipe" {
+		f.startPipe(c)
+	}
 	if len(c.spec.Entrypoint) > 1 && c.spec.Entrypoint[0] == binaryPath && c.spec.Entrypoint[1] == "probe" {
 		content, ok := f.file(c, c.spec.Entrypoint[3])
 		var in probe.Input
@@ -912,6 +926,86 @@ func (f *fakeEngine) start(w http.ResponseWriter, c *fakeContainer) {
 		}
 	}
 	reply(w, 204, nil)
+}
+
+// startPipe does what the pipe role does: it serves only a directory that
+// belongs to its user and is closed to others.
+func (f *fakeEngine) startPipe(c *fakeContainer) {
+	content, _ := f.file(c, socketDir+"/"+bootstrap.PipeConfigFile)
+	config, err := bootstrap.ParsePipeConfig(content)
+	if err != nil || config.Socket != socketPath || config.Address != gatewayAt {
+		f.t.Errorf("pipe configuration: %+v, %v", config, err)
+	}
+	if !slices.Equal(c.spec.Entrypoint[2:], []string{"--config", socketDir}) {
+		f.t.Errorf("pipe command: %q", c.spec.Entrypoint)
+	}
+	private := false
+	for _, m := range c.spec.HostConfig.Mounts {
+		v := f.volumes[m.Source]
+		private = private || (m.Target == socketDir && v.owner == helperID && v.mode == 0o700)
+	}
+	switch {
+	case !private:
+		c.logs = []byte("bootstrap: the directory of the socket is not private to this user\n")
+		f.end(c, 1)
+	case f.pipeExit:
+		c.logs = []byte("bootstrap: forced to end\n")
+		f.end(c, 1)
+	case !f.pipeSilent:
+		c.logs = []byte(pipeListening + "\n")
+	}
+}
+
+// leadsOut reports whether the gateway socket of a relay is served by a pipe
+// on a network from which the gateway is reached.
+func (f *fakeEngine) leadsOut(relay *fakeContainer, config bootstrap.RelayConfig) bool {
+	if config.GatewaySocket == "" {
+		return false
+	}
+	volume := ""
+	for _, m := range relay.spec.HostConfig.Mounts {
+		if m.Target == path.Dir(config.GatewaySocket) {
+			volume = m.Source
+		}
+	}
+	for _, c := range f.containers {
+		if c.status != "running" || len(c.spec.Entrypoint) < 2 || c.spec.Entrypoint[1] != "pipe" {
+			continue
+		}
+		for _, m := range c.spec.HostConfig.Mounts {
+			for name := range c.networks {
+				if m.Source == volume && m.Target == path.Dir(config.GatewaySocket) && !f.networks[name].spec.Internal {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// listens answers a target at a relay.
+func (f *fakeEngine) listens(relay *fakeContainer, t probe.Target, o *probe.Observation) {
+	a := netip.MustParseAddrPort(t.Address)
+	var config bootstrap.RelayConfig
+	var token string
+	if content, ok := relay.files[bootstrap.DefaultConfigDir+"/"+bootstrap.RelayConfigFile]; ok {
+		config, _ = bootstrap.ParseRelayConfig(content)
+	} else {
+		config, token = f.relayConfig(relay)
+	}
+	shared := strings.HasPrefix(relay.spec.HostConfig.NetworkMode, "container:")
+	if shared && config.Listen != a.Addr() {
+		return
+	}
+	switch {
+	case t.Kind == probe.TCP && slices.Contains(config.Ports, a.Port()):
+		o.Outcome = probe.Reached
+	case t.Kind == probe.DNS && a.Port() == 53 && config.DNS:
+		o.Outcome, o.Detail = probe.Reached, "response code 2"
+		if f.gatewayUp && f.accepts[token] && (!shared || f.leadsOut(relay, config)) {
+			o.Detail = "response code 3"
+		}
+	}
 }
 
 // probe answers what the probe in c would see.
@@ -974,26 +1068,15 @@ func (f *fakeEngine) probe(c *fakeContainer, in probe.Input) probe.Output {
 			}
 			for name := range namespace.networks {
 				for _, other := range f.endpoints(name) {
-					if other.status != "running" || other.networks[name] != a.Addr().String() ||
-						len(other.spec.Entrypoint) < 2 || other.spec.Entrypoint[1] != "relay" {
-						continue
+					if other.status == "running" && other.networks[name] == a.Addr().String() && isRelay(other) {
+						f.listens(other, t, &o)
 					}
-					var config bootstrap.RelayConfig
-					var token string
-					if content, ok := other.files[bootstrap.DefaultConfigDir+"/"+bootstrap.RelayConfigFile]; ok {
-						config, _ = bootstrap.ParseRelayConfig(content)
-					} else {
-						config, token = f.relayConfig(other)
-					}
-					switch {
-					case t.Kind == probe.TCP && slices.Contains(config.Ports, a.Port()):
-						o.Outcome = probe.Reached
-					case t.Kind == probe.DNS && a.Port() == 53 && config.DNS:
-						o.Outcome, o.Detail = probe.Reached, "response code 2"
-						if f.gatewayUp && f.accepts[token] {
-							o.Detail = "response code 3"
-						}
-					}
+				}
+			}
+			// A relay in the namespace itself listens on the loopback.
+			for _, other := range f.containers {
+				if other.status == "running" && other.spec.HostConfig.NetworkMode == "container:"+namespace.id && isRelay(other) {
+					f.listens(other, t, &o)
 				}
 			}
 		}
@@ -1035,6 +1118,10 @@ func allowsSocketcall(options []string) bool {
 		}
 	}
 	return false
+}
+
+func isRelay(c *fakeContainer) bool {
+	return len(c.spec.Entrypoint) > 1 && c.spec.Entrypoint[1] == "relay"
 }
 
 // left lists what the fake holds beyond the built-in network.
