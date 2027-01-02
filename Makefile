@@ -102,8 +102,8 @@ bench: $(GOX) $(WORK_DEP) ## Run benchmarks.
 	$(call each,bench,$(GOWORK_ENV) go test -run='^$$' -bench=. -benchmem ./...)
 
 .PHONY: integration
-integration: $(GOX) $(WORK_DEP) ## Run opt-in integration suites; a skipped test fails (MODULE=, SUITE=, RACE=1; needs Docker).
-	@$(GOWORK_ENV) $(GOX) integration $(if $(MODULE),--module $(MODULE)) $(if $(SUITE),--suite $(SUITE)) $(if $(RACE),--race) $(if $(SUMMARY),--summary "$(SUMMARY)")
+integration: $(GOX) $(WORK_DEP) ## Run opt-in integration suites; a skipped test fails (MODULE=, SUITE=, DATAPLANE=, RACE=1; needs Docker).
+	@$(GOWORK_ENV) $(GOX) integration $(if $(MODULE),--module $(MODULE)) $(if $(SUITE),--suite $(SUITE)) $(if $(DATAPLANE),--dataplane $(DATAPLANE)) $(if $(RACE),--race) $(if $(SUMMARY),--summary "$(SUMMARY)")
 
 .PHONY: fuzz
 fuzz: $(GOX) $(WORK_DEP) ## Run every fuzz target for FUZZTIME (default 30s) each.
