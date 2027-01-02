@@ -110,7 +110,9 @@ What changes, and what can break:
 - One connection has a TCP window of about 128 KiB to the gateway: calculated,
   about 1 Gbit/s at 1 ms round trip and 50 Mbit/s at 20 ms.
 - The limit on connections and 256 KiB for each TCP buffer of the pipe keep
-  unread downloads within its memory. What is not covered is in
+  unread downloads within its memory: measured on Docker Engine 28.0.4, 511
+  stalled downloads held 260 MiB of the 512 MiB, about 521 KiB each. Both
+  directions stalled at once is calculated only. What is not covered is in
   [isolation](docs/isolation.md).
 - The workload's namespace allows every user to bind ports below 1024
   (`net.ipv4.ip_unprivileged_port_start=0`), which the relay needs.

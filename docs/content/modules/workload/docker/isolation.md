@@ -108,11 +108,18 @@ Calculated, the most for one connection that moves nothing in either direction:
 | the pipe's process | about 64 |
 | together | about 800 |
 
-For 512 connections that is about 400 MiB. The integration test leaves more
-downloads than the limit unread, and asserts that the pipe survives, and that it
-holds at most 768 KiB for each download that it carries, of which at most
-288 KiB in TCP sockets. It logs the measured values. Uploads that the gateway
-does not take are not tested.
+For 512 connections that is about 400 MiB.
+
+Measured, for unread downloads only, on Docker Engine 28.0.4: with 511 of them
+stalled the pipe held 260 MiB of its 512 MiB, about 521 KiB each. TCP sockets
+held 121 MiB of it (244 KiB each) and the pipe's process 28 MiB. Both
+directions stalled at once is calculated only, and uploads that the gateway does
+not take are not tested.
+
+The integration test leaves more downloads than the limit unread, and asserts
+that the pipe survives, and that it holds at most 768 KiB for each download
+that it carries, of which at most 288 KiB in TCP sockets. It logs the measured
+values.
 
 A TCP window is what of the buffer the kernel does not count as overhead: about
 half of it, 128 KiB, and more where the segments are large. One connection

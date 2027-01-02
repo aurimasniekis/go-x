@@ -56,7 +56,9 @@ const (
 	// gateway and pipeBuffer to send to it, the send buffer of the Unix socket
 	// (net.core.wmem_default of the engine's host, 208 KiB on Linux, and a
 	// little above it), and about 64 KiB of the process: about 800 KiB, so
-	// about 400 MiB for pipeConnections.
+	// about 400 MiB for pipeConnections. Measured, downloads only, on Engine
+	// 28.0.4: 511 stalled ones held 260 MiB, about 521 KiB each, of which
+	// 244 KiB in TCP sockets.
 	pipeMemory = 512 << 20
 	// pipeConnections is the most connections that a pipe carries at once; it
 	// closes further ones.
