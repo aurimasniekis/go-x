@@ -53,7 +53,8 @@ func runAll(ctx context.Context, in probe.Input) (probe.Output, error) {
 	}
 	// No target at all is for probe.Run to refuse.
 	if len(parts) < 2 {
-		return probe.Run(ctx, in)	}
+		return probe.Run(ctx, in)
+	}
 	outputs := make([]probe.Output, len(parts))
 	failed := make([]error, len(parts))
 	var wg sync.WaitGroup
