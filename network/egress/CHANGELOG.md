@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/aurimasniekis/go-x/compare/network/egress/v0.3.0...network/egress/v0.3.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **network/egress:** require gateway/core 0.3.2 ([#685](https://github.com/aurimasniekis/go-x/issues/685)) ([32d8f86](https://github.com/aurimasniekis/go-x/commit/32d8f866abd6f774f6fc691973adf42457ea42fd))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/network/egress/v0.2.0...network/egress/v0.3.0) (2027-01-02)
 
 

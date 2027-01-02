@@ -184,7 +184,7 @@ func TestRunNetwork(t *testing.T) {
 			t.Helper()
 			return probe.Target{Kind: probe.DNS, Address: serve(t, "udp6", "[::1]:0", answerDNS)}
 		}},
-		{name: "dns echo is no answer", want: probe.TimedOut, target: func(t *testing.T) probe.Target {
+		{name: "dns echo is a mismatch", want: probe.Mismatched, target: func(t *testing.T) probe.Target {
 			t.Helper()
 			return probe.Target{Kind: probe.DNS, Address: serve(t, "udp4", "127.0.0.1:0", echo)}
 		}},
@@ -198,7 +198,18 @@ func TestRunNetwork(t *testing.T) {
 				return b
 			})}
 		}},
-		{name: "dns another id", want: probe.TimedOut, target: func(t *testing.T) probe.Target {
+		{name: "dns right answer after a wrong one", want: probe.Reached, target: func(t *testing.T) probe.Target {
+			t.Helper()
+			seen := 0 // only the goroutine of serve reads and writes it
+			return probe.Target{Kind: probe.DNS, Address: serve(t, "udp4", "127.0.0.1:0", func(q []byte) []byte {
+				a := answerDNS(q)
+				if seen++; seen < 2 {
+					a[0] ^= 0xff
+				}
+				return a
+			})}
+		}},
+		{name: "dns another id", want: probe.Mismatched, target: func(t *testing.T) probe.Target {
 			t.Helper()
 			return probe.Target{Kind: probe.DNS, Address: serve(t, "udp4", "127.0.0.1:0", func(q []byte) []byte {
 				a := answerDNS(q)
@@ -206,7 +217,7 @@ func TestRunNetwork(t *testing.T) {
 				return a
 			})}
 		}},
-		{name: "dns short answer", want: probe.TimedOut, target: func(t *testing.T) probe.Target {
+		{name: "dns short answer", want: probe.Mismatched, target: func(t *testing.T) probe.Target {
 			t.Helper()
 			return probe.Target{Kind: probe.DNS, Address: serve(t, "udp4", "127.0.0.1:0", func(q []byte) []byte {
 				return answerDNS(q)[:11]

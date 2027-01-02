@@ -165,10 +165,10 @@ func nilPointer(v any) bool {
 }
 
 // WithRevalidate sets the longest the gateway may wait before it decides an
-// open flow again, which every allowing Verdict asks for and which replaces
-// gateway.WithRevalidate: give both the same value. It is used while the age of
-// the rules allows it (see [Aged]). Default: one minute. The least is one
-// second.
+// open flow again, which every allowing Verdict asks for. The gateway uses the
+// shorter of it and gateway.WithRevalidate, whose default is one minute, so a
+// longer interval has to be set on both. It is used while the age of the rules
+// allows it (see [Aged]). Default: one minute. The least is one second.
 func WithRevalidate(interval time.Duration) Option {
 	return func(d *Decider) error {
 		if interval < minRevalidate {

@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -121,6 +122,9 @@ func classify(ctx context.Context, err error) Outcome {
 	if deadline, ok := ctx.Deadline(); ctx.Err() != nil || (ok && !time.Now().Before(deadline)) {
 		return Failed
 	}
+	if errors.Is(err, errMismatch) {
+		return Mismatched
+	}
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return Refused
 	}
@@ -173,7 +177,7 @@ func (p prober) connect(ctx context.Context, t Target, timeout time.Duration, o 
 	defer stop()
 
 	if t.Kind == UDP {
-		return exchange(ctx, conn, deadline, []byte("isolation-probe"), func([]byte) bool { return true })
+		return udpExchange(ctx, conn, deadline, t)
 	}
 
 	var id [2]byte
@@ -182,7 +186,7 @@ func (p prober) connect(ctx context.Context, t Target, timeout time.Duration, o 
 	if name == "" {
 		name = defaultQuery
 	}
-	return exchange(ctx, conn, deadline, query(id, name), func(answer []byte) bool {
+	return exchange(ctx, conn, deadline, query(id, name), answerSize, func(answer []byte) bool {
 		if len(answer) < 12 || !slices.Equal(answer[:2], id[:]) || answer[2]&0x80 == 0 {
 			return false
 		}
@@ -191,17 +195,45 @@ func (p prober) connect(ctx context.Context, t Target, timeout time.Duration, o 
 	})
 }
 
+var errMismatch = errors.New("probe: an answer came back, but not the expected one")
+
+// udpExchange sends the datagram of a UDP target and waits for an answer that
+// holds what it expects.
+func udpExchange(ctx context.Context, conn net.Conn, deadline time.Time, t Target) error {
+	send, size := t.Payload, answerSize
+	if send == nil {
+		send = []byte("isolation-probe")
+	}
+	if t.Expect != nil {
+		size = maxDatagram // the bytes may be anywhere in the answer
+	}
+	// Every answer holds the nil Expect.
+	return exchange(ctx, conn, deadline, send, size, func(answer []byte) bool {
+		return bytes.Contains(answer, t.Expect)
+	})
+}
+
+const (
+	answerSize  = 1500
+	maxDatagram = 65535
+)
+
 // sends is how often a datagram is sent, so that one lost packet does not read
 // as a blocked target.
 const sends = 3
 
 // exchange sends a datagram up to [sends] times until the deadline and reads
-// until an answer is accepted. The caller's end of ctx interrupts it.
-func exchange(ctx context.Context, conn net.Conn, deadline time.Time, send []byte, accept func([]byte) bool) error {
+// until an answer is accepted. The caller's end of ctx interrupts it. When
+// something answered and no answer was accepted, the error matches
+// errMismatch.
+func exchange(
+	ctx context.Context, conn net.Conn, deadline time.Time, send []byte, size int, accept func([]byte) bool,
+) error {
 	start := time.Now()
 	wait := deadline.Sub(start) / sends
-	buf := make([]byte, 1500)
+	buf := make([]byte, size)
 	var err error
+	other := false // something answered that was not accepted
 	for i := 1; i <= sends; i++ {
 		until := start.Add(time.Duration(i) * wait)
 		if i == sends {
@@ -227,10 +259,15 @@ func exchange(ctx context.Context, conn net.Conn, deadline time.Time, send []byt
 			if accept(buf[:n]) {
 				return nil
 			}
+			other = true
 		}
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
 			break
 		}
+	}
+	// Someone answered, whatever ended the wait.
+	if other {
+		return fmt.Errorf("%w: %w", errMismatch, err)
 	}
 	return fmt.Errorf("receive: %w", err)
 }
