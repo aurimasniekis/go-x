@@ -183,6 +183,15 @@ func causeCode(cause error) string {
 	return "canceled"
 }
 
+// lostClient names the end of a flow whose client could not be reached: the
+// cut's cause, if that is why.
+func lostClient(f *flow) string {
+	if f.ctx.Err() != nil {
+		return causeCode(context.Cause(f.ctx))
+	}
+	return "client_gone"
+}
+
 // refusalFor answers a flow that was cut before anything was sent to the
 // client.
 func refusalFor(cause error) *refusal {
