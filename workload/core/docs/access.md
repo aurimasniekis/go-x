@@ -344,10 +344,9 @@ func (d *dnsTokens) Accept() (net.Conn, error) {
 
 // token is "", which no lease has, for an address that has no stream.
 func (d *dnsTokens) token(from netip.AddrPort) string {
-  if s, ok := d.open.Load(from); ok {
-    if s, ok := s.(*dnsStream); ok {
-      return s.token
-    }
+  v, _ := d.open.Load(from)
+  if s, ok := v.(*dnsStream); ok {
+    return s.token
   }
   return ""
 }
