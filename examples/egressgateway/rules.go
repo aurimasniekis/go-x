@@ -5,17 +5,13 @@ import (
 	_ "embed" // the first access document
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/aurimasniekis/go-x/audit"
 	gateway "github.com/aurimasniekis/go-x/gateway/core"
 	"github.com/aurimasniekis/go-x/network/egress"
 	policy "github.com/aurimasniekis/go-x/policy/core"
-	"github.com/aurimasniekis/go-x/policy/live"
 	"github.com/aurimasniekis/go-x/policy/revisions"
 )
 
@@ -119,89 +115,6 @@ func (n *Node) compile(ctx context.Context, name string, content []byte) (*egres
 	return rules, nil
 }
 
-func (n *Node) validate(ctx context.Context, name string, content []byte) error {
-	_, err := n.compile(ctx, name, content)
-	return err
-}
-
-// fetch is revisions.Store.Load of one document, or the same over HTTP.
-type fetch func(ctx context.Context, have revisions.Head) (revisions.Revision, revisions.Head, error)
-
-// document is one live document of a node.
-type document struct {
-	name   string
-	load   fetch
-	maxAge time.Duration
-	value  *live.Value[*egress.Rules]
-
-	mu sync.Mutex
-	// loaded holds the head of each loaded sequence until it is applied.
-	loaded  map[uint64]revisions.Head
-	applied revisions.Head // the gateway has been told about it
-}
-
-// newDocument joins policy/revisions to policy/live. live.Loader counts in
-// sequences and revisions in heads, so the loader keeps the head of what the
-// value holds.
-func (n *Node) newDocument(name string, load fetch, maxAge time.Duration) (*document, error) {
-	d := &document{name: name, load: load, maxAge: maxAge, loaded: map[uint64]revisions.Head{}}
-	var held revisions.Head // only the loader touches it, never concurrently
-	loader := func(ctx context.Context, have uint64) (live.Snapshot[*egress.Rules], error) {
-		var none live.Snapshot[*egress.Rules]
-		var known revisions.Head
-		if held.Sequence == have {
-			known = held
-		}
-		r, head, err := load(ctx, known)
-		if errors.Is(err, revisions.ErrUnchanged) {
-			return none, live.ErrUnchanged // must not be wrapped
-		}
-		if err != nil {
-			return none, err
-		}
-		rules, err := n.compile(ctx, name, r.Content)
-		if err != nil {
-			return none, err // the current rules stay until they are too old
-		}
-		if head.Sequence > have {
-			held = head
-			d.mu.Lock()
-			d.loaded[head.Sequence] = head
-			d.mu.Unlock()
-		}
-		return live.Snapshot[*egress.Rules]{Value: rules, Revision: rules.Revision(), Sequence: head.Sequence}, nil
-	}
-	var err error
-	d.value, err = live.New(loader, live.WithMaxAge(maxAge), live.WithInterval(time.Second))
-	return d, err
-}
-
-// appliedHead is the head that open flows are being decided with.
-func (d *document) appliedHead() revisions.Head {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.applied
-}
-
-// changed runs when the value swapped: it makes the gateway decide every open
-// flow again, and only then counts the revision as applied, so that a report
-// never claims a revision the gateway has not heard of.
-func (n *Node) changed(d *document, s live.Snapshot[*egress.Rules]) {
-	d.apply(s.Sequence, n.gateway.Invalidate)
-	n.applied.fire()
-}
-
-func (d *document) apply(loaded uint64, invalidate func()) {
-	invalidate()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if h, ok := d.loaded[loaded]; ok {
-		d.applied = h
-	}
-	// A revision that was replaced before this ran is skipped for good.
-	maps.DeleteFunc(d.loaded, func(sequence uint64, _ revisions.Head) bool { return sequence <= loaded })
-}
-
 // seed activates the first revision of a document that has none.
 func (n *Node) seed(ctx context.Context, name string, content []byte) error {
 	_, _, err := n.store.Active(ctx, name)
@@ -212,7 +125,7 @@ func (n *Node) seed(ctx context.Context, name string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	_, err = n.store.Activate(ctx, revisions.Activation{Name: name, Number: r.Number}, n.validate)
+	_, err = n.store.Activate(ctx, revisions.Activation{Name: name, Number: r.Number}, n.documents[name].Validate)
 	return err
 }
 
@@ -248,7 +161,7 @@ func (n *Node) activate(ctx context.Context, name string, content []byte, expect
 		return none, fmt.Errorf("%w: %q cannot be written here", errRules, name)
 	}
 	// Check before appending, so that a typo leaves no revision behind.
-	if err := n.validate(ctx, name, content); err != nil {
+	if err := d.Validate(ctx, name, content); err != nil {
 		return none, err
 	}
 	_, active, err := n.store.Active(ctx, name)
@@ -278,7 +191,7 @@ func (n *Node) activate(ctx context.Context, name string, content []byte, expect
 	if err := n.audit.recorder.Record(context.WithoutCancel(ctx), event); err != nil {
 		return none, err
 	}
-	head, err := n.store.Activate(ctx, revisions.Activation{Name: name, Number: r.Number, ExpectActive: expect}, n.validate)
+	head, err := n.store.Activate(ctx, revisions.Activation{Name: name, Number: r.Number, ExpectActive: expect}, d.Validate)
 	event.Action = "policy.activate"
 	if err != nil {
 		event.Outcome = audit.OutcomeFailure
@@ -291,7 +204,7 @@ func (n *Node) activate(ctx context.Context, name string, content []byte, expect
 	}
 	// This process does not wait for its next poll. A failure here is not one
 	// of the publication: the value retries, and refuses when it gets too old.
-	if _, err := d.value.GetFresh(ctx, 0); err != nil {
+	if _, err := d.Value().GetFresh(ctx, 0); err != nil {
 		n.log.Warn("the new revision is not loaded yet", "document", name, "error", err.Error())
 	}
 	return head, nil

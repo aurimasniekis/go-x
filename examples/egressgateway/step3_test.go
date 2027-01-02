@@ -35,7 +35,8 @@ func converged(t *testing.T, leader, follower *Node, name string) revisions.Conv
 		t.Fatal(err)
 	}
 	for {
-		first, second := leader.reported.wait(), follower.reported.wait()
+		// The follower's reports are written to the leader's database too.
+		written := leader.written.wait()
 		c, err := leader.store.Converged(ctx, name, head.Sequence)
 		if err != nil {
 			t.Fatal(err)
@@ -44,8 +45,7 @@ func converged(t *testing.T, leader, follower *Node, name string) revisions.Conv
 			return c
 		}
 		select {
-		case <-first:
-		case <-second:
+		case <-written:
 		case <-ctx.Done():
 			t.Fatalf("no convergence on %s: %+v", name, c)
 		}
@@ -171,11 +171,12 @@ func TestAuditStoreOffAndOnLosesNothing(t *testing.T) {
 	}
 	toggle("on")
 	for _, p := range paths {
-		for _, want := range []string{"gateway.allow", "gateway.end"} {
-			audited(t, n, want+" "+p, func(r auditchain.Record) bool {
-				return r.Event.Action == want && r.Event.Details["path"] == p
-			})
-		}
+		audited(t, n, "the start of "+p, func(r auditchain.Record) bool {
+			return r.Event.Action == "gateway.allow" && r.Event.Details["path"] == p
+		})
+		audited(t, n, "the end of "+p, func(r auditchain.Record) bool {
+			return ended(r) && r.Event.Details["path"] == p
+		})
 	}
 	audited(t, n, "switching on", action("audit.store.on"))
 	status, err = n.audit.buffer.Status(t.Context())

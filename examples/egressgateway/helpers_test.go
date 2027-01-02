@@ -205,6 +205,14 @@ func audited(t *testing.T, n *Node, what string, match func(auditchain.Record) b
 	}
 }
 
+// ended reports a record of how a request ended. A response that the client got
+// in full is recorded as gateway.cancel, not gateway.end, when the client hangs
+// up before the gateway is done with it, so a test that reads a whole response
+// waits for either.
+func ended(r auditchain.Record) bool {
+	return r.Event.Action == "gateway.end" || r.Event.Action == "gateway.cancel"
+}
+
 func action(name string) func(auditchain.Record) bool {
 	return func(r auditchain.Record) bool { return r.Event.Action == name }
 }

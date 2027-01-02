@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,12 +29,12 @@ func reportedUntil(t *testing.T, n *Node, what string, ok func() bool) {
 	t.Helper()
 	ctx := timeout(t)
 	for {
-		reported := n.reported.wait()
+		written := n.written.wait()
 		if ok() {
 			return
 		}
 		select {
-		case <-reported:
+		case <-written:
 		case <-ctx.Done():
 			t.Fatalf("not reported: %s", what)
 		}
@@ -89,29 +91,6 @@ func TestPendingFlowsAreNotDone(t *testing.T) {
 	})
 }
 
-// The gateway is told about a revision before it counts as applied.
-func TestInvalidateComesBeforeApplied(t *testing.T) {
-	t.Parallel()
-	n, _ := start(t, nil)
-	d := n.documents[docAccess]
-	before := d.appliedHead()
-	next := before
-	next.Sequence += 1000
-	d.mu.Lock()
-	d.loaded[next.Sequence] = next
-	d.mu.Unlock()
-	told := false
-	d.apply(next.Sequence, func() {
-		told = true
-		if got := d.appliedHead(); got != before {
-			t.Errorf("applied %d before the gateway was told", got.Sequence)
-		}
-	})
-	if !told || d.appliedHead() != next {
-		t.Errorf("told %v, applied %d", told, d.appliedHead().Sequence)
-	}
-}
-
 // A gateway that was expected and never reported keeps a revision from being
 // done.
 func TestPageShowsMissingGateways(t *testing.T) {
@@ -148,27 +127,71 @@ func TestPageShowsMissingGateways(t *testing.T) {
 	}
 }
 
-// A source that is gone is logged once, not twice a second.
+// A source that is gone is logged once, not at every retry.
 func TestFailingReportsAreLoggedOnce(t *testing.T) {
 	t.Parallel()
 	leader, _ := start(t, withToken(testToken))
+	var reports reportCounter
 	follower, logged := start(t, func(c *Config) {
 		c.Follow = leader.pageURL
 		c.FollowerToken = redact.NewSecret(testToken)
+		c.wrapTransport = reports.wrap
 	})
 	leader.Close()
-	for range 4 {
-		reported := follower.reported.wait()
+	// A third report of a document starts after its second failure was logged,
+	// if it is logged at all.
+	before := reports.counts()
+	ctx := timeout(t)
+	for {
+		sent := reports.sent.wait()
+		now := reports.counts()
+		if now[docAccess] >= before[docAccess]+3 && now[docEmergency] >= before[docEmergency]+3 {
+			break
+		}
 		select {
-		case <-reported:
-		case <-timeout(t).Done():
-			t.Fatal("no report")
+		case <-sent:
+		case <-ctx.Done():
+			t.Fatalf("no reports: %v", now)
 		}
 	}
+	follower.Close()
 	if got := strings.Count(logged.String(), "report failed"); got != 2 {
 		t.Errorf("%d warnings for two documents", got)
 	}
 }
+
+// reportCounter counts the reports a follower sends, by document.
+type reportCounter struct {
+	sent notifier // a report is about to be sent
+	mu   sync.Mutex
+	n    map[string]int
+}
+
+func (r *reportCounter) wrap(next http.RoundTripper) http.RoundTripper {
+	return roundTrip(func(req *http.Request) (*http.Response, error) {
+		// A report is the one POST a follower makes; see revisions.Client.
+		if req.Method == http.MethodPost {
+			r.mu.Lock()
+			if r.n == nil {
+				r.n = map[string]int{}
+			}
+			r.n[req.URL.Query().Get("name")]++
+			r.mu.Unlock()
+			r.sent.fire()
+		}
+		return next.RoundTrip(req)
+	})
+}
+
+func (r *reportCounter) counts() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.n)
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // Close delivers what the shutdown itself records.
 func TestCloseDeliversTheLastEvents(t *testing.T) {
@@ -203,6 +226,36 @@ func TestCloseSaysWhatItCouldNotDeliver(t *testing.T) {
 	call(t, proxyClient(t, n, w, trusting(t, n, w.tenant)), http.MethodGet, serviceURL(w, hostAPI, "/items"), "")
 	n.Close()
 	n.Close() // again does nothing
+	if n.undelivered == 0 || !strings.Contains(logged.String(), "audit events not delivered") {
+		t.Errorf("left %d\n%s", n.undelivered, logged)
+	}
+}
+
+// With a store that does not answer, Close gives up at its limit: the buffer
+// would give each delivery 10 seconds.
+func TestCloseStopsAtItsLimit(t *testing.T) {
+	t.Parallel()
+	var hang atomic.Bool
+	n, logged := start(t, func(c *Config) {
+		c.times.drain = 200 * time.Millisecond
+		c.wrapAudit = func(next audit.Sink) audit.Sink {
+			return audit.SinkFunc(func(ctx context.Context, e audit.Event) error {
+				if !hang.Load() {
+					return next.Write(ctx, e)
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			})
+		}
+	})
+	hang.Store(true)
+	w := n.work(t, "build-agent")
+	call(t, proxyClient(t, n, w, trusting(t, n, w.tenant)), http.MethodGet, serviceURL(w, hostAPI, "/items"), "")
+	started := time.Now()
+	n.Close()
+	if took := time.Since(started); took > 8*time.Second {
+		t.Errorf("Close took %v", took)
+	}
 	if n.undelivered == 0 || !strings.Contains(logged.String(), "audit events not delivered") {
 		t.Errorf("left %d\n%s", n.undelivered, logged)
 	}

@@ -66,7 +66,11 @@ func (n *Node) openAudit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	p := &auditPipeline{store: &auditStore{next: chain, stored: n.cfg.stored}, chain: chain, bufferDB: bufferDB}
+	var sink audit.Sink = chain
+	if n.cfg.wrapAudit != nil {
+		sink = n.cfg.wrapAudit(sink)
+	}
+	p := &auditPipeline{store: &auditStore{next: sink, stored: n.cfg.stored}, chain: chain, bufferDB: bufferDB}
 	p.buffer, err = auditbuffer.New(ctx, bufferDB, auditbuffer.To(p.store),
 		// The default delay grows to 30 seconds. The buffer has no "the store
 		// is back" call, so the delay is also how long delivery takes to

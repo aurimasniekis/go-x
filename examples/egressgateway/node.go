@@ -71,6 +71,10 @@ type Config struct {
 	times       timing
 	wrapDecider func(gateway.Decider) gateway.Decider
 	stored      func(audit.Event) // called for every event the store takes
+	// wrapAudit stands in front of the audit store.
+	wrapAudit func(audit.Sink) audit.Sink
+	// wrapTransport stands around a follower's connection to its source.
+	wrapTransport func(http.RoundTripper) http.RoundTripper
 	// containerHost stands for the Docker Engine, and image for the image.
 	containerHost func(ctx context.Context, prefix, address string) (containerHost, error)
 	image         string
@@ -85,7 +89,8 @@ type timing struct {
 	// the first of the two would get too old, so they end by then as well.
 	// Defaults: 30s and 15s.
 	accessAge, emergencyAge time.Duration
-	// drain bounds how long Close waits for the audit store. Default: 5s.
+	// drain bounds how long Close delivers what waits for the audit store.
+	// Default: 5s.
 	drain time.Duration
 }
 
@@ -120,12 +125,12 @@ type Node struct {
 	secret redact.Secret[string]
 
 	store     *revisions.Store  // nil on a follower
-	client    *revisions.Client // nil on the node that has the documents
+	source    revisions.Source  // the store, or the client of another node's
 	approvals *approval.Manager // nil on a follower
-	documents map[string]*document
-
-	applied  notifier // a document was applied
-	reported notifier // a report was made
+	documents map[string]*revisions.Live[*egress.Rules]
+	// written fires after every write to the policy database, reports of both
+	// gateways among them.
+	written notifier
 
 	pageURL, proxyAddr, endpointURL string
 
@@ -134,7 +139,7 @@ type Node struct {
 	// The audit buffer delivers until everything else has stopped.
 	stopDelivery context.CancelFunc
 	delivering   sync.WaitGroup
-	// Close runs stoppers, waits for what runs, drains the audit buffer, then
+	// Close runs stoppers, waits for what runs, flushes the audit buffer, then
 	// runs closers; each list in reverse.
 	stoppers, closers []func()
 	closing           sync.Once
@@ -147,7 +152,7 @@ type Node struct {
 // Start builds a node and serves it until Close. ctx bounds only the start.
 func Start(ctx context.Context, cfg Config) (*Node, error) {
 	cfg.times = cfg.times.withDefaults()
-	n := &Node{cfg: cfg, name: "gateway-1", log: cfg.Logger, documents: map[string]*document{}}
+	n := &Node{cfg: cfg, name: "gateway-1", log: cfg.Logger, documents: map[string]*revisions.Live[*egress.Rules]{}}
 	if n.log == nil {
 		n.log = slog.New(slog.DiscardHandler)
 	}
@@ -217,9 +222,9 @@ func (n *Node) start(ctx, background context.Context) error {
 	}
 	// Load once before serving. A follower that cannot reach its source yet
 	// refuses everything until it can.
-	for _, d := range n.documents {
-		if _, err := d.value.GetFresh(ctx, 0); err != nil {
-			n.log.Warn("not loaded yet: everything is refused", "document", d.name, "error", err.Error())
+	for name, d := range n.documents {
+		if _, err := d.Value().GetFresh(ctx, 0); err != nil {
+			n.log.Warn("not loaded yet: everything is refused", "document", name, "error", err.Error())
 		}
 	}
 	if err := n.serveEndpoints(endpointListener); err != nil {
@@ -238,60 +243,81 @@ func (n *Node) start(ctx, background context.Context) error {
 // openDocuments opens the policy store, or the client of another node's, and
 // makes a live value of each document.
 func (n *Node) openDocuments(ctx context.Context) error {
-	loaders := map[string]fetch{}
 	if n.cfg.Follow == "" {
-		db, err := n.openDB(ctx, filepath.Join(n.dir, "app.db"))
-		if err != nil {
+		if err := n.openStore(ctx); err != nil {
 			return err
 		}
-		if err := revisions.Install(ctx, db); err != nil {
-			return err
-		}
-		if err := revisions.InstallFollowers(ctx, db); err != nil {
-			return err
-		}
-		if n.store, err = revisions.New(db); err != nil {
-			return err
-		}
-		if err := n.openApprovals(ctx, db); err != nil {
-			return err
-		}
-		for _, name := range []string{docAccess, docEmergency} {
-			loaders[name] = func(ctx context.Context, have revisions.Head) (revisions.Revision, revisions.Head, error) {
-				return n.store.Load(ctx, name, have)
-			}
-		}
-		if err := n.seed(ctx, docAccess, firstAccess); err != nil {
-			return fmt.Errorf("first access document: %w", err)
-		}
-		if err := n.seed(ctx, docEmergency, []byte(liftedEmergency)); err != nil {
-			return fmt.Errorf("first emergency document: %w", err)
-		}
-	} else {
-		hc := &http.Client{
-			Transport: &bearer{token: n.cfg.FollowerToken, base: &http.Transport{Proxy: nil}},
-			Timeout:   15 * time.Second,
-		}
-		n.onClose(hc.CloseIdleConnections)
-		// A long poll: keep the wait well below the shortest maximum age, and
-		// below the client's timeout.
-		wait := min(n.cfg.times.emergencyAge/5, 5*time.Second)
-		client, err := revisions.NewClient(n.cfg.Follow+"/revisions", hc, revisions.WithWait(wait))
-		if err != nil {
-			return err
-		}
-		n.client = client
-		for _, name := range []string{docAccess, docEmergency} {
-			loaders[name] = client.Loader(name)
-		}
+	} else if err := n.openClient(); err != nil {
+		return err
 	}
 	for name, maxAge := range map[string]time.Duration{docAccess: n.cfg.times.accessAge, docEmergency: n.cfg.times.emergencyAge} {
-		d, err := n.newDocument(name, loaders[name], maxAge)
+		opts := []revisions.LiveOption{
+			revisions.WithLiveLogger(n.log),
+			revisions.WithValueOptions(live.WithMaxAge(maxAge), live.WithInterval(time.Second)),
+		}
+		if n.store != nil {
+			// The node with the documents reports for itself, so that Converged
+			// covers it too. A follower's ID is the one its token stands for.
+			opts = append(opts, revisions.WithFollowerID(n.name))
+		}
+		d, err := revisions.NewLive(n.source, name, n.compile, opts...)
 		if err != nil {
 			return err
 		}
 		n.documents[name] = d
 	}
+	if n.store == nil {
+		return nil
+	}
+	// The first revisions, checked as every later one is.
+	if err := n.seed(ctx, docAccess, firstAccess); err != nil {
+		return fmt.Errorf("first access document: %w", err)
+	}
+	if err := n.seed(ctx, docEmergency, []byte(liftedEmergency)); err != nil {
+		return fmt.Errorf("first emergency document: %w", err)
+	}
+	return nil
+}
+
+// openStore opens the policy database, and the approvals beside it.
+func (n *Node) openStore(ctx context.Context) error {
+	db, err := n.openDB(ctx, filepath.Join(n.dir, "app.db"), sqlitedb.WithObserver(func(t sqlitedb.TxInfo) {
+		if !t.ReadOnly {
+			n.written.fire()
+		}
+	}))
+	if err != nil {
+		return err
+	}
+	if err := revisions.Install(ctx, db); err != nil {
+		return err
+	}
+	if err := revisions.InstallFollowers(ctx, db); err != nil {
+		return err
+	}
+	if n.store, err = revisions.New(db); err != nil {
+		return err
+	}
+	n.source = n.store
+	return n.openApprovals(ctx, db)
+}
+
+// openClient makes the client of the node that has the documents.
+func (n *Node) openClient() error {
+	var transport http.RoundTripper = &bearer{token: n.cfg.FollowerToken, base: &http.Transport{Proxy: nil}}
+	if n.cfg.wrapTransport != nil {
+		transport = n.cfg.wrapTransport(transport)
+	}
+	hc := &http.Client{Transport: transport, Timeout: 15 * time.Second}
+	n.onClose(hc.CloseIdleConnections)
+	// A long poll: keep the wait well below the shortest maximum age, and
+	// below the client's timeout.
+	wait := min(n.cfg.times.emergencyAge/5, 5*time.Second)
+	client, err := revisions.NewClient(n.cfg.Follow+"/revisions", hc, revisions.WithWait(wait))
+	if err != nil {
+		return err
+	}
+	n.source = client
 	return nil
 }
 
@@ -319,7 +345,7 @@ func (n *Node) openGateway(ctx context.Context) error {
 		opts = append(opts, egress.WithApprovals(n.approvals))
 	}
 	var err error
-	n.decider, err = egress.New(n.documents[docAccess].value, n.documents[docEmergency].value, opts...)
+	n.decider, err = egress.New(n.documents[docAccess].Value(), n.documents[docEmergency].Value(), opts...)
 	if err != nil {
 		return err
 	}
@@ -358,22 +384,23 @@ func (n *Node) openGateway(ctx context.Context) error {
 		defer cancel()
 		_ = n.gateway.Shutdown(shutdown) // cuts what is still open
 	})
-	// Open flows are decided again when a document changes.
-	for _, d := range n.documents {
-		d.value.OnChange(func(s live.Snapshot[*egress.Rules]) { n.changed(d, s) })
-	}
 	return nil
 }
 
 // serve starts everything that runs until Close.
 func (n *Node) serve(ctx context.Context, page, proxy net.Listener) {
-	for _, d := range n.documents {
-		n.runLogged(ctx, "refresh of "+d.name, d.value.Run)
+	// Open flows are decided again when a document changes, and only then is
+	// the revision reported.
+	target := revisions.Target{
+		Invalidate: n.gateway.Invalidate,
+		Pending:    func() int { return n.gateway.Stats().Pending },
+	}
+	for name, d := range n.documents {
+		n.runLogged(ctx, "refresh of "+name, func(ctx context.Context) error { return d.Run(ctx, target) })
 	}
 	delivery, stopDelivery := context.WithCancel(context.WithoutCancel(ctx))
 	n.stopDelivery = stopDelivery
 	n.delivering.Go(func() { n.logStopped(delivery, "audit delivery", n.audit.buffer.Run) })
-	n.running.Go(func() { n.report(ctx) })
 	n.running.Go(func() { n.maintain(ctx) })
 	n.serveNetworks(ctx)
 
@@ -405,55 +432,6 @@ func (n *Node) serveHTTP(s *http.Server, l net.Listener) {
 		}
 	})
 	n.onStop(func() { _ = s.Close() })
-}
-
-// report tells the node with the documents what this one serves, and that node
-// records it for itself, so that Converged covers both.
-func (n *Node) report(ctx context.Context) {
-	tick := time.NewTicker(500 * time.Millisecond)
-	defer tick.Stop()
-	// A source that is gone fails every report: say so once, and once when it
-	// is back.
-	failing := map[string]bool{}
-	for {
-		applied := n.applied.wait()
-		for _, d := range n.documents {
-			h := d.appliedHead()
-			f := revisions.Follower{
-				Name: d.name, Sequence: h.Sequence, Digest: h.Digest,
-				// Open flows not yet decided again still run under the old
-				// rules.
-				Pending: n.gateway.Stats().Pending,
-				MaxAge:  d.maxAge,
-			}
-			if err := d.value.Status().LastError; err != nil {
-				f.Error = "the newest revision is not loaded" // no detail: it may name addresses
-			}
-			var err error
-			if n.store != nil {
-				f.ID = n.name
-				err = n.store.Report(ctx, f)
-			} else {
-				err = n.client.Report(ctx, f)
-			}
-			switch {
-			case ctx.Err() != nil:
-			case err != nil && !failing[d.name]:
-				n.log.Warn("report failed", "document", d.name, "error", err.Error())
-				failing[d.name] = true
-			case err == nil && failing[d.name]:
-				n.log.Info("report works again", "document", d.name)
-				failing[d.name] = false
-			}
-		}
-		n.reported.fire()
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		case <-applied:
-		}
-	}
 }
 
 // maintain renews CA issuers and retires old roots when they are due.
@@ -490,8 +468,8 @@ func (n *Node) openDurableDB(ctx context.Context, path string) (*sqlitedb.DB, er
 func (n *Node) onStop(f func())  { n.stoppers = append(n.stoppers, f) }
 func (n *Node) onClose(f func()) { n.closers = append(n.closers, f) }
 
-// Close stops serving, gives the audit store a limited time to take what
-// still waits, and removes the state and the files with tokens. What the store
+// Close stops serving, tries for a limited time to deliver to the audit store
+// what still waits, and removes the state and the files with tokens. What the store
 // has not taken by then is deleted with the state, and logged. Calling Close
 // again does nothing.
 func (n *Node) Close() {
@@ -501,7 +479,7 @@ func (n *Node) Close() {
 			f()
 		}
 		n.running.Wait()
-		// Before the drain: a second interrupt during it ends the program.
+		// Before the flush: a second interrupt during it ends the program.
 		for _, name := range n.envFiles {
 			if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
 				n.log.Warn("a file with a token stays", "error", err.Error())
@@ -509,9 +487,9 @@ func (n *Node) Close() {
 		}
 		// Delivery started only if serving did.
 		if n.stopDelivery != nil {
-			n.drain()
 			n.stopDelivery()
 			n.delivering.Wait()
+			n.flush()
 		}
 		for _, f := range slices.Backward(n.closers) {
 			f()
@@ -519,35 +497,23 @@ func (n *Node) Close() {
 	})
 }
 
-// drain waits until the audit store has every event, at most for the drain
-// limit. It runs after the gateway has stopped, so that what the shutdown
-// itself records is delivered too.
-func (n *Node) drain() {
+// flush delivers what waits in the audit buffer, for at most the drain limit.
+// It runs after the gateway has stopped, so that what the shutdown itself
+// records is delivered too, and after the delivery loop has ended. It stops at
+// the first failed delivery.
+func (n *Node) flush() {
 	ctx, cancel := context.WithTimeout(context.Background(), n.cfg.times.drain)
 	defer cancel()
-	for {
-		delivered := n.audit.delivered.wait()
-		// Not ctx: the count is wanted when the time is up, too.
-		status, err := n.audit.buffer.Status(context.Background())
-		if err != nil {
-			n.log.Error("audit buffer status: events may be undelivered", "error", err.Error())
-			return
-		}
-		if status.Pending == 0 && status.Dead == 0 {
-			return
-		}
-		if status.Pending > 0 && ctx.Err() == nil {
-			select {
-			case <-delivered:
-			case <-ctx.Done():
-			}
-			continue
-		}
-		n.undelivered = status.Pending + status.Dead
-		n.log.Warn("audit events not delivered: they are deleted with the state",
-			"waiting", status.Pending, "refused", status.Dead)
+	status, err := n.audit.buffer.Flush(ctx)
+	n.undelivered = status.Pending + status.Dead
+	if err == nil && n.undelivered == 0 {
 		return
 	}
+	attrs := []any{"waiting", status.Pending, "refused", status.Dead}
+	if err != nil {
+		attrs = append(attrs, "error", err.Error())
+	}
+	n.log.Warn("audit events not delivered: they are deleted with the state", attrs...)
 }
 
 // bearer adds the follower token to every request.
