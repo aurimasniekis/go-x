@@ -376,6 +376,9 @@
     "workload/isolation": {
       "component": "workload/isolation"
     },
+    "workload/kubernetes": {
+      "component": "workload/kubernetes"
+    },
     "wsserver": {
       "component": "wsserver"
     }

@@ -1,0 +1,519 @@
+package calico
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/aurimasniekis/go-x/workload/isolation"
+	"github.com/aurimasniekis/go-x/workload/kubernetes"
+	"github.com/aurimasniekis/go-x/workload/kubernetes/internal/kube"
+)
+
+// The API groups of Calico: its custom resources, and the same through its API
+// server. One of them is enough.
+func groups() []string {
+	return []string{"/apis/crd.projectcalico.org/v1", "/apis/projectcalico.org/v3"}
+}
+
+// calicoList lists a resource of Calico through every group that serves it. A
+// resource that no group serves is an error.
+func calicoList[T any](ctx context.Context, n *Network, path string) ([]T, error) {
+	var all []T
+	served := false
+	for _, group := range groups() {
+		list, err := kube.List[T](ctx, n.api, group+path, "")
+		if kube.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("calico: list %s: %w", path, err)
+		}
+		served = true
+		all = append(all, list...)
+	}
+	if !served {
+		return nil, fmt.Errorf("calico: %s is not served by the API server", path)
+	}
+	return all, nil
+}
+
+// The resources of policy.networking.k8s.io, which may or may not be
+// installed.
+func adminPaths() []string {
+	return []string{
+		"/apis/policy.networking.k8s.io/v1alpha1/adminnetworkpolicies",
+		"/apis/policy.networking.k8s.io/v1alpha1/baselineadminnetworkpolicies",
+		"/apis/policy.networking.k8s.io/v1alpha2/clusternetworkpolicies",
+	}
+}
+
+// adminAllows names the cluster-wide policies that allow or pass anything in
+// the direction. Whom they select is not looked at.
+func (n *Network) adminAllows(ctx context.Context, ingress bool) ([]string, error) {
+	var out []string
+	for _, path := range adminPaths() {
+		list, err := kube.List[adminPolicy](ctx, n.api, path, "")
+		if kube.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("calico: list %s: %w", path, err)
+		}
+		for i := range list {
+			rules := list[i].Spec.Egress
+			if ingress {
+				rules = list[i].Spec.Ingress
+			}
+			for _, r := range rules {
+				if r.Action != "Deny" {
+					out = append(out, "cluster policy "+list[i].Metadata.Name)
+					break
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// matches reports whether a selector of Kubernetes selects the labels. An
+// operator that is not known selects.
+func matches(s labelSelector, labels map[string]string) bool {
+	if !subset(s.MatchLabels, labels) {
+		return false
+	}
+	for _, e := range s.MatchExpressions {
+		value, present := labels[e.Key]
+		in := present && slices.Contains(e.Values, value)
+		switch {
+		case e.Operator == "In" && !in, e.Operator == "NotIn" && in,
+			e.Operator == "Exists" && !present, e.Operator == "DoesNotExist" && present:
+			return false
+		}
+	}
+	return true
+}
+
+// subjects is what Calico's selectors see of a Pod and of its namespace.
+type subjects struct{ pod, namespace map[string]string }
+
+func (n *Network) subjects(ctx context.Context, namespace, serviceAccount string, labels map[string]string) (subjects, error) {
+	var ns struct {
+		Metadata meta `json:"metadata"`
+	}
+	if err := n.api.Get(ctx, "/api/v1/namespaces/"+namespace, &ns); err != nil {
+		return subjects{}, fmt.Errorf("calico: read the namespace: %w", err)
+	}
+	if serviceAccount == "" {
+		serviceAccount = "default"
+	}
+	s := subjects{pod: maps.Clone(labels), namespace: maps.Clone(ns.Metadata.Labels)}
+	if s.pod == nil {
+		s.pod = map[string]string{}
+	}
+	if s.namespace == nil {
+		s.namespace = map[string]string{}
+	}
+	for k, v := range s.namespace {
+		s.pod["pcns."+k] = v
+	}
+	s.namespace[namespaceName] = namespace
+	s.namespace["projectcalico.org/name"] = namespace
+	s.pod["projectcalico.org/namespace"] = namespace
+	s.pod["projectcalico.org/orchestrator"] = "k8s"
+	s.pod["projectcalico.org/serviceaccount"] = serviceAccount
+	return s, nil
+}
+
+func (s subjects) selectedBy(p *calicoPolicy, global bool) bool {
+	if !mayMatch(p.Spec.Selector, s.pod) {
+		return false
+	}
+	return !global || strings.TrimSpace(p.Spec.NamespaceSelector) == "" ||
+		mayMatch(p.Spec.NamespaceSelector, s.namespace)
+}
+
+// allows reports whether one of the rules lets traffic through: Pass hands it
+// on to profiles, which allow it.
+func allows(rules []calicoRule, relevant func(calicoRule) bool) bool {
+	return slices.ContainsFunc(rules, func(r calicoRule) bool {
+		return r.Action != "Deny" && r.Action != "Log" && relevant(r)
+	})
+}
+
+// calicoPolicies are the global policies and those of a namespace.
+func (n *Network) calicoPolicies(ctx context.Context, namespace string) (global, namespaced []calicoPolicy, err error) {
+	if global, err = calicoList[calicoPolicy](ctx, n, "/globalnetworkpolicies"); err != nil {
+		return nil, nil, err
+	}
+	if namespaced, err = calicoList[calicoPolicy](ctx, n, "/namespaces/"+namespace+"/networkpolicies"); err != nil {
+		return nil, nil, err
+	}
+	// Calico's own copies of the policies of Kubernetes are judged as those.
+	namespaced = slices.DeleteFunc(namespaced, func(p calicoPolicy) bool { return strings.HasPrefix(p.Metadata.Name, "knp.") })
+	return global, namespaced, nil
+}
+
+// Widening names the other policies that select the Pod of r, or may, and
+// allow anything.
+func (n *Network) Widening(ctx context.Context, r kubernetes.Rules) ([]string, error) {
+	if err := check(r); err != nil {
+		return nil, err
+	}
+	var out []string
+	list, err := kube.List[networkPolicy](ctx, n.api, policies(r.Namespace), "")
+	if err != nil {
+		return nil, fmt.Errorf("calico: list policies: %w", err)
+	}
+	for i := range list {
+		p := &list[i]
+		name := p.Metadata.Name
+		if name != r.Name && name != n.denyName() && len(p.Spec.Ingress)+len(p.Spec.Egress) > 0 &&
+			matches(p.Spec.PodSelector, r.Labels) {
+			out = append(out, "NetworkPolicy "+name)
+		}
+	}
+	s, err := n.subjects(ctx, r.Namespace, "", r.Labels)
+	if err != nil {
+		return nil, err
+	}
+	global, namespaced, err := n.calicoPolicies(ctx, r.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	everything := func(calicoRule) bool { return true }
+	add := func(kind string, list []calicoPolicy, isGlobal bool) {
+		for i := range list {
+			p := &list[i]
+			if (allows(p.Spec.Egress, everything) || allows(p.Spec.Ingress, everything)) && s.selectedBy(p, isGlobal) {
+				out = append(out, kind+" "+p.Metadata.Name)
+			}
+		}
+	}
+	add("Calico GlobalNetworkPolicy", global, true)
+	add("Calico NetworkPolicy", namespaced, false)
+	for _, ingress := range []bool{false, true} {
+		admin, err := n.adminAllows(ctx, ingress)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, admin...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+// covers reports whether the ports of a rule may include one of the peer's.
+func covers(rules []port, p kubernetes.Peer) bool {
+	if len(rules) == 0 {
+		return true
+	}
+	for _, r := range rules {
+		protocol := r.Protocol
+		if protocol == "" {
+			protocol = "TCP"
+		}
+		var ours []uint16
+		switch protocol {
+		case "TCP":
+			ours = p.TCP
+		case "UDP":
+			ours = p.UDP
+		default:
+			continue
+		}
+		number, numeric := r.Port.(float64)
+		for _, o := range ours {
+			switch {
+			case !numeric: // every port, or a name
+				return true
+			case float64(o) == number, r.EndPort > 0 && float64(o) >= number && int(o) <= r.EndPort:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// coversCalico is covers for the destination ports of a rule of Calico, which
+// are numbers, ranges such as "80:90" or names.
+func coversCalico(list []any, p kubernetes.Peer) bool {
+	if len(list) == 0 {
+		return true
+	}
+	ours := slices.Concat(p.TCP, p.UDP)
+	for _, v := range list {
+		for _, o := range ours {
+			switch v := v.(type) {
+			case float64:
+				if v == float64(o) {
+					return true
+				}
+			case string:
+				var low, high int
+				if _, err := fmt.Sscanf(v, "%d:%d", &low, &high); err != nil {
+					return true
+				}
+				if int(o) >= low && int(o) <= high {
+					return true
+				}
+			default:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// onlyWorkload reports whether a source of an ingress rule is at most the
+// Pod of r.
+func onlyWorkload(from peer, r kubernetes.Rules) bool {
+	ns, pod := from.NamespaceSelector, from.PodSelector
+	return from.IPBlock == nil && ns != nil && pod != nil &&
+		len(ns.MatchExpressions) == 0 && maps.Equal(ns.MatchLabels, map[string]string{namespaceName: r.Namespace}) &&
+		pod.MatchLabels[kube.LabelInstance] == r.Labels[kube.LabelInstance] && subset(pod.MatchLabels, r.Labels)
+}
+
+// Exposed names what lets anything but the Pod of r reach the ports of
+// r.Egress on the peer's Pods.
+func (n *Network) Exposed(ctx context.Context, r kubernetes.Rules) ([]string, error) {
+	if err := check(r); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, to := range r.Egress {
+		found, err := n.exposed(ctx, r, to)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, found...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+func (n *Network) exposed(ctx context.Context, r kubernetes.Rules, to kubernetes.Peer) ([]string, error) {
+	var selector []string
+	for _, k := range slices.Sorted(maps.Keys(to.Labels)) {
+		selector = append(selector, k+"="+to.Labels[k])
+	}
+	pods, err := kube.List[podObject](ctx, n.api, "/api/v1/namespaces/"+to.Namespace+"/pods", strings.Join(selector, ","))
+	if err != nil {
+		return nil, fmt.Errorf("calico: list the gateway Pods: %w", err)
+	}
+	if len(pods) == 0 {
+		return []string{"there is no gateway Pod to judge"}, nil
+	}
+	list, err := kube.List[networkPolicy](ctx, n.api, policies(to.Namespace), "")
+	if err != nil {
+		return nil, fmt.Errorf("calico: list policies: %w", err)
+	}
+	global, namespaced, err := n.calicoPolicies(ctx, to.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for i := range pods {
+		pod := &pods[i]
+		if pod.Spec.HostNetwork {
+			out = append(out, "gateway Pod "+pod.Metadata.Name+" uses the host network, where policies do not apply")
+		}
+		guarded := false
+		for j := range list {
+			p := &list[j]
+			types := p.Spec.PolicyTypes
+			if len(types) > 0 && !slices.Contains(types, "Ingress") || !matches(p.Spec.PodSelector, pod.Metadata.Labels) {
+				continue
+			}
+			guarded = true
+			for _, rule := range p.Spec.Ingress {
+				if !covers(rule.Ports, to) {
+					continue
+				}
+				if len(rule.From) == 0 || slices.ContainsFunc(rule.From, func(f peer) bool { return !onlyWorkload(f, r) }) {
+					out = append(out, "NetworkPolicy "+p.Metadata.Name+" admits other sources")
+				}
+			}
+		}
+		if !guarded {
+			out = append(out, "no ingress policy selects gateway Pod "+pod.Metadata.Name)
+		}
+		s, err := n.subjects(ctx, to.Namespace, pod.Spec.ServiceAccountName, pod.Metadata.Labels)
+		if err != nil {
+			return nil, err
+		}
+		relevant := func(c calicoRule) bool { return coversCalico(c.Destination.Ports, to) }
+		add := func(kind string, list []calicoPolicy, isGlobal bool) {
+			for j := range list {
+				if p := &list[j]; allows(p.Spec.Ingress, relevant) && s.selectedBy(p, isGlobal) {
+					out = append(out, kind+" "+p.Metadata.Name+" admits other sources")
+				}
+			}
+		}
+		add("Calico GlobalNetworkPolicy", global, true)
+		add("Calico NetworkPolicy", namespaced, false)
+	}
+	admin, err := n.adminAllows(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, admin...), nil
+}
+
+// felix is a setting of Felix that the guarantees rest on.
+type felix struct {
+	env, field string
+	good       string // the value that holds, which is also Felix's default
+}
+
+// settings are what Capabilities reads of Felix.
+type settings struct {
+	env        map[string]string // by upper case name, from the DaemonSet
+	unreadable bool
+	configs    []felixConfig
+}
+
+type felixConfig struct {
+	Metadata meta           `json:"metadata"`
+	Spec     map[string]any `json:"spec"`
+}
+
+// effective returns every value that Felix may run with on some node: the
+// environment overrides the resources.
+func (s settings) effective(env, field, fallback string) []string {
+	if v, ok := s.env[env]; ok {
+		return []string{v}
+	}
+	var values []string
+	byDefault := false
+	for _, c := range s.configs {
+		if v, ok := c.Spec[field]; ok && v != nil {
+			values = append(values, fmt.Sprint(v))
+			byDefault = byDefault || c.Metadata.Name == "default"
+		}
+	}
+	if !byDefault {
+		values = append(values, fallback)
+	}
+	return values
+}
+
+func (s settings) holds(f felix) bool {
+	return !s.unreadable && !slices.ContainsFunc(s.effective(f.env, f.field, f.good),
+		func(v string) bool { return !strings.EqualFold(v, f.good) })
+}
+
+func (s settings) any(env, field, want string) bool {
+	return slices.ContainsFunc(s.effective(env, field, ""), func(v string) bool { return strings.EqualFold(v, want) })
+}
+
+type daemonSet struct {
+	Spec struct {
+		Template struct {
+			Spec struct {
+				Containers []struct {
+					Name string `json:"name"`
+					Env  []struct {
+						Name      string `json:"name"`
+						Value     string `json:"value"`
+						ValueFrom any    `json:"valueFrom"`
+					} `json:"env"`
+					EnvFrom []any `json:"envFrom"`
+				} `json:"containers"`
+			} `json:"spec"`
+		} `json:"template"`
+	} `json:"spec"`
+}
+
+// unreadable reports an error that is a final answer: the setting cannot be
+// read with this account or does not exist.
+func unreadable(err error) bool { return kube.IsForbidden(err) || kube.IsNotFound(err) }
+
+func (n *Network) daemonSetPath() string {
+	return "/apis/apps/v1/namespaces/" + n.daemonNamespace + "/daemonsets/" + n.daemonName
+}
+
+// Capabilities reads the version of Calico and the effective settings of
+// Felix: the environment of its DaemonSet, which overrides, and the
+// FelixConfiguration resources. A setting that cannot be read counts as not
+// holding.
+func (n *Network) Capabilities(ctx context.Context) (isolation.Capabilities, error) {
+	c := isolation.Capabilities{
+		Platform: "calico", Support: isolation.Unverified,
+		Features: map[string]bool{
+			kubernetes.FeatureHostDrop: false, kubernetes.FeatureNoSpoofing: false, kubernetes.FeatureIPv6: false,
+		},
+	}
+	var ds daemonSet
+	if err := n.api.Get(ctx, n.daemonSetPath(), &ds); err != nil {
+		if !unreadable(err) {
+			return isolation.Capabilities{}, fmt.Errorf("calico: read the DaemonSet of Felix: %w", err)
+		}
+		c.Support = isolation.Incompatible
+		c.Notes = append(c.Notes, "the DaemonSet "+n.daemonNamespace+"/"+n.daemonName+" cannot be read")
+		return c, nil
+	}
+	s := settings{env: map[string]string{}, unreadable: true}
+	for _, container := range ds.Spec.Template.Spec.Containers {
+		if container.Name != "calico-node" {
+			continue
+		}
+		s.unreadable = len(container.EnvFrom) > 0
+		for _, e := range container.Env {
+			name := strings.ToUpper(e.Name)
+			if !strings.HasPrefix(name, "FELIX_") {
+				continue
+			}
+			if e.ValueFrom != nil {
+				s.unreadable = true
+				continue
+			}
+			s.env[name] = e.Value
+		}
+	}
+	var err error
+	s.configs, err = calicoList[felixConfig](ctx, n, "/felixconfigurations")
+	if err != nil {
+		var answer *kubernetes.APIError
+		if errors.As(err, &answer) && !unreadable(err) {
+			return isolation.Capabilities{}, err
+		}
+		s.unreadable = true
+		c.Notes = append(c.Notes, "the FelixConfiguration resources cannot be read")
+	}
+	if s.unreadable {
+		c.Notes = append(c.Notes, "the effective settings of Felix cannot be read")
+	}
+	c.Features[kubernetes.FeatureHostDrop] = s.holds(felix{"FELIX_DEFAULTENDPOINTTOHOSTACTION", "defaultEndpointToHostAction", "Drop"})
+	c.Features[kubernetes.FeatureNoSpoofing] = s.holds(felix{"FELIX_WORKLOADSOURCESPOOFING", "workloadSourceSpoofing", "Disabled"})
+	c.Features[kubernetes.FeatureIPv6] = s.holds(felix{"FELIX_IPV6SUPPORT", "ipv6Support", "true"})
+
+	dataplane := "iptables"
+	switch {
+	case s.any("FELIX_BPFENABLED", "bpfEnabled", "true"):
+		dataplane = "ebpf"
+	case s.any("FELIX_NFTABLESMODE", "nftablesMode", "Enabled"):
+		dataplane = "nftables"
+	}
+	c.Version = "unknown"
+	for _, group := range groups() {
+		var info struct {
+			Spec struct {
+				CalicoVersion string `json:"calicoVersion"`
+			} `json:"spec"`
+		}
+		err := n.api.Get(ctx, group+"/clusterinformations/default", &info)
+		if err == nil && info.Spec.CalicoVersion != "" {
+			c.Version = kube.Clean(info.Spec.CalicoVersion)
+			break
+		}
+		if err != nil && !unreadable(err) {
+			return isolation.Capabilities{}, fmt.Errorf("calico: read the version: %w", err)
+		}
+	}
+	c.Platform = "calico " + c.Version + " (" + dataplane + ")"
+	return c, nil
+}

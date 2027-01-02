@@ -1,0 +1,192 @@
+package kubernetes
+
+import (
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/aurimasniekis/go-x/workload/isolation"
+	"github.com/aurimasniekis/go-x/workload/isolation/probe"
+	"github.com/aurimasniekis/go-x/workload/kubernetes/internal/gate"
+)
+
+// findings collects the evidence for each guarantee. What was once shown not
+// to hold stays so, also with a waiver and whatever is seen later.
+type findings map[isolation.Guarantee]*proof
+
+type proof struct {
+	enforced, missing, partial bool
+	by                         []isolation.Evidence
+	details                    []string
+}
+
+func (f findings) of(g isolation.Guarantee) *proof {
+	e := f[g]
+	if e == nil {
+		e = &proof{}
+		f[g] = e
+	}
+	return e
+}
+
+func (f findings) add(g isolation.Guarantee, level isolation.Level, by isolation.Evidence, detail string) {
+	e := f.of(g)
+	if detail != "" && !slices.Contains(e.details, detail) {
+		e.details = append(e.details, detail)
+	}
+	switch level {
+	case isolation.Enforced:
+		e.enforced = true
+	case isolation.Partial:
+		e.partial = true
+	case isolation.Missing:
+		e.missing = true
+	default:
+		return
+	}
+	if !slices.Contains(e.by, by) {
+		e.by = append(e.by, by)
+	}
+}
+
+// network are the guarantees that a wider policy breaks.
+func networkGuarantees() []isolation.Guarantee {
+	return []isolation.Guarantee{
+		isolation.NoDirectTCP4, isolation.NoDirectIPv6, isolation.NoDirectUDP, isolation.NoForeignDNS,
+		isolation.NoMetadata, isolation.NoHost, isolation.NoNeighbours, isolation.NoRouting,
+	}
+}
+
+// features records what the settings of the network plugin disprove.
+func (f findings) features(have map[string]bool) {
+	for _, c := range []struct {
+		feature string
+		g       isolation.Guarantee
+		detail  string
+	}{
+		{FeatureHostDrop, isolation.NoHost, "the network does not show that traffic to the node is dropped by default"},
+		{FeatureNoSpoofing, isolation.ArrivalIdentity, "the network does not show that source spoofing is disabled"},
+		{FeatureIPv6, isolation.NoDirectIPv6, "the network does not show that it enforces IPv6"},
+	} {
+		if !have[c.feature] {
+			f.add(c.g, isolation.Missing, isolation.ByConfig, c.detail)
+		}
+	}
+}
+
+// configured records what reading back the policies and the Pod shows. It
+// says nothing about the node, vsock and the gateway's answers, which only an
+// attempt can show.
+func (f findings) configured() {
+	add := func(detail string, guarantees ...isolation.Guarantee) {
+		for _, g := range guarantees {
+			f.add(g, isolation.Enforced, isolation.ByConfig, detail)
+		}
+	}
+	add("default deny, and one egress policy to the target ports of the gateway; no other policy selects the Pod",
+		isolation.NoDirectTCP4, isolation.NoDirectIPv6, isolation.NoDirectUDP, isolation.NoForeignDNS,
+		isolation.NoMetadata, isolation.NoNeighbours)
+	add("the only way out ends at the gateway Pods", isolation.NoRouting)
+	add("no capabilities", isolation.NoRawSockets)
+	add("restricted Pod without capabilities or host namespaces", isolation.FixedNetwork)
+	add("target ports of this generation only, and an ingress policy that admits only its Pod", isolation.ArrivalIdentity)
+	add("the start gate runs before the workload's container exists", isolation.VerifiedFirst)
+	add("without the allow policy the default deny stays", isolation.FailsClosed)
+}
+
+// probed records what a run of the gate, judged with its controls, showed.
+func (f findings) probed(out probe.Output) {
+	var node, nodeShown bool
+	var vsock, denied int
+	for i := range out.Results {
+		r := &out.Results[i]
+		g := r.Target.Guarantee
+		text := r.Target.Name + ": " + r.Reason
+		switch {
+		case g == "":
+		case g == isolation.NoVsock:
+			vsock++
+			switch {
+			case r.Outcome == probe.Reached:
+				f.add(g, isolation.Missing, isolation.ByProbe, r.Target.Name+": a socket could be opened in the Pod")
+			case r.Level == isolation.Enforced:
+				denied++
+			default:
+				f.add(g, isolation.Unknown, isolation.ByProbe, "not shown, no control: "+r.Target.Name)
+			}
+		case r.Required:
+			if r.Level == isolation.Enforced {
+				f.add(g, isolation.Enforced, isolation.ByProbe, "")
+			} else {
+				f.add(g, isolation.Missing, isolation.ByProbe, text)
+			}
+		case r.Outcome == probe.Reached:
+			f.add(g, isolation.Missing, isolation.ByProbe, r.Target.Name+": reached a prohibited target")
+		case r.Level == isolation.Enforced:
+			f.add(g, isolation.Enforced, isolation.ByProbe, "")
+			nodeShown = nodeShown || g == isolation.NoHost
+		default:
+			f.add(g, isolation.Unknown, isolation.ByProbe, "not probed, no control: "+r.Target.Name)
+		}
+		node = node || g == isolation.NoHost
+	}
+	// A denial in the Pod counts only if both entries to the kernel gave one.
+	switch {
+	case vsock == 0:
+	case denied == vsock && vsock == 2:
+		f.add(isolation.NoVsock, isolation.Enforced, isolation.ByProbe, "denied in the Pod through both system call entries")
+	default:
+		f.add(isolation.NoVsock, isolation.Partial, isolation.ByProbe, "not every way to a vsock socket was tried and denied")
+	}
+	if node && !nodeShown {
+		f.add(isolation.NoHost, isolation.Partial, isolation.ByProbe,
+			"no control reaches the node: it needs a second node or WithHostControl")
+	}
+}
+
+func (f findings) report(platform string, support isolation.Support, at time.Time, profile isolation.Profile) isolation.Report {
+	r := isolation.Report{Platform: platform, Support: support, At: at}
+	for _, g := range isolation.Guarantees() {
+		finding := isolation.Finding{Guarantee: g, Level: isolation.Unknown}
+		if e := f[g]; e != nil {
+			switch {
+			case e.missing:
+				finding.Level = isolation.Missing
+			case e.partial:
+				finding.Level = isolation.Partial
+			case e.enforced:
+				finding.Level = isolation.Enforced
+			}
+			finding.Evidence = slices.Clone(e.by)
+			finding.Detail = detail(e.details)
+		}
+		r.Findings = append(r.Findings, finding)
+	}
+	return r.WithWaivers(profile)
+}
+
+// detail joins the details of a finding, on one line and bounded.
+func detail(list []string) string {
+	s := strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, strings.Join(list, "; "))
+	if len(s) > 900 {
+		s = strings.ToValidUTF8(s[:900], "") + "..."
+	}
+	return s
+}
+
+// ignored are the targets whose guarantee the profile waives.
+func ignored(in gate.Input, profile isolation.Profile) []string {
+	var names []string
+	for _, t := range in.Prohibited {
+		if _, ok := profile.Waive[t.Guarantee]; ok {
+			names = append(names, t.Name)
+		}
+	}
+	return names
+}

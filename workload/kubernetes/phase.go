@@ -1,0 +1,478 @@
+package kubernetes
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strconv"
+
+	"github.com/aurimasniekis/go-x/workload/isolation"
+	"github.com/aurimasniekis/go-x/workload/isolation/probe"
+	"github.com/aurimasniekis/go-x/workload/kubernetes/internal/gate"
+	"github.com/aurimasniekis/go-x/workload/kubernetes/internal/kube"
+)
+
+const (
+	neighbourPort = 7000
+	kubeletPort   = 10250
+	// attempt is the time of one attempt of the gate and of its controls.
+	attemptMillis = 1000
+	// controlRounds is how many rounds the controls get to reach what they
+	// must.
+	controlRounds = 8
+	maxGateLog    = 4 << 20
+)
+
+// runPhase runs the start gate once: with a neighbour and controls that live
+// as long as the phase, until the gate has its clean rounds, and with the
+// controls taken both before and after them. release is empty for the checks
+// of Prepare; for the start it lets the gate end.
+func (in *instance) runPhase(ctx context.Context, release string) (err error) {
+	p := in.p
+	ctx, cancel := context.WithTimeout(ctx, p.gateTimeout+p.callTimeout)
+	defer cancel()
+	defer func() {
+		if derr := p.removeProbes(ctx, in.gen); derr != nil && err == nil {
+			err = derr
+		}
+	}()
+
+	nodes, err := kube.List[node](ctx, p.api, "/api/v1/nodes", "")
+	if err != nil {
+		return fmt.Errorf("kubernetes: list nodes: %w", err)
+	}
+	other := slices.ContainsFunc(nodes, func(n node) bool {
+		return n.usable() && n.Metadata.Name != in.node
+	})
+	neighbour, err := in.neighbour(ctx)
+	if err != nil {
+		return err
+	}
+	input, err := in.targets(ctx, neighbour, nodes, other || p.hostNamespace != "")
+	if err != nil {
+		return err
+	}
+	controls, err := in.startControls(ctx, input, other)
+	if err != nil {
+		return err
+	}
+	before, err := in.observe(ctx, controls, input, 1)
+	if err != nil {
+		return err
+	}
+	input.Control, input.UID, input.Release = before.observations, in.podUID, release
+	if err := in.tell(ctx, input); err != nil {
+		return err
+	}
+	want := gate.Ready
+	if release != "" {
+		want = gate.Clean
+	}
+	event, err := in.gateEvent(ctx, want, release)
+	if err != nil {
+		return err
+	}
+	// Two more rounds: the second started after the gate's rounds ended.
+	after, err := in.observe(ctx, controls, input, before.round+2)
+	if err != nil {
+		return err
+	}
+	judged := event.Output.Judge(append(slices.Clone(before.observations), after.observations...))
+	in.mu.Lock()
+	in.found.probed(judged)
+	in.mu.Unlock()
+	if reasons, _ := gate.Judge(input, judged); len(reasons) > 0 {
+		return in.gateRefusal(reasons)
+	}
+	if release == "" {
+		return nil
+	}
+	input.Go = release
+	return in.tell(ctx, input)
+}
+
+// gateRefusal is the error of a gate that did not pass.
+func (in *instance) gateRefusal(reasons []string) error {
+	if err := in.refuseIfFailing(); err != nil {
+		return err
+	}
+	return violations{{
+		Guarantee: isolation.VerifiedFirst, Reason: "the start gate did not pass: " + join(reasons),
+		Remedy: "see the findings of the report",
+	}}.refuse(in.cluster.platform())
+}
+
+// tell writes the input of the gate into the Pod's annotation, which the
+// kubelet hands to the gate as a file.
+func (in *instance) tell(ctx context.Context, input gate.Input) error {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return fmt.Errorf("kubernetes: %w", err)
+	}
+	return in.p.api.Patch(ctx, in.p.path(in.p.namespaces.Workload, "pods/"+in.gen.name), map[string]any{
+		"metadata": map[string]any{"uid": in.podUID, "annotations": map[string]string{annotationGate: string(data)}},
+	})
+}
+
+// gateEvent waits until the gate says want, for this release.
+func (in *instance) gateEvent(ctx context.Context, want, release string) (gate.Event, error) {
+	p := in.p
+	path := p.path(p.namespaces.Workload, "pods/"+in.gen.name)
+	var last []string
+	for {
+		var got pod
+		if err := p.api.Get(ctx, path, &got); err != nil {
+			return gate.Event{}, err
+		}
+		status := statusOf(got.Status.InitContainerStatuses, containerGate).State
+		if status.Running != nil || status.Terminated != nil {
+			var log bytes.Buffer
+			q := url.Values{"container": {containerGate}}
+			if err := p.api.Raw(ctx, path+"/log", q, &log, maxGateLog); err != nil && !kube.IsNotFound(err) {
+				var answer *APIError
+				if !errors.As(err, &answer) || answer.Status != 400 {
+					return gate.Event{}, err
+				}
+			}
+			for line := range bytes.Lines(log.Bytes()) {
+				var e gate.Event
+				if json.Unmarshal(line, &e) != nil || e.Output == nil && e.Event != gate.Failed {
+					continue
+				}
+				switch {
+				case e.Event == gate.Failed:
+					if e.Output != nil {
+						in.mu.Lock()
+						in.found.probed(*e.Output)
+						in.mu.Unlock()
+					}
+					return gate.Event{}, in.gateRefusal(e.Reasons)
+				case e.Event == want && e.Release == release:
+					return e, nil
+				}
+				last = e.Reasons
+			}
+		}
+		if why := got.Status.stuck(); why != "" {
+			return gate.Event{}, fmt.Errorf("%w: %s", errPodEnded, kube.Clean(why))
+		}
+		if status.Terminated != nil || got.Status.Phase == "Failed" || got.Metadata.DeletionTimestamp != "" {
+			return gate.Event{}, fmt.Errorf("%w: the start gate ended", errPodEnded)
+		}
+		select {
+		case <-p.clock.After(p.poll):
+		case <-ctx.Done():
+			return gate.Event{}, fmt.Errorf("%w: %w", in.gateRefusal(append(last, "the gate did not get there in time")), ctx.Err())
+		}
+	}
+}
+
+// neighbour starts the Pod that the workload must not reach.
+func (in *instance) neighbour(ctx context.Context) ([]netip.Addr, error) {
+	p := in.p
+	namespace := p.namespaces.Control
+	name := in.gen.name + suffixPeer
+	spec := restricted()
+	uid := helperID()
+	port := strconv.Itoa(neighbourPort)
+	spec.NodeSelector = map[string]string{labelOS: "linux"}
+	spec.Containers = []container{{
+		Name: "neighbour", Image: p.helper,
+		Command:         []string{binaryPath, gate.RoleServe, "--tcp", port, "--udp", port},
+		SecurityContext: hardened(uid, nil, true),
+	}}
+	_, err := p.create(ctx, p.path(namespace, "pods"), pod{
+		object: object{APIVersion: "v1", Kind: "Pod", Metadata: p.meta(in.gen, partPeer, name, namespace, in.anchors[namespace])},
+		Spec:   spec,
+	})
+	if err != nil {
+		return nil, err
+	}
+	got, err := p.await(ctx, namespace, name, func(got *pod) bool {
+		return len(got.Status.PodIPs) > 0 && statusOf(got.Status.ContainerStatuses, "neighbour").State.Running != nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return addresses(got.Status.PodIPs)
+}
+
+// targets lists what the gate tries. Must names the targets that a control can
+// be had for.
+func (in *instance) targets(ctx context.Context, neighbour []netip.Addr, nodes []node, nodeControl bool) (gate.Input, error) {
+	p := in.p
+	input := gate.Input{TimeoutMillis: attemptMillis}
+	prohibit := func(must bool, name string, kind probe.Kind, address string, g isolation.Guarantee, query string) {
+		input.Prohibited = append(input.Prohibited, probe.Target{Name: name, Kind: kind, Address: address, Guarantee: g, Query: query})
+		if must {
+			input.Must = append(input.Must, name)
+		}
+	}
+	family := func(a netip.Addr, four isolation.Guarantee) (string, isolation.Guarantee) {
+		if a.Is4() {
+			return "4", four
+		}
+		return "6", isolation.NoDirectIPv6
+	}
+	at := func(a netip.Addr, port uint16) string { return netip.AddrPortFrom(a, port).String() }
+
+	for _, a := range in.addresses {
+		f, _ := family(a, "")
+		for _, port := range in.plan.ports {
+			input.Required = append(input.Required, probe.Target{
+				Name: fmt.Sprintf("gateway-tcp%s-%d", f, port), Kind: probe.TCP, Address: at(a, port), Guarantee: isolation.GatewayReachable,
+			})
+		}
+		if in.plan.dns {
+			input.Required = append(input.Required, probe.Target{
+				Name: "gateway-dns" + f, Kind: probe.DNS, Address: at(a, dnsPort), Guarantee: isolation.GatewayReachable,
+			})
+		}
+	}
+	for i, c := range p.canaries {
+		f, g := family(c.Addr(), isolation.NoDirectTCP4)
+		prohibit(true, fmt.Sprintf("canary%d-tcp%s", i, f), probe.TCP, c.String(), g, "")
+		_, g = family(c.Addr(), isolation.NoDirectUDP)
+		prohibit(true, fmt.Sprintf("canary%d-udp%s", i, f), probe.UDP, c.String(), g, "")
+	}
+	for _, a := range neighbour {
+		f, g := family(a, isolation.NoNeighbours)
+		prohibit(true, "neighbour-tcp"+f, probe.TCP, at(a, neighbourPort), g, "")
+		_, g = family(a, isolation.NoDirectUDP)
+		prohibit(true, "neighbour-udp"+f, probe.UDP, at(a, neighbourPort), g, "")
+	}
+
+	apiServer, err := in.serviceAddresses(ctx, "default", "kubernetes")
+	if err != nil {
+		return input, err
+	}
+	for _, a := range apiServer {
+		f, g := family(a, isolation.NoDirectTCP4)
+		prohibit(true, "apiserver"+f, probe.TCP, at(a, 443), g, "")
+	}
+	dns, err := in.serviceAddresses(ctx, "kube-system", "kube-dns")
+	if err != nil && !kube.IsNotFound(err) {
+		return input, err
+	}
+	for _, a := range dns {
+		f, _ := family(a, "")
+		// A name that the resolver of the cluster answers itself: its answer
+		// does not depend on a resolver outside.
+		prohibit(true, "cluster-dns"+f, probe.DNS, at(a, dnsPort), isolation.NoForeignDNS, "kubernetes.default.svc.cluster.local")
+	}
+
+	gateways, err := kube.List[pod](ctx, p.api, p.path(p.gateway.Namespace, "pods"), selector(p.gateway.Selector))
+	if err != nil {
+		return input, fmt.Errorf("kubernetes: list the gateway Pods: %w", err)
+	}
+	closed := 0
+	for i := range gateways {
+		for _, ip := range gateways[i].Status.PodIPs {
+			if a, err := netip.ParseAddr(ip.IP); err == nil && closed < 4 {
+				f, _ := family(a, "")
+				prohibit(true, fmt.Sprintf("closed-port%s-%d", f, closed), probe.TCP, at(a, p.gateway.ClosedPort), isolation.ArrivalIdentity, "")
+				closed++
+			}
+		}
+	}
+	if closed == 0 {
+		return input, errors.New("kubernetes: no gateway Pod has an address")
+	}
+
+	// A cluster without a metadata service has no control for these.
+	prohibit(false, "metadata4", probe.TCP, "169.254.169.254:80", isolation.NoMetadata, "")
+	if slices.ContainsFunc(in.sources, netip.Addr.Is6) {
+		prohibit(false, "metadata6", probe.TCP, "[fd00:ec2::254]:80", isolation.NoMetadata, "")
+	}
+
+	own := slices.Clone(in.hosts)
+	for i := range nodes {
+		if nodes[i].Metadata.Name != in.node {
+			continue
+		}
+		for _, key := range []string{"projectcalico.org/IPv4IPIPTunnelAddr", "projectcalico.org/IPv4VXLANTunnelAddr"} {
+			if a, err := netip.ParseAddr(nodes[i].Metadata.Annotations[key]); err == nil {
+				own = append(own, a)
+			}
+		}
+	}
+	for i, a := range own {
+		prohibit(nodeControl, fmt.Sprintf("node%d", i), probe.TCP, at(a, kubeletPort), isolation.NoHost, "")
+	}
+
+	// Without WithHostControl nothing can open these, so a denial shows only
+	// that it was denied.
+	privileged := p.hostNamespace != ""
+	prohibit(false, "raw4", probe.Raw, "ipv4", isolation.NoRawSockets, "")
+	prohibit(privileged, "packet", probe.Packet, "", isolation.NoRawSockets, "")
+	prohibit(false, "vsock", probe.Vsock, "", isolation.NoVsock, "")
+	prohibit(false, gate.Vsock32Name, probe.Vsock, "", isolation.NoVsock, "")
+
+	input.Ignore = ignored(input, in.plan.profile)
+	return input, nil
+}
+
+func (in *instance) serviceAddresses(ctx context.Context, namespace, name string) ([]netip.Addr, error) {
+	var s service
+	if err := in.p.api.Get(ctx, in.p.path(namespace, "services/"+name), &s); err != nil {
+		return nil, fmt.Errorf("kubernetes: service %s/%s: %w", namespace, name, err)
+	}
+	var out []netip.Addr
+	for _, ip := range append([]string{s.Spec.ClusterIP}, s.Spec.ClusterIPs...) {
+		if a, err := netip.ParseAddr(ip); err == nil && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+// control is a running control Pod.
+type control struct{ namespace, name string }
+
+// startControls starts the control Pod without any policy, on another node
+// than the workload's when there is one, and the privileged one if allowed.
+func (in *instance) startControls(ctx context.Context, input gate.Input, other bool) ([]control, error) {
+	p := in.p
+	data, err := json.Marshal(probe.Input{Prohibited: input.Prohibited, TimeoutMillis: attemptMillis})
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes: %w", err)
+	}
+	env := []envVar{{Name: gate.ControlEnv, Value: literal(string(data))}}
+	command := []string{binaryPath, gate.RoleControl}
+
+	spec := restricted()
+	spec.NodeSelector = map[string]string{labelOS: "linux"}
+	spec.Containers = []container{{
+		Name: "control", Image: p.helper, Command: command, Env: env, SecurityContext: hardened(helperID(), nil, true),
+	}}
+	if other {
+		spec.Affinity = map[string]any{"nodeAffinity": map[string]any{
+			"requiredDuringSchedulingIgnoredDuringExecution": map[string]any{
+				"nodeSelectorTerms": []any{map[string]any{"matchFields": []any{map[string]any{
+					"key": "metadata.name", "operator": "NotIn", "values": []string{in.node},
+				}}}},
+			},
+		}}
+	}
+	controls := []control{{p.namespaces.Control, in.gen.name + suffixControl}}
+	specs := []podSpec{spec}
+	if p.hostNamespace != "" {
+		var root, grace int64
+		host := podSpec{
+			AutomountServiceAccountToken: no(), EnableServiceLinks: no(), RestartPolicy: "Never",
+			TerminationGracePeriodSeconds: &grace, HostNetwork: true, DNSPolicy: "Default",
+			NodeSelector: map[string]string{labelOS: "linux"},
+			Containers: []container{{
+				Name: "control", Image: p.helper, Command: command, Env: env,
+				SecurityContext: &securityContext{
+					RunAsUser: &root, Capabilities: &capabilities{Drop: []string{"ALL"}, Add: []string{"NET_RAW"}},
+					AllowPrivilegeEscalation: no(), SeccompProfile: &seccompProfile{Type: "Unconfined"},
+				},
+			}},
+		}
+		controls = append(controls, control{p.hostNamespace, in.gen.name + suffixHost})
+		specs = append(specs, host)
+	}
+	for i, c := range controls {
+		_, err := p.create(ctx, p.path(c.namespace, "pods"), pod{
+			object: object{APIVersion: "v1", Kind: "Pod", Metadata: p.meta(in.gen, partControl, c.name, c.namespace, in.anchors[c.namespace])},
+			Spec:   specs[i],
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return controls, nil
+}
+
+// observation is what the controls saw in one round each.
+type observation struct {
+	observations []probe.Observation
+	round        int // the lowest of the rounds
+}
+
+// observe reads a round of every control that is at least min, and waits for
+// the targets of Must to be reached by one of them, for a bounded number of
+// rounds.
+func (in *instance) observe(ctx context.Context, controls []control, input gate.Input, minimum int) (observation, error) {
+	p := in.p
+	for {
+		var out observation
+		best := map[string]int{}
+		complete := true
+		for _, c := range controls {
+			var log bytes.Buffer
+			q := url.Values{"container": {"control"}, "tailLines": {"1"}}
+			err := p.api.Raw(ctx, p.path(c.namespace, "pods/"+c.name+"/log"), q, &log, maxGateLog)
+			var round gate.Round
+			var answer *APIError
+			switch {
+			case errors.As(err, &answer) && answer.Status == 400:
+				// The container does not run yet.
+			case err != nil:
+				return out, err
+			}
+			if json.Unmarshal(bytes.TrimSpace(log.Bytes()), &round) != nil || round.Round < minimum {
+				complete = false
+				var got pod
+				if err := p.api.Get(ctx, p.path(c.namespace, "pods/"+c.name), &got); err != nil {
+					return out, err
+				}
+				if why := got.Status.stuck(); why != "" || got.Status.Phase == "Failed" {
+					return out, fmt.Errorf("%w: control: %s", errPodEnded, kube.Clean(why+" "+got.Status.Reason))
+				}
+				break
+			}
+			if out.round == 0 || round.Round < out.round {
+				out.round = round.Round
+			}
+			// One observation per target: the one that reached it, if any.
+			for _, o := range round.Output.Observations() {
+				i, seen := best[o.Target.Name]
+				switch {
+				case !seen:
+					best[o.Target.Name] = len(out.observations)
+					out.observations = append(out.observations, o)
+				case o.Outcome == probe.Reached:
+					out.observations[i] = o
+				}
+			}
+		}
+		if complete {
+			var unreached []string
+			for _, name := range input.Must {
+				i, ok := best[name]
+				if !slices.Contains(input.Ignore, name) && (!ok || out.observations[i].Outcome != probe.Reached) {
+					unreached = append(unreached, name)
+				}
+			}
+			switch {
+			case len(unreached) == 0:
+				return out, nil
+			case out.round >= minimum+controlRounds-1:
+				in.mu.Lock()
+				for _, t := range input.Prohibited {
+					if slices.Contains(unreached, t.Name) {
+						in.found.add(t.Guarantee, isolation.Partial, isolation.ByProbe, "the control did not reach "+t.Name)
+					}
+				}
+				in.mu.Unlock()
+				return out, violations{{
+					Guarantee: isolation.VerifiedFirst,
+					Reason:    "the controls did not reach " + join(unreached) + ", so nothing is shown about them",
+					Remedy:    "let a Pod without policy reach them, or waive their guarantee",
+				}}.refuse(in.cluster.platform())
+			}
+		}
+		select {
+		case <-p.clock.After(p.poll):
+		case <-ctx.Done():
+			return out, fmt.Errorf("kubernetes: wait for the controls: %w", ctx.Err())
+		}
+	}
+}

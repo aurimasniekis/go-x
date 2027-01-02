@@ -109,6 +109,7 @@
 /workload/bootstrap/ @aurimasniekis
 /workload/identity/ @aurimasniekis
 /workload/isolation/ @aurimasniekis
+/workload/kubernetes/ @aurimasniekis
 /wsserver/ @aurimasniekis
 
 # END MODULES
