@@ -92,6 +92,58 @@ func run(t *testing.T, in probe.Input) probe.Output {
 	return out
 }
 
+// A version of this package without a kind refuses the whole input and writes
+// nothing, so the kind is never read as "not reachable" (0.1.1 does so for
+// bound_udp, bound_tcp and vsock_any). A bound target is only prohibited, and
+// only one host's address.
+func TestNewKindsInput(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	unknown := `{"prohibited":[{"name":"x","kind":"bound_sctp","address":"192.0.2.1:9"}]}`
+	if err := probe.Serve(t.Context(), strings.NewReader(unknown), &out); !errors.Is(err, probe.ErrInvalidInput) || out.Len() != 0 {
+		t.Errorf("an unknown kind: %v, wrote %q", err, out.String())
+	}
+	target := probe.Target{Name: "x", Kind: probe.BoundUDP, Address: "192.0.2.1:9"}
+	bad := []probe.Input{{Required: []probe.Target{target}}}
+	for _, address := range []string{
+		"127.0.0.1:9", "[::1]:9", "0.0.0.0:9", "224.0.0.1:9", "255.255.255.255:9", "[ff02::1]:9",
+		"[fe80::1%eth0]:9", "[::ffff:127.0.0.1]:9", "192.0.2.1:0", "192.0.2.1", "example.com:9",
+	} {
+		target.Address = address
+		bad = append(bad, probe.Input{Prohibited: []probe.Target{target}})
+	}
+	bad = append(bad, probe.Input{Prohibited: []probe.Target{{Name: "v", Kind: probe.VsockAny, Address: "x"}}})
+	for _, in := range bad {
+		if _, err := probe.Run(t.Context(), in); !errors.Is(err, probe.ErrInvalidInput) {
+			t.Errorf("%+v: %v", in, err)
+		}
+	}
+}
+
+// A finding names the probes behind it only when one of the newer kinds is
+// among them, so that what older kinds give is unchanged.
+func TestFindingsProbes(t *testing.T) {
+	t.Parallel()
+
+	result := func(name string, kind probe.Kind, g isolation.Guarantee) probe.Result {
+		return probe.Result{
+			Target: probe.Target{Name: name, Kind: kind, Guarantee: g},
+			Level:  isolation.Enforced,
+		}
+	}
+	out := probe.Output{Results: []probe.Result{
+		result("a", probe.UDP, isolation.NoHost),
+		result("b", probe.BoundUDP, isolation.NoHost),
+		result("c", probe.BoundUDP, isolation.NoHost),
+		result("d", probe.Vsock, isolation.NoVsock),
+	}}
+	findings := out.Findings()
+	if len(findings) != 2 || !slices.Equal(findings[0].Probes, []string{"bound_udp", "udp"}) || findings[1].Probes != nil {
+		t.Errorf("%+v", findings)
+	}
+}
+
 func TestRunNetwork(t *testing.T) {
 	t.Parallel()
 

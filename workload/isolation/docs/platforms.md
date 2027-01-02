@@ -114,6 +114,16 @@ how the suite learns that something was left, or that a process ran.
 | `sweep` | `Objects`, `Workload`, `Restart` |
 | `target` | `Foreign` |
 | `gateway-token` | `Objects`, `Visible` |
+| `probes` | `Objects` |
+
+`probes` reads the reports of `Validate` and `Prepare`: an enforced
+`network.no_host` must list `bound_udp` in its `Probes`, and an enforced
+`host.no_vsock` `vsock_any`. A platform whose host has a route back to the
+workload sets `HostRoutesBack` in its fixture, and `bound_connect` together with
+`udp` then does for `network.no_host` too; see [probing](probe.md). `probe.Output.Findings` fills the field; a
+platform that merges findings with its own keeps it. The rule reads what the
+platform says and cannot see a probe run. A platform that passed the suite of
+an earlier version fails this rule until it runs the two probes.
 
 Set `NeedsToken` if the platform needs `Launch.GatewayToken`. Do not call
 `t.Parallel` in the function that returns the fixture. `Timeout` bounds each

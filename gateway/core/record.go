@@ -30,7 +30,8 @@ type Summary struct {
 	// Code is "" for a flow that ran to its end. Otherwise it is the refusal
 	// code, or why the flow was cut: "disconnected", "revoked",
 	// "cut", "identity_expired", "shutting_down", "idle", "client_gone",
-	// "upstream_error" or "internal_error".
+	// "upstream_error", "response_too_large" or "internal_error". On a
+	// [Resolver] that fails, panics or exits it is "upstream_error".
 	Code string
 	// Sent and Received count the bytes of bodies and tunnels toward the
 	// upstream and toward the client.
@@ -44,6 +45,7 @@ type flowInfo struct {
 	request  *http.Request // nil for a connection without HTTP of its own
 	remote   net.Addr      // of such a connection
 	hidden   bool          // its ClientHello may hide the server name
+	route    *route        // of a service endpoint
 	identity Identity
 	op       Operation
 	verdict  Verdict
@@ -76,6 +78,9 @@ func (g *Gateway) event(info *flowInfo, action string, outcome audit.Outcome, re
 	}
 	if op.Entry != "" && op.Entry != EntryProxy {
 		e.Details["entry"] = string(op.Entry)
+	}
+	if op.Endpoint != "" {
+		e.Details["endpoint"] = op.Endpoint
 	}
 	if info.identity.Tenant != "" {
 		e.Details["tenant"] = info.identity.Tenant
@@ -134,6 +139,14 @@ func (g *Gateway) recordStart(ctx context.Context, info *flowInfo) (ok bool) {
 	return ok || info.verdict.Credential == "" && !info.verdict.AuditRequired
 }
 
+// endUnfinished records the end of a recorded start that has none, when the
+// application's code panicked or exited. It is deferred.
+func (g *Gateway) endUnfinished(ctx context.Context, info *flowInfo) {
+	if !info.ended {
+		g.recordEnd(ctx, info, Summary{Code: refuseInternal().code})
+	}
+}
+
 // recordEnd records how an allowed operation ended.
 func (g *Gateway) recordEnd(ctx context.Context, info *flowInfo, s Summary) {
 	info.ended = true
@@ -147,9 +160,21 @@ func (g *Gateway) recordEnd(ctx context.Context, info *flowInfo, s Summary) {
 		// taken effect, so this is not a failure of the operation.
 		action = "gateway.cancel"
 	}
-	g.record(ctx, g.event(info, action, outcome, s.Code, map[string]any{
-		"status": s.Status, "sent": s.Sent, "received": s.Received,
-	}))
+	details := map[string]any{"status": s.Status, "sent": s.Sent, "received": s.Received}
+	// Those of a connection that is inspected do not count: every request in
+	// it has its own.
+	if v := info.verdict; info.op.Protocol != ProtocolConnect {
+		if !v.RequestHeaders.empty() {
+			details["request_headers"] = v.RequestHeaders.names()
+		}
+		if !v.ResponseHeaders.empty() {
+			details["response_headers"] = v.ResponseHeaders.names()
+		}
+		if v.MaxResponse != 0 {
+			details["max_response"] = responseLimit(v)
+		}
+	}
+	g.record(ctx, g.event(info, action, outcome, s.Code, details))
 	g.summarize(info, s)
 }
 

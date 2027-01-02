@@ -41,6 +41,7 @@
 // The suite sees a platform only through the Platform interface and the hooks.
 // It cannot show that the isolation itself holds: that is what the platform's
 // probes and its own tests against a real system are for. It also does not
+// see a probe run: [RuleProbes] reads what a report names. It does not
 // crash a Validate, so that Sweep removes the remains of one is for the
 // platform's own tests. It finds the token only as it is, not encoded, hashed
 // or split, and only where a method or a hook shows it; it does not check that

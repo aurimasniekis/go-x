@@ -232,7 +232,8 @@ func TestFailureNeverOpensPassthrough(t *testing.T) {
 		}},
 		{
 			row: "decider timeout", code: "decision_unavailable", decide: hang, connect: handshake(good),
-			opts: []gateway.Option{gateway.WithDecideTimeout(50 * time.Millisecond)},
+			// The limit is also that of the authentication before it.
+			opts: []gateway.Option{gateway.WithDecideTimeout(time.Second)},
 		},
 		{row: "decider panic", code: "decision_unavailable", connect: handshake(good), decide: func(context.Context, gateway.Operation, bool) (gateway.Verdict, error) {
 			panic("boom")
