@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/aurimasniekis/go-x/compare/auditbuffer/v0.2.0...auditbuffer/v0.2.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **auditbuffer:** report a refusal only once the event is stored as dead ([#718](https://github.com/aurimasniekis/go-x/issues/718)) ([beefc61](https://github.com/aurimasniekis/go-x/commit/beefc61df23a88ff4f5bd0a50dc99b4d72e2296c))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/auditbuffer/v0.1.0...auditbuffer/v0.2.0) (2027-01-02)
 
 
