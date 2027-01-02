@@ -310,6 +310,15 @@ func (v *Value[T]) OnChange(fn func(Snapshot[T])) (stop func()) {
 	}
 }
 
+// MaxAge returns the maximum age of the value: that of [WithMaxAge], or
+// [DefaultMaxAge] without it. [Value.Get] never serves a snapshot that is
+// older than this, counted from the start of the load that last confirmed it,
+// and may stop earlier, for one when the clock goes backwards. A zero Value
+// returns 0. The result never changes and takes no lock.
+func (v *Value[T]) MaxAge() time.Duration {
+	return v.cfg.maxAge
+}
+
 // Status reports the current snapshot and the outcome of the last load.
 func (v *Value[T]) Status() Status {
 	v.mu.Lock()
