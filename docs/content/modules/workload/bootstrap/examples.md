@@ -134,6 +134,24 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/bootstrap#example-ParseConfig)
 
+## ParsePipeConfig
+
+A document names one address: a second member does not replace the first.
+
+```go
+_, err := bootstrap.ParsePipeConfig([]byte(
+    `{"protocol":1,"socket":"/run/pipe/s","address":"a.example.com:1","address":"b.example.com:2"}`))
+fmt.Println(errors.Is(err, bootstrap.ErrInvalidConfig))
+```
+
+Output:
+
+```text
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/bootstrap#example-ParsePipeConfig)
+
 ## ParseRelayConfig
 
 The relay document is read with the same rules.
@@ -150,6 +168,29 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/bootstrap#example-ParseRelayConfig)
+
+## PipeConfig.Marshal
+
+The document of the pipe role, as pipe.json.
+
+```go
+b, err := bootstrap.PipeConfig{
+    Socket:  "/run/pipe/gateway.sock",
+    Address: "gateway.example.com:7443",
+}.Marshal()
+if err != nil {
+    panic(err)
+}
+fmt.Println(string(b))
+```
+
+Output:
+
+```text
+{"protocol":1,"socket":"/run/pipe/gateway.sock","address":"gateway.example.com:7443"}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/bootstrap#example-PipeConfig.Marshal)
 
 ## RelayConfig.Marshal
 
@@ -175,6 +216,32 @@ Output:
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/bootstrap#example-RelayConfig.Marshal)
+
+## RelayConfig.Marshal (socket)
+
+The relay document of a workload without a network: the relay listens on the loopback and reaches the gateway through the socket of the pipe role.
+
+```go
+b, err := bootstrap.RelayConfig{
+    Listen:        netip.MustParseAddr("127.0.0.1"),
+    Ports:         []uint16{80, 443, 3128},
+    DNS:           true,
+    Gateway:       "gateway.example.com:7443",
+    GatewaySocket: "/run/pipe/gateway.sock",
+}.Marshal()
+if err != nil {
+    panic(err)
+}
+fmt.Println(string(b))
+```
+
+Output:
+
+```text
+{"protocol":1,"listen":"127.0.0.1","ports":[80,443,3128],"dns":true,"gateway":"gateway.example.com:7443","gateway_socket":"/run/pipe/gateway.sock"}
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/bootstrap#example-RelayConfig.Marshal-socket)
 
 ## Verify
 

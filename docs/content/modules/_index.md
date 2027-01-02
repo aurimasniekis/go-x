@@ -111,7 +111,7 @@ Import the ones you need and pin each independently.
 | [term/recording](term/recording/_index.md) | feature | Record a terminal's raw output durably, read it back, tail it for late viewers, fan it out live and export asciicast. |
 | [ulid](ulid/_index.md) | foundation | Sortable unique identifiers (ULID) and typed, prefixed IDs. |
 | [webhook](webhook/_index.md) | feature | Signed outgoing webhooks on SQLite: endpoints, one delivery per receiver, HMAC signatures with secret rotation, retries and SSRF-safe sending. |
-| [workload/bootstrap](workload/bootstrap/_index.md) | foundation | The static helper binary inside isolated workloads: set the environment and exec the command, hold a network namespace, probe and relay; build it and pick the right one. |
+| [workload/bootstrap](workload/bootstrap/_index.md) | foundation | The static helper binary inside isolated workloads: set the environment and exec the command, hold a network namespace, probe, relay and pipe; build it and pick the right one. |
 | [workload/core](workload/core/_index.md) | foundation | The simple entry point of isolated workloads: an image and what it may do in, a running container out, with the grant revoked and everything removed afterwards. |
 | [workload/docker](workload/docker/_index.md) | foundation | Isolated workloads on a Docker Engine: an isolation.Platform over the Engine API, with preflight, refusals, change detection and cleanup. |
 | [workload/identity](workload/identity/_index.md) | foundation | Exchange a single-use enrollment token for a renewable, revocable workload lease with trusted claims. |

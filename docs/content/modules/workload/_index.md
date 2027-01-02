@@ -6,7 +6,7 @@ summary: "Modules under workload/."
 
 | Module | Tier | Description |
 | ------ | ---- | ----------- |
-| [workload/bootstrap](bootstrap/_index.md) | foundation | The static helper binary inside isolated workloads: set the environment and exec the command, hold a network namespace, probe and relay; build it and pick the right one. |
+| [workload/bootstrap](bootstrap/_index.md) | foundation | The static helper binary inside isolated workloads: set the environment and exec the command, hold a network namespace, probe, relay and pipe; build it and pick the right one. |
 | [workload/core](core/_index.md) | foundation | The simple entry point of isolated workloads: an image and what it may do in, a running container out, with the grant revoked and everything removed afterwards. |
 | [workload/docker](docker/_index.md) | foundation | Isolated workloads on a Docker Engine: an isolation.Platform over the Engine API, with preflight, refusals, change detection and cleanup. |
 | [workload/identity](identity/_index.md) | foundation | Exchange a single-use enrollment token for a renewable, revocable workload lease with trusted claims. |

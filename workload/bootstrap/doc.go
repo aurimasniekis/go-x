@@ -9,6 +9,7 @@
 //   - hold: do nothing until told to stop, to keep a network namespace alive.
 //   - probe: run isolation/probe on its input.
 //   - relay: run network/relay as [RelayConfig] says.
+//   - pipe: copy a Unix socket to one TCP address, as [PipeConfig] says.
 //   - version: print what the binary is.
 //
 // Build it with the command in cmd/bootstrapbuild, which writes a binary for
@@ -29,7 +30,7 @@
 //
 // # Zero values and concurrency
 //
-// The zero [Config] is valid and changes nothing. The zero [RelayConfig] and
-// [Artifact] are not usable. Every function and every [BinaryProvider] of this
+// The zero [Config] is valid and changes nothing. The zero [RelayConfig],
+// [PipeConfig] and [Artifact] are not usable. Every function and every [BinaryProvider] of this
 // package is safe for concurrent use.
 package bootstrap
