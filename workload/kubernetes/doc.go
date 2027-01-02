@@ -23,7 +23,11 @@
 //
 // A [Platform] is made with [New] and is safe for concurrent use, as are its
 // instances. The zero value of [Platform] is not usable. Several programs may
-// share a cluster if their namespaces or name prefixes differ.
+// share a cluster if their namespaces or name prefixes differ; those that share
+// a namespace of gateways share its target ports too, one at a time.
+//
+// [WithSeccompProfile] and [SeccompProfile] keep a workload from opening a
+// vsock socket where the runtime's default seccomp profile does not.
 //
 // [Broken]: https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/isolation#Instance
 package kubernetes

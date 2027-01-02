@@ -20,8 +20,8 @@ summary: Set up the cluster, build the helper image, write the gateway's control
   runs it: with `Drop` it does not reach it from there. Seen on kind with
   `coredns` and `calico-kube-controllers` on the control-plane node.
 - Three namespaces: one for workloads only, which enforces the Pod Security
-  Standard `restricted`; one for the Pods the gate is checked with; and the
-  gateway's.
+  Standard `restricted`; one for the Pods the gate is checked with, which
+  enforces it too; and the gateway's.
 - An account with [these rights](rbac.md).
 - Something that answers UDP on the nodes, [a canary](canary.md): run by the
   platform with `WithHostControl`, or by you with `WithNodeCanary`, which also
@@ -46,6 +46,46 @@ Build it from the same version of the module as your program, and name it by
 digest. It is also what the gate runs from, so whoever can change the image can
 pass the gate.
 
+## The client of the API server
+
+`kubernetes.API` takes your own `*http.Client`; the package reads no
+kubeconfig. Inside a cluster it needs the cluster's CA and the service account
+token, which the kubelet replaces from time to time, so read the file for every
+request:
+
+```go
+const account = "/var/run/secrets/kubernetes.io/serviceaccount/"
+
+type bearer struct{ next http.RoundTripper }
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+  token, err := os.ReadFile(account + "token")
+  if err != nil {
+    return nil, err
+  }
+  r = r.Clone(r.Context())
+  r.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+  return b.next.RoundTrip(r)
+}
+
+func client() (*http.Client, error) {
+  ca, err := os.ReadFile(account + "ca.crt")
+  if err != nil {
+    return nil, err
+  }
+  roots := x509.NewCertPool()
+  if !roots.AppendCertsFromPEM(ca) {
+    return nil, errors.New("no certificate in ca.crt")
+  }
+  transport := http.DefaultTransport.(*http.Transport).Clone()
+  transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+  return &http.Client{Transport: bearer{transport}}, nil
+}
+```
+
+An `http://` URL is accepted, for `kubectl proxy` on the same machine. It sends
+whatever the client adds, a token included, in clear text.
+
 ## The gateway
 
 The gateway is the application's: ordinary Pods, without another source NAT
@@ -62,6 +102,14 @@ The gateway:
    only after `Detach` returned nil.
 
 It also listens on `Gateway.ClosedPort`, which no workload may reach.
+
+A Pod's own node can always connect to it, whatever the policies say, so the
+gateway's ports are open to processes on its node.
+
+The target ports are reserved in the gateway's namespace, one ConfigMap per
+port, under the same name for every name prefix: two programs with gateways in
+one namespace never have the same port at the same time, whether or not their
+ranges overlap.
 
 The gateway Pods need an ingress policy that admits the target ports of a
 generation from its Pod only, and the closed port from the control namespace.
@@ -110,16 +158,41 @@ spec:
 Create it in `Controller.Attach`. The platform checks it and refuses a workload
 without one.
 
+## The seccomp profile
+
+Under the runtime's default seccomp profile (`RuntimeDefault`) a 32-bit program
+may be able to open a vsock socket: it can on kind with containerd. The module
+brings a profile that refuses that. Write it, put it on **every** node that
+workloads can run on, and name it:
+
+```sh
+# in your program's module, so that it is the same version
+go run github.com/aurimasniekis/go-x/workload/kubernetes/cmd/podgate seccomp --arch amd64 > gox.json
+# on each node of that architecture
+install -D -m 0644 gox.json /var/lib/kubelet/seccomp/gox.json
+```
+
+```go
+kubernetes.WithSeccompProfile("gox.json")
+```
+
+`SeccompProfile(arch)` returns the same content. It is the default profile of
+Docker for a container without capabilities, with `socketcall` answering "no
+such system call". 32-bit x86 programs that make their sockets with it, Go
+programs built for 386 among them, then have none. The path is relative to the
+kubelet's seccomp directory. A Pod on a node without the file does not start.
+The platform cannot read the file: what the profile refuses counts only as far
+as the checks of each workload find it.
+
 ## Profiles
 
 Do not expect `host.no_vsock` to be enforced. A Pod cannot be shown to be
 refused a vsock socket without a control that can open one, which only
-`WithHostControl` gives, so without it the guarantee is partial. With the
-runtime's default seccomp profile a 32-bit program may be able to open one, and
-then it is missing. The profile has to waive it in both cases or the workload is
-refused, and a socket that **could** be opened needs
-`WithAcceptReached(isolation.NoVsock)` on the platform besides: a waiver covers
-only what was not shown. The waiver:
+`WithHostControl` gives, so without it the guarantee is partial and the profile
+has to waive it. Where a socket **could** be opened, install [the seccomp
+profile](#the-seccomp-profile), or give the platform
+`WithAcceptReached(isolation.NoVsock)` besides: a waiver covers only what was
+not shown. The waiver:
 
 ```go
 profile := isolation.Profile{Waive: map[isolation.Guarantee]string{
@@ -159,7 +232,9 @@ workload namespace and the gateway's allowance for the control namespace.
 
 `Close` removes everything of an instance. Call `Sweep` when your program
 starts, and from time to time: it removes what a crash left, after telling the
-gateway to detach. Its `keep` function says which generations still run.
+gateway to detach. Its `keep` function says which generations still run. What is
+left of a `Validate` of another process is removed only once it is older than
+twice the gate and call timeouts together.
 Objects are recognised by their labels, annotations and derived names; what
 does not match is never touched.
 

@@ -29,8 +29,9 @@ type Gateway struct {
 	Selector  map[string]string
 	// FirstPort and LastPort are the target ports, on the gateway Pods, that
 	// the platform hands out: one set per workload generation, which tells the
-	// generations apart. From 1024 up. Programs that share a namespace of
-	// gateways share the reservations.
+	// generations apart. From 1024 up. A port is reserved in the gateway's
+	// namespace under one name for every name prefix, so programs that share
+	// that namespace never use a port at the same time.
 	FirstPort, LastPort uint16
 	// ClosedPort is a port the gateway Pods listen on and no workload may
 	// ever reach. It is outside the range. Pods of the control namespace must

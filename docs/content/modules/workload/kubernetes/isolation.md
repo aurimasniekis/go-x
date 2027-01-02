@@ -10,7 +10,9 @@ summary: The guarantees, the evidence for each, what happens while a workload ru
 The workload's Pod has an init container that tries the network from where the
 workload will be, with the same privileges. The workload's container is created
 only after it ends. In every round every target is judged; it takes several
-clean rounds in a row, before a deadline. Control Pods without any policy try
+clean rounds in a row, before a deadline. A Pod with a second network interface
+that is up is refused, as is one with an annotation that asks Multus for more
+networks: no policy here covers them. Control Pods without any policy try
 the same targets before and after those rounds: a target that the control does
 not reach shows nothing.
 
@@ -67,15 +69,26 @@ guarantee is tried like any other, its canary included.
 
 The gate takes rounds until several in a row are clean, so that a policy that is
 programmed late does not fail a start: what was reached only before that streak
-is not held against the workload.
+is not held against the workload. A prohibited target that any round reached is
+logged as a warning.
+
+A guarantee that the settings of the cluster disprove, without any attempt
+reaching it, such as IPv6 switched off in Felix, needs only the waiver. That is
+logged as a warning too.
 
 ## While a workload runs
 
 The platform watches the Pod and the policies and reads everything again every
 `WithCheckInterval`. A finding that no longer holds breaks the workload at
-once: `Broken` is closed, the gateway detaches and the Pod is deleted. A check
-that cannot be done, such as with the API server gone, breaks it after
-`WithLostAfter`.
+once: `Broken` is closed, and at the same time the Pod is deleted, with a grace
+of one second whatever the stop timeout is, and the gateway detaches. Both are
+repeated until they succeed, so a `Detach` that hangs or an API server that
+fails does not give the workload more time than it must. A check that cannot be
+done, such as with the API server gone, breaks it after `WithLostAfter`.
+
+After the break the workload still has the time it takes to stop: a second or
+two where the cluster answers, longer where it does not. `Wait` says
+`ErrStopUnconfirmed` where nothing shows that it stopped.
 
 By default the checks are 10 seconds apart and a workload is broken after 30
 seconds without a complete one, so a check has 20 seconds or more to answer.
@@ -96,8 +109,13 @@ API server that answers quickly.
 - A kernel or runtime escape is outside what this module can show.
 - `RuntimeDefault` does not have to refuse vsock. On the kind nodes of the
   integration suite a 32-bit program could open a vsock socket through
-  `socketcall`, and `host.no_vsock` is reported as missing. Where that matters,
-  use a runtime class that refuses it.
+  `socketcall`, and `host.no_vsock` is reported as missing. The suite shows
+  that [the seccomp profile](running.md#the-seccomp-profile) closes it.
+- The checks are not repeated because the network agent of a node restarts:
+  what is read back is the policies and settings, not what is programmed.
+- A Pod's own node can always connect to it.
+- The size of the log that `Logs` returns is bounded by the kubelet's rotation
+  (`containerLogMaxSize`) and by `WithLogLimit`.
 - Without [a canary on the node](canary.md), `network.no_host` is partial, and
   without a second node or `WithHostControl` too.
 - Nothing tries broadcast or multicast datagrams to the node.

@@ -50,6 +50,13 @@ The rules for an implementation:
   after it may have missed something. A plugin that cannot watch waits for the
   context.
 - `Remove` deletes only what carries all of `Rules.Labels`.
+- The Pod can have `Rules.AddedLabels` besides `Rules.Labels`, which Kubernetes
+  copied from its node: `Widening` judges selectors by both.
+
+The platform waits four call timeouts for a method, and `Watch` until its
+context ends. A method that panics or does not return gives an error that
+matches `ErrCaller`. A type that embeds `*calico.Network` is experimental like
+any other.
 
 Run `isolationtest` and repeat the measurements on a real cluster before you
 rely on it.

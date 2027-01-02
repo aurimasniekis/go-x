@@ -17,7 +17,7 @@ func TestReadmeListsTheHostRights(t *testing.T) {
 		}
 		return string(data)
 	}
-	_, block, found := strings.Cut(read("docs/rbac.md"), "cannot be the workload namespace:\n\n")
+	_, block, found := strings.Cut(read("docs/rbac.md"), "is root on every node**:\n\n")
 	block, _, _ = strings.Cut(block, "\n## ")
 	if !found || !strings.Contains(read("README.md"), strings.TrimSpace(block)) {
 		t.Error("README.md does not have the block of docs/rbac.md for the host namespace")

@@ -65,7 +65,8 @@ var (
 // WithNamePrefix begins the names of everything the platform creates and
 // marks what [Platform.Sweep] may remove. Lower case letters, digits and "-",
 // beginning with a letter, at most 36. Default [DefaultNamePrefix]. Programs
-// that share a cluster namespace need different prefixes.
+// that share a cluster namespace need different prefixes. The reservations of
+// target ports are the same for every prefix.
 func WithNamePrefix(prefix string) Option {
 	return func(c *config) error {
 		if !prefixPattern.MatchString(prefix) {

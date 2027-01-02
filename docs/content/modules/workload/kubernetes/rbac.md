@@ -32,10 +32,13 @@ rules:
     resources: [nodes]
     verbs: [get, list]
   - apiGroups: [crd.projectcalico.org, projectcalico.org]
-    resources: [globalnetworkpolicies, felixconfigurations, clusterinformations]
+    resources: [globalnetworkpolicies, felixconfigurations]
     verbs: [get, list, watch]
-  # Granted also where this API is not installed: without the grant the server
-  # answers "forbidden" instead of "not found", and nothing is then shown.
+  - apiGroups: [crd.projectcalico.org, projectcalico.org]
+    resources: [clusterinformations]
+    verbs: [get]
+  # The platform asks the server which versions of this API it serves. Where it
+  # serves one, every policy of it has to be listed.
   - apiGroups: [policy.networking.k8s.io]
     resources: [adminnetworkpolicies, baselineadminnetworkpolicies, clusternetworkpolicies]
     verbs: [get, list, watch]
@@ -54,8 +57,11 @@ metadata:
   namespace: workloads
 rules:
   - apiGroups: [""]
-    resources: [pods, configmaps]
+    resources: [pods]
     verbs: [get, list, watch, create, patch, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, create, delete]
   - apiGroups: [""]
     resources: [pods/log]
     verbs: [get]
@@ -176,7 +182,8 @@ could hold a policy that widens access.
 
 If you use `WithHostControl`, grant this in the namespace you name, `nodes`
 here, as well. It has to admit a privileged Pod, so no one else should have
-rights in it, and it cannot be the workload namespace:
+rights in it, and it cannot be the workload, control or gateway namespace.
+**An account that can create Pods there is root on every node**:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -201,6 +208,25 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: gox-platform}
 subjects: [{kind: ServiceAccount, name: platform, namespace: platform}]
 ```
 
+## What a stolen account can do
+
+Treat the account's token like the keys of the platform. Whoever has it can:
+
+- delete workloads, their policies and the gateway's ingress policies. The
+  platform breaks a running workload when it finds that, which takes until the
+  watch or the next check;
+- create Pods in the workload and control namespaces. Both enforce
+  `restricted`, so they are not privileged, but a Pod of the control namespace
+  has no egress policy and so reaches whatever the cluster lets it. A Pod can
+  mount the Secrets and ConfigMaps of its namespace and run as any of its
+  service accounts: keep neither there;
+- add a NetworkPolicy in the workload or gateway namespace that widens what a
+  workload or anyone else reaches;
+- read what every workload was given in its injected files;
+- create Services in the gateway's namespace;
+- with the rights of `WithHostControl`, create privileged Pods: it is then
+  **root on every node of the cluster**. `WithNodeCanary` needs no such right.
+
 ## Who else may write
 
 The workload namespace belongs to the platform. Only its account may create or
@@ -222,8 +248,9 @@ refuses or breaks a workload that one of them could widen.
 Injected files are stored in ConfigMaps. Everyone who may read ConfigMaps in
 the workload namespace can read them, so they must not hold secrets.
 
-The namespace must enforce the Pod Security Standard `restricted`:
+The workload and the control namespace must enforce the Pod Security Standard
+`restricted`, and the platform refuses where one does not:
 
 ```sh
-kubectl label namespace workloads pod-security.kubernetes.io/enforce=restricted
+kubectl label namespace workloads controls pod-security.kubernetes.io/enforce=restricted
 ```
