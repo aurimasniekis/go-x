@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/gateway/core/v0.2.0...gateway/core/v0.3.0) (2027-01-02)
+
+
+### Features
+
+* **gateway/core:** service endpoints, header transforms, response limits ([#675](https://github.com/aurimasniekis/go-x/issues/675)) ([ef415cc](https://github.com/aurimasniekis/go-x/commit/ef415ccc6b4c7241f32fe7dbb4a3a59b02068373))
+
+
+### Bug Fixes
+
+* **gateway/core:** a cut WebSocket or tunnel no longer ends like a finished connection ([#675](https://github.com/aurimasniekis/go-x/issues/675)) ([ef415cc](https://github.com/aurimasniekis/go-x/commit/ef415ccc6b4c7241f32fe7dbb4a3a59b02068373))
+* **gateway/core:** a Resolver that panics or exits fails the request instead of ending the process ([#675](https://github.com/aurimasniekis/go-x/issues/675)) ([ef415cc](https://github.com/aurimasniekis/go-x/commit/ef415ccc6b4c7241f32fe7dbb4a3a59b02068373))
+* **gateway/core:** remove X-Original-URI, X-Original-Method, X-Original-Host and X-HTTP-Path-Override from requests ([#675](https://github.com/aurimasniekis/go-x/issues/675)) ([ef415cc](https://github.com/aurimasniekis/go-x/commit/ef415ccc6b4c7241f32fe7dbb4a3a59b02068373))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/gateway/core/v0.1.0...gateway/core/v0.2.0) (2027-01-01)
 
 
