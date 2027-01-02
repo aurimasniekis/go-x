@@ -2,7 +2,14 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/aurimasniekis/go-x/workload/kubernetes.svg)](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/kubernetes)
 
-Isolated workload Pods on Kubernetes, with a replaceable network implementation; Calico first.
+Isolated workload Pods on Kubernetes: an `isolation.Platform` of
+[workload/isolation](../isolation/README.md). A workload reaches one gateway and
+nothing else. The platform checks that from inside the Pod before the workload's
+container exists, refuses when it cannot be shown, and deletes the Pod when it
+can no longer be confirmed. The network plugin is replaceable; Calico is the
+first.
+
+It talks to the API server with `net/http` and does not depend on client-go.
 
 ## Install
 
@@ -12,13 +19,77 @@ go get github.com/aurimasniekis/go-x/workload/kubernetes@latest
 
 ## Usage
 
-TODO: show the main entry point in a few lines. Keep the full API reference
-on pkg.go.dev (doc comments and examples), not here.
+```go
+api := kubernetes.API{URL: "https://cluster.example.com:6443", Client: client}
+network, err := calico.New(api)
+if err != nil {
+  return err
+}
+p, err := kubernetes.New(api,
+  kubernetes.Gateway{
+    Namespace: "gateways", Selector: map[string]string{"app": "gateway"},
+    FirstPort: 31000, LastPort: 31999, ClosedPort: 9999,
+    Controller: myGateway, // listens on the ports, closes connections
+  },
+  kubernetes.Namespaces{Workload: "workloads", Control: "controls"},
+  network, "registry.example.com/podgate@sha256:...",
+  kubernetes.WithGatewayIngress(),
+)
+if err != nil {
+  return err
+}
+in, err := p.Prepare(ctx, isolation.Launch{
+  ID: "build-42", Generation: 1, Image: "registry.example.com/build:1",
+  Command: []string{"/build"}, DNS: true,
+  Profile: isolation.Profile{Waive: map[isolation.Guarantee]string{
+    isolation.NoVsock: "nothing listens on vsock on our nodes",
+  }},
+})
+if err != nil {
+  return err // *isolation.RefusedError when the isolation cannot be shown
+}
+defer in.Close(ctx)
+if err := in.Start(ctx); err != nil {
+  return err
+}
+code, err := in.Wait(ctx)
+```
 
 ## Guides
 
-TODO: link each guide in `docs/` with one line on the task it covers, or
-remove this section if the module has none.
+- [Running workloads](docs/running.md): the cluster, the helper image, the
+  gateway, errors and cleanup.
+- [What is checked](docs/isolation.md): the start gate, the evidence for each
+  guarantee and the limits.
+- [Networks](docs/networks.md): what is read from Calico, and how to write a
+  network for another plugin.
+- [Access rights](docs/rbac.md): the RBAC rules, and who may write what.
+
+## Compatibility
+
+The states are those of `isolation.Support`. Nothing is "verified" yet: the
+integration suite runs on [kind](https://kind.sigs.k8s.io) on hosted CI
+runners, which is not a real cluster.
+
+| Cluster | State | Basis |
+| ------- | ----- | ----- |
+| Calico 3.33.1, iptables, nftables or eBPF data plane, Kubernetes 1.36, amd64 | implemented but unverified | the integration suite on kind: one control plane and two workers, dual-stack |
+| Calico on a cloud or bare-metal cluster, other versions, arm64 | implemented but unverified | never run |
+| Another network plugin through `kubernetes.Network` | experimental | never run; the default profile refuses it |
+| Windows nodes | unsupported | refused |
+| Calico that accepts traffic from Pods to the node, allows source spoofing, or whose settings cannot be read | incompatible | refused |
+| A cluster without Calico, with only this package's Calico network | incompatible | refused |
+
+## Limits
+
+- A change of policies by someone with the rights to make it is found, not
+  prevented; the workload has the wider access until then.
+- Open connections outlive policy changes; your gateway has to close them.
+- `host.no_vsock` is partial without `WithHostControl`, so a profile has to
+  waive it.
+- Injected files are kept in ConfigMaps and must hold nothing secret.
+
+See [what is checked](docs/isolation.md) for the rest.
 
 ## Stability
 

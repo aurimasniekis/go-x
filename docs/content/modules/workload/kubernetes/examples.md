@@ -8,18 +8,119 @@ summary: "Runnable examples of workload/kubernetes, taken from its Example funct
 These examples are the module's `Example` functions: they compile and run
 with the tests, and those with an output section check it.
 
-## Package
+## Package kubernetes
 
-TODO: replace with a runnable example of the package's main entry point. Examples appear on pkg.go.dev and are run by \`go test\`.
+`github.com/aurimasniekis/go-x/workload/kubernetes`
+
+### Package
+
+Capabilities reads what the cluster and its network plugin can do. It creates nothing.
 
 ```go
-fmt.Println("kubernetes")
+cluster := standIn()
+defer cluster.Close()
+p, err := newPlatform(cluster.URL)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+c, err := p.Capabilities(context.Background())
+if err != nil {
+    fmt.Println(err)
+    return
+}
+fmt.Println(c.Platform, c.Version, c.Support)
+fmt.Println("default drop to the node:", c.Features[kubernetes.FeatureHostDrop])
 ```
 
 Output:
 
 ```text
-kubernetes
+kubernetes v1.36.4 implemented_unverified
+default drop to the node: false
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/kubernetes#example-package)
+
+### Platform.Sweep
+
+Sweep removes what earlier processes left, except what the application says still runs.
+
+```go
+cluster := standIn()
+defer cluster.Close()
+p, err := newPlatform(cluster.URL)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+removed, err := p.Sweep(context.Background(), func(id string, generation int64) bool {
+    return id == "build-42" && generation == 3
+})
+fmt.Println(removed, err)
+```
+
+Output:
+
+```text
+0 <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/kubernetes#example-Platform.Sweep)
+
+### Platform.Validate
+
+A cluster that does not isolate a Pod from its node is refused before anything is created, and the error says which guarantee is missing.
+
+```go
+cluster := standIn()
+defer cluster.Close()
+p, err := newPlatform(cluster.URL)
+if err != nil {
+    fmt.Println(err)
+    return
+}
+_, err = p.Validate(context.Background(), isolation.Profile{})
+if refused, ok := errors.AsType[*isolation.RefusedError](err); ok {
+    for _, problem := range refused.Problems {
+        if problem.Guarantee == isolation.NoHost {
+            fmt.Println(problem.Guarantee)
+        }
+    }
+}
+```
+
+Output:
+
+```text
+network.no_host
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/kubernetes#example-Platform.Validate)
+
+## Package calico
+
+`github.com/aurimasniekis/go-x/workload/kubernetes/calico`
+
+### New
+
+An installation by the Tigera operator runs Felix in another namespace.
+
+```go
+n, err := calico.New(
+    kubernetes.API{URL: "https://cluster.example.com:6443"},
+    calico.WithDaemonSet("calico-system", "calico-node"),
+)
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(n.Name())
+```
+
+Output:
+
+```text
+calico
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/kubernetes/calico#example-New)
