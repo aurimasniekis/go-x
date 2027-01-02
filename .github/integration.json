@@ -32,6 +32,21 @@
       ]
     },
     {
+      "module": "workload/bootstrap",
+      "suite": "docker",
+      "run": "^TestIntegrationProbe$",
+      "min_engine": "28.0",
+      "images": {
+        "BOOTSTRAP_PROBE_IMAGE": "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
+      },
+      "require": [
+        "TestIntegrationProbe",
+        "TestIntegrationProbe/default_filter",
+        "TestIntegrationProbe/no_filter",
+        "TestIntegrationProbe/vsock_denied"
+      ]
+    },
+    {
       "module": "workload/isolation",
       "suite": "docker",
       "run": "^TestIntegration(Bound|Bindings|Vsock32Bit|RouteBack|Broadcast)$",
