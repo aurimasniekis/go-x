@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.10.0](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.9.4...auth/sqlstore/v0.10.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth/sqlstore:** the OAuth token table has five new columns and an index. Everyone who stores OAuth data has to migrate, with oauth.WithRefreshRepeat off too: stop every process, run the SQL in the README under "Migrating the OAuth tables (repeated refresh tokens)", then start the new version.
+
+### Features
+
+* **auth/sqlstore:** store repeated refresh tokens ([e4f4e8c](https://github.com/aurimasniekis/go-x/commit/e4f4e8cef64cdcd72d8e2db710760bd8dbd62e18))
+
 ## [0.9.4](https://github.com/aurimasniekis/go-x/compare/auth/sqlstore/v0.9.3...auth/sqlstore/v0.9.4) (2026-12-28)
 
 
