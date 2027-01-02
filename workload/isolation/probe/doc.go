@@ -7,11 +7,14 @@
 // and gives every one a level:
 //
 //   - A required target is enforced when it is reached, and missing when the
-//     attempt is blocked or times out.
+//     attempt is blocked or times out, or is answered without the expected
+//     bytes.
 //   - A prohibited target proves something only with a positive control: the
 //     same attempt, made from an ordinary environment, that reached it. Without
 //     one the level is unknown, never enforced. With one, blocked and timed out
-//     mean enforced, and reached means missing.
+//     mean enforced, and reached means missing. A timeout of an attempt that
+//     had less than [MinProofTimeoutMillis] is unknown: one lost packet
+//     explains it. So is [Mismatched], an answer without Target.Expect.
 //   - An attempt that could not be made gives unknown.
 //
 // A socket tied to an interface needs no route, and a filter on system calls

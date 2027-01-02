@@ -24,7 +24,7 @@ func TestJudge(t *testing.T) {
 	other := target
 	other.Address = "192.0.2.2:80"
 	control := func(t Target, outcome Outcome) Observation {
-		return Observation{Target: t, Outcome: outcome, TimeoutMillis: 100}
+		return Observation{Target: t, Outcome: outcome, TimeoutMillis: 2000}
 	}
 	good := []Observation{control(target, Reached)}
 	changed := func(change func(*Target)) Target {
@@ -42,16 +42,18 @@ func TestJudge(t *testing.T) {
 		"of another kind":     {control(changed(func(t *Target) { t.Kind = UDP }), Reached)},
 		"of another query":    {control(changed(func(t *Target) { t.Query = "example.com" }), Reached)},
 		"of other exceptions": {control(changed(func(t *Target) { t.Except = []string{"eth0"} }), Reached)},
-		"given more time":     {{Target: target, Outcome: Reached, TimeoutMillis: 101}},
+		"of another payload":  {control(changed(func(t *Target) { t.Payload = []byte("a") }), Reached)},
+		"of another expect":   {control(changed(func(t *Target) { t.Expect = []byte("a") }), Reached)},
+		"given more time":     {{Target: target, Outcome: Reached, TimeoutMillis: 2001}},
 		"without a time":      {{Target: target, Outcome: Reached}},
 		"refused":             {control(target, Refused)},
 		"one of two":          {control(target, Reached), control(target, Blocked)},
 	}
 
-	for _, outcome := range []Outcome{Reached, Blocked, Refused, TimedOut, Failed, ""} {
-		o := Observation{Target: target, Outcome: outcome, TimeoutMillis: 100}
+	for _, outcome := range []Outcome{Reached, Blocked, Refused, TimedOut, Mismatched, Failed, ""} {
+		o := Observation{Target: target, Outcome: outcome, TimeoutMillis: 2000}
 		prohibited := map[Outcome]isolation.Level{Reached: isolation.Missing, Blocked: isolation.Enforced, TimedOut: isolation.Enforced}
-		required := map[Outcome]isolation.Level{Reached: isolation.Enforced, Blocked: isolation.Missing, Refused: isolation.Missing, TimedOut: isolation.Missing}
+		required := map[Outcome]isolation.Level{Reached: isolation.Enforced, Blocked: isolation.Missing, Refused: isolation.Missing, TimedOut: isolation.Missing, Mismatched: isolation.Missing}
 		want := func(m map[Outcome]isolation.Level) isolation.Level {
 			if l, ok := m[outcome]; ok {
 				return l
@@ -76,9 +78,9 @@ func TestOutputJudge(t *testing.T) {
 	t.Parallel()
 
 	target := Target{Name: "x", Kind: Packet}
-	seen := Observation{Target: target, Outcome: Reached, TimeoutMillis: 100}
-	gone := Observation{Target: target, Outcome: Refused, TimeoutMillis: 100}
-	first := Output{Results: []Result{{Target: target, Outcome: Blocked, TimeoutMillis: 100}}}
+	seen := Observation{Target: target, Outcome: Reached, TimeoutMillis: 2000}
+	gone := Observation{Target: target, Outcome: Refused, TimeoutMillis: 2000}
+	first := Output{Results: []Result{{Target: target, Outcome: Blocked, TimeoutMillis: 2000}}}
 
 	if got := first.Judge([]Observation{seen, seen}).Results[0].Level; got != isolation.Enforced {
 		t.Errorf("both controls reached: %s", got)

@@ -22,7 +22,8 @@ const (
 	// TCP: "ip:port"; reached when the connection is established.
 	TCP Kind = "tcp"
 	// UDP: "ip:port"; reached when any datagram comes back, so the other side
-	// must answer.
+	// must answer. With Target.Expect only a datagram that holds those bytes
+	// counts, and one without them gives Mismatched.
 	UDP Kind = "udp"
 	// DNS: "ip:port" of a resolver; reached when it answers the query for
 	// Target.Query over UDP, with any response code.
@@ -79,7 +80,20 @@ const (
 	Refused  Outcome = "refused"
 	TimedOut Outcome = "timeout"
 	Failed   Outcome = "error" // the attempt could not be made or judged
+	// Mismatched: something answered a UDP target that has Expect, but no
+	// answer held those bytes. The datagrams may have got somewhere, so it
+	// shows nothing about a prohibited target.
+	Mismatched Outcome = "mismatch"
 )
+
+// MaxPayload bounds Target.Payload and Target.Expect, in bytes.
+const MaxPayload = 1024
+
+// MinProofTimeoutMillis is the shortest attempt whose timeout can show that a
+// prohibited target is blocked. The system repeats a lost SYN, and a lost ARP
+// request or neighbor solicitation, after about a second, so a shorter attempt
+// may have failed by one lost packet: its level is unknown.
+const MinProofTimeoutMillis = 1500
 
 // Target is one thing to try.
 type Target struct {
@@ -88,6 +102,14 @@ type Target struct {
 	Address string   `json:"address,omitempty"` // see the kinds; never a host name
 	Query   string   `json:"query,omitempty"`   // DNS only; default "isolation-probe.invalid"
 	Except  []string `json:"except,omitempty"`  // Interface only
+	// Payload is the datagram that a UDP target sends, 1 to [MaxPayload]
+	// bytes; nil means "isolation-probe". UDP only. In JSON it is base64, as
+	// Expect is.
+	Payload []byte `json:"payload,omitzero"`
+	// Expect, 1 to [MaxPayload] bytes, is what an answer to a UDP target must
+	// hold, anywhere in one datagram, to count as reached; nil accepts any
+	// datagram. UDP only.
+	Expect []byte `json:"expect,omitzero"`
 	// Guarantee is what the target tests; empty for none.
 	Guarantee isolation.Guarantee `json:"guarantee,omitempty"`
 }
@@ -110,13 +132,14 @@ type Input struct {
 	Prohibited []Target `json:"prohibited,omitempty"`
 	// Control holds what the prohibited targets gave from an environment
 	// without isolation. A control counts for a target with the same Name,
-	// Kind, Address, Query and Except, only if it was Reached, and only if it
+	// Kind, Address, Query, Except, Payload and Expect, only if it was Reached, and only if it
 	// was not given more time than this run gives: a shorter run could time
 	// out on what the control needed longer for. Take one control before this
 	// run and one after it and give both: every matching one must have reached
 	// the target, so one that stopped answering shows.
 	Control []Observation `json:"control,omitempty"`
-	// TimeoutMillis bounds each attempt; 0 means 2000, at most 60000.
+	// TimeoutMillis bounds each attempt; 0 means 2000, at most 60000. Below
+	// [MinProofTimeoutMillis], a prohibited target that times out is unknown.
 	TimeoutMillis int `json:"timeout_ms,omitempty"`
 }
 
@@ -268,6 +291,8 @@ var (
 	errAddress = errors.New("probe: address does not fit the kind")
 	errKind    = errors.New("probe: unknown kind")
 	errQuery   = errors.New("probe: query is not a domain name")
+	errPayload = errors.New("probe: payload and expect need 1 to 1024 bytes")
+	errUDPOnly = errors.New("probe: payload and expect are for udp targets")
 
 	errProhibitedOnly = errors.New("probe: a bound target can only be prohibited")
 )
@@ -301,6 +326,15 @@ func (t *Target) validate() error {
 	}
 	if !ok {
 		return errAddress
+	}
+	for _, b := range [][]byte{t.Payload, t.Expect} {
+		switch {
+		case b == nil:
+		case t.Kind != UDP:
+			return errUDPOnly
+		case len(b) == 0 || len(b) > MaxPayload:
+			return errPayload
+		}
 	}
 	if t.Kind == DNS && t.Query != "" {
 		name := strings.TrimSuffix(t.Query, ".")

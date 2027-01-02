@@ -14,7 +14,7 @@ capabilities and system call filter; anything else answers another question.
 | Kind | Address | Reached when |
 | ---- | ------- | ------------ |
 | `tcp` | `ip:port` | the connection is established |
-| `udp` | `ip:port` | any datagram comes back |
+| `udp` | `ip:port` | any datagram comes back, or with `expect` one that holds those bytes |
 | `dns` | `ip:port` of a resolver | it answers a query, with any response code |
 | `raw` | `ipv4` or `ipv6` | a raw socket can be created |
 | `packet` | empty | a packet socket can be created |
@@ -26,8 +26,60 @@ capabilities and system call filter; anything else answers another question.
 | `bound_connect` | `ip:port`, prohibited only | a connection from a socket tied to an interface is established |
 | `vsock_any` | empty | a vsock socket can be created by any way into the kernel that the probe knows |
 
-`udp` and `dns` send their datagram up to three times within the timeout, so
-that one lost packet does not read as a blocked target.
+### Lost packets and the timeout
+
+A timeout of a prohibited target counts as blocked, so it must not come from one
+lost packet.
+
+- `udp` and `dns` send their datagram up to three times within the timeout.
+- `tcp` and the bound kinds rely on the system: Linux repeats a SYN, an ARP
+  request and a neighbor solicitation after about a second. The datagrams of
+  `udp` and `dns` wait for that repetition too when the next hop is not
+  resolved yet.
+
+So a timeout of a prohibited target counts only when the attempt had at least
+`probe.MinProofTimeoutMillis`, 1500 ms. Below that the outcome is still
+`timeout`, and the level `unknown`. The rule reads the time recorded in the
+observation, so `Output.Judge` applies it to the output of any probe.
+A shorter timeout is still valid input: reaching a target, a clear error and a
+required target are judged as before. The default is 2000 ms.
+
+This rests on the system's default timers of one second. With one packet lost,
+an answer has only what is left of the timeout after the repetition, about half
+a second at 1500 ms: give a slower path more time. Two packets lost in a row can
+still read as a timeout.
+
+### The payload of a udp target
+
+By default a `udp` target sends `isolation-probe` and takes any datagram as an
+answer. A platform with its own canary can choose both:
+
+| Field | What it is |
+| ----- | ---------- |
+| `payload` | the datagram to send |
+| `expect` | bytes that one answering datagram must hold, anywhere in it, to count as `reached` |
+
+Each is 1 to `probe.MaxPayload` (1024) bytes, base64 in JSON, and belongs to
+`udp` targets only; on another kind, or present but empty, it is invalid
+input. With a canary that echoes, set both to a random value of this start: an
+answer left over from another start then does not count. An echo shows only
+that something got the bytes and sent them back. To tell the canary from
+anything else that echoes, expect bytes that only the canary can put in its
+answer.
+
+An answer without the expected bytes gives `mismatch`, after the probe has
+waited for a better one until the timeout. Something answered, so it is not
+evidence of isolation.
+
+The control must have had the same `payload` and `expect`, or it does not count:
+a canary may answer one datagram and drop another, and silence would then show
+nothing. Take the controls of a start with the value of that start.
+
+Both fields are repeated in the output, so do not put a lasting secret there.
+A probe of version 0.2.0 or older refuses an input that has either field, as
+`Serve` refuses every unknown field. Update the probe in the sandbox before
+sending them. Targets, controls and payloads together must fit the 1 MiB that
+`Serve` reads.
 
 An input needs at least one target, required or prohibited. One without any,
 such as `{}` or `null`, is invalid input: a probe that lost its targets must
@@ -75,7 +127,8 @@ findings := out.Judge(controls).Findings()
 
 Every control of a target must have reached it, and none may have been given
 more time than the sandbox run: a shorter run could time out on what the
-control needed longer for.
+control needed longer for. It counts only for a target with the same name, kind,
+address, query, exceptions, payload and expected bytes.
 
 **Each control of a `bound_udp` or `bound_tcp` target needs a new
 container.** The neighbor table keeps what an earlier run resolved, so an entry
@@ -95,7 +148,9 @@ service, that means putting a canary where the metadata address leads.
 | `reached` | enforced | missing | unknown |
 | `refused` | missing | unknown | unknown |
 | `blocked` | missing | enforced | unknown |
-| `timeout` | missing | enforced | unknown |
+| `timeout`, at least 1500 ms | missing | enforced | unknown |
+| `timeout`, less | missing | unknown | unknown |
+| `mismatch` | missing | unknown | unknown |
 | `error` | unknown | unknown | unknown |
 
 `blocked` means a clear answer: unreachable, not permitted, no such address
