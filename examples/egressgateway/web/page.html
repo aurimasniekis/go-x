@@ -51,6 +51,22 @@
 </table>
 {{end}}
 
+{{with .Container}}
+<h2>Container</h2>
+<p><code>{{.Identity}}</code>: {{.State}}. Image <code>{{.Image}}</code>.</p>
+{{if not .Closed}}
+<form method="post" action="/container/revoke"><button>Revoke container</button></form>
+<form method="post" action="/container/close"><button>Close container</button></form>
+{{end}}
+<pre>{{.Output}}</pre>
+<h3>Preflight report: {{.Platform}}</h3>
+{{range .Waivers}}<p class="problem">Waived: <strong>{{.Guarantee}}</strong>: {{.Reason}}</p>{{end}}
+<table>
+<tr><th>Guarantee</th><th>Level</th><th>Why</th></tr>
+{{range .Findings}}<tr><td>{{.Guarantee}}</td><td>{{.Level}}</td><td>{{.Detail}}</td></tr>{{end}}
+</table>
+{{end}}
+
 <h2>Audit</h2>
 <p>The store is <strong>{{if .AuditOff}}off{{else}}on{{end}}</strong>. Waiting in the buffer: {{.AuditPending}}. Refused: {{.AuditDead}}. Lost: {{.AuditLost}}.</p>
 <form method="post" action="/audit-store"><button name="state" value="off">Switch the store off</button> <button name="state" value="on">Switch it on</button></form>

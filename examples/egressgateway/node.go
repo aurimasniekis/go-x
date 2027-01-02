@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
@@ -59,11 +60,20 @@ type Config struct {
 	FollowerToken redact.Secret[string]
 	// Logger gets what goes wrong. Default: nothing is logged.
 	Logger *slog.Logger
+	// Docker starts an ordinary container behind the gateway, on the engine
+	// of DOCKER_HOST.
+	Docker bool
+	// DockerGateway is the IPv4 address of this machine that containers
+	// reach. Empty: found out from the engine.
+	DockerGateway string
 
 	// The rest is for tests; the program leaves it unset.
 	times       timing
 	wrapDecider func(gateway.Decider) gateway.Decider
 	stored      func(audit.Event) // called for every event the store takes
+	// containerHost stands for the Docker Engine, and image for the image.
+	containerHost func(ctx context.Context, prefix, address string) (containerHost, error)
+	image         string
 }
 
 // timing holds the intervals that bound what a node does. A zero field takes
@@ -99,9 +109,12 @@ type Node struct {
 	upstream   *upstream
 	authority  *ca.Manager
 	gateway    *gateway.Gateway
-	decider    *egress.Decider
-	tunnels    func(gateway.Operation) bool // the gateway's tunnel exceptions
-	broker     *credential.Broker
+	// With Docker: who the containers are, and the one that was started.
+	access    *access
+	container atomic.Pointer[container]
+	decider   *egress.Decider
+	tunnels   func(gateway.Operation) bool // the gateway's tunnel exceptions
+	broker    *credential.Broker
 	// The fake secret of the fake API. It exists to show that it never leaves
 	// the broker and the upstream.
 	secret redact.Secret[string]
@@ -213,7 +226,13 @@ func (n *Node) start(ctx, background context.Context) error {
 		return err
 	}
 	n.serve(background, pageListener, proxyListener)
-	return n.writeWorkloadFiles(ctx)
+	if err := n.writeWorkloadFiles(ctx); err != nil {
+		return err
+	}
+	if !n.cfg.Docker {
+		return nil
+	}
+	return n.openContainer(ctx, background)
 }
 
 // openDocuments opens the policy store, or the client of another node's, and
