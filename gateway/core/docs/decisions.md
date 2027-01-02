@@ -55,13 +55,22 @@ with `upgrade_rules`, and so is one with a `MaxResponse`. Each also cuts an open
 - Inside an inspected connection the TLS server name, the `CONNECT` host and
   the `Host` header must agree, or the answer is 421.
 
-The gateway removes hop-by-hop headers, request trailers, headers that make a
-server run another method, path or host (`X-HTTP-Method-Override`,
-`X-Original-URL`, `X-Forwarded-Host` and the like) and the client's own
-credential headers (`Authorization`, `Cookie`, `X-Api-Key` and a few more;
-add yours with `WithCredentialHeaders`), in every spelling with `_` for `-`.
-It cannot know every header an
-upstream reacts to, or a token in a query or body.
+The gateway removes from a request hop-by-hop headers, request trailers,
+`Expect`, `Forwarded`, and in every spelling with `_` for `-`:
+
+- headers that make some servers run another method, path or host:
+  `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`,
+  `X-HTTP-Path-Override`, `X-Original-URL`, `X-Original-URI`,
+  `X-Original-Method`, `X-Original-Host`, `X-Rewrite-URL`,
+  `X-Forwarded-Host`, `X-Forwarded-Server`, `X-Forwarded-URI`,
+  `X-Forwarded-Prefix`, `X-Host`;
+- the client's own credential headers, unless the Verdict keeps them:
+  `Authorization`, `Cookie`, `X-Api-Key`, `Api-Key`, `X-Auth-Token`,
+  `Private-Token`, `X-Goog-Api-Key` and those of `WithCredentialHeaders`.
+
+That is the whole list. A service with a credential header of its own, such as
+`X-Vault-Token`, needs it in `WithCredentialHeaders`. The gateway cannot know
+every header an upstream reacts to, or a token in a query or body.
 
 ## The verdict
 
@@ -96,9 +105,21 @@ A [HeaderTransform](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/cor
 sets and removes headers; bodies are never changed, since that would break
 streaming and guarantee nothing. The zero value changes nothing.
 
-Hop-by-hop, framing, `Host`, credential and proxy headers, `Alt-Svc` and the
-method and path override headers cannot be named, in any spelling: such a
-Verdict refuses the request with `transform_refused` before anything is sent.
+These, and no others, cannot be named, in any spelling: a Verdict that does
+refuses the request with `transform_refused` before anything is sent.
+
+| Kind | Headers |
+| ---- | ------- |
+| hop-by-hop | `Connection`, `Keep-Alive`, `Proxy-Connection`, `Te`, `Trailer`, `Transfer-Encoding`, `Upgrade`, `HTTP2-Settings` |
+| framing, WebSocket handshake | `Content-Length`, `Content-Encoding`, `Content-Range`, `Expect`, `Sec-WebSocket-*` |
+| credentials | `Authorization`, `Cookie`, `Cookie2`, `Set-Cookie`, `Set-Cookie2`, `Authentication-Info`, `X-Api-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, `X-Goog-Api-Key`, those of `WithCredentialHeaders` |
+| proxy | `Proxy-*`, `Forwarded`, `X-Forwarded-*`, `X-Real-Ip`, `X-Host`, `Via` |
+| host, method, path | `Host`, `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `X-HTTP-Path-Override`, `X-Original-URL`, `X-Original-URI`, `X-Original-Method`, `X-Original-Host`, `X-Rewrite-URL` |
+| other | `Alt-Svc` |
+
+A service's own credential header, such as `X-Vault-Token` or
+`X-Amz-Security-Token`, can be set by a transform until you name it in
+`WithCredentialHeaders`. What `Credentials` attaches replaces it all the same.
 On an endpoint, `Location`, `Content-Location` and `Refresh` cannot be named in
 a response transform either.
 
@@ -126,6 +147,9 @@ field, sets no limit.** A negative value allows no body.
 The upstream has run the request by then, and the end record has the code
 `response_too_large`. A client of Go's HTTP/2 reports an error on a 304 that
 states a length, with or without the gateway.
+
+The limit is per response. A client that may ask for ranges can fetch a larger
+object in parts, each within the limit.
 
 ## TLS modes
 
@@ -169,10 +193,10 @@ only the status of a refused `CONNECT`.
 | 400 | `bad_request`, `invalid_host`, `invalid_path` |
 | 401 | `unauthenticated` on an endpoint |
 | 404 | `unknown_endpoint` |
-| 403 | `denied` or the verdict's `Code`, `ip_literal`, `method_refused`, `address_blocked`, `tunnel_unsupported`, `tunnel_refused`, `inspection_unavailable`, `credential_refused`, `upgrade_rules`, `transform_refused`, `tls_required`, `disconnected`, `revoked`, `cut`, `identity_expired` |
+| 403 | `cross_origin` on an endpoint, `denied` or the verdict's `Code`, `ip_literal`, `method_refused`, `address_blocked`, `tunnel_unsupported`, `tunnel_refused`, `inspection_unavailable`, `credential_refused`, `upgrade_rules`, `transform_refused`, `tls_required`, `disconnected`, `revoked`, `cut`, `identity_expired` |
 | 407 | `unauthenticated` |
 | 413 | `body_too_large` |
-| 421 | `misdirected` |
+| 421 | `misdirected`, `unknown_host` on an endpoint |
 | 429 | `too_many_flows` |
 | 500 | `internal_error` (transparent and forwarded connections; no HTTP answer) |
 | 501 | `upgrade_unsupported` |
@@ -196,8 +220,9 @@ only as trustworthy as the `Credentials` implementation: it adds or replaces
 only its own parameters, and must handle a client that already sent one of that
 name.
 Redirects are not followed: the client gets them and asks again. An upstream
-that echoes request headers hands the secret to the client, so bind credentials
-only to hosts that do not.
+that echoes request headers or the URL, redirects included, hands the secret to
+the client: a credential in the query comes back in a `Location` that repeats
+the query. Bind credentials only to hosts that do not.
 
 ## Classify operations
 
@@ -211,7 +236,10 @@ A pattern that names a key twice is rejected.
 `WithAudit` records `gateway.allow` before an operation runs, `gateway.end` or
 `gateway.cancel` after it, and `gateway.deny` for refusals of known clients
 (not for `too_many_flows`, which could flood the log). Events contain the path,
-which some APIs put secrets in, and never the query, headers or body.
+which some APIs put secrets in, and never the query, headers or body. The
+record of the end has `request_headers` and `response_headers`, the names the
+Verdict's transforms set or remove, without values, and `max_response`, the
+response limit in bytes. Each is there only when the Verdict has it.
 
 When the first record of an operation cannot be written, it is refused if it
 uses a credential or has `AuditRequired`; otherwise it runs. Lost records are

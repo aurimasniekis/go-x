@@ -20,9 +20,48 @@ func touchesRewritten(t HeaderTransform) bool {
 	return t.removes("Location") || t.removes("Content-Location") || t.removes("Refresh")
 }
 
+// gatewayNames are the names under which a client of an endpoint knows the
+// gateway.
+type gatewayNames struct {
+	own   authority // the Host of the request; the zero value when it is not one
+	named bool      // that Host states its port
+	hosts []string
+}
+
+func namesOf(host string, hosts []string) gatewayNames {
+	n := gatewayNames{hosts: hosts}
+	if a, err := parseAuthority(host, 0); err == nil {
+		n.own, n.named = a, true
+	} else if a, err := parseAuthority(host, 80); err == nil {
+		n.own = a
+	}
+	return n
+}
+
+// mayName reports a reference with an authority that names the gateway, or that
+// cannot be told apart from one: the gateway cannot normalize it, while a
+// client may still read it as one of the names.
+func (n gatewayNames) mayName(ref *url.URL) bool {
+	def := uint16(80)
+	if strings.EqualFold(ref.Scheme, "https") || strings.EqualFold(ref.Scheme, "wss") {
+		def = 443
+	}
+	a, err := parseAuthority(ref.Host, def)
+	if err != nil || slices.Contains(n.hosts, a.host) {
+		return true
+	}
+	if a.host != n.own.host {
+		return false
+	}
+	// A Host without a port is that of either scheme.
+	return n.named && a.port == n.own.port || !n.named && (a.port == 80 || a.port == 443)
+}
+
 // response rewrites the headers of an endpoint's response. sent is the URL of
-// the request as it was decided, without anything Credentials added.
-func (rt *route) response(h http.Header, sent *url.URL) {
+// the request as it was decided, without anything Credentials added, and host
+// the Host the client asked for.
+func (rt *route) response(h http.Header, sent *url.URL, host string) {
+	names := namesOf(host, rt.hosts)
 	for _, name := range originWide() {
 		h.Del(name)
 	}
@@ -30,7 +69,7 @@ func (rt *route) response(h http.Header, sent *url.URL) {
 		values := h.Values(name)
 		h.Del(name)
 		for _, v := range values {
-			if to, ok := rt.location(v, sent); ok {
+			if to, ok := rt.location(v, sent, names); ok {
 				h.Add(name, to)
 			}
 		}
@@ -70,8 +109,10 @@ func (rt *route) below(path string) (string, bool) {
 // below its base path, becomes a path below the endpoint. Anything else is left
 // as it is when it is absolute, and made absolute against the upstream when it
 // is not, so that the client never resolves it against the gateway. It is false
-// for a value that is not a URL, and for an http URL without a host.
-func (rt *route) location(value string, sent *url.URL) (string, bool) {
+// for a value that is not a URL, for an http URL without a host, and for one
+// that names the gateway: a client that followed it would stay on the gateway's
+// origin, with its identity, on another endpoint.
+func (rt *route) location(value string, sent *url.URL, names gatewayNames) (string, bool) {
 	ref, err := url.Parse(value)
 	if err != nil {
 		return "", false
@@ -83,6 +124,10 @@ func (rt *route) location(value string, sent *url.URL) (string, bool) {
 	}
 	abs := sent.ResolveReference(ref)
 	outside := func() (string, bool) {
+		// A relative value has the upstream's authority, not the gateway's.
+		if ref.Host != "" && names.mayName(ref) {
+			return "", false
+		}
 		if ref.IsAbs() {
 			return value, true
 		}

@@ -155,7 +155,7 @@ func TestEndpointsAreRefusedByDefault(t *testing.T) {
 	e := newEnv(t)
 	for name, config := range map[string]gateway.EndpointConfig{
 		"zero":             {},
-		"no authenticator": {Endpoints: []gateway.Endpoint{e.endpoint("api", "")}},
+		"no authenticator": {Endpoints: []gateway.Endpoint{e.endpoint("api", "")}, IdentityHeaders: []string{"Authorization"}},
 	} {
 		s := serveEndpoints(t, e, false, config)
 		if resp, _ := s.get(t, "/api/x"); resp.StatusCode != http.StatusUnauthorized {
@@ -248,23 +248,6 @@ func TestEndpointOverTLSAndPlainUpstream(t *testing.T) {
 	got, _ := e.up.last(t)
 	if resp.StatusCode != http.StatusOK || got.URL.Path != "/" || e.decider.Calls()[0].Operation.Scheme != "http" {
 		t.Errorf("status %d, path %q", resp.StatusCode, got.URL.Path)
-	}
-}
-
-// With identity from the connection nothing checks the Host: the guide states
-// that.
-func TestEndpointDoesNotCheckTheHost(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	s := serveEndpoints(t, e, false, gateway.EndpointConfig{
-		Endpoints: []gateway.Endpoint{e.endpoint("api", "")},
-		Authenticator: gateway.AuthenticatorFunc(func(context.Context, *http.Request) (gateway.Identity, error) {
-			return gateway.Identity{ID: "conn"}, nil
-		}),
-	})
-	resp, _, _ := raw(t, s.server.Listener.Addr().String(), "GET /api/x HTTP/1.1\r\nHost: other.example\r\nOrigin: https://page.example\r\n\r\n")
-	if resp.StatusCode != http.StatusOK || e.up.count() != 1 {
-		t.Errorf("status %d", resp.StatusCode)
 	}
 }
 

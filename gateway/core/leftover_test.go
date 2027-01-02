@@ -3,17 +3,15 @@ package gateway_test
 
 import (
 	"context"
-	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aurimasniekis/go-x/audit"
 	gateway "github.com/aurimasniekis/go-x/gateway/core"
-	"github.com/aurimasniekis/go-x/gateway/core/gatewaytest"
 )
 
 type panickingResolver struct{}
@@ -22,29 +20,29 @@ func (panickingResolver) LookupNetIP(context.Context, string, string) ([]netip.A
 	panic("resolver")
 }
 
-func TestAPanicInATunnelLeavesAnEnd(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t, gateway.WithTLSMode(gateway.TLSSelective), gateway.WithResolver(panickingResolver{}))
-	e.decider.Set(allow(gateway.Verdict{Allow: true, Passthrough: true}))
-	conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", e.proxy.Addr())
-	if err != nil {
-		t.Fatal(err)
+// deadlineWriter counts the deadlines that a cut sets, through the writer the
+// gateway is given; those of net/http itself do not pass it.
+type deadlineWriter struct {
+	http.ResponseWriter
+	cuts *atomic.Int32
+}
+
+func (w deadlineWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w deadlineWriter) note(at time.Time) {
+	if at.Equal(time.Unix(1, 0)) {
+		w.cuts.Add(1)
 	}
-	target := e.server.TLSAddr()
-	_, err = io.WriteString(conn, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\nProxy-Authorization: Basic YWxpY2U6YWxpY2U=\r\n\r\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s := e.ended(gateway.ProtocolConnect); s.Code != "internal_error" {
-		t.Errorf("summary %+v", s)
-	}
-	events := e.audit.Events()
-	if len(events) != 2 || events[1].Action != "gateway.end" || events[1].Outcome != audit.OutcomeFailure {
-		t.Errorf("events %+v", events)
-	}
-	if e.up.count() != 0 {
-		t.Error("the upstream was reached")
-	}
+}
+
+func (w deadlineWriter) SetReadDeadline(at time.Time) error {
+	w.note(at)
+	return http.NewResponseController(w.ResponseWriter).SetReadDeadline(at)
+}
+
+func (w deadlineWriter) SetWriteDeadline(at time.Time) error {
+	w.note(at)
+	return http.NewResponseController(w.ResponseWriter).SetWriteDeadline(at)
 }
 
 // hookSink calls a function at the first end record of a request, which is
@@ -67,19 +65,7 @@ func TestACutAfterTheResponseKeepsTheConnection(t *testing.T) {
 		t.Run(way, func(t *testing.T) {
 			t.Parallel()
 			sink := &hookSink{}
-			hooked := make(chan struct{})
-			// The context of the first request, which ends when the
-			// server gives up on its connection.
-			var once sync.Once
-			connection := make(chan context.Context, 1)
-			watching := func(a gateway.Authenticator) gateway.Authenticator {
-				return gateway.AuthenticatorFunc(func(ctx context.Context, r *http.Request) (gateway.Identity, error) {
-					once.Do(func() { connection <- r.Context() })
-					return a.Authenticate(ctx, r)
-				})
-			}
-			users := gatewaytest.Authenticator{"alice": {ID: "alice"}}
-			e := newEnv(t, gateway.WithAudit(audit.New(sink)), gateway.WithAuthenticator(watching(users)))
+			e := newEnv(t, gateway.WithAudit(audit.New(sink)))
 			redecided := make(chan struct{})
 			e.decider.Set(func(_ context.Context, _ gateway.Operation, first bool) (gateway.Verdict, error) {
 				if !first {
@@ -97,36 +83,31 @@ func TestACutAfterTheResponseKeepsTheConnection(t *testing.T) {
 				}
 				// The flow is cut by now, or is cut here.
 				e.gateway.CutWhere(func(gateway.Flow) bool { return true })
-				// A cut that harms the connection ends its context while
-				// the handler is still running. Nothing tells that it will
-				// not, so this waits a moment.
-				select {
-				case <-(<-connection).Done():
-					t.Error("the cut harmed the connection")
-				case <-time.After(200 * time.Millisecond):
-				}
 				e.decider.Set(allow(gateway.Verdict{Code: "now_refused"}))
-				close(hooked)
 			}
 
-			address := e.proxy.Addr()
+			var handler http.Handler = e.gateway
 			request := "GET http://" + e.server.Addr() + "/x HTTP/1.1\r\nHost: " + e.server.Addr() + "\r\nProxy-Authorization: Basic YWxpY2U6YWxpY2U=\r\n\r\n"
 			if way == "endpoint" {
-				s := serveEndpoints(t, e, false, gateway.EndpointConfig{
-					Endpoints:       []gateway.Endpoint{e.endpoint("api", "")},
-					Authenticator:   watching(bearer(e)),
-					IdentityHeaders: []string{"Authorization"},
-				})
-				address = s.server.Listener.Addr().String()
+				handler = api(t, e).handler
 				request = "GET /api/x HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer alice\r\n\r\n"
 			}
-			resp, body, conn := raw(t, address, request)
+			var cuts atomic.Int32
+			returned := make(chan struct{}, 2)
+			server := wrapped(t, handler, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+				// A handler returns only when its cutting has run or
+				// cannot run any more.
+				defer func() { returned <- struct{}{} }()
+				next.ServeHTTP(deadlineWriter{w, &cuts}, r)
+			})
+			resp, body, conn := raw(t, server.Listener.Addr().String(), request)
 			if resp.StatusCode != http.StatusOK || body != "ok" {
 				t.Fatalf("%d %q", resp.StatusCode, body)
 			}
-			// Sent any earlier, the request would reach the server's
-			// own read, which then has stopped.
-			<-hooked
+			<-returned
+			if n := cuts.Load(); n != 0 {
+				t.Errorf("the cut set %d deadlines on a finished response", n)
+			}
 			resp, body = send(t, conn, request)
 			if resp.StatusCode != http.StatusForbidden || body == "" || e.up.count() != 1 {
 				t.Errorf("the next request: %d %q", resp.StatusCode, body)

@@ -87,7 +87,9 @@ func TestTransformsThatAreRefused(t *testing.T) {
 		"Trailer", "Transfer-Encoding", "Upgrade", "HTTP2-Settings", "Content-Length", "Content-Encoding", "Content-Range",
 		"Expect", "Sec-WebSocket-Key", "Host", "Authorization", "Cookie", "Set-Cookie", "set_cookie", "X-Api-Key", "X-Own-Key",
 		"Authentication-Info", "Forwarded", "X-Forwarded-For", "x_forwarded_host", "X-Real-IP", "Via", "X-HTTP-Method-Override",
-		"X-Original-URL", "Alt-Svc", "bad name", "",
+		"X-Original-URL", "X-Original-URI", "X-Original-Method", "X-Original-Host", "X-HTTP-Path-Override", "X-Host",
+		"X-HTTP-Method", "X-Method-Override", "X-Rewrite-URL", "Cookie2", "Set-Cookie2", "Api-Key", "X-Auth-Token",
+		"Private-Token", "X-Goog-Api-Key", "Alt-Svc", "bad name", "",
 	}
 	var transforms []gateway.HeaderTransform
 	for _, n := range names {

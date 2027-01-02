@@ -280,6 +280,8 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 	if err != nil {
 		var ref *refusal
 		switch {
+		case body.failed.Load():
+			ref = refuseRequest()
 		case f.ctx.Err() != nil:
 			ref = refusalFor(context.Cause(f.ctx))
 		case body.exceeded.Load():
@@ -297,14 +299,15 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 		}
 		g.writeRefusal(w, ref)
 		g.recordEnd(f.ctx, info, Summary{Status: ref.status, Code: ref.code, Sent: sent.Load()})
-		if unread() {
+		// A body that cannot be read is not read here either.
+		if unread() && !body.failed.Load() {
 			conn.drain(body.source, g.bodyWait())
 		}
 		return
 	}
 	status = resp.StatusCode
 	if switched {
-		g.upgrade(w, resp, info, f, conn, func(h http.Header) { g.responseHeader(h, v, info.route, &decided) })
+		g.upgrade(w, resp, info, f, conn, func(h http.Header) { g.responseHeader(h, v, info, &decided) })
 		return
 	}
 	closing := unread()
@@ -315,7 +318,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 	if hasBody(out.Method, resp.StatusCode) {
 		limitTo = responseLimit(v)
 	}
-	g.responseHeader(resp.Header, v, info.route, &decided)
+	g.responseHeader(resp.Header, v, info, &decided)
 	received, code := g.respond(w, resp, f, conn, v.ResponseHeaders, info.route, limitTo)
 	if code == "" {
 		// Before the record, which can take long: a cut from now on must not
@@ -339,13 +342,13 @@ func hasBody(method string, status int) bool {
 }
 
 // responseHeader makes the upstream's headers those the client gets.
-func (g *Gateway) responseHeader(h http.Header, v Verdict, rt *route, sent *url.URL) {
+func (g *Gateway) responseHeader(h http.Header, v Verdict, info *flowInfo, sent *url.URL) {
 	removeHopHeaders(h)
 	h.Del("Alt-Svc") // it would send the client around the gateway
 	v.ResponseHeaders.apply(h)
 	// After the transforms, so that what they set is rewritten too.
-	if rt != nil {
-		rt.response(h, sent)
+	if info.route != nil {
+		info.route.response(h, sent, info.request.Host)
 	}
 }
 
@@ -523,6 +526,7 @@ type requestBody struct {
 	broken   error
 
 	exceeded atomic.Bool
+	failed   atomic.Bool // reading it panicked or exited
 	ended    atomic.Bool // the end of the client's body has been read
 }
 
@@ -623,6 +627,7 @@ func (b *requestBody) attach(out *http.Request, limit int64) *atomic.Int64 {
 		left:     limit,
 		sent:     sent,
 		exceeded: &b.exceeded,
+		failed:   &b.failed,
 		ended:    &b.ended,
 	}
 	return sent
@@ -633,10 +638,41 @@ type limitedBody struct {
 	left     int64
 	sent     *atomic.Int64
 	exceeded *atomic.Bool
+	failed   *atomic.Bool
 	ended    *atomic.Bool
 }
 
+// Read is called by net/http on a goroutine of its own, and what it reads can
+// be a reader that the application put around the body. A panic there would
+// end the process, and a runtime.Goexit would skip net/http's own cleanup and
+// leave the upstream waiting, so the read is done apart and either one becomes
+// an error.
 func (l *limitedBody) Read(p []byte) (int, error) {
+	type result struct {
+		n   int
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out := result{err: errBodyFailed}
+		returned := false
+		defer func() {
+			if v := recover(); v != nil {
+				out.err = fmt.Errorf("%w (%T)", errBodyFailed, v)
+			}
+			if !returned {
+				l.failed.Store(true)
+			}
+			done <- out
+		}()
+		n, err := l.read(p)
+		out, returned = result{n, err}, true
+	}()
+	out := <-done
+	return out.n, out.err
+}
+
+func (l *limitedBody) read(p []byte) (int, error) {
 	if int64(len(p))-1 > l.left { // not len(p) > left+1, which overflows
 		p = p[:l.left+1]
 	}
@@ -684,8 +720,9 @@ func isHopHeader(key string) bool {
 // path or host than the one that was decided.
 func isRewriteHeader(key string) bool {
 	switch key {
-	case "x-http-method-override", "x-http-method", "x-method-override",
-		"x-original-url", "x-rewrite-url", "x-forwarded-host", "x-forwarded-server",
+	case "x-http-method-override", "x-http-method", "x-method-override", "x-http-path-override",
+		"x-original-url", "x-original-uri", "x-original-method", "x-original-host",
+		"x-rewrite-url", "x-forwarded-host", "x-forwarded-server",
 		"x-host", "x-forwarded-uri", "x-forwarded-prefix", "forwarded",
 		// Framing is the gateway's to write.
 		"host", "expect", "content-length":

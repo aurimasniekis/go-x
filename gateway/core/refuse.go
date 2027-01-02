@@ -94,6 +94,14 @@ func refuseEndpoint() *refusal {
 	return &refusal{status: http.StatusNotFound, code: "unknown_endpoint", message: "no such endpoint"}
 }
 
+func refuseUnknownHost() *refusal {
+	return &refusal{status: http.StatusMisdirectedRequest, code: "unknown_host", message: "the gateway is not served under this host name"}
+}
+
+func refuseCrossOrigin() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "cross_origin", message: "a request from another origin is not accepted"}
+}
+
 func refuseNoTLS() *refusal {
 	return &refusal{status: http.StatusForbidden, code: "tls_required", message: "this endpoint needs TLS"}
 }

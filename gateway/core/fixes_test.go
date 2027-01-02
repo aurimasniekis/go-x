@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -234,15 +233,6 @@ func (goexitCertificates) Certificate(context.Context, string, string) (*tls.Cer
 	return nil, errors.New("unreachable")
 }
 
-// goexitResolver exits once after is closed.
-type goexitResolver struct{ after <-chan struct{} }
-
-func (r goexitResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
-	<-r.after
-	runtime.Goexit()
-	return nil, errors.New("unreachable")
-}
-
 // A connection whose handling ends by a panic or a Goexit leaves a record.
 func TestAFailedConnectionIsRecorded(t *testing.T) {
 	t.Parallel()
@@ -286,16 +276,61 @@ func TestAFailedConnectionIsRecorded(t *testing.T) {
 	}
 }
 
+// exitingListener gives connections whose SetDeadline, which the gateway calls
+// to start a tunnel, exits the goroutine once the start is recorded.
+type exitingListener struct {
+	net.Listener
+	started <-chan struct{}
+}
+
+func (l exitingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return exitingConn{c, l.started}, nil
+}
+
+type exitingConn struct {
+	net.Conn
+	started <-chan struct{}
+}
+
+func (c exitingConn) NetConn() net.Conn { return c.Conn }
+
+func (c exitingConn) SetDeadline(at time.Time) error {
+	if at.IsZero() {
+		<-c.started
+		runtime.Goexit()
+	}
+	return c.Conn.SetDeadline(at)
+}
+
 // The same after the operation was recorded as allowed: its end is recorded.
 func TestAFailureAfterTheStartIsRecorded(t *testing.T) {
 	t.Parallel()
 	// The reset must not overtake the client's own connect.
 	connected := make(chan struct{})
-	e := transparentEnv(t, gateway.WithTLSMode(gateway.TLSSelective), gateway.WithResolver(goexitResolver{connected}))
+	e := transparentEnv(t, gateway.WithTLSMode(gateway.TLSSelective))
 	up := greeter(t)
 	e.decider.Set(allowTunnels)
-	s := serve(t, e.gateway, 5432, gateway.Transparent{Forwards: map[uint16]string{5432: up.target()}})
-	c := s.dial(t)
+	l := exitingListener{&portListener{Listener: listen(t), port: 5432}, connected}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = e.gateway.ServeTransparent(ctx, l, gateway.Transparent{Forwards: map[uint16]string{5432: up.target()}})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	c, err := new(net.Dialer).DialContext(t.Context(), "tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(20 * time.Second))
 	close(connected)
 	brokenOff(t, c)
 	if got := e.next(); got.Code != "internal_error" {

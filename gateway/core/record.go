@@ -30,7 +30,8 @@ type Summary struct {
 	// Code is "" for a flow that ran to its end. Otherwise it is the refusal
 	// code, or why the flow was cut: "disconnected", "revoked",
 	// "cut", "identity_expired", "shutting_down", "idle", "client_gone",
-	// "upstream_error", "response_too_large" or "internal_error".
+	// "upstream_error", "response_too_large" or "internal_error". On a
+	// [Resolver] that fails, panics or exits it is "upstream_error".
 	Code string
 	// Sent and Received count the bytes of bodies and tunnels toward the
 	// upstream and toward the client.
@@ -159,9 +160,21 @@ func (g *Gateway) recordEnd(ctx context.Context, info *flowInfo, s Summary) {
 		// taken effect, so this is not a failure of the operation.
 		action = "gateway.cancel"
 	}
-	g.record(ctx, g.event(info, action, outcome, s.Code, map[string]any{
-		"status": s.Status, "sent": s.Sent, "received": s.Received,
-	}))
+	details := map[string]any{"status": s.Status, "sent": s.Sent, "received": s.Received}
+	// Those of a connection that is inspected do not count: every request in
+	// it has its own.
+	if v := info.verdict; info.op.Protocol != ProtocolConnect {
+		if !v.RequestHeaders.empty() {
+			details["request_headers"] = v.RequestHeaders.names()
+		}
+		if !v.ResponseHeaders.empty() {
+			details["response_headers"] = v.ResponseHeaders.names()
+		}
+		if v.MaxResponse != 0 {
+			details["max_response"] = responseLimit(v)
+		}
+	}
+	g.record(ctx, g.event(info, action, outcome, s.Code, details))
 	g.summarize(info, s)
 }
 

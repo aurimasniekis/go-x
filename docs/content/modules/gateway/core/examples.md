@@ -205,6 +205,7 @@ defer upstream.Close()
 endpoints, err := g.NewEndpointHandler(gateway.EndpointConfig{
     // Plaintext because this example has no certificate: see the guide.
     Endpoints: []gateway.Endpoint{{Name: "api", Upstream: upstream.URL + "/v1", Plaintext: true}},
+    Hosts:     []string{"127.0.0.1"},
     Authenticator: gateway.AuthenticatorFunc(
         func(_ context.Context, r *http.Request) (gateway.Identity, error) {
             if r.Header.Get("Authorization") != "Bearer lease-token" {
@@ -335,6 +336,9 @@ upstream, g := exampleAPI(
 defer upstream.Close()
 endpoints, err := g.NewEndpointHandler(gateway.EndpointConfig{
     Endpoints: []gateway.Endpoint{{Name: "report", Upstream: upstream.URL + "/report", Plaintext: true}},
+    // Identity comes from the connection here, so the names the
+    // gateway is reached under must be given.
+    Hosts: []string{"127.0.0.1"},
     Authenticator: gateway.AuthenticatorFunc(
         func(context.Context, *http.Request) (gateway.Identity, error) {
             return gateway.Identity{ID: "build-42"}, nil

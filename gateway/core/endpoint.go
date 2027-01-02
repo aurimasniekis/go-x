@@ -50,8 +50,23 @@ type EndpointConfig struct {
 	// IdentityHeaders name the headers that carry a client's identity, such as
 	// "Authorization" for a client that sends a token as its API key. They are
 	// removed, in every spelling, before a request goes upstream, whatever the
-	// Verdict says. With none, identity comes from the connection alone.
+	// Verdict says. With none, identity comes from the connection alone, which
+	// a browser on that client uses for any page it shows: a request with a
+	// Sec-Fetch-Site other than "same-origin" or "none", or with an Origin that
+	// is not the scheme and Host the request was sent to, is then refused with
+	// "cross_origin", whatever its method. One with neither header, as sent by
+	// programs, is served. A header that a browser adds by itself, such as
+	// Cookie, identifies no better than the connection and does not have this
+	// protection.
 	IdentityHeaders []string
+	// Hosts are the names under which clients reach the gateway, such as
+	// "gateway" or "[fd00::1]", without a port. When set, a request whose Host
+	// is none of them, on any port, is refused with "unknown_host", and a
+	// Location that names one of them is removed. Set them always. They are
+	// required for a Plaintext endpoint without IdentityHeaders, which a web
+	// page could otherwise reach through a name of its own that resolves to
+	// the gateway.
+	Hosts []string
 }
 
 // route is a checked Endpoint.
@@ -61,6 +76,7 @@ type route struct {
 	to       authority
 	base     string // normalized path of Upstream without a trailing "/"
 	identity []string
+	hosts    []string
 
 	retired bool // guarded by the gateway's mu
 }
@@ -73,6 +89,7 @@ type EndpointHandler struct {
 	g        *Gateway
 	auth     Authenticator
 	identity []string
+	hosts    []string
 
 	mu     sync.Mutex
 	routes map[string]*route
@@ -83,9 +100,23 @@ type EndpointHandler struct {
 // proxied ones: the [Decider] sees the upstream's scheme, host, port and path,
 // with [Operation.Entry] [EntryEndpoint]. No CONNECT is decided, and the
 // [TLSMode] has no part. It returns an error wrapping [ErrInvalidOption] for an
-// endpoint or a header name it cannot serve.
+// endpoint, a header name or a host name it cannot serve, for a Plaintext
+// endpoint with neither IdentityHeaders nor Hosts, and on a Gateway that was
+// not made by [New].
 func (g *Gateway) NewEndpointHandler(c EndpointConfig) (*EndpointHandler, error) {
+	if g.pooled == nil {
+		return nil, fmt.Errorf("%w: the zero Gateway", ErrInvalidOption)
+	}
 	h := &EndpointHandler{g: g, auth: c.Authenticator}
+	for _, name := range c.Hosts {
+		// A port would never match: the names are compared without one.
+		bracketed := strings.HasPrefix(name, "[")
+		a, err := parseAuthority(name, 1)
+		if err != nil || bracketed && !strings.HasSuffix(name, "]") || !bracketed && strings.Contains(name, ":") {
+			return nil, fmt.Errorf("%w: host %q", ErrInvalidOption, name)
+		}
+		h.hosts = append(h.hosts, a.host)
+	}
 	for _, name := range c.IdentityHeaders {
 		if !validHeaderName(name) {
 			return nil, fmt.Errorf("%w: identity header %q", ErrInvalidOption, name)
@@ -103,7 +134,7 @@ func (g *Gateway) NewEndpointHandler(c EndpointConfig) (*EndpointHandler, error)
 // SetEndpoints replaces the table of endpoints. Open flows of an endpoint that
 // was removed or changed in any field are cut at once, with the code "cut";
 // the others go on. It returns an error wrapping [ErrInvalidOption] for a table
-// it cannot serve, and then changes nothing.
+// that [Gateway.NewEndpointHandler] would refuse, and then changes nothing.
 func (h *EndpointHandler) SetEndpoints(endpoints []Endpoint) error {
 	if h.g == nil {
 		return fmt.Errorf("%w: the zero EndpointHandler", ErrInvalidOption)
@@ -137,7 +168,10 @@ func (h *EndpointHandler) compile(endpoints []Endpoint) (map[string]*route, erro
 		if _, twice := routes[e.Name]; twice {
 			return nil, fmt.Errorf("%w: endpoint %q twice", ErrInvalidOption, e.Name)
 		}
-		r.identity = h.identity
+		if e.Plaintext && len(h.identity) == 0 && len(h.hosts) == 0 {
+			return nil, fmt.Errorf("%w: endpoint %q: plaintext without IdentityHeaders needs Hosts", ErrInvalidOption, e.Name)
+		}
+		r.identity, r.hosts = h.identity, h.hosts
 		routes[e.Name] = r
 	}
 	return routes, nil
@@ -229,6 +263,10 @@ func (h *EndpointHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, info, refuseNoTLS())
 		return
 	}
+	if ref := h.admit(r); ref != nil {
+		g.refuse(w, info, ref)
+		return
+	}
 	raw := rt.base + rest
 	if !strings.HasPrefix(raw, "/") {
 		raw = "/" + raw
@@ -250,6 +288,56 @@ func (h *EndpointHandler) authenticate(r *http.Request) (Identity, *refusal) {
 		return Identity{}, refuseEndpointClient()
 	}
 	return id, nil
+}
+
+// admit refuses a request that a web page may have made a browser send.
+func (h *EndpointHandler) admit(r *http.Request) *refusal {
+	def := uint16(80)
+	if r.TLS != nil {
+		def = 443
+	}
+	if len(h.hosts) > 0 {
+		to, err := parseAuthority(r.Host, def)
+		if err != nil || !slices.Contains(h.hosts, to.host) {
+			return refuseUnknownHost()
+		}
+	}
+	if len(h.identity) == 0 && !sameOrigin(r) {
+		return refuseCrossOrigin()
+	}
+	return nil
+}
+
+// sameOrigin reports a request that no page of another origin made, as far as
+// its headers tell.
+func sameOrigin(r *http.Request) bool {
+	for _, v := range r.Header.Values("Sec-Fetch-Site") {
+		if v != "same-origin" && v != "none" {
+			return false
+		}
+	}
+	for _, v := range r.Header.Values("Origin") {
+		scheme, host, _ := strings.Cut(v, "://")
+		var def uint16
+		switch {
+		case scheme == "https":
+			def = 443
+		// Without TLS here, something in front may still have ended it.
+		case scheme == "http" && r.TLS == nil:
+			def = 80
+		default:
+			return false
+		}
+		from, err := parseAuthority(host, def)
+		if err != nil {
+			return false
+		}
+		to, err := parseAuthority(r.Host, def)
+		if err != nil || from != to {
+			return false
+		}
+	}
+	return true
 }
 
 // identityOnly is what the Authenticator sees of a request.

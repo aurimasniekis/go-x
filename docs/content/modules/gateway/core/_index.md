@@ -26,7 +26,8 @@ and what it may do; the gateway enforces it:
 - **Judges what it sends.** Hosts and paths are normalized; forms that a server
   could read in two ways are refused.
 - **Service endpoints**: `/name/...` on the gateway for one upstream, for
-  clients that cannot use a proxy or a private CA.
+  clients that cannot use a proxy or a private CA. Requests of web pages are
+  refused where only the connection identifies the client.
 - **Header transforms and response limits** from the Verdict. Bodies are never
   changed.
 - **Blocks internal addresses**, and its own, at dial time, through

@@ -11,16 +11,26 @@ import (
 // [Verdict.RequestHeaders] and [Verdict.ResponseHeaders] ask. The zero value
 // changes nothing. Bodies are never changed.
 //
-// Names are matched without regard to case, and "_" stands for "-". These
-// cannot be set or removed: hop-by-hop headers; the headers that frame or
-// describe the bytes of a body (Content-Length, Content-Encoding,
-// Content-Range, Trailer, Transfer-Encoding, Expect) and of a WebSocket
-// handshake (Sec-WebSocket-*); Host; credential headers (Authorization, Cookie,
-// Set-Cookie, X-Api-Key and the like, and those of [WithCredentialHeaders]);
-// proxy headers (Proxy-*, Forwarded, X-Forwarded-*, X-Real-Ip, Via); headers
-// that make a server run another method or path; and Alt-Svc. A Verdict that
-// tries, or that has a name or value that is not valid in HTTP, refuses the
-// request with "transform_refused" before anything is sent.
+// Names are matched without regard to case, and "_" stands for "-". These, and
+// no others, cannot be set or removed:
+//
+//   - hop-by-hop: Connection, Keep-Alive, Proxy-Connection, Te, Trailer,
+//     Transfer-Encoding, Upgrade, HTTP2-Settings
+//   - framing and the WebSocket handshake: Content-Length, Content-Encoding,
+//     Content-Range, Expect, Sec-WebSocket-*
+//   - credentials: Authorization, Cookie, Cookie2, Set-Cookie, Set-Cookie2,
+//     Authentication-Info, X-Api-Key, Api-Key, X-Auth-Token, Private-Token,
+//     X-Goog-Api-Key, and those of [WithCredentialHeaders]
+//   - proxy: Proxy-*, Forwarded, X-Forwarded-*, X-Real-Ip, X-Host, Via
+//   - another host, method or path: Host, X-HTTP-Method-Override,
+//     X-HTTP-Method, X-Method-Override, X-HTTP-Path-Override, X-Original-URL,
+//     X-Original-URI, X-Original-Method, X-Original-Host, X-Rewrite-URL
+//   - Alt-Svc
+//
+// A service has credential headers of its own, such as X-Vault-Token: name
+// them in [WithCredentialHeaders]. A Verdict that tries, or that has a name or
+// value that is not valid in HTTP, refuses the request with "transform_refused"
+// before anything is sent.
 //
 // On a service endpoint a response transform also cannot name Location,
 // Content-Location or Refresh, which the endpoint's own rules look after. The
@@ -79,6 +89,16 @@ func (t HeaderTransform) allowed(credentials []string) bool {
 		seen[key] = true
 	}
 	return !slices.ContainsFunc(t.Remove, func(name string) bool { return !free(name) })
+}
+
+// names are the headers the transform sets or removes, without their values.
+func (t HeaderTransform) names() []string {
+	names := slices.Concat(slices.Collect(maps.Keys(t.Set)), t.Remove)
+	for i, name := range names {
+		names[i] = http.CanonicalHeaderKey(name)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // removes reports whether the transform removes or replaces the header.

@@ -258,7 +258,9 @@ type Certificates interface {
 
 // Resolver looks up the addresses of a host name. [*net.Resolver] implements
 // it. The name it gets is fully qualified, with a trailing dot, so no search
-// domain is applied to a name the Decider judged.
+// domain is applied to a name the Decider judged. A panic or a
+// [runtime.Goexit] in it fails the request, like any failed lookup, and so does
+// a context that ends while it has not returned.
 type Resolver interface {
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 }

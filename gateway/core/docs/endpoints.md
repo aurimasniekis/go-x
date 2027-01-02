@@ -39,7 +39,10 @@ endpoints, err := g.NewEndpointHandler(gateway.EndpointConfig{
 A request for `/models/list?x=1` becomes
 `https://api.example.com/v1/list?x=1`. The client never chooses the upstream.
 What follows the name is normalized and refused exactly as in a proxied
-request, so a dot segment or an encoded slash cannot leave the base path. The
+request, so a dot segment or an encoded slash cannot leave the base path. One
+exception is the upstream's doing: a doubly encoded segment such as
+`%252e%252e` goes upstream as it is, as through the proxy, and a server that
+decodes twice reads it as `..`. The
 base path itself must be written in normal form, and a user, a query or a
 fragment in `Upstream` is an error.
 
@@ -71,6 +74,21 @@ listener per client.
 
 Without an Authenticator every request is refused with status 401.
 
+## Host names
+
+`Hosts` lists the names under which clients reach the gateway, without ports:
+
+```go
+Hosts: []string{"gateway", "gateway.internal.example.com"},
+```
+
+Set it always. A request whose `Host`, normalized, is none of them is refused
+with `unknown_host`, and a redirect that names one of them is dropped (see
+below). It is **required** for a `Plaintext` endpoint without
+`IdentityHeaders`: a web page could otherwise reach the gateway through a name
+of its own that resolves to the gateway's address (DNS rebinding), and the
+browser would see a request of the page's own origin.
+
 ## Without TLS
 
 An endpoint refuses a request that arrives without TLS (`tls_required`) unless
@@ -85,14 +103,31 @@ added after the client's side ends.
 
 ## Browsers
 
-Endpoints are for programs that call an API, not for browsers.
+Endpoints are for programs that call an API, not for browsers. A browser on a
+client uses the client's connection for any page it shows, so **without
+`IdentityHeaders`** a request is refused with `cross_origin`, whatever its
+method, when it has
 
-- With identity from the connection alone, **any web page open in a browser on
-  that client can send requests that are judged as the client**. The gateway
-  does not check `Host` or `Origin`. Use an identity header wherever a browser
-  runs.
+- a `Sec-Fetch-Site` other than `same-origin` or `none`, or
+- an `Origin` that is not the scheme and `Host` it was sent to. Without TLS at
+  the gateway both `http` and `https` pass, since something in front may end it.
+
+A request with neither header, as `curl` and SDKs send, is served. There is no
+option to turn this off. With `IdentityHeaders`, a page cannot add the header
+without a preflight that the gateway refuses, so no origin check applies. A
+header a browser adds by itself, such as `Cookie`, is no such proof.
+
+**What a browser without `Sec-Fetch-Site` can still do.** Browsers send
+`Sec-Fetch-Site` only to HTTPS and loopback addresses, so not to a plaintext
+endpoint, and old ones not at all. A page then can still send a `GET` or
+`HEAD` that carries no `Origin`, through an image, a script, a stylesheet or a
+navigation. It runs upstream with the credential, although the page cannot read
+the answer as data. A page shown as a script or a style is still run as one.
+Where a `GET` has an effect, use an identity header.
+
 - All endpoints share the gateway's origin. A page served through one endpoint
-  can call the others with whatever the browser adds by itself.
+  can call the others with whatever the browser adds by itself, and shares
+  their storage.
 - CORS headers of an upstream are passed on, and then apply to the gateway's
   origin.
 
@@ -103,13 +138,23 @@ Endpoints are for programs that call an API, not for browsers.
 | `Location`, `Content-Location` on the same upstream, below the base path | `/<name>/...`, so the client stays on the endpoint |
 | The same, relative, pointing outside the base path | made absolute against the upstream |
 | Another host, port or scheme | unchanged, or absolute if it was relative |
+| A value that names the gateway, or a host the gateway cannot normalize | removed |
 | A value that is not a URL, or an `http` URL without a host | removed |
 | `Set-Cookie` | removed; with `Cookies`, scoped to `/<name>` |
 | `Refresh`, `Strict-Transport-Security`, `Clear-Site-Data`, `Service-Worker-Allowed`, `Set-Cookie2` | removed |
 
-A reference that is not rewritten is absolute: a client that follows it leaves
-the gateway openly, without the credential, and on a network with no other
-route it fails.
+A reference that names the gateway would keep a client on the gateway's origin,
+where it sends its identity header and, after a 307 or 308, its body to another
+endpoint. So an upstream's `Location` that names the request's own `Host` (with
+the default port of either scheme when the `Host` has none) or any of `Hosts`
+is removed. **What remains:** a name or address of the gateway that it does not
+know, which is a reason to list them all in `Hosts`, and the same host name on
+another port when it is only the request's own. Each endpoint's own rules still
+apply to such a request.
+
+A reference that is not rewritten is absolute: a client that follows it to a
+host that is not the gateway leaves the gateway openly, without the credential,
+and on a network with no other route it fails.
 
 **Not rewritten:** `Link` (pagination often uses it) and every other header,
 and links in bodies. An absolute URL of the upstream there takes the client
@@ -128,6 +173,12 @@ With `Cookies`, a cookie's `Domain` is dropped and its `Path` is moved below
 removed, and clients reject `__Host-` cookies once their path changes. The
 client's `Cookie` header goes upstream only with `Cookies` and a Verdict with
 `KeepClientCredentials`.
+
+A cookie's path separates nothing on a shared origin. The `Cookie` header that
+goes upstream has every cookie of the gateway's host that matches, those with
+`Path=/` too, whoever set them, and a page served through one endpoint can set
+cookies for another's path. Give upstreams that must not share cookies gateways
+of their own, under separate host names.
 
 ## Change the table
 
