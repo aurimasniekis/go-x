@@ -79,6 +79,11 @@ the client's HTTP/1.1 connection usable, and its next request is decided anew. A
 cut in the instant before, when the client may already have every byte, ends the
 connection instead.
 
+A cut that falls just as a request body ends, as does a `BodyDigest` read given
+up then, can leave the server unable to read further requests on that
+connection. Over HTTP/1 the answer then says `Connection: close`, and the
+client connects again.
+
 ## Knowing when it has arrived
 
 `Stats().Pending` counts the open flows that still run under a decision made

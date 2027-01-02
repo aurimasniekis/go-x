@@ -265,8 +265,12 @@ read it.
 - Over HTTP/1, a response with a stated length is completed once the last byte
   of that length is flushed, and one without a body (`HEAD`, 204, 304) once its
   headers are. A client that leaves, a cut or an upstream that fails after that
-  changes nothing: the record says `gateway.end` and the connection serves
-  further requests.
+  changes nothing: the record says `gateway.end`, and the connection stays
+  usable unless it is itself cut or the request body was not read. The gateway
+  does not wait for the upstream to end such a response.
+- A client of HTTP/1.0 that was told no length takes the end of the connection
+  for the end of the response, so it sees a cut one as complete. The record
+  says what happened.
 - The end of any other response (every body over HTTP/2, or one of unknown
   length) is marked by the server after the gateway's handler returns. The
   gateway records `gateway.end` when it has read the upstream's response to its

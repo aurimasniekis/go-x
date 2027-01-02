@@ -206,6 +206,11 @@ func (g *Gateway) refuse(w http.ResponseWriter, info *flowInfo, ref *refusal) {
 //nolint:contextcheck,nolintlint // contextcheck reads this, nolintlint does not see it
 func (g *Gateway) deny(client front, info *flowInfo, ref *refusal) {
 	info.ended = true
+	// A request without a body leaves the server reading the connection: a
+	// deadline would fail that read if the observer took long.
+	if info.request != nil && info.request.ContentLength == 0 {
+		ref.keepDeadline = true
+	}
 	// A flood of requests over the limit would flood the log too.
 	if info.identity.ID != "" && ref.code != refuseFlows().code {
 		ctx := context.Background()
