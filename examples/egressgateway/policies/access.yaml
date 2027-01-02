@@ -1,0 +1,47 @@
+# The access rules both gateways start with. A write through the page or the
+# API makes a new revision; this file is only the first one.
+#
+# Keep destination.host before anything about the request: a tunnel is
+# refused where a rule might have to see a request to that host, and the
+# check reads a condition from the left.
+#
+# A real rule also names the port (destination.port == 443). These cannot: the
+# demo's ports are random and differ between the workloads and the gateways
+# that share this document.
+apiVersion: policy/v1
+id: access
+rules:
+  - id: names
+    description: Names the DNS server answers for. Resolving grants nothing.
+    when: action == "dns.resolve" && destination.host in ["api.example.com", "events.example.com", "pinned.example.com"]
+    result: {effect: allow}
+  - id: read
+    description: Reads of the API, with a credential the workload never sees.
+    when: action == "http.request" && destination.host == "api.example.com" && request.scheme == "https" && request.method == "GET"
+    result:
+      effect: allow
+      obligations:
+        - type: credential.use
+          parameters: {reference: api/token}
+  - id: write
+    description: Writes wait for a maintainer.
+    when: action == "http.request" && destination.host == "api.example.com" && request.scheme == "https" && request.method == "POST"
+    result:
+      effect: require_approval
+      obligations:
+        - type: approval.require
+          parameters: {approvers: maintainers, valid_for: 10m}
+        - type: credential.use
+          parameters: {reference: api/token}
+  - id: events
+    description: A long stream, to be cut by a policy change.
+    when: action == "http.request" && destination.host == "events.example.com" && request.scheme == "https" && request.method == "GET"
+    result: {effect: allow}
+  - id: pinned
+    description: A client that pins its server's certificate cannot be inspected.
+    when: action == "network.connect" && destination.host == "pinned.example.com"
+    result:
+      effect: allow
+      obligations:
+        - type: tls.mode
+          parameters: {mode: passthrough}
