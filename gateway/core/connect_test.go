@@ -61,9 +61,16 @@ func TestNothingHappensForARefusedConnection(t *testing.T) {
 			t.Run(name+" "+mode.String(), func(t *testing.T) {
 				t.Parallel()
 				seen := &counted{ca: gatewaytest.NewCA(t)}
-				e := newEnv(t, gateway.WithCertificates(seen), gateway.WithResolver(seen),
-					gateway.WithTLSMode(mode), gateway.WithDecideTimeout(200*time.Millisecond),
-					gateway.WithDecider(tt.decide))
+				options := []gateway.Option{
+					gateway.WithCertificates(seen), gateway.WithResolver(seen),
+					gateway.WithTLSMode(mode), gateway.WithDecider(tt.decide),
+				}
+				// Only the Decider that never answers needs a short limit: the
+				// others must not run into it on a slow machine.
+				if name == "timeout" {
+					options = append(options, gateway.WithDecideTimeout(time.Second))
+				}
+				e := newEnv(t, options...)
 				_, reply := e.connect("alice", e.server.TLSAddr())
 				body, _ := io.ReadAll(reply.Body)
 				wantRefusal(t, reply, string(body), tt.status, tt.code)

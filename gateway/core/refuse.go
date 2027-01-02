@@ -76,6 +76,36 @@ func refuseUpgradeRules() *refusal {
 	return &refusal{status: http.StatusForbidden, code: "upgrade_rules", message: "an upgraded connection cannot carry a body limit"}
 }
 
+func refuseTransform() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "transform_refused", message: "the policy asks for a header change the gateway does not make"}
+}
+
+func refuseResponseSize() *refusal {
+	return &refusal{status: http.StatusBadGateway, code: "response_too_large", message: "the response is larger than allowed"}
+}
+
+// refuseEndpointClient is not a 407: the client does not think of the gateway
+// as a proxy.
+func refuseEndpointClient() *refusal {
+	return &refusal{status: http.StatusUnauthorized, code: "unauthenticated", message: "the gateway does not know this client"}
+}
+
+func refuseEndpoint() *refusal {
+	return &refusal{status: http.StatusNotFound, code: "unknown_endpoint", message: "no such endpoint"}
+}
+
+func refuseUnknownHost() *refusal {
+	return &refusal{status: http.StatusMisdirectedRequest, code: "unknown_host", message: "the gateway is not served under this host name"}
+}
+
+func refuseCrossOrigin() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "cross_origin", message: "a request from another origin is not accepted"}
+}
+
+func refuseNoTLS() *refusal {
+	return &refusal{status: http.StatusForbidden, code: "tls_required", message: "this endpoint needs TLS"}
+}
+
 func refuseService() *refusal {
 	return &refusal{status: http.StatusForbidden, code: "no_service", message: "nothing is served on this port"}
 }
@@ -101,7 +131,7 @@ func refuseMisdirected() *refusal {
 }
 
 func refuseTunnelRules() *refusal {
-	return &refusal{status: http.StatusForbidden, code: "tunnel_unsupported", message: "a tunnel cannot carry a credential or a body limit"}
+	return &refusal{status: http.StatusForbidden, code: "tunnel_unsupported", message: "a tunnel cannot carry a credential, a limit or a header change"}
 }
 
 func refuseTunnel() *refusal {

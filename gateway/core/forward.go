@@ -77,7 +77,7 @@ func (g *Gateway) forward(parent context.Context, w http.ResponseWriter, r *http
 	}
 	info.op = Operation{
 		Identity: info.identity, Protocol: ProtocolHTTP, Entry: entry, Scheme: scheme,
-		Host: to.host, Port: to.port, Inspected: true,
+		Host: to.host, Port: to.port, Inspected: true, Endpoint: info.op.Endpoint,
 	}
 	if upgrades(r) {
 		if !webSocket(r) {
@@ -113,6 +113,10 @@ func (g *Gateway) forward(parent context.Context, w http.ResponseWriter, r *http
 	}
 	defer g.close(f)
 	info.op.FlowID = f.id
+	if info.route != nil && !g.bind(f, info.route) {
+		g.refuse(w, info, refusalFor(errCut))
+		return
+	}
 
 	if g.classifier != nil {
 		if name, resource, ok := g.classifier.Classify(info.op); ok {
@@ -121,11 +125,13 @@ func (g *Gateway) forward(parent context.Context, w http.ResponseWriter, r *http
 	}
 
 	// Cutting the flow also unblocks reads from and writes to a slow client.
-	conn := &clientConn{rc: http.NewResponseController(w)}
+	body := &requestBody{source: r.Body, length: r.ContentLength, returned: make(chan struct{})}
+	body.ended.Store(r.ContentLength == 0)
+	conn := &clientConn{rc: http.NewResponseController(w), bodyRead: body.ended.Load}
+	body.rc = conn.rc
 	conn.stop = sync.OnceFunc(conn.cutWith(f.ctx)) //nolint:contextcheck // f.ctx is the request's context, made cancelable
 	defer conn.stop()
 
-	body := &requestBody{source: r.Body, length: r.ContentLength, rc: conn.rc, returned: make(chan struct{})}
 	op := info.op
 	op.BodyDigest = func(ctx context.Context, limit int64) ([32]byte, error) {
 		// One below the maximum, so that the byte that tells a longer body
@@ -166,7 +172,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 	}
 	// A body limit cannot be carried out on the messages that follow an
 	// upgrade.
-	if websocket && v.MaxBody != 0 {
+	if websocket && (v.MaxBody != 0 || v.MaxResponse != 0) {
 		g.refuse(w, info, refuseUpgradeRules())
 		return
 	}
@@ -178,6 +184,11 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 		g.refuse(w, info, refuseCredential())
 		return
 	}
+	if !v.RequestHeaders.allowed(g.credentialHeaders) || !v.ResponseHeaders.allowed(g.credentialHeaders) ||
+		info.route != nil && touchesRewritten(v.ResponseHeaders) {
+		g.refuse(w, info, refuseTransform())
+		return
+	}
 
 	out := (&http.Request{
 		Method: info.op.Method,
@@ -186,7 +197,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 			Path: t.decoded, RawPath: t.path, RawQuery: t.query,
 		},
 		Host:   to.string(def),
-		Header: g.requestHeader(r.Header, v),
+		Header: g.requestHeader(r.Header, v, info.route),
 	}).WithContext(f.ctx)
 	if websocket {
 		// The gateway's own words: the client's were removed with the
@@ -196,6 +207,8 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 	}
 	sent := body.attach(out, limit)
 	judged := judgedOf(out)
+	// What was decided, before Credentials can add to the query.
+	decided := *out.URL
 
 	if !g.recordStart(f.ctx, info) {
 		g.refuse(w, info, refuseAudit())
@@ -244,6 +257,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 	// HTTP/2 always can; this fails there and that is fine.
 	_ = conn.rc.EnableFullDuplex()
 
+	f.sent.Store(true)
 	resp, err := transport.RoundTrip(out)
 	// A client of HTTP/1 that is still sending when it is answered cannot use
 	// its connection again. Full duplex leaves the server to think it can.
@@ -254,13 +268,26 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 		_ = resp.Body.Close()
 		err = fmt.Errorf("%w: %d", errStatus, resp.StatusCode)
 	}
+	if err == nil && !switched && v.MaxResponse != 0 && hasBody(out.Method, resp.StatusCode) {
+		// A length that is too long, or none for a client that takes the end
+		// of the connection for the end of the response.
+		if resp.ContentLength > responseLimit(v) || resp.ContentLength < 0 && !r.ProtoAtLeast(1, 1) {
+			status = resp.StatusCode
+			_ = resp.Body.Close()
+			err = errResponseSize
+		}
+	}
 	if err != nil {
 		var ref *refusal
 		switch {
+		case body.failed.Load():
+			ref = refuseRequest()
 		case f.ctx.Err() != nil:
 			ref = refusalFor(context.Cause(f.ctx))
 		case body.exceeded.Load():
 			ref = refuseBodySize()
+		case errors.Is(err, errResponseSize):
+			ref = refuseResponseSize()
 		case errors.Is(err, netpolicy.ErrBlockedAddress):
 			ref = refuseAddress()
 		default:
@@ -272,21 +299,32 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 		}
 		g.writeRefusal(w, ref)
 		g.recordEnd(f.ctx, info, Summary{Status: ref.status, Code: ref.code, Sent: sent.Load()})
-		if unread() {
+		// A body that cannot be read is not read here either.
+		if unread() && !body.failed.Load() {
 			conn.drain(body.source, g.bodyWait())
 		}
 		return
 	}
 	status = resp.StatusCode
 	if switched {
-		g.upgrade(w, resp, info, f, conn)
+		g.upgrade(w, resp, info, f, conn, func(h http.Header) { g.responseHeader(h, v, info, &decided) })
 		return
 	}
 	closing := unread()
 	if closing {
 		w.Header().Set("Connection", "close")
 	}
-	received, code := g.respond(w, resp, f, conn)
+	limitTo := int64(-1) // no body to copy
+	if hasBody(out.Method, resp.StatusCode) {
+		limitTo = responseLimit(v)
+	}
+	g.responseHeader(resp.Header, v, info, &decided)
+	received, code := g.respond(w, resp, f, conn, v.ResponseHeaders, info.route, limitTo)
+	if code == "" {
+		// Before the record, which can take long: a cut from now on must not
+		// harm the connection, which serves further requests.
+		conn.complete()
+	}
 	_ = resp.Body.Close()
 	g.recordEnd(f.ctx, info, Summary{Status: status, Code: code, Sent: sent.Load(), Received: received})
 	if code != "" {
@@ -298,18 +336,46 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 	}
 }
 
-// respond copies the response to the client. The code is not empty when the
-// copy was cut.
-func (g *Gateway) respond(w http.ResponseWriter, resp *http.Response, f *flow, conn *clientConn) (int64, string) {
+// hasBody reports a response that carries a body.
+func hasBody(method string, status int) bool {
+	return method != http.MethodHead && status != http.StatusNoContent && status != http.StatusNotModified
+}
+
+// responseHeader makes the upstream's headers those the client gets.
+func (g *Gateway) responseHeader(h http.Header, v Verdict, info *flowInfo, sent *url.URL) {
+	removeHopHeaders(h)
+	h.Del("Alt-Svc") // it would send the client around the gateway
+	v.ResponseHeaders.apply(h)
+	// After the transforms, so that what they set is rewritten too.
+	if info.route != nil {
+		info.route.response(h, sent, info.request.Host)
+	}
+}
+
+// respond copies the response to the client, at most limit bytes of its body; a
+// negative limit says that it has none. The code is not empty when the copy was cut.
+func (g *Gateway) respond(w http.ResponseWriter, resp *http.Response, f *flow, conn *clientConn, t HeaderTransform, rt *route, limit int64) (int64, string) {
 	h := w.Header()
-	removeHopHeaders(resp.Header)
-	resp.Header.Del("Alt-Svc") // it would send the client around the gateway
 	maps.Copy(h, resp.Header)
+	t.suppress(h)
+	dropped := func(name string) bool { return t.removes(name) || rt != nil && dropsTrailer(name) }
 	for k := range resp.Trailer {
-		h.Add("Trailer", k)
+		if !dropped(k) {
+			h.Add("Trailer", k)
+		}
 	}
 	conn.streaming()
 	w.WriteHeader(resp.StatusCode)
+	if limit < 0 {
+		// A length that is stated here is not one of bytes to come: reading
+		// the body would fail. The headers go out at once; a client that is
+		// done with them may have closed its stream, which is no failure.
+		if f.ctx.Err() != nil {
+			return 0, causeCode(context.Cause(f.ctx))
+		}
+		_ = conn.rc.Flush()
+		return 0, ""
+	}
 
 	var n int64
 	buf := make([]byte, 32<<10)
@@ -317,6 +383,10 @@ func (g *Gateway) respond(w http.ResponseWriter, resp *http.Response, f *flow, c
 	writeErr := conn.rc.Flush()
 	for writeErr == nil && f.ctx.Err() == nil {
 		read, err := resp.Body.Read(buf)
+		over := int64(read) > limit-n
+		if over {
+			read = int(limit - n)
+		}
 		if read > 0 {
 			var wrote int
 			wrote, writeErr = w.Write(buf[:read])
@@ -327,12 +397,16 @@ func (g *Gateway) respond(w http.ResponseWriter, resp *http.Response, f *flow, c
 		}
 		switch {
 		case writeErr != nil:
+		case over:
+			return n, refuseResponseSize().code
 		case errors.Is(err, io.EOF):
 			if f.ctx.Err() != nil {
 				return n, causeCode(context.Cause(f.ctx))
 			}
 			for k, values := range resp.Trailer {
-				h[http.TrailerPrefix+k] = values
+				if !dropped(k) {
+					h[http.TrailerPrefix+k] = values
+				}
 			}
 			return n, ""
 		case err != nil:
@@ -350,11 +424,26 @@ func (g *Gateway) respond(w http.ResponseWriter, resp *http.Response, f *flow, c
 
 // clientConn cuts the client side of one request or stream.
 type clientConn struct {
-	rc      *http.ResponseController
-	stop    func() // ends the cutting; safe to call twice
+	rc   *http.ResponseController
+	stop func() // ends the cutting; safe to call twice
+	// bodyRead reports that nothing is left to read of the request.
+	bodyRead func() bool
+
 	mu      sync.Mutex
 	started bool // the response has started
 	cut     bool
+	done    bool // the response is complete: a cut has nothing left to stop
+}
+
+// complete says that all of the response has been passed on. A cut that came
+// just before is undone for the connection, which has more requests to carry.
+func (c *clientConn) complete() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.done = true
+	if c.cut && c.started {
+		_ = c.rc.SetWriteDeadline(time.Time{})
+	}
 }
 
 func (c *clientConn) cutWith(ctx context.Context) (stop func()) {
@@ -363,10 +452,18 @@ func (c *clientConn) cutWith(ctx context.Context) (stop func()) {
 		defer close(done)
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if c.done {
+			return
+		}
 		c.cut = true
 		// A writer that has no deadlines, as in a test recorder, returns
-		// an error here; the flow's context still stops the copy.
-		_ = c.rc.SetReadDeadline(aLongTimeAgo())
+		// an error here; the flow's context still stops the copy. A request
+		// that has been read needs no read deadline, and must not get one: the
+		// server's own read would fail and end the connection's context, and
+		// with it every later request.
+		if c.bodyRead == nil || !c.bodyRead() {
+			_ = c.rc.SetReadDeadline(aLongTimeAgo())
+		}
 		if c.started {
 			_ = c.rc.SetWriteDeadline(aLongTimeAgo())
 		}
@@ -429,6 +526,7 @@ type requestBody struct {
 	broken   error
 
 	exceeded atomic.Bool
+	failed   atomic.Bool // reading it panicked or exited
 	ended    atomic.Bool // the end of the client's body has been read
 }
 
@@ -467,6 +565,7 @@ func (b *requestBody) digest(ctx context.Context, limit int64) ([32]byte, error)
 		}
 	}
 	b.complete = true
+	b.ended.Store(true)
 	return sha256.Sum256(b.buffered), nil
 }
 
@@ -528,6 +627,7 @@ func (b *requestBody) attach(out *http.Request, limit int64) *atomic.Int64 {
 		left:     limit,
 		sent:     sent,
 		exceeded: &b.exceeded,
+		failed:   &b.failed,
 		ended:    &b.ended,
 	}
 	return sent
@@ -538,10 +638,41 @@ type limitedBody struct {
 	left     int64
 	sent     *atomic.Int64
 	exceeded *atomic.Bool
+	failed   *atomic.Bool
 	ended    *atomic.Bool
 }
 
+// Read is called by net/http on a goroutine of its own, and what it reads can
+// be a reader that the application put around the body. A panic there would
+// end the process, and a runtime.Goexit would skip net/http's own cleanup and
+// leave the upstream waiting, so the read is done apart and either one becomes
+// an error.
 func (l *limitedBody) Read(p []byte) (int, error) {
+	type result struct {
+		n   int
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out := result{err: errBodyFailed}
+		returned := false
+		defer func() {
+			if v := recover(); v != nil {
+				out.err = fmt.Errorf("%w (%T)", errBodyFailed, v)
+			}
+			if !returned {
+				l.failed.Store(true)
+			}
+			done <- out
+		}()
+		n, err := l.read(p)
+		out, returned = result{n, err}, true
+	}()
+	out := <-done
+	return out.n, out.err
+}
+
+func (l *limitedBody) read(p []byte) (int, error) {
 	if int64(len(p))-1 > l.left { // not len(p) > left+1, which overflows
 		p = p[:l.left+1]
 	}
@@ -589,8 +720,9 @@ func isHopHeader(key string) bool {
 // path or host than the one that was decided.
 func isRewriteHeader(key string) bool {
 	switch key {
-	case "x-http-method-override", "x-http-method", "x-method-override",
-		"x-original-url", "x-rewrite-url", "x-forwarded-host", "x-forwarded-server",
+	case "x-http-method-override", "x-http-method", "x-method-override", "x-http-path-override",
+		"x-original-url", "x-original-uri", "x-original-method", "x-original-host",
+		"x-rewrite-url", "x-forwarded-host", "x-forwarded-server",
 		"x-host", "x-forwarded-uri", "x-forwarded-prefix", "forwarded",
 		// Framing is the gateway's to write.
 		"host", "expect", "content-length":
@@ -630,7 +762,7 @@ func removeHopHeaders(h http.Header) {
 	}
 }
 
-func (g *Gateway) requestHeader(in http.Header, v Verdict) http.Header {
+func (g *Gateway) requestHeader(in http.Header, v Verdict, rt *route) http.Header {
 	h := in.Clone()
 	if h == nil {
 		h = http.Header{}
@@ -646,7 +778,13 @@ func (g *Gateway) requestHeader(in http.Header, v Verdict) http.Header {
 			!keep && (isCredentialHeader(key) || slices.Contains(g.credentialHeaders, key)) {
 			delete(h, name)
 		}
+		// On an endpoint the client's cookies are those of the gateway's
+		// origin, and its identity is for the gateway only.
+		if rt != nil && (key == "cookie" && !rt.Cookies || slices.Contains(rt.identity, key)) {
+			delete(h, name)
+		}
 	}
+	v.RequestHeaders.apply(h)
 	if trailers {
 		h.Set("Te", "trailers") // gRPC needs it
 	}
