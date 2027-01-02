@@ -18,6 +18,13 @@
 // for long enough. Reports need the table of
 // [FollowersSchema], installed by [InstallFollowers].
 //
+// A [Live] does a follower's work for one document: it keeps the active
+// revision compiled and fresh in a policy/live value, tells a [Target] such as
+// a gateway about each new one, and only then reports it as applied. Its
+// [Source] is the [Store] in the process that has the database and a [Client]
+// in every other one, so that each of them reports. (A Live is the running
+// side; a [Follower] is what it reports.)
+//
 // Writers do not overwrite each other: Append takes the latest number the
 // caller has seen and Activate the active number, and both return
 // [ErrConflict] when it is no longer true.

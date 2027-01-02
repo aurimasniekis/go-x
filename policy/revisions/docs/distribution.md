@@ -109,8 +109,15 @@ costs the others only the early answer.
 
 ## Report
 
-After each change of what a process serves, and on a timer well below its
-maximum age, report it:
+A [`Live`](following.md) does this for one document: with a `Store` or a
+`Client` as its source, it reports at once, after each revision it applied, when
+the pending work reaches or leaves 0, when its error changes, and at
+`WithReportInterval` (a quarter of the maximum age). It retries a failed report
+with backoff. The process with the database reports too, under the ID of
+`WithFollowerID`.
+
+Without it: after each change of what a process serves, and on a timer well below
+its maximum age, report it:
 
 ```go
 status := value.Status() // of a policy/live value
