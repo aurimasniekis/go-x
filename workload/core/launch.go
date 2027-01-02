@@ -103,7 +103,8 @@ func (r *Runner) launch(s Spec, generation int64, g Grant, profile isolation.Pro
 	if err != nil {
 		return isolation.Launch{}, err
 	}
-	// Never empty: a platform takes that for 80 and 443.
+	// Never empty, which a platform refuses: without transparent access there
+	// is a proxy.
 	var ports []uint16
 	if !s.Gateway.NoTransparent {
 		ports = []uint16{80, 443}

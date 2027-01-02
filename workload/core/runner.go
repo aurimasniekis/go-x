@@ -74,7 +74,8 @@ func (r Runner) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f, "workload.Run
 //
 // It returns [ErrInvalidSpec], also with [ErrUnsupported] for [NoNetwork] on a
 // platform that cannot, or the error of the platform's Validate with the
-// report; a refusal is an *isolation.RefusedError.
+// report; a refusal is an *isolation.RefusedError. A report that says something
+// else about the network than s asked for is refused too.
 func (r *Runner) Validate(ctx context.Context, s Spec) (isolation.Report, error) {
 	s = s.clone()
 	profile, err := s.check(r.c.profile)
@@ -86,6 +87,9 @@ func (r *Runner) Validate(ctx context.Context, s Spec) (isolation.Report, error)
 		return isolation.Report{}, err
 	}
 	report, err := validate(ctx, cloneProfile(profile))
+	if err == nil {
+		err = checkMode(report, s.Isolation.Network)
+	}
 	r.remember(s.Isolation.Network, profile, err == nil)
 	if err != nil {
 		return report, fmt.Errorf("workload: validate: %w", err)
@@ -205,6 +209,18 @@ func alive(ctx context.Context) error {
 // checkReport refuses a report that does not pass the profile or that says
 // something else about the network than was asked for.
 func checkReport(report isolation.Report, mode NetworkMode, profile isolation.Profile) error {
+	if err := checkMode(report, mode); err != nil {
+		return err
+	}
+	if err := report.Check(profile); err != nil {
+		return fmt.Errorf("report of the instance: %w", err)
+	}
+	return nil
+}
+
+// checkMode refuses a report that says something else about the network than
+// was asked for.
+func checkMode(report isolation.Report, mode NetworkMode) error {
 	if want := mode == NoNetwork; report.NoNetwork != want {
 		reason := "the workload has a network although none was asked for"
 		if !want {
@@ -214,9 +230,6 @@ func checkReport(report isolation.Report, mode NetworkMode, profile isolation.Pr
 			Reason: reason,
 			Remedy: "use a platform that follows the contract of isolation.Platform",
 		}}}
-	}
-	if err := report.Check(profile); err != nil {
-		return fmt.Errorf("report of the instance: %w", err)
 	}
 	return nil
 }
@@ -395,7 +408,10 @@ func (r *Runner) preflight(ctx context.Context, mode NetworkMode, p isolation.Pr
 	if err != nil {
 		return err
 	}
-	_, err = validate(ctx, cloneProfile(p))
+	report, err := validate(ctx, cloneProfile(p))
+	if err == nil {
+		err = checkMode(report, mode)
+	}
 	r.remember(mode, p, err == nil)
 	if err != nil {
 		return fmt.Errorf("workload: preflight: %w", err)

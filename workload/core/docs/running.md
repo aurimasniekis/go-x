@@ -54,7 +54,7 @@ does not trust the gateway's certificates: its connections fail.
 | -------------- | ------ |
 | zero | ports 80, 443 and the proxy's; DNS; proxy variables |
 | `Ports` | those TCP ports as well, each confirmed by the `Access` |
-| `NoTransparent` | the platform is asked to accept the proxy's port only |
+| `NoTransparent` | the platform is asked to accept the proxy's port and those of `Ports`, not 80 and 443 |
 | `NoProxy` | no proxy variables; ports 80 and 443 |
 | `NoDNS` | no name resolves. A proxy works only with an address as its URL |
 | `TLS` | handed to the `Access`; the Runner enforces nothing of it |
@@ -85,7 +85,7 @@ is never opened. 0, 53, 80, 443 and a port named twice are `ErrInvalidSpec`.
 ```go
 w, err := runner.Start(ctx, workload.Spec{
   Image:     "alpine:3",
-  Command:   []string{"make"},
+  Command:   []string{"sh", "-c", "ip address"},
   Isolation: workload.Isolation{Network: workload.NoNetwork},
 })
 ```
@@ -105,6 +105,10 @@ The workload reaches nothing, not even the gateway.
   `Require`, otherwise `ErrInvalidSpec`.
 - The report has `NoNetwork` set and no `gateway.` finding. The profile is the
   same; a guarantee of the gateway is neither demanded nor reported.
+- A waiver that the Runner gives for the sake of its gateway workloads applies
+  here too. A Runner that waives `no_host` for them should have
+  `Require: []isolation.Guarantee{isolation.NoHost}` in the `Isolation` of a
+  `Spec` without a network.
 - A check of the platform for one mode does not count for the other.
 
 How far "nothing" holds is the platform's to say. What the workload writes, its
@@ -146,7 +150,8 @@ even when waived; accepting that is an option of the platform.
 written; `Wait` says how it ended. It ends with its context too. Some platforms
 keep both streams in one log and write all of it to stdout, and output that the
 platform has rotated away is not seen. When the platform cannot follow it
-returns `ErrUnsupported`; use `Logs`.
+returns `ErrUnsupported`; use `Logs`. Follow before `Close`: after it,
+`FollowLogs` may fail, and a `Close` can cut it short.
 
 There is no stop that keeps the container, because the platform has none. To
 end a job and keep its output, `Revoke`, read the `Logs`, then `Close`.

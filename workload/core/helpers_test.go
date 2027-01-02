@@ -146,6 +146,8 @@ type platform struct {
 	// alter changes the report of an instance that the platform does not
 	// check: a platform that breaks its contract.
 	alter func(*isolation.Report)
+	// misreport changes the report of a Validate after it passed.
+	misreport func(*isolation.Report)
 	// meddle gets each launch, and may change what it holds.
 	meddle func(isolation.Launch)
 	// wrap replaces what Prepare returns.
@@ -197,7 +199,11 @@ func (p *platform) validated(ctx context.Context, mode workload.NetworkMode,
 	if err != nil {
 		return report, err
 	}
-	return p.check(report, profile)
+	report, err = p.check(report, profile)
+	if err == nil && p.misreport != nil {
+		p.misreport(&report)
+	}
+	return report, err
 }
 
 func (p *platform) Prepare(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {

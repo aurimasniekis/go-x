@@ -215,20 +215,30 @@ func TestReportIsChecked(t *testing.T) {
 // against.
 func TestReportIsCheckedAgainstTheRunnersProfile(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
-	e.platform.meddle = func(l isolation.Launch) {
-		l.Profile.Waive[isolation.GatewayReachable] = "the platform's own"
-	}
-	e.platform.alter = func(r *isolation.Report) {
-		r.Findings = slices.DeleteFunc(r.Findings, func(f isolation.Finding) bool {
-			return f.Guarantee == isolation.GatewayReachable
+	for mode, guarantee := range map[workload.NetworkMode]isolation.Guarantee{
+		workload.GatewayOnly: isolation.GatewayReachable,
+		workload.NoNetwork:   isolation.NoMetadata,
+	} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.platform.meddle = func(l isolation.Launch) {
+				l.Profile.Waive[guarantee] = "the platform's own"
+			}
+			e.platform.alter = func(r *isolation.Report) {
+				r.Findings = slices.DeleteFunc(r.Findings, func(f isolation.Finding) bool {
+					return f.Guarantee == guarantee
+				})
+			}
+			r := e.runner(t, workload.WithProfile(isolation.Profile{
+				Waive: map[isolation.Guarantee]string{isolation.NoHost: "reason"},
+			}))
+			s := spec()
+			s.Isolation.Network = mode
+			if _, err := r.Start(t.Context(), s); !errors.Is(err, isolation.ErrRefused) {
+				t.Fatalf("error = %v", err)
+			}
 		})
-	}
-	r := e.runner(t, workload.WithProfile(isolation.Profile{
-		Waive: map[isolation.Guarantee]string{isolation.NoHost: "reason"},
-	}))
-	if _, err := r.Start(t.Context(), spec()); !errors.Is(err, isolation.ErrRefused) {
-		t.Fatalf("error = %v", err)
 	}
 }
 
@@ -297,6 +307,87 @@ func TestNoNetworkFailures(t *testing.T) {
 	}
 }
 
+// What a PrepareNoNetwork that panicked left is swept.
+func TestNoNetworkPrepareSweptAfterPanic(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.platform.prepared = func() error { panic(errStep) }
+	_, panicked, _ := startRecovering(t.Context(), e.runner(t), isolatedSpec())
+	if panicked == nil {
+		t.Fatal("no panic")
+	}
+	e.nothingLeft(t)
+}
+
+// The report of the instance is checked against what this workload demands,
+// not against what the Runner waives for others.
+func TestReportIsCheckedAgainstTheNarrowedProfile(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []workload.NetworkMode{workload.GatewayOnly, workload.NoNetwork} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.platform.alter = func(r *isolation.Report) {
+				r.Findings = slices.DeleteFunc(r.Findings, func(f isolation.Finding) bool {
+					return f.Guarantee == isolation.NoHost
+				})
+			}
+			r := e.runner(t, workload.WithProfile(isolation.Profile{
+				Waive: map[isolation.Guarantee]string{isolation.NoHost: "reason"},
+			}))
+			s := spec()
+			s.Isolation.Network = mode
+			start(t, r, s) // the waiver covers what the report lacks
+			s.Isolation.Require = []isolation.Guarantee{isolation.NoHost}
+			if _, err := r.Start(t.Context(), s); !errors.Is(err, isolation.ErrRefused) {
+				t.Fatalf("error = %v", err)
+			}
+			if n := e.platform.starts.Load(); n != 1 {
+				t.Errorf("%d instances started", n)
+			}
+		})
+	}
+}
+
+// A platform whose check answers for the other mode is not believed, and the
+// check is not remembered as passed.
+func TestValidationOfTheWrongMode(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []workload.NetworkMode{workload.GatewayOnly, workload.NoNetwork} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			wrong := func(r *isolation.Report) { r.NoNetwork = !r.NoNetwork }
+			r := e.runner(t)
+			s := spec()
+			s.Isolation.Network = mode
+			refused := func(call string, err error) {
+				t.Helper()
+				if _, ok := errors.AsType[*isolation.RefusedError](err); !ok {
+					t.Errorf("%s = %v", call, err)
+				}
+			}
+
+			e.platform.misreport = wrong
+			_, err := r.Start(t.Context(), s)
+			refused("Start", err)
+			if len(e.access.starts) != 0 || len(e.platform.launches) != 0 {
+				t.Error("something was asked for")
+			}
+			e.platform.misreport = nil
+			start(t, r, s) // checks again
+			e.platform.misreport = wrong
+			_, err = r.Validate(t.Context(), s)
+			refused("Validate", err)
+			e.platform.misreport = nil
+			start(t, r, s) // what had passed is forgotten
+			if n := e.platform.validations(); n != 4 {
+				t.Errorf("%d checks, want 4", n)
+			}
+		})
+	}
+}
+
 func TestExtraPorts(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -311,6 +402,7 @@ func TestExtraPorts(t *testing.T) {
 		{"more granted", workload.Gateway{Ports: []uint16{22}}, []uint16{22, 23}, []uint16{80, 443, 3128, 22}},
 		{"none asked for", workload.Gateway{}, []uint16{23}, []uint16{80, 443, 3128}},
 		{"an empty list", workload.Gateway{Ports: []uint16{}}, nil, []uint16{80, 443, 3128}},
+		{"without a proxy", workload.Gateway{NoProxy: true, Ports: []uint16{8443}}, []uint16{8443}, []uint16{80, 443, 8443}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -331,12 +423,23 @@ func TestExtraPorts(t *testing.T) {
 // not, is never opened.
 func TestPortNotConfirmed(t *testing.T) {
 	t.Parallel()
-	for name, granted := range map[string][]uint16{"none": nil, "one of two": {8443}} {
-		t.Run(name, func(t *testing.T) {
+	tests := []struct {
+		name    string
+		gateway workload.Gateway
+		granted []uint16
+	}{
+		{"none", workload.Gateway{}, nil},
+		{"one of two", workload.Gateway{}, []uint16{8443}},
+		{"without a proxy", workload.Gateway{NoProxy: true}, nil},
+		{"without transparent access", workload.Gateway{NoTransparent: true}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
-			e.access.grant.Ports = granted
+			e.access.grant.Ports = tt.granted
 			s := spec()
+			s.Gateway = tt.gateway
 			s.Gateway.Ports = []uint16{8443, 22}
 			if _, err := e.runner(t).Start(t.Context(), s); !errors.Is(err, workload.ErrInvalidGrant) {
 				t.Fatalf("error = %v", err)

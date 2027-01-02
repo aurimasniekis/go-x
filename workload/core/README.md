@@ -52,13 +52,16 @@ The program in the container needs no proxy settings and no changes: its names
 resolve to a relay beside it, and it is given variables that make it trust the
 gateway's CA.
 
+An image name alone is the strictest form. Without the waiver, Docker refuses
+it, because `network.no_host` cannot be shown there.
+
 ## Without a network, more ports, live output
 
 ```go
 // Reaches nothing, not even the gateway. The Access is not called.
 w, err := runner.Start(ctx, workload.Spec{
   Image:     "alpine:3",
-  Command:   []string{"make"},
+  Command:   []string{"sh", "-c", "ip address"},
   Isolation: workload.Isolation{Network: workload.NoNetwork},
 })
 if err != nil {
@@ -75,9 +78,6 @@ err = w.FollowLogs(ctx, os.Stdout, os.Stderr) // returns when the workload ends
 `workload.Gateway{Ports: []uint16{8443}}` opens further TCP ports at the
 gateway, if the `Access` confirms them in `Grant.Ports`. See
 [running workloads](docs/running.md) for all three and their limits.
-
-An image name alone is the strictest form. Without the waiver, Docker refuses
-it, because `network.no_host` cannot be shown there.
 
 ## Guides
 

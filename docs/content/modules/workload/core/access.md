@@ -20,7 +20,6 @@ the relay beside the workload.
 
 ```go
 import (
-
   "github.com/aurimasniekis/go-x/auth/token"
   gateway "github.com/aurimasniekis/go-x/gateway/core"
   "github.com/aurimasniekis/go-x/network/relay"

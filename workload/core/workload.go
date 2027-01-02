@@ -108,6 +108,9 @@ func (w Workload) Format(f fmt.State, _ rune) {
 // both streams in one log writes all of it to stdout, and output that the
 // platform has rotated away is not seen.
 //
+// Call it before [Workload.Close]: after Close it may fail, and a Close while
+// it runs may end it with an error, the output cut short.
+//
 // It returns [ErrUnsupported] when the instance of the platform cannot follow,
 // also when a type that wraps it hides that, and the error of the platform.
 func (w *Workload) FollowLogs(ctx context.Context, stdout, stderr io.Writer) error {

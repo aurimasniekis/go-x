@@ -97,7 +97,7 @@ type Isolation struct {
 // transparent access, DNS and the explicit proxy on, and no further port.
 type Gateway struct {
 	// NoTransparent: the platform's relay accepts only the port of the explicit
-	// proxy, not 80 and 443. It needs the proxy and DNS.
+	// proxy and those of Ports, not 80 and 443. It needs the proxy and DNS.
 	NoTransparent bool
 	// NoDNS: the workload's names are not resolved. The proxy then works only
 	// when Grant.ProxyURL holds an address instead of a name.
