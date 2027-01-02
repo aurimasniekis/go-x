@@ -21,8 +21,8 @@ import (
 // identity store, its gateway and its CA.
 type exampleAccess struct{}
 
-func (exampleAccess) Grant(_ context.Context, s workload.Spec) (workload.Grant, error) {
-	for _, name := range s.Policies {
+func (exampleAccess) Grant(_ context.Context, s workload.Start) (workload.Grant, error) {
+	for _, name := range s.Spec.Policies {
 		if name != "package-registry" {
 			return workload.Grant{}, fmt.Errorf("%w: %q", workload.ErrUnknownPolicy, name)
 		}

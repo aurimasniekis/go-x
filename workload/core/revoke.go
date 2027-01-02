@@ -32,7 +32,11 @@ import (
 //	draining  -> revoking   a renewal returns
 //
 // No renewal starts after held, so revoked is final. There is one attempt at a
-// time, and every caller that waits shares it.
+// time, and every caller that waits shares it. One exception: Close, when the
+// attempt it joined was under way before and fails, makes one more of its own in
+// the time left of its wait.
+//
+// Ending also cancels the context of the renewals under way.
 //
 // In the fields: "ending" is every state but held. "need" counts what has to be
 // revoked, 1 for the grant and 1 for each renewal that returned since, as that
@@ -56,6 +60,7 @@ type lease struct {
 	covered  uint64
 	current  *attempt      // the attempt under way, nil for none
 	idle     chan struct{} // set when ending, closed when no renewal is under way
+	halted   chan struct{} // set by the first renewal, closed when ending
 	failed   error         // why it is not revoked, as last seen
 }
 
@@ -105,11 +110,21 @@ func (l *lease) failure() error {
 
 // end revokes the grant, unless that was done. It goes on when ctx has ended,
 // for at most the revoke timeout.
-func (l *lease) end(ctx context.Context) error { return l.await(ctx, nil) }
+func (l *lease) end(ctx context.Context) error { return l.await(ctx, nil, nil) }
+
+// endForClose is end for [Workload.Close]. An attempt that was under way before
+// and fails does not speak for it: nothing tries again after Close.
+func (l *lease) endForClose(ctx context.Context) error {
+	l.mu.Lock()
+	earlier := l.current
+	l.mu.Unlock()
+	return l.await(ctx, nil, earlier)
+}
 
 // await ends the lease and waits, at most for the revoke timeout or until
-// abandon is closed, for the state revoked or the failure of an attempt.
-func (l *lease) await(ctx context.Context, abandon <-chan struct{}) error {
+// abandon is closed, for the state revoked or the failure of an attempt. The
+// failure of the attempt earlier is not the end while there is time left.
+func (l *lease) await(ctx context.Context, abandon <-chan struct{}, earlier *attempt) error {
 	base := context.WithoutCancel(ctx)
 	a, changed := l.advance(base)
 	if changed == nil {
@@ -118,6 +133,7 @@ func (l *lease) await(ctx context.Context, abandon <-chan struct{}) error {
 	// Made after the first attempt: it does not end before that one.
 	wait, cancel := context.WithTimeout(base, l.timeout)
 	defer cancel()
+	until, _ := wait.Deadline()
 	for {
 		select {
 		case <-changed:
@@ -125,12 +141,12 @@ func (l *lease) await(ctx context.Context, abandon <-chan struct{}) error {
 			return errAbandoned
 		case <-wait.Done():
 			// An attempt that ends no later than this wait has its own say.
-			if until, _ := wait.Deadline(); a == nil || a.deadline.After(until) {
+			if a == nil || a.deadline.After(until) {
 				return l.gaveUp(a == nil, wait.Err())
 			}
 			<-a.done
 		}
-		if a != nil && a.err != nil {
+		if a != nil && a.err != nil && (a != earlier || time.Until(until) <= 0) {
 			return a.err
 		}
 		if a, changed = l.advance(base); changed == nil {
@@ -147,6 +163,9 @@ func (l *lease) advance(ctx context.Context) (*attempt, <-chan struct{}) {
 	defer l.mu.Unlock()
 	if !l.ending {
 		l.ending, l.need, l.idle = true, 1, make(chan struct{})
+		if l.halted != nil {
+			close(l.halted)
+		}
 		if l.renewing == 0 {
 			close(l.idle)
 		}
@@ -249,7 +268,21 @@ func (l *lease) gatewayToken(ctx context.Context) (string, time.Time, error) {
 		return token, expires, nil
 	}
 	l.renewing++
+	if l.halted == nil {
+		l.halted = make(chan struct{})
+	}
+	halted := l.halted
 	l.mu.Unlock()
+	// What ends the lease also ends the renewal.
+	renewal, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-halted:
+			cancel()
+		case <-renewal.Done(): // it has returned
+		}
+	}()
 
 	returned := false
 	defer func() {
@@ -257,7 +290,7 @@ func (l *lease) gatewayToken(ctx context.Context) (string, time.Time, error) {
 			l.renewed(ctx, "", time.Time{}, false)
 		}
 	}()
-	next, until, err := l.renew(ctx)
+	next, until, err := l.renew(renewal)
 	returned = true
 	if l.renewed(ctx, next, until, err == nil) {
 		return "", time.Time{}, errEnded

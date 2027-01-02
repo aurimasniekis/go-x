@@ -28,8 +28,9 @@
 // its isolation breaks, and a failed attempt is then repeated until Close. The
 // application must close every Workload.
 //
-// A renewal of the token that overlaps with a revocation is waited for and what
-// it issued revoked: Close returns nil only when nothing is left.
+// A renewal of the token that overlaps with a revocation has its context
+// canceled, is waited for, and what it issued is revoked: Close returns nil
+// only when nothing is left.
 //
 // A running workload is not told that its grant was revoked or that a policy
 // changed: the gateway enforces both, and the workload sees connections fail.

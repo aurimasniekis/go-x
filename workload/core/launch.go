@@ -81,7 +81,7 @@ func checkGrant(s Spec, g Grant, now time.Time) (proxy *url.URL, port uint16, er
 }
 
 // launch puts the isolation.Launch of a checked Spec and Grant together.
-func (r *Runner) launch(s Spec, g Grant, profile isolation.Profile,
+func (r *Runner) launch(s Spec, generation int64, g Grant, profile isolation.Profile,
 	token func(context.Context) (string, time.Time, error),
 ) (isolation.Launch, error) {
 	proxy, port, err := checkGrant(s, g, r.c.now())
@@ -124,7 +124,7 @@ func (r *Runner) launch(s Spec, g Grant, profile isolation.Profile,
 		inject = append(inject, file(path.Join(trustDir, f.name), f.content))
 	}
 	return isolation.Launch{
-		ID: s.ID, Generation: s.Generation, Image: s.Image,
+		ID: s.ID, Generation: generation, Image: s.Image,
 		Command: slices.Clone(s.Command), Env: maps.Clone(s.Env), WorkDir: s.WorkDir, User: s.User,
 		ReadOnly: s.ReadOnly, Inject: inject, Wrap: bootstrap.Wrap(binaryPath),
 		Ports: ports, DNS: !s.Gateway.NoDNS, Profile: profile, GatewayToken: token,

@@ -52,9 +52,6 @@ const (
 // handler that encodes it, such as slog.JSONHandler.
 type Spec struct {
 	ID string // default: generated; at most 128 bytes, no control characters
-	// Generation tells starts of one ID apart. The Runner fills it in for the
-	// Access; a caller leaves it 0.
-	Generation int64
 	// Tenant and Labels go to the Access as facts: the application fills them
 	// in, never whoever chose the image. Both are UTF-8 without control
 	// characters. The same holds for ID and Policies as facts.
@@ -109,14 +106,14 @@ type Gateway struct {
 
 // Format implements [fmt.Formatter]: the values of Env are left out.
 func (s Spec) Format(f fmt.State, _ rune) {
-	_, _ = fmt.Fprintf(f, "workload.Spec{ID:%q Generation:%d Tenant:%q Image:%q Env:%q Policies:%q}",
-		s.ID, s.Generation, s.Tenant, s.Image, slices.Sorted(maps.Keys(s.Env)), s.Policies)
+	_, _ = fmt.Fprintf(f, "workload.Spec{ID:%q Tenant:%q Image:%q Env:%q Policies:%q}",
+		s.ID, s.Tenant, s.Image, slices.Sorted(maps.Keys(s.Env)), s.Policies)
 }
 
 // LogValue implements [slog.LogValuer]: the values of Env are left out.
 func (s Spec) LogValue() slog.Value {
 	return slog.GroupValue(
-		slog.String("id", s.ID), slog.Int64("generation", s.Generation), slog.String("tenant", s.Tenant), slog.String("image", s.Image),
+		slog.String("id", s.ID), slog.String("tenant", s.Tenant), slog.String("image", s.Image),
 		slog.Any("env", slices.Sorted(maps.Keys(s.Env))), slog.Any("policies", s.Policies),
 	)
 }
@@ -156,8 +153,6 @@ func (s *Spec) check(base isolation.Profile) (isolation.Profile, error) {
 		return none, invalidSpec("no image")
 	case len(s.ID) > maxID || !isText(s.ID):
 		return none, invalidSpec("the ID has to be UTF-8 without control characters, at most %d bytes", maxID)
-	case s.Generation != 0:
-		return none, invalidSpec("the Runner fills in the generation")
 	case !isText(s.Tenant):
 		return none, invalidSpec("the tenant has to be UTF-8 without control characters")
 	}

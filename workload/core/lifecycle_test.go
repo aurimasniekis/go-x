@@ -154,16 +154,23 @@ func TestAccessGetsIDAndGeneration(t *testing.T) {
 	e := newEnv(t)
 	r := e.runner(t)
 	w := start(t, r, spec())
-	if got := e.access.specs[0]; got.ID != w.ID() || got.Generation != w.Generation() || got.Generation == 0 {
-		t.Errorf("Access got %q %d, the workload is %v", got.ID, got.Generation, w)
+	if got := e.access.starts[0]; got.Spec.ID != w.ID() || got.Generation != w.Generation() || got.Generation == 0 {
+		t.Errorf("Access got %q %d, the workload is %v", got.Spec.ID, got.Generation, w)
 	}
-	s := spec()
-	s.Generation = 1
-	if _, err := r.Start(t.Context(), s); !errors.Is(err, workload.ErrInvalidSpec) {
-		t.Errorf("Start = %v", err)
-	}
-	if _, err := r.Validate(t.Context(), s); !errors.Is(err, workload.ErrInvalidSpec) {
-		t.Errorf("Validate = %v", err)
+}
+
+// A Start that is printed or logged leaves out the values of Env.
+func TestStartHidesEnv(t *testing.T) {
+	t.Parallel()
+	s := workload.Start{Spec: spec(), Generation: 7}
+	s.Spec.Env = map[string]string{"NAME": "value-nobody-may-see"}
+	var text, encoded bytes.Buffer
+	slog.New(slog.NewTextHandler(&text, nil)).Info("start", "start", s)
+	slog.New(slog.NewJSONHandler(&encoded, nil)).Info("start", "start", s)
+	for _, got := range []string{fmt.Sprint(s), fmt.Sprintf("%+v %#v", s, &s), text.String(), encoded.String()} {
+		if strings.Contains(got, "value-nobody-may-see") || !strings.Contains(got, "7") {
+			t.Errorf("got %s", got)
+		}
 	}
 }
 
@@ -175,15 +182,15 @@ func TestFailedStartIsNamed(t *testing.T) {
 	e.access.onRevoke(func(context.Context) error { return errStep })
 	var logs bytes.Buffer
 	_, err := e.runner(t, workload.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil)))).Start(t.Context(), spec())
-	s := e.access.specs[0]
-	want := fmt.Sprintf("workload %q generation %d", s.ID, s.Generation)
+	s := e.access.starts[0]
+	want := fmt.Sprintf("workload %q generation %d", s.Spec.ID, s.Generation)
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("error = %v, want %s", err, want)
 	}
 	if !strings.Contains(logs.String(), "the cleanup of a start failed") {
 		t.Errorf("logs = %s", logs.String())
 	}
-	for _, want := range []string{s.ID, strconv.FormatInt(s.Generation, 10)} {
+	for _, want := range []string{s.Spec.ID, strconv.FormatInt(s.Generation, 10)} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("logs = %s, want %s", logs.String(), want)
 		}
@@ -425,12 +432,13 @@ func TestAccessGetsACopy(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	waived := isolation.Profile{Waive: map[isolation.Guarantee]string{isolation.NoHost: "reason"}}
-	r, err := workload.New(e.platform, e.binaries, accessFunc(func(ctx context.Context, s workload.Spec) (workload.Grant, error) {
+	r, err := workload.New(e.platform, e.binaries, accessFunc(func(ctx context.Context, start workload.Start) (workload.Grant, error) {
+		s := start.Spec
 		s.Labels["team"], s.Env["MODE"] = "changed", "changed"
 		s.Command[0], s.Policies[0] = "changed", "changed"
 		s.Isolation.Require[0] = "changed"
 		delete(s.Isolation.Profile.Waive, isolation.NoHost)
-		return e.access.Grant(ctx, workload.Spec{})
+		return e.access.Grant(ctx, workload.Start{})
 	}), workload.WithProfile(waived))
 	if err != nil {
 		t.Fatal(err)
@@ -448,5 +456,183 @@ func TestAccessGetsACopy(t *testing.T) {
 	if s.Labels["team"] != "a" || s.Policies[0] != "registry" || s.Isolation.Require[0] != isolation.NoRouting ||
 		len(s.Isolation.Profile.Waive) != 1 {
 		t.Errorf("the caller's spec changed: %+v %+v", s.Labels, s.Isolation)
+	}
+}
+
+// A Close that joined an attempt which was under way and failed makes one of
+// its own, in the time left of its wait. Revoke shares the failure.
+func TestCloseAfterAFailingAttempt(t *testing.T) {
+	t.Parallel()
+	const timeout = workload.DefaultRevokeTimeout
+	fails := func(context.Context) error { time.Sleep(time.Second); return errStep }
+	hangs := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	works := func(context.Context) error { return nil }
+	tests := []struct {
+		name        string
+		first, then func(context.Context) error
+		wait        time.Duration // from the exit to the call
+		revoke      bool          // call Revoke instead of Close
+		err         error
+		took        time.Duration
+		attempts    int
+	}{
+		{"then works", fails, works, 0, false, nil, time.Second, 2},
+		{"then fails", fails, fails, 0, false, errStep, 2 * time.Second, 2},
+		{"then hangs", fails, hangs, 0, false, workload.ErrRevoke, timeout, 2},
+		{"joined late", hangs, works, timeout - time.Second, false, nil, time.Second, 2},
+		{"both hang", hangs, hangs, timeout - time.Second, false, workload.ErrRevoke, timeout, 2},
+		{"Revoke", fails, works, 0, true, errStep, time.Second, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				e := newEnv(t)
+				w := start(t, e.runner(t), spec())
+				e.access.onRevoke(func(ctx context.Context) error {
+					if e.events.count("revoke") == 1 {
+						return tt.first(ctx)
+					}
+					return tt.then(ctx)
+				})
+				if err := e.platform.Exit(w.ID(), w.Generation(), 0); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				time.Sleep(tt.wait)
+				end := w.Close
+				if tt.revoke {
+					end = w.Revoke
+				}
+				before := time.Now()
+				err := end(t.Context())
+				took := time.Since(before)
+				if !errors.Is(err, tt.err) || took != tt.took {
+					t.Errorf("= %v after %v, want %v after %v", err, took, tt.err, tt.took)
+				}
+				if n := e.events.count("revoke"); n != tt.attempts {
+					t.Errorf("%d attempts, want %d", n, tt.attempts)
+				}
+				e.access.onRevoke(nil)
+			})
+		})
+	}
+}
+
+// A Close that starts the attempt itself makes only that one.
+func TestCloseAttemptsOnce(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	w := start(t, e.runner(t), spec())
+	e.access.onRevoke(func(context.Context) error { return errStep })
+	if err := w.Close(t.Context()); !errors.Is(err, errStep) {
+		t.Errorf("Close = %v", err)
+	}
+	if n := e.events.count("revoke"); n != 1 {
+		t.Errorf("%d attempts", n)
+	}
+	e.access.onRevoke(nil)
+}
+
+// Ending cancels the renewal under way. What it issued all the same is revoked,
+// although its context, also that of the platform, has ended.
+func TestEndingCancelsRenewals(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		source, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		e.access.grant.Expires = time.Now().Add(time.Hour)
+		e.access.grant.Renew = func(ctx context.Context) (string, time.Time, error) {
+			<-ctx.Done()
+			// It returns after the attempt that ending made, and the
+			// platform has given up by then.
+			time.Sleep(time.Second)
+			cancel()
+			return "late", time.Now().Add(time.Hour), nil
+		}
+		w := start(t, e.runner(t), spec())
+		token := e.platform.launch(t).GatewayToken
+		go func() { _, _, _ = token(source) }()
+		synctest.Wait()
+		e.access.onRevoke(func(ctx context.Context) error { return ctx.Err() })
+		before := time.Now()
+		if err := w.Close(t.Context()); err != nil {
+			t.Errorf("Close = %v", err)
+		}
+		if d := time.Since(before); d != time.Second {
+			t.Errorf("Close took %v", d)
+		}
+		if n := e.events.count("revoke"); n != 2 {
+			t.Errorf("%d attempts", n)
+		}
+	})
+}
+
+// Close does not wait for a renewal that only the watcher still waits for.
+func TestCloseStopsTheWatcherWaiting(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		renewals := []chan struct{}{make(chan struct{}), make(chan struct{})}
+		next := make(chan chan struct{}, 2)
+		for _, c := range renewals {
+			next <- c
+		}
+		e.access.grant.Expires = time.Now().Add(time.Hour)
+		e.access.grant.Renew = func(context.Context) (string, time.Time, error) {
+			<-<-next
+			return "late", time.Now().Add(time.Hour), nil
+		}
+		w := start(t, e.runner(t), spec())
+		source := e.platform.launch(t).GatewayToken
+		for range 2 {
+			go func() { _, _, _ = source(context.Background()) }()
+		}
+		synctest.Wait()
+		// The exit revokes, and the watcher waits for both renewals.
+		if err := e.platform.Exit(w.ID(), w.Generation(), 0); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		// One returns, and the attempt for it fails after a second.
+		e.access.onRevoke(func(context.Context) error { time.Sleep(time.Second); return errStep })
+		close(renewals[0])
+		synctest.Wait()
+		before := time.Now()
+		if err := w.Close(t.Context()); !errors.Is(err, workload.ErrRevoke) {
+			t.Errorf("Close = %v", err)
+		}
+		// That attempt, and one of Close's own.
+		if d := time.Since(before); d != 2*time.Second {
+			t.Errorf("Close took %v", d)
+		}
+		e.access.onRevoke(nil)
+		close(renewals[1])
+		synctest.Wait()
+		if err := w.RevokeError(); err != nil {
+			t.Errorf("RevokeError = %v", err)
+		}
+	})
+}
+
+// Close keeps the workload from Sweep until its revocation was attempted.
+func TestSweepDuringClose(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	r := e.runner(t)
+	w := start(t, r, spec())
+	e.access.onRevoke(func(ctx context.Context) error {
+		n, err := r.Sweep(ctx, func(string, int64) bool { return false })
+		if n != 0 || err != nil {
+			t.Errorf("Sweep while revoking = %d, %v", n, err)
+		}
+		return nil
+	})
+	if err := w.Close(t.Context()); err != nil {
+		t.Errorf("Close = %v", err)
+	}
+	if n := e.events.count("revoke"); n != 1 {
+		t.Errorf("%d attempts", n)
 	}
 }

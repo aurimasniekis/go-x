@@ -223,7 +223,7 @@ func TestLeaseTransitions(t *testing.T) {
 			token := r.ask()
 			abandon := make(chan struct{})
 			close(abandon)
-			if err := r.l.await(t.Context(), abandon); !errors.Is(err, errAbandoned) {
+			if err := r.l.await(t.Context(), abandon, nil); !errors.Is(err, errAbandoned) {
 				t.Fatalf("await = %v", err)
 			}
 			synctest.Wait()
@@ -344,7 +344,7 @@ func TestLeaseTransitions(t *testing.T) {
 			t.Helper()
 			abandon := make(chan struct{})
 			done := make(chan error, 1)
-			go func() { done <- r.l.await(r.t.Context(), abandon) }()
+			go func() { done <- r.l.await(r.t.Context(), abandon, nil) }()
 			synctest.Wait()
 			close(abandon)
 			returns(t, done, errAbandoned)

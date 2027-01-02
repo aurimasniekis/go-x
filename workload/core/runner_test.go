@@ -145,7 +145,7 @@ func TestImageAloneIsStrictest(t *testing.T) {
 	if !strings.HasPrefix(w.ID(), "wl-") || l.ID != w.ID() || l.Generation != w.Generation() || l.Generation <= 0 {
 		t.Errorf("ID %q generation %d, launch %q %d", w.ID(), w.Generation(), l.ID, l.Generation)
 	}
-	s := e.access.specs[0]
+	s := e.access.starts[0].Spec
 	if s.ID != w.ID() || s.Isolation.Network != workload.GatewayOnly || s.Gateway.TLS != workload.TLSRequired {
 		t.Errorf("the Access got ID %q, network %q, TLS %q", s.ID, s.Isolation.Network, s.Gateway.TLS)
 	}
@@ -209,8 +209,8 @@ func TestRefusal(t *testing.T) {
 				t.Error("Validate gave no report")
 			}
 			// The preflight refused: nothing was granted.
-			if n := e.events.count("revoke"); n != 0 || len(e.access.specs) != 0 {
-				t.Errorf("%d revocations, %d grants", n, len(e.access.specs))
+			if n := e.events.count("revoke"); n != 0 || len(e.access.starts) != 0 {
+				t.Errorf("%d revocations, %d grants", n, len(e.access.starts))
 			}
 		})
 	}
@@ -285,7 +285,7 @@ func TestSpecProfile(t *testing.T) {
 				if !errors.Is(err, tt.err) || !errors.Is(err, workload.ErrInvalidSpec) {
 					t.Fatalf("error = %v", err)
 				}
-				if len(e.access.specs) != 0 || e.platform.validations() != 0 {
+				if len(e.access.starts) != 0 || e.platform.validations() != 0 {
 					t.Error("it went on")
 				}
 				return
@@ -341,7 +341,6 @@ func TestUnknownNamesRefuse(t *testing.T) {
 		{"tenant that is not UTF-8", func(s *workload.Spec) { s.Tenant = "a\xff" }, []error{workload.ErrInvalidSpec}},
 		{"control character in a label name", func(s *workload.Spec) { s.Labels = map[string]string{"a\x00": ""} }, []error{workload.ErrInvalidSpec}},
 		{"label that is not UTF-8", func(s *workload.Spec) { s.Labels = map[string]string{"a": "\xff"} }, []error{workload.ErrInvalidSpec}},
-		{"generation", func(s *workload.Spec) { s.Generation = 7 }, []error{workload.ErrInvalidSpec}},
 		{"policy", func(s *workload.Spec) { s.Policies = []string{"registry", "everything"} }, []error{workload.ErrUnknownPolicy}},
 	}
 	for _, tt := range tests {
@@ -420,7 +419,7 @@ func TestInvalidGrant(t *testing.T) {
 func TestGrantWithoutRevoke(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	r, err := workload.New(e.platform, e.binaries, accessFunc(func(context.Context, workload.Spec) (workload.Grant, error) {
+	r, err := workload.New(e.platform, e.binaries, accessFunc(func(context.Context, workload.Start) (workload.Grant, error) {
 		return workload.Grant{Token: testToken, Roots: e.access.grant.Roots}, nil
 	}))
 	if err != nil {
@@ -431,9 +430,9 @@ func TestGrantWithoutRevoke(t *testing.T) {
 	}
 }
 
-type accessFunc func(context.Context, workload.Spec) (workload.Grant, error)
+type accessFunc func(context.Context, workload.Start) (workload.Grant, error)
 
-func (f accessFunc) Grant(ctx context.Context, s workload.Spec) (workload.Grant, error) {
+func (f accessFunc) Grant(ctx context.Context, s workload.Start) (workload.Grant, error) {
 	return f(ctx, s)
 }
 

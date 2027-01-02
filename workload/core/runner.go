@@ -126,8 +126,7 @@ func (r *Runner) Start(ctx context.Context, s Spec) (_ *Workload, err error) {
 		}
 	}()
 
-	s.Generation = a.key.generation
-	grant, gerr := r.c.access.Grant(ctx, s.clone())
+	grant, gerr := r.c.access.Grant(ctx, Start{Spec: s.clone(), Generation: a.key.generation})
 	a.lease = &lease{
 		revoke: grant.Revoke, renew: grant.Renew, token: grant.Token, expires: grant.Expires,
 		timeout: r.c.revokeTimeout, now: r.c.now,
@@ -139,7 +138,7 @@ func (r *Runner) Start(ctx context.Context, s Spec) (_ *Workload, err error) {
 	if err := alive(ctx); err != nil {
 		return nil, err
 	}
-	launch, err := r.launch(s, grant, cloneProfile(profile), a.lease.gatewayToken)
+	launch, err := r.launch(s, a.key.generation, grant, cloneProfile(profile), a.lease.gatewayToken)
 	if err != nil {
 		return nil, err
 	}

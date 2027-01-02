@@ -104,12 +104,14 @@ open ones, and the workload sees them fail. To end the workload as well, call
 `Grant.Expires`, and the Runner passes that to `Grant.Renew`. When renewing
 keeps failing, the workload loses access at the expiry.
 
-**Calls that overlap share one `Grant.Revoke`.** With a store that hangs,
-`Close` starts removing after one
+**Calls that overlap share one `Grant.Revoke`**, and its failure. `Close` is
+the exception: when an attempt that was under way before it fails, such as the
+one after an exit, it makes one more of its own in the time left. With a store
+that hangs, `Close` starts removing after one
 [`WithRevokeTimeout`](../options.go), however many callers wait.
 
-**A renewal that is under way** is waited for, and what it issued is revoked
-too. `Close` returns nil only after that; when the renewal does not return in
+**A renewal that is under way** has its context canceled and is waited for,
+and what it issued is revoked too. `Close` returns nil only after that; when the renewal does not return in
 time it returns `ErrRevoke`, and revokes when it does return.
 
 **When revoking fails**, `Close` removes the workload all the same and returns
@@ -149,11 +151,14 @@ func sweep(ctx context.Context, runner *workload.Runner, access *Access, store l
 }
 ```
 
+This needs no gateway yet: `RevokeStart` cuts connections only where there is a
+gateway to cut them.
+
 `keep` returns true for what another process still runs on the same platform.
 What this Runner is starting or has not closed is kept whatever it says.
 
-Store what your `Access` is told, `Spec.ID` and `Spec.Generation`, with what
-it grants: `keep` is asked about exactly that pair, and revoking by the ID
+Store what your `Access` is told, `Start.Spec.ID` and `Start.Generation`, with
+what it grants: `keep` is asked about exactly that pair, and revoking by the ID
 alone would also end a newer start of it. `RevokeStart` is in
 [Writing an Access](access.md). A workload that is kept because revoking failed
 goes on running with its access until a later `Sweep`; return false instead to

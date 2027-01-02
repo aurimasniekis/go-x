@@ -5,8 +5,8 @@ summary: Connect a Runner to your identity store, CA and gateway, and the mistak
 ---
 
 A [`Runner`](../grant.go) knows no gateway, policy engine or CA. Your
-`Access` connects them: it is asked once for each start, and answers with a
-`Grant`: a token for the platform's relay, the CA roots the workload has to
+`Access` connects them: it is asked once for each start, with a `Start` (the
+`Spec` and the generation of this start), and answers with a `Grant`: a token for the platform's relay, the CA roots the workload has to
 trust, the URL of an explicit proxy if there is one, and how to end it all.
 
 This one uses [workload/identity](../../identity) for the token,
@@ -37,7 +37,8 @@ type Access struct {
   ProxyURL string          // such as "http://proxy.gateway.internal:3128"
 }
 
-func (a *Access) Grant(ctx context.Context, s workload.Spec) (_ workload.Grant, err error) {
+func (a *Access) Grant(ctx context.Context, start workload.Start) (_ workload.Grant, err error) {
+  s := start.Spec
   // Refuse what is not understood, before anything is granted.
   for _, name := range s.Policies {
     if !a.Policies[name] {
@@ -68,7 +69,7 @@ func (a *Access) Grant(ctx context.Context, s workload.Spec) (_ workload.Grant, 
   }
   attributes["image"] = s.Image
   attributes["policies"] = strings.Join(s.Policies, ",")
-  attributes["generation"] = strconv.FormatInt(s.Generation, 10)
+  attributes["generation"] = strconv.FormatInt(start.Generation, 10)
   enrollment, _, err := a.Identity.CreateEnrollment(ctx, identity.EnrollmentInput{
     Claims: identity.Claims{WorkloadID: s.ID, Tenant: s.Tenant, Attributes: attributes},
   })
@@ -105,8 +106,15 @@ func (a *Access) Grant(ctx context.Context, s workload.Spec) (_ workload.Grant, 
 // revoke ends one lease.
 func (a *Access) revoke(ctx context.Context, tenant, leaseID string) error {
   err := a.Identity.RevokeLease(ctx, tenant, leaseID)
-  // Cuts what is open, also when the store failed.
-  a.Gateway.Disconnect(leaseID)
+  // Cuts what is open, also when the store failed. A process that only
+  // cleans up after a crash may have no gateway.
+  if a.Gateway != nil {
+    a.Gateway.Disconnect(leaseID)
+  }
+  // An expired lease that was purged is gone: that is revoked.
+  if errors.Is(err, identity.ErrNotFound) {
+    return nil
+  }
   return err
 }
 
@@ -316,6 +324,10 @@ Two things end later than you might expect:
 - **A `Revoke` that only stops new connections.** Cut the open ones too
   (`Gateway.Disconnect`), also when the store failed. It may be called again
   after a failure, so it has to be safe to repeat.
+- **A `Revoke` that fails because there is nothing left.** A store that has
+  purged an expired lease answers that it does not know it. That counts as
+  revoked; passed on as an error, the Runner would repeat it until `Close`, and
+  `Close` would report it every time.
 - **A `Renew` that brings a revoked grant back.** It may run at the same time
   as `Revoke`, so check and extend in one atomic step, as `identity.Renew`
   does. Renew the same lease; never enroll again.

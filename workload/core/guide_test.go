@@ -44,7 +44,8 @@ type Access struct {
 	ProxyURL string          // such as "http://proxy.gateway.internal:3128"
 }
 
-func (a *Access) Grant(ctx context.Context, s workload.Spec) (_ workload.Grant, err error) {
+func (a *Access) Grant(ctx context.Context, start workload.Start) (_ workload.Grant, err error) {
+	s := start.Spec
 	// Refuse what is not understood, before anything is granted.
 	for _, name := range s.Policies {
 		if !a.Policies[name] {
@@ -75,7 +76,7 @@ func (a *Access) Grant(ctx context.Context, s workload.Spec) (_ workload.Grant, 
 	}
 	attributes["image"] = s.Image
 	attributes["policies"] = strings.Join(s.Policies, ",")
-	attributes["generation"] = strconv.FormatInt(s.Generation, 10)
+	attributes["generation"] = strconv.FormatInt(start.Generation, 10)
 	enrollment, _, err := a.Identity.CreateEnrollment(ctx, identity.EnrollmentInput{
 		Claims: identity.Claims{WorkloadID: s.ID, Tenant: s.Tenant, Attributes: attributes},
 	})
@@ -112,8 +113,15 @@ func (a *Access) Grant(ctx context.Context, s workload.Spec) (_ workload.Grant, 
 // revoke ends one lease.
 func (a *Access) revoke(ctx context.Context, tenant, leaseID string) error {
 	err := a.Identity.RevokeLease(ctx, tenant, leaseID)
-	// Cuts what is open, also when the store failed.
-	a.Gateway.Disconnect(leaseID)
+	// Cuts what is open, also when the store failed. A process that only
+	// cleans up after a crash may have no gateway.
+	if a.Gateway != nil {
+		a.Gateway.Disconnect(leaseID)
+	}
+	// An expired lease that was purged is gone: that is revoked.
+	if errors.Is(err, identity.ErrNotFound) {
+		return nil
+	}
 	return err
 }
 
@@ -500,9 +508,12 @@ func TestGuideAccess(t *testing.T) {
 	}()
 
 	grant := func(id string, generation int64) (workload.Grant, *x509.CertPool) {
-		g, err := access.Grant(ctx, workload.Spec{
-			ID: id, Generation: generation, Image: "image", Policies: []string{"registry"},
-			Gateway: workload.Gateway{TLS: workload.TLSRequired},
+		g, err := access.Grant(ctx, workload.Start{
+			Spec: workload.Spec{
+				ID: id, Image: "image", Policies: []string{"registry"},
+				Gateway: workload.Gateway{TLS: workload.TLSRequired},
+			},
+			Generation: generation,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -592,5 +603,46 @@ func TestGuideAccess(t *testing.T) {
 	e := newEnv(t)
 	if _, err := sweep(ctx, e.runner(t), access, known{}, slog.New(slog.DiscardHandler)); err != nil {
 		t.Errorf("sweep = %v", err)
+	}
+}
+
+// The guide's Sweep with one leftover, at program start: serve has not built
+// the gateway yet.
+func TestGuideSweepBeforeServe(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	authority, err := ca.New(ca.NewMemory(), catest.NewSealer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authority.Create(ctx, "default", ca.Spec{}); err != nil {
+		t.Fatal(err)
+	}
+	leases, err := identity.New(token.NewMemoryStore[identity.Claims](), token.NewMemoryStore[identity.Claims]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := &Access{Identity: leases, CA: authority}
+	e := newEnv(t)
+	// The process that crashed, as far as the platform and the store know.
+	crashed, err := workload.New(e.platform, e.binaries, access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start(t, crashed, spec())
+	if held, err := leases.List(ctx, "", ""); err != nil || len(held) != 1 {
+		t.Fatalf("leases = %v, %v", held, err)
+	}
+	removed, err := sweep(ctx, e.runner(t), access, known{}, slog.New(slog.DiscardHandler))
+	if err != nil || removed != 1 {
+		t.Errorf("sweep = %d, %v", removed, err)
+	}
+	if held, err := leases.List(ctx, "", ""); err != nil || len(held) != 0 {
+		t.Errorf("leases left = %v, %v", held, err)
+	}
+	e.nothingLeft(t)
+	// A lease that the store has purged is revoked already.
+	if err := access.revoke(ctx, "", "tok_purged"); err != nil {
+		t.Errorf("revoke of a lease that is gone = %v", err)
 	}
 }

@@ -91,7 +91,7 @@ type access struct {
 	before func() error
 	mu     sync.Mutex                      // guards what follows
 	revoke func(ctx context.Context) error // what revoking does
-	specs  []workload.Spec
+	starts []workload.Start
 }
 
 func (a *access) onRevoke(f func(ctx context.Context) error) {
@@ -103,11 +103,11 @@ func (a *access) onRevoke(f func(ctx context.Context) error) {
 // policies are the names that access knows.
 var policies = []string{"registry", "source"}
 
-func (a *access) Grant(_ context.Context, s workload.Spec) (workload.Grant, error) {
+func (a *access) Grant(_ context.Context, s workload.Start) (workload.Grant, error) {
 	a.mu.Lock()
-	a.specs = append(a.specs, s)
+	a.starts = append(a.starts, s)
 	a.mu.Unlock()
-	for _, p := range s.Policies {
+	for _, p := range s.Spec.Policies {
 		if !slices.Contains(policies, p) {
 			return workload.Grant{}, fmt.Errorf("%w: %q", workload.ErrUnknownPolicy, p)
 		}

@@ -75,7 +75,7 @@ func (r *Runner) watch(in isolation.Instance, k key, l *lease) *Workload {
 		// Until the grant is revoked, or Close takes over. Each failed
 		// attempt is logged.
 		_ = backoff.Retry(ctx, retry, func(ctx context.Context) error {
-			return l.await(ctx, ctx.Done())
+			return l.await(ctx, ctx.Done(), nil)
 		}, backoff.WithMaxAttempts(0))
 	})
 	return &Workload{Instance: in, s: s}
@@ -99,11 +99,12 @@ func (w Workload) Format(f fmt.State, _ rune) {
 // Revoke ends the grant of the workload and leaves the container as it is: the
 // gateway then refuses it, and its output can still be read. The token is not
 // renewed any more, also when revoking failed. A renewal that is under way is
-// waited for, and what it issued is revoked too. After Revoke returned nil,
-// calling it again does nothing.
+// canceled and waited for, and what it issued is revoked too. After Revoke
+// returned nil, calling it again does nothing.
 //
-// Calls that overlap share one Grant.Revoke. It goes on when ctx has ended,
-// for at most the revoke timeout. It returns an error matching [ErrRevoke].
+// Calls that overlap share one Grant.Revoke, and its failure; see Close for
+// its exception. It goes on when ctx has ended, for at most the revoke timeout.
+// It returns an error matching [ErrRevoke].
 func (w *Workload) Revoke(ctx context.Context) error { return w.s.lease.end(ctx) }
 
 // RevokeError tells, without waiting, why the grant of a workload that is to be
@@ -114,9 +115,11 @@ func (w *Workload) Revoke(ctx context.Context) error { return w.s.lease.end(ctx)
 func (w *Workload) RevokeError() error { return w.s.lease.failure() }
 
 // Close revokes the grant, and then stops the container and removes everything
-// of the workload. A failed revocation does not stop the removal. It replaces
-// the Close of the Instance, and like it works also when ctx has ended. It
-// waits at most for the revoke timeout before it starts removing.
+// of the workload. A failed revocation does not stop the removal. When an
+// attempt that was already under way fails, such as the one after an exit,
+// Close makes one more in the time left. It replaces the Close of the Instance,
+// and like it works also when ctx has ended. It waits at most for the revoke
+// timeout before it starts removing.
 //
 // It returns nil only when the grant is revoked, also what a renewal issued
 // that was under way, and everything is removed. Otherwise it returns an error
@@ -126,7 +129,7 @@ func (w *Workload) Close(ctx context.Context) error {
 	s := w.s
 	s.watching()
 	// Before the lock: calls that overlap share the attempt.
-	revoked := s.lease.end(ctx)
+	revoked := s.lease.endForClose(ctx)
 	s.watcher.Wait()
 	s.closing.Lock()
 	defer s.closing.Unlock()

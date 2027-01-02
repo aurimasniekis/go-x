@@ -115,7 +115,7 @@ type gate struct {
 // secretPrefix starts every token, so that a test can search for all of them.
 const secretPrefix = "it-lease-"
 
-func (g *gate) Grant(context.Context, workload.Spec) (workload.Grant, error) {
+func (g *gate) Grant(context.Context, workload.Start) (workload.Grant, error) {
 	token := secretPrefix + strings.ToLower(rand.Text())
 	g.mu.Lock()
 	g.tokens[token] = true

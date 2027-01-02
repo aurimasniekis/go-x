@@ -36,8 +36,9 @@ type Grant struct {
 	Expires time.Time
 	// Renew returns the token to use from now on, which may be the same, and
 	// when it stops working. The platform calls it before Expires, from another
-	// goroutine. It may overlap with Revoke: it must check that the grant is not
-	// revoked in the same atomic step that issues or extends the token, and
+	// goroutine, and its context is canceled when the grant is to be revoked.
+	// It may overlap with Revoke all the same: it must check that the grant is
+	// not revoked in the same atomic step that issues or extends the token, and
 	// fail once it was. nil: the token is not renewed, and the workload loses
 	// access at Expires; a Grant that has expired already is then
 	// [ErrInvalidGrant].
@@ -57,18 +58,32 @@ func (g Grant) LogValue() slog.Value {
 	)
 }
 
+// Start is one start of a workload, as [Access] is asked to grant it. Printing
+// or logging it leaves out the values of Spec.Env; encoding it does not.
+type Start struct {
+	// Spec is a copy of the caller's, with the ID filled in and the empty modes
+	// replaced by what they mean.
+	Spec Spec
+	// Generation tells starts of one ID apart. Keep Spec.ID and Generation
+	// with what is granted: they are what [Runner.Sweep] asks about.
+	Generation int64
+}
+
+// LogValue implements [slog.LogValuer]: the values of Env are left out.
+func (s Start) LogValue() slog.Value {
+	return slog.GroupValue(slog.Any("spec", s.Spec), slog.Int64("generation", s.Generation))
+}
+
 // Access registers a workload with the identity store, the policies and the CA.
 // The application implements it; the guide on writing one has an example.
 //
-// Grant is called once for each start. s is a copy with the ID and the
-// generation filled in and the empty modes replaced by what they mean. Keep the
-// two with what is granted: they are what [Runner.Sweep] asks about. Grant must fail for a name in
-// s.Policies that it does not know (wrap [ErrUnknownPolicy]), and must make
-// the gateway follow s.Gateway.TLS. When it fails it leaves nothing granted:
-// the Runner revokes only what Grant returned, so a Grant that panics has to
-// clean up itself. Its errors must not quote a token.
+// Grant is called once for each start. It must fail for a name in
+// s.Spec.Policies that it does not know (wrap [ErrUnknownPolicy]), and must
+// make the gateway follow s.Spec.Gateway.TLS. When it fails it leaves nothing
+// granted: the Runner revokes only what Grant returned, so a Grant that panics
+// has to clean up itself. Its errors must not quote a token.
 //
 // An Access is called from several goroutines at once.
 type Access interface {
-	Grant(ctx context.Context, s Spec) (Grant, error)
+	Grant(ctx context.Context, s Start) (Grant, error)
 }

@@ -17,7 +17,7 @@ func BenchmarkStart(b *testing.B) {
 		if err := w.Close(context.Background()); err != nil {
 			b.Fatal(err)
 		}
-		e.platform.launches, e.platform.profiles, e.access.specs = nil, nil, nil
+		e.platform.launches, e.platform.profiles, e.access.starts = nil, nil, nil
 		e.events.list = nil
 	}
 }
