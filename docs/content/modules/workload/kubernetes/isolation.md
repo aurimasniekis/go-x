@@ -48,6 +48,13 @@ every other NetworkPolicy and Calico policy that may select the Pod, the
 cluster-wide policies, and who else the gateway admits. A selector that is not
 understood counts as selecting. A resource that may not be listed is an error.
 
+Two things of Calico that are not policies widen access too, and are read with
+them. The tier `default` with the default action `Pass` no longer drops what no
+policy matched, so the default deny denies nothing. A NetworkSet or
+GlobalNetworkSet that carries the labels a peer asks for, in that peer's
+namespace or claiming it, adds its addresses to the peer. Which of Calico's own
+labels such a set has is not known, so they count as there.
+
 | Guarantee | Evidence |
 | --------- | -------- |
 | no direct TCP or IPv6, UDP, foreign DNS, neighbors | read back, and probed with a control |
@@ -87,8 +94,31 @@ fails does not give the workload more time than it must. A check that cannot be
 done, such as with the API server gone, breaks it after `WithLostAfter`.
 
 After the break the workload still has the time it takes to stop: a second or
-two where the cluster answers, longer where it does not. `Wait` says
-`ErrStopUnconfirmed` where nothing shows that it stopped.
+two where the cluster answers, longer where it does not. A `Start` that fails
+after the gate was let go, and cannot remove the Pod, counts as broken too.
+
+### When a workload counts as stopped
+
+`Wait` says `ErrStopUnconfirmed` unless one of these shows that the workload
+stopped:
+
+- the kubelet showed the workload's container terminated;
+- the gate was never let go, so that no container of the workload can exist;
+- the platform's own request deleted the Pod, and the Pod is gone. The request
+  counts only if the Pod was read just before it and nobody else was deleting
+  it.
+
+The phase of the Pod is no such evidence: Kubernetes writes `Failed` for a Pod
+of a node that is gone. Neither is a Pod that somebody else removed. This also
+makes `Wait` report a break after a `Close` that found such a Pod gone.
+
+Somebody who force-deletes the Pod **after** the platform's own request looks
+the same as a normal end: `Wait` then says stopped although the node may never
+have answered. Rights on the cluster are what prevent it.
+
+`Close` and `Sweep` remove what they find also where the stop is not confirmed.
+The default deny stays in the namespace, so a container that still runs on a
+lost node is left without the policy that let it reach the gateway.
 
 By default the checks are 10 seconds apart and a workload is broken after 30
 seconds without a complete one, so a check has 20 seconds or more to answer.

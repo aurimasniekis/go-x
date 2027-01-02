@@ -47,6 +47,9 @@ type Cluster struct {
 	// AdminVersions are the versions of policy.networking.k8s.io that are
 	// installed; none is installed by default.
 	AdminVersions []string
+	// AdminResources are resources that each of those versions serves besides
+	// the known ones.
+	AdminResources []string
 	// HostOpen makes the node of a Pod reachable although policies select it.
 	HostOpen bool
 	// Deaf lists addresses, as "ip:port", at which nothing ever answers.
@@ -306,7 +309,7 @@ func (c *Cluster) touch(path string, o Object) {
 func (c *Cluster) notify(path string) {
 	collection := path[:strings.LastIndexByte(path, '/')]
 	for ch, watched := range c.watches {
-		if watched == collection {
+		if of := acrossNamespaces(path, watched); watched == collection || of[:strings.LastIndexByte(of, '/')] == watched {
 			select {
 			case ch <- struct{}{}:
 			default:
@@ -397,7 +400,7 @@ func (c *Cluster) discover(w http.ResponseWriter, path string) bool {
 		names = []string{"adminnetworkpolicies", "baselineadminnetworkpolicies"}
 	}
 	var resources []any
-	for _, n := range names {
+	for _, n := range append(names, c.AdminResources...) {
 		resources = append(resources, Object{"name": n}, Object{"name": n + "/status"})
 	}
 	reply(w, http.StatusOK, Object{"resources": resources})
@@ -429,6 +432,18 @@ func selected(o Object, q map[string][]string) bool {
 		}
 	}
 	return true
+}
+
+// acrossNamespaces returns path as a member of the collection that lists one
+// resource of a group in every namespace, if that is what is asked for, and
+// path itself otherwise.
+func acrossNamespaces(path, collection string) string {
+	parts, want := strings.Split(path, "/"), strings.Split(collection, "/")
+	// "", apis, group, version, [namespaces, ns,] resource, name
+	if len(want) == 5 && want[1] == "apis" && len(parts) == 8 && parts[4] == "namespaces" {
+		return strings.Join(append(parts[:4:4], parts[6:]...), "/")
+	}
+	return path
 }
 
 // ServeHTTP is the API server.
@@ -480,7 +495,7 @@ func (c *Cluster) list(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	next, matched := "", 0
 	for _, path := range slices.Sorted(maps.Keys(c.objects)) {
-		name, ok := strings.CutPrefix(path, prefix)
+		name, ok := strings.CutPrefix(acrossNamespaces(path, r.URL.Path), prefix)
 		if !ok || strings.Contains(name, "/") || !selected(c.objects[path], r.URL.Query()) {
 			continue
 		}

@@ -21,6 +21,13 @@ const killGrace = 1
 // after that.
 const stopAttempts = 3
 
+// readLimit bounds the read that comes before a deletion of the workload's Pod,
+// so that a read that hangs does not hold the deletion back.
+const readLimit = 5 * time.Second
+
+// logsAtOnce bounds the warnings that wait for the caller's log handler.
+const logsAtOnce = 8
+
 // The waits between the attempts. The one for the Pod stays short: it is what
 // still runs.
 func killPolicy() backoff.Policy {
@@ -46,8 +53,23 @@ func (in *instance) breakWith(why string) {
 	in.stops.Go(func() { in.kill(reason) })
 	in.stops.Go(in.detachUntilDone)
 	in.mu.Unlock()
-	// After the stop is under way: a handler of the caller may take its time.
-	in.p.log.Warn("kubernetes: isolation broken", "workload", in.gen.id, "generation", in.gen.generation, "reason", kube.Clean(why))
+	in.warn("kubernetes: isolation broken", "generation", in.gen.generation, "reason", kube.Clean(why))
+}
+
+// warn logs a warning without waiting for the handler of the caller, which may
+// block: nothing that stops or watches a workload waits for it. Warnings are
+// dropped while too many wait.
+func (in *instance) warn(message string, args ...any) {
+	select {
+	case in.logs <- struct{}{}:
+	default:
+		return
+	}
+	args = append([]any{"workload", in.gen.id}, args...)
+	go func() {
+		defer func() { <-in.logs }()
+		in.p.log.Warn(message, args...)
+	}()
 }
 
 // kill deletes the Pod of a broken workload until its container is shown to
@@ -55,9 +77,7 @@ func (in *instance) breakWith(why string) {
 func (in *instance) kill(reason error) {
 	p := in.p
 	for attempt := 1; ; attempt++ {
-		ctx, cancel := context.WithTimeout(in.stopping, p.callTimeout+killGrace*time.Second)
-		code, final, err := in.stopPod(ctx)
-		cancel()
+		code, final, err := in.stopPod(in.stopping)
 		if in.stopping.Err() != nil {
 			return // Close has taken over.
 		}
@@ -72,7 +92,7 @@ func (in *instance) kill(reason error) {
 		if err == nil || final {
 			return
 		}
-		p.log.Warn("kubernetes: the broken workload is not stopped yet", "workload", in.gen.id, "attempt", attempt, "error", err)
+		in.warn("kubernetes: the broken workload is not stopped yet", "attempt", attempt, "error", err)
 		select {
 		case <-in.stopping.Done():
 			return
@@ -88,7 +108,7 @@ func (in *instance) detachUntilDone() {
 		if err == nil || in.stopping.Err() != nil {
 			return
 		}
-		in.p.log.Warn("kubernetes: detach failed", "workload", in.gen.id, "attempt", attempt, "error", err)
+		in.warn("kubernetes: detach failed", "attempt", attempt, "error", err)
 		select {
 		case <-in.stopping.Done():
 			return
@@ -99,8 +119,8 @@ func (in *instance) detachUntilDone() {
 
 var errUnconfirmed = errors.New("kubernetes: nothing shows that the container stopped")
 
-// asked notes that the platform asked for the Pod to be deleted, so that its
-// absence shows that the kubelet stopped it.
+// asked notes that the platform's own request is what deletes the Pod, so that
+// its absence shows that the kubelet stopped it.
 func (in *instance) asked() {
 	in.mu.Lock()
 	defer in.mu.Unlock()
@@ -113,19 +133,60 @@ func (in *instance) hasAsked() bool {
 	return in.deleting
 }
 
+// stoppedBy reports whether the Pod as read shows that the workload does not
+// run, with its exit code, and remembers it. The phase of the Pod alone shows
+// that only before the gate was let go: Kubernetes writes "Failed" also for a
+// Pod of a node that is gone, without a kubelet that stopped anything.
+func (in *instance) stoppedBy(got *pod) (int, bool) {
+	s := statusOf(got.Status.ContainerStatuses, containerWorkload).State
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	switch {
+	case s.Terminated != nil:
+		in.sawEnd = true
+		return s.Terminated.ExitCode, true
+	case !in.released && s.Running == nil && (got.Status.Phase == "Failed" || got.Status.Phase == "Succeeded"):
+		return killedCode, true
+	}
+	return killedCode, false
+}
+
+func (in *instance) readPod(ctx context.Context) (pod, error) {
+	ctx, cancel := context.WithTimeout(ctx, min(readLimit, in.p.callTimeout))
+	defer cancel()
+	var got pod
+	err := in.p.api.Get(ctx, in.p.path(in.p.namespaces.Workload, "pods/"+in.gen.name), &got)
+	return got, err
+}
+
+// deletePod deletes the workload's Pod, which before and unread are the last
+// read of, and reports whether it was there. The request counts as the
+// platform's own only if the read showed that nobody had asked before: a
+// deletion of someone else may be one that no kubelet answers.
+func (in *instance) deletePod(ctx context.Context, grace int, before *pod, unread error) (bool, error) {
+	found, err := in.p.api.DeleteFound(ctx, in.p.path(in.p.namespaces.Workload, "pods/"+in.gen.name), in.podUID, grace)
+	if found && err == nil && unread == nil && before.Metadata.DeletionTimestamp == "" {
+		in.asked()
+	}
+	return found, err
+}
+
+// removeWorkloadPod is the deletion of the workload's Pod by [instance.discard].
+func (in *instance) removeWorkloadPod(ctx context.Context, grace int) error {
+	got, unread := in.readPod(ctx)
+	if unread == nil && got.Metadata.UID == in.podUID {
+		in.stoppedBy(&got)
+	}
+	_, err := in.deletePod(ctx, grace, &got, unread)
+	return err
+}
+
 // stopPod is one attempt to delete the Pod and to see that the workload
 // stopped. It returns the exit code of the workload, or an error when nothing
 // shows that it stopped: a Pod that someone else removed may still run on its
 // node. final means that another attempt cannot do better.
 func (in *instance) stopPod(ctx context.Context) (code int, final bool, err error) {
 	p := in.p
-	path := p.path(p.namespaces.Workload, "pods/"+in.gen.name)
-	ended := func(got *pod) (int, bool) {
-		if t := statusOf(got.Status.ContainerStatuses, containerWorkload).State.Terminated; t != nil {
-			return t.ExitCode, true
-		}
-		return killedCode, got.Status.Phase == "Failed" || got.Status.Phase == "Succeeded"
-	}
 	// gone is the end of it when the Pod does not exist.
 	gone := func() (int, bool, error) {
 		if in.hasAsked() {
@@ -133,42 +194,43 @@ func (in *instance) stopPod(ctx context.Context) (code int, final bool, err erro
 		}
 		return -1, true, errUnconfirmed
 	}
-	var got pod
-	unread := p.api.Get(ctx, path, &got)
+	absent := func(got *pod, err error) bool {
+		return kube.IsNotFound(err) || err == nil && got.Metadata.UID != in.podUID
+	}
+	got, unread := in.readPod(ctx)
 	switch {
-	case kube.IsNotFound(unread), unread == nil && got.Metadata.UID != in.podUID:
+	case absent(&got, unread):
 		return gone()
 	case unread == nil:
-		if code, ok := ended(&got); ok {
+		if code, ok := in.stoppedBy(&got); ok {
 			// It does not run, whatever becomes of the Pod.
-			_ = p.api.Delete(ctx, path, in.podUID, 0)
+			_, _ = in.deletePod(ctx, 0, &got, unread)
 			return code, true, nil
 		}
 	}
 	// The Pod is deleted also when it cannot be read.
-	found, err := p.api.DeleteFound(ctx, path, in.podUID, killGrace)
-	if kube.IsConflict(err) {
-		return gone()
-	}
-	if err != nil {
+	found, err := in.deletePod(ctx, killGrace, &got, unread)
+	switch {
+	case kube.IsConflict(err):
+		// Not every conflict says that the Pod is another one.
+		if now, rerr := in.readPod(ctx); absent(&now, rerr) {
+			return gone()
+		}
 		return -1, false, errors.Join(errUnconfirmed, err)
-	}
-	if !found {
+	case err != nil:
+		return -1, false, errors.Join(errUnconfirmed, err)
+	case !found:
 		return gone()
 	}
-	// A deletion of someone else may have been one without a kubelet to
-	// answer it.
-	if unread != nil || got.Metadata.DeletionTimestamp == "" {
-		in.asked()
-	}
+	ctx, cancel := context.WithTimeout(ctx, p.callTimeout+killGrace*time.Second)
+	defer cancel()
 	for {
-		var now pod
-		err := p.api.Get(ctx, path, &now)
+		now, err := in.readPod(ctx)
 		switch {
-		case kube.IsNotFound(err), err == nil && now.Metadata.UID != in.podUID:
+		case absent(&now, err):
 			return gone()
 		case err == nil:
-			if code, ok := ended(&now); ok {
+			if code, ok := in.stoppedBy(&now); ok {
 				return code, true, nil
 			}
 		}

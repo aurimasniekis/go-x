@@ -67,7 +67,7 @@ func TestMain(m *testing.M) {
 }
 
 func run(ctx context.Context, stdin, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G702: the commands of the test itself
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -77,18 +77,18 @@ func run(ctx context.Context, stdin, name string, args ...string) (string, error
 	return strings.TrimSpace(stdout.String()), nil
 }
 
-func must(t testing.TB, stdin, name string, args ...string) string {
-	t.Helper()
+func must(tb testing.TB, stdin, name string, args ...string) string {
+	tb.Helper()
 	out, err := run(context.Background(), stdin, name, args...)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	return out
 }
 
-func kubectl(t testing.TB, stdin string, args ...string) string {
-	t.Helper()
-	return must(t, stdin, "kubectl", args...)
+func kubectl(tb testing.TB, stdin string, args ...string) string {
+	tb.Helper()
+	return must(tb, stdin, "kubectl", args...)
 }
 
 // setUp builds the images, loads them into the cluster and starts the listener
@@ -113,13 +113,15 @@ func prepareCluster(cluster string) error {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	for name, pkg := range map[string]string{"podgate": "./cmd/podgate", "attacker": "./testdata/attacker"} {
+		//nolint:gosec // G204: the packages of the list above
 		cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", filepath.Join(dir, name), pkg)
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("build %s: %w: %s", name, err, out)
 		}
 	}
-	if err := os.Mkdir(filepath.Join(dir, "scratch"), 0o755); err != nil {
+	// The image's user has to be able to enter it.
+	if err := os.Mkdir(filepath.Join(dir, "scratch"), 0o755); err != nil { //nolint:gosec // G301: an empty directory
 		return err
 	}
 	dockerfile := "FROM scratch\nCOPY podgate /podgate\nCOPY attacker /attacker\nCOPY --chown=65532:65532 scratch /scratch\nUSER 65532:65532\n"
@@ -429,8 +431,12 @@ func newSite(t *testing.T, suffix string) *site {
 	ports := fmt.Sprintf("%d-%d", kindFirst, kindLast)
 	listener(t, s.gw, "gateway", "app: gateway", false, "", ports+",9999", ports)
 	token := kubectl(t, "", "-n", s.account, "create", "token", "platform", "--duration=2h")
+	admin, ok := kindState.http.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("the client of the cluster has no HTTP transport")
+	}
 	s.faults = &faults{token: token, base: &http.Transport{TLSClientConfig: &tls.Config{
-		RootCAs: kindState.http.Transport.(*http.Transport).TLSClientConfig.RootCAs, MinVersion: tls.VersionTLS12,
+		RootCAs: admin.TLSClientConfig.RootCAs, MinVersion: tls.VersionTLS12,
 	}}}
 	return s
 }
@@ -627,6 +633,8 @@ func getPod(t *testing.T, ns, name string) kindPod {
 
 // TestIntegrationKindFelixSettings changes a setting of the whole cluster, so
 // it does not run beside the others.
+//
+//nolint:paralleltest // it changes the whole cluster
 func TestIntegrationKindFelixSettings(t *testing.T) {
 	s := newSite(t, "felix")
 	p := s.platform(t)
@@ -738,7 +746,7 @@ func TestIntegrationKindReach(t *testing.T) {
 		name := "node-" + strconv.Itoa(i)
 		listener(t, kindPrivileged, name, "app: sink", true, node, sink, sink)
 		listeners["node "+node] = func() string { return podLog(t, kindPrivileged, name) }
-		for _, ip := range strings.Fields(kubectl(t, "", "get", "node", node, "-o",
+		for ip := range strings.FieldsSeq(kubectl(t, "", "get", "node", node, "-o",
 			`jsonpath={.status.addresses[?(@.type=="InternalIP")].address}`)) {
 			targets = append(targets, netip.AddrPortFrom(netip.MustParseAddr(ip), kindSink))
 		}
@@ -832,6 +840,8 @@ func knocks(log string) int {
 
 // TestIntegrationKindGateway shows what the gateway sees, and that only the
 // workload reaches its ports.
+//
+//nolint:tparallel // the subtests run in order
 func TestIntegrationKindGateway(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, "gateway")
@@ -899,6 +909,8 @@ func TestIntegrationKindOpenConnections(t *testing.T) {
 
 // TestIntegrationKindWidening: everything that widens access while a workload
 // runs breaks it, and before the start refuses it.
+//
+//nolint:tparallel // the subtests change one site
 func TestIntegrationKindWidening(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, "widen")
@@ -966,8 +978,31 @@ spec:
   egress: [{action: Allow}]
 `, s.suffix, s.work), "apply", "-f", "-")
 	}
+	// Network sets that carry the labels of the gateway Pods: the selector of
+	// our policy matches them too, and with them their addresses.
+	changes["calico-network-set"] = func(name string) {
+		kubectl(t, fmt.Sprintf(`apiVersion: crd.projectcalico.org/v1
+kind: NetworkSet
+metadata:
+  name: widen-set-%s
+  namespace: %s
+  labels: {app: gateway, projectcalico.org/orchestrator: k8s}
+spec: {nets: ["0.0.0.0/0"]}
+`, s.suffix, s.gw), "apply", "-f", "-")
+	}
+	changes["calico-global-network-set"] = func(string) {
+		kubectl(t, fmt.Sprintf(`apiVersion: crd.projectcalico.org/v1
+kind: GlobalNetworkSet
+metadata:
+  name: widen-set-%s
+  labels: {app: gateway, projectcalico.org/orchestrator: k8s, pcns.kubernetes.io/metadata.name: %s}
+spec: {nets: ["0.0.0.0/0"]}
+`, s.suffix, s.gw), "apply", "-f", "-")
+	}
 	unwidenAll := func() {
 		kubectl(t, "", "delete", "globalnetworkpolicies.crd.projectcalico.org", "widen-all-"+s.suffix, "--ignore-not-found")
+		kubectl(t, "", "delete", "networksets.crd.projectcalico.org", "widen-set-"+s.suffix, "-n", s.gw, "--ignore-not-found")
+		kubectl(t, "", "delete", "globalnetworksets.crd.projectcalico.org", "widen-set-"+s.suffix, "--ignore-not-found")
 	}
 	for what, change := range changes {
 		t.Run(what+" while running", func(t *testing.T) {
@@ -1002,8 +1037,51 @@ spec:
 	})
 }
 
+// TestIntegrationKindTier: a tier "default" that passes what no policy matched
+// takes the default deny away. The tier belongs to the whole cluster, so the
+// test is not parallel with the others.
+//
+//nolint:paralleltest // it changes the whole cluster
+func TestIntegrationKindTier(t *testing.T) {
+	s := newSite(t, "tier")
+	p := s.platform(t)
+	action := func(to string) {
+		kubectl(t, "", "patch", "tiers.crd.projectcalico.org", "default", "--type=merge",
+			"-p", fmt.Sprintf(`{"spec":{"defaultAction":%q}}`, to))
+	}
+	defer action("Deny")
+
+	t.Run("while running", func(t *testing.T) {
+		in := started(t, p, s.launch("run"))
+		defer action("Deny")
+		action("Pass")
+		brokenSoon(t, in)
+		if _, err := waited(t, in); !errors.Is(err, isolation.ErrBroken) || errors.Is(err, isolation.ErrStopUnconfirmed) {
+			t.Errorf("Wait = %v", err)
+		}
+	})
+	t.Run("before the start", func(t *testing.T) {
+		in := prepared(t, p, s.launch("start"))
+		defer action("Deny")
+		action("Pass")
+		refused(t, in.Start(t.Context()), "")
+	})
+	t.Run("the tier may not be listed", func(t *testing.T) {
+		narrow := strings.Replace(s.rbac, "resources: [tiers, ", "resources: [", 1)
+		if narrow == s.rbac {
+			t.Fatal("docs/rbac.md does not grant the tiers")
+		}
+		kubectl(t, narrow, "apply", "-f", "-")
+		defer kubectl(t, s.rbac, "apply", "-f", "-")
+		_, err := p.Prepare(t.Context(), s.launch("narrow"))
+		refused(t, err, "")
+	})
+}
+
 // TestIntegrationKindLatePolicy: the gate waits for a policy that comes late
 // and never lets a workload start without it.
+//
+//nolint:tparallel // the subtests share one blocking policy
 func TestIntegrationKindLatePolicy(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, "late")
@@ -1057,6 +1135,7 @@ func TestIntegrationKindEvicted(t *testing.T) {
 	}
 }
 
+//nolint:tparallel // the subtests share one site and its faults
 func TestIntegrationKindLost(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, "lost")
@@ -1214,7 +1293,7 @@ spec:
 
 // objectsOf lists what the platform holds in the namespaces of a site.
 func (s *site) objectsOf(ctx context.Context) ([]isolationtest.Object, error) {
-	type labelled struct {
+	type labeled struct {
 		Metadata struct {
 			Name        string            `json:"name"`
 			Labels      map[string]string `json:"labels"`
@@ -1229,7 +1308,7 @@ func (s *site) objectsOf(ctx context.Context) ([]isolationtest.Object, error) {
 			"/api/v1/namespaces/" + ns + "/configmaps", "/api/v1/namespaces/" + ns + "/pods",
 			"/api/v1/namespaces/" + ns + "/services", "/apis/networking.k8s.io/v1/namespaces/" + ns + "/networkpolicies",
 		} {
-			list, err := kube.List[labelled](ctx, kindState.admin, path, "go-x-workload/prefix=gox")
+			list, err := kube.List[labeled](ctx, kindState.admin, path, "go-x-workload/prefix=gox")
 			if err != nil {
 				return nil, err
 			}
@@ -1507,7 +1586,7 @@ func TestIntegrationKindLargeInjection(t *testing.T) {
 	if n != 1 || err != nil {
 		t.Errorf("Sweep = %d, %v", n, err)
 	}
-	for _, name := range strings.Fields(kubectl(t, "", "-n", s.work, "get", "configmaps", "-o", "name")) {
+	for name := range strings.FieldsSeq(kubectl(t, "", "-n", s.work, "get", "configmaps", "-o", "name")) {
 		if name != "configmap/kube-root-ca.crt" {
 			t.Errorf("%s is left", name)
 		}
@@ -1527,7 +1606,7 @@ func TestIntegrationKindSeccompProfile(t *testing.T) {
 	}
 	const name = "gox-test.json"
 	const directory = "/var/lib/kubelet/seccomp"
-	for _, node := range strings.Fields(kubectl(t, "", "get", "nodes", "-o", "jsonpath={.items[*].metadata.name}")) {
+	for node := range strings.FieldsSeq(kubectl(t, "", "get", "nodes", "-o", "jsonpath={.items[*].metadata.name}")) {
 		must(t, string(profile), "docker", "exec", "-i", node, "sh", "-c",
 			"mkdir -p "+directory+" && cat > "+directory+"/"+name)
 	}

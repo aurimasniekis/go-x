@@ -79,6 +79,19 @@ type calicoRule struct {
 	} `json:"destination"`
 }
 
+// tier is a Tier of Calico.
+type tier struct {
+	Metadata meta `json:"metadata"`
+	Spec     struct {
+		DefaultAction string `json:"defaultAction"`
+	} `json:"spec"`
+}
+
+// networkSet is a NetworkSet or a GlobalNetworkSet of Calico.
+type networkSet struct {
+	Metadata meta `json:"metadata"`
+}
+
 // adminPolicy is a policy of policy.networking.k8s.io.
 type adminPolicy struct {
 	Metadata meta `json:"metadata"`

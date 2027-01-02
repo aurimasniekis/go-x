@@ -80,11 +80,18 @@ func TestClusterPolicies(t *testing.T) {
 		"passes":             {[]string{"v1alpha1"}, "Pass", true},
 		"only denies":        {[]string{"v1alpha1", "v1alpha2"}, "Deny", false},
 		"an unknown version": {[]string{"v1alpha1", "v1beta1"}, "Deny", true},
+		// Marked by the fake: it serves one more resource than is known.
+		"an unknown resource": {[]string{"v1alpha1"}, "Deny", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t)
-			e.c.Do(func(c *fakecluster.Cluster) { c.AdminVersions = tt.versions })
+			e.c.Do(func(c *fakecluster.Cluster) {
+				c.AdminVersions = tt.versions
+				if name == "an unknown resource" {
+					c.AdminResources = []string{"tierednetworkpolicies"}
+				}
+			})
 			e.c.Put(adminPolicies+"x", fakecluster.Object{
 				"metadata": fakecluster.Object{"name": "x"},
 				"spec":     fakecluster.Object{"egress": []any{fakecluster.Object{"action": tt.action}}},

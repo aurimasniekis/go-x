@@ -34,9 +34,11 @@ type podSpec struct {
 	NodeSelector                  map[string]string   `json:"nodeSelector,omitempty"`
 	Affinity                      any                 `json:"affinity,omitempty"`
 	RuntimeClassName              string              `json:"runtimeClassName,omitempty"`
-	InitContainers                []container         `json:"initContainers,omitempty"`
-	Containers                    []container         `json:"containers"`
-	Volumes                       []volume            `json:"volumes,omitempty"`
+	// Set by the server; the platform asks for none.
+	ServiceAccountName string      `json:"serviceAccountName,omitempty"`
+	InitContainers     []container `json:"initContainers,omitempty"`
+	Containers         []container `json:"containers"`
+	Volumes            []volume    `json:"volumes,omitempty"`
 }
 
 type dnsConfig struct {
@@ -473,6 +475,9 @@ func samePod(raw json.RawMessage, want pod, added map[string]string) error {
 	case g.AutomountServiceAccountToken == nil || *g.AutomountServiceAccountToken ||
 		g.EnableServiceLinks == nil || *g.EnableServiceLinks || g.RestartPolicy != w.RestartPolicy:
 		return changed("token, service links or restart policy")
+	case g.ServiceAccountName != "" && g.ServiceAccountName != "default":
+		// [Network.Widening] judges policies by the account "default".
+		return changed("serviceAccountName")
 	case g.RuntimeClassName != w.RuntimeClassName:
 		return changed("runtimeClassName")
 	}

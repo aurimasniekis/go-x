@@ -26,9 +26,12 @@ type removal struct {
 	attachment Attachment
 	told       bool // Attach was called
 	grace      int  // of the workload's Pod, in seconds
-	// deleting is called before the workload's Pod is deleted, and stopped
-	// once the Pods are gone, before what restricted them is removed.
-	deleting, stopped func()
+	// deletePod deletes the workload's Pod and sawPod looks at it while it is
+	// going, both for an instance that has to show that it stopped. stopped is
+	// called once the Pods are gone, before what restricted them is removed.
+	deletePod func(ctx context.Context, grace int) error
+	sawPod    func(*pod) (int, bool)
+	stopped   func()
 }
 
 // expected is the name that the platform gives an object of this part, which
@@ -135,10 +138,7 @@ func (p *Platform) remove(ctx context.Context, g generation, known *removal) err
 		detached <- nil
 	}
 	// Pods go whatever becomes of the gateway.
-	if known.deleting != nil && slices.ContainsFunc(list, func(f found) bool { return f.part == partWorkload }) {
-		known.deleting()
-	}
-	removed := p.removePods(ctx, list, known.grace, partWorkload, partControl, partPeer)
+	removed := p.removePods(ctx, list, known, partWorkload, partControl, partPeer)
 	if err := errors.Join(<-detached, removed); err != nil {
 		return fmt.Errorf("kubernetes: remove %s: %w", g.name, err)
 	}
@@ -173,7 +173,7 @@ func (p *Platform) remove(ctx context.Context, g generation, known *removal) err
 
 // removePods deletes the Pods of the parts and waits until they are gone, so
 // that nothing of theirs still runs when their policies and ports go.
-func (p *Platform) removePods(ctx context.Context, list []found, workloadGrace int, parts ...string) error {
+func (p *Platform) removePods(ctx context.Context, list []found, known *removal, parts ...string) error {
 	var pods []found
 	// The workload first, so that no error of another Pod leaves it running.
 	for _, part := range parts {
@@ -182,11 +182,16 @@ func (p *Platform) removePods(ctx context.Context, list []found, workloadGrace i
 			if f.part != part || !strings.Contains(f.path, "/pods/") {
 				continue
 			}
-			grace := 0
-			if f.part == partWorkload {
-				grace = workloadGrace
+			var err error
+			switch {
+			case f.part != partWorkload:
+				err = p.api.Delete(ctx, f.path, f.meta.UID, 0)
+			case known.deletePod != nil:
+				err = known.deletePod(ctx, known.grace)
+			default:
+				err = p.api.Delete(ctx, f.path, f.meta.UID, known.grace)
 			}
-			if err := p.api.Delete(ctx, f.path, f.meta.UID, grace); err != nil && !kube.IsConflict(err) {
+			if err != nil && !kube.IsConflict(err) {
 				return err
 			}
 			pods = append(pods, *f)
@@ -195,13 +200,16 @@ func (p *Platform) removePods(ctx context.Context, list []found, workloadGrace i
 	for i := range pods {
 		f := &pods[i]
 		for {
-			var got object
+			var got pod
 			err := p.api.Get(ctx, f.path, &got)
 			if kube.IsNotFound(err) || err == nil && got.Metadata.UID != f.meta.UID {
 				break
 			}
 			if err != nil {
 				return err
+			}
+			if f.part == partWorkload && known.sawPod != nil {
+				known.sawPod(&got)
 			}
 			select {
 			case <-p.clock.After(p.poll):
@@ -222,7 +230,7 @@ func (p *Platform) removeProbes(ctx context.Context, g generation) error {
 		return fmt.Errorf("kubernetes: remove the probes: %w", err)
 	}
 	list := slices.DeleteFunc(objects[g.name], func(f found) bool { return f.meta.Labels[labelNonce] != g.nonce })
-	if err := p.removePods(ctx, list, 0, partControl, partPeer); err != nil {
+	if err := p.removePods(ctx, list, &removal{}, partControl, partPeer); err != nil {
 		return fmt.Errorf("kubernetes: remove the probes: %w", err)
 	}
 	return nil

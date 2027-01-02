@@ -23,6 +23,16 @@ which the account has to be allowed to read. A setting taken with `valueFrom`,
 or one that a Secret or an unreadable ConfigMap may set, counts as not holding. A configuration file on a node is not
 seen.
 
+It also reads the tiers and the network sets of every namespace; see
+[what is checked](isolation.md). The preflight refuses where the account may
+not list them.
+
+The API server of Calico shows the policies of Kubernetes as policies named
+`knp.default.`, which are left out where the `crd.projectcalico.org` group is
+served. A Calico that keeps its custom resources in `projectcalico.org/v3` alone
+has no such copies, and a policy with such a name is judged like any other. That
+setup is tried on the fake cluster of the tests only.
+
 `WithDaemonSet` names the DaemonSet of an installation by the Tigera operator.
 
 ## Another plugin

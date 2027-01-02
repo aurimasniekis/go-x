@@ -22,7 +22,8 @@ type proof struct {
 	details                    []string
 	probes                     []string // kinds of probe targets behind it
 	reached                    []string // what attempts reached that must not be
-	warned                     bool     // that an accepted one was logged
+	warnedReached              bool     // that an accepted one was logged
+	warnedConfig               bool     // that a disproof by the settings was logged
 }
 
 func (f findings) of(g isolation.Guarantee) *proof {

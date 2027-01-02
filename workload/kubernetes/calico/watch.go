@@ -31,7 +31,9 @@ func (n *Network) watched(ctx context.Context, r kubernetes.Rules) []watch {
 		}
 	}
 	for _, group := range groups() {
-		optional = append(optional, group+"/globalnetworkpolicies", group+"/felixconfigurations")
+		for _, path := range []string{"/globalnetworkpolicies", "/felixconfigurations", tiersPath, globalSetsPath, setsPath} {
+			optional = append(optional, group+path)
+		}
 	}
 	// What is not served cannot be watched.
 	for _, path := range append(optional, adminPaths()...) {

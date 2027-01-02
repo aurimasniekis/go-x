@@ -53,10 +53,12 @@ type instance struct {
 	stopping context.Context //nolint:containedctx // of the goroutines of stops
 	halt     context.CancelFunc
 	stops    sync.WaitGroup
+	logs     chan struct{} // warnings that wait for the log handler
 
 	mu       sync.Mutex // guards what follows
 	closing  bool       // Close removes the Pod
-	deleting bool       // the platform asked for the Pod to be deleted
+	deleting bool       // the platform's own request deletes the Pod
+	sawEnd   bool       // the kubelet showed the workload's container terminated
 	podUID   string
 	found    findings
 	started  bool // the gate was let go
@@ -75,6 +77,7 @@ func (p *Platform) newInstance(g generation, w *plan, c cluster) *instance {
 	in := &instance{
 		p: p, gen: g, plan: w, cluster: c, found: findings{}, end: end, ended: life.Done(),
 		broken: make(chan struct{}), done: make(chan struct{}), poke: make(chan struct{}, 1),
+		logs: make(chan struct{}, logsAtOnce),
 	}
 	in.work = func(task func(context.Context)) { in.tasks.Go(func() { task(life) }) }
 	in.stopping, in.halt = context.WithCancel(context.Background())
@@ -287,7 +290,7 @@ func (in *instance) watch(ctx context.Context) {
 		}
 		switch {
 		case v.broken != "":
-			in.breakWith(v.broken) //nolint:contextcheck // it goes on without the watcher
+			in.breakWith(v.broken)
 			return
 		case v.ended:
 			in.finishEnded(ctx, v)
@@ -295,10 +298,10 @@ func (in *instance) watch(ctx context.Context) {
 		case v.unknown == nil:
 			good = in.p.clock.Now()
 		case in.p.clock.Now().Sub(good) >= in.p.lostAfter:
-			in.breakWith("the isolation could not be checked for too long: " + v.unknown.Error()) //nolint:contextcheck // as above
+			in.breakWith("the isolation could not be checked for too long: " + v.unknown.Error())
 			return
 		default:
-			in.p.log.Warn("kubernetes: check failed", "workload", in.gen.id, "error", v.unknown)
+			in.warn("kubernetes: check failed", "error", v.unknown)
 		}
 		// A third of what is left at most, so that the next check has the rest
 		// to answer in: one that started when the time is up would break a
@@ -374,12 +377,9 @@ func (in *instance) check(ctx context.Context) verdict {
 		return verdict{broken: "the Pod was replaced"}
 	}
 	s := statusOf(got.Status.ContainerStatuses, containerWorkload).State
+	code, stopped := in.stoppedBy(&got)
 	switch {
-	case got.Status.Reason == "Evicted" && got.Status.Phase == "Failed":
-		code := killedCode
-		if s.Terminated != nil {
-			code = s.Terminated.ExitCode
-		}
+	case got.Status.Reason == "Evicted" && got.Status.Phase == "Failed" && stopped:
 		return verdict{ended: true, code: code, err: ErrEvicted}
 	case got.Metadata.DeletionTimestamp != "":
 		return verdict{broken: "the Pod is being deleted"}
@@ -447,7 +447,7 @@ func (in *instance) detach(ctx context.Context) error {
 // objects stay until Close.
 func (in *instance) finishEnded(ctx context.Context, v verdict) {
 	if err := in.detach(ctx); err != nil && ctx.Err() == nil {
-		in.p.log.Warn("kubernetes: detach failed", "workload", in.gen.id, "error", err)
+		in.warn("kubernetes: detach failed", "error", err)
 	}
 	in.mu.Lock()
 	defer in.mu.Unlock()
@@ -534,14 +534,15 @@ func (in *instance) discard(ctx context.Context, grace int) error {
 	defer cancel()
 	err := in.p.remove(ctx, in.gen, &removal{
 		attachment: in.attachment(in.sources), told: in.told, grace: grace,
-		deleting: in.asked, stopped: in.stopWatching,
+		deletePod: in.removeWorkloadPod, sawPod: in.stoppedBy, stopped: in.stopWatching,
 	})
 	in.stopWatching()
 	if err != nil {
 		// Nothing watches a workload that could not be removed, so one that
 		// may still run counts as broken.
 		in.mu.Lock()
-		running := in.started
+		// The gate can have been let go also when Start failed.
+		running := in.started || in.released
 		select {
 		case <-in.done:
 			running = false
@@ -550,7 +551,7 @@ func (in *instance) discard(ctx context.Context, grace int) error {
 		in.closing = false
 		in.mu.Unlock()
 		if running {
-			in.breakWith("the workload could not be removed: " + err.Error()) //nolint:contextcheck // it has a time of its own
+			in.breakWith("the workload could not be removed: " + err.Error())
 		}
 		return err
 	}
@@ -559,16 +560,36 @@ func (in *instance) discard(ctx context.Context, grace int) error {
 	in.mu.Unlock()
 	in.halt()
 	in.stops.Wait()
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	// Removed while it ran, or never started.
-	if in.started {
-		in.finishLocked(killedCode, in.reason)
-	} else {
-		in.finishLocked(0, errors.Join(fmt.Errorf("%w: closed before the start", ErrState), in.reason))
-	}
+	in.finishRemoved()
 	in.p.release(in.gen.name)
 	return nil
+}
+
+// finishRemoved ends Wait for an instance whose objects are gone. A workload
+// that may have run counts as stopped only with evidence: the platform's own
+// request deleted the Pod, or the kubelet showed the container terminated.
+func (in *instance) finishRemoved() {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	select {
+	case <-in.done:
+		return
+	default:
+	}
+	// Removed while it ran, or never started.
+	code, err := killedCode, in.reason
+	if !in.started {
+		code, err = 0, errors.Join(fmt.Errorf("%w: closed before the start", ErrState), in.reason)
+	}
+	if in.released && !in.deleting && !in.sawEnd {
+		if in.reason == nil {
+			in.reason = fmt.Errorf("%w: the Pod was gone, or being deleted by someone else, before it was closed", isolation.ErrBroken)
+			close(in.broken)
+			in.warn("kubernetes: nothing shows that the removed workload stopped", "generation", in.gen.generation)
+		}
+		code, err = -1, fmt.Errorf("%w: %w: %w", in.reason, isolation.ErrStopUnconfirmed, errUnconfirmed)
+	}
+	in.finishLocked(code, err)
 }
 
 var _ isolation.Instance = (*instance)(nil)

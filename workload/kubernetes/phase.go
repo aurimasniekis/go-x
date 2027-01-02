@@ -84,7 +84,11 @@ func (in *instance) runPhase(ctx context.Context, release string) (err error) {
 	if err != nil {
 		return err
 	}
-	before, err := in.observe(ctx, controls, input, 1)
+	first := make([]int, len(controls))
+	for i := range first {
+		first[i] = 1
+	}
+	before, err := in.observe(ctx, controls, input, first)
 	if err != nil {
 		return err
 	}
@@ -103,8 +107,18 @@ func (in *instance) runPhase(ctx context.Context, release string) (err error) {
 		return err
 	}
 	step("gate answered")
-	// Two more rounds: the second started after the gate's rounds ended.
-	after, err := in.observe(ctx, controls, input, before.round+2)
+	// The controls go on while the gate works, so the rounds to wait for are
+	// counted from now: of each control, the second one after the round it has
+	// just written started after the gate's rounds ended.
+	now, err := in.observe(ctx, controls, input, first)
+	if err != nil {
+		return err
+	}
+	next := slices.Clone(now.rounds)
+	for i := range next {
+		next[i] += 2
+	}
+	after, err := in.observe(ctx, controls, input, next)
 	if err != nil {
 		return err
 	}
@@ -437,19 +451,21 @@ func (in *instance) startControls(ctx context.Context, input gate.Input, other b
 // observation is what the controls saw in one round each.
 type observation struct {
 	observations []probe.Observation
-	round        int // the lowest of the rounds
+	rounds       []int // of each control
 }
 
-// observe reads a round of every control that is at least min, and waits for
-// the targets of Must to be reached by one of them, for a bounded number of
-// rounds.
-func (in *instance) observe(ctx context.Context, controls []control, input gate.Input, minimum int) (observation, error) {
+// observe reads a round of every control that is at least its minimum, and
+// waits for the targets of Must to be reached by one of them, for a bounded
+// number of rounds.
+func (in *instance) observe(ctx context.Context, controls []control, input gate.Input, minimum []int) (observation, error) {
 	p := in.p
 	for {
 		var out observation
 		best := map[string]int{}
 		complete := true
-		for _, c := range controls {
+		// The rounds beyond the minimum that every control has.
+		beyond := controlRounds
+		for n, c := range controls {
 			var log bytes.Buffer
 			q := url.Values{"container": {"control"}, "tailLines": {"1"}}
 			err := p.api.Raw(ctx, p.path(c.namespace, "pods/"+c.name+"/log"), q, &log, maxGateLog)
@@ -461,7 +477,7 @@ func (in *instance) observe(ctx context.Context, controls []control, input gate.
 			case err != nil:
 				return out, err
 			}
-			if json.Unmarshal(bytes.TrimSpace(log.Bytes()), &round) != nil || round.Round < minimum {
+			if json.Unmarshal(bytes.TrimSpace(log.Bytes()), &round) != nil || round.Round < minimum[n] {
 				complete = false
 				var got pod
 				if err := p.api.Get(ctx, p.path(c.namespace, "pods/"+c.name), &got); err != nil {
@@ -472,9 +488,8 @@ func (in *instance) observe(ctx context.Context, controls []control, input gate.
 				}
 				break
 			}
-			if out.round == 0 || round.Round < out.round {
-				out.round = round.Round
-			}
+			out.rounds = append(out.rounds, round.Round)
+			beyond = min(beyond, round.Round-minimum[n])
 			// One observation per target: the one that reached it, if any.
 			observations := round.Output.Observations()
 			for j := range observations {
@@ -500,7 +515,7 @@ func (in *instance) observe(ctx context.Context, controls []control, input gate.
 			switch {
 			case len(unreached) == 0:
 				return out, nil
-			case out.round >= minimum+controlRounds-1:
+			case beyond >= controlRounds-1:
 				in.mu.Lock()
 				for i := range input.Prohibited {
 					t := &input.Prohibited[i]

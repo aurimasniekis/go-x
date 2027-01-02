@@ -307,6 +307,16 @@ func (in *instance) unshown(err error) error {
 // been looked at.
 func (in *instance) refuseIfFailing() error {
 	var problems violations
+	// Logged once the lock is free: the handler is the caller's.
+	var notes []func()
+	defer func() {
+		for _, note := range notes {
+			note()
+		}
+	}()
+	note := func(message string, g isolation.Guarantee, detail string) {
+		notes = append(notes, func() { in.warn(message, "guarantee", g, "detail", detail) })
+	}
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	for _, g := range isolation.Guarantees() {
@@ -318,17 +328,15 @@ func (in *instance) refuseIfFailing() error {
 		if _, waived := in.plan.profile.Waive[g]; waived {
 			switch {
 			case len(e.reached) == 0:
-				if !e.warned && slices.Contains(e.by, isolation.ByConfig) {
-					e.warned = true
-					in.p.log.Warn("kubernetes: the settings disprove a waived guarantee",
-						"workload", in.gen.id, "guarantee", g, "detail", e.told())
+				if !e.warnedConfig && slices.Contains(e.by, isolation.ByConfig) {
+					e.warnedConfig = true
+					note("kubernetes: the settings disprove a waived guarantee", g, e.told())
 				}
 				continue
 			case slices.Contains(in.p.accepted, g):
-				if !e.warned {
-					e.warned = true
-					in.p.log.Warn("kubernetes: an accepted attempt reached what a guarantee forbids",
-						"workload", in.gen.id, "guarantee", g, "detail", e.told())
+				if !e.warnedReached {
+					e.warnedReached = true
+					note("kubernetes: an accepted attempt reached what a guarantee forbids", g, e.told())
 				}
 				continue
 			}

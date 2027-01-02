@@ -46,6 +46,74 @@ func calicoList[T any](ctx context.Context, n *Network, path string) ([]T, error
 	return all, nil
 }
 
+// The resources of Calico, besides its policies, that can widen access. A set
+// of addresses is matched by the selectors of policies like a Pod is.
+const (
+	tiersPath      = "/tiers"
+	globalSetsPath = "/globalnetworksets"
+	setsPath       = "/networksets" // of every namespace
+)
+
+// passing names the tier "default" if it does not end in a deny: what no policy
+// matched then goes on to the profile of the namespace, which allows it, so the
+// default deny denies nothing.
+func (n *Network) passing(ctx context.Context) ([]string, error) {
+	tiers, err := calicoList[tier](ctx, n, tiersPath)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for i := range tiers {
+		t := &tiers[i]
+		if action := t.Spec.DefaultAction; t.Metadata.Name == "default" && action != "" && action != "Deny" {
+			out = append(out, "the Calico Tier default has the default action "+kube.Clean(action))
+		}
+	}
+	return out, nil
+}
+
+func (n *Network) networkSets(ctx context.Context) ([]networkSet, error) {
+	global, err := calicoList[networkSet](ctx, n, globalSetsPath)
+	if err != nil {
+		return nil, err
+	}
+	namespaced, err := calicoList[networkSet](ctx, n, setsPath)
+	if err != nil {
+		return nil, err
+	}
+	return append(global, namespaced...), nil
+}
+
+// taken names the network sets that a peer, the Pods of a namespace with the
+// labels, may stand for: Calico turns a peer into a selector over labels, which
+// sets match too. What cannot be decided counts as matching.
+func taken(sets []networkSet, namespace string, labels map[string]string) []string {
+	var out []string
+	for i := range sets {
+		m := &sets[i].Metadata
+		// A set has the labels of its namespace unless its own say otherwise,
+		// and one without a namespace only its own.
+		if m.Namespace != namespace && m.Labels["pcns."+namespaceName] != namespace {
+			continue
+		}
+		matching := true
+		for k, v := range labels {
+			// What Calico makes of its own labels is not known here.
+			if have, ok := m.Labels[k]; (!ok || have != v) && !strings.Contains(k, "projectcalico.org") {
+				matching = false
+			}
+		}
+		if matching {
+			name := "Calico GlobalNetworkSet " + m.Name
+			if m.Namespace != "" {
+				name = "Calico NetworkSet " + m.Namespace + "/" + m.Name
+			}
+			out = append(out, name+" matches a peer of the policy")
+		}
+	}
+	return out
+}
+
 // The API of cluster-wide policies, which may or may not be installed, and
 // what is known of it.
 const adminGroup = "/apis/policy.networking.k8s.io"
@@ -217,7 +285,7 @@ func (n *Network) calicoPolicies(ctx context.Context, namespace string, kubernet
 	if global, err = calicoList[calicoPolicy](ctx, n, "/globalnetworkpolicies"); err != nil {
 		return nil, nil, err
 	}
-	served := false
+	served, custom := false, false
 	for _, group := range groups() {
 		list, err := kube.List[calicoPolicy](ctx, n.api, group+"/namespaces/"+namespace+"/networkpolicies", "")
 		if kube.IsNotFound(err) {
@@ -227,7 +295,10 @@ func (n *Network) calicoPolicies(ctx context.Context, namespace string, kubernet
 			return nil, nil, fmt.Errorf("calico: list the policies of %s: %w", namespace, err)
 		}
 		served = true
-		if group == apiServerGroup {
+		// With custom resources of projectcalico.org only, that group holds the
+		// policies themselves and no copy of any.
+		custom = custom || group != apiServerGroup
+		if group == apiServerGroup && custom {
 			list = slices.DeleteFunc(list, func(p calicoPolicy) bool {
 				name, copied := strings.CutPrefix(p.Metadata.Name, copyPrefix)
 				return copied && slices.Contains(kubernetes, name)
@@ -296,6 +367,18 @@ func (n *Network) Widening(ctx context.Context, r kubernetes.Rules) ([]string, e
 			return nil, err
 		}
 		out = append(out, admin...)
+	}
+	passing, err := n.passing(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sets, err := n.networkSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, passing...)
+	for _, to := range r.Egress {
+		out = append(out, taken(sets, to.Namespace, to.Labels)...)
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
@@ -386,6 +469,13 @@ func (n *Network) Exposed(ctx context.Context, r kubernetes.Rules) ([]string, er
 		}
 		out = append(out, found...)
 	}
+	sets, err := n.networkSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// A policy that admits the Pod of r by its instance label admits a set
+	// that carries it.
+	out = append(out, taken(sets, r.Namespace, map[string]string{kube.LabelInstance: r.Labels[kube.LabelInstance]})...)
 	slices.Sort(out)
 	return slices.Compact(out), nil
 }
@@ -602,6 +692,19 @@ func (n *Network) Capabilities(ctx context.Context) (isolation.Capabilities, err
 		Features: map[string]bool{
 			kubernetes.FeatureHostDrop: false, kubernetes.FeatureNoSpoofing: false, kubernetes.FeatureIPv6: false,
 		},
+	}
+	// Without these the platform could not see what widens access, and would
+	// refuse later.
+	for _, path := range []string{tiersPath, globalSetsPath, setsPath} {
+		_, err := calicoList[networkSet](ctx, n, path)
+		switch {
+		case err == nil:
+		case unreadable(err) || errors.Is(err, errNotServed):
+			c.Support = isolation.Incompatible
+			c.Notes = append(c.Notes, "the Calico resource "+strings.TrimPrefix(path, "/")+" cannot be listed")
+		default:
+			return isolation.Capabilities{}, err
+		}
 	}
 	var ds daemonSet
 	if err := n.api.Get(ctx, n.daemonSetPath(), &ds); err != nil {

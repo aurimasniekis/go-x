@@ -147,7 +147,7 @@ runners, which is not a real cluster.
 | Calico on a cloud or bare-metal cluster, other versions, arm64 | implemented but unverified | never run |
 | Another network plugin through `kubernetes.Network` | experimental | never run; the default profile refuses it |
 | Windows nodes | unsupported | refused |
-| Calico that accepts traffic from Pods to the node, allows source spoofing, or whose settings cannot be read | incompatible | refused |
+| Calico that accepts traffic from Pods to the node, allows source spoofing, or whose settings, tiers or network sets cannot be read | incompatible | refused |
 | A cluster without Calico, with only this package's Calico network | incompatible | refused |
 
 ## Limits
