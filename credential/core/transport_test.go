@@ -1,9 +1,12 @@
 package credential_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -127,6 +130,38 @@ func TestTransportStaticDoesNotRetry(t *testing.T) {
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusUnauthorized || len(sent.all()) != 1 {
 		t.Errorf("status %d, sent %d", res.StatusCode, len(sent.all()))
+	}
+}
+
+// markedBase is a base transport that is easy to see in printed output.
+type markedBase struct {
+	http.RoundTripper
+	mark string
+}
+
+// Printing the transport must not follow its pointers: a verb that does not suit
+// one makes fmt read what it points at, such as base while requests use it.
+func TestTransportPrintsOnlyWhatItIs(t *testing.T) {
+	t.Parallel()
+	b := newBroker(t, []credential.Binding{binding(credential.Static(secret))})
+	rt := b.Transport("acme", "api", &markedBase{mark: "inside-base"})
+	const want = "credential.Transport"
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
+		if got := fmt.Sprintf(verb, rt); got != want {
+			t.Errorf("%s = %q, want %q", verb, got, want)
+		}
+	}
+	var out bytes.Buffer
+	slog.New(slog.NewTextHandler(&out, nil)).Info("v", "v", rt)
+	fmt.Fprintf(&out, "%+v", http.Client{Transport: rt})
+	if got := out.String(); !strings.Contains(got, "v="+want) || !strings.Contains(got, "Transport:"+want+" ") {
+		t.Errorf("output = %q", got)
+	}
+
+	// The documented limit: in an unexported field fmt cannot call Format.
+	got := fmt.Sprintf("%s", struct{ rt http.RoundTripper }{rt})
+	if !strings.Contains(got, "acme api") || strings.Contains(got, "inside-base") {
+		t.Errorf("unexported field = %q", got)
 	}
 }
 

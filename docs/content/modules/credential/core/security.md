@@ -54,7 +54,8 @@ summary: "What the broker guarantees, what it cannot, and how audit works."
 - **Printing.** `Material` prints as redacted. In an unexported field of your own
   struct, `fmt` cannot call its methods; `%v`, `%+v` and `%#v` still hide the
   secret, but `%s`, `%q` or `%t` on a struct that also holds numbers can print
-  it.
+  it. The transport of `Broker.Transport` prints as `credential.Transport`; in
+  an unexported field it prints the tenant, the reference and addresses.
 
 ## Wildcards
 
