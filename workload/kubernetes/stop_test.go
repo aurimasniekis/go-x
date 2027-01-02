@@ -280,7 +280,8 @@ func TestMisbehavingNetwork(t *testing.T) {
 			returned := make(chan error, 1)
 			go func() { returned <- in.Close(context.Background()) }()
 			select {
-			case <-returned:
+			case err := <-returned:
+				t.Logf("Close: %v", err)
 			case <-time.After(30 * time.Second):
 				t.Fatal("Close does not return")
 			}

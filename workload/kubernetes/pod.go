@@ -44,7 +44,8 @@ type dnsConfig struct {
 }
 
 type seccompProfile struct {
-	Type string `json:"type"`
+	Type             string `json:"type"`
+	LocalhostProfile string `json:"localhostProfile,omitempty"`
 }
 
 type podSecurityContext struct {
@@ -240,6 +241,9 @@ func (p *Platform) workloadPod(meta objectMeta, w *plan, nameservers, chunks []s
 	spec.NodeSelector = map[string]string{labelOS: w.target.OS, labelArch: w.target.Arch}
 	maps.Copy(spec.NodeSelector, p.nodeSelector)
 	spec.RuntimeClassName = p.runtimeClass
+	if p.seccomp != "" {
+		spec.SecurityContext.SeccompProfile = &seccompProfile{Type: "Localhost", LocalhostProfile: p.seccomp}
+	}
 
 	spec.Volumes = []volume{{Name: volumeGate, DownwardAPI: &downwardAPI{Items: []downwardItem{{
 		Path: "input", FieldRef: fieldRef{FieldPath: "metadata.annotations['" + annotationGate + "']"},
@@ -334,7 +338,7 @@ func asAsked(got, want *resources) *resources {
 		return nil
 	}
 	if got == nil {
-		return got
+		return nil
 	}
 	for name, q := range want.Limits {
 		if !sameQuantity(got.Limits[name], q) {

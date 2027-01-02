@@ -49,6 +49,7 @@ type config struct {
 	imageInfo      func(context.Context, string) (ImageInfo, error)
 	nodeSelector   map[string]string
 	runtimeClass   string
+	seccomp        string
 	resources      Resources
 }
 

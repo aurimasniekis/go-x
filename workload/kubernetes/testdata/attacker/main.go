@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,6 +38,17 @@ func main() {
 	case "watch":
 		watch(args[0])
 	case "sleep":
+	case "stubborn":
+		// What ignores the request to stop ends only when it is killed.
+		signal.Ignore(syscall.SIGTERM)
+		fmt.Println("ready")
+	case "size":
+		info, err := os.Stat(args[0])
+		if err != nil {
+			fmt.Println(err)
+			break
+		}
+		fmt.Println("size", info.Size())
 	default:
 		os.Exit(2)
 	}

@@ -124,7 +124,13 @@
         "TestIntegrationKindLost",
         "TestIntegrationKindPorts",
         "TestIntegrationKindHostControl",
-        "TestIntegrationKindPropagation"
+        "TestIntegrationKindPropagation",
+        "TestIntegrationKindTopology",
+        "TestIntegrationKindStubborn",
+        "TestIntegrationKindLargeInjection",
+        "TestIntegrationKindSeccompProfile",
+        "TestIntegrationKindWidening/calico-copy-name_while_running",
+        "TestIntegrationKindWidening/calico-namespace-label_while_running"
       ],
       "cluster": {
         "dataplanes": ["iptables", "nftables", "ebpf"],

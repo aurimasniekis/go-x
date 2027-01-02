@@ -42,6 +42,8 @@ const (
 	kindFirst    = 31000
 	kindLast     = 31031
 	kindAttacker = "/attacker"
+	kindZone     = "zone-a"
+	kindRegion   = "region-a"
 )
 
 // kindState is what the tests share.
@@ -132,6 +134,12 @@ func prepareCluster(cluster string) error {
 		return err
 	}
 	if err := adminClient(ctx); err != nil {
+		return err
+	}
+	// As on a cluster of a cloud provider: Kubernetes copies a node's zone and
+	// region to its Pods.
+	if _, err := run(ctx, "", "kubectl", "label", "nodes", "--all", "--overwrite",
+		"topology.kubernetes.io/zone="+kindZone, "topology.kubernetes.io/region="+kindRegion); err != nil {
 		return err
 	}
 	network, err := run(ctx, "", "docker", "inspect", cluster+"-control-plane", "-f",
@@ -334,6 +342,7 @@ func (g *kindGateway) has(call string) bool {
 // site is one set of namespaces with a gateway and an account for the
 // platform.
 type site struct {
+	strict                 bool // without kindVsock
 	suffix                 string
 	work, ctl, gw, account string
 	rbac                   string
@@ -460,8 +469,11 @@ func (s *site) platform(t *testing.T, opts ...kubernetes.Option) *kubernetes.Pla
 	}
 	all := append([]kubernetes.Option{
 		kubernetes.WithCanary(canaries...), kubernetes.WithGatewayIngress(), kubernetes.WithStopTimeout(2 * time.Second),
-		kubernetes.WithCheckInterval(3 * time.Second), kubernetes.WithLostAfter(20 * time.Second), s.nodeCanary(), kindVsock(),
+		kubernetes.WithCheckInterval(3 * time.Second), kubernetes.WithLostAfter(20 * time.Second), s.nodeCanary(),
 	}, opts...)
+	if !s.strict {
+		all = append(all, kindVsock())
+	}
 	p, err := kubernetes.New(s.api(), s.gatewayAt(kindFirst, kindLast), kubernetes.Namespaces{Workload: s.work, Control: s.ctl},
 		s.network(t), kindState.image, all...)
 	if err != nil {
@@ -931,11 +943,38 @@ spec:
 				fmt.Sprintf(`[{"op":"add","path":"/spec/egress/0/ports/-","value":{"protocol":"TCP","port":%d}}]`, kindLast))
 		},
 	}
+	// The two ways past an earlier version: a name that Calico uses for its own
+	// copies, and a label that only Calico adds. The second selects every Pod
+	// of the namespace, so it goes again with the subtest.
+	changes["calico-copy-name"] = func(name string) {
+		kubectl(t, fmt.Sprintf(`apiVersion: crd.projectcalico.org/v1
+kind: NetworkPolicy
+metadata: {name: knp.default.widen-%s, namespace: %s}
+spec:
+  selector: go-x-workload/instance == '%s'
+  types: [Egress]
+  egress: [{action: Allow}]
+`, name, s.work, name), "apply", "-f", "-")
+	}
+	changes["calico-namespace-label"] = func(string) {
+		kubectl(t, fmt.Sprintf(`apiVersion: crd.projectcalico.org/v1
+kind: GlobalNetworkPolicy
+metadata: {name: widen-all-%s}
+spec:
+  selector: pcns.projectcalico.org/name == '%s'
+  types: [Egress]
+  egress: [{action: Allow}]
+`, s.suffix, s.work), "apply", "-f", "-")
+	}
+	unwidenAll := func() {
+		kubectl(t, "", "delete", "globalnetworkpolicies.crd.projectcalico.org", "widen-all-"+s.suffix, "--ignore-not-found")
+	}
 	for what, change := range changes {
 		t.Run(what+" while running", func(t *testing.T) {
 			l := s.launch("run-" + what)
 			in := started(t, p, l)
 			began := time.Now()
+			defer unwidenAll()
 			change(s.name(l))
 			brokenSoon(t, in)
 			t.Logf("broken after %s", time.Since(began).Round(time.Millisecond))
@@ -946,6 +985,7 @@ spec:
 		t.Run(what+" before the start", func(t *testing.T) {
 			l := s.launch("start-" + what)
 			in := prepared(t, p, l)
+			defer unwidenAll()
 			change(s.name(l))
 			refused(t, in.Start(t.Context()), "")
 		})
@@ -1379,4 +1419,124 @@ spec:
 			Timeout: 4 * time.Minute,
 		}
 	})
+}
+
+// TestIntegrationKindTopology: on nodes with a zone and a region the Pod gets
+// labels that the platform did not set, and the workload runs and stays.
+func TestIntegrationKindTopology(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, "zone")
+	p := s.platform(t)
+	l := s.launch("zone")
+	in := started(t, p, l)
+	zone := kubectl(t, "", "-n", s.work, "get", "pod", s.name(l), "-o",
+		`jsonpath={.metadata.labels.topology\.kubernetes\.io/zone}`)
+	if zone != kindZone {
+		t.Fatalf("the Pod has the zone %q: the cluster does not copy it, so this shows nothing", zone)
+	}
+	select {
+	case <-in.Broken():
+		t.Fatal("broken")
+	case <-time.After(15 * time.Second):
+	}
+	if err := in.Close(t.Context()); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestIntegrationKindStubborn: a workload that ignores SIGTERM is killed at once
+// when a policy widens, whatever its stop timeout.
+func TestIntegrationKindStubborn(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, "stubborn")
+	p := s.platform(t, kubernetes.WithStopTimeout(3*time.Minute))
+	l := s.launch("stubborn", "stubborn")
+	in := started(t, p, l)
+	logs(t, in, "ready")
+	began := time.Now()
+	kubectl(t, fmt.Sprintf(`apiVersion: crd.projectcalico.org/v1
+kind: NetworkPolicy
+metadata: {name: widen, namespace: %s}
+spec:
+  selector: go-x-workload/instance == '%s'
+  types: [Egress]
+  egress: [{action: Allow}]
+`, s.work, s.name(l)), "apply", "-f", "-")
+	brokenSoon(t, in)
+	_, err := waited(t, in)
+	took := time.Since(began)
+	t.Logf("stopped %s after the policy", took.Round(time.Millisecond))
+	if !errors.Is(err, isolation.ErrBroken) || errors.Is(err, isolation.ErrStopUnconfirmed) {
+		t.Errorf("Wait = %v", err)
+	}
+	if took > time.Minute {
+		t.Errorf("the stop took %s", took)
+	}
+	if left := kubectl(t, "", "-n", s.work, "get", "pods", "-o", "name"); left != "" {
+		t.Errorf("the Pods %s are left", left)
+	}
+}
+
+// TestIntegrationKindLargeInjection: files of 8 MiB reach the workload, and
+// what holds them does not get in the way of Close or Sweep.
+func TestIntegrationKindLargeInjection(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, "large")
+	p := s.platform(t)
+	const size = 8 << 20
+	l := s.launch("large", "size", "/opt/large/file")
+	l.Inject = []isolation.Injection{blob("/opt/large/file", size)}
+	in := started(t, p, l)
+	logs(t, in, "size "+strconv.Itoa(size))
+	// Another generation stays for Sweep to remove.
+	left := s.launch("swept")
+	left.Inject = []isolation.Injection{blob("/opt/large/file", size)}
+	prepared(t, p, left)
+	if err := in.Close(t.Context()); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+	n, err := s.platform(t).Sweep(t.Context(), func(string, int64) bool { return false })
+	if n != 1 || err != nil {
+		t.Errorf("Sweep = %d, %v", n, err)
+	}
+	for _, name := range strings.Fields(kubectl(t, "", "-n", s.work, "get", "configmaps", "-o", "name")) {
+		if name != "configmap/kube-root-ca.crt" {
+			t.Errorf("%s is left", name)
+		}
+	}
+}
+
+// TestIntegrationKindSeccompProfile: with the profile of the module on the
+// nodes no vsock socket can be opened, also not by socketcall, so a waiver is
+// enough. Without it the same platform refuses.
+func TestIntegrationKindSeccompProfile(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, "seccomp")
+	s.strict = true
+	profile, err := kubernetes.SeccompProfile("amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "gox-test.json"
+	const directory = "/var/lib/kubelet/seccomp"
+	for _, node := range strings.Fields(kubectl(t, "", "get", "nodes", "-o", "jsonpath={.items[*].metadata.name}")) {
+		must(t, string(profile), "docker", "exec", "-i", node, "sh", "-c",
+			"mkdir -p "+directory+" && cat > "+directory+"/"+name)
+	}
+	_, err = s.platform(t).Prepare(t.Context(), s.launch("default"))
+	refused(t, err, isolation.NoVsock)
+
+	l := s.launch("localhost")
+	in := started(t, s.platform(t, kubernetes.WithSeccompProfile(name)), l)
+	for _, f := range in.Report().Findings {
+		if f.Guarantee == isolation.NoVsock {
+			t.Logf("%s %s %v %s", f.Guarantee, f.Level, f.Probes, f.Detail)
+			if f.Level == isolation.Missing {
+				t.Errorf("no_vsock is missing: %s", f.Detail)
+			}
+		}
+	}
+	if err := in.Close(t.Context()); err != nil {
+		t.Error(err)
+	}
 }

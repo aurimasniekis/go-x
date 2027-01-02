@@ -14,11 +14,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation/probe"
+	"github.com/aurimasniekis/go-x/workload/kubernetes/internal/seccomp"
 )
 
 // The roles of the binary.
@@ -29,6 +31,7 @@ const (
 	RoleCanary   = "canary"   // answer one value on the node's addresses
 	RoleHold     = "hold"     // do nothing until stopped
 	RoleAssemble = "assemble" // write the injected files
+	RoleSeccomp  = "seccomp"  // write the seccomp profile for the nodes
 )
 
 // The variables of the binary.
@@ -39,7 +42,7 @@ const (
 
 const maxFile = 1 << 20
 
-var errUsage = errors.New("usage: podgate gate|control|serve|canary|hold|assemble [flags]")
+var errUsage = errors.New("usage: podgate gate|control|serve|canary|hold|assemble|seccomp [flags]")
 
 // Main runs the role named by args and returns the exit code.
 func Main(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
@@ -58,6 +61,20 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	switch args[0] {
+	case RoleSeccomp:
+		arch := f.String("arch", runtime.GOARCH, "amd64 or arm64")
+		if err := f.Parse(args[1:]); err != nil {
+			return errUsage
+		}
+		content, err := seccomp.Profile(*arch)
+		if err != nil {
+			return err
+		}
+		_, err = stdout.Write(content)
+		if err != nil {
+			return fmt.Errorf("write: %w", err)
+		}
+		return nil
 	case RoleGate:
 		input := f.String("input", "", "input file")
 		rounds := f.Int("rounds", 3, "clean rounds in a row")
