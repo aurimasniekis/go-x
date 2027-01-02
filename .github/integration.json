@@ -90,19 +90,44 @@
         "TestIntegrationKindLost",
         "TestIntegrationKindPorts",
         "TestIntegrationKindHostControl",
-        "TestIntegrationKindPropagation",
-        "TestIntegrationKindConformance",
-        "TestIntegrationKindConformance/preflight",
-        "TestIntegrationKindConformance/waivers",
-        "TestIntegrationKindConformance/failed-steps",
-        "TestIntegrationKindConformance/close",
-        "TestIntegrationKindConformance/start-refuses",
-        "TestIntegrationKindConformance/broken",
-        "TestIntegrationKindConformance/generations",
-        "TestIntegrationKindConformance/sweep",
-        "TestIntegrationKindConformance/target",
-        "TestIntegrationKindConformance/gateway-token",
-        "TestIntegrationKindConformance/probes"
+        "TestIntegrationKindPropagation"
+      ],
+      "cluster": {
+        "dataplanes": ["iptables", "nftables", "ebpf"],
+        "timeout": "18m"
+      }
+    },
+    {
+      "module": "workload/kubernetes",
+      "suite": "conformance-lifecycle",
+      "run": "^TestIntegrationConformance$/^(preflight|waivers|failed-steps|close|start-refuses|broken)$",
+      "min_engine": "28.0",
+      "require": [
+        "TestIntegrationConformance",
+        "TestIntegrationConformance/preflight",
+        "TestIntegrationConformance/waivers",
+        "TestIntegrationConformance/failed-steps",
+        "TestIntegrationConformance/close",
+        "TestIntegrationConformance/start-refuses",
+        "TestIntegrationConformance/broken"
+      ],
+      "cluster": {
+        "dataplanes": ["iptables", "nftables", "ebpf"],
+        "timeout": "18m"
+      }
+    },
+    {
+      "module": "workload/kubernetes",
+      "suite": "conformance-generations",
+      "run": "^TestIntegrationConformance$/^(generations|sweep|target|gateway-token|probes)$",
+      "min_engine": "28.0",
+      "require": [
+        "TestIntegrationConformance",
+        "TestIntegrationConformance/generations",
+        "TestIntegrationConformance/sweep",
+        "TestIntegrationConformance/target",
+        "TestIntegrationConformance/gateway-token",
+        "TestIntegrationConformance/probes"
       ],
       "cluster": {
         "dataplanes": ["iptables", "nftables", "ebpf"],

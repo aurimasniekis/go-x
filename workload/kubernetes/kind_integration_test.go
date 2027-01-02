@@ -662,7 +662,7 @@ func (s *site) narrow(t *testing.T, opts ...kubernetes.Option) *kubernetes.Platf
 
 // attackerPod is a Pod without any policy that tries the targets and returns
 // what came back.
-func attackerPod(t *testing.T, ns string, targets []string) string {
+func attackerPod(t *testing.T, ns, name, node string, targets []string) string {
 	t.Helper()
 	quoted := make([]string, len(targets))
 	for i, target := range targets {
@@ -670,8 +670,9 @@ func attackerPod(t *testing.T, ns string, targets []string) string {
 	}
 	kubectl(t, fmt.Sprintf(`apiVersion: v1
 kind: Pod
-metadata: {name: free, namespace: %s}
+metadata: {name: %s, namespace: %s}
 spec:
+  nodeName: %s
   terminationGracePeriodSeconds: 0
   containers:
     - name: free
@@ -684,10 +685,10 @@ spec:
         allowPrivilegeEscalation: false
         capabilities: {drop: [ALL]}
         seccompProfile: {type: RuntimeDefault}
-`, ns, kindState.image, strings.Join(quoted, ", ")), "apply", "-f", "-")
+`, name, ns, node, kindState.image, strings.Join(quoted, ", ")), "apply", "-f", "-")
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
-		out, _ := run(t.Context(), "", "kubectl", "-n", ns, "logs", "free")
+		out, _ := run(t.Context(), "", "kubectl", "-n", ns, "logs", name)
 		if strings.Contains(out, "done") {
 			return out
 		}
@@ -796,7 +797,11 @@ func TestIntegrationKindReach(t *testing.T) {
 			sinks = append(sinks, target)
 		}
 	}
-	t.Log("without policy:", attackerPod(t, s.ctl, sinks))
+	// One on each worker: with the host action Drop no Pod reaches its own
+	// node, with or without a policy.
+	for i, node := range nodes {
+		t.Log("without policy on "+node+":", attackerPod(t, s.ctl, "free-"+strconv.Itoa(i), node, sinks))
+	}
 	for name, read := range listeners {
 		if knocks(read()) == 0 {
 			t.Errorf("%s heard nothing from a Pod without policy either: nothing is shown", name)
@@ -830,7 +835,7 @@ func TestIntegrationKindGateway(t *testing.T) {
 		}
 	}
 	namespace(t, "stranger-"+s.suffix, "restricted")
-	if out := attackerPod(t, "stranger-"+s.suffix, tries); strings.Contains(out, "answered") || strings.Contains(out, " connected") {
+	if out := attackerPod(t, "stranger-"+s.suffix, "free", "", tries); strings.Contains(out, "answered") || strings.Contains(out, " connected") {
 		t.Error("a Pod of another namespace reached the ports of a workload:\n" + out)
 	}
 	// The gate's connections are from the Pod's address.
@@ -1245,8 +1250,9 @@ func (r *ran) started(name string) bool {
 	return r.seen[name]
 }
 
-// TestIntegrationKindConformance runs the suite of workload/isolation.
-func TestIntegrationKindConformance(t *testing.T) {
+// TestIntegrationConformance runs the suite of workload/isolation against
+// kind. The list of suites runs its rules in two jobs, for the time limit.
+func TestIntegrationConformance(t *testing.T) {
 	t.Parallel()
 	setUp(t)
 	s := newSite(t, "conform")
