@@ -77,10 +77,13 @@ The client refuses a sequence that no store can have. A follower that was given
 a wrong, high one by a faulty server refuses the honest server from then on;
 restart it.
 
-To use it with `policy/live`, write the loader as in
-[following the active version](following.md), with `load(ctx, known)` where
-that one calls `store.Load(ctx, name, known)`, and `revisions.ErrUnchanged`
-handled the same way.
+To keep one document loaded, pass the `Client` to
+[`revisions.NewLive`](following.md#with-policylive): it loads with
+`policy/live`, tells your program about a new revision and only then reports it.
+Write a `policy/live` loader by hand only for what that does not cover, such as a
+value made of several documents: as in
+[your own loader](following.md#your-own-loader), with `load(ctx, known)` where
+that one calls `store.Load(ctx, name, known)`.
 
 ## Long polling
 
@@ -100,8 +103,10 @@ Keep these longer than the wait: the timeout of your `http.Client`, of proxies
 on the way, the server's `WriteTimeout` and the context of the load. For
 `policy/live` that context is its load timeout (10 seconds by default). It
 counts the age of a value from the start of the load that confirmed it, so the
-wait also makes a value that much older: keep the wait well below the maximum
-age. A `GetFresh` on such a value can take as long as the wait.
+wait also makes a value that much older: twice the wait plus the load interval
+must stay below the maximum age. `NewLive` sets the load timeout and checks
+what it can of that rule: see [following](following.md#with-policylive). A
+`GetFresh` on such a value can take as long as the wait.
 
 The server holds at most `WithMaxWaiting` requests (1024) and answers the rest
 at once. It shares the places among nobody: one caller can take them all, which
@@ -109,8 +114,15 @@ costs the others only the early answer.
 
 ## Report
 
-After each change of what a process serves, and on a timer well below its
-maximum age, report it:
+A [`Live`](following.md) does this for one document: with a `Store` or a
+`Client` as its source, it reports at once, after each revision it applied, when
+the pending work reaches or leaves 0, when its error changes, and at
+`WithReportInterval` (a quarter of the maximum age). It retries a failed report
+with backoff. The process with the database reports too, under the ID of
+`WithFollowerID`.
+
+Without it: after each change of what a process serves, and on a timer well below
+its maximum age, report it:
 
 ```go
 status := value.Status() // of a policy/live value

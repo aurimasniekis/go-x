@@ -25,6 +25,7 @@ const (
 	hostEvents = "events.example.com"
 	hostPinned = "pinned.example.com"
 	hostStatus = "status.example.com"
+	hostGit    = "git.example.com"
 )
 
 // upstream is every fake service in one server, and the name resolution that
@@ -48,7 +49,7 @@ func (u *upstream) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr,
 		}
 	}
 	switch host {
-	case hostAPI, hostEvents, hostPinned, hostStatus:
+	case hostAPI, hostEvents, hostPinned, hostStatus, hostGit:
 		return []netip.Addr{netip.IPv6Loopback()}, nil
 	}
 	return nil, errNoSuchHost
@@ -65,7 +66,7 @@ func (n *Node) openUpstream(ctx context.Context) error {
 		return err
 	}
 	certificate, err := theirs.Issue(ctx, ca.LeafRequest{
-		Domain: "upstreams", DNSNames: []string{hostAPI, hostEvents, hostPinned, hostStatus},
+		Domain: "upstreams", DNSNames: []string{hostAPI, hostEvents, hostPinned, hostStatus, hostGit},
 	})
 	if err != nil {
 		return err
@@ -97,6 +98,7 @@ func (n *Node) serveFake(s *http.Server, l net.Listener) {
 }
 
 func (n *Node) fakeServices() http.Handler {
+	files := repository()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.Host)
 		if err != nil {
@@ -128,6 +130,11 @@ func (n *Node) fakeServices() http.Handler {
 				return
 			}
 			_, _ = io.WriteString(w, "all systems up\n")
+		case hostGit:
+			name, ok := strings.CutPrefix(r.URL.Path, repositoryPath)
+			if !ok || !serveRepository(files, w, name) {
+				http.NotFound(w, r)
+			}
 		default:
 			http.NotFound(w, r)
 		}

@@ -370,6 +370,9 @@
     "workload/bootstrap": {
       "component": "workload/bootstrap"
     },
+    "workload/core": {
+      "component": "workload/core"
+    },
     "workload/docker": {
       "component": "workload/docker"
     },

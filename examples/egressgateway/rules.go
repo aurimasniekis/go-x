@@ -5,17 +5,15 @@ import (
 	_ "embed" // the first access document
 	"errors"
 	"fmt"
-	"maps"
 	"math"
+	"net"
+	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/aurimasniekis/go-x/audit"
 	gateway "github.com/aurimasniekis/go-x/gateway/core"
 	"github.com/aurimasniekis/go-x/network/egress"
 	policy "github.com/aurimasniekis/go-x/policy/core"
-	"github.com/aurimasniekis/go-x/policy/live"
 	"github.com/aurimasniekis/go-x/policy/revisions"
 )
 
@@ -119,89 +117,6 @@ func (n *Node) compile(ctx context.Context, name string, content []byte) (*egres
 	return rules, nil
 }
 
-func (n *Node) validate(ctx context.Context, name string, content []byte) error {
-	_, err := n.compile(ctx, name, content)
-	return err
-}
-
-// fetch is revisions.Store.Load of one document, or the same over HTTP.
-type fetch func(ctx context.Context, have revisions.Head) (revisions.Revision, revisions.Head, error)
-
-// document is one live document of a node.
-type document struct {
-	name   string
-	load   fetch
-	maxAge time.Duration
-	value  *live.Value[*egress.Rules]
-
-	mu sync.Mutex
-	// loaded holds the head of each loaded sequence until it is applied.
-	loaded  map[uint64]revisions.Head
-	applied revisions.Head // the gateway has been told about it
-}
-
-// newDocument joins policy/revisions to policy/live. live.Loader counts in
-// sequences and revisions in heads, so the loader keeps the head of what the
-// value holds.
-func (n *Node) newDocument(name string, load fetch, maxAge time.Duration) (*document, error) {
-	d := &document{name: name, load: load, maxAge: maxAge, loaded: map[uint64]revisions.Head{}}
-	var held revisions.Head // only the loader touches it, never concurrently
-	loader := func(ctx context.Context, have uint64) (live.Snapshot[*egress.Rules], error) {
-		var none live.Snapshot[*egress.Rules]
-		var known revisions.Head
-		if held.Sequence == have {
-			known = held
-		}
-		r, head, err := load(ctx, known)
-		if errors.Is(err, revisions.ErrUnchanged) {
-			return none, live.ErrUnchanged // must not be wrapped
-		}
-		if err != nil {
-			return none, err
-		}
-		rules, err := n.compile(ctx, name, r.Content)
-		if err != nil {
-			return none, err // the current rules stay until they are too old
-		}
-		if head.Sequence > have {
-			held = head
-			d.mu.Lock()
-			d.loaded[head.Sequence] = head
-			d.mu.Unlock()
-		}
-		return live.Snapshot[*egress.Rules]{Value: rules, Revision: rules.Revision(), Sequence: head.Sequence}, nil
-	}
-	var err error
-	d.value, err = live.New(loader, live.WithMaxAge(maxAge), live.WithInterval(time.Second))
-	return d, err
-}
-
-// appliedHead is the head that open flows are being decided with.
-func (d *document) appliedHead() revisions.Head {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.applied
-}
-
-// changed runs when the value swapped: it makes the gateway decide every open
-// flow again, and only then counts the revision as applied, so that a report
-// never claims a revision the gateway has not heard of.
-func (n *Node) changed(d *document, s live.Snapshot[*egress.Rules]) {
-	d.apply(s.Sequence, n.gateway.Invalidate)
-	n.applied.fire()
-}
-
-func (d *document) apply(loaded uint64, invalidate func()) {
-	invalidate()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if h, ok := d.loaded[loaded]; ok {
-		d.applied = h
-	}
-	// A revision that was replaced before this ran is skipped for good.
-	maps.DeleteFunc(d.loaded, func(sequence uint64, _ revisions.Head) bool { return sequence <= loaded })
-}
-
 // seed activates the first revision of a document that has none.
 func (n *Node) seed(ctx context.Context, name string, content []byte) error {
 	_, _, err := n.store.Active(ctx, name)
@@ -212,7 +127,7 @@ func (n *Node) seed(ctx context.Context, name string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	_, err = n.store.Activate(ctx, revisions.Activation{Name: name, Number: r.Number}, n.validate)
+	_, err = n.store.Activate(ctx, revisions.Activation{Name: name, Number: r.Number}, n.documents[name].Validate)
 	return err
 }
 
@@ -248,7 +163,7 @@ func (n *Node) activate(ctx context.Context, name string, content []byte, expect
 		return none, fmt.Errorf("%w: %q cannot be written here", errRules, name)
 	}
 	// Check before appending, so that a typo leaves no revision behind.
-	if err := n.validate(ctx, name, content); err != nil {
+	if err := d.Validate(ctx, name, content); err != nil {
 		return none, err
 	}
 	_, active, err := n.store.Active(ctx, name)
@@ -278,7 +193,7 @@ func (n *Node) activate(ctx context.Context, name string, content []byte, expect
 	if err := n.audit.recorder.Record(context.WithoutCancel(ctx), event); err != nil {
 		return none, err
 	}
-	head, err := n.store.Activate(ctx, revisions.Activation{Name: name, Number: r.Number, ExpectActive: expect}, n.validate)
+	head, err := n.store.Activate(ctx, revisions.Activation{Name: name, Number: r.Number, ExpectActive: expect}, d.Validate)
 	event.Action = "policy.activate"
 	if err != nil {
 		event.Outcome = audit.OutcomeFailure
@@ -291,7 +206,7 @@ func (n *Node) activate(ctx context.Context, name string, content []byte, expect
 	}
 	// This process does not wait for its next poll. A failure here is not one
 	// of the publication: the value retries, and refuses when it gets too old.
-	if _, err := d.value.GetFresh(ctx, 0); err != nil {
+	if _, err := d.Value().GetFresh(ctx, 0); err != nil {
 		n.log.Warn("the new revision is not loaded yet", "document", name, "error", err.Error())
 	}
 	return head, nil
@@ -311,10 +226,13 @@ type Question struct {
 
 // Explain says how the gateway decides a question, by the rules it has now and
 // by the code of the Decider, and which rules it asked. It files no approval
-// and records nothing. The answer is for operators: its traces hold what the
-// rules read, and a client gets no more than the Verdict's code and reason.
+// and records nothing. The answer is for operators: it names layers, policies
+// and rules, and its traces hold what the rules read. A client gets no more
+// than the Verdict's code and reason.
 //
-// A name to resolve is only answered: the Decider does not explain lookups.
+// A name to resolve is answered in Resolution, not in Verdict. An operation is
+// written as the gateway writes it, so a host or path that the gateway would
+// refuse or read differently is an error.
 func (n *Node) Explain(ctx context.Context, q Question) (egress.Explanation, error) {
 	var none egress.Explanation
 	id, ok := n.identity(q.Workload)
@@ -331,30 +249,34 @@ func (n *Node) Explain(ctx context.Context, q Question) (egress.Explanation, err
 		}
 	}
 	if q.Action == egress.ActionResolve {
-		resolution, err := n.decider.Resolve(ctx, id, q.Host)
-		return egress.Explanation{Verdict: gateway.Verdict{Allow: resolution.Allow}}, err
+		return n.decider.ExplainResolve(ctx, id, q.Host)
 	}
 	if q.Port < 1 || q.Port > math.MaxUint16 {
 		return none, fmt.Errorf("%w: port %d", errRules, q.Port)
 	}
-	// What the gateway would pass. It writes host names in lower case without
-	// a final dot.
-	op := gateway.Operation{
-		Identity: id, Entry: gateway.EntryProxy, Protocol: gateway.ProtocolConnect,
-		Host: strings.ToLower(strings.TrimSuffix(q.Host, ".")), Port: uint16(q.Port),
+	// A host or path that moved the border between the two in the URL below
+	// would ask about something else than what was typed.
+	if strings.ContainsAny(q.Host, "/?#") || (q.Path != "" && !strings.HasPrefix(q.Path, "/")) {
+		return none, fmt.Errorf("%w: a host has no \"/\", \"?\" or \"#\", and a path starts with \"/\"", errRules)
 	}
+	address := net.JoinHostPort(q.Host, strconv.Itoa(q.Port))
+	var op gateway.Operation
+	var err error
 	switch q.Action {
 	case egress.ActionConnect:
-		// A host that cannot be tunneled is going to be inspected.
-		op.WillInspect = !n.tunnels(op)
+		// With the gateway's exceptions: a host that cannot be tunneled is
+		// going to be inspected.
+		op, err = n.decider.ConnectOperation(id, address, n.tunnels)
 	case egress.ActionRequest:
-		op.Protocol, op.Inspected = gateway.ProtocolHTTP, true
-		op.Method, op.Scheme, op.Path = q.Method, q.Scheme, q.Path
+		op, err = egress.RequestOperation(id, q.Method, q.Scheme+"://"+address+q.Path)
 		if q.Endpoint != "" {
 			op.Entry, op.Endpoint = gateway.EntryEndpoint, q.Endpoint
 		}
 	default:
 		return none, fmt.Errorf("%w: unknown action %q", errRules, q.Action)
+	}
+	if err != nil {
+		return none, fmt.Errorf("%w: %w", errRules, err)
 	}
 	return n.decider.Explain(ctx, op)
 }

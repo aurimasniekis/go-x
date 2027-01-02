@@ -61,15 +61,16 @@ func (d *Decider) connect(ctx context.Context, rules current, op gateway.Operati
 		return denied(full), nil
 	case full.effect != policy.EffectAllow || full.credential != "" || len(full.approvals) > 0 || full.maxBody != nil ||
 		full.inspects():
+		rules.record.refusedTunnel(full.blocker)
 		return refuse(CodeTunnel, "a rule for this host cannot be carried out in a tunnel"), nil
 	}
-	inside, refused, err := d.looksInside(ctx, rules, in)
+	inside, err := d.looksInside(ctx, rules, in)
 	if err != nil {
 		return gateway.Verdict{}, err
 	}
-	if refused {
+	if inside != nil {
 		// The client is told no names of layers, policies or rules.
-		rules.record.refusedTunnel(inside.String())
+		rules.record.refusedTunnel(inside)
 		return refuse(CodeTunnel, "a rule for this host has to see the request"), nil
 	}
 	return gateway.Verdict{Allow: true, Passthrough: true, AuditRequired: full.audit}, nil

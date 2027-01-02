@@ -18,6 +18,9 @@ import (
 // while a workload is watched.
 const maxRestarts = 3
 
+// foreignStart is why a workload breaks that runs, or has run, without Start.
+const foreignStart = "the workload was started by somebody else"
+
 // eventFilter is what the watch asks the engine for.
 const eventFilter = `{"type":["network","container"],"event":["connect","disconnect","die","destroy","pause"]}`
 
@@ -163,24 +166,19 @@ func (in *instance) recheck(ctx context.Context, restarts *int) string {
 	if !c.State.Running && c.State.ExitCode == bootstrap.ExitInterfaceLost && *restarts < maxRestarts {
 		return in.checkRelay(ctx, restarts)
 	}
-	in.mu.Lock()
-	at := unstarted
-	if in.started {
-		at = running
-	}
-	in.mu.Unlock()
-	// A start may happen between the two: it reads back itself.
+	// Start reads back itself that the workload has not run.
 	v, err := in.p.readBack(ctx, in.box, running)
 	if err != nil {
 		return "the workload's objects cannot be read back"
 	}
-	if at == unstarted && !in.isStarted() {
+	// Start notes that it is about to start before it asks the engine, so the
+	// note is read again after the workload was inspected.
+	if !in.wasAsked() {
 		work, err := in.p.inspect(ctx, in.box.workloadID)
 		if err != nil {
 			return "the workload cannot be inspected"
 		}
-		v.add(work.State.Status == "created" || in.isStarted(), isolation.VerifiedFirst,
-			"the workload was started by somebody else")
+		v.add(work.State.Status == "created" || in.wasAsked(), isolation.VerifiedFirst, foreignStart)
 	}
 	if len(v) > 0 {
 		// The relay may have lost its interface while it was read back.
@@ -198,8 +196,8 @@ func (in *instance) recheck(ctx context.Context, restarts *int) string {
 	return ""
 }
 
-func (in *instance) isStarted() bool {
+func (in *instance) wasAsked() bool {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	return in.started
+	return in.asked
 }

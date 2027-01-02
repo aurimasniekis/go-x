@@ -25,9 +25,9 @@
 //     fields next to Kind, ID and Name. The audittest package checks that a sink
 //     keeps every field.
 //
-// Events are not hash-chained yet: a tamper-evident chain over stored
-// events (canonical JSON, SHA-256 of the previous hash and the record, a
-// verifier) is planned as a later addition and will not change [Event].
+// Tamper evidence is not part of this package: the separate auditchain
+// module stores events in SQLite as a SHA-256 hash chain with a verifier,
+// and takes them as an [Event] without changing it.
 //
 // The zero [Recorder] discards events after checking them, and the zero
 // [MemorySink] is ready to use. [Recorder], [MemorySink] and [SlogSink] are

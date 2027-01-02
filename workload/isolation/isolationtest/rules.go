@@ -28,7 +28,7 @@ func (r *run) check(rule Rule) {
 	case RuleFailedSteps:
 		r.failedSteps()
 	case RuleClose:
-		r.closing()
+		r.closing(r.online())
 	case RuleStartRefuses:
 		r.startRefuses()
 	case RuleBroken:
@@ -43,6 +43,14 @@ func (r *run) check(rule Rule) {
 		r.token()
 	case RuleProbes:
 		r.probes()
+	case RulePorts:
+		r.ports()
+	case RuleNoNetwork:
+		r.noNetwork()
+	case RuleNoNetworkBroken:
+		r.noNetworkBroken()
+	case RuleFollowLogs:
+		r.followLogs()
 	}
 }
 
@@ -74,6 +82,24 @@ func (r *run) probes() {
 	l := r.launch("probes", 1)
 	if in, ok := r.prepare(r.f.Platform, l); ok {
 		r.probed("the instance", in.Report())
+		r.close(in)
+	}
+	if p, ok := r.f.Platform.(isolation.NoNetworkPlatform); ok {
+		r.probesOffline(p)
+	}
+}
+
+func (r *run) probesOffline(p isolation.NoNetworkPlatform) {
+	left := r.leftovers()
+	report, err := p.ValidateNoNetwork(r.next(), r.f.Launch.Profile)
+	if err != nil {
+		r.violate("ValidateNoNetwork failed: %v", err)
+	} else {
+		r.probed("ValidateNoNetwork", report)
+	}
+	left("ValidateNoNetwork")
+	if in, ok := r.prepareWith(p.PrepareNoNetwork, r.offline("probes-offline", 1)); ok {
+		r.probed("the instance without a network", in.Report())
 		r.close(in)
 	}
 }
@@ -128,9 +154,36 @@ func (r *run) next() context.Context {
 // prepare prepares l, which must succeed, and closes the instance when the
 // rule ends.
 func (r *run) prepare(p isolation.Platform, l isolation.Launch) (isolation.Instance, bool) {
+	return r.prepareWith(p.Prepare, l)
+}
+
+// preparer is Prepare or PrepareNoNetwork of a platform.
+type preparer = func(context.Context, isolation.Launch) (isolation.Instance, error)
+
+// mode is one of the two ways to make a workload: with a network or without.
+type mode struct {
+	validateName, prepareName string
+	suffix                    string // what a message about a workload adds
+	validate                  func(context.Context, isolation.Profile) (isolation.Report, error)
+	prepare                   preparer
+	launch                    func(name string, generation int64) isolation.Launch
+	// partial says that the mode may lack a step of Fixture.Failures.
+	partial bool
+}
+
+// online is the mode of Validate and Prepare.
+func (r *run) online() mode {
+	return mode{
+		validateName: "Validate", prepareName: "Prepare",
+		validate: r.f.Platform.Validate, prepare: r.f.Platform.Prepare, launch: r.launch,
+	}
+}
+
+// prepareWith is prepare with either method.
+func (r *run) prepareWith(prepare preparer, l isolation.Launch) (isolation.Instance, bool) {
 	ctx, cancel := r.context()
 	defer cancel()
-	in, err := p.Prepare(ctx, l)
+	in, err := prepare(ctx, l)
 	if err != nil {
 		r.violate("Prepare of %s failed: %v", l.ID, err)
 		return nil, false
@@ -284,8 +337,17 @@ func (r *run) preflight() {
 // excludedState requires that a profile which does not allow the platform's
 // support state is refused.
 func (r *run) excludedState() {
-	// A failure of Validate is a violation of its own, reported above.
-	report, err := r.f.Platform.Validate(r.next(), r.f.Launch.Profile)
+	r.excludes("Validate", "Prepare", r.f.Platform.Validate, r.f.Platform.Prepare, r.launch("state", 1))
+}
+
+// excludes is excludedState for one pair of methods.
+func (r *run) excludes(
+	validateName, prepareName string,
+	validate func(context.Context, isolation.Profile) (isolation.Report, error),
+	prepare preparer, l isolation.Launch,
+) {
+	// A failure of Validate is a violation of its own, reported elsewhere.
+	report, err := validate(r.next(), r.f.Launch.Profile)
 	if err != nil {
 		return
 	}
@@ -297,16 +359,15 @@ func (r *run) excludedState() {
 	p.AllowStates = []isolation.Support{other}
 
 	left := r.leftovers()
-	_, err = r.f.Platform.Validate(r.next(), p)
-	r.refused("Validate with a profile that excludes the platform's state", err)
-	l := r.launch("state", 1)
+	_, err = validate(r.next(), p)
+	r.refused(validateName+" with a profile that excludes the platform's state", err)
 	l.Profile = p
-	in, err := r.f.Platform.Prepare(r.next(), l)
+	in, err := prepare(r.next(), l)
 	if err == nil && in != nil {
 		r.cleanup(in)
 	}
-	r.refused("Prepare with a profile that excludes the platform's state", err)
-	left("a Prepare refused for the platform's state")
+	r.refused(prepareName+" with a profile that excludes the platform's state", err)
+	left("a " + prepareName + " refused for the platform's state")
 }
 
 // withWaiver returns p with one more waiver.
@@ -323,21 +384,26 @@ func withWaiver(p isolation.Profile, g isolation.Guarantee, reason string) isola
 
 func (r *run) waivers() {
 	r.preflighted(withWaiver(r.f.Launch.Profile, isolation.NoVsock, "conformance suite"))
+	r.blankWaiver(r.online())
+}
 
+// blankWaiver requires that a waiver without a reason refuses and leaves
+// nothing.
+func (r *run) blankWaiver(m mode) {
 	bad := withWaiver(r.f.Launch.Profile, isolation.NoVsock, "")
 	left := r.leftovers()
-	_, err := r.f.Platform.Validate(r.next(), bad)
-	r.refused("Validate with a waiver without a reason", err)
-	left("a refused Validate")
+	_, err := m.validate(r.next(), bad)
+	r.refused(m.validateName+" with a waiver without a reason", err)
+	left("a refused " + m.validateName)
 
-	l := r.launch("refused", 1)
+	l := m.launch("refused", 1)
 	l.Profile = bad
-	in, err := r.f.Platform.Prepare(r.next(), l)
+	in, err := m.prepare(r.next(), l)
 	if err == nil && in != nil {
 		r.cleanup(in)
 	}
-	r.refused("Prepare with a waiver without a reason", err)
-	left("a refused Prepare")
+	r.refused(m.prepareName+" with a waiver without a reason", err)
+	left("a refused " + m.prepareName)
 }
 
 // refused requires a *isolation.RefusedError.
@@ -354,45 +420,53 @@ func (r *run) refused(what string, err error) {
 }
 
 func (r *run) failedSteps() {
-	r.canceled()
-	r.canceledMidway()
-	r.canceledStart()
-	r.goodInjection()
-	r.badInjections()
-
 	if len(r.f.Failures) == 0 {
 		r.missing("no Failures")
 	}
+	r.failedStepsOf(r.online())
+}
+
+// failedStepsOf is failedSteps in one mode. It returns how often a failed step
+// of Prepare made it fail.
+func (r *run) failedStepsOf(m mode) (failed int) {
+	r.canceled(m)
+	r.canceledMidway(m)
+	r.canceledStart(m)
+	r.goodInjection(m)
+	r.badInjections(m)
 	for i, failure := range r.f.Failures {
-		r.failure(i, failure)
+		if r.failure(m, i, failure) && failure.Operation == OpPrepare {
+			failed++
+		}
 	}
+	return failed
 }
 
 // canceled runs Validate and Prepare with a context that has ended.
-func (r *run) canceled() {
+func (r *run) canceled(m mode) {
 	left := r.leftovers()
 	ctx, cancel := context.WithCancel(r.t.Context())
 	cancel()
-	if _, err := r.f.Platform.Validate(ctx, r.f.Launch.Profile); err == nil {
-		r.violate("Validate succeeded with a canceled context")
+	if _, err := m.validate(ctx, r.f.Launch.Profile); err == nil {
+		r.violate("%s succeeded with a canceled context", m.validateName)
 	}
-	left("a canceled Validate")
-	in, err := r.f.Platform.Prepare(ctx, r.launch("canceled", 1))
+	left("a canceled " + m.validateName)
+	in, err := m.prepare(ctx, m.launch("canceled", 1))
 	if err == nil {
-		r.violate("Prepare succeeded with a canceled context")
+		r.violate("%s succeeded with a canceled context", m.prepareName)
 		if in != nil {
 			r.cleanup(in)
 		}
 	}
-	left("a canceled Prepare")
+	left("a canceled " + m.prepareName)
 }
 
 // canceledMidway ends the context while Prepare runs, from an injection.
-func (r *run) canceledMidway() {
+func (r *run) canceledMidway(m mode) {
 	left := r.leftovers()
 	ctx, cancel := r.context()
 	defer cancel()
-	l := r.launch("midway", 1)
+	l := m.launch("midway", 1)
 	l.Inject = append(l.Inject, isolation.Injection{
 		Path: "/isolationtest", Mode: 0o444,
 		Open: func(context.Context, isolation.Target) (isolation.Blob, error) {
@@ -400,39 +474,39 @@ func (r *run) canceledMidway() {
 			return isolation.Blob{}, context.Canceled
 		},
 	})
-	in, err := r.f.Platform.Prepare(ctx, l)
+	in, err := m.prepare(ctx, l)
 	if err == nil {
-		r.violate("Prepare succeeded although its context was canceled halfway")
+		r.violate("%s succeeded although its context was canceled halfway", m.prepareName)
 		if in != nil {
 			r.cleanup(in)
 			r.close(in)
 		}
 	}
-	left("a Prepare canceled halfway")
+	left("a " + m.prepareName + " canceled halfway")
 }
 
 // canceledStart starts with a context that has ended.
-func (r *run) canceledStart() {
+func (r *run) canceledStart(m mode) {
 	left := r.leftovers()
-	l := r.launch("start", 1)
-	in, ok := r.prepare(r.f.Platform, l)
+	l := m.launch("start", 1)
+	in, ok := r.prepareWith(m.prepare, l)
 	if !ok {
 		return
 	}
 	ctx, cancel := context.WithCancel(r.t.Context())
 	cancel()
 	if err := in.Start(ctx); err == nil {
-		r.violate("Start succeeded with a canceled context")
+		r.violate("Start succeeded with a canceled context%s", m.suffix)
 	} else {
 		// Before Close: a failed Start removes everything itself.
-		left("a canceled Start")
+		left("a canceled Start" + m.suffix)
 	}
 	r.close(in)
 }
 
 // goodInjection is the control of the bad ones: a platform that accepts no
 // injection at all would pass those.
-func (r *run) goodInjection() {
+func (r *run) goodInjection(m mode) {
 	content := []byte("content")
 	file := injection(content, content)
 	open := file.Open
@@ -441,14 +515,14 @@ func (r *run) goodInjection() {
 		opened.Store(true)
 		return open(ctx, t)
 	}
-	l := r.launch("good", 1)
+	l := m.launch("good", 1)
 	l.Inject = append(l.Inject, file)
-	in, ok := r.prepare(r.f.Platform, l)
+	in, ok := r.prepareWith(m.prepare, l)
 	if !ok {
 		return
 	}
 	if !opened.Load() {
-		r.violate("a good injection was never opened")
+		r.violate("a good injection was never opened%s", m.suffix)
 	}
 	r.close(in)
 }
@@ -470,7 +544,7 @@ func injection(content, want []byte) isolation.Injection {
 	}
 }
 
-func (r *run) badInjections() {
+func (r *run) badInjections(m mode) {
 	unopenable := isolation.Injection{
 		Path: "/isolationtest", Mode: 0o444,
 		Open: func(context.Context, isolation.Target) (isolation.Blob, error) {
@@ -485,102 +559,106 @@ func (r *run) badInjections() {
 		{"an injection with a wrong checksum", injection([]byte("content"), []byte("another"))},
 	} {
 		left := r.leftovers()
-		l := r.launch("injection", 1)
+		l := m.launch("injection", 1)
 		l.Inject = append(l.Inject, c.in)
 		ctx, cancel := r.context()
-		in, err := r.f.Platform.Prepare(ctx, l)
+		in, err := m.prepare(ctx, l)
 		cancel()
 		if err == nil {
-			r.violate("Prepare succeeded with %s", c.name)
+			r.violate("%s succeeded with %s", m.prepareName, c.name)
 			if in != nil {
 				r.cleanup(in)
 				r.close(in)
 			}
 		}
-		left("Prepare with " + c.name)
+		left(m.prepareName + " with " + c.name)
 	}
 }
 
 // failure injects one failure and expects the operation to fail cleanly, and
-// to work again afterwards.
-func (r *run) failure(i int, f Failure) {
-	l := r.launch("failure"+string(rune('a'+i%26)), int64(i+1))
+// to work again afterwards. In a partial mode it may succeed instead. It says
+// whether the operation failed.
+func (r *run) failure(m mode, i int, f Failure) bool {
+	l := m.launch("failure"+string(rune('a'+i%26)), int64(i+1))
 	left := r.leftovers()
 
 	var err error
 	switch f.Operation {
 	case OpValidate:
 		restore := f.Inject()
-		_, err = r.f.Platform.Validate(r.next(), l.Profile)
+		_, err = m.validate(r.next(), l.Profile)
 		restore()
 	case OpPrepare:
 		restore := f.Inject()
 		var in isolation.Instance
-		in, err = r.f.Platform.Prepare(r.next(), l)
+		in, err = m.prepare(r.next(), l)
 		restore()
 		if err == nil && in != nil {
 			r.cleanup(in)
 			r.close(in)
 		}
 	case OpStart:
-		in, ok := r.prepare(r.f.Platform, l)
+		in, ok := r.prepareWith(m.prepare, l)
 		if !ok {
-			return
+			return false
 		}
 		restore := f.Inject()
 		err = in.Start(r.next())
 		restore()
 		if err != nil {
 			// Before Close: a failed Start removes everything itself.
-			left("the failed step " + f.Name)
+			left("the failed step " + f.Name + m.suffix)
 			left = func(string) {}
 		}
 		r.close(in)
 	default:
 		r.missing("failure " + f.Name + " has an unknown operation")
-		return
+		return false
 	}
 	if err == nil {
-		r.violate("%s succeeded although the step %s failed", f.Operation, f.Name)
-		return
+		if !m.partial {
+			r.violate("%s succeeded although the step %s failed", f.Operation, f.Name)
+		}
+		return false
 	}
-	left("the failed step " + f.Name)
+	left("the failed step " + f.Name + m.suffix)
 
 	l.Generation++
-	if in, ok := r.prepare(r.f.Platform, l); ok {
+	if in, ok := r.prepareWith(m.prepare, l); ok {
 		r.close(in)
 	}
+	return true
 }
 
 // closeEnded closes with a context that has ended. An error is acceptable;
 // what is left, or a workload that runs, is not.
-func (r *run) closeEnded(started bool) {
+func (r *run) closeEnded(m mode, started bool) {
 	left := r.leftovers()
-	l := r.launch("ended", 1)
+	l := m.launch("ended", 1)
 	if started {
 		l.Generation = 2
 	}
-	in, ok := r.prepare(r.f.Platform, l)
+	in, ok := r.prepareWith(m.prepare, l)
 	if !ok || (started && !r.start(in)) {
 		return
 	}
 	ctx, cancel := context.WithCancel(r.t.Context())
 	cancel()
 	_ = in.Close(ctx)
-	left("Close with a canceled context")
+	left("Close with a canceled context" + m.suffix)
 	if s, ok := r.state(l); ok && s.Running {
-		r.violate("the workload runs after Close with a canceled context")
+		r.violate("the workload runs after Close with a canceled context%s", m.suffix)
 	}
 }
 
-func (r *run) closing() {
+func (r *run) closing(m mode) {
 	for _, started := range []bool{false, true} {
 		left := r.leftovers()
-		l := r.launch("close", 1)
+		l := m.launch("close", 1)
 		if started {
 			l.Generation = 2
 		}
-		in, ok := r.prepare(r.f.Platform, l)
+		in, ok := r.prepareWith(m.prepare, l)
 		if !ok || (started && !r.start(in)) {
 			return
 		}
@@ -589,14 +667,14 @@ func (r *run) closing() {
 			r.whileRunning(in)
 		}
 		r.close(in)
-		left("Close")
+		left("Close" + m.suffix)
 		r.close(in)
 		if s, ok := r.state(l); ok && s.Running {
-			r.violate("the workload runs after Close")
+			r.violate("the workload runs after Close%s", m.suffix)
 		}
 	}
-	r.closeEnded(false)
-	r.closeEnded(true)
+	r.closeEnded(m, false)
+	r.closeEnded(m, true)
 }
 
 // startAgain requires that a second Start fails and changes nothing.
@@ -637,23 +715,28 @@ func (r *run) startRefuses() {
 		r.missing("no Changes")
 	}
 	for i, change := range r.f.Changes {
-		left := r.leftovers()
-		l := r.launch("change", int64(i+1))
-		in, ok := r.prepare(r.f.Platform, l)
-		if !ok {
-			continue
-		}
-		if err := change.Apply(r.next(), l); err != nil {
-			r.missing("change " + change.Name + " failed: " + err.Error())
-		} else {
-			r.refused("Start after "+change.Name, in.Start(r.next()))
-			if s, ok := r.state(l); ok && s.Started {
-				r.violate("the workload was started after %s", change.Name)
-			}
-			left("the refused Start")
-		}
-		r.close(in)
+		r.refusesAfter(r.f.Platform.Prepare, r.launch("change", int64(i+1)), change)
 	}
+}
+
+// refusesAfter applies a change to a prepared workload and requires that Start
+// refuses.
+func (r *run) refusesAfter(prepare preparer, l isolation.Launch, change Change) {
+	left := r.leftovers()
+	in, ok := r.prepareWith(prepare, l)
+	if !ok {
+		return
+	}
+	if err := change.Apply(r.next(), l); err != nil {
+		r.missing("change " + change.Name + " failed: " + err.Error())
+	} else {
+		r.refused("Start after "+change.Name, in.Start(r.next()))
+		if s, ok := r.state(l); ok && s.Started {
+			r.violate("the workload was started after %s", change.Name)
+		}
+		left("the refused Start")
+	}
+	r.close(in)
 }
 
 func closed(c <-chan struct{}) bool {
@@ -675,21 +758,26 @@ func (r *run) broken() {
 		r.missing("no Break that the platform can reach the workload after")
 	}
 	for i, change := range r.f.Breaks {
-		left := r.leftovers()
-		l := r.launch("break", int64(i+1))
-		in, ok := r.prepare(r.f.Platform, l)
-		if !ok || !r.start(in) {
-			continue
-		}
-		r.breakOne(in, l, change)
-		if change.Unreachable {
-			r.removeUnreachable(in, l, change, left)
-			continue
-		}
-		r.restore(l, change)
-		r.close(in)
-		left("Close after " + change.Name)
+		r.breaksAfter(r.f.Platform.Prepare, r.launch("break", int64(i+1)), change)
 	}
+}
+
+// breaksAfter applies a change to a running workload and requires that it
+// breaks and leaves nothing.
+func (r *run) breaksAfter(prepare preparer, l isolation.Launch, change Change) {
+	left := r.leftovers()
+	in, ok := r.prepareWith(prepare, l)
+	if !ok || !r.start(in) {
+		return
+	}
+	r.breakOne(in, l, change)
+	if change.Unreachable {
+		r.removeUnreachable(in, l, change, left)
+		return
+	}
+	r.restore(l, change)
+	r.close(in)
+	left("Close after " + change.Name)
 }
 
 // restore undoes a break.

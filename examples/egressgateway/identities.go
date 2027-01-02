@@ -7,12 +7,12 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-x/auth/token"
 	"github.com/aurimasniekis/go-x/gateway/core"
+	"github.com/aurimasniekis/go-x/network/relay"
 	"github.com/aurimasniekis/go-x/workload/identity"
 )
 
@@ -30,14 +30,20 @@ type workload struct {
 }
 
 // id is the identity the gateway and the rules see.
-func (w *workload) id() string { return identityString(w.tenant, w.name) }
+func (w *workload) id() string { return identity.Name{Tenant: w.tenant, WorkloadID: w.name}.String() }
 
-// identityString is the one form of a workload's identity. It carries the
-// tenant, because a workload ID is unique only within one. Both parts are
-// escaped: either may hold a "/", and workload "b/c" of tenant "a" must not be
-// the workload "c" of tenant "a/b".
-func identityString(tenant, workloadID string) string {
-	return url.QueryEscape(tenant) + "/" + url.QueryEscape(workloadID)
+// gatewayID is the one form of a lease's identity, whichever way a connection
+// comes in: Gateway.Disconnect cuts only the exact string. A lease that
+// access.Grant made has the generation attribute, and is named with its lease:
+// that is one start of a workload, so cutting it leaves a newer one alone, and
+// the audit log says which start it was. Any other lease is named by its
+// workload.
+func gatewayID(l identity.Lease) string {
+	name := l.Name()
+	if l.Claims.Attributes["generation"] == "" {
+		name.LeaseID = ""
+	}
+	return name.String()
 }
 
 // openIdentities enrolls the demo workloads. A real application creates the
@@ -50,10 +56,18 @@ func (n *Node) openIdentities(ctx context.Context) error {
 		identity.WithAudit(n.audit.recorder),
 		// Long, because nothing renews the leases here. A workload renews.
 		identity.WithLeaseTTL(24*time.Hour),
-		// Revoking ends what is open, not only what comes next.
+		// Revoking ends what is open, not only what comes next: under both
+		// forms of the identity (see gatewayID). When the store fails,
+		// r.LeaseIDs may lack leases.
 		identity.WithOnRevoke(func(_ context.Context, r identity.Revocation) {
-			if n.gateway != nil {
-				n.gateway.Disconnect(identityString(r.Tenant, r.WorkloadID))
+			if n.gateway == nil {
+				return
+			}
+			name := identity.Name{Tenant: r.Tenant, WorkloadID: r.WorkloadID}
+			n.gateway.Disconnect(name.String())
+			for _, id := range r.LeaseIDs {
+				name.LeaseID = id
+				n.gateway.Disconnect(name.String())
 			}
 		}),
 	)
@@ -80,7 +94,7 @@ func (n *Node) openIdentities(ctx context.Context) error {
 // client.
 func identityOf(l identity.Lease) gateway.Identity {
 	return gateway.Identity{
-		ID:         identityString(l.Claims.Tenant, l.Claims.WorkloadID),
+		ID:         gatewayID(l),
 		Tenant:     l.Claims.Tenant,
 		Attributes: l.Claims.Attributes,
 		ExpiresAt:  l.ExpiresAt,
@@ -123,6 +137,14 @@ func (n *Node) authenticateProxy(ctx context.Context, r *http.Request) (gateway.
 // as good as the network that keeps others from the listener; on one machine,
 // nothing does. network/relay carries a token with each connection instead.
 func (n *Node) authenticateConn(ctx context.Context, c net.Conn) (gateway.Identity, error) {
+	// A relayed connection says who it is with its token; see access.go.
+	if _, relayed := c.(*relay.Conn); relayed {
+		// Never by the address: that is what the token holder claims.
+		if n.access == nil {
+			return gateway.Identity{}, errUnknownWorkload
+		}
+		return n.access.identify(ctx, c)
+	}
 	return n.identityAt(ctx, c.LocalAddr())
 }
 

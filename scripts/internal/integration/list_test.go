@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -67,6 +68,24 @@ func TestLoadRefuses(t *testing.T) {
 	}
 }
 
+func TestLoadExample(t *testing.T) {
+	t.Parallel()
+	f := repotest.New(t)
+	f.AddModule("ulid", repo.Foundation)
+	f.Write("examples/demo/go.mod", "module example.com/demo\n")
+	list := `{"suites":[{"module":"examples/%s","suite":"a","run":"x","require":["x"]}]}`
+	for name, want := range map[string]bool{"demo": true, "nope": false} {
+		f.Write(integration.ListFile, fmt.Sprintf(list, name))
+		m, err := repo.Load(f.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := integration.Load(f.Root, m); (err == nil) != want {
+			t.Errorf("Load with examples/%s: %v", name, err)
+		}
+	}
+}
+
 func TestSelect(t *testing.T) {
 	t.Parallel()
 	suites := []integration.Suite{{Module: "a"}, {Module: "b"}}
@@ -129,7 +148,7 @@ func TestRepositoryList(t *testing.T) {
 	for _, s := range suites {
 		var files []string
 		err := filepath.WalkDir(filepath.Join(root, filepath.FromSlash(s.Module)), func(path string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() && strings.HasSuffix(path, "integration_test.go") {
+			if err == nil && !d.IsDir() && strings.HasSuffix(path, "_test.go") {
 				files = append(files, path)
 			}
 			return err

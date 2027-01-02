@@ -1,5 +1,9 @@
+github.com/aurimasniekis/go-x/backoff v0.2.0 h1:yXrxMitNe1Lm8tPmDYpLQiqJZIkCzcKJcxRGCDSGQNY=
+github.com/aurimasniekis/go-x/backoff v0.2.0/go.mod h1:pN8cPaAjmcUgV96HxFhB/tXgDGfi00NQ2KQbvHKs18c=
 github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zviOgPkmui4=
 github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
+github.com/aurimasniekis/go-x/policy/live v0.2.0 h1:/xy5RNmF6QpLfzEn3gSUSXyg951J4BUnuE8lJ29Kcy8=
+github.com/aurimasniekis/go-x/policy/live v0.2.0/go.mod h1:Hm9fF31zH25s76FmNKYzCYqfCCK8Kd5ZxXKYoNkS20o=
 github.com/aurimasniekis/go-x/sqlitedb v0.3.1 h1:ssvO4qL3k4jLFpy7Cu9Y0iL6J3yj3uit6ivJMkCpgTQ=
 github.com/aurimasniekis/go-x/sqlitedb v0.3.1/go.mod h1:PgVTqOVMP/r/XjSmjbXGYtYCepMtXrqnt8WIKr+rOzU=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=

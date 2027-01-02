@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -22,6 +23,7 @@ import (
 	"github.com/aurimasniekis/go-x/network/egress"
 	"github.com/aurimasniekis/go-x/pki/trust"
 	"github.com/aurimasniekis/go-x/policy/revisions"
+	"github.com/aurimasniekis/go-x/workload/isolation"
 )
 
 //go:embed web
@@ -52,6 +54,8 @@ func (n *Node) pageHandler() http.Handler {
 	n.action(mux, "POST /rotate", n.rotateForm)
 	n.action(mux, "POST /revoke", n.revokeForm)
 	n.action(mux, "POST /audit-store", n.auditStoreForm)
+	n.action(mux, "POST /container/revoke", n.containerForm((*container).revoke))
+	n.action(mux, "POST /container/close", n.containerForm((*container).close))
 	mux.HandleFunc("POST /explain", n.explainForm)
 	if n.store != nil && n.cfg.FollowerToken.Reveal() != "" {
 		// Followers only ever get what the store serves them: documents, and
@@ -165,6 +169,17 @@ func (n *Node) revokeForm(ctx context.Context, r *http.Request) error {
 	return errUnknownWorkload
 }
 
+// containerForm does something to the container that -docker started.
+func (n *Node) containerForm(do func(*container, context.Context) error) func(context.Context, *http.Request) error {
+	return func(ctx context.Context, _ *http.Request) error {
+		c := n.container.Load()
+		if c == nil {
+			return fmt.Errorf("%w: no container runs", errBadForm)
+		}
+		return do(c, ctx)
+	}
+}
+
 func (n *Node) auditStoreForm(ctx context.Context, r *http.Request) error {
 	state := r.PostFormValue("state")
 	if state != "on" && state != "off" {
@@ -216,6 +231,7 @@ type view struct {
 	Follower                       bool
 	Question                       Question
 	Explanation                    *egress.Explanation
+	Container                      *containerView
 	Documents                      []documentView
 	Workloads                      []workloadView
 	Approvals                      []approvalView
@@ -265,6 +281,36 @@ type approvalView struct {
 	Version     int64
 }
 
+type containerView struct {
+	Image, Identity, State, Output string
+	Closed                         bool
+	Platform                       string
+	Findings                       []isolation.Finding
+	Waivers                        []isolation.Waiver
+}
+
+// show is what the page says about the container.
+func (c *container) show(ctx context.Context) *containerView {
+	output := c.logs(ctx)
+	v := &containerView{
+		Image: cmp.Or(c.n.cfg.image, containerImage), Identity: c.identity,
+		Output: output, Platform: c.report.Platform, Findings: c.report.Findings, Waivers: c.report.Waivers,
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v.Closed = c.closed
+	v.State = cmp.Or(c.exit, "running")
+	switch err := c.w.RevokeError(); {
+	case c.closed:
+		v.State = "closed: revoked and removed"
+	case err != nil:
+		v.State += "; revoking failed: " + err.Error()
+	case c.revoked:
+		v.State += "; revoked"
+	}
+	return v
+}
+
 type eventView struct {
 	Time, Action, Outcome, Actor, Target, Reason, Details string
 }
@@ -290,6 +336,9 @@ func (n *Node) render(w http.ResponseWriter, r *http.Request, status int, v view
 
 func (n *Node) fill(ctx context.Context, v *view) error {
 	v.Name, v.Proxy, v.Endpoint, v.Follower = n.name, n.proxyAddr, n.endpointURL, n.store == nil
+	if c := n.container.Load(); c != nil {
+		v.Container = c.show(ctx)
+	}
 	if v.Question.Host == "" {
 		v.Question = Question{Action: egress.ActionRequest, Method: "GET", Host: hostAPI, Path: "/items"}
 		if len(n.workloads) > 0 {
@@ -298,11 +347,12 @@ func (n *Node) fill(ctx context.Context, v *view) error {
 	}
 	for _, name := range []string{docAccess, docEmergency} {
 		d := n.documents[name]
-		dv := documentView{Name: name, Sequence: d.appliedHead().Sequence, Digest: d.appliedHead().Digest}
-		if err := d.value.Status().LastError; err != nil {
+		applied := d.Applied()
+		dv := documentView{Name: name, Sequence: applied.Sequence, Digest: applied.Digest}
+		if err := d.Value().Status().LastError; err != nil {
 			dv.Problem = err.Error()
 		}
-		r, head, err := d.load(ctx, revisions.Head{})
+		r, head, err := n.source.Loader(name)(ctx, revisions.Head{})
 		if err != nil {
 			dv.Problem = err.Error()
 		}

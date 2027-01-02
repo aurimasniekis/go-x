@@ -4,9 +4,10 @@ A gateway for programs that should reach some services and not others, put
 together from go-x modules: policies with revisions, approvals, credentials the
 workload never sees, an explicit proxy and transparent access, a certificate
 authority per tenant, workload identities, an audit log, and a second gateway
-that follows the first.
+that follows the first. With `-docker` it also runs an ordinary container that
+has no other way out (scene 9 below).
 
-Everything runs on this machine: the upstream services are fakes, the names are
+Everything runs on this machine (`-docker` pulls one image): the upstream services are fakes, the names are
 `*.example.com` and the API's secret is made up at every start.
 
 ## Run it
@@ -97,11 +98,18 @@ open, and that workload is refused from then on (restart to get it back).
 
 On the page, under *Explain a decision*, ask about a `POST` to
 `api.example.com` on `/items`. The page shows the answer a client would get, the
-layer, policy and rule that decided it, and the trace of every rule asked. For
-`network.connect` it also says which rule stands against a tunnel, if one has
-to see the request. This is for operators: the refused client gets a code and a
-reason, never the rule's name. For `dns.resolve` the page only says whether the
-name is answered. The *Audit* table shows what happened: `gateway.allow`,
+layer, policy and rule that decided it, and the trace of every rule asked. The
+question is written as the gateway would write it (`Decider.ConnectOperation`
+and `egress.RequestOperation`), so a path it would refuse or read differently,
+such as one with `..`, is an error. For `dns.resolve` the page says whether the
+name is answered, and by which rules (`Decider.ExplainResolve`).
+
+Where a tunnel is refused because a rule has to see the request, or a name is
+not answered because a rule asks for what a lookup cannot do, *Blocked by*
+names that rule. Rules that demand both inspection and passthrough are shown as
+a *Conflict*. All of this is for operators: the refused client gets a code and a
+reason, and a refused lookup gets no address, never a layer, policy or rule
+name. The *Audit* table shows what happened: `gateway.allow`,
 `credential.use`, `approval.decide`, `gateway.deny`, `gateway.cancel`.
 
 ## Scene 5: transparent access, DNS and one exception
@@ -195,23 +203,83 @@ loaded its documents refuses everything.
 Press *Switch the store off*, then run scene 1 a few times. Requests still work:
 their records are on disk in the buffer, and *Waiting in the buffer* counts
 them. Switch it on: they arrive in the table shortly after. Stopping the
-program while the store is off loses what waits: it gives the store 5 seconds,
-logs how many events are left and deletes the buffer with the rest of the
-state. A second interrupt ends the program at once; the state directory in the
+program while the store is off loses what waits: it tries once more to deliver
+(`auditbuffer.Flush`, for at most 5 seconds), logs how many events are left and
+deletes the buffer with the rest of the state. A second interrupt ends the program at once; the state directory in the
 system's temporary directory then stays.
+
+## Scene 9: a container with no other way out (`-docker`)
+
+```sh
+cd examples/egressgateway
+go run . -docker          # DOCKER_HOST selects the engine: a unix:// socket
+```
+
+An ordinary image with curl and git, pinned by digest, is started through
+`workload/core` on `workload/docker`. Nothing is installed in it and it gets no
+proxy setting. It runs [container.sh](container.sh), and the page shows its
+output, its identity (`acme/container@<lease ID>`, the actor in the *Audit*
+table) and the preflight report, which is also logged:
+
+1. A request and a `git clone` are allowed and inspected. It trusts the
+   tenant's root through variables such as `CURL_CA_BUNDLE`.
+2. A forbidden host is refused with the reason. (A name that no DNS rule lists
+   does not resolve at all, and the client hears no reason.)
+3. A connection to an address, a datagram to a DNS server of its own and DNS
+   over HTTPS get nowhere.
+4. A write waits: approve it on the page within a few minutes.
+5. An event stream stays open: *Revoke container* cuts it. *Close container*
+   removes the container and everything around it.
+
+It needs Docker Engine 28 or newer on Linux, and the Go toolchain: the helper
+binary that runs beside the container is built at start. The first run pulls
+the image. Without a usable engine, or when a guarantee cannot be shown, the
+program ends and says why; it never starts a weaker container. Ending it
+removes what it made on the engine, the helper image included; the pulled image
+stays. What a killed program left is removed at the next start with the same
+`-out`.
+
+Limits:
+
+- **`network.no_host` is waived**, as Docker cannot show it. Check on the
+  engine's host that `net.ipv4.conf.all.rp_filter` is 1 or 2, or that nothing
+  there listens on UDP on all addresses.
+- The relay beside the container connects to a listener on an address of this
+  machine that is not loopback (`-docker-gateway` sets it), with a rootless
+  engine that of a network interface, which can be a public one; the address is
+  logged at start. Others on that network can connect to it. Without the token
+  of a container's lease every stream is refused, but their silent connections
+  can fill the places for streams that are being opened, which all sources
+  share: new connections of the container, DNS included, are then refused. Let
+  your firewall admit only the engine to that port.
+- Do not delete the `-out` directory while the program runs: its lock goes with
+  it, and a second start then removes the first one's container.
+- No memory limit is set, and a rootless engine without cgroups cannot limit
+  processes either.
+- A program that reads only the image's CA file, and no variable, cannot
+  connect.
+- The fake services are on a high port, so the example adds it to the ports the
+  relay accepts (`extraPort` in `container.go`). Services on 443 need none of
+  this.
+- Identities are in memory, so a killed program's grants end with it. With a
+  database, revoke them before `Sweep`, as the guide of `workload/core` shows.
+- Tried with a rootless Engine 29.7.2 on Linux, amd64. macOS has not run.
 
 ## What to copy
 
 | File | What it shows |
 | ---- | ------------- |
-| `node.go` | the wiring and its order, shutdown, the gateway's network policy |
-| `rules.go` | revisions into live values, `Invalidate` before a revision counts as applied, publishing, `Decider.Explain` |
+| `access.go` | `workload.Access` over the identity store, the CA and the gateway |
+| `container.go` | the relay side of the gateway, the runner, the one waiver, sweep and shutdown |
+| `node.go` | the wiring and its order, each document as a `revisions.Live` with the gateway as its target, shutdown with `auditbuffer.Flush`, the gateway's network policy |
+| `rules.go` | compiling the documents, the first revisions, publishing, explaining a decision or a lookup |
 | `endpoints.go` | a service endpoint for a client that takes a base URL |
-| `identities.go` | identity from a lease, for the proxy and for transparent connections |
+| `identities.go` | identity from a lease as an `identity.Name`, for the proxy and for transparent connections, and cutting what is open on revocation |
 | `networks.go` | transparent listeners, the DNS server and the inspection settings the tunnel exceptions come from |
 | `authority.go` | certificate authorities, sealed keys, rotation, credentials bound to hosts |
 | `audit.go` | a buffer in front of a remote audit store |
 | `page.go` | forms that other sites cannot submit |
+| `requests.go` | waiting at shutdown for the handlers that closing an `http.Server` leaves running |
 
 ## In production
 
@@ -242,9 +310,9 @@ differently:
   `authwebapp` example), take the actor from the session, authorize each
   action, and keep the page where workloads cannot reach it. Decide in
   particular who may publish the emergency document and who may lift it.
-- **Workloads.** Nothing isolates them here: a local process can skip the
-  gateway, read another workload's file or call the page. Isolate each one so
-  the gateway is its only route, hand it its enrollment token, and let it
+- **Workloads.** Without `-docker` nothing isolates them: a local process can
+  skip the gateway, read another workload's file or call the page. Isolate each
+  one (scene 9) so the gateway is its only route, hand it its enrollment token, and let it
   enroll and renew itself.
 - **Transparent identity.** A workload is told apart by the listener it
   reaches, which is as good as the network that keeps others from it.
@@ -259,7 +327,7 @@ differently:
   `auditchain` alone is the record. Watch `Lost`, `Dead` and the age of the
   oldest waiting event, and decide which operations need
   `auditbuffer.Delivered`. At shutdown, keep the buffer on disk so that what
-  waits is delivered at the next start, and allow the drain enough time.
+  waits is delivered at the next start, and give `Flush` enough time.
 - **Retention and restore.** Decide how long audit events, approvals and
   revisions are kept. After restoring the policy database from a backup,
   sequences go back: see `MinSequence` in `policy/revisions`.
@@ -274,8 +342,15 @@ differently:
   the URL they approve. Do not send secrets in it.
 - The explanation is of the rules this gateway has now, and of a first decision:
   it says `approval_required` also where an approval waits to be used, and it
-  reads no body. A name to resolve gets an answer without rules.
+  reads no body.
+- Stopping the program cuts the page's connections and waits at most 5 seconds
+  for the requests that still run. One that runs longer is logged and left
+  behind, and the state it uses is removed.
 - Bytes already sent stay sent: a cut request may have taken effect upstream.
+- The end of a request is recorded as `gateway.cancel` (`client_gone`), not
+  `gateway.end`, when the client hangs up before the gateway is done with it,
+  which can happen although it got the whole response. Read both when you look
+  for how a request ended; its start is recorded as `gateway.allow`.
 
 ## What is tested
 
@@ -287,16 +362,23 @@ differently:
 | A published change or a revoked identity cuts open streams | `TestPolicyChangeCutsStream`, `TestEmergencyRevocation`, `TestRevokedIdentityLosesItsStream` |
 | Rules that cannot be confirmed end open streams and refuse new requests | `TestStreamEndsWhenTheRulesCannotBeConfirmed`, `TestFollowerWithoutItsSourceRefuses` |
 | Only the exception can be tunneled | `TestPassthroughException`, `TestOnlyOneHostCanBeTunneled` |
-| Why a tunnel is refused is shown to the operator, not to the client | `TestRefusedTunnelIsExplainedToTheOperatorOnly` |
+| Why a tunnel is refused, why a name is not answered and that rules conflict are shown to the operator; the client learns no rule or policy name | `TestRefusedTunnelIsExplainedToTheOperatorOnly`, `TestLookupIsExplainedToTheOperatorOnly`, `TestConflictingRulesAreExplainedToTheOperatorOnly` |
 | The endpoint needs a lease token, which does not go upstream; its service is refused through the proxy | `TestServiceEndpoint` |
 | A workload cannot reach the page through the gateway | `TestWorkloadCannotReachThePage`, `TestWorkloadCannotReachThePageByName` |
 | Only *Lift* ends an emergency | `TestOnlyLiftLiftsTheEmergency` |
+| A container gets a lease bound to tenant, ID and generation; revoking it, by grant or by workload, cuts its open streams; unknown policies are refused | `TestAccess`, `TestRevokeThenDisconnect` |
+| The relay listener takes only the tokens of containers' leases, and names are answered for the token that asks | `TestForeignLeaseAtTheRelay`, `TestDNSOfTheRelays` |
+| A refused platform or a missing engine starts nothing | `TestRefusedContainerIsNotStarted`, `TestNoUsableEngine` |
+| On a real engine: scene 9, and nothing is left after closing or after a crash (`go test -tags integration -run '^TestIntegration' .`) | `TestIntegrationContainer`, `TestIntegrationLeftovers` |
 | A change that cannot be recorded does not happen, and events wait out an absent audit store | `TestNothingChangesUnrecorded`, `TestAuditStoreOffAndOnLosesNothing` |
+| Shutdown waits for page requests that still run, but not for one that does not end | `TestCloseWaitsForPageRequests`, `TestCloseDoesNotWaitForever` |
+| Shutdown delivers what it records itself; a store that fails or does not answer does not hold it past its limit, and what is left is logged | `TestCloseDeliversTheLastEvents`, `TestCloseSaysWhatItCouldNotDeliver`, `TestCloseStopsAtItsLimit` |
 
 ## Tests
 
 `go test ./...` runs every scene on loopback with random ports:
 `step1_test.go` (scenes 1 to 4 and that secrets are nowhere to be read),
-`step2_test.go` (5 and 6), `step3_test.go` (7 and 8) and `page_test.go`. The
+`step2_test.go` (5 and 6), `step3_test.go` (7 and 8), `page_test.go`,
+`explain_test.go` and `close_test.go`. The
 `guarantees*_test.go` files hold the promises that the scenes do not show. Without `::1` they are skipped, except
 in CI (`CI` set), where they fail.

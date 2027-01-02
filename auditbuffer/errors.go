@@ -30,7 +30,8 @@ var (
 	ErrDuplicate = errors.New("auditbuffer: another event with this ID is stored")
 	// ErrNotDelivered is returned by [Buffer.Write] at level [Delivered]
 	// when the event IS stored but the destination did not accept it in
-	// time. It stays in the buffer.
+	// time, and by [Buffer.Flush] when events are still pending because a
+	// delivery failed or its context ended. They stay in the buffer.
 	ErrNotDelivered = errors.New("auditbuffer: event stored but not delivered")
 	// ErrRefused is returned, together with [ErrNotDelivered], when the
 	// destination refused the event for good, or when the event is written

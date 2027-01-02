@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -276,28 +277,60 @@ func (w *cutAfterWrite) FlushError() error {
 	return err
 }
 
-// A cut that is there when the upstream's body ends is not lost: an HTTP/1
-// upstream that states a length gives the last bytes together with the end.
-func TestACutAtTheEndOfTheBodyCutsTheResponse(t *testing.T) {
+// A cut that is there when the upstream's body ends is not lost while the end
+// of the response is still to be marked. With a stated length the client has
+// it all once the last byte is flushed, and nothing is left to cut.
+func TestACutAtTheEndOfTheBody(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
-	s := serveEndpoints(t, e, false, gateway.EndpointConfig{
-		Endpoints:       []gateway.Endpoint{{Name: "api", Upstream: "http://" + e.server.Addr(), Plaintext: true}},
-		Authenticator:   bearer(e),
-		IdentityHeaders: []string{"Authorization"},
-	})
-	server := wrapped(t, s.handler, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
-		next.ServeHTTP(&cutAfterWrite{ResponseWriter: w, cut: func() {
-			e.gateway.CutWhere(func(gateway.Flow) bool { return true })
-		}}, r)
-	})
-	raw(t, server.Listener.Addr().String(), "GET /api/x HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer alice\r\n\r\n")
-	if got := e.next(); got.Code != "cut" {
-		t.Errorf("summary %+v", got)
+	cases := map[string]struct {
+		length       string
+		code, action string
+	}{
+		"stated length": {length: "2", action: "gateway.end"},
+		"no length":     {code: "cut", action: "gateway.cancel"},
 	}
-	events := e.audit.Events()
-	if len(events) != 2 || events[1].Action != "gateway.cancel" {
-		t.Errorf("events %+v", events)
+	for name, want := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.up.respond = func(w http.ResponseWriter, _ *http.Request) {
+				if want.length != "" {
+					w.Header().Set("Content-Length", want.length)
+				}
+				_, _ = io.WriteString(w, "ok")
+				_ = http.NewResponseController(w).Flush()
+			}
+			s := serveEndpoints(t, e, false, gateway.EndpointConfig{
+				Endpoints:       []gateway.Endpoint{{Name: "api", Upstream: "http://" + e.server.Addr(), Plaintext: true}},
+				Authenticator:   bearer(e),
+				IdentityHeaders: []string{"Authorization"},
+			})
+			server := wrapped(t, s.handler, func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+				next.ServeHTTP(&cutAfterWrite{ResponseWriter: w, cut: func() {
+					e.gateway.CutWhere(func(gateway.Flow) bool { return true })
+				}}, r)
+			})
+			conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			if _, err := io.WriteString(conn, "GET /api/x HTTP/1.1\r\nHost: g\r\nAuthorization: Bearer alice\r\n\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			resp := readResponse(t, conn)
+			body, err := io.ReadAll(resp.Body)
+			if complete := err == nil && string(body) == "ok"; complete != (want.code == "") {
+				t.Errorf("the client read %q, %v", body, err)
+			}
+			if got := e.next(); got.Code != want.code {
+				t.Errorf("summary %+v", got)
+			}
+			events := e.audit.Events()
+			if len(events) != 2 || events[1].Action != want.action {
+				t.Errorf("events %+v", events)
+			}
+		})
 	}
 }
 

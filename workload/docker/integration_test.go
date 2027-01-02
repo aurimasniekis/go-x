@@ -1108,10 +1108,12 @@ const startsAtOnce = 4
 
 // The first thing a workload does is to connect out: nothing arrives outside,
 // and its network is ready by then. GOX_DOCKER_STARTS changes how many are
-// started.
+// started. The default is 50: on a slow hosted runner, 200 starts took so long
+// that the whole integration suite hit its time limit. For a longer run, set
+// GOX_DOCKER_STARTS=200 by hand.
 func TestIntegrationManyStarts(t *testing.T) {
 	e := newEnv(t)
-	count := 200
+	count := 50
 	if v, err := strconv.Atoi(os.Getenv("GOX_DOCKER_STARTS")); err == nil {
 		count = v
 	}

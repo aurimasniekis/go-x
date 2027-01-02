@@ -248,11 +248,20 @@ func TestSecretsAreNotShown(t *testing.T) {
 	seen = append(seen, body)
 	id := refused(t, body).Details[egress.DetailApprovalID]
 	seen = append(seen, getPage(t, n))
-	onPage(t, n, "/approve", url.Values{"id": {id}, "version": {"1"}})
-	_, body = call(t, c, http.MethodPost, serviceURL(w, hostAPI, "/items"), "one")
+	if status, page := onPage(t, n, "/approve", url.Values{"id": {id}, "version": {"1"}}); status != http.StatusOK {
+		t.Fatalf("approve: %d %s", status, page)
+	}
+	status, body := call(t, c, http.MethodPost, serviceURL(w, hostAPI, "/items"), "one")
+	if status != http.StatusCreated {
+		t.Fatalf("the approved write: %d %q", status, body)
+	}
 	seen = append(seen, body)
+	// Its start is recorded before it runs, and its end after.
+	audited(t, n, "the write's start", func(r auditchain.Record) bool {
+		return r.Event.Action == "gateway.allow" && r.Event.Details["method"] == http.MethodPost
+	})
 	audited(t, n, "the write's end", func(r auditchain.Record) bool {
-		return r.Event.Action == "gateway.end" && r.Event.Details["method"] == http.MethodPost
+		return ended(r) && r.Event.Details["method"] == http.MethodPost
 	})
 	seen = append(seen, getPage(t, n))
 

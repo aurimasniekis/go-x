@@ -34,6 +34,92 @@ true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/isolation#example-Blob.Transfer)
 
+### LogFollower
+
+An instance that can be followed streams its output until the workload ends.
+
+```go
+ctx := context.Background()
+platform := isolationtest.NewFake()
+instance, err := platform.Prepare(ctx, isolation.Launch{
+    ID: "job-1", Generation: 1, Image: isolationtest.FakeImage,
+})
+if err != nil {
+    fmt.Println(err)
+    return
+}
+defer func() { _ = instance.Close(ctx) }()
+if err := instance.Start(ctx); err != nil {
+    fmt.Println(err)
+    return
+}
+// The fake writes what the test gives it, and ends when the test says so.
+if err := platform.Write("job-1", 1, "hello\n", ""); err != nil {
+    fmt.Println(err)
+    return
+}
+if err := platform.Exit("job-1", 1, 0); err != nil {
+    fmt.Println(err)
+    return
+}
+
+follower, ok := instance.(isolation.LogFollower)
+if !ok {
+    fmt.Println("use Logs: this output cannot be followed")
+    return
+}
+var stdout, stderr strings.Builder
+err = follower.FollowLogs(ctx, &stdout, &stderr)
+fmt.Print(stdout.String())
+fmt.Println(err)
+```
+
+Output:
+
+```text
+hello
+<nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/isolation#example-LogFollower)
+
+### NoNetworkPlatform
+
+A workload without a network needs a platform that can make one. The fake of isolationtest can, and runs nothing.
+
+```go
+ctx := context.Background()
+var platform isolation.Platform = isolationtest.NewFake()
+
+// There is no fallback: a platform without the interface, or a wrapper that
+// hides it, cannot run such a workload.
+offline, ok := platform.(isolation.NoNetworkPlatform)
+if !ok {
+    fmt.Println("this platform cannot run a workload without a network")
+    return
+}
+instance, err := offline.PrepareNoNetwork(ctx, isolation.Launch{
+    ID: "job-1", Generation: 1, Image: isolationtest.FakeImage,
+})
+if err != nil {
+    fmt.Println(err)
+    return
+}
+defer func() { _ = instance.Close(ctx) }()
+
+// Check judges the report by its mode; compare the mode with what was asked.
+report := instance.Report()
+fmt.Println(report.NoNetwork, report.Check(isolation.Profile{}), len(report.Findings))
+```
+
+Output:
+
+```text
+true <nil> 12
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/isolation#example-NoNetworkPlatform)
+
 ### RefusedError
 
 A refusal encodes to JSON, for an API or a log.
@@ -117,6 +203,24 @@ waived: host.no_vsock - bare metal without a hypervisor
 ## Package isolationtest
 
 `github.com/aurimasniekis/go-x/workload/isolation/isolationtest`
+
+### Fake.Basic
+
+Basic is the fake as a platform from before the optional interfaces, for code that must do without them.
+
+```go
+platform := isolationtest.NewFake().Basic()
+_, ok := platform.(isolation.NoNetworkPlatform)
+fmt.Println(ok)
+```
+
+Output:
+
+```text
+false
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/isolation/isolationtest#example-Fake.Basic)
 
 ### NewFake
 

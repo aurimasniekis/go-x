@@ -13,7 +13,7 @@ it.
 | ----- | ------------ | ------ |
 | The policy changed | `Invalidate()` | every open flow is decided again; those refused are cut |
 | A tunnel exception was removed | `Invalidate()` | its open tunnels are cut |
-| An identity is revoked | `Disconnect(id)` | its flows are cut at once, without a decision |
+| An identity is revoked, such as a workload's lease | revoke it in the authenticator, then `Disconnect(id)` | its flows are cut at once, without a decision |
 | An identity expires | nothing | its flows are cut at `Identity.ExpiresAt` |
 | An endpoint was removed or changed | `SetEndpoints(table)` | its flows are cut at once |
 | A credential binding or a certificate authority was withdrawn | `CutWhere(match)` | the matching flows are cut at once, without a decision |
@@ -31,6 +31,25 @@ func revoke(ctx context.Context, id string) error {
     return nil
 }
 ```
+
+## Revoking a workload
+
+Revoking a lease alone does not end what is open. A connection is authenticated
+once: a `CONNECT` when it arrives, a transparent connection before anything is
+read from it. The requests in an inspected or transparent connection are not
+authenticated again.
+
+So after the lease is revoked, new connections are refused, but an open
+connection still takes new requests, which the rules still judge, until one of
+these:
+
+- `Disconnect(id)` cuts it. It acts on this gateway only.
+- The `ExpiresAt` read at authentication passes. Renewing the lease later does
+  not move it, and an identity without one does not expire.
+
+Plain requests that a client sends to the proxy are authenticated one by one.
+
+## Cutting by what a flow uses
 
 [CutWhere](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Gateway.CutWhere)
 shows each open flow's identity, operation, credential reference and policy
@@ -79,6 +98,11 @@ the client's HTTP/1.1 connection usable, and its next request is decided anew. A
 cut in the instant before, when the client may already have every byte, ends the
 connection instead.
 
+A cut that falls just as a request body ends, as does a `BodyDigest` read given
+up then, can leave the server unable to read further requests on that
+connection. Over HTTP/1 the answer then says `Connection: close`, and the
+client connects again.
+
 ## Knowing when it has arrived
 
 `Stats().Pending` counts the open flows that still run under a decision made
@@ -95,10 +119,15 @@ connection that has not been decided yet is not counted.
 - A re-decision that fails or takes longer than the decide timeout cuts the
   flow. So does one that has had no turn or no answer within
   `WithSweepDeadline` (30 seconds).
-- Worst case: a flow that the new policy refuses is cut within twice the sweep
-  deadline of `Invalidate`, since a re-decision that was already running is
-  finished first. When the event was lost, add the revalidation interval. A
-  sweep that cannot keep up cuts flows that the policy still permits.
+- Worst case: a flow that the new policy refuses is cut within 40 seconds of
+  `Invalidate` with the defaults. That is the sweep deadline plus the shorter of
+  the decide timeout and the sweep deadline, so never more than twice the sweep
+  deadline: a re-decision that was already running is finished first, and the
+  next one may wait its whole sweep deadline for a turn. When the event was
+  lost, add the revalidation interval. A sweep that cannot keep up cuts flows
+  that the policy still permits.
+- The function of `WithTunnelExceptions` is asked again about an open tunnel and
+  is not timed: one that does not return holds up the cut.
 - A policy that can go stale should make the Decider return an error: new
   operations are refused, and open flows end at their next re-decision.
 
@@ -134,6 +163,9 @@ connections; a refused request inside one ends only that request, while a
 refused connection closes it with everything in it. Bytes already
 sent upstream stay sent, so the audit event says `gateway.cancel`, not that the
 operation failed.
+
+A response that is already completed is not cut: its event says `gateway.end`
+(see [what the record of the end means](decisions.md#what-the-record-of-the-end-means)).
 
 The code of that event is the cause of the cut, such as `revoked`, also when
 closing a connection is what ends the requests in it. A request whose client

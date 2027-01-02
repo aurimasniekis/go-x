@@ -77,8 +77,9 @@ empty), the actor and metadata from the context, and writes:
   with `audittest.Run`, or use `Prepare` and store the event yourself.
 - **slog**: one record per event, at its time, written whatever the
   handler's minimum level. `WithECS` switches to ECS field names.
-- **Not yet**: hash-chained, tamper-evident storage is planned; see
-  [Tamper evidence](tamper-evidence.md).
+- **Tamper evidence**: the separate [auditchain](https://github.com/aurimasniekis/go-x/blob/main/audit/../auditchain) module stores
+  events in SQLite as a SHA-256 hash chain, so edits, deletions and reorderings
+  are found by `Store.Verify`; see [Tamper evidence](tamper-evidence.md).
 
 ## Guides
 
@@ -86,8 +87,8 @@ empty), the actor and metadata from the context, and writes:
   outcomes, details and errors.
 - [Sinks](sinks.md): slog and ECS output, tests, your own storage and
   the conformance suite.
-- [Tamper evidence](tamper-evidence.md): what is planned and how to
-  prepare for it.
+- [Tamper evidence](tamper-evidence.md): what the `auditchain` hash chain
+  gives, what it does not, and how to keep events intact.
 
 ## Stability
 

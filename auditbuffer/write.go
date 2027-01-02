@@ -62,8 +62,19 @@ type gap struct {
 // every delivery of it carries the same time: auditchain would otherwise fill
 // in its own each time and take a second delivery for another event. At level
 // [Delivered] (see [WithLevel]) Write then also waits for the destination,
-// which needs [Buffer.Run] to be running; events are delivered in order, so
-// it waits behind every older pending event.
+// which needs [Buffer.Run] to be running, or a [Buffer.Flush] that reaches the
+// event in time; events are delivered in order, so it waits behind every older
+// pending event.
+//
+// A Delivered write is answered by what the database already shows. When it
+// gets [ErrRefused], the event is stored as dead, so [Buffer.ListDead],
+// [Buffer.Requeue] and [Buffer.Discard] find it at once. A refusal that could
+// not be recorded is not reported: the event stays pending and is sent again.
+// When it gets nil, the destination has accepted the event and the buffer has
+// recorded that. Should recording it fail, Write still returns nil, and the
+// event stays pending and is sent again. A write waiting for an event that
+// [Buffer.GiveUp] makes dead is not told: it waits out its limit and gets
+// [ErrNotDelivered] alone.
 //
 // The event is kept as its JSON form: numbers in Details reach the
 // destination as [json.Number], and invalid UTF-8 outside the ID as U+FFFD.
@@ -95,7 +106,8 @@ type gap struct {
 //     gone;
 //   - [ErrDuplicate] for another event under a stored ID;
 //   - only at level Delivered, [ErrNotDelivered] for an event that is stored,
-//     together with [ErrRefused] or ctx's error when that is why.
+//     together with [ErrRefused] or ctx's error when that is why. When the
+//     wait limit or ctx ends, the destination may have the event all the same.
 //
 // All but ErrNotDelivered count in [Status.Lost] and in the next gap event.
 func (b *Buffer) Write(ctx context.Context, e audit.Event) error {

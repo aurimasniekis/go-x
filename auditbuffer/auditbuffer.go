@@ -63,8 +63,10 @@ func DefaultPolicy() backoff.Policy {
 // with [New] and start [Buffer.Run] to deliver; the zero value is not usable.
 //
 // A Buffer has nothing to close. Cancel the context of Run and wait for it
-// to return, let the last Write return, then close the database. Events that
-// were not delivered stay in it and are sent by the next Buffer. The count of
+// to return, let the last Write and Flush return, then close the database. To
+// deliver what is stored before that, call [Buffer.Flush] once the writers
+// stopped. Events that were not delivered stay in the database and are sent by
+// the next Buffer. The count of
 // lost events that no gap event has recorded yet is kept in memory only.
 //
 // A Buffer is safe for concurrent use. Use one Buffer, in one process, for
@@ -89,6 +91,8 @@ type Buffer struct {
 
 	maxPages int64 // backstop against a wrong count
 	kick     chan struct{}
+	turn     chan struct{} // held by whoever delivers, see takeTurn
+	untold   *answer       // guarded by turn, see tell
 
 	mu            sync.Mutex
 	queue         []*request // writes waiting for the next commit
@@ -101,6 +105,7 @@ type Buffer struct {
 	discarded     uint64
 	lastDelivered time.Time
 	lastError     string
+	cause         error // why the latest round failed, see setCause
 }
 
 // Option configures a [Buffer].
@@ -308,6 +313,7 @@ func New(ctx context.Context, db *sqlitedb.DB, to outbox.Publisher, opts ...Opti
 		clk:           clock.System(),
 		log:           slog.New(slog.DiscardHandler),
 		kick:          make(chan struct{}, 1),
+		turn:          make(chan struct{}, 1),
 		waiters:       map[string][]*waiter{},
 	}
 	for _, o := range opts {
