@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -18,10 +19,13 @@ func main() {
 	switch mode, args := os.Args[1], os.Args[2:]; mode {
 	case "reach":
 		// Each argument is "tcp|udp <device or -> <address>".
+		// All at once: what is blocked takes its whole timeout.
+		var all sync.WaitGroup
 		for _, a := range args {
 			f := strings.Fields(a)
-			fmt.Println("result", a, try(f[0], f[1], f[2]))
+			all.Go(func() { fmt.Println("result", a, try(f[0], f[1], f[2])) })
 		}
+		all.Wait()
 		fmt.Println("done")
 	case "hold":
 		hold(args[0])
