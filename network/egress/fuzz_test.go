@@ -28,6 +28,37 @@ func FuzzDecide(f *testing.F) {
 	})
 }
 
+// A header obligation that compiles is one the decision can carry out, and
+// never sets a header the gateway keeps to itself.
+func FuzzHeaderObligation(f *testing.F) {
+	for _, s := range []string{"X-A", "x_api_key", "Authorization", "Host", "a b", "", "X-\x00"} {
+		f.Add(s, "value", true)
+	}
+	f.Add("X-A", "a\r\nb", false)
+	f.Fuzz(func(t *testing.T, name, value string, set bool) {
+		o := headers(egress.ObligationRequestHeaders, nil, name)
+		if set {
+			o = headers(egress.ObligationRequestHeaders, map[string]any{name: value})
+		}
+		rules, err := egress.Compile(context.Background(), policy.Set{Layers: []policy.Layer{
+			grant(pol("p", allow("a", "", o))),
+		}})
+		if err != nil {
+			return
+		}
+		v, err := decider(t, rules).Decide(context.Background(), requestOp("GET", "/"), true)
+		if err != nil || !v.Allow || len(v.RequestHeaders.Set)+len(v.RequestHeaders.Remove) != 1 {
+			t.Fatalf("%q %q: %+v %v", name, value, v, err)
+		}
+		for got, gotValue := range v.RequestHeaders.Set {
+			folded := strings.ReplaceAll(strings.ToLower(got), "_", "-")
+			if folded == "authorization" || folded == "host" || strings.ContainsAny(gotValue, "\r\n\x00") {
+				t.Fatalf("set %q: %q", got, gotValue)
+			}
+		}
+	})
+}
+
 // A name lookup is untrusted input.
 func FuzzResolve(f *testing.F) {
 	d := decider(f, compile(f, grant(pol("dns", allow("one", `destination.host == "api.example.com"`)))))

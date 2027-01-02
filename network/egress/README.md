@@ -14,6 +14,10 @@ from:
   [credential/core](https://pkg.go.dev/github.com/aurimasniekis/go-x/credential/core)
   broker attaches.
 
+Rules also judge [service endpoints](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Gateway.NewEndpointHandler)
+by name, set and remove headers of the request and the response, and limit the
+response. `Explain` says which rules decide an operation, without side effects.
+
 A WebSocket upgrade that the gateway sees runs only if a rule says so, with the
 obligation `websocket.allow`; an ordinary allow of a request never permits one.
 A tunnel (a `CONNECT`, a transparent TLS connection or a forwarded port) is
@@ -44,7 +48,13 @@ rules, err := live.New(load)
 emergency, err := live.New(loadEmergency, // ends in egress.CompileEmergency
     live.WithMaxAge(10*time.Second), live.WithInterval(2*time.Second))
 
-decider, err := egress.New(rules, emergency, egress.WithApprovals(approvals))
+// State each maximum age: without it open flows are decided again every second.
+// With gateway/core up to 0.3.1, declare no longer age than the interval of
+// gateway.WithRevalidate, if yours is under a minute: a longer one makes open
+// flows be checked less often.
+decider, err := egress.New(
+    egress.Aged(rules, live.DefaultMaxAge), egress.Aged(emergency, 10*time.Second),
+    egress.WithApprovals(approvals))
 g, err := gateway.New(
     gateway.WithDecider(decider),
     gateway.WithCredentials(broker),

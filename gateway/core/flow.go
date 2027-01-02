@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,8 +24,10 @@ type flow struct {
 	cancel   context.CancelCauseFunc
 	decided  chan decision // at most one, for the watcher
 	watched  chan struct{} // closed when the watcher has returned
+	sent     atomic.Bool   // something has been started toward the upstream
 
 	// Guarded by the gateway's mu.
+	route      *route // of a service endpoint
 	seen       Flow   // what CutWhere is shown
 	running    bool   // a decision let it run
 	generation uint64 // of the gateway at the latest such decision
@@ -177,11 +181,14 @@ func (g *Gateway) watch(f *flow) {
 	}
 }
 
+// interval is how long an open flow goes on before it is decided again: the
+// gateway's interval, or the Verdict's where that is shorter, and at least
+// minRevalidate.
 func (g *Gateway) interval(v Verdict) time.Duration {
 	if v.Revalidate <= 0 {
 		return g.revalidate
 	}
-	return max(v.Revalidate, minRevalidate)
+	return min(g.revalidate, max(v.Revalidate, minRevalidate))
 }
 
 // redecide asks again about an open flow, and cuts it unless the answer still
@@ -216,7 +223,9 @@ func (g *Gateway) redecide(f *flow, current *decision) bool {
 // askAgain is one re-decision of a flow that has its turn.
 func (g *Gateway) askAgain(f *flow, current *decision, deadline <-chan time.Time) bool {
 	generation, _ := g.changes()
-	v, err := g.decide(f.ctx, current.op, false, deadline)
+	op := current.op
+	op.SentUpstream = f.sent.Load()
+	v, err := g.decide(f.ctx, op, false, deadline)
 	if err != nil {
 		if f.ctx.Err() == nil {
 			g.log.Warn("gateway: re-decision failed", slog.String("flow", f.id), slog.Any("error", err))
@@ -242,11 +251,27 @@ func (g *Gateway) stillAllowed(current *decision, v Verdict) bool {
 		// An inspected connection stays one: each request in it is decided.
 		// A tunnel cannot start to inspect.
 		return !current.tunnel || g.stillExcepted(current.op) && g.tunnels(current.op, v) && tunnelCarries(v)
-	case current.op.Protocol == ProtocolWebSocket && (!v.Upgrade || v.MaxBody != 0):
+	case current.op.Protocol == ProtocolWebSocket && (!v.Upgrade || v.MaxBody != 0 || v.MaxResponse != 0):
+		return false
+	}
+	if !v.RequestHeaders.equal(current.verdict.RequestHeaders) ||
+		!v.ResponseHeaders.equal(current.verdict.ResponseHeaders) ||
+		responseLimit(v) < responseLimit(current.verdict) {
 		return false
 	}
 	return v.Credential == current.verdict.Credential &&
 		(current.verdict.Credential != "" || v.KeepClientCredentials || !current.verdict.KeepClientCredentials)
+}
+
+// responseLimit is the number of response bytes a Verdict allows.
+func responseLimit(v Verdict) int64 {
+	switch {
+	case v.MaxResponse == 0:
+		return math.MaxInt64
+	case v.MaxResponse < 0:
+		return 0
+	}
+	return v.MaxResponse
 }
 
 // decide calls the Decider once, and gives up after the decide timeout, or at
@@ -275,6 +300,7 @@ func (g *Gateway) decide(ctx context.Context, op Operation, first bool, deadline
 		}()
 		v, err := g.decider.Decide(ctx, op, first)
 		v.Details = maps.Clone(v.Details)
+		v.RequestHeaders, v.ResponseHeaders = v.RequestHeaders.clone(), v.ResponseHeaders.clone()
 		result = answer{verdict: v, err: err}
 	}()
 	select {

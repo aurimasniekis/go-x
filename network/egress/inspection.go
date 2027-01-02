@@ -2,10 +2,12 @@ package egress
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"strconv"
 	"strings"
 
+	gateway "github.com/aurimasniekis/go-x/gateway/core"
 	policy "github.com/aurimasniekis/go-x/policy/core"
 )
 
@@ -83,6 +85,34 @@ func InspectionPolicy(id string, s InspectionSettings) (policy.Policy, error) {
 	return p, nil
 }
 
+// TunnelExceptions returns the gateway's tunnel exceptions for the exceptions
+// of the levels, for gateway.WithTunnelExceptions: every destination that any
+// level excepts. Give [InspectionPolicy] and this function the same settings,
+// so that each destination is written once.
+//
+// The gateway's list is what its operator fixed in code; it tunnels nothing by
+// itself. The rules still decide, and a level that does not except a destination
+// still demands its inspection there. The list is the union of all levels, so an
+// exception of one tenant also applies to another tenant whose rules ask for a
+// tunnel. It returns an error wrapping
+// [ErrInvalidOption] for settings [InspectionPolicy] refuses.
+func TunnelExceptions(levels ...InspectionSettings) (func(gateway.Operation) bool, error) {
+	var entries []string
+	for i, s := range levels {
+		if _, err := InspectionPolicy("level-"+strconv.Itoa(i), s); err != nil {
+			return nil, err
+		}
+		for _, e := range s.Exceptions {
+			entries = append(entries, net.JoinHostPort(e.Host, strconv.Itoa(int(e.Port))))
+		}
+	}
+	list, err := gateway.HostList(entries...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: tunnel exceptions: %w", ErrInvalidOption, err)
+	}
+	return list, nil
+}
+
 // exceptionExpression matches one exception. The host is checked to hold only
 // what can stand in a string literal.
 func exceptionExpression(e Exception) (string, bool) {
@@ -91,7 +121,9 @@ func exceptionExpression(e Exception) (string, bool) {
 	}
 	port := " && destination.port == " + strconv.Itoa(int(e.Port))
 	if ip, err := netip.ParseAddr(e.Host); err == nil {
-		if ip.Zone() != "" || ip.String() != e.Host {
+		// gateway.HostList refuses an IPv4 address written as IPv6, and so does
+		// this.
+		if ip.Zone() != "" || ip.Is4In6() || ip.String() != e.Host {
 			return "", false
 		}
 		return "(destination.host == " + strconv.Quote(e.Host) + port + ")", true

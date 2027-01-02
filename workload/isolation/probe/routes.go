@@ -16,30 +16,24 @@ const (
 	routeFile4 = "/proc/net/route"
 	routeFile6 = "/proc/net/ipv6_route"
 
-	flagUp     = 0x0001
-	flagReject = 0x0200
+	flagUp      = 0x0001
+	flagGateway = 0x0002
+	flagReject  = 0x0200
 )
 
 var errRouteTable = errors.New("probe: unreadable route table")
 
 type route struct {
-	iface  string
-	prefix netip.Prefix
+	iface   string
+	prefix  netip.Prefix
+	gateway bool // it goes by a gateway
 }
 
 // routes lists the usable routes that lead to addr. It reads the main table:
 // rules and other tables of policy routing are not seen.
 func (p prober) routes(addr netip.Addr) ([]string, error) {
 	addr = addr.Unmap().WithZone("")
-	file, parse := routeFile6, parseRoutes6
-	if addr.Is4() {
-		file, parse = routeFile4, parseRoutes4
-	}
-	data, err := p.readFile(file)
-	if err != nil {
-		return nil, fmt.Errorf("read routes: %w", err)
-	}
-	all, err := parse(string(data))
+	all, err := p.routeTable(addr)
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +44,19 @@ func (p prober) routes(addr netip.Addr) ([]string, error) {
 		}
 	}
 	return found, nil
+}
+
+// routeTable reads the usable routes of the address family of addr.
+func (p prober) routeTable(addr netip.Addr) ([]route, error) {
+	file, parse := routeFile6, parseRoutes6
+	if addr.Is4() {
+		file, parse = routeFile4, parseRoutes4
+	}
+	data, err := p.readFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("read routes: %w", err)
+	}
+	return parse(string(data))
 }
 
 // usable reports whether a route with these flags carries packets.
@@ -82,7 +89,7 @@ func parseRoutes4(table string) ([]route, error) {
 		var b [4]byte
 		binary.NativeEndian.PutUint32(b[:], uint32(dest))
 		prefix := netip.PrefixFrom(netip.AddrFrom4(b), bits.OnesCount32(uint32(mask)))
-		all = append(all, route{iface: f[0], prefix: prefix})
+		all = append(all, route{iface: f[0], prefix: prefix, gateway: flags&flagGateway != 0})
 	}
 	return all, nil
 }
@@ -106,7 +113,7 @@ func parseRoutes6(table string) ([]route, error) {
 		}
 		if usable(f[9], flags) {
 			prefix := netip.PrefixFrom(netip.AddrFrom16([16]byte(dest)), int(length))
-			all = append(all, route{iface: f[9], prefix: prefix})
+			all = append(all, route{iface: f[9], prefix: prefix, gateway: flags&flagGateway != 0})
 		}
 	}
 	return all, nil

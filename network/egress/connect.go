@@ -59,14 +59,17 @@ func (d *Decider) connect(ctx context.Context, rules current, op gateway.Operati
 	switch {
 	case full.effect == policy.EffectDeny:
 		return denied(full), nil
-	case full.effect != policy.EffectAllow || full.credential != "" || len(full.approvals) > 0 || full.maxBody != nil:
+	case full.effect != policy.EffectAllow || full.credential != "" || len(full.approvals) > 0 || full.maxBody != nil ||
+		full.inspects():
 		return refuse(CodeTunnel, "a rule for this host cannot be carried out in a tunnel"), nil
 	}
-	inside, err := d.looksInside(ctx, rules, in)
+	inside, refused, err := d.looksInside(ctx, rules, in)
 	if err != nil {
 		return gateway.Verdict{}, err
 	}
-	if inside {
+	if refused {
+		// The client is told no names of layers, policies or rules.
+		rules.record.refusedTunnel(inside.String())
 		return refuse(CodeTunnel, "a rule for this host has to see the request"), nil
 	}
 	return gateway.Verdict{Allow: true, Passthrough: true, AuditRequired: full.audit}, nil
