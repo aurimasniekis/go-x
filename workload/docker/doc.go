@@ -10,7 +10,14 @@
 // that the package imports into the engine. Nothing of the engine's host is
 // mounted, so the engine may be anywhere.
 //
-// With a gateway, network.no_host is never reported enforced. The preflight tries the engine's
+// [WithSocketRelay] gives a workload with a gateway no network interface
+// either: the relay listens on its loopback and reaches the gateway through a
+// Unix socket that a pipe on the uplink serves. network.no_host is then
+// enforced without a waiver, and the engine can attach a network later as for a
+// workload without one.
+//
+// Without that option, network.no_host is never reported enforced with a
+// gateway. The preflight tries the engine's
 // host with a socket that is tied to the workload's interface, and reports
 // missing where the host answers, and refuses even a waiver of it unless
 // [WithAcceptReached] accepts that too, as for anything that an attempt

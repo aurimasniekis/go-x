@@ -47,6 +47,7 @@ type containerCreate struct {
 	WorkingDir       string            `json:",omitempty"`
 	User             string            `json:",omitempty"`
 	Labels           map[string]string `json:",omitempty"`
+	StopTimeout      *int              `json:",omitempty"`
 	HostConfig       hostConfig
 	NetworkingConfig *networkingConfig `json:",omitempty"`
 }
@@ -193,8 +194,9 @@ type containerInspect struct {
 		ExitCode int
 	}
 	Config struct {
-		Labels map[string]string
-		User   string
+		Labels      map[string]string
+		User        string
+		StopTimeout *int
 	}
 	HostConfig      inspectedHost
 	Mounts          []mountPoint

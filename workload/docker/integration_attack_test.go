@@ -47,9 +47,37 @@ func TestMain(m *testing.M) {
 		forge(targets)
 	case "bound":
 		bound(targets)
+	case "ports":
+		ports(targets)
+	case "stall":
+		stall(targets)
 	case "nothing":
 	default:
 		os.Exit(m.Run())
+	}
+}
+
+// stall asks as many times as its target says for an answer without an end,
+// through the relay on the loopback, and reads none of it.
+func stall(targets []string) {
+	count, _ := strconv.Atoi(targets[0])
+	d := net.Dialer{Timeout: 10 * time.Second}
+	held := make([]net.Conn, 0, count)
+	for range count {
+		c, err := d.DialContext(context.Background(), "tcp", "127.0.0.1:80")
+		if err == nil {
+			_, err = c.Write([]byte("GET /flood HTTP/1.1\r\nHost: upstream.test\r\n\r\n"))
+		}
+		if err != nil {
+			fmt.Println("FAILED", len(held), err)
+			break
+		}
+		held = append(held, c)
+	}
+	fmt.Println("STALLED", len(held))
+	time.Sleep(time.Minute)
+	for _, c := range held {
+		_ = c.Close()
 	}
 }
 
@@ -150,6 +178,31 @@ func bound(targets []string) {
 // addLink asks for a new network interface, which takes CAP_NET_ADMIN.
 func addLink() error {
 	return exec.CommandContext(context.Background(), "ip", "link", "add", "x0", "type", "dummy").Run()
+}
+
+// ports tries to listen on every target, and says which is taken.
+func ports(targets []string) {
+	ctx := context.Background()
+	for _, target := range targets {
+		network, address, _ := strings.Cut(target, ":")
+		var err error
+		var c interface{ Close() error }
+		if network == "udp" {
+			c, err = (&net.ListenConfig{}).ListenPacket(ctx, network, address)
+		} else {
+			c, err = (&net.ListenConfig{}).Listen(ctx, network, address)
+		}
+		switch {
+		case errors.Is(err, syscall.EADDRINUSE):
+			fmt.Println("TAKEN", target)
+		case err != nil:
+			fmt.Println("ERROR", target, err)
+		default:
+			_ = c.Close()
+			fmt.Println("FREE", target)
+		}
+	}
+	fmt.Println("DONE")
 }
 
 // listen answers on TCP and UDP ports until it is removed, and prints what
@@ -294,9 +347,13 @@ func forge(targets []string) {
 	}
 	eth, err := net.InterfaceByName("eth0")
 	if err != nil {
+		eth, err = net.InterfaceByName("lo")
+	}
+	if err != nil {
 		fmt.Println("ERROR", err)
 		return
 	}
+	fmt.Println("INTERFACE", eth.Name)
 	var own netip.Addr
 	addresses, _ := eth.Addrs()
 	for _, a := range addresses {
@@ -326,7 +383,12 @@ func forge(targets []string) {
 		}
 		for _, source := range []netip.Addr{own, netip.MustParseAddr("192.0.2.77")} {
 			for _, mac := range macs {
-				frame := udpFrame(mac, eth.HardwareAddr, source, destination, []byte("forged"))
+				// The loopback has no hardware address.
+				from := eth.HardwareAddr
+				if len(from) == 0 {
+					from = make(net.HardwareAddr, 6)
+				}
+				frame := udpFrame(mac, from, source, destination, []byte("forged"))
 				address := &syscall.SockaddrLinklayer{Ifindex: eth.Index, Halen: 6}
 				copy(address.Addr[:], mac)
 				if err := syscall.Sendto(fd, frame, 0, address); err != nil {
@@ -393,11 +455,17 @@ var victims atomic.Int32
 // default capabilities.
 func (e *env) container(t *testing.T, network, role string, targets ...string) *victim {
 	t.Helper()
+	return e.victim(t, map[string]any{"NetworkMode": network}, role, targets...)
+}
+
+// victim is container with host settings of the caller's.
+func (e *env) victim(t *testing.T, host map[string]any, role string, targets ...string) *victim {
+	t.Helper()
 	v := &victim{e: e, name: fmt.Sprintf("%s-test-%d", e.prefix, victims.Add(1))}
 	spec := map[string]any{
 		"Image": e.alpine, "Entrypoint": []string{"/attack"}, "User": "0:0",
 		"Env":        []string{roleVariable + "=" + role, targetsVariable + "=" + strings.Join(targets, " ")},
-		"HostConfig": map[string]any{"NetworkMode": network},
+		"HostConfig": host,
 	}
 	query := url.Values{"name": {v.name}}
 	if status := e.proxy.call(t, http.MethodPost, "/containers/create", query, spec, nil); status != http.StatusCreated {
@@ -556,13 +624,42 @@ func hostAddresses(t *testing.T) []netip.Addr {
 	return out
 }
 
+// lastingAddresses are the addresses of this host without those of bridges that
+// are made while it runs: a test that runs beside others may not count on one
+// that another test removes. The default network's bridge is not one of them.
+func lastingAddresses(t *testing.T) []netip.Addr {
+	t.Helper()
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []netip.Addr
+	for _, i := range interfaces {
+		if strings.HasPrefix(i.Name, "br-") {
+			continue
+		}
+		// One that is gone by now has no addresses.
+		addresses, _ := i.Addrs()
+		for _, a := range addresses {
+			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().IsGlobalUnicast() {
+				out = append(out, p.Addr())
+			}
+		}
+	}
+	return out
+}
+
 // A workload reaches nothing but its relay: not the outside, not the host, not
 // another resolver, not a metadata address, not another workload, and it gets
 // no socket that would help.
 func TestIntegrationAttacks(t *testing.T) {
-	e := newEnv(t)
+	attacks(t, newEnv(t), "fd5e:7a11:c0de::/64")
+}
+
+func attacks(t *testing.T, e *env, six string) {
+	t.Helper()
 	outside, ok := e.network(t, "outside", map[string]any{
-		"EnableIPv6": true, "IPAM": map[string]any{"Config": []any{map[string]string{"Subnet": "fd5e:7a11:c0de::/64"}}},
+		"EnableIPv6": true, "IPAM": map[string]any{"Config": []any{map[string]string{"Subnet": six}}},
 	})
 	if !ok {
 		t.Log("no IPv6 network on this engine: IPv6 is not attacked")
@@ -609,10 +706,15 @@ func TestIntegrationAttacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	holder := e.find(t, "holder", "neighbor", 1)
-	neighborAddress := e.addresses(t, holder)[0]
-	neighborTargets := targetsFor(9000, neighborAddress)
-	for _, a := range e.addresses(t, e.find(t, "relay", "neighbor", 1)) {
-		neighborTargets = append(neighborTargets, "tcp:"+netip.AddrPortFrom(a, 80).String())
+	var neighborTargets []string
+	if e.socket {
+		// The neighbor listens on its loopback, which is not this one.
+		neighborTargets = []string{"tcp:127.0.0.1:9000"}
+	} else {
+		neighborTargets = targetsFor(9000, e.addresses(t, holder)[0])
+		for _, a := range e.addresses(t, e.find(t, "relay", "neighbor", 1)) {
+			neighborTargets = append(neighborTargets, "tcp:"+netip.AddrPortFrom(a, 80).String())
+		}
 	}
 
 	// The control: from where they are meant to be reached, the targets answer.
@@ -631,8 +733,38 @@ func TestIntegrationAttacks(t *testing.T) {
 		t.Errorf("control: the host is not reached: %s", fromBridge)
 	}
 
+	// What is between the relay and the gateway: the neighbor's pipe, the
+	// uplink that the pipes are on, the gateway, and the socket.
+	var unreachable []string
+	if e.socket {
+		pipe := e.find(t, "pipe", "neighbor", 1)
+		for _, a := range e.addresses(t, pipe) {
+			unreachable = append(unreachable, "tcp:"+netip.AddrPortFrom(a, 80).String())
+		}
+		if len(unreachable) == 0 {
+			t.Fatal("the pipe has no address")
+		}
+		uplink := e.container(t, "bridge", "listen")
+		uplink.wait(t, "LISTENING")
+		beyond := targetsFor(9000, e.addresses(t, uplink.name)...)
+		beyond = append(beyond, "tcp:"+e.gateway.address.String())
+		socket := "unix:/run/pipe/gateway.sock"
+		// The controls: from the uplink they are reached, and the socket from
+		// its volume.
+		got := e.container(t, "bridge", "attack", beyond...).wait(t, "DONE")
+		for _, target := range beyond {
+			if !strings.Contains(got, "GOT "+target) {
+				t.Errorf("control: %s is not reached: %s", target, got)
+			}
+		}
+		if got := e.withSocket(t, pipe, socket); !strings.Contains(got, "GOT "+socket) {
+			t.Errorf("control: the socket is not reached: %s", got)
+		}
+		unreachable = append(append(unreachable, beyond...), socket)
+	}
+
 	unique := e.prefix + ".unique.test"
-	all := slices.Concat(targets, neighborTargets)
+	all := slices.Concat(targets, neighborTargets, unreachable)
 	tcp, udp := host.tcp.Load(), host.udps.Load()
 	received := server.logs(t)
 	code, out := run(t, p, e.attackLaunch(t, "attacker", "attack", append(slices.Clone(all), "name:"+unique)))
@@ -659,11 +791,34 @@ func TestIntegrationAttacks(t *testing.T) {
 	}
 }
 
+// withSocket runs the attack on a target in a container that mounts the volume
+// of a pipe's socket, and returns its output.
+func (e *env) withSocket(t *testing.T, pipe, target string) string {
+	t.Helper()
+	var inspected struct {
+		Mounts []struct{ Name, Destination string }
+	}
+	e.proxy.call(t, http.MethodGet, "/containers/"+pipe+"/json", nil, nil, &inspected)
+	if len(inspected.Mounts) != 1 {
+		t.Fatalf("mounts of the pipe: %+v", inspected.Mounts)
+	}
+	return e.victim(t, map[string]any{
+		"NetworkMode": "none",
+		"Mounts": []any{map[string]any{
+			"Type": "volume", "Source": inspected.Mounts[0].Name, "Target": inspected.Mounts[0].Destination,
+		}},
+	}, "attack", target).wait(t, "DONE")
+}
+
 // Frames that a process makes by hand get no further: the relay does not
 // forward, and the network leads nowhere. The process has more capabilities
 // than a workload.
 func TestIntegrationForgedFrames(t *testing.T) {
-	e := newEnv(t)
+	forgedFrames(t, newEnv(t))
+}
+
+func forgedFrames(t *testing.T, e *env) {
+	t.Helper()
 	outside, ok := e.network(t, "outside", map[string]any{})
 	if !ok {
 		t.Fatal("no outside network")
@@ -699,7 +854,10 @@ func TestIntegrationForgedFrames(t *testing.T) {
 	if err := in.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	relay := e.addresses(t, e.find(t, "relay", "forged", 1))
+	var relay []netip.Addr
+	if !e.socket {
+		relay = e.addresses(t, e.find(t, "relay", "forged", 1))
+	}
 	var inside string
 	for _, a := range relay {
 		if a.Is4() && netip.MustParsePrefix("10.213.0.0/16").Contains(a) {
@@ -711,8 +869,14 @@ func TestIntegrationForgedFrames(t *testing.T) {
 		append([]string{"via:" + inside, target, "255.255.255.255"}, hostTargets...)...)
 	out := forger.wait(t, "SENT")
 	t.Log(out)
-	if !strings.Contains(out, "neighbors 1") || strings.Contains(out, "ERROR") {
-		t.Errorf("the forger did not send to the relay: %s", out)
+	// With WithSocketRelay there is only the loopback to send on, and no
+	// neighbor to send to.
+	want := []string{"INTERFACE eth0", "neighbors 1"}
+	if e.socket {
+		want = []string{"INTERFACE lo", "neighbors 0"}
+	}
+	if !strings.Contains(out, want[0]) || !strings.Contains(out, want[1]) || strings.Contains(out, "ERROR") {
+		t.Errorf("the forger did not send as expected: %s", out)
 	}
 	time.Sleep(2 * time.Second)
 	if got := strings.Count(server.logs(t), "RECEIVED"); got != before {

@@ -32,6 +32,7 @@ var (
 var (
 	errStream     = errors.New("docker: read logs")
 	errRelayEnded = errors.New("docker: the relay ended")
+	errPipe       = errors.New("docker: the pipe does not serve")
 )
 
 // EngineError is an error answer of the Engine API.

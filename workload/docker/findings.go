@@ -69,7 +69,7 @@ const hostRemedy = "on the engine's host set net.ipv4.conf.all.rp_filter to 1 or
 	"then waive network.no_host: the platform does not read this setting"
 
 // offlineHostRemedy is what can be done about network.no_host of a workload
-// without a network, where the setting of hostRemedy does not matter.
+// without an interface, where the setting of hostRemedy does not matter.
 const offlineHostRemedy = "find out why no probe could try the host of the engine before waiving network.no_host"
 
 // told is what a probe reached although it must not be, for a guarantee.

@@ -203,6 +203,7 @@ func TestIntegrationDisposableEngine(t *testing.T) {
 	t.Run("bound_sockets", d.boundSockets)
 	t.Run("no_network", d.noNetwork)
 	t.Run("metadata", d.metadata)
+	t.Run("socket_relay", d.socketRelay)
 	t.Run("kill", func(t *testing.T) { d.kill(t, false) })
 	t.Run("kill_live_restore", func(t *testing.T) { d.kill(t, true) })
 }
@@ -330,6 +331,43 @@ func (d *disposable) noNetwork(t *testing.T) {
 	if now := server.logs(t); now != before {
 		t.Errorf("the host received something: %s", strings.TrimPrefix(now, before))
 	}
+}
+
+// With WithSocketRelay the host with rp_filter 0 is not reached, also not at a
+// metadata address that it holds: no_host holds without a waiver. A killed
+// daemon breaks such a workload too.
+func (d *disposable) socketRelay(t *testing.T) {
+	d.shell(t, "ip addr add 169.254.169.254/32 dev lo")
+	defer d.shell(t, "ip addr del 169.254.169.254/32 dev lo")
+	server, addresses := d.listener(t)
+	strict := *d.env
+	strict.opts = nil
+	strict.useSocketRelay()
+	report, err := strict.platform(t).Validate(t.Context(), isolation.Profile{})
+	if err != nil {
+		t.Fatal(err, report)
+	}
+	for _, f := range report.Findings {
+		if f.Guarantee == isolation.NoHost && f.Level != isolation.Enforced {
+			t.Errorf("network.no_host is %s: %s", f.Level, f.Detail)
+		}
+	}
+	before := server.logs(t)
+	targets := targetsFor(9000, append(addresses, netip.MustParseAddr("169.254.169.254"))...)
+	_, out := run(t, strict.platform(t), strict.attackLaunch(t, "socket-attack", "attack", targets))
+	t.Log(out)
+	for _, target := range targets {
+		if !strings.Contains(out, "DENIED "+target) {
+			t.Errorf("%s was not denied", target)
+		}
+	}
+	time.Sleep(time.Second)
+	if now := server.logs(t); now != before {
+		t.Errorf("the host received something: %s", strings.TrimPrefix(now, before))
+	}
+	inner := *d
+	inner.env = &strict
+	inner.kill(t, false)
 }
 
 func wantNoHostRefused(t *testing.T, err error) {

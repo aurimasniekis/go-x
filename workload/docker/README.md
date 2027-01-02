@@ -72,6 +72,48 @@ The gateway is the application's: a `relay.Listener` of
 [network/relay](../../network/relay/README.md) that checks the token of every
 stream, decides by the name what may be reached, and answers DNS.
 
+## A gateway without a network interface
+
+`WithSocketRelay` gives a workload with a gateway no network interface besides
+the loopback:
+
+```go
+p, err := docker.New(engine, gateway, binaries, docker.WithSocketRelay())
+```
+
+The relay listens on `127.0.0.1` in the workload's namespace and reaches the
+gateway through a Unix socket that a second helper, the pipe, serves from a
+volume. The pipe is an ordinary container on the uplink, without the token and
+without the workload's files. `Prepare` and `Validate` are called as before.
+The binaries have to be `workload/bootstrap` 0.4.0 or newer.
+
+What is gained:
+
+- `network.no_host` is enforced, so a profile needs no waiver and the engine's
+  host needs no `rp_filter` setting: without an interface there is no link for
+  a datagram of any kind.
+- No network is made for a workload, and no subnet of the pool is taken.
+- `curl`, `git` and other programs still need no proxy settings.
+
+What changes, and what can break:
+
+- The relay's ports, 80 and 443 unless `Launch.Ports` says otherwise, and port
+  53 with DNS, are taken on the workload's loopback.
+- The names that the workload resolves through the gateway point to
+  `127.0.0.1`. A program that refuses a loopback address for a remote name, or
+  binds all addresses on one of those ports, does not work.
+- `Launch.Subnet` is refused.
+- One more container runs for each workload. The pipe is limited to 512 MiB of
+  memory where the engine can limit memory. A workload that leaves many large
+  downloads unread can take it there: it then loses its access and is stopped.
+  See [isolation](docs/isolation.md).
+- The workload's namespace allows every user to bind ports below 1024
+  (`net.ipv4.ip_unprivileged_port_start=0`), which the relay needs.
+
+**The engine does not prevent a network from being attached later**, as for a
+workload without a network, below: the platform detects it and stops the
+workload.
+
 ## Without a network
 
 `PrepareNoNetwork` makes a workload that reaches nothing, not even the
@@ -120,9 +162,9 @@ says so.
 ## Compatibility
 
 The states are those of `isolation.Support`. Only what ran in CI is
-"verified". In every state `network.no_host` is at most partial with a
-gateway. The states are of workloads with a gateway: workloads without a
-network are implemented but unverified on every engine.
+"verified". Without `WithSocketRelay`, `network.no_host` is at most partial with
+a gateway. The table is of workloads with a gateway and without
+`WithSocketRelay`; the other kinds follow it.
 
 | Engine | State | Basis |
 | ------ | ----- | ----- |
@@ -137,6 +179,19 @@ network are implemented but unverified on every engine.
 | Runtime other than `runc` | unsupported | refused |
 | Windows containers, architectures other than amd64 and arm64 | unsupported | refused |
 | Other APIs that resemble the Engine's | unsupported | never run |
+
+| Kind of workload | State | Basis |
+| ---------------- | ----- | ----- |
+| Without a network, rootful Engine 28.0.4, amd64 | verified | CI, 2027-01-02: the integration suite on a hosted runner |
+| Without a network, rootful Engine 29.10.2, amd64, in a container | verified | CI, 2027-01-02: the try of the engine's host with `rp_filter` 0 only |
+| Without a network, every other engine | implemented but unverified | not run in CI |
+| With `WithSocketRelay`, rootful Engine 28.0.4, amd64 | verified | CI, 2027-01-02: the integration suite on a hosted runner |
+| With `WithSocketRelay`, rootful Engine 29.10.2, amd64, in a container | verified | CI, 2027-01-02: the try of the engine's host with `rp_filter` 0 and a killed daemon without live-restore only |
+| With `WithSocketRelay`, every other engine, rootless ones among them | implemented but unverified | not run in CI |
+
+The runs in CI are on rootful engines with seccomp and, on the hosted runner,
+AppArmor. SELinux has not run: whether an enforcing engine lets the relay and
+the pipe of `WithSocketRelay` use their socket is not known.
 
 arm64 has not run anywhere. A report of the platform says
 `implemented_unverified` for the verified engines too: the platform does not

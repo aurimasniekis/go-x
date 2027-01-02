@@ -64,7 +64,7 @@ func (p *Platform) objects(w workload) objectSet {
 func (o objectSet) name(role string) string { return o.base + "-" + role }
 
 // roles are the ends of the names of what the platform creates.
-var roles = regexp.MustCompile(`^(net|files|relay|fill|holder|workload|outside|near|canary6?|neighbor|probe-[0-9a-f]{6})$`)
+var roles = regexp.MustCompile(`^(net|files|relay|sock|pipe|fill|holder|workload|outside|near|canary6?|neighbor|probe-[0-9a-f]{6})$`)
 
 // randomHex returns 2n hexadecimal digits.
 func randomHex(n int) string {

@@ -47,7 +47,8 @@ const (
 // a network; an error means that it could not look.
 func (p *Platform) readBack(ctx context.Context, s *sandbox, at phase) (violations, bool, error) {
 	var v violations
-	if s.mode == viaRelay {
+	switch s.mode {
+	case viaRelay:
 		network, err := p.inspectNetwork(ctx, s.networkID)
 		if err != nil {
 			return nil, false, err
@@ -58,6 +59,18 @@ func (p *Platform) readBack(ctx context.Context, s *sandbox, at phase) (violatio
 		}
 		p.checkNetwork(&v, s, network)
 		p.checkRelay(&v, s, relay)
+	case viaSocket:
+		relay, err := p.inspect(ctx, s.relayID)
+		if err != nil {
+			return nil, false, err
+		}
+		pipe, err := p.inspect(ctx, s.pipeID)
+		if err != nil {
+			return nil, false, err
+		}
+		p.checkSocketRelay(&v, s, relay)
+		p.checkPipe(&v, s, pipe)
+	case noNetwork:
 	}
 	holder, err := p.inspect(ctx, s.holderID)
 	if err != nil {
@@ -73,7 +86,9 @@ func (p *Platform) readBack(ctx context.Context, s *sandbox, at phase) (violatio
 		v.add(work.State.Status == "created" && work.State.Pid == 0, isolation.VerifiedFirst,
 			"the workload's container has or had a process")
 	}
-	return v, reachesNothing(s, holder, work), nil
+	// A workload with a pipe reaches the gateway, although it has no
+	// interface.
+	return v, s.mode != viaSocket && reachesNothing(s, holder, work), nil
 }
 
 // onlyLoopback reports whether a container in network mode none has nothing
@@ -202,13 +217,53 @@ func (p *Platform) checkRelay(v *violations, s *sandbox, c containerInspect) {
 		isolation.ArrivalIdentity, "the relay has other mounts than its configuration")
 }
 
+// mounted reports whether a container has the volume at the path, writable or
+// not as asked for.
+func mounted(c containerInspect, volume, at string, writable bool) bool {
+	return slices.ContainsFunc(c.Mounts, func(m mountPoint) bool {
+		return m.Name == volume && m.Destination == at && m.RW == writable
+	})
+}
+
+// checkSocketRelay checks the relay of [WithSocketRelay].
+func (p *Platform) checkSocketRelay(v *violations, s *sandbox, c containerInspect) {
+	p.checkContainer(v, s, "relay", helperUser, c)
+	v.add(len(c.HostConfig.Sysctls) == 0, isolation.NoRouting, "the relay has kernel settings")
+	v.add(c.HostConfig.Memory == 0, isolation.FailsClosed, "the relay has a memory limit")
+	v.add(c.State.Running, isolation.FailsClosed, "the relay does not run")
+	v.add(c.HostConfig.NetworkMode == "container:"+s.holderID && len(networks(c)) == 0, isolation.ArrivalIdentity,
+		"the relay is not in the holder's network namespace")
+	v.add(len(c.Mounts) == 2 && mounted(c, s.relayVolume, bootstrap.DefaultConfigDir, false) &&
+		mounted(c, s.socketVolume, socketDir, false),
+		isolation.ArrivalIdentity, "the relay has other mounts than its configuration and the socket")
+}
+
+// checkPipe checks the pipe of [WithSocketRelay].
+func (p *Platform) checkPipe(v *violations, s *sandbox, c containerInspect) {
+	p.checkContainer(v, s, "pipe", helperUser, c)
+	v.add(len(c.HostConfig.Sysctls) == 0, isolation.NoRouting, "the pipe has kernel settings")
+	v.add(c.HostConfig.Memory == s.limits.pipe, isolation.FailsClosed, "the pipe has another memory limit")
+	v.add(c.Config.StopTimeout != nil && *c.Config.StopTimeout == pipeStopTimeout, isolation.FailsClosed,
+		"the pipe has another stop timeout")
+	v.add(c.State.Running, isolation.FailsClosed, "the pipe does not run")
+	v.add(slices.Equal(networks(c), []string{p.uplink}), isolation.ArrivalIdentity,
+		"the pipe is on another network than the uplink")
+	v.add(len(c.Mounts) == 1 && mounted(c, s.socketVolume, socketDir, true), isolation.ArrivalIdentity,
+		"the pipe has other mounts than the directory of the socket")
+}
+
 func (p *Platform) checkHolder(v *violations, s *sandbox, c containerInspect) {
 	p.checkContainer(v, s, "holder", helperUser, c)
-	v.add(len(c.HostConfig.Sysctls) == 0, isolation.NoRouting, "the holder has kernel settings")
+	// The one setting that [WithSocketRelay] needs, and none otherwise.
+	var sysctls map[string]string
+	if s.mode == viaSocket {
+		sysctls = holderSysctls()
+	}
+	v.add(maps.Equal(c.HostConfig.Sysctls, sysctls), isolation.NoRouting, "the holder has other kernel settings")
 	v.add(slices.Equal(c.HostConfig.DNSSearch, []string{"."}), isolation.NoForeignDNS,
 		"the holder has search domains")
 	v.add(c.State.Running, isolation.FailsClosed, "the holder does not run")
-	dns := offlineDNS
+	dns := loopbackDNS
 	if s.mode == viaRelay {
 		dns = s.relayIP.String()
 		v.add(slices.Equal(networks(c), []string{s.network}), isolation.FixedNetwork,
@@ -228,7 +283,7 @@ func (p *Platform) checkWorkload(v *violations, s *sandbox, c containerInspect) 
 	v.add(c.HostConfig.NetworkMode == "container:"+s.holderID, isolation.FixedNetwork,
 		"the workload is not in the holder's network namespace")
 	v.add(c.Image == s.image, isolation.VerifiedFirst, "the workload has another image")
-	if s.mode == noNetwork {
+	if s.mode != viaRelay {
 		v.add(len(networks(c)) == 0, isolation.FixedNetwork, "the workload has a network of its own")
 	}
 	for _, m := range c.Mounts {
@@ -246,7 +301,8 @@ func (p *Platform) checkWorkload(v *violations, s *sandbox, c containerInspect) 
 		for volume := range s.volumes {
 			declared = declared || path.Clean(volume) == at
 		}
-		v.add(declared && m.Name != s.filesVolume && m.Name != s.relayVolume, isolation.NoHost,
+		own := []string{s.filesVolume, s.relayVolume, s.socketVolume}
+		v.add(declared && !slices.Contains(own, m.Name), isolation.NoHost,
 			"the workload has a mount that nobody asked for")
 	}
 }
@@ -259,9 +315,12 @@ const hostGap = "not shown: this platform does not read rp_filter of the engine'
 
 // configured adds what the configuration, read back without violations, shows.
 func (p *Platform) configured(f findings, e engine, mode netMode) {
-	if mode == noNetwork {
+	switch mode {
+	case noNetwork:
 		configuredNoNetwork(f)
-	} else {
+	case viaSocket:
+		configuredSocketRelay(f)
+	case viaRelay:
 		p.configuredRelay(f, e)
 	}
 	f.config(isolation.NoRawSockets, "read back: all capabilities dropped, none added")
@@ -289,6 +348,16 @@ func configuredNoNetwork(f findings) {
 	f.config(isolation.FixedNetwork,
 		"read back: no capability to change the shared network namespace, and no network attached")
 	f.config(isolation.FailsClosed, "read back: no route, no restart policy")
+}
+
+// configuredSocketRelay is what the objects of [WithSocketRelay] show. The
+// workload's namespace is the one of a workload without a network, with a
+// relay in it.
+func configuredSocketRelay(f findings) {
+	configuredNoNetwork(f)
+	f.config(isolation.NoRouting, "read back: no interface to forward from or to")
+	f.config(isolation.ArrivalIdentity,
+		"read back: one relay, with its own token, for one workload in one namespace, and a socket of its own")
 }
 
 // configuredRelay is what the objects of a workload with a relay show.

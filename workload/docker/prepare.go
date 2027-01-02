@@ -81,6 +81,9 @@ func (p *Platform) checkLaunch(l isolation.Launch, mode netMode) ([]uint16, erro
 	if len(ports) > maxPorts || ports[0] == 0 || slices.Contains(ports, 53) || len(slices.Compact(slices.Clone(ports))) != len(ports) {
 		return nil, invalid("ports have to be unique, not 0 or 53, and at most %d", maxPorts)
 	}
+	if p.socketRelay && l.Subnet != (netip.Prefix{}) {
+		return nil, invalid("a workload of WithSocketRelay has no network, so no subnet")
+	}
 	if s := l.Subnet; s != (netip.Prefix{}) &&
 		(!s.IsValid() || !s.Addr().Is4() || s.Bits() > 29 || s.Contains(p.gateway.Address.Addr().Unmap())) {
 		return nil, invalid("the subnet has to be IPv4, /29 or larger, without the gateway")
@@ -161,7 +164,7 @@ func (p *Platform) PrepareNoNetwork(ctx context.Context, l isolation.Launch) (is
 // body that they give, beyond ctx and the call timeout; a panic of theirs is
 // an error.
 func (p *Platform) Prepare(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
-	return p.prepareIn(ctx, l, viaRelay)
+	return p.prepareIn(ctx, l, p.gatewayMode())
 }
 
 // prepareIn is Prepare in the mode of the method that was called.
@@ -229,7 +232,7 @@ func (p *Platform) prepare(
 	}
 	var token []byte
 	var expires time.Time
-	if mode == viaRelay {
+	if mode != noNetwork {
 		if token, expires, err = p.token(ctx, l.GatewayToken); err != nil {
 			return nil, err
 		}
@@ -256,7 +259,7 @@ func (p *Platform) prepare(
 	if err != nil {
 		return nil, err
 	}
-	if mode == viaRelay && !l.DNS {
+	if mode != noNetwork && !l.DNS {
 		if err := p.withoutDNS(ctx, s, ports); err != nil {
 			return nil, err
 		}
@@ -307,7 +310,7 @@ func (p *Platform) prepare(
 
 // withoutDNS starts the relay again without DNS.
 func (p *Platform) withoutDNS(ctx context.Context, s *sandbox, ports []uint16) error {
-	files, err := p.relayFiles(s.relayIP, ports, false)
+	files, err := p.relayFiles(s, ports, false)
 	if err != nil {
 		return err
 	}
@@ -345,6 +348,11 @@ func (in *instance) check(ctx context.Context) (probe.Output, error) {
 	input := probe.Input{
 		Required:   relayTargets(in.box.relayIP, in.ports, in.dns),
 		Prohibited: sandboxTargets(in.pf.hostAddress),
+	}
+	// Without an interface there is nothing to wait for behind any target, and
+	// network.no_host rests on the ones that are tied to an interface.
+	if in.box.mode == viaSocket {
+		input.Prohibited = in.pf.prohibited
 	}
 	out, err := in.p.probeUntil(ctx, in.box, r, input, acknowledged)
 	if err != nil {
