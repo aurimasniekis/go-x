@@ -6,7 +6,9 @@
 // [Compile] and [CompileEmergency] make the [Rules] that a [Source], such as a
 // policy/live value, serves; [New] makes the Decider over two sources.
 // [Decider.Decide] is for the gateway and [Decider.Resolve] for a DNS server in
-// front of it and [Decider.Explain] for a person who asks why. [InspectionPolicy]
+// front of it. [Decider.Explain] and [Decider.ExplainResolve] are for a person
+// who asks why, and [Decider.ConnectOperation] and [RequestOperation] build
+// what to ask about. [InspectionPolicy]
 // turns the TLS settings of one level into a guard policy, and
 // [TunnelExceptions] gives the gateway the exceptions of the same settings. A
 // WebSocket upgrade that the gateway sees needs a rule that says so,

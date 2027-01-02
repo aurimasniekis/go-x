@@ -41,6 +41,13 @@ type ruleInfo struct {
 	// needsContent: the rule has an obligation that a tunnel cannot carry
 	// out, which is every one but a demand for passthrough.
 	needsContent bool
+	// needs are the obligations, and the effect require_approval, that neither
+	// a tunnel nor a lookup can carry out.
+	needs []string
+	// later holds the conditions that stand behind the first one reading
+	// request, as a rule of its own, for [Blocker.RuleOrder]; nil if there are
+	// none.
+	later *policy.Program
 }
 
 // Revision returns the digest of the set.
@@ -127,6 +134,7 @@ func compile(ctx context.Context, set policy.Set, emergency bool, opts []policy.
 			if err := r.index(l, &l.Policies[i]); err != nil {
 				return nil, err
 			}
+			r.indexOrder(ctx, engine, schema, l.Name, &l.Policies[i])
 			if l.Mode != policy.Grant || l.Policies[i].Disabled {
 				continue
 			}
@@ -166,6 +174,7 @@ func (r *Rules) index(l policy.Layer, p *policy.Policy) error {
 		var dropped []string
 		if result.Effect == policy.EffectRequireApproval {
 			dropped = append(dropped, "require_approval")
+			info.needs = append(info.needs, "require_approval")
 		}
 		socket, limited := false, false
 		var headers terms // of the whole rule, so that it cannot contradict itself
@@ -186,6 +195,13 @@ func (r *Rules) index(l policy.Layer, p *policy.Policy) error {
 				dropped = append(dropped, o.Type)
 			}
 			info.needsContent = info.needsContent || o.Type != ObligationTLS || t.demand != demandPassthrough
+			switch o.Type {
+			case ObligationApproval, ObligationCredential, ObligationBodyLimit, ObligationResponseLimit,
+				ObligationRequestHeaders, ObligationResponseHeaders:
+				if !slices.Contains(info.needs, o.Type) {
+					info.needs = append(info.needs, o.Type)
+				}
+			}
 			switch o.Type {
 			case ObligationApproval, ObligationCredential:
 				dropped = append(dropped, o.Type)
@@ -230,6 +246,59 @@ func (r *Rules) index(l policy.Layer, p *policy.Policy) error {
 		return add("", "", *p.Default)
 	}
 	return nil
+}
+
+// indexOrder compiles, for the rules of p that read request before another
+// condition, those later conditions alone. It serves explanations only, so what
+// does not compile on its own is left out.
+func (r *Rules) indexOrder(ctx context.Context, engine *policy.Engine, schema *policy.Schema, layer string, p *policy.Policy) {
+	for i := range p.Rules {
+		rule := &p.Rules[i]
+		later := laterConditions(rule.When)
+		if later == "" {
+			continue
+		}
+		alone, err := engine.Compile(ctx, policy.Set{Layers: []policy.Layer{{
+			Name: layer, Mode: policy.Grant, Policies: []policy.Policy{{
+				ID: p.ID, Params: p.Params,
+				Rules: []policy.Rule{{ID: rule.ID, When: later, Result: policy.RuleResult{Effect: policy.EffectAllow}}},
+			}},
+		}}}, schema)
+		if err != nil {
+			continue
+		}
+		key := ruleKey{layer, p.ID, rule.ID}
+		info := r.rules[key]
+		info.later = alone
+		r.rules[key] = info
+	}
+}
+
+// laterConditions returns the conditions of an && chain that do not read
+// request and stand behind one that does, or "".
+func laterConditions(source string) string {
+	tree, err := parser.Parse(source)
+	if err != nil {
+		return ""
+	}
+	var later []string
+	read := false
+	var walk func(ast.Node)
+	walk = func(n ast.Node) {
+		if b, ok := n.(*ast.BinaryNode); ok && (b.Operator == "&&" || b.Operator == "and") {
+			walk(b.Left)
+			walk(b.Right)
+			return
+		}
+		switch {
+		case readsRequest(n):
+			read = true
+		case read:
+			later = append(later, "("+n.String()+")")
+		}
+	}
+	walk(tree.Node)
+	return strings.Join(later, " && ")
 }
 
 // carriedOut refuses a rule whose header transforms or response limit can

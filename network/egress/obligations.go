@@ -14,6 +14,10 @@ import (
 // errObligation is an obligation this package cannot carry out.
 var errObligation = errors.New("obligation cannot be carried out")
 
+// errTLSDemands is two different demands on TLS that only meet here: one of the
+// rules and one of the emergency document.
+var errTLSDemands = fmt.Errorf("%w: two different %s demands", errObligation, ObligationTLS)
+
 type demand uint8
 
 const (
@@ -73,7 +77,7 @@ func (t *terms) add(o policy.Obligation) error {
 			return fmt.Errorf("%w: %s needs the mode %q or %q", errObligation, o.Type, TLSInspect, TLSPassthrough)
 		}
 		if t.demand != demandNone && t.demand != d {
-			return fmt.Errorf("%w: two different %s demands", errObligation, o.Type)
+			return errTLSDemands
 		}
 		t.demand = d
 	case ObligationBodyLimit:

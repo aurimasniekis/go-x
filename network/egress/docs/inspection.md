@@ -116,7 +116,8 @@ Write the host test before the request test. A rule that reads the request
 before it tests the host refuses every tunnel, not only those of its host. The
 client is told only that a rule has to see the request.
 [Explain](operating.md) names the layer, policy and rule that stand against the
-tunnel, in `Explanation.Tunnel`.
+tunnel, in `Explanation.Blocker`, and says when the order of conditions is the
+reason.
 
 A default of a grant policy does not count as a rule about the destination. A
 default deny of a guard policy does.

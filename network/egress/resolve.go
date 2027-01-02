@@ -28,6 +28,11 @@ func (d *Decider) Resolve(ctx context.Context, id gateway.Identity, name string)
 	if err := ctx.Err(); err != nil {
 		return Resolution{}, fmt.Errorf("egress: resolve: %w", err)
 	}
+	return d.resolve(ctx, id, name, nil)
+}
+
+// resolve is Resolve and, with a recorder, ExplainResolve.
+func (d *Decider) resolve(ctx context.Context, id gateway.Identity, name string, record *recorder) (Resolution, error) {
 	host, ok := hostName(strings.TrimSuffix(name, "."))
 	if !ok || id.ID == "" {
 		return Resolution{}, fmt.Errorf("%w: not a name or no identity", ErrUnsupported)
@@ -36,11 +41,15 @@ func (d *Decider) Resolve(ctx context.Context, id gateway.Identity, name string)
 	if err != nil {
 		return Resolution{}, err
 	}
+	rules.record = record
 	r, err := d.judge(ctx, rules, d.input(ActionResolve, id, host, 0), false)
 	if err != nil {
 		return Resolution{}, err
 	}
 	if r.effect != policy.EffectAllow || r.credential != "" || len(r.approvals) > 0 || r.maxBody != nil || r.inspects() {
+		if r.effect != policy.EffectDeny {
+			record.refusedLookup(r.blocker)
+		}
 		return Resolution{}, nil
 	}
 	return Resolution{Allow: true, AuditRequired: r.audit}, nil

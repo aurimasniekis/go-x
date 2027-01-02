@@ -70,21 +70,59 @@ open flows.
 takes the operation the gateway would pass and answers as `Decide` answers a
 first decision, by the same code, with the trace of every evaluation.
 `Explanation.Rules` lists the rules that matched or failed, with their layer
-and policy, and `Explanation.Tunnel` names the rule that stands against a refused
-tunnel. It files and spends no approval and records nothing, so it says
+and policy. It files and spends no approval and records nothing, so it says
 `approval_required` also where an approval already waits to be used, and it
-does not read the body. It needs no `FlowID`:
+does not read the body.
+
+Build the operation with `ConnectOperation` or `RequestOperation`, which write
+the host, port and `WillInspect` as a gateway of the explicit proxy does:
 
 ```go
-e, err := decider.Explain(ctx, gateway.Operation{
-    Identity: id, Protocol: gateway.ProtocolHTTP, Entry: gateway.EntryProxy,
-    Host: "api.example.com", Port: 443, Scheme: "https",
-    Method: "GET", Path: "/items", Inspected: true,
-})
+op, err := egress.RequestOperation(id, "GET", "https://api.example.com/items")
+if err != nil {
+    return err
+}
+e, err := decider.Explain(ctx, op)
+
+// A connection: excepted is what the gateway got with WithTunnelExceptions.
+op, err = decider.ConnectOperation(id, "pinned.example.com:443", excepted)
 ```
 
-Traces hold what the rules read, the query and the identity's attributes among
-them. Show them to operators, not to the workload.
+`RequestOperation` does not rewrite paths. It refuses one with a percent sign,
+an empty, `.` or `..` segment or a character the gateway would encode; set
+`Path` yourself, as the gateway sends it, to ask about such a request. Neither
+helper sets `Name` and `Resource`, which come from your `gateway.Classifier`:
+set them if your rules read them.
+
+[ExplainResolve](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#Decider.ExplainResolve)
+does the same for a name lookup, with the answer in `Explanation.Resolution`.
+
+### Why a tunnel or a lookup is refused
+
+`Explanation.Blocker` names the document, layer, policy and rule that stand
+against a tunnel refused with `tunnel_refused`, and `Explanation.Tunnel` says it
+in words:
+
+| Field | Meaning |
+| ----- | ------- |
+| `Needs` | the rule asks for these, such as `credential.use`, which only an inspected request can carry out |
+| `Failed` | the rule could not be evaluated without the request |
+| `RuleOrder` | it failed because it reads `request` before a condition that does not hold here; put that condition first |
+
+`RuleOrder` looks at conditions joined with `&&` at the top of an expression
+only, so it is false for an order problem inside `||`. It speaks of the named
+rule: another rule may block too. A lookup has a `Blocker` when a rule would
+allow it, or hold it for an approval, but asks for something a lookup cannot
+carry out. What denies is in `Explanation.Rules`; when no rule is there,
+nothing allows.
+
+Rules that demand both `tls.mode` values are an error of `Decide` and `Resolve`.
+The explanations report them as a refusal, with `Explanation.Conflict` set.
+
+Traces hold what the rules read, among them the query as the workload sent it
+and the identity's attributes. Show an explanation to operators, not to the
+workload: the gateway sends the client none of it. The Decider holds references
+to credentials, never their values.
 
 Call `Gateway.Invalidate` when a source changes, as in the README.
 
@@ -117,7 +155,9 @@ Other operations are best effort: they run, and the gateway counts what was
 lost. For buffered auditing, give the gateway a recorder that succeeds once the
 event is stored durably on the same machine.
 
-`Decider.Resolve` returns `AuditRequired` too; the DNS server records.
+`Decider.Resolve` returns `AuditRequired` too. Nothing records a lookup by
+itself, [network/dns](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/dns) neither: your handler has to, and refuses the
+lookup if it cannot.
 
 ## Ending what runs
 
