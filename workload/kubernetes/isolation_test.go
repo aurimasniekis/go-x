@@ -100,9 +100,11 @@ func TestConformance(t *testing.T) {
 			}}
 		}
 		return isolationtest.Fixture{
-			Platform: e.platform,
-			Launch:   launch("conform"),
-			Objects:  func(context.Context) ([]isolationtest.Object, error) { return e.objects(), nil },
+			// A node has a route to its Pods.
+			HostRoutesBack: true,
+			Platform:       e.platform,
+			Launch:         launch("conform"),
+			Objects:        func(context.Context) ([]isolationtest.Object, error) { return e.objects(), nil },
 			Workload: func(_ context.Context, id string, generation int64) (isolationtest.State, error) {
 				n := kubernetes.NameOf("gox", id, generation)
 				s := isolationtest.State{Started: e.c.Started(n)}

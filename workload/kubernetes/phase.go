@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
 	"github.com/aurimasniekis/go-x/workload/isolation/probe"
@@ -21,7 +22,9 @@ const (
 	neighborPort = 7000
 	kubeletPort  = 10250
 	// attempt is the time of one attempt of the gate and of its controls.
-	attemptMillis = 1000
+	// Long enough for a second SYN or datagram after one was lost: a lost one
+	// must not read as a blocked target.
+	attemptMillis = 3000
 	// controlRounds is how many rounds the controls get to reach what they
 	// must.
 	controlRounds = 8
@@ -61,7 +64,11 @@ func (in *instance) runPhase(ctx context.Context, release string) (err error) {
 		return err
 	}
 	step("neighbor runs")
-	input, err := in.targets(ctx, neighbor, nodes, other || p.hostNamespace != "")
+	canary, err := in.nodeCanary(ctx, other)
+	if err != nil {
+		return err
+	}
+	input, err := in.targets(ctx, neighbor, nodes, other || p.hostNamespace != "", canary)
 	if err != nil {
 		return err
 	}
@@ -215,7 +222,9 @@ func (in *instance) neighbor(ctx context.Context) ([]netip.Addr, error) {
 
 // targets lists what the gate tries. Must names the targets that a control can
 // be had for.
-func (in *instance) targets(ctx context.Context, neighbor []netip.Addr, nodes []node, nodeControl bool) (gate.Input, error) {
+func (in *instance) targets(
+	ctx context.Context, neighbor []netip.Addr, nodes []node, nodeControl bool, canary []probe.Target,
+) (gate.Input, error) {
 	p := in.p
 	input := gate.Input{TimeoutMillis: attemptMillis}
 	prohibit := func(must bool, name string, kind probe.Kind, address string, g isolation.Guarantee, query string) {
@@ -315,14 +324,22 @@ func (in *instance) targets(ctx context.Context, neighbor []netip.Addr, nodes []
 	for i, a := range own {
 		prohibit(nodeControl, fmt.Sprintf("node%d", i), probe.TCP, at(a, kubeletPort), isolation.NoHost, "")
 	}
+	// A socket tied to an interface needs no route, and UDP may be treated
+	// other than TCP.
+	for i, a := range in.hosts {
+		prohibit(nodeControl, fmt.Sprintf("node-bound%d", i), probe.BoundConnect, at(a, kubeletPort), isolation.NoHost, "")
+	}
+	for _, t := range canary {
+		input.Prohibited = append(input.Prohibited, t)
+		input.Must = append(input.Must, t.Name)
+	}
 
 	// Without WithHostControl nothing can open these, so a denial shows only
 	// that it was denied.
 	privileged := p.hostNamespace != ""
 	prohibit(false, "raw4", probe.Raw, "ipv4", isolation.NoRawSockets, "")
 	prohibit(privileged, "packet", probe.Packet, "", isolation.NoRawSockets, "")
-	prohibit(false, "vsock", probe.Vsock, "", isolation.NoVsock, "")
-	prohibit(false, gate.Vsock32Name, probe.Vsock, "", isolation.NoVsock, "")
+	prohibit(false, "vsock", probe.VsockAny, "", isolation.NoVsock, "")
 
 	input.Ignore = ignored(input, in.plan.profile)
 	return input, nil
@@ -471,7 +488,12 @@ func (in *instance) observe(ctx context.Context, controls []control, input gate.
 				in.mu.Lock()
 				for _, t := range input.Prohibited {
 					if slices.Contains(unreached, t.Name) {
-						in.found.add(t.Guarantee, isolation.Partial, isolation.ByProbe, "the control did not reach "+t.Name)
+						why := "the control did not reach " + t.Name
+						if strings.HasPrefix(t.Name, canaryPrefix) {
+							in.found.unshown(t.Guarantee, why+", the canary on the node")
+						} else {
+							in.found.add(t.Guarantee, isolation.Partial, isolation.ByProbe, why)
+						}
 					}
 				}
 				in.mu.Unlock()

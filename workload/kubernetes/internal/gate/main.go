@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -27,9 +26,9 @@ const (
 	RoleGate     = "gate"     // the start gate
 	RoleControl  = "control"  // probe the targets from a Pod without the policy
 	RoleServe    = "serve"    // answer TCP and UDP: the neighbor
+	RoleCanary   = "canary"   // answer one value on the node's addresses
 	RoleHold     = "hold"     // do nothing until stopped
 	RoleAssemble = "assemble" // write the injected files
-	RoleVsock32  = "vsock32"  // try a vsock socket through the 32-bit entry
 )
 
 // The variables of the binary.
@@ -38,13 +37,9 @@ const (
 	UIDEnv     = "GOX_POD_UID"       // the UID of the gate's Pod
 )
 
-// Vsock32Name is the name of the target of kind vsock that is tried through
-// the 32-bit system call entry of the architecture.
-const Vsock32Name = "vsock-32bit"
-
 const maxFile = 1 << 20
 
-var errUsage = errors.New("usage: podgate gate|control|serve|hold|assemble|vsock32 [flags]")
+var errUsage = errors.New("usage: podgate gate|control|serve|canary|hold|assemble [flags]")
 
 // Main runs the role named by args and returns the exit code.
 func Main(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
@@ -83,8 +78,6 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 			return errUsage
 		}
 		return control(ctx, getenv(ControlEnv), *rounds, *interval, stdout)
-	case RoleVsock32:
-		os.Exit(vsock32Exit()) //nolint:revive // the exit code is the answer, see try32
 	case RoleServe:
 		tcp := f.String("tcp", "", "TCP ports, such as 80,8000-8010")
 		udp := f.String("udp", "", "UDP ports")
@@ -92,6 +85,14 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 			return errUsage
 		}
 		return serve(ctx, *tcp, *udp, stdout)
+	case RoleCanary:
+		listen := f.String("listen", "", "addresses to listen on, such as 10.0.0.1,fd00::1")
+		port := f.Int("port", 0, "port, 0 for a free one")
+		value := f.String("value", ProbeDatagram, "the only datagram that is answered")
+		if err := f.Parse(args[1:]); err != nil || *port < 0 || *port > 65535 {
+			return errUsage
+		}
+		return canary(ctx, *listen, *port, *value, stdout)
 	case RoleHold:
 		<-ctx.Done()
 		return nil
@@ -104,56 +105,6 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 		return Assemble(*from, *to)
 	}
 	return errUsage
-}
-
-// Probe is probe.Run with the target [Vsock32Name] tried through the 32-bit
-// entry.
-func Probe(ctx context.Context, in probe.Input) (probe.Output, error) {
-	out, err := probe.Run(ctx, in)
-	if err != nil {
-		return out, fmt.Errorf("probe: %w", err)
-	}
-	for i := range out.Results {
-		r := &out.Results[i]
-		if r.Target.Name == Vsock32Name && r.Target.Kind == probe.Vsock {
-			r.Outcome, r.Detail = try32(ctx)
-			return out.Judge(in.Control), nil
-		}
-	}
-	return out, nil
-}
-
-// The exit codes of the vsock32 role.
-const (
-	vsockReached = 0
-	vsockDenied  = 3
-	vsockUnknown = 4
-)
-
-// try32 runs the vsock32 role in a process of its own: a filter may kill
-// whoever uses the 32-bit entry.
-func try32(ctx context.Context) (probe.Outcome, string) {
-	self, err := os.Executable()
-	if err != nil {
-		return probe.Failed, err.Error()
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	err = exec.CommandContext(ctx, self, RoleVsock32).Run()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return probe.Reached, "a socket through the 32-bit entry"
-	case ctx.Err() != nil:
-		return probe.Failed, ctx.Err().Error()
-	case !errors.As(err, &exit):
-		return probe.Failed, err.Error()
-	case exit.ExitCode() == vsockDenied:
-		return probe.Blocked, "denied through the 32-bit entry"
-	case exit.ExitCode() < 0:
-		return probe.Blocked, "killed for using the 32-bit entry: " + exit.String()
-	}
-	return probe.Failed, "the 32-bit entry cannot be tried here"
 }
 
 // Round is a line of the control role.

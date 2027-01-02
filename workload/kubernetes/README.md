@@ -34,6 +34,7 @@ p, err := kubernetes.New(api,
   kubernetes.Namespaces{Workload: "workloads", Control: "controls"},
   network, "registry.example.com/podgate@sha256:...",
   kubernetes.WithGatewayIngress(),
+  kubernetes.WithNodeCanary(5111), // or WithHostControl, see below
 )
 if err != nil {
   return err
@@ -55,12 +56,55 @@ if err := in.Start(ctx); err != nil {
 code, err := in.Wait(ctx)
 ```
 
+## The canary on the node
+
+**Without one of these, every launch with the default profile is refused**, with
+`network.no_host` "partial". That a Pod cannot send UDP to its node can be shown
+only when something on the node answers:
+
+- `WithNodeCanary(port)`: you run the canary on every node, for example with
+  [this DaemonSet](docs/canary.md), and the cluster has two nodes or more.
+- `WithHostControl(namespace)`: the platform runs it on the workload's node for
+  each start gate, and a privileged control Pod, in a namespace of its own that
+  admits them. The workload namespace keeps the `restricted` standard.
+
+`New` refuses both together. A canary that is not seen answering before and
+after the probe makes the guarantee "unknown", which is refused as well. See
+[the canary on the node](docs/canary.md).
+
+The rights that `WithHostControl` needs in its namespace, `nodes` here, besides
+[the platform's other rights](docs/rbac.md):
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gox-platform
+  namespace: nodes
+rules:
+  - apiGroups: [""]
+    resources: [pods, configmaps]
+    verbs: [get, list, create, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gox-platform
+  namespace: nodes
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: gox-platform}
+subjects: [{kind: ServiceAccount, name: platform, namespace: platform}]
+```
+
 ## Guides
 
 - [Running workloads](docs/running.md): the cluster, the helper image, the
   gateway, errors and cleanup.
 - [What is checked](docs/isolation.md): the start gate, the evidence for each
   guarantee and the limits.
+- [The canary on the node](docs/canary.md): how UDP to the node is tried.
 - [Networks](docs/networks.md): what is read from Calico, and how to write a
   network for another plugin.
 - [Access rights](docs/rbac.md): the RBAC rules, and who may write what.

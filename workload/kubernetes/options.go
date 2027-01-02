@@ -42,6 +42,7 @@ type config struct {
 	log            *slog.Logger
 	canaries       []netip.AddrPort
 	hostNamespace  string
+	canaryPort     uint16
 	guardGateway   bool
 	imageInfo      func(context.Context, string) (ImageInfo, error)
 	nodeSelector   map[string]string
@@ -185,11 +186,28 @@ func WithCanary(canaries ...netip.AddrPort) Option {
 	}
 }
 
+// WithNodeCanary names the UDP port on which a canary of the operator answers
+// on every node that runs workloads, such as a DaemonSet on the host network;
+// see the guide. A control Pod on another node must get its answer from the
+// workload's node before and after the probe, so it needs a second node. It is
+// the way to show [isolation.NoHost] without [WithHostControl], and New
+// refuses both together. Without either, NoHost is partial.
+func WithNodeCanary(port uint16) Option {
+	return func(c *config) error {
+		if port == 0 {
+			return fmt.Errorf("%w: node canary port 0", ErrInvalidOption)
+		}
+		c.canaryPort = port
+		return nil
+	}
+}
+
 // WithHostControl lets the platform run a privileged control Pod, with the
 // host's network and raw sockets, in namespace. It is needed to probe the
 // node of a cluster with one node, and to have a control for raw and packet
-// sockets. The namespace must admit such a Pod and must not be the workload
-// namespace. Default: none.
+// sockets. For [isolation.NoHost] it also runs a canary on the workload's
+// node: a Pod on the host network without capabilities. The namespace must
+// admit such Pods and must not be the workload namespace. Default: none.
 func WithHostControl(namespace string) Option {
 	return func(c *config) error {
 		if !namePattern.MatchString(namespace) {
@@ -276,6 +294,8 @@ func checkArguments(gw Gateway, ns Namespaces, helper string, c *config) error {
 		return bad("namespace")
 	case ns.Workload == ns.Control || ns.Workload == gw.Namespace || ns.Workload == c.hostNamespace:
 		return bad("the workload namespace holds nothing but workloads")
+	case c.hostNamespace != "" && c.canaryPort != 0:
+		return bad("WithHostControl brings its own canary: WithNodeCanary is for without it")
 	case len(gw.Selector) == 0:
 		return bad("no selector of the gateway Pods")
 	case gw.FirstPort < 1024 || gw.LastPort < gw.FirstPort:

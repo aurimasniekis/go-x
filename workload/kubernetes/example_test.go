@@ -57,6 +57,9 @@ func newPlatform(url string) (*kubernetes.Platform, error) {
 		kubernetes.Namespaces{Workload: "workloads", Control: "controls"},
 		network,
 		"registry.example.com/podgate:0.1.0",
+		// Without this or WithHostControl, network.no_host holds only
+		// partially and the default profile refuses.
+		kubernetes.WithNodeCanary(5111),
 	)
 }
 

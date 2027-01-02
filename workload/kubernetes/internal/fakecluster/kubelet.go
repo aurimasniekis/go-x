@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -153,6 +154,9 @@ func (c *Cluster) schedule(path string, o Object, k *kubelet) (node string, ok b
 	node = "n1"
 	if slices.Contains(excluded(o), node) {
 		node = "n2"
+	}
+	if pinned := Text(o, "spec", "nodeName"); pinned != "" {
+		node = pinned
 	}
 	host := map[string]string{"n1": "172.18.0.2", "n2": "172.18.0.3"}[node]
 	var ips []string
@@ -322,6 +326,8 @@ func (c *Cluster) pod(ctx context.Context, path string, o Object, k *kubelet) {
 	switch {
 	case name == "workload":
 		c.workload(ctx, path, namespace, o, k)
+	case len(args) > 1 && args[1] == gate.RoleCanary:
+		c.canary(path, uid, name, o, args, k)
 	case len(args) > 1 && args[1] == gate.RoleControl:
 		c.phase(path, uid, "Running")
 		c.state(path, uid, "containerStatuses", name, running())
@@ -332,6 +338,22 @@ func (c *Cluster) pod(ctx context.Context, path string, o Object, k *kubelet) {
 		c.phase(path, uid, "Running")
 		c.state(path, uid, "containerStatuses", name, running())
 	}
+}
+
+// canary listens as the canary of the platform does, on a port of its own.
+func (c *Cluster) canary(path, uid, name string, o Object, args []string, k *kubelet) {
+	c.phase(path, uid, "Running")
+	c.state(path, uid, "containerStatuses", name, running())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.serial++
+	c.Canaries = append(c.Canaries, o)
+	var listening []string
+	for host := range strings.SplitSeq(flag(args, "--listen"), ",") {
+		listening = append(listening, net.JoinHostPort(host, strconv.Itoa(30000+c.serial)))
+	}
+	line, _ := json.Marshal(gate.Listening{Listening: listening})
+	k.logs[name] = append(line, '\n')
 }
 
 func (c *Cluster) workload(ctx context.Context, path, namespace string, o Object, k *kubelet) {

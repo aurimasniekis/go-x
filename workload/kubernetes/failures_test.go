@@ -51,6 +51,14 @@ func TestLatePolicy(t *testing.T) {
 			t.Errorf("ran %v, left %v", e.c.Started(e.name(l)), e.leftovers())
 		}
 	})
+	t.Run("the Pod is removed between prepare and start", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		l := launch("a")
+		in := e.prepare(t, l)
+		e.c.Remove("/api/v1/namespaces/work/pods/" + e.name(l))
+		refused(t, in.Start(t.Context()), "")
+	})
 	t.Run("lost between prepare and start", func(t *testing.T) {
 		t.Parallel()
 		e := newEnv(t, kubernetes.WithGateTimeout(500*time.Millisecond))

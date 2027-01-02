@@ -173,10 +173,32 @@ subjects: [{kind: ServiceAccount, name: platform, namespace: platform}]
 A resource that may not be listed makes the platform refuse, never pass: it
 could hold a policy that widens access.
 
-If you use `WithHostControl`, grant `pods` (get, list, create, delete),
-`pods/log` (get) and `configmaps` (get, list, create, delete) in that
-namespace as well. It has to admit a privileged Pod, so no one else should
-have rights in it.
+If you use `WithHostControl`, grant this in the namespace you name, `nodes`
+here, as well. It has to admit a privileged Pod, so no one else should have
+rights in it, and it cannot be the workload namespace:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gox-platform
+  namespace: nodes
+rules:
+  - apiGroups: [""]
+    resources: [pods, configmaps]
+    verbs: [get, list, create, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gox-platform
+  namespace: nodes
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: gox-platform}
+subjects: [{kind: ServiceAccount, name: platform, namespace: platform}]
+```
 
 ## Who else may write
 

@@ -17,8 +17,10 @@ type findings map[isolation.Guarantee]*proof
 
 type proof struct {
 	enforced, missing, partial bool
+	unknown                    bool
 	by                         []isolation.Evidence
 	details                    []string
+	probes                     []string // kinds of probe targets behind it
 }
 
 func (f findings) of(g isolation.Guarantee) *proof {
@@ -48,6 +50,13 @@ func (f findings) add(g isolation.Guarantee, level isolation.Level, by isolation
 	if !slices.Contains(e.by, by) {
 		e.by = append(e.by, by)
 	}
+}
+
+// unshown records that evidence which was asked for could not be had: the
+// guarantee is unknown, whatever else holds.
+func (f findings) unshown(g isolation.Guarantee, detail string) {
+	f.add(g, isolation.Unknown, isolation.ByProbe, detail)
+	f.of(g).unknown = true
 }
 
 // network are the guarantees that a wider policy breaks.
@@ -95,25 +104,37 @@ func (f findings) configured() {
 	add("without the allow policy the default deny stays", isolation.FailsClosed)
 }
 
+// tried notes the kind of a target that the finding of its guarantee rests on.
+func (f findings) tried(g isolation.Guarantee, kind probe.Kind) {
+	e := f.of(g)
+	if !slices.Contains(e.probes, string(kind)) {
+		e.probes = append(e.probes, string(kind))
+	}
+}
+
 // probed records what a run of the gate, judged with its controls, showed.
 func (f findings) probed(out probe.Output) {
-	var node, nodeShown bool
-	var vsock, denied int
+	var node, nodeShown, canary bool
 	for i := range out.Results {
 		r := &out.Results[i]
 		g := r.Target.Guarantee
 		text := r.Target.Name + ": " + r.Reason
+		// A canary that was not seen answering says nothing.
+		own := strings.HasPrefix(r.Target.Name, canaryPrefix)
+		canary = canary || own
 		switch {
 		case g == "":
 		case g == isolation.NoVsock:
-			vsock++
+			// Only a control that can open one shows that a denial means
+			// something.
 			switch {
 			case r.Outcome == probe.Reached:
 				f.add(g, isolation.Missing, isolation.ByProbe, r.Target.Name+": a socket could be opened in the Pod")
 			case r.Level == isolation.Enforced:
-				denied++
+				f.add(g, isolation.Enforced, isolation.ByProbe, "denied in the Pod by every way that was tried")
+				f.tried(g, r.Target.Kind)
 			default:
-				f.add(g, isolation.Unknown, isolation.ByProbe, "not shown, no control: "+r.Target.Name)
+				f.add(g, isolation.Partial, isolation.ByProbe, "not shown, no control: "+r.Target.Name)
 			}
 		case r.Required:
 			if r.Level == isolation.Enforced {
@@ -125,23 +146,21 @@ func (f findings) probed(out probe.Output) {
 			f.add(g, isolation.Missing, isolation.ByProbe, r.Target.Name+": reached a prohibited target")
 		case r.Level == isolation.Enforced:
 			f.add(g, isolation.Enforced, isolation.ByProbe, "")
-			nodeShown = nodeShown || g == isolation.NoHost
+			f.tried(g, r.Target.Kind)
+			nodeShown = nodeShown || r.Target.Kind == probe.BoundConnect
+		case own:
+			f.unshown(g, "not shown, the canary on the node was not reached: "+r.Target.Name)
 		default:
 			f.add(g, isolation.Unknown, isolation.ByProbe, "not probed, no control: "+r.Target.Name)
 		}
 		node = node || g == isolation.NoHost
 	}
-	// A denial in the Pod counts only if both entries to the kernel gave one.
-	switch {
-	case vsock == 0:
-	case denied == vsock && vsock == 2:
-		f.add(isolation.NoVsock, isolation.Enforced, isolation.ByProbe, "denied in the Pod through both system call entries")
-	default:
-		f.add(isolation.NoVsock, isolation.Partial, isolation.ByProbe, "not every way to a vsock socket was tried and denied")
-	}
 	if node && !nodeShown {
 		f.add(isolation.NoHost, isolation.Partial, isolation.ByProbe,
 			"no control reaches the node: it needs a second node or WithHostControl")
+	}
+	if node && !canary {
+		f.add(isolation.NoHost, isolation.Partial, isolation.ByProbe, noCanary)
 	}
 }
 
@@ -153,12 +172,15 @@ func (f findings) report(platform string, support isolation.Support, at time.Tim
 			switch {
 			case e.missing:
 				finding.Level = isolation.Missing
+			case e.unknown:
+				finding.Level = isolation.Unknown
 			case e.partial:
 				finding.Level = isolation.Partial
 			case e.enforced:
 				finding.Level = isolation.Enforced
 			}
 			finding.Evidence = slices.Clone(e.by)
+			finding.Probes = slices.Clone(e.probes)
 			finding.Detail = detail(e.details)
 		}
 		r.Findings = append(r.Findings, finding)

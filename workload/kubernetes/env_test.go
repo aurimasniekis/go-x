@@ -99,7 +99,11 @@ func newCluster(tb testing.TB) *fakecluster.Cluster {
 	tb.Helper()
 	c := fakecluster.New()
 	tb.Cleanup(c.Close)
-	c.Do(func(c *fakecluster.Cluster) { c.Open[canary.String()] = true })
+	c.Do(func(c *fakecluster.Cluster) {
+		c.Open[canary.String()] = true
+		// The operator's canary, on both nodes.
+		c.NodeCanaries["172.18.0.2:5111"], c.NodeCanaries["172.18.0.3:5111"] = true, true
+	})
 	return c
 }
 
@@ -125,6 +129,7 @@ func platformOn(tb testing.TB, c *fakecluster.Cluster, gw kubernetes.Controller,
 		kubernetes.WithStopTimeout(time.Second),
 		kubernetes.WithCanary(canary),
 		kubernetes.WithGatewayIngress(),
+		kubernetes.WithNodeCanary(5111),
 	}, opts...)
 	p, err := kubernetes.New(api(c), kubernetes.Gateway{
 		Namespace: "gw", Selector: map[string]string{"app": "gateway"},

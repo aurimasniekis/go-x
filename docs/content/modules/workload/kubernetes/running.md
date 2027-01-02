@@ -24,7 +24,9 @@ summary: Set up the cluster, build the helper image, write the gateway's control
   Standard `restricted`; one for the Pods the gate is checked with; and the
   gateway's.
 - An account with [these rights](rbac.md).
-- At least two nodes that take ordinary Pods, or `WithHostControl`.
+- Something that answers UDP on the nodes, [a canary](canary.md): run by the
+  platform with `WithHostControl`, or by you with `WithNodeCanary`, which also
+  needs two nodes that take ordinary Pods.
 - The helper image.
 
 ## The helper image
@@ -134,7 +136,8 @@ Per workload generation: an anchor ConfigMap in each namespace, one ConfigMap
 per reserved port and the Service in the gateway's namespace, the egress policy
 and the Pod in the workload namespace, ConfigMaps with the injected files, and,
 only while a check runs, a neighbor Pod and a control Pod in the control
-namespace. Once per namespace, and never removed: the default deny of the
+namespace and, with `WithHostControl`, a privileged control Pod and a canary in
+its namespace. Once per namespace, and never removed: the default deny of the
 workload namespace and the gateway's allowance for the control namespace.
 
 ## Errors

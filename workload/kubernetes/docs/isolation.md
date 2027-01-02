@@ -24,11 +24,16 @@ can only delay.
 | the gateway's Service, every port and DNS | reached |
 | a neighbor Pod, TCP and UDP | not reached |
 | the API server and the cluster's DNS | not reached |
-| the Pod's node, and its tunnel address | not reached |
+| the Pod's node and its tunnel address, TCP | not reached |
+| the Pod's node, TCP from sockets tied to an interface | not reached |
+| the Pod's node, UDP to [the canary](canary.md) | not reached |
 | the closed port of the gateway Pods | not reached |
 | the metadata addresses | not reached |
 | your canaries (`WithCanary`) | not reached |
-| raw and packet sockets, vsock through both system call entries | refused |
+| raw and packet sockets, vsock through every system call entry and `io_uring` | refused |
+
+A lost packet must not read as a blocked target, so an attempt takes three
+seconds, and a check that passes about ten.
 
 ## Guarantees and their evidence
 
@@ -43,7 +48,7 @@ understood counts as selecting. A resource that may not be listed is an error.
 | --------- | -------- |
 | no direct TCP or IPv6, UDP, foreign DNS, neighbors | read back, and probed with a control |
 | no metadata | read back; probed only where something answers |
-| no host | probed with a control on another node, or on the host network |
+| no host | TCP, also from tied sockets, and UDP to a [canary on the node](canary.md), each with a control that reaches it before and after |
 | arrival identity | reserved ports, source spoofing disabled, ingress policy, closed port |
 | no raw sockets | no capabilities |
 | no vsock | only a probe with a control: partial without one, missing when a socket could be opened |
@@ -73,5 +78,7 @@ that cannot be done, such as with the API server gone, breaks it after
   integration suite a 32-bit program could open a vsock socket through
   `socketcall`, and `host.no_vsock` is reported as missing. Where that matters,
   use a runtime class that refuses it.
-- Without a second node or `WithHostControl`, `network.no_host` is partial.
+- Without [a canary on the node](canary.md), `network.no_host` is partial, and
+  without a second node or `WithHostControl` too.
+- Nothing tries broadcast or multicast datagrams to the node.
 - Everything here rests on the cluster reporting truthfully about itself.

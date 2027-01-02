@@ -43,6 +43,13 @@ type Cluster struct {
 	Unenforced bool
 	// Vsock lets Pods open vsock sockets.
 	Vsock bool
+	// NodeCanaries are the addresses on which the operator's canary answers.
+	NodeCanaries map[string]bool
+	// Canaries are the canary Pods that were run, as they were created.
+	Canaries []Object
+	// CanaryStops ends the canaries on the nodes when a workload first tries
+	// them.
+	CanaryStops bool
 	// Listening are the ports of the gateway Pods.
 	Listening map[int]bool
 
@@ -65,7 +72,7 @@ type Cluster struct {
 func New() *Cluster {
 	c := &Cluster{
 		objects: map[string]Object{}, watches: map[chan struct{}]string{}, pods: map[string]*kubelet{},
-		started: map[string]int{}, Listening: map[int]bool{9999: true}, Deaf: map[string]bool{}, Open: map[string]bool{},
+		started: map[string]int{}, Listening: map[int]bool{9999: true}, Deaf: map[string]bool{}, Open: map[string]bool{}, NodeCanaries: map[string]bool{},
 	}
 	c.server = httptest.NewServer(c)
 	for _, ns := range []string{"default", "kube-system", "gw", "work", "ctl", "host"} {

@@ -277,6 +277,32 @@ func (c *Cluster) destination(ip string, port int, protocol string) (destination
 	return destination{}, false
 }
 
+// canaryAt says whether a canary answers value at address: a Pod of the
+// platform that listens there, or the canary of the operator.
+func (c *Cluster) canaryAt(address, value string) bool {
+	if value == "" {
+		return c.NodeCanaries[address]
+	}
+	for path, o := range c.objects {
+		if !strings.Contains(path, "/pods/") {
+			continue
+		}
+		list := containers(o, "containers")
+		if len(list) == 0 {
+			continue
+		}
+		args := command(list[0])
+		if !slices.Contains(args, gate.RoleCanary) || flag(args, "--value") != value {
+			continue
+		}
+		ip, _, _ := net.SplitHostPort(address)
+		if e := c.endOf(path); e.node != "" && slices.Contains(strings.Split(flag(args, "--listen"), ","), ip) {
+			return true
+		}
+	}
+	return false
+}
+
 // Reach is what an attempt from the Pod at path comes to.
 func (c *Cluster) Reach(path string, t probe.Target) probe.Outcome {
 	c.mu.Lock()
@@ -291,14 +317,14 @@ func (c *Cluster) Reach(path string, t probe.Target) probe.Outcome {
 			return probe.Reached
 		}
 		return probe.Blocked
-	case probe.Vsock:
+	case probe.Vsock, probe.VsockAny:
 		if from.host || c.Vsock {
 			return probe.Reached
 		}
 		return probe.Blocked
 	case probe.Route, probe.Interface:
 		return probe.Failed
-	case probe.TCP, probe.UDP, probe.DNS:
+	case probe.TCP, probe.UDP, probe.DNS, probe.BoundUDP, probe.BoundTCP, probe.BoundConnect:
 	}
 	protocol := "TCP"
 	if t.Kind == probe.UDP {
@@ -323,6 +349,14 @@ func (c *Cluster) Reach(path string, t probe.Target) probe.Outcome {
 	to, found := c.destination(host, port, protocol)
 	if c.Open[address] {
 		to.listening, found = true, true
+	}
+	if to.node != "" && protocol == "UDP" {
+		found = c.canaryAt(address, t.Query)
+		if found && c.CanaryStops && c.restricted(from) {
+			clear(c.NodeCanaries)
+			found = false
+		}
+		to.listening = found
 	}
 	if !found {
 		return probe.TimedOut

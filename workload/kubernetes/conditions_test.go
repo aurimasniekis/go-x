@@ -119,6 +119,7 @@ func smallRange(tb testing.TB, e *env) *kubernetes.Platform {
 		FirstPort: firstPort, LastPort: firstPort + 2, ClosedPort: 9999, Controller: e.gw,
 	}, kubernetes.Namespaces{Workload: "work", Control: "ctl"}, e.network, "example.com/podgate:v1",
 		kubernetes.WithGatewayIngress(), kubernetes.WithCanary(canary), kubernetes.WithCallTimeout(time.Second),
+		kubernetes.WithNodeCanary(5111),
 		kubernetes.WithStopTimeout(time.Second), kubernetes.WithGateTimeout(3*time.Second))
 	if err != nil {
 		tb.Fatal(err)
@@ -407,7 +408,7 @@ func withoutGuard(tb testing.TB, e *env) *kubernetes.Platform {
 		Namespace: "gw", Selector: map[string]string{"app": "gateway"},
 		FirstPort: firstPort, LastPort: lastPort, ClosedPort: 9999, Controller: e.gw,
 	}, kubernetes.Namespaces{Workload: "work", Control: "ctl"}, e.network, "example.com/podgate:v1",
-		kubernetes.WithCanary(canary), kubernetes.WithGateTimeout(500*time.Millisecond),
+		kubernetes.WithCanary(canary), kubernetes.WithGateTimeout(500*time.Millisecond), kubernetes.WithNodeCanary(5111),
 		kubernetes.WithCallTimeout(time.Second))
 	if err != nil {
 		tb.Fatal(err)

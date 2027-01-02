@@ -29,6 +29,7 @@ type podSpec struct {
 	TerminationGracePeriodSeconds *int64              `json:"terminationGracePeriodSeconds,omitempty"`
 	SecurityContext               *podSecurityContext `json:"securityContext,omitempty"`
 	NodeName                      string              `json:"nodeName,omitempty"`
+	ActiveDeadlineSeconds         *int64              `json:"activeDeadlineSeconds,omitempty"`
 	NodeSelector                  map[string]string   `json:"nodeSelector,omitempty"`
 	Affinity                      any                 `json:"affinity,omitempty"`
 	RuntimeClassName              string              `json:"runtimeClassName,omitempty"`

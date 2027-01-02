@@ -42,6 +42,7 @@ const (
 	suffixControl = "-ctl"
 	suffixHost    = "-host"
 	suffixPeer    = "-peer"
+	suffixCanary  = "-cny"
 )
 
 const (

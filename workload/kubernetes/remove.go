@@ -33,7 +33,7 @@ func (p *Platform) expected(g generation, part string, m *objectMeta) bool {
 	case partAnchor, partWorkload, partService:
 		return m.Name == g.name
 	case partControl:
-		return m.Name == g.name+suffixControl || m.Name == g.name+suffixHost
+		return m.Name == g.name+suffixControl || m.Name == g.name+suffixHost || m.Name == g.name+suffixCanary
 	case partPeer:
 		return m.Name == g.name+suffixPeer
 	case partFiles:

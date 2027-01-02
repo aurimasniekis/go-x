@@ -91,6 +91,11 @@ func (in *instance) Start(ctx context.Context) error {
 		return fmt.Errorf("%w: the workload was started or closed", ErrState)
 	}
 	if err := in.start(ctx); err != nil {
+		// The Pod can be removed while it is being started, by whoever
+		// found it ended first.
+		if kube.IsNotFound(err) && !errors.Is(err, isolation.ErrRefused) {
+			err = fmt.Errorf("%w: %w", in.refuse(isolation.VerifiedFirst, "the Pod or an object of it is gone"), err)
+		}
 		if derr := in.discard(ctx); derr != nil {
 			return fmt.Errorf("%w; cleanup: %w", err, derr)
 		}

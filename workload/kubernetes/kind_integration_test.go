@@ -145,6 +145,9 @@ func prepareCluster(cluster string) error {
 		"--user", "65532", kindState.image, "/podgate", "serve", "--tcp", sink, "--udp", sink); err != nil {
 		return err
 	}
+	if err := nodeCanaries(ctx); err != nil {
+		return err
+	}
 	ips, err := run(ctx, "", "docker", "inspect", kindState.canary, "-f",
 		"{{range .NetworkSettings.Networks}}{{.IPAddress}} {{.GlobalIPv6Address}}{{end}}")
 	if err != nil {
@@ -161,6 +164,42 @@ func prepareCluster(cluster string) error {
 		return errors.New("the canary has no address")
 	}
 	return nil
+}
+
+// nodeCanaryPort is the port of the DaemonSet of docs/canary.md.
+const nodeCanaryPort = 5111
+
+// nodeCanaries applies the DaemonSet of docs/canary.md with the image that was
+// built.
+func nodeCanaries(ctx context.Context) error {
+	data, err := os.ReadFile("docs/canary.md")
+	if err != nil {
+		return err
+	}
+	blocks := yamlBlocks(string(data))
+	if len(blocks) != 1 {
+		return errors.New("docs/canary.md has no single yaml block")
+	}
+	manifest := "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: gox-canary\n" +
+		"  labels: {pod-security.kubernetes.io/enforce: privileged}\n---\n" +
+		strings.Replace(blocks[0], "registry.example.com/podgate:0.1.0", kindState.image, 1)
+	if _, err := run(ctx, manifest, "kubectl", "apply", "-f", "-"); err != nil {
+		return err
+	}
+	_, err = run(ctx, "", "kubectl", "-n", "gox-canary", "rollout", "status", "daemonset/gox-canary", "--timeout=180s")
+	return err
+}
+
+// yamlBlocks are the yaml blocks of a Markdown file.
+func yamlBlocks(text string) []string {
+	var out []string
+	for _, part := range strings.Split(text, "```yaml\n")[1:] {
+		block, _, closed := strings.Cut(part, "```")
+		if closed {
+			out = append(out, block)
+		}
+	}
+	return out
 }
 
 // adminClient reads the kubeconfig of the cluster.
@@ -298,6 +337,7 @@ type site struct {
 	suffix                 string
 	work, ctl, gw, account string
 	rbac                   string
+	hostNamespace          string // of WithHostControl, instead of the canaries on the nodes
 	faults                 *faults
 	gateway                *kindGateway
 }
@@ -319,13 +359,17 @@ func rbacOf(t *testing.T, s *site) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, block, found := strings.Cut(string(data), "```yaml\n")
-	block, _, closed := strings.Cut(block, "```")
-	if !found || !closed {
-		t.Fatal("docs/rbac.md has no yaml block")
+	blocks := yamlBlocks(string(data))
+	if len(blocks) != 2 {
+		t.Fatal("docs/rbac.md does not have its two yaml blocks")
 	}
+	return s.named(blocks[0])
+}
+
+// named puts the names of a site into a block of docs/rbac.md.
+func (s *site) named(block string) string {
 	return strings.NewReplacer(
-		"workloads", s.work, "controls", s.ctl, "gateways", s.gw,
+		"workloads", s.work, "controls", s.ctl, "gateways", s.gw, "namespace: nodes", "namespace: nodes-"+s.suffix,
 		"namespace: platform", "namespace: "+s.account, "name: gox-platform", "name: gox-platform-"+s.suffix,
 	).Replace(block)
 }
@@ -395,6 +439,14 @@ func (s *site) network(t *testing.T) *calico.Network {
 	return n
 }
 
+// nodeCanary is how the platform of a site learns about UDP to its nodes.
+func (s *site) nodeCanary() kubernetes.Option {
+	if s.hostNamespace != "" {
+		return kubernetes.WithHostControl(s.hostNamespace)
+	}
+	return kubernetes.WithNodeCanary(nodeCanaryPort)
+}
+
 // platform is a Platform as a program would build it after it started.
 func (s *site) platform(t *testing.T, opts ...kubernetes.Option) *kubernetes.Platform {
 	t.Helper()
@@ -404,7 +456,7 @@ func (s *site) platform(t *testing.T, opts ...kubernetes.Option) *kubernetes.Pla
 	}
 	all := append([]kubernetes.Option{
 		kubernetes.WithCanary(canaries...), kubernetes.WithGatewayIngress(), kubernetes.WithStopTimeout(2 * time.Second),
-		kubernetes.WithCheckInterval(3 * time.Second), kubernetes.WithLostAfter(20 * time.Second),
+		kubernetes.WithCheckInterval(3 * time.Second), kubernetes.WithLostAfter(20 * time.Second), s.nodeCanary(),
 	}, opts...)
 	p, err := kubernetes.New(s.api(), s.gatewayAt(kindFirst, kindLast), kubernetes.Namespaces{Workload: s.work, Control: s.ctl},
 		s.network(t), kindState.image, all...)
@@ -597,7 +649,9 @@ func TestIntegrationKindFelixSettings(t *testing.T) {
 // ports of its one workload are known before it starts: port 80, 443 and 53.
 func (s *site) narrow(t *testing.T, opts ...kubernetes.Option) *kubernetes.Platform {
 	t.Helper()
-	all := append([]kubernetes.Option{kubernetes.WithGatewayIngress(), kubernetes.WithStopTimeout(2 * time.Second)}, opts...)
+	all := append([]kubernetes.Option{
+		kubernetes.WithGatewayIngress(), kubernetes.WithStopTimeout(2 * time.Second), s.nodeCanary(),
+	}, opts...)
 	p, err := kubernetes.New(s.api(), s.gatewayAt(kindFirst, kindFirst+2), kubernetes.Namespaces{Workload: s.work, Control: s.ctl},
 		s.network(t), kindState.image, all...)
 	if err != nil {
@@ -790,7 +844,7 @@ func TestIntegrationKindGateway(t *testing.T) {
 	t.Run("without an ingress policy", func(t *testing.T) {
 		bare := newSite(t, "unguarded")
 		q, err := kubernetes.New(bare.api(), bare.gatewayAt(kindFirst, kindLast),
-			kubernetes.Namespaces{Workload: bare.work, Control: bare.ctl}, bare.network(t), kindState.image)
+			kubernetes.Namespaces{Workload: bare.work, Control: bare.ctl}, bare.network(t), kindState.image, bare.nodeCanary())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1005,7 +1059,8 @@ func TestIntegrationKindPorts(t *testing.T) {
 	t.Parallel()
 	s := newSite(t, "ports")
 	p, err := kubernetes.New(s.api(), s.gatewayAt(kindFirst, kindFirst+2), kubernetes.Namespaces{Workload: s.work, Control: s.ctl},
-		s.network(t), kindState.image, kubernetes.WithGatewayIngress(), kubernetes.WithStopTimeout(2*time.Second))
+		s.network(t), kindState.image, kubernetes.WithGatewayIngress(), kubernetes.WithStopTimeout(2*time.Second),
+		s.nodeCanary())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1038,24 +1093,20 @@ func TestIntegrationKindHostControl(t *testing.T) {
 	s := newSite(t, "host")
 	ns := "nodes-" + s.suffix
 	namespace(t, ns, "privileged")
-	kubectl(t, fmt.Sprintf(`apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata: {name: gox-platform, namespace: %[1]s}
-rules:
-  - {apiGroups: [""], resources: [pods, configmaps], verbs: [get, list, create, delete]}
-  - {apiGroups: [""], resources: [pods/log], verbs: [get]}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata: {name: gox-platform, namespace: %[1]s}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: gox-platform}
-subjects: [{kind: ServiceAccount, name: platform, namespace: %[2]s}]
-`, ns, s.account), "apply", "-f", "-")
-	p := s.platform(t, kubernetes.WithHostControl(ns))
+	data, err := os.ReadFile("docs/rbac.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kubectl(t, s.named(yamlBlocks(string(data))[1]), "apply", "-f", "-")
+	s.hostNamespace = ns
+	p := s.platform(t)
 	l := s.launch("host")
 	in := prepared(t, p, l)
 	for _, f := range in.Report().Findings {
-		t.Logf("%s %s %v %s", f.Guarantee, f.Level, f.Evidence, f.Detail)
+		t.Logf("%s %s %v %v %s", f.Guarantee, f.Level, f.Evidence, f.Probes, f.Detail)
+		if f.Guarantee == isolation.NoHost && (f.Level != isolation.Enforced || !slices.Contains(f.Probes, "udp")) {
+			t.Errorf("no_host = %s %v", f.Level, f.Probes)
+		}
 	}
 	if err := in.Close(t.Context()); err != nil {
 		t.Error(err)
@@ -1262,7 +1313,9 @@ spec:
 		return isolationtest.Fixture{
 			Platform: p,
 			Launch:   s.launch("conform"),
-			Objects:  s.objectsOf,
+			// A node has a route to its Pods.
+			HostRoutesBack: true,
+			Objects:        s.objectsOf,
 			Workload: func(ctx context.Context, id string, generation int64) (isolationtest.State, error) {
 				name := kubernetes.NameOf("gox", id, generation)
 				var pod kindPod
