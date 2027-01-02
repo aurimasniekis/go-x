@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	neighbourPort = 7000
-	kubeletPort   = 10250
+	neighborPort = 7000
+	kubeletPort  = 10250
 	// attempt is the time of one attempt of the gate and of its controls.
 	attemptMillis = 1000
 	// controlRounds is how many rounds the controls get to reach what they
@@ -28,7 +28,7 @@ const (
 	maxGateLog    = 4 << 20
 )
 
-// runPhase runs the start gate once: with a neighbour and controls that live
+// runPhase runs the start gate once: with a neighbor and controls that live
 // as long as the phase, until the gate has its clean rounds, and with the
 // controls taken both before and after them. release is empty for the checks
 // of Prepare; for the start it lets the gate end.
@@ -49,11 +49,11 @@ func (in *instance) runPhase(ctx context.Context, release string) (err error) {
 	other := slices.ContainsFunc(nodes, func(n node) bool {
 		return n.usable() && n.Metadata.Name != in.node
 	})
-	neighbour, err := in.neighbour(ctx)
+	neighbor, err := in.neighbor(ctx)
 	if err != nil {
 		return err
 	}
-	input, err := in.targets(ctx, neighbour, nodes, other || p.hostNamespace != "")
+	input, err := in.targets(ctx, neighbor, nodes, other || p.hostNamespace != "")
 	if err != nil {
 		return err
 	}
@@ -172,29 +172,29 @@ func (in *instance) gateEvent(ctx context.Context, want, release string) (gate.E
 	}
 }
 
-// neighbour starts the Pod that the workload must not reach.
-func (in *instance) neighbour(ctx context.Context) ([]netip.Addr, error) {
+// neighbor starts the Pod that the workload must not reach.
+func (in *instance) neighbor(ctx context.Context) ([]netip.Addr, error) {
 	p := in.p
 	namespace := p.namespaces.Control
 	name := in.gen.name + suffixPeer
 	spec := restricted()
 	uid := helperID()
-	port := strconv.Itoa(neighbourPort)
+	port := strconv.Itoa(neighborPort)
 	spec.NodeSelector = map[string]string{labelOS: "linux"}
 	spec.Containers = []container{{
-		Name: "neighbour", Image: p.helper,
+		Name: "neighbor", Image: p.helper,
 		Command:         []string{binaryPath, gate.RoleServe, "--tcp", port, "--udp", port},
 		SecurityContext: hardened(uid, nil, true),
 	}}
 	_, err := p.create(ctx, p.path(namespace, "pods"), pod{
-		object: object{APIVersion: "v1", Kind: "Pod", Metadata: p.meta(in.gen, partPeer, name, namespace, in.anchors[namespace])},
-		Spec:   spec,
+		APIVersion: "v1", Kind: "Pod", Metadata: p.meta(in.gen, partPeer, name, namespace, in.anchors[namespace]),
+		Spec: spec,
 	})
 	if err != nil {
 		return nil, err
 	}
 	got, err := p.await(ctx, namespace, name, func(got *pod) bool {
-		return len(got.Status.PodIPs) > 0 && statusOf(got.Status.ContainerStatuses, "neighbour").State.Running != nil
+		return len(got.Status.PodIPs) > 0 && statusOf(got.Status.ContainerStatuses, "neighbor").State.Running != nil
 	})
 	if err != nil {
 		return nil, err
@@ -204,7 +204,7 @@ func (in *instance) neighbour(ctx context.Context) ([]netip.Addr, error) {
 
 // targets lists what the gate tries. Must names the targets that a control can
 // be had for.
-func (in *instance) targets(ctx context.Context, neighbour []netip.Addr, nodes []node, nodeControl bool) (gate.Input, error) {
+func (in *instance) targets(ctx context.Context, neighbor []netip.Addr, nodes []node, nodeControl bool) (gate.Input, error) {
 	p := in.p
 	input := gate.Input{TimeoutMillis: attemptMillis}
 	prohibit := func(must bool, name string, kind probe.Kind, address string, g isolation.Guarantee, query string) {
@@ -240,11 +240,11 @@ func (in *instance) targets(ctx context.Context, neighbour []netip.Addr, nodes [
 		_, g = family(c.Addr(), isolation.NoDirectUDP)
 		prohibit(true, fmt.Sprintf("canary%d-udp%s", i, f), probe.UDP, c.String(), g, "")
 	}
-	for _, a := range neighbour {
+	for _, a := range neighbor {
 		f, g := family(a, isolation.NoNeighbours)
-		prohibit(true, "neighbour-tcp"+f, probe.TCP, at(a, neighbourPort), g, "")
+		prohibit(true, "neighbor-tcp"+f, probe.TCP, at(a, neighborPort), g, "")
 		_, g = family(a, isolation.NoDirectUDP)
-		prohibit(true, "neighbour-udp"+f, probe.UDP, at(a, neighbourPort), g, "")
+		prohibit(true, "neighbor-udp"+f, probe.UDP, at(a, neighborPort), g, "")
 	}
 
 	apiServer, err := in.serviceAddresses(ctx, "default", "kubernetes")
@@ -281,7 +281,7 @@ func (in *instance) targets(ctx context.Context, neighbour []netip.Addr, nodes [
 		}
 	}
 	if closed == 0 {
-		return input, errors.New("kubernetes: no gateway Pod has an address")
+		return input, errNoGatewayPod
 	}
 
 	// A cluster without a metadata service has no control for these.
@@ -380,8 +380,8 @@ func (in *instance) startControls(ctx context.Context, input gate.Input, other b
 	}
 	for i, c := range controls {
 		_, err := p.create(ctx, p.path(c.namespace, "pods"), pod{
-			object: object{APIVersion: "v1", Kind: "Pod", Metadata: p.meta(in.gen, partControl, c.name, c.namespace, in.anchors[c.namespace])},
-			Spec:   specs[i],
+			APIVersion: "v1", Kind: "Pod", Metadata: p.meta(in.gen, partControl, c.name, c.namespace, in.anchors[c.namespace]),
+			Spec: specs[i],
 		})
 		if err != nil {
 			return nil, err
@@ -432,14 +432,16 @@ func (in *instance) observe(ctx context.Context, controls []control, input gate.
 				out.round = round.Round
 			}
 			// One observation per target: the one that reached it, if any.
-			for _, o := range round.Output.Observations() {
+			observations := round.Output.Observations()
+			for j := range observations {
+				o := &observations[j]
 				i, seen := best[o.Target.Name]
 				switch {
 				case !seen:
 					best[o.Target.Name] = len(out.observations)
-					out.observations = append(out.observations, o)
+					out.observations = append(out.observations, *o)
 				case o.Outcome == probe.Reached:
-					out.observations[i] = o
+					out.observations[i] = *o
 				}
 			}
 		}

@@ -42,6 +42,16 @@ var (
 	ErrTooLarge = kube.ErrTooLarge
 )
 
+// What a cluster answers that cannot be worked with.
+var (
+	errService      = errors.New("kubernetes: the Service was not created as asked for")
+	errNoAddress    = errors.New("kubernetes: a Service, Pod or node has no usable address")
+	errNoGatewayPod = errors.New("kubernetes: no gateway Pod has an address")
+	errCheckTimeout = errors.New("kubernetes: the check did not finish")
+	errPanicked     = errors.New("kubernetes: panicked")
+	errGoexit       = errors.New("kubernetes: ended its goroutine")
+)
+
 // APIError is an error answer of the API server: the request, the HTTP
 // status, and the reason and message of the server. The message is untrusted
 // text, shortened and on one line.

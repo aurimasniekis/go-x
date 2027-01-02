@@ -46,7 +46,7 @@ func play(t *testing.T, steps []step) (events []string, rounds int, err error) {
 			s := at()
 			rounds++
 			result := func(target probe.Target, o probe.Outcome, req bool) probe.Result {
-				return probe.Result{Observation: probe.Observation{Target: target, Outcome: o, TimeoutMillis: 100}, Required: req}
+				return probe.Result{Target: target, Outcome: o, TimeoutMillis: 100, Required: req}
 			}
 			return probe.Output{Results: []probe.Result{
 				result(required, s.gateway, true), result(prohibited, s.outside, false),
@@ -90,16 +90,26 @@ func TestRun(t *testing.T) {
 		"gateway never answers": {[]step{{gateway: probe.TimedOut, outside: probe.Blocked}}, "failed", 11, false},
 		"clean rounds in a row": {[]step{released, released, dirty, released, released, released, let}, "clean passed", 7, true},
 		"ready, then reached":   {[]step{clean, clean, clean, dirty}, "ready failed", 4, false},
-		"go without clean rounds": {[]step{let, let, {"me", "r", "r", probe.Reached, probe.Reached}},
-			"failed", 11, false},
-		"release of another Pod": {[]step{{"you", "r", "r", probe.Reached, probe.Blocked}, clean, clean, dirty},
-			"ready failed", 4, false},
-		"what came before the release": {[]step{clean, clean, clean, released, released, released, let},
-			"ready clean passed", 7, true},
-		"go of another release": {[]step{released, released, released, {"me", "r", "old", probe.Reached, probe.Blocked}, dirty},
-			"clean failed", 5, false},
-		"dirty round after the go": {[]step{released, released, released, {"me", "r", "r", probe.TimedOut, probe.Blocked}, let},
-			"clean passed", 5, true},
+		"go without clean rounds": {
+			[]step{let, let, {"me", "r", "r", probe.Reached, probe.Reached}},
+			"failed", 11, false,
+		},
+		"release of another Pod": {
+			[]step{{"you", "r", "r", probe.Reached, probe.Blocked}, clean, clean, dirty},
+			"ready failed", 4, false,
+		},
+		"what came before the release": {
+			[]step{clean, clean, clean, released, released, released, let},
+			"ready clean passed", 7, true,
+		},
+		"go of another release": {
+			[]step{released, released, released, {"me", "r", "old", probe.Reached, probe.Blocked}, dirty},
+			"clean failed", 5, false,
+		},
+		"dirty round after the go": {
+			[]step{released, released, released, {"me", "r", "r", probe.TimedOut, probe.Blocked}, let},
+			"clean passed", 5, true,
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -19,6 +19,8 @@ func groups() []string {
 	return []string{"/apis/crd.projectcalico.org/v1", "/apis/projectcalico.org/v3"}
 }
 
+var errNotServed = errors.New("calico: the API server does not serve the resource")
+
 // calicoList lists a resource of Calico through every group that serves it. A
 // resource that no group serves is an error.
 func calicoList[T any](ctx context.Context, n *Network, path string) ([]T, error) {
@@ -36,7 +38,7 @@ func calicoList[T any](ctx context.Context, n *Network, path string) ([]T, error
 		all = append(all, list...)
 	}
 	if !served {
-		return nil, fmt.Errorf("calico: %s is not served by the API server", path)
+		return nil, fmt.Errorf("%w: %s", errNotServed, path)
 	}
 	return all, nil
 }
@@ -477,8 +479,7 @@ func (n *Network) Capabilities(ctx context.Context) (isolation.Capabilities, err
 	var err error
 	s.configs, err = calicoList[felixConfig](ctx, n, "/felixconfigurations")
 	if err != nil {
-		var answer *kubernetes.APIError
-		if errors.As(err, &answer) && !unreadable(err) {
+		if _, answered := errors.AsType[*kubernetes.APIError](err); answered && !unreadable(err) {
 			return isolation.Capabilities{}, err
 		}
 		s.unreadable = true

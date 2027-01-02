@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -156,12 +157,13 @@ func (c *Cluster) schedule(path string, o Object, k *kubelet) (node string, ok b
 	host := map[string]string{"n1": "172.18.0.2", "n2": "172.18.0.3"}[node]
 	var ips []string
 	spec, _ := o["spec"].(Object)
-	if spec["hostNetwork"] == true {
+	switch {
+	case spec["hostNetwork"] == true:
 		ips = []string{host}
-	} else if len(c.free) >= 2 {
+	case len(c.free) >= 2:
 		ips, c.free = slices.Clone(c.free[len(c.free)-2:]), c.free[:len(c.free)-2]
 		k.addresses = ips
-	} else {
+	default:
 		c.serial++
 		ips = []string{fmt.Sprintf("10.244.%d.%d", c.serial/200, c.serial%200+10), fmt.Sprintf("fd00:10:244::%x", c.serial+256)}
 		k.addresses = ips
@@ -185,19 +187,23 @@ func (c *Cluster) phase(path, uid, phase string) {
 	})
 }
 
+var errFake = errors.New("fake cluster")
+
+func wrap(err error) error { return fmt.Errorf("%w: %w", errFake, err) }
+
 // assemble runs the real init container over the ConfigMaps of the Pod.
 func (c *Cluster) assemble(namespace string, o Object) (map[string][]byte, error) {
 	dir, err := os.MkdirTemp("", "assemble")
 	if err != nil {
-		return nil, err
+		return nil, wrap(err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	from, to := filepath.Join(dir, "chunks"), filepath.Join(dir, "files")
 	if err := os.MkdirAll(from, 0o700); err != nil {
-		return nil, err
+		return nil, wrap(err)
 	}
 	if err := os.MkdirAll(to, 0o700); err != nil {
-		return nil, err
+		return nil, wrap(err)
 	}
 	data, _ := json.Marshal(o["spec"])
 	var spec struct {
@@ -209,26 +215,26 @@ func (c *Cluster) assemble(namespace string, o Object) (map[string][]byte, error
 		}
 	}
 	if err := json.Unmarshal(data, &spec); err != nil {
-		return nil, err
+		return nil, wrap(err)
 	}
 	for _, v := range spec.Volumes {
 		for _, s := range v.Projected.Sources {
 			m := c.Get("/api/v1/namespaces/" + namespace + "/configmaps/" + s.ConfigMap.Name)
 			if m == nil {
-				return nil, fmt.Errorf("no ConfigMap %s", s.ConfigMap.Name)
+				return nil, fmt.Errorf("%w: no ConfigMap %s", errFake, s.ConfigMap.Name)
 			}
 			for k, v := range Labels(m, "data") {
 				if err := os.WriteFile(filepath.Join(from, k), []byte(v), 0o600); err != nil {
-					return nil, err
+					return nil, wrap(err)
 				}
 			}
 			for k, v := range Labels(m, "binaryData") {
 				content, err := base64.StdEncoding.DecodeString(v)
 				if err != nil {
-					return nil, err
+					return nil, wrap(err)
 				}
 				if err := os.WriteFile(filepath.Join(from, k), content, 0o600); err != nil {
-					return nil, err
+					return nil, wrap(err)
 				}
 			}
 		}
@@ -236,7 +242,7 @@ func (c *Cluster) assemble(namespace string, o Object) (map[string][]byte, error
 	var stderr bytes.Buffer
 	if code := gate.Main(context.Background(), []string{gate.RoleAssemble, "--from", from, "--to", to},
 		func(string) string { return "" }, io.Discard, &stderr); code != 0 {
-		return nil, fmt.Errorf("assemble: %s", stderr.String())
+		return nil, fmt.Errorf("%w: assemble: %s", errFake, stderr.String())
 	}
 	files := map[string][]byte{}
 	for _, container := range containers(o, "containers") {
@@ -245,7 +251,7 @@ func (c *Cluster) assemble(namespace string, o Object) (map[string][]byte, error
 			m, _ := v.(Object)
 			content, err := os.ReadFile(filepath.Join(to, Text(m, "subPath")))
 			if err != nil {
-				return nil, err
+				return nil, wrap(err)
 			}
 			files[Text(m, "mountPath")] = content
 		}
@@ -257,7 +263,7 @@ func (c *Cluster) assemble(namespace string, o Object) (map[string][]byte, error
 func (c *Cluster) Files(path string) (map[string][]byte, error) {
 	o := c.Get(path)
 	if o == nil {
-		return nil, fmt.Errorf("no Pod %s", path)
+		return nil, fmt.Errorf("%w: no Pod %s", errFake, path)
 	}
 	return c.assemble(strings.Split(path, "/")[4], o)
 }
@@ -334,7 +340,7 @@ func (c *Cluster) workload(ctx context.Context, path, namespace string, o Object
 	for _, init := range containers(o, "initContainers") {
 		name := Text(init, "name")
 		if name == "assemble" {
-			if _, err := c.assemble(namespace, o); err != nil {
+			if _, err := c.assemble(namespace, o); err != nil { //nolint:contextcheck // a local step
 				c.state(path, uid, "initContainerStatuses", name, terminated(1))
 				c.phase(path, uid, "Failed")
 				return
@@ -393,6 +399,6 @@ func sleep(ctx context.Context, d time.Duration) error {
 	case <-time.After(d):
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("sleep: %w", ctx.Err())
 	}
 }

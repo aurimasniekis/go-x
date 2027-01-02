@@ -217,7 +217,7 @@ func (in *instance) watchStart() {
 		for ctx.Err() == nil {
 			err := in.p.api.Watch(ctx, in.p.path(in.p.namespaces.Workload, "pods"), q, in.signal, retry)
 			if ctx.Err() == nil {
-				in.p.config.log.Debug("kubernetes: watch of the Pod ended", "error", err)
+				in.p.log.Debug("kubernetes: watch of the Pod ended", "error", err)
 				retry(ctx)
 			}
 		}
@@ -228,7 +228,7 @@ func (in *instance) watchStart() {
 			// at intervals.
 			err := in.p.networkWatch(ctx, in.rules, in.signal)
 			if ctx.Err() == nil {
-				in.p.config.log.Debug("kubernetes: watch of the network ended", "error", err)
+				in.p.log.Debug("kubernetes: watch of the network ended", "error", err)
 				select {
 				case <-in.p.clock.After(in.p.interval):
 				case <-ctx.Done():
@@ -262,7 +262,7 @@ func (in *instance) watch(ctx context.Context) {
 		select {
 		case v = <-result:
 		case <-in.p.clock.After(left):
-			v = verdict{unknown: errors.New("the check did not finish")}
+			v = verdict{unknown: errCheckTimeout}
 		case <-ctx.Done():
 		}
 		cancel()
@@ -271,7 +271,7 @@ func (in *instance) watch(ctx context.Context) {
 		}
 		switch {
 		case v.broken != "":
-			in.breakWith(v.broken)
+			in.breakWith(v.broken) //nolint:contextcheck // it goes on without the watcher
 			return
 		case v.ended:
 			in.finishEnded(ctx, v)
@@ -279,10 +279,10 @@ func (in *instance) watch(ctx context.Context) {
 		case v.unknown == nil:
 			good = in.p.clock.Now()
 		case in.p.clock.Now().Sub(good) >= in.p.lostAfter:
-			in.breakWith("the isolation could not be checked for too long: " + v.unknown.Error())
+			in.breakWith("the isolation could not be checked for too long: " + v.unknown.Error()) //nolint:contextcheck // as above
 			return
 		default:
-			in.p.config.log.Warn("kubernetes: check failed", "workload", in.gen.id, "error", v.unknown)
+			in.p.log.Warn("kubernetes: check failed", "workload", in.gen.id, "error", v.unknown)
 		}
 		wait := min(in.p.interval, in.p.lostAfter-in.p.clock.Now().Sub(good))
 		select {
@@ -307,8 +307,7 @@ type verdict struct {
 // transient reports an error that says nothing about the cluster: the server
 // did not answer or asked to come back.
 func transient(err error) bool {
-	var answer *APIError
-	if errors.As(err, &answer) {
+	if answer, ok := errors.AsType[*APIError](err); ok {
 		return answer.Status >= 500 || answer.Status == 429 || answer.Status == 408
 	}
 	var transport *url.Error
@@ -405,7 +404,7 @@ func (in *instance) detach(ctx context.Context) error {
 // objects stay until Close.
 func (in *instance) finishEnded(ctx context.Context, v verdict) {
 	if err := in.detach(ctx); err != nil && ctx.Err() == nil {
-		in.p.config.log.Warn("kubernetes: detach failed", "workload", in.gen.id, "error", err)
+		in.p.log.Warn("kubernetes: detach failed", "workload", in.gen.id, "error", err)
 	}
 	in.mu.Lock()
 	defer in.mu.Unlock()
@@ -448,14 +447,14 @@ func (in *instance) breakWith(why string) {
 	in.reason = reason
 	close(in.broken)
 	in.mu.Unlock()
-	in.p.config.log.Warn("kubernetes: isolation broken", "workload", in.gen.id, "generation", in.gen.generation, "reason", kube.Clean(why))
+	in.p.log.Warn("kubernetes: isolation broken", "workload", in.gen.id, "generation", in.gen.generation, "reason", kube.Clean(why))
 
 	// It goes on when the instance is closed in the meantime.
 	ctx, cancel := context.WithTimeout(context.Background(), in.p.callTimeout+in.p.stopTimeout)
 	defer cancel()
 	// Connections first: they outlive every policy.
 	if err := in.detach(ctx); err != nil {
-		in.p.config.log.Warn("kubernetes: detach failed", "workload", in.gen.id, "error", err)
+		in.p.log.Warn("kubernetes: detach failed", "workload", in.gen.id, "error", err)
 	}
 	code, err := in.p.stopPod(ctx, in.p.namespaces.Workload, in.gen.name, in.podUID)
 	in.mu.Lock()
@@ -571,7 +570,7 @@ func (in *instance) discard(ctx context.Context) error {
 		}
 		in.mu.Unlock()
 		if running {
-			in.breakWith("the workload could not be removed: " + err.Error())
+			in.breakWith("the workload could not be removed: " + err.Error()) //nolint:contextcheck // it has a time of its own
 		}
 		return err
 	}
@@ -588,6 +587,4 @@ func (in *instance) discard(ctx context.Context) error {
 	return nil
 }
 
-var (
-	_ isolation.Instance = (*instance)(nil)
-)
+var _ isolation.Instance = (*instance)(nil)

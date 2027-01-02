@@ -26,7 +26,7 @@ import (
 const (
 	RoleGate     = "gate"     // the start gate
 	RoleControl  = "control"  // probe the targets from a Pod without the policy
-	RoleServe    = "serve"    // answer TCP and UDP: the neighbour
+	RoleServe    = "serve"    // answer TCP and UDP: the neighbor
 	RoleHold     = "hold"     // do nothing until stopped
 	RoleAssemble = "assemble" // write the injected files
 	RoleVsock32  = "vsock32"  // try a vsock socket through the 32-bit entry
@@ -139,7 +139,7 @@ func try32(ctx context.Context) (probe.Outcome, string) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	err = exec.CommandContext(ctx, self, RoleVsock32).Run() //nolint:gosec // the binary itself
+	err = exec.CommandContext(ctx, self, RoleVsock32).Run()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
@@ -168,10 +168,10 @@ func control(ctx context.Context, input string, rounds int, interval time.Durati
 	if err := json.Unmarshal([]byte(input), &in); err != nil {
 		return fmt.Errorf("control: %w", err)
 	}
-	for n := 1; ; n++ {
+	for n := 1; ctx.Err() == nil; n++ {
 		out, err := Probe(ctx, in)
 		if ctx.Err() != nil {
-			return nil
+			break
 		}
 		if err != nil {
 			return fmt.Errorf("control: %w", err)
@@ -182,12 +182,14 @@ func control(ctx context.Context, input string, rounds int, interval time.Durati
 		if n == rounds {
 			// Stay, so that the log stays readable while the Pod runs.
 			<-ctx.Done()
-			return nil
+			break
 		}
-		if err := sleep(ctx, interval); err != nil {
-			return nil //nolint:nilerr // stopped
+		select {
+		case <-time.After(interval):
+		case <-ctx.Done():
 		}
 	}
+	return nil //nolint:nilerr // stopped, which is how it ends
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -220,10 +222,12 @@ func readInput(name string) (Input, bool, error) {
 	return ParseInput(data)
 }
 
+var errInputSize = errors.New("the input is too large")
+
 // ParseInput reads an [Input] strictly.
 func ParseInput(data []byte) (Input, bool, error) {
 	if len(data) > maxFile {
-		return Input{}, false, fmt.Errorf("the input is larger than %d bytes", maxFile)
+		return Input{}, false, fmt.Errorf("%w: over %d bytes", errInputSize, maxFile)
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
@@ -287,12 +291,18 @@ func serve(ctx context.Context, tcp, udp string, out io.Writer) error {
 		}
 	}
 	var lc net.ListenConfig
+	var open []io.Closer
+	defer func() {
+		for _, c := range open {
+			_ = c.Close()
+		}
+	}()
 	for _, port := range tp {
 		l, err := lc.Listen(ctx, "tcp", ":"+strconv.Itoa(port))
 		if err != nil {
 			return fmt.Errorf("listen: %w", err)
 		}
-		defer func() { _ = l.Close() }()
+		open = append(open, l)
 		go func() {
 			for {
 				c, err := l.Accept()
@@ -323,7 +333,7 @@ func serve(ctx context.Context, tcp, udp string, out io.Writer) error {
 			if err != nil {
 				return fmt.Errorf("listen: %w", err)
 			}
-			defer func() { _ = pc.Close() }()
+			open = append(open, pc)
 			go func() {
 				buf := make([]byte, 1500)
 				for {
@@ -393,7 +403,7 @@ func assemble(from, to string, f File) (err error) {
 	name := filepath.Join(to, f.Name)
 	out, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return err
+		return fmt.Errorf("create: %w", err)
 	}
 	defer func() { err = errors.Join(err, out.Close()) }()
 	sum := sha256.New()
@@ -404,10 +414,10 @@ func assemble(from, to string, f File) (err error) {
 		}
 		data, err := os.ReadFile(filepath.Join(from, chunk))
 		if err != nil {
-			return err
+			return fmt.Errorf("chunk: %w", err)
 		}
 		if _, err := io.MultiWriter(out, sum).Write(data); err != nil {
-			return err
+			return fmt.Errorf("write: %w", err)
 		}
 		size += int64(len(data))
 	}
@@ -415,5 +425,8 @@ func assemble(from, to string, f File) (err error) {
 		return errContent
 	}
 	// After writing, so that the umask does not apply.
-	return out.Chmod(fs.FileMode(f.Mode) & fs.ModePerm)
+	if err := out.Chmod(fs.FileMode(f.Mode) & fs.ModePerm); err != nil {
+		return fmt.Errorf("mode: %w", err)
+	}
+	return nil
 }

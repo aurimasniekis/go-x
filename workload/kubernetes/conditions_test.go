@@ -25,8 +25,8 @@ type policyObject = fakecluster.Object
 func (e *env) name(l isolation.Launch) string { return kubernetes.NameOf("gox", l.ID, l.Generation) }
 
 // egressPorts are the ports that the egress policy of a generation names.
-func (e *env) egressPorts(t testing.TB, l isolation.Launch) []int {
-	t.Helper()
+func (e *env) egressPorts(tb testing.TB, l isolation.Launch) []int {
+	tb.Helper()
 	o := e.c.Get(policyPath + e.name(l))
 	var out []int
 	egress, _ := fakecluster.Map(o, "spec")["egress"].([]any)
@@ -39,6 +39,23 @@ func (e *env) egressPorts(t testing.TB, l isolation.Launch) []int {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+func number(o policyObject, key string) int {
+	n, _ := o[key].(float64)
+	return int(n)
+}
+
+func first(v any) policyObject {
+	list, _ := v.([]any)
+	o, _ := list[0].(policyObject)
+	return o
+}
+
+func address(v any) string {
+	o, _ := v.(policyObject)
+	s, _ := o["ip"].(string)
+	return s
 }
 
 // Condition 1: policies name the target ports of the gateway Pods, and a
@@ -55,8 +72,8 @@ func TestCondition1TargetPorts(t *testing.T) {
 	service := e.c.Get("/api/v1/namespaces/gw/services/" + e.name(l))
 	list, _ := fakecluster.Map(service, "spec")["ports"].([]any)
 	for _, v := range list {
-		p := v.(policyObject)
-		if !slices.Contains(ports, int(p["targetPort"].(float64))) || slices.Contains(ports, int(p["port"].(float64))) {
+		p, _ := v.(policyObject)
+		if !slices.Contains(ports, number(p, "targetPort")) || slices.Contains(ports, number(p, "port")) {
 			t.Errorf("Service port %v with target %v against policy %v", p["port"], p["targetPort"], ports)
 		}
 	}
@@ -95,8 +112,8 @@ func TestCondition1TargetPorts(t *testing.T) {
 }
 
 // smallRange is a platform whose gateway has ports for one generation only.
-func smallRange(t testing.TB, e *env) *kubernetes.Platform {
-	t.Helper()
+func smallRange(tb testing.TB, e *env) *kubernetes.Platform {
+	tb.Helper()
 	p, err := kubernetes.New(api(e.c), kubernetes.Gateway{
 		Namespace: "gw", Selector: map[string]string{"app": "gateway"},
 		FirstPort: firstPort, LastPort: firstPort + 2, ClosedPort: 9999, Controller: e.gw,
@@ -104,7 +121,7 @@ func smallRange(t testing.TB, e *env) *kubernetes.Platform {
 		kubernetes.WithGatewayIngress(), kubernetes.WithCanary(canary), kubernetes.WithCallTimeout(time.Second),
 		kubernetes.WithStopTimeout(time.Second), kubernetes.WithGateTimeout(3*time.Second))
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	kubernetes.SetPoll(p, 3*time.Millisecond)
 	return p
@@ -210,7 +227,7 @@ func TestCondition3GatewayMoments(t *testing.T) {
 		in := e.running(t, launch("a"))
 		a, ok := e.gw.attachment("a/1")
 		ips, _ := fakecluster.Map(e.c.Get(e.pod(t)), "status")["podIPs"].([]any)
-		if !ok || len(a.Sources) != 2 || len(ips) != 2 || a.Sources[0].String() != ips[0].(policyObject)["ip"] {
+		if !ok || len(a.Sources) != 2 || len(ips) != 2 || a.Sources[0].String() != address(ips[0]) {
 			t.Fatalf("admitted %v, Pod has %v", a.Sources, ips)
 		}
 		podThere := false
@@ -384,8 +401,8 @@ func TestCondition4OnlyTheWorkloadReachesItsPorts(t *testing.T) {
 
 // withoutGuard is a platform that leaves the ingress policy of the gateway to
 // the application.
-func withoutGuard(t testing.TB, e *env) *kubernetes.Platform {
-	t.Helper()
+func withoutGuard(tb testing.TB, e *env) *kubernetes.Platform {
+	tb.Helper()
 	p, err := kubernetes.New(api(e.c), kubernetes.Gateway{
 		Namespace: "gw", Selector: map[string]string{"app": "gateway"},
 		FirstPort: firstPort, LastPort: lastPort, ClosedPort: 9999, Controller: e.gw,
@@ -393,7 +410,7 @@ func withoutGuard(t testing.TB, e *env) *kubernetes.Platform {
 		kubernetes.WithCanary(canary), kubernetes.WithGateTimeout(500*time.Millisecond),
 		kubernetes.WithCallTimeout(time.Second))
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	kubernetes.SetPoll(p, 3*time.Millisecond)
 	return p
@@ -444,8 +461,9 @@ func TestCondition5EffectiveSettings(t *testing.T) {
 		"a value from elsewhere": {change: func(c *fakecluster.Cluster) {
 			o := fakecluster.DaemonSet("FELIX_DEFAULTENDPOINTTOHOSTACTION", "DROP")
 			spec := fakecluster.Map(fakecluster.Map(fakecluster.Map(o, "spec"), "template"), "spec")
-			container := spec["containers"].([]any)[0].(policyObject)
-			container["env"] = append(container["env"].([]any), policyObject{"name": "FELIX_LOGSEVERITY", "valueFrom": policyObject{}})
+			container := first(spec["containers"])
+			env, _ := container["env"].([]any)
+			container["env"] = append(env, policyObject{"name": "FELIX_LOGSEVERITY", "valueFrom": policyObject{}})
 			c.Put(daemonSetPath, o)
 		}, missing: isolation.NoHost},
 		"the DaemonSet may not be read": {change: func(c *fakecluster.Cluster) {
@@ -589,8 +607,9 @@ func TestCondition7ReadBack(t *testing.T) {
 	t.Parallel()
 	another := func(e *env, l isolation.Launch) {
 		e.c.Change(policyPath+e.name(l), func(o policyObject) {
-			egress := fakecluster.Map(o, "spec")["egress"].([]any)[0].(policyObject)
-			egress["ports"] = append(egress["ports"].([]any), policyObject{"protocol": "TCP", "port": lastPort})
+			egress := first(fakecluster.Map(o, "spec")["egress"])
+			ports, _ := egress["ports"].([]any)
+			egress["ports"] = append(ports, policyObject{"protocol": "TCP", "port": lastPort})
 		})
 	}
 	t.Run("before the start", func(t *testing.T) {
@@ -627,7 +646,7 @@ func TestCondition7ReadBack(t *testing.T) {
 		e.c.Do(func(c *fakecluster.Cluster) {
 			c.Mutate = func(path string, o fakecluster.Object) {
 				if strings.Contains(path, "/gw/networkpolicies/gox-control-") {
-					from := fakecluster.Map(o, "spec")["ingress"].([]any)[0].(policyObject)
+					from := first(fakecluster.Map(o, "spec")["ingress"])
 					delete(from, "from")
 				}
 				if strings.Contains(path, "/work/networkpolicies/gox-default-deny") {

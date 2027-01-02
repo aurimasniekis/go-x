@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -235,7 +237,7 @@ func List[T any](ctx context.Context, c *Client, path, selector string) ([]T, er
 	var all []T
 	next := ""
 	for range maxPages {
-		q := url.Values{"limit": {fmt.Sprint(pageSize)}}
+		q := url.Values{"limit": {strconv.Itoa(pageSize)}}
 		if selector != "" {
 			q.Set("labelSelector", selector)
 		}
@@ -313,15 +315,11 @@ func (c *Client) Watch(ctx context.Context, path string, query url.Values, chang
 
 func (c *Client) watchOnce(ctx context.Context, path string, query url.Values, version *string, changed func()) error {
 	q := url.Values{}
-	for k, v := range query {
-		q[k] = v
-	}
+	maps.Copy(q, query)
 	if *version == "" {
 		var p page
 		l := url.Values{"limit": {"1"}}
-		for k, v := range query {
-			l[k] = v
-		}
+		maps.Copy(l, query)
 		if err := c.do(ctx, http.MethodGet, path, l, "", nil, &p); err != nil {
 			return err
 		}

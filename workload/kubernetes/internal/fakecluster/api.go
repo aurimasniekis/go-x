@@ -347,7 +347,7 @@ func isCollection(path string) bool {
 func selected(o Object, q map[string][]string) bool {
 	if s := q["labelSelector"]; len(s) > 0 && s[0] != "" {
 		labels := Labels(o, "metadata", "labels")
-		for _, pair := range strings.Split(s[0], ",") {
+		for pair := range strings.SplitSeq(s[0], ",") {
 			k, v, _ := strings.Cut(pair, "=")
 			if have, ok := labels[k]; !ok || have != v {
 				return false
@@ -391,7 +391,7 @@ func (c *Cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && isCollection(path):
 		c.list(w, r)
 	default:
-		c.object(w, r, body)
+		c.object(w, r, body) //nolint:contextcheck // Pods outlive the request
 	}
 }
 

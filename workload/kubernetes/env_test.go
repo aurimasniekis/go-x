@@ -95,28 +95,28 @@ type env struct {
 
 var canary = netip.MustParseAddrPort("192.0.2.10:7001")
 
-func newCluster(t testing.TB) *fakecluster.Cluster {
-	t.Helper()
+func newCluster(tb testing.TB) *fakecluster.Cluster {
+	tb.Helper()
 	c := fakecluster.New()
-	t.Cleanup(c.Close)
+	tb.Cleanup(c.Close)
 	c.Do(func(c *fakecluster.Cluster) { c.Open[canary.String()] = true })
 	return c
 }
 
 func api(c *fakecluster.Cluster) kubernetes.API { return kubernetes.API{URL: c.URL()} }
 
-func newNetwork(t testing.TB, c *fakecluster.Cluster) *calico.Network {
-	t.Helper()
+func newNetwork(tb testing.TB, c *fakecluster.Cluster) *calico.Network {
+	tb.Helper()
 	n, err := calico.New(api(c))
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	return n
 }
 
 // platformOn builds a platform as a program would after it started.
-func platformOn(t testing.TB, c *fakecluster.Cluster, gw kubernetes.Controller, n kubernetes.Network, opts ...kubernetes.Option) *kubernetes.Platform {
-	t.Helper()
+func platformOn(tb testing.TB, c *fakecluster.Cluster, gw kubernetes.Controller, n kubernetes.Network, opts ...kubernetes.Option) *kubernetes.Platform {
+	tb.Helper()
 	all := append([]kubernetes.Option{
 		kubernetes.WithCheckInterval(20 * time.Millisecond),
 		kubernetes.WithLostAfter(400 * time.Millisecond),
@@ -131,18 +131,18 @@ func platformOn(t testing.TB, c *fakecluster.Cluster, gw kubernetes.Controller, 
 		FirstPort: firstPort, LastPort: lastPort, ClosedPort: 9999, Controller: gw,
 	}, kubernetes.Namespaces{Workload: "work", Control: "ctl"}, n, "example.com/podgate:v1", all...)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	kubernetes.SetPoll(p, 3*time.Millisecond)
 	return p
 }
 
-func newEnv(t testing.TB, opts ...kubernetes.Option) *env {
-	t.Helper()
-	c := newCluster(t)
+func newEnv(tb testing.TB, opts ...kubernetes.Option) *env {
+	tb.Helper()
+	c := newCluster(tb)
 	gw := &gateway{c: c, attached: map[string]kubernetes.Attachment{}, fail: map[string]func(context.Context) error{}}
-	n := newNetwork(t, c)
-	return &env{c: c, gw: gw, network: n, platform: platformOn(t, c, gw, n, opts...)}
+	n := newNetwork(tb, c)
+	return &env{c: c, gw: gw, network: n, platform: platformOn(tb, c, gw, n, opts...)}
 }
 
 // profile waives what a Pod cannot be shown to be refused without a
@@ -159,32 +159,32 @@ func launch(id string) isolation.Launch {
 	}
 }
 
-func (e *env) prepare(t testing.TB, l isolation.Launch) isolation.Instance {
-	t.Helper()
-	in, err := e.platform.Prepare(t.Context(), l)
+func (e *env) prepare(tb testing.TB, l isolation.Launch) isolation.Instance {
+	tb.Helper()
+	in, err := e.platform.Prepare(tb.Context(), l)
 	if err != nil {
-		t.Fatalf("Prepare: %v", err)
+		tb.Fatalf("Prepare: %v", err)
 	}
-	t.Cleanup(func() { _ = in.Close(context.Background()) })
+	tb.Cleanup(func() { _ = in.Close(context.Background()) })
 	return in
 }
 
-func (e *env) running(t testing.TB, l isolation.Launch) isolation.Instance {
-	t.Helper()
-	in := e.prepare(t, l)
-	if err := in.Start(t.Context()); err != nil {
-		t.Fatalf("Start: %v", err)
+func (e *env) running(tb testing.TB, l isolation.Launch) isolation.Instance {
+	tb.Helper()
+	in := e.prepare(tb, l)
+	if err := in.Start(tb.Context()); err != nil {
+		tb.Fatalf("Start: %v", err)
 	}
 	return in
 }
 
 // pod is the path of the workload's Pod.
-func (e *env) pod(t testing.TB) string {
-	t.Helper()
+func (e *env) pod(tb testing.TB) string {
+	tb.Helper()
 	for _, p := range e.c.Paths("/work/pods/") {
 		return p
 	}
-	t.Fatal("no workload Pod")
+	tb.Fatal("no workload Pod")
 	return ""
 }
 
@@ -200,29 +200,29 @@ func (e *env) leftovers() []string {
 	return out
 }
 
-func refused(t testing.TB, err error, g isolation.Guarantee) {
-	t.Helper()
+func refused(tb testing.TB, err error, g isolation.Guarantee) {
+	tb.Helper()
 	var r *isolation.RefusedError
 	if !errors.As(err, &r) {
-		t.Fatalf("got %v, want a refusal", err)
+		tb.Fatalf("got %v, want a refusal", err)
 	}
 	if g != "" && !slices.ContainsFunc(r.Problems, func(p isolation.Problem) bool { return p.Guarantee == g }) {
-		t.Fatalf("the refusal does not name %s: %v", g, err)
+		tb.Fatalf("the refusal does not name %s: %v", g, err)
 	}
 }
 
-func broken(t testing.TB, in isolation.Instance) {
-	t.Helper()
+func broken(tb testing.TB, in isolation.Instance) {
+	tb.Helper()
 	select {
 	case <-in.Broken():
 	case <-time.After(10 * time.Second):
-		t.Fatal("Broken was not closed")
+		tb.Fatal("Broken was not closed")
 	}
 }
 
-func waitFor(t testing.TB, in isolation.Instance) (int, error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+func waitFor(tb testing.TB, in isolation.Instance) (int, error) {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(tb.Context(), 10*time.Second)
 	defer cancel()
 	return in.Wait(ctx)
 }

@@ -34,7 +34,7 @@ const (
 	partAnchor   = "anchor"
 	partWorkload = "workload"
 	partControl  = "control"
-	partPeer     = "neighbour"
+	partPeer     = "neighbor"
 	partFiles    = "files"
 	partService  = "service"
 	partPort     = "port"

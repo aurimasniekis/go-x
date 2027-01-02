@@ -40,8 +40,8 @@ func (c *Cluster) prober(path string) func(context.Context, probe.Input) (probe.
 		for i, list := range [][]probe.Target{in.Required, in.Prohibited} {
 			for _, t := range list {
 				out.Results = append(out.Results, probe.Result{
-					Observation: probe.Observation{Target: t, Outcome: c.Reach(path, t), TimeoutMillis: in.TimeoutMillis},
-					Required:    i == 0,
+					Target: t, Outcome: c.Reach(path, t), TimeoutMillis: in.TimeoutMillis,
+					Required: i == 0,
 				})
 			}
 		}
@@ -296,6 +296,9 @@ func (c *Cluster) Reach(path string, t probe.Target) probe.Outcome {
 			return probe.Reached
 		}
 		return probe.Blocked
+	case probe.Route, probe.Interface:
+		return probe.Failed
+	case probe.TCP, probe.UDP, probe.DNS:
 	}
 	protocol := "TCP"
 	if t.Kind == probe.UDP {

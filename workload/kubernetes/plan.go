@@ -27,17 +27,17 @@ var userPattern = regexp.MustCompile(`^[0-9]{1,9}(:[0-9]{1,9})?$`)
 
 // plan is what a Launch asks for, checked.
 type plan struct {
-	image         string
-	target        isolation.Target
-	command, args []string
-	env           []envVar
-	workDir       string
-	user, group   *int64
-	readOnly      bool
-	files         []file
-	ports         []uint16 // without the DNS port
-	dns           bool
-	profile       isolation.Profile
+	image       string
+	target      isolation.Target
+	command     []string
+	env         []envVar
+	workDir     string
+	user, group *int64
+	readOnly    bool
+	files       []file
+	ports       []uint16 // without the DNS port
+	dns         bool
+	profile     isolation.Profile
 }
 
 // file is the content of an injection.
@@ -49,7 +49,7 @@ type file struct {
 }
 
 func invalid(format string, args ...any) error {
-	return fmt.Errorf("%w: "+format, append([]any{ErrInvalidLaunch}, args...)...)
+	return fmt.Errorf("%w: %s", ErrInvalidLaunch, fmt.Sprintf(format, args...))
 }
 
 // literal escapes what Kubernetes would expand in a command or a value.

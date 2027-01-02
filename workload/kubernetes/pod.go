@@ -291,7 +291,7 @@ func (p *Platform) workloadPod(meta objectMeta, w *plan, nameservers, chunks []s
 		c.Resources = &resources{Limits: limits}
 	}
 	spec.Containers = []container{c}
-	return pod{object: object{APIVersion: "v1", Kind: "Pod", Metadata: meta}, Spec: spec}
+	return pod{APIVersion: "v1", Kind: "Pod", Metadata: meta, Spec: spec}
 }
 
 func fileName(i int) string { return "f" + strconv.Itoa(i) }

@@ -1,6 +1,9 @@
 package calico
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestSelector(t *testing.T) {
 	t.Parallel()
@@ -43,10 +46,7 @@ func TestSelector(t *testing.T) {
 			t.Errorf("%q does not count", selector)
 		}
 	}
-	deep := ""
-	for range 100 {
-		deep += "!("
-	}
+	deep := strings.Repeat("!(", 100)
 	if _, err := evaluate(deep, labels); err == nil {
 		t.Error("unbounded nesting")
 	}

@@ -28,9 +28,9 @@ func vsock32Exit() int {
 	if err != nil {
 		return vsockUnknown
 	}
-	args := (*[3]uint32)(unsafe.Pointer(&page[0])) //nolint:gosec // the arguments of the call
+	args := (*[3]uint32)(unsafe.Pointer(&page[0]))
 	*args = [3]uint32{afVsock, syscall.SOCK_STREAM, 0}
-	second := judge32(int80(sysSocketcall, socketcallSocket, uintptr(unsafe.Pointer(args)), 0)) //nolint:gosec // as above
+	second := judge32(int80(sysSocketcall, socketcallSocket, uintptr(unsafe.Pointer(args)), 0))
 	if second == vsockReached {
 		return second
 	}

@@ -128,7 +128,8 @@ func (p *Platform) remove(ctx context.Context, g generation, known *attached) er
 	}
 	// Anchors go last: they are how a later Sweep finds what is left.
 	for _, part := range []string{partFiles, partService, partPort, partAnchor} {
-		for _, f := range list {
+		for i := range list {
+			f := &list[i]
 			if f.part != part {
 				continue
 			}
@@ -147,7 +148,8 @@ func (p *Platform) remove(ctx context.Context, g generation, known *attached) er
 // that nothing of theirs still runs when their policies and ports go.
 func (p *Platform) removePods(ctx context.Context, list []found, parts ...string) error {
 	var pods []found
-	for _, f := range list {
+	for i := range list {
+		f := &list[i]
 		if slices.Contains(parts, f.part) && strings.Contains(f.path, "/pods/") {
 			grace := 0
 			if f.part == partWorkload {
@@ -156,10 +158,11 @@ func (p *Platform) removePods(ctx context.Context, list []found, parts ...string
 			if err := p.api.Delete(ctx, f.path, f.meta.UID, grace); err != nil && !kube.IsConflict(err) {
 				return err
 			}
-			pods = append(pods, f)
+			pods = append(pods, *f)
 		}
 	}
-	for _, f := range pods {
+	for i := range pods {
+		f := &pods[i]
 		for {
 			var got object
 			err := p.api.Get(ctx, f.path, &got)
@@ -179,7 +182,7 @@ func (p *Platform) removePods(ctx context.Context, list []found, parts ...string
 	return nil
 }
 
-// removeProbes removes the neighbour and the control Pods of a generation.
+// removeProbes removes the neighbor and the control Pods of a generation.
 func (p *Platform) removeProbes(ctx context.Context, g generation) error {
 	ctx, cancel := p.cleanupContext(ctx)
 	defer cancel()
@@ -202,7 +205,8 @@ func (p *Platform) attachmentOf(g generation, list []found) Attachment {
 		Labels: p.labels(g, partWorkload),
 	}
 	targets := map[uint16]bool{}
-	for _, f := range list {
+	for i := range list {
+		f := &list[i]
 		if f.spec == nil {
 			continue
 		}
@@ -216,7 +220,8 @@ func (p *Platform) attachmentOf(g generation, list []found) Attachment {
 		}
 	}
 	// Reserved ports without a Service.
-	for _, f := range list {
+	for i := range list {
+		f := &list[i]
 		target, err := strconv.ParseUint(f.meta.Annotations[annotationPorts], 10, 16)
 		if f.part == partPort && err == nil && !targets[uint16(target)] {
 			a.Ports = append(a.Ports, Forward{Target: uint16(target)})
@@ -288,7 +293,9 @@ func (p *Platform) sweepOne(ctx context.Context, g generation) error {
 		return err
 	}
 	var nonces []string
-	for _, f := range objects[g.name] {
+	list := objects[g.name]
+	for i := range list {
+		f := &list[i]
 		if n := f.meta.Labels[labelNonce]; !slices.Contains(nonces, n) {
 			nonces = append(nonces, n)
 		}

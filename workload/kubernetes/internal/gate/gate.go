@@ -1,5 +1,5 @@
 // Package gate is what the helper binary of the module does inside a Pod: the
-// start gate, the control probe, the neighbour that the gate must not reach
+// start gate, the control probe, the neighbor that the gate must not reach
 // and the assembly of the injected files.
 package gate
 

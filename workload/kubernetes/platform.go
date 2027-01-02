@@ -2,7 +2,6 @@ package kubernetes
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -81,10 +80,10 @@ func (p *Platform) read(ctx context.Context) (cluster, error) {
 // supportOf is the state of the variant: the module vouches only for the
 // networks it tests, and never for more than "implemented but unverified".
 func (p *Platform) supportOf(c cluster) isolation.Support {
-	switch s := c.network.Support; {
-	case s == isolation.Incompatible || s == isolation.Unsupported:
+	switch s := c.network.Support; s {
+	case isolation.Incompatible, isolation.Unsupported:
 		return s
-	case s == isolation.Experimental:
+	case isolation.Experimental:
 		return isolation.Experimental
 	default:
 		return p.support
@@ -203,9 +202,9 @@ func (p *Platform) caller(ctx context.Context, what string, f func(context.Conte
 		returned := false
 		defer func() {
 			if r := recover(); r != nil {
-				done <- errors.New("panicked")
+				done <- errPanicked
 			} else if !returned {
-				done <- errors.New("ended its goroutine")
+				done <- errGoexit
 			}
 		}()
 		err := f(ctx)
@@ -222,7 +221,5 @@ func (p *Platform) caller(ctx context.Context, what string, f func(context.Conte
 		return fmt.Errorf("%w: %s: %w", ErrCaller, what, ctx.Err())
 	}
 }
-
-func contains(list []string, s string) bool { return slices.Contains(list, s) }
 
 func join(list []string) string { return kube.Clean(strings.Join(list, "; ")) }

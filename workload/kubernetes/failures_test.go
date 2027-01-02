@@ -130,8 +130,12 @@ func TestAPIUnreachable(t *testing.T) {
 func TestDeletedAnchor(t *testing.T) {
 	t.Parallel()
 	orders := [][]string{
-		{"policy", "pod", "service"}, {"policy", "service", "pod"}, {"pod", "policy", "service"},
-		{"pod", "service", "policy"}, {"service", "policy", "pod"}, {"service", "pod", "policy"},
+		{"policy", "pod", "service"},
+		{"policy", "service", "pod"},
+		{"pod", "policy", "service"},
+		{"pod", "service", "policy"},
+		{"service", "policy", "pod"},
+		{"service", "pod", "policy"},
 	}
 	for _, order := range orders {
 		t.Run(strings.Join(order, " "), func(t *testing.T) {

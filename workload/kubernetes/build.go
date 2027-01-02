@@ -45,7 +45,7 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, validation b
 	if !p.claim(g.name) {
 		return nil, isolation.Report{}, ErrExists
 	}
-	in := p.newInstance(g, w, c)
+	in := p.newInstance(g, w, c) //nolint:contextcheck // the instance outlives the call
 	if err := in.build(ctx); err != nil {
 		report := in.Report()
 		if derr := in.discard(ctx); derr != nil {
@@ -56,7 +56,8 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, validation b
 		return nil, report, err
 	}
 	in.watchStart()
-	return in, in.Report(), nil
+	report := in.Report()
+	return in, report, nil
 }
 
 // create posts one object and returns its UID.
@@ -72,7 +73,7 @@ func (p *Platform) create(ctx context.Context, path string, body any) (objectMet
 // a namespace.
 func (p *Platform) anchor(ctx context.Context, g generation, namespace string) (Owner, error) {
 	m, err := p.create(ctx, p.path(namespace, "configmaps"), configMap{
-		object: object{APIVersion: "v1", Kind: "ConfigMap", Metadata: p.meta(g, partAnchor, g.name, namespace, Owner{})},
+		APIVersion: "v1", Kind: "ConfigMap", Metadata: p.meta(g, partAnchor, g.name, namespace, Owner{}),
 	})
 	if kube.IsExists(err) {
 		return Owner{}, fmt.Errorf("%w: %w", ErrExists, err)
@@ -179,7 +180,7 @@ func (p *Platform) reserve(ctx context.Context, g generation, owner Owner) (uint
 		meta := p.meta(g, partPort, name, p.gateway.Namespace, owner)
 		meta.Annotations[annotationPorts] = strconv.Itoa(int(port))
 		_, err := p.create(ctx, p.path(p.gateway.Namespace, "configmaps"), configMap{
-			object: object{APIVersion: "v1", Kind: "ConfigMap", Metadata: meta},
+			APIVersion: "v1", Kind: "ConfigMap", Metadata: meta,
 		})
 		if kube.IsExists(err) {
 			continue
@@ -224,8 +225,8 @@ func (in *instance) service(ctx context.Context, namespace Owner) error {
 	owner := in.anchors[p.gateway.Namespace]
 	var got service
 	err := p.api.Create(ctx, p.path(p.gateway.Namespace, "services"), service{
-		object: object{APIVersion: "v1", Kind: "Service", Metadata: p.meta(in.gen, partService, in.gen.name, p.gateway.Namespace, owner)},
-		Spec:   serviceSpec{Selector: p.gateway.Selector, Ports: ports, IPFamilyPolicy: "PreferDualStack"},
+		APIVersion: "v1", Kind: "Service", Metadata: p.meta(in.gen, partService, in.gen.name, p.gateway.Namespace, owner),
+		Spec: serviceSpec{Selector: p.gateway.Selector, Ports: ports, IPFamilyPolicy: "PreferDualStack"},
 	}, &got)
 	if err != nil {
 		return err
@@ -235,7 +236,7 @@ func (in *instance) service(ctx context.Context, namespace Owner) error {
 		if !slices.ContainsFunc(got.Spec.Ports, func(have servicePort) bool {
 			return have.Port == want.Port && have.Protocol == want.Protocol && samePort(have.TargetPort, want.TargetPort)
 		}) {
-			return errors.New("kubernetes: the Service was not created as asked for")
+			return errService
 		}
 	}
 	ips := got.Spec.ClusterIPs
@@ -245,7 +246,7 @@ func (in *instance) service(ctx context.Context, namespace Owner) error {
 	for _, s := range ips {
 		a, err := netip.ParseAddr(s)
 		if err != nil {
-			return errors.New("kubernetes: the Service has no cluster address")
+			return errNoAddress
 		}
 		in.addresses = append(in.addresses, a)
 	}
@@ -360,8 +361,8 @@ func (in *instance) createPod(ctx context.Context) error {
 		add := func(data map[string]string, binary map[string][]byte) error {
 			name := in.gen.name + "-f" + strconv.Itoa(len(chunks))
 			_, err := p.create(ctx, p.path(namespace, "configmaps"), configMap{
-				object: object{APIVersion: "v1", Kind: "ConfigMap", Metadata: p.meta(in.gen, partFiles, name, namespace, owner)},
-				Data:   data, BinaryData: binary,
+				APIVersion: "v1", Kind: "ConfigMap", Metadata: p.meta(in.gen, partFiles, name, namespace, owner),
+				Data: data, BinaryData: binary,
 			})
 			chunks = append(chunks, name)
 			return err
@@ -431,7 +432,7 @@ func addresses(list []podIP) ([]netip.Addr, error) {
 	for _, ip := range list {
 		a, err := netip.ParseAddr(ip.IP)
 		if err != nil {
-			return nil, errors.New("kubernetes: a Pod or its node has no usable address")
+			return nil, errNoAddress
 		}
 		out = append(out, a)
 	}

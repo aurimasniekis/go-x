@@ -3,6 +3,7 @@ package kubernetes_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -82,6 +83,7 @@ func (e *env) visible(id string, generation int64) ([]string, error) {
 func TestConformance(t *testing.T) {
 	t.Parallel()
 	isolationtest.Run(t, func(t *testing.T) isolationtest.Fixture {
+		t.Helper()
 		images := kubernetes.WithImageInfo(func(_ context.Context, image string) (kubernetes.ImageInfo, error) {
 			arch := "amd64"
 			if strings.HasSuffix(image, ":arm64") {
@@ -119,7 +121,7 @@ func TestConformance(t *testing.T) {
 				refusing("no pod", http.MethodPost, "/pods"),
 				refusing("no nodes", "LIST", "/nodes"),
 				{Name: "gateway does not attach", Operation: isolationtest.OpPrepare, Inject: func() func() {
-					e.gw.failing("attach", func(context.Context) error { return fmt.Errorf("no") })
+					e.gw.failing("attach", func(context.Context) error { return errors.New("no") })
 					return func() { e.gw.failing("attach", nil) }
 				}},
 				{Name: "gateway does not admit", Operation: isolationtest.OpPrepare, Inject: func() func() {
