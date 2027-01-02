@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/aurimasniekis/go-x/compare/network/egress/v0.3.1...network/egress/v0.3.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **network/egress:** require policy/live 0.2.0, whose values state their age ([#690](https://github.com/aurimasniekis/go-x/issues/690)) ([35c1754](https://github.com/aurimasniekis/go-x/commit/35c17542a09f52bdb11f87cde3fc93a855d1af0f))
+
 ## [0.3.1](https://github.com/aurimasniekis/go-x/compare/network/egress/v0.3.0...network/egress/v0.3.1) (2027-01-02)
 
 
