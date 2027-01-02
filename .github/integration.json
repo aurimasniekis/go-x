@@ -32,6 +32,25 @@
       ]
     },
     {
+      "module": "workload/core",
+      "suite": "docker",
+      "run": "^TestIntegration$",
+      "min_engine": "28.0",
+      "docker": true,
+      "require": [
+        "TestIntegration",
+        "TestIntegration/an_image_alone_is_refused",
+        "TestIntegration/writable_root,_as_root",
+        "TestIntegration/read-only_root,_as_nobody",
+        "TestIntegration/revoke_and_close",
+        "TestIntegration/a_start_that_fails",
+        "TestIntegration/sweep"
+      ],
+      "images": {
+        "DOCKER_TOOLS_IMAGE": "buildpack-deps:bookworm-scm@sha256:f72a59dae9cb6862c944362ab93ec2d99cda8d2b8dbbabfb4b0b8a2ae832ebae"
+      }
+    },
+    {
       "module": "workload/docker",
       "suite": "docker",
       "run": "^TestIntegration",

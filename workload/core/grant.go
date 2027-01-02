@@ -1,0 +1,68 @@
+package workload
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/aurimasniekis/go-x/pki/trust"
+)
+
+// Grant is what [Access] returns for one workload. Token, Roots and Revoke are
+// required. Printing or logging a Grant leaves out the token and the proxy URL.
+type Grant struct {
+	// Token is what the platform's relay presents to the gateway for every
+	// connection, so it has to work more than once: a lease, not a single-use
+	// enrollment token. It is for the relay only, never for the workload.
+	Token string
+	// Roots are the public certificates of the CA that the gateway answers the
+	// workload with.
+	Roots trust.Bundle
+	// ProxyURL is "" when there is no explicit proxy. It is http or https with
+	// a host and an optional port, and no user, password or path: the workload
+	// can read it.
+	ProxyURL string
+	// Revoke ends the grant. It is required. The Runner may call it again after
+	// it failed, also while an earlier call that ignored its context still
+	// runs, and gives up waiting for it after a while (see
+	// [WithRevokeTimeout]).
+	Revoke func(ctx context.Context) error
+
+	// Expires is when Token stops working. The zero time means that it does not
+	// expire by itself: then only Revoke ends it.
+	Expires time.Time
+	// Renew returns the token to use from now on, which may be the same, and
+	// when it stops working. The platform calls it before Expires, from another
+	// goroutine. It must fail once the grant was revoked. nil: the token is not
+	// renewed, and the workload loses access at Expires.
+	Renew func(ctx context.Context) (token string, expires time.Time, err error)
+}
+
+// Format implements [fmt.Formatter] without the token or the proxy URL.
+func (g Grant) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "workload.Grant{Token:%s Roots:%d Expires:%s}", redacted, g.Roots.Len(),
+		g.Expires.Format(time.RFC3339))
+}
+
+// LogValue implements [slog.LogValuer] without the token or the proxy URL.
+func (g Grant) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("token", redacted), slog.Int("roots", g.Roots.Len()), slog.Time("expires", g.Expires),
+	)
+}
+
+// Access registers a workload with the identity store, the policies and the CA.
+// The application implements it; the guide on writing one has an example.
+//
+// Grant is called once for each start. s is a copy with the ID filled in and
+// the empty modes replaced by what they mean. Grant must fail for a name in
+// s.Policies that it does not know (wrap [ErrUnknownPolicy]), and must make
+// the gateway follow s.Gateway.TLS. When it fails it leaves nothing granted:
+// the Runner revokes only what Grant returned, so a Grant that panics has to
+// clean up itself. Its errors must not quote a token.
+//
+// An Access is called from several goroutines at once.
+type Access interface {
+	Grant(ctx context.Context, s Spec) (Grant, error)
+}
