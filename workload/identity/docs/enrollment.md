@@ -73,6 +73,73 @@ Expiry is judged by the server's clock, so keep it synchronized. If it steps
 back, expired tokens that were not revoked work again until it passes their
 expiry. A record created more than a minute in the future is refused.
 
+## One string for a workload or a lease
+
+Policies, gateways and audit logs often take one string. Do not join the parts
+yourself: tenant `a/b` with workload `c` and tenant `a` with workload `b/c`
+must not look the same. Use [`Name`](../name.go):
+
+```go
+name := lease.Name()
+audited := name.String() // acme/build-42@tok_01j9...
+name.LeaseID = ""
+ruled := name.String()   // acme/build-42
+```
+
+The form is `tenant/workload` or `tenant/workload@lease`, with `%`, `/` and `@`
+inside a part written `%25`, `%2F` and `%40`. `ParseName` reads it back and
+refuses every other spelling.
+
+Which one to use:
+
+| Where | Form | Why |
+| ----- | ---- | --- |
+| A policy rule or list that names a workload | without the lease | It stays the same across enrollments. |
+| An audit record, a log line | with the lease | It says which enrollment of the workload acted. |
+| `gateway.Identity.ID` of `gateway/core` | see below | It is one string for both. |
+
+A gateway keys an open connection by `Identity.ID`, and `Disconnect` cuts only
+that exact string. Rules and approval requests see the same string.
+
+- **Without the lease**, a rule can compare the ID as it is, and `Disconnect`
+  cuts every lease of the workload at once. Log `Lease.ID` beside it.
+- **With the lease**, `Disconnect` can cut one lease and leave a newer one of
+  the same workload alone. A rule then cannot compare the whole ID: match the
+  tenant and attributes instead. An approval requested by this ID belongs to
+  this lease, not to the next one.
+
+Whichever you choose, build it the same way everywhere, also in the
+`WithOnRevoke` hook:
+
+```go
+func(_ context.Context, r identity.Revocation) {
+  for _, id := range r.LeaseIDs { // IDs with the lease
+    gw.Disconnect(identity.Name{Tenant: r.Tenant, WorkloadID: r.WorkloadID, LeaseID: id}.String())
+  }
+}
+```
+
+As the next section says, when `r.Err` is set the list may be incomplete. A
+string with a lease cannot then cut what is missing from it: recheck the open
+connections with `Validate`.
+
+Limits:
+
+- `String` returns `""` for a name with an empty workload ID or a part the
+  module would not accept. A gateway refuses an empty ID.
+- A string is at most `MaxNameLen` bytes. `audit` cuts a field at 1 KiB by
+  default, which would make different names look the same, and `approval/core`
+  refuses a requester over 1 KiB. With a lease ID of this module, a string fits
+  while tenant and workload ID together hold at most 240 of `%`, `/` and `@`.
+  If your IDs can hold more, limit them where you create the enrollment.
+- The parts are not normalized, and spaces and invisible characters that are
+  not control characters stay as they are. Quote the string in logs, and refuse
+  look-alike IDs where you create the enrollment if that matters.
+- `*` and other pattern characters are not escaped. If you match the string
+  with patterns, refuse them in IDs.
+- A parsed name is only text. Only `Authenticate` and `Validate` say that a
+  lease works.
+
 ## Revoking and closing connections
 
 `Revoke` ends every lease and unused enrollment of one workload of one tenant;

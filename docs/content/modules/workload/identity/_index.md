@@ -40,6 +40,14 @@ lease, err = workloads.Renew(ctx, leaseToken, peerAddr)
 _, err = workloads.Revoke(ctx, "acme", "build-42")
 ```
 
+## One string form
+
+`lease.Name().String()` gives `tenant/workload@lease`, and without the lease ID
+`tenant/workload`, escaped so that different workloads never share a string.
+`ParseName` reads it back. Which form to use for a policy and which for an audit
+log is in [the guide](enrollment.md), under "One string for a workload or
+a lease".
+
 ## Defaults
 
 | What | Default | Option |

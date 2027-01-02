@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/netip"
 	"testing"
+
+	"github.com/aurimasniekis/go-x/workload/identity"
 )
 
 func BenchmarkEnroll(b *testing.B) {
@@ -23,6 +25,15 @@ func BenchmarkAuthenticate(b *testing.B) {
 	ctx := context.Background()
 	for b.Loop() {
 		if _, err := e.m.Authenticate(ctx, raw, netip.Addr{}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkName(b *testing.B) {
+	n := identity.Name{Tenant: "acme", WorkloadID: "build/42", LeaseID: "tok_01j9zyx"}
+	for b.Loop() {
+		if _, err := identity.ParseName(n.String()); err != nil {
 			b.Fatal(err)
 		}
 	}

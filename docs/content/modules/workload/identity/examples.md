@@ -219,3 +219,57 @@ still valid: false
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/identity#example-Manager.Validate)
+
+## Name
+
+The name of a lease is one string that no other workload or lease has: one form with the lease, for an audit log, and one without, for a rule about the workload.
+
+```go
+lease := identity.Lease{
+    ID:     "tok_01j9zyx",
+    Claims: identity.Claims{Tenant: "acme", WorkloadID: "build-42"},
+}
+name := lease.Name()
+fmt.Println(name)
+name.LeaseID = ""
+fmt.Println(name)
+
+// Separators inside a part are escaped, so these two stay apart.
+fmt.Println(identity.Name{Tenant: "acme/build", WorkloadID: "42"})
+fmt.Println(identity.Name{Tenant: "acme", WorkloadID: "build/42"})
+```
+
+Output:
+
+```text
+acme/build-42@tok_01j9zyx
+acme/build-42
+acme%2Fbuild/42
+acme/build%2F42
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/identity#example-Name)
+
+## ParseName
+
+ParseName reads a name back, for example from an audit record, and refuses any other spelling of it.
+
+```go
+name, err := identity.ParseName("acme/build%2F42@tok_01j9zyx")
+if err != nil {
+    panic(err)
+}
+fmt.Println(name.Tenant, name.WorkloadID, name.LeaseID)
+
+_, err = identity.ParseName("acme/build%2f42")
+fmt.Println(errors.Is(err, identity.ErrInvalidName))
+```
+
+Output:
+
+```text
+acme build/42 tok_01j9zyx
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/identity#example-ParseName)
