@@ -34,6 +34,32 @@ func FuzzProxyURL(f *testing.F) {
 	})
 }
 
+// Whatever ports a Spec asks for and a Grant confirms, an accepted Spec opens
+// no port that was not both asked for and confirmed.
+func FuzzExtraPorts(f *testing.F) {
+	f.Add(uint16(8443), uint16(22), uint16(8443), false)
+	f.Add(uint16(53), uint16(0), uint16(80), true)
+	f.Fuzz(func(t *testing.T, a, b, granted uint16, noTransparent bool) {
+		s := Spec{Image: "i", Gateway: Gateway{Ports: []uint16{a, b}, NoTransparent: noTransparent}}
+		if _, err := s.check(isolation.Profile{}); err != nil {
+			return
+		}
+		g := Grant{
+			Token: "the-token", ProxyURL: "http://proxy:3128", Ports: []uint16{granted},
+			Revoke: func(context.Context) error { return nil },
+		}
+		g.Roots = testRoot(t)
+		if _, _, err := checkGrant(s, g, time.Time{}); err != nil {
+			return
+		}
+		for _, port := range s.Gateway.Ports {
+			if port != granted || port == 0 || port == 53 || port == 80 || port == 443 {
+				t.Errorf("port %d was accepted, confirmed %d", port, granted)
+			}
+		}
+	})
+}
+
 // Whatever a Spec says, it does not run with a waiver or a support state that
 // the Runner does not have.
 func FuzzSpecProfile(f *testing.F) {

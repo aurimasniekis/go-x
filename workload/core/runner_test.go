@@ -330,7 +330,6 @@ func TestUnknownNamesRefuse(t *testing.T) {
 	}{
 		{"no image", func(s *workload.Spec) { s.Image = "" }, []error{workload.ErrInvalidSpec}},
 		{"network mode", func(s *workload.Spec) { s.Isolation.Network = "open" }, []error{workload.ErrInvalidSpec}},
-		{"no network", func(s *workload.Spec) { s.Isolation.Network = workload.NoNetwork }, []error{workload.ErrInvalidSpec, workload.ErrUnsupported}},
 		{"TLS mode", func(s *workload.Spec) { s.Gateway.TLS = "passthrough" }, []error{workload.ErrInvalidSpec}},
 		{"nothing to reach", func(s *workload.Spec) { s.Gateway.NoTransparent, s.Gateway.NoProxy = true, true }, []error{workload.ErrInvalidSpec}},
 		{"proxy without names", func(s *workload.Spec) { s.Gateway.NoTransparent, s.Gateway.NoDNS = true, true }, []error{workload.ErrInvalidSpec}},

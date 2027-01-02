@@ -19,8 +19,9 @@ var (
 	// ErrWidens reports a [Spec] that asks for less isolation than the Runner
 	// demands. It comes together with ErrInvalidSpec.
 	ErrWidens = errors.New("workload: a spec cannot widen the isolation profile")
-	// ErrUnsupported reports a [Spec] that asks for something that no
-	// isolation.Platform can do yet. It comes together with ErrInvalidSpec.
+	// ErrUnsupported reports something that the platform cannot do. For a
+	// [Spec] that asks for [NoNetwork] it comes together with ErrInvalidSpec;
+	// [Workload.FollowLogs] returns it alone.
 	ErrUnsupported = errors.New("workload: not supported")
 	// ErrUnknownPolicy is for an [Access] to wrap when [Spec.Policies] holds a
 	// name that it does not know. [Runner.Start] passes it on.

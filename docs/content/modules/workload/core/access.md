@@ -20,8 +20,6 @@ the relay beside the workload.
 
 ```go
 import (
-  "net/url"
-
   "github.com/aurimasniekis/go-x/auth/token"
   gateway "github.com/aurimasniekis/go-x/gateway/core"
   "github.com/aurimasniekis/go-x/network/relay"
@@ -61,10 +59,10 @@ func (a *Access) disconnect(tenant, workloadID, leaseID string) {
 }
 
 // identityID is the gateway identity of a lease: one for each lease, and
-// readable in audit entries. The escaping keeps "/" and "@" in a name from
-// making two workloads read the same.
+// readable in audit entries. It is the string form of identity.Name, which keeps
+// two workloads from reading the same, and identity.ParseName reads it back.
 func identityID(tenant, workloadID, leaseID string) string {
-  return url.QueryEscape(tenant) + "/" + url.QueryEscape(workloadID) + "@" + leaseID
+  return identity.Name{Tenant: tenant, WorkloadID: workloadID, LeaseID: leaseID}.String()
 }
 
 // purpose is the attribute that marks the leases Grant makes. Nothing else that
@@ -171,6 +169,11 @@ The names in `Policies` mean what your gateway's decider makes of them: here
 they travel as an attribute of the lease, and the decider reads it from
 `Operation.Identity.Attributes`. `RevokeStart` is for
 [leftovers of a crash](running.md).
+
+The `Access` above confirms no extra gateway port, so a `Spec` with
+`Gateway.Ports` is refused. To serve one, list it in `Grant.Ports`: only the
+ports of `s.Gateway.Ports` that your gateway really serves. A workload without a
+network never reaches the `Access`.
 
 ## The gateway's side
 

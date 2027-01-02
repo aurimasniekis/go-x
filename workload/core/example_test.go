@@ -31,8 +31,17 @@ func (exampleAccess) Grant(_ context.Context, s workload.Start) (workload.Grant,
 	if err != nil {
 		return workload.Grant{}, err
 	}
+	// Confirm only what the gateway really serves: a port that is left out
+	// fails the start.
+	var ports []uint16
+	for _, port := range s.Spec.Gateway.Ports {
+		if port == 8443 {
+			ports = append(ports, port)
+		}
+	}
 	var revoked atomic.Bool
 	return workload.Grant{
+		Ports: ports,
 		Token: "the token of this workload", Roots: roots, ProxyURL: "http://proxy.internal:3128",
 		Revoke: func(context.Context) error {
 			revoked.Store(true)
@@ -135,6 +144,101 @@ func ExampleRunner_Start() {
 	// Output:
 	// true
 	// true
+}
+
+// A workload without a network reaches nothing, not even the gateway: the
+// Access is not asked.
+func ExampleRunner_Start_noNetwork() {
+	runner, err := workload.New(isolationtest.NewFake(), exampleBinaries{}, exampleAccess{})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	ctx := context.Background()
+	w, err := runner.Start(ctx, workload.Spec{
+		Image:     isolationtest.FakeImage,
+		Isolation: workload.Isolation{Network: workload.NoNetwork},
+	})
+	if errors.Is(err, workload.ErrUnsupported) {
+		fmt.Println("this platform cannot do without a network")
+		return
+	}
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(w.Report().NoNetwork)
+	fmt.Println(w.Close(ctx))
+	// Output:
+	// true
+	// <nil>
+}
+
+// Extra gateway ports are for TLS or HTTP on another port than 443 or 80. The
+// Access has to confirm each one.
+func ExampleRunner_Start_ports() {
+	runner, err := workload.New(isolationtest.NewFake(), exampleBinaries{}, exampleAccess{})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	ctx := context.Background()
+	w, err := runner.Start(ctx, workload.Spec{
+		Image: isolationtest.FakeImage, Gateway: workload.Gateway{Ports: []uint16{8443}},
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = w.Close(ctx) }()
+	// This Access does not serve port 22.
+	_, err = runner.Start(ctx, workload.Spec{
+		Image: isolationtest.FakeImage, Gateway: workload.Gateway{Ports: []uint16{22}},
+	})
+	fmt.Println(errors.Is(err, workload.ErrInvalidGrant))
+	// Output:
+	// revoked
+	// true
+	// revoked
+}
+
+// FollowLogs writes the output as it comes and returns when the workload has
+// ended.
+func ExampleWorkload_FollowLogs() {
+	platform := isolationtest.NewFake()
+	runner, err := workload.New(platform, exampleBinaries{}, exampleAccess{})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	ctx := context.Background()
+	w, err := runner.Start(ctx, workload.Spec{
+		Image: isolationtest.FakeImage, Isolation: workload.Isolation{Network: workload.NoNetwork},
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	defer func() { _ = w.Close(ctx) }()
+	// What a real workload would write before it ends.
+	if err := platform.Write(w.ID(), w.Generation(), "built\n", ""); err != nil {
+		fmt.Println(err)
+		return
+	}
+	if err := platform.Exit(w.ID(), w.Generation(), 0); err != nil {
+		fmt.Println(err)
+		return
+	}
+	var stdout, stderr bytes.Buffer
+	err = w.FollowLogs(ctx, &stdout, &stderr)
+	if errors.Is(err, workload.ErrUnsupported) {
+		err = w.Logs(ctx, &stdout, &stderr) // what there is so far
+	}
+	fmt.Print(stdout.String())
+	fmt.Println(err)
+	// Output:
+	// built
+	// <nil>
 }
 
 // Validate tries the platform without granting anything, for example when the
