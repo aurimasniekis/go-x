@@ -16,7 +16,9 @@ summary: "The order of a start, the evidence for each guarantee, what is refused
    networks and to a metadata address. It tries every way to a vsock socket
    (`vsock_any`), and the control for that runs without a seccomp filter and
    without a network. `Validate` runs the preflight afresh and returns the
-   report.
+   report. A kept preflight is dropped before its time when a workload breaks,
+   when the engine's event stream ends, and when the engine is another one,
+   says something else of itself or has made its default network anew.
 2. `Prepare` creates the network, volumes, relay, holder and the workload's
    container, which is not started.
 3. A probe in the holder's namespace has to reach the relay and get an answer
@@ -41,15 +43,25 @@ Two guarantees are never enforced by configuration alone, and
   is unknown, which refuses.
 - `network.no_host` is never enforced. A host that answers a bound socket makes
   it missing; silence leaves it partial, since broadcast and multicast are not
-  tried and the host's `rp_filter` and IPv6 settings cannot be read. The
+  tried and the platform does not read the host's `rp_filter`. The
   [README](../README.md) says what to set.
+
+A bound socket to a neighbor or to the outside that could not be tried leaves
+its guarantee partial. A route to a link-local IPv6 address in the workload's
+namespace, which an interface with IPv6 has, makes `network.no_direct_ipv6`
+missing.
 
 The bound sockets to the host are tried by the preflight only, so a change of
 the host's settings is seen when the preflight is next made
 ([`WithPreflightTTL`](../options.go)).
 
-A waiver in `isolation.Profile` changes what the report accepts. It never
-changes what is created, and it does not make the platform accept an object
+A waiver in `isolation.Profile` covers what could not be shown. What an attempt
+reached, in the preflight or in the probe of `Prepare` or `Start`, refuses the
+workload also with its guarantee waived, and comes first in the finding and in
+the refusal. [`WithAcceptReached`](../options.go) accepts it, together with the
+waiver, for `network.no_host`, `network.no_metadata` and `host.no_vsock`; the
+finding stays missing and a warning is logged. A waiver never changes what is
+created, and it does not make the platform accept an object
 that differs from what it asked for.
 
 ## What is refused
@@ -108,16 +120,19 @@ connect out as their first instruction, and nothing arrives outside. `curl` and 
 allowed upstream and not a forbidden one.
 
 With a rootful engine the suite also starts an engine of its own, in a
-container, without AppArmor and with `rp_filter` 0. There it kills the daemon
+container, whose containers have no AppArmor profile, with `rp_filter` 0. There it kills the daemon
 under a running workload, with and without live-restore, puts a server at a
 metadata address of the engine's host, and finds
-`network.no_host` missing there, and a datagram from a bound socket arrives. A
+`network.no_host` missing there, and a datagram from a bound socket arrives, that the workload is
+refused there with the guarantee only waived, and that it runs with
+`WithAcceptReached`. A
 metadata address that the host holds is refused as `network.no_metadata`.
 
 ## Limits
 
 - `network.no_host` is at most partial, see above. An IPv6 link-local address
-  of the host is not tried: a workload has no IPv6 on its interface.
+  of the host is not tried: a workload has no IPv6 on its interface, which a
+  probe of its routes shows.
 - A metadata address is tried with a bound socket without a control: it shows
   a violation when the host holds the address, and nothing otherwise.
 - The kernel is shared with the host. A kernel or runtime vulnerability is

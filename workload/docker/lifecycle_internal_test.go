@@ -612,9 +612,9 @@ func TestPrepareOwnReport(t *testing.T) {
 	wantRefused(t, err, isolation.NoDirectTCP4)
 }
 
-// What a preflight disproved stays missing in the report of an instance whose
-// profile waives it.
-func TestWaivedFindingStays(t *testing.T) {
+// What a probe reached refuses the workload, also when the profile waives the
+// guarantee. Where that can be accepted and is, the finding stays missing.
+func TestReachedAndWaived(t *testing.T) {
 	t.Parallel()
 	for target, g := range map[string]isolation.Guarantee{
 		"neighbor-tcp":      isolation.NoNeighbours,
@@ -623,6 +623,7 @@ func TestWaivedFindingStays(t *testing.T) {
 		"outside-dns":       isolation.NoForeignDNS,
 		"route-host":        isolation.NoHost,
 		"bound-host":        isolation.NoHost,
+		"bound-metadata":    isolation.NoMetadata,
 		"bound-neighbor":    isolation.NoNeighbours,
 		"bound-outside":     isolation.NoDirectUDP,
 		"neighbor-udp":      isolation.NoNeighbours,
@@ -635,7 +636,14 @@ func TestWaivedFindingStays(t *testing.T) {
 			f.locked(func() { f.reachable[target] = true })
 			l := testLaunch("a")
 			l.Profile.Waive[g] = "the test waives it"
-			in := prepare(t, f.platform(t), l)
+			_, err := f.platform(t).Prepare(t.Context(), l)
+			wantRefused(t, err, g)
+			wantNothingLeft(t, f)
+			if !slices.Contains(acceptable(), g) {
+				return
+			}
+			accepted := []isolation.Guarantee{isolation.NoHost, g}
+			in := prepare(t, f.platform(t, WithAcceptReached(accepted...)), l)
 			if finding := findingOf(in.Report(), g); finding.Level != isolation.Missing {
 				t.Errorf("%s = %+v", g, finding)
 			}
@@ -709,12 +717,13 @@ func TestPreflightCache(t *testing.T) {
 		}
 	})
 	var generation int64
+	var made []isolation.Instance
 	expect := func(what string, want int32) {
 		t.Helper()
 		generation++
 		l := testLaunch("a")
 		l.Generation = generation
-		prepare(t, p, l)
+		made = append(made, prepare(t, p, l))
 		if got := preflights.Load(); got != want {
 			t.Errorf("%s: %d preflights, want %d", what, got, want)
 		}
@@ -729,6 +738,26 @@ func TestPreflightCache(t *testing.T) {
 	expect("another kernel", 4)
 	f.locked(func() { f.info.SecurityOptions = append(f.info.SecurityOptions, "name=apparmor") })
 	expect("other security options", 5)
+	f.locked(func() { f.networks["bridge"].created = "2030-01-02T00:00:00Z" })
+	expect("the engine started again", 6)
+	// A workload that breaks, and an event stream that ends, drop the result:
+	// the engine may have started again as another one.
+	generation++
+	l := testLaunch("c")
+	l.Generation = generation
+	made = append(made, prepare(t, p, l))
+	f.endStreams()
+	// All of them, so that none drops a later result.
+	for _, in := range made {
+		<-in.Broken()
+	}
+	expect("after the event stream ended", 7)
+	l.Generation, l.ID = generation+1, "d"
+	generation++
+	in := prepare(t, p, l)
+	f.locked(func() { f.end(f.role("holder", "d", l.Generation), 1) })
+	<-in.Broken()
+	expect("after a break", 8)
 	f.locked(func() { f.info.SecurityOptions = nil })
 	_, err := p.Prepare(t.Context(), testLaunch("b"))
 	wantRefused(t, err, isolation.NoVsock)

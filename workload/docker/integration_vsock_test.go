@@ -171,7 +171,7 @@ func TestIntegrationVsock(t *testing.T) {
 
 	// With 32-bit sockets allowed, socketcall is open again, also to vsock,
 	// and the report says so.
-	p := e.platform(t, docker.With32BitSockets())
+	p := e.platform(t, docker.With32BitSockets(), docker.WithAcceptReached(isolation.NoVsock))
 	l := e.vsockLaunch(t, "vsock32")
 	l.Profile.Waive[isolation.NoVsock] = "a 32-bit program"
 	in, err := p.Prepare(t.Context(), l)

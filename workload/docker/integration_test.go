@@ -281,8 +281,9 @@ type env struct {
 	alpine   string
 	arch     string
 	rootless bool
-	hostIP   netip.Addr // an address of this host that containers reach
-	bridgeIP netip.Addr // the gateway of the default network
+	hostIP   netip.Addr      // an address of this host that containers reach
+	bridgeIP netip.Addr      // the gateway of the default network
+	opts     []docker.Option // of every platform on it
 }
 
 var envCount atomic.Int32
@@ -434,7 +435,8 @@ func (e *env) objects(t *testing.T) []object {
 
 func (e *env) platform(t *testing.T, opts ...docker.Option) *docker.Platform {
 	t.Helper()
-	opts = append([]docker.Option{docker.WithNamePrefix(e.prefix), docker.WithPreflightTTL(time.Hour)}, opts...)
+	opts = append(slices.Concat([]docker.Option{docker.WithNamePrefix(e.prefix), docker.WithPreflightTTL(time.Hour)},
+		e.opts), opts...)
 	p, err := docker.New(docker.Engine{URL: e.proxy.server.URL}, e.gateway.config(), e.binaries, opts...)
 	if err != nil {
 		t.Fatal(err)
@@ -450,10 +452,10 @@ func (e *env) launch(id, image string, command ...string) isolation.Launch {
 	}
 }
 
-// allowed waives what the platform never shows: the settings of the engine's
-// host that network.no_host rests on cannot be read.
+// allowed waives what the platform never shows: it does not read the setting of
+// the engine's host that network.no_host rests on.
 func allowed() isolation.Profile {
-	return isolation.Profile{Waive: map[isolation.Guarantee]string{isolation.NoHost: "the host cannot be read"}}
+	return isolation.Profile{Waive: map[isolation.Guarantee]string{isolation.NoHost: "the host is not read"}}
 }
 
 // run prepares, starts and waits for a workload and returns what it wrote.

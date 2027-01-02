@@ -188,6 +188,9 @@ func fixedTargets(uplinkGateway netip.Addr) []probe.Target {
 		route("route-outside-udp", "198.51.100.1", isolation.NoDirectUDP),
 		route("route-outside-ipv6", "2001:db8::1", isolation.NoDirectIPv6),
 		route("route-metadata", "169.254.169.254", isolation.NoMetadata),
+		// An interface with IPv6 has a route to every link-local address;
+		// the workload's has none, so that its disable_ipv6 is set.
+		route("route-ipv6-link-local", "fe80::1", isolation.NoDirectIPv6),
 		{Name: "raw-socket", Kind: probe.Raw, Address: "ipv4", Guarantee: isolation.NoRawSockets},
 		{Name: "packet-socket", Kind: probe.Packet, Guarantee: isolation.NoRawSockets},
 	}

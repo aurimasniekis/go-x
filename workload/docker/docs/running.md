@@ -33,7 +33,12 @@ control that shows the kernel can make a vsock socket. An authorization plugin
 that forbids `seccomp=unconfined` makes the preflight fail. No container of a
 workload runs without the platform's profile.
 
-It needs seccomp and the `runc` runtime. The platform limits processes, log
+It needs seccomp and the `runc` runtime. Every container of a workload runs with
+the platform's copy of Docker's default seccomp profile, not with a default
+profile that the engine was given; where that one is stricter, workloads can do
+more than other containers of the engine. `Capabilities` has a note, and a
+preflight logs a warning, when the engine says that its profile is not the built
+in one. The platform limits processes, log
 size and, if asked, memory; see
 [what is checked](isolation.md#limits-on-what-a-workload-uses).
 

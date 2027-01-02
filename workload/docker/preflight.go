@@ -25,6 +25,10 @@ type preflight struct {
 	uplinkID      string
 	uplinkGateway netip.Addr
 	findings      findings
+	// epoch and boot are what the cache of this result rests on, besides the
+	// identity of the engine and the age.
+	epoch uint64
+	boot  string
 	// control is what the prohibited targets gave from ordinary containers.
 	control []probe.Observation
 	limits  limits
@@ -32,6 +36,40 @@ type preflight struct {
 
 func (p *Platform) reportOf(pf *preflight, f findings, profile isolation.Profile) isolation.Report {
 	return f.report(pf.engine.String(), p.support(pf.engine), p.clock.Now()).WithWaivers(profile)
+}
+
+// check is Report.Check, and refuses too what an attempt reached unless
+// WithAcceptReached accepts it: a waiver is for what cannot be shown. What was
+// reached comes first.
+func (p *Platform) check(r isolation.Report, f findings, profile isolation.Profile) error {
+	err := r.Check(profile)
+	problems := p.reached(f, profile)
+	if len(problems) == 0 {
+		return err
+	}
+	first := len(problems)
+	if refused, ok := errors.AsType[*isolation.RefusedError](err); ok {
+		for _, other := range refused.Problems {
+			if !slices.ContainsFunc(problems[:first], func(x isolation.Problem) bool { return x.Guarantee == other.Guarantee }) {
+				problems = append(problems, other)
+			}
+		}
+	}
+	return &isolation.RefusedError{Platform: r.Platform, Problems: problems}
+}
+
+// forget drops the cached preflight, also one that is being made now.
+func (p *Platform) forget() { p.epoch.Add(1) }
+
+// boot changes when the engine starts again, which makes its default network
+// anew unless it kept its containers running; it is empty on an engine without
+// that network.
+func (p *Platform) boot(ctx context.Context) string {
+	n, err := p.inspectNetwork(ctx, DefaultUplinkNetwork)
+	if err != nil {
+		return ""
+	}
+	return n.ID + " " + n.Created
 }
 
 // refusedEngine refuses an engine as a whole.
@@ -52,8 +90,8 @@ func (p *Platform) current(ctx context.Context) (engine, error) {
 // Validate tries the engine with throwaway objects: networks, a relay, a
 // holder, probes and listeners to be refused, each with a control that reaches
 // them from an ordinary container. It removes all of them. It returns the
-// report, with an [*isolation.RefusedError] when the report does not pass p.
-// Nothing it finds is reused from an earlier call.
+// report, with an [*isolation.RefusedError] when the report does not pass p or
+// an attempt reached what must not be (see [WithAcceptReached]). Nothing it finds is reused from an earlier call.
 //
 // The probe of the gateway is a TCP connection from a container on the uplink
 // network; whether the gateway accepts a token shows only in Prepare.
@@ -63,7 +101,7 @@ func (p *Platform) Validate(ctx context.Context, profile isolation.Profile) (iso
 		return isolation.Report{}, err
 	}
 	r := p.reportOf(pf, pf.findings, profile)
-	if err := r.Check(profile); err != nil {
+	if err := p.check(r, pf.findings, profile); err != nil {
 		return r, fmt.Errorf("docker: validate: %w", err)
 	}
 	return r, nil
@@ -90,7 +128,8 @@ func (p *Platform) limitsOn(e engine) (limits, error) {
 }
 
 // preflight tries the engine, one at a time. With reuse it returns an earlier
-// result for the same engine and version that is young enough.
+// result for the same engine and version that is young enough, unless the
+// engine has started again or [Platform.forget] dropped it.
 func (p *Platform) preflight(ctx context.Context, reuse bool) (*preflight, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("docker: preflight: %w", err)
@@ -101,16 +140,19 @@ func (p *Platform) preflight(ctx context.Context, reuse bool) (*preflight, error
 	case <-ctx.Done():
 		return nil, fmt.Errorf("docker: preflight: %w", ctx.Err())
 	}
+	epoch := p.epoch.Load()
 	e, err := p.current(ctx)
 	if err != nil {
 		return nil, err
 	}
+	boot := p.boot(ctx)
 	if reuse && p.cached != nil && p.cached.engine.identity() == e.identity() &&
+		p.cached.epoch == epoch && p.cached.boot == boot &&
 		p.clock.Now().Sub(p.cached.at) < p.preflightTTL {
 		return p.cached, nil
 	}
 	p.cached = nil
-	pf := &preflight{engine: e, at: p.clock.Now(), findings: findings{}}
+	pf := &preflight{engine: e, at: p.clock.Now(), findings: findings{}, epoch: epoch, boot: boot}
 	if p.support(e) == isolation.Unsupported {
 		return nil, refusedEngine(e.String(), "only Linux engines on amd64 or arm64 are supported",
 			"use a Linux engine")
@@ -121,6 +163,9 @@ func (p *Platform) preflight(ctx context.Context, reuse bool) (*preflight, error
 			Guarantee: isolation.NoVsock, Reason: "the engine has no seccomp",
 			Remedy: "use an engine and a kernel with seccomp",
 		}}.refuse(e.String())
+	}
+	if e.ownSeccomp {
+		p.log.Warn("docker: "+ownSeccompNote, "engine", e.String())
 	}
 	if pf.limits, err = p.limitsOn(e); err != nil {
 		return nil, err

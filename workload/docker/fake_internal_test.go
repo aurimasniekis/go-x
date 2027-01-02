@@ -58,8 +58,9 @@ type fakeContainer struct {
 }
 
 type fakeNetwork struct {
-	id   string
-	spec networkCreate
+	id      string
+	spec    networkCreate
+	created string
 }
 
 type fakeVolume struct {
@@ -100,10 +101,30 @@ type fakeEngine struct {
 	probes      []probeSeen
 	// gate runs before a request is answered, without the lock.
 	gate func(call string)
+	// alter changes what a probe gave, with the lock; it is judged again.
+	alter func(shared, unfiltered bool, out *probe.Output)
 	// extra adds settings to the host configuration of a role.
 	extra map[string]map[string]any
 	// onStart runs when the workload's container starts, with the lock.
 	onStart func(workload *fakeContainer)
+}
+
+// syncBuffer collects a log that several goroutines write.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 // probeSeen is a probe that ran.
@@ -435,7 +456,7 @@ func (f *fakeEngine) inspectNetworkOf(n *fakeNetwork) networkInspect {
 	out := networkInspect{
 		ID: n.id, Name: n.spec.Name, Driver: n.spec.Driver, Internal: n.spec.Internal,
 		EnableIPv6: n.spec.EnableIPv6, Options: maps.Clone(n.spec.Options), Labels: n.spec.Labels,
-		IPAM: ipam{Config: slices.Clone(n.spec.IPAM.Config)},
+		IPAM: ipam{Config: slices.Clone(n.spec.IPAM.Config)}, Created: n.created,
 	}
 	out.Containers = map[string]struct{ Name string }{}
 	for _, c := range f.endpoints(n.spec.Name) {
@@ -800,7 +821,12 @@ func (f *fakeEngine) start(w http.ResponseWriter, c *fakeContainer) {
 				seen.targets = append(seen.targets, all[i].Name)
 			}
 			f.probes = append(f.probes, seen)
-			c.logs, _ = json.Marshal(f.probe(c, in))
+			out := f.probe(c, in)
+			if f.alter != nil {
+				f.alter(seen.shared, seen.unfiltered, &out)
+				out = out.Judge(in.Control)
+			}
+			c.logs, _ = json.Marshal(out)
 			f.end(c, 0)
 		}
 	}

@@ -57,6 +57,7 @@ type engine struct {
 	os, arch                string // arch as GOARCH; empty when not supported
 	rootless, desktop, vm   bool
 	seccomp                 bool // the engine and its kernel have seccomp
+	ownSeccomp              bool // its default profile is not the one it was built with
 	pids, memory, swap      bool // what the engine can limit
 	// kernel, runtime and security are kept for identity.
 	kernel, runtime, security string
@@ -86,6 +87,10 @@ func (e engine) String() string {
 	return "docker " + v + " " + kind
 }
 
+// ownSeccompNote says what happens to a default profile of the engine.
+const ownSeccompNote = "the engine has its own default seccomp profile, which the workloads do not get: " +
+	"they run with the platform's copy of Docker's default, which may allow more"
+
 func (p *Platform) engine(ctx context.Context) (engine, error) {
 	var info engineInfo
 	if err := p.api.get(ctx, "/info", nil, &info); err != nil {
@@ -112,6 +117,7 @@ func (p *Platform) engine(ctx context.Context) (engine, error) {
 			// Whatever the engine's default profile is: the platform
 			// passes its own.
 			e.seccomp = true
+			e.ownSeccomp = !strings.Contains(o, "profile=builtin") && !strings.Contains(o, "profile=default")
 		}
 	}
 	kernel := strings.ToLower(info.KernelVersion)
@@ -157,6 +163,9 @@ func (p *Platform) Capabilities(ctx context.Context) (isolation.Capabilities, er
 	}
 	if !e.seccomp {
 		c.Notes = append(c.Notes, "the engine has no seccomp: it is refused")
+	}
+	if e.ownSeccomp {
+		c.Notes = append(c.Notes, ownSeccompNote)
 	}
 	if !e.pids {
 		c.Notes = append(c.Notes, "the engine cannot limit the number of processes of a workload")

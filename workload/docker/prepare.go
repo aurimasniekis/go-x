@@ -127,7 +127,8 @@ func (p *Platform) plan(ctx context.Context, l isolation.Launch, ports []uint16)
 // case the relay is started again without DNS afterwards.
 //
 // It returns an [*isolation.RefusedError] when a check does not pass
-// l.Profile, [ErrExists], [ErrInvalidLaunch], [ErrGatewayToken] or an
+// l.Profile or an attempt reached what must not be (see [WithAcceptReached]),
+// [ErrExists], [ErrInvalidLaunch], [ErrGatewayToken] or an
 // [*EngineError]. A Prepare that fails removes what it created, and nothing
 // else. It does not wait for Launch.GatewayToken or Injection.Open, or for a
 // body that they give, beyond ctx and the call timeout; a panic of theirs is
@@ -175,7 +176,7 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, ports []uint
 		return nil, err
 	}
 	// What the engine cannot give is refused before anything is created.
-	if err := p.reportOf(pf, pf.findings, l.Profile).Check(l.Profile); err != nil {
+	if err := p.check(p.reportOf(pf, pf.findings, l.Profile), pf.findings, l.Profile); err != nil {
 		return nil, fmt.Errorf("docker: preflight: %w", err)
 	}
 	set := p.objects(key)
@@ -246,8 +247,15 @@ func (p *Platform) prepare(ctx context.Context, l isolation.Launch, ports []uint
 	// the profile waives it.
 	f.worsen(pf.findings)
 	in.report = p.reportOf(pf, f, l.Profile)
-	if err := in.report.Check(l.Profile); err != nil {
+	if err := p.check(in.report, f, l.Profile); err != nil {
 		return nil, fmt.Errorf("docker: prepare: %w", err)
+	}
+	// What was reached and is still here has been accepted.
+	for _, g := range isolation.Guarantees() {
+		if told := f.told(g); told != "" {
+			p.log.Warn("docker: an accepted attempt reached what a guarantee forbids",
+				"workload", l.ID, "generation", l.Generation, "guarantee", g, "detail", clean(told))
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("docker: prepare: %w", err)

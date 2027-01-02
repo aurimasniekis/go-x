@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aurimasniekis/go-x/clock"
@@ -52,7 +54,7 @@ const (
 	DefaultReadyTimeout   = 30 * time.Second
 	DefaultCallTimeout    = time.Minute
 	DefaultLogLimit       = 16 << 20
-	DefaultLogSize        = 16 << 20
+	DefaultEngineLogSize  = 16 << 20
 	DefaultProcessLimit   = 4096
 )
 
@@ -76,6 +78,7 @@ type Platform struct {
 	taken  map[workload]bool // generations that this Platform prepares or holds
 	checks map[string]bool   // validations that run now
 	cached *preflight
+	epoch  atomic.Uint64 // raised to drop the cached preflight
 
 	preflightTurn chan struct{} // one preflight at a time
 }
@@ -83,11 +86,13 @@ type Platform struct {
 var _ isolation.Platform = (*Platform)(nil)
 
 type config struct {
-	prefix       string
-	uplink       string
-	pool         netip.Prefix
-	minimum      version
-	sockets32    bool
+	prefix    string
+	uplink    string
+	pool      netip.Prefix
+	minimum   version
+	sockets32 bool
+	// accepted are the guarantees whose reached attempts are accepted.
+	accepted     []isolation.Guarantee
 	processes    int64
 	processesSet bool
 	memory       int64
@@ -165,10 +170,46 @@ func WithMinimumVersion(v string) Option {
 // i386 C libraries, Wine. The seccomp profile then is Docker's default one,
 // under which such a program can also open a vsock socket, which reaches the
 // host of a virtual machine; host.no_vsock is reported missing where the probe
-// creates such a socket, and partial elsewhere, and a profile has to waive it. Without this option socketcall answers ENOSYS.
+// creates such a socket, and partial elsewhere, and a profile has to waive it.
+// Where it is missing, [WithAcceptReached] of it is needed too. Without this option socketcall answers ENOSYS.
 func With32BitSockets() Option {
 	return func(c *config) error {
 		c.sockets32 = true
+		return nil
+	}
+}
+
+// acceptable are the guarantees for which [WithAcceptReached] makes sense on a
+// Docker Engine. What reaches any other one means that the isolation of the
+// engine's networks or containers does not work.
+func acceptable() []isolation.Guarantee {
+	return []isolation.Guarantee{isolation.NoHost, isolation.NoMetadata, isolation.NoVsock}
+}
+
+// WithAcceptReached accepts that an attempt reached what these guarantees
+// forbid. A waiver in the profile covers only what could not be shown: a
+// workload is refused when an attempt succeeds, also with its guarantee waived.
+// With this option and the waiver both, it runs, the finding stays missing and
+// Prepare logs a warning (see [WithLogger]).
+//
+// It takes these; New refuses any other with [ErrInvalidOption]:
+//
+//   - [isolation.NoHost]: the engine's host answers a socket that is tied to
+//     the workload's interface. A workload there can send datagrams to what
+//     listens on the host on all addresses, such as a resolver or a log
+//     collector; the gateway does not see them and cannot refuse them.
+//   - [isolation.NoMetadata]: the engine's host holds a metadata address, and
+//     a workload can send datagrams to what listens there.
+//   - [isolation.NoVsock]: a vsock socket could be made, as with
+//     [With32BitSockets]. It reaches the host of a virtual machine.
+func WithAcceptReached(guarantees ...isolation.Guarantee) Option {
+	return func(c *config) error {
+		for _, g := range guarantees {
+			if !slices.Contains(acceptable(), g) {
+				return fmt.Errorf("%w: what reaches %q cannot be accepted", ErrInvalidOption, clean(string(g)))
+			}
+		}
+		c.accepted = append(c.accepted, guarantees...)
 		return nil
 	}
 }
@@ -203,12 +244,12 @@ func WithMemoryLimit(bytes int64) Option {
 	}
 }
 
-// WithLogSize bounds the output that the engine keeps for each container, so
+// WithEngineLogSize bounds the output that the engine keeps for each container, so
 // that endless output does not fill the disk of the engine's host; older
 // output is dropped. The platform always sets the json-file log driver, so the
 // engine's default driver is not used and the output is not sent elsewhere.
-// Default [DefaultLogSize].
-func WithLogSize(bytes int64) Option {
+// Default [DefaultEngineLogSize].
+func WithEngineLogSize(bytes int64) Option {
 	return func(c *config) error {
 		if bytes <= 0 {
 			return fmt.Errorf("%w: log size must be positive", ErrInvalidOption)
@@ -254,7 +295,7 @@ func positive(name string, d time.Duration, set func(*config)) Option {
 }
 
 // WithLogLimit bounds how much [isolation.Instance] Logs writes. Default
-// [DefaultLogLimit].
+// [DefaultLogLimit]. What the engine keeps is bounded by [WithEngineLogSize].
 func WithLogLimit(n int64) Option {
 	return func(c *config) error {
 		if n <= 0 {
@@ -295,7 +336,7 @@ func New(engine Engine, gateway Gateway, binaries bootstrap.BinaryProvider, opts
 	c := config{
 		prefix: DefaultNamePrefix, uplink: DefaultUplinkNetwork, pool: DefaultSubnetPool(),
 		minimum: minimum, preflightTTL: DefaultPreflightTTL,
-		processes: DefaultProcessLimit, logSize: DefaultLogSize,
+		processes: DefaultProcessLimit, logSize: DefaultEngineLogSize,
 		interval: DefaultCheckInterval, readyTimeout: DefaultReadyTimeout,
 		callTimeout: DefaultCallTimeout, logLimit: DefaultLogLimit, clock: clock.System(),
 	}

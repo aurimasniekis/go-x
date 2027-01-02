@@ -235,6 +235,7 @@ type ipamConfig struct {
 type networkInspect struct {
 	ID         string `json:"Id"`
 	Name       string
+	Created    string
 	Driver     string
 	Internal   bool
 	EnableIPv6 bool

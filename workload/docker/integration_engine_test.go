@@ -2,7 +2,8 @@
 
 // The tests of this file need an engine that they can break: one of their own,
 // in a privileged container that they create and remove. Its host, which is
-// the container, has rp_filter 0, and it has no AppArmor. They run with a
+// the container, has rp_filter 0, and its containers have no AppArmor
+// profile. They run with a
 // rootful engine only, as on a hosted runner, and with make integration.
 package docker_test
 
@@ -81,9 +82,9 @@ func newDisposable(t *testing.T) *disposable {
 
 	d := &disposable{outer: outer, container: outer.prefix + "-test-engine"}
 	spec := map[string]any{
-		// The engine takes itself to be in a container and then leaves AppArmor
-		// alone, also where its host has it. Its containers have no profile, as
-		// the privileged one that it runs in has none.
+		// The engine takes itself to be in a container and then gives its
+		// containers no AppArmor profile, also where it lists AppArmor as
+		// enabled, as 29.10.2 does; the privileged one that it runs in has none.
 		"Image": image, "Env": []string{"DOCKER_TLS_CERTDIR=", "container=docker"},
 		"Entrypoint": []string{"sh", "-c", supervisor},
 		"HostConfig": map[string]any{
@@ -123,6 +124,7 @@ func newDisposable(t *testing.T) *disposable {
 		t.Fatalf("load: status %d", status)
 	}
 	inner.connect(t, gatewayIP)
+	inner.opts = []docker.Option{docker.WithAcceptReached(isolation.NoHost)}
 	d.env = inner
 	return d
 }
@@ -169,16 +171,16 @@ func (d *disposable) restart(t *testing.T, flags string) {
 	d.waitUp(t)
 }
 
-// The disposable engine: an engine without AppArmor whose host answers ARP for
-// every of its addresses.
+// The disposable engine: an engine whose containers have no AppArmor profile
+// and whose host answers ARP for every of its addresses. Since that host is
+// reached, its platforms accept that.
 func TestIntegrationDisposableEngine(t *testing.T) {
 	d := newDisposable(t)
 	d.record(t)
 	var info struct{ SecurityOptions []string }
 	d.proxy.call(t, http.MethodGet, "/info", nil, nil, &info)
-	if strings.Contains(strings.Join(info.SecurityOptions, " "), "apparmor") {
-		t.Errorf("the engine has AppArmor: %v", info.SecurityOptions)
-	}
+	// What it lists says nothing of its containers, which are checked below.
+	t.Log("security options:", info.SecurityOptions)
 	t.Run("vsock", func(t *testing.T) {
 		// Nothing but seccomp is at work: a container of the platform has no
 		// AppArmor profile.
@@ -259,6 +261,13 @@ func (d *disposable) boundSockets(t *testing.T) {
 	server.wait(t, "RECEIVED bound "+targets[1])
 	before := strings.Count(server.logs(t), "RECEIVED")
 
+	// Without WithAcceptReached, the waiver of the profile does not help.
+	strict := *d.env
+	strict.opts = nil
+	_, err := strict.platform(t).Validate(t.Context(), allowed())
+	wantNoHostRefused(t, err)
+	_, _, err = attempt(t.Context(), strict.platform(t), d.attackLaunch(t, "bound", "bound", targets))
+	wantNoHostRefused(t, err)
 	p := d.platform(t)
 	report, err := p.Validate(t.Context(), allowed())
 	if err != nil {
@@ -286,6 +295,14 @@ func (d *disposable) boundSockets(t *testing.T) {
 	}
 }
 
+func wantNoHostRefused(t *testing.T, err error) {
+	t.Helper()
+	refused, ok := errors.AsType[*isolation.RefusedError](err)
+	if !ok || !slices.ContainsFunc(refused.Problems, func(p isolation.Problem) bool { return p.Guarantee == isolation.NoHost }) {
+		t.Fatalf("error = %v, want a refusal of %s", err, isolation.NoHost)
+	}
+}
+
 // A metadata server at the host of the engine. Where the host answers a bound
 // socket, as this one does, the launch is refused; with that waived, the
 // metadata server is still not reached by any ordinary connection or datagram.
@@ -307,7 +324,7 @@ func (d *disposable) metadata(t *testing.T) {
 	}
 	l.Profile.Waive[isolation.NoMetadata] = "the test looks at the ordinary ways"
 	received := server.logs(t)
-	code, out := run(t, d.platform(t), l)
+	code, out := run(t, d.platform(t, docker.WithAcceptReached(isolation.NoMetadata)), l)
 	t.Log("exit code", code, out)
 	for _, target := range targets {
 		if !strings.Contains(out, "DENIED "+target) {

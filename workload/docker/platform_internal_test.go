@@ -20,7 +20,7 @@ func TestNewOptions(t *testing.T) {
 	engine := Engine{URL: "http://engine.invalid"}
 	good := []Option{
 		WithNamePrefix("abc"), WithUplinkNetwork("net"), WithSubnetPool(netip.MustParsePrefix("10.9.0.0/24")),
-		WithMinimumVersion("28.1.0"), With32BitSockets(), WithProcessLimit(0), WithMemoryLimit(6 << 20), WithLogSize(1), WithPreflightTTL(time.Second),
+		WithMinimumVersion("28.1.0"), With32BitSockets(), WithProcessLimit(0), WithMemoryLimit(6 << 20), WithEngineLogSize(1), WithPreflightTTL(time.Second),
 		WithCheckInterval(time.Second), WithReadyTimeout(time.Second), WithCallTimeout(time.Second),
 		WithLogLimit(1), WithClock(clock.System()), WithLogger(slog.New(slog.DiscardHandler)),
 	}
@@ -30,7 +30,7 @@ func TestNewOptions(t *testing.T) {
 	bad := map[string]Option{
 		"nil": nil, "prefix": WithNamePrefix("a b"), "uplink": WithUplinkNetwork(""),
 		"pool": WithSubnetPool(netip.MustParsePrefix("10.0.0.0/30")), "version": WithMinimumVersion("x"),
-		"processes": WithProcessLimit(-1), "memory": WithMemoryLimit(1), "log size": WithLogSize(0), "TTL": WithPreflightTTL(-1), "interval": WithCheckInterval(0),
+		"processes": WithProcessLimit(-1), "memory": WithMemoryLimit(1), "log size": WithEngineLogSize(0), "TTL": WithPreflightTTL(-1), "interval": WithCheckInterval(0),
 		"ready": WithReadyTimeout(0), "call": WithCallTimeout(-1), "logs": WithLogLimit(0),
 		"clock": WithClock(nil),
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -135,7 +136,7 @@ func TestSeccompRefusesIOURing(t *testing.T) {
 func TestContainerSettings(t *testing.T) {
 	t.Parallel()
 	f := newFake(t)
-	prepare(t, f.platform(t, WithMemoryLimit(64<<20), WithLogSize(1<<20)), testLaunch("a"))
+	prepare(t, f.platform(t, WithMemoryLimit(64<<20), WithEngineLogSize(1<<20)), testLaunch("a"))
 	f.locked(func() {
 		for _, c := range f.containers {
 			h := c.spec.HostConfig
@@ -209,7 +210,13 @@ func TestEngineLimits(t *testing.T) {
 func Test32BitSockets(t *testing.T) {
 	t.Parallel()
 	f := newFake(t)
-	p := f.platform(t, With32BitSockets())
+	strict := f.platform(t, With32BitSockets())
+	waived := allowed()
+	waived.Waive[isolation.NoVsock] = "a 32-bit program"
+	// A waiver does not cover a socket that was made.
+	_, err := strict.Validate(t.Context(), waived)
+	wantRefused(t, err, isolation.NoVsock)
+	p := f.platform(t, With32BitSockets(), WithAcceptReached(isolation.NoVsock))
 	report, err := p.Validate(t.Context(), allowed())
 	wantRefused(t, err, isolation.NoVsock)
 	if finding := findingOf(report, isolation.NoVsock); finding.Level != isolation.Missing {
@@ -227,7 +234,7 @@ func Test32BitSockets(t *testing.T) {
 }
 
 // network.no_host rests on a bound probe and on settings of the host that
-// cannot be read: it is never enforced, and says what an operator can do.
+// are not read: it is never enforced, and says what an operator can do.
 func TestNoHost(t *testing.T) {
 	t.Parallel()
 	f := newFake(t)
@@ -238,12 +245,206 @@ func TestNoHost(t *testing.T) {
 		!strings.Contains(finding.Remedy, "rp_filter") || !slices.Contains(finding.Probes, "bound_udp") {
 		t.Errorf("finding = %+v", finding)
 	}
-	// A host that answers for its address on another network.
-	for _, target := range []string{"route-host", "bound-host"} {
-		f.locked(func() { f.reachable = map[string]bool{target: true} })
-		report, _ = f.platform(t).Validate(t.Context(), allowed())
-		if finding := findingOf(report, isolation.NoHost); finding.Level != isolation.Missing {
-			t.Errorf("with %s: %+v", target, finding)
+}
+
+// A host that a probe reached is refused, also when network.no_host is waived,
+// and what was reached comes before the general text.
+func TestReachedHost(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{"route-host", "bound-host", "route-outside-host"} {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			f := newFake(t)
+			f.locked(func() { f.reachable[target] = true })
+			check := func(err error) {
+				t.Helper()
+				wantRefused(t, err, isolation.NoHost)
+				refused, ok := errors.AsType[*isolation.RefusedError](err)
+				if !ok || !strings.HasPrefix(refused.Problems[0].Reason, "was reached ("+target) ||
+					!strings.Contains(refused.Problems[0].Remedy, "WithAcceptReached") {
+					t.Errorf("error = %v", err)
+				}
+			}
+			report, err := f.platform(t).Validate(t.Context(), allowed())
+			check(err)
+			finding := findingOf(report, isolation.NoHost)
+			if finding.Level != isolation.Missing || !strings.HasPrefix(finding.Detail, target+":") {
+				t.Errorf("finding = %+v", finding)
+			}
+			_, err = f.platform(t).Prepare(t.Context(), testLaunch("a"))
+			check(err)
+			wantNothingLeft(t, f)
+
+			var logged syncBuffer
+			p := f.platform(t, WithAcceptReached(isolation.NoHost), WithLogger(slog.New(slog.NewTextHandler(&logged, nil))))
+			for _, id := range []string{"b", "c"} {
+				in := prepare(t, p, testLaunch(id))
+				if findingOf(in.Report(), isolation.NoHost).Level != isolation.Missing {
+					t.Errorf("finding = %+v", findingOf(in.Report(), isolation.NoHost))
+				}
+				if err := in.Start(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := strings.Count(logged.String(), "an accepted attempt reached"); got != 2 ||
+				!strings.Contains(logged.String(), target) {
+				t.Errorf("%d warnings: %s", got, logged.String())
+			}
+		})
+	}
+}
+
+// What is reached for a guarantee that cannot be accepted refuses the
+// workload, also with that guarantee waived.
+func TestNotAcceptable(t *testing.T) {
+	t.Parallel()
+	for _, g := range isolation.Guarantees() {
+		if slices.Contains(acceptable(), g) {
+			continue
+		}
+		_, err := New(Engine{URL: "http://docker"}, testGateway(), binaries{}, WithAcceptReached(g))
+		if !errors.Is(err, ErrInvalidOption) {
+			t.Errorf("%s: error = %v", g, err)
+		}
+	}
+}
+
+// The option does not waive the guarantee.
+func TestReachedHostStillNeedsWaiver(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.locked(func() { f.reachable["bound-host"] = true })
+	_, err := f.platform(t, WithAcceptReached(isolation.NoHost)).Validate(t.Context(), isolation.Profile{})
+	wantRefused(t, err, isolation.NoHost)
+}
+
+// A host that is reached only after Prepare is refused at Start.
+func TestReachedHostAtStart(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	in := prepare(t, f.platform(t), testLaunch("a"))
+	f.locked(func() { f.reachable["route-host"] = true })
+	wantRefused(t, in.Start(t.Context()), isolation.NoHost)
+	wantNothingLeft(t, f)
+}
+
+// A workload with an IPv6 route to link-local addresses has IPv6 on its
+// interface.
+func TestLinkLocalRoute(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.locked(func() { f.reachable["route-ipv6-link-local"] = true })
+	_, err := f.platform(t).Prepare(t.Context(), testLaunch("a"))
+	wantRefused(t, err, isolation.NoDirectIPv6)
+}
+
+// A bound probe to a neighbor or the outside that could not run leaves the
+// guarantee partial, although the configuration shows it.
+func TestBoundProbeThatCouldNotRun(t *testing.T) {
+	t.Parallel()
+	for target, g := range map[string]isolation.Guarantee{
+		"bound-neighbor": isolation.NoNeighbours, "bound-outside": isolation.NoDirectUDP,
+	} {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			f := newFake(t)
+			f.locked(func() {
+				f.alter = func(shared, _ bool, out *probe.Output) {
+					for i := range out.Results {
+						if shared && out.Results[i].Target.Name == target {
+							out.Results[i].Outcome = probe.Failed
+						}
+					}
+				}
+			})
+			report, err := f.platform(t).Validate(t.Context(), allowed())
+			wantRefused(t, err, g)
+			if finding := findingOf(report, g); finding.Level != isolation.Partial {
+				t.Errorf("finding = %+v", finding)
+			}
+		})
+	}
+}
+
+// A control from before the probe and one from after it are both needed: either
+// that does not reach its target leaves nothing shown.
+func TestControlBeforeAndAfter(t *testing.T) {
+	t.Parallel()
+	for name, silent := range map[string]int{"before": 1, "after": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFake(t)
+			f.locked(func() {
+				controls := 0
+				f.alter = func(_, unfiltered bool, out *probe.Output) {
+					if !unfiltered {
+						return
+					}
+					if controls++; controls == silent {
+						out.Results[0].Outcome = probe.Blocked
+					}
+				}
+			})
+			report, err := f.platform(t).Validate(t.Context(), allowed())
+			wantRefused(t, err, isolation.NoVsock)
+			if finding := findingOf(report, isolation.NoVsock); finding.Level != isolation.Unknown {
+				t.Errorf("finding = %+v", finding)
+			}
+		})
+	}
+}
+
+// What a first attempt of the preflight's probe reached stays reached, although
+// a later attempt does not see it again.
+func TestReachedOnFirstAttempt(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.locked(func() {
+		attempts := 0
+		f.alter = func(shared, _ bool, out *probe.Output) {
+			if !shared {
+				return
+			}
+			attempts++
+			for i := range out.Results {
+				switch r := &out.Results[i]; {
+				case attempts == 1 && r.Target.Name == "bound-host":
+					r.Outcome = probe.Reached
+				case attempts == 1 && r.Target.Name == "relay-dns":
+					r.Outcome = probe.TimedOut
+				}
+			}
+		}
+	})
+	report, err := f.platform(t).Validate(t.Context(), allowed())
+	wantRefused(t, err, isolation.NoHost)
+	if finding := findingOf(report, isolation.NoHost); finding.Level != isolation.Missing {
+		t.Errorf("finding = %+v", finding)
+	}
+}
+
+// An engine with a default seccomp profile of its own is told that its
+// workloads do not get it.
+func TestOwnSeccompProfile(t *testing.T) {
+	t.Parallel()
+	for option, noted := range map[string]bool{
+		"name=seccomp,profile=builtin": false, "name=seccomp,profile=default": false,
+		"name=seccomp,profile=/etc/docker/seccomp.json": true,
+	} {
+		f := newFake(t)
+		f.locked(func() { f.info.SecurityOptions = []string{option} })
+		var logged syncBuffer
+		p := f.platform(t, WithLogger(slog.New(slog.NewTextHandler(&logged, nil))))
+		c, err := p.Capabilities(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Validate(t.Context(), allowed()); err != nil {
+			t.Fatal(err)
+		}
+		inNotes := slices.ContainsFunc(c.Notes, func(n string) bool { return strings.Contains(n, "own default seccomp") })
+		if inNotes != noted || strings.Contains(logged.String(), "own default seccomp") != noted {
+			t.Errorf("%s: notes %v, log %q", option, c.Notes, logged.String())
 		}
 	}
 }

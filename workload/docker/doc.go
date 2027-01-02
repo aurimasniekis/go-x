@@ -11,10 +11,12 @@
 //
 // network.no_host is never reported enforced. The preflight tries the engine's
 // host with a socket that is tied to the workload's interface, and reports
-// missing where the host answers. Where it does not, the guarantee is partial:
-// whether broadcast and multicast datagrams arrive depends on rp_filter and
-// IPv6 settings of the host, which the Engine API does not show. An
-// [isolation.Profile] has to waive it. Every container of a workload has the
+// missing where the host answers, and refuses even a waiver of it unless
+// [WithAcceptReached] accepts that too, as for anything that an attempt
+// reached. Where it does not, the guarantee is partial:
+// whether broadcast and multicast datagrams arrive depends on rp_filter of the
+// host, which the package does not read. An [isolation.Profile] has to waive
+// it. Every container of a workload has the
 // package's own seccomp profile, which refuses vsock sockets; the probe tries
 // every way to one, and a control without a filter shows that the kernel can
 // make one. See [With32BitSockets].

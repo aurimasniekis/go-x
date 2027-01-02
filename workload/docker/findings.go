@@ -16,7 +16,10 @@ type evidence struct {
 	enforced, missing, partial bool
 	by                         []isolation.Evidence
 	details                    []string
-	probes                     []string // kinds of the targets that showed something
+	// reached says what a probe reached although it must not be: the most
+	// important of the details, which come first in the report.
+	reached []string
+	probes  []string // kinds of the targets that showed something
 }
 
 func (f findings) of(g isolation.Guarantee) *evidence {
@@ -62,9 +65,47 @@ func neededProbe(g isolation.Guarantee) (probe.Kind, bool) {
 }
 
 // hostRemedy is what an operator can do about network.no_host.
-const hostRemedy = "on the engine's host set net.ipv4.conf.all.rp_filter to 1 or 2 and " +
-	"net.ipv6.conf.<bridge of the workload's network>.disable_ipv6 to 1, then waive network.no_host: " +
-	"the platform cannot read these settings"
+const hostRemedy = "on the engine's host set net.ipv4.conf.all.rp_filter to 1 or 2, " +
+	"then waive network.no_host: the platform does not read this setting"
+
+// told is what a probe reached although it must not be, for a guarantee.
+func (f findings) told(g isolation.Guarantee) string {
+	if e := f[g]; e != nil {
+		return strings.Join(e.reached, "; ")
+	}
+	return ""
+}
+
+// reachedRemedy is what can be done about an attempt that succeeded.
+func reachedRemedy(g isolation.Guarantee) string {
+	if !slices.Contains(acceptable(), g) {
+		return "close the way: a waiver does not cover what was reached"
+	}
+	remedy := "close the way, or waive it and accept it with WithAcceptReached"
+	if g == isolation.NoHost {
+		remedy = "on the engine's host set net.ipv4.conf.all.rp_filter to 1 or 2, " +
+			"or waive it and accept it with WithAcceptReached"
+	}
+	return remedy
+}
+
+// reached returns a problem for every guarantee that an attempt reached and
+// [WithAcceptReached] does not accept.
+func (p *Platform) reached(f findings, profile isolation.Profile) violations {
+	var problems violations
+	for _, g := range isolation.Guarantees() {
+		told := f.told(g)
+		_, waived := profile.Waive[g]
+		// Without a waiver the guarantee is refused whatever was accepted.
+		if told == "" || (waived && slices.Contains(p.accepted, g)) {
+			continue
+		}
+		problems = append(problems, isolation.Problem{
+			Guarantee: g, Reason: clean("was reached (" + told + ")"), Remedy: reachedRemedy(g),
+		})
+	}
+	return problems
+}
 
 // addProbe notes that a target of a kind showed something about g.
 func (f findings) addProbe(g isolation.Guarantee, kind probe.Kind) {
@@ -94,6 +135,11 @@ func (f findings) worsen(from findings) {
 		for _, kind := range worse.probes {
 			f.addProbe(g, probe.Kind(kind))
 		}
+		for _, reached := range worse.reached {
+			if !slices.Contains(e.reached, reached) {
+				e.reached = append(e.reached, reached)
+			}
+		}
 		for _, detail := range worse.details {
 			if !slices.Contains(e.details, detail) {
 				e.details = append(e.details, detail)
@@ -111,15 +157,29 @@ func (f findings) probed(out probe.Output) {
 		if g == "" {
 			continue
 		}
-		level := r.Level
-		if !r.Required && r.Outcome == probe.Reached {
+		level, detail := r.Level, r.Target.Name+": "+r.Reason
+		switch {
+		case !r.Required && r.Outcome == probe.Reached:
 			level = isolation.Missing
+			f.of(g).reached = append(f.of(g).reached, detail)
+		case level == isolation.Unknown && boundElsewhere(r.Target):
+			// The configuration would show it enforced, although a socket
+			// that needs no route was not tried.
+			level = isolation.Partial
 		}
-		f.add(g, level, isolation.ByProbe, r.Target.Name+": "+r.Reason)
+		f.add(g, level, isolation.ByProbe, detail)
 		if level == isolation.Enforced || level == isolation.Missing || level == isolation.Partial {
 			f.addProbe(g, r.Target.Kind)
 		}
 	}
+}
+
+// boundElsewhere reports whether t is a bound probe to a neighbor or to the
+// outside, both of which a control reaches. One to the engine's host or to a
+// metadata address is expected to show nothing where nothing is wrong.
+func boundElsewhere(t probe.Target) bool {
+	return t.Kind == probe.BoundUDP &&
+		(t.Guarantee == isolation.NoNeighbours || t.Guarantee == isolation.NoDirectUDP)
 }
 
 // report makes the report. A guarantee is missing if any source says so, else
@@ -138,11 +198,16 @@ func (f findings) report(platform string, support isolation.Support, at time.Tim
 			case e.enforced:
 				finding.Level = isolation.Enforced
 			}
-			details := e.details
+			details := slices.Clone(e.reached)
+			for _, detail := range e.details {
+				if !slices.Contains(e.reached, detail) {
+					details = append(details, detail)
+				}
+			}
 			if kind, needed := neededProbe(g); needed && finding.Level == isolation.Enforced &&
 				!slices.Contains(e.probes, string(kind)) {
 				finding.Level = isolation.Unknown
-				details = append(slices.Clone(details), "no "+string(kind)+" probe with a control showed it")
+				details = append(details, "no "+string(kind)+" probe with a control showed it")
 			}
 			finding.Evidence = slices.Clone(e.by)
 			finding.Probes = slices.Clone(e.probes)

@@ -74,6 +74,9 @@ func (in *instance) supervise(ctx context.Context, stream <-chan event) {
 		case ev, ok := <-stream:
 			if !ok {
 				stream, lost = nil, "the event stream of the engine ended"
+				if ctx.Err() == nil {
+					in.p.forget()
+				}
 				why = lost
 				break
 			}

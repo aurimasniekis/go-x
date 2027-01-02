@@ -52,15 +52,19 @@ The workload has no route to the engine's host, but a socket bound to its
 interface needs none. The preflight tries that: where the host answers
 (`rp_filter` 0), the guarantee is **missing**. Where it does not, it is
 **partial**, because broadcast and multicast datagrams may still arrive, which
-no probe tries, and the settings that decide it cannot be read through the
-Engine API. Before you waive it, set these on the engine's host:
+no probe tries, and this module does not read the setting that decides it.
+Before you waive it, set `net.ipv4.conf.all.rp_filter` to 1 or 2 on the
+engine's host, or make sure that nothing there that a workload may reach listens
+on UDP on all addresses.
 
-- `net.ipv4.conf.all.rp_filter` to 1 or 2;
-- `net.ipv6.conf.<bridge>.disable_ipv6` to 1 for the bridge of each workload
-  network, which is new for every workload.
+A waiver covers only what could not be shown. **What an attempt reached refuses
+the workload also with its guarantee waived.** `WithAcceptReached` accepts it,
+together with the waiver, and logs a warning; it takes `network.no_host`,
+`network.no_metadata` and `host.no_vsock`:
 
-Where you cannot, make sure that nothing on the host that a workload may reach
-listens on UDP on all addresses.
+```go
+docker.WithAcceptReached(isolation.NoHost) // a workload can send datagrams to the host's services
+```
 
 The gateway is the application's: a `relay.Listener` of
 [network/relay](../../network/relay/README.md) that checks the token of every
@@ -80,7 +84,9 @@ The states are those of `isolation.Support`. Only what ran in CI is
 
 | Engine | State | Basis |
 | ------ | ----- | ----- |
-| Rootful Engine on Linux, 28.0.0 or newer | implemented but unverified | an earlier state of the integration suite passed in CI on 2027-01-01 on 28.0.4, amd64; this version is not recorded here as run in CI, and its tests with an engine of their own have not passed there |
+| Rootful Engine 28.0.4 on Linux, amd64 | verified | CI, 2027-01-02: the integration suite on a hosted runner, without the tests of the row below, which start an engine of their own |
+| Rootful Engine 29.10.2 on Linux, amd64, in a container | verified | CI, 2027-01-02: the tests with an engine of their own only: the ways to a vsock socket, bound sockets to its host, a metadata address, and a killed daemon with and without live-restore |
+| Rootful Engine on Linux, other versions from 28.0.0 | implemented but unverified | not run in CI |
 | Rootless Engine on Linux, 28.0.0 or newer | implemented but unverified | the integration suite passed by hand on 29.7.2, amd64, on 2027-01-02, without the tests that need an engine of their own |
 | Engine on another machine, over TCP | implemented but unverified | the suite reaches its engine through a TCP endpoint and shares no files, but on the same machine |
 | Engine in a virtual machine (Docker Desktop and others) | experimental | never run |
@@ -90,7 +96,9 @@ The states are those of `isolation.Support`. Only what ran in CI is
 | Windows containers, architectures other than amd64 and arm64 | unsupported | refused |
 | Other APIs that resemble the Engine's | unsupported | never run |
 
-arm64 has not run anywhere.
+arm64 has not run anywhere. A report of the platform says
+`implemented_unverified` for the verified engines too: the platform does not
+record what ran where.
 
 ## Stability
 

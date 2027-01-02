@@ -160,6 +160,9 @@ func (in *instance) start(ctx context.Context) error {
 	f := findings{}
 	f.probed(out)
 	accepted := waivers(in.report)
+	if v := in.p.reached(f, isolation.Profile{Waive: accepted}); len(v) > 0 {
+		return v.refuse(in.pf.engine.String())
+	}
 	for g, shown := range f {
 		if _, waived := accepted[g]; shown.missing && !waived {
 			return in.refuse(g, "the probe before the start failed")
@@ -256,6 +259,8 @@ func (in *instance) breakWith(why string) bool {
 	if in.closed || in.finished() || in.reason != nil || in.ending() {
 		return true
 	}
+	// The engine may be another one than the preflight saw.
+	in.p.forget()
 	reason := fmt.Errorf("%w: %s", isolation.ErrBroken, clean(why))
 	in.reason = reason
 	close(in.broken)

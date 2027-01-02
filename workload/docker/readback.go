@@ -227,9 +227,9 @@ func (p *Platform) checkWorkload(v *violations, s *sandbox, c containerInspect) 
 }
 
 // hostGap is why network.no_host is never enforced. A bound probe shows that
-// the host answers; its silence is evidence only together with settings of the
-// host that the Engine API does not show, and broadcasts are not probed.
-const hostGap = "not shown: rp_filter and IPv6 of the engine's host cannot be read, and they decide " +
+// the host answers; its silence is evidence only together with a setting of
+// the host that the platform does not read, and broadcasts are not probed.
+const hostGap = "not shown: this platform does not read rp_filter of the engine's host, which decides " +
 	"whether broadcast and multicast datagrams of the workload arrive at it"
 
 // configured adds what the configuration, read back without violations, shows.
