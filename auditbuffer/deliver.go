@@ -145,13 +145,35 @@ func (b *Buffer) observe(ctx context.Context) {
 // errPanicked is the cause of a delivery that panicked.
 var errPanicked = errors.New("destination panicked")
 
-// publisher passes a message to the destination and tells the writes that
-// wait for it.
+// publisher passes a message to the destination and keeps its answer for the
+// writes that wait for it.
 type publisher struct{ b *Buffer }
 
-// Publish passes m to the destination and records the outcome.
+// answer is what the destination said about one message. The relay records it
+// after Publish returned, so the waiting writes are not told from there: a
+// caller could act on the answer before the database shows it.
+type answer struct {
+	msg outbox.Message
+	err error
+}
+
+// tell answers the writes that wait for the message sent last. The relay has
+// recorded its outcome by now, or failed to. An acceptance is true either way.
+// A refusal is told only when recorded says the event is stored as dead;
+// otherwise it is sent again. The caller has the turn.
+func (b *Buffer) tell(recorded bool) {
+	a := b.untold
+	b.untold = nil
+	if a != nil && (a.err == nil || recorded) {
+		b.resolve(a.msg, a.err)
+	}
+}
+
+// Publish passes m to the destination and keeps its answer.
 func (p publisher) Publish(ctx context.Context, m outbox.Message) error {
 	b := p.b
+	// The relay gets here only once it is past the message before.
+	b.tell(false)
 	defer func() {
 		if v := recover(); v != nil {
 			b.failed(fmt.Sprintf("destination panicked: %v", v))
@@ -163,13 +185,13 @@ func (p publisher) Publish(ctx context.Context, m outbox.Message) error {
 	switch {
 	case err == nil:
 		b.delivery(b.clk.Now().UTC())
-		b.resolve(m, nil)
+		b.untold = &answer{msg: m}
 	case errors.Is(ctx.Err(), context.Canceled):
 		// Run or Flush is stopping; this says nothing about the destination.
 	default:
 		b.failed(err.Error())
 		if backoff.IsPermanent(err) {
-			b.resolve(m, ErrRefused)
+			b.untold = &answer{msg: m, err: ErrRefused}
 		} else {
 			b.setCause(err)
 		}

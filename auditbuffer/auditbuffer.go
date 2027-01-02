@@ -92,6 +92,7 @@ type Buffer struct {
 	maxPages int64 // backstop against a wrong count
 	kick     chan struct{}
 	turn     chan struct{} // held by whoever delivers, see takeTurn
+	untold   *answer       // guarded by turn, see tell
 
 	mu            sync.Mutex
 	queue         []*request // writes waiting for the next commit
