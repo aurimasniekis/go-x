@@ -56,6 +56,18 @@ understood counts as selecting. A resource that may not be listed is an error.
 | network cannot change | restricted Pod |
 | verified before start, fails closed | the init container; the default deny |
 
+## Waivers
+
+A waiver covers what could not be shown. What an attempt reached, in the gate of
+`Prepare` or of `Start`, refuses the workload also with its guarantee waived,
+and is named first in the finding. `WithAcceptReached` accepts it for the
+guarantees it lists, together with the waiver, and logs a warning. A waived
+guarantee is tried like any other, its canary included.
+
+The gate takes rounds until several in a row are clean, so that a policy that is
+programmed late does not fail a start: what was reached only before that streak
+is not held against the workload.
+
 ## While a workload runs
 
 The platform watches the Pod and the policies and reads everything again every

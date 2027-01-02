@@ -116,8 +116,10 @@ Do not expect `host.no_vsock` to be enforced. A Pod cannot be shown to be
 refused a vsock socket without a control that can open one, which only
 `WithHostControl` gives, so without it the guarantee is partial. With the
 runtime's default seccomp profile a 32-bit program may be able to open one, and
-then it is missing. In both cases the profile has to waive it or the workload is
-refused:
+then it is missing. The profile has to waive it in both cases or the workload is
+refused, and a socket that **could** be opened needs
+`WithAcceptReached(isolation.NoVsock)` on the platform besides: a waiver covers
+only what was not shown. The waiver:
 
 ```go
 profile := isolation.Profile{Waive: map[isolation.Guarantee]string{

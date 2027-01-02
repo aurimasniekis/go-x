@@ -35,6 +35,8 @@ p, err := kubernetes.New(api,
   network, "registry.example.com/podgate@sha256:...",
   kubernetes.WithGatewayIngress(),
   kubernetes.WithNodeCanary(5111), // or WithHostControl, see below
+  // Only where a Pod can open a vsock socket, see below.
+  kubernetes.WithAcceptReached(isolation.NoVsock),
 )
 if err != nil {
   return err
@@ -55,6 +57,16 @@ if err := in.Start(ctx); err != nil {
 }
 code, err := in.Wait(ctx)
 ```
+
+## A waiver does not cover what was reached
+
+A waiver in the profile stands for evidence that could not be had. When an
+attempt **reaches** what a guarantee forbids, the workload is refused all the
+same, unless the platform was also given `WithAcceptReached` for that guarantee;
+then it runs and a warning is logged. Under the runtime's default seccomp
+profile a 32-bit program may be able to open a vsock socket (it can on kind), so
+such a cluster needs both for `host.no_vsock`, or a runtime class that refuses
+it.
 
 ## The canary on the node
 
@@ -136,8 +148,8 @@ runners, which is not a real cluster.
   prevented; the workload has the wider access until then.
 - Open connections outlive policy changes; your gateway has to close them.
 - `host.no_vsock` is partial without `WithHostControl`, and missing where a
-  32-bit program can open a vsock socket (seen on kind), so a profile has to
-  waive it.
+  32-bit program can open a vsock socket (seen on kind), which takes a waiver
+  and `WithAcceptReached`.
 - Injected files are kept in ConfigMaps and must hold nothing secret.
 
 See [what is checked](docs/isolation.md) for the rest.

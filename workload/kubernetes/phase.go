@@ -342,6 +342,7 @@ func (in *instance) targets(
 	prohibit(false, "vsock", probe.VsockAny, "", isolation.NoVsock, "")
 
 	input.Ignore = ignored(input, in.plan.profile)
+	input.Accept = accepted(input, input.Ignore, p.accepted)
 	return input, nil
 }
 

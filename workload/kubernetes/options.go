@@ -43,6 +43,7 @@ type config struct {
 	canaries       []netip.AddrPort
 	hostNamespace  string
 	canaryPort     uint16
+	accepted       []isolation.Guarantee
 	guardGateway   bool
 	imageInfo      func(context.Context, string) (ImageInfo, error)
 	nodeSelector   map[string]string
@@ -182,6 +183,22 @@ func WithCanary(canaries ...netip.AddrPort) Option {
 			}
 		}
 		c.canaries = append(c.canaries, canaries...)
+		return nil
+	}
+}
+
+// WithAcceptReached accepts that an attempt reached what these guarantees
+// forbid. A waiver in the profile covers only what could not be shown: a
+// workload is refused when an attempt succeeds, also with its guarantee waived.
+// With this option and the waiver both, it runs, and a warning is logged.
+func WithAcceptReached(guarantees ...isolation.Guarantee) Option {
+	return func(c *config) error {
+		for _, g := range guarantees {
+			if !slices.Contains(isolation.Guarantees(), g) {
+				return fmt.Errorf("%w: no guarantee %q", ErrInvalidOption, g)
+			}
+		}
+		c.accepted = append(c.accepted, guarantees...)
 		return nil
 	}
 }

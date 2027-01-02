@@ -439,6 +439,10 @@ func (s *site) network(t *testing.T) *calico.Network {
 	return n
 }
 
+// kindVsock accepts what the nodes of kind allow: a 32-bit program can open a
+// vsock socket under the default seccomp profile.
+func kindVsock() kubernetes.Option { return kubernetes.WithAcceptReached(isolation.NoVsock) }
+
 // nodeCanary is how the platform of a site learns about UDP to its nodes.
 func (s *site) nodeCanary() kubernetes.Option {
 	if s.hostNamespace != "" {
@@ -456,7 +460,7 @@ func (s *site) platform(t *testing.T, opts ...kubernetes.Option) *kubernetes.Pla
 	}
 	all := append([]kubernetes.Option{
 		kubernetes.WithCanary(canaries...), kubernetes.WithGatewayIngress(), kubernetes.WithStopTimeout(2 * time.Second),
-		kubernetes.WithCheckInterval(3 * time.Second), kubernetes.WithLostAfter(20 * time.Second), s.nodeCanary(),
+		kubernetes.WithCheckInterval(3 * time.Second), kubernetes.WithLostAfter(20 * time.Second), s.nodeCanary(), kindVsock(),
 	}, opts...)
 	p, err := kubernetes.New(s.api(), s.gatewayAt(kindFirst, kindLast), kubernetes.Namespaces{Workload: s.work, Control: s.ctl},
 		s.network(t), kindState.image, all...)
@@ -650,7 +654,7 @@ func TestIntegrationKindFelixSettings(t *testing.T) {
 func (s *site) narrow(t *testing.T, opts ...kubernetes.Option) *kubernetes.Platform {
 	t.Helper()
 	all := append([]kubernetes.Option{
-		kubernetes.WithGatewayIngress(), kubernetes.WithStopTimeout(2 * time.Second), s.nodeCanary(),
+		kubernetes.WithGatewayIngress(), kubernetes.WithStopTimeout(2 * time.Second), s.nodeCanary(), kindVsock(),
 	}, opts...)
 	p, err := kubernetes.New(s.api(), s.gatewayAt(kindFirst, kindFirst+2), kubernetes.Namespaces{Workload: s.work, Control: s.ctl},
 		s.network(t), kindState.image, all...)
@@ -849,7 +853,7 @@ func TestIntegrationKindGateway(t *testing.T) {
 	t.Run("without an ingress policy", func(t *testing.T) {
 		bare := newSite(t, "unguarded")
 		q, err := kubernetes.New(bare.api(), bare.gatewayAt(kindFirst, kindLast),
-			kubernetes.Namespaces{Workload: bare.work, Control: bare.ctl}, bare.network(t), kindState.image, bare.nodeCanary())
+			kubernetes.Namespaces{Workload: bare.work, Control: bare.ctl}, bare.network(t), kindState.image, bare.nodeCanary(), kindVsock())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1065,7 +1069,7 @@ func TestIntegrationKindPorts(t *testing.T) {
 	s := newSite(t, "ports")
 	p, err := kubernetes.New(s.api(), s.gatewayAt(kindFirst, kindFirst+2), kubernetes.Namespaces{Workload: s.work, Control: s.ctl},
 		s.network(t), kindState.image, kubernetes.WithGatewayIngress(), kubernetes.WithStopTimeout(2*time.Second),
-		s.nodeCanary())
+		s.nodeCanary(), kindVsock())
 	if err != nil {
 		t.Fatal(err)
 	}

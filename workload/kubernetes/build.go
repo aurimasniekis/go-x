@@ -158,6 +158,10 @@ func (in *instance) build(ctx context.Context) error {
 
 // judge refuses when what has been found does not pass the profile.
 func (in *instance) judge() error {
+	// Check passes what is waived, whatever was seen.
+	if err := in.refuseIfFailing(); err != nil {
+		return err
+	}
 	if err := in.Report().Check(in.plan.profile); err != nil {
 		return fmt.Errorf("kubernetes: %w", err)
 	}
@@ -303,14 +307,26 @@ func (in *instance) refuseIfFailing() error {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	for _, g := range isolation.Guarantees() {
-		if _, waived := in.plan.profile.Waive[g]; waived {
+		e := in.found[g]
+		if e == nil || !e.missing {
 			continue
 		}
-		if e := in.found[g]; e != nil && e.missing {
-			problems = append(problems, isolation.Problem{
-				Guarantee: g, Reason: "does not hold: " + detail(e.details), Remedy: "see the isolation guide of workload/kubernetes",
-			})
+		remedy := "see the isolation guide of workload/kubernetes"
+		if _, waived := in.plan.profile.Waive[g]; waived {
+			switch {
+			case len(e.reached) == 0:
+				continue
+			case slices.Contains(in.p.accepted, g):
+				if !e.warned {
+					e.warned = true
+					in.p.log.Warn("kubernetes: an accepted attempt reached what a guarantee forbids",
+						"workload", in.gen.id, "guarantee", g, "detail", e.told())
+				}
+				continue
+			}
+			remedy = "a waiver does not cover what was reached: close the way, or accept it with WithAcceptReached"
 		}
+		problems = append(problems, isolation.Problem{Guarantee: g, Reason: "does not hold: " + e.told(), Remedy: remedy})
 	}
 	if problems == nil {
 		return nil

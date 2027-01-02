@@ -32,7 +32,10 @@ const noCanary = "no UDP canary on the node: set WithHostControl, which runs one
 // the control Pod runs on another node, which the operator's canary needs.
 func (in *instance) nodeCanary(ctx context.Context, other bool) ([]probe.Target, error) {
 	p := in.p
-	if _, waived := in.plan.profile.Waive[isolation.NoHost]; waived {
+	// A waived guarantee is still tried: what is reached is not covered by the
+	// waiver, unless it is accepted.
+	_, waived := in.plan.profile.Waive[isolation.NoHost]
+	if waived && slices.Contains(p.accepted, isolation.NoHost) {
 		return nil, nil
 	}
 	var at []string
@@ -47,6 +50,10 @@ func (in *instance) nodeCanary(ctx context.Context, other bool) ([]probe.Target,
 			in.mu.Lock()
 			in.found.unshown(isolation.NoHost, "the canary on the node did not run")
 			in.mu.Unlock()
+			if waived {
+				p.log.Warn("kubernetes: the canary on the node did not run", "workload", in.gen.id, "error", err)
+				return nil, nil
+			}
 			return nil, errors.Join(violations{{
 				Guarantee: isolation.NoHost, Reason: "the canary on the node did not run, so nothing is shown about UDP to the node",
 				Remedy: "let a Pod on the host network run on the node in the namespace of WithHostControl",

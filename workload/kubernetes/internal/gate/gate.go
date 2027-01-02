@@ -30,6 +30,8 @@ type Input struct {
 	Must []string `json:"must,omitempty"`
 	// Ignore names the targets whose guarantee the caller has waived.
 	Ignore []string `json:"ignore,omitempty"`
+	// Accept names the targets of Ignore that may also be reached.
+	Accept []string `json:"accept,omitempty"`
 	// UID is the UID of the Pod that Release and Go are meant for.
 	UID string `json:"uid,omitempty"`
 	// Release, once set, starts the rounds that count for the start: after
@@ -82,6 +84,11 @@ func Judge(in Input, out probe.Output) (reasons []string, reached bool) {
 		r := &out.Results[i]
 		results[r.Target.Name] = true
 		if slices.Contains(in.Ignore, r.Target.Name) {
+			// Not having been shown is waived; having been reached is not.
+			if !r.Required && r.Outcome == probe.Reached && !slices.Contains(in.Accept, r.Target.Name) {
+				reached = true
+				reasons = append(reasons, r.Target.Name+": reached a prohibited target")
+			}
 			continue
 		}
 		switch {

@@ -21,6 +21,8 @@ type proof struct {
 	by                         []isolation.Evidence
 	details                    []string
 	probes                     []string // kinds of probe targets behind it
+	reached                    []string // what attempts reached that must not be
+	warned                     bool     // that an accepted one was logged
 }
 
 func (f findings) of(g isolation.Guarantee) *proof {
@@ -112,6 +114,21 @@ func (f findings) tried(g isolation.Guarantee, kind probe.Kind) {
 	}
 }
 
+// breach records that an attempt succeeded that the guarantee forbids.
+func (f findings) breach(g isolation.Guarantee, what string) {
+	f.add(g, isolation.Missing, isolation.ByProbe, "")
+	e := f.of(g)
+	if !slices.Contains(e.reached, what) {
+		e.reached = append(e.reached, what)
+	}
+}
+
+// told are the details of a finding, what was reached first, so that no limit
+// of length hides it.
+func (e *proof) told() string {
+	return detail(append(slices.Clone(e.reached), e.details...))
+}
+
 // probed records what a run of the gate, judged with its controls, showed.
 func (f findings) probed(out probe.Output) {
 	var node, nodeShown, canary bool
@@ -129,7 +146,7 @@ func (f findings) probed(out probe.Output) {
 			// something.
 			switch {
 			case r.Outcome == probe.Reached:
-				f.add(g, isolation.Missing, isolation.ByProbe, r.Target.Name+": a socket could be opened in the Pod")
+				f.breach(g, r.Target.Name+": a socket could be opened in the Pod")
 			case r.Level == isolation.Enforced:
 				f.add(g, isolation.Enforced, isolation.ByProbe, "denied in the Pod by every way that was tried")
 				f.tried(g, r.Target.Kind)
@@ -143,13 +160,17 @@ func (f findings) probed(out probe.Output) {
 				f.add(g, isolation.Missing, isolation.ByProbe, text)
 			}
 		case r.Outcome == probe.Reached:
-			f.add(g, isolation.Missing, isolation.ByProbe, r.Target.Name+": reached a prohibited target")
+			f.breach(g, r.Target.Name+": reached a prohibited target")
 		case r.Level == isolation.Enforced:
 			f.add(g, isolation.Enforced, isolation.ByProbe, "")
 			f.tried(g, r.Target.Kind)
 			nodeShown = nodeShown || r.Target.Kind == probe.BoundConnect
 		case own:
 			f.unshown(g, "not shown, the canary on the node was not reached: "+r.Target.Name)
+		case g == isolation.NoHost:
+			// An attempt at the node that could not be judged is not made up
+			// for by another, or by what is configured.
+			f.add(g, isolation.Partial, isolation.ByProbe, "not shown: "+r.Target.Name)
 		default:
 			f.add(g, isolation.Unknown, isolation.ByProbe, "not probed, no control: "+r.Target.Name)
 		}
@@ -181,7 +202,7 @@ func (f findings) report(platform string, support isolation.Support, at time.Tim
 			}
 			finding.Evidence = slices.Clone(e.by)
 			finding.Probes = slices.Clone(e.probes)
-			finding.Detail = detail(e.details)
+			finding.Detail = e.told()
 		}
 		r.Findings = append(r.Findings, finding)
 	}
@@ -200,6 +221,18 @@ func detail(list []string) string {
 		s = strings.ToValidUTF8(s[:900], "") + "..."
 	}
 	return s
+}
+
+// accepted are the ignored targets whose guarantee may also be reached.
+func accepted(in gate.Input, ignored []string, guarantees []isolation.Guarantee) []string {
+	var names []string
+	for i := range in.Prohibited {
+		t := &in.Prohibited[i]
+		if slices.Contains(ignored, t.Name) && slices.Contains(guarantees, t.Guarantee) {
+			names = append(names, t.Name)
+		}
+	}
+	return names
 }
 
 // ignored are the targets whose guarantee the profile waives.
