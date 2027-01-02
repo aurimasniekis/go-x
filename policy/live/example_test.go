@@ -130,6 +130,43 @@ func ExampleValue_Run() {
 	// live: run: context canceled
 }
 
+// MaxAge tells code that keeps acting on a value when to look again: without
+// another confirmation the value is served up to this long after the last one.
+func ExampleValue_MaxAge() {
+	now := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	source := &flags{sequence: 1}
+
+	value, err := live.New(source.load, live.WithClock(now), live.WithMaxAge(30*time.Second))
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	if _, err := value.GetFresh(context.Background(), 0); err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	fmt.Println(value.MaxAge())
+
+	until := value.Status().ConfirmedAt.Add(value.MaxAge())
+	now.Advance(until.Sub(now.Now()))
+
+	_, err = value.Get()
+	fmt.Println(err)
+
+	now.Advance(time.Nanosecond)
+
+	_, err = value.Get()
+	fmt.Println(err)
+	// Output:
+	// 30s
+	// <nil>
+	// live: stale
+}
+
 // Status says which version is in use and how current it is, for health
 // checks and reports of convergence.
 func ExampleValue_Status() {

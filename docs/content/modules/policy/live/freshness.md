@@ -49,6 +49,31 @@ A shorter maximum age notices a broken source sooner and rides out shorter
 outages. Keep the interval plus the usual load time well below the maximum
 age, or the value goes stale between two good loads.
 
+## The age, for code that uses the value
+
+`value.MaxAge()` is the configured maximum age. It does not change, and no
+loader or source can change it. It is for code that keeps acting on a value,
+such as on open connections, and has to look again before the value goes stale:
+without another confirmation, `Get` serves the snapshot no later than
+`value.Status().ConfirmedAt.Add(value.MaxAge())`. It is an upper bound: the
+value can go stale earlier, as described above.
+
+A consumer can recognize the method, as an
+`interface{ MaxAge() time.Duration }`, and may then check open work as rarely
+as this age. Upgrading this module can therefore make such a consumer check
+less often than before.
+
+[network/egress](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#AgedSource)
+does this since 0.3.0: a `*live.Value` is an `AgedSource` without `egress.Aged`, and
+an open flow that was decided again every second may now be decided again only
+when its rules would go stale, at most a minute later by default.
+
+- With gateway/core before 0.3.2, that interval also replaces a shorter
+  `gateway.WithRevalidate`. If you use network/egress with a shorter interval
+  of your own, upgrade to gateway/core 0.3.2 or later.
+- `egress.WithRevalidate` sets the longest interval on the side of
+  network/egress.
+
 ## One operation that needs more
 
 ```go
