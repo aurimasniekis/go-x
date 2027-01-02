@@ -1,5 +1,7 @@
 # Opt-in integration tests (build tag "integration") of the suites listed in
 # .github/integration.json. A test that skips fails the job: "not verified".
+# A suite with a kind cluster runs its first dataplane on pull requests and
+# all of them nightly and by hand.
 # Not part of ci-ok, and no job here gets a secret.
 name: integration
 
@@ -24,6 +26,10 @@ env:
   # Use exactly the Go version setup-go installed.
   GOTOOLCHAIN: local
   FORCE_COLOR: "1"
+  # Shared CI runners are slow and the race detector slows tests further, so the
+  # default 100 ms write-lock limit of sqlitetest fails at random. 2s keeps the
+  # guard for real slowness. Local runs keep the default.
+  SQLITETEST_TX_MAX: 2s
 
 jobs:
   plan:
@@ -55,12 +61,16 @@ jobs:
             !contains(github.event.pull_request.labels.*.name, 'integration') &&
             github.event.pull_request.base.sha || '' }}
         run: |
-          suites=$(.bin/gox integration --list --base "$BASE")
+          flags=()
+          [[ "$GITHUB_EVENT_NAME" != pull_request ]] || flags+=(--pull-request)
+          suites=$(.bin/gox integration --list --base "$BASE" "${flags[@]}")
           echo "suites=$suites" >> "$GITHUB_OUTPUT"
           echo "Integration suites to run: \`$suites\`" >> "$GITHUB_STEP_SUMMARY"
 
   suite:
-    name: integration (${{ matrix.module }}, ${{ matrix.suite }})
+    name: >-
+      integration (${{ matrix.module }}, ${{ matrix.suite
+      }}${{ matrix.dataplane && format(', {0}', matrix.dataplane) || '' }})
     needs: plan
     if: needs.plan.outputs.suites != '[]'
     runs-on: ubuntu-24.04
@@ -74,6 +84,8 @@ jobs:
     env:
       MODULE: ${{ matrix.module }}
       SUITE: ${{ matrix.suite }}
+      # Empty except for a suite with a kind cluster.
+      DATAPLANE: ${{ matrix.dataplane }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

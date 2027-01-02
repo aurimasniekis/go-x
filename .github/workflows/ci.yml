@@ -16,6 +16,10 @@ env:
   # Use exactly the Go version setup-go installed.
   GOTOOLCHAIN: local
   FORCE_COLOR: "1"
+  # Shared CI runners are slow and the race detector slows tests further, so the
+  # default 100 ms write-lock limit of sqlitetest fails at random. 2s keeps the
+  # guard for real slowness. Local runs keep the default.
+  SQLITETEST_TX_MAX: 2s
 
 jobs:
   # Timeouts leave room for a cold start: every job builds the pinned tools when
