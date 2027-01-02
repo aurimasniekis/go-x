@@ -348,6 +348,9 @@ func (d *Decider) decide(ctx context.Context, op gateway.Operation, first bool, 
 		return gateway.Verdict{}, err
 	}
 	rules.record = record
+	if record != nil {
+		record.revision = rules.revision()
+	}
 	var verdict gateway.Verdict
 	if op.Protocol == gateway.ProtocolConnect {
 		verdict, err = d.connect(ctx, rules, op)

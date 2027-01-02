@@ -80,6 +80,38 @@ false stopped during an incident
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#example-CompileEmergency)
 
+## Decider.ConnectOperation
+
+Why a tunnel is refused: the rule that stands against it, and whether the order of its conditions is the reason.
+
+```go
+d := exampleExplainDecider()
+excepted, err := gateway.HostList("pinned.example.com:443")
+if err != nil {
+    log.Fatal(err)
+}
+op, err := d.ConnectOperation(gateway.Identity{ID: "build-agent"}, "Pinned.Example.com:443", excepted)
+if err != nil {
+    log.Fatal(err)
+}
+e, err := d.Explain(context.Background(), op)
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(op.Host, op.WillInspect, e.Verdict.Code)
+b := e.Blocker
+fmt.Println(b.Layer, b.Policy, b.Rule, b.Failed, b.RuleOrder)
+```
+
+Output:
+
+```text
+pinned.example.com false tunnel_refused
+project pinned upload true true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#example-Decider.ConnectOperation)
+
 ## Decider.Decide (approval)
 
 A write waits for a person, and the approval runs it once.
@@ -180,6 +212,34 @@ rules project models complete allow
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#example-Decider.Explain)
 
+## Decider.ExplainResolve
+
+A lookup is explained like an operation.
+
+```go
+d := exampleExplainDecider()
+for _, name := range []string{"pinned.example.com", "other.example.com"} {
+    e, err := d.ExplainResolve(context.Background(), gateway.Identity{ID: "build-agent"}, name)
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(name, e.Resolution.Allow)
+    for _, r := range e.Rules() {
+        fmt.Println(" ", r.Policy, r.Rule, r.Effect)
+    }
+}
+```
+
+Output:
+
+```text
+pinned.example.com true
+  pinned lookup allow
+other.example.com false
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#example-Decider.ExplainResolve)
+
 ## Decider.Resolve
 
 A DNS server in front of the gateway answers only for allowed names.
@@ -266,6 +326,34 @@ api.example.com false true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#example-InspectionPolicy)
+
+## RequestOperation
+
+Ask about a request without building the Operation by hand.
+
+```go
+d := exampleExplainDecider()
+op, err := egress.RequestOperation(gateway.Identity{ID: "build-agent"}, http.MethodPut,
+    "https://API.example.com/items?dry_run=1")
+if err != nil {
+    log.Fatal(err)
+}
+e, err := d.Explain(context.Background(), op)
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(op.Host, op.Port, op.Path, op.Query)
+fmt.Println(e.Verdict.Allow)
+```
+
+Output:
+
+```text
+api.example.com 443 /items dry_run=1
+true
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#example-RequestOperation)
 
 ## TunnelExceptions
 
