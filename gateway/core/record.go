@@ -27,8 +27,11 @@ type Summary struct {
 	// transparent or forwarded connection has no HTTP answer of its own; it
 	// carries what a proxy client would have got.
 	Status int
-	// Code is "" for a flow that ran to its end. Otherwise it is the refusal
-	// code, or why the flow was cut: "disconnected", "revoked",
+	// Code is "" for a flow that ran to its end: for a response, that the last
+	// byte of it was handed to the client's connection without an error, or,
+	// where the server marks the end later, that everything was written while
+	// the client was still there and nothing had cut the flow. Otherwise it is
+	// the refusal code, or why the flow was cut: "disconnected", "revoked",
 	// "cut", "identity_expired", "shutting_down", "idle", "client_gone",
 	// "upstream_error", "response_too_large" or "internal_error". On a
 	// [Resolver] that fails, panics or exits it is "upstream_error".

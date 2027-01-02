@@ -134,6 +134,9 @@ refused connection closes it with everything in it. Bytes already
 sent upstream stay sent, so the audit event says `gateway.cancel`, not that the
 operation failed.
 
+A response that is already completed is not cut: its event says `gateway.end`
+(see [what the record of the end means](decisions.md#what-the-record-of-the-end-means)).
+
 The code of that event is the cause of the cut, such as `revoked`, also when
 closing a connection is what ends the requests in it. A request whose client
 left before the cut keeps `client_gone`. The gateway can only go by what it has

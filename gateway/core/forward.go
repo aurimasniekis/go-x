@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,7 +128,13 @@ func (g *Gateway) forward(parent context.Context, w http.ResponseWriter, r *http
 	// Cutting the flow also unblocks reads from and writes to a slow client.
 	body := &requestBody{source: r.Body, length: r.ContentLength, returned: make(chan struct{})}
 	body.ended.Store(r.ContentLength == 0)
-	conn := &clientConn{rc: http.NewResponseController(w), bodyRead: body.ended.Load}
+	if r.Body != nil {
+		body.source = endNoted{r.Body, &body.ended}
+	}
+	conn := &clientConn{
+		rc: http.NewResponseController(w), bodyRead: body.ended.Load,
+		http1: r.ProtoMajor == 1, head: r.Method == http.MethodHead,
+	}
 	body.rc = conn.rc
 	conn.stop = sync.OnceFunc(conn.cutWith(f.ctx)) //nolint:contextcheck // f.ctx is the request's context, made cancelable
 	defer conn.stop()
@@ -325,11 +332,6 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, info *flowInfo, f
 	}
 	g.responseHeader(resp.Header, v, info, &decided)
 	received, code := g.respond(w, resp, f, conn, v.ResponseHeaders, info.route, limitTo)
-	if code == "" {
-		// Before the record, which can take long: a cut from now on must not
-		// harm the connection, which serves further requests.
-		conn.complete()
-	}
 	_ = resp.Body.Close()
 	g.recordEnd(f.ctx, info, Summary{Status: status, Code: code, Sent: sent.Load(), Received: received})
 	if code != "" {
@@ -359,6 +361,12 @@ func (g *Gateway) responseHeader(h http.Header, v Verdict, info *flowInfo, sent 
 
 // respond copies the response to the client, at most limit bytes of its body; a
 // negative limit says that it has none. The code is not empty when the copy was cut.
+//
+// A response is whole when its last byte has been flushed to the client's
+// connection without an error. Where the client can tell that from what it has
+// (HTTP/1 with a stated length, or no body), nothing that happens later cuts
+// it. Otherwise the server still has to mark the end once the handler returns,
+// and a client that has left or a cut before that counts.
 func (g *Gateway) respond(w http.ResponseWriter, resp *http.Response, f *flow, conn *clientConn, t HeaderTransform, rt *route, limit int64) (int64, string) {
 	h := w.Header()
 	maps.Copy(h, resp.Header)
@@ -371,21 +379,48 @@ func (g *Gateway) respond(w http.ResponseWriter, resp *http.Response, f *flow, c
 	}
 	conn.streaming()
 	w.WriteHeader(resp.StatusCode)
+	var n int64
+	var whole bool
+	// finish ends a copy that has passed on everything there was.
+	finish := func() (int64, string) {
+		if !conn.complete(f.ctx, whole) {
+			return n, causeCode(context.Cause(f.ctx))
+		}
+		return n, ""
+	}
 	if limit < 0 {
 		// A length that is stated here is not one of bytes to come: reading
-		// the body would fail. The headers go out at once; a client that is
-		// done with them may have closed its stream, which is no failure.
+		// the body would fail. The headers go out at once.
 		if f.ctx.Err() != nil {
 			return 0, causeCode(context.Cause(f.ctx))
 		}
-		_ = conn.rc.Flush()
-		return 0, ""
+		err := conn.rc.Flush()
+		// Over HTTP/2 the stream of a HEAD response can be closed, by the
+		// server or by a client that is done with it, before Flush returns:
+		// that error does not say that the headers were lost.
+		if err != nil && conn.head && !conn.http1 && !cutByGateway(context.Cause(f.ctx)) {
+			err = nil
+		}
+		if err != nil {
+			return 0, lostClient(f)
+		}
+		// HTTP/2 ends the stream with the headers of a HEAD response, but
+		// marks the end of other bodiless ones later.
+		whole = conn.http1 || conn.head
+		return finish()
 	}
 
-	var n int64
+	// The length the client was told, if it can tell the end by it.
+	stated := int64(-1)
+	if conn.http1 {
+		if v, err := strconv.ParseInt(h.Get("Content-Length"), 10, 64); err == nil {
+			stated = v
+		}
+	}
 	buf := make([]byte, 32<<10)
 	// The headers go out at once: the body of a stream may be long in coming.
 	writeErr := conn.rc.Flush()
+	whole = writeErr == nil && stated == 0
 	for writeErr == nil && f.ctx.Err() == nil {
 		read, err := resp.Body.Read(buf)
 		over := int64(read) > limit-n
@@ -398,6 +433,7 @@ func (g *Gateway) respond(w http.ResponseWriter, resp *http.Response, f *flow, c
 			n += int64(wrote)
 			if writeErr == nil {
 				writeErr = conn.rc.Flush()
+				whole = writeErr == nil && n == stated
 			}
 		}
 		switch {
@@ -408,23 +444,27 @@ func (g *Gateway) respond(w http.ResponseWriter, resp *http.Response, f *flow, c
 			}
 			return n, refuseResponseSize().code
 		case errors.Is(err, io.EOF):
-			if f.ctx.Err() != nil {
-				return n, causeCode(context.Cause(f.ctx))
-			}
 			for k, values := range resp.Trailer {
 				if !dropped(k) {
 					h[http.TrailerPrefix+k] = values
 				}
 			}
-			return n, ""
+			return finish()
 		case err != nil:
+			// What the upstream does after the last byte cuts nothing.
+			if whole {
+				return finish()
+			}
 			if f.ctx.Err() == nil {
 				g.log.Warn("gateway: upstream body", slog.String("flow", f.id), slog.Any("error", err))
 				return n, refuseUpstream().code
 			}
 		}
 	}
-	if f.ctx.Err() != nil {
+	switch {
+	case whole:
+		return finish()
+	case f.ctx.Err() != nil:
 		return n, causeCode(context.Cause(f.ctx))
 	}
 	return n, "client_gone"
@@ -436,6 +476,8 @@ type clientConn struct {
 	stop func() // ends the cutting; safe to call twice
 	// bodyRead reports that nothing is left to read of the request.
 	bodyRead func() bool
+	// http1 and head say how the client can tell where the response ends.
+	http1, head bool
 
 	mu      sync.Mutex
 	started bool // the response has started
@@ -443,15 +485,23 @@ type clientConn struct {
 	done    bool // the response is complete: a cut has nothing left to stop
 }
 
-// complete says that all of the response has been passed on. A cut that came
-// just before is undone for the connection, which has more requests to carry.
-func (c *clientConn) complete() {
+// complete says that all of the response has been passed on, before it is
+// recorded, which can take long: a cut from now on must not harm the
+// connection, which serves further requests. A cut that came just before is
+// undone for it. It is false, and changes nothing, when the response is not
+// whole and the flow has ended: the end of it is then still to be held back.
+func (c *clientConn) complete(ctx context.Context, whole bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// The cut takes the same lock, so none can fall between this and done.
+	if !whole && ctx.Err() != nil {
+		return false
+	}
 	c.done = true
 	if c.cut && c.started {
 		_ = c.rc.SetWriteDeadline(time.Time{})
 	}
+	return true
 }
 
 func (c *clientConn) cutWith(ctx context.Context) (stop func()) {
@@ -536,6 +586,23 @@ type requestBody struct {
 	exceeded atomic.Bool
 	failed   atomic.Bool // reading it panicked or exited
 	ended    atomic.Bool // the end of the client's body has been read
+}
+
+// endNoted notes the end of the client's body as soon as the server has reached
+// it, also in a read for BodyDigest that stops at its limit. From then on the
+// server reads the connection itself, and a cut must not disturb that: the
+// requests that follow would find their client gone.
+type endNoted struct {
+	io.ReadCloser
+	ended *atomic.Bool
+}
+
+func (b endNoted) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		b.ended.Store(true)
+	}
+	return n, err //nolint:wrapcheck // a Reader returns io.EOF as it is
 }
 
 // finished reports that nothing is left to read of a body of the length, of
@@ -636,7 +703,6 @@ func (b *requestBody) attach(out *http.Request, limit int64) *atomic.Int64 {
 		sent:     sent,
 		exceeded: &b.exceeded,
 		failed:   &b.failed,
-		ended:    &b.ended,
 	}
 	return sent
 }
@@ -647,7 +713,6 @@ type limitedBody struct {
 	sent     *atomic.Int64
 	exceeded *atomic.Bool
 	failed   *atomic.Bool
-	ended    *atomic.Bool
 }
 
 // Read is called by net/http on a goroutine of its own, and what it reads can
@@ -691,9 +756,6 @@ func (l *limitedBody) read(p []byte) (int, error) {
 	}
 	l.left -= int64(n)
 	l.sent.Add(int64(n))
-	if errors.Is(err, io.EOF) {
-		l.ended.Store(true)
-	}
 	return n, err //nolint:wrapcheck // a Reader returns io.EOF as it is
 }
 
