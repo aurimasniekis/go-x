@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -43,6 +44,36 @@ type Access struct {
 	Policies map[string]bool // the names that exist
 	ProxyURL string          // such as "http://proxy.gateway.internal:3128"
 }
+
+// newIdentities is the identity store. Whatever revokes a lease through it,
+// also an administrator's page, cuts what the gateway has open for the lease.
+func (a *Access) newIdentities(enrollments, leases token.Store[identity.Claims]) (*identity.Manager, error) {
+	return identity.New(enrollments, leases, identity.WithOnRevoke(a.cut))
+}
+
+func (a *Access) cut(_ context.Context, r identity.Revocation) {
+	for _, leaseID := range r.LeaseIDs {
+		a.disconnect(r.Tenant, r.WorkloadID, leaseID)
+	}
+}
+
+func (a *Access) disconnect(tenant, workloadID, leaseID string) {
+	// A process that only cleans up after a crash may have no gateway.
+	if a.Gateway != nil {
+		a.Gateway.Disconnect(identityID(tenant, workloadID, leaseID))
+	}
+}
+
+// identityID is the gateway identity of a lease: one for each lease, and
+// readable in audit entries. The escaping keeps "/" and "@" in a name from
+// making two workloads read the same.
+func identityID(tenant, workloadID, leaseID string) string {
+	return url.QueryEscape(tenant) + "/" + url.QueryEscape(workloadID) + "@" + leaseID
+}
+
+// purpose is the attribute that marks the leases Grant makes. Nothing else that
+// writes to the same store may set it.
+const purpose, purposeRelay = "purpose", "relay"
 
 func (a *Access) Grant(ctx context.Context, start workload.Start) (_ workload.Grant, err error) {
 	s := start.Spec
@@ -74,6 +105,7 @@ func (a *Access) Grant(ctx context.Context, start workload.Start) (_ workload.Gr
 	if attributes == nil {
 		attributes = map[string]string{}
 	}
+	attributes[purpose] = purposeRelay // after the labels, which cannot set it
 	attributes["image"] = s.Image
 	attributes["policies"] = strings.Join(s.Policies, ",")
 	attributes["generation"] = strconv.FormatInt(start.Generation, 10)
@@ -105,19 +137,17 @@ func (a *Access) Grant(ctx context.Context, start workload.Start) (_ workload.Gr
 		Revoke: func(ctx context.Context) error {
 			// This lease, not every lease of the ID: a newer start of the
 			// same workload keeps its own.
-			return a.revoke(ctx, s.Tenant, lease.ID)
+			return a.revoke(ctx, s.Tenant, s.ID, lease.ID)
 		},
 	}, nil
 }
 
 // revoke ends one lease.
-func (a *Access) revoke(ctx context.Context, tenant, leaseID string) error {
+func (a *Access) revoke(ctx context.Context, tenant, id, leaseID string) error {
 	err := a.Identity.RevokeLease(ctx, tenant, leaseID)
-	// Cuts what is open, also when the store failed. A process that only
-	// cleans up after a crash may have no gateway.
-	if a.Gateway != nil {
-		a.Gateway.Disconnect(leaseID)
-	}
+	// The hook has cut what is open, unless the store could not look the
+	// lease up: cut it all the same.
+	a.disconnect(tenant, id, leaseID)
 	// An expired lease that was purged is gone: that is revoked.
 	if errors.Is(err, identity.ErrNotFound) {
 		return nil
@@ -134,7 +164,7 @@ func (a *Access) RevokeStart(ctx context.Context, tenant, id string, generation 
 	}
 	for _, lease := range leases {
 		if lease.Claims.Attributes["generation"] == strconv.FormatInt(generation, 10) {
-			err = errors.Join(err, a.revoke(ctx, tenant, lease.ID))
+			err = errors.Join(err, a.revoke(ctx, tenant, id, lease.ID))
 		}
 	}
 	return err
@@ -142,10 +172,25 @@ func (a *Access) RevokeStart(ctx context.Context, tenant, id string, generation 
 
 type connKey struct{}
 
+// identity is who holds a token. Every entry asks it.
+func (a *Access) identity(ctx context.Context, token string) (gateway.Identity, error) {
+	lease, err := a.Identity.Authenticate(ctx, token, netip.Addr{})
+	if err != nil {
+		return gateway.Identity{}, err
+	}
+	if lease.Claims.Attributes[purpose] != purposeRelay {
+		return gateway.Identity{}, errors.New("not a lease for a relay")
+	}
+	return gateway.Identity{
+		ID:     identityID(lease.Claims.Tenant, lease.Claims.WorkloadID, lease.ID),
+		Tenant: lease.Claims.Tenant, Attributes: lease.Claims.Attributes, ExpiresAt: lease.ExpiresAt,
+	}, nil
+}
+
 // authorize is the relay listener's answer to "may this stream in at all?".
-// It is asked for every service, also DNS, which nothing else checks.
+// It is asked for every service, also DNS.
 func (a *Access) authorize(ctx context.Context, token string, _ relay.Service, _ netip.AddrPort) error {
-	_, err := a.Identity.Authenticate(ctx, token, netip.Addr{})
+	_, err := a.identity(ctx, token)
 	return err
 }
 
@@ -155,14 +200,7 @@ func (a *Access) identify(ctx context.Context, c net.Conn) (gateway.Identity, er
 	if !ok {
 		return gateway.Identity{}, errors.New("not a relayed connection")
 	}
-	lease, err := a.Identity.Authenticate(ctx, stream.Token(), netip.Addr{})
-	if err != nil {
-		return gateway.Identity{}, err
-	}
-	return gateway.Identity{
-		ID: lease.ID, Tenant: lease.Claims.Tenant,
-		Attributes: lease.Claims.Attributes, ExpiresAt: lease.ExpiresAt,
-	}, nil
+	return a.identity(ctx, stream.Token())
 }
 
 // options are what the gateway is built with, for transparent connections and
@@ -250,8 +288,52 @@ type dnsService interface {
 	Serve(ctx context.Context, l net.Listener) error
 }
 
+// dnsTokens remembers the token of each open DNS stream, because a DNS query
+// says only which address it came from.
+type dnsTokens struct {
+	net.Listener          // the DNS service of the relay listener
+	open         sync.Map // netip.AddrPort of the other end to *dnsStream
+}
+
+type dnsStream struct {
+	net.Conn
+	token string
+	from  netip.AddrPort
+	in    *dnsTokens
+}
+
+func (d *dnsTokens) Accept() (net.Conn, error) {
+	c, err := d.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	stream, relayed := c.(interface{ Token() string }) // a *relay.Conn
+	if from, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil && relayed {
+		// Unmapped, as dns.Query.Remote is.
+		s := &dnsStream{c, stream.Token(), netip.AddrPortFrom(from.Addr().Unmap(), from.Port()), d}
+		d.open.Store(s.from, s)
+		return s, nil
+	}
+	return c, nil // not remembered, so its queries have no token
+}
+
+// token is "", which no lease has, for an address that has no stream.
+func (d *dnsTokens) token(from netip.AddrPort) string {
+	v, _ := d.open.Load(from)
+	if s, ok := v.(*dnsStream); ok {
+		return s.token
+	}
+	return ""
+}
+
+func (s *dnsStream) Close() error {
+	// Its own entry only: a newer stream may have the address by now.
+	s.in.open.CompareAndDelete(s.from, s)
+	return s.Conn.Close()
+}
+
 func serve(ctx context.Context, access *Access, tcpListener net.Listener, tlsConfig *tls.Config,
-	decider gateway.Decider, dnsServer dnsService, errs chan<- error,
+	decider gateway.Decider, dnsServer dnsService, names *dnsTokens, errs chan<- error,
 ) error {
 	relays, err := relay.NewListener(tcpListener, tlsConfig, relay.WithAuthorizer(access.authorize))
 	if err != nil {
@@ -266,7 +348,8 @@ func serve(ctx context.Context, access *Access, tcpListener net.Listener, tlsCon
 	proxy, transparent := split(relays.Service(relay.TCP), 3128)
 	go func() { errs <- proxyServer(g).Serve(proxy) }()
 	go func() { errs <- g.ServeTransparent(ctx, transparent, gateway.Transparent{}) }()
-	go func() { errs <- dnsServer.Serve(ctx, relays.Service(relay.DNS)) }()
+	names.Listener = relays.Service(relay.DNS)
+	go func() { errs <- dnsServer.Serve(ctx, names) }()
 	go func() { errs <- relays.Serve(ctx) }()
 	return nil
 }
@@ -351,10 +434,14 @@ func TestGuideCode(t *testing.T) {
 	}
 }
 
-// echoDNS stands in for the DNS server: it answers two bytes with the same.
-type echoDNS struct{}
+// echoDNS stands in for the DNS server: it answers two bytes with the same, if
+// the handler of the guide would find an identity for the asker.
+type echoDNS struct {
+	access *Access
+	names  *dnsTokens
+}
 
-func (echoDNS) Serve(ctx context.Context, l net.Listener) error {
+func (e echoDNS) Serve(ctx context.Context, l net.Listener) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -365,8 +452,21 @@ func (echoDNS) Serve(ctx context.Context, l net.Listener) error {
 		wg.Go(func() {
 			defer func() { _ = c.Close() }()
 			b := make([]byte, 2)
-			if _, err := io.ReadFull(c, b); err == nil {
-				_, _ = c.Write(b)
+			for {
+				if _, err := io.ReadFull(c, b); err != nil {
+					return
+				}
+				from, err := netip.ParseAddrPort(c.RemoteAddr().String())
+				if err != nil {
+					return
+				}
+				from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
+				if _, err := e.access.identity(ctx, e.names.token(from)); err != nil {
+					b = []byte("no")
+				}
+				if _, err := c.Write(b); err != nil {
+					return
+				}
 			}
 		})
 	}
@@ -456,13 +556,23 @@ type known map[string]bool
 
 func (k known) Lookup(id string, _ int64) (string, bool) { return "", k[id] }
 
-// The Access of the guide, with the released identity store, CA, gateway and
-// relay listener: what it grants gets in, and what it revoked or never granted
-// does not, DNS included.
-func TestGuideAccess(t *testing.T) {
-	t.Parallel()
+// guide is the Access of the guide behind its gateway, serving.
+type guide struct {
+	access *Access
+	leases *identity.Manager
+	relay  relayed
+	roots  *x509.CertPool
+
+	mu      sync.Mutex
+	decided []map[string]string
+}
+
+// serveGuide puts the guide's code together with the released identity store,
+// CA, gateway and relay listener.
+func serveGuide(t *testing.T) *guide {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	t.Cleanup(cancel)
 	authority, err := ca.New(ca.NewMemory(), catest.NewSealer())
 	if err != nil {
 		t.Fatal(err)
@@ -470,11 +580,12 @@ func TestGuideAccess(t *testing.T) {
 	if _, err := authority.Create(ctx, "default", ca.Spec{}); err != nil {
 		t.Fatal(err)
 	}
-	leases, err := identity.New(token.NewMemoryStore[identity.Claims](), token.NewMemoryStore[identity.Claims]())
+	access := &Access{CA: authority, Policies: map[string]bool{"registry": true}}
+	access.Identity, err = access.newIdentities(
+		token.NewMemoryStore[identity.Claims](), token.NewMemoryStore[identity.Claims]())
 	if err != nil {
 		t.Fatal(err)
 	}
-	access := &Access{Identity: leases, CA: authority, Policies: map[string]bool{"registry": true}}
 
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -484,47 +595,233 @@ func TestGuideAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var mu sync.Mutex
-	var decided []map[string]string
-	decider := gateway.DeciderFunc(func(_ context.Context, op gateway.Operation, _ bool) (gateway.Verdict, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if op.Method == "" { // a connection, such as the TLS one that is inspected
-			return gateway.Verdict{Allow: true}, nil
-		}
-		decided = append(decided, op.Identity.Attributes)
-		return gateway.Verdict{Reason: "the test denies every request"}, nil
-	})
-	errs := make(chan error, 4)
-	err = serve(ctx, access, listener, &tls.Config{Certificates: []tls.Certificate{*certificate}}, decider, echoDNS{}, errs)
+	roots, _, err := authority.Roots(ctx, "default")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	pool := x509.NewCertPool()
+	for _, root := range roots {
+		pool.AddCert(root)
+	}
+	g := &guide{access: access, leases: access.Identity, roots: pool, relay: relayed{
+		listener.Addr().String(), &tls.Config{RootCAs: pool, ServerName: "relay.test", MinVersion: tls.VersionTLS13},
+	}}
+	decider := gateway.DeciderFunc(func(_ context.Context, op gateway.Operation, _ bool) (gateway.Verdict, error) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if op.Method == "" { // a connection, such as the TLS one that is inspected
+			return gateway.Verdict{Allow: true}, nil
+		}
+		g.decided = append(g.decided, op.Identity.Attributes)
+		return gateway.Verdict{Reason: "the test denies every request"}, nil
+	})
+	names := &dnsTokens{}
+	errs := make(chan error, 4)
+	err = serve(ctx, access, listener, &tls.Config{Certificates: []tls.Certificate{*certificate}},
+		decider, echoDNS{access, names}, names, errs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
 		cancel()
 		for range 4 {
 			t.Log(<-errs)
 		}
-	}()
+	})
+	return g
+}
 
-	grant := func(id string, generation int64) (workload.Grant, *x509.CertPool) {
-		g, err := access.Grant(ctx, workload.Start{
-			Spec: workload.Spec{
-				ID: id, Image: "image", Policies: []string{"registry"},
-				Gateway: workload.Gateway{TLS: workload.TLSRequired},
-			},
-			Generation: generation,
+func (g *guide) grant(t *testing.T, id string, generation int64) workload.Grant {
+	t.Helper()
+	granted, err := g.access.Grant(t.Context(), workload.Start{
+		Spec: workload.Spec{
+			ID: id, Image: "image", Policies: []string{"registry"},
+			Labels:  map[string]string{purpose: "a label does not set it"},
+			Gateway: workload.Gateway{TLS: workload.TLSRequired},
+		},
+		Generation: generation,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return granted
+}
+
+// transparent opens a TLS connection that the gateway inspects.
+func (g *guide) transparent(t *testing.T, token string) *tls.Conn {
+	t.Helper()
+	c, err := (&tls.Dialer{Config: g.relay.tls}).DialContext(t.Context(), "tcp", g.relay.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	return tls.Client(&framed{Conn: c, token: token, port: 443},
+		&tls.Config{RootCAs: g.roots, ServerName: "example.test", MinVersion: tls.VersionTLS12})
+}
+
+// denied makes one request on an open connection and expects the decider's no.
+func denied(t *testing.T, c net.Conn, r *bufio.Reader) {
+	t.Helper()
+	if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, response.Body); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d", response.StatusCode)
+	}
+}
+
+// A revocation that does not go through the Grant cuts the open streams of its
+// leases, and no others.
+func TestGuideRevokeOutsideGrant(t *testing.T) {
+	t.Parallel()
+	for name, revoke := range map[string]func(context.Context, *identity.Manager, identity.Lease) error{
+		"RevokeLease": func(ctx context.Context, m *identity.Manager, l identity.Lease) error {
+			return m.RevokeLease(ctx, l.Claims.Tenant, l.ID)
+		},
+		"Revoke": func(ctx context.Context, m *identity.Manager, l identity.Lease) error {
+			_, err := m.Revoke(ctx, l.Claims.Tenant, l.Claims.WorkloadID)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := serveGuide(t)
+			open := func(id string) (*tls.Conn, *bufio.Reader) {
+				c := g.transparent(t, g.grant(t, id, 1).Token)
+				r := bufio.NewReader(c)
+				denied(t, c, r)
+				return c, r
+			}
+			revoked, revokedReader := open("build@acme/job")
+			other, otherReader := open("other")
+			leases, err := g.leases.List(t.Context(), "", "build@acme/job")
+			if err != nil || len(leases) != 1 {
+				t.Fatalf("leases = %v, %v", leases, err)
+			}
+			if err := revoke(t.Context(), g.leases, leases[0]); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := revokedReader.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Errorf("the stream of a revoked lease is open: %v", err)
+			}
+			_ = revoked.Close()
+			denied(t, other, otherReader)
 		})
+	}
+}
+
+// A lease of the same store that Grant did not make does not get in.
+func TestGuideForeignLease(t *testing.T) {
+	t.Parallel()
+	g := serveGuide(t)
+	ctx := t.Context()
+	enrollment, _, err := g.leases.CreateEnrollment(ctx, identity.EnrollmentInput{
+		Claims: identity.Claims{WorkloadID: "agent"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, _, err := g.leases.Enroll(ctx, enrollment, netip.Addr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range []relay.Service{relay.TCP, relay.DNS} {
+		if _, ok := g.relay.stream(t, foreign, service, 443, ""); ok {
+			t.Errorf("service %v: a lease that Grant did not make got in", service)
+		}
+	}
+	if _, err := g.access.identity(ctx, foreign); err == nil {
+		t.Error("it has a gateway identity")
+	}
+}
+
+func TestGuideIdentityID(t *testing.T) {
+	t.Parallel()
+	for _, pair := range [][2][2]string{
+		{{"a/b", "c"}, {"a", "b/c"}},
+		{{"a", "b@tok_1"}, {"a", "b%40tok_1"}},
+		{{"a b", "c"}, {"a+b", "c"}},
+	} {
+		first := identityID(pair[0][0], pair[0][1], "tok_2")
+		second := identityID(pair[1][0], pair[1][1], "tok_2")
+		if first == second {
+			t.Errorf("%q and %q are both %q", pair[0], pair[1], first)
+		}
+	}
+	// The lease ID cannot be mistaken for a part of the name.
+	if got := identityID("acme", "job@tok_1", "tok_2"); got != "acme/job%40tok_1@tok_2" {
+		t.Errorf("identityID = %q", got)
+	}
+}
+
+type oneAddress struct {
+	net.Conn
+	token string
+}
+
+func (c oneAddress) Token() string { return c.token }
+func (oneAddress) Close() error    { return nil }
+func (oneAddress) RemoteAddr() net.Addr {
+	return net.TCPAddrFromAddrPort(netip.MustParseAddrPort("[::ffff:192.0.2.1]:4000"))
+}
+
+type queued struct {
+	net.Listener
+	conns []net.Conn
+}
+
+func (q *queued) Accept() (net.Conn, error) {
+	c := q.conns[0]
+	q.conns = q.conns[1:]
+	return c, nil
+}
+
+// A stream that is closed late leaves the entry of the next one from the same
+// address alone.
+func TestGuideDNSTokens(t *testing.T) {
+	t.Parallel()
+	names := &dnsTokens{Listener: &queued{conns: []net.Conn{oneAddress{token: "old"}, oneAddress{token: "new"}}}}
+	from := netip.MustParseAddrPort("192.0.2.1:4000")
+	accept := func() net.Conn {
+		c, err := names.Accept()
 		if err != nil {
 			t.Fatal(err)
 		}
-		pool := x509.NewCertPool()
-		pool.AppendCertsFromPEM(g.Roots.PEM())
-		return g, pool
+		return c
 	}
-	first, roots := grant("job", 1)
-	second, _ := grant("job", 2)
-	r := relayed{listener.Addr().String(), &tls.Config{RootCAs: roots, ServerName: "relay.test", MinVersion: tls.VersionTLS13}}
+	first, second := accept(), accept()
+	for _, step := range []struct {
+		close net.Conn
+		want  string
+	}{{first, "new"}, {second, ""}} {
+		if err := step.close.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got := names.token(from); got != step.want {
+			t.Errorf("token = %q, want %q", got, step.want)
+		}
+	}
+}
+
+// What the Access grants gets in, and what it revoked or never granted does
+// not, DNS included.
+func TestGuideAccess(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	g := serveGuide(t)
+	access, r := g.access, g.relay
+	first, second := g.grant(t, "job", 1), g.grant(t, "job", 2)
 
 	const request = "GET http://example.test/ HTTP/1.1\r\nHost: example.test\r\n\r\n"
 	works := func(token string) bool {
@@ -550,11 +847,11 @@ func TestGuideAccess(t *testing.T) {
 	if !works(first.Token) || !works(second.Token) {
 		t.Fatal("a granted token does not work")
 	}
-	mu.Lock()
-	if len(decided) != 2 || decided[0]["generation"] != "1" || decided[0]["policies"] != "registry" {
-		t.Errorf("the decider saw %v", decided)
+	g.mu.Lock()
+	if len(g.decided) != 2 || g.decided[0]["generation"] != "1" || g.decided[0]["policies"] != "registry" {
+		t.Errorf("the decider saw %v", g.decided)
 	}
-	mu.Unlock()
+	g.mu.Unlock()
 	if works("nobody") {
 		t.Error("a made-up token works")
 	}
@@ -563,18 +860,22 @@ func TestGuideAccess(t *testing.T) {
 	}
 
 	// Transparent TLS, checked against the roots of the grant.
-	c, err := (&tls.Dialer{Config: r.tls}).DialContext(ctx, "tcp", r.address)
-	if err != nil {
-		t.Fatal(err)
+	g.roots = x509.NewCertPool()
+	g.roots.AppendCertsFromPEM(first.Roots.PEM())
+	inner := g.transparent(t, first.Token)
+	denied(t, inner, bufio.NewReader(inner))
+
+	// A DNS stream that stays open over the revocation.
+	open, ok := r.stream(t, first.Token, relay.DNS, 53, "ok")
+	answer := func() string {
+		b := make([]byte, 2)
+		if _, err := io.ReadFull(open, b); err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
-	t.Cleanup(func() { _ = c.Close() })
-	inner := tls.Client(&framed{Conn: c, token: first.Token, port: 443},
-		&tls.Config{RootCAs: roots, ServerName: "example.test", MinVersion: tls.VersionTLS12})
-	if _, err := io.WriteString(inner, "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	if got := status(t, inner); got != http.StatusForbidden {
-		t.Errorf("transparent = %d", got)
+	if !ok || answer() != "ok" {
+		t.Fatal("no DNS stream")
 	}
 
 	// Revoked by the Runner's Grant; it can be repeated.
@@ -585,6 +886,12 @@ func TestGuideAccess(t *testing.T) {
 	}
 	if works(first.Token) {
 		t.Error("a revoked token works")
+	}
+	if _, err := io.WriteString(open, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if got := answer(); got != "no" {
+		t.Errorf("a query on the open stream = %q", got)
 	}
 	if _, _, err := first.Renew(ctx); err == nil {
 		t.Error("a revoked grant was renewed")
@@ -618,11 +925,13 @@ func TestGuideSweepBeforeServe(t *testing.T) {
 	if _, err := authority.Create(ctx, "default", ca.Spec{}); err != nil {
 		t.Fatal(err)
 	}
-	leases, err := identity.New(token.NewMemoryStore[identity.Claims](), token.NewMemoryStore[identity.Claims]())
+	access := &Access{CA: authority}
+	leases, err := access.newIdentities(
+		token.NewMemoryStore[identity.Claims](), token.NewMemoryStore[identity.Claims]())
 	if err != nil {
 		t.Fatal(err)
 	}
-	access := &Access{Identity: leases, CA: authority}
+	access.Identity = leases
 	e := newEnv(t)
 	// The process that crashed, as far as the platform and the store know.
 	crashed, err := workload.New(e.platform, e.binaries, access)
@@ -642,7 +951,7 @@ func TestGuideSweepBeforeServe(t *testing.T) {
 	}
 	e.nothingLeft(t)
 	// A lease that the store has purged is revoked already.
-	if err := access.revoke(ctx, "", "tok_purged"); err != nil {
+	if err := access.revoke(ctx, "", "job", "tok_purged"); err != nil {
 		t.Errorf("revoke of a lease that is gone = %v", err)
 	}
 }
