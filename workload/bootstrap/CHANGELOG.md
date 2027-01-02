@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/workload/bootstrap/v0.3.0...workload/bootstrap/v0.4.0) (2027-01-02)
+
+
+### Features
+
+* **workload/bootstrap:** reach the gateway through a Unix socket, and add a pipe role ([#723](https://github.com/aurimasniekis/go-x/issues/723)) ([b672bfa](https://github.com/aurimasniekis/go-x/commit/b672bfa9c8d2b299652141b7a37c9edde4ac842c))
+
+
+### Bug Fixes
+
+* **workload/bootstrap:** refuse a document that names a member twice ([b672bfa](https://github.com/aurimasniekis/go-x/commit/b672bfa9c8d2b299652141b7a37c9edde4ac842c))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/workload/bootstrap/v0.2.0...workload/bootstrap/v0.3.0) (2027-01-02)
 
 
