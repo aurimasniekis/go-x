@@ -92,7 +92,8 @@ It runs when a pull request changes a listed module (or a module it requires,
 shared tooling, the list or the workflow), when a pull request gets or has the
 label `integration` (every suite), every night on `main` and by hand. It uses
 hosted `ubuntu-24.04` runners only, with read access to the contents and no
-secrets.
+secrets. A suite with a [kind cluster](#kind-suites) runs one dataplane on a
+pull request, label or not, and all of them at night and by hand.
 
 **A skip fails.** The result of each suite is a table in the job summary.
 Every test and subtest is `verified`, `failed` or `not verified`, and only
@@ -102,7 +103,10 @@ fails, when the Docker engine is missing or older than `min_engine`, and when
 containers, networks or volumes differ after the run. Write a test that needs
 something so that it skips or fails without it.
 
-Add a suite for a module like this:
+`module` is a module of `modules.json` or an example (`examples/<name>`); its
+suite runs when the example or a module it requires changes.
+
+Add a suite like this:
 
 ```json
 {
@@ -124,7 +128,78 @@ Add a suite for a module like this:
 - Every image in the list is pinned by digest. Nothing updates the digests
   automatically. Images that the tests name themselves are not checked.
 
-Run the suites locally with `make integration MODULE=hostexec` (add `RACE=1`
+### Kind suites
+
+A suite with a `cluster` runs against a throwaway [kind](https://kind.sigs.k8s.io)
+cluster with Calico: one control plane and two workers, dual-stack, with
+Felix's `defaultEndpointToHostAction` set to `Drop`. For every data plane,
+`coredns` and `calico-kube-controllers` are kept on the workers: a Pod on the
+control-plane node cannot reach the API server on that node then.
+
+```json
+{
+  "module": "workload/kubernetes",
+  "suite": "kind",
+  "run": "^TestIntegrationKind",
+  "min_engine": "28.0",
+  "require": ["TestIntegrationKindPolicies"],
+  "cluster": {
+    "dataplanes": ["iptables", "nftables", "ebpf"],
+    "images": {"EXAMPLE_IMAGE": "registry.example.com/tool:1@sha256:<digest>"}
+  }
+}
+```
+
+- `dataplanes`: each one is a job of its own. The first runs on pull requests.
+- `images`: every node pulls them; the variable holds the reference. Start
+  Pods from them with `imagePullPolicy: Never`.
+- `timeout`: the limit of `go test`, `15m` unless set and at most `18m`. It is
+  part of the 21 minutes that setting up the cluster and testing have together.
+- `require`, `run` and `min_engine` are as for other suites. A suite with a
+  `cluster` has no top-level `images` or `containers`.
+
+The tests get this environment. Without it they skip, which fails the suite.
+
+| Variable | Value |
+| -------- | ----- |
+| `KUBECONFIG` | the kubeconfig of the cluster, in a temporary directory |
+| `KIND_DATAPLANE` | `iptables`, `nftables` or `ebpf` |
+| `KIND_CANARY_IPV4`, `KIND_CANARY_IPV6` | a container outside the cluster, on its network |
+| `KIND_CANARY_TCP_PORT`, `KIND_CANARY_UDP_PORT` | where it answers: [agnhost](https://pkg.go.dev/k8s.io/kubernetes/test/images/agnhost) `netexec` over HTTP and UDP |
+| `KIND`, `KIND_CLUSTER` | the kind binary and the cluster's name, for example to load an image a test built |
+
+`kubectl` comes from the machine. Tests need not remove what they create in
+the cluster, and should not after a failure: `gox` then prints the Pods, the
+logs of Calico and the events of `default` and of the namespaces the tests
+added (of every namespace when setting up failed after the cluster was made),
+before it deletes the cluster. This has 90 seconds of its own.
+
+To test something built from the repository, build an image, load it with
+`"$KIND" load docker-image <image> --name "$KIND_CLUSTER"` and start the Pod
+with `imagePullPolicy: Never`. Tag the image `:$KIND_CLUSTER`: `gox` removes
+images with that tag, also when the test did not get to it. Anything else a
+test creates on the Docker engine it must remove itself.
+
+After the run, failed, timed out or interrupted, `gox` deletes the cluster,
+the canary, their network and the images it pulled, and fails the suite if a
+container, network, volume or image differs from before. After a run that was
+cut short it repeats the removal until nothing new has appeared for ten
+seconds, because the engine finishes what it had accepted. It does not touch
+images, clusters or kubeconfigs that were there before.
+
+The versions are pinned under `kind` in `.github/integration.json`: the kind
+binary and `calico.yaml` by checksum, the node, canary and Calico images by
+digest. To upgrade, change them together and check that every dataplane passes.
+
+The suite `kind` of `scripts` is a smoke test of the cluster itself. Kind needs
+a rootful Docker engine, or a rootless one with cgroup delegation, on
+`linux/amd64`:
+
+```sh
+make integration MODULE=scripts DATAPLANE=nftables
+```
+
+Run the other suites locally with `make integration MODULE=hostexec` (add `RACE=1`
 for the race detector). Use a Docker engine that nothing else is using, or the
 comparison reports other programs' objects. The tests also see your own
 environment variables, so unset those that point at real targets.

@@ -2,6 +2,8 @@ package integration_test
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,6 +36,20 @@ func TestLoadRefuses(t *testing.T) {
 		{"bad suite and run", `{"suites":[{"module":"ulid","suite":"A b","run":"(","require":["x"]}]}`, "run must be"},
 		{"unknown field", `{"suites":[{` + ok + `,"optional":true}]}`, "unknown field"},
 		{"no suites", `{"suites":[]}`, "no suites"},
+		{"cluster without pins", `{"suites":[{` + ok + `,"min_engine":"28.0","cluster":{"dataplanes":["iptables"]}}]}`, "needs the top-level"},
+		{"cluster without engine", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["iptables"]}}]}`, "min_engine"},
+		{"bad pins", `{"kind":{"kind":{"version":"latest"},"node_image":"kindest/node:v1","calico":{"images":{"c":"v1"}}},"suites":[{` + ok + `}]}`, "calico image c needs a digest"},
+		{"pins without images", `{"kind":{},"suites":[{` + ok + `}]}`, "digests of its images"},
+		{"no dataplane", `{"suites":[{` + ok + `,"cluster":{"dataplanes":[]}}]}`, "at least one dataplane"},
+		{"unknown dataplane", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["bpf"]}}]}`, "unknown dataplane"},
+		{"dataplane twice", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["ebpf","ebpf"]}}]}`, "listed twice"},
+		{"cluster image tag", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["ebpf"],"images":{"I":"alpine:3"}}}]}`, "not pinned by digest"},
+		{"cluster image env", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["ebpf"],"images":{"a=b":"alpine` + digest + `"}}}]}`, "not an environment variable"},
+		{"cluster with images", `{"suites":[{` + ok + `,"images":{"I":"a` + digest + `"},"cluster":{"dataplanes":["ebpf"]}}]}`, "under cluster, not images"},
+		{"cluster with containers", `{"suites":[{` + ok + `,"containers":{"I":"a` + digest + `"},"cluster":{"dataplanes":["ebpf"]}}]}`, "under cluster, not images"},
+		{"long timeout", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["ebpf"],"timeout":"19m"}}]}`, "cluster timeout"},
+		{"bad timeout", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["ebpf"],"timeout":"18"}}]}`, "cluster timeout"},
+		{"reserved env", `{"suites":[{` + ok + `,"cluster":{"dataplanes":["ebpf"],"images":{"KIND_CLUSTER":"alpine` + digest + `"}}}]}`, "is set by gox"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -52,6 +68,24 @@ func TestLoadRefuses(t *testing.T) {
 	}
 }
 
+func TestLoadExample(t *testing.T) {
+	t.Parallel()
+	f := repotest.New(t)
+	f.AddModule("ulid", repo.Foundation)
+	f.Write("examples/demo/go.mod", "module example.com/demo\n")
+	list := `{"suites":[{"module":"examples/%s","suite":"a","run":"x","require":["x"]}]}`
+	for name, want := range map[string]bool{"demo": true, "nope": false} {
+		f.Write(integration.ListFile, fmt.Sprintf(list, name))
+		m, err := repo.Load(f.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := integration.Load(f.Root, m); (err == nil) != want {
+			t.Errorf("Load with examples/%s: %v", name, err)
+		}
+	}
+}
+
 func TestSelect(t *testing.T) {
 	t.Parallel()
 	suites := []integration.Suite{{Module: "a"}, {Module: "b"}}
@@ -63,9 +97,11 @@ func TestSelect(t *testing.T) {
 	}{
 		{"unrelated", []string{"c"}, []string{"c/x.go"}, 0},
 		{"module", []string{"b"}, []string{"b/x.go"}, 1},
-		{"list", nil, []string{integration.ListFile}, 2},
-		{"workflow", nil, []string{integration.WorkflowFile}, 2},
+		{"list", nil, []string{integration.ListFile}, 3},
+		{"workflow", nil, []string{integration.WorkflowFile}, 3},
+		{"tooling", nil, []string{"scripts/internal/x.go"}, 1},
 	}
+	suites = append(suites, integration.Suite{Module: integration.ToolingModule})
 	for _, tt := range tests {
 		if got := integration.Select(suites, tt.modules, tt.files); len(got) != tt.want {
 			t.Errorf("%s: %v, want %d suites", tt.name, got, tt.want)
@@ -110,21 +146,27 @@ func TestRepositoryList(t *testing.T) {
 		t.Error("no hostexec Docker suite")
 	}
 	for _, s := range suites {
-		files, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(s.Module), "*integration_test.go"))
+		var files []string
+		err := filepath.WalkDir(filepath.Join(root, filepath.FromSlash(s.Module)), func(path string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && strings.HasSuffix(path, "_test.go") {
+				files = append(files, path)
+			}
+			return err
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var src string
+		var src strings.Builder
 		for _, name := range files {
 			data, err := os.ReadFile(name)
 			if err != nil {
 				t.Fatal(err)
 			}
-			src += string(data)
+			src.Write(data)
 		}
 		for _, name := range s.Require {
 			top, _, _ := strings.Cut(name, "/")
-			if !strings.Contains(src, "func "+top+"(t *testing.T)") {
+			if !strings.Contains(src.String(), "func "+top+"(t *testing.T)") {
 				t.Errorf("%s: required test %s does not exist", s.Module, top)
 			}
 		}
