@@ -30,7 +30,7 @@ type runner struct {
 	mu         sync.Mutex // guards what follows
 	generation int64
 	live       map[key]bool         // starting or not yet closed
-	checked    map[string]time.Time // successful preflights by profile
+	checked    map[string]time.Time // successful preflights by mode and profile
 }
 
 type key struct {
@@ -67,11 +67,13 @@ func New(p isolation.Platform, b bootstrap.BinaryProvider, a Access, opts ...Opt
 func (r Runner) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f, "workload.Runner") }
 
 // Validate checks s and then the platform with the profile that s would run
-// under. It always asks the platform, which may create throwaway objects for
-// that, and does not call the Access: a policy name is checked only by
+// under: with its ValidateNoNetwork for [NoNetwork]. It always asks the
+// platform, which may create throwaway objects for that, and does not call the
+// Access: a policy name and an extra gateway port are checked only by
 // [Runner.Start].
 //
-// It returns [ErrInvalidSpec], or the error of the platform's Validate with the
+// It returns [ErrInvalidSpec], also with [ErrUnsupported] for [NoNetwork] on a
+// platform that cannot, or the error of the platform's Validate with the
 // report; a refusal is an *isolation.RefusedError.
 func (r *Runner) Validate(ctx context.Context, s Spec) (isolation.Report, error) {
 	s = s.clone()
@@ -79,8 +81,12 @@ func (r *Runner) Validate(ctx context.Context, s Spec) (isolation.Report, error)
 	if err != nil {
 		return isolation.Report{}, err
 	}
-	report, err := r.c.platform.Validate(ctx, cloneProfile(profile))
-	r.remember(profile, err == nil)
+	validate, err := r.validator(s.Isolation.Network)
+	if err != nil {
+		return isolation.Report{}, err
+	}
+	report, err := validate(ctx, cloneProfile(profile))
+	r.remember(s.Isolation.Network, profile, err == nil)
 	if err != nil {
 		return report, fmt.Errorf("workload: validate: %w", err)
 	}
@@ -90,12 +96,16 @@ func (r *Runner) Validate(ctx context.Context, s Spec) (isolation.Report, error)
 // Start starts the workload that s describes and returns it running. It does,
 // in this order: check s, check the platform, ask the Access for a grant, build
 // the trust files and the configuration of the helper binary, prepare the
-// workload, start it.
+// workload, start it. With [NoNetwork] there is no grant and nothing is built
+// for the helper binary. Between preparing and starting it checks the report of
+// the instance itself: it has to pass the profile (isolation.Report.Check) and
+// say the same about the network as s asked for.
 //
 // A step that fails, a panic or a context that ends revokes the grant first
 // and then removes what was made; a panic goes on to the caller. It returns
-// [ErrInvalidSpec], [ErrInvalidGrant], the error of the Access, or the error of
-// the platform, with *isolation.RefusedError for a refusal. When revoking
+// [ErrInvalidSpec] (with [ErrUnsupported] for [NoNetwork] on a platform that
+// cannot, before anything is created), [ErrInvalidGrant], the error of the
+// Access, or the error of the platform, with *isolation.RefusedError for a refusal. When revoking
 // failed too, the error also matches [ErrRevoke] and names the ID and the
 // generation: nothing tries again, and the grant lasts until it expires, or for
 // ever when Grant.Expires is zero.
@@ -110,7 +120,16 @@ func (r *Runner) Start(ctx context.Context, s Spec) (_ *Workload, err error) {
 	if s.ID == "" {
 		s.ID = "wl-" + strings.ToLower(rand.Text())
 	}
-	if err := r.preflight(ctx, profile); err != nil {
+	mode := s.Isolation.Network
+	// Before anything is created: a platform that cannot is not asked for a
+	// workload with a gateway instead.
+	var isolated isolation.NoNetworkPlatform
+	if mode == NoNetwork {
+		if isolated, err = r.noNetworkPlatform(); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.preflight(ctx, mode, profile); err != nil {
 		return nil, err
 	}
 	if err := alive(ctx); err != nil {
@@ -126,35 +145,48 @@ func (r *Runner) Start(ctx context.Context, s Spec) (_ *Workload, err error) {
 		}
 	}()
 
-	grant, gerr := r.c.access.Grant(ctx, Start{Spec: s.clone(), Generation: a.key.generation})
+	// Without a network it stays a lease of nothing: there is nothing to revoke.
 	a.lease = &lease{
-		revoke: grant.Revoke, renew: grant.Renew, token: grant.Token, expires: grant.Expires,
 		timeout: r.c.revokeTimeout, now: r.c.now,
 		log: r.c.log.With("workload", a.key.id, "generation", a.key.generation),
 	}
-	if gerr != nil {
-		return nil, scrub(fmt.Errorf("workload: grant: %w", gerr), grant.Token)
-	}
-	if err := alive(ctx); err != nil {
-		return nil, err
-	}
-	launch, err := r.launch(s, a.key.generation, grant, cloneProfile(profile), a.lease.gatewayToken)
-	if err != nil {
-		return nil, err
+	var launch isolation.Launch
+	prepare := r.c.platform.Prepare
+	if mode == NoNetwork {
+		launch, prepare = isolatedLaunch(s, a.key.generation, cloneProfile(profile)), isolated.PrepareNoNetwork
+	} else {
+		grant, gerr := r.c.access.Grant(ctx, Start{Spec: s.clone(), Generation: a.key.generation})
+		a.lease.revoke, a.lease.renew = grant.Revoke, grant.Renew
+		a.lease.token, a.lease.expires = grant.Token, grant.Expires
+		if gerr != nil {
+			return nil, scrub(fmt.Errorf("workload: grant: %w", gerr), grant.Token)
+		}
+		if err := alive(ctx); err != nil {
+			return nil, err
+		}
+		launch, err = r.launch(s, a.key.generation, grant, cloneProfile(profile), a.lease.gatewayToken)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	a.preparing = true
-	in, perr := r.c.platform.Prepare(ctx, launch)
+	in, perr := prepare(ctx, launch)
 	a.preparing = false
 	if perr != nil {
-		return nil, r.platformError(profile, "prepare", perr, a.lease.secrets())
+		return nil, r.platformError(mode, profile, "prepare", perr, a.lease.secrets())
 	}
 	a.instance = in
 	if err := alive(ctx); err != nil {
 		return nil, err
 	}
+	// The platform has checked this itself. A mistake there must not start a
+	// workload, above all not one with a gateway when none was asked for.
+	if err := checkReport(in.Report(), mode, profile); err != nil {
+		return nil, r.platformError(mode, profile, "prepare", err, a.lease.secrets())
+	}
 	if err := in.Start(ctx); err != nil {
-		return nil, r.platformError(profile, "start", err, a.lease.secrets())
+		return nil, r.platformError(mode, profile, "start", err, a.lease.secrets())
 	}
 	if err := alive(ctx); err != nil {
 		return nil, err
@@ -170,10 +202,51 @@ func alive(ctx context.Context) error {
 	return nil
 }
 
-func (r *Runner) platformError(profile isolation.Profile, step string, err error, secrets []string) error {
+// checkReport refuses a report that does not pass the profile or that says
+// something else about the network than was asked for.
+func checkReport(report isolation.Report, mode NetworkMode, profile isolation.Profile) error {
+	if want := mode == NoNetwork; report.NoNetwork != want {
+		reason := "the workload has a network although none was asked for"
+		if !want {
+			reason = "the workload has no network although the gateway was asked for"
+		}
+		return &isolation.RefusedError{Platform: report.Platform, Problems: []isolation.Problem{{
+			Reason: reason,
+			Remedy: "use a platform that follows the contract of isolation.Platform",
+		}}}
+	}
+	if err := report.Check(profile); err != nil {
+		return fmt.Errorf("report of the instance: %w", err)
+	}
+	return nil
+}
+
+// noNetworkPlatform is the platform, if it can run a workload without a network.
+func (r *Runner) noNetworkPlatform() (isolation.NoNetworkPlatform, error) {
+	p, ok := r.c.platform.(isolation.NoNetworkPlatform)
+	if !ok {
+		return nil, fmt.Errorf("%w: %w: the platform cannot run a workload without a network",
+			ErrInvalidSpec, ErrUnsupported)
+	}
+	return p, nil
+}
+
+// validator is the platform's check for a mode.
+func (r *Runner) validator(mode NetworkMode) (func(context.Context, isolation.Profile) (isolation.Report, error), error) {
+	if mode != NoNetwork {
+		return r.c.platform.Validate, nil
+	}
+	p, err := r.noNetworkPlatform()
+	if err != nil {
+		return nil, err
+	}
+	return p.ValidateNoNetwork, nil
+}
+
+func (r *Runner) platformError(mode NetworkMode, profile isolation.Profile, step string, err error, secrets []string) error {
 	// What passed before may not pass now.
 	if errors.Is(err, isolation.ErrRefused) {
-		r.remember(profile, false)
+		r.remember(mode, profile, false)
 	}
 	return scrub(fmt.Errorf("workload: %s: %w", step, err), secrets...)
 }
@@ -282,8 +355,10 @@ func (r *Runner) drop(k key) {
 // maxProfiles bounds the remembered preflights.
 const maxProfiles = 64
 
-// profileKey is the same for profiles that demand the same.
-func profileKey(p isolation.Profile) string {
+// profileKey is the same for profiles that demand the same of the same mode. A
+// check with a gateway says nothing about a workload without a network, nor the
+// other way round.
+func profileKey(mode NetworkMode, p isolation.Profile) string {
 	var waived []string
 	for g := range p.Waive {
 		waived = append(waived, string(g))
@@ -291,11 +366,11 @@ func profileKey(p isolation.Profile) string {
 	slices.Sort(waived)
 	states := slices.Clone(p.AllowStates)
 	slices.Sort(states)
-	return fmt.Sprintf("%q %q", waived, states)
+	return fmt.Sprintf("%q %q %q", mode, waived, states)
 }
 
-func (r *Runner) remember(p isolation.Profile, passed bool) {
-	k, now := profileKey(p), r.c.now()
+func (r *Runner) remember(mode NetworkMode, p isolation.Profile, passed bool) {
+	k, now := profileKey(mode, p), r.c.now()
 	r.c.mu.Lock()
 	defer r.c.mu.Unlock()
 	if !passed {
@@ -308,16 +383,20 @@ func (r *Runner) remember(p isolation.Profile, passed bool) {
 	r.c.checked[k] = now
 }
 
-func (r *Runner) preflight(ctx context.Context, p isolation.Profile) error {
+func (r *Runner) preflight(ctx context.Context, mode NetworkMode, p isolation.Profile) error {
 	now := r.c.now()
 	r.c.mu.Lock()
-	at, ok := r.c.checked[profileKey(p)]
+	at, ok := r.c.checked[profileKey(mode, p)]
 	r.c.mu.Unlock()
 	if ok && now.Sub(at) < r.c.preflightTTL && !now.Before(at) {
 		return nil
 	}
-	_, err := r.c.platform.Validate(ctx, cloneProfile(p))
-	r.remember(p, err == nil)
+	validate, err := r.validator(mode)
+	if err != nil {
+		return err
+	}
+	_, err = validate(ctx, cloneProfile(p))
+	r.remember(mode, p, err == nil)
 	if err != nil {
 		return fmt.Errorf("workload: preflight: %w", err)
 	}

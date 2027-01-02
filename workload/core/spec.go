@@ -25,8 +25,12 @@ const (
 	// GatewayOnly means that the workload reaches the gateway and nothing else. It is
 	// also what the zero value means.
 	GatewayOnly NetworkMode = "gateway_only"
-	// NoNetwork means that the workload reaches nothing. No isolation.Platform can start
-	// such a workload yet, so a [Runner] refuses it with [ErrUnsupported].
+	// NoNetwork means that the workload reaches nothing, not even the gateway.
+	// The platform has to be an isolation.NoNetworkPlatform; a [Runner]
+	// refuses any other with [ErrUnsupported]. The [Access] is not asked: there
+	// is no grant, token, bootstrap, trust file or proxy variable. The Spec
+	// then has no Policies, a zero Gateway and no "gateway." guarantee in
+	// Require.
 	NoNetwork NetworkMode = "none"
 )
 
@@ -89,7 +93,8 @@ type Isolation struct {
 	Require []isolation.Guarantee
 }
 
-// Gateway turns single ways of access off. The zero value has all three on.
+// Gateway says how the workload reaches the gateway. The zero value has
+// transparent access, DNS and the explicit proxy on, and no further port.
 type Gateway struct {
 	// NoTransparent: the platform's relay accepts only the port of the explicit
 	// proxy, not 80 and 443. It needs the proxy and DNS.
@@ -102,6 +107,13 @@ type Gateway struct {
 	NoProxy bool
 	// TLS is empty, [TLSRequired] or [TLSSelective].
 	TLS TLSMode
+	// Ports are TCP ports that the workload may use at the gateway besides 80,
+	// 443 and the proxy's. The [Access] has to confirm each in Grant.Ports.
+	// 0, 53, 80, 443 and a port named twice are [ErrInvalidSpec]. They are
+	// allowed with NoTransparent. The platform limits how many it takes. An
+	// open port gives no access by itself: the gateway decides what it serves
+	// there.
+	Ports []uint16
 }
 
 // Format implements [fmt.Formatter]: the values of Env are left out.
@@ -126,6 +138,7 @@ func (s Spec) clone() Spec {
 	s.Isolation.Profile = cloneProfile(s.Isolation.Profile)
 	s.Isolation.Require = slices.Clone(s.Isolation.Require)
 	s.Policies = slices.Clone(s.Policies)
+	s.Gateway.Ports = slices.Clone(s.Gateway.Ports)
 	return s
 }
 
@@ -165,7 +178,10 @@ func (s *Spec) check(base isolation.Profile) (isolation.Profile, error) {
 	case "", GatewayOnly:
 		s.Isolation.Network = GatewayOnly
 	case NoNetwork:
-		return none, fmt.Errorf("%w: %w: network mode %q", ErrInvalidSpec, ErrUnsupported, NoNetwork)
+		if err := s.checkNoNetwork(); err != nil {
+			return none, err
+		}
+		return s.profile(base)
 	default:
 		return none, invalidSpec("unknown network mode %q", s.Isolation.Network)
 	}
@@ -179,7 +195,33 @@ func (s *Spec) check(base isolation.Profile) (isolation.Profile, error) {
 	if s.Gateway.NoTransparent && (s.Gateway.NoProxy || s.Gateway.NoDNS) {
 		return none, invalidSpec("without transparent access the workload needs the proxy and DNS")
 	}
+	for i, port := range s.Gateway.Ports {
+		switch {
+		case port == 0 || port == 53 || port == 80 || port == 443:
+			return none, invalidSpec("port %d cannot be an extra gateway port", port)
+		case slices.Contains(s.Gateway.Ports[:i], port):
+			return none, invalidSpec("the gateway port %d is named twice", port)
+		}
+	}
 	return s.profile(base)
+}
+
+// checkNoNetwork refuses what speaks of a gateway in a Spec without a network.
+// It leaves the Gateway as it is, zero.
+func (s *Spec) checkNoNetwork() error {
+	g := s.Gateway
+	switch {
+	case len(s.Policies) > 0:
+		return invalidSpec("a workload without a network has no policies")
+	case g.NoTransparent || g.NoDNS || g.NoProxy || g.TLS != "" || len(g.Ports) > 0:
+		return invalidSpec("a workload without a network has no gateway settings")
+	}
+	for _, required := range s.Isolation.Require {
+		if strings.HasPrefix(string(required), "gateway.") {
+			return invalidSpec("a workload without a network cannot require %q", required)
+		}
+	}
+	return nil
 }
 
 // profile narrows base by what the Spec says.

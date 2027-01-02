@@ -653,6 +653,56 @@ curl -sS --max-time 5 --noproxy '*' http://192.0.2.1/; echo "outside=$?"
 		}
 	})
 
+	t.Run("without a network", func(t *testing.T) {
+		granted := len(g.granted)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		defer cancel()
+		// No waiver: without a network the engine can show every guarantee.
+		w, err := runner().Start(ctx, workload.Spec{
+			Image: image, Isolation: workload.Isolation{Network: workload.NoNetwork},
+			Command: []string{"sh", "-c", `env; ls /run/bootstrap 2>/dev/null; echo "routes=$(tail -n +2 /proc/net/route | wc -l)"
+curl -sS --max-time 5 http://` + g.relay.Address.String() + `/; echo "gateway=$?"
+curl -sS --max-time 5 http://upstream.test/; echo "name=$?"`},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = w.Close(context.Background()) }()
+		var followed bytes.Buffer // both streams are one log on a Docker Engine, or two
+		var errOut bytes.Buffer
+		if err := w.FollowLogs(ctx, &followed, &errOut); err != nil {
+			t.Fatal(err)
+		}
+		out := followed.String()
+		t.Log(out, errOut.String())
+		if code, err := w.Wait(ctx); code != 0 || err != nil {
+			t.Fatalf("exit code %d, %v", code, err)
+		}
+		if !w.Report().NoNetwork {
+			t.Error("the report says that there is a network")
+		}
+		// curl: 7 is no connection, 6 no address for the name.
+		for _, want := range []string{"routes=0\n", "gateway=7\n", "name=6\n"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("no %q in the output", want)
+			}
+		}
+		for _, unwanted := range []string{"_PROXY=", "_proxy=", "SSL_CERT_FILE=", "config.json", secretPrefix} {
+			if strings.Contains(out, unwanted) {
+				t.Errorf("%q in the output", unwanted)
+			}
+		}
+		if len(g.granted) != granted {
+			t.Error("a grant was made")
+		}
+		if err := w.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if left := e.objects(t, prefix); len(left) != 0 {
+			t.Errorf("left after Close: %v", left)
+		}
+	})
+
 	t.Run("a start that fails", func(t *testing.T) {
 		_, err := r.Start(t.Context(), workload.Spec{Image: image, Command: []string{"true"}, User: "nobody-by-this-name"})
 		if err == nil {

@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -142,6 +143,11 @@ type platform struct {
 	started  func() error // after Start
 	// degrade changes a report before it is checked.
 	degrade func(*isolation.Report)
+	// alter changes the report of an instance that the platform does not
+	// check: a platform that breaks its contract.
+	alter func(*isolation.Report)
+	// meddle gets each launch, and may change what it holds.
+	meddle func(isolation.Launch)
 	// wrap replaces what Prepare returns.
 	wrap func(isolation.Instance) isolation.Instance
 	// removed is the error of a Close of an instance, after it was removed.
@@ -152,6 +158,9 @@ type platform struct {
 	mu       sync.Mutex
 	launches []isolation.Launch
 	profiles []isolation.Profile // of each Validate
+	modes    []workload.NetworkMode
+
+	starts atomic.Int32 // instances that were started
 }
 
 func (p *platform) check(report isolation.Report, profile isolation.Profile) (isolation.Report, error) {
@@ -163,15 +172,28 @@ func (p *platform) check(report isolation.Report, profile isolation.Profile) (is
 }
 
 func (p *platform) Validate(ctx context.Context, profile isolation.Profile) (isolation.Report, error) {
+	return p.validated(ctx, workload.GatewayOnly, p.Fake.Validate, profile)
+}
+
+// ValidateNoNetwork and PrepareNoNetwork keep the hooks: without them the
+// embedded Fake would be called past them.
+func (p *platform) ValidateNoNetwork(ctx context.Context, profile isolation.Profile) (isolation.Report, error) {
+	return p.validated(ctx, workload.NoNetwork, p.Fake.ValidateNoNetwork, profile)
+}
+
+func (p *platform) validated(ctx context.Context, mode workload.NetworkMode,
+	validate func(context.Context, isolation.Profile) (isolation.Report, error), profile isolation.Profile,
+) (isolation.Report, error) {
 	p.mu.Lock()
 	p.profiles = append(p.profiles, profile)
+	p.modes = append(p.modes, mode)
 	p.mu.Unlock()
 	if p.validate != nil {
 		if err := p.validate(); err != nil {
 			return isolation.Report{}, err
 		}
 	}
-	report, err := p.Fake.Validate(ctx, profile)
+	report, err := validate(ctx, profile)
 	if err != nil {
 		return report, err
 	}
@@ -179,10 +201,20 @@ func (p *platform) Validate(ctx context.Context, profile isolation.Profile) (iso
 }
 
 func (p *platform) Prepare(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+	return p.prepare(ctx, p.Fake.Prepare, l)
+}
+
+func (p *platform) PrepareNoNetwork(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+	return p.prepare(ctx, p.Fake.PrepareNoNetwork, l)
+}
+
+func (p *platform) prepare(ctx context.Context,
+	prepare func(context.Context, isolation.Launch) (isolation.Instance, error), l isolation.Launch,
+) (isolation.Instance, error) {
 	p.mu.Lock()
 	p.launches = append(p.launches, l)
 	p.mu.Unlock()
-	in, err := p.Fake.Prepare(ctx, l)
+	in, err := prepare(ctx, l)
 	if err != nil {
 		return nil, err
 	}
@@ -197,10 +229,19 @@ func (p *platform) Prepare(ctx context.Context, l isolation.Launch) (isolation.I
 			return nil, err
 		}
 	}
+	if p.meddle != nil {
+		p.meddle(l)
+	}
 	if p.wrap != nil {
 		return p.wrap(&instance{Instance: in, p: p}), nil
 	}
 	return &instance{Instance: in, p: p}, nil
+}
+
+func (p *platform) validatedModes() []workload.NetworkMode {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.modes)
 }
 
 func (p *platform) launch(tb testing.TB) isolation.Launch {
@@ -224,10 +265,19 @@ type instance struct {
 	p *platform
 }
 
+func (in *instance) Report() isolation.Report {
+	report := in.Instance.Report()
+	if in.p.alter != nil {
+		in.p.alter(&report)
+	}
+	return report
+}
+
 func (in *instance) Start(ctx context.Context) error {
 	if err := in.Instance.Start(ctx); err != nil {
 		return err
 	}
+	in.p.starts.Add(1)
 	if in.p.started != nil {
 		if err := in.p.started(); err != nil {
 			_ = in.Instance.Close(ctx)

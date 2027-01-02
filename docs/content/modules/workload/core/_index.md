@@ -12,7 +12,8 @@ go get github.com/aurimasniekis/go-x/workload/core@latest
 ```
 
 The simple entry point of isolated workloads: an image and what it may do go
-in, a running container comes out that reaches one gateway and nothing else.
+in, a running container comes out that reaches one gateway and nothing else, or,
+when asked, no network at all.
 The package name is `workload`.
 
 A `Runner` puts together an
@@ -54,6 +55,30 @@ The program in the container needs no proxy settings and no changes: its names
 resolve to a relay beside it, and it is given variables that make it trust the
 gateway's CA.
 
+## Without a network, more ports, live output
+
+```go
+// Reaches nothing, not even the gateway. The Access is not called.
+w, err := runner.Start(ctx, workload.Spec{
+  Image:     "alpine:3",
+  Command:   []string{"make"},
+  Isolation: workload.Isolation{Network: workload.NoNetwork},
+})
+if err != nil {
+  return err
+}
+defer func() {
+  if err := w.Close(context.Background()); err != nil {
+    log.Print(err)
+  }
+}()
+err = w.FollowLogs(ctx, os.Stdout, os.Stderr) // returns when the workload ends
+```
+
+`workload.Gateway{Ports: []uint16{8443}}` opens further TCP ports at the
+gateway, if the `Access` confirms them in `Grant.Ports`. See
+[running workloads](running.md) for all three and their limits.
+
 An image name alone is the strictest form. Without the waiver, Docker refuses
 it, because `network.no_host` cannot be shown there.
 
@@ -76,7 +101,12 @@ it, because `network.no_host` cannot be shown there.
 - **The image's own CA file is not changed.** A program that reads only that
   file, and none of the trust variables, cannot connect through an inspecting
   gateway; see [what the workload gets](running.md).
-- **No network is not available**: `NoNetwork` is refused.
+- **Without a network** needs a platform that can, and a wrapper around one
+  hides that. It is as isolated as that platform shows; the output and exit code
+  still leave the workload.
+- **Extra ports** are TCP, limited by the platform, and give no access that the
+  gateway does not give.
+- **Followed output** is what the platform still has: rotated output is not seen.
 - **Leftovers of a crash** stay until `Sweep`, and their grants until they
   expire.
 - Tried against a real engine only with `workload/docker`, in the integration
