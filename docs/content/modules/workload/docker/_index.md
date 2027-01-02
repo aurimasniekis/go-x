@@ -35,7 +35,7 @@ if err != nil {
 in, err := p.Prepare(ctx, isolation.Launch{
   ID: "build-42", Generation: 1, Image: "alpine:3", Command: []string{"wget", "-qO-", "http://example.com"},
   DNS: true, GatewayToken: tokenForThisWorkload,
-  // This version cannot show network.no_host, so it has to be waived.
+  // network.no_host cannot be shown, so it has to be waived.
   Profile: isolation.Profile{Waive: map[isolation.Guarantee]string{
     isolation.NoHost: "the hosts of our engines set rp_filter",
   }},
@@ -50,12 +50,20 @@ if err := in.Start(ctx); err != nil {
 code, err := in.Wait(ctx)
 ```
 
-**`network.no_host` is reported partial, on every engine.** The workload has no
-route to the engine's host, but a socket bound to its interface needs none: UDP
-sent that way arrives at the host where `rp_filter` is 0 on the host's side of
-the network. No probe of this version tries it. A profile has to waive the
-guarantee; before you do, set `rp_filter` to 1 or 2 on the engine's host, or
-make sure that it has nothing listening on UDP that a workload may reach.
+**`network.no_host` is never reported enforced, so a profile has to waive it.**
+The workload has no route to the engine's host, but a socket bound to its
+interface needs none. The preflight tries that: where the host answers
+(`rp_filter` 0), the guarantee is **missing**. Where it does not, it is
+**partial**, because broadcast and multicast datagrams may still arrive, which
+no probe tries, and the settings that decide it cannot be read through the
+Engine API. Before you waive it, set these on the engine's host:
+
+- `net.ipv4.conf.all.rp_filter` to 1 or 2;
+- `net.ipv6.conf.<bridge>.disable_ipv6` to 1 for the bridge of each workload
+  network, which is new for every workload.
+
+Where you cannot, make sure that nothing on the host that a workload may reach
+listens on UDP on all addresses.
 
 The gateway is the application's: a `relay.Listener` of
 [network/relay](https://github.com/aurimasniekis/go-x/blob/main/workload/docker/../../network/relay/README.md) that checks the token of every
@@ -75,7 +83,7 @@ The states are those of `isolation.Support`. Only what ran in CI is
 
 | Engine | State | Basis |
 | ------ | ----- | ----- |
-| Rootful Engine on Linux, 28.0.0 or newer | implemented but unverified | the integration suite ran in CI on 2027-01-02 on 28.0.4, amd64, kernel 7.0.0, systemd cgroups, AppArmor and seccomp, `rp_filter` 2; its tests with an engine of their own used 29.10.2 without AppArmor and with `rp_filter` 0 |
+| Rootful Engine on Linux, 28.0.0 or newer | implemented but unverified | an earlier state of the integration suite passed in CI on 2027-01-01 on 28.0.4, amd64; this version is not recorded here as run in CI, and its tests with an engine of their own have not passed there |
 | Rootless Engine on Linux, 28.0.0 or newer | implemented but unverified | the integration suite passed by hand on 29.7.2, amd64, on 2027-01-02, without the tests that need an engine of their own |
 | Engine on another machine, over TCP | implemented but unverified | the suite reaches its engine through a TCP endpoint and shares no files, but on the same machine |
 | Engine in a virtual machine (Docker Desktop and others) | experimental | never run |

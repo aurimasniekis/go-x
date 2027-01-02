@@ -10,8 +10,13 @@ summary: "The order of a start, the evidence for each guarantee, what is refused
    ([`WithPreflightTTL`](../options.go)): the platform creates a network, relay,
    holder and probe as for a workload, and listeners outside, on the host side
    of a network and on a neighbouring network. An ordinary container has to
-   reach each listener, and the probe in the holder's namespace must not.
-   `Validate` runs it afresh and returns the report.
+   reach each listener, and the probe in the holder's namespace must not. The
+   probe also sends from sockets that are tied to an interface (`bound_udp`),
+   which need no route: to the engine's host, to the listeners on other
+   networks and to a metadata address. It tries every way to a vsock socket
+   (`vsock_any`), and the control for that runs without a seccomp filter and
+   without a network. `Validate` runs the preflight afresh and returns the
+   report.
 2. `Prepare` creates the network, volumes, relay, holder and the workload's
    container, which is not started.
 3. A probe in the holder's namespace has to reach the relay and get an answer
@@ -26,8 +31,22 @@ summary: "The order of a start, the evidence for each guarantee, what is refused
 A version is never evidence. Each guarantee needs configuration that was read
 back, a probe, or both; `Instance.Report` lists them. A refused connection by
 itself proves nothing: it counts when an ordinary container reached the same
-target. There is no such control for vsock, which rests on the engine's seccomp
-profile alone.
+target. Every attempt is given five seconds.
+
+Two guarantees are never enforced by configuration alone, and
+`Finding.Probes` names what showed them:
+
+- `host.no_vsock` needs the `vsock_any` probe and a control that made the
+  socket. On a kernel where not even an unfiltered container can, the finding
+  is unknown, which refuses.
+- `network.no_host` is never enforced. A host that answers a bound socket makes
+  it missing; silence leaves it partial, since broadcast and multicast are not
+  tried and the host's `rp_filter` and IPv6 settings cannot be read. The
+  [README](../README.md) says what to set.
+
+The bound sockets to the host are tried by the preflight only, so a change of
+the host's settings is seen when the preflight is next made
+([`WithPreflightTTL`](../options.go)).
 
 A waiver in `isolation.Profile` changes what the report accepts. It never
 changes what is created, and it does not make the platform accept an object
@@ -91,12 +110,16 @@ allowed upstream and not a forbidden one.
 With a rootful engine the suite also starts an engine of its own, in a
 container, without AppArmor and with `rp_filter` 0. There it kills the daemon
 under a running workload, with and without live-restore, puts a server at a
-metadata address of the engine's host, and shows the gap of `network.no_host`
-with a bound socket.
+metadata address of the engine's host, and finds
+`network.no_host` missing there, and a datagram from a bound socket arrives. A
+metadata address that the host holds is refused as `network.no_metadata`.
 
 ## Limits
 
-- `network.no_host` is partial, see above.
+- `network.no_host` is at most partial, see above. An IPv6 link-local address
+  of the host is not tried: a workload has no IPv6 on its interface.
+- A metadata address is tried with a bound socket without a control: it shows
+  a violation when the host holds the address, and nothing otherwise.
 - The kernel is shared with the host. A kernel or runtime vulnerability is
   outside what this checks.
 - The gateway decides what is reachable. The relay vouches for the address of a

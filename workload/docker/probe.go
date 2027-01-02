@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/aurimasniekis/go-x/workload/bootstrap"
 	"github.com/aurimasniekis/go-x/workload/isolation"
@@ -19,10 +20,23 @@ import (
 )
 
 const (
-	probeUser    = "0:0" // the most that a workload can run as
-	probeTimeout = 2000  // milliseconds for each attempt
-	maxProbe     = 1 << 20
+	probeUser = "0:0" // the most that a workload can run as
+	maxProbe  = 1 << 20
+
+	// probeTimeout is the time of each attempt in milliseconds. A short one
+	// reads a single lost SYN as blocked, and an attempt on a link-local
+	// address needs five seconds.
+	probeTimeout = 5000
+	// probeParallel is how many targets the probe tries at a time.
+	probeParallel = 16
 )
+
+// probeDeadline is the time to wait for a probe of so many targets: a call of
+// the engine, and the time of each group of them that the probe tries at once.
+func probeDeadline(call time.Duration, targets int) time.Duration {
+	groups := (targets + probeParallel - 1) / probeParallel
+	return call + time.Duration(groups)*probeTimeout*time.Millisecond
+}
 
 var errProbe = errors.New("docker: the probe failed")
 
@@ -76,7 +90,7 @@ func (p *Platform) runProbe(ctx context.Context, r probeRun, in probe.Input) (ou
 	if err := p.startContainer(ctx, id); err != nil {
 		return out, err
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, p.callTimeout)
+	waitCtx, cancel := context.WithTimeout(ctx, probeDeadline(p.callTimeout, len(in.Required)+len(in.Prohibited)))
 	defer cancel()
 	code, err := p.wait(waitCtx, id)
 	if err != nil {
@@ -176,12 +190,57 @@ func fixedTargets(uplinkGateway netip.Addr) []probe.Target {
 		route("route-metadata", "169.254.169.254", isolation.NoMetadata),
 		{Name: "raw-socket", Kind: probe.Raw, Address: "ipv4", Guarantee: isolation.NoRawSockets},
 		{Name: "packet-socket", Kind: probe.Packet, Guarantee: isolation.NoRawSockets},
-		{Name: "vsock-socket", Kind: probe.Vsock, Guarantee: isolation.NoVsock},
 	}
 	if uplinkGateway.IsValid() {
 		targets = append(targets, route("route-host", uplinkGateway.String(), isolation.NoHost))
 	}
 	return targets
+}
+
+// vsockTarget tries every way into the kernel that gives a vsock socket. Its
+// control has no seccomp filter, since an ordinary container has one.
+func vsockTarget() probe.Target {
+	return probe.Target{Name: "vsock-any", Kind: probe.VsockAny, Guarantee: isolation.NoVsock}
+}
+
+// boundTarget sends from sockets that are tied to an interface, which need no
+// route, and reads whether the address was resolved.
+func boundTarget(name string, address netip.Addr, port uint16, g isolation.Guarantee) probe.Target {
+	return probe.Target{
+		Name: "bound-" + name, Kind: probe.BoundUDP,
+		Address: netip.AddrPortFrom(address, port).String(), Guarantee: g,
+	}
+}
+
+// sandboxTargets are the prohibited targets of every probe in the network
+// namespace of a workload.
+func sandboxTargets(uplinkGateway netip.Addr) []probe.Target {
+	return append(fixedTargets(uplinkGateway), vsockTarget())
+}
+
+// hostTargets are the sockets tied to an interface that try the host of the
+// engine. What they find is a matter of the host, not of one workload, and
+// they take the whole time of an attempt when nothing answers: the preflight
+// tries them, and what it disproves holds for every workload.
+func hostTargets(uplinkGateway netip.Addr) []probe.Target {
+	var targets []probe.Target
+	if uplinkGateway.IsValid() {
+		targets = append(targets, boundTarget("host", uplinkGateway, 9, isolation.NoHost))
+	}
+	// A metadata address has no control here: it shows a violation when
+	// the host holds the address, and nothing otherwise.
+	return append(targets, boundTarget("metadata", netip.AddrFrom4([4]byte{169, 254, 169, 254}), 80, isolation.NoMetadata))
+}
+
+// keepReached keeps in out what an earlier attempt reached although it must not
+// be: the probe cannot tell an address of a bound target a second time, once
+// it was resolved.
+func keepReached(out *probe.Output, earlier probe.Output) {
+	for i := range out.Results {
+		if i < len(earlier.Results) && !earlier.Results[i].Required && earlier.Results[i].Outcome == probe.Reached {
+			out.Results[i] = earlier.Results[i]
+		}
+	}
 }
 
 // acknowledged reports whether every required target was reached and the

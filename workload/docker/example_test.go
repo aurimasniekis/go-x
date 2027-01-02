@@ -144,7 +144,7 @@ func ExamplePlatform_Prepare() {
 		ID: "build-42", Generation: 1,
 		Image: "alpine:3", Command: []string{"wget", "-qO-", "http://example.com"},
 		DNS: true,
-		// network.no_host cannot be shown yet, so it has to be waived.
+		// network.no_host cannot be shown, so it has to be waived.
 		Profile: isolation.Profile{Waive: map[isolation.Guarantee]string{
 			isolation.NoHost: "the hosts of our engines set rp_filter",
 		}},

@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
+	"github.com/aurimasniekis/go-x/workload/isolation/probe"
 )
 
 func decodeProfile(t *testing.T, content string) map[string]any {
@@ -202,14 +204,15 @@ func TestEngineLimits(t *testing.T) {
 	}
 }
 
-// With 32-bit sockets allowed, host.no_vsock is partial and has to be waived.
+// With 32-bit sockets allowed, the probe makes a vsock socket, so
+// host.no_vsock is missing and has to be waived.
 func Test32BitSockets(t *testing.T) {
 	t.Parallel()
 	f := newFake(t)
 	p := f.platform(t, With32BitSockets())
 	report, err := p.Validate(t.Context(), allowed())
 	wantRefused(t, err, isolation.NoVsock)
-	if finding := findingOf(report, isolation.NoVsock); finding.Level != isolation.Partial {
+	if finding := findingOf(report, isolation.NoVsock); finding.Level != isolation.Missing {
 		t.Errorf("finding = %+v", finding)
 	}
 	l := testLaunch("a")
@@ -223,21 +226,146 @@ func Test32BitSockets(t *testing.T) {
 	})
 }
 
-// Until a probe tries a bound socket, network.no_host is partial, with the
-// reason.
-func TestNoHostIsPartial(t *testing.T) {
+// network.no_host rests on a bound probe and on settings of the host that
+// cannot be read: it is never enforced, and says what an operator can do.
+func TestNoHost(t *testing.T) {
 	t.Parallel()
 	f := newFake(t)
 	report, err := f.platform(t).Validate(t.Context(), isolation.Profile{})
 	wantRefused(t, err, isolation.NoHost)
 	finding := findingOf(report, isolation.NoHost)
-	if finding.Level != isolation.Partial || !strings.Contains(finding.Detail, "rp_filter") {
+	if finding.Level != isolation.Partial || !strings.Contains(finding.Detail, "rp_filter") ||
+		!strings.Contains(finding.Remedy, "rp_filter") || !slices.Contains(finding.Probes, "bound_udp") {
 		t.Errorf("finding = %+v", finding)
 	}
-	f.locked(func() { f.reachable["route-host"] = true })
-	report, _ = f.platform(t).Validate(t.Context(), allowed())
-	if finding := findingOf(report, isolation.NoHost); finding.Level != isolation.Missing {
-		t.Errorf("with a route to the host: %+v", finding)
+	// A host that answers for its address on another network.
+	for _, target := range []string{"route-host", "bound-host"} {
+		f.locked(func() { f.reachable = map[string]bool{target: true} })
+		report, _ = f.platform(t).Validate(t.Context(), allowed())
+		if finding := findingOf(report, isolation.NoHost); finding.Level != isolation.Missing {
+			t.Errorf("with %s: %+v", target, finding)
+		}
+	}
+}
+
+// Every enforced finding of a guarantee that only a probe of one kind can show
+// names that probe.
+func TestNeededProbes(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	in := prepare(t, f.platform(t), testLaunch("a"))
+	finding := findingOf(in.Report(), isolation.NoVsock)
+	if finding.Level != isolation.Enforced || !slices.Contains(finding.Probes, "vsock_any") {
+		t.Errorf("finding = %+v", finding)
+	}
+	for _, g := range []isolation.Guarantee{isolation.NoHost, isolation.NoVsock} {
+		kind, needed := neededProbe(g)
+		if !needed {
+			t.Fatalf("%s needs no probe", g)
+		}
+		// The configuration alone, and with a probe of another kind.
+		got := findings{}
+		got.config(g, "read back")
+		got.addProbe(g, probe.Vsock)
+		finding := findingOf(got.report("docker", isolation.Unverified, time.Time{}), g)
+		if finding.Level != isolation.Unknown || !strings.Contains(finding.Detail, string(kind)) {
+			t.Errorf("without %s: %+v", kind, finding)
+		}
+		got.addProbe(g, kind)
+		if finding := findingOf(got.report("docker", isolation.Unverified, time.Time{}), g); finding.Level != isolation.Enforced {
+			t.Errorf("with %s: %+v", kind, finding)
+		}
+	}
+}
+
+// Where not even the control can make a vsock socket, nothing is shown, and
+// unknown refuses.
+func TestVsockWithoutControl(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.locked(func() { f.kernelVsock = false })
+	report, err := f.platform(t).Validate(t.Context(), allowed())
+	wantRefused(t, err, isolation.NoVsock)
+	if finding := findingOf(report, isolation.NoVsock); finding.Level != isolation.Unknown {
+		t.Errorf("finding = %+v", finding)
+	}
+	wantNothingLeft(t, f)
+}
+
+// The sockets tied to an interface that try the host are tried by the
+// preflight, in the namespace of a workload as its controls tried them, and
+// not by every Prepare and Start; every probe gives an attempt five seconds.
+func TestBoundTargets(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	p := f.platform(t)
+	if _, err := p.Validate(t.Context(), allowed()); err != nil {
+		t.Fatal(err)
+	}
+	f.locked(func() {
+		inside := 0
+		for _, seen := range f.probes {
+			if seen.timeout < 5000 {
+				t.Errorf("a probe with %d ms", seen.timeout)
+			}
+			if !seen.shared {
+				continue
+			}
+			inside++
+			for _, want := range []string{"bound-host", "bound-metadata", "bound-neighbor", "bound-outside"} {
+				if !slices.Contains(seen.targets, want) {
+					t.Errorf("no %s in %v", want, seen.targets)
+				}
+			}
+		}
+		if inside != 1 {
+			t.Errorf("%d probes inside a validation", inside)
+		}
+		f.probes = nil
+	})
+	in := prepare(t, p, testLaunch("a"))
+	// The preflight of the Prepare is new: Validate caches nothing.
+	f.locked(func() { f.probes = nil })
+	if err := in.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	prepare(t, p, testLaunch("b"))
+	f.locked(func() {
+		for _, seen := range f.probes {
+			if slices.ContainsFunc(seen.targets, func(name string) bool { return strings.HasPrefix(name, "bound-") }) {
+				t.Errorf("a probe of a workload tries %v", seen.targets)
+			}
+		}
+	})
+}
+
+// What an attempt reached stays reached: a second one cannot tell an address
+// that was resolved already.
+func TestKeepReached(t *testing.T) {
+	t.Parallel()
+	result := func(required bool, outcome probe.Outcome) probe.Result {
+		return probe.Result{Required: required, Outcome: outcome}
+	}
+	earlier := probe.Output{Results: []probe.Result{
+		result(true, probe.Reached), result(false, probe.Reached), result(false, probe.TimedOut),
+	}}
+	out := probe.Output{Results: []probe.Result{
+		result(true, probe.Blocked), result(false, probe.Failed), result(false, probe.Reached),
+	}}
+	keepReached(&out, earlier)
+	got := []probe.Outcome{out.Results[0].Outcome, out.Results[1].Outcome, out.Results[2].Outcome}
+	if want := []probe.Outcome{probe.Blocked, probe.Reached, probe.Reached}; !slices.Equal(got, want) {
+		t.Errorf("outcomes = %v, want %v", got, want)
+	}
+}
+
+// A probe is waited for as long as a call takes and its attempts can.
+func TestProbeDeadline(t *testing.T) {
+	t.Parallel()
+	for targets, want := range map[int]time.Duration{1: 6 * time.Second, 16: 6 * time.Second, 17: 11 * time.Second} {
+		if got := probeDeadline(time.Second, targets); got != want {
+			t.Errorf("probeDeadline(1s, %d) = %s, want %s", targets, got, want)
+		}
 	}
 }
 

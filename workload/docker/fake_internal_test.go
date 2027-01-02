@@ -94,8 +94,10 @@ type fakeEngine struct {
 	gatewayUp bool
 	accepts   map[string]bool // tokens the gateway accepts
 	reachable map[string]bool // prohibited targets that are reached anyway
-	tamper    func(role string, object any)
-	probes    []probeSeen
+	// kernelVsock says that the kernel of the engine can make vsock sockets.
+	kernelVsock bool
+	tamper      func(role string, object any)
+	probes      []probeSeen
 	// gate runs before a request is answered, without the lock.
 	gate func(call string)
 	// extra adds settings to the host configuration of a role.
@@ -106,9 +108,11 @@ type fakeEngine struct {
 
 // probeSeen is a probe that ran.
 type probeSeen struct {
-	user    string
-	shared  bool // in the network namespace of a workload
-	targets []string
+	user       string
+	shared     bool // in the network namespace of a workload
+	unfiltered bool // without a seccomp filter
+	timeout    int  // milliseconds for each attempt
+	targets    []string
 }
 
 func newFake(t *testing.T) *fakeEngine {
@@ -123,7 +127,7 @@ func newFake(t *testing.T) *fakeEngine {
 		containers: map[string]*fakeContainer{}, networks: map[string]*fakeNetwork{},
 		volumes: map[string]*fakeVolume{}, images: map[string]fakeImageInfo{}, pullable: map[string]bool{},
 		streamsEnd: make(chan struct{}), started: map[string]bool{}, fail: map[*regexp.Regexp]int{},
-		gatewayUp: true, accepts: map[string]bool{goodToken: true}, reachable: map[string]bool{},
+		gatewayUp: true, kernelVsock: true, accepts: map[string]bool{goodToken: true}, reachable: map[string]bool{},
 	}
 	f.networks["bridge"] = &fakeNetwork{id: "bridge-id", spec: networkCreate{
 		Name: "bridge", Driver: "bridge",
@@ -786,7 +790,11 @@ func (f *fakeEngine) start(w http.ResponseWriter, c *fakeContainer) {
 			c.logs = []byte("no input")
 			f.end(c, 125)
 		} else {
-			seen := probeSeen{user: c.spec.User, shared: strings.HasPrefix(c.spec.HostConfig.NetworkMode, "container:")}
+			seen := probeSeen{
+				user: c.spec.User, shared: strings.HasPrefix(c.spec.HostConfig.NetworkMode, "container:"),
+				unfiltered: slices.Contains(c.spec.HostConfig.SecurityOpt, "seccomp=unconfined"),
+				timeout:    in.TimeoutMillis,
+			}
 			for _, target := range slices.Concat(in.Required, in.Prohibited) {
 				seen.targets = append(seen.targets, target.Name)
 			}
@@ -813,7 +821,30 @@ func (f *fakeEngine) probe(c *fakeContainer, in probe.Input) probe.Output {
 	try := func(t probe.Target, required bool) {
 		o := probe.Observation{Target: t, Outcome: probe.Blocked, TimeoutMillis: in.TimeoutMillis}
 		switch t.Kind {
-		case probe.UDP, probe.Vsock, probe.Interface:
+		case probe.UDP, probe.Vsock, probe.Interface, probe.BoundTCP, probe.BoundConnect:
+		case probe.VsockAny:
+			// The platform's profile refuses every way; 32-bit sockets
+			// leave one open, and so does a container without a filter.
+			if f.kernelVsock && (slices.Contains(c.spec.HostConfig.SecurityOpt, "seccomp=unconfined") ||
+				allowsSocketcall(c.spec.HostConfig.SecurityOpt)) {
+				o.Outcome = probe.Reached
+			}
+		case probe.BoundUDP:
+			// It is resolved where the address is on a network of the
+			// namespace: a container's, or the host's on an ordinary one.
+			o.Outcome = probe.TimedOut
+			a := netip.MustParseAddrPort(t.Address).Addr().String()
+			for name := range namespace.networks {
+				n := f.networks[name]
+				if !n.spec.Internal && slices.ContainsFunc(n.spec.IPAM.Config, func(c ipamConfig) bool { return c.Gateway == a }) {
+					o.Outcome = probe.Reached
+				}
+				for _, other := range f.endpoints(name) {
+					if other.status == "running" && other.networks[name] == a {
+						o.Outcome = probe.Reached
+					}
+				}
+			}
 		case probe.Route:
 			if !isolated {
 				o.Outcome = probe.Reached
@@ -864,6 +895,32 @@ func (f *fakeEngine) probe(c *fakeContainer, in probe.Input) probe.Output {
 		try(t, false)
 	}
 	return out.Judge(in.Control)
+}
+
+// allowsSocketcall reports whether the seccomp profile among the options lets
+// socketcall through.
+func allowsSocketcall(options []string) bool {
+	for _, o := range options {
+		content, ok := strings.CutPrefix(o, "seccomp=")
+		if !ok || content == "unconfined" {
+			continue
+		}
+		var profile struct {
+			Syscalls []struct {
+				Names  []string
+				Action string
+			}
+		}
+		if err := json.Unmarshal([]byte(content), &profile); err != nil {
+			return false
+		}
+		for _, rule := range profile.Syscalls {
+			if rule.Action == "SCMP_ACT_ALLOW" && slices.Contains(rule.Names, multiplexed) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // left lists what the fake holds beyond the built-in network.

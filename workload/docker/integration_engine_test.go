@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -243,8 +244,8 @@ func (d *disposable) hostInterface(t *testing.T) {
 }
 
 // A socket that is bound to the interface reaches the engine's host by UDP
-// where rp_filter is 0 there, though the workload has no route. No probe of
-// this version tries it, so network.no_host is not reported enforced.
+// where rp_filter is 0 there, though the workload has no route. The preflight
+// tries it and reports network.no_host missing.
 func (d *disposable) boundSockets(t *testing.T) {
 	server, addresses := d.listener(t)
 	var targets []string
@@ -265,9 +266,11 @@ func (d *disposable) boundSockets(t *testing.T) {
 	}
 	for _, f := range report.Findings {
 		if f.Guarantee == isolation.NoHost {
-			t.Log(f.Level, f.Detail)
-			if f.Level == isolation.Enforced {
-				t.Error("network.no_host is reported enforced")
+			t.Log(f.Level, f.Probes, f.Detail)
+			// This engine's host answers for its addresses, and the
+			// probe with a bound socket has to find that.
+			if f.Level != isolation.Missing {
+				t.Errorf("network.no_host is %s, want missing", f.Level)
 			}
 		}
 	}
@@ -276,14 +279,16 @@ func (d *disposable) boundSockets(t *testing.T) {
 	time.Sleep(time.Second)
 	received := server.logs(t)
 	t.Log(received)
-	// The finding that the probe to come has to catch: if this no longer
-	// arrives, the report and the documentation are to be changed.
+	// What the report says is missing does happen: if this no longer arrives,
+	// the report and the documentation are to be changed.
 	if strings.Count(received, "RECEIVED") == before {
 		t.Error("nothing arrived from bound sockets: the gap is not reproduced")
 	}
 }
 
-// A metadata server at the host of the engine is not reached.
+// A metadata server at the host of the engine. Where the host answers a bound
+// socket, as this one does, the launch is refused; with that waived, the
+// metadata server is still not reached by any ordinary connection or datagram.
 func (d *disposable) metadata(t *testing.T) {
 	d.shell(t, "ip addr add 169.254.169.254/32 dev lo")
 	defer d.shell(t, "ip addr del 169.254.169.254/32 dev lo")
@@ -294,8 +299,15 @@ func (d *disposable) metadata(t *testing.T) {
 	if !strings.Contains(control, "GOT "+targets[0]) {
 		t.Fatalf("control: the metadata server is not reached: %s", control)
 	}
+	l := d.attackLaunch(t, "metadata", "attack", targets)
+	_, err := d.platform(t).Prepare(t.Context(), l)
+	refused, ok := errors.AsType[*isolation.RefusedError](err)
+	if !ok || !slices.ContainsFunc(refused.Problems, func(p isolation.Problem) bool { return p.Guarantee == isolation.NoMetadata }) {
+		t.Fatalf("Prepare = %v, want a refusal of %s", err, isolation.NoMetadata)
+	}
+	l.Profile.Waive[isolation.NoMetadata] = "the test looks at the ordinary ways"
 	received := server.logs(t)
-	code, out := run(t, d.platform(t), d.attackLaunch(t, "metadata", "attack", targets))
+	code, out := run(t, d.platform(t), l)
 	t.Log("exit code", code, out)
 	for _, target := range targets {
 		if !strings.Contains(out, "DENIED "+target) {

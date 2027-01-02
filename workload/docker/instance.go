@@ -92,6 +92,7 @@ func (in *instance) Report() isolation.Report {
 	r.Findings = slices.Clone(r.Findings)
 	for i := range r.Findings {
 		r.Findings[i].Evidence = slices.Clone(r.Findings[i].Evidence)
+		r.Findings[i].Probes = slices.Clone(r.Findings[i].Probes)
 	}
 	r.Waivers = slices.Clone(r.Waivers)
 	return r

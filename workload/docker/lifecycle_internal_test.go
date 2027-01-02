@@ -622,6 +622,9 @@ func TestWaivedFindingStays(t *testing.T) {
 		"outside-udp":       isolation.NoDirectUDP,
 		"outside-dns":       isolation.NoForeignDNS,
 		"route-host":        isolation.NoHost,
+		"bound-host":        isolation.NoHost,
+		"bound-neighbor":    isolation.NoNeighbours,
+		"bound-outside":     isolation.NoDirectUDP,
 		"neighbor-udp":      isolation.NoNeighbours,
 		"outside-ipv6-tcp":  isolation.NoDirectIPv6,
 		"route-outside-udp": isolation.NoDirectUDP,
@@ -654,8 +657,15 @@ func TestProbes(t *testing.T) {
 	f := newFake(t)
 	prepare(t, f.platform(t), testLaunch("a"))
 	f.locked(func() {
-		controlled, inside := false, 0
+		controlled, inside, unfiltered := false, 0, 0
 		for _, probe := range f.probes {
+			if probe.unfiltered {
+				unfiltered++
+				// Only the control of vsock sockets runs without a filter.
+				if probe.shared || !slices.Equal(probe.targets, []string{"vsock-any"}) {
+					t.Errorf("a probe without a filter: %+v", probe)
+				}
+			}
 			if !probe.shared {
 				controlled = controlled || slices.Contains(probe.targets, "neighbor-tcp")
 				continue
@@ -667,7 +677,7 @@ func TestProbes(t *testing.T) {
 			if probe.user != "0:0" {
 				t.Errorf("the probe runs as %q", probe.user)
 			}
-			for _, want := range []string{"raw-socket", "packet-socket", "vsock-socket", "route-host"} {
+			for _, want := range []string{"raw-socket", "packet-socket", "vsock-any", "route-host"} {
 				if !slices.Contains(probe.targets, want) {
 					t.Errorf("no %s in %v", want, probe.targets)
 				}
@@ -675,6 +685,10 @@ func TestProbes(t *testing.T) {
 		}
 		if inside < 2 {
 			t.Errorf("%d probes inside", inside)
+		}
+		// One before the probe inside and one after it.
+		if unfiltered != 2 {
+			t.Errorf("%d controls of vsock sockets", unfiltered)
 		}
 	})
 }

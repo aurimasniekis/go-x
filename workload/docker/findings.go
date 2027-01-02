@@ -16,6 +16,7 @@ type evidence struct {
 	enforced, missing, partial bool
 	by                         []isolation.Evidence
 	details                    []string
+	probes                     []string // kinds of the targets that showed something
 }
 
 func (f findings) of(g isolation.Guarantee) *evidence {
@@ -48,6 +49,31 @@ func (f findings) add(g isolation.Guarantee, level isolation.Level, by isolation
 	e.details = append(e.details, detail)
 }
 
+// neededProbe says which guarantees no configuration shows: each rests on a
+// probe of one kind, since the other kinds miss a way past it.
+func neededProbe(g isolation.Guarantee) (probe.Kind, bool) {
+	if g == isolation.NoHost {
+		return probe.BoundUDP, true
+	}
+	if g == isolation.NoVsock {
+		return probe.VsockAny, true
+	}
+	return "", false
+}
+
+// hostRemedy is what an operator can do about network.no_host.
+const hostRemedy = "on the engine's host set net.ipv4.conf.all.rp_filter to 1 or 2 and " +
+	"net.ipv6.conf.<bridge of the workload's network>.disable_ipv6 to 1, then waive network.no_host: " +
+	"the platform cannot read these settings"
+
+// addProbe notes that a target of a kind showed something about g.
+func (f findings) addProbe(g isolation.Guarantee, kind probe.Kind) {
+	e := f.of(g)
+	if !slices.Contains(e.probes, string(kind)) {
+		e.probes = append(e.probes, string(kind))
+	}
+}
+
 func (f findings) config(g isolation.Guarantee, detail string) {
 	f.add(g, isolation.Enforced, isolation.ByConfig, detail)
 }
@@ -64,6 +90,9 @@ func (f findings) worsen(from findings) {
 			if !slices.Contains(e.by, by) {
 				e.by = append(e.by, by)
 			}
+		}
+		for _, kind := range worse.probes {
+			f.addProbe(g, probe.Kind(kind))
 		}
 		for _, detail := range worse.details {
 			if !slices.Contains(e.details, detail) {
@@ -87,11 +116,15 @@ func (f findings) probed(out probe.Output) {
 			level = isolation.Missing
 		}
 		f.add(g, level, isolation.ByProbe, r.Target.Name+": "+r.Reason)
+		if level == isolation.Enforced || level == isolation.Missing || level == isolation.Partial {
+			f.addProbe(g, r.Target.Kind)
+		}
 	}
 }
 
 // report makes the report. A guarantee is missing if any source says so, else
-// partial if any does, else enforced if any source gave evidence for it.
+// partial if any does, else enforced if any source gave evidence for it and,
+// for those of neededProbe, a probe of that kind did.
 func (f findings) report(platform string, support isolation.Support, at time.Time) isolation.Report {
 	r := isolation.Report{Platform: platform, Support: support, At: at}
 	for _, g := range isolation.Guarantees() {
@@ -105,8 +138,18 @@ func (f findings) report(platform string, support isolation.Support, at time.Tim
 			case e.enforced:
 				finding.Level = isolation.Enforced
 			}
+			details := e.details
+			if kind, needed := neededProbe(g); needed && finding.Level == isolation.Enforced &&
+				!slices.Contains(e.probes, string(kind)) {
+				finding.Level = isolation.Unknown
+				details = append(slices.Clone(details), "no "+string(kind)+" probe with a control showed it")
+			}
 			finding.Evidence = slices.Clone(e.by)
-			finding.Detail = clean(strings.Join(e.details, "; "))
+			finding.Probes = slices.Clone(e.probes)
+			finding.Detail = clean(strings.Join(details, "; "))
+			if g == isolation.NoHost && finding.Level != isolation.Enforced {
+				finding.Remedy = hostRemedy
+			}
 		}
 		r.Findings = append(r.Findings, finding)
 	}

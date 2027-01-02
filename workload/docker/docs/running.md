@@ -27,6 +27,12 @@ controls every workload on the engine.
 The engine pulls an image it does not have, without credentials. For a private
 registry, pull the image yourself before `Prepare`.
 
+A preflight also runs a throwaway container of the helper binary without a
+seccomp filter and without a network, before and after the probe: it is the
+control that shows the kernel can make a vsock socket. An authorization plugin
+that forbids `seccomp=unconfined` makes the preflight fail. No container of a
+workload runs without the platform's profile.
+
 It needs seccomp and the `runc` runtime. The platform limits processes, log
 size and, if asked, memory; see
 [what is checked](isolation.md#limits-on-what-a-workload-uses).

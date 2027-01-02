@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -179,8 +180,8 @@ func TestIntegrationVsock(t *testing.T) {
 	}
 	defer func() { _ = in.Close(context.Background()) }()
 	for _, f := range in.Report().Findings {
-		if f.Guarantee == isolation.NoVsock && f.Level != isolation.Partial {
-			t.Errorf("host.no_vsock is %s", f.Level)
+		if f.Guarantee == isolation.NoVsock && (f.Level != isolation.Missing || !slices.Contains(f.Probes, "vsock_any")) {
+			t.Errorf("host.no_vsock is %s by %v, want missing", f.Level, f.Probes)
 		}
 	}
 	code, out := run(t, p, func() isolation.Launch {

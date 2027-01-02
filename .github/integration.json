@@ -44,6 +44,7 @@
         "TestIntegrationConformance/broken",
         "TestIntegrationConformance/failed-steps",
         "TestIntegrationConformance/gateway-token",
+        "TestIntegrationConformance/probes",
         "TestIntegrationManyStarts",
         "TestIntegrationSweep",
         "TestIntegrationAttacks",

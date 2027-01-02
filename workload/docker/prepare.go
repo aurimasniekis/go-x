@@ -284,7 +284,7 @@ func (in *instance) check(ctx context.Context) (probe.Output, error) {
 	shared.NetworkMode = "container:" + in.box.holderID
 	input := probe.Input{
 		Required:   relayTargets(in.box.relayIP, in.ports, in.dns),
-		Prohibited: fixedTargets(in.pf.uplinkGateway),
+		Prohibited: sandboxTargets(in.pf.uplinkGateway),
 	}
 	r := probeRun{set: in.box.set, helper: in.pf.helper, host: shared}
 	out, err := in.p.probeUntil(ctx, in.box, r, input, acknowledged)

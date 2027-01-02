@@ -25,6 +25,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -39,6 +40,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -448,38 +450,40 @@ func (e *env) launch(id, image string, command ...string) isolation.Launch {
 	}
 }
 
-// allowed waives what the platform cannot show yet: no probe tries a socket
-// that is bound to the interface.
+// allowed waives what the platform never shows: the settings of the engine's
+// host that network.no_host rests on cannot be read.
 func allowed() isolation.Profile {
-	return isolation.Profile{Waive: map[isolation.Guarantee]string{isolation.NoHost: "not probed yet"}}
+	return isolation.Profile{Waive: map[isolation.Guarantee]string{isolation.NoHost: "the host cannot be read"}}
 }
 
 // run prepares, starts and waits for a workload and returns what it wrote.
 func run(t *testing.T, p *docker.Platform, l isolation.Launch) (int, string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	code, out, err := attempt(t.Context(), p, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, out
+}
+
+// attempt is run for a goroutine other than that of the test.
+func attempt(ctx context.Context, p *docker.Platform, l isolation.Launch) (code int, out string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	in, err := p.Prepare(ctx, l)
 	if err != nil {
-		t.Fatal(err)
+		return 0, "", err
 	}
-	defer func() {
-		if err := in.Close(context.WithoutCancel(ctx)); err != nil {
-			t.Error(err)
-		}
-	}()
+	defer func() { err = errors.Join(err, in.Close(context.WithoutCancel(ctx))) }()
 	if err := in.Start(ctx); err != nil {
-		t.Fatal(err)
+		return 0, "", err
 	}
-	code, err := in.Wait(ctx)
-	if err != nil {
-		t.Fatal(err)
+	if code, err = in.Wait(ctx); err != nil {
+		return 0, "", err
 	}
-	var out bytes.Buffer
-	if err := in.Logs(ctx, &out, &out); err != nil {
-		t.Fatal(err)
-	}
-	return code, out.String()
+	var logs bytes.Buffer
+	err = in.Logs(ctx, &logs, &logs)
+	return code, logs.String(), err
 }
 
 var builds sync.Map // architecture to func() ([]byte, error)
@@ -764,9 +768,18 @@ func TestIntegrationPreflight(t *testing.T) {
 	e.record(t)
 	report, err := p.Validate(t.Context(), allowed())
 	for _, f := range report.Findings {
-		t.Log(f.Guarantee, f.Level, f.Evidence, f.Detail)
-		if f.Guarantee == isolation.NoHost && f.Level == isolation.Enforced {
-			t.Error("no_host is reported enforced, and no probe tries a bound socket")
+		t.Log(f.Guarantee, f.Level, f.Evidence, f.Probes, f.Detail)
+		switch f.Guarantee {
+		case isolation.NoHost:
+			if f.Level == isolation.Enforced || !slices.Contains(f.Probes, "bound_udp") {
+				t.Error("no_host is enforced, or no bound socket was tried")
+			}
+		case isolation.NoVsock:
+			// The control made a socket without a filter, and the workload
+			// could by no way.
+			if f.Level != isolation.Enforced || !slices.Contains(f.Probes, "vsock_any") {
+				t.Error("no_vsock is not shown by a probe of every way")
+			}
 		}
 	}
 	if err != nil {
@@ -1087,6 +1100,10 @@ func TestIntegrationConformance(t *testing.T) {
 	isolationtest.Run(t, func(t *testing.T) isolationtest.Fixture { return newEnv(t).conformanceFixture(t) })
 }
 
+// startsAtOnce is how many workloads TestIntegrationManyStarts starts at a
+// time.
+const startsAtOnce = 4
+
 // The first thing a workload does is to connect out: nothing arrives outside,
 // and its network is ready by then. GOX_DOCKER_STARTS changes how many are
 // started.
@@ -1111,13 +1128,26 @@ func TestIntegrationManyStarts(t *testing.T) {
 	p := e.platform(t)
 	image := e.alpine
 	script := "wget -qO- -T 2 " + address + " ; wget -qO- -T 5 http://upstream.test/first"
+	// Several at a time, which is harder on the engine and keeps the suite
+	// within its time.
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, startsAtOnce)
 	for i := range count {
+		slots <- struct{}{}
+		if t.Failed() {
+			break
+		}
 		l := e.launch("start", image, "sh", "-c", script)
 		l.Generation = int64(i + 1)
-		if code, out := run(t, p, l); code != 0 || !strings.Contains(out, "reached /first") {
-			t.Fatalf("start %d: exit code %d: %s", i, code, out)
-		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if code, out, err := attempt(t.Context(), p, l); err != nil ||
+				code != 0 || !strings.Contains(out, "reached /first") {
+				t.Errorf("start %d: exit code %d: %s %v", i, code, out, err)
+			}
+		})
 	}
+	wg.Wait()
 	if got := e.gateway.upstream.count("/first"); got != count {
 		t.Errorf("the upstream counted %d of %d", got, count)
 	}

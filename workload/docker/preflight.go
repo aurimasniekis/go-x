@@ -169,7 +169,7 @@ func (p *Platform) try(ctx context.Context, pf *preflight) (err error) {
 	if err != nil {
 		return err
 	}
-	before, err := p.controls(ctx, canaries, true)
+	before, err := p.controls(ctx, canaries, pf, true)
 	if err != nil {
 		return err
 	}
@@ -193,7 +193,7 @@ func (p *Platform) try(ctx context.Context, pf *preflight) (err error) {
 
 	inside := probe.Input{
 		Required:   relayTargets(box.relayIP, w.ports, true),
-		Prohibited: append(fixedTargets(pf.uplinkGateway), canaries.targets...),
+		Prohibited: slices.Concat(sandboxTargets(pf.uplinkGateway), hostTargets(pf.uplinkGateway), canaries.targets),
 	}
 	shared := p.hardened(pf.limits)
 	shared.NetworkMode = "container:" + box.holderID
@@ -209,7 +209,7 @@ func (p *Platform) try(ctx context.Context, pf *preflight) (err error) {
 	if err != nil {
 		return err
 	}
-	after, err := p.controls(ctx, canaries, false)
+	after, err := p.controls(ctx, canaries, pf, false)
 	if err != nil {
 		return err
 	}
@@ -236,11 +236,16 @@ func (p *Platform) probeUntil(ctx context.Context, s *sandbox, r probeRun, in pr
 	done func(probe.Output) bool,
 ) (probe.Output, error) {
 	deadline := p.clock.Now().Add(p.readyTimeout)
+	var earlier probe.Output
 	for {
 		if err := p.relayAlive(ctx, s); err != nil {
 			return probe.Output{}, err
 		}
 		out, err := p.runProbe(ctx, r, in)
+		if err == nil {
+			keepReached(&out, earlier)
+			earlier = out
+		}
 		if err != nil || done(out) || !p.clock.Now().Before(deadline) {
 			return out, err
 		}
@@ -326,6 +331,9 @@ func (p *Platform) canaries(ctx context.Context, set objectSet, pf *preflight) (
 		return nil, err
 	}
 	c.onNear = canaryTargets("neighbor", other, isolation.NoNeighbours, isolation.NoNeighbours)
+	// A socket tied to an interface needs no route, so these are tried too.
+	c.onNear = append(c.onNear, boundTarget("neighbor", other, 53, isolation.NoNeighbours))
+	c.onOutside = append(c.onOutside, boundTarget("outside", four, 53, isolation.NoDirectUDP))
 	c.targets = append(append(c.targets, c.onOutside...), c.onNear...)
 	c.onOutside = append(c.onOutside, fixedTargets(pf.uplinkGateway)...)
 	return c, nil
@@ -366,17 +374,38 @@ func (p *Platform) canary(ctx context.Context, c *canaries, role, network string
 	return p.startContainer(ctx, id)
 }
 
-// controls reaches the canaries from ordinary containers with the default
-// capabilities. With ready it waits until the IPv4 canaries answer.
-func (p *Platform) controls(ctx context.Context, c *canaries, ready bool) ([]probe.Observation, error) {
+// controls reaches the prohibited targets from ordinary containers with the
+// default capabilities, a new one for each run: what an earlier run resolved
+// would be known to it. Vsock sockets are refused to an ordinary container, so
+// their control runs without a seccomp filter and without a network. With ready
+// it waits until the IPv4 canaries answer.
+func (p *Platform) controls(ctx context.Context, c *canaries, pf *preflight, ready bool) ([]probe.Observation, error) {
 	var all []probe.Observation
-	for _, control := range []struct {
-		network string
+	type control struct {
+		host    hostConfig
 		targets []probe.Target
-	}{{c.outside, c.onOutside}, {c.near, c.onNear}} {
-		r := probeRun{set: c.set, helper: c.helper, host: hostConfig{
-			NetworkMode: control.network, RestartPolicy: restartPolicy{Name: "no"},
-		}}
+	}
+	ordinary := func(network string) hostConfig {
+		return hostConfig{NetworkMode: network, RestartPolicy: restartPolicy{Name: "no"}}
+	}
+	unfiltered := p.hardened(c.limits)
+	unfiltered.NetworkMode = "none"
+	unfiltered.SecurityOpt = []string{"no-new-privileges", "seccomp=unconfined"}
+	runs := []control{
+		{ordinary(c.outside), c.onOutside},
+		{ordinary(c.near), c.onNear},
+		{unfiltered, []probe.Target{vsockTarget()}},
+	}
+	// The host's address on the uplink stays, so that the probes of each
+	// workload can try it too.
+	if pf.uplinkGateway.IsValid() {
+		runs = append(runs, control{ordinary(p.uplink), []probe.Target{
+			boundTarget("host", pf.uplinkGateway, 9, isolation.NoHost),
+		}})
+	}
+	for i := range runs {
+		control := &runs[i]
+		r := probeRun{set: c.set, helper: c.helper, host: control.host}
 		// The control runs them as prohibited targets without a control of
 		// their own: only what was observed counts.
 		in := probe.Input{Prohibited: control.targets}
