@@ -104,11 +104,18 @@ open, and that workload is refused from then on (restart to get it back).
 
 On the page, under *Explain a decision*, ask about a `POST` to
 `api.example.com` on `/items`. The page shows the answer a client would get, the
-layer, policy and rule that decided it, and the trace of every rule asked. For
-`network.connect` it also says which rule stands against a tunnel, if one has
-to see the request. This is for operators: the refused client gets a code and a
-reason, never the rule's name. For `dns.resolve` the page only says whether the
-name is answered. The *Audit* table shows what happened: `gateway.allow`,
+layer, policy and rule that decided it, and the trace of every rule asked. The
+question is written as the gateway would write it (`Decider.ConnectOperation`
+and `egress.RequestOperation`), so a path it would refuse or read differently,
+such as one with `..`, is an error. For `dns.resolve` the page says whether the
+name is answered, and by which rules (`Decider.ExplainResolve`).
+
+Where a tunnel is refused because a rule has to see the request, or a name is
+not answered because a rule asks for what a lookup cannot do, *Blocked by*
+names that rule. Rules that demand both inspection and passthrough are shown as
+a *Conflict*. All of this is for operators: the refused client gets a code and a
+reason, and a refused lookup gets no address, never a layer, policy or rule
+name. The *Audit* table shows what happened: `gateway.allow`,
 `credential.use`, `approval.decide`, `gateway.deny`, `gateway.cancel`.
 
 ## Scene 5: transparent access, DNS and one exception
@@ -271,13 +278,14 @@ Limits:
 | `access.go` | `workload.Access` over the identity store, the CA and the gateway |
 | `container.go` | the relay side of the gateway, the runner, the one waiver, sweep and shutdown |
 | `node.go` | the wiring and its order, each document as a `revisions.Live` with the gateway as its target, shutdown with `auditbuffer.Flush`, the gateway's network policy |
-| `rules.go` | compiling the documents, the first revisions, publishing, `Decider.Explain` |
+| `rules.go` | compiling the documents, the first revisions, publishing, explaining a decision or a lookup |
 | `endpoints.go` | a service endpoint for a client that takes a base URL |
 | `identities.go` | identity from a lease as an `identity.Name`, for the proxy and for transparent connections, and cutting what is open on revocation |
 | `networks.go` | transparent listeners, the DNS server and the inspection settings the tunnel exceptions come from |
 | `authority.go` | certificate authorities, sealed keys, rotation, credentials bound to hosts |
 | `audit.go` | a buffer in front of a remote audit store |
 | `page.go` | forms that other sites cannot submit |
+| `requests.go` | waiting at shutdown for the handlers that closing an `http.Server` leaves running |
 
 ## In production
 
@@ -340,7 +348,10 @@ differently:
   the URL they approve. Do not send secrets in it.
 - The explanation is of the rules this gateway has now, and of a first decision:
   it says `approval_required` also where an approval waits to be used, and it
-  reads no body. A name to resolve gets an answer without rules.
+  reads no body.
+- Stopping the program cuts the page's connections and waits at most 5 seconds
+  for the requests that still run. One that runs longer is logged and left
+  behind, and the state it uses is removed.
 - Bytes already sent stay sent: a cut request may have taken effect upstream.
 - The end of a request is recorded as `gateway.cancel` (`client_gone`), not
   `gateway.end`, when the client hangs up before the gateway is done with it,
@@ -357,7 +368,7 @@ differently:
 | A published change or a revoked identity cuts open streams | `TestPolicyChangeCutsStream`, `TestEmergencyRevocation`, `TestRevokedIdentityLosesItsStream` |
 | Rules that cannot be confirmed end open streams and refuse new requests | `TestStreamEndsWhenTheRulesCannotBeConfirmed`, `TestFollowerWithoutItsSourceRefuses` |
 | Only the exception can be tunneled | `TestPassthroughException`, `TestOnlyOneHostCanBeTunneled` |
-| Why a tunnel is refused is shown to the operator, not to the client | `TestRefusedTunnelIsExplainedToTheOperatorOnly` |
+| Why a tunnel is refused, why a name is not answered and that rules conflict are shown to the operator; the client learns no rule or policy name | `TestRefusedTunnelIsExplainedToTheOperatorOnly`, `TestLookupIsExplainedToTheOperatorOnly`, `TestConflictingRulesAreExplainedToTheOperatorOnly` |
 | The endpoint needs a lease token, which does not go upstream; its service is refused through the proxy | `TestServiceEndpoint` |
 | A workload cannot reach the page through the gateway | `TestWorkloadCannotReachThePage`, `TestWorkloadCannotReachThePageByName` |
 | Only *Lift* ends an emergency | `TestOnlyLiftLiftsTheEmergency` |
@@ -366,12 +377,14 @@ differently:
 | A refused platform or a missing engine starts nothing | `TestRefusedContainerIsNotStarted`, `TestNoUsableEngine` |
 | On a real engine: scene 9, and nothing is left after closing or after a crash (`go test -tags integration -run '^TestIntegration' .`) | `TestIntegrationContainer`, `TestIntegrationLeftovers` |
 | A change that cannot be recorded does not happen, and events wait out an absent audit store | `TestNothingChangesUnrecorded`, `TestAuditStoreOffAndOnLosesNothing` |
+| Shutdown waits for page requests that still run, but not for one that does not end | `TestCloseWaitsForPageRequests`, `TestCloseDoesNotWaitForever` |
 | Shutdown delivers what it records itself; a store that fails or does not answer does not hold it past its limit, and what is left is logged | `TestCloseDeliversTheLastEvents`, `TestCloseSaysWhatItCouldNotDeliver`, `TestCloseStopsAtItsLimit` |
 
 ## Tests
 
 `go test ./...` runs every scene on loopback with random ports:
 `step1_test.go` (scenes 1 to 4 and that secrets are nowhere to be read),
-`step2_test.go` (5 and 6), `step3_test.go` (7 and 8) and `page_test.go`. The
+`step2_test.go` (5 and 6), `step3_test.go` (7 and 8), `page_test.go`,
+`explain_test.go` and `close_test.go`. The
 `guarantees*_test.go` files hold the promises that the scenes do not show. Without `::1` they are skipped, except
 in CI (`CI` set), where they fail.

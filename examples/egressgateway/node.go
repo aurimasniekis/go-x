@@ -71,6 +71,8 @@ type Config struct {
 	times       timing
 	wrapDecider func(gateway.Decider) gateway.Decider
 	stored      func(audit.Event) // called for every event the store takes
+	// wrapPage stands around the page's handler.
+	wrapPage func(http.Handler) http.Handler
 	// wrapAudit stands in front of the audit store.
 	wrapAudit func(audit.Sink) audit.Sink
 	// wrapTransport stands around a follower's connection to its source.
@@ -92,12 +94,16 @@ type timing struct {
 	// drain bounds how long Close delivers what waits for the audit store.
 	// Default: 5s.
 	drain time.Duration
+	// pages bounds how long Close waits for page requests that still run.
+	// Default: 5s.
+	pages time.Duration
 }
 
 func (t timing) withDefaults() timing {
 	t.accessAge = cmp.Or(t.accessAge, 30*time.Second)
 	t.emergencyAge = cmp.Or(t.emergencyAge, 15*time.Second)
 	t.drain = cmp.Or(t.drain, 5*time.Second)
+	t.pages = cmp.Or(t.pages, 5*time.Second)
 	return t
 }
 
@@ -139,6 +145,8 @@ type Node struct {
 	// The audit buffer delivers until everything else has stopped.
 	stopDelivery context.CancelFunc
 	delivering   sync.WaitGroup
+	// The page's requests, which outlive the server that took them.
+	pages requests
 	// Close runs stoppers, waits for what runs, flushes the audit buffer, then
 	// runs closers; each list in reverse.
 	stoppers, closers []func()
@@ -410,7 +418,11 @@ func (n *Node) serve(ctx context.Context, page, proxy net.Listener) {
 	// The gateway is the whole handler of the proxy server: a router in front
 	// of it would rewrite proxy requests.
 	n.serveHTTP(&http.Server{Handler: n.gateway, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}, proxy)
-	n.serveHTTP(&http.Server{Handler: n.pageHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}, page)
+	handler := n.pageHandler()
+	if n.cfg.wrapPage != nil {
+		handler = n.cfg.wrapPage(handler)
+	}
+	n.serveHTTP(&http.Server{Handler: n.pages.track(handler), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}, page)
 }
 
 // runLogged runs a part of the node until ctx ends, and says when it stops
@@ -468,10 +480,11 @@ func (n *Node) openDurableDB(ctx context.Context, path string) (*sqlitedb.DB, er
 func (n *Node) onStop(f func())  { n.stoppers = append(n.stoppers, f) }
 func (n *Node) onClose(f func()) { n.closers = append(n.closers, f) }
 
-// Close stops serving, tries for a limited time to deliver to the audit store
-// what still waits, and removes the state and the files with tokens. What the store
-// has not taken by then is deleted with the state, and logged. Calling Close
-// again does nothing.
+// Close stops serving, waits for a limited time for the page requests that
+// still run, tries for a limited time to deliver to the audit store what still
+// waits, and removes the state and the files with tokens. A request that runs
+// longer is left behind, and logged. What the store has not taken by then is
+// deleted with the state, and logged. Calling Close again does nothing.
 func (n *Node) Close() {
 	n.closing.Do(func() {
 		n.stop()
@@ -484,6 +497,10 @@ func (n *Node) Close() {
 			if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
 				n.log.Warn("a file with a token stays", "error", err.Error())
 			}
+		}
+		// Before the flush and the closers: a request may record and read.
+		if !n.pages.wait(n.cfg.times.pages) {
+			n.log.Warn("page requests are still running: they lose the state under them")
 		}
 		// Delivery started only if serving did.
 		if n.stopDelivery != nil {
