@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/workload/isolation/v0.1.1...workload/isolation/v0.2.0) (2027-01-02)
+
+
+### Features
+
+* **workload/isolation:** probe device-bound sockets and the 32-bit vsock entry ([#677](https://github.com/aurimasniekis/go-x/issues/677)) ([1c9f84c](https://github.com/aurimasniekis/go-x/commit/1c9f84c6bcd522b50a556d1f29cdd26f7229f881))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/workload/isolation/v0.1.0...workload/isolation/v0.1.1) (2027-01-01)
 
 
