@@ -19,8 +19,9 @@ tenant, each with its own maximum age.
 ### Open flows and the age of the rules
 
 An allowing Verdict tells the gateway when to decide its flow again
-(`Revalidate`), which replaces `gateway.WithRevalidate`. A Decider cannot ask a
-source for its maximum age, so state it with
+(`Revalidate`); the gateway uses the shorter of that and
+`gateway.WithRevalidate`. A Decider cannot ask a source for its maximum age, so
+state it with
 [Aged](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#Aged):
 
 ```go
@@ -45,11 +46,10 @@ flows: the gateway cuts a flow that gets no turn for its re-decision.
 - A longer age than the source enforces lets flows run on stale rules for the
   difference. Give `WithClock` the clock of the sources.
 - `New` refuses an age that is not positive.
-- The interval replaces one set with `gateway.WithRevalidate`. If yours is
-  shorter than a minute, give `WithRevalidate` the same value, or flows with
-  aged sources are decided less often than before. It also bounds how soon a
-  change that was never passed to `Invalidate`, such as a revoked approval,
-  reaches a flow.
+- A declared age never makes checks rarer than `gateway.WithRevalidate`, whose
+  default is one minute: for a ceiling above that, set both.
+- The interval also bounds how soon a change that was never passed to
+  `Invalidate`, such as a revoked approval, reaches a flow.
 
 ## What a re-decision costs
 

@@ -161,3 +161,69 @@ func TestFlowEndsByTheMaximumAge(t *testing.T) {
 		t.Fatalf("the stream was not cut: %v", err)
 	}
 }
+
+// redecisions tells of every open request that is decided again.
+type redecisions struct {
+	gateway.Decider
+	seen chan struct{}
+}
+
+func (r redecisions) Decide(ctx context.Context, op gateway.Operation, first bool) (gateway.Verdict, error) {
+	if !first && op.Protocol != gateway.ProtocolConnect {
+		r.seen <- struct{}{}
+	}
+	return r.Decider.Decide(ctx, op, first)
+}
+
+// A declared age longer than the gateway's interval does not make checks rarer.
+func TestAgeDoesNotDelayTheGatewaysCheck(t *testing.T) {
+	t.Parallel()
+	c := timers{Fake: &clock.Fake{}, asked: make(chan time.Duration, 100)}
+	c.Set(time.Now())
+	const interval = 10 * time.Second
+	main := loaded(t, c.Fake, time.Minute, compile(t, grant(pol("p", allow("a", toHost)))))
+	stop := loaded(t, c.Fake, time.Minute, emergency(t))
+	d, err := egress.New(egress.Aged(main, time.Minute), egress.Aged(stop, time.Minute), egress.WithClock(c.Fake))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(chan struct{}, 100)
+	e := newEnv(t, redecisions{d, seen}, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "line\n")
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}, gateway.WithClock(c), gateway.WithRevalidate(interval),
+		// The default is 10 s too, and would pass for a wait of the interval.
+		gateway.WithDecideTimeout(time.Hour))
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.up.URL("/stream"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := e.proxy.Client(t, "agent", e.ca.Pool()).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if _, err := io.ReadFull(resp.Body, make([]byte, len("line\n"))); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(20 * time.Second)
+	// The flow of the connection and that of the request each wait.
+	for waiting := 0; waiting < 2; {
+		select {
+		case got := <-c.asked:
+			if got == interval {
+				waiting++
+			}
+		case <-deadline:
+			t.Fatalf("the gateway does not wait %s", interval)
+		}
+	}
+	c.Advance(interval)
+	select {
+	case <-seen:
+	case <-deadline:
+		t.Fatal("the request was not decided again")
+	}
+}
