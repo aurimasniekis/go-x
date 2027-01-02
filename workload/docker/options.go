@@ -159,6 +159,12 @@ func WithUplinkNetwork(name string) Option {
 // gateway over the uplink network. It has no token and sees only the TLS
 // between the relay and the gateway. Default: an internal network per workload.
 //
+// A pipe carries at most 512 connections at once, DNS lookups included, and
+// closes further ones. The kernel settings net.ipv4.tcp_rmem and
+// net.ipv4.tcp_wmem of the pipe's own network namespace bound each of its TCP
+// buffers to 256 KiB, and the pipe is limited to 512 MiB of memory where the
+// engine can limit memory. An engine that refuses the settings is refused.
+//
 // With it no network and no subnet is made for a workload, Launch.Subnet is
 // refused with [ErrInvalidLaunch], and network.no_host is enforced without a
 // waiver. The relay's ports on 127.0.0.1 are taken for the workload: the

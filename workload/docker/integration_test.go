@@ -151,6 +151,13 @@ func newProxy(t *testing.T, network, address string) *engineProxy {
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			ctx = context.WithValue(ctx, createdKey{}, created{r.URL.Query().Get("name"), spec.Labels})
 		}
+		// The engine can answer while the transport still looks for the end of
+		// the request body. Without full duplex the server closes that body as
+		// the answer begins, which fails the send and loses the answer, as seen
+		// with the start of an exec.
+		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+			panic(err)
+		}
 		rp.ServeHTTP(w, r.WithContext(ctx))
 	}))
 	t.Cleanup(func() {

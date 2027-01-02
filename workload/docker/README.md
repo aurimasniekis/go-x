@@ -103,10 +103,17 @@ What changes, and what can break:
   `127.0.0.1`. A program that refuses a loopback address for a remote name, or
   binds all addresses on one of those ports, does not work.
 - `Launch.Subnet` is refused.
-- One more container runs for each workload. The pipe is limited to 512 MiB of
-  memory where the engine can limit memory. A workload that leaves many large
-  downloads unread can take it there: it then loses its access and is stopped.
-  See [isolation](docs/isolation.md).
+- One more container runs for each workload, limited to 512 MiB of memory where
+  the engine can limit memory.
+- A workload has at most 512 connections to the gateway at once, DNS lookups
+  included; further ones are closed.
+- One connection has a TCP window of about 128 KiB to the gateway: calculated,
+  about 1 Gbit/s at 1 ms round trip and 50 Mbit/s at 20 ms.
+- The limit on connections and 256 KiB for each TCP buffer of the pipe keep
+  unread downloads within its memory: measured on Docker Engine 28.0.4, 511
+  stalled downloads held 260 MiB of the 512 MiB, about 521 KiB each. Both
+  directions stalled at once is calculated only. What is not covered is in
+  [isolation](docs/isolation.md).
 - The workload's namespace allows every user to bind ports below 1024
   (`net.ipv4.ip_unprivileged_port_start=0`), which the relay needs.
 

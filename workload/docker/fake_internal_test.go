@@ -115,6 +115,10 @@ type fakeEngine struct {
 	extra map[string]map[string]any
 	// pipeSilent and pipeExit make a pipe not say that it listens, or end.
 	pipeSilent, pipeExit bool
+	// pipeRefused is how the engine answers, instead of "create" or "start"
+	// of a pipe, that it cannot apply its kernel settings; pipeRefusal is
+	// what it says.
+	pipeRefused, pipeRefusal string
 	// onStart runs when the workload's container starts, with the lock.
 	onStart func(workload *fakeContainer)
 }
@@ -784,6 +788,10 @@ func (f *fakeEngine) create(w http.ResponseWriter, r *http.Request, body []byte)
 		return
 	}
 	name := r.URL.Query().Get("name")
+	if f.pipeRefused == "create" && strings.HasSuffix(name, "-pipe") {
+		refuse(w, 400, f.pipeRefusal)
+		return
+	}
 	for _, c := range f.containers {
 		if c.name == name {
 			refuse(w, 409, "name in use")
@@ -889,6 +897,10 @@ func (f *fakeEngine) start(w http.ResponseWriter, c *fakeContainer) {
 		reply(w, 304, nil)
 		return
 	}
+	if f.pipeRefused == "start" && strings.HasSuffix(c.name, "-pipe") {
+		refuse(w, 500, f.pipeRefusal)
+		return
+	}
 	c.status, c.done = "running", make(chan struct{})
 	if strings.HasSuffix(c.name, "-workload") {
 		f.started[c.spec.Labels[labelID]+"/"+c.spec.Labels[labelGeneration]] = true
@@ -933,7 +945,7 @@ func (f *fakeEngine) start(w http.ResponseWriter, c *fakeContainer) {
 func (f *fakeEngine) startPipe(c *fakeContainer) {
 	content, _ := f.file(c, socketDir+"/"+bootstrap.PipeConfigFile)
 	config, err := bootstrap.ParsePipeConfig(content)
-	if err != nil || config.Socket != socketPath || config.Address != gatewayAt {
+	if err != nil || config.Socket != socketPath || config.Address != gatewayAt || config.MaxConnections != 512 {
 		f.t.Errorf("pipe configuration: %+v, %v", config, err)
 	}
 	if !slices.Equal(c.spec.Entrypoint[2:], []string{"--config", socketDir}) {

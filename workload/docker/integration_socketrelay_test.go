@@ -160,12 +160,22 @@ func lose(t *testing.T, e *env, role string) {
 	}
 }
 
-// stalledDownloads is how many answers TestIntegrationSocketRelayStalled leaves
-// unread.
-const stalledDownloads = 256
+// stalledDownloads is how many answers TestIntegrationSocketRelayStalled asks
+// for and leaves unread: more than the pipe carries at once.
+const stalledDownloads = 600
 
-// Many downloads that are not read fill the buffers of the pipe. Their memory is
-// logged, and stays within the pipe's limit.
+// What TestIntegrationSocketRelayStalled allows, with a margin over what is
+// calculated: of the pipe's memory for each connection that it carries, and of
+// that in TCP sockets, 256 KiB of receive buffer and what the kernel reserves.
+const (
+	pipeConnections   = 512
+	memoryPerDownload = 768 << 10
+	socketPerDownload = 288 << 10
+)
+
+// Downloads that are not read, more than the pipe carries, do not end it: it
+// closes further connections, and what it holds for each of the others stays
+// within the bound. The memory is logged.
 func TestIntegrationSocketRelayStalled(t *testing.T) {
 	t.Parallel()
 	e := newSocketEnv(t)
@@ -175,11 +185,21 @@ func TestIntegrationSocketRelayStalled(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = in.Close(context.Background()) })
+	pipe := e.find(t, "pipe", "stalled", 1)
+	// The kernel took the settings.
+	settings := e.output(t, "container:"+pipe, "cat", "/proc/sys/net/ipv4/tcp_rmem", "/proc/sys/net/ipv4/tcp_wmem")
+	if got := strings.Join(strings.Fields(settings), " "); got != "4096 131072 262144 4096 16384 262144" {
+		t.Errorf("TCP buffers of the pipe: %s", got)
+	}
 	if err := in.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	pipe := e.find(t, "pipe", "stalled", 1)
-	waitFor(t, "the downloads", func() bool { return e.gateway.upstream.count("/flood") == stalledDownloads })
+	// A few connections of the preflight may still hold a place.
+	waitFor(t, "the downloads and a refused connection", func() bool {
+		return e.gateway.upstream.count("/flood") >= pipeConnections-12 &&
+			strings.Contains((&victim{e: e, name: pipe}).logs(t), "too many connections")
+	})
+	var usage, sockets, own, limit uint64
 	// The buffers fill for a while after the last request.
 	for range 5 {
 		time.Sleep(time.Second)
@@ -192,8 +212,25 @@ func TestIntegrationSocketRelayStalled(t *testing.T) {
 		}
 		e.proxy.call(t, http.MethodGet, "/containers/"+pipe+"/stats", url.Values{"stream": {"0"}, "one-shot": {"1"}}, nil, &stats)
 		m := stats.Memory
-		t.Logf("pipe with %d stalled downloads: %d MiB of %d MiB, of which sockets %d MiB and its own %d MiB",
-			stalledDownloads, m.Usage>>20, m.Limit>>20, m.Stats["sock"]>>20, m.Stats["anon"]>>20)
+		usage, sockets = max(usage, m.Usage), max(sockets, m.Stats["sock"])
+		own, limit = max(own, m.Stats["anon"]), m.Limit
+	}
+	downloads := e.gateway.upstream.count("/flood")
+	if downloads > pipeConnections {
+		t.Errorf("%d downloads through a pipe of %d connections", downloads, pipeConnections)
+	}
+	each := usage / uint64(max(downloads, 1))
+	t.Logf("pipe with %d stalled downloads: %d MiB of %d MiB, of which TCP sockets %d MiB and its own %d MiB: "+
+		"%d KiB for each, of which TCP sockets %d KiB",
+		downloads, usage>>20, limit>>20, sockets>>20, own>>20, each>>10, sockets/uint64(max(downloads, 1))>>10)
+	if usage == 0 || sockets == 0 {
+		t.Fatal("the engine reports no memory")
+	}
+	if each > memoryPerDownload {
+		t.Errorf("%d KiB for each download, more than %d", each>>10, memoryPerDownload>>10)
+	}
+	if most := uint64(max(downloads, 1)) * socketPerDownload; sockets > most {
+		t.Errorf("TCP sockets hold %d MiB, more than %d", sockets>>20, most>>20)
 	}
 	if !e.inspect(t, pipe).State.Running {
 		t.Error("the pipe ended")

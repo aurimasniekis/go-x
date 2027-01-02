@@ -65,7 +65,8 @@ answers and reaches the gateway. Read back are:
 - the relay: in the holder's namespace, with the configuration read-only and
   the socket read-only;
 - the pipe: running, on the uplink and no other network, with the socket as its
-  only mount, its memory limit and its stop timeout.
+  only mount, exactly its two [kernel settings](#the-pipes-memory), its memory
+  limit and its stop timeout.
 
 The workload breaks when the pipe, the holder or the relay ends, when a network
 is connected to or disconnected from the holder, and when the pipe's networks
@@ -75,20 +76,67 @@ Because the holder has no interface, `network.no_host` is enforced and no
 waiver is needed. The engine does not prevent a later attach, exactly as
 [below](#without-a-network).
 
-The pipe is limited to 512 MiB, without more swap where the engine limits swap.
-Where the engine cannot limit memory, it has no limit and the preflight logs a
-warning.
+### The pipe's memory
 
-A download that the workload does not read stays in the pipe: 64 KiB of its
-buffers, the send buffer of the Unix socket (`net.core.wmem_default` of the
-engine's host, 208 KiB on Linux) and what waits in its TCP socket. At the pipe's
-limit of 1088 connections that is about 430 MiB while each TCP receive window is
-128 KiB. A window that grew before the workload stopped reading holds more, up
-to `net.ipv4.tcp_rmem` of the host, often several MiB. The platform bounds
-neither setting, so a workload that stalls many large downloads can take its
-pipe to the limit. The kernel then holds back data or ends the pipe. An ended
-pipe breaks the workload, which loses its access and is stopped; the pipes of
-other workloads have their own limits.
+A download that the workload does not read, and an upload that the gateway does
+not take, stay in the pipe. Three things bound them:
+
+- The pipe carries at most 512 connections at once, DNS lookups included. It
+  closes further ones, so a workload that holds 512 open gets no other until one
+  ends.
+- The pipe's own network namespace has two kernel settings,
+  `net.ipv4.tcp_rmem=4096 131072 262144` and
+  `net.ipv4.tcp_wmem=4096 16384 262144`. They are the defaults of Linux with
+  the maximum lowered from several MiB to 256 KiB: the most that a TCP socket
+  holds in each direction, the kernel's overhead included, also while it grows
+  its buffers by itself. The host and other containers keep their own values.
+- The pipe is limited to 512 MiB, without more swap where the engine limits
+  swap. Where the engine cannot limit memory, it has no limit and the preflight
+  logs a warning.
+
+The read-back refuses any other kernel setting of the pipe, and an engine that
+refuses these two is refused by the preflight.
+
+Calculated, the most for one connection that moves nothing in either direction:
+
+| What | KiB |
+| ---- | --- |
+| TCP receive buffer | 256 |
+| TCP send buffer | 256 |
+| send buffer of the Unix socket (`net.core.wmem_default` of the engine's host, 208 on Linux, and a little above) | about 216 |
+| the pipe's process | about 64 |
+| together | about 800 |
+
+For 512 connections that is about 400 MiB.
+
+Measured, for unread downloads only, on Docker Engine 28.0.4: with 511 of them
+stalled the pipe held 260 MiB of its 512 MiB, about 521 KiB each. TCP sockets
+held 121 MiB of it (244 KiB each) and the pipe's process 28 MiB. Both
+directions stalled at once is calculated only, and uploads that the gateway does
+not take are not tested.
+
+The integration test leaves more downloads than the limit unread, and asserts
+that the pipe survives, and that it holds at most 768 KiB for each download
+that it carries, of which at most 288 KiB in TCP sockets. It logs the measured
+values.
+
+A TCP window is what of the buffer the kernel does not count as overhead: about
+half of it, 128 KiB, and more where the segments are large. One connection
+moves at most a window each round trip, calculated for 128 KiB: about 1 Gbit/s
+at 1 ms to the gateway, about 50 Mbit/s at 20 ms. Keep the gateway near the
+engine.
+
+What the limits do not cover:
+
+- The platform cannot set `net.core.wmem_default`: a host that raised it makes
+  each stalled download cost that much more.
+- A connection that the pipe has closed with an upload that the gateway had not
+  taken can stay in the kernel for a while, and no longer counts towards the
+  512. This is not tested.
+
+A pipe that reaches its memory limit despite this can be ended by the kernel.
+An ended pipe breaks the workload, which loses its access and is stopped; the
+pipes of other workloads have their own limits.
 
 ## Without a network
 
@@ -238,8 +286,8 @@ workload also tries what is on the uplink, the gateway and the socket, which are
 reached from where they are meant to be, and the address of the neighbor's pipe.
 Nothing listens there, so that attempt has no such control. A pipe and a
 relay are each killed during a transfer, which is cut, and the gateway is then
-out of reach from the workload's namespace. 256 downloads are left unread, and
-the pipe's memory is logged.
+out of reach from the workload's namespace. 600 downloads are asked for and left
+unread, [more than the pipe carries](#the-pipes-memory).
 
 With a rootful engine the suite also starts an engine of its own, in a
 container, whose containers have no AppArmor profile, with `rp_filter` 0. There it kills the daemon
