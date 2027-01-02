@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
+	"github.com/aurimasniekis/go-x/workload/kubernetes/internal/gate"
 	"github.com/aurimasniekis/go-x/workload/kubernetes/internal/kube"
 )
 
@@ -38,6 +39,10 @@ type instance struct {
 	told      bool // Attach was called
 	rules     Rules
 	want      pod
+	// The last input of the start gate and when it was written, of the one
+	// Prepare or Start that runs.
+	input   gate.Input
+	inputAt time.Time
 
 	// The work of the instance, which ends when it is closed.
 	work  func(func(context.Context))
@@ -59,6 +64,7 @@ type instance struct {
 	closing  bool       // Close removes the Pod
 	deleting bool       // the platform's own request deletes the Pod
 	sawEnd   bool       // the kubelet showed the workload's container terminated
+	evicted  time.Time  // when the Pod was first seen evicted
 	podUID   string
 	found    findings
 	started  bool // the gate was let go
@@ -202,13 +208,20 @@ func (in *instance) start(ctx context.Context) error {
 	return nil
 }
 
-// awaitWorkload waits until the workload's container exists.
+// awaitWorkload waits until the workload's container exists. While the gate
+// still runs, its go is written again.
 func (in *instance) awaitWorkload(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, in.p.gateTimeout)
 	defer cancel()
 	_, err := in.p.await(ctx, in.p.namespaces.Workload, in.gen.name, func(got *pod) bool {
 		s := statusOf(got.Status.ContainerStatuses, containerWorkload).State
-		return s.Running != nil || s.Terminated != nil
+		if s.Running != nil || s.Terminated != nil {
+			return true
+		}
+		if statusOf(got.Status.InitContainerStatuses, containerGate).State.Terminated == nil {
+			in.tellAgain(ctx)
+		}
+		return false
 	})
 	return err
 }
@@ -370,6 +383,10 @@ func (in *instance) check(ctx context.Context) verdict {
 	}
 	switch {
 	case kube.IsNotFound(err):
+		// An evicted Pod that the platform itself then removed.
+		if !in.evictedAt(nil).IsZero() && in.hasAsked() {
+			return verdict{ended: true, code: killedCode, err: ErrEvicted}
+		}
 		return verdict{broken: "the Pod was deleted"}
 	case err != nil:
 		return failed(err, "the Pod cannot be read")
@@ -377,10 +394,10 @@ func (in *instance) check(ctx context.Context) verdict {
 		return verdict{broken: "the Pod was replaced"}
 	}
 	s := statusOf(got.Status.ContainerStatuses, containerWorkload).State
-	code, stopped := in.stoppedBy(&got)
+	if since := in.evictedAt(&got); !since.IsZero() {
+		return in.checkEvicted(ctx, &got, since)
+	}
 	switch {
-	case got.Status.Reason == "Evicted" && got.Status.Phase == "Failed" && stopped:
-		return verdict{ended: true, code: code, err: ErrEvicted}
 	case got.Metadata.DeletionTimestamp != "":
 		return verdict{broken: "the Pod is being deleted"}
 	case !maps.Equal(got.Metadata.Labels, in.rules.podLabels()):
@@ -388,11 +405,45 @@ func (in *instance) check(ctx context.Context) verdict {
 	case samePod(raw, in.want, in.rules.AddedLabels) != nil:
 		return verdict{broken: samePod(raw, in.want, in.rules.AddedLabels).Error()}
 	case s.Terminated != nil && released:
-		return verdict{ended: true, code: s.Terminated.ExitCode}
+		// The container can show its end before the Pod shows why.
+		v := verdict{ended: true, code: s.Terminated.ExitCode}
+		if got.Status.evictedByKubelet() {
+			v.err = ErrEvicted
+		}
+		return v
 	case got.Status.Phase == "Failed" || got.Status.Phase == "Succeeded":
 		return verdict{broken: "the Pod ended without the workload: " + kube.Clean(got.Status.Reason)}
 	case s.Running != nil && !released:
 		return verdict{broken: "the workload runs although it was not started"}
+	}
+	return in.checkAround(ctx)
+}
+
+// evictedAt is when the Pod was first seen evicted, or zero. got may be nil.
+func (in *instance) evictedAt(got *pod) time.Time {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if got != nil && in.evicted.IsZero() && got.Status.Reason == "Evicted" && got.Status.Phase == "Failed" {
+		in.evicted = in.p.clock.Now()
+	}
+	return in.evicted
+}
+
+// checkEvicted waits for evidence that the workload of an evicted Pod stopped,
+// which may come after the eviction shows. Where the kubelet gives none for
+// half of "lost after", the platform deletes the Pod itself, so that its
+// absence shows it. Without either by the end of "lost after" the workload
+// counts as broken.
+func (in *instance) checkEvicted(ctx context.Context, got *pod, since time.Time) verdict {
+	if code, ok := in.stoppedBy(got); ok {
+		return verdict{ended: true, code: code, err: ErrEvicted}
+	}
+	switch age := in.p.clock.Now().Sub(since); {
+	case age >= in.p.lostAfter:
+		return verdict{broken: "the Pod was evicted and nothing shows that the workload stopped"}
+	case age >= in.p.lostAfter/2 && got.Metadata.DeletionTimestamp == "":
+		// A failure shows at the next check.
+		_, _ = in.deletePod(ctx, killGrace, got, nil)
 	}
 	return in.checkAround(ctx)
 }

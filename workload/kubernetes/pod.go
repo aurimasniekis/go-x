@@ -140,11 +140,26 @@ type downwardItem struct {
 type podStatus struct {
 	Phase                 string            `json:"phase,omitempty"`
 	Reason                string            `json:"reason,omitempty"`
+	Conditions            []podCondition    `json:"conditions,omitempty"`
 	PodIPs                []podIP           `json:"podIPs,omitempty"`
 	HostIPs               []podIP           `json:"hostIPs,omitempty"`
 	HostIP                string            `json:"hostIP,omitempty"`
 	InitContainerStatuses []containerStatus `json:"initContainerStatuses,omitempty"`
 	ContainerStatuses     []containerStatus `json:"containerStatuses,omitempty"`
+}
+
+type podCondition struct {
+	Type   string `json:"type"`
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
+// evictedByKubelet reports the condition that the kubelet gives a Pod before it
+// ends it, which can show before the phase and reason of the eviction.
+func (s *podStatus) evictedByKubelet() bool {
+	return slices.ContainsFunc(s.Conditions, func(c podCondition) bool {
+		return c.Type == "DisruptionTarget" && c.Status == "True" && c.Reason == "TerminationByKubelet"
+	})
 }
 
 type podIP struct {

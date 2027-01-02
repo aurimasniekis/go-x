@@ -1037,35 +1037,22 @@ spec: {nets: ["0.0.0.0/0"]}
 	})
 }
 
-// TestIntegrationKindTier: a tier "default" that passes what no policy matched
-// takes the default deny away. The tier belongs to the whole cluster, so the
-// test is not parallel with the others.
+// TestIntegrationKindTier: the API of this Calico refuses a tier "default"
+// that passes, which would take the default deny away; the module checks it
+// all the same, for a cluster whose definitions do not. The account also has to
+// be allowed to list tiers.
 //
-//nolint:paralleltest // it changes the whole cluster
+//nolint:tparallel // the subtest changes the site's rights
 func TestIntegrationKindTier(t *testing.T) {
+	t.Parallel()
 	s := newSite(t, "tier")
 	p := s.platform(t)
-	action := func(to string) {
-		kubectl(t, "", "patch", "tiers.crd.projectcalico.org", "default", "--type=merge",
-			"-p", fmt.Sprintf(`{"spec":{"defaultAction":%q}}`, to))
+	// Asked of the server only, so that a server that took it changes nothing.
+	out, err := run(context.Background(), "", "kubectl", "patch", "tiers.crd.projectcalico.org", "default",
+		"--type=merge", "--dry-run=server", "-p", `{"spec":{"defaultAction":"Pass"}}`)
+	if err == nil || !strings.Contains(err.Error(), "must have default action 'Deny'") {
+		t.Errorf("the patch of the tier = %s, %v", out, err)
 	}
-	defer action("Deny")
-
-	t.Run("while running", func(t *testing.T) {
-		in := started(t, p, s.launch("run"))
-		defer action("Deny")
-		action("Pass")
-		brokenSoon(t, in)
-		if _, err := waited(t, in); !errors.Is(err, isolation.ErrBroken) || errors.Is(err, isolation.ErrStopUnconfirmed) {
-			t.Errorf("Wait = %v", err)
-		}
-	})
-	t.Run("before the start", func(t *testing.T) {
-		in := prepared(t, p, s.launch("start"))
-		defer action("Deny")
-		action("Pass")
-		refused(t, in.Start(t.Context()), "")
-	})
 	t.Run("the tier may not be listed", func(t *testing.T) {
 		narrow := strings.Replace(s.rbac, "resources: [tiers, ", "resources: [", 1)
 		if narrow == s.rbac {

@@ -392,6 +392,8 @@ func (c *Cluster) workload(ctx context.Context, path, namespace string, o Object
 	rounds, _ := strconv.Atoi(flag(args, "--rounds"))
 	deadline, _ := time.ParseDuration(flag(args, "--deadline"))
 	c.state(path, uid, "initContainerStatuses", "gate", running())
+	// What the kubelet saw of the annotation and what its file shows.
+	seen, shown, writes := "", "", 0
 	err := gate.Run(ctx, gate.Config{
 		Rounds: rounds, Deadline: deadline, Interval: tick, UID: uid,
 		Read: func() (gate.Input, bool, error) {
@@ -401,10 +403,20 @@ func (c *Cluster) workload(ctx context.Context, path, namespace string, o Object
 				return gate.Input{}, false, nil
 			}
 			text := Labels(stored, "metadata", "annotations")["go-x-workload/gate"]
-			if text == "" {
+			if text != seen {
+				seen = text
+				writes++
+				c.mu.Lock()
+				missed := slices.Contains(c.MissWrites, writes)
+				c.mu.Unlock()
+				if !missed {
+					shown = text
+				}
+			}
+			if shown == "" {
 				return gate.Input{}, false, nil
 			}
-			return gate.ParseInput([]byte(text))
+			return gate.ParseInput([]byte(shown))
 		},
 		Probe: c.prober(path), Now: time.Now, Sleep: sleep, Out: logWriter{c, k, "gate"},
 		Interfaces: func() ([]string, error) {

@@ -30,6 +30,10 @@ const (
 	// must.
 	controlRounds = 8
 	maxGateLog    = 4 << 20
+	// rewriteAfter is how long the gate may stay silent about its input
+	// before it is written again: a kubelet can miss a change of a downward
+	// API file until it next syncs the Pod, which takes a minute or more.
+	rewriteAfter = 10 * time.Second
 )
 
 // probeLife is the activeDeadlineSeconds of the Pods of a phase: they end by
@@ -150,6 +154,7 @@ func (in *instance) gateRefusal(reasons []string) error {
 // tell writes the input of the gate into the Pod's annotation, which the
 // kubelet hands to the gate as a file.
 func (in *instance) tell(ctx context.Context, input gate.Input) error {
+	in.input, in.inputAt = input, in.p.clock.Now()
 	data, err := json.Marshal(input)
 	if err != nil {
 		return fmt.Errorf("kubernetes: %w", err)
@@ -157,6 +162,21 @@ func (in *instance) tell(ctx context.Context, input gate.Input) error {
 	return in.p.api.Patch(ctx, in.p.path(in.p.namespaces.Workload, "pods/"+in.gen.name), map[string]any{
 		"metadata": map[string]any{"uid": in.podUID, "annotations": map[string]string{annotationGate: string(data)}},
 	})
+}
+
+// tellAgain writes the last input once more if the gate has not acted on it for
+// some time. It is no answer of the gate and asks for none: the same input,
+// counted, so that the annotation changes. A write that fails is tried again
+// with the next.
+func (in *instance) tellAgain(ctx context.Context) {
+	if in.p.clock.Now().Sub(in.inputAt) < in.p.rewrite {
+		return
+	}
+	input := in.input
+	input.Write++
+	if err := in.tell(ctx, input); err != nil {
+		in.p.log.Debug("kubernetes: write the input of the start gate again", "workload", in.gen.id, "error", err)
+	}
 }
 
 // gateEvent waits until the gate says want, for this release.
@@ -208,6 +228,7 @@ func (in *instance) gateEvent(ctx context.Context, want, release string) (gate.E
 		if status.Terminated != nil || got.Status.Phase == "Failed" || got.Metadata.DeletionTimestamp != "" {
 			return gate.Event{}, fmt.Errorf("%w: the start gate ended", errPodEnded)
 		}
+		in.tellAgain(ctx)
 		select {
 		case <-p.clock.After(p.poll):
 		case <-ctx.Done():

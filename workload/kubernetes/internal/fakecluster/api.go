@@ -47,6 +47,10 @@ type Cluster struct {
 	// AdminVersions are the versions of policy.networking.k8s.io that are
 	// installed; none is installed by default.
 	AdminVersions []string
+	// MissWrites numbers the changes of a gate's annotation that its file does
+	// not show, as with a kubelet that misses an update: the file changes with
+	// the next one that is not missed.
+	MissWrites []int
 	// AdminResources are resources that each of those versions serves besides
 	// the known ones.
 	AdminResources []string

@@ -32,6 +32,7 @@ type Platform struct {
 	helper     string
 	support    isolation.Support
 	poll       time.Duration
+	rewrite    time.Duration // see rewriteAfter
 	config
 
 	mu     sync.Mutex

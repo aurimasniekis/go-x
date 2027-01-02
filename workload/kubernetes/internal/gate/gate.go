@@ -41,6 +41,10 @@ type Input struct {
 	// Go, once equal to Release, lets the gate end after one more clean round.
 	Go            string `json:"go,omitempty"`
 	TimeoutMillis int    `json:"timeout_ms"`
+	// Write counts the times the input was written again without another
+	// change. The gate ignores it: a changed annotation is what makes the
+	// kubelet write the file once more.
+	Write int `json:"write,omitempty"`
 }
 
 // The events that the gate prints, one JSON object per line.

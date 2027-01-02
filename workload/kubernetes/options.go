@@ -392,7 +392,7 @@ func New(api API, gw Gateway, ns Namespaces, network Network, helperImage string
 	}
 	p := &Platform{
 		api: client, gateway: gw, namespaces: ns, helper: helperImage,
-		support: support, config: c, poll: pollInterval, active: map[string]bool{},
+		support: support, config: c, poll: pollInterval, rewrite: rewriteAfter, active: map[string]bool{},
 	}
 	p.network = guarded{p: p, network: network}
 	return p, nil

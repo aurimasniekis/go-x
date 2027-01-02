@@ -17,7 +17,8 @@ the same targets before and after those rounds: a target that the control does
 not reach shows nothing.
 
 The gate is released through an annotation of the Pod, which the kubelet turns
-into a file. The release names the Pod's UID and a random value, so an old file
+into a file. A kubelet can miss a change until it next syncs the Pod, so what
+the gate has not answered after ten seconds is written once more. The release names the Pod's UID and a random value, so an old file
 can only delay.
 
 ## What is tried
@@ -50,7 +51,9 @@ understood counts as selecting. A resource that may not be listed is an error.
 
 Two things of Calico that are not policies widen access too, and are read with
 them. The tier `default` with the default action `Pass` no longer drops what no
-policy matched, so the default deny denies nothing. A NetworkSet or
+policy matched, so the default deny denies nothing. The definitions of Calico
+3.33.1 refuse such a tier; the check is for a cluster whose definitions are
+older. A NetworkSet or
 GlobalNetworkSet that carries the labels a peer asks for, in that peer's
 namespace or claiming it, adds its addresses to the peer. Which of Calico's own
 labels such a set has is not known, so they count as there.
@@ -96,6 +99,11 @@ done, such as with the API server gone, breaks it after `WithLostAfter`.
 After the break the workload still has the time it takes to stop: a second or
 two where the cluster answers, longer where it does not. A `Start` that fails
 after the gate was let go, and cannot remove the Pod, counts as broken too.
+
+An eviction can show before the workload's container is shown terminated.
+`Wait` then waits for that, and after half of `WithLostAfter` the platform
+deletes the Pod itself; it returns `ErrEvicted` either way. Without evidence by
+the end of `WithLostAfter` the workload counts as broken.
 
 ### When a workload counts as stopped
 
