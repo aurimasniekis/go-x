@@ -3,7 +3,7 @@ module github.com/aurimasniekis/go-x/auth/sqlstore
 go 1.27.5
 
 require (
-	github.com/aurimasniekis/go-x/auth/oauth v0.7.1
+	github.com/aurimasniekis/go-x/auth/oauth v0.8.0
 	github.com/aurimasniekis/go-x/auth/oidc v0.2.1
 	github.com/aurimasniekis/go-x/auth/session v0.7.0
 	github.com/aurimasniekis/go-x/auth/token v0.8.0

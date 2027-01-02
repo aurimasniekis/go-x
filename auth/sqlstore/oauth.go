@@ -24,7 +24,8 @@ const DefaultMaxRequests = 10000
 // [oauth.TxStore] (so oauth.WithTransactor and the server's Tx methods work),
 // [oauth.GrantStore] (grant administration, grants without an end date,
 // narrowed refreshes and per-client scopes), [oauth.ManagedClientStore] (so
-// oauth.WithManagedClients works) and [oauth.RequestPurger], for any grant
+// oauth.WithManagedClients works), [oauth.RefreshRepeatStore] (so
+// oauth.WithRefreshRepeat works) and [oauth.RequestPurger], for any grant
 // payload S that encoding/json can round-trip; the payload is stored as JSON. Create it with [OAuth].
 //
 // Only digests of handles, codes, tokens and client secrets reach the store.
@@ -58,6 +59,7 @@ var (
 	_ oauth.GrantStore[struct{}] = (*OAuthStore[struct{}])(nil)
 	_ oauth.ManagedClientStore   = (*OAuthStore[struct{}])(nil)
 	_ oauth.RequestPurger        = (*OAuthStore[struct{}])(nil)
+	_ oauth.RefreshRepeatStore   = (*OAuthStore[struct{}])(nil)
 )
 
 // OAuth returns the authorization server store over db for grant payload type
@@ -885,11 +887,15 @@ func (st *OAuthStore[S]) PutTokenTx(ctx context.Context, q oauth.Querier, digest
 	return wrap("oauth.put_token", st.putToken(ctx, q, digest, t))
 }
 
+//nolint:gosec // column names, not credentials
+const tokenColumns = `id, kind, grant_id, created_at, expires_at, used_at, scope, parent_id, repeat_until, repeats,
+	replacement_used_at, replacement_id`
+
 func (st *OAuthStore[S]) putToken(ctx context.Context, q querier, digest []byte, t oauth.TokenRecord) error {
-	_, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO `+st.t.OAuthTokens+
-		` (digest, id, kind, grant_id, created_at, expires_at, used_at, scope) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO `+st.t.OAuthTokens+` (digest, `+tokenColumns+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		orEmpty(digest), t.ID, string(t.Kind), t.GrantID, millis(t.CreatedAt), millis(t.ExpiresAt), millis(t.UsedAt),
-		t.Scope)
+		t.Scope, t.ParentID, millis(t.RepeatUntil), t.Repeats, millis(t.ReplacementUsedAt), t.ReplacementID)
 	return err
 }
 
@@ -917,18 +923,20 @@ func (st *OAuthStore[S]) TokenByDigestTx(ctx context.Context, q oauth.Querier, d
 
 func (st *OAuthStore[S]) tokenByDigest(ctx context.Context, q querier, digest []byte) (oauth.TokenRecord, error) {
 	var (
-		t                      oauth.TokenRecord
-		kind                   string
-		created, expires, used int64
+		t                                               oauth.TokenRecord
+		kind                                            string
+		created, expires, used, repeatUntil, replacedAt int64
 	)
-	err := q.QueryRowContext(ctx, `SELECT id, kind, grant_id, created_at, expires_at, used_at, scope FROM `+
-		st.t.OAuthTokens+` WHERE digest = ?`, orEmpty(digest)).
-		Scan(&t.ID, &kind, &t.GrantID, &created, &expires, &used, &t.Scope)
+	err := q.QueryRowContext(ctx, `SELECT `+tokenColumns+` FROM `+st.t.OAuthTokens+` WHERE digest = ?`,
+		orEmpty(digest)).
+		Scan(&t.ID, &kind, &t.GrantID, &created, &expires, &used, &t.Scope, &t.ParentID, &repeatUntil, &t.Repeats,
+			&replacedAt, &t.ReplacementID)
 	if err != nil {
 		return oauth.TokenRecord{}, notFound(err)
 	}
 	t.Kind = oauth.TokenKind(kind)
 	t.CreatedAt, t.ExpiresAt, t.UsedAt = fromMillis(created), fromMillis(expires), fromMillis(used)
+	t.RepeatUntil, t.ReplacementUsedAt = fromMillis(repeatUntil), fromMillis(replacedAt)
 	return t, nil
 }
 
@@ -967,21 +975,145 @@ func (st *OAuthStore[S]) markRefreshUsed(ctx context.Context, q querier, id stri
 	return false, err
 }
 
+// changeToken runs a conditional UPDATE of the token id and reports whether it
+// changed the row. No change is [oauth.ErrNotFound] when there is no such
+// token.
+func (st *OAuthStore[S]) changeToken(ctx context.Context, q querier, id, query string, args ...any) (bool, error) {
+	n, err := execCount(ctx, q, query, args...)
+	if err != nil || n > 0 {
+		return n > 0, err
+	}
+	found, err := exists(ctx, q, `SELECT 1 FROM `+st.t.OAuthTokens+` WHERE id = ?`, id)
+	if err == nil && !found {
+		return false, oauth.ErrNotFound
+	}
+	return false, err
+}
+
+// writeChange runs a token change in a write transaction named name and
+// reports false when the transaction fails.
+func (st *OAuthStore[S]) writeChange(ctx context.Context, name string, fn func(q querier) (bool, error)) (bool, error) {
+	var changed bool
+	err := write(ctx, st.db, name, func(q querier) error {
+		var err error
+		changed, err = fn(q)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return changed, nil
+}
+
+// RotateRefresh implements [oauth.RefreshRepeatStore]: it is
+// [OAuthStore.MarkRefreshUsed] that also sets RepeatUntil, in one conditional
+// UPDATE, so exactly one caller is told it used the token first. An unknown ID
+// returns an error wrapping [oauth.ErrNotFound].
+func (st *OAuthStore[S]) RotateRefresh(ctx context.Context, id string, at, repeatUntil time.Time) (bool, error) {
+	return st.writeChange(ctx, "oauth.rotate_refresh", func(q querier) (bool, error) {
+		return st.rotateRefresh(ctx, q, id, at, repeatUntil)
+	})
+}
+
+// RotateRefreshTx implements [oauth.RefreshRepeatStore]: it is
+// [OAuthStore.RotateRefresh] in the transaction q.
+func (st *OAuthStore[S]) RotateRefreshTx(ctx context.Context, q oauth.Querier, id string, at, repeatUntil time.Time) (bool, error) {
+	first, err := st.rotateRefresh(ctx, q, id, at, repeatUntil)
+	return first, wrap("oauth.rotate_refresh", err)
+}
+
+func (st *OAuthStore[S]) rotateRefresh(ctx context.Context, q querier, id string, at, repeatUntil time.Time) (bool, error) {
+	return st.changeToken(ctx, q, id,
+		`UPDATE `+st.t.OAuthTokens+` SET used_at = ?, repeat_until = ? WHERE id = ? AND used_at = 0`,
+		millis(at), millis(repeatUntil), id)
+}
+
+// ClaimRepeat implements [oauth.RefreshRepeatStore] as one conditional UPDATE:
+// it adds one to Repeats and reports true when at is before RepeatUntil,
+// Repeats is below limit, ReplacementID is empty, and either ReplacementUsedAt
+// is unset or UsedAt is after overlapFrom. Otherwise it changes nothing and
+// reports false. Times are compared in milliseconds. An unknown ID returns an
+// error wrapping [oauth.ErrNotFound].
+func (st *OAuthStore[S]) ClaimRepeat(ctx context.Context, id string, at, overlapFrom time.Time, limit int) (bool, error) {
+	return st.writeChange(ctx, "oauth.claim_repeat", func(q querier) (bool, error) {
+		return st.claimRepeat(ctx, q, id, at, overlapFrom, limit)
+	})
+}
+
+// ClaimRepeatTx implements [oauth.RefreshRepeatStore]: it is
+// [OAuthStore.ClaimRepeat] in the transaction q.
+func (st *OAuthStore[S]) ClaimRepeatTx(ctx context.Context, q oauth.Querier, id string, at, overlapFrom time.Time, limit int) (bool, error) {
+	ok, err := st.claimRepeat(ctx, q, id, at, overlapFrom, limit)
+	return ok, wrap("oauth.claim_repeat", err)
+}
+
+func (st *OAuthStore[S]) claimRepeat(ctx context.Context, q querier, id string, at, overlapFrom time.Time, limit int) (bool, error) {
+	return st.changeToken(ctx, q, id,
+		`UPDATE `+st.t.OAuthTokens+` SET repeats = repeats + 1
+		WHERE id = ? AND repeat_until > ? AND repeats < ? AND replacement_id = ''
+			AND (replacement_used_at = 0 OR used_at > ?)`,
+		id, millis(at), limit, millis(overlapFrom))
+}
+
+// AdoptReplacement implements [oauth.RefreshRepeatStore] as one conditional
+// UPDATE, so of concurrent calls with different IDs exactly one is told true.
+// An unknown parent returns an error wrapping [oauth.ErrNotFound].
+func (st *OAuthStore[S]) AdoptReplacement(ctx context.Context, parentID, id string, at time.Time) (bool, error) {
+	return st.writeChange(ctx, "oauth.adopt_replacement", func(q querier) (bool, error) {
+		return st.adoptReplacement(ctx, q, parentID, id, at)
+	})
+}
+
+// AdoptReplacementTx implements [oauth.RefreshRepeatStore]: it is
+// [OAuthStore.AdoptReplacement] in the transaction q.
+func (st *OAuthStore[S]) AdoptReplacementTx(ctx context.Context, q oauth.Querier, parentID, id string, at time.Time) (bool, error) {
+	ok, err := st.adoptReplacement(ctx, q, parentID, id, at)
+	return ok, wrap("oauth.adopt_replacement", err)
+}
+
+func (st *OAuthStore[S]) adoptReplacement(ctx context.Context, q querier, parentID, id string, at time.Time) (bool, error) {
+	return st.changeToken(ctx, q, parentID,
+		`UPDATE `+st.t.OAuthTokens+` SET replacement_id = ?,
+			replacement_used_at = CASE WHEN replacement_used_at = 0 THEN ? ELSE replacement_used_at END
+		WHERE id = ? AND (replacement_id = '' OR replacement_id = ?)`,
+		id, millis(at), parentID, id)
+}
+
+// MarkReplacementUsed implements [oauth.RefreshRepeatStore]: in one write
+// transaction it sets ReplacementUsedAt of the token parentID and UsedAt of
+// the token id, each to at and only if unset. Missing tokens are not an error.
+func (st *OAuthStore[S]) MarkReplacementUsed(ctx context.Context, parentID, id string, at time.Time) error {
+	return write(ctx, st.db, "oauth.mark_replacement_used", func(q querier) error {
+		_, err := q.ExecContext(ctx, `UPDATE `+st.t.OAuthTokens+
+			` SET replacement_used_at = ? WHERE id = ? AND replacement_used_at = 0`, millis(at), parentID)
+		if err != nil {
+			return err
+		}
+		_, err = q.ExecContext(ctx, `UPDATE `+st.t.OAuthTokens+` SET used_at = ? WHERE id = ? AND used_at = 0`,
+			millis(at), id)
+		return err
+	})
+}
+
 // Purge implements [oauth.Store]: it deletes pending requests, codes and
 // tokens that expired before the given time, and grants that expired or were
 // revoked before it; a grant with a zero ExpiresAt has no end and is kept
-// until it is revoked. Clients are kept. Like [Purge] it deletes in
+// until it is revoked. As [oauth.RefreshRepeatStore] asks, an expired refresh
+// token with Repeats above zero is kept while an unused refresh token that
+// expires at or after that time has it as ParentID. Clients are kept. Like [Purge] it deletes in
 // batches, each in its own write transaction. Call [oauth.Server.Purge],
 // which chooses the times, from a periodic job.
 func (st *OAuthStore[S]) Purge(ctx context.Context, before time.Time) error {
 	ms := millis(before)
+	tokens := st.t.OAuthTokens
 	for _, p := range []struct {
 		table, where string
 		args         []any
 	}{
 		{st.t.OAuthRequests, `expires_at < ?`, []any{ms}},
 		{st.t.OAuthCodes, `expires_at < ?`, []any{ms}},
-		{st.t.OAuthTokens, `expires_at < ?`, []any{ms}},
+		{tokens, `expires_at < ? AND NOT (repeats > 0 AND EXISTS (SELECT 1 FROM ` + tokens + ` AS c
+			WHERE c.parent_id = ` + tokens + `.id AND c.kind = 'refresh' AND c.used_at = 0 AND c.expires_at >= ?))`, []any{ms, ms}},
 		{st.t.OAuthGrants, `(expires_at <> 0 AND expires_at < ?) OR (revoked_at <> 0 AND revoked_at < ?)`, []any{ms, ms}},
 	} {
 		if _, err := deleteBatched(ctx, st.db, "oauth.purge", p.table, p.where, p.args...); err != nil {

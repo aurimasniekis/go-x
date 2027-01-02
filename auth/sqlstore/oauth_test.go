@@ -144,10 +144,12 @@ func TestInstallOAuthRejectsOtherColumns(t *testing.T) {
 }
 
 // oauthServer is a server with dynamic confidential clients on st.
-func oauthServer(t *testing.T, st oauth.Store[scope]) *oauth.Server[scope] {
+func oauthServer(t *testing.T, st oauth.Store[scope], opts ...oauth.Option) *oauth.Server[scope] {
 	t.Helper()
-	srv, err := oauth.New[scope](st, oauth.WithIssuer("https://auth.example.com"), oauth.WithDCR(0),
-		oauth.WithConfidentialClients(), oauth.WithClock(func() time.Time { return oauthEpoch }))
+	srv, err := oauth.New[scope](st, append([]oauth.Option{
+		oauth.WithIssuer("https://auth.example.com"), oauth.WithDCR(0),
+		oauth.WithConfidentialClients(), oauth.WithClock(func() time.Time { return oauthEpoch }),
+	}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +442,7 @@ func TestOAuthPurge(t *testing.T) {
 	old, fresh := cutoff.Add(-time.Millisecond), cutoff
 	const backlog = 1500
 	if _, err := db.Write().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-		INSERT INTO auth_oauth_tokens SELECT CAST(i AS BLOB), 'bulk-' || i, 'access', 'g', 0, 1, 0, '' FROM n`, backlog); err != nil {
+		INSERT INTO auth_oauth_tokens SELECT CAST(i AS BLOB), 'bulk-' || i, 'access', 'g', 0, 1, 0, '', '', 0, 0, 0, '' FROM n`, backlog); err != nil {
 		t.Fatal(err)
 	}
 	for i, at := range []time.Time{old, fresh} {
