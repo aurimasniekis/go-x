@@ -30,6 +30,10 @@ type spoil struct {
 	broken func(in *spoiled) <-chan struct{}
 	report func(r isolation.Report) isolation.Report
 
+	validateNone func(w *wrapped, ctx context.Context, p isolation.Profile) (isolation.Report, error)
+	prepareNone  func(w *wrapped, ctx context.Context, l isolation.Launch) (isolation.Instance, error)
+	follow       func(in *spoiled, ctx context.Context, stdout, stderr io.Writer) error
+
 	fixture func(w *wrapped, f *Fixture)
 }
 
@@ -81,6 +85,45 @@ func (w *wrapped) Validate(ctx context.Context, p isolation.Profile) (isolation.
 		return w.spoil.validate(w, ctx, p)
 	}
 	return w.Fake.Validate(ctx, p)
+}
+
+func (w *wrapped) ValidateNoNetwork(ctx context.Context, p isolation.Profile) (isolation.Report, error) {
+	if w.spoil.validateNone != nil {
+		return w.spoil.validateNone(w, ctx, p)
+	}
+	return w.Fake.ValidateNoNetwork(ctx, p)
+}
+
+// plainNone prepares without a network and without the spoil of it.
+func (w *wrapped) plainNone(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+	in, err := w.Fake.PrepareNoNetwork(ctx, l)
+	if err != nil {
+		return nil, err
+	}
+	return &spoiled{Instance: in, w: w, l: l}, nil
+}
+
+func (w *wrapped) PrepareNoNetwork(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+	if w.spoil.prepareNone != nil {
+		return w.spoil.prepareNone(w, ctx, l)
+	}
+	return w.plainNone(ctx, l)
+}
+
+func (in *spoiled) FollowLogs(ctx context.Context, stdout, stderr io.Writer) error {
+	if in.w.spoil.follow != nil {
+		return in.w.spoil.follow(in, ctx, stdout, stderr)
+	}
+	return in.followPlain(ctx, stdout, stderr)
+}
+
+// followPlain follows without the spoil of it.
+func (in *spoiled) followPlain(ctx context.Context, stdout, stderr io.Writer) error {
+	f, ok := in.Instance.(isolation.LogFollower)
+	if !ok {
+		return errSpoiled
+	}
+	return f.FollowLogs(ctx, stdout, stderr)
 }
 
 // plain prepares without the spoil of Prepare.
@@ -847,7 +890,7 @@ func TestEveryClause(t *testing.T) {
 	t.Parallel()
 
 	covered := map[Rule]bool{}
-	for _, tc := range clauses() {
+	for _, tc := range slices.Concat(clauses(), offlineClauses(), laterClauses()) {
 		covered[tc.rule] = true
 		t.Run(string(tc.rule)+"/"+tc.want, func(t *testing.T) {
 			t.Parallel()

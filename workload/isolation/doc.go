@@ -12,6 +12,8 @@
 //     [*RefusedError] that lists every problem. The zero Profile demands
 //     every guarantee. A caller can waive one with a written reason.
 //   - A [Platform] starts workloads described by a [Launch] and fails closed.
+//     One that is a [NoNetworkPlatform] can also run them without any network,
+//     and an instance that is a [LogFollower] streams its output.
 //
 // The package probe tries the network from inside a workload, and the package
 // isolationtest tests a Platform against the contract.

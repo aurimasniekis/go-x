@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/netip"
 	"runtime"
 	"slices"
 	"strings"
@@ -35,18 +36,28 @@ var (
 	errFakeKeep  = errors.New("isolationtest: Sweep without keep")
 	errNoRunning = errors.New("isolationtest: no such running workload")
 	errFakeLost  = errors.New("isolationtest: the workload cannot be reached")
+	errFakePorts = errors.New("isolationtest: an empty list of ports")
+	errFakeNet   = errors.New("isolationtest: a launch without a network takes no ports, DNS, subnet or gateway token")
+	errFakeEarly = errors.New("isolationtest: the workload was not started")
 )
 
 // Fake is an [isolation.Platform] in memory. It runs no process and isolates
 // nothing, and its reports say that everything is enforced: use it only to
 // test code that uses a Platform. It is safe for concurrent use.
 //
+// A Fake is also an [isolation.NoNetworkPlatform], and its instances are an
+// [isolation.LogFollower]; [Fake.Basic] hides both. The output of a workload
+// is what [Fake.Write] gave it.
+//
 // A workload of a Fake runs from Start until [Fake.Exit], [Fake.Break], Close
 // or Sweep. While [Fake.Disconnect] cuts it off, Close and Sweep cannot stop
 // it.
 type Fake struct{ s *fakeSystem }
 
-var _ isolation.Platform = (*Fake)(nil)
+var (
+	_ isolation.NoNetworkPlatform = (*Fake)(nil)
+	_ isolation.LogFollower       = (*fakeInstance)(nil)
+)
 
 // fakeSystem is what restarted Fakes share.
 type fakeSystem struct {
@@ -128,6 +139,18 @@ func (f *Fake) Fixture() Fixture {
 				},
 			},
 		},
+		NoNetworkChanges: []Change{{Name: "a network attached", Apply: func(ctx context.Context, l isolation.Launch) error {
+			return f.attach(ctx, l.ID, l.Generation)
+		}}},
+		WayOut: func(_ context.Context, l isolation.Launch) (bool, error) {
+			return f.wayOut(l.ID, l.Generation)
+		},
+		Write: func(_ context.Context, l isolation.Launch, stdout, stderr string) error {
+			return f.Write(l.ID, l.Generation, stdout, stderr)
+		},
+		Exit: func(_ context.Context, l isolation.Launch) error {
+			return f.Exit(l.ID, l.Generation, 0)
+		},
 		Restart: func() isolation.Platform { return &Fake{s: f.s} },
 		Visible: f.visible,
 		Foreign: &Foreign{Image: FakeForeignImage, Target: foreignTarget()},
@@ -180,6 +203,17 @@ func (f *Fake) visible(_ context.Context, id string, generation int64) ([]string
 	return slices.Clone(in.seen), nil
 }
 
+// wayOut says whether a workload generation has the network object.
+func (f *Fake) wayOut(id string, generation int64) (bool, error) {
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	if f.s.live[fakeKey{id, generation}] == nil {
+		return false, fmt.Errorf("%w: %s generation %d", errNoRunning, id, generation)
+	}
+	_, ok := f.s.objects[fmt.Sprintf("network-%s-%d", id, generation)]
+	return ok, nil
+}
+
 // Workload says whether a workload generation was started and whether it runs.
 func (f *Fake) Workload(_ context.Context, id string, generation int64) (State, error) {
 	f.s.mu.Lock()
@@ -207,6 +241,49 @@ func (f *Fake) Exit(id string, generation int64, code int) error {
 	}
 	in.stop(code)
 	return nil
+}
+
+// Write adds stdout and stderr to the output of a running workload, as its
+// process would.
+func (f *Fake) Write(id string, generation int64, stdout, stderr string) error {
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	in, err := f.running(fakeKey{id, generation})
+	if err != nil {
+		return err
+	}
+	in.stdout = append(in.stdout, stdout...)
+	in.stderr = append(in.stderr, stderr...)
+	close(in.more)
+	in.more = make(chan struct{})
+	return nil
+}
+
+// attach is Break for a running workload and Change for a prepared one.
+func (f *Fake) attach(ctx context.Context, id string, generation int64) error {
+	if s, _ := f.Workload(ctx, id, generation); s.Running {
+		return f.Break(id, generation)
+	}
+	return f.Change(id, generation)
+}
+
+// Basic returns the fake as a platform from before the optional interfaces: it
+// is no [isolation.NoNetworkPlatform] and its instances are no
+// [isolation.LogFollower]. It holds the same workloads as f, so the methods of
+// f work on them. It is for testing code that must do without those
+// interfaces, as with a wrapper that hides them.
+func (f *Fake) Basic() isolation.Platform { return basicFake{f} }
+
+// basicFake hides every method of a Fake that [isolation.Platform] has not.
+type basicFake struct{ isolation.Platform }
+
+// Prepare implements [isolation.Platform].
+func (b basicFake) Prepare(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+	in, err := b.Platform.Prepare(ctx, l)
+	if err != nil {
+		return nil, err
+	}
+	return struct{ isolation.Instance }{in}, nil
 }
 
 // Change alters a prepared workload so that its Start refuses.
@@ -279,9 +356,15 @@ func (f *Fake) Capabilities(ctx context.Context) (isolation.Capabilities, error)
 	return isolation.Capabilities{Platform: "isolationtest fake", Support: isolation.Unverified}, nil
 }
 
-func (f *Fake) report(p isolation.Profile) isolation.Report {
-	r := isolation.Report{Platform: "isolationtest fake", Support: isolation.Unverified, At: time.Now().UTC()}
+func (f *Fake) report(p isolation.Profile, noNetwork bool) isolation.Report {
+	r := isolation.Report{
+		Platform: "isolationtest fake", Support: isolation.Unverified, At: time.Now().UTC(),
+		NoNetwork: noNetwork,
+	}
 	for _, g := range isolation.Guarantees() {
+		if noNetwork && (g == isolation.GatewayReachable || g == isolation.ArrivalIdentity || g == isolation.NoRouting) {
+			continue
+		}
 		var probes []string
 		if kind, ok := neededProbe(g); ok {
 			probes = []string{string(kind)}
@@ -335,7 +418,20 @@ func (f *Fake) Validate(ctx context.Context, p isolation.Profile) (isolation.Rep
 	if err := f.step(ctx, "validate.probe", Object{}, nil); err != nil {
 		return isolation.Report{}, err
 	}
-	r := f.report(p)
+	return f.judged(p, false)
+}
+
+// ValidateNoNetwork implements [isolation.NoNetworkPlatform].
+func (f *Fake) ValidateNoNetwork(ctx context.Context, p isolation.Profile) (isolation.Report, error) {
+	if err := f.step(ctx, "validate.probe", Object{}, nil); err != nil {
+		return isolation.Report{}, err
+	}
+	return f.judged(p, true)
+}
+
+// judged is the report of a validation, with its refusal.
+func (f *Fake) judged(p isolation.Profile, noNetwork bool) (isolation.Report, error) {
+	r := f.report(p, noNetwork)
 	if err := r.Check(p); err != nil {
 		return r, fmt.Errorf("isolationtest: validate: %w", err)
 	}
@@ -355,10 +451,25 @@ func fakeTarget(image string) (isolation.Target, error) {
 
 // Prepare implements [isolation.Platform].
 func (f *Fake) Prepare(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+	if l.Ports != nil && len(l.Ports) == 0 {
+		return nil, errFakePorts
+	}
+	return f.prepare(ctx, l, false)
+}
+
+// PrepareNoNetwork implements [isolation.NoNetworkPlatform].
+func (f *Fake) PrepareNoNetwork(ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+	if l.Ports != nil || l.DNS || l.Subnet != (netip.Prefix{}) || l.GatewayToken != nil {
+		return nil, errFakeNet
+	}
+	return f.prepare(ctx, l, true)
+}
+
+func (f *Fake) prepare(ctx context.Context, l isolation.Launch, noNetwork bool) (isolation.Instance, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("isolationtest: prepare: %w", err)
 	}
-	report := f.report(l.Profile)
+	report := f.report(l.Profile, noNetwork)
 	if err := report.Check(l.Profile); err != nil {
 		return nil, fmt.Errorf("isolationtest: prepare: %w", err)
 	}
@@ -370,7 +481,7 @@ func (f *Fake) Prepare(ctx context.Context, l isolation.Launch) (isolation.Insta
 	key := fakeKey{l.ID, l.Generation}
 	in := &fakeInstance{
 		f: f, key: key, report: report,
-		done: make(chan struct{}), broken: make(chan struct{}),
+		done: make(chan struct{}), broken: make(chan struct{}), more: make(chan struct{}),
 	}
 	f.s.mu.Lock()
 	if f.s.live[key] != nil {
@@ -409,7 +520,11 @@ func (in *fakeInstance) build(ctx context.Context, l isolation.Launch, target is
 		in.see(name + "=" + value)
 	}
 	in.see(slices.Concat(l.Command, l.Wrap)...)
-	for _, kind := range []string{"network", "files", "holder", "probe"} {
+	kinds := []string{"network", "files", "holder", "probe"}
+	if in.report.NoNetwork {
+		kinds = kinds[1:]
+	}
+	for _, kind := range kinds {
 		o := Object{Name: fmt.Sprintf("%s-%s-%d", kind, l.ID, l.Generation), ID: l.ID, Generation: l.Generation}
 		if kind == "probe" {
 			o.Name = "" // the probe leaves no object
@@ -513,7 +628,11 @@ type fakeInstance struct {
 	names  []string
 	seen   []string // what the workload would see
 
+	stdout, stderr []byte        // what the workload wrote
+	more           chan struct{} // closed and replaced when it writes
+
 	running bool
+	ran     bool // Start succeeded once
 	stopped bool // done is closed
 	changed bool
 	lost    bool // cut off: it cannot be stopped or removed
@@ -569,7 +688,7 @@ func (in *fakeInstance) start(ctx context.Context) error {
 	case s.failing["start.process"]:
 		return fmt.Errorf("%w: start.process", errFakeStep)
 	}
-	in.running = true
+	in.running, in.ran = true, true
 	s.started[in.key] = true
 	return nil
 }
@@ -608,10 +727,61 @@ func (in *fakeInstance) Wait(ctx context.Context) (int, error) {
 // Broken implements [isolation.Instance].
 func (in *fakeInstance) Broken() <-chan struct{} { return in.broken }
 
-// Logs implements [isolation.Instance]. A fake workload writes nothing.
-func (in *fakeInstance) Logs(ctx context.Context, _, _ io.Writer) error {
+// Logs implements [isolation.Instance]: it writes what [Fake.Write] gave.
+func (in *fakeInstance) Logs(ctx context.Context, stdout, stderr io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("isolationtest: logs: %w", err)
+	}
+	in.f.s.mu.Lock()
+	out, errOut := slices.Clone(in.stdout), slices.Clone(in.stderr)
+	in.f.s.mu.Unlock()
+	return writeOutput(stdout, out, stderr, errOut)
+}
+
+// FollowLogs implements [isolation.LogFollower].
+func (in *fakeInstance) FollowLogs(ctx context.Context, stdout, stderr io.Writer) error {
+	var seenOut, seenErr int
+	for {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("isolationtest: follow logs: %w", err)
+		}
+		in.f.s.mu.Lock()
+		ran, lost, stopped, more := in.ran, in.lost, in.stopped, in.more
+		out, errOut := slices.Clone(in.stdout[seenOut:]), slices.Clone(in.stderr[seenErr:])
+		in.f.s.mu.Unlock()
+		switch {
+		case !ran:
+			return errFakeEarly
+		case lost:
+			return errFakeLost
+		}
+		if err := writeOutput(stdout, out, stderr, errOut); err != nil {
+			return err
+		}
+		seenOut, seenErr = seenOut+len(out), seenErr+len(errOut)
+		if stopped {
+			return nil
+		}
+		select {
+		case <-more:
+		case <-in.done:
+		case <-ctx.Done():
+		}
+	}
+}
+
+// writeOutput writes what there is of each stream.
+func writeOutput(stdout io.Writer, out []byte, stderr io.Writer, errOut []byte) error {
+	for _, s := range []struct {
+		to   io.Writer
+		data []byte
+	}{{stdout, out}, {stderr, errOut}} {
+		if len(s.data) == 0 {
+			continue
+		}
+		if _, err := s.to.Write(s.data); err != nil {
+			return fmt.Errorf("isolationtest: logs: %w", err)
+		}
 	}
 	return nil
 }
