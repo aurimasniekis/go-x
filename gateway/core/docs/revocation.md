@@ -122,3 +122,11 @@ connections; a refused request inside one ends only that request, while a
 refused connection closes it with everything in it. Bytes already
 sent upstream stay sent, so the audit event says `gateway.cancel`, not that the
 operation failed.
+
+The code of that event is the cause of the cut, such as `revoked`, also when
+closing a connection is what ends the requests in it. A request whose client
+left before the cut keeps `client_gone`. The gateway can only go by what it has
+noticed: a cut that arrives before it has seen the client leave is recorded as
+the cut. A tunnel or upgraded connection that its client closes has ended, with
+an empty code. A failure of the application's own code, such as a panic in
+`Credentials`, is recorded as that failure.

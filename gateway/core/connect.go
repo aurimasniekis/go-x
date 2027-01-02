@@ -239,7 +239,7 @@ func (g *Gateway) serveTunnel(front front, info *flowInfo, f *flow, to authority
 	client, err := front.accept()
 	if err != nil {
 		g.log.Warn("gateway: tunnel", slog.String("flow", f.id), slog.Any("error", err))
-		end(Summary{Code: "client_gone"})
+		end(Summary{Code: lostClient(f)})
 		return
 	}
 	defer func() { _ = client.Close() }()
@@ -287,7 +287,6 @@ func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to author
 		IdleTimeout:       g.idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(g.log.Handler(), slog.LevelDebug),
-		BaseContext:       func(net.Listener) context.Context { return f.ctx },
 	}
 	if !g.addServer(server) {
 		// Shutdown started while the start was being recorded: this flow
@@ -302,7 +301,7 @@ func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to author
 	client, err := front.accept()
 	if err != nil {
 		g.log.Warn("gateway: inspect", slog.String("flow", f.id), slog.Any("error", err))
-		g.recordEnd(f.ctx, info, Summary{Code: "client_gone"})
+		g.recordEnd(f.ctx, info, Summary{Code: lostClient(f)})
 		return
 	}
 	code := g.serveOn(f, server, client, tls.Server(client, config))
@@ -313,6 +312,8 @@ func (g *Gateway) serveInspected(front front, info *flowInfo, f *flow, to author
 // serveOn runs server on one connection until the connection ends, also one
 // that a handler took over, or f is cut. client is the connection under served.
 // The code is not empty when the flow was cut.
+//
+//nolint:contextcheck,nolintlint // f.ctx is the connection's context
 func (g *Gateway) serveOn(f *flow, server *http.Server, client, served net.Conn) (code string) {
 	gone, finished := make(chan struct{}), make(chan struct{})
 	var (
@@ -341,10 +342,20 @@ func (g *Gateway) serveOn(f *flow, server *http.Server, client, served net.Conn)
 			})
 		}
 	}
+	// The requests in the connection get a context of their own, so that they
+	// can be ended before the connection is.
+	requests, end := context.WithCancelCause(f.ctx)
+	defer end(nil)
+	server.BaseContext = func(net.Listener) context.Context { return requests }
 	var closed sync.WaitGroup
 	closed.Add(1)
 	release := context.AfterFunc(f.ctx, func() {
 		defer closed.Done()
+		// f.ctx is done before the cut has reached the requests. A request
+		// whose connection ends first records that its client left. end
+		// returns only once they are all cut, also when the cancellation of
+		// f.ctx is doing that.
+		end(context.Cause(f.ctx))
 		// A connection that was taken over belongs to its handler's flow,
 		// which is cut with this one.
 		if !hijacked.Load() {

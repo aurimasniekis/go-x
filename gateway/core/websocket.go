@@ -57,6 +57,10 @@ func (g *Gateway) upgrade(w http.ResponseWriter, resp *http.Response, info *flow
 	fail := func(err error) {
 		g.log.Warn("gateway: upgrade", slog.String("flow", f.id), slog.Any("error", err))
 		ref := refuseUpstream()
+		// Taking over the connection fails too when the flow has been cut.
+		if f.ctx.Err() != nil {
+			ref = refusalFor(context.Cause(f.ctx))
+		}
 		g.writeRefusal(w, ref)
 		g.recordEnd(f.ctx, info, Summary{Status: ref.status, Code: ref.code})
 	}
@@ -90,7 +94,7 @@ func (g *Gateway) upgrade(w http.ResponseWriter, resp *http.Response, info *flow
 	}
 	defer func() { _ = client.Close() }()
 	if err := client.SetDeadline(time.Time{}); err != nil {
-		g.recordEnd(f.ctx, info, Summary{Code: "client_gone"})
+		g.recordEnd(f.ctx, info, Summary{Code: lostClient(f)})
 		return
 	}
 	sent, received, code := g.splice(f, client, upstream, head.Bytes())
