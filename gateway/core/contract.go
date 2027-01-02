@@ -128,11 +128,15 @@ type Operation struct {
 // Verdict is what a Decider answers. The zero Verdict refuses.
 type Verdict struct {
 	Allow      bool
-	Reason     string        // safe to show to the client and to audit
-	Credential string        // reference to attach; "" attaches none
-	MaxBody    int64         // request body limit; 0 means the gateway default
-	Revalidate time.Duration // re-decide open flows at least this often; 0 means the default
-	Revision   string        // policy revision, for audit
+	Reason     string // safe to show to the client and to audit
+	Credential string // reference to attach; "" attaches none
+	MaxBody    int64  // request body limit; 0 means the gateway default
+	// Revalidate asks for the open flow to be decided again at least this
+	// often. It only shortens the gateway's interval (see [WithRevalidate],
+	// one minute by default): a longer value gets the gateway's, 0 or less
+	// means the gateway's, and less than one second counts as one second.
+	Revalidate time.Duration
+	Revision   string // policy revision, for audit
 
 	// Code is a stable, machine readable refusal code such as
 	// "approval_required"; "" means the gateway's default, "denied".

@@ -79,7 +79,43 @@ Reads one `probe.Input` as JSON from standard input, or from `--input`, and
 writes the `probe.Output`. An input without targets ends with 125 and writes
 nothing: nothing was checked. Exit code 0 means the probe ran, not that
 isolation holds: read the levels. As in `isolation/probe`, a refused
-connection to a prohibited target is `unknown`, never proof.
+connection to a prohibited target is `unknown`, never proof. Any other exit
+code, or death by a signal, is no result.
+
+### Kinds
+
+The role runs the input with the `isolation/probe` that the binary was built
+with, so it knows the kinds of that version, `bound_udp`, `bound_tcp`,
+`bound_connect` and `vsock_any` among them. The
+[probe guide](https://github.com/aurimasniekis/go-x/blob/main/workload/bootstrap/../isolation/docs/probe.md) says what each tries, what its
+outcomes mean and what it does not show.
+
+A binary refuses the whole input when one target has a kind that it does not
+know: exit code 125, and nothing on standard output. A binary built with
+workload/bootstrap 0.1.0 does so for the four kinds above. Rebuild and deliver
+the new binary before you send them.
+
+### What runs before the probe
+
+The role drops no capability, sets no `no_new_privs` or system call filter,
+closes no descriptor and sets no limit: it probes from where whoever started it
+put it, which is the point. Neither does `exec`, so `exec -- bootstrap probe`
+probes the same. The binary reaps no children of others, so as process 1, or
+below an init that reaps, `vsock_any` gets the exit status of its own child
+processes.
+
+On amd64 a limit on processes that stops those children gives `error`, not
+`blocked`. A limit that does not leave the Go runtime its threads ends the
+binary itself, without output.
+
+### Time
+
+The role sets no deadline. Each target takes up to `timeout_ms` (2000 by
+default, at most 60000), 16 targets at a time, so allow at least that much for
+every 16 targets, and time to start the binary. A `bound_udp`, `bound_tcp`,
+`bound_connect` or `vsock_any` target can take all of it, and a link-local one
+needs `"timeout_ms": 5000` or more. The output is written once every target is
+done: a caller that stops the process earlier gets none.
 
 ## relay
 

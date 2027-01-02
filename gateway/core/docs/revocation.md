@@ -16,7 +16,7 @@ it.
 | An identity expires | nothing | its flows are cut at `Identity.ExpiresAt` |
 | An endpoint was removed or changed | `SetEndpoints(table)` | its flows are cut at once |
 | A credential binding or a certificate authority was withdrawn | `CutWhere(match)` | the matching flows are cut at once, without a decision |
-| An event was lost | nothing | every flow is decided again each `Revalidate` (1 minute) |
+| An event was lost | nothing | every flow is decided again at the revalidation interval (1 minute) |
 | The process stops | `Shutdown(ctx)` | waits, then cuts at the deadline; connections still being authenticated are refused at once |
 
 ```go
@@ -38,6 +38,17 @@ revision. Withdraw the thing at its source first, then cut:
 ```go
 g.CutWhere(func(f gateway.Flow) bool { return f.Credential == "repository/write" })
 ```
+
+## The revalidation interval
+
+An open flow is decided again after the shorter of `WithRevalidate` and the
+`Revalidate` of its latest Verdict. `Revalidate` can make that more often, never
+rarer; 0 or less leaves the gateway's interval, and less than 1 second counts as
+1 second.
+
+`WithRevalidate` is 1 minute by default, so a Verdict that asks for longer is
+capped at 1 minute when the option is not set. For longer intervals, set
+`WithRevalidate`.
 
 ## What a re-decision cuts
 
@@ -85,7 +96,7 @@ connection that has not been decided yet is not counted.
   `WithSweepDeadline` (30 seconds).
 - Worst case: a flow that the new policy refuses is cut within twice the sweep
   deadline of `Invalidate`, since a re-decision that was already running is
-  finished first. When the event was lost, add its `Revalidate` interval. A
+  finished first. When the event was lost, add the revalidation interval. A
   sweep that cannot keep up cuts flows that the policy still permits.
 - A policy that can go stale should make the Decider return an error: new
   operations are refused, and open flows end at their next re-decision.

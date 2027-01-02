@@ -49,7 +49,7 @@ func (r *Rules) Revision() string { return r.revision }
 // Warnings returns what compiled but is probably not meant: a rule that carries
 // both [ObligationWebSocket] and [ObligationBodyLimit], so that it never allows
 // an upgrade, and a rule that names the action [ActionConnect] and asks for an
-// approval, a credential, a body limit or a WebSocket. Of what a rule says on that action about a connection
+// approval, a credential, a limit, a header transform or a WebSocket. Of what a rule says on that action about a connection
 // that is inspected, only a deny and [ObligationAudit] count; the others work
 // on [ActionRequest].
 //
@@ -68,6 +68,13 @@ func (r *Rules) Warnings() []string { return slices.Clone(r.warnings) }
 // be advice, which nothing carries out. A literal compared with
 // destination.host has to be in the form the host is given in: lower case, no
 // trailing dot, no port. See [Rules.Warnings] too.
+//
+// A header transform or a response limit that could never be carried out does
+// not compile: one in a rule that also asks for a tunnel or names
+// [ActionConnect] without [ActionRequest], and a response limit beside
+// [ObligationWebSocket] or in a rule whose condition requires
+// request.websocket. Rules of which only the combination cannot be carried out
+// compile, and the operation is refused when it is decided.
 //
 // Errors wrap [ErrInvalidRules] and, from the engine, policy.ErrInvalidPolicy
 // or policy.ErrInvalidOption.
@@ -161,10 +168,22 @@ func (r *Rules) index(l policy.Layer, p *policy.Policy) error {
 			dropped = append(dropped, "require_approval")
 		}
 		socket, limited := false, false
+		var headers terms // of the whole rule, so that it cannot contradict itself
+		var inspected []string
+		tunneled := false
 		for _, o := range result.Obligations {
 			var t terms
 			if err := t.add(o); err != nil {
 				return fail(err)
+			}
+			tunneled = tunneled || t.demand == demandPassthrough
+			switch o.Type {
+			case ObligationRequestHeaders, ObligationResponseHeaders, ObligationResponseLimit:
+				if err := headers.add(o); err != nil {
+					return fail(err)
+				}
+				inspected = append(inspected, o.Type)
+				dropped = append(dropped, o.Type)
 			}
 			info.needsContent = info.needsContent || o.Type != ObligationTLS || t.demand != demandPassthrough
 			switch o.Type {
@@ -178,6 +197,9 @@ func (r *Rules) index(l policy.Layer, p *policy.Policy) error {
 				}
 				socket = true
 			}
+		}
+		if err := carriedOut(inspected, when, tunneled, socket, headers.maxResponse != nil); err != nil {
+			return fail(err)
 		}
 		if socket && limited {
 			r.warnings = append(r.warnings, fmt.Sprintf("layer %q, policy %q, rule %q: %s never allows an upgrade beside %s",
@@ -210,6 +232,28 @@ func (r *Rules) index(l policy.Layer, p *policy.Policy) error {
 	return nil
 }
 
+// carriedOut refuses a rule whose header transforms or response limit can
+// never be carried out.
+func carriedOut(inspected []string, when string, tunneled, socket, limited bool) error {
+	if len(inspected) == 0 {
+		return nil
+	}
+	var why string
+	switch {
+	case tunneled:
+		why = "beside a demand for a tunnel"
+	case namesConnect(when) && !namesAction(when, ActionRequest):
+		why = "in a rule for " + ActionConnect
+	case limited && socket:
+		why = "beside " + ObligationWebSocket
+	case limited && requiresWebSocket(when):
+		why = "on a WebSocket"
+	default:
+		return nil
+	}
+	return fmt.Errorf("%w: %s cannot be carried out %s", errObligation, strings.Join(inspected, ", "), why)
+}
+
 var errAdvice = errors.New("cannot be advice: nothing would carry it out")
 
 var errPermission = errors.New("permits something: only a grant layer may carry it")
@@ -218,7 +262,8 @@ var errHiddenRead = errors.New("?. and ?? must not be used on request: a rule ha
 
 func ownType(t string) bool {
 	switch t {
-	case ObligationApproval, ObligationCredential, ObligationBodyLimit, ObligationTLS, ObligationAudit, ObligationWebSocket:
+	case ObligationApproval, ObligationCredential, ObligationBodyLimit, ObligationTLS, ObligationAudit, ObligationWebSocket,
+		ObligationRequestHeaders, ObligationResponseHeaders, ObligationResponseLimit:
 		return true
 	}
 	return false

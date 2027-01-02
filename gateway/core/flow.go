@@ -181,11 +181,14 @@ func (g *Gateway) watch(f *flow) {
 	}
 }
 
+// interval is how long an open flow goes on before it is decided again: the
+// gateway's interval, or the Verdict's where that is shorter, and at least
+// minRevalidate.
 func (g *Gateway) interval(v Verdict) time.Duration {
 	if v.Revalidate <= 0 {
 		return g.revalidate
 	}
-	return max(v.Revalidate, minRevalidate)
+	return min(g.revalidate, max(v.Revalidate, minRevalidate))
 }
 
 // redecide asks again about an open flow, and cuts it unless the answer still

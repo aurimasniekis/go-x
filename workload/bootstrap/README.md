@@ -9,7 +9,7 @@ the right one. One static binary, for linux/amd64 and linux/arm64:
 | ---- | ------------ |
 | `exec` (default) | Reads a configuration directory, sets environment variables and replaces itself with the workload's command |
 | `hold` | Keeps a network namespace alive until a signal |
-| `probe` | Runs [isolation/probe](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/isolation/probe) on JSON input |
+| `probe` | Runs [isolation/probe](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/isolation/probe) on JSON input, with every [kind](docs/running.md) it has |
 | `relay` | Runs [network/relay](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/relay) from a configuration directory |
 | `version` | Prints version, protocol and platform |
 
@@ -75,6 +75,8 @@ launch.Wrap = bootstrap.Wrap(injection.Path)
   command.
 - **Not signed.** The manifest and [Verify](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/bootstrap#Verify)
   find damaged and mixed-up files. They do not say who built a file.
+- The `probe` role sets no deadline of its own; the caller's has to fit the
+  input's timeouts.
 - The `relay` role does not report when it listens, or whether the gateway
   accepts its token.
 - The tests run the binary of the machine's own architecture. The other one is

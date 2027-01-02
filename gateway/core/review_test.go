@@ -67,7 +67,7 @@ func TestHugeLimits(t *testing.T) {
 func TestShorterIntervalAfterInvalidate(t *testing.T) {
 	t.Parallel()
 	clk := newTestClock()
-	e := newEnv(t, gateway.WithClock(clk))
+	e := newEnv(t, gateway.WithClock(clk), gateway.WithRevalidate(2*time.Hour))
 	every := func(d time.Duration) gateway.DeciderFunc {
 		return func(context.Context, gateway.Operation, bool) (gateway.Verdict, error) {
 			return gateway.Verdict{Allow: true, Revalidate: d}, nil

@@ -53,7 +53,7 @@ func TestApprovalIsSpentOnce(t *testing.T) {
 	}
 	approve(t, m.Manager, id, "maria")
 	v := decide(t, d, op, true)
-	if !v.Allow || !v.AuditRequired || v.Revalidate != time.Minute {
+	if !v.Allow || !v.AuditRequired || v.Revalidate != time.Second {
 		t.Fatalf("approved: %+v", v)
 	}
 
