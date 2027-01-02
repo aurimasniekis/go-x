@@ -1472,8 +1472,16 @@ spec:
 	if took > time.Minute {
 		t.Errorf("the stop took %s", took)
 	}
-	if left := kubectl(t, "", "-n", s.work, "get", "pods", "-o", "name"); left != "" {
-		t.Errorf("the Pods %s are left", left)
+	// The container has stopped; the API server may still show the Pod for a
+	// moment.
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Second) {
+		left := kubectl(t, "", "-n", s.work, "get", "pods", "-o", "name")
+		if left == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the Pods %s are left", left)
+		}
 	}
 }
 
