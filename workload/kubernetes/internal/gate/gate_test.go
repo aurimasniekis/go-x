@@ -125,6 +125,36 @@ func TestRun(t *testing.T) {
 	}
 }
 
+// TestRunWaitsForTheInput: the time of the rounds starts with the first input,
+// and the wait for it is bounded too.
+func TestRunWaitsForTheInput(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		after time.Duration
+		want  time.Duration
+	}{
+		"late input":  {after: 15 * time.Second, want: 25 * time.Second},
+		"never input": {after: time.Hour, want: 20 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Unix(0, 0)
+			err := gate.Run(t.Context(), gate.Config{
+				Rounds: 3, Deadline: 10 * time.Second, Interval: time.Second, Out: &bytes.Buffer{},
+				Read: func() (gate.Input, bool, error) {
+					return gate.Input{Required: []probe.Target{required}}, !now.Before(time.Unix(0, 0).Add(test.after)), nil
+				},
+				Probe: func(context.Context, probe.Input) (probe.Output, error) { return probe.Output{}, nil },
+				Now:   func() time.Time { return now },
+				Sleep: func(_ context.Context, d time.Duration) error { now = now.Add(d); return nil },
+			})
+			if took := now.Sub(time.Unix(0, 0)); !errors.Is(err, gate.ErrRefused) || took != test.want {
+				t.Errorf("Run = %v after %s, want refused after %s", err, took, test.want)
+			}
+		})
+	}
+}
+
 func TestJudge(t *testing.T) {
 	t.Parallel()
 	in := gate.Input{Required: []probe.Target{required}, Prohibited: []probe.Target{prohibited}}

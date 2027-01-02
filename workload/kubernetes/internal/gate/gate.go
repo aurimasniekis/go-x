@@ -186,13 +186,19 @@ func (r *gating) round(ctx context.Context, in Input) (done bool, err error) {
 // it does not get there in time, or when a prohibited target is reached while
 // it waits.
 func Run(ctx context.Context, c Config) error {
-	r := &gating{c: c, reasons: []string{"no input"}, deadline: c.Now().Add(c.Deadline)}
+	// The input needs the Pods that the targets name, which may take long to
+	// start: its time is its own, and the rounds get theirs from the first one.
+	r := &gating{c: c, reasons: []string{"no input"}, deadline: c.Now().Add(2 * c.Deadline)}
+	told := false
 	for {
 		in, ok, err := c.Read()
 		if err != nil {
 			return r.fail(err)
 		}
 		if ok {
+			if !told {
+				told, r.deadline = true, c.Now().Add(c.Deadline)
+			}
 			if done, err := r.round(ctx, in); done || err != nil {
 				return err
 			}

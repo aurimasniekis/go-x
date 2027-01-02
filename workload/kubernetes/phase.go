@@ -42,6 +42,13 @@ func (in *instance) runPhase(ctx context.Context, release string) (err error) {
 		}
 	}()
 
+	// Where the time goes, for a gate that does not get there in time.
+	began := p.clock.Now()
+	step := func(what string) {
+		p.log.Debug("kubernetes: start gate: "+what, "workload", in.gen.id, "generation", in.gen.generation,
+			"release", release != "", "after", p.clock.Now().Sub(began))
+	}
+
 	nodes, err := kube.List[node](ctx, p.api, "/api/v1/nodes", "")
 	if err != nil {
 		return fmt.Errorf("kubernetes: list nodes: %w", err)
@@ -53,6 +60,7 @@ func (in *instance) runPhase(ctx context.Context, release string) (err error) {
 	if err != nil {
 		return err
 	}
+	step("neighbor runs")
 	input, err := in.targets(ctx, neighbor, nodes, other || p.hostNamespace != "")
 	if err != nil {
 		return err
@@ -65,10 +73,12 @@ func (in *instance) runPhase(ctx context.Context, release string) (err error) {
 	if err != nil {
 		return err
 	}
+	step("controls observed")
 	input.Control, input.UID, input.Release = before.observations, in.podUID, release
 	if err := in.tell(ctx, input); err != nil {
 		return err
 	}
+	step("input written")
 	want := gate.Ready
 	if release != "" {
 		want = gate.Clean
@@ -77,6 +87,7 @@ func (in *instance) runPhase(ctx context.Context, release string) (err error) {
 	if err != nil {
 		return err
 	}
+	step("gate answered")
 	// Two more rounds: the second started after the gate's rounds ended.
 	after, err := in.observe(ctx, controls, input, before.round+2)
 	if err != nil {

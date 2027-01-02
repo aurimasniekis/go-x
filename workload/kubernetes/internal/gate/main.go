@@ -283,8 +283,11 @@ func serve(ctx context.Context, tcp, udp string, out io.Writer) error {
 		return err
 	}
 	lines := make(chan string, 64)
-	seen := func(network string, port int, from net.Addr) {
-		line, _ := json.Marshal(map[string]any{"network": network, "port": port, "peer": from.String()})
+	seen := func(network string, port int, from net.Addr, data []byte) {
+		// The data tells senders apart whose address was translated.
+		line, _ := json.Marshal(map[string]any{
+			"network": network, "port": port, "peer": from.String(), "data": string(data[:min(len(data), 64)]),
+		})
 		select {
 		case lines <- string(line):
 		default:
@@ -309,10 +312,20 @@ func serve(ctx context.Context, tcp, udp string, out io.Writer) error {
 				if err != nil {
 					return
 				}
-				seen("tcp", port, c.RemoteAddr())
+				seen("tcp", port, c.RemoteAddr(), nil)
 				go func() {
 					defer func() { _ = c.Close() }()
-					_, _ = io.Copy(c, c)
+					first := make([]byte, 64)
+					n, err := c.Read(first)
+					if n > 0 {
+						seen("tcp", port, c.RemoteAddr(), first[:n])
+						if _, werr := c.Write(first[:n]); werr != nil {
+							return
+						}
+					}
+					if err == nil {
+						_, _ = io.Copy(c, c)
+					}
 				}()
 			}
 		}()
@@ -341,7 +354,7 @@ func serve(ctx context.Context, tcp, udp string, out io.Writer) error {
 					if err != nil {
 						return
 					}
-					seen("udp", port, from)
+					seen("udp", port, from, buf[:read])
 					_, _ = pc.WriteTo(answer(buf[:read]), from)
 				}
 			}()

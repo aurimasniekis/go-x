@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -726,27 +727,32 @@ func TestIntegrationKindReach(t *testing.T) {
 		t.Error("the gateway never saw the address of the Pod: something translates it")
 	}
 	// The gate tries the neighbor and the canary of its own; this counts what
-	// the workload's container sent.
+	// the attacker sent. The source says nothing here: Calico masquerades what
+	// goes to a node or out of the cluster.
 	for name, read := range listeners {
-		if n := heard(read(), sources); n != 0 {
+		if n := knocks(read()); n != 0 {
 			t.Errorf("%s heard the workload %d times", name, n)
 		}
 	}
 
 	// The control: the same from a Pod without policy arrives and is counted.
-	var udp []string
+	var sinks []string
 	for _, target := range prohibited {
-		if strings.HasPrefix(target, "udp ") && strings.HasSuffix(target, ":"+sink) {
-			udp = append(udp, target)
+		if strings.HasSuffix(target, ":"+sink) {
+			sinks = append(sinks, target)
 		}
 	}
-	t.Log("without policy:", attackerPod(t, s.ctl, udp))
-	free := getPod(t, s.ctl, "free")
+	t.Log("without policy:", attackerPod(t, s.ctl, sinks))
 	for name, read := range listeners {
-		if heard(read(), free.addresses()) == 0 {
+		if knocks(read()) == 0 {
 			t.Errorf("%s heard nothing from a Pod without policy either: nothing is shown", name)
 		}
 	}
+}
+
+// knocks counts what a listener got from the attacker.
+func knocks(log string) int {
+	return strings.Count(log, `"data":"knock-knock-knock"`)
 }
 
 // TestIntegrationKindGateway shows what the gateway sees, and that only the
@@ -1211,6 +1217,7 @@ func TestIntegrationKindConformance(t *testing.T) {
 		kubernetes.WithCallTimeout(10 * time.Second),
 		// The suite prepares many workloads, and has a time limit.
 		kubernetes.WithRounds(2),
+		kubernetes.WithLogger(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))),
 	}
 	policy := func(name string) string {
 		return "/apis/networking.k8s.io/v1/namespaces/" + s.work + "/networkpolicies/" + name

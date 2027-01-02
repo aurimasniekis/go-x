@@ -16,6 +16,9 @@ summary: Set up the cluster, build the helper image, write the gateway's control
   kubectl -n kube-system set env ds/calico-node FELIX_DEFAULTENDPOINTTOHOSTACTION=DROP
   ```
 
+- With the eBPF data plane, no Pod that needs the API server on a node that
+  runs it: with `Drop` it does not reach it from there. Seen on kind with
+  `coredns` and `calico-kube-controllers` on the control-plane node.
 - Three namespaces: one for workloads only, which enforces the Pod Security
   Standard `restricted`; one for the Pods the gate is checked with; and the
   gateway's.

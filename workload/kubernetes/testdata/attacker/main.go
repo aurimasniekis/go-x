@@ -12,6 +12,9 @@ import (
 	"time"
 )
 
+// knock is what the listeners count.
+const knock = "knock-knock-knock"
+
 func main() {
 	if len(os.Args) < 2 {
 		os.Exit(2)
@@ -66,7 +69,7 @@ func try(network, device, address string) string {
 		// A datagram socket connects to anything.
 		connected = connected || network == "tcp"
 		_ = c.SetDeadline(time.Now().Add(time.Second))
-		_, _ = c.Write([]byte("knock-knock-knock"))
+		_, _ = c.Write([]byte(knock))
 		if n, err := c.Read(make([]byte, 64)); n > 0 && err == nil {
 			answered = true
 		}
