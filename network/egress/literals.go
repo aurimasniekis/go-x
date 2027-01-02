@@ -110,20 +110,27 @@ func normalPattern(s string) bool {
 
 // namesConnect reports whether an expression compares action with
 // network.connect.
-func namesConnect(source string) bool {
+func namesConnect(source string) bool { return namesAction(source, ActionConnect) }
+
+// namesAction reports whether an expression compares action with name, by == or
+// in.
+func namesAction(source, name string) bool {
 	tree, err := parser.Parse(source)
 	if err != nil {
 		return false
 	}
-	var v connectFinder
+	v := actionFinder{name: name}
 	ast.Walk(&tree.Node, &v)
 	return v.found
 }
 
-type connectFinder struct{ found bool }
+type actionFinder struct {
+	name  string
+	found bool
+}
 
 // Visit implements ast.Visitor.
-func (f *connectFinder) Visit(n *ast.Node) {
+func (f *actionFinder) Visit(n *ast.Node) {
 	x, ok := (*n).(*ast.BinaryNode)
 	if !ok {
 		return
@@ -132,15 +139,34 @@ func (f *connectFinder) Visit(n *ast.Node) {
 		id, ok := n.(*ast.IdentifierNode)
 		return ok && id.Value == "action"
 	}
-	isConnect := func(n ast.Node) bool {
+	isName := func(n ast.Node) bool {
 		s, ok := n.(*ast.StringNode)
-		return ok && s.Value == ActionConnect
+		return ok && s.Value == f.name
 	}
 	switch x.Operator {
 	case "==":
-		f.found = f.found || isAction(x.Left) && isConnect(x.Right) || isAction(x.Right) && isConnect(x.Left)
+		f.found = f.found || isAction(x.Left) && isName(x.Right) || isAction(x.Right) && isName(x.Left)
 	case "in":
 		list, isList := x.Right.(*ast.ArrayNode)
-		f.found = f.found || isList && isAction(x.Left) && slices.ContainsFunc(list.Nodes, isConnect)
+		f.found = f.found || isList && isAction(x.Left) && slices.ContainsFunc(list.Nodes, isName)
 	}
+}
+
+// requiresWebSocket reports a condition that holds only for a WebSocket upgrade
+// in the plain way: request.websocket is one of the terms joined by "and".
+func requiresWebSocket(source string) bool {
+	tree, err := parser.Parse(source)
+	return err == nil && websocketTerm(tree.Node)
+}
+
+func websocketTerm(n ast.Node) bool {
+	switch x := n.(type) {
+	case *ast.BinaryNode:
+		return (x.Operator == "&&" || x.Operator == "and") && (websocketTerm(x.Left) || websocketTerm(x.Right))
+	case *ast.MemberNode:
+		of, isName := x.Node.(*ast.IdentifierNode)
+		property, isString := x.Property.(*ast.StringNode)
+		return isName && isString && of.Value == "request" && property.Value == "websocket"
+	}
+	return false
 }

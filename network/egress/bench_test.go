@@ -29,3 +29,15 @@ func BenchmarkDecide(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkExplain(b *testing.B) {
+	d := decider(b, compile(b, grant(pol("api", allow("read", toAPI,
+		headers(egress.ObligationRequestHeaders, map[string]any{"X-A": "1"}, "X-B"), responseLimit(1024))))))
+	op := requestOp("GET", "/a")
+	b.ReportAllocs()
+	for b.Loop() {
+		if e, err := d.Explain(context.Background(), op); err != nil || !e.Verdict.Allow {
+			b.Fatal(e.Verdict, err)
+		}
+	}
+}

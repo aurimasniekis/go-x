@@ -8,8 +8,8 @@ github.com/aurimasniekis/go-x/clock v0.1.1 h1:HVF7jt4fr1pIG0m5IPcZpwvBShqr/v56zv
 github.com/aurimasniekis/go-x/clock v0.1.1/go.mod h1:yM6V328sJZueHPVx2EF7lZJFhq6aRVZLs3nVioN78Y4=
 github.com/aurimasniekis/go-x/credential/core v0.1.0 h1:19pjMOsK8XfCYRr8b838v0eTccFb+lWVtdfLu64xygY=
 github.com/aurimasniekis/go-x/credential/core v0.1.0/go.mod h1:VvaNdWGMHFoQiWUNv28pmct2uC0pXJPwos0XuBimXSk=
-github.com/aurimasniekis/go-x/gateway/core v0.2.0 h1:B1l1ZM/FPHVGXrwczN2IH8dRCfwqOtLhj+sIt9KLXX0=
-github.com/aurimasniekis/go-x/gateway/core v0.2.0/go.mod h1:pofxYPMPEnLRz6wdKJy7O2CgrxEXMarBaG8jSCSh6GI=
+github.com/aurimasniekis/go-x/gateway/core v0.3.0 h1:8fYlvln8uF18gRS0A9uoYvC8TAct6Vpnxz/ZAJwvxVY=
+github.com/aurimasniekis/go-x/gateway/core v0.3.0/go.mod h1:pofxYPMPEnLRz6wdKJy7O2CgrxEXMarBaG8jSCSh6GI=
 github.com/aurimasniekis/go-x/netpolicy v0.3.2 h1:zylQ+nZ65USdnKx39jCNPZm2cQpF34XUM8mRmdaNxhQ=
 github.com/aurimasniekis/go-x/netpolicy v0.3.2/go.mod h1:f/ocE4rRGdmg6OxsrIHOAuC883PJt46qpDqPT63hRVo=
 github.com/aurimasniekis/go-x/network/relay v0.1.0 h1:BrfrsEw+C70mmavi4suEpwxyY2dDD2hSuwAVsOoMESI=

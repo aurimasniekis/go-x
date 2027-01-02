@@ -15,7 +15,9 @@ A Decider for a gateway: give it to gateway.WithDecider, with a credential.Broke
 ```go
 ctx := context.Background()
 rules, stop := exampleSources()
-d, err := egress.New(rules, stop)
+// load makes values of the default maximum age. Saying so lets open flows
+// be decided again when the rules would go stale, not every second.
+d, err := egress.New(egress.Aged(rules, live.DefaultMaxAge), egress.Aged(stop, live.DefaultMaxAge))
 if err != nil {
     log.Fatal(err)
 }
@@ -125,6 +127,59 @@ true true
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#example-Decider.Decide-approval)
 
+## Decider.Decide (endpoint)
+
+A rule judges a service endpoint by its name and says what happens to the headers and how long the response may be. Header values are policy, never secrets: the key is attached by the gateway's credentials.
+
+```go
+d := exampleEndpointDecider()
+for _, name := range []string{"models", "other"} {
+    v, err := d.Decide(context.Background(), endpointRequest(name), true)
+    if err != nil {
+        log.Fatal(err)
+    }
+    if !v.Allow {
+        fmt.Println(name, v.Code)
+        continue
+    }
+    fmt.Println(name, v.Credential, v.RequestHeaders.Set, v.RequestHeaders.Remove, v.ResponseHeaders.Remove, v.MaxResponse)
+}
+```
+
+Output:
+
+```text
+models models/key map[X-Team:build] [X-Debug] [Server] 1048576
+other denied
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#example-Decider.Decide-endpoint)
+
+## Decider.Explain
+
+Explain answers as Decide would, without side effects, and names the rules.
+
+```go
+d := exampleEndpointDecider()
+e, err := d.Explain(context.Background(), endpointRequest("models"))
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(e.Verdict.Allow)
+for _, r := range e.Rules() {
+    fmt.Println(r.Document, r.Layer, r.Policy, r.Rule, r.Effect)
+}
+```
+
+Output:
+
+```text
+true
+rules project models complete allow
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#example-Decider.Explain)
+
 ## Decider.Resolve
 
 A DNS server in front of the gateway answers only for allowed names.
@@ -211,3 +266,31 @@ api.example.com false true
 ```
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#example-InspectionPolicy)
+
+## TunnelExceptions
+
+The gateway needs the tunnel exceptions of the settings the rules are made from: write them once.
+
+```go
+organization := egress.InspectionSettings{
+    Mode:       egress.InspectionRequired,
+    Exceptions: []egress.Exception{{Host: "pinned.example.com", Port: 443}},
+}
+excepted, err := egress.TunnelExceptions(organization)
+if err != nil {
+    log.Fatal(err)
+}
+// For gateway.WithTunnelExceptions.
+for _, host := range []string{"pinned.example.com", "api.example.com"} {
+    fmt.Println(host, excepted(gateway.Operation{Host: host, Port: 443}))
+}
+```
+
+Output:
+
+```text
+pinned.example.com true
+api.example.com false
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#example-TunnelExceptions)

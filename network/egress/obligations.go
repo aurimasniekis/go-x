@@ -30,6 +30,15 @@ type terms struct {
 	maxBody    *int64
 	audit      bool
 	webSocket  bool
+
+	requestHeaders, responseHeaders headerTerms
+	maxResponse                     *int64
+}
+
+// inspects reports terms that only an inspected request or response can carry
+// out, beside a credential, an approval and a body limit.
+func (t *terms) inspects() bool {
+	return !t.requestHeaders.empty() || !t.responseHeaders.empty() || t.maxResponse != nil
 }
 
 // approvalTerm is one approval.require obligation.
@@ -74,6 +83,22 @@ func (t *terms) add(o policy.Obligation) error {
 		}
 		if t.maxBody == nil || n < *t.maxBody {
 			t.maxBody = &n
+		}
+	case ObligationResponseLimit:
+		n, ok := integer(o.Parameters["max"])
+		if !ok || n < 0 || len(o.Parameters) != 1 {
+			return fmt.Errorf("%w: %s needs a max of 0 or more", errObligation, o.Type)
+		}
+		if t.maxResponse == nil || n < *t.maxResponse {
+			t.maxResponse = &n
+		}
+	case ObligationRequestHeaders:
+		if err := t.requestHeaders.add(o.Parameters); err != nil {
+			return fmt.Errorf("%s: %w", o.Type, err)
+		}
+	case ObligationResponseHeaders:
+		if err := t.responseHeaders.add(o.Parameters); err != nil {
+			return fmt.Errorf("%s: %w", o.Type, err)
 		}
 	case ObligationAudit:
 		t.audit = true
