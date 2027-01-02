@@ -1,7 +1,7 @@
 ---
 title: Running a buffer
 weight: 1
-summary: "Set up the database, size the limits, shut down cleanly, and know what to alert on."
+summary: "Set up the database, size the limits, shut down cleanly, deliver on demand, and know what to alert on."
 ---
 
 ## The database
@@ -96,7 +96,7 @@ while it is buffered; for the case that it was delivered meanwhile, set its
 
 `Stored` (the default) returns once the event is on disk. `Delivered` also
 waits for the destination, for at most `WithDeliveryWait` (5 seconds), and
-needs `Run`.
+needs `Run` (or a `Flush` that reaches the event in that time).
 
 An `ErrNotDelivered` error does not take the event back: it stays stored and
 is sent later. A caller that then refuses the operation leaves a record of
@@ -110,7 +110,7 @@ does.
 Delivery is in order, so a `Delivered` write waits behind every older pending
 event. With a large backlog, or while a retry delay is running (up to 30
 seconds by default, see `WithPolicy`), it times out although the destination
-may be reachable again.
+may be reachable again (see [below](#when-the-destination-is-back)).
 
 ## An event that holds back the rest
 
@@ -170,20 +170,82 @@ the step can be sent before older ones.
 
 ## Shutdown
 
-A buffer has nothing to close:
+A buffer has nothing to close. To deliver what is stored before the
+application stops, for a limited time:
 
-1. Cancel the context of `Run` and wait for it to return. Put a limit on the
+1. Stop the writers and let the last `Write` return.
+2. Cancel the context of `Run` and wait for it to return. Put a limit on the
    wait if the destination may ignore its context.
-2. Stop the writers and let the last `Write` return.
-3. Close the database.
+3. Call [Flush](../flush.go) with a context that has your limit.
+4. Close the database.
 
-`Write` keeps storing after `Run` returned. After the database is closed it
-returns `ErrNotStored`. Pending events stay in the file, and the next buffer
-sends them at once. An event that was being delivered may be sent again.
+```go
+stopWriters()
+cancelRun()
+<-runDone
 
-The count of events not stored that no gap event records yet is in memory only: a
-restart loses it, as do `Status.Lost`, `Status.Discarded` and the other since-start figures.
-Export the metrics before that happens.
+ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+defer cancel()
+st, err := buf.Flush(ctx)
+if err != nil {
+    log.Warn("audit events left for the next start",
+        "pending", st.Pending, "dead", st.Dead, "error", err)
+}
+err = db.Close()
+```
+
+`Flush` returns as soon as nothing is pending, a delivery fails or the context
+ends. Whatever it did not deliver stays in the file, and the next buffer sends
+it at once: nothing is removed to finish in time. `st.Pending` and `st.Dead`
+say what is still stored. A nil error means nothing was left pending; dead
+events may be.
+
+The limit covers delivery. `Flush` also stores a pending gap event and reads
+the status, which are local and are done after the context ended too. A
+destination that ignores its context keeps `Flush` waiting (see
+[below](#a-destination-that-ignores-its-deadline)).
+
+You may also call `Flush` while `Run` is still running. It first waits for the
+round `Run` is in, and `Run` can send again once `Flush` returned, so the
+returned figures can be out of date.
+
+Without step 3 delivery just stops; pending events are sent by the next
+buffer. An event that was being delivered when `Run` or `Flush` was stopped may
+be sent again, so the destination must recognise it. After the database is
+closed `Write` returns `ErrNotStored`.
+
+The count of events not stored that no gap event records yet is in memory only.
+`Flush` stores it as a gap event when there is room; dead events that fill the
+buffer leave none. A restart loses a count that is not stored, as it loses
+`Status.Lost`, `Status.Discarded` and the other since-start figures. Export the
+metrics before that happens.
+
+## When the destination is back
+
+After a failed delivery `Run` waits, by default for up to 30 seconds. If you
+know the destination is reachable again, because a health check passed or a
+connection was opened, call `Flush` instead of waiting:
+
+```go
+if _, err := buf.Flush(ctx); errors.Is(err, auditbuffer.ErrNotDelivered) {
+    // Still failing, or ctx ended. Run keeps retrying.
+}
+```
+
+- `Flush` delivers by itself, with or without `Run`. They take turns, so no
+  event is sent by both at once; two calls of `Flush` take turns too.
+- Each call tries a failing event once. A failed try counts in
+  `Status.HeadAttempts`, so do not call it in a loop.
+- Events are sent oldest first, those written during the call too. Under writes
+  that never pause, `Flush` may end only with its context.
+- Dead events are not sent; use `Requeue` for them. An event refused for good
+  during the call becomes dead, and `Flush` goes on.
+- `Flush` does not call the function of `WithObserver`; read the status it
+  returns.
+- Do not call `Flush` from the destination.
+
+The turns are kept inside one `Buffer`. As for `Run`, use one buffer in one
+process for a database.
 
 ## What to alert on
 

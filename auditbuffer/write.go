@@ -62,8 +62,9 @@ type gap struct {
 // every delivery of it carries the same time: auditchain would otherwise fill
 // in its own each time and take a second delivery for another event. At level
 // [Delivered] (see [WithLevel]) Write then also waits for the destination,
-// which needs [Buffer.Run] to be running; events are delivered in order, so
-// it waits behind every older pending event.
+// which needs [Buffer.Run] to be running, or a [Buffer.Flush] that reaches the
+// event in time; events are delivered in order, so it waits behind every older
+// pending event.
 //
 // The event is kept as its JSON form: numbers in Details reach the
 // destination as [json.Number], and invalid UTF-8 outside the ID as U+FFFD.

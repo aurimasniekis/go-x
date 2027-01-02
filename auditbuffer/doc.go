@@ -9,6 +9,8 @@
 // sink, or to any outbox.Publisher, at least once and without giving up by
 // itself; [Buffer.GiveUp] sets aside an event that holds back the rest, and
 // [Buffer.ListDead], [Buffer.Requeue] and [Buffer.Discard] handle dead ones.
+// [Buffer.Flush] delivers on demand: to try again at once when the destination
+// is back, and for a limited time before the application stops.
 // [WithLevel] makes selected writes also wait for the destination.
 //
 // Events are told apart by ID: never take one from untrusted input (see

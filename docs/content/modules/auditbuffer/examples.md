@@ -54,6 +54,45 @@ destination got project.create
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditbuffer#example-package)
 
+## Buffer.Flush
+
+A clean shutdown delivers what is stored, for a limited time.
+
+```go
+db, closeDB := exampleDB()
+defer closeDB() // last
+ctx := context.Background()
+buf, err := auditbuffer.New(ctx, db, auditbuffer.To(printSink()))
+if err != nil {
+    panic(err)
+}
+stopRun := runInBackground(buf)
+rec := audit.New(buf)
+for _, action := range []string{"project.create", "project.delete"} {
+    if err := rec.Record(ctx, audit.Event{Action: action}); err != nil {
+        panic(err)
+    }
+}
+
+// Stopping: no more writes, stop Run, then deliver what is left.
+stopRun()
+deadline, cancel := context.WithTimeout(ctx, 10*time.Second)
+defer cancel()
+st, err := buf.Flush(deadline)
+// An error leaves the rest stored for the next start: log it and go on.
+fmt.Println("pending:", st.Pending, "dead:", st.Dead, "error:", err)
+```
+
+Output:
+
+```text
+destination got project.create
+destination got project.delete
+pending: 0 dead: 0 error: <nil>
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditbuffer#example-Buffer.Flush)
+
 ## Buffer.GiveUp
 
 An event the destination never accepts holds back the ones behind it until it is given up. It is kept as dead until it is discarded or requeued.

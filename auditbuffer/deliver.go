@@ -32,17 +32,12 @@ const maxErrorBytes = 500
 // least once: an event whose outcome was not recorded is sent again, after the
 // same delay. Should the clock go back, an event that is due further ahead
 // than the policy's longest delay is sent at once. Call Run once for a Buffer.
+// [Buffer.Flush] delivers at once; Run waits while it does.
 func (b *Buffer) Run(ctx context.Context) error {
 	failures := 0
 	for {
-		published, failed, err := b.relay.Once(ctx)
-		// The relay counts what it recorded, so a repeat counts once.
-		b.countDelivered(published)
-		if ctx.Err() == nil && published > 0 {
-			if _, perr := b.db.Write().ExecContext(ctx, b.sql("DELETE FROM {t} WHERE published_at IS NOT NULL")); perr != nil {
-				err = errors.Join(err, fmt.Errorf("delete delivered events: %w", perr))
-			}
-		}
+		sent, err := b.turnRound(ctx)
+		published, failed := sent.published, sent.failed
 		if ctx.Err() != nil {
 			return fmt.Errorf("auditbuffer: stopped: %w", ctx.Err())
 		}
@@ -74,6 +69,15 @@ func (b *Buffer) Run(ctx context.Context) error {
 		case <-b.clk.After(wait):
 		}
 	}
+}
+
+// turnRound is a round of Run, which waits while a Flush delivers.
+func (b *Buffer) turnRound(ctx context.Context) (delivery, error) {
+	if err := b.takeTurn(ctx); err != nil {
+		return delivery{}, err
+	}
+	defer b.endTurn()
+	return b.round(ctx)
 }
 
 // untilNext returns how long until the oldest pending event is due.
@@ -138,6 +142,9 @@ func (b *Buffer) observe(ctx context.Context) {
 	b.observer(st)
 }
 
+// errPanicked is the cause of a delivery that panicked.
+var errPanicked = errors.New("destination panicked")
+
 // publisher passes a message to the destination and tells the writes that
 // wait for it.
 type publisher struct{ b *Buffer }
@@ -148,6 +155,7 @@ func (p publisher) Publish(ctx context.Context, m outbox.Message) error {
 	defer func() {
 		if v := recover(); v != nil {
 			b.failed(fmt.Sprintf("destination panicked: %v", v))
+			b.setCause(fmt.Errorf("%w: %v", errPanicked, v))
 			panic(v) // the relay recovers it and counts the attempt
 		}
 	}()
@@ -157,11 +165,13 @@ func (p publisher) Publish(ctx context.Context, m outbox.Message) error {
 		b.delivery(b.clk.Now().UTC())
 		b.resolve(m, nil)
 	case errors.Is(ctx.Err(), context.Canceled):
-		// Run is stopping; this says nothing about the destination.
+		// Run or Flush is stopping; this says nothing about the destination.
 	default:
 		b.failed(err.Error())
 		if backoff.IsPermanent(err) {
 			b.resolve(m, ErrRefused)
+		} else {
+			b.setCause(err)
 		}
 	}
 	return err

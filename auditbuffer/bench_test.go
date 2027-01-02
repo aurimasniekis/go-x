@@ -33,3 +33,17 @@ func BenchmarkWriteParallel(b *testing.B) {
 		}
 	})
 }
+
+func BenchmarkFlush(b *testing.B) {
+	buf := newBuffer(b, tempDB(b), auditbuffer.To(&destination{}))
+	i := 0
+	for b.Loop() {
+		i++
+		if err := buf.Write(context.Background(), event(strconv.Itoa(i))); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := buf.Flush(context.Background()); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
