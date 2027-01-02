@@ -1209,6 +1209,8 @@ func TestIntegrationKindConformance(t *testing.T) {
 	options := []kubernetes.Option{
 		images, kubernetes.WithGateTimeout(time.Minute), kubernetes.WithLostAfter(10 * time.Second),
 		kubernetes.WithCallTimeout(10 * time.Second),
+		// The suite prepares many workloads, and has a time limit.
+		kubernetes.WithRounds(2),
 	}
 	policy := func(name string) string {
 		return "/apis/networking.k8s.io/v1/namespaces/" + s.work + "/networkpolicies/" + name
