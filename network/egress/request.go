@@ -17,6 +17,8 @@ import (
 	policy "github.com/aurimasniekis/go-x/policy/core"
 )
 
+const reasonApproval = "this operation needs an approval"
+
 // request decides one HTTP request or WebSocket upgrade. It leaves in rules the ones its verdict
 // was made with.
 func (d *Decider) request(ctx context.Context, rules *current, op gateway.Operation, first bool) (gateway.Verdict, error) {
@@ -26,6 +28,10 @@ func (d *Decider) request(ctx context.Context, rules *current, op gateway.Operat
 	}
 	if d.approvals == nil {
 		return refuse(CodeApprovalUnavailable, "an approval is required and none can be given here"), nil
+	}
+	if rules.record != nil {
+		// An explanation neither files nor spends.
+		return refuse(CodeApprovalRequired, reasonApproval), nil
 	}
 	if !first {
 		return d.stillApproved(ctx, *rules, op, r, verdict)
@@ -63,6 +69,7 @@ func (d *Decider) weigh(ctx context.Context, rules current, op gateway.Operation
 		Method: op.Method, Scheme: op.Scheme, Path: op.Path, Query: op.Query,
 		Name: op.Name, Resource: op.Resource, WebSocket: upgrade,
 	}
+	in.Endpoint = op.Endpoint
 	r, err := d.judge(ctx, rules, in, false)
 	if err != nil {
 		return r, gateway.Verdict{}, err
@@ -84,8 +91,19 @@ func (d *Decider) weigh(ctx context.Context, rules current, op gateway.Operation
 		return r, refuse(CodeWebSocket, "no rule allows a WebSocket here"), nil
 	case r.maxBody != nil:
 		return r, refuse(CodeWebSocket, "a body limit cannot be carried out on a WebSocket"), nil
+	case r.maxResponse != nil:
+		return r, refuse(CodeWebSocket, "a response limit cannot be carried out on a WebSocket"), nil
 	}
-	verdict := gateway.Verdict{Allow: true, Credential: r.credential, AuditRequired: r.audit || r.credential != "", Upgrade: upgrade}
+	verdict := gateway.Verdict{
+		Allow: true, Credential: r.credential, AuditRequired: r.audit || r.credential != "", Upgrade: upgrade,
+		RequestHeaders: r.requestHeaders.transform(), ResponseHeaders: r.responseHeaders.transform(),
+	}
+	if r.maxResponse != nil {
+		verdict.MaxResponse = *r.maxResponse
+		if verdict.MaxResponse == 0 {
+			verdict.MaxResponse = -1 // the gateway reads 0 as no limit
+		}
+	}
 	if r.maxBody != nil {
 		verdict.MaxBody = *r.maxBody
 		if verdict.MaxBody == 0 {
@@ -120,7 +138,13 @@ func asked(rules current, r ruling) approval.Requirement {
 	req := requirement(r.approvals)
 	req.Revision = rules.revision()
 	req.PolicyDigest = digestOf(slices.Compact(slices.Sorted(slices.Values(r.digests))))
-	req.Permission = digestOf([]any{r.credential, r.maxBody, r.audit})
+	permission := []any{r.credential, r.maxBody, r.audit}
+	// Only where there are any, so that an approval given without them still
+	// covers the same.
+	if r.inspects() {
+		permission = append(permission, r.requestHeaders.transform(), r.responseHeaders.transform(), r.maxResponse)
+	}
+	req.Permission = digestOf(permission)
 	return req
 }
 
@@ -136,7 +160,7 @@ func (d *Decider) approve(ctx context.Context, rules current, op gateway.Operati
 	case err != nil:
 		return gateway.Verdict{}, fmt.Errorf("%w: request: %w", ErrApprovals, err)
 	}
-	pending := refuse(CodeApprovalRequired, "this operation needs an approval")
+	pending := refuse(CodeApprovalRequired, reasonApproval)
 	pending.Details = map[string]string{DetailApprovalID: filed.ID}
 	if filed.State != approval.Approved {
 		return pending, nil
@@ -164,7 +188,7 @@ func (d *Decider) approve(ctx context.Context, rules current, op gateway.Operati
 	}
 	spent = true
 	d.flows.commit(key, approvedFlow{
-		approval: filed.ID, request: requestDigest(op, r.credential),
+		approval: filed.ID, request: requestDigest(op, r),
 		under: spentUnder(used.Requirement, req), use: used.Requirement.Uses - used.UsesLeft, seen: d.clock.Now(),
 	})
 	return verdict, nil
@@ -186,9 +210,9 @@ func spentUnder(stored, asked approval.Requirement) approval.Requirement {
 // withdrawn since. A re-decision may be of a request that has not been sent, so
 // this holds for every one.
 func (d *Decider) stillApproved(ctx context.Context, rules current, op gateway.Operation, r ruling, verdict gateway.Verdict) (gateway.Verdict, error) {
-	unapproved := refuse(CodeApprovalRequired, "this operation needs an approval")
+	unapproved := refuse(CodeApprovalRequired, reasonApproval)
 	now := d.clock.Now()
-	flow, ok := d.flows.get(flowKey(op), requestDigest(op, r.credential), now)
+	flow, ok := d.flows.get(flowKey(op), requestDigest(op, r), now)
 	if !ok {
 		return unapproved, nil
 	}
@@ -255,7 +279,8 @@ func satisfies(flow approvedFlow, now approval.Requirement, approvedAt, at time.
 }
 
 // operation is what an approver agrees to: everything the Decider knows that
-// changes the effect. Request headers are not part of it.
+// changes the effect. Of the request headers only what the rules set and remove
+// is part of it, not what the client sends.
 func (d *Decider) operation(op gateway.Operation, r ruling, body [32]byte) approval.Operation {
 	address := net.JoinHostPort(op.Host, strconv.Itoa(int(op.Port)))
 	parameters := map[string]any{
@@ -268,6 +293,13 @@ func (d *Decider) operation(op gateway.Operation, r ruling, body [32]byte) appro
 	// An approval of a GET is not one of a WebSocket opened by the same GET.
 	if op.Protocol == gateway.ProtocolWebSocket {
 		parameters["protocol"] = op.Protocol
+	}
+	if op.Endpoint != "" {
+		parameters["endpoint"] = op.Endpoint
+	}
+	if !r.requestHeaders.empty() {
+		t := r.requestHeaders.transform()
+		parameters["request_headers"] = map[string]any{"set": t.Set, "remove": t.Remove}
 	}
 	if op.Name != "" {
 		parameters["name"] = op.Name
@@ -294,7 +326,10 @@ func digestOf(v any) string {
 }
 
 // requestDigest tells the requests of a flow apart, without the body, together
-// with the credential they were approved for.
-func requestDigest(op gateway.Operation, credential string) string {
-	return digestOf([]any{op.Protocol, op.Host, op.Port, op.Scheme, op.Method, op.Path, op.Query, credential})
+// with the credential and the request headers they were approved for.
+func requestDigest(op gateway.Operation, r ruling) string {
+	return digestOf([]any{
+		op.Protocol, op.Endpoint, op.Host, op.Port, op.Scheme, op.Method, op.Path, op.Query,
+		r.credential, r.requestHeaders.transform(),
+	})
 }

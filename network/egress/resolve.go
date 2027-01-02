@@ -22,7 +22,7 @@ type Resolution struct {
 // nothing else: the connection is decided again.
 //
 // The name is compared in lower case without a trailing dot. A rule that asks
-// for an approval, a credential or a body limit refuses. Errors are those of
+// for an approval, a credential, a limit or a header transform refuses. Errors are those of
 // [Decider.Decide].
 func (d *Decider) Resolve(ctx context.Context, id gateway.Identity, name string) (Resolution, error) {
 	if err := ctx.Err(); err != nil {
@@ -40,7 +40,7 @@ func (d *Decider) Resolve(ctx context.Context, id gateway.Identity, name string)
 	if err != nil {
 		return Resolution{}, err
 	}
-	if r.effect != policy.EffectAllow || r.credential != "" || len(r.approvals) > 0 || r.maxBody != nil {
+	if r.effect != policy.EffectAllow || r.credential != "" || len(r.approvals) > 0 || r.maxBody != nil || r.inspects() {
 		return Resolution{}, nil
 	}
 	return Resolution{Allow: true, AuditRequired: r.audit}, nil

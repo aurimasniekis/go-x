@@ -35,6 +35,7 @@ required mode also `WithTunnelExceptions`. With the passthrough
 | `subject.id`, `subject.tenant`, `subject.attributes` | the identity the gateway established |
 | `destination.host`, `destination.port` | where the operation goes; the host is lower case without a trailing dot |
 | `service` | what `WithService` says about the destination, or `""` |
+| `endpoint` | the name of the [service endpoint](#service-endpoints) the request came to, or `""` |
 | `request.method`, `scheme`, `path`, `query` | the request as it goes upstream |
 | `request.name`, `request.resource` | from the gateway's classifier; `""` and empty when it does not know the request |
 | `request.websocket` | true for a request to upgrade to WebSocket |
@@ -87,6 +88,9 @@ connection be tunneled past it. They work on other attributes.
 | `tls.mode` | `mode`: `inspect` or `passthrough` | two different ones: no decision |
 | `audit.require` | none | |
 | `websocket.allow` | none | |
+| `headers.request` | `set` (name: value), `remove` (names) | all of them; see [Headers](#headers) |
+| `headers.response` | the same | the same |
+| `limit.response` | `max` bytes, 0 for none | the smallest |
 
 No other obligation type compiles, also one registered with an engine option,
 and neither does a parameter this package cannot carry out. None of these types
@@ -98,6 +102,72 @@ inspected; see [TLS inspection](inspection.md). `Rules.Warnings` names such a
 rule, also one with `websocket.allow`, if it compares `action` with
 `network.connect` by `==` or `in`; another way of naming the action is not
 recognized.
+
+## Service endpoints
+
+A request to a service endpoint of gateway/core is judged like any request,
+with the scheme, host, port and path that go upstream, so a rule about the host
+applies to it too. `endpoint` is the endpoint's name:
+
+```text
+action == "http.request" && endpoint == "models" && request.method == "POST"
+```
+
+To allow a destination only without an endpoint, test `endpoint == ""`. A name
+that no rule allows is refused like anything else.
+
+## Headers
+
+```yaml
+obligations:
+  - type: headers.request
+    parameters:
+      set: {X-Team: build}
+      remove: [X-Debug]
+  - type: headers.response
+    parameters: {remove: [Server]}
+```
+
+The obligations of all rules and layers that a decision takes are combined, and
+the order they come in changes nothing: every removed name, and every set one.
+Names are matched without regard to case, and `_` stands for `-`. Two values
+for one name, or a name both set and removed, give no decision, which refuses;
+within one rule that does not compile. Which rules a decision takes within one
+policy is up to the policy's strategy.
+
+**A value is not a place for a secret.** It is stored with the policy, shown by
+`Explain` and, for a request header, to approvers. Credentials are attached by
+`credential.use`. A rule does not compile when it names a header that
+[gateway/core never changes](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#HeaderTransform),
+or sets one whose name contains `token`, `secret`, `password`, `passwd`,
+`apikey`, `credential`, `authorization` or `cookie` (dashes and underscores
+aside). That reads names only: a secret under another name is not recognized.
+
+Two refusals happen only in the gateway, with the code `transform_refused`: a
+header named with `gateway.WithCredentialHeaders`, and on an endpoint a response
+transform of `Location`, `Content-Location` or `Refresh`.
+
+## Response limit
+
+`limit.response` is the most bytes of response body the client gets, as
+`Verdict.MaxResponse` of gateway/core counts them. Without the obligation
+nothing is limited.
+
+## What needs inspection
+
+Header transforms and a response limit work on `http.request` only. A tunnel is
+refused when they apply to it, and a name lookup too, so test the action first.
+A response limit also refuses a WebSocket upgrade, with `websocket_refused`.
+These do not compile, since they could never be carried out:
+
+- a transform or a limit in a rule that also demands `tls.mode: passthrough`,
+  or whose condition names `network.connect` and not `http.request`,
+- `limit.response` beside `websocket.allow`, or in a rule whose condition has
+  `request.websocket` as one of its `&&` terms.
+
+Open flows keep running while what applies to them gives the same transforms. A
+published change of them, or a lower limit, cuts the flows at their next
+re-decision.
 
 ## WebSocket
 
@@ -115,8 +185,8 @@ request. To run it also needs a rule that says so:
       - type: websocket.allow
 ```
 
-For a request the gateway sees, no other allow permits an upgrade, because the messages that follow are not
-decided or inspected. Without the obligation the upgrade is refused with code
+For a request the gateway sees, no other allow permits an upgrade, because the
+messages that follow are not decided or inspected. Without the obligation the upgrade is refused with code
 `websocket_refused`, and so is one that a body limit applies to: the limit
 could not be carried out. Only a grant layer may carry `websocket.allow`: in a
 guard layer or the emergency document it does not compile, since those only
@@ -187,9 +257,11 @@ The flow is the client's retry:
 
 An approval covers the tenant and identity, the parties of `WithParties`, the
 method, scheme, host, port, path, query, the SHA-256 of the body, the
-credential reference, the classifier's name and resource, and whether it is a
-WebSocket upgrade. Anything else is a
-different request. Request headers are **not** covered: a header such as
+credential reference, the classifier's name and resource, whether it is a
+WebSocket upgrade, the endpoint's name, and the request headers that the rules
+set and remove. Anything else is a different request. Whether the request may
+already have been sent upstream (`Operation.SentUpstream`) is not covered.
+Headers that the client sends are **not** covered: a header such as
 `X-HTTP-Method-Override` can change what an upstream does with an approved
 request. Refuse or strip such headers before they reach an upstream that obeys
 them.

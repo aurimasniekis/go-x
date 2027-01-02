@@ -16,6 +16,62 @@ end at their next re-decision.
 `WithDomains` gives identities their own source, for example one for each
 tenant, each with its own maximum age.
 
+### Open flows and the age of the rules
+
+An allowing Verdict tells the gateway when to decide its flow again
+(`Revalidate`), which replaces `gateway.WithRevalidate`. A Decider cannot ask a
+source for its maximum age, so state it with
+[Aged](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#Aged):
+
+```go
+decider, err := egress.New(
+    egress.Aged(rules, live.DefaultMaxAge),
+    egress.Aged(emergency, 10*time.Second),
+    egress.WithRevalidate(30*time.Second), // the ceiling; one minute by default
+)
+```
+
+With the age of both sets known, a flow is decided again when the first of them
+would go stale without a new confirmation, and at least every `WithRevalidate`.
+So an open flow ends when rules pass their maximum age, within the gateway's
+least interval of one second and the time a decision takes. Identity revocation
+and `Invalidate` work as before.
+
+Without it, for a source without `Aged` or without a `Status` method as
+`*live.Value` has one, every open flow is decided again **every second**. That
+is safe and costs a decision per flow per second. Mind that cost with many open
+flows: the gateway cuts a flow that gets no turn for its re-decision.
+
+- A longer age than the source enforces lets flows run on stale rules for the
+  difference. Give `WithClock` the clock of the sources.
+- `New` refuses an age that is not positive.
+- The interval replaces one set with `gateway.WithRevalidate`. If yours is
+  shorter than a minute, give `WithRevalidate` the same value, or flows with
+  aged sources are decided less often than before. It also bounds how soon a
+  change that was never passed to `Invalidate`, such as a revoked approval,
+  reaches a flow.
+
+## Asking why
+
+[Explain](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#Decider.Explain)
+takes the operation the gateway would pass and answers as `Decide` answers a
+first decision, by the same code, with the trace of every evaluation.
+`Explanation.Rules` lists the rules that matched or failed, with their layer
+and policy. It files and spends no approval and records nothing, so it says
+`approval_required` also where an approval already waits to be used, and it
+does not read the body. It needs no `FlowID`:
+
+```go
+e, err := decider.Explain(ctx, gateway.Operation{
+    Identity: id, Protocol: gateway.ProtocolHTTP, Entry: gateway.EntryProxy,
+    Host: "api.example.com", Port: 443, Scheme: "https",
+    Method: "GET", Path: "/items", Inspected: true,
+})
+```
+
+Traces hold what the rules read, the query and the identity's attributes among
+them. Show them to operators, not to the workload.
+
 Call `Gateway.Invalidate` when a source changes, as in the README.
 
 ## The emergency document
@@ -64,15 +120,17 @@ gateway's revalidation interval later.
 ## Limits
 
 - The protocols `http`, `connect` and `websocket` are judged, through the
-  explicit proxy, a transparent listener or, for `connect`, a forwarded port,
-  with the same answer. Any other entry or protocol is refused.
+  explicit proxy, a transparent listener, for `connect` a forwarded port, or for
+  requests a service endpoint. The rules see the endpoint's name; apart from
+  that the way in changes no answer. Any other entry or protocol is refused.
 - The messages of a WebSocket are not seen. A re-decision that no longer allows
   the upgrade, or that has a body limit, cuts the connection.
 - A tunnel shows the host and port only. It is opaque and can carry a WebSocket
   without `websocket.allow`. A rule that reads `request`, also
   `request.websocket`, and applies to the host refuses the tunnel; see
   [Writing rules](rules.md).
-- Rules do not see headers or bodies, and an approval does not cover headers.
+- Rules do not see headers or bodies, and an approval does not cover the
+  headers a client sends.
 - The reason text of a denying rule is shown to the client. Put no secrets in
   it.
 - An approval is spent before the request runs. If the gateway then refuses,

@@ -39,9 +39,32 @@ tenant, err := egress.InspectionPolicy("tenant-acme", egress.InspectionSettings{
 | `disabled` | passthrough |
 
 An exception only leaves the destination to the other layers. A tunnel still
-needs a grant that asks for it. Policy IDs must be unique across the whole set.
+needs a grant that asks for it.
 
-Two different demands give no decision, so a level below cannot turn off what
+## Tunnel exceptions of the gateway
+
+In the `required` mode the gateway tunnels only destinations of its own list,
+`gateway.WithTunnelExceptions`. Make it from the same settings, so that each
+destination is written once:
+
+```go
+excepted, err := egress.TunnelExceptions(organization, project)
+// ...
+gateway.WithTunnelExceptions(excepted)
+```
+
+Both are needed, and neither tunnels anything alone. The gateway's list is the
+floor that its operator fixes in code: no published rule can tunnel what is not
+on it. The settings are policy, per level, and can change without a restart; a
+destination they newly except is tunneled only after the gateway's list has it
+too. Policy IDs must be unique across the whole set.
+
+## A CONNECT to a host no rule names
+
+Where the connection will be inspected, a `CONNECT` is put to the guard layers
+only, so it **succeeds** for a host that no grant names. The requests inside it
+are decided one by one, and that is where such a host is refused. To refuse the
+connection itself, deny it on `network.connect` in a guard layer. Two different demands give no decision, so a level below cannot turn off what
 a level above demands.
 
 ## What happens
@@ -76,6 +99,7 @@ A tunnel is decided once, on the host and port, so it needs more:
 
 - every layer allows `network.connect` without an approval, a credential or a
   body limit, and
+- every layer asks for no header transform and no response limit, and
 - nothing about this destination needs the request. The rules are evaluated
   once more as `http.request` without `request`. The tunnel is refused if a rule
   fails, which is what reading the method or path does; or if a rule that
@@ -85,7 +109,9 @@ A tunnel is decided once, on the host and port, so it needs more:
   one does not hide what another asks.
 
 Write the host test before the request test. A rule that reads the request
-before it tests the host refuses every tunnel, not only those of its host.
+before it tests the host refuses every tunnel, not only those of its host. The
+refusal names the layer, policy and rule that stand against the tunnel, and the
+client sees that reason.
 
 A default of a grant policy does not count as a rule about the destination. A
 default deny of a guard policy does.

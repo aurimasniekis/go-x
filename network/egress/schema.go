@@ -31,6 +31,25 @@ const (
 	// ObligationBodyLimit limits the request body to {max} bytes; 0 allows
 	// none. The smallest of several applies.
 	ObligationBodyLimit = "limit.body"
+	// ObligationResponseLimit limits the body of the response to {max} bytes;
+	// 0 allows none. The smallest of several applies. Without it nothing is
+	// limited. It cannot be carried out in a tunnel or on a WebSocket.
+	ObligationResponseLimit = "limit.response"
+	// ObligationRequestHeaders changes the headers of the request that goes
+	// upstream: {set: {name: value}, remove: [name]}, at least one of them.
+	// Several are combined, whatever their order: every removed name and every
+	// set one. Two values for one name, or a name both set and removed, give
+	// no decision. Names are matched as gateway.HeaderTransform matches them.
+	//
+	// A value is part of the policy: it is stored with it, shown by
+	// [Decider.Explain] and to approvers. It must not be a secret; credentials
+	// are attached with [ObligationCredential]. Rules that set a header whose
+	// name says it holds one do not compile, and neither do rules for a header
+	// the gateway never changes. That check reads names only.
+	ObligationRequestHeaders = "headers.request"
+	// ObligationResponseHeaders is [ObligationRequestHeaders] for the response
+	// that goes to the client.
+	ObligationResponseHeaders = "headers.response"
 	// ObligationTLS demands how a connection is handled: {mode}, [TLSInspect]
 	// or [TLSPassthrough]. Two different demands give no decision.
 	ObligationTLS = "tls.mode"
@@ -57,7 +76,8 @@ const (
 // Input is what a rule sees. Its fields are the attributes of an expression:
 // action, subject.id, destination.host, request.method and so on.
 //
-// Subject, Destination and Service come from the application and the gateway.
+// Subject, Destination, Endpoint and Service come from the application and the
+// gateway.
 // Request holds what the caller sent, and is absent where the gateway cannot
 // see it: for [ActionConnect], [ActionResolve] and when passthrough is checked.
 // A rule that reads an absent attribute fails, which refuses. Rules that read
@@ -72,8 +92,11 @@ type Input struct {
 	Subject     Subject     `json:"subject"`
 	Destination Destination `json:"destination"`
 	// Service is what [WithService] says about the destination, or "".
-	Service string   `json:"service"`
-	Request *Request `json:"request,omitempty"`
+	Service string `json:"service"`
+	// Endpoint is the name of the service endpoint of gateway/core that the
+	// request came to, or "" for every other way in.
+	Endpoint string   `json:"endpoint"`
+	Request  *Request `json:"request,omitempty"`
 }
 
 // Subject is the identity the gateway established.
@@ -124,16 +147,22 @@ func ObligationTypes() []policy.Option {
 	object := func(fields map[string]*policy.Schema) *policy.Schema {
 		return &policy.Schema{Type: policy.TypeObject, Fields: fields}
 	}
+	headers := object(map[string]*policy.Schema{
+		"set":    {Type: policy.TypeObject, Open: true, Items: str},
+		"remove": {Type: policy.TypeList, Items: str},
+	})
+	maxBytes := object(map[string]*policy.Schema{"max": {Type: policy.TypeInt, Required: true}})
 	return []policy.Option{
+		policy.WithObligationType(ObligationRequestHeaders, headers, policy.Repeat),
+		policy.WithObligationType(ObligationResponseHeaders, headers, policy.Repeat),
+		policy.WithObligationType(ObligationResponseLimit, maxBytes, policy.Repeat),
 		policy.WithObligationType(ObligationCredential, object(map[string]*policy.Schema{"reference": required}), policy.Single),
 		policy.WithObligationType(ObligationApproval, object(map[string]*policy.Schema{
 			"approvers": required, "count": number, "uses": number, "valid_for": str, "decide_in": str,
 			"exclude_originator": flag, "exclude_owner": flag, "distinct_approvers": flag,
 			"min_groups": number, "allow_self_approval": flag, "invalidation": str,
 		}), policy.Repeat),
-		policy.WithObligationType(ObligationBodyLimit, object(map[string]*policy.Schema{
-			"max": {Type: policy.TypeInt, Required: true},
-		}), policy.Repeat),
+		policy.WithObligationType(ObligationBodyLimit, maxBytes, policy.Repeat),
 		policy.WithObligationType(ObligationTLS, object(map[string]*policy.Schema{"mode": required}), policy.Single),
 		policy.WithObligationType(ObligationAudit, nil, policy.Repeat),
 		policy.WithObligationType(ObligationWebSocket, nil, policy.Repeat),

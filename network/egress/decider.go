@@ -3,6 +3,7 @@ package egress
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"time"
 
 	approval "github.com/aurimasniekis/go-x/approval/core"
@@ -39,8 +40,9 @@ const (
 	CodeTLSMode = "tls_mode"
 	// CodeTunnel: a tunnel was asked for and a rule has to see inside.
 	CodeTunnel = "tunnel_refused"
-	// CodeWebSocket: no rule allows the WebSocket, or a body limit applies to
-	// it, which the messages after an upgrade cannot be held to.
+	// CodeWebSocket: no rule allows the WebSocket, or a limit on a request or
+	// response body applies to it, which the messages after an upgrade cannot
+	// be held to.
 	CodeWebSocket = "websocket_refused"
 )
 
@@ -58,7 +60,8 @@ const (
 
 // Source serves the current rules, refusing when it cannot vouch for them.
 // *live.Value[*Rules] from policy/live is one: its maximum age, one minute by
-// default, is how old the rules may be.
+// default, is how old the rules may be. Wrap it with [Aged] to state that age;
+// without it open flows are decided again every second.
 type Source interface {
 	Get() (live.Snapshot[*Rules], error)
 }
@@ -93,6 +96,7 @@ type Decider struct {
 	service             func(host string, port uint16) string
 	clock               clock.Clock
 	maxBody             int64
+	revalidate          time.Duration
 	flows               flowMemory
 }
 
@@ -101,17 +105,24 @@ type Option func(*Decider) error
 
 // New returns a Decider over the rules of policies, made with [Compile], and of
 // emergency, made with [CompileEmergency]. Both are required. It returns an
-// error wrapping [ErrInvalidOption] for a nil source or a bad option.
+// error wrapping [ErrInvalidOption] for a nil source, an [AgedSource] whose
+// maximum age is not positive, or a bad option.
 //
 // While either source refuses, is stale or has not loaded, so does the
 // Decider. Give the emergency source a shorter maximum age than the other.
 func New(policies, emergency Source, opts ...Option) (*Decider, error) {
 	d := &Decider{
 		policies: policies, emergency: emergency, clock: clock.System(), maxBody: defaultMaxApprovedBody,
-		flows: flowMemory{limit: defaultMaxApprovedFlows, tenantLimit: defaultMaxTenantFlows},
+		revalidate: defaultRevalidate,
+		flows:      flowMemory{limit: defaultMaxApprovedFlows, tenantLimit: defaultMaxTenantFlows},
 	}
 	if policies == nil || emergency == nil {
 		return nil, fmt.Errorf("%w: both rule sources are required", ErrInvalidOption)
+	}
+	for _, source := range []Source{policies, emergency} {
+		if a, ok := source.(AgedSource); ok && a.MaxAge() <= 0 {
+			return nil, fmt.Errorf("%w: a maximum age has to be positive", ErrInvalidOption)
+		}
 	}
 	for _, opt := range opts {
 		if err := opt(d); err != nil {
@@ -122,13 +133,39 @@ func New(policies, emergency Source, opts ...Option) (*Decider, error) {
 }
 
 // WithApprovals sets where approvals are filed and spent. Default: none, and an
-// operation that needs one is refused.
+// operation that needs one is refused. A nil value, also a nil pointer in the
+// interface, is an error wrapping [ErrInvalidOption].
 func WithApprovals(a Approvals) Option {
 	return func(d *Decider) error {
-		if a == nil {
-			return fmt.Errorf("%w: WithApprovals needs a value", ErrInvalidOption)
+		if a == nil || nilPointer(a) {
+			return fmt.Errorf("%w: WithApprovals needs a value, not nil; leave the option out to have none", ErrInvalidOption)
 		}
 		d.approvals = a
+		return nil
+	}
+}
+
+// nilPointer reports a nil value that is not a nil interface.
+func nilPointer(v any) bool {
+	switch r := reflect.ValueOf(v); r.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Func, reflect.Chan, reflect.Slice, reflect.Interface:
+		return r.IsNil()
+	default:
+		return false
+	}
+}
+
+// WithRevalidate sets the longest the gateway may wait before it decides an
+// open flow again, which every allowing Verdict asks for and which replaces
+// gateway.WithRevalidate: give both the same value. It is used while the age of
+// the rules allows it (see [Aged]). Default: one minute. The least is one
+// second.
+func WithRevalidate(interval time.Duration) Option {
+	return func(d *Decider) error {
+		if interval < minRevalidate {
+			return fmt.Errorf("%w: WithRevalidate below %s", ErrInvalidOption, minRevalidate)
+		}
+		d.revalidate = interval
 		return nil
 	}
 }
@@ -186,9 +223,11 @@ func WithService(name func(host string, port uint16) string) Option {
 	}
 }
 
-// WithClock sets the clock of the now variable of rules and of the memory of
-// approved flows. Default: clock.System(). The freshness of rules is that of
-// their sources and the validity of approvals that of their manager.
+// WithClock sets the clock of the now variable of rules, of the memory of
+// approved flows and of the revalidation interval. Default: clock.System().
+// Give it the clock of the sources, whose confirmation times it is compared
+// with. The freshness of rules is that of their sources and the validity of
+// approvals that of their manager.
 func WithClock(c clock.Clock) Option {
 	return func(d *Decider) error {
 		if c == nil {
@@ -261,7 +300,18 @@ func WithMaxApprovedFlowsPerTenant(n int) Option {
 // This is about requests the gateway sees. A tunnel is opaque and can carry a
 // WebSocket without the obligation.
 //
-// How the client reached the gateway, Operation.Entry, changes no answer.
+// How the client reached the gateway, Operation.Entry, changes no answer. The
+// rules see the name of a service endpoint, Operation.Endpoint, and can judge by
+// it. Operation.SentUpstream changes nothing and is no part of an approval.
+//
+// The header transforms and the response limit of the rules are in
+// Verdict.RequestHeaders, ResponseHeaders and MaxResponse. Rules that do not
+// change give the same ones at every decision of a flow.
+//
+// An allowing Verdict sets Revalidate so that the flow is decided again no
+// later than when either rule set goes stale, and at least every
+// [WithRevalidate]. While the age of a set is not known (see [Aged]) that is
+// every second.
 //
 // Verdict.Revision names both rule sets that were used, as the revision of the
 // rules, "+" and the revision of the emergency document.
@@ -269,6 +319,12 @@ func (d *Decider) Decide(ctx context.Context, op gateway.Operation, first bool) 
 	if err := ctx.Err(); err != nil {
 		return gateway.Verdict{}, fmt.Errorf("egress: decide: %w", err)
 	}
+	return d.decide(ctx, op, first, nil)
+}
+
+// decide is Decide and, with a recorder, Explain: the latter keeps what was
+// evaluated and touches no approval.
+func (d *Decider) decide(ctx context.Context, op gateway.Operation, first bool, record *recorder) (gateway.Verdict, error) {
 	if err := supported(op); err != nil {
 		return gateway.Verdict{}, err
 	}
@@ -276,6 +332,7 @@ func (d *Decider) Decide(ctx context.Context, op gateway.Operation, first bool) 
 	if err != nil {
 		return gateway.Verdict{}, err
 	}
+	rules.record = record
 	var verdict gateway.Verdict
 	if op.Protocol == gateway.ProtocolConnect {
 		verdict, err = d.connect(ctx, rules, op)
@@ -285,6 +342,12 @@ func (d *Decider) Decide(ctx context.Context, op gateway.Operation, first bool) 
 	if err != nil {
 		return gateway.Verdict{}, err
 	}
+	if verdict.Allow {
+		// What a flow of an approval asks for is the shorter of the two.
+		if interval := d.revalidation(rules); verdict.Revalidate == 0 || interval < verdict.Revalidate {
+			verdict.Revalidate = interval
+		}
+	}
 	verdict.Revision = rules.revision()
 	return verdict, nil
 }
@@ -293,9 +356,10 @@ func (d *Decider) Decide(ctx context.Context, op gateway.Operation, first bool) 
 func supported(op gateway.Operation) error {
 	var what string
 	switch {
-	case op.Entry != gateway.EntryProxy && op.Entry != gateway.EntryTransparent &&
-		(op.Entry != gateway.EntryForward || op.Protocol != gateway.ProtocolConnect):
+	case !knownEntry(op):
 		what = fmt.Sprintf("entry %q", op.Entry)
+	case (op.Endpoint != "") != (op.Entry == gateway.EntryEndpoint):
+		what = "an endpoint name and an entry that do not match"
 	case !isRequest(op) && op.Protocol != gateway.ProtocolConnect:
 		what = fmt.Sprintf("protocol %q", op.Protocol)
 	case op.Identity.ID == "":
@@ -311,6 +375,19 @@ func supported(op gateway.Operation) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", ErrUnsupported, what)
+}
+
+// knownEntry reports an entry that this package judges for the protocol.
+func knownEntry(op gateway.Operation) bool {
+	switch op.Entry {
+	case gateway.EntryProxy, gateway.EntryTransparent:
+		return true
+	case gateway.EntryForward:
+		return op.Protocol == gateway.ProtocolConnect
+	case gateway.EntryEndpoint:
+		return isRequest(op)
+	}
+	return false
 }
 
 // isRequest reports an operation with the parts of a request.
@@ -344,6 +421,10 @@ func (d *Decider) rules(id gateway.Identity) (current, error) {
 		}
 		return r, nil
 	}
+	fresh := [2]freshness{freshnessOf(source), freshnessOf(d.emergency)}
+	if a, ok := source.(AgedSource); ok && a.MaxAge() <= 0 {
+		return current{}, fmt.Errorf("%w: a maximum age has to be positive", ErrPolicyUnavailable)
+	}
 	main, err := get(source, false, "rules")
 	if err != nil {
 		return current{}, err
@@ -352,7 +433,7 @@ func (d *Decider) rules(id gateway.Identity) (current, error) {
 	if err != nil {
 		return current{}, err
 	}
-	return current{main, emergency}, nil
+	return current{main: main, emergency: emergency, fresh: fresh}, nil
 }
 
 // input is what the rules see of a destination.

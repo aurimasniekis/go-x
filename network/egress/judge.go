@@ -9,7 +9,12 @@ import (
 )
 
 // current is the rules one decision is made with.
-type current struct{ main, emergency *Rules }
+type current struct {
+	main, emergency *Rules
+
+	fresh  [2]freshness // of main and emergency
+	record *recorder    // of an Explain; nil for a decision
+}
 
 // revision names both sets.
 func (c current) revision() string { return c.main.revision + "+" + c.emergency.revision }
@@ -33,8 +38,8 @@ func (d *Decider) judge(ctx context.Context, rules current, in Input, guardsOnly
 	}
 	out := ruling{effect: policy.EffectAllow}
 	var obligations []policy.Obligation
-	for _, prog := range []*policy.Program{main, rules.emergency.guards} {
-		decision, err := prog.Evaluate(ctx, in, policy.At(d.clock.Now()))
+	for i, prog := range []*policy.Program{main, rules.emergency.guards} {
+		decision, err := d.evaluate(ctx, rules.record, i == 1, prog, in)
 		if err != nil {
 			return ruling{}, fmt.Errorf("%w: %w", ErrIndeterminate, err)
 		}
@@ -70,55 +75,90 @@ func tlsConflict(err error) bool {
 	return ok && conflict.Type == ObligationTLS
 }
 
+// blocker is the rule that keeps a host from being tunneled.
+type blocker struct {
+	layer, policy, rule string // rule "" is the default of the policy
+	failed              bool   // it could not be evaluated without the request
+}
+
+// String names the rule, for the reason of a refusal.
+func (b *blocker) String() string {
+	if b.policy == "" {
+		return "the rules cannot be evaluated without the request"
+	}
+	rule := "the default"
+	if b.rule != "" {
+		rule = fmt.Sprintf("rule %q", b.rule)
+	}
+	where := fmt.Sprintf("%s of policy %q in layer %q", rule, b.policy, b.layer)
+	if b.failed {
+		return where + " cannot be evaluated without the request; if it reads request before it tests " +
+			"destination.host, put the host test first: conditions are read left to right"
+	}
+	return where + " applies to this host and has to see the request"
+}
+
 // looksInside says why the host of in cannot be tunneled: a rule would have to
 // see the request. It evaluates in as a request whose content is absent, and
 // refuses when a rule fails for that, or a rule that applies asks for anything
-// a tunnel cannot carry out.
-func (d *Decider) looksInside(ctx context.Context, rules current, in Input) (bool, error) {
+// a tunnel cannot carry out. found is the rule that stands against the tunnel,
+// if refused.
+func (d *Decider) looksInside(ctx context.Context, rules current, in Input) (found blocker, refused bool, _ error) {
 	in.Action, in.Request = ActionRequest, nil
 	// The guards, and each grant policy on its own: in one evaluation a denial
 	// ends the asking, and which policies are then left out depends on their
 	// order.
-	for _, set := range []*Rules{rules.main, rules.emergency} {
+	for i, set := range []*Rules{rules.main, rules.emergency} {
 		for _, prog := range append([]*policy.Program{set.guards}, set.grants...) {
 			_, trace, err := prog.Explain(ctx, in, policy.At(d.clock.Now()))
-			if err != nil {
-				if ctx.Err() != nil {
-					return true, fmt.Errorf("%w: %w", ErrIndeterminate, err)
-				}
-				return true, nil
+			rules.record.add(i == 1, in.Action, trace)
+			if err != nil && ctx.Err() != nil {
+				return blocker{}, true, fmt.Errorf("%w: %w", ErrIndeterminate, err)
 			}
-			if needsContent(set, trace) {
-				return true, nil
+			rule := needsContent(set, trace)
+			if rule == nil && err != nil {
+				// No rule is named as failed; refuse all the same.
+				rule = &blocker{failed: true}
+			}
+			if rule != nil {
+				return *rule, true, nil
 			}
 		}
 	}
-	return false, nil
+	return blocker{}, false, nil
 }
 
-func needsContent(rules *Rules, trace *policy.Trace) bool {
+// needsContent returns the first rule that failed, and without one the first
+// that asks for the request.
+func needsContent(rules *Rules, trace *policy.Trace) *blocker {
+	if trace == nil {
+		return nil
+	}
+	var applies *blocker
 	for _, l := range trace.Layers {
 		for _, p := range l.Policies {
 			for _, r := range p.Rules {
 				switch r.State {
 				case policy.StateFailed:
-					return true
+					return &blocker{layer: l.Name, policy: p.ID, rule: r.ID, failed: true}
 				case policy.StateMatched:
 				default:
 					continue
 				}
+				if applies != nil {
+					continue
+				}
 				info, known := rules.rules[ruleKey{l.Name, p.ID, r.ID}]
 				switch {
-				case !known, info.needsContent, info.effect == policy.EffectRequireApproval:
-					return true
-				case info.effect == policy.EffectDeny && (r.ID != "" || info.mode == policy.Guard):
+				case !known, info.needsContent, info.effect == policy.EffectRequireApproval,
 					// A default of a grant policy is not a rule about this
 					// host: it is what every policy says of what it does not
 					// list.
-					return true
+					info.effect == policy.EffectDeny && (r.ID != "" || info.mode == policy.Guard):
+					applies = &blocker{layer: l.Name, policy: p.ID, rule: r.ID}
 				}
 			}
 		}
 	}
-	return false
+	return applies
 }
