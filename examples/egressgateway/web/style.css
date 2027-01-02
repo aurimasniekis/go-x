@@ -1,0 +1,8 @@
+body { font-family: system-ui, sans-serif; margin: 2rem; max-width: 80rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #ccc; padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
+textarea { width: 100%; font-family: monospace; }
+pre { white-space: pre-wrap; }
+form { display: inline; }
+.card { border: 1px solid #ccc; padding: 0.5rem; margin-bottom: 0.5rem; }
+.problem { color: #a00; }
