@@ -87,7 +87,8 @@ func WithPreflightTTL(d time.Duration) Option {
 	}
 }
 
-// WithRevokeTimeout bounds the wait for [Grant.Revoke], and for removing what
+// WithRevokeTimeout bounds one call of [Grant.Revoke], the wait of
+// [Workload.Revoke] and [Workload.Close] for the revocation, and removing what
 // a failed start left. Default [DefaultRevokeTimeout].
 func WithRevokeTimeout(d time.Duration) Option {
 	return func(c *config) error {

@@ -253,7 +253,15 @@ func TestSpecProfile(t *testing.T) {
 		err       error
 	}{
 		{"zero", workload.Isolation{}, base, nil},
-		{"repeats a waiver", workload.Isolation{Profile: waive(isolation.NoHost)}, base, nil},
+		{"lists one waiver: the whole list", workload.Isolation{Profile: waive(isolation.NoHost)}, isolation.Profile{
+			Waive: map[isolation.Guarantee]string{isolation.NoHost: "reason one"},
+		}, nil},
+		{"lists no waiver", workload.Isolation{Profile: isolation.Profile{
+			Waive: map[isolation.Guarantee]string{},
+		}}, isolation.Profile{}, nil},
+		{"lists one and requires it", workload.Isolation{
+			Profile: waive(isolation.NoHost), Require: []isolation.Guarantee{isolation.NoHost},
+		}, isolation.Profile{}, nil},
 		{"adds a waiver", workload.Isolation{Profile: waive(isolation.NoRouting)}, isolation.Profile{}, workload.ErrWidens},
 		{"requires one", workload.Isolation{Require: []isolation.Guarantee{isolation.NoHost}}, isolation.Profile{
 			Waive: map[isolation.Guarantee]string{isolation.NoVsock: "reason two"},
@@ -328,6 +336,12 @@ func TestUnknownNamesRefuse(t *testing.T) {
 		{"proxy without names", func(s *workload.Spec) { s.Gateway.NoTransparent, s.Gateway.NoDNS = true, true }, []error{workload.ErrInvalidSpec}},
 		{"long ID", func(s *workload.Spec) { s.ID = strings.Repeat("a", 129) }, []error{workload.ErrInvalidSpec}},
 		{"control character in the ID", func(s *workload.Spec) { s.ID = "a\nb" }, []error{workload.ErrInvalidSpec}},
+		{"ID that is not UTF-8", func(s *workload.Spec) { s.ID = "a\xff" }, []error{workload.ErrInvalidSpec}},
+		{"control character in the tenant", func(s *workload.Spec) { s.Tenant = "a\nb" }, []error{workload.ErrInvalidSpec}},
+		{"tenant that is not UTF-8", func(s *workload.Spec) { s.Tenant = "a\xff" }, []error{workload.ErrInvalidSpec}},
+		{"control character in a label name", func(s *workload.Spec) { s.Labels = map[string]string{"a\x00": ""} }, []error{workload.ErrInvalidSpec}},
+		{"label that is not UTF-8", func(s *workload.Spec) { s.Labels = map[string]string{"a": "\xff"} }, []error{workload.ErrInvalidSpec}},
+		{"generation", func(s *workload.Spec) { s.Generation = 7 }, []error{workload.ErrInvalidSpec}},
 		{"policy", func(s *workload.Spec) { s.Policies = []string{"registry", "everything"} }, []error{workload.ErrUnknownPolicy}},
 	}
 	for _, tt := range tests {
@@ -360,7 +374,9 @@ func TestInvalidGrant(t *testing.T) {
 		spec   workload.Gateway
 	}{
 		{name: "no token", change: func(g *workload.Grant) { g.Token = "" }},
+		{name: "no token and no proxy", change: func(g *workload.Grant) { g.Token, g.ProxyURL = "", "" }},
 		{name: "token with a line break", change: func(g *workload.Grant) { g.Token += "\n" }},
+		{name: "expired and not renewable", change: func(g *workload.Grant) { g.Expires = time.Unix(1, 0) }},
 		{name: "no roots", change: func(g *workload.Grant) { g.Roots = trust.Bundle{} }},
 		{name: "unparsable", change: proxy("http://[::1")},
 		{name: "scheme", change: proxy("socks5://proxy:1080")},

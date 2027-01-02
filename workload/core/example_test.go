@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 	"time"
 
 	"github.com/aurimasniekis/go-x/pki/trust"
@@ -30,14 +31,20 @@ func (exampleAccess) Grant(_ context.Context, s workload.Spec) (workload.Grant, 
 	if err != nil {
 		return workload.Grant{}, err
 	}
+	var revoked atomic.Bool
 	return workload.Grant{
 		Token: "the token of this workload", Roots: roots, ProxyURL: "http://proxy.internal:3128",
 		Revoke: func(context.Context) error {
+			revoked.Store(true)
 			fmt.Println("revoked")
 			return nil
 		},
 		Expires: time.Now().Add(15 * time.Minute),
+		// A store does the check and the renewal in one atomic step.
 		Renew: func(context.Context) (string, time.Time, error) {
+			if revoked.Load() {
+				return "", time.Time{}, errors.New("the grant was revoked")
+			}
 			return "the token of this workload", time.Now().Add(15 * time.Minute), nil
 		},
 	}, nil

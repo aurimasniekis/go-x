@@ -142,6 +142,12 @@ type platform struct {
 	started  func() error // after Start
 	// degrade changes a report before it is checked.
 	degrade func(*isolation.Report)
+	// wrap replaces what Prepare returns.
+	wrap func(isolation.Instance) isolation.Instance
+	// removed is the error of a Close of an instance, after it was removed.
+	removed func() error
+	// strictClose makes Close of an instance fail when its context has ended.
+	strictClose bool
 
 	mu       sync.Mutex
 	launches []isolation.Launch
@@ -191,6 +197,9 @@ func (p *platform) Prepare(ctx context.Context, l isolation.Launch) (isolation.I
 			return nil, err
 		}
 	}
+	if p.wrap != nil {
+		return p.wrap(&instance{Instance: in, p: p}), nil
+	}
 	return &instance{Instance: in, p: p}, nil
 }
 
@@ -230,7 +239,17 @@ func (in *instance) Start(ctx context.Context) error {
 
 func (in *instance) Close(ctx context.Context) error {
 	in.p.events.add("close")
-	return in.Instance.Close(ctx)
+	// A real platform cannot remove anything with an ended context.
+	if err := ctx.Err(); err != nil && in.p.strictClose {
+		return err
+	}
+	if err := in.Instance.Close(ctx); err != nil {
+		return err
+	}
+	if in.p.removed != nil {
+		return in.p.removed()
+	}
+	return nil
 }
 
 // binaries is a BinaryProvider of made-up binaries.

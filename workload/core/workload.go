@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
+	"github.com/aurimasniekis/go-x/backoff"
 	"github.com/aurimasniekis/go-x/workload/isolation"
 )
 
@@ -18,6 +20,11 @@ import (
 // isolation is lost, Report says what was checked, and Start returns an error,
 // as the workload was started. Call Close on the Workload, never on the
 // Instance: only the former revokes the grant.
+//
+// When the container exits or its isolation breaks, the grant is revoked
+// without a call. A failed attempt is repeated, after 1 second and then twice
+// as long each time up to 1 minute, until one succeeds or Close is called;
+// RevokeError tells that it has not yet.
 //
 // There is no Stop that keeps the container: isolation.Instance can only stop
 // a workload by removing it. Use Revoke to end its access and read its output,
@@ -35,7 +42,7 @@ type state struct {
 	watching context.CancelFunc
 	watcher  sync.WaitGroup
 
-	closing sync.Mutex // one Close at a time
+	closing sync.Mutex // one removal at a time
 }
 
 // watch returns the Workload of a started instance, and revokes its grant when
@@ -43,12 +50,19 @@ type state struct {
 func (r *Runner) watch(in isolation.Instance, k key, l *lease) *Workload {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &state{r: r, key: k, lease: l, watching: cancel}
+	// How what failed is repeated.
+	retry := backoff.Policy{Base: time.Second, Max: time.Minute, Jitter: 0.2}
 	s.watcher.Go(func() {
 		exited := make(chan struct{})
 		s.watcher.Go(func() {
-			_, err := in.Wait(ctx)
-			// Any other error says nothing about the workload.
-			if ctx.Err() == nil && (err == nil || errors.Is(err, isolation.ErrBroken)) {
+			// Any other error than ErrBroken says nothing about the
+			// workload: ask again.
+			if backoff.Retry(ctx, retry, func(ctx context.Context) error {
+				if _, err := in.Wait(ctx); err != nil && !errors.Is(err, isolation.ErrBroken) {
+					return fmt.Errorf("workload: wait: %w", err)
+				}
+				return nil
+			}, backoff.WithMaxAttempts(0)) == nil {
 				close(exited)
 			}
 		})
@@ -58,9 +72,11 @@ func (r *Runner) watch(in isolation.Instance, k key, l *lease) *Workload {
 		case <-ctx.Done():
 			return
 		}
-		if err := l.end(ctx); err != nil {
-			l.log.Error("workload: the grant of an ended workload was not revoked", "error", err)
-		}
+		// Until the grant is revoked, or Close takes over. Each failed
+		// attempt is logged.
+		_ = backoff.Retry(ctx, retry, func(ctx context.Context) error {
+			return l.await(ctx, ctx.Done())
+		}, backoff.WithMaxAttempts(0))
 	})
 	return &Workload{Instance: in, s: s}
 }
@@ -82,27 +98,38 @@ func (w Workload) Format(f fmt.State, _ rune) {
 
 // Revoke ends the grant of the workload and leaves the container as it is: the
 // gateway then refuses it, and its output can still be read. The token is not
-// renewed any more, also when revoking failed. After it succeeded, calling it
-// again does nothing.
+// renewed any more, also when revoking failed. A renewal that is under way is
+// waited for, and what it issued is revoked too. After Revoke returned nil,
+// calling it again does nothing.
 //
-// It goes on when ctx has ended, for at most the revoke timeout. It returns an
-// error matching [ErrRevoke].
+// Calls that overlap share one Grant.Revoke. It goes on when ctx has ended,
+// for at most the revoke timeout. It returns an error matching [ErrRevoke].
 func (w *Workload) Revoke(ctx context.Context) error { return w.s.lease.end(ctx) }
+
+// RevokeError tells, without waiting, why the grant of a workload that is to be
+// revoked is not: the error of the latest attempt, matching [ErrRevoke]. It is
+// nil before anything asked to revoke, while the first attempt runs, and after
+// one succeeded. It is how an application learns, without a logger, that the
+// automatic revocation of an ended workload keeps failing.
+func (w *Workload) RevokeError() error { return w.s.lease.failure() }
 
 // Close revokes the grant, and then stops the container and removes everything
 // of the workload. A failed revocation does not stop the removal. It replaces
-// the Close of the Instance, and like it works also when ctx has ended.
+// the Close of the Instance, and like it works also when ctx has ended. It
+// waits at most for the revoke timeout before it starts removing.
 //
-// It returns an error matching [ErrRevoke], the error of the platform's
-// removal, or both. Calling it again retries what failed; after both succeeded
-// it returns nil.
+// It returns nil only when the grant is revoked, also what a renewal issued
+// that was under way, and everything is removed. Otherwise it returns an error
+// matching [ErrRevoke], the error of the platform's removal, or both. Calling
+// it again retries what failed; nothing else does.
 func (w *Workload) Close(ctx context.Context) error {
 	s := w.s
+	s.watching()
+	// Before the lock: calls that overlap share the attempt.
+	revoked := s.lease.end(ctx)
+	s.watcher.Wait()
 	s.closing.Lock()
 	defer s.closing.Unlock()
-	revoked := s.lease.end(ctx)
-	s.watching()
-	s.watcher.Wait()
 	// From here Sweep may remove what the removal leaves.
 	s.r.drop(s.key)
 	var removed error

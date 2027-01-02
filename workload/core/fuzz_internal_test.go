@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
 )
@@ -21,7 +22,7 @@ func FuzzProxyURL(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw string, noDNS bool) {
 		g := Grant{Token: "the-token", ProxyURL: raw, Revoke: func(context.Context) error { return nil }}
 		g.Roots = testRoot(t)
-		proxy, port, err := checkGrant(Spec{Gateway: Gateway{NoDNS: noDNS}}, g)
+		proxy, port, err := checkGrant(Spec{Gateway: Gateway{NoDNS: noDNS}}, g, time.Time{})
 		if err != nil || proxy == nil {
 			return
 		}

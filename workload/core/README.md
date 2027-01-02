@@ -39,7 +39,11 @@ w, err := runner.Start(ctx, workload.Spec{Image: "curlimages/curl", Command: []s
 if err != nil {
   return err // *isolation.RefusedError says what could not be shown
 }
-defer w.Close(context.Background()) // revokes, then removes
+defer func() { // revokes, then removes
+  if err := w.Close(context.Background()); err != nil {
+    log.Print(err) // ErrRevoke: the grant may still work
+  }
+}()
 code, err := w.Wait(ctx)
 ```
 
@@ -64,6 +68,8 @@ it, because `network.no_host` cannot be shown there.
 - **The gateway decides.** `Policies`, `TLS`, tenant and labels go to your
   `Access`; nothing here enforces them.
 - **A workload is not told** that it was revoked. Its connections fail.
+- **A revocation can fail.** After `ErrRevoke` the token works until it
+  expires, and for ever when `Grant.Expires` is zero.
 - **The image's own CA file is not changed.** A program that reads only that
   file, and none of the trust variables, cannot connect through an inspecting
   gateway; see [what the workload gets](docs/running.md).

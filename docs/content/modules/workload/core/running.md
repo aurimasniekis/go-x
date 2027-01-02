@@ -70,10 +70,12 @@ workload.WithProfile(isolation.Profile{Waive: map[isolation.Guarantee]string{
 }})
 ```
 
-A `Spec` can only narrow it: `Isolation.Require` takes waivers back, and
-`Isolation.Profile.AllowStates` may list fewer states. A waiver of its own is
-`ErrWidens`. What an attempt reached is refused even when waived; accepting
-that is an option of the platform.
+A `Spec` can only narrow it. `Isolation.Require` takes waivers back by name.
+A non-nil `Isolation.Profile.Waive` is instead the whole list of what that
+workload does without, also when it is empty, and
+`Isolation.Profile.AllowStates` the whole list of states. A waiver or a state
+that the Runner does not have is `ErrWidens`. What an attempt reached is refused
+even when waived; accepting that is an option of the platform.
 
 ## Ending
 
@@ -88,8 +90,11 @@ There is no stop that keeps the container, because the platform has none. To
 end a job and keep its output, `Revoke`, read the `Logs`, then `Close`.
 
 The Runner revokes the grant by itself when the container exits, or when the
-platform reports the isolation broken. `Close` is still needed: until then the
-platform keeps its objects and the Runner a goroutine.
+platform reports the isolation broken. When that fails it tries again, after 1
+second and then twice as long each time up to 1 minute, until it succeeds or
+`Close` is called. `Workload.RevokeError` says that it has not succeeded, also
+without a logger. `Close` is still needed: until then the platform keeps its
+objects and the Runner a goroutine.
 
 **A running workload is told nothing** when its grant is revoked or a policy
 changes. The gateway is what enforces both: it refuses new connections and cuts
@@ -100,10 +105,23 @@ open ones, and the workload sees them fail. To end the workload as well, call
 `Grant.Expires`, and the Runner passes that to `Grant.Renew`. When renewing
 keeps failing, the workload loses access at the expiry.
 
+**Calls that overlap share one `Grant.Revoke`.** With a store that hangs,
+`Close` starts removing after one
+[`WithRevokeTimeout`](https://github.com/aurimasniekis/go-x/blob/main/workload/core/options.go), however many callers wait.
+
+**A renewal that is under way** is waited for, and what it issued is revoked
+too. `Close` returns nil only after that; when the renewal does not return in
+time it returns `ErrRevoke`, and revokes when it does return.
+
 **When revoking fails**, `Close` removes the workload all the same and returns
-an error matching `ErrRevoke`. The token may still work until it expires,
-although the platform's relay that held it is removed. Call `Close` again to
-retry. A `Start` that fails has no handle to retry with: keep grants short.
+an error matching `ErrRevoke`. Nothing tries again by itself after that: call
+`Close` again. A `Start` that fails has no handle to retry with; its error and
+the log name the ID and the generation.
+
+What remains after `ErrRevoke`, or after a process that ended before it
+revoked, is a token that works until it expires, although the platform's relay
+that held it is removed. **With a zero `Grant.Expires` that is for ever**,
+until you revoke it in your store. Give grants an expiry.
 
 ## After a crash
 
@@ -111,17 +129,36 @@ A process that ends without `Close` leaves containers, and grants. Call
 `Sweep` when the program starts:
 
 ```go
-removed, err := runner.Sweep(ctx, func(id string, generation int64) bool {
-  if store.StillWanted(id, generation) {
-    return true
-  }
-  store.RevokeGrant(ctx, id) // yours: the Runner knows nothing of it
-  return false
-})
+// leftovers is the part of the application that remembers what it started.
+type leftovers interface {
+  Lookup(id string, generation int64) (tenant string, wanted bool)
+}
+
+func sweep(ctx context.Context, runner *workload.Runner, access *Access, store leftovers, log *slog.Logger) (int, error) {
+  removed, err := runner.Sweep(ctx, func(id string, generation int64) bool {
+    tenant, wanted := store.Lookup(id, generation) // what your Access was told
+    if wanted {
+      return true
+    }
+    if err := access.RevokeStart(ctx, tenant, id, generation); err != nil {
+      log.Error("a leftover workload was not revoked", "workload", id, "generation", generation, "error", err)
+      return true // keep it, so that the next Sweep tries again
+    }
+    return false
+  })
+  return removed, err
+}
 ```
 
 `keep` returns true for what another process still runs on the same platform.
 What this Runner is starting or has not closed is kept whatever it says.
+
+Store what your `Access` is told, `Spec.ID` and `Spec.Generation`, with what
+it grants: `keep` is asked about exactly that pair, and revoking by the ID
+alone would also end a newer start of it. `RevokeStart` is in
+[Writing an Access](access.md). A workload that is kept because revoking failed
+goes on running with its access until a later `Sweep`; return false instead to
+remove it at once, and its grant then lasts until it expires.
 
 A workload that is kept cannot be adopted again: nothing renews its token, so
 its access ends when the token expires.
@@ -133,7 +170,7 @@ its access ends when the token expires.
 | `*isolation.RefusedError` (`errors.As`) | the platform refused; guarantee, reason and remedy |
 | `ErrInvalidSpec`, with `ErrWidens` or `ErrUnsupported` | the `Spec` cannot be used |
 | `ErrUnknownPolicy` | the `Access` does not know a name |
-| `ErrInvalidGrant` | the `Access` returned something unusable |
+| `ErrInvalidGrant` | the `Access` returned something unusable, such as an expired token without `Renew` |
 | `ErrRevoke` | a grant may still work |
 
 An error that quoted a token is passed on with the token cut out. It still
@@ -150,5 +187,7 @@ answers `errors.Is`, but `errors.As` finds nothing in it.
   such as `docker.WithMemoryLimit`.
 - A `Revoke` that ignores its context is given up on, and its goroutine runs
   on until it returns.
+- A `Revoke` that calls `Revoke` or `Close` of its own workload waits for
+  itself, until the revoke timeout.
 - `Sweep` after a panic in `Prepare` removes the failed start, and a platform
   may remove leftovers of another program's `Validate` with it.

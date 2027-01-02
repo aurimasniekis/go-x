@@ -96,8 +96,9 @@ func (r *Runner) Validate(ctx context.Context, s Spec) (isolation.Report, error)
 // and then removes what was made; a panic goes on to the caller. It returns
 // [ErrInvalidSpec], [ErrInvalidGrant], the error of the Access, or the error of
 // the platform, with *isolation.RefusedError for a refusal. When revoking
-// failed too, the error also matches [ErrRevoke]: the grant then lasts until it
-// expires.
+// failed too, the error also matches [ErrRevoke] and names the ID and the
+// generation: nothing tries again, and the grant lasts until it expires, or for
+// ever when Grant.Expires is zero.
 //
 // The Workload has to be closed, also after it exited.
 func (r *Runner) Start(ctx context.Context, s Spec) (_ *Workload, err error) {
@@ -116,7 +117,7 @@ func (r *Runner) Start(ctx context.Context, s Spec) (_ *Workload, err error) {
 		return nil, err
 	}
 
-	a := &attempt{r: r, key: key{s.ID, r.next()}}
+	a := &pending{r: r, key: key{s.ID, r.next()}}
 	r.hold(a.key)
 	// Deferred, so that it also runs when a step panics.
 	defer func() {
@@ -125,6 +126,7 @@ func (r *Runner) Start(ctx context.Context, s Spec) (_ *Workload, err error) {
 		}
 	}()
 
+	s.Generation = a.key.generation
 	grant, gerr := r.c.access.Grant(ctx, s.clone())
 	a.lease = &lease{
 		revoke: grant.Revoke, renew: grant.Renew, token: grant.Token, expires: grant.Expires,
@@ -137,7 +139,7 @@ func (r *Runner) Start(ctx context.Context, s Spec) (_ *Workload, err error) {
 	if err := alive(ctx); err != nil {
 		return nil, err
 	}
-	launch, err := r.launch(s, grant, a.key.generation, cloneProfile(profile), a.lease.gatewayToken)
+	launch, err := r.launch(s, grant, cloneProfile(profile), a.lease.gatewayToken)
 	if err != nil {
 		return nil, err
 	}
@@ -177,8 +179,8 @@ func (r *Runner) platformError(profile isolation.Profile, step string, err error
 	return scrub(fmt.Errorf("workload: %s: %w", step, err), secrets...)
 }
 
-// attempt is a start under way.
-type attempt struct {
+// pending is a start under way.
+type pending struct {
 	r         *Runner
 	key       key
 	lease     *lease
@@ -189,7 +191,7 @@ type attempt struct {
 
 // undo revokes the grant and then removes what was made. cause is nil when the
 // start panicked.
-func (a *attempt) undo(ctx context.Context, cause error) error {
+func (a *pending) undo(ctx context.Context, cause error) error {
 	defer a.r.drop(a.key)
 	var failed []error
 	if a.lease != nil {
@@ -217,14 +219,16 @@ func (a *attempt) undo(ctx context.Context, cause error) error {
 		secrets = a.lease.secrets()
 	}
 	left := scrub(errors.Join(failed...), secrets...)
-	switch {
-	case left == nil:
+	if left == nil {
 		return cause
-	case cause == nil:
-		a.r.c.log.Error("workload: cleanup after a panic failed", "workload", a.key.id, "error", left)
+	}
+	// A failed start has no handle: say which one this was.
+	a.r.c.log.Error("workload: the cleanup of a start failed",
+		"workload", a.key.id, "generation", a.key.generation, "error", left)
+	if cause == nil { // the start panicked
 		return left
 	}
-	return fmt.Errorf("%w; cleanup: %w", cause, left)
+	return fmt.Errorf("%w; cleanup of workload %q generation %d: %w", cause, a.key.id, a.key.generation, left)
 }
 
 // Sweep removes what earlier processes left on the platform. keep says what

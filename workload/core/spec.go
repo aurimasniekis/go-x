@@ -47,12 +47,19 @@ const (
 // Spec is an ordinary container image and what it may do. Only Image is
 // required.
 //
-// Printing or logging a Spec leaves out the values of Env. Encoding it, for
-// example as JSON, does not.
+// Printing or logging a Spec leaves out the values of Env. Encoding it does
+// not, and neither does logging a struct or a slice that holds one with a
+// handler that encodes it, such as slog.JSONHandler.
 type Spec struct {
-	ID       string            // default: generated; at most 128 bytes, no control characters
-	Tenant   string            // for the Access
-	Labels   map[string]string // trusted attributes for the policies
+	ID string // default: generated; at most 128 bytes, no control characters
+	// Generation tells starts of one ID apart. The Runner fills it in for the
+	// Access; a caller leaves it 0.
+	Generation int64
+	// Tenant and Labels go to the Access as facts: the application fills them
+	// in, never whoever chose the image. Both are UTF-8 without control
+	// characters. The same holds for ID and Policies as facts.
+	Tenant   string
+	Labels   map[string]string
 	Image    string            // the image reference, as the platform takes it
 	Command  []string          // nil: what the image says
 	Env      map[string]string // the workload can read it: no secrets of upstream services
@@ -69,12 +76,19 @@ type Spec struct {
 type Isolation struct {
 	// Network is empty, [GatewayOnly] or [NoNetwork].
 	Network NetworkMode
-	// Profile may narrow the profile of the Runner. A waiver that the Runner
-	// does not have, or an allowed support state that it does not allow, is
-	// [ErrWidens]. The zero value takes the profile of the Runner as it is.
+	// Profile may narrow the profile of the Runner.
+	//
+	// A nil Waive keeps the waivers of the Runner. Any other is the whole list
+	// of what this workload does without, also when it is empty: a guarantee
+	// that it does not name is demanded. Naming one that the Runner does not
+	// waive is [ErrWidens]. Only the names count; the reasons are the Runner's.
+	//
+	// An empty AllowStates keeps the states of the Runner; any other is the
+	// whole list, and a state that the Runner does not allow is [ErrWidens].
 	Profile isolation.Profile
-	// Require names guarantees that have to hold for this workload although the
-	// Runner waives them. An unknown name is [ErrInvalidSpec].
+	// Require names guarantees that have to hold for this workload, whatever
+	// the Runner waives: unlike Profile.Waive it needs no knowledge of the
+	// rest of that list. An unknown name is [ErrInvalidSpec].
 	Require []isolation.Guarantee
 }
 
@@ -95,14 +109,14 @@ type Gateway struct {
 
 // Format implements [fmt.Formatter]: the values of Env are left out.
 func (s Spec) Format(f fmt.State, _ rune) {
-	_, _ = fmt.Fprintf(f, "workload.Spec{ID:%q Tenant:%q Image:%q Env:%q Policies:%q}",
-		s.ID, s.Tenant, s.Image, slices.Sorted(maps.Keys(s.Env)), s.Policies)
+	_, _ = fmt.Fprintf(f, "workload.Spec{ID:%q Generation:%d Tenant:%q Image:%q Env:%q Policies:%q}",
+		s.ID, s.Generation, s.Tenant, s.Image, slices.Sorted(maps.Keys(s.Env)), s.Policies)
 }
 
 // LogValue implements [slog.LogValuer]: the values of Env are left out.
 func (s Spec) LogValue() slog.Value {
 	return slog.GroupValue(
-		slog.String("id", s.ID), slog.String("tenant", s.Tenant), slog.String("image", s.Image),
+		slog.String("id", s.ID), slog.Int64("generation", s.Generation), slog.String("tenant", s.Tenant), slog.String("image", s.Image),
 		slog.Any("env", slices.Sorted(maps.Keys(s.Env))), slog.Any("policies", s.Policies),
 	)
 }
@@ -128,6 +142,11 @@ func invalidSpec(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalidSpec, fmt.Sprintf(format, args...))
 }
 
+// isText reports UTF-8 without control characters.
+func isText(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
+}
+
 // check validates what does not need the platform or the Access, fills in the
 // modes that were left empty, and returns the profile of the launch.
 func (s *Spec) check(base isolation.Profile) (isolation.Profile, error) {
@@ -135,8 +154,17 @@ func (s *Spec) check(base isolation.Profile) (isolation.Profile, error) {
 	switch {
 	case s.Image == "":
 		return none, invalidSpec("no image")
-	case len(s.ID) > maxID || !utf8.ValidString(s.ID) || strings.ContainsFunc(s.ID, unicode.IsControl):
+	case len(s.ID) > maxID || !isText(s.ID):
 		return none, invalidSpec("the ID has to be UTF-8 without control characters, at most %d bytes", maxID)
+	case s.Generation != 0:
+		return none, invalidSpec("the Runner fills in the generation")
+	case !isText(s.Tenant):
+		return none, invalidSpec("the tenant has to be UTF-8 without control characters")
+	}
+	for name, value := range s.Labels {
+		if !isText(name) || !isText(value) {
+			return none, invalidSpec("the labels have to be UTF-8 without control characters")
+		}
 	}
 	switch s.Isolation.Network {
 	case "", GatewayOnly:
@@ -163,9 +191,14 @@ func (s *Spec) check(base isolation.Profile) (isolation.Profile, error) {
 func (s *Spec) profile(base isolation.Profile) (isolation.Profile, error) {
 	var none isolation.Profile
 	out := cloneProfile(base)
-	for g := range s.Isolation.Profile.Waive {
-		if _, ok := base.Waive[g]; !ok {
-			return none, fmt.Errorf("%w: %w: it waives %q", ErrInvalidSpec, ErrWidens, g)
+	if waive := s.Isolation.Profile.Waive; waive != nil {
+		out.Waive = make(map[isolation.Guarantee]string, len(waive))
+		for g := range waive {
+			reason, ok := base.Waive[g]
+			if !ok {
+				return none, fmt.Errorf("%w: %w: it waives %q", ErrInvalidSpec, ErrWidens, g)
+			}
+			out.Waive[g] = reason
 		}
 	}
 	if states := s.Isolation.Profile.AllowStates; len(states) > 0 {

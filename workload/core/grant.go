@@ -23,9 +23,11 @@ type Grant struct {
 	// a host and an optional port, and no user, password or path: the workload
 	// can read it.
 	ProxyURL string
-	// Revoke ends the grant. It is required. The Runner may call it again after
-	// it failed, also while an earlier call that ignored its context still
-	// runs, and gives up waiting for it after a while (see
+	// Revoke ends the grant, and every token that Renew returned for it. It is
+	// required. The Runner calls it one at a time, but again after it failed,
+	// also while an earlier call that ignored its context still runs, and again
+	// after it succeeded when a Renew returned since, so it has to be safe to
+	// repeat. The Runner gives up waiting for a call after a while (see
 	// [WithRevokeTimeout]).
 	Revoke func(ctx context.Context) error
 
@@ -34,8 +36,11 @@ type Grant struct {
 	Expires time.Time
 	// Renew returns the token to use from now on, which may be the same, and
 	// when it stops working. The platform calls it before Expires, from another
-	// goroutine. It must fail once the grant was revoked. nil: the token is not
-	// renewed, and the workload loses access at Expires.
+	// goroutine. It may overlap with Revoke: it must check that the grant is not
+	// revoked in the same atomic step that issues or extends the token, and
+	// fail once it was. nil: the token is not renewed, and the workload loses
+	// access at Expires; a Grant that has expired already is then
+	// [ErrInvalidGrant].
 	Renew func(ctx context.Context) (token string, expires time.Time, err error)
 }
 
@@ -55,8 +60,9 @@ func (g Grant) LogValue() slog.Value {
 // Access registers a workload with the identity store, the policies and the CA.
 // The application implements it; the guide on writing one has an example.
 //
-// Grant is called once for each start. s is a copy with the ID filled in and
-// the empty modes replaced by what they mean. Grant must fail for a name in
+// Grant is called once for each start. s is a copy with the ID and the
+// generation filled in and the empty modes replaced by what they mean. Keep the
+// two with what is granted: they are what [Runner.Sweep] asks about. Grant must fail for a name in
 // s.Policies that it does not know (wrap [ErrUnknownPolicy]), and must make
 // the gateway follow s.Gateway.TLS. When it fails it leaves nothing granted:
 // the Runner revokes only what Grant returned, so a Grant that panics has to

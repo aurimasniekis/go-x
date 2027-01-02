@@ -25,7 +25,11 @@
 //
 // [Workload.Close] revokes the grant first and then removes the workload. The
 // grant is also revoked, without removing anything, when the workload exits or
-// its isolation breaks. The application must close every Workload.
+// its isolation breaks, and a failed attempt is then repeated until Close. The
+// application must close every Workload.
+//
+// A renewal of the token that overlaps with a revocation is waited for and what
+// it issued revoked: Close returns nil only when nothing is left.
 //
 // A running workload is not told that its grant was revoked or that a policy
 // changed: the gateway enforces both, and the workload sees connections fail.

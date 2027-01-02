@@ -155,12 +155,12 @@ func (g *gate) seen() []string {
 	return append([]string(nil), g.hits...)
 }
 
-type connKey struct{}
+type gateConnKey struct{}
 
 // serve answers a request, after it has checked the token of its stream again:
 // a connection that is still open does not outlive a revocation.
 func (g *gate) serve(w http.ResponseWriter, r *http.Request) {
-	c, _ := r.Context().Value(connKey{}).(net.Conn)
+	c, _ := r.Context().Value(gateConnKey{}).(net.Conn)
 	if tc, ok := c.(*tls.Conn); ok {
 		c = tc.NetConn()
 	}
@@ -183,15 +183,15 @@ func (g *gate) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprintf(w, "reached %s on %s\n", r.URL.Path, port) //nolint:gosec // G705: plain text to the test's curl
 }
 
-// byPort hands the TCP streams to two servers, by the port that the workload
+// gatePort hands the TCP streams to two servers, by the port that the workload
 // connected to.
-type byPort struct {
+type gatePort struct {
 	net.Listener
 	conns chan net.Conn
 	done  chan struct{}
 }
 
-func (l *byPort) Accept() (net.Conn, error) {
+func (l *gatePort) Accept() (net.Conn, error) {
 	select {
 	case c := <-l.conns:
 		return c, nil
@@ -200,7 +200,7 @@ func (l *byPort) Accept() (net.Conn, error) {
 	}
 }
 
-func (l *byPort) Close() error { return nil }
+func (l *gatePort) Close() error { return nil }
 
 func newGate(t *testing.T, ip netip.Addr) *gate {
 	t.Helper()
@@ -233,15 +233,15 @@ func newGate(t *testing.T, ip netip.Addr) *gate {
 			ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(g.serve),
 			// The platform's probe opens connections and closes them.
 			ErrorLog:    log.New(io.Discard, "", 0),
-			ConnContext: func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) },
+			ConnContext: func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, gateConnKey{}, c) },
 		}
 	}
 	plain, secure := server(), server()
 	secure.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{managed.leaf(t, upstreamName)}}
 	done := make(chan struct{})
 	tcp := listener.Service(relay.TCP)
-	plainStreams := &byPort{Listener: tcp, conns: make(chan net.Conn), done: done}
-	secureStreams := &byPort{Listener: tcp, conns: make(chan net.Conn), done: done}
+	plainStreams := &gatePort{Listener: tcp, conns: make(chan net.Conn), done: done}
+	secureStreams := &gatePort{Listener: tcp, conns: make(chan net.Conn), done: done}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = listener.Serve(ctx) })
