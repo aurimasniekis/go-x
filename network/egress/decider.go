@@ -65,8 +65,9 @@ const (
 
 // Source serves the current rules, refusing when it cannot vouch for them.
 // *live.Value[*Rules] from policy/live is one: its maximum age, one minute by
-// default, is how old the rules may be. Wrap it with [Aged] to state that age;
-// without it open flows are decided again every second.
+// default, is how old the rules may be, and it states that age as an
+// [AgedSource]. For a source that states none, open flows are decided again
+// every second; see [Aged].
 type Source interface {
 	Get() (live.Snapshot[*Rules], error)
 }
@@ -111,8 +112,8 @@ type Option func(*Decider) error
 // New returns a Decider over the rules of policies, made with [Compile], and of
 // emergency, made with [CompileEmergency]. Both are required. It returns an
 // error wrapping [ErrInvalidOption] for a nil source, also a nil pointer in the
-// interface, an [AgedSource] whose
-// maximum age is not positive, or a bad option.
+// interface, an [AgedSource] whose maximum age is not positive, such as a zero
+// live.Value, or a bad option.
 //
 // While either source refuses, is stale or has not loaded, so does the
 // Decider. Give the emergency source a shorter maximum age than the other.
@@ -168,7 +169,7 @@ func nilPointer(v any) bool {
 // open flow again, which every allowing Verdict asks for. The gateway uses the
 // shorter of it and gateway.WithRevalidate, whose default is one minute, so a
 // longer interval has to be set on both. It is used while the age of the rules
-// allows it (see [Aged]). Default: one minute. The least is one second.
+// allows it (see [AgedSource]). Default: one minute. The least is one second.
 func WithRevalidate(interval time.Duration) Option {
 	return func(d *Decider) error {
 		if interval < minRevalidate {
@@ -325,7 +326,7 @@ func WithMaxApprovedFlowsPerTenant(n int) Option {
 // An allowing Verdict sets Revalidate so that the flow is decided again when
 // the first rule set goes stale, or up to a second later since that is the
 // least the gateway waits, and at least every [WithRevalidate]. While the age
-// of a set is not known (see [Aged]) that is every second.
+// of a set is not known (see [AgedSource]) that is every second.
 //
 // Verdict.Revision names both rule sets that were used, as the revision of the
 // rules, "+" and the revision of the emergency document.

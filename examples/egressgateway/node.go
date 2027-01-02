@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -72,13 +71,10 @@ type Config struct {
 type timing struct {
 	// accessAge and emergencyAge are how long a document may be used without
 	// being confirmed. The emergency document gets the shorter one: a node
-	// that cannot confirm it stops sooner. Defaults: 30s and 15s.
+	// that cannot confirm it stops sooner. Open flows are decided again when
+	// the first of the two would get too old, so they end by then as well.
+	// Defaults: 30s and 15s.
 	accessAge, emergencyAge time.Duration
-	// revalidate is how often open flows are decided again without a change.
-	// A document that has become too old changes nothing, so an open flow
-	// ends only here: up to accessAge or emergencyAge plus this after the
-	// last confirmation. Default: 5s.
-	revalidate time.Duration
 	// drain bounds how long Close waits for the audit store. Default: 5s.
 	drain time.Duration
 }
@@ -86,7 +82,6 @@ type timing struct {
 func (t timing) withDefaults() timing {
 	t.accessAge = cmp.Or(t.accessAge, 30*time.Second)
 	t.emergencyAge = cmp.Or(t.emergencyAge, 15*time.Second)
-	t.revalidate = cmp.Or(t.revalidate, 5*time.Second)
 	t.drain = cmp.Or(t.drain, 5*time.Second)
 	return t
 }
@@ -105,6 +100,7 @@ type Node struct {
 	authority  *ca.Manager
 	gateway    *gateway.Gateway
 	decider    *egress.Decider
+	tunnels    func(gateway.Operation) bool // the gateway's tunnel exceptions
 	broker     *credential.Broker
 	// The fake secret of the fake API. It exists to show that it never leaves
 	// the broker and the upstream.
@@ -118,7 +114,7 @@ type Node struct {
 	applied  notifier // a document was applied
 	reported notifier // a report was made
 
-	pageURL, proxyAddr string
+	pageURL, proxyAddr, endpointURL string
 
 	stop    context.CancelFunc
 	running sync.WaitGroup
@@ -168,7 +164,13 @@ func (n *Node) start(ctx, background context.Context) error {
 		return fmt.Errorf("proxy: %w", err)
 	}
 	n.onStop(func() { _ = proxyListener.Close() })
+	endpointListener, err := listenLoopback(ctx, "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("endpoints: %w", err)
+	}
+	n.onStop(func() { _ = endpointListener.Close() })
 	n.pageURL, n.proxyAddr = "http://"+pageListener.Addr().String(), proxyListener.Addr().String()
+	n.endpointURL = "http://" + endpointListener.Addr().String() + "/" + endpointName
 
 	if n.dir, err = os.MkdirTemp("", "egressgateway-"); err != nil {
 		return fmt.Errorf("state directory: %w", err)
@@ -206,6 +208,9 @@ func (n *Node) start(ctx, background context.Context) error {
 		if _, err := d.value.GetFresh(ctx, 0); err != nil {
 			n.log.Warn("not loaded yet: everything is refused", "document", d.name, "error", err.Error())
 		}
+	}
+	if err := n.serveEndpoints(endpointListener); err != nil {
+		return err
 	}
 	n.serve(background, pageListener, proxyListener)
 	return n.writeWorkloadFiles(ctx)
@@ -249,8 +254,10 @@ func (n *Node) openDocuments(ctx context.Context) error {
 			Timeout:   15 * time.Second,
 		}
 		n.onClose(hc.CloseIdleConnections)
-		// A long poll: keep the wait well below the shortest maximum age.
-		client, err := revisions.NewClient(n.cfg.Follow+"/revisions", hc, revisions.WithWait(n.cfg.times.emergencyAge/5))
+		// A long poll: keep the wait well below the shortest maximum age, and
+		// below the client's timeout.
+		wait := min(n.cfg.times.emergencyAge/5, 5*time.Second)
+		client, err := revisions.NewClient(n.cfg.Follow+"/revisions", hc, revisions.WithWait(wait))
 		if err != nil {
 			return err
 		}
@@ -297,13 +304,7 @@ func (n *Node) openGateway(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	excepted := n.exceptions()
-	entries := make([]string, len(excepted))
-	for i, e := range excepted {
-		entries[i] = net.JoinHostPort(e.Host, strconv.Itoa(int(e.Port)))
-	}
-	tunnels, err := gateway.HostList(entries...)
-	if err != nil {
+	if n.tunnels, err = egress.TunnelExceptions(n.inspection()); err != nil {
 		return err
 	}
 	var decider gateway.Decider = n.decider
@@ -314,13 +315,10 @@ func (n *Node) openGateway(ctx context.Context) error {
 		gateway.WithAuthenticator(gateway.AuthenticatorFunc(n.authenticateProxy)),
 		gateway.WithConnAuthenticator(gateway.ConnAuthenticatorFunc(n.authenticateConn)),
 		gateway.WithDecider(decider),
-		// A stale document fires no change, so this is what ends open flows
-		// when the rules cannot be confirmed any more. Default: one minute.
-		gateway.WithRevalidate(n.cfg.times.revalidate),
 		gateway.WithCertificates(n.authority),
 		gateway.WithCredentials(n.broker),
 		gateway.WithAudit(n.audit.recorder),
-		gateway.WithTunnelExceptions(tunnels),
+		gateway.WithTunnelExceptions(n.tunnels),
 		gateway.WithResolver(n.upstream),
 		// The fake upstreams are on the IPv6 loopback address, and only
 		// there: the page, the proxy and the DNS servers are on IPv4 loopback

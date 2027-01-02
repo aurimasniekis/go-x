@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -193,18 +194,20 @@ func TestExplain(t *testing.T) {
 	n, _ := start(t, nil)
 	w := n.work(t, "build-agent")
 	q := Question{Workload: w.id(), Action: egress.ActionRequest, Method: "POST", Scheme: "https", Host: hostAPI, Port: int(w.network.tlsPort), Path: "/items"}
-	decision, trace, err := n.Explain(t.Context(), q)
+	e, err := n.Explain(t.Context(), q)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decision.Effect != policy.EffectRequireApproval || !strings.Contains(trace, "write") {
-		t.Fatalf("effect %s\n%s", decision.Effect, trace)
+	if e.Verdict.Code != egress.CodeApprovalRequired || !slices.ContainsFunc(e.Rules(), func(r egress.Rule) bool {
+		return r.Layer == "access" && r.Policy == "access" && r.Rule == "write" && r.Effect == policy.EffectRequireApproval
+	}) {
+		t.Fatalf("%+v %+v", e.Verdict, e.Rules())
 	}
 	status, page := onPage(t, n, "/explain", url.Values{
 		"workload": {w.id()}, "action": {egress.ActionRequest}, "method": {"DELETE"},
 		"host": {hostAPI}, "port": {itoa(int64(w.network.tlsPort))}, "path": {"/items"},
 	})
-	if status != http.StatusOK || !strings.Contains(page, "Effect: <strong>none</strong>") && !strings.Contains(page, "Effect: <strong>deny</strong>") {
+	if status != http.StatusOK || !strings.Contains(page, "<strong>refused</strong> "+egress.CodeDenied) {
 		t.Fatalf("explain page: %d\n%s", status, page)
 	}
 	// Explaining files nothing.

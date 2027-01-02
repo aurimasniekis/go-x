@@ -96,15 +96,15 @@ func portOf(a net.Addr) uint16 {
 	return ap.Port()
 }
 
-// exceptions are the destinations that may be tunneled instead of inspected:
-// one host, on the port of each listener. The rules and the gateway both need
-// the list.
-func (n *Node) exceptions() []egress.Exception {
-	var list []egress.Exception
+// inspection is how TLS is handled: everything is inspected, except that a
+// grant may tunnel one host, on the port of each listener. The rules and the
+// gateway's tunnel exceptions are both made from it.
+func (n *Node) inspection() egress.InspectionSettings {
+	s := egress.InspectionSettings{Mode: egress.InspectionRequired}
 	for _, w := range n.workloads {
-		list = append(list, egress.Exception{Host: hostPinned, Port: w.network.tlsPort})
+		s.Exceptions = append(s.Exceptions, egress.Exception{Host: hostPinned, Port: w.network.tlsPort})
 	}
-	return list
+	return s
 }
 
 func (n *Node) serveNetworks(ctx context.Context) {

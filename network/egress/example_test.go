@@ -89,9 +89,9 @@ func request(method, path string) gateway.Operation {
 func Example() {
 	ctx := context.Background()
 	rules, stop := exampleSources()
-	// load makes values of the default maximum age. Saying so lets open flows
-	// be decided again when the rules would go stale, not every second.
-	d, err := egress.New(egress.Aged(rules, live.DefaultMaxAge), egress.Aged(stop, live.DefaultMaxAge))
+	// Live values state their maximum age, so open flows are decided again when
+	// the rules would go stale, not every second.
+	d, err := egress.New(rules, stop)
 	if err != nil {
 		log.Fatal(err)
 	}

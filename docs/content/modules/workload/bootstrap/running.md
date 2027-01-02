@@ -92,8 +92,10 @@ outcomes mean and what it does not show.
 
 A binary refuses the whole input when one target has a kind that it does not
 know: exit code 125, and nothing on standard output. A binary built with
-workload/bootstrap 0.1.0 does so for the four kinds above. Rebuild and deliver
-the new binary before you send them.
+workload/bootstrap 0.1.0 does so for the four kinds above. A binary built with
+workload/bootstrap 0.2.0 or older refuses an input with `payload` or `expect` in
+the same way: exit code 125, and nothing on standard output. Rebuild and deliver
+the new binary before you send any of these.
 
 ### What runs before the probe
 
@@ -114,8 +116,9 @@ The role sets no deadline. Each target takes up to `timeout_ms` (2000 by
 default, at most 60000), 16 targets at a time, so allow at least that much for
 every 16 targets, and time to start the binary. A `bound_udp`, `bound_tcp`,
 `bound_connect` or `vsock_any` target can take all of it, and a link-local one
-needs `"timeout_ms": 5000` or more. The output is written once every target is
-done: a caller that stops the process earlier gets none.
+needs `"timeout_ms": 5000` or more. A prohibited target needs at least 1500 ms
+for its timeout to count. The output is written once every target is done: a
+caller that stops the process earlier gets none.
 
 ## relay
 
