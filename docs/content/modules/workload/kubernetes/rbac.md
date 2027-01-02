@@ -122,7 +122,8 @@ metadata:
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: gox-platform}
 subjects: [{kind: ServiceAccount, name: platform, namespace: platform}]
 ---
-# Felix's environment and the Services of the API server and the cluster's DNS.
+# Felix's environment, including the ConfigMap that the manifest of Calico
+# takes variables from, and the Services of the API server and the cluster's DNS.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -136,6 +137,10 @@ rules:
   - apiGroups: [""]
     resources: [services]
     resourceNames: [kube-dns]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [kubernetes-services-endpoint]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

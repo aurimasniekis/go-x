@@ -17,8 +17,9 @@ Service port.
 
 It reads the settings that Felix runs with: the environment of the
 `calico-node` DaemonSet first, then every `FelixConfiguration`, those of single
-nodes included. A value that comes from elsewhere (`valueFrom`, `envFrom`)
-cannot be read and counts as not holding. A configuration file on a node is not
+nodes included. The environment includes the ConfigMaps named by `envFrom`,
+which the account has to be allowed to read. A setting taken with `valueFrom`,
+or one that a Secret or an unreadable ConfigMap may set, counts as not holding. A configuration file on a node is not
 seen.
 
 `WithDaemonSet` names the DaemonSet of an installation by the Tigera operator.

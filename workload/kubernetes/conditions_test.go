@@ -435,6 +435,23 @@ func TestCondition5EffectiveSettings(t *testing.T) {
 	both := func(a, b func(c *fakecluster.Cluster)) func(c *fakecluster.Cluster) {
 		return func(c *fakecluster.Cluster) { a(c); b(c) }
 	}
+	felixSet := func(pairs ...string) (fakecluster.Object, policyObject) {
+		o := fakecluster.DaemonSet(pairs...)
+		spec := fakecluster.Map(fakecluster.Map(fakecluster.Map(o, "spec"), "template"), "spec")
+		return o, first(spec["containers"])
+	}
+	from := func(ref, data policyObject) func(c *fakecluster.Cluster) {
+		return func(c *fakecluster.Cluster) {
+			o, container := felixSet("FELIX_DEFAULTENDPOINTTOHOSTACTION", "DROP")
+			container["envFrom"] = []any{policyObject{"configMapRef": ref}}
+			c.Put(daemonSetPath, o)
+			if data != nil {
+				c.Put("/api/v1/namespaces/kube-system/configmaps/endpoint", policyObject{
+					"metadata": policyObject{"name": "endpoint"}, "data": data,
+				})
+			}
+		}
+	}
 	tests := map[string]struct {
 		change  func(c *fakecluster.Cluster)
 		missing isolation.Guarantee // empty when all holds
@@ -459,17 +476,45 @@ func TestCondition5EffectiveSettings(t *testing.T) {
 		},
 		"IPv6 off": {change: env("FELIX_IPV6SUPPORT", "false"), missing: isolation.NoDirectIPv6},
 		"a value from elsewhere": {change: func(c *fakecluster.Cluster) {
-			o := fakecluster.DaemonSet("FELIX_DEFAULTENDPOINTTOHOSTACTION", "DROP")
-			spec := fakecluster.Map(fakecluster.Map(fakecluster.Map(o, "spec"), "template"), "spec")
-			container := first(spec["containers"])
+			o, container := felixSet("FELIX_DEFAULTENDPOINTTOHOSTACTION", "DROP")
 			env, _ := container["env"].([]any)
-			container["env"] = append(env, policyObject{"name": "FELIX_LOGSEVERITY", "valueFrom": policyObject{}})
+			container["env"] = append(env, policyObject{"name": "FELIX_DEFAULTENDPOINTTOHOSTACTION", "valueFrom": policyObject{}})
 			c.Put(daemonSetPath, o)
 		}, missing: isolation.NoHost},
+		"values from elsewhere that no guarantee rests on": {change: func(c *fakecluster.Cluster) {
+			o, container := felixSet("FELIX_DEFAULTENDPOINTTOHOSTACTION", "DROP")
+			env, _ := container["env"].([]any)
+			container["env"] = append(env, policyObject{"name": "FELIX_VXLANMTU", "valueFrom": policyObject{}})
+			c.Put(daemonSetPath, o)
+		}},
+		// The manifest of Calico takes variables from a ConfigMap that may be
+		// missing.
+		"an optional ConfigMap that is not there": {change: from(policyObject{"name": "endpoint", "optional": true}, nil)},
+		"a ConfigMap without settings":            {change: from(policyObject{"name": "endpoint"}, policyObject{"KUBERNETES_SERVICE_HOST": "x"})},
+		"a setting from a ConfigMap": {
+			change:  from(policyObject{"name": "endpoint"}, policyObject{"FELIX_WORKLOADSOURCESPOOFING": "Any"}),
+			missing: isolation.ArrivalIdentity,
+		},
+		"a required ConfigMap that is not there": {
+			change: from(policyObject{"name": "endpoint"}, nil), missing: isolation.ArrivalIdentity,
+		},
+		"a ConfigMap that may not be read": {change: func(c *fakecluster.Cluster) {
+			from(policyObject{"name": "endpoint"}, policyObject{})(c)
+			c.Do(func(c *fakecluster.Cluster) { c.Deny = forbid("configmaps/endpoint") })
+		}, missing: isolation.ArrivalIdentity},
+		"variables from a Secret": {change: func(c *fakecluster.Cluster) {
+			o, container := felixSet("FELIX_DEFAULTENDPOINTTOHOSTACTION", "DROP")
+			container["envFrom"] = []any{policyObject{"secretRef": policyObject{"name": "s"}}}
+			c.Put(daemonSetPath, o)
+		}, missing: isolation.ArrivalIdentity},
 		"the DaemonSet may not be read": {change: func(c *fakecluster.Cluster) {
 			c.Do(func(c *fakecluster.Cluster) { c.Deny = forbid("daemonsets") })
 		}, missing: isolation.NoHost},
 		"the resources may not be listed": {change: func(c *fakecluster.Cluster) {
+			c.Do(func(c *fakecluster.Cluster) { c.Deny = forbid("felixconfigurations") })
+		}, missing: isolation.ArrivalIdentity},
+		"the resources may not be listed and nothing is set": {change: func(c *fakecluster.Cluster) {
+			env()(c)
 			c.Do(func(c *fakecluster.Cluster) { c.Deny = forbid("felixconfigurations") })
 		}, missing: isolation.NoHost},
 	}

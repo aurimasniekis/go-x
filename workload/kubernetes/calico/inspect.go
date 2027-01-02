@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -374,7 +375,9 @@ type felix struct {
 // settings are what Capabilities reads of Felix.
 type settings struct {
 	env        map[string]string // by upper case name, from the DaemonSet
-	unreadable bool
+	own        map[string]bool   // set by the container itself
+	hidden     map[string]bool   // set by a value that cannot be read
+	unreadable bool              // any setting may be set by what cannot be read
 	configs    []felixConfig
 }
 
@@ -404,7 +407,12 @@ func (s settings) effective(env, field, fallback string) []string {
 }
 
 func (s settings) holds(f felix) bool {
-	return !s.unreadable && !slices.ContainsFunc(s.effective(f.env, f.field, f.good),
+	// A variable of the container overrides what envFrom brings, so it is
+	// known whatever else is not.
+	if s.hidden[f.env] || s.unreadable && !s.own[f.env] {
+		return false
+	}
+	return !slices.ContainsFunc(s.effective(f.env, f.field, f.good),
 		func(v string) bool { return !strings.EqualFold(v, f.good) })
 }
 
@@ -412,19 +420,73 @@ func (s settings) any(env, field, want string) bool {
 	return slices.ContainsFunc(s.effective(env, field, ""), func(v string) bool { return strings.EqualFold(v, want) })
 }
 
+type container struct {
+	Name string `json:"name"`
+	Env  []struct {
+		Name      string `json:"name"`
+		Value     string `json:"value"`
+		ValueFrom any    `json:"valueFrom"`
+	} `json:"env"`
+	EnvFrom []struct {
+		Prefix       string `json:"prefix"`
+		ConfigMapRef *struct {
+			Name     string `json:"name"`
+			Optional bool   `json:"optional"`
+		} `json:"configMapRef"`
+	} `json:"envFrom"`
+}
+
+// environment fills in the FELIX_ variables of a container: what envFrom
+// brings from ConfigMaps, in order, then the variables of the container, which
+// override it. A source that cannot be read hides every setting that the
+// container does not set itself.
+func (n *Network) environment(ctx context.Context, c container, s *settings) error {
+	brought := map[string]string{}
+	for _, from := range c.EnvFrom {
+		ref := from.ConfigMapRef
+		if ref == nil {
+			// A Secret, which is not read.
+			s.unreadable = true
+			continue
+		}
+		var m struct {
+			Data map[string]string `json:"data"`
+		}
+		err := n.api.Get(ctx, "/api/v1/namespaces/"+n.daemonNamespace+"/configmaps/"+url.PathEscape(ref.Name), &m)
+		switch {
+		case kube.IsNotFound(err) && ref.Optional:
+		case unreadable(err):
+			s.unreadable = true
+		case err != nil:
+			return fmt.Errorf("calico: read the ConfigMap %s of Felix: %w", ref.Name, err)
+		}
+		for name, value := range m.Data {
+			if name = strings.ToUpper(from.Prefix + name); strings.HasPrefix(name, "FELIX_") {
+				brought[name] = value
+			}
+		}
+	}
+	maps.Copy(s.env, brought)
+	for _, e := range c.Env {
+		name := strings.ToUpper(e.Name)
+		if !strings.HasPrefix(name, "FELIX_") {
+			continue
+		}
+		if e.ValueFrom != nil {
+			s.hidden[name] = true
+			delete(s.env, name)
+			continue
+		}
+		s.env[name], s.own[name] = e.Value, true
+	}
+	return nil
+}
+
 type daemonSet struct {
 	Spec struct {
 		Template struct {
 			Spec struct {
-				Containers []struct {
-					Name string `json:"name"`
-					Env  []struct {
-						Name      string `json:"name"`
-						Value     string `json:"value"`
-						ValueFrom any    `json:"valueFrom"`
-					} `json:"env"`
-					EnvFrom []any `json:"envFrom"`
-				} `json:"containers"`
+				Containers []container `json:"containers"`
 			} `json:"spec"`
 		} `json:"template"`
 	} `json:"spec"`
@@ -458,22 +520,14 @@ func (n *Network) Capabilities(ctx context.Context) (isolation.Capabilities, err
 		c.Notes = append(c.Notes, "the DaemonSet "+n.daemonNamespace+"/"+n.daemonName+" cannot be read")
 		return c, nil
 	}
-	s := settings{env: map[string]string{}, unreadable: true}
-	for _, container := range ds.Spec.Template.Spec.Containers {
-		if container.Name != "calico-node" {
+	s := settings{env: map[string]string{}, own: map[string]bool{}, hidden: map[string]bool{}, unreadable: true}
+	for _, felixContainer := range ds.Spec.Template.Spec.Containers {
+		if felixContainer.Name != "calico-node" {
 			continue
 		}
-		s.unreadable = len(container.EnvFrom) > 0
-		for _, e := range container.Env {
-			name := strings.ToUpper(e.Name)
-			if !strings.HasPrefix(name, "FELIX_") {
-				continue
-			}
-			if e.ValueFrom != nil {
-				s.unreadable = true
-				continue
-			}
-			s.env[name] = e.Value
+		s.unreadable = false
+		if err := n.environment(ctx, felixContainer, &s); err != nil {
+			return isolation.Capabilities{}, err
 		}
 	}
 	var err error
