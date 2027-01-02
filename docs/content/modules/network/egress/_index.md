@@ -25,7 +25,8 @@ from:
 
 Rules also judge [service endpoints](https://pkg.go.dev/github.com/aurimasniekis/go-x/gateway/core#Gateway.NewEndpointHandler)
 by name, set and remove headers of the request and the response, and limit the
-response. `Explain` says which rules decide an operation, without side effects.
+response. `Explain` and `ExplainResolve` say which rules decide an operation or
+a name lookup, and which rule stands against a tunnel, without side effects.
 
 A WebSocket upgrade that the gateway sees runs only if a rule says so, with the
 obligation `websocket.allow`; an ordinary allow of a request never permits one.

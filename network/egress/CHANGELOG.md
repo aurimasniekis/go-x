@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/aurimasniekis/go-x/compare/network/egress/v0.3.2...network/egress/v0.4.0) (2027-01-02)
+
+
+### Features
+
+* **network/egress:** explain lookups and name the rule that blocks ([#712](https://github.com/aurimasniekis/go-x/issues/712)) ([f195024](https://github.com/aurimasniekis/go-x/commit/f19502437abec227568ab49f89ad0c2c071fb9d6))
+
 ## [0.3.2](https://github.com/aurimasniekis/go-x/compare/network/egress/v0.3.1...network/egress/v0.3.2) (2027-01-02)
 
 
