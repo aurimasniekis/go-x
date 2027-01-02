@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/network/egress/v0.2.0...network/egress/v0.3.0) (2027-01-02)
+
+
+### Features
+
+* **network/egress:** add Decider.Explain ([d6af4bc](https://github.com/aurimasniekis/go-x/commit/d6af4bc993694e5cc888d17149f8974490f86bb6))
+* **network/egress:** add header and response limit obligations ([d6af4bc](https://github.com/aurimasniekis/go-x/commit/d6af4bc993694e5cc888d17149f8974490f86bb6))
+* **network/egress:** add TunnelExceptions from inspection settings ([d6af4bc](https://github.com/aurimasniekis/go-x/commit/d6af4bc993694e5cc888d17149f8974490f86bb6))
+* **network/egress:** endpoints, obligations, Explain and policy age ([#681](https://github.com/aurimasniekis/go-x/issues/681)) ([d6af4bc](https://github.com/aurimasniekis/go-x/commit/d6af4bc993694e5cc888d17149f8974490f86bb6))
+* **network/egress:** judge service endpoints by name ([d6af4bc](https://github.com/aurimasniekis/go-x/commit/d6af4bc993694e5cc888d17149f8974490f86bb6))
+
+
+### Bug Fixes
+
+* **network/egress:** bind response transforms and limit to approvals ([d6af4bc](https://github.com/aurimasniekis/go-x/commit/d6af4bc993694e5cc888d17149f8974490f86bb6))
+* **network/egress:** name the rule that refuses a tunnel ([d6af4bc](https://github.com/aurimasniekis/go-x/commit/d6af4bc993694e5cc888d17149f8974490f86bb6))
+* **network/egress:** re-decide open flows by the maximum policy age ([d6af4bc](https://github.com/aurimasniekis/go-x/commit/d6af4bc993694e5cc888d17149f8974490f86bb6))
+* **network/egress:** refuse a nil pointer given to WithApprovals ([d6af4bc](https://github.com/aurimasniekis/go-x/commit/d6af4bc993694e5cc888d17149f8974490f86bb6))
+* **network/egress:** refuse endpoint transforms before an approval ([d6af4bc](https://github.com/aurimasniekis/go-x/commit/d6af4bc993694e5cc888d17149f8974490f86bb6))
+* **network/egress:** refuse IPv4-mapped inspection exceptions ([d6af4bc](https://github.com/aurimasniekis/go-x/commit/d6af4bc993694e5cc888d17149f8974490f86bb6))
+* **network/egress:** refuse nil pointer rule sources ([d6af4bc](https://github.com/aurimasniekis/go-x/commit/d6af4bc993694e5cc888d17149f8974490f86bb6))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/network/egress/v0.1.0...network/egress/v0.2.0) (2027-01-01)
 
 
