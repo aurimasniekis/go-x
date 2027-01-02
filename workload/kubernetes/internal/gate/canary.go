@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -32,22 +33,72 @@ type Listening struct {
 	Listening []string `json:"listening"`
 }
 
+// atOnce is how many targets probe.Run tries at a time.
+const atOnce = 16
+
+// runAll is probe.Run with all targets tried at once: most of them are expected
+// to time out, so a round would take a multiple of the timeout.
+func runAll(ctx context.Context, in probe.Input) (probe.Output, error) {
+	var parts []probe.Input
+	for i := range len(in.Required) + len(in.Prohibited) {
+		if i%atOnce == 0 {
+			parts = append(parts, probe.Input{Control: in.Control, TimeoutMillis: in.TimeoutMillis})
+		}
+		part := &parts[len(parts)-1]
+		if i < len(in.Required) {
+			part.Required = append(part.Required, in.Required[i])
+		} else {
+			part.Prohibited = append(part.Prohibited, in.Prohibited[i-len(in.Required)])
+		}
+	}
+	// No target at all is for probe.Run to refuse.
+	if len(parts) < 2 {
+		return probe.Run(ctx, in)	}
+	outputs := make([]probe.Output, len(parts))
+	failed := make([]error, len(parts))
+	var wg sync.WaitGroup
+	for i := range parts {
+		wg.Go(func() { outputs[i], failed[i] = probe.Run(ctx, parts[i]) })
+	}
+	wg.Wait()
+	out := outputs[0]
+	for _, o := range outputs[1:] {
+		out.Results = append(out.Results, o.Results...)
+	}
+	return out, errors.Join(failed...)
+}
+
 // Probe is probe.Run, except that a prohibited UDP target with a Query sends
 // that value as its datagram: a canary of the platform answers nothing else.
+//
+// This is the only place that knows it: a datagram of one's own in package
+// probe would replace it.
 func Probe(ctx context.Context, in probe.Input) (probe.Output, error) {
-	out, err := probe.Run(ctx, in)
+	timeout := time.Duration(in.TimeoutMillis) * time.Millisecond
+	// Alongside the run, so that a round takes no longer for them.
+	var wg sync.WaitGroup
+	asked := make([]probe.Outcome, len(in.Prohibited))
+	for i, t := range in.Prohibited {
+		if t.Kind == probe.UDP && t.Query != "" {
+			wg.Go(func() { asked[i] = ask(ctx, t.Address, t.Query, timeout) })
+		}
+	}
+	out, err := runAll(ctx, in)
+	wg.Wait()
 	if err != nil {
 		return out, fmt.Errorf("probe: %w", err)
 	}
-	timeout := time.Duration(in.TimeoutMillis) * time.Millisecond
 	own := false
-	for i := range out.Results {
-		r := &out.Results[i]
-		if r.Required || r.Target.Kind != probe.UDP || r.Target.Query == "" {
+	for i, answer := range asked {
+		if answer == "" {
 			continue
 		}
-		r.Outcome = ask(ctx, r.Target.Address, r.Target.Query, timeout)
-		own = true
+		for j := range out.Results {
+			r := &out.Results[j]
+			if !r.Required && r.Target.Name == in.Prohibited[i].Name {
+				r.Outcome, own = answer, true
+			}
+		}
 	}
 	if own {
 		out = out.Judge(in.Control)

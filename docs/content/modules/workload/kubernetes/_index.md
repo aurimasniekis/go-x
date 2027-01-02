@@ -101,6 +101,12 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: gox-platform}
 subjects: [{kind: ServiceAccount, name: platform, namespace: platform}]
 ```
 
+## How long a start takes
+
+`Prepare` and `Start` each take about 20 seconds: each runs the start gate, and
+an attempt that must fail waits three seconds, so that one lost packet does not
+read as a blocked target.
+
 ## Guides
 
 - [Running workloads](running.md): the cluster, the helper image, the

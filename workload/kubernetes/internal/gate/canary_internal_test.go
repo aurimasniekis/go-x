@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strconv"
 	"testing"
 	"time"
 
@@ -73,6 +74,41 @@ func TestProbeReachesCanaries(t *testing.T) {
 	}
 	for _, r := range out.Results {
 		if r.Outcome != probe.Reached {
+			t.Errorf("%s: %s", r.Target.Name, r.Outcome)
+		}
+	}
+}
+
+// Targets that nothing answers take one timeout together, also when they are
+// more than probe.Run tries at a time, and each keeps its result.
+func TestProbeTriesEverythingAtOnce(t *testing.T) {
+	t.Parallel()
+	silent := listen(t, "never-sent-by-anyone")
+	answering := listen(t, ProbeDatagram)
+	in := probe.Input{TimeoutMillis: 500}
+	for i := range 3 * atOnce {
+		in.Prohibited = append(in.Prohibited, probe.Target{
+			Name: "silent" + strconv.Itoa(i), Kind: probe.UDP, Address: silent, Guarantee: isolation.NoHost,
+		})
+	}
+	in.Required = []probe.Target{{Name: "answering", Kind: probe.UDP, Address: answering, Guarantee: isolation.GatewayReachable}}
+	began := time.Now()
+	out, err := Probe(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took >= 1500*time.Millisecond {
+		t.Errorf("took %v", took)
+	}
+	if len(out.Results) != 3*atOnce+1 {
+		t.Fatalf("%d results", len(out.Results))
+	}
+	for _, r := range out.Results {
+		want := probe.TimedOut
+		if r.Required {
+			want = probe.Reached
+		}
+		if r.Outcome != want {
 			t.Errorf("%s: %s", r.Target.Name, r.Outcome)
 		}
 	}

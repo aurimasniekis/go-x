@@ -33,8 +33,8 @@ can only delay.
 | raw and packet sockets, vsock through every system call entry and `io_uring` | refused |
 
 A lost packet must not read as a blocked target, so an attempt takes three
-seconds, and a check that passes about twenty: `Prepare` and `Start` each run
-one.
+seconds. The targets are tried all at once, and `Prepare` and `Start`, which
+each run a check, take about twenty seconds.
 
 ## Guarantees and their evidence
 
