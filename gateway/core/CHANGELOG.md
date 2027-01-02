@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/aurimasniekis/go-x/compare/gateway/core/v0.3.0...gateway/core/v0.3.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **gateway/core:** record a cut flow with the cause of the cut ([#679](https://github.com/aurimasniekis/go-x/issues/679)) ([c785630](https://github.com/aurimasniekis/go-x/commit/c7856300ea57cf75b6d0fda2185299960cfb65c6))
+
 ## [0.3.0](https://github.com/aurimasniekis/go-x/compare/gateway/core/v0.2.0...gateway/core/v0.3.0) (2027-01-02)
 
 
