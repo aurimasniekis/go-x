@@ -80,6 +80,34 @@ func TestEndpointRefusesOtherSites(t *testing.T) {
 	}
 }
 
+// An Authenticator that falls back to the connection serves a request without
+// the identity header, which a web page can make a browser send.
+func TestEndpointWithAFallbackRefusesOtherSites(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodOptions} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			s := serveEndpoints(t, e, true, gateway.EndpointConfig{
+				Endpoints:       []gateway.Endpoint{e.endpoint("api", "")},
+				Authenticator:   byConnection(e),
+				IdentityHeaders: []string{"Authorization"},
+			})
+			req, err := http.NewRequestWithContext(t.Context(), method, s.server.URL+"/api/x", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Origin", "https://evil.example")
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			resp, body := roundTrip(t, s.client(t), req)
+			wantRefusal(t, resp, body, http.StatusForbidden, "cross_origin")
+			if e.up.count() != 0 || len(e.decider.Calls()) != 0 {
+				t.Errorf("%d upstream", e.up.count())
+			}
+		})
+	}
+}
+
 // A header that only the program can send identifies it on every request.
 func TestEndpointWithAnIdentityHeaderTakesAnyOrigin(t *testing.T) {
 	t.Parallel()
@@ -176,6 +204,8 @@ func TestEndpointDropsALocationThatNamesTheGateway(t *testing.T) {
 		{"no port, https", "gateway", "https://gateway/b/x", ""},
 		{"no port, explicit 443", "gateway", "https://gateway:443/b/x", ""},
 		{"no port, http", "gateway", "http://gateway:80/b/x", ""},
+		// Without a scheme it gets the upstream's, which is https here.
+		{"scheme relative, Host with the https port", "gateway:443", "//gateway/b/x", ""},
 		{"no port, another", "gateway", "https://gateway:8443/b/x", "https://gateway:8443/b/x"},
 		{"a configured name", "gateway", "https://alias.example:9/b/x", ""},
 		{"a port written otherwise", "gateway", "https://gateway:0443/b/x", ""},

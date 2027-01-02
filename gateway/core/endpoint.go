@@ -50,14 +50,16 @@ type EndpointConfig struct {
 	// IdentityHeaders name the headers that carry a client's identity, such as
 	// "Authorization" for a client that sends a token as its API key. They are
 	// removed, in every spelling, before a request goes upstream, whatever the
-	// Verdict says. With none, identity comes from the connection alone, which
-	// a browser on that client uses for any page it shows: a request with a
+	// Verdict says. A request that carries none of them, and so every request
+	// when there are none, is identified by its connection if at all, which a
+	// browser on that client uses for any page it shows: one with a
 	// Sec-Fetch-Site other than "same-origin" or "none", or with an Origin that
 	// is not the scheme and Host the request was sent to, is then refused with
 	// "cross_origin", whatever its method. One with neither header, as sent by
 	// programs, is served. A header that a browser adds by itself, such as
 	// Cookie, identifies no better than the connection and does not have this
-	// protection.
+	// protection. An Authenticator that falls back to the connection needs
+	// Hosts too.
 	IdentityHeaders []string
 	// Hosts are the names under which clients reach the gateway, such as
 	// "gateway" or "[fd00::1]", without a port. When set, a request whose Host
@@ -302,10 +304,22 @@ func (h *EndpointHandler) admit(r *http.Request) *refusal {
 			return refuseUnknownHost()
 		}
 	}
-	if len(h.identity) == 0 && !sameOrigin(r) {
+	// A request without any identity header is identified by its connection,
+	// if at all, which a browser uses for any page it shows.
+	if !h.carriesIdentity(r) && !sameOrigin(r) {
 		return refuseCrossOrigin()
 	}
 	return nil
+}
+
+// carriesIdentity reports a request with one of the IdentityHeaders.
+func (h *EndpointHandler) carriesIdentity(r *http.Request) bool {
+	for name := range r.Header {
+		if slices.Contains(h.identity, headerKey(name)) {
+			return true
+		}
+	}
+	return false
 }
 
 // sameOrigin reports a request that no page of another origin made, as far as

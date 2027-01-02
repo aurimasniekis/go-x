@@ -138,7 +138,10 @@ func (g *Gateway) splice(f *flow, client net.Conn, upstream io.ReadWriteCloser, 
 				}
 			}
 			if err != nil {
-				if errors.Is(err, io.EOF) {
+				// The end of a side that the gateway has cut is not that of
+				// the connection: passing it on would tell the other side
+				// that it has everything.
+				if errors.Is(err, io.EOF) && !cutByGateway(context.Cause(f.ctx)) {
 					_ = closeWrite(dst) // half close: the other way goes on
 				} else {
 					broken()

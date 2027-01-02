@@ -261,6 +261,10 @@ type Certificates interface {
 // domain is applied to a name the Decider judged. A panic or a
 // [runtime.Goexit] in it fails the request, like any failed lookup, and so does
 // a context that ends while it has not returned.
+//
+// LookupNetIP must return when ctx ends. The gateway gives up on one that does
+// not, but its goroutines stay until it returns: held lookups are outside
+// [WithMaxFlows] and nothing bounds their number.
 type Resolver interface {
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 }

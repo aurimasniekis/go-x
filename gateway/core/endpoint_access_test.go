@@ -197,33 +197,41 @@ func TestAResponseLimitAddedToAWebSocketCutsIt(t *testing.T) {
 // what a flow runs under, which a re-decision is compared with.
 func TestTransformsAreCopiedFromTheVerdict(t *testing.T) {
 	t.Parallel()
-	set, remove := map[string]string{"X-A": "1"}, []string{"X-B"}
-	cases := map[string]struct {
-		transform gateway.HeaderTransform
-		change    func()
-	}{
-		"set":    {gateway.HeaderTransform{Set: set}, func() { set["X-A"] = "2" }},
-		"remove": {gateway.HeaderTransform{Remove: remove}, func() { remove[0] = "X-C" }},
+	// Each call makes its own map and slice, which the Decider then changes.
+	cases := map[string]func() (gateway.HeaderTransform, func()){
+		"set": func() (gateway.HeaderTransform, func()) {
+			set := map[string]string{"X-A": "1"}
+			return gateway.HeaderTransform{Set: set}, func() { set["X-A"] = "2" }
+		},
+		"remove": func() (gateway.HeaderTransform, func()) {
+			remove := []string{"X-B"}
+			return gateway.HeaderTransform{Remove: remove}, func() { remove[0] = "X-C" }
+		},
 	}
-	for name, c := range cases {
-		for side, v := range map[string]gateway.Verdict{
-			"request":  {Allow: true, RequestHeaders: c.transform},
-			"response": {Allow: true, ResponseHeaders: c.transform},
-		} {
-			// The two sides share the map, so they run one after another.
-			t.Log(name, side)
-			e := newEnv(t)
-			e.decider.Set(func(_ context.Context, _ gateway.Operation, first bool) (gateway.Verdict, error) {
-				if !first {
-					c.change()
+	for name, build := range cases {
+		for _, side := range []string{"request", "response"} {
+			t.Run(name+" "+side, func(t *testing.T) {
+				t.Parallel()
+				transform, change := build()
+				v := gateway.Verdict{Allow: true, RequestHeaders: transform}
+				if side == "response" {
+					v = gateway.Verdict{Allow: true, ResponseHeaders: transform}
 				}
-				return v, nil
+				e := newEnv(t)
+				e.decider.Set(func(_ context.Context, _ gateway.Operation, first bool) (gateway.Verdict, error) {
+					if !first {
+						change()
+					}
+					return v, nil
+				})
+				// Plain, so that there is one flow to decide again. The
+				// client's limit ends the test when the flow is not cut.
+				c := e.client("alice")
+				c.Timeout = 20 * time.Second
+				body := openStream(t, c, e.server.PlainURL("/stream"))
+				e.gateway.Invalidate()
+				brokenOff(t, body)
 			})
-			// Plain, so that there is one flow to decide again.
-			body := openStream(t, e.client("alice"), e.server.PlainURL("/stream"))
-			e.gateway.Invalidate()
-			brokenOff(t, body)
-			set["X-A"], remove[0] = "1", "X-B"
 		}
 	}
 }

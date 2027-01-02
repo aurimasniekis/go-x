@@ -317,7 +317,7 @@ func TestServeTransparentEnds(t *testing.T) {
 			t.Errorf("returned %v", err)
 		}
 		// Nothing runs on a connection that waits for its hello.
-		socket{r: bufio.NewReader(waiting)}.ends(t)
+		closed(t, waiting)
 		alive(t, c, r)
 		_ = c.Close()
 		if err := <-done; err != nil {

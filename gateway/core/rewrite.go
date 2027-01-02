@@ -125,7 +125,9 @@ func (rt *route) location(value string, sent *url.URL, names gatewayNames) (stri
 	abs := sent.ResolveReference(ref)
 	outside := func() (string, bool) {
 		// A relative value has the upstream's authority, not the gateway's.
-		if ref.Host != "" && names.mayName(ref) {
+		// Without a scheme of its own it gets the upstream's, and with that
+		// the default port.
+		if ref.Host != "" && names.mayName(abs) {
 			return "", false
 		}
 		if ref.IsAbs() {

@@ -399,7 +399,8 @@ func TestAnAddressAsServerNameIsRefused(t *testing.T) {
 // wall clock, so this has to wait.
 func TestTheHelloDeadlineDoesNotEndATunnel(t *testing.T) {
 	t.Parallel()
-	const limit = 300 * time.Millisecond
+	// The hello has to arrive within it, on a slow machine too.
+	const limit = time.Second
 	up := newCounter(t)
 	e := transparentEnv(t, gateway.WithTLSMode(gateway.TLSSelective), gateway.WithReadHeaderTimeout(limit))
 	e.decider.Set(passthrough)

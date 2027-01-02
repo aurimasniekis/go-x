@@ -72,6 +72,10 @@ removed before the request goes upstream, whatever the Verdict says. Without
 `IdentityHeaders`, identity comes from the connection alone, for example one
 listener per client.
 
+An Authenticator that takes a header and otherwise falls back to the
+connection must be given `Hosts` too: requests without the header get the
+checks of [Browsers](#browsers), and the host name is one of them.
+
 Without an Authenticator every request is refused with status 401.
 
 ## Host names
@@ -104,17 +108,18 @@ added after the client's side ends.
 ## Browsers
 
 Endpoints are for programs that call an API, not for browsers. A browser on a
-client uses the client's connection for any page it shows, so **without
-`IdentityHeaders`** a request is refused with `cross_origin`, whatever its
-method, when it has
+client uses the client's connection for any page it shows, so a request that
+**carries none of the `IdentityHeaders`**, which is every request when none are
+set, is refused with `cross_origin`, whatever its method, when it has
 
 - a `Sec-Fetch-Site` other than `same-origin` or `none`, or
 - an `Origin` that is not the scheme and `Host` it was sent to. Without TLS at
   the gateway both `http` and `https` pass, since something in front may end it.
 
 A request with neither header, as `curl` and SDKs send, is served. There is no
-option to turn this off. With `IdentityHeaders`, a page cannot add the header
-without a preflight that the gateway refuses, so no origin check applies. A
+option to turn this off. A request that carries one of the `IdentityHeaders`
+has no origin check: a page cannot add such a header without a preflight, which
+carries none and so is refused. A
 header a browser adds by itself, such as `Cookie`, is no such proof.
 
 **What a browser without `Sec-Fetch-Site` can still do.** Browsers send
