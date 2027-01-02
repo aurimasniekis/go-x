@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/workload/bootstrap/v0.1.0...workload/bootstrap/v0.2.0) (2027-01-02)
+
+
+### Features
+
+* **workload/bootstrap:** probe with workload/isolation 0.2.0 ([#683](https://github.com/aurimasniekis/go-x/issues/683)) ([daeb877](https://github.com/aurimasniekis/go-x/commit/daeb877beff31d1a941c74f31704d0311b8962ec))
+
 ## 0.1.0 (2027-01-01)
 
 

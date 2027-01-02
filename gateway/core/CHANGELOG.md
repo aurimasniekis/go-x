@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/aurimasniekis/go-x/compare/gateway/core/v0.3.1...gateway/core/v0.3.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **gateway/core:** use the shorter of the gateway's and the Verdict's revalidation interval ([#682](https://github.com/aurimasniekis/go-x/issues/682)) ([0084d40](https://github.com/aurimasniekis/go-x/commit/0084d4059d79a22c0eb9eeba19d0cbd7ce9985f9))
+
 ## [0.3.1](https://github.com/aurimasniekis/go-x/compare/gateway/core/v0.3.0...gateway/core/v0.3.1) (2027-01-02)
 
 
