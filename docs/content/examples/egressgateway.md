@@ -50,7 +50,17 @@ is in `operator.env`, for a third terminal, the operator's:
 The services are on `$PORT`, not on 443: nothing here needs a privileged port.
 
 There are two workloads, `build-agent` of tenant `acme` and `report-agent` of
-tenant `globex`.
+tenant `globex`. A program that honors no proxy variable gets a base URL
+instead, a service endpoint on the gateway, and presents its lease token there
+(the gateway takes it off before the request goes upstream):
+
+```sh
+printf 'Authorization: Bearer %s' "$TOKEN" | curl -H @- "$STATUS_URL/"
+```
+
+The answer is `all systems up`. A rule allows that service to the endpoint
+`status` only: through the proxy it is refused. The endpoint is plain HTTP,
+which is right on loopback only.
 
 ## Scene 1: allow, deny, and a credential the workload never sees
 
@@ -92,8 +102,12 @@ open, and that workload is refused from then on (restart to get it back).
 ## Scene 4: why was it decided like that?
 
 On the page, under *Explain a decision*, ask about a `POST` to
-`api.example.com` on `/items`. The trace lists every layer and rule with
-whether it matched. The *Audit* table shows what happened: `gateway.allow`,
+`api.example.com` on `/items`. The page shows the answer a client would get, the
+layer, policy and rule that decided it, and the trace of every rule asked. For
+`network.connect` it also says which rule stands against a tunnel, if one has
+to see the request. This is for operators: the refused client gets a code and a
+reason, never the rule's name. For `dns.resolve` the page only says whether the
+name is answered. The *Audit* table shows what happened: `gateway.allow`,
 `credential.use`, `approval.decide`, `gateway.deny`, `gateway.cancel`.
 
 ## Scene 5: transparent access, DNS and one exception
@@ -175,12 +189,12 @@ and blocks everything.
 **A gateway that is cut off.** Stop the first gateway and keep the second. It
 goes on with the rules it has until it has not confirmed them for their maximum
 age, 15 seconds for the emergency document and 30 for access. From then on new
-requests are refused, and open streams and tunnels are cut when they are next
-decided again, which happens every 5 seconds. Either document being too old
-refuses everything, so the emergency document's age counts: open flows end at
-most 20 seconds after its last confirmation (the age plus the interval), not
-counting the time a decision takes. One that never loaded its documents refuses
-everything.
+requests are refused. The gateway is asked to decide open streams again when
+the rules would get too old, so they are cut then too. Either
+document being too old refuses everything, so the emergency document's 15
+seconds count for both (the gateway waits at least a second between two
+decisions of a flow, and a decision takes a moment). A gateway that never
+loaded its documents refuses everything.
 
 ## Scene 8: the audit store goes away
 
@@ -197,9 +211,10 @@ system's temporary directory then stays.
 | File | What it shows |
 | ---- | ------------- |
 | `node.go` | the wiring and its order, shutdown, the gateway's network policy |
-| `rules.go` | revisions into live values, `Invalidate` before a revision counts as applied, publishing, explaining |
+| `rules.go` | revisions into live values, `Invalidate` before a revision counts as applied, publishing, `Decider.Explain` |
+| `endpoints.go` | a service endpoint for a client that takes a base URL |
 | `identities.go` | identity from a lease, for the proxy and for transparent connections |
-| `networks.go` | transparent listeners and the DNS server |
+| `networks.go` | transparent listeners, the DNS server and the inspection settings the tunnel exceptions come from |
 | `authority.go` | certificate authorities, sealed keys, rotation, credentials bound to hosts |
 | `audit.go` | a buffer in front of a remote audit store |
 | `page.go` | forms that other sites cannot submit |
@@ -216,8 +231,8 @@ differently:
   with them, and identities are in memory. Keep them on disk with backups, and
   store identities in a database (`auth/sqlstore`).
 - **Bounds on staleness.** A cut-off gateway goes on for the maximum age of a
-  document plus `gateway.WithRevalidate`. Choose both: the gateway's default
-  interval is a minute.
+  document (`live.WithMaxAge`). Choose it; a source that is not a
+  `*live.Value` states its age with `egress.Aged`.
 - **Rules.** Name the port as well as the host and scheme
   (`destination.port == 443`).
 - **Network policy.** Remove the `::1` exception and the fake upstreams' roots
@@ -263,11 +278,26 @@ differently:
 - A tunnel shows the host, port and byte counts, and can carry anything.
 - The query string of a request is shown to approvers on the page, as part of
   the URL they approve. Do not send secrets in it.
-- The explanation is of the active revisions, which a gateway may not have
-  applied yet.
+- The explanation is of the rules this gateway has now, and of a first decision:
+  it says `approval_required` also where an approval waits to be used, and it
+  reads no body. A name to resolve gets an answer without rules.
 - Bytes already sent stay sent: a cut request may have taken effect upstream.
-- The explanation is a second evaluation of the same documents for people to
-  read. What runs is what the `Decider` said.
+
+## What is tested
+
+| Guarantee | Test |
+| --------- | ---- |
+| What no rule allows is refused, and the API's secret is nowhere a workload or a log reader looks | `TestAllowDenyAndCredential`, `TestSecretsAreNotShown` |
+| The credential goes to its host over TLS only | `TestCredentialAndRulesAreBound` |
+| An approval is for one operation, once, in the version the approver saw | `TestApprovalRunsOnce`, `TestApprovalVersionAndReject` |
+| A published change or a revoked identity cuts open streams | `TestPolicyChangeCutsStream`, `TestEmergencyRevocation`, `TestRevokedIdentityLosesItsStream` |
+| Rules that cannot be confirmed end open streams and refuse new requests | `TestStreamEndsWhenTheRulesCannotBeConfirmed`, `TestFollowerWithoutItsSourceRefuses` |
+| Only the exception can be tunneled | `TestPassthroughException`, `TestOnlyOneHostCanBeTunneled` |
+| Why a tunnel is refused is shown to the operator, not to the client | `TestRefusedTunnelIsExplainedToTheOperatorOnly` |
+| The endpoint needs a lease token, which does not go upstream; its service is refused through the proxy | `TestServiceEndpoint` |
+| A workload cannot reach the page through the gateway | `TestWorkloadCannotReachThePage`, `TestWorkloadCannotReachThePageByName` |
+| Only *Lift* ends an emergency | `TestOnlyLiftLiftsTheEmergency` |
+| A change that cannot be recorded does not happen, and events wait out an absent audit store | `TestNothingChangesUnrecorded`, `TestAuditStoreOffAndOnLosesNothing` |
 
 ## Tests
 

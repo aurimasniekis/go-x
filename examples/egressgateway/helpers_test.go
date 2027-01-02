@@ -64,8 +64,9 @@ func needIPv6(tb testing.TB) {
 	tb.Skipf("no IPv6 loopback address (::1), where the fake upstreams listen: %v", err)
 }
 
-// start runs a node. Open flows are decided again only when something says so
-// (revalidate is an hour), so that a test of a cut sees what cut it.
+// start runs a node. Its documents may be an hour old, so that open flows are
+// decided again only when something says so, or after the gateway's minute,
+// which is longer than a test may take: a test of a cut sees what cut it.
 func start(t *testing.T, change func(*Config)) (*Node, *logs) {
 	t.Helper()
 	needIPv6(t)
@@ -73,7 +74,7 @@ func start(t *testing.T, change func(*Config)) (*Node, *logs) {
 	cfg := Config{
 		PageAddr: "127.0.0.1:0", ProxyAddr: "127.0.0.1:0", Out: filepath.Join(t.TempDir(), "out"),
 		Logger: slog.New(slog.NewTextHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		times:  timing{revalidate: time.Hour},
+		times:  timing{accessAge: time.Hour, emergencyAge: time.Hour},
 	}
 	if change != nil {
 		change(&cfg)
