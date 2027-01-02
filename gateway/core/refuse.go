@@ -15,7 +15,7 @@ type refusal struct {
 	message string
 	details map[string]string
 	// keepDeadline leaves the connection's read deadline as it is: what set it
-	// wants the reading to end at once.
+	// wants the reading to end at once, or there is nothing left to read.
 	keepDeadline bool
 }
 

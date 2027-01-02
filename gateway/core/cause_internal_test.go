@@ -358,3 +358,94 @@ func TestACutResponseOverItsLimit(t *testing.T) {
 		t.Errorf("ended with %q", code)
 	}
 }
+
+// What the upstream does after the last byte of a stated length cuts nothing
+// for a client that can tell by the length, and a response it has to be told
+// the end of is not complete. HTTP/2 can close the stream of a HEAD response
+// before its flush returns.
+func TestWhenAResponseIsWhole(t *testing.T) {
+	t.Parallel()
+	broken := func() io.ReadCloser {
+		sent := false
+		return io.NopCloser(readerFunc(func(p []byte) (int, error) {
+			if sent {
+				return 0, io.ErrUnexpectedEOF
+			}
+			sent = true
+			return copy(p, "ok"), nil
+		}))
+	}
+	tests := map[string]struct {
+		http1  bool
+		head   bool
+		length string
+		limit  int64
+		cause  error
+		failed error
+		want   string
+	}{
+		"http1, stated length":    {http1: true, length: "2", limit: 100},
+		"http1, longer length":    {http1: true, length: "3", limit: 100, want: "upstream_error"},
+		"http1, no length":        {http1: true, limit: 100, want: "upstream_error"},
+		"http2, stated length":    {length: "2", limit: 100, want: "upstream_error"},
+		"http2 HEAD, closed":      {head: true, limit: -1, failed: io.ErrClosedPipe},
+		"http2 HEAD, left":        {head: true, limit: -1, failed: io.ErrClosedPipe, cause: context.Canceled},
+		"http2 HEAD, cut":         {head: true, limit: -1, failed: io.ErrClosedPipe, cause: errRevoked, want: "revoked"},
+		"http2 bodiless, closed":  {limit: -1, failed: io.ErrClosedPipe, want: "client_gone"},
+		"http1 HEAD, not flushed": {http1: true, head: true, limit: -1, failed: io.ErrClosedPipe, want: "client_gone"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, err := New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: broken()}
+			if tt.length != "" {
+				resp.Header.Set("Content-Length", tt.length)
+			}
+			w := &flushFails{ResponseRecorder: httptest.NewRecorder(), err: tt.failed}
+			if tt.cause != nil {
+				// The flow ends while the headers are being flushed.
+				w.flushed = func() { cancel(tt.cause) }
+			}
+			conn := &clientConn{rc: http.NewResponseController(w), http1: tt.http1, head: tt.head}
+			_, code := g.respond(w, resp, &flow{ctx: ctx, cancel: cancel}, conn, HeaderTransform{}, nil, tt.limit)
+			if code != tt.want {
+				t.Errorf("ended with %q, want %q", code, tt.want)
+			}
+		})
+	}
+}
+
+// flushFails is a recorder whose flush can fail.
+type flushFails struct {
+	*httptest.ResponseRecorder
+	err     error
+	flushed func()
+}
+
+func (w *flushFails) FlushError() error {
+	if w.flushed != nil {
+		w.flushed()
+	}
+	return w.err
+}
+
+// The end of a response that is not whole is held back from a flow that has
+// ended, also when the cut has not reached the connection yet.
+func TestCompleteAfterTheFlowEnded(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	c := &clientConn{}
+	cancel()
+	if c.complete(ctx, false) || c.done {
+		t.Error("a response without its end is complete")
+	}
+	if !c.complete(ctx, true) || !c.done {
+		t.Error("a whole response is not complete")
+	}
+}

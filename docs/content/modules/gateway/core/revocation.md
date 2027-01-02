@@ -79,6 +79,11 @@ the client's HTTP/1.1 connection usable, and its next request is decided anew. A
 cut in the instant before, when the client may already have every byte, ends the
 connection instead.
 
+A cut that falls just as a request body ends, as does a `BodyDigest` read given
+up then, can leave the server unable to read further requests on that
+connection. Over HTTP/1 the answer then says `Connection: close`, and the
+client connects again.
+
 ## Knowing when it has arrived
 
 `Stats().Pending` counts the open flows that still run under a decision made
@@ -134,6 +139,9 @@ connections; a refused request inside one ends only that request, while a
 refused connection closes it with everything in it. Bytes already
 sent upstream stay sent, so the audit event says `gateway.cancel`, not that the
 operation failed.
+
+A response that is already completed is not cut: its event says `gateway.end`
+(see [what the record of the end means](decisions.md#what-the-record-of-the-end-means)).
 
 The code of that event is the cause of the cut, such as `revoked`, also when
 closing a connection is what ends the requests in it. A request whose client

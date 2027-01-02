@@ -247,6 +247,44 @@ record of the end has `request_headers` and `response_headers`, the names the
 Verdict's transforms set or remove, without values, and `max_response`, the
 response limit in bytes. Each is there only when the Verdict has it.
 
+### What the record of the end means
+
+Each recorded `gateway.allow` has one record of the end. Its reason is empty or
+says why it ended, and is the `Code` of the Summary.
+
+| Record | Reason | Meaning |
+| ------ | ------ | ------- |
+| `gateway.end`, success | empty | the response was completed, as defined below; a tunnel, upgraded or inspected connection ended without a cut by the gateway |
+| `gateway.end`, failure | `upstream_error`, `body_too_large`, `address_blocked`, `credential_refused`, `internal_error` | the operation was let through and failed |
+| `gateway.cancel` | any other, such as `client_gone`, `revoked`, `disconnected`, `cut`, `identity_expired`, `shutting_down`, `idle` or `response_too_large` | the client left before the response was completed, or the gateway cut or refused it; what was sent upstream may have taken effect |
+
+A response is completed when its last byte, trailers included, was handed to
+the client's connection without an error. That does not prove that the client
+read it.
+
+- Over HTTP/1, a response with a stated length is completed once the last byte
+  of that length is flushed, and one without a body (`HEAD`, 204, 304) once its
+  headers are. A client that leaves, a cut or an upstream that fails after that
+  changes nothing: the record says `gateway.end`, and the connection stays
+  usable unless it is itself cut or the request body was not read. The gateway
+  does not wait for the upstream to end such a response.
+- A client of HTTP/1.0 that was told no length takes the end of the connection
+  for the end of the response, so it sees a cut one as complete. The record
+  says what happened.
+- The end of any other response (every body over HTTP/2, or one of unknown
+  length) is marked by the server after the gateway's handler returns. The
+  gateway records `gateway.end` when it has read the upstream's response to its
+  end and written all of it, and the client has not left and nothing has cut the
+  flow by then. A client that already has every byte of the body but not that
+  mark is recorded as `gateway.cancel` if it leaves or is cut before then. What
+  happens to the mark itself is not seen: the record stays `gateway.end`.
+- Over HTTP/2 the server can close the stream of a `HEAD` response before the
+  flush returns, so an error there is not counted unless the gateway cut the
+  flow: a client that leaves at that moment can be recorded as `gateway.end`.
+- The gateway cannot tell whether what a tunnel or upgraded connection carried
+  was complete. One that either side closed or broke off, without a cut by the
+  gateway, has ended.
+
 When the first record of an operation cannot be written, it is refused if it
 uses a credential or has `AuditRequired`; otherwise it runs. Lost records are
 counted in `Stats().AuditLost`.
