@@ -596,7 +596,7 @@
     {
       "name": "workload/bootstrap",
       "tier": "foundation",
-      "description": "The static helper binary inside isolated workloads: set the environment and exec the command, hold a network namespace, probe and relay; build it and pick the right one."
+      "description": "The static helper binary inside isolated workloads: set the environment and exec the command, hold a network namespace, probe, relay and pipe; build it and pick the right one."
     },
     {
       "name": "workload/core",

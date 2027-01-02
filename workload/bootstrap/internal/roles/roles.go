@@ -38,7 +38,7 @@ type Process struct {
 }
 
 var (
-	errUsage   = errors.New("usage: bootstrap [exec|hold|probe|relay|version] [flags] [--] [command...]")
+	errUsage   = errors.New("usage: bootstrap [exec|hold|probe|relay|pipe|version] [flags] [--] [command...]")
 	errNoExec  = errors.New("no command")
 	errNoToken = errors.New("no usable token in the token file")
 	errNoProbe = errors.New("the probe input has no targets")
@@ -50,7 +50,7 @@ func Main(ctx context.Context, p Process) int {
 	role, args := "exec", p.Args
 	if len(args) > 0 {
 		switch args[0] {
-		case "exec", "hold", "probe", "relay", "version":
+		case "exec", "hold", "probe", "relay", "pipe", "version":
 			role, args = args[0], args[1:]
 		}
 	}
@@ -61,6 +61,8 @@ func Main(ctx context.Context, p Process) int {
 		return p.probe(ctx, args)
 	case "relay":
 		return p.relay(ctx, args)
+	case "pipe":
+		return p.pipe(ctx, args)
 	case "version":
 		return p.version(args)
 	default:

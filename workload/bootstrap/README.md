@@ -11,6 +11,7 @@ the right one. One static binary, for linux/amd64 and linux/arm64:
 | `hold` | Keeps a network namespace alive until a signal |
 | `probe` | Runs [isolation/probe](https://pkg.go.dev/github.com/aurimasniekis/go-x/workload/isolation/probe) on JSON input, with every [kind](docs/running.md) it has |
 | `relay` | Runs [network/relay](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/relay) from a configuration directory |
+| `pipe` | Copies a Unix socket to one TCP address: the way out of a [workload without a network](docs/no-network.md) |
 | `version` | Prints version, protocol and platform |
 
 It isolates nothing. The `exec` role only prepares the environment of a
@@ -54,6 +55,8 @@ launch.Wrap = bootstrap.Wrap(injection.Path)
   what is checked, and other providers.
 - [The roles](docs/running.md): command lines, configuration documents, exit
   codes, and what `exec` keeps unchanged.
+- [A workload without a network](docs/no-network.md): the relay on the
+  loopback, the pipe role, and what a platform has to provide.
 
 ## Limits
 
@@ -79,6 +82,8 @@ launch.Wrap = bootstrap.Wrap(injection.Path)
   input's timeouts.
 - The `relay` role does not report when it listens, or whether the gateway
   accepts its token.
+- The `pipe` role has [limits of its own](docs/no-network.md); SELinux
+  is not tested.
 - The tests run the binary of the machine's own architecture. The other one is
   built and inspected, not run.
 

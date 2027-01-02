@@ -10,6 +10,7 @@ bootstrap [exec] [--config DIR] [--] COMMAND [ARGUMENT...]
 bootstrap hold
 bootstrap probe [--input FILE]
 bootstrap relay [--config DIR]
+bootstrap pipe [--config DIR]
 bootstrap version
 ```
 
@@ -137,7 +138,10 @@ Reads `relay.json` from its configuration directory:
 Beside it lie `gateway.pem`, the CA certificates that verify the gateway, and
 `token`. Both names can be changed with `roots_file` and `token_file`;
 `server_name` and `sources` are those of `relay.ClientConfig`, whose
-defaults and checks apply.
+defaults and checks apply. `gateway_socket` is a Unix socket to dial instead of
+`gateway`; see [a workload without a network](no-network.md). A binary built
+with workload/bootstrap 0.3.0 or older refuses a document with it, with exit
+code 125.
 
 - **The directory must be out of the workload's reach.** Run the relay in its
   own container. The token is what the gateway trusts, and the token file is
@@ -151,3 +155,36 @@ defaults and checks apply.
 
 For what the relay itself guarantees and does not, see the
 [network/relay documentation](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/relay).
+
+## pipe
+
+Reads `pipe.json` from its configuration directory, listens on a Unix socket and
+copies the bytes of every connection to one new TCP connection, and back. It
+reads no token and no certificate.
+
+| Field | Meaning | Default |
+| ----- | ------- | ------- |
+| `socket` | the path to listen on: clean, absolute, at most 107 bytes | required |
+| `address` | the one `host:port` to dial | required |
+| `max_connections` | connections open at once, at most 65536 | 1088 |
+| `idle_timeout_ms` | closes a connection with no byte in either direction | 65 minutes |
+| `dial_timeout_ms` | bounds one dial | 10 seconds |
+| `shutdown_timeout_ms` | time for open connections after a signal | 5 seconds |
+
+A zero or missing limit is its default; none can be switched off, and no time is
+longer than a day. A list of addresses, a member that appears twice and an
+unknown field end with 125.
+
+The directory of the socket must belong to the user of the role and have no
+permission for group and others. The socket gets mode 0600. A socket already at
+the path is removed; anything else there ends with 125.
+
+When one side ends its sending direction, the pipe passes that on and keeps
+copying the other one. A connection that breaks is closed on both sides.
+
+The role prints `bootstrap: piping` on standard error once it accepts
+connections. Failures to dial are logged at most once a minute.
+
+A binary built with workload/bootstrap 0.3.0 or older has no `pipe` role: it
+takes the word for a command of `exec`, and ends with 125 when there is no
+`config.json` in `/run/bootstrap`.
