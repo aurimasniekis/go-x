@@ -47,6 +47,23 @@ An application chooses per operation:
 | Buffered | Level `Stored`, the default; refuse the operation on an error |
 | Best effort | Ignore the error; events that were not stored are counted in `Status.Lost` |
 
+## Shutdown and delivery on demand
+
+`Flush` delivers what is stored now, without waiting for the delay after a
+failure, until nothing is pending, a delivery fails or its context ends. It
+works with and without `Run`, and returns the status: what is still stored.
+Nothing is removed to finish in time.
+
+```go
+// The writers have stopped, and so has Run.
+ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+defer cancel()
+st, err := buf.Flush(ctx)
+if err != nil {
+    log.Printf("%d audit events left for the next start: %v", st.Pending, err)
+}
+```
+
 ## Behaviour
 
 - **Stored** means committed and synced. Writers that arrive together share
