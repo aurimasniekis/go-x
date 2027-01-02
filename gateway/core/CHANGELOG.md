@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.3](https://github.com/aurimasniekis/go-x/compare/gateway/core/v0.3.2...gateway/core/v0.3.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* **gateway/core:** close a connection whose reads a cut has failed ([c2efde0](https://github.com/aurimasniekis/go-x/commit/c2efde097b1457fa8ed8dcd1b626c21331013333))
+* **gateway/core:** end a whole response without waiting for the upstream ([c2efde0](https://github.com/aurimasniekis/go-x/commit/c2efde097b1457fa8ed8dcd1b626c21331013333))
+* **gateway/core:** keep the connection after a cut with a peeked body ([c2efde0](https://github.com/aurimasniekis/go-x/commit/c2efde097b1457fa8ed8dcd1b626c21331013333))
+* **gateway/core:** record a completed response as ended, not cancelled ([c2efde0](https://github.com/aurimasniekis/go-x/commit/c2efde097b1457fa8ed8dcd1b626c21331013333))
+* **gateway/core:** record a failed flush of bodiless responses as cut ([c2efde0](https://github.com/aurimasniekis/go-x/commit/c2efde097b1457fa8ed8dcd1b626c21331013333))
+* **gateway/core:** record how a request really ended ([#709](https://github.com/aurimasniekis/go-x/issues/709)) ([c2efde0](https://github.com/aurimasniekis/go-x/commit/c2efde097b1457fa8ed8dcd1b626c21331013333))
+* **gateway/core:** set no read deadline once a request has been read ([c2efde0](https://github.com/aurimasniekis/go-x/commit/c2efde097b1457fa8ed8dcd1b626c21331013333))
+
 ## [0.3.2](https://github.com/aurimasniekis/go-x/compare/gateway/core/v0.3.1...gateway/core/v0.3.2) (2027-01-02)
 
 
