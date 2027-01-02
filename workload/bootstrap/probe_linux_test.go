@@ -222,3 +222,42 @@ func TestProbeBinaryRefusesUnknownKind(t *testing.T) {
 		t.Errorf("exit = %d, output %q, errors %q", code, out, errOut)
 	}
 }
+
+// The payload and the expected bytes of a udp target reach the probe of the
+// binary: the canary answers only the payload, with it behind a prefix.
+func TestProbeBinaryUDPPayload(t *testing.T) {
+	t.Parallel()
+	const payload, answer = "of this start", "canary: of this start"
+	canary, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = canary.Close() })
+	go func() {
+		buf := make([]byte, 64)
+		for {
+			n, from, err := canary.ReadFrom(buf)
+			if err != nil {
+				return // closed
+			}
+			if string(buf[:n]) == payload {
+				_, _ = canary.WriteTo([]byte(answer), from)
+			}
+		}
+	}()
+
+	target := func(name, expect string) probe.Target {
+		return probe.Target{
+			Name: name, Kind: probe.UDP, Address: canary.LocalAddr().String(),
+			Payload: []byte(payload), Expect: []byte(expect),
+		}
+	}
+	input := encoded(t, probe.Input{TimeoutMillis: 1500, Required: []probe.Target{
+		target("expected", answer),
+		target("other", "canary: of another start"),
+	}})
+	got := results(t, input, hostBinary(t), "probe")
+	if len(got) != 2 || got[0].Outcome != probe.Reached || got[1].Outcome != probe.Mismatched {
+		t.Errorf("results = %+v, want reached and mismatch", got)
+	}
+}
