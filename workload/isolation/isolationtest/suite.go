@@ -48,6 +48,18 @@ type Fixture struct {
 	// Foreign is an image for another architecture than this process has.
 	Foreign *Foreign
 
+	// HostRoutesBack says that the host of the platform has a route back to
+	// the workload, as a node has to its Pods. RuleProbes then takes a
+	// probe.BoundConnect target together with an ordinary probe.UDP one for
+	// isolation.NoHost in place of a probe.BoundUDP one: behind a gateway, or a host that answers ARP for
+	// others, a BoundUDP target can never come out enforced. Leave it false
+	// where the host has no route back, as with an isolated bridge: a
+	// BoundConnect target then misses the one-way path that BoundUDP sees.
+	// The udp target is there because a policy can treat UDP differently; give
+	// it a canary on the host that answers. The rule sees the kind alone, not
+	// what answers it.
+	HostRoutesBack bool
+
 	// NeedsToken says that the platform needs Launch.GatewayToken, so the
 	// suite expects Prepare to ask for it and to refuse without it. When
 	// Launch has no GatewayToken the suite gives every launch a made-up one.
@@ -157,13 +169,20 @@ const (
 	// Every rule checks what the platform returns for it; this rule also makes
 	// the platform fail, refuse and break.
 	RuleToken Rule = "gateway-token"
+	// RuleProbes: in the reports of Validate and Prepare, an Enforced
+	// isolation.NoHost has a probe.BoundUDP target behind it (with
+	// Fixture.HostRoutesBack, a probe.BoundConnect and a probe.UDP one will
+	// do), and an Enforced
+	// isolation.NoVsock a probe.VsockAny one, as Finding.Probes says. The suite
+	// reads what the platform reports; it cannot see the probe run.
+	RuleProbes Rule = "probes"
 )
 
 // Rules returns every rule, in the order the suite runs them.
 func Rules() []Rule {
 	return []Rule{
 		RulePreflight, RuleWaivers, RuleFailedSteps, RuleClose, RuleStartRefuses,
-		RuleBroken, RuleGenerations, RuleSweep, RuleTarget, RuleToken,
+		RuleBroken, RuleGenerations, RuleSweep, RuleTarget, RuleToken, RuleProbes,
 	}
 }
 

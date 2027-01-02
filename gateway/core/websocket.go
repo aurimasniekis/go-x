@@ -51,11 +51,16 @@ func tokens(h http.Header, name string) []string {
 }
 
 // upgrade takes over the client's connection after the upstream has switched
-// protocols, and copies between the two. resp is the 101 response.
-func (g *Gateway) upgrade(w http.ResponseWriter, resp *http.Response, info *flowInfo, f *flow, conn *clientConn) {
+// protocols, and copies between the two. resp is the 101 response, and rewrite
+// makes its headers those the client gets.
+func (g *Gateway) upgrade(w http.ResponseWriter, resp *http.Response, info *flowInfo, f *flow, conn *clientConn, rewrite func(http.Header)) {
 	fail := func(err error) {
 		g.log.Warn("gateway: upgrade", slog.String("flow", f.id), slog.Any("error", err))
 		ref := refuseUpstream()
+		// Taking over the connection fails too when the flow has been cut.
+		if f.ctx.Err() != nil {
+			ref = refusalFor(context.Cause(f.ctx))
+		}
 		g.writeRefusal(w, ref)
 		g.recordEnd(f.ctx, info, Summary{Status: ref.status, Code: ref.code})
 	}
@@ -68,8 +73,7 @@ func (g *Gateway) upgrade(w http.ResponseWriter, resp *http.Response, info *flow
 	}
 	defer func() { _ = upstream.Close() }()
 
-	removeHopHeaders(resp.Header)
-	resp.Header.Del("Alt-Svc")
+	rewrite(resp.Header)
 	resp.Header.Set("Connection", "Upgrade")
 	resp.Header.Set("Upgrade", "websocket")
 	var head bytes.Buffer
@@ -90,7 +94,7 @@ func (g *Gateway) upgrade(w http.ResponseWriter, resp *http.Response, info *flow
 	}
 	defer func() { _ = client.Close() }()
 	if err := client.SetDeadline(time.Time{}); err != nil {
-		g.recordEnd(f.ctx, info, Summary{Code: "client_gone"})
+		g.recordEnd(f.ctx, info, Summary{Code: lostClient(f)})
 		return
 	}
 	sent, received, code := g.splice(f, client, upstream, head.Bytes())
@@ -138,7 +142,10 @@ func (g *Gateway) splice(f *flow, client net.Conn, upstream io.ReadWriteCloser, 
 				}
 			}
 			if err != nil {
-				if errors.Is(err, io.EOF) {
+				// The end of a side that the gateway has cut is not that of
+				// the connection: passing it on would tell the other side
+				// that it has everything.
+				if errors.Is(err, io.EOF) && !cutByGateway(context.Cause(f.ctx)) {
 					_ = closeWrite(dst) // half close: the other way goes on
 				} else {
 					broken()

@@ -92,6 +92,51 @@ v2 <nil>
 
 [On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/live#example-Value.GetFresh)
 
+## Value.MaxAge
+
+MaxAge tells code that keeps acting on a value when to look again: without another confirmation the value is served up to this long after the last one.
+
+```go
+now := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+source := &flags{sequence: 1}
+
+value, err := live.New(source.load, live.WithClock(now), live.WithMaxAge(30*time.Second))
+if err != nil {
+    fmt.Println(err)
+
+    return
+}
+
+if _, err := value.GetFresh(context.Background(), 0); err != nil {
+    fmt.Println(err)
+
+    return
+}
+
+fmt.Println(value.MaxAge())
+
+until := value.Status().ConfirmedAt.Add(value.MaxAge())
+now.Advance(until.Sub(now.Now()))
+
+_, err = value.Get()
+fmt.Println(err)
+
+now.Advance(time.Nanosecond)
+
+_, err = value.Get()
+fmt.Println(err)
+```
+
+Output:
+
+```text
+30s
+<nil>
+live: stale
+```
+
+[On pkg.go.dev](https://pkg.go.dev/github.com/aurimasniekis/go-x/policy/live#example-Value.MaxAge)
+
 ## Value.Run
 
 Run keeps the value fresh; Kick passes on a hint that the source changed, and OnChange reports every swap.

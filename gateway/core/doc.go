@@ -26,6 +26,11 @@
 // proxy request. A WebSocket upgrade is decided once, needs [Verdict].Upgrade,
 // and is then copied.
 //
+// [Gateway.NewEndpointHandler] serves service endpoints: a path on the gateway
+// for one upstream, decided like any request. A [Verdict] can also change
+// headers ([HeaderTransform]) and limit the response; bodies are never changed,
+// and redirects are never followed.
+//
 // Every request, stream, tunnel and transparent connection is a flow.
 // [Gateway.Invalidate] decides all open flows again, [Gateway.Disconnect] cuts
 // the flows of one identity, [Gateway.CutWhere] cuts those an application

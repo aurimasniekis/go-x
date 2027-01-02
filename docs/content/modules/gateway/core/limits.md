@@ -65,3 +65,10 @@ that is shorter, to finish. One case is not bounded this way: when the upstream
 connection fails after part of the body has been sent to it, the answer can
 wait until the client sends more, ends the body or leaves, or until the flow
 is cut.
+
+## A resolver that does not return
+
+A [Resolver](https://github.com/aurimasniekis/go-x/blob/main/gateway/core/contract.go) of your own must return when its context ends. The
+gateway gives up on one that does not, and answers the client, but the
+goroutines of that lookup stay until it returns. Held lookups are outside
+`WithMaxFlows`, and nothing bounds their number.

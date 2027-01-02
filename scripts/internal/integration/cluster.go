@@ -345,6 +345,11 @@ nodes:
 `
 }
 
+// onWorkers is a patch that keeps a Deployment off the control plane node.
+const onWorkers = `{"spec":{"template":{"spec":{"affinity":{"nodeAffinity":{` +
+	`"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[` +
+	`{"matchExpressions":[{"key":"node-role.kubernetes.io/control-plane","operator":"DoesNotExist"}]}]}}}}}}}`
+
 // calicoManifest turns the released manifest into the cluster's: dual-stack,
 // defaultEndpointToHostAction Drop, the dataplane, and every image by digest.
 func calicoManifest(manifest, dataplane string, images map[string]string) (string, error) {
@@ -460,6 +465,16 @@ func (c *cluster) start(ctx context.Context) ([]string, error) {
 	steps = append(steps,
 		[]string{"-n", "kube-system", "rollout", "status", "daemonset/calico-node", "--timeout=400s"},
 		[]string{"wait", "--for=condition=Ready", "nodes", "--all", "--timeout=200s"},
+	)
+	// With defaultEndpointToHostAction Drop, a Pod on the control plane node
+	// does not reach the API server of that node, whatever the dataplane, and
+	// these two never get ready there. The workers are ready by now, so they
+	// move there before their rollouts are waited for. The rolling update keeps
+	// an old Pod until its new one is ready, so the old one serves meanwhile.
+	for _, name := range []string{"coredns", "calico-kube-controllers"} {
+		steps = append(steps, []string{"-n", "kube-system", "patch", "deployment", name, "--type=merge", "-p", onWorkers})
+	}
+	steps = append(steps,
 		[]string{"-n", "kube-system", "rollout", "status", "deployment/calico-kube-controllers", "--timeout=200s"},
 		[]string{"-n", "kube-system", "rollout", "status", "deployment/coredns", "--timeout=200s"},
 	)

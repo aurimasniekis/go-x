@@ -258,7 +258,12 @@ func runCluster(ctx context.Context, t *testing.T, h *host, dataplane string) (i
 }
 
 func (h *host) ran(part string) bool {
-	return slices.ContainsFunc(h.calls, func(c string) bool { return strings.Contains(c, part) })
+	return h.index(part) >= 0
+}
+
+// index is the position of the first call containing part, or -1.
+func (h *host) index(part string) int {
+	return slices.IndexFunc(h.calls, func(c string) bool { return strings.Contains(c, part) })
 }
 
 // clean fails unless the engine has exactly the objects from before the run.
@@ -360,6 +365,34 @@ func TestRunClusterEnvironment(t *testing.T) {
 	}
 	if !h.ran("create configmap") || !h.ran("-timeout=15m") {
 		t.Errorf("calls = %q", h.calls)
+	}
+}
+
+// TestRunClusterWorkersFirst checks, for every dataplane, that coredns and
+// calico-kube-controllers move to the workers after the nodes are ready and
+// before their rollouts are waited for.
+func TestRunClusterWorkersFirst(t *testing.T) {
+	t.Parallel()
+	for _, dataplane := range []string{integration.IPTables, integration.NFTables, integration.EBPF} {
+		t.Run(dataplane, func(t *testing.T) {
+			t.Parallel()
+			var h host
+			report, _ := runCluster(t.Context(), t, &h, dataplane)
+			if !report.OK() {
+				t.Fatal(report.Markdown("t"))
+			}
+			ready := h.index("wait --for=condition=Ready nodes")
+			if ready < 0 {
+				t.Fatalf("nodes are not waited for: %q", h.calls)
+			}
+			for _, name := range []string{"coredns", "calico-kube-controllers"} {
+				patch := h.index("patch deployment " + name + " --type=merge")
+				rollout := h.index("rollout status deployment/" + name)
+				if patch < 0 || rollout < 0 || patch < ready || patch > rollout {
+					t.Errorf("%s: nodes ready at %d, patch at %d, rollout at %d: %q", name, ready, patch, rollout, h.calls)
+				}
+			}
+		})
 	}
 }
 

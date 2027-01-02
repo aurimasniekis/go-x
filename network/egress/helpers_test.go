@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -140,11 +141,24 @@ func withBody(op gateway.Operation, body string) gateway.Operation {
 
 func sha256Of(s string) [32]byte { return sha256.Sum256([]byte(s)) }
 
+// decide is Decide, and for a first decision also checks that Explain, asked
+// before, answers the same. Explain never looks at approvals, so what waits for
+// one is left out.
 func decide(tb testing.TB, d *egress.Decider, op gateway.Operation, first bool) gateway.Verdict {
 	tb.Helper()
+	var explained egress.Explanation
+	var explainErr error
+	if first {
+		explained, explainErr = d.Explain(context.Background(), op)
+	}
 	v, err := d.Decide(context.Background(), op, first)
 	if err != nil {
 		tb.Fatalf("Decide: %v", err)
+	}
+	if first && (explainErr != nil || explained.Verdict.Code != egress.CodeApprovalRequired) {
+		if explainErr != nil || !reflect.DeepEqual(explained.Verdict, v) {
+			tb.Errorf("Explain: %+v, %v; Decide: %+v", explained.Verdict, explainErr, v)
+		}
 	}
 	return v
 }

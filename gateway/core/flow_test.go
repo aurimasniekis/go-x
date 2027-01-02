@@ -186,6 +186,96 @@ func TestRevalidateWithoutAnEvent(t *testing.T) {
 	}
 }
 
+// An open flow is decided again at the shorter of the gateway's interval and
+// the Verdict's.
+func TestRevalidationInterval(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		gateway time.Duration // 0 leaves the default
+		verdict time.Duration
+		want    time.Duration
+	}{
+		{"verdict longer than the gateway's", 10 * time.Second, time.Minute, 10 * time.Second},
+		{"verdict shorter than the default", 0, 5 * time.Second, 5 * time.Second},
+		{"verdict longer than the default", 0, 5 * time.Minute, time.Minute},
+		{"no verdict, default", 0, 0, time.Minute},
+		{"no verdict", 10 * time.Second, 0, 10 * time.Second},
+		{"negative verdict", 10 * time.Second, -time.Second, 10 * time.Second},
+		{"verdict below the minimum", 0, time.Millisecond, time.Second},
+		{"verdict above a long gateway interval", 2 * time.Hour, 3 * time.Hour, 2 * time.Hour},
+		{"verdict below a long gateway interval", 2 * time.Hour, time.Hour, time.Hour},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			clk := newTestClock()
+			// A decide timeout that no wanted interval equals.
+			opts := []gateway.Option{gateway.WithClock(clk), gateway.WithDecideTimeout(7 * time.Second)}
+			if tt.gateway != 0 {
+				opts = append(opts, gateway.WithRevalidate(tt.gateway))
+			}
+			e := newEnv(t, opts...)
+			again := make(chan struct{}, 10)
+			e.decider.Set(func(_ context.Context, _ gateway.Operation, first bool) (gateway.Verdict, error) {
+				if !first {
+					again <- struct{}{}
+				}
+				return gateway.Verdict{Allow: true, Revalidate: tt.verdict}, nil
+			})
+			e.open("http2 stream", "alice")
+			// Twice: the interval holds after a re-decision too.
+			for range 2 {
+				clk.await(t, tt.want)
+				clk.Advance(tt.want)
+				awaitRedecision(t, again)
+			}
+		})
+	}
+}
+
+// A re-decision that returns a longer interval does not make the next one
+// later than the gateway's.
+func TestRevalidationIntervalAfterALongerVerdict(t *testing.T) {
+	t.Parallel()
+	for _, kind := range flowKinds {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			clk := newTestClock()
+			e := newFlowEnv(t, gateway.WithClock(clk), gateway.WithDecideTimeout(7*time.Second),
+				gateway.WithRevalidate(10*time.Second))
+			e.open(kind, "alice")
+			clk.await(t, 10*time.Second)
+			for len(clk.asked) > 0 { // the other timers of the first decisions
+				<-clk.asked
+			}
+			again := make(chan struct{}, 10)
+			e.decider.Set(func(_ context.Context, _ gateway.Operation, first bool) (gateway.Verdict, error) {
+				if !first {
+					again <- struct{}{}
+				}
+				return gateway.Verdict{Allow: true, Passthrough: true, Revalidate: time.Hour}, nil
+			})
+			e.gateway.Invalidate()
+			awaitRedecision(t, again)
+			for range 2 {
+				clk.await(t, 10*time.Second)
+				clk.Advance(10 * time.Second)
+				awaitRedecision(t, again)
+			}
+		})
+	}
+}
+
+func awaitRedecision(t *testing.T, again <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-again:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the flow was not decided again")
+	}
+}
+
 func TestRedecisionThatChangesTheCredential(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

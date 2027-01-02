@@ -103,7 +103,10 @@ fails, when the Docker engine is missing or older than `min_engine`, and when
 containers, networks or volumes differ after the run. Write a test that needs
 something so that it skips or fails without it.
 
-Add a suite for a module like this:
+`module` is a module of `modules.json` or an example (`examples/<name>`); its
+suite runs when the example or a module it requires changes.
+
+Add a suite like this:
 
 ```json
 {
@@ -129,7 +132,9 @@ Add a suite for a module like this:
 
 A suite with a `cluster` runs against a throwaway [kind](https://kind.sigs.k8s.io)
 cluster with Calico: one control plane and two workers, dual-stack, with
-Felix's `defaultEndpointToHostAction` set to `Drop`.
+Felix's `defaultEndpointToHostAction` set to `Drop`. For every data plane,
+`coredns` and `calico-kube-controllers` are kept on the workers: a Pod on the
+control-plane node cannot reach the API server on that node then.
 
 ```json
 {

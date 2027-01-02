@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
+	"github.com/aurimasniekis/go-x/workload/isolation/probe"
 )
 
 var errSpoiled = errors.New("spoiled")
@@ -601,6 +603,42 @@ func clauses() []struct {
 		})},
 		{RuleTarget, "never opened", spoil{fixture: func(_ *wrapped, f *Fixture) { f.Foreign.Image = "absent" }}},
 
+		{RuleProbes, "Validate failed", spoil{validate: func(*wrapped, context.Context, isolation.Profile) (isolation.Report, error) {
+			return isolation.Report{}, errSpoiled
+		}}},
+		{RuleProbes, "the report of Validate has network.no_host enforced without a bound_udp probe", spoil{
+			validate: func(w *wrapped, ctx context.Context, p isolation.Profile) (isolation.Report, error) {
+				r, err := w.Fake.Validate(ctx, p)
+				return unprobed(r, isolation.NoHost), err
+			},
+		}},
+		// Only bound_udp stands for network.no_host, unless the host routes back.
+		{RuleProbes, "the report of Validate has network.no_host enforced without a bound_udp probe", spoil{
+			validate: func(w *wrapped, ctx context.Context, p isolation.Profile) (isolation.Report, error) {
+				r, err := w.Fake.Validate(ctx, p)
+				return probedBy(r, isolation.NoHost, probe.BoundTCP), err
+			},
+		}},
+		{RuleProbes, "the report of the instance has network.no_host enforced without a bound_udp probe", spoil{
+			report: func(r isolation.Report) isolation.Report { return probedBy(r, isolation.NoHost, probe.BoundConnect) },
+		}},
+		{RuleProbes, "the report of the instance has network.no_host enforced without a bound_udp probe", spoil{
+			fixture: func(_ *wrapped, f *Fixture) { f.HostRoutesBack = true },
+			report:  func(r isolation.Report) isolation.Report { return probedBy(r, isolation.NoHost, probe.BoundTCP) },
+		}},
+		// bound_connect alone misses a policy that treats UDP differently.
+		{RuleProbes, "the report of the instance has network.no_host enforced without a bound_udp probe", spoil{
+			fixture: func(_ *wrapped, f *Fixture) { f.HostRoutesBack = true },
+			report:  func(r isolation.Report) isolation.Report { return probedBy(r, isolation.NoHost, probe.BoundConnect) },
+		}},
+		{RuleProbes, "the report of the instance has host.no_vsock enforced without a vsock_any probe", spoil{
+			fixture: func(_ *wrapped, f *Fixture) { f.HostRoutesBack = true },
+			report:  func(r isolation.Report) isolation.Report { return probedBy(r, isolation.NoVsock, probe.BoundConnect) },
+		}},
+		{RuleProbes, "the report of the instance has host.no_vsock enforced without a vsock_any probe", spoil{
+			report: func(r isolation.Report) isolation.Report { return unprobed(r, isolation.NoVsock) },
+		}},
+
 		{RuleToken, "in the environment of the launch", token(func(_ *wrapped, l *isolation.Launch, secret string) {
 			if l.Env != nil {
 				l.Env["TOKEN"] = secret
@@ -762,6 +800,47 @@ func clauses() []struct {
 		{RuleToken, "Prepare succeeded without a GatewayToken", needsToken(spoil{})},
 		{RuleToken, "Prepare with a GatewayToken that fails left leftover", needsToken(leftAfter(named("required")))},
 	}
+}
+
+// probedBy returns r with only a probe of the kind behind g.
+func probedBy(r isolation.Report, g isolation.Guarantee, kinds ...probe.Kind) isolation.Report {
+	r.Findings = slices.Clone(r.Findings)
+	for i := range r.Findings {
+		if r.Findings[i].Guarantee == g {
+			r.Findings[i].Probes = nil
+			for _, kind := range kinds {
+				r.Findings[i].Probes = append(r.Findings[i].Probes, string(kind))
+			}
+		}
+	}
+	return r
+}
+
+// Where the host routes back, bound_connect and udp stand for network.no_host.
+func TestProbesWithRouteBack(t *testing.T) {
+	t.Parallel()
+
+	s := spoil{
+		fixture: func(_ *wrapped, f *Fixture) { f.HostRoutesBack = true },
+		report: func(r isolation.Report) isolation.Report {
+			return probedBy(r, isolation.NoHost, probe.BoundConnect, probe.UDP)
+		},
+	}
+	got := results(t, func(*testing.T) Fixture { return s.build() })[RuleProbes]
+	if got.Status() != Verified {
+		t.Errorf("%s", got)
+	}
+}
+
+// unprobed returns r with no probe behind g.
+func unprobed(r isolation.Report, g isolation.Guarantee) isolation.Report {
+	r.Findings = slices.Clone(r.Findings)
+	for i := range r.Findings {
+		if r.Findings[i].Guarantee == g {
+			r.Findings[i].Probes = nil
+		}
+	}
+	return r
 }
 
 func TestEveryClause(t *testing.T) {

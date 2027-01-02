@@ -104,12 +104,11 @@ func (s socket) line(t *testing.T, want string) {
 	}
 }
 
-// ends reads until the gateway has closed the connection.
+// ends reads until the gateway has cut the connection, which must not end as a
+// finished one does.
 func (s socket) ends(t *testing.T) {
 	t.Helper()
-	if _, err := io.Copy(io.Discard, s.r); err != nil && strings.Contains(err.Error(), "timeout") {
-		t.Fatalf("the connection stayed open: %v", err)
-	}
+	brokenOff(t, s.r)
 }
 
 func TestWebSocket(t *testing.T) {

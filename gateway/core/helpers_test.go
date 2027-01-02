@@ -27,11 +27,27 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	if code == 0 {
 		if left := leftGoroutines(); left != "" {
-			fmt.Fprintf(os.Stderr, "goroutines left behind:\n%s\n", left)
+			// The names come last, where the end of a log shows them.
+			fmt.Fprintf(os.Stderr, "%s\n\ngoroutines left behind in:\n%s\n", left, goroutineNames(left))
 			code = 1
 		}
 	}
 	os.Exit(code)
+}
+
+// goroutineNames are the functions of the module that each stack is in.
+func goroutineNames(stacks string) string {
+	var names []string
+	for g := range strings.SplitSeq(stacks, "\n\n") {
+		for line := range strings.SplitSeq(g, "\n") {
+			// A stack starts with the innermost call.
+			if strings.HasPrefix(line, "github.com/aurimasniekis/go-x/gateway/core") {
+				names = append(names, line[:max(strings.LastIndexByte(line, '('), 0)])
+				break
+			}
+		}
+	}
+	return strings.Join(names, "\n")
 }
 
 func leftGoroutines() string {

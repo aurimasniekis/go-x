@@ -2,6 +2,7 @@ package credential
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 )
@@ -38,6 +39,11 @@ const maxDrain = 4 << 10
 // Set Client.CheckRedirect to return http.ErrUseLastResponse to receive the
 // redirect response. The refusal is audited and observed with the reason
 // "redirect". Other errors are those of [Broker.Attach] and of base.
+//
+// fmt prints the returned value as "credential.Transport" and reads nothing of
+// it, so logging it while it or base is in use is safe. In an unexported field
+// of your own struct fmt cannot do that and prints the tenant, the reference
+// and addresses.
 func (b *Broker) Transport(tenant, ref string, base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -50,6 +56,11 @@ type transport struct {
 	tenant, ref string
 	base        http.RoundTripper
 }
+
+// Format implements [fmt.Formatter] so that printing the transport does not
+// follow its pointers: fmt would read base, such as [http.DefaultTransport],
+// while other requests write to it, and show the inside of the Broker.
+func (t *transport) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, "credential.Transport") }
 
 // RoundTrip implements http.RoundTripper.
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
