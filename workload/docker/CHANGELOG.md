@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/aurimasniekis/go-x/compare/workload/docker/v0.1.1...workload/docker/v0.2.0) (2027-01-02)
+
+
+### Features
+
+* **workload/docker:** add workloads without a network and followed logs, refuse empty Ports ([#724](https://github.com/aurimasniekis/go-x/issues/724)) ([2e62ca6](https://github.com/aurimasniekis/go-x/commit/2e62ca6a2d008c3ef78a47fcc7830ba37ab4fba2))
+
 ## [0.1.1](https://github.com/aurimasniekis/go-x/compare/workload/docker/v0.1.0...workload/docker/v0.1.1) (2027-01-02)
 
 
