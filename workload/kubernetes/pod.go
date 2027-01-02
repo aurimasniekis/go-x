@@ -150,7 +150,8 @@ type containerStatus struct {
 	Name  string `json:"name"`
 	State struct {
 		Waiting *struct {
-			Reason string `json:"reason"`
+			Reason  string `json:"reason"`
+			Message string `json:"message"`
 		} `json:"waiting,omitempty"`
 		Running    *struct{} `json:"running,omitempty"`
 		Terminated *struct {
@@ -177,6 +178,9 @@ func (s *podStatus) stuck() string {
 				switch w.Reason {
 				case "ImagePullBackOff", "ErrImagePull", "ErrImageNeverPull", "InvalidImageName",
 					"CreateContainerConfigError", "CreateContainerError", "RunContainerError":
+					if w.Message != "" {
+						return c.Name + ": " + w.Reason + ": " + w.Message
+					}
 					return c.Name + ": " + w.Reason
 				}
 			}

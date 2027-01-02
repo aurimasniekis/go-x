@@ -412,8 +412,8 @@ func (in *instance) observe(ctx context.Context, controls []control, input gate.
 			var round gate.Round
 			var answer *APIError
 			switch {
-			case errors.As(err, &answer) && answer.Status == 400:
-				// The container does not run yet.
+			case errors.As(err, &answer) && (answer.Status == 400 || answer.Status == 404):
+				// The container does not run yet, or its log is not there yet.
 			case err != nil:
 				return out, err
 			}

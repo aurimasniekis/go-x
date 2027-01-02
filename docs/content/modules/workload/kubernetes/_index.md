@@ -45,7 +45,7 @@ in, err := p.Prepare(ctx, isolation.Launch{
   ID: "build-42", Generation: 1, Image: "registry.example.com/build:1",
   Command: []string{"/build"}, DNS: true,
   Profile: isolation.Profile{Waive: map[isolation.Guarantee]string{
-    isolation.NoVsock: "nothing listens on vsock on our nodes",
+    isolation.NoVsock: "nothing on our nodes listens on vsock",
   }},
 })
 if err != nil {
@@ -88,7 +88,8 @@ runners, which is not a real cluster.
 - A change of policies by someone with the rights to make it is found, not
   prevented; the workload has the wider access until then.
 - Open connections outlive policy changes; your gateway has to close them.
-- `host.no_vsock` is partial without `WithHostControl`, so a profile has to
+- `host.no_vsock` is partial without `WithHostControl`, and missing where a
+  32-bit program can open a vsock socket (seen on kind), so a profile has to
   waive it.
 - Injected files are kept in ConfigMaps and must hold nothing secret.
 

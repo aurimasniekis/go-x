@@ -47,7 +47,7 @@ understood counts as selecting. A resource that may not be listed is an error.
 | no host | probed with a control on another node, or on the host network |
 | arrival identity | reserved ports, source spoofing disabled, ingress policy, closed port |
 | no raw sockets | no capabilities |
-| no vsock | only a probe with a control; otherwise partial |
+| no vsock | only a probe with a control: partial without one, missing when a socket could be opened |
 | network cannot change | restricted Pod |
 | verified before start, fails closed | the init container; the default deny |
 
@@ -70,5 +70,9 @@ that cannot be done, such as with the API server gone, breaks it after
   (`fe80::ecee:eeff:feee:eeee`) is not probed: with the host action `Drop`
   nothing can be a control for it.
 - A kernel or runtime escape is outside what this module can show.
+- `RuntimeDefault` does not have to refuse vsock. On the kind nodes of the
+  integration suite a 32-bit program could open a vsock socket through
+  `socketcall`, and `host.no_vsock` is reported as missing. Where that matters,
+  use a runtime class that refuses it.
 - Without a second node or `WithHostControl`, `network.no_host` is partial.
 - Everything here rests on the cluster reporting truthfully about itself.

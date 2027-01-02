@@ -119,7 +119,7 @@ func prepareCluster(cluster string) error {
 	if err := os.Mkdir(filepath.Join(dir, "scratch"), 0o755); err != nil {
 		return err
 	}
-	dockerfile := "FROM scratch\nCOPY podgate /podgate\nCOPY attacker /attacker\nCOPY --chown=65532:65532 scratch /scratch\n"
+	dockerfile := "FROM scratch\nCOPY podgate /podgate\nCOPY attacker /attacker\nCOPY --chown=65532:65532 scratch /scratch\nUSER 65532:65532\n"
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(dockerfile), 0o600); err != nil {
 		return err
 	}

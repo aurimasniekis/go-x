@@ -107,15 +107,22 @@ without one.
 
 ## Profiles
 
-A Pod cannot be shown to be refused a vsock socket without a control that can
-open one, which only `WithHostControl` gives. Without it `host.no_vsock` is
-partial, and the profile has to waive it or the workload is refused:
+Do not expect `host.no_vsock` to be enforced. A Pod cannot be shown to be
+refused a vsock socket without a control that can open one, which only
+`WithHostControl` gives, so without it the guarantee is partial. With the
+runtime's default seccomp profile a 32-bit program may be able to open one, and
+then it is missing. In both cases the profile has to waive it or the workload is
+refused:
 
 ```go
 profile := isolation.Profile{Waive: map[isolation.Guarantee]string{
   isolation.NoVsock: "our nodes are not virtual machines with a host to reach",
 }}
 ```
+
+The workload's container runs as `Launch.User`, or as the user of the image,
+which has to be a number other than root: otherwise `Start` fails with the
+kubelet's message.
 
 ## What is created
 
