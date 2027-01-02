@@ -2,7 +2,9 @@ package sqlstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/aurimasniekis/go-x/sqlitedb"
 )
@@ -80,16 +82,22 @@ CREATE INDEX IF NOT EXISTS auth_oauth_grants_revoked ON auth_oauth_grants (revok
 `
 
 const schemaOAuthTokens = `CREATE TABLE IF NOT EXISTS auth_oauth_tokens (
-    digest     BLOB    NOT NULL PRIMARY KEY,
-    id         TEXT    NOT NULL UNIQUE,
-    kind       TEXT    NOT NULL,
-    grant_id   TEXT    NOT NULL,
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL,
-    used_at    INTEGER NOT NULL,
-    scope      TEXT    NOT NULL DEFAULT ''
+    digest              BLOB    NOT NULL PRIMARY KEY,
+    id                  TEXT    NOT NULL UNIQUE,
+    kind                TEXT    NOT NULL,
+    grant_id            TEXT    NOT NULL,
+    created_at          INTEGER NOT NULL,
+    expires_at          INTEGER NOT NULL,
+    used_at             INTEGER NOT NULL,
+    scope               TEXT    NOT NULL DEFAULT '',
+    parent_id           TEXT    NOT NULL DEFAULT '',
+    repeat_until        INTEGER NOT NULL DEFAULT 0,
+    repeats             INTEGER NOT NULL DEFAULT 0,
+    replacement_used_at INTEGER NOT NULL DEFAULT 0,
+    replacement_id      TEXT    NOT NULL DEFAULT ''
 ) STRICT;
 CREATE INDEX IF NOT EXISTS auth_oauth_tokens_expires ON auth_oauth_tokens (expires_at);
+CREATE INDEX IF NOT EXISTS auth_oauth_tokens_parent ON auth_oauth_tokens (parent_id) WHERE kind = 'refresh' AND used_at = 0;
 `
 
 // OAuthSchema is the SQL that creates the tables of [OAuth] under their
@@ -155,7 +163,9 @@ func oauthSpecs(t Tables) []tableSpec {
 		{t.OAuthTokens, renameSchema(schemaOAuthTokens, t), []sqlitedb.Column{
 			pk("digest", "BLOB"), col("id", "TEXT", true), col("kind", "TEXT", true), col("grant_id", "TEXT", true),
 			col("created_at", "INTEGER", true), col("expires_at", "INTEGER", true), col("used_at", "INTEGER", true),
-			col("scope", "TEXT", true),
+			col("scope", "TEXT", true), col("parent_id", "TEXT", true), col("repeat_until", "INTEGER", true),
+			col("repeats", "INTEGER", true), col("replacement_used_at", "INTEGER", true),
+			col("replacement_id", "TEXT", true),
 		}},
 	}
 }
@@ -164,8 +174,8 @@ func oauthSpecs(t Tables) []tableSpec {
 // checks them, like [Install] does for the other stores. A table that already
 // exists under the same name with other columns is not replaced or silently
 // kept: InstallOAuth fails with an error wrapping
-// [sqlitedb.ErrSchemaMismatch] that names the differences, and creates
-// nothing. It is safe to call on every start. It returns [ErrInvalidOption]
+// [sqlitedb.ErrSchemaMismatch] that names the differences (and, for missing
+// columns, points to the README's migrations), and creates nothing. It is safe to call on every start. It returns [ErrInvalidOption]
 // for a nil db or an invalid table name, and otherwise the database's error,
 // wrapped.
 func InstallOAuth(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
@@ -176,14 +186,15 @@ func InstallOAuth(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
 	if err != nil {
 		return fmt.Errorf("sqlstore: install oauth: %w", err)
 	}
-	return install(ctx, db, "install oauth", oauthSpecs(t))
+	return migrationHint(install(ctx, db, "install oauth", oauthSpecs(t)))
 }
 
 // VerifyOAuth checks that the tables of [OAuth] exist in db with the columns
 // of [OAuthSchema], like [Verify] does for the other stores. It returns an
 // error wrapping [sqlitedb.ErrTableMissing] or
 // [sqlitedb.ErrSchemaMismatch], or [ErrInvalidOption] for a nil db or an
-// invalid table name. Like Verify, it compares column names, types, NOT NULL
+// invalid table name. A mismatch with missing columns points to the README's
+// migrations. Like Verify, it compares column names, types, NOT NULL
 // and the primary key only, not CHECK constraints, foreign keys
 // (REFERENCES ... ON DELETE ...), indexes or STRICT.
 func VerifyOAuth(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
@@ -194,5 +205,15 @@ func VerifyOAuth(ctx context.Context, db *sqlitedb.DB, opts ...Option) error {
 	if err != nil {
 		return fmt.Errorf("sqlstore: verify oauth: %w", err)
 	}
-	return verify(ctx, db, "verify oauth", oauthSpecs(t))
+	return migrationHint(verify(ctx, db, "verify oauth", oauthSpecs(t)))
+}
+
+// migrationHint adds where to find the migrations to the error for a table
+// that lacks columns, which is what an older version's tables look like.
+func migrationHint(err error) error {
+	if !errors.Is(err, sqlitedb.ErrSchemaMismatch) || !strings.Contains(err.Error(), "missing column") {
+		return err
+	}
+	return fmt.Errorf(`%w (to upgrade older OAuth tables, stop every process that uses the database and run `+
+		`the migrations under "Migrating the OAuth tables" in the auth/sqlstore README)`, err)
 }

@@ -15,7 +15,7 @@ every time; this module is that code, checked by each module's own conformance s
 | `Tokens[S](db)` | `token.Store[S]`, `token.TxStore[S]`, `token.TxUpdater[S]`, `token.PublicIDStore[S]`, `token.RevokeReporter[S]`, `token.TxRevokeReporter[S]` (scope stored as JSON) | `auth_api_tokens` |
 | `OIDCStates(db)` | `oidc.StateStore` (single-use `Take`) | `auth_oidc_states` |
 | `Backoff(db)` | `ratelimit.BackoffStore`, `ratelimit.TxStore` (atomic `Update`) | `auth_login_throttle` |
-| `OAuth[S](db)` | `oauth.Store[S]`, `oauth.ClientSecretStore`, `oauth.TxStore[S]`, `oauth.GrantStore[S]`, `oauth.ManagedClientStore`, `oauth.RequestPurger` (grant payload stored as JSON) | `auth_oauth_*` (five, see [OAuth](#oauth-authorization-server)) |
+| `OAuth[S](db)` | `oauth.Store[S]`, `oauth.ClientSecretStore`, `oauth.TxStore[S]`, `oauth.GrantStore[S]`, `oauth.ManagedClientStore`, `oauth.RefreshRepeatStore`, `oauth.RequestPurger` (grant payload stored as JSON) | `auth_oauth_*` (five, see [OAuth](#oauth-authorization-server)) |
 
 User accounts, recovery codes, identities and role grants are not here: they are
 shaped by the application (see [below](#application-tables)).
@@ -328,7 +328,33 @@ create them. Clean up with `oauth.Server.Purge` from a periodic job;
 (`oauth.NoExpiry`) is kept until it is revoked, and managed clients are never
 counted or evicted as unused.
 
+### Repeated refresh tokens
+
+The store implements `oauth.RefreshRepeatStore`, so a server can accept a used
+refresh token again, for a client that lost the response:
+
+```go
+srv, err := oauth.New[Access](store,
+    oauth.WithIssuer("https://app.example.com"), oauth.WithDCR(0),
+    oauth.WithRefreshRepeat(time.Hour)) // off by default
+```
+
+Read what it changes for theft detection in
+[setup](../oauth/docs/setup.md) and the
+[threat model](../oauth/docs/threat-model.md) first, and give every process
+that uses the database the same option. Limits of this store:
+
+- Times are milliseconds, so a window's end and the 10 s overlap are compared
+  at that precision.
+- `MarkReplacementUsed`, which `Authenticate` calls when it first accepts a
+  rotated access token with the option on, is a write transaction: it waits for
+  the single writer, and is retried while the database is busy. Do not call
+  `Authenticate` inside a write transaction on the same database.
+
 ### Migrating the OAuth tables (managed clients and grants)
+
+Afterwards run the [repeated refresh tokens
+migration](#migrating-the-oauth-tables-repeated-refresh-tokens) too.
 
 The OAuth tables of v0.7 and earlier lack the columns for managed clients,
 client scopes and grant details, so `InstallOAuth` and `VerifyOAuth` fail on
@@ -357,6 +383,42 @@ keep working. Going back means stopping again and dropping the five
 columns. The old version treats managed clients as self-registered ones, which
 it may evict, and purges grants without an end date as expired: delete or
 revoke those first.
+
+### Migrating the OAuth tables (repeated refresh tokens)
+
+The OAuth tables of v0.9 and earlier lack the columns that
+`oauth.WithRefreshRepeat` needs. **Everyone who stores OAuth data has to
+migrate, with the option off too**: `InstallOAuth` and `VerifyOAuth` fail on the
+old token table with `sqlitedb.ErrSchemaMismatch`, naming the columns, and the
+store reads and writes them on every token. The old version in turn rejects the
+migrated table, so **stop** every process that uses the database, **migrate**,
+then **start** the new version. Coming from v0.7 or earlier, run the migration
+above first. Run once (with [other table names](#other-table-names), use yours,
+and name the index `<tokens table>_parent`):
+
+```sql
+BEGIN;
+ALTER TABLE auth_oauth_tokens ADD COLUMN parent_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE auth_oauth_tokens ADD COLUMN repeat_until INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE auth_oauth_tokens ADD COLUMN repeats INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE auth_oauth_tokens ADD COLUMN replacement_used_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE auth_oauth_tokens ADD COLUMN replacement_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS auth_oauth_tokens_parent ON auth_oauth_tokens (parent_id) WHERE kind = 'refresh' AND used_at = 0;
+COMMIT;
+```
+
+To check the result, call `sqlstore.VerifyOAuth(ctx, db)` (with your
+`WithTables`), or start the new version: `InstallOAuth` runs the same check. It
+compares columns, not indexes, so look for the index yourself (the purge is
+what it is for):
+
+```sql
+SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'auth_oauth_tokens_parent';
+```
+
+No row changes: existing tokens keep working, and one used before the
+migration is never accepted again. Going back means stopping again, then
+dropping the index and the five columns.
 
 ## Sensitive columns
 
