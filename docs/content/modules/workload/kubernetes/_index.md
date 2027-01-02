@@ -155,7 +155,8 @@ runners, which is not a real cluster.
 - A change of policies by someone with the rights to make it is found, not
   prevented; the workload has the wider access until then.
 - Open connections outlive policy changes; your gateway has to close them.
-- `host.no_vsock` is partial without `WithHostControl`, and missing where a
+- `host.no_vsock` is partial where no control Pod can open a vsock socket
+  (`WithHostControl` gives one that can), and missing where a
   32-bit program can open a vsock socket (seen on kind under `RuntimeDefault`),
   which takes `WithSeccompProfile`, or a waiver and `WithAcceptReached`.
 - `WithHostControl` makes the platform's account root on every node; see

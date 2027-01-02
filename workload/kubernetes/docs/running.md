@@ -186,10 +186,12 @@ as the checks of each workload find it.
 
 ## Profiles
 
-Do not expect `host.no_vsock` to be enforced. A Pod cannot be shown to be
-refused a vsock socket without a control that can open one, which only
-`WithHostControl` gives, so without it the guarantee is partial and the profile
-has to waive it. Where a socket **could** be opened, install [the seccomp
+Do not count on `host.no_vsock` being enforced. A Pod is shown to be refused a
+vsock socket only beside a control that can open one. `WithHostControl` gives
+such a control. The ordinary control Pods run under the runtime's default
+seccomp profile and are one only where that profile lets them, as on kind.
+Without a control the guarantee is partial and the profile has to waive it.
+Where a socket **could** be opened in the workload's Pod, install [the seccomp
 profile](#the-seccomp-profile), or give the platform
 `WithAcceptReached(isolation.NoVsock)` besides: a waiver covers only what was
 not shown. The waiver:

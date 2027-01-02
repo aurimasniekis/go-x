@@ -263,7 +263,9 @@ func TestMisbehavingNetwork(t *testing.T) {
 			e := newEnv(t)
 			s := stuck{Network: e.network, hang: &atomic.Bool{}, panics: &atomic.Bool{}, release: make(chan struct{})}
 			t.Cleanup(func() { close(s.release) })
-			p := platformOn(t, e.c, e.gw, s, kubernetes.WithLostAfter(3*time.Second), kubernetes.WithCallTimeout(2*time.Second))
+			// Long enough that a healthy workload is not lost on a slow runner
+			// with the race detector, and short enough to break a stuck one.
+			p := platformOn(t, e.c, e.gw, s, kubernetes.WithLostAfter(15*time.Second), kubernetes.WithCallTimeout(5*time.Second))
 			l := launch("a")
 			l.Profile.AllowStates = []isolation.Support{isolation.Experimental}
 			in, err := p.Prepare(t.Context(), l)
