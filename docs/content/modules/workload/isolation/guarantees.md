@@ -57,8 +57,8 @@ another.
 A report with `NoNetwork` true (JSON `no_network`) is of a workload that
 reaches nothing, not even a gateway. `Check` then does not demand
 `gateway.reachable`, `gateway.arrival_identity` and `gateway.no_routing`, and
-refuses a report that has a finding for one of them, also a waived one, since it
-contradicts itself. The other twelve are demanded as always.
+refuses a report that has a finding for one of them, or for any other name that
+begins with `gateway.`, also a waived one, since it contradicts itself. The other twelve are demanded as always.
 
 There is no guarantee for "no network": compare `NoNetwork` with what you asked
 for. A version of this module before 0.4.0 drops the field when it decodes a

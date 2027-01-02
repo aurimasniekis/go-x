@@ -66,6 +66,21 @@ func TestCheckNoNetwork(t *testing.T) {
 	}{
 		{name: "no gateway guarantees are demanded"},
 		{
+			name: "an enforced gateway finding of a newer version", change: finding("gateway.future", isolation.Enforced),
+			want: []isolation.Guarantee{"gateway.future"},
+		},
+		{name: "an enforced finding of a newer version elsewhere", change: finding("network.future", isolation.Enforced)},
+		{
+			name: "a gateway finding of a newer version with a network",
+			change: func(r *isolation.Report) {
+				r.NoNetwork = false
+				finding("gateway.future", isolation.Enforced)(r)
+				for _, g := range gatewayGuarantees {
+					finding(g, isolation.Enforced)(r)
+				}
+			},
+		},
+		{
 			name: "an enforced gateway finding", change: finding(isolation.GatewayReachable, isolation.Enforced),
 			want: []isolation.Guarantee{isolation.GatewayReachable},
 		},

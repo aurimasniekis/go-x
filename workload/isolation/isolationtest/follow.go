@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
 )
@@ -16,7 +17,13 @@ const (
 	soFarErr = "isolationtest-so-far-stderr\n"
 	laterOut = "isolationtest-later-stdout\n"
 	laterErr = "isolationtest-later-stderr\n"
+	lastOut  = "isolationtest-last-stdout\n"
+	lastErr  = "isolationtest-last-stderr\n"
 )
+
+// followSilence is how long a follow is given to show that it goes on while
+// the workload writes nothing.
+const followSilence = 500 * time.Millisecond
 
 // stream collects what is followed and says when more has come.
 type stream struct {
@@ -96,7 +103,11 @@ func (r *run) returned(c *following, after string) bool {
 // arrived requires that the lines come while the call follows.
 func (r *run) arrived(c *following, what, out, errOut string) bool {
 	ctx := r.next()
-	if c.out.has(ctx, out, c.ended) && c.errOut.has(ctx, errOut, c.ended) {
+	errTo := c.errOut
+	if r.f.OneLog {
+		errTo = c.out
+	}
+	if c.out.has(ctx, out, c.ended) && errTo.has(ctx, errOut, c.ended) {
 		return true
 	}
 	r.violate("FollowLogs did not write %s", what)
@@ -104,7 +115,8 @@ func (r *run) arrived(c *following, what, out, errOut string) bool {
 	return false
 }
 
-// once requires that each line is there once, on its own stream only.
+// once requires that each line is there once, on its own stream only. With
+// Fixture.OneLog that stream is stdout for every line.
 func (r *run) once(from string, c *following, out, errOut []string) {
 	stdout, _ := c.out.read()
 	stderr, _ := c.errOut.read()
@@ -120,7 +132,11 @@ func (r *run) once(from string, c *following, out, errOut []string) {
 		check(line, stdout, stderr, "stdout")
 	}
 	for _, line := range errOut {
-		check(line, stderr, stdout, "stderr")
+		if r.f.OneLog {
+			check(line, stdout, stderr, "stdout")
+		} else {
+			check(line, stderr, stdout, "stderr")
+		}
 	}
 }
 
@@ -141,7 +157,11 @@ func (r *run) follower(l isolation.Launch) (isolation.Instance, isolation.LogFol
 	}
 	f, ok := in.(isolation.LogFollower)
 	if !ok {
-		r.missing(followLacking)
+		if r.f.meansFollowing(r.f.Platform) {
+			r.violate("the fixture has Write, OneLog or Exit, but %s", followLacking)
+		} else {
+			r.missing(followLacking)
+		}
 		r.close(in)
 	}
 	return in, f, ok
@@ -182,27 +202,41 @@ func (r *run) followToTheEnd(in isolation.Instance, f isolation.LogFollower, l i
 	if !r.arrived(c, "the output so far", soFarOut, soFarErr) {
 		return
 	}
+	// A second call at the same time, as LogFollower allows.
+	second := r.follow(f)
+	defer second.cancel()
+	if !r.arrived(second, "the output so far to a second call", soFarOut, soFarErr) {
+		c.cancel()
+		return
+	}
 	if !r.write(l, laterOut, laterErr) || !r.arrived(c, "the later output", laterOut, laterErr) {
 		c.cancel()
 		return
 	}
-	running, done := context.WithTimeout(r.t.Context(), min(r.f.Timeout, waitProbe))
+	running, done := context.WithTimeout(r.t.Context(), min(r.f.Timeout, followSilence))
 	defer done()
 	select {
 	case <-c.ended:
 		r.violate("FollowLogs returned while the workload runs")
 	case <-running.Done():
 	}
-	if !r.exits(in, l) || !r.returned(c, "after the workload ended") {
+	// Nothing waits for these: a follower that stops at the end loses them.
+	if !r.write(l, lastOut, lastErr) || !r.exits(in, l) || !r.returned(c, "after the workload ended") {
 		c.cancel()
 		return
 	}
 	if c.err != nil {
 		r.violate("FollowLogs of a workload that ended failed: %v", c.err)
 	}
-	all := []string{soFarOut, laterOut}
-	allErr := []string{soFarErr, laterErr}
+	all := []string{soFarOut, laterOut, lastOut}
+	allErr := []string{soFarErr, laterErr, lastErr}
 	r.once("FollowLogs", c, all, allErr)
+	if r.returned(second, "after the workload ended, for a second call") {
+		if second.err != nil {
+			r.violate("a second FollowLogs of a workload failed: %v", second.err)
+		}
+		r.once("a second FollowLogs", second, all, allErr)
+	}
 
 	again := r.follow(f)
 	if !r.returned(again, "for a workload that had ended") {

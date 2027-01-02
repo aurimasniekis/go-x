@@ -88,6 +88,7 @@ func (r *run) leakError(where string, err error) {
 // everything any rule gets from it is looked at.
 // The wrappers keep the optional interfaces of what they wrap, and add none.
 func (r *run) watch() {
+	r.seen.sawFixture(r.f)
 	r.seen.sawPlatform(r.f.Platform)
 	r.f.Platform = r.watchedPlatform(r.f.Platform)
 	if restart := r.f.Restart; restart != nil {

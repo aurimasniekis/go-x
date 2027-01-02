@@ -127,7 +127,9 @@ type Platform interface {
 // network: it reaches nothing, not even the gateway. Assert a Platform to it;
 // one that does not implement it cannot run such a workload.
 //
-// A type that wraps a Platform hides this interface unless it has the methods.
+// A type that wraps a Platform by embedding the Platform interface hides this
+// one. Do not embed a concrete platform in a wrapper: its methods come along,
+// and PrepareNoNetwork then goes around what the wrapper's Prepare adds.
 type NoNetworkPlatform interface {
 	Platform
 	// ValidateNoNetwork is Validate for workloads without a network.
@@ -139,13 +141,19 @@ type NoNetworkPlatform interface {
 }
 
 // LogFollower is an [Instance] whose output can be followed. Assert an
-// Instance to it. A type that wraps an Instance hides this interface unless it
-// has the method. Implementations are safe for concurrent use.
+// Instance to it. A type that wraps an Instance by embedding the Instance
+// interface hides this one; one that embeds a concrete instance brings
+// FollowLogs along, past what the wrapper's Logs adds. Implementations are
+// safe for concurrent use.
 type LogFollower interface {
 	// FollowLogs writes the output so far and then what comes, until the
 	// workload has ended and all of it is written (nil), ctx ends, or the
-	// output can no longer be read. It fails before Start. The limits of the
-	// platform's logs apply: output that was rotated away is not seen.
+	// output can no longer be read. It fails before Start. A platform that
+	// keeps both streams in one log writes all of it to stdout. The limits of
+	// the platform's logs apply: output that was rotated away is not seen.
+	// nil says only that the output is complete: how the workload ended, and
+	// whether it broke, is for [Instance.Wait] to say. A call after Close may
+	// fail.
 	FollowLogs(ctx context.Context, stdout, stderr io.Writer) error
 }
 

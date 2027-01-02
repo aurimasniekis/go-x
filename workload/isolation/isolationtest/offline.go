@@ -14,14 +14,47 @@ func (r *run) offline(name string, generation int64) isolation.Launch {
 	return l
 }
 
+// offlineMode is the mode of ValidateNoNetwork and PrepareNoNetwork.
+func (r *run) offlineMode(p isolation.NoNetworkPlatform) mode {
+	return mode{
+		validateName: "ValidateNoNetwork", prepareName: "PrepareNoNetwork",
+		suffix:   " without a network",
+		validate: p.ValidateNoNetwork, prepare: p.PrepareNoNetwork, launch: r.offline,
+		partial: true,
+	}
+}
+
 // noNetworkPlatform returns the platform of the fixture as one that runs
-// workloads without a network.
+// workloads without a network. A fixture with hooks for that mode says that
+// the platform means to be one.
 func (r *run) noNetworkPlatform() (isolation.NoNetworkPlatform, bool) {
 	p, ok := r.f.Platform.(isolation.NoNetworkPlatform)
-	if !ok {
+	switch {
+	case ok:
+	case r.f.meansNoNetwork():
+		r.violate("the fixture has NoNetworkChanges or WayOut, but %s", noNetworkLacking)
+	default:
 		r.missing(noNetworkLacking)
 	}
 	return p, ok
+}
+
+// wayOut requires that Fixture.WayOut answers want for a workload.
+func (r *run) wayOut(l isolation.Launch, want bool, after string) {
+	if r.f.WayOut == nil {
+		r.missing("no WayOut hook")
+		return
+	}
+	got, err := r.f.WayOut(r.next(), l)
+	switch {
+	case err != nil:
+		r.missing("WayOut hook failed: " + err.Error())
+	case got && !want:
+		r.violate("the workload has a way out to a network after %s", after)
+	case !got && want:
+		// The control of the other answer.
+		r.missing("WayOut finds no way out for a workload with a network, so it shows nothing")
+	}
 }
 
 // rejected requires that a launch is not prepared and that nothing is left.
@@ -89,16 +122,47 @@ func (r *run) noNetwork() {
 	} else {
 		r.onlineReport("Validate", report)
 	}
-	if in, ok := r.prepare(p, r.launch("online", 1)); ok {
+	online := r.launch("online", 1)
+	if in, ok := r.prepare(p, online); ok {
 		r.onlineReport("an instance of Prepare", in.Report())
+		r.wayOut(online, true, "Prepare")
 		r.close(in)
 	}
 
 	r.excludes("ValidateNoNetwork", "PrepareNoNetwork", p.ValidateNoNetwork, p.PrepareNoNetwork,
 		r.offline("state", 1))
 	r.networkRejected(p)
+
+	// What the rules failed-steps, close, waivers and generations require.
+	m := r.offlineMode(p)
+	if r.failedStepsOf(m) == 0 {
+		r.missing("no Failure makes PrepareNoNetwork fail")
+	}
+	r.closing(m)
+	r.blankWaiver(m)
+	r.preparedTwice(m)
+
 	r.offlineRun(p)
 	r.offlineSweep(p)
+}
+
+// preparedTwice requires that a generation cannot be prepared twice.
+func (r *run) preparedTwice(m mode) {
+	l := m.launch("twice", 1)
+	in, ok := r.prepareWith(m.prepare, l)
+	if !ok {
+		return
+	}
+	before, listed := r.objects()
+	if again, err := m.prepare(r.next(), l); err == nil {
+		r.violate("a generation%s was prepared twice", m.suffix)
+		if again != nil {
+			r.cleanup(again)
+		}
+	} else if listed {
+		r.kept(before, "a refused second "+m.prepareName)
+	}
+	r.close(in)
 }
 
 // networkRejected requires that PrepareNoNetwork refuses everything that needs
@@ -129,9 +193,11 @@ func (r *run) offlineRun(p isolation.NoNetworkPlatform) {
 		return
 	}
 	r.offlineReport("the instance", in.Report())
+	r.wayOut(l, false, "PrepareNoNetwork")
 	if !r.start(in) {
 		return
 	}
+	r.wayOut(l, false, "Start")
 	if s, ok := r.state(l); ok && !s.Running {
 		r.violate("the workload does not run after Start")
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,7 +86,10 @@ func offlineClauses() []clause {
 			return isolation.Report{}, errSpoiled
 		}}},
 		{RuleNoNetwork, "the report of ValidateNoNetwork does not satisfy the profile", noneValidates(
-			func(_ *wrapped, r *isolation.Report) { r.NoNetwork = false; r.Findings = r.Findings[1:] })},
+			func(_ *wrapped, r *isolation.Report) {
+				r.NoNetwork = false
+				r.Findings = r.Findings[min(1, len(r.Findings)):]
+			})},
 		{RuleNoNetwork, "the report of ValidateNoNetwork does not say NoNetwork", noneValidates(
 			func(_ *wrapped, r *isolation.Report) { r.NoNetwork = false })},
 		{RuleNoNetwork, "ValidateNoNetwork left leftover", noneValidates(
@@ -259,6 +263,264 @@ func offlineClauses() []clause {
 	}
 }
 
+// laterClauses are wrong platforms that a narrower suite would pass.
+func laterClauses() []clause {
+	canceled := func(err error) bool { return errors.Is(err, context.Canceled) }
+	return []clause{
+		{RuleNoNetwork, "the workload has a way out to a network after PrepareNoNetwork", spoil{
+			fixture: func(_ *wrapped, f *Fixture) {
+				f.WayOut = func(context.Context, isolation.Launch) (bool, error) { return true, nil }
+			},
+		}},
+		{RuleNoNetwork, "the workload has a way out to a network after Start", spoil{
+			fixture: func(w *wrapped, f *Fixture) {
+				wayOut := f.WayOut
+				f.WayOut = func(ctx context.Context, l isolation.Launch) (bool, error) {
+					s, _ := w.Workload(ctx, l.ID, l.Generation)
+					got, err := wayOut(ctx, l)
+					return got || s.Running, err
+				}
+			},
+		}},
+		{RuleNoNetwork, "the failed step prepare.files without a network left leftover", noneDoes(
+			func(isolation.Launch) bool { return true },
+			func(w *wrapped, l isolation.Launch, err error) {
+				if err != nil && strings.Contains(err.Error(), "prepare.files") {
+					w.add("leftover", l.ID, l.Generation)
+				}
+			})},
+		{RuleNoNetwork, "a canceled PrepareNoNetwork left leftover", noneDoes(
+			func(isolation.Launch) bool { return true },
+			func(w *wrapped, l isolation.Launch, err error) {
+				if canceled(err) {
+					w.add("leftover", l.ID, l.Generation)
+				}
+			})},
+		{RuleNoNetwork, "a generation without a network was prepared twice", spoil{
+			prepareNone: func(w *wrapped, ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+				w.s.mu.Lock()
+				delete(w.s.live, fakeKey{l.ID, l.Generation})
+				w.s.mu.Unlock()
+				return w.plainNone(ctx, l)
+			},
+		}},
+		{RuleNoNetwork, "a good injection was never opened without a network", noneIgnores(
+			func(l *isolation.Launch) { l.Inject = nil })},
+		{RuleNoNetwork, "ValidateNoNetwork with a waiver without a reason succeeded", spoil{
+			validateNone: func(w *wrapped, ctx context.Context, p isolation.Profile) (isolation.Report, error) {
+				r, err := w.Fake.ValidateNoNetwork(ctx, p)
+				if len(p.Waive) > 0 {
+					err = nil
+				}
+				return r, err
+			},
+		}},
+		{RuleNoNetwork, "a canceled Start without a network left", spoil{start: func(in *spoiled, ctx context.Context) error {
+			if in.Instance.Report().NoNetwork && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return in.Instance.Start(ctx)
+		}}},
+		{RuleNoNetwork, "Close with a canceled context without a network left", spoil{close: func(in *spoiled, ctx context.Context) error {
+			if in.Instance.Report().NoNetwork && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return in.Instance.Close(ctx)
+		}}},
+
+		// The last output is lost.
+		{RuleFollowLogs, "wrote \"isolationtest-last-stdout\" 0 times", spoil{follow: func(in *spoiled, ctx context.Context, stdout, stderr io.Writer) error {
+			return in.followPlain(ctx, without{stdout, lastOut}, stderr)
+		}}},
+		// It gives up when the workload is silent for a while.
+		{RuleFollowLogs, "FollowLogs returned while the workload runs", spoil{follow: func(in *spoiled, ctx context.Context, stdout, stderr io.Writer) error {
+			quiet, cancel := context.WithCancel(ctx)
+			defer cancel()
+			timer := time.AfterFunc(200*time.Millisecond, cancel)
+			bump := writes(func() { timer.Reset(200 * time.Millisecond) })
+			err := in.followPlain(quiet, io.MultiWriter(stdout, bump), io.MultiWriter(stderr, bump))
+			if ctx.Err() == nil && canceled(err) {
+				return nil
+			}
+			return err
+		}}},
+		{RuleFollowLogs, "a second FollowLogs of a workload failed", spoil{follow: oneAtATime(true)}},
+		{RuleFollowLogs, "FollowLogs did not write the output so far to a second call", spoil{follow: oneAtATime(false)}},
+		// OneLog is set, and the streams are apart.
+		{RuleFollowLogs, "FollowLogs did not write the output so far", spoil{
+			fixture: func(_ *wrapped, f *Fixture) { f.OneLog, f.Timeout = true, 300*time.Millisecond },
+		}},
+	}
+}
+
+// oneAtATime follows for one caller only. A second one is refused at once, or
+// with late follows and then fails.
+func oneAtATime(late bool) func(*spoiled, context.Context, io.Writer, io.Writer) error {
+	var mu sync.Mutex
+	busy := map[*spoiled]bool{}
+	return func(in *spoiled, ctx context.Context, stdout, stderr io.Writer) error {
+		mu.Lock()
+		second := busy[in]
+		busy[in] = true
+		mu.Unlock()
+		if second {
+			if !late {
+				return errSpoiled
+			}
+			return errors.Join(in.followPlain(ctx, stdout, stderr), errSpoiled)
+		}
+		defer func() {
+			mu.Lock()
+			defer mu.Unlock()
+			busy[in] = false
+		}()
+		return in.followPlain(ctx, stdout, stderr)
+	}
+}
+
+// without drops what is written with line in it.
+type without struct {
+	to   io.Writer
+	line string
+}
+
+func (w without) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(w.to, strings.ReplaceAll(string(p), w.line, "")); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// writes calls a function at each write.
+type writes func()
+
+func (w writes) Write(p []byte) (int, error) {
+	w()
+	return len(p), nil
+}
+
+// A platform that builds a network and sets NoNetwork from the request is
+// caught by what Fixture.WayOut reads.
+func TestBuildsANetworkAnyway(t *testing.T) {
+	t.Parallel()
+
+	liar := spoil{prepareNone: func(w *wrapped, ctx context.Context, l isolation.Launch) (isolation.Instance, error) {
+		if l.Ports != nil || l.DNS || l.Subnet.IsValid() || l.GatewayToken != nil {
+			return nil, errSpoiled
+		}
+		in, err := w.plain(ctx, l)
+		if err != nil {
+			return nil, err
+		}
+		built, ok := in.(*spoiled)
+		if !ok {
+			return nil, errSpoiled
+		}
+		return claimsNone{built}, nil
+	}}
+	got := results(t, func(*testing.T) Fixture { return liar.build() })[RuleNoNetwork]
+	if got.Status() != Failed || !strings.Contains(strings.Join(got.Violations, "\n"), "a way out to a network") {
+		t.Error(got)
+	}
+
+	// Without the hook nothing shows it, and the rule says so.
+	got = results(t, func(*testing.T) Fixture {
+		f := liar.build()
+		f.WayOut = nil
+		return f
+	})[RuleNoNetwork]
+	if got.Status() == Verified || !strings.Contains(strings.Join(got.Missing, "\n"), "no WayOut hook") {
+		t.Error(got)
+	}
+}
+
+// claimsNone is an instance with a network whose report says it has none.
+type claimsNone struct{ *spoiled }
+
+func (c claimsNone) Report() isolation.Report {
+	r := c.spoiled.Report()
+	r.NoNetwork = true
+	r.Findings = slices.DeleteFunc(slices.Clone(r.Findings), func(f isolation.Finding) bool {
+		return strings.HasPrefix(string(f.Guarantee), "gateway.") || f.Guarantee == isolation.NoRouting
+	})
+	return r
+}
+
+// With OneLog every line is wanted on stdout, once.
+func TestOneLog(t *testing.T) {
+	t.Parallel()
+
+	merged := spoil{
+		follow: func(in *spoiled, ctx context.Context, stdout, _ io.Writer) error {
+			return in.followPlain(ctx, stdout, stdout)
+		},
+		fixture: func(_ *wrapped, f *Fixture) { f.OneLog = true },
+	}
+	if got := results(t, func(*testing.T) Fixture { return merged.build() })[RuleFollowLogs]; got.Status() != Verified {
+		t.Error(got)
+	}
+}
+
+// almost means to have both interfaces, and one signature of each is wrong.
+type almost struct {
+	isolation.Platform
+	f *Fake
+}
+
+func (a almost) ValidateNoNetwork(ctx context.Context, p isolation.Profile) (isolation.Report, error) {
+	return a.f.ValidateNoNetwork(ctx, p)
+}
+
+func (a almost) PrepareNoNetwork(ctx context.Context, l *isolation.Launch) (isolation.Instance, error) {
+	return a.f.PrepareNoNetwork(ctx, *l)
+}
+
+// Hooks of an interface that the platform does not have fail its rules, each
+// hook on its own.
+func TestHooksWithoutInterface(t *testing.T) { //nolint:tparallel // Check keeps the rules of one platform in sequence
+	t.Parallel()
+
+	change := Change{Name: "a change", Apply: func(context.Context, isolation.Launch) error { return nil }}
+	wayOut := func(context.Context, isolation.Launch) (bool, error) { return false, nil }
+	write := func(context.Context, isolation.Launch, string, string) error { return nil }
+	exit := func(context.Context, isolation.Launch) error { return nil }
+	offlineRules := []Rule{RulePorts, RuleNoNetwork, RuleNoNetworkBroken}
+	for _, tc := range []struct {
+		name  string
+		hook  func(f *Fixture)
+		fails []Rule
+	}{
+		{"NoNetworkChanges", func(f *Fixture) { f.NoNetworkChanges = []Change{change} }, offlineRules},
+		{"WayOut", func(f *Fixture) { f.WayOut = wayOut }, offlineRules},
+		{"Write", func(f *Fixture) { f.Write = write }, []Rule{RuleFollowLogs}},
+		{"OneLog", func(f *Fixture) { f.OneLog = true }, []Rule{RuleFollowLogs}},
+		{"Exit", func(f *Fixture) { f.Exit = exit }, []Rule{RuleFollowLogs}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var failed []Rule
+			for _, r := range Check(t, func(*testing.T) Fixture {
+				fake := NewFake()
+				f := fake.Fixture()
+				f.Platform = almost{fake.Basic(), fake}
+				f.Restart = fake.Basic
+				f.NoNetworkChanges, f.WayOut, f.Write, f.Exit = nil, nil, nil, nil
+				tc.hook(&f)
+				return f
+			}) {
+				if r.Status() != Verified {
+					failed = append(failed, r.Rule)
+					if r.Status() != Failed {
+						t.Error(r)
+					}
+				}
+			}
+			if !slices.Equal(failed, tc.fails) {
+				t.Errorf("failed %v, want %v", failed, tc.fails)
+			}
+		})
+	}
+}
+
 // until is a writer that calls stop once it was given line.
 type until struct {
 	to   io.Writer
@@ -303,6 +565,16 @@ func TestMissingNewPrerequisites(t *testing.T) {
 			}
 		}},
 		{"no Restart", RuleNoNetwork, "no Restart hook", func(f *Fixture) { f.Restart = nil }},
+		{"no WayOut", RuleNoNetwork, "no WayOut hook", func(f *Fixture) { f.WayOut = nil }},
+		{"WayOut fails", RuleNoNetwork, "WayOut hook failed", func(f *Fixture) {
+			f.WayOut = func(context.Context, isolation.Launch) (bool, error) { return false, errSpoiled }
+		}},
+		{"WayOut never finds one", RuleNoNetwork, "so it shows nothing", func(f *Fixture) {
+			f.WayOut = func(context.Context, isolation.Launch) (bool, error) { return false, nil }
+		}},
+		{"no step of Prepare", RuleNoNetwork, "no Failure makes PrepareNoNetwork fail", func(f *Fixture) {
+			f.Failures = slices.DeleteFunc(f.Failures, func(x Failure) bool { return x.Operation == OpPrepare })
+		}},
 		{"no changes", RuleNoNetworkBroken, "no NoNetworkChanges", func(f *Fixture) { f.NoNetworkChanges = nil }},
 		{"only unreachable changes", RuleNoNetworkBroken, "no NoNetworkChanges", func(f *Fixture) {
 			f.NoNetworkChanges = []Change{f.Breaks[1]}
@@ -351,7 +623,7 @@ func TestWithoutOptionalInterfaces(t *testing.T) { //nolint:tparallel // the sub
 		f := fake.Fixture()
 		f.Platform = fake.Basic()
 		f.Restart = fake.Basic
-		f.NoNetworkChanges, f.Write, f.Exit = nil, nil, nil
+		f.NoNetworkChanges, f.WayOut, f.Write, f.Exit = nil, nil, nil, nil
 		return f
 	}
 	optional := []Rule{RulePorts, RuleNoNetwork, RuleNoNetworkBroken, RuleFollowLogs}

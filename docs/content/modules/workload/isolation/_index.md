@@ -56,7 +56,9 @@ instance, err := offline.PrepareNoNetwork(ctx, launch) // no Ports, DNS, Subnet 
 ```
 
 An instance that is an `isolation.LogFollower` streams its output with
-`FollowLogs`. A wrapper hides both interfaces unless it has their methods.
+`FollowLogs`. A wrapper that embeds the `Platform` or `Instance` interface
+hides these; one that embeds a concrete platform brings the new methods along,
+past what the wrapper adds.
 
 A platform closes `Broken` when the isolation of a running workload is lost or
 cannot be confirmed. `Wait` then matches `isolation.ErrBroken`, and also

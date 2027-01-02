@@ -890,7 +890,7 @@ func TestEveryClause(t *testing.T) {
 	t.Parallel()
 
 	covered := map[Rule]bool{}
-	for _, tc := range slices.Concat(clauses(), offlineClauses()) {
+	for _, tc := range slices.Concat(clauses(), offlineClauses(), laterClauses()) {
 		covered[tc.rule] = true
 		t.Run(string(tc.rule)+"/"+tc.want, func(t *testing.T) {
 			t.Parallel()

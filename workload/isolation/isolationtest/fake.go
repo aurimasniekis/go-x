@@ -142,6 +142,9 @@ func (f *Fake) Fixture() Fixture {
 		NoNetworkChanges: []Change{{Name: "a network attached", Apply: func(ctx context.Context, l isolation.Launch) error {
 			return f.attach(ctx, l.ID, l.Generation)
 		}}},
+		WayOut: func(_ context.Context, l isolation.Launch) (bool, error) {
+			return f.wayOut(l.ID, l.Generation)
+		},
 		Write: func(_ context.Context, l isolation.Launch, stdout, stderr string) error {
 			return f.Write(l.ID, l.Generation, stdout, stderr)
 		},
@@ -198,6 +201,17 @@ func (f *Fake) visible(_ context.Context, id string, generation int64) ([]string
 		return nil, fmt.Errorf("%w: %s generation %d", errNoRunning, id, generation)
 	}
 	return slices.Clone(in.seen), nil
+}
+
+// wayOut says whether a workload generation has the network object.
+func (f *Fake) wayOut(id string, generation int64) (bool, error) {
+	f.s.mu.Lock()
+	defer f.s.mu.Unlock()
+	if f.s.live[fakeKey{id, generation}] == nil {
+		return false, fmt.Errorf("%w: %s generation %d", errNoRunning, id, generation)
+	}
+	_, ok := f.s.objects[fmt.Sprintf("network-%s-%d", id, generation)]
+	return ok, nil
 }
 
 // Workload says whether a workload generation was started and whether it runs.

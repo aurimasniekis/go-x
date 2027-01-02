@@ -28,7 +28,8 @@
 //	isolation-conformance: rule=close status=failed reason="..."
 //
 // A build that requires a platform to be verified fails on any status but
-// verified, and also when a rule of [Rules] has no line at all.
+// verified, and also when a rule of [Rules] has no line at all, leaving out the
+// rules of optional interfaces that the platform is not meant to have.
 //
 // # Optional interfaces
 //
@@ -38,6 +39,8 @@
 // says not_verified, [Run] makes no subtest for it and [Check] returns no
 // result, so that a platform from before the interface still passes. A build
 // that requires one of these rules requires its result or its "verified" line.
+// A fixture with a hook of an interface says that the platform means to have
+// it; without the interface its rules then run and fail.
 //
 // # The gateway token
 //
