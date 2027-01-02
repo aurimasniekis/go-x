@@ -107,6 +107,7 @@
 /ulid/ @aurimasniekis
 /webhook/ @aurimasniekis
 /workload/bootstrap/ @aurimasniekis
+/workload/docker/ @aurimasniekis
 /workload/identity/ @aurimasniekis
 /workload/isolation/ @aurimasniekis
 /workload/kubernetes/ @aurimasniekis

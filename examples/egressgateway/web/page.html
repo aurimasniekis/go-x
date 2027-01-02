@@ -9,7 +9,7 @@
 </head>
 <body>
 <h1>egressgateway: {{.Name}}</h1>
-<p>Proxy on <code>{{.Proxy}}</code>. There is no login: on this page you act as the approver.</p>
+<p>Proxy on <code>{{.Proxy}}</code>. Service endpoint <code>{{.Endpoint}}</code>. There is no login: on this page you act as the approver.</p>
 {{with .Problem}}<p class="problem" role="alert">{{.}}</p>{{end}}
 
 <div id="live">
@@ -61,7 +61,7 @@
 </div>
 
 <h2>Explain a decision</h2>
-<p>Of the active revisions. A gateway decides with the ones it has applied.</p>
+<p>By the rules this gateway has now. Only operators see this: a refused client gets a code and a reason.</p>
 <form method="post" action="/explain">
 <label>Workload <select name="workload">{{range .Workloads}}<option{{if eq .ID $.Question.Workload}} selected{{end}}>{{.ID}}</option>{{end}}</select></label>
 <label>Action <select name="action">
@@ -73,9 +73,20 @@
 <label>Host <input name="host" value="{{.Question.Host}}"></label>
 <label>Port <input name="port" value="{{.Question.Port}}" size="6"></label>
 <label>Path <input name="path" value="{{.Question.Path}}"></label>
+<label>Endpoint <input name="endpoint" value="{{.Question.Endpoint}}" size="8"></label>
 <button>Explain</button>
 </form>
-{{with .Trace}}<p>Effect: <strong>{{$.Effect}}</strong></p><pre>{{.}}</pre>{{end}}
+{{with .Explanation}}
+<p>Answer: <strong>{{if .Verdict.Allow}}allowed{{else}}refused{{end}}</strong> {{.Verdict.Code}} {{.Verdict.Reason}}</p>
+{{with .Tunnel}}<p>No tunnel: {{.}}</p>{{end}}
+{{with .Rules}}
+<table>
+<tr><th>Asked as</th><th>Layer</th><th>Policy</th><th>Rule</th><th>State</th><th>Effect</th><th>Error</th></tr>
+{{range .}}<tr><td>{{.Document}} {{.Action}}</td><td>{{.Layer}}</td><td>{{.Policy}}</td><td>{{or .Rule "(default)"}}</td><td>{{.State}}</td><td>{{.Effect}}</td><td>{{.Error}}</td></tr>{{end}}
+</table>
+{{end}}
+{{range .Evaluations}}<pre>{{.Trace.Text}}</pre>{{end}}
+{{end}}
 
 <h2>Documents</h2>
 {{range .Documents}}

@@ -15,7 +15,11 @@ const (
 )
 
 // AgedSource is a [Source] that states its maximum age: how long after its last
-// confirmation it still serves rules. Make one with [Aged].
+// confirmation it still serves rules. A *live.Value is one; [Aged] makes one of
+// another source. The Decider then asks the gateway to decide open flows again
+// no later than when the rules go stale, instead of every second. It needs to
+// know when the rules were last confirmed too, from a Status method like that of
+// *live.Value.
 type AgedSource interface {
 	Source
 	MaxAge() time.Duration
@@ -25,19 +29,18 @@ type AgedSource interface {
 // *live.Value does.
 type confirmed interface{ Status() live.Status }
 
-// Aged states the maximum age of a source, which has to be the one the source
-// enforces: for a *live.Value, the value of live.WithMaxAge, or
-// live.DefaultMaxAge without it. The Decider then asks the gateway to decide
-// open flows again no later than when the rules go stale, instead of every
-// second. It needs to know when the rules were last confirmed too, from a
-// Status method like that of *live.Value, which the returned source passes on.
+// Aged states the maximum age of a source that does not state its own, which has
+// to be the one the source enforces, or gives an [AgedSource] such as a
+// *live.Value a shorter one. Of maxAge and the age an AgedSource states itself,
+// the shorter counts. The returned source passes on the Status method of the
+// source, without which the age of its rules is not known.
 //
-// [New] refuses a maxAge that is not positive, and so does a decision for such
-// a source of [WithDomains]. A longer maxAge than the source enforces lets open
-// flows run on stale rules for the difference. Aged returns nil for a nil
-// source, also a nil pointer in the interface.
+// [New] refuses an age that is not positive, and so does a decision for such a
+// source of [WithDomains]. A longer maxAge than a source that states no age
+// enforces lets open flows run on stale rules for the difference. Aged returns
+// nil for a nil source, also a nil pointer in the interface.
 //
-// A declared age never makes checks rarer than gateway.WithRevalidate.
+// An age never makes checks rarer than gateway.WithRevalidate.
 func Aged(source Source, maxAge time.Duration) Source {
 	if absent(source) {
 		return nil
@@ -51,8 +54,14 @@ type aged struct {
 	maxAge time.Duration
 }
 
-// MaxAge implements [AgedSource].
-func (a aged) MaxAge() time.Duration { return a.maxAge }
+// MaxAge implements [AgedSource]: the shorter of the declared age and the one
+// the source states.
+func (a aged) MaxAge() time.Duration {
+	if s, ok := a.Source.(AgedSource); ok {
+		return min(a.maxAge, s.MaxAge())
+	}
+	return a.maxAge
+}
 
 // Status passes on what the source says; the zero Status if it says nothing.
 func (a aged) Status() live.Status {

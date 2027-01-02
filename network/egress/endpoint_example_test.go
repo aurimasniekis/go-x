@@ -8,7 +8,6 @@ import (
 	gateway "github.com/aurimasniekis/go-x/gateway/core"
 	"github.com/aurimasniekis/go-x/network/egress"
 	policy "github.com/aurimasniekis/go-x/policy/core"
-	"github.com/aurimasniekis/go-x/policy/live"
 )
 
 // endpointPolicy allows one endpoint, with what goes with its requests.
@@ -44,7 +43,7 @@ func exampleEndpointDecider() *egress.Decider {
 		}})
 	})
 	_, stop := exampleSources()
-	d, err := egress.New(egress.Aged(rules, live.DefaultMaxAge), egress.Aged(stop, live.DefaultMaxAge))
+	d, err := egress.New(rules, stop)
 	if err != nil {
 		log.Fatal(err) //nolint:revive // an example helper
 	}

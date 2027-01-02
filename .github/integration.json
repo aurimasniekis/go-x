@@ -49,6 +49,40 @@
       ]
     },
     {
+      "module": "workload/docker",
+      "suite": "docker",
+      "run": "^TestIntegration",
+      "min_engine": "28.0",
+      "docker": true,
+      "require": [
+        "TestIntegrationPreflight",
+        "TestIntegrationProxyIgnoringClients",
+        "TestIntegrationConformance",
+        "TestIntegrationConformance/broken",
+        "TestIntegrationConformance/failed-steps",
+        "TestIntegrationConformance/gateway-token",
+        "TestIntegrationConformance/probes",
+        "TestIntegrationManyStarts",
+        "TestIntegrationSweep",
+        "TestIntegrationAttacks",
+        "TestIntegrationForgedFrames",
+        "TestIntegrationImageLabels",
+        "TestIntegrationNoIPv6",
+        "TestIntegrationVsock",
+        "TestIntegrationDisposableEngine",
+        "TestIntegrationDisposableEngine/vsock",
+        "TestIntegrationDisposableEngine/bound_sockets",
+        "TestIntegrationDisposableEngine/metadata",
+        "TestIntegrationDisposableEngine/kill",
+        "TestIntegrationDisposableEngine/kill_live_restore"
+      ],
+      "images": {
+        "DOCKER_ALPINE_IMAGE": "alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+        "DOCKER_TOOLS_IMAGE": "buildpack-deps:bookworm-scm@sha256:f72a59dae9cb6862c944362ab93ec2d99cda8d2b8dbbabfb4b0b8a2ae832ebae",
+        "DOCKER_DIND_IMAGE": "docker:29.10.2-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c"
+      }
+      },
+    {
       "module": "scripts",
       "suite": "kind",
       "run": "^TestIntegrationKind",

@@ -24,6 +24,7 @@ const (
 	hostAPI    = "api.example.com"
 	hostEvents = "events.example.com"
 	hostPinned = "pinned.example.com"
+	hostStatus = "status.example.com"
 )
 
 // upstream is every fake service in one server, and the name resolution that
@@ -47,7 +48,7 @@ func (u *upstream) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr,
 		}
 	}
 	switch host {
-	case hostAPI, hostEvents, hostPinned:
+	case hostAPI, hostEvents, hostPinned, hostStatus:
 		return []netip.Addr{netip.IPv6Loopback()}, nil
 	}
 	return nil, errNoSuchHost
@@ -64,7 +65,7 @@ func (n *Node) openUpstream(ctx context.Context) error {
 		return err
 	}
 	certificate, err := theirs.Issue(ctx, ca.LeafRequest{
-		Domain: "upstreams", DNSNames: []string{hostAPI, hostEvents, hostPinned},
+		Domain: "upstreams", DNSNames: []string{hostAPI, hostEvents, hostPinned, hostStatus},
 	})
 	if err != nil {
 		return err
@@ -120,6 +121,13 @@ func (n *Node) fakeServices() http.Handler {
 			stream(w, r)
 		case hostPinned:
 			_, _ = io.WriteString(w, "the pinned service\n")
+		case hostStatus:
+			// The lease token was for the gateway: it must not arrive here.
+			if r.Header.Get("Authorization") != "" {
+				http.Error(w, "got a credential that is not mine", http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, "all systems up\n")
 		default:
 			http.NotFound(w, r)
 		}
