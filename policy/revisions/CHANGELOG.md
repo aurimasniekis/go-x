@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/policy/revisions/v0.2.0...policy/revisions/v0.3.0) (2027-01-02)
+
+
+### Features
+
+* **policy/revisions:** add Live, a document kept fresh and reported ([#706](https://github.com/aurimasniekis/go-x/issues/706)) ([1bdd0fc](https://github.com/aurimasniekis/go-x/commit/1bdd0fcb0ffd631f94dcf6c9111f773af2ff95a0))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/policy/revisions/v0.1.0...policy/revisions/v0.2.0) (2027-01-01)
 
 
