@@ -26,8 +26,18 @@ summary: "The order of a start, the evidence for each guarantee, what is refused
    from the gateway through it.
 4. The platform starts watching the engine's events and reads every object
    back.
-5. `Start` reads back and probes again, starts the workload and looks at its
-   networks once more.
+5. `Start` reads back and probes again, sees that the workload's container has
+   still had no process, starts it and looks at its networks once more.
+
+A start by somebody else breaks the workload: one that is found before
+`Start` asks the engine, and one that the engine reports by answering that the
+container runs already. The Engine API cannot start a container only if it has
+not run, so a process that somebody else starts and ends between that last look
+and the engine carrying out the request is run again, unnoticed.
+
+A `Start` that fails removes the workload. When that fails too and the engine
+had been asked to start it, the workload breaks, and is killed as a broken one
+is.
 
 ## Guarantees and evidence
 
@@ -91,7 +101,8 @@ image brings are overwritten. An object counts as the platform's only when all
 of them are there and its name matches them. `Close` and a `Prepare` that
 fails remove the objects with their own random value only, so they do not take
 away those of another `Prepare` of the same generation. `Sweep` leaves what
-its function wants, and what is being prepared or validated.
+its function wants, which has to include what is being prepared, and what is
+being validated in the same `Platform`.
 
 ## After the start
 

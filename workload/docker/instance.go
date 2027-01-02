@@ -39,8 +39,9 @@ type instance struct {
 	starting sync.Mutex // held while the process is started or stopped
 
 	mu      sync.Mutex // guards what follows
-	started bool
-	closing bool // the objects are being removed
+	asked   bool       // the engine is, or was, asked to start the workload
+	started bool       // and answered that it did
+	closing bool       // the objects are being removed
 	closed  bool
 	reason  error // why the isolation broke
 	broken  chan struct{}
@@ -111,6 +112,11 @@ func (in *instance) Start(ctx context.Context) error {
 	}
 	if err := in.start(ctx); err != nil {
 		if derr := in.discard(ctx); derr != nil {
+			// The engine may have started it, also where the answer says
+			// otherwise or got lost.
+			if in.wasAsked() {
+				in.breakWith("the start failed and the workload could not be removed")
+			}
 			return fmt.Errorf("%w; cleanup: %w", err, derr)
 		}
 		return err
@@ -174,12 +180,9 @@ func (in *instance) start(ctx context.Context) error {
 	if err := in.brokenBy(); err != nil {
 		return err
 	}
-	if err := in.p.startContainer(ctx, in.box.workloadID); err != nil {
+	if err := in.startOwn(ctx); err != nil {
 		return err
 	}
-	in.mu.Lock()
-	in.started = true
-	in.mu.Unlock()
 	holder, err := in.p.inspect(ctx, in.box.holderID)
 	if err != nil {
 		return err
@@ -195,6 +198,44 @@ func (in *instance) start(ctx context.Context) error {
 	}
 	in.work(in.await)
 	return nil
+}
+
+// startOwn starts the workload's container, which nobody else may have
+// started. The caller holds starting.
+func (in *instance) startOwn(ctx context.Context) error {
+	// The probe took its time: a process that has run and ended since the
+	// read-back would be run again.
+	c, err := in.p.inspect(ctx, in.box.workloadID)
+	if err != nil {
+		return err
+	}
+	if c.State.Status != "created" {
+		return in.startedElsewhere()
+	}
+	// Noted before the engine is asked: the watch may find the workload
+	// running before the answer arrives.
+	in.mu.Lock()
+	in.asked = true
+	in.mu.Unlock()
+	err = in.p.startContainer(ctx, in.box.workloadID)
+	// The engine's answer for a container that runs already.
+	if isStatus(err, http.StatusNotModified) {
+		return in.startedElsewhere()
+	}
+	if err != nil {
+		return err
+	}
+	in.mu.Lock()
+	in.started = true
+	in.mu.Unlock()
+	return nil
+}
+
+// startedElsewhere breaks a workload that somebody else started and returns
+// the refusal.
+func (in *instance) startedElsewhere() error {
+	in.breakWith(foreignStart)
+	return in.brokenBy()
 }
 
 // await waits for the end of the workload.
