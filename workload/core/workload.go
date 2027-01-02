@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -12,7 +13,8 @@ import (
 )
 
 // Workload is a running container, as [Runner.Start] returns it. It is safe for
-// concurrent use.
+// concurrent use. It is an isolation.LogFollower whatever the platform
+// is: see [Workload.FollowLogs].
 //
 // The methods of the embedded isolation.Instance that it does not replace are
 // the platform's: Wait blocks until the container has stopped and returns its
@@ -20,6 +22,9 @@ import (
 // isolation is lost, Report says what was checked, and Start returns an error,
 // as the workload was started. Call Close on the Workload, never on the
 // Instance: only the former revokes the grant.
+//
+// A workload without a network ([NoNetwork]) has no grant: Revoke does nothing
+// and returns nil, and Close only removes.
 //
 // When the container exits or its isolation breaks, the grant is revoked
 // without a call. A failed attempt is repeated, after 1 second and then twice
@@ -94,6 +99,29 @@ func (w Workload) Format(f fmt.State, _ rune) {
 		return
 	}
 	_, _ = fmt.Fprintf(f, "workload.Workload{ID:%q Generation:%d}", w.s.key.id, w.s.key.generation)
+}
+
+// FollowLogs is isolation.LogFollower: it writes the output so far and then
+// what comes, until the workload has ended and all of it is written (nil), ctx
+// ends, or the output can no longer be read. nil says only that the output is
+// complete; how the workload ended is for Wait to say. A platform that keeps
+// both streams in one log writes all of it to stdout, and output that the
+// platform has rotated away is not seen.
+//
+// Call it before [Workload.Close]: after Close it may fail, and a Close while
+// it runs may end it with an error, the output cut short.
+//
+// It returns [ErrUnsupported] when the instance of the platform cannot follow,
+// also when a type that wraps it hides that, and the error of the platform.
+func (w *Workload) FollowLogs(ctx context.Context, stdout, stderr io.Writer) error {
+	f, ok := w.Instance.(isolation.LogFollower)
+	if !ok {
+		return fmt.Errorf("%w: the platform cannot follow the output", ErrUnsupported)
+	}
+	if err := f.FollowLogs(ctx, stdout, stderr); err != nil {
+		return scrub(fmt.Errorf("workload: follow logs: %w", err), w.s.lease.secrets()...)
+	}
+	return nil
 }
 
 // Revoke ends the grant of the workload and leaves the container as it is: the

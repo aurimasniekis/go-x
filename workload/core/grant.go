@@ -10,7 +10,7 @@ import (
 )
 
 // Grant is what [Access] returns for one workload. Token, Roots and Revoke are
-// required. Printing or logging a Grant leaves out the token and the proxy URL.
+// required, and Ports when the Spec has extra gateway ports. Printing or logging a Grant leaves out the token and the proxy URL.
 type Grant struct {
 	// Token is what the platform's relay presents to the gateway for every
 	// connection, so it has to work more than once: a lease, not a single-use
@@ -23,6 +23,11 @@ type Grant struct {
 	// a host and an optional port, and no user, password or path: the workload
 	// can read it.
 	ProxyURL string
+	// Ports are the ports of Spec.Gateway.Ports that the gateway serves for
+	// this workload. One that is missing here is [ErrInvalidGrant], so an
+	// Access that does not know extra ports is refused rather than obeyed.
+	// A port that the Spec does not name is ignored, never opened.
+	Ports []uint16
 	// Revoke ends the grant, and every token that Renew returned for it. It is
 	// required. The Runner calls it one at a time, but again after it failed,
 	// also while an earlier call that ignored its context still runs, and again
@@ -77,9 +82,11 @@ func (s Start) LogValue() slog.Value {
 // Access registers a workload with the identity store, the policies and the CA.
 // The application implements it; the guide on writing one has an example.
 //
-// Grant is called once for each start. It must fail for a name in
+// Grant is called once for each start with a network, and never for one
+// without ([NoNetwork]). It must fail for a name in
 // s.Spec.Policies that it does not know (wrap [ErrUnknownPolicy]), and must
-// make the gateway follow s.Spec.Gateway.TLS. When it fails it leaves nothing
+// make the gateway follow s.Spec.Gateway.TLS. It lists in Grant.Ports those of
+// s.Spec.Gateway.Ports that the gateway serves. When it fails it leaves nothing
 // granted: the Runner revokes only what Grant returned, so a Grant that panics
 // has to clean up itself. Its errors must not quote a token.
 //

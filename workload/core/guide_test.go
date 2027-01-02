@@ -17,7 +17,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -65,10 +64,10 @@ func (a *Access) disconnect(tenant, workloadID, leaseID string) {
 }
 
 // identityID is the gateway identity of a lease: one for each lease, and
-// readable in audit entries. The escaping keeps "/" and "@" in a name from
-// making two workloads read the same.
+// readable in audit entries. It is the string form of identity.Name, which keeps
+// two workloads from reading the same, and identity.ParseName reads it back.
 func identityID(tenant, workloadID, leaseID string) string {
-	return url.QueryEscape(tenant) + "/" + url.QueryEscape(workloadID) + "@" + leaseID
+	return identity.Name{Tenant: tenant, WorkloadID: workloadID, LeaseID: leaseID}.String()
 }
 
 // purpose is the attribute that marks the leases Grant makes. Nothing else that

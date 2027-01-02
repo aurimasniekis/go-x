@@ -10,9 +10,9 @@ require (
 	github.com/aurimasniekis/go-x/pki/ca v0.1.1
 	github.com/aurimasniekis/go-x/pki/trust v0.1.0
 	github.com/aurimasniekis/go-x/workload/bootstrap v0.3.0
-	github.com/aurimasniekis/go-x/workload/docker v0.1.0
-	github.com/aurimasniekis/go-x/workload/identity v0.1.0
-	github.com/aurimasniekis/go-x/workload/isolation v0.3.0
+	github.com/aurimasniekis/go-x/workload/docker v0.2.0
+	github.com/aurimasniekis/go-x/workload/identity v0.2.0
+	github.com/aurimasniekis/go-x/workload/isolation v0.4.0
 )
 
 require (

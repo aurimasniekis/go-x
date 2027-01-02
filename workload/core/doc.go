@@ -11,7 +11,8 @@
 //
 // An image name alone is the strictest form: every guarantee of
 // isolation.Guarantees is demanded, TLS is to be inspected and the only thing
-// the workload reaches is the gateway. A real engine cannot show every
+// the workload reaches is the gateway. With [NoNetwork] it reaches nothing at
+// all, and the Access is not asked. A real engine cannot show every
 // guarantee, so the operator waives those once, with a reason each, through
 // [WithProfile]. A Spec may demand more than that and never less.
 //
@@ -21,7 +22,10 @@
 // builds the trust files and the configuration of the helper binary, prepares
 // the workload and starts it. A failure at any of those steps, also a panic or
 // a context that ended, revokes the grant that Access returned and then removes
-// what was made.
+// what was made. Between preparing and starting, the Runner checks the report
+// of the instance itself.
+//
+// [Workload.FollowLogs] writes the output of a workload as it comes.
 //
 // [Workload.Close] revokes the grant first and then removes the workload. The
 // grant is also revoked, without removing anything, when the workload exits or

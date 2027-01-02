@@ -22,9 +22,9 @@ github.com/aurimasniekis/go-x/ulid v0.3.0 h1:hSEjGXZudPB0/HEwufEMtfFFecrnSivKnp/
 github.com/aurimasniekis/go-x/ulid v0.3.0/go.mod h1:H4cYmZBfLasMW2SiXcs8coroj5xrpennzc1MJ+sKqGg=
 github.com/aurimasniekis/go-x/workload/bootstrap v0.3.0 h1:MJbNFCtqw52oara1E+SuZSf4QcmufEXIBKaz4K1MJtQ=
 github.com/aurimasniekis/go-x/workload/bootstrap v0.3.0/go.mod h1:sKXwP/FPXv1EzpP6ib59QL9YBx5tZgfCBFnKXwZHRuQ=
-github.com/aurimasniekis/go-x/workload/docker v0.1.0 h1:q1oVcC+yPMWg+0Ki2TF977Y+019HnWSt8pBfsAwih/w=
-github.com/aurimasniekis/go-x/workload/docker v0.1.0/go.mod h1:Mf5R0rDHwO+BUBovK8hvQ74p++i1/w0D0wb2XKAtLdQ=
-github.com/aurimasniekis/go-x/workload/identity v0.1.0 h1:6qsZ3PnNOisxSYzPXpfi5BoryztrJl1WAMd4V2SNeI8=
-github.com/aurimasniekis/go-x/workload/identity v0.1.0/go.mod h1:rF6769VJAciAoOtss+Sn+NO0FsMqX/6rA81g1RgvtlE=
-github.com/aurimasniekis/go-x/workload/isolation v0.3.0 h1:pkri1jnLhz0OwiFRCx8e+Okr+IkVnKzYIMNGlQdEI8I=
-github.com/aurimasniekis/go-x/workload/isolation v0.3.0/go.mod h1:jWxeZP75IKmzSbJid4JUitMni5+nZ05H51cubiCoLpg=
+github.com/aurimasniekis/go-x/workload/docker v0.2.0 h1:+Pcj5+hFXLqrTDmUQGJr3ZuFMOXJX3sYq6vywN8rnHg=
+github.com/aurimasniekis/go-x/workload/docker v0.2.0/go.mod h1:MHWu26sOV9J/P/y4ZHf2CW7J1VirfpJuA7DR+DU7K2E=
+github.com/aurimasniekis/go-x/workload/identity v0.2.0 h1:3xyPlVLbTTTQRnIb1UglBkWOL/+/8XucZIsX7Ucoa+Y=
+github.com/aurimasniekis/go-x/workload/identity v0.2.0/go.mod h1:rF6769VJAciAoOtss+Sn+NO0FsMqX/6rA81g1RgvtlE=
+github.com/aurimasniekis/go-x/workload/isolation v0.4.0 h1:Wm+bhVCPDAmWvHySqzx7S+bRvP+sEbgbJlRqOu5QjD4=
+github.com/aurimasniekis/go-x/workload/isolation v0.4.0/go.mod h1:jWxeZP75IKmzSbJid4JUitMni5+nZ05H51cubiCoLpg=
