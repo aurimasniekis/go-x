@@ -19,7 +19,9 @@ var base = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC) //nolint:gochecknoglobals
 // a store that does not implement [oauth.GrantStore], those of confidential
 // clients for
 // a store that does not implement [oauth.ClientSecretStore], those of managed
-// clients for one that does not implement [oauth.ManagedClientStore], and the
+// clients for one that does not implement [oauth.ManagedClientStore], those of
+// repeated refresh tokens for one that does not implement
+// [oauth.RefreshRepeatStore], and the
 // checks that overlap two client updates for one that does not implement
 // [ClientUpdateHooker]. newStore must return a new, empty store on each
 // call and should register its cleanup with t.Cleanup. scope returns a
@@ -69,6 +71,15 @@ func Run[S any](t *testing.T, newStore func(t *testing.T) oauth.Store[S], scope 
 		{"ManagedClientTxUnsupported", s.managedTxUnsupported},
 		{"ManagedClientFlow", s.managedFlow},
 		{"FindClients", s.findClients},
+		{"RepeatRoundTrip", s.repeatRoundTrip},
+		{"RotateRefreshOnce", s.rotateRefreshOnce},
+		{"ClaimRepeat", s.claimRepeat},
+		{"ClaimRepeatLimit", s.claimRepeatLimit},
+		{"AdoptReplacement", s.adoptReplacement},
+		{"MarkReplacementUsed", s.markReplacementUsed},
+		{"PurgeKeepsRepeated", s.purgeKeepsRepeated},
+		{"RefreshRepeatFlow", s.refreshRepeatFlow},
+		{"RefreshRepeatTxUnsupported", s.refreshRepeatTxUnsupported},
 	}
 	for _, c := range checks {
 		t.Run(c.name, func(t *testing.T) {

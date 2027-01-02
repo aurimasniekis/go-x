@@ -18,7 +18,7 @@ summary: "What the OAuth server defends against, what it leaves to the applicati
 | Code interception or injection | PKCE with S256 always; code bound to client, redirect URI and verifier; 60 s, single use. The bindings are checked *before* the code is consumed, so someone who only saw a code cannot spend it or make the real exchange look like a replay | Serve the authorization endpoint only over https |
 | Code replay | Atomic single use; a replay revokes the grant it created, also after the code has expired (a code that expired unused is only refused) | Alert on `EventReuseDetected` |
 | Open redirect, token leak to another site | Exact redirect matching; any-port only for `127.0.0.1` and `[::1]` (`localhost` is refused unless `WithLocalhostRedirects`, see [the clients guide](clients.md#localhost-redirects)); scheme deny-list and reverse-domain private-use schemes; https or loopback only; optional host allow-list; repeated authorization parameters refused with a direct error; untrusted redirects are never followed with an error | Choose `WithRedirectHosts` when your clients are known |
-| Stolen refresh token | Rotation on every use; reuse revokes the grant, no grace period | Show connected apps; offer revocation |
+| Stolen refresh token | Rotation on every use; reuse revokes the grant, with no grace period by default. `WithRefreshRepeat` trades part of this away, see [below](#repeated-refresh-tokens) | Show connected apps; offer revocation; alert on `EventReuseDetected` |
 | Revocation lost after a reuse | A reused code or token is a result of `TokenTx`, not an error, so the transaction that revokes the grant commits. A failing audit hook or a client that hangs up does not undo it (see [transactions](transactions.md#a-reused-code-or-refresh-token)) | With `TokenTx`, commit on `TokenResult.Refused` and do not tie the transaction to the request's cancellation |
 | Change without an audit entry | `WithAuditTx` writes in the change's transaction, and its error rolls the change back; it requires `WithTransactor`. The exception is the revocation after a reuse, which commits without the entry | Have the hook write to the store's own database, so that one transaction covers both; monitor the hook's errors |
 | Token for another service (confused deputy) | Tokens bound to one resource; `Authenticate` refuses others; `resource` checked at every endpoint | Serve one resource per server |
@@ -69,9 +69,11 @@ ones when it is full.
 - **A replayed code ends the grant, even when the replay races the real
   exchange.** A client that submits one code twice at the same time may lose
   both; it simply authorizes again.
-- **No grace period for refresh rotation.** A client that loses the response
-  to a refresh must re-authorize; the alternative leaves a window in which a
-  stolen token and the real one both work.
+- **No grace period for refresh rotation by default.** A client that loses the
+  response to a refresh must re-authorize; the alternative leaves a window in
+  which a stolen token and the real one both work.
+  [`WithRefreshRepeat`](#repeated-refresh-tokens) is that alternative, for
+  applications that choose it.
 - **Scope narrows, never widens.** The user may grant fewer scopes than
   requested; a refresh may ask for a narrower access token, while the refresh
   token keeps the grant (RFC 6749 section 6). Narrowing needs a `GrantStore`,
@@ -93,6 +95,42 @@ ones when it is full.
   bound to it as well. A lost record of a confidential (`_cc_`) client, or of an
   ID that `WithClientIDs` accepts, fails closed: it gets no tokens, instead of
   becoming a public client.
+
+## Repeated refresh tokens
+
+Some clients repeat a refresh token: after a lost response, or with requests
+sent in parallel. By default that revokes the grant. With
+`WithRefreshRepeat`, whoever holds a used refresh token can get a pair of
+their own while the replacement is unused, and for 10 seconds after the
+rotation (never after the window, and not once a replacement refresh token was
+exchanged). This is noticed only when the second refresh token of that rotation
+is exchanged. Until then both parties have access. Public clients are not
+protected by client authentication here. Prefer the default unless your clients
+lose responses, and alert on `reuse_detected` with the reason
+`repeated_refresh`.
+
+What that costs, compared with the default:
+
+- A thief who uses the old token first, or within 10 seconds after the honest
+  client did, is noticed later: at the second refresh of the two pairs, not at
+  the first repeat.
+- A thief whose pair is never set against another refresh is not noticed: if
+  the honest client never comes back, the thief keeps the grant until its end,
+  and if the thief never refreshes, they have one access token's life. The
+  first holds without the option too.
+- After the second refresh revoked the grant, both have to authorize again.
+  Which of the two was the thief cannot be told.
+
+The first use of an access token is written by `Server.Authenticate`. If it is
+not seen (tokens checked by reading the table directly, a process that runs
+without the option, a failed write, reported to `WithErrorHook`), the old
+token stays repeatable until a replacement refresh token is exchanged or the
+window ends. So every process that serves the token endpoint or authenticates
+on the same store must use the same window.
+
+At most 20 repeats of one token are accepted; further ones are refused without
+revoking. Every other repeat revokes the grant. Revoking the grant, or any of
+its tokens, ends every pair.
 
 ## Timing and comparisons
 

@@ -115,8 +115,11 @@ const (
 	EventTokenIssued         EventType = "token_issued"
 	EventTokenRefreshed      EventType = "token_refreshed"
 	EventRejected            EventType = "rejected"
-	EventReuseDetected       EventType = "reuse_detected"
-	EventRevoked             EventType = "revoked"
+	// EventRefreshRepeated reports a used refresh token accepted again, see
+	// [WithRefreshRepeat]. It comes instead of [EventTokenRefreshed].
+	EventRefreshRepeated EventType = "refresh_repeated"
+	EventReuseDetected   EventType = "reuse_detected"
+	EventRevoked         EventType = "revoked"
 )
 
 // Event is what the audit hook receives. It holds no tokens, codes,
@@ -132,8 +135,15 @@ type Event struct {
 	// IP is the client address given to the server method, if any.
 	IP string
 	// Reason is the OAuth error code or a short word for rejections and
-	// reuse.
+	// reuse. For [EventReuseDetected] it is "code" for a replayed code,
+	// "refresh" for a used refresh token, and "repeated_refresh" for a
+	// second refresh token of one rotation (see [WithRefreshRepeat]).
 	Reason string
+	// Age is, for [EventRefreshRepeated] and for a reused refresh token
+	// (reason "refresh"), the time since that token was first used, and
+	// zero otherwise. Without [WithRefreshRepeat] it is also zero when
+	// the request lost the race to the first use.
+	Age time.Duration
 }
 
 type config struct {
@@ -166,6 +176,10 @@ type config struct {
 	prefix        string
 	hasher        token.Hasher
 	clientIP      func(*http.Request) string
+	refreshRepeat time.Duration
+	// metadataUA is nil unless WithMetadataUserAgent was given.
+	metadataUA *string
+	errorHook  func(context.Context, string, error)
 }
 
 // Option configures [New].
@@ -289,7 +303,8 @@ func WithGrantIDs(newID func() (string, error)) Option {
 // WithTokenIDs sets the generator of [TokenRecord.ID], the record's name in
 // the store, not the token itself. It must be safe for concurrent use and
 // never repeat an ID. A repeat is not detected. Refresh rotation marks tokens
-// used by this ID, so a used refresh token may be accepted again before the
+// used by this ID, and [WithRefreshRepeat] links a new pair to the token it
+// replaces by it, so a used refresh token may be accepted again before the
 // reuse is noticed; a store that keeps IDs unique may instead replace the
 // earlier token's record, which then stops working. An error or an empty ID
 // fails the token request.
@@ -366,6 +381,61 @@ func WithStaticClients(clients ...StaticClient) Option {
 	return func(c *config) { c.static = append(c.static, clients...) }
 }
 
+// WithRefreshRepeat accepts a used refresh token again, for clients that
+// repeat one: after a lost response, or with parallel requests. Zero, the
+// default, is off: a used refresh token revokes the grant. [New] fails for a
+// negative window, one above [MaxRefreshRepeatWindow], or a positive one with
+// a store that does not implement [RefreshRepeatStore].
+//
+// A used refresh token is accepted again while nobody has used what replaced
+// it, for at most window after its rotation (and never longer than the
+// refresh TTL, nor past the token's own expiry). "Used" means that an access
+// token from the replacement was accepted by [Server.Authenticate], or that a
+// replacement refresh token was exchanged. For [RefreshRepeatOverlap] after
+// the rotation it is also accepted although a replacement access token was
+// used, but never once a replacement refresh token was exchanged. A repeat
+// gets a new pair beside the earlier ones, at most [RefreshRepeatLimit] per
+// rotation, and its refresh token ends when the first one's does. Of the
+// refresh tokens of one rotation one can be exchanged: presenting another one
+// later revokes the grant. Access tokens already handed out work until they
+// expire or the grant is revoked. Every other repeat revokes the grant, except
+// one refused only because of the limit.
+//
+// The price: whoever holds a used refresh token can get a pair of their own
+// while it is accepted, and that is noticed only when the second refresh
+// token of the rotation is exchanged. Every process that serves the token
+// endpoint or calls Authenticate on the same store must use the same window.
+// See the setup guide and the threat model.
+func WithRefreshRepeat(window time.Duration) Option {
+	return func(c *config) { c.refreshRepeat = window }
+}
+
+// maxUserAgentLen is the longest value [WithMetadataUserAgent] accepts, in
+// bytes.
+const maxUserAgentLen = 256
+
+// WithMetadataUserAgent sets the User-Agent header of requests for client ID
+// metadata documents. Without it, Go's default is sent. [New] fails for an
+// empty value, one over 256 bytes, or one with anything but printable ASCII.
+// The value goes to any server a client ID names: put no secret or internal
+// name in it.
+func WithMetadataUserAgent(ua string) Option { return func(c *config) { c.metadataUA = &ua } }
+
+// WithErrorHook sets a hook that receives the causes of failures the caller
+// does not get. [Server.Handler] calls it once for each server_error it
+// answers, with op "token", "revoke" or "register" and the [Error.Unwrap]
+// value; [Server.Authenticate] calls it with "mark_replacement_used" (see
+// [WithRefreshRepeat]). [Server.Token] and the other methods do not call it:
+// their callers get the cause from Unwrap.
+//
+// It runs synchronously, outside any transaction, must not block and must be
+// safe for concurrent use. The server adds no token, code, secret or digest
+// to these errors, but passes the text of errors from the application's store
+// and hooks on as it is. A nil hook, the default, drops the causes.
+func WithErrorHook(hook func(ctx context.Context, op string, err error)) Option {
+	return func(c *config) { c.errorHook = hook }
+}
+
 // WithRedirectHosts restricts the hosts of https redirect URIs to the listed
 // ones. An entry is a host name, or "*.example.com" for any subdomain of
 // example.com. Loopback and private-use scheme URIs are not affected.
@@ -400,8 +470,8 @@ func WithTransactor(run TxFunc) Option { return func(c *config) { c.transactor =
 // WithAuditTx sets a hook that writes the audit entry of a change in the
 // change's own transaction, through q; its error rolls the change back. It
 // receives the events of stored changes: client registered, evicted,
-// created, updated and deleted, client secret rotated, approved, denied, token issued and refreshed, reuse
-// detected and revoked. Those are then not given to [WithAudit], which still
+// created, updated and deleted, client secret rotated, approved, denied, token issued and refreshed,
+// refresh repeated, reuse detected and revoked. Those are then not given to [WithAudit], which still
 // receives the events without a change (authorize, rejected).
 //
 // It runs in the Tx methods too, with the caller's q. It may run again for

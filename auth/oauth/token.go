@@ -45,6 +45,14 @@ type TokenResponse struct {
 // client, the redirect URI and the PKCE verifier. A code presented twice
 // revokes the grant it created. Each refresh token can be used once: it is
 // replaced by a new one, and presenting a used one revokes the whole grant.
+//
+// With [WithRefreshRepeat] a used refresh token is accepted again under the
+// conditions described there, and answered with another pair
+// ([EventRefreshRepeated]). Of the refresh tokens issued for one token only
+// one can be exchanged; presenting a second one revokes the grant. Without a
+// transaction, a repeat that fails after it was counted still counts towards
+// [RefreshRepeatLimit].
+//
 // Confidential clients (static or registered for a secret) must
 // authenticate; failures are throttled with exponential backoff per client
 // and per address.
@@ -147,6 +155,8 @@ func (s *Server[S]) PrepareToken(ctx context.Context, ip string, form url.Values
 
 // TokenTx exchanges a prepared code or refresh token through q. It returns
 // [ErrTxUnsupported] when the store does not implement [TxStore].
+// [WithRefreshRepeat] applies as in [Server.Token]; an accepted repeat writes
+// through q like a first use.
 //
 // A protocol refusal is not an error: it is [TokenResult.Refused], with a nil
 // error, and the transaction must be committed. The revocation after a reused
@@ -441,7 +451,7 @@ func (c change[S]) exchangeCode(ctx context.Context, r *TokenRequest, res *Token
 	if err != nil {
 		return internalError("get grant", err)
 	}
-	resp, e := c.issue(ctx, g, "")
+	resp, e := c.issue(ctx, g, "", "", time.Time{})
 	if e != nil {
 		return e
 	}
@@ -482,30 +492,65 @@ func (c change[S]) refresh(ctx context.Context, r *TokenRequest, res *TokenResul
 	if se != nil {
 		return se
 	}
-	first := rec.UsedAt.IsZero()
-	if first {
-		first, err = c.st.MarkRefreshUsed(ctx, rec.ID, now)
-		if err != nil {
-			return internalError("mark refresh used", err)
-		}
-	}
-	if !first {
-		// Reuse of a rotated refresh token: the legitimate client and a
-		// thief both hold tokens of this grant. End it.
+	// reused ends the grant: the legitimate client and a thief may both hold
+	// tokens of it.
+	reused := func(reason string, age time.Duration) *Error {
 		res.UserID, res.GrantID = g.UserID, g.ID
-		if e := c.endReused(ctx, Event{Type: EventReuseDetected, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip, Reason: "refresh"}); e != nil {
+		if e := c.endReused(ctx, Event{Type: EventReuseDetected, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip, Reason: reason, Age: age}); e != nil {
 			return e
 		}
 		return invalidRefresh()
 	}
-	resp, e := c.issue(ctx, g, narrow)
+	// The parent is written before the token itself, everywhere, so that
+	// transactions cannot deadlock.
+	adopted, e := c.adopt(ctx, rec, now)
+	if e != nil {
+		return e
+	}
+	if !adopted {
+		return reused(reasonRepeated, 0)
+	}
+	first := rec.UsedAt.IsZero()
+	if first {
+		first, e = c.rotate(ctx, rec.ID, now)
+		if e != nil {
+			return e
+		}
+	}
+	// With WithRefreshRepeat the new tokens name the one they replace, and
+	// the refresh TTL counts from its first use, for a repeat too.
+	var parent string
+	var from time.Time
+	ev := Event{Type: EventTokenRefreshed, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip}
+	if c.s.cfg.refreshRepeat > 0 {
+		parent, from = rec.ID, now
+	}
+	if !first {
+		cur, outcome, e := c.repeat(ctx, r.digests, rec, now)
+		if e != nil {
+			return e
+		}
+		var age time.Duration
+		if !cur.UsedAt.IsZero() {
+			age = max(now.Sub(cur.UsedAt), 0)
+		}
+		switch outcome {
+		case repeatReused:
+			return reused("refresh", age)
+		case repeatOverLimit:
+			return invalidRefresh()
+		case repeatAccepted:
+			from, ev.Type, ev.Age = cur.UsedAt, EventRefreshRepeated, age
+		}
+	}
+	resp, e := c.issue(ctx, g, narrow, parent, from)
 	if e != nil {
 		return e
 	}
 	if err := c.touch(ctx, g.ID); err != nil {
 		return internalError("touch grant", err)
 	}
-	if err := c.changed(ctx, Event{Type: EventTokenRefreshed, ClientID: g.ClientID, UserID: g.UserID, GrantID: g.ID, IP: r.ip}); err != nil {
+	if err := c.changed(ctx, ev); err != nil {
 		return internalError("refresh tokens", err)
 	}
 	res.Response, res.UserID, res.GrantID = resp, g.UserID, g.ID
@@ -600,12 +645,17 @@ func (s *Server[S]) refreshScope(raw string, granted []string) (string, *Error) 
 
 // issue creates and stores an access token and a refresh token for g. A
 // non-empty narrow is the scope of the access token; the refresh token keeps
-// the whole grant (RFC 6749 section 6).
-func (c change[S]) issue(ctx context.Context, g Grant[S], narrow string) (*TokenResponse, *Error) {
+// the whole grant (RFC 6749 section 6). parent is the ID of the refresh token
+// both replace, or "". The refresh TTL counts from refreshFrom, or from now
+// when it is zero.
+func (c change[S]) issue(ctx context.Context, g Grant[S], narrow, parent string, refreshFrom time.Time) (*TokenResponse, *Error) {
 	s := c.s
 	now := s.now()
-	capped := func(d time.Duration) time.Time {
-		t := now.Add(d)
+	if refreshFrom.IsZero() {
+		refreshFrom = now
+	}
+	capped := func(from time.Time, d time.Duration) time.Time {
+		t := from.Add(d)
 		if !g.ExpiresAt.IsZero() && t.After(g.ExpiresAt) {
 			return g.ExpiresAt
 		}
@@ -619,7 +669,7 @@ func (c change[S]) issue(ctx context.Context, g Grant[S], narrow string) (*Token
 	if err != nil {
 		return nil, internalError("token id", err)
 	}
-	at := TokenRecord{ID: aid, Kind: KindAccess, GrantID: g.ID, CreatedAt: now, ExpiresAt: capped(s.cfg.ttls.Access), Scope: narrow}
+	at := TokenRecord{ID: aid, Kind: KindAccess, GrantID: g.ID, CreatedAt: now, ExpiresAt: capped(now, s.cfg.ttls.Access), Scope: narrow, ParentID: parent}
 	if err := c.st.PutToken(ctx, accessDigest, at); err != nil {
 		return nil, internalError("put token", err)
 	}
@@ -638,7 +688,7 @@ func (c change[S]) issue(ctx context.Context, g Grant[S], narrow string) (*Token
 	if err != nil {
 		return nil, internalError("token id", err)
 	}
-	rt := TokenRecord{ID: rid, Kind: KindRefresh, GrantID: g.ID, CreatedAt: now, ExpiresAt: capped(s.cfg.ttls.Refresh)}
+	rt := TokenRecord{ID: rid, Kind: KindRefresh, GrantID: g.ID, CreatedAt: now, ExpiresAt: capped(refreshFrom, s.cfg.ttls.Refresh), ParentID: parent}
 	if err := c.st.PutToken(ctx, refreshDigest, rt); err != nil {
 		return nil, internalError("put token", err)
 	}
@@ -822,6 +872,13 @@ func (c change[S]) revoke(ctx context.Context, r *RevokeRequest) (RevokeResult, 
 // grant, a grant for another resource) returns exactly [ErrInvalidToken]. A
 // store failure is returned wrapped and not as ErrInvalidToken, so that an
 // outage is answered with a server error and not a 401.
+//
+// With [WithRefreshRepeat] the first accepted use of an access token that
+// came from a refresh also writes that down, before Authenticate returns:
+// from then on the replaced refresh token is accepted again only within
+// [RefreshRepeatOverlap] of its rotation. A failed write does not fail the
+// call; it goes to [WithErrorHook] and a later call tries again. Do not call
+// Authenticate inside a write transaction of a database with one writer.
 func (s *Server[S]) Authenticate(ctx context.Context, raw string) (*Grant[S], error) {
 	digests := s.lookupDigests(s.fmtAccess, raw)
 	if digests == nil {
@@ -855,6 +912,9 @@ func (s *Server[S]) Authenticate(ctx context.Context, raw string) (*Grant[S], er
 		if len(g.Scopes) == 0 {
 			return nil, ErrInvalidToken
 		}
+	}
+	if s.cfg.refreshRepeat > 0 && rec.ParentID != "" && rec.UsedAt.IsZero() {
+		s.markReplacementUsed(ctx, rec, now)
 	}
 	s.recordUse(ctx, &g, now)
 	return &g, nil

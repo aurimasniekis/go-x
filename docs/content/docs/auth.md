@@ -1152,7 +1152,8 @@ func (a *App) mcp(w http.ResponseWriter, r *http.Request) {
 
 Defaults worth knowing before you open it to the world: authorization
 codes live 60 seconds; presenting a used refresh token revokes the whole
-grant, with no grace period; clients registered by Client ID Metadata
+grant, with no grace period by default (`WithRefreshRepeat` accepts a
+repeated one again); clients registered by Client ID Metadata
 Documents are fetched through `netpolicy` (https and public addresses
 only); statically configured clients are supported but off until you
 add them; dynamic registration is off until you call `WithDCR` and, once
@@ -1205,6 +1206,7 @@ const (
     ActionOAuthDeny           = "oauth.deny"
     ActionOAuthTokenIssue     = "oauth.token_issue"
     ActionOAuthTokenRefresh   = "oauth.token_refresh"
+    ActionOAuthRefreshRepeat  = "oauth.refresh_repeated"
     ActionOAuthReject         = "oauth.reject"
     ActionOAuthReuse          = "oauth.reuse_detected"
     ActionOAuthRevoke         = "oauth.revoke"
@@ -1292,6 +1294,7 @@ func oauthAudit(rec *audit.Recorder) func(context.Context, oauth.Event) {
         oauth.EventDenied:           ActionOAuthDeny,
         oauth.EventTokenIssued:      ActionOAuthTokenIssue,
         oauth.EventTokenRefreshed:   ActionOAuthTokenRefresh,
+        oauth.EventRefreshRepeated:  ActionOAuthRefreshRepeat,
         oauth.EventRejected:         ActionOAuthReject,
         oauth.EventReuseDetected:    ActionOAuthReuse,
         oauth.EventRevoked:          ActionOAuthRevoke,
@@ -1344,8 +1347,9 @@ carries them, including those emitted from inside the modules' hooks.
 | `oauth.authorize` | success | | grant | `client_id` |
 | `oauth.approve`, `oauth.deny` | success | the user | grant | `client_id` |
 | `oauth.token_issue`, `oauth.token_refresh` | success | the user | grant | `client_id` |
+| `oauth.refresh_repeated` | success | the user | grant | `client_id`: a used refresh token was accepted again, only with `WithRefreshRepeat` |
 | `oauth.reject` | denied | | | the OAuth error code |
-| `oauth.reuse_detected` | denied | the user | grant | a refresh token was replayed and the grant was revoked: page someone |
+| `oauth.reuse_detected` | denied | the user | grant | a code or refresh token was replayed, or two refresh tokens of one rotation were exchanged, and the grant was revoked: page someone |
 | `oauth.revoke` | success | the user | grant | `client_id` |
 | `keyring.key.create`, `keyring.key.rotate`, `keyring.key.retire`, `keyring.key.rewrap`, `keyring.canary.create`, `keyring.canary.rewrap` | success | system | key (purpose) | `version` |
 

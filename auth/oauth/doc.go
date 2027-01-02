@@ -31,7 +31,8 @@
 //     grant it created, also after the code has expired. A code that expired
 //     unused is only refused, however often it is sent.
 //   - Refresh tokens rotate; presenting a used one revokes the grant, with no
-//     grace period.
+//     grace period by default. [WithRefreshRepeat] accepts a repeated one
+//     again, under conditions, and needs a [RefreshRepeatStore].
 //   - Tokens are bound to one resource (RFC 8707) and refused for any other.
 //   - Registered clients are public unless [WithConfidentialClients] lets
 //     them ask for a secret, which is stored as a digest and rotated with
@@ -43,6 +44,9 @@
 //     registration and are never evicted.
 //   - Rate limits per client address (IPv6 per /64) and persistent
 //     exponential backoff for client secrets ([WithClientAuthPerAddress]).
+//
+// [WithErrorHook] receives the causes of server_error answers, and
+// [WithMetadataUserAgent] names the server to hosts of metadata documents.
 //
 // # IDs
 //

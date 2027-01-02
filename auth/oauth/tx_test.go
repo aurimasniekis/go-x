@@ -162,8 +162,8 @@ func (d *txDB) audited() []oauth.EventType {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var out []oauth.EventType
-	for _, e := range d.audits {
-		out = append(out, e.Type)
+	for i := range d.audits {
+		out = append(out, d.audits[i].Type)
 	}
 	return out
 }
@@ -417,8 +417,8 @@ func queryOf(t *testing.T, raw string) url.Values {
 
 func (e *txEnv) count(typ oauth.EventType) (hooked, audited int) {
 	e.events.mu.Lock()
-	for _, ev := range e.events.events {
-		if ev.Type == typ {
+	for i := range e.events.events {
+		if e.events.events[i].Type == typ {
 			hooked++
 		}
 	}
