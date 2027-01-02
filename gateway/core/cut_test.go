@@ -31,7 +31,7 @@ var newKinds = []string{
 type live func()
 
 // openNew opens a flow of the kind for alice.
-func openNew(t *testing.T, kind string) (*env, live) {
+func openNew(t *testing.T, kind, action string) (*env, live) {
 	t.Helper()
 	echo := greeter(t)
 	e := transparentEnv(t, gateway.WithTLSMode(gateway.TLSSelective))
@@ -44,6 +44,14 @@ func openNew(t *testing.T, kind string) (*env, live) {
 	}
 	untilClosed := func(r io.Reader) live {
 		return func() { socket{r: bufio.NewReader(r)}.ends(t) }
+	}
+	// A connection that waits, for a hello or between requests, is closed
+	// without being cut at Shutdown, so a clean close is right for it then.
+	untilWaitingClosed := func(r io.Reader) live {
+		if action == "shutdown" {
+			return func() { closed(t, r) }
+		}
+		return untilClosed(r)
 	}
 	switch kind {
 	case "websocket proxy", "websocket proxy inspected", "websocket transparent tls", "websocket transparent http":
@@ -77,7 +85,7 @@ func openNew(t *testing.T, kind string) (*env, live) {
 		s := serve(t, e.gateway, 443, gateway.Transparent{})
 		c := s.dial(t)
 		eventually(t, "the connection", func() bool { return e.gateway.Stats().Flows == 1 })
-		return e, untilClosed(c)
+		return e, untilWaitingClosed(c)
 	}
 	port := portOf(t, e.server.Addr())
 	s := serve(t, e.gateway, port, on(port, gateway.ServiceHTTP))
@@ -89,7 +97,7 @@ func openNew(t *testing.T, kind string) (*env, live) {
 	}
 	// The answer can arrive before the request's flow has ended.
 	eventually(t, "end of the request", func() bool { return e.gateway.Stats().Flows == 1 })
-	return e, untilClosed(c)
+	return e, untilWaitingClosed(c)
 }
 
 // drain reads a stream that the gateway cuts: it must not end cleanly.
@@ -134,7 +142,6 @@ func TestNewFlowsAreCut(t *testing.T) {
 			t.Helper()
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			// Connections that wait are closed without being cut.
 			if err := e.gateway.Shutdown(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				t.Errorf("Shutdown: %v", err)
 			}
@@ -159,7 +166,7 @@ func TestNewFlowsAreCut(t *testing.T) {
 			}
 			t.Run(kind+"/"+name, func(t *testing.T) {
 				t.Parallel()
-				e, done := openNew(t, kind)
+				e, done := openNew(t, kind, name)
 				act(t, e)
 				done()
 				eventually(t, "end of the flows", func() bool { return e.gateway.Stats().Flows == 0 })
