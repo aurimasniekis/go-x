@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/url"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,8 @@ type repeatOps struct {
 	// each calls fn(0) to fn(n-1): at once on the store, one after the
 	// other on a querier, which is one transaction.
 	each func(n int, fn func(i int))
+	// concurrent says that each calls them at once.
+	concurrent bool
 }
 
 func (s suite[S]) plainRepeatOps(t *testing.T) repeatOps {
@@ -60,6 +63,7 @@ func (s suite[S]) plainRepeatOps(t *testing.T) repeatOps {
 			}
 			wg.Wait()
 		},
+		concurrent: true,
 	}
 }
 
@@ -248,22 +252,55 @@ func adoptReplacement(t *testing.T, o repeatOps) {
 	at := base.Add(time.Minute)
 	_, err := o.adopt("missing", "a", at)
 	notFound(t, "AdoptReplacement", err)
-	o.putToken(t, rotated("parent"))
-	ids := []string{"a", "b"}
-	var won [2]bool
-	o.each(2, func(i int) {
-		ok, err := o.adopt("parent", ids[i], at)
-		if err != nil {
-			t.Errorf("AdoptReplacement: %v", err)
-		}
-		won[i] = ok
-	})
-	if won[0] == won[1] {
-		t.Fatalf("adopted = %v, want exactly one of two", won)
+	// Several parents, each raced by several callers that are all released at
+	// once: a store that reads and then updates is likelier to be caught.
+	const parents, callers = 20, 8
+	parentIDs := []string{"parent"}
+	for i := 1; i < parents; i++ {
+		parentIDs = append(parentIDs, fmt.Sprint("parent-", i))
 	}
-	winner, loser := "a", "b"
-	if won[1] {
-		winner, loser = "b", "a"
+	for _, id := range parentIDs {
+		o.putToken(t, rotated(id))
+	}
+	var winner, loser string
+	for _, parentID := range parentIDs {
+		var won [callers]bool
+		var ready sync.WaitGroup
+		start := make(chan struct{})
+		// In a transaction the calls run one after the other, and the gate
+		// is opened before they do.
+		if o.concurrent {
+			ready.Add(callers)
+			go func() {
+				ready.Wait()
+				close(start)
+			}()
+		} else {
+			close(start)
+		}
+		o.each(callers, func(i int) {
+			if o.concurrent {
+				ready.Done()
+			}
+			<-start
+			ok, err := o.adopt(parentID, fmt.Sprint("child-", i), at)
+			if err != nil {
+				t.Errorf("AdoptReplacement: %v", err)
+			}
+			won[i] = ok
+		})
+		var winners []int
+		for i, ok := range won {
+			if ok {
+				winners = append(winners, i)
+			}
+		}
+		if len(winners) != 1 {
+			t.Fatalf("%s: adopted by callers %v, want exactly one of %d", parentID, winners, callers)
+		}
+		if parentID == "parent" {
+			winner, loser = fmt.Sprint("child-", winners[0]), fmt.Sprint("child-", (winners[0]+1)%callers)
+		}
 	}
 	want := rotated("parent")
 	want.ReplacementID, want.ReplacementUsedAt = winner, at
@@ -363,7 +400,21 @@ func (s suite[S]) purgeKeepsRepeated(t *testing.T) {
 		c.child(&child)
 		put(child)
 	}
+	// A parent with two replacements, one exchanged and one still open, stays:
+	// the open one must still be told apart.
+	forked := rotated("forked")
+	forked.ExpiresAt, forked.Repeats = old, 1
+	forked.ReplacementID, forked.ReplacementUsedAt = "forked-won", base
+	put(forked)
+	won, open := token("forked-won", oauth.KindRefresh), token("forked-open", oauth.KindRefresh)
+	won.ParentID, won.ExpiresAt, won.UsedAt = forked.ID, fresh, base
+	open.ParentID, open.ExpiresAt = forked.ID, fresh
+	put(won)
+	put(open)
 	must(t, "Purge", st.Purge(ctx, cutoff))
+	if _, err := st.TokenByDigest(ctx, []byte(forked.ID)); err != nil {
+		t.Errorf("forked: parent purged: %v", err)
+	}
 	for _, c := range cases {
 		_, err := st.TokenByDigest(ctx, []byte(c.name))
 		if c.kept && err != nil {

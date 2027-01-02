@@ -395,11 +395,17 @@ func WithStaticClients(clients ...StaticClient) Option {
 // the rotation it is also accepted although a replacement access token was
 // used, but never once a replacement refresh token was exchanged. A repeat
 // gets a new pair beside the earlier ones, at most [RefreshRepeatLimit] per
-// rotation, and its refresh token ends when the first one's does. Of the
-// refresh tokens of one rotation one can be exchanged: presenting another one
-// later revokes the grant. Access tokens already handed out work until they
-// expire or the grant is revoked. Every other repeat revokes the grant, except
-// one refused only because of the limit.
+// rotation. Its refresh token's TTL counts from the first rotation, so it ends
+// when the first one's does. The TTL is the one in force at the repeat: if it
+// was raised in between, that token ends later than the first one's, though
+// never past the grant. Of the refresh tokens of one rotation one can be
+// exchanged: presenting another one later revokes the grant. Access tokens
+// already handed out work until they expire or the grant is revoked.
+//
+// Every other repeat revokes the grant. One exception: a repeat that the limit
+// stands against within [RefreshRepeatOverlap] of the rotation, as in a burst
+// of parallel requests, is refused and the grant kept. Later than that, a
+// repeat over the limit is a reuse like any other.
 //
 // The price: whoever holds a used refresh token can get a pair of their own
 // while it is accepted, and that is noticed only when the second refresh

@@ -15,6 +15,8 @@ const (
 	// accepted again although its replacement is already in use.
 	RefreshRepeatOverlap = 10 * time.Second
 	// RefreshRepeatLimit is how often one refresh token is accepted again.
+	// A further repeat is refused; see [WithRefreshRepeat] for whether it
+	// also revokes the grant.
 	RefreshRepeatLimit = 20
 )
 
@@ -150,14 +152,16 @@ const (
 	repeatReused repeatOutcome = iota
 	// repeatAccepted issues another pair.
 	repeatAccepted
-	// repeatOverLimit refuses and keeps the grant.
+	// repeatOverLimit refuses and keeps the grant: the limit is spent and the
+	// rotation is less than RefreshRepeatOverlap old.
 	repeatOverLimit
 )
 
 // repeat decides about the used refresh token rec, found under digests, and
 // counts an accepted repeat. It returns the record, read again when rec did
 // not yet show the first use. Anything it does not accept is a reuse, except a
-// request the limit alone stands against.
+// request that the limit stands against within [RefreshRepeatOverlap] of the
+// rotation: that one is refused and the grant kept.
 func (c change[S]) repeat(ctx context.Context, digests [][]byte, rec TokenRecord, now time.Time) (TokenRecord, repeatOutcome, *Error) {
 	window := c.s.cfg.refreshRepeat
 	if window <= 0 {
@@ -197,9 +201,12 @@ func (c change[S]) repeat(ctx context.Context, digests [][]byte, rec TokenRecord
 	if err != nil {
 		return rec, repeatReused, internalError("get token", err)
 	}
-	limitOnly := cur.Repeats >= RefreshRepeatLimit && now.Before(cur.RepeatUntil) && cur.ReplacementID == "" &&
-		(cur.ReplacementUsedAt.IsZero() || cur.UsedAt.After(overlapFrom))
-	if limitOnly {
+	// Only a burst of parallel requests is spared, which arrives within the
+	// overlap. Later the same request may be the honest client's one attempt
+	// after somebody else spent the limit, and must be noticed.
+	burst := cur.Repeats >= RefreshRepeatLimit && now.Before(cur.RepeatUntil) && cur.ReplacementID == "" &&
+		cur.UsedAt.After(overlapFrom)
+	if burst {
 		return cur, repeatOverLimit, nil
 	}
 	return cur, repeatReused, nil
@@ -213,7 +220,11 @@ func (s *Server[S]) markReplacementUsed(ctx context.Context, rec TokenRecord, no
 	if !ok || !s.replaced.claim(rec.ID, now, replacementRetry) {
 		return
 	}
-	if err := rs.MarkReplacementUsed(ctx, rec.ParentID, rec.ID, now); err != nil {
+	// A caller that hangs up must not lose the write: the claim above keeps
+	// the next calls from trying again at once.
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	defer cancel()
+	if err := rs.MarkReplacementUsed(wctx, rec.ParentID, rec.ID, now); err != nil {
 		s.reportError(ctx, "mark_replacement_used", err)
 	}
 }

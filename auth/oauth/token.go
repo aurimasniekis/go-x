@@ -557,9 +557,9 @@ func (c change[S]) refresh(ctx context.Context, r *TokenRequest, res *TokenResul
 	return nil
 }
 
-// revokeTimeout bounds the revocation of a reused code or refresh token, and
-// of the late grants of a deleted client, which do not end with the request's
-// context.
+// revokeTimeout bounds the writes that do not end with the request's context:
+// the revocation of a reused code or refresh token and of the late grants of a
+// deleted client, and the record of an access token's first use.
 const revokeTimeout = 5 * time.Second
 
 // errReuseAudit marks the error of the [WithAuditTx] hook on a reuse event.
@@ -874,10 +874,12 @@ func (c change[S]) revoke(ctx context.Context, r *RevokeRequest) (RevokeResult, 
 // outage is answered with a server error and not a 401.
 //
 // With [WithRefreshRepeat] the first accepted use of an access token that
-// came from a refresh also writes that down, before Authenticate returns:
-// from then on the replaced refresh token is accepted again only within
-// [RefreshRepeatOverlap] of its rotation. A failed write does not fail the
-// call; it goes to [WithErrorHook] and a later call tries again. Do not call
+// came from a refresh also writes that down: from then on the replaced refresh
+// token is accepted again only within [RefreshRepeatOverlap] of its rotation.
+// The call that writes does so before it returns; a parallel call with the
+// same token may return first. The write is not canceled when ctx is, and is
+// given five seconds. A failed write does not fail the call; it goes to
+// [WithErrorHook] and a later call tries again. Do not call
 // Authenticate inside a write transaction of a database with one writer.
 func (s *Server[S]) Authenticate(ctx context.Context, raw string) (*Grant[S], error) {
 	digests := s.lookupDigests(s.fmtAccess, raw)

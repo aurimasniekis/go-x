@@ -126,8 +126,17 @@ how late the refused repeats came, and that of `refresh_repeated` how late
 the accepted ones; raise the window only if honest clients need it.
 
 Give the same window to every process that serves the token endpoint or calls
-`Authenticate` on the store, and upgrade them all before you turn it on. The
-store must implement [`RefreshRepeatStore`](storage.md#repeated-refresh-tokens).
+`Authenticate` on the store, and upgrade them all before you turn it on.
+Keep the clocks of these processes in step, well within 10 seconds of each
+other. A difference lengthens or shortens both the 10 seconds and the window
+by as much: too short revokes honest parallel requests, too long accepts a
+used token for longer.
+
+At most 20 repeats of one token are accepted. A further one is refused: within
+10 seconds of the rotation the grant is kept, later it is revoked. Alert on
+many `refresh_repeated` events for one grant in a short time.
+
+The store must implement [`RefreshRepeatStore`](storage.md#repeated-refresh-tokens).
 `Authenticate` then writes once for each access token that came from a
 refresh, so do not call it inside a write transaction of a database with one
 writer.

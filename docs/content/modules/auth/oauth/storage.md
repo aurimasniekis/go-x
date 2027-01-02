@@ -192,6 +192,9 @@ DELETE FROM oauth_tokens WHERE expires_at < $1 AND NOT (repeats > 0 AND EXISTS (
 For the first three, no changed row needs one more `SELECT` to tell "false"
 from `ErrNotFound`.
 
+- **Over the limit.** A refused `ClaimRepeat` at the limit keeps the grant
+  only within 10 seconds of the rotation; later it revokes it. The server
+  decides that from the record it reads back.
 - **Parallel requests.** SQLite has one writer. On PostgreSQL at `READ
   COMMITTED` a waiting `UPDATE` checks its `WHERE` again on the committed
   row, so the single statements hold. At `REPEATABLE READ` or above the
@@ -255,6 +258,11 @@ overlap. To have it found every time, give `Run` a store that also implements
 hook between reading and writing the client, inside the lock or transaction
 that protects the two. Do the same in `UpdateClient` if it reads before it
 writes.
+
+The hook covers client updates only. A pass does not prove that
+`AdoptReplacement`, or any other operation of a `RefreshRepeatStore`, is
+atomic: the suite races the calls, and a race finds a wrong store only when
+they happen to overlap. Use one conditional `UPDATE` of one row.
 
 ```go
 // In a _test.go file of the store's package.

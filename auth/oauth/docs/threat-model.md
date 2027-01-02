@@ -128,9 +128,15 @@ token stays repeatable until a replacement refresh token is exchanged or the
 window ends. So every process that serves the token endpoint or authenticates
 on the same store must use the same window.
 
-At most 20 repeats of one token are accepted; further ones are refused without
-revoking. Every other repeat revokes the grant. Revoking the grant, or any of
-its tokens, ends every pair.
+At most 20 repeats of one token are accepted. A further one within 10 seconds
+of the rotation, as in a burst of parallel requests, is refused and the grant
+kept; later it revokes the grant, like every other repeat. That leaves one
+case in which the honest client's request is not noticed: a thief rotates the
+token first and spends the limit, and the honest client's only request comes
+within 10 seconds of the thief's rotation. The request is refused without a
+`reuse_detected` event, and the thief keeps the grant. Many
+`refresh_repeated` events for one grant in a short time are worth an alert.
+Revoking the grant, or any of its tokens, ends every pair.
 
 ## Timing and comparisons
 

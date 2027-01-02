@@ -144,6 +144,9 @@ func (d *repeatDB) AdoptReplacement(ctx context.Context, parent, id string, at t
 
 func (d *repeatDB) MarkReplacementUsed(ctx context.Context, parent, id string, at time.Time) error {
 	d.outside("MarkReplacementUsed")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := d.called("MarkReplacementUsed"); err != nil {
 		return err
 	}
@@ -641,9 +644,13 @@ func TestRefreshRepeatReuseAtLimit(t *testing.T) {
 			r.advance(oauth.RefreshRepeatOverlap)
 			return v
 		}},
-		{"the stored window is over", []oauth.Option{oauth.WithRefreshRepeat(time.Minute)}, func(r *rig, v pair) pair {
+		{"the overlap is over", nil, func(r *rig, v pair) pair {
+			r.advance(oauth.RefreshRepeatOverlap)
+			return v
+		}},
+		{"the stored window is over", []oauth.Option{oauth.WithRefreshRepeat(5 * time.Second)}, func(r *rig, v pair) pair {
 			r.srv = r.server(oauth.WithRefreshRepeat(repeatWindow))
-			r.advance(time.Minute)
+			r.advance(5 * time.Second)
 			return v
 		}},
 	}
@@ -661,6 +668,43 @@ func TestRefreshRepeatReuseAtLimit(t *testing.T) {
 				r.alive(v)
 				live := tc.then(r, v)
 				r.noticed(R, "refresh", live)
+			})
+		}
+	}
+}
+
+// The thief rotates R first and spends the limit, so that the honest client's
+// only request with R is refused. Past the overlap that request must be
+// noticed; within it the grant is spared.
+func TestRefreshRepeatLimitDoesNotHideTheft(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		after   time.Duration
+		noticed bool
+	}{
+		{"within the overlap", oauth.RefreshRepeatOverlap - time.Millisecond, false},
+		{"at the end of the overlap", oauth.RefreshRepeatOverlap, true},
+		{"half an hour later", 30 * time.Minute, true},
+	}
+	for _, mode := range repeatModes {
+		for _, tc := range tests {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				r := newRig(t, mode)
+				R := r.start()
+				thief := r.ok(R)
+				for range oauth.RefreshRepeatLimit {
+					r.ok(R)
+				}
+				r.advance(tc.after)
+				if tc.noticed {
+					r.noticed(R, "refresh", thief)
+					return
+				}
+				r.refused(R, oauth.CodeInvalidGrant)
+				r.alive(thief)
+				r.alive(r.ok(thief))
 			})
 		}
 	}
@@ -1226,6 +1270,73 @@ func TestRefreshRepeatPurge(t *testing.T) {
 			r.alive(r.ok(v))
 		})
 	}
+}
+
+// A second pair stays told apart after R expired and was purged, also when one
+// pair of the rotation was exchanged before the purge.
+func TestRefreshRepeatPurgeAfterExchange(t *testing.T) {
+	t.Parallel()
+	const day = 24 * time.Hour
+	for _, mode := range repeatModes {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, mode)
+			R := r.start()
+			r.advance(5 * day)
+			one, two := r.ok(R), r.ok(R)
+			r.ok(one)
+			r.advance(oauth.DefaultRefreshTTL - 5*day + day + time.Hour)
+			if err := r.srv.Purge(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			grantID := r.record(R.RefreshToken).GrantID
+			r.refused(two, oauth.CodeInvalidGrant)
+			if events := r.all(oauth.EventReuseDetected); len(events) != 1 || events[0].Reason != "repeated_refresh" {
+				t.Fatalf("reuse events = %+v", events)
+			}
+			if g, err := r.store.Grant(t.Context(), grantID); err != nil || g.RevokedAt.IsZero() {
+				t.Fatalf("grant = %+v, %v", g, err)
+			}
+		})
+	}
+}
+
+// authHangUpStore cancels the request after Authenticate has read the grant.
+type authHangUpStore struct {
+	*repeatDB
+
+	cancel context.CancelFunc
+}
+
+func (s authHangUpStore) Grant(ctx context.Context, id string) (oauth.Grant[grantPayload], error) {
+	g, err := s.repeatDB.Grant(ctx, id)
+	s.cancel()
+	return g, err
+}
+
+func TestAuthenticateFirstUseSurvivesHangUp(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, modePlain)
+	R := r.start()
+	v := r.ok(R)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	srv, err := oauth.New[grantPayload](authHangUpStore{r.db, cancel}, oauth.WithIssuer(testIssuer),
+		oauth.WithResource(testResource), oauth.WithClock(r.clock.Now), oauth.WithRefreshRepeat(repeatWindow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Authenticate(ctx, v.AccessToken); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("the request was not canceled")
+	}
+	if r.record(v.AccessToken).UsedAt.IsZero() {
+		t.Fatal("the first use was lost")
+	}
+	r.advance(oauth.RefreshRepeatOverlap)
+	r.noticed(R, "refresh", v)
 }
 
 type hookLog struct {
