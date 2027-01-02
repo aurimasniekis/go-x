@@ -34,6 +34,7 @@ type instance struct {
 	sources   []netip.Addr // of the Pod
 	hosts     []netip.Addr // of the Pod's node
 	node      string
+	told      bool // Attach was called
 	rules     Rules
 	want      pod
 
@@ -558,8 +559,20 @@ func (in *instance) discard(ctx context.Context) error {
 
 	ctx, cancel := in.p.cleanupContext(ctx)
 	defer cancel()
-	attachment := in.attachment(in.sources)
-	if err := in.p.remove(ctx, in.gen, &attachment); err != nil {
+	if err := in.p.remove(ctx, in.gen, &attached{attachment: in.attachment(in.sources), told: in.told}); err != nil {
+		// Nothing watches a workload that is being removed, so one that may
+		// still run counts as broken.
+		in.mu.Lock()
+		running := in.started
+		select {
+		case <-in.done:
+			running = false
+		default:
+		}
+		in.mu.Unlock()
+		if running {
+			in.breakWith("the workload could not be removed: " + err.Error())
+		}
 		return err
 	}
 	in.mu.Lock()

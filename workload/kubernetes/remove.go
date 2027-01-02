@@ -20,6 +20,12 @@ type found struct {
 	spec *serviceSpec // of a Service
 }
 
+// attached is what the controller was told of a generation.
+type attached struct {
+	attachment Attachment
+	told       bool // Attach was called
+}
+
 // expected is the name that the platform gives an object of this part, which
 // forged labels and annotations do not change.
 func (p *Platform) expected(g generation, part string, m *objectMeta) bool {
@@ -84,22 +90,30 @@ func (p *Platform) inventory(ctx context.Context, name string) (map[string][]fou
 }
 
 // remove removes the objects of one Prepare. g.nonce keeps it from touching
-// those of another one. The order keeps the workload closed at every step:
+// those of another one. known is what this process told the gateway, or nil
+// when it does not know, as in Sweep. The order keeps the workload closed at every step:
 // the gateway lets go, the Pods go, then what restricted them, and only then
 // are the ports free again.
-func (p *Platform) remove(ctx context.Context, g generation, attachment *Attachment) error {
+func (p *Platform) remove(ctx context.Context, g generation, known *attached) error {
 	objects, generations, err := p.inventory(ctx, g.name)
 	if err != nil {
 		return fmt.Errorf("kubernetes: remove %s: %w", g.name, err)
 	}
 	list := slices.DeleteFunc(objects[g.name], func(f found) bool { return f.meta.Labels[labelNonce] != g.nonce })
-	if attachment == nil {
-		a := p.attachmentOf(generations[g.name], list)
-		attachment = &a
+	if known == nil {
+		// The gateway may have been told of any generation that got as far as
+		// its ports.
+		known = &attached{
+			attachment: p.attachmentOf(generations[g.name], list),
+			told:       slices.ContainsFunc(list, func(f found) bool { return f.part == partService || f.part == partPort }),
+		}
 	}
-	detached := p.caller(ctx, "detach", func(ctx context.Context) error {
-		return p.gateway.Controller.Detach(ctx, *attachment)
-	})
+	var detached error
+	if known.told {
+		detached = p.caller(ctx, "detach", func(ctx context.Context) error {
+			return p.gateway.Controller.Detach(ctx, known.attachment)
+		})
+	}
 	// Pods go whatever became of the gateway.
 	errs := []error{detached, p.removePods(ctx, list, partWorkload, partControl, partPeer)}
 	if err := errors.Join(errs...); err != nil {

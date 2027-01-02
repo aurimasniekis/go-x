@@ -55,11 +55,12 @@ type selector struct {
 
 type policy struct {
 	Spec struct {
-		PodSelector selector `json:"podSelector"`
-		PolicyTypes []string `json:"policyTypes"`
-		Ingress     []rule   `json:"ingress"`
-		Egress      []rule   `json:"egress"`
-		Selector    string   `json:"selector"`
+		PodSelector       selector `json:"podSelector"`
+		PolicyTypes       []string `json:"policyTypes"`
+		Ingress           []rule   `json:"ingress"`
+		Egress            []rule   `json:"egress"`
+		Selector          string   `json:"selector"`
+		NamespaceSelector string   `json:"namespaceSelector"`
 	} `json:"spec"`
 }
 
@@ -138,6 +139,9 @@ func selects(selector string, labels map[string]string) bool {
 // admits says whether the policies of one direction let the traffic with the
 // other end through, for the end e.
 func (c *Cluster) admits(e, other end, port int, protocol string, ingress bool) bool {
+	if c.Unenforced {
+		return true
+	}
 	kind := map[bool]string{true: "Ingress", false: "Egress"}[ingress]
 	// A global policy of Calico with an Allow rule, selecting everything or by
 	// one label.
@@ -146,7 +150,8 @@ func (c *Cluster) admits(e, other end, port int, protocol string, ingress bool) 
 		if ingress {
 			rules = p.Spec.Ingress
 		}
-		if selects(p.Spec.Selector, e.labels) && slices.ContainsFunc(rules, func(r rule) bool { return r.Action == "Allow" }) {
+		if selects(p.Spec.Selector, e.labels) &&
+			selects(p.Spec.NamespaceSelector, map[string]string{"projectcalico.org/name": e.namespace}) && slices.ContainsFunc(rules, func(r rule) bool { return r.Action == "Allow" }) {
 			return true
 		}
 	}
@@ -323,7 +328,7 @@ func (c *Cluster) Reach(path string, t probe.Target) probe.Outcome {
 		switch {
 		case to.node != "" && to.node == from.node && c.restricted(from):
 			// The node of the Pod: Felix decides, not the policies.
-			if !c.HostOpen && !c.hostAccepts() {
+			if !c.Unenforced && !c.HostOpen && !c.hostAccepts() {
 				return probe.TimedOut
 			}
 		default:

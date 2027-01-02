@@ -38,6 +38,9 @@ type Cluster struct {
 	Deaf map[string]bool
 	// Open lists addresses that answer whoever the network lets through.
 	Open map[string]bool
+	// Unenforced leaves the policies stored and without effect, as before a
+	// node has put them in place.
+	Unenforced bool
 	// Vsock lets Pods open vsock sockets.
 	Vsock bool
 	// Listening are the ports of the gateway Pods.

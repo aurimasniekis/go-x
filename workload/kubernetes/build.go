@@ -124,6 +124,7 @@ func (in *instance) build(ctx context.Context) error {
 	if err := in.service(ctx, Owner{APIVersion: "v1", Kind: "Namespace", Name: gwNamespace.Name, UID: gwNamespace.UID}); err != nil {
 		return err
 	}
+	in.told = true
 	if err := p.caller(ctx, "attach", func(ctx context.Context) error {
 		return p.gateway.Controller.Attach(ctx, in.attachment(nil))
 	}); err != nil {
