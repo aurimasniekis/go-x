@@ -157,6 +157,7 @@ func TestParsePipeConfigRefuses(t *testing.T) {
 		"no host":                 address(":443"),
 		"unspecified":             address("0.0.0.0:443"),
 		"unspecified IPv6":        address("[::]:443"),
+		"unspecified with a zone": address("[::%eth0]:443"),
 		"multicast":               address("224.0.0.1:443"),
 		"two in one":              address("a:1,b:2"),
 		"two hosts":               address("a,b:1"),
@@ -213,6 +214,10 @@ func TestParseConfigRefuses(t *testing.T) {
 		"zero byte in value":       {`{"protocol":1,"env":{"A":"\u0000"}}`, bootstrap.ErrInvalidConfig},
 		"relative trust directory": {`{"protocol":1,"trust_dir":"trust"}`, bootstrap.ErrInvalidConfig},
 		"unclean report":           {`{"protocol":1,"report":"/a/../b"}`, bootstrap.ErrInvalidConfig},
+		"member twice":             {`{"protocol":1,"trust_dir":"/t","trust_dir":""}`, bootstrap.ErrInvalidConfig},
+		"protocol twice":           {`{"protocol":2,"protocol":1}`, bootstrap.ErrInvalidConfig},
+		"map twice":                {`{"protocol":1,"force":{"A":"1"},"Force":{}}`, bootstrap.ErrInvalidConfig},
+		"variable twice":           {`{"protocol":1,"force":{"A":"1","A":""}}`, bootstrap.ErrInvalidConfig},
 		"too large":                {`{"protocol":1}` + strings.Repeat(" ", bootstrap.MaxConfigBytes), bootstrap.ErrInvalidConfig},
 	}
 	for name, tt := range tests {
@@ -237,6 +242,15 @@ func TestParseRelayConfigRefuses(t *testing.T) {
 		"no gateway":     {`{"protocol":1,"listen":"127.0.0.1"}`, bootstrap.ErrInvalidConfig},
 		"token in it":    {`{"protocol":1,"listen":"127.0.0.1","gateway":"a:1","token":"x"}`, bootstrap.ErrInvalidConfig},
 	}
+	// A second socket must not quietly send the relay to the gateway itself.
+	for name, second := range map[string]string{
+		"socket twice": `"gateway_socket":""`, "by case": `"Gateway_Socket":""`, "then null": `"gateway_socket":null`,
+	} {
+		tests[name] = struct {
+			document string
+			want     error
+		}{`{"protocol":1,"listen":"127.0.0.1","gateway":"a:1","gateway_socket":"/s",` + second + `}`, bootstrap.ErrInvalidConfig}
+	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -244,6 +258,19 @@ func TestParseRelayConfigRefuses(t *testing.T) {
 				t.Errorf("error = %v, want %v", err, tt.want)
 			}
 		})
+	}
+}
+
+// Names of variables differ by case, and a list may repeat itself.
+func TestParseKeepsWhatIsNoSecondMember(t *testing.T) {
+	t.Parallel()
+	c, err := bootstrap.ParseConfig([]byte(`{"protocol":1,"env":{"http_proxy":"a","HTTP_PROXY":"b"},"force":{"http_proxy":"c"}}`))
+	if err != nil || len(c.Env) != 2 {
+		t.Errorf("ParseConfig = %+v, %v", c, err)
+	}
+	r, err := bootstrap.ParseRelayConfig([]byte(`{"protocol":1,"listen":"127.0.0.1","gateway":"a:1","ports":[80,80]}`))
+	if err != nil || len(r.Ports) != 2 {
+		t.Errorf("ParseRelayConfig = %+v, %v", r, err)
 	}
 }
 

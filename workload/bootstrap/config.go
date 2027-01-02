@@ -123,7 +123,9 @@ type PipeConfig struct {
 	MaxConnections int `json:"max_connections,omitempty"`
 	// IdleTimeoutMillis closes a connection that has moved no byte in either
 	// direction for this long. At most a day. Default 65 minutes, longer than
-	// the relay's, so that the relay decides first.
+	// the relay's, so that the relay decides first. Once one side has ended
+	// what it sends, the limit is 2 minutes if this is longer: the other side
+	// has to keep sending.
 	IdleTimeoutMillis int `json:"idle_timeout_ms,omitempty"`
 	// DialTimeoutMillis bounds one dial of Address. At most a day. Default 10
 	// seconds.
@@ -176,15 +178,10 @@ func (c PipeConfig) Marshal() ([]byte, error) {
 	return marshal(c)
 }
 
-// ParsePipeConfig reads a [PipeConfig], with the errors of [ParseConfig]. It
-// also returns [ErrInvalidConfig] for a member that appears twice, whatever its
-// case: a second "address" must not silently replace the first.
+// ParsePipeConfig reads a [PipeConfig], with the errors of [ParseConfig].
 func ParsePipeConfig(b []byte) (PipeConfig, error) {
 	var c PipeConfig
 	if err := parse(b, &c); err != nil {
-		return PipeConfig{}, err
-	}
-	if err := once(b); err != nil {
 		return PipeConfig{}, err
 	}
 	if err := c.check(); err != nil {
@@ -195,7 +192,10 @@ func ParsePipeConfig(b []byte) (PipeConfig, error) {
 
 // ParseConfig reads a [Config]. It returns [ErrProtocol] if the protocol is
 // missing or unknown, and [ErrInvalidConfig] for anything else that Marshal
-// refuses, for unknown fields and for data after the document.
+// refuses, for unknown fields, for data after the document and for an object
+// that names a member twice, so that a second value cannot silently replace the
+// first. A field is the same member whatever its case; the names of variables
+// are not.
 func ParseConfig(b []byte) (Config, error) {
 	var c Config
 	if err := parse(b, &c); err != nil {
@@ -300,7 +300,7 @@ func checkAddress(address string) error {
 		return invalidConfig("address %q needs a port number", address)
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
-		if ip = ip.Unmap(); ip.IsUnspecified() || ip.IsMulticast() {
+		if ip = ip.Unmap().WithZone(""); ip.IsUnspecified() || ip.IsMulticast() {
 			return invalidConfig("address %q is not one destination", address)
 		}
 		return nil
@@ -314,29 +314,45 @@ func checkAddress(address string) error {
 	return nil
 }
 
-// once refuses an object with two members of the same name. Names are compared
-// as encoding/json matches them to fields, without regard to case. b has
-// already been decoded, so it is one well formed object, or null.
-func once(b []byte) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	if _, err := d.Token(); err != nil {
+// once reads the next value of d and refuses an object with two members of the
+// same name, at any depth. The outermost names are compared with same, as
+// encoding/json matches them to fields; those of the maps below are exact. The
+// value has already been decoded, so it is well formed and not deeply nested.
+func once(d *json.Decoder, same func(a, b string) bool) error {
+	token, err := d.Token()
+	if err != nil {
 		return invalidConfig("%v", err)
 	}
+	open, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
 	var seen []string
+	exact := map[string]bool{}
 	for d.More() {
-		token, err := d.Token()
-		if err != nil {
-			return invalidConfig("%v", err)
+		if open == '{' {
+			token, err := d.Token()
+			if err != nil {
+				return invalidConfig("%v", err)
+			}
+			name, _ := token.(string)
+			// A map may have very many members: only fields are searched.
+			twice := exact[name]
+			if same != nil {
+				twice = slices.ContainsFunc(seen, func(s string) bool { return same(s, name) })
+				seen = append(seen, name)
+			}
+			if twice {
+				return invalidConfig("member %q appears twice", name)
+			}
+			exact[name] = true
 		}
-		name, _ := token.(string)
-		if slices.ContainsFunc(seen, func(s string) bool { return strings.EqualFold(s, name) }) {
-			return invalidConfig("member %q appears twice", name)
+		if err := once(d, nil); err != nil {
+			return err
 		}
-		seen = append(seen, name)
-		var value json.RawMessage
-		if err := d.Decode(&value); err != nil {
-			return invalidConfig("%v", err)
-		}
+	}
+	if _, err := d.Token(); err != nil {
+		return invalidConfig("%v", err)
 	}
 	return nil
 }
@@ -375,5 +391,5 @@ func parse(b []byte, v any) error {
 	if _, err := d.Token(); !errors.Is(err, io.EOF) {
 		return invalidConfig("data after the document")
 	}
-	return nil
+	return once(json.NewDecoder(bytes.NewReader(b)), strings.EqualFold)
 }

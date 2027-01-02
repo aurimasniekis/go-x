@@ -57,8 +57,8 @@ own listen address and port.
 - **The directory of the socket** belongs to the user the pipe runs as, with no
   permission for group and others, such as mode 0700. The pipe refuses any
   other. A new volume often belongs to root: give it to that user first.
-- **The relay runs as the same user**, or as root: the socket has mode 0600. It
-  needs the directory only to connect, so a read-only mount is enough.
+- **The relay runs as the same user**: the socket has mode 0600. It needs the
+  directory only to connect, so a read-only mount is enough.
 - **The workload does not mount the directory.**
 - **Low ports.** The relay listens on 53 (UDP and TCP), 80 and 443. Without a
   capability that needs `net.ipv4.ip_unprivileged_port_start=0` in the
@@ -80,6 +80,19 @@ own listen address and port.
   file, a directory or a link there is refused. It removes **any** socket, also
   one that another process listens on, so run one pipe per socket. The relay
   needs no restart.
+- A pipe that stops removes the socket only if it is still the one it made, so
+  the socket of a newer pipe stays. One that takes the path between that look
+  and the removal loses its socket, and nothing reports it: stop the old pipe
+  first.
+- Once one side of a connection has ended what it sends, the other has to keep
+  sending: after 2 minutes without a byte, or `idle_timeout_ms` if that is
+  shorter, the connection is closed. The pipe cannot tell a relay that closed a
+  connection from one that only ended its half, so this is what frees the place
+  when a gateway never answers. A half-closed connection that still moves data
+  goes on. The relay does not end its half on its own.
+- A Unix socket has no reset: a reset by the gateway reaches the relay as a
+  clean end. Only what runs inside the pipe, the TLS, can tell a complete stream
+  from a cut one.
 - SIGTERM and SIGINT stop the pipe: it removes the socket, gives the open
   connections `shutdown_timeout_ms` to end, cuts the rest and exits with 0. Give
   the container's stop at least that long.
@@ -96,5 +109,8 @@ own listen address and port.
 - A name in `address` is resolved at every dial, by the resolver of the pipe:
   whoever controls that resolver chooses where the bytes go. TLS still fails at
   a wrong gateway.
+- While bytes are queued for a gateway that has stopped reading, the pipe does
+  not see that the relay closed the connection: its place is held until the idle
+  timeout.
 - A connection holds two buffers of 32 KiB. Beyond `max_connections` a new
   connection is closed at once.

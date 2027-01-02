@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -402,11 +403,110 @@ func TestRelayRoleBindsToLoopback(t *testing.T) {
 		t.Skip("the relay binds to an interface only on Linux")
 	}
 	_, roots := gatewayTLS(t)
+	// Nothing listens on the socket: the connection is cut, not answered.
+	startRelayAndExpectCut(t, roots, "gateway.example.com:7443", "/nowhere/s")
+}
+
+// With a socket the relay never dials the gateway's address itself, also when
+// the socket is missing or refuses.
+func TestRelayRoleDoesNotDialGatewayDirectly(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("the relay binds to an interface only on Linux")
+	}
+	// As a killed pipe leaves it: the file is there, nothing listens.
+	refusing := filepath.Join(socketDir(t), "s")
+	old, err := net.ListenUnix("unix", &net.UnixAddr{Name: refusing, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.SetUnlinkOnClose(false)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, socket := range map[string]string{"missing": filepath.Join(socketDir(t), "s"), "refusing": refusing} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			gateway := loopback(t)
+			var direct atomic.Int32
+			go func() {
+				for {
+					c, err := gateway.Accept()
+					if err != nil {
+						return
+					}
+					direct.Add(1) // before the close that the relay waits for
+					_ = c.Close()
+				}
+			}()
+			_, roots := gatewayTLS(t)
+			startRelayAndExpectCut(t, roots, gateway.Addr().String(), socket)
+			if n := direct.Load(); n != 0 {
+				t.Errorf("%d connections to the gateway's address", n)
+			}
+		})
+	}
+}
+
+// The name that is verified through the socket is the one of the configuration.
+func TestRelayRoleVerifiesNameThroughSocket(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("the relay binds to an interface only on Linux")
+	}
+	server, roots := gatewayTLS(t)
+	for name, tt := range map[string]struct {
+		gateway, serverName string
+		ok                  bool
+	}{
+		"another host":        {"other.example.com:7443", "", false},
+		"another server name": {"gateway.example.com:7443", "other.example.com", false},
+		"server name":         {"other.example.com:7443", "gateway.example.com", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			socket := filepath.Join(socketDir(t), "s")
+			l, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = l.Close() })
+			handshake := make(chan error, 1)
+			go func() {
+				c, err := l.Accept()
+				if err != nil {
+					handshake <- err
+					return
+				}
+				defer func() { _ = c.Close() }()
+				s := tls.Server(c, server)
+				// With TLS 1.3 the server is done before the client has
+				// verified: only a read shows a refusal.
+				_, err = s.Read(make([]byte, 1))
+				handshake <- err
+			}()
+			startRelayAndExpectCut(t, roots, tt.gateway, socket, tt.serverName)
+			if err := <-handshake; (err == nil) != tt.ok {
+				t.Errorf("handshake and first byte: %v; want ok = %v", err, tt.ok)
+			}
+		})
+	}
+}
+
+// startRelayAndExpectCut runs the relay role with the default listeners on a
+// free port, connects to it and reads until the relay cuts the connection. Then
+// it stops the role.
+func startRelayAndExpectCut(t *testing.T, roots, gateway, socket string, serverName ...string) {
+	t.Helper()
 	low := freePort(t)
-	dir := relayDir(t, bootstrap.RelayConfig{
+	c := bootstrap.RelayConfig{
 		Listen: netip.MustParseAddr("127.0.0.1"), Ports: []uint16{low},
-		Gateway: "gateway.example.com:7443", GatewaySocket: "/nowhere/s",
-	}, roots, "t")
+		Gateway: gateway, GatewaySocket: socket,
+	}
+	if len(serverName) > 0 {
+		c.ServerName = serverName[0]
+	}
+	dir := relayDir(t, c, roots, "t")
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	exited := make(chan int, 1)
@@ -432,7 +532,6 @@ func TestRelayRoleBindsToLoopback(t *testing.T) {
 		}
 	}
 	defer func() { _ = conn.Close() }()
-	// Nothing listens on the socket: the connection is cut, not answered.
 	deadline, _ := ctx.Deadline()
 	if err := conn.SetDeadline(deadline); err != nil {
 		t.Fatal(err)

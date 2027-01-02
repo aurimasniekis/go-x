@@ -31,19 +31,26 @@ func (p Process) pipe(ctx context.Context, args []string) int {
 	if err != nil {
 		return p.fail(bootstrap.ExitError, err)
 	}
-	err = pipe.Run(ctx, pipe.Config{
-		Socket:          c.Socket,
-		Address:         c.Address,
-		MaxConnections:  c.MaxConnections,
-		IdleTimeout:     time.Duration(c.IdleTimeoutMillis) * time.Millisecond,
-		DialTimeout:     time.Duration(c.DialTimeoutMillis) * time.Millisecond,
-		ShutdownTimeout: time.Duration(c.ShutdownTimeoutMillis) * time.Millisecond,
-		Logger:          slog.New(slog.NewTextHandler(p.Stderr, nil)),
-		// Only now do connections succeed, and the signals stop it in order.
-		Ready: func() { _, _ = fmt.Fprintln(p.Stderr, "bootstrap: piping") },
-	})
-	if err != nil {
+	config := pipeConfig(c)
+	config.Logger = slog.New(slog.NewTextHandler(p.Stderr, nil))
+	// Only now do connections succeed, and the signals stop it in order.
+	config.Ready = func() { _, _ = fmt.Fprintln(p.Stderr, "bootstrap: piping") }
+	if err := pipe.Run(ctx, config); err != nil {
 		return p.fail(bootstrap.ExitError, err)
 	}
 	return 0
+}
+
+// pipeConfig is the document as the pipe takes it: a limit that it does not
+// name stays zero, which is the default of the pipe.
+func pipeConfig(c bootstrap.PipeConfig) pipe.Config {
+	millis := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
+	return pipe.Config{
+		Socket:          c.Socket,
+		Address:         c.Address,
+		MaxConnections:  c.MaxConnections,
+		IdleTimeout:     millis(c.IdleTimeoutMillis),
+		DialTimeout:     millis(c.DialTimeoutMillis),
+		ShutdownTimeout: millis(c.ShutdownTimeoutMillis),
+	}
 }

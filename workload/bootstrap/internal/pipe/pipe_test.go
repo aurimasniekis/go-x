@@ -212,7 +212,9 @@ func TestSideStopsReading(t *testing.T) {
 	if err := w.CloseRead(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(g, "nobody reads this"); err != nil {
+	// More than the buffers on the way hold: this returns only once the pipe
+	// has seen its write fail and drops what still comes.
+	if _, err := g.Write(make([]byte, 64<<20)); err != nil {
 		t.Fatal(err)
 	}
 	send(t, w, g, "two")
@@ -252,6 +254,12 @@ func TestConnectionLimit(t *testing.T) {
 	if err := errors.Join(w.Close(), g.Close()); err != nil {
 		t.Fatal(err)
 	}
+	placeFrees(t, r, l)
+}
+
+// placeFrees dials the pipe until a connection is taken and reaches l.
+func placeFrees(t *testing.T, r *running, l net.Listener) {
+	t.Helper()
 	accepted := make(chan net.Conn, 1)
 	go func() {
 		c, err := l.Accept()
@@ -286,6 +294,106 @@ func TestIdleTimeout(t *testing.T) {
 	g := accept(t, l)
 	ended(t, w)
 	ended(t, g)
+}
+
+// trickle sends a byte at a time from one end to the other, for longer than
+// limit.
+func trickle(t *testing.T, from, to net.Conn, limit time.Duration) {
+	t.Helper()
+	tick := time.NewTicker(limit / 20)
+	defer tick.Stop()
+	for range 30 {
+		<-tick.C
+		send(t, from, to, "x")
+	}
+}
+
+// A connection that moves bytes, in one direction alone, is not idle.
+func TestActivityResetsIdleTimeout(t *testing.T) {
+	t.Parallel()
+	l := upstream(t)
+	r := start(t, pipe.Config{Address: l.Addr().String(), IdleTimeout: time.Second})
+	w := dial(t, r)
+	g := accept(t, l)
+	trickle(t, g, w, time.Second)
+}
+
+// Once a side has ended, the other direction has to keep moving: the side that
+// ended may have closed the connection altogether, and an answer that never
+// comes must not hold a place.
+func TestHalfClosedTimeout(t *testing.T) {
+	t.Parallel()
+	for name, workloadEnds := range map[string]bool{"workload ended": true, "gateway ended": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := upstream(t)
+			r := start(t, pipe.Config{Address: l.Addr().String(), HalfClosedTimeout: 500 * time.Millisecond})
+			w := dial(t, r)
+			g := accept(t, l)
+			var ends, other interface {
+				net.Conn
+				CloseWrite() error
+			} = w, g
+			if !workloadEnds {
+				ends, other = g, w
+			}
+			send(t, w, g, "hello")
+			if err := ends.CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := other.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+				t.Fatalf("read %d, %v; want io.EOF", n, err)
+			}
+			// The other side answers once and then stays silent: the short
+			// limit still applies after that byte.
+			send(t, other, ends, "late")
+			ended(t, ends)
+		})
+	}
+}
+
+func TestClosedConnectionFreesItsPlace(t *testing.T) {
+	t.Parallel()
+	l := upstream(t)
+	r := start(t, pipe.Config{Address: l.Addr().String(), MaxConnections: 1, HalfClosedTimeout: 50 * time.Millisecond})
+	w := dial(t, r)
+	g := accept(t, l)
+	send(t, w, g, "hello")
+	// As the relay gives up on a gateway that does not answer.
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	placeFrees(t, r, l)
+}
+
+// A half-closed connection that still moves data goes on.
+func TestHalfClosedConnectionThatMovesGoesOn(t *testing.T) {
+	t.Parallel()
+	l := upstream(t)
+	r := start(t, pipe.Config{Address: l.Addr().String(), HalfClosedTimeout: time.Second})
+	w := dial(t, r)
+	g := accept(t, l)
+	send(t, w, g, "request")
+	if err := w.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	trickle(t, g, w, time.Second)
+}
+
+// A pipe that stops leaves the socket of the pipe that took its path.
+func TestOldPipeLeavesNewSocket(t *testing.T) {
+	t.Parallel()
+	l := upstream(t)
+	older := start(t, pipe.Config{Address: l.Addr().String()})
+	newer := start(t, pipe.Config{Socket: older.socket, Address: l.Addr().String(), ShutdownTimeout: time.Millisecond})
+	older.cancel()
+	<-older.done
+	send(t, dial(t, newer), accept(t, l), "served")
+	newer.cancel()
+	<-newer.done
+	if _, err := os.Lstat(newer.socket); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the socket is left: %v", err)
+	}
 }
 
 func TestDialTimeout(t *testing.T) {
@@ -416,7 +524,7 @@ func TestStaleSocketIsRemoved(t *testing.T) {
 func TestRefuses(t *testing.T) {
 	t.Parallel()
 	// run expects Run to fail at once.
-	run := func(t *testing.T, socket string) {
+	run := func(t *testing.T, socket string) error {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
@@ -424,6 +532,7 @@ func TestRefuses(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Run served %s", socket)
 		}
+		return err
 	}
 	for name, put := range map[string]func(path string) error{
 		"a file":      func(path string) error { return os.WriteFile(path, []byte("keep"), 0o600) },
@@ -447,7 +556,7 @@ func TestRefuses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			run(t, path)
+			_ = run(t, path)
 			if after, err := os.Lstat(path); err != nil || !os.SameFile(before, after) {
 				t.Errorf("what was there is gone: %v", err)
 			}
@@ -459,14 +568,17 @@ func TestRefuses(t *testing.T) {
 		if err := os.Chmod(dir, 0o710); err != nil { //nolint:gosec // G302: the case under test
 			t.Fatal(err)
 		}
-		run(t, filepath.Join(dir, "s"))
+		_ = run(t, filepath.Join(dir, "s"))
 	})
 	t.Run("the directory of another user", func(t *testing.T) {
 		t.Parallel()
 		if os.Geteuid() == 0 {
 			t.Skip("root owns the root directory")
 		}
-		run(t, "/s")
+		// The mode of the root directory would refuse it too.
+		if err := run(t, "/s"); !strings.Contains(err.Error(), "belongs to another user") {
+			t.Errorf("Run = %v", err)
+		}
 	})
 	t.Run("a link to a directory", func(t *testing.T) {
 		t.Parallel()
@@ -474,11 +586,11 @@ func TestRefuses(t *testing.T) {
 		if err := os.Symlink(socketDir(t), link); err != nil {
 			t.Fatal(err)
 		}
-		run(t, filepath.Join(link, "s"))
+		_ = run(t, filepath.Join(link, "s"))
 	})
 	t.Run("no directory", func(t *testing.T) {
 		t.Parallel()
-		run(t, filepath.Join(socketDir(t), "missing", "s"))
+		_ = run(t, filepath.Join(socketDir(t), "missing", "s"))
 	})
 }
 

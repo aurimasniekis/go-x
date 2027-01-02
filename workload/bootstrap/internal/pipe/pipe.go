@@ -24,6 +24,8 @@ const (
 	DefaultIdleTimeout     = 65 * time.Minute
 	DefaultDialTimeout     = 10 * time.Second
 	DefaultShutdownTimeout = 5 * time.Second
+	// DefaultHalfClosedTimeout is the idle limit once one side has ended.
+	DefaultHalfClosedTimeout = 2 * time.Minute
 )
 
 // lingerTimeout is how long input is still read and dropped after the other
@@ -47,11 +49,16 @@ type Config struct {
 	IdleTimeout     time.Duration
 	DialTimeout     time.Duration
 	ShutdownTimeout time.Duration
-	Logger          *slog.Logger
+	// HalfClosedTimeout replaces a longer IdleTimeout once one direction of a
+	// connection has ended.
+	HalfClosedTimeout time.Duration
+	Logger            *slog.Logger
 	// Dial connects to Address. Default: a net.Dialer.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// Ready, if set, is called once the socket accepts connections.
 	Ready func()
+
+	linger time.Duration // lingerTimeout, but for tests
 }
 
 func (c Config) withDefaults() Config {
@@ -67,6 +74,12 @@ func (c Config) withDefaults() Config {
 	if c.ShutdownTimeout == 0 {
 		c.ShutdownTimeout = DefaultShutdownTimeout
 	}
+	if c.HalfClosedTimeout == 0 {
+		c.HalfClosedTimeout = DefaultHalfClosedTimeout
+	}
+	if c.linger == 0 {
+		c.linger = lingerTimeout
+	}
 	if c.Logger == nil {
 		c.Logger = slog.New(slog.DiscardHandler)
 	}
@@ -77,7 +90,7 @@ func (c Config) withDefaults() Config {
 }
 
 // Run listens on the socket and copies until ctx ends. Then it removes the
-// socket, waits ShutdownTimeout for the open connections, cuts the rest and
+// socket, if that is still the one it made, waits ShutdownTimeout for the open connections, cuts the rest and
 // returns nil. It returns an error when the socket cannot be served.
 func Run(ctx context.Context, c Config) error {
 	c = c.withDefaults()
@@ -85,6 +98,11 @@ func Run(ctx context.Context, c Config) error {
 	if err != nil {
 		return err
 	}
+	return c.serve(ctx, l)
+}
+
+// serve takes the connections of l until ctx ends, and closes it.
+func (c Config) serve(ctx context.Context, l net.Listener) error {
 	defer func() { _ = l.Close() }()
 	// Open connections outlive ctx by the shutdown timeout.
 	open, cut := context.WithCancel(context.WithoutCancel(ctx))
@@ -185,14 +203,45 @@ func listen(ctx context.Context, path string) (net.Listener, error) {
 			return nil, fmt.Errorf("remove the stale socket: %w", err)
 		}
 	}
-	l, err := (&net.ListenConfig{}).Listen(ctx, "unix", path)
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		return nil, fmt.Errorf("listen: %w", err)
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return nil, errors.Join(fmt.Errorf("mode of the socket: %w", err), l.Close())
+	// Close of the listener would remove whatever is at the path by then.
+	l.SetUnlinkOnClose(false)
+	made, err := os.Lstat(path)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("socket: %w", err), l.Close())
 	}
-	return l, nil
+	s := &ownSocket{UnixListener: l, path: path, made: made}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return nil, errors.Join(fmt.Errorf("mode of the socket: %w", err), s.Close())
+	}
+	return s, nil
+}
+
+// ownSocket removes its socket when closed, unless something else, such as the
+// socket of a newer pipe, is at the path by then.
+type ownSocket struct {
+	*net.UnixListener
+
+	path string
+	made fs.FileInfo
+	once sync.Once
+	err  error
+}
+
+// Close removes the socket and closes the listener, once.
+func (s *ownSocket) Close() error {
+	s.once.Do(func() {
+		// Before the listener is closed: until then the socket keeps its inode,
+		// so that no later file can pass for it.
+		if now, err := os.Lstat(s.path); err == nil && os.SameFile(s.made, now) {
+			_ = os.Remove(s.path)
+		}
+		s.err = s.UnixListener.Close()
+	})
+	return s.err
 }
 
 type halfCloser interface{ CloseWrite() error }
@@ -220,16 +269,35 @@ func (c Config) handle(ctx context.Context, w net.Conn) error {
 	defer stop()
 	idle := time.AfterFunc(c.IdleTimeout, abort)
 	defer idle.Stop()
-	active := func() { idle.Reset(c.IdleTimeout) }
+	var mu sync.Mutex
+	limit := c.IdleTimeout
+	active := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		idle.Reset(limit)
+	}
+	// Once a side has ended, it may be gone for good: the relay closes a
+	// connection that it gave up on, which looks the same as the end of what it
+	// sends. The other direction then has to keep moving.
+	ending := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		limit = min(limit, c.HalfClosedTimeout)
+		idle.Reset(limit)
+	}
 
 	var wg sync.WaitGroup
 	copyTo := func(dst, src net.Conn) {
-		switch readErr, writeErr := forward(dst, src, active); {
+		readErr, writeErr := forward(dst, src, active)
+		if readErr == nil {
+			ending()
+		}
+		switch {
 		case readErr != nil:
 			abort()
 		case writeErr != nil:
 			// Closing now could lose what the other direction still carries.
-			_ = src.SetReadDeadline(time.Now().Add(lingerTimeout))
+			_ = src.SetReadDeadline(time.Now().Add(c.linger))
 			_, _ = io.Copy(io.Discard, src)
 		default:
 			if h, ok := dst.(halfCloser); ok {
