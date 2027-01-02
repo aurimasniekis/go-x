@@ -31,8 +31,11 @@ change to code that records events.
 ## What to do
 
 - Keep the fields of each event intact (the conformance suite in `audittest`
-  checks this), and give each event its ID from the recorder: ULIDs sort by
-  time, which the chain relies on for order.
+  checks this), and give each event its ID from the recorder. The ID lets a
+  stored event be found by ID, and a repeated delivery be recognised: a write
+  of the same event again returns `auditchain.ErrDuplicate`, and a different
+  event under that ID returns `auditchain.ErrIDReused` (see the
+  [recording guide](https://pkg.go.dev/github.com/aurimasniekis/go-x/auditchain)).
 - Keep details JSON-encodable; the recorder already refuses anything else,
   so every stored event can be hashed.
 - Store events append-only: no updates, deletes only by a retention job
