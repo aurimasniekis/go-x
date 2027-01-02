@@ -211,8 +211,8 @@ go run . -docker          # DOCKER_HOST selects the engine: a unix:// socket
 An ordinary image with curl and git, pinned by digest, is started through
 `workload/core` on `workload/docker`. Nothing is installed in it and it gets no
 proxy setting. It runs [container.sh](container.sh), and the page shows its
-output, its identity (`acme/container@…`, the actor in the *Audit* table) and
-the preflight report, which is also logged:
+output, its identity (`acme/container@<lease ID>`, the actor in the *Audit*
+table) and the preflight report, which is also logged:
 
 1. A request and a `git clone` are allowed and inspected. It trusts the
    tenant's root through variables such as `CURL_CA_BUNDLE`.
@@ -239,8 +239,14 @@ Limits:
   there listens on UDP on all addresses.
 - The relay beside the container connects to a listener on an address of this
   machine that is not loopback (`-docker-gateway` sets it), with a rootless
-  engine that of a network interface. Others on that network can connect to it;
-  without a lease token every stream is refused.
+  engine that of a network interface, which can be a public one; the address is
+  logged at start. Others on that network can connect to it. Without the token
+  of a container's lease every stream is refused, but their silent connections
+  can fill the places for streams that are being opened, which all sources
+  share: new connections of the container, DNS included, are then refused. Let
+  your firewall admit only the engine to that port.
+- Do not delete the `-out` directory while the program runs: its lock goes with
+  it, and a second start then removes the first one's container.
 - No memory limit is set, and a rootless engine without cgroups cannot limit
   processes either.
 - A program that reads only the image's CA file, and no variable, cannot
@@ -345,7 +351,8 @@ differently:
 | The endpoint needs a lease token, which does not go upstream; its service is refused through the proxy | `TestServiceEndpoint` |
 | A workload cannot reach the page through the gateway | `TestWorkloadCannotReachThePage`, `TestWorkloadCannotReachThePageByName` |
 | Only *Lift* ends an emergency | `TestOnlyLiftLiftsTheEmergency` |
-| A container gets a lease bound to tenant, ID and generation; revoking cuts its open streams; unknown policies are refused | `TestAccess` |
+| A container gets a lease bound to tenant, ID and generation; revoking it, by grant or by workload, cuts its open streams; unknown policies are refused | `TestAccess`, `TestRevokeThenDisconnect` |
+| The relay listener takes only the tokens of containers' leases, and names are answered for the token that asks | `TestForeignLeaseAtTheRelay`, `TestDNSOfTheRelays` |
 | A refused platform or a missing engine starts nothing | `TestRefusedContainerIsNotStarted`, `TestNoUsableEngine` |
 | On a real engine: scene 9, and nothing is left after closing or after a crash (`go test -tags integration -run '^TestIntegration' .`) | `TestIntegrationContainer`, `TestIntegrationLeftovers` |
 | A change that cannot be recorded does not happen, and events wait out an absent audit store | `TestNothingChangesUnrecorded`, `TestAuditStoreOffAndOnLosesNothing` |

@@ -293,7 +293,7 @@ type containerView struct {
 func (c *container) show(ctx context.Context) *containerView {
 	output := c.logs(ctx)
 	v := &containerView{
-		Image: cmp.Or(c.n.cfg.image, containerImage), Identity: containerTenant + "/" + containerName + "@" + strconv.FormatInt(c.w.Generation(), 10),
+		Image: cmp.Or(c.n.cfg.image, containerImage), Identity: c.identity,
 		Output: output, Platform: c.report.Platform, Findings: c.report.Findings, Waivers: c.report.Waivers,
 	}
 	c.mu.Lock()

@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -156,7 +155,7 @@ func TestIntegrationContainer(t *testing.T) { //nolint:paralleltest // one engin
 			t.Errorf("the output holds %q", not)
 		}
 	}
-	identity := containerTenant + "/" + containerName + "@" + strconv.FormatInt(c.w.Generation(), 10)
+	identity := c.identity
 	for _, host := range []string{"forbidden.example.com", "git.example.com"} {
 		action := "gateway.deny"
 		if host == "git.example.com" {

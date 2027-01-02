@@ -23,7 +23,12 @@ import (
 // is, what it has to trust and how that ends. It follows the guide of
 // workload/core, "Writing an Access".
 
-var errNotInspecting = errors.New("this gateway inspects every connection")
+var (
+	errNotInspecting = errors.New("this gateway inspects every connection")
+	// errNotGranted refuses a lease of the same store that was not made for a
+	// container, such as one a proxy client holds.
+	errNotGranted = errors.New("the lease was not made for a relay")
+)
 
 // policyEgress is the one policy name this Access knows: the rules of the
 // access document apply to the workload.
@@ -38,6 +43,9 @@ type access struct {
 	// gateway.Gateway.Disconnect.
 	disconnect func(id string)
 	policies   map[string]bool // the names that exist
+	// granted, if set, is told the gateway identity of a new grant, for the
+	// page.
+	granted func(id string)
 }
 
 // Grant implements workloads.Access.
@@ -85,6 +93,9 @@ func (a *access) Grant(ctx context.Context, start workloads.Start) (workloads.Gr
 	if err != nil {
 		return none, fmt.Errorf("enroll: %w", err)
 	}
+	if a.granted != nil {
+		a.granted(gatewayID(lease))
+	}
 	return workloads.Grant{
 		Token:   token,
 		Roots:   roots,
@@ -102,7 +113,7 @@ func (a *access) Grant(ctx context.Context, start workloads.Start) (workloads.Gr
 		Revoke: func(ctx context.Context) error {
 			// This lease, not every lease of the ID: a newer start of the
 			// same workload keeps its own.
-			return a.revoke(ctx, s.Tenant, lease.ID, containerID(lease.Claims))
+			return a.revoke(ctx, s.Tenant, lease.ID, gatewayID(lease))
 		},
 	}, nil
 }
@@ -122,18 +133,15 @@ func (a *access) revoke(ctx context.Context, tenant, leaseID, id string) error {
 	return nil
 }
 
-// containerID is the gateway identity of a container: tenant, workload ID and
-// the generation of the start, so that cutting one start leaves a newer one
-// alone, and the audit log says which container it was.
-func containerID(c identity.Claims) string {
-	return identityString(c.Tenant, c.WorkloadID) + "@" + c.Attributes["generation"]
-}
-
-// lease is the lease behind a token that a relay sent.
+// lease is the lease behind a token that a relay sent. The store holds other
+// leases too; only those that Grant made are taken here.
 func (a *access) lease(ctx context.Context, token string) (identity.Lease, error) {
 	l, err := a.identities.Authenticate(ctx, token, netip.Addr{})
 	if err != nil {
 		return identity.Lease{}, fmt.Errorf("authenticate: %w", err)
+	}
+	if l.Claims.Attributes["generation"] == "" {
+		return identity.Lease{}, errNotGranted
 	}
 	return l, nil
 }
@@ -159,8 +167,5 @@ func (a *access) identity(ctx context.Context, token string) (gateway.Identity, 
 	if err != nil {
 		return gateway.Identity{}, err
 	}
-	return gateway.Identity{
-		ID: containerID(lease.Claims), Tenant: lease.Claims.Tenant,
-		Attributes: lease.Claims.Attributes, ExpiresAt: lease.ExpiresAt,
-	}, nil
+	return identityOf(lease), nil
 }

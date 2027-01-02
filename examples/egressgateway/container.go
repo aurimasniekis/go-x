@@ -58,6 +58,8 @@ type container struct {
 	access *access
 	w      *workloads.Workload
 	report isolation.Report
+	// identity is what the gateway and the audit log call this start.
+	identity string
 	// cleanup removes what closing the workload leaves.
 	cleanup func(context.Context) error
 
@@ -122,6 +124,7 @@ func (n *Node) openContainer(ctx, background context.Context) error {
 		policies: map[string]bool{policyEgress: true},
 	}}
 	n.access = c.access
+	c.access.granted = func(id string) { c.identity = id }
 	gatewayAt, err := n.serveRelay(ctx, background, c.access, host.address)
 	if err != nil {
 		return err
@@ -182,6 +185,7 @@ func (n *Node) openContainer(ctx, background context.Context) error {
 	if c.w, err = runner.Start(ctx, spec); err != nil {
 		return notStarted(err)
 	}
+	c.access.granted = nil
 	c.report = c.w.Report()
 	n.container.Store(c)
 	n.running.Go(func() { c.wait(background) })
@@ -255,6 +259,7 @@ func (n *Node) serveRelay(ctx, background context.Context, a *access, address ne
 		_ = raw.Close()
 		return none, fmt.Errorf("relay listener: %w", err)
 	}
+	n.log.Info("relay listener: containers connect here, and so can others on this network", "address", at.String())
 	streams := &dnsStreams{Listener: relays.Service(relay.DNS)}
 	names, err := dns.NewServer(dns.Arrival(func(ctx context.Context, q dns.Query) (bool, error) {
 		id, err := a.identity(ctx, streams.token(q.Remote))
@@ -285,7 +290,7 @@ func (n *Node) serveRelay(ctx, background context.Context, a *access, address ne
 // DNS query says only which connection it is from.
 type dnsStreams struct {
 	net.Listener
-	tokens sync.Map // netip.AddrPort of the other end to string
+	tokens sync.Map // netip.AddrPort of the other end to *string
 }
 
 // Accept implements net.Listener.
@@ -300,17 +305,22 @@ func (s *dnsStreams) Accept() (net.Conn, error) {
 		return nil, errUnknownWorkload
 	}
 	from, err := netip.ParseAddrPort(c.RemoteAddr().String())
+	token := stream.Token()
 	if err == nil {
-		s.tokens.Store(from, stream.Token())
+		s.tokens.Store(from, &token)
 	}
-	return &dnsStream{Conn: c, forget: func() { s.tokens.Delete(from) }}, nil
+	// Only its own entry: a late Close must not remove the entry of a newer
+	// stream from the same address and port.
+	return &dnsStream{Conn: c, forget: func() { s.tokens.CompareAndDelete(from, &token) }}, nil
 }
 
 // token returns "", which no lease has, for a stream it does not know.
 func (s *dnsStreams) token(from netip.AddrPort) string {
 	t, _ := s.tokens.Load(from)
-	token, _ := t.(string)
-	return token
+	if token, ok := t.(*string); ok {
+		return *token
+	}
+	return ""
 }
 
 type dnsStream struct {
@@ -331,8 +341,18 @@ func (c *container) wait(ctx context.Context) {
 		return
 	}
 	how := "exited with code " + strconv.Itoa(code)
-	if err != nil {
-		how = "stopped: " + err.Error()
+	switch {
+	case errors.Is(err, isolation.ErrBroken):
+		// The Runner revokes on its own; this shares its attempt.
+		how = "broken: isolation lost, access revoked"
+		if c.w.Revoke(ctx) != nil {
+			how = "broken: isolation lost, access NOT revoked"
+		}
+		if errors.Is(err, isolation.ErrStopUnconfirmed) {
+			how += "; the container may still run"
+		}
+	case err != nil:
+		how = "cannot be watched: " + err.Error()
 	}
 	c.n.log.Info("the container " + how)
 	c.mu.Lock()
