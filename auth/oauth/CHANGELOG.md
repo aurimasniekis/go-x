@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.7.2...auth/oauth/v0.8.0) (2027-01-02)
+
+
+### Features
+
+* **auth/oauth:** accept a repeated refresh token on request ([1449dc3](https://github.com/aurimasniekis/go-x/commit/1449dc31e987991970cdc6b55cd96dd5d89212ad))
+* **auth/oauth:** add event refresh_repeated, reason repeated_refresh ([1449dc3](https://github.com/aurimasniekis/go-x/commit/1449dc31e987991970cdc6b55cd96dd5d89212ad))
+* **auth/oauth:** add fields to the TokenRecord and Event structs ([1449dc3](https://github.com/aurimasniekis/go-x/commit/1449dc31e987991970cdc6b55cd96dd5d89212ad))
+* **auth/oauth:** add WithMetadataUserAgent and WithErrorHook ([1449dc3](https://github.com/aurimasniekis/go-x/commit/1449dc31e987991970cdc6b55cd96dd5d89212ad))
+* **auth/oauth:** add WithRefreshRepeat and RefreshRepeatStore ([1449dc3](https://github.com/aurimasniekis/go-x/commit/1449dc31e987991970cdc6b55cd96dd5d89212ad))
+
 ## [0.7.2](https://github.com/aurimasniekis/go-x/compare/auth/oauth/v0.7.1...auth/oauth/v0.7.2) (2026-12-28)
 
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0](https://github.com/aurimasniekis/go-x/compare/workload/docker/v0.2.0...workload/docker/v0.3.0) (2027-01-02)
+
+
+### Features
+
+* **workload/docker:** add WithSocketRelay, a gateway without a network interface ([#728](https://github.com/aurimasniekis/go-x/issues/728)) ([27efb14](https://github.com/aurimasniekis/go-x/commit/27efb1466c8b3d90654f7aa39682d99b7fea545e))
+
+
+### Bug Fixes
+
+* **workload/docker:** bound what stalled downloads hold in the pipe of WithSocketRelay ([#732](https://github.com/aurimasniekis/go-x/issues/732)) ([58c5993](https://github.com/aurimasniekis/go-x/commit/58c5993368e4ed9d5a8f8770546552afb56d6c7a))
+
 ## [0.2.0](https://github.com/aurimasniekis/go-x/compare/workload/docker/v0.1.1...workload/docker/v0.2.0) (2027-01-02)
 
 
