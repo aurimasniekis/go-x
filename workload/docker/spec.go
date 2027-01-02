@@ -1,0 +1,305 @@
+package docker
+
+import (
+	"archive/tar"
+	"context"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
+
+	"github.com/aurimasniekis/go-x/workload/bootstrap"
+	"github.com/aurimasniekis/go-x/workload/isolation"
+)
+
+// helperUser runs the relay and the holder.
+const helperUser = "65532:65532"
+
+// logDriver is set on every container, so that the output stays on the
+// engine, is bounded, and can be read whatever the engine's default is.
+const logDriver = "json-file"
+
+// limits are what the platform bounds on one engine.
+type limits struct {
+	processes int64 // of each container; 0 is none
+	memory    int64 // of the workload; 0 is none
+	swap      bool  // the engine can bound swap too
+}
+
+// hardened is the base of every container of a workload.
+func (p *Platform) hardened(l limits) hostConfig {
+	h := hostConfig{
+		CapDrop:       []string{"ALL"},
+		SecurityOpt:   []string{"no-new-privileges", "seccomp=" + p.seccomp},
+		RestartPolicy: restartPolicy{Name: "no"},
+		IpcMode:       "private",
+		CgroupnsMode:  "private",
+	}
+	if l.processes > 0 {
+		h.PidsLimit = &l.processes
+	}
+	return h
+}
+
+// logConfig bounds the output that the engine keeps for a container.
+func (p *Platform) logConfig() *logConfig {
+	return &logConfig{Type: logDriver, Config: map[string]string{
+		"max-size": strconv.FormatInt(p.logSize, 10), "max-file": "1",
+	}}
+}
+
+// relaySysctls keep the relay from forwarding packets, and let it listen on
+// low ports without a capability.
+func relaySysctls() map[string]string {
+	return map[string]string{
+		"net.ipv4.ip_forward":                 "0",
+		"net.ipv6.conf.all.forwarding":        "0",
+		"net.ipv4.ip_unprivileged_port_start": "0",
+	}
+}
+
+// sandbox is the objects of one workload on the engine.
+type sandbox struct {
+	set     objectSet
+	subnet  netip.Prefix
+	relayIP netip.Addr
+
+	network, filesVolume, relayVolume string // names
+	networkID, filesID                string // filesID: the container that fills the volumes
+	relayID, holderID, workloadID     string
+
+	image  string // the ID of the workload's image
+	user   string // what the workload runs as
+	limits limits
+	mounts []mount
+	// volumes are the anonymous volumes that the image declares.
+	volumes map[string]struct{}
+}
+
+// plan is what the workload's container has to be.
+type plan struct {
+	image    string
+	volumes  map[string]struct{}
+	target   isolation.Target
+	argv     []string
+	env      []string
+	workDir  string
+	user     string // as the launch says
+	runsAs   string // the user of the launch, or of the image
+	readOnly bool
+	inject   []isolation.Injection
+	ports    []uint16
+	subnet   netip.Prefix
+}
+
+// relayFiles are the configuration of a relay.
+func (p *Platform) relayFiles(listen netip.Addr, ports []uint16, dns bool) (map[string][]byte, error) {
+	c, err := bootstrap.RelayConfig{
+		Listen: listen, Ports: ports, DNS: dns,
+		Gateway: p.gateway.Address.String(), ServerName: p.gateway.ServerName,
+	}.Marshal()
+	if err != nil {
+		return nil, fmt.Errorf("docker: relay configuration: %w", err)
+	}
+	return map[string][]byte{bootstrap.RelayConfigFile: c, bootstrap.RootsFile: p.gateway.RootsPEM}, nil
+}
+
+// putFiles writes small files into a directory of a container, also one that
+// never starts.
+func (p *Platform) putFiles(ctx context.Context, container, dir string, files map[string][]byte) error {
+	return p.api.upload(ctx, http.MethodPut, "/containers/"+container+"/archive", url.Values{"path": {dir}},
+		func(w *tar.Writer) error {
+			for name, content := range files {
+				if err := tarFile(w, name, 0o444, content); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+}
+
+// build creates the network, the volumes, the relay, the holder and the
+// workload's container, which gets no process. The caller removes what was
+// created when it fails.
+func (p *Platform) build(ctx context.Context, pf *preflight, s *sandbox, w plan, token []byte) error {
+	set, helper := s.set, pf.helper
+	s.limits, s.user = pf.limits, w.runsAs
+	s.network = set.name("net")
+	id, subnet, err := p.createNetwork(ctx, networkCreate{
+		Name: s.network, Driver: "bridge", Internal: true, Options: isolatedOptions(), Labels: set.labels,
+	}, w.subnet)
+	if err != nil {
+		return err
+	}
+	s.networkID, s.subnet, s.relayIP = id, subnet, host(subnet, 2)
+	s.image, s.volumes = w.image, w.volumes
+
+	if s.filesVolume, err = p.createVolume(ctx, set, "files"); err != nil {
+		return err
+	}
+	if s.relayVolume, err = p.createVolume(ctx, set, "relay"); err != nil {
+		return err
+	}
+	// A container that never starts, through which the volumes are filled.
+	fill := p.hardened(s.limits)
+	fill.NetworkMode = "none"
+	fill.Mounts = []mount{
+		{Type: "volume", Source: s.filesVolume, Target: "/files", VolumeOptions: &volumeOptions{NoCopy: true}},
+		{Type: "volume", Source: s.relayVolume, Target: "/relay", VolumeOptions: &volumeOptions{NoCopy: true}},
+	}
+	s.filesID, err = p.createContainer(ctx, set, "fill", containerCreate{
+		Image: helper, Entrypoint: []string{binaryPath, "version"}, User: helperUser,
+		HostConfig: fill,
+	})
+	if err != nil {
+		return err
+	}
+	if err := p.fill(ctx, s, w); err != nil {
+		return err
+	}
+
+	// DNS is on until the gateway has answered through the relay.
+	files, err := p.relayFiles(s.relayIP, w.ports, true)
+	if err != nil {
+		return err
+	}
+	files[bootstrap.TokenFile] = token
+	if err := p.putFiles(ctx, s.filesID, "/relay", files); err != nil {
+		return err
+	}
+	if err := p.startRelay(ctx, helper, s); err != nil {
+		return err
+	}
+
+	holder := p.hardened(s.limits)
+	holder.NetworkMode = s.network
+	holder.ReadonlyRootfs = true
+	// Names are asked of the relay only, and no search domain is added.
+	holder.DNS = []string{s.relayIP.String()}
+	holder.DNSSearch = []string{"."}
+	s.holderID, err = p.createContainer(ctx, set, "holder", containerCreate{
+		Image: helper, Entrypoint: []string{binaryPath, "hold"}, User: helperUser, HostConfig: holder,
+		NetworkingConfig: &networkingConfig{EndpointsConfig: map[string]endpointConfig{
+			s.network: {IPAMConfig: &endpointIPAM{IPv4Address: host(subnet, 3).String()}},
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	if err := p.startContainer(ctx, s.holderID); err != nil {
+		return err
+	}
+	return p.createWorkload(ctx, s, w)
+}
+
+// startRelay creates and starts the relay, on the workload's network and on
+// the uplink.
+func (p *Platform) startRelay(ctx context.Context, helper string, s *sandbox) error {
+	relay := p.hardened(s.limits)
+	relay.NetworkMode = s.network
+	relay.ReadonlyRootfs = true
+	relay.Sysctls = relaySysctls()
+	relay.Mounts = []mount{{
+		Type: "volume", Source: s.relayVolume, Target: bootstrap.DefaultConfigDir, ReadOnly: true,
+		VolumeOptions: &volumeOptions{NoCopy: true},
+	}}
+	id, err := p.createContainer(ctx, s.set, "relay", containerCreate{
+		Image: helper, Entrypoint: []string{binaryPath, "relay"}, User: helperUser, HostConfig: relay,
+		NetworkingConfig: &networkingConfig{EndpointsConfig: map[string]endpointConfig{
+			s.network: {IPAMConfig: &endpointIPAM{IPv4Address: s.relayIP.String()}},
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	s.relayID = id
+	err = p.api.mutate(ctx, http.MethodPost, "/networks/"+url.PathEscape(p.uplink)+"/connect", nil,
+		map[string]any{"Container": id}, nil)
+	if err != nil {
+		return err
+	}
+	return p.startContainer(ctx, id)
+}
+
+// fill writes the mounted injections into the files volume.
+func (p *Platform) fill(ctx context.Context, s *sandbox, w plan) error {
+	n := 0
+	for _, in := range w.inject {
+		if in.Copy {
+			continue
+		}
+		name := "f" + strconv.Itoa(n)
+		n++
+		if err := p.inject(ctx, s.filesID, "/files", name, in, w.target); err != nil {
+			return err
+		}
+		s.mounts = append(s.mounts, mount{
+			Type: "volume", Source: s.filesVolume, Target: in.Path, ReadOnly: true,
+			VolumeOptions: &volumeOptions{NoCopy: true, Subpath: name},
+		})
+	}
+	return nil
+}
+
+// inject writes one injection, opened for the platform of the image.
+func (p *Platform) inject(ctx context.Context, container, dir, name string, in isolation.Injection, t isolation.Target) error {
+	// Open gets ctx itself: the body that it returns may end with it.
+	wait, cancel := context.WithTimeout(ctx, p.callTimeout)
+	defer cancel()
+	blob, err := bounded(wait, func() (isolation.Blob, error) { return in.Open(ctx, t) }, func(late isolation.Blob) {
+		if late.Body != nil {
+			_ = late.Body.Close()
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("docker: injection %q: %w", clean(in.Path), err)
+	}
+	var opened atomic.Bool
+	err = p.api.upload(ctx, http.MethodPut, "/containers/"+container+"/archive", url.Values{"path": {dir}},
+		func(w *tar.Writer) error {
+			opened.Store(true)
+			return tarBlob(w, name, int64(in.Mode&fs.ModePerm), blob)
+		})
+	if !opened.Load() && blob.Body != nil {
+		_ = blob.Body.Close()
+	}
+	if err != nil {
+		return fmt.Errorf("docker: injection %q: %w", clean(in.Path), err)
+	}
+	return nil
+}
+
+func (p *Platform) createWorkload(ctx context.Context, s *sandbox, w plan) error {
+	hc := p.hardened(s.limits)
+	if s.limits.memory > 0 {
+		hc.Memory = s.limits.memory
+		if s.limits.swap {
+			hc.MemorySwap = s.limits.memory
+		}
+	}
+	hc.NetworkMode = "container:" + s.holderID
+	hc.ReadonlyRootfs = w.readOnly
+	hc.Mounts = s.mounts
+	id, err := p.createContainer(ctx, s.set, "workload", containerCreate{
+		Image: w.image, Entrypoint: w.argv[:1], Cmd: w.argv[1:], Env: w.env,
+		WorkingDir: w.workDir, User: w.user, HostConfig: hc,
+	})
+	if err != nil {
+		return err
+	}
+	s.workloadID = id
+	for _, in := range w.inject {
+		if !in.Copy {
+			continue
+		}
+		name := strings.TrimPrefix(in.Path, "/")
+		if err := p.inject(ctx, id, "/", name, in, w.target); err != nil {
+			return err
+		}
+	}
+	return nil
+}

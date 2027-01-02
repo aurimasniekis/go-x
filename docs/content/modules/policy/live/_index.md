@@ -60,6 +60,8 @@ use(snapshot.Value)
 - Once a snapshot is found too old it stays stale until the next confirmation.
 - `OnChange` reports swaps; `Status` reports the revision, sequence, last
   confirmation and last error.
+- `MaxAge` returns the maximum age, for code that has to
+  [look again in time](freshness.md).
 
 ## Guides
 

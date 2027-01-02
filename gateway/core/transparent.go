@@ -383,7 +383,6 @@ func (g *Gateway) serveHTTP(c net.Conn, info *flowInfo, f *flow, port uint16) {
 		IdleTimeout:       g.idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(g.log.Handler(), slog.LevelDebug),
-		BaseContext:       func(net.Listener) context.Context { return f.ctx },
 	}
 	if !g.addServer(server) {
 		return

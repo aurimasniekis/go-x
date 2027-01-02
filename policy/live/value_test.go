@@ -52,6 +52,10 @@ func TestZeroValue(t *testing.T) {
 
 	var v live.Value[string]
 
+	if got := v.MaxAge(); got != 0 {
+		t.Errorf("MaxAge() = %v, want 0", got)
+	}
+
 	v.Kick()
 	v.OnChange(func(live.Snapshot[string]) { t.Error("OnChange called") })
 
@@ -69,6 +73,57 @@ func TestZeroValue(t *testing.T) {
 
 	if s := v.Status(); s.Sequence != 0 || s.Fresh || !s.ConfirmedAt.IsZero() || s.LastError != nil {
 		t.Errorf("Status() = %+v, want zero", s)
+	}
+}
+
+// MaxAge is the age the value enforces: served exactly that long, and not a
+// nanosecond longer. A stricter GetFresh does not change it.
+func TestMaxAge(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		opts []live.Option
+		want time.Duration
+	}{
+		{name: "default", want: live.DefaultMaxAge},
+		{name: "shorter", opts: []live.Option{live.WithMaxAge(5 * time.Second)}, want: 5 * time.Second},
+		{name: "longer", opts: []live.Option{live.WithMaxAge(time.Hour)}, want: time.Hour},
+		{name: "last option wins", opts: []live.Option{live.WithMaxAge(time.Hour), live.WithMaxAge(time.Second)}, want: time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			v, _, fake := fakeValue(t, tt.opts...)
+
+			read := make(chan time.Duration)
+			go func() { read <- v.MaxAge() }()
+
+			if _, err := v.GetFresh(t.Context(), 0); err != nil {
+				t.Fatalf("GetFresh() error = %v", err)
+			}
+
+			if got := <-read; got != tt.want {
+				t.Errorf("MaxAge() = %v, want %v", got, tt.want)
+			}
+
+			fake.Advance(v.MaxAge())
+
+			if _, err := v.Get(); err != nil {
+				t.Errorf("Get() at MaxAge error = %v, want nil", err)
+			}
+
+			fake.Advance(time.Nanosecond)
+
+			if _, err := v.Get(); !errors.Is(err, live.ErrStale) {
+				t.Errorf("Get() past MaxAge error = %v, want ErrStale", err)
+			}
+
+			if got := v.MaxAge(); got != tt.want {
+				t.Errorf("MaxAge() of a stale value = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

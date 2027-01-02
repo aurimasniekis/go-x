@@ -126,7 +126,8 @@ func TestUnfinishedHTTP2Headers(t *testing.T) {
 
 func TestSlowHeadersInsideAConnection(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t, gateway.WithReadHeaderTimeout(300*time.Millisecond))
+	// The limit is also that of the handshake, which has to succeed.
+	e := newEnv(t, gateway.WithReadHeaderTimeout(2*time.Second))
 	conn, _ := e.connect("alice", e.server.TLSAddr())
 	c := tlsClient(t, conn, gatewaytest.Host)
 	if _, err := io.WriteString(c, "GET /x HTTP/1.1\r\nHost: "); err != nil {

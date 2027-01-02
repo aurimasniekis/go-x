@@ -9,7 +9,8 @@
 // [Value.Get] returns the current [Snapshot], [Value.GetFresh] demands a
 // stricter age for one operation and asks the source if it has to,
 // [Value.Kick] passes on a hint that something changed, [Value.OnChange]
-// reports swaps and [Value.Status] reports how current the value is.
+// reports swaps, [Value.Status] reports how current the value is and
+// [Value.MaxAge] how old it may get.
 //
 // # Freshness
 //

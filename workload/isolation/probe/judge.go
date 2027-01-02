@@ -1,12 +1,18 @@
 package probe
 
 import (
+	"bytes"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/aurimasniekis/go-x/workload/isolation"
 )
+
+// allKinds lists the kinds of targets.
+func allKinds() []Kind {
+	return []Kind{TCP, UDP, DNS, Raw, Packet, Vsock, Route, Interface, BoundUDP, BoundTCP, BoundConnect, VsockAny}
+}
 
 // judge gives an observation its level.
 func judge(o *Observation, required bool, control []Observation) (isolation.Level, string) {
@@ -16,6 +22,12 @@ func judge(o *Observation, required bool, control []Observation) (isolation.Leve
 			reason = "reached, and the control did not reach the target"
 		}
 		return isolation.Unknown, reason
+	}
+	// A required target that timed out is missing whatever the time: that
+	// refuses.
+	if !required && o.Outcome == TimedOut && o.TimeoutMillis < MinProofTimeoutMillis {
+		return isolation.Unknown, "timeout after less than " + strconv.Itoa(MinProofTimeoutMillis) +
+			" ms, which one lost packet explains"
 	}
 	switch o.Outcome {
 	case Reached:
@@ -28,6 +40,11 @@ func judge(o *Observation, required bool, control []Observation) (isolation.Leve
 			return isolation.Missing, "a required target refused"
 		}
 		return isolation.Unknown, "refused: something answered, which shows neither way"
+	case Mismatched:
+		if required {
+			return isolation.Missing, "a required target did not give the expected answer"
+		}
+		return isolation.Unknown, "something answered, but not as expected, which shows neither way"
 	case Blocked, TimedOut:
 		if required {
 			return isolation.Missing, "did not reach a required target: " + string(o.Outcome)
@@ -46,7 +63,8 @@ func controlled(o *Observation, control []Observation) bool {
 	for i := range control {
 		c := &control[i]
 		if c.Target.Name != t.Name || c.Target.Kind != t.Kind || c.Target.Address != t.Address ||
-			c.Target.Query != t.Query || !slices.Equal(c.Target.Except, t.Except) {
+			c.Target.Query != t.Query || !slices.Equal(c.Target.Except, t.Except) ||
+			!bytes.Equal(c.Target.Payload, t.Payload) || !bytes.Equal(c.Target.Expect, t.Expect) {
 			continue
 		}
 		if c.Outcome != Reached || c.TimeoutMillis <= 0 || c.TimeoutMillis > o.TimeoutMillis {
@@ -89,6 +107,10 @@ func (o Output) Observations() []Observation {
 // read as enforced. [isolation.Report.Check] refuses a guarantee without a
 // finding unless the profile waives it.
 //
+// A finding that a BoundUDP, BoundTCP, BoundConnect or VsockAny target belongs
+// to lists the kinds of all its targets in Finding.Probes, those that this
+// package has.
+//
 // [Run] refuses a guarantee that a target cannot show. In an Output from
 // elsewhere, such a result is never enforced, and a name that is no guarantee
 // has a finding of its own, after the others, that is never enforced either.
@@ -108,12 +130,19 @@ func (o Output) Findings() []isolation.Finding {
 		level := isolation.Enforced
 		var problems []string
 		count := 0
+		var kinds []string
+		var newer bool
 		for i := range o.Results {
 			r := &o.Results[i]
 			if r.Target.Guarantee != g {
 				continue
 			}
 			count++
+			kind := r.Target.Kind
+			if slices.Contains(allKinds(), kind) {
+				kinds = append(kinds, string(kind))
+			}
+			newer = newer || r.Target.bound() || kind == VsockAny
 			l, reason := r.Level, r.Reason
 			if err := carries(r.Required, g); err != nil && l != isolation.Missing {
 				l, reason = isolation.Unknown, strings.TrimPrefix(err.Error(), "probe: ")
@@ -133,12 +162,17 @@ func (o Output) Findings() []isolation.Finding {
 		if problems == nil {
 			detail = "targets tried: " + strconv.Itoa(count)
 		}
-		findings = append(findings, isolation.Finding{
+		finding := isolation.Finding{
 			Guarantee: g,
 			Level:     level,
 			Evidence:  []isolation.Evidence{isolation.ByProbe},
 			Detail:    detail,
-		})
+		}
+		if newer {
+			slices.Sort(kinds)
+			finding.Probes = slices.Compact(kinds)
+		}
+		findings = append(findings, finding)
 	}
 	return findings
 }

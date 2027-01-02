@@ -31,9 +31,10 @@ const ToolingModule = "scripts"
 // ErrList reports an invalid suite list.
 var ErrList = errors.New("integration: invalid " + ListFile)
 
-// Suite is one set of opt-in tests of a module.
+// Suite is one set of opt-in tests of a module or an example.
 type Suite struct {
-	// Module is the module whose tests run.
+	// Module is the module whose tests run: one of the manifest, an example
+	// (examples/<name>) or ToolingModule.
 	Module string `json:"module"`
 	// Name tells the suites of a module apart.
 	Name string `json:"suite"`
@@ -111,7 +112,7 @@ func Load(root string, m *repo.Manifest) ([]Suite, error) {
 				add("%s", p)
 			}
 		}
-		if _, ok := m.Module(s.Module); !ok && s.Module != ToolingModule {
+		if _, ok := m.Module(s.Module); !ok && s.Module != ToolingModule && !slices.Contains(m.Examples, s.Module) {
 			add("unknown module")
 		}
 		if !namePattern.MatchString(s.Name) {

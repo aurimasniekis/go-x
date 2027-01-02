@@ -15,8 +15,9 @@ it.
 | A tunnel exception was removed | `Invalidate()` | its open tunnels are cut |
 | An identity is revoked | `Disconnect(id)` | its flows are cut at once, without a decision |
 | An identity expires | nothing | its flows are cut at `Identity.ExpiresAt` |
+| An endpoint was removed or changed | `SetEndpoints(table)` | its flows are cut at once |
 | A credential binding or a certificate authority was withdrawn | `CutWhere(match)` | the matching flows are cut at once, without a decision |
-| An event was lost | nothing | every flow is decided again each `Revalidate` (1 minute) |
+| An event was lost | nothing | every flow is decided again at the revalidation interval (1 minute) |
 | The process stops | `Shutdown(ctx)` | waits, then cuts at the deadline; connections still being authenticated are refused at once |
 
 ```go
@@ -39,6 +40,45 @@ revision. Withdraw the thing at its source first, then cut:
 g.CutWhere(func(f gateway.Flow) bool { return f.Credential == "repository/write" })
 ```
 
+## The revalidation interval
+
+An open flow is decided again after the shorter of `WithRevalidate` and the
+`Revalidate` of its latest Verdict. `Revalidate` can make that more often, never
+rarer; 0 or less leaves the gateway's interval, and less than 1 second counts as
+1 second.
+
+`WithRevalidate` is 1 minute by default, so a Verdict that asks for longer is
+capped at 1 minute when the option is not set. For longer intervals, set
+`WithRevalidate`.
+
+## What a re-decision cuts
+
+A re-decision does not change how a flow runs. It cuts the flow, or leaves it as
+it is:
+
+| The new Verdict | The open flow |
+| --------------- | ------------- |
+| does not allow, fails or names another credential | cut |
+| has another `RequestHeaders` or `ResponseHeaders` (another name, value or set of names; case and order do not count) | cut |
+| has a lower `MaxResponse`, or one where there was none | cut, whatever has been sent |
+| has a higher `MaxResponse`, or none | runs on under the old limit |
+| has another `MaxBody` | runs on under the old limit |
+| for a tunnel: has a transform or a limit | cut |
+| for a WebSocket: lacks `Upgrade`, or has `MaxBody` or `MaxResponse` | cut |
+
+So a transform must not hold a value that differs from one decision of a flow
+to the next, such as the time.
+
+`Operation.SentUpstream` tells a re-decision that the gateway had started to
+send the request or connect the tunnel, so a refusal may be too late to stop an
+effect upstream. It is information only. It changes between decisions: never put
+it in a digest that an approval is bound to.
+
+A cut that arrives after the gateway has finished passing on a response leaves
+the client's HTTP/1.1 connection usable, and its next request is decided anew. A
+cut in the instant before, when the client may already have every byte, ends the
+connection instead.
+
 ## Knowing when it has arrived
 
 `Stats().Pending` counts the open flows that still run under a decision made
@@ -57,7 +97,7 @@ connection that has not been decided yet is not counted.
   `WithSweepDeadline` (30 seconds).
 - Worst case: a flow that the new policy refuses is cut within twice the sweep
   deadline of `Invalidate`, since a re-decision that was already running is
-  finished first. When the event was lost, add its `Revalidate` interval. A
+  finished first. When the event was lost, add the revalidation interval. A
   sweep that cannot keep up cuts flows that the policy still permits.
 - A policy that can go stale should make the Decider return an error: new
   operations are refused, and open flows end at their next re-decision.
@@ -94,3 +134,11 @@ connections; a refused request inside one ends only that request, while a
 refused connection closes it with everything in it. Bytes already
 sent upstream stay sent, so the audit event says `gateway.cancel`, not that the
 operation failed.
+
+The code of that event is the cause of the cut, such as `revoked`, also when
+closing a connection is what ends the requests in it. A request whose client
+left before the cut keeps `client_gone`. The gateway can only go by what it has
+noticed: a cut that arrives before it has seen the client leave is recorded as
+the cut. A tunnel or upgraded connection that its client closes has ended, with
+an empty code. A failure of the application's own code, such as a panic in
+`Credentials`, is recorded as that failure.

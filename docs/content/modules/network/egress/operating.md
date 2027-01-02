@@ -16,6 +16,76 @@ end at their next re-decision.
 `WithDomains` gives identities their own source, for example one for each
 tenant, each with its own maximum age.
 
+### Open flows and the age of the rules
+
+An allowing Verdict tells the gateway when to decide its flow again
+(`Revalidate`); the gateway uses the shorter of that and
+`gateway.WithRevalidate`. A `*live.Value` states its maximum age, so it needs
+nothing more:
+
+```go
+decider, err := egress.New(rules, emergency,
+    egress.WithRevalidate(30*time.Second), // the ceiling; one minute by default
+)
+```
+
+With the age of both sets known, a flow is decided again when the first of them
+would go stale without a new confirmation, and at least every `WithRevalidate`.
+So an open flow ends when rules pass their maximum age, within the gateway's
+least interval of one second and the time a decision takes. Identity revocation
+and `Invalidate` work as before.
+
+The age of a set is known for a source that is an
+[AgedSource](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#AgedSource)
+and has a `Status` method as `*live.Value` has one. For any other source, every
+open flow is decided again **every second**. That is safe and costs a decision
+per flow per second. Mind that cost with many open flows: the gateway cuts a
+flow that gets no turn for its re-decision.
+
+[Aged](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#Aged)
+states the age of a source that has a `Status` method but no `MaxAge`, such as
+your own wrapper around a `*live.Value`. It also gives an `AgedSource` a shorter
+age for re-decisions; the shorter of the two counts. It does not change when the
+source itself starts to refuse.
+
+- A longer age than a source that states none enforces lets flows run on stale
+  rules for the difference. Give `WithClock` the clock of the sources.
+- `New` refuses an age that is not positive, so also a zero `live.Value`.
+- An age never makes checks rarer than `gateway.WithRevalidate`, whose default
+  is one minute: for a ceiling above that, set both.
+- The interval also bounds how soon a change that was never passed to
+  `Invalidate`, such as a revoked approval, reaches a flow.
+
+## What a re-decision costs
+
+Every re-decision evaluates the rules again. For a flow that spent an approval it
+also reads the approval store once, and a failed read cuts the flow. Whether a
+host may be tunneled is evaluated for each grant policy on its own, so tunnels
+cost more with many grant policies. Measure with your rules and your number of
+open flows.
+
+## Asking why
+
+[Explain](https://pkg.go.dev/github.com/aurimasniekis/go-x/network/egress#Decider.Explain)
+takes the operation the gateway would pass and answers as `Decide` answers a
+first decision, by the same code, with the trace of every evaluation.
+`Explanation.Rules` lists the rules that matched or failed, with their layer
+and policy, and `Explanation.Tunnel` names the rule that stands against a refused
+tunnel. It files and spends no approval and records nothing, so it says
+`approval_required` also where an approval already waits to be used, and it
+does not read the body. It needs no `FlowID`:
+
+```go
+e, err := decider.Explain(ctx, gateway.Operation{
+    Identity: id, Protocol: gateway.ProtocolHTTP, Entry: gateway.EntryProxy,
+    Host: "api.example.com", Port: 443, Scheme: "https",
+    Method: "GET", Path: "/items", Inspected: true,
+})
+```
+
+Traces hold what the rules read, the query and the identity's attributes among
+them. Show them to operators, not to the workload.
+
 Call `Gateway.Invalidate` when a source changes, as in the README.
 
 ## The emergency document
@@ -59,20 +129,23 @@ event is stored durably on the same machine.
 | what the rules no longer allow | publish the rules, then `Invalidate` |
 
 Without `Invalidate`, a flow ends at its next re-decision, at most the
-gateway's revalidation interval later.
+`Revalidate` of its Verdict later (see [Rules and
+freshness](#rules-and-freshness)).
 
 ## Limits
 
 - The protocols `http`, `connect` and `websocket` are judged, through the
-  explicit proxy, a transparent listener or, for `connect`, a forwarded port,
-  with the same answer. Any other entry or protocol is refused.
+  explicit proxy, a transparent listener, for `connect` a forwarded port, or for
+  requests a service endpoint. The rules see the endpoint's name; apart from
+  that the way in changes no answer. Any other entry or protocol is refused.
 - The messages of a WebSocket are not seen. A re-decision that no longer allows
   the upgrade, or that has a body limit, cuts the connection.
 - A tunnel shows the host and port only. It is opaque and can carry a WebSocket
   without `websocket.allow`. A rule that reads `request`, also
   `request.websocket`, and applies to the host refuses the tunnel; see
   [Writing rules](rules.md).
-- Rules do not see headers or bodies, and an approval does not cover headers.
+- Rules do not see headers or bodies, and an approval does not cover the
+  headers a client sends.
 - The reason text of a denying rule is shown to the client. Put no secrets in
   it.
 - An approval is spent before the request runs. If the gateway then refuses,

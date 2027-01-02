@@ -4,5 +4,5 @@ github.com/aurimasniekis/go-x/network/relay v0.1.0 h1:BrfrsEw+C70mmavi4suEpwxyY2
 github.com/aurimasniekis/go-x/network/relay v0.1.0/go.mod h1:W1mrcq7BUh0kofjXHhY1nr0ugs8m+KmgwITeZNlxe6c=
 github.com/aurimasniekis/go-x/pki/trust v0.1.0 h1:Garwq4jEMyCAvFJYLpRvsmYXOIH37ALj5LsEMBpJiMM=
 github.com/aurimasniekis/go-x/pki/trust v0.1.0/go.mod h1:JXrdpmXBNFY7Vb6Cf7W7hJWbVxG31aNf1Cha05YB/4c=
-github.com/aurimasniekis/go-x/workload/isolation v0.1.0 h1:8JTakVe+bM1Z+zxQWU0FRMoiJpYR/OkoTOmyf4z4l1Y=
-github.com/aurimasniekis/go-x/workload/isolation v0.1.0/go.mod h1:jWxeZP75IKmzSbJid4JUitMni5+nZ05H51cubiCoLpg=
+github.com/aurimasniekis/go-x/workload/isolation v0.3.0 h1:pkri1jnLhz0OwiFRCx8e+Okr+IkVnKzYIMNGlQdEI8I=
+github.com/aurimasniekis/go-x/workload/isolation v0.3.0/go.mod h1:jWxeZP75IKmzSbJid4JUitMni5+nZ05H51cubiCoLpg=

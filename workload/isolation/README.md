@@ -49,7 +49,7 @@ cannot be confirmed. `Wait` then matches `isolation.ErrBroken`, and also
 | Package | What it is |
 | ------- | ---------- |
 | `isolation` | Guarantees, reports, refusals, `Platform` and `Instance` |
-| `isolation/probe` | Tries TCP, UDP, DNS, raw, packet and vsock sockets, routes and interfaces |
+| `isolation/probe` | Tries TCP, UDP, DNS, raw, packet and vsock sockets, sockets tied to an interface, routes and interfaces |
 | `isolation/isolationtest` | Conformance suite for platforms, and an in-memory fake |
 
 ## Guides
@@ -67,9 +67,19 @@ cannot be confirmed. `Wait` then matches `isolation.ErrBroken`, and also
 - A probe shows what it tried: those addresses, ports and socket calls, at that
   moment.
 - A UDP target that gets no answer does not show that no datagram left.
+- A timeout counts as blocked only with at least 1500 ms for the attempt, so
+  that one lost packet does not explain it.
+- Ordinary connections miss a socket tied to an interface, and the `vsock`
+  kind misses the 32-bit entry and `io_uring`: use `bound_udp` and `vsock_any`
+  for the host, or `bound_connect` and `udp` where the host routes back to the
+  workload.
+- A bound probe judges the network as it is while it runs: start it when the
+  workload's and the host's addresses are ready.
+- The bound kinds do not try broadcast or multicast; see the host's settings in
+  the probing guide.
 - A refused connection shows nothing, so a platform whose filter rejects
   instead of dropping needs other evidence than the probe.
-- The raw, packet, vsock and route checks need Linux; elsewhere they are
+- The raw, packet, vsock, route and bound checks need Linux; elsewhere they are
   unknown, which refuses.
 - The conformance suite tests how a platform behaves, not that its isolation
   holds.
